@@ -21,6 +21,10 @@ concurrency:
 jobs:
   ci-pr:
     name: anneal-ci
+    # Runs only in google/anneal. The pinned reusable workflow downloads its CI
+    # engine from this repository's releases and uses the GHCR registry and
+    # signing identity in `ci/checks.toml`, all of which exist only there.
+    if: github.repository == 'google/anneal'
     permissions:
       contents: read # Fetch PR commits and manifests inside bare git planner
       packages: read # Pull verified OCI environments, blobs, and receipts from GHCR

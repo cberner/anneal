@@ -748,6 +748,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .intToBeBytes _ _
   | .intFromBeBytes _ _ | .intToNeBytes _ _ | .intFromNeBytes _ _
+  | .intFrom _ _ _ _
   | .panicAbort | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone

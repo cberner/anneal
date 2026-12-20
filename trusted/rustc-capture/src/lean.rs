@@ -1387,6 +1387,14 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             int_ty.width.lean_name(),
             int_ty.signed
         ),
+        CoreCallOp::IntFrom { src, dst } => format!(
+            "(Trusted.MirAst.CoreCallOp.intFrom Trusted.MirAst.IntWidth.{} {} \
+             Trusted.MirAst.IntWidth.{} {})",
+            src.width.lean_name(),
+            src.signed,
+            dst.width.lean_name(),
+            dst.signed
+        ),
         CoreCallOp::ArrayEq { elem, len } => {
             format!("(Trusted.MirAst.CoreCallOp.arrayEq {} {len})", ty_at(tys, elem, indent))
         }

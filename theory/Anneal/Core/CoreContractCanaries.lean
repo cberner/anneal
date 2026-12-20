@@ -1674,6 +1674,144 @@ theorem canary_bytes_zeroed_size_of_val_str_and_cast :
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- The six `IntWidth` constructors. -/
+@[expose] def canaryIntWidths : List IntWidth :=
+  [.i8, .i16, .i32, .i64, .i128, .isize]
+
+/-- Every `(srcWidth, srcSigned, dstWidth, dstSigned)` combination: all 144
+ordered pairs of Rust's twelve primitive integer types. -/
+@[expose] noncomputable def canaryIntFromPairs :
+    List (IntWidth × Bool × IntWidth × Bool) :=
+  canaryIntWidths.flatMap fun sw => [false, true].flatMap fun ss =>
+    canaryIntWidths.flatMap fun dw => [false, true].map fun ds =>
+      (sw, ss, dw, ds)
+
+/-- Whether `intFromPairAdmitted` admits the pair `p`. -/
+@[expose] noncomputable def canaryIntFromAdmitted
+    (p : IntWidth × Bool × IntWidth × Bool) : Bool :=
+  intFromPairAdmitted p.1 p.2.1 p.2.2.1 p.2.2.2
+
+/-- Bit patterns at the edges of an integer type of width `w`: `0`, `1`, the
+signed maximum, the signed minimum (also the lowest unsigned value with the
+top bit set), and all ones (unsigned maximum, signed `-1`). -/
+@[expose] noncomputable def canaryBoundaryBits (w : IntWidth) : List Nat :=
+  [0, 1, 2 ^ (w.bitWidth - 1) - 1, 2 ^ (w.bitWidth - 1), 2 ^ w.bitWidth - 1]
+
+/-- Whether `.intFrom` on the pair `p` maps the source scalar with bit pattern
+`bits` to a destination-typed scalar with the same mathematical value
+(`decodeScalar`). -/
+@[expose] noncomputable def canaryIntFromPreserves
+    (p : IntWidth × Bool × IntWidth × Bool) (bits : Nat) : Bool :=
+  let sv : ScalarVal := ⟨p.1, p.2.1, BitVec.ofNat 128 bits⟩
+  match execCoreCallOp MemoryState.empty (.intFrom p.1 p.2.1 p.2.2.1 p.2.2.2)
+      [(.int p.1 p.2.1, .scalar sv)] (.int p.2.2.1 p.2.2.2) with
+  | .ok (.scalar r) =>
+    IntWidth.beq r.width p.2.2.1 && (r.signed == p.2.2.2) &&
+      (decodeScalar r == decodeScalar sv)
+  | _ => false
+
+/-- Whether `.intFrom` on the pair `p` refuses a well-typed zero argument with
+`.unsupported`. -/
+@[expose] noncomputable def canaryIntFromRefuses
+    (p : IntWidth × Bool × IntWidth × Bool) : Bool :=
+  match execCoreCallOp MemoryState.empty (.intFrom p.1 p.2.1 p.2.2.1 p.2.2.2)
+      [(.int p.1 p.2.1, .scalar ⟨p.1, p.2.1, 0⟩)] (.int p.2.2.1 p.2.2.2) with
+  | .error .unsupported => true
+  | _ => false
+
+/-- Canary: `intFromPairAdmitted` admits exactly 35 of the 144 ordered pairs
+of primitive integer types (the number of integer `impl_from!` invocations in
+`library/core/src/convert/num.rs`), `.intFrom` preserves the mathematical
+value of every boundary bit pattern for each admitted pair, and `.intFrom`
+refuses every other pair with `.unsupported`. -/
+theorem canary_intFrom_pairs :
+    canaryIntFromPairs.length = 144 ∧
+    (canaryIntFromPairs.filter canaryIntFromAdmitted).length = 35 ∧
+    ((canaryIntFromPairs.filter canaryIntFromAdmitted).all fun p =>
+      (canaryBoundaryBits p.1).all (canaryIntFromPreserves p)) = true ∧
+    ((canaryIntFromPairs.filter fun p => !canaryIntFromAdmitted p).all
+      canaryIntFromRefuses) = true := by
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Canary: `.intFrom` zero-extends unsigned sources and sign-extends signed
+ones, as `small as Self` does, and fails closed with `.unsupported` on an
+unadmitted pair and on an argument or destination that disagrees with the
+op. -/
+theorem canary_intFrom_semantics :
+    let u8Ty := MirTy.int .i8 false
+    let u16Ty := MirTy.int .i16 false
+    let u32Ty := MirTy.int .i32 false
+    let u64Ty := MirTy.int .i64 false
+    let i8Ty := MirTy.int .i8 true
+    let i16Ty := MirTy.int .i16 true
+    let i64Ty := MirTy.int .i64 true
+    let i128Ty := MirTy.int .i128 true
+    let isizeTy := MirTy.int .isize true
+    let usizeTy := MirTy.int .isize false
+    let sc (w : IntWidth) (s : Bool) (n : Nat) : Val :=
+      .scalar ⟨w, s, BitVec.ofNat 128 n⟩
+    -- `u64::from(u32::MAX)` zero-extends.
+    execCoreCallWithMem MemoryState.empty (.intFrom .i32 false .i64 false)
+      [(u32Ty, sc .i32 false 0xFFFFFFFF)] u64Ty =
+      .ok (sc .i64 false 0xFFFFFFFF, MemoryState.empty) ∧
+    -- `i64::from(-1i8)` sign-extends.
+    execCoreCallWithMem MemoryState.empty (.intFrom .i8 true .i64 true)
+      [(i8Ty, sc .i8 true 0xFF)] i64Ty =
+      .ok (sc .i64 true 0xFFFFFFFFFFFFFFFF, MemoryState.empty) ∧
+    -- `i128::from(i8::MIN)` sign-extends to all 128 bits.
+    execCoreCallWithMem MemoryState.empty (.intFrom .i8 true .i128 true)
+      [(i8Ty, sc .i8 true 0x80)] i128Ty =
+      .ok (sc .i128 true (2 ^ 128 - 128), MemoryState.empty) ∧
+    -- `i16::from(u8::MAX)` zero-extends an unsigned source into a signed type.
+    execCoreCallWithMem MemoryState.empty (.intFrom .i8 false .i16 true)
+      [(u8Ty, sc .i8 false 0xFF)] i16Ty =
+      .ok (sc .i16 true 0xFF, MemoryState.empty) ∧
+    -- Pointer-sized targets: `usize::from(u16::MAX)` and `isize::from(-2i16)`.
+    execCoreCallWithMem MemoryState.empty (.intFrom .i16 false .isize false)
+      [(u16Ty, sc .i16 false 0xFFFF)] usizeTy =
+      .ok (sc .isize false 0xFFFF, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .i16 true .isize true)
+      [(i16Ty, sc .i16 true 0xFFFE)] isizeTy =
+      .ok (sc .isize true 0xFFFFFFFFFFFFFFFE, MemoryState.empty) ∧
+    -- Unadmitted pairs: same-width sign change, narrowing, the reflexive
+    -- impl, signed to wider unsigned, a pointer-sized target wider than 16
+    -- bits, and a pointer-sized source.
+    execCoreCallWithMem MemoryState.empty (.intFrom .i32 false .i32 true)
+      [(u32Ty, sc .i32 false 1)] (.int .i32 true) = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .i64 false .i32 false)
+      [(u64Ty, sc .i64 false 1)] u32Ty = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .i64 false .i64 false)
+      [(u64Ty, sc .i64 false 1)] u64Ty = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .i8 true .i16 false)
+      [(i8Ty, sc .i8 true 1)] u16Ty = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .i32 false .isize false)
+      [(u32Ty, sc .i32 false 1)] usizeTy = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .isize false .i64 false)
+      [(usizeTy, sc .isize false 1)] u64Ty = .error .unsupported ∧
+    -- An admitted pair with an argument type, argument scalar, destination
+    -- type, or arity that disagrees with the op fails closed.
+    execCoreCallWithMem MemoryState.empty (.intFrom .i8 false .i16 false)
+      [(u16Ty, sc .i16 false 1)] u16Ty = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .i8 false .i16 false)
+      [(i8Ty, sc .i8 true 1)] u16Ty = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .i8 false .i16 false)
+      [(u8Ty, sc .i16 false 1)] u16Ty = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .i8 false .i16 false)
+      [(u8Ty, sc .i8 true 1)] u16Ty = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .i8 false .i16 false)
+      [(u8Ty, sc .i8 false 1)] i16Ty = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .i8 false .i16 false)
+      [(u8Ty, sc .i8 false 1)] u32Ty = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .i8 false .i16 false)
+      [(.bool, .bool true)] u16Ty = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .i8 false .i16 false)
+      [] u16Ty = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intFrom .i8 false .i16 false)
+      [(u8Ty, sc .i8 false 1), (u8Ty, sc .i8 false 1)] u16Ty =
+      .error .unsupported := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Canary: zero-sized `.struct_` and `.adtEnum` self-overlapping copies pass
 `checkAssignCopyHazardV2` while non-ZST `.struct_` self-overlapping copies
 fault `.undefined`, and a raw-pointer deref load of a payload `.adtEnum`

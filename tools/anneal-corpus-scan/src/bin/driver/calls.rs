@@ -336,6 +336,44 @@ fn core_num_op(
     }
 }
 
+/// Mirrors capture's `IntTy::lossless_from_admitted`: the 35 lossless
+/// integer pairs that `impl_from!` instantiates in
+/// `library/core/src/convert/num.rs`.
+fn is_lossless_int_from(src: &str, dst: &str) -> bool {
+    matches!(
+        (src, dst),
+        ("u8", "u16" | "u32" | "u64" | "u128" | "usize" | "i16" | "i32" | "i64" | "i128" | "isize")
+            | ("u16", "u32" | "u64" | "u128" | "usize" | "i32" | "i64" | "i128")
+            | ("u32", "u64" | "u128" | "i64" | "i128")
+            | ("u64", "u128" | "i128")
+            | ("i8", "i16" | "i32" | "i64" | "i128" | "isize")
+            | ("i16", "i32" | "i64" | "i128" | "isize")
+            | ("i32", "i64" | "i128")
+            | ("i64", "i128")
+    )
+}
+
+/// Classify a lossless integer `From::from` call, or an `Into::into` call
+/// that the blanket `impl<T, U: From<T>> Into<U> for T` forwards to one
+/// (capture's `CoreCallOp::IntFrom`).
+fn core_int_from_op(path: &str, gargs: ty::GenericArgsRef<'_>) -> Option<(&'static str, bool)> {
+    const SC: &str = "term_call_core_scalar_cmp_mem_option";
+    let int_name = |i: usize| match *gargs.get(i)?.as_type()?.kind() {
+        ty::Int(t) => Some(t.name_str()),
+        ty::Uint(t) => Some(t.name_str()),
+        _ => None,
+    };
+    let (src, dst) = if path == "<T as core::convert::Into<U>>::into" {
+        (int_name(0)?, int_name(1)?)
+    } else {
+        let (src, rest) = path
+            .strip_prefix("core::convert::num::<impl core::convert::From<")?
+            .split_once("> for ")?;
+        (src, rest.strip_suffix(">::from")?)
+    };
+    is_lossless_int_from(src, dst).then_some((SC, false))
+}
+
 fn core_call_supported<'tcx>(
     tcx: TyCtxt<'tcx>,
     tenv: TypingEnv<'tcx>,
@@ -578,6 +616,9 @@ fn core_non_ptr_call_supported<'tcx>(
     gargs: ty::GenericArgsRef<'tcx>,
 ) -> Option<(&'static str, bool)> {
     if let Some(res) = core_num_op(tcx, path, gargs) {
+        return Some(res);
+    }
+    if let Some(res) = core_int_from_op(path, gargs) {
         return Some(res);
     }
     if let Some(res) = maybe_uninit_call(tcx, def, gargs) {

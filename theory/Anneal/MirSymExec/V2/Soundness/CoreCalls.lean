@@ -82,6 +82,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .numFromLe _ _ => false
   | .numToBe _ _ => false
   | .numFromBe _ _ => false
+  | .intFrom _ _ _ _ => false
   | .numNextPowerOfTwo _ _ => false
   | .numIsPowerOfTwo _ => false
   | .numOverflowingAdd _ _ => false
@@ -694,7 +695,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | numLeadingZeros _ _ | numCountOnes _ _
   | numTrailingZeros _ _ | numCountZeros _ _ | numSwapBytes _ _
   | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
-  | numFromBe _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
+  | numFromBe _ _ | intFrom _ _ _ _
+  | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | memReplace _
   | memZeroed _
@@ -808,6 +810,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .numFromLe _ _ => false
   | .numToBe _ _ => false
   | .numFromBe _ _ => false
+  | .intFrom _ _ _ _ => false
   | .numNextPowerOfTwo _ _ => false
   | .numIsPowerOfTwo _ => false
   | .numOverflowingAdd _ _ => false
@@ -1857,7 +1860,8 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | numLeadingZeros _ _ | numCountOnes _ _
   | numTrailingZeros _ _ | numCountZeros _ _ | numSwapBytes _ _
   | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
-  | numFromBe _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
+  | numFromBe _ _ | intFrom _ _ _ _
+  | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | memReplace _ | memZeroed _ | memSizeOfVal _ | memAlignOfVal _
   | memSizeOf _ | cmpClamp _ _ | memSwap _

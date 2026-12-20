@@ -1212,6 +1212,202 @@ fn profile_v2_captures_num_saturating_endian_and_bit_ops_all_widths() {
     }
 }
 
+/// The lossless integer `From` conversions of `impl_from!`
+/// (`library/core/src/convert/num.rs:89-131`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), in upstream order.
+const LOSSLESS_INT_FROM_PAIRS: [(&str, &str); 35] = [
+    // unsigned integer -> unsigned integer
+    ("u8", "u16"),
+    ("u8", "u32"),
+    ("u8", "u64"),
+    ("u8", "u128"),
+    ("u8", "usize"),
+    ("u16", "u32"),
+    ("u16", "u64"),
+    ("u16", "u128"),
+    ("u32", "u64"),
+    ("u32", "u128"),
+    ("u64", "u128"),
+    // signed integer -> signed integer
+    ("i8", "i16"),
+    ("i8", "i32"),
+    ("i8", "i64"),
+    ("i8", "i128"),
+    ("i8", "isize"),
+    ("i16", "i32"),
+    ("i16", "i64"),
+    ("i16", "i128"),
+    ("i32", "i64"),
+    ("i32", "i128"),
+    ("i64", "i128"),
+    // unsigned integer -> signed integer
+    ("u8", "i16"),
+    ("u8", "i32"),
+    ("u8", "i64"),
+    ("u8", "i128"),
+    ("u16", "i32"),
+    ("u16", "i64"),
+    ("u16", "i128"),
+    ("u32", "i64"),
+    ("u32", "i128"),
+    ("u64", "i128"),
+    // pointer-sized targets
+    ("u16", "usize"),
+    ("u8", "isize"),
+    ("i16", "isize"),
+];
+
+/// The `Trusted.MirAst.IntWidth` constructor and signedness that capture
+/// emits for a primitive integer type name.
+fn lean_int_width_and_signed(ty: &str) -> (&'static str, bool) {
+    let width = match &ty[1..] {
+        "8" => "i8",
+        "16" => "i16",
+        "32" => "i32",
+        "64" => "i64",
+        "128" => "i128",
+        "size" => "isize",
+        other => panic!("unexpected integer type suffix {other:?}"),
+    };
+    (width, ty.starts_with('i'))
+}
+
+#[test]
+fn profile_v2_captures_lossless_int_from_and_into_all_pairs() {
+    // Every `impl_from!` integer pair, called through `From::from` and through
+    // the `Into` blanket impl that forwards to it.
+    let mut src = String::new();
+    for (small, large) in LOSSLESS_INT_FROM_PAIRS {
+        src.push_str(&format!(
+            "pub fn from_{small}_{large}(x: {small}) -> {large} {{ {large}::from(x) }}\n\
+             pub fn into_{small}_{large}(x: {small}) -> {large} {{ x.into() }}\n"
+        ));
+    }
+    let fixture = Capture::new(src.as_bytes());
+    // Keep the 70 bodies in one `Captured.lean` so the counts below see all.
+    let out =
+        fixture.command().args(["--scope=crate", "--shard-min-bodies=100"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "lossless integer From/Into should capture for every impl_from! pair:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = fixture.lean_source();
+    for (small, large) in LOSSLESS_INT_FROM_PAIRS {
+        let (src_width, src_signed) = lean_int_width_and_signed(small);
+        let (dst_width, dst_signed) = lean_int_width_and_signed(large);
+        let needle = format!(
+            "(Trusted.MirAst.CoreCallOp.intFrom Trusted.MirAst.IntWidth.{src_width} {src_signed} \
+             Trusted.MirAst.IntWidth.{dst_width} {dst_signed})"
+        );
+        assert_eq!(
+            lean.matches(&needle).count(),
+            2,
+            "expected one From and one Into call as {needle:?} in:\n{lean}"
+        );
+    }
+    assert_eq!(
+        lean.matches("Trusted.MirAst.CoreCallOp.intFrom ").count(),
+        2 * LOSSLESS_INT_FROM_PAIRS.len(),
+        "{lean}"
+    );
+}
+
+#[test]
+fn profile_v2_keeps_crate_local_from_impls_as_ordinary_calls() {
+    // A crate-local `From` impl taking an integer is not a sysroot conversion:
+    // it stays an ordinary call to the captured impl body.
+    let fixture = Capture::new(
+        b"pub struct W(u16);\n\
+          impl From<u8> for W {\n\
+              fn from(x: u8) -> W { W(u16::from(x)) }\n\
+          }\n\
+          pub fn wrap(x: u8) -> W { W::from(x) }\n",
+    );
+    let out = fixture.command().args(["--scope=crate"]).output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    assert_eq!(lean.matches("Trusted.MirAst.CoreCallOp.intFrom ").count(), 1, "{lean}");
+    assert!(lean.contains("(Trusted.MirAst.TerminatorKind.call\n"), "{lean}");
+}
+
+#[test]
+fn profile_v2_refuses_unmodeled_from_and_into_conversions() {
+    let refused_cases: &[(&str, &[u8], &str)] = &[
+        (
+            "identity_from",
+            b"pub fn selected(x: u64) -> u64 { u64::from(x) }\n",
+            "unsupported core/alloc call `<T as core::convert::From<T>>::from`",
+        ),
+        (
+            "identity_into",
+            b"pub fn selected(x: u64) -> u64 { x.into() }\n",
+            "unsupported core/alloc call `<T as core::convert::Into<U>>::into`",
+        ),
+        (
+            "bool_from",
+            b"pub fn selected(x: bool) -> u8 { u8::from(x) }\n",
+            "unsupported core/alloc call `core::convert::num::<impl core::convert::From<bool> \
+             for u8>::from`",
+        ),
+        (
+            "bool_into",
+            b"pub fn selected(x: bool) -> u8 { x.into() }\n",
+            "unsupported core/alloc call `<T as core::convert::Into<U>>::into`",
+        ),
+        (
+            "char_from",
+            b"pub fn selected(x: char) -> u32 { u32::from(x) }\n",
+            "unsupported core/alloc call",
+        ),
+        (
+            "u8_to_char_from",
+            b"pub fn selected(x: u8) -> char { char::from(x) }\n",
+            "unsupported core/alloc call",
+        ),
+        (
+            "float_from",
+            b"pub fn selected(x: u32) -> f64 { f64::from(x) }\n",
+            "unsupported core/alloc call `core::convert::num::<impl core::convert::From<u32> \
+             for f64>::from`",
+        ),
+        (
+            "nonzero_from",
+            b"pub fn selected(x: core::num::NonZero<u8>) -> core::num::NonZero<u16> {\n\
+                  core::num::NonZero::<u16>::from(x)\n\
+              }\n",
+            "unsupported core/alloc call",
+        ),
+        (
+            "into_local_type",
+            b"pub struct W(u16);\n\
+              impl From<u8> for W {\n\
+                  fn from(x: u8) -> W { W(x as u16) }\n\
+              }\n\
+              pub fn selected(x: u8) -> W { x.into() }\n",
+            "unsupported core/alloc call `<T as core::convert::Into<U>>::into`",
+        ),
+        (
+            "try_from",
+            b"pub fn selected(x: u128) -> bool { u64::try_from(x).is_ok() }\n",
+            "unsupported",
+        ),
+    ];
+    for (name, source, expected) in refused_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure.to_string().contains(expected),
+            "{name}: expected {expected:?}, got {failure}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
 #[test]
 fn profile_v2_captures_ptr_arithmetic_ops() {
     let fixture = Capture::new(

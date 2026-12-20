@@ -581,6 +581,16 @@ pub enum CoreCallOp {
     IntFromNeBytes {
         int_ty: IntTy,
     },
+    /// `<$large as core::convert::From<$small>>::from(small: $small) -> $large`
+    /// with `src = $small` and `dst = $large`, one of the lossless integer
+    /// conversions that [`IntTy::lossless_from_admitted`] lists. Capture also
+    /// emits it for `<$small as core::convert::Into<$large>>::into`, whose
+    /// blanket impl forwards to that `from`
+    /// (`extract::try_verify_sysroot_int_from_call`).
+    IntFrom {
+        src: IntTy,
+        dst: IntTy,
+    },
     ArrayEq {
         elem: Ty,
         len: usize,
@@ -1247,6 +1257,7 @@ impl Terminator {
                     | CoreCallOp::IntFromBeBytes { .. }
                     | CoreCallOp::IntToNeBytes { .. }
                     | CoreCallOp::IntFromNeBytes { .. }
+                    | CoreCallOp::IntFrom { .. }
                     | CoreCallOp::StrAsBytes
                     | CoreCallOp::FmtWriteStr
                     | CoreCallOp::PtrCast { .. }

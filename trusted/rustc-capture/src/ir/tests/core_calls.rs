@@ -3394,3 +3394,92 @@ fn simd_lanewise_core_call_ops_validate_signatures() {
     }
     assert_eq!(CoreCallOp::SimdSplat { ty: u32x4 }.simd_lanewise(), None);
 }
+
+/// `CoreCallOp::IntFrom` validates as `(src) -> dst` exactly for the 35
+/// lossless integer pairs of `impl_from!`
+/// (`library/core/src/convert/num.rs:89-131`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
+#[test]
+fn int_from_core_call_validates_lossless_pairs_only() {
+    let mk = |dst: Ty, args: Vec<Ty>, op: CoreCallOp| {
+        let mut locals = vec![dst];
+        let ops: Vec<_> = (1..=args.len() as u32).map(|i| Operand::Move { local: i }).collect();
+        locals.extend(args);
+        Body::try_new(
+            locals.len() - 1,
+            false,
+            locals,
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args: ops,
+                        dst: Place { local: 0, projection: vec![] },
+                        target: Some(1),
+                        unwind: UnwindAction::Unreachable,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            "test::int_from_core_call".into(),
+        )
+    };
+    let widths =
+        [IntWidth::I8, IntWidth::I16, IntWidth::I32, IntWidth::I64, IntWidth::I128, IntWidth::Isize];
+    let int_tys: Vec<IntTy> = widths
+        .iter()
+        .flat_map(|&width| [false, true].map(|signed| IntTy { width, signed }))
+        .collect();
+    // An independent statement of "lossless on every target": a pointer-sized
+    // source is never admitted, and a pointer-sized destination only
+    // guarantees 16 bits.
+    let expected = |src: IntTy, dst: IntTy| {
+        if src.width == IntWidth::Isize {
+            return false;
+        }
+        let src_bits = src.width.bits();
+        let (dst_bits, dst_is_ptr_sized) = match dst.width {
+            IntWidth::Isize => (16, true),
+            width => (width.bits(), false),
+        };
+        match (src.signed, dst.signed) {
+            (true, false) => false,
+            (false, true) => src_bits < dst_bits,
+            (false, false) | (true, true) => {
+                src_bits < dst_bits || (dst_is_ptr_sized && src_bits == dst_bits)
+            }
+        }
+    };
+    let mut admitted = 0;
+    for &src in &int_tys {
+        for &dst in &int_tys {
+            let ok = src.lossless_from_admitted(dst);
+            assert_eq!(ok, expected(src, dst), "lossless_from_admitted({src:?}, {dst:?})");
+            admitted += usize::from(ok);
+            assert_eq!(
+                mk(Ty::Int(dst), vec![Ty::Int(src)], CoreCallOp::IntFrom { src, dst }).is_ok(),
+                ok,
+                "IntFrom {src:?} -> {dst:?}"
+            );
+        }
+    }
+    assert_eq!(admitted, 35);
+
+    let u8_ity = IntTy { width: IntWidth::I8, signed: false };
+    let i8_ity = IntTy { width: IntWidth::I8, signed: true };
+    let u16_ity = IntTy { width: IntWidth::I16, signed: false };
+    let u32_ity = IntTy { width: IntWidth::I32, signed: false };
+    let op = CoreCallOp::IntFrom { src: u8_ity, dst: u32_ity };
+    for (label, dst, args) in [
+        ("wrong_arg_width", Ty::Int(u32_ity), vec![Ty::Int(u16_ity)]),
+        ("wrong_arg_signedness", Ty::Int(u32_ity), vec![Ty::Int(i8_ity)]),
+        ("wrong_dst", Ty::Int(u16_ity), vec![Ty::Int(u8_ity)]),
+        ("bool_arg", Ty::Int(u32_ity), vec![Ty::Bool]),
+        ("no_args", Ty::Int(u32_ity), vec![]),
+        ("two_args", Ty::Int(u32_ity), vec![Ty::Int(u8_ity), Ty::Int(u8_ity)]),
+    ] {
+        assert!(mk(dst, args, op.clone()).is_err(), "IntFrom must reject {label}");
+    }
+}

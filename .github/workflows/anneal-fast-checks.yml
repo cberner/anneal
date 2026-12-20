@@ -17,6 +17,9 @@ name: Anneal Fast Checks
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # This fork's trunk; `main` mirrors upstream.
+  push:
+    branches: [my_fork]
 
 permissions: {}
 

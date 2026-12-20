@@ -197,3 +197,118 @@ theorem ub_ro : ¬ WellFormedV2 (entryProgForBody Captured.program {bw}) {{ args
         }
     }
 }
+
+/// Check actual capture output with Lean's kernel. A successful execution
+/// must return normally within the bound. A fault, panic or exhausted bound
+/// cannot discharge the premise.
+fn check_iterator_termination(src: &str, cases: &[(&str, &str, &str)], queries: &str) {
+    let root = workspace_anneal_root().unwrap();
+    let cache = resolve_default_cache_root(&root);
+    let session = LeanTraceSession::prepare(&root, &cache).unwrap();
+    let names = cases.iter().map(|(name, _, _)| name.to_string()).collect::<Vec<_>>();
+    let capture = session.capture_rust_source(&cache, "iterators", src, &names);
+    let CaptureAttempt::Captured(arts) = capture else { panic!("capture: {capture:?}") };
+    let mut proof = String::from(
+        r#"import Anneal.MirWp.Core
+import Captured
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+set_option maxRecDepth 4096
+set_option maxHeartbeats 4000000
+
+def result (n : Nat) (out : Out) : Bool :=
+  match out.ret with
+  | .scalar v => v.bits.toNat == n
+  | _ => false
+
+def normal (post : Out → Bool) : TerminalOut → Prop
+  | .returned out => post out = true
+  | _ => False
+
+def Terminates (post : Out → Bool) (p : Program) (q : Query) : Prop :=
+  SatisfiesPostV2 p q (normal post) ∧ ¬ DivergesV2 p q ∧
+    ∃ out, BehaviorV2 p q out ∧ normal post out
+
+noncomputable def returnsWithin (post : Out → Bool) (p : Program) : Nat → State → Bool :=
+  @Nat.rec (fun _ => State → Bool) (fun _ => false)
+    (fun _ ih s =>
+      match evalStepV2 p s with
+      | .step next => ih next
+      | .done (.returned out) => post out
+      | _ => false)
+
+theorem returnsWithin_sound (post : Out → Bool) (p : Program) (n : Nat) (s : State)
+    (h : returnsWithin post p n s = true) : execStateV2 p n s (normal post) := by
+  induction n generalizing s with
+  | zero => cases h
+  | succ n ih =>
+    change (match evalStepV2 p s with
+      | .step next => returnsWithin post p n next
+      | .done (.returned out) => post out
+      | _ => false) = true at h
+    change (match evalStepV2 p s with
+      | .step next => execStateV2 p n next (normal post)
+      | .done out => normal post out
+      | .fault _ => False)
+    cases he : evalStepV2 p s with
+    | fault _ => rw [he] at h; cases h
+    | step next => rw [he] at h; exact ih next h
+    | done out => rw [he] at h; cases out <;> first | exact h | cases h
+
+noncomputable def checkReturns (post : Out → Bool) (p : Program) (q : Query) : Bool :=
+  match initStateV2 p q with
+  | .ok s => returnsWithin post p 128 s
+  | .error _ => false
+
+theorem terminates (post : Out → Bool) (p : Program) (q : Query)
+    (h : checkReturns post p q = true) : Terminates post p q := by
+  apply wellFormed_and_spec_of_execV2_base p q 128 (normal post)
+  unfold checkReturns at h
+  unfold execProgV2
+  cases he : initStateV2 p q with
+  | error _ => rw [he] at h; cases h
+  | ok s => rw [he] at h; exact returnsWithin_sound post p 128 s h
+"#,
+    );
+    proof.push_str(queries);
+    for &(name, query, post) in cases {
+        let id = arts.body_ids_by_fn[name];
+        proof.push_str(&format!(
+            "\nexample : Terminates ({post}) (entryProgForBody Captured.program {id}) {query} :=\n  terminates _ _ _ (by decide +kernel)\n"
+        ));
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let lean_file = tmp.path().join("IteratorChecks.lean");
+    fs::write(&lean_file, proof).unwrap();
+    let lp = session.lean_path_with(Some(&arts.olean_dir)).unwrap();
+    let inv = build_lean_invocation_with_env(
+        &session.lean_bin,
+        &lp,
+        &[lean_file.into_os_string()],
+        Some(tmp.path()),
+        |k| env::var_os(k),
+    );
+    let out = run_supervised_with_prefix("anneal-iterator-", &inv, Some(tmp.path()), 300).unwrap();
+    let ok = matches!(out.termination, anneal_testkit::Termination::Exited(s) if s.success());
+    let (so, se) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(ok, "Lean ({}): {so}{se}", out.termination.describe());
+}
+
+#[test]
+fn captured_range_loops_terminate() {
+    check_iterator_termination(
+        r#"
+        pub fn a(n: usize) -> usize { let mut s = 0; for i in 0..n { s ^= i; } s }
+        pub fn b(n: usize) -> usize { let mut s = 0; for i in 0..=n { s ^= i; } s }
+        // The last item distinguishes next_back from a forward step.
+        pub fn c(n: usize) -> usize { let mut s = 9; for i in (0..n).rev() { s = i; } s }
+        pub fn d(n: usize) -> usize { let mut s = 9; for i in (0..=n).rev() { s = i; } s }
+        "#,
+        &[
+            ("a", "q", "result 1"),
+            ("b", "q", "result 3"),
+            ("c", "q", "result 0"),
+            ("d", "q", "result 0"),
+        ],
+        "def q : Query := { args := [.scalar ⟨.isize, false, BitVec.ofNat 128 2⟩] }\n",
+    );
+}

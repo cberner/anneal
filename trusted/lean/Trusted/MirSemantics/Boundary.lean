@@ -747,6 +747,10 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .nonZeroGet _ _ | .nonZeroNew _ _ | .nonZeroNewUnchecked _ _
   | .cmpMin _ _ | .cmpMax _ _ | .strAsBytes | .ptrCast _ | .cmpClamp _ _ | .fmtWriteStr
   | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
+  | .rangeInclusiveNew
+  | .rangeRev
+  | .rangeIntoIter
+  | .rangeNext
   | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .intToBeBytes _ _
   | .intFromBeBytes _ _ | .intToNeBytes _ _ | .intFromNeBytes _ _

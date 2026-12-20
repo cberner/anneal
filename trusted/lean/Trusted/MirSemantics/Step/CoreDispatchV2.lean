@@ -1799,6 +1799,10 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .nonZeroNewUnchecked _ _
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memReplace _ | .memSwap _
+  | .rangeInclusiveNew
+  | .rangeRev
+  | .rangeIntoIter
+  | .rangeNext
   | .ptrWriteUnaligned _
   | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .optionIsSome _

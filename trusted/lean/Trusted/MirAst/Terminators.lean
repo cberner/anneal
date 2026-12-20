@@ -565,6 +565,10 @@ inductive CoreCallOp where
   | ptrSwap (ty : MirTy)
   | nonNullNewUnchecked (pointee : MirTy)
   | usizeUncheckedSub
+  | rangeInclusiveNew
+  | rangeRev
+  | rangeIntoIter
+  | rangeNext
   | intToLeBytes (width : IntWidth) (signed : Bool)
   | intFromLeBytes (width : IntWidth) (signed : Bool)
   | intToBeBytes (width : IntWidth) (signed : Bool)

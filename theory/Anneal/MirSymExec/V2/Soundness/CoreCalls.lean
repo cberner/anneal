@@ -95,6 +95,10 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .cmpMin _ _ => false
   | .cmpMax _ _ => false
   | .cmpClamp _ _ => false
+  | .rangeInclusiveNew => false
+  | .rangeRev => false
+  | .rangeIntoIter => false
+  | .rangeNext => false
   | .memReplace _ => false
   | .memSwap _ => false
   | .manuallyDropNew _ => false
@@ -705,6 +709,10 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | numFromBe _ _ | intFrom _ _ _ _ | intTryFrom _ _ _ _
   | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
+  | rangeInclusiveNew
+  | rangeRev
+  | rangeIntoIter
+  | rangeNext
   | memReplace _
   | memZeroed _
   | memSizeOfVal _
@@ -832,6 +840,10 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .cmpMin _ _ => false
   | .cmpMax _ _ => false
   | .cmpClamp _ _ => false
+  | .rangeInclusiveNew => false
+  | .rangeRev => false
+  | .rangeIntoIter => false
+  | .rangeNext => false
   | .memReplace _ => false
   | .memSwap _ => false
   | .manuallyDropNew _ => false
@@ -1026,7 +1038,7 @@ private theorem refValidInMem_adtEnum_live {m : MemoryState}
   unfold refValidInMem at hRef
   dsimp only at hRef
   cases hSup : (!isSupportedV2PointeeTy (.adtEnum l vs) &&
-      !isOwnedDataTyV2 (.adtEnum l vs)) with
+      !(isIteratorReceiverV2 (.adtEnum l vs) || isOwnedDataTyV2 (.adtEnum l vs))) with
   | true => rw [ite_bool_true hSup] at hRef; cases hRef
   | false =>
     rw [ite_bool_false hSup] at hRef
@@ -1879,6 +1891,10 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | numFromBe _ _ | intFrom _ _ _ _ | intTryFrom _ _ _ _
   | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
+  | rangeInclusiveNew
+  | rangeRev
+  | rangeIntoIter
+  | rangeNext
   | memReplace _ | memZeroed _ | memSizeOfVal _ | memAlignOfVal _
   | memSizeOf _ | cmpClamp _ _ | memSwap _
   | manuallyDropNew _ | manuallyDropIntoInner _ | manuallyDropDeref _ _

@@ -766,7 +766,13 @@ impl StructTy {
             return Err("synthetic struct key must be non-empty".into());
         }
         let id = synthetic_struct_id(&key);
-        let sty = Self::try_new(id, size, align_log2, field_offsets, fields)?;
+        // Only the authenticated Rev wrapper may contain a Range<usize>
+        // without making Range a general data type.
+        let sty = if key.starts_with("anneal:rev:") && fields.len() == 1 {
+            Self::try_new_with(id, size, align_log2, field_offsets, fields, Ty::is_usize_range)?
+        } else {
+            Self::try_new(id, size, align_log2, field_offsets, fields)?
+        };
         Ok(Self { synthetic: Some(key), ..sty })
     }
 
@@ -1863,6 +1869,23 @@ impl Ty {
         matches!(self, Self::Enum(ety) if ety.discriminants() == [0, 1, 2, 3, 4])
     }
 
+    pub(super) fn is_usize_inclusive(&self) -> bool {
+        let u = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
+        matches!(self, Self::Struct(s) if s.is_synthetic() && s.fields() == [u.clone(), u, Self::Bool])
+    }
+
+    pub(super) fn is_usize_range(&self) -> bool {
+        matches!(self, Self::Range { elem } if **elem == Self::Int(IntTy { width: IntWidth::Isize, signed: false }))
+            || self.is_usize_inclusive()
+    }
+
+    pub(super) fn is_range_iterator(&self) -> bool {
+        self.is_usize_range()
+            || matches!(self, Self::Struct(s)
+            if s.synthetic.as_deref().is_some_and(|k| k.starts_with("anneal:rev:"))
+                && matches!(s.fields(), [f] if f.is_usize_range()))
+    }
+
     /// Whether this type belongs to the Profile v2 fixed-size data fragment
     /// (`Trusted.MirSemantics.isSupportedV2DataTy`): scalars, units, C-like
     /// and payload enums (`AdtEnum`), fixed arrays `[T; N]`, and admitted
@@ -2028,6 +2051,11 @@ impl Ty {
                 },
             ),
             Self::Vec { .. } => Some((VEC_SIZE, VEC_ALIGN_LOG2)),
+            Self::Range { elem }
+                if **elem == Self::Int(IntTy { width: IntWidth::Isize, signed: false }) =>
+            {
+                Some((16, 3))
+            }
             Self::RangeTo { elem } | Self::RangeFrom { elem }
                 if matches!(
                     &**elem,
@@ -2359,8 +2387,8 @@ impl Ty {
     /// references/pointers inside pointees (`&&T`, `*mut &T`, `&[&T]`,
     /// `[&T; N]`) and unmodeled niche-packed `Option` payloads.
     ///
-    /// Also forbids tuple, overflow-pair, and range pointees and overflow-pair
-    /// array elements (`&(T, bool)`, `*const (T, bool)`, `&Range<usize>`,
+    /// Also forbids tuple and overflow-pair pointees and overflow-pair
+    /// array elements (`&(T, bool)`, `*const (T, bool)`,
     /// `[(T, bool); N]`). The Reference says "Tuples are
     /// laid out according to the [`Rust` representation][`Rust`]." Beyond
     /// field alignment and non-overlap, "There are no other guarantees of
@@ -2393,7 +2421,9 @@ impl Ty {
                     || elem.is_owned_data()
                     || elem.is_ptr_or_ref_struct_v2()
             }
-            Self::Struct(_) => self.is_owned_data() || self.is_ptr_or_ref_struct_v2(),
+            Self::Struct(_) => {
+                self.is_owned_data() || self.is_ptr_or_ref_struct_v2() || self.is_range_iterator()
+            }
             Self::Union(_) => self.is_supported_v2_data(),
             Self::Tuple { fields } => fields.iter().all(Self::is_supported_v2_local),
             // As in Lean, the payload itself must be owned data, so a bare
@@ -2410,6 +2440,7 @@ impl Ty {
                 Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
                 Self::Str => true,
                 Self::DynTrait { .. } => true,
+                ty if *mutability == Mutability::Mut && ty.is_range_iterator() => true,
                 Self::FmtFormatter if *mutability == Mutability::Mut => true,
                 Self::Vec { .. } | Self::Box { .. } => pointee.handle_payload_is_owned_data(),
                 // An intra-body two-level shared reference (`&&T`, `& &mut T`,
@@ -2431,7 +2462,8 @@ impl Ty {
                             | Self::RawPtr { .. }
                             | Self::DynTrait { .. }
                             | Self::FmtFormatter
-                    ) && pointee.is_supported_v2_local()
+                    ) && (!inner_pt.is_range_iterator() || inner_pt.is_owned_data())
+                        && pointee.is_supported_v2_local()
                 }
                 other => other.is_supported_v2_pointee() || other.is_owned_data(),
             },

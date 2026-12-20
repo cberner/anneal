@@ -563,6 +563,10 @@ pub enum CoreCallOp {
         elem: Ty,
     },
     UsizeUncheckedSub,
+    RangeInclusiveNew,
+    RangeRev,
+    RangeIntoIter,
+    RangeNext,
     IntToLeBytes {
         int_ty: IntTy,
     },
@@ -1316,6 +1320,10 @@ impl Terminator {
                     | CoreCallOp::CmpMin(_)
                     | CoreCallOp::CmpMax(_)
                     | CoreCallOp::CmpClamp(_)
+                    | CoreCallOp::RangeInclusiveNew
+                    | CoreCallOp::RangeRev
+                    | CoreCallOp::RangeIntoIter
+                    | CoreCallOp::RangeNext
                     | CoreCallOp::UsizeUncheckedSub
                     | CoreCallOp::IntToLeBytes { .. }
                     | CoreCallOp::IntFromLeBytes { .. }

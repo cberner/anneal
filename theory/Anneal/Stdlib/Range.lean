@@ -279,6 +279,134 @@ theorem rangeContains_exec (cm : CallerMemory) (s e : UInt64)
     · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     · rfl
 
+/-! ## For-loop progress -/
+
+/-- The extra step covers an inclusive singleton, even at usize::MAX. -/
+@[expose] def iteratorFuel (lo hi : Nat) (done : Bool) : Nat :=
+  if done then 0 else hi - lo + 1
+
+/-- Every successful call to the trusted step function decreases the bound,
+including when the last inclusive item sets the exhausted bit. -/
+theorem iteratorStep_decreases {lo hi item a b : Nat}
+    {inclusive reverse done flag : Bool}
+    (step : rangeIteratorStep inclusive reverse done lo hi =
+      some (item, a, b, flag)) :
+    iteratorFuel a b flag < iteratorFuel lo hi done := by
+  cases done with
+  | true => cases step
+  | false =>
+    cases h : Nat.blt lo hi with
+    | false =>
+      cases he : inclusive && Nat.beq lo hi with
+      | false => simp [rangeIteratorStep, h, he] at step
+      | true =>
+        simp [rangeIteratorStep, h, he] at step
+        cases step with
+        | intro _ tail =>
+          cases tail with
+          | intro _ tail =>
+            cases tail with
+            | intro _ eq =>
+              cases eq
+              exact Nat.zero_lt_succ _
+    | true =>
+      have hl := (nat_blt_iff lo hi).1 h
+      cases reverse with
+      | false =>
+        simp [rangeIteratorStep, h] at step
+        have ha := step.2.1
+        have hb := step.2.2.1
+        have hf := step.2.2.2
+        subst a
+        subst b
+        subst flag
+        exact Nat.succ_lt_succ (Nat.sub_lt_sub_left hl (Nat.lt_succ_self lo))
+      | true =>
+        simp [rangeIteratorStep, h] at step
+        have ha := step.2.1
+        have hb := step.2.2.1
+        have hf := step.2.2.2
+        subst a
+        subst b
+        subst flag
+        exact Nat.succ_lt_succ (Nat.sub_lt_sub_right (Nat.le_sub_one_of_lt hl)
+          (Nat.sub_lt (Nat.lt_of_le_of_lt (Nat.zero_le lo) hl) (Nat.zero_lt_succ 0)))
+
+/-- A loop invariant can use this rule to discharge progress without
+unfolding the range protocol in each iteration. -/
+theorem iteratorLoop (inclusive reverse : Bool) (P : Nat → Nat → Bool → Prop)
+    (exit : ∀ a b f, rangeIteratorStep inclusive reverse f a b = none → P a b f)
+    (body : ∀ a b f i c d g,
+      rangeIteratorStep inclusive reverse f a b = some (i, c, d, g) →
+      P c d g → P a b f)
+    (lo hi : Nat) (done : Bool) : P lo hi done := by
+  have go : ∀ fuel a b f, iteratorFuel a b f < fuel → P a b f := by
+    intro fuel
+    induction fuel with
+    | zero =>
+      intro a b f h
+      exact False.elim (Nat.not_lt_zero _ h)
+    | succ n ih =>
+      intro a b f h
+      cases step : rangeIteratorStep inclusive reverse f a b with
+      | none => exact exit a b f step
+      | some value =>
+        cases value with
+        | mk i rest =>
+          cases rest with
+          | mk c rest =>
+            cases rest with
+            | mk d g =>
+              exact body a b f i c d g step
+                (ih c d g (Nat.lt_of_lt_of_le (iteratorStep_decreases step)
+                  (Nat.le_of_lt_succ h)))
+  exact go _ lo hi done (Nat.lt_succ_self _)
+
+theorem reverseRange_first : rangeIteratorStep false true false 3 5 =
+    some (4, 3, 4, false) := rfl
+
+theorem inclusiveRange_max : rangeIteratorStep true false false
+    18446744073709551615 18446744073709551615 =
+    some (18446744073709551615, 18446744073709551615, 18446744073709551615, true) :=
+  rfl
+
+/-- Initialized padding at the end of RangeInclusive is observable through
+the caller's backing allocation. Neither a successful start increment nor an
+already-exhausted poll may deinitialize it. -/
+theorem rangeNext_preserves_padding :
+    let u : MirTy := .int .isize false
+    let ty := MirTy.struct_ ⟨1, 24, 3, [0, 8, 16]⟩ [u, u, .bool]
+    let mem (lo flag : UInt8) : MemoryState :=
+      { nextAllocId := 2, allocations := [
+          { allocId := 1, alignLog2 := 3, mutability := .mut,
+            bytes := [.init lo] ++ List.replicate 7 (.init 0) ++ [.init 2] ++
+              List.replicate 7 (.init 0) ++ [.init flag] ++ List.replicate 7 (.init 71) }] }
+    let poll (m : MemoryState) := execCoreContractOpOutcome m .rangeNext
+      [(.ref .mut ty, .ptr ⟨some 1, 0, .isize⟩)] (.option u)
+    poll (mem 0 0) = .ok (.optionVal (some (iteratorUsize 0))) (mem 1 0) ∧
+    poll (mem 2 1) = .ok (.optionVal none) (mem 2 1) :=
+  ⟨rfl, rfl⟩
+
+/-- Borrowing a range makes the local indirect. Both fields remain readable
+through that local after the receiver is updated. -/
+theorem rangeNext_projected_bounds :
+    let u : MirTy := .int .isize false
+    let r := MirTy.range u
+    let slots := [LocalSlot.indirect ⟨1, 0⟩]
+    let m : MemoryState :=
+      { nextAllocId := 2, allocations := [
+          { allocId := 1, alignLog2 := 3, mutability := .mut,
+            bytes := List.replicate 8 (.init 0) ++ [.init 2] ++ List.replicate 7 (.init 0) }] }
+    match execCoreContractOpOutcome m .rangeNext
+        [(.ref .mut r, .ptr ⟨some 1, 0, .isize⟩)] (.option u) with
+    | .ok _ m' =>
+      readPlaceV2 [r] slots m' false ⟨0, [.field 0 u]⟩ =
+        .ok (u, some (iteratorUsize 1), slots, m') ∧
+      readPlaceV2 [r] slots m' false ⟨0, [.field 1 u]⟩ =
+        .ok (u, some (iteratorUsize 2), slots, m')
+    | _ => False :=
+  ⟨rfl, rfl⟩
+
 end Anneal.Stdlib.Range
 
 end

@@ -2110,6 +2110,13 @@ pub(super) fn classify_body<'tcx>(
                 blk(cls.rec, "ty_closure_or_fnptr");
             }
         }
+        let iter = match *decl.ty.kind() {
+            ty::Ref(_, inner, ty::Mutability::Mut) => inner,
+            _ => decl.ty,
+        };
+        if crate::calls::range_iterator(tcx, iter) {
+            continue;
+        }
         if exempt.promoted_box.contains(&lid) {
             cls.has_heap_handle = true;
             if let ty::RawPtr(pt, _) = *decl.ty.kind() {

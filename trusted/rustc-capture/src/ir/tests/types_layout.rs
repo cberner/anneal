@@ -690,7 +690,7 @@ fn v2_layout_covers_all_variants_and_rejects_non_zst_as_zero() {
             elem: Box::new(usize_ty)
         }
         .v2_layout(),
-        None
+        Some((16, 3))
     );
     assert_eq!(
         Ty::Option {

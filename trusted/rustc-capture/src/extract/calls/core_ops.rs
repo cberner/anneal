@@ -534,6 +534,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     {
         return Ok(op);
     }
+    if let Some(op) = super::iterator_call(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
     if let Some(op) = try_verify_sysroot_default_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }

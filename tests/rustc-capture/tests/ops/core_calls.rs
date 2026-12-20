@@ -914,11 +914,6 @@ fn refuses_unsupported_core_scalar_ops() {
             "lacks v2 layout",
         ),
         (
-            "size-of-range-missing-v2-layout",
-            "pub fn selected() -> usize { core::mem::size_of::<core::ops::Range<usize>>() }\n",
-            "lacks v2 layout",
-        ),
-        (
             "size-of-array-of-ref",
             "pub fn selected() -> usize { core::mem::size_of::<[&'static u64; 2]>() }\n",
             "unsupported core::mem::size_of type",

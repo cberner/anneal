@@ -26,6 +26,21 @@ use crate::{
     walker::{self, MAX_WALK_DEPTH, is_ordering_enum},
 };
 
+fn usize_range<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(*t.kind(), ty::Adt(adt, args)
+        if matches!(classify::core_range_kind(tcx, adt.did()),
+            Some(classify::CoreRangeKind::Range | classify::CoreRangeKind::Inclusive))
+            && args.len() == 1 && args[0].as_type() == Some(tcx.types.usize))
+}
+
+pub(super) fn range_iterator<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    usize_range(tcx, t)
+        || matches!(*t.kind(), ty::Adt(adt, args)
+            if ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref()
+                == Some("core::iter::adapters::rev::Rev")
+                && args.len() == 1 && args[0].as_type().is_some_and(|x| usize_range(tcx, x)))
+}
+
 fn is_range_usize(tcx: TyCtxt<'_>, t: Ty<'_>, include_to: bool) -> bool {
     let ty::Adt(adt, args) = *t.kind() else { return false };
     let core_rng = !adt.did().is_local()
@@ -121,13 +136,6 @@ fn size_of_arg_ok<'tcx>(tcx: TyCtxt<'tcx>, tenv: TypingEnv<'tcx>, t: Ty<'tcx>) -
     }
     match *t.kind() {
         ty::Tuple(ts) => ts.is_empty(),
-        ty::Adt(adt, args) if classify::is_core_range(tcx, adt.did()) => {
-            !(classify::core_range_kind(tcx, adt.did()) == Some(classify::CoreRangeKind::Range)
-                && args.len() == 1
-                && args[0]
-                    .as_type()
-                    .is_some_and(|x| matches!(x.kind(), ty::Uint(ty::UintTy::Usize))))
-        }
         ty::Adt(adt, args) if args.len() == 1 && classify::is_core_opt(tcx, adt.did()) => {
             args[0].as_type().is_some_and(|i| {
                 is_opt_scalar(i)
@@ -714,7 +722,24 @@ fn core_non_ptr_call_supported<'tcx>(
     const SC: &str = "term_call_core_scalar_cmp_mem_option";
     const SL: &str = "term_call_core_slice_ops";
     const AB: &str = "term_call_alloc_vec_box";
+    // Only count the concrete sysroot implementations captured by the
+    // closed iterator protocol. A local Iterator impl still needs analysis.
+    let core_impl = || {
+        matches!(ty::Instance::try_resolve(tcx, tenv, def, gargs),
+            Ok(Some(inst)) if matches!(inst.def, ty::InstanceKind::Item(d)
+                if Some(d.krate) == ctfe::sysroot_core_crate(tcx)))
+    };
     match path {
+        "core::ops::range::RangeInclusive::<Idx>::new" if is_usz(ta(0)?) => {
+            core_impl().then_some((SC, false))
+        }
+        "core::iter::traits::iterator::Iterator::rev" if usize_range(tcx, ta(0)?) => {
+            core_impl().then_some((SC, false))
+        }
+        "core::iter::traits::collect::IntoIterator::into_iter"
+        | "core::iter::traits::iterator::Iterator::next" if range_iterator(tcx, ta(0)?) => {
+            core_impl().then_some((SC, false))
+        }
         "core::slice::<impl [T]>::len" => slice_len_elem_ok(ta(0)?).then_some((SL, false)),
         "core::slice::<impl [T]>::is_empty"
         | "core::slice::<impl [T]>::split_at"
@@ -1537,8 +1562,13 @@ pub(super) fn walk_call<'tcx>(
             sp,
         );
     }
-    let trait_level = ctfe::core_or_alloc_def_path(tcx, did).as_deref()
-        == Some("core::cmp::PartialEq::ne")
+    let trait_level = matches!(
+        ctfe::core_or_alloc_def_path(tcx, did).as_deref(),
+        Some("core::cmp::PartialEq::ne"
+            | "core::iter::traits::iterator::Iterator::rev"
+            | "core::iter::traits::iterator::Iterator::next"
+            | "core::iter::traits::collect::IntoIterator::into_iter")
+    )
         || matches!(
             ctfe::core_or_alloc_def_path(tcx, did).as_deref(),
             Some(

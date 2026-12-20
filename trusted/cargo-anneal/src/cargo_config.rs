@@ -117,10 +117,11 @@ pub fn check_config_file(path: &Path, policy: CargoConfigPolicy) -> Result<(), S
 /// that change compilation semantics beyond what the Cargo shortcut reproduces.
 ///
 /// Fails closed on symlinks, non-regular files, oversized or non-UTF-8 files,
-/// unparseable TOML, and manifests defining `[profile.*]`, `[patch.*]`,
-/// `[replace]`, `[lints]`, or `[workspace.lints]` in any TOML spelling
-/// (standard tables, array-of-tables headers, quoted/escaped keys, dotted keys,
-/// or inline tables).
+/// unparseable TOML, and manifests defining `[patch.*]`, `[replace]`,
+/// `[lints]`, `[workspace.lints]`, or a `[profile.*]` key outside
+/// [`ADMITTED_PROFILE_KEYS`] in any TOML spelling (standard tables,
+/// array-of-tables headers, quoted/escaped keys, dotted keys, or inline
+/// tables).
 pub fn check_cargo_manifest_file(path: &Path) -> Result<(), String> {
     let text = read_regular_utf8_no_follow(path, MAX_MANIFEST_BYTES)?;
     check_cargo_manifest_text(&text)
@@ -368,9 +369,10 @@ fn scan_array<'a>(mut s: &'a str, expect_element: &mut bool) -> Result<ArrayScan
 }
 
 /// Check `Cargo.toml` manifest `text` for unsupported compilation-affecting
-/// sections and keys (`[profile.*]`, `[patch.*]`, `[replace]`, `[lints]`,
-/// `[workspace.lints]`, `cargo-features`, `package.forced-target`, and
-/// `package.default-target`) using a fail-closed TOML parser.
+/// sections and keys (`[profile.*]` keys outside `ADMITTED_PROFILE_KEYS`,
+/// `[patch.*]`, `[replace]`, `[lints]`, `[workspace.lints]`,
+/// `cargo-features`, `package.forced-target`, and `package.default-target`)
+/// using a fail-closed TOML parser.
 pub fn check_cargo_manifest_text(text: &str) -> Result<(), String> {
     if text.starts_with('\u{feff}') {
         return Err("byte-order mark".to_owned());
@@ -378,26 +380,90 @@ pub fn check_cargo_manifest_text(text: &str) -> Result<(), String> {
     ManifestParser::new(text).parse_document()
 }
 
-fn forbidden_manifest_section(path: &[String]) -> Option<&'static str> {
-    match path.first().map(String::as_str) {
-        Some("profile") => Some("table [profile]"),
-        Some("patch") => Some("table [patch]"),
-        Some("replace") => Some("table [replace]"),
-        Some("lints") => Some("table [lints]"),
+fn forbidden_manifest_section(path: &[String]) -> Option<String> {
+    let reason = match path.first().map(String::as_str) {
+        Some("profile") => return forbidden_profile_key(path),
+        Some("patch") => "table [patch]",
+        Some("replace") => "table [replace]",
+        Some("lints") => "table [lints]",
         Some("workspace") if path.get(1).map(String::as_str) == Some("lints") => {
-            Some("table [workspace.lints]")
+            "table [workspace.lints]"
         }
-        Some("cargo-features") => Some("key cargo-features"),
+        Some("cargo-features") => "key cargo-features",
         Some("package" | "project") if path.get(1).map(String::as_str) == Some("forced-target") => {
-            Some("key package.forced-target")
+            "key package.forced-target"
         }
         Some("package" | "project")
             if path.get(1).map(String::as_str) == Some("default-target") =>
         {
-            Some("key package.default-target")
+            "key package.default-target"
         }
-        _ => None,
+        _ => return None,
+    };
+    Some(reason.to_owned())
+}
+
+/// Keys that a `[profile.*]` table of a `Cargo.toml` manifest may set.
+///
+/// The Cargo shortcut never builds with a Cargo profile: it lowers the
+/// package to the same explicit compilation request as `--request`, so no
+/// profile setting reaches the verified build. A setting that changes what
+/// the program does in an ordinary Cargo build (`panic`, `overflow-checks`,
+/// `debug-assertions`, `rustflags`, `codegen-backend`, `trim-paths`) would
+/// therefore make the verified program differ from the one Cargo builds, and
+/// stays refused. These keys change only optimization, code generation,
+/// debug information, linking, or incremental caching, or (`inherits`) name
+/// the profile whose settings apply, which this check also reads when it is
+/// a table of the same manifest. Keys missing from this list, including ones
+/// later Cargo versions add, are refused.
+const ADMITTED_PROFILE_KEYS: [&str; 9] = [
+    "codegen-units",
+    "debug",
+    "incremental",
+    "inherits",
+    "lto",
+    "opt-level",
+    "rpath",
+    "split-debuginfo",
+    "strip",
+];
+
+/// Check one key path under the top-level `profile` table: `[profile]`,
+/// `[profile.<name>]`, its `package.<spec>` and `build-override` subtables,
+/// and their keys. Returns the refusal reason, naming the setting, for a key
+/// outside [`ADMITTED_PROFILE_KEYS`] or a path nested below such a key.
+fn forbidden_profile_key(path: &[String]) -> Option<String> {
+    // Index of the setting's key in `path`, or `None` for a table that only
+    // holds settings.
+    let key_index = match (path.len(), path.get(2).map(String::as_str)) {
+        (0..=2, _) => None,
+        (3 | 4, Some("package")) => None,
+        (_, Some("package")) => Some(4),
+        (3, Some("build-override")) => None,
+        (_, Some("build-override")) => Some(3),
+        _ => Some(2),
+    }?;
+    if path.len() == key_index + 1 && ADMITTED_PROFILE_KEYS.contains(&path[key_index].as_str()) {
+        return None;
     }
+    let shown: Vec<String> = path
+        .iter()
+        .map(|seg| {
+            if !seg.is_empty()
+                && seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                seg.clone()
+            } else {
+                format!("{seg:?}")
+            }
+        })
+        .collect();
+    Some(format!(
+        "key {}, a profile setting that the Cargo shortcut does not apply to the verified \
+         build; the admitted profile keys are {}",
+        shown.join("."),
+        ADMITTED_PROFILE_KEYS.join(", "),
+    ))
 }
 
 struct ManifestParser<'a> {
@@ -530,7 +596,7 @@ impl<'a> ManifestParser<'a> {
                 }
                 self.expect_eol()?;
                 if let Some(sec) = forbidden_manifest_section(&segs) {
-                    return Err(sec.to_owned());
+                    return Err(sec);
                 }
                 current_table = segs;
             } else {
@@ -544,7 +610,7 @@ impl<'a> ManifestParser<'a> {
                 let mut full = current_table.clone();
                 full.extend(key_segs);
                 if let Some(sec) = forbidden_manifest_section(&full) {
-                    return Err(sec.to_owned());
+                    return Err(sec);
                 }
                 self.parse_value(&full, 0)?;
                 self.expect_eol()?;
@@ -827,7 +893,7 @@ impl<'a> ManifestParser<'a> {
                     let mut child_path = parent_path.to_vec();
                     child_path.extend(key_segs);
                     if let Some(sec) = forbidden_manifest_section(&child_path) {
-                        return Err(sec.to_owned());
+                        return Err(sec);
                     }
                     self.parse_value(&child_path, depth)?;
                     self.skip_ws_comments_newlines()?;
@@ -1229,15 +1295,46 @@ mod tests {
                { file = \"CHANGELOG.md\", search = \"x\", replace = \"y\", \
                  profile = \"dev\", patch = \"p\", lints = \"l\" },\n\
              ]\n",
+            // Profile tables whose keys change only optimization, code
+            // generation, debug information, linking, or incremental caching.
+            "[package]\nname = \"x\"\n[profile.bench]\ndebug = true\n",
+            "[profile]\n[profile.release]\nopt-level = 3\nlto = \"fat\"\ncodegen-units = 1\n\
+             debug = \"line-tables-only\"\nsplit-debuginfo = \"packed\"\nstrip = true\n\
+             rpath = false\nincremental = false\n",
+            "[profile.fast]\ninherits = \"release\"\n\
+             [profile.fast.package.\"*\"]\nopt-level = \"s\"\n\
+             [profile.fast.build-override]\nopt-level = 0\n",
+            "profile.dev.package.foo.debug = 2\n",
+            "profile = { dev = { opt-level = 1, build-override = { debug = false } } }\n",
+            "[profile.dev]\npackage = { foo = { opt-level = 2 } }\n",
+            "[profile.dev]\n\"opt-level\" = 1\n'strip' = true\n",
+            "[profile.package]\ndebug = true\n[profile.build-override]\nopt-level = 1\n",
         ] {
             assert_eq!(check_cargo_manifest_text(text), Ok(()), "{text:?}");
         }
 
         for (text, expected) in [
-            ("[package]\nname = \"x\"\n[profile.dev]\npanic = \"abort\"\n", "table [profile]"),
-            ("[profile.release]\noverflow-checks = true\n", "table [profile]"),
-            ("profile.dev.panic = \"abort\"\n", "table [profile]"),
-            ("[\"\\u0070rofile\".dev]\npanic = \"abort\"\n", "table [profile]"),
+            ("[package]\nname = \"x\"\n[profile.dev]\npanic = \"abort\"\n", "key profile.dev.panic,"),
+            ("[profile.release]\noverflow-checks = true\n", "key profile.release.overflow-checks,"),
+            ("[profile.dev]\ndebug-assertions = false\n", "key profile.dev.debug-assertions,"),
+            ("[profile.dev]\nrustflags = [\"-Zub-checks\"]\n", "key profile.dev.rustflags,"),
+            ("[profile.dev]\ncodegen-backend = \"cranelift\"\n", "key profile.dev.codegen-backend,"),
+            ("[profile.dev]\ntrim-paths = \"all\"\n", "key profile.dev.trim-paths,"),
+            ("[profile.dev]\nfuture-key = 1\n", "key profile.dev.future-key,"),
+            ("profile.dev.panic = \"abort\"\n", "key profile.dev.panic,"),
+            ("[\"\\u0070rofile\".dev]\npanic = \"abort\"\n", "key profile.dev.panic,"),
+            ("[profile.dev]\n\"\\u0070anic\" = \"abort\"\n", "key profile.dev.panic,"),
+            ("profile = { dev = { panic = \"abort\" } }\n", "key profile.dev.panic,"),
+            ("[profile.dev.package.foo]\noverflow-checks = true\n", "key profile.dev.package.foo.overflow-checks,"),
+            ("[profile.dev.package.\"*\"]\npanic = \"abort\"\n", "key profile.dev.package.\"*\".panic,"),
+            ("[profile.dev.build-override]\ndebug-assertions = true\n", "key profile.dev.build-override.debug-assertions,"),
+            ("[profile.dev]\nopt-level.x = 1\n", "key profile.dev.opt-level.x,"),
+            ("[profile.dev]\ndebug = { x = 1 }\n", "key profile.dev.debug.x,"),
+            (
+                "[profile.dev.package.foo.build-override]\nopt-level = 1\n",
+                "key profile.dev.package.foo.build-override,",
+            ),
+            ("[profile.dev]\n\"a\\u001bb\" = 1\n", "key profile.dev.\"a\\u{1b}b\","),
             ("[patch.crates-io]\nfoo = { path = \"../foo\" }\n", "table [patch]"),
             ("[replace]\n\"foo:0.1.0\" = { path = \"../foo\" }\n", "table [replace]"),
             ("[lints.rust]\nunexpected_cfgs = \"allow\"\n", "table [lints]"),

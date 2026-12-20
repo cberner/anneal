@@ -205,11 +205,12 @@ fn cargo_shortcut_rejects_manifest_overrides_and_collects_nested_target_mod() {
     let proj = tempfile::tempdir().unwrap();
     let p = proj.path();
 
-    // Package `Cargo.toml` overrides (`[profile.*]`, `[patch.*]`, `[replace]`,
-    // `[lints]`, `package.{forced,default}-target`, and `cargo-features`) are
-    // rejected fail-closed.
+    // Package `Cargo.toml` overrides (`[profile.*]` settings that change
+    // program behavior, `[patch.*]`, `[replace]`, `[lints]`,
+    // `package.{forced,default}-target`, and `cargo-features`) are rejected
+    // fail-closed.
     for (idx, (tail, expected)) in [
-        ("[profile.dev]\npanic = \"abort\"\n", "table [profile]"),
+        ("[profile.dev]\npanic = \"abort\"\n", "key profile.dev.panic,"),
         ("[patch.crates-io]\nfoo = { path = \"../foo\" }\n", "table [patch]"),
         ("[replace]\n\"foo:0.1.0\" = { path = \"../foo\" }\n", "table [replace]"),
         ("[lints.rust]\nunexpected_cfgs = \"allow\"\n", "table [lints]"),
@@ -232,10 +233,11 @@ fn cargo_shortcut_rejects_manifest_overrides_and_collects_nested_target_mod() {
     .unwrap();
     bad(p, &cf_pkg, "ev-ov-cf", &[], "key cargo-features");
 
-    // Workspace-root `Cargo.toml` `[profile.*]` and `[workspace.lints]` are
-    // also rejected when distinct from the package manifest.
+    // Workspace-root `Cargo.toml` `[profile.*]` settings that change program
+    // behavior and `[workspace.lints]` are also rejected when distinct from
+    // the package manifest.
     for (idx, (ws_tail, expected)) in [
-        ("[profile.dev]\npanic = \"abort\"\n", "table [profile]"),
+        ("[profile.dev]\npanic = \"abort\"\n", "key profile.dev.panic,"),
         ("[workspace.lints.rust]\nwarnings = \"deny\"\n", "table [workspace.lints]"),
     ]
     .into_iter()
@@ -255,6 +257,33 @@ fn cargo_shortcut_rejects_manifest_overrides_and_collects_nested_target_mod() {
         .unwrap();
         bad(p, &mem, &format!("ev-wov{idx}"), &[], expected);
     }
+
+    // Profile tables whose keys change only optimization, code generation,
+    // or debug information are admitted, in the package manifest and in the
+    // workspace root, and leave the compilation request unchanged.
+    let plain = mk(p, "prof_plain/prof", "", &[("src/lib.rs", "pub fn f() {}\n")]);
+    let profiled = mk(
+        p,
+        "prof_pkg/prof",
+        "[profile.bench]\ndebug = true\n[profile.release]\nopt-level = 3\nlto = true\n",
+        &[("src/lib.rs", "pub fn f() {}\n")],
+    );
+    let ws_mem = mk(p, "prof_ws/prof", "workspace = \"../ws\"\n", &[("src/lib.rs", "pub fn f() {}\n")]);
+    std::fs::create_dir_all(p.join("prof_ws/ws")).unwrap();
+    std::fs::write(
+        p.join("prof_ws/ws/Cargo.toml"),
+        "[workspace]\nmembers = [\"../prof\"]\n[profile.dev]\ncodegen-units = 1\nstrip = true\n",
+    )
+    .unwrap();
+    // The requests differ only in `source_root`, the package directory.
+    let compilation = |r: serde_json::Value| {
+        let mut c = r["compilation"].clone();
+        assert!(c.as_object_mut().unwrap().remove("source_root").is_some(), "{r}");
+        c
+    };
+    let plain_req = compilation(req(p, &plain, "ev-prof-plain", &[]));
+    assert_eq!(compilation(req(p, &profiled, "ev-prof-pkg", &[])), plain_req);
+    assert_eq!(compilation(req(p, &ws_mem, "ev-prof-ws", &[])), plain_req);
 
     // Symlinked package `Cargo.toml` is rejected fail-closed.
     #[cfg(unix)]

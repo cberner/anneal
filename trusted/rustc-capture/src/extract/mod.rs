@@ -19,6 +19,7 @@ mod closures;
 mod drops;
 mod generics;
 mod places;
+mod report;
 mod rvalues;
 mod tb_meta;
 mod types;
@@ -42,6 +43,7 @@ pub(crate) use crate::mir_shared::{
     instance_path, is_core_maybe_uninit_adt, is_core_range, is_uninstantiated_callable,
     item_identity, local_def_shadowed_external_crate, sysroot_core_crate,
 };
+pub(crate) use report::Report;
 pub(crate) use types::{BodyDynInfo, check_trait_def_flags};
 pub use crate::mir_shared::{enum_id, struct_id};
 

@@ -788,6 +788,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
         unsize_seen: HashSet<(u32, ty::Ty<'tcx>)>,
         selected: Vec<ir::SelectedBody>,
         unsupported: Vec<ir::Unsupported>,
+        report: Option<Box<extract::Report>>,
     }
 
     impl<'tcx> LocalCaptureState<'_, 'tcx> {
@@ -898,6 +899,20 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
                         self.allow_foreign_exports,
                         self.aliasing_mode,
                     )
+                    .inspect_err(|_| {
+                        if let Some(report) = &mut self.report
+                            && (tcx.def_kind(target) == DefKind::Closure
+                                || extract::is_uninstantiated_callable(tcx, target.to_def_id()))
+                        {
+                            report.probe(
+                                tcx,
+                                &path,
+                                &body_ref,
+                                TypingEnv::fully_monomorphized(),
+                                self.aliasing_mode,
+                            );
+                        }
+                    })
                 }
             };
             match result {
@@ -1016,6 +1031,17 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
                     self.allow_foreign_exports,
                     self.aliasing_mode,
                 )
+                .inspect_err(|_| {
+                    if let Some(report) = &mut self.report {
+                        report.probe(
+                            tcx,
+                            &inst_path,
+                            &resolved.body,
+                            resolved.typing_env,
+                            self.aliasing_mode,
+                        );
+                    }
+                })
             };
             match extracted {
                 Ok((extracted, dyn_info)) => {
@@ -1214,6 +1240,17 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
                     self.allow_foreign_exports,
                     self.aliasing_mode,
                 )
+                .inspect_err(|_| {
+                    if let Some(report) = &mut self.report {
+                        report.probe(
+                            tcx,
+                            &path,
+                            &resolved.body,
+                            resolved.typing_env,
+                            self.aliasing_mode,
+                        );
+                    }
+                })
             });
             match extracted {
                 Ok((extracted, dyn_info)) => {
@@ -1270,6 +1307,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
         unsize_pairs: Vec::new(),
         unsize_seen: HashSet::new(),
         selected: Vec::new(),
+        report: args.report_unsupported.then(Box::default),
         unsupported,
     };
     let mut visited_callees: BTreeSet<u32> = BTreeSet::new();
@@ -1841,7 +1879,12 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
         return Err(Failure::compiler("late compiler diagnostics prohibit capture"));
     }
     if !state.unsupported.is_empty() {
-        return Err(Failure::unsupported_items(state.unsupported));
+        let mut failure = Failure::unsupported_items(state.unsupported);
+        if let Some(mut report) = state.report {
+            report.complete(tcx, &failure.unsupported);
+            failure.report = Some(report);
+        }
+        return Err(failure);
     }
     for (def, _, _) in &state.raw_bodies {
         ctfe::record_selected_body(def.to_def_id());

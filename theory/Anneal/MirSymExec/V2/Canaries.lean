@@ -32,7 +32,8 @@ preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
    and basic fail-closed negative canaries (Canaries 1–5).
 3. `Anneal.MirSymExec.V2.Canaries.CodecAndArith` — wire-codec LE/BE byte
    encode/decode, bit-packing, checked add + partial-tuple moves, and
-   unsupported-op negative canaries (Canaries 6–9, 17).
+   unsupported-op negative canaries (Canaries 6–9, 17), and a lossless
+   `u128::from` widening multiply (Canary 18).
 4. `Anneal.MirSymExec.V2.Canaries.MemoryAndStructs` — `SymMemV2` store +
    load-after-store, `StructVal`/`.zeroSized`/`.move` reject, and struct
    aggregate construction (Canaries 10, 11, 16).

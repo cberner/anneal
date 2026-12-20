@@ -42,12 +42,23 @@ open Anneal.LoopInvV2 Anneal.MirSymExec.V2
 @[expose] def u8Ty : MirTy := .int .i8 false
 @[expose] def u16Ty : MirTy := .int .i16 false
 @[expose] def u32Ty : MirTy := .int .i32 false
+@[expose] def u64Ty : MirTy := .int .i64 false
+@[expose] def u128Ty : MirTy := .int .i128 false
 @[expose] def arr2Ty : MirTy := .array u8Ty 2
 @[expose] def arr4Ty : MirTy := .array u8Ty 4
 @[expose] def arr12Ty : MirTy := .array u8Ty 12
 
 @[expose] def ptrMutU32Ty : MirTy := .rawPtr .mut u32Ty
 @[expose] def ptrConstU32Ty : MirTy := .rawPtr .shared u32Ty
+
+/-- The `u64` scalar whose bits are `n` modulo `2^64`, held in the 128-bit
+`BitVec` that every `ScalarVal` uses. -/
+@[expose] def u64Val (n : Nat) : Val :=
+  .scalar ⟨.i64, false, BitVec.ofNat 128 n⟩
+
+/-- The `u128` scalar whose bits are `n` modulo `2^128`. -/
+@[expose] def u128Val (n : Nat) : Val :=
+  .scalar ⟨.i128, false, BitVec.ofNat 128 n⟩
 
 end Anneal.MirSymExec.V2.Canaries
 

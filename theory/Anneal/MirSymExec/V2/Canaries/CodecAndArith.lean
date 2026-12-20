@@ -16,8 +16,9 @@ public import Anneal.MirSymExec.V2.Canaries.Common
 # Wire-Codec & Checked-Arithmetic Canaries (`Anneal.MirSymExec.V2.Canaries.CodecAndArith`)
 
 Exercises little- and big-endian byte codec encoding/decoding, tuple/cast/shift
-bit-packing, overflow-checked arithmetic with partial-tuple moves, and
-fail-closed unsupported-operation negative canaries (Canaries 6–9, 17).
+bit-packing, overflow-checked arithmetic with partial-tuple moves,
+fail-closed unsupported-operation negative canaries (Canaries 6–9, 17), and a
+lossless `u128::from` widening multiply verified for all inputs (Canary 18).
 -/
 
 public section
@@ -668,6 +669,328 @@ theorem canary_be_bytes_tree :
         [ .checkVal (.intToBytes .big .i16 false (.arg 0)) u16BytesTy
         , .checkVal (.intFromBytes .big .i16 false (.intToBytes .big .i16 false (.arg 0)))
             (.int .i16 false) ] .entry) := rfl
+
+/-! ## Canary 18: Lossless `u128::from` (`mul128_and_xor`)
+
+The body of
+
+```rust
+fn mul128_and_xor(lhs: u64, rhs: u64) -> u64 {
+    let product = u128::from(lhs) * u128::from(rhs);
+    (product as u64) ^ ((product >> 64) as u64)
+}
+```
+
+with overflow checks off. Each `u128::from` call evaluates to `.intFrom`, and
+for every pair of inputs the function returns the XOR of the two halves of the
+product (`canary_mul_xor_verified`). -/
+
+@[expose] def mulXorBody : Body :=
+  mkCanaryBody "canary::mul128_and_xor"
+    [u64Ty, u64Ty, u64Ty, u128Ty, u128Ty, u128Ty, u64Ty, u64Ty, u128Ty] 2
+    [ { statements := [.storageLive 3, .storageLive 4]
+        terminator := .coreCall (.intFrom .i64 false .i128 false)
+          [.copy ⟨1, []⟩] ⟨4, []⟩ (some 1) .continue_ }
+    , { statements := [.storageLive 5]
+        terminator := .coreCall (.intFrom .i64 false .i128 false)
+          [.copy ⟨2, []⟩] ⟨5, []⟩ (some 2) .continue_ }
+    , { statements :=
+          [ .assign ⟨3, []⟩ (.binaryOp .mul (.move ⟨4, []⟩) (.move ⟨5, []⟩))
+          , .storageDead 5
+          , .storageDead 4
+          , .storageLive 6
+          , .assign ⟨6, []⟩ (.cast .intToInt (.copy ⟨3, []⟩) u64Ty)
+          , .storageLive 7
+          , .storageLive 8
+          , .assign ⟨8, []⟩ (.binaryOp .shr (.copy ⟨3, []⟩)
+              (.constant ⟨.int .i32 true, .scalar (BitVec.ofNat 128 64)⟩))
+          , .assign ⟨7, []⟩ (.cast .intToInt (.move ⟨8, []⟩) u64Ty)
+          , .storageDead 8
+          , .assign ⟨0, []⟩ (.binaryOp .bitXor (.move ⟨6, []⟩) (.move ⟨7, []⟩))
+          , .storageDead 7
+          , .storageDead 6
+          , .storageDead 3 ]
+        terminator := .return_ } ]
+
+@[expose] def mxLhs : SymValV2 := .intFrom .i64 false .i128 false (.arg 0)
+@[expose] def mxRhs : SymValV2 := .intFrom .i64 false .i128 false (.arg 1)
+@[expose] def mxProd : SymValV2 := .binOp .mul mxLhs mxRhs
+@[expose] def mxLo : SymValV2 := .intCast u64Ty mxProd
+@[expose] def mxShr : SymValV2 :=
+  .binOp .shr mxProd (.conc (.scalar ⟨.i32, true, BitVec.ofNat 128 64⟩))
+@[expose] def mxHi : SymValV2 := .intCast u64Ty mxShr
+@[expose] def mxOut : SymValV2 := .binOp .bitXor mxLo mxHi
+
+theorem canary_mul_xor_tree :
+    symExecTreeV2 mulXorBody SymCutConfigV2.empty 24
+      (initSymFrameV2 0 mulXorBody) [] =
+      .ok (.ret u64Ty mxOut
+        [ .checkVal mxLhs u128Ty
+        , .checkVal mxRhs u128Ty
+        , .checkVal mxProd u128Ty
+        , .checkVal mxLo u64Ty
+        , .checkVal mxShr u128Ty
+        , .checkVal mxHi u64Ty
+        , .checkVal mxOut u64Ty ] .entry) := rfl
+
+/-- `u64::MAX * 3` is `0x2_ffff_ffff_ffff_fffd`; its halves
+`0xffff_ffff_ffff_fffd` and `2` XOR to `u64::MAX`. -/
+theorem canary_mul_xor_eval_max (cm : CallerMemory) :
+    mxOut.evalInMem [u64Val 18446744073709551615, u64Val 3] cm =
+      some (u64Val 18446744073709551615) := rfl
+
+/-- The golden-ratio constant `0x9e37_79b9_7f4a_7c15` times xxh3's
+`PRIME64_2`, `0xc2b2_ae3d_27d4_eb4f`. -/
+theorem canary_mul_xor_eval_constants (cm : CallerMemory) :
+    mxOut.evalInMem [u64Val 11400714819323198485, u64Val 14029467366897019727]
+      cm = some (u64Val 10221210923176330504) := rfl
+
+@[expose] def mulXorProg : Program := mkCanaryProg mulXorBody
+
+private theorem mx_mod_of_lt {a b : Nat} (h : a < b) : Nat.mod a b = a :=
+  Nat.mod_eq_of_lt h
+
+private theorem mx_toNat_ofNat {n : Nat} (h : n < Nat.pow 2 128) :
+    (BitVec.ofNat 128 n).toNat = n :=
+  mx_mod_of_lt (b := Nat.pow 2 128) h
+
+private theorem mx_toNat_ofNat_lt {n m : Nat} (h : n < m)
+    (h128 : n < Nat.pow 2 128) : (BitVec.ofNat 128 n).toNat < m := by
+  rw [mx_toNat_ofNat h128]
+  exact h
+
+private theorem mx_lt128 {n : Nat} (h : n < Nat.pow 2 64) :
+    n < Nat.pow 2 128 :=
+  Nat.lt_trans h (by decide)
+
+private theorem mx_mul_lt {x y : Nat} (hx : x < Nat.pow 2 64)
+    (hy : y < Nat.pow 2 64) : x * y < Nat.pow 2 64 * Nat.pow 2 64 :=
+  Nat.lt_of_le_of_lt (Nat.mul_le_mul_left x (Nat.le_of_lt hy))
+    (Nat.mul_lt_mul_of_pos_right hx (by decide))
+
+private theorem mx_mul_lt128 {x y : Nat} (hx : x < Nat.pow 2 64)
+    (hy : y < Nat.pow 2 64) : x * y < Nat.pow 2 128 :=
+  Nat.lt_of_lt_of_eq (mx_mul_lt hx hy)
+    (by decide : Nat.pow 2 64 * Nat.pow 2 64 = Nat.pow 2 128)
+
+private theorem mx_mod_lt (n : Nat) : Nat.mod n (Nat.pow 2 64) < Nat.pow 2 64 :=
+  Nat.mod_lt n (by decide)
+
+private theorem mx_div_lt {x y : Nat} (hx : x < Nat.pow 2 64)
+    (hy : y < Nat.pow 2 64) :
+    Nat.div (x * y) (Nat.pow 2 64) < Nat.pow 2 64 :=
+  nat_div_lt_of_lt_mul (mx_mul_lt hx hy)
+
+/-- `checkValV2` accepts an unsigned scalar whose payload is below the width's
+modulus. -/
+private theorem mx_checkVal (w : IntWidth) {n : Nat}
+    (h : n < intWidthModulus w) (h128 : n < Nat.pow 2 128) :
+    checkValV2 (.scalar ⟨w, false, BitVec.ofNat 128 n⟩) (.int w false) = true :=
+  checkValV2_int_iff.mpr
+    ⟨_, rfl, truncateBits_of_toNat_lt (mx_toNat_ofNat_lt h h128)⟩
+
+private theorem mxLhs_eval (x y : Nat) (hx : x < Nat.pow 2 64)
+    (cm : CallerMemory) :
+    mxLhs.evalInMem [u64Val x, u64Val y] cm = some (u128Val x) := by
+  change (match evalIntToIntCast (.scalar ⟨.i64, false, BitVec.ofNat 128 x⟩)
+      (.int .i128 false) with
+    | .ok res => some res
+    | .error _ => none) = some (u128Val x)
+  rw [evalIntToIntCast_unsigned]
+  dsimp only
+  rw [mx_toNat_ofNat (mx_lt128 hx), mx_mod_of_lt (b := intWidthModulus .i64) hx,
+    mx_mod_of_lt (b := intWidthModulus .i128) (mx_lt128 hx)]
+  rfl
+
+private theorem mxRhs_eval (x y : Nat) (hy : y < Nat.pow 2 64)
+    (cm : CallerMemory) :
+    mxRhs.evalInMem [u64Val x, u64Val y] cm = some (u128Val y) := by
+  change (match evalIntToIntCast (.scalar ⟨.i64, false, BitVec.ofNat 128 y⟩)
+      (.int .i128 false) with
+    | .ok res => some res
+    | .error _ => none) = some (u128Val y)
+  rw [evalIntToIntCast_unsigned]
+  dsimp only
+  rw [mx_toNat_ofNat (mx_lt128 hy), mx_mod_of_lt (b := intWidthModulus .i64) hy,
+    mx_mod_of_lt (b := intWidthModulus .i128) (mx_lt128 hy)]
+  rfl
+
+private theorem mx_int_ofNat_mul (m n : Nat) :
+    Int.ofNat m * Int.ofNat n = Int.ofNat (m * n) :=
+  rfl
+
+private theorem mxProd_eval (x y : Nat) (hx : x < Nat.pow 2 64)
+    (hy : y < Nat.pow 2 64) (cm : CallerMemory) :
+    mxProd.evalInMem [u64Val x, u64Val y] cm = some (u128Val (x * y)) := by
+  change (match mxLhs.evalInMem [u64Val x, u64Val y] cm with
+    | none => none
+    | some lv =>
+      match mxRhs.evalInMem [u64Val x, u64Val y] cm with
+      | none => none
+      | some rv => valBinOp? .mul lv rv) = _
+  rw [mxLhs_eval x y hx, mxRhs_eval x y hy]
+  dsimp only [valBinOp?, u128Val]
+  rw [evalBinOp_mul_eq,
+    decodeScalar_unsigned_of_lt (w := .i128)
+      (mx_toNat_ofNat_lt (m := intWidthModulus .i128) (mx_lt128 hx)
+        (mx_lt128 hx)),
+    decodeScalar_unsigned_of_lt (w := .i128)
+      (mx_toNat_ofNat_lt (m := intWidthModulus .i128) (mx_lt128 hy)
+        (mx_lt128 hy)),
+    mx_toNat_ofNat (mx_lt128 hx), mx_toNat_ofNat (mx_lt128 hy),
+    mx_int_ofNat_mul]
+  dsimp only
+  apply congrArg (fun b => some (Val.scalar ⟨.i128, false, b⟩))
+  apply bitVec_eq_of_toNat_eq
+  rw [truncateBits_bvOfInt_ofNat_toNat, mx_toNat_ofNat (mx_mul_lt128 hx hy)]
+  exact mx_mod_of_lt (b := intWidthModulus .i128) (mx_mul_lt128 hx hy)
+
+private theorem mxLo_eval (x y : Nat) (hx : x < Nat.pow 2 64)
+    (hy : y < Nat.pow 2 64) (cm : CallerMemory) :
+    mxLo.evalInMem [u64Val x, u64Val y] cm =
+      some (u64Val (Nat.mod (x * y) (Nat.pow 2 64))) := by
+  change (match mxProd.evalInMem [u64Val x, u64Val y] cm with
+    | some v => valIntCast? u64Ty v
+    | none => none) = _
+  rw [mxProd_eval x y hx hy]
+  dsimp only [valIntCast?, u128Val, u64Ty]
+  rw [evalIntToIntCast_unsigned]
+  dsimp only
+  rw [mx_toNat_ofNat (mx_mul_lt128 hx hy),
+    mx_mod_of_lt (b := intWidthModulus .i128) (mx_mul_lt128 hx hy)]
+  rfl
+
+private theorem mxShr_eval (x y : Nat) (hx : x < Nat.pow 2 64)
+    (hy : y < Nat.pow 2 64) (cm : CallerMemory) :
+    mxShr.evalInMem [u64Val x, u64Val y] cm =
+      some (u128Val (Nat.div (x * y) (Nat.pow 2 64))) := by
+  change (match mxProd.evalInMem [u64Val x, u64Val y] cm with
+    | none => none
+    | some lv =>
+      match (SymValV2.conc (.scalar ⟨.i32, true, BitVec.ofNat 128 64⟩)
+          ).evalInMem [u64Val x, u64Val y] cm with
+      | none => none
+      | some rv => valBinOp? .shr lv rv) = _
+  rw [mxProd_eval x y hx hy, SymValV2.evalInMem_conc]
+  dsimp only [valBinOp?, u128Val]
+  rw [evalBinOp_shr_unsigned_of_decode_eq .i128 .i32 true
+    (mx_toNat_ofNat_lt (m := intWidthModulus .i128) (mx_mul_lt128 hx hy)
+      (mx_mul_lt128 hx hy)) (by rfl)]
+  dsimp only
+  rw [mx_toNat_ofNat (mx_mul_lt128 hx hy)]
+  change some (Val.scalar ⟨.i128, false,
+    BitVec.ofNat 128 (Nat.shiftRight (x * y) 64)⟩) = _
+  have hS : Nat.shiftRight (x * y) 64 = Nat.div (x * y) (Nat.pow 2 64) :=
+    Nat.shiftRight_eq_div_pow (x * y) 64
+  rw [hS]
+
+private theorem mxHi_eval (x y : Nat) (hx : x < Nat.pow 2 64)
+    (hy : y < Nat.pow 2 64) (cm : CallerMemory) :
+    mxHi.evalInMem [u64Val x, u64Val y] cm =
+      some (u64Val (Nat.div (x * y) (Nat.pow 2 64))) := by
+  change (match mxShr.evalInMem [u64Val x, u64Val y] cm with
+    | some v => valIntCast? u64Ty v
+    | none => none) = _
+  rw [mxShr_eval x y hx hy]
+  dsimp only [valIntCast?, u128Val, u64Ty]
+  rw [evalIntToIntCast_unsigned]
+  dsimp only
+  rw [mx_toNat_ofNat (mx_lt128 (mx_div_lt hx hy)),
+    mx_mod_of_lt (b := intWidthModulus .i128) (mx_lt128 (mx_div_lt hx hy)),
+    mx_mod_of_lt (b := intWidthModulus .i64) (mx_div_lt hx hy)]
+  rfl
+
+/-- What `mul128_and_xor(x, y)` returns for `x` and `y` below `2^64`: the XOR
+of the low and the high 64-bit halves of their 128-bit product. -/
+@[expose] def mulXorSpec (x y : Nat) : Nat :=
+  Nat.xor (Nat.mod (x * y) (Nat.pow 2 64)) (Nat.div (x * y) (Nat.pow 2 64))
+
+private theorem mulXorSpec_lt (x y : Nat) (hx : x < Nat.pow 2 64)
+    (hy : y < Nat.pow 2 64) : mulXorSpec x y < Nat.pow 2 64 :=
+  Anneal.NatBitwise.xor_lt_two_pow (mx_mod_lt (x * y)) (mx_div_lt hx hy)
+
+private theorem mxOut_eval (x y : Nat) (hx : x < Nat.pow 2 64)
+    (hy : y < Nat.pow 2 64) (cm : CallerMemory) :
+    mxOut.evalInMem [u64Val x, u64Val y] cm =
+      some (u64Val (mulXorSpec x y)) := by
+  change (match mxLo.evalInMem [u64Val x, u64Val y] cm with
+    | none => none
+    | some lv =>
+      match mxHi.evalInMem [u64Val x, u64Val y] cm with
+      | none => none
+      | some rv => valBinOp? .bitXor lv rv) = _
+  rw [mxLo_eval x y hx hy, mxHi_eval x y hx hy]
+  dsimp only [valBinOp?, u64Val]
+  have hLo := mx_lt128 (mx_mod_lt (x * y))
+  have hHi := mx_lt128 (mx_div_lt hx hy)
+  rw [evalBinOp_bitXor_eq .i64 false _ _
+    (mx_toNat_ofNat_lt (mx_mod_lt (x * y)) hLo)
+    (mx_toNat_ofNat_lt (mx_div_lt hx hy) hHi)]
+  dsimp only
+  rw [mx_toNat_ofNat hLo, mx_toNat_ofNat hHi]
+  change some (Val.scalar ⟨.i64, false,
+    truncateBits .i64 (BitVec.ofNat 128 (mulXorSpec x y))⟩) = _
+  rw [truncateBits_of_toNat_lt (w := .i64)
+    (mx_toNat_ofNat_lt (mulXorSpec_lt x y hx hy)
+      (mx_lt128 (mulXorSpec_lt x y hx hy)))]
+
+/-- `mul128_and_xor(x, y)` returns `mulXorSpec x y` for every pair of `u64`
+inputs `x` and `y`, by the symbolic tree of `canary_mul_xor_tree` and the
+soundness of symbolic execution (`symExecV2_exact_of_tree`). -/
+theorem canary_mul_xor_verified (q : Query) (x y : Nat)
+    (hx : x < Nat.pow 2 64) (hy : y < Nat.pow 2 64)
+    (hValid : ValidEntryArgsV2 mulXorBody q)
+    (hArgs : q.args = [u64Val x, u64Val y]) :
+    WellFormedV2 (entryProgForBody mulXorProg 0) q ∧
+    BehaviorV2 (entryProgForBody mulXorProg 0) q
+      (.returned ⟨u64Val (mulXorSpec x y), q.callerMem⟩) ∧
+    SatisfiesPostV2 (entryProgForBody mulXorProg 0) q
+      (fun o => o = .returned ⟨u64Val (mulXorSpec x y), q.callerMem⟩) := by
+  have hArgLen : ∀ k, k < mulXorBody.argumentCount →
+      ∃ w, Trusted.MirSemantics.getElem? q.args k = some w := by
+    intro k hk
+    cases k with
+    | zero => rw [hArgs]; exact ⟨u64Val x, rfl⟩
+    | succ k1 =>
+      cases k1 with
+      | zero => rw [hArgs]; exact ⟨u64Val y, rfl⟩
+      | succ k2 =>
+        exact False.elim (Nat.not_lt_zero k2
+          (Nat.lt_of_succ_lt_succ (Nat.lt_of_succ_lt_succ hk)))
+  have hP := mx_mul_lt128 hx hy
+  have hD := mx_div_lt hx hy
+  have hM := mx_mod_lt (x * y)
+  have hS := mulXorSpec_lt x y hx hy
+  have hOut : mxOut.evalInMem q.args q.callerMem =
+      some (u64Val (mulXorSpec x y)) := by
+    rw [hArgs]; exact mxOut_eval x y hx hy q.callerMem
+  exact symExecV2_exact_of_tree
+    (p := mulXorProg) (defId := 0) (body := mulXorBody) (q := q)
+    (out := .returned ⟨u64Val (mulXorSpec x y), q.callerMem⟩)
+    (onCutBlock := fun _ _ _ => False)
+    (onCutCall := fun _ _ _ _ _ _ => False)
+    rfl (by decide) hValid rfl hArgLen canary_mul_xor_tree
+    (fun _ _ _ h => False.elim h) (fun _ _ _ _ _ _ h => False.elim h)
+    (SymTreeHoldsV2.ret_entry
+      ⟨⟨_, by rw [hArgs]; exact mxLhs_eval x y hx q.callerMem,
+          mx_checkVal .i128 (mx_lt128 hx) (mx_lt128 hx)⟩,
+        ⟨_, by rw [hArgs]; exact mxRhs_eval x y hy q.callerMem,
+          mx_checkVal .i128 (mx_lt128 hy) (mx_lt128 hy)⟩,
+        ⟨_, by rw [hArgs]; exact mxProd_eval x y hx hy q.callerMem,
+          mx_checkVal .i128 hP hP⟩,
+        ⟨_, by rw [hArgs]; exact mxLo_eval x y hx hy q.callerMem,
+          mx_checkVal .i64 hM (mx_lt128 hM)⟩,
+        ⟨_, by rw [hArgs]; exact mxShr_eval x y hx hy q.callerMem,
+          mx_checkVal .i128 (mx_lt128 hD) (mx_lt128 hD)⟩,
+        ⟨_, by rw [hArgs]; exact mxHi_eval x y hx hy q.callerMem,
+          mx_checkVal .i64 hD (mx_lt128 hD)⟩,
+        ⟨_, hOut, mx_checkVal .i64 hS (mx_lt128 hS)⟩, trivial⟩
+      hValid.1 hOut rfl rfl rfl)
+
+/-- `.intFrom` is undefined on an argument whose scalar width is not the
+source width, as `execIntFrom` faults. -/
+theorem canary_intFrom_wrong_width (cm : CallerMemory) :
+    mxLhs.evalInMem [.scalar ⟨.i32, false, BitVec.ofNat 128 7⟩] cm = none := rfl
 
 end Anneal.MirSymExec.V2.Canaries
 

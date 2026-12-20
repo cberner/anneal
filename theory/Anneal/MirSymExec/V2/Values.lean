@@ -40,7 +40,8 @@ predicate `SymTreeHoldsV2` for `Anneal.MirSymExec.V2`:
 2. **Mutual `SymMemV2` & `SymValV2`:** Symbolic memory terms (`.entry`,
    `.store mem ptr ty val`) paired with pure symbolic value terms (including
    `.structVal`, `.ptrAdd`, `.load`, `.ptrToPtr`, `.sliceLen`,
-   `.sliceConstElemPtr`, `.sliceDynElemPtr`, and `.discriminant`).
+   `.sliceConstElemPtr`, `.sliceDynElemPtr`, `.discriminant`, and
+   `.intFrom`).
 3. **`BinTree` Symbolic Frames & Multi-Branch Trees (`SymFrameV2`,
    `SymTreeV2`):** `O(log N)` balanced local frames plus `.splitInt`
    multi-branch switch DAG nodes and `(frame, mem)` modular cutpoints.
@@ -1216,6 +1217,11 @@ mutual
         (off minLen : Nat) (fromEnd : Bool)
     | sliceDynElemPtr (mem : SymMemV2) (elemTy : MirTy) (slice idx : SymValV2)
     | discriminant (srcTy dstTy : MirTy) (inner : SymValV2)
+    /-- `<$large as From<$small>>::from` on `inner`, with
+    `$small = .int srcWidth srcSigned` and `$large = .int dstWidth dstSigned`
+    (`CoreCallOp.intFrom`, evaluated by `valIntFrom?`). -/
+    | intFrom (srcWidth : IntWidth) (srcSigned : Bool) (dstWidth : IntWidth)
+        (dstSigned : Bool) (inner : SymValV2)
 end
 
 /-- Total boolean negation on `Val` with explicit arms (`0` `_sparseCasesOn`).
@@ -1528,6 +1534,19 @@ initialized values (`0` `_sparseCasesOn`). -/
   | .ok (dVal, _, _) => some dVal
   | .error _ => none
 
+/-- Total `CoreCallOp.intFrom` evaluator on `Val`: the trusted
+`execIntFrom` applied to one argument of type `.int srcWidth srcSigned` with
+destination type `.int dstWidth dstSigned`. It is `none` exactly when
+`execIntFrom` fails: an unadmitted width pair, or a value that is not a scalar
+of the source width and signedness. -/
+@[expose] noncomputable def valIntFrom? (srcWidth : IntWidth)
+    (srcSigned : Bool) (dstWidth : IntWidth) (dstSigned : Bool) (v : Val) :
+    Option Val :=
+  match execIntFrom srcWidth srcSigned dstWidth dstSigned
+      [(.int srcWidth srcSigned, v)] (.int dstWidth dstSigned) with
+  | .ok res => some res
+  | .error _ => none
+
 /-- Simultaneous evaluator for `SymMemV2` and `SymValV2` over `args` and an
 entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
 `_sparseCasesOn`). -/
@@ -1643,6 +1662,10 @@ entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
     (fun srcTy dstTy _ ih =>
       match ih with
       | some v => valDiscriminant? srcTy dstTy v
+      | none => none)
+    (fun sw ss dw ds _ ih =>
+      match ih with
+      | some v => valIntFrom? sw ss dw ds v
       | none => none)
     (some [])
     (fun _ _ ihH ihT =>
@@ -1766,6 +1789,10 @@ entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
     (fun srcTy dstTy _ ih =>
       match ih with
       | some v => valDiscriminant? srcTy dstTy v
+      | none => none)
+    (fun sw ss dw ds _ ih =>
+      match ih with
+      | some v => valIntFrom? sw ss dw ds v
       | none => none)
     (some [])
     (fun _ _ ihH ihT =>
@@ -1897,6 +1924,8 @@ private noncomputable def symValListEvalRaw (args : List Val)
           | some iVal => valSliceDynElemPtr? mState elemTy sVal iVal)
     (fun srcTy dstTy _ ih =>
       match ih with | some v => valDiscriminant? srcTy dstTy v | none => none)
+    (fun sw ss dw ds _ ih =>
+      match ih with | some v => valIntFrom? sw ss dw ds v | none => none)
     (some [])
     (fun _ _ ihH ihT =>
       match ihH with
@@ -2250,7 +2279,8 @@ theorem symMemEvalFrom_callerScope (args : List Val) (cm : CallerMemory)
       (fun _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ => trivial)
       (fun _ _ _ _ => trivial) (fun _ _ => trivial)
       (fun _ _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ _ _ => trivial)
-      (fun _ _ _ _ => trivial) trivial (fun _ _ _ _ => trivial)
+      (fun _ _ _ _ => trivial) (fun _ _ _ _ _ _ => trivial) trivial
+      (fun _ _ _ _ => trivial)
   exact fun {m memState} h => hGen m memState h
 
 /-- Every memory state produced by `SymMemV2.eval` satisfies

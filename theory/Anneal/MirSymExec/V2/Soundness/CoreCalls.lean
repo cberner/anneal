@@ -38,7 +38,7 @@ public section
 Pass-1 (`0` `._unsafe_rec`, `0` `_sparseCasesOn`, `0` `AST_REC`,
 `{propext}`-only) core-call admission predicate (`isSymSupportedCoreCallV2`)
 and soundness theorem (`symEvalCoreCallV2_sound`) covering byte codecs,
-`.sliceLen`, `.ptrAdd`, and `.memSizeOf`.
+`.sliceLen`, `.ptrAdd`, `.memSizeOf`, and `.intFrom`.
 -/
 
 namespace Anneal.MirSymExec.V2
@@ -82,7 +82,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .numFromLe _ _ => false
   | .numToBe _ _ => false
   | .numFromBe _ _ => false
-  | .intFrom _ _ _ _ => false
+  | .intFrom _ _ _ _ => true
   | .intTryFrom _ _ _ _ => false
   | .numNextPowerOfTwo _ _ => false
   | .numIsPowerOfTwo _ => false
@@ -693,6 +693,56 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
               dsimp only
               rw [hBl]
               rfl
+  | intFrom sw ss dw ds =>
+    dsimp only [symEvalCoreCallV2] at hCore
+    cases typedArgs with
+    | nil => cases hCore
+    | cons p rest =>
+      cases rest with
+      | cons _ _ => cases hCore
+      | nil =>
+        let (argTy, argSv) := p
+        dsimp only at hCore
+        cases hCond : (intFromPairAdmitted sw ss dw ds &&
+            symMirTyEq argTy (.int sw ss) && symMirTyEq dstTy (.int dw ds)) with
+        | false => rw [hCond, ite_bool_false rfl] at hCore; cases hCore
+        | true =>
+          rw [hCond, ite_bool_true rfl] at hCore; cases hCore
+          have hArgTy : argTy = .int sw ss :=
+            symMirTyEq_sound (symBoolAndRight (symBoolAndLeft hCond))
+          have hDstTy : dstTy = .int dw ds :=
+            symMirTyEq_sound (symBoolAndRight hCond)
+          subst hArgTy; subst hDstTy
+          rw [SymValV2.evalFrom_intFrom] at hEv
+          cases hEvA : argSv.evalFrom args base with
+          | none => rw [hEvA] at hEv; cases hEv
+          | some av =>
+            rw [hEvA] at hEv
+            have hExecOk : execIntFrom sw ss dw ds [(.int sw ss, av)]
+                (.int dw ds) = .ok resVal := by
+              dsimp only [valIntFrom?] at hEv
+              cases hX : execIntFrom sw ss dw ds [(.int sw ss, av)]
+                  (.int dw ds) with
+              | error _ => rw [hX] at hEv; cases hEv
+              | ok r => rw [hX] at hEv; cases hEv; rfl
+            refine ⟨rfl, [av], ?_, ?_⟩
+            · change (match argSv.evalFrom args base with
+                | none => none
+                | some vh => some [vh]) = some [av]
+              rw [hEvA]
+            · intro typedVals hArgVs hTys
+              cases typedVals with
+              | nil => cases hArgVs
+              | cons tv restT =>
+                cases restT with
+                | cons _ _ => injection hArgVs with _ hRest; cases hRest
+                | nil =>
+                  cases tv with
+                  | mk t0 v0 =>
+                    injection hArgVs with hV0 _
+                    injection hTys with hT0 _
+                    subst hV0; subst hT0
+                    exact hExecOk
   | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
   | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
@@ -704,7 +754,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | numLeadingZeros _ _ | numCountOnes _ _
   | numTrailingZeros _ _ | numCountZeros _ _ | numSwapBytes _ _
   | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
-  | numFromBe _ _ | intFrom _ _ _ _ | intTryFrom _ _ _ _
+  | numFromBe _ _ | intTryFrom _ _ _ _
   | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | memReplace _
@@ -1863,7 +1913,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
           | intFromBytes _ _ _ _ | tuple _ | structVal _ _ | array _
           | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _ | sliceLen _
           | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
-          | discriminant _ _ _ => cases hCore
+          | discriminant _ _ _ | intFrom _ _ _ _ _ => cases hCore
         | bool | int _ _ | unit | never | char | str | ordering | enum _
         | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _
         | box _ | rangeTo _ | rangeFrom _ | range _ | option _

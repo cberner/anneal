@@ -64,6 +64,7 @@ symbolic `.tuple` or `.structVal` (`0` `_sparseCasesOn`). -/
     some (.projField idx (.sliceConstElemPtr m e s o ml fe))
   | .sliceDynElemPtr m e s i => some (.projField idx (.sliceDynElemPtr m e s i))
   | .discriminant s d x => some (.projField idx (.discriminant s d x))
+  | .intFrom sw ss dw ds x => some (.projField idx (.intFrom sw ss dw ds x))
 
 /-- Construct a symbolic array element projection, simplifying directly when
 `sv` is a symbolic `.array` of length `len` (`0` `_sparseCasesOn`). -/
@@ -91,6 +92,8 @@ symbolic `.tuple` or `.structVal` (`0` `_sparseCasesOn`). -/
     some (.projIndex len idx (.sliceConstElemPtr m e s o ml fe))
   | .sliceDynElemPtr m e s i => some (.projIndex len idx (.sliceDynElemPtr m e s i))
   | .discriminant s d x => some (.projIndex len idx (.discriminant s d x))
+  | .intFrom sw ss dw ds x =>
+    some (.projIndex len idx (.intFrom sw ss dw ds x))
 
 /-- Build `n` optional `.projField` slots starting at `start` for splitting an
 opaque tuple `SymValV2` into a `.partialTuple` slot. -/
@@ -122,6 +125,7 @@ opaque tuple `SymValV2` into a `.partialTuple` slot. -/
   | .sliceConstElemPtr _ _ _ _ _ _ => none
   | .sliceDynElemPtr _ _ _ _ => none
   | .discriminant _ _ _ => none
+  | .intFrom _ _ _ _ _ => none
 
 /-- Project a symbolic value through a static `.field`/`.constantIndex` chain
 matching `projectValFieldV2`. -/
@@ -376,6 +380,14 @@ matching `projectValFieldV2`. -/
           else none
       else none
     | _ :: _ => none
+  | .intFrom sw ss dw ds =>
+    match typedArgs with
+    | [(argTy, argSv)] =>
+      if intFromPairAdmitted sw ss dw ds && symMirTyEq argTy (.int sw ss) &&
+          symMirTyEq dstTy (.int dw ds) then
+        some (.intFrom sw ss dw ds argSv, [])
+      else none
+    | [] | _ :: _ :: _ => none
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .sliceIndexRange _ _
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
@@ -389,7 +401,7 @@ matching `projectValFieldV2`. -/
   | .numLeadingZeros _ _ | .numCountOnes _ _
   | .numTrailingZeros _ _ | .numCountZeros _ _ | .numSwapBytes _ _
   | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
-  | .numFromBe _ _ | .intFrom _ _ _ _ | .intTryFrom _ _ _ _
+  | .numFromBe _ _ | .intTryFrom _ _ _ _
   | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
   | .memReplace _
@@ -541,7 +553,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .intFromBytes _ _ _ _ | .tuple _ | .structVal _ _ | .array _
   | .ptrAdd _ _ _ _ | .load _ _ _ | .ptrToPtr _ _ _ | .sliceLen _
   | .sliceConstElemPtr _ _ _ _ _ _ | .sliceDynElemPtr _ _ _ _
-  | .discriminant _ _ _ => none
+  | .discriminant _ _ _ | .intFrom _ _ _ _ _ => none
 
 /-- Symbolically evaluate payload-enum (`.adtEnum`) Option core calls
 (`Option::{is_some, is_none, take, unwrap}`) against `mem`, returning

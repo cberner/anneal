@@ -48,7 +48,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp
 open Anneal.LoopInvV2 Anneal.SccSharding
 
 /-- One `.coreCall` step for `.int{To,From}{Le,Be,Ne}Bytes`, `.sliceLen`,
-`.ptrAdd`, or `.memSizeOf` on a single-frame state. -/
+`.ptrAdd`, `.memSizeOf`, or `.intFrom` on a single-frame state. -/
 private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : BasicBlock}
     {defId : DefId} {b i : Nat} {l l1 l2 : List LocalSlot}
     {cm : CallerMemory} {m : MemoryState} {op : CoreCallOp}

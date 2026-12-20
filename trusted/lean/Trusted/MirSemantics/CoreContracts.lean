@@ -1773,14 +1773,39 @@ noncomputable def evalAtomicRmwIntVal (op : AtomicRmwBinOp) (w : IntWidth)
 
 /-- Execute a `CoreContracts` operation returning `CoreCallOutcome`, so the
 safe unconditional panics of `sliceIndexRange`, `sliceIndexRangeFrom`,
-`sliceSplitAt`, `optionUnwrap` on `None`, and primitive integer `cmpClamp` when
-`min > max` return `.panicked`, while structural and UB errors return `.fault`.
+`sliceSplitAt`, `optionUnwrap` on `None`, `resultUnwrap` on `Err`, and
+primitive integer `cmpClamp` when `min > max` return `.panicked`, while
+structural and UB errors return `.fault`.
 Every other operation lifts `execCoreContractOpInfallible` via
 `CoreCallOutcome.ofExcept`.
 
 - `Option::unwrap` follows `library/core/src/option.rs:1010-1015,2251-2253`
   (`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
   `match self { Some(val) => val, None => unwrap_failed() }`
+- `Result::unwrap` follows `library/core/src/result.rs:1227-1235,1871-1873`
+  (same pin). `okTy` and `errTy` must be reference-free plain data
+  (`isSupportedV2DataTy`), so the moved-out value needs no validity check
+  beyond `checkValV2`. `unwrap_failed` only formats `error` into the panic
+  message; the capture admits an `errTy` only when that `Debug` impl is a
+  `core` derive on plain data.
+
+  ```rust
+  pub fn unwrap(self) -> T
+  where
+      E: fmt::Debug,
+  {
+      match self {
+          Ok(t) => t,
+          Err(e) => unwrap_failed("called `Result::unwrap()` on an `Err` value", &e),
+      }
+  }
+  ```
+
+  ```rust
+  fn unwrap_failed(msg: &str, error: &dyn fmt::Debug) -> ! {
+      panic!("{msg}: {error:?}");
+  }
+  ```
 - `<int as Ord>::clamp` follows `library/core/src/cmp.rs:2016-2031,2080`
   (same pin):
   `const_assert!(min <= max, ...); if self < min { min } else if self > max { max } else { self }` -/
@@ -1876,8 +1901,19 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       .ok (.scalar hiSv) m
     else
       .ok (.scalar vSv) m
+  | .resultUnwrap okTy errTy, [(.adtEnum _ vs, .adtVal i p)] =>
+    if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
+        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then
+      .fault .unsupported
+    else
+      match i, p with
+      | 0, .tuple [v] =>
+        if !checkValV2 v okTy then .fault .undefined else .ok v m
+      | 1, .tuple [e] =>
+        if !checkValV2 e errTy then .fault .undefined else .panicked
+      | _, _ => .fault .undefined
   | .sliceIndexRange _ _, _ | .sliceIndexRangeFrom _ _, _
-  | .optionUnwrap _, _ | .cmpClamp _ _, _ =>
+  | .optionUnwrap _, _ | .cmpClamp _ _, _ | .resultUnwrap _ _, _ =>
     .fault .unsupported
   | _, _ =>
     CoreCallOutcome.ofExcept (execCoreContractOpInfallible m op args dstTy)

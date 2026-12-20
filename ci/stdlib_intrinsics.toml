@@ -2011,6 +2011,12 @@ reason = "tier1_candidate"
 note = "Pure lossless integer From/Into conversion; candidate for Tier-1 0-TCB MIR lowering."
 
 [[excluded]]
+lean_ctor = "intTryFrom"
+rust_variant = "IntTryFrom"
+reason = "tier1_candidate"
+note = "Pure checked integer TryFrom/TryInto conversion; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
 lean_ctor = "numNextPowerOfTwo"
 rust_variant = "NumNextPowerOfTwo"
 reason = "tier1_candidate"
@@ -2423,3 +2429,9 @@ lean_ctor = "resultIsErr"
 rust_variant = "ResultIsErr"
 reason = "tier1_candidate"
 note = "core::result::Result::is_err discriminant predicate; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "resultUnwrap"
+rust_variant = "ResultUnwrap"
+reason = "tier1_candidate"
+note = "core::result::Result::unwrap for TryFromIntError errors; candidate for Tier-1 MIR lowering."

@@ -83,6 +83,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .numToBe _ _ => false
   | .numFromBe _ _ => false
   | .intFrom _ _ _ _ => false
+  | .intTryFrom _ _ _ _ => false
   | .numNextPowerOfTwo _ _ => false
   | .numIsPowerOfTwo _ => false
   | .numOverflowingAdd _ _ => false
@@ -230,6 +231,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .spinLoop => false
   | .resultIsOk _ _ => false
   | .resultIsErr _ _ => false
+  | .resultUnwrap _ _ => false
   | .cellNew _ => false
   | .cellAsPtr _ => false
   | .cellGet _ => false
@@ -695,7 +697,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | numLeadingZeros _ _ | numCountOnes _ _
   | numTrailingZeros _ _ | numCountZeros _ _ | numSwapBytes _ _
   | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
-  | numFromBe _ _ | intFrom _ _ _ _
+  | numFromBe _ _ | intFrom _ _ _ _ | intTryFrom _ _ _ _
   | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | memReplace _
@@ -762,7 +764,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | atomicFetchOr _ | atomicFetchXor _ | atomicFetchMax _
   | atomicFetchMin _ | atomicAsPtr _ | atomicGetMut _ | atomicIntoInner _
   | atomicFence | atomicCompilerFence | spinLoop
-  | resultIsOk _ _ | resultIsErr _ _
+  | resultIsOk _ _ | resultIsErr _ _ | resultUnwrap _ _
   | cellNew _ | cellAsPtr _ | cellGet _ | cellSet _
   | cellReplace _ | cellGetMut _ | cellIntoInner _
   | maybeUninitUninit _ | maybeUninitNew _ | maybeUninitZeroed _
@@ -811,6 +813,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .numToBe _ _ => false
   | .numFromBe _ _ => false
   | .intFrom _ _ _ _ => false
+  | .intTryFrom _ _ _ _ => false
   | .numNextPowerOfTwo _ _ => false
   | .numIsPowerOfTwo _ => false
   | .numOverflowingAdd _ _ => false
@@ -944,6 +947,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .spinLoop => false
   | .resultIsOk _ _ => false
   | .resultIsErr _ _ => false
+  | .resultUnwrap _ _ => false
   | .cellNew _ => false
   | .cellAsPtr _ => false
   | .cellGet _ => false
@@ -1860,7 +1864,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | numLeadingZeros _ _ | numCountOnes _ _
   | numTrailingZeros _ _ | numCountZeros _ _ | numSwapBytes _ _
   | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
-  | numFromBe _ _ | intFrom _ _ _ _
+  | numFromBe _ _ | intFrom _ _ _ _ | intTryFrom _ _ _ _
   | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | memReplace _ | memZeroed _ | memSizeOfVal _ | memAlignOfVal _
@@ -1901,7 +1905,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | atomicFetchOr _ | atomicFetchXor _ | atomicFetchMax _
   | atomicFetchMin _ | atomicAsPtr _ | atomicGetMut _ | atomicIntoInner _
   | atomicFence | atomicCompilerFence | spinLoop
-  | resultIsOk _ _ | resultIsErr _ _
+  | resultIsOk _ _ | resultIsErr _ _ | resultUnwrap _ _
   | cellNew _ | cellAsPtr _ | cellGet _ | cellSet _
   | cellReplace _ | cellGetMut _ | cellIntoInner _
   | maybeUninitUninit _ | maybeUninitNew _ | maybeUninitZeroed _

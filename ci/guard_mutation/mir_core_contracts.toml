@@ -1907,3 +1907,123 @@ fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_adt_option_complete"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_result_unwrap_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "resultUnwrap requires the argument to be a Result of the op types"
+anchor = """
+    if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
+        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then"""
+replacement = """
+    if false || !MirTy.beq okTy dstTy ||
+        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_result_unwrap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_result_unwrap_dst_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "resultUnwrap requires the destination type to equal the Ok type"
+anchor = """
+    if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
+        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then"""
+replacement = """
+    if !adtResultShapeV2 okTy errTy vs || false ||
+        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_result_unwrap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_result_unwrap_ok_data"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "resultUnwrap requires a reference-free plain-data Ok type"
+anchor = """
+    if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
+        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then"""
+replacement = """
+    if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
+        false || !isSupportedV2DataTy errTy then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_result_unwrap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_result_unwrap_err_data"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "resultUnwrap requires a reference-free plain-data Err type"
+anchor = """
+    if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
+        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then"""
+replacement = """
+    if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
+        !isSupportedV2DataTy okTy || false then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_result_unwrap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_result_unwrap_ok_payload_typed"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "resultUnwrap faults on an Ok payload that is not a value of the Ok type"
+anchor = """
+        if !checkValV2 v okTy then .fault .undefined else .ok v m"""
+replacement = """
+        if false then .fault .undefined else .ok v m"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_result_unwrap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_result_unwrap_ok_returns_payload"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "resultUnwrap on Ok returns the payload rather than panicking"
+anchor = """
+        if !checkValV2 v okTy then .fault .undefined else .ok v m"""
+replacement = """
+        if !checkValV2 v okTy then .fault .undefined else .panicked"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_result_unwrap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_result_unwrap_err_payload_typed"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "resultUnwrap faults on an Err payload that is not a value of the Err type"
+anchor = """
+        if !checkValV2 e errTy then .fault .undefined else .panicked"""
+replacement = """
+        if false then .fault .undefined else .panicked"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_result_unwrap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_result_unwrap_err_panics"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "resultUnwrap on Err panics rather than returning the error"
+anchor = """
+        if !checkValV2 e errTy then .fault .undefined else .panicked"""
+replacement = """
+        if !checkValV2 e errTy then .fault .undefined else .ok e m"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_result_unwrap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false

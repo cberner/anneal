@@ -3483,3 +3483,191 @@ fn int_from_core_call_validates_lossless_pairs_only() {
         assert!(mk(dst, args, op.clone()).is_err(), "IntFrom must reject {label}");
     }
 }
+
+/// `CoreCallOp::IntTryFrom` validates as
+/// `(src) -> Result<dst, TryFromIntError>` exactly for the 97 pairs of
+/// distinct integer types without a lossless `From` impl, the pairs that
+/// `impl_try_from_*!` instantiates on a 64-bit target
+/// (`library/core/src/convert/num.rs:393-425,474-497`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). `CoreCallOp::ResultUnwrap`
+/// validates as `(Result<T, E>) -> T` for a plain-data `T` and an `E` with
+/// the shape of `TryFromIntError`.
+#[test]
+fn int_try_from_and_result_unwrap_core_calls_validate() {
+    let mk = |dst: Ty, args: Vec<Ty>, op: CoreCallOp| {
+        let mut locals = vec![dst];
+        let ops: Vec<_> = (1..=args.len() as u32).map(|i| Operand::Move { local: i }).collect();
+        locals.extend(args);
+        Body::try_new(
+            locals.len() - 1,
+            false,
+            locals,
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args: ops,
+                        dst: Place { local: 0, projection: vec![] },
+                        target: Some(1),
+                        unwind: UnwindAction::Unreachable,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            "test::int_try_from_core_call".into(),
+        )
+    };
+    let u8_ity = IntTy { width: IntWidth::I8, signed: false };
+    let isize_ity = IntTy { width: IntWidth::Isize, signed: true };
+    // `IntErrorKind` with its six variants, or a look-alike with `n`.
+    let kind_enum = |n: u128| {
+        Ty::Enum(
+            EnumTy::try_new(7001, isize_ity, EnumTagRepr::Scalar(u8_ity), (0..n).collect())
+                .unwrap(),
+        )
+    };
+    let err_struct =
+        |kind: Ty| Ty::Struct(StructTy::try_new(7002, 1, 0, vec![0], vec![kind]).unwrap());
+    let try_from_int_error = err_struct(kind_enum(6));
+    assert!(try_from_int_error.is_try_from_int_error());
+    assert!(!err_struct(kind_enum(5)).is_try_from_int_error());
+    assert!(!err_struct(Ty::Int(u8_ity)).is_try_from_int_error());
+    assert!(!kind_enum(6).is_try_from_int_error());
+    // `Result<ok, err>` in `size` bytes aligned to `align`: a `u8` tag at
+    // offset 0, the `Ok` payload at `ok_offset` and the `Err` payload at
+    // `err_offset`.
+    let result_of = |(ok, ok_offset): (Ty, usize), (err, err_offset): (Ty, usize), size, align| {
+        let align_log2 = usize::trailing_zeros(align);
+        let variant = |id: u32, offset: usize, field: Ty| {
+            Ty::Struct(StructTy::try_new(id, size, align_log2, vec![offset], vec![field]).unwrap())
+        };
+        Ty::AdtEnum(Box::new(
+            AdtEnumTy::try_new(
+                7003,
+                false,
+                size,
+                align_log2,
+                isize_ity,
+                vec![0, 1],
+                0,
+                u8_ity,
+                (0, 1),
+                AdtTagEncoding::Direct,
+                vec![variant(7004, ok_offset, ok), variant(7005, err_offset, err)],
+            )
+            .unwrap(),
+        ))
+    };
+    // A `Result` of an integer and a one-byte error.
+    let result_ty = |ok: IntTy, err: Ty| {
+        let bytes = ok.width.bits() as usize / 8;
+        result_of((Ty::Int(ok), bytes), (err, 1), 2 * bytes, bytes)
+    };
+    let widths =
+        [IntWidth::I8, IntWidth::I16, IntWidth::I32, IntWidth::I64, IntWidth::I128, IntWidth::Isize];
+    let int_tys: Vec<IntTy> = widths
+        .iter()
+        .flat_map(|&width| [false, true].map(|signed| IntTy { width, signed }))
+        .collect();
+    let mut admitted = 0;
+    for &src in &int_tys {
+        for &dst in &int_tys {
+            let ok = src.checked_try_from_admitted(dst);
+            assert_eq!(
+                ok,
+                src != dst && !src.lossless_from_admitted(dst),
+                "checked_try_from_admitted({src:?}, {dst:?})"
+            );
+            admitted += usize::from(ok);
+            assert_eq!(
+                mk(
+                    result_ty(dst, try_from_int_error.clone()),
+                    vec![Ty::Int(src)],
+                    CoreCallOp::IntTryFrom { src, dst }
+                )
+                .is_ok(),
+                ok,
+                "IntTryFrom {src:?} -> {dst:?}"
+            );
+        }
+    }
+    assert_eq!(admitted, 97);
+
+    let i8_ity = IntTy { width: IntWidth::I8, signed: true };
+    let u16_ity = IntTy { width: IntWidth::I16, signed: false };
+    let u32_ity = IntTy { width: IntWidth::I32, signed: false };
+    let op = CoreCallOp::IntTryFrom { src: u32_ity, dst: u8_ity };
+    let res_u8 = result_ty(u8_ity, try_from_int_error.clone());
+    assert!(mk(res_u8.clone(), vec![Ty::Int(u32_ity)], op.clone()).is_ok());
+    for (label, dst, args) in [
+        ("wrong_arg_width", res_u8.clone(), vec![Ty::Int(u16_ity)]),
+        ("wrong_arg_signedness", res_u8.clone(), vec![Ty::Int(IntTy { signed: true, ..u32_ity })]),
+        ("wrong_ok_width", result_ty(u16_ity, try_from_int_error.clone()), vec![Ty::Int(u32_ity)]),
+        (
+            "wrong_ok_signedness",
+            result_ty(i8_ity, try_from_int_error.clone()),
+            vec![Ty::Int(u32_ity)],
+        ),
+        ("bare_dst", Ty::Int(u8_ity), vec![Ty::Int(u32_ity)]),
+        ("five_kind_error", result_ty(u8_ity, err_struct(kind_enum(5))), vec![Ty::Int(u32_ity)]),
+        ("int_error", result_ty(u8_ity, Ty::Int(u8_ity)), vec![Ty::Int(u32_ity)]),
+        ("bool_arg", res_u8.clone(), vec![Ty::Bool]),
+        ("no_args", res_u8.clone(), vec![]),
+        ("two_args", res_u8.clone(), vec![Ty::Int(u32_ity), Ty::Int(u32_ity)]),
+    ] {
+        assert!(mk(dst, args, op.clone()).is_err(), "IntTryFrom must reject {label}");
+    }
+
+    let unwrap = |ok_ty: Ty, err_ty: Ty| CoreCallOp::ResultUnwrap { ok_ty, err_ty };
+    let u8_ty = Ty::Int(u8_ity);
+    let good = unwrap(u8_ty.clone(), try_from_int_error.clone());
+    assert!(mk(u8_ty.clone(), vec![res_u8.clone()], good.clone()).is_ok());
+    // A `Vec` is owned data, so a `Result` may hold one, but it is outside
+    // the plain-data fragment that `ResultUnwrap` admits.
+    let vec_u8 = Ty::Vec { elem: Box::new(u8_ty.clone()) };
+    assert!(!vec_u8.is_supported_v2_data());
+    for (label, dst, args, op) in [
+        ("wrong_dst", Ty::Int(u16_ity), vec![res_u8.clone()], good.clone()),
+        ("err_dst", try_from_int_error.clone(), vec![res_u8.clone()], good.clone()),
+        (
+            "wrong_ok_ty",
+            Ty::Int(u16_ity),
+            vec![res_u8.clone()],
+            unwrap(Ty::Int(u16_ity), try_from_int_error.clone()),
+        ),
+        ("wrong_err_ty", u8_ty.clone(), vec![res_u8.clone()], unwrap(u8_ty.clone(), u8_ty.clone())),
+        ("non_result_arg", u8_ty.clone(), vec![u8_ty.clone()], good.clone()),
+        ("no_args", u8_ty.clone(), vec![], good.clone()),
+        ("two_args", u8_ty.clone(), vec![res_u8.clone(), res_u8.clone()], good.clone()),
+        (
+            "non_data_ok_ty",
+            vec_u8.clone(),
+            vec![result_of((vec_u8.clone(), 8), (try_from_int_error.clone(), 1), 32, 8)],
+            unwrap(vec_u8.clone(), try_from_int_error.clone()),
+        ),
+        (
+            "non_data_err_ty",
+            u8_ty.clone(),
+            vec![result_of((u8_ty.clone(), 1), (vec_u8.clone(), 8), 32, 8)],
+            unwrap(u8_ty.clone(), vec_u8.clone()),
+        ),
+        // Plain-data error types other than `TryFromIntError`: the model does
+        // not run their `Debug` formatting on the panic path.
+        (
+            "plain_data_other_err_ty",
+            u8_ty.clone(),
+            vec![result_ty(u8_ity, u8_ty.clone())],
+            unwrap(u8_ty.clone(), u8_ty.clone()),
+        ),
+        (
+            "five_kind_err_ty",
+            u8_ty.clone(),
+            vec![result_ty(u8_ity, err_struct(kind_enum(5)))],
+            unwrap(u8_ty.clone(), err_struct(kind_enum(5))),
+        ),
+    ] {
+        assert!(mk(dst, args, op).is_err(), "ResultUnwrap must reject {label}");
+    }
+}

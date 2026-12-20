@@ -1398,6 +1398,18 @@ pub enum CoreCallOp {
         src: IntTy,
         dst: IntTy,
     },
+    /// Checked `<$dst as TryFrom<$src>>::try_from` and the forwarding
+    /// `<$src as TryInto<$dst>>::try_into`; captured, but not yet evaluated.
+    IntTryFrom {
+        src: IntTy,
+        dst: IntTy,
+    },
+    /// `Result::<T, TryFromIntError>::unwrap`; captured, but not yet
+    /// evaluated.
+    ResultUnwrap {
+        ok_ty: Ty,
+        err_ty: Ty,
+    },
     /// `<[T; N] as PartialEq>::eq`; captured, but not yet evaluated.
     ArrayEq {
         elem: Ty,

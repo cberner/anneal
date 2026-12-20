@@ -591,6 +591,18 @@ pub enum CoreCallOp {
         src: IntTy,
         dst: IntTy,
     },
+    /// `<$target as core::convert::TryFrom<$source>>::try_from`, which takes
+    /// a `$source` and returns
+    /// `Result<$target, core::num::TryFromIntError>`, with `src = $source`
+    /// and `dst = $target`: one of the checked integer conversions that
+    /// [`IntTy::checked_try_from_admitted`] admits. Capture also emits it for
+    /// `<$source as core::convert::TryInto<$target>>::try_into`, whose blanket
+    /// impl forwards to that `try_from`
+    /// (`extract::try_verify_sysroot_int_try_from_call`).
+    IntTryFrom {
+        src: IntTy,
+        dst: IntTy,
+    },
     ArrayEq {
         elem: Ty,
         len: usize,
@@ -752,6 +764,13 @@ pub enum CoreCallOp {
     },
     /// `core::result::Result::<T, E>::is_err(&self) -> bool`.
     ResultIsErr {
+        ok_ty: Ty,
+        err_ty: Ty,
+    },
+    /// `core::result::Result::<T, E>::unwrap(self) -> T`, for plain-data `T`
+    /// and an `E` whose `Debug` impl capture admits
+    /// (`core::num::TryFromIntError`).
+    ResultUnwrap {
         ok_ty: Ty,
         err_ty: Ty,
     },
@@ -1207,7 +1226,8 @@ impl Terminator {
                     CoreCallOp::TryBranchResult { ok, err }
                     | CoreCallOp::FromResidualResult { ok, err }
                     | CoreCallOp::ResultIsOk { ok_ty: ok, err_ty: err }
-                    | CoreCallOp::ResultIsErr { ok_ty: ok, err_ty: err } => {
+                    | CoreCallOp::ResultIsErr { ok_ty: ok, err_ty: err }
+                    | CoreCallOp::ResultUnwrap { ok_ty: ok, err_ty: err } => {
                         1 + ok.ast_nodes() + err.ast_nodes()
                     }
                     CoreCallOp::SliceLen
@@ -1258,6 +1278,7 @@ impl Terminator {
                     | CoreCallOp::IntToNeBytes { .. }
                     | CoreCallOp::IntFromNeBytes { .. }
                     | CoreCallOp::IntFrom { .. }
+                    | CoreCallOp::IntTryFrom { .. }
                     | CoreCallOp::StrAsBytes
                     | CoreCallOp::FmtWriteStr
                     | CoreCallOp::PtrCast { .. }

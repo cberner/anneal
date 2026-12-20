@@ -22,6 +22,7 @@ public import Trusted.MirAst
 public import Trusted.MirModel
 public import Trusted.MirSemantics
 public import Anneal.MirWp
+public import Anneal.Core.BitValidity
 
 public section
 
@@ -1812,6 +1813,462 @@ theorem canary_intFrom_semantics :
       .error .unsupported := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `core::num::IntErrorKind` as capture lowers it: six fieldless variants
+with discriminants `0` to `5` in a `u8` tag. -/
+@[expose] def canaryIntErrorKindEnum : EnumTy :=
+  { id := 7001, discrWidth := .isize, discrSigned := true,
+    tagRepr := .scalar .i8 false, discriminants := [0, 1, 2, 3, 4, 5] }
+
+/-- `core::num::TryFromIntError`: a one-byte struct holding an
+`IntErrorKind`. -/
+@[expose] def canaryTryFromIntErrorTy : MirTy :=
+  .struct_ ⟨7002, 1, 0, [0]⟩ [.enum canaryIntErrorKindEnum]
+
+/-- `Result<ok, err>` with a one-byte `err`, for an `ok` of `bytes` bytes
+aligned to `2^alignLog2`: a `u8` tag at offset 0, the `Ok` payload at offset
+`bytes` and the `Err` payload at offset 1. -/
+@[expose] def canaryResultTy (bytes alignLog2 : Nat) (ok err : MirTy) :
+    MirTy :=
+  .adtEnum
+    { id := 7003, size := 2 * bytes, alignLog2 := alignLog2
+    , discrWidth := .isize, discrSigned := true, discriminants := [0, 1]
+    , tagOffset := 0, tagWidth := .i8, tagSigned := false
+    , tagValidStart := 0, tagValidEnd := 1, encoding := .direct }
+    [.struct_ ⟨7004, 2 * bytes, alignLog2, [bytes]⟩ [ok],
+      .struct_ ⟨7005, 2 * bytes, alignLog2, [1]⟩ [err]]
+
+/-- Size in bytes of an integer of width `w` on a 64-bit target. -/
+@[expose] def canaryIntBytes : IntWidth → Nat
+  | .i8 => 1
+  | .i16 => 2
+  | .i32 => 4
+  | .i64 => 8
+  | .i128 => 16
+  | .isize => 8
+
+/-- Base-2 logarithm of `canaryIntBytes w`. -/
+@[expose] def canaryIntAlignLog2 : IntWidth → Nat
+  | .i8 => 0
+  | .i16 => 1
+  | .i32 => 2
+  | .i64 => 3
+  | .i128 => 4
+  | .isize => 3
+
+/-- `Result<$int, TryFromIntError>` for the integer type `(w, s)`. -/
+@[expose] def canaryTryFromResultTy (w : IntWidth) (s : Bool) : MirTy :=
+  canaryResultTy (canaryIntBytes w) (canaryIntAlignLog2 w) (.int w s)
+    canaryTryFromIntErrorTy
+
+/-- `Err(TryFromIntError(kind))` for the `IntErrorKind` variant index
+`kind`. -/
+@[expose] def canaryTryFromErr (kind : Nat) : Val :=
+  .adtVal 1 (.tuple [.tuple [.enumVal canaryIntErrorKindEnum kind]])
+
+/-- Whether `intTryFromPairAdmitted` admits the pair `p`. -/
+@[expose] noncomputable def canaryIntTryFromAdmitted
+    (p : IntWidth × Bool × IntWidth × Bool) : Bool :=
+  intTryFromPairAdmitted p.1 p.2.1 p.2.2.1 p.2.2.2
+
+/-- The smallest value of the integer type `(w, s)`. -/
+@[expose] noncomputable def canaryIntMin (w : IntWidth) (s : Bool) : Int :=
+  if s then Int.negSucc (Nat.pow 2 (w.bitWidth - 1) - 1) else 0
+
+/-- The largest value of the integer type `(w, s)`. -/
+@[expose] noncomputable def canaryIntMax (w : IntWidth) (s : Bool) : Int :=
+  Int.ofNat (Nat.pow 2 (if s then w.bitWidth - 1 else w.bitWidth) - 1)
+
+/-- Source bit patterns of width `sw` around the bounds of a destination of
+width `dw`: the edges of both widths (`canaryBoundaryBits`), the unsigned
+destination maximum plus one, and, read as a signed source, the signed
+destination minimum and the value below it. Patterns that do not fit `sw` are
+dropped. -/
+@[expose] noncomputable def canaryIntTryFromBits (sw dw : IntWidth) :
+    List Nat :=
+  (canaryBoundaryBits sw ++ canaryBoundaryBits dw ++
+    [Nat.pow 2 dw.bitWidth,
+      Nat.pow 2 sw.bitWidth - Nat.pow 2 (dw.bitWidth - 1),
+      Nat.pow 2 sw.bitWidth - Nat.pow 2 (dw.bitWidth - 1) - 1]).filter
+    fun bits => Nat.blt bits (Nat.pow 2 sw.bitWidth)
+
+/-- Whether `.intTryFrom` on the pair `p` maps the source scalar with bit
+pattern `bits` to what the standard library computes for its mathematical
+value `x`: `Ok` of a destination-typed scalar with value `x` when `x` is in
+the destination range, `Err` with kind `NegOverflow` (index 3) when `x` is
+below it, and `Err` with kind `PosOverflow` (index 2) when `x` is above
+it. -/
+@[expose] noncomputable def canaryIntTryFromAgrees
+    (p : IntWidth × Bool × IntWidth × Bool) (bits : Nat) : Bool :=
+  let sv : ScalarVal := ⟨p.1, p.2.1, BitVec.ofNat 128 bits⟩
+  let x := decodeScalar sv
+  match execCoreCallOp MemoryState.empty
+      (.intTryFrom p.1 p.2.1 p.2.2.1 p.2.2.2)
+      [(.int p.1 p.2.1, .scalar sv)]
+      (canaryTryFromResultTy p.2.2.1 p.2.2.2) with
+  | .ok (.adtVal 0 (.tuple [.scalar r])) =>
+    IntWidth.beq r.width p.2.2.1 && (r.signed == p.2.2.2) && r.wf &&
+      (decodeScalar r == x) &&
+      decide (canaryIntMin p.2.2.1 p.2.2.2 ≤ x) &&
+      decide (x ≤ canaryIntMax p.2.2.1 p.2.2.2)
+  | .ok (.adtVal 1 (.tuple [.tuple [.enumVal _ 3]])) =>
+    decide (x < canaryIntMin p.2.2.1 p.2.2.2)
+  | .ok (.adtVal 1 (.tuple [.tuple [.enumVal _ 2]])) =>
+    decide (canaryIntMax p.2.2.1 p.2.2.2 < x)
+  | _ => false
+
+/-- Whether `.intTryFrom` on the pair `p` refuses a well-typed zero argument
+with `.unsupported`. -/
+@[expose] noncomputable def canaryIntTryFromRefuses
+    (p : IntWidth × Bool × IntWidth × Bool) : Bool :=
+  match execCoreCallOp MemoryState.empty
+      (.intTryFrom p.1 p.2.1 p.2.2.1 p.2.2.2)
+      [(.int p.1 p.2.1, .scalar ⟨p.1, p.2.1, 0⟩)]
+      (canaryTryFromResultTy p.2.2.1 p.2.2.2) with
+  | .error .unsupported => true
+  | _ => false
+
+/-- Canary: `intTryFromPairAdmitted` admits exactly 97 of the 144 ordered
+pairs of primitive integer types, the number of integer pairs that the
+`impl_try_from_*!` macros instantiate on a 64-bit target
+(`library/core/src/convert/num.rs`). No pair is admitted by both
+`intFromPairAdmitted` and `intTryFromPairAdmitted`, and the 12 pairs that
+neither admits are the reflexive ones. For each admitted pair `.intTryFrom`
+agrees with the standard library at every bit pattern of
+`canaryIntTryFromBits`, and it refuses every other pair with
+`.unsupported`. -/
+theorem canary_intTryFrom_pairs :
+    (canaryIntFromPairs.filter canaryIntTryFromAdmitted).length = 97 ∧
+    (canaryIntFromPairs.filter fun p =>
+      canaryIntFromAdmitted p && canaryIntTryFromAdmitted p).length = 0 ∧
+    (canaryIntFromPairs.filter fun p =>
+      !canaryIntFromAdmitted p && !canaryIntTryFromAdmitted p) =
+      canaryIntFromPairs.filter (fun p =>
+        IntWidth.beq p.1 p.2.2.1 && (p.2.1 == p.2.2.2)) ∧
+    ((canaryIntFromPairs.filter canaryIntTryFromAdmitted).all fun p =>
+      (canaryIntTryFromBits p.1 p.2.2.1).all (canaryIntTryFromAgrees p)) =
+      true ∧
+    ((canaryIntFromPairs.filter fun p => !canaryIntTryFromAdmitted p).all
+      canaryIntTryFromRefuses) = true := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Canary: `.intTryFrom` returns `Ok` of the converted value when the source
+value is in the destination range and otherwise `Err(TryFromIntError(kind))`
+with `kind` `PosOverflow` (variant index 2) above the range and `NegOverflow`
+(variant index 3) below it, as the `impl_try_from_*!` bodies do. It fails
+closed with `.unsupported` on an unadmitted pair and on an argument or
+destination that disagrees with the op. -/
+theorem canary_intTryFrom_semantics :
+    let u8Ty := MirTy.int .i8 false
+    let u16Ty := MirTy.int .i16 false
+    let u64Ty := MirTy.int .i64 false
+    let u128Ty := MirTy.int .i128 false
+    let i8Ty := MirTy.int .i8 true
+    let i16Ty := MirTy.int .i16 true
+    let i64Ty := MirTy.int .i64 true
+    let i128Ty := MirTy.int .i128 true
+    let usizeTy := MirTy.int .isize false
+    let sc (w : IntWidth) (s : Bool) (n : Nat) : Val :=
+      .scalar ⟨w, s, BitVec.ofNat 128 n⟩
+    let ok (v : Val) : Val := .adtVal 0 (.tuple [v])
+    let res := canaryTryFromResultTy
+    -- `u64::try_from(u64::MAX as u128)` is `Ok(u64::MAX)`; one more is
+    -- `Err(PosOverflow)`.
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i128 false .i64 false)
+      [(u128Ty, sc .i128 false 0xFFFFFFFFFFFFFFFF)] (res .i64 false) =
+      .ok (ok (sc .i64 false 0xFFFFFFFFFFFFFFFF), MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i128 false .i64 false)
+      [(u128Ty, sc .i128 false 0x10000000000000000)] (res .i64 false) =
+      .ok (canaryTryFromErr 2, MemoryState.empty) ∧
+    -- `u8::try_from(-1i8)` is `Err(NegOverflow)`; `u8::try_from(i8::MAX)` is
+    -- `Ok(127)`.
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i8 true .i8 false)
+      [(i8Ty, sc .i8 true 0xFF)] (res .i8 false) =
+      .ok (canaryTryFromErr 3, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i8 true .i8 false)
+      [(i8Ty, sc .i8 true 0x7F)] (res .i8 false) =
+      .ok (ok (sc .i8 false 0x7F), MemoryState.empty) ∧
+    -- `i8::try_from(128u8)` is `Err(PosOverflow)`.
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i8 false .i8 true)
+      [(u8Ty, sc .i8 false 0x80)] (res .i8 true) =
+      .ok (canaryTryFromErr 2, MemoryState.empty) ∧
+    -- `i8::try_from(x: i16)` at `-129`, `-128`, `127` and `128`.
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 true .i8 true)
+      [(i16Ty, sc .i16 true 0xFF7F)] (res .i8 true) =
+      .ok (canaryTryFromErr 3, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 true .i8 true)
+      [(i16Ty, sc .i16 true 0xFF80)] (res .i8 true) =
+      .ok (ok (sc .i8 true 0x80), MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 true .i8 true)
+      [(i16Ty, sc .i16 true 0x7F)] (res .i8 true) =
+      .ok (ok (sc .i8 true 0x7F), MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 true .i8 true)
+      [(i16Ty, sc .i16 true 0x80)] (res .i8 true) =
+      .ok (canaryTryFromErr 2, MemoryState.empty) ∧
+    -- Same-width sign changes: `u64::try_from(-1i64)` and
+    -- `i64::try_from(u64::MAX)`.
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i64 true .i64 false)
+      [(i64Ty, sc .i64 true 0xFFFFFFFFFFFFFFFF)] (res .i64 false) =
+      .ok (canaryTryFromErr 3, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i64 false .i64 true)
+      [(u64Ty, sc .i64 false 0xFFFFFFFFFFFFFFFF)] (res .i64 true) =
+      .ok (canaryTryFromErr 2, MemoryState.empty) ∧
+    -- Pointer-sized types are 64 bits wide: `usize::try_from(u64::MAX)` is
+    -- `Ok`, `usize::try_from(i128::MIN)` is `Err(NegOverflow)` and
+    -- `u16::try_from(65536usize)` is `Err(PosOverflow)`.
+    execCoreCallWithMem MemoryState.empty
+      (.intTryFrom .i64 false .isize false)
+      [(u64Ty, sc .i64 false 0xFFFFFFFFFFFFFFFF)] (res .isize false) =
+      .ok (ok (sc .isize false 0xFFFFFFFFFFFFFFFF), MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty
+      (.intTryFrom .i128 true .isize false)
+      [(i128Ty, sc .i128 true (Nat.pow 2 127))] (res .isize false) =
+      .ok (canaryTryFromErr 3, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty
+      (.intTryFrom .isize false .i16 false)
+      [(usizeTy, sc .isize false 0x10000)] (res .i16 false) =
+      .ok (canaryTryFromErr 2, MemoryState.empty) ∧
+    -- Unadmitted pairs: a lossless pair, whose `TryFrom` is the infallible
+    -- blanket impl, and the reflexive pair.
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i8 false .i16 false)
+      [(u8Ty, sc .i8 false 1)] (res .i16 false) = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i64 false .i64 false)
+      [(u64Ty, sc .i64 false 1)] (res .i64 false) = .error .unsupported ∧
+    -- An admitted pair with an argument type, argument scalar, arity or
+    -- destination that disagrees with the op fails closed. The destination
+    -- must be a `Result` of the destination integer and an error struct
+    -- around a six-variant fieldless enum.
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 false .i8 false)
+      [(u8Ty, sc .i8 false 1)] (res .i8 false) = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 false .i8 false)
+      [(i16Ty, sc .i16 true 1)] (res .i8 false) = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 false .i8 false)
+      [(u16Ty, sc .i8 false 1)] (res .i8 false) = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 false .i8 false)
+      [(u16Ty, sc .i16 false 0x10000)] (res .i8 false) =
+      .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 false .i8 false)
+      [(u16Ty, .bool true)] (res .i8 false) = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 false .i8 false)
+      [] (res .i8 false) = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 false .i8 false)
+      [(u16Ty, sc .i16 false 1), (u16Ty, sc .i16 false 1)] (res .i8 false) =
+      .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 false .i8 false)
+      [(u16Ty, sc .i16 false 1)] (res .i16 false) = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 false .i8 false)
+      [(u16Ty, sc .i16 false 1)] (res .i8 true) = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 false .i8 false)
+      [(u16Ty, sc .i16 false 1)] u8Ty = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 false .i8 false)
+      [(u16Ty, sc .i16 false 1)] (canaryResultTy 1 0 u8Ty u8Ty) =
+      .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intTryFrom .i16 false .i8 false)
+      [(u16Ty, sc .i16 false 1)]
+      (canaryResultTy 1 0 u8Ty (.struct_ ⟨7002, 1, 0, [0]⟩
+        [.enum { canaryIntErrorKindEnum with
+          discriminants := [0, 1, 2, 3, 4] }])) =
+      .error .unsupported := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Canary: `.resultUnwrap` returns the payload of `Ok` without touching
+memory and panics on `Err`, as `Result::unwrap` does
+(`library/core/src/result.rs`). It fails closed with `.unsupported` when the
+argument is not a `Result` of the op's two types, when the destination is not
+the `Ok` type, or when a payload type holds a reference, and faults
+`.undefined` on a payload that is ill-typed or a variant index past `Err`. -/
+theorem canary_resultUnwrap_semantics :
+    let u8Ty := MirTy.int .i8 false
+    let u16Ty := MirTy.int .i16 false
+    let errTy := canaryTryFromIntErrorTy
+    let resTy := canaryTryFromResultTy .i8 false
+    let refTy := MirTy.ref .shared u8Ty
+    let seven : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 7⟩
+    let okV : Val := .adtVal 0 (.tuple [seven])
+    let mem : MemoryState := { allocations := [], nextAllocId := 1 }
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, okV)] u8Ty = .ok seven mem ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, canaryTryFromErr 2)] u8Ty = .panicked ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, canaryTryFromErr 3)] u8Ty = .panicked ∧
+    -- The op's types must be the argument's payload types, and the
+    -- destination the `Ok` type.
+    execCoreContractOpOutcome mem (.resultUnwrap u16Ty errTy)
+      [(resTy, okV)] u16Ty = .fault .unsupported ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty u8Ty)
+      [(resTy, okV)] u8Ty = .fault .unsupported ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, okV)] u16Ty = .fault .unsupported ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, okV)] errTy = .fault .unsupported ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(u8Ty, seven)] u8Ty = .fault .unsupported ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [] u8Ty = .fault .unsupported ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, okV), (resTy, okV)] u8Ty = .fault .unsupported ∧
+    -- A reference payload is outside the op, on either side.
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty refTy)
+      [(canaryResultTy 8 3 u8Ty refTy, okV)] u8Ty = .fault .unsupported ∧
+    execCoreContractOpOutcome mem (.resultUnwrap refTy errTy)
+      [(canaryResultTy 8 3 refTy errTy, okV)] refTy = .fault .unsupported ∧
+    -- An ill-typed payload and a variant index past `Err` are undefined.
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, .adtVal 0 (.tuple [.bool true]))] u8Ty = .fault .undefined ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, .adtVal 1 (.tuple [seven]))] u8Ty = .fault .undefined ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, .adtVal 2 (.tuple [seven]))] u8Ty = .fault .undefined ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, .adtVal 0 (.tuple []))] u8Ty = .fault .undefined := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    rfl, rfl⟩
+
+/-- A `u128` value below `2^64` converts to `u64` without error:
+`u64::try_from(x)` is `Ok(x)`. The `Result` layout and the layout of the
+error type are arbitrary. -/
+theorem intTryFrom_u128_u64_ok_of_lt (m : MemoryState) (n : Nat)
+    (hn : n < Nat.pow 2 64) (lay : AdtEnumLayout)
+    (okLay errLay errStruct : StructLayout) (ety : EnumTy)
+    (hAdm : enumAdmitted ety = true)
+    (hDiscr :
+      Trusted.MirAst.natListBeq ety.discriminants [0, 1, 2, 3, 4, 5] = true) :
+    execCoreCallOp m (.intTryFrom .i128 false .i64 false)
+      [(.int .i128 false, .scalar ⟨.i128, false, BitVec.ofNat 128 n⟩)]
+      (.adtEnum lay [.struct_ okLay [.int .i64 false],
+        .struct_ errLay [.struct_ errStruct [.enum ety]]]) =
+    .ok (.adtVal 0 (.tuple [.scalar ⟨.i64, false, BitVec.ofNat 128 n⟩])) := by
+  have h128 : n < Nat.pow 2 128 := Nat.lt_of_lt_of_le hn (by decide)
+  have hT128 :
+      truncateBits .i128 (BitVec.ofNat 128 n) = BitVec.ofNat 128 n :=
+    truncateBits_of_lt .i128 n h128
+  have hT64 : truncateBits .i64 (BitVec.ofNat 128 n) = BitVec.ofNat 128 n :=
+    truncateBits_of_lt .i64 n hn
+  have hToNat : (BitVec.ofNat 128 n).toNat = n :=
+    Anneal.InitLemmas.bv_toNat_ofNat_of_lt h128
+  have hDispatch : ∀ (args : List (MirTy × Val)) (dstTy : MirTy),
+      execCoreCallOp m (.intTryFrom .i128 false .i64 false) args dstTy =
+        execIntTryFrom .i128 false .i64 false args dstTy := fun _ _ => rfl
+  have hB1 : IntWidth.beq .i128 .i64 = false := rfl
+  have hB2 : IntWidth.beq .i128 .i128 = true := rfl
+  have hB3 : IntWidth.beq .i64 .i64 = true := rfl
+  have hNeg : ¬ ((n : Int) < 0) :=
+    Anneal.InitLemmas.int_not_lt_of_ge
+      ((Anneal.InitLemmas.int_ofNat_le_iff 0 n).mpr (Nat.zero_le n))
+  have hMax : unsignedMaxInt .i64 = Int.ofNat (Nat.pow 2 64 - 1) := rfl
+  have hPos : ¬ (unsignedMaxInt .i64 < (n : Int)) := by
+    rw [hMax]
+    exact fun h =>
+      Nat.not_lt.mpr (Nat.le_sub_one_of_lt hn)
+        ((Anneal.InitLemmas.int_ofNat_lt_iff _ _).mp h)
+  have hCast :
+      evalIntToIntCast (.scalar ⟨.i128, false, BitVec.ofNat 128 n⟩)
+        (.int .i64 false) =
+      .ok (.scalar ⟨.i64, false, BitVec.ofNat 128 n⟩) := by
+    unfold evalIntToIntCast intLikeBits
+    simp [hT128, hToNat, hT64]
+  rw [hDispatch]
+  unfold execIntTryFrom
+  simp [intTryFromPairAdmitted, intFromPairAdmitted, ScalarVal.wf, hT128,
+    hAdm, hDiscr, decodeScalar, hToNat, hB1, hB2, hB3, hNeg, hPos, hCast]
+
+/-- `Result::unwrap` on `Ok(v)` of an integer returns `v` and leaves memory
+unchanged, whatever plain-data error type the `Result` carries. -/
+theorem resultUnwrap_ok_of_int (m : MemoryState) (lay : AdtEnumLayout)
+    (vs : List MirTy) (w : IntWidth) (s : Bool) (errTy : MirTy)
+    (sv : ScalarVal)
+    (hShape : adtResultShapeV2 (.int w s) errTy vs = true)
+    (hErr : isSupportedV2DataTy errTy = true)
+    (hVal : checkValV2 (.scalar sv) (.int w s) = true) :
+    execCoreContractOpOutcome m (.resultUnwrap (.int w s) errTy)
+      [(.adtEnum lay vs, .adtVal 0 (.tuple [.scalar sv]))] (.int w s) =
+    .ok (.scalar sv) m := by
+  have hBeq : MirTy.beq (.int w s) (.int w s) = true := mirTy_beq_refl _
+  have hOk : isSupportedV2DataTy (.int w s) = true := by
+    unfold isSupportedV2DataTy
+    rfl
+  unfold execCoreContractOpOutcome
+  simp [hShape, hErr, hVal, hBeq, hOk]
+
+/-- `u64::try_from(x).unwrap()` returns `x` for every `u128` value `x` below
+`2^64`: the conversion is `Ok(x)` and `unwrap` does not panic. -/
+theorem intTryFrom_u128_u64_unwrap_ok_of_lt (m : MemoryState) (n : Nat)
+    (hn : n < Nat.pow 2 64) (lay : AdtEnumLayout)
+    (okLay errLay errStruct : StructLayout) (ety : EnumTy)
+    (hAdm : enumAdmitted ety = true)
+    (hDiscr :
+      Trusted.MirAst.natListBeq ety.discriminants [0, 1, 2, 3, 4, 5] = true) :
+    ∃ r : Val,
+      execCoreCallOp m (.intTryFrom .i128 false .i64 false)
+        [(.int .i128 false, .scalar ⟨.i128, false, BitVec.ofNat 128 n⟩)]
+        (.adtEnum lay [.struct_ okLay [.int .i64 false],
+          .struct_ errLay [.struct_ errStruct [.enum ety]]]) = .ok r ∧
+      execCoreContractOpOutcome m
+        (.resultUnwrap (.int .i64 false) (.struct_ errStruct [.enum ety]))
+        [(.adtEnum lay [.struct_ okLay [.int .i64 false],
+          .struct_ errLay [.struct_ errStruct [.enum ety]]], r)]
+        (.int .i64 false) =
+      .ok (.scalar ⟨.i64, false, BitVec.ofNat 128 n⟩) m := by
+  have hT64 : truncateBits .i64 (BitVec.ofNat 128 n) = BitVec.ofNat 128 n :=
+    truncateBits_of_lt .i64 n hn
+  have hShape :
+      adtResultShapeV2 (.int .i64 false) (.struct_ errStruct [.enum ety])
+        [.struct_ okLay [.int .i64 false],
+          .struct_ errLay [.struct_ errStruct [.enum ety]]] = true := by
+    change (MirTy.beq (.int .i64 false) (.int .i64 false) &&
+      MirTy.beq (.struct_ errStruct [.enum ety])
+        (.struct_ errStruct [.enum ety])) = true
+    rw [mirTy_beq_refl, mirTy_beq_refl]
+    rfl
+  have hErr :
+      isSupportedV2DataTy (.struct_ errStruct [.enum ety]) = true := by
+    change (enumAdmitted ety && true) = true
+    rw [hAdm]
+    rfl
+  have hVal :
+      checkValV2 (.scalar ⟨.i64, false, BitVec.ofNat 128 n⟩)
+        (.int .i64 false) = true := by
+    have hWf : ScalarVal.wf ⟨.i64, false, BitVec.ofNat 128 n⟩ = true := by
+      unfold ScalarVal.wf
+      rw [hT64]
+      exact beq_self_eq_true _
+    unfold checkValV2 checkVal Val.ty?
+    simp [hWf, mirTy_beq_refl]
+  exact ⟨_, intTryFrom_u128_u64_ok_of_lt m n hn lay okLay errLay errStruct ety
+      hAdm hDiscr,
+    resultUnwrap_ok_of_int m lay _ .i64 false _ _ hShape hErr hVal⟩
+
+/-- `(y >> 64).try_into().unwrap()` for a `u128` value `y` does not panic:
+the shifted operand is below `2^64`, so the conversion to `u64` is `Ok` and
+`unwrap` returns it. -/
+theorem intTryFrom_u128_shr64_unwrap_ok (m : MemoryState) (y : Nat)
+    (hy : y < Nat.pow 2 128) (lay : AdtEnumLayout)
+    (okLay errLay errStruct : StructLayout) (ety : EnumTy)
+    (hAdm : enumAdmitted ety = true)
+    (hDiscr :
+      Trusted.MirAst.natListBeq ety.discriminants [0, 1, 2, 3, 4, 5] = true) :
+    ∃ r : Val,
+      execCoreCallOp m (.intTryFrom .i128 false .i64 false)
+        [(.int .i128 false,
+          .scalar ⟨.i128, false, BitVec.ofNat 128 (Nat.shiftRight y 64)⟩)]
+        (.adtEnum lay [.struct_ okLay [.int .i64 false],
+          .struct_ errLay [.struct_ errStruct [.enum ety]]]) = .ok r ∧
+      execCoreContractOpOutcome m
+        (.resultUnwrap (.int .i64 false) (.struct_ errStruct [.enum ety]))
+        [(.adtEnum lay [.struct_ okLay [.int .i64 false],
+          .struct_ errLay [.struct_ errStruct [.enum ety]]], r)]
+        (.int .i64 false) =
+      .ok (.scalar ⟨.i64, false,
+        BitVec.ofNat 128 (Nat.shiftRight y 64)⟩) m := by
+  have hEq : Nat.shiftRight y 64 = Nat.div y (Nat.pow 2 64) :=
+    Nat.shiftRight_eq_div_pow y 64
+  have hLt : Nat.shiftRight y 64 < Nat.pow 2 64 := by
+    rw [hEq]
+    exact Anneal.InitLemmas.nat_div_lt_of_lt_mul hy
+  exact intTryFrom_u128_u64_unwrap_ok_of_lt m (Nat.shiftRight y 64) hLt lay
+    okLay errLay errStruct ety hAdm hDiscr
 
 /-- Canary: zero-sized `.struct_` and `.adtEnum` self-overlapping copies pass
 `checkAssignCopyHazardV2` while non-ZST `.struct_` self-overlapping copies

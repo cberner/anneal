@@ -1356,6 +1356,11 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             ty_at(tys, ok_ty, indent),
             ty_at(tys, err_ty, indent)
         ),
+        CoreCallOp::ResultUnwrap { ok_ty, err_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.resultUnwrap {} {})",
+            ty_at(tys, ok_ty, indent),
+            ty_at(tys, err_ty, indent)
+        ),
         CoreCallOp::UsizeUncheckedSub => "Trusted.MirAst.CoreCallOp.usizeUncheckedSub".into(),
         CoreCallOp::IntToLeBytes { int_ty } => format!(
             "(Trusted.MirAst.CoreCallOp.intToLeBytes Trusted.MirAst.IntWidth.{} {})",
@@ -1389,6 +1394,14 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         ),
         CoreCallOp::IntFrom { src, dst } => format!(
             "(Trusted.MirAst.CoreCallOp.intFrom Trusted.MirAst.IntWidth.{} {} \
+             Trusted.MirAst.IntWidth.{} {})",
+            src.width.lean_name(),
+            src.signed,
+            dst.width.lean_name(),
+            dst.signed
+        ),
+        CoreCallOp::IntTryFrom { src, dst } => format!(
+            "(Trusted.MirAst.CoreCallOp.intTryFrom Trusted.MirAst.IntWidth.{} {} \
              Trusted.MirAst.IntWidth.{} {})",
             src.width.lean_name(),
             src.signed,

@@ -702,6 +702,155 @@ replacement = """
 unit_test_name = "ir::tests::core_calls::int_from_core_call_validates_lossless_pairs_only"
 
 [[guards]]
+guard_id = "extract_ir_int_try_from_checked_pair"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::IntTryFrom requires an integer pair with a checked TryFrom impl"
+anchor = """
+                        (CoreCallOp::IntTryFrom { src, dst }, [arg_ty])
+                            if src.checked_try_from_admitted(*dst)
+                                && *arg_ty == Ty::Int(*src)"""
+replacement = """
+                        (CoreCallOp::IntTryFrom { src, dst }, [arg_ty])
+                            if true
+                                && *arg_ty == Ty::Int(*src)"""
+unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_int_try_from_arg_ty"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::IntTryFrom requires the argument type to equal the source integer type"
+anchor = """
+                            if src.checked_try_from_admitted(*dst)
+                                && *arg_ty == Ty::Int(*src)
+                                && dst_ty.adt_result_payloads().is_some_and(|(ok, err)| {"""
+replacement = """
+                            if src.checked_try_from_admitted(*dst)
+                                && { let _ = arg_ty; true }
+                                && dst_ty.adt_result_payloads().is_some_and(|(ok, err)| {"""
+unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_int_try_from_ok_ty"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::IntTryFrom requires the Ok payload of the destination Result to be the target integer type"
+anchor = """
+                                    *ok == Ty::Int(*dst) && err.is_try_from_int_error()"""
+replacement = """
+                                    ok == ok && err.is_try_from_int_error()"""
+unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_int_try_from_err_ty"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::IntTryFrom requires the Err payload of the destination Result to have the shape of TryFromIntError"
+anchor = """
+                                    *ok == Ty::Int(*dst) && err.is_try_from_int_error()"""
+replacement = """
+                                    *ok == Ty::Int(*dst) && { let _ = err; true }"""
+unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_try_from_int_error_six_kinds"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "Ty::is_try_from_int_error requires the six IntErrorKind discriminants"
+anchor = """
+            [Self::Enum(ety)] if ety.discriminants() == [0, 1, 2, 3, 4, 5]"""
+replacement = """
+            [Self::Enum(ety)] if { let _ = ety; true }"""
+unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_checked_try_from_excludes_identity"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "IntTy::checked_try_from_admitted rejects the reflexive pair"
+anchor = """
+        self != dst && !self.lossless_from_admitted(dst)"""
+replacement = """
+        true && !self.lossless_from_admitted(dst)"""
+unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_checked_try_from_excludes_lossless"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "IntTy::checked_try_from_admitted rejects pairs with a lossless From impl"
+anchor = """
+        self != dst && !self.lossless_from_admitted(dst)"""
+replacement = """
+        self != dst"""
+unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_result_unwrap_payloads"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::ResultUnwrap requires the argument to be a Result of the op types"
+anchor = """
+                            if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
+                                && ok_ty.is_supported_v2_data()
+                                && err_ty.is_try_from_int_error()
+                                && dst_ty == *ok_ty => {}"""
+replacement = """
+                            if { let _ = res_ty; true }
+                                && ok_ty.is_supported_v2_data()
+                                && err_ty.is_try_from_int_error()
+                                && dst_ty == *ok_ty => {}"""
+unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_result_unwrap_ok_data"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::ResultUnwrap requires a reference-free plain-data Ok type"
+anchor = """
+                            if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
+                                && ok_ty.is_supported_v2_data()
+                                && err_ty.is_try_from_int_error()
+                                && dst_ty == *ok_ty => {}"""
+replacement = """
+                            if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
+                                && true
+                                && err_ty.is_try_from_int_error()
+                                && dst_ty == *ok_ty => {}"""
+unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_result_unwrap_err_shape"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::ResultUnwrap requires the Err type to have the shape of TryFromIntError, which is plain data"
+anchor = """
+                            if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
+                                && ok_ty.is_supported_v2_data()
+                                && err_ty.is_try_from_int_error()
+                                && dst_ty == *ok_ty => {}"""
+replacement = """
+                            if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
+                                && ok_ty.is_supported_v2_data()
+                                && true
+                                && dst_ty == *ok_ty => {}"""
+unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_result_unwrap_dst_ty"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::ResultUnwrap requires the destination type to equal the Ok type"
+anchor = """
+                                && err_ty.is_try_from_int_error()
+                                && dst_ty == *ok_ty => {}"""
+replacement = """
+                                && err_ty.is_try_from_int_error()
+                                && true => {}"""
+unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
+
+[[guards]]
 guard_id = "extract_ir_set_discriminant_variant_bounds"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"

@@ -244,6 +244,21 @@ impl IntTy {
                 | (I16, true, Isize, true)
         )
     }
+
+    /// Whether `core` implements the checked conversion
+    /// `impl TryFrom<self> for dst` with `type Error = TryFromIntError`, as
+    /// `Trusted.MirSemantics.intTryFromPairAdmitted` decides it: the two
+    /// types are distinct and have no lossless `From` impl
+    /// ([`IntTy::lossless_from_admitted`]). The `impl_try_from_*!`
+    /// invocations of `library/core/src/convert/num.rs:393-425,474-497`
+    /// (`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, the
+    /// second range under `#[cfg(target_pointer_width = "64")]`) cover exactly
+    /// these 97 ordered pairs. For every other pair `try_from` is the blanket
+    /// impl over `Into`, whose error type is `Infallible`.
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/convert/num.rs#L393-L497
+    pub(crate) fn checked_try_from_admitted(self, dst: IntTy) -> bool {
+        self != dst && !self.lossless_from_admitted(dst)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -2729,6 +2744,17 @@ impl Ty {
             Self::UnsafeCell { inner } => inner.has_nested_ref_v2(),
             _ => false,
         }
+    }
+
+    /// Whether this type has the shape of `core::num::TryFromIntError`: a
+    /// struct whose one field is a fieldless enum with the six discriminants
+    /// of `core::num::IntErrorKind`, `0` to `5` (mirroring the destination
+    /// type that `Trusted.MirSemantics.execIntTryFrom` requires).
+    pub fn is_try_from_int_error(&self) -> bool {
+        matches!(self, Self::Struct(sty) if matches!(
+            sty.fields(),
+            [Self::Enum(ety)] if ety.discriminants() == [0, 1, 2, 3, 4, 5]
+        ))
     }
 
     /// For a payload enum with the shape of `Result<T, E>` (two variants with

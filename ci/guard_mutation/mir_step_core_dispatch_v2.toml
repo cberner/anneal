@@ -1589,3 +1589,327 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_int_from_guards"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_pair_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom refuses integer pairs that core has no checked TryFrom impl for"
+anchor = """
+    if !intTryFromPairAdmitted srcWidth srcSigned dstWidth dstSigned ||"""
+replacement = """
+    if false ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_pair_excludes_identity"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "intTryFromPairAdmitted rejects the reflexive pair, whose TryFrom is the infallible blanket impl"
+anchor = """
+  !(IntWidth.beq srcWidth dstWidth && srcSigned == dstSigned) &&"""
+replacement = """
+  true &&"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_pair_excludes_lossless"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "intTryFromPairAdmitted rejects lossless pairs, whose TryFrom is the infallible blanket impl"
+anchor = """
+  !(IntWidth.beq srcWidth dstWidth && srcSigned == dstSigned) &&
+    !intFromPairAdmitted srcWidth srcSigned dstWidth dstSigned"""
+replacement = """
+  !(IntWidth.beq srcWidth dstWidth && srcSigned == dstSigned) &&
+    true"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_arg_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom requires the declared argument width to equal the source width"
+anchor = """
+        !IntWidth.beq argW srcWidth || argS != srcSigned ||"""
+replacement = """
+        false || argS != srcSigned ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_arg_signed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom requires the declared argument signedness to equal the source signedness"
+anchor = """
+        !IntWidth.beq argW srcWidth || argS != srcSigned ||"""
+replacement = """
+        !IntWidth.beq argW srcWidth || false ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_scalar_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom requires the argument scalar width to equal the source width"
+anchor = """
+        !IntWidth.beq sv.width srcWidth || sv.signed != srcSigned || !sv.wf ||"""
+replacement = """
+        false || sv.signed != srcSigned || !sv.wf ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_scalar_signed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom requires the argument scalar signedness to equal the source signedness"
+anchor = """
+        !IntWidth.beq sv.width srcWidth || sv.signed != srcSigned || !sv.wf ||"""
+replacement = """
+        !IntWidth.beq sv.width srcWidth || false || !sv.wf ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_scalar_wf"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom requires the argument scalar bits to fit the source width"
+anchor = """
+        !IntWidth.beq sv.width srcWidth || sv.signed != srcSigned || !sv.wf ||"""
+replacement = """
+        !IntWidth.beq sv.width srcWidth || sv.signed != srcSigned || false ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_ok_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom requires the Ok payload width of the destination Result to equal the target width"
+anchor = """
+        !IntWidth.beq okW dstWidth || okS != dstSigned ||"""
+replacement = """
+        false || okS != dstSigned ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_ok_signed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom requires the Ok payload signedness of the destination Result to equal the target signedness"
+anchor = """
+        !IntWidth.beq okW dstWidth || okS != dstSigned ||"""
+replacement = """
+        !IntWidth.beq okW dstWidth || false ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_err_enum_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom requires the error kind enum of the destination Result to be an admitted fieldless enum"
+anchor = """
+        !enumAdmitted ety ||
+        !natListBeq ety.discriminants [0, 1, 2, 3, 4, 5] then"""
+replacement = """
+        false ||
+        !natListBeq ety.discriminants [0, 1, 2, 3, 4, 5] then"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_err_enum_discriminants"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom requires the error kind enum to have the six IntErrorKind discriminants"
+anchor = """
+        !enumAdmitted ety ||
+        !natListBeq ety.discriminants [0, 1, 2, 3, 4, 5] then"""
+replacement = """
+        !enumAdmitted ety ||
+        false then"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_below_min"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom returns Err for a source value below the target minimum"
+anchor = """
+    else if decide (decodeScalar sv <
+        (if dstSigned then signedMinInt dstWidth else 0)) then"""
+replacement = """
+    else if false then"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_signed_min"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom compares against the signed minimum for a signed target"
+anchor = """
+        (if dstSigned then signedMinInt dstWidth else 0)) then"""
+replacement = """
+        0) then"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_unsigned_min"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom compares against zero for an unsigned target"
+anchor = """
+        (if dstSigned then signedMinInt dstWidth else 0)) then"""
+replacement = """
+        signedMinInt dstWidth) then"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_neg_overflow_kind"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom reports a value below the target minimum as IntErrorKind::NegOverflow"
+anchor = """
+      .ok (.adtVal 1 (.tuple [.tuple [.enumVal ety 3]]))"""
+replacement = """
+      .ok (.adtVal 1 (.tuple [.tuple [.enumVal ety 2]]))"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_above_max"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom returns Err for a source value above the target maximum"
+anchor = """
+    else if decide ((if dstSigned then signedMaxInt dstWidth
+        else unsignedMaxInt dstWidth) < decodeScalar sv) then"""
+replacement = """
+    else if false then"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_signed_max"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom compares against the signed maximum for a signed target"
+anchor = """
+    else if decide ((if dstSigned then signedMaxInt dstWidth
+        else unsignedMaxInt dstWidth) < decodeScalar sv) then"""
+replacement = """
+    else if decide ((if false then signedMaxInt dstWidth
+        else unsignedMaxInt dstWidth) < decodeScalar sv) then"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_unsigned_max"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom compares against the unsigned maximum for an unsigned target"
+anchor = """
+    else if decide ((if dstSigned then signedMaxInt dstWidth
+        else unsignedMaxInt dstWidth) < decodeScalar sv) then"""
+replacement = """
+    else if decide ((if true then signedMaxInt dstWidth
+        else unsignedMaxInt dstWidth) < decodeScalar sv) then"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_pos_overflow_kind"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom reports a value above the target maximum as IntErrorKind::PosOverflow"
+anchor = """
+      .ok (.adtVal 1 (.tuple [.tuple [.enumVal ety 2]]))"""
+replacement = """
+      .ok (.adtVal 1 (.tuple [.tuple [.enumVal ety 3]]))"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_cast"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom returns the IntToInt cast of an in-range argument to the target type"
+anchor = """
+      match evalIntToIntCast (.scalar sv) (.int dstWidth dstSigned) with"""
+replacement = """
+      match evalIntToIntCast (.scalar sv) (.int srcWidth srcSigned) with"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_try_from_ok_variant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntTryFrom wraps an in-range result in the Ok variant"
+anchor = """
+      | .ok v => .ok (.adtVal 0 (.tuple [v]))
+      | .error k => .error k
+  | _, _ => .error .unsupported"""
+replacement = """
+      | .ok v => .ok (.adtVal 1 (.tuple [v]))
+      | .error k => .error k
+  | _, _ => .error .unsupported"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

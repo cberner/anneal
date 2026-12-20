@@ -1368,4 +1368,49 @@ theorem refute_core_adt_option_complete :
       .fault .undefined :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Guards `core_result_unwrap_{shape, dst_ty, ok_data, err_data,
+ok_payload_typed, ok_returns_payload, err_payload_typed, err_panics}`:
+`.resultUnwrap` returns the payload of `Ok` with memory unchanged and panics
+on `Err`. It refuses an argument that is not a `Result` of the op's types, a
+destination other than the `Ok` type, and an `Ok` or `Err` type holding a
+reference, all as `.unsupported`, and faults `.undefined` on an `Ok` or `Err`
+payload that is not a value of its type. -/
+theorem refute_core_result_unwrap_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let u16Ty : MirTy := .int .i16 false
+    let refTy : MirTy := .ref .shared u8Ty
+    let kind : EnumTy :=
+      { id := 1, discrWidth := .isize, discrSigned := true
+      , tagRepr := .scalar .i8 false, discriminants := [0, 1, 2, 3, 4, 5] }
+    let errTy : MirTy := .struct_ ⟨5, 1, 0, [0]⟩ [.enum kind]
+    let resOf (okTy eTy : MirTy) : MirTy :=
+      .adtEnum
+        { id := 2, size := 16, alignLog2 := 3, discrWidth := .isize
+        , discrSigned := true, discriminants := [0, 1], tagOffset := 0
+        , tagWidth := .i8, tagSigned := false, tagValidStart := 0
+        , tagValidEnd := 1, encoding := .direct }
+        [.struct_ ⟨3, 16, 3, [8]⟩ [okTy], .struct_ ⟨4, 16, 3, [8]⟩ [eTy]]
+    let resTy : MirTy := resOf u8Ty errTy
+    let seven : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 7⟩
+    let okV : Val := .adtVal 0 (.tuple [seven])
+    let errV : Val := .adtVal 1 (.tuple [.tuple [.enumVal kind 2]])
+    let mem : MemoryState := { allocations := [], nextAllocId := 1 }
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, okV)] u8Ty = .ok seven mem ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, errV)] u8Ty = .panicked ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u16Ty errTy)
+      [(resTy, okV)] u16Ty = .fault .unsupported ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, okV)] u16Ty = .fault .unsupported ∧
+    execCoreContractOpOutcome mem (.resultUnwrap refTy errTy)
+      [(resOf refTy errTy, okV)] refTy = .fault .unsupported ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty refTy)
+      [(resOf u8Ty refTy, okV)] u8Ty = .fault .unsupported ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, .adtVal 0 (.tuple [.bool true]))] u8Ty = .fault .undefined ∧
+    execCoreContractOpOutcome mem (.resultUnwrap u8Ty errTy)
+      [(resTy, .adtVal 1 (.tuple [seven]))] u8Ty = .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

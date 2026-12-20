@@ -94,6 +94,14 @@ pub(super) fn is_sized_no_ref<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) 
     }
 }
 
+/// Element types whose arrays capture admits as slice-to-array chunks: the
+/// `is_sized_no_ref` types except `Option`, which capture does not treat as
+/// plain data (`ir::Ty::is_supported_v2_pointee` of `[elem; N]`).
+fn is_chunk_elem<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    is_sized_no_ref(tcx, t, 0)
+        && !matches!(*t.kind(), ty::Adt(adt, _) if classify::is_core_opt(tcx, adt.did()))
+}
+
 fn has_trivial_clone<'tcx>(tcx: TyCtxt<'tcx>, args: ty::GenericArgsRef<'tcx>) -> bool {
     let Some(elem) = args.first().and_then(|a| a.as_type()) else { return false };
     let Some(tc) = tcx.lang_items().get(LangItem::TrivialClone) else { return false };
@@ -404,6 +412,41 @@ fn core_int_try_from_op(path: &str, gargs: ty::GenericArgsRef<'_>) -> Option<(&'
         .then_some((SC, false))
 }
 
+/// Classify a slice-to-array conversion: `TryFrom::try_from` resolved to
+/// `impl TryFrom<&[T]> for [T; N]` or `impl TryFrom<&[T]> for &[T; N]`, or a
+/// `TryInto::try_into` call that the blanket impl forwards to one (capture's
+/// `CoreCallOp::ArrayTryFromSlice` and `CoreCallOp::ArrayRefTryFromSlice`).
+/// Mirrors capture's admission: a shared slice source, and an array or a
+/// shared array reference target, over the same element (`is_chunk_elem`).
+fn core_slice_to_array_op<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    path: &str,
+    gargs: ty::GenericArgsRef<'tcx>,
+) -> Option<(&'static str, bool)> {
+    const SL: &str = "term_call_core_slice_ops";
+    let elem = match path {
+        "core::array::<impl core::convert::TryFrom<&[T]> for [T; N]>::try_from"
+        | "core::array::<impl core::convert::TryFrom<&'a [T]> for &'a [T; N]>::try_from" => {
+            gargs.types().next()?
+        }
+        "<T as core::convert::TryInto<U>>::try_into" => {
+            let ty::Ref(_, src, Mutability::Not) = *gargs.get(0)?.as_type()?.kind() else {
+                return None;
+            };
+            let ty::Slice(src_elem) = *src.kind() else { return None };
+            let dst = gargs.get(1)?.as_type()?;
+            let arr = match *dst.kind() {
+                ty::Ref(_, arr, Mutability::Not) => arr,
+                _ => dst,
+            };
+            let ty::Array(dst_elem, _) = *arr.kind() else { return None };
+            (src_elem == dst_elem).then_some(src_elem)?
+        }
+        _ => return None,
+    };
+    is_chunk_elem(tcx, elem).then_some((SL, false))
+}
+
 fn core_call_supported<'tcx>(
     tcx: TyCtxt<'tcx>,
     tenv: TypingEnv<'tcx>,
@@ -654,6 +697,9 @@ fn core_non_ptr_call_supported<'tcx>(
     if let Some(res) = core_int_try_from_op(path, gargs) {
         return Some(res);
     }
+    if let Some(res) = core_slice_to_array_op(tcx, path, gargs) {
+        return Some(res);
+    }
     if let Some(res) = maybe_uninit_call(tcx, def, gargs) {
         return res;
     }
@@ -675,6 +721,9 @@ fn core_non_ptr_call_supported<'tcx>(
         | "core::slice::<impl [T]>::split_at_mut" => {
             is_sized_no_ref(tcx, ta(0)?, 0).then_some((SL, false))
         }
+        "core::slice::<impl [T]>::first_chunk"
+        | "core::slice::<impl [T]>::last_chunk"
+        | "core::slice::<impl [T]>::as_chunks" => is_chunk_elem(tcx, ta(0)?).then_some((SL, false)),
         "core::slice::<impl [T]>::as_ptr" | "core::slice::<impl [T]>::as_mut_ptr" => {
             let elem = ta(0)?;
             let sized = tcx.layout_of(tenv.as_query_input(elem)).is_ok_and(|l| !l.is_unsized());
@@ -898,15 +947,31 @@ fn core_non_ptr_call_supported<'tcx>(
             let _ = ta(0)?;
             Some((SC, false))
         }
-        // Capture's `CoreCallOp::ResultUnwrap`: only `TryFromIntError`
-        // errors are admitted. The `Ok` type is restricted to the integers
-        // that `IntTryFrom` produces, which under-reports capture's
-        // plain-data admission but never over-reports it.
+        // Capture's `CoreCallOp::ResultUnwrap`: only `TryFromIntError` and
+        // `TryFromSliceError` errors are admitted. With `TryFromIntError`
+        // the `Ok` type is restricted to the integers that `IntTryFrom`
+        // produces, which under-reports capture's plain-data admission but
+        // never over-reports it. With `TryFromSliceError` the `Ok` type is
+        // a shared array reference over a sized ref-free element, or an
+        // array over an `is_chunk_elem` element, as capture's
+        // `ir::Ty::is_slice_to_array_target` admits.
         "core::result::Result::<T, E>::unwrap" => {
-            let err = ta(1)?;
-            let err_ok = matches!(*err.kind(), ty::Adt(adt, args)
-                if classify::is_core_try_from_int_error(tcx, err, adt, args));
-            (matches!(ta(0)?.kind(), ty::Int(_) | ty::Uint(_)) && err_ok).then_some((SC, false))
+            let (ok, err) = (ta(0)?, ta(1)?);
+            let ty::Adt(adt, args) = *err.kind() else { return None };
+            if classify::is_core_try_from_int_error(tcx, err, adt, args) {
+                return matches!(ok.kind(), ty::Int(_) | ty::Uint(_)).then_some((SC, false));
+            }
+            if !classify::is_core_try_from_slice_error(tcx, err, adt, args) {
+                return None;
+            }
+            let (arr, by_value) = match *ok.kind() {
+                ty::Ref(_, arr, Mutability::Not) => (arr, false),
+                _ => (ok, true),
+            };
+            let ty::Array(elem, _) = *arr.kind() else { return None };
+            let elem_ok =
+                if by_value { is_chunk_elem(tcx, elem) } else { is_sized_no_ref(tcx, elem, 0) };
+            elem_ok.then_some((SC, false))
         }
         "core::num::nonzero::NonZero::<T>::get"
         | "core::num::NonZero::<T>::get"

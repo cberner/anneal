@@ -330,6 +330,17 @@ Every other external `Call` remains `.unsupported`.
   > "Arrays are compared element-wise, and don't add any padding between
   > elements, so when the elements are `BytewiseEq`, we can compare the entire
   > array at once."
+- `.sliceFirstChunk elem len`, `.sliceLastChunk elem len`, and
+  `.sliceAsChunks elem len` are `<[elem]>::first_chunk::<len>`,
+  `<[elem]>::last_chunk::<len>`, and `<[elem]>::as_chunks::<len>` on a shared
+  slice (`library/core/src/slice/mod.rs:327-335,509-517,1397-1407`,
+  `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
+  `.arrayRefTryFromSlice elem len` and `.arrayTryFromSlice elem len` are the
+  slice-to-array conversions
+  `<&[elem; len] as TryFrom<&[elem]>>::try_from` and
+  `<[elem; len] as TryFrom<&[elem]>>::try_from`, which return
+  `Err(TryFromSliceError(()))` unless the slice has exactly `len` elements
+  (`library/core/src/array/mod.rs:252-262,304-311`, same pin).
 - `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIsEmpty`, `.sliceSplitAt`,
   `.numIsMultipleOf`, `.numNextMultipleOf`, `.numDivCeil`, `.numCheckedAdd`,
   `.numCheckedMul`, `.numCheckedSub`, `.numCheckedShl`, `.numSaturatingAdd`,
@@ -565,6 +576,11 @@ inductive CoreCallOp where
   | intTryFrom (srcWidth : IntWidth) (srcSigned : Bool)
       (dstWidth : IntWidth) (dstSigned : Bool)
   | arrayEq (elem : MirTy) (len : Nat)
+  | sliceFirstChunk (elem : MirTy) (len : Nat)
+  | sliceLastChunk (elem : MirTy) (len : Nat)
+  | sliceAsChunks (elem : MirTy) (len : Nat)
+  | arrayRefTryFromSlice (elem : MirTy) (len : Nat)
+  | arrayTryFromSlice (elem : MirTy) (len : Nat)
   | panicAbort
   | vecNew (elem : MirTy)
   | vecWithCapacity (elem : MirTy)

@@ -38,7 +38,8 @@ Pass-1 proofs and executable operational canaries covering:
   (`sliceIndexRange`, `sliceSplitAt`, `mem::replace`, `Option::take`,
   `Option::unwrap`, `checked_{add,mul,sub}`, `is_multiple_of`,
   `saturating_add`, `wrapping_{shl,shr}`, `leading_zeros`, `overflowing_*`,
-  `cmp::{min,max}`)
+  `cmp::{min,max}`, and the slice-to-array conversions `first_chunk`,
+  `last_chunk`, `as_chunks`, and `TryFrom<&[T]>` for `[T; N]` and `&[T; N]`)
 - Concrete `ReachesResultV2` / `evalStepV2` positive and negative witnesses.
 -/
 
@@ -2076,7 +2077,9 @@ theorem canary_intTryFrom_semantics :
 memory and panics on `Err`, as `Result::unwrap` does
 (`library/core/src/result.rs`). It fails closed with `.unsupported` when the
 argument is not a `Result` of the op's two types, when the destination is not
-the `Ok` type, or when a payload type holds a reference, and faults
+the `Ok` type, or when a payload type holds a reference (other than an `Ok`
+type that is a shared array reference, as `canary_sliceToArray_semantics`
+shows), and faults
 `.undefined` on a payload that is ill-typed or a variant index past `Err`. -/
 theorem canary_resultUnwrap_semantics :
     let u8Ty := MirTy.int .i8 false
@@ -2189,8 +2192,9 @@ theorem resultUnwrap_ok_of_int (m : MemoryState) (lay : AdtEnumLayout)
   have hOk : isSupportedV2DataTy (.int w s) = true := by
     unfold isSupportedV2DataTy
     rfl
+  have hRefs : refsValidInMem m (.int w s) (.scalar sv) = true := rfl
   unfold execCoreContractOpOutcome
-  simp [hShape, hErr, hVal, hBeq, hOk]
+  simp [hShape, hErr, hVal, hBeq, hOk, hRefs]
 
 /-- `u64::try_from(x).unwrap()` returns `x` for every `u128` value `x` below
 `2^64`: the conversion is `Ok(x)` and `unwrap` does not panic. -/
@@ -2933,6 +2937,289 @@ theorem tb_v3_protector_released_on_unwind_resume_canary :
         bytes := [.init 7 none], live := true
       }]⟩)) :=
   rfl
+
+/-! ## Slice-to-array conversions
+
+`first_chunk`, `last_chunk`, `as_chunks`, and the slice-to-array `TryFrom`
+conversions on the four-byte slice `[10, 20, 30, 40]`, and the theorems that
+a proof about a caller such as
+
+```rust
+fn get_u64(data: &[u8], i: usize) -> u64 {
+    u64::from_le_bytes(data[i * 8..(i + 1) * 8].try_into().unwrap())
+}
+```
+
+needs: on a valid slice of exactly eight bytes, `.arrayTryFromSlice` returns
+`Ok` of the eight bytes, and `.resultUnwrap` of that `Ok` returns them
+without panicking. -/
+
+/-- `core::array::TryFromSliceError` as capture lowers it: a zero-sized
+struct of one `()`. -/
+@[expose] def canaryTryFromSliceErrorTy : MirTy :=
+  .struct_ ⟨7101, 0, 0, [0]⟩ [.unit]
+
+/-- `Result<ok, err>` of `size` bytes aligned to `2^alignLog2`: a `u8` tag at
+offset 0, the `Ok` payload at `okOffset` and the `Err` payload at offset 1. -/
+@[expose] def canarySliceResultTy (size alignLog2 okOffset : Nat)
+    (ok err : MirTy) : MirTy :=
+  .adtEnum
+    { id := 7103, size := size, alignLog2 := alignLog2
+    , discrWidth := .isize, discrSigned := true, discriminants := [0, 1]
+    , tagOffset := 0, tagWidth := .i8, tagSigned := false
+    , tagValidStart := 0, tagValidEnd := 1, encoding := .direct }
+    [.struct_ ⟨7104, size, alignLog2, [okOffset]⟩ [ok],
+      .struct_ ⟨7105, size, alignLog2, [1]⟩ [err]]
+
+/-- `Result<&[u8; n], TryFromSliceError>`. -/
+@[expose] def canaryArrayRefResultTy (n : Nat) : MirTy :=
+  canarySliceResultTy 16 3 8 (.ref .shared (.array canaryU8Ty n))
+    canaryTryFromSliceErrorTy
+
+/-- `Result<[u8; n], TryFromSliceError>`. -/
+@[expose] def canaryArrayResultTy (n : Nat) : MirTy :=
+  canarySliceResultTy (n + 1) 0 1 (.array canaryU8Ty n)
+    canaryTryFromSliceErrorTy
+
+/-- `Err(TryFromSliceError(()))`. -/
+@[expose] def canaryTryFromSliceErr : Val := .adtVal 1 (.tuple [.tuple [.unit]])
+
+/-- The shared slice argument `&[u8]` with data pointer `p` and `len`
+elements. -/
+@[expose] def canarySliceArg (p : PtrVal) (len : UInt64) : List (MirTy × Val) :=
+  [(.ref .shared (.slice canaryU8Ty), .slicePtr p len)]
+
+/-- `Option<&[u8; n]>`. -/
+@[expose] def canaryChunkOptTy (n : Nat) : MirTy :=
+  .option (.ref .shared (.array canaryU8Ty n))
+
+/-- `(&[[u8; n]], &[u8])`. -/
+@[expose] def canaryAsChunksTy (n : Nat) : MirTy :=
+  .tuple [.ref .shared (.slice (.array canaryU8Ty n)),
+    .ref .shared (.slice canaryU8Ty)]
+
+/-- Canary: `first_chunk::<n>` returns a reference to the start of the slice
+when `n ≤ len` and `None` otherwise; `last_chunk::<n>` returns a reference
+`len - n` elements in; and `as_chunks::<n>` splits off `len / n` chunks and
+the remainder, panicking for `n = 0`, as `library/core/src/slice/mod.rs`
+does. All keep the provenance of the slice and leave memory unchanged. -/
+theorem canary_sliceChunks_semantics :
+    let m := mkCanarySliceMem [10, 20, 30, 40]
+    let pAt (k : UInt64) : PtrVal := ⟨some 2, k, .isize⟩
+    let arg := canarySliceArg (pAt 0) 4
+    execCoreContractOpOutcome m (.sliceFirstChunk canaryU8Ty 3) arg
+      (canaryChunkOptTy 3) = .ok (.optionVal (some (.ptr (pAt 0)))) m ∧
+    execCoreContractOpOutcome m (.sliceFirstChunk canaryU8Ty 4) arg
+      (canaryChunkOptTy 4) = .ok (.optionVal (some (.ptr (pAt 0)))) m ∧
+    execCoreContractOpOutcome m (.sliceFirstChunk canaryU8Ty 5) arg
+      (canaryChunkOptTy 5) = .ok (.optionVal none) m ∧
+    execCoreContractOpOutcome m (.sliceLastChunk canaryU8Ty 3) arg
+      (canaryChunkOptTy 3) = .ok (.optionVal (some (.ptr (pAt 1)))) m ∧
+    execCoreContractOpOutcome m (.sliceLastChunk canaryU8Ty 4) arg
+      (canaryChunkOptTy 4) = .ok (.optionVal (some (.ptr (pAt 0)))) m ∧
+    execCoreContractOpOutcome m (.sliceLastChunk canaryU8Ty 5) arg
+      (canaryChunkOptTy 5) = .ok (.optionVal none) m ∧
+    execCoreContractOpOutcome m (.sliceAsChunks canaryU8Ty 3) arg
+      (canaryAsChunksTy 3) =
+      .ok (.tuple [.slicePtr (pAt 0) 1, .slicePtr (pAt 3) 1]) m ∧
+    execCoreContractOpOutcome m (.sliceAsChunks canaryU8Ty 2) arg
+      (canaryAsChunksTy 2) =
+      .ok (.tuple [.slicePtr (pAt 0) 2, .slicePtr (pAt 4) 0]) m ∧
+    execCoreContractOpOutcome m (.sliceAsChunks canaryU8Ty 8) arg
+      (canaryAsChunksTy 8) =
+      .ok (.tuple [.slicePtr (pAt 0) 0, .slicePtr (pAt 0) 4]) m ∧
+    execCoreContractOpOutcome m (.sliceAsChunks canaryU8Ty 0) arg
+      (canaryAsChunksTy 0) = .panicked :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Canary: the slice-to-array `TryFrom` conversions return `Ok` exactly when
+the slice has `n` elements (a reference to the slice data, or a copy of the
+elements) and `Err(TryFromSliceError(()))` otherwise, and `.resultUnwrap`
+returns the `Ok` payload, validating a reference payload, and panics on
+`Err`. Memory is unchanged throughout. -/
+theorem canary_sliceToArray_semantics :
+    let m := mkCanarySliceMem [10, 20, 30, 40]
+    let p : PtrVal := ⟨some 2, 0, .isize⟩
+    let arg := canarySliceArg p 4
+    let refTy := MirTy.ref .shared (.array canaryU8Ty 4)
+    let bytes : Val := .array [canaryU8Val 10, canaryU8Val 20, canaryU8Val 30,
+      canaryU8Val 40]
+    execCoreContractOpOutcome m (.arrayRefTryFromSlice canaryU8Ty 4) arg
+      (canaryArrayRefResultTy 4) = .ok (.adtVal 0 (.tuple [.ptr p])) m ∧
+    execCoreContractOpOutcome m (.arrayRefTryFromSlice canaryU8Ty 3) arg
+      (canaryArrayRefResultTy 3) = .ok canaryTryFromSliceErr m ∧
+    execCoreContractOpOutcome m (.arrayRefTryFromSlice canaryU8Ty 5) arg
+      (canaryArrayRefResultTy 5) = .ok canaryTryFromSliceErr m ∧
+    execCoreContractOpOutcome m (.arrayTryFromSlice canaryU8Ty 4) arg
+      (canaryArrayResultTy 4) = .ok (.adtVal 0 (.tuple [bytes])) m ∧
+    execCoreContractOpOutcome m (.arrayTryFromSlice canaryU8Ty 2) arg
+      (canaryArrayResultTy 2) = .ok canaryTryFromSliceErr m ∧
+    execCoreContractOpOutcome m (.resultUnwrap refTy canaryTryFromSliceErrorTy)
+      [(canaryArrayRefResultTy 4, .adtVal 0 (.tuple [.ptr p]))] refTy =
+      .ok (.ptr p) m ∧
+    execCoreContractOpOutcome m (.resultUnwrap refTy canaryTryFromSliceErrorTy)
+      [(canaryArrayRefResultTy 4, canaryTryFromSliceErr)] refTy = .panicked ∧
+    execCoreContractOpOutcome m
+      (.resultUnwrap (.array canaryU8Ty 4) canaryTryFromSliceErrorTy)
+      [(canaryArrayResultTy 4, .adtVal 0 (.tuple [bytes]))]
+      (.array canaryU8Ty 4) = .ok bytes m :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Canary: the slice-to-array operations fail closed. An invalid slice
+(here one into an allocation that does not exist) faults `.undefined`, as
+does `.resultUnwrap` of an `Ok` reference into such an allocation. A mutable
+slice argument, an element, length, or error type that disagrees with the op,
+an element type holding a reference, and a chunk type of `isize::MAX + 1`
+bytes or more are all `.unsupported`. -/
+theorem canary_sliceToArray_fail_closed :
+    let m := mkCanarySliceMem [10, 20, 30, 40]
+    let p : PtrVal := ⟨some 2, 0, .isize⟩
+    let dangling : PtrVal := ⟨some 9, 0, .isize⟩
+    let arg := canarySliceArg p 4
+    let refU8 := MirTy.ref .shared canaryU8Ty
+    let refTy := MirTy.ref .shared (.array canaryU8Ty 4)
+    let huge := Nat.pow 2 63
+    execCoreContractOpOutcome m (.sliceFirstChunk canaryU8Ty 2)
+      (canarySliceArg dangling 4) (canaryChunkOptTy 2) = .fault .undefined ∧
+    execCoreContractOpOutcome m (.arrayTryFromSlice canaryU8Ty 4)
+      (canarySliceArg dangling 4) (canaryArrayResultTy 4) =
+      .fault .undefined ∧
+    execCoreContractOpOutcome m (.resultUnwrap refTy canaryTryFromSliceErrorTy)
+      [(canaryArrayRefResultTy 4, .adtVal 0 (.tuple [.ptr dangling]))] refTy =
+      .fault .undefined ∧
+    execCoreContractOpOutcome m (.sliceFirstChunk canaryU8Ty 2)
+      [(.ref .mut (.slice canaryU8Ty), .slicePtr p 4)] (canaryChunkOptTy 2) =
+      .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceLastChunk canaryU8Ty 2) arg
+      (canaryChunkOptTy 3) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceAsChunks canaryU8Ty 2) arg
+      (.tuple [.ref .shared (.slice (.array canaryU8Ty 2)),
+        .ref .shared (.slice .bool)]) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceFirstChunk .bool 2) arg
+      (.option (.ref .shared (.array .bool 2))) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceFirstChunk refU8 2)
+      [(.ref .shared (.slice refU8), .slicePtr p 0)]
+      (.option (.ref .shared (.array refU8 2))) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceFirstChunk canaryU8Ty huge) arg
+      (canaryChunkOptTy huge) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.arrayRefTryFromSlice canaryU8Ty 4) arg
+      (canarySliceResultTy 16 3 8 refTy canaryU8Ty) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.arrayRefTryFromSlice canaryU8Ty 4) arg
+      (canaryArrayResultTy 4) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.arrayTryFromSlice canaryU8Ty 4) arg
+      (canaryArrayRefResultTy 4) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.resultUnwrap refU8 canaryTryFromSliceErrorTy)
+      [(canarySliceResultTy 16 3 8 refU8 canaryTryFromSliceErrorTy,
+        .adtVal 0 (.tuple [.ptr p]))] refU8 = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `.sliceChunkPrecheckV2` on a valid `&[u8]` for the chunk `[u8; 8]`
+returns the element size `1`. -/
+theorem sliceChunkPrecheck_u8x8_of_valid (m : MemoryState) (p : PtrVal)
+    (len : UInt64)
+    (hRef : refValidInMem m .shared (.slice canaryU8Ty) (.slicePtr p len) =
+      .ok ()) :
+    sliceChunkPrecheckV2 m canaryU8Ty 8 p len = .ok 1 := by
+  unfold sliceChunkPrecheckV2
+  simp only [hRef]
+  rfl
+
+/-- On a valid `&[u8]` of exactly eight bytes, in any memory,
+`<[u8; 8]>::try_from` returns `Ok` of the eight bytes read from the slice
+data. -/
+theorem arrayTryFromSlice_u8x8_ok (m : MemoryState) (p : PtrVal) (aid : Nat)
+    (arr : Val)
+    (hRef : refValidInMem m .shared (.slice canaryU8Ty) (.slicePtr p 8) =
+      .ok ())
+    (hAid : p.allocId = some aid)
+    (hLoad : loadIndirectV2 m (.array canaryU8Ty 8)
+      ⟨aid, p.offsetBytes.toNat⟩ = .ok (some arr))
+    (hChk : checkValV2 arr (.array canaryU8Ty 8) = true) :
+    execCoreContractOpOutcome m (.arrayTryFromSlice canaryU8Ty 8)
+      (canarySliceArg p 8) (canaryArrayResultTy 8) =
+      .ok (.adtVal 0 (.tuple [arr])) m := by
+  have hPre := sliceChunkPrecheck_u8x8_of_valid m p 8 hRef
+  unfold execCoreContractOpOutcome canarySliceArg canaryArrayResultTy
+    canarySliceResultTy
+  unfold execSliceToArrayCall
+  simp only [hPre, hAid, hLoad, hChk]
+  rfl
+
+/-- On a valid `&[u8]` whose length is not eight, in any memory,
+`<[u8; 8]>::try_from` returns `Err(TryFromSliceError(()))`. -/
+theorem arrayTryFromSlice_u8x8_err_of_len_ne (m : MemoryState) (p : PtrVal)
+    (len : UInt64)
+    (hRef : refValidInMem m .shared (.slice canaryU8Ty) (.slicePtr p len) =
+      .ok ())
+    (hLen : len.toNat ≠ 8) :
+    execCoreContractOpOutcome m (.arrayTryFromSlice canaryU8Ty 8)
+      (canarySliceArg p len) (canaryArrayResultTy 8) =
+      .ok canaryTryFromSliceErr m := by
+  have hPre := sliceChunkPrecheck_u8x8_of_valid m p len hRef
+  have hBeq : Nat.beq len.toNat 8 = false := by
+    cases h : Nat.beq len.toNat 8
+    · rfl
+    · exact absurd (Nat.eq_of_beq_eq_true h) hLen
+  unfold execCoreContractOpOutcome canarySliceArg canaryArrayResultTy
+    canarySliceResultTy
+  unfold execSliceToArrayCall
+  simp only [hPre, hBeq]
+  rfl
+
+/-- On a valid `&[u8]` of at least eight bytes, in any memory,
+`first_chunk::<8>` returns a reference to the slice data. -/
+theorem sliceFirstChunk_u8x8_some_of_le (m : MemoryState) (p : PtrVal)
+    (len : UInt64)
+    (hRef : refValidInMem m .shared (.slice canaryU8Ty) (.slicePtr p len) =
+      .ok ())
+    (hLe : 8 ≤ len.toNat) :
+    execCoreContractOpOutcome m (.sliceFirstChunk canaryU8Ty 8)
+      (canarySliceArg p len) (canaryChunkOptTy 8) =
+      .ok (.optionVal (some (.ptr p))) m := by
+  have hPre := sliceChunkPrecheck_u8x8_of_valid m p len hRef
+  have hBlt : Nat.blt len.toNat 8 = false := by
+    cases h : Nat.blt len.toNat 8
+    · rfl
+    · rw [Nat.blt_eq] at h
+      exact absurd h (Nat.not_lt.mpr hLe)
+  unfold execCoreContractOpOutcome canarySliceArg canaryChunkOptTy
+  unfold execSliceChunkCall
+  simp only [hPre, hBlt]
+  rfl
+
+/-- On a valid `&[u8]` of fewer than eight bytes, in any memory,
+`first_chunk::<8>` returns `None`. -/
+theorem sliceFirstChunk_u8x8_none_of_lt (m : MemoryState) (p : PtrVal)
+    (len : UInt64)
+    (hRef : refValidInMem m .shared (.slice canaryU8Ty) (.slicePtr p len) =
+      .ok ())
+    (hLt : len.toNat < 8) :
+    execCoreContractOpOutcome m (.sliceFirstChunk canaryU8Ty 8)
+      (canarySliceArg p len) (canaryChunkOptTy 8) =
+      .ok (.optionVal none) m := by
+  have hPre := sliceChunkPrecheck_u8x8_of_valid m p len hRef
+  have hBlt : Nat.blt len.toNat 8 = true := by
+    simp [hLt]
+  unfold execCoreContractOpOutcome canarySliceArg canaryChunkOptTy
+  unfold execSliceChunkCall
+  simp only [hPre, hBlt]
+  rfl
+
+/-- `Result::unwrap` on `Ok(v)` returns `v` and leaves memory unchanged, for
+an `Ok` type that is plain data or a shared array reference, when `v` is a
+valid value of that type. -/
+theorem resultUnwrap_ok_of_valid (m : MemoryState) (lay : AdtEnumLayout)
+    (vs : List MirTy) (okTy errTy : MirTy) (v : Val)
+    (hShape : adtResultShapeV2 okTy errTy vs = true)
+    (hOk : (isSupportedV2DataTy okTy || isSharedArrayRefTyV2 okTy) = true)
+    (hErr : isSupportedV2DataTy errTy = true)
+    (hVal : checkValV2 v okTy = true)
+    (hRefs : refsValidInMem m okTy v = true) :
+    execCoreContractOpOutcome m (.resultUnwrap okTy errTy)
+      [(.adtEnum lay vs, .adtVal 0 (.tuple [v]))] okTy = .ok v m := by
+  have hBeq : MirTy.beq okTy okTy = true := mirTy_beq_refl _
+  unfold execCoreContractOpOutcome
+  simp [hShape, hOk, hErr, hVal, hBeq, hRefs]
 
 end Anneal.Core
 

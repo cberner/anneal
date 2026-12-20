@@ -1411,6 +1411,26 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::ArrayEq { elem, len } => {
             format!("(Trusted.MirAst.CoreCallOp.arrayEq {} {len})", ty_at(tys, elem, indent))
         }
+        CoreCallOp::SliceFirstChunk { elem, len } => format!(
+            "(Trusted.MirAst.CoreCallOp.sliceFirstChunk {} {len})",
+            ty_at(tys, elem, indent)
+        ),
+        CoreCallOp::SliceLastChunk { elem, len } => format!(
+            "(Trusted.MirAst.CoreCallOp.sliceLastChunk {} {len})",
+            ty_at(tys, elem, indent)
+        ),
+        CoreCallOp::SliceAsChunks { elem, len } => format!(
+            "(Trusted.MirAst.CoreCallOp.sliceAsChunks {} {len})",
+            ty_at(tys, elem, indent)
+        ),
+        CoreCallOp::ArrayRefTryFromSlice { elem, len } => format!(
+            "(Trusted.MirAst.CoreCallOp.arrayRefTryFromSlice {} {len})",
+            ty_at(tys, elem, indent)
+        ),
+        CoreCallOp::ArrayTryFromSlice { elem, len } => format!(
+            "(Trusted.MirAst.CoreCallOp.arrayTryFromSlice {} {len})",
+            ty_at(tys, elem, indent)
+        ),
         CoreCallOp::VecNew { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.vecNew {})", ty_at(tys, elem, indent))
         }

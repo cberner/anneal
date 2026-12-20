@@ -2757,6 +2757,28 @@ impl Ty {
         ))
     }
 
+    /// Whether this type has the shape of `core::array::TryFromSliceError`: a
+    /// struct whose one field is `()` (mirroring
+    /// `Trusted.MirSemantics.isTryFromSliceErrorTyV2`).
+    pub fn is_try_from_slice_error(&self) -> bool {
+        matches!(self, Self::Struct(sty) if matches!(sty.fields(), [Self::Unit]))
+    }
+
+    /// Whether this type is the `Ok` payload of a slice-to-array conversion
+    /// result: `&[T; N]` (shared) over sized ref-free elements `T`
+    /// (`Trusted.MirSemantics.isSharedArrayRefTyV2`), or `[T; N]` over such
+    /// elements that is also plain data
+    /// (`Trusted.MirSemantics.isSupportedV2DataTy`).
+    pub fn is_slice_to_array_target(&self) -> bool {
+        match self {
+            Self::Ref { mutability: Mutability::Shared, pointee } => {
+                matches!(&**pointee, Self::Array { elem, .. } if elem.is_sized_no_ref())
+            }
+            Self::Array { elem, .. } => elem.is_sized_no_ref() && self.is_supported_v2_data(),
+            _ => false,
+        }
+    }
+
     /// For a payload enum with the shape of `Result<T, E>` (two variants with
     /// one field each), `(T, E)` (`Trusted.MirSemantics.adtResultShapeV2`).
     pub fn adt_result_payloads(&self) -> Option<(&Ty, &Ty)> {

@@ -562,6 +562,8 @@ mod set_discriminant_probes;
 mod simd_lanewise_probes;
 #[path = "differential_oracle/slice_raw_parts_tb_probes.rs"]
 mod slice_raw_parts_tb_probes;
+#[path = "differential_oracle/slice_to_array_probes.rs"]
+mod slice_to_array_probes;
 #[path = "differential_oracle/stage2_auth_probe.rs"]
 mod stage2_auth_probe;
 #[path = "differential_oracle/stage2_shrinker.rs"]

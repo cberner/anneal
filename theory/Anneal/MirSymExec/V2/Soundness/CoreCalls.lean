@@ -187,6 +187,11 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .intToNeBytes _ _ => true
   | .intFromNeBytes _ _ => true
   | .arrayEq _ _ => false
+  | .sliceFirstChunk _ _ => false
+  | .sliceLastChunk _ _ => false
+  | .sliceAsChunks _ _ => false
+  | .arrayRefTryFromSlice _ _ => false
+  | .arrayTryFromSlice _ _ => false
   | .panicAbort => false
   | .vecNew _ => false
   | .vecWithCapacity _ => false
@@ -750,6 +755,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceFromRawParts _
   | sliceFromRawPartsMut _
   | usizeUncheckedSub | arrayEq _ _
+  | sliceFirstChunk _ _ | sliceLastChunk _ _ | sliceAsChunks _ _
+  | arrayRefTryFromSlice _ _ | arrayTryFromSlice _ _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
   | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
@@ -903,6 +910,11 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .intToNeBytes _ _ => false
   | .intFromNeBytes _ _ => false
   | .arrayEq _ _ => false
+  | .sliceFirstChunk _ _ => false
+  | .sliceLastChunk _ _ => false
+  | .sliceAsChunks _ _ => false
+  | .arrayRefTryFromSlice _ _ => false
+  | .arrayTryFromSlice _ _ => false
   | .panicAbort => false
   | .vecNew _ => false
   | .vecWithCapacity _ => false
@@ -1889,6 +1901,8 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | ptrRead _ _ | ptrWrite _ | ptrCopy _ _ | ptrCopyFrom _ | ptrSwap _
   | sliceAsPtr _ | sliceAsMutPtr _ | sliceFromRawParts _
   | sliceFromRawPartsMut _ | usizeUncheckedSub | arrayEq _ _
+  | sliceFirstChunk _ _ | sliceLastChunk _ _ | sliceAsChunks _ _
+  | arrayRefTryFromSlice _ _ | arrayTryFromSlice _ _
   | intToLeBytes _ _ | intFromLeBytes _ _ | intToBeBytes _ _
   | intFromBeBytes _ _ | intToNeBytes _ _ | intFromNeBytes _ _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush

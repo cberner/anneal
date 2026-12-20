@@ -3671,3 +3671,248 @@ fn int_try_from_and_result_unwrap_core_calls_validate() {
         assert!(mk(dst, args, op).is_err(), "ResultUnwrap must reject {label}");
     }
 }
+
+#[test]
+fn slice_to_array_core_calls_validate() {
+    let mk = |dst: Ty, args: Vec<Ty>, op: CoreCallOp| {
+        let mut locals = vec![dst];
+        let ops: Vec<_> = (1..=args.len() as u32).map(|i| Operand::Move { local: i }).collect();
+        locals.extend(args);
+        Body::try_new(
+            locals.len() - 1,
+            false,
+            locals,
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args: ops,
+                        dst: Place { local: 0, projection: vec![] },
+                        target: Some(1),
+                        unwind: UnwindAction::Unreachable,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            "test::slice_to_array_core_call".into(),
+        )
+    };
+    let u8_ity = IntTy { width: IntWidth::I8, signed: false };
+    let u16_ity = IntTy { width: IntWidth::I16, signed: false };
+    let isize_ity = IntTy { width: IntWidth::Isize, signed: true };
+    let u8_ty = Ty::Int(u8_ity);
+    let shared = |pointee: Ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+    let mutable = |pointee: Ty| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) };
+    let slice = |elem: Ty| Ty::Slice { elem: Box::new(elem) };
+    let array = |elem: Ty, len: usize| Ty::Array { elem: Box::new(elem), len };
+    let option = |elem: Ty| Ty::Option { elem: Box::new(elem) };
+    let slice_u8 = shared(slice(u8_ty.clone()));
+    let arr2 = array(u8_ty.clone(), 2);
+    let arr3 = array(u8_ty.clone(), 3);
+    // `TryFromSliceError`, a zero-sized struct of one `()`, and look-alikes.
+    let unit_struct = |field: Ty, size| {
+        Ty::Struct(StructTy::try_new(7101, size, 0, vec![0], vec![field]).unwrap())
+    };
+    let try_from_slice_error = unit_struct(Ty::Unit, 0);
+    assert!(try_from_slice_error.is_try_from_slice_error());
+    assert!(!unit_struct(u8_ty.clone(), 1).is_try_from_slice_error());
+    assert!(!Ty::Unit.is_try_from_slice_error());
+    let result_of = |(ok, ok_offset): (Ty, usize), (err, err_offset): (Ty, usize), size, align| {
+        let align_log2 = usize::trailing_zeros(align);
+        let variant = |id: u32, offset: usize, field: Ty| {
+            Ty::Struct(
+                StructTy::try_new_variant(id, size, align_log2, vec![offset], vec![field]).unwrap(),
+            )
+        };
+        Ty::AdtEnum(Box::new(
+            AdtEnumTy::try_new(
+                7103,
+                false,
+                size,
+                align_log2,
+                isize_ity,
+                vec![0, 1],
+                0,
+                u8_ity,
+                (0, 1),
+                AdtTagEncoding::Direct,
+                vec![variant(7104, ok_offset, ok), variant(7105, err_offset, err)],
+            )
+            .unwrap(),
+        ))
+    };
+    // `Result<[u8; n], err>` and `Result<&[u8; n], err>`.
+    let res_arr = |ok: Ty, err: Ty| result_of((ok, 1), (err, 1), 4, 1);
+    let res_ref = |ok: Ty, err: Ty| result_of((ok, 8), (err, 1), 16, 8);
+    assert!(arr2.is_slice_to_array_target());
+    assert!(shared(arr2.clone()).is_slice_to_array_target());
+    // `&mut [u8; 2]` is no Profile v2 payload enum field, so no
+    // `Result<&mut [u8; 2], _>` reaches `ResultUnwrap`; the predicate refuses
+    // it all the same.
+    assert!(!mutable(arr2.clone()).is_slice_to_array_target());
+    assert!(!shared(u8_ty.clone()).is_slice_to_array_target());
+    assert!(!u8_ty.is_slice_to_array_target());
+    assert!(!array(shared(u8_ty.clone()), 2).is_slice_to_array_target());
+    assert!(!shared(array(shared(u8_ty.clone()), 2)).is_slice_to_array_target());
+    // A plain-data array of structs, which the slice-to-array ops never
+    // produce, and an array of `Option<bool>`, which is no plain data.
+    assert!(unit_struct(u8_ty.clone(), 1).is_supported_v2_data());
+    assert!(!array(unit_struct(u8_ty.clone(), 1), 2).is_slice_to_array_target());
+    assert!(option(Ty::Bool).is_sized_no_ref());
+    assert!(!array(option(Ty::Bool), 2).is_slice_to_array_target());
+
+    let first = |elem: Ty, len| CoreCallOp::SliceFirstChunk { elem, len };
+    let last = |elem: Ty, len| CoreCallOp::SliceLastChunk { elem, len };
+    let chunks = |elem: Ty, len| CoreCallOp::SliceAsChunks { elem, len };
+    let ref_try = |elem: Ty, len| CoreCallOp::ArrayRefTryFromSlice { elem, len };
+    let val_try = |elem: Ty, len| CoreCallOp::ArrayTryFromSlice { elem, len };
+    let opt_ref2 = option(shared(arr2.clone()));
+    let chunks_dst = |elem: Ty, len| {
+        Ty::Tuple { fields: vec![shared(slice(array(elem.clone(), len))), shared(slice(elem))] }
+    };
+    let ok_res_ref = res_ref(shared(arr2.clone()), try_from_slice_error.clone());
+    let ok_res_arr = res_arr(arr2.clone(), try_from_slice_error.clone());
+    for (label, dst, op) in [
+        ("first_chunk", opt_ref2.clone(), first(u8_ty.clone(), 2)),
+        ("last_chunk", opt_ref2.clone(), last(u8_ty.clone(), 2)),
+        ("as_chunks", chunks_dst(u8_ty.clone(), 2), chunks(u8_ty.clone(), 2)),
+        ("as_chunks_zero", chunks_dst(u8_ty.clone(), 0), chunks(u8_ty.clone(), 0)),
+        ("ref_try_from", ok_res_ref.clone(), ref_try(u8_ty.clone(), 2)),
+        ("try_from", ok_res_arr.clone(), val_try(u8_ty.clone(), 2)),
+    ] {
+        assert!(mk(dst, vec![slice_u8.clone()], op).is_ok(), "{label} must validate");
+    }
+    let huge = (isize::MAX as usize) / 2 + 1;
+    for (label, dst, args, op) in [
+        ("first_mut_arg", opt_ref2.clone(), vec![mutable(slice(u8_ty.clone()))], first(u8_ty.clone(), 2)),
+        ("first_array_arg", opt_ref2.clone(), vec![shared(arr2.clone())], first(u8_ty.clone(), 2)),
+        ("first_elem_mismatch", opt_ref2.clone(), vec![shared(slice(Ty::Bool))], first(u8_ty.clone(), 2)),
+        ("first_len_mismatch", opt_ref2.clone(), vec![slice_u8.clone()], first(u8_ty.clone(), 3)),
+        ("first_mut_dst", option(mutable(arr2.clone())), vec![slice_u8.clone()], first(u8_ty.clone(), 2)),
+        ("first_bare_dst", shared(arr2.clone()), vec![slice_u8.clone()], first(u8_ty.clone(), 2)),
+        ("first_no_args", opt_ref2.clone(), vec![], first(u8_ty.clone(), 2)),
+        (
+            "first_two_args",
+            opt_ref2.clone(),
+            vec![slice_u8.clone(), slice_u8.clone()],
+            first(u8_ty.clone(), 2),
+        ),
+        (
+            "first_ref_elem",
+            option(shared(array(shared(u8_ty.clone()), 2))),
+            vec![shared(slice(shared(u8_ty.clone())))],
+            first(shared(u8_ty.clone()), 2),
+        ),
+        (
+            "first_struct_elem",
+            option(shared(array(unit_struct(u8_ty.clone(), 1), 2))),
+            vec![shared(slice(unit_struct(u8_ty.clone(), 1)))],
+            first(unit_struct(u8_ty.clone(), 1), 2),
+        ),
+        (
+            "first_huge_chunk",
+            option(shared(array(Ty::Int(u16_ity), huge))),
+            vec![shared(slice(Ty::Int(u16_ity)))],
+            first(Ty::Int(u16_ity), huge),
+        ),
+        ("last_len_mismatch", opt_ref2.clone(), vec![slice_u8.clone()], last(u8_ty.clone(), 3)),
+        ("last_tuple_dst", chunks_dst(u8_ty.clone(), 2), vec![slice_u8.clone()], last(u8_ty.clone(), 2)),
+        ("chunks_option_dst", opt_ref2.clone(), vec![slice_u8.clone()], chunks(u8_ty.clone(), 2)),
+        ("chunks_len_mismatch", chunks_dst(u8_ty.clone(), 3), vec![slice_u8.clone()], chunks(u8_ty.clone(), 2)),
+        (
+            "chunks_rest_mismatch",
+            Ty::Tuple { fields: vec![shared(slice(arr2.clone())), shared(slice(Ty::Bool))] },
+            vec![slice_u8.clone()],
+            chunks(u8_ty.clone(), 2),
+        ),
+        (
+            "chunks_mut_dst",
+            Ty::Tuple { fields: vec![mutable(slice(arr2.clone())), mutable(slice(u8_ty.clone()))] },
+            vec![slice_u8.clone()],
+            chunks(u8_ty.clone(), 2),
+        ),
+        ("ref_try_value_dst", ok_res_arr.clone(), vec![slice_u8.clone()], ref_try(u8_ty.clone(), 2)),
+        (
+            "ref_try_len_mismatch",
+            res_ref(shared(arr3.clone()), try_from_slice_error.clone()),
+            vec![slice_u8.clone()],
+            ref_try(u8_ty.clone(), 2),
+        ),
+        (
+            "ref_try_other_err",
+            res_ref(shared(arr2.clone()), u8_ty.clone()),
+            vec![slice_u8.clone()],
+            ref_try(u8_ty.clone(), 2),
+        ),
+        ("val_try_ref_dst", ok_res_ref.clone(), vec![slice_u8.clone()], val_try(u8_ty.clone(), 2)),
+        (
+            "val_try_other_err",
+            res_arr(arr2.clone(), unit_struct(u8_ty.clone(), 1)),
+            vec![slice_u8.clone()],
+            val_try(u8_ty.clone(), 2),
+        ),
+        (
+            "val_try_len_mismatch",
+            res_arr(arr3.clone(), try_from_slice_error.clone()),
+            vec![slice_u8.clone()],
+            val_try(u8_ty.clone(), 2),
+        ),
+        ("val_try_mut_arg", ok_res_arr.clone(), vec![mutable(slice(u8_ty.clone()))], val_try(u8_ty.clone(), 2)),
+        (
+            "val_try_non_data",
+            res_arr(array(option(Ty::Bool), 2), try_from_slice_error.clone()),
+            vec![shared(slice(option(Ty::Bool)))],
+            val_try(option(Ty::Bool), 2),
+        ),
+    ] {
+        assert!(mk(dst, args, op).is_err(), "slice-to-array op must reject {label}");
+    }
+
+    let unwrap = |ok_ty: Ty, err_ty: Ty| CoreCallOp::ResultUnwrap { ok_ty, err_ty };
+    let ref2 = shared(arr2.clone());
+    assert!(
+        mk(ref2.clone(), vec![ok_res_ref.clone()], unwrap(ref2.clone(), try_from_slice_error.clone()))
+            .is_ok()
+    );
+    assert!(
+        mk(arr2.clone(), vec![ok_res_arr.clone()], unwrap(arr2.clone(), try_from_slice_error.clone()))
+            .is_ok()
+    );
+    let ref_u8 = shared(u8_ty.clone());
+    for (label, dst, args, op) in [
+        (
+            "slice_err_non_array_ok",
+            u8_ty.clone(),
+            vec![res_arr(u8_ty.clone(), try_from_slice_error.clone())],
+            unwrap(u8_ty.clone(), try_from_slice_error.clone()),
+        ),
+        (
+            "slice_err_ref_scalar_ok",
+            ref_u8.clone(),
+            vec![res_ref(ref_u8.clone(), try_from_slice_error.clone())],
+            unwrap(ref_u8.clone(), try_from_slice_error.clone()),
+        ),
+        (
+            "array_ref_ok_other_err",
+            ref2.clone(),
+            vec![res_ref(ref2.clone(), u8_ty.clone())],
+            unwrap(ref2.clone(), u8_ty.clone()),
+        ),
+        (
+            "array_ref_dst_mismatch",
+            arr2.clone(),
+            vec![ok_res_ref.clone()],
+            unwrap(ref2.clone(), try_from_slice_error.clone()),
+        ),
+        (
+            "array_ref_payload_mismatch",
+            ref2.clone(),
+            vec![ok_res_arr.clone()],
+            unwrap(ref2.clone(), try_from_slice_error.clone()),
+        ),
+    ] {
+        assert!(mk(dst, args, op).is_err(), "ResultUnwrap must reject {label}");
+    }
+}

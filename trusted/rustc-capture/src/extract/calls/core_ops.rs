@@ -17,7 +17,7 @@ use crate::extract::types::{current_aliasing_mode, ty, ty_in, ty_nested};
 use crate::ir::{self, IntTy, IntWidth};
 
 use super::{
-    core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_int_try_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call,
+    core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_int_try_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call, try_verify_sysroot_slice_to_array_call,
 };
 
 /// Verify that `rustc`'s computed layout for `raw_ty` is sized and agrees in
@@ -369,24 +369,36 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
     // which formats `e` with `<E as fmt::Debug>::fmt` into the panic message.
     // The model runs no formatting code, so `E` must be a type whose `Debug`
     // impl is a `core` derive on plain data, which has no effect a program
-    // can observe: `core::num::TryFromIntError`.
+    // can observe: `core::num::TryFromIntError` over a plain-data `T`, or
+    // `core::array::TryFromSliceError` over `[U; N]` or `&[U; N]` (the
+    // slice-to-array conversion results), where the shared array reference
+    // is checked valid by `Trusted.MirSemantics` before it is returned.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/result.rs#L1224-L1235
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/result.rs#L1867-L1873
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/error.rs#L7-L10
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/array/mod.rs#L182-L183
     if adt_args.len() == 2
         && core_def_path(tcx, adt.did()).as_deref() == Some("core::result::Result")
         && name == "unwrap"
     {
         let (ok_raw, err_raw) = (adt_args.type_at(0), adt_args.type_at(1));
-        let err_debug_modeled = matches!(err_raw.kind(), ty::Adt(err_adt, _)
-            if core_def_path(tcx, err_adt.did()).as_deref()
-                == Some("core::num::error::TryFromIntError"));
+        let err_path = match err_raw.kind() {
+            ty::Adt(err_adt, _) => core_def_path(tcx, err_adt.did()),
+            _ => None,
+        };
         let ok_ty = ty(tcx, ok_raw)?;
         let err_ty = ty(tcx, err_raw)?;
-        if !err_debug_modeled || !ok_ty.is_supported_v2_data() || !err_ty.is_supported_v2_data() {
+        let modeled = match err_path.as_deref() {
+            Some("core::num::error::TryFromIntError") => ok_ty.is_supported_v2_data(),
+            Some("core::array::TryFromSliceError") => ok_ty.is_slice_to_array_target(),
+            _ => false,
+        };
+        if !modeled || !err_ty.is_supported_v2_data() {
             return Err(format!(
                 "unsupported core/alloc call `{path}` on `Result<{ok_raw:?}, {err_raw:?}>`: only \
-                 a `core::num::TryFromIntError` error over plain data is modeled"
+                 a `core::num::TryFromIntError` error over plain data, or a \
+                 `core::array::TryFromSliceError` error over an array or a shared array \
+                 reference of plain data, is modeled"
             ));
         }
         return Ok(Some(ir::CoreCallOp::ResultUnwrap { ok_ty, err_ty }));
@@ -453,6 +465,14 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
 ///   ([`try_verify_sysroot_int_try_from_call`]), and
 ///   `core::result::Result::<T, core::num::TryFromIntError>::unwrap` on
 ///   their results;
+/// - the slice-to-array conversions
+///   `<[T; N] as core::convert::TryFrom<&[T]>>::try_from`,
+///   `<&[T; N] as core::convert::TryFrom<&[T]>>::try_from`, and the
+///   `core::convert::TryInto` calls that forward to them
+///   ([`try_verify_sysroot_slice_to_array_call`]),
+///   `core::result::Result::<U, core::array::TryFromSliceError>::unwrap` on
+///   their results, and `<[T]>::{first_chunk, last_chunk, as_chunks}::<N>`
+///   (shared receivers over sized ref-free elements);
 /// - `core::cmp::{min, max}` and `core::cmp::Ord::{min, max, clamp}` on
 ///   primitive integers, `core::mem::{replace, swap}`,
 ///   `core::mem::size_of` (sized Profile v2 layout types),
@@ -521,6 +541,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         return Ok(op);
     }
     if let Some(op) = try_verify_sysroot_int_try_from_call(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
+    if let Some(op) = try_verify_sysroot_slice_to_array_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
     if let Some(op) = try_verify_sysroot_partial_eq_call(tcx, typing_env, def_id, fn_args)? {
@@ -679,6 +702,38 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             Ok(ir::CoreCallOp::SliceSplitAt {
                 mutability: ir::Mutability::Mut,
                 elem: ty(tcx, elem_ty)?,
+            })
+        }
+        // `<[T]>::{first_chunk, last_chunk, as_chunks}::<N>`, shared receivers
+        // only (the `_mut` variants resolve to other paths and stay refused):
+        // `fn_args` is `[T, N]`, the impl's `T` and the method's `const N`.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L327-L335
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L509-L517
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L1397-L1407
+        "core::slice::<impl [T]>::first_chunk"
+        | "core::slice::<impl [T]>::last_chunk"
+        | "core::slice::<impl [T]>::as_chunks" => {
+            let [elem_arg, len_arg] = fn_args.as_slice() else {
+                return Err(format!("unexpected generic arguments {fn_args:?} in {path}"));
+            };
+            let (Some(elem_ty), Some(len_ct)) = (elem_arg.as_type(), len_arg.as_const()) else {
+                return Err(format!("unexpected generic arguments {fn_args:?} in {path}"));
+            };
+            // The model points at `[T; N]` chunks with their Profile v2
+            // layout, so that layout must agree with `rustc`'s.
+            let chunk_ty = ty::Ty::new_array_with_const_len(tcx, elem_ty, len_ct);
+            let ir::Ty::Array { elem, len } =
+                verify_pointee_v2_layout(tcx, typing_env, chunk_ty, &path)?
+            else {
+                return Err(format!("chunk type of {path} is not an array"));
+            };
+            let elem = *elem;
+            Ok(if path.ends_with("::first_chunk") {
+                ir::CoreCallOp::SliceFirstChunk { elem, len }
+            } else if path.ends_with("::last_chunk") {
+                ir::CoreCallOp::SliceLastChunk { elem, len }
+            } else {
+                ir::CoreCallOp::SliceAsChunks { elem, len }
             })
         }
         "core::slice::<impl [T]>::as_ptr" | "core::slice::<impl [T]>::as_mut_ptr" => {

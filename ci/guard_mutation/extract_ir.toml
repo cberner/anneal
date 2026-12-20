@@ -793,13 +793,15 @@ mode = "unit"
 description = "CoreCallOp::ResultUnwrap requires the argument to be a Result of the op types"
 anchor = """
                             if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
-                                && ok_ty.is_supported_v2_data()
-                                && err_ty.is_try_from_int_error()
+                                && (ok_ty.is_supported_v2_data() && err_ty.is_try_from_int_error()
+                                    || ok_ty.is_slice_to_array_target()
+                                        && err_ty.is_try_from_slice_error())
                                 && dst_ty == *ok_ty => {}"""
 replacement = """
                             if { let _ = res_ty; true }
-                                && ok_ty.is_supported_v2_data()
-                                && err_ty.is_try_from_int_error()
+                                && (ok_ty.is_supported_v2_data() && err_ty.is_try_from_int_error()
+                                    || ok_ty.is_slice_to_array_target()
+                                        && err_ty.is_try_from_slice_error())
                                 && dst_ty == *ok_ty => {}"""
 unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
 
@@ -807,16 +809,18 @@ unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_cal
 guard_id = "extract_ir_result_unwrap_ok_data"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"
-description = "CoreCallOp::ResultUnwrap requires a reference-free plain-data Ok type"
+description = "CoreCallOp::ResultUnwrap requires a reference-free plain-data Ok type for a TryFromIntError error"
 anchor = """
                             if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
-                                && ok_ty.is_supported_v2_data()
-                                && err_ty.is_try_from_int_error()
+                                && (ok_ty.is_supported_v2_data() && err_ty.is_try_from_int_error()
+                                    || ok_ty.is_slice_to_array_target()
+                                        && err_ty.is_try_from_slice_error())
                                 && dst_ty == *ok_ty => {}"""
 replacement = """
                             if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
-                                && true
-                                && err_ty.is_try_from_int_error()
+                                && (true && err_ty.is_try_from_int_error()
+                                    || ok_ty.is_slice_to_array_target()
+                                        && err_ty.is_try_from_slice_error())
                                 && dst_ty == *ok_ty => {}"""
 unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
 
@@ -824,16 +828,18 @@ unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_cal
 guard_id = "extract_ir_result_unwrap_err_shape"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"
-description = "CoreCallOp::ResultUnwrap requires the Err type to have the shape of TryFromIntError, which is plain data"
+description = "CoreCallOp::ResultUnwrap requires the Err type of a plain-data Ok type to have the shape of TryFromIntError, which is plain data"
 anchor = """
                             if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
-                                && ok_ty.is_supported_v2_data()
-                                && err_ty.is_try_from_int_error()
+                                && (ok_ty.is_supported_v2_data() && err_ty.is_try_from_int_error()
+                                    || ok_ty.is_slice_to_array_target()
+                                        && err_ty.is_try_from_slice_error())
                                 && dst_ty == *ok_ty => {}"""
 replacement = """
                             if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
-                                && ok_ty.is_supported_v2_data()
-                                && true
+                                && (ok_ty.is_supported_v2_data() && true
+                                    || ok_ty.is_slice_to_array_target()
+                                        && err_ty.is_try_from_slice_error())
                                 && dst_ty == *ok_ty => {}"""
 unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
 
@@ -843,10 +849,16 @@ target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"
 description = "CoreCallOp::ResultUnwrap requires the destination type to equal the Ok type"
 anchor = """
-                                && err_ty.is_try_from_int_error()
+                            if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
+                                && (ok_ty.is_supported_v2_data() && err_ty.is_try_from_int_error()
+                                    || ok_ty.is_slice_to_array_target()
+                                        && err_ty.is_try_from_slice_error())
                                 && dst_ty == *ok_ty => {}"""
 replacement = """
-                                && err_ty.is_try_from_int_error()
+                            if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
+                                && (ok_ty.is_supported_v2_data() && err_ty.is_try_from_int_error()
+                                    || ok_ty.is_slice_to_array_target()
+                                        && err_ty.is_try_from_slice_error())
                                 && true => {}"""
 unit_test_name = "ir::tests::core_calls::int_try_from_and_result_unwrap_core_calls_validate"
 
@@ -887,3 +899,253 @@ replacement = """
                                 let _ = dst_ty;
                             }"""
 unit_test_name = "ir::tests::body_places::set_discriminant_validates_enum_types_and_variant_bounds"
+
+[[guards]]
+guard_id = "extract_ir_result_unwrap_slice_ok_target"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::ResultUnwrap with a TryFromSliceError error requires an array or shared array reference Ok type"
+anchor = """
+                            if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
+                                && (ok_ty.is_supported_v2_data() && err_ty.is_try_from_int_error()
+                                    || ok_ty.is_slice_to_array_target()
+                                        && err_ty.is_try_from_slice_error())
+                                && dst_ty == *ok_ty => {}"""
+replacement = """
+                            if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
+                                && (ok_ty.is_supported_v2_data() && err_ty.is_try_from_int_error()
+                                    || true
+                                        && err_ty.is_try_from_slice_error())
+                                && dst_ty == *ok_ty => {}"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_result_unwrap_slice_err_shape"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::ResultUnwrap with an array reference Ok type requires the Err type to have the shape of TryFromSliceError"
+anchor = """
+                            if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
+                                && (ok_ty.is_supported_v2_data() && err_ty.is_try_from_int_error()
+                                    || ok_ty.is_slice_to_array_target()
+                                        && err_ty.is_try_from_slice_error())
+                                && dst_ty == *ok_ty => {}"""
+replacement = """
+                            if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
+                                && (ok_ty.is_supported_v2_data() && err_ty.is_try_from_int_error()
+                                    || ok_ty.is_slice_to_array_target()
+                                        && true)
+                                && dst_ty == *ok_ty => {}"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_to_array_shared_arg"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "the slice-to-array CoreCallOps require a shared slice argument"
+anchor = """
+                            | CoreCallOp::ArrayTryFromSlice { elem, len },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if elem.is_sized_no_ref()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}"""
+replacement = """
+                            | CoreCallOp::ArrayTryFromSlice { elem, len },
+                            [Ty::Ref { pointee, .. }],
+                        ) if elem.is_sized_no_ref()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_to_array_elem_sized_no_ref"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "the slice-to-array CoreCallOps require a sized ref-free element type"
+anchor = """
+                            | CoreCallOp::ArrayTryFromSlice { elem, len },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if elem.is_sized_no_ref()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}"""
+replacement = """
+                            | CoreCallOp::ArrayTryFromSlice { elem, len },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if true
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_to_array_slice_elem"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "the slice-to-array CoreCallOps require the argument to be a slice of the op element type"
+anchor = """
+                            | CoreCallOp::ArrayTryFromSlice { elem, len },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if elem.is_sized_no_ref()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}"""
+replacement = """
+                            | CoreCallOp::ArrayTryFromSlice { elem, len },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if elem.is_sized_no_ref()
+                            && { let _ = pointee; true }
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_to_array_dst"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "the slice-to-array CoreCallOps require the destination type of the op"
+anchor = """
+                            | CoreCallOp::ArrayTryFromSlice { elem, len },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if elem.is_sized_no_ref()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}"""
+replacement = """
+                            | CoreCallOp::ArrayTryFromSlice { elem, len },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if elem.is_sized_no_ref()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && { let _ = len; true } => {}"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_to_array_chunk_bound"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "the slice-to-array CoreCallOps require a chunk type of at most isize::MAX bytes"
+anchor = """
+        || !chunk.v2_layout().is_some_and(|(sz, _)| sz <= isize::MAX as usize)"""
+replacement = """
+        || !chunk.v2_layout().is_some()"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_chunk_option_dst"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "first_chunk and last_chunk require an Option of a shared chunk reference destination"
+anchor = """
+            *dst == Ty::Option { elem: Box::new(shared(chunk)) }"""
+replacement = """
+            { let _ = shared(chunk); true }"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_as_chunks_dst"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "as_chunks requires a pair of shared chunk and element slices as destination"
+anchor = """
+        CoreCallOp::SliceAsChunks { .. } => {
+            *dst == Ty::Tuple {"""
+replacement = """
+        CoreCallOp::SliceAsChunks { .. } => {
+            true || *dst == Ty::Tuple {"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_array_ref_try_from_slice_ok"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "the &[T; N] TryFrom CoreCallOp requires a shared chunk reference Ok payload"
+anchor = """
+            .is_some_and(|(ok, err)| *ok == shared(chunk.clone()) && err.is_try_from_slice_error()),"""
+replacement = """
+            .is_some_and(|(ok, err)| { let _ = ok; true } && err.is_try_from_slice_error()),"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_array_ref_try_from_slice_err"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "the &[T; N] TryFrom CoreCallOp requires a TryFromSliceError Err payload"
+anchor = """
+            .is_some_and(|(ok, err)| *ok == shared(chunk.clone()) && err.is_try_from_slice_error()),"""
+replacement = """
+            .is_some_and(|(ok, err)| *ok == shared(chunk.clone()) && { let _ = err; true }),"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_array_try_from_slice_ok"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "the [T; N] TryFrom CoreCallOp requires a chunk Ok payload"
+anchor = """
+            .is_some_and(|(ok, err)| *ok == chunk && err.is_try_from_slice_error()),"""
+replacement = """
+            .is_some_and(|(ok, err)| ok == ok && err.is_try_from_slice_error()),"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_array_try_from_slice_err"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "the [T; N] TryFrom CoreCallOp requires a TryFromSliceError Err payload"
+anchor = """
+            .is_some_and(|(ok, err)| *ok == chunk && err.is_try_from_slice_error()),"""
+replacement = """
+            .is_some_and(|(ok, err)| *ok == chunk && { let _ = err; true }),"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_try_from_slice_error_unit_field"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "Ty::is_try_from_slice_error requires a struct whose one field is ()"
+anchor = """
+        matches!(self, Self::Struct(sty) if matches!(sty.fields(), [Self::Unit]))"""
+replacement = """
+        matches!(self, Self::Struct(sty) if matches!(sty.fields(), [_]))"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_to_array_target_shared"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "Ty::is_slice_to_array_target admits only shared array references"
+anchor = """
+            Self::Ref { mutability: Mutability::Shared, pointee } => {
+                matches!(&**pointee, Self::Array { elem, .. } if elem.is_sized_no_ref())"""
+replacement = """
+            Self::Ref { pointee, .. } => {
+                matches!(&**pointee, Self::Array { elem, .. } if elem.is_sized_no_ref())"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_to_array_target_ref_elem"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "Ty::is_slice_to_array_target requires sized ref-free elements behind the reference"
+anchor = """
+                matches!(&**pointee, Self::Array { elem, .. } if elem.is_sized_no_ref())"""
+replacement = """
+                matches!(&**pointee, Self::Array { .. })"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_to_array_target_value_elem"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "Ty::is_slice_to_array_target requires sized ref-free elements for a by-value array"
+anchor = """
+            Self::Array { elem, .. } => elem.is_sized_no_ref() && self.is_supported_v2_data(),"""
+replacement = """
+            Self::Array { .. } => self.is_supported_v2_data(),"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_to_array_target_value_data"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "Ty::is_slice_to_array_target requires a plain-data by-value array"
+anchor = """
+            Self::Array { elem, .. } => elem.is_sized_no_ref() && self.is_supported_v2_data(),"""
+replacement = """
+            Self::Array { elem, .. } => elem.is_sized_no_ref(),"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"

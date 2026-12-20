@@ -65,6 +65,48 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// Whether `dst` is the destination type of the slice-to-array op `op`
+/// (`SliceFirstChunk`, `SliceLastChunk`, `SliceAsChunks`,
+/// `ArrayRefTryFromSlice`, or `ArrayTryFromSlice`) with chunk type
+/// `[elem; len]`, matching the destination shapes that
+/// `Trusted.MirSemantics.execSliceChunkCall` and
+/// `Trusted.MirSemantics.execSliceToArrayCall` accept. The chunk type must have
+/// a Profile v2 pointee layout of at most `isize::MAX` bytes, the bound that
+/// `Trusted.MirSemantics.sliceChunkPrecheckV2` checks.
+fn slice_to_array_dst_admitted(op: &CoreCallOp, elem: &Ty, len: usize, dst: &Ty) -> bool {
+    let chunk = Ty::Array { elem: Box::new(elem.clone()), len };
+    if !chunk.is_supported_v2_pointee()
+        || !chunk.v2_layout().is_some_and(|(sz, _)| sz <= isize::MAX as usize)
+    {
+        return false;
+    }
+    let shared = |pointee: Ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+    match op {
+        CoreCallOp::SliceFirstChunk { .. } | CoreCallOp::SliceLastChunk { .. } => {
+            *dst == Ty::Option { elem: Box::new(shared(chunk)) }
+        }
+        CoreCallOp::SliceAsChunks { .. } => {
+            *dst == Ty::Tuple {
+                fields: vec![
+                    shared(Ty::Slice { elem: Box::new(chunk) }),
+                    shared(Ty::Slice { elem: Box::new(elem.clone()) }),
+                ],
+            }
+        }
+        CoreCallOp::ArrayRefTryFromSlice { .. } => dst
+            .adt_result_payloads()
+            .is_some_and(|(ok, err)| *ok == shared(chunk.clone()) && err.is_try_from_slice_error()),
+        // The by-value copy needs a plain-data chunk
+        // (`Trusted.MirSemantics.execSliceToArrayCall`); an array is never
+        // `is_sized_no_ref`, so `is_supported_v2_pointee` above already
+        // admitted only plain-data chunks.
+        CoreCallOp::ArrayTryFromSlice { .. } => dst
+            .adt_result_payloads()
+            .is_some_and(|(ok, err)| *ok == chunk && err.is_try_from_slice_error()),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Block {
     pub statements: Vec<Statement>,
@@ -2650,6 +2692,20 @@ impl Body {
                                 && dst_ty.adt_result_payloads().is_some_and(|(ok, err)| {
                                     *ok == Ty::Int(*dst) && err.is_try_from_int_error()
                                 }) => {}
+                        // `Trusted.MirSemantics.execSliceChunkCall` and
+                        // `execSliceToArrayCall`: a shared slice of sized
+                        // ref-free elements, and a chunk type `[elem; len]`
+                        // whose `rustc` layout fits in `isize`.
+                        (
+                            CoreCallOp::SliceFirstChunk { elem, len }
+                            | CoreCallOp::SliceLastChunk { elem, len }
+                            | CoreCallOp::SliceAsChunks { elem, len }
+                            | CoreCallOp::ArrayRefTryFromSlice { elem, len }
+                            | CoreCallOp::ArrayTryFromSlice { elem, len },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if elem.is_sized_no_ref()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}
                         (
                             CoreCallOp::ArrayEq { elem, len },
                             [Ty::Ref { pointee: pt1, .. }, Ty::Ref { pointee: pt2, .. }],
@@ -3276,16 +3332,21 @@ impl Body {
                         ) if pointee.adt_result_payloads() == Some((ok_ty, err_ty))
                             && dst_ty == Ty::Bool => {}
                         // `Trusted.MirSemantics.execCoreContractOpOutcome`:
-                        // both payloads are reference-free plain data. The
-                        // model does not run the `Debug` formatting of the
-                        // error on the panic path, so the error must have
-                        // the shape of `core::num::TryFromIntError`, the one
-                        // error type the capture admits. That shape, a
-                        // struct of one fieldless enum, is plain data.
+                        // the error is reference-free plain data, and the
+                        // `Ok` payload is plain data or a shared reference to
+                        // an array of plain data. The model does not run the
+                        // `Debug` formatting of the error on the panic path,
+                        // so the error must have the shape of one of the two
+                        // error types the capture admits: a
+                        // `core::num::TryFromIntError` (a struct of one
+                        // fieldless enum) over plain data, or a
+                        // `core::array::TryFromSliceError` (a struct of one
+                        // `()`) over a slice-to-array conversion result.
                         (CoreCallOp::ResultUnwrap { ok_ty, err_ty }, [res_ty])
                             if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
-                                && ok_ty.is_supported_v2_data()
-                                && err_ty.is_try_from_int_error()
+                                && (ok_ty.is_supported_v2_data() && err_ty.is_try_from_int_error()
+                                    || ok_ty.is_slice_to_array_target()
+                                        && err_ty.is_try_from_slice_error())
                                 && dst_ty == *ok_ty => {}
                         (CoreCallOp::CellNew { inner }, [arg_ty])
                             if mode == AliasingMode::TreeBorrowsV3
@@ -4587,6 +4648,11 @@ impl Body {
                         | CoreCallOp::MemAlignOfVal { pointee: ty }
                         | CoreCallOp::BoxNew { pointee: ty }
                         | CoreCallOp::ArrayEq { elem: ty, .. }
+                        | CoreCallOp::SliceFirstChunk { elem: ty, .. }
+                        | CoreCallOp::SliceLastChunk { elem: ty, .. }
+                        | CoreCallOp::SliceAsChunks { elem: ty, .. }
+                        | CoreCallOp::ArrayRefTryFromSlice { elem: ty, .. }
+                        | CoreCallOp::ArrayTryFromSlice { elem: ty, .. }
                         | CoreCallOp::SliceIndexRange { elem: ty, .. }
                         | CoreCallOp::SliceIndexRangeFrom { elem: ty, .. }
                         | CoreCallOp::SliceIsEmpty { elem: ty }

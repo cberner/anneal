@@ -16,6 +16,7 @@ mod int_try_from;
 mod non_null;
 mod panic_format;
 mod partial_eq_ord;
+mod slice_to_array;
 mod sysroot_num;
 mod sysroot_traits;
 
@@ -56,6 +57,7 @@ pub(crate) use self::non_null::check_non_null_rvalue;
 pub(super) use self::non_null::*;
 pub(crate) use self::panic_format::{PanicFormatErasure, compute_panic_format_erasure};
 pub(super) use self::partial_eq_ord::*;
+pub(super) use self::slice_to_array::*;
 pub(super) use self::sysroot_num::*;
 pub(super) use self::sysroot_traits::*;
 

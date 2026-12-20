@@ -607,6 +607,47 @@ pub enum CoreCallOp {
         elem: Ty,
         len: usize,
     },
+    /// `<[elem]>::first_chunk::<len>`, which takes `&[elem]` and returns
+    /// `Option<&[elem; len]>`: `None` when the slice is shorter than `len`,
+    /// else a reference to its first `len` elements.
+    SliceFirstChunk {
+        elem: Ty,
+        len: usize,
+    },
+    /// `<[elem]>::last_chunk::<len>`, which takes `&[elem]` and returns
+    /// `Option<&[elem; len]>`: `None` when the slice is shorter than `len`,
+    /// else a reference to its last `len` elements.
+    SliceLastChunk {
+        elem: Ty,
+        len: usize,
+    },
+    /// `<[elem]>::as_chunks::<len>`, which takes `&[elem]` and returns
+    /// `(&[[elem; len]], &[elem])`: the longest prefix whose length is a
+    /// multiple of `len`, viewed as chunks, and the remainder. Panics when
+    /// `len == 0`.
+    SliceAsChunks {
+        elem: Ty,
+        len: usize,
+    },
+    /// `<&[elem; len] as core::convert::TryFrom<&[elem]>>::try_from`, which
+    /// takes `&[elem]` and returns
+    /// `Result<&[elem; len], core::array::TryFromSliceError>`: `Ok` exactly
+    /// when the slice length is `len`. Capture also emits it for the
+    /// `core::convert::TryInto` call that forwards to it
+    /// (`extract::try_verify_sysroot_slice_to_array_call`).
+    ArrayRefTryFromSlice {
+        elem: Ty,
+        len: usize,
+    },
+    /// `<[elem; len] as core::convert::TryFrom<&[elem]>>::try_from`, which
+    /// takes `&[elem]` and returns
+    /// `Result<[elem; len], core::array::TryFromSliceError>`: `Ok` with a copy
+    /// of the elements exactly when the slice length is `len`. Capture also
+    /// emits it for the `core::convert::TryInto` call that forwards to it.
+    ArrayTryFromSlice {
+        elem: Ty,
+        len: usize,
+    },
     VecNew {
         elem: Ty,
     },
@@ -1143,6 +1184,11 @@ impl Terminator {
                     | CoreCallOp::PtrCopy { elem, .. }
                     | CoreCallOp::PtrCopyFrom { elem }
                     | CoreCallOp::ArrayEq { elem, .. }
+                    | CoreCallOp::SliceFirstChunk { elem, .. }
+                    | CoreCallOp::SliceLastChunk { elem, .. }
+                    | CoreCallOp::SliceAsChunks { elem, .. }
+                    | CoreCallOp::ArrayRefTryFromSlice { elem, .. }
+                    | CoreCallOp::ArrayTryFromSlice { elem, .. }
                     | CoreCallOp::VecNew { elem }
                     | CoreCallOp::VecWithCapacity { elem } => 1 + elem.ast_nodes(),
                     CoreCallOp::MemReplace { ty }

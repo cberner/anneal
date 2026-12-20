@@ -195,6 +195,11 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
         json!({"kind": "int_from", "src": ity, "dst": {"width": "i64", "signed": true}}),
         json!({"kind": "int_try_from", "src": ity, "dst": {"width": "i8", "signed": true}}),
         json!({"kind": "result_unwrap", "ok_ty": u8_j, "err_ty": u8_j}),
+        json!({"kind": "slice_first_chunk", "elem": u8_j, "len": 8}),
+        json!({"kind": "slice_last_chunk", "elem": u8_j, "len": 8}),
+        json!({"kind": "slice_as_chunks", "elem": u8_j, "len": 8}),
+        json!({"kind": "array_ref_try_from_slice", "elem": u8_j, "len": 8}),
+        json!({"kind": "array_try_from_slice", "elem": u8_j, "len": 8}),
         json!({"kind": "box_new", "pointee": u8_j}),
     ]);
     for wire in ops {

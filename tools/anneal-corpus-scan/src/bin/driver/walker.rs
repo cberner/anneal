@@ -1984,7 +1984,9 @@ pub(super) fn owned_data_info<'tcx>(
             if classify::is_core_fmt_error(tcx, t, adt, args) {
                 return (true, true);
             }
-            if classify::is_core_try_from_int_error(tcx, t, adt, args) {
+            if classify::is_core_try_from_int_error(tcx, t, adt, args)
+                || classify::is_core_try_from_slice_error(tcx, t, adt, args)
+            {
                 return (true, true);
             }
             if args.len() == 1 && adt.is_enum() && classify::is_core_opt(tcx, adt.did()) {

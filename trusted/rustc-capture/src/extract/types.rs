@@ -1245,6 +1245,33 @@ pub(super) fn ty_in<'tcx>(
             }
             Ok(sty)
         }
+        // `core::array::TryFromSliceError`, the error of the slice-to-array
+        // conversions (`pub struct TryFromSliceError(());`), pinned to the
+        // authenticated sysroot `core` crate and lowered to a layout-verified
+        // synthetic zero-sized struct whose one field is `()`.
+        // `library/core/src/array/mod.rs:182-183`, `rust-lang/rust`
+        // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`.
+        ty::Adt(adt, args)
+            if args.is_empty()
+                && adt.is_struct()
+                && core_def_path(tcx, adt.did()).as_deref()
+                    == Some("core::array::TryFromSliceError") =>
+        {
+            let sty = struct_ty_with_args(
+                tcx,
+                t,
+                adt,
+                args,
+                StructIdentity::Synthetic(std_adt_key(t)),
+                visiting,
+            )?;
+            if !sty.is_try_from_slice_error() || sty.v2_layout() != Some((0, 0)) {
+                return Err(format!(
+                    "core::array::TryFromSliceError is not a zero-sized struct of one `()`: {t:?}"
+                ));
+            }
+            Ok(sty)
+        }
         // `core::convert::Infallible`, the empty enum in `?`'s residuals
         // `Result<Infallible, E>` and `Option<Infallible>`, has no values, as
         // `!` has none.

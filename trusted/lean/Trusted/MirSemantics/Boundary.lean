@@ -720,6 +720,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .atomicFetchMin ty | .atomicAsPtr ty | .atomicGetMut ty
   | .atomicIntoInner ty
   | .arrayEq ty _ | .vecNew ty | .vecWithCapacity ty | .boxNew ty
+  | .sliceFirstChunk ty _ | .sliceLastChunk ty _ | .sliceAsChunks ty _
+  | .arrayRefTryFromSlice ty _ | .arrayTryFromSlice ty _
   | .partialEqNe ty | .scalarClone ty
   | .simdSplat ty | .simdFromArray ty | .simdToArray ty
   | .simdAdd ty | .simdSub ty | .simdMul ty | .simdDiv ty | .simdRem ty

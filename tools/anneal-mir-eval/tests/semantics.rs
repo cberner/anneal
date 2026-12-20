@@ -5046,6 +5046,36 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
             Some(V1_TERMINATOR),
         ),
         (
+            "CoreCallOp::SliceFirstChunk",
+            core_call(CoreCallOp::SliceFirstChunk { elem: U8_TY, len: 8 }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::SliceLastChunk",
+            core_call(CoreCallOp::SliceLastChunk { elem: U8_TY, len: 8 }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::SliceAsChunks",
+            core_call(CoreCallOp::SliceAsChunks { elem: U8_TY, len: 8 }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::ArrayRefTryFromSlice",
+            core_call(CoreCallOp::ArrayRefTryFromSlice { elem: U8_TY, len: 8 }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::ArrayTryFromSlice",
+            core_call(CoreCallOp::ArrayTryFromSlice { elem: U8_TY, len: 8 }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
             "CoreCallOp::ArrayEq",
             core_call(CoreCallOp::ArrayEq { elem: U8_TY, len: 1 }),
             CORE_CALL,

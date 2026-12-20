@@ -2434,4 +2434,34 @@ note = "core::result::Result::is_err discriminant predicate; candidate for Tier-
 lean_ctor = "resultUnwrap"
 rust_variant = "ResultUnwrap"
 reason = "tier1_candidate"
-note = "core::result::Result::unwrap for TryFromIntError errors; candidate for Tier-1 MIR lowering."
+note = "core::result::Result::unwrap for TryFromIntError and TryFromSliceError errors; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceFirstChunk"
+rust_variant = "SliceFirstChunk"
+reason = "tier1_candidate"
+note = "core::slice::<impl [T]>::first_chunk length check and reborrow; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceLastChunk"
+rust_variant = "SliceLastChunk"
+reason = "tier1_candidate"
+note = "core::slice::<impl [T]>::last_chunk length check and reborrow; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceAsChunks"
+rust_variant = "SliceAsChunks"
+reason = "tier1_candidate"
+note = "core::slice::<impl [T]>::as_chunks chunk split; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "arrayRefTryFromSlice"
+rust_variant = "ArrayRefTryFromSlice"
+reason = "tier1_candidate"
+note = "TryFrom<&[T]> for &[T; N] (and the forwarding TryInto) length check; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "arrayTryFromSlice"
+rust_variant = "ArrayTryFromSlice"
+reason = "tier1_candidate"
+note = "TryFrom<&[T]> for [T; N] (and the forwarding TryInto) length check and copy; candidate for Tier-1 MIR lowering."

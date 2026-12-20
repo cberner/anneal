@@ -1413,4 +1413,195 @@ theorem refute_core_result_unwrap_guards :
       [(resTy, .adtVal 1 (.tuple [seven]))] u8Ty = .fault .undefined :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-! ### Slice-to-array conversions -/
+
+/-- Live mutable 4-byte allocation with id `2` holding `bytes`. -/
+private noncomputable def sliceBytesMem (bytes : List AllocByte) :
+    MemoryState :=
+  { allocations := [{
+      allocId := 2
+      alignLog2 := 0
+      mutability := .mut
+      bytes := bytes
+      live := true
+    }], nextAllocId := 3 }
+
+/-- `sliceBytesMem` holding the initialized bytes `[10, 20, 30, 40]`. -/
+private noncomputable def sliceInitMem : MemoryState :=
+  sliceBytesMem [.init 10 none, .init 20 none, .init 30 none, .init 40 none]
+
+/-- `core::array::TryFromSliceError` as capture lowers it. -/
+private noncomputable def sliceErrTy : MirTy :=
+  .struct_ ⟨7101, 0, 0, [0]⟩ [.unit]
+
+/-- `Result<ok, err>` of `size` bytes aligned to `2^alignLog2`: a `u8` tag at
+offset 0, the `Ok` payload at `okOffset`, and the `Err` payload at offset 1. -/
+private noncomputable def sliceResTy (size alignLog2 okOffset : Nat)
+    (ok err : MirTy) : MirTy :=
+  .adtEnum
+    { id := 7103, size := size, alignLog2 := alignLog2
+    , discrWidth := .isize, discrSigned := true, discriminants := [0, 1]
+    , tagOffset := 0, tagWidth := .i8, tagSigned := false
+    , tagValidStart := 0, tagValidEnd := 1, encoding := .direct }
+    [.struct_ ⟨7104, size, alignLog2, [okOffset]⟩ [ok],
+      .struct_ ⟨7105, size, alignLog2, [1]⟩ [err]]
+
+/-- Guards `core_slice_first_chunk_len_check`,
+`core_slice_last_chunk_len_check`, `core_slice_last_chunk_offset`,
+`core_slice_as_chunks_zero_panics`, `core_slice_as_chunks_split_offset`,
+`core_slice_as_chunks_chunk_count`, and `core_slice_as_chunks_rest_len`: on
+the four-byte slice, `first_chunk` and
+`last_chunk` return `None` for a chunk longer than the slice and a reference
+`len - n` elements in for `last_chunk`, and `as_chunks::<3>` returns one
+chunk and a one-element remainder three elements in, while `as_chunks::<0>`
+panics. -/
+theorem refute_core_slice_chunk_guards :
+    let u8 : MirTy := .int .i8 false
+    let m := sliceInitMem
+    let pAt (k : UInt64) : PtrVal := ⟨some 2, k, .isize⟩
+    let arg : List (MirTy × Val) :=
+      [(.ref .shared (.slice u8), .slicePtr (pAt 0) 4)]
+    let optTy (n : Nat) : MirTy := .option (.ref .shared (.array u8 n))
+    let chunksTy (n : Nat) : MirTy :=
+      .tuple [.ref .shared (.slice (.array u8 n)), .ref .shared (.slice u8)]
+    execCoreContractOpOutcome m (.sliceFirstChunk u8 3) arg (optTy 3) =
+      .ok (.optionVal (some (.ptr (pAt 0)))) m ∧
+    execCoreContractOpOutcome m (.sliceFirstChunk u8 5) arg (optTy 5) =
+      .ok (.optionVal none) m ∧
+    execCoreContractOpOutcome m (.sliceLastChunk u8 3) arg (optTy 3) =
+      .ok (.optionVal (some (.ptr (pAt 1)))) m ∧
+    execCoreContractOpOutcome m (.sliceLastChunk u8 5) arg (optTy 5) =
+      .ok (.optionVal none) m ∧
+    execCoreContractOpOutcome m (.sliceAsChunks u8 3) arg (chunksTy 3) =
+      .ok (.tuple [.slicePtr (pAt 0) 1, .slicePtr (pAt 3) 1]) m ∧
+    execCoreContractOpOutcome m (.sliceAsChunks u8 0) arg (chunksTy 0) =
+      .panicked :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `core_slice_chunk_precheck_elem_size`,
+`core_slice_last_chunk_elem_size`, and `core_slice_as_chunks_elem_size`: on a
+slice of four `u16` elements (eight bytes in a 2-aligned allocation),
+`last_chunk::<1>` and the remainder of `as_chunks::<3>` start three elements,
+so six bytes, into the slice. -/
+theorem refute_core_slice_chunk_elem_size :
+    let u16 : MirTy := .int .i16 false
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 2
+          alignLog2 := 1
+          mutability := .mut
+          bytes := [.init 1 none, .init 0 none, .init 2 none, .init 0 none,
+            .init 3 none, .init 0 none, .init 4 none, .init 0 none]
+          live := true
+        }], nextAllocId := 3 }
+    let pAt (k : UInt64) : PtrVal := ⟨some 2, k, .isize⟩
+    let arg : List (MirTy × Val) :=
+      [(.ref .shared (.slice u16), .slicePtr (pAt 0) 4)]
+    execCoreContractOpOutcome m (.sliceLastChunk u16 1) arg
+      (.option (.ref .shared (.array u16 1))) =
+      .ok (.optionVal (some (.ptr (pAt 6)))) m ∧
+    execCoreContractOpOutcome m (.sliceAsChunks u16 3) arg
+      (.tuple [.ref .shared (.slice (.array u16 3)),
+        .ref .shared (.slice u16)]) =
+      .ok (.tuple [.slicePtr (pAt 0) 1, .slicePtr (pAt 6) 1]) m :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `core_slice_chunk_ref_valid`, `core_slice_first_chunk_shared_arg`,
+`core_slice_first_chunk_len_ty`, `core_slice_last_chunk_elem_ty`,
+`core_slice_as_chunks_rest_elem`, `core_slice_chunk_elem_sized_no_ref`, and
+`core_slice_chunk_size_bound`: a dangling slice faults `.undefined`, and a
+mutable slice argument, a destination length or element type that disagrees
+with the op, an element type that is not sized ref-free data (here a
+one-byte struct), and a chunk of `isize::MAX + 1` bytes are `.unsupported`. -/
+theorem refute_core_slice_chunk_fail_closed :
+    let u8 : MirTy := .int .i8 false
+    let s8 : MirTy := .struct_ ⟨5, 1, 0, [0]⟩ [u8]
+    let m := sliceInitMem
+    let p : PtrVal := ⟨some 2, 0, .isize⟩
+    let dangling : PtrVal := ⟨some 9, 0, .isize⟩
+    let arg : List (MirTy × Val) := [(.ref .shared (.slice u8), .slicePtr p 4)]
+    let optTy (n : Nat) : MirTy := .option (.ref .shared (.array u8 n))
+    let huge := Nat.pow 2 63
+    execCoreContractOpOutcome m (.sliceFirstChunk u8 2)
+      [(.ref .shared (.slice u8), .slicePtr dangling 4)] (optTy 2) =
+      .fault .undefined ∧
+    execCoreContractOpOutcome m (.sliceFirstChunk u8 2)
+      [(.ref .mut (.slice u8), .slicePtr p 4)] (optTy 2) =
+      .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceFirstChunk u8 2) arg (optTy 3) =
+      .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceLastChunk u8 2) arg
+      (.option (.ref .shared (.array .bool 2))) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceAsChunks u8 2) arg
+      (.tuple [.ref .shared (.slice (.array u8 2)),
+        .ref .shared (.slice .bool)]) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceFirstChunk s8 2)
+      [(.ref .shared (.slice s8), .slicePtr p 4)]
+      (.option (.ref .shared (.array s8 2))) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceFirstChunk u8 huge) arg (optTy huge) =
+      .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `core_array_ref_try_from_slice_err_ty`,
+`core_array_ref_try_from_slice_len_check`, `core_try_from_slice_error_shape`,
+`core_array_try_from_slice_data`, and `core_array_try_from_slice_len_check`:
+the slice-to-array `TryFrom` conversions return `Ok` only for a slice of
+exactly `n` elements and `Err(TryFromSliceError(()))` otherwise, and refuse an
+error type other than `TryFromSliceError` and a by-value array that is not
+plain data. A slice over uninitialized bytes faults `.undefined` (it is not a
+valid `&[u8]`). -/
+theorem refute_core_slice_to_array_guards :
+    let u8 : MirTy := .int .i8 false
+    let optBool : MirTy := .option .bool
+    let m := sliceInitMem
+    let uninitMem := sliceBytesMem [.uninit, .uninit, .uninit, .uninit]
+    let p : PtrVal := ⟨some 2, 0, .isize⟩
+    let arg : List (MirTy × Val) := [(.ref .shared (.slice u8), .slicePtr p 4)]
+    let refRes (n : Nat) (e : MirTy) : MirTy :=
+      sliceResTy 16 3 8 (.ref .shared (.array u8 n)) e
+    let valRes (elem : MirTy) (n : Nat) : MirTy :=
+      sliceResTy (n + 1) 0 1 (.array elem n) sliceErrTy
+    let errV : Val := .adtVal 1 (.tuple [.tuple [.unit]])
+    let byte (k : Nat) : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 k⟩
+    execCoreContractOpOutcome m (.arrayRefTryFromSlice u8 4) arg
+      (refRes 4 sliceErrTy) = .ok (.adtVal 0 (.tuple [.ptr p])) m ∧
+    execCoreContractOpOutcome m (.arrayRefTryFromSlice u8 3) arg
+      (refRes 3 sliceErrTy) = .ok errV m ∧
+    execCoreContractOpOutcome m (.arrayRefTryFromSlice u8 4) arg
+      (refRes 4 (.struct_ ⟨7101, 1, 0, [0]⟩ [u8])) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.arrayTryFromSlice u8 4) arg (valRes u8 4) =
+      .ok (.adtVal 0 (.tuple [.array [byte 10, byte 20, byte 30, byte 40]])) m ∧
+    execCoreContractOpOutcome m (.arrayTryFromSlice u8 2) arg (valRes u8 2) =
+      .ok errV m ∧
+    execCoreContractOpOutcome uninitMem (.arrayTryFromSlice u8 4) arg
+      (valRes u8 4) = .fault .undefined ∧
+    execCoreContractOpOutcome m (.arrayTryFromSlice optBool 0)
+      [(.ref .shared (.slice optBool), .slicePtr p 0)] (valRes optBool 0) =
+      .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `core_result_unwrap_ok_refs_valid`,
+`core_shared_array_ref_shared`, and `core_shared_array_ref_elem`:
+`.resultUnwrap` of a `Result<&[u8; 4], TryFromSliceError>` returns a valid
+`Ok` reference and faults `.undefined` on a dangling one, and refuses an `Ok`
+type that is a mutable array reference or an array reference whose elements
+hold references. -/
+theorem refute_core_result_unwrap_array_ref_guards :
+    let u8 : MirTy := .int .i8 false
+    let m := sliceInitMem
+    let p : PtrVal := ⟨some 2, 0, .isize⟩
+    let dangling : PtrVal := ⟨some 9, 0, .isize⟩
+    let refTy : MirTy := .ref .shared (.array u8 4)
+    let mutRefTy : MirTy := .ref .mut (.array u8 4)
+    let refRefTy : MirTy := .ref .shared (.array (.ref .shared u8) 1)
+    let unwrap (okTy : MirTy) (ptr : PtrVal) : CoreCallOutcome :=
+      execCoreContractOpOutcome m (.resultUnwrap okTy sliceErrTy)
+        [(sliceResTy 16 3 8 okTy sliceErrTy, .adtVal 0 (.tuple [.ptr ptr]))]
+        okTy
+    unwrap refTy p = .ok (.ptr p) m ∧
+    unwrap refTy dangling = .fault .undefined ∧
+    unwrap mutRefTy p = .fault .unsupported ∧
+    unwrap refRefTy p = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

@@ -1465,6 +1465,8 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .sliceGetUncheckedRange, _ | .sliceGetUncheckedIndex, _
   | .sliceIndexRange _ _, _ | .sliceIndexRangeFrom _ _, _
   | .sliceIsEmpty _, _ | .sliceSplitAt _ _, _
+  | .sliceFirstChunk _ _, _ | .sliceLastChunk _ _, _ | .sliceAsChunks _ _, _
+  | .arrayRefTryFromSlice _ _, _ | .arrayTryFromSlice _ _, _
   | .sliceAsPtr _, _ | .sliceAsMutPtr _, _
   | .refIntPartialEq _ _ _, _ | .refIntOrdCmp _ _, _
   | .manuallyDropDeref _ _, _ | .strAsBytes, _ =>

@@ -424,6 +424,247 @@ noncomputable def execSliceSplitAtCall (m : MemoryState) (reqMut : Mutability)
     | _ => .fault .unsupported
   | _ => .fault .unsupported
 
+/-- `ty` is `core::array::TryFromSliceError`, the error of the slice-to-array
+conversions: a struct whose one field is `()`
+(`library/core/src/array/mod.rs:182-183`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "#[derive(Debug, Copy, Clone)]
+> pub struct TryFromSliceError(());" -/
+noncomputable def isTryFromSliceErrorTyV2 : MirTy → Bool
+  | .struct_ _ [.unit] => true
+  | _ => false
+
+/-- `ty` is `&[elem; len]` (shared) over sized ref-free elements, the `Ok`
+payload of `<&[elem; len] as TryFrom<&[elem]>>::try_from`. -/
+noncomputable def isSharedArrayRefTyV2 : MirTy → Bool
+  | .ref .shared (.array elem _) => isSizedNoRefV2Ty elem
+  | _ => false
+
+/-- Common precondition of the slice-to-array operations on the shared slice
+`&[elem]` with data pointer `p` and `len` elements, for the chunk type
+`[elem; n]`: `elem` is sized ref-free data, the chunk type has a Profile v2
+layout of fewer than `isize::MAX + 1` bytes (the model admits no larger
+chunk), and the slice reference is valid in `m` (`refValidInMem`).
+Returns the element size in bytes; a structural mismatch fails with
+`.unsupported` and an invalid slice with the fault of `refValidInMem`. -/
+noncomputable def sliceChunkPrecheckV2 (m : MemoryState) (elem : MirTy)
+    (n : Nat) (p : PtrVal) (len : UInt64) : Except FaultKind Nat :=
+  if !isSizedNoRefV2Ty elem then
+    .error .unsupported
+  else
+    match layoutOfTyV2 elem, layoutOfTyV2 (.array elem n) with
+    | some elemLay, some chunkLay =>
+      if !Nat.blt chunkLay.size isizeMaxBytes then
+        .error .unsupported
+      else
+        match refValidInMem m .shared (.slice elem) (.slicePtr p len) with
+        | .error k => .error k
+        | .ok () => .ok elemLay.size
+    | _, _ => .error .unsupported
+
+/-- Execute `<[elem]>::first_chunk::<n>`, `<[elem]>::last_chunk::<n>`, or
+`<[elem]>::as_chunks::<n>` (`.sliceFirstChunk`, `.sliceLastChunk`, or
+`.sliceAsChunks`) on the shared slice argument, after
+`sliceChunkPrecheckV2`. The returned references keep the provenance of the
+slice, and `.panicked` is the safe panic of `as_chunks` when `n = 0`.
+`library/core/src/slice/mod.rs:327-335,509-517,1397-1407`
+(`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+```rust
+pub const fn first_chunk<const N: usize>(&self) -> Option<&[T; N]> {
+    if self.len() < N {
+        None
+    } else {
+        // SAFETY: We explicitly check for the correct number of elements,
+        //   and do not let the reference outlive the slice.
+        Some(unsafe { &*(self.as_ptr().cast_array()) })
+    }
+}
+```
+
+```rust
+pub const fn last_chunk<const N: usize>(&self) -> Option<&[T; N]> {
+    // FIXME(const-hack): Without const traits, we need this instead of `get`.
+    let Some(index) = self.len().checked_sub(N) else { return None };
+    let (_, last) = self.split_at(index);
+
+    // SAFETY: We explicitly check for the correct number of elements,
+    //   and do not let the references outlive the slice.
+    Some(unsafe { &*(last.as_ptr().cast_array()) })
+}
+```
+
+```rust
+pub const fn as_chunks<const N: usize>(&self) -> (&[[T; N]], &[T]) {
+    assert!(N != 0, "chunk size must be non-zero");
+    let len_rounded_down = self.len() / N * N;
+    // SAFETY: The rounded-down value is always the same or smaller than the
+    // original length, and thus must be in-bounds of the slice.
+    let (multiple_of_n, remainder) = unsafe { self.split_at_unchecked(len_rounded_down) };
+    // SAFETY: We already panicked for zero, and ensured by construction
+    // that the length of the subslice is a multiple of N.
+    let array_slice = unsafe { multiple_of_n.as_chunks_unchecked() };
+    (array_slice, remainder)
+}
+```
+
+The destination type must be `Option<&[elem; n]>` (`.option`) for
+`first_chunk` and `last_chunk`, and `(&[[elem; n]], &[elem])` for
+`as_chunks`; any other operation or shape fails closed with `.unsupported`. -/
+noncomputable def execSliceChunkCall (m : MemoryState) (op : CoreCallOp)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
+  match op, args, dstTy with
+  | .sliceFirstChunk elem n, [(.ref .shared (.slice inElem), .slicePtr p len)],
+      .option (.ref .shared (.array outElem outN)) =>
+    if !MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+        !Nat.beq n outN then
+      .fault .unsupported
+    else
+      match sliceChunkPrecheckV2 m elem n p len with
+      | .error k => .fault k
+      | .ok _ =>
+        if Nat.blt len.toNat n then .ok (.optionVal none) m
+        else .ok (.optionVal (some (.ptr p))) m
+  | .sliceLastChunk elem n, [(.ref .shared (.slice inElem), .slicePtr p len)],
+      .option (.ref .shared (.array outElem outN)) =>
+    if !MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+        !Nat.beq n outN then
+      .fault .unsupported
+    else
+      match sliceChunkPrecheckV2 m elem n p len with
+      | .error k => .fault k
+      | .ok elemSize =>
+        if Nat.blt len.toNat n then
+          .ok (.optionVal none) m
+        else
+          match ptrAddInMem m elemSize p (len.toNat - n) with
+          | .error k => .fault k
+          | .ok p' => .ok (.optionVal (some (.ptr p'))) m
+  | .sliceAsChunks elem n, [(.ref .shared (.slice inElem), .slicePtr p len)],
+      .tuple [.ref .shared (.slice (.array chunkElem outN)),
+        .ref .shared (.slice restElem)] =>
+    if !MirTy.beq elem inElem || !MirTy.beq elem chunkElem ||
+        !MirTy.beq elem restElem || !Nat.beq n outN then
+      .fault .unsupported
+    else
+      match sliceChunkPrecheckV2 m elem n p len with
+      | .error k => .fault k
+      | .ok elemSize =>
+        if Nat.beq n 0 then
+          .panicked
+        else
+          let chunks := Nat.div len.toNat n
+          let rounded := chunks * n
+          match ptrAddInMem m elemSize p rounded with
+          | .error k => .fault k
+          | .ok p' =>
+            .ok (.tuple [.slicePtr p (UInt64.ofNat chunks),
+              .slicePtr p' (UInt64.ofNat (len.toNat - rounded))]) m
+  | _, _, _ => .fault .unsupported
+
+/-- Execute the slice-to-array conversion
+`<&[elem; n] as TryFrom<&[elem]>>::try_from` (`.arrayRefTryFromSlice`) or
+`<[elem; n] as TryFrom<&[elem]>>::try_from` (`.arrayTryFromSlice`) on the
+shared slice argument, after `sliceChunkPrecheckV2`. Both return
+`Err(TryFromSliceError(()))` (variant `1`) unless the slice has exactly `n`
+elements. Then `.arrayRefTryFromSlice` returns `Ok` (variant `0`) of a
+reference with the provenance of the slice, and `.arrayTryFromSlice` returns
+`Ok` of the `n` elements read from the slice, where a read of bytes that do
+not decode as `[elem; n]` is `.undefined`.
+`library/core/src/array/mod.rs:252-262,304-311` (`rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+```rust
+impl<T, const N: usize> const TryFrom<&[T]> for [T; N]
+where
+    T: Copy,
+{
+    type Error = TryFromSliceError;
+
+    #[inline]
+    fn try_from(slice: &[T]) -> Result<[T; N], TryFromSliceError> {
+        <&Self>::try_from(slice).copied()
+    }
+}
+```
+
+```rust
+impl<'a, T, const N: usize> const TryFrom<&'a [T]> for &'a [T; N] {
+    type Error = TryFromSliceError;
+
+    #[inline]
+    fn try_from(slice: &'a [T]) -> Result<&'a [T; N], TryFromSliceError> {
+        slice.as_array().ok_or(TryFromSliceError(()))
+    }
+}
+```
+
+and `library/core/src/slice/mod.rs:851-861` (same pin):
+
+```rust
+pub const fn as_array<const N: usize>(&self) -> Option<&[T; N]> {
+    if self.len() == N {
+        let ptr = self.as_ptr().cast_array();
+
+        // SAFETY: The underlying array of a slice can be reinterpreted as an actual array `[T; N]` if `N` is not greater than the slice's length.
+        let me = unsafe { &*ptr };
+        Some(me)
+    } else {
+        None
+    }
+}
+```
+
+The destination type must be the capture of
+`Result<&[elem; n], TryFromSliceError>` or
+`Result<[elem; n], TryFromSliceError>`, with
+`TryFromSliceError` as `isTryFromSliceErrorTyV2` describes it, and for
+`.arrayTryFromSlice` the array must be plain data (`isSupportedV2DataTy`);
+any other operation or shape fails closed with `.unsupported`. -/
+noncomputable def execSliceToArrayCall (m : MemoryState) (op : CoreCallOp)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
+  match op, args, dstTy with
+  | .arrayRefTryFromSlice elem n,
+      [(.ref .shared (.slice inElem), .slicePtr p len)],
+      .adtEnum _ [.struct_ _ [.ref .shared (.array okElem okN)],
+        .struct_ _ [errTy]] =>
+    if !MirTy.beq elem inElem || !MirTy.beq elem okElem ||
+        !Nat.beq n okN || !isTryFromSliceErrorTyV2 errTy then
+      .fault .unsupported
+    else
+      match sliceChunkPrecheckV2 m elem n p len with
+      | .error k => .fault k
+      | .ok _ =>
+        if Nat.beq len.toNat n then .ok (.adtVal 0 (.tuple [.ptr p])) m
+        else .ok (.adtVal 1 (.tuple [.tuple [.unit]])) m
+  | .arrayTryFromSlice elem n,
+      [(.ref .shared (.slice inElem), .slicePtr p len)],
+      .adtEnum _ [.struct_ _ [.array okElem okN], .struct_ _ [errTy]] =>
+    if !MirTy.beq elem inElem || !MirTy.beq elem okElem ||
+        !Nat.beq n okN || !isTryFromSliceErrorTyV2 errTy ||
+        !isSupportedV2DataTy (.array elem n) then
+      .fault .unsupported
+    else
+      match sliceChunkPrecheckV2 m elem n p len with
+      | .error k => .fault k
+      | .ok _ =>
+        if !Nat.beq len.toNat n then
+          .ok (.adtVal 1 (.tuple [.tuple [.unit]])) m
+        else
+          let loaded :=
+            match p.allocId with
+            | none => decodeValV2 profileV2TargetEndian (.array elem n) []
+            | some aid =>
+              loadIndirectV2 m (.array elem n) ⟨aid, p.offsetBytes.toNat⟩
+          match loaded with
+          | .error k => .fault k
+          | .ok none => .fault .undefined
+          | .ok (some arr) =>
+            if !checkValV2 arr (.array elem n) then .fault .undefined
+            else .ok (.adtVal 0 (.tuple [arr])) m
+  | _, _, _ => .fault .unsupported
+
 /-- Execute `core::mem::replace::<ty>(dst : &mut ty, src : ty) -> ty`,
 matching `library/core/src/mem/mod.rs:916,930-932` (`rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
@@ -1773,7 +2014,8 @@ noncomputable def evalAtomicRmwIntVal (op : AtomicRmwBinOp) (w : IntWidth)
 
 /-- Execute a `CoreContracts` operation returning `CoreCallOutcome`, so the
 safe unconditional panics of `sliceIndexRange`, `sliceIndexRangeFrom`,
-`sliceSplitAt`, `optionUnwrap` on `None`, `resultUnwrap` on `Err`, and
+`sliceSplitAt`, `sliceAsChunks` with chunk length `0`, `optionUnwrap` on
+`None`, `resultUnwrap` on `Err`, and
 primitive integer `cmpClamp` when `min > max` return `.panicked`, while
 structural and UB errors return `.fault`.
 Every other operation lifts `execCoreContractOpInfallible` via
@@ -1783,11 +2025,14 @@ Every other operation lifts `execCoreContractOpInfallible` via
   (`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
   `match self { Some(val) => val, None => unwrap_failed() }`
 - `Result::unwrap` follows `library/core/src/result.rs:1227-1235,1871-1873`
-  (same pin). `okTy` and `errTy` must be reference-free plain data
-  (`isSupportedV2DataTy`), so the moved-out value needs no validity check
-  beyond `checkValV2`. `unwrap_failed` only formats `error` into the panic
-  message; the capture admits an `errTy` only when that `Debug` impl is a
-  `core` derive on plain data.
+  (same pin). `errTy` must be reference-free plain data
+  (`isSupportedV2DataTy`), and `okTy` plain data or a shared array reference
+  over sized ref-free elements (`isSharedArrayRefTyV2`, the `Ok` payload of
+  a slice-to-array conversion). The moved-out value must pass `checkValV2`
+  and `refsValidInMem`, which validates the array reference.
+  `unwrap_failed` only formats `error` into the panic message; the capture
+  admits an `errTy` only when that `Debug` impl is a `core` derive on plain
+  data.
 
   ```rust
   pub fn unwrap(self) -> T
@@ -1903,15 +2148,21 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       .ok (.scalar vSv) m
   | .resultUnwrap okTy errTy, [(.adtEnum _ vs, .adtVal i p)] =>
     if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
-        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then
+        !(isSupportedV2DataTy okTy || isSharedArrayRefTyV2 okTy) ||
+        !isSupportedV2DataTy errTy then
       .fault .unsupported
     else
       match i, p with
       | 0, .tuple [v] =>
-        if !checkValV2 v okTy then .fault .undefined else .ok v m
+        if !checkValV2 v okTy || !refsValidInMem m okTy v then .fault .undefined
+        else .ok v m
       | 1, .tuple [e] =>
         if !checkValV2 e errTy then .fault .undefined else .panicked
       | _, _ => .fault .undefined
+  | .sliceFirstChunk _ _, _ | .sliceLastChunk _ _, _ | .sliceAsChunks _ _, _ =>
+    execSliceChunkCall m op args dstTy
+  | .arrayRefTryFromSlice _ _, _ | .arrayTryFromSlice _ _, _ =>
+    execSliceToArrayCall m op args dstTy
   | .sliceIndexRange _ _, _ | .sliceIndexRangeFrom _ _, _
   | .optionUnwrap _, _ | .cmpClamp _ _, _ | .resultUnwrap _ _, _ =>
     .fault .unsupported

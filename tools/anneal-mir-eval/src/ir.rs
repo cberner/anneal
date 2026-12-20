@@ -1404,8 +1404,35 @@ pub enum CoreCallOp {
         src: IntTy,
         dst: IntTy,
     },
-    /// `Result::<T, TryFromIntError>::unwrap`; captured, but not yet
-    /// evaluated.
+    /// `<[T]>::first_chunk::<N>`; captured, but not yet evaluated.
+    SliceFirstChunk {
+        elem: Ty,
+        len: u64,
+    },
+    /// `<[T]>::last_chunk::<N>`; captured, but not yet evaluated.
+    SliceLastChunk {
+        elem: Ty,
+        len: u64,
+    },
+    /// `<[T]>::as_chunks::<N>`; captured, but not yet evaluated.
+    SliceAsChunks {
+        elem: Ty,
+        len: u64,
+    },
+    /// `<&[T; N] as TryFrom<&[T]>>::try_from` and the forwarding
+    /// `TryInto::try_into`; captured, but not yet evaluated.
+    ArrayRefTryFromSlice {
+        elem: Ty,
+        len: u64,
+    },
+    /// `<[T; N] as TryFrom<&[T]>>::try_from` and the forwarding
+    /// `TryInto::try_into`; captured, but not yet evaluated.
+    ArrayTryFromSlice {
+        elem: Ty,
+        len: u64,
+    },
+    /// `Result::<T, E>::unwrap` for `E` one of `TryFromIntError` and
+    /// `TryFromSliceError`; captured, but not yet evaluated.
     ResultUnwrap {
         ok_ty: Ty,
         err_ty: Ty,

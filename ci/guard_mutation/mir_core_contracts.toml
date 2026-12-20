@@ -1915,10 +1915,12 @@ target_module = "Trusted/MirSemantics/CoreContracts"
 description = "resultUnwrap requires the argument to be a Result of the op types"
 anchor = """
     if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
-        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then"""
+        !(isSupportedV2DataTy okTy || isSharedArrayRefTyV2 okTy) ||
+        !isSupportedV2DataTy errTy then"""
 replacement = """
     if false || !MirTy.beq okTy dstTy ||
-        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then"""
+        !(isSupportedV2DataTy okTy || isSharedArrayRefTyV2 okTy) ||
+        !isSupportedV2DataTy errTy then"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_result_unwrap_guards"
 sanity_module = "CoreContractsSanity"
@@ -1931,10 +1933,12 @@ target_module = "Trusted/MirSemantics/CoreContracts"
 description = "resultUnwrap requires the destination type to equal the Ok type"
 anchor = """
     if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
-        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then"""
+        !(isSupportedV2DataTy okTy || isSharedArrayRefTyV2 okTy) ||
+        !isSupportedV2DataTy errTy then"""
 replacement = """
     if !adtResultShapeV2 okTy errTy vs || false ||
-        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then"""
+        !(isSupportedV2DataTy okTy || isSharedArrayRefTyV2 okTy) ||
+        !isSupportedV2DataTy errTy then"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_result_unwrap_guards"
 sanity_module = "CoreContractsSanity"
@@ -1944,13 +1948,15 @@ needs_wf_helper = false
 guard_id = "core_result_unwrap_ok_data"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
-description = "resultUnwrap requires a reference-free plain-data Ok type"
+description = "resultUnwrap requires a plain-data or shared array reference Ok type"
 anchor = """
     if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
-        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then"""
+        !(isSupportedV2DataTy okTy || isSharedArrayRefTyV2 okTy) ||
+        !isSupportedV2DataTy errTy then"""
 replacement = """
     if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
-        false || !isSupportedV2DataTy errTy then"""
+        false ||
+        !isSupportedV2DataTy errTy then"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_result_unwrap_guards"
 sanity_module = "CoreContractsSanity"
@@ -1963,10 +1969,12 @@ target_module = "Trusted/MirSemantics/CoreContracts"
 description = "resultUnwrap requires a reference-free plain-data Err type"
 anchor = """
     if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
-        !isSupportedV2DataTy okTy || !isSupportedV2DataTy errTy then"""
+        !(isSupportedV2DataTy okTy || isSharedArrayRefTyV2 okTy) ||
+        !isSupportedV2DataTy errTy then"""
 replacement = """
     if !adtResultShapeV2 okTy errTy vs || !MirTy.beq okTy dstTy ||
-        !isSupportedV2DataTy okTy || false then"""
+        !(isSupportedV2DataTy okTy || isSharedArrayRefTyV2 okTy) ||
+        false then"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_result_unwrap_guards"
 sanity_module = "CoreContractsSanity"
@@ -1978,9 +1986,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "resultUnwrap faults on an Ok payload that is not a value of the Ok type"
 anchor = """
-        if !checkValV2 v okTy then .fault .undefined else .ok v m"""
+        if !checkValV2 v okTy || !refsValidInMem m okTy v then .fault .undefined
+        else .ok v m"""
 replacement = """
-        if false then .fault .undefined else .ok v m"""
+        if false || !refsValidInMem m okTy v then .fault .undefined
+        else .ok v m"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_result_unwrap_guards"
 sanity_module = "CoreContractsSanity"
@@ -1992,9 +2002,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "resultUnwrap on Ok returns the payload rather than panicking"
 anchor = """
-        if !checkValV2 v okTy then .fault .undefined else .ok v m"""
+        if !checkValV2 v okTy || !refsValidInMem m okTy v then .fault .undefined
+        else .ok v m"""
 replacement = """
-        if !checkValV2 v okTy then .fault .undefined else .panicked"""
+        if !checkValV2 v okTy || !refsValidInMem m okTy v then .fault .undefined
+        else .panicked"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_result_unwrap_guards"
 sanity_module = "CoreContractsSanity"
@@ -2025,5 +2037,401 @@ replacement = """
         if !checkValV2 e errTy then .fault .undefined else .ok e m"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_result_unwrap_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_result_unwrap_ok_refs_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "resultUnwrap faults on an Ok reference payload that is not valid in memory"
+anchor = """
+        if !checkValV2 v okTy || !refsValidInMem m okTy v then .fault .undefined
+        else .ok v m"""
+replacement = """
+        if !checkValV2 v okTy || false then .fault .undefined
+        else .ok v m"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_result_unwrap_array_ref_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_shared_array_ref_shared"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "the resultUnwrap array reference Ok type must be a shared reference"
+anchor = """
+  | .ref .shared (.array elem _) => isSizedNoRefV2Ty elem"""
+replacement = """
+  | .ref _ (.array elem _) => isSizedNoRefV2Ty elem"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_result_unwrap_array_ref_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_shared_array_ref_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "the resultUnwrap array reference Ok type must have sized ref-free elements"
+anchor = """
+  | .ref .shared (.array elem _) => isSizedNoRefV2Ty elem"""
+replacement = """
+  | .ref .shared (.array _ _) => true"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_result_unwrap_array_ref_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_try_from_slice_error_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "TryFromSliceError must be a struct whose one field is ()"
+anchor = """
+  | .struct_ _ [.unit] => true"""
+replacement = """
+  | .struct_ _ _ => true"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_to_array_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_chunk_elem_sized_no_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "slice-to-array operations require a sized ref-free element type"
+anchor = """
+    (n : Nat) (p : PtrVal) (len : UInt64) : Except FaultKind Nat :=
+  if !isSizedNoRefV2Ty elem then"""
+replacement = """
+    (n : Nat) (p : PtrVal) (len : UInt64) : Except FaultKind Nat :=
+  if false then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_fail_closed"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_chunk_size_bound"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "slice-to-array operations require a chunk type smaller than isize::MAX + 1 bytes"
+anchor = """
+      if !Nat.blt chunkLay.size isizeMaxBytes then"""
+replacement = """
+      if false then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_fail_closed"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_chunk_precheck_elem_size"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "the slice-to-array precheck returns the element size in bytes"
+anchor = """
+        | .ok () => .ok elemLay.size"""
+replacement = """
+        | .ok () => .ok 1"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_elem_size"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_chunk_ref_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "slice-to-array operations fault on a slice argument that is not valid in memory"
+anchor = """
+        | .error k => .error k
+        | .ok () => .ok elemLay.size"""
+replacement = """
+        | .error _ => .ok elemLay.size
+        | .ok () => .ok elemLay.size"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_fail_closed"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_first_chunk_shared_arg"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "first_chunk requires a shared slice argument"
+anchor = """
+  | .sliceFirstChunk elem n, [(.ref .shared (.slice inElem), .slicePtr p len)],"""
+replacement = """
+  | .sliceFirstChunk elem n, [(.ref _ (.slice inElem), .slicePtr p len)],"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_fail_closed"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_first_chunk_len_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "first_chunk requires the destination chunk length to equal the op length"
+anchor = """
+    if !MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+        !Nat.beq n outN then
+      .fault .unsupported
+    else
+      match sliceChunkPrecheckV2 m elem n p len with
+      | .error k => .fault k
+      | .ok _ =>
+        if Nat.blt len.toNat n then .ok (.optionVal none) m"""
+replacement = """
+    if !MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+        false then
+      .fault .unsupported
+    else
+      match sliceChunkPrecheckV2 m elem n p len with
+      | .error k => .fault k
+      | .ok _ =>
+        if Nat.blt len.toNat n then .ok (.optionVal none) m"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_fail_closed"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_first_chunk_len_check"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "first_chunk returns None for a slice shorter than the chunk"
+anchor = """
+        if Nat.blt len.toNat n then .ok (.optionVal none) m
+        else .ok (.optionVal (some (.ptr p))) m"""
+replacement = """
+        if false then .ok (.optionVal none) m
+        else .ok (.optionVal (some (.ptr p))) m"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_last_chunk_elem_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "last_chunk requires the destination element type to equal the op element"
+anchor = """
+    if !MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+        !Nat.beq n outN then
+      .fault .unsupported
+    else
+      match sliceChunkPrecheckV2 m elem n p len with
+      | .error k => .fault k
+      | .ok elemSize =>
+        if Nat.blt len.toNat n then"""
+replacement = """
+    if !MirTy.beq elem inElem || false ||
+        !Nat.beq n outN then
+      .fault .unsupported
+    else
+      match sliceChunkPrecheckV2 m elem n p len with
+      | .error k => .fault k
+      | .ok elemSize =>
+        if Nat.blt len.toNat n then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_fail_closed"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_last_chunk_len_check"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "last_chunk returns None for a slice shorter than the chunk"
+anchor = """
+        if Nat.blt len.toNat n then
+          .ok (.optionVal none) m
+        else
+          match ptrAddInMem m elemSize p (len.toNat - n) with"""
+replacement = """
+        if false then
+          .ok (.optionVal none) m
+        else
+          match ptrAddInMem m elemSize p (len.toNat - n) with"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_last_chunk_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "last_chunk returns a reference len - N elements into the slice"
+anchor = """
+          match ptrAddInMem m elemSize p (len.toNat - n) with"""
+replacement = """
+          match ptrAddInMem m elemSize p 0 with"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_last_chunk_elem_size"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "last_chunk scales its element offset by the element size"
+anchor = """
+          match ptrAddInMem m elemSize p (len.toNat - n) with"""
+replacement = """
+          match ptrAddInMem m 1 p (len.toNat - n) with"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_elem_size"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_as_chunks_rest_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "as_chunks requires the remainder element type to equal the op element"
+anchor = """
+        !MirTy.beq elem restElem || !Nat.beq n outN then"""
+replacement = """
+        false || !Nat.beq n outN then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_fail_closed"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_as_chunks_zero_panics"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "as_chunks panics for a chunk length of zero"
+anchor = """
+        if Nat.beq n 0 then
+          .panicked"""
+replacement = """
+        if false then
+          .panicked"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_as_chunks_split_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "as_chunks starts the remainder len / N * N elements into the slice"
+anchor = """
+          match ptrAddInMem m elemSize p rounded with"""
+replacement = """
+          match ptrAddInMem m elemSize p 0 with"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_as_chunks_elem_size"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "as_chunks scales the remainder offset by the element size"
+anchor = """
+          match ptrAddInMem m elemSize p rounded with"""
+replacement = """
+          match ptrAddInMem m 1 p rounded with"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_elem_size"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_as_chunks_chunk_count"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "as_chunks returns len / N chunks"
+anchor = """
+            .ok (.tuple [.slicePtr p (UInt64.ofNat chunks),"""
+replacement = """
+            .ok (.tuple [.slicePtr p len,"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_as_chunks_rest_len"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "as_chunks returns a remainder of len - len / N * N elements"
+anchor = """
+              .slicePtr p' (UInt64.ofNat (len.toNat - rounded))]) m"""
+replacement = """
+              .slicePtr p' len]) m"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_chunk_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_array_ref_try_from_slice_err_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "the &[T; N] TryFrom conversion requires a TryFromSliceError error type"
+anchor = """
+        !Nat.beq n okN || !isTryFromSliceErrorTyV2 errTy then"""
+replacement = """
+        !Nat.beq n okN || false then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_to_array_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_array_ref_try_from_slice_len_check"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "the &[T; N] TryFrom conversion returns Err unless the slice has N elements"
+anchor = """
+        if Nat.beq len.toNat n then .ok (.adtVal 0 (.tuple [.ptr p])) m"""
+replacement = """
+        if true then .ok (.adtVal 0 (.tuple [.ptr p])) m"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_to_array_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_array_try_from_slice_data"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "the [T; N] TryFrom conversion requires a plain-data array type"
+anchor = """
+        !isSupportedV2DataTy (.array elem n) then"""
+replacement = """
+        false then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_to_array_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_array_try_from_slice_len_check"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "the [T; N] TryFrom conversion returns Err unless the slice has N elements"
+anchor = """
+        if !Nat.beq len.toNat n then
+          .ok (.adtVal 1 (.tuple [.tuple [.unit]])) m"""
+replacement = """
+        if false then
+          .ok (.adtVal 1 (.tuple [.tuple [.unit]])) m"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_to_array_guards"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false

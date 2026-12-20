@@ -65,6 +65,9 @@ symbolic `.tuple` or `.structVal` (`0` `_sparseCasesOn`). -/
   | .sliceDynElemPtr m e s i => some (.projField idx (.sliceDynElemPtr m e s i))
   | .discriminant s d x => some (.projField idx (.discriminant s d x))
   | .intFrom sw ss dw ds x => some (.projField idx (.intFrom sw ss dw ds x))
+  | .intTryFrom sw ss dw ds t x =>
+    some (.projField idx (.intTryFrom sw ss dw ds t x))
+  | .resultOkPayload x => some (.projField idx (.resultOkPayload x))
 
 /-- Construct a symbolic array element projection, simplifying directly when
 `sv` is a symbolic `.array` of length `len` (`0` `_sparseCasesOn`). -/
@@ -94,6 +97,9 @@ symbolic `.tuple` or `.structVal` (`0` `_sparseCasesOn`). -/
   | .discriminant s d x => some (.projIndex len idx (.discriminant s d x))
   | .intFrom sw ss dw ds x =>
     some (.projIndex len idx (.intFrom sw ss dw ds x))
+  | .intTryFrom sw ss dw ds t x =>
+    some (.projIndex len idx (.intTryFrom sw ss dw ds t x))
+  | .resultOkPayload x => some (.projIndex len idx (.resultOkPayload x))
 
 /-- Build `n` optional `.projField` slots starting at `start` for splitting an
 opaque tuple `SymValV2` into a `.partialTuple` slot. -/
@@ -126,6 +132,8 @@ opaque tuple `SymValV2` into a `.partialTuple` slot. -/
   | .sliceDynElemPtr _ _ _ _ => none
   | .discriminant _ _ _ => none
   | .intFrom _ _ _ _ _ => none
+  | .intTryFrom _ _ _ _ _ _ => none
+  | .resultOkPayload _ => none
 
 /-- Project a symbolic value through a static `.field`/`.constantIndex` chain
 matching `projectValFieldV2`. -/
@@ -306,6 +314,45 @@ matching `projectValFieldV2`. -/
     | none => none
   | [] | _ :: _ :: _ => none
 
+/-- Extract `(layout, variants)` from a payload enum `MirTy.adtEnum`
+(`0` `_sparseCasesOn`). -/
+@[expose] def asAdtEnumTy? : MirTy → Option (AdtEnumLayout × List MirTy)
+  | .adtEnum l vs => some (l, vs)
+  | .bool => none
+  | .int _ _ => none
+  | .unit => none
+  | .never => none
+  | .char => none
+  | .ordering => none
+  | .enum _ => none
+  | .tuple _ => none
+  | .ref _ _ => none
+  | .rawPtr _ _ => none
+  | .slice _ => none
+  | .str => none
+  | .array _ _ => none
+  | .vec _ => none
+  | .box _ => none
+  | .rangeTo _ => none
+  | .rangeFrom _ => none
+  | .range _ => none
+  | .option _ => none
+  | .struct_ _ _ => none
+  | .recAdt _ _ => none
+  | .recSelf _ => none
+  | .nonZero _ _ => none
+  | .float _ => none
+  | .simd _ _ _ => none
+  | .dynTrait _ => none
+  | .dynMetadata _ => none
+  | .fmtFormatter => none
+  | .fnDef _ => none
+  | .fnPtr _ => none
+  | .union_ _ _ => none
+  | .unsafeCell _ => none
+  | .atomic _ => none
+  | .unsupported => none
+
 /-- Evaluate a supported `CoreCallOp` symbolically against `mem`, returning
 `(result, sideObligations)` (`0` `_sparseCasesOn`). -/
 @[expose] noncomputable def symEvalCoreCallV2 (mem : SymMemV2)
@@ -388,6 +435,28 @@ matching `projectValFieldV2`. -/
         some (.intFrom sw ss dw ds argSv, [])
       else none
     | [] | _ :: _ :: _ => none
+  | .intTryFrom sw ss dw ds =>
+    match typedArgs with
+    | [(argTy, argSv)] =>
+      if intTryFromPairAdmitted sw ss dw ds &&
+          symMirTyEq argTy (.int sw ss) then
+        some (.intTryFrom sw ss dw ds dstTy argSv, [])
+      else none
+    | [] | _ :: _ :: _ => none
+  | .resultUnwrap okTy errTy =>
+    match typedArgs with
+    | [(argTy, argSv)] =>
+      match asAdtEnumTy? argTy with
+      | some (_, vs) =>
+        if adtResultShapeV2 okTy errTy vs && symMirTyEq okTy dstTy &&
+            (isSupportedV2DataTy okTy || isSharedArrayRefTyV2 okTy) &&
+            isSupportedV2DataTy errTy then
+          some (.resultOkPayload argSv,
+            [.refsValid (.resultOkPayload argSv) okTy mem,
+             .checkVal (.resultOkPayload argSv) okTy])
+        else none
+      | none => none
+    | [] | _ :: _ :: _ => none
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .sliceIndexRange _ _
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
@@ -401,7 +470,7 @@ matching `projectValFieldV2`. -/
   | .numLeadingZeros _ _ | .numCountOnes _ _
   | .numTrailingZeros _ _ | .numCountZeros _ _ | .numSwapBytes _ _
   | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
-  | .numFromBe _ _ | .intTryFrom _ _ _ _
+  | .numFromBe _ _
   | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
   | .memReplace _
@@ -462,52 +531,13 @@ matching `projectValFieldV2`. -/
   | .atomicFetchOr _ | .atomicFetchXor _ | .atomicFetchMax _
   | .atomicFetchMin _ | .atomicAsPtr _ | .atomicGetMut _ | .atomicIntoInner _
   | .atomicFence | .atomicCompilerFence | .spinLoop
-  | .resultIsOk _ _ | .resultIsErr _ _ | .resultUnwrap _ _
+  | .resultIsOk _ _ | .resultIsErr _ _
   | .cellNew _ | .cellAsPtr _ | .cellGet _ | .cellSet _
   | .cellReplace _ | .cellGetMut _ | .cellIntoInner _
   | .maybeUninitUninit _ | .maybeUninitNew _ | .maybeUninitZeroed _
   | .maybeUninitWrite _ | .maybeUninitAsPtr _ | .maybeUninitAsMutPtr _
   | .maybeUninitAssumeInit _ | .maybeUninitAssumeInitRead _
   | .maybeUninitAssumeInitRef _ | .maybeUninitAssumeInitMut _ => none
-
-/-- Extract `(layout, variants)` from a payload enum `MirTy.adtEnum`
-(`0` `_sparseCasesOn`). -/
-@[expose] def asAdtEnumTy? : MirTy → Option (AdtEnumLayout × List MirTy)
-  | .adtEnum l vs => some (l, vs)
-  | .bool => none
-  | .int _ _ => none
-  | .unit => none
-  | .never => none
-  | .char => none
-  | .ordering => none
-  | .enum _ => none
-  | .tuple _ => none
-  | .ref _ _ => none
-  | .rawPtr _ _ => none
-  | .slice _ => none
-  | .str => none
-  | .array _ _ => none
-  | .vec _ => none
-  | .box _ => none
-  | .rangeTo _ => none
-  | .rangeFrom _ => none
-  | .range _ => none
-  | .option _ => none
-  | .struct_ _ _ => none
-  | .recAdt _ _ => none
-  | .recSelf _ => none
-  | .nonZero _ _ => none
-  | .float _ => none
-  | .simd _ _ _ => none
-  | .dynTrait _ => none
-  | .dynMetadata _ => none
-  | .fmtFormatter => none
-  | .fnDef _ => none
-  | .fnPtr _ => none
-  | .union_ _ _ => none
-  | .unsafeCell _ => none
-  | .atomic _ => none
-  | .unsupported => none
 
 /-- Extract distinct `(noneDiscr, someDiscr)` discriminant scalars for a
 two-variant `.adtEnum` `Option` layout (`l.discriminants = [d0, d1]`). -/
@@ -553,7 +583,8 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .intFromBytes _ _ _ _ | .tuple _ | .structVal _ _ | .array _
   | .ptrAdd _ _ _ _ | .load _ _ _ | .ptrToPtr _ _ _ | .sliceLen _
   | .sliceConstElemPtr _ _ _ _ _ _ | .sliceDynElemPtr _ _ _ _
-  | .discriminant _ _ _ | .intFrom _ _ _ _ _ => none
+  | .discriminant _ _ _ | .intFrom _ _ _ _ _ | .intTryFrom _ _ _ _ _ _
+  | .resultOkPayload _ => none
 
 /-- Symbolically evaluate payload-enum (`.adtEnum`) Option core calls
 (`Option::{is_some, is_none, take, unwrap}`) against `mem`, returning

@@ -14,8 +14,9 @@ public import Anneal.MirSymExec.V2
 /-!
 # Shared Canary Builders & Types (`Anneal.MirSymExec.V2.Canaries.Common`)
 
-Shared `Body`/`Program` constructors and common `MirTy` abbreviations used
-across the `Anneal.MirSymExec.V2.Canaries.*` modules.
+Shared `Body`/`Program` constructors, common `MirTy` abbreviations, and
+unsigned scalar `Val` helpers used across the
+`Anneal.MirSymExec.V2.Canaries.*` modules.
 -/
 
 public section
@@ -51,12 +52,13 @@ open Anneal.LoopInvV2 Anneal.MirSymExec.V2
 @[expose] def ptrMutU32Ty : MirTy := .rawPtr .mut u32Ty
 @[expose] def ptrConstU32Ty : MirTy := .rawPtr .shared u32Ty
 
-/-- The `u64` scalar whose bits are `n` modulo `2^64`, held in the 128-bit
-`BitVec` that every `ScalarVal` uses. -/
+/-- The `u64` scalar with value `n`, in the 128-bit `BitVec` payload that
+every `ScalarVal` uses. The payload is `n` modulo `2^128`, so the scalar is
+a well-formed `u64` with value `n` when `n < 2^64`. -/
 @[expose] def u64Val (n : Nat) : Val :=
   .scalar ⟨.i64, false, BitVec.ofNat 128 n⟩
 
-/-- The `u128` scalar whose bits are `n` modulo `2^128`. -/
+/-- The `u128` scalar with value `n`, for `n < 2^128`. -/
 @[expose] def u128Val (n : Nat) : Val :=
   .scalar ⟨.i128, false, BitVec.ofNat 128 n⟩
 

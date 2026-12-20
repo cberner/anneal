@@ -11,14 +11,17 @@ module
 prelude
 public import Anneal.MirSymExec.V2
 public import Anneal.MirSymExec.V2.Canaries.Common
+public import Anneal.Core.CoreContractCanaries
 
 /-!
 # Wire-Codec & Checked-Arithmetic Canaries (`Anneal.MirSymExec.V2.Canaries.CodecAndArith`)
 
 Exercises little- and big-endian byte codec encoding/decoding, tuple/cast/shift
 bit-packing, overflow-checked arithmetic with partial-tuple moves,
-fail-closed unsupported-operation negative canaries (Canaries 6–9, 17), and a
-lossless `u128::from` widening multiply verified for all inputs (Canary 18).
+fail-closed unsupported-operation negative canaries (Canaries 6–9, 17), a
+lossless `u128::from` widening multiply verified for all inputs (Canary 18),
+and a `try_into().unwrap()` narrowing verified panic-free for all inputs
+(Canary 19).
 -/
 
 public section
@@ -991,6 +994,176 @@ theorem canary_mul_xor_verified (q : Query) (x y : Nat)
 source width, as `execIntFrom` faults. -/
 theorem canary_intFrom_wrong_width (cm : CallerMemory) :
     mxLhs.evalInMem [.scalar ⟨.i32, false, BitVec.ofNat 128 7⟩] cm = none := rfl
+
+/-! ## Canary 19: Fallible `try_into().unwrap()` (`high_half`)
+
+The body of
+
+```rust
+fn high_half(y: u128) -> u64 {
+    (y >> 64).try_into().unwrap()
+}
+```
+
+with overflow checks off. The conversion evaluates to `.intTryFrom` and the
+`unwrap` to `.resultOkPayload`, whose side obligations hold only when the
+conversion is `Ok`. For every input they hold, so the function returns the
+high half of `y` and never reaches the `unwrap` panic
+(`canary_high_half_verified`). -/
+
+/-- `Result<u64, TryFromIntError>`, laid out as in
+`Anneal.Core.canaryTryFromResultTy`. -/
+@[expose] def hhResTy : MirTy := Anneal.Core.canaryTryFromResultTy .i64 false
+
+@[expose] def highHalfBody : Body :=
+  mkCanaryBody "canary::high_half" [u64Ty, u128Ty, hhResTy, u128Ty] 1
+    [ { statements :=
+          [ .storageLive 2
+          , .storageLive 3
+          , .assign ⟨3, []⟩ (.binaryOp .shr (.copy ⟨1, []⟩)
+              (.constant ⟨.int .i32 true, .scalar (BitVec.ofNat 128 64)⟩)) ]
+        terminator := .coreCall (.intTryFrom .i128 false .i64 false)
+          [.move ⟨3, []⟩] ⟨2, []⟩ (some 1) .continue_ }
+    , { statements := [.storageDead 3]
+        terminator := .coreCall
+          (.resultUnwrap u64Ty Anneal.Core.canaryTryFromIntErrorTy)
+          [.move ⟨2, []⟩] ⟨0, []⟩ (some 2) .continue_ }
+    , { statements := [.storageDead 2]
+        terminator := .return_ } ]
+
+@[expose] def hhShr : SymValV2 :=
+  .binOp .shr (.arg 0) (.conc (.scalar ⟨.i32, true, BitVec.ofNat 128 64⟩))
+@[expose] def hhTry : SymValV2 :=
+  .intTryFrom .i128 false .i64 false hhResTy hhShr
+@[expose] def hhOut : SymValV2 := .resultOkPayload hhTry
+
+theorem canary_high_half_tree :
+    symExecTreeV2 highHalfBody SymCutConfigV2.empty 24
+      (initSymFrameV2 0 highHalfBody) [] =
+      .ok (.ret u64Ty hhOut
+        [ .checkVal hhShr u128Ty
+        , .checkVal hhTry hhResTy
+        , .refsValid hhOut u64Ty .entry
+        , .checkVal hhOut u64Ty
+        , .checkVal hhOut u64Ty ] .entry) := rfl
+
+@[expose] def highHalfProg : Program := mkCanaryProg highHalfBody
+
+private theorem hhShr_eval (y : Nat) (hy : y < Nat.pow 2 128)
+    (cm : CallerMemory) :
+    hhShr.evalInMem [u128Val y] cm =
+      some (u128Val (Nat.div y (Nat.pow 2 64))) := by
+  change valBinOp? .shr (u128Val y)
+    (.scalar ⟨.i32, true, BitVec.ofNat 128 64⟩) = _
+  dsimp only [valBinOp?, u128Val]
+  rw [evalBinOp_shr_unsigned_of_decode_eq .i128 .i32 true
+    (mx_toNat_ofNat_lt (m := intWidthModulus .i128) hy hy) (by rfl)]
+  dsimp only
+  rw [mx_toNat_ofNat hy]
+  change some (Val.scalar ⟨.i128, false,
+    BitVec.ofNat 128 (Nat.shiftRight y 64)⟩) = _
+  have hS : Nat.shiftRight y 64 = Nat.div y (Nat.pow 2 64) :=
+    Nat.shiftRight_eq_div_pow y 64
+  rw [hS]
+
+private theorem hh_div_lt {y : Nat} (hy : y < Nat.pow 2 128) :
+    Nat.div y (Nat.pow 2 64) < Nat.pow 2 64 :=
+  nat_div_lt_of_lt_mul hy
+
+private theorem hhTry_eval (y : Nat) (hy : y < Nat.pow 2 128)
+    (cm : CallerMemory) :
+    hhTry.evalInMem [u128Val y] cm =
+      some (.adtVal 0 (.tuple [u64Val (Nat.div y (Nat.pow 2 64))])) := by
+  change (match hhShr.evalInMem [u128Val y] cm with
+    | some v => valIntTryFrom? .i128 false .i64 false hhResTy v
+    | none => none) = _
+  rw [hhShr_eval y hy cm]
+  have hX : execIntTryFrom .i128 false .i64 false
+      [(.int .i128 false, u128Val (Nat.div y (Nat.pow 2 64)))] hhResTy =
+      .ok (.adtVal 0 (.tuple [u64Val (Nat.div y (Nat.pow 2 64))])) :=
+    Anneal.Core.intTryFrom_u128_u64_ok_of_lt MemoryState.empty _ (hh_div_lt hy)
+      { id := 7003, size := 16, alignLog2 := 3, discrWidth := .isize
+      , discrSigned := true, discriminants := [0, 1], tagOffset := 0
+      , tagWidth := .i8, tagSigned := false, tagValidStart := 0
+      , tagValidEnd := 1, encoding := .direct }
+      ⟨7004, 16, 3, [8]⟩ ⟨7005, 16, 3, [1]⟩ ⟨7002, 1, 0, [0]⟩
+      Anneal.Core.canaryIntErrorKindEnum rfl rfl
+  change (match execIntTryFrom .i128 false .i64 false
+      [(.int .i128 false, u128Val (Nat.div y (Nat.pow 2 64)))] hhResTy with
+    | .ok res => some res
+    | .error _ => none) = _
+  rw [hX]
+
+private theorem hhOut_eval (y : Nat) (hy : y < Nat.pow 2 128)
+    (cm : CallerMemory) :
+    hhOut.evalInMem [u128Val y] cm =
+      some (u64Val (Nat.div y (Nat.pow 2 64))) := by
+  change (match hhTry.evalInMem [u128Val y] cm with
+    | some v => valResultOkPayload? v
+    | none => none) = _
+  rw [hhTry_eval y hy cm]
+  rfl
+
+private theorem hhTry_checkVal {n : Nat} (hn : n < Nat.pow 2 64) :
+    checkValV2 (.adtVal 0 (.tuple [u64Val n])) hhResTy = true := by
+  change (checkValV2 (.scalar ⟨.i64, false, BitVec.ofNat 128 n⟩)
+    (.int .i64 false) && true) = true
+  rw [mx_checkVal .i64 hn (mx_lt128 hn)]
+  rfl
+
+/-- `high_half(y)` returns `y / 2^64` for every `u128` input `y`, by the
+symbolic tree of `canary_high_half_tree` and the soundness of symbolic
+execution (`symExecV2_exact_of_tree`): the `unwrap` obligations hold for every
+input, so no panic path remains. -/
+theorem canary_high_half_verified (q : Query) (y : Nat)
+    (hy : y < Nat.pow 2 128)
+    (hValid : ValidEntryArgsV2 highHalfBody q)
+    (hArgs : q.args = [u128Val y]) :
+    WellFormedV2 (entryProgForBody highHalfProg 0) q ∧
+    BehaviorV2 (entryProgForBody highHalfProg 0) q
+      (.returned ⟨u64Val (Nat.div y (Nat.pow 2 64)), q.callerMem⟩) ∧
+    SatisfiesPostV2 (entryProgForBody highHalfProg 0) q
+      (fun o =>
+        o = .returned ⟨u64Val (Nat.div y (Nat.pow 2 64)), q.callerMem⟩) := by
+  have hArgLen : ∀ k, k < highHalfBody.argumentCount →
+      ∃ w, Trusted.MirSemantics.getElem? q.args k = some w := by
+    intro k hk
+    cases k with
+    | zero => rw [hArgs]; exact ⟨u128Val y, rfl⟩
+    | succ k1 =>
+      exact False.elim (Nat.not_lt_zero k1 (Nat.lt_of_succ_lt_succ hk))
+  have hn := hh_div_lt hy
+  have hOut : hhOut.evalInMem q.args q.callerMem =
+      some (u64Val (Nat.div y (Nat.pow 2 64))) := by
+    rw [hArgs]; exact hhOut_eval y hy q.callerMem
+  exact symExecV2_exact_of_tree
+    (p := highHalfProg) (defId := 0) (body := highHalfBody) (q := q)
+    (out := .returned ⟨u64Val (Nat.div y (Nat.pow 2 64)), q.callerMem⟩)
+    (onCutBlock := fun _ _ _ => False)
+    (onCutCall := fun _ _ _ _ _ _ => False)
+    rfl (by decide) hValid rfl hArgLen canary_high_half_tree
+    (fun _ _ _ h => False.elim h) (fun _ _ _ _ _ _ h => False.elim h)
+    (SymTreeHoldsV2.ret_entry
+      ⟨⟨_, by rw [hArgs]; exact hhShr_eval y hy q.callerMem,
+          mx_checkVal .i128 (mx_lt128 hn) (mx_lt128 hn)⟩,
+        ⟨_, by rw [hArgs]; exact hhTry_eval y hy q.callerMem,
+          hhTry_checkVal hn⟩,
+        ⟨_, _, rfl, hOut, rfl⟩,
+        ⟨_, hOut, mx_checkVal .i64 hn (mx_lt128 hn)⟩,
+        ⟨_, hOut, mx_checkVal .i64 hn (mx_lt128 hn)⟩, trivial⟩
+      hValid.1 hOut rfl rfl rfl)
+
+/-- Without the shift, `2^64` does not fit in `u64`: `.intTryFrom` evaluates
+to `Err(TryFromIntError(PosOverflow))`, and `.resultOkPayload` of it has no
+value, so the `unwrap` obligations cannot be met. -/
+theorem canary_try_from_overflow_err (cm : CallerMemory) :
+    (SymValV2.intTryFrom .i128 false .i64 false hhResTy (.arg 0)).evalInMem
+      [u128Val 18446744073709551616] cm =
+      some (Anneal.Core.canaryTryFromErr 2) ∧
+    (SymValV2.resultOkPayload
+      (.intTryFrom .i128 false .i64 false hhResTy (.arg 0))).evalInMem
+      [u128Val 18446744073709551616] cm = none :=
+  ⟨rfl, rfl⟩
 
 end Anneal.MirSymExec.V2.Canaries
 

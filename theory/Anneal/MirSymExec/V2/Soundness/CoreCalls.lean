@@ -38,7 +38,8 @@ public section
 Pass-1 (`0` `._unsafe_rec`, `0` `_sparseCasesOn`, `0` `AST_REC`,
 `{propext}`-only) core-call admission predicate (`isSymSupportedCoreCallV2`)
 and soundness theorem (`symEvalCoreCallV2_sound`) covering byte codecs,
-`.sliceLen`, `.ptrAdd`, `.memSizeOf`, and `.intFrom`.
+`.sliceLen`, `.ptrAdd`, `.memSizeOf`, `.intFrom`, `.intTryFrom`, and
+`.resultUnwrap`.
 -/
 
 namespace Anneal.MirSymExec.V2
@@ -83,7 +84,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .numToBe _ _ => false
   | .numFromBe _ _ => false
   | .intFrom _ _ _ _ => true
-  | .intTryFrom _ _ _ _ => false
+  | .intTryFrom _ _ _ _ => true
   | .numNextPowerOfTwo _ _ => false
   | .numIsPowerOfTwo _ => false
   | .numOverflowingAdd _ _ => false
@@ -238,7 +239,210 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .spinLoop => false
   | .resultIsOk _ _ => false
   | .resultIsErr _ _ => false
-  | .resultUnwrap _ _ => false
+  | .resultUnwrap _ _ => true
+  | .cellNew _ => false
+  | .cellAsPtr _ => false
+  | .cellGet _ => false
+  | .cellSet _ => false
+  | .cellReplace _ => false
+  | .cellGetMut _ => false
+  | .cellIntoInner _ => false
+
+/-- Whether `op` is `Result::unwrap`, the one `CoreCallOp` that
+`symEvalCoreCallV2` evaluates whose trusted semantics is in
+`execCoreContractOpOutcome` rather than `execCoreCallOp` (`0`
+`_sparseCasesOn`). -/
+@[expose] def isResultUnwrapOpV2 : CoreCallOp → Bool
+  | .sliceLen => false
+  | .sliceGetUncheckedRangeTo => false
+  | .sliceGetUncheckedRangeFrom => false
+  | .sliceGetUncheckedRange => false
+  | .sliceGetUncheckedIndex => false
+  | .sliceIndexRange _ _ => false
+  | .sliceIndexRangeFrom _ _ => false
+  | .sliceIsEmpty _ => false
+  | .sliceSplitAt _ _ => false
+  | .numIsMultipleOf _ _ => false
+  | .numNextMultipleOf _ _ => false
+  | .numDivCeil _ _ => false
+  | .numCheckedAdd _ _ => false
+  | .numCheckedMul _ _ => false
+  | .numCheckedSub _ _ => false
+  | .numCheckedShl _ _ => false
+  | .numSaturatingAdd _ _ => false
+  | .numSaturatingSub _ _ => false
+  | .numSaturatingMul _ _ => false
+  | .numWrappingShl _ _ => false
+  | .numWrappingShr _ _ => false
+  | .numRotateLeft _ _ => false
+  | .numRotateRight _ _ => false
+  | .numLeadingZeros _ _ => false
+  | .numCountOnes _ _ => false
+  | .numTrailingZeros _ _ => false
+  | .numCountZeros _ _ => false
+  | .numSwapBytes _ _ => false
+  | .numReverseBits _ _ => false
+  | .numToLe _ _ => false
+  | .numFromLe _ _ => false
+  | .numToBe _ _ => false
+  | .numFromBe _ _ => false
+  | .intFrom _ _ _ _ => false
+  | .intTryFrom _ _ _ _ => false
+  | .numNextPowerOfTwo _ _ => false
+  | .numIsPowerOfTwo _ => false
+  | .numOverflowingAdd _ _ => false
+  | .numOverflowingSub _ _ => false
+  | .numOverflowingMul _ _ => false
+  | .nonZeroGet _ _ => false
+  | .nonZeroNew _ _ => false
+  | .nonZeroNewUnchecked _ _ => false
+  | .cmpMin _ _ => false
+  | .cmpMax _ _ => false
+  | .cmpClamp _ _ => false
+  | .memReplace _ => false
+  | .memSwap _ => false
+  | .manuallyDropNew _ => false
+  | .manuallyDropIntoInner _ => false
+  | .manuallyDropDeref _ _ => false
+  | .maybeUninitUninit _ => false
+  | .maybeUninitNew _ => false
+  | .maybeUninitZeroed _ => false
+  | .maybeUninitWrite _ => false
+  | .maybeUninitAsPtr _ => false
+  | .maybeUninitAsMutPtr _ => false
+  | .maybeUninitAssumeInit _ => false
+  | .maybeUninitAssumeInitRead _ => false
+  | .maybeUninitAssumeInitRef _ => false
+  | .maybeUninitAssumeInitMut _ => false
+  | .memSizeOf _ => false
+  | .memZeroed _ => false
+  | .memSizeOfVal _ => false
+  | .memAlignOfVal _ => false
+  | .strAsBytes => false
+  | .fmtWriteStr => false
+  | .simdSplat _ => false
+  | .simdFromArray _ => false
+  | .simdToArray _ => false
+  | .simdAdd _ => false
+  | .simdSub _ => false
+  | .simdMul _ => false
+  | .simdDiv _ => false
+  | .simdRem _ => false
+  | .simdShl _ => false
+  | .simdShr _ => false
+  | .simdAnd _ => false
+  | .simdOr _ => false
+  | .simdXor _ => false
+  | .simdEq _ => false
+  | .simdNe _ => false
+  | .simdLt _ => false
+  | .simdLe _ => false
+  | .simdGt _ => false
+  | .simdGe _ => false
+  | .ptrCast _ => false
+  | .optionIsSome _ => false
+  | .optionIsNone _ => false
+  | .optionTake _ => false
+  | .optionUnwrap _ => false
+  | .tryBranchResult _ _ => false
+  | .tryBranchOption _ => false
+  | .fromResidualResult _ _ => false
+  | .fromResidualOption _ => false
+  | .defaultVal _ => false
+  | .refIntPartialEq _ _ _ => false
+  | .refIntOrdCmp _ _ => false
+  | .unitPartialEq _ => false
+  | .scalarClone _ => false
+  | .ptrAdd _ _ => false
+  | .ptrOffset _ _ => false
+  | .ptrSub _ _ => false
+  | .ptrWrappingOffset _ _ => false
+  | .ptrWrappingAdd _ _ => false
+  | .ptrWrappingSub _ _ => false
+  | .ptrByteOffset _ _ => false
+  | .ptrByteAdd _ _ => false
+  | .ptrByteSub _ _ => false
+  | .ptrWrappingByteOffset _ _ => false
+  | .ptrWrappingByteAdd _ _ => false
+  | .ptrWrappingByteSub _ _ => false
+  | .ptrIsNull _ _ => false
+  | .ptrNull _ _ => false
+  | .ptrSliceFromRawParts _ _ => false
+  | .ptrIsAligned _ _ => false
+  | .ptrReadUnaligned _ _ => false
+  | .ptrWriteUnaligned _ => false
+  | .ptrCopyNonoverlapping _ _ => false
+  | .ptrCopyFromNonoverlapping _ => false
+  | .ptrRead _ _ => false
+  | .ptrWrite _ => false
+  | .ptrCopy _ _ => false
+  | .ptrCopyFrom _ => false
+  | .ptrSwap _ => false
+  | .nonNullNewUnchecked _ => false
+  | .sliceAsPtr _ => false
+  | .sliceAsMutPtr _ => false
+  | .sliceFromRawParts _ => false
+  | .sliceFromRawPartsMut _ => false
+  | .usizeUncheckedSub => false
+  | .intToLeBytes _ _ => false
+  | .intFromLeBytes _ _ => false
+  | .intToBeBytes _ _ => false
+  | .intFromBeBytes _ _ => false
+  | .intToNeBytes _ _ => false
+  | .intFromNeBytes _ _ => false
+  | .arrayEq _ _ => false
+  | .sliceFirstChunk _ _ => false
+  | .sliceLastChunk _ _ => false
+  | .sliceAsChunks _ _ => false
+  | .arrayRefTryFromSlice _ _ => false
+  | .arrayTryFromSlice _ _ => false
+  | .rangeIntoIter _ => false
+  | .rangeNext _ => false
+  | .panicAbort => false
+  | .vecNew _ => false
+  | .vecWithCapacity _ => false
+  | .vecLen => false
+  | .vecPush => false
+  | .vecResize => false
+  | .vecExtendFromSlice => false
+  | .vecIndex => false
+  | .vecIndexMut => false
+  | .vecDeref => false
+  | .vecDerefMut => false
+  | .vecReserve => false
+  | .boxFromVec => false
+  | .boxDeref => false
+  | .boxDerefMut => false
+  | .boxClone => false
+  | .boxNew _ => false
+  | .partialEqNe _ => false
+  | .unsafeCellNew _ => false
+  | .unsafeCellGet _ => false
+  | .unsafeCellRawGet _ => false
+  | .unsafeCellGetMut _ => false
+  | .unsafeCellIntoInner _ => false
+  | .atomicNew _ => false
+  | .atomicLoad _ => false
+  | .atomicStore _ => false
+  | .atomicSwap _ => false
+  | .atomicCompareExchange _ => false
+  | .atomicCompareExchangeWeak _ => false
+  | .atomicFetchAdd _ => false
+  | .atomicFetchSub _ => false
+  | .atomicFetchAnd _ => false
+  | .atomicFetchOr _ => false
+  | .atomicFetchXor _ => false
+  | .atomicFetchMax _ => false
+  | .atomicFetchMin _ => false
+  | .atomicAsPtr _ => false
+  | .atomicGetMut _ => false
+  | .atomicIntoInner _ => false
+  | .atomicFence => false
+  | .atomicCompilerFence => false
+  | .spinLoop => false
+  | .resultIsOk _ _ => false
+  | .resultIsErr _ _ => false
+  | .resultUnwrap _ _ => true
   | .cellNew _ => false
   | .cellAsPtr _ => false
   | .cellGet _ => false
@@ -420,14 +624,18 @@ private theorem symEvalIntFromBytesArg?_sound (args : List Val)
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
       | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hArg
 
-theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
+/-- `symEvalCoreCallV2_sound` for every op but `.resultUnwrap`, stated
+against `execCoreCallOp`. -/
+private theorem symEvalCoreCallV2_sound_pure {args : List Val}
+    {base : MemoryState}
     {m : SymMemV2} {memState : MemoryState} {op : CoreCallOp}
     {typedArgs : List (MirTy × SymValV2)} {dstTy : MirTy}
     {resSv : SymValV2} {callObs : List SymObligationV2} {resVal : Val}
     (hMem : m.evalFrom args base = some memState)
     (hCore : symEvalCoreCallV2 m op typedArgs dstTy = some (resSv, callObs))
     (hObs : symObligationsHoldV2From args base callObs)
-    (hEv : resSv.evalFrom args base = some resVal) :
+    (hEv : resSv.evalFrom args base = some resVal)
+    (hNU : isResultUnwrapOpV2 op = false) :
     isSymSupportedCoreCallV2 op = true ∧
     ∃ vs, evalSymValsV2From args base (typedArgs.map Prod.snd) = some vs ∧
       ∀ typedVals,
@@ -743,6 +951,55 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
                     injection hTys with hT0 _
                     subst hV0; subst hT0
                     exact hExecOk
+  | intTryFrom sw ss dw ds =>
+    dsimp only [symEvalCoreCallV2] at hCore
+    cases typedArgs with
+    | nil => cases hCore
+    | cons p rest =>
+      cases rest with
+      | cons _ _ => cases hCore
+      | nil =>
+        let (argTy, argSv) := p
+        dsimp only at hCore
+        cases hCond : (intTryFromPairAdmitted sw ss dw ds &&
+            symMirTyEq argTy (.int sw ss)) with
+        | false => rw [hCond, ite_bool_false rfl] at hCore; cases hCore
+        | true =>
+          rw [hCond, ite_bool_true rfl] at hCore; cases hCore
+          have hArgTy : argTy = .int sw ss :=
+            symMirTyEq_sound (symBoolAndRight hCond)
+          subst hArgTy
+          rw [SymValV2.evalFrom_intTryFrom] at hEv
+          cases hEvA : argSv.evalFrom args base with
+          | none => rw [hEvA] at hEv; cases hEv
+          | some av =>
+            rw [hEvA] at hEv
+            have hExecOk : execIntTryFrom sw ss dw ds [(.int sw ss, av)]
+                dstTy = .ok resVal := by
+              dsimp only [valIntTryFrom?] at hEv
+              cases hX : execIntTryFrom sw ss dw ds [(.int sw ss, av)]
+                  dstTy with
+              | error _ => rw [hX] at hEv; cases hEv
+              | ok r => rw [hX] at hEv; cases hEv; rfl
+            refine ⟨rfl, [av], ?_, ?_⟩
+            · change (match argSv.evalFrom args base with
+                | none => none
+                | some vh => some [vh]) = some [av]
+              rw [hEvA]
+            · intro typedVals hArgVs hTys
+              cases typedVals with
+              | nil => cases hArgVs
+              | cons tv restT =>
+                cases restT with
+                | cons _ _ => injection hArgVs with _ hRest; cases hRest
+                | nil =>
+                  cases tv with
+                  | mk t0 v0 =>
+                    injection hArgVs with hV0 _
+                    injection hTys with hT0 _
+                    subst hV0; subst hT0
+                    exact hExecOk
+  | resultUnwrap _ _ => exact Bool.noConfusion hNU
   | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
   | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
@@ -754,7 +1011,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | numLeadingZeros _ _ | numCountOnes _ _
   | numTrailingZeros _ _ | numCountZeros _ _ | numSwapBytes _ _
   | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
-  | numFromBe _ _ | intTryFrom _ _ _ _
+  | numFromBe _ _
   | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | memReplace _
@@ -824,13 +1081,189 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | atomicFetchOr _ | atomicFetchXor _ | atomicFetchMax _
   | atomicFetchMin _ | atomicAsPtr _ | atomicGetMut _ | atomicIntoInner _
   | atomicFence | atomicCompilerFence | spinLoop
-  | resultIsOk _ _ | resultIsErr _ _ | resultUnwrap _ _
+  | resultIsOk _ _ | resultIsErr _ _
   | cellNew _ | cellAsPtr _ | cellGet _ | cellSet _
   | cellReplace _ | cellGetMut _ | cellIntoInner _
   | maybeUninitUninit _ | maybeUninitNew _ | maybeUninitZeroed _
   | maybeUninitWrite _ | maybeUninitAsPtr _ | maybeUninitAsMutPtr _
   | maybeUninitAssumeInit _ | maybeUninitAssumeInitRead _
   | maybeUninitAssumeInitRef _ | maybeUninitAssumeInitMut _ => cases hCore
+private theorem asAdtEnumTy?_some {ty : MirTy} {l : AdtEnumLayout}
+    {vs : List MirTy} (h : asAdtEnumTy? ty = some (l, vs)) :
+    ty = .adtEnum l vs := by
+  cases ty with
+  | adtEnum l0 vs0 => cases h; rfl
+  | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
+  | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
+  | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
+  | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _
+  | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _
+  | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
+
+private theorem valResultOkPayload?_some {v r : Val}
+    (h : valResultOkPayload? v = some r) : v = .adtVal 0 (.tuple [r]) := by
+  cases v with
+  | adtVal idx p =>
+    cases idx with
+    | succ _ => cases h
+    | zero =>
+      cases p with
+      | tuple es =>
+        cases es with
+        | nil => cases h
+        | cons e rest =>
+          cases rest with
+          | nil => cases h; rfl
+          | cons _ _ => cases h
+      | bool _ | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
+      | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
+      | ordering _ | unit | enumVal _ _ | array _ | adtVal _ _ | dynPtr _ _
+      | dynMeta _ | bytes _ => cases h
+  | bool _ | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
+  | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _ | ordering _
+  | unit | enumVal _ _ | array _ | dynPtr _ _ | dynMeta _ | bytes _
+  | tuple _ => cases h
+
+/-- `Result::unwrap` on `Ok(v)` returns `v` and leaves memory unchanged when
+the type guards of `execCoreContractOpOutcome` hold and `v` passes
+`checkValV2` and `refsValidInMem`. -/
+theorem execCoreCallOpWithMemOutcome_resultUnwrap_ok {m : MemoryState}
+    {okTy errTy dstTy : MirTy} {l : AdtEnumLayout} {vs : List MirTy}
+    {v : Val}
+    (hShape : adtResultShapeV2 okTy errTy vs = true)
+    (hDst : MirTy.beq okTy dstTy = true)
+    (hOkTy : (isSupportedV2DataTy okTy || isSharedArrayRefTyV2 okTy) = true)
+    (hErrTy : isSupportedV2DataTy errTy = true)
+    (hChk : checkValV2 v okTy = true)
+    (hRefs : refsValidInMem m okTy v = true) :
+    execCoreCallOpWithMemOutcome m (.resultUnwrap okTy errTy)
+      [(.adtEnum l vs, .adtVal 0 (.tuple [v]))] dstTy = .ok v m := by
+  dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
+    execAllocCoreCallInfallible, execCoreCallWithMemOutcome,
+    execCoreContractOpOutcome]
+  rw [ite_bool_false (by rw [hShape, hDst, hOkTy, hErrTy]; rfl)]
+  change (if (!checkValV2 v okTy || !refsValidInMem m okTy v) = true then
+      CoreCallOutcome.fault .undefined else CoreCallOutcome.ok v m) = _
+  rw [ite_bool_false (by rw [hChk, hRefs]; rfl)]
+
+/-- `symEvalCoreCallV2_sound` for `.resultUnwrap`: the result is the `Ok`
+payload of the argument, so the argument is `Ok`, and the two side
+obligations supply the payload checks of `execCoreContractOpOutcome`. -/
+private theorem symEvalCoreCallV2_resultUnwrap_sound {args : List Val}
+    {base : MemoryState} {m : SymMemV2} {memState : MemoryState}
+    {okTy errTy : MirTy} {typedArgs : List (MirTy × SymValV2)}
+    {dstTy : MirTy} {resSv : SymValV2} {callObs : List SymObligationV2}
+    {resVal : Val}
+    (hMem : m.evalFrom args base = some memState)
+    (hCore : symEvalCoreCallV2 m (.resultUnwrap okTy errTy) typedArgs dstTy =
+      some (resSv, callObs))
+    (hObs : symObligationsHoldV2From args base callObs)
+    (hEv : resSv.evalFrom args base = some resVal) :
+    isSymSupportedCoreCallV2 (.resultUnwrap okTy errTy) = true ∧
+    ∃ vs, evalSymValsV2From args base (typedArgs.map Prod.snd) = some vs ∧
+      ∀ typedVals,
+        argValues typedVals = vs →
+        typedVals.map Prod.fst = typedArgs.map Prod.fst →
+        execCoreCallOpWithMemOutcome memState (.resultUnwrap okTy errTy)
+          typedVals dstTy = .ok resVal memState := by
+  dsimp only [symEvalCoreCallV2] at hCore
+  cases typedArgs with
+  | nil => cases hCore
+  | cons pa rest =>
+    cases rest with
+    | cons _ _ => cases hCore
+    | nil =>
+      let (argTy, argSv) := pa
+      dsimp only at hCore
+      cases hA : asAdtEnumTy? argTy with
+      | none => rw [hA] at hCore; cases hCore
+      | some lv =>
+        let (l, vs) := lv
+        rw [hA] at hCore
+        dsimp only at hCore
+        have hArgTy : argTy = .adtEnum l vs := asAdtEnumTy?_some hA
+        cases hCond : (adtResultShapeV2 okTy errTy vs &&
+            symMirTyEq okTy dstTy &&
+            (isSupportedV2DataTy okTy || isSharedArrayRefTyV2 okTy) &&
+            isSupportedV2DataTy errTy) with
+        | false => rw [hCond, ite_bool_false rfl] at hCore; cases hCore
+        | true =>
+          rw [hCond, ite_bool_true rfl] at hCore; cases hCore
+          have hC3 := symBoolAndLeft hCond
+          have hErrTy := symBoolAndRight hCond
+          have hC2 := symBoolAndLeft hC3
+          have hOkTy := symBoolAndRight hC3
+          have hShape := symBoolAndLeft hC2
+          have hDst : MirTy.beq okTy dstTy = true := symBoolAndRight hC2
+          let ⟨⟨ms0, v0, hM0, hEv0, hRefs⟩, ⟨v1, hEv1, hChk⟩, _⟩ := hObs
+          rw [hMem] at hM0; cases hM0
+          rw [hEv] at hEv0; cases hEv0
+          rw [hEv] at hEv1; cases hEv1
+          rw [SymValV2.evalFrom_resultOkPayload] at hEv
+          cases hEvA : argSv.evalFrom args base with
+          | none => rw [hEvA] at hEv; cases hEv
+          | some av =>
+            rw [hEvA] at hEv
+            have hAv := valResultOkPayload?_some hEv
+            subst hAv
+            refine ⟨rfl, [.adtVal 0 (.tuple [resVal])], ?_, ?_⟩
+            · change (match argSv.evalFrom args base with
+                | none => none
+                | some vh => some [vh]) = some [.adtVal 0 (.tuple [resVal])]
+              rw [hEvA]
+            · intro typedVals hArgVs hTys
+              cases typedVals with
+              | nil => cases hArgVs
+              | cons tv restT =>
+                cases restT with
+                | cons _ _ => injection hArgVs with _ hRest; cases hRest
+                | nil =>
+                  cases tv with
+                  | mk t0 v0 =>
+                    injection hArgVs with hV0 _
+                    injection hTys with hT0 _
+                    subst hV0; subst hT0
+                    change t0 = MirTy.adtEnum l vs at hArgTy
+                    subst hArgTy
+                    exact execCoreCallOpWithMemOutcome_resultUnwrap_ok hShape
+                      hDst hOkTy hErrTy hChk hRefs
+
+/-- Soundness of `symEvalCoreCallV2`: when the symbolic result has a value
+under `(args, base)` and the call's side obligations hold, `op` is one that
+`isSymSupportedCoreCallV2` admits, the operands evaluate to `vs`, and for
+every typing of `vs` with the operand types the trusted
+`execCoreCallOpWithMemOutcome` returns that value and leaves memory
+unchanged. -/
+theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
+    {m : SymMemV2} {memState : MemoryState} {op : CoreCallOp}
+    {typedArgs : List (MirTy × SymValV2)} {dstTy : MirTy}
+    {resSv : SymValV2} {callObs : List SymObligationV2} {resVal : Val}
+    (hMem : m.evalFrom args base = some memState)
+    (hCore : symEvalCoreCallV2 m op typedArgs dstTy = some (resSv, callObs))
+    (hObs : symObligationsHoldV2From args base callObs)
+    (hEv : resSv.evalFrom args base = some resVal) :
+    isSymSupportedCoreCallV2 op = true ∧
+    ∃ vs, evalSymValsV2From args base (typedArgs.map Prod.snd) = some vs ∧
+      ∀ typedVals,
+        argValues typedVals = vs →
+        typedVals.map Prod.fst = typedArgs.map Prod.fst →
+        execCoreCallOpWithMemOutcome memState op typedVals dstTy =
+          .ok resVal memState := by
+  cases hNU : isResultUnwrapOpV2 op with
+  | false =>
+    let ⟨hK, vs, hVs, hX⟩ :=
+      symEvalCoreCallV2_sound_pure hMem hCore hObs hEv hNU
+    refine ⟨hK, vs, hVs, fun typedVals hA hT => ?_⟩
+    have hE := hX typedVals hA hT
+    cases op <;> first
+      | exact Bool.noConfusion hK
+      | exact Bool.noConfusion hNU
+      | (dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
+           execAllocCoreCallInfallible, execCoreCallWithMemOutcome]; rw [hE])
+  | true =>
+    cases op <;> first
+      | exact Bool.noConfusion hNU
+      | exact symEvalCoreCallV2_resultUnwrap_sound hMem hCore hObs hEv
 
 /-- Payload-enum (`.adtEnum`) `Option` core-call predicate matching
 `symEvalAdtOptionCoreCallV2` (`0` `_sparseCasesOn`). -/
@@ -1913,7 +2346,8 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
           | intFromBytes _ _ _ _ | tuple _ | structVal _ _ | array _
           | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _ | sliceLen _
           | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
-          | discriminant _ _ _ | intFrom _ _ _ _ _ => cases hCore
+          | discriminant _ _ _ | intFrom _ _ _ _ _
+          | intTryFrom _ _ _ _ _ _ | resultOkPayload _ => cases hCore
         | bool | int _ _ | unit | never | char | str | ordering | enum _
         | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _
         | box _ | rangeTo _ | rangeFrom _ | range _ | option _

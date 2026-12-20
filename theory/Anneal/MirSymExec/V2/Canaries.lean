@@ -25,15 +25,16 @@ Stability barrel re-exporting the seven `Anneal.MirSymExec.V2.Canaries.*`
 modules so downstream consumers importing `Anneal.MirSymExec.V2.Canaries`
 preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
 
-1. `Anneal.MirSymExec.V2.Canaries.Common` — shared `Body`/`Program` builders
-   and common `MirTy` abbreviations.
+1. `Anneal.MirSymExec.V2.Canaries.Common` — shared `Body`/`Program` builders,
+   common `MirTy` abbreviations, and unsigned scalar `Val` helpers.
 2. `Anneal.MirSymExec.V2.Canaries.CoreControlFlow` — tuple construction,
    reference reborrow/`useRetag`, boolean `switchInt`/`assert`, `cutBlocks`,
    and basic fail-closed negative canaries (Canaries 1–5).
 3. `Anneal.MirSymExec.V2.Canaries.CodecAndArith` — wire-codec LE/BE byte
    encode/decode, bit-packing, checked add + partial-tuple moves, and
-   unsupported-op negative canaries (Canaries 6–9, 17), and a lossless
-   `u128::from` widening multiply (Canary 18).
+   unsupported-op negative canaries (Canaries 6–9, 17), a lossless
+   `u128::from` widening multiply (Canary 18), and a `try_into().unwrap()`
+   narrowing (Canary 19).
 4. `Anneal.MirSymExec.V2.Canaries.MemoryAndStructs` — `SymMemV2` store +
    load-after-store, `StructVal`/`.zeroSized`/`.move` reject, and struct
    aggregate construction (Canaries 10, 11, 16).

@@ -47,8 +47,10 @@ namespace Anneal.MirSymExec.V2
 open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp
 open Anneal.LoopInvV2 Anneal.SccSharding
 
-/-- One `.coreCall` step for `.int{To,From}{Le,Be,Ne}Bytes`, `.sliceLen`,
-`.ptrAdd`, `.memSizeOf`, or `.intFrom` on a single-frame state. -/
+/-- One `.coreCall` step on a single-frame state for an op that
+`isSymSupportedCoreCallV2` admits (`.int{To,From}{Le,Be,Ne}Bytes`, `.sliceLen`,
+`.ptrAdd`, `.memSizeOf`, `.intFrom`, `.intTryFrom`, or `.resultUnwrap`), when
+`execCoreCallOpWithMemOutcome` returns without changing memory. -/
 private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : BasicBlock}
     {defId : DefId} {b i : Nat} {l l1 l2 : List LocalSlot}
     {cm : CallerMemory} {m : MemoryState} {op : CoreCallOp}
@@ -66,7 +68,7 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
     (hDstSlot : Trusted.MirSemantics.getElem? l1 dstLid = some oldSlot)
     (hKind : (∃ optV, oldSlot = .immediate optV) ∨
       (∃ fs, oldSlot = .partialTuple fs))
-    (hExec : execCoreCallOp m op typedArgs dstTy = .ok resVal)
+    (hOut : execCoreCallOpWithMemOutcome m op typedArgs dstTy = .ok resVal m)
     (hCheck : checkValV2 resVal dstTy = true)
     (hSet : Trusted.MirSemantics.setElem? l1 dstLid (.immediate (some resVal)) =
       some l2) :
@@ -84,11 +86,6 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
   rw [hArgs]
   dsimp only
   rw [hDstSlot]
-  have hOut : execCoreCallOpWithMemOutcome m op typedArgs dstTy = .ok resVal m := by
-    cases op <;> first
-      | exact Bool.noConfusion hOpKind
-      | (dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
-           execAllocCoreCallInfallible, execCoreCallWithMemOutcome]; rw [hExec])
   have hWrite := writePlaceV2_immOrPartial_ok (bodyLocals := body.locals)
     (mem := m) hCheck hDstSlot hKind hSet
   have hStep : ∀ (out : CoreCallOutcome),

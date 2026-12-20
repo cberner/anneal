@@ -40,8 +40,8 @@ predicate `SymTreeHoldsV2` for `Anneal.MirSymExec.V2`:
 2. **Mutual `SymMemV2` & `SymValV2`:** Symbolic memory terms (`.entry`,
    `.store mem ptr ty val`) paired with pure symbolic value terms (including
    `.structVal`, `.ptrAdd`, `.load`, `.ptrToPtr`, `.sliceLen`,
-   `.sliceConstElemPtr`, `.sliceDynElemPtr`, `.discriminant`, and
-   `.intFrom`).
+   `.sliceConstElemPtr`, `.sliceDynElemPtr`, `.discriminant`, `.intFrom`,
+   `.intTryFrom`, and `.resultOkPayload`).
 3. **`BinTree` Symbolic Frames & Multi-Branch Trees (`SymFrameV2`,
    `SymTreeV2`):** `O(log N)` balanced local frames plus `.splitInt`
    multi-branch switch DAG nodes and `(frame, mem)` modular cutpoints.
@@ -1222,6 +1222,15 @@ mutual
     (`CoreCallOp.intFrom`, evaluated by `valIntFrom?`). -/
     | intFrom (srcWidth : IntWidth) (srcSigned : Bool) (dstWidth : IntWidth)
         (dstSigned : Bool) (inner : SymValV2)
+    /-- `<$target as TryFrom<$source>>::try_from` on `inner`, with
+    `$source = .int srcWidth srcSigned`, `$target = .int dstWidth dstSigned`
+    and result type `dstTy` (`CoreCallOp.intTryFrom`, evaluated by
+    `valIntTryFrom?`). -/
+    | intTryFrom (srcWidth : IntWidth) (srcSigned : Bool) (dstWidth : IntWidth)
+        (dstSigned : Bool) (dstTy : MirTy) (inner : SymValV2)
+    /-- The payload of `inner` when it is `Ok(v)` (variant `0` with one field),
+    and no value otherwise (`valResultOkPayload?`). -/
+    | resultOkPayload (inner : SymValV2)
 end
 
 /-- Total boolean negation on `Val` with explicit arms (`0` `_sparseCasesOn`).
@@ -1547,6 +1556,40 @@ of the source width and signedness. -/
   | .ok res => some res
   | .error _ => none
 
+/-- Total `CoreCallOp.intTryFrom` evaluator on `Val`: the trusted
+`execIntTryFrom` applied to one argument of type `.int srcWidth srcSigned` with
+result type `dstTy`. It is `none` exactly when `execIntTryFrom` fails: an
+unadmitted width pair, a result type that is not the expected `Result`, or a
+value that is not a well-formed scalar of the source width and signedness. -/
+@[expose] noncomputable def valIntTryFrom? (srcWidth : IntWidth)
+    (srcSigned : Bool) (dstWidth : IntWidth) (dstSigned : Bool) (dstTy : MirTy)
+    (v : Val) : Option Val :=
+  match execIntTryFrom srcWidth srcSigned dstWidth dstSigned
+      [(.int srcWidth srcSigned, v)] dstTy with
+  | .ok res => some res
+  | .error _ => none
+
+/-- The payload `v` of a payload-enum value `Ok(v)` (`.adtVal 0 (.tuple [v])`),
+and `none` for every other value (`0` `_sparseCasesOn`). -/
+@[expose] def valResultOkPayload? : Val → Option Val
+  | .adtVal idx p =>
+    match idx with
+    | 0 =>
+      match p with
+      | .tuple vs =>
+        match vs with
+        | [v] => some v
+        | [] | _ :: _ :: _ => none
+      | .bool _ | .scalar _ | .ptr _ | .slicePtr _ _ | .vec _ _ _
+      | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _
+      | .char _ | .ordering _ | .unit | .enumVal _ _ | .array _ | .adtVal _ _
+      | .dynPtr _ _ | .dynMeta _ | .bytes _ => none
+    | _ + 1 => none
+  | .bool _ | .scalar _ | .ptr _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _
+  | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ | .char _
+  | .ordering _ | .unit | .enumVal _ _ | .array _ | .dynPtr _ _ | .dynMeta _
+  | .bytes _ | .tuple _ => none
+
 /-- Simultaneous evaluator for `SymMemV2` and `SymValV2` over `args` and an
 entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
 `_sparseCasesOn`). -/
@@ -1666,6 +1709,14 @@ entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
     (fun sw ss dw ds _ ih =>
       match ih with
       | some v => valIntFrom? sw ss dw ds v
+      | none => none)
+    (fun sw ss dw ds dTy _ ih =>
+      match ih with
+      | some v => valIntTryFrom? sw ss dw ds dTy v
+      | none => none)
+    (fun _ ih =>
+      match ih with
+      | some v => valResultOkPayload? v
       | none => none)
     (some [])
     (fun _ _ ihH ihT =>
@@ -1793,6 +1844,14 @@ entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
     (fun sw ss dw ds _ ih =>
       match ih with
       | some v => valIntFrom? sw ss dw ds v
+      | none => none)
+    (fun sw ss dw ds dTy _ ih =>
+      match ih with
+      | some v => valIntTryFrom? sw ss dw ds dTy v
+      | none => none)
+    (fun _ ih =>
+      match ih with
+      | some v => valResultOkPayload? v
       | none => none)
     (some [])
     (fun _ _ ihH ihT =>
@@ -1926,6 +1985,10 @@ private noncomputable def symValListEvalRaw (args : List Val)
       match ih with | some v => valDiscriminant? srcTy dstTy v | none => none)
     (fun sw ss dw ds _ ih =>
       match ih with | some v => valIntFrom? sw ss dw ds v | none => none)
+    (fun sw ss dw ds dTy _ ih =>
+      match ih with | some v => valIntTryFrom? sw ss dw ds dTy v | none => none)
+    (fun _ ih =>
+      match ih with | some v => valResultOkPayload? v | none => none)
     (some [])
     (fun _ _ ihH ihT =>
       match ihH with
@@ -2279,7 +2342,8 @@ theorem symMemEvalFrom_callerScope (args : List Val) (cm : CallerMemory)
       (fun _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ => trivial)
       (fun _ _ _ _ => trivial) (fun _ _ => trivial)
       (fun _ _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ _ _ => trivial)
-      (fun _ _ _ _ => trivial) (fun _ _ _ _ _ _ => trivial) trivial
+      (fun _ _ _ _ => trivial) (fun _ _ _ _ _ _ => trivial)
+      (fun _ _ _ _ _ _ _ => trivial) (fun _ _ => trivial) trivial
       (fun _ _ _ _ => trivial)
   exact fun {m memState} h => hGen m memState h
 

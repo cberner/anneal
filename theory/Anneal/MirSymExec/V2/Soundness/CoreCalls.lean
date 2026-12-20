@@ -202,11 +202,11 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .intToNeBytes _ _ => true
   | .intFromNeBytes _ _ => true
   | .arrayEq _ _ => false
-  | .sliceFirstChunk _ _ => false
-  | .sliceLastChunk _ _ => false
-  | .sliceAsChunks _ _ => false
-  | .arrayRefTryFromSlice _ _ => false
-  | .arrayTryFromSlice _ _ => false
+  | .sliceFirstChunk _ _ => true
+  | .sliceLastChunk _ _ => true
+  | .sliceAsChunks _ _ => true
+  | .arrayRefTryFromSlice _ _ => true
+  | .arrayTryFromSlice _ _ => true
   | .panicAbort => false
   | .vecNew _ => false
   | .vecWithCapacity _ => false
@@ -771,6 +771,21 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
               dsimp only
               rw [hBl]
               rfl
+  | sliceFirstChunk elem n =>
+    exact ⟨rfl, symEvalPureCoreCallV2_sound (op := .sliceFirstChunk elem n)
+      hMem hCore hObs hEv⟩
+  | sliceLastChunk elem n =>
+    exact ⟨rfl, symEvalPureCoreCallV2_sound (op := .sliceLastChunk elem n)
+      hMem hCore hObs hEv⟩
+  | sliceAsChunks elem n =>
+    exact ⟨rfl, symEvalPureCoreCallV2_sound (op := .sliceAsChunks elem n)
+      hMem hCore hObs hEv⟩
+  | arrayRefTryFromSlice elem n =>
+    exact ⟨rfl, symEvalPureCoreCallV2_sound (op := .arrayRefTryFromSlice elem n)
+      hMem hCore hObs hEv⟩
+  | arrayTryFromSlice elem n =>
+    exact ⟨rfl, symEvalPureCoreCallV2_sound (op := .arrayTryFromSlice elem n)
+      hMem hCore hObs hEv⟩
   | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
   | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
@@ -847,8 +862,6 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceFromRawParts _
   | sliceFromRawPartsMut _
   | usizeUncheckedSub | arrayEq _ _
-  | sliceFirstChunk _ _ | sliceLastChunk _ _ | sliceAsChunks _ _
-  | arrayRefTryFromSlice _ _ | arrayTryFromSlice _ _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
   | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut

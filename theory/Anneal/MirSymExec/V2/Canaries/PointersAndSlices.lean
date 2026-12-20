@@ -610,6 +610,70 @@ theorem canary_neg_aliasing_obligation_false (q : Query) (p : PtrVal)
     hPlus, Bool.true_and] at hOv
   cases hOv
 
+/-! ## Slice chunks and fallible conversions
+
+Check the returned symbolic term and its side condition separately. In
+particular, `None` and `Err` are values, whereas `as_chunks::<0>` on a
+valid input panics and cannot discharge the side condition. -/
+
+@[expose] def sliceCallAgrees (m : MemoryState) (op : CoreCallOp)
+    (src dst : MirTy) (v : Val) (out : CoreCallOutcome) : Prop :=
+  ∃ sv obs, symEvalCoreCallV2 .entry op [(src, .arg 0)] dst = some (sv, obs) ∧
+    sv.evalFrom [v] m = (match out with
+      | .ok res _ => some res
+      | .panicked | .fault _ => none) ∧
+    (symObligationsHoldV2From [v] m obs ↔ ∃ res, out = .ok res m)
+
+private theorem sliceCallAgrees_of_pure (m : MemoryState) (op : CoreCallOp)
+    (src dst : MirTy) (v : Val)
+    (h : symEvalCoreCallV2 .entry op [(src, .arg 0)] dst =
+      symEvalPureCoreCallV2 .entry op [(src, .arg 0)] dst) :
+    sliceCallAgrees m op src dst v
+      (execCoreCallOpWithMemOutcome m op [(src, v)] dst) := by
+  refine ⟨.coreCall .entry op [.arg 0] [src] dst,
+    [.coreCallReturns .entry op [.arg 0] [src] dst], h, rfl, ?_⟩
+  constructor
+  · intro hObs
+    let ⟨⟨ms, vs, res, hMem, hVs, hExec⟩, _⟩ := hObs
+    change some m = some ms at hMem
+    change some [v] = some vs at hVs
+    cases hMem
+    cases hVs
+    exact ⟨res, hExec⟩
+  · intro hRes
+    let ⟨res, hExec⟩ := hRes
+    exact ⟨⟨m, [v], res, rfl, rfl, hExec⟩, trivial⟩
+
+theorem sliceFirstChunk_agrees (m : MemoryState) (elem : MirTy) (n : Nat)
+    (src dst : MirTy) (v : Val) :
+    sliceCallAgrees m (.sliceFirstChunk elem n) src dst v
+      (execSliceChunkCall m (.sliceFirstChunk elem n) [(src, v)] dst) :=
+  sliceCallAgrees_of_pure m (.sliceFirstChunk elem n) src dst v rfl
+
+theorem sliceLastChunk_agrees (m : MemoryState) (elem : MirTy) (n : Nat)
+    (src dst : MirTy) (v : Val) :
+    sliceCallAgrees m (.sliceLastChunk elem n) src dst v
+      (execSliceChunkCall m (.sliceLastChunk elem n) [(src, v)] dst) :=
+  sliceCallAgrees_of_pure m (.sliceLastChunk elem n) src dst v rfl
+
+theorem sliceAsChunks_agrees (m : MemoryState) (elem : MirTy) (n : Nat)
+    (src dst : MirTy) (v : Val) :
+    sliceCallAgrees m (.sliceAsChunks elem n) src dst v
+      (execSliceChunkCall m (.sliceAsChunks elem n) [(src, v)] dst) :=
+  sliceCallAgrees_of_pure m (.sliceAsChunks elem n) src dst v rfl
+
+theorem arrayRefTryFromSlice_agrees (m : MemoryState) (elem : MirTy) (n : Nat)
+    (src dst : MirTy) (v : Val) :
+    sliceCallAgrees m (.arrayRefTryFromSlice elem n) src dst v
+      (execSliceToArrayCall m (.arrayRefTryFromSlice elem n) [(src, v)] dst) :=
+  sliceCallAgrees_of_pure m (.arrayRefTryFromSlice elem n) src dst v rfl
+
+theorem arrayTryFromSlice_agrees (m : MemoryState) (elem : MirTy) (n : Nat)
+    (src dst : MirTy) (v : Val) :
+    sliceCallAgrees m (.arrayTryFromSlice elem n) src dst v
+      (execSliceToArrayCall m (.arrayTryFromSlice elem n) [(src, v)] dst) :=
+  sliceCallAgrees_of_pure m (.arrayTryFromSlice elem n) src dst v rfl
+
 end Anneal.MirSymExec.V2.Canaries
 
 end

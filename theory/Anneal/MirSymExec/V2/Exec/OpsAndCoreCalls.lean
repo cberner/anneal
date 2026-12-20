@@ -55,6 +55,7 @@ symbolic `.tuple` or `.structVal` (`0` `_sparseCasesOn`). -/
   | .projIndex n j x => some (.projField idx (.projIndex n j x))
   | .intToBytes e w s x => some (.projField idx (.intToBytes e w s x))
   | .intFromBytes e w s x => some (.projField idx (.intFromBytes e w s x))
+  | .coreCall m op xs ts d => some (.projField idx (.coreCall m op xs ts d))
   | .array svs => some (.projField idx (.array svs))
   | .ptrAdd m et p c => some (.projField idx (.ptrAdd m et p c))
   | .load m p pt => some (.projField idx (.load m p pt))
@@ -80,6 +81,7 @@ symbolic `.tuple` or `.structVal` (`0` `_sparseCasesOn`). -/
   | .projField j x => some (.projIndex len idx (.projField j x))
   | .projIndex n j x => some (.projIndex len idx (.projIndex n j x))
   | .intToBytes e w s x => some (.projIndex len idx (.intToBytes e w s x))
+  | .coreCall m op xs ts d => some (.projIndex len idx (.coreCall m op xs ts d))
   | .intFromBytes e w s x => some (.projIndex len idx (.intFromBytes e w s x))
   | .tuple svs => some (.projIndex len idx (.tuple svs))
   | .structVal st svs => some (.projIndex len idx (.structVal st svs))
@@ -113,6 +115,7 @@ opaque tuple `SymValV2` into a `.partialTuple` slot. -/
   | .projField _ _ => none
   | .projIndex _ _ _ => none
   | .intToBytes _ _ _ _ => none
+  | .coreCall _ _ _ _ _
   | .intFromBytes _ _ _ _ => none
   | .array _ => none
   | .ptrAdd _ _ _ _ => none
@@ -302,12 +305,22 @@ matching `projectValFieldV2`. -/
     | none => none
   | [] | _ :: _ :: _ => none
 
+/-- Defer a pure call until its arguments are known. The obligation excludes
+panic, faults, and changes to the symbolic frame's memory. -/
+@[expose] def symEvalPureCoreCallV2 (mem : SymMemV2) (op : CoreCallOp)
+    (typedArgs : List (MirTy × SymValV2)) (dstTy : MirTy) :
+    Option (SymValV2 × List SymObligationV2) :=
+  let svs := typedArgs.map Prod.snd
+  let tys := typedArgs.map Prod.fst
+  some (.coreCall mem op svs tys dstTy, [.coreCallReturns mem op svs tys dstTy])
+
 /-- Evaluate a supported `CoreCallOp` symbolically against `mem`, returning
 `(result, sideObligations)` (`0` `_sparseCasesOn`). -/
 @[expose] noncomputable def symEvalCoreCallV2 (mem : SymMemV2)
     (op : CoreCallOp) (typedArgs : List (MirTy × SymValV2)) (dstTy : MirTy) :
     Option (SymValV2 × List SymObligationV2) :=
   match op with
+  | .intFrom _ _ _ _ => symEvalPureCoreCallV2 mem op typedArgs dstTy
   | .intToLeBytes w s =>
     match symEvalIntToBytesArg? w s typedArgs dstTy with
     | some argSv => some (.intToBytes .little w s argSv, [])
@@ -391,7 +404,7 @@ matching `projectValFieldV2`. -/
   | .numLeadingZeros _ _ | .numCountOnes _ _
   | .numTrailingZeros _ _ | .numCountZeros _ _ | .numSwapBytes _ _
   | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
-  | .numFromBe _ _ | .intFrom _ _ _ _ | .intTryFrom _ _ _ _
+  | .numFromBe _ _ | .intTryFrom _ _ _ _
   | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
   | .rangeInclusiveNew
@@ -549,6 +562,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
     | .dynPtr _ _ | .dynMeta _ | .bytes _ => none
   | .arg _ | .boolNot _ | .unOp _ _ | .binOp _ _ _ | .intCast _ _
   | .projField _ _ | .projIndex _ _ _ | .intToBytes _ _ _ _
+  | .coreCall _ _ _ _ _
   | .intFromBytes _ _ _ _ | .tuple _ | .structVal _ _ | .array _
   | .ptrAdd _ _ _ _ | .load _ _ _ | .ptrToPtr _ _ _ | .sliceLen _
   | .sliceConstElemPtr _ _ _ _ _ _ | .sliceDynElemPtr _ _ _ _

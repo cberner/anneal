@@ -38,7 +38,7 @@ public section
 Pass-1 (`0` `._unsafe_rec`, `0` `_sparseCasesOn`, `0` `AST_REC`,
 `{propext}`-only) core-call admission predicate (`isSymSupportedCoreCallV2`)
 and soundness theorem (`symEvalCoreCallV2_sound`) covering byte codecs,
-`.sliceLen`, `.ptrAdd`, and `.memSizeOf`.
+integer conversions, `.sliceLen`, `.ptrAdd`, and `.memSizeOf`.
 -/
 
 namespace Anneal.MirSymExec.V2
@@ -87,7 +87,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .numFromLe _ _ => false
   | .numToBe _ _ => false
   | .numFromBe _ _ => false
-  | .intFrom _ _ _ _ => false
+  | .intFrom _ _ _ _ => true
   | .intTryFrom _ _ _ _ => false
   | .numNextPowerOfTwo _ _ => false
   | .numIsPowerOfTwo _ => false
@@ -433,6 +433,50 @@ private theorem symEvalIntFromBytesArg?_sound (args : List Val)
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
       | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hArg
 
+theorem coreCallOutcome_ok_of_primitive (ms : MemoryState) {r : Except FaultKind Val}
+    {v : Val} (h : r = .ok v) :
+    (match r with
+     | .ok x => CoreCallOutcome.ok x ms
+     | .error k => .fault k) = .ok v ms := by
+  rw [h]
+
+private theorem zip_argValues (vs : List (MirTy × Val)) :
+    (vs.map Prod.fst).zip (argValues vs) = vs := by
+  induction vs with
+  | nil => rfl
+  | cons p ps ih =>
+    change (p.1, p.2) :: (ps.map Prod.fst).zip (argValues ps) = p :: ps
+    rw [ih]
+
+/-- A deferred call discharges the same contract as a specialized symbolic
+operator. The two argument lists are projections of the same typed operands,
+so zipping cannot drop any caller argument. -/
+theorem symEvalPureCoreCallV2_sound {args : List Val} {base : MemoryState}
+    {m : SymMemV2} {memState : MemoryState} {op : CoreCallOp}
+    {typedArgs : List (MirTy × SymValV2)} {dstTy : MirTy}
+    {resSv : SymValV2} {callObs : List SymObligationV2} {resVal : Val}
+    (hMem : m.evalFrom args base = some memState)
+    (hCore : symEvalPureCoreCallV2 m op typedArgs dstTy = some (resSv, callObs))
+    (hObs : symObligationsHoldV2From args base callObs)
+    (hEv : resSv.evalFrom args base = some resVal) :
+    ∃ vs, evalSymValsV2From args base (typedArgs.map Prod.snd) = some vs ∧
+      ∀ typedVals,
+        argValues typedVals = vs →
+        typedVals.map Prod.fst = typedArgs.map Prod.fst →
+        execCoreCallOpWithMemOutcome memState op typedVals dstTy = .ok resVal memState := by
+  cases hCore
+  let ⟨⟨ms, vs, v, hM, hVs, hExec⟩, _⟩ := hObs
+  rw [hMem] at hM
+  cases hM
+  rw [SymValV2.evalFrom_coreCall, hMem, hVs] at hEv
+  dsimp only [valCoreCall?] at hEv
+  rw [hExec] at hEv
+  cases hEv
+  refine ⟨vs, hVs, ?_⟩
+  intro typedVals hArgVs hTys
+  rw [← hTys, ← hArgVs, zip_argValues] at hExec
+  exact hExec
+
 theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
     {m : SymMemV2} {memState : MemoryState} {op : CoreCallOp}
     {typedArgs : List (MirTy × SymValV2)} {dstTy : MirTy}
@@ -446,8 +490,11 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
       ∀ typedVals,
         argValues typedVals = vs →
         typedVals.map Prod.fst = typedArgs.map Prod.fst →
-        execCoreCallOp memState op typedVals dstTy = .ok resVal := by
+        execCoreCallOpWithMemOutcome memState op typedVals dstTy = .ok resVal memState := by
   cases op with
+  | intFrom sw ss dw ds =>
+    exact ⟨rfl, symEvalPureCoreCallV2_sound (op := .intFrom sw ss dw ds)
+      hMem hCore hObs hEv⟩
   | intToLeBytes w s =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases hA : symEvalIntToBytesArg? w s typedArgs dstTy with
@@ -456,7 +503,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
       rw [hA] at hCore; cases hCore
       rw [SymValV2.evalFrom_intToBytes] at hEv
       let ⟨vs, hEvVs, hExec⟩ := symEvalIntToBytesArg?_sound args base hA hEv
-      exact ⟨rfl, vs, hEvVs, hExec⟩
+      exact ⟨rfl, vs, hEvVs, fun tv hV hT =>
+        coreCallOutcome_ok_of_primitive memState (hExec tv hV hT)⟩
   | intFromLeBytes w s =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases hA : symEvalIntFromBytesArg? w s typedArgs dstTy with
@@ -465,7 +513,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
       rw [hA] at hCore; cases hCore
       rw [SymValV2.evalFrom_intFromBytes] at hEv
       let ⟨vs, hEvVs, hExec⟩ := symEvalIntFromBytesArg?_sound args base hA hEv
-      exact ⟨rfl, vs, hEvVs, hExec⟩
+      exact ⟨rfl, vs, hEvVs, fun tv hV hT =>
+        coreCallOutcome_ok_of_primitive memState (hExec tv hV hT)⟩
   | intToBeBytes w s =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases hA : symEvalIntToBytesArg? w s typedArgs dstTy with
@@ -474,7 +523,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
       rw [hA] at hCore; cases hCore
       rw [SymValV2.evalFrom_intToBytes] at hEv
       let ⟨vs, hEvVs, hExec⟩ := symEvalIntToBytesArg?_sound args base hA hEv
-      exact ⟨rfl, vs, hEvVs, hExec⟩
+      exact ⟨rfl, vs, hEvVs, fun tv hV hT =>
+        coreCallOutcome_ok_of_primitive memState (hExec tv hV hT)⟩
   | intFromBeBytes w s =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases hA : symEvalIntFromBytesArg? w s typedArgs dstTy with
@@ -483,7 +533,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
       rw [hA] at hCore; cases hCore
       rw [SymValV2.evalFrom_intFromBytes] at hEv
       let ⟨vs, hEvVs, hExec⟩ := symEvalIntFromBytesArg?_sound args base hA hEv
-      exact ⟨rfl, vs, hEvVs, hExec⟩
+      exact ⟨rfl, vs, hEvVs, fun tv hV hT =>
+        coreCallOutcome_ok_of_primitive memState (hExec tv hV hT)⟩
   | intToNeBytes w s =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases hA : symEvalIntToBytesArg? w s typedArgs dstTy with
@@ -492,7 +543,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
       rw [hA] at hCore; cases hCore
       rw [SymValV2.evalFrom_intToBytes] at hEv
       let ⟨vs, hEvVs, hExec⟩ := symEvalIntToBytesArg?_sound args base hA hEv
-      exact ⟨rfl, vs, hEvVs, hExec⟩
+      exact ⟨rfl, vs, hEvVs, fun tv hV hT =>
+        coreCallOutcome_ok_of_primitive memState (hExec tv hV hT)⟩
   | intFromNeBytes w s =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases hA : symEvalIntFromBytesArg? w s typedArgs dstTy with
@@ -501,7 +553,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
       rw [hA] at hCore; cases hCore
       rw [SymValV2.evalFrom_intFromBytes] at hEv
       let ⟨vs, hEvVs, hExec⟩ := symEvalIntFromBytesArg?_sound args base hA hEv
-      exact ⟨rfl, vs, hEvVs, hExec⟩
+      exact ⟨rfl, vs, hEvVs, fun tv hV hT =>
+        coreCallOutcome_ok_of_primitive memState (hExec tv hV hT)⟩
   | sliceLen =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -551,7 +604,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
                           injection hArgVs with hV0 _
                           injection hTys with hT0 _
                           subst hV0; subst hT0
-                          dsimp only [execCoreCallOp]
+                          dsimp only [execCoreCallOpWithMemOutcome,
+                            execAllocCoreCallOutcome, execAllocCoreCallInfallible,
+                            execCoreCallWithMemOutcome, execCoreCallOp]
                           rw [ite_bool_false (by rw [hDst]; rfl), hRefOk]
                 | bool _ | scalar _ | ptr _ | vec _ _ _ | boxPtr _ _
                 | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
@@ -646,7 +701,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
                                 injection hTys with hT0 hRT1
                                 injection hRT1 with hT1 _
                                 subst hV0; subst hV1; subst hT0; subst hT1
-                                dsimp only [execCoreCallOp]
+                                dsimp only [execCoreCallOpWithMemOutcome,
+                                  execAllocCoreCallOutcome, execAllocCoreCallInfallible,
+                                  execCoreCallWithMemOutcome, execCoreCallOp]
                                 have hGuard :
                                     (!Mutability.beq reqMut argMut ||
                                       !MirTy.beq pointee argPt ||
@@ -697,7 +754,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
             cases typedVals with
             | cons _ _ => cases hArgVs
             | nil =>
-              dsimp only [execCoreCallOp]
+              dsimp only [execCoreCallOpWithMemOutcome,
+                execAllocCoreCallOutcome, execAllocCoreCallInfallible,
+                execCoreCallWithMemOutcome, execCoreCallOp]
               have hGuard :
                   (!MirTy.beq dstTy (.int .isize false) || isUnsizedTy ty ||
                     !isSupportedV2LocalTy ty) = false := by
@@ -719,7 +778,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | numLeadingZeros _ _ | numCountOnes _ _
   | numTrailingZeros _ _ | numCountZeros _ _ | numSwapBytes _ _
   | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
-  | numFromBe _ _ | intFrom _ _ _ _ | intTryFrom _ _ _ _
+  | numFromBe _ _ | intTryFrom _ _ _ _
   | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | rangeInclusiveNew
@@ -1896,6 +1955,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
             | dynPtr _ _ | dynMeta _ | bytes _ => cases hCore
           | arg _ | boolNot _ | unOp _ _ | binOp _ _ _ | intCast _ _
           | projField _ _ | projIndex _ _ _ | intToBytes _ _ _ _
+          | coreCall _ _ _ _ _
           | intFromBytes _ _ _ _ | tuple _ | structVal _ _ | array _
           | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _ | sliceLen _
           | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _

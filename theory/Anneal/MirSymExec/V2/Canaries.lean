@@ -13,6 +13,7 @@ public import Anneal.MirSymExec.V2
 public import Anneal.MirSymExec.V2.Canaries.Common
 public import Anneal.MirSymExec.V2.Canaries.CoreControlFlow
 public import Anneal.MirSymExec.V2.Canaries.CodecAndArith
+public import Anneal.MirSymExec.V2.Canaries.IntegerConversions
 public import Anneal.MirSymExec.V2.Canaries.MemoryAndStructs
 public import Anneal.MirSymExec.V2.Canaries.SwitchAndEnum
 public import Anneal.MirSymExec.V2.Canaries.PointersAndSlices
@@ -21,7 +22,7 @@ public import Anneal.MirSymExec.V2.Canaries.LoopsAndCuts
 /-!
 # Canaries for `Anneal.MirSymExec.V2`
 
-Stability barrel re-exporting the seven `Anneal.MirSymExec.V2.Canaries.*`
+Stability barrel re-exporting the `Anneal.MirSymExec.V2.Canaries.*`
 modules so downstream consumers importing `Anneal.MirSymExec.V2.Canaries`
 preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
 
@@ -44,4 +45,5 @@ preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
 7. `Anneal.MirSymExec.V2.Canaries.LoopsAndCuts` — 64-local `BinTreeLocals`,
    `auto_cut_blocks`, modular countdown loop proof, mid-block `cutSites`, and
    `.zeroSized` constant evaluation (Canaries 14–15).
+8. `Anneal.MirSymExec.V2.Canaries.IntegerConversions` — xxh3 widenings.
 -/

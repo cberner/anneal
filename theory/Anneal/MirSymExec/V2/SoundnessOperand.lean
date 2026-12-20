@@ -151,7 +151,7 @@ theorem symObligationsHoldV2_append {args : List Val} {base : MemoryState} :
     | checkVal _ _ | refsValid _ _ _ | reborrowValid _ _ _ _ | readable _ _ _
     | writable _ _ _ _ | ptrAddInBounds _ _ _ _
     | sliceConstElemValid _ _ _ _ _ _ | sliceDynElemValid _ _ _ _
-    | nonOverlapping _ _ _ _ _ =>
+    | nonOverlapping _ _ _ _ _ | coreCallReturns _ _ _ _ _ =>
       exact ⟨fun ⟨h1, h2⟩ => ⟨⟨h1, (ih.mp h2).1⟩, (ih.mp h2).2⟩,
              fun ⟨⟨h1, h2⟩, h3⟩ => ⟨h1, ih.mpr ⟨h2, h3⟩⟩⟩
 
@@ -894,6 +894,7 @@ private theorem mkProjField_nonAgg {idx : Nat} {sv : SymValV2}
   | structVal st svs => exact False.elim (hNS st svs rfl)
   | arg _ | conc _ | boolNot _ | unOp _ _ | binOp _ _ _ | intCast _ _
   | projField _ _ | projIndex _ _ _
+  | coreCall _ _ _ _ _
   | intToBytes _ _ _ _ | intFromBytes _ _ _ _
   | array _ | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _ | sliceLen _
   | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
@@ -906,6 +907,7 @@ private theorem mkProjIndex_nonArray {len idx : Nat} {sv : SymValV2}
   | array svs => exact False.elim (hNA svs rfl)
   | arg _ | conc _ | boolNot _ | unOp _ _ | binOp _ _ _ | intCast _ _
   | projField _ _ | projIndex _ _ _
+  | coreCall _ _ _ _ _
   | intToBytes _ _ _ _ | intFromBytes _ _ _ _
   | tuple _ | structVal _ _ | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _
   | sliceLen _ | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
@@ -1109,6 +1111,7 @@ theorem symProjectValV2_sound (args : List Val) (base : MemoryState) :
                         (symMirTyEq_mirTyBeq hEq)⟩
                 | arg _ | conc _ | boolNot _ | unOp _ _ | binOp _ _ _
                 | intCast _ _ | projField _ _ | projIndex _ _ _
+                | coreCall _ _ _ _ _
                 | intToBytes _ _ _ _ | intFromBytes _ _ _ _ | array _
                 | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _ | sliceLen _
                 | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
@@ -1185,6 +1188,7 @@ theorem symProjectValV2_sound (args : List Val) (base : MemoryState) :
                       rw [hGetV]
                 | arg _ | conc _ | boolNot _ | unOp _ _ | binOp _ _ _
                 | intCast _ _ | projField _ _ | projIndex _ _ _
+                | coreCall _ _ _ _ _
                 | intToBytes _ _ _ _ | intFromBytes _ _ _ _ | tuple _
                 | structVal _ _ | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _
                 | sliceLen _ | sliceConstElemPtr _ _ _ _ _ _
@@ -2325,6 +2329,7 @@ theorem symEvalOperandWithTreesV2_sound {bodyLocals : List MirTy}
                                 | structVal _ _ | arg _ | conc _ | boolNot _
                                 | unOp _ _ | binOp _ _ _ | intCast _ _
                                 | projField _ _ | projIndex _ _ _
+                                | coreCall _ _ _ _ _
                                 | intToBytes _ _ _ _ | intFromBytes _ _ _ _
                                 | array _ | ptrAdd _ _ _ _ | load _ _ _
                                 | ptrToPtr _ _ _ | sliceLen _

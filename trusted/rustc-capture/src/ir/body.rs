@@ -466,14 +466,45 @@ pub(crate) fn validate_local_tys_with_exemptions(
     Ok(())
 }
 
+// Block, optional statement index (None for the terminator), and reason.
+type SiteErrors = Vec<(usize, Option<usize>, String)>;
+
+// Ordinary capture stops at the first error. Diagnostics may collect further
+// errors in the same order, but even then a refused operation returns Err.
+fn check_sites(
+    blocks: &[Block],
+    statement: impl Fn(&Statement) -> Result<(), String>,
+    terminator: impl Fn(&Block) -> Result<(), String>,
+    mut errors: Option<&mut SiteErrors>,
+) -> Result<(), String> {
+    let first = errors.as_ref().map_or(0, |list| list.len());
+    for (bb, block) in blocks.iter().enumerate() {
+        for (index, stmt) in block.statements.iter().enumerate() {
+            if let Err(reason) = statement(stmt) {
+                let Some(list) = &mut errors else { return Err(reason) };
+                list.push((bb, Some(index), reason));
+            }
+        }
+        if let Err(reason) = terminator(block) {
+            let Some(list) = &mut errors else { return Err(reason) };
+            list.push((bb, None, reason));
+        }
+    }
+    if let Some((_, _, reason)) = errors.and_then(|list| list.get(first)) {
+        return Err(reason.clone());
+    }
+    Ok(())
+}
+
 /// Checks `Trusted.Concurrency.rawPtrsConfinedToUnsafeCellV2`: raw pointers in
 /// a concurrent body may come from `UnsafeCell::get` / `Atomic::as_ptr`, but
 /// never from `BinOp::Offset`, `CastKind::IntToPtr`, size-widening
 /// `CastKind::PtrToPtr`, `Rvalue::AddressOf` on a ref-bearing local, or
 /// `CoreCallOp::PtrAdd`.
-pub(crate) fn check_raw_ptrs_confined_to_unsafe_cell(
+fn check_raw_ptrs_confined_to_unsafe_cell(
     local_tys: &[Ty],
     blocks: &[Block],
+    errors: Option<&mut SiteErrors>,
 ) -> Result<(), String> {
     let check_op_ty = |op: &Operand| -> Option<Ty> {
         match op {
@@ -505,8 +536,9 @@ pub(crate) fn check_raw_ptrs_confined_to_unsafe_cell(
             Operand::Constant { ty, .. } => Some(ty.clone()),
         }
     };
-    for block in blocks {
-        for stmt in &block.statements {
+    check_sites(
+        blocks,
+        |stmt| {
             if let Statement::Assign { value, .. } = stmt {
                 match value {
                     Rvalue::Binary { op: BinOp::Offset, .. } => {
@@ -550,15 +582,19 @@ pub(crate) fn check_raw_ptrs_confined_to_unsafe_cell(
                     _ => {}
                 }
             }
-        }
-        if matches!(
-            &block.terminator,
-            Terminator::CoreCall { op: CoreCallOp::PtrAdd { .. }, .. }
-        ) {
-            return Err("concurrent raw pointers prohibit CoreCallOp::PtrAdd".into());
-        }
-    }
-    Ok(())
+            Ok(())
+        },
+        |block| {
+            if matches!(
+                &block.terminator,
+                Terminator::CoreCall { op: CoreCallOp::PtrAdd { .. }, .. }
+            ) {
+                return Err("concurrent raw pointers prohibit CoreCallOp::PtrAdd".into());
+            }
+            Ok(())
+        },
+        errors,
+    )
 }
 
 #[cfg(test)]
@@ -931,8 +967,77 @@ impl Body {
         let fake_meta_locals = collect_fake_ptr_metadata_locals_v2(arg_count, &local_tys, &blocks);
         validate_local_tys_for_mode(&local_tys, &fake_meta_locals, mode)?;
         if mode == AliasingMode::ConcurrentV2 {
-            check_raw_ptrs_confined_to_unsafe_cell(&local_tys, &blocks)?;
+            check_raw_ptrs_confined_to_unsafe_cell(&local_tys, &blocks, None)?;
         }
+        // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`: two-level
+        // `&&T` references are admitted only as intra-body locals, never in
+        // return or parameter signatures. Tree Borrows (`BodyStaticAdmittedTb`,
+        // `bodyCallAdmittedTb`) lifts this: its entry and return validity
+        // follows references behind references.
+        for (idx, ty) in local_tys[..=arg_count].iter().enumerate() {
+            Self::check_signature_local(idx, ty, mode)?;
+        }
+        Self::check_operations(&local_tys, &blocks, mode, &fake_meta_locals, None)?;
+        Ok(Self {
+            arg_count,
+            is_unsafe,
+            local_tys,
+            blocks,
+            identity,
+            is_external: false,
+            abi,
+            vtables,
+            callees,
+            aliasing_mode: mode,
+            tb_local_facts: Vec::new(),
+            tb_struct_field_facts: Vec::new(),
+        })
+    }
+
+    pub(crate) fn check_signature_local(
+        idx: usize,
+        ty: &Ty,
+        mode: AliasingMode,
+    ) -> Result<(), String> {
+        if mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2() {
+            return Err(format!(
+                "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
+                 which Profile v2 admits only as an intra-body local"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Run the site checks without constructing a Body. The caller may
+    /// supply a partial translation for diagnostics only. Cross-site and
+    /// signature refusals remain the responsibility of ordinary capture.
+    pub(crate) fn operation_errors(
+        arg_count: usize,
+        local_tys: &[Ty],
+        blocks: &[Block],
+        mode: AliasingMode,
+    ) -> SiteErrors {
+        let mut errors = Vec::new();
+        if blocks.is_empty() {
+            return errors;
+        }
+        // Each pass returns its first failure and records all site errors.
+        // Admission checks the Result. Reporting only needs the list.
+        if mode == AliasingMode::ConcurrentV2 {
+            let _ = check_raw_ptrs_confined_to_unsafe_cell(local_tys, blocks, Some(&mut errors));
+        }
+        let fake_meta_locals = collect_fake_ptr_metadata_locals_v2(arg_count, local_tys, blocks);
+        let _ = Self::check_operations(local_tys, blocks, mode, &fake_meta_locals, Some(&mut errors));
+        errors
+    }
+
+    fn check_operations(
+        local_tys: &[Ty],
+        blocks: &[Block],
+        mode: AliasingMode,
+        fake_meta_locals: &BTreeSet<usize>,
+        errors: Option<&mut SiteErrors>,
+    ) -> Result<(), String> {
         // Locals that may be moved into stack memory (`promoteLocalToMemory` in
         // `Step.lean`), covering all four callers:
         // 1. `Rvalue::Ref` / `Rvalue::AddressOf` on a non-deref place.
@@ -999,7 +1104,7 @@ impl Body {
             | Rvalue::FakeAddressOf { .. }
             | Rvalue::AggregateOrdering { .. } => {}
         };
-        for block in &blocks {
+        for block in blocks {
             for stmt in &block.statements {
                 if let Statement::Assign { value, .. } | Statement::AssignPlace { value, .. } = stmt
                 {
@@ -1046,21 +1151,6 @@ impl Body {
                 | Terminator::UnwindResume
                 | Terminator::Unsupported => {}
             }
-        }
-        // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`: two-level
-        // `&&T` references are admitted only as intra-body locals, never in
-        // return or parameter signatures. Tree Borrows (`BodyStaticAdmittedTb`,
-        // `bodyCallAdmittedTb`) lifts this: its entry and return validity
-        // follows references behind references.
-        if let Some((idx, ty)) = local_tys[..=arg_count]
-            .iter()
-            .enumerate()
-            .find(|(_, ty)| mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2())
-        {
-            return Err(format!(
-                "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
-                 which Profile v2 admits only as an intra-body local"
-            ));
         }
         fn check_local<'a>(local_tys: &'a [Ty], local: u32, role: &str) -> Result<&'a Ty, String> {
             local_tys
@@ -2041,8 +2131,8 @@ impl Body {
             }
             Ok(())
         };
-        for block in &blocks {
-            for stmt in &block.statements {
+        let check_statement =
+            |stmt: &Statement| -> Result<(), String> {
                 match stmt {
                     Statement::Assign { local, value } => {
                         let dst_ty = check_local(&local_tys, *local, "assignment")?.clone();
@@ -2258,7 +2348,9 @@ impl Body {
                     }
                     Statement::Nop => {}
                 }
-            }
+                Ok(())
+            };
+        let check_terminator = |block: &Block| -> Result<(), String> {
             match &block.terminator {
                 Terminator::Goto { block: tgt } => check_normal_edge(block.cleanup, *tgt)?,
                 Terminator::SwitchInt { operand, targets, otherwise } => {
@@ -4101,21 +4193,9 @@ impl Body {
                 }
                 Terminator::Unreachable | Terminator::Unsupported => {}
             }
-        }
-        Ok(Self {
-            arg_count,
-            is_unsafe,
-            local_tys,
-            blocks,
-            identity,
-            is_external: false,
-            abi,
-            vtables,
-            callees,
-            aliasing_mode: mode,
-            tb_local_facts: Vec::new(),
-            tb_struct_field_facts: Vec::new(),
-        })
+            Ok(())
+        };
+        check_sites(blocks, check_statement, check_terminator, errors)
     }
 
     pub fn with_tb_local_facts(

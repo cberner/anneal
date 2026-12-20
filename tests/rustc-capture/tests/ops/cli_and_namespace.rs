@@ -745,3 +745,197 @@ fn testkit_staged_workspace_runs_capture_and_verifies_status() {
     assert!(cap_ok.lean.is_file());
     staged.finish(Ok(())).unwrap();
 }
+
+#[test]
+fn report_unsupported_collects_each_site_without_publishing() {
+    let fixture = Capture::new(
+        br#"pub fn selected(d: &[u8]) {
+    let _a = d.windows(3);
+    let _b = d.split_last();
+    let _c = d.windows(1);
+    unsafe { core::arch::asm!("nop") }
+}
+pub fn another(d: &[u8]) { let _d = d.windows(2); }
+pub fn calls(d: &[u8]) -> bool { d.is_sorted() && d.is_sorted() }
+pub fn generic<T>(x: T) -> T { x }
+pub fn clean() {}
+"#,
+    );
+    let ordinary = fixture.command().arg("--scope=crate").output().unwrap();
+    let first = status(&ordinary);
+    assert_eq!(first["status"], "unsupported", "{first}");
+    assert_eq!(first["unsupported"].as_array().unwrap().len(), 4, "{first}");
+    assert!(first["unsupported"].as_array().unwrap().iter().any(|item| {
+        item["reason"].as_str().unwrap().contains("is_sorted")
+    }), "{first}");
+    assert!(first.get("report").is_none());
+    fixture.assert_no_capture_artifacts();
+
+    let scan = fixture.command().args(["--scope=crate", "--report-unsupported"]).output().unwrap();
+    assert_eq!(scan.status.code(), Some(1));
+    let result = status(&scan);
+    assert_eq!(result["status"], "unsupported", "{result}");
+    assert_eq!(result["unsupported"], first["unsupported"]);
+    let report = &result["report"];
+    let items = report["by_item"].as_object().unwrap();
+    assert_eq!(items.len(), 4, "{result}");
+    let sites_for = |suffix: &str| {
+        items.iter().find(|(name, _)| name.ends_with(suffix)).unwrap().1.as_array().unwrap()
+    };
+    let generic = sites_for("generic");
+    assert_eq!(generic.len(), 1, "{report}");
+    assert_eq!(generic[0]["site"], "item");
+    assert!(generic[0]["location"].as_str().unwrap().contains("input.rs:9:"), "{report}");
+    let calls = sites_for("calls");
+    assert_eq!(calls.len(), 2, "{report}");
+    assert!(calls.iter().all(|s| s["callee"].as_str().unwrap().ends_with("is_sorted")));
+    let sites = sites_for("selected");
+    assert!(sites.iter().any(|s| s["site"].as_str().unwrap().starts_with("local ")), "{report}");
+    for (line, method) in [(2, "windows"), (3, "split_last"), (4, "windows")] {
+        assert!(
+            sites.iter().any(|s| {
+                s["callee"].as_str().is_some_and(|path| path.ends_with(method))
+                    && s["location"].as_str().unwrap().contains(&format!("input.rs:{line}:"))
+            }),
+            "{report}"
+        );
+    }
+    assert!(
+        sites.iter().any(|s| {
+            s["reason"].as_str().unwrap().starts_with("unsupported terminator: asm!")
+                && s["location"].as_str().unwrap().contains("input.rs:5:")
+        }),
+        "{report}"
+    );
+    assert!(
+        report["by_reason"].as_object().unwrap().keys().all(|s| !s.starts_with("local _")),
+        "{report}"
+    );
+    let windows = sites
+        .iter()
+        .find(|s| s["callee"].as_str().is_some_and(|path| path.ends_with("windows")))
+        .unwrap();
+    assert_eq!(report["by_reason"][windows["reason"].as_str().unwrap()], 3, "{report}");
+    assert!(!fixture.output.exists());
+}
+
+#[test]
+fn report_unsupported_clean_scope_is_not_a_capture() {
+    let fixture = Capture::new(b"pub fn selected(n: u32) -> u32 { n }\n");
+    let scan = fixture.selected_command().arg("--report-unsupported").output().unwrap();
+    assert!(scan.status.success(), "{scan:?}");
+    assert_eq!(
+        status(&scan),
+        serde_json::json!({
+            "status": "reported", "report": {"by_item": {}, "by_reason": {}}
+        })
+    );
+    assert!(!fixture.output.exists());
+    let ordinary = fixture.selected_command().output().unwrap();
+    assert!(ordinary.status.success(), "{ordinary:?}");
+    assert_eq!(status(&ordinary)["status"], "captured");
+    assert!(fixture.output.join("Captured.lean").exists());
+}
+
+#[test]
+fn report_unsupported_includes_ir_checks_after_an_unrelated_bad_local() {
+    let fixture = Capture::new(
+        br#"pub enum Empty {}
+pub fn selected(o: &Option<Empty>, d: &[u8]) -> bool {
+    let _bad = d.windows(2);
+    o.is_some()
+        && o.is_none()
+}
+pub fn only_calls(o: &Option<Empty>) -> bool {
+    o.is_some()
+        && o.is_none()
+}
+"#,
+    );
+    let scan = fixture
+        .selected_command()
+        .args([
+            "--select=only_calls",
+            "--report-unsupported",
+            r#"--instantiate={"path":"missing_fn","args":["usize"]}"#,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(scan.status.code(), Some(1));
+    let result = status(&scan);
+    let items = &result["report"]["by_item"];
+    let missing = items["missing_fn<usize>"].as_array().unwrap();
+    assert_eq!(missing[0]["site"], "item");
+    assert_eq!(missing[0]["location"], serde_json::Value::Null);
+    for (name, first_line) in [("selected", 4), ("only_calls", 8)] {
+        let sites = items[name].as_array().unwrap();
+        for (line, method, op) in
+            [(first_line, "is_some", "OptionIsSome"), (first_line + 1, "is_none", "OptionIsNone")]
+        {
+            assert!(
+                sites.iter().any(|s| {
+                    s["callee"].as_str().is_some_and(|path| path.ends_with(method))
+                        && s["reason"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with(&format!("invalid CoreCall {op}"))
+                        && s["location"].as_str().unwrap().contains(&format!("input.rs:{line}:"))
+                }),
+                "{result}"
+            );
+        }
+    }
+    assert_eq!(items["only_calls"].as_array().unwrap().len(), 2, "{result}");
+    fixture.assert_no_capture_artifacts();
+}
+
+#[test]
+fn report_unsupported_includes_confinement_errors_on_each_call_and_cast() {
+    let fixture = Capture::new(
+        br#"use core::cell::UnsafeCell;
+pub unsafe fn selected(c: &UnsafeCell<u64>, x: usize) {
+    let _p = unsafe { c.get().add(1) };
+    let _q = unsafe { c.get().add(2) };
+    let _a = x as *mut u64;
+    let _b = x as *mut u64;
+}
+"#,
+    );
+    let scan =
+        fixture.selected_command().args(["--concurrent", "--report-unsupported"]).output().unwrap();
+    assert_eq!(scan.status.code(), Some(1));
+    let result = status(&scan);
+    let sites = result["report"]["by_item"]["selected"].as_array().unwrap();
+    assert_eq!(sites.len(), 4, "{result}");
+    for (line, reason) in
+        [(3, "CoreCallOp::PtrAdd"), (4, "CoreCallOp::PtrAdd"), (5, "IntToPtr"), (6, "IntToPtr")]
+    {
+        assert!(
+            sites.iter().any(|s| {
+                s["reason"].as_str().unwrap().contains(reason)
+                    && s["location"].as_str().unwrap().contains(&format!("input.rs:{line}:"))
+            }),
+            "{result}"
+        );
+    }
+    fixture.assert_no_capture_artifacts();
+}
+
+#[test]
+fn report_unsupported_checks_each_signature_slot() {
+    let fixture = Capture::new(b"pub fn selected(_x: &&u8, _y: &&u8) {}\n");
+    let scan = fixture.selected_command().arg("--report-unsupported").output().unwrap();
+    assert_eq!(scan.status.code(), Some(1));
+    let result = status(&scan);
+    let report = &result["report"];
+    let sites = report["by_item"].as_object().unwrap().values().next().unwrap().as_array().unwrap();
+    assert_eq!(sites.len(), 2, "{result}");
+    for (i, site) in sites.iter().enumerate() {
+        assert_eq!(site["site"], format!("local _{}", i + 1));
+        assert!(site["location"].as_str().unwrap().contains("input.rs:1:"));
+        let reason = site["reason"].as_str().unwrap();
+        assert!(reason.contains("nested `&&T`"), "{result}");
+        assert_eq!(report["by_reason"][reason], 2);
+    }
+    fixture.assert_no_capture_artifacts();
+}

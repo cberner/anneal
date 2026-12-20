@@ -122,6 +122,11 @@ pub struct Args {
     edition: String,
     #[arg(long)]
     target: String,
+    /// Report all refused MIR sites per function and counts by reason in
+    /// JSON. Use --scope crate for a crate-wide report. Does not publish
+    /// artifacts even on success. Refusals still exit with status 1.
+    #[arg(long, conflicts_with = "verify_shard_plan")]
+    report_unsupported: bool,
     /// Publish into a new directory with a UTF-8 resolved path.
     /// An existing destination is refused.
     #[arg(long)]
@@ -514,6 +519,8 @@ pub struct Failure {
     status: &'static str,
     diagnostics: Vec<String>,
     unsupported: Vec<ir::Unsupported>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report: Option<Box<extract::Report>>,
 }
 
 impl Failure {
@@ -522,6 +529,7 @@ impl Failure {
             status: "tool_failed",
             diagnostics: vec![message.into()],
             unsupported: Vec::new(),
+            report: None,
         }
     }
     fn io(error: std::io::Error) -> Self {
@@ -532,6 +540,7 @@ impl Failure {
             status: "compiler_failed",
             diagnostics: vec![message.into()],
             unsupported: Vec::new(),
+            report: None,
         }
     }
     fn unsupported(message: impl Into<String>) -> Self {
@@ -539,6 +548,7 @@ impl Failure {
             status: "unsupported",
             diagnostics: vec![message.into()],
             unsupported: Vec::new(),
+            report: None,
         }
     }
     fn unsupported_items(items: Vec<ir::Unsupported>) -> Self {
@@ -549,6 +559,7 @@ impl Failure {
                 items.len()
             )],
             unsupported: items,
+            report: None,
         }
     }
 }
@@ -782,6 +793,13 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
         resolve_verify_shard_plan(args.verify_shard_plan.take(), &mut resolver)?;
     let capture::CaptureArtifacts { mut manifest, ffi_exports } =
         capture::run(&args, &declared_env, &declared_externs, &sysroot, &verified)?;
+    if args.report_unsupported {
+        // A clean scan is not a published capture. Even here the temporary
+        // compiler output is discarded by the publication guard.
+        return Ok(serde_json::json!({
+            "status": "reported", "report": extract::Report::default(),
+        }));
+    }
     let prepared_shards =
         shard::maybe_shard_manifest(&mut manifest, shard_config).map_err(Failure::tool)?;
     if let Some(ref plan_path) = verify_shard_plan {

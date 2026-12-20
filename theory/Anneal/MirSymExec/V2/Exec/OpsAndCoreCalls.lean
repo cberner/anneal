@@ -346,6 +346,9 @@ panic, faults, and changes to the symbolic frame's memory. -/
     match symEvalIntFromBytesArg? w s typedArgs dstTy with
     | some argSv => some (.intFromBytes profileV2TargetEndian w s argSv, [])
     | none => none
+  | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
+  | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _ =>
+    symEvalPureCoreCallV2 mem op typedArgs dstTy
   | .sliceLen =>
     match typedArgs with
     | [(argTy, argSv)] =>
@@ -459,8 +462,6 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .ptrCopyFromNonoverlapping _ | .ptrRead _ _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .nonNullNewUnchecked _
   | .usizeUncheckedSub | .arrayEq _ _
-  | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
-  | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
   | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut

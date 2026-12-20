@@ -24,8 +24,8 @@
 //!   `ProgramVerifiedV2`), so proofs can pass hypotheses by name in any order.
 //!
 //! The scaffold is an ordinary proof module, so it adds no trust. Its facts
-//! about the capture are proved by `rfl`, so a stale or wrong scaffold fails
-//! to elaborate; `bodiesVerified` rests on the generic `allBodies_getElem`,
+//! about the capture are kernel-checked, so a stale or wrong scaffold fails
+//! to elaborate. `bodiesVerified` rests on the generic `allBodies_getElem`,
 //! proved by case analysis on the body list. The output depends only on the
 //! capture, and bodies appear sorted by slug, so reordering bodies changes
 //! only the indices inside the scaffold.
@@ -492,6 +492,9 @@ fn render_module(module: &str, profile: Profile, infos: &[BodyInfo]) -> String {
 }
 
 fn render_body(out: &mut String, profile: Profile, info: &BodyInfo) {
+    // Static admission can traverse the whole program. Have the kernel
+    // reduce this closed Boolean directly so elaborating `rfl` does not
+    // exhaust the elaborator's recursion limit on large captures.
     let BodyInfo { index, identity, slug, is_unsafe, params, fuel } = info;
     let _ = writeln!(
         out,
@@ -505,7 +508,7 @@ fn render_body(out: &mut String, profile: Profile, info: &BodyInfo) {
          theorem found :\n    Trusted.MirSemantics.getElem? Captured.program.bodies defId = some body :=\n  rfl\n\n\
          theorem identity_eq : body.identity = identity := rfl\n\n\
          theorem isUnsafe_eq : body.isUnsafe = {is_unsafe} := rfl\n\n\
-         theorem admitted : {} Captured.program body = true := rfl\n\n\
+         theorem admitted : {} Captured.program body = true := by decide +kernel\n\n\
          theorem params :\n    (body.locals.drop 1).take body.argumentCount =\n      {} :=\n  rfl\n",
         doc_text(identity),
         doc_text(identity),
@@ -675,6 +678,19 @@ mod tests {
         let mut reversed = slugs(&reversed_ids);
         reversed.reverse();
         assert_eq!(reversed, forward);
+    }
+
+    #[test]
+    fn large_capture_checks_each_admission_in_the_kernel() {
+        let bodies =
+            (0..56).map(|i| body(&format!("rust-path-v1::f{i}"), &[], ret_block())).collect();
+        let source = render(&capture(bodies), "AutoScaffold").unwrap();
+        assert_eq!(
+            source
+                .matches("BodyStaticAdmitted Captured.program body = true := by decide +kernel")
+                .count(),
+            56
+        );
     }
 
     #[test]

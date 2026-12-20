@@ -476,7 +476,7 @@
     {
       "id": "term_call_core_scalar_cmp_mem_option",
       "mir_family": "TerminatorKind",
-      "variant": "Call(CoreCallOp: checked/saturating/wrapping/overflowing/bits/div_ceil/NonZero/cmp/mem::{replace,size_of,size_of_val,align_of_val,zeroed}/str::as_bytes/fmt::Formatter::write_str/Option/Try/FromResidual/Default/ScalarClone/PartialEq/ArrayEq/PtrAdd/PtrCast/PtrIsNull/PtrIsAligned/PtrReadUnaligned/PtrWriteUnaligned/PtrCopyNonoverlapping/PtrCopyFromNonoverlapping/NonNullNewUnchecked)",
+      "variant": "Call(CoreCallOp: checked/saturating/wrapping/overflowing/bits/div_ceil/NonZero/cmp/mem::{replace,size_of,size_of_val,align_of_val,zeroed}/str::as_bytes/fmt::Formatter::write_str/Option/Try/FromResidual/Default/IntFrom/ScalarClone/PartialEq/ArrayEq/PtrAdd/PtrCast/PtrIsNull/PtrIsAligned/PtrReadUnaligned/PtrWriteUnaligned/PtrCopyNonoverlapping/PtrCopyFromNonoverlapping/NonNullNewUnchecked)",
       "primary_category": "scalars_control_flow",
       "secondary_categories": [
         "memory_refs_slices",
@@ -489,7 +489,7 @@
       "unsafe_class": "raw_ptr_deref",
       "oracle_coverage": "ANNEAL_MODEL_ONLY",
       "correspondence_tier": "NO_CORRESPONDENCE_PROOF",
-      "rustc_capture_ref": "trusted/rustc-capture/src/extract/calls/core_ops.rs#core_call_op; trusted/rustc-capture/src/extract/calls/sysroot_traits.rs#try_verify_sysroot_partial_eq_call,try_verify_sysroot_ord_cmp_call,try_verify_sysroot_default_call; trusted/rustc-capture/src/extract/calls.rs#terminator",
+      "rustc_capture_ref": "trusted/rustc-capture/src/extract/calls/core_ops.rs#core_call_op; trusted/rustc-capture/src/extract/calls/sysroot_traits.rs#try_verify_sysroot_partial_eq_call,try_verify_sysroot_ord_cmp_call,try_verify_sysroot_default_call; trusted/rustc-capture/src/extract/calls/int_from.rs#try_verify_sysroot_int_from_call; trusted/rustc-capture/src/extract/calls.rs#terminator",
       "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Terminators.lean#CoreCallOp; trusted/lean/Trusted/MirSemantics/CoreContracts.lean#execCoreContractOpOutcome",
       "atomic_subcodes": [],
       "source_variants": [
@@ -526,6 +526,7 @@
         "ir:CoreCallOp::FmtWriteStr",
         "ir:CoreCallOp::FromResidualOption",
         "ir:CoreCallOp::FromResidualResult",
+        "ir:CoreCallOp::IntFrom",
         "ir:CoreCallOp::IntFromBeBytes",
         "ir:CoreCallOp::IntFromLeBytes",
         "ir:CoreCallOp::IntFromNeBytes",
@@ -664,6 +665,7 @@
         "lean:CoreCallOp::fmtWriteStr",
         "lean:CoreCallOp::fromResidualOption",
         "lean:CoreCallOp::fromResidualResult",
+        "lean:CoreCallOp::intFrom",
         "lean:CoreCallOp::intFromBeBytes",
         "lean:CoreCallOp::intFromLeBytes",
         "lean:CoreCallOp::intFromNeBytes",
@@ -2930,7 +2932,7 @@
     "enum_counts": {
       "ir:BinOp": 26,
       "ir:CastKind": 9,
-      "ir:CoreCallOp": 187,
+      "ir:CoreCallOp": 188,
       "ir:Rvalue": 22,
       "ir:Statement": 10,
       "ir:SysrootNumKind": 6,
@@ -2939,7 +2941,7 @@
       "ir:UnOp": 3,
       "lean:BinOp": 26,
       "lean:CastKind": 9,
-      "lean:CoreCallOp": 187,
+      "lean:CoreCallOp": 188,
       "lean:MirTy": 35,
       "lean:Rvalue": 23,
       "lean:StatementKind": 9,
@@ -2947,8 +2949,8 @@
       "lean:TerminatorKind": 16,
       "lean:UnOp": 3
     },
-    "gated_variant_count": 628,
-    "mapped_to_construct_count": 616,
+    "gated_variant_count": 630,
+    "mapped_to_construct_count": 618,
     "intentionally_exempt_meta_count": 12
   },
   "variant_to_construct_map": {
@@ -3007,6 +3009,7 @@
     "ir:CoreCallOp::FmtWriteStr": "term_call_core_scalar_cmp_mem_option",
     "ir:CoreCallOp::FromResidualOption": "term_call_core_scalar_cmp_mem_option",
     "ir:CoreCallOp::FromResidualResult": "term_call_core_scalar_cmp_mem_option",
+    "ir:CoreCallOp::IntFrom": "term_call_core_scalar_cmp_mem_option",
     "ir:CoreCallOp::IntFromBeBytes": "term_call_core_scalar_cmp_mem_option",
     "ir:CoreCallOp::IntFromLeBytes": "term_call_core_scalar_cmp_mem_option",
     "ir:CoreCallOp::IntFromNeBytes": "term_call_core_scalar_cmp_mem_option",
@@ -3291,6 +3294,7 @@
     "lean:CoreCallOp::fmtWriteStr": "term_call_core_scalar_cmp_mem_option",
     "lean:CoreCallOp::fromResidualOption": "term_call_core_scalar_cmp_mem_option",
     "lean:CoreCallOp::fromResidualResult": "term_call_core_scalar_cmp_mem_option",
+    "lean:CoreCallOp::intFrom": "term_call_core_scalar_cmp_mem_option",
     "lean:CoreCallOp::intFromBeBytes": "term_call_core_scalar_cmp_mem_option",
     "lean:CoreCallOp::intFromLeBytes": "term_call_core_scalar_cmp_mem_option",
     "lean:CoreCallOp::intFromNeBytes": "term_call_core_scalar_cmp_mem_option",

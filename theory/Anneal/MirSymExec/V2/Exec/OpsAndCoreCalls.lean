@@ -389,7 +389,8 @@ matching `projectValFieldV2`. -/
   | .numLeadingZeros _ _ | .numCountOnes _ _
   | .numTrailingZeros _ _ | .numCountZeros _ _ | .numSwapBytes _ _
   | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
-  | .numFromBe _ _ | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
+  | .numFromBe _ _ | .intFrom _ _ _ _
+  | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
   | .memReplace _
   | .memZeroed _
@@ -649,7 +650,8 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .numLeadingZeros _ _ | .numCountOnes _ _
   | .numTrailingZeros _ _ | .numCountZeros _ _ | .numSwapBytes _ _
   | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
-  | .numFromBe _ _ | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
+  | .numFromBe _ _ | .intFrom _ _ _ _
+  | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
   | .memReplace _ | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
   | .cmpClamp _ _ | .memSwap _ | .manuallyDropNew _

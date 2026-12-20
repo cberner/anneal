@@ -169,6 +169,81 @@ pub struct IntTy {
     pub signed: bool,
 }
 
+impl IntTy {
+    /// Whether `core` implements the lossless conversion
+    /// `impl From<self> for dst`, as `Trusted.MirSemantics.intFromPairAdmitted`
+    /// decides it. The arms list the integer `impl_from!` invocations of
+    /// `library/core/src/convert/num.rs:89-99,102-112,115-124,129-131`
+    /// (`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) one for
+    /// one, in upstream order:
+    ///
+    /// > // unsigned integer -> unsigned integer
+    /// > impl_from!(u8 => u16, #[stable(feature = "lossless_int_conv", since = "1.5.0")]);
+    /// > ...
+    /// > // signed integer -> signed integer
+    /// > impl_from!(i8 => i16, #[stable(feature = "lossless_int_conv", since = "1.5.0")]);
+    /// > ...
+    /// > // unsigned integer -> signed integer
+    /// > impl_from!(u8 => i16, #[stable(feature = "lossless_int_conv", since = "1.5.0")]);
+    /// > ...
+    /// > // The C99 standard defines bounds on INTPTR_MIN, INTPTR_MAX, and UINTPTR_MAX
+    /// > // which imply that pointer-sized integers must be at least 16 bits:
+    /// > // https://port70.net/~nsz/c/c99/n1256.html#7.18.2.4
+    /// > impl_from!(u16 => usize, #[stable(feature = "lossless_iusize_conv", since = "1.26.0")]);
+    /// > impl_from!(u8 => isize, #[stable(feature = "lossless_iusize_conv", since = "1.26.0")]);
+    /// > impl_from!(i16 => isize, #[stable(feature = "lossless_iusize_conv", since = "1.26.0")]);
+    ///
+    /// Every other pair is `false`: `core` converts those only through
+    /// `TryFrom`, or through the reflexive `impl<T> From<T> for T`, which is
+    /// a different function.
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/convert/num.rs#L88-L131
+    pub(crate) const fn lossless_from_admitted(self, dst: IntTy) -> bool {
+        use IntWidth::{I8, I16, I32, I64, I128, Isize};
+        matches!(
+            (self.width, self.signed, dst.width, dst.signed),
+            // unsigned integer -> unsigned integer
+            (I8, false, I16, false)
+                | (I8, false, I32, false)
+                | (I8, false, I64, false)
+                | (I8, false, I128, false)
+                | (I8, false, Isize, false)
+                | (I16, false, I32, false)
+                | (I16, false, I64, false)
+                | (I16, false, I128, false)
+                | (I32, false, I64, false)
+                | (I32, false, I128, false)
+                | (I64, false, I128, false)
+                // signed integer -> signed integer
+                | (I8, true, I16, true)
+                | (I8, true, I32, true)
+                | (I8, true, I64, true)
+                | (I8, true, I128, true)
+                | (I8, true, Isize, true)
+                | (I16, true, I32, true)
+                | (I16, true, I64, true)
+                | (I16, true, I128, true)
+                | (I32, true, I64, true)
+                | (I32, true, I128, true)
+                | (I64, true, I128, true)
+                // unsigned integer -> signed integer
+                | (I8, false, I16, true)
+                | (I8, false, I32, true)
+                | (I8, false, I64, true)
+                | (I8, false, I128, true)
+                | (I16, false, I32, true)
+                | (I16, false, I64, true)
+                | (I16, false, I128, true)
+                | (I32, false, I64, true)
+                | (I32, false, I128, true)
+                | (I64, false, I128, true)
+                // pointer-sized targets (at least 16 bits)
+                | (I16, false, Isize, false)
+                | (I8, false, Isize, true)
+                | (I16, true, Isize, true)
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EnumTagRepr {

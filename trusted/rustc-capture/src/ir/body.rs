@@ -2638,6 +2638,10 @@ impl Body {
                                 len: (int_ty.width.bits() / 8) as usize,
                             }
                             && dst_ty == Ty::Int(*int_ty) => {}
+                        (CoreCallOp::IntFrom { src, dst }, [arg_ty])
+                            if src.lossless_from_admitted(*dst)
+                                && *arg_ty == Ty::Int(*src)
+                                && dst_ty == Ty::Int(*dst) => {}
                         (
                             CoreCallOp::ArrayEq { elem, len },
                             [Ty::Ref { pointee: pt1, .. }, Ty::Ref { pointee: pt2, .. }],
@@ -4663,6 +4667,7 @@ impl Body {
                         | CoreCallOp::IntFromBeBytes { .. }
                         | CoreCallOp::IntToNeBytes { .. }
                         | CoreCallOp::IntFromNeBytes { .. }
+                        | CoreCallOp::IntFrom { .. }
                         | CoreCallOp::StrAsBytes
                         | CoreCallOp::FmtWriteStr
                         | CoreCallOp::PtrCast { .. }

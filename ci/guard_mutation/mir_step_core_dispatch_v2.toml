@@ -1467,3 +1467,125 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_simd_lanewise_binop_map"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_from_pair_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntFrom refuses integer pairs that core has no lossless From impl for"
+anchor = """
+    if !intFromPairAdmitted srcWidth srcSigned dstWidth dstSigned ||"""
+replacement = """
+    if false ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_from_pair_table_default"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "intFromPairAdmitted rejects every pair outside the impl_from! table"
+anchor = """
+  | .i16, true, .isize, true => true
+  | _, _, _, _ => false"""
+replacement = """
+  | .i16, true, .isize, true => true
+  | _, _, _, _ => true"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_from_arg_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntFrom requires the declared argument width to equal the source width"
+anchor = """
+        !IntWidth.beq srcWidth argW || !IntWidth.beq sv.width srcWidth ||"""
+replacement = """
+        false || !IntWidth.beq sv.width srcWidth ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_from_scalar_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntFrom requires the argument scalar width to equal the source width"
+anchor = """
+        !IntWidth.beq srcWidth argW || !IntWidth.beq sv.width srcWidth ||"""
+replacement = """
+        !IntWidth.beq srcWidth argW || false ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_from_arg_signed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntFrom requires the declared argument signedness to equal the source signedness"
+anchor = """
+        srcSigned != argS || sv.signed != srcSigned ||"""
+replacement = """
+        false || sv.signed != srcSigned ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_from_scalar_signed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntFrom requires the argument scalar signedness to equal the source signedness"
+anchor = """
+        srcSigned != argS || sv.signed != srcSigned ||"""
+replacement = """
+        srcSigned != argS || false ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_from_dst_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntFrom requires the destination type to equal the target integer type"
+anchor = """
+        !MirTy.beq dstTy (.int dstWidth dstSigned) then
+      .error .unsupported
+    else
+      evalIntToIntCast (.scalar sv) (.int dstWidth dstSigned)"""
+replacement = """
+        false then
+      .error .unsupported
+    else
+      evalIntToIntCast (.scalar sv) (.int dstWidth dstSigned)"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_int_from_cast"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execIntFrom returns the IntToInt cast of the argument to the target type"
+anchor = """
+    else
+      evalIntToIntCast (.scalar sv) (.int dstWidth dstSigned)"""
+replacement = """
+    else
+      .ok (.scalar sv)"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_int_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

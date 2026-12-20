@@ -17,7 +17,7 @@ use crate::extract::types::{current_aliasing_mode, ty, ty_in, ty_nested};
 use crate::ir::{self, IntTy, IntWidth};
 
 use super::{
-    core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call,
+    core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call,
 };
 
 /// Verify that `rustc`'s computed layout for `raw_ty` is sized and agrees in
@@ -416,6 +416,10 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
 ///   `count_ones`, `trailing_zeros`, `count_zeros`, `swap_bytes`,
 ///   `reverse_bits`, `{to, from}_{le, be}`, `overflowing_{add, sub, mul}`,
 ///   `{to, from}_{le, be, ne}_bytes`;
+/// - the lossless integer conversions
+///   `<$large as core::convert::From<$small>>::from` and
+///   `<$small as core::convert::Into<$large>>::into`
+///   ([`try_verify_sysroot_int_from_call`]);
 /// - `core::cmp::{min, max}` and `core::cmp::Ord::{min, max, clamp}` on
 ///   primitive integers, `core::mem::{replace, swap}`,
 ///   `core::mem::size_of` (sized Profile v2 layout types),
@@ -478,6 +482,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         return Ok(op);
     }
     if let Some(op) = try_verify_sysroot_default_call(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
+    if let Some(op) = try_verify_sysroot_int_from_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
     if let Some(op) = try_verify_sysroot_partial_eq_call(tcx, typing_env, def_id, fn_args)? {

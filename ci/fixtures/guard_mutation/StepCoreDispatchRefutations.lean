@@ -856,4 +856,31 @@ theorem refute_step_v2_simd_lanewise_binop_map :
     execCoreCallOp MemoryState.empty (.simdShr uTy)
       [(uTy, l), (uTy, .array [u 0, u 0, u 0, u 32])] uTy = .error .undefined :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_core_call_int_from_{pair_admitted, pair_table_default,
+arg_width, scalar_width, arg_signed, scalar_signed, dst_ty, cast}`: `.intFrom`
+refuses a pair that `core` has no lossless `From` impl for, an argument whose
+declared type or scalar disagrees with the op's source type, and a destination
+other than the op's target type, all as `.unsupported`; an admitted call
+zero-extends an unsigned source and sign-extends a signed one. -/
+theorem refute_step_v2_int_from_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let u16Ty : MirTy := .int .i16 false
+    let sc (w : IntWidth) (s : Bool) (n : Nat) : Val :=
+      .scalar ⟨w, s, BitVec.ofNat 128 n⟩
+    let widen (arg : MirTy × Val) (dst : MirTy) : Except FaultKind Val :=
+      execCoreCallOp MemoryState.empty (.intFrom .i8 false .i16 false) [arg] dst
+    execCoreCallOp MemoryState.empty (.intFrom .i32 false .i32 true)
+      [(.int .i32 false, sc .i32 false 0xFFFFFFFF)] (.int .i32 true) =
+      .error .unsupported ∧
+    widen (u16Ty, sc .i8 false 1) u16Ty = .error .unsupported ∧
+    widen (u8Ty, sc .i16 false 0x1FF) u16Ty = .error .unsupported ∧
+    widen (.int .i8 true, sc .i8 false 1) u16Ty = .error .unsupported ∧
+    widen (u8Ty, sc .i8 true 0xFF) u16Ty = .error .unsupported ∧
+    widen (u8Ty, sc .i8 false 1) (.int .i32 false) = .error .unsupported ∧
+    widen (u8Ty, sc .i8 false 0xFF) u16Ty = .ok (sc .i16 false 0xFF) ∧
+    execCoreCallOp MemoryState.empty (.intFrom .i8 true .i64 true)
+      [(.int .i8 true, sc .i8 true 0xFF)] (.int .i64 true) =
+      .ok (sc .i64 true 0xFFFFFFFFFFFFFFFF) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 end GuardMutation

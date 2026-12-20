@@ -1392,6 +1392,12 @@ pub enum CoreCallOp {
     IntFromNeBytes {
         int_ty: IntTy,
     },
+    /// Lossless `<$large as From<$small>>::from` and the forwarding
+    /// `<$small as Into<$large>>::into`; captured, but not yet evaluated.
+    IntFrom {
+        src: IntTy,
+        dst: IntTy,
+    },
     /// `<[T; N] as PartialEq>::eq`; captured, but not yet evaluated.
     ArrayEq {
         elem: Ty,

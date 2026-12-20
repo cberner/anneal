@@ -217,6 +217,141 @@ noncomputable def execIntFromBytes (endian : TargetEndian) (w : IntWidth)
         .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 raw)⟩)
   | _ => .error .unsupported
 
+/-- Whether `core` implements the lossless integer conversion
+`impl From<$small> for $large` with `$small = .int srcWidth srcSigned` and
+`$large = .int dstWidth dstSigned`. The arms list the integer `impl_from!`
+invocations of `library/core/src/convert/num.rs:89-99,102-112,115-124,129-131`
+(`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) one for one, in
+upstream order:
+
+> "// unsigned integer -> unsigned integer
+> impl_from!(u8 => u16, ...);
+> impl_from!(u8 => u32, ...);
+> impl_from!(u8 => u64, ...);
+> impl_from!(u8 => u128, ...);
+> impl_from!(u8 => usize, ...);
+> impl_from!(u16 => u32, ...);
+> impl_from!(u16 => u64, ...);
+> impl_from!(u16 => u128, ...);
+> impl_from!(u32 => u64, ...);
+> impl_from!(u32 => u128, ...);
+> impl_from!(u64 => u128, ...);
+>
+> // signed integer -> signed integer
+> impl_from!(i8 => i16, ...);
+> impl_from!(i8 => i32, ...);
+> impl_from!(i8 => i64, ...);
+> impl_from!(i8 => i128, ...);
+> impl_from!(i8 => isize, ...);
+> impl_from!(i16 => i32, ...);
+> impl_from!(i16 => i64, ...);
+> impl_from!(i16 => i128, ...);
+> impl_from!(i32 => i64, ...);
+> impl_from!(i32 => i128, ...);
+> impl_from!(i64 => i128, ...);
+>
+> // unsigned integer -> signed integer
+> impl_from!(u8 => i16, ...);
+> impl_from!(u8 => i32, ...);
+> impl_from!(u8 => i64, ...);
+> impl_from!(u8 => i128, ...);
+> impl_from!(u16 => i32, ...);
+> impl_from!(u16 => i64, ...);
+> impl_from!(u16 => i128, ...);
+> impl_from!(u32 => i64, ...);
+> impl_from!(u32 => i128, ...);
+> impl_from!(u64 => i128, ...);
+>
+> // The C99 standard defines bounds on INTPTR_MIN, INTPTR_MAX, and UINTPTR_MAX
+> // which imply that pointer-sized integers must be at least 16 bits:
+> // https://port70.net/~nsz/c/c99/n1256.html#7.18.2.4
+> impl_from!(u16 => usize, ...);
+> impl_from!(u8 => isize, ...);
+> impl_from!(i16 => isize, ...);"
+
+(each elided `...` is that invocation's stability attribute). Every other
+pair is `false`. `core` converts those only through `TryFrom` (from `usize` or
+`isize`, to `usize` or `isize` beyond the 16 bits every target guarantees, to a
+narrower or equal-width type, and from signed to unsigned). The reflexive
+`impl<T> From<T> for T` and the `From<bool>`, `From<char>`, float, and
+`NonZero` impls are different functions that this predicate does not
+describe. -/
+noncomputable def intFromPairAdmitted (srcWidth : IntWidth) (srcSigned : Bool)
+    (dstWidth : IntWidth) (dstSigned : Bool) : Bool :=
+  match srcWidth, srcSigned, dstWidth, dstSigned with
+  -- unsigned integer -> unsigned integer
+  | .i8, false, .i16, false
+  | .i8, false, .i32, false
+  | .i8, false, .i64, false
+  | .i8, false, .i128, false
+  | .i8, false, .isize, false
+  | .i16, false, .i32, false
+  | .i16, false, .i64, false
+  | .i16, false, .i128, false
+  | .i32, false, .i64, false
+  | .i32, false, .i128, false
+  | .i64, false, .i128, false
+  -- signed integer -> signed integer
+  | .i8, true, .i16, true
+  | .i8, true, .i32, true
+  | .i8, true, .i64, true
+  | .i8, true, .i128, true
+  | .i8, true, .isize, true
+  | .i16, true, .i32, true
+  | .i16, true, .i64, true
+  | .i16, true, .i128, true
+  | .i32, true, .i64, true
+  | .i32, true, .i128, true
+  | .i64, true, .i128, true
+  -- unsigned integer -> signed integer
+  | .i8, false, .i16, true
+  | .i8, false, .i32, true
+  | .i8, false, .i64, true
+  | .i8, false, .i128, true
+  | .i16, false, .i32, true
+  | .i16, false, .i64, true
+  | .i16, false, .i128, true
+  | .i32, false, .i64, true
+  | .i32, false, .i128, true
+  | .i64, false, .i128, true
+  -- pointer-sized targets (at least 16 bits)
+  | .i16, false, .isize, false
+  | .i8, false, .isize, true
+  | .i16, true, .isize, true => true
+  | _, _, _, _ => false
+
+/-- Execute `<$large as From<$small>>::from` with
+`$small = .int srcWidth srcSigned` and `$large = .int dstWidth dstSigned`,
+the body that `impl_from!` generates (`library/core/src/convert/num.rs:72-86`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "fn from(small: $small) -> Self {
+>     debug_assert!(<$large>::MIN as i128 <= <$small>::MIN as i128);
+>     debug_assert!(<$small>::MAX as u128 <= <$large>::MAX as u128);
+>     small as Self
+> }"
+
+`small as Self` is a `CastKind::IntToInt` cast, so the result is
+`evalIntToIntCast`, which zero-extends an unsigned source and sign-extends a
+signed one. Both `debug_assert!` conditions compare constants and hold for
+every pair that `intFromPairAdmitted` admits, so the call has no panic path
+with or without debug assertions. An unadmitted pair, an argument that is not
+a scalar of exactly type `$small`, or a destination type other than `$large`
+fails closed with `.unsupported`. -/
+noncomputable def execIntFrom (srcWidth : IntWidth) (srcSigned : Bool)
+    (dstWidth : IntWidth) (dstSigned : Bool) (args : List (MirTy × Val))
+    (dstTy : MirTy) : Except FaultKind Val :=
+  match args with
+  | [(.int argW argS, .scalar sv)] =>
+    if !intFromPairAdmitted srcWidth srcSigned dstWidth dstSigned ||
+        !IntWidth.beq srcWidth argW || !IntWidth.beq sv.width srcWidth ||
+        srcSigned != argS || sv.signed != srcSigned ||
+        !MirTy.beq dstTy (.int dstWidth dstSigned) then
+      .error .unsupported
+    else
+      evalIntToIntCast (.scalar sv) (.int dstWidth dstSigned)
+  | _ => .error .unsupported
+
 /-- Whether the thin (or slice data) pointer `p` is null, decided as
 `.ptrIsNull` decides it in `execCoreCallOp`: a provenance-free pointer is null
 iff its offset is `0`; a pointer in bounds or one past the end of a known
@@ -597,6 +732,9 @@ signature, and any mismatch is `.unsupported`.
 - `.intToLeBytes`, `.intToBeBytes`, `.intToNeBytes`: convert an integer to
   `[u8; size_of::<Self>()]` in little-endian, big-endian, or
   `profileV2TargetEndian` native byte order (`encodeUInt`).
+- `.intFrom`: the lossless integer conversion
+  `<$large as From<$small>>::from` (`execIntFrom`), an `IntToInt` cast of the
+  argument for the pairs that `intFromPairAdmitted` admits.
 - `.memSizeOf`: returns `lay.size` from `layoutOfTyV2 ty` for sized Profile v2
   types, matching `library/core/src/mem/mod.rs:373-375` (same pin). A size of
   `isize::MAX + 1` bytes or more, which `rustc`'s layout computation rejects,
@@ -1019,6 +1157,7 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
     execIntToBytes profileV2TargetEndian w s args dstTy
   | .intFromNeBytes w s, args =>
     execIntFromBytes profileV2TargetEndian w s args dstTy
+  | .intFrom sw ss dw ds, args => execIntFrom sw ss dw ds args dstTy
   | .memSizeOf ty, [] =>
     if !MirTy.beq dstTy (.int .isize false) || isUnsizedTy ty ||
         !isSupportedV2LocalTy ty then
@@ -1448,12 +1587,13 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
 
 /-- Execute any `CoreCallOp` in Profile v2, threading updated `MemoryState`
 for memory-mutating core contracts (`CoreContracts`) while delegating
-slice, raw-pointer, integer byte-conversion, equality, and `size_of`
-primitives to `execCoreCallOp`. The diverging `.panicAbort` never returns, so
-a returning call fails closed with `.unsupported` (`evalTerminatorV2` handles
-its `target = none` form). Exhaustive matching over `CoreCallOp` ensures new
-constructors cannot silently fall through to the wrong executor. Safe
-unconditional `CoreContracts` panics return `.panicked`. -/
+slice, raw-pointer, integer byte-conversion, lossless integer `From`,
+equality, and `size_of` primitives to `execCoreCallOp`. The diverging
+`.panicAbort` never returns, so a returning call fails closed with
+`.unsupported` (`evalTerminatorV2` handles its `target = none` form).
+Exhaustive matching over `CoreCallOp` ensures new constructors cannot silently
+fall through to the wrong executor. Safe unconditional `CoreContracts` panics
+return `.panicked`. -/
 noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     CoreCallOutcome :=
@@ -1467,7 +1607,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .ptrByteSub _ _ | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
   | .ptrWrappingByteSub _ _
   | .intToBeBytes _ _ | .intFromBeBytes _ _ | .intToNeBytes _ _
-  | .intFromNeBytes _ _ | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
+  | .intFromNeBytes _ _ | .intFrom _ _ _ _
+  | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
   | .strAsBytes
   | .ptrCast _
   | .nonNullNewUnchecked _
@@ -1731,7 +1872,7 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .numWrappingShr _ _ | .numLeadingZeros _ _ | .numCountOnes _ _
   | .numTrailingZeros _ _ | .numCountZeros _ _ | .numSwapBytes _ _
   | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
-  | .numFromBe _ _ | .numNextPowerOfTwo _ _
+  | .numFromBe _ _ | .intFrom _ _ _ _ | .numNextPowerOfTwo _ _
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memSizeOf _ | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .optionUnwrap _

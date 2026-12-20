@@ -641,6 +641,67 @@ replacement = """
 unit_test_name = "ir::tests::core_calls::simd_lanewise_core_call_ops_validate_signatures"
 
 [[guards]]
+guard_id = "extract_ir_int_from_lossless_pair"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::IntFrom requires a lossless integer pair"
+anchor = """
+                        (CoreCallOp::IntFrom { src, dst }, [arg_ty])
+                            if src.lossless_from_admitted(*dst)
+                                && *arg_ty == Ty::Int(*src)"""
+replacement = """
+                        (CoreCallOp::IntFrom { src, dst }, [arg_ty])
+                            if true
+                                && *arg_ty == Ty::Int(*src)"""
+unit_test_name = "ir::tests::core_calls::int_from_core_call_validates_lossless_pairs_only"
+
+[[guards]]
+guard_id = "extract_ir_int_from_arg_ty"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::IntFrom requires the argument type to equal the source integer type"
+anchor = """
+                            if src.lossless_from_admitted(*dst)
+                                && *arg_ty == Ty::Int(*src)
+                                && dst_ty == Ty::Int(*dst) => {}"""
+replacement = """
+                            if src.lossless_from_admitted(*dst)
+                                && { let _ = arg_ty; true }
+                                && dst_ty == Ty::Int(*dst) => {}"""
+unit_test_name = "ir::tests::core_calls::int_from_core_call_validates_lossless_pairs_only"
+
+[[guards]]
+guard_id = "extract_ir_int_from_dst_ty"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::IntFrom requires the destination type to equal the target integer type"
+anchor = """
+                                && *arg_ty == Ty::Int(*src)
+                                && dst_ty == Ty::Int(*dst) => {}"""
+replacement = """
+                                && *arg_ty == Ty::Int(*src)
+                                && true => {}"""
+unit_test_name = "ir::tests::core_calls::int_from_core_call_validates_lossless_pairs_only"
+
+[[guards]]
+guard_id = "extract_ir_int_from_pair_table_closed"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "IntTy::lossless_from_admitted lists only the impl_from! integer pairs"
+anchor = """
+                | (I16, false, Isize, false)
+                | (I8, false, Isize, true)
+                | (I16, true, Isize, true)
+        )"""
+replacement = """
+                | (I16, false, Isize, false)
+                | (I8, false, Isize, true)
+                | (I16, true, Isize, true)
+                | (I32, false, Isize, false)
+        )"""
+unit_test_name = "ir::tests::core_calls::int_from_core_call_validates_lossless_pairs_only"
+
+[[guards]]
 guard_id = "extract_ir_set_discriminant_variant_bounds"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"

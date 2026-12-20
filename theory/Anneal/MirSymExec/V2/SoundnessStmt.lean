@@ -388,8 +388,26 @@ theorem checkAssignCopyHazardV2_of_safe {bodyLocals : List MirTy}
       | ref _ _ | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _
       | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
       | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hRv
+  | aggregateRange elem start stop =>
+    let ⟨_, _, x, y, mid, os1, os2, hx, hy, _, hos⟩ := symEvalRange_inv hRv
+    have hOps : symEvalOperandsWithTreesV2 (binTreeOfList bodyLocals) m
+        slots [start, stop] =
+        some ([(.int .isize false, x), (.int .isize false, y)], slots1, obs) := by
+      dsimp only [symEvalOperandsWithTreesV2]
+      rw [hx, hos]
+      dsimp only
+      rw [hy]
+      rfl
+    dsimp only [checkAssignCopyHazardV2]
+    cases copyReprOfTyV2 dstTy with
+    | zst _ => rfl
+    | scalar _ | scalarPair _ | memoryCopy =>
+      rw [hDestSpan]
+      exact checkAggregateCopyHazardLoopV2_disjoint hMem hWf hConc 0 []
+        [elem, elem] [start, stop] (fun _ _ h => h) hOps hObs rfl
+        (fun _ h => by cases h) hSafe
   | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
-  | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
+  | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
   | aggregateOrdering _ | unsupported => cases hSafe
 
 private theorem derefPlace_exact_srcPlaceCopySpanV2 {bodyLocals : List MirTy}

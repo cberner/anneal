@@ -580,7 +580,19 @@ locals and `SymMemV2`. -/
   | .repeat_ _ _ _ => none
   | .aggregateRangeTo _ _ => none
   | .aggregateRangeFrom _ _ => none
-  | .aggregateRange _ _ _ => none
+  | .aggregateRange elemTy start stop =>
+    let usize : MirTy := .int .isize false
+    if symMirTyEq elemTy usize && symMirTyEq dstTy (.range usize) then
+      match symEvalOperandWithTreesV2 localsT slotsT mem start with
+      | none => none
+      | some (t1, x, slots1, obs1) =>
+        match symEvalOperandWithTreesV2 localsT slots1 mem stop with
+        | none => none
+        | some (t2, y, slots2, obs2) =>
+          if symMirTyEq t1 usize && symMirTyEq t2 usize then
+            some (.usizeRange x y, slots2, appendObs obs1 obs2)
+          else none
+    else none
   | .aggregateOption _ _ _ => none
   | .aggregateAdtEnum _ _ _ => none
   | .aggregateUnion _ _ _ => none

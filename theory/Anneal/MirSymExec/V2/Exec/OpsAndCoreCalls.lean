@@ -51,6 +51,7 @@ symbolic `.tuple` or `.structVal` (`0` `_sparseCasesOn`). -/
   | .unOp op x => some (.projField idx (.unOp op x))
   | .binOp op l r => some (.projField idx (.binOp op l r))
   | .intCast t x => some (.projField idx (.intCast t x))
+  | .usizeRange l r => some (.projField idx (.usizeRange l r))
   | .projField j x => some (.projField idx (.projField j x))
   | .projIndex n j x => some (.projField idx (.projIndex n j x))
   | .intToBytes e w s x => some (.projField idx (.intToBytes e w s x))
@@ -78,6 +79,7 @@ symbolic `.tuple` or `.structVal` (`0` `_sparseCasesOn`). -/
   | .unOp op x => some (.projIndex len idx (.unOp op x))
   | .binOp op l r => some (.projIndex len idx (.binOp op l r))
   | .intCast t x => some (.projIndex len idx (.intCast t x))
+  | .usizeRange l r => some (.projIndex len idx (.usizeRange l r))
   | .projField j x => some (.projIndex len idx (.projField j x))
   | .projIndex n j x => some (.projIndex len idx (.projIndex n j x))
   | .intToBytes e w s x => some (.projIndex len idx (.intToBytes e w s x))
@@ -112,6 +114,7 @@ opaque tuple `SymValV2` into a `.partialTuple` slot. -/
   | .unOp _ _ => none
   | .binOp _ _ _ => none
   | .intCast _ _ => none
+  | .usizeRange _ _ => none
   | .projField _ _ => none
   | .projIndex _ _ _ => none
   | .intToBytes _ _ _ _ => none
@@ -346,6 +349,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
     match symEvalIntFromBytesArg? w s typedArgs dstTy with
     | some argSv => some (.intFromBytes profileV2TargetEndian w s argSv, [])
     | none => none
+  | .sliceIndexRange _ _
   | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
   | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _ =>
     symEvalPureCoreCallV2 mem op typedArgs dstTy
@@ -394,7 +398,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
       else none
     | _ :: _ => none
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
-  | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .sliceIndexRange _ _
+  | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
   | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
   | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _
@@ -563,6 +567,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
     | .char _ | .ordering _ | .unit | .enumVal _ _ | .tuple _ | .array _
     | .dynPtr _ _ | .dynMeta _ | .bytes _ => none
   | .arg _ | .boolNot _ | .unOp _ _ | .binOp _ _ _ | .intCast _ _
+  | .usizeRange _ _
   | .projField _ _ | .projIndex _ _ _ | .intToBytes _ _ _ _
   | .coreCall _ _ _ _ _
   | .intFromBytes _ _ _ _ | .tuple _ | .structVal _ _ | .array _

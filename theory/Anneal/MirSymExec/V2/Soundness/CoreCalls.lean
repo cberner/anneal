@@ -54,7 +54,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .sliceGetUncheckedRangeFrom => false
   | .sliceGetUncheckedRange => false
   | .sliceGetUncheckedIndex => false
-  | .sliceIndexRange _ _ => false
+  | .sliceIndexRange _ _ => true
   | .sliceIndexRangeFrom _ _ => false
   | .sliceIndexRangeTo _ _ => false
   | .sliceGet _ => false
@@ -771,6 +771,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
               dsimp only
               rw [hBl]
               rfl
+  | sliceIndexRange reqMut elem =>
+    exact ⟨rfl, symEvalPureCoreCallV2_sound (op := .sliceIndexRange reqMut elem)
+      hMem hCore hObs hEv⟩
   | sliceFirstChunk elem n =>
     exact ⟨rfl, symEvalPureCoreCallV2_sound (op := .sliceFirstChunk elem n)
       hMem hCore hObs hEv⟩
@@ -787,7 +790,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
     exact ⟨rfl, symEvalPureCoreCallV2_sound (op := .arrayTryFromSlice elem n)
       hMem hCore hObs hEv⟩
   | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
-  | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
+  | sliceGetUncheckedRange | sliceGetUncheckedIndex
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
   | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
   | sliceAsChunksMut _ _ | sliceCopyFromSlice _
@@ -1974,7 +1977,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
             | dynPtr _ _ | dynMeta _ | bytes _ => cases hCore
           | arg _ | boolNot _ | unOp _ _ | binOp _ _ _ | intCast _ _
           | projField _ _ | projIndex _ _ _ | intToBytes _ _ _ _
-          | coreCall _ _ _ _ _
+          | coreCall _ _ _ _ _ | usizeRange _ _
           | intFromBytes _ _ _ _ | tuple _ | structVal _ _ | array _
           | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _ | sliceLen _
           | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _

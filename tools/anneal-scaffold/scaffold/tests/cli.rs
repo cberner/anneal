@@ -118,3 +118,61 @@ fn non_utf8_arguments_are_usage_errors_or_paths() {
 fn refuses_an_output_that_names_the_capture() {
     path_validation_and_utf8::refuses_an_output_that_names_the_capture();
 }
+
+/// Run with the pinned `rustc`, `anneal-rustc-capture` and `lean` on PATH
+/// and the prebuilt Trusted library on LEAN_PATH.
+#[test]
+#[ignore = "requires the pinned capture tool and Lean library"]
+fn elaborate_large_sharded_capture() {
+    let dir = Dir::new("shards");
+    let source: String =
+        (0..56).map(|i| format!("pub fn f{i}(d: &[u8]) -> usize {{ d.len() ^ {i} }}\n")).collect();
+    let lib = dir.write("lib.rs", &source);
+    let capture = dir.path("capture");
+    let sysroot = Command::new("rustc").args(["--print", "sysroot"]).output().unwrap();
+    assert!(sysroot.status.success());
+    let status = Command::new("anneal-rustc-capture")
+        .args([
+            "capture",
+            "--scope=crate",
+            "--crate-name=many",
+            "--target=x86_64-unknown-linux-gnu",
+        ])
+        .arg("--sysroot")
+        .arg(String::from_utf8(sysroot.stdout).unwrap().trim())
+        .arg("--crate-root")
+        .arg(&lib)
+        .arg("--source-file")
+        .arg(&lib)
+        .arg("--out-dir")
+        .arg(&capture)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let out = capture.join("AutoScaffold.lean");
+    let output =
+        run(&[Path::new("--capture"), &capture.join("capture.json"), Path::new("--out"), &out]);
+    assert_eq!(code(&output), Some(0), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(&out).unwrap().matches("theorem admitted :").count(), 56);
+
+    let mut modules: Vec<_> = fs::read_dir(capture.join("Captured"))
+        .unwrap()
+        .map(|entry| Path::new("Captured").join(entry.unwrap().file_name()))
+        .collect();
+    modules.sort();
+    modules.extend([PathBuf::from("Captured.lean"), PathBuf::from("AutoScaffold.lean")]);
+    let lib_path = std::env::var_os("LEAN_PATH").unwrap();
+    let paths = std::iter::once(capture.clone()).chain(std::env::split_paths(&lib_path));
+    let lean_path = std::env::join_paths(paths).unwrap();
+    for file in modules {
+        let status = Command::new("lean")
+            .current_dir(&capture)
+            .env("LEAN_PATH", &lean_path)
+            .args(["-j1", "-DElab.async=false", "-o"])
+            .arg(file.with_extension("olean"))
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{}", file.display());
+    }
+}

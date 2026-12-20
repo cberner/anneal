@@ -2550,6 +2550,28 @@ theorem SymValV2.coreCall_returns {args : List Val} {base ms : MemoryState}
   dsimp only [valCoreCall?]
   rw [hr]
 
+/-- A panicking call (for example, `unwrap` of `Err`) produces no symbolic
+return value and cannot discharge the normal-return obligation. -/
+theorem SymValV2.coreCall_panicked {args : List Val} {base ms : MemoryState}
+    {mem : SymMemV2} {op : CoreCallOp} {svs : List SymValV2}
+    {tys : List MirTy} {dstTy : MirTy} {vs : List Val}
+    (hm : mem.evalFrom args base = some ms)
+    (ha : evalSymValsV2From args base svs = some vs)
+    (hp : execCoreCallOpWithMemOutcome ms op (tys.zip vs) dstTy = .panicked) :
+    (SymValV2.coreCall mem op svs tys dstTy).evalFrom args base = none ∧
+    ¬symObligationHoldsV2From args base (.coreCallReturns mem op svs tys dstTy) := by
+  constructor
+  · rw [SymValV2.evalFrom_coreCall, hm, ha]
+    dsimp only [valCoreCall?]
+    rw [hp]
+  · intro ⟨m, xs, v, hm', ha', hr⟩
+    rw [hm] at hm'
+    rw [ha] at ha'
+    cases hm'
+    cases ha'
+    rw [hp] at hr
+    cases hr
+
 theorem SymValV2.evalFrom_tuple (args : List Val) (base : MemoryState)
     (svs : List SymValV2) :
     (SymValV2.tuple svs).evalFrom args base =

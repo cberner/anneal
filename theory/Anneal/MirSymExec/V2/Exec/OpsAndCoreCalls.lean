@@ -320,7 +320,8 @@ panic, faults, and changes to the symbolic frame's memory. -/
     (op : CoreCallOp) (typedArgs : List (MirTy × SymValV2)) (dstTy : MirTy) :
     Option (SymValV2 × List SymObligationV2) :=
   match op with
-  | .intFrom _ _ _ _ => symEvalPureCoreCallV2 mem op typedArgs dstTy
+  | .intFrom _ _ _ _ | .intTryFrom _ _ _ _ | .resultUnwrap _ _ =>
+    symEvalPureCoreCallV2 mem op typedArgs dstTy
   | .intToLeBytes w s =>
     match symEvalIntToBytesArg? w s typedArgs dstTy with
     | some argSv => some (.intToBytes .little w s argSv, [])
@@ -404,7 +405,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .numLeadingZeros _ _ | .numCountOnes _ _
   | .numTrailingZeros _ _ | .numCountZeros _ _ | .numSwapBytes _ _
   | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
-  | .numFromBe _ _ | .intTryFrom _ _ _ _
+  | .numFromBe _ _
   | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
   | .rangeInclusiveNew
@@ -474,7 +475,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .atomicFetchOr _ | .atomicFetchXor _ | .atomicFetchMax _
   | .atomicFetchMin _ | .atomicAsPtr _ | .atomicGetMut _ | .atomicIntoInner _
   | .atomicFence | .atomicCompilerFence | .spinLoop
-  | .resultIsOk _ _ | .resultIsErr _ _ | .resultUnwrap _ _
+  | .resultIsOk _ _ | .resultIsErr _ _
   | .cellNew _ | .cellAsPtr _ | .cellGet _ | .cellSet _
   | .cellReplace _ | .cellGetMut _ | .cellIntoInner _
   | .maybeUninitUninit _ | .maybeUninitNew _ | .maybeUninitZeroed _

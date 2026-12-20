@@ -45,5 +45,6 @@ preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
 7. `Anneal.MirSymExec.V2.Canaries.LoopsAndCuts` — 64-local `BinTreeLocals`,
    `auto_cut_blocks`, modular countdown loop proof, mid-block `cutSites`, and
    `.zeroSized` constant evaluation (Canaries 14–15).
-8. `Anneal.MirSymExec.V2.Canaries.IntegerConversions` — xxh3 widenings.
+8. `Anneal.MirSymExec.V2.Canaries.IntegerConversions` — xxh3 widenings,
+   checked narrowing, and `Result::unwrap`.
 -/

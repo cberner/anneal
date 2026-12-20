@@ -1216,6 +1216,8 @@ mutual
         (off minLen : Nat) (fromEnd : Bool)
     | sliceDynElemPtr (mem : SymMemV2) (elemTy : MirTy) (slice idx : SymValV2)
     | discriminant (srcTy dstTy : MirTy) (inner : SymValV2)
+    | coreCall (mem : SymMemV2) (op : CoreCallOp) (svs : List SymValV2)
+        (tys : List MirTy) (dstTy : MirTy)
 end
 
 /-- Total boolean negation on `Val` with explicit arms (`0` `_sparseCasesOn`).
@@ -1528,6 +1530,21 @@ initialized values (`0` `_sparseCasesOn`). -/
   | .ok (dVal, _, _) => some dVal
   | .error _ => none
 
+/-- A pure call has a value only on normal return. Keep the full outcome
+available to the path obligation, which also checks memory preservation. -/
+@[expose] noncomputable def valCoreCall? (op : CoreCallOp)
+    (tys : List MirTy) (dstTy : MirTy) (mem : Option MemoryState)
+    (vals : Option (List Val)) : Option Val :=
+  match mem with
+  | none => none
+  | some m =>
+    match vals with
+    | none => none
+    | some vs =>
+      match execCoreCallOpWithMemOutcome m op (tys.zip vs) dstTy with
+      | .ok v _ => some v
+      | .panicked | .fault _ => none
+
 /-- Simultaneous evaluator for `SymMemV2` and `SymValV2` over `args` and an
 entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
 `_sparseCasesOn`). -/
@@ -1644,6 +1661,8 @@ entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
       match ih with
       | some v => valDiscriminant? srcTy dstTy v
       | none => none)
+    (fun _ op _ tys dstTy ihMem ihVals =>
+      valCoreCall? op tys dstTy ihMem ihVals)
     (some [])
     (fun _ _ ihH ihT =>
       match ihH with
@@ -1767,6 +1786,8 @@ entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
       match ih with
       | some v => valDiscriminant? srcTy dstTy v
       | none => none)
+    (fun _ op _ tys dstTy ihMem ihVals =>
+      valCoreCall? op tys dstTy ihMem ihVals)
     (some [])
     (fun _ _ ihH ihT =>
       match ihH with
@@ -1897,6 +1918,8 @@ private noncomputable def symValListEvalRaw (args : List Val)
           | some iVal => valSliceDynElemPtr? mState elemTy sVal iVal)
     (fun srcTy dstTy _ ih =>
       match ih with | some v => valDiscriminant? srcTy dstTy v | none => none)
+    (fun _ op _ tys dstTy ihMem ihVals =>
+      valCoreCall? op tys dstTy ihMem ihVals)
     (some [])
     (fun _ _ ihH ihT =>
       match ihH with
@@ -2059,6 +2082,8 @@ theorem initSymFrameV2_locals_wf (defId : DefId) (body : Body) :
 `refsValid` takes its memory last and defaults it to `SymMemV2.entry`, so
 proofs that predate symbolic memory can keep writing `.refsValid sv ty`. -/
 inductive SymObligationV2 where
+  | coreCallReturns (mem : SymMemV2) (op : CoreCallOp) (svs : List SymValV2)
+      (tys : List MirTy) (dstTy : MirTy)
   | checkVal (sv : SymValV2) (ty : MirTy)
   | refsValid (sv : SymValV2) (ty : MirTy) (mem : SymMemV2 := SymMemV2.entry)
   | reborrowValid (mem : SymMemV2) (reqMut : Mutability) (pt : MirTy)
@@ -2076,6 +2101,11 @@ inductive SymObligationV2 where
 /-- Semantics of a single `SymObligationV2` under `(args, base)`. -/
 @[expose] def symObligationHoldsV2From (args : List Val)
     (base : MemoryState) : SymObligationV2 → Prop
+  | .coreCallReturns mem op svs tys dstTy =>
+    ∃ ms vs v,
+      mem.evalFrom args base = some ms ∧
+      evalSymValsV2From args base svs = some vs ∧
+      execCoreCallOpWithMemOutcome ms op (tys.zip vs) dstTy = .ok v ms
   | .checkVal sv ty =>
     ∃ v, sv.evalFrom args base = some v ∧ checkValV2 v ty = true
   | .refsValid sv ty m =>
@@ -2250,7 +2280,8 @@ theorem symMemEvalFrom_callerScope (args : List Val) (cm : CallerMemory)
       (fun _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ => trivial)
       (fun _ _ _ _ => trivial) (fun _ _ => trivial)
       (fun _ _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ _ _ => trivial)
-      (fun _ _ _ _ => trivial) trivial (fun _ _ _ _ => trivial)
+      (fun _ _ _ _ => trivial) (fun _ _ _ _ _ _ _ => trivial)
+      trivial (fun _ _ _ _ => trivial)
   exact fun {m memState} h => hGen m memState h
 
 /-- Every memory state produced by `SymMemV2.eval` satisfies
@@ -2492,6 +2523,32 @@ theorem SymTreeHoldsV2.ret_entry {p : Program} {q : Query}
     hEv hRef hDisj hPost
 
 /-! ## 5. Ergonomic Evaluation Rewrite Lemmas -/
+
+theorem SymValV2.evalFrom_coreCall (args : List Val) (base : MemoryState)
+    (mem : SymMemV2) (op : CoreCallOp) (svs : List SymValV2)
+    (tys : List MirTy) (dstTy : MirTy) :
+    (SymValV2.coreCall mem op svs tys dstTy).evalFrom args base =
+      valCoreCall? op tys dstTy (mem.evalFrom args base)
+        (evalSymValsV2From args base svs) := by
+  change valCoreCall? op tys dstTy (mem.evalFrom args base)
+    (symValListEvalRaw args base svs) = _
+  rw [listSymVal_evalRaw_eq]
+  rfl
+
+/-- Use one normal-return proof to discharge the path obligation and rewrite
+the result in subsequent symbolic expressions. -/
+theorem SymValV2.coreCall_returns {args : List Val} {base ms : MemoryState}
+    {mem : SymMemV2} {op : CoreCallOp} {svs : List SymValV2}
+    {tys : List MirTy} {dstTy : MirTy} {vs : List Val} {v : Val}
+    (hm : mem.evalFrom args base = some ms)
+    (ha : evalSymValsV2From args base svs = some vs)
+    (hr : execCoreCallOpWithMemOutcome ms op (tys.zip vs) dstTy = .ok v ms) :
+    symObligationHoldsV2From args base (.coreCallReturns mem op svs tys dstTy) ∧
+      (SymValV2.coreCall mem op svs tys dstTy).evalFrom args base = some v := by
+  refine ⟨⟨ms, vs, v, hm, ha, hr⟩, ?_⟩
+  rw [SymValV2.evalFrom_coreCall, hm, ha]
+  dsimp only [valCoreCall?]
+  rw [hr]
 
 theorem SymValV2.evalFrom_tuple (args : List Val) (base : MemoryState)
     (svs : List SymValV2) :

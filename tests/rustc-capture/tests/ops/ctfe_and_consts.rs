@@ -12,7 +12,7 @@
 use crate::common::*;
 
 #[test]
-fn whole_crate_admits_pure_anon_consts_and_refuses_unsafe_or_call_anon_consts() {
+fn whole_crate_admits_safe_anon_consts_and_refuses_unsafe_or_external_ones() {
     // Implicit-discriminant fieldless enums and pure literal/negated-literal
     // explicit fieldless enum discriminants capture cleanly in crate scope.
     for (name, source) in [
@@ -71,24 +71,56 @@ fn whole_crate_admits_pure_anon_consts_and_refuses_unsafe_or_call_anon_consts() 
     );
     array_len_fixture.assert_no_capture_artifacts();
 
-    // Whole-crate scope continues to refuse `DefKind::AnonConst` items with
-    // calls, `unsafe` blocks, external constants, or nested items fail-closed.
-    let refused_anon_const_cases: &[(&str, &[u8])] = &[
+    // An anonymous constant may call safe `const fn`s, local or in the
+    // sysroot: `rustc` evaluates it during compilation and records the
+    // resulting integer, which capture reads from the type or layout.
+    let admitted_anon_const_calls: &[(&str, &[u8])] = &[
+        (
+            "array_const_len",
+            b"pub const INIT: [u64; 8] = [0; 8];\n\
+              pub fn f() -> [u64; INIT.len()] { [0; INIT.len()] }\n",
+        ),
+        (
+            "const_fn_call",
+            b"const fn helper() -> isize { 5 }\n\
+              pub enum E { A = helper(), B = 7 }\n\
+              pub fn ok() -> u8 { 0 }\n",
+        ),
         (
             "nested_array_in_discr",
             b"pub enum Nested { A = [0u8; 1].len() as isize, B = 2 }\n\
               pub fn tag(x: Nested) -> isize { match x { Nested::A => 1, Nested::B => 2 } }\n",
         ),
         (
+            "literal_receiver_sysroot_method",
+            b"pub fn f() -> [u8; 3u8.count_ones() as usize] { [0; 2] }\n",
+        ),
+    ];
+    for (name, source) in admitted_anon_const_calls {
+        let fixture = Capture::new(source);
+        let output = fixture.command().arg("--scope=crate").output().unwrap();
+        assert!(output.status.success(), "{name}: {output:?}");
+    }
+    // The array length is the evaluated integer.
+    let fixture = Capture::new(admitted_anon_const_calls[0].1);
+    let output = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let lean = fixture.lean_source();
+    assert!(
+        lean.contains(
+            "(Trusted.MirAst.MirTy.array (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i64 \
+             false) 8)"
+        ),
+        "{lean}"
+    );
+
+    // Whole-crate scope continues to refuse `DefKind::AnonConst` items with
+    // `unsafe` blocks, external definitions, or nested items fail-closed.
+    let refused_anon_const_cases: &[(&str, &[u8])] = &[
+        (
             "const_unsafe_fn_call",
             b"const unsafe fn h(x: isize) -> isize { x }\n\
               pub enum E { A = unsafe { h(3) }, B = 7 }\n\
-              pub fn ok() -> u8 { 0 }\n",
-        ),
-        (
-            "const_fn_call",
-            b"const fn helper() -> isize { 5 }\n\
-              pub enum E { A = helper(), B = 7 }\n\
               pub fn ok() -> u8 { 0 }\n",
         ),
         (
@@ -105,6 +137,10 @@ fn whole_crate_admits_pure_anon_consts_and_refuses_unsafe_or_call_anon_consts() 
             "external_const_ref",
             b"pub enum E { A = isize::MAX, B = 7 }\n\
               pub fn ok() -> u8 { 0 }\n",
+        ),
+        (
+            "external_const_method_call",
+            b"pub fn f() -> [u8; u8::MAX.count_ones() as usize] { [0; 8] }\n",
         ),
         (
             "nested_const_unsafe_fn",
@@ -150,6 +186,17 @@ fn whole_crate_admits_pure_anon_consts_and_refuses_unsafe_or_call_anon_consts() 
         );
         fixture.assert_no_capture_artifacts();
     }
+    // `u8::MAX.count_ones()` is refused for the external path `u8::MAX`, not
+    // for the method call.
+    let fixture =
+        Capture::new(b"pub fn f() -> [u8; u8::MAX.count_ones() as usize] { [0; 8] }\n");
+    let output = fixture.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let failure = status(&output);
+    assert!(
+        failure.to_string().contains("external definitions are unsupported in anonymous constants"),
+        "{failure}"
+    );
 
     // A payload enum with explicit discriminants is a payload enum whose
     // direct tag holds those discriminants.

@@ -282,8 +282,13 @@ pub(in crate::capture) fn check_const_value_pure<'tcx>(
     }
 }
 
+/// Rejects `unsafe` blocks and inline assembly in a constant body. For an
+/// anonymous constant (`is_anon_const`), also rejects nested items,
+/// `const` blocks, closures, explicit references, and paths to external
+/// definitions. Calls are checked on the constant's CTFE MIR instead
+/// (`admit_anon_const`).
 pub(in crate::capture) struct ConstHirSafetyVisitor<'tcx> {
-    reject_calls_and_items: bool,
+    is_anon_const: bool,
     typeck: Option<&'tcx ty::TypeckResults<'tcx>>,
 }
 
@@ -298,7 +303,7 @@ impl<'v, 'tcx> intravisit::Visitor<'v> for ConstHirSafetyVisitor<'tcx> {
     }
 
     fn visit_stmt(&mut self, s: &'v hir::Stmt<'v>) -> Self::Result {
-        if self.reject_calls_and_items && matches!(s.kind, hir::StmtKind::Item(_)) {
+        if self.is_anon_const && matches!(s.kind, hir::StmtKind::Item(_)) {
             return ControlFlow::Break(
                 "nested items are unsupported in anonymous constants".into(),
             );
@@ -311,24 +316,17 @@ impl<'v, 'tcx> intravisit::Visitor<'v> for ConstHirSafetyVisitor<'tcx> {
             hir::ExprKind::InlineAsm(_) => {
                 return ControlFlow::Break("inline assembly is unsupported in constants".into());
             }
-            hir::ExprKind::Call(..) | hir::ExprKind::MethodCall(..)
-                if self.reject_calls_and_items =>
-            {
-                return ControlFlow::Break(
-                    "function and method calls are unsupported in anonymous constants".into(),
-                );
-            }
             hir::ExprKind::ConstBlock(_)
             | hir::ExprKind::Closure(_)
             | hir::ExprKind::AddrOf(..)
-                if self.reject_calls_and_items =>
+                if self.is_anon_const =>
             {
                 return ControlFlow::Break(
                     "const blocks, closures, and references are unsupported in anonymous constants"
                         .into(),
                 );
             }
-            hir::ExprKind::Path(ref qpath) if self.reject_calls_and_items => {
+            hir::ExprKind::Path(ref qpath) if self.is_anon_const => {
                 if let Some(typeck) = self.typeck
                     && let Res::Def(_, did) = typeck.qpath_res(qpath, ex.hir_id)
                     && !did.is_local()
@@ -344,7 +342,7 @@ impl<'v, 'tcx> intravisit::Visitor<'v> for ConstHirSafetyVisitor<'tcx> {
     }
 
     fn visit_path(&mut self, path: &hir::Path<'v>, _id: hir::HirId) -> Self::Result {
-        if self.reject_calls_and_items
+        if self.is_anon_const
             && let Res::Def(_, did) = path.res
             && !did.is_local()
         {
@@ -359,12 +357,12 @@ impl<'v, 'tcx> intravisit::Visitor<'v> for ConstHirSafetyVisitor<'tcx> {
 pub(in crate::capture) fn check_const_hir_safety(
     tcx: TyCtxt<'_>,
     def: LocalDefId,
-    reject_calls_and_items: bool,
+    is_anon_const: bool,
     context: &str,
 ) -> extract::Result<()> {
     let body = tcx.hir_body_owned_by(def);
-    let typeck = reject_calls_and_items.then(|| tcx.typeck(tcx.typeck_root_def_id_local(def)));
-    let mut visitor = ConstHirSafetyVisitor { reject_calls_and_items, typeck };
+    let typeck = is_anon_const.then(|| tcx.typeck(tcx.typeck_root_def_id_local(def)));
+    let mut visitor = ConstHirSafetyVisitor { is_anon_const, typeck };
     if let ControlFlow::Break(reason) = intravisit::Visitor::visit_body(&mut visitor, body) {
         return Err(format!("{context}: {reason}"));
     }
@@ -423,10 +421,42 @@ pub(in crate::capture) fn admit_const_item(
     check_const_value_pure(tcx, ty, val, &context)
 }
 
-/// Admit pure scalar `AnonConst` items (literal/arithmetic array lengths,
-/// repeat counts, and explicit enum discriminants) while rejecting `GCE`/`GCA`
-/// const-generics, `unsafe` blocks, calls, nested items, external references,
-/// and generic-dependent constants.
+/// Admit pure scalar `AnonConst` items (array lengths, repeat counts, and
+/// explicit enum discriminants) while rejecting `GCE`/`GCA` const-generics,
+/// `unsafe` blocks, nested items, external references, and generic-dependent
+/// constants.
+///
+/// An anonymous constant runs only during compilation: `rustc` evaluates it
+/// (CTFE) and records the resulting integer in the type or layout that uses
+/// it, and capture reads that integer from the type or layout. Its body
+/// therefore adds no runtime behavior to verify, and it may call safe
+/// `const fn`s, such as `INIT.len()` on a local array constant `INIT`. A
+/// callee's body matters only through the integer that `rustc` computes.
+/// Paths that name external definitions, such as
+/// `core::mem::size_of::<T>()` or `isize::MAX`, stay refused.
+///
+/// A call in the constant's own CTFE MIR body must be a direct call of a
+/// safe `const fn` (`is_const_fn`). `rustc`'s const checking already refuses
+/// an indirect call (`FnCallIndirect`) and a call of a function that is not
+/// `const` (`FnCallNonConst`) in a constant, so that check is defense in
+/// depth (`compiler/rustc_const_eval/src/check_consts/check.rs:758-764` and
+/// `916-917`, `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+///
+/// ```text
+/// let (callee, fn_args) = match *fn_ty.kind() {
+///     ty::FnDef(def_id, fn_args) => (def_id, fn_args),
+///
+///     ty::FnPtr(..) => {
+///         self.check_op(ops::FnCallIndirect);
+/// ```
+///
+/// ```text
+/// if !tcx.is_const_fn(callee) {
+///     self.check_op(ops::FnCallNonConst {
+/// ```
+///
+/// The check scans only that body; `ctfe.rs` audits its promoted constants
+/// and callees.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir_analysis/src/collect/generics_of.rs#L97-L104
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/interpret/queries.rs#L15-L29
 pub(in crate::capture) fn admit_anon_const(
@@ -468,10 +498,23 @@ pub(in crate::capture) fn admit_anon_const(
         let Some(term) = &block.terminator else {
             return Err(format!("{context}: missing terminator in CTFE MIR"));
         };
+        if let mir::TerminatorKind::Call { func, .. } = &term.kind {
+            let Some((callee, _)) = func.const_fn_def() else {
+                return Err(format!("{context}: indirect call in CTFE MIR is unsupported"));
+            };
+            if !tcx.is_const_fn(callee)
+                || tcx.fn_sig(callee).instantiate_identity().skip_binder().safety().is_unsafe()
+            {
+                return Err(format!(
+                    "{context}: call of {} in CTFE MIR is not a safe `const fn` call",
+                    tcx.def_path_str(callee)
+                ));
+            }
+            continue;
+        }
         if matches!(
             term.kind,
-            mir::TerminatorKind::Call { .. }
-                | mir::TerminatorKind::TailCall { .. }
+            mir::TerminatorKind::TailCall { .. }
                 | mir::TerminatorKind::Drop { .. }
                 | mir::TerminatorKind::InlineAsm { .. }
                 | mir::TerminatorKind::Yield { .. }

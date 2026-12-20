@@ -12,6 +12,31 @@
 use crate::common::*;
 
 #[test]
+fn whole_crate_resolves_array_constant_lengths() {
+    let fixture = Capture::new(
+        b"pub const INIT: [u64; 8] = [0; 8];
+          pub fn f() -> [u64; INIT.len()] { [0; INIT.len()] }",
+    );
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let manifest = fixture.manifest();
+    let ret = &manifest["program"]["bodies"][0]["local_tys"][0];
+    assert_eq!(ret["kind"], "array", "{ret}");
+    assert_eq!(ret["len"], 8, "{ret}");
+
+    let other = Capture::new(
+        b"pub struct Count;
+          impl Count { pub const fn len(&self) -> usize { 3 } }
+          pub const C: Count = Count;
+          pub fn f() -> [u8; C.len()] { [0; 3] }",
+    );
+    let out = other.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(status(&out).to_string().contains("AnonConst"), "{out:?}");
+    other.assert_no_capture_artifacts();
+}
+
+#[test]
 fn whole_crate_admits_pure_anon_consts_and_refuses_unsafe_or_call_anon_consts() {
     // Implicit-discriminant fieldless enums and pure literal/negated-literal
     // explicit fieldless enum discriminants capture cleanly in crate scope.
@@ -72,7 +97,7 @@ fn whole_crate_admits_pure_anon_consts_and_refuses_unsafe_or_call_anon_consts() 
     array_len_fixture.assert_no_capture_artifacts();
 
     // Whole-crate scope continues to refuse `DefKind::AnonConst` items with
-    // calls, `unsafe` blocks, external constants, or nested items fail-closed.
+    // other calls, unsafe blocks, external constants or nested items.
     let refused_anon_const_cases: &[(&str, &[u8])] = &[
         (
             "nested_array_in_discr",

@@ -14,8 +14,13 @@ and its output is an ordinary proof module that Lean elaborates and the kernel
 checks like any other, so it adds no trust:
 
 - Each fact about the capture (`found`, `identity_eq`, `isUnsafe_eq`,
-  `admitted`, and `params`) is proved by `rfl`, so a stale or wrong scaffold
-  fails to elaborate instead of weakening a proof.
+  `admitted`, and `params`) is proved by `rfl` or, for `admitted`, by
+  `decide +kernel`, so a stale or wrong scaffold fails to elaborate instead
+  of weakening a proof. The elaborator's `rfl` check of `admitted` exceeds
+  Lean's default recursion depth on a capture with a few dozen bodies, while
+  the kernel evaluates the same `Bool` directly. `found` and `bodiesVerified`
+  need recursion depth that grows with the number of bodies, so the module
+  sets `maxRecDepth` to 512 plus 8 per body.
 - `allBodies_getElem` is a generic lemma about the body list, proved by case
   analysis (`cases`, `injection`, and rewriting). `bodiesVerified` assembles
   its per-body hypotheses into that conjunction in body order and applies

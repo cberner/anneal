@@ -24,8 +24,13 @@
 //!   `ProgramVerifiedV2`), so proofs can pass hypotheses by name in any order.
 //!
 //! The scaffold is an ordinary proof module, so it adds no trust. Its facts
-//! about the capture are proved by `rfl`, so a stale or wrong scaffold fails
-//! to elaborate; `bodiesVerified` rests on the generic `allBodies_getElem`,
+//! about the capture are proved by `rfl`, except `admitted`, which is proved
+//! by `decide +kernel`, so a stale or wrong scaffold fails to elaborate. The
+//! elaborator's `rfl` check of `admitted` exceeds Lean's default recursion
+//! depth on a capture with a few dozen bodies, while the kernel evaluates the
+//! same `Bool` directly. `found` and `bodiesVerified` need recursion depth
+//! that grows with the number of bodies, so the module sets `maxRecDepth` from
+//! that number. `bodiesVerified` rests on the generic `allBodies_getElem`,
 //! proved by case analysis on the body list. The output depends only on the
 //! capture, and bodies appear sorted by slug, so reordering bodies changes
 //! only the indices inside the scaffold.
@@ -479,10 +484,32 @@ public import Trusted.MirSemantics
 
 ";
 
+/// Lean's default `maxRecDepth`.
+const LEAN_DEFAULT_MAX_REC_DEPTH: usize = 512;
+
+/// The `maxRecDepth` added per body. The elaborator checks `found` and
+/// `bodiesVerified` by unfolding the body list one element at a time, which
+/// takes recursion depth linear in the body index or count: with the default,
+/// `found` fails from index 190 on and `bodiesVerified` fails at 294 bodies.
+/// Eight per body leaves a margin of about three over what `found` uses.
+const MAX_REC_DEPTH_PER_BODY: usize = 8;
+
+/// The `maxRecDepth` the scaffold sets for a capture of `body_count` bodies.
+fn max_rec_depth(body_count: usize) -> usize {
+    LEAN_DEFAULT_MAX_REC_DEPTH.saturating_add(MAX_REC_DEPTH_PER_BODY.saturating_mul(body_count))
+}
+
 fn render_module(module: &str, profile: Profile, infos: &[BodyInfo]) -> String {
     let mut out = String::from(HEADER);
     let _ = writeln!(out, "namespace {module}\n");
     out.push_str("open Trusted.MirAst Trusted.MirSemantics\n\n");
+    let _ = writeln!(
+        out,
+        "-- `found` and `bodiesVerified` unfold the body list one body at a time,\n\
+         -- so the recursion depth they need grows with the number of bodies.\n\
+         set_option maxRecDepth {}\n",
+        max_rec_depth(infos.len())
+    );
     for info in infos {
         render_body(&mut out, profile, info);
     }
@@ -505,7 +532,7 @@ fn render_body(out: &mut String, profile: Profile, info: &BodyInfo) {
          theorem found :\n    Trusted.MirSemantics.getElem? Captured.program.bodies defId = some body :=\n  rfl\n\n\
          theorem identity_eq : body.identity = identity := rfl\n\n\
          theorem isUnsafe_eq : body.isUnsafe = {is_unsafe} := rfl\n\n\
-         theorem admitted : {} Captured.program body = true := rfl\n\n\
+         theorem admitted : {} Captured.program body = true := by decide +kernel\n\n\
          theorem params :\n    (body.locals.drop 1).take body.argumentCount =\n      {} :=\n  rfl\n",
         doc_text(identity),
         doc_text(identity),
@@ -699,6 +726,43 @@ mod tests {
         assert_eq!(normalize(&forward), normalize(&reverse));
         assert!(forward.contains("(h_a :\n      BodyVerified Captured.program b_a.defId b_a.body"));
         assert!(forward.contains("[(MirTy.int IntWidth.isize false)]"));
+    }
+
+    #[test]
+    fn large_captures_render_within_lean_limits() {
+        // On a 56-body capture, `rfl` for `admitted` exceeds Lean's default
+        // recursion depth, so every body's lemma must use `decide +kernel`;
+        // `found` and `bodiesVerified` need a `maxRecDepth` that grows with
+        // the body count.
+        assert_eq!(max_rec_depth(0), 512);
+        assert_eq!(max_rec_depth(294), 2864);
+        assert_eq!(max_rec_depth(usize::MAX), usize::MAX);
+        // 60 bodies, more than the 56 that failed. At this count `512 + 8 * n`
+        // differs from other plausible depths, such as `16 * n` or 1024.
+        const BODIES: usize = 60;
+        for (profile_version, admitted) in [(1, "BodyStaticAdmitted"), (2, "BodyStaticAdmittedV2")]
+        {
+            let bodies: Vec<Value> = (0..BODIES)
+                .map(|i| body(&format!("rust-path-v1::f{i}"), &[], ret_block()))
+                .collect();
+            let capture = serde_json::json!({
+                "schema_version": SCHEMA_VERSION,
+                "program": { "mir_profile_version": profile_version, "bodies": bodies },
+            })
+            .to_string();
+            let rendered = render(&capture, "AutoScaffold").unwrap();
+            let expected = format!(
+                "theorem admitted : {admitted} Captured.program body = true := by decide +kernel"
+            );
+            let lemmas: Vec<&str> =
+                rendered.lines().filter(|l| l.starts_with("theorem admitted")).collect();
+            assert_eq!(lemmas.len(), BODIES);
+            assert!(lemmas.iter().all(|l| *l == expected), "{lemmas:?}");
+            let depth = format!("\nset_option maxRecDepth {}\n", 512 + 8 * BODIES);
+            assert_eq!(rendered.matches("set_option").count(), 1);
+            assert!(rendered.contains(&depth));
+            assert!(rendered.find(&depth) < rendered.find("theorem found"));
+        }
     }
 
     #[test]

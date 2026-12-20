@@ -418,6 +418,58 @@ private theorem evalDiscriminant_val_eq {bodyLocals : List MirTy}
     | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | struct_ _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hDisc)
 
+private theorem rangeEndpoint?_some {v : Option Val} {sv : ScalarVal}
+    (h : rangeEndpoint? v = some sv) : v = some (.scalar sv) := by
+  cases v with
+  | none => cases h
+  | some val => cases val <;> cases h <;> rfl
+
+/-- Expose the sequential endpoint reads once for the value and overlap
+proofs. A move of the first endpoint is visible to the second read. -/
+theorem symEvalRange_inv {localsT : BinTree MirTy}
+    {slots slots2 : BinTree SymSlotV2} {m : SymMemV2} {dstTy elem : MirTy}
+    {start stop : Operand} {sv : SymValV2} {obs : List SymObligationV2}
+    (h : symEvalRvalueWithTreesV2 localsT slots m dstTy
+      (.aggregateRange elem start stop) = some (sv, slots2, obs)) :
+    elem = .int .isize false ∧ dstTy = .range (.int .isize false) ∧
+    ∃ x y slots1 os1 os2,
+      symEvalOperandWithTreesV2 localsT slots m start =
+        some (.int .isize false, x, slots1, os1) ∧
+      symEvalOperandWithTreesV2 localsT slots1 m stop =
+        some (.int .isize false, y, slots2, os2) ∧
+      sv = .usizeRange x y ∧ obs = appendObs os1 os2 := by
+  dsimp only [symEvalRvalueWithTreesV2] at h
+  cases hTy : (symMirTyEq elem (.int .isize false) &&
+      symMirTyEq dstTy (.range (.int .isize false))) with
+  | false => rw [hTy] at h; cases h
+  | true =>
+    rw [hTy, ite_bool_true rfl] at h
+    refine ⟨symMirTyEq_sound (symBoolAndLeft hTy),
+      symMirTyEq_sound (symBoolAndRight hTy), ?_⟩
+    cases hX : symEvalOperandWithTreesV2 localsT slots m start with
+    | none => rw [hX] at h; cases h
+    | some r1 =>
+      let (tx, x, slots1, os1) := r1
+      rw [hX] at h
+      dsimp only at h
+      cases hY : symEvalOperandWithTreesV2 localsT slots1 m stop with
+      | none => rw [hY] at h; cases h
+      | some r2 =>
+        let (ty, y, next, os2) := r2
+        rw [hY] at h
+        dsimp only at h
+        cases hT : (symMirTyEq tx (.int .isize false) &&
+            symMirTyEq ty (.int .isize false)) with
+        | false => rw [hT] at h; cases h
+        | true =>
+          rw [hT, ite_bool_true rfl] at h
+          cases h
+          have hx := symMirTyEq_sound (symBoolAndLeft hT)
+          have hy := symMirTyEq_sound (symBoolAndRight hT)
+          cases hx
+          cases hy
+          exact ⟨x, y, slots1, os1, os2, rfl, hY, rfl, rfl⟩
+
 theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
     {args : List Val} {base : MemoryState}
     {slots slots1 : BinTree SymSlotV2} {ls : List LocalSlot}
@@ -1396,8 +1448,33 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
     | adtEnum _ _ | unsupported =>
       dsimp only [asArrayTy?] at hRv; cases hRv
+  | aggregateRange elem start stop =>
+    let ⟨he, hd, x, y, mid, os1, os2, hx, hy, hsv, hos⟩ := symEvalRange_inv hRv
+    subst he
+    subst hd
+    rw [hos] at hObs
+    let ⟨h1, h2⟩ := symObligationsHoldV2_appendObs.mp hObs
+    rw [hsv, SymValV2.evalFrom_usizeRange, valUsizeRange?] at hEv
+    cases ha : rangeEndpoint? (x.evalFrom args base) with
+    | none => rw [ha] at hEv; cases hEv
+    | some a =>
+      cases hb : rangeEndpoint? (y.evalFrom args base) with
+      | none => rw [ha, hb] at hEv; cases hEv
+      | some b =>
+        rw [ha, hb] at hEv
+        cases hEv
+        let ⟨ls1, hw1, hc1, hs1⟩ :=
+          symEvalOperandWithTreesV2_sound hMem hWf hConc hx h1 (rangeEndpoint?_some ha)
+        let ⟨ls2, hw2, hc2, hs2⟩ :=
+          symEvalOperandWithTreesV2_sound hMem hw1 hc1 hy h2 (rangeEndpoint?_some hb)
+        refine ⟨ls2, hw2, hc2, ?_⟩
+        dsimp only [evalRvalueV2]
+        rw [ite_bool_false (b := !MirTy.beq (.range (.int .isize false))
+          (.range (.int .isize false))) rfl, hs1]
+        dsimp only
+        rw [hs2]
   | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
-  | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
+  | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
   | aggregateOrdering _ | unsupported => cases hRv
 
 /-! ## 7. Ergonomic Codec & Projection Proof Helpers -/

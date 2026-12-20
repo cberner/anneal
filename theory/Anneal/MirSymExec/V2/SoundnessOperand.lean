@@ -282,6 +282,11 @@ theorem SymValV2.evalFrom_sliceDynElemPtr (args : List Val)
           | none => none
           | some iv => valSliceDynElemPtr? ms elemTy sv iv := rfl
 
+theorem SymValV2.evalFrom_usizeRange (args : List Val) (base : MemoryState)
+    (start stop : SymValV2) :
+    (SymValV2.usizeRange start stop).evalFrom args base =
+      valUsizeRange? (start.evalFrom args base) (stop.evalFrom args base) := rfl
+
 theorem SymValV2.evalFrom_discriminant (args : List Val) (base : MemoryState)
     (srcTy dstTy : MirTy) (x : SymValV2) :
     (SymValV2.discriminant srcTy dstTy x).evalFrom args base =
@@ -898,7 +903,7 @@ private theorem mkProjField_nonAgg {idx : Nat} {sv : SymValV2}
   | intToBytes _ _ _ _ | intFromBytes _ _ _ _
   | array _ | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _ | sliceLen _
   | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
-  | discriminant _ _ _ => rfl
+  | usizeRange _ _ | discriminant _ _ _ => rfl
 
 private theorem mkProjIndex_nonArray {len idx : Nat} {sv : SymValV2}
     (hNA : ∀ svs, sv ≠ .array svs) :
@@ -911,7 +916,7 @@ private theorem mkProjIndex_nonArray {len idx : Nat} {sv : SymValV2}
   | intToBytes _ _ _ _ | intFromBytes _ _ _ _
   | tuple _ | structVal _ _ | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _
   | sliceLen _ | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
-  | discriminant _ _ _ => rfl
+  | usizeRange _ _ | discriminant _ _ _ => rfl
 
 private theorem symProjectValV2_eval_nonAgg (args : List Val) (base : MemoryState) :
     ∀ {ty leafTy : MirTy} {sv leafSv : SymValV2} {leafV : Val}
@@ -1115,7 +1120,7 @@ theorem symProjectValV2_sound (args : List Val) (base : MemoryState) :
                 | intToBytes _ _ _ _ | intFromBytes _ _ _ _ | array _
                 | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _ | sliceLen _
                 | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
-                | discriminant _ _ _ =>
+                | usizeRange _ _ | discriminant _ _ _ =>
                   rw [hSv] at hMk
                   cases hMk
                   let ⟨nt, ns, na⟩ := isNotAggSymVal_projField idx sv
@@ -1192,7 +1197,7 @@ theorem symProjectValV2_sound (args : List Val) (base : MemoryState) :
                 | intToBytes _ _ _ _ | intFromBytes _ _ _ _ | tuple _
                 | structVal _ _ | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _
                 | sliceLen _ | sliceConstElemPtr _ _ _ _ _ _
-                | sliceDynElemPtr _ _ _ _ | discriminant _ _ _ =>
+                | sliceDynElemPtr _ _ _ _ | usizeRange _ _ | discriminant _ _ _ =>
                   rw [hSv] at hMk
                   cases hMk
                   let ⟨nt, ns, na⟩ := isNotAggSymVal_projIndex n0 idx sv
@@ -2335,7 +2340,7 @@ theorem symEvalOperandWithTreesV2_sound {bodyLocals : List MirTy}
                                 | ptrToPtr _ _ _ | sliceLen _
                                 | sliceConstElemPtr _ _ _ _ _ _
                                 | sliceDynElemPtr _ _ _ _
-                                | discriminant _ _ _ => cases hAs
+                                | usizeRange _ _ | discriminant _ _ _ => cases hAs
                               subst hSvEq
                               rw [SymValV2.evalFrom_tuple] at hEv0
                               cases hEvs : evalSymValsV2From args base svs with

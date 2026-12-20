@@ -17,6 +17,7 @@ public import Anneal.MirSymExec.V2.Canaries.IntegerConversions
 public import Anneal.MirSymExec.V2.Canaries.MemoryAndStructs
 public import Anneal.MirSymExec.V2.Canaries.SwitchAndEnum
 public import Anneal.MirSymExec.V2.Canaries.PointersAndSlices
+public import Anneal.MirSymExec.V2.Canaries.GetU64
 public import Anneal.MirSymExec.V2.Canaries.LoopsAndCuts
 
 /-!
@@ -34,6 +35,8 @@ preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
 3. `Anneal.MirSymExec.V2.Canaries.CodecAndArith` — wire-codec LE/BE byte
    encode/decode, bit-packing, checked add + partial-tuple moves, and
    unsupported-op negative canaries (Canaries 6–9, 17).
+   `Anneal.MirSymExec.V2.Canaries.GetU64` verifies a checked little-endian
+   word read from a slice.
 4. `Anneal.MirSymExec.V2.Canaries.MemoryAndStructs` — `SymMemV2` store +
    load-after-store, `StructVal`/`.zeroSized`/`.move` reject, and struct
    aggregate construction (Canaries 10, 11, 16).

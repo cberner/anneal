@@ -1201,6 +1201,7 @@ mutual
     | unOp (op : UnOp) (inner : SymValV2)
     | binOp (op : BinOp) (lhs rhs : SymValV2)
     | intCast (castTy : MirTy) (inner : SymValV2)
+    | usizeRange (start stop : SymValV2)
     | projField (idx : Nat) (inner : SymValV2)
     | projIndex (len idx : Nat) (inner : SymValV2)
     | intToBytes (endian : TargetEndian) (width : IntWidth) (signed : Bool) (inner : SymValV2)
@@ -1263,6 +1264,23 @@ end
   match evalIntToIntCast v castTy with
   | .ok res => some res
   | .error _ => none
+
+/-- `aggregateRange` consumes exactly two initialized scalar endpoints.
+The rvalue evaluator checks their static types before building the term. -/
+@[expose] def rangeEndpoint? : Option Val → Option ScalarVal
+  | some (.scalar sv) => some sv
+  | none | some (.bool _) | some (.ptr _) | some (.slicePtr _ _)
+  | some (.vec _ _ _) | some (.boxPtr _ _) | some (.rangeTo _)
+  | some (.rangeFrom _) | some (.range _ _) | some (.optionVal _)
+  | some (.char _) | some (.ordering _) | some .unit | some (.enumVal _ _)
+  | some (.tuple _) | some (.array _) | some (.adtVal _ _)
+  | some (.dynPtr _ _) | some (.dynMeta _) | some (.bytes _) => none
+
+@[expose] def valUsizeRange? (start stop : Option Val) : Option Val :=
+  match rangeEndpoint? start, rangeEndpoint? stop with
+  | some a, some b =>
+    some (.range (UInt64.ofNat a.bits.toNat) (UInt64.ofNat b.bits.toNat))
+  | none, _ | _, none => none
 
 /-- Total tuple/struct field projection on `Val` with explicit arms (`0`
 `_sparseCasesOn`). Both `.tuple` and `.struct_` runtime values use `Val.tuple`.
@@ -1587,6 +1605,7 @@ entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
       match ih with
       | some v => valIntCast? castTy v
       | none => none)
+    (fun _ _ ihL ihR => valUsizeRange? ihL ihR)
     (fun idx _ ih =>
       match ih with
       | some v => valProjField? idx v
@@ -1712,6 +1731,7 @@ entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
       match ih with
       | some v => valIntCast? castTy v
       | none => none)
+    (fun _ _ ihL ihR => valUsizeRange? ihL ihR)
     (fun idx _ ih =>
       match ih with
       | some v => valProjField? idx v
@@ -1868,6 +1888,7 @@ private noncomputable def symValListEvalRaw (args : List Val)
       | some l => match ihR with | none => none | some r => valBinOp? op l r)
     (fun castTy _ ih =>
       match ih with | some v => valIntCast? castTy v | none => none)
+    (fun _ _ ihL ihR => valUsizeRange? ihL ihR)
     (fun idx _ ih =>
       match ih with | some v => valProjField? idx v | none => none)
     (fun len idx _ ih =>
@@ -2274,6 +2295,7 @@ theorem symMemEvalFrom_callerScope (args : List Val) (cm : CallerMemory)
               | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ => cases hEq)
       (fun _ => trivial) (fun _ => trivial) (fun _ _ => trivial)
       (fun _ _ _ => trivial) (fun _ _ _ _ _ => trivial) (fun _ _ _ => trivial)
+      (fun _ _ _ _ => trivial)
       (fun _ _ _ => trivial) (fun _ _ _ _ => trivial)
       (fun _ _ _ _ _ => trivial) (fun _ _ _ _ _ => trivial)
       (fun _ _ => trivial) (fun _ _ _ => trivial) (fun _ _ => trivial)

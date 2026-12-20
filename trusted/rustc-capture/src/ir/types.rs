@@ -177,21 +177,23 @@ impl IntTy {
     /// (`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) one for
     /// one, in upstream order:
     ///
-    /// > // unsigned integer -> unsigned integer
-    /// > impl_from!(u8 => u16, #[stable(feature = "lossless_int_conv", since = "1.5.0")]);
-    /// > ...
-    /// > // signed integer -> signed integer
-    /// > impl_from!(i8 => i16, #[stable(feature = "lossless_int_conv", since = "1.5.0")]);
-    /// > ...
-    /// > // unsigned integer -> signed integer
-    /// > impl_from!(u8 => i16, #[stable(feature = "lossless_int_conv", since = "1.5.0")]);
-    /// > ...
-    /// > // The C99 standard defines bounds on INTPTR_MIN, INTPTR_MAX, and UINTPTR_MAX
-    /// > // which imply that pointer-sized integers must be at least 16 bits:
-    /// > // https://port70.net/~nsz/c/c99/n1256.html#7.18.2.4
-    /// > impl_from!(u16 => usize, #[stable(feature = "lossless_iusize_conv", since = "1.26.0")]);
-    /// > impl_from!(u8 => isize, #[stable(feature = "lossless_iusize_conv", since = "1.26.0")]);
-    /// > impl_from!(i16 => isize, #[stable(feature = "lossless_iusize_conv", since = "1.26.0")]);
+    /// ```text
+    /// // unsigned integer -> unsigned integer
+    /// impl_from!(u8 => u16, #[stable(feature = "lossless_int_conv", since = "1.5.0")]);
+    /// ...
+    /// // signed integer -> signed integer
+    /// impl_from!(i8 => i16, #[stable(feature = "lossless_int_conv", since = "1.5.0")]);
+    /// ...
+    /// // unsigned integer -> signed integer
+    /// impl_from!(u8 => i16, #[stable(feature = "lossless_int_conv", since = "1.5.0")]);
+    /// ...
+    /// // The C99 standard defines bounds on INTPTR_MIN, INTPTR_MAX, and UINTPTR_MAX
+    /// // which imply that pointer-sized integers must be at least 16 bits:
+    /// // https://port70.net/~nsz/c/c99/n1256.html#7.18.2.4
+    /// impl_from!(u16 => usize, #[stable(feature = "lossless_iusize_conv", since = "1.26.0")]);
+    /// impl_from!(u8 => isize, #[stable(feature = "lossless_iusize_conv", since = "1.26.0")]);
+    /// impl_from!(i16 => isize, #[stable(feature = "lossless_iusize_conv", since = "1.26.0")]);
+    /// ```
     ///
     /// Every other pair is `false`: `core` converts those only through
     /// `TryFrom`, or through the reflexive `impl<T> From<T> for T`, which is

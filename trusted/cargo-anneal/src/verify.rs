@@ -3285,7 +3285,7 @@ fn reject_workspace_compiler_overrides(source_root: &Path, metadata: &Value) -> 
 }
 
 /// Refuse package or workspace `Cargo.toml` manifests that declare sections or
-/// keys (`[profile.*]`, `[patch.*]`, `[replace]`, `[lints]`,
+/// keys (MIR-affecting profiles, `[patch.*]`, `[replace]`, `[lints]`,
 /// `[workspace.lints]`, `cargo-features`, `package.forced-target`,
 /// `package.default-target`) omitted by `cargo metadata` or that cannot be
 /// inspected as regular UTF-8 TOML files.

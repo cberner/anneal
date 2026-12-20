@@ -205,11 +205,15 @@ fn cargo_shortcut_rejects_manifest_overrides_and_collects_nested_target_mod() {
     let proj = tempfile::tempdir().unwrap();
     let p = proj.path();
 
-    // Package `Cargo.toml` overrides (`[profile.*]`, `[patch.*]`, `[replace]`,
+    let bench = mk(p, "bench", "[profile.bench]\ndebug = true\n", &[("src/lib.rs", "")]);
+    let request = req(p, &bench, "ev-bench", &[]);
+    assert_eq!(request["compilation"]["crate_type"], "lib");
+
+    // Manifest overrides (build profiles, `[patch.*]`, `[replace]`,
     // `[lints]`, `package.{forced,default}-target`, and `cargo-features`) are
     // rejected fail-closed.
     for (idx, (tail, expected)) in [
-        ("[profile.dev]\npanic = \"abort\"\n", "table [profile]"),
+        ("[profile.dev]\npanic = \"abort\"\n", "profile.dev.panic"),
         ("[patch.crates-io]\nfoo = { path = \"../foo\" }\n", "table [patch]"),
         ("[replace]\n\"foo:0.1.0\" = { path = \"../foo\" }\n", "table [replace]"),
         ("[lints.rust]\nunexpected_cfgs = \"allow\"\n", "table [lints]"),
@@ -232,10 +236,10 @@ fn cargo_shortcut_rejects_manifest_overrides_and_collects_nested_target_mod() {
     .unwrap();
     bad(p, &cf_pkg, "ev-ov-cf", &[], "key cargo-features");
 
-    // Workspace-root `Cargo.toml` `[profile.*]` and `[workspace.lints]` are
+    // Workspace-root profile settings and `[workspace.lints]` are
     // also rejected when distinct from the package manifest.
     for (idx, (ws_tail, expected)) in [
-        ("[profile.dev]\npanic = \"abort\"\n", "table [profile]"),
+        ("[profile.dev]\npanic = \"abort\"\n", "profile.dev.panic"),
         ("[workspace.lints.rust]\nwarnings = \"deny\"\n", "table [workspace.lints]"),
     ]
     .into_iter()

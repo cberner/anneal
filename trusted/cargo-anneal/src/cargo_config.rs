@@ -117,7 +117,7 @@ pub fn check_config_file(path: &Path, policy: CargoConfigPolicy) -> Result<(), S
 /// that change compilation semantics beyond what the Cargo shortcut reproduces.
 ///
 /// Fails closed on symlinks, non-regular files, oversized or non-UTF-8 files,
-/// unparseable TOML, and manifests defining `[profile.*]`, `[patch.*]`,
+/// unparseable TOML, and manifests with MIR-affecting profiles, `[patch.*]`,
 /// `[replace]`, `[lints]`, or `[workspace.lints]` in any TOML spelling
 /// (standard tables, array-of-tables headers, quoted/escaped keys, dotted keys,
 /// or inline tables).
@@ -368,7 +368,7 @@ fn scan_array<'a>(mut s: &'a str, expect_element: &mut bool) -> Result<ArrayScan
 }
 
 /// Check `Cargo.toml` manifest `text` for unsupported compilation-affecting
-/// sections and keys (`[profile.*]`, `[patch.*]`, `[replace]`, `[lints]`,
+/// sections and keys (profile overrides, `[patch.*]`, `[replace]`, `[lints]`,
 /// `[workspace.lints]`, `cargo-features`, `package.forced-target`, and
 /// `package.default-target`) using a fail-closed TOML parser.
 pub fn check_cargo_manifest_text(text: &str) -> Result<(), String> {
@@ -380,7 +380,6 @@ pub fn check_cargo_manifest_text(text: &str) -> Result<(), String> {
 
 fn forbidden_manifest_section(path: &[String]) -> Option<&'static str> {
     match path.first().map(String::as_str) {
-        Some("profile") => Some("table [profile]"),
         Some("patch") => Some("table [patch]"),
         Some("replace") => Some("table [replace]"),
         Some("lints") => Some("table [lints]"),
@@ -398,6 +397,33 @@ fn forbidden_manifest_section(path: &[String]) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+/// The shortcut captures a library or binary, never a test or benchmark.
+/// Cargo inherits *from* dev/release into test/bench, not vice versa.
+/// For build profiles, allow only debug artifact settings. In particular
+/// `debug-assertions` affects cfg and is distinct from `debug`. Check the
+/// complete decoded key at the leaf so inline and dotted overrides cannot
+/// hide a setting in a package or build override.
+fn check_profile_setting(path: &[String]) -> Result<(), String> {
+    if path.first().map(String::as_str) != Some("profile") {
+        return Ok(());
+    }
+    if let [_, profile, rest @ ..] = path {
+        if matches!(profile.as_str(), "test" | "bench") {
+            return Ok(());
+        }
+        let setting = match rest {
+            [key] => Some(key),
+            [section, key] if section == "build-override" => Some(key),
+            [section, _, key] if section == "package" => Some(key),
+            _ => None,
+        };
+        if matches!(setting.map(String::as_str), Some("debug" | "split-debuginfo" | "strip")) {
+            return Ok(());
+        }
+    }
+    Err(format!("table [profile]: unsupported setting {}", path.join(".").escape_debug()))
 }
 
 struct ManifestParser<'a> {
@@ -755,6 +781,9 @@ impl<'a> ManifestParser<'a> {
     fn parse_value(&mut self, key_path: &[String], depth: usize) -> Result<(), String> {
         if depth > MAX_MANIFEST_DEPTH {
             return Err(self.err("nesting depth exceeded"));
+        }
+        if self.peek() != Some('{') {
+            check_profile_setting(key_path)?;
         }
         if self.starts_with("\"\"\"") {
             self.parse_multiline_basic_string()
@@ -1208,6 +1237,36 @@ mod tests {
         ] {
             let err = check_config_text(text, CargoConfigPolicy::AmbientHost).expect_err(text);
             assert!(err.contains(reason), "{text:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn manifest_profiles_distinguish_debug_info_from_mir_settings() {
+        for text in [
+            "[profile.bench]\ndebug = true\n",
+            "[profile.test]\noverflow-checks = false\n",
+            "[profile.release]\ndebug = 1\nstrip = \"symbols\"\n",
+            "profile.dev.package.'*'.split-debuginfo = 'off'\n",
+            "profile = { dev = { debug = false } }\n",
+        ] {
+            assert_eq!(check_cargo_manifest_text(text), Ok(()), "{text}");
+        }
+        for (text, setting) in [
+            ("[profile.dev]\ndebug-assertions = false\n", "profile.dev.debug-assertions"),
+            ("profile.release.opt-level = 2\n", "profile.release.opt-level"),
+            ("profile = { dev = { panic = 'abort' } }\n", "profile.dev.panic"),
+            (
+                "[profile.release.package.'*']\n\"overflow-\\u0063hecks\" = true\n",
+                "profile.release.package.*.overflow-checks",
+            ),
+            ("profile.dev.build-override.foo = 1\n", "profile.dev.build-override.foo"),
+            (
+                "[profile.bench]\ndebug = true\n[profile.dev]\npanic = 'abort'\n",
+                "profile.dev.panic",
+            ),
+        ] {
+            let err = check_cargo_manifest_text(text).expect_err(text);
+            assert!(err.contains(setting), "{text}: {err}");
         }
     }
 

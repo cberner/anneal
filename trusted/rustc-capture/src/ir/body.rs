@@ -2642,6 +2642,14 @@ impl Body {
                             if src.lossless_from_admitted(*dst)
                                 && *arg_ty == Ty::Int(*src)
                                 && dst_ty == Ty::Int(*dst) => {}
+                        // `Trusted.MirSemantics.execIntTryFrom`: the
+                        // result is `Result<dst, TryFromIntError>`.
+                        (CoreCallOp::IntTryFrom { src, dst }, [arg_ty])
+                            if src.checked_try_from_admitted(*dst)
+                                && *arg_ty == Ty::Int(*src)
+                                && dst_ty.adt_result_payloads().is_some_and(|(ok, err)| {
+                                    *ok == Ty::Int(*dst) && err.is_try_from_int_error()
+                                }) => {}
                         (
                             CoreCallOp::ArrayEq { elem, len },
                             [Ty::Ref { pointee: pt1, .. }, Ty::Ref { pointee: pt2, .. }],
@@ -3267,6 +3275,18 @@ impl Body {
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],
                         ) if pointee.adt_result_payloads() == Some((ok_ty, err_ty))
                             && dst_ty == Ty::Bool => {}
+                        // `Trusted.MirSemantics.execCoreContractOpOutcome`:
+                        // both payloads are reference-free plain data. The
+                        // model does not run the `Debug` formatting of the
+                        // error on the panic path, so the error must have
+                        // the shape of `core::num::TryFromIntError`, the one
+                        // error type the capture admits. That shape, a
+                        // struct of one fieldless enum, is plain data.
+                        (CoreCallOp::ResultUnwrap { ok_ty, err_ty }, [res_ty])
+                            if res_ty.adt_result_payloads() == Some((ok_ty, err_ty))
+                                && ok_ty.is_supported_v2_data()
+                                && err_ty.is_try_from_int_error()
+                                && dst_ty == *ok_ty => {}
                         (CoreCallOp::CellNew { inner }, [arg_ty])
                             if mode == AliasingMode::TreeBorrowsV3
                                 && *arg_ty == *inner
@@ -4616,7 +4636,8 @@ impl Body {
                         CoreCallOp::TryBranchResult { ok, err }
                         | CoreCallOp::FromResidualResult { ok, err }
                         | CoreCallOp::ResultIsOk { ok_ty: ok, err_ty: err }
-                        | CoreCallOp::ResultIsErr { ok_ty: ok, err_ty: err } => {
+                        | CoreCallOp::ResultIsErr { ok_ty: ok, err_ty: err }
+                        | CoreCallOp::ResultUnwrap { ok_ty: ok, err_ty: err } => {
                             f(ok);
                             f(err);
                         }
@@ -4668,6 +4689,7 @@ impl Body {
                         | CoreCallOp::IntToNeBytes { .. }
                         | CoreCallOp::IntFromNeBytes { .. }
                         | CoreCallOp::IntFrom { .. }
+                        | CoreCallOp::IntTryFrom { .. }
                         | CoreCallOp::StrAsBytes
                         | CoreCallOp::FmtWriteStr
                         | CoreCallOp::PtrCast { .. }

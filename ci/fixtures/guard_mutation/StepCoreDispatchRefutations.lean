@@ -883,4 +883,72 @@ theorem refute_step_v2_int_from_guards :
       [(.int .i8 true, sc .i8 true 0xFF)] (.int .i64 true) =
       .ok (sc .i64 true 0xFFFFFFFFFFFFFFFF) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_core_call_int_try_from_{pair_admitted,
+pair_excludes_identity, pair_excludes_lossless, arg_width, arg_signed,
+scalar_width, scalar_signed, scalar_wf, ok_width, ok_signed, err_enum_admitted,
+err_enum_discriminants, below_min, signed_min, unsigned_min,
+neg_overflow_kind, above_max, signed_max, unsigned_max, pos_overflow_kind,
+cast, ok_variant}`: `.intTryFrom` refuses a pair that `core` has no checked
+`TryFrom` impl for, an argument whose declared type or scalar disagrees with
+the op's source type, and a destination that is not a `Result` of the op's
+target type and an error struct around the six-variant error kind enum, all
+as `.unsupported`. An admitted call returns `Err` with kind `NegOverflow`
+(variant 3) below the target minimum, `Err` with kind `PosOverflow`
+(variant 2) above the target maximum, and otherwise `Ok` of the value cast to
+the target type. -/
+theorem refute_step_v2_int_try_from_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let u16Ty : MirTy := .int .i16 false
+    let i8Ty : MirTy := .int .i8 true
+    let i16Ty : MirTy := .int .i16 true
+    let kind : EnumTy :=
+      { id := 1, discrWidth := .isize, discrSigned := true
+      , tagRepr := .scalar .i8 false, discriminants := [0, 1, 2, 3, 4, 5] }
+    let resOf (okTy : MirTy) (ety : EnumTy) : MirTy :=
+      .adtEnum
+        { id := 2, size := 2, alignLog2 := 0, discrWidth := .isize
+        , discrSigned := true, discriminants := [0, 1], tagOffset := 0
+        , tagWidth := .i8, tagSigned := false, tagValidStart := 0
+        , tagValidEnd := 1, encoding := .direct }
+        [.struct_ ⟨3, 2, 0, [1]⟩ [okTy],
+          .struct_ ⟨4, 2, 0, [1]⟩ [.struct_ ⟨5, 1, 0, [0]⟩ [.enum ety]]]
+    let res (w : IntWidth) (s : Bool) : MirTy := resOf (.int w s) kind
+    let sc (w : IntWidth) (s : Bool) (n : Nat) : Val :=
+      .scalar ⟨w, s, BitVec.ofNat 128 n⟩
+    let ok (v : Val) : Val := .adtVal 0 (.tuple [v])
+    let err (k : Nat) : Val :=
+      .adtVal 1 (.tuple [.tuple [.enumVal kind k]])
+    let narrow (arg : MirTy × Val) (dst : MirTy) : Except FaultKind Val :=
+      execCoreCallOp MemoryState.empty (.intTryFrom .i16 false .i8 false)
+        [arg] dst
+    execCoreCallOp MemoryState.empty (.intTryFrom .i8 false .i16 false)
+      [(u8Ty, sc .i8 false 1)] (res .i16 false) = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.intTryFrom .i16 false .i16 false)
+      [(u16Ty, sc .i16 false 1)] (res .i16 false) = .error .unsupported ∧
+    narrow (u8Ty, sc .i16 false 1) (res .i8 false) = .error .unsupported ∧
+    narrow (i16Ty, sc .i16 false 1) (res .i8 false) = .error .unsupported ∧
+    narrow (u16Ty, sc .i8 false 1) (res .i8 false) = .error .unsupported ∧
+    narrow (u16Ty, sc .i16 true 1) (res .i8 false) = .error .unsupported ∧
+    narrow (u16Ty, sc .i16 false 0x10000) (res .i8 false) =
+      .error .unsupported ∧
+    narrow (u16Ty, sc .i16 false 1) (res .i16 false) = .error .unsupported ∧
+    narrow (u16Ty, sc .i16 false 1) (res .i8 true) = .error .unsupported ∧
+    narrow (u16Ty, sc .i16 false 1)
+      (resOf u8Ty { kind with tagRepr := .zeroSized }) = .error .unsupported ∧
+    narrow (u16Ty, sc .i16 false 1)
+      (resOf u8Ty { kind with discriminants := [0, 1, 2, 3, 4] }) =
+      .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.intTryFrom .i8 true .i8 false)
+      [(i8Ty, sc .i8 true 0xFF)] (res .i8 false) = .ok (err 3) ∧
+    narrow (u16Ty, sc .i16 false 0x100) (res .i8 false) = .ok (err 2) ∧
+    narrow (u16Ty, sc .i16 false 200) (res .i8 false) =
+      .ok (ok (sc .i8 false 200)) ∧
+    execCoreCallOp MemoryState.empty (.intTryFrom .i16 true .i8 true)
+      [(i16Ty, sc .i16 true 0xFFFF)] (res .i8 true) =
+      .ok (ok (sc .i8 true 0xFF)) ∧
+    execCoreCallOp MemoryState.empty (.intTryFrom .i8 false .i8 true)
+      [(u8Ty, sc .i8 false 0x80)] (res .i8 true) = .ok (err 2) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    rfl⟩
 end GuardMutation

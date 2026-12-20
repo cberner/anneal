@@ -59,7 +59,7 @@ use super::{check_call_source, sysroot_core_crate};
 /// A `From` call must resolve to the `impl_from!` impl
 /// ([`verify_sysroot_int_from_impl`]). An `Into` call must resolve to the
 /// blanket impl, whose body must forward to that same `From` impl
-/// ([`verify_sysroot_into_forwarding`]). The blanket impl is
+/// ([`verify_sysroot_blanket_forwarding`]). The blanket impl is
 /// `#[track_caller]`, which `codegen_attrs_for_def` admits here: the caller
 /// location is an implicit ABI parameter that only a `caller_location` call
 /// can read, and the verified body contains none.
@@ -115,8 +115,14 @@ pub(in crate::extract) fn try_verify_sysroot_int_from_call<'tcx>(
     }
     let from_args = tcx.mk_args(&[dst_ty.into(), src_ty.into()]);
     let from_method = if via_into {
-        verify_sysroot_into_forwarding(
-            tcx, typing_env, def_id, fn_args, into_trait, from_trait, from_args,
+        verify_sysroot_blanket_forwarding(
+            tcx,
+            typing_env,
+            "core::convert::Into::into",
+            // `#[track_caller]` is admitted: see the doc comment above.
+            true,
+            (def_id, fn_args, into_trait),
+            (from_trait, from_args),
         )?
     } else {
         def_id
@@ -282,7 +288,7 @@ fn verify_sysroot_int_from_impl<'tcx>(
 }
 
 /// Whether `operand` reads the whole first argument, `_1`.
-fn is_arg1_operand(operand: &mir::Operand<'_>) -> bool {
+pub(super) fn is_arg1_operand(operand: &mir::Operand<'_>) -> bool {
     match operand {
         mir::Operand::Copy(place) | mir::Operand::Move(place) => {
             place.projection.is_empty() && place.local.as_u32() == 1
@@ -291,11 +297,17 @@ fn is_arg1_operand(operand: &mir::Operand<'_>) -> bool {
     }
 }
 
-/// Verify that `<src as Into<dst>>::into` (`into_method` with `into_args`)
-/// resolves to sysroot `core`'s blanket impl and that the impl's
-/// `instance_mir` is exactly one call of a `from_trait` method with `_1` into
-/// `_0`, followed by `return`. Return that method after checking that the
-/// blanket impl calls it with `expected_from_args`.
+/// Verify that a call of a one-argument conversion trait method (`method`
+/// with `method_args`, of `blanket_trait`) resolves to a sysroot `core` impl
+/// whose `instance_mir` is exactly one call of a `target_trait` method with
+/// `_1` into `_0`, followed by `return`. Return that method after checking
+/// that the impl calls it with `expected_target_args`. `context` names the
+/// call in errors, and `admit_track_caller` says whether the impl may be
+/// `#[track_caller]`.
+///
+/// This is the shape of the blanket impls `impl<T, U> Into<U> for T` (which
+/// forwards to `U::from`) and `impl<T, U> TryInto<U> for T` (which forwards
+/// to `U::try_from`, [`super::try_verify_sysroot_int_try_from_call`]).
 ///
 /// `library/core/src/convert/mod.rs:764-780`, `rust-lang/rust`
 /// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
@@ -317,39 +329,36 @@ fn is_arg1_operand(operand: &mir::Operand<'_>) -> bool {
 /// >         U::from(self)
 /// >     }
 /// > }
-fn verify_sysroot_into_forwarding<'tcx>(
+pub(super) fn verify_sysroot_blanket_forwarding<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
-    into_method: DefId,
-    into_args: ty::GenericArgsRef<'tcx>,
-    into_trait: DefId,
-    from_trait: DefId,
-    expected_from_args: ty::GenericArgsRef<'tcx>,
+    context: &str,
+    admit_track_caller: bool,
+    (method, method_args, blanket_trait): (DefId, ty::GenericArgsRef<'tcx>, DefId),
+    (target_trait, expected_target_args): (DefId, ty::GenericArgsRef<'tcx>),
 ) -> Result<DefId> {
-    let context = "core::convert::Into::into";
-    let inst = ty::Instance::try_resolve(tcx, typing_env, into_method, into_args)
-        .map_err(|err| format!("{context}: failed to resolve Into impl: {err:?}"))?
-        .ok_or_else(|| format!("{context}: unresolvable Into impl"))?;
+    let inst = ty::Instance::try_resolve(tcx, typing_env, method, method_args)
+        .map_err(|err| format!("{context}: failed to resolve forwarding impl: {err:?}"))?
+        .ok_or_else(|| format!("{context}: unresolvable forwarding impl"))?;
     let ty::InstanceKind::Item(impl_method_did) = inst.def else {
-        return Err(format!("{context}: unexpected non-item Into instance {:?}", inst.def));
+        return Err(format!("{context}: unexpected non-item forwarding instance {:?}", inst.def));
     };
     if impl_method_did.is_local() || Some(impl_method_did.krate) != sysroot_core_crate(tcx) {
         return Err(format!(
-            "{context}: non-core Into impl `{}` is unsupported",
+            "{context}: non-core forwarding impl `{}` is unsupported",
             tcx.def_path_str(impl_method_did)
         ));
     }
     let impl_did = tcx
         .impl_of_assoc(impl_method_did)
-        .ok_or_else(|| format!("{context}: resolved Into method lacks parent impl"))?;
-    if tcx.associated_item(impl_method_did).trait_item_def_id() != Some(into_method)
-        || tcx.impl_trait_header(impl_did).trait_ref.skip_binder().def_id != into_trait
+        .ok_or_else(|| format!("{context}: resolved forwarding method lacks parent impl"))?;
+    if tcx.associated_item(impl_method_did).trait_item_def_id() != Some(method)
+        || tcx.impl_trait_header(impl_did).trait_ref.skip_binder().def_id != blanket_trait
         || tcx.intrinsic(impl_method_did).is_some()
     {
-        return Err(format!("{context}: resolved method does not implement core::convert::Into"));
+        return Err(format!("{context}: resolved method does not implement the called trait"));
     }
-    // `#[track_caller]` is admitted: see `try_verify_sysroot_int_from_call`.
-    codegen_attrs_for_def(tcx, impl_method_did, true)?;
+    codegen_attrs_for_def(tcx, impl_method_did, admit_track_caller)?;
     let body = tcx.instance_mir(ty::InstanceKind::Item(impl_method_did));
     if body.arg_count != 1
         || body.tainted_by_errors.is_some()
@@ -384,7 +393,7 @@ fn verify_sysroot_into_forwarding<'tcx>(
     };
     check_call_source(*call_source)?;
     if matches!(unwind, mir::UnwindAction::Cleanup(_)) {
-        return Err(format!("{context}: unexpected cleanup unwind in forwarding Into"));
+        return Err(format!("{context}: unexpected cleanup unwind in forwarding impl"));
     }
     if !destination.projection.is_empty() || destination.local != mir::RETURN_PLACE {
         return Err(format!("{context}: forwarding Call destination is not _0"));
@@ -393,14 +402,14 @@ fn verify_sysroot_into_forwarding<'tcx>(
         return Err(format!("{context}: forwarding Call argument is not _1"));
     }
     let mir::Operand::Constant(const_op) = func else {
-        return Err(format!("{context}: indirect call in forwarding Into"));
+        return Err(format!("{context}: indirect call in forwarding impl"));
     };
     let ty::FnDef(inner_fn_did, inner_poly_args) = *const_op.const_.ty().kind() else {
-        return Err(format!("{context}: non-FnDef call in forwarding Into"));
+        return Err(format!("{context}: non-FnDef call in forwarding impl"));
     };
-    if tcx.trait_of_assoc(inner_fn_did) != Some(from_trait) {
+    if tcx.trait_of_assoc(inner_fn_did) != Some(target_trait) {
         return Err(format!(
-            "{context}: forwarding Into calls unexpected def `{}`",
+            "{context}: forwarding impl calls unexpected def `{}`",
             tcx.def_path_str(inner_fn_did)
         ));
     }
@@ -423,10 +432,10 @@ fn verify_sysroot_into_forwarding<'tcx>(
             typing_env,
             ty::EarlyBinder::bind(inner_poly_args).instantiate(tcx, inst.args),
         )
-        .map_err(|_| format!("{context}: failed to normalize forwarded From args"))?;
-    if inner_args != expected_from_args {
+        .map_err(|_| format!("{context}: failed to normalize forwarded args"))?;
+    if inner_args != expected_target_args {
         return Err(format!(
-            "{context}: forwarded From args {inner_args:?} disagree with {expected_from_args:?}"
+            "{context}: forwarded args {inner_args:?} disagree with {expected_target_args:?}"
         ));
     }
     Ok(inner_fn_did)

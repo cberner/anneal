@@ -2433,11 +2433,12 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .cellNew _ | .cellIntoInner _
               | .atomicNew _ | .atomicIntoInner _
               | .atomicFence | .atomicCompilerFence | .spinLoop
-              | .resultIsOk _ _ | .resultIsErr _ _
+              | .resultIsOk _ _ | .resultIsErr _ _ | .resultUnwrap _ _
               | .optionIsSome _
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
               | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _
               | .intToNeBytes _ _ | .intFromNeBytes _ _ | .intFrom _ _ _ _
+              | .intTryFrom _ _ _ _
               | .tryBranchResult _ _ | .tryBranchOption _
               | .fromResidualResult _ _ | .fromResidualOption _
               | .panicAbort | .vecNew _

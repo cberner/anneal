@@ -728,7 +728,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .simdGe ty =>
     tyDynTraitIdsAdmittedV2 vtables ty
   | .tryBranchResult ok err | .fromResidualResult ok err
-  | .resultIsOk ok err | .resultIsErr ok err =>
+  | .resultIsOk ok err | .resultIsErr ok err | .resultUnwrap ok err =>
     tyDynTraitIdsAdmittedV2 vtables ok && tyDynTraitIdsAdmittedV2 vtables err
   | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
@@ -748,7 +748,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .intToBeBytes _ _
   | .intFromBeBytes _ _ | .intToNeBytes _ _ | .intFromNeBytes _ _
-  | .intFrom _ _ _ _
+  | .intFrom _ _ _ _ | .intTryFrom _ _ _ _
   | .panicAbort | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone

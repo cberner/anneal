@@ -352,6 +352,149 @@ noncomputable def execIntFrom (srcWidth : IntWidth) (srcSigned : Bool)
       evalIntToIntCast (.scalar sv) (.int dstWidth dstSigned)
   | _ => .error .unsupported
 
+/-- Whether `core` implements the checked integer conversion
+`impl TryFrom<$source> for $target` with `type Error = TryFromIntError`, for
+`$source = .int srcWidth srcSigned` and `$target = .int dstWidth dstSigned`:
+the two types are distinct and have no lossless `From` impl
+(`intFromPairAdmitted`).
+
+The `impl_try_from_*!` invocations of
+`library/core/src/convert/num.rs:393-425,474-497` (`rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, the second range under
+`#[cfg(target_pointer_width = "64")]`) cover exactly these 97 ordered pairs
+of the 12 integer types. For the other 35 distinct pairs and the 12 reflexive
+ones, `try_from` is instead the blanket impl over `Into`, whose error type is
+`Infallible` (`library/core/src/convert/mod.rs:823-837`, same commit), and
+which this op does not model:
+
+> "impl<T, U> const TryFrom<U> for T
+> where
+>     U: [const] Into<T>,
+> {
+>     type Error = Infallible;"
+
+The capture resolves every call to its `core` impl and checks that impl's
+body, so a pair admitted here that `core` did not implement would never be
+emitted. -/
+noncomputable def intTryFromPairAdmitted (srcWidth : IntWidth)
+    (srcSigned : Bool) (dstWidth : IntWidth) (dstSigned : Bool) : Bool :=
+  !(IntWidth.beq srcWidth dstWidth && srcSigned == dstSigned) &&
+    !intFromPairAdmitted srcWidth srcSigned dstWidth dstSigned
+
+/-- Execute `<$target as TryFrom<$source>>::try_from` with
+`$source = .int srcWidth srcSigned` and `$target = .int dstWidth dstSigned`.
+`core` generates the body from one of four macros
+(`library/core/src/convert/num.rs:246-336`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), chosen by which bounds of
+`$target` a `$source` value can violate. Each quote below is the whole
+`try_from` of one macro.
+
+`impl_try_from_unbounded!`, introduced as "no possible bounds violation"
+(lines 258-260):
+
+> "fn try_from(value: $source) -> Result<Self, Self::Error> {
+>     Ok(value as Self)
+> }"
+
+`impl_try_from_lower_bounded!`, "only negative bounds" (lines 277-283):
+
+> "fn try_from(u: $source) -> Result<Self, Self::Error> {
+>     if u >= 0 {
+>         Ok(u as Self)
+>     } else {
+>         Err(TryFromIntError(IntErrorKind::NegOverflow))
+>     }
+> }"
+
+`impl_try_from_upper_bounded!`, "unsigned to signed (only positive bound)"
+(lines 300-306):
+
+> "fn try_from(u: $source) -> Result<Self, Self::Error> {
+>     if u > (Self::MAX as $source) {
+>         Err(TryFromIntError(IntErrorKind::PosOverflow))
+>     } else {
+>         Ok(u as Self)
+>     }
+> }"
+
+`impl_try_from_both_bounded!`, "all other cases" (lines 323-333):
+
+> "fn try_from(u: $source) -> Result<Self, Self::Error> {
+>     let min = Self::MIN as $source;
+>     let max = Self::MAX as $source;
+>     if u < min {
+>         Err(TryFromIntError(IntErrorKind::NegOverflow))
+>     } else if u > max {
+>         Err(TryFromIntError(IntErrorKind::PosOverflow))
+>     } else {
+>         Ok(u as Self)
+>     }
+> }"
+
+Each macro omits only a comparison that no `$source` value can satisfy, so
+all four compute one function of the source value `x = decodeScalar sv`:
+`Err(NegOverflow)` when `x < $target::MIN`, `Err(PosOverflow)` when
+`x > $target::MAX`, and otherwise `Ok(x as $target)`, an `IntToInt` cast
+(`evalIntToIntCast`) that keeps the value. The capture checks, for each pair
+it emits, that the `core` body has the comparisons this function implies.
+
+The result type `dstTy` must be the capture of
+`Result<$target, TryFromIntError>`: a payload enum with variants `Ok` (index
+`0`, one field `$target`) and `Err` (index `1`, one field
+`TryFromIntError`), where `TryFromIntError` is a struct whose one field is the
+fieldless enum `IntErrorKind` (`library/core/src/num/error.rs:9-10,93-129`,
+same commit; each `...` stands for the comments and the stability attribute
+of the variant after it):
+
+> "#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+> pub struct TryFromIntError(pub(crate) IntErrorKind);"
+
+> "pub enum IntErrorKind {
+>     ...
+>     Empty,
+>     ...
+>     InvalidDigit,
+>     ...
+>     PosOverflow,
+>     ...
+>     NegOverflow,
+>     ...
+>     Zero,
+>     ...
+>     NotAPowerOfTwo,
+> }"
+
+`IntErrorKind` has six variants with the default discriminants `0` to `5`,
+so `PosOverflow` is variant `2` and `NegOverflow` is variant `3`. An
+unadmitted pair (`intTryFromPairAdmitted`), an argument that is not a
+well-formed scalar of exactly type `$source`, or a destination type of any
+other shape fails closed with `.unsupported`. -/
+noncomputable def execIntTryFrom (srcWidth : IntWidth) (srcSigned : Bool)
+    (dstWidth : IntWidth) (dstSigned : Bool) (args : List (MirTy × Val))
+    (dstTy : MirTy) : Except FaultKind Val :=
+  match args, dstTy with
+  | [(.int argW argS, .scalar sv)],
+      .adtEnum _ [.struct_ _ [.int okW okS],
+        .struct_ _ [.struct_ _ [.enum ety]]] =>
+    if !intTryFromPairAdmitted srcWidth srcSigned dstWidth dstSigned ||
+        !IntWidth.beq argW srcWidth || argS != srcSigned ||
+        !IntWidth.beq sv.width srcWidth || sv.signed != srcSigned || !sv.wf ||
+        !IntWidth.beq okW dstWidth || okS != dstSigned ||
+        !enumAdmitted ety ||
+        !natListBeq ety.discriminants [0, 1, 2, 3, 4, 5] then
+      .error .unsupported
+    else if decide (decodeScalar sv <
+        (if dstSigned then signedMinInt dstWidth else 0)) then
+      .ok (.adtVal 1 (.tuple [.tuple [.enumVal ety 3]]))
+    else if decide ((if dstSigned then signedMaxInt dstWidth
+        else unsignedMaxInt dstWidth) < decodeScalar sv) then
+      .ok (.adtVal 1 (.tuple [.tuple [.enumVal ety 2]]))
+    else
+      match evalIntToIntCast (.scalar sv) (.int dstWidth dstSigned) with
+      | .ok v => .ok (.adtVal 0 (.tuple [v]))
+      | .error k => .error k
+  | _, _ => .error .unsupported
+
 /-- Whether the thin (or slice data) pointer `p` is null, decided as
 `.ptrIsNull` decides it in `execCoreCallOp`: a provenance-free pointer is null
 iff its offset is `0`; a pointer in bounds or one past the end of a known
@@ -735,6 +878,11 @@ signature, and any mismatch is `.unsupported`.
 - `.intFrom`: the lossless integer conversion
   `<$large as From<$small>>::from` (`execIntFrom`), an `IntToInt` cast of the
   argument for the pairs that `intFromPairAdmitted` admits.
+- `.intTryFrom`: the checked integer conversion
+  `<$target as TryFrom<$source>>::try_from` (`execIntTryFrom`), `Ok` of the
+  `IntToInt` cast of an argument in the range of `$target` and otherwise
+  `Err(TryFromIntError(_))`, for the pairs that `intTryFromPairAdmitted`
+  admits.
 - `.memSizeOf`: returns `lay.size` from `layoutOfTyV2 ty` for sized Profile v2
   types, matching `library/core/src/mem/mod.rs:373-375` (same pin). A size of
   `isize::MAX + 1` bytes or more, which `rustc`'s layout computation rejects,
@@ -1158,6 +1306,7 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
   | .intFromNeBytes w s, args =>
     execIntFromBytes profileV2TargetEndian w s args dstTy
   | .intFrom sw ss dw ds, args => execIntFrom sw ss dw ds args dstTy
+  | .intTryFrom sw ss dw ds, args => execIntTryFrom sw ss dw ds args dstTy
   | .memSizeOf ty, [] =>
     if !MirTy.beq dstTy (.int .isize false) || isUnsizedTy ty ||
         !isSupportedV2LocalTy ty then
@@ -1588,7 +1737,8 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
 /-- Execute any `CoreCallOp` in Profile v2, threading updated `MemoryState`
 for memory-mutating core contracts (`CoreContracts`) while delegating
 slice, raw-pointer, integer byte-conversion, lossless integer `From`,
-equality, and `size_of` primitives to `execCoreCallOp`. The diverging
+checked integer `TryFrom`, equality, and `size_of` primitives to
+`execCoreCallOp`. The diverging
 `.panicAbort` never returns, so a returning call fails closed with
 `.unsupported` (`evalTerminatorV2` handles its `target = none` form).
 Exhaustive matching over `CoreCallOp` ensures new constructors cannot silently
@@ -1607,7 +1757,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .ptrByteSub _ _ | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
   | .ptrWrappingByteSub _ _
   | .intToBeBytes _ _ | .intFromBeBytes _ _ | .intToNeBytes _ _
-  | .intFromNeBytes _ _ | .intFrom _ _ _ _
+  | .intFromNeBytes _ _ | .intFrom _ _ _ _ | .intTryFrom _ _ _ _
   | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
   | .strAsBytes
   | .ptrCast _
@@ -1663,7 +1813,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .unsafeCellNew _ | .unsafeCellGet _ | .unsafeCellRawGet _
   | .unsafeCellGetMut _ | .unsafeCellIntoInner _
   | .atomicNew _ | .atomicAsPtr _ | .atomicGetMut _ | .atomicIntoInner _
-  | .spinLoop | .resultIsOk _ _ | .resultIsErr _ _ =>
+  | .spinLoop | .resultIsOk _ _ | .resultIsErr _ _ | .resultUnwrap _ _ =>
     execCoreContractOpOutcome m op args dstTy
   | .maybeUninitWrite ty =>
     match args with
@@ -1761,8 +1911,9 @@ noncomputable def validatePanicAbortArgs (m : MemoryState) :
 Heap-allocating contracts go through `execAllocCoreCallOutcome` and every other
 op through `execCoreCallWithMemOutcome`. Safe unconditional panics (`Vec`
 indexing out of bounds, `Vec` capacity overflow, out-of-bounds slice and array
-ranges, `split_at` past length, and `Option::unwrap` on `None`) return
-`.panicked` for `evalTerminatorV2` to dispatch via `evalCorePanicAbort`. -/
+ranges, `split_at` past length, `Option::unwrap` on `None`, and
+`Result::unwrap` on `Err`) return `.panicked` for `evalTerminatorV2` to
+dispatch via `evalCorePanicAbort`. -/
 noncomputable def execCoreCallOpWithMemOutcome (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     CoreCallOutcome :=
@@ -1872,7 +2023,8 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .numWrappingShr _ _ | .numLeadingZeros _ _ | .numCountOnes _ _
   | .numTrailingZeros _ _ | .numCountZeros _ _ | .numSwapBytes _ _
   | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
-  | .numFromBe _ _ | .intFrom _ _ _ _ | .numNextPowerOfTwo _ _
+  | .numFromBe _ _ | .intFrom _ _ _ _ | .intTryFrom _ _ _ _
+  | .resultUnwrap _ _ | .numNextPowerOfTwo _ _
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memSizeOf _ | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .optionUnwrap _

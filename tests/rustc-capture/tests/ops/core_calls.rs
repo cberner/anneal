@@ -1388,10 +1388,278 @@ fn profile_v2_refuses_unmodeled_from_and_into_conversions() {
               pub fn selected(x: u8) -> W { x.into() }\n",
             "unsupported core/alloc call `<T as core::convert::Into<U>>::into`",
         ),
+    ];
+    for (name, source, expected) in refused_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure.to_string().contains(expected),
+            "{name}: expected {expected:?}, got {failure}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+/// The 97 pairs of distinct primitive integer types without a lossless
+/// `From` impl: the pairs that the `impl_try_from_*!` macros instantiate on a
+/// 64-bit target.
+fn checked_int_try_from_pairs() -> Vec<(&'static str, &'static str)> {
+    const INT_TYS: [&str; 12] =
+        ["u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize"];
+    let mut pairs = Vec::new();
+    for src in INT_TYS {
+        for dst in INT_TYS {
+            if src != dst && !LOSSLESS_INT_FROM_PAIRS.contains(&(src, dst)) {
+                pairs.push((src, dst));
+            }
+        }
+    }
+    assert_eq!(pairs.len(), 97);
+    pairs
+}
+
+#[test]
+fn profile_v2_captures_checked_int_try_from_and_try_into_all_pairs() {
+    // Every `impl_try_from_*!` integer pair, called through `TryFrom::try_from`
+    // and through the `TryInto` blanket impl that forwards to it.
+    let pairs = checked_int_try_from_pairs();
+    let mut src = String::from("use core::num::TryFromIntError as E;\n");
+    for (from, to) in &pairs {
+        src.push_str(&format!(
+            "pub fn tf_{from}_{to}(x: {from}) -> Result<{to}, E> {{ {to}::try_from(x) }}\n\
+             pub fn ti_{from}_{to}(x: {from}) -> Result<{to}, E> {{ x.try_into() }}\n"
+        ));
+    }
+    let fixture = Capture::new(src.as_bytes());
+    // Keep the 194 bodies in one `Captured.lean` so the counts below see all.
+    let out =
+        fixture.command().args(["--scope=crate", "--shard-min-bodies=400"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "checked integer TryFrom/TryInto should capture for every impl_try_from! pair:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = fixture.lean_source();
+    for (from, to) in &pairs {
+        let (src_width, src_signed) = lean_int_width_and_signed(from);
+        let (dst_width, dst_signed) = lean_int_width_and_signed(to);
+        let needle = format!(
+            "(Trusted.MirAst.CoreCallOp.intTryFrom Trusted.MirAst.IntWidth.{src_width} \
+             {src_signed} Trusted.MirAst.IntWidth.{dst_width} {dst_signed})"
+        );
+        assert_eq!(
+            lean.matches(&needle).count(),
+            2,
+            "expected one TryFrom and one TryInto call as {needle:?} in:\n{lean}"
+        );
+    }
+    assert_eq!(
+        lean.matches("Trusted.MirAst.CoreCallOp.intTryFrom ").count(),
+        2 * pairs.len(),
+        "{lean}"
+    );
+    assert_eq!(lean.matches("Trusted.MirAst.CoreCallOp.intFrom ").count(), 0, "{lean}");
+}
+
+#[test]
+fn profile_v2_captures_result_unwrap_of_checked_int_conversions() {
+    // `Result<_, TryFromIntError>::unwrap` after a checked conversion, as
+    // `try_from(..).unwrap()` and as `try_into().unwrap()`, with the
+    // conversion result also consumed by `is_ok`, `is_err`, `?` and `match`.
+    let fixture = Capture::new(
+        b"use core::num::TryFromIntError;\n\
+          pub fn narrow(x: u128) -> u64 { u64::try_from(x).unwrap() }\n\
+          pub fn narrow_into(x: u128) -> u64 { x.try_into().unwrap() }\n\
+          pub fn high_half(y: u128) -> u64 { (y >> 64).try_into().unwrap() }\n\
+          pub fn to_i8(x: usize) -> i8 { i8::try_from(x).unwrap() }\n\
+          pub fn fits(x: i64) -> bool { u32::try_from(x).is_ok() }\n\
+          pub fn overflows(x: i8) -> bool { u8::try_from(x).is_err() }\n\
+          pub fn question(x: i64) -> Result<u32, TryFromIntError> {\n\
+              let v = u32::try_from(x)?;\n\
+              Ok(v)\n\
+          }\n\
+          pub fn matched(x: i64) -> u32 {\n\
+              match u32::try_from(x) {\n\
+                  Ok(v) => v,\n\
+                  Err(_) => 0,\n\
+              }\n\
+          }\n\
+          pub struct W(pub u8);\n\
+          pub fn unwrap_struct(r: Result<W, TryFromIntError>) -> W { r.unwrap() }\n",
+    );
+    let out =
+        fixture.command().args(["--scope=crate", "--shard-min-bodies=100"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "Result::unwrap of a checked integer conversion should capture:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = fixture.lean_source();
+    let u128_to_u64 = "(Trusted.MirAst.CoreCallOp.intTryFrom Trusted.MirAst.IntWidth.i128 false \
+                       Trusted.MirAst.IntWidth.i64 false)";
+    assert_eq!(lean.matches(u128_to_u64).count(), 3, "{lean}");
+    assert_eq!(lean.matches("Trusted.MirAst.CoreCallOp.intTryFrom ").count(), 8, "{lean}");
+    let unwrap_u64 = "(Trusted.MirAst.CoreCallOp.resultUnwrap \
+                      (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i64 false) ";
+    assert_eq!(lean.matches(unwrap_u64).count(), 3, "{lean}");
+    let unwrap_i8 = "(Trusted.MirAst.CoreCallOp.resultUnwrap \
+                     (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i8 true) ";
+    assert_eq!(lean.matches(unwrap_i8).count(), 1, "{lean}");
+    assert_eq!(lean.matches("Trusted.MirAst.CoreCallOp.resultUnwrap ").count(), 5, "{lean}");
+    assert_eq!(lean.matches("Trusted.MirAst.CoreCallOp.resultIsOk ").count(), 1, "{lean}");
+    assert_eq!(lean.matches("Trusted.MirAst.CoreCallOp.resultIsErr ").count(), 1, "{lean}");
+}
+
+#[test]
+fn profile_v2_keeps_crate_local_try_from_impls_as_ordinary_calls() {
+    // A crate-local `TryFrom` impl taking an integer is not a sysroot
+    // conversion: it stays an ordinary call to the captured impl body.
+    let fixture = Capture::new(
+        b"pub struct W(pub u8);\n\
+          impl TryFrom<u16> for W {\n\
+              type Error = core::num::TryFromIntError;\n\
+              fn try_from(x: u16) -> Result<W, Self::Error> {\n\
+                  match u8::try_from(x) {\n\
+                      Ok(v) => Ok(W(v)),\n\
+                      Err(e) => Err(e),\n\
+                  }\n\
+              }\n\
+          }\n\
+          pub fn wrap(x: u16) -> bool { W::try_from(x).is_ok() }\n",
+    );
+    let out = fixture.command().args(["--scope=crate"]).output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    assert_eq!(lean.matches("Trusted.MirAst.CoreCallOp.intTryFrom ").count(), 1, "{lean}");
+    assert!(lean.contains("(Trusted.MirAst.TerminatorKind.call\n"), "{lean}");
+}
+
+#[test]
+fn profile_v2_refuses_unmodeled_try_from_and_result_unwrap_calls() {
+    let refused_cases: &[(&str, &[u8], &str)] = &[
+        // A lossless or reflexive pair resolves to the blanket
+        // `impl<T, U: Into<T>> TryFrom<U> for T` with `Error = Infallible`.
         (
-            "try_from",
-            b"pub fn selected(x: u128) -> bool { u64::try_from(x).is_ok() }\n",
-            "unsupported",
+            "lossless_try_from",
+            b"pub fn selected(x: u8) -> bool { u16::try_from(x).is_ok() }\n",
+            "unsupported core/alloc call `<T as core::convert::TryFrom<U>>::try_from`",
+        ),
+        (
+            "identity_try_from",
+            b"pub fn selected(x: u64) -> bool { u64::try_from(x).is_ok() }\n",
+            "unsupported core/alloc call `<T as core::convert::TryFrom<U>>::try_from`",
+        ),
+        (
+            "lossless_try_into",
+            b"pub fn selected(x: u8) -> bool {\n\
+                  let r: Result<u16, _> = x.try_into();\n\
+                  r.is_ok()\n\
+              }\n",
+            "unsupported core/alloc call `<T as core::convert::TryInto<U>>::try_into`",
+        ),
+        (
+            "bool_try_from",
+            b"pub fn selected(x: u8) -> bool { bool::try_from(x).is_ok() }\n",
+            "unsupported core/alloc call `core::convert::num::<impl \
+             core::convert::TryFrom<u8> for bool>::try_from`",
+        ),
+        (
+            "char_try_from",
+            b"pub fn selected(x: u32) -> bool { char::try_from(x).is_ok() }\n",
+            "unsupported type: std::char::CharTryFromError",
+        ),
+        (
+            "u8_try_from_char",
+            b"pub fn selected(x: char) -> bool { u8::try_from(x).is_ok() }\n",
+            "unsupported type: std::char::TryFromCharError",
+        ),
+        (
+            "nonzero_try_from",
+            b"pub fn selected(x: u8) -> bool {\n\
+                  core::num::NonZero::<u8>::try_from(x).is_ok()\n\
+              }\n",
+            "unsupported core/alloc call `core::convert::num::<impl \
+             core::convert::TryFrom<u8> for core::num::nonzero::NonZero<u8>>::try_from`",
+        ),
+        (
+            "try_into_local_type",
+            b"pub struct W(pub u8);\n\
+              impl TryFrom<u16> for W {\n\
+                  type Error = core::num::TryFromIntError;\n\
+                  fn try_from(x: u16) -> Result<W, Self::Error> {\n\
+                      match u8::try_from(x) {\n\
+                          Ok(v) => Ok(W(v)),\n\
+                          Err(e) => Err(e),\n\
+                      }\n\
+                  }\n\
+              }\n\
+              pub fn selected(x: u16) -> bool {\n\
+                  let r: Result<W, _> = x.try_into();\n\
+                  r.is_ok()\n\
+              }\n",
+            "unsupported core/alloc call `<T as core::convert::TryInto<U>>::try_into`",
+        ),
+        // `unwrap` formats the error with its `Debug` impl before panicking;
+        // only `TryFromIntError` is admitted.
+        (
+            "unwrap_int_error",
+            b"pub fn selected(r: Result<u8, u8>) -> u8 { r.unwrap() }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
+             `Result<u8, u8>`",
+        ),
+        (
+            "unwrap_unit_error",
+            b"pub fn selected(r: Result<u8, ()>) -> u8 { r.unwrap() }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
+             `Result<u8, ()>`",
+        ),
+        // A crate-local error with the layout of `TryFromIntError`, a struct
+        // of one six-variant fieldless enum, has its own `Debug` impl.
+        (
+            "unwrap_lookalike_error",
+            b"#[derive(Debug)]\n\
+              pub enum Kind { A, B, C, D, E, F }\n\
+              #[derive(Debug)]\n\
+              pub struct LocalError(pub Kind);\n\
+              pub fn selected(r: Result<u8, LocalError>) -> u8 { r.unwrap() }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
+             `Result<u8, LocalError>`",
+        ),
+        (
+            "unwrap_reference",
+            b"pub fn selected(r: Result<&u8, core::num::TryFromIntError>) -> &u8 {\n\
+                  r.unwrap()\n\
+              }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
+             `Result<&",
+        ),
+        (
+            "expect",
+            b"pub fn selected(x: u128) -> u64 { u64::try_from(x).expect(\"fits\") }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::expect`",
+        ),
+        (
+            "unwrap_err",
+            b"pub fn selected(x: u128) -> bool {\n\
+                  let _e = u64::try_from(x).unwrap_err();\n\
+                  true\n\
+              }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap_err`",
+        ),
+        (
+            "unwrap_or",
+            b"pub fn selected(x: u128) -> u64 { u64::try_from(x).unwrap_or(0) }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap_or`",
+        ),
+        (
+            "ok",
+            b"pub fn selected(x: u128) -> bool { u64::try_from(x).ok().is_some() }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::ok`",
         ),
     ];
     for (name, source, expected) in refused_cases {

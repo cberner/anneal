@@ -1225,6 +1225,9 @@ pub fn ok_mem_swap_owned(x: &mut u32, y: &mut u32, v1: &mut Vec<u8>, v2: &mut Ve
 pub fn ok_int_from_into(a: u8, b: u32, c: i16, d: u64) -> (u64, i128, isize, usize, u128) { (u64::from(b), i128::from(d), isize::from(c), a.into(), d.into()) }
 pub fn bad_int_from_identity(a: u64) -> u64 { u64::from(a) } pub fn bad_int_from_bool(a: bool) -> u8 { u8::from(a) }
 pub fn bad_int_into_float(a: u32) -> f64 { a.into() } pub fn bad_int_from_char(a: char) -> u32 { u32::from(a) }
+pub fn ok_int_try_from_into(a: u128, b: i64, c: usize, d: i8) -> (u64, u8, i32, Result<u8, core::num::TryFromIntError>) { (u64::try_from(a).unwrap(), b.try_into().unwrap(), i32::try_from(c).unwrap(), u8::try_from(d)) }
+pub fn bad_int_try_from_lossless(a: u8) -> bool { u16::try_from(a).is_ok() } pub fn bad_int_try_from_identity(a: u64) -> bool { u64::try_from(a).is_ok() }
+pub fn bad_int_try_into_lossless(a: u8) -> bool { let r: Result<u16, _> = a.try_into(); r.is_ok() } pub fn bad_result_unwrap_other(a: Result<u8, u8>) -> u8 { a.unwrap() }
 pub fn bad_char_ord_cmp(a: &char, b: &char) -> core::cmp::Ordering { core::cmp::Ord::cmp(a, b) }
 pub fn bad_char_ord_min(a: char, b: char) -> char { a.min(b) }
 pub fn bad_bool_ord_clamp(a: bool, lo: bool, hi: bool) -> bool { a.clamp(lo, hi) }
@@ -1263,7 +1266,7 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_cast_str ok_raw_slice_len ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_from_into ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_maybe_uninit_as_ptr ok_maybe_uninit_ops ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call ok_replace_uninhabited_enum ok_replace_uninhabited_res bad_unsafe_call bad_fnptr_call".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_cast_str ok_raw_slice_len ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_from_into ok_int_try_from_into ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_maybe_uninit_as_ptr ok_maybe_uninit_ops ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call ok_replace_uninhabited_enum ok_replace_uninhabited_res bad_unsafe_call bad_fnptr_call".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     assert!(get("bad_unsafe_call").transitive_admissible, "{:?}", get("bad_unsafe_call"));
@@ -1419,6 +1422,8 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
         ),
         (eb, "bad_empty_ne bad_empty_ref_eq bad_empty_ref_ne bad_empty_lt"),
         (eb, "bad_int_from_identity bad_int_from_bool bad_int_into_float bad_int_from_char"),
+        (eb, "bad_int_try_from_lossless bad_int_try_from_identity bad_int_try_into_lossless"),
+        (eb, "bad_result_unwrap_other"),
         (eb, "bad_empty_opt_is_none bad_replace_uninhabited_range"),
     ] {
         assert!(ns.split_whitespace().all(|n| has(&get(n).direct_blockers, b)), "{b}");

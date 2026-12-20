@@ -389,7 +389,7 @@ matching `projectValFieldV2`. -/
   | .numLeadingZeros _ _ | .numCountOnes _ _
   | .numTrailingZeros _ _ | .numCountZeros _ _ | .numSwapBytes _ _
   | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
-  | .numFromBe _ _ | .intFrom _ _ _ _
+  | .numFromBe _ _ | .intFrom _ _ _ _ | .intTryFrom _ _ _ _
   | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
   | .memReplace _
@@ -447,7 +447,7 @@ matching `projectValFieldV2`. -/
   | .atomicFetchOr _ | .atomicFetchXor _ | .atomicFetchMax _
   | .atomicFetchMin _ | .atomicAsPtr _ | .atomicGetMut _ | .atomicIntoInner _
   | .atomicFence | .atomicCompilerFence | .spinLoop
-  | .resultIsOk _ _ | .resultIsErr _ _
+  | .resultIsOk _ _ | .resultIsErr _ _ | .resultUnwrap _ _
   | .cellNew _ | .cellAsPtr _ | .cellGet _ | .cellSet _
   | .cellReplace _ | .cellGetMut _ | .cellIntoInner _
   | .maybeUninitUninit _ | .maybeUninitNew _ | .maybeUninitZeroed _
@@ -650,7 +650,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .numLeadingZeros _ _ | .numCountOnes _ _
   | .numTrailingZeros _ _ | .numCountZeros _ _ | .numSwapBytes _ _
   | .numReverseBits _ _ | .numToLe _ _ | .numFromLe _ _ | .numToBe _ _
-  | .numFromBe _ _ | .intFrom _ _ _ _
+  | .numFromBe _ _ | .intFrom _ _ _ _ | .intTryFrom _ _ _ _
   | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
   | .memReplace _ | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
@@ -690,7 +690,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .atomicFetchOr _ | .atomicFetchXor _ | .atomicFetchMax _
   | .atomicFetchMin _ | .atomicAsPtr _ | .atomicGetMut _ | .atomicIntoInner _
   | .atomicFence | .atomicCompilerFence | .spinLoop
-  | .resultIsOk _ _ | .resultIsErr _ _
+  | .resultIsOk _ _ | .resultIsErr _ _ | .resultUnwrap _ _
   | .cellNew _ | .cellAsPtr _ | .cellGet _ | .cellSet _
   | .cellReplace _ | .cellGetMut _ | .cellIntoInner _
   | .maybeUninitUninit _ | .maybeUninitNew _ | .maybeUninitZeroed _

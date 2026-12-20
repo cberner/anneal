@@ -17,7 +17,7 @@ use crate::extract::types::{current_aliasing_mode, ty, ty_in, ty_nested};
 use crate::ir::{self, IntTy, IntWidth};
 
 use super::{
-    core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call,
+    core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_int_try_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call,
 };
 
 /// Verify that `rustc`'s computed layout for `raw_ty` is sized and agrees in
@@ -263,7 +263,8 @@ fn try_maybe_uninit_core_call_op<'tcx>(
     verify_v2_layout_matches(tcx, typing_env, "MaybeUninit", inner_raw, &inner_ty, "inner")?;
     Ok(Some(make(inner_ty)))
 }
-/// and `core::result::Result::{is_ok, is_err}` into [`ir::CoreCallOp`].
+/// and `core::result::Result::{is_ok, is_err, unwrap}` into
+/// [`ir::CoreCallOp`].
 /// Atomic operations and fences are admitted only under `--concurrent`
 /// (`AliasingMode::ConcurrentV2`).
 fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
@@ -364,6 +365,32 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
         };
         return Ok(Some(op));
     }
+    // `Result::unwrap` panics on `Err(e)` through `unwrap_failed(msg, &e)`,
+    // which formats `e` with `<E as fmt::Debug>::fmt` into the panic message.
+    // The model runs no formatting code, so `E` must be a type whose `Debug`
+    // impl is a `core` derive on plain data, which has no effect a program
+    // can observe: `core::num::TryFromIntError`.
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/result.rs#L1224-L1235
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/result.rs#L1867-L1873
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/error.rs#L7-L10
+    if adt_args.len() == 2
+        && core_def_path(tcx, adt.did()).as_deref() == Some("core::result::Result")
+        && name == "unwrap"
+    {
+        let (ok_raw, err_raw) = (adt_args.type_at(0), adt_args.type_at(1));
+        let err_debug_modeled = matches!(err_raw.kind(), ty::Adt(err_adt, _)
+            if core_def_path(tcx, err_adt.did()).as_deref()
+                == Some("core::num::error::TryFromIntError"));
+        let ok_ty = ty(tcx, ok_raw)?;
+        let err_ty = ty(tcx, err_raw)?;
+        if !err_debug_modeled || !ok_ty.is_supported_v2_data() || !err_ty.is_supported_v2_data() {
+            return Err(format!(
+                "unsupported core/alloc call `{path}` on `Result<{ok_raw:?}, {err_raw:?}>`: only \
+                 a `core::num::TryFromIntError` error over plain data is modeled"
+            ));
+        }
+        return Ok(Some(ir::CoreCallOp::ResultUnwrap { ok_ty, err_ty }));
+    }
     Ok(None)
 }
 
@@ -420,6 +447,12 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
 ///   `<$large as core::convert::From<$small>>::from` and
 ///   `<$small as core::convert::Into<$large>>::into`
 ///   ([`try_verify_sysroot_int_from_call`]);
+/// - the checked integer conversions
+///   `<$target as core::convert::TryFrom<$source>>::try_from` and
+///   `<$source as core::convert::TryInto<$target>>::try_into`
+///   ([`try_verify_sysroot_int_try_from_call`]), and
+///   `core::result::Result::<T, core::num::TryFromIntError>::unwrap` on
+///   their results;
 /// - `core::cmp::{min, max}` and `core::cmp::Ord::{min, max, clamp}` on
 ///   primitive integers, `core::mem::{replace, swap}`,
 ///   `core::mem::size_of` (sized Profile v2 layout types),
@@ -485,6 +518,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         return Ok(op);
     }
     if let Some(op) = try_verify_sysroot_int_from_call(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
+    if let Some(op) = try_verify_sysroot_int_try_from_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
     if let Some(op) = try_verify_sysroot_partial_eq_call(tcx, typing_env, def_id, fn_args)? {

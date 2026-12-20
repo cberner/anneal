@@ -374,6 +374,36 @@ fn core_int_from_op(path: &str, gargs: ty::GenericArgsRef<'_>) -> Option<(&'stat
     is_lossless_int_from(src, dst).then_some((SC, false))
 }
 
+/// Classify a checked integer `TryFrom::try_from` call, or a
+/// `TryInto::try_into` call that the blanket
+/// `impl<T, U: TryFrom<T>> TryInto<U> for T` forwards to one (capture's
+/// `CoreCallOp::IntTryFrom`). Mirrors capture's
+/// `IntTy::checked_try_from_admitted`: two distinct primitive integer types
+/// with no lossless `From` impl, which are the pairs the `impl_try_from_*!`
+/// macros instantiate in `library/core/src/convert/num.rs` on a 64-bit
+/// target.
+fn core_int_try_from_op(path: &str, gargs: ty::GenericArgsRef<'_>) -> Option<(&'static str, bool)> {
+    const SC: &str = "term_call_core_scalar_cmp_mem_option";
+    const INTS: [&str; 12] =
+        ["u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize"];
+    let int_name = |i: usize| match *gargs.get(i)?.as_type()?.kind() {
+        ty::Int(t) => Some(t.name_str()),
+        ty::Uint(t) => Some(t.name_str()),
+        _ => None,
+    };
+    let (src, dst) = if path == "<T as core::convert::TryInto<U>>::try_into" {
+        (int_name(0)?, int_name(1)?)
+    } else {
+        let rest = path.strip_prefix("core::convert::num::")?;
+        let rest = rest.strip_prefix("ptr_try_from_impls::").unwrap_or(rest);
+        let (src, rest) =
+            rest.strip_prefix("<impl core::convert::TryFrom<")?.split_once("> for ")?;
+        (src, rest.strip_suffix(">::try_from")?)
+    };
+    (INTS.contains(&src) && INTS.contains(&dst) && src != dst && !is_lossless_int_from(src, dst))
+        .then_some((SC, false))
+}
+
 fn core_call_supported<'tcx>(
     tcx: TyCtxt<'tcx>,
     tenv: TypingEnv<'tcx>,
@@ -621,6 +651,9 @@ fn core_non_ptr_call_supported<'tcx>(
     if let Some(res) = core_int_from_op(path, gargs) {
         return Some(res);
     }
+    if let Some(res) = core_int_try_from_op(path, gargs) {
+        return Some(res);
+    }
     if let Some(res) = maybe_uninit_call(tcx, def, gargs) {
         return res;
     }
@@ -864,6 +897,16 @@ fn core_non_ptr_call_supported<'tcx>(
         "core::option::Option::<T>::unwrap" => {
             let _ = ta(0)?;
             Some((SC, false))
+        }
+        // Capture's `CoreCallOp::ResultUnwrap`: only `TryFromIntError`
+        // errors are admitted. The `Ok` type is restricted to the integers
+        // that `IntTryFrom` produces, which under-reports capture's
+        // plain-data admission but never over-reports it.
+        "core::result::Result::<T, E>::unwrap" => {
+            let err = ta(1)?;
+            let err_ok = matches!(*err.kind(), ty::Adt(adt, args)
+                if classify::is_core_try_from_int_error(tcx, err, adt, args));
+            (matches!(ta(0)?.kind(), ty::Int(_) | ty::Uint(_)) && err_ok).then_some((SC, false))
         }
         "core::num::nonzero::NonZero::<T>::get"
         | "core::num::NonZero::<T>::get"

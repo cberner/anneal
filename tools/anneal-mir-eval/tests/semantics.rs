@@ -5031,6 +5031,21 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
             Some(V1_TERMINATOR),
         ),
         (
+            "CoreCallOp::IntTryFrom",
+            core_call(CoreCallOp::IntTryFrom {
+                src: IntTy { width: IntWidth::I16, signed: false },
+                dst: IntTy { width: IntWidth::I8, signed: false },
+            }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::ResultUnwrap",
+            core_call(CoreCallOp::ResultUnwrap { ok_ty: U8_TY, err_ty: U8_TY }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
             "CoreCallOp::ArrayEq",
             core_call(CoreCallOp::ArrayEq { elem: U8_TY, len: 1 }),
             CORE_CALL,

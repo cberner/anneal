@@ -1195,6 +1195,56 @@ pub(super) fn ty_in<'tcx>(
                 )),
             }
         }
+        // `core::num::IntErrorKind`, the fieldless enum inside
+        // `core::num::TryFromIntError`, pinned to the authenticated sysroot
+        // `core` crate. `Trusted.MirSemantics.execIntTryFrom` builds its
+        // `PosOverflow` (variant 2) and `NegOverflow` (variant 3) values, so
+        // the six variants must have the default discriminants `0` to `5`.
+        // `library/core/src/num/error.rs:91-129`, `rust-lang/rust`
+        // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`.
+        ty::Adt(adt, args)
+            if args.is_empty()
+                && adt.is_enum()
+                && core_def_path(tcx, adt.did()).as_deref()
+                    == Some("core::num::error::IntErrorKind") =>
+        {
+            let ety = fieldless_enum_ty(tcx, t, adt, std_adt_id(t))?.as_sysroot();
+            if ety.discriminants() != [0, 1, 2, 3, 4, 5] {
+                return Err(format!(
+                    "unexpected core::num::IntErrorKind discriminants: {:?}",
+                    ety.discriminants()
+                ));
+            }
+            Ok(ir::Ty::Enum(ety))
+        }
+        // `core::num::TryFromIntError`, the error of the checked integer
+        // conversions (`pub struct TryFromIntError(pub(crate) IntErrorKind);`),
+        // pinned to the authenticated sysroot `core` crate and lowered to a
+        // layout-verified synthetic struct whose one field is its
+        // `IntErrorKind`.
+        // `library/core/src/num/error.rs:9-10`, `rust-lang/rust`
+        // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`.
+        ty::Adt(adt, args)
+            if args.is_empty()
+                && adt.is_struct()
+                && core_def_path(tcx, adt.did()).as_deref()
+                    == Some("core::num::error::TryFromIntError") =>
+        {
+            let sty = struct_ty_with_args(
+                tcx,
+                t,
+                adt,
+                args,
+                StructIdentity::Synthetic(std_adt_key(t)),
+                visiting,
+            )?;
+            if !sty.is_try_from_int_error() || sty.v2_layout() != Some((1, 0)) {
+                return Err(format!(
+                    "core::num::TryFromIntError is not a 1-byte struct of one IntErrorKind: {t:?}"
+                ));
+            }
+            Ok(sty)
+        }
         // `core::convert::Infallible`, the empty enum in `?`'s residuals
         // `Result<Infallible, E>` and `Option<Infallible>`, has no values, as
         // `!` has none.

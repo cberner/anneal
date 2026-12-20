@@ -355,6 +355,26 @@ pub(super) fn is_core_fmt_error<'tcx>(
             .is_ok_and(|l| !l.is_unsized() && l.size.bytes() == 0 && l.align.abi.bytes() == 1)
 }
 
+/// Mirrors capture's admission of `core::num::TryFromIntError`: a one-byte
+/// sysroot struct whose only field is the fieldless `IntErrorKind`.
+pub(super) fn is_core_try_from_int_error<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+) -> bool {
+    !adt.did().is_local()
+        && Some(adt.did().krate) == ctfe::sysroot_core_crate(tcx)
+        && adt.is_struct()
+        && args.is_empty()
+        && !adt.has_dtor(tcx)
+        && ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref()
+            == Some("core::num::error::TryFromIntError")
+        && tcx
+            .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+            .is_ok_and(|l| !l.is_unsized() && l.size.bytes() == 1 && l.align.abi.bytes() == 1)
+}
+
 fn is_core_fmt_formatter_ty(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(*t.kind(), ty::Adt(adt, args) if is_core_fmt_formatter(tcx, adt, args))
 }
@@ -1647,6 +1667,12 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
             return;
         }
         if is_core_fmt_error(self.tcx, t, adt, args) {
+            if ctx == (TyCtx::SliceElem { raw: true, in_ptr_struct: true }) {
+                blk(self.rec, B_STRUCT);
+            }
+            return;
+        }
+        if is_core_try_from_int_error(self.tcx, t, adt, args) {
             if ctx == (TyCtx::SliceElem { raw: true, in_ptr_struct: true }) {
                 blk(self.rec, B_STRUCT);
             }

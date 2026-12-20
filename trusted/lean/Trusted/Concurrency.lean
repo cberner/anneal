@@ -1411,6 +1411,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .intToLeBytes _ _, _ | .intFromLeBytes _ _, _
   | .intToBeBytes _ _, _ | .intFromBeBytes _ _, _
   | .intToNeBytes _ _, _ | .intFromNeBytes _ _, _ | .intFrom _ _ _ _, _
+  | .intTryFrom _ _ _ _, _ | .resultUnwrap _ _, _
   | .arrayEq _ _, _ | .partialEqNe _, _ | .ptrCast _, _
   | .ptrNull _ _, _ | .ptrIsNull _ _, _ | .ptrIsAligned _ _, _
   | .ptrSliceFromRawParts _ _, _ | .nonNullNewUnchecked _, _

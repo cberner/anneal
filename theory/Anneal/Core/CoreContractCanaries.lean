@@ -1695,7 +1695,8 @@ ordered pairs of Rust's twelve primitive integer types. -/
 signed maximum, the signed minimum (also the lowest unsigned value with the
 top bit set), and all ones (unsigned maximum, signed `-1`). -/
 @[expose] noncomputable def canaryBoundaryBits (w : IntWidth) : List Nat :=
-  [0, 1, 2 ^ (w.bitWidth - 1) - 1, 2 ^ (w.bitWidth - 1), 2 ^ w.bitWidth - 1]
+  [0, 1, Nat.pow 2 (w.bitWidth - 1) - 1, Nat.pow 2 (w.bitWidth - 1),
+    Nat.pow 2 w.bitWidth - 1]
 
 /-- Whether `.intFrom` on the pair `p` maps the source scalar with bit pattern
 `bits` to a destination-typed scalar with the same mathematical value
@@ -1761,7 +1762,7 @@ theorem canary_intFrom_semantics :
     -- `i128::from(i8::MIN)` sign-extends to all 128 bits.
     execCoreCallWithMem MemoryState.empty (.intFrom .i8 true .i128 true)
       [(i8Ty, sc .i8 true 0x80)] i128Ty =
-      .ok (sc .i128 true (2 ^ 128 - 128), MemoryState.empty) ∧
+      .ok (sc .i128 true (Nat.pow 2 128 - 128), MemoryState.empty) ∧
     -- `i16::from(u8::MAX)` zero-extends an unsigned source into a signed type.
     execCoreCallWithMem MemoryState.empty (.intFrom .i8 false .i16 true)
       [(u8Ty, sc .i8 false 0xFF)] i16Ty =

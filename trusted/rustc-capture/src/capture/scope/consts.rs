@@ -283,6 +283,7 @@ pub(in crate::capture) fn check_const_value_pure<'tcx>(
 }
 
 pub(in crate::capture) struct ConstHirSafetyVisitor<'tcx> {
+    tcx: TyCtxt<'tcx>,
     reject_calls_and_items: bool,
     typeck: Option<&'tcx ty::TypeckResults<'tcx>>,
 }
@@ -311,11 +312,26 @@ impl<'v, 'tcx> intravisit::Visitor<'v> for ConstHirSafetyVisitor<'tcx> {
             hir::ExprKind::InlineAsm(_) => {
                 return ControlFlow::Break("inline assembly is unsupported in constants".into());
             }
+            // Only the inherent slice method on a local array constant.
+            // Check resolution before adjustments (an array coerces to a
+            // slice) and keep walking the receiver and generic arguments.
+            // The pinned implementation reads just "ptr::metadata(self)".
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L110-L118
+            hir::ExprKind::MethodCall(_, receiver, [], _)
+                if let Some(typeck) = self.typeck
+                    && let Some(method) = typeck.type_dependent_def_id(ex.hir_id)
+                    && self.tcx.is_lang_item(method, LangItem::SliceLen)
+                    && let hir::ExprKind::Path(ref path) = receiver.kind
+                    && let Res::Def(DefKind::Const { .. }, item) =
+                        typeck.qpath_res(path, receiver.hir_id)
+                    && item.is_local()
+                    && matches!(typeck.expr_ty(receiver).kind(), ty::Array(..)) => {}
             hir::ExprKind::Call(..) | hir::ExprKind::MethodCall(..)
                 if self.reject_calls_and_items =>
             {
                 return ControlFlow::Break(
-                    "function and method calls are unsupported in anonymous constants".into(),
+                    "anonymous constants only support .len() calls on local array constants"
+                        .into(),
                 );
             }
             hir::ExprKind::ConstBlock(_)
@@ -364,7 +380,7 @@ pub(in crate::capture) fn check_const_hir_safety(
 ) -> extract::Result<()> {
     let body = tcx.hir_body_owned_by(def);
     let typeck = reject_calls_and_items.then(|| tcx.typeck(tcx.typeck_root_def_id_local(def)));
-    let mut visitor = ConstHirSafetyVisitor { reject_calls_and_items, typeck };
+    let mut visitor = ConstHirSafetyVisitor { tcx, reject_calls_and_items, typeck };
     if let ControlFlow::Break(reason) = intravisit::Visitor::visit_body(&mut visitor, body) {
         return Err(format!("{context}: {reason}"));
     }
@@ -425,8 +441,8 @@ pub(in crate::capture) fn admit_const_item(
 
 /// Admit pure scalar `AnonConst` items (literal/arithmetic array lengths,
 /// repeat counts, and explicit enum discriminants) while rejecting `GCE`/`GCA`
-/// const-generics, `unsafe` blocks, calls, nested items, external references,
-/// and generic-dependent constants.
+/// const-generics, `unsafe` blocks, nested items, external references and
+/// generic-dependent constants. Only array constant `.len()` calls may pass.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir_analysis/src/collect/generics_of.rs#L97-L104
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/interpret/queries.rs#L15-L29
 pub(in crate::capture) fn admit_anon_const(
@@ -468,6 +484,14 @@ pub(in crate::capture) fn admit_anon_const(
         let Some(term) = &block.terminator else {
             return Err(format!("{context}: missing terminator in CTFE MIR"));
         };
+        // Check every CTFE call independently. A method expression in
+        // HIR is insufficient evidence about implicit calls in MIR.
+        if let mir::TerminatorKind::Call { func, .. } = &term.kind
+            && let ty::FnDef(did, _) = *func.ty(ctfe_mir, tcx).kind()
+            && tcx.is_lang_item(did, LangItem::SliceLen)
+        {
+            continue;
+        }
         if matches!(
             term.kind,
             mir::TerminatorKind::Call { .. }

@@ -188,17 +188,17 @@ Every other external `Call` remains `.unsupported`.
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), with
   `$small = .int srcWidth srcSigned` and `$large = .int dstWidth dstSigned`:
 
-  > ```rust
-  > impl const From<$small> for $large {
-  >     #[doc = concat!("Converts from [`", stringify!($small), "`] to [`", stringify!($large), "`] losslessly.")]
-  >     #[inline(always)]
-  >     fn from(small: $small) -> Self {
-  >         debug_assert!(<$large>::MIN as i128 <= <$small>::MIN as i128);
-  >         debug_assert!(<$small>::MAX as u128 <= <$large>::MAX as u128);
-  >         small as Self
-  >     }
-  > }
-  > ```
+  ```rust
+  impl const From<$small> for $large {
+      #[doc = concat!("Converts from [`", stringify!($small), "`] to [`", stringify!($large), "`] losslessly.")]
+      #[inline(always)]
+      fn from(small: $small) -> Self {
+          debug_assert!(<$large>::MIN as i128 <= <$small>::MIN as i128);
+          debug_assert!(<$small>::MAX as u128 <= <$large>::MAX as u128);
+          small as Self
+      }
+  }
+  ```
 
   Only the pairs the same file instantiates (`convert/num.rs:89-131`) are
   modeled; `Trusted.MirSemantics.intFromPairAdmitted` enumerates them. The
@@ -206,22 +206,22 @@ Every other external `Call` remains `.unsupported`.
   op, because the blanket impl (`library/core/src/convert/mod.rs:767-780`, same
   commit) only forwards:
 
-  > ```rust
-  > impl<T, U> const Into<U> for T
-  > where
-  >     U: [const] From<T>,
-  > {
-  >     /// Calls `U::from(self)`.
-  >     ///
-  >     /// That is, this conversion is whatever the implementation of
-  >     /// <code>[From]&lt;T&gt; for U</code> chooses to do.
-  >     #[inline]
-  >     #[track_caller]
-  >     fn into(self) -> U {
-  >         U::from(self)
-  >     }
-  > }
-  > ```
+  ```rust
+  impl<T, U> const Into<U> for T
+  where
+      U: [const] From<T>,
+  {
+      /// Calls `U::from(self)`.
+      ///
+      /// That is, this conversion is whatever the implementation of
+      /// <code>[From]&lt;T&gt; for U</code> chooses to do.
+      #[inline]
+      #[track_caller]
+      fn into(self) -> U {
+          U::from(self)
+      }
+  }
+  ```
 - `.simdSplat ty`, `.simdFromArray ty`, and `.simdToArray ty` are the pure
   value-level portable SIMD constructors and conversions for an admitted
   `MirTy.simd` vector `ty`: `core::intrinsics::simd::simd_splat` /

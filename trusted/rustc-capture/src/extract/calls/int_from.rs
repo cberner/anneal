@@ -134,21 +134,23 @@ pub(in crate::extract) fn try_verify_sysroot_int_from_call<'tcx>(
 /// `library/core/src/convert/num.rs:72-86`, `rust-lang/rust`
 /// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
 ///
-/// > macro_rules! impl_from {
-/// >     ($small:ty => $large:ty, $(#[$attrs:meta]),+) => {
-/// >         $(#[$attrs])+
-/// >         #[rustc_const_unstable(feature = "const_convert", issue = "143773")]
-/// >         impl const From<$small> for $large {
-/// >             #[doc = concat!("Converts from [`", stringify!($small), "`] to [`", stringify!($large), "`] losslessly.")]
-/// >             #[inline(always)]
-/// >             fn from(small: $small) -> Self {
-/// >                 debug_assert!(<$large>::MIN as i128 <= <$small>::MIN as i128);
-/// >                 debug_assert!(<$small>::MAX as u128 <= <$large>::MAX as u128);
-/// >                 small as Self
-/// >             }
-/// >         }
-/// >     }
-/// > }
+/// ```text
+/// macro_rules! impl_from {
+///     ($small:ty => $large:ty, $(#[$attrs:meta]),+) => {
+///         $(#[$attrs])+
+///         #[rustc_const_unstable(feature = "const_convert", issue = "143773")]
+///         impl const From<$small> for $large {
+///             #[doc = concat!("Converts from [`", stringify!($small), "`] to [`", stringify!($large), "`] losslessly.")]
+///             #[inline(always)]
+///             fn from(small: $small) -> Self {
+///                 debug_assert!(<$large>::MIN as i128 <= <$small>::MIN as i128);
+///                 debug_assert!(<$small>::MAX as u128 <= <$large>::MAX as u128);
+///                 small as Self
+///             }
+///         }
+///     }
+/// }
+/// ```
 ///
 /// The two `debug_assert!`s compare constants and hold for every pair that
 /// [`IntTy::lossless_from_admitted`] lists. The sysroot that ships with the

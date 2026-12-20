@@ -730,6 +730,67 @@ noncomputable def execMemReplace (m : MemoryState) (ty : MirTy) (p : PtrVal)
                   | .error k => .error k
                   | .ok m1 => .ok (oldVal, m1)
 
+/-- `<Range<usize> as Iterator>::next(&mut self)` (`.rangeNext`). The
+`Iterator` impl forwards to `spec_next`, and `usize` is `TrustedStep`
+(`library/core/src/iter/range.rs:17,897-908,980-986`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+```rust
+impl<T: TrustedStep> RangeIteratorImpl for ops::Range<T> {
+    #[inline]
+    fn spec_next(&mut self) -> Option<T> {
+        if self.start < self.end {
+            let old = self.start;
+            // SAFETY: just checked precondition
+            self.start = unsafe { Step::forward_unchecked(old, 1) };
+            Some(old)
+        } else {
+            None
+        }
+    }
+```
+
+```rust
+impl<A: Step> Iterator for ops::Range<A> {
+    type Item = A;
+
+    #[inline]
+    fn next(&mut self) -> Option<A> {
+        self.spec_next()
+    }
+```
+
+`self` must be a valid `&mut Range<usize>` (`refValidInMem`): live, in
+bounds, aligned, in a mutable allocation, with both fields initialized. A
+pointer without provenance is `.undefined`, as `Range<usize>` is not
+zero-sized. When `start < end`, `start + 1` cannot wrap; the advanced `Range`
+is stored (`storeIndirectV2`) and `Some(start)` returned. Otherwise memory is
+unchanged and the result is `None`. -/
+noncomputable def execRangeNext (m : MemoryState) (p : PtrVal) :
+    Except FaultKind (Val × MemoryState) :=
+  let ty : MirTy := .range (.int .isize false)
+  match refValidInMem m .mut ty (.ptr p) with
+  | .error k => .error k
+  | .ok () =>
+    match p.allocId with
+    | none => .error .undefined
+    | some aid =>
+      let place : MemPlace := ⟨aid, p.offsetBytes.toNat⟩
+      match loadIndirectV2 m ty place with
+      | .error k => .error k
+      | .ok none => .error .undefined
+      | .ok (some (.range s e)) =>
+        if decide (s.toNat < e.toNat) then
+          match storeIndirectV2 m ty place
+              (.range (UInt64.ofNat (s.toNat + 1)) e) with
+          | .error k => .error k
+          | .ok m1 =>
+            .ok (.optionVal (some (.scalar ⟨.isize, false,
+              truncateBits .isize (BitVec.ofNat 128 s.toNat)⟩)), m1)
+        else
+          .ok (.optionVal none, m)
+      | .ok (some _) => .error .unsupported
+
 /-- Validate and read one mutable `&mut ty` endpoint of `core::mem::swap`.
 Returns `(some place, val)` for a provenance-bearing allocation and
 `(none, val)` for a non-null aligned provenance-free zero-sized pointer. -/
@@ -1256,6 +1317,12 @@ Upstream implementations for non-helper arms:
   `matches!(*self, Some(_))` and `!self.is_some()`
 - `Option::take` (`library/core/src/option.rs:1900-1903`):
   `mem::replace(self, None)`
+- `<Range<usize> as IntoIterator>::into_iter` returns its argument, by the
+  blanket impl (`library/core/src/iter/traits/collect.rs:317-325`):
+  `impl<I: [const] Iterator> const IntoIterator for I {` ...
+  `fn into_iter(self) -> I {` `self` `}`
+- `<Range<usize> as Iterator>::next` (`execRangeNext`,
+  `library/core/src/iter/range.rs:897-908,980-986`)
 - `<T as Default>::default` (`library/core/src/default.rs:165,169-181`):
   `default_impl! { bool, false, ... }`, `default_impl! { usize..i128, 0, ... }`
 - `<() as PartialEq>::{eq, ne}` (`library/core/src/cmp.rs:1887-1896`):
@@ -1579,6 +1646,18 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       .error .unsupported
     else
       execMemReplace m ty p srcVal
+  | .rangeIntoIter elem, [(.range inElem, .range s e)] =>
+    if !MirTy.beq elem (.int .isize false) || !MirTy.beq inElem elem ||
+        !MirTy.beq dstTy (.range elem) then
+      .error .unsupported
+    else
+      .ok (.range s e, m)
+  | .rangeNext elem, [(.ref .mut (.range inElem), .ptr p)] =>
+    if !MirTy.beq elem (.int .isize false) || !MirTy.beq inElem elem ||
+        !MirTy.beq dstTy (.option elem) then
+      .error .unsupported
+    else
+      execRangeNext m p
   | .memSwap ty, [(.ref .mut pt1, .ptr p1), (.ref .mut pt2, .ptr p2)] =>
     if !MirTy.beq ty pt1 || !MirTy.beq ty pt2 || !MirTy.beq dstTy .unit then
       .error .unsupported

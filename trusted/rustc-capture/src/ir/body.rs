@@ -2877,6 +2877,21 @@ impl Body {
                                 && *lo_ty == Ty::Int(*ity)
                                 && *hi_ty == Ty::Int(*ity)
                                 && dst_ty == Ty::Int(*ity) => {}
+                        // The two calls of a `for` loop over `start..end`
+                        // (`Trusted.MirSemantics.execCoreContractOpInfallible`):
+                        // `into_iter` returns its `Range<usize>`, and `next`
+                        // takes `&mut Range<usize>` and returns
+                        // `Option<usize>`.
+                        (CoreCallOp::RangeIntoIter { elem }, [Ty::Range { elem: in_elem }])
+                            if *elem == usize_ty
+                                && **in_elem == *elem
+                                && dst_ty == (Ty::Range { elem: Box::new(elem.clone()) }) => {}
+                        (
+                            CoreCallOp::RangeNext { elem },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if *elem == usize_ty
+                            && **pointee == (Ty::Range { elem: Box::new(elem.clone()) })
+                            && dst_ty == (Ty::Option { elem: Box::new(elem.clone()) }) => {}
                         // `mem::replace` of plain sized data or of owned
                         // data, such as a payload enum or an `Option` that
                         // owns `Vec`/`Box` buffers
@@ -3662,9 +3677,8 @@ impl Body {
                         }
                         CoreCallOp::MemSwap { .. }
                         | CoreCallOp::OptionTake { .. }
-                        | CoreCallOp::MaybeUninitWrite { .. } => {
-                            check_move_disjoint(args, dst.local)?
-                        }
+                        | CoreCallOp::MaybeUninitWrite { .. }
+                        | CoreCallOp::RangeNext { .. } => check_move_disjoint(args, dst.local)?,
                         CoreCallOp::ManuallyDropNew { ty }
                         | CoreCallOp::ManuallyDropIntoInner { ty } => {
                             if ty.has_heap_handle_v2()
@@ -4653,6 +4667,8 @@ impl Body {
                         | CoreCallOp::SliceAsChunks { elem: ty, .. }
                         | CoreCallOp::ArrayRefTryFromSlice { elem: ty, .. }
                         | CoreCallOp::ArrayTryFromSlice { elem: ty, .. }
+                        | CoreCallOp::RangeIntoIter { elem: ty }
+                        | CoreCallOp::RangeNext { elem: ty }
                         | CoreCallOp::SliceIndexRange { elem: ty, .. }
                         | CoreCallOp::SliceIndexRangeFrom { elem: ty, .. }
                         | CoreCallOp::SliceIsEmpty { elem: ty }

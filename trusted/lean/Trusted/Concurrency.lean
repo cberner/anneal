@@ -1385,6 +1385,21 @@ noncomputable def argRefValAccesses (mem : MemoryState) :
   | [] => []
   | (ty, v) :: rest => refValAccesses mem ty v ++ argRefValAccesses mem rest
 
+/-- Accesses of `Range::next` (`.rangeNext elem`) on its `&mut Range<elem>`
+argument: it reads both fields of `*self` and, when it returns `Some`, writes
+`start`, so the whole `Range` span is reported as read and written. -/
+noncomputable def rangeNextAccesses (elem : MirTy) :
+    List (MirTy × Val) → List MemAccess
+  | [(.ref _ _, .ptr p)] =>
+    match p.allocId, layoutOfTyV2 (.range elem) with
+    | some aid, some lay =>
+      [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
+         size := lay.size },
+       { kind := .write, allocId := aid, offset := p.offsetBytes.toNat
+         size := lay.size }]
+    | _, _ => []
+  | _ => []
+
 noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
     (argVals : List (MirTy × Val)) : Except FaultKind (List MemAccess) :=
   match op, argVals with
@@ -1447,6 +1462,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
            { kind := .write, allocId := aid, offset := p.offsetBytes.toNat
              size := lay.size }]
     | _, _ => .ok []
+  | .rangeNext elem, _ => .ok (rangeNextAccesses elem argVals)
   | .ptrRead _ ty, [(.rawPtr _ _, .ptr p)]
   | .ptrReadUnaligned _ ty, [(.rawPtr _ _, .ptr p)] =>
     match p.allocId, layoutOfTyV2 ty with
@@ -1467,6 +1483,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .sliceIsEmpty _, _ | .sliceSplitAt _ _, _
   | .sliceFirstChunk _ _, _ | .sliceLastChunk _ _, _ | .sliceAsChunks _ _, _
   | .arrayRefTryFromSlice _ _, _ | .arrayTryFromSlice _ _, _
+  | .rangeIntoIter _, _
   | .sliceAsPtr _, _ | .sliceAsMutPtr _, _
   | .refIntPartialEq _ _ _, _ | .refIntOrdCmp _ _, _
   | .manuallyDropDeref _ _, _ | .strAsBytes, _ =>

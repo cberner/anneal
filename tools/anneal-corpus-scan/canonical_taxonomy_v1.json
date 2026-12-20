@@ -486,7 +486,7 @@
     {
       "id": "term_call_core_scalar_cmp_mem_option",
       "mir_family": "TerminatorKind",
-      "variant": "Call(CoreCallOp: checked/saturating/wrapping/overflowing/bits/div_ceil/NonZero/cmp/mem::{replace,size_of,size_of_val,align_of_val,zeroed}/str::as_bytes/fmt::Formatter::write_str/Option/Try/FromResidual/Default/IntFrom/IntTryFrom/ResultUnwrap/ScalarClone/PartialEq/ArrayEq/PtrAdd/PtrCast/PtrIsNull/PtrIsAligned/PtrReadUnaligned/PtrWriteUnaligned/PtrCopyNonoverlapping/PtrCopyFromNonoverlapping/NonNullNewUnchecked)",
+      "variant": "Call(CoreCallOp: checked/saturating/wrapping/overflowing/bits/div_ceil/NonZero/cmp/mem::{replace,size_of,size_of_val,align_of_val,zeroed}/str::as_bytes/fmt::Formatter::write_str/Option/Try/FromResidual/Default/IntFrom/IntTryFrom/ResultUnwrap/Range IntoIterator::into_iter and Iterator::next/ScalarClone/PartialEq/ArrayEq/PtrAdd/PtrCast/PtrIsNull/PtrIsAligned/PtrReadUnaligned/PtrWriteUnaligned/PtrCopyNonoverlapping/PtrCopyFromNonoverlapping/NonNullNewUnchecked)",
       "primary_category": "scalars_control_flow",
       "secondary_categories": [
         "memory_refs_slices",
@@ -627,6 +627,8 @@
         "ir:CoreCallOp::PtrWrappingSub",
         "ir:CoreCallOp::PtrWrite",
         "ir:CoreCallOp::PtrWriteUnaligned",
+        "ir:CoreCallOp::RangeIntoIter",
+        "ir:CoreCallOp::RangeNext",
         "ir:CoreCallOp::RefIntOrdCmp",
         "ir:CoreCallOp::RefIntPartialEq",
         "ir:CoreCallOp::ResultIsErr",
@@ -768,6 +770,8 @@
         "lean:CoreCallOp::ptrWrappingSub",
         "lean:CoreCallOp::ptrWrite",
         "lean:CoreCallOp::ptrWriteUnaligned",
+        "lean:CoreCallOp::rangeIntoIter",
+        "lean:CoreCallOp::rangeNext",
         "lean:CoreCallOp::refIntOrdCmp",
         "lean:CoreCallOp::refIntPartialEq",
         "lean:CoreCallOp::resultIsErr",
@@ -2946,7 +2950,7 @@
     "enum_counts": {
       "ir:BinOp": 26,
       "ir:CastKind": 9,
-      "ir:CoreCallOp": 195,
+      "ir:CoreCallOp": 197,
       "ir:Rvalue": 22,
       "ir:Statement": 10,
       "ir:SysrootNumKind": 6,
@@ -2955,7 +2959,7 @@
       "ir:UnOp": 3,
       "lean:BinOp": 26,
       "lean:CastKind": 9,
-      "lean:CoreCallOp": 195,
+      "lean:CoreCallOp": 197,
       "lean:MirTy": 35,
       "lean:Rvalue": 23,
       "lean:StatementKind": 9,
@@ -2963,8 +2967,8 @@
       "lean:TerminatorKind": 16,
       "lean:UnOp": 3
     },
-    "gated_variant_count": 644,
-    "mapped_to_construct_count": 632,
+    "gated_variant_count": 648,
+    "mapped_to_construct_count": 636,
     "intentionally_exempt_meta_count": 12
   },
   "variant_to_construct_map": {
@@ -3004,6 +3008,8 @@
     "ir:CastKind::UnsafeFnPointer": "ty_fndef_fnptr_v2",
     "ir:CastKind::Unsize": "cast_unsize_array_to_slice",
     "ir:CoreCallOp::ArrayEq": "term_call_core_scalar_cmp_mem_option",
+    "ir:CoreCallOp::RangeIntoIter": "term_call_core_scalar_cmp_mem_option",
+    "ir:CoreCallOp::RangeNext": "term_call_core_scalar_cmp_mem_option",
     "ir:CoreCallOp::BoxClone": "term_call_alloc_vec_box",
     "ir:CoreCallOp::BoxDeref": "term_call_alloc_vec_box",
     "ir:CoreCallOp::BoxDerefMut": "term_call_alloc_vec_box",
@@ -3295,6 +3301,8 @@
     "lean:CastKind::unsize": "cast_unsize_array_to_slice",
     "lean:CastKind::unsupported": "INTENTIONALLY_EXEMPT_META",
     "lean:CoreCallOp::arrayEq": "term_call_core_scalar_cmp_mem_option",
+    "lean:CoreCallOp::rangeIntoIter": "term_call_core_scalar_cmp_mem_option",
+    "lean:CoreCallOp::rangeNext": "term_call_core_scalar_cmp_mem_option",
     "lean:CoreCallOp::boxClone": "term_call_alloc_vec_box",
     "lean:CoreCallOp::boxDeref": "term_call_alloc_vec_box",
     "lean:CoreCallOp::boxDerefMut": "term_call_alloc_vec_box",

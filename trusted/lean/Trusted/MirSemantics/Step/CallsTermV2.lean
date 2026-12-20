@@ -75,6 +75,9 @@ the operands are evaluated:
     move its source (`Operand.move`) or pass a constant (`Operand.constant`,
     whose active variant is already restricted to heap-free owned data). A copy
     would give each buffer two owners.
+- `.rangeNext`, which writes `start` through its `&mut Range` argument,
+  requires `moveDefinitelyDisjoint args dst` and a destination that does not
+  live in memory, as the calls above that overwrite `*dest` do.
 - For raw-pointer core calls (`.ptrIsNull`, `.ptrNull`,
   `.ptrSliceFromRawParts`, `.ptrIsAligned`, `.ptrReadUnaligned`,
   `.ptrWriteUnaligned`, `.ptrCopyNonoverlapping`,
@@ -102,7 +105,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
       (match args with
        | [_, .move _] | [_, .constant _] => true
        | _ => !tyHasHeapHandleV2 ty)
-  | .memSwap _ | .optionTake _ | .maybeUninitWrite _ =>
+  | .memSwap _ | .optionTake _ | .maybeUninitWrite _ | .rangeNext _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
   | .manuallyDropNew ty | .manuallyDropIntoInner ty =>
     match args with

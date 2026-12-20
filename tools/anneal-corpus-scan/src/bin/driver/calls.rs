@@ -899,6 +899,17 @@ fn core_non_ptr_call_supported<'tcx>(
             let ty = ta(0)?;
             walker::drop_ty_ok(tcx, tenv, ty).then_some((SC, false))
         }
+        // Capture's `CoreCallOp::{RangeIntoIter, RangeNext}`: the two calls
+        // of a `for` loop over a `Range<usize>`, resolved to their `core`
+        // impls.
+        "<I as core::iter::traits::collect::IntoIterator>::into_iter" => {
+            let it = ta(0)?;
+            let is_range = matches!(*it.kind(), ty::Adt(adt, _)
+                if classify::core_range_kind(tcx, adt.did()) == Some(classify::CoreRangeKind::Range));
+            (is_range && is_range_usize(tcx, it, false)).then_some((SC, false))
+        }
+        "core::iter::range::<impl core::iter::traits::iterator::Iterator for \
+         core::ops::range::Range<A>>::next" => is_usz(ta(0)?).then_some((SC, false)),
         "core::mem::replace" | "core::mem::swap" => {
             let ty = ta(0)?;
             (is_sized_no_ref(tcx, ty, 0)

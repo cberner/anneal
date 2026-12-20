@@ -1149,3 +1149,73 @@ anchor = """
 replacement = """
             Self::Array { elem, .. } => elem.is_sized_no_ref(),"""
 unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_range_into_iter_dst"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::RangeIntoIter requires the destination type to be the Range"
+anchor = """
+                            if *elem == usize_ty
+                                && **in_elem == *elem
+                                && dst_ty == (Ty::Range { elem: Box::new(elem.clone()) }) => {}"""
+replacement = """
+                            if *elem == usize_ty
+                                && **in_elem == *elem
+                                && true => {}"""
+unit_test_name = "ir::tests::core_calls::range_loop_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_range_next_arg_range"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::RangeNext requires a &mut Range of the element type"
+anchor = """
+                        ) if *elem == usize_ty
+                            && **pointee == (Ty::Range { elem: Box::new(elem.clone()) })
+                            && dst_ty == (Ty::Option { elem: Box::new(elem.clone()) }) => {}"""
+replacement = """
+                        ) if *elem == usize_ty
+                            && true
+                            && dst_ty == (Ty::Option { elem: Box::new(elem.clone()) }) => {}"""
+unit_test_name = "ir::tests::core_calls::range_loop_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_range_next_dst"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::RangeNext requires the destination type to be Option of the element type"
+anchor = """
+                        ) if *elem == usize_ty
+                            && **pointee == (Ty::Range { elem: Box::new(elem.clone()) })
+                            && dst_ty == (Ty::Option { elem: Box::new(elem.clone()) }) => {}"""
+replacement = """
+                        ) if *elem == usize_ty
+                            && **pointee == (Ty::Range { elem: Box::new(elem.clone()) })
+                            && true => {}"""
+unit_test_name = "ir::tests::core_calls::range_loop_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_local_mut_range_usize_only"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "&mut Range is a supported local type only over usize"
+anchor = """
+                Self::Range { elem } if *mutability == Mutability::Mut => **elem == usize_ty,"""
+replacement = """
+                Self::Range { elem } if *mutability == Mutability::Mut => true,"""
+unit_test_name = "ir::tests::core_calls::range_loop_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_nested_ref_range_pointee"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "a shared reference to &mut Range<usize> is not a supported local type"
+anchor = """
+                            | Self::FmtFormatter
+                            | Self::Range { .. }
+                    ) && pointee.is_supported_v2_local()"""
+replacement = """
+                            | Self::FmtFormatter
+                    ) && pointee.is_supported_v2_local()"""
+unit_test_name = "ir::tests::core_calls::range_loop_core_calls_validate"

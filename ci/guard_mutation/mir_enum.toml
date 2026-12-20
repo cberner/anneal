@@ -979,3 +979,16 @@ replacement = '''
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_check_val_fnptr_nonnull"
 needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_v2_local_mut_range_usize_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSupportedV2LocalTy admits &mut Range only over usize"
+anchor = """
+    | .ref .mut (.range (.int .isize false)) => true"""
+replacement = """
+    | .ref .mut (.range _) => true"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_local_mut_range_usize_only"
+needs_wf_helper = false

@@ -1604,4 +1604,91 @@ theorem refute_core_result_unwrap_array_ref_guards :
     unwrap refRefTy p = .fault .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-! ### `for` loops over `Range<usize>` -/
+
+/-- Live mutable allocation with id `2`, aligned to 8, holding `bytes`. -/
+private noncomputable def rangeBytesMem (bytes : List AllocByte) :
+    MemoryState :=
+  { allocations := [{
+      allocId := 2
+      alignLog2 := 3
+      mutability := .mut
+      bytes := bytes
+      live := true
+    }], nextAllocId := 3 }
+
+/-- The 16 initialized bytes of `start..end` for `start, end < 256`: `start`
+at offset 0 and `end` at offset 8. -/
+private noncomputable def rangeInitBytes (s e : UInt8) : List AllocByte :=
+  ([s, 0, 0, 0, 0, 0, 0, 0, e, 0, 0, 0, 0, 0, 0, 0] : List UInt8).map
+    (fun b => .init b none)
+
+/-- Guards `core_range_into_iter_elem_usize`, `core_range_into_iter_arg_elem`,
+and `core_range_into_iter_dst`: `.rangeIntoIter` refuses an element type
+other than `usize`, an argument `Range` over another element type, and a
+destination type other than the `Range`. -/
+theorem refute_core_range_into_iter_guards :
+    let usz : MirTy := .int .isize false
+    let u32 : MirTy := .int .i32 false
+    let m := rangeBytesMem []
+    execCoreContractOpOutcome m (.rangeIntoIter usz) [(.range usz, .range 2 4)]
+      (.range usz) = .ok (.range 2 4) m ∧
+    execCoreContractOpOutcome m (.rangeIntoIter u32) [(.range u32, .range 2 4)]
+      (.range u32) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.rangeIntoIter usz) [(.range u32, .range 2 4)]
+      (.range usz) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.rangeIntoIter usz) [(.range usz, .range 2 4)]
+      (.option usz) = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guards `core_range_next_elem_usize`, `core_range_next_arg_elem`,
+`core_range_next_dst`, and `core_range_next_lt`: `.rangeNext` returns
+`Some(start)` and stores `start + 1` while `start < end` and returns `None`
+once `start = end`, and refuses an element type other than `usize`, a
+`&mut Range` over another element type, and a destination type other than
+`Option<usize>`. -/
+theorem refute_core_range_next_guards :
+    let usz : MirTy := .int .isize false
+    let u32 : MirTy := .int .i32 false
+    let m := rangeBytesMem (rangeInitBytes 2 4)
+    let done := rangeBytesMem (rangeInitBytes 4 4)
+    let p : PtrVal := ⟨some 2, 0, .isize⟩
+    let arg : List (MirTy × Val) := [(.ref .mut (.range usz), .ptr p)]
+    execCoreContractOpOutcome m (.rangeNext usz) arg (.option usz) =
+      .ok (.optionVal (some (.scalar ⟨.isize, false, BitVec.ofNat 128 2⟩)))
+        (rangeBytesMem (rangeInitBytes 3 4)) ∧
+    execCoreContractOpOutcome done (.rangeNext usz) arg (.option usz) =
+      .ok (.optionVal none) done ∧
+    execCoreContractOpOutcome m (.rangeNext u32)
+      [(.ref .mut (.range u32), .ptr p)] (.option u32) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.rangeNext usz)
+      [(.ref .mut (.range u32), .ptr p)] (.option usz) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.rangeNext usz) arg usz = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `core_range_next_ref_valid`: `.rangeNext` faults `.undefined` on a
+`&mut Range<usize>` into a shared allocation, even when the range is
+exhausted and the call would store nothing, and on a pointer that is not
+aligned to 8. -/
+theorem refute_core_range_next_fail_closed :
+    let usz : MirTy := .int .isize false
+    let shared : MemoryState := {
+      allocations := [{
+        allocId := 2
+        alignLog2 := 3
+        mutability := .shared
+        bytes := rangeInitBytes 4 4
+        live := true
+      }]
+      nextAllocId := 3
+    }
+    let wide := rangeBytesMem (rangeInitBytes 0 0 ++ rangeInitBytes 0 0)
+    execCoreContractOpOutcome shared (.rangeNext usz)
+      [(.ref .mut (.range usz), .ptr ⟨some 2, 0, .isize⟩)] (.option usz) =
+      .fault .undefined ∧
+    execCoreContractOpOutcome wide (.rangeNext usz)
+      [(.ref .mut (.range usz), .ptr ⟨some 2, 4, .isize⟩)] (.option usz) =
+      .fault .undefined :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

@@ -341,6 +341,16 @@ Every other external `Call` remains `.unsupported`.
   `<[elem; len] as TryFrom<&[elem]>>::try_from`, which return
   `Err(TryFromSliceError(()))` unless the slice has exactly `len` elements
   (`library/core/src/array/mod.rs:252-262,304-311`, same pin).
+- `.rangeIntoIter elem` and `.rangeNext elem` are the two calls of a `for`
+  loop over `start..end`: `<Range<elem> as IntoIterator>::into_iter`, the
+  blanket impl that returns its argument
+  (`library/core/src/iter/traits/collect.rs:317-325`), and
+  `<Range<elem> as Iterator>::next` on `&mut Range<elem>`, whose
+  `TrustedStep` body returns `Some(start)` and advances `start` by one while
+  `start < end`, and returns `None` otherwise
+  (`library/core/src/iter/range.rs:897-908,980-986`, both at `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Profile v2 admits only
+  `elem = usize`.
 - `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIsEmpty`, `.sliceSplitAt`,
   `.numIsMultipleOf`, `.numNextMultipleOf`, `.numDivCeil`, `.numCheckedAdd`,
   `.numCheckedMul`, `.numCheckedSub`, `.numCheckedShl`, `.numSaturatingAdd`,
@@ -581,6 +591,8 @@ inductive CoreCallOp where
   | sliceAsChunks (elem : MirTy) (len : Nat)
   | arrayRefTryFromSlice (elem : MirTy) (len : Nat)
   | arrayTryFromSlice (elem : MirTy) (len : Nat)
+  | rangeIntoIter (elem : MirTy)
+  | rangeNext (elem : MirTy)
   | panicAbort
   | vecNew (elem : MirTy)
   | vecWithCapacity (elem : MirTy)

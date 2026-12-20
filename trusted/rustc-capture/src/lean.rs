@@ -1431,6 +1431,12 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             "(Trusted.MirAst.CoreCallOp.arrayTryFromSlice {} {len})",
             ty_at(tys, elem, indent)
         ),
+        CoreCallOp::RangeIntoIter { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.rangeIntoIter {})", ty_at(tys, elem, indent))
+        }
+        CoreCallOp::RangeNext { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.rangeNext {})", ty_at(tys, elem, indent))
+        }
         CoreCallOp::VecNew { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.vecNew {})", ty_at(tys, elem, indent))
         }

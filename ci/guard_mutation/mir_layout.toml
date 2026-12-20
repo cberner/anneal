@@ -377,3 +377,17 @@ fixture_module = "LayoutRefutations"
 theorem_name = "refute_layout_v2_rec_self_field_none"
 sanity_module = "LayoutSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_range_usize_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "only Range<usize> has a layout"
+anchor = """
+  | .range (.int .isize false) => some ⟨16, 3⟩"""
+replacement = """
+  | .range _ => some ⟨16, 3⟩"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_range_usize_only"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false

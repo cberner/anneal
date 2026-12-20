@@ -371,7 +371,8 @@ private theorem refPointeeBytesValidV2_vec_of_cell (m : MemoryState)
 private theorem refValidInMem_vec_unfold (m : MemoryState) (r : Mutability)
     (elem : MirTy) (p : PtrVal) (aid : AllocId) (hp : p.allocId = some aid) :
     refValidInMem m r (.vec elem) (.ptr p) =
-      if !isSupportedV2PointeeTy (.vec elem) && !isOwnedDataTyV2 (.vec elem)
+      if !isSupportedV2PointeeTy (.vec elem) && !isOwnedDataTyV2 (.vec elem) &&
+          !MirTy.beq (.vec elem) (.range (.int .isize false))
       then .error .unsupported
       else
         match findAllocation aid m.allocations with

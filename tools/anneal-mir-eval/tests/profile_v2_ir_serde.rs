@@ -200,6 +200,8 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
         json!({"kind": "slice_as_chunks", "elem": u8_j, "len": 8}),
         json!({"kind": "array_ref_try_from_slice", "elem": u8_j, "len": 8}),
         json!({"kind": "array_try_from_slice", "elem": u8_j, "len": 8}),
+        json!({"kind": "range_into_iter", "elem": {"kind": "int", "width": "isize", "signed": false}}),
+        json!({"kind": "range_next", "elem": {"kind": "int", "width": "isize", "signed": false}}),
         json!({"kind": "box_new", "pointee": u8_j}),
     ]);
     for wire in ops {

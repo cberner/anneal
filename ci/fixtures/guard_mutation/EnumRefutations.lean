@@ -895,4 +895,11 @@ theorem refute_enum_v2_check_val_fnptr_nonnull :
     checkValV2 .unit (.fnDef 11) = true :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `enum_v2_local_mut_range_usize_only`: `&mut Range<usize>` is a
+local type and `&mut Range<u32>` is not. -/
+theorem refute_enum_v2_local_mut_range_usize_only :
+    isSupportedV2LocalTy (.ref .mut (.range (.int .isize false))) = true ∧
+    isSupportedV2LocalTy (.ref .mut (.range (.int .i32 false))) = false :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

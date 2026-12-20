@@ -3916,3 +3916,152 @@ fn slice_to_array_core_calls_validate() {
         assert!(mk(dst, args, op).is_err(), "ResultUnwrap must reject {label}");
     }
 }
+
+#[test]
+fn range_loop_core_calls_validate() {
+    let mk = |dst: Ty, args: Vec<Ty>, op: CoreCallOp| {
+        let mut locals = vec![dst];
+        let ops: Vec<_> = (1..=args.len() as u32).map(|i| Operand::Move { local: i }).collect();
+        locals.extend(args);
+        Body::try_new(
+            locals.len() - 1,
+            false,
+            locals,
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args: ops,
+                        dst: Place { local: 0, projection: vec![] },
+                        target: Some(1),
+                        unwind: UnwindAction::Unreachable,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            "test::range_loop_core_call".into(),
+        )
+    };
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+    let shared =
+        |pointee: Ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+    let mutable = |pointee: Ty| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) };
+    let range = |elem: Ty| Ty::Range { elem: Box::new(elem) };
+    let option = |elem: Ty| Ty::Option { elem: Box::new(elem) };
+    let range_usize = range(usize_ty.clone());
+
+    // Only `&mut Range<usize>` is a new local type: `Range<usize>` stays no
+    // pointee of shared references, raw pointers, arrays, or slices.
+    assert!(mutable(range_usize.clone()).is_supported_v2_local());
+    assert!(!shared(range_usize.clone()).is_supported_v2_local());
+    assert!(
+        !Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(range_usize.clone()) }
+            .is_supported_v2_local()
+    );
+    assert!(!mutable(range(u32_ty.clone())).is_supported_v2_local());
+    assert!(!mutable(Ty::RangeTo { elem: Box::new(usize_ty.clone()) }).is_supported_v2_local());
+    assert!(!mutable(mutable(range_usize.clone())).is_supported_v2_local());
+    assert!(!shared(mutable(range_usize.clone())).is_supported_v2_local());
+    assert!(!Ty::Array { elem: Box::new(range_usize.clone()), len: 2 }.is_supported_v2_local());
+    assert!(!mutable(Ty::Slice { elem: Box::new(range_usize.clone()) }).is_supported_v2_local());
+    assert!(!range_usize.is_sized_no_ref());
+    assert!(range_usize.v2_layout().is_none());
+
+    let into_iter = |elem: Ty| CoreCallOp::RangeIntoIter { elem };
+    let next = |elem: Ty| CoreCallOp::RangeNext { elem };
+    assert!(
+        mk(range_usize.clone(), vec![range_usize.clone()], into_iter(usize_ty.clone())).is_ok()
+    );
+    assert!(
+        mk(option(usize_ty.clone()), vec![mutable(range_usize.clone())], next(usize_ty.clone()))
+            .is_ok()
+    );
+    let range_to = Ty::RangeTo { elem: Box::new(usize_ty.clone()) };
+    for (label, dst, args, op) in [
+        (
+            "into_iter_elem_u32",
+            range(u32_ty.clone()),
+            vec![range(u32_ty.clone())],
+            into_iter(u32_ty.clone()),
+        ),
+        (
+            "into_iter_dst_option",
+            option(usize_ty.clone()),
+            vec![range_usize.clone()],
+            into_iter(usize_ty.clone()),
+        ),
+        (
+            "into_iter_dst_range_to",
+            range_to.clone(),
+            vec![range_usize.clone()],
+            into_iter(usize_ty.clone()),
+        ),
+        (
+            "into_iter_arg_range_to",
+            range_usize.clone(),
+            vec![range_to.clone()],
+            into_iter(usize_ty.clone()),
+        ),
+        (
+            "into_iter_arg_ref",
+            range_usize.clone(),
+            vec![mutable(range_usize.clone())],
+            into_iter(usize_ty.clone()),
+        ),
+        ("into_iter_no_args", range_usize.clone(), vec![], into_iter(usize_ty.clone())),
+        (
+            "into_iter_two_args",
+            range_usize.clone(),
+            vec![range_usize.clone(), range_usize.clone()],
+            into_iter(usize_ty.clone()),
+        ),
+        (
+            "next_by_value",
+            option(usize_ty.clone()),
+            vec![range_usize.clone()],
+            next(usize_ty.clone()),
+        ),
+        (
+            "next_dst_usize",
+            usize_ty.clone(),
+            vec![mutable(range_usize.clone())],
+            next(usize_ty.clone()),
+        ),
+        (
+            "next_dst_option_u32",
+            option(u32_ty.clone()),
+            vec![mutable(range_usize.clone())],
+            next(usize_ty.clone()),
+        ),
+        (
+            "next_elem_u32",
+            option(u32_ty.clone()),
+            vec![mutable(range(u32_ty.clone()))],
+            next(u32_ty.clone()),
+        ),
+        (
+            "next_arg_range_to",
+            option(usize_ty.clone()),
+            vec![mutable(range_to.clone())],
+            next(usize_ty.clone()),
+        ),
+        (
+            "next_arg_mut_usize",
+            option(usize_ty.clone()),
+            vec![mutable(usize_ty.clone())],
+            next(usize_ty.clone()),
+        ),
+        ("next_no_args", option(usize_ty.clone()), vec![], next(usize_ty.clone())),
+        (
+            "next_two_args",
+            option(usize_ty.clone()),
+            vec![mutable(range_usize.clone()), mutable(range_usize.clone())],
+            next(usize_ty.clone()),
+        ),
+    ] {
+        assert!(mk(dst, args, op).is_err(), "range loop op must reject {label}");
+    }
+}

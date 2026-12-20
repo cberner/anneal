@@ -282,7 +282,8 @@ private noncomputable def sliceNonIntBody (m : MemoryState) (isMut : Bool)
 
 private noncomputable def refPtrBody (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
-  if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee then
+  if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee &&
+      !MirTy.beq pointee (.range (.int .isize false)) then
     .error .unsupported
   else
     match layoutOfTyV2 pointee with

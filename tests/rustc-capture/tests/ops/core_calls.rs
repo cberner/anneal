@@ -1844,6 +1844,121 @@ fn profile_v2_refuses_unmodeled_slice_to_array_calls() {
 }
 
 #[test]
+fn profile_v2_captures_range_loops() {
+    // `for` loops over `start..end` with `usize` bounds, nested loops, an
+    // explicit `next` on a `&mut Range<usize>` parameter, a `while let` over
+    // `next`, and a loop body that indexes an array.
+    let fixture = Capture::new(
+        b"pub fn loop_xor(n: usize) -> usize { let mut s = 0; for i in 0..n { s ^= i; } s }\n\
+          pub fn nested(n: usize) -> usize {\n\
+              let mut c = 0;\n\
+              for i in 0..n { for j in i..n { c += j; } }\n\
+              c\n\
+          }\n\
+          pub fn explicit_next(r: &mut core::ops::Range<usize>) -> Option<usize> { r.next() }\n\
+          pub fn while_let(n: usize) -> usize {\n\
+              let mut r = 2..n;\n\
+              let mut s = 0;\n\
+              while let Some(i) = r.next() { s += i; }\n\
+              s\n\
+          }\n\
+          pub fn indexed(d: &[u8; 4]) -> u32 {\n\
+              let mut s = 0u32;\n\
+              for i in 0..4 { s += d[i] as u32; }\n\
+              s\n\
+          }\n",
+    );
+    let out =
+        fixture.command().args(["--scope=crate", "--shard-min-bodies=100"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "range loops should capture:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = fixture.lean_source();
+    let usize_ty = "(Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.isize false)";
+    for (name, count) in [("rangeIntoIter", 4), ("rangeNext", 6)] {
+        let needle = format!("(Trusted.MirAst.CoreCallOp.{name} {usize_ty})");
+        assert_eq!(lean.matches(&needle).count(), count, "{needle} in:\n{lean}");
+        let total = lean.matches(&format!("Trusted.MirAst.CoreCallOp.{name} ")).count();
+        assert_eq!(total, count, "{name} in:\n{lean}");
+    }
+    let mut_range = format!(
+        "(Trusted.MirAst.MirTy.ref Trusted.MirAst.Mutability.mut \
+         (Trusted.MirAst.MirTy.range {usize_ty}))"
+    );
+    assert!(lean.contains(&mut_range), "{mut_range} in:\n{lean}");
+}
+
+#[test]
+fn profile_v2_refuses_unmodeled_range_iteration() {
+    let refused_cases: &[(&str, &[u8], &str)] = &[
+        // `Range<u32>` lowers to a synthetic struct, whose iterator impls are
+        // not modeled.
+        (
+            "range_u32_loop",
+            b"pub fn selected(n: u32) -> u32 { let mut s = 0; for i in 0..n { s ^= i; } s }\n",
+            "unsupported iterator type Struct(",
+        ),
+        (
+            "range_inclusive_loop",
+            b"pub fn selected(n: usize) -> usize { let mut s = 0; for i in 0..=n { s ^= i; } s }\n",
+            "unsupported core/alloc call `core::ops::range::RangeInclusive::<Idx>::new`",
+        ),
+        (
+            "rev_loop",
+            b"pub fn selected(n: usize) -> usize {\n\
+                  let mut s = 0;\n\
+                  for i in (0..n).rev() { s ^= i; }\n\
+                  s\n\
+              }\n",
+            "unsupported type: std::iter::Rev<std::ops::Range<usize>>",
+        ),
+        (
+            "step_by_loop",
+            b"pub fn selected(n: usize) -> usize {\n\
+                  let mut s = 0;\n\
+                  for i in (0..n).step_by(2) { s ^= i; }\n\
+                  s\n\
+              }\n",
+            "unsupported type: std::iter::StepBy<std::ops::Range<usize>>",
+        ),
+        // `RangeFrom<usize>` and shared `&Range<usize>` stay no pointees.
+        (
+            "range_from_loop",
+            b"pub fn selected(n: usize) -> usize { for i in n.. { if i > 3 { return i; } } 0 }\n",
+            "of type Ref { mutability: Mut, pointee: RangeFrom { elem: Int(IntTy { width: \
+             Isize, signed: false }) } } is outside the Profile v2 type fragment",
+        ),
+        (
+            "shared_range_ref",
+            b"pub fn selected(r: &core::ops::Range<usize>) -> usize { r.start }\n",
+            "of type Ref { mutability: Shared, pointee: Range { elem: Int(IntTy { width: \
+             Isize, signed: false }) } } is outside the Profile v2 type fragment",
+        ),
+        (
+            "range_len",
+            b"pub fn selected(r: core::ops::Range<usize>) -> usize { r.len() }\n",
+            "of type Ref { mutability: Shared, pointee: Range { elem: Int(IntTy { width: \
+             Isize, signed: false }) } } is outside the Profile v2 type fragment",
+        ),
+    ];
+    for (name, source, expected) in refused_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure.to_string().contains(expected),
+            "{name}: expected {expected:?}, got {failure}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn profile_v2_captures_ptr_arithmetic_ops() {
     let fixture = Capture::new(
         b"pub unsafe fn ptr_offset_const(p: *const u32, n: isize) -> *const u32 {\n\

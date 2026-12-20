@@ -1431,6 +1431,15 @@ pub enum CoreCallOp {
         elem: Ty,
         len: u64,
     },
+    /// `<Range<T> as IntoIterator>::into_iter`; captured, but not yet
+    /// evaluated.
+    RangeIntoIter {
+        elem: Ty,
+    },
+    /// `<Range<T> as Iterator>::next`; captured, but not yet evaluated.
+    RangeNext {
+        elem: Ty,
+    },
     /// `Result::<T, E>::unwrap` for `E` one of `TryFromIntError` and
     /// `TryFromSliceError`; captured, but not yet evaluated.
     ResultUnwrap {

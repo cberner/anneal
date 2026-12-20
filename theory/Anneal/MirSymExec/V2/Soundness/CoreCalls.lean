@@ -192,6 +192,8 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .sliceAsChunks _ _ => false
   | .arrayRefTryFromSlice _ _ => false
   | .arrayTryFromSlice _ _ => false
+  | .rangeIntoIter _ => false
+  | .rangeNext _ => false
   | .panicAbort => false
   | .vecNew _ => false
   | .vecWithCapacity _ => false
@@ -757,6 +759,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | usizeUncheckedSub | arrayEq _ _
   | sliceFirstChunk _ _ | sliceLastChunk _ _ | sliceAsChunks _ _
   | arrayRefTryFromSlice _ _ | arrayTryFromSlice _ _
+  | rangeIntoIter _ | rangeNext _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
   | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
@@ -915,6 +918,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .sliceAsChunks _ _ => false
   | .arrayRefTryFromSlice _ _ => false
   | .arrayTryFromSlice _ _ => false
+  | .rangeIntoIter _ => false
+  | .rangeNext _ => false
   | .panicAbort => false
   | .vecNew _ => false
   | .vecWithCapacity _ => false
@@ -1026,7 +1031,8 @@ private theorem refValidInMem_adtEnum_live {m : MemoryState}
   unfold refValidInMem at hRef
   dsimp only at hRef
   cases hSup : (!isSupportedV2PointeeTy (.adtEnum l vs) &&
-      !isOwnedDataTyV2 (.adtEnum l vs)) with
+      !isOwnedDataTyV2 (.adtEnum l vs) &&
+      !MirTy.beq (.adtEnum l vs) (.range (.int .isize false))) with
   | true => rw [ite_bool_true hSup] at hRef; cases hRef
   | false =>
     rw [ite_bool_false hSup] at hRef
@@ -1903,6 +1909,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceFromRawPartsMut _ | usizeUncheckedSub | arrayEq _ _
   | sliceFirstChunk _ _ | sliceLastChunk _ _ | sliceAsChunks _ _
   | arrayRefTryFromSlice _ _ | arrayTryFromSlice _ _
+  | rangeIntoIter _ | rangeNext _
   | intToLeBytes _ _ | intFromLeBytes _ _ | intToBeBytes _ _
   | intFromBeBytes _ _ | intToNeBytes _ _ | intFromNeBytes _ _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush

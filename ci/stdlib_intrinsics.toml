@@ -2465,3 +2465,15 @@ lean_ctor = "arrayTryFromSlice"
 rust_variant = "ArrayTryFromSlice"
 reason = "tier1_candidate"
 note = "TryFrom<&[T]> for [T; N] (and the forwarding TryInto) length check and copy; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "rangeIntoIter"
+rust_variant = "RangeIntoIter"
+reason = "tier1_candidate"
+note = "IntoIterator::into_iter for Range<usize> (the blanket impl for iterators, which returns its argument); candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "rangeNext"
+rust_variant = "RangeNext"
+reason = "tier1_candidate"
+note = "Iterator::next for Range<usize> (compare, return start, advance start); candidate for Tier-1 MIR lowering."

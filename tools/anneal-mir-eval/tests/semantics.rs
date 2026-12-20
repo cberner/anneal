@@ -5076,6 +5076,18 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
             Some(V1_TERMINATOR),
         ),
         (
+            "CoreCallOp::RangeIntoIter",
+            core_call(CoreCallOp::RangeIntoIter { elem: USIZE_TY }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::RangeNext",
+            core_call(CoreCallOp::RangeNext { elem: USIZE_TY }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
             "CoreCallOp::ArrayEq",
             core_call(CoreCallOp::ArrayEq { elem: U8_TY, len: 1 }),
             CORE_CALL,

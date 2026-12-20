@@ -871,6 +871,10 @@ mutual
         .ok ((encodeUInt endian 8 e.toNat).map (fun b => AllocByte.init b none))
       | .rangeFrom (.int .isize false), .rangeFrom s =>
         .ok ((encodeUInt endian 8 s.toNat).map (fun b => AllocByte.init b none))
+      -- `start` at offset 0 and `end` at offset 8 (`layoutOfPtrOrRangeV2`).
+      | .range (.int .isize false), .range s e =>
+        .ok ((encodeUInt endian 8 s.toNat).map (fun b => AllocByte.init b none) ++
+          (encodeUInt endian 8 e.toNat).map (fun b => AllocByte.init b none))
       | .array elem len, .array vs =>
         if !(layoutOfTyV2 elem).isSome || !Nat.beq vs.length len then
           .error .unsupported
@@ -1104,6 +1108,15 @@ mutual
         | none => .ok none
         | some raw =>
           .ok (some (.rangeFrom (UInt64.ofNat (decodeUInt endian raw))))
+    | .range (.int .isize false), bytes =>
+      if !Nat.beq bytes.length 16 then
+        .error .unsupported
+      else
+        match initBytes? bytes with
+        | none => .ok none
+        | some raw =>
+          .ok (some (.range (UInt64.ofNat (decodeUInt endian (raw.take 8)))
+            (UInt64.ofNat (decodeUInt endian (raw.drop 8)))))
     | .option (.box pt), bytes =>
       if !Nat.beq bytes.length (if isUnsizedTy pt then 16 else 8) then
         .error .unsupported
@@ -2126,7 +2139,10 @@ mutable), while seeding the owned-buffer visited list with `outerVis` so a
 two-level `&&T` or `& &mut T` cannot own either its inner or outer reference
 allocation. `refValidInMem` uses `ptrValidInMemFromV2` for the inner reference
 of an intra-body `&&T` or `& &mut T` local, which it cannot validate by calling
-itself without becoming recursive. -/
+itself without becoming recursive. Unlike `refValidInMem`, it refuses a
+`Range<usize>` pointee (`.unsupported`): `isNestedRefInnerPointeeV2` keeps
+`& &mut Range<usize>` out of the local types, so no inner reference reaches
+it. -/
 noncomputable def ptrValidInMemFromV2 (m : MemoryState) (isMut : Bool)
     (outerVis : List AllocId) (pointee : MirTy) (p : PtrVal) :
     Except FaultKind Unit :=
@@ -2264,6 +2280,10 @@ enforce active-field initialization per element via `validateSliceElemsV2`.
 A pointer with no provenance is accepted only for a zero-sized pointee or
 zero-byte slice span at a non-null aligned address, such as
 `NonNull::dangling()`.
+A thin pointer is checked against its pointee's layout and decoded bytes when
+the pointee is an `isSupportedV2PointeeTy` or `isOwnedDataTyV2` type, or is
+`Range<usize>`, which a `for` loop borrows mutably to call `Range::next`
+(`.rangeNext`).
 The following approximations are intentional and conservative (`.undefined`
 where Rust is defined):
 - A pointer with provenance into a dead or out-of-bounds allocation is
@@ -2485,7 +2505,8 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .ok none => .error .undefined
             | .error k => .error k
   | _, .ptr p =>
-    if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee then
+    if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee &&
+        !MirTy.beq pointee (.range (.int .isize false)) then
       .error .unsupported
     else
       match layoutOfTyV2 pointee with

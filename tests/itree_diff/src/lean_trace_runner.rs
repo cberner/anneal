@@ -2385,7 +2385,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
               | .sliceIsEmpty _ | .sliceSplitAt _ _ | .sliceAsPtr _ | .sliceAsMutPtr _
               | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
-              | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _
+              | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _ | .rangeNext _
               | .sliceFromRawParts _ | .sliceFromRawPartsMut _ | .memReplace _ | .memSwap _
               | .optionTake _ | .ptrAdd _ _ | .ptrOffset _ _ | .ptrSub _ _
               | .ptrWrappingOffset _ _ | .ptrWrappingAdd _ _ | .ptrWrappingSub _ _
@@ -2440,7 +2440,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
               | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _
               | .intToNeBytes _ _ | .intFromNeBytes _ _ | .intFrom _ _ _ _
-              | .intTryFrom _ _ _ _
+              | .intTryFrom _ _ _ _ | .rangeIntoIter _
               | .tryBranchResult _ _ | .tryBranchOption _
               | .fromResidualResult _ _ | .fromResidualOption _
               | .panicAbort | .vecNew _

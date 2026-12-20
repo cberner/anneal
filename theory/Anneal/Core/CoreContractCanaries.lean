@@ -3221,6 +3221,111 @@ theorem resultUnwrap_ok_of_valid (m : MemoryState) (lay : AdtEnumLayout)
   unfold execCoreContractOpOutcome
   simp [hShape, hOk, hErr, hVal, hBeq, hRefs]
 
+/-! ## `for` loops over `Range<usize>`
+
+A `for i in start..end` loop calls `<Range<usize> as IntoIterator>::into_iter`
+once and `<Range<usize> as Iterator>::next` on a `&mut Range<usize>` once per
+iteration (`.rangeIntoIter`, `.rangeNext`). The `Range` lives in memory as
+`start` at offset 0 and `end` at offset 8, the layout capture checks against
+`rustc`. -/
+
+/-- The 16 bytes of `start..end` for `start, end < 256`. -/
+@[expose] def canaryRangeBytes (s e : UInt8) : List UInt8 :=
+  [s, 0, 0, 0, 0, 0, 0, 0, e, 0, 0, 0, 0, 0, 0, 0]
+
+/-- Memory holding `start..end` at offset 0 of the 8-aligned allocation 2,
+with mutability `mutability`. -/
+@[expose] def mkCanaryRangeMem (mutability : Mutability) (s e : UInt8) :
+    MemoryState :=
+  let alloc : Allocation := {
+    allocId := 2
+    alignLog2 := 3
+    mutability := mutability
+    bytes := (canaryRangeBytes s e).map (fun b => AllocByte.init b none)
+    live := true
+  }
+  { nextAllocId := 3, allocations := [alloc] }
+
+/-- The `&mut Range<usize>` argument of `Range::next`. -/
+@[expose] def canaryRangeNextArg (p : PtrVal) : List (MirTy × Val) :=
+  [(.ref .mut (.range canaryUsizeTy), .ptr p)]
+
+/-- Canary: `Range::next` returns `Some(start)` and stores `start + 1` while
+`start < end`, and returns `None` without changing memory once
+`start >= end`, as `library/core/src/iter/range.rs` does. `into_iter`
+returns its argument. -/
+theorem canary_rangeLoop_semantics :
+    let p : PtrVal := ⟨some 2, 0, .isize⟩
+    let rng := MirTy.range canaryUsizeTy
+    execCoreContractOpOutcome (mkCanaryRangeMem .mut 2 4)
+      (.rangeNext canaryUsizeTy) (canaryRangeNextArg p)
+      (.option canaryUsizeTy) =
+      .ok (.optionVal (some (canaryUsizeVal 2))) (mkCanaryRangeMem .mut 3 4) ∧
+    execCoreContractOpOutcome (mkCanaryRangeMem .mut 3 4)
+      (.rangeNext canaryUsizeTy) (canaryRangeNextArg p)
+      (.option canaryUsizeTy) =
+      .ok (.optionVal (some (canaryUsizeVal 3))) (mkCanaryRangeMem .mut 4 4) ∧
+    execCoreContractOpOutcome (mkCanaryRangeMem .mut 4 4)
+      (.rangeNext canaryUsizeTy) (canaryRangeNextArg p)
+      (.option canaryUsizeTy) =
+      .ok (.optionVal none) (mkCanaryRangeMem .mut 4 4) ∧
+    execCoreContractOpOutcome (mkCanaryRangeMem .mut 7 4)
+      (.rangeNext canaryUsizeTy) (canaryRangeNextArg p)
+      (.option canaryUsizeTy) =
+      .ok (.optionVal none) (mkCanaryRangeMem .mut 7 4) ∧
+    execCoreContractOpOutcome (mkCanaryRangeMem .mut 0 0)
+      (.rangeIntoIter canaryUsizeTy) [(rng, .range 2 4)] rng =
+      .ok (.range 2 4) (mkCanaryRangeMem .mut 0 0) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Canary: `Range::next` fails closed. A `Range` in a shared allocation, a
+dangling pointer, a pointer without provenance, a misaligned pointer, and
+uninitialized bytes are `.undefined`. A shared reference argument, an element
+type other than `usize`, and a destination type that disagrees with the op
+are `.unsupported`, as is an `into_iter` whose destination is not the
+`Range`. -/
+theorem canary_rangeLoop_fail_closed :
+    let p : PtrVal := ⟨some 2, 0, .isize⟩
+    let m := mkCanaryRangeMem .mut 2 4
+    let rng := MirTy.range canaryUsizeTy
+    let wide : MemoryState := { nextAllocId := 3, allocations := [{
+      allocId := 2, alignLog2 := 3, mutability := .mut
+      bytes := (canaryRangeBytes 0 0 ++ canaryRangeBytes 0 0).map
+        (fun b => AllocByte.init b none)
+      live := true }] }
+    let uninit : MemoryState := { nextAllocId := 3, allocations := [{
+      allocId := 2, alignLog2 := 3, mutability := .mut
+      bytes := (canaryRangeBytes 2 4).map (fun _ => AllocByte.uninit)
+      live := true }] }
+    execCoreContractOpOutcome (mkCanaryRangeMem .shared 2 4)
+      (.rangeNext canaryUsizeTy) (canaryRangeNextArg p)
+      (.option canaryUsizeTy) = .fault .undefined ∧
+    execCoreContractOpOutcome m (.rangeNext canaryUsizeTy)
+      (canaryRangeNextArg ⟨some 9, 0, .isize⟩) (.option canaryUsizeTy) =
+      .fault .undefined ∧
+    execCoreContractOpOutcome m (.rangeNext canaryUsizeTy)
+      (canaryRangeNextArg ⟨none, 8, .isize⟩) (.option canaryUsizeTy) =
+      .fault .undefined ∧
+    execCoreContractOpOutcome wide (.rangeNext canaryUsizeTy)
+      (canaryRangeNextArg ⟨some 2, 4, .isize⟩) (.option canaryUsizeTy) =
+      .fault .undefined ∧
+    execCoreContractOpOutcome uninit (.rangeNext canaryUsizeTy)
+      (canaryRangeNextArg p) (.option canaryUsizeTy) = .fault .undefined ∧
+    execCoreContractOpOutcome m (.rangeNext canaryUsizeTy)
+      [(.ref .shared rng, .ptr p)] (.option canaryUsizeTy) =
+      .fault .unsupported ∧
+    execCoreContractOpOutcome m (.rangeNext canaryU32Ty)
+      [(.ref .mut (.range canaryU32Ty), .ptr p)] (.option canaryU32Ty) =
+      .fault .unsupported ∧
+    execCoreContractOpOutcome m (.rangeNext canaryUsizeTy)
+      (canaryRangeNextArg p) canaryUsizeTy = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.rangeIntoIter canaryUsizeTy)
+      [(rng, .range 2 4)] (.option canaryUsizeTy) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.rangeIntoIter canaryU32Ty)
+      [(.range canaryU32Ty, .range 2 4)] (.range canaryU32Ty) =
+      .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end Anneal.Core
 
 end

@@ -1047,6 +1047,11 @@ mutual
       isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
     | .ref .shared (.ref _ .str) => true
     | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt
+    -- A `for` loop over `start..end` borrows its `Range<usize>` iterator
+    -- mutably to call `Range::next` (`.rangeNext`). `Range<usize>` is not a
+    -- pointee elsewhere: its field order is `rustc`'s choice, which capture
+    -- checks against `tcx.layout_of` (`layoutOfPtrOrRangeV2`).
+    | .ref .mut (.range (.int .isize false)) => true
     | .ref _ pt => isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
     -- A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)` pointer
     -- with no validity invariant on its target: unlike `&str` / `&mut str`,

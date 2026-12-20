@@ -828,6 +828,58 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 other => Err(format!("unsupported {path} integer type {other:?}")),
             }
         }
+        // The two calls of a `for` loop over `start..end`, both resolved
+        // above to their sysroot `core` impls (`Instance::try_resolve`). The
+        // blanket impl returns its argument, and its one generic argument is
+        // `I` (`library/core/src/iter/traits/collect.rs:317-325`):
+        //
+        // ```rust
+        // impl<I: [const] Iterator> const IntoIterator for I {
+        //     type Item = I::Item;
+        //     type IntoIter = I;
+        //
+        //     #[inline]
+        //     fn into_iter(self) -> I {
+        //         self
+        //     }
+        // }
+        // ```
+        //
+        // `Range::next` is `impl<A: Step> Iterator for ops::Range<A>`, whose
+        // one generic argument is `A`
+        // (`library/core/src/iter/range.rs:980-986`; both at `rust-lang/rust`
+        // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
+        // Only `Range<usize>` is admitted; `RangeInclusive`, `Rev`, and other
+        // iterators stay refused.
+        "<I as core::iter::traits::collect::IntoIterator>::into_iter" => {
+            let [iter_arg] = fn_args.as_slice() else {
+                return Err(format!("unexpected generic arguments {fn_args:?} in {path}"));
+            };
+            let Some(iter_ty) = iter_arg.as_type() else {
+                return Err(format!("unexpected generic arguments {fn_args:?} in {path}"));
+            };
+            match ty(tcx, iter_ty)? {
+                ir::Ty::Range { elem } if *elem == ir::Ty::Int(usize_int) => {
+                    Ok(ir::CoreCallOp::RangeIntoIter { elem: *elem })
+                }
+                other => Err(format!("unsupported iterator type {other:?} in {path}")),
+            }
+        }
+        "core::iter::range::<impl core::iter::traits::iterator::Iterator for \
+         core::ops::range::Range<A>>::next" => {
+            let [idx_arg] = fn_args.as_slice() else {
+                return Err(format!("unexpected generic arguments {fn_args:?} in {path}"));
+            };
+            let Some(idx_ty) = idx_arg.as_type() else {
+                return Err(format!("unexpected generic arguments {fn_args:?} in {path}"));
+            };
+            match ty(tcx, idx_ty)? {
+                elem @ ir::Ty::Int(int) if int == usize_int => {
+                    Ok(ir::CoreCallOp::RangeNext { elem })
+                }
+                other => Err(format!("unsupported Range index type {other:?} in {path}")),
+            }
+        }
         "core::mem::replace" => {
             let arg_ty = fn_args
                 .first()

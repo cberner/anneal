@@ -1815,7 +1815,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .atomicNew _ | .atomicAsPtr _ | .atomicGetMut _ | .atomicIntoInner _
   | .spinLoop | .resultIsOk _ _ | .resultIsErr _ _ | .resultUnwrap _ _
   | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
-  | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _ =>
+  | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _
+  | .rangeIntoIter _ | .rangeNext _ =>
     execCoreContractOpOutcome m op args dstTy
   | .maybeUninitWrite ty =>
     match args with

@@ -124,6 +124,42 @@ fn float_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
     Ok(ir::Ty::Float { width })
 }
 
+/// Check that `rustc` lays out `Range<usize>` (`t`) as the model does:
+/// 16 bytes, 8-byte aligned, with `start` at offset 0 and `end` at offset 8
+/// (`Trusted.MirSemantics.layoutOfPtrOrRangeV2` and `encodeValV2`). The
+/// struct is `#[repr(Rust)]`, whose field order is unspecified, so a `for`
+/// loop's `&mut Range<usize>` (`Trusted.MirSemantics.isSupportedV2LocalTy`)
+/// may be read and written as bytes only after this check.
+/// `FieldsShape::Arbitrary` stores "Offsets for the first byte of each
+/// field, ordered to match the source definition order", and `Range`
+/// declares `start` before `end`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L77-L89
+fn check_range_usize_layout<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<()> {
+    let layout = tcx
+        .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+        .map_err(|err| format!("failed to compute layout for {t:?}: {err}"))?;
+    let offsets_ok = match &layout.fields {
+        FieldsShape::Arbitrary { offsets, .. } => {
+            offsets.len() == 2 && offsets.iter().map(|o| o.bytes()).eq([0u64, 8u64])
+        }
+        _ => false,
+    };
+    if layout.is_unsized()
+        || layout.size.bytes() != 16
+        || layout.align.abi.bytes() != 8
+        || !offsets_ok
+    {
+        return Err(format!(
+            "Range<usize> layout (size {}, align {}) disagrees with the model's \
+             start@0, end@8 in 16 bytes aligned to 8: {t:?}",
+            layout.size.bytes(),
+            layout.align.abi.bytes(),
+        ));
+    }
+    Ok(())
+}
+
 /// Derive a nominal 32-bit identity for a concrete `ty::FnDef`, using its
 /// defining crate name and canonical path with anonymized-region generic
 /// arguments (`Trusted.MirAst.MirTy.fnDef`).
@@ -1006,7 +1042,10 @@ pub(super) fn ty_in<'tcx>(
                 match range {
                     CoreRange::To => return Ok(ir::Ty::RangeTo { elem: Box::new(elem) }),
                     CoreRange::From => return Ok(ir::Ty::RangeFrom { elem: Box::new(elem) }),
-                    CoreRange::Range => return Ok(ir::Ty::Range { elem: Box::new(elem) }),
+                    CoreRange::Range => {
+                        check_range_usize_layout(tcx, t)?;
+                        return Ok(ir::Ty::Range { elem: Box::new(elem) });
+                    }
                     CoreRange::Inclusive | CoreRange::ToInclusive | CoreRange::Full => {}
                 }
             }

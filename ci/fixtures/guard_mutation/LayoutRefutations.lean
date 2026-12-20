@@ -293,4 +293,11 @@ theorem refute_layout_adt_niche_untagged_inhabited :
          .struct_ ⟨752, 1, 0, []⟩ []]) = none :=
   rfl
 
+/-- Guard `layout_range_usize_only`: only `Range<usize>` has a layout;
+`Range<u32>` has none. -/
+theorem refute_layout_range_usize_only :
+    layoutOfTyV2 (.range (.int .isize false)) = some ⟨16, 3⟩ ∧
+    layoutOfTyV2 (.range (.int .i32 false)) = none :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

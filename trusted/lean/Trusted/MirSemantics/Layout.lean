@@ -187,6 +187,11 @@ noncomputable abbrev layoutOfPtrOrRangeV2 : MirTy → Option LayoutData
     if isUnsizedTy pt then some ⟨16, 3⟩ else some ⟨8, 3⟩
   | .dynMetadata _ => some ⟨8, 3⟩
   | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => some ⟨8, 3⟩
+  -- `Range<usize>` is `#[repr(Rust)]`, so `rustc` chooses its field order.
+  -- Capture checks every admitted `Range<usize>` against `tcx.layout_of`
+  -- (size 16, alignment 8, `start` at offset 0, `end` at offset 8), and
+  -- `encodeValV2` writes the fields in that order.
+  | .range (.int .isize false) => some ⟨16, 3⟩
   | .nonZero w _ => some (intLayout w)
   -- `f32` and `f64` have the size and natural alignment of `u32` and `u64`;
   -- the capture adapter checks both against `tcx.layout_of` for every float
@@ -490,10 +495,11 @@ end
 fixed-size arrays `[T; N]`, valid structs (`layoutOfArrayV2`), 64-bit thin
 pointers and `Box<T>` `⟨8, 3⟩`, 64-bit wide slice pointers and `Box<[T]>`
 `⟨16, 3⟩`, the `Vec<T>` handle `⟨24, 3⟩` (`encodeVecHandleV2`),
-`RangeTo<usize>` / `RangeFrom<usize>` `⟨8, 3⟩`, and supported `Option<T>`).
+`RangeTo<usize>` / `RangeFrom<usize>` `⟨8, 3⟩`, `Range<usize>` `⟨16, 3⟩`
+(checked against `rustc` by capture), and supported `Option<T>`).
 Returns `none` for
-unsized `.slice` directly, `Range<usize>`, general tuples other than Profile v1
-overflow pairs, and unsupported aggregates.
+unsized `.slice` directly, general tuples other than Profile v1 overflow pairs,
+and unsupported aggregates.
 
 Array layout matches the Rust Reference (`src/type-layout.md`,
 `rust-lang/reference` `a286e1ecb8ce193d50056e4bb042eea9b23876ef`):

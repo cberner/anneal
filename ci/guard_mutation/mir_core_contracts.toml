@@ -2435,3 +2435,143 @@ fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_slice_to_array_guards"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_range_into_iter_elem_usize"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "rangeIntoIter requires the usize element type"
+anchor = """
+    if !MirTy.beq elem (.int .isize false) || !MirTy.beq inElem elem ||
+        !MirTy.beq dstTy (.range elem) then"""
+replacement = """
+    if false || !MirTy.beq inElem elem ||
+        !MirTy.beq dstTy (.range elem) then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_range_into_iter_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_range_into_iter_arg_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "rangeIntoIter requires the argument Range element type to equal the op element type"
+anchor = """
+    if !MirTy.beq elem (.int .isize false) || !MirTy.beq inElem elem ||
+        !MirTy.beq dstTy (.range elem) then"""
+replacement = """
+    if !MirTy.beq elem (.int .isize false) || false ||
+        !MirTy.beq dstTy (.range elem) then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_range_into_iter_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_range_into_iter_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "rangeIntoIter requires the destination type to be the Range"
+anchor = """
+    if !MirTy.beq elem (.int .isize false) || !MirTy.beq inElem elem ||
+        !MirTy.beq dstTy (.range elem) then"""
+replacement = """
+    if !MirTy.beq elem (.int .isize false) || !MirTy.beq inElem elem ||
+        false then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_range_into_iter_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_range_next_elem_usize"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "rangeNext requires the usize element type"
+anchor = """
+    if !MirTy.beq elem (.int .isize false) || !MirTy.beq inElem elem ||
+        !MirTy.beq dstTy (.option elem) then"""
+replacement = """
+    if false || !MirTy.beq inElem elem ||
+        !MirTy.beq dstTy (.option elem) then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_range_next_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_range_next_arg_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "rangeNext requires the argument &mut Range element type to equal the op element type"
+anchor = """
+    if !MirTy.beq elem (.int .isize false) || !MirTy.beq inElem elem ||
+        !MirTy.beq dstTy (.option elem) then"""
+replacement = """
+    if !MirTy.beq elem (.int .isize false) || false ||
+        !MirTy.beq dstTy (.option elem) then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_range_next_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_range_next_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "rangeNext requires the destination type to be Option of the element type"
+anchor = """
+    if !MirTy.beq elem (.int .isize false) || !MirTy.beq inElem elem ||
+        !MirTy.beq dstTy (.option elem) then"""
+replacement = """
+    if !MirTy.beq elem (.int .isize false) || !MirTy.beq inElem elem ||
+        false then"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_range_next_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_range_next_ref_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "rangeNext requires a valid &mut Range<usize> (live, in bounds, aligned, mutable, initialized)"
+anchor = """
+  match refValidInMem m .mut ty (.ptr p) with
+  | .error k => .error k
+  | .ok () =>
+    match p.allocId with
+    | none => .error .undefined
+    | some aid =>
+      let place : MemPlace := ⟨aid, p.offsetBytes.toNat⟩
+      match loadIndirectV2 m ty place with"""
+replacement = """
+  match (Except.ok () : Except FaultKind Unit) with
+  | .error k => .error k
+  | .ok () =>
+    match p.allocId with
+    | none => .error .undefined
+    | some aid =>
+      let place : MemPlace := ⟨aid, p.offsetBytes.toNat⟩
+      match loadIndirectV2 m ty place with"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_range_next_fail_closed"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_range_next_lt"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "rangeNext returns None once start is not below end"
+anchor = """
+        if decide (s.toNat < e.toNat) then
+          match storeIndirectV2 m ty place"""
+replacement = """
+        if decide (s.toNat ≤ e.toNat) then
+          match storeIndirectV2 m ty place"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_range_next_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false

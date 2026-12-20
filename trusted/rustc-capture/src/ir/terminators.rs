@@ -648,6 +648,19 @@ pub enum CoreCallOp {
         elem: Ty,
         len: usize,
     },
+    /// `<core::ops::Range<elem> as core::iter::IntoIterator>::into_iter`,
+    /// the blanket `impl<I: Iterator> IntoIterator for I`, which returns its
+    /// `Range<elem>` argument. Profile v2 admits only `elem = usize`.
+    RangeIntoIter {
+        elem: Ty,
+    },
+    /// `<core::ops::Range<elem> as core::iter::Iterator>::next`, which takes
+    /// `&mut Range<elem>` and returns `Option<elem>`: `Some(start)` after
+    /// advancing `start` by one when `start < end`, else `None`. Profile v2
+    /// admits only `elem = usize`.
+    RangeNext {
+        elem: Ty,
+    },
     VecNew {
         elem: Ty,
     },
@@ -1189,6 +1202,8 @@ impl Terminator {
                     | CoreCallOp::SliceAsChunks { elem, .. }
                     | CoreCallOp::ArrayRefTryFromSlice { elem, .. }
                     | CoreCallOp::ArrayTryFromSlice { elem, .. }
+                    | CoreCallOp::RangeIntoIter { elem }
+                    | CoreCallOp::RangeNext { elem }
                     | CoreCallOp::VecNew { elem }
                     | CoreCallOp::VecWithCapacity { elem } => 1 + elem.ast_nodes(),
                     CoreCallOp::MemReplace { ty }

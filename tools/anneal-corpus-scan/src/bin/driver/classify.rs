@@ -1216,6 +1216,17 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                             ),
                         }
                     }
+                    // A `for` loop's `&mut Range<usize>` iterator, which
+                    // capture admits as a local for `Range::next`
+                    // (`ir::Ty::is_supported_v2_local`).
+                    ty::Adt(adt, args)
+                        if m.is_mut()
+                            && core_range_kind(self.tcx, adt.did())
+                                == Some(CoreRangeKind::Range)
+                            && args.len() == 1
+                            && args[0].as_type().is_some_and(|x| {
+                                matches!(x.kind(), ty::Uint(ty::UintTy::Usize))
+                            }) => {}
                     _ => self.check(
                         pt,
                         TyCtx::Ref { shared: m.is_not(), nested: false },

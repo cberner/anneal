@@ -1965,7 +1965,10 @@ impl Ty {
     }
 
     /// Layout `(size_bytes, align_log2)` matching
-    /// `Trusted.MirSemantics.layoutOfTyV2`.
+    /// `Trusted.MirSemantics.layoutOfTyV2`, except that `Range<usize>`, which
+    /// Lean lays out as `(16, 3)`, has `None` here: capture places it only
+    /// behind the `&mut Range<usize>` of a `for` loop, never in an array,
+    /// struct, or other aggregate whose layout this function computes.
     pub fn v2_layout(&self) -> Option<(usize, u32)> {
         match self {
             Self::Bool | Self::Ordering => Some((1, 0)),
@@ -2425,14 +2428,25 @@ impl Ty {
                     mutability: Mutability::Shared | Mutability::Mut,
                     pointee: inner_pt,
                 } if *mutability == Mutability::Shared => {
+                    // `Range<usize>` is a pointee only of a 1-level `&mut`
+                    // (`Trusted.MirSemantics.isNestedRefInnerPointeeV2`).
                     !matches!(
                         &**inner_pt,
                         Self::Ref { .. }
                             | Self::RawPtr { .. }
                             | Self::DynTrait { .. }
                             | Self::FmtFormatter
+                            | Self::Range { .. }
                     ) && pointee.is_supported_v2_local()
                 }
+                // A `for` loop over `start..end` borrows its `Range<usize>`
+                // iterator mutably to call `Range::next` (`RangeNext`).
+                // `Range<usize>` is no other pointee: capture checks its
+                // `#[repr(Rust)]` layout against `tcx.layout_of` when it
+                // lowers the type (`check_range_usize_layout` in
+                // `extract/types.rs`; Lean:
+                // `Trusted.MirSemantics.isSupportedV2LocalTy`).
+                Self::Range { elem } if *mutability == Mutability::Mut => **elem == usize_ty,
                 other => other.is_supported_v2_pointee() || other.is_owned_data(),
             },
             Self::RawPtr { pointee, .. } => match &**pointee {

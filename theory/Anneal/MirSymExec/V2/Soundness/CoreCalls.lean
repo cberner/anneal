@@ -88,7 +88,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .numToBe _ _ => false
   | .numFromBe _ _ => false
   | .intFrom _ _ _ _ => true
-  | .intTryFrom _ _ _ _ => false
+  | .intTryFrom _ _ _ _ => true
   | .numNextPowerOfTwo _ _ => false
   | .numIsPowerOfTwo _ => false
   | .numOverflowingAdd _ _ => false
@@ -251,7 +251,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .spinLoop => false
   | .resultIsOk _ _ => false
   | .resultIsErr _ _ => false
-  | .resultUnwrap _ _ => false
+  | .resultUnwrap _ _ => true
   | .cellNew _ => false
   | .cellAsPtr _ => false
   | .cellGet _ => false
@@ -494,6 +494,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   cases op with
   | intFrom sw ss dw ds =>
     exact ⟨rfl, symEvalPureCoreCallV2_sound (op := .intFrom sw ss dw ds)
+      hMem hCore hObs hEv⟩
+  | intTryFrom sw ss dw ds =>
+    exact ⟨rfl, symEvalPureCoreCallV2_sound (op := .intTryFrom sw ss dw ds)
+      hMem hCore hObs hEv⟩
+  | resultUnwrap okTy errTy =>
+    exact ⟨rfl, symEvalPureCoreCallV2_sound (op := .resultUnwrap okTy errTy)
       hMem hCore hObs hEv⟩
   | intToLeBytes w s =>
     dsimp only [symEvalCoreCallV2] at hCore
@@ -778,7 +784,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | numLeadingZeros _ _ | numCountOnes _ _
   | numTrailingZeros _ _ | numCountZeros _ _ | numSwapBytes _ _
   | numReverseBits _ _ | numToLe _ _ | numFromLe _ _ | numToBe _ _
-  | numFromBe _ _ | intTryFrom _ _ _ _
+  | numFromBe _ _
   | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | rangeInclusiveNew
@@ -857,7 +863,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | atomicFetchOr _ | atomicFetchXor _ | atomicFetchMax _
   | atomicFetchMin _ | atomicAsPtr _ | atomicGetMut _ | atomicIntoInner _
   | atomicFence | atomicCompilerFence | spinLoop
-  | resultIsOk _ _ | resultIsErr _ _ | resultUnwrap _ _
+  | resultIsOk _ _ | resultIsErr _ _
   | cellNew _ | cellAsPtr _ | cellGet _ | cellSet _
   | cellReplace _ | cellGetMut _ | cellIntoInner _
   | maybeUninitUninit _ | maybeUninitNew _ | maybeUninitZeroed _

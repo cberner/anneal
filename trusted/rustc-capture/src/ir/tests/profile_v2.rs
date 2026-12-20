@@ -42,9 +42,8 @@ fn profile_v2_option_range_and_core_call_type_guards() {
     assert!(!opt_ref.is_retag_noop());
     assert!(!opt_opt.is_supported_v2_local());
 
-    // Local tuples and `Range*` are supported, whereas pointee/slice
-    // elements and `Option` payloads reject `#[repr(Rust)]` tuples (and
-    // `OverflowPair`), `Range*`, and nested `Option<Option<_>>`.
+    // Only `Range<usize>` among the three built-in range types has a
+    // layout-checked pair of fields and is also admitted behind a ref.
     let u8_ty = Ty::Int(IntTy {
         width: IntWidth::I8,
         signed: false,
@@ -90,8 +89,24 @@ fn profile_v2_option_range_and_core_call_type_guards() {
         }),
     }
     .is_supported_v2_local());
+    assert!(!range_ty.is_supported_v2_data());
+    assert!(!range_ty.is_owned_data());
     assert!(!Ty::Ref {
         mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Ref {
+            mutability: Mutability::Mut,
+            pointee: Box::new(range_ty.clone()),
+        }),
+    }
+    .is_supported_v2_local());
+    assert!(!range_ty.is_supported_v2_pointee());
+    assert!(!Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(range_ty.clone()),
+    }
+    .is_supported_v2_local());
+    assert!(Ty::Ref {
+        mutability: Mutability::Mut,
         pointee: Box::new(range_ty.clone()),
     }
     .is_supported_v2_local());

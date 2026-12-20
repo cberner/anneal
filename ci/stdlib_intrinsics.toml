@@ -2017,6 +2017,30 @@ reason = "tier1_candidate"
 note = "Pure checked integer TryFrom/TryInto conversion; candidate for Tier-1 0-TCB MIR lowering."
 
 [[excluded]]
+lean_ctor = "rangeInclusiveNew"
+rust_variant = "RangeInclusiveNew"
+reason = "tier1_candidate"
+note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "rangeRev"
+rust_variant = "RangeRev"
+reason = "tier1_candidate"
+note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "rangeIntoIter"
+rust_variant = "RangeIntoIter"
+reason = "tier1_candidate"
+note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "rangeNext"
+rust_variant = "RangeNext"
+reason = "tier1_candidate"
+note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
+
+[[excluded]]
 lean_ctor = "numNextPowerOfTwo"
 rust_variant = "NumNextPowerOfTwo"
 reason = "tier1_candidate"

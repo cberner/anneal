@@ -1290,6 +1290,10 @@ private theorem isSupportedV2LocalTy_ref_eq_rawPtr_dataView
     (m : Trusted.MirAst.Mutability) {pt : MirTy}
     (hd : CorrespondedDataTyV2View pt) :
     isSupportedV2LocalTy (.ref m pt) = isSupportedV2LocalTy (.rawPtr m pt) := by
+  have h : isSupportedV2LocalTy (.ref m pt) =
+      (isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt) := by
+    cases hd <;> cases m <;> rfl
+  rw [h]
   cases hd with
   | bool | int _ _ | char | ordering | unit | never => rfl
   | enum _ =>

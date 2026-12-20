@@ -1210,7 +1210,7 @@ pub fn ok_maybe_uninit_as_ptr(m: &MaybeUninit<u8>) -> *const u8 { m.as_ptr() } p
 pub fn bad_ptr_dangling() -> *const u8 { dangling() } pub fn bad_atomic() -> AtomicUsize { AtomicUsize::new(0) }
 pub fn bad_atomic_as_ptr(a: &AtomicUsize) -> *mut usize { a.as_ptr() } pub fn bad_local_trait_gen<T: LocalTr>(x: &T) -> u8 { x.get() }
 pub fn bad_panic_fmt(x: u8) -> ! { panic!("x={x}") } pub fn bad_size_of_opt_ptr() -> usize { size_of::<Option<*const u8>>() }
-pub fn bad_size_of_range() -> usize { size_of::<Range<usize>>() } pub fn bad_non_triv_resize() -> usize { let mut v = Vec::new(); v.resize(1, NonTriv(0)); v.len() }
+pub fn ok_size_of_range() -> usize { size_of::<Range<usize>>() } pub fn bad_non_triv_resize() -> usize { let mut v = Vec::new(); v.resize(1, NonTriv(0)); v.len() }
 pub fn ok_int_ord_cmp(a: &i16, b: &i16) -> core::cmp::Ordering { core::cmp::Ord::cmp(a, b) }
 pub fn ok_num_rotate(a: u8, b: i16, c: u128, d: usize, e: isize, s: u32) -> (u8, i16, u128, usize, isize) { (a.rotate_left(s), b.rotate_right(s), c.rotate_left(5), d.rotate_right(s), e.rotate_left(s)) }
 pub fn ok_num_sat_endian_bits(a: u16, b: i32, c: u128, d: isize) -> (u16, i32, u128, isize, u32) { (a.saturating_sub(1).swap_bytes().to_be(), i32::from_be(b.saturating_mul(-1).reverse_bits()), u128::from_le(c.to_le()), d.saturating_sub(1), c.count_zeros()) }
@@ -1272,7 +1272,7 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_cast_str ok_raw_slice_len ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_from_into ok_int_try_from_into ok_slice_try_into_array ok_slice_try_from_array_ref ok_slice_chunks ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_maybe_uninit_as_ptr ok_maybe_uninit_ops ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call ok_replace_uninhabited_enum ok_replace_uninhabited_res bad_unsafe_call bad_fnptr_call".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_size_of_range ok_ptr_cast ok_ptr_cast_str ok_raw_slice_len ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_from_into ok_int_try_from_into ok_slice_try_into_array ok_slice_try_from_array_ref ok_slice_chunks ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_maybe_uninit_as_ptr ok_maybe_uninit_ops ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call ok_replace_uninhabited_enum ok_replace_uninhabited_res bad_unsafe_call bad_fnptr_call".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     assert!(get("bad_unsafe_call").transitive_admissible, "{:?}", get("bad_unsafe_call"));
@@ -1414,7 +1414,7 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
         ("std_atomics_and_threads", "bad_atomic bad_atomic_as_ptr"),
         (
             eb,
-            "bad_size_of_opt_ptr bad_size_of_range bad_non_triv_resize bad_char_ord_cmp bad_char_ord_min bad_bool_ord_clamp bad_swap_ref",
+            "bad_size_of_opt_ptr bad_non_triv_resize bad_char_ord_cmp bad_char_ord_min bad_bool_ord_clamp bad_swap_ref",
         ),
         (
             eb,
@@ -1968,4 +1968,22 @@ pub fn bad_ptr_slice_from_raw_pair(p: *const PlainPair, n: usize) -> *const [Pla
         assert!(has(blks, "core_ptr_unsupported_pointee"), "{n}: {blks:?}");
         assert!(!has(blks, "core_ptr_ops_unmodeled"), "{n}: {blks:?}");
     }
+}
+
+#[test]
+fn range_iterator_contracts() {
+    let x = Ctx::new("range_iters");
+    let rep = x.lib(
+        r#"
+pub fn forward(n: usize) -> usize { let mut s = 0; for i in 0..n { s ^= i; } s }
+pub fn reverse(n: usize) -> usize { let mut s = 0; for i in (0..=n).rev() { s ^= i; } s }
+pub fn narrow(n: u16) -> u16 { let mut s = 0; for i in 0..n { s ^= i; } s }
+"#,
+        &["-Cpanic=abort"],
+    );
+    let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
+    for n in ["forward", "reverse"] {
+        assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
+    }
+    assert!(!get("narrow").direct_blockers.is_empty());
 }

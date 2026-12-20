@@ -398,8 +398,8 @@ noncomputable def projectValFieldV2 (ty : MirTy) (v : Val) :
     | .ok (elemTy, elemVal) => projectValFieldV2 elemTy elemVal rest
 
 /-- Project a memory-backed `MirTy` along `.constantIndex` / fixed-layout
-`.field` projections (`overflowPair`, `RangeTo`/`RangeFrom`, and struct fields
-at their `StructLayout.fieldOffsets`), returning the leaf `MirTy` and
+`.field` projections (`overflowPair`, `Range`/`RangeTo`/`RangeFrom`, and struct
+fields at their `StructLayout.fieldOffsets`), returning the leaf `MirTy` and
 cumulative byte offset from the base allocation offset. -/
 noncomputable def projectMemoryLayoutV2 :
     MirTy → List ProjectionElem → Except FaultKind (MirTy × Nat)
@@ -471,6 +471,14 @@ noncomputable def projectMemoryLayoutV2 :
       match projectMemoryLayoutV2 .bool rest with
       | .error k => .error k
       | .ok (leafTy, subOff) => .ok (leafTy, (intLayout w).size + subOff)
+  -- The captured layout of Range<usize> has offsets [0, 8].
+  | .range (.int .isize false), .field 1 fTy :: rest =>
+    if !MirTy.beq (.int .isize false) fTy then .error .unsupported
+    else
+      match projectMemoryLayoutV2 (.int .isize false) rest with
+      | .error k => .error k
+      | .ok (leafTy, subOff) => .ok (leafTy, 8 + subOff)
+  | .range (.int .isize false), .field 0 fTy :: rest
   | .rangeTo (.int .isize false), .field 0 fTy :: rest
   | .rangeFrom (.int .isize false), .field 0 fTy :: rest =>
     if !MirTy.beq (.int .isize false) fTy then
@@ -622,6 +630,12 @@ noncomputable def placeAlignAlongProjsV2 :
       none
     else
       placeAlignAlongProjsV2 .bool 0 rest
+  | .range (.int .isize false), curAlign, .field 1 fTy :: rest =>
+    if !MirTy.beq (.int .isize false) fTy then none
+    else
+      let nextAlign := Nat.min (restrictAlignForOffsetV2 curAlign 8) 3
+      placeAlignAlongProjsV2 (.int .isize false) nextAlign rest
+  | .range (.int .isize false), curAlign, .field 0 fTy :: rest
   | .rangeTo (.int .isize false), curAlign, .field 0 fTy :: rest
   | .rangeFrom (.int .isize false), curAlign, .field 0 fTy :: rest =>
     if !MirTy.beq (.int .isize false) fTy then

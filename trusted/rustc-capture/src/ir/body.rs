@@ -2772,6 +2772,21 @@ impl Body {
                                 len: (int_ty.width.bits() / 8) as usize,
                             }
                             && dst_ty == Ty::Int(*int_ty) => {}
+                        (CoreCallOp::RangeInclusiveNew, [start, end])
+                            if *start == usize_ty
+                                && *end == usize_ty
+                                && dst_ty.is_usize_inclusive() => {}
+                        (CoreCallOp::RangeRev, [range])
+                            if range.is_usize_range()
+                                && matches!(&dst_ty, Ty::Struct(s) if s.is_synthetic() && s.fields() == [range.clone()]) =>
+                            {}
+                        (CoreCallOp::RangeIntoIter, [iter])
+                            if *iter == dst_ty && iter.is_range_iterator() => {}
+                        (
+                            CoreCallOp::RangeNext,
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if pointee.is_range_iterator()
+                            && dst_ty == Ty::Option { elem: Box::new(usize_ty.clone()) } => {}
                         (CoreCallOp::IntFrom { src, dst }, [arg_ty])
                             if src.lossless_from_admitted(*dst)
                                 && *arg_ty == Ty::Int(*src)
@@ -3752,7 +3767,8 @@ impl Body {
                                 ));
                             }
                         }
-                        CoreCallOp::MemSwap { .. }
+                        CoreCallOp::RangeNext
+                        | CoreCallOp::MemSwap { .. }
                         | CoreCallOp::OptionTake { .. }
                         | CoreCallOp::MaybeUninitWrite { .. } => {
                             check_move_disjoint(args, dst.local)?
@@ -4827,6 +4843,10 @@ impl Body {
                         | CoreCallOp::CmpMin(_)
                         | CoreCallOp::CmpMax(_)
                         | CoreCallOp::CmpClamp(_)
+                        | CoreCallOp::RangeInclusiveNew
+                        | CoreCallOp::RangeRev
+                        | CoreCallOp::RangeIntoIter
+                        | CoreCallOp::RangeNext
                         | CoreCallOp::UsizeUncheckedSub
                         | CoreCallOp::IntToLeBytes { .. }
                         | CoreCallOp::IntFromLeBytes { .. }

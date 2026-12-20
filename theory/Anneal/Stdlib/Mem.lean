@@ -233,7 +233,7 @@ private theorem layoutOfPtrOrRangeV2_aligned {ty : MirTy} {lay : LayoutData}
     dsimp only at h
     cases hU : isUnsizedTy pt <;>
       (rw [hU] at h; injection h with hEq; subst hEq; unfold specAlignOf; rfl)
-  | rangeTo elem | rangeFrom elem =>
+  | rangeTo elem | rangeFrom elem | range elem =>
     cases elem with
     | int w s =>
       cases w with

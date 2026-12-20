@@ -1082,6 +1082,16 @@ fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_core_mem_replace_dst_not_indirect"
 
 [[guards]]
+guard_id = "core_writing_range_next_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Range::next rejects an indirect or overlapping destination"
+anchor = "  | .rangeNext\n"
+replacement = "  | .rangeNext => true\n"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_range_next_dst"
+
+[[guards]]
 guard_id = "core_option_take_dst_admitted"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"

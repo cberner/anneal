@@ -392,6 +392,10 @@ matching `projectValFieldV2`. -/
   | .numFromBe _ _ | .intFrom _ _ _ _ | .intTryFrom _ _ _ _
   | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
+  | .rangeInclusiveNew
+  | .rangeRev
+  | .rangeIntoIter
+  | .rangeNext
   | .memReplace _
   | .memZeroed _
   | .memSizeOfVal _
@@ -655,6 +659,10 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .numFromBe _ _ | .intFrom _ _ _ _ | .intTryFrom _ _ _ _
   | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
+  | .rangeInclusiveNew
+  | .rangeRev
+  | .rangeIntoIter
+  | .rangeNext
   | .memReplace _ | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
   | .cmpClamp _ _ | .memSwap _ | .manuallyDropNew _
   | .manuallyDropIntoInner _ | .manuallyDropDeref _ _

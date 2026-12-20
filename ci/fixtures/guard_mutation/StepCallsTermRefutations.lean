@@ -2230,6 +2230,14 @@ theorem refute_core_mem_replace_dst_not_indirect :
       .fault .unsupported :=
   rfl
 
+theorem refute_range_next_dst :
+    let op := CoreCallOp.rangeNext
+    let dst : Place := ⟨0, []⟩
+    coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩] op [.copy ⟨1, []⟩] dst = false ∧
+    coreCallOperandsAdmittedV2 [.immediate none] op [.move dst] dst = false ∧
+    coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst = true :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- Guard `core_option_take_dst_admitted`: an `Option::take` destination that
 lives in memory is `.unsupported`. -/
 theorem refute_core_option_take_dst_admitted :

@@ -867,6 +867,9 @@ mutual
             (fun b => AllocByte.init b p.allocId) ++
           (encodeUInt endian 8 len.toNat).map
             (fun b => AllocByte.init b none))
+      | .range (.int .isize false), .range s e =>
+        .ok ((encodeUInt endian 8 s.toNat ++ encodeUInt endian 8 e.toNat).map
+          (fun b => AllocByte.init b none))
       | .rangeTo (.int .isize false), .rangeTo e =>
         .ok ((encodeUInt endian 8 e.toNat).map (fun b => AllocByte.init b none))
       | .rangeFrom (.int .isize false), .rangeFrom s =>
@@ -1088,6 +1091,15 @@ mutual
       .error .unsupported
     | .rawPtr _ pt, bytes => decodePtrLikeV2 endian pt bytes
     | .ref _ pt, bytes => decodePtrLikeV2 endian pt bytes
+    | .range (.int .isize false), bytes =>
+      if !Nat.beq bytes.length 16 then
+        .error .unsupported
+      else
+        match initBytes? bytes with
+        | none => .ok none
+        | some raw =>
+          .ok (some (.range (UInt64.ofNat (decodeUInt endian (raw.take 8)))
+            (UInt64.ofNat (decodeUInt endian (raw.drop 8)))))
     | .rangeTo (.int .isize false), bytes =>
       if !Nat.beq bytes.length 8 then
         .error .unsupported
@@ -2485,7 +2497,8 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .ok none => .error .undefined
             | .error k => .error k
   | _, .ptr p =>
-    if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee then
+    if !isSupportedV2PointeeTy pointee &&
+      !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
       .error .unsupported
     else
       match layoutOfTyV2 pointee with

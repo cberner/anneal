@@ -959,6 +959,27 @@ pub(super) fn ty_in<'tcx>(
         {
             sysroot_cell_ref_ty(tcx, t, adt, args, visiting)
         }
+        // `Rev` stores exactly the inner iterator ("iter: T"). Keep its
+        // nominal identity, checking its layout just like RangeInclusive.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/adapters/rev.rs#L15-L24
+        ty::Adt(adt, args)
+            if adt.is_struct()
+                && core_def_path(tcx, adt.did()).as_deref()
+                    == Some("core::iter::adapters::rev::Rev")
+                && args.len() == 1
+                && args[0]
+                    .as_type()
+                    .is_some_and(|inner| super::calls::is_usize_range(tcx, inner)) =>
+        {
+            struct_ty_with_args(
+                tcx,
+                t,
+                adt,
+                args,
+                StructIdentity::Synthetic(format!("anneal:rev:{}", std_adt_key(t))),
+                visiting,
+            )
+        }
         // `core::ops::range::RangeTo<Idx>` (`#[lang = "RangeTo"]`, one field
         // `pub end: Idx`), `RangeFrom<Idx>` (`#[lang = "RangeFrom"]`, one
         // field `pub start: Idx`), and `Range<Idx>` (`#[lang = "Range"]`, two
@@ -1006,7 +1027,24 @@ pub(super) fn ty_in<'tcx>(
                 match range {
                     CoreRange::To => return Ok(ir::Ty::RangeTo { elem: Box::new(elem) }),
                     CoreRange::From => return Ok(ir::Ty::RangeFrom { elem: Box::new(elem) }),
-                    CoreRange::Range => return Ok(ir::Ty::Range { elem: Box::new(elem) }),
+                    CoreRange::Range => {
+                        // `Range` is now addressable through Iterator::next.
+                        // Check both offsets before assuming repr(Rust)
+                        // preserves the order of "pub start" and "pub end".
+                        let layout = tcx
+                            .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+                            .map_err(|err| format!("failed to compute range layout: {err}"))?;
+                        let FieldsShape::Arbitrary { offsets, .. } = &layout.fields else {
+                            return Err(format!("unexpected range layout: {t:?}"));
+                        };
+                        if layout.size.bytes() != 16
+                            || layout.align.abi.bytes() != 8
+                            || offsets.iter().map(|o| o.bytes()).ne([0, 8])
+                        {
+                            return Err(format!("unsupported range layout: {t:?}"));
+                        }
+                        return Ok(ir::Ty::Range { elem: Box::new(elem) });
+                    }
                     CoreRange::Inclusive | CoreRange::ToInclusive | CoreRange::Full => {}
                 }
             }

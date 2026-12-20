@@ -3697,7 +3697,7 @@ theorem overflowPair_not_addressable_v2 (mu : MirAst.Mutability)
     (w : IntWidth) (s : Bool) :
     isSupportedV2LocalTy (.rawPtr mu (.tuple [.int w s, .bool])) = false ∧
     isSupportedV2LocalTy (.ref mu (.tuple [.int w s, .bool])) = false :=
-  ⟨rfl, rfl⟩
+  ⟨rfl, by cases mu <;> rfl⟩
 
 /-- Every normal Profile v2 return from `evalTerminatorV2` comes from a
 non-cleanup `.return_` block, enforces caller-memory provenance containment,

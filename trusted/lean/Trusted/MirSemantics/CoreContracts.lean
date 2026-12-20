@@ -1189,6 +1189,114 @@ noncomputable def execPtrSwap (m : MemoryState) (ty : MirTy)
                 | .ok m2 => .ok (.unit, m2)
         | _, _ => .error .undefined
 
+/-- A successful step returns the item, updated bounds and exhausted flag.
+The strict branch ensures the increment and decrement fit in usize. The last
+inclusive item sets the flag without stepping beyond a representable bound.
+See rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/core/src/iter/range.rs:899-908 ("if self.start < self.end"),
+1301-1314 and 1346-1359 ("self.exhausted = true"), and
+library/core/src/iter/adapters/rev.rs:34-44 ("self.iter.next_back()"). -/
+noncomputable def rangeIteratorStep (inclusive reverse exhausted : Bool)
+    (lo hi : Nat) : Option (Nat × Nat × Nat × Bool) :=
+  if exhausted then none
+  else if Nat.blt lo hi then
+    if reverse then
+      some (if inclusive then hi else hi - 1, lo, hi - 1, false)
+    else some (lo, lo + 1, hi, false)
+  else if inclusive && Nat.beq lo hi then some (lo, lo, hi, true)
+  else none
+
+noncomputable def isUsizeRange : MirTy → Bool
+  | .range (.int .isize false)
+  | .struct_ _ [.int .isize false, .int .isize false, .bool] => true
+  | _ => false
+
+noncomputable def isUsizeRangeIter : MirTy → Bool
+  | .struct_ _ [inner] => isUsizeRange inner
+  | ty => isUsizeRange ty
+
+noncomputable def iteratorUsize (n : Nat) : Val :=
+  .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩
+
+/-- Interpret the fields of Range and RangeInclusive in declaration order.
+The Rev wrapper is a struct with the inner iterator as its only field. -/
+noncomputable def rangeNextValue (reverse : Bool) (v : Val) :
+    Except FaultKind (Val × Val) :=
+  match v with
+  | .range lo hi =>
+    match rangeIteratorStep false reverse false lo.toNat hi.toNat with
+    | none => .ok (.optionVal none, v)
+    | some (item, a, b, _) =>
+      .ok (.optionVal (some (iteratorUsize item)),
+        .range (UInt64.ofNat a) (UInt64.ofNat b))
+  | .tuple [.scalar lo, .scalar hi, .bool done] =>
+    match rangeIteratorStep true reverse done lo.bits.toNat hi.bits.toNat with
+    | none => .ok (.optionVal none, v)
+    | some (item, a, b, flag) =>
+      .ok (.optionVal (some (iteratorUsize item)),
+        .tuple [iteratorUsize a, iteratorUsize b, .bool flag])
+  | _ => .error .unsupported
+
+/-- A successful range step writes only start, end (for Rev), or the
+exhausted flag (for the inclusive singleton). Preserve the other field
+bytes, their provenance, and any initialized padding. See rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, library/core/src/iter/range.rs:
+899-908 "self.start = unsafe { Step::forward_unchecked(old, 1) };",
+1301-1314 and 1346-1359 "self.exhausted = true". -/
+noncomputable def storeRangeStep (m : MemoryState) (reverse : Bool)
+    (ty : MirTy) (place : MemPlace) (updated : Val) : Except FaultKind MemoryState :=
+  let atOff (n : Nat) : MemPlace := ⟨place.allocId, place.offset + n⟩
+  match ty, updated with
+  | .range (.int .isize false), .range lo hi =>
+    if reverse then storeIndirectV2 m (.int .isize false) (atOff 8) (iteratorUsize hi.toNat)
+    else storeIndirectV2 m (.int .isize false) place (iteratorUsize lo.toNat)
+  | .struct_ l [.int .isize false, .int .isize false, .bool], .tuple [lo, hi, .bool done] =>
+    match l.fieldOffsets with
+    | [a, b, flag] =>
+      if done then storeIndirectV2 m .bool (atOff flag) (.bool true)
+      else if reverse then storeIndirectV2 m (.int .isize false) (atOff b) hi
+      else storeIndirectV2 m (.int .isize false) (atOff a) lo
+    | _ => .error .unsupported
+  | _, _ => .error .unsupported
+
+noncomputable def storeRangeProgress (m : MemoryState) (ty : MirTy)
+    (place : MemPlace) (updated : Val) : Except FaultKind MemoryState :=
+  match ty, updated with
+  | .struct_ l [inner], .tuple [v] =>
+    match l.fieldOffsets with
+    | [off] => storeRangeStep m true inner ⟨place.allocId, place.offset + off⟩ v
+    | _ => .error .unsupported
+  | _, _ => storeRangeStep m false ty place updated
+
+/-- Read and update through the actual mutable receiver, preserving the
+backing allocation and its provenance. The call itself cannot unwind. -/
+noncomputable def execIteratorNext (m : MemoryState) (ty : MirTy) (p : PtrVal)
+    (step : Val → Except FaultKind (Val × Val))
+    (store : MemPlace → Val → Except FaultKind MemoryState) :
+    Except FaultKind (Val × MemoryState) :=
+  match refValidInMem m .mut ty (.ptr p), layoutOfTyV2 ty with
+  | .error k, _ => .error k
+  | _, none => .error .unsupported
+  | .ok (), some lay =>
+    match loadMutSwapEndpointV2 m ty lay p with
+    | .error k => .error k
+    | .ok (none, _) => .error .unsupported
+    | .ok (some place, v) =>
+      match step v with
+      | .error k => .error k
+      | .ok (.optionVal none, _) => .ok (.optionVal none, m)
+      | .ok (item, updated) =>
+        match store place updated with
+        | .error k => .error k
+        | .ok m1 => .ok (item, m1)
+
+noncomputable def rangeIteratorNextValue : Val → Except FaultKind (Val × Val)
+  | .tuple [inner] =>
+    match rangeNextValue true inner with
+    | .error k => .error k
+    | .ok (item, updated) => .ok (item, .tuple [updated])
+  | v => rangeNextValue false v
+
 /-- Execute `CoreCallOp` contract calls added for `core` scalars, slices,
 `mem::replace`, `Range`, `Option`, `Default`, and `PartialEq` (`rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Existing Profile v2 slice and raw
@@ -1271,6 +1379,24 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     Except FaultKind (Val × MemoryState) :=
   match op, args with
+  | .rangeInclusiveNew, [(.int .isize false, lo), (.int .isize false, hi)] =>
+    match dstTy with
+    | .struct_ _ [.int .isize false, .int .isize false, .bool] =>
+      .ok (.tuple [lo, hi, .bool false], m)
+    | _ => .error .unsupported
+  | .rangeRev, [(ty, v)] =>
+    match dstTy with
+    | .struct_ _ [inner] =>
+      if isUsizeRange ty && MirTy.beq ty inner then .ok (.tuple [v], m)
+      else .error .unsupported
+    | _ => .error .unsupported
+  | .rangeIntoIter, [(ty, v)] =>
+    if isUsizeRangeIter ty && MirTy.beq ty dstTy then .ok (v, m)
+    else .error .unsupported
+  | .rangeNext, [(.ref .mut ty, .ptr p)] =>
+    if isUsizeRangeIter ty && MirTy.beq dstTy (.option (.int .isize false)) then
+      execIteratorNext m ty p rangeIteratorNextValue (storeRangeProgress m ty)
+    else .error .unsupported
   | .sliceIsEmpty elem, [(.ref reqMut (.slice inElem), .slicePtr p len)] =>
     if !MirTy.beq elem inElem || !MirTy.beq dstTy .bool ||
         !isSizedNoRefV2Ty elem then

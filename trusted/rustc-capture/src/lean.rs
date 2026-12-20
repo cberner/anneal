@@ -1361,6 +1361,10 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             ty_at(tys, ok_ty, indent),
             ty_at(tys, err_ty, indent)
         ),
+        CoreCallOp::RangeInclusiveNew => "Trusted.MirAst.CoreCallOp.rangeInclusiveNew".into(),
+        CoreCallOp::RangeRev => "Trusted.MirAst.CoreCallOp.rangeRev".into(),
+        CoreCallOp::RangeIntoIter => "Trusted.MirAst.CoreCallOp.rangeIntoIter".into(),
+        CoreCallOp::RangeNext => "Trusted.MirAst.CoreCallOp.rangeNext".into(),
         CoreCallOp::UsizeUncheckedSub => "Trusted.MirAst.CoreCallOp.usizeUncheckedSub".into(),
         CoreCallOp::IntToLeBytes { int_ty } => format!(
             "(Trusted.MirAst.CoreCallOp.intToLeBytes Trusted.MirAst.IntWidth.{} {})",

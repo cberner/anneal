@@ -1369,6 +1369,10 @@ pub enum CoreCallOp {
         pointee: Ty,
     },
     UsizeUncheckedSub,
+    RangeInclusiveNew,
+    RangeRev,
+    RangeIntoIter,
+    RangeNext,
     /// `{integer}::to_le_bytes`; captured, but not yet evaluated.
     IntToLeBytes {
         int_ty: IntTy,

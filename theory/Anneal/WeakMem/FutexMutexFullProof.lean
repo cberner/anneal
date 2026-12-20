@@ -992,7 +992,9 @@ theorem evalNonAtomic_unsafeCellGet_at {p : Program} {tid : ThreadId}
     unfold stepAccessesV2
     simp only [hbb, hstmtNone]
     rw [ite_bool_true hidx]
-    simp only [hterm, hargs, nonAtomicCoreOpAccesses]
+    have hget : nonAtomicCoreOpAccesses mem1 (.unsafeCellGet inner)
+        [(.ref .shared (.unsafeCell argInner), .ptr ptr)] = .ok [] := rfl
+    simp only [hterm, hargs, hget]
     unfold placeStaticTyV2 destReadAndWriteAccesses resolvePlaceDestV2
     simp only [hdstTy, indexProjReadAccesses, hdstSl0, List.append_nil]
   unfold evalNonAtomicConcStepV2

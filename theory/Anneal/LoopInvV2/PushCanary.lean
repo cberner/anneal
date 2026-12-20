@@ -865,7 +865,8 @@ theorem refValid_v {m : MemoryState} {cm : CallerMemory}
   unfold refValidInMem
   rw [layout_vec]
   dsimp only
-  rw [iteF (!isSupportedV2PointeeTy vecTy && !isOwnedDataTyV2 vecTy)
+  rw [iteF (!isSupportedV2PointeeTy vecTy &&
+      !(isIteratorReceiverV2 vecTy || isOwnedDataTyV2 vecTy))
     (by decide)]
   rw [show (UInt64.ofNat 0).toNat = 0 from rfl, hFind]
   dsimp only

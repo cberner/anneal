@@ -597,6 +597,14 @@ noncomputable def isArrayEqElemSupported : MirTy → Bool
   | .array elem _ => isArrayEqElemSupported elem
   | _ => false
 
+/-- Only mutable receivers need the memory representation of Range or
+Rev<Range>. Do not admit range bytes as general data, shared or raw pointees,
+or elements of arrays and user structs. -/
+noncomputable def isIteratorReceiverV2 : MirTy → Bool
+  | .range (.int .isize false)
+  | .struct_ _ [.range (.int .isize false)] => true
+  | _ => false
+
 /-- Return `true` when `inner` uses `rustc` `TagEncoding::Direct` with fixed
 layout (scalar integers and raw pointers; no niche packing inside
 `Option<inner>`, and no `#[repr(Rust)]` tuple or range reordering). -/
@@ -1047,6 +1055,8 @@ mutual
       isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
     | .ref .shared (.ref _ .str) => true
     | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt
+    | .ref .mut pt =>
+      isIteratorReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
     | .ref _ pt => isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
     -- A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)` pointer
     -- with no validity invariant on its target: unlike `&str` / `&mut str`,
@@ -1060,7 +1070,8 @@ mutual
       isSupportedV2LocalTy inner && isOptionPayloadSupportedV2 inner ||
         isOwnedDataTyV2 (.option inner)
     | .struct_ l fs =>
-      isOwnedDataTyV2 (.struct_ l fs) || isPtrOrRefStructTyV2 (.struct_ l fs)
+      isOwnedDataTyV2 (.struct_ l fs) || isPtrOrRefStructTyV2 (.struct_ l fs) ||
+        isIteratorReceiverV2 (.struct_ l fs)
     | .union_ l fs => isSupportedV2DataTy (.union_ l fs)
     | .recAdt id defn => isOwnedDataTyV2 (.recAdt id defn)
     | .adtEnum l vs =>

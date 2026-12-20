@@ -317,7 +317,8 @@ theorem eq_shared_str_ref_of_isSharedStrRef {rm : Mutability}
 
 @[expose] noncomputable def refPtrBody (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
-  if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee then
+  if !isSupportedV2PointeeTy pointee &&
+    !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
     .error .unsupported
   else
     match layoutOfTyV2 pointee with

@@ -2897,43 +2897,42 @@ private theorem readPlaceV2_copy_subslice_any {bl : List MirTy}
 deinitialize its sibling, change a local, or write to memory. -/
 private theorem readOptionTupleFieldV2_copy_frame {l : List LocalSlot}
     {m : MemoryState} {k : LocalId} {bt : MirTy} {slot : LocalSlot}
-    {info : List MirTy × FieldIdx × MirTy}
+    {info : List MirTy × Bool × FieldIdx × MirTy}
     {t : MirTy} {o : Option Val} {l1 : List LocalSlot} {m1 : MemoryState}
     (h : readOptionTupleFieldV2 l m false k bt slot info = .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  cases info with
-  | mk ts rest =>
-    cases rest with
-    | mk idx fTy =>
-      revert h
-      unfold readOptionTupleFieldV2
+  let ⟨ts, nested, idx, fTy⟩ := info
+  revert h
+  unfold readOptionTupleFieldV2
+  dsimp only
+  cases bt with
+  | option inner =>
+    cases inner with
+    | tuple parts =>
       dsimp only
-      cases bt with
-      | option inner =>
-        cases inner with
-        | tuple parts =>
+      intro h
+      have h := ite_err_ok h
+      revert h
+      cases optionTupleViewV2 ts nested idx slot with
+      | none => intro h; cases h
+      | some view =>
+        let ⟨types, fs, pos⟩ := view
+        dsimp only
+        cases Trusted.MirSemantics.getElem? types idx with
+        | none => intro h; cases h
+        | some ty =>
           dsimp only
           intro h
           have h := ite_err_ok h
           revert h
-          cases optionTupleFieldsV2 slot with
+          cases Trusted.MirSemantics.getElem? fs pos with
           | none => intro h; cases h
-          | some fs =>
-            cases Trusted.MirSemantics.getElem? ts idx with
+          | some value =>
+            cases value with
             | none => intro h; cases h
-            | some ty =>
-              dsimp only
-              intro h
-              have h := ite_err_ok h
-              revert h
-              cases Trusted.MirSemantics.getElem? fs idx with
-              | none => intro h; cases h
-              | some value =>
-                cases value with
-                | none => intro h; cases h
-                | some v => intro h; cases h; exact ⟨rfl, rfl⟩
-        | _ => intro h; cases h
-      | _ => intro h; cases h
+            | some v => intro h; cases h; exact ⟨rfl, rfl⟩
+    | _ => intro h; cases h
+  | _ => intro h; cases h
 
 private theorem readPlaceV2_copy_downcast_any {bl : List MirTy}
     {l : List LocalSlot} {m : MemoryState} {k : LocalId}

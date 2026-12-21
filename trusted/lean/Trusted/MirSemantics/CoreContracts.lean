@@ -1399,7 +1399,7 @@ noncomputable def rangeIteratorNextValue : Val → Except FaultKind (Val × Val)
   | v => rangeNextValue false v
 
 /-- The logical cursor is the unconsumed suffix. This is also the progress
-measure for the specialized zip (two suffixes) and enumerate (one suffix).
+measure for zip (two or three suffixes) and enumerate (one suffix).
 ChunksExact keeps an inaccessible trailing remainder here: the cursor can
 advance only by a full chunk.
 rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1:
@@ -1407,7 +1407,11 @@ rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1:
   (for a ZST, "len.unchecked_sub(1)" instead).
 * library/core/src/slice/iter.rs:1894-1900, "self.v = rest;".
 * library/core/src/iter/adapters/zip.rs:303-312, "if self.index < self.len"
-  then "self.index += 1;". Both slice iterators have side-effect-free indexing.
+  then "self.index += 1;". A nested zip of slice iterators also has
+  side-effect-free indexing (lines 416-431,
+  "A::MAY_HAVE_SIDE_EFFECT || B::MAY_HAVE_SIDE_EFFECT;").
+  A triple advances all three cursors and returns ((a, b), c) while all
+  three have items. On exhaustion no further item can be observed.
 * library/core/src/iter/adapters/enumerate.rs:79-84,
   "let a = self.iter.next()?;"
   then "self.count += 1;". There are at most usize::MAX elements. -/
@@ -1437,6 +1441,8 @@ noncomputable def sliceIteratorItem : MirTy → Option MirTy
     some (.tuple [.int .isize false, .ref mu e])
   | .struct_ _ [.ref mu (.slice e), .ref nu (.slice f)] =>
     some (.tuple [.ref mu e, .ref nu f])
+  | .struct_ _ [.ref mu (.slice e), .ref nu (.slice f), .ref xi (.slice g)] =>
+    some (.tuple [.tuple [.ref mu e, .ref nu f], .ref xi g])
   | .struct_ _ [.ref .shared (.slice e), .int .isize false, .unit] =>
     some (.ref .shared (.slice e))
   | _ => none
@@ -1466,6 +1472,14 @@ noncomputable def sliceNextValue (m : MemoryState) (ty : MirTy) (p : PtrVal)
       | .ok none, _ | _, .ok none => .ok (.optionVal none, v)
       | .ok (some (x, a)), .ok (some (y, b)) =>
         .ok (.optionVal (some (.tuple [x, y])), .tuple [a, b])
+    | .struct_ _ [.ref _ (.slice e), .ref _ (.slice f), .ref _ (.slice g)],
+        .tuple [s, t, u] =>
+      match sliceIteratorTake m e s 1 false, sliceIteratorTake m f t 1 false,
+          sliceIteratorTake m g u 1 false with
+      | .error k, _, _ | _, .error k, _ | _, _, .error k => .error k
+      | .ok none, _, _ | _, .ok none, _ | _, _, .ok none => .ok (.optionVal none, v)
+      | .ok (some (x, a)), .ok (some (y, b)), .ok (some (z, c)) =>
+        .ok (.optionVal (some (.tuple [.tuple [x, y], z])), .tuple [a, b, c])
     | .struct_ _ [.ref .shared (.slice e), .int .isize false, .unit],
         .tuple [s, .scalar w, .unit] =>
       match sliceIteratorTake m e s w.bits.toNat true with
@@ -1515,6 +1529,13 @@ noncomputable def execSliceIterator (m : MemoryState) (op : CoreCallOp)
   | .sliceZip, [(.struct_ l [t], .tuple [s]), (.ref mu (.slice e), r)] =>
     if !isSliceIteratorState (.struct_ l [t]) then .fault .unsupported
     else makeSliceIterator m dstTy [t, .ref mu (.slice e)] [s, r]
+  | .sliceZip, [(.struct_ l [t, u], .tuple [s, r]), (.struct_ k [w], .tuple [x])] =>
+    if !isSliceIteratorState (.struct_ l [t, u]) || !isSliceIteratorState (.struct_ k [w]) then
+      .fault .unsupported
+    else makeSliceIterator m dstTy [t, u, w] [s, r, x]
+  | .sliceZip, [(.struct_ l [t, u], .tuple [s, r]), (.ref mu (.slice e), x)] =>
+    if !isSliceIteratorState (.struct_ l [t, u]) then .fault .unsupported
+    else makeSliceIterator m dstTy [t, u, .ref mu (.slice e)] [s, r, x]
   | .sliceNext, [(.ref .mut t, .ptr p)] =>
     match sliceIteratorItem t with
     | none => .fault .unsupported

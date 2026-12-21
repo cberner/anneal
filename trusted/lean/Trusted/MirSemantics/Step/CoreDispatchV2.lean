@@ -709,6 +709,125 @@ noncomputable def execSimdLanewiseV2 (op : BinOp) (ty : MirTy)
         | .ok vs => .ok (.array vs)
   | _, _ => .error .unsupported
 
+/-- The x86 vector storage types use signed i64 lanes. Each lane stores
+the low 64 bits, even for logical shifts and unsigned products.
+rust-lang/rust `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+`library/stdarch/crates/core_arch/src/x86/mod.rs:192,309`:
+> "pub struct __m256i(4 x i64);"
+> "pub struct __m512i(8 x i64);" -/
+noncomputable def x86Lane (n : Nat) : Val :=
+  .scalar ⟨.i64, true, BitVec.ofNat 128 (Nat.mod n (Nat.pow 2 64))⟩
+
+/-- Shuffle four dwords in each 128-bit block independently. The two
+adjacent i64 lanes form one little-endian block. For output dword `i`,
+the corresponding two bits of `imm` select its input within this block.
+rust-lang/rust `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, under
+`library/stdarch/crates/core_arch/src/x86/`, `avx2.rs:2635-2655` and
+`avx512f.rs:24647-24676`:
+> "MASK as u32 & 0b11,"
+> "(MASK as u32 >> 2) & 0b11,"
+> "(MASK as u32 >> 4) & 0b11,"
+> "(MASK as u32 >> 6) & 0b11," -/
+noncomputable def x86Shuffle (imm : Nat) :
+    List Val → Except FaultKind (List Val)
+  | [] => .ok []
+  | .scalar lo :: .scalar hi :: rest =>
+    let block := Nat.lor lo.bits.toNat (Nat.shiftLeft hi.bits.toNat 64)
+    let pick := fun i =>
+      let index := Nat.land (Nat.shiftRight imm (2 * i)) 3
+      Nat.land (Nat.shiftRight block (32 * index)) 4294967295
+    let pair := fun i => x86Lane (Nat.lor (pick i) (Nat.shiftLeft (pick (i + 1)) 32))
+    match x86Shuffle imm rest with
+    | .ok tail => .ok (pair 0 :: pair 2 :: tail)
+    | .error k => .error k
+  | _ => .error .unsupported
+
+/-- Logical shifts operate on bits and zero counts of 64 or more.
+rust-lang/rust `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, under
+`library/stdarch/crates/core_arch/src/x86/`, `avx2.rs:2865-2874,3284-3293`
+and `avx512f.rs:20341-20350,20499-20508`:
+> "if IMM8 >= 64 {"
+> "_mm256_setzero_si256()"
+> "_mm512_setzero_si512()"
+> "transmute(simd_shr(a.as_u64x4(), u64x4::splat(IMM8 as u64)))"
+> "transmute(simd_shl(a.as_u64x8(), u64x8::splat(IMM8 as u64)))" -/
+noncomputable def x86Shift (left : Bool) (imm : Nat) :
+    List Val → Except FaultKind (List Val)
+  | [] => .ok []
+  | .scalar v :: rest =>
+    let n := if Nat.ble 64 imm then 0
+      else if left then Nat.shiftLeft v.bits.toNat imm
+      else Nat.shiftRight v.bits.toNat imm
+    match x86Shift left imm rest with
+    | .ok tail => .ok (x86Lane n :: tail)
+    | .error k => .error k
+  | _ => .error .unsupported
+
+/-- Integer x86 stdarch operations. Reject any mismatch in input and
+result types, layout, lane validity, arity or 8-bit immediate. The caller
+feature check runs in capture for each authenticated sysroot path.
+rust-lang/rust `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, under
+`library/stdarch/crates/core_arch/src/x86/`:
+
+* `avx2.rs:2216-2223`, `avx512f.rs:1740-1747` multiply the low halves:
+  > "let mask = u64x4::splat(u32::MAX as u64);"
+  > "let mask = u64x8::splat(u32::MAX as u64);"
+  > "transmute(simd_mul(simd_and(a, mask), simd_and(b, mask)))"
+* `avx.rs:2807-2809`, `avx512f.rs:31229-31231` replicate the dword:
+  > "i32x8::splat(a).as_m256i()"
+  > "unsafe { transmute(i32x16::splat(a)) }"
+* `avx.rs:2578-2580`, `avx512f.rs:16943-16954` reverse the arguments:
+  > "_mm256_setr_epi64x(d, c, b, a)"
+  > "_mm512_setr_epi64(e7, e6, e5, e4, e3, e2, e1, e0)" -/
+noncomputable def execX86V2 (op : CoreCallOp)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : Except FaultKind Val :=
+  match dstTy with
+  | .simd (.int .i64 true) lanes align =>
+    if !(Nat.beq lanes 4 && Nat.beq align 5 || Nat.beq lanes 8 && Nat.beq align 6)
+        || !args.all (fun a => checkValV2 a.2 a.1) then
+      .error .unsupported
+    else
+      match op, args with
+      | .x86Set1Epi32 ty, [(.int .i32 true, .scalar v)] =>
+        if !MirTy.beq dstTy ty then .error .unsupported
+        else
+          let n := v.bits.toNat
+          .ok (.array (List.replicate lanes (x86Lane (Nat.lor n (Nat.shiftLeft n 32)))))
+      | .x86SetEpi64 ty, _ =>
+        if !MirTy.beq dstTy ty || !Nat.beq args.length lanes ||
+            !args.all (fun a => MirTy.beq a.1 (.int .i64 true)) then
+          .error .unsupported
+        else .ok (.array (args.map Prod.snd).reverse)
+      | .x86MulEpu32 ty, [(lt, .array ls), (rt, .array rs)] =>
+        if !MirTy.beq dstTy ty || !MirTy.beq lt ty || !MirTy.beq rt ty then
+          .error .unsupported
+        else
+          let mul := fun a b =>
+            match a, b with
+            | Val.scalar x, Val.scalar y =>
+              Except.ok (x86Lane (Nat.land x.bits.toNat 4294967295 *
+                Nat.land y.bits.toNat 4294967295))
+            | _, _ => .error FaultKind.unsupported
+          match simdZipLanesV2 mul ls rs with
+          | .ok vs => .ok (.array vs)
+          | .error k => .error k
+      | .x86ShuffleEpi32 ty imm, [(t, .array vs)]
+      | .x86SrliEpi64 ty imm, [(t, .array vs)]
+      | .x86SlliEpi64 ty imm, [(t, .array vs)] =>
+        if !MirTy.beq dstTy ty || !MirTy.beq t ty || !Nat.blt imm 256 then
+          .error .unsupported
+        else
+          let result := match op with
+            | .x86ShuffleEpi32 _ _ => x86Shuffle imm vs
+            | .x86SrliEpi64 _ _ => x86Shift false imm vs
+            | .x86SlliEpi64 _ _ => x86Shift true imm vs
+            | _ => .error .unsupported
+          match result with
+          | .ok xs => .ok (.array xs)
+          | .error k => .error k
+      | _, _ => .error .unsupported
+  | _ => .error .unsupported
+
 /-- Execute a closed-world `CoreCallOp` primitive in Profile v2 against memory
 `m`. Every argument and result is checked against the callee's `core`
 signature, and any mismatch is `.unsupported`.
@@ -1715,6 +1834,9 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
       else
         .ok (.array vs)
     | _ => .error .unsupported
+  | .x86MulEpu32 _, _ | .x86Set1Epi32 _, _ | .x86SetEpi64 _, _
+  | .x86SrliEpi64 _ _, _ | .x86SlliEpi64 _ _, _ | .x86ShuffleEpi32 _ _, _ =>
+    execX86V2 op args dstTy
   -- The lane-wise `core::intrinsics::simd` integer intrinsics `simd_add`
   -- through `simd_ge` (`library/core/src/intrinsics/simd/mod.rs`, same pin):
   -- arithmetic, bitwise, shift, and comparison (`execSimdLanewiseV2`).
@@ -1777,6 +1899,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .maybeUninitAsPtr _ | .maybeUninitAsMutPtr _
   | .maybeUninitAssumeInit _ | .maybeUninitAssumeInitRead _
   | .maybeUninitAssumeInitRef _ | .maybeUninitAssumeInitMut _
+  | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
+  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _
@@ -2048,6 +2172,8 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .simdSplat _ | .simdFromArray _ | .simdToArray _
   | .maybeUninitUninit _ | .maybeUninitNew _ | .maybeUninitZeroed _
   | .maybeUninitAssumeInit _
+  | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
+  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _

@@ -75,7 +75,7 @@ pub(in crate::extract) fn iterator_call<'tcx>(
             CoreCallOp::SliceEnumerate
         }
         "core::iter::traits::iterator::Iterator::zip"
-            if iter_ref(tcx, t).is_some()
+            if (iter_ref(tcx, t).is_some() || zip_pair(tcx, t).is_some())
                 && args[1].as_type().is_some_and(|other| {
                     slice_ref(tcx, other).is_some() || iter_ref(tcx, other).is_some()
                 }) =>
@@ -115,6 +115,21 @@ fn iter_ref<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Option<Ty> {
         return None;
     }
     Some(Ty::Ref { mutability, pointee: Box::new(Ty::Slice { elem: Box::new(elem) }) })
+}
+
+/// Specialization of `Zip<Zip<A, B>, C>` retains trusted random access
+/// when both inner iterators have it. Admit only concrete slice iterators
+/// in all three positions, never an arbitrary adapter or a user impl.
+/// "unsafe impl<A, B> TrustedRandomAccess for Zip<A, B>"
+/// "A::MAY_HAVE_SIDE_EFFECT || B::MAY_HAVE_SIDE_EFFECT;"
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/adapters/zip.rs#L416-L431
+fn zip_pair<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Option<(Ty, Ty)> {
+    let ty::Adt(adt, args) = *t.kind() else { return None };
+    if core_def_path(tcx, adt.did())? != "core::iter::adapters::zip::Zip" {
+        return None;
+    }
+    let [a, b] = args.as_slice() else { return None };
+    Some((iter_ref(tcx, a.as_type()?)?, iter_ref(tcx, b.as_type()?)?))
 }
 
 /// The private pointer pair ("ptr: NonNull<T>", "end_or_len: *const T")
@@ -163,10 +178,18 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
             vec![s, u]
         }
         Some("core::iter::adapters::zip::Zip") => {
-            let mut it = args.types();
-            let Some(a) = it.next().and_then(|t| iter_ref(tcx, t)) else { return Ok(None) };
-            let Some(b) = it.next().and_then(|t| iter_ref(tcx, t)) else { return Ok(None) };
-            vec![a, b]
+            if let Some((a, b)) = zip_pair(tcx, inner) {
+                vec![a, b]
+            } else {
+                let [lhs, rhs] = args.as_slice() else { return Ok(None) };
+                let Some((a, b)) = lhs.as_type().and_then(|t| zip_pair(tcx, t)) else {
+                    return Ok(None);
+                };
+                let Some(c) = rhs.as_type().and_then(|t| iter_ref(tcx, t)) else {
+                    return Ok(None);
+                };
+                vec![a, b, c]
+            }
         }
         _ => return Ok(None),
     };
@@ -174,7 +197,12 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
         .layout_of(TypingEnv::fully_monomorphized().as_query_input(inner))
         .map_err(|e| format!("cannot determine iterator layout: {e}"))?;
     let key = format!("anneal:iterator:{}", std_adt_key(inner));
-    let offsets = [0, 16, 24][..fields.len()].to_vec();
+    // Each logical slice occupies two pointer-sized words. ChunksExact
+    // ends in a usize and a zero-sized marker instead of two more slices.
+    let offsets = match fields.as_slice() {
+        [_, _, Ty::Ref { .. }] => vec![0, 16, 32],
+        _ => [0, 16, 24][..fields.len()].to_vec(),
+    };
     let ty = Ty::Struct(ir::StructTy::try_new_synthetic_ptr_or_ref(
         key,
         layout.size.bytes() as usize,

@@ -425,6 +425,8 @@ rust_style = "struct"
 taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
 rust_paths = [
   "core::ptr::read_unaligned",
+  "core::core_arch::x86::avx::_mm256_loadu_si256",
+  "core::core_arch::x86::avx512f::_mm512_loadu_si512",
   "core::ptr::const_ptr::<impl *const T>::read_unaligned",
   "core::ptr::mut_ptr::<impl *mut T>::read_unaligned",
 ]
@@ -448,6 +450,8 @@ rust_style = "struct"
 taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
 rust_paths = [
   "core::ptr::write_unaligned",
+  "core::core_arch::x86::avx::_mm256_storeu_si256",
+  "core::core_arch::x86::avx512f::_mm512_storeu_si512",
   "core::ptr::mut_ptr::<impl *mut T>::write_unaligned",
 ]
 can_panic = false
@@ -746,6 +750,135 @@ params = [
 ]
 
 [[intrinsics]]
+id = "x86_mul_epu32"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "x86MulEpu32"
+rust_variant = "X86MulEpu32"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = [
+  "core::core_arch::x86::avx2::_mm256_mul_epu32",
+  "core::core_arch::x86::avx512f::_mm512_mul_epu32",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Target-feature SIMD operation. Multiply unsigned low dwords in each 64-bit lane."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "x86_set1_epi32"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "x86Set1Epi32"
+rust_variant = "X86Set1Epi32"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = [
+  "core::core_arch::x86::avx::_mm256_set1_epi32",
+  "core::core_arch::x86::avx512f::_mm512_set1_epi32",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Target-feature SIMD operation. Broadcast the same dword into both halves of every lane."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "x86_set_epi64"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "x86SetEpi64"
+rust_variant = "X86SetEpi64"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = [
+  "core::core_arch::x86::avx::_mm256_set_epi64x",
+  "core::core_arch::x86::avx512f::_mm512_set_epi64",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Target-feature SIMD operation. Construct the vector with the highest lane first."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "x86_srli_epi64"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "x86SrliEpi64"
+rust_variant = "X86SrliEpi64"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = [
+  "core::core_arch::x86::avx2::_mm256_srli_epi64",
+  "core::core_arch::x86::avx512f::_mm512_srli_epi64",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Target-feature SIMD operation. Logical right shift by an immediate, zeroing for counts >= 64."
+params = [
+  { name = "ty", kind = "ty" },
+  { name = "imm", kind = "nat" },
+]
+
+[[intrinsics]]
+id = "x86_slli_epi64"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "x86SlliEpi64"
+rust_variant = "X86SlliEpi64"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = [
+  "core::core_arch::x86::avx2::_mm256_slli_epi64",
+  "core::core_arch::x86::avx512f::_mm512_slli_epi64",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Target-feature SIMD operation. Logical left shift by an immediate, zeroing for counts >= 64."
+params = [
+  { name = "ty", kind = "ty" },
+  { name = "imm", kind = "nat" },
+]
+
+[[intrinsics]]
+id = "x86_shuffle_epi32"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "x86ShuffleEpi32"
+rust_variant = "X86ShuffleEpi32"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = [
+  "core::core_arch::x86::avx2::_mm256_shuffle_epi32",
+  "core::core_arch::x86::avx512f::_mm512_shuffle_epi32",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Target-feature SIMD operation. Shuffle dwords within each 128-bit block."
+params = [
+  { name = "ty", kind = "ty" },
+  { name = "imm", kind = "nat" },
+]
+
+[[intrinsics]]
 id = "simd_add"
 tier = "tier2_intrinsic"
 status = "implemented"
@@ -754,7 +887,11 @@ lean_ctor = "simdAdd"
 rust_variant = "SimdAdd"
 rust_style = "struct"
 taxonomy_construct = "ty_simd_packed_v2"
-rust_paths = ["core::intrinsics::simd::simd_add"]
+rust_paths = [
+  "core::intrinsics::simd::simd_add",
+  "core::core_arch::x86::avx2::_mm256_add_epi64",
+  "core::core_arch::x86::avx512f::_mm512_add_epi64",
+]
 can_panic = false
 diverges = false
 requires_unsafe = true
@@ -916,7 +1053,11 @@ lean_ctor = "simdXor"
 rust_variant = "SimdXor"
 rust_style = "struct"
 taxonomy_construct = "ty_simd_packed_v2"
-rust_paths = ["core::intrinsics::simd::simd_xor"]
+rust_paths = [
+  "core::intrinsics::simd::simd_xor",
+  "core::core_arch::x86::avx2::_mm256_xor_si256",
+  "core::core_arch::x86::avx512f::_mm512_xor_si512",
+]
 can_panic = false
 diverges = false
 requires_unsafe = true

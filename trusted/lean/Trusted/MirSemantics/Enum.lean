@@ -618,6 +618,8 @@ noncomputable def isOptionPayloadSupportedV2 (inner : MirTy) : Bool :=
   -- excludes them from the addressable Option layout.
   | .tuple [.int .isize false, .ref _ e] => isArrayEqElemSupported e
   | .tuple [.ref _ e, .ref _ f] => isArrayEqElemSupported e && isArrayEqElemSupported f
+  | .tuple [.tuple [.ref _ e, .ref _ f], .ref _ g] =>
+    isArrayEqElemSupported e && isArrayEqElemSupported f && isArrayEqElemSupported g
   | _ => isNicheFreeOptionPayloadV2 inner
 
 /-- Capture uses the next namespace above 32-bit nominal ids for private
@@ -630,6 +632,9 @@ noncomputable def isSliceIteratorState : MirTy → Bool
     Nat.blt 4294967295 l.id && isArrayEqElemSupported e
   | .struct_ l [.ref _ (.slice e), .ref _ (.slice f)] =>
     Nat.blt 4294967295 l.id && isArrayEqElemSupported e && isArrayEqElemSupported f
+  | .struct_ l [.ref _ (.slice e), .ref _ (.slice f), .ref _ (.slice g)] =>
+    Nat.blt 4294967295 l.id && isArrayEqElemSupported e &&
+      isArrayEqElemSupported f && isArrayEqElemSupported g
   | _ => false
 
 /-- Only mutable receivers need the memory representation of Range or

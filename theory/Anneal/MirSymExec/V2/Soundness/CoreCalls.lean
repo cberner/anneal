@@ -134,6 +134,12 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .simdSplat _ => false
   | .simdFromArray _ => false
   | .simdToArray _ => false
+  | .x86MulEpu32 _ => false
+  | .x86Set1Epi32 _ => false
+  | .x86SetEpi64 _ => false
+  | .x86SrliEpi64 _ _ => false
+  | .x86SlliEpi64 _ _ => false
+  | .x86ShuffleEpi32 _ _ => false
   | .simdAdd _ => false
   | .simdSub _ => false
   | .simdMul _ => false
@@ -849,6 +855,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | ptrSliceFromRawParts _ _
   | x86Detect _ _ | fmtWriteStr
   | simdSplat _ | simdFromArray _ | simdToArray _
+  | x86MulEpu32 _ | x86Set1Epi32 _ | x86SetEpi64 _
+  | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _
   | simdAdd _ | simdSub _ | simdMul _ | simdDiv _ | simdRem _
   | simdShl _ | simdShr _ | simdAnd _ | simdOr _ | simdXor _
   | simdEq _ | simdNe _ | simdLt _ | simdLe _ | simdGt _ | simdGe _
@@ -969,6 +977,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .simdSplat _ => false
   | .simdFromArray _ => false
   | .simdToArray _ => false
+  | .x86MulEpu32 _ => false
+  | .x86Set1Epi32 _ => false
+  | .x86SetEpi64 _ => false
+  | .x86SrliEpi64 _ _ => false
+  | .x86SlliEpi64 _ _ => false
+  | .x86ShuffleEpi32 _ _ => false
   | .simdAdd _ => false
   | .simdSub _ => false
   | .simdMul _ => false
@@ -2029,6 +2043,8 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | ptrWrappingByteAdd _ _ | ptrWrappingByteSub _ _
   | ptrNull _ _ | ptrSliceFromRawParts _ _ | x86Detect _ _ | fmtWriteStr
   | simdSplat _ | simdFromArray _ | simdToArray _
+  | x86MulEpu32 _ | x86Set1Epi32 _ | x86SetEpi64 _
+  | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _
   | simdAdd _ | simdSub _ | simdMul _ | simdDiv _ | simdRem _
   | simdShl _ | simdShr _ | simdAnd _ | simdOr _ | simdXor _
   | simdEq _ | simdNe _ | simdLt _ | simdLe _ | simdGt _ | simdGe _

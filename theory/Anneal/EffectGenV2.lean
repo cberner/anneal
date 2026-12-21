@@ -1893,6 +1893,12 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
     | simdSplat _
     | simdFromArray _
     | simdToArray _
+    | x86MulEpu32 _
+    | x86Set1Epi32 _
+    | x86SetEpi64 _
+    | x86SrliEpi64 _ _
+    | x86SlliEpi64 _ _
+    | x86ShuffleEpi32 _ _
     | simdAdd _
     | simdSub _
     | simdMul _

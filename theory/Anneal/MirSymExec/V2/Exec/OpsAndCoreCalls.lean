@@ -459,6 +459,8 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .ptrWrappingByteSub _ _
   | .x86Detect _ _ | .fmtWriteStr
   | .simdSplat _ | .simdFromArray _ | .simdToArray _
+  | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
+  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _
@@ -716,6 +718,8 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
   | .ptrWrappingByteSub _ _ | .x86Detect _ _ | .fmtWriteStr
   | .simdSplat _ | .simdFromArray _ | .simdToArray _
+  | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
+  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _

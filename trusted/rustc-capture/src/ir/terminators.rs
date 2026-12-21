@@ -342,6 +342,33 @@ pub enum CoreCallOp {
     SimdToArray {
         ty: Ty,
     },
+    /// Multiply unsigned low dwords in each 64-bit lane.
+    X86MulEpu32 {
+        ty: Ty,
+    },
+    /// Broadcast the same dword into both halves of every lane.
+    X86Set1Epi32 {
+        ty: Ty,
+    },
+    /// Construct the vector with the highest lane first.
+    X86SetEpi64 {
+        ty: Ty,
+    },
+    /// Logical right shift by an immediate, zeroing for counts >= 64.
+    X86SrliEpi64 {
+        ty: Ty,
+        imm: usize,
+    },
+    /// Logical left shift by an immediate, zeroing for counts >= 64.
+    X86SlliEpi64 {
+        ty: Ty,
+        imm: usize,
+    },
+    /// Shuffle dwords within each 128-bit block.
+    X86ShuffleEpi32 {
+        ty: Ty,
+        imm: usize,
+    },
     /// `core::intrinsics::simd::simd_add` on two `ty` operands.
     SimdAdd {
         ty: Ty,
@@ -1245,6 +1272,12 @@ impl Terminator {
                     | CoreCallOp::SimdSplat { ty }
                     | CoreCallOp::SimdFromArray { ty }
                     | CoreCallOp::SimdToArray { ty }
+                    | CoreCallOp::X86MulEpu32 { ty }
+                    | CoreCallOp::X86Set1Epi32 { ty }
+                    | CoreCallOp::X86SetEpi64 { ty }
+                    | CoreCallOp::X86SrliEpi64 { ty, .. }
+                    | CoreCallOp::X86SlliEpi64 { ty, .. }
+                    | CoreCallOp::X86ShuffleEpi32 { ty, .. }
                     | CoreCallOp::SimdAdd { ty }
                     | CoreCallOp::SimdSub { ty }
                     | CoreCallOp::SimdMul { ty }

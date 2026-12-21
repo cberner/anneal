@@ -2262,6 +2262,12 @@ impl Ty {
                 [Self::Ref { pointee: a, .. }, Self::Ref { pointee: b, .. }] => {
                     a.is_array_eq_elem_supported() && b.is_array_eq_elem_supported()
                 }
+                [Self::Tuple { fields: pair }, Self::Ref { pointee: c, .. }] => {
+                    matches!(pair.as_slice(), [Self::Ref { pointee: a, .. }, Self::Ref { pointee: b, .. }]
+                        if a.is_array_eq_elem_supported()
+                            && b.is_array_eq_elem_supported()
+                            && c.is_array_eq_elem_supported())
+                }
                 _ => false,
             },
             _ => self.is_niche_free_option_payload(),

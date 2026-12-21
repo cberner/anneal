@@ -786,6 +786,22 @@ pub(super) fn terminator<'tcx>(
                 // remaining `core::num` arithmetic goes through the shared
                 // sysroot path (both profiles), where `verify_sysroot_num_call`
                 // re-checks the callee's `instance_mir` shape.
+                // The pinned compiler checks the "Target features enabled
+                // in callee's `#[target_feature]` but missing in caller's
+                // `#[target_feature]`". An unsafe block alone is insufficient.
+                // Require AVX2 even for the subset only needing AVX.
+                // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_build/src/check_unsafety.rs#L658-L659
+                let required = match path.rsplit("::").next() {
+                    Some(name) if name.starts_with("_mm256_") => Some(ir::X86Requirement::Avx2),
+                    Some(name) if name.starts_with("_mm512_") => Some(ir::X86Requirement::Avx512f),
+                    _ => None,
+                };
+                if let Some(feature) = required {
+                    let context = crate::mir_shared::x86_requirement(tcx, body.source.def_id())?;
+                    if !feature.covered_by(context) {
+                        return Err(format!("intrinsic {path} requires target-feature {feature:?}"));
+                    }
+                }
                 match core_call_op(tcx, typing_env, callee_did, generic_args).and_then(|op| {
                     if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2 {
                         check_core_call(tcx, callee_did, generic_args, &op)?;

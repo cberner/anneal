@@ -958,4 +958,38 @@ theorem refute_step_v2_x86_detect :
       .error .unsupported :=
   rfl
 
+
+/-- Check the broadcast result type. -/
+theorem refute_step_v2_x86_set1_epi32 :
+    execCoreCallOp MemoryState.empty (.x86Set1Epi32 .unit)
+      [(.int .i32 true, .scalar ⟨.i32, true, 0⟩)]
+      (.simd (.int .i64 true) 4 5) = .error .unsupported :=
+  rfl
+
+
+/-- Check the number of constructor arguments. -/
+theorem refute_step_v2_x86_set_epi64 :
+    let ty := MirTy.simd (.int .i64 true) 4 5
+    execCoreCallOp MemoryState.empty (.x86SetEpi64 ty) [] ty =
+      .error .unsupported :=
+  rfl
+
+
+/-- Require both inputs to match the product type. -/
+theorem refute_step_v2_x86_mul_epu32 :
+    let ty := MirTy.simd (.int .i64 true) 4 5
+    let v := Val.array (List.replicate 4 (.scalar ⟨.i64, true, 0⟩))
+    execCoreCallOp MemoryState.empty (.x86MulEpu32 ty)
+      [(ty, v), (.array (.int .i64 true) 4, v)] ty = .error .unsupported :=
+  rfl
+
+
+/-- Require eight-bit shift and shuffle immediates. -/
+theorem refute_step_v2_x86_immediate :
+    let ty := MirTy.simd (.int .i64 true) 4 5
+    let v := Val.array (List.replicate 4 (.scalar ⟨.i64, true, 0⟩))
+    execCoreCallOp MemoryState.empty (.x86SrliEpi64 ty 256)
+      [(ty, v)] ty = .error .unsupported :=
+  rfl
+
 end GuardMutation

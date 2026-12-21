@@ -1338,11 +1338,18 @@ noncomputable def moveTuplePathV2 (locals : List LocalSlot)
     | some _, some none => .error .undefined
     | _, _ => .error .unsupported
 
-/-- Identify the projection used to read a component of Some((a, b)).
-Keep the ordinary downcast path independent of the tuple's shape. -/
+/-- Identify a component of Some((a, b)) or the inner pair of a nested
+zip, Some(((a, b), c)). In the latter case validate both tuple types
+before recording the extra projection. -/
 noncomputable def optionTupleFieldV2 : Nat → List ProjectionElem →
-    Option (List MirTy × FieldIdx × MirTy)
-  | 1, [.field 0 (.tuple ts), .field idx fTy] => some (ts, idx, fTy)
+    Option (List MirTy × Bool × FieldIdx × MirTy)
+  | 1, [.field 0 (.tuple ts), .field idx fTy] => some (ts, false, idx, fTy)
+  | 1, [.field 0 (.tuple [.tuple [.ref ma ta, .ref mb tb], .ref mc tc]),
+        .field 0 pair, .field idx fTy] =>
+    let inner := MirTy.tuple [.ref ma ta, .ref mb tb]
+    if MirTy.beq inner pair then
+      some ([inner, .ref mc tc], true, idx, fTy)
+    else none
   | _, _ => none
 
 /-- The live components of a fresh or partially moved iterator item. -/
@@ -1351,34 +1358,63 @@ noncomputable def optionTupleFieldsV2 : LocalSlot → Option (List (Option Val))
   | .partialTuple fs => some fs
   | _ => none
 
+/-- A nested zip moves the mutable reference a out of Some(((a,b),c)).
+When moving either inner reference, keep the other as a separate slot
+and mark the enclosing pair unavailable. Normal outer field indices
+remain unchanged. Access to an absent component faults even if the
+projection switches between the inner pair and outer tuple.
+This extends the immediate tuple move rule in `readPlaceV2` to one
+additional level of reference-only components. -/
+noncomputable def optionTupleViewV2 (ts : List MirTy) (nested : Bool)
+    (idx : FieldIdx) (slot : LocalSlot) :
+    Option (List MirTy × List (Option Val) × FieldIdx) :=
+  match optionTupleFieldsV2 slot with
+  | none => none
+  | some fs =>
+    if nested then
+      match ts with
+      | [.tuple [.ref ma ta, .ref mb tb], .ref _ _] =>
+        let a := MirTy.ref ma ta
+        let b := MirTy.ref mb tb
+        match fs with
+        | [some (.tuple [x, y]), z] =>
+          some ([a, b], [none, z, some x, some y], idx + 2)
+        | [none, _, _, _] => some ([a, b], fs, idx + 2)
+        | _ => none
+      | _ => none
+    else some (ts, fs, idx)
+
 /-- An enumerated or zipped item can contain an &mut. Moving one component
-preserves the other just as for an immediate tuple. A second move of the
-first is undefined. Copying a component leaves both slots unchanged. -/
+preserves the others just as for an immediate tuple. A second move of the
+first is undefined. Copying a component leaves all slots unchanged. -/
 noncomputable def readOptionTupleFieldV2 (locals : List LocalSlot) (mem : MemoryState)
     (isMove : Bool) (lid : LocalId) (baseTy : MirTy) (slot : LocalSlot)
-    (info : List MirTy × FieldIdx × MirTy) :
+    (info : List MirTy × Bool × FieldIdx × MirTy) :
     Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState) :=
-  let (ts, idx, fTy) := info
+  let (ts, nested, idx, fTy) := info
   match baseTy with
   | .option (.tuple parts) =>
     if !MirTy.beq (.tuple parts) (.tuple ts) then .error .unsupported
     else
-      match optionTupleFieldsV2 slot, getElem? ts idx with
-      | some fs, some ty =>
-        if !MirTy.beq ty fTy then .error .unsupported
-        else
-          match getElem? fs idx with
-          | some (some v) =>
-            if !isMove then .ok (ty, some v, locals, mem)
-            else
-              match setElem? fs idx none with
-              | some fs' =>
-                match setElem? locals lid (.partialTuple fs') with
-                | some locals1 => .ok (ty, some v, locals1, mem)
+      match optionTupleViewV2 ts nested idx slot with
+      | none => .error .undefined
+      | some (types, fs, pos) =>
+        match getElem? types idx with
+        | none => .error .unsupported
+        | some ty =>
+          if !MirTy.beq ty fTy then .error .unsupported
+          else
+            match getElem? fs pos with
+            | some (some v) =>
+              if !isMove then .ok (ty, some v, locals, mem)
+              else
+                match setElem? fs pos none with
+                | some fs' =>
+                  match setElem? locals lid (.partialTuple fs') with
+                  | some locals1 => .ok (ty, some v, locals1, mem)
+                  | none => .error .unsupported
                 | none => .error .unsupported
-              | none => .error .unsupported
-          | _ => .error .undefined
-      | _, _ => .error .undefined
+            | _ => .error .undefined
   | _ => .error .unsupported
 
 /-- Read a projected `Place` in Profile v2, supporting unprojected locals,

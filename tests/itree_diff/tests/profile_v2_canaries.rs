@@ -200,8 +200,15 @@ theorem ub_ro : ¬ WellFormedV2 (entryProgForBody Captured.program {bw}) {{ args
 
 /// Check actual capture output with Lean's kernel. A successful execution
 /// must return normally within the bound. A fault, panic or exhausted bound
-/// cannot discharge the premise.
-fn check_iterator_termination(src: &str, cases: &[(&str, &str, &str)], queries: &str) {
+/// cannot discharge the premise. The general proof uses the same captured
+/// bodies and can establish termination for symbolic inputs without a fuel
+/// bound.
+fn check_iterator_termination(
+    src: &str,
+    cases: &[(&str, &str, &str)],
+    queries: &str,
+    general: impl FnOnce(&std::collections::BTreeMap<String, usize>) -> String,
+) {
     let root = workspace_anneal_root().unwrap();
     let cache = resolve_default_cache_root(&root);
     let session = LeanTraceSession::prepare(&root, &cache).unwrap();
@@ -210,6 +217,7 @@ fn check_iterator_termination(src: &str, cases: &[(&str, &str, &str)], queries: 
     let CaptureAttempt::Captured(arts) = capture else { panic!("capture: {capture:?}") };
     let mut proof = String::from(
         r#"import Anneal.MirWp.Core
+import Anneal.LoopInvV2.Range
 import Captured
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 set_option maxRecDepth 4096
@@ -276,6 +284,7 @@ theorem terminates (post : Out → Bool) (p : Program) (q : Query)
             "\nexample : Terminates ({post}) (entryProgForBody Captured.program {id}) {query} :=\n  terminates _ _ _ (by decide +kernel)\n"
         ));
     }
+    proof.push_str(&general(&arts.body_ids_by_fn));
     let tmp = tempfile::tempdir().unwrap();
     let lean_file = tmp.path().join("IteratorChecks.lean");
     fs::write(&lean_file, proof).unwrap();
@@ -310,6 +319,14 @@ fn captured_range_loops_terminate() {
             ("d", "q", "result 0"),
         ],
         "def q : Query := { args := [.scalar ⟨.isize, false, BitVec.ofNat 128 2⟩] }\n",
+        |ids| {
+            let id = ids["a"];
+            format!(
+                "\nnoncomputable abbrev xorProg := entryProgForBody Captured.program {id}\n\
+                 abbrev xorBody := Captured.body_{id}\n{}",
+                include_str!("RangeXor.lean.in"),
+            )
+        },
     );
 }
 
@@ -358,5 +375,6 @@ def zipped : Query :=
   { args := [slice 1 2, slice 2 1], callerMem := ⟨[bytes 1, bytes 2]⟩ }
 def chunks : Query := { args := [slice 1 11], callerMem := ⟨[bytes 1]⟩ }
 "#,
+        |_| String::new(),
     );
 }

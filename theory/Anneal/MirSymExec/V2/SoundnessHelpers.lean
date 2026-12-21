@@ -277,7 +277,7 @@ private theorem evalDiscriminant_val_eq {bodyLocals : List MirTy}
       | (have hNotEmpty : (!place.projection.isEmpty) = true := by rw [h.1]; rfl
          rw [ite_bool_true hNotEmpty, h.2]
          dsimp only)
-    dsimp only [valDiscriminant?] at hDisc
+    dsimp only [valDiscriminant?, valDiscriminantResult] at hDisc
     cases srcTy with
     | enum ety =>
       dsimp only at hDisc; dsimp only

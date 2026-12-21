@@ -1511,8 +1511,8 @@ by `endian` (`0` `_sparseCasesOn`). -/
 
 /-- Total discriminant evaluator matching `evalRvalueV2 (.discriminant _)` for
 initialized values (`0` `_sparseCasesOn`). -/
-@[expose] noncomputable def valDiscriminant? (srcTy dstTy : MirTy) (v : Val) :
-    Option Val :=
+@[expose] noncomputable def valDiscriminantResult (srcTy dstTy : MirTy) (v : Val) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
   let emptyMem : MemoryState := { allocations := [], nextAllocId := 1 }
   let res : Except FaultKind (Val × List LocalSlot × MemoryState) :=
     match srcTy with
@@ -1544,7 +1544,11 @@ initialized values (`0` `_sparseCasesOn`). -/
     | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _ | .vec _
     | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .struct_ _ _
     | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => .error .unsupported
-  match res with
+  res
+
+@[expose] noncomputable def valDiscriminant? (srcTy dstTy : MirTy) (v : Val) :
+    Option Val :=
+  match valDiscriminantResult srcTy dstTy v with
   | .ok (dVal, _, _) => some dVal
   | .error _ => none
 
@@ -1843,6 +1847,142 @@ memory state `base`. -/
         | none => none
         | some vs => some (v :: vs))
     (some [])
+
+/-- Concrete evaluation diagnostics. A failed operation carries the first
+offending subterm. A modeled fault or panic also identifies its cause. -/
+inductive SymEvalErrV2 where
+  | missingArg (idx : Nat)
+  | invalidValue (term : SymValV2)
+  | invalidMemory (mem : SymMemV2)
+  | fault (kind : FaultKind) (term : SymValV2)
+  | panicked (op : CoreCallOp)
+  | storeFault (kind : FaultKind) (mem : SymMemV2)
+
+@[expose] def valueFaultV2 {α : Type} (term : SymValV2)
+    (result : Except FaultKind α) : SymEvalErrV2 :=
+  match result with
+  | .error k => .fault k term
+  | .ok _ => .invalidValue term
+
+/-- Inspect a failing expression, following the first failing operand. Use
+the ordinary evaluator to select the operand and recover discarded causes
+from the same trusted primitives. This diagnostic never produces a value. -/
+@[expose] noncomputable def SymValV2.failureFrom (args : List Val)
+    (base : MemoryState) : SymValV2 → SymEvalErrV2 :=
+  let inspect := fun (v : SymValV2) (bad : SymEvalErrV2)
+      (next : Val → SymEvalErrV2) =>
+    match v.evalFrom args base with
+    | none => bad
+    | some x => next x
+  let check := fun (v : SymValV2) (bad next : SymEvalErrV2) =>
+    inspect v bad (fun _ => next)
+  let mem := fun (m : SymMemV2) (bad : SymEvalErrV2)
+      (next : MemoryState → SymEvalErrV2) =>
+    match m.evalFrom args base with
+    | none => bad
+    | some x => next x
+  let elem := fun (term : SymValV2) (ms : MemoryState) (ty : MirTy)
+      (slice : Val) (off n : Nat) (rev : Bool) =>
+    match slice with
+    | .slicePtr p len =>
+      valueFaultV2 term (sliceElemAddrV2 ms ty p len.toNat
+        [.constantIndex off n rev])
+    | _ => SymEvalErrV2.invalidValue term
+  @SymValV2.rec
+    (fun _ => SymEvalErrV2)
+    (fun _ => SymEvalErrV2)
+    (fun _ => SymEvalErrV2 → SymEvalErrV2)
+    (.invalidMemory .entry)
+    (fun m p t v hm hp hv => mem m hm (fun ms =>
+      inspect p hp (fun ptr => inspect v hv (fun x =>
+        let store := SymMemV2.store m p t v
+        match ptr with
+        | .ptr pv =>
+          match writeMemPtrV2 ms t pv x with
+          | .error k => .storeFault k store
+          | .ok _ => .invalidMemory store
+        | _ => .invalidMemory store))))
+    (fun i => .missingArg i)
+    (fun v => .invalidValue (.conc v))
+    (fun v hv => check v hv (.invalidValue (.boolNot v)))
+    (fun op v hv => inspect v hv (fun x =>
+      valueFaultV2 (.unOp op v) (evalUnOp op x)))
+    (fun op l r hl hr => inspect l hl (fun x => inspect r hr (fun y =>
+      valueFaultV2 (.binOp op l r) (evalBinOp op x y))))
+    (fun t v hv => inspect v hv (fun x =>
+      valueFaultV2 (.intCast t v) (evalIntToIntCast x t)))
+    (fun l r hl hr => check l hl (check r hr (.invalidValue (.usizeRange l r))))
+    (fun i v hv => check v hv (.invalidValue (.projField i v)))
+    (fun n i v hv => check v hv (.invalidValue (.projIndex n i v)))
+    (fun e w s v hv => check v hv (.invalidValue (.intToBytes e w s v)))
+    (fun e w s v hv => check v hv (.invalidValue (.intFromBytes e w s v)))
+    (fun vs hs => hs (.invalidValue (.tuple vs)))
+    (fun t vs hs => hs (.invalidValue (.structVal t vs)))
+    (fun vs hs => hs (.invalidValue (.array vs)))
+    (fun m t p v hm hp hv => mem m hm (fun ms =>
+      inspect p hp (fun ptr => inspect v hv (fun count =>
+        let term := SymValV2.ptrAdd m t p v
+        match ptr, count, layoutOfTyV2 t with
+        | .ptr pv, .scalar n, some lay =>
+          valueFaultV2 term (ptrAddInMem ms lay.size pv n.bits.toNat)
+        | _, _, _ => .invalidValue term))))
+    (fun m p t hm hp => mem m hm (fun ms => inspect p hp (fun x =>
+      match x with
+      | .ptr pv => valueFaultV2 (.load m p t) (readMemPtrV2 ms t pv)
+      | _ => .invalidValue (.load m p t))))
+    (fun s t v hv => inspect v hv (fun x =>
+      valueFaultV2 (.ptrToPtr s t v) (evalPtrToPtrCastV2 s x t)))
+    (fun v hv => check v hv (.invalidValue (.sliceLen v)))
+    (fun m t v off n rev hm hv => mem m hm (fun ms => inspect v hv (fun x =>
+      elem (.sliceConstElemPtr m t v off n rev) ms t x off n rev)))
+    (fun m t v i hm hv hi => mem m hm (fun ms =>
+      inspect v hv (fun x => inspect i hi (fun idx =>
+        let term := SymValV2.sliceDynElemPtr m t v i
+        match idx with
+        | .scalar n =>
+          if IntWidth.beq n.width .isize && !n.signed then
+            elem term ms t x n.bits.toNat (n.bits.toNat + 1) false
+          else .invalidValue term
+        | _ => .invalidValue term))))
+    (fun s t v hv => inspect v hv (fun x =>
+      valueFaultV2 (.discriminant s t v) (valDiscriminantResult s t x)))
+    (fun m op vs ts t hm hs => mem m hm (fun ms =>
+      let term := SymValV2.coreCall m op vs ts t
+      match evalSymValsV2From args base vs with
+      | none => hs (.invalidValue term)
+      | some xs =>
+        match execCoreCallOpWithMemOutcome ms op (ts.zip xs) t with
+        | .fault k => .fault k term
+        | .panicked => .panicked op
+        | .ok _ _ => .invalidValue term))
+    (fun next => next)
+    (fun v _ hv hs next => check v hv (hs next))
+
+/-- Proof-facing evaluator. The diagnostic traversal runs only when the
+usual evaluator fails. A successful result discharges the same obligation
+as `evalFrom` via `evalResultFrom_ok`. -/
+@[expose] noncomputable def SymValV2.evalResultFrom (args : List Val)
+    (base : MemoryState) (sv : SymValV2) : Except SymEvalErrV2 Val :=
+  match sv.evalFrom args base with
+  | some v => .ok v
+  | none =>
+    -- Force the reason before returning the outer constructor so
+    -- `change _ = _` exposes it even for a failure deep inside the term.
+    match sv.failureFrom args base with
+    | .missingArg i => .error (.missingArg i)
+    | .invalidValue t => .error (.invalidValue t)
+    | .invalidMemory m => .error (.invalidMemory m)
+    | .fault k t => .error (.fault k t)
+    | .panicked op => .error (.panicked op)
+    | .storeFault k m => .error (.storeFault k m)
+
+theorem SymValV2.evalResultFrom_ok {args : List Val} {base : MemoryState}
+    {sv : SymValV2} {v : Val} :
+    sv.evalResultFrom args base = .ok v ↔ sv.evalFrom args base = some v := by
+  unfold SymValV2.evalResultFrom
+  cases sv.evalFrom args base with
+  | some _ => simp
+  | none => cases sv.failureFrom args base <;> simp
 
 /-- Evaluate a `SymMemV2` term under `(args, cm)` starting at
 `entryMemoryWithCaller cm`. -/
@@ -2328,8 +2468,9 @@ structure SymCutConfigV2 where
 -/
 @[expose] def SymCutConfigV2.empty : SymCutConfigV2 := ⟨[], [], []⟩
 
-/-- Error reported fail-closed by `symExecTreeV2`. -/
-inductive SymErrV2 where
+/-- A failure to construct a symbolic tree. A fault describes the explored
+path, which may be unreachable for a particular query. -/
+inductive SymReasonV2 where
   | outOfFuel
   | missingBlock (bb : BasicBlockId)
   | unsupportedStmt (stmt : StatementKind)
@@ -2337,6 +2478,38 @@ inductive SymErrV2 where
   | invalidLocal (lid : LocalId)
   | typeMismatch
   | cleanupReturn
+  | fault (kind : FaultKind) (term : TerminatorKind)
+
+/-- Zero-based MIR location and cause. The terminator occupies the position
+after the last statement. The block and statement here always come from the
+frame that failed, even across switches, jumps and calls. -/
+structure SymErrV2 where
+  blockIdx : BasicBlockId
+  stmtIdx : Nat
+  reason : SymReasonV2
+
+@[expose] def SymFrameV2.err (f : SymFrameV2) (reason : SymReasonV2) : SymErrV2 :=
+  ⟨f.blockIdx, f.stmtIdx, reason⟩
+
+/-- Reduce an executor equality to the returned value or to an impossible
+goal containing the diagnostic. To inspect a failing `rfl`, write
+
+    apply symResult_ok
+    change _ = _
+    dsimp only [SymFrameV2.err, initSymFrameV2]
+
+The `change` forces the match to reduce. The last line simplifies frame
+projections for a tree error. Omit it for `SymValV2.evalResultFrom`. -/
+theorem symResult_ok {ε α : Type} {r : Except ε α} {expected : α}
+    (h : match r with
+      | .ok v => v = expected
+      | .error err => some err = none) :
+    r = .ok expected := by
+  cases r with
+  | error _ => cases h
+  | ok v =>
+    change v = expected at h
+    rw [h]
 
 mutual
   /-- Symbolic execution tree emitted by `symExecTreeV2`. -/

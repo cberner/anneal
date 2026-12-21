@@ -1,0 +1,262 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+-- The harness defines the body and id aliases from the live capture.
+-- Check both the static call site and the bound on consecutive successful
+-- yields for every input length. The V2 no-divergence checks still assume
+-- that the bounded fragments between calls preserve the stored cursor.
+-- The surrounding end-to-end checks verify each function's return value
+-- or memory writes on concrete inputs.
+open Anneal.LoopInvV2.Slice
+namespace SliceTests
+
+-- The source check and the item check in Site both reject a missing
+-- mutable receiver. Read the nominal type directly from each capture.
+noncomputable def receiverTy (body : Body) (src : Nat) : MirTy :=
+  match Trusted.MirSemantics.getElem? body.locals src with
+  | some (.ref .mut ty) => ty
+  | _ => .never
+
+noncomputable abbrev aTy := receiverTy aBody 10
+
+abbrev aSite : Site (entryProgForBody Captured.program aId) aTy :=
+  { id := aId, block := 2, index := 6, src := 10, dst := 9, target := 3
+    body := aBody, dstTy := _
+    active := fun _ => rfl
+    lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
+    source := rfl, result := rfl, typed := ⟨_, rfl, rfl, rfl⟩ }
+
+example (base : PtrVal) (n : UInt64)
+    (trace : Nat → Val) (start : trace 0 = .tuple [.slicePtr base n]) :
+    ¬ (∀ i, i ≤ n.toNat → AdvancesTo aTy (trace i) (trace (i + 1))) :=
+  IntSliceCursor.bound (.iter _ _ _ _ _ _) trace start
+
+example (base : PtrVal) (n : UInt64) (input : Query)
+    (frame : aSite.Preserves input (.tuple [.slicePtr base n]) 64) :
+    ¬ DivergesV2 (entryProgForBody Captured.program aId) input :=
+  aSite.noDivergence rfl (.iter _ _ _ _ _ _) frame
+
+noncomputable abbrev bTy := receiverTy bBody 12
+
+abbrev bSite : Site (entryProgForBody Captured.program bId) bTy :=
+  { id := bId, block := 4, index := 6, src := 12, dst := 11, target := 5
+    body := bBody, dstTy := _
+    active := fun _ => rfl
+    lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
+    source := rfl, result := rfl, typed := ⟨_, rfl, rfl, rfl⟩ }
+
+example (base : PtrVal) (n : UInt64) (index : ScalarVal)
+    (trace : Nat → Val) (start : trace 0 = .tuple [.slicePtr base n, .scalar index]) :
+    ¬ (∀ i, i ≤ n.toNat → AdvancesTo bTy (trace i) (trace (i + 1))) :=
+  IntSliceCursor.bound (.enumerate _ _ _ _ _ _ _) trace start
+
+example (base : PtrVal) (n : UInt64) (index : ScalarVal) (input : Query)
+    (frame : bSite.Preserves input (.tuple [.slicePtr base n, .scalar index]) 64) :
+    ¬ DivergesV2 (entryProgForBody Captured.program bId) input :=
+  bSite.noDivergence rfl (.enumerate _ _ _ _ _ _ _) frame
+
+noncomputable abbrev cTy := receiverTy cBody 9
+
+abbrev cSite : Site (entryProgForBody Captured.program cId) cTy :=
+  { id := cId, block := 3, index := 6, src := 9, dst := 8, target := 4
+    body := cBody, dstTy := _
+    active := fun _ => rfl
+    lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
+    source := rfl, result := rfl, typed := ⟨_, rfl, rfl, rfl⟩ }
+
+example (base : PtrVal) (n : UInt64)
+    (trace : Nat → Val) (start : trace 0 = .tuple [.slicePtr base n]) :
+    ¬ (∀ i, i ≤ n.toNat → AdvancesTo cTy (trace i) (trace (i + 1))) :=
+  IntSliceCursor.bound (.iter _ _ _ _ _ _) trace start
+
+example (base : PtrVal) (n : UInt64) (input : Query)
+    (frame : cSite.Preserves input (.tuple [.slicePtr base n]) 64) :
+    ¬ DivergesV2 (entryProgForBody Captured.program cId) input :=
+  cSite.noDivergence rfl (.iter _ _ _ _ _ _) frame
+
+noncomputable abbrev eTy := receiverTy eBody 10
+
+abbrev eSite : Site (entryProgForBody Captured.program eId) eTy :=
+  { id := eId, block := 4, index := 6, src := 10, dst := 9, target := 5
+    body := eBody, dstTy := _
+    active := fun _ => rfl
+    lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
+    source := rfl, result := rfl, typed := ⟨_, rfl, rfl, rfl⟩ }
+
+example (base : PtrVal) (n : UInt64) (index : ScalarVal)
+    (trace : Nat → Val) (start : trace 0 = .tuple [.slicePtr base n, .scalar index]) :
+    ¬ (∀ i, i ≤ n.toNat → AdvancesTo eTy (trace i) (trace (i + 1))) :=
+  IntSliceCursor.bound (.enumerate _ _ _ _ _ _ _) trace start
+
+example (base : PtrVal) (n : UInt64) (index : ScalarVal) (input : Query)
+    (frame : eSite.Preserves input (.tuple [.slicePtr base n, .scalar index]) 64) :
+    ¬ DivergesV2 (entryProgForBody Captured.program eId) input :=
+  eSite.noDivergence rfl (.enumerate _ _ _ _ _ _ _) frame
+
+noncomputable abbrev fTy := receiverTy fBody 12
+
+abbrev fSite : Site (entryProgForBody Captured.program fId) fTy :=
+  { id := fId, block := 4, index := 6, src := 12, dst := 11, target := 5
+    body := fBody, dstTy := _
+    active := fun _ => rfl
+    lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
+    source := rfl, result := rfl, typed := ⟨_, rfl, rfl, rfl⟩ }
+
+example (base : PtrVal) (n : UInt64) (right : PtrVal) (count : UInt64)
+    (trace : Nat → Val) (start : trace 0 = .tuple [.slicePtr base n, .slicePtr right count]) :
+    ¬ (∀ i, i ≤ n.toNat → AdvancesTo fTy (trace i) (trace (i + 1))) :=
+  IntSliceCursor.bound (.zip _ _ _ _ _ _ _ _ _ _ _) trace start
+
+example (base : PtrVal) (n : UInt64) (right : PtrVal) (count : UInt64) (input : Query)
+    (frame : fSite.Preserves input (.tuple [.slicePtr base n, .slicePtr right count]) 64) :
+    ¬ DivergesV2 (entryProgForBody Captured.program fId) input :=
+  fSite.noDivergence rfl (.zip _ _ _ _ _ _ _ _ _ _ _) frame
+
+noncomputable abbrev gTy := receiverTy gBody 11
+
+abbrev gSite : Site (entryProgForBody Captured.program gId) gTy :=
+  { id := gId, block := 3, index := 6, src := 11, dst := 10, target := 4
+    body := gBody, dstTy := _
+    active := fun _ => rfl
+    lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
+    source := rfl, result := rfl, typed := ⟨_, rfl, rfl, rfl⟩ }
+
+example (base : PtrVal) (n : UInt64) (width : ScalarVal)
+    (trace : Nat → Val) (start : trace 0 = .tuple [.slicePtr base n, .scalar width, .unit]) :
+    ¬ (∀ i, i ≤ n.toNat → AdvancesTo gTy (trace i) (trace (i + 1))) :=
+  IntSliceCursor.bound (.chunks _ _ _ _ _ _) trace start
+
+example (base : PtrVal) (n : UInt64) (width : ScalarVal) (input : Query)
+    (frame : gSite.Preserves input (.tuple [.slicePtr base n, .scalar width, .unit]) 64) :
+    ¬ DivergesV2 (entryProgForBody Captured.program gId) input :=
+  gSite.noDivergence rfl (.chunks _ _ _ _ _ _) frame
+
+-- Exercise the rule through the real entry point on a nonempty input.
+-- Both branches of the invariant are reachable. The checkpoints keep
+-- kernel reduction of the straight-line code bounded.
+noncomputable abbrev prog := entryProgForBody Captured.program aId
+abbrev one : Query := { args := [slice 1 1], callerMem := ⟨[bytes 1]⟩ }
+abbrev un := LocalSlot.immediate none
+abbrev iv (v : Val) := LocalSlot.immediate (some v)
+abbrev unit := iv .unit
+abbrev point : MemPlace := ⟨2, 0⟩
+abbrev ptr : PtrVal := ⟨some 2, 0, .isize⟩
+abbrev raw : PtrVal := ⟨some 1, 0, .isize⟩
+abbrev initial : Val := .tuple [slice 1 1]
+abbrev empty : Val := .tuple [.slicePtr ⟨some 1, 8, .isize⟩ 0]
+abbrev rp := iv (.ptr ptr)
+abbrev acc (n : Nat) := iv (.scalar ⟨.i64, false, BitVec.ofNat 128 n⟩)
+abbrev initialSlots :=
+  [un, iv (slice 1 1), .dead, .dead, .dead, .dead, .dead, unit,
+   .dead, .dead, .dead, .dead, un, un, .dead, .dead]
+abbrev slots (n : Nat) (dest arg : LocalSlot) :=
+  [un, iv (slice 1 1), acc n, unit, un, .dead, .indirect point, unit,
+   unit, dest, arg, rp, un, un, .dead, .dead]
+abbrev atCall (n : Nat) := slots n un rp
+noncomputable abbrev start := stateV2 (frameV2 aId 0 0 initialSlots)
+  one.callerMem (entryMemoryWithCaller one.callerMem)
+noncomputable abbrev memory (off len : Nat) : MemoryState :=
+  { nextAllocId := 3, allocations := [bytes 1,
+    { allocId := 2, alignLog2 := 3, mutability := .mut,
+      bytes := (encodeUInt .little 8 off).map (fun b => .init b (some 1)) ++
+        (encodeUInt .little 8 len).map (fun b => .init b none) }] }
+
+noncomputable abbrev st (b i : Nat) (slots : List LocalSlot) (m : MemoryState) :=
+  stateV2 (frameV2 aId b i slots) one.callerMem m
+noncomputable abbrev entry (b i : Nat) (s2 s3 s4 s5 s6 : LocalSlot) :=
+  st b i [un, iv (slice 1 1), s2, s3, s4, s5, s6, unit,
+    .dead, .dead, .dead, .dead, un, un, .dead, .dead]
+    (entryMemoryWithCaller one.callerMem)
+noncomputable abbrev frame (b i n : Nat)
+    (s8 s9 s10 s11 s12 s14 s15 : LocalSlot) (m : MemoryState) :=
+  st b i [un, iv (slice 1 1), acc n, unit, un, .dead, .indirect point, unit,
+    s8, s9, s10, s11, s12, un, s14, s15] m
+
+-- Check the straight-line code between the calls in small blocks. A fault
+-- or premature termination fails the reachability check.
+noncomputable def walk (n : Nat) (s : State) : Option State :=
+  @Nat.rec (fun _ => State → Option State) some
+    (fun _ ih st =>
+      match evalStepV2 prog st with
+      | .step next => ih next
+      | _ => none) n s
+
+theorem reach {s checkpoint dest : State} (n : Nat)
+    (h : walk n s = some checkpoint)
+    (rest : RunsToV2 prog checkpoint dest) : RunsToV2 prog s dest := by
+  induction n generalizing s with
+  | zero => change some s = some checkpoint at h; cases h; exact rest
+  | succ n ih =>
+    change (match evalStepV2 prog s with
+      | .step next => walk n next
+      | _ => none) = some checkpoint at h
+    cases step : evalStepV2 prog s with
+    | step next => rw [step] at h; exact .step step (ih h)
+    | done _ | fault _ => rw [step] at h; cases h
+
+theorem init : initStateV2 prog one = .ok start := rfl
+
+theorem setup : RunsToV2 prog start
+    (aSite.before one.callerMem (atCall 0) (memory 0 1)) := by
+  refine reach (checkpoint := entry 0 6 (acc 0) unit un (iv (slice 1 1)) .dead) 6 rfl ?_
+  refine reach (checkpoint := entry 2 0 (acc 0) unit un .dead (iv initial)) 6 rfl ?_
+  exact reach 6 rfl (.refl _)
+
+abbrev outRef := iv (.optionVal (some (.ptr raw)))
+
+theorem back : RunsToV2 prog (aSite.after one.callerMem
+    (slots 0 outRef un) (memory 8 0))
+    (aSite.before one.callerMem (atCall 1) (memory 8 0)) := by
+  let go (b i n : Nat) (s8 s9 s10 s11 s12 s14 s15 : LocalSlot) :=
+    frame b i n s8 s9 s10 s11 s12 s14 s15 (memory 8 0)
+  let elt := iv (.ptr raw)
+  refine reach (checkpoint := go 5 1 0 unit outRef .dead rp un un .dead) 5 rfl ?_
+  refine reach (checkpoint := go 5 6 1 unit outRef .dead rp un elt .dead) 5 rfl ?_
+  refine reach (checkpoint := go 2 0 1 .dead .dead .dead .dead un .dead .dead) 7 rfl ?_
+  exact reach 6 rfl (.refl _)
+
+inductive Inv : Val → List LocalSlot → MemoryState → Prop where
+  | first : Inv initial (atCall 0) (memory 0 1)
+  | last : Inv empty (atCall 1) (memory 8 0)
+
+theorem iteration : ∀ v l m, Inv v l m →
+    aSite.Iteration one.callerMem Inv (normal (result 1)) v l m := by
+  intro v l m inv
+  cases inv with
+  | first =>
+    refine ⟨rfl, ptr, point, slots 0 un un, memory 0 1, rfl,
+      ⟨rfl, ⟨_, rfl, rfl⟩, rfl, rfl⟩, ?_, ?_⟩
+    · intro done
+      cases done with
+      | first h => exact False.elim (Nat.lt_irrefl _ h)
+    · intro item tail poll
+      cases poll with
+      | iter h =>
+        have addr := h.address
+        have len := h.length
+        change Except.ok (⟨some 1, 8, .isize⟩ : PtrVal) = _ at addr
+        cases addr
+        have short := Nat.add_left_cancel (n := 1) (k := 0) len
+        have zero := Anneal.InitLemmas.u64_eq_of_toNat_eq (y := 0) short
+        cases zero
+        exact ⟨memory 8 0, slots 0 outRef un, memory 8 0, _, _,
+          rfl, rfl, back, .last⟩
+  | last =>
+    refine ⟨rfl, ptr, point, slots 1 un un, memory 8 0, rfl,
+      ⟨rfl, ⟨_, rfl, rfl⟩, rfl, rfl⟩, ?_, ?_⟩
+    · intro _
+      refine ⟨slots 1 (iv (.optionVal none)) un, memory 8 0, rfl, 16, ?_⟩
+      exact returnsWithin_sound _ _ _ _ (by decide +kernel)
+    · intro item tail poll
+      cases poll with
+      | iter h => exact False.elim (Nat.not_lt_zero _ h.shorter)
+
+example : Terminates (result 1) prog one :=
+  aSite.terminates init setup (.iter _ _ _ _ _ _) Inv.first iteration
+
+end SliceTests

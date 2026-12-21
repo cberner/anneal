@@ -218,6 +218,7 @@ fn check_iterator_termination(
     let mut proof = String::from(
         r#"import Anneal.MirWp.Core
 import Anneal.LoopInvV2.Range
+import Anneal.LoopInvV2.Slice
 import Captured
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 set_option maxRecDepth 4096
@@ -375,6 +376,15 @@ def zipped : Query :=
   { args := [slice 1 2, slice 2 1], callerMem := ⟨[bytes 1, bytes 2]⟩ }
 def chunks : Query := { args := [slice 1 11], callerMem := ⟨[bytes 1]⟩ }
 "#,
-        |_| String::new(),
+        |ids| {
+            let mut aliases = String::new();
+            for name in ["a", "b", "c", "e", "f", "g"] {
+                let id = ids[name];
+                aliases.push_str(&format!(
+                    "\nabbrev {name}Body := Captured.body_{id}\nabbrev {name}Id : DefId := {id}\n"
+                ));
+            }
+            aliases + include_str!("SliceLoops.lean.in")
+        },
     );
 }

@@ -178,7 +178,9 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   271 additional splitters across the 33 new modules.
 /// - `792 -> 800`: bundling the exact x86 register proofs adds two
 ///   splitters from Simd.Layout and six from Simd.X86.
-const MAX_SPARSE_CASES_ON: usize = 800;
+/// - `800 -> 811`: XXH3.Register unpacks the returned lanes with eight
+///   splitters. XXH3.AVX2 adds three for the two half-stripes.
+const MAX_SPARSE_CASES_ON: usize = 811;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

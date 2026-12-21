@@ -751,6 +751,32 @@ pub(super) fn terminator<'tcx>(
                     target: Some(target_bb.as_u32()),
                     unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                 })
+            } else if !callee_did.is_local()
+                && tcx.crate_name(callee_did.krate).as_str() == "std_detect"
+            {
+                // As for alloc, verify_sysroot_only_crates authenticates the
+                // defining crate. Ignore local spellings and reexports.
+                // "Check for the presence of a CPU feature at runtime."
+                // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L19-L26
+                let path = canonical_def_path(tcx, callee_did);
+                let avx512f = match path.as_str() {
+                    "std_detect::detect::arch::x86::__is_feature_detected::avx512f" => true,
+                    "std_detect::detect::arch::x86::__is_feature_detected::avx2" => false,
+                    _ => return Err(format!("unsupported CPU feature detector {path}")),
+                };
+                if !generic_args.is_empty() || !args.is_empty()
+                    || tcx.sess.target.arch != rustc_target::spec::Arch::X86_64
+                    || current_aliasing_mode() != ir::AliasingMode::NoAliasingV2
+                {
+                    return Err(format!("unsupported CPU detection context for {path}"));
+                }
+                RawTerminator::Resolved(ir::Terminator::CoreCall {
+                    op: ir::CoreCallOp::X86Detect { avx512f },
+                    args,
+                    dst: place(tcx, destination)?,
+                    target: Some(target_bb.as_u32()),
+                    unwind: unwind_action(*unwind, "feature detection", call_unwind_mode)?,
+                })
             } else if let Some(path) = core_or_alloc_def_path(tcx, callee_did) {
                 // `core_or_alloc_def_path` pins the callee to the authenticated
                 // sysroot `core` or `alloc`, so neither a crate-local

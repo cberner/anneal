@@ -748,6 +748,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .nonZeroGet _ _ | .nonZeroNew _ _ | .nonZeroNewUnchecked _ _
   | .cmpMin _ _ | .cmpMax _ _ | .strAsBytes | .ptrCast _ | .cmpClamp _ _ | .fmtWriteStr
+  | .x86Detect _ _
   | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
   | .rangeInclusiveNew
   | .rangeRev
@@ -845,12 +846,97 @@ noncomputable def coversX86 (available required : X86Requirement) : Bool :=
   | .baseline, _ | .avx2, .avx2 | _, .avx512f => true
   | _, _ => false
 
+/-- Include unwind edges. In particular a normal return edge from a detector
+does not justify any assumption on its cleanup path.
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1030-L1044
+"Cleanup(BasicBlock)" -/
+noncomputable def edgeToV2 (dest : Nat) (t : TerminatorKind) : Bool :=
+  let cleanup := fun u => match u with
+    | UnwindAction.cleanup b => Nat.beq b dest
+    | _ => false
+  match t with
+  | .goto b => Nat.beq b dest
+  | .switchInt _ ts => Nat.beq ts.otherwise dest ||
+      ts.branches.any (fun e => Nat.beq e.2 dest)
+  | .assert _ _ _ b u | .drop _ b u => Nat.beq b dest || cleanup u
+  | .call _ _ _ b u | .callNe _ _ _ b u | .coreCall _ _ _ b u
+  | .sysrootCall _ _ _ b u | .osSync _ _ _ b u
+  | .callVia _ _ _ _ b u | .callIndirect _ _ _ _ b u
+  | .vtableCall _ _ _ _ b u =>
+    cleanup u || (match b with
+      | some n => Nat.beq dest n
+      | none => false)
+  | .return_ | .unreachable | .unwindResume => false
+  | .unsupported => true
+
+noncomputable def endsInFalse (stmts : List StatementKind) (localId : Nat) : Bool :=
+  match stmts.reverse with
+  | .assign dst (.use (.constant ⟨.bool, .scalar bits⟩)) :: _ =>
+    dst.projection.isEmpty && Nat.beq dst.localId localId && Nat.beq bits.toNat 0
+  | _ => false
+
+/-- The block-expression expansion of the macro joins the detector with
+a constant-true arm. Ignore that arm only if it is unreachable. Every
+predecessor must switch on a freshly assigned false and take the true edge.
+Block zero can also be entered without traversing any switch. -/
+noncomputable def unreachableCfgArm (body : Body) (idx : Nat) : Bool :=
+  !Nat.beq idx 0 && body.basicBlocks.any (fun b => edgeToV2 idx b.terminator) &&
+  body.basicBlocks.all (fun pred =>
+    !edgeToV2 idx pred.terminator ||
+    match pred.terminator with
+    | .switchInt (.copy p) ⟨[(k, no)], yes⟩
+    | .switchInt (.move p) ⟨[(k, no)], yes⟩ =>
+      Nat.beq yes idx && !Nat.beq no idx && Nat.beq k.toNat 0 &&
+        p.projection.isEmpty && endsInFalse pred.statements p.localId
+    | _ => false)
+
+/-- Check every way into the switch. Except for retiring other locals,
+the switch must consume the detector's return immediately. -/
+noncomputable def x86SwitchSource (body : Body) (idx localId : Nat)
+    (stmts : List StatementKind) (wide : Bool) : Bool :=
+  endsInFalse stmts localId ||
+  (!Nat.beq idx 0 && stmts.all (fun stmt =>
+    match stmt with
+    | .storageDead dead => !Nat.beq dead localId
+    | _ => false) &&
+    body.basicBlocks.zipIdx.all (fun e =>
+      !edgeToV2 idx e.1.terminator ||
+      match e.1.terminator with
+      | .goto _ => unreachableCfgArm body e.2
+      | .coreCall (.x86Detect isWide _) [] dst (some next) u =>
+        Nat.beq idx next && (isWide == wide) &&
+          dst.projection.isEmpty && Nat.beq dst.localId localId &&
+          (match u with
+           | .cleanup _ => false
+           | _ => true)
+      | _ => false))
+
+/-- The backend call block has no incoming edge except a true branch.
+Block zero also has an implicit function entry edge. -/
+noncomputable def guardedBackend (body : Body) (dest : Nat) (wide : Bool) : Bool :=
+  !Nat.beq dest 0 && body.basicBlocks.zipIdx.all (fun e =>
+    !edgeToV2 dest e.1.terminator ||
+    match e.1.terminator with
+    | .switchInt (.copy p) ⟨[(k, no)], yes⟩
+    | .switchInt (.move p) ⟨[(k, no)], yes⟩ =>
+      Nat.beq yes dest && !Nat.beq no dest && Nat.beq k.toNat 0 &&
+        p.projection.isEmpty && x86SwitchSource body e.2 p.localId e.1.statements wide
+    | _ => false)
+
 /-- For indirect calls the runtime callee is unknown. Conservatively check
 all possible bodies, including those reached through vtables. -/
 noncomputable def targetCallsAdmittedV2 (p : Program) (body : Body) : Bool :=
-  body.basicBlocks.all (fun bb =>
-    match bb.terminator with
-    | .call id _ _ _ _ | .callNe id _ _ _ _ | .callVia _ id _ _ _ _ =>
+  body.basicBlocks.zipIdx.all (fun e =>
+    match e.1.terminator with
+    | .call id _ _ _ _ =>
+      match getElem? p.bodies id with
+      | none => false
+      | some b => coversX86 body.targetFeature b.targetFeature ||
+        match b.targetFeature with
+        | .baseline => true
+        | .avx2 => guardedBackend body e.2 false
+        | .avx512f => guardedBackend body e.2 true
+    | .callNe id _ _ _ _ | .callVia _ id _ _ _ _ =>
       match getElem? p.bodies id with
       | none => false
       | some b => coversX86 body.targetFeature b.targetFeature
@@ -1104,16 +1190,50 @@ noncomputable def ProgramVerifiedV2 (p : Program) (specs : SpecsV2) : Prop :=
     BodyVerifiedWithCallSafetyV2 p defId body specs) ∧
   specs.property p
 
+/-- A detector returns the same answer everywhere on one machine.
+"On its first call, this functions queries the CPU for the available features
+and stores them in a global `AtomicUsize` variable." The target toolchain
+may also replace an enabled check with a constant. Those constants stay in
+the MIR as captured.
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L12-L26 -/
+noncomputable def onX86Machine (p : Program) (avx2 avx512f : Bool) : Program :=
+  { p with bodies := p.bodies.map (fun b =>
+    { b with basicBlocks := b.basicBlocks.map (fun bb =>
+      match bb.terminator with
+      | .coreCall (.x86Detect wide _) args dst target unwind =>
+        let answer := if wide then avx512f else avx2
+        { bb with
+          terminator := .coreCall (.x86Detect wide answer) args dst target unwind }
+      | _ => bb) }) }
+
+noncomputable def usesX86Detection (p : Program) : Bool :=
+  p.bodies.any (fun b => b.basicBlocks.any (fun bb =>
+    match bb.terminator with
+    | .coreCall (.x86Detect _ _) _ _ _ _ => true
+    | _ => false))
+
+/-- Capture emits false for both detector bits. Check that instance and
+quantify over the two independent bits in the trusted claim. This also
+checks the specification, call-site obligations and step bounds with the
+same answers as the execution. Without detection the claim is unchanged. -/
+@[reducible] noncomputable def everyX86Machine (p : Program)
+    (claim : Program → Prop) : Prop :=
+  match usesX86Detection p with
+  | false => claim p
+  | true => claim p ∧ ∀ a b : Bool, claim (onX86Machine p a b)
+
 /-- Profile v2 top-level one-argument verification obligation for a whole-crate
 capture (`c.program.scope = .crate`). Completeness of `c.program.bodies` is the
 same external producer obligation as for `CrateTheorem`. -/
 noncomputable def CrateTheoremV2 (c : CrateV2) : Prop :=
-  c.program.scope = .crate ∧ ProgramVerifiedV2 c.program c.specs
+  c.program.scope = .crate ∧
+    everyX86Machine c.program (fun p => ProgramVerifiedV2 p c.specs)
 
 /-- Profile v2 top-level one-argument verification obligation for a selected
 proof-unit (`Trusted.MirSemantics.UnitTheoremV2`). -/
 noncomputable def UnitTheoremV2 (c : CrateV2) : Prop :=
-  c.program.scope = .unit ∧ ProgramVerifiedV2 c.program c.specs
+  c.program.scope = .unit ∧
+    everyX86Machine c.program (fun p => ProgramVerifiedV2 p c.specs)
 
 /-- Allowed terminal-effect mask for Profile v2 postcondition contracts
 (fail-closed by default: unwinding and aborting paths are forbidden unless

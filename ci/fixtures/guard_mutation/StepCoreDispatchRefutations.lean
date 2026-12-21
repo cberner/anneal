@@ -951,4 +951,11 @@ theorem refute_step_v2_int_try_from_guards :
       [(u8Ty, sc .i8 false 0x80)] (res .i8 true) = .ok (err 2) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     rfl⟩
+
+/-- Require a boolean destination for CPU detection. -/
+theorem refute_step_v2_x86_detect :
+    execCoreCallOp MemoryState.empty (.x86Detect false true) [] .unit =
+      .error .unsupported :=
+  rfl
+
 end GuardMutation

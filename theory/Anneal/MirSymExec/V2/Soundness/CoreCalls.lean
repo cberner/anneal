@@ -130,7 +130,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .memSizeOfVal _ => false
   | .memAlignOfVal _ => false
   | .strAsBytes => false
-  | .fmtWriteStr => false
+  | .x86Detect _ _ | .fmtWriteStr => false
   | .simdSplat _ => false
   | .simdFromArray _ => false
   | .simdToArray _ => false
@@ -847,7 +847,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | ptrWrappingByteSub _ _
   | ptrNull _ _
   | ptrSliceFromRawParts _ _
-  | fmtWriteStr
+  | x86Detect _ _ | fmtWriteStr
   | simdSplat _ | simdFromArray _ | simdToArray _
   | simdAdd _ | simdSub _ | simdMul _ | simdDiv _ | simdRem _
   | simdShl _ | simdShr _ | simdAnd _ | simdOr _ | simdXor _
@@ -965,7 +965,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .memSizeOfVal _ => false
   | .memAlignOfVal _ => false
   | .strAsBytes => false
-  | .fmtWriteStr => false
+  | .x86Detect _ _ | .fmtWriteStr => false
   | .simdSplat _ => false
   | .simdFromArray _ => false
   | .simdToArray _ => false
@@ -2027,7 +2027,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | ptrWrappingAdd _ _ | ptrWrappingSub _ _ | ptrByteOffset _ _
   | ptrByteAdd _ _ | ptrByteSub _ _ | ptrWrappingByteOffset _ _
   | ptrWrappingByteAdd _ _ | ptrWrappingByteSub _ _
-  | ptrNull _ _ | ptrSliceFromRawParts _ _ | fmtWriteStr
+  | ptrNull _ _ | ptrSliceFromRawParts _ _ | x86Detect _ _ | fmtWriteStr
   | simdSplat _ | simdFromArray _ | simdToArray _
   | simdAdd _ | simdSub _ | simdMul _ | simdDiv _ | simdRem _
   | simdShl _ | simdShr _ | simdAnd _ | simdOr _ | simdXor _

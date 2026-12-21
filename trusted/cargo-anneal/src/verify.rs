@@ -1065,7 +1065,10 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     under panic=abort the caller memory that post-abort conditions see \
     omits heap buffers that the call allocated, so results say nothing \
     about calls that pass references to uninitialized, invalid, or \
-    dangling memory, or aliased owners";
+    dangling memory, or aliased owners. For x86 detection, std_detect \
+    answers are assumed stable throughout execution and a positive \
+    result assumes CPU and OS support for the feature, including its \
+    implied features and required extended state";
 
 /// Closed 6-element set of verification taint atoms (`taint_reasons`).
 ///

@@ -882,67 +882,59 @@ theorem profileV2_bodyGaps_mem (p : Program) (defId : Nat) (body : Body)
           rw [hAnyDyn, hAny]
           exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))
 
+private theorem everyMachineIff {p : Program} {lhs rhs : Program → Prop}
+    (h : ∀ r, r.scope = p.scope → (lhs r ↔ rhs r)) :
+    everyX86Machine p lhs ↔ everyX86Machine p rhs := by
+  unfold everyX86Machine
+  cases usesX86Detection p with
+  | false => exact h p rfl
+  | true =>
+    exact ⟨fun a => ⟨(h p rfl).mp a.1,
+      fun x y => (h (onX86Machine p x y) rfl).mp (a.2 x y)⟩,
+      fun a => ⟨(h p rfl).mpr a.1,
+      fun x y => (h (onX86Machine p x y) rfl).mpr (a.2 x y)⟩⟩
+
 /-- Bidirectional equivalence between `CrateEnvelopeTheoremV2` and
 `CrateTheoremV2`. -/
 theorem crateEnvelopeTheoremV2_iff_crateTheoremV2 (c : CrateV2) :
     CrateEnvelopeTheoremV2 c ↔ CrateTheoremV2 c := by
-  refine ⟨?_, ?_⟩
-  · intro ⟨hScope, hEnv⟩
-    refine ⟨hScope, ?_⟩
-    exact (programVerifiedV2_iff_legacyEnvelope c.program c.specs
-      (legacyCrateGapsV2 c.program)
+  have aux (hs : c.program.scope = .crate) (p : Program) (hp : p.scope = c.program.scope) :
+      EnvelopeTheorem (legacyCrateEnvelopeV2 { c with program := p }) ↔
+        ProgramVerifiedV2 p c.specs := by
+    have hScope := hp.trans hs
+    exact (programVerifiedV2_iff_legacyEnvelope p c.specs
+      (legacyCrateGapsV2 p)
       (fun hPart => by
         unfold mirProgramIsPartialScope at hPart
         rw [hScope] at hPart
         exact Bool.noConfusion hPart)
-      (mem_append_left _ _ (profileV2_unbridged_mem c.program))
+      (mem_append_left _ _ (profileV2_unbridged_mem p))
       (fun _ h => mem_append_right _ _ (List.Mem.tail _ h))
       (fun defId body hGet hNotExt g hg =>
         mem_append_left _ _
-          (profileV2_bodyGaps_mem c.program defId body hGet hNotExt g hg))
-      (mem_append_right _ _ (List.Mem.head _))).mp hEnv
-  · intro ⟨hScope, hProg⟩
-    refine ⟨hScope, ?_⟩
-    exact (programVerifiedV2_iff_legacyEnvelope c.program c.specs
-      (legacyCrateGapsV2 c.program)
-      (fun hPart => by
-        unfold mirProgramIsPartialScope at hPart
-        rw [hScope] at hPart
-        exact Bool.noConfusion hPart)
-      (mem_append_left _ _ (profileV2_unbridged_mem c.program))
-      (fun _ h => mem_append_right _ _ (List.Mem.tail _ h))
-      (fun defId body hGet hNotExt g hg =>
-        mem_append_left _ _
-          (profileV2_bodyGaps_mem c.program defId body hGet hNotExt g hg))
-      (mem_append_right _ _ (List.Mem.head _))).mpr hProg
+          (profileV2_bodyGaps_mem p defId body hGet hNotExt g hg))
+      (mem_append_right _ _ (List.Mem.head _)))
+  exact ⟨fun h => ⟨h.1, (everyMachineIff (aux h.1)).mp h.2⟩,
+    fun h => ⟨h.1, (everyMachineIff (aux h.1)).mpr h.2⟩⟩
 
 /-- Bidirectional equivalence between `UnitEnvelopeTheoremV2` and
 `UnitTheoremV2`. -/
 theorem unitEnvelopeTheoremV2_iff_unitTheoremV2 (c : CrateV2) :
     UnitEnvelopeTheoremV2 c ↔ UnitTheoremV2 c := by
-  refine ⟨?_, ?_⟩
-  · intro ⟨hScope, hEnv⟩
-    refine ⟨hScope, ?_⟩
-    exact (programVerifiedV2_iff_legacyEnvelope c.program c.specs
-      (legacyUnitGapsV2 c.program)
+  have aux (_hs : c.program.scope = .unit) (p : Program) (_hp : p.scope = c.program.scope) :
+      EnvelopeTheorem (legacyUnitEnvelopeV2 { c with program := p }) ↔
+        ProgramVerifiedV2 p c.specs := by
+    exact (programVerifiedV2_iff_legacyEnvelope p c.specs
+      (legacyUnitGapsV2 p)
       (fun _ => mem_append_right _ _ (List.Mem.head _))
-      (mem_append_left _ _ (profileV2_unbridged_mem c.program))
+      (mem_append_left _ _ (profileV2_unbridged_mem p))
       (fun _ h => mem_append_right _ _ (List.Mem.tail _ (List.Mem.tail _ h)))
       (fun defId body hGet hNotExt g hg =>
         mem_append_left _ _
-          (profileV2_bodyGaps_mem c.program defId body hGet hNotExt g hg))
-      (mem_append_right _ _ (List.Mem.tail _ (List.Mem.head _)))).mp hEnv
-  · intro ⟨hScope, hProg⟩
-    refine ⟨hScope, ?_⟩
-    exact (programVerifiedV2_iff_legacyEnvelope c.program c.specs
-      (legacyUnitGapsV2 c.program)
-      (fun _ => mem_append_right _ _ (List.Mem.head _))
-      (mem_append_left _ _ (profileV2_unbridged_mem c.program))
-      (fun _ h => mem_append_right _ _ (List.Mem.tail _ (List.Mem.tail _ h)))
-      (fun defId body hGet hNotExt g hg =>
-        mem_append_left _ _
-          (profileV2_bodyGaps_mem c.program defId body hGet hNotExt g hg))
-      (mem_append_right _ _ (List.Mem.tail _ (List.Mem.head _)))).mpr hProg
+          (profileV2_bodyGaps_mem p defId body hGet hNotExt g hg))
+      (mem_append_right _ _ (List.Mem.tail _ (List.Mem.head _))))
+  exact ⟨fun h => ⟨h.1, (everyMachineIff (aux h.1)).mp h.2⟩,
+    fun h => ⟨h.1, (everyMachineIff (aux h.1)).mpr h.2⟩⟩
 
 end Anneal.Framework
 

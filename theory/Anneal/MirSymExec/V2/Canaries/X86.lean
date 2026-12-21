@@ -93,4 +93,101 @@ theorem implied_accepted :
 
 end Anneal.MirSymExec.V2.Canaries.X86
 
+namespace Anneal.MirSymExec.V2.Canaries.Detection
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+def testBlock (wide answer : Bool) (next : Nat) : BasicBlock where
+  statements := []
+  terminator := .coreCall (.x86Detect wide answer) [] ⟨2, []⟩ (some next) .continue_
+
+def dispatch (wide answer : Bool) (extra : List BasicBlock := []) : Body :=
+  { X86.identityBody with
+    identity := "rust-path-v1::dispatch"
+    locals := [X86.wordTy, X86.wordTy, .bool]
+    targetFeature := .baseline
+    basicBlocks := [
+      testBlock wide answer 1,
+      { statements := []
+        terminator := .switchInt (.move ⟨2, []⟩) ⟨[(0, 3)], 2⟩ },
+      { statements := []
+        terminator := .call 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 4) .continue_ },
+      { statements := [.assign ⟨0, []⟩ (.use (.copy ⟨1, []⟩))]
+        terminator := .goto 4 },
+      { statements := [], terminator := .return_ }] ++ extra }
+
+theorem guarded (a : Bool) :
+    targetCallsAdmittedV2 X86.identityProgram (dispatch false a) = true := rfl
+
+theorem wrong_feature :
+    targetCallsAdmittedV2 X86.identityProgram (dispatch true false) = false := rfl
+
+theorem bypass :
+    targetCallsAdmittedV2 X86.identityProgram
+      (dispatch false false [{ statements := [], terminator := .goto 2 }]) =
+      false := rfl
+
+theorem bypass_switch :
+    targetCallsAdmittedV2 X86.identityProgram
+      (dispatch false false [{ statements := [], terminator := .goto 1 }]) =
+      false := rfl
+
+/-- Model the short-circuit join produced by a block around the macro.
+Even an unreachable true arm becomes unsafe with a second way in. -/
+def joined (known : BitVec 128) (extra : List BasicBlock := []) : Body :=
+  { dispatch false false with
+    locals := [X86.wordTy, X86.wordTy, .bool, .bool]
+    basicBlocks := [
+      { statements := [.assign ⟨3, []⟩ (.use (.constant ⟨.bool, .scalar known⟩))]
+        terminator := .switchInt (.move ⟨3, []⟩) ⟨[(0, 2)], 1⟩ },
+      { statements := [.assign ⟨2, []⟩ (.use (.constant ⟨.bool, .scalar 1⟩))]
+        terminator := .goto 3 },
+      testBlock false false 3,
+      { statements := [.storageDead 3]
+        terminator := .switchInt (.move ⟨2, []⟩) ⟨[(0, 5)], 4⟩ },
+      { statements := []
+        terminator := .call 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 6) .continue_ },
+      { statements := [.assign ⟨0, []⟩ (.use (.copy ⟨1, []⟩))]
+        terminator := .goto 6 },
+      { statements := [], terminator := .return_ }] ++ extra }
+
+theorem join_guarded :
+    targetCallsAdmittedV2 X86.identityProgram (joined 0) = true := rfl
+
+theorem join_forged :
+    targetCallsAdmittedV2 X86.identityProgram (joined 1) = false := rfl
+
+theorem join_bypass :
+    targetCallsAdmittedV2 X86.identityProgram
+      (joined 0 [{ statements := [], terminator := .goto 1 }]) = false := rfl
+
+def twice (a b : Bool) : Program :=
+  { X86.identityProgram with
+    entryDefId := 1
+    bodies := [X86.identityBody,
+      dispatch false a [testBlock false a 3, testBlock true b 3]] }
+
+/-- Execute the normal call and fallback with the same input. -/
+theorem dispatch_runs (a b : Bool) :
+    let v := Val.scalar ⟨.i64, false, BitVec.ofNat 128 17⟩
+    let q : Query := ⟨[v], ⟨[]⟩⟩
+    let out := TerminalOut.returned ⟨v, ⟨[]⟩⟩
+    WellFormedV2 (twice a b) q ∧ BehaviorV2 (twice a b) q out := by
+  intro v q out
+  have h := spec_and_behaviorV2_of_exec_eq (p := twice a b)
+    (q := q) (fuel := 16) (out := out) (by cases a <;> rfl)
+  exact ⟨h.1, h.2.1⟩
+
+theorem fixed_answers (x y a b : Bool) :
+    onX86Machine (twice x y) a b = twice a b := rfl
+
+theorem both_cases {claim : Program → Prop}
+    (h : everyX86Machine (twice false false) claim) :
+    claim (twice true false) ∧ claim (twice false true) :=
+  ⟨h.2 true false, h.2 false true⟩
+
+theorem detector_returns (m : MemoryState) (wide result : Bool) :
+    execCoreCallWithMemOutcome m (.x86Detect wide result) [] .bool =
+      .ok (.bool result) m := rfl
+
+end Anneal.MirSymExec.V2.Canaries.Detection
 end

@@ -166,12 +166,14 @@ verification. -/
 /-- `@[reducible]` Profile v2 whole-crate envelope obligation equivalent to
 `Trusted.MirSemantics.CrateTheoremV2`. -/
 @[reducible] def CrateEnvelopeTheoremV2 (c : CrateV2) : Prop :=
-  c.program.scope = .crate ∧ EnvelopeTheorem (legacyCrateEnvelopeV2 c)
+  c.program.scope = .crate ∧ everyX86Machine c.program (fun p =>
+    EnvelopeTheorem (legacyCrateEnvelopeV2 { c with program := p }))
 
 /-- `@[reducible]` Profile v2 selected-unit envelope obligation equivalent to
 `Trusted.MirSemantics.UnitTheoremV2`. -/
 @[reducible] def UnitEnvelopeTheoremV2 (c : CrateV2) : Prop :=
-  c.program.scope = .unit ∧ EnvelopeTheorem (legacyUnitEnvelopeV2 c)
+  c.program.scope = .unit ∧ everyX86Machine c.program (fun p =>
+    EnvelopeTheorem (legacyUnitEnvelopeV2 { c with program := p }))
 
 /-- Model-pinned structured Profile v1 Pass-1 root obligation, fixing
 `ExecutionModel` to `MirProfileV1` inside `Trusted.*` so neither specification
@@ -197,9 +199,9 @@ nor proof modules can substitute a synthetic `ExecutionModel`. -/
     (refutations : List MirRefutationEntry)
     (claimShapes : List ClaimShape)
     (gaps : List DisclosedGap) : Prop :=
-  EnvelopeTheorem
-    (mkEnvelope MirProfileV2 program entries stubs refutations
-      claimShapes gaps)
+  everyX86Machine program (fun p =>
+    EnvelopeTheorem (mkEnvelope MirProfileV2 p entries stubs refutations
+      claimShapes gaps))
 
 /-- Noncomputable conjunction of specification obligations (`0` `._unsafe_rec`).
 -/
@@ -245,11 +247,12 @@ semantics), `MirProfileV3Tb` for experimental Profile v3 Tree Borrows captures
     (scope : VerificationScope) (c : MirEnvelope) : Prop :=
   c.program.scope = scope ∧
   (scope = .unit → .selectedUnitScope ∈ c.specs.gaps) ∧
-  EnvelopeTheorem
-    (mkEnvelope (mirEnvelopeModel c.program) c.program c.specs.entries
-      c.specs.stubs c.specs.refutations c.specs.claimShapes c.specs.gaps) ∧
-  AllSpecLaws c.specs.laws ∧
-  AllSpecLaws (c.specs.stepBounds c.program)
+  everyX86Machine c.program (fun p =>
+    EnvelopeTheorem
+      (mkEnvelope (mirEnvelopeModel p) p c.specs.entries
+        c.specs.stubs c.specs.refutations c.specs.claimShapes c.specs.gaps) ∧
+    AllSpecLaws c.specs.laws ∧
+    AllSpecLaws (c.specs.stepBounds p))
 
 /-- Model-pinned whole-crate structured Pass-1 root obligation. -/
 @[reducible] def CrateMirEnvelopeTheorem : MirEnvelope → Prop :=

@@ -457,7 +457,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .ptrWrappingByteOffset _ _
   | .ptrWrappingByteAdd _ _
   | .ptrWrappingByteSub _ _
-  | .fmtWriteStr
+  | .x86Detect _ _ | .fmtWriteStr
   | .simdSplat _ | .simdFromArray _ | .simdToArray _
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
@@ -714,7 +714,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .ptrWrappingAdd _ _ | .ptrWrappingSub _ _
   | .ptrByteOffset _ _ | .ptrByteAdd _ _ | .ptrByteSub _ _
   | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
-  | .ptrWrappingByteSub _ _ | .fmtWriteStr
+  | .ptrWrappingByteSub _ _ | .x86Detect _ _ | .fmtWriteStr
   | .simdSplat _ | .simdFromArray _ | .simdToArray _
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _

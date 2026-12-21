@@ -341,12 +341,19 @@ theorem refute_bodySatisfiesSafeContractV2_of_execReturn {p : Program}
   have h_post := (h_sat.2.2 q h_valid h_pre).2 (.returned retOut) h_beh
   exact h_bad h_post
 
+private theorem baseMachine {p : Program} {claim : Program → Prop}
+    (h : everyX86Machine p claim) : claim p := by
+  unfold everyX86Machine at h
+  cases hd : usesX86Detection p with
+  | false => rw [hd] at h; exact h
+  | true => rw [hd] at h; exact h.1
+
 /-- Refute `UnitTheoremV2 c` directly from `¬ c.specs.property c.program`. -/
 theorem refute_unitTheoremV2_of_not_property {c : CrateV2}
     (h_not : ¬ c.specs.property c.program) :
     ¬ UnitTheoremV2 c := by
   intro h_ut
-  let ⟨_, _, _, _, _, _, h_prop⟩ := h_ut.2
+  let ⟨_, _, _, _, _, _, h_prop⟩ := baseMachine h_ut.2
   exact h_not h_prop
 
 /-- Refute `CrateTheoremV2 c` directly from `¬ c.specs.property c.program`. -/
@@ -354,7 +361,7 @@ theorem refute_crateTheoremV2_of_not_property {c : CrateV2}
     (h_not : ¬ c.specs.property c.program) :
     ¬ CrateTheoremV2 c := by
   intro h_ct
-  let ⟨_, _, _, _, _, _, h_prop⟩ := h_ct.2
+  let ⟨_, _, _, _, _, _, h_prop⟩ := baseMachine h_ct.2
   exact h_not h_prop
 
 end Anneal.Diag.ConcreteRefute

@@ -2555,3 +2555,9 @@ lean_ctor = "arrayTryFromSlice"
 rust_variant = "ArrayTryFromSlice"
 reason = "tier1_candidate"
 note = "TryFrom<&[T]> for [T; N] (and the forwarding TryInto) length check and copy; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "x86Detect"
+rust_variant = "X86Detect"
+reason = "existing_tier2_unmigrated"
+note = "Authenticated std_detect calls have no core/alloc path. The verification root quantifies over the result bits."

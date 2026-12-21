@@ -1132,6 +1132,8 @@ pub enum AssertKind {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CoreCallOp {
+    /// The evaluator has no machine input and leaves this unsupported.
+    X86Detect { avx512f: bool },
     SliceLen,
     SliceGetUncheckedRangeTo,
     SliceGetUncheckedRangeFrom,

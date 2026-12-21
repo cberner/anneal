@@ -137,6 +137,15 @@ structure TbTypeMeta where
   implicitWrites : Bool := true
   retagSafeUse : Bool := true
 
+/-- Each constructor denotes the full closure of the corresponding feature.
+The pinned x86 table includes `("avx2", Stable, &["avx"])` and
+`("avx512f", Stable, &["avx2", "fma", "f16c"])`.
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/target_features.rs#L420-L451 -/
+inductive X86Requirement where
+  | baseline
+  | avx2
+  | avx512f
+
 /-- A MIR function body (`rustc_middle::mir::Body` in
 `compiler/rustc_middle/src/mir/mod.rs`, `rust-lang/rust`
 `8144389c895da997dbdecaa635e41d6a50be6ffd`):
@@ -160,7 +169,8 @@ Local slot layout (`compiler/rustc_middle/src/mir/mod.rs`):
 - Locals `1 .. argumentCount` are the function parameters
   (`locals[1..=argumentCount]`).
 - Locals `> argumentCount` are temporaries and user-declared locals.
-- `isUnsafe` records whether the function signature has
+- For an executable body `isUnsafe` records declared unsafety. Ordinarily
+  this is whether the function signature has
   `rustc_hir::Safety::Unsafe` (`compiler/rustc_hir/src/hir.rs`, `rust-lang/rust`
   `8144389c895da997dbdecaa635e41d6a50be6ffd`):
 
@@ -170,6 +180,12 @@ Local slot layout (`compiler/rustc_middle/src/mir/mod.rs`):
   >     Unsafe,
   >     Safe,
   > }"
+
+  For safe target-feature declarations the signature is unsafe but
+  `safe_target_features` records "Whether the function was declared safe,
+  but has target features". The producer clears `isUnsafe` in this case
+  and records the hardware requirement in `targetFeature`.
+  https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L82-L87
 
   Only bodies with `isUnsafe = true` may assume a caller-supplied safety
   precondition in `Trusted.MirSemantics.BodyVerified`.
@@ -225,6 +241,8 @@ structure Body where
   locals : List MirTy
   basicBlocks : List BasicBlock
   isUnsafe : Bool := false
+  /-- Hardware required on entry, independent of a user safety contract. -/
+  targetFeature : X86Requirement := .baseline
   identity : String := ""
   isExternal : Bool := false
   abi : AbiKind := .rust
@@ -453,7 +471,8 @@ producer (such as `anneal-rustc-capture`) MUST explicitly populate all of these
 fields—`pointerWidthBits` (from the compiled target's data layout),
 `mirProfileVersion` (from the capture profile contract), `scope`, `entryDefId`,
 `overflowChecks` (from the compiler session), `panicStrategy`,
-`hasLocalPanicHandler`, `Body.isUnsafe`, `Body.identity`, `Body.isExternal`,
+`hasLocalPanicHandler`, `Body.isUnsafe`,
+`Body.targetFeature` (when above baseline), `Body.identity`, `Body.isExternal`,
 `Body.abi`, `Body.tbMeta` (under Profile v3 when any local or struct field is
 `!Freeze`), `BasicBlock.cleanup` (from `BasicBlockData::is_cleanup`), and
 `Place.projection` (from `Place::projection`). Likewise, when `scope = .crate`,

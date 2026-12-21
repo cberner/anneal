@@ -19,6 +19,7 @@ public import Anneal.MirSymExec.V2.Canaries.SwitchAndEnum
 public import Anneal.MirSymExec.V2.Canaries.PointersAndSlices
 public import Anneal.MirSymExec.V2.Canaries.GetU64
 public import Anneal.MirSymExec.V2.Canaries.LoopsAndCuts
+public import Anneal.MirSymExec.V2.Canaries.X86
 
 /-!
 # Canaries for `Anneal.MirSymExec.V2`

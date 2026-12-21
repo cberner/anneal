@@ -1786,6 +1786,11 @@ fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str)
             list_pretty(body.vtables(), field_col, |vt, i| vtable_desc_at(tys, vt, i))
         )
     };
+    let feature_field = match body.target_feature {
+        None => String::new(),
+        Some(ir::X86Requirement::Avx2) => format!(",\n{field_pad}targetFeature := .avx2"),
+        Some(ir::X86Requirement::Avx512f) => format!(",\n{field_pad}targetFeature := .avx512f"),
+    };
     let tb_meta_field =
         if body.tb_local_facts().is_empty() && body.tb_struct_field_facts().is_empty() {
             String::new()
@@ -1800,7 +1805,7 @@ fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str)
          {field_pad}basicBlocks := {basic_blocks},\n\
          {field_pad}identity := {},\n\
          {field_pad}isExternal := {},\n\
-         {field_pad}abi := {}{vtables_field}{tb_meta_field}\n\
+         {field_pad}abi := {}{vtables_field}{tb_meta_field}{feature_field}\n\
          {close_pad}}}",
         body.arg_count(),
         body.is_unsafe(),

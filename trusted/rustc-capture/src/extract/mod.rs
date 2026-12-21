@@ -134,6 +134,7 @@ pub(crate) enum RawTerminator {
 pub(crate) struct ExtractedBody<'tcx> {
     arg_count: usize,
     is_unsafe: bool,
+    target_feature: Option<ir::X86Requirement>,
     local_tys: Vec<ir::Ty>,
     blocks: Vec<(Vec<ir::Statement>, RawTerminator, bool)>,
     identity: String,
@@ -316,7 +317,7 @@ impl<'tcx> ExtractedBody<'tcx> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let body = ir::Body::try_new_with_callees_abi_mode_and_vtables(
+        let mut body = ir::Body::try_new_with_callees_abi_mode_and_vtables(
             self.arg_count,
             self.is_unsafe,
             self.local_tys,
@@ -329,6 +330,7 @@ impl<'tcx> ExtractedBody<'tcx> {
         )?
         .with_tb_local_facts(self.tb_local_facts)?
         .with_tb_struct_field_facts(self.tb_struct_field_facts)?;
+        body.target_feature = self.target_feature;
         Ok((body, self.ffi_export))
     }
 }
@@ -486,7 +488,7 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
         return Err("stubbed function signature remains generic or erroneous".into());
     }
     let abi = admitted_abi_kind(tcx, signature, true)?;
-    codegen_attrs_for_def_with_options(tcx, def.to_def_id(), false, true, false)?;
+    codegen_attrs_for_def_with_options(tcx, def.to_def_id(), false, true, false, false)?;
     let (ret_ty, local_tys) = types::with_aliasing_mode(aliasing_mode, || {
         let ret_ty = ty(tcx, signature.output())?;
         let mut local_tys = Vec::with_capacity(1 + signature.inputs().len());
@@ -510,6 +512,7 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
     let extracted = ExtractedBody {
         arg_count,
         is_unsafe: signature.safety().is_unsafe(),
+        target_feature: None,
         local_tys,
         blocks: Vec::new(),
         identity,
@@ -811,7 +814,13 @@ fn body_inner_in_mode<'tcx>(
     // `#[export_name = ...]` (recorded in `ffi_exports.json`), while refusing
     // `#[track_caller]` (whose implicit caller-location ABI parameter C callers
     // do not supply) and keeping every other codegen attribute refused.
-    codegen_attrs_for_def_with_options(tcx, def.to_def_id(), abi.is_rust(), false, !abi.is_rust())?;
+    let admit_feature = abi.is_rust() && instance.is_none()
+        && aliasing_mode == ir::AliasingMode::NoAliasingV2
+        && tcx.def_kind(def) == rustc_hir::def::DefKind::Fn;
+    codegen_attrs_for_def_with_options(
+        tcx, def.to_def_id(), abi.is_rust(), false, !abi.is_rust(), admit_feature,
+    )?;
+    let target_feature = crate::mir_shared::x86_requirement(tcx, def.to_def_id())?;
     // A cleanup block "lies on an unwind path", and "Unwind blocks must only
     // branch to other unwind blocks." On non-Rust ABIs (`!abi.is_rust()`),
     // refuse every cleanup block before translating locals (preserving
@@ -1062,8 +1071,11 @@ fn body_inner_in_mode<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/hir.rs#L4610-L4621
     //
     // The model uses this bit to decide whether reviewed caller requirements
-    // apply. `codegen_attrs_for_def_with_options` above excludes
-    // `#[target_feature]` and section attributes on all definitions, and
+    // apply. `safe_target_features` records "Whether the function was
+    // declared safe, but has target features". Such functions get the CPU
+    // requirement alone. An actual unsafe fn retains both requirements.
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L86-L87
+    // The codegen gate excludes section attributes on all definitions and
     // excludes unsafe symbol attributes on Rust-ABI definitions; for opt-in
     // foreign-ABI definitions (`--allow-foreign-exports`), non-reserved
     // `#[no_mangle]`/`#[export_name]` bindings are recorded in
@@ -1093,7 +1105,8 @@ fn body_inner_in_mode<'tcx>(
     }
     let extracted = ExtractedBody {
         arg_count: body.arg_count,
-        is_unsafe: signature.safety().is_unsafe(),
+        target_feature,
+        is_unsafe: signature.safety().is_unsafe() && !tcx.codegen_fn_attrs(def).safe_target_features,
         local_tys,
         blocks,
         identity,

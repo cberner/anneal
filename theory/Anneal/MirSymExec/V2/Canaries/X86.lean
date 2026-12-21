@@ -1,0 +1,96 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+module
+
+prelude
+public import Anneal.MirWp.V2StepShield
+
+@[expose] public section
+
+namespace Anneal.MirSymExec.V2.Canaries.X86
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+def wordTy : MirTy := .int .i64 false
+
+/-- Runtime MIR for a safe AVX2 identity function. -/
+def identityBody : Body where
+  argumentCount := 1
+  locals := [wordTy, wordTy]
+  basicBlocks := [{
+    statements := [.assign ⟨0, []⟩ (.use (.copy ⟨1, []⟩))]
+    terminator := .return_ }]
+  identity := "rust-path-v1::f"
+  targetFeature := .avx2
+
+def identityProgram : Program where
+  bodies := [identityBody]
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  scope := .crate
+  hasLocalPanicHandler := false
+
+/-- The hardware contract does not license an arbitrary safety precondition. -/
+theorem identity_verified (pre : Query → Prop) :
+    BodyVerifiedV2 identityProgram 0 identityBody pre := by
+  refine ⟨rfl, rfl, ?_⟩
+  intro q hv _
+  let ⟨x, ha, hx⟩ := checkArgsMatchV2_singleton_inv (t0 := wordTy) hv.2.1
+  let ctx : BodyCtx := ⟨identityProgram, 0, identityBody⟩
+  have init := ctx.initStateV2_ok_frameV2 rfl rfl hv
+  rw [ha] at init
+  have run : RunsV2 ctx.entryProg (fun _ => True)
+      (stateV2 (frameV2 0 0 0 [.immediate none, .immediate (some x)])
+        q.callerMem (entryMemoryWithCaller q.callerMem)) := by
+    refine runsV2_step (s' := stateV2
+      (frameV2 0 0 1 [.immediate (some x), .immediate (some x)])
+      q.callerMem (entryMemoryWithCaller q.callerMem)) ?_ ?_
+    · exact evalStepV2_assign_local (body := identityBody) rfl rfl rfl rfl rfl
+        (writePlaceDestV2_immediate_ok hx rfl rfl)
+    exact runsV2_done (out := .returned ⟨x, q.callerMem⟩)
+      (evalStepV2_return_entry_ok (body := identityBody) hv.1
+        rfl rfl rfl rfl rfl rfl rfl rfl (by cases x <;> rfl)
+        (by cases x <;> rfl) (by cases x <;> rfl)) trivial
+  let ⟨fuel, h⟩ := execProgV2_of_runsV2 init run
+  exact (wellFormed_and_spec_of_execV2_base _ _ fuel _ h).1.1
+
+/-- Discharge the crate root without an unsafe precondition. The entry
+requirement on the sole body is AVX2. -/
+theorem identity_crate :
+    CrateTheoremV2 { program := identityProgram } := by
+  refine ⟨rfl, ?_⟩
+  change ProgramVerifiedV2 identityProgram ⟨fun _ _ => True, fun _ => True⟩
+  refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, trivial⟩
+  intro id body h
+  cases id with
+  | zero =>
+    change some identityBody = some body at h
+    cases h
+    exact identity_verified (fun _ => True)
+  | succ n =>
+    change (none : Option Body) = some body at h
+    cases h
+
+def caller (feature : X86Requirement) : Body :=
+  { identityBody with
+    targetFeature := feature
+    identity := "rust-path-v1::caller"
+    basicBlocks := [
+      { statements := []
+        terminator := .call 0 [.copy ⟨1, []⟩] ⟨0, []⟩ (some 1) .continue_ },
+      { statements := [], terminator := .return_ }] }
+
+theorem unguarded_refused :
+    BodyStaticAdmittedV2 identityProgram (caller .baseline) = false := rfl
+
+theorem implied_accepted :
+    BodyStaticAdmittedV2 identityProgram (caller .avx512f) = true := rfl
+
+end Anneal.MirSymExec.V2.Canaries.X86
+
+end

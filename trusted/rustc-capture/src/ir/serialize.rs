@@ -391,6 +391,30 @@ impl Program {
                 }
             }
             for block in &body.blocks {
+                let check = |callee: &Body| {
+                    if let Some(required) = callee.target_feature
+                        && !required.covered_by(body.target_feature)
+                    {
+                        return Err(format!(
+                            "{} does not establish target-feature {required:?} for {}",
+                            body.identity, callee.identity
+                        ));
+                    }
+                    Ok(())
+                };
+                match &block.terminator {
+                    Terminator::Call { callee, .. }
+                    | Terminator::CallNe { eq_callee: callee, .. }
+                    | Terminator::CallVia { callee, .. } => {
+                        if let Some(target) = bodies.get(*callee) {
+                            check(target)?;
+                        }
+                    }
+                    Terminator::CallIndirect { .. } | Terminator::VtableCall { .. } => {
+                        bodies.iter().try_for_each(check)?;
+                    }
+                    _ => {}
+                }
                 if let Terminator::VtableCall {
                     trait_id,
                     slot_idx,

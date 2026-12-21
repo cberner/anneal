@@ -834,11 +834,36 @@ noncomputable def programVTablesAdmittedV2 (p : Program) (body : Body) : Bool :=
     p.vtables.all (vtableDescAdmittedV2 p) &&
     bodyDynTraitIdsAdmittedV2 p.vtables body
 
-/-- Combined self-recursive-type and vtable-descriptor static admission (keeps
-`BodyStaticAdmittedV2`'s 14-conjunct boolean shape unchanged). -/
+/-- A direct call must establish the callee's hardware requirement. The
+pinned compiler checks "Target features enabled in callee's `#[target_feature]`
+but missing in caller's `#[target_feature]`." An unsafe block can satisfy the
+compiler's syntax check but cannot establish feature availability.
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_build/src/check_unsafety.rs#L417-L457
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_build/src/check_unsafety.rs#L658-L659 -/
+noncomputable def coversX86 (available required : X86Requirement) : Bool :=
+  match required, available with
+  | .baseline, _ | .avx2, .avx2 | _, .avx512f => true
+  | _, _ => false
+
+/-- For indirect calls the runtime callee is unknown. Conservatively check
+all possible bodies, including those reached through vtables. -/
+noncomputable def targetCallsAdmittedV2 (p : Program) (body : Body) : Bool :=
+  body.basicBlocks.all (fun bb =>
+    match bb.terminator with
+    | .call id _ _ _ _ | .callNe id _ _ _ _ | .callVia _ id _ _ _ _ =>
+      match getElem? p.bodies id with
+      | none => false
+      | some b => coversX86 body.targetFeature b.targetFeature
+    | .callIndirect _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ =>
+      p.bodies.all (fun b => coversX86 body.targetFeature b.targetFeature)
+    | _ => true)
+
+/-- Check hardware, self-recursive types and vtables together to preserve
+`BodyStaticAdmittedV2`'s 14-conjunct boolean shape. -/
 noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) :
     Bool :=
-  programRecTysAdmittedV2 p && programVTablesAdmittedV2 p body
+  targetCallsAdmittedV2 p body && programRecTysAdmittedV2 p &&
+    programVTablesAdmittedV2 p body
 
 /-- Unconditional static admission predicate for executable (non-external)
 Profile v2 bodies (`p.mirProfileVersion = 2`, `body.isExternal = false`) and

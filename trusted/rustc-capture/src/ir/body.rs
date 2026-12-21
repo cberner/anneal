@@ -26,6 +26,20 @@ use super::{
     },
 };
 
+/// See `Trusted.MirAst.X86Requirement`. Absence means the target baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum X86Requirement {
+    Avx2,
+    Avx512f,
+}
+
+impl X86Requirement {
+    pub(crate) fn covered_by(self, caller: Option<Self>) -> bool {
+        caller == Some(self) || caller == Some(Self::Avx512f)
+    }
+}
+
 /// Match the logical fields checked in execSliceIterator. The issuer of
 /// each operation also authenticates the concrete iterator type.
 fn slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
@@ -685,6 +699,8 @@ pub(crate) fn validate_local_tys(local_tys: &[Ty]) -> Result<(), String> {
 pub struct Body {
     pub(super) arg_count: usize,
     pub(super) is_unsafe: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) target_feature: Option<X86Requirement>,
     pub(super) local_tys: Vec<Ty>,
     pub(super) blocks: Vec<Block>,
     /// Source contract key, attached to the same body produced for its DefId.
@@ -880,6 +896,7 @@ impl Body {
             ));
         }
         Ok(Self {
+            target_feature: None,
             arg_count,
             is_unsafe,
             local_tys,
@@ -1043,6 +1060,7 @@ impl Body {
         }
         Self::check_operations(&local_tys, &blocks, mode, &fake_meta_locals, None)?;
         Ok(Self {
+            target_feature: None,
             arg_count,
             is_unsafe,
             local_tys,
@@ -4444,6 +4462,9 @@ impl Body {
     /// construct when it refuses a Profile v1 call, so users can find which
     /// body selected Profile v2.
     pub fn profile_v2_trigger(&self) -> Option<String> {
+        if self.target_feature.is_some() {
+            return Some("target-feature entry obligation".into());
+        }
         if self.is_external {
             return Some("external stub declaration".into());
         }

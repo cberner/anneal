@@ -676,8 +676,8 @@ types (`isSupportedV2LocalTy`), well-typed arguments (`checkArgsMatchV2`), and
 reference validity + mutable-borrow disjointness (`refsValidInMemList`,
 `spansPairwiseDisjoint`).
 
-`initStateV2` does not re-check that the body keeps reference and raw-pointer
-locals apart (`bodyMixesRefsAndRawPtrsV2`, defined later in this module).
+`initStateV2` does not re-check the restrictions on mixing reference and
+raw-pointer locals (`bodyMixesRefsAndRawPtrsV2`, defined later here).
 `BodyVerifiedV2` requires `BodyStaticAdmittedV2`, which includes that check,
 before it says anything about executions. -/
 noncomputable def initStateV2 (p : Program) (q : Query) :
@@ -1140,10 +1140,103 @@ noncomputable def bodyHasFnPtrProvSourceV2 (body : Body) : Bool :=
         | _ => false) ||
       terminatorHasFnPtrProvSourceV2 body.locals bb.terminator)
 
-/-- Return `true` when `body` has both reference-typed and non-fake
-raw-pointer-typed locals.
+/-- Only storage markers may accompany the checked assignments. They do
+not access the referent. The interpreter still executes them and checks
+liveness. -/
+noncomputable def arrayAccessStmtsV2 (bb : BasicBlock) : List StatementKind :=
+  bb.statements.filter (fun s =>
+    match s with
+    | .storageLive _ | .storageDead _ => false
+    | _ => true)
 
-Profile v2 does not model Rust's pointer aliasing rules. The Rust Reference
+/-- The sole reference parameter is reborrowed and unsized. Both pinned
+slice methods preserve its data pointer (rust-lang/rust
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+`library/core/src/slice/mod.rs:726-760`):
+
+> "self as *const [T] as *const T"
+> "self as *mut [T] as *mut T"
+
+Check every local use in the prefix, including the cast. -/
+noncomputable def arrayAccessPrefixV2 (p : Nat) (m : Mutability) (elem : MirTy)
+    (borrow cast : BasicBlock) : Bool :=
+  let init :=
+    match arrayAccessStmtsV2 borrow with
+    | [.assign ⟨a, []⟩ (.ref k ⟨1, [.deref]⟩),
+       .assign ⟨b, []⟩ (.cast .unsize (.move ⟨c, []⟩) ty)] =>
+      Nat.beq a (p + 3) && Nat.beq b (p + 2) && Nat.beq c a &&
+        Mutability.beq k m && MirTy.beq ty (.ref m (.slice elem))
+    | _ => false
+  let source :=
+    match borrow.terminator with
+    | .coreCall op [.move ⟨a, []⟩] ⟨b, []⟩ (some 1) .continue_ =>
+      Nat.beq a (p + 2) && Nat.beq b (p + 1) &&
+        match op, m with
+        | .sliceAsPtr e, .shared | .sliceAsMutPtr e, .mut => MirTy.beq e elem
+        | _, _ => false
+    | _ => false
+  init && source && (arrayAccessStmtsV2 cast).isEmpty &&
+    match cast.terminator with
+    | .coreCall (.ptrCast k) [.move ⟨a, []⟩] ⟨b, []⟩ (some 2) .continue_ =>
+      Mutability.beq k m && Nat.beq a (p + 1) && Nat.beq b p
+    | _ => false
+
+/-- The cast pointer is used once. A store requires a mutable source
+and the by-value argument, never bytes obtained through another pointer. -/
+noncomputable def arrayAccessUseV2 (p : Nat) (m : Mutability) (value : MirTy)
+    (access : BasicBlock) : Bool :=
+  match m, access.terminator with
+  | .shared, .coreCall (.ptrReadUnaligned .shared t)
+      [.move ⟨a, []⟩] ⟨0, []⟩ (some 3) .continue_ =>
+    (arrayAccessStmtsV2 access).isEmpty && Nat.beq a p && MirTy.beq t value
+  | .mut, .coreCall (.ptrWriteUnaligned t)
+      [.move ⟨a, []⟩, .move ⟨b, []⟩] ⟨0, []⟩ (some 3) .continue_ =>
+    Nat.beq a p && Nat.beq b (p + 4) && MirTy.beq t value &&
+      match arrayAccessStmtsV2 access with
+      | [.assign ⟨c, []⟩ (.use (.copy ⟨2, []⟩))] => Nat.beq c b
+      | _ => false
+  | _, _ => false
+
+/-- A closed, straight-line fragment for one unaligned access to an
+entire integer array. The array and the transferred integer or integer
+vector have equal byte sizes. Pointee validity, liveness, mutability and
+initialization remain dynamic obligations. Only the reference needs the
+array's alignment. The final access uses alignment one.
+
+The pinned temporary order after the parameters is the cast pointer,
+element pointer, slice borrow, array reborrow, then the store value if
+present. No further locals, calls, exits or pointer escapes are admitted. -/
+noncomputable def singleArrayAccessV2 (body : Body) : Bool :=
+  match body.locals, body.basicBlocks with
+  | ret :: .ref m (.array (.int w s) n) :: rest, [borrow, cast, access, done] =>
+    let elem := MirTy.int w s
+    let arr := MirTy.array elem n
+    let value := match m, rest with
+      | .mut, v :: _ => v
+      | _, _ => ret
+    let temps := [MirTy.rawPtr m value, .rawPtr m elem, .ref m (.slice elem),
+      .ref m arr]
+    let sigOk := match m with
+      | .shared => Nat.beq body.argumentCount 1 && MirTy.beqList rest temps
+      | .mut => Nat.beq body.argumentCount 2 && MirTy.beq ret .unit &&
+          MirTy.beqList rest (value :: (temps ++ [value]))
+    let bitsOk := match value with
+      | .int _ _ | .simd (.int _ _) _ _ => true
+      | _ => false
+    let p := body.argumentCount + 1
+    sigOk && bitsOk && !(borrow.cleanup || cast.cleanup || access.cleanup ||
+        done.cleanup) && (arrayAccessStmtsV2 done).isEmpty &&
+      (match done.terminator with | .return_ => true | _ => false) &&
+      arrayAccessPrefixV2 p m elem borrow cast &&
+      arrayAccessUseV2 p m value access &&
+      match layoutOfTyV2 arr, layoutOfTyV2 value with
+      | some a, some v => Nat.blt 0 a.size && Nat.beq a.size v.size
+      | _, _ => false
+  | _, _ => false
+
+/-- Return `true` for prohibited mixing of references and raw pointers.
+
+Profile v2 has no general dynamic aliasing model. The Rust Reference
 (`src/behavior-considered-undefined.md:36-39`, `rust-lang/reference`
 `ad35aca481751a06afeb23820a672b0f3b11a476`) lists as undefined behavior:
 
@@ -1163,10 +1256,12 @@ used exclusively for `RawPtrKind::FakeForPtrMetadata` + `UnOp::PtrMetadata`
 (`isFakePtrMetadataLocalV2`) never incurs a retag in Miri and can never be
 dereferenced, reborrowed, cast, offset, or escaped, so exempting it cannot
 derive references from raw pointers or access referenced memory through raw
-pointers. A body without reference locals creates no references at all. Mixing
-references with any other raw-pointer local would let a body derive overlapping
-references from raw pointers, or access referenced memory through raw pointers,
-so `BodyStaticAdmittedV2` rejects such bodies.
+pointers. A body without reference locals creates no references at all.
+`singleArrayAccessV2` admits one further case. The raw pointer derives from
+the sole array reference and transfers exactly its span. A shared borrow
+permits only a read. The mutable case has no other access to the referent
+during the derivation or write. The reference outlives the pointer, which
+cannot escape. All other mixtures remain rejected.
 
 A `Box<P>` local counts as a reference (`tyHasRefV2`). The aliasing models
 retag a `Box` like a unique reference, so a body that also had raw-pointer
@@ -1200,7 +1295,7 @@ no such source, every function pointer a raw-pointer body stores comes from
 provenance-free bits. -/
 noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
   (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&
-    bodyHasRawPtrLocalV2 body
+    bodyHasRawPtrLocalV2 body && !singleArrayAccessV2 body
 
 /-- Return `true` when the return place (`_0`) or any parameter local
 (`_1..=argumentCount`) of `body` is or contains a two-level `&&T` reference.

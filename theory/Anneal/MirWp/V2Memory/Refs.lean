@@ -931,6 +931,64 @@ theorem writeBytes_nonempty_ok_of_alloc {m : MemoryState} {place : MemPlace}
   rw [writeBytes_ok_of_alloc hFind hLive hMut hBounds hAlign,
     ite_bool_false hPos]
 
+/-- An integer array reborrow authorizes an unaligned transfer of the
+array's full size. This discharges the byte access checks independently
+of decoding or encoding the transferred value. -/
+theorem array_unaligned_access {m : MemoryState} {req : Mutability}
+    {p : PtrVal} {w : IntWidth} {s : Bool} {n size align : Nat}
+    (hLayout : layoutOfTyV2 (.array (.int w s) n) = some ⟨size, align⟩)
+    (hPos : Nat.blt 0 size = true)
+    (hRef : refValidInMem m req (.array (.int w s) n) (.ptr p) = .ok ()) :
+    ∃ aid a, p.allocId = some aid ∧ findAllocation aid m.allocations = some a ∧
+      readBytes m ⟨aid, p.offsetBytes.toNat⟩ size 0 =
+        .ok ((a.bytes.drop p.offsetBytes.toNat).take size) ∧
+      (req = .mut → ∀ bytes : List AllocByte, bytes.length = size →
+        ∃ out, writeBytes m ⟨aid, p.offsetBytes.toNat⟩ 0 bytes = .ok out) := by
+  rw [refValidInMem_ptr_eq m req _ p rfl] at hRef
+  unfold refPtrBody at hRef
+  let ⟨_, h⟩ := ite_err_eq_ok hRef
+  rw [hLayout] at h
+  dsimp only at h
+  cases hAid : p.allocId with
+  | none =>
+    rw [hAid] at h
+    dsimp only at h
+    let ⟨hBad, _⟩ := ite_err_eq_ok h
+    rw [hPos] at hBad
+    cases he : Nat.beq p.offsetBytes.toNat 0 <;> rw [he] at hBad <;> cases hBad
+  | some aid =>
+    rw [hAid] at h
+    dsimp only at h
+    cases hFind : findAllocation aid m.allocations with
+    | none => rw [hFind] at h; cases h
+    | some a =>
+      rw [hFind] at h
+      dsimp only at h
+      let ⟨hBounds, h'⟩ := ite_err_eq_ok h
+      let ⟨hMut, _⟩ := ite_err_eq_ok h'
+      have hLive : a.live = true := by
+        cases he : a.live with
+        | true => rfl
+        | false => rw [he] at hBounds; cases hBounds
+      have hIn : isInBounds a p.offsetBytes.toNat size = true := by
+        cases he : isInBounds a p.offsetBytes.toNat size with
+        | true => rfl
+        | false => rw [hLive, he] at hBounds; cases hBounds
+      refine ⟨aid, a, rfl, hFind,
+        readBytes_ok_of_alloc hFind hLive hIn (isAligned_zero a _), ?_⟩
+      intro hReq bytes hLen
+      have hWritable : a.mutability = .mut := by
+        cases he : a.mutability with
+        | «mut» => rfl
+        | shared => rw [hReq, he, hPos] at hMut; cases hMut
+      have hNonempty : Nat.beq bytes.length 0 = false := by
+        rw [hLen]
+        cases he : size with
+        | zero => rw [he] at hPos; cases hPos
+        | succ _ => rfl
+      exact ⟨_, writeBytes_nonempty_ok_of_alloc hNonempty hFind hLive hWritable
+        (by rw [hLen]; exact hIn) (isAligned_zero a _)⟩
+
 /-! ## Section 5: `checkValV2`, `checkArgsMatchV2`, and `initStateV2` -/
 
 /-- Invert `checkValV2 v (.ref reqMut (.slice (.int .i8 false))) = true`. -/
@@ -1680,6 +1738,38 @@ theorem validEntryArgsV2_slice_u8_inv {body : Body} {reqMut : Mutability}
       (.slice (.int .i8 false)) (.slicePtr ⟨ptrAid, ptrOff, .isize⟩ len) with
   | error k => rw [hR] at hRefs'; cases hRefs'
   | ok u => cases u; rfl
+
+/-- For any valid invocation whose first parameter is a reference to an
+integer array, the byte access checks at offset zero within the array
+require no additional alignment. The two layout premises identify the
+nonempty transfer width at the call site. -/
+theorem validEntryArgsV2_array_access {body : Body} {q : Query}
+    {req : Mutability} {w : IntWidth} {s : Bool} {n size align : Nat}
+    {other : List MirTy}
+    (hParams : (body.locals.drop 1).take body.argumentCount =
+      .ref req (.array (.int w s) n) :: other)
+    (hLayout : layoutOfTyV2 (.array (.int w s) n) = some ⟨size, align⟩)
+    (hPos : Nat.blt 0 size = true) (hValid : ValidEntryArgsV2 body q) :
+    let mem := entryMemoryWithCaller q.callerMem
+    ∃ p rest aid a, q.args = Val.ptr p :: rest ∧ p.allocId = some aid ∧
+      findAllocation aid mem.allocations = some a ∧
+      readBytes mem ⟨aid, p.offsetBytes.toNat⟩ size 0 =
+        .ok ((a.bytes.drop p.offsetBytes.toNat).take size) ∧
+      (req = .mut → ∀ bytes : List AllocByte, bytes.length = size →
+        ∃ out, writeBytes mem ⟨aid, p.offsetBytes.toNat⟩ 0 bytes = .ok out) := by
+  let ⟨_, hArgs, hRefs, _⟩ := hValid
+  rw [hParams] at hArgs hRefs
+  let ⟨v, rest, hVs, hv, _⟩ := checkArgsMatchV2_cons_iff.mp hArgs
+  let ⟨p, hp, _⟩ := (checkValV2_ref_sized_iff rfl rfl).mp hv
+  rw [hVs, hp] at hRefs
+  dsimp only [refsValidInMemList, refsValidInMem] at hRefs
+  cases hR : refValidInMem (entryMemoryWithCaller q.callerMem) req
+      (.array (.int w s) n) (.ptr p) with
+  | error k => rw [hR] at hRefs; cases hRefs
+  | ok u =>
+    cases u
+    let ⟨aid, a, h⟩ := array_unaligned_access hLayout hPos hR
+    exact ⟨p, rest, aid, a, by rw [hVs, hp], h⟩
 
 end Anneal.MirWp
 

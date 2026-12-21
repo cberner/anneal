@@ -1027,7 +1027,9 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     experimental Profile v2 MIR semantics: caller memory, single-level \
     references and raw pointers, little-endian byte order, and no \
     aliasing model (Stacked or Tree Borrows); bodies mixing reference \
-    and non-fake raw-pointer locals are refused, reference validity and \
+    and non-fake raw-pointer locals are refused except for one \
+    unaligned access derived from a single integer array reference \
+    with an exact span and no pointer escape, reference validity and \
     mutable-reference disjointness are checked at entry and return, \
     raw-pointer arguments are assumed to carry provenance that \
     permits the accesses made through them, and Vec/Box heap \

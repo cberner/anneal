@@ -802,10 +802,8 @@ pub unsafe fn copy_to_from_variants(src: *mut u32, dst: *mut u32, ro: *const u32
         assert!(body_ops.iter().any(|k| k == expected), "missing {expected} in {body_ops:?}");
     }
 
-    // Check Lean emission for the pure raw-pointer core calls (combining ref
-    // and raw-pointer locals in one body remains refused in Profile v2; Profile
-    // v3 `--experimental-tree-borrows` slice raw-parts capture is tested in
-    // `slices_and_arrays`).
+    // Profile v2 refuses pointer escapes. Profile v3 slice raw-parts
+    // capture is tested in `slices_and_arrays`.
     let lean_src = fixture.lean_source();
     for needle in [
         "CoreCallOp.ptrIsNull",
@@ -820,7 +818,7 @@ pub unsafe fn copy_to_from_variants(src: *mut u32, dst: *mut u32, ro: *const u32
 
     // Under default Profile v2 (`NoAliasingV2`), `<[T]>::{as_ptr, as_mut_ptr}`
     // and `core::slice::{from_raw_parts, from_raw_parts_mut}` remain refused
-    // fail-closed whenever the body mixes reference and raw-pointer locals
+    // fail-closed when the raw pointer or new reference escapes
     // (including `S.as_ptr()`, which materializes a `&[u8]` receiver local).
     for (name, src, scope_arg, expected_needles) in [
         (
@@ -1773,4 +1771,77 @@ pub fn selected(x: u32) -> u32 {
     let fail = status(&out);
     assert_eq!(fail["status"], "unsupported", "{fail}");
     cap.assert_no_capture_artifacts();
+}
+
+#[test]
+fn profile_v2_admits_only_one_full_array_access() {
+    let fixture = Capture::new(
+        br#"#![no_std]
+use core::arch::x86_64::{__m256i, __m512i};
+pub fn load(d: &[u8; 8]) -> u64 {
+    unsafe { core::ptr::read_unaligned(d.as_ptr().cast()) }
+}
+pub fn store(d: &mut [u8; 8], v: u64) {
+    unsafe { core::ptr::write_unaligned(d.as_mut_ptr().cast(), v) }
+}
+pub fn load_vector(d: &[u64; 4]) -> __m256i {
+    unsafe { core::ptr::read_unaligned(d.as_ptr().cast()) }
+}
+pub fn store_vector(d: &mut [u8; 64], v: __m512i) {
+    unsafe { core::ptr::write_unaligned(d.as_mut_ptr().cast(), v) }
+}
+"#,
+    );
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let manifest = fixture.manifest();
+    let program = &manifest["program"];
+    assert_eq!(program["mir_profile_version"], 2);
+    let bodies = program["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 4);
+    for body in bodies {
+        let blocks = body["blocks"].as_array().unwrap();
+        let ops: Vec<_> =
+            blocks.iter().filter_map(|bb| bb["terminator"]["op"]["kind"].as_str()).collect();
+        match body["arg_count"].as_u64().unwrap() {
+            1 => assert_eq!(ops, ["slice_as_ptr", "ptr_cast", "ptr_read_unaligned"]),
+            2 => assert_eq!(ops, ["slice_as_mut_ptr", "ptr_cast", "ptr_write_unaligned"]),
+            _ => panic!("unexpected signature {body}"),
+        }
+    }
+    let bad = Capture::new(
+        br#"#![no_std]
+pub fn short_load(x: &[u8; 7]) -> u64 {
+    unsafe { core::ptr::read_unaligned(x.as_ptr().cast()) }
+}
+pub fn short_store(x: &mut [u8; 7], y: u64) {
+    unsafe { core::ptr::write_unaligned(x.as_mut_ptr().cast(), y) }
+}
+pub fn escape(x: &mut [u8; 8]) -> *mut u64 { x.as_mut_ptr().cast() }
+pub fn aligned(x: &[u8; 8]) -> u64 {
+    unsafe { core::ptr::read(x.as_ptr().cast()) }
+}
+pub fn stale(x: &mut [u8; 8], y: u64) {
+    let p = x.as_mut_ptr().cast();
+    x[0] = 1;
+    unsafe { core::ptr::write_unaligned(p, y) }
+}
+"#,
+    );
+    let out = bad.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let fail = status(&out);
+    assert_eq!(fail["status"], "unsupported", "{fail}");
+    let refused = fail["unsupported"].as_array().unwrap();
+    assert_eq!(refused.len(), 5, "{fail}");
+    for item in refused {
+        assert!(
+            item["reason"]
+                .as_str()
+                .unwrap()
+                .contains("body mixes reference and raw-pointer locals"),
+            "{item}"
+        );
+    }
+    bad.assert_no_capture_artifacts();
 }

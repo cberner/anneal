@@ -250,6 +250,124 @@ theorem canary_v2_diverges_spin :
       rw [h_step] at h_exec
       exact ih h_exec
 
+namespace ArrayAccess
+
+/-- The four-block load and store captured for
+`read_unaligned(d.as_ptr().cast::<u64>())` and
+`write_unaligned(d.as_mut_ptr().cast::<u64>(), x)`. -/
+@[expose] noncomputable def transfer (m : Mutability) (n : Nat)
+    (w : IntWidth := .i8) (word : MirTy := .int .i64 false)
+    (extra : List StatementKind := []) : Body :=
+  let elem := MirTy.int w false
+  let array := MirTy.ref m (.array elem n)
+  let slice := MirTy.ref m (.slice elem)
+  let write := Mutability.beq m .mut
+  let p := if write then 3 else 2
+  let ptr := if write then CoreCallOp.sliceAsMutPtr elem else .sliceAsPtr elem
+  let args := if write then [MirTy.unit, array, word] else [word, array]
+  let temps := [MirTy.rawPtr m word, .rawPtr m elem, slice, array]
+  let moved := fun i => Operand.move ⟨i, []⟩
+  let call := fun op xs dst bb =>
+    TerminatorKind.coreCall op xs ⟨dst, []⟩ (some bb) .continue_
+  { argumentCount := if write then 2 else 1
+    identity := if write then "store" else "load"
+    locals := args ++ temps ++ (if write then [word] else [])
+    basicBlocks := [
+      { statements := [
+          .storageLive p, .storageLive (p + 1), .storageLive (p + 2),
+          .storageLive (p + 3),
+          .assign ⟨p + 3, []⟩ (.ref m ⟨1, [.deref]⟩),
+          .assign ⟨p + 2, []⟩ (.cast .unsize (moved (p + 3)) slice),
+          .storageDead (p + 3)]
+        terminator := call ptr [moved (p + 2)] (p + 1) 1 },
+      { statements := extra ++ [.storageDead (p + 2)]
+        terminator := call (.ptrCast m) [moved (p + 1)] p 2 },
+      { statements := .storageDead (p + 1) :: (if write then
+          [.storageLive 7, .assign ⟨7, []⟩ (.use (.copy ⟨2, []⟩))] else [])
+        terminator := if write then
+          call (.ptrWriteUnaligned word) [moved p, moved 7] 0 3
+        else call (.ptrReadUnaligned .shared word) [moved p] 0 3 },
+      { statements := if write then [.storageDead 7, .storageDead 3]
+          else [.storageDead 2]
+        terminator := .return_ }] }
+
+@[expose] noncomputable def program (m : Mutability) : Program :=
+  { bodies := [transfer m 8], pointerWidthBits := 64, mirProfileVersion := 2,
+    scope := .unit }
+
+/-- The access starts at offset one, ends at the allocation boundary, and
+must leave the preceding sentinel byte untouched. -/
+@[expose] noncomputable def memory (v : UInt8) : CallerMemory :=
+  ⟨[{ allocId := 1, alignLog2 := 0, mutability := .mut
+      bytes := .init 31 none :: .init v none :: List.replicate 7 (.init 0 none) }]⟩
+
+@[expose] noncomputable def ptr : Val := .ptr ⟨some 1, 1, .isize⟩
+
+theorem load :
+    let q : Query := ⟨[ptr], memory 7⟩
+    let out := TerminalOut.returned
+      ⟨.scalar ⟨.i64, false, BitVec.ofNat 128 7⟩, memory 7⟩
+    BodyStaticAdmittedV2 (program .shared) (transfer .shared 8) = true ∧
+    WellFormedV2 (program .shared) q ∧ BehaviorV2 (program .shared) q out := by
+  intro q out
+  have h := spec_and_behaviorV2_of_exec_eq (p := program .shared)
+    (q := q) (fuel := 32) (out := out) rfl
+  exact ⟨rfl, h.1, h.2.1⟩
+
+theorem store :
+    let q : Query :=
+      ⟨[ptr, .scalar ⟨.i64, false, BitVec.ofNat 128 8⟩], memory 7⟩
+    let out := TerminalOut.returned ⟨.unit, memory 8⟩
+    BodyStaticAdmittedV2 (program .mut) (transfer .mut 8) = true ∧
+    WellFormedV2 (program .mut) q ∧ BehaviorV2 (program .mut) q out := by
+  intro q out
+  have h := spec_and_behaviorV2_of_exec_eq (p := program .mut)
+    (q := q) (fuel := 32) (out := out) rfl
+  exact ⟨rfl, h.1, h.2.1⟩
+
+/-- A valid array reference guarantees access to the entire span. Reading
+integer bits that carry provenance still fails closed. -/
+theorem reject_provenance :
+    let mem : CallerMemory :=
+      ⟨[{ allocId := 1, alignLog2 := 0, mutability := .mut
+          bytes := .init 31 none :: .init 7 (some 1) ::
+            List.replicate 7 (.init 0 none) }]⟩
+    let word := MirTy.int .i64 false
+    ValidEntryArgsV2 (transfer .shared 8) ⟨[ptr], mem⟩ ∧
+      execCoreCallOp (entryMemoryWithCaller mem)
+        (.ptrReadUnaligned .shared word) [(.rawPtr .shared word, ptr)] word =
+        .error .unsupported :=
+  ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+
+theorem reject_short_borrow :
+    bodyMixesRefsAndRawPtrsV2 (transfer .shared 7) = true ∧
+    bodyMixesRefsAndRawPtrsV2 (transfer .mut 7) = true :=
+  ⟨rfl, rfl⟩
+
+/-- The same chain transfers integer vectors through either byte or word
+array references. The word arrays retain their own alignment requirement. -/
+theorem vector_transfers :
+    let wide := MirTy.simd (.int .i64 true) 8 6
+    let narrow := MirTy.simd (.int .i64 true) 4 5
+    let admitted := fun (m : Mutability) (w : IntWidth) (n : Nat) (v : MirTy) =>
+      let b := transfer m n w v
+      BodyStaticAdmittedV2 { (program m) with bodies := [b] } b = true
+    admitted .shared .i8 32 narrow ∧ admitted .mut .i8 32 narrow ∧
+    admitted .shared .i64 4 narrow ∧ admitted .mut .i64 4 narrow ∧
+    admitted .shared .i8 64 wide ∧ admitted .mut .i8 64 wide ∧
+    admitted .shared .i64 8 wide ∧ admitted .mut .i64 8 wide :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Reusing the source reference after deriving the raw pointer disqualifies
+the body, even if all locals and call signatures still match. -/
+theorem reject_second_borrow :
+    let again := StatementKind.assign ⟨6, []⟩ (.ref .mut ⟨1, [.deref]⟩)
+    bodyMixesRefsAndRawPtrsV2
+      (transfer .mut 8 (extra := [.storageLive 6, again])) = true :=
+  rfl
+
+end ArrayAccess
+
 end Anneal.MirWp
 
 end

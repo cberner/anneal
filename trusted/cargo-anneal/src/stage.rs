@@ -554,6 +554,11 @@ pub(crate) fn should_skip_elaboration_kernel_tc(
         && is_authored_proof_module(module, compiled_roles, generated_modules)
 }
 
+// Include both flags in the compiler invocation and the cache key. A proof
+// compiled with implicit binders must never substitute for a specification
+// with byte-identical source and imports.
+const SPEC_FLAGS: [&str; 2] = ["-DautoImplicit=false", "-DrelaxedAutoImplicit=false"];
+
 #[allow(clippy::too_many_arguments)]
 fn build_lean_compile_args(
     setup_path: &Path,
@@ -579,8 +584,7 @@ fn build_lean_compile_args(
     if disable_auto_implicit {
         // Prevent undeclared typos in `TargetRole::Specification` signatures
         // from silently binding universally quantified auto-implicit variables.
-        compile_args.push("-DautoImplicit=false".to_string());
-        compile_args.push("-DrelaxedAutoImplicit=false".to_string());
+        compile_args.extend(SPEC_FLAGS.map(str::to_owned));
     }
     if target_rejection {
         // Only compilation uses the diagnostic protocol. Inspector modes
@@ -762,9 +766,14 @@ fn olean_part_suffix(path: &str) -> Result<&'static str, Failure> {
     }
 }
 
-fn is_cacheable_module(module: &str, allow_target_shard_cache: bool) -> bool {
+// Cache the private stage's admitted target DAG, including unsharded
+// capture, specifications, Expected, and proof helpers. Low-level callers
+// without a role inventory retain the narrower shard-only policy. Hits
+// replace only elaboration. Source authentication, role checks, spec
+// preflight, artifact ledger validation and final replay still run.
+fn is_cacheable_module(module: &str, role: Option<TargetRole>, allow_target_cache: bool) -> bool {
     is_cacheable_bundled_module(module)
-        || (allow_target_shard_cache && is_cacheable_target_shard_module(module))
+        || (allow_target_cache && (role.is_some() || is_cacheable_target_shard_module(module)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -777,9 +786,9 @@ fn prepare_module_cache(
     src_path: &Path,
     lib_dir: &Path,
     warn_as_err: bool,
-    disable_auto_implicit: bool,
+    role: Option<TargetRole>,
     skip_kernel_tc: bool,
-    allow_target_shard_cache: bool,
+    allow_target_cache: bool,
     cache_ctx: Option<&(String, String)>,
     path_sha_cache: &mut BTreeMap<String, String>,
     transitive_memo: &mut BTreeMap<String, String>,
@@ -787,8 +796,12 @@ fn prepare_module_cache(
     let Some((lean_sha, sysroot_sha)) = cache_ctx else {
         return Ok(ModuleCachePrep::CompileNeeded(None));
     };
-    if disable_auto_implicit || !is_cacheable_module(module, allow_target_shard_cache) {
+    if !is_cacheable_module(module, role, allow_target_cache) {
         return Ok(ModuleCachePrep::CompileNeeded(None));
+    }
+    let mut flags = canonical_compile_flags_with_skip_kernel_tc(warn_as_err, skip_kernel_tc);
+    if role == Some(TargetRole::Specification) {
+        flags.extend(SPEC_FLAGS.map(str::to_owned));
     }
     let src_bytes =
         fs::read(src_path).map_err(|e| Failure::operational("olean-cache", e.to_string()))?;
@@ -799,7 +812,7 @@ fn prepare_module_cache(
         sysroot_manifest_sha256: sysroot_sha.clone(),
         source_sha256: sha256_bytes(&src_bytes),
         is_module: mod_is_module,
-        flags: canonical_compile_flags_with_skip_kernel_tc(warn_as_err, skip_kernel_tc),
+        flags,
         imports: build_import_bindings(
             edge_list,
             &adm.artifacts,
@@ -3371,9 +3384,9 @@ impl Checker {
 
         let allow_target_cache_context =
             target_rejection && self.sandbox_mode != SandboxMode::Unsandboxed;
-        let has_cacheable = order
-            .iter()
-            .any(|m| is_cacheable_module(m, allow_target_cache_context));
+        let has_cacheable = order.iter().any(|m| {
+            is_cacheable_module(m, self.compiled_roles.get(m).copied(), allow_target_cache_context)
+        });
         let cache_ctx = if self.olean_cache.is_enabled() && has_cacheable {
             let sysroot_sha = self.ensure_sysroot_manifest_sha256()?;
             let lean_sha = self.admitted()?.lean_sha256.clone();
@@ -3436,8 +3449,8 @@ impl Checker {
                     let edge_list = &imports[module];
                     let mod_is_module = is_module.get(module).copied().unwrap_or(false);
                     let src_path = &sources[module];
-                    let disable_auto_implicit =
-                        compiled_roles.get(module) == Some(&TargetRole::Specification);
+                    let role = compiled_roles.get(module).copied();
+                    let disable_auto_implicit = role == Some(TargetRole::Specification);
                     match prepare_module_cache(
                         olean_cache,
                         adm,
@@ -3447,7 +3460,7 @@ impl Checker {
                         src_path,
                         &lib_dir,
                         warn_as_err,
-                        disable_auto_implicit,
+                        role,
                         false,
                         target_rejection,
                         cache_ctx.as_ref(),
@@ -3578,7 +3591,7 @@ impl Checker {
         let runtime = self.ensure_sandbox_ready()?;
         // Never share disk-cached artifacts across unsandboxed and sandboxed
         // elaboration modes (`THREAT_MODEL.md` taint separation).
-        let allow_target_shard_cache = target_rejection
+        let allow_target_cache = target_rejection
             && self.sandbox_mode != SandboxMode::Unsandboxed
             && runtime.backend != ActiveSandbox::None;
         self.olean_cache.set_disk_enabled(self.disk_cache_allowed(false));
@@ -3643,8 +3656,8 @@ impl Checker {
                 let edge_list = &imports[module];
                 let mod_is_module = is_module.get(module).copied().unwrap_or(false);
                 let src_path = &sources[module];
-                let disable_auto_implicit =
-                    compiled_roles.get(module) == Some(&TargetRole::Specification);
+                let role = compiled_roles.get(module).copied();
+                let disable_auto_implicit = role == Some(TargetRole::Specification);
                 let skip_kernel_tc = should_skip_elaboration_kernel_tc(
                     module,
                     compiled_roles,
@@ -3667,9 +3680,9 @@ impl Checker {
                     src_path,
                     &lib_dir,
                     mod_warn_as_err,
-                    disable_auto_implicit,
+                    role,
                     skip_kernel_tc,
-                    allow_target_shard_cache,
+                    allow_target_cache,
                     cache_ctx.as_ref(),
                     path_sha_cache,
                     transitive_memo,
@@ -5403,7 +5416,7 @@ impl Checker {
         Ok(entry)
     }
 
-    /// Collect (and cache in process memory) the authenticated sysroot
+    /// Collect and cache the authenticated sysroot
     /// `encodeCanonName -> moduleName` inventory via `SpecPreflight` mode
     /// `"sysroot-consts"` (`loadExts := false`, zero target `.olean`s loaded).
     pub(crate) fn collect_sysroot_consts_cached(
@@ -5458,8 +5471,30 @@ impl Checker {
             self.telemetry.sysroot_consts_ms = t_sysroot.elapsed().as_millis() as u64;
             return Ok(cached.clone());
         }
-        let resp_res = self.invoke_inspector("sysroot-consts", &req);
-        self.telemetry.sysroot_consts_cache_hit = false;
+        // Disk reuse is restricted to a pinned, already authenticated sysroot.
+        // Bind the entire clean request (including import graph, artifacts,
+        // foundation and libraries), the tools, and the result-size policy.
+        // Never consult this index for admission or for target declarations.
+        self.olean_cache.set_disk_enabled(self.disk_cache_allowed(false));
+        let adm = self.admitted()?;
+        let disk = if !adm.unpinned
+            && let Some(manifest) = &adm.sysroot_manifest_sha256
+            && let Some(inspector) = &adm.spec_preflight_sha256
+        {
+            self.olean_cache.sysroot_inventory(
+                (&adm.lean_sha256, manifest, inspector, &req),
+                self.max_inspector_result_bytes,
+            )?
+        } else {
+            None
+        };
+        let cached = disk.as_ref().map(|entry| entry.load()).transpose()?.flatten();
+        let hit = cached.is_some();
+        let resp_res = match cached {
+            Some(resp) => Ok(resp),
+            None => self.invoke_inspector("sysroot-consts", &req),
+        };
+        self.telemetry.sysroot_consts_cache_hit = hit;
         self.telemetry.sysroot_consts_ms = t_sysroot.elapsed().as_millis() as u64;
         let resp = resp_res?;
         let entries = resp
@@ -5491,6 +5526,9 @@ impl Checker {
                 })?;
                 out.insert(encoded.to_owned(), mod_name.to_owned());
             }
+        }
+        if !hit && let Some(entry) = disk {
+            entry.store(&resp)?;
         }
         let arc = Arc::new(out);
         *guard = Some(arc.clone());
@@ -8873,10 +8911,9 @@ exit 1
         assert!(auth_err.message.contains("heartbeat_limit_exceeded"), "{auth_err}");
     }
 
-    #[test]
-    fn sysroot_content_key_binds_unpinned_olean_part_digests() {
+    fn empty_admission() -> AdmittedToolchain {
         let root = PathBuf::from("/sysroot");
-        let mut adm = AdmittedToolchain {
+        AdmittedToolchain {
             inspector: root.join("TrustedBoundary.lean"),
             inspector_sha256: String::new(),
             inspector_submodules: Vec::new(),
@@ -8903,7 +8940,12 @@ exit 1
             spec_preflight: None,
             spec_preflight_sha256: None,
             spec_preflight_olean: None,
-        };
+        }
+    }
+
+    #[test]
+    fn sysroot_content_key_binds_unpinned_olean_part_digests() {
+        let mut adm = empty_admission();
         let record = |olean: &str| crate::toolchain::UnpinnedSysrootArtifacts {
             artifacts: ModuleArtifacts {
                 olean_parts: vec!["/sysroot/lib/lean/Init/Prelude.olean".to_owned()],
@@ -8931,11 +8973,76 @@ exit 1
     }
 
     #[test]
+    fn target_cache_isolates_specification_flags_and_proof_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("Helper.lean");
+        let lib = dir.path().join("lib");
+        let artifact = dir.path().join("Helper.olean");
+        fs::create_dir(&lib).unwrap();
+        fs::write(&src, "prelude\n").unwrap();
+        fs::write(&artifact, b"olean\x024.34.1\0helper").unwrap();
+        let sha = sha256_file(&artifact, "compile").unwrap();
+        let adm = empty_admission();
+        let mut cache = OleanCache::with_env_vars(None, None);
+        cache.set_enabled(true);
+        cache.set_disk_dir(Some(dir.path().join("cache")));
+        let prepare = |cache: &mut OleanCache, role, skip_kernel_tc| {
+            prepare_module_cache(
+                cache,
+                &adm,
+                "Helper",
+                &[],
+                false,
+                &src,
+                &lib,
+                false,
+                Some(role),
+                skip_kernel_tc,
+                true,
+                Some(&("ab".repeat(32), "cd".repeat(32))),
+                &mut BTreeMap::new(),
+                &mut BTreeMap::new(),
+            )
+            .unwrap()
+        };
+        let miss = |result| match result {
+            ModuleCachePrep::CompileNeeded(Some(key)) => key,
+            _ => panic!("expected a new target cache entry"),
+        };
+
+        let proof = miss(prepare(&mut cache, TargetRole::Proof, false));
+        cache.store_compiled(&proof, &[("olean", &artifact, &sha)]).unwrap();
+        assert!(matches!(
+            prepare(&mut cache, TargetRole::Proof, false),
+            ModuleCachePrep::Cached(_)
+        ));
+        // Reclassifying a file as a specification must never reuse a proof
+        // compiled with auto-implicit binders, even on a kernel-checked run.
+        let spec = miss(prepare(&mut cache, TargetRole::Specification, false));
+        assert!(spec.flags.contains(&"-DautoImplicit=false".to_owned()));
+        assert!(spec.flags.contains(&"-DrelaxedAutoImplicit=false".to_owned()));
+        miss(prepare(&mut cache, TargetRole::Proof, true));
+        fs::write(&src, "prelude\n-- edited\n").unwrap();
+        miss(prepare(&mut cache, TargetRole::Proof, false));
+    }
+
+    #[test]
     fn target_shard_disk_cache_skips_reads_and_writes_when_unsandboxed() {
-        assert!(!is_cacheable_module("Proof.IdTree", false));
-        assert!(!is_cacheable_module("Captured.Shard_000", false));
-        assert!(!is_cacheable_module("Proof.Shard_000", false));
-        assert!(is_cacheable_module("Trusted", false));
+        assert!(!is_cacheable_module("Proof.IdTree", None, false));
+        assert!(!is_cacheable_module("Captured.Shard_000", None, false));
+        assert!(!is_cacheable_module("Proof.Shard_000", None, false));
+        assert!(is_cacheable_module("Trusted", None, false));
+        for (module, role) in [
+            ("Spec", TargetRole::Specification),
+            ("Captured", TargetRole::Capture),
+            ("Expected", TargetRole::Expected),
+            ("Helper", TargetRole::Proof),
+            ("Proof", TargetRole::Proof),
+        ] {
+            assert!(is_cacheable_module(module, Some(role), true));
+            assert!(!is_cacheable_module(module, Some(role), false));
+            assert!(!is_cacheable_module(module, None, true));
+        }
 
         let dir = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(dir.path()).unwrap();

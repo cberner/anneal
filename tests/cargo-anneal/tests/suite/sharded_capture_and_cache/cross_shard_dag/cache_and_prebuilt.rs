@@ -137,15 +137,29 @@ pub(super) fn checks_incremental_cache_and_prebuilt_bundles(steps: Steps<'_>) {
 
     let mut cache_after = BTreeMap::new();
     collect_oleans(&cache_dir, &mut cache_after);
-    // Untouched shards keep their exact cached `.olean` entries untouched, and
-    // editing `leaf_00` creates strictly the 2 replacement entries
-    // (`Captured.Shard_<leaf>` + `Proof.Shard_<leaf>`).
+    // Only the two edited shards and their three newly cached dependents
+    // change. In particular, unrelated shards, the ID tree and Spec hit.
+    let mut added: Vec<_> = cache_after
+        .keys()
+        .filter(|p| !cache_before.contains_key(*p))
+        .map(|p| {
+            let meta: Value = serde_json::from_slice(
+                &fs::read(p.parent().unwrap().join("metadata.json")).unwrap(),
+            )
+            .unwrap();
+            meta["input"]["module"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    added.sort();
     assert_eq!(
-        cache_after.len(),
-        cache_before.len() + 2,
-        "expected exactly 2 new OleanCache entries on 1-body edit (before={}, after={})",
-        cache_before.len(),
-        cache_after.len()
+        added,
+        [
+            "Captured".to_owned(),
+            format!("Captured.Shard_{leaf_00_idx:03}"),
+            "Expected".to_owned(),
+            "Proof".to_owned(),
+            format!("Proof.Shard_{leaf_00_idx:03}"),
+        ]
     );
     let untouched = cache_before
         .iter()

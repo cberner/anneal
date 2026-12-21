@@ -11,10 +11,12 @@
 //!
 //! Covers the static inspector (`TrustedBoundary.lean`), static bundled
 //! `Trusted.*` / `Anneal.*` runtime libraries (prebuilt or disk), and
-//! sandboxed target capture/proof shard artifacts (`Proof.IdTree`,
-//! `Captured.Shard_*`, `Proof.Shard_*`). Whenever `SandboxMode::Unsandboxed` /
+//! sandboxed target modules (capture, specification, generated expectation,
+//! and proofs, including shards). The same trusted local disk root can
+//! retain the admitted pinned sysroot's constant inventory, independent of
+//! all target inputs. Whenever `SandboxMode::Unsandboxed` /
 //! `ActiveSandbox::None` is active, all disk-cache reads and writes (inspector,
-//! bundled libraries, and target shards) are disabled so unsandboxed runs
+//! bundled libraries, and target modules) are disabled so unsandboxed runs
 //! never read from or publish into the shared disk cache.
 //! Every cached `.olean` must match the exact `lean` executable digest, sysroot
 //! `.olean*` manifest digest, module source digest, compiler flags, and direct
@@ -71,7 +73,7 @@ pub(crate) struct CacheImportBinding {
 }
 
 /// Complete deterministic cache-key input for an inspector, bundled library
-/// module, or sandboxed target shard module.
+/// module, or sandboxed target module.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OleanCacheKeyInput {
@@ -932,6 +934,30 @@ impl OleanCache {
         Ok(self.prebuilt_entries.as_ref())
     }
 
+    /// Use exactly the same private, operator-trusted root and disk policy as
+    /// compiled modules. The read-only prebuilt bundle is never consulted.
+    pub(crate) fn sysroot_inventory(
+        &self,
+        inputs: impl Serialize,
+        cap: u64,
+    ) -> Result<Option<SysrootInventoryFile>, Failure> {
+        let Some(root) = self.disk_dir.as_ref().filter(|_| self.enabled && self.disk_enabled)
+        else {
+            return Ok(None);
+        };
+        if let Err(err) = ensure_private_cache_root(root) {
+            if is_unwritable_cache_init_err(&err) {
+                return Ok(None);
+            }
+            return Err(err);
+        }
+        let bytes = serde_json::to_vec(&("sysroot-consts-v1", inputs, cap))
+            .map_err(|e| Failure::operational("olean-cache", e.to_string()))?;
+        let key = sha256_bytes(&bytes);
+        let path = root.join(format!("sysroot-consts-{key}"));
+        Ok(Some(SysrootInventoryFile { path, key, cap }))
+    }
+
     /// Look up `input` in read-only `prebuilt_dir` first, then the user-local
     /// disk cache, validating every artifact byte-for-byte without writing
     /// staging files yet.
@@ -1151,6 +1177,62 @@ impl OleanCache {
             }
         }
         Ok(())
+    }
+}
+
+/// A successful clean-sysroot inspector response, never a target-dependent
+/// result. As for .olean artifacts, the digest detects corruption and entry
+/// substitution but cannot authenticate an attacker-writable cache root.
+pub(crate) struct SysrootInventoryFile {
+    path: PathBuf,
+    key: String,
+    cap: u64,
+}
+
+impl SysrootInventoryFile {
+    fn digest(&self, payload: &[u8]) -> [u8; 32] {
+        Sha256::new().chain_update(self.key.as_bytes()).chain_update(payload).finalize().into()
+    }
+
+    pub(crate) fn load(&self) -> Result<Option<serde_json::Value>, Failure> {
+        if !probe_existing_regular_file(&self.path, true)? {
+            return Ok(None);
+        }
+        let bytes =
+            read_regular_nofollow_capped(&self.path, self.cap.saturating_add(32), "olean-cache")?;
+        verify_owner_uid(&self.path)?;
+        let Some((digest, payload)) = bytes.split_at_checked(32) else {
+            return Err(Failure::operational("olean-cache", "truncated sysroot inventory"));
+        };
+        if digest != self.digest(payload) {
+            return Err(Failure::operational("olean-cache", "sysroot inventory digest mismatch"));
+        }
+        serde_json::from_slice(payload)
+            .map(Some)
+            .map_err(|e| Failure::operational("olean-cache", e.to_string()))
+    }
+
+    pub(crate) fn store(&self, value: &serde_json::Value) -> Result<(), Failure> {
+        let bytes = serde_json::to_vec(value)
+            .map_err(|e| Failure::operational("olean-cache", e.to_string()))?;
+        if bytes.len() as u64 > self.cap {
+            return Ok(());
+        }
+        let publish = || -> io::Result<()> {
+            let mut file = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
+            file.write_all(&self.digest(&bytes))?;
+            file.write_all(&bytes)?;
+            file.persist_noclobber(&self.path)?;
+            Ok(())
+        };
+        match publish() {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => {
+                let err = failure_from_io("olean-cache", "cannot publish sysroot inventory", &e);
+                if is_unwritable_cache_init_err(&err) { Ok(()) } else { Err(err) }
+            }
+        }
     }
 }
 
@@ -1863,6 +1945,37 @@ mod tests {
             assert!(err.message.contains("must be absolute without `..`"), "{root}: {err:?}");
         }
     }
+    #[test]
+    fn sysroot_inventory_obeys_disk_policy_and_rejects_stale_or_damaged_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = OleanCache::with_env_vars(None, None);
+        cache.set_disk_dir(Some(dir.path().join("cache")));
+        assert!(cache.sysroot_inventory("a", 128).unwrap().is_none());
+        cache.set_enabled(true);
+        cache.set_disk_enabled(false);
+        assert!(cache.sysroot_inventory("a", 128).unwrap().is_none());
+        cache.set_disk_enabled(true);
+        let a = cache.sysroot_inventory("a", 128).unwrap().unwrap();
+        let b = cache.sysroot_inventory("b", 128).unwrap().unwrap();
+        let response = serde_json::json!({"sysrootConsts": [["Init", ["x"]]]});
+        assert!(a.load().unwrap().is_none());
+        a.store(&response).unwrap();
+        a.store(&response).unwrap();
+        assert_eq!(a.load().unwrap(), Some(response));
+        assert!(b.load().unwrap().is_none());
+        assert!(cache.sysroot_inventory("a", 64).unwrap().unwrap().load().unwrap().is_none());
+        fs::copy(&a.path, &b.path).unwrap();
+        assert!(b.load().is_err());
+        fs::write(&a.path, b"damaged").unwrap();
+        assert!(a.load().is_err());
+        #[cfg(unix)]
+        {
+            let c = cache.sysroot_inventory("c", 128).unwrap().unwrap();
+            std::os::unix::fs::symlink(&a.path, &c.path).unwrap();
+            assert!(c.load().is_err());
+        }
+    }
+
     #[test]
     fn cache_key_is_deterministic_and_sensitive_to_every_field() {
         let base = sample_input(&"1".repeat(64));
@@ -2673,10 +2786,19 @@ mod tests {
         cache.set_disk_dir(Some(disk_dir));
         cache.set_no_rebuild_bundled(true);
 
-        // Target shards and `Proof.IdTree` miss cleanly under
+        // Target modules miss cleanly under
         // `--no-rebuild-bundled` so they can compile on demand, whereas
         // uncached bundled modules continue to fail closed.
-        for module in ["Proof.IdTree", "Captured.Shard_000", "Proof.Shard_000"] {
+        for module in [
+            "Proof.IdTree",
+            "Captured.Shard_000",
+            "Proof.Shard_000",
+            "Captured",
+            "Expected",
+            "Spec",
+            "Proof",
+            "Helper",
+        ] {
             let mut input = sample_input(&"a".repeat(64));
             input.kind = CacheKind::Module;
             input.module = module.to_owned();

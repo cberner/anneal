@@ -51,42 +51,42 @@ body types (`0` `._unsafe_rec`, `0` `_sparseCasesOn`). -/
   | .nop => .ok ({ f with stmtIdx := f.stmtIdx + 1 }, [])
   | .storageLive lid =>
     match binTreeGet? localsT lid with
-    | none => .error (.invalidLocal lid)
+    | none => .error (.invalidLocal f.blockIdx f.stmtIdx lid)
     | some ty =>
       match binTreeGet? f.locals lid with
-      | none => .error (.invalidLocal lid)
+      | none => .error (.invalidLocal f.blockIdx f.stmtIdx lid)
       | some _ =>
         match binTreeSet? f.locals lid (.uninit ty) with
         | some locals1 =>
           .ok ({ f with stmtIdx := f.stmtIdx + 1, locals := locals1 }, [])
-        | none => .error (.invalidLocal lid)
+        | none => .error (.invalidLocal f.blockIdx f.stmtIdx lid)
   | .storageDead lid =>
     if Nat.beq lid 0 then
-      .error (.invalidLocal lid)
+      .error (.invalidLocal f.blockIdx f.stmtIdx lid)
     else
       match binTreeGet? f.locals lid with
       | some _ =>
         match binTreeSet? f.locals lid .dead with
         | some locals1 =>
           .ok ({ f with stmtIdx := f.stmtIdx + 1, locals := locals1 }, [])
-        | none => .error (.invalidLocal lid)
-      | none => .error (.invalidLocal lid)
+        | none => .error (.invalidLocal f.blockIdx f.stmtIdx lid)
+      | none => .error (.invalidLocal f.blockIdx f.stmtIdx lid)
   | .assign dst rv =>
     match dst.projection with
     | [] =>
       let lid := dst.localId
       match binTreeGet? f.locals lid with
-      | none => .error (.invalidLocal lid)
+      | none => .error (.invalidLocal f.blockIdx f.stmtIdx lid)
       | some dstSlot =>
         match binTreeGet? localsT lid with
-        | none => .error (.invalidLocal lid)
+        | none => .error (.invalidLocal f.blockIdx f.stmtIdx lid)
         | some dstTy =>
           if !isImmediateSlot dstSlot ||
               !symAssignHazardSafe localsT f.locals lid dstTy rv then
-            .error (.unsupportedStmt stmt)
+            .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
           else
             match symEvalRvalueWithTreesV2 localsT f.locals f.mem dstTy rv with
-            | none => .error (.unsupportedStmt stmt)
+            | none => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
             | some (sv, locals1, rvObs) =>
               match binTreeGet? locals1 lid with
               | some slot =>
@@ -95,40 +95,40 @@ body types (`0` `._unsafe_rec`, `0` `_sparseCasesOn`). -/
                   | some locals2 =>
                     .ok ({ f with stmtIdx := f.stmtIdx + 1, locals := locals2 },
                       appendObs rvObs [SymObligationV2.checkVal sv dstTy])
-                  | none => .error (.invalidLocal lid)
-                else .error (.invalidLocal lid)
-              | none => .error (.invalidLocal lid)
+                  | none => .error (.invalidLocal f.blockIdx f.stmtIdx lid)
+                else .error (.invalidLocal f.blockIdx f.stmtIdx lid)
+              | none => .error (.invalidLocal f.blockIdx f.stmtIdx lid)
     | hd :: _ =>
       match hd with
       | .deref =>
         match binTreeGet? localsT dst.localId with
-        | none => .error (.unsupportedStmt stmt)
+        | none => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
         | some baseTy =>
           match binTreeGet? f.locals dst.localId with
           | some (.val _) =>
             match asPtrOrRefTy? baseTy with
-            | none => .error (.unsupportedStmt stmt)
+            | none => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
             | some (_, ptrMut, _) =>
               if !Mutability.beq ptrMut .mut then
-                .error (.unsupportedStmt stmt)
+                .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
               else
                 match symResolveDerefPlaceV2 localsT f.locals f.mem dst with
-                | none => .error (.unsupportedStmt stmt)
+                | none => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
                 | some (ptrSv, dstPtTy, isSliceElem, ptrObs) =>
                   if isSliceElem then
                     match layoutOfTyV2 dstPtTy with
-                    | none => .error (.unsupportedStmt stmt)
+                    | none => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
                     | some elemLay =>
                       if Nat.beq elemLay.size 0 then
-                        .error (.unsupportedStmt stmt)
+                        .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
                       else
                         match symDerefAssignHazardObs localsT f.locals f.mem
                             ptrSv dstPtTy rv with
-                        | none => .error (.unsupportedStmt stmt)
+                        | none => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
                         | some hazObs =>
                           match symEvalRvalueWithTreesV2 localsT f.locals f.mem
                               dstPtTy rv with
-                          | none => .error (.unsupportedStmt stmt)
+                          | none => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
                           | some (sv, locals1, rvObs) =>
                             let nextMem := SymMemV2.store f.mem ptrSv dstPtTy sv
                             let writeOb := SymObligationV2.writable f.mem ptrSv dstPtTy sv
@@ -141,11 +141,11 @@ body types (`0` `._unsafe_rec`, `0` `_sparseCasesOn`). -/
                   else
                     match symDerefAssignHazardObs localsT f.locals f.mem
                         ptrSv dstPtTy rv with
-                    | none => .error (.unsupportedStmt stmt)
+                    | none => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
                     | some hazObs =>
                       match symEvalRvalueWithTreesV2 localsT f.locals f.mem
                           dstPtTy rv with
-                      | none => .error (.unsupportedStmt stmt)
+                      | none => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
                       | some (sv, locals1, rvObs) =>
                         let nextMem := SymMemV2.store f.mem ptrSv dstPtTy sv
                         let writeOb := SymObligationV2.writable f.mem ptrSv dstPtTy sv
@@ -156,18 +156,19 @@ body types (`0` `._unsafe_rec`, `0` `_sparseCasesOn`). -/
                           appendObs ptrObs (appendObs hazObs
                             (appendObs rvObs [writeOb])))
           | none | some .dead | some (.uninit _) | some (.partialTuple _) =>
-            .error (.unsupportedStmt stmt)
-      | .field _ _ => .error (.unsupportedStmt stmt)
-      | .constantIndex _ _ _ => .error (.unsupportedStmt stmt)
-      | .subslice _ _ _ => .error (.unsupportedStmt stmt)
-      | .downcast _ => .error (.unsupportedStmt stmt)
-      | .index _ => .error (.unsupportedStmt stmt)
-      | .unsupported => .error (.unsupportedStmt stmt)
-  | .placeMention _ => .error (.unsupportedStmt stmt)
-  | .intrinsicAssume _ => .error (.unsupportedStmt stmt)
-  | .intrinsicCopyNonoverlapping _ _ _ _ => .error (.unsupportedStmt stmt)
-  | .setDiscriminant _ _ => .error (.unsupportedStmt stmt)
-  | .unsupported => .error (.unsupportedStmt stmt)
+            .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
+      | .field _ _ => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
+      | .constantIndex _ _ _ => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
+      | .subslice _ _ _ => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
+      | .downcast _ => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
+      | .index _ => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
+      | .unsupported => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
+  | .placeMention _ => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
+  | .intrinsicAssume _ => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
+  | .intrinsicCopyNonoverlapping _ _ _ _ =>
+    .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
+  | .setDiscriminant _ _ => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
+  | .unsupported => .error (.unsupportedStmt f.blockIdx f.stmtIdx stmt)
 
 /-- Validate statically that every branch case constant in an integer
 `SwitchTargets` fits cleanly inside `IntWidth` `w`. -/
@@ -208,32 +209,32 @@ is handled by the caller `symExecTreeV2WithTrees`). -/
     execNext { f with blockIdx := target, stmtIdx := 0 } accObs
   | .return_ =>
     if bb.cleanup then
-      .error .cleanupReturn
+      .error (.cleanupReturn f.blockIdx)
     else
       match binTreeGet? localsT 0 with
-      | none => .error (.invalidLocal 0)
+      | none => .error (.invalidLocal f.blockIdx f.stmtIdx 0)
       | some retTy =>
         if !refsTrackedByValidV2 retTy || tyHasDynV2 retTy then
-          .error (.invalidLocal 0)
+          .error (.invalidLocal f.blockIdx f.stmtIdx 0)
         else
           match binTreeGet? f.locals 0 with
-          | none => .error (.invalidLocal 0)
+          | none => .error (.invalidLocal f.blockIdx f.stmtIdx 0)
           | some sl =>
             match sl with
             | .val retSv => .ok (.ret retTy retSv accObs f.mem)
-            | .dead => .error (.invalidLocal 0)
-            | .uninit _ => .error (.invalidLocal 0)
-            | .partialTuple _ => .error (.invalidLocal 0)
+            | .dead => .error (.invalidLocal f.blockIdx f.stmtIdx 0)
+            | .uninit _ => .error (.invalidLocal f.blockIdx f.stmtIdx 0)
+            | .partialTuple _ => .error (.invalidLocal f.blockIdx f.stmtIdx 0)
   | .switchInt discr targets =>
     match symEvalOperandWithTreesV2 localsT f.locals f.mem discr with
-    | none => .error (.unsupportedTerm bb.terminator)
+    | none => .error (.unsupportedTerm f.blockIdx bb.terminator)
     | some (dTy, discrSv, slots1, opObs) =>
       if isBoolTy dTy then
         match evalBoolSwitchBranches false targets.otherwise targets.branches with
-        | .error _ => .error (.unsupportedTerm bb.terminator)
+        | .error _ => .error (.unsupportedTerm f.blockIdx bb.terminator)
         | .ok tgtF =>
           match evalBoolSwitchBranches true targets.otherwise targets.branches with
-          | .error _ => .error (.unsupportedTerm bb.terminator)
+          | .error _ => .error (.unsupportedTerm f.blockIdx bb.terminator)
           | .ok tgtT =>
             let fF : SymFrameV2 := ⟨f.defId, tgtF, 0, slots1, f.mem⟩
             let fT : SymFrameV2 := ⟨f.defId, tgtT, 0, slots1, f.mem⟩
@@ -246,10 +247,10 @@ is handled by the caller `symExecTreeV2WithTrees`). -/
                 .ok (.splitBool discrSv (appendObs accObs opObs) tF tT)
       else
         match asIntTy? dTy with
-        | none => .error (.unsupportedTerm bb.terminator)
+        | none => .error (.unsupportedTerm f.blockIdx bb.terminator)
         | some (w, s) =>
           if !switchCaseBitsValid w targets.branches then
-            .error (.unsupportedTerm bb.terminator)
+            .error (.unsupportedTerm f.blockIdx bb.terminator)
           else
             match symExecSwitchBranchesV2 execNext f slots1 targets.otherwise
                 targets.branches with
@@ -263,7 +264,7 @@ is handled by the caller `symExecTreeV2WithTrees`). -/
                 branchesTree)
   | .assert cond expected _ target _ =>
     match symEvalOperandWithTreesV2 localsT f.locals f.mem cond with
-    | none => .error (.unsupportedTerm bb.terminator)
+    | none => .error (.unsupportedTerm f.blockIdx bb.terminator)
     | some (cTy, condSv, slots1, opObs) =>
       if isBoolTy cTy then
         let fNext : SymFrameV2 := ⟨f.defId, target, 0, slots1, f.mem⟩
@@ -271,45 +272,46 @@ is handled by the caller `symExecTreeV2WithTrees`). -/
         | .ok tNext =>
           .ok (.assertGuard condSv expected (appendObs accObs opObs) tNext)
         | .error e => .error e
-      else .error (.unsupportedTerm bb.terminator)
+      else .error (.unsupportedTerm f.blockIdx bb.terminator)
   | .call callee args dst optTgt _ =>
     match dst.projection with
-    | _ :: _ => .error (.unsupportedTerm bb.terminator)
+    | _ :: _ => .error (.unsupportedTerm f.blockIdx bb.terminator)
     | [] =>
       match optTgt with
-      | none => .error (.unsupportedTerm bb.terminator)
+      | none => .error (.unsupportedTerm f.blockIdx bb.terminator)
       | some target =>
         if natElem callee cuts.cutCalls then
           match symEvalOperandsWithTreesV2 localsT f.mem f.locals args with
           | some (typedArgs, _, argsObs) =>
             .ok (.cutCall callee (typedArgs.map Prod.snd)
               dst.localId target f (appendObs accObs argsObs))
-          | none => .error (.unsupportedTerm bb.terminator)
-        else .error (.unsupportedTerm bb.terminator)
+          | none => .error (.unsupportedTerm f.blockIdx bb.terminator)
+        else .error (.unsupportedTerm f.blockIdx bb.terminator)
   | .coreCall op args dst optTgt uw =>
     match dst.projection with
-    | _ :: _ => .error (.unsupportedTerm (.coreCall op args dst optTgt uw))
+    | _ :: _ => .error (.unsupportedTerm f.blockIdx (.coreCall op args dst optTgt uw))
     | [] =>
       match optTgt with
-      | none => .error (.unsupportedTerm (.coreCall op args dst optTgt uw))
+      | none => .error (.unsupportedTerm f.blockIdx (.coreCall op args dst optTgt uw))
       | some target =>
         match binTreeGet? localsT dst.localId with
-        | none => .error (.invalidLocal dst.localId)
+        | none => .error (.invalidLocal f.blockIdx f.stmtIdx dst.localId)
         | some dstTy =>
           match symEvalOperandsWithTreesV2 localsT f.mem f.locals args with
-          | none => .error (.unsupportedTerm (.coreCall op args dst optTgt uw))
+          | none => .error (.unsupportedTerm f.blockIdx (.coreCall op args dst optTgt uw))
           | some (typedArgs, slots1, argsObs) =>
             match binTreeGet? slots1 dst.localId with
-            | none => .error (.invalidLocal dst.localId)
+            | none => .error (.invalidLocal f.blockIdx f.stmtIdx dst.localId)
             | some dstSl =>
               if !isImmediateSlot dstSl then
-                .error (.invalidLocal dst.localId)
+                .error (.invalidLocal f.blockIdx f.stmtIdx dst.localId)
               else
                 match symEvalCoreCallV2 f.mem op typedArgs dstTy with
-                | none => .error (.unsupportedTerm (.coreCall op args dst optTgt uw))
+                | none =>
+                  .error (.unsupportedTerm f.blockIdx (.coreCall op args dst optTgt uw))
                 | some (resSv, callObs) =>
                   match binTreeSet? slots1 dst.localId (.val resSv) with
-                  | none => .error (.invalidLocal dst.localId)
+                  | none => .error (.invalidLocal f.blockIdx f.stmtIdx dst.localId)
                   | some slots2 =>
                     execNext ⟨f.defId, target, 0, slots2, f.mem⟩
                       (appendObs accObs
@@ -317,71 +319,76 @@ is handled by the caller `symExecTreeV2WithTrees`). -/
                           (appendObs callObs [.checkVal resSv dstTy])))
   | .sysrootCall op args dst optTgt uw =>
     match dst.projection with
-    | _ :: _ => .error (.unsupportedTerm (.sysrootCall op args dst optTgt uw))
+    | _ :: _ => .error (.unsupportedTerm f.blockIdx (.sysrootCall op args dst optTgt uw))
     | [] =>
       match optTgt with
-      | none => .error (.unsupportedTerm (.sysrootCall op args dst optTgt uw))
+      | none => .error (.unsupportedTerm f.blockIdx (.sysrootCall op args dst optTgt uw))
       | some target =>
         if !callTargetAdmitted body bb (sysrootNumBody op) args dst
             (some target) uw then
-          .error (.unsupportedTerm (.sysrootCall op args dst optTgt uw))
+          .error (.unsupportedTerm f.blockIdx (.sysrootCall op args dst optTgt uw))
         else
           let expectedTy : MirTy := .int op.width op.signed
           match binTreeGet? localsT dst.localId with
-          | none => .error (.invalidLocal dst.localId)
+          | none => .error (.invalidLocal f.blockIdx f.stmtIdx dst.localId)
           | some dstTy =>
             if !symMirTyEq dstTy expectedTy then
-              .error (.unsupportedTerm (.sysrootCall op args dst optTgt uw))
+              .error (.unsupportedTerm f.blockIdx (.sysrootCall op args dst optTgt uw))
             else
               match symEvalOperandsWithTreesV2 localsT f.mem f.locals args with
               | none =>
-                .error (.unsupportedTerm (.sysrootCall op args dst optTgt uw))
+                .error (.unsupportedTerm f.blockIdx (.sysrootCall op args dst optTgt uw))
               | some (typedArgs, slots1, argsObs) =>
                 match typedArgs with
                 | [] =>
-                  .error (.unsupportedTerm (.sysrootCall op args dst optTgt uw))
+                  .error (.unsupportedTerm f.blockIdx
+                    (.sysrootCall op args dst optTgt uw))
                 | p1 :: tail1 =>
                   match tail1 with
                   | [] =>
-                    .error (.unsupportedTerm (.sysrootCall op args dst optTgt uw))
+                    .error (.unsupportedTerm f.blockIdx
+                      (.sysrootCall op args dst optTgt uw))
                   | p2 :: tail2 =>
                     match tail2 with
                     | _ :: _ =>
-                      .error (.unsupportedTerm (.sysrootCall op args dst optTgt uw))
+                      .error (.unsupportedTerm f.blockIdx
+                        (.sysrootCall op args dst optTgt uw))
                     | [] =>
                       let (t1, sv1) := p1
                       let (t2, sv2) := p2
                       if !symMirTyEq t1 expectedTy || !symMirTyEq t2 expectedTy then
-                        .error (.unsupportedTerm (.sysrootCall op args dst optTgt uw))
+                        .error (.unsupportedTerm f.blockIdx
+                          (.sysrootCall op args dst optTgt uw))
                       else
                         match binTreeGet? slots1 dst.localId with
-                        | none => .error (.invalidLocal dst.localId)
+                        | none => .error (.invalidLocal f.blockIdx f.stmtIdx dst.localId)
                         | some dstSl =>
                           if !isImmediateSlot dstSl then
-                            .error (.invalidLocal dst.localId)
+                            .error (.invalidLocal f.blockIdx f.stmtIdx dst.localId)
                           else
                             let resSv : SymValV2 :=
                               .binOp (sysrootNumBinOp op.kind) sv1 sv2
                             match binTreeSet? slots1 dst.localId (.val resSv) with
-                            | none => .error (.invalidLocal dst.localId)
+                            | none =>
+                              .error (.invalidLocal f.blockIdx f.stmtIdx dst.localId)
                             | some slots2 =>
                               execNext ⟨f.defId, target, 0, slots2, f.mem⟩
                                 (appendObs accObs
                                   (appendObs argsObs [.checkVal resSv expectedTy]))
-  | .unreachable => .error (.unsupportedTerm .unreachable)
-  | .unwindResume => .error (.unsupportedTerm .unwindResume)
+  | .unreachable => .error (.unsupportedTerm f.blockIdx .unreachable)
+  | .unwindResume => .error (.unsupportedTerm f.blockIdx .unwindResume)
   | .callNe eqC args dst tgt uw =>
-    .error (.unsupportedTerm (.callNe eqC args dst tgt uw))
+    .error (.unsupportedTerm f.blockIdx (.callNe eqC args dst tgt uw))
   | .callVia via c args dst tgt uw =>
-    .error (.unsupportedTerm (.callVia via c args dst tgt uw))
+    .error (.unsupportedTerm f.blockIdx (.callVia via c args dst tgt uw))
   | .vtableCall tid slot args dst tgt uw =>
-    .error (.unsupportedTerm (.vtableCall tid slot args dst tgt uw))
+    .error (.unsupportedTerm f.blockIdx (.vtableCall tid slot args dst tgt uw))
   | .callIndirect abi func args dst tgt uw =>
-    .error (.unsupportedTerm (.callIndirect abi func args dst tgt uw))
-  | .drop p tgt uw => .error (.unsupportedTerm (.drop p tgt uw))
+    .error (.unsupportedTerm f.blockIdx (.callIndirect abi func args dst tgt uw))
+  | .drop p tgt uw => .error (.unsupportedTerm f.blockIdx (.drop p tgt uw))
   | .osSync eff args dst tgt uw =>
-    .error (.unsupportedTerm (.osSync eff args dst tgt uw))
-  | .unsupported => .error (.unsupportedTerm .unsupported)
+    .error (.unsupportedTerm f.blockIdx (.osSync eff args dst tgt uw))
+  | .unsupported => .error (.unsupportedTerm f.blockIdx .unsupported)
 
 /-- Core recursive `SymTreeV2` executor with pre-indexed `BinTree` locals &
 basic blocks and an optional `bypassCut` flag for stepping out of cutpoints. -/
@@ -390,7 +397,7 @@ basic blocks and an optional `bypassCut` flag for stepping out of cutpoints. -/
     (cuts : SymCutConfigV2) :
     Bool → Nat → SymFrameV2 → List SymObligationV2 →
       Except SymErrV2 SymTreeV2
-  | _, 0, _, _ => .error .outOfFuel
+  | _, 0, f, _ => .error (.outOfFuel f.blockIdx f.stmtIdx)
   | bypassCut, fuel + 1, f, accObs =>
     if !bypassCut && isCutSiteV2 cuts f.blockIdx f.stmtIdx then
       .ok (.cutBlock f.blockIdx f accObs)

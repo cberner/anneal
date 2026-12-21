@@ -350,7 +350,7 @@ theorem canary_cut_verified (q : Query) (hValid : ValidEntryArgsV2 cutBody q) :
 theorem canary_neg_outOfFuel :
     symExecTreeV2 tupleBody SymCutConfigV2.empty 0
         (initSymFrameV2 0 tupleBody) [] =
-      .error .outOfFuel := rfl
+      .error (.outOfFuel 0 0) := rfl
 
 @[expose] def badStmtBody : Body :=
   mkCanaryBody "canary::bad_stmt" [.bool] 0
@@ -360,7 +360,7 @@ theorem canary_neg_outOfFuel :
 theorem canary_neg_unsupportedStmt :
     symExecTreeV2 badStmtBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 badStmtBody) [] =
-      .error (.unsupportedStmt .unsupported) := rfl
+      .error (.unsupportedStmt 0 0 .unsupported) := rfl
 
 @[expose] def badTermBody : Body :=
   mkCanaryBody "canary::bad_term" [.bool] 0
@@ -370,7 +370,77 @@ theorem canary_neg_unsupportedStmt :
 theorem canary_neg_unsupportedTerm :
     symExecTreeV2 badTermBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 badTermBody) [] =
-      .error (.unsupportedTerm .unreachable) := rfl
+      .error (.unsupportedTerm 0 .unreachable) := rfl
+
+/-! The canaries above fail at the entry of block `0`. The next ones fail
+further into a body, so they also check that these raise sites name the block,
+and the statement index where the error has one, at which execution stopped. -/
+
+@[expose] def twoNopBody : Body :=
+  mkCanaryBody "canary::two_nop" [.bool] 0
+    [ { statements := [.nop, .nop]
+        terminator := .return_ } ]
+
+/-- One unit of fuel runs statement `0`; fuel runs out before statement `1`. -/
+theorem canary_neg_outOfFuel_at :
+    symExecTreeV2 twoNopBody SymCutConfigV2.empty 1
+        (initSymFrameV2 0 twoNopBody) [] =
+      .error (.outOfFuel 0 1) := rfl
+
+@[expose] def laterBadStmtBody : Body :=
+  mkCanaryBody "canary::later_bad_stmt" [.bool] 0
+    [ { statements := []
+        terminator := .goto 1 }
+    , { statements := [.nop, .unsupported]
+        terminator := .return_ } ]
+
+theorem canary_neg_unsupportedStmt_at :
+    symExecTreeV2 laterBadStmtBody SymCutConfigV2.empty 4
+        (initSymFrameV2 0 laterBadStmtBody) [] =
+      .error (.unsupportedStmt 1 1 .unsupported) := rfl
+
+/-- Fuel for the `goto` and the `nop` only: fuel runs out in block `1`. -/
+theorem canary_neg_outOfFuel_later_block :
+    symExecTreeV2 laterBadStmtBody SymCutConfigV2.empty 2
+        (initSymFrameV2 0 laterBadStmtBody) [] =
+      .error (.outOfFuel 1 1) := rfl
+
+@[expose] def laterBadTermBody : Body :=
+  mkCanaryBody "canary::later_bad_term" [.bool] 0
+    [ { statements := []
+        terminator := .goto 1 }
+    , { statements := [.nop]
+        terminator := .unreachable } ]
+
+theorem canary_neg_unsupportedTerm_at :
+    symExecTreeV2 laterBadTermBody SymCutConfigV2.empty 4
+        (initSymFrameV2 0 laterBadTermBody) [] =
+      .error (.unsupportedTerm 1 .unreachable) := rfl
+
+@[expose] def laterDeadReturnBody : Body :=
+  mkCanaryBody "canary::later_dead_return" [.bool] 0
+    [ { statements := []
+        terminator := .goto 1 }
+    , { statements := [.nop, .storageDead 0]
+        terminator := .return_ } ]
+
+theorem canary_neg_invalidLocal_at :
+    symExecTreeV2 laterDeadReturnBody SymCutConfigV2.empty 4
+        (initSymFrameV2 0 laterDeadReturnBody) [] =
+      .error (.invalidLocal 1 1 0) := rfl
+
+@[expose] def laterCleanupReturnBody : Body :=
+  mkCanaryBody "canary::later_cleanup_return" [.bool] 0
+    [ { statements := []
+        terminator := .goto 1 }
+    , { statements := [.nop]
+        terminator := .return_
+        cleanup := true } ]
+
+theorem canary_neg_cleanupReturn_at :
+    symExecTreeV2 laterCleanupReturnBody SymCutConfigV2.empty 4
+        (initSymFrameV2 0 laterCleanupReturnBody) [] =
+      .error (.cleanupReturn 1) := rfl
 
 end Anneal.MirSymExec.V2.Canaries
 

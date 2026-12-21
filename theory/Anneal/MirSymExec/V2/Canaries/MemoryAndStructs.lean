@@ -372,7 +372,7 @@ theorem canary_struct_sum_verified (q : Query)
 theorem canary_neg_struct_field_move :
     symExecTreeV2 badStructMoveBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 badStructMoveBody) [] =
-      .error (.unsupportedStmt
+      .error (.unsupportedStmt 0 0
         (.assign ⟨0, []⟩ (.use (.move ⟨1, [.field 0 u32Ty]⟩)))) := rfl
 
 /-! ## Canary 16: Memory-Copy Aggregate Struct `(u8, u32)` Construction -/

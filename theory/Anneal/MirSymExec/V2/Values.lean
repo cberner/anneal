@@ -2369,15 +2369,28 @@ structure SymCutConfigV2 where
 -/
 @[expose] def SymCutConfigV2.empty : SymCutConfigV2 := ⟨[], [], []⟩
 
-/-- Error reported fail-closed by `symExecTreeV2`. -/
+/-- Error reported fail-closed by `symExecTreeV2`. Every error it raises names
+the block `bb` of the frame that raised it, and `outOfFuel`, `unsupportedStmt`
+and `invalidLocal` also name the statement index `stmtIdx`; an error raised by a
+terminator has index `statements.length` of its block. A proof author can
+therefore read where execution stopped from the error value. `typeMismatch` is
+not raised. -/
 inductive SymErrV2 where
-  | outOfFuel
+  /-- Fuel ran out before the step at statement `stmtIdx` of block `bb`. -/
+  | outOfFuel (bb : BasicBlockId) (stmtIdx : Nat)
+  /-- Block `bb` is absent, or the frame's statement index is past its end. -/
   | missingBlock (bb : BasicBlockId)
-  | unsupportedStmt (stmt : StatementKind)
-  | unsupportedTerm (term : TerminatorKind)
-  | invalidLocal (lid : LocalId)
+  /-- The executor does not model `stmt`, or cannot evaluate it here. -/
+  | unsupportedStmt (bb : BasicBlockId) (stmtIdx : Nat) (stmt : StatementKind)
+  /-- The executor does not model block `bb`'s terminator `term`, or cannot
+  evaluate it here. -/
+  | unsupportedTerm (bb : BasicBlockId) (term : TerminatorKind)
+  /-- Local `lid` is missing, cannot be used by this step in its current
+  state or at its type, or is the return place `0` in `storageDead`. -/
+  | invalidLocal (bb : BasicBlockId) (stmtIdx : Nat) (lid : LocalId)
   | typeMismatch
-  | cleanupReturn
+  /-- Cleanup block `bb` ends in `return`. -/
+  | cleanupReturn (bb : BasicBlockId)
 
 mutual
   /-- Symbolic execution tree emitted by `symExecTreeV2`. -/

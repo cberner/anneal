@@ -41,6 +41,37 @@ pub(super) fn range_iterator<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
                 && args.len() == 1 && args[0].as_type().is_some_and(|x| usize_range(tcx, x)))
 }
 
+fn iter_slice_ref<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(*t.kind(), ty::Ref(_, pt, _)
+        if matches!(*pt.kind(), ty::Slice(e) if is_array_eq_elem(tcx, e, 0)))
+}
+
+fn simple_slice_iter<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(*t.kind(), ty::Adt(adt, args)
+        if matches!(ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref(),
+            Some("core::slice::iter::Iter" | "core::slice::iter::IterMut"))
+            && args.types().next().is_some_and(|e| is_array_eq_elem(tcx, e, 0)))
+}
+
+pub(super) fn slice_iterator<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let ty::Adt(adt, args) = *t.kind() else { return false };
+    let mut types = args.types();
+    let Some(first) = types.next() else { return false };
+    match ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref() {
+        Some("core::slice::iter::ChunksExact") => is_array_eq_elem(tcx, first, 0),
+        Some("core::iter::adapters::enumerate::Enumerate") => simple_slice_iter(tcx, first),
+        Some("core::iter::adapters::zip::Zip") => {
+            simple_slice_iter(tcx, first) && types.next().is_some_and(|t| simple_slice_iter(tcx, t))
+        }
+        _ => simple_slice_iter(tcx, t),
+    }
+}
+
+pub(super) fn iterator_item<'tcx>(tcx: TyCtxt<'tcx>, ts: &'tcx ty::List<Ty<'tcx>>) -> bool {
+    let elem = |t: Ty<'tcx>| matches!(*t.kind(), ty::Ref(_, e, _) if is_array_eq_elem(tcx, e, 0));
+    ts.len() == 2 && (ts[0] == tcx.types.usize || elem(ts[0])) && elem(ts[1])
+}
+
 fn is_range_usize(tcx: TyCtxt<'_>, t: Ty<'_>, include_to: bool) -> bool {
     let ty::Adt(adt, args) = *t.kind() else { return false };
     let core_rng = !adt.did().is_local()
@@ -730,6 +761,25 @@ fn core_non_ptr_call_supported<'tcx>(
                 if Some(d.krate) == ctfe::sysroot_core_crate(tcx)))
     };
     match path {
+        "core::slice::<impl [T]>::iter" | "core::slice::<impl [T]>::iter_mut"
+        | "core::slice::<impl [T]>::chunks_exact" => {
+            (is_array_eq_elem(tcx, ta(0)?, 0) && core_impl()).then_some((SL, false))
+        }
+        "core::iter::traits::collect::IntoIterator::into_iter"
+            if iter_slice_ref(tcx, ta(0)?) || slice_iterator(tcx, ta(0)?) =>
+        {
+            core_impl().then_some((SL, false))
+        }
+        "core::iter::traits::iterator::Iterator::next" if slice_iterator(tcx, ta(0)?) => {
+            core_impl().then_some((SL, false))
+        }
+        "core::iter::traits::iterator::Iterator::enumerate" if simple_slice_iter(tcx, ta(0)?) => {
+            core_impl().then_some((SL, false))
+        }
+        "core::iter::traits::iterator::Iterator::zip" if simple_slice_iter(tcx, ta(0)?) => {
+            ((iter_slice_ref(tcx, ta(1)?) || simple_slice_iter(tcx, ta(1)?)) && core_impl())
+                .then_some((SL, false))
+        }
         "core::ops::range::RangeInclusive::<Idx>::new" if is_usz(ta(0)?) => {
             core_impl().then_some((SC, false))
         }
@@ -1565,6 +1615,8 @@ pub(super) fn walk_call<'tcx>(
     let trait_level = matches!(
         ctfe::core_or_alloc_def_path(tcx, did).as_deref(),
         Some("core::cmp::PartialEq::ne"
+            | "core::iter::traits::iterator::Iterator::enumerate"
+            | "core::iter::traits::iterator::Iterator::zip"
             | "core::iter::traits::iterator::Iterator::rev"
             | "core::iter::traits::iterator::Iterator::next"
             | "core::iter::traits::collect::IntoIterator::into_iter")

@@ -525,4 +525,26 @@ theorem refute_state_v2_init_vtable_coherence :
     initStateV2 prog { args := [], callerMem := ⟨[]⟩ } = .error .unsupported :=
   rfl
 
+theorem refute_cursor_local_confinement :
+    let elem := MirTy.int .i8 false
+    let field := MirTy.ref .shared (.slice elem)
+    let cursor := MirTy.struct_ ⟨4294967296, 16, 3, [0]⟩ [field]
+    let regular := MirTy.struct_ ⟨1, 16, 3, [0]⟩ [field]
+    let mk (t : MirTy) (n : Nat) (stmt : StatementKind) (term : TerminatorKind) : Body := {
+      argumentCount := n
+      locals := [.unit, t, t]
+      basicBlocks := [{ statements := [stmt], terminator := term }]
+    }
+    let peek := StatementKind.placeMention ⟨1, [.field 0 field]⟩
+    bodyIteratorUsesValidV2 (mk cursor 0 peek .return_) = false ∧
+    bodyIteratorUsesValidV2 (mk cursor 1 .nop .return_) = false ∧
+    bodyIteratorUsesValidV2 (mk cursor 0 .nop
+      (.call 0 [.move ⟨1, []⟩] ⟨0, []⟩ (some 0) .unreachable)) = false ∧
+    bodyIteratorUsesValidV2 (mk cursor 0
+      (.assign ⟨2, []⟩ (.use (.move ⟨1, []⟩))) .return_) = true ∧
+    bodyIteratorUsesValidV2 (mk (.tuple [cursor]) 0 .nop .return_) = false ∧
+    bodyIteratorUsesValidV2 (mk (.option (.ref .mut cursor)) 0 .nop .return_) = false ∧
+    bodyIteratorUsesValidV2 (mk regular 0 peek .return_) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

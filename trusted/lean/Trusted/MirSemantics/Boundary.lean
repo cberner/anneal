@@ -751,6 +751,12 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .rangeRev
   | .rangeIntoIter
   | .rangeNext
+  | .sliceIter
+  | .sliceIntoIter
+  | .sliceEnumerate
+  | .sliceZip
+  | .sliceChunksExact
+  | .sliceNext
   | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .intToBeBytes _ _
   | .intFromBeBytes _ _ | .intToNeBytes _ _ | .intFromNeBytes _ _
@@ -854,6 +860,7 @@ noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     !bodyMixesRefsAndRawPtrsV2 body &&
     bodyFakeAddressOfValidV2 body &&
     !bodyHasNestedRefSignatureV2 body &&
+    bodyIteratorUsesValidV2 body &&
     body.locals.all isSupportedV2LocalTy &&
     programRecTysAndVTablesAdmittedV2 p body
 
@@ -869,6 +876,7 @@ noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     Nat.beq p.mirProfileVersion 2 &&
     !stringIsEmpty body.identity &&
     body.isExternal &&
+    bodyIteratorUsesValidV2 body &&
     body.basicBlocks.isEmpty &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&
     !bodyMixesRefsAndRawPtrsV2 body &&

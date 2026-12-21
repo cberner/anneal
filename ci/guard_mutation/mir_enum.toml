@@ -979,3 +979,13 @@ replacement = '''
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_check_val_fnptr_nonnull"
 needs_wf_helper = true
+
+[[guards]]
+guard_id = "cursor_option_element_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Iterator tuples cannot smuggle nested references into Option"
+anchor = "  | .tuple [.int .isize false, .ref _ e] => isArrayEqElemSupported e"
+replacement = "  | .tuple [.int .isize false, .ref _ e] => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_cursor_option_element_only"

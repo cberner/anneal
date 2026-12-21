@@ -423,13 +423,13 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
 description = "readPlaceV2 refuses immediate payload-enum downcast moves on multi-field variants whose sibling fields would be wiped"
 anchor = '''
-            match getElem? vs vidx with
-            | some (.struct_ _ [_]) => true
-            | _ => false'''
+              match getElem? vs vidx with
+              | some (.struct_ _ [_]) => true
+              | _ => false'''
 replacement = '''
-            match getElem? vs vidx with
-            | some (.struct_ _ _) => true
-            | _ => false'''
+              match getElem? vs vidx with
+              | some (.struct_ _ _) => true
+              | _ => false'''
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_adt_move_downcast_guards"
 sanity_module = "StepPlacesSanity"
@@ -739,15 +739,15 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
 description = "readPlaceV2 reads an Option payload of an indirect local"
 anchor = '''
-                .ok (fty, some fv, locals, mem)
-          | .indirect mplace =>
-            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
-                [] projs with'''
+                  .ok (fty, some fv, locals, mem)
+            | .indirect mplace =>
+              match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
+                  [] projs with'''
 replacement = '''
-                .ok (fty, some fv, locals, mem)
-          | .indirect mplace =>
-            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
-                projs [] with'''
+                  .ok (fty, some fv, locals, mem)
+            | .indirect mplace =>
+              match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
+                  projs [] with'''
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_read_indirect_downcast"
 sanity_module = "StepPlacesSanity"
@@ -983,11 +983,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
 description = "readPlaceV2 downcast move records .movedEnumDiscr vi instead of liveUninitSlot"
 anchor = '''
-                let movedSlot : LocalSlot :=
-                  match place.projection with
-                  | [.downcast vi, .field _ _] => .movedEnumDiscr vi
-                  | _ => liveUninitSlot baseTy'''
-replacement = "                let movedSlot : LocalSlot := liveUninitSlot baseTy"
+                  let movedSlot : LocalSlot :=
+                    match place.projection with
+                    | [.downcast vi, .field _ _] => .movedEnumDiscr vi
+                    | _ => liveUninitSlot baseTy'''
+replacement = "                  let movedSlot : LocalSlot := liveUninitSlot baseTy"
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_moved_enum_discr_records_variant"
 sanity_module = "StepPlacesSanity"
@@ -1011,11 +1011,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
 description = "readPlaceV2 rejects reading or moving a variant field out of a .movedEnumDiscr slot as UB"
 anchor = '''
-          | .dead | .immediate none | .movedEnumDiscr _ => .error .undefined
-          | .partialTuple _ => .error .unsupported'''
+            | .dead | .immediate none | .movedEnumDiscr _ => .error .undefined
+            | .partialTuple _ => .error .unsupported'''
 replacement = '''
-          | .dead | .immediate none => .error .undefined
-          | .partialTuple _ | .movedEnumDiscr _ => .error .unsupported'''
+            | .dead | .immediate none => .error .undefined
+            | .partialTuple _ | .movedEnumDiscr _ => .error .unsupported'''
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_moved_enum_discr_no_reread"
 sanity_module = "StepPlacesSanity"

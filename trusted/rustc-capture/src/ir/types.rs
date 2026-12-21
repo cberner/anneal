@@ -1869,6 +1869,25 @@ impl Ty {
         matches!(self, Self::Enum(ety) if ety.discriminants() == [0, 1, 2, 3, 4])
     }
 
+    pub(crate) fn slice_iterator_fields(&self) -> Option<&[Ty]> {
+        match self {
+            Self::Struct(s)
+                if s.synthetic
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("anneal:iterator:")) =>
+            {
+                Some(s.fields())
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_slice_iterator_local(&self) -> bool {
+        self.slice_iterator_fields().is_some()
+            || matches!(self, Self::Ref { mutability: Mutability::Mut, pointee }
+                if pointee.slice_iterator_fields().is_some())
+    }
+
     pub(super) fn is_usize_inclusive(&self) -> bool {
         let u = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
         matches!(self, Self::Struct(s) if s.is_synthetic() && s.fields() == [u.clone(), u, Self::Bool])
@@ -2235,6 +2254,16 @@ impl Ty {
             Self::Ref { pointee, .. } => {
                 !matches!(&**pointee, Self::Ref { .. } | Self::FmtFormatter)
             }
+            // Only the non-addressable pairs yielded by enumerate and
+            // zip. Their element types cannot contain references.
+            Self::Tuple { fields } => match fields.as_slice() {
+                [Self::Int(IntTy { width: IntWidth::Isize, signed: false }),
+                 Self::Ref { pointee, .. }] => pointee.is_array_eq_elem_supported(),
+                [Self::Ref { pointee: a, .. }, Self::Ref { pointee: b, .. }] => {
+                    a.is_array_eq_elem_supported() && b.is_array_eq_elem_supported()
+                }
+                _ => false,
+            },
             _ => self.is_niche_free_option_payload(),
         }
     }
@@ -2441,6 +2470,12 @@ impl Ty {
                 Self::Str => true,
                 Self::DynTrait { .. } => true,
                 ty if *mutability == Mutability::Mut && ty.is_range_iterator() => true,
+                Self::Struct(_)
+                    if *mutability == Mutability::Mut
+                        && pointee.slice_iterator_fields().is_some() =>
+                {
+                    pointee.is_ptr_or_ref_struct_v2()
+                }
                 Self::FmtFormatter if *mutability == Mutability::Mut => true,
                 Self::Vec { .. } | Self::Box { .. } => pointee.handle_payload_is_owned_data(),
                 // An intra-body two-level shared reference (`&&T`, `& &mut T`,
@@ -2463,6 +2498,7 @@ impl Ty {
                             | Self::DynTrait { .. }
                             | Self::FmtFormatter
                     ) && (!inner_pt.is_range_iterator() || inner_pt.is_owned_data())
+                        && inner_pt.slice_iterator_fields().is_none()
                         && pointee.is_supported_v2_local()
                 }
                 other => other.is_supported_v2_pointee() || other.is_owned_data(),

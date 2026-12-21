@@ -1507,6 +1507,9 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                 }
                 match ctx {
                     TyCtx::Local => match *inner.kind() {
+                        ty::Tuple(ts) if crate::calls::iterator_item(self.tcx, ts) => {
+                            self.check(inner, TyCtx::Local, false, next);
+                        }
                         ty::Ref(_, ipt, _) => {
                             if matches!(ipt.kind(), ty::Ref(..)) {
                                 blk(self.rec, B_NESTED_REF);
@@ -2114,7 +2117,9 @@ pub(super) fn classify_body<'tcx>(
             ty::Ref(_, inner, ty::Mutability::Mut) => inner,
             _ => decl.ty,
         };
-        if crate::calls::range_iterator(tcx, iter) {
+        if crate::calls::range_iterator(tcx, iter)
+            || (!cls.is_sig && crate::calls::slice_iterator(tcx, iter))
+        {
             continue;
         }
         if exempt.promoted_box.contains(&lid) {

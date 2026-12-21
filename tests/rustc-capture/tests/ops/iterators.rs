@@ -60,3 +60,82 @@ fn refuses_non_usize_range_iterator_protocol() {
     }
     fixture.assert_no_capture_artifacts();
 }
+
+#[test]
+fn captures_slice_iterators() {
+    let fixture = Capture::new(
+        br#"
+        pub fn a(d: &[u64]) -> u64 { let mut s = 0; for x in d { s ^= *x; } s }
+        pub fn b(d: &[u64]) -> u64 {
+            let mut s = 0;
+            for (i, x) in d.iter().enumerate() { s ^= *x ^ (i as u64); }
+            s
+        }
+        pub fn c(d: &mut [u64]) { for x in d.iter_mut() { *x ^= 1; } }
+        pub fn e(d: &mut [u64]) {
+            for (i, x) in d.iter_mut().enumerate() { *x ^= i as u64; }
+        }
+        pub fn f(a: &mut [u64], b: &[u64]) {
+            for (x, y) in a.iter_mut().zip(b) { *x ^= *y; }
+        }
+        pub fn g(d: &[u8]) -> usize {
+            let mut n = 0;
+            for c in d.chunks_exact(8) { n ^= c.len(); }
+            n
+        }
+    "#,
+    );
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = fixture.lean_source();
+    for (op, count) in [
+        ("sliceNext", 6),
+        ("sliceIter", 5),
+        ("sliceIntoIter", 5),
+        ("sliceEnumerate", 2),
+        ("sliceZip", 1),
+        ("sliceChunksExact", 1),
+    ] {
+        assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), count, "{op}: {lean}");
+    }
+}
+
+#[test]
+fn refuses_observable_slice_iterator_layout() {
+    let fixture = Capture::new(
+        br#"
+        pub fn escapes(s: &[u8]) -> std::slice::Iter<'_, u8> { s.iter() }
+        pub fn transmute(s: &[u8]) -> [usize; 2] { unsafe { std::mem::transmute(s.iter()) } }
+        "#,
+    );
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    let result = status(&out);
+    assert_eq!(result["status"], "unsupported", "{out:?}");
+    let errors = result["unsupported"].as_array().unwrap();
+    for (name, needle) in [
+        ("escapes", "std::slice::Iter"),
+        ("transmute", "unsupported slice iterator use"),
+    ] {
+        assert!(errors.iter().any(|item| {
+            item["path"] == name && item["reason"].as_str().unwrap().contains(needle)
+        }), "{result}");
+    }
+    fixture.assert_no_capture_artifacts();
+}
+
+#[test]
+fn rejects_nested_references_inside_iterator_shaped_option() {
+    let fixture = Capture::new(
+        br#"
+        pub fn nested(x: &u8) -> usize {
+            let v: Option<(usize, &&u8)> = Some((1, &x));
+            match v { Some((i, p)) => i ^ (**p as usize), None => 0 }
+        }
+        "#,
+    );
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    let result = status(&out);
+    assert_eq!(result["status"], "unsupported", "{out:?}");
+    assert!(result["unsupported"][0]["reason"].as_str().unwrap().contains("Option"), "{result}");
+    fixture.assert_no_capture_artifacts();
+}

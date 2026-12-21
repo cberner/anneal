@@ -1093,6 +1093,39 @@ theorem refute_boundary_v2_rejects_external_stub :
     ¬ BodyVerifiedV2 extNonEmptyProgV2 0 extNonEmptyBodyV2 (fun _ => True) :=
   fun hVer => Bool.noConfusion hVer.2.1
 
+/-- A projection observes a logical iterator field. The same projection on a
+regular struct provides a positive control for the admission checks. -/
+noncomputable def cursorProbeV2 (id : Nat) (stub : Bool) : Body :=
+  let field := MirTy.ref .shared (.slice (.int .i8 false))
+  let ty := MirTy.struct_ ⟨id, 16, 3, [0]⟩ [field]
+  { argumentCount := if stub then 1 else 0
+    locals := [.unit, ty]
+    basicBlocks := if stub then [] else
+      [{ statements := [.placeMention ⟨1, [.field 0 field]⟩], terminator := .return_ }]
+    identity := "guard_mutation::cursor_probe"
+    isExternal := stub }
+
+noncomputable def cursorProgV2 (b : Body) : Program :=
+  { scope := .crate, pointerWidthBits := 64, mirProfileVersion := 2, bodies := [b] }
+
+theorem refute_cursor_boundary_projection :
+    let probe := fun b => MirBodyAdmittedV2 (cursorProgV2 b) b
+    probe (cursorProbeV2 1 false) = true ∧
+    probe (cursorProbeV2 4294967296 false) = false :=
+  ⟨rfl, rfl⟩
+
+theorem refute_cursor_boundary_stub :
+    let probe := fun b => MirBodyAdmittedV2 (cursorProgV2 b) b
+    probe (cursorProbeV2 1 true) = true ∧
+    probe (cursorProbeV2 4294967296 true) = false :=
+  ⟨rfl, rfl⟩
+
+theorem refute_cursor_boundary_callee :
+    let probe := fun b => bodyCallAdmittedWithProgramV2 (cursorProgV2 b) b
+    probe (cursorProbeV2 1 false) = true ∧
+    probe (cursorProbeV2 4294967296 false) = false :=
+  ⟨rfl, rfl⟩
+
 /-- Guard `stub_boundary_v2_rejects_nonempty_blocks`:
 `StubBodyStaticAdmittedV2` rejects an external stub carrying basic blocks. -/
 theorem refute_stub_boundary_v2_rejects_nonempty_blocks :

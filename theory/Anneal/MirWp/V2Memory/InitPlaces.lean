@@ -2352,7 +2352,7 @@ theorem initStateV2_ok_of_admitted {p : Program} {q : Query} {body : Body}
   have hVt := bool_and_left (bool_and_left (bool_and_left (bool_and_left hProgVt)))
   have r11 := bool_and_left hAdm
   have hLocs := bool_and_right r11
-  have r10 := bool_and_left r11
+  have r10 := bool_and_left (bool_and_left r11)
   have r9 := bool_and_left r10
   have r8 := bool_and_left (bool_and_left r9)
   have hAct := bool_and_right r8

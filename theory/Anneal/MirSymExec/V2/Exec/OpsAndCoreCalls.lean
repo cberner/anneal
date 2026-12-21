@@ -396,6 +396,12 @@ matching `projectValFieldV2`. -/
   | .rangeRev
   | .rangeIntoIter
   | .rangeNext
+  | .sliceIter
+  | .sliceIntoIter
+  | .sliceEnumerate
+  | .sliceZip
+  | .sliceChunksExact
+  | .sliceNext
   | .memReplace _
   | .memZeroed _
   | .memSizeOfVal _
@@ -663,6 +669,12 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .rangeRev
   | .rangeIntoIter
   | .rangeNext
+  | .sliceIter
+  | .sliceIntoIter
+  | .sliceEnumerate
+  | .sliceZip
+  | .sliceChunksExact
+  | .sliceNext
   | .memReplace _ | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
   | .cmpClamp _ _ | .memSwap _ | .manuallyDropNew _
   | .manuallyDropIntoInner _ | .manuallyDropDeref _ _

@@ -619,6 +619,22 @@ fn body_inner<'tcx>(
     })
 }
 
+// Keep the diagnostic pass and the ordinary translator in agreement on
+// which local slots may use a private iterator representation. The latter
+// also checks every use before it can publish the translated body.
+fn local_decl_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    raw: ty::Ty<'tcx>,
+    idx: usize,
+    arg_count: usize,
+    used: bool,
+) -> Result<ir::Ty> {
+    if idx > arg_count && used && let Some(iter) = calls::slice_iter_local(tcx, raw)? {
+        return Ok(iter);
+    }
+    ir::dead_local_ty(idx, arg_count, used, ty(tcx, raw))
+}
+
 fn body_inner_in_mode<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
@@ -866,10 +882,11 @@ fn body_inner_in_mode<'tcx>(
             } else if panic_erasure.erased_locals[idx] {
                 Ok(ir::Ty::Unit)
             } else {
-                ir::dead_local_ty(idx, body.arg_count, mentioned[idx], ty(tcx, decl.ty))
+                local_decl_ty(tcx, decl.ty, idx, body.arg_count, mentioned[idx])
             }
         })
         .collect::<Result<Vec<_>>>()?;
+    calls::check_iter_uses(tcx, typing_env, body, &local_tys)?;
     // Enforce the Profile v2 local type fragment before lowering statements so
     // disallowed local types (e.g. `&&T` or `*const &T`) report the type
     // boundary error rather than secondary statement errors inside the body.

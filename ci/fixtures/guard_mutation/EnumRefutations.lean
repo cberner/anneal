@@ -895,4 +895,16 @@ theorem refute_enum_v2_check_val_fnptr_nonnull :
     checkValV2 .unit (.fnDef 11) = true :=
   ⟨rfl, rfl, rfl⟩
 
+theorem refute_cursor_option_element_only :
+    let u := MirTy.int .isize false
+    let r := MirTy.ref .shared u
+    let rr := MirTy.ref .shared r
+    isOptionPayloadSupportedV2 (.tuple [u, rr]) = false ∧
+    isOptionPayloadSupportedV2 (.tuple [r, rr]) = false ∧
+    isOptionPayloadSupportedV2 (.tuple [rr, r]) = false ∧
+    isOptionPayloadSupportedV2 (.tuple [r, .ref .mut .fmtFormatter]) = false ∧
+    isOptionPayloadSupportedV2 (.tuple [u, r]) = true ∧
+    isOptionPayloadSupportedV2 (.tuple [r, r]) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

@@ -64,7 +64,8 @@ noncomputable def callInPlaceArgsV2 (locals : List LocalSlot)
 /-- Operand admission for a `.coreCall`, checked by `evalTerminatorV2` before
 the operands are evaluated:
 - For operations that overwrite `*dest` in memory
-  (`.rangeNext`, `.memReplace`, `.memSwap`, `.optionTake`, `.maybeUninitWrite`,
+  (`.rangeNext`, `.sliceNext`, `.memReplace`, `.memSwap`, `.optionTake`,
+  `.maybeUninitWrite`,
   `execMemReplace`, `execMemSwap`, `execMaybeUninitWrite`):
   - The moved operands and the destination must be pairwise distinct
     unprojected locals (`moveDefinitelyDisjoint`), as for `evalCallV2`.
@@ -103,6 +104,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
        | [_, .move _] | [_, .constant _] => true
        | _ => !tyHasHeapHandleV2 ty)
   | .rangeNext
+  | .sliceNext
   | .memSwap _ | .optionTake _ | .maybeUninitWrite _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
   | .manuallyDropNew ty | .manuallyDropIntoInner ty =>
@@ -850,6 +852,7 @@ noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
     discriminantTypesValidV2 callee &&
     castTypesValid callee &&
     assertConditionTypesValid callee &&
+    bodyIteratorUsesValidV2 callee &&
     callee.locals.all isSupportedV2LocalTy &&
     !bodyMixesRefsAndRawPtrsV2 callee &&
     bodyFakeAddressOfValidV2 callee &&

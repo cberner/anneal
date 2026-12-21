@@ -2444,6 +2444,12 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .rangeRev
               | .rangeIntoIter
               | .rangeNext
+              | .sliceIter
+              | .sliceIntoIter
+              | .sliceEnumerate
+              | .sliceZip
+              | .sliceChunksExact
+              | .sliceNext
               | .intTryFrom _ _ _ _
               | .tryBranchResult _ _ | .tryBranchOption _
               | .fromResidualResult _ _ | .fromResidualOption _

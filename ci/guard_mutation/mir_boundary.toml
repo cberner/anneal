@@ -280,10 +280,12 @@ target_module = "Trusted/MirSemantics/Boundary"
 description = "StubBodyStaticAdmittedV2 requires empty basicBlocks"
 anchor = """
     body.isExternal &&
+    bodyIteratorUsesValidV2 body &&
     body.basicBlocks.isEmpty &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&"""
 replacement = """
     body.isExternal &&
+    bodyIteratorUsesValidV2 body &&
     true &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&"""
 fixture_module = "BoundaryRefutations"
@@ -297,10 +299,12 @@ target_module = "Trusted/MirSemantics/Boundary"
 description = "StubBodyStaticAdmittedV2 requires signature-only locals"
 anchor = """
     body.isExternal &&
+    bodyIteratorUsesValidV2 body &&
     body.basicBlocks.isEmpty &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&"""
 replacement = """
     body.isExternal &&
+    bodyIteratorUsesValidV2 body &&
     body.basicBlocks.isEmpty &&
     true &&"""
 fixture_module = "BoundaryRefutations"
@@ -657,4 +661,34 @@ anchor = "  | .callIndirect _ _ _ _ _ _ => p.bodies.any (fun b => b.isUnsafe)"
 replacement = "  | .callIndirect _ _ _ _ _ _ => false"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_terminator_calls_unsafe_indirect"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "cursor_boundary_projection"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "MirBodyAdmittedV2 rejects cursor field projections"
+anchor = """
+    !bodyHasNestedRefSignatureV2 body &&
+    bodyIteratorUsesValidV2 body &&"""
+replacement = """
+    !bodyHasNestedRefSignatureV2 body &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_cursor_boundary_projection"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "cursor_boundary_stub"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "MirBodyAdmittedV2 rejects cursors in external signatures"
+anchor = """
+    body.isExternal &&
+    bodyIteratorUsesValidV2 body &&"""
+replacement = """
+    body.isExternal &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_cursor_boundary_stub"
 needs_wf_helper = false

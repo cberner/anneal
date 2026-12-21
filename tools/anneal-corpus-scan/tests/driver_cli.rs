@@ -1987,3 +1987,24 @@ pub fn narrow(n: u16) -> u16 { let mut s = 0; for i in 0..n { s ^= i; } s }
     }
     assert!(!get("narrow").direct_blockers.is_empty());
 }
+
+#[test]
+fn slice_iterator_contracts() {
+    let x = Ctx::new("slice_iters");
+    let rep = x.lib(
+        r#"
+pub fn shared(d: &[u64]) -> u64 { let mut s = 0; for x in d { s ^= *x; } s }
+pub fn mutable(d: &mut [u64]) { for x in d.iter_mut() { *x ^= 1; } }
+pub fn numbered(d: &mut [u64]) { for (i, x) in d.iter_mut().enumerate() { *x ^= i as u64; } }
+pub fn zipped(a: &mut [u64], b: &[u64]) { for (x, y) in a.iter_mut().zip(b) { *x ^= *y; } }
+pub fn chunks(d: &[u8]) -> usize { let mut n = 0; for c in d.chunks_exact(8) { n ^= c.len(); } n }
+pub fn escaping(d: &[u8]) -> core::slice::Iter<'_, u8> { d.iter() }
+"#,
+        &["-Cpanic=abort"],
+    );
+    let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
+    for n in ["shared", "mutable", "numbered", "zipped", "chunks"] {
+        assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
+    }
+    assert!(!get("escaping").direct_blockers.is_empty());
+}

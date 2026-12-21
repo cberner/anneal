@@ -2041,6 +2041,42 @@ reason = "tier1_candidate"
 note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
 
 [[excluded]]
+lean_ctor = "sliceIter"
+rust_variant = "SliceIter"
+reason = "tier1_candidate"
+note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceIntoIter"
+rust_variant = "SliceIntoIter"
+reason = "tier1_candidate"
+note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceEnumerate"
+rust_variant = "SliceEnumerate"
+reason = "tier1_candidate"
+note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceZip"
+rust_variant = "SliceZip"
+reason = "tier1_candidate"
+note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceChunksExact"
+rust_variant = "SliceChunksExact"
+reason = "tier1_candidate"
+note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceNext"
+rust_variant = "SliceNext"
+reason = "tier1_candidate"
+note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
+
+[[excluded]]
 lean_ctor = "numNextPowerOfTwo"
 rust_variant = "NumNextPowerOfTwo"
 reason = "tier1_candidate"

@@ -2893,6 +2893,48 @@ private theorem readPlaceV2_copy_subslice_any {bl : List MirTy}
         | error _ => intro h; cases h
         | ok ps => dsimp only; exact readPlaceV2_copy_ind_mp_frame
 
+/-- Reading one component of a partially moved iterator item cannot
+deinitialize its sibling, change a local, or write to memory. -/
+private theorem readOptionTupleFieldV2_copy_frame {l : List LocalSlot}
+    {m : MemoryState} {k : LocalId} {bt : MirTy} {slot : LocalSlot}
+    {info : List MirTy × FieldIdx × MirTy}
+    {t : MirTy} {o : Option Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : readOptionTupleFieldV2 l m false k bt slot info = .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  cases info with
+  | mk ts rest =>
+    cases rest with
+    | mk idx fTy =>
+      revert h
+      unfold readOptionTupleFieldV2
+      dsimp only
+      cases bt with
+      | option inner =>
+        cases inner with
+        | tuple parts =>
+          dsimp only
+          intro h
+          have h := ite_err_ok h
+          revert h
+          cases optionTupleFieldsV2 slot with
+          | none => intro h; cases h
+          | some fs =>
+            cases Trusted.MirSemantics.getElem? ts idx with
+            | none => intro h; cases h
+            | some ty =>
+              dsimp only
+              intro h
+              have h := ite_err_ok h
+              revert h
+              cases Trusted.MirSemantics.getElem? fs idx with
+              | none => intro h; cases h
+              | some value =>
+                cases value with
+                | none => intro h; cases h
+                | some v => intro h; cases h; exact ⟨rfl, rfl⟩
+        | _ => intro h; cases h
+      | _ => intro h; cases h
+
 private theorem readPlaceV2_copy_downcast_any {bl : List MirTy}
     {l : List LocalSlot} {m : MemoryState} {k : LocalId}
     {d : Nat} {rest : List ProjectionElem}
@@ -2913,35 +2955,47 @@ private theorem readPlaceV2_copy_downcast_any {bl : List MirTy}
       | dead => intro h; cases h
       | partialTuple _ | movedEnumDiscr _ =>
         dsimp only
-        intro h
-        have h := iteF_ok h
-        revert h
-        cases resolveIndexProjsV2 bl l m (.downcast d :: rest) <;>
-          (intro h; cases h)
+        cases optionTupleFieldV2 d rest with
+        | some info => exact readOptionTupleFieldV2_copy_frame
+        | none =>
+          dsimp only
+          intro h
+          have h := iteF_ok h
+          revert h
+          cases resolveIndexProjsV2 bl l m (.downcast d :: rest) <;>
+            (intro h; cases h)
       | immediate o' =>
         dsimp only
-        intro h
-        have h := iteF_ok h
-        revert h
-        cases resolveIndexProjsV2 bl l m (.downcast d :: rest) with
-        | error _ => intro h; cases h
-        | ok ps =>
+        cases optionTupleFieldV2 d rest with
+        | some info => exact readOptionTupleFieldV2_copy_frame
+        | none =>
           dsimp only
-          cases o' with
-          | none => intro h; cases h
-          | some v =>
+          intro h
+          have h := iteF_ok h
+          revert h
+          cases resolveIndexProjsV2 bl l m (.downcast d :: rest) with
+          | error _ => intro h; cases h
+          | ok ps =>
             dsimp only
-            cases projectValFieldV2 bt v ps with
-            | error _ => intro h; cases h
-            | ok r => cases r with | mk _ _ => dsimp only; intro h; cases iteF_ok h; exact ⟨rfl, rfl⟩
+            cases o' with
+            | none => intro h; cases h
+            | some v =>
+              dsimp only
+              cases projectValFieldV2 bt v ps with
+              | error _ => intro h; cases h
+              | ok r => cases r with | mk _ _ => dsimp only; intro h; cases iteF_ok h; exact ⟨rfl, rfl⟩
       | indirect mp =>
         dsimp only
-        intro h
-        have h := iteF_ok h
-        revert h
-        cases resolveIndexProjsV2 bl l m (.downcast d :: rest) with
-        | error _ => intro h; cases h
-        | ok ps => dsimp only; exact readPlaceV2_copy_ind_mp_frame
+        cases optionTupleFieldV2 d rest with
+        | some info => exact readOptionTupleFieldV2_copy_frame
+        | none =>
+          dsimp only
+          intro h
+          have h := iteF_ok h
+          revert h
+          cases resolveIndexProjsV2 bl l m (.downcast d :: rest) with
+          | error _ => intro h; cases h
+          | ok ps => dsimp only; exact readPlaceV2_copy_ind_mp_frame
 
 private theorem readPlaceV2_copy_index_any {bl : List MirTy}
     {l : List LocalSlot} {m : MemoryState} {k : LocalId}

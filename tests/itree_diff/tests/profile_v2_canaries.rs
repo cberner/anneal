@@ -312,3 +312,51 @@ fn captured_range_loops_terminate() {
         "def q : Query := { args := [.scalar ⟨.isize, false, BitVec.ofNat 128 2⟩] }\n",
     );
 }
+
+#[test]
+fn captured_slice_loops_terminate() {
+    check_iterator_termination(
+        r#"
+        pub fn a(d: &[u64]) -> u64 { let mut s = 0; for x in d { s ^= *x; } s }
+        pub fn b(d: &[u64]) -> u64 {
+            let mut s = 0;
+            for (i, x) in d.iter().enumerate() { s ^= *x ^ (i as u64); }
+            s
+        }
+        pub fn c(d: &mut [u64]) { for x in d.iter_mut() { *x ^= 1; } }
+        pub fn e(d: &mut [u64]) { for (i, x) in d.iter_mut().enumerate() { *x ^= i as u64; } }
+        pub fn f(a: &mut [u64], b: &[u64]) { for (x, y) in a.iter_mut().zip(b) { *x ^= *y; } }
+        pub fn g(d: &[u8]) -> usize {
+            let mut n = 0;
+            for c in d.chunks_exact(8) { n ^= c.len(); }
+            n
+        }
+        "#,
+        &[
+            ("a", "q", "result 3"),
+            ("b", "q", "result 2"),
+            ("c", "q", "written 0 3"),
+            ("e", "q", "written 1 3"),
+            ("f", "zipped", "written 0 2"),
+            ("g", "chunks", "result 8"),
+        ],
+        r#"
+def bytes (id : Nat) : Allocation :=
+  { allocId := id, alignLog2 := 3, mutability := .mut,
+    bytes := [.init 1 none] ++ List.replicate 7 (.init 0 none) ++
+             [.init 2 none] ++ List.replicate 7 (.init 0 none) }
+def written (lo hi : UInt8) (out : Out) : Bool :=
+  match out.callerMem.allocations.find? (fun a => a.allocId == 1) with
+  | some a =>
+    match a.bytes, a.bytes.drop 8 with
+    | AllocByte.init x _ :: _, AllocByte.init y _ :: _ => x == lo && y == hi
+    | _, _ => false
+  | none => false
+def slice (id : Nat) (n : UInt64) : Val := .slicePtr ⟨some id, 0, .isize⟩ n
+def q : Query := { args := [slice 1 2], callerMem := ⟨[bytes 1]⟩ }
+def zipped : Query :=
+  { args := [slice 1 2, slice 2 1], callerMem := ⟨[bytes 1, bytes 2]⟩ }
+def chunks : Query := { args := [slice 1 11], callerMem := ⟨[bytes 1]⟩ }
+"#,
+    );
+}

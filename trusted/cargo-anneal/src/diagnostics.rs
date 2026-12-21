@@ -662,24 +662,58 @@ fn summarize_lean_errors(detail: &str) -> Option<String> {
     } else {
         String::new()
     };
-    let tail = if let Some(mismatch) = profile_mismatch {
-        mismatch
+    let (tail, proof_edit) = if let Some(mismatch) = profile_mismatch {
+        (mismatch, false)
     } else if full_data.contains("Not a definitional equality")
         || full_data.contains("Type mismatch")
         || (first_file != "Expected.lean" && full_data.contains("type mismatch"))
     {
-        " Check that the Rust body satisfies `Spec` and that indices/types in `Proof.lean` match \
-         `Captured.program`."
+        (
+            " Check that the Rust body satisfies `Spec` and that indices/types in `Proof.lean` \
+             match `Captured.program`.",
+            true,
+        )
     } else if full_data.contains("don't know how to synthesize placeholder")
         || full_data.contains("unsolved goals")
     {
-        " Complete the remaining proof goal(s) in `Proof.lean` (or run `cargo anneal skill \
-         --example` for a worked `Proof.lean` template)."
+        (
+            " Complete the remaining proof goal(s) in `Proof.lean` (or run `cargo anneal skill \
+             --example` for a worked `Proof.lean` template).",
+            true,
+        )
     } else {
-        ""
+        ("", false)
     };
-    Some(format!("{first}{extra}.{tail}"))
+    // Full `verify` re-exports, rebuilds and kernel-replays every declaration
+    // the proof reaches, bundled `Anneal.*` modules included, on every run.
+    // Point an author who is editing a proof at the dev-only loop.
+    let spec_or_generated = first_file == "Spec.lean"
+        || first_file.starts_with("Spec/")
+        || first_file == "Expected.lean";
+    let fast_loop = if proof_edit && !spec_or_generated { FAST_CHECK_LOOP } else { "" };
+    Some(format!("{first}{extra}.{tail}{fast_loop}"))
 }
+
+/// [`hint_for_failure`] for a run with taints `taint_reasons`. A run that is
+/// already `--fast-check` gets no advice to re-run with it.
+pub fn hint_for_run(
+    status: &str,
+    phase: &str,
+    detail: &str,
+    taint_reasons: &[&str],
+) -> Option<String> {
+    let hint = hint_for_failure(status, phase, detail)?;
+    if taint_reasons.contains(&"fast_check_dev_mode") {
+        Some(hint.replace(FAST_CHECK_LOOP, ""))
+    } else {
+        Some(hint)
+    }
+}
+
+/// Appended to hints for an authored proof that failed to elaborate.
+const FAST_CHECK_LOOP: &str = " While editing the proof, re-run with `--fast-check`: it \
+     elaborates with kernel checking but skips stage [6/6] replay and the target audit, so it is \
+     much faster, and it never issues a receipt. Run `verify` without it once the proof checks.";
 
 #[cfg(test)]
 mod tests {
@@ -859,6 +893,38 @@ mod tests {
         assert!(hint.contains("Not a definitional equality"), "{hint}");
         assert!(hint.contains("Captured.program"), "{hint}");
         assert!(!hint.contains("Some("), "{hint}");
+        assert!(hint.contains("--fast-check"), "{hint}");
+    }
+
+    #[test]
+    fn points_proof_edits_at_fast_check() {
+        let unsolved = "Lean exited with status 1: stdout:\n\
+            {\"severity\":\"error\",\"fileName\":\"/work/in/Proof.lean\",\"pos\":{\"line\":22,\
+            \"column\":35},\"data\":\"unsolved goals\\nx : U64\\n⊢ shr x 32 = shr x 33\"}";
+        let hint = hint_for_failure("proof_failed", "audit", unsolved).unwrap();
+        assert!(hint.contains("Proof.lean:22:35"), "{hint}");
+        assert!(hint.contains("remaining proof goal"), "{hint}");
+        assert!(hint.contains("--fast-check"), "{hint}");
+        assert!(hint.contains("without it"), "{hint}");
+
+        let spec = "Lean exited with status 1: stdout:\n\
+            {\"severity\":\"error\",\"fileName\":\"/work/in/Spec.lean\",\"pos\":{\"line\":3,\
+            \"column\":0},\"data\":\"unsolved goals\\n⊢ False\"}";
+        let hint = hint_for_failure("proof_failed", "audit", spec).unwrap();
+        assert!(!hint.contains("--fast-check"), "{hint}");
+
+        let other = "Lean exited with status 1: stdout:\n\
+            {\"severity\":\"error\",\"fileName\":\"/work/in/Proof.lean\",\"pos\":{\"line\":1,\
+            \"column\":0},\"data\":\"unknown module prefix 'Foo'\"}";
+        let hint = hint_for_failure("proof_failed", "audit", other).unwrap();
+        assert!(!hint.contains("--fast-check"), "{hint}");
+
+        let normal = super::hint_for_run("proof_failed", "audit", unsolved, &[]).unwrap();
+        assert!(normal.contains("--fast-check"), "{normal}");
+        let fast = super::hint_for_run("proof_failed", "audit", unsolved, &["fast_check_dev_mode"])
+            .unwrap();
+        assert!(fast.contains("remaining proof goal"), "{fast}");
+        assert!(!fast.contains("--fast-check"), "{fast}");
     }
 
     #[test]

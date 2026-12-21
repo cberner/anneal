@@ -8508,7 +8508,8 @@ fn emit_failure_with_code<Out: std::io::Write, ErrOut: std::io::Write>(
     let mut final_detail = detail.to_owned();
     let mut final_code = code;
     let mut receipt_display: Option<&str> = None;
-    let mut hint = diagnostics::hint_for_failure(final_status, final_phase, &final_detail);
+    let mut hint =
+        diagnostics::hint_for_run(final_status, final_phase, &final_detail, taint_reasons);
     let effective_reason =
         if final_status == "proof_failed" && final_phase == "audit" { reason } else { None };
 
@@ -8536,7 +8537,12 @@ fn emit_failure_with_code<Out: std::io::Write, ErrOut: std::io::Write>(
                 final_phase = "receipt-out";
                 final_detail = format!("{final_detail}; {ro_err}");
                 final_code = 2;
-                hint = diagnostics::hint_for_failure(final_status, final_phase, &final_detail);
+                hint = diagnostics::hint_for_run(
+                    final_status,
+                    final_phase,
+                    &final_detail,
+                    taint_reasons,
+                );
                 serialized = serde_json::to_string(&FailureReceipt {
                     schema_version: RECEIPT_SCHEMA_VERSION,
                     taint_reasons,
@@ -9157,8 +9163,12 @@ fn execute_single_unit_with_guard<Out: std::io::Write + Send, ErrOut: std::io::W
             } else {
                 timing_sidecar_out.as_ref()
             };
-            let hint =
-                diagnostics::hint_for_failure(failure.status, failure.phase, &failure.detail);
+            let hint = diagnostics::hint_for_run(
+                failure.status,
+                failure.phase,
+                &failure.detail,
+                taint_reasons,
+            );
             let receipt_artifacts =
                 if failure.suppress_retention { unretained_artifacts } else { Some(artifacts) };
             let serialized = serde_json::to_string(&FailureReceipt {

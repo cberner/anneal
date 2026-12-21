@@ -48,6 +48,14 @@ Before decomposing a proof, verify the toolchain actually captures the target:
 3. Diagnose **Day-2 Rust bugs** first (`cargo-anneal` Step 0): if
    `Expected.lean` reveals a missing guard or bad branch in Rust, fix Rust or
    escalate the spec mismatch before tuning tactics.
+4. Iterate on `Proof.lean` with `cargo anneal verify ... --fast-check`, then
+   run `cargo anneal verify` without it once the proof checks. Full `verify`
+   re-exports, rebuilds, and kernel-replays every declaration the proof
+   reaches, including those of bundled `Anneal.*` modules, on every run, so a
+   proof that imports `Anneal.FixedWidth.Exec` takes close to two minutes per
+   edit. `--fast-check` captures, admits, and elaborates with kernel checking
+   on, but skips stage `[6/6]` replay and the target audit; it prints
+   `TAINTED`, exits `3` even when the proof checks, and never writes a receipt.
 
 ## Step 2: Choose the right proof architecture
 

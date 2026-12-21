@@ -20,6 +20,7 @@ public import Anneal.MirSymExec.V2.Canaries.PointersAndSlices
 public import Anneal.MirSymExec.V2.Canaries.GetU64
 public import Anneal.MirSymExec.V2.Canaries.LoopsAndCuts
 public import Anneal.MirSymExec.V2.Canaries.FailureReasons
+public import Anneal.MirSymExec.V2.Canaries.Xxh3Mixers
 
 /-!
 # Canaries for `Anneal.MirSymExec.V2`
@@ -54,4 +55,7 @@ preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
 9. `Anneal.MirSymExec.V2.Canaries.FailureReasons` — the reason a failed run
    reports (fuel position, dead or uninitialized operands, uncut calls) and
    `SymExecOkV2`.
+10. `Anneal.MirSymExec.V2.Canaries.Xxh3Mixers` — xxh3's avalanche step
+    against a one-line `Anneal.FixedWidth` specification, and the pieces of
+    the 64x64 -> 128 multiply.
 -/

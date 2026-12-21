@@ -18,6 +18,7 @@ public import Trusted.MirAst
 public import Trusted.MirSemantics
 public import Anneal.Simd.Layout
 public import Anneal.Core.BitVecMirBridge
+public import Anneal.NatBitwise
 
 /-!
 # Integer x86 register kernels
@@ -38,6 +39,10 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.Core
 @[expose] noncomputable def lane (x : BitVec 64) : Val :=
   .scalar (bvToScalar .i64 true x)
 
+theorem laneBits (x : BitVec 64) :
+    (bvToScalar .i64 true x).bits.toNat = x.toNat :=
+  toNat_bvZeroExtend_of_le (by decide : 64 ≤ 128) x
+
 @[expose] def vectorTy (wide : Bool) : MirTy :=
   if wide then m512iTy else m256iTy
 
@@ -55,10 +60,10 @@ private theorem allLanes :
     rw [checkVal_bvToScalar .i64 true x, allLanes xs]
     rfl
 
-private theorem mappedLength :
-    ∀ xs : List (BitVec 64), (xs.map lane).length = xs.length
+private theorem mappedLength {α : Type} (f : BitVec 64 → α) :
+    ∀ xs : List (BitVec 64), (xs.map f).length = xs.length
   | [] => rfl
-  | _ :: xs => congrArg Nat.succ (mappedLength xs)
+  | _ :: xs => congrArg Nat.succ (mappedLength f xs)
 
 theorem packValid {wide : Bool} {xs : List (BitVec 64)}
     (h : xs.length = width wide) :
@@ -72,34 +77,36 @@ theorem packValid {wide : Bool} {xs : List (BitVec 64)}
 def Vector (wide : Bool) (v : Val) : Prop :=
   ∃ xs : List (BitVec 64), xs.length = width wide ∧ v = pack xs
 
-private theorem zipPreserves (f : Val → Val → Except FaultKind Val)
-    (hf : ∀ x y, ∃ z, f (lane x) (lane y) = .ok (lane z)) :
+/-- The dispatcher pairs corresponding lanes. Establish the exact result
+and its length together so the safety proofs need no separate induction. -/
+private theorem zipExact (f : Val → Val → Except FaultKind Val)
+    (g : BitVec 64 → BitVec 64 → BitVec 64)
+    (hf : ∀ x y, f (lane x) (lane y) = .ok (lane (g x y))) :
     ∀ xs ys : List (BitVec 64), xs.length = ys.length →
-      ∃ zs : List (BitVec 64), zs.length = xs.length ∧
-        simdZipLanesV2 f (xs.map lane) (ys.map lane) = .ok (zs.map lane)
-  | [], [], _ => ⟨[], rfl, rfl⟩
+      (List.zipWith g xs ys).length = xs.length ∧
+      simdZipLanesV2 f (xs.map lane) (ys.map lane) =
+        .ok ((List.zipWith g xs ys).map lane)
+  | [], [], _ => ⟨rfl, rfl⟩
   | [], _ :: _, h => by cases h
   | _ :: _, [], h => by cases h
   | x :: xs, y :: ys, h => by
-    let ⟨z, hz⟩ := hf x y
-    let ⟨zs, hl, hv⟩ := zipPreserves f hf xs ys (Nat.succ.inj h)
-    refine ⟨z :: zs, congrArg Nat.succ hl, ?_⟩
+    let ⟨hl, hv⟩ := zipExact f g hf xs ys (Nat.succ.inj h)
+    refine ⟨congrArg Nat.succ hl, ?_⟩
     change simdZipLanesV2 f (lane x :: xs.map lane) (lane y :: ys.map lane) = _
-    rw [simdZipLanesV2, hz]
+    rw [simdZipLanesV2, hf]
     dsimp only
     rw [hv]
     rfl
 
 private theorem addLane (x y : BitVec 64) :
-    ∃ z, simdLaneBinOpV2 .add .i64 true (lane x) (lane y) = .ok (lane z) := by
-  refine ⟨x + y, ?_⟩
+    simdLaneBinOpV2 .add .i64 true (lane x) (lane y) = .ok (lane (x + y)) := by
   unfold simdLaneBinOpV2 lane
   rw [evalBinOp_add_eq_add .i64 true x y]
   rfl
 
 private theorem xorLane (x y : BitVec 64) :
-    ∃ z, simdLaneBinOpV2 .bitXor .i64 true (lane x) (lane y) = .ok (lane z) := by
-  refine ⟨Anneal.BitVec.xor x y, ?_⟩
+    simdLaneBinOpV2 .bitXor .i64 true (lane x) (lane y) =
+      .ok (lane (Anneal.BitVec.xor x y)) := by
   unfold simdLaneBinOpV2 lane
   rw [evalBinOp_bitXor_eq_xor .i64 true x y]
   rfl
@@ -115,16 +122,15 @@ def Returns (b : Bool) (result : Except FaultKind Val) : Prop :=
 
 private theorem lanewise {b : Bool} (op : BinOp)
     (hcmp : simdBinOpIsComparison op = false)
-    (hf : ∀ x y, ∃ z, simdLaneBinOpV2 op .i64 true (lane x) (lane y) = .ok (lane z))
-    {a c : Val} (ha : Vector b a) (hc : Vector b c) :
-    Returns b (execSimdLanewiseV2 op (vectorTy b)
-      [(vectorTy b, a), (vectorTy b, c)] (vectorTy b)) := by
-  let ⟨xs, hx, ha'⟩ := ha
-  subst a
-  let ⟨ys, hy, hc'⟩ := hc
-  subst c
-  let ⟨zs, hl, hz⟩ := zipPreserves _ hf xs ys (hx.trans hy.symm)
-  refine ⟨pack zs, ?_, zs, hl.trans hx, rfl⟩
+    (g : BitVec 64 → BitVec 64 → BitVec 64)
+    (hf : ∀ x y, simdLaneBinOpV2 op .i64 true (lane x) (lane y) = .ok (lane (g x y)))
+    {xs ys : List (BitVec 64)} (hx : xs.length = width b) (hy : ys.length = width b) :
+    (List.zipWith g xs ys).length = width b ∧
+    execSimdLanewiseV2 op (vectorTy b)
+      [(vectorTy b, pack xs), (vectorTy b, pack ys)] (vectorTy b) =
+        .ok (pack (List.zipWith g xs ys)) := by
+  let ⟨hl, hz⟩ := zipExact _ g hf xs ys (hx.trans hy.symm)
+  refine ⟨hl.trans hx, ?_⟩
   have h :
       (if false || !checkValV2 (pack xs) (vectorTy b) ||
           !checkValV2 (pack ys) (vectorTy b) then
@@ -133,7 +139,7 @@ private theorem lanewise {b : Bool} (op : BinOp)
         match simdZipLanesV2 (simdLaneBinOpV2 op .i64 true)
             (xs.map lane) (ys.map lane) with
         | .error k => .error k
-        | .ok vs => .ok (Val.array vs)) = Except.ok (pack zs) := by
+        | .ok vs => .ok (Val.array vs)) = Except.ok (pack (List.zipWith g xs ys)) := by
     rw [packValid hx, packValid hy, hz]
     rfl
   cases b with
@@ -150,29 +156,59 @@ private theorem lanewise {b : Bool} (op : BinOp)
     rw [hcmp]
     exact h
 
+theorem addPacked (b : Bool) (xs ys : List (BitVec 64))
+    (hx : xs.length = width b) (hy : ys.length = width b) :
+    binary b (.simdAdd (vectorTy b)) (pack xs) (pack ys) =
+      .ok (pack (List.zipWith (fun x y => x + y) xs ys)) :=
+  (lanewise .add rfl (fun x y => x + y) addLane hx hy).2
+
+theorem xorPacked (b : Bool) (xs ys : List (BitVec 64))
+    (hx : xs.length = width b) (hy : ys.length = width b) :
+    binary b (.simdXor (vectorTy b)) (pack xs) (pack ys) =
+      .ok (pack (List.zipWith Anneal.BitVec.xor xs ys)) :=
+  (lanewise .bitXor rfl Anneal.BitVec.xor xorLane hx hy).2
+
+private theorem returnsZip {b : Bool} (op : CoreCallOp)
+    (g : BitVec 64 → BitVec 64 → BitVec 64)
+    (h : ∀ xs ys : List (BitVec 64), xs.length = width b → ys.length = width b →
+      (List.zipWith g xs ys).length = width b ∧
+        binary b op (pack xs) (pack ys) = .ok (pack (List.zipWith g xs ys)))
+    {a c : Val} (ha : Vector b a) (hc : Vector b c) : Returns b (binary b op a c) := by
+  let ⟨xs, hx, ha'⟩ := ha
+  subst a
+  let ⟨ys, hy, hc'⟩ := hc
+  subst c
+  let ⟨hl, hz⟩ := h xs ys hx hy
+  exact ⟨_, hz, _, hl, rfl⟩
+
 theorem add {b : Bool} {a c : Val} (ha : Vector b a) (hc : Vector b c) :
     Returns b (binary b (.simdAdd (vectorTy b)) a c) :=
-  lanewise .add rfl addLane ha hc
+  returnsZip _ (fun x y => x + y)
+    (fun _ _ => lanewise .add rfl (fun x y => x + y) addLane) ha hc
 
 theorem xor {b : Bool} {a c : Val} (ha : Vector b a) (hc : Vector b c) :
     Returns b (binary b (.simdXor (vectorTy b)) a c) :=
-  lanewise .bitXor rfl xorLane ha hc
+  returnsZip _ Anneal.BitVec.xor
+    (fun _ _ => lanewise .bitXor rfl Anneal.BitVec.xor xorLane) ha hc
 
 private theorem x86Lane_is_lane (n : Nat) :
     x86Lane n = lane (BitVec.ofNat 64 n) := rfl
 
-private theorem shiftPreserves (left : Bool) (imm : Nat) :
-    ∀ xs : List (BitVec 64), ∃ ys : List (BitVec 64),
-      ys.length = xs.length ∧ x86Shift left imm (xs.map lane) = .ok (ys.map lane)
-  | [] => ⟨[], rfl, rfl⟩
+/-- Logical shifts zero the entire lane for counts at least 64. -/
+@[expose] def shifted (left : Bool) (imm : Nat) (x : BitVec 64) : BitVec 64 :=
+  BitVec.ofNat 64 (if Nat.ble 64 imm then 0
+    else if left then Nat.shiftLeft x.toNat imm else Nat.shiftRight x.toNat imm)
+
+theorem shiftExact (left : Bool) (imm : Nat) :
+    ∀ xs : List (BitVec 64), x86Shift left imm (xs.map lane) =
+      .ok ((xs.map (shifted left imm)).map lane)
+  | [] => rfl
   | x :: xs => by
-    let ⟨ys, hl, hy⟩ := shiftPreserves left imm xs
-    change ∃ ys : List (BitVec 64), ys.length = (x :: xs).length ∧
-      x86Shift left imm (Val.scalar (bvToScalar .i64 true x) :: xs.map lane) = .ok (ys.map lane)
-    rw [x86Shift, hy]
+    change x86Shift left imm (.scalar (bvToScalar .i64 true x) :: xs.map lane) = _
+    rw [x86Shift, shiftExact left imm xs]
     dsimp only
-    rw [x86Lane_is_lane]
-    exact ⟨_ :: ys, congrArg Nat.succ hl, rfl⟩
+    rw [laneBits x]
+    rfl
 
 private theorem shufflePreserves (imm : Nat) :
     ∀ (n : Nat) (xs : List (BitVec 64)), xs.length = 2 * n →
@@ -199,21 +235,27 @@ private noncomputable def mulLane (a b : Val) : Except FaultKind Val :=
       Nat.land y.bits.toNat 4294967295))
   | _, _ => .error FaultKind.unsupported
 
+/-- Only the low dword of each input participates in the unsigned product. -/
+@[expose] def mulLow (x y : BitVec 64) : BitVec 64 :=
+  BitVec.ofNat 64 (Nat.mod x.toNat (Nat.pow 2 32) * Nat.mod y.toNat (Nat.pow 2 32))
+
 private theorem mulLane_ok (x y : BitVec 64) :
-    ∃ z, mulLane (lane x) (lane y) = .ok (lane z) := by
+    mulLane (lane x) (lane y) = .ok (lane (mulLow x y)) := by
   unfold mulLane lane
   dsimp only
-  rw [x86Lane_is_lane]
-  exact ⟨_, rfl⟩
+  rw [laneBits, laneBits]
+  unfold mulLow
+  rw [← Anneal.NatBitwise.land_two_pow_sub_one_eq_mod,
+    ← Anneal.NatBitwise.land_two_pow_sub_one_eq_mod]
+  rfl
 
-theorem mul {b : Bool} {a c : Val} (ha : Vector b a) (hc : Vector b c) :
-    Returns b (binary b (.x86MulEpu32 (vectorTy b)) a c) := by
-  let ⟨xs, hx, ha'⟩ := ha
-  subst a
-  let ⟨ys, hy, hc'⟩ := hc
-  subst c
-  let ⟨zs, hl, hz⟩ := zipPreserves _ mulLane_ok xs ys (hx.trans hy.symm)
-  refine ⟨pack zs, ?_, zs, hl.trans hx, rfl⟩
+private theorem mulExact (b : Bool) (xs ys : List (BitVec 64))
+    (hx : xs.length = width b) (hy : ys.length = width b) :
+    (List.zipWith mulLow xs ys).length = width b ∧
+    binary b (.x86MulEpu32 (vectorTy b)) (pack xs) (pack ys) =
+      .ok (pack (List.zipWith mulLow xs ys)) := by
+  let ⟨hl, hz⟩ := zipExact _ mulLow mulLane_ok xs ys (hx.trans hy.symm)
+  refine ⟨hl.trans hx, ?_⟩
   have h :
       (if false || !(checkValV2 (pack xs) (vectorTy b) &&
           (checkValV2 (pack ys) (vectorTy b) && true)) then
@@ -221,10 +263,20 @@ theorem mul {b : Bool} {a c : Val} (ha : Vector b a) (hc : Vector b c) :
       else
         match simdZipLanesV2 mulLane (xs.map lane) (ys.map lane) with
         | .ok vs => .ok (Val.array vs)
-        | .error k => .error k) = Except.ok (pack zs) := by
+        | .error k => .error k) = Except.ok (pack (List.zipWith mulLow xs ys)) := by
     rw [packValid hx, packValid hy, hz]
     rfl
   cases b <;> exact h
+
+theorem mulPacked (b : Bool) (xs ys : List (BitVec 64))
+    (hx : xs.length = width b) (hy : ys.length = width b) :
+    binary b (.x86MulEpu32 (vectorTy b)) (pack xs) (pack ys) =
+      .ok (pack (List.zipWith mulLow xs ys)) :=
+  (mulExact b xs ys hx hy).2
+
+theorem mul {b : Bool} {a c : Val} (ha : Vector b a) (hc : Vector b c) :
+    Returns b (binary b (.x86MulEpu32 (vectorTy b)) a c) :=
+  returnsZip _ mulLow (mulExact b) ha hc
 
 inductive ImmediateOp where
   | shuffle
@@ -240,28 +292,20 @@ inductive ImmediateOp where
     | .left => .x86SlliEpi64 ty imm
   execCoreCallOp MemoryState.empty instr [(ty, a)] ty
 
-private noncomputable def evalImmediate (op : ImmediateOp) (imm : Nat) :
+@[expose] noncomputable def evalImmediate (op : ImmediateOp) (imm : Nat) :
     List Val → Except FaultKind (List Val) :=
   match op with
   | .shuffle => x86Shuffle imm
   | .right => x86Shift false imm
   | .left => x86Shift true imm
 
-theorem immediate {b : Bool} {a : Val} (op : ImmediateOp) (imm : Nat)
-    (hi : Nat.blt imm 256 = true) (ha : Vector b a) :
-    Returns b (unary b op imm a) := by
-  let ⟨xs, hx, ha'⟩ := ha
-  subst a
-  have he : ∃ ys : List (BitVec 64), ys.length = xs.length ∧
-      evalImmediate op imm (xs.map lane) = .ok (ys.map lane) := by
-    cases op with
-    | shuffle =>
-      have hw : width b = 2 * (if b then 4 else 2) := by cases b <;> rfl
-      exact shufflePreserves imm _ xs (hx.trans hw)
-    | right => exact shiftPreserves false imm xs
-    | left => exact shiftPreserves true imm xs
-  let ⟨ys, hl, hy⟩ := he
-  refine ⟨pack ys, ?_, ys, hl.trans hx, rfl⟩
+/-- Lift the lane computation into the typed call, checking the vector
+width and the immediate bound at the same time. -/
+theorem unaryPacked (b : Bool) (op : ImmediateOp) (imm : Nat)
+    (xs ys : List (BitVec 64)) (hx : xs.length = width b)
+    (hi : Nat.blt imm 256 = true)
+    (hy : evalImmediate op imm (xs.map lane) = .ok (ys.map lane)) :
+    unary b op imm (pack xs) = .ok (pack ys) := by
   have h :
       (if false || !(checkValV2 (pack xs) (vectorTy b) && true) then
         Except.error FaultKind.unsupported
@@ -275,54 +319,85 @@ theorem immediate {b : Bool} {a : Val} (op : ImmediateOp) (imm : Nat)
     rfl
   cases b <;> cases op <;> exact h
 
+theorem immediate {b : Bool} {a : Val} (op : ImmediateOp) (imm : Nat)
+    (hi : Nat.blt imm 256 = true) (ha : Vector b a) :
+    Returns b (unary b op imm a) := by
+  let ⟨xs, hx, ha'⟩ := ha
+  subst a
+  have he : ∃ ys : List (BitVec 64), ys.length = xs.length ∧
+      evalImmediate op imm (xs.map lane) = .ok (ys.map lane) := by
+    cases op with
+    | shuffle =>
+      have hw : width b = 2 * (if b then 4 else 2) := by cases b <;> rfl
+      exact shufflePreserves imm _ xs (hx.trans hw)
+    | right =>
+      exact ⟨_, mappedLength (shifted false imm) xs, shiftExact false imm xs⟩
+    | left =>
+      exact ⟨_, mappedLength (shifted true imm) xs, shiftExact true imm xs⟩
+  let ⟨ys, hl, hy⟩ := he
+  refine ⟨pack ys, ?_, ys, hl.trans hx, rfl⟩
+  exact unaryPacked b op imm xs ys hx hi hy
+
 @[expose] noncomputable def prime (b : Bool) : Except FaultKind Val :=
   execCoreCallOp MemoryState.empty (.x86Set1Epi32 (vectorTy b))
     [(.int .i32 true, .scalar (bvToScalar .i32 true (BitVec.ofNat 32 0x9E3779B1)))] (vectorTy b)
 
+theorem primePacked (b : Bool) :
+    prime b = .ok (pack (List.replicate (width b) (BitVec.ofNat 64 0x9E3779B19E3779B1))) := by
+  cases b <;> rfl
+
 theorem prime_ok (b : Bool) : Returns b (prime b) := by
   let xs := List.replicate (width b) (BitVec.ofNat 64 0x9E3779B19E3779B1)
-  refine ⟨pack xs, ?_, xs, ?_, rfl⟩ <;> cases b <;> rfl
+  refine ⟨pack xs, primePacked b, xs, ?_, rfl⟩
+  cases b <;> rfl
 
 @[expose] noncomputable def seedVector (b : Bool) (neg seed : BitVec 64) :
     Except FaultKind Val :=
   let n := (MirTy.int .i64 true, lane neg)
   let s := (MirTy.int .i64 true, lane seed)
   execCoreCallOp MemoryState.empty (.x86SetEpi64 (vectorTy b))
-    (if b then [n,s,n,s,n,s,n,s] else [n,s,n,s]) (vectorTy b)
+    (if b then [n, s, n, s, n, s, n, s] else [n, s, n, s]) (vectorTy b)
+
+/-- The constructors receive the highest lane first. -/
+@[expose] def seedLanes (b : Bool) (neg seed : BitVec 64) : List (BitVec 64) :=
+  if b then [seed, neg, seed, neg, seed, neg, seed, neg] else [seed, neg, seed, neg]
+
+theorem seedPacked (b : Bool) (neg seed : BitVec 64) :
+    seedVector b neg seed = .ok (pack (seedLanes b neg seed)) := by
+  let xs := seedLanes b neg seed
+  have n := checkVal_bvToScalar .i64 true neg
+  have s := checkVal_bvToScalar .i64 true seed
+  have hn : checkValV2 (lane neg) (.int .i64 true) = true := n
+  have hs : checkValV2 (lane seed) (.int .i64 true) = true := s
+  let negArg := (MirTy.int .i64 true, lane neg)
+  let seedArg := (MirTy.int .i64 true, lane seed)
+  let args := [negArg, seedArg, negArg, seedArg]
+  have hargs : (if b then args ++ args else args).all
+      (fun p => checkValV2 p.2 p.1) = true := by
+    cases b with
+    | false =>
+      change args.all (fun p => checkValV2 p.2 p.1) = true
+      dsimp only [List.all, args, negArg, seedArg]
+      rw [hn, hs]
+      rfl
+    | true =>
+      change [negArg, seedArg, negArg, seedArg, negArg, seedArg, negArg, seedArg].all
+        (fun p => checkValV2 p.2 p.1) = true
+      dsimp only [List.all, negArg, seedArg]
+      rw [hn, hs]
+      rfl
+  have h :
+      (if false || !(if b then args ++ args else args).all
+          (fun p => checkValV2 p.2 p.1) then
+        Except.error FaultKind.unsupported
+      else Except.ok (pack xs)) = Except.ok (pack xs) := by
+    rw [hargs]
+    rfl
+  cases b <;> exact h
 
 theorem seed_ok (b : Bool) (neg seed : BitVec 64) : Returns b (seedVector b neg seed) := by
-  let xs := if b then [seed,neg,seed,neg,seed,neg,seed,neg] else [seed,neg,seed,neg]
-  refine ⟨pack xs, ?_, xs, ?_, rfl⟩
-  · have n := checkVal_bvToScalar .i64 true neg
-    have s := checkVal_bvToScalar .i64 true seed
-    have hn : checkValV2 (lane neg) (.int .i64 true) = true := n
-    have hs : checkValV2 (lane seed) (.int .i64 true) = true := s
-    let negArg := (MirTy.int .i64 true, lane neg)
-    let seedArg := (MirTy.int .i64 true, lane seed)
-    let args := [negArg, seedArg, negArg, seedArg]
-    have hargs : (if b then args ++ args else args).all
-        (fun p => checkValV2 p.2 p.1) = true := by
-      cases b with
-      | false =>
-        change args.all (fun p => checkValV2 p.2 p.1) = true
-        dsimp only [List.all, args, negArg, seedArg]
-        rw [hn, hs]
-        rfl
-      | true =>
-        change [negArg, seedArg, negArg, seedArg, negArg, seedArg, negArg, seedArg].all
-          (fun p => checkValV2 p.2 p.1) = true
-        dsimp only [List.all, negArg, seedArg]
-        rw [hn, hs]
-        rfl
-    have h :
-        (if false || !(if b then args ++ args else args).all
-            (fun p => checkValV2 p.2 p.1) then
-          Except.error FaultKind.unsupported
-        else Except.ok (pack xs)) = Except.ok (pack xs) := by
-      rw [hargs]
-      rfl
-    cases b <;> exact h
-  · cases b <;> rfl
+  refine ⟨_, seedPacked b neg seed, seedLanes b neg seed, ?_, rfl⟩
+  cases b <;> rfl
 
 private theorem bind_ok {b : Bool} {r : Except FaultKind Val}
     {f : Val → Except FaultKind Val}

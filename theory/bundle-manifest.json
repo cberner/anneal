@@ -365,6 +365,15 @@
       "path": "theory/Anneal/SetterExecV2.lean"
     },
     {
+      "path": "theory/Anneal/Simd/Layout.lean"
+    },
+    {
+      "path": "theory/Anneal/Simd/X86.lean"
+    },
+    {
+      "path": "theory/Anneal/Simd/X86Exact.lean"
+    },
+    {
       "path": "theory/Anneal/SpineForce.lean"
     },
     {

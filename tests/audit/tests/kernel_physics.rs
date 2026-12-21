@@ -176,7 +176,9 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `521 -> 792`: the expanded manifest adds Stdlib, BitValidity, both
 ///   BitVec bridges, Word, WordProof and XXH3. The bundled census reports
 ///   271 additional splitters across the 33 new modules.
-const MAX_SPARSE_CASES_ON: usize = 792;
+/// - `792 -> 800`: bundling the exact x86 register proofs adds two
+///   splitters from Simd.Layout and six from Simd.X86.
+const MAX_SPARSE_CASES_ON: usize = 800;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

@@ -82,7 +82,7 @@ fn entry_conditions_outside_the_scalar_model_are_refused() {
         ),
         (
             "target_feature",
-            b"#[target_feature(enable = \"avx2\")]\n\
+            b"#[target_feature(enable = \"aes\")]\n\
               pub fn selected(value: u64) -> u64 { value }\n",
             "target-feature entry obligations are unsupported",
         ),
@@ -1250,4 +1250,43 @@ pub fn selected<'a>(r: Ref<'a, [u8]>, mid: usize) -> Ref<'a, [u8]> {
         status(&esc_out)
     );
     esc_cap.assert_no_capture_artifacts();
+}
+
+#[test]
+fn x86_entry_features_are_separate_from_unsafe_contracts() {
+    let ok = Capture::new(br#"
+        #[target_feature(enable = "avx2")]
+        pub fn selected(x: u64) -> u64 { x }
+        #[target_feature(enable = "avx512f")]
+        pub unsafe fn wider(x: u64) -> u64 { selected(x) }
+    "#);
+    let output = ok.command().arg("--scope=crate").output().unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let manifest = ok.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 2);
+    for (name, feature, safety) in [("selected", "avx2", false), ("wider", "avx512f", true)] {
+        let body = bodies.iter().find(|b|
+            b["identity"].as_str().unwrap().ends_with(name)).unwrap();
+        assert_eq!(body["target_feature"], feature);
+        assert_eq!(body["is_unsafe"], safety);
+    }
+    let lean = ok.lean_source();
+    assert!(lean.contains("targetFeature := .avx2"));
+    assert!(lean.contains("targetFeature := .avx512f"));
+
+    for caller in ["", "#[target_feature(enable = \"avx2\")]"] {
+        let src = format!(r#"
+            #[target_feature(enable = "avx512f")]
+            fn wide() {{}}
+            {caller}
+            pub fn selected() {{ unsafe {{ wide() }} }}
+        "#);
+        let bad = Capture::new(src.as_bytes());
+        let output = bad.command().arg("--scope=crate").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let failure = status(&output);
+        assert!(failure.to_string().contains("does not establish target-feature"), "{failure}");
+        bad.assert_no_capture_artifacts();
+    }
 }

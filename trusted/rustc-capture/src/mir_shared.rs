@@ -809,6 +809,38 @@ pub(crate) fn check_non_null_rvalue<'tcx>(
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L156-L214
 const ADMITTED_CODEGEN_FLAGS: CodegenFnAttrFlags = CodegenFnAttrFlags::COLD;
 
+/// "Implied target features have already been applied." Classify only
+/// explicit roots. The closed AVX-512F requirement includes AVX2 via
+/// `("avx512f", Stable, &["avx2", "fma", "f16c"])`. Never erase a forced
+/// feature or assume that an unknown root is implied.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L82-L87
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L115-L131
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/target_features.rs#L451
+pub(crate) fn x86_requirement(
+    tcx: TyCtxt<'_>,
+    def: DefId,
+) -> Result<Option<ir::X86Requirement>> {
+    use rustc_middle::middle::codegen_fn_attrs::TargetFeatureKind;
+    use ir::X86Requirement::{Avx2, Avx512f};
+    let attrs = tcx.codegen_fn_attrs(def);
+    if attrs.target_features.is_empty() && !attrs.safe_target_features {
+        return Ok(None);
+    }
+    let mut root = None;
+    for f in &attrs.target_features {
+        match (f.kind, f.name.as_str()) {
+            (TargetFeatureKind::Implied, _) => {}
+            (TargetFeatureKind::Enabled, "avx512f") => root = Some(Avx512f),
+            (TargetFeatureKind::Enabled, "avx2") => { root.get_or_insert(Avx2); }
+            _ => return Err("target-feature entry obligations are unsupported".into()),
+        }
+    }
+    if root.is_none() || tcx.sess.target.arch != rustc_target::spec::Arch::X86_64 {
+        return Err("target-feature entry obligations are unsupported".into());
+    }
+    Ok(root)
+}
+
 /// Refuse code-generation attributes whose effect the model does not state.
 ///
 /// `codegen_fn_attrs` combines an item's codegen attributes with the settings
@@ -831,7 +863,7 @@ pub(crate) fn codegen_attrs_for_def(
     def: DefId,
     allow_track_caller: bool,
 ) -> Result<()> {
-    codegen_attrs_for_def_with_options(tcx, def, allow_track_caller, false, false)
+    codegen_attrs_for_def_with_options(tcx, def, allow_track_caller, false, false, false)
 }
 
 pub(crate) fn codegen_attrs_for_def_with_options(
@@ -840,6 +872,7 @@ pub(crate) fn codegen_attrs_for_def_with_options(
     allow_track_caller: bool,
     is_stub: bool,
     allow_foreign_export_symbol: bool,
+    admit_target_feature: bool,
 ) -> Result<()> {
     let CodegenFnAttrs {
         flags,
@@ -860,21 +893,12 @@ pub(crate) fn codegen_attrs_for_def_with_options(
         objc_class,
         objc_selector,
     } = tcx.codegen_fn_attrs(def);
-    // Refuse `#[target_feature]` functions unless the caller is explicitly
-    // extracting an external stub (`is_stub = true`).
-    // `target_features` records "The `#[target_feature(enable = "...")]`
-    // attribute and the enabled features", and `safe_target_features` records
-    // "Whether the function was declared safe, but has target features". A safe
-    // function with target features has `HeaderSafety::SafeTargetFeatures`; the
-    // type system "treats this function as an unsafe function", and
-    // `FnHeader::safety` maps it to `Safety::Unsafe`. The signature safety read
-    // in `body` would therefore report `Unsafe`, capture would emit
-    // `isUnsafe := true`, and verification would assume `specs.safety` without
-    // modeling the hardware-feature entry obligation.
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L82-L87
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/hir.rs#L4668-L4673
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/hir.rs#L4708-L4713
-    if !is_stub && (!target_features.is_empty() || *safe_target_features) {
+    // Only the monomorphic Profile v2 path records the CPU requirement.
+    // Sysroot validation, generic families and foreign exports must still
+    // reject every feature. Stubs retain their explicit trust boundary.
+    if !is_stub && (!target_features.is_empty() || *safe_target_features)
+        && !admit_target_feature
+    {
         return Err("target-feature entry obligations are unsupported".into());
     }
     // `linkage` holds "The `#[linkage = "..."]` attribute on Rust-defined
@@ -897,8 +921,8 @@ pub(crate) fn codegen_attrs_for_def_with_options(
         ));
     }
     // Symbol and section attributes impose link-time obligations that neither
-    // the captured body nor `isUnsafe`, which `body` reads from the
-    // signature alone, records. The Reference requires `unsafe` on each:
+    // the captured body nor its `isUnsafe` flag records. The Reference
+    // requires `unsafe` on each:
     // `export_name` because "a symbol with a custom name may collide with
     // another symbol with the same name (or with a well-known symbol),
     // leading to undefined behavior", `no_mangle` (the `NO_MANGLE` flag

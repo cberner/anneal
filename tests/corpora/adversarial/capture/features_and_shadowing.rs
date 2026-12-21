@@ -113,7 +113,7 @@ pub fn placed(x: usize) -> usize {
 // === case: unmodeled_attr_target_feature ===
 //@ fail(capture): "target-feature entry obligations are unsupported"
 
-#[target_feature(enable = "avx2")]
+#[target_feature(enable = "aes")]
 pub fn simd(x: usize) -> usize {
     x
 }

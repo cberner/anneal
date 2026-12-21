@@ -225,11 +225,13 @@ description = "BodyStaticAdmittedV2 rejects incoherent recursive struct types"
 anchor = """
 noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) :
     Bool :=
-  programRecTysAdmittedV2 p && programVTablesAdmittedV2 p body"""
+  targetCallsAdmittedV2 p body && programRecTysAdmittedV2 p &&
+    programVTablesAdmittedV2 p body"""
 replacement = """
 noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) :
     Bool :=
-  true && programVTablesAdmittedV2 p body"""
+  targetCallsAdmittedV2 p body && true &&
+    programVTablesAdmittedV2 p body"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_rec_tys_admitted"
 needs_wf_helper = false

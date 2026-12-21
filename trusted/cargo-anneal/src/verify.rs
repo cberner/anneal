@@ -2488,6 +2488,7 @@ struct CaptureProgram {
 
 #[derive(Deserialize)]
 struct CapturedBodyMeta {
+    target_feature: Option<CapturedFeature>,
     arg_count: usize,
     identity: String,
     is_unsafe: bool,
@@ -2495,6 +2496,26 @@ struct CapturedBodyMeta {
     is_external: bool,
     #[serde(default)]
     abi: CapturedBodyAbi,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CapturedFeature {
+    Avx2,
+    Avx512f,
+}
+
+impl CapturedBodyMeta {
+    fn hardware_assumption(&self) -> Option<String> {
+        let feature = match self.target_feature.as_ref()? {
+            CapturedFeature::Avx2 => "avx2",
+            CapturedFeature::Avx512f => "avx512f",
+        };
+        Some(format!(
+            "entry to {} requires CPU support for {feature} and its implied features",
+            self.identity
+        ))
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -7606,6 +7627,9 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     if profile_v2 || profile_v3 || experimental {
         assumptions.push(semantics_assumption.to_owned());
     }
+    // Entry features are independent of safety specifications. In particular
+    // safe target-feature functions still need this disclosure.
+    assumptions.extend(manifest.program.bodies.iter().filter_map(CapturedBodyMeta::hardware_assumption));
     assumptions.push(lean_assumption.clone());
     assumptions.push("intact compiler and verification environment".to_owned());
     if !allowed_features.is_empty() {
@@ -11220,7 +11244,17 @@ mod tests {
                 }]
             }
         }"#;
-        assert!(parse_capture_receipt(schema5_u128).is_ok());
+        let plain = parse_capture_receipt(schema5_u128).unwrap();
+        assert!(plain.program.bodies[0].hardware_assumption().is_none());
+        let mut feature: Value = serde_json::from_slice(schema5_u128).unwrap();
+        for name in ["avx2", "avx512f"] {
+            feature["program"]["bodies"][0]["target_feature"] = json!(name);
+            let parsed = parse_capture_receipt(&serde_json::to_vec(&feature).unwrap()).unwrap();
+            let msg = parsed.program.bodies[0].hardware_assumption().unwrap();
+            assert!(msg.contains("demo::u128_const") && msg.contains(name));
+        }
+        feature["program"]["bodies"][0]["target_feature"] = json!("unknown");
+        assert!(parse_capture_receipt(&serde_json::to_vec(&feature).unwrap()).is_err());
 
         for missing_field in ["arg_count", "is_unsafe", "identity"] {
             let mut value: Value = serde_json::from_slice(schema5_u128).unwrap();

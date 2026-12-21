@@ -18,7 +18,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub use body::{Block, Body};
+pub use body::{Block, Body, X86Requirement};
 pub(crate) use body::{
     dead_local_ty, validate_local_tb_fragment, validate_local_ty_fragment,
     validate_local_tys_for_mode,

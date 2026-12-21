@@ -19,6 +19,9 @@
 //! 2. Loop bodies that index an array panic once the index passes its
 //!    length (`.aborted` in Lean under `-Cpanic=abort`, a panic in live
 //!    Miri).
+//! 3. One function steps a range by hand with `next` and reads and writes
+//!    its `start` and `end` fields, both directly and through a
+//!    `&mut Range<usize>`, which projects the fields of a range in memory.
 
 #![forbid(unsafe_code)]
 
@@ -102,27 +105,45 @@ probe_defs! {
         }
         a[0] * 100 + a[1] * 10 + a[2]
     }
+
+    pub fn range_fields(n: usize) -> usize {
+        let mut r = 0..n;
+        let mut s = 0;
+        while let Some(i) = r.next() {
+            s = s * 10 + i + 1;
+            if i == 0 {
+                r.end += 1;
+            }
+        }
+        r.start += 1;
+        let p = &mut r;
+        p.start += 2;
+        p.end += 3;
+        s * 100 + r.start * 10 + r.end
+    }
 }
 
 /// The core calls that the probes check; the functions' other core calls
 /// are not checked.
 const CHECKED_OPS: [&str; 2] = ["range_into_iter", "range_next"];
 
-/// One function of [`RANGE_LOOP_DEFS`], which returns a `usize` and holds
-/// `loops` `for` loops, each lowering to one `range_into_iter` and one
-/// `range_next` call.
+/// One function of [`RANGE_LOOP_DEFS`], which returns a `usize` and makes
+/// `into_iter` `range_into_iter` calls and `next` `range_next` calls (each
+/// `for` loop makes one of each).
 struct Func {
     name: &'static str,
-    loops: usize,
+    into_iter: usize,
+    next: usize,
 }
 
-const FUNCS: [Func; 6] = [
-    Func { name: "xor_upto", loops: 1 },
-    Func { name: "count_from2", loops: 1 },
-    Func { name: "count_to_max", loops: 1 },
-    Func { name: "nested", loops: 2 },
-    Func { name: "first_square_at_least", loops: 1 },
-    Func { name: "fill", loops: 1 },
+const FUNCS: [Func; 7] = [
+    Func { name: "xor_upto", into_iter: 1, next: 1 },
+    Func { name: "count_from2", into_iter: 1, next: 1 },
+    Func { name: "count_to_max", into_iter: 1, next: 1 },
+    Func { name: "nested", into_iter: 2, next: 2 },
+    Func { name: "first_square_at_least", into_iter: 1, next: 1 },
+    Func { name: "fill", into_iter: 1, next: 1 },
+    Func { name: "range_fields", into_iter: 0, next: 1 },
 ];
 
 /// What a probe's function does on its argument.
@@ -174,6 +195,9 @@ fn probes() -> Vec<Probe> {
     for n in [0, 2, 5, 10] {
         push("first_square_at_least", host::first_square_at_least, n);
     }
+    for n in 0..=3 {
+        push("range_fields", host::range_fields, n);
+    }
     probes
 }
 
@@ -197,6 +221,9 @@ fn range_loop_differential_probes_pass_live() {
         ("first_square_at_least_10", Outcome::Returns(99)),
         ("fill_2", Outcome::Returns(560)),
         ("fill_4", Outcome::Panics),
+        ("range_fields_0", Outcome::Returns(33)),
+        ("range_fields_2", Outcome::Returns(12366)),
+        ("range_fields_3", Outcome::Returns(123477)),
     ] {
         let probe = probes.iter().find(|p| p.id == id).expect("probe exists");
         assert_eq!(format!("{:?}", probe.outcome), format!("{expected:?}"), "host outcome of {id}");
@@ -217,7 +244,7 @@ fn range_loop_differential_probes_pass_live() {
     let compiled = env.capture_and_compile_v2(&cap_dir, "range_loop_v2", &src_path, &selected);
 
     // Every loop of every body lowers to one `into_iter` and one `next` call
-    // over `usize`.
+    // over `usize`, and `range_fields` calls `next` once.
     let cap_doc: Value =
         serde_json::from_slice(&fs::read(&compiled.capture_json).expect("read capture.json"))
             .expect("parse capture.json");
@@ -236,9 +263,9 @@ fn range_loop_differential_probes_pass_live() {
             .map(|blk| &blk["terminator"]["op"])
             .filter(|op| CHECKED_OPS.contains(&op["kind"].as_str().unwrap_or("")))
             .collect();
-        for kind in CHECKED_OPS {
+        for (kind, calls) in CHECKED_OPS.into_iter().zip([func.into_iter, func.next]) {
             let matching: Vec<&&Value> = ops.iter().filter(|op| op["kind"] == kind).collect();
-            assert_eq!(matching.len(), func.loops, "{}: {kind} calls", func.name);
+            assert_eq!(matching.len(), calls, "{}: {kind} calls", func.name);
             for op in matching {
                 assert_eq!(**op, json!({ "kind": kind, "elem": usize_json }), "{}", func.name);
             }

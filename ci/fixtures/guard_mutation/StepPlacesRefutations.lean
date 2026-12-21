@@ -244,6 +244,45 @@ theorem refute_step_v2_rec_mem_proj_ty :
       .error .unsupported :=
   rfl
 
+/-- Guard `step_v2_range_mem_proj_idx`: a memory field projection of
+`Range<usize>` admits only `start` (field 0) and `end` (field 1). -/
+theorem refute_step_v2_range_mem_proj_idx :
+    projectMemoryLayoutV2 (.range (.int .isize false))
+        [.field 2 (.int .isize false)] =
+      .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_range_mem_proj_ty`: a memory field projection of
+`Range<usize>` checks the captured field type. -/
+theorem refute_step_v2_range_mem_proj_ty :
+    projectMemoryLayoutV2 (.range (.int .isize false))
+        [.field 1 (.int .i8 false)] =
+      .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_range_mem_proj_off`: `start` sits at byte 0 of a
+`Range<usize>` in memory and `end` at byte 8. -/
+theorem refute_step_v2_range_mem_proj_off :
+    projectMemoryLayoutV2 (.range (.int .isize false))
+        [.field 0 (.int .isize false)] = .ok (.int .isize false, 0) ∧
+    projectMemoryLayoutV2 (.range (.int .isize false))
+        [.field 1 (.int .isize false)] = .ok (.int .isize false, 8) :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_range_align_proj_idx`: the place alignment of a
+`Range<usize>` field projection admits only fields 0 and 1. -/
+theorem refute_step_v2_range_align_proj_idx :
+    placeAlignAlongProjsV2 (.range (.int .isize false)) 3
+        [.field 2 (.int .isize false)] = none :=
+  rfl
+
+/-- Guard `step_v2_range_align_proj_ty`: the place alignment of a
+`Range<usize>` field projection checks the captured field type. -/
+theorem refute_step_v2_range_align_proj_ty :
+    placeAlignAlongProjsV2 (.range (.int .isize false)) 3
+        [.field 1 (.int .i8 false)] = none :=
+  rfl
+
 /-- Guard `step_v2_rec_imm_proj_ty`: an immediate field projection of a
 recursive struct checks the captured field type. -/
 theorem refute_step_v2_rec_imm_proj_ty :

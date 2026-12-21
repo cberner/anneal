@@ -628,6 +628,84 @@ sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_range_mem_proj_idx"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "projectMemoryLayoutV2 admits only Range<usize> fields 0 and 1"
+anchor = '''
+    if !(Nat.beq idx 0 || Nat.beq idx 1) then
+      .error .unsupported'''
+replacement = '''
+    if !(Nat.beq idx 0 || Nat.beq idx 1) && false then
+      .error .unsupported'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_range_mem_proj_idx"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_range_mem_proj_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "projectMemoryLayoutV2 checks Range<usize> field types"
+anchor = '''
+    else if !MirTy.beq (.int .isize false) fTy then
+      .error .unsupported'''
+replacement = '''
+    else if !MirTy.beq (.int .isize false) fTy && false then
+      .error .unsupported'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_range_mem_proj_ty"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_range_mem_proj_off"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "projectMemoryLayoutV2 places Range<usize> end at byte 8"
+anchor = '''
+      | .ok (leafTy, subOff) => .ok (leafTy, idx * 8 + subOff)'''
+replacement = '''
+      | .ok (leafTy, subOff) => .ok (leafTy, subOff)'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_range_mem_proj_off"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_range_align_proj_idx"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "placeAlignAlongProjsV2 admits only Range<usize> fields 0 and 1"
+anchor = '''
+    if !(Nat.beq idx 0 || Nat.beq idx 1) then
+      none'''
+replacement = '''
+    if !(Nat.beq idx 0 || Nat.beq idx 1) && false then
+      none'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_range_align_proj_idx"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_range_align_proj_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "placeAlignAlongProjsV2 checks Range<usize> field types"
+anchor = '''
+    else if !MirTy.beq (.int .isize false) fTy then
+      none'''
+replacement = '''
+    else if !MirTy.beq (.int .isize false) fTy && false then
+      none'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_range_align_proj_ty"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_downcast_none_undefined"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"

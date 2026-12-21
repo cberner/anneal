@@ -398,9 +398,9 @@ noncomputable def projectValFieldV2 (ty : MirTy) (v : Val) :
     | .ok (elemTy, elemVal) => projectValFieldV2 elemTy elemVal rest
 
 /-- Project a memory-backed `MirTy` along `.constantIndex` / fixed-layout
-`.field` projections (`overflowPair`, `RangeTo`/`RangeFrom`, and struct fields
-at their `StructLayout.fieldOffsets`), returning the leaf `MirTy` and
-cumulative byte offset from the base allocation offset. -/
+`.field` projections (`overflowPair`, `RangeTo`/`RangeFrom`/`Range`, and
+struct fields at their `StructLayout.fieldOffsets`), returning the leaf `MirTy`
+and cumulative byte offset from the base allocation offset. -/
 noncomputable def projectMemoryLayoutV2 :
     MirTy → List ProjectionElem → Except FaultKind (MirTy × Nat)
   | ty, [] => .ok (ty, 0)
@@ -477,6 +477,20 @@ noncomputable def projectMemoryLayoutV2 :
       .error .unsupported
     else
       projectMemoryLayoutV2 (.int .isize false) rest
+  -- `Range<usize>` holds `start` (field 0) at byte 0 and `end` (field 1) at
+  -- byte 8: capture checks every admitted `Range<usize>` against
+  -- `tcx.layout_of` (`check_range_usize_layout` in
+  -- `trusted/rustc-capture/src/extract/types.rs`), and `layoutOfPtrOrRangeV2`
+  -- gives it 16 bytes aligned to 8.
+  | .range (.int .isize false), .field idx fTy :: rest =>
+    if !(Nat.beq idx 0 || Nat.beq idx 1) then
+      .error .unsupported
+    else if !MirTy.beq (.int .isize false) fTy then
+      .error .unsupported
+    else
+      match projectMemoryLayoutV2 (.int .isize false) rest with
+      | .error k => .error k
+      | .ok (leafTy, subOff) => .ok (leafTy, idx * 8 + subOff)
   | _, _ => .error .unsupported
 
 /-- The byte offset of the `Some` payload within an `Option<inner>` in Profile
@@ -625,6 +639,17 @@ noncomputable def placeAlignAlongProjsV2 :
   | .rangeTo (.int .isize false), curAlign, .field 0 fTy :: rest
   | .rangeFrom (.int .isize false), curAlign, .field 0 fTy :: rest =>
     if !MirTy.beq (.int .isize false) fTy then
+      none
+    else
+      let nextAlign := Nat.min curAlign 3
+      placeAlignAlongProjsV2 (.int .isize false) nextAlign rest
+  -- `end` sits at byte 8 of `Range<usize>` (see `projectMemoryLayoutV2`), a
+  -- multiple of the `usize` alignment 8, so `restrictAlignForOffsetV2` leaves
+  -- the alignment capped at `usize`'s for either field.
+  | .range (.int .isize false), curAlign, .field idx fTy :: rest =>
+    if !(Nat.beq idx 0 || Nat.beq idx 1) then
+      none
+    else if !MirTy.beq (.int .isize false) fTy then
       none
     else
       let nextAlign := Nat.min curAlign 3

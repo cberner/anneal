@@ -20,6 +20,88 @@ use super::{
     core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_int_try_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call, try_verify_sysroot_slice_to_array_call,
 };
 
+/// Map the closed set of authenticated x86 stdarch paths to their packed
+/// vector contracts. The call site checks the caller's target features
+/// before classifying a core_arch call. MIR validation checks every operand
+/// and the result against the concrete layout captured by `simd_ty`.
+///
+/// rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, under
+/// library/stdarch/crates/core_arch/src/x86/:
+/// - mod.rs:192,309: "pub struct __m256i(4 x i64);" and
+///   "pub struct __m512i(8 x i64);".
+/// - avx2.rs:84,3871 and avx512f.rs:780,30080:
+///   "transmute(simd_add(a.as_i64x4(), b.as_i64x4()))",
+///   "transmute(simd_add(a.as_i64x8(), b.as_i64x8()))",
+///   "transmute(simd_xor(a.as_i64x4(), b.as_i64x4()))" and
+///   "transmute(simd_xor(a.as_i32x16(), b.as_i32x16()))".
+///   XOR on bits is independent of the partition into lanes.
+/// - avx.rs:1723-1731,1743: the load uses "ptr::copy_nonoverlapping("
+///   from "mem_addr as *const u8," for "mem::size_of::<__m256i>(),"
+///   into a fresh vector. The store uses "mem_addr.write_unaligned(a);".
+///   avx512f.rs:36066,36078: "ptr::read_unaligned(mem_addr)" and
+///   "ptr::write_unaligned(mem_addr, a);". Both require full-range access
+///   with byte alignment. The existing unaligned contracts also check
+///   initialization and validity when reading.
+/// - avx2.rs:2636,2867,3285 and avx512f.rs:20343,20501,24649:
+///   "static_assert_uimm_bits!(MASK, 8);" or
+///   "static_assert_uimm_bits!(IMM8, 8);". Reject unresolved constants
+///   and out-of-range values, including negative signed immediates.
+///
+/// See `execX86V2` for the other lane operations and their citations.
+fn x86_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    path: &str,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<ir::CoreCallOp> {
+    let error = || format!("unsupported x86 intrinsic or immediate in {path} {fn_args:?}");
+    let (module, name) = path.split_once("::").ok_or_else(error)?;
+    let (lanes, align_log2) = match module {
+        "avx" | "avx2" => (4, 5),
+        "avx512f" => (8, 6),
+        _ => return Err(error()),
+    };
+    let ty = ir::Ty::Simd {
+        elem: ir::SimdElemTy::Int(IntTy { width: IntWidth::I64, signed: true }),
+        lanes,
+        align_log2,
+    };
+    let immediate = || -> Result<usize> {
+        let [arg] = fn_args.as_slice() else { return Err(error()) };
+        let raw = arg.as_const().ok_or_else(error)?;
+        let ct = tcx
+            .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(raw))
+            .map_err(|_| error())?;
+        let ty::ConstKind::Value(v) = ct.kind() else { return Err(error()) };
+        let ty::ValTreeKind::Leaf(n) = *v.valtree else { return Err(error()) };
+        u8::try_from(n.to_bits_unchecked()).map(usize::from).map_err(|_| error())
+    };
+    Ok(match (module, name) {
+        ("avx2", "_mm256_srli_epi64") | ("avx512f", "_mm512_srli_epi64") => {
+            ir::CoreCallOp::X86SrliEpi64 { ty, imm: immediate()? }
+        }
+        ("avx2", "_mm256_slli_epi64") | ("avx512f", "_mm512_slli_epi64") => {
+            ir::CoreCallOp::X86SlliEpi64 { ty, imm: immediate()? }
+        }
+        ("avx2", "_mm256_shuffle_epi32") | ("avx512f", "_mm512_shuffle_epi32") => {
+            ir::CoreCallOp::X86ShuffleEpi32 { ty, imm: immediate()? }
+        }
+        _ if !fn_args.is_empty() => return Err(error()),
+        ("avx2", "_mm256_add_epi64") | ("avx512f", "_mm512_add_epi64") => ir::CoreCallOp::SimdAdd { ty },
+        ("avx2", "_mm256_xor_si256") | ("avx512f", "_mm512_xor_si512") => ir::CoreCallOp::SimdXor { ty },
+        ("avx2", "_mm256_mul_epu32") | ("avx512f", "_mm512_mul_epu32") => ir::CoreCallOp::X86MulEpu32 { ty },
+        ("avx", "_mm256_set1_epi32") | ("avx512f", "_mm512_set1_epi32") => ir::CoreCallOp::X86Set1Epi32 { ty },
+        ("avx", "_mm256_set_epi64x") | ("avx512f", "_mm512_set_epi64") => ir::CoreCallOp::X86SetEpi64 { ty },
+        ("avx", "_mm256_loadu_si256") | ("avx512f", "_mm512_loadu_si512") => {
+            ir::CoreCallOp::PtrReadUnaligned { mutability: ir::Mutability::Shared, ty }
+        }
+        ("avx", "_mm256_storeu_si256") | ("avx512f", "_mm512_storeu_si512") => {
+            ir::CoreCallOp::PtrWriteUnaligned { ty }
+        }
+        _ => return Err(error()),
+    })
+}
+
 /// Verify that `rustc`'s computed layout for `raw_ty` is sized and agrees in
 /// byte size with `ir_ty`'s modeled Profile v2 layout.
 fn verify_v2_layout_matches<'tcx>(
@@ -600,6 +682,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             tcx.def_path_str(def_id)
         ));
     };
+    if let Some(x86) = path.strip_prefix("core::core_arch::x86::") {
+        return x86_call(tcx, typing_env, x86, fn_args);
+    }
     let usize_int = IntTy {
         width: IntWidth::Isize,
         signed: false,

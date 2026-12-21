@@ -270,6 +270,13 @@ Every other external `Call` remains `.unsupported`.
   and `library/portable-simd/crates/core_simd/src/vector.rs`, `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), `Simd::<T, N>::from_array`, and
   `Simd::<T, N>::to_array`.
+- `.x86MulEpu32`, `.x86Set1Epi32`, `.x86SetEpi64`, `.x86SrliEpi64`,
+  `.x86SlliEpi64`, and `.x86ShuffleEpi32` carry the packed i64 vector type.
+  The last three also carry the monomorphized 8-bit immediate, per
+  `static_assert_uimm_bits!(IMM8, 8);` in `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+  `library/stdarch/crates/core_arch/src/x86/avx2.rs:2867`. The dispatch
+  rules cite the corresponding implementations of both vector widths.
 - `.simdAdd ty`, `.simdSub ty`, `.simdMul ty`, `.simdDiv ty`, `.simdRem ty`,
   `.simdShl ty`, `.simdShr ty`, `.simdAnd ty`, `.simdOr ty`, `.simdXor ty`,
   `.simdEq ty`, `.simdNe ty`, `.simdLt ty`, `.simdLe ty`, `.simdGt ty`, and
@@ -634,6 +641,12 @@ inductive CoreCallOp where
   | simdSplat (ty : MirTy)
   | simdFromArray (ty : MirTy)
   | simdToArray (ty : MirTy)
+  | x86MulEpu32 (ty : MirTy)
+  | x86Set1Epi32 (ty : MirTy)
+  | x86SetEpi64 (ty : MirTy)
+  | x86SrliEpi64 (ty : MirTy) (imm : Nat)
+  | x86SlliEpi64 (ty : MirTy) (imm : Nat)
+  | x86ShuffleEpi32 (ty : MirTy) (imm : Nat)
   | simdAdd (ty : MirTy)
   | simdSub (ty : MirTy)
   | simdMul (ty : MirTy)

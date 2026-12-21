@@ -1925,3 +1925,71 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_x86_detect"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_x86_set1_epi32"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Check the broadcast result type"
+anchor = '''      | .x86Set1Epi32 ty, [(.int .i32 true, .scalar v)] =>
+        if !MirTy.beq dstTy ty then .error .unsupported'''
+replacement = '''      | .x86Set1Epi32 ty, [(.int .i32 true, .scalar v)] =>
+        if false then .error .unsupported'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_x86_set1_epi32"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_x86_set_epi64"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Check the number of constructor arguments"
+anchor = '''      | .x86SetEpi64 ty, _ =>
+        if !MirTy.beq dstTy ty || !Nat.beq args.length lanes ||
+            !args.all (fun a => MirTy.beq a.1 (.int .i64 true)) then
+          .error .unsupported'''
+replacement = '''      | .x86SetEpi64 ty, _ =>
+        if !MirTy.beq dstTy ty || false ||
+            !args.all (fun a => MirTy.beq a.1 (.int .i64 true)) then
+          .error .unsupported'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_x86_set_epi64"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_x86_mul_epu32"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Require both inputs to match the product type"
+anchor = '''      | .x86MulEpu32 ty, [(lt, .array ls), (rt, .array rs)] =>
+        if !MirTy.beq dstTy ty || !MirTy.beq lt ty || !MirTy.beq rt ty then
+          .error .unsupported'''
+replacement = '''      | .x86MulEpu32 ty, [(lt, .array ls), (rt, .array rs)] =>
+        if !MirTy.beq dstTy ty || !MirTy.beq lt ty || false then
+          .error .unsupported'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_x86_mul_epu32"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_x86_immediate"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Require eight-bit shift and shuffle immediates"
+anchor = '''      | .x86ShuffleEpi32 ty imm, [(t, .array vs)]
+      | .x86SrliEpi64 ty imm, [(t, .array vs)]
+      | .x86SlliEpi64 ty imm, [(t, .array vs)] =>
+        if !MirTy.beq dstTy ty || !MirTy.beq t ty || !Nat.blt imm 256 then
+          .error .unsupported'''
+replacement = '''      | .x86ShuffleEpi32 ty imm, [(t, .array vs)]
+      | .x86SrliEpi64 ty imm, [(t, .array vs)]
+      | .x86SlliEpi64 ty imm, [(t, .array vs)] =>
+        if !MirTy.beq dstTy ty || !MirTy.beq t ty || false then
+          .error .unsupported'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_x86_immediate"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

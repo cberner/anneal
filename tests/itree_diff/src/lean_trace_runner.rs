@@ -2376,6 +2376,8 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
                 "unchecked shift overflow: Trusted.MirSemantics.FaultKind.undefined"
               | .simdDiv _ | .simdRem _ =>
                 "division or remainder by zero: Trusted.MirSemantics.FaultKind.undefined"
+              | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
+              | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
               | .simdAdd _ | .simdSub _ | .simdMul _ | .simdAnd _ | .simdOr _
               | .simdXor _ | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _
               | .simdGt _ | .simdGe _ =>

@@ -64,9 +64,15 @@ fn slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
                 (Some([s]), Some([a, b])) if s == a && *b == u)
         }
         (CoreCallOp::SliceZip, [it, rhs]) => {
-            matches!((it.slice_iterator_fields(), fields),
-                (Some([s]), Some([a, b])) if s == a && element(b).is_some()
-                    && (rhs == b || rhs.slice_iterator_fields() == Some(std::slice::from_ref(b))))
+            let Some(left) = it.slice_iterator_fields() else { return false };
+            let Some((last, prefix)) = fields.and_then(|fs| fs.split_last()) else {
+                return false;
+            };
+            matches!(left.len(), 1 | 2)
+                && prefix == left
+                && left.iter().all(|s| element(s).is_some())
+                && element(last).is_some()
+                && (rhs == last || rhs.slice_iterator_fields() == Some(std::slice::from_ref(last)))
         }
         (CoreCallOp::SliceChunksExact, [s, n]) if *n == u => {
             matches!(fields, Some([a, b, Ty::Unit]) if a == s && *b == u
@@ -77,6 +83,13 @@ fn slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
             match pointee.slice_iterator_fields() {
                 Some([s]) => element(s).as_ref() == Some(elem),
                 Some([s, n, Ty::Unit]) => *n == u && s == &**elem,
+                Some([a, b, c]) => {
+                    let Ty::Tuple { fields } = &**elem else { return false };
+                    matches!(fields.as_slice(), [Ty::Tuple { fields: pair }, z]
+                        if element(c).as_ref() == Some(z)
+                        && matches!(pair.as_slice(), [x, y]
+                            if element(a).as_ref() == Some(x) && element(b).as_ref() == Some(y)))
+                }
                 Some([a, b]) => {
                     let Ty::Tuple { fields: parts } = &**elem else { return false };
                     if *b == u {
@@ -89,6 +102,34 @@ fn slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
                 }
                 _ => false,
             }
+        }
+        _ => false,
+    }
+}
+
+/// Match the vector layouts and immediate bounds cited in `x86_call`.
+fn x86_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
+    let Ty::Simd {
+        elem: super::SimdElemTy::Int(IntTy { width: IntWidth::I64, signed: true }),
+        lanes,
+        align_log2,
+    } = dst else {
+        return false;
+    };
+    if !matches!((*lanes, *align_log2), (4, 5) | (8, 6)) {
+        return false;
+    }
+    let signed = |width| Ty::Int(IntTy { width, signed: true });
+    match op {
+        CoreCallOp::X86MulEpu32 { ty } => ty == dst && matches!(args, [a, b] if a == ty && b == ty),
+        CoreCallOp::X86Set1Epi32 { ty } => ty == dst && args == [signed(IntWidth::I32)],
+        CoreCallOp::X86SetEpi64 { ty } => {
+            ty == dst && args.len() == *lanes && args.iter().all(|a| *a == signed(IntWidth::I64))
+        }
+        CoreCallOp::X86SrliEpi64 { ty, imm }
+        | CoreCallOp::X86SlliEpi64 { ty, imm }
+        | CoreCallOp::X86ShuffleEpi32 { ty, imm } => {
+            ty == dst && *imm < 256 && matches!(args, [a] if a == ty)
         }
         _ => false,
     }
@@ -1744,6 +1785,20 @@ impl Body {
                                     PlaceElem::Field { .. },
                                 ],
                             ) if matches!(&**elem, Ty::Tuple { .. }) => true,
+                            // A nested zip yields Some(((a, b), c)). Moving
+                            // a mutable reference out of its first pair
+                            // leaves the two sibling references available.
+                            (
+                                Ty::Option { elem },
+                                [
+                                    PlaceElem::Downcast { variant_idx: 1 },
+                                    PlaceElem::Field { index: 0, .. },
+                                    PlaceElem::Field { index: 0, .. },
+                                    PlaceElem::Field { index: 0 | 1, .. },
+                                ],
+                            ) if matches!(&**elem, Ty::Tuple { fields, .. }
+                                if matches!(fields.as_slice(), [Ty::Tuple { fields: pair, .. }, Ty::Ref { .. }]
+                                    if matches!(pair.as_slice(), [Ty::Ref { .. }, Ty::Ref { .. }]))) => true,
                             (
                                 Ty::Option { .. },
                                 [
@@ -3331,6 +3386,7 @@ impl Body {
                                                 && sty.layout().align_log2() == 0
                                     )
                             }) => {}
+                        (op, args) if x86_signature(op, args, &dst_ty) => {}
                         (CoreCallOp::SimdSplat { ty }, [arg_ty])
                             if matches!(
                                 ty,
@@ -4978,6 +5034,12 @@ impl Body {
                         | CoreCallOp::SimdSplat { ty }
                         | CoreCallOp::SimdFromArray { ty }
                         | CoreCallOp::SimdToArray { ty }
+                        | CoreCallOp::X86MulEpu32 { ty }
+                        | CoreCallOp::X86Set1Epi32 { ty }
+                        | CoreCallOp::X86SetEpi64 { ty }
+                        | CoreCallOp::X86SrliEpi64 { ty, .. }
+                        | CoreCallOp::X86SlliEpi64 { ty, .. }
+                        | CoreCallOp::X86ShuffleEpi32 { ty, .. }
                         | CoreCallOp::SimdAdd { ty }
                         | CoreCallOp::SimdSub { ty }
                         | CoreCallOp::SimdMul { ty }

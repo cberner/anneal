@@ -1171,6 +1171,30 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SimdToArray { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.simdToArray {})", ty_at(tys, ty, indent))
         }
+        CoreCallOp::X86MulEpu32 { ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.x86MulEpu32 {})",
+            ty_at(tys, ty, indent)
+        ),
+        CoreCallOp::X86Set1Epi32 { ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.x86Set1Epi32 {})",
+            ty_at(tys, ty, indent)
+        ),
+        CoreCallOp::X86SetEpi64 { ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.x86SetEpi64 {})",
+            ty_at(tys, ty, indent)
+        ),
+        CoreCallOp::X86SrliEpi64 { ty, imm } => format!(
+            "(Trusted.MirAst.CoreCallOp.x86SrliEpi64 {} {imm})",
+            ty_at(tys, ty, indent)
+        ),
+        CoreCallOp::X86SlliEpi64 { ty, imm } => format!(
+            "(Trusted.MirAst.CoreCallOp.x86SlliEpi64 {} {imm})",
+            ty_at(tys, ty, indent)
+        ),
+        CoreCallOp::X86ShuffleEpi32 { ty, imm } => format!(
+            "(Trusted.MirAst.CoreCallOp.x86ShuffleEpi32 {} {imm})",
+            ty_at(tys, ty, indent)
+        ),
         CoreCallOp::SimdAdd { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.simdAdd {})", ty_at(tys, ty, indent))
         }

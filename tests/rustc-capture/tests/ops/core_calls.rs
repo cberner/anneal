@@ -2692,3 +2692,107 @@ fn profile_v2_captures_maybe_uninit_constants() {
     let text = cap.to_string();
     assert!(text.contains("\"uninit\""), "expected an uninitialized rodata byte in {text}");
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn x86_integer_intrinsics_capture_features_and_immediates() {
+    let fixture = Capture::new(
+        br#"
+use core::arch::x86_64::*;
+
+#[target_feature(enable = "avx2")]
+pub unsafe fn narrow(src: *const __m256i, dst: *mut __m256i, k: i32) {
+    let x = unsafe { _mm256_loadu_si256(src) };
+    let y = _mm256_xor_si256(x, _mm256_srli_epi64::<47>(x));
+    let product = _mm256_mul_epu32(_mm256_shuffle_epi32::<49>(y), _mm256_set1_epi32(k));
+    let z = _mm256_add_epi64(_mm256_slli_epi64::<32>(product), _mm256_set_epi64x(1, 2, 3, 4));
+    unsafe { _mm256_storeu_si256(dst, z) }
+}
+
+#[target_feature(enable = "avx512f")]
+pub unsafe fn wide(src: *const __m512i, dst: *mut __m512i, k: i32) {
+    let x = unsafe { _mm512_loadu_si512(src) };
+    let y = _mm512_xor_si512(x, _mm512_srli_epi64::<63>(x));
+    let product = _mm512_mul_epu32(_mm512_shuffle_epi32::<78>(y), _mm512_set1_epi32(k));
+    let seeds = _mm512_set_epi64(1, 2, 3, 4, 5, 6, 7, 8);
+    let z = _mm512_add_epi64(_mm512_slli_epi64::<64>(product), seeds);
+    unsafe { _mm512_storeu_si512(dst, z) }
+}
+
+#[target_feature(enable = "avx2")]
+pub fn stripe(acc: &mut [u64; 8], data: &[u8; 64], secret: &[u8; 64]) {
+    let (acc, _) = acc.as_chunks_mut::<4>();
+    let (data, _) = data.as_chunks::<32>();
+    let (secret, _) = secret.as_chunks::<32>();
+    for ((a, d), s) in acc.iter_mut().zip(data).zip(secret) {
+        a[0] ^= (d[0] ^ s[0]) as u64;
+    }
+}
+"#,
+    );
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = fixture.lean_source();
+    for op in [
+        "simdAdd",
+        "simdXor",
+        "x86MulEpu32",
+        "x86Set1Epi32",
+        "x86SetEpi64",
+        "x86ShuffleEpi32",
+        "x86SrliEpi64",
+        "x86SlliEpi64",
+        "ptrReadUnaligned",
+        "ptrWriteUnaligned",
+        "sliceZip",
+    ] {
+        assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), 2, "{op}");
+    }
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    for (name, lanes, shr, mask, shl) in [("narrow", 4, 47, 49, 32), ("wide", 8, 63, 78, 64)] {
+        let body = bodies.iter().find(|b| b["identity"].as_str().unwrap().ends_with(name)).unwrap();
+        let blocks = body["blocks"].as_array().unwrap();
+        for (kind, imm) in
+            [("x86_srli_epi64", shr), ("x86_shuffle_epi32", mask), ("x86_slli_epi64", shl)]
+        {
+            let op = blocks
+                .iter()
+                .map(|b| &b["terminator"]["op"])
+                .find(|op| op["kind"] == kind)
+                .unwrap_or_else(|| panic!("missing {kind} in {body}"));
+            assert_eq!(op["imm"], imm, "{kind}");
+            assert_eq!(op["ty"]["lanes"], lanes, "{kind}");
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn x86_integer_intrinsics_reject_missing_features_and_unknown_ops() {
+    for (source, reason) in [
+        (
+            r#"pub fn selected(a: __m256i) -> __m256i { unsafe { _mm256_add_epi64(a, a) } }"#,
+            "requires target-feature",
+        ),
+        (
+            r#"#[target_feature(enable = "avx2")]
+            pub fn selected(a: __m512i) -> __m512i { unsafe { _mm512_xor_si512(a, a) } }"#,
+            "requires target-feature",
+        ),
+        (
+            r#"#[target_feature(enable = "avx2")]
+            pub fn selected(a: __m256i) -> __m256i { _mm256_add_epi32(a, a) }"#,
+            "unsupported x86 intrinsic",
+        ),
+    ] {
+        let src = format!("use core::arch::x86_64::*;\n{source}");
+        let fixture = Capture::new(src.as_bytes());
+        let out = fixture.command().arg("--scope=crate").output().unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        let result = status(&out);
+        assert_eq!(result["status"], "unsupported", "{result}");
+        assert!(result["unsupported"].to_string().contains(reason), "{result}");
+        fixture.assert_no_capture_artifacts();
+    }
+}

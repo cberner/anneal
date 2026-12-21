@@ -726,6 +726,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .arrayRefTryFromSlice ty _ | .arrayTryFromSlice ty _
   | .partialEqNe ty | .scalarClone ty
   | .simdSplat ty | .simdFromArray ty | .simdToArray ty
+  | .x86MulEpu32 ty | .x86Set1Epi32 ty | .x86SetEpi64 ty
+  | .x86SrliEpi64 ty _ | .x86SlliEpi64 ty _ | .x86ShuffleEpi32 ty _
   | .simdAdd ty | .simdSub ty | .simdMul ty | .simdDiv ty | .simdRem ty
   | .simdShl ty | .simdShr ty | .simdAnd ty | .simdOr ty | .simdXor ty
   | .simdEq ty | .simdNe ty | .simdLt ty | .simdLe ty | .simdGt ty

@@ -243,6 +243,121 @@ theorem canary_simd_lanewise_ub_and_fail_closed :
       simdU32x4 = .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-! ## x86 integer intrinsics -/
+
+@[expose] def i64Val (n : Nat) : Val :=
+  .scalar ⟨.i64, true, BitVec.ofNat 128 n⟩
+
+@[expose] def packed (lanes : List Nat) : Val := .array (lanes.map i64Val)
+
+/-- The 64-bit constructors put the last argument in lane zero. Dword
+broadcast repeats all 32 bits twice, even with the sign bit set. -/
+theorem x86_constructors :
+    execCoreCallOp MemoryState.empty (.x86SetEpi64 m256iTy)
+      ([1, 2, 3, 4].map (fun n => (.int .i64 true, i64Val n)))
+      m256iTy = .ok (packed [4, 3, 2, 1]) ∧
+    execCoreCallOp MemoryState.empty (.x86SetEpi64 m512iTy)
+      ([1, 2, 3, 4, 5, 6, 7, 8].map (fun n => (.int .i64 true, i64Val n)))
+      m512iTy = .ok (packed [8, 7, 6, 5, 4, 3, 2, 1]) ∧
+    execCoreCallOp MemoryState.empty (.x86Set1Epi32 m256iTy)
+      [(.int .i32 true, i32Val 0x9E3779B1)] m256iTy =
+      .ok (packed (List.replicate 4 0x9E3779B19E3779B1)) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- High halves are discarded before unsigned multiplication. The logical
+shift does not sign extend. A shift of 64 zeros every lane. -/
+theorem x86_bit_operations :
+    let v := packed [0xFFFFFFFFFFFFFFFF, 0x8000000000000001, 0x100000003, 5]
+    simdBin (.x86MulEpu32 m256iTy) m256iTy v
+      (packed [0xFFFFFFFF, 0xFFFFFFFF00000002, 0x100000004, 7]) m256iTy =
+        .ok (packed [0xFFFFFFFE00000001, 2, 12, 35]) ∧
+    execCoreCallOp MemoryState.empty (.x86SrliEpi64 m256iTy 47)
+      [(m256iTy, v)] m256iTy = .ok (packed [0x1FFFF, 0x10000, 0, 0]) ∧
+    execCoreCallOp MemoryState.empty (.x86SlliEpi64 m256iTy 32)
+      [(m256iTy, v)] m256iTy =
+      .ok (packed [0xFFFFFFFF00000000, 0x100000000, 0x300000000, 0x500000000]) ∧
+    execCoreCallOp MemoryState.empty (.x86SrliEpi64 m256iTy 64)
+      [(m256iTy, v)] m256iTy = .ok (packed [0, 0, 0, 0]) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The two xxh3 masks select independently within each 128-bit block. -/
+theorem x86_shuffle_blocks :
+    let x := packed [0x200000001, 0x400000003, 0x600000005, 0x800000007]
+    let y := packed [1, 2, 3, 4, 5, 6, 7, 8]
+    execCoreCallOp MemoryState.empty (.x86ShuffleEpi32 m256iTy 49)
+      [(m256iTy, x)] m256iTy =
+      .ok (packed [0x100000002, 0x100000004, 0x500000006, 0x500000008]) ∧
+    execCoreCallOp MemoryState.empty (.x86ShuffleEpi32 m512iTy 78)
+      [(m512iTy, y)] m512iTy = .ok (packed [2, 1, 4, 3, 6, 5, 8, 7]) :=
+  ⟨rfl, rfl⟩
+
+theorem x86_reject_malformed :
+    let v := packed [1, 2, 3, 4]
+    execCoreCallOp MemoryState.empty (.x86SlliEpi64 m256iTy 256)
+      [(m256iTy, v)] m256iTy = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.x86ShuffleEpi32 m256iTy 78)
+      [(m256iTy, packed [1, 2])] m256iTy = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.x86Set1Epi32 m256iTy)
+      [(.int .i32 true, i32Val 0x100000000)] m256iTy = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.x86SetEpi64 m256iTy)
+      [(.int .i64 true, i64Val 1)] m256iTy = .error .unsupported ∧
+    simdBin (.x86MulEpu32 m256iTy) m256iTy v v m512iTy = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+@[expose] def vectorMem (n : Nat) (mu : Mutability) : MemoryState :=
+  { allocations := [⟨1, 0, mu, List.replicate n (.init 0), true⟩]
+    nextAllocId := 2 }
+
+/-- Start one byte into a byte-aligned allocation. Both widths require
+the complete access range and stores require write permission. -/
+theorem x86_unaligned_access :
+    let p := Val.ptr ⟨some 1, 1, .isize⟩
+    let m := vectorMem 33 .mut
+    let v := packed [1, 2, 3, 4]
+    execCoreCallOp m (.ptrReadUnaligned .shared m256iTy)
+      [(.rawPtr .shared m256iTy, p)] m256iTy = .ok (packed [0, 0, 0, 0]) ∧
+    execCoreCallOp (vectorMem 65 .shared) (.ptrReadUnaligned .shared m512iTy)
+      [(.rawPtr .shared m512iTy, p)] m512iTy = .ok (packed (List.replicate 8 0)) ∧
+    execCoreCallOp (vectorMem 64 .mut) (.ptrReadUnaligned .shared m512iTy)
+      [(.rawPtr .shared m512iTy, p)] m512iTy = .error .undefined ∧
+    (match execCoreCallWithMemOutcome m (.ptrWriteUnaligned m256iTy)
+      [(.rawPtr .mut m256iTy, p), (m256iTy, v)] .unit with
+     | .ok .unit m' => execCoreCallOp m' (.ptrReadUnaligned .shared m256iTy)
+         [(.rawPtr .shared m256iTy, p)] m256iTy
+     | _ => .error .unsupported) = .ok v ∧
+    execCoreCallWithMemOutcome (vectorMem 32 .mut) (.ptrWriteUnaligned m256iTy)
+      [(.rawPtr .mut m256iTy, p), (m256iTy, v)] .unit = .fault .undefined ∧
+    execCoreCallWithMemOutcome (vectorMem 65 .shared) (.ptrWriteUnaligned m512iTy)
+      [(.rawPtr .mut m512iTy, p), (m512iTy, packed (List.replicate 8 1))] .unit =
+      .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The stripe loop moves the accumulator out of a nested zip, then
+copies the data and secret. Moving twice or reading the containing pair
+after the move must fail. -/
+theorem x86_nested_zip_projections :
+    let acc := MirTy.ref .mut (.array (.int .i64 false) 4)
+    let bytes := MirTy.ref .shared (.array (.int .i8 false) 32)
+    let pair := MirTy.tuple [acc, bytes]
+    let item := MirTy.tuple [pair, bytes]
+    let a := Val.ptr ⟨some 1, 0, .isize⟩
+    let b := Val.ptr ⟨some 2, 0, .isize⟩
+    let c := Val.ptr ⟨some 3, 0, .isize⟩
+    let init := LocalSlot.immediate (some (.optionVal (some (.tuple [.tuple [a, b], c]))))
+    let moved := LocalSlot.partialTuple [none, some c, none, some b]
+    let read := fun slot isMove path =>
+      readPlaceV2 [.option item] [slot] MemoryState.empty isMove
+        ⟨0, .downcast 1 :: .field 0 item :: path⟩
+    read init true [.field 0 pair, .field 0 acc] =
+      .ok (acc, some a, [moved], MemoryState.empty) ∧
+    read moved false [.field 0 pair, .field 1 bytes] =
+      .ok (bytes, some b, [moved], MemoryState.empty) ∧
+    read moved false [.field 1 bytes] =
+      .ok (bytes, some c, [moved], MemoryState.empty) ∧
+    read moved true [.field 0 pair, .field 0 acc] = .error .undefined ∧
+    read moved false [.field 0 pair] = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 end Anneal.Simd.Canaries
 
 end

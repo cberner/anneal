@@ -155,6 +155,9 @@
       "path": "theory/Anneal/LoopInvV2.lean"
     },
     {
+      "path": "theory/Anneal/LoopInvV2/Range.lean"
+    },
+    {
       "path": "theory/Anneal/MirSymExec.lean"
     },
     {

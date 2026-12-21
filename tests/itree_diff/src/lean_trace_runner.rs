@@ -496,6 +496,19 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Anneal.MirWp.Execution",
         ],
     },
+    // Symbolic iterator proofs run against the same captured program as
+    // the concrete canaries. Derive their edges from the module headers.
+    LeanDagSpec { module: "Anneal.InitLemmas", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.LeBytes", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.MirWp.LeBytesBridge", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.MirWp.V2Memory.Core", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.MirWp.V2Memory.RefValidCore", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.MirWp.V2Memory.Refs", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.MirWp.V2Memory.RefValidVec", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.MirWp.V2Memory.InitPlaces", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.MirWp.V2Memory", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.MirWp.V2StepShield", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.LoopInvV2.Range", rel_tree: "theory", deps: &[] },
     LeanDagSpec {
         module: "Anneal.MirTotal.Ops",
         rel_tree: "theory",

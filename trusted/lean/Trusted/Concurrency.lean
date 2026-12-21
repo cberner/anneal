@@ -1461,9 +1461,28 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
       .ok [{ kind := .write, allocId := aid, offset := p.offsetBytes.toNat
              size := lay.size }]
     | _, _ => .ok []
+  -- A successful copy also writes the whole destination. Reference reads
+  -- alone would miss a race with a concurrent reader of those bytes.
+  | .sliceCopyFromSlice elem,
+      [(.ref .mut (.slice _), .slicePtr dst n),
+       (.ref .shared (.slice _), .slicePtr _ k)] =>
+    let reads := argRefValAccesses mem argVals
+    match layoutOfTyV2 elem with
+    | none => .error .unsupported
+    | some lay =>
+      let size := n.toNat * lay.size
+      if !Nat.beq n.toNat k.toNat || Nat.beq size 0 then .ok reads
+      else
+        match dst.allocId with
+        | none => .error .unsupported
+        | some aid =>
+          .ok (reads ++ [{ kind := .write, allocId := aid
+                           offset := dst.offsetBytes.toNat, size := size }])
   | .sliceLen, _ | .sliceGetUncheckedRangeTo, _ | .sliceGetUncheckedRangeFrom, _
   | .sliceGetUncheckedRange, _ | .sliceGetUncheckedIndex, _
   | .sliceIndexRange _ _, _ | .sliceIndexRangeFrom _ _, _
+  | .sliceIndexRangeTo _ _, _ | .sliceLast _, _ | .sliceGet _, _
+  | .sliceAsChunksMut _ _, _
   | .sliceIsEmpty _, _ | .sliceSplitAt _ _, _
   | .sliceFirstChunk _ _, _ | .sliceLastChunk _ _, _ | .sliceAsChunks _ _, _
   | .arrayRefTryFromSlice _ _, _ | .arrayTryFromSlice _ _, _
@@ -3167,6 +3186,7 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   | .sliceGetUncheckedRange, [(.ref inMut pt, argVal), _]
   | .sliceGetUncheckedIndex, [(.ref inMut pt, argVal), _] =>
     .ok ([], sliceRetag inMut pt argVal tmeta.implicitWrites)
+  | .sliceIndexRangeTo reqMut elem, [(.ref _ (.slice _), argVal), _]
   | .sliceIndexRange reqMut elem, [(.ref _ (.slice _), argVal), _]
   | .sliceIndexRangeFrom reqMut elem, [(.ref _ (.slice _), argVal), _] =>
     .ok ([], sliceRetag reqMut (.slice elem) argVal tmeta.implicitWrites)

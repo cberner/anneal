@@ -658,6 +658,8 @@ noncomputable def stmtDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
 noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CoreCallOp → Bool
   | .sliceIndexRange _ ty | .sliceIndexRangeFrom _ ty | .sliceIsEmpty ty
+  | .sliceIndexRangeTo _ ty | .sliceGet ty | .sliceLast ty
+  | .sliceCopyFromSlice ty | .sliceAsChunksMut ty _
   | .sliceSplitAt _ ty
   | .memReplace ty
   | .memSizeOf ty

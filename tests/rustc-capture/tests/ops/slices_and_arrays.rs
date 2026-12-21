@@ -351,7 +351,7 @@ fn captures_core_scalar_ops_and_slice_get_unchecked_int_slices() {
 }
 
 #[test]
-fn captures_array_index_range_and_range_from_in_profile_v2() {
+fn captures_array_index_ranges_in_profile_v2() {
     let source = b"\
         pub fn sub_shared<'a>(a: &'a [u8; 8], s: usize, e: usize) -> &'a [u8] {\n\
             &a[s..e]\n\
@@ -365,6 +365,8 @@ fn captures_array_index_range_and_range_from_in_profile_v2() {
         pub fn from_mut<'a>(a: &'a mut [u8; 8], s: usize) -> &'a [u8] {\n\
             &mut a[s..]\n\
         }\n\
+        pub fn prefix(a: &[u8; 8], end: usize) -> &[u8] { &a[..end] }\n\
+        pub fn prefix_mut(a: &mut [u8; 8], end: usize) -> &mut [u8] { &mut a[..end] }\n\
         pub fn zero_prefix_len(n: usize) -> usize {\n\
             let zeros = [0u8; 8];\n\
             zeros[0..n].len()\n\
@@ -386,19 +388,68 @@ fn captures_array_index_range_and_range_from_in_profile_v2() {
         lean.contains("CoreCallOp.sliceIndexRangeFrom Trusted.MirAst.Mutability.mut"),
         "{lean}"
     );
+    for mutability in ["shared", "mut"] {
+        let prefix = format!("CoreCallOp.sliceIndexRangeTo Trusted.MirAst.Mutability.{mutability}");
+        assert!(lean.contains(&prefix), "{lean}");
+    }
     compile_captured_lean_if_trusted_sources_present(&lean_path);
+}
 
-    // Negative: RangeTo indexing on arrays stays fail-closed.
-    let neg_src = b"\
-        pub fn selected<'a>(a: &'a [u8; 8], e: usize) -> &'a [u8] {\n\
-            &a[..e]\n\
-        }\n";
-    let neg_fixture = Capture::new(neg_src);
-    let neg_out = neg_fixture.selected_command().output().unwrap();
-    assert_eq!(neg_out.status.code(), Some(1), "{neg_out:?}");
-    let failure = status(&neg_out);
-    assert_eq!(failure["status"], "unsupported", "{failure}");
-    neg_fixture.assert_no_capture_artifacts();
+#[test]
+fn captures_checked_slice_calls() {
+    let fixture = Capture::new(
+        br#"
+        pub fn a(d: &[u8]) -> u8 { *d.last().unwrap() }
+        pub fn b(d: &[u8], i: usize) -> Option<&u8> { d.get(i) }
+        pub fn c(d: &[u8], n: usize) -> &[u8] { &d[..n] }
+        pub fn e(dst: &mut [u8], src: &[u8]) { dst.copy_from_slice(src) }
+        pub fn f(d: &mut [u8]) -> usize {
+            let (c, r) = d.as_chunks_mut::<8>();
+            c.len() ^ r.len()
+        }
+        pub fn stripes(d: &[[u8; 64]], n: usize) -> usize { d.split_at(n).1.len() }
+        pub fn copy_words(dst: &mut [u16], src: &[u16]) { dst.copy_from_slice(src) }
+        pub fn zero(d: &mut [u8]) -> usize { d.as_chunks_mut::<0>().0.len() }
+        pub fn get_u32(data: &[u8], i: usize) -> u32 {
+            u32::from_le_bytes(data[i * 4..(i + 1) * 4].try_into().unwrap())
+        }
+        pub fn hash64_1to3(data: &[u8], secret: &[u8], seed: u64) -> u64 {
+            let first = u32::from(data[0]);
+            let middle = u32::from(data[data.len() >> 1]);
+            let last = u32::from(*data.last().unwrap());
+            let packed = first << 16 | middle << 24 | last | (data.len() as u32) << 8;
+            let key = u64::from(get_u32(secret, 0) ^ get_u32(secret, 1));
+            let x = key.wrapping_add(seed) ^ u64::from(packed);
+            let x = (x ^ (x >> 33)).wrapping_mul(0xC2B2AE3D27D4EB4F);
+            let x = (x ^ (x >> 29)).wrapping_mul(0x165667B19E3779F9);
+            x ^ (x >> 32)
+        }
+        "#,
+    );
+    let output =
+        fixture.command().args(["--scope=crate", "--shard-min-bodies=100"]).output().unwrap();
+    assert!(output.status.success(), "{}\n{}", stdout(&output), stderr(&output));
+    let lean = fixture.lean_source();
+    for (name, expected) in [
+        ("sliceLast", 2),
+        ("sliceSplitAt", 1),
+        ("sliceGet", 1),
+        ("sliceIndexRangeTo", 1),
+        ("sliceCopyFromSlice", 2),
+        ("sliceAsChunksMut", 2),
+        ("optionUnwrap", 2),
+    ] {
+        let needle = format!("Trusted.MirAst.CoreCallOp.{name} ");
+        assert_eq!(lean.matches(&needle).count(), expected, "{needle} in {lean}");
+    }
+
+    // A range index returns a slice and must not select the element op.
+    let neg = Capture::new(b"pub fn selected(d: &[u8]) -> Option<&[u8]> { d.get(..1) }");
+    let out = neg.selected_command().output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let failure = status(&out);
+    assert!(failure.to_string().contains("index type (expected usize)"), "{failure}");
+    neg.assert_no_capture_artifacts();
 }
 
 /// Non-`usize` owned-data `core::ops::{Range, RangeTo, RangeFrom}<I>` lower to
@@ -1221,4 +1272,18 @@ fn profile_v2_captures_subslice_projections() {
     let lean = std::fs::read_to_string(&lean_path).unwrap();
     assert!(lean.contains("Trusted.MirAst.ProjectionElem.subslice"), "{lean}");
     compile_captured_lean_if_trusted_sources_present(&lean_path);
+}
+
+#[test]
+fn checked_slice_calls_refuse_unmodeled_tree_borrows_effects() {
+    let fixture = Capture::new(
+        br#"pub fn selected(dst: &mut [u8], src: &[u8]) { dst.copy_from_slice(src) }"#,
+    );
+    let out = fixture
+        .command()
+        .args(["--experimental-tree-borrows", "--select=selected"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(stdout(&out).contains("unsupported slice call in Tree Borrows"), "{}", stdout(&out));
 }

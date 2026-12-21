@@ -518,7 +518,7 @@ theorem canary_sliceSplitAt_ok :
       .ok (.tuple [.slicePtr p 2, .slicePtr ⟨some 2, 2, .isize⟩ 2], m) := by
   unfold execCoreContractOp execCoreContractOpOutcome
     execCoreContractOpInfallible execSliceSplitAtCall execSliceSplitAtOutcome
-    isSizedNoRefV2Ty
+    sliceSplitElemV2 isSizedNoRefV2Ty
     refValidInMem sliceFromRawPartsCheck sliceRefRawCheck findAllocation
     layoutOfTyV2 layoutOfTy intLayout ptrAddInMem
     isInBounds isAligned isSliceAllInit canaryUsizeVal
@@ -1133,7 +1133,7 @@ theorem execSliceSplitAtOutcome_mut_disjoint_and_union
         (p.offsetBytes.toNat ≤ off ∧
           off < p.offsetBytes.toNat + len.toNat * lay.size)) := by
   unfold execSliceSplitAtOutcome at hOk
-  cases hSized : !isSizedNoRefV2Ty elem with
+  cases hSized : !sliceSplitElemV2 elem with
   | true => rw [hSized] at hOk; cases hOk
   | false =>
     rw [hSized] at hOk
@@ -2997,6 +2997,77 @@ elements. -/
 @[expose] def canaryAsChunksTy (n : Nat) : MirTy :=
   .tuple [.ref .shared (.slice (.array canaryU8Ty n)),
     .ref .shared (.slice canaryU8Ty)]
+
+/-- Element access returns `None` outside the slice. Unwrapping that
+result panics. Prefix indexing accepts the full length and panics beyond it. -/
+theorem canary_checkedSliceAccess :
+    let m := mkCanarySliceMem [10, 20, 30, 40]
+    let p (k : UInt64) : PtrVal := ⟨some 2, k, .isize⟩
+    let slice := MirTy.ref .shared (.slice canaryU8Ty)
+    let out := MirTy.option (.ref .shared canaryU8Ty)
+    let get (i : Nat) := execCoreContractOpOutcome m (.sliceGet canaryU8Ty)
+      [(slice, .slicePtr (p 0) 4), (canaryUsizeTy, canaryUsizeVal i)] out
+    let prefixAt (n : UInt64) := execCoreContractOpOutcome m
+      (.sliceIndexRangeTo .shared canaryU8Ty)
+      [(slice, .slicePtr (p 0) 4), (.rangeTo canaryUsizeTy, .rangeTo n)] slice
+    execCoreContractOpOutcome m (.sliceLast canaryU8Ty)
+      (canarySliceArg (p 0) 4) out = .ok (.optionVal (some (.ptr (p 3)))) m ∧
+    execCoreContractOpOutcome m (.sliceLast canaryU8Ty)
+      (canarySliceArg (p 0) 0) out = .ok (.optionVal none) m ∧
+    execCoreContractOpOutcome m (.optionUnwrap (.ref .shared canaryU8Ty))
+      [(out, .optionVal none)] (.ref .shared canaryU8Ty) = .panicked ∧
+    get 2 = .ok (.optionVal (some (.ptr (p 2)))) m ∧
+    get 4 = .ok (.optionVal none) m ∧
+    execCoreContractOpOutcome m (.sliceGet canaryU8Ty)
+      [(slice, .slicePtr (p 0) 4), (canaryUsizeTy, canaryU8Val 1)] out =
+      .fault .unsupported ∧
+    prefixAt 4 = .ok (.slicePtr (p 0) 4) m ∧
+    prefixAt 5 = .panicked :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A copy writes the destination only. Unequal lengths panic, while
+overlapping spans violate the non-overlapping copy's safety contract. -/
+theorem canary_copyFromSlice :
+    let m := mkCanarySliceMem [10, 20, 30, 40]
+    let copy (offset n : UInt64) := execCoreContractOpOutcome m
+      (.sliceCopyFromSlice canaryU8Ty)
+      [(.ref .mut (.slice canaryU8Ty), .slicePtr ⟨some 2, 2, .isize⟩ 2),
+       (.ref .shared (.slice canaryU8Ty), .slicePtr ⟨some 2, offset, .isize⟩ n)]
+      .unit
+    copy 0 2 = .ok .unit (mkCanarySliceMem [10, 20, 10, 20]) ∧
+    copy 0 1 = .panicked ∧
+    copy 1 2 = .fault .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Mutable chunks preserve the source allocation and split exactly before
+the remainder. A shared receiver or shared outputs cannot pass the guard. -/
+theorem canary_asChunksMut :
+    let m := mkCanarySliceMem [10, 20, 30, 40]
+    let p (k : UInt64) : PtrVal := ⟨some 2, k, .isize⟩
+    let arg := [(MirTy.ref .mut (.slice canaryU8Ty), Val.slicePtr (p 0) 4)]
+    let dst (n : Nat) := MirTy.tuple [
+      .ref .mut (.slice (.array canaryU8Ty n)), .ref .mut (.slice canaryU8Ty)]
+    execCoreContractOpOutcome m (.sliceAsChunksMut canaryU8Ty 3) arg (dst 3) =
+      .ok (.tuple [.slicePtr (p 0) 1, .slicePtr (p 3) 1]) m ∧
+    execCoreContractOpOutcome m (.sliceAsChunksMut canaryU8Ty 0) arg (dst 0) =
+      .panicked ∧
+    execCoreContractOpOutcome m (.sliceAsChunksMut canaryU8Ty 2)
+      (canarySliceArg (p 0) 4) (dst 2) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceAsChunksMut canaryU8Ty 2)
+      arg (canaryAsChunksTy 2) = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- `split_at` on a slice of arrays counts whole arrays. -/
+theorem canary_splitAtArrays :
+    let m := mkCanarySliceMem [10, 20, 30, 40]
+    let elem := MirTy.array canaryU8Ty 2
+    let s := MirTy.ref .shared (.slice elem)
+    execCoreContractOpOutcome m (.sliceSplitAt .shared elem)
+      [(s, .slicePtr ⟨some 2, 0, .isize⟩ 2), (canaryUsizeTy, canaryUsizeVal 1)]
+      (.tuple [s, s]) =
+      .ok (.tuple [.slicePtr ⟨some 2, 0, .isize⟩ 1,
+        .slicePtr ⟨some 2, 2, .isize⟩ 1]) m :=
+  rfl
 
 /-- Canary: `first_chunk::<n>` returns a reference to the start of the slice
 when `n ≤ len` and `None` otherwise; `last_chunk::<n>` returns a reference

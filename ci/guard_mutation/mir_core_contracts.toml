@@ -2201,6 +2201,90 @@ sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "core_slice_last_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "last uses the final element of a nonempty slice"
+anchor = "    execSliceElement m elem inElem p len (len.toNat - 1) dstTy"
+replacement = "    execSliceElement m elem inElem p len 0 dstTy"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_checked_slice_access"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_get_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "get returns None for index equal to slice length"
+anchor = "      if !Nat.blt idx len.toNat then .ok (.optionVal none) m"
+replacement = "      if !Nat.blt idx (len.toNat + 1) then .ok (.optionVal none) m"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_checked_slice_access"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_get_index_type"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "get validates the usize scalar index before reading its bits"
+anchor = "    if !checkValV2 (.scalar idx) (.int .isize false) then .fault .unsupported"
+replacement = "    if false then .fault .unsupported"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_checked_slice_access"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_index_range_to_end"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "RangeTo checks the exclusive end against the slice length"
+anchor = "        execSliceSubsliceOutcome m reqMut inMut elem p len 0 endOff.toNat"
+replacement = "        execSliceSubsliceOutcome m reqMut inMut elem p len 0 (endOff.toNat - 1)"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_checked_slice_access"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_index_range_to_array_end"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "RangeTo checks the exclusive end against the array length"
+anchor = "        execArraySubsliceOutcome m reqMut inMut elem len p 0 endOff.toNat"
+replacement = "        execArraySubsliceOutcome m reqMut inMut elem len p 0 (endOff.toNat - 1)"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_checked_slice_access"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_copy_from_slice_length"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "copy_from_slice panics when the two slice lengths differ"
+anchor = "        if !Nat.beq n.toNat k.toNat then .panicked"
+replacement = "        if false then .panicked"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_checked_slice_mutation"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_as_chunks_mut_writable"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "as_chunks_mut checks write permission on the input slice"
+anchor = "    match refValidInMem m .mut (.slice inElem) (.slicePtr p len) with"
+replacement = "    match refValidInMem m .shared (.slice inElem) (.slicePtr p len) with"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_checked_slice_mutation"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "core_slice_first_chunk_len_check"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"

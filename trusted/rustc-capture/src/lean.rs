@@ -879,6 +879,24 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             mutability.lean_name(),
             ty_at(tys, elem, indent)
         ),
+        CoreCallOp::SliceIndexRangeTo { mutability, elem } => format!(
+            "(Trusted.MirAst.CoreCallOp.sliceIndexRangeTo Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, elem, indent)
+        ),
+        CoreCallOp::SliceLast { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceLast {})", ty_at(tys, elem, indent))
+        }
+        CoreCallOp::SliceGet { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceGet {})", ty_at(tys, elem, indent))
+        }
+        CoreCallOp::SliceCopyFromSlice { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceCopyFromSlice {})", ty_at(tys, elem, indent))
+        }
+        CoreCallOp::SliceAsChunksMut { elem, len } => format!(
+            "(Trusted.MirAst.CoreCallOp.sliceAsChunksMut {} {len})",
+            ty_at(tys, elem, indent)
+        ),
         CoreCallOp::SliceIsEmpty { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.sliceIsEmpty {})", ty_at(tys, elem, indent))
         }

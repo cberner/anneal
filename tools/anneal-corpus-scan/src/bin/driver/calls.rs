@@ -72,14 +72,14 @@ pub(super) fn iterator_item<'tcx>(tcx: TyCtxt<'tcx>, ts: &'tcx ty::List<Ty<'tcx>
     ts.len() == 2 && (ts[0] == tcx.types.usize || elem(ts[0])) && elem(ts[1])
 }
 
-fn is_range_usize(tcx: TyCtxt<'_>, t: Ty<'_>, include_to: bool) -> bool {
+fn is_range_usize(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     let ty::Adt(adt, args) = *t.kind() else { return false };
     let core_rng = !adt.did().is_local()
         && Some(adt.did().krate) == ctfe::sysroot_core_crate(tcx)
         && args.len() == 1
         && (tcx.is_lang_item(adt.did(), LangItem::Range)
             || tcx.is_lang_item(adt.did(), LangItem::RangeFrom)
-            || (include_to && tcx.is_lang_item(adt.did(), LangItem::RangeTo)));
+            || tcx.is_lang_item(adt.did(), LangItem::RangeTo));
     core_rng && args[0].as_type().is_some_and(|x| matches!(x.kind(), ty::Uint(ty::UintTy::Usize)))
 }
 
@@ -792,13 +792,24 @@ fn core_non_ptr_call_supported<'tcx>(
         }
         "core::slice::<impl [T]>::len" => slice_len_elem_ok(ta(0)?).then_some((SL, false)),
         "core::slice::<impl [T]>::is_empty"
-        | "core::slice::<impl [T]>::split_at"
-        | "core::slice::<impl [T]>::split_at_mut" => {
+        | "core::slice::<impl [T]>::last"
+        | "core::slice::<impl [T]>::copy_from_slice" => {
             is_sized_no_ref(tcx, ta(0)?, 0).then_some((SL, false))
+        }
+        "core::slice::<impl [T]>::get" => {
+            (is_sized_no_ref(tcx, ta(0)?, 0) && is_usz(ta(1)?)).then_some((SL, false))
+        }
+        "core::slice::<impl [T]>::split_at" | "core::slice::<impl [T]>::split_at_mut" => {
+            let elem = ta(0)?;
+            (is_sized_no_ref(tcx, elem, 0)
+                || matches!(elem.kind(), ty::Array(inner, _)
+                    if matches!(inner.kind(), ty::Int(_) | ty::Uint(_))))
+            .then_some((SL, false))
         }
         "core::slice::<impl [T]>::first_chunk"
         | "core::slice::<impl [T]>::last_chunk"
-        | "core::slice::<impl [T]>::as_chunks" => is_chunk_elem(tcx, ta(0)?).then_some((SL, false)),
+        | "core::slice::<impl [T]>::as_chunks"
+        | "core::slice::<impl [T]>::as_chunks_mut" => is_chunk_elem(tcx, ta(0)?).then_some((SL, false)),
         "core::slice::<impl [T]>::as_ptr" | "core::slice::<impl [T]>::as_mut_ptr" => {
             let elem = ta(0)?;
             let sized = tcx.layout_of(tenv.as_query_input(elem)).is_ok_and(|l| !l.is_unsized());
@@ -823,7 +834,7 @@ fn core_non_ptr_call_supported<'tcx>(
             let elem_ok = if is_usz(i) {
                 is_sized_no_ref(tcx, e, 0)
             } else {
-                is_range_usize(tcx, i, true) && matches!(e.kind(), ty::Int(_) | ty::Uint(_))
+                is_range_usize(tcx, i) && matches!(e.kind(), ty::Int(_) | ty::Uint(_))
             };
             (recv_shared && elem_ok).then_some((SL, true))
         }
@@ -840,7 +851,7 @@ fn core_non_ptr_call_supported<'tcx>(
                 }
                 _ => false,
             };
-            (self_ok && is_range_usize(tcx, ta(1)?, false)).then_some((SL, false))
+            (self_ok && is_range_usize(tcx, ta(1)?)).then_some((SL, false))
         }
         "core::cmp::min"
         | "core::cmp::max"

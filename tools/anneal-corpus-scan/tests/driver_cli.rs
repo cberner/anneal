@@ -1230,6 +1230,12 @@ pub fn bad_int_try_from_lossless(a: u8) -> bool { u16::try_from(a).is_ok() } pub
 pub fn bad_int_try_into_lossless(a: u8) -> bool { let r: Result<u16, _> = a.try_into(); r.is_ok() } pub fn bad_result_unwrap_other(a: Result<u8, u8>) -> u8 { a.unwrap() }
 pub fn ok_slice_try_into_array(d: &[u8]) -> [u8; 2] { d.try_into().unwrap() } pub fn ok_slice_try_from_array_ref(d: &[u8]) -> &[u8; 2] { <&[u8; 2]>::try_from(d).unwrap() }
 pub fn ok_slice_chunks(d: &[u8]) -> (u8, u8, usize) { (d.first_chunk::<2>().unwrap()[0], d.last_chunk::<2>().unwrap()[1], d.as_chunks::<2>().1.len()) }
+pub fn ok_slice_checked(dst: &mut [u8], src: &[u8], n: usize) -> usize {
+    dst.copy_from_slice(&src[..n]);
+    let (c, r) = dst.as_chunks_mut::<8>();
+    c.len() ^ r.len() ^ *src.last().unwrap() as usize ^ *src.get(n).unwrap() as usize
+}
+pub fn bad_slice_range_get(d: &[u8]) -> Option<&[u8]> { d.get(..1) }
 pub fn bad_slice_first_chunk_mut(d: &mut [u8]) -> u8 { d.first_chunk_mut::<2>().unwrap()[0] } pub fn bad_slice_try_into_mut(d: &mut [u8]) -> u8 { let r: &mut [u8; 2] = d.try_into().unwrap(); r[0] }
 pub fn bad_result_unwrap_slice_err_other(a: Result<u8, core::array::TryFromSliceError>) -> u8 { a.unwrap() }
 pub fn bad_result_unwrap_opt_array(a: Result<[Option<u8>; 2], core::array::TryFromSliceError>) -> usize { a.unwrap().len() }
@@ -1275,6 +1281,8 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
     for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_size_of_range ok_ptr_cast ok_ptr_cast_str ok_raw_slice_len ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_from_into ok_int_try_from_into ok_slice_try_into_array ok_slice_try_from_array_ref ok_slice_chunks ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_maybe_uninit_as_ptr ok_maybe_uninit_ops ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call ok_replace_uninhabited_enum ok_replace_uninhabited_res bad_unsafe_call bad_fnptr_call".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
+    assert!(get("ok_slice_checked").direct_blockers.is_empty(), "{:?}", get("ok_slice_checked"));
+    assert!(!get("bad_slice_range_get").direct_blockers.is_empty());
     assert!(get("bad_unsafe_call").transitive_admissible, "{:?}", get("bad_unsafe_call"));
     assert!(
         get("bad_unsafe_call").unsafe_ops.iter().any(|o| {

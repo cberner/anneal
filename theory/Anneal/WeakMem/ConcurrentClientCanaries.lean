@@ -1491,6 +1491,24 @@ theorem seqMutant_refuted : ¬ ConcurrentClientClaim seqClient :=
     seqEntries seqTrace .undefined seq_valid_entry rfl rfl
     seqMutant_fault_trace
 
+/-- The reference checks still happen before a length panic. Neither that
+panic nor copying an empty slice performs a destination write. -/
+theorem copy_unequal_no_write (mem : MemoryState) (dst src : PtrVal) :
+    let byte := MirTy.int .i8 false
+    let args : List (MirTy × Val) :=
+      [(.ref .mut (.slice byte), .slicePtr dst 2),
+       (.ref .shared (.slice byte), .slicePtr src 1)]
+    nonAtomicCoreOpAccesses mem (.sliceCopyFromSlice byte) args =
+      .ok (argRefValAccesses mem args) := rfl
+
+theorem copy_empty_no_write (mem : MemoryState) :
+    let byte := MirTy.int .i8 false
+    let args : List (MirTy × Val) :=
+      [(.ref .mut (.slice byte), .slicePtr ⟨none, 1, .isize⟩ 0),
+       (.ref .shared (.slice byte), .slicePtr ⟨none, 1, .isize⟩ 0)]
+    nonAtomicCoreOpAccesses mem (.sliceCopyFromSlice byte) args =
+      .ok (argRefValAccesses mem args) := rfl
+
 end Anneal.WeakMem.ConcurrentClientCanaries
 
 end

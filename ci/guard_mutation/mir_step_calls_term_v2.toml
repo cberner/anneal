@@ -1102,6 +1102,16 @@ fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_slice_next_dst"
 
 [[guards]]
+guard_id = "core_writing_slice_copy_from_slice_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "copy_from_slice rejects an indirect or overlapping destination"
+anchor = "  | .rangeNext\n  | .sliceNext\n  | .sliceCopyFromSlice _\n"
+replacement = "  | .sliceCopyFromSlice _ => true\n  | .rangeNext\n  | .sliceNext\n"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_slice_copy_from_slice_dst"
+
+[[guards]]
 guard_id = "core_option_take_dst_admitted"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"

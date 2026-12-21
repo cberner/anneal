@@ -1430,6 +1430,45 @@ private noncomputable def sliceBytesMem (bytes : List AllocByte) :
 private noncomputable def sliceInitMem : MemoryState :=
   sliceBytesMem [.init 10 none, .init 20 none, .init 30 none, .init 40 none]
 
+/-- The last element is at offset three. `get` checks both the index's type
+and the strict upper bound. A prefix one past the end panics on both a slice
+and its backing array. -/
+theorem refute_core_checked_slice_access :
+    let u8 : MirTy := .int .i8 false
+    let usize : MirTy := .int .isize false
+    let slice : MirTy := .ref .shared (.slice u8)
+    let out : MirTy := .option (.ref .shared u8)
+    let p : PtrVal := ⟨some 2, 0, .isize⟩
+    let arg := (slice, Val.slicePtr p 4)
+    let range := (MirTy.rangeTo usize, Val.rangeTo 5)
+    let m := sliceInitMem
+    execCoreContractOpOutcome m (.sliceLast u8) [arg] out =
+      .ok (.optionVal (some (.ptr ⟨some 2, 3, .isize⟩))) m ∧
+    execCoreContractOpOutcome m (.sliceGet u8)
+      [arg, (usize, .scalar ⟨.isize, false, 4⟩)] out =
+      .ok (.optionVal none) m ∧
+    execCoreContractOpOutcome m (.sliceGet u8)
+      [arg, (usize, .scalar ⟨.i8, false, 1⟩)] out = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceIndexRangeTo .shared u8)
+      [arg, range] slice = .panicked ∧
+    execCoreContractOpOutcome m (.sliceIndexRangeTo .shared u8)
+      [(.ref .shared (.array u8 4), .ptr p), range] slice = .panicked :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A copy requires equal lengths. Mutable chunks require a writable
+allocation even when the receiver carries the expected mutable type. -/
+theorem refute_core_checked_slice_mutation :
+    let u8 : MirTy := .int .i8 false
+    let dst : MirTy := .ref .mut (.slice u8)
+    execCoreContractOpOutcome sliceInitMem (.sliceCopyFromSlice u8)
+      [(dst, .slicePtr ⟨some 2, 2, .isize⟩ 2),
+       (.ref .shared (.slice u8), .slicePtr ⟨some 2, 0, .isize⟩ 1)]
+      .unit = .panicked ∧
+    execCoreContractOpOutcome sharedInit2Mem (.sliceAsChunksMut u8 2)
+      [(dst, .slicePtr ⟨some 1, 0, .isize⟩ 2)]
+      (.tuple [.ref .mut (.slice (.array u8 2)), dst]) = .fault .undefined :=
+  ⟨rfl, rfl⟩
+
 /-- `core::array::TryFromSliceError` as capture lowers it. -/
 private noncomputable def sliceErrTy : MirTy :=
   .struct_ ⟨7101, 0, 0, [0]⟩ [.unit]

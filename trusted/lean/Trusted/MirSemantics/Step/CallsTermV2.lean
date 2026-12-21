@@ -65,7 +65,7 @@ noncomputable def callInPlaceArgsV2 (locals : List LocalSlot)
 the operands are evaluated:
 - For operations that overwrite `*dest` in memory
   (`.rangeNext`, `.sliceNext`, `.memReplace`, `.memSwap`, `.optionTake`,
-  `.maybeUninitWrite`,
+  `.sliceCopyFromSlice`, `.maybeUninitWrite`,
   `execMemReplace`, `execMemSwap`, `execMaybeUninitWrite`):
   - The moved operands and the destination must be pairwise distinct
     unprojected locals (`moveDefinitelyDisjoint`), as for `evalCallV2`.
@@ -105,6 +105,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
        | _ => !tyHasHeapHandleV2 ty)
   | .rangeNext
   | .sliceNext
+  | .sliceCopyFromSlice _
   | .memSwap _ | .optionTake _ | .maybeUninitWrite _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
   | .manuallyDropNew ty | .manuallyDropIntoInner ty =>

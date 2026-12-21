@@ -78,6 +78,15 @@ theorem args_u64_u64_of_checkArgs {args : List Val}
   refine ⟨x, y, ?_⟩
   rw [hab, hx, hy]
 
+theorem args_u64_u64_u64_of_checkArgs {args : List Val}
+    (h : checkArgsMatchV2 args [u64Ty, u64Ty, u64Ty] = true) :
+    ∃ x y z, args = [u64 x, u64 y, u64 z] := by
+  let ⟨a, rest, hEq, hca, hRest⟩ := checkArgsMatchV2_cons_iff.1 h
+  let ⟨x, hx⟩ := exists_u64_of_checkValV2 hca
+  let ⟨y, z, hyz⟩ := args_u64_u64_of_checkArgs hRest
+  refine ⟨x, y, z, ?_⟩
+  rw [hEq, hx, hyz]
+
 /-- Every index below a list's length is in bounds. -/
 theorem getElem?_isSome_of_lt : ∀ (l : List Val) (k : Nat), k < l.length →
     ∃ v, Trusted.MirSemantics.getElem? l k = some v

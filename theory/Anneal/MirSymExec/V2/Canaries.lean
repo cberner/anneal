@@ -21,6 +21,7 @@ public import Anneal.MirSymExec.V2.Canaries.GetU64
 public import Anneal.MirSymExec.V2.Canaries.LoopsAndCuts
 public import Anneal.MirSymExec.V2.Canaries.FailureReasons
 public import Anneal.MirSymExec.V2.Canaries.Xxh3Mixers
+public import Anneal.MirSymExec.V2.Canaries.Xxh3Empty
 
 /-!
 # Canaries for `Anneal.MirSymExec.V2`
@@ -58,4 +59,6 @@ preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
 10. `Anneal.MirSymExec.V2.Canaries.Xxh3Mixers` — xxh3's avalanche step
     against a one-line `Anneal.FixedWidth` specification, and the pieces of
     the 64x64 -> 128 multiply.
+11. `Anneal.MirSymExec.V2.Canaries.Xxh3Empty` — xxh3's `hash64_0` against
+    the empty-input branch of the `Anneal.Xxh3` specification.
 -/

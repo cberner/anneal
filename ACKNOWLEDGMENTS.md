@@ -161,6 +161,11 @@ exhaustive.
 - The [Fuchsia] and [Starnix eBPF][starnix-ebpf] contributors' production Rust
   crates and build integration shaped Anneal's out-of-tree verification
   interface and end-to-end verification tests.
+- Yann Collet's [xxHash] defines the XXH3 hash that `Anneal.Xxh3.Spec`
+  models. The model follows the [xxHash specification][xxhash-spec], whose
+  XXH3 section is by Adrien Wu, and is checked against the seeded sanity
+  vectors of xxHash's `xxhsum` ([`xsum_sanity_check.c`][xxhsum-vectors],
+  v0.8.2).
 - Early design work drew on [research into security risks in
   Rust][rust-security] by Xiaoye Zheng, Zhiyuan Wan, Yun Zhang, Rui Chang, and
   David Lo. Lars Bergstrom's [Rust Nation UK talk][rust-nation], Jeff Vander
@@ -233,3 +238,6 @@ and bundled static assets, see
 [p0668r5]: https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0668r5.html
 [p0982r1]: https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0982r1.html
 [x86-tso-paper]: https://doi.org/10.1007/978-3-642-03359-9_27
+[xxHash]: https://github.com/Cyan4973/xxHash
+[xxhash-spec]: https://github.com/Cyan4973/xxHash/blob/v0.8.2/doc/xxhash_spec.md
+[xxhsum-vectors]: https://github.com/Cyan4973/xxHash/blob/v0.8.2/cli/xsum_sanity_check.c

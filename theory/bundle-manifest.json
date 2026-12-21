@@ -266,6 +266,9 @@
       "path": "theory/Anneal/MirWp/Core.lean"
     },
     {
+      "path": "theory/Anneal/MirWp/Equivalence.lean"
+    },
+    {
       "path": "theory/Anneal/MirWp/Execution.lean"
     },
     {
@@ -480,6 +483,12 @@
     },
     {
       "path": "theory/Anneal/XXH3.lean"
+    },
+    {
+      "path": "theory/Anneal/XXH3/Backend.lean"
+    },
+    {
+      "path": "theory/Anneal/XXH3/Large.lean"
     }
   ]
 }

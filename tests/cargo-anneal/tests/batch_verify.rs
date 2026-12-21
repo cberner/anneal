@@ -124,6 +124,7 @@ fn run_single(
     cmd.current_dir(req_path.parent().unwrap())
         .env("HOME", cache.home_dir())
         .env("XDG_CACHE_HOME", cache.xdg_cache_home())
+        .env_remove("ANNEAL_OLEAN_CACHE_DIR")
         .args(["verify", "--format", "json"])
         .arg("--capture")
         .arg(capture)
@@ -158,9 +159,8 @@ fn run_single(
     (code, file_val, sidecar)
 }
 
-fn run_batch(manifest_path: &Path, jobs: usize) -> (i32, Value) {
+fn run_batch(manifest_path: &Path, jobs: usize, cache: &SharedOleanCache) -> (i32, Value) {
     let tools = tools();
-    let cache = shared_cache();
     let cli = tools.cli.as_deref().expect("resolved cargo-anneal binary");
     let capture = tools
         .capture
@@ -170,6 +170,7 @@ fn run_batch(manifest_path: &Path, jobs: usize) -> (i32, Value) {
     cmd.current_dir(manifest_path.parent().unwrap())
         .env("HOME", cache.home_dir())
         .env("XDG_CACHE_HOME", cache.xdg_cache_home())
+        .env_remove("ANNEAL_OLEAN_CACHE_DIR")
         .args(["verify", "--format", "json", "--batch"])
         .arg(manifest_path)
         .args(["--batch-jobs", &jobs.to_string()])
@@ -247,7 +248,24 @@ fn batch_vs_single_receipt_equality_failure_isolation_and_sidecar_telemetry() {
     )
     .unwrap();
 
-    let (batch_code, summary) = run_batch(&manifest_path, 1);
+    // The first process published the pinned sysroot inventory. Check that
+    // editing the proof in a separate process reuses only the disk index
+    // among the two sidecar counters. The init cache is process-local.
+    let edited = SCALAR_PROOF.replacen(":= rfl", ":= by rfl", 1);
+    assert_ne!(edited, SCALAR_PROOF);
+    let req_edit = stage_scalar_unit(&root.join("unit_edit"), Some(&edited));
+    let (code, rec, timing) =
+        run_single(&req_edit, &root.join("edit.json"), Some(&root.join("edit.timing.json")));
+    assert_eq!(code, 0, "edited proof must pass: {rec}");
+    let timing = timing.unwrap();
+    assert_eq!(timing["cache_hits"]["sysroot_consts"], json!(true), "{timing}");
+    assert_eq!(timing["cache_hits"]["init_primitives"], json!(false), "{timing}");
+
+    // Seed only v2 module artifacts. The batch must build its own sysroot
+    // inventory on unit A before unit B can reuse it in process.
+    let cold_index =
+        SharedOleanCache::from_seed_dir(Some(shared_cache().olean_cache_dir()), false).unwrap();
+    let (batch_code, summary) = run_batch(&manifest_path, 1, &cold_index);
     assert_eq!(batch_code, 1, "batch with 1 proof_failed unit must exit 1: {summary}");
     assert_eq!(summary["passed_count"], json!(2));
     assert_eq!(summary["failed_count"], json!(1));
@@ -387,7 +405,7 @@ fn batch_same_name_module_isolation_and_d_analog() {
     // Run sequentially (`--batch-jobs 1`) so `unit_a` deterministically
     // compiles `Helper.olean` before the `(d)`-analog canary `unit_b` runs,
     // verifying `unit_b` cannot observe `unit_a`'s module artifacts.
-    let (batch_code, summary) = run_batch(&manifest_path, 1);
+    let (batch_code, summary) = run_batch(&manifest_path, 1, shared_cache());
     assert_eq!(batch_code, 1, "batch must exit 1 due to unit_b: {summary}");
     let units = summary["units"].as_array().unwrap();
     assert_eq!(units[0]["exit_code"], json!(0));
@@ -450,7 +468,7 @@ fn batch_e_analog_one_bad_unit_among_twenty() {
     )
     .unwrap();
 
-    let (batch_code, summary) = run_batch(&manifest_path, 4);
+    let (batch_code, summary) = run_batch(&manifest_path, 4, shared_cache());
     assert_eq!(batch_code, 1, "20-unit batch with 1 bad unit must exit 1: {summary}");
     assert_eq!(summary["unit_count"], json!(20));
     assert_eq!(summary["passed_count"], json!(19));
@@ -486,6 +504,7 @@ fn failing_decide_fallback_runs_toolchain_and_preflight_once() {
         .current_dir(req_path.parent().unwrap())
         .env("HOME", cache.home_dir())
         .env("XDG_CACHE_HOME", cache.xdg_cache_home())
+        .env_remove("ANNEAL_OLEAN_CACHE_DIR")
         .arg("--verbose")
         .arg("verify")
         .arg("--capture")

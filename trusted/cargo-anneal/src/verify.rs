@@ -1537,8 +1537,10 @@ pub struct VerifyArgs {
         value_parser = clap::value_parser!(u64).range(1..=MAX_CHILD_TIMEOUT_SECS)
     )]
     child_timeout_secs: u64,
-    /// Disable prebuilt and local disk `.olean` caching for bundled modules and
-    /// `TrustedBoundary`.
+    /// Disable prebuilt and local disk caching of `.olean` modules and the
+    /// pinned sysroot constant inventory. By default, rerun `verify` after a
+    /// proof edit to reuse unchanged sandboxed modules. Verification still
+    /// captures Rust, checks specifications and replays proofs on cache hits.
     #[arg(long, global = true)]
     no_cache: bool,
     /// Fail closed rather than compiling `Trusted.*`, `Anneal.*`, or

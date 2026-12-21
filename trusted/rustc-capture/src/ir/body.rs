@@ -527,9 +527,8 @@ pub(crate) fn validate_local_tys_with_exemptions(
     fake_meta_locals: &BTreeSet<usize>,
 ) -> Result<(), String> {
     validate_local_ty_fragment(local_tys)?;
-    // Mirrors `Trusted.MirSemantics.bodyMixesRefsAndRawPtrsV2`: Profile v2 has
-    // no aliasing model, so it admits no body that could derive references
-    // from raw pointers or access referenced memory through them; metadata-only
+    // Outside the single-array access checked on complete bodies, Profile
+    // v2 keeps references apart from raw pointers. Metadata-only
     // `FakeForPtrMetadata` temporaries (`isFakePtrMetadataLocalV2`) never incur
     // a retag and are read solely by `UnOp::PtrMetadata`.
     let has_non_fake_raw_ptr = local_tys
@@ -542,6 +541,113 @@ pub(crate) fn validate_local_tys_with_exemptions(
             .to_string());
     }
     Ok(())
+}
+
+/// Profile v2 admits a single raw access derived from a sole array reference.
+/// The pinned slice methods return "self as *const [T] as *const T" and
+/// "self as *mut [T] as *mut T" (rust-lang/rust
+/// f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+/// library/core/src/slice/mod.rs:726-760). The input outlives the access.
+/// No raw argument, competing reference, offset, escape, or second use is
+/// allowed. Even a larger backing allocation does not authorize a wider
+/// access. Mirror singleArrayAccessV2 in Trusted.MirSemantics.State.
+fn single_array_access(arg_count: usize, locals: &[Ty], blocks: &[Block]) -> bool {
+    let [borrow, cast, access, end] = blocks else { return false };
+    let [ret, Ty::Ref { mutability, pointee }, ..] = locals else { return false };
+    let Ty::Array { elem, .. } = &**pointee else { return false };
+    let m = *mutability;
+    let value = match (m, arg_count, ret) {
+        (Mutability::Shared, 1, ty) => ty,
+        (Mutability::Mut, 2, Ty::Unit) => {
+            let Some(ty) = locals.get(2) else { return false };
+            ty
+        }
+        _ => return false,
+    };
+    if !matches!(&**elem, Ty::Int(_))
+        || !matches!(value, Ty::Int(_) | Ty::Simd { elem: super::SimdElemTy::Int(_), .. })
+        || !matches!((pointee.v2_layout(), value.v2_layout()),
+            (Some((a, _)), Some((v, _))) if a == v && a > 0)
+    {
+        return false;
+    }
+
+    // Pin the complete temporary layout and use chain emitted at
+    // Runtime(PostCleanup). Compiler changes can cause a refusal, never a
+    // search for a matching subsequence in a larger body.
+    let raw = |ty: &Ty| Ty::RawPtr { mutability: m, pointee: Box::new(ty.clone()) };
+    let slice = Ty::Ref { mutability: m, pointee: Box::new(Ty::Slice { elem: elem.clone() }) };
+    let mut temps = vec![raw(value), raw(elem), slice.clone(), locals[1].clone()];
+    if m == Mutability::Mut {
+        temps.push(value.clone());
+    }
+    if locals[arg_count + 1..] != temps || blocks.iter().any(|bb| bb.cleanup) {
+        return false;
+    }
+    let p = arg_count as u32 + 1;
+    let moved = |local| Operand::Move { local };
+    let call = |op, args, local, target| Terminator::CoreCall {
+        op,
+        args,
+        dst: Place { local, projection: vec![] },
+        target: Some(target),
+        unwind: UnwindAction::Continue,
+    };
+    // Storage annotations affect liveness (checked by the interpreter), but
+    // do not access the referent or introduce a pointer.
+    let stmts_match = |bb: &Block, expected: &[Statement]| {
+        bb.statements
+            .iter()
+            .filter(|s| !matches!(s, Statement::StorageLive { .. } | Statement::StorageDead { .. }))
+            .eq(expected)
+    };
+    let source = match m {
+        Mutability::Shared => CoreCallOp::SliceAsPtr { elem: (**elem).clone() },
+        Mutability::Mut => CoreCallOp::SliceAsMutPtr { elem: (**elem).clone() },
+    };
+    if !stmts_match(
+        borrow,
+        &[
+            Statement::Assign {
+                local: p + 3,
+                value: Rvalue::Ref {
+                    mutability: m,
+                    place: Place { local: 1, projection: vec![PlaceElem::Deref] },
+                },
+            },
+            Statement::Assign {
+                local: p + 2,
+                value: Rvalue::Cast {
+                    cast_kind: CastKind::Unsize,
+                    operand: moved(p + 3),
+                    ty: slice,
+                },
+            },
+        ],
+    ) || borrow.terminator != call(source, vec![moved(p + 2)], p + 1, 1)
+        || !stmts_match(cast, &[])
+        || cast.terminator != call(CoreCallOp::PtrCast { mutability: m }, vec![moved(p + 1)], p, 2)
+        || !stmts_match(end, &[])
+        || end.terminator != Terminator::Ret
+    {
+        return false;
+    }
+    match m {
+        Mutability::Shared => {
+            let read = CoreCallOp::PtrReadUnaligned { mutability: m, ty: value.clone() };
+            stmts_match(access, &[]) && access.terminator == call(read, vec![moved(p)], 0, 3)
+        }
+        Mutability::Mut => {
+            let write = CoreCallOp::PtrWriteUnaligned { ty: value.clone() };
+            stmts_match(
+                access,
+                &[Statement::Assign {
+                    local: p + 4,
+                    value: Rvalue::Use { operand: Operand::Copy { local: 2 }, with_retag: true },
+                }],
+            ) && access.terminator == call(write, vec![moved(p), moved(p + 4)], 0, 3)
+        }
+    }
 }
 
 // Block, optional statement index (None for the terminator), and reason.
@@ -1046,7 +1152,12 @@ impl Body {
             ));
         }
         let fake_meta_locals = collect_fake_ptr_metadata_locals_v2(arg_count, &local_tys, &blocks);
-        validate_local_tys_for_mode(&local_tys, &fake_meta_locals, mode)?;
+        if mode == AliasingMode::NoAliasingV2 && single_array_access(arg_count, &local_tys, &blocks)
+        {
+            validate_local_ty_fragment(&local_tys)?;
+        } else {
+            validate_local_tys_for_mode(&local_tys, &fake_meta_locals, mode)?;
+        }
         if mode == AliasingMode::ConcurrentV2 {
             check_raw_ptrs_confined_to_unsafe_cell(&local_tys, &blocks, None)?;
         }

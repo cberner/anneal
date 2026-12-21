@@ -11,7 +11,7 @@ those terms. -->
        python3 -I -B ci/generate_semantics_profile_card.py --write
      Schema: anneal-semantics-profile-card/1
      Canonical-Content-SHA256:
-       4c753d1d974d68af43748b47433699252862871dfd602b42af40e0050839db22 -->
+       5670e3498af768bfb602cecca2cafac1411f6da0b720d52e03e60615c32ebea7 -->
 
 # Anneal Semantics Profile Card
 
@@ -40,7 +40,7 @@ specific verification run.
 | Field | Value |
 | :--- | :--- |
 | Schema | `anneal-semantics-profile-card/1` |
-| Canonical Content Hash (`SHA-256`) | `4c753d1d974d68af43748b47433699252862871dfd602b42af40e0050839db22` |
+| Canonical Content Hash (`SHA-256`) | `5670e3498af768bfb602cecca2cafac1411f6da0b720d52e03e60615c32ebea7` |
 | Lean Toolchain (`trusted/lean/lean-toolchain`) | `leanprover/lean4:v4.35.0` |
 | Sysroot Foundation Manifest (`SHA-256`) | `8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9` |
 | Profile v1 Identifier | `mir-profile-v1` (`mirProfileVersion = 1`, locked Pass 2 correspondence) |
@@ -75,7 +75,7 @@ construct-by-construct support tables.
 | **Top-level theorem roots** | `Trusted.UnitTheorem`, `Trusted.CrateTheorem` | `Trusted.UnitTheoremV2`, `Trusted.CrateTheoremV2`, envelope roots |
 | **Target ABI** | 64-bit little-endian scalar model (`pointerWidthBits = 64`) | 64-bit little-endian natural-alignment ABI (`1, 2, 4, 8, 16` for `i8`..`i128`, `8` for `isize`/ptrs; `rustc` struct layouts) |
 | **Types** | `bool`, `char`, `i8`..`i128`, `u8`..`u128`, `isize`, `usize`, `()`, `!`, `core::cmp::Ordering`, `(T, bool)` overflow pairs, non-generic inhabited fieldless enums | Adds single-level `&T`/`&mut T`/`*const T`/`*mut T`, `&str`, `[T]` slices, fixed arrays `[T; N]`, structs (incl. recursive via `Box`/`Vec`), payload enums, `core::num::NonZero<Int>` (primitive integer payloads only, excluding `NonZero<char>`), `Option`, `Result`, `Range*`, tuples, `Vec<T>`, `Box<P>`, bounded intra-body `&&T`/`& &mut T` |
-| **Memory & aliasing** | Value-level scalar locals + caller return allocation id reservation (no user pointers/refs) | Byte-level `CallerMemory` + stack/heap allocations, per-byte `Option AllocId` provenance, **no Tree Borrows or Stacked Borrows aliasing model yet** (refuses bodies mixing refs and non-`FakeForPtrMetadata` raw pointers) |
+| **Memory & aliasing** | Value-level scalar locals + caller return allocation id reservation (no user pointers/refs) | Byte-level `CallerMemory` + stack/heap allocations, per-byte `Option AllocId` provenance, **no Tree Borrows or Stacked Borrows aliasing model yet** (mixed references and raw pointers are limited to metadata queries and `singleArrayAccessV2`) |
 | **Calls & stdlib contracts** | Non-generic intra-crate direct calls; closed `core::num` `wrapping_*`/`unchecked_*` `sysrootCall`s | Adds `CoreCallOp` (`211` closed sysroot contracts), `AllocContracts` (`Vec`/`Box` with infallible `Global` allocator), `Drop` glue, `--panic abort` safe aborts |
 | **Correspondence status** | **Locked in Pass 2:** `25` locked `lean-miri` claims; **kernel-replayed (unlocked statements):** `39` MiniRust theorems (`58` spec anchors) | **Unlocked / domain-relativized:** `SafetyRefinementV2On` over canary & extended (conservative-edge) domains; `BiFaultEquivV2On` over canary domain only (provably false on the extended domain); no universal locked claim yet |
 
@@ -133,7 +133,9 @@ Anneal's byte-level memory model is defined in
   per-tag borrow-tree permissions. To remain conservative without an
   aliasing state machine:
   1. Profile v2 refuses bodies whose locals mix references (`&T`/`&mut T`,
-     including `Box<P>`) and non-`FakeForPtrMetadata` raw pointers.
+     including `Box<P>`) and non-`FakeForPtrMetadata` raw pointers,
+     except for one unaligned transfer of an entire integer array
+     derived from a single borrow. The pointer cannot escape.
   2. Entry hypotheses (`ValidEntryArgsV2`) enforce live, aligned,
      initialized, recursively valid (`ownedValidInMem`) reference
      arguments and pairwise-disjoint top-level mutable reference/owned
@@ -173,7 +175,7 @@ boundary** recorded in receipts:
 | 1 | **Zero-offset `BinOp.offset` on OOB provenance pointer** (`ptr.offset(0)` when offset exceeds allocation size) | Conservative (Anneal faults; `lean-miri` accepts zero-byte offset) | [`ProfileV2EdgeWitnesses.lean`](../../correspondence/Anneal/MirCorrespondence/ProfileV2EdgeWitnesses.lean): `conservative_edge1_zero_offset_oob_separation`, `not_biFaultEquivV2_encodeProg` |
 | 2 | **Provenance-less null ZST dereference** (`*(0 as *const ())`) | Conservative (Anneal faults; `lean-miri` accepts zero-sized read) | [`ProfileV2EdgeWitnesses.lean`](../../correspondence/Anneal/MirCorrespondence/ProfileV2EdgeWitnesses.lean): `conservative_edge2_null_zst_deref_separation` |
 | 3 | **Mutability-upgrading raw-pointer cast** (`*const T as *mut T`) | Conservative (Anneal refuses; Miri permits cast under provenance rules) | [`ProfileV2EdgeWitnesses.lean`](../../correspondence/Anneal/MirCorrespondence/ProfileV2EdgeWitnesses.lean): `conservative_edge3_const_to_mut_cast_separation` |
-| 4 | **No Tree Borrows / Stacked Borrows aliasing tracker in Profile v2** (`borrowTracker = none`) | Disclosed boundary + conservative body filter (refuses mixed ref/raw-ptr bodies; raw-ptr caller aliasing disclosed in receipts) | [`State.lean`](../../trusted/correspondence/Trusted/Correspondence/State.lean) (`borrowTracker := none`), [`ProfileV2RefMachine.lean`](../../correspondence/Anneal/MirCorrespondence/ProfileV2RefMachine.lean) (`initRefStateV2`), [`ProfileV2C3AndBundles.lean`](../../correspondence/Anneal/MirCorrespondence/ProfileV2C3AndBundles.lean) (`profileV2_entry_ref_and_provenance_isolation`), [`docs/alpha.md`](../alpha.md) |
+| 4 | **No Tree Borrows / Stacked Borrows aliasing tracker in Profile v2** (`borrowTracker = none`) | Disclosed boundary + conservative body filter (permits metadata and single-array transfers only in mixed bodies, discloses raw-pointer caller aliasing) | [`State.lean`](../../trusted/correspondence/Trusted/Correspondence/State.lean) (`borrowTracker := none`), [`ProfileV2RefMachine.lean`](../../correspondence/Anneal/MirCorrespondence/ProfileV2RefMachine.lean) (`initRefStateV2`), [`ProfileV2C3AndBundles.lean`](../../correspondence/Anneal/MirCorrespondence/ProfileV2C3AndBundles.lean) (`profileV2_entry_ref_and_provenance_isolation`), [`docs/alpha.md`](../alpha.md) |
 | 5 | **Profile v2 universal correspondence gap** (newer extensions: fixed-array aggregate/repeat, rodata, `constantIndex`, `unsize`, `intToLeBytes`, `arrayEq`, arbitrary `--panic abort`) | Unlocked / domain-relativized (`SafetyRefinementV2On` proved on canary & extended domains; universal `SafetyRefinementV2Bundle` uninstantiated) | [`ProfileV2Correspondence.lean`](../../correspondence/Anneal/MirCorrespondence/ProfileV2Correspondence.lean), [`ProfileV2C3AndBundles.lean`](../../correspondence/Anneal/MirCorrespondence/ProfileV2C3AndBundles.lean) (`profileV2CanaryDomain_safetyRefinement`, `profileV2ExtendedDomain_safetyRefinement`, `profileV2ExtendedDomain_not_biFaultEquiv`, `profileV2_panic_abort_preserves_callerMem`) |
 | 6 | **Single-threaded caller memory & infallible `Global` allocator** (no concurrency/atomics; OOM `handle_alloc_error` not modeled) | Disclosed boundary (recorded in receipt assumptions; concurrent/atomic constructs fail closed) | [`docs/alpha.md`](../alpha.md), [`Trusted.MirSemantics.AllocContracts`](../../trusted/lean/Trusted/MirSemantics/AllocContracts.lean) |
 | 7 | **Differential Miri UB oracle coverage** (upstream `tests/fail` corpus) | Zero unsound accepts enforced (`max_unsound_accepts = 0`; unmodeled UB tests fail closed rather than passing) | [`ci/miri_oracle_pin.json`](../../ci/miri_oracle_pin.json), [`ci/run_miri_ub_oracle.py`](../../ci/run_miri_ub_oracle.py) |

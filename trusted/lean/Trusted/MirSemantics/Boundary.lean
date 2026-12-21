@@ -954,11 +954,11 @@ noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) 
 /-- Unconditional static admission predicate for executable (non-external)
 Profile v2 bodies (`p.mirProfileVersion = 2`, `body.isExternal = false`) and
 `(p, body)`, which also rejects bodies that mix reference and non-fake
-raw-pointer locals (`bodyMixesRefsAndRawPtrsV2`), misuse
-`Rvalue.fakeAddressOf` (`bodyFakeAddressOfValidV2`), expose two-level `&&int`
-references in function signatures (`bodyHasNestedRefSignatureV2`), belong to
-a program whose self-recursive struct types are ill-formed or incoherent
-(`programRecTysAdmittedV2`), or carry incoherent vtable descriptors
+raw-pointer locals outside `singleArrayAccessV2` (`bodyMixesRefsAndRawPtrsV2`),
+misuse `Rvalue.fakeAddressOf` (`bodyFakeAddressOfValidV2`), expose two-level
+`&&int` references in function signatures (`bodyHasNestedRefSignatureV2`),
+belong to a program whose self-recursive struct types are ill-formed or
+incoherent (`programRecTysAdmittedV2`), or carry incoherent vtable descriptors
 (`programVTablesAdmittedV2`). -/
 noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
@@ -1029,12 +1029,13 @@ only for entry arguments (`ValidEntryArgsV2`), for the arguments of
 intra-crate calls (`evalCallV2`), and for returned values (`evalTerminatorV2`
 and `evalReturnToCallerV2`). References created inside a body are checked
 only for liveness, bounds, alignment, mutability, and initialization
-(`refValidInMem`). For bodies containing references, excluding non-fake
-raw-pointer locals via `BodyStaticAdmittedV2` (and, for every callee frame,
-`bodyCallAdmittedV2`) with `bodyMixesRefsAndRawPtrsV2` prevents deriving
-conflicting `&mut` references from raw pointers, while raw-pointer-only bodies
-omit intra-body aliasing checks (`Stacked` or `Tree Borrows`, recorded in
-receipt assumptions).
+(`refValidInMem`). For bodies containing references, `bodyMixesRefsAndRawPtrsV2`
+restricts non-fake raw pointers to a single access derived from one array
+borrow (`singleArrayAccessV2`). Both `BodyStaticAdmittedV2` and
+`bodyCallAdmittedV2` enforce this restriction. No admitted path can derive
+conflicting `&mut` references from raw pointers. Bodies with raw pointers
+omit dynamic intra-body aliasing checks (`Stacked` or `Tree Borrows`,
+recorded in receipt assumptions).
 
 Under opt-in `--panic abort` (`p.panicStrategy = .abort`,
 `p.hasLocalPanicHandler = false`), failed safe `Assert`s, admitted

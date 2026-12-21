@@ -899,12 +899,10 @@ fn body_inner_in_mode<'tcx>(
     // Enforce the Profile v2 local type fragment before lowering statements so
     // disallowed local types (e.g. `&&T` or `*const &T`) report the type
     // boundary error rather than secondary statement errors inside the body.
-    // The full mixed ref/raw-pointer check (`validate_local_tys`) runs after
-    // promoting single-purpose shared `Box<P>` deref temps to `BoxAsRef`.
-    // Only non-argument `*const P` locals can be promoted, so if the other
-    // locals already mix, the body is refused here, before secondary
-    // statement or call errors. Such a local is checked here as the `&P` it
-    // may be promoted to, since `&P` admits owned pointees (such as `[S]`
+    // The full mixed ref/raw-pointer check runs after promoting single-purpose
+    // shared `Box<P>` deref temps to `BoxAsRef`. Only non-argument `*const P`
+    // locals can be promoted. Check such a local here as the `&P` it may
+    // be promoted to, since `&P` admits owned pointees (such as `[S]`
     // for a struct `S`) that `*const P` does not; `ir::Body::try_new`
     // re-checks every local after promotion, so an unpromoted one is still
     // refused. A raw pointer to a `Vec` or `Box` handle is never a promotion
@@ -957,7 +955,17 @@ fn body_inner_in_mode<'tcx>(
             _ => t.clone(),
         })
         .collect();
-    ir::validate_local_tys_for_mode(&unpromotable_tys, &fake_meta_locals, aliasing_mode)?;
+    // Defer the mix check for a possible single-array store. Its mutable
+    // raw temporaries cannot be classified until blocks are available.
+    // Body construction always checks the complete lowered use chain.
+    let possible_store = aliasing_mode == ir::AliasingMode::NoAliasingV2
+        && body.arg_count == 2
+        && matches!(local_tys.get(1),
+            Some(ir::Ty::Ref { mutability: ir::Mutability::Mut, pointee })
+                if matches!(&**pointee, ir::Ty::Array { .. }));
+    if !possible_store {
+        ir::validate_local_tys_for_mode(&unpromotable_tys, &fake_meta_locals, aliasing_mode)?;
+    }
     let mut closure_temps = closures::ClosureTemps::new(local_tys.len(), body.basic_blocks.len());
     let mut blocks = body
         .basic_blocks

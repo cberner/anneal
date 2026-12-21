@@ -1015,7 +1015,7 @@ def _render_profile_card_markdown_with_hash(
         "| **Top-level theorem roots** | `Trusted.UnitTheorem`, `Trusted.CrateTheorem` | `Trusted.UnitTheoremV2`, `Trusted.CrateTheoremV2`, envelope roots |",
         "| **Target ABI** | 64-bit little-endian scalar model (`pointerWidthBits = 64`) | 64-bit little-endian natural-alignment ABI (`1, 2, 4, 8, 16` for `i8`..`i128`, `8` for `isize`/ptrs; `rustc` struct layouts) |",
         "| **Types** | `bool`, `char`, `i8`..`i128`, `u8`..`u128`, `isize`, `usize`, `()`, `!`, `core::cmp::Ordering`, `(T, bool)` overflow pairs, non-generic inhabited fieldless enums | Adds single-level `&T`/`&mut T`/`*const T`/`*mut T`, `&str`, `[T]` slices, fixed arrays `[T; N]`, structs (incl. recursive via `Box`/`Vec`), payload enums, `core::num::NonZero<Int>` (primitive integer payloads only, excluding `NonZero<char>`), `Option`, `Result`, `Range*`, tuples, `Vec<T>`, `Box<P>`, bounded intra-body `&&T`/`& &mut T` |",
-        "| **Memory & aliasing** | Value-level scalar locals + caller return allocation id reservation (no user pointers/refs) | Byte-level `CallerMemory` + stack/heap allocations, per-byte `Option AllocId` provenance, **no Tree Borrows or Stacked Borrows aliasing model yet** (refuses bodies mixing refs and non-`FakeForPtrMetadata` raw pointers) |",
+        "| **Memory & aliasing** | Value-level scalar locals + caller return allocation id reservation (no user pointers/refs) | Byte-level `CallerMemory` + stack/heap allocations, per-byte `Option AllocId` provenance, **no Tree Borrows or Stacked Borrows aliasing model yet** (mixed references and raw pointers are limited to metadata queries and `singleArrayAccessV2`) |",
         "| **Calls & stdlib contracts** | Non-generic intra-crate direct calls; closed `core::num` `wrapping_*`/`unchecked_*` `sysrootCall`s | Adds `CoreCallOp` (`" + str(len(mir_ast["CoreCallOp"])) + "` closed sysroot contracts), `AllocContracts` (`Vec`/`Box` with infallible `Global` allocator), `Drop` glue, `--panic abort` safe aborts |",
         f"| **Correspondence status** | **Locked in Pass 2:** `{len(locked_claims)}` locked `lean-miri` claims; **kernel-replayed (unlocked statements):** `{len(minirust_theorems)}` MiniRust theorems (`{mr['spec_anchor_count']}` spec anchors) | **Unlocked / domain-relativized:** `SafetyRefinementV2On` over canary & extended (conservative-edge) domains; `BiFaultEquivV2On` over canary domain only (provably false on the extended domain); no universal locked claim yet |",
         "",
@@ -1084,7 +1084,9 @@ def _render_profile_card_markdown_with_hash(
             "  per-tag borrow-tree permissions. To remain conservative without an",
             "  aliasing state machine:",
             "  1. Profile v2 refuses bodies whose locals mix references (`&T`/`&mut T`,",
-            "     including `Box<P>`) and non-`FakeForPtrMetadata` raw pointers.",
+            "     including `Box<P>`) and non-`FakeForPtrMetadata` raw pointers,",
+            "     except for one unaligned transfer of an entire integer array",
+            "     derived from a single borrow. The pointer cannot escape.",
             "  2. Entry hypotheses (`ValidEntryArgsV2`) enforce live, aligned,",
             "     initialized, recursively valid (`ownedValidInMem`) reference",
             "     arguments and pairwise-disjoint top-level mutable reference/owned",
@@ -1161,7 +1163,7 @@ def _render_profile_card_markdown_with_hash(
             ),
             (
                 "| 4 | **No Tree Borrows / Stacked Borrows aliasing tracker in Profile v2** (`borrowTracker = none`) | "
-                "Disclosed boundary + conservative body filter (refuses mixed ref/raw-ptr bodies; raw-ptr caller aliasing disclosed in receipts) | "
+                "Disclosed boundary + conservative body filter (permits metadata and single-array transfers only in mixed bodies, discloses raw-pointer caller aliasing) | "
                 "[`State.lean`](../../trusted/correspondence/Trusted/Correspondence/State.lean) (`borrowTracker := none`), "
                 "[`ProfileV2RefMachine.lean`](../../correspondence/Anneal/MirCorrespondence/ProfileV2RefMachine.lean) (`initRefStateV2`), "
                 "[`ProfileV2C3AndBundles.lean`](../../correspondence/Anneal/MirCorrespondence/ProfileV2C3AndBundles.lean) "

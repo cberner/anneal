@@ -12,6 +12,7 @@ public import Anneal.F2Simd
 public import Anneal.Simd.Layout
 public import Anneal.Simd.Codec
 public import Anneal.Simd.X86
+public import Anneal.Simd.X86Exact
 
 -- Unbundled domain-scoped umbrella for F2-linear and packed SIMD vector
 -- verification.

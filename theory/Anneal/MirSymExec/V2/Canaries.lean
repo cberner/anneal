@@ -19,6 +19,7 @@ public import Anneal.MirSymExec.V2.Canaries.SwitchAndEnum
 public import Anneal.MirSymExec.V2.Canaries.PointersAndSlices
 public import Anneal.MirSymExec.V2.Canaries.GetU64
 public import Anneal.MirSymExec.V2.Canaries.LoopsAndCuts
+public import Anneal.MirSymExec.V2.Canaries.FailureReasons
 
 /-!
 # Canaries for `Anneal.MirSymExec.V2`
@@ -50,4 +51,7 @@ preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
    `.zeroSized` constant evaluation (Canaries 14–15).
 8. `Anneal.MirSymExec.V2.Canaries.IntegerConversions` — xxh3 widenings,
    checked narrowing, and `Result::unwrap`.
+9. `Anneal.MirSymExec.V2.Canaries.FailureReasons` — the reason a failed run
+   reports (fuel position, dead or uninitialized operands, uncut calls) and
+   `SymExecOkV2`.
 -/

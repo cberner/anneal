@@ -350,7 +350,7 @@ theorem canary_cut_verified (q : Query) (hValid : ValidEntryArgsV2 cutBody q) :
 theorem canary_neg_outOfFuel :
     symExecTreeV2 tupleBody SymCutConfigV2.empty 0
         (initSymFrameV2 0 tupleBody) [] =
-      .error .outOfFuel := rfl
+      .error (.outOfFuel 0 0) := rfl
 
 @[expose] def badStmtBody : Body :=
   mkCanaryBody "canary::bad_stmt" [.bool] 0
@@ -360,7 +360,7 @@ theorem canary_neg_outOfFuel :
 theorem canary_neg_unsupportedStmt :
     symExecTreeV2 badStmtBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 badStmtBody) [] =
-      .error (.unsupportedStmt .unsupported) := rfl
+      .error (.unsupportedStmt .unsupported .stmtKind) := rfl
 
 @[expose] def badTermBody : Body :=
   mkCanaryBody "canary::bad_term" [.bool] 0
@@ -370,7 +370,7 @@ theorem canary_neg_unsupportedStmt :
 theorem canary_neg_unsupportedTerm :
     symExecTreeV2 badTermBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 badTermBody) [] =
-      .error (.unsupportedTerm .unreachable) := rfl
+      .error (.unsupportedTerm .unreachable .termKind) := rfl
 
 end Anneal.MirSymExec.V2.Canaries
 

@@ -559,8 +559,8 @@ theorem canary_fake_addr_verified (q : Query)
 theorem canary_neg_promoted_indirect :
     symExecTreeV2 promotedIndirectBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 promotedIndirectBody) [] =
-      .error (.unsupportedStmt (.assign ⟨0, []⟩ (.addressOf .shared ⟨1, []⟩))) :=
-  rfl
+      .error (.unsupportedStmt (.assign ⟨0, []⟩ (.addressOf .shared ⟨1, []⟩))
+        (.assignHazard 0)) := rfl
 
 @[expose] def arr4U8Ty : MirTy := .array u8Ty 4
 @[expose] def ptrMutArr4Ty : MirTy := .rawPtr .mut arr4U8Ty

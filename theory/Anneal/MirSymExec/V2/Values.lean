@@ -2328,12 +2328,82 @@ structure SymCutConfigV2 where
 -/
 @[expose] def SymCutConfigV2.empty : SymCutConfigV2 := ⟨[], [], []⟩
 
+/-- Why `symExecTreeV2` could not read an operand. -/
+inductive SymOperandWhyV2 where
+  /-- The constant has no symbolic value (`evalSymConstV2` returned `none`). -/
+  | constant (c : ConstOperand)
+  /-- The body declares no local `lid`. -/
+  | unknownLocal (lid : LocalId)
+  /-- Local `lid` is not live (`StorageDead`, or never `StorageLive`). -/
+  | localDead (lid : LocalId)
+  /-- Local `lid` is live but holds no value (never assigned, or moved out). -/
+  | localUninit (lid : LocalId)
+  /-- Some fields of local `lid` have been moved out, so it cannot be read
+  whole. -/
+  | localPartiallyMoved (lid : LocalId)
+  /-- Local `lid` has type `ty`, which the executor does not read whole. -/
+  | localTy (lid : LocalId) (ty : MirTy)
+  /-- The executor does not support this projection of the place (for
+  example a field of a non-tuple, a second projection after a move, or a
+  dereference it cannot resolve). -/
+  | projection (p : Place)
+
+/-- Why `symExecTreeV2` stopped at a statement or terminator. Each reason
+names the first check that failed, in the order the executor makes them. -/
+inductive SymWhyV2 where
+  /-- An operand could not be read. -/
+  | operand (op : Operand) (why : SymOperandWhyV2)
+  /-- The place under a reference, raw pointer, or discriminant read could not
+  be read. -/
+  | place (p : Place) (why : SymOperandWhyV2)
+  /-- Every operand was read, with types `operandTys`, but the executor has no
+  rule for this rvalue at those types and destination type `dstTy`. -/
+  | rvalue (rv : Rvalue) (operandTys : List MirTy) (dstTy : MirTy)
+  /-- The destination local `lid` is not a plain value slot (it is dead or
+  partially moved). -/
+  | dstNotImmediate (lid : LocalId)
+  /-- Assigning to `lid` could alias a value the rvalue reads, which the
+  executor refuses rather than model. -/
+  | assignHazard (lid : LocalId)
+  /-- The executor does not support writing through this place. -/
+  | dstPlace (p : Place)
+  /-- The executor does not model this kind of statement. -/
+  | stmtKind
+  /-- The executor has no rule for core call `op` with argument types
+  `argTys` and destination type `dstTy`. -/
+  | coreCall (op : CoreCallOp) (argTys : List MirTy) (dstTy : MirTy)
+  /-- A call writes to a projected place; calls must write to a local. -/
+  | callDstProjection (dst : Place)
+  /-- A call has no return target (it diverges). -/
+  | divergingCall
+  /-- A call to `callee`, which is not listed in `SymCutConfigV2.cutCalls`.
+  The executor never steps into a callee; list it there and prove the call
+  separately. -/
+  | callNotCut (callee : DefId)
+  /-- A `switchInt` discriminant has type `ty`, which is neither `bool` nor an
+  integer. -/
+  | switchTy (ty : MirTy)
+  /-- A `switchInt` case value does not fit the discriminant's type, or a
+  `bool` switch has cases other than `0` and `1`. -/
+  | switchCases
+  /-- An `assert` condition has type `ty` instead of `bool`. -/
+  | assertTy (ty : MirTy)
+  /-- A primitive-number sysroot call is not admitted at this call site, or
+  its arguments or destination do not have the operation's integer type. -/
+  | sysrootCall
+  /-- The executor does not model this kind of terminator (for example
+  `unreachable`, `drop`, an indirect call, or unwinding). -/
+  | termKind
+
 /-- Error reported fail-closed by `symExecTreeV2`. -/
 inductive SymErrV2 where
-  | outOfFuel
+  /-- Fuel ran out before the statement at index `stmtIdx` of block `bb` (the
+  terminator when `stmtIdx` equals the number of statements). Raise the fuel,
+  or cut the loop that reaches this point. -/
+  | outOfFuel (bb : BasicBlockId) (stmtIdx : Nat)
   | missingBlock (bb : BasicBlockId)
-  | unsupportedStmt (stmt : StatementKind)
-  | unsupportedTerm (term : TerminatorKind)
+  | unsupportedStmt (stmt : StatementKind) (why : SymWhyV2)
+  | unsupportedTerm (term : TerminatorKind) (why : SymWhyV2)
   | invalidLocal (lid : LocalId)
   | typeMismatch
   | cleanupReturn

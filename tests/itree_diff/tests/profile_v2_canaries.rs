@@ -208,6 +208,7 @@ fn check_iterator_termination(
     cases: &[(&str, &str, &str)],
     queries: &str,
     general: impl FnOnce(&std::collections::BTreeMap<String, usize>) -> String,
+    modules: &[(&str, &str)],
 ) {
     let root = workspace_anneal_root().unwrap();
     let cache = resolve_default_cache_root(&root);
@@ -287,20 +288,39 @@ theorem terminates (post : Out → Bool) (p : Program) (q : Query)
     }
     proof.push_str(&general(&arts.body_ids_by_fn));
     let tmp = tempfile::tempdir().unwrap();
-    let lean_file = tmp.path().join("IteratorChecks.lean");
-    fs::write(&lean_file, proof).unwrap();
+    // Compile the common definitions once. Give each symbolic proof module
+    // the same resource limits and a fresh Lean process. Only this temporary
+    // directory supplies IteratorChecks.olean.
     let lp = session.lean_path_with(Some(&arts.olean_dir)).unwrap();
-    let inv = build_lean_invocation_with_env(
-        &session.lean_bin,
-        &lp,
-        &[lean_file.into_os_string()],
-        Some(tmp.path()),
-        |k| env::var_os(k),
-    );
-    let out = run_supervised_with_prefix("anneal-iterator-", &inv, Some(tmp.path()), 300).unwrap();
-    let ok = matches!(out.termination, anneal_testkit::Termination::Exited(s) if s.success());
-    let (so, se) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(ok, "Lean ({}): {so}{se}", out.termination.describe());
+    let paths = std::iter::once(tmp.path().to_path_buf()).chain(env::split_paths(&lp));
+    let lp = env::join_paths(paths).unwrap().into_string().unwrap();
+    let check = |name: &str, source: &str, emit_olean: bool| {
+        let lean_file = tmp.path().join(format!("{name}.lean"));
+        fs::write(&lean_file, source).unwrap();
+        let mut args = Vec::new();
+        if emit_olean {
+            args.extend([
+                "-R".into(),
+                tmp.path().as_os_str().to_owned(),
+                "-o".into(),
+                lean_file.with_extension("olean").into_os_string(),
+            ]);
+        }
+        args.push(lean_file.into_os_string());
+        let inv =
+            build_lean_invocation_with_env(&session.lean_bin, &lp, &args, Some(tmp.path()), |k| {
+                env::var_os(k)
+            });
+        let out =
+            run_supervised_with_prefix("anneal-iterator-", &inv, Some(tmp.path()), 300).unwrap();
+        let ok = matches!(out.termination, anneal_testkit::Termination::Exited(s) if s.success());
+        let (so, se) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(ok, "Lean {name} ({}): {so}{se}", out.termination.describe());
+    };
+    check("IteratorChecks", &proof, !modules.is_empty());
+    for &(name, source) in modules {
+        check(name, source, false);
+    }
 }
 
 #[test]
@@ -328,6 +348,7 @@ fn captured_range_loops_terminate() {
                 include_str!("RangeXor.lean.in"),
             )
         },
+        &[],
     );
 }
 
@@ -384,7 +405,13 @@ def chunks : Query := { args := [slice 1 11], callerMem := ⟨[bytes 1]⟩ }
                     "\nabbrev {name}Body := Captured.body_{id}\nabbrev {name}Id : DefId := {id}\n"
                 ));
             }
-            aliases + include_str!("SliceLoops.lean.in")
+            aliases + include_str!("SliceLoops.lean.in") + include_str!("SliceMemory.lean.in")
         },
+        &[
+            ("SliceIter", include_str!("SliceIter.lean.in")),
+            ("SliceEnumerate", include_str!("SliceEnumerate.lean.in")),
+            ("SliceZip", include_str!("SliceZip.lean.in")),
+            ("SliceChunks", include_str!("SliceChunks.lean.in")),
+        ],
     );
 }

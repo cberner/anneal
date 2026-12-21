@@ -1,0 +1,330 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import IteratorChecks
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.InitLemmas
+open Anneal.LoopInvV2.Slice
+open SliceTests (cTy fSite fTy)
+set_option maxRecDepth 4096
+set_option maxHeartbeats 4000000
+
+-- Zip permits unequal lengths and either input can be empty. The
+-- invariant preserves the right buffer exactly and permits writes
+-- only to the left buffer.
+namespace SliceProof
+namespace Zip
+abbrev point : MemPlace := ⟨3, 0⟩
+abbrev statePtr : PtrVal := ⟨some 3, 0, .isize⟩
+abbrev rp := iv (.ptr statePtr)
+abbrev caller (bs rs : List AllocByte) : CallerMemory := ⟨[buf bs, bufAt 2 rs]⟩
+abbrev entryMem (bs rs : List AllocByte) : MemoryState :=
+  { nextAllocId := 3, allocations := [buf bs, bufAt 2 rs] }
+abbrev query (bs rs : List AllocByte) (n r : UInt64) : Query :=
+  { callerMem := caller bs rs, args := [view 0 n, viewAt 2 0 r] }
+abbrev cur (o n q r : UInt64) : Val := .tuple [view o n, viewAt 2 q r]
+abbrev pair (o q : UInt64) : Val := .tuple [.ptr (ptr o), .ptr (ptrAt 2 q)]
+abbrev item (o q : UInt64) := iv (.optionVal (some (pair o q)))
+noncomputable abbrev bytes (o n q r : UInt64) :=
+  sliceBytes o n ++ (encodeUInt .little 8 q.toNat).map (fun b => AllocByte.init b (some 2)) ++
+    (encodeUInt .little 8 r.toNat).map (fun b => AllocByte.init b none) ++
+    List.replicate 16 AllocByte.uninit
+noncomputable abbrev slot (o n q r : UInt64) := bufAt 3 (bytes o n q r)
+noncomputable abbrev mem (bs rs : List AllocByte) (o n q r : UInt64) : MemoryState :=
+  { nextAllocId := 4, allocations := [buf bs, bufAt 2 rs, slot o n q r] }
+
+variable {bs rs : List AllocByte} {o n q r : UInt64}
+
+theorem entryEq (prov : maxByteProvAllocId bs = 0) (prov' : maxByteProvAllocId rs = 0) :
+    entryMemoryWithCaller (caller bs rs) = entryMem bs rs := by
+  unfold entryMemoryWithCaller maxAllocAndProvId
+  dsimp only [caller, bufAt, buf, maxAllocBytesProvId]
+  rw [prov, prov']; rfl
+
+theorem validCaller (left : Span bs o n) (right : Span rs q r) :
+    validCallerMemory (caller bs rs) = true := by
+  change (true && true && Nat.blt bs.length isizeMaxBytes && true &&
+    (true && true && Nat.blt rs.length isizeMaxBytes && true && true)) = true
+  rw [nat_blt_true left.size, nat_blt_true right.size]; rfl
+
+theorem apart : spansPairwiseDisjoint
+    [(true, 1, o.toNat, n.toNat * 8), (false, 2, q.toNat, r.toNat * 8)] = true := by
+  dsimp only [spansPairwiseDisjoint, spanDisjointWith, spanDisjoint]
+  cases Nat.beq (n.toNat * 8) 0 <;> cases Nat.beq (r.toNat * 8) 0 <;> rfl
+
+theorem refs (left : Span bs o n) (right : Span rs q r) {m : MemoryState}
+    (first : findAllocation 1 m.allocations = some (buf bs))
+    (second : findAllocation 2 m.allocations = some (bufAt 2 rs)) :
+    refsValidInMem m fTy (cur o n q r) = true :=
+  (bool_and_iff _ _).mpr ⟨left.refAt 1 first .mut,
+    (bool_and_iff _ _).mpr ⟨right.refAt 2 second .shared, rfl⟩⟩
+
+theorem store (a b c d : UInt64) :
+    storeIndirectV2 (mem bs rs o n q r) fTy point (cur a b c d) =
+      .ok (mem bs rs a b c d) := rfl
+
+theorem receiver (left : Span bs o n) (right : Span rs q r) :
+    Receiver fTy (mem bs rs o n q r) statePtr point (cur o n q r) := by
+  refine ⟨rfl, ⟨_, rfl, ?_⟩, refs left right rfl rfl, ?_⟩
+  · change Except.ok (some point, cur
+      (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 o.toNat)))
+      (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 n.toNat)))
+      (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 q.toNat)))
+      (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 r.toNat)))) = _
+    rw [decode, decode, decode, decode]
+  · change spansPairwiseDisjoint [(true, 3, 0, 48), (true, 1, o.toNat, n.toNat * 8),
+      (false, 2, q.toNat, r.toNat * 8)] = true
+    dsimp only [spansPairwiseDisjoint, spanDisjointWith, spanDisjoint]
+    cases Nat.beq (n.toNat * 8) 0 <;> cases Nat.beq (r.toNat * 8) 0 <;> rfl
+
+noncomputable abbrev prog := entryProgForBody Captured.program fId
+abbrev st (data rhs : List AllocByte) (b i : Nat) (l : List LocalSlot) (m : MemoryState) :=
+  stateV2 (frameV2 fId b i l) (caller data rhs) m
+
+abbrev argR (count : UInt64) := iv (viewAt 2 0 count)
+abbrev entry (data rhs : List AllocByte) (len count : UInt64) (b i : Nat)
+    (s3 s4 s5 s6 s7 s8 : LocalSlot) :=
+  st data rhs b i [unit, arg len, argR count, s3, s4, s5, s6, s7, s8, unit,
+    .dead, .dead, .dead, .dead, un, un, .dead, .dead, .dead] (entryMem data rhs)
+abbrev slots (len count : UInt64)
+    (s10 s11 s12 s13 s14 s16 s17 s18 : LocalSlot) :=
+  [unit, arg len, argR count, un, .dead, .dead, .dead, .dead, .indirect point, unit,
+    s10, s11, s12, s13, s14, un, s16, s17, s18]
+abbrev atCall (len count : UInt64) :=
+  slots len count unit un rp rp un .dead .dead .dead
+
+theorem init (left : Span bs 0 n) (right : Span rs 0 r)
+    (prov : maxByteProvAllocId bs = 0) (prov' : maxByteProvAllocId rs = 0) :
+    initStateV2 prog (query bs rs n r) =
+      .ok (entry bs rs n r 0 0 .dead .dead .dead .dead .dead .dead) := by
+  have valid : ValidEntryArgsV2 fBody (query bs rs n r) := by
+    refine ⟨validCaller left right, rfl, ?_, apart (o := 0) (q := 0) (n := n) (r := r), rfl⟩
+    change refsValidInMemList (entryMemoryWithCaller (caller bs rs))
+      [.ref .mut (.slice U), .ref .shared (.slice U)] [view 0 n, viewAt 2 0 r] = true
+    rw [entryEq prov prov']
+    exact (bool_and_iff _ _).mpr ⟨left.refAt 1 rfl .mut,
+      (bool_and_iff _ _).mpr ⟨right.refAt 2 rfl .shared, rfl⟩⟩
+  have h := BodyCtx.initStateV2_ok_frameV2 ⟨prog, fId, fBody⟩ rfl (by decide +kernel) valid
+  rw [show (query bs rs n r).callerMem = caller bs rs from rfl, entryEq prov prov'] at h
+  exact h
+
+theorem setup (left : Span bs 0 n) (right : Span rs 0 r) :
+    RunsToV2 prog (entry bs rs n r 0 0 .dead .dead .dead .dead .dead .dead)
+      (fSite.before (caller bs rs) (atCall n r) (mem bs rs 0 n 0 r)) := by
+  let m := entryMem bs rs
+  let x := iv (SliceProof.cur 0 n)
+  let y := iv (cur 0 n 0 r)
+  have plain : tryPayloadValidV2 m cTy (SliceProof.cur 0 n) = true :=
+    (bool_and_iff _ _).mpr ⟨(bool_and_iff _ _).mpr ⟨left.refAt 1 rfl .mut, rfl⟩, rfl⟩
+  have make : execCoreCallOpWithMemOutcome m .sliceIter [(.ref .mut (.slice U), view 0 n)]
+      cTy = .ok (SliceProof.cur 0 n) m := by
+    change (if !checkValV2 (SliceProof.cur 0 n) cTy ||
+        !tryPayloadValidV2 m cTy (SliceProof.cur 0 n)
+      then CoreCallOutcome.fault .undefined else .ok (SliceProof.cur 0 n) m) = _
+    rw [plain]; rfl
+  have ref := refs (m := m) left right rfl rfl
+  have valid : tryPayloadValidV2 m fTy (cur 0 n 0 r) = true :=
+    (bool_and_iff _ _).mpr ⟨ref, apart (o := 0) (q := 0) (n := n) (r := r)⟩
+  have zip : execCoreCallOpWithMemOutcome m .sliceZip [(cTy, SliceProof.cur 0 n),
+      (.ref .shared (.slice U), viewAt 2 0 r)] fTy = .ok (cur 0 n 0 r) m := by
+    change (if !checkValV2 (cur 0 n 0 r) fTy || !tryPayloadValidV2 m fTy (cur 0 n 0 r)
+      then CoreCallOutcome.fault .undefined else .ok (cur 0 n 0 r) m) = _
+    rw [valid]; rfl
+  have into : execCoreCallOpWithMemOutcome m .sliceIntoIter [(fTy, cur 0 n 0 r)] fTy =
+      .ok (cur 0 n 0 r) m := by
+    change (if !tryPayloadValidV2 m fTy (cur 0 n 0 r)
+      then CoreCallOutcome.fault .undefined else .ok (cur 0 n 0 r) m) = _
+    rw [valid]; rfl
+  let e := entry bs rs n r
+  refine .step (s' := e 0 1 un .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 2 un un .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 3 un un un .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 4 un un un un .dead .dead) rfl ?_
+  refine .step (s' := e 0 5 un un un (arg n) .dead .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := fBody) rfl rfl rfl rfl
+      (evalRvalueV2_ref_deref_ok rfl rfl rfl (left.validAt 1 rfl .mut)) rfl
+  refine .step (s' := e 1 0 un un x un .dead .dead) ?_ ?_
+  · exact evalStepV2_coreCall_ok (body := fBody) rfl rfl rfl rfl rfl rfl rfl rfl make rfl
+  refine .step (s' := e 1 1 un un x .dead .dead .dead) rfl ?_
+  refine .step (s' := e 1 2 un un x .dead un .dead) rfl ?_
+  refine .step (s' := e 1 3 un un x .dead (argR r) .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := fBody) rfl rfl rfl rfl
+      (evalRvalueV2_useRetag_copy_ok rfl rfl rfl (right.refAt 2 rfl .shared)) rfl
+  refine .step (s' := e 2 0 un y un .dead un .dead) ?_ ?_
+  · exact evalStepV2_coreCall_ok (body := fBody) rfl rfl rfl rfl rfl rfl rfl rfl zip rfl
+  refine .step (s' := e 2 1 un y un .dead .dead .dead) rfl ?_
+  refine .step (s' := e 2 2 un y .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 3 0 y un .dead .dead .dead .dead) ?_ ?_
+  · exact evalStepV2_coreCall_ok (body := fBody) rfl rfl rfl rfl rfl rfl rfl rfl into rfl
+  refine .step (s' := e 3 1 y .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 3 2 y .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 3 3 y .dead .dead .dead .dead un) rfl ?_
+  refine .step (s' := e 3 4 un .dead .dead .dead .dead y) ?_ ?_
+  · let l := [unit, arg n, argR r, un, .dead, .dead, .dead, .dead, un, unit,
+      .dead, .dead, .dead, .dead, un, un, .dead, .dead, .dead]
+    refine evalStepV2_assign_local (body := fBody) (l1 := l) (m1 := m)
+      (v := cur 0 n 0 r) rfl rfl rfl rfl ?_ rfl
+    change (if !refsValidInMem m fTy (cur 0 n 0 r)
+      then Except.error FaultKind.undefined else .ok (cur 0 n 0 r, l, m)) = _
+    rw [ref]; rfl
+  let pre (i : Nat) (a b c d : LocalSlot) :=
+    st bs rs 4 i [unit, arg n, argR r, un, .dead, .dead, .dead, .dead, y, unit,
+      a, b, c, d, un, un, .dead, .dead, .dead] m
+  refine .step (s' := pre 0 .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := pre 1 unit .dead .dead .dead) rfl ?_
+  refine .step (s' := pre 2 unit un .dead .dead) rfl ?_
+  refine .step (s' := pre 3 unit un un .dead) rfl ?_
+  refine .step (s' := pre 4 unit un un un) rfl ?_
+  refine .step (s' := st bs rs 4 5 (slots n r unit un un rp un .dead .dead .dead)
+    (mem bs rs 0 n 0 r)) ?_ ?_
+  · exact evalStepV2_assign_local (body := fBody) rfl rfl rfl rfl
+      (borrow 3 (receiver left right).valid) rfl
+  exact .step rfl (.refl _)
+
+theorem body (orig : List AllocByte) (len count : UInt64) {off k pos j : UInt64}
+    (left : Span bs o n) (right : Span rs q r)
+    (here : o.toNat + 8 ≤ bs.length) (there : q.toNat + 8 ≤ rs.length)
+    (tail : Span bs off k) :
+    ∃ data, Span data off k ∧ data.length = bs.length ∧
+    RunsToV2 prog (fSite.after (caller orig rs)
+      (slots len count unit (item o q) un rp un .dead .dead .dead) (mem bs rs off k pos j))
+      (fSite.before (caller orig rs) (atCall len count) (mem data rs off k pos j)) := by
+  let m := mem bs rs off k pos j
+  let ⟨x, rd, val⟩ := left.mutWord here (m := m) rfl
+  let ⟨y, read, ok, valid⟩ := right.readAt 2 there (m := m) rfl
+  let z := xor x y
+  have good : checkValV2 (word z) U = true :=
+    checkVal_scalar_truncateBits .i64 false (bvXor (trunc x) (trunc y))
+  let m' := mem (edit bs o z) rs off k pos j
+  let p := st orig rs
+  let v := iv (.ptr (ptr o))
+  let w := iv (.ptr (ptrAt 2 q))
+  let value := item o q
+  let moved := LocalSlot.partialTuple [none, some (.ptr (ptrAt 2 q))]
+  let disc := iv (tag (some (pair o q)))
+  let l := slots len count
+  refine ⟨_, left.preserved here z tail, left.editLength here z, ?_⟩
+  refine runsToV2_trans (s2 := p 7 0 (l unit value .dead rp un .dead .dead .dead) m) ?_ ?_
+  · exact branchSome (p := prog) fBody 5 12 11 14 8 7 6 (some (pair o q))
+      (assigned := l unit value un rp un .dead .dead .dead)
+      (retired := l unit value .dead rp un .dead .dead .dead)
+      (tagged := l unit value .dead rp disc .dead .dead .dead)
+  refine .step (s' := p 7 1 (l unit value .dead rp un un .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 2 (l unit moved .dead rp un v .dead .dead) m) ?_ ?_
+  · let ls := l unit moved .dead rp un un .dead .dead
+    refine evalStepV2_assign_local (body := fBody) (l1 := ls) (m1 := m)
+      (v := .ptr (ptr o)) rfl rfl rfl rfl ?_ rfl
+    change (if !refsValidInMem m (.ref .mut U) (.ptr (ptr o))
+      then Except.error FaultKind.undefined else .ok (Val.ptr (ptr o), ls, m)) = _
+    rw [val]; rfl
+  refine .step (s' := p 7 3 (l unit moved .dead rp un v un .dead) m) rfl ?_
+  refine .step (s' := p 7 4 (l unit moved .dead rp un v w .dead) m) ?_ ?_
+  · let ls := l unit moved .dead rp un v un .dead
+    refine evalStepV2_assign_local (body := fBody) (l1 := ls) (m1 := m)
+      (v := .ptr (ptrAt 2 q)) rfl rfl rfl rfl ?_ rfl
+    change (if !refsValidInMem m (.ref .shared U) (.ptr (ptrAt 2 q))
+      then Except.error FaultKind.undefined else .ok (Val.ptr (ptrAt 2 q), ls, m)) = _
+    rw [valid]; rfl
+  refine .step (s' := p 7 5 (l unit moved .dead rp un v w un) m) rfl ?_
+  refine .step (s' := p 7 6 (l unit moved .dead rp un v w (acc y)) m) ?_ ?_
+  · let ls := l unit moved .dead rp un v w un
+    refine evalStepV2_assign_local (body := fBody) (l1 := ls) (m1 := m)
+      (v := word y) rfl rfl rfl rfl ?_ (writePlaceDestV2_immediate_ok ok rfl rfl)
+    have h : readPlaceV2 fBody.locals ls m false ⟨17, [.deref]⟩ =
+        .ok (U, some (word y), ls, m) := by
+      change (match loadIndirectV2 m U ⟨2, q.toNat⟩ with
+        | .error e => Except.error e
+        | .ok v => Except.ok (U, v, ls, m)) = _
+      rw [read]
+    unfold evalRvalueV2
+    dsimp only [evalOperandToSlotV2]
+    rw [h]; rfl
+  refine .step (s' := p 7 7 (l unit moved .dead rp un v w un) m') ?_ ?_
+  · exact xorAt (p := prog) (o := o) (data := bs) fBody fBody.basicBlocks[7] 16
+      (.move ⟨18, []⟩) y rfl rd (left.storeWord here good)
+  refine .step (s' := p 7 8 (l unit moved .dead rp un v w .dead) m') rfl ?_
+  refine .step (s' := p 7 9 (l unit moved .dead rp un v w .dead) m') rfl ?_
+  refine .step (s' := p 7 10 (l unit moved .dead rp un v .dead .dead) m') rfl ?_
+  refine .step (s' := p 7 11 (l unit moved .dead rp un .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 7 12 (l unit moved .dead .dead un .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 7 13 (l unit .dead .dead .dead un .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 7 14 (l .dead .dead .dead .dead un .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 7 15 (l .dead .dead .dead .dead un .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 4 0 (l .dead .dead .dead .dead un .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 4 1 (l unit .dead .dead .dead un .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 4 2 (l unit un .dead .dead un .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 4 3 (l unit un un .dead un .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 4 4 (l unit un un un un .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 4 5 (l unit un un rp un .dead .dead .dead) m') rfl ?_
+  exact .step rfl (.refl _)
+
+def changed (orig rhs : List AllocByte) (out : TerminalOut) : Prop :=
+  ∃ data, out = .returned ⟨.unit, caller data rhs⟩ ∧
+    data.length = orig.length ∧ isSliceAllInit data = true
+
+theorem exit (orig : List AllocByte) (len count : UInt64) (eq : bs.length = orig.length)
+    (span : Span bs o n) :
+    RunsV2 prog (changed orig rs) (fSite.after (caller orig rs)
+      (slots len count unit empty un rp un .dead .dead .dead) (mem bs rs o n q r)) := by
+  let step (b pc : Nat) (a v c d e : LocalSlot) :=
+    st orig rs b pc (slots len count a v c d e .dead .dead .dead) (mem bs rs o n q r)
+  let disc := iv (tag none)
+  refine runsV2_step (s' := step 5 1 unit empty .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 5 2 unit empty .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 5 3 unit empty .dead rp disc) rfl ?_
+  refine runsV2_step (s' := step 8 0 unit empty .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 8 1 unit empty .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 8 2 unit empty .dead .dead un) rfl ?_
+  refine runsV2_step (s' := step 8 3 unit .dead .dead .dead un) rfl ?_
+  refine runsV2_step (s' := step 8 4 .dead .dead .dead .dead un) rfl ?_
+  let freed := { mem bs rs o n q r with allocations :=
+    [buf bs, bufAt 2 rs, { slot o n q r with live := false }] }
+  let late (i : Nat) (s3 : LocalSlot) :=
+    st orig rs 8 i [unit, arg len, argR count, s3, .dead, .dead, .dead, .dead, .dead, unit,
+      .dead, .dead, .dead, .dead, un, un, .dead, .dead, .dead] freed
+  refine runsV2_step (s' := late 5 un) rfl ?_
+  refine runsV2_step (s' := late 6 .dead) rfl ?_
+  exact runsV2_done (out := .returned ⟨.unit, caller bs rs⟩) rfl ⟨bs, rfl, eq, span.init⟩
+
+inductive Inv (orig rhs : List AllocByte) (len count : UInt64) :
+    Val → List LocalSlot → MemoryState → Prop where
+  | head {data : List AllocByte} {o n q r : UInt64} (left : Span data o n)
+      (right : Span rhs q r) (eq : data.length = orig.length) :
+    Inv orig rhs len count (cur o n q r) (atCall len count) (mem data rhs o n q r)
+
+theorem iteration (orig rhs : List AllocByte) (len count : UInt64) :
+    ∀ v l m, Inv orig rhs len count v l m →
+      fSite.Iteration (caller orig rhs) (Inv orig rhs len count) (changed orig rhs) v l m := by
+  intro v l m inv
+  cases inv with
+  | @head data o n q r left right same =>
+    refine ⟨rfl, statePtr, point, slots len count unit un un rp un .dead .dead .dead,
+      mem data rhs o n q r, rfl, receiver left right, ?_, ?_⟩
+    · intro _
+      exact ⟨_, _, rfl, exit orig len count same left⟩
+    · intro value tail poll
+      cases poll with
+      | @zip _ _ _ _ _ _ _ _ _ _ _ _ k _ j h g =>
+        let ⟨off, eq, here, smaller⟩ := left.prefixAt 1 rfl h
+        let ⟨pos, eq', there, rest⟩ := right.prefixAt 2 rfl g
+        cases eq
+        cases eq'
+        let ⟨bs', keep, size, run⟩ :=
+          body orig len count (pos := pos) (j := j) left right here there smaller
+        exact ⟨_, _, _, _, _, store off k pos j, rfl, run, .head keep rest (size.trans same)⟩
+
+theorem all (left : Span bs 0 n) (right : Span rs 0 r)
+    (prov : maxByteProvAllocId bs = 0) (prov' : maxByteProvAllocId rs = 0) :
+    SatisfiesPostV2 prog (query bs rs n r) (changed bs rs) ∧
+      ¬ DivergesV2 prog (query bs rs n r) ∧
+      ∃ out, BehaviorV2 prog (query bs rs n r) out ∧ changed bs rs out :=
+  fSite.terminates (init left right prov prov') (setup left right)
+    (.zip _ _ _ _ _ _ _ _ _ _ _) (Inv.head left right rfl) (iteration bs rs n r)
+end Zip
+
+end SliceProof

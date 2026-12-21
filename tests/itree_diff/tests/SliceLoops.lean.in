@@ -8,10 +8,10 @@
 
 -- The harness defines the body and id aliases from the live capture.
 -- Check both the static call site and the bound on consecutive successful
--- yields for every input length. The V2 no-divergence checks still assume
--- that the bounded fragments between calls preserve the stored cursor.
--- The surrounding end-to-end checks verify each function's return value
--- or memory writes on concrete inputs.
+-- yields for every input length. The examples here also check the
+-- conditional no-divergence API. The following templates discharge
+-- termination from entry for all six captures via Site.terminates.
+-- Concrete checks additionally verify return values and memory writes.
 open Anneal.LoopInvV2.Slice
 namespace SliceTests
 

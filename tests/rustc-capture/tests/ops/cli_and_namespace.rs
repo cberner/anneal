@@ -756,7 +756,7 @@ fn report_unsupported_collects_each_site_without_publishing() {
     unsafe { core::arch::asm!("nop") }
 }
 pub fn another(d: &[u8]) { let _d = d.windows(2); }
-pub fn calls(d: &[u8]) -> bool { d.is_sorted() && d.is_sorted() }
+pub fn calls(d: &[u8]) -> bool { for _ in d.iter() {} d.is_sorted() && d.is_sorted() }
 pub fn generic<T>(x: T) -> T { x }
 pub fn clean() {}
 "#,
@@ -936,6 +936,31 @@ fn report_unsupported_checks_each_signature_slot() {
         let reason = site["reason"].as_str().unwrap();
         assert!(reason.contains("nested `&&T`"), "{result}");
         assert_eq!(report["by_reason"][reason], 2);
+    }
+    fixture.assert_no_capture_artifacts();
+}
+
+#[test]
+fn report_unsupported_counts_each_iterator_escape() {
+    let fixture = Capture::new(
+        br#"fn consume(_: std::slice::Iter<'_, u8>) {}
+pub fn selected(d: &[u8]) {
+    consume(d.iter());
+    consume(d.iter());
+}
+"#,
+    );
+    let scan = fixture.selected_command().arg("--report-unsupported").output().unwrap();
+    assert_eq!(scan.status.code(), Some(1));
+    let result = status(&scan);
+    let sites = result["report"]["by_item"]["selected"].as_array().unwrap();
+    assert_eq!(result["report"]["by_reason"]["unsupported slice iterator use"], 2, "{result}");
+    for line in [3, 4] {
+        assert!(sites.iter().any(|s| {
+            s["reason"] == "unsupported slice iterator use"
+                && s["callee"].as_str().is_some_and(|c| c.contains("consume"))
+                && s["location"].as_str().unwrap().contains(&format!("input.rs:{line}:"))
+        }), "{result}");
     }
     fixture.assert_no_capture_artifacts();
 }

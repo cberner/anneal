@@ -563,6 +563,12 @@ pub enum CoreCallOp {
         elem: Ty,
     },
     UsizeUncheckedSub,
+    SliceIter,
+    SliceIntoIter,
+    SliceEnumerate,
+    SliceZip,
+    SliceChunksExact,
+    SliceNext,
     RangeInclusiveNew,
     RangeRev,
     RangeIntoIter,
@@ -1324,6 +1330,12 @@ impl Terminator {
                     | CoreCallOp::RangeRev
                     | CoreCallOp::RangeIntoIter
                     | CoreCallOp::RangeNext
+                    | CoreCallOp::SliceIter
+                    | CoreCallOp::SliceIntoIter
+                    | CoreCallOp::SliceEnumerate
+                    | CoreCallOp::SliceZip
+                    | CoreCallOp::SliceChunksExact
+                    | CoreCallOp::SliceNext
                     | CoreCallOp::UsizeUncheckedSub
                     | CoreCallOp::IntToLeBytes { .. }
                     | CoreCallOp::IntFromLeBytes { .. }

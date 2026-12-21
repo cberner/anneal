@@ -99,6 +99,12 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .rangeRev => false
   | .rangeIntoIter => false
   | .rangeNext => false
+  | .sliceIter => false
+  | .sliceIntoIter => false
+  | .sliceEnumerate => false
+  | .sliceZip => false
+  | .sliceChunksExact => false
+  | .sliceNext => false
   | .memReplace _ => false
   | .memSwap _ => false
   | .manuallyDropNew _ => false
@@ -713,6 +719,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | rangeRev
   | rangeIntoIter
   | rangeNext
+  | sliceIter
+  | sliceIntoIter
+  | sliceEnumerate
+  | sliceZip
+  | sliceChunksExact
+  | sliceNext
   | memReplace _
   | memZeroed _
   | memSizeOfVal _
@@ -844,6 +856,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .rangeRev => false
   | .rangeIntoIter => false
   | .rangeNext => false
+  | .sliceIter => false
+  | .sliceIntoIter => false
+  | .sliceEnumerate => false
+  | .sliceZip => false
+  | .sliceChunksExact => false
+  | .sliceNext => false
   | .memReplace _ => false
   | .memSwap _ => false
   | .manuallyDropNew _ => false
@@ -1895,6 +1913,12 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | rangeRev
   | rangeIntoIter
   | rangeNext
+  | sliceIter
+  | sliceIntoIter
+  | sliceEnumerate
+  | sliceZip
+  | sliceChunksExact
+  | sliceNext
   | memReplace _ | memZeroed _ | memSizeOfVal _ | memAlignOfVal _
   | memSizeOf _ | cmpClamp _ _ | memSwap _
   | manuallyDropNew _ | manuallyDropIntoInner _ | manuallyDropDeref _ _

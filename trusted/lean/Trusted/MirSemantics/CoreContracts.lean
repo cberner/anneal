@@ -1297,6 +1297,132 @@ noncomputable def rangeIteratorNextValue : Val → Except FaultKind (Val × Val)
     | .ok (item, updated) => .ok (item, .tuple [updated])
   | v => rangeNextValue false v
 
+/-- The logical cursor is the unconsumed suffix. This is also the progress
+measure for the specialized zip (two suffixes) and enumerate (one suffix).
+ChunksExact keeps an inaccessible trailing remainder here: the cursor can
+advance only by a full chunk.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1:
+* library/core/src/slice/iter/macros.rs:157-190, "self.ptr = ptr.add(1);"
+  (for a ZST, "len.unchecked_sub(1)" instead).
+* library/core/src/slice/iter.rs:1894-1900, "self.v = rest;".
+* library/core/src/iter/adapters/zip.rs:303-312, "if self.index < self.len"
+  then "self.index += 1;". Both slice iterators have side-effect-free indexing.
+* library/core/src/iter/adapters/enumerate.rs:79-84,
+  "let a = self.iter.next()?;"
+  then "self.count += 1;". There are at most usize::MAX elements. -/
+noncomputable def sliceIteratorStep (len width : Nat) : Option Nat :=
+  if Nat.blt 0 width && Nat.ble width len then some (len - width) else none
+
+/-- Return the head and disjoint tail, keeping the original provenance. -/
+noncomputable def sliceIteratorTake (m : MemoryState) (elem : MirTy) (s : Val)
+    (width : Nat) (chunks : Bool) : Except FaultKind (Option (Val × Val)) :=
+  match s, layoutOfTyV2 elem with
+  | .slicePtr p len, some lay =>
+    match sliceIteratorStep len.toNat width with
+    | none => .ok none
+    | some remaining =>
+      match ptrAddInMem m lay.size p width with
+      | .error k => .error k
+      | .ok tail =>
+        let head := if chunks then Val.slicePtr p (UInt64.ofNat width) else Val.ptr p
+        .ok (some (head, .slicePtr tail (UInt64.ofNat remaining)))
+  | _, _ => .error .unsupported
+
+/-- The item type follows the slice's mutability, including both sides of
+a Zip. Opaque iterator states can never leave the current function. -/
+noncomputable def sliceIteratorItem : MirTy → Option MirTy
+  | .struct_ _ [.ref mu (.slice e)] => some (.ref mu e)
+  | .struct_ _ [.ref mu (.slice e), .int .isize false] =>
+    some (.tuple [.int .isize false, .ref mu e])
+  | .struct_ _ [.ref mu (.slice e), .ref nu (.slice f)] =>
+    some (.tuple [.ref mu e, .ref nu f])
+  | .struct_ _ [.ref .shared (.slice e), .int .isize false, .unit] =>
+    some (.ref .shared (.slice e))
+  | _ => none
+
+noncomputable def sliceNextValue (m : MemoryState) (ty : MirTy) (p : PtrVal)
+    (v : Val) : Except FaultKind (Val × Val) :=
+  if !refsValidInMem m ty v || !spansPairwiseDisjoint
+      (valueAccessSpansList m [.ref .mut ty, ty] [.ptr p, v]) then
+    .error .undefined
+  else
+    match ty, v with
+    | .struct_ _ [.ref _ (.slice e)], .tuple [s] =>
+      match sliceIteratorTake m e s 1 false with
+      | .error k => .error k
+      | .ok none => .ok (.optionVal none, v)
+      | .ok (some (x, tail)) => .ok (.optionVal (some x), .tuple [tail])
+    | .struct_ _ [.ref _ (.slice e), .int .isize false], .tuple [s, .scalar n] =>
+      match sliceIteratorTake m e s 1 false with
+      | .error k => .error k
+      | .ok none => .ok (.optionVal none, v)
+      | .ok (some (x, tail)) =>
+        .ok (.optionVal (some (.tuple [.scalar n, x])),
+          .tuple [tail, iteratorUsize (n.bits.toNat + 1)])
+    | .struct_ _ [.ref _ (.slice e), .ref _ (.slice f)], .tuple [s, t] =>
+      match sliceIteratorTake m e s 1 false, sliceIteratorTake m f t 1 false with
+      | .error k, _ | _, .error k => .error k
+      | .ok none, _ | _, .ok none => .ok (.optionVal none, v)
+      | .ok (some (x, a)), .ok (some (y, b)) =>
+        .ok (.optionVal (some (.tuple [x, y])), .tuple [a, b])
+    | .struct_ _ [.ref .shared (.slice e), .int .isize false, .unit],
+        .tuple [s, .scalar w, .unit] =>
+      match sliceIteratorTake m e s w.bits.toNat true with
+      | .error k => .error k
+      | .ok none => .ok (.optionVal none, v)
+      | .ok (some (x, tail)) =>
+        .ok (.optionVal (some x), .tuple [tail, .scalar w, .unit])
+    | _, _ => .error .unsupported
+
+/-- Validate each logical field at construction. The only admitted protocol
+with a panic path is the zero-width check in chunks_exact, per rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1
+library/core/src/slice/mod.rs:1243-1246,
+"assert!(chunk_size != 0, ...);". -/
+noncomputable def makeSliceIterator (m : MemoryState) (dstTy : MirTy)
+    (fields : List MirTy) (values : List Val) : CoreCallOutcome :=
+  let v := Val.tuple values
+  match dstTy with
+  | .struct_ l _ =>
+    if !isSliceIteratorState dstTy || !MirTy.beq dstTy (.struct_ l fields) then
+      .fault .unsupported
+    else if !checkValV2 v dstTy || !tryPayloadValidV2 m dstTy v then
+      .fault .undefined
+    else .ok v m
+  | _ => .fault .unsupported
+
+noncomputable def execSliceIterator (m : MemoryState) (op : CoreCallOp)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
+  match op, args with
+  | .sliceIter, [(t, s)] => makeSliceIterator m dstTy [t] [s]
+  | .sliceChunksExact, [(t, s), (.int .isize false, .scalar w)] =>
+    match makeSliceIterator m dstTy [t, .int .isize false, .unit] [s, .scalar w, .unit] with
+    | .ok v m' => if Nat.beq w.bits.toNat 0 then .panicked else .ok v m'
+    | .fault k => .fault k
+    | .panicked => .panicked
+  | .sliceIntoIter, [(t, v)] =>
+    if !isSliceIteratorState t || !MirTy.beq t dstTy then .fault .unsupported
+    else if !tryPayloadValidV2 m t v then .fault .undefined
+    else .ok v m
+  | .sliceEnumerate, [(.struct_ l [t], .tuple [s])] =>
+    if !isSliceIteratorState (.struct_ l [t]) then .fault .unsupported
+    else makeSliceIterator m dstTy [t, .int .isize false] [s, iteratorUsize 0]
+  | .sliceZip, [(.struct_ l [t], .tuple [s]), (.struct_ rLayout [u], .tuple [r])] =>
+    if !isSliceIteratorState (.struct_ l [t]) || !isSliceIteratorState (.struct_ rLayout [u]) then
+      .fault .unsupported
+    else makeSliceIterator m dstTy [t, u] [s, r]
+  | .sliceZip, [(.struct_ l [t], .tuple [s]), (.ref mu (.slice e), r)] =>
+    if !isSliceIteratorState (.struct_ l [t]) then .fault .unsupported
+    else makeSliceIterator m dstTy [t, .ref mu (.slice e)] [s, r]
+  | .sliceNext, [(.ref .mut t, .ptr p)] =>
+    match sliceIteratorItem t with
+    | none => .fault .unsupported
+    | some item =>
+      if !isSliceIteratorState t || !MirTy.beq dstTy (.option item) then .fault .unsupported
+      else CoreCallOutcome.ofExcept
+        (execIteratorNext m t p (sliceNextValue m t p) (storeIndirectV2 m t))
+  | _, _ => .fault .unsupported
+
 /-- Execute `CoreCallOp` contract calls added for `core` scalars, slices,
 `mem::replace`, `Range`, `Option`, `Default`, and `PartialEq` (`rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Existing Profile v2 slice and raw
@@ -2285,6 +2411,9 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       | 1, .tuple [e] =>
         if !checkValV2 e errTy then .fault .undefined else .panicked
       | _, _ => .fault .undefined
+  | .sliceIter, _ | .sliceIntoIter, _ | .sliceChunksExact, _
+  | .sliceEnumerate, _ | .sliceZip, _ | .sliceNext, _ =>
+    execSliceIterator m op args dstTy
   | .sliceFirstChunk _ _, _ | .sliceLastChunk _ _, _ | .sliceAsChunks _ _, _ =>
     execSliceChunkCall m op args dstTy
   | .arrayRefTryFromSlice _ _, _ | .arrayTryFromSlice _ _, _ =>

@@ -464,7 +464,13 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
     check_non_null_rvalue(tcx, value)?;
     Ok(match value {
         mir::Rvalue::Use(op, with_retag) => {
-            let op_ty = ty(tcx, op.ty(local_decls, tcx))?;
+            let raw = op.ty(local_decls, tcx);
+            // Whole cursor moves have already passed check_iter_uses.
+            // Preserve the same logical fields for the retag decision.
+            let op_ty = match super::calls::slice_iter_local(tcx, raw)? {
+                Some(iter) => iter,
+                None => ty(tcx, raw)?,
+            };
             let operand_ir = operand_with_fn_ptrs(tcx, typing_env, op, fn_ptrs.as_deref_mut())?;
             if with_retag.yes() && !op_ty.is_retag_noop() {
                 ir::Rvalue::UseRetag { operand: operand_ir }

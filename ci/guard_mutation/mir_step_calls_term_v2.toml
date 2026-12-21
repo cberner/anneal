@@ -1092,6 +1092,16 @@ fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_range_next_dst"
 
 [[guards]]
+guard_id = "core_writing_slice_next_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "slice iterator next rejects an indirect or overlapping destination"
+anchor = "  | .rangeNext\n  | .sliceNext\n"
+replacement = "  | .sliceNext => true\n  | .rangeNext\n"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_slice_next_dst"
+
+[[guards]]
 guard_id = "core_option_take_dst_admitted"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
@@ -1720,4 +1730,19 @@ noncomputable def evalUnwindResumeTb (p : Program) (bb : BasicBlock)
       match (Except.ok st : Except FaultKind StateTb) with'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_tb_unwind_resume_releases_protector"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "cursor_boundary_callee"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Call admission rejects cursor field projections"
+anchor = """
+    assertConditionTypesValid callee &&
+    bodyIteratorUsesValidV2 callee &&"""
+replacement = """
+    assertConditionTypesValid callee &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_cursor_boundary_callee"
 needs_wf_helper = false

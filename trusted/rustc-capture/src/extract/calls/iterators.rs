@@ -6,11 +6,16 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
+use rustc_middle::mir::{
+    self,
+    visit::{PlaceContext, Visitor},
+};
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::DefId;
 
+use super::super::types::{std_adt_key, ty as lower_ty};
 use super::{Result, current_aliasing_mode};
-use crate::ir::{AliasingMode, CoreCallOp};
+use crate::ir::{self, AliasingMode, CoreCallOp, Mutability, Ty};
 use crate::mir_shared::{CoreRange, core_def_path, core_range};
 
 pub(in crate::extract) fn is_usize_range<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
@@ -35,8 +40,12 @@ pub(in crate::extract) fn iterator_call<'tcx>(
         return Ok(None);
     }
     let Some(path) = core_def_path(tcx, def) else { return Ok(None) };
-    let [arg] = args.as_slice() else { return Ok(None) };
-    let Some(t) = arg.as_type() else { return Ok(None) };
+    let Some(t) = args.first().and_then(|x| x.as_type()) else { return Ok(None) };
+    let zip = path == "core::iter::traits::iterator::Iterator::zip";
+    if args.len() != if zip { 2 } else { 1 } {
+        return Ok(None);
+    }
+
     let range = is_usize_range(tcx, t);
     let rev = matches!(*t.kind(), ty::Adt(adt, params)
         if core_def_path(tcx, adt.did()).as_deref() == Some("core::iter::adapters::rev::Rev")
@@ -50,13 +59,226 @@ pub(in crate::extract) fn iterator_call<'tcx>(
             CoreCallOp::RangeIntoIter
         }
         "core::iter::traits::iterator::Iterator::next" if range || rev => CoreCallOp::RangeNext,
+        "core::slice::<impl [T]>::iter" | "core::slice::<impl [T]>::iter_mut" => {
+            CoreCallOp::SliceIter
+        }
+        "core::slice::<impl [T]>::chunks_exact" => CoreCallOp::SliceChunksExact,
+        "core::iter::traits::collect::IntoIterator::into_iter" if slice_ref(tcx, t).is_some() => {
+            CoreCallOp::SliceIter
+        }
+        "core::iter::traits::collect::IntoIterator::into_iter"
+            if slice_iter_local(tcx, t)?.is_some() =>
+        {
+            CoreCallOp::SliceIntoIter
+        }
+        "core::iter::traits::iterator::Iterator::enumerate" if iter_ref(tcx, t).is_some() => {
+            CoreCallOp::SliceEnumerate
+        }
+        "core::iter::traits::iterator::Iterator::zip"
+            if iter_ref(tcx, t).is_some()
+                && args[1].as_type().is_some_and(|other| {
+                    slice_ref(tcx, other).is_some() || iter_ref(tcx, other).is_some()
+                }) =>
+        {
+            CoreCallOp::SliceZip
+        }
+        "core::iter::traits::iterator::Iterator::next" if slice_iter_local(tcx, t)?.is_some() => {
+            CoreCallOp::SliceNext
+        }
         _ => return Ok(None),
     };
     let inst = ty::Instance::try_resolve(tcx, env, def, args)
         .map_err(|err| format!("failed to resolve iterator call: {err:?}"))?
         .ok_or_else(|| format!("unresolved iterator call: {path}"))?;
-    if !matches!(inst.def, ty::InstanceKind::Item(d) if core_def_path(tcx,d).is_some()) {
+    if !matches!(inst.def, ty::InstanceKind::Item(d) if core_def_path(tcx, d).is_some()) {
         return Err(format!("non-core iterator impl: {path}"));
     }
     Ok(Some(op))
+}
+
+fn slice_ref<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Option<Ty> {
+    if !matches!(*t.kind(), ty::Ref(_, x, _) if matches!(x.kind(), ty::Slice(_))) {
+        return None;
+    }
+    lower_ty(tcx, t).ok()
+}
+
+fn iter_ref<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Option<Ty> {
+    let ty::Adt(adt, args) = *t.kind() else { return None };
+    let mutability = match core_def_path(tcx, adt.did())?.as_str() {
+        "core::slice::iter::Iter" => Mutability::Shared,
+        "core::slice::iter::IterMut" => Mutability::Mut,
+        _ => return None,
+    };
+    let elem = lower_ty(tcx, args.types().next()?).ok()?;
+    if !elem.is_array_eq_elem_supported() {
+        return None;
+    }
+    Some(Ty::Ref { mutability, pointee: Box::new(Ty::Slice { elem: Box::new(elem) }) })
+}
+
+/// The private pointer pair ("ptr: NonNull<T>", "end_or_len: *const T")
+/// represents the remaining slice. Keep that slice with its provenance even
+/// for ZSTs, where the second word is already a length. Adapters retain the
+/// remaining slice(s) and, for Enumerate and ChunksExact, a count or width.
+/// These are *logical* fields. Only the local-declaration path uses this
+/// translation. `check_iter_uses` prevents observing these bytes or exporting
+/// a value in this representation.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/iter.rs#L67-L103
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/iter.rs#L192-L244
+pub(in crate::extract) fn slice_iter_local<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    raw: ty::Ty<'tcx>,
+) -> Result<Option<Ty>> {
+    if current_aliasing_mode() != AliasingMode::NoAliasingV2 {
+        return Ok(None);
+    }
+    let (inner, borrow) = match *raw.kind() {
+        ty::Ref(_, state, rustc_ast::Mutability::Mut) => (state, true),
+        _ => (raw, false),
+    };
+    let ty::Adt(adt, args) = *inner.kind() else { return Ok(None) };
+    let u = Ty::Int(ir::IntTy { width: ir::IntWidth::Isize, signed: false });
+    let fields = match core_def_path(tcx, adt.did()).as_deref() {
+        Some("core::slice::iter::Iter" | "core::slice::iter::IterMut") => {
+            let Some(s) = iter_ref(tcx, inner) else { return Ok(None) };
+            vec![s]
+        }
+        Some("core::slice::iter::ChunksExact") => {
+            let Some(t) = args.types().next() else { return Ok(None) };
+            let elem = lower_ty(tcx, t)?;
+            if !elem.is_array_eq_elem_supported() {
+                return Ok(None);
+            }
+            let s = Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice { elem: Box::new(elem) }),
+            };
+            vec![s, u, Ty::Unit]
+        }
+        Some("core::iter::adapters::enumerate::Enumerate") => {
+            let Some(s) = args.types().next().and_then(|t| iter_ref(tcx, t)) else {
+                return Ok(None);
+            };
+            vec![s, u]
+        }
+        Some("core::iter::adapters::zip::Zip") => {
+            let mut it = args.types();
+            let Some(a) = it.next().and_then(|t| iter_ref(tcx, t)) else { return Ok(None) };
+            let Some(b) = it.next().and_then(|t| iter_ref(tcx, t)) else { return Ok(None) };
+            vec![a, b]
+        }
+        _ => return Ok(None),
+    };
+    let layout = tcx
+        .layout_of(TypingEnv::fully_monomorphized().as_query_input(inner))
+        .map_err(|e| format!("cannot determine iterator layout: {e}"))?;
+    let key = format!("anneal:iterator:{}", std_adt_key(inner));
+    let offsets = [0, 16, 24][..fields.len()].to_vec();
+    let ty = Ty::Struct(ir::StructTy::try_new_synthetic_ptr_or_ref(
+        key,
+        layout.size.bytes() as usize,
+        layout.align.abi.bytes().trailing_zeros(),
+        offsets,
+        fields,
+    )?);
+    Ok(Some(if borrow {
+        Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(ty) }
+    } else {
+        ty
+    }))
+}
+
+/// Permit only whole-local moves, &mut borrows/reborrows, and the closed
+/// iterator protocol. No transmute, opaque fields, pointer comparisons,
+/// storage in a larger object, other call or boundary use is permitted.
+/// Debug info and StorageLive/StorageDead carry no value.
+pub(in crate::extract) fn check_iter_uses<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    body: &mir::Body<'tcx>,
+    tys: &[Ty],
+) -> Result<()> {
+    iter_use_errors(tcx, env, body, tys).into_iter().next().map_or(Ok(()), |(_, e)| Err(e))
+}
+
+pub(in crate::extract) fn iter_use_errors<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    body: &mir::Body<'tcx>,
+    tys: &[Ty],
+) -> Vec<(mir::Location, String)> {
+    if !tys.iter().any(Ty::is_slice_iterator_local) {
+        return Vec::new();
+    }
+    struct Uses<'a, 'tcx> {
+        tcx: TyCtxt<'tcx>,
+        env: TypingEnv<'tcx>,
+        body: &'a mir::Body<'tcx>,
+        tys: &'a [Ty],
+        errors: Vec<(mir::Location, String)>,
+    }
+    impl<'tcx> Visitor<'tcx> for Uses<'_, 'tcx> {
+        fn visit_local(&mut self, local: mir::Local, ctx: PlaceContext, loc: mir::Location) {
+            if !self.tys[local.as_usize()].is_slice_iterator_local()
+                || matches!(ctx, PlaceContext::NonUse(_))
+            {
+                return;
+            }
+            let block = &self.body.basic_blocks[loc.block];
+            if let Some(stmt) = block.statements.get(loc.statement_index) {
+                // The match on IntoIterator::into_iter mentions the whole
+                // scrutinee without inspecting any field or reading bytes.
+                if let mir::StatementKind::PlaceMention(place) = &stmt.kind
+                    && place.projection.is_empty()
+                {
+                    return;
+                }
+                if let mir::StatementKind::Assign(assign) = &stmt.kind
+                    && assign.0.projection.is_empty()
+                    && self.tys[assign.0.local.as_usize()].is_slice_iterator_local()
+                    && match &assign.1 {
+                        mir::Rvalue::Use(mir::Operand::Move(src), _) => src.projection.is_empty(),
+                        mir::Rvalue::Ref(_, mir::BorrowKind::Mut { .. }, src) => {
+                            src.projection.is_empty()
+                                || matches!(src.projection.as_ref(), [mir::ProjectionElem::Deref])
+                        }
+                        _ => false,
+                    }
+                {
+                    return;
+                }
+            } else if let Some(mir::TerminatorKind::Call { func, args, destination, .. }) =
+                block.terminator.as_ref().map(|x| &x.kind)
+                && destination.projection.is_empty()
+                && let Some((def, params, _)) = super::direct_core_call_callee(self.tcx, func)
+                && matches!(
+                    iterator_call(self.tcx, self.env, def, params),
+                    Ok(Some(
+                        CoreCallOp::SliceIter
+                            | CoreCallOp::SliceChunksExact
+                            | CoreCallOp::SliceEnumerate
+                            | CoreCallOp::SliceZip
+                            | CoreCallOp::SliceIntoIter
+                            | CoreCallOp::SliceNext
+                    ))
+                )
+                && args.iter().all(|a| match &a.node {
+                    mir::Operand::Move(p) | mir::Operand::Copy(p) => p.projection.is_empty(),
+                    mir::Operand::Constant(_) => true,
+                    _ => false,
+                })
+            {
+                return;
+            }
+            // Several cursor operands at one site count as a single refusal.
+            if self.errors.last().is_none_or(|(prev, _)| *prev != loc) {
+                let reason = format!("unsupported slice iterator use of {local:?} at {loc:?}");
+                self.errors.push((loc, reason));
+            }
+        }
+    }
+    let mut visitor = Uses { tcx, env, body, tys, errors: Vec::new() };
+    visitor.visit_body(body);
+    visitor.errors
 }

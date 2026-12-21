@@ -3089,3 +3089,17 @@ fn tree_borrows_v3_body_tb_meta_emission_positive_and_negative() {
     assert!(shard.contains("tbMeta := { localFacts := [(1, { isFreeze := false,"), "{shard}");
     assert!(shard.contains("structFieldFacts := [((7, 1), { isFreeze := false,"), "{shard}");
 }
+
+#[test]
+fn only_element_references_are_iterator_option_pairs() {
+    let u = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let pair = |a: Ty, b: Ty| Ty::Tuple { fields: vec![a, b] }.is_option_payload_supported_v2();
+    let shared = |ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(ty) };
+    let r = shared(u.clone());
+    assert!(pair(u.clone(), r.clone()));
+    assert!(pair(r.clone(), r.clone()));
+    assert!(!pair(u, shared(r.clone())));
+    assert!(!pair(shared(r.clone()), r.clone()));
+    assert!(!pair(r.clone(), shared(r.clone())));
+    assert!(!pair(r, Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(Ty::FmtFormatter) }));
+}

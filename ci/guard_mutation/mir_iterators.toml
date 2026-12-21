@@ -53,3 +53,75 @@ fixture_module = "IteratorRefutations"
 theorem_name = "refute_range_iterator_guards"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_iterator_slice_iter"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "The initial cursor retains the slice mutability"
+anchor = "    if !isSliceIteratorState dstTy || !MirTy.beq dstTy (.struct_ l fields) then"
+replacement = "    if !isSliceIteratorState dstTy then"
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_slice_iterator_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_iterator_slice_into_iter"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "The iterator type must survive into_iter unchanged"
+anchor = "    if !isSliceIteratorState t || !MirTy.beq t dstTy then .fault .unsupported"
+replacement = "    if !isSliceIteratorState t then .fault .unsupported"
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_slice_iterator_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_iterator_slice_enumerate"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Enumerate starts counting at zero"
+anchor = "    else makeSliceIterator m dstTy [t, .int .isize false] [s, iteratorUsize 0]"
+replacement = "    else makeSliceIterator m dstTy [t, .int .isize false] [s, iteratorUsize 1]"
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_slice_iterator_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_iterator_slice_zip"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Zip preserves the order of the two slices"
+anchor = "    else makeSliceIterator m dstTy [t, .ref mu (.slice e)] [s, r]"
+replacement = "    else makeSliceIterator m dstTy [t, .ref mu (.slice e)] [r, s]"
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_slice_iterator_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_iterator_slice_chunks_exact"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Zero-width chunks must panic"
+anchor = "if Nat.beq w.bits.toNat 0 then .panicked else .ok v m'"
+replacement = ".ok v m'"
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_slice_iterator_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_iterator_slice_next"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Iterator next requires mutable slice iterator state"
+anchor = "  | .sliceNext, [(.ref .mut t, .ptr p)] =>"
+replacement = "  | .sliceNext, [(.ref _ t, .ptr p)] =>"
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_slice_iterator_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false

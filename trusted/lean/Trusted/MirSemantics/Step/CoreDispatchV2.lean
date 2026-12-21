@@ -1803,6 +1803,12 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .rangeRev
   | .rangeIntoIter
   | .rangeNext
+  | .sliceIter
+  | .sliceIntoIter
+  | .sliceEnumerate
+  | .sliceZip
+  | .sliceChunksExact
+  | .sliceNext
   | .ptrWriteUnaligned _
   | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .optionIsSome _

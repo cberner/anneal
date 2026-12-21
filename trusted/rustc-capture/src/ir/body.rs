@@ -26,6 +26,60 @@ use super::{
     },
 };
 
+/// Match the logical fields checked in execSliceIterator. The issuer of
+/// each operation also authenticates the concrete iterator type.
+fn slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
+    let u = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let element = |s: &Ty| match s {
+        Ty::Ref { mutability, pointee } => match &**pointee {
+            Ty::Slice { elem } if elem.is_array_eq_elem_supported() => {
+                Some(Ty::Ref { mutability: *mutability, pointee: elem.clone() })
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let fields = dst.slice_iterator_fields();
+    match (op, args) {
+        (CoreCallOp::SliceIter, [s]) => {
+            fields == Some(std::slice::from_ref(s)) && element(s).is_some()
+        }
+        (CoreCallOp::SliceIntoIter, [it]) => it == dst && fields.is_some(),
+        (CoreCallOp::SliceEnumerate, [it]) => {
+            matches!((it.slice_iterator_fields(), fields),
+                (Some([s]), Some([a, b])) if s == a && *b == u)
+        }
+        (CoreCallOp::SliceZip, [it, rhs]) => {
+            matches!((it.slice_iterator_fields(), fields),
+                (Some([s]), Some([a, b])) if s == a && element(b).is_some()
+                    && (rhs == b || rhs.slice_iterator_fields() == Some(std::slice::from_ref(b))))
+        }
+        (CoreCallOp::SliceChunksExact, [s, n]) if *n == u => {
+            matches!(fields, Some([a, b, Ty::Unit]) if a == s && *b == u
+                && matches!(a, Ty::Ref { mutability: Mutability::Shared, .. }))
+        }
+        (CoreCallOp::SliceNext, [Ty::Ref { mutability: Mutability::Mut, pointee }]) => {
+            let Ty::Option { elem } = dst else { return false };
+            match pointee.slice_iterator_fields() {
+                Some([s]) => element(s).as_ref() == Some(elem),
+                Some([s, n, Ty::Unit]) => *n == u && s == &**elem,
+                Some([a, b]) => {
+                    let Ty::Tuple { fields: parts } = &**elem else { return false };
+                    if *b == u {
+                        matches!(parts.as_slice(), [i, x]
+                            if *i == u && element(a).as_ref() == Some(x))
+                    } else {
+                        matches!(parts.as_slice(), [x, y]
+                            if element(a).as_ref() == Some(x) && element(b).as_ref() == Some(y))
+                    }
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 /// Whether `mu` is the pointer-free lowering of `core::mem::MaybeUninit<inner>`
 /// ([`super::UnionTy::is_maybe_uninit_of`], matching
 /// `Trusted.MirSemantics.isMaybeUninitTyV2`).
@@ -1544,6 +1598,14 @@ impl Body {
                     if local_tys.get(place.local as usize).is_some_and(|t| {
                         match (t, place.projection.as_slice()) {
                             (
+                                Ty::Option { elem },
+                                [
+                                    PlaceElem::Downcast { variant_idx: 1 },
+                                    PlaceElem::Field { index: 0, .. },
+                                    PlaceElem::Field { .. },
+                                ],
+                            ) if matches!(&**elem, Ty::Tuple { .. }) => true,
+                            (
                                 Ty::Option { .. },
                                 [
                                     PlaceElem::Downcast { variant_idx: 1 },
@@ -2772,6 +2834,15 @@ impl Body {
                                 len: (int_ty.width.bits() / 8) as usize,
                             }
                             && dst_ty == Ty::Int(*int_ty) => {}
+                        (
+                            op @ (CoreCallOp::SliceIter
+                            | CoreCallOp::SliceChunksExact
+                            | CoreCallOp::SliceEnumerate
+                            | CoreCallOp::SliceZip
+                            | CoreCallOp::SliceIntoIter
+                            | CoreCallOp::SliceNext),
+                            args,
+                        ) if slice_iterator_signature(op, args, &dst_ty) => {}
                         (CoreCallOp::RangeInclusiveNew, [start, end])
                             if *start == usize_ty
                                 && *end == usize_ty
@@ -3768,6 +3839,7 @@ impl Body {
                             }
                         }
                         CoreCallOp::RangeNext
+                        | CoreCallOp::SliceNext
                         | CoreCallOp::MemSwap { .. }
                         | CoreCallOp::OptionTake { .. }
                         | CoreCallOp::MaybeUninitWrite { .. } => {
@@ -4847,6 +4919,12 @@ impl Body {
                         | CoreCallOp::RangeRev
                         | CoreCallOp::RangeIntoIter
                         | CoreCallOp::RangeNext
+                        | CoreCallOp::SliceIter
+                        | CoreCallOp::SliceIntoIter
+                        | CoreCallOp::SliceEnumerate
+                        | CoreCallOp::SliceZip
+                        | CoreCallOp::SliceChunksExact
+                        | CoreCallOp::SliceNext
                         | CoreCallOp::UsizeUncheckedSub
                         | CoreCallOp::IntToLeBytes { .. }
                         | CoreCallOp::IntFromLeBytes { .. }

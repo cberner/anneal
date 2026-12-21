@@ -83,6 +83,9 @@ impl Report {
             if site.site.starts_with("local ") {
                 site.reason = site.reason.replacen(&site.site, "local", 1);
             }
+            if site.reason.starts_with("unsupported slice iterator use of ") {
+                site.reason = "unsupported slice iterator use".into();
+            }
             *self.by_reason.entry(site.reason.clone()).or_default() += 1;
         }
     }
@@ -146,7 +149,7 @@ fn probe_sites<'tcx>(
         }
         let used = mentioned.as_ref().is_none_or(|m| m[idx]);
         let check =
-            ir::dead_local_ty(idx, body.arg_count, used, super::ty(tcx, decl.ty)).and_then(|t| {
+            super::local_decl_ty(tcx, decl.ty, idx, body.arg_count, used).and_then(|t| {
                 check_fragment(t.clone(), idx, body.arg_count, mode)?;
                 Ok(t)
             });
@@ -161,6 +164,19 @@ fn probe_sites<'tcx>(
                     reason,
                 });
             }
+        }
+    }
+    for (loc, reason) in super::calls::iter_use_errors(tcx, env, body, &local_tys) {
+        let block = &body.basic_blocks[loc.block];
+        if let Some(stmt) = block.statements.get(loc.statement_index) {
+            sites.push(Site {
+                site: format!("{:?} statement {}", loc.block, loc.statement_index),
+                location: location(tcx, stmt.source_info.span),
+                callee: None,
+                reason,
+            });
+        } else if let Some(term) = &block.terminator {
+            sites.push(term_site(tcx, body, loc.block, term, reason));
         }
     }
     let mut blocks = Vec::with_capacity(body.basic_blocks.len());

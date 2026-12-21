@@ -597,14 +597,6 @@ noncomputable def isArrayEqElemSupported : MirTy → Bool
   | .array elem _ => isArrayEqElemSupported elem
   | _ => false
 
-/-- Only mutable receivers need the memory representation of Range or
-Rev<Range>. Do not admit range bytes as general data, shared or raw pointees,
-or elements of arrays and user structs. -/
-noncomputable def isIteratorReceiverV2 : MirTy → Bool
-  | .range (.int .isize false)
-  | .struct_ _ [.range (.int .isize false)] => true
-  | _ => false
-
 /-- Return `true` when `inner` uses `rustc` `TagEncoding::Direct` with fixed
 layout (scalar integers and raw pointers; no niche packing inside
 `Option<inner>`, and no `#[repr(Rust)]` tuple or range reordering). -/
@@ -622,7 +614,31 @@ noncomputable def isOptionPayloadSupportedV2 (inner : MirTy) : Bool :=
   | .ref _ (.ref _ _) => false
   | .ref _ .fmtFormatter => false
   | .ref _ _ => true
+  -- Enumerate and Zip payloads are immediate-only. isSizedNoRefV2Ty
+  -- excludes them from the addressable Option layout.
+  | .tuple [.int .isize false, .ref _ e] => isArrayEqElemSupported e
+  | .tuple [.ref _ e, .ref _ f] => isArrayEqElemSupported e && isArrayEqElemSupported f
   | _ => isNicheFreeOptionPayloadV2 inner
+
+/-- Capture uses the next namespace above 32-bit nominal ids for private
+slice iterator cursors. Ordinary structs with identical fields must never
+acquire iterator operations or be subject to cursor restrictions. -/
+noncomputable def isSliceIteratorState : MirTy → Bool
+  | .struct_ l [.ref _ (.slice e)]
+  | .struct_ l [.ref _ (.slice e), .int .isize false]
+  | .struct_ l [.ref .shared (.slice e), .int .isize false, .unit] =>
+    Nat.blt 4294967295 l.id && isArrayEqElemSupported e
+  | .struct_ l [.ref _ (.slice e), .ref _ (.slice f)] =>
+    Nat.blt 4294967295 l.id && isArrayEqElemSupported e && isArrayEqElemSupported f
+  | _ => false
+
+/-- Only mutable receivers need the memory representation of Range or
+Rev<Range>. Do not admit range bytes as general data, shared or raw pointees,
+or elements of arrays and user structs. -/
+noncomputable def isIteratorReceiverV2 : MirTy → Bool
+  | .range (.int .isize false)
+  | .struct_ _ [.range (.int .isize false)] => true
+  | ty => isSliceIteratorState ty
 
 mutual
   /-- Return `true` when `ty` is or contains a two-level reference (`&&T`).
@@ -633,6 +649,7 @@ mutual
   `refAccessSpans` complete. -/
   noncomputable def tyHasNestedRefV2 : MirTy → Bool
     | .ref _ (.ref _ _) => true
+    | .ref .mut pt => isSliceIteratorState pt
     | .tuple fs => tyListHasNestedRefV2 fs
     | .option inner | .unsafeCell inner => tyHasNestedRefV2 inner
     | _ => false

@@ -712,6 +712,14 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
             let opt = self.opt_downcast_inner(cur, 1).is_some()
                 && !self.promoted.contains(&p.local)
                 && matches!(proj, [PE::Downcast(_, v), PE::Field(f, _)] if v.as_usize() == 1 && f.as_usize() == 0);
+            // Moving a mutable item out of Some((index, item)) or a
+            // zipped pair leaves the sibling field initialized.
+            let iterator_move = !self.promoted.contains(&p.local)
+                && matches!(proj, [PE::Downcast(_, v), PE::Field(f, _), PE::Field(item, _)]
+                    if f.as_usize() == 0 && item.as_usize() < 2
+                        && self.opt_downcast_inner(cur, v.as_usize()).is_some_and(|inner|
+                            matches!(*inner.kind(), ty::Tuple(ts)
+                                if crate::calls::iterator_item(self.tcx, ts))));
             let adt_enum_move = !self.promoted.contains(&p.local)
                 && matches!(proj, [PE::Downcast(_, v), PE::Field(f, _)]
                     if f.as_usize() == 0
@@ -720,7 +728,7 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
             let field_chain = matches!(proj.first(), Some(PE::Field(..)))
                 && field_dc
                 && has_v2_layout(self.tcx, self.tenv, cur);
-            if !tup && !tup_nested && !opt && !adt_enum_move && !field_chain {
+            if !tup && !tup_nested && !opt && !iterator_move && !adt_enum_move && !field_chain {
                 self.blk(PLACE_B);
             }
         }

@@ -850,6 +850,82 @@ noncomputable def terminatorMentionsLocalV2 (lid : LocalId) :
       placeMentionsLocalV2 lid dst
   | .drop place _ _ => placeMentionsLocalV2 lid place
 
+/-- Mirror capture's closed use list for a local cursor or its mutable
+borrow. Only whole moves and reborrows can propagate the private state.
+The generic mention checks include index locals and projected destinations. -/
+noncomputable def iteratorLocalV2 : MirTy → Bool
+  | .ref .mut t => isSliceIteratorState t
+  | t => isSliceIteratorState t
+
+noncomputable def iteratorStmtValidV2 (tys : List MirTy) (lid : LocalId) :
+    StatementKind → Bool
+  | .assign dst rv =>
+    if placeMentionsLocalV2 lid dst || rvalueMentionsLocalV2 lid rv then
+      dst.projection.isEmpty &&
+        (match getElem? tys dst.localId with
+         | some t => iteratorLocalV2 t
+         | none => false) &&
+        match rv with
+        | .use (.move src) | .useRetag (.move src) => src.projection.isEmpty
+        | .ref .mut src =>
+          match src.projection with
+          | [] | [.deref] => true
+          | _ => false
+        | _ => false
+    else true
+  | .placeMention p => !placeMentionsLocalV2 lid p || p.projection.isEmpty
+  | .intrinsicAssume op => !operandMentionsLocalV2 lid op
+  | .intrinsicCopyNonoverlapping _ s d n => !operandListMentionsLocalV2 lid [s, d, n]
+  | .setDiscriminant p _ => !placeMentionsLocalV2 lid p
+  | .storageLive _ | .storageDead _ | .nop => true
+  | .unsupported => false
+
+noncomputable def iteratorTermValidV2 (lid : LocalId) (term : TerminatorKind) : Bool :=
+  !terminatorMentionsLocalV2 lid term ||
+    match term with
+    | .coreCall op args dst _ _ =>
+      dst.projection.isEmpty &&
+        args.all (fun arg => match arg with
+          | .move p | .copy p => p.projection.isEmpty
+          | .constant _ => true) &&
+        match op with
+        | .sliceIter | .sliceChunksExact | .sliceEnumerate | .sliceZip
+        | .sliceIntoIter | .sliceNext => true
+        | _ => false
+    | _ => false
+
+mutual
+  /-- Capture only introduces a cursor at the top level of a local, or
+  behind one mutable borrow. Reject hidden cursors in aggregate types
+  before looking for uses of whole locals. -/
+  noncomputable def containsIteratorV2 : MirTy → Bool
+    | .struct_ l fs =>
+      isSliceIteratorState (.struct_ l fs) || fieldsContainIteratorV2 fs
+    | .tuple fs | .union_ _ fs | .adtEnum _ fs => fieldsContainIteratorV2 fs
+    | .ref _ t | .rawPtr _ t | .slice t | .array t _ | .vec t | .box t
+    | .rangeTo t | .rangeFrom t | .range t | .option t | .recAdt _ t
+    | .unsafeCell t | .atomic t => containsIteratorV2 t
+    | _ => false
+
+  noncomputable def fieldsContainIteratorV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => containsIteratorV2 t || fieldsContainIteratorV2 ts
+end
+
+/-- The logical fields of a slice cursor cannot appear at the function
+boundary, be projected, read as bytes, or escape to another call. -/
+noncomputable def iteratorUsesValidFromV2 (body : Body) : Nat → List MirTy → Bool
+  | _, [] => true
+  | lid, t :: ts =>
+    (!containsIteratorV2 t ||
+      (iteratorLocalV2 t && Nat.blt body.argumentCount lid && body.basicBlocks.all (fun bb =>
+        bb.statements.all (iteratorStmtValidV2 body.locals lid) &&
+          iteratorTermValidV2 lid bb.terminator))) &&
+      iteratorUsesValidFromV2 body (lid + 1) ts
+
+noncomputable def bodyIteratorUsesValidV2 (body : Body) : Bool :=
+  iteratorUsesValidFromV2 body 0 body.locals
+
 /-- Check static well-typedness of `.fakeAddressOf src` into unprojected local
 `dstId`: `src` must be `⟨baseId, [.deref]⟩` with `baseId != dstId`,
 `locals[baseId]?` must be `.ref _ pt` or `.rawPtr _ pt` with

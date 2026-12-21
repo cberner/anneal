@@ -298,7 +298,10 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
             let layout = sty.layout();
             let rhs = format!(
                 "(Trusted.MirAst.MirTy.struct_ (Trusted.MirAst.StructLayout.mk {} {} {} {}) {})",
-                layout.id(),
+                // A separate namespace for logical cursors lets Lean
+                // enforce their local-only uses without matching ordinary
+                // structs that happen to contain the same slice fields.
+                u64::from(layout.id()) + if t.slice_iterator_fields().is_some() { 1 << 32 } else { 0 },
                 layout.size(),
                 layout.align_log2(),
                 list(layout.field_offsets(), usize::to_string),
@@ -1365,6 +1368,12 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::RangeRev => "Trusted.MirAst.CoreCallOp.rangeRev".into(),
         CoreCallOp::RangeIntoIter => "Trusted.MirAst.CoreCallOp.rangeIntoIter".into(),
         CoreCallOp::RangeNext => "Trusted.MirAst.CoreCallOp.rangeNext".into(),
+        CoreCallOp::SliceIter => "Trusted.MirAst.CoreCallOp.sliceIter".into(),
+        CoreCallOp::SliceIntoIter => "Trusted.MirAst.CoreCallOp.sliceIntoIter".into(),
+        CoreCallOp::SliceEnumerate => "Trusted.MirAst.CoreCallOp.sliceEnumerate".into(),
+        CoreCallOp::SliceZip => "Trusted.MirAst.CoreCallOp.sliceZip".into(),
+        CoreCallOp::SliceChunksExact => "Trusted.MirAst.CoreCallOp.sliceChunksExact".into(),
+        CoreCallOp::SliceNext => "Trusted.MirAst.CoreCallOp.sliceNext".into(),
         CoreCallOp::UsizeUncheckedSub => "Trusted.MirAst.CoreCallOp.usizeUncheckedSub".into(),
         CoreCallOp::IntToLeBytes { int_ty } => format!(
             "(Trusted.MirAst.CoreCallOp.intToLeBytes Trusted.MirAst.IntWidth.{} {})",

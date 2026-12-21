@@ -565,6 +565,12 @@ inductive CoreCallOp where
   | ptrSwap (ty : MirTy)
   | nonNullNewUnchecked (pointee : MirTy)
   | usizeUncheckedSub
+  | sliceIter
+  | sliceIntoIter
+  | sliceEnumerate
+  | sliceZip
+  | sliceChunksExact
+  | sliceNext
   | rangeInclusiveNew
   | rangeRev
   | rangeIntoIter

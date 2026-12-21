@@ -1338,6 +1338,49 @@ noncomputable def moveTuplePathV2 (locals : List LocalSlot)
     | some _, some none => .error .undefined
     | _, _ => .error .unsupported
 
+/-- Identify the projection used to read a component of Some((a, b)).
+Keep the ordinary downcast path independent of the tuple's shape. -/
+noncomputable def optionTupleFieldV2 : Nat → List ProjectionElem →
+    Option (List MirTy × FieldIdx × MirTy)
+  | 1, [.field 0 (.tuple ts), .field idx fTy] => some (ts, idx, fTy)
+  | _, _ => none
+
+/-- The live components of a fresh or partially moved iterator item. -/
+noncomputable def optionTupleFieldsV2 : LocalSlot → Option (List (Option Val))
+  | .immediate (some (.optionVal (some (.tuple vs)))) => some (vs.map some)
+  | .partialTuple fs => some fs
+  | _ => none
+
+/-- An enumerated or zipped item can contain an &mut. Moving one component
+preserves the other just as for an immediate tuple. A second move of the
+first is undefined. Copying a component leaves both slots unchanged. -/
+noncomputable def readOptionTupleFieldV2 (locals : List LocalSlot) (mem : MemoryState)
+    (isMove : Bool) (lid : LocalId) (baseTy : MirTy) (slot : LocalSlot)
+    (info : List MirTy × FieldIdx × MirTy) :
+    Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState) :=
+  let (ts, idx, fTy) := info
+  match baseTy with
+  | .option (.tuple parts) =>
+    if !MirTy.beq (.tuple parts) (.tuple ts) then .error .unsupported
+    else
+      match optionTupleFieldsV2 slot, getElem? ts idx with
+      | some fs, some ty =>
+        if !MirTy.beq ty fTy then .error .unsupported
+        else
+          match getElem? fs idx with
+          | some (some v) =>
+            if !isMove then .ok (ty, some v, locals, mem)
+            else
+              match setElem? fs idx none with
+              | some fs' =>
+                match setElem? locals lid (.partialTuple fs') with
+                | some locals1 => .ok (ty, some v, locals1, mem)
+                | none => .error .unsupported
+              | none => .error .unsupported
+          | _ => .error .undefined
+      | _, _ => .error .undefined
+  | _ => .error .unsupported
+
 /-- Read a projected `Place` in Profile v2, supporting unprojected locals,
 immediate tuple/range/array `.field`/`.constantIndex` projections, and `.deref`
 (optionally followed by sub-projections) on sized references and raw pointers.
@@ -1591,58 +1634,64 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
               | _ => .error .unsupported
     | .constantIndex _ _ _ :: _ | .subslice _ _ _ :: _
     | .downcast _ :: _ | .index _ :: _ =>
-      -- Only an immediate `Option` local (`(x as Some).0`) or a single-field
-      -- variant of an immediate payload enum (`(x as V).0`, including
-      -- heap-owning and recursive enums) may be moved out of through a
-      -- downcast: the move records `.movedEnumDiscr vi` so drop elaboration's
-      -- subsequent `Rvalue.discriminant` still observes variant `vi` while
-      -- keeping every payload field uninitialized and unowned. Multi-field
-      -- variants (whose sibling fields would be wiped) and in-memory locals
-      -- stay refused.
-      let allowDowncastMove :=
-        match baseTy, place.projection, slot with
-        | .option _, [.downcast 1, .field 0 _], .movedEnumDiscr _ => true
-        | .option _, [.downcast 1, .field 0 _], .immediate _ => true
-        | .adtEnum _ vs, [.downcast vidx, .field 0 _], .movedEnumDiscr _
-        | .adtEnum _ vs, [.downcast vidx, .field 0 _], .immediate _
-        | .recAdt _ (.adtEnum _ vs), [.downcast vidx, .field 0 _], .movedEnumDiscr _
-        | .recAdt _ (.adtEnum _ vs), [.downcast vidx, .field 0 _], .immediate _ =>
-            match getElem? vs vidx with
-            | some (.struct_ _ [_]) => true
-            | _ => false
-        | _, _, _ => false
-      if isMove && !allowDowncastMove then
-        .error .unsupported
-      else
-        match resolveIndexProjsV2 bodyLocals locals mem place.projection with
-        | .error k => .error k
-        | .ok projs =>
-          match slot with
-          | .dead | .immediate none | .movedEnumDiscr _ => .error .undefined
-          | .partialTuple _ => .error .unsupported
-          | .immediate (some v) =>
-            match projectValFieldV2 baseTy v projs with
-            | .error k => .error k
-            | .ok (fty, fv) =>
-              if isMove then
-                let movedSlot : LocalSlot :=
-                  match place.projection with
-                  | [.downcast vi, .field _ _] => .movedEnumDiscr vi
-                  | _ => liveUninitSlot baseTy
-                match setElem? locals place.localId movedSlot with
-                | some locals1 => .ok (fty, some fv, locals1, mem)
-                | none => .error .unsupported
-              else
-                .ok (fty, some fv, locals, mem)
-          | .indirect mplace =>
-            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
-                [] projs with
-            | .error k => .error k
-            | .ok (leafTy, off) =>
-              match loadPlaceLeafAtV2 mem baseTy projs leafTy
-                  ⟨mplace.allocId, off⟩ with
+      let item := match place.projection with
+        | .downcast d :: tail => optionTupleFieldV2 d tail
+        | _ => none
+      match item with
+      | some info => readOptionTupleFieldV2 locals mem isMove place.localId baseTy slot info
+      | none =>
+        -- Only an immediate `Option` local (`(x as Some).0`) or a single-field
+        -- variant of an immediate payload enum (`(x as V).0`, including
+        -- heap-owning and recursive enums) may be moved out of through a
+        -- downcast: the move records `.movedEnumDiscr vi` so drop elaboration's
+        -- subsequent `Rvalue.discriminant` still observes variant `vi` while
+        -- keeping every payload field uninitialized and unowned. Multi-field
+        -- variants (whose sibling fields would be wiped) and in-memory locals
+        -- stay refused.
+        let allowDowncastMove :=
+          match baseTy, place.projection, slot with
+          | .option _, [.downcast 1, .field 0 _], .movedEnumDiscr _ => true
+          | .option _, [.downcast 1, .field 0 _], .immediate _ => true
+          | .adtEnum _ vs, [.downcast vidx, .field 0 _], .movedEnumDiscr _
+          | .adtEnum _ vs, [.downcast vidx, .field 0 _], .immediate _
+          | .recAdt _ (.adtEnum _ vs), [.downcast vidx, .field 0 _], .movedEnumDiscr _
+          | .recAdt _ (.adtEnum _ vs), [.downcast vidx, .field 0 _], .immediate _ =>
+              match getElem? vs vidx with
+              | some (.struct_ _ [_]) => true
+              | _ => false
+          | _, _, _ => false
+        if isMove && !allowDowncastMove then
+          .error .unsupported
+        else
+          match resolveIndexProjsV2 bodyLocals locals mem place.projection with
+          | .error k => .error k
+          | .ok projs =>
+            match slot with
+            | .dead | .immediate none | .movedEnumDiscr _ => .error .undefined
+            | .partialTuple _ => .error .unsupported
+            | .immediate (some v) =>
+              match projectValFieldV2 baseTy v projs with
               | .error k => .error k
-              | .ok optVal => .ok (leafTy, optVal, locals, mem)
+              | .ok (fty, fv) =>
+                if isMove then
+                  let movedSlot : LocalSlot :=
+                    match place.projection with
+                    | [.downcast vi, .field _ _] => .movedEnumDiscr vi
+                    | _ => liveUninitSlot baseTy
+                  match setElem? locals place.localId movedSlot with
+                  | some locals1 => .ok (fty, some fv, locals1, mem)
+                  | none => .error .unsupported
+                else
+                  .ok (fty, some fv, locals, mem)
+            | .indirect mplace =>
+              match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
+                  [] projs with
+              | .error k => .error k
+              | .ok (leafTy, off) =>
+                match loadPlaceLeafAtV2 mem baseTy projs leafTy
+                    ⟨mplace.allocId, off⟩ with
+                | .error k => .error k
+                | .ok optVal => .ok (leafTy, optVal, locals, mem)
     | .unsupported :: _ => .error .unsupported
   | _, _ => .error .unsupported
 

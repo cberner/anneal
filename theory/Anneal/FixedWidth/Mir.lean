@@ -50,6 +50,7 @@ through `.arg`, `.conc`, `.binOp` and `.intCast`, in a form that keeps the
 kernel's check of a `simp` proof cheap (see that section). With all of these
 `simp` evaluates a straight-line `SymValV2` over `u64` arguments to
 `some (u64 e)`, with `e` written in the vocabulary.
+`Anneal.FixedWidth.Exec` turns that into a verification theorem.
 -/
 
 namespace Anneal.FixedWidth
@@ -159,6 +160,21 @@ value. -/
     nat_mod_eq_of_lt (Nat.lt_trans (nat_mod_lt n (Nat.two_pow_pos 64))
       (by decide : Nat.pow 2 64 < Nat.pow 2 128))]
 
+/-- Truncating a small constant to any width keeps it. Symbolic execution
+truncates every constant operand to its type's width, so this exposes the
+literal amount of a shift such as `>> 64` (an `i32` constant), whatever its
+width and signedness, to the shift lemmas below. -/
+@[simp] theorem truncateBits_ofNat_small (w : IntWidth) (n : Nat)
+    (h : n < 256) :
+    truncateBits w (BitVec.ofNat 128 n) = BitVec.ofNat 128 n := by
+  apply Anneal.BitVec.eq_of_toNat_eq
+  rw [toNat_truncateBits]
+  have h128 : n < Nat.pow 2 128 := Nat.lt_trans h (by decide)
+  have hw : 256 ≤ intWidthModulus w := by cases w <;> decide
+  change Nat.mod (Nat.mod n (Nat.pow 2 128)) (intWidthModulus w) =
+    Nat.mod n (Nat.pow 2 128)
+  rw [nat_mod_eq_of_lt h128, nat_mod_eq_of_lt (Nat.lt_of_lt_of_le h hw)]
+
 /-- A constant that symbolic execution truncated to 32 bits is `u32` of its
 value. -/
 @[simp] theorem scalar_i32_truncate_ofNat (n : Nat) :
@@ -209,6 +225,18 @@ private theorem valBinOp?_of_eval {op : BinOp} {l r v : Val}
     (h : evalBinOp op l r = .ok v) : valBinOp? op l r = some v := by
   unfold valBinOp?
   rw [h]
+
+/-! Capture emits `x.wrapping_add(y)`, `wrapping_sub` and `wrapping_mul` as
+`sysrootCall`s, which evaluate the matching `BinOp`. -/
+
+@[simp] theorem sysrootNumBinOp_wrappingAdd :
+    sysrootNumBinOp .wrappingAdd = .add := rfl
+
+@[simp] theorem sysrootNumBinOp_wrappingSub :
+    sysrootNumBinOp .wrappingSub = .sub := rfl
+
+@[simp] theorem sysrootNumBinOp_wrappingMul :
+    sysrootNumBinOp .wrappingMul = .mul := rfl
 
 @[simp] theorem valBinOp?_add_u64 (x y : U64) :
     valBinOp? .add (u64 x) (u64 y) = some (u64 (wrappingAdd x y)) :=

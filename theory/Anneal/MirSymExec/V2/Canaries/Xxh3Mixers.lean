@@ -11,7 +11,7 @@ module
 prelude
 public import Anneal.MirSymExec.V2
 public import Anneal.MirSymExec.V2.Canaries.Common
-public import Anneal.FixedWidth.Mir
+public import Anneal.FixedWidth.Exec
 
 /-!
 # xxh3 Mixer Canaries (`Anneal.MirSymExec.V2.Canaries.Xxh3Mixers`)
@@ -43,31 +43,38 @@ fn xxh3_avalanche(mut x: u64) -> u64 {
 @[expose] def xxh3Avalanche (x : U64) : U64 :=
   xorshift (wrappingMul (xorshift x 37) 0x165667919E3779F9) 32
 
-/-- The MIR of `xxh3_avalanche` once `xorshift(x, shift)` (`x ^ (x >> shift)`)
-and `wrapping_mul` are inlined: the shift amounts are `u64` constants and the
-multiply is a plain `Mul`. -/
+/-- `x >> k` for a `u64` local: Rust types the amount as `i32`. -/
+@[expose] def shrConst (l : LocalId) (k : Nat) : Rvalue :=
+  .binaryOp .shr (.move ⟨l, []⟩)
+    (.constant ⟨.int .i32 true, .scalar (BitVec.ofNat 128 k)⟩)
+
+/-- The MIR `anneal-rustc-capture` emits for `xxh3_avalanche` with `xorshift`
+inlined: the shift amounts are `i32` constants, and `wrapping_mul` is a
+`sysrootCall` that continues in a second block. -/
 @[expose] def avalancheBody : Body :=
   mkCanaryBody "rust-path-v1::xxh3_avalanche"
-    [u64Ty, u64Ty, u64Ty, u64Ty, u64Ty, u64Ty, u64Ty] 1
+    [u64Ty, u64Ty, u64Ty, u64Ty, u64Ty, u64Ty, u64Ty, u64Ty] 1
     [ { statements :=
           [ .storageLive 2, .storageLive 3
-          , .assign ⟨3, []⟩ (.binaryOp .shr (.copy ⟨1, []⟩)
-              (.constant ⟨u64Ty, .scalar (BitVec.ofNat 128 37)⟩))
-          , .assign ⟨2, []⟩ (.binaryOp .bitXor (.copy ⟨1, []⟩) (.move ⟨3, []⟩))
+          , .assign ⟨3, []⟩ (.use (.copy ⟨1, []⟩))
+          , .assign ⟨2, []⟩ (shrConst 3 37)
           , .storageDead 3
-          , .assign ⟨1, []⟩ (.use (.move ⟨2, []⟩))
-          , .storageDead 2, .storageLive 4
-          , .assign ⟨4, []⟩ (.binaryOp .mul (.copy ⟨1, []⟩)
-              (.constant
-                ⟨u64Ty, .scalar (BitVec.ofNat 128 0x165667919E3779F9)⟩))
+          , .assign ⟨1, []⟩ (.binaryOp .bitXor (.copy ⟨1, []⟩) (.move ⟨2, []⟩))
+          , .storageDead 2, .storageLive 4, .storageLive 5
+          , .assign ⟨5, []⟩ (.use (.copy ⟨1, []⟩)) ]
+        terminator := .sysrootCall ⟨.wrappingMul, .i64, false⟩
+          [ .move ⟨5, []⟩
+          , .constant ⟨u64Ty, .scalar (BitVec.ofNat 128 0x165667919E3779F9)⟩ ]
+          ⟨4, []⟩ (some 1) .continue_ }
+    , { statements :=
+          [ .storageDead 5
           , .assign ⟨1, []⟩ (.use (.move ⟨4, []⟩))
-          , .storageDead 4, .storageLive 5, .storageLive 6
-          , .assign ⟨6, []⟩ (.binaryOp .shr (.copy ⟨1, []⟩)
-              (.constant ⟨u64Ty, .scalar (BitVec.ofNat 128 32)⟩))
-          , .assign ⟨5, []⟩ (.binaryOp .bitXor (.copy ⟨1, []⟩) (.move ⟨6, []⟩))
+          , .storageDead 4, .storageLive 6, .storageLive 7
+          , .assign ⟨7, []⟩ (.use (.copy ⟨1, []⟩))
+          , .assign ⟨6, []⟩ (shrConst 7 32)
+          , .storageDead 7
+          , .assign ⟨1, []⟩ (.binaryOp .bitXor (.copy ⟨1, []⟩) (.move ⟨6, []⟩))
           , .storageDead 6
-          , .assign ⟨1, []⟩ (.use (.move ⟨5, []⟩))
-          , .storageDead 5
           , .assign ⟨0, []⟩ (.use (.copy ⟨1, []⟩)) ]
         terminator := .return_ } ]
 
@@ -80,26 +87,10 @@ theorem xxh3_avalanche_verified (q : Query)
         (.returned ⟨u64 (xxh3Avalanche x), q.callerMem⟩) ∧
       SatisfiesPostV2 (mkCanaryProg avalancheBody) q
         (fun o => o = .returned ⟨u64 (xxh3Avalanche x), q.callerMem⟩) := by
-  let ⟨a, ha, hca⟩ := checkArgsMatchV2_singleton_inv (t0 := u64Ty) hv.2.1
-  let ⟨x, hx⟩ := exists_u64_of_checkValV2 hca
-  subst hx
-  refine ⟨x, ha, symExecV2_exact_of_tree (p := mkCanaryProg avalancheBody)
-    (defId := 0) (cuts := SymCutConfigV2.empty) (fuel := 40)
-    (onCutBlock := fun _ _ _ => False)
-    (onCutCall := fun _ _ _ _ _ _ => False) rfl (by decide) hv rfl
-    (fun k hk => ?_) rfl (fun _ _ _ h => h.elim)
-    (fun _ _ _ _ _ _ h => h.elim)
-    (SymTreeHoldsV2.ret_entry ?_ hv.1 ?_ ?_ ?_ rfl)⟩
-  · rw [ha]
-    cases k with
-    | zero => exact ⟨_, rfl⟩
-    | succ k => exact False.elim (Nat.not_lt_zero k (Nat.lt_of_succ_lt_succ hk))
-  · rw [ha]
-    simp [symObligationsHoldV2From, symObligationHoldsV2From, appendObs]
-  · rw [ha]
-    simp [xxh3Avalanche, xorshift]
-  · rfl
-  · rfl
+  let ⟨x, ha⟩ := args_u64_of_checkArgs hv.2.1
+  refine ⟨x, ha, verify_int_return (p := mkCanaryProg avalancheBody)
+    (defId := 0) (fuel := 40) rfl (by decide) hv rfl ha (Nat.le_refl _) rfl
+    ?_ ?_⟩ <;> simp [xxh3Avalanche, xorshift]
 
 /-! ## The 64x64 -> 128 multiply
 
@@ -112,7 +103,7 @@ theorem eval_mulWide (x y : U64) (base : MemoryState) :
     (SymValV2.binOp .mul (.intCast u128Ty (.arg 0))
         (.intCast u128Ty (.arg 1))).evalFrom [u64 x, u64 y] base =
       some (u128 (mulWide x y)) := by
-  simp [mulWide]
+  simp
 
 /-- `((z >> 64) as u64) ^ (z as u64)` on a `u128` evaluates to
 `bxor (u128Hi z) (u128Lo z)`; the shift amount is an `i32` constant, as

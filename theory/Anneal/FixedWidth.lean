@@ -157,12 +157,6 @@ specification and the same constant in captured MIR meet syntactically. -/
 @[simp] theorem ofNat_eq_bvOfNat {w : Nat} (n : Nat) :
     (OfNat.ofNat n : BitVec w) = BitVec.ofNat w n := rfl
 
-/-- `∃ v, a = v ∧ p v` is `p a`, the shape a `checkVal` obligation takes once
-its value is known. -/
-@[simp] theorem exists_eq_and_self {α : Sort _} (a : α) (p : α → Prop) :
-    (∃ v, a = v ∧ p v) ↔ p a :=
-  ⟨fun ⟨_, h, hp⟩ => h ▸ hp, fun hp => ⟨a, rfl, hp⟩⟩
-
 @[simp] theorem toNat_wrappingAdd {w : Nat} (x y : BitVec w) :
     (wrappingAdd x y).toNat = (x.toNat + y.toNat) % 2 ^ w := rfl
 
@@ -210,6 +204,12 @@ its value is known. -/
   apply Anneal.BitVec.eq_of_toNat_eq
   rw [toNat_u128Lo, toNat_u64ToU128]
   exact Nat.mod_eq_of_lt x.isLt
+
+/-- The widened product is `mulWide`, so `simp` states results with it. -/
+@[simp] theorem wrappingMul_u64ToU128 (x y : U64) :
+    wrappingMul (u64ToU128 x) (u64ToU128 y) = mulWide x y := by
+  unfold mulWide
+  rfl
 
 /-- Shifting right by 64 and taking the low half is the high half. Proved by
 unfolding rather than `rfl`, so `simp` records it as a propositional step. -/

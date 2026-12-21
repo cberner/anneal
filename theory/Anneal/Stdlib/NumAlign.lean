@@ -1866,6 +1866,7 @@ private theorem evalBinOp_eq_uint_all {w : IntWidth} {a b : ScalarVal}
     (hB : checkVal (.scalar b) (.int w false) = true) :
     evalBinOp .eq (.scalar a) (.scalar b) =
       .ok (.bool (Nat.beq (uintVal a) (uintVal b))) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   let ⟨haW, haS, haWf⟩ := checkVal_uint_elim hA
   let ⟨hbW, hbS, hbWf⟩ := checkVal_uint_elim hB
   cases a with
@@ -1946,6 +1947,7 @@ private theorem evalBinOp_div_uint_ok {w : IntWidth} {a b : ScalarVal}
     (hPos : 0 < uintVal b) :
     evalBinOp .div (.scalar a) (.scalar b) =
       .ok (.scalar (mkUint w (Nat.div (uintVal a) (uintVal b)))) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   let ⟨haW, haS, haWf⟩ := checkVal_uint_elim hA
   let ⟨hbW, hbS, hbWf⟩ := checkVal_uint_elim hB
   cases a with
@@ -2028,6 +2030,7 @@ private theorem evalBinOp_rem_uint_ok {w : IntWidth} {a b : ScalarVal}
     (hPos : 0 < uintVal b) :
     evalBinOp .rem (.scalar a) (.scalar b) =
       .ok (.scalar (mkUint w (Nat.mod (uintVal a) (uintVal b)))) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   let ⟨haW, haS, haWf⟩ := checkVal_uint_elim hA
   let ⟨hbW, hbS, hbWf⟩ := checkVal_uint_elim hB
   cases a with

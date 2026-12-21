@@ -376,6 +376,7 @@ theorem checkValV2_array_u8ValsOfList (bs : List UInt8) (len : Nat)
 /-- `Int.ofNat m == Int.ofNat n` equals `Nat.beq m n`. -/
 private theorem int_ofNat_beq_eq_nat_beq (m n : Nat) :
     (Int.ofNat m == Int.ofNat n) = Nat.beq m n := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   cases h : (Int.ofNat m == Int.ofNat n) with
   | true =>
     have hInt : Int.ofNat m = Int.ofNat n := eq_of_beq h

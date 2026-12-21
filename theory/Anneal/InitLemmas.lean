@@ -1347,6 +1347,13 @@ theorem canary_pow2_dvd_bv64_edge (a b : Nat) :
     nat_hmod_add_mod a b 8,
     bv64_toNat_sub_of_le (by decide)⟩
 
+/-- Use the defining decision procedure for integer equality. This keeps
+the standard library and MIR bridges independent of the quotient axiom
+used by the default instance's proof. -/
+theorem intLawfulBEq : LawfulBEq Int :=
+  { eq_of_beq := fun h => of_decide_eq_true h
+    rfl := fun {x} => decide_eq_true (Eq.refl x) }
+
 end Anneal.InitLemmas
 
 end

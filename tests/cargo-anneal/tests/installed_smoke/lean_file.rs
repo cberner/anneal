@@ -383,7 +383,27 @@ pub(super) fn lean_case(case: &mut CaseDirectory, root: &Path, jobs: usize) -> T
           example := @Anneal.MirWp.wellFormed_and_spec_of_wp\n\
           example := @Anneal.LoopInv.wpUntil\n",
     )?;
-    for smoke_file in ["SmallScalar.lean", "SmallWp.lean"] {
+    case.write(
+        "SmallStdlib.lean",
+        b"prelude\n\
+          import Anneal.Stdlib\n\
+          import Anneal.Stdlib.SignedChecked\n\
+          import Anneal.Stdlib.SignedSaturating\n\
+          import Anneal.Core.BitVecMirBridge\n\
+          import Anneal.Word\n\
+          import Anneal.WordProof\n\
+          import Anneal.XXH3\n\
+          import Anneal.Core.BitVecMirBridgeExt\n\n\
+          example := @Anneal.Stdlib.Num.specUintFromNeBytes_toNeBytes\n\
+          example := @Anneal.Stdlib.SignedChecked.specSignedCheckedAdd_max_one\n\
+          example := @Anneal.Stdlib.SignedSaturating.specSignedSaturatingAdd_max_one\n\
+          example := @Anneal.Core.evalBinOp_bitXor_eq_xor\n\
+          example := @Anneal.Word.eval_low\n\
+          example := @Anneal.WordProof.prove\n\
+          example := @Anneal.XXH3.empty64\n\
+          example := @Anneal.Core.evalBinOp_shr_eq\n",
+    )?;
+    for smoke_file in ["SmallScalar.lean", "SmallWp.lean", "SmallStdlib.lean"] {
         let mut small = Invocation::new(
             &lean,
             &[

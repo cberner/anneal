@@ -1330,6 +1330,7 @@ private theorem shiftOverflow_eq (w wR : IntWidth) (sR : Bool)
         decodeScalar (bvToScalar wR sR y)) =
       !((!sR || !Anneal.BitVecArith.msb y) &&
         decide (y.toNat < 8 * w.byteSize)) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   rw [intEmod_decodeScalar_eq_mod]
   cases sR with
   | false =>
@@ -1677,6 +1678,7 @@ private theorem signed_int_overflow_flag_eq (w : IntWidth) (result : Int) :
     (hostOverflow || lossy) =
       (decide (result < Neg.neg (Int.ofNat (Nat.pow 2 (8 * w.byteSize - 1)))) ||
         decide (Int.ofNat (Nat.pow 2 (8 * w.byteSize - 1)) ≤ result)) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   have hW : 0 < 8 * w.byteSize := by
     rw [← intWidth_bitWidth_eq_eight_mul]
     exact intWidth_bitWidth_pos w
@@ -3154,6 +3156,7 @@ private theorem bvAbs_pos_of_ne_zero {W : Nat} (hW : 0 < W) {y : BitVec W}
 private theorem decodeScalar_signed_eq_zero_iff (w : IntWidth)
     (y : BitVec (8 * w.byteSize)) :
     (decodeScalar (bvToScalar w true y) == 0) = decide (y.toNat = 0) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   have hZero : (0 : Int) = decodeScalar (bvToScalar w true
       (BitVec.ofNat (8 * w.byteSize) 0)) := by
     have hm : Anneal.BitVecArith.msb (BitVec.ofNat (8 * w.byteSize) 0) =
@@ -3188,6 +3191,7 @@ private theorem decodeScalar_signed_eq_min_iff (w : IntWidth)
     (x : BitVec (8 * w.byteSize)) :
     (decodeScalar (bvToScalar w true x) == signedMinInt w) =
       (x == Anneal.BitVecArith.signBit (w := 8 * w.byteSize)) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   have hMin : signedMinInt w =
       decodeScalar (bvToScalar w true
         (Anneal.BitVecArith.signBit (w := 8 * w.byteSize))) := by
@@ -3216,6 +3220,7 @@ private theorem decodeScalar_signed_eq_neg_one_iff (w : IntWidth)
     (y : BitVec (8 * w.byteSize)) :
     (decodeScalar (bvToScalar w true y) == Neg.neg 1) =
       (y == Anneal.BitVec.allOnes (8 * w.byteSize)) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   have hW : 0 < 8 * w.byteSize := by
     rw [← intWidth_bitWidth_eq_eight_mul]
     exact intWidth_bitWidth_pos w
@@ -3661,6 +3666,7 @@ theorem evalBinOp_ne_eq (w : IntWidth) (s : Bool)
     evalBinOp .ne (.scalar (bvToScalar w s x))
         (.scalar (bvToScalar w s y)) =
       .ok (.bool (decide (x ≠ y))) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   refine (if_bool_false (evalBinOp_header_eq w s) _ _).trans ?_
   cases Nat.decEq x.toNat y.toNat with
   | isTrue hEq =>
@@ -3950,6 +3956,7 @@ private theorem char_toNat_inj {l r : Char} (h : l.toNat = r.toNat) :
 /-- `evalBinOp .eq` on `.char` decides `l = r`. -/
 theorem evalBinOp_char_eq_eq (l r : Char) :
     evalBinOp .eq (.char l) (.char r) = .ok (.bool (decide (l = r))) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   unfold evalBinOp
   dsimp only
   cases Nat.decEq l.toNat r.toNat with
@@ -3970,6 +3977,7 @@ theorem evalBinOp_char_eq_eq (l r : Char) :
 /-- `evalBinOp .ne` on `.char` decides `l ≠ r`. -/
 theorem evalBinOp_char_ne_eq (l r : Char) :
     evalBinOp .ne (.char l) (.char r) = .ok (.bool (decide (l ≠ r))) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   unfold evalBinOp
   dsimp only
   cases Nat.decEq l.toNat r.toNat with

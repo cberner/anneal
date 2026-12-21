@@ -488,6 +488,9 @@
       "path": "theory/Anneal/XXH3/AVX2.lean"
     },
     {
+      "path": "theory/Anneal/XXH3/AVX512.lean"
+    },
+    {
       "path": "theory/Anneal/XXH3/Backend.lean"
     },
     {

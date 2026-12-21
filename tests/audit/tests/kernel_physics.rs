@@ -180,7 +180,9 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   splitters from Simd.Layout and six from Simd.X86.
 /// - `800 -> 811`: XXH3.Register unpacks the returned lanes with eight
 ///   splitters. XXH3.AVX2 adds three for the two half-stripes.
-const MAX_SPARSE_CASES_ON: usize = 811;
+/// - `811 -> 814`: decoding an eight-lane stripe in XXH3.AVX512 adds
+///   three splitters.
+const MAX_SPARSE_CASES_ON: usize = 814;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

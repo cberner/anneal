@@ -3195,6 +3195,7 @@ impl Body {
                                         })),
                                     }),
                                 } => {}
+                        (CoreCallOp::X86Detect { .. }, []) if dst_ty == Ty::Bool => {}
                         (
                             CoreCallOp::FmtWriteStr,
                             [
@@ -5010,6 +5011,7 @@ impl Body {
                         | CoreCallOp::IntFrom { .. }
                         | CoreCallOp::IntTryFrom { .. }
                         | CoreCallOp::StrAsBytes
+                        | CoreCallOp::X86Detect { .. }
                         | CoreCallOp::FmtWriteStr
                         | CoreCallOp::PtrCast { .. }
                         | CoreCallOp::VecLen

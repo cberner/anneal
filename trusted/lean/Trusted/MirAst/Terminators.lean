@@ -532,6 +532,8 @@ inductive CoreCallOp where
   | memAlignOfVal (pointee : MirTy)
   | strAsBytes
   | fmtWriteStr
+  /-- The second bit is instantiated uniformly by everyX86Machine. -/
+  | x86Detect (avx512f : Bool) (detected : Bool)
   | ptrCast (mutability : Mutability)
   | optionIsSome (inner : MirTy)
   | optionIsNone (inner : MirTy)

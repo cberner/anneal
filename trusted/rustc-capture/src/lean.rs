@@ -1158,6 +1158,9 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             format!("(Trusted.MirAst.CoreCallOp.memAlignOfVal {})", ty_at(tys, pointee, indent))
         }
         CoreCallOp::StrAsBytes => "Trusted.MirAst.CoreCallOp.strAsBytes".into(),
+        CoreCallOp::X86Detect { avx512f } => {
+            format!("(Trusted.MirAst.CoreCallOp.x86Detect {avx512f} false)")
+        }
         CoreCallOp::FmtWriteStr => "Trusted.MirAst.CoreCallOp.fmtWriteStr".into(),
         CoreCallOp::SimdSplat { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.simdSplat {})", ty_at(tys, ty, indent))

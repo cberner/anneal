@@ -1290,3 +1290,42 @@ fn x86_entry_features_are_separate_from_unsafe_contracts() {
         bad.assert_no_capture_artifacts();
     }
 }
+
+#[test]
+fn dispatch_requires_the_correct_detector_on_every_path() {
+    let source = r#"
+        #[target_feature(enable = "avx2")]
+        fn narrow(x: u64) -> u64 { x }
+        #[target_feature(enable = "avx512f")]
+        fn wide(x: u64) -> u64 { x }
+
+        pub fn selected(x: u64) -> u64 {
+            if { std::is_x86_feature_detected!("avx512f") } {
+                return unsafe { wide(x) };
+            }
+            if std::is_x86_feature_detected!("avx2") {
+                return unsafe { narrow(x) };
+            }
+            x
+        }
+    "#;
+    let good = Capture::new(source.as_bytes());
+    let output = good.command().arg("--scope=crate").output().unwrap();
+    assert!(output.status.success(), "{} {}", stdout(&output), stderr(&output));
+    let lean = good.lean_source();
+    assert!(lean.contains("x86Detect true false"));
+    assert!(lean.contains("x86Detect false false"));
+
+    for bad in [
+        source.replace("narrow(x)", "wide(x)"),
+        source.replace("std::is_x86", "!std::is_x86"),
+        source.replace("std::is_x86", "x == 0 || std::is_x86"),
+    ] {
+        let fixture = Capture::new(bad.as_bytes());
+        let output = fixture.command().arg("--scope=crate").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let failure = status(&output);
+        assert!(failure.to_string().contains("does not establish target-feature"), "{failure}");
+        fixture.assert_no_capture_artifacts();
+    }
+}

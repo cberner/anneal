@@ -2442,6 +2442,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
               | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _
               | .intToNeBytes _ _ | .intFromNeBytes _ _ | .intFrom _ _ _ _
+              | .x86Detect _ _
               | .rangeInclusiveNew
               | .rangeRev
               | .rangeIntoIter

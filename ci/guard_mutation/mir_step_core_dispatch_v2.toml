@@ -236,7 +236,6 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "execCoreCallWithMemOutcome routes CoreCallOp.partialEqNe to execCoreCallOp"
 anchor = '''
-  | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
   | .arrayEq _ _
   | .partialEqNe _
   | .simdSplat _ | .simdFromArray _ | .simdToArray _ =>
@@ -245,7 +244,6 @@ anchor = '''
     | .error k => .fault k
   | .sliceIndexRange _ _'''
 replacement = '''
-  | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
   | .arrayEq _ _
   | .simdSplat _ | .simdFromArray _ | .simdToArray _ =>
     match execCoreCallOp m op args dstTy with
@@ -1911,5 +1909,19 @@ replacement = """
   | _, _ => .error .unsupported"""
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_int_try_from_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_x86_detect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Require a boolean destination for CPU detection"
+anchor = '''  | .x86Detect _ detected, [] =>
+    if MirTy.beq dstTy .bool then .ok (.bool detected) else .error .unsupported'''
+replacement = '''  | .x86Detect _ detected, [] =>
+    if true then .ok (.bool detected) else .error .unsupported'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_x86_detect"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false

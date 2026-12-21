@@ -327,6 +327,8 @@ pub enum CoreCallOp {
     /// modeled as a 3-way demonic choice (`Ok(())`, `Err(fmt::Error)`, or
     /// panic/abort) after validating `&mut Formatter` and `&str`.
     FmtWriteStr,
+    /// Machine-wide std_detect result. See everyX86Machine in Lean.
+    X86Detect { avx512f: bool },
     /// `core::intrinsics::simd::simd_splat` or
     /// `core::simd::Simd::<T, N>::splat`.
     SimdSplat {
@@ -1368,6 +1370,7 @@ impl Terminator {
                     | CoreCallOp::IntFrom { .. }
                     | CoreCallOp::IntTryFrom { .. }
                     | CoreCallOp::StrAsBytes
+                    | CoreCallOp::X86Detect { .. }
                     | CoreCallOp::FmtWriteStr
                     | CoreCallOp::PtrCast { .. }
                     | CoreCallOp::PanicAbort

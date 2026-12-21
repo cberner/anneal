@@ -967,6 +967,8 @@ so no call unwinds (see `UnwindAction`). -/
 noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : Except FaultKind Val :=
   match op, args with
+  | .x86Detect _ detected, [] =>
+    if MirTy.beq dstTy .bool then .ok (.bool detected) else .error .unsupported
   | .sliceLen, [(.ref reqMut (.slice elem), .slicePtr p len)] =>
     if !MirTy.beq dstTy (.int .isize false) then
       .error .unsupported
@@ -1779,6 +1781,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _
   | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
+  | .x86Detect _ _
   | .arrayEq _ _
   | .partialEqNe _
   | .simdSplat _ | .simdFromArray _ | .simdToArray _ =>

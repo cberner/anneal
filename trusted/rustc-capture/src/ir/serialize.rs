@@ -12,10 +12,112 @@ use std::path::PathBuf;
 use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
 
-use super::body::Body;
+use super::body::{Body, X86Requirement};
+use super::terminators::{CoreCallOp, UnwindAction};
 use super::rvalues::{AliasingMode, Operand};
 use super::terminators::{Terminator, VTableDesc, check_call_via_callee};
 use super::types::{Mutability, Ty, check_rec_tys};
+
+fn ends_in_false(block: &super::body::Block, local: u32) -> bool {
+    use super::rvalues::{Rvalue, Statement};
+    use super::types::ConstLit;
+    matches!(block.statements.last(), Some(Statement::Assign {
+        local: dest,
+        value: Rvalue::Use {
+            operand: Operand::Constant { ty: Ty::Bool, lit: ConstLit::Scalar { bits: 0 } },
+            ..
+        },
+    }) if *dest == local)
+}
+
+// In a block expression, rustc can materialize the macro's constant
+// true result in a separate block. Only ignore that block if every
+// incoming edge would require a literal false to branch as true.
+fn unreachable_cfg_arm(body: &Body, arm: usize) -> bool {
+    let Ok(id) = u32::try_from(arm) else { return false };
+    if id == 0 || !body.blocks.iter().any(|bb| reaches(&bb.terminator, id)) {
+        return false;
+    }
+    body.blocks.iter().all(|pred| {
+        if !reaches(&pred.terminator, id) {
+            return true;
+        }
+        matches!(&pred.terminator, Terminator::SwitchInt {
+            operand: Operand::Move { local } | Operand::Copy { local }, targets, otherwise
+        } if *otherwise == id && matches!(&targets[..], [(0, no)] if *no != id)
+            && ends_in_false(pred, *local))
+    })
+}
+
+// A backend can be reached only on the true edge of the detector's bool
+// switch. Check *every* incoming edge, including unwind and back edges.
+// The macro also tests cfg!(target_feature) first. In a baseline build
+// rustc emits a literal false before a second switch to the same backend.
+// "When the feature is known to be enabled at compile time"
+// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L25-L26
+fn guarded_backend(body: &Body, target: usize, feature: X86Requirement) -> bool {
+    use super::rvalues::Statement;
+    let Ok(target) = u32::try_from(target) else { return false };
+    if target == 0 {
+        return false;
+    }
+    body.blocks.iter().enumerate().all(|(idx, pred)| {
+        if !reaches(&pred.terminator, target) {
+            return true;
+        }
+        let Terminator::SwitchInt { operand, targets, otherwise } = &pred.terminator else {
+            return false;
+        };
+        let (Operand::Move { local } | Operand::Copy { local }) = operand else {
+            return false;
+        };
+        if *otherwise != target || !matches!(&targets[..], [(0, no)] if *no != target) {
+            return false;
+        }
+        if ends_in_false(pred, *local) {
+            return true;
+        }
+        let Ok(idx) = u32::try_from(idx) else { return false };
+        let unchanged = pred.statements.iter().all(|stmt| {
+            matches!(stmt, Statement::StorageDead { local: dead } if dead != local)
+        });
+        idx != 0 && unchanged && body.blocks.iter().enumerate().all(|(i, source)| {
+            !reaches(&source.terminator, idx)
+            || (matches!(source.terminator, Terminator::Goto { .. })
+                && unreachable_cfg_arm(body, i))
+            || matches!(&source.terminator,
+                Terminator::CoreCall {
+                    op: CoreCallOp::X86Detect { avx512f },
+                    args, dst, target: Some(next), unwind
+                } if *next == idx && args.is_empty()
+                    && dst.local == *local && dst.projection.is_empty()
+                    && !matches!(unwind, UnwindAction::Cleanup { .. })
+                    && *avx512f == (feature == X86Requirement::Avx512f))
+        })
+    })
+}
+
+fn reaches(term: &Terminator, dest: u32) -> bool {
+    let cleanup = |u: &UnwindAction| matches!(u, UnwindAction::Cleanup { block } if *block == dest);
+    match term {
+        Terminator::Goto { block } => *block == dest,
+        Terminator::SwitchInt { targets, otherwise, .. } =>
+            *otherwise == dest || targets.iter().any(|(_, b)| *b == dest),
+        Terminator::Assert { target, unwind, .. } | Terminator::Drop { target, unwind, .. } =>
+            *target == dest || cleanup(unwind),
+        Terminator::CoreCall { target, unwind, .. }
+        | Terminator::Call { target, unwind, .. }
+        | Terminator::CallNe { target, unwind, .. }
+        | Terminator::CallVia { target, unwind, .. }
+        | Terminator::VtableCall { target, unwind, .. }
+        | Terminator::CallIndirect { target, unwind, .. }
+        | Terminator::SysrootCall { target, unwind, .. }
+        | Terminator::OsSync { target, unwind, .. } =>
+            *target == Some(dest) || cleanup(unwind),
+        Terminator::Ret | Terminator::Unreachable | Terminator::UnwindResume => false,
+        Terminator::Unsupported => true,
+    }
+}
 
 pub(super) fn serialize_u128_decimal<S: Serializer>(val: &u128, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&val.to_string())
@@ -390,10 +492,12 @@ impl Program {
                     ));
                 }
             }
-            for block in &body.blocks {
+            for (idx, block) in body.blocks.iter().enumerate() {
                 let check = |callee: &Body| {
                     if let Some(required) = callee.target_feature
                         && !required.covered_by(body.target_feature)
+                        && !(matches!(block.terminator, Terminator::Call { .. })
+                            && guarded_backend(body, idx, required))
                     {
                         return Err(format!(
                             "{} does not establish target-feature {required:?} for {}",

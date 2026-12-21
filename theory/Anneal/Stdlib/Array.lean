@@ -378,7 +378,7 @@ private theorem int_ofNat_beq_eq_nat_beq (m n : Nat) :
     (Int.ofNat m == Int.ofNat n) = Nat.beq m n := by
   cases h : (Int.ofNat m == Int.ofNat n) with
   | true =>
-    have hInt : Int.ofNat m = Int.ofNat n := eq_of_beq h
+    have hInt : Int.ofNat m = Int.ofNat n := decEq_eq_of_beq h
     injection hInt with hNat
     subst hNat
     rw [nat_beq_refl m]
@@ -388,7 +388,7 @@ private theorem int_ofNat_beq_eq_nat_beq (m n : Nat) :
     | true =>
       have hEq : m = n := (nat_beq_iff m n).mp hNat
       subst hEq
-      have hRefl : (Int.ofNat m == Int.ofNat m) = true := beq_self_eq_true _
+      have hRefl : (Int.ofNat m == Int.ofNat m) = true := decEq_beq_self _
       rw [hRefl] at h
       cases h
 

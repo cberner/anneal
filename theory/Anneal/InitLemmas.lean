@@ -32,8 +32,10 @@ helper clusters across `anneal/theory/` and `anneal/correspondence/`:
 1. `Bool` connectives and `ite`/`dite` branch reduction from propositional
    hypotheses.
 2. Generic `BEq` reflection bridges (`beq_refl` / `eq_of_beq` <-> `beq_iff`),
-   `natListBeq`, and polymorphic `List.beq` reflection (`list_beq_refl`,
-   `list_eq_of_beq`, `list_beq_iff`).
+   `DecidableEq`-derived `==` without `LawfulBEq` (`decEq_beq_self`,
+   `decEq_eq_of_beq`, `decEq_bne_of_ne`), `natListBeq`, and polymorphic
+   `List.beq` reflection (`list_beq_refl`, `list_eq_of_beq`,
+   `list_beq_iff`).
 3. `Nat` power-of-two monotonicity, division, and modulo identities.
 4. Constructive `IntBalance` sign-magnitude bridge, `Int` order, and
    `Int.ofNat` subtraction lemmas over `Init.Data.Int.Basic` without `omega`.
@@ -207,6 +209,25 @@ theorem nat_eq_of_beq {a b : Nat} (h : Nat.beq a b = true) : a = b :=
 
 theorem nat_beq_iff (a b : Nat) : Nat.beq a b = true ↔ a = b :=
   beq_iff_of_refl_and_eq Nat.beq nat_beq_refl (fun h => nat_eq_of_beq h) a b
+
+/-! `==` derived from `DecidableEq`, as for `Int` and `BitVec`, with proofs
+from `decide` alone. The generic `beq_self_eq_true`, `eq_of_beq` and
+`bne_iff_ne` take the type's `LawfulBEq` instance instead, and core's instance
+for `Int` proves its laws with `simp`, which depends on `Quot.sound`. -/
+
+theorem decEq_beq_self {α : Type u} [DecidableEq α] (a : α) :
+    (a == a) = true :=
+  decide_eq_true rfl
+
+theorem decEq_eq_of_beq {α : Type u} [DecidableEq α] {a b : α}
+    (h : (a == b) = true) : a = b :=
+  of_decide_eq_true h
+
+theorem decEq_bne_of_ne {α : Type u} [DecidableEq α] {a b : α}
+    (h : a ≠ b) : (a != b) = true := by
+  show (!decide (a = b)) = true
+  rw [decide_eq_false h]
+  rfl
 
 /-- Structural Boolean equality on `List Nat` defined via `List.foldr`. -/
 @[expose] def natListBeq (xs ys : List Nat) : Bool :=

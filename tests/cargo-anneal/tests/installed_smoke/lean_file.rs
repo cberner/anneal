@@ -355,7 +355,15 @@ pub(super) fn lean_case(case: &mut CaseDirectory, root: &Path, jobs: usize) -> T
     )
     .map_err(|error| error.to_string())?;
 
-    for required in ["Trusted.olean", "Anneal/Scalar.olean", "Anneal/Wp.olean"] {
+    for required in [
+        "Trusted.olean",
+        "Anneal/Scalar.olean",
+        "Anneal/Wp.olean",
+        "Anneal/Stdlib.olean",
+        "Anneal/Core/BitVecMirBridgeExt.olean",
+        "Anneal/FixedWidth/Exec.olean",
+        "Anneal/Xxh3/Spec.olean",
+    ] {
         if !lean_lib.join(required).is_file() {
             return Err(format!("missing compiled packaged module {required}"));
         }
@@ -383,7 +391,20 @@ pub(super) fn lean_case(case: &mut CaseDirectory, root: &Path, jobs: usize) -> T
           example := @Anneal.MirWp.wellFormed_and_spec_of_wp\n\
           example := @Anneal.LoopInv.wpUntil\n",
     )?;
-    for smoke_file in ["SmallScalar.lean", "SmallWp.lean"] {
+    // The standard-library models, the MIR `BitVec` bridge, the fixed-width
+    // vocabulary, and the XXH3 specification are importable from the bundle.
+    case.write(
+        "SmallStdlib.lean",
+        b"prelude\nimport Anneal.Stdlib\nimport Anneal.Core.BitVecMirBridgeExt\n\
+          import Anneal.FixedWidth.Exec\nimport Anneal.Xxh3.Spec\n\n\
+          example := @Anneal.Stdlib.Slice.specSliceIsEmpty_iff_nil\n\
+          example := @Anneal.Stdlib.Num.specUintWrappingSub_of_le\n\
+          example := @Anneal.Core.toLeWidth_injective\n\
+          example := @Anneal.Core.decodeScalar_signed_eq_bvToInt\n\
+          example := @Anneal.FixedWidth.wrappingMul\n\
+          example := @Anneal.Xxh3.xxh3_64\n",
+    )?;
+    for smoke_file in ["SmallScalar.lean", "SmallWp.lean", "SmallStdlib.lean"] {
         let mut small = Invocation::new(
             &lean,
             &[

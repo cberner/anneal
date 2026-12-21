@@ -36,6 +36,8 @@ mod core_scalar_ops;
 mod ebpf_assert;
 #[path = "profile_v2_e2e/enums_and_traits.rs"]
 mod enums_and_traits;
+#[path = "profile_v2_e2e/fixed_width.rs"]
+mod fixed_width;
 #[path = "profile_v2_e2e/mut_slices_and_rodata.rs"]
 mod mut_slices_and_rodata;
 #[path = "profile_v2_e2e/overflow.rs"]
@@ -319,4 +321,14 @@ fn verifies_verbatim_zerocopy_into_byte_slice_via_v2_symexec() {
 #[test]
 fn rejects_verbatim_zerocopy_into_byte_slice_wrong_return_via_v2_symexec() {
     zerocopy::rejects_verbatim_zerocopy_into_byte_slice_wrong_return_via_v2_symexec();
+}
+
+#[test]
+fn verifies_xxh3_avalanche_with_bundled_fixed_width() {
+    fixed_width::verifies_xxh3_avalanche_with_bundled_fixed_width();
+}
+
+#[test]
+fn rejects_xxh3_avalanche_with_wrong_shift() {
+    fixed_width::rejects_xxh3_avalanche_with_wrong_shift();
 }

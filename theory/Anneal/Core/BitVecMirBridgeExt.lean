@@ -1338,7 +1338,7 @@ private theorem shiftOverflow_eq (w wR : IntWidth) (sR : Bool)
     | inl hLt =>
       rw [decide_eq_true hLt, nat_mod_eq_of_lt hLt]
       change (!(Int.ofNat y.toNat == Int.ofNat y.toNat)) = _
-      rw [beq_self_eq_true]
+      rw [Anneal.InitLemmas.decEq_beq_self]
       rfl
     | inr hGe =>
       have hW : 0 < 8 * w.byteSize := by
@@ -1348,7 +1348,7 @@ private theorem shiftOverflow_eq (w wR : IntWidth) (sR : Bool)
           Int.ofNat y.toNat :=
         fun h => Nat.ne_of_lt (Nat.lt_of_lt_of_le (Nat.mod_lt y.toNat hW) hGe)
           (Int.ofNat.inj h)
-      rw [decide_eq_false (Nat.not_lt_of_ge hGe), bne_iff_ne.mpr hNeInt]
+      rw [decide_eq_false (Nat.not_lt_of_ge hGe), Anneal.InitLemmas.decEq_bne_of_ne hNeInt]
       rfl
   | true =>
     cases hm : Anneal.BitVecArith.msb y with
@@ -1358,7 +1358,7 @@ private theorem shiftOverflow_eq (w wR : IntWidth) (sR : Bool)
       | inl hLt =>
         rw [decide_eq_true hLt, nat_mod_eq_of_lt hLt]
         change (!(Int.ofNat y.toNat == Int.ofNat y.toNat)) = _
-        rw [beq_self_eq_true]
+        rw [Anneal.InitLemmas.decEq_beq_self]
         rfl
       | inr hGe =>
         have hW : 0 < 8 * w.byteSize := by
@@ -1368,14 +1368,14 @@ private theorem shiftOverflow_eq (w wR : IntWidth) (sR : Bool)
             Int.ofNat y.toNat :=
           fun h => Nat.ne_of_lt (Nat.lt_of_lt_of_le (Nat.mod_lt y.toNat hW) hGe)
             (Int.ofNat.inj h)
-        rw [decide_eq_false (Nat.not_lt_of_ge hGe), bne_iff_ne.mpr hNeInt]
+        rw [decide_eq_false (Nat.not_lt_of_ge hGe), Anneal.InitLemmas.decEq_bne_of_ne hNeInt]
         rfl
     | true =>
       rw [decodeScalar_signed_of_msb_true hm]
       have hNe : Int.ofNat (Nat.mod y.toNat (8 * w.byteSize)) ≠
           Int.negSucc (Nat.pow 2 (8 * wR.byteSize) - 1 - y.toNat) :=
         fun h => nomatch h
-      rw [bne_iff_ne.mpr hNe]
+      rw [Anneal.InitLemmas.decEq_bne_of_ne hNe]
       rfl
 
 /-- Wrapping left shift (`BinOp.shl`) across arbitrary LHS signedness `s` and
@@ -1762,7 +1762,7 @@ private theorem signed_int_overflow_flag_eq (w : IntWidth) (result : Int) :
           intro hEq
           rw [hEq] at hDecRange
           exact (int_not_lt_iff_le _ _).mpr hDecRange.1 hLtW
-        rw [decide_eq_true hLtW, Bool.true_or, bne_iff_ne.mpr hNe]
+        rw [decide_eq_true hLtW, Bool.true_or, Anneal.InitLemmas.decEq_bne_of_ne hNe]
       | inr hGeNegW =>
         cases int_lt_or_ge result
             (Int.ofNat (Nat.pow 2 (8 * w.byteSize - 1))) with
@@ -1772,12 +1772,12 @@ private theorem signed_int_overflow_flag_eq (w : IntWidth) (result : Int) :
             rw [hEq] at hDecRange
             exact (int_not_le_iff_lt _ _).mpr hDecRange.2 hGeW
           rw [decide_eq_false ((int_not_lt_iff_le _ _).mpr hGeNegW),
-            decide_eq_true hGeW, Bool.false_or, bne_iff_ne.mpr hNe]
+            decide_eq_true hGeW, Bool.false_or, Anneal.InitLemmas.decEq_bne_of_ne hNe]
         | inl hLtW =>
           have hEq : bvToInt (bvOfInt (8 * w.byteSize) result) = result :=
             bvToInt_bvOfInt_eq_of_in_range hW hGeNegW hLtW
           change (!(bvToInt (bvOfInt (8 * w.byteSize) result) == result)) = _
-          rw [hEq, beq_self_eq_true,
+          rw [hEq, Anneal.InitLemmas.decEq_beq_self,
             decide_eq_false ((int_not_lt_iff_le _ _).mpr hGeNegW),
             decide_eq_false ((int_not_le_iff_lt _ _).mpr hLtW)]
           rfl
@@ -3170,7 +3170,7 @@ private theorem decodeScalar_signed_eq_zero_iff (w : IntWidth)
     have hy0 : y = BitVec.ofNat (8 * w.byteSize) 0 :=
       Anneal.BitVec.eq_of_toNat_eq (hEq.trans (Anneal.BitVec.toNat_zero _).symm)
     subst hy0
-    rw [← hZero, beq_self_eq_true, decide_eq_true (Anneal.BitVec.toNat_zero _)]
+    rw [← hZero, Anneal.InitLemmas.decEq_beq_self, decide_eq_true (Anneal.BitVec.toNat_zero _)]
   | isFalse hNe =>
     have hyNe : y ≠ BitVec.ofNat (8 * w.byteSize) 0 :=
       fun h => hNe (h ▸ Anneal.BitVec.toNat_zero _)
@@ -3196,7 +3196,7 @@ private theorem decodeScalar_signed_eq_min_iff (w : IntWidth)
       (x = Anneal.BitVecArith.signBit (w := 8 * w.byteSize)) with
   | inl hEq =>
     subst hEq
-    rw [← hMin, beq_self_eq_true, beq_self_eq_true]
+    rw [← hMin, Anneal.InitLemmas.decEq_beq_self, Anneal.InitLemmas.decEq_beq_self]
   | inr hNe =>
     have hDNe : decodeScalar (bvToScalar w true x) ≠ signedMinInt w := by
       intro hEq
@@ -3227,7 +3227,7 @@ private theorem decodeScalar_signed_eq_neg_one_iff (w : IntWidth)
       (y = Anneal.BitVec.allOnes (8 * w.byteSize)) with
   | inl hEq =>
     subst hEq
-    rw [← hNeg1, beq_self_eq_true, beq_self_eq_true]
+    rw [← hNeg1, Anneal.InitLemmas.decEq_beq_self, Anneal.InitLemmas.decEq_beq_self]
   | inr hNe =>
     have hDNe : decodeScalar (bvToScalar w true y) ≠ Neg.neg 1 := by
       intro hEq
@@ -3670,7 +3670,7 @@ theorem evalBinOp_ne_eq (w : IntWidth) (s : Bool)
         decodeScalar (bvToScalar w s x)) = false := by
       change (!(decodeScalar (bvToScalar w s x) ==
         decodeScalar (bvToScalar w s x))) = false
-      rw [beq_self_eq_true]
+      rw [Anneal.InitLemmas.decEq_beq_self]
       rfl
     rw [hb, decide_eq_false (p := x ≠ x) (fun h => h rfl)]
   | isFalse hNe =>
@@ -3680,7 +3680,7 @@ theorem evalBinOp_ne_eq (w : IntWidth) (s : Bool)
       fun h => hBvNe ((decodeScalar_eq_iff w s x y).mp h)
     have hb : (decodeScalar (bvToScalar w s x) !=
         decodeScalar (bvToScalar w s y)) = true :=
-      bne_iff_ne.mpr hDecNe
+      Anneal.InitLemmas.decEq_bne_of_ne hDecNe
     rw [hb, decide_eq_true hBvNe]
 
 /-- Unsigned `evalBinOp .gt` decides `y.toNat < x.toNat`. -/
@@ -3956,7 +3956,7 @@ theorem evalBinOp_char_eq_eq (l r : Char) :
   | isTrue hEq =>
     have hCEq : l = r := char_toNat_inj hEq
     subst hCEq
-    rw [beq_self_eq_true, decide_eq_true rfl]
+    rw [Anneal.InitLemmas.decEq_beq_self, decide_eq_true rfl]
   | isFalse hNe =>
     have hCNe : l ≠ r := fun h => hNe (congrArg Char.toNat h)
     have hIntNe : Int.ofNat l.toNat ≠ Int.ofNat r.toNat :=
@@ -3978,7 +3978,7 @@ theorem evalBinOp_char_ne_eq (l r : Char) :
     subst hCEq
     have hb : (Int.ofNat l.toNat != Int.ofNat l.toNat) = false := by
       change (!(Int.ofNat l.toNat == Int.ofNat l.toNat)) = false
-      rw [beq_self_eq_true]
+      rw [Anneal.InitLemmas.decEq_beq_self]
       rfl
     rw [hb, decide_eq_false (fun h => h rfl)]
   | isFalse hNe =>
@@ -3986,7 +3986,7 @@ theorem evalBinOp_char_ne_eq (l r : Char) :
     have hIntNe : Int.ofNat l.toNat ≠ Int.ofNat r.toNat :=
       fun h => hNe (Int.ofNat.inj h)
     have hb : (Int.ofNat l.toNat != Int.ofNat r.toNat) = true :=
-      bne_iff_ne.mpr hIntNe
+      Anneal.InitLemmas.decEq_bne_of_ne hIntNe
     rw [hb, decide_eq_true hCNe]
 
 /-- `evalBinOp .lt` on `.char` decides `l.toNat < r.toNat`. -/

@@ -1574,7 +1574,7 @@ theorem evalBinOp_div_unsigned_eq_udiv {w : IntWidth}
   have hyEq : (Int.ofNat y.toNat == 0) = false := by
     cases hc : (Int.ofNat y.toNat == (0 : Int)) with
     | false => rfl
-    | true => exact False.elim (hy (Int.ofNat.inj (eq_of_beq hc)))
+    | true => exact False.elim (hy (Int.ofNat.inj (decEq_eq_of_beq hc)))
   have hBits : truncateBits w (bvOfInt 128 (Int.ofNat (Nat.div x.toNat y.toNat))) =
       bvZeroExtend 128 (Anneal.BitVec.udiv x y) := by
     apply Anneal.BitVec.eq_of_toNat_eq
@@ -1616,7 +1616,7 @@ theorem evalBinOp_rem_unsigned_eq_urem {w : IntWidth}
   have hyEq : (Int.ofNat y.toNat == 0) = false := by
     cases hc : (Int.ofNat y.toNat == (0 : Int)) with
     | false => rfl
-    | true => exact False.elim (hy (Int.ofNat.inj (eq_of_beq hc)))
+    | true => exact False.elim (hy (Int.ofNat.inj (decEq_eq_of_beq hc)))
   have hBits : truncateBits w (bvOfInt 128 (Int.ofNat (Nat.mod x.toNat y.toNat))) =
       bvZeroExtend 128 (Anneal.BitVecArith.urem x y) := by
     apply Anneal.BitVec.eq_of_toNat_eq
@@ -1971,7 +1971,7 @@ theorem evalBinOp_eq_eq (w : IntWidth) (s : Bool)
     have hBv : x = y := Anneal.BitVec.eq_of_toNat_eq hEq
     subst hBv
     have hb : (decodeScalar (bvToScalar w s x) ==
-        decodeScalar (bvToScalar w s x)) = true := beq_self_eq_true _
+        decodeScalar (bvToScalar w s x)) = true := decEq_beq_self _
     rw [hb, decide_eq_true rfl]
   | isFalse hNe =>
     have hBvNe : x ≠ y := fun h => hNe (congrArg BitVec.toNat h)
@@ -2254,7 +2254,7 @@ theorem evalBinOp_shlUnchecked_unsigned_eq (w wR : IntWidth)
         false := by
       change (!(Int.ofNat (Nat.mod y.toNat w.bitWidth) ==
           Int.ofNat y.toNat)) = false
-      rw [hModEq, beq_self_eq_true]
+      rw [hModEq, decEq_beq_self]
       rfl
     rw [ite_true_of hLt, hOvf, if_false_eq]
     have hBits : truncateBits w (bvOfInt 128
@@ -2279,7 +2279,7 @@ theorem evalBinOp_shlUnchecked_unsigned_eq (w wR : IntWidth)
     have hNe : Int.ofNat (Nat.mod y.toNat w.bitWidth) ≠ Int.ofNat y.toNat :=
       fun h => Nat.ne_of_lt hModLt (Int.ofNat.inj h)
     have hOvf : (Int.ofNat (Nat.mod y.toNat w.bitWidth) != Int.ofNat y.toNat) =
-        true := bne_iff_ne.mpr hNe
+        true := decEq_bne_of_ne hNe
     rw [ite_false_of (Nat.not_lt_of_ge hGe), hOvf, if_true_eq]
 
 /-- Unsigned unchecked right shifts fault on `y.toNat ≥ 8 * w.byteSize` and
@@ -2317,7 +2317,7 @@ theorem evalBinOp_shrUnchecked_unsigned_eq (w wR : IntWidth)
         false := by
       change (!(Int.ofNat (Nat.mod y.toNat w.bitWidth) ==
           Int.ofNat y.toNat)) = false
-      rw [hModEq, beq_self_eq_true]
+      rw [hModEq, decEq_beq_self]
       rfl
     rw [ite_true_of hLt, hOvf, if_false_eq]
     have hBits : truncateBits w (bvOfInt 128
@@ -2344,7 +2344,7 @@ theorem evalBinOp_shrUnchecked_unsigned_eq (w wR : IntWidth)
     have hNe : Int.ofNat (Nat.mod y.toNat w.bitWidth) ≠ Int.ofNat y.toNat :=
       fun h => Nat.ne_of_lt hModLt (Int.ofNat.inj h)
     have hOvf : (Int.ofNat (Nat.mod y.toNat w.bitWidth) != Int.ofNat y.toNat) =
-        true := bne_iff_ne.mpr hNe
+        true := decEq_bne_of_ne hNe
     rw [ite_false_of (Nat.not_lt_of_ge hGe), hOvf, if_true_eq]
 
 /-- `evalUnOp .not` on both unsigned and signed scalars computes

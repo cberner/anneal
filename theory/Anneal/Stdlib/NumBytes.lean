@@ -978,7 +978,7 @@ private theorem evalBinOp_eq_uint {w : IntWidth} {a b : ScalarVal}
           Int.ofNat (uintVal ⟨w, false, bb⟩))) = _
       cases hEq : Nat.beq (uintVal ⟨w, false, ba⟩) (uintVal ⟨w, false, bb⟩) with
       | true =>
-        rw [nat_eq_of_beq hEq, beq_self_eq_true]
+        rw [nat_eq_of_beq hEq, decEq_beq_self]
       | false =>
         have hNe : (Int.ofNat (uintVal ⟨w, false, ba⟩) ==
             Int.ofNat (uintVal ⟨w, false, bb⟩)) = false := by
@@ -987,7 +987,7 @@ private theorem evalBinOp_eq_uint {w : IntWidth} {a b : ScalarVal}
           | false => rfl
           | true =>
             have hNat : uintVal ⟨w, false, ba⟩ = uintVal ⟨w, false, bb⟩ :=
-              Int.ofNat.inj (eq_of_beq hI)
+              Int.ofNat.inj (decEq_eq_of_beq hI)
             rw [hNat, nat_beq_refl] at hEq
             cases hEq
         rw [hNe]
@@ -2086,7 +2086,7 @@ private theorem leadingZeros_loop_runs (w : IntWidth) (cm : CallerMemory)
     · exact stdlib_switchInt_bool_ok rfl rfl rfl rfl
         (stdlib_evalPrimitiveOperandV2_copy_local rfl rfl rfl rfl) rfl
     -- bb4: return
-    unfold leadingZerosFrom
+    dsimp only [leadingZerosFrom]
     rw [Nat.add_zero]
     apply runsV2_done (out := .returned ⟨.scalar (mkUint .i32 acc), cm⟩)
     · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -2220,7 +2220,7 @@ private theorem leadingZeros_loop_runs (w : IntWidth) (cm : CallerMemory)
             (by cases w <;> rfl) (by cases w <;> rfl))
           (stdlib_evalPrimitiveOperandV2_const_uint h1LtW) hBitEq)
         (stdlib_writePlaceDestV2_local_imm rfl rfl rfl) rfl
-    unfold leadingZerosFrom
+    dsimp only [leadingZerosFrom]
     cases hIsOne : Nat.beq bit 1 with
     | true =>
       -- bit is 1 -> jump to bb4, return acc

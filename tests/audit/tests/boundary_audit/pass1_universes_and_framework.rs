@@ -401,7 +401,8 @@ fn parse_lean_header_imports_for_test(source: &str) -> Vec<String> {
 
 /// Ensures `theory/Anneal.lean` is absent, all four domain umbrellas
 /// (`Anneal.{Scalar,Wp,PureLift,Simd}`) exist in `theory/`,
-/// `theory/bundle-manifest.json` includes `Scalar` and `Wp`, excludes
+/// `theory/bundle-manifest.json` includes `Scalar`, `Wp`, the `Stdlib` models,
+/// the MIR `BitVec` bridge, `FixedWidth`, and `Xxh3.Spec`, excludes
 /// `*Canaries*`, and is transitively closed under `Anneal.*` header imports,
 /// `Anneal.Scalar`'s closure stays free of `Trusted.*`, `MirWp*`, `LoopInv`,
 /// `ClassicalEm`, and `BitTrieLrat`, zero non-canary `theory/` modules import
@@ -434,6 +435,21 @@ fn theory_umbrella_and_manifest_exclude_canaries_and_match() {
         manifest_paths.contains("theory/Anneal/Framework.lean"),
         "bundle-manifest.json must bundle theory/Anneal/Framework.lean"
     );
+    for bundled in [
+        "theory/Anneal/Stdlib.lean",
+        "theory/Anneal/Core/BitValidity.lean",
+        "theory/Anneal/Core/BitVecMirBridge.lean",
+        "theory/Anneal/Core/BitVecMirBridgeExt.lean",
+        "theory/Anneal/FixedWidth.lean",
+        "theory/Anneal/FixedWidth/Exec.lean",
+        "theory/Anneal/FixedWidth/Mir.lean",
+        "theory/Anneal/Xxh3/Spec.lean",
+    ] {
+        assert!(
+            manifest_paths.contains(bundled),
+            "bundle-manifest.json must bundle {bundled}"
+        );
+    }
 
     let theory_modules =
         scan_lean_tree(&checkout.join("theory"), "Anneal").expect("scan_lean_tree on theory/");

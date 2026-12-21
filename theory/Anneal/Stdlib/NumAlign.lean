@@ -1889,7 +1889,7 @@ private theorem evalBinOp_eq_uint_all {w : IntWidth} {a b : ScalarVal}
         hNatA, hNatB]
       cases hEq : Nat.beq (uintVal ⟨w, false, ba⟩) (uintVal ⟨w, false, bb⟩) with
       | true =>
-        rw [nat_eq_of_beq hEq, beq_self_eq_true]
+        rw [nat_eq_of_beq hEq, decEq_beq_self]
       | false =>
         have hNe : (Int.ofNat (uintVal ⟨w, false, ba⟩) ==
             Int.ofNat (uintVal ⟨w, false, bb⟩)) = false := by
@@ -1898,7 +1898,7 @@ private theorem evalBinOp_eq_uint_all {w : IntWidth} {a b : ScalarVal}
           | false => rfl
           | true =>
             have hNat : uintVal ⟨w, false, ba⟩ = uintVal ⟨w, false, bb⟩ :=
-              Int.ofNat.inj (eq_of_beq hI)
+              Int.ofNat.inj (decEq_eq_of_beq hI)
             rw [hNat, nat_beq_refl] at hEq
             cases hEq
         rw [hNe]
@@ -1969,7 +1969,7 @@ private theorem evalBinOp_div_uint_ok {w : IntWidth} {a b : ScalarVal}
         cases hI : (Int.ofNat bb.toNat == 0) with
         | false => rfl
         | true =>
-          have hZ : bb.toNat = 0 := Int.ofNat.inj (eq_of_beq hI)
+          have hZ : bb.toNat = 0 := Int.ofNat.inj (decEq_eq_of_beq hI)
           rw [hZ] at hPosB
           nomatch hPosB
       have hDivZ : (true && (Int.ofNat bb.toNat == 0)) = false := by
@@ -2051,7 +2051,7 @@ private theorem evalBinOp_rem_uint_ok {w : IntWidth} {a b : ScalarVal}
         cases hI : (Int.ofNat bb.toNat == 0) with
         | false => rfl
         | true =>
-          have hZ : bb.toNat = 0 := Int.ofNat.inj (eq_of_beq hI)
+          have hZ : bb.toNat = 0 := Int.ofNat.inj (decEq_eq_of_beq hI)
           rw [hZ] at hPosB
           nomatch hPosB
       have hDivZ : (true && (Int.ofNat bb.toNat == 0)) = false := by

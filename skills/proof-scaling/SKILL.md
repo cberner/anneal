@@ -98,13 +98,21 @@ installed bundle), then apply structural representation shifts:
   `Anneal.ListChunks`, `Anneal.SpineForce`, `Anneal.Firewall`, `Anneal.PTree`,
   `Anneal.SccSharding`, `Anneal.SccSharding.BinChunkTree`,
   `Anneal.SccSharding.InterprocCallModel`
+- Standard-library call models and the MIR `BitVec` bridge: `Anneal.Stdlib`
+  and its `Anneal.Stdlib.*` submodules (such as `Anneal.Stdlib.Slice`,
+  `Anneal.Stdlib.NumBytes`, and `Anneal.Stdlib.Mem`), `Anneal.Core.BitValidity`,
+  `Anneal.Core.BitVecMirBridge`, and `Anneal.Core.BitVecMirBridgeExt`
+- Fixed-width `u64`/`u128` vocabulary and the XXH3 reference specification:
+  `Anneal.FixedWidth`, `Anneal.FixedWidth.Mir`, `Anneal.FixedWidth.Exec`, and
+  `Anneal.Xxh3.Spec`
 <!-- pass1-bundled-modules:end -->
 
 Note: `Anneal.MirTotal.Ops`, `Anneal.MirTotal.StepCore`, and
 `Anneal.PureLift.BvLin` are bundled with
 `cargo anneal` above, while unbundled modules in an Anneal source checkout
-(such as `Anneal.PureLift`, `Anneal.Simd`, `Anneal.Core`, and the rest of
-`MirTotal` and `PureLift`) are available only inside the repository tree
+(such as `Anneal.PureLift`, `Anneal.Simd`, the rest of `Anneal.Core`,
+`MirTotal`, and `PureLift`, and the canary and test-vector modules) are
+available only inside the repository tree
 (`bundle-manifest.json` lists the bundled subset).
 
 **When and how to use `Anneal.LinearArith` (and `ci/farkas_cert_gen.py`):**

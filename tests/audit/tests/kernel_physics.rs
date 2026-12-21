@@ -39,14 +39,25 @@ use std::{
 
 use anneal_testkit::toolchain::{default_lean_path, lean_prefix};
 
-/// `(entry point, Anneal referrer)` pairs through which `Quot.sound` may enter
-/// the bundled theory.
+/// `(entry point, bundled referrer)` pairs through which `Quot.sound` may
+/// enter the bundled theory. A referrer is usually an `Anneal` declaration, but
+/// it can be an unfolding lemma that a bundled module generates for a
+/// `Trusted` definition.
 ///
 /// - `funext` in `prop_em` is inherent: Diaconescu's argument needs function
 ///   extensionality.
 /// - `Nat.instLawfulBEq` reaches `Quot.sound` through its `LawfulBEq` proof;
 ///   the canary exercises `list_beq_iff` at `Nat`. Elsewhere,
 ///   `of_decide_eq_true` avoids it.
+///
+/// - `funext` in `Trusted.MirSemantics.layoutOfTyV2.eq_def`: `layoutOfTyV2`
+///   recurses structurally through the nested `MirTy` inductive, and Lean
+///   proves its generated unfolding lemma with `funext`. The bundled
+///   `Anneal.Stdlib.Mem` unfolds it to compute and align type layouts.
+///
+/// At `Int`, core's `LawfulBEq` instance also depends on `Quot.sound`; the
+/// bundled theory uses `InitLemmas.decEq_*` instead of the generic
+/// `beq_self_eq_true`, `eq_of_beq`, and `bne_iff_ne`.
 ///
 /// `Nat.bitwise`'s generated `eq_def` (proved with `WellFounded.Nat.fix_eq`,
 /// which uses `funext`) is not an entry point: `NatBitwise.unfold_eq` proves
@@ -57,6 +68,7 @@ use anneal_testkit::toolchain::{default_lean_path, lean_prefix};
 const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
     ("funext", "Anneal.ClassicalEm.prop_em"),
     ("Nat.instLawfulBEq", "Anneal.InitLemmas.canary_list_beq_edge"),
+    ("funext", "Trusted.MirSemantics.layoutOfTyV2.eq_def"),
 ];
 
 /// Exact number of compiler-generated `_sparseCasesOn` helpers in the bundled
@@ -167,7 +179,13 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   and its soundness proofs in `Anneal.MirSymExec.V2`, adds 19
 ///   `_sparseCasesOn` splitters across the bundled theory (observed by
 ///   `bundled_theory_kernel_physics_ratchet`).
-const MAX_SPARSE_CASES_ON: usize = 517;
+/// - `517 -> 772`: bundling `Anneal.Stdlib` and every `Anneal.Stdlib.*`
+///   submodule, `Anneal.Core.{BitValidity,BitVecMirBridge,BitVecMirBridgeExt}`,
+///   `Anneal.FixedWidth.*`, and `Anneal.Xxh3.Spec` adds 255 match splitters,
+///   most in the standard-library call models (`Stdlib.Common` 66,
+///   `Stdlib.Array` 44, `Stdlib.SliceExt` 32, `Stdlib.Alloc` 30,
+///   `Stdlib.Clone` 24; observed by `kernel_physics_census.lean`).
+const MAX_SPARSE_CASES_ON: usize = 772;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

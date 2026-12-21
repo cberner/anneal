@@ -1,0 +1,347 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import IteratorChecks
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.InitLemmas
+open Anneal.LoopInvV2.Slice
+open SliceTests (gSite gTy)
+set_option maxRecDepth 4096
+set_option maxHeartbeats 4000000
+
+namespace SliceProof
+namespace Chunks
+variable {bs : List AllocByte} {o n : UInt64}
+
+-- The captured ChunksExact cursor is a slice, a nonzero width and a
+-- zero-sized marker. Its last sixteen bytes are padding.
+abbrev byteTy := MirTy.int .i8 false
+abbrev cursor (o n : UInt64) := Val.tuple [view o n, idx 8, .unit]
+noncomputable abbrev bytes (o n : UInt64) :=
+  sliceBytes o n ++ idxBytes 8 ++ List.replicate 16 AllocByte.uninit
+noncomputable abbrev memory (data : List AllocByte) (o n : UInt64) : MemoryState :=
+  { nextAllocId := 3, allocations := [buf data, stack (bytes o n)] }
+
+structure Bounds (bs : List AllocByte) (o n : UInt64) : Prop where
+  size : bs.length < isizeMaxBytes
+  init : isSliceAllInit bs = true
+  bounds : o.toNat + n.toNat ≤ bs.length
+
+theorem loadCursor :
+    loadMutSwapEndpointV2 (memory bs o n) gTy ⟨40, 3⟩ statePtr =
+      .ok (some point, cursor o n) := by
+  change Except.ok (some point, cursor
+    (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 o.toNat)))
+    (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 n.toNat)))) = _
+  rw [decode, decode]
+
+theorem storeCursor (a b : UInt64) :
+    storeIndirectV2 (memory bs o n) gTy point (cursor a b) =
+      .ok (memory bs a b) := rfl
+
+theorem slotValid :
+    refValidInMem (memory bs o n) .mut gTy (.ptr statePtr) = .ok () := rfl
+
+theorem apart :
+    spansPairwiseDisjoint (valueAccessSpansList (memory bs o n)
+      [.ref .mut gTy, gTy] [.ptr statePtr, cursor o n]) = true := by
+  change spansPairwiseDisjoint [(true, 2, 0, 40), (false, 1, o.toNat, n.toNat * 1)] = true
+  dsimp only [spansPairwiseDisjoint, spanDisjointWith, spanDisjoint]
+  cases Nat.beq (n.toNat * 1) 0 <;> rfl
+
+theorem Bounds.valid (span : Bounds bs o n) {m : MemoryState}
+    (find : findAllocation 1 m.allocations = some (buf bs)) :
+    refValidInMem m .shared (.slice byteTy) (view o n) = .ok () := by
+  have limit := Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_left _ _) span.bounds) span.size
+  change (match sliceFromRawPartsCheck m false 1 0 (ptr o) n with
+    | .error k => Except.error k
+    | .ok _ => Except.ok ()) = _
+  unfold sliceFromRawPartsCheck sliceRefRawCheck
+  dsimp only [ptr]
+  rw [Nat.mul_one, nat_blt_true limit, ite_bool_false (rfl : (!true) = false)]
+  rw [find]
+  dsimp only
+  have hb : isInBounds (buf bs) o.toNat n.toNat = true :=
+    Nat.ble_eq_true_of_le span.bounds
+  have ha : isAligned (buf bs) o.toNat 0 = true := by
+    change (true && Nat.beq (Nat.mod o.toNat 1) 0) = true
+    rw [show Nat.mod o.toNat 1 = 0 from Nat.mod_one _]; rfl
+  rw [hb, ha, ite_bool_false (rfl : (!true || !true || !true) = false)]
+  rw [ite_bool_false (show (false && Nat.blt 0 n.toNat &&
+    !Mutability.beq .mut .mut) = false from Bool.and_false _)]
+  dsimp only
+  rw [isSliceAllInit_take _ _ (isSliceAllInit_drop _ _ span.init)]
+  rfl
+
+theorem Bounds.ref (span : Bounds bs o n) {m : MemoryState}
+    (find : findAllocation 1 m.allocations = some (buf bs)) :
+    refsValidInMem m (.ref .shared (.slice byteTy)) (view o n) = true := by
+  unfold refsValidInMem
+  rw [span.valid find]
+
+theorem Bounds.receiver (span : Bounds bs o n) :
+    Receiver gTy (memory bs o n) statePtr point (cursor o n) := by
+  refine ⟨slotValid, ⟨_, rfl, loadCursor⟩, ?_, apart⟩
+  exact (bool_and_iff _ _).mpr ⟨span.ref rfl, rfl⟩
+
+theorem Bounds.advance (span : Bounds bs o n) {p : PtrVal} {k : UInt64}
+    (h : Prefix (memory bs o n) .i8 (ptr o) n 8 p k) :
+    ∃ off, p = ptr off ∧ Bounds bs o 8 ∧ Bounds bs off k := by
+  have limit : o.toNat + 8 + k.toNat ≤ bs.length := by
+    have b := span.bounds
+    rw [← h.length, ← Nat.add_assoc] at b
+    exact b
+  have here := Nat.le_trans (Nat.le_add_right _ _) limit
+  have haddr := h.address
+  change (if (!true || !Nat.ble (o.toNat + 8) bs.length) then Except.error FaultKind.undefined
+    else Except.ok (ptr (UInt64.ofNat (o.toNat + 8)))) = _ at haddr
+  rw [Nat.ble_eq_true_of_le here] at haddr
+  cases haddr
+  refine ⟨_, rfl, ⟨span.size, span.init, here⟩, span.size, span.init, ?_⟩
+  rw [u64_toNat_ofNat_of_lt (Nat.lt_trans (Nat.lt_of_le_of_lt here span.size)
+    (show isizeMaxBytes < Nat.pow 2 64 by decide))]
+  exact limit
+
+noncomputable abbrev prog := entryProgForBody Captured.program gId
+abbrev st (data : List AllocByte) (b i : Nat) (l : List LocalSlot) (m : MemoryState) :=
+  stateV2 (frameV2 gId b i l) (caller data) m
+abbrev value (x : BitVec 128) := Val.scalar ⟨.isize, false, x⟩
+abbrev accumulator (x : BitVec 128) := iv (value x)
+abbrev entry (data : List AllocByte) (len : UInt64) (b i : Nat)
+    (s2 s3 s4 s5 s6 s7 : LocalSlot) :=
+  st data b i [un, arg len, s2, s3, s4, s5, s6, s7, unit,
+    .dead, .dead, .dead, .dead, un, un, .dead, .dead, .dead] (entryMem data)
+abbrev slots (len : UInt64) (x : BitVec 128)
+    (s9 s10 s11 s12 s13 s15 s16 s17 : LocalSlot) :=
+  [un, arg len, accumulator x, unit, un, .dead, .dead, .indirect point, unit,
+    s9, s10, s11, s12, s13, un, s15, s16, s17]
+abbrev atCall (len : UInt64) (x : BitVec 128) :=
+  slots len x unit un rp rp un .dead .dead .dead
+abbrev start (data : List AllocByte) (len : UInt64) :=
+  entry data len 0 0 .dead .dead .dead .dead .dead .dead
+
+theorem init (span : Bounds bs 0 n) (prov : maxByteProvAllocId bs = 0) :
+    initStateV2 prog (query bs n) = .ok (start bs n) := by
+  have valid : ValidEntryArgsV2 gBody (query bs n) := by
+    refine ⟨?_, rfl, ?_, rfl, rfl⟩
+    · change (true && true && Nat.blt bs.length isizeMaxBytes && true && true) = true
+      rw [nat_blt_true span.size]; rfl
+    · change (refsValidInMem (entryMemoryWithCaller (caller bs)) (.ref .shared (.slice byteTy))
+        (view 0 n) && true) = true
+      rw [entryEq prov, span.ref (m := entryMem bs) rfl]; rfl
+  have h := BodyCtx.initStateV2_ok_frameV2 ⟨prog, gId, gBody⟩ rfl (by decide +kernel) valid
+  rw [show (query bs n).callerMem = caller bs from rfl, entryEq prov] at h
+  exact h
+
+theorem setup (span : Bounds bs 0 n) :
+    RunsToV2 prog (start bs n) (gSite.before (caller bs) (atCall n zero) (memory bs 0 n)) := by
+  let m := entryMem bs
+  let z := accumulator zero
+  let c := iv (cursor 0 n)
+  let e := entry bs n
+  have ref : refsValidInMem m gTy (cursor 0 n) = true :=
+    (bool_and_iff _ _).mpr ⟨span.ref rfl, rfl⟩
+  have valid : tryPayloadValidV2 m gTy (cursor 0 n) = true :=
+    (bool_and_iff _ _).mpr ⟨ref, rfl⟩
+  have make : execCoreCallOpWithMemOutcome m .sliceChunksExact
+      [(.ref .shared (.slice byteTy), view 0 n), (usize, idx 8)] gTy =
+      .ok (cursor 0 n) m := by
+    have good : makeSliceIterator m gTy [.ref .shared (.slice byteTy), usize, .unit]
+        [view 0 n, idx 8, .unit] = .ok (cursor 0 n) m := by
+      change (if !checkValV2 (cursor 0 n) gTy || !tryPayloadValidV2 m gTy (cursor 0 n)
+        then CoreCallOutcome.fault .undefined else .ok (cursor 0 n) m) = _
+      rw [valid]; rfl
+    change execSliceIterator m .sliceChunksExact
+      [(.ref .shared (.slice byteTy), view 0 n), (usize, idx 8)] gTy = _
+    unfold execSliceIterator
+    dsimp only [idx, usize]
+    rw [good]; rfl
+  have into : execCoreCallOpWithMemOutcome m .sliceIntoIter [(gTy, cursor 0 n)] gTy =
+      .ok (cursor 0 n) m := by
+    change (if !tryPayloadValidV2 m gTy (cursor 0 n)
+      then CoreCallOutcome.fault .undefined else .ok (cursor 0 n) m) = _
+    rw [valid]; rfl
+  refine .step (s' := e 0 1 un .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 2 z .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 3 z unit .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 4 z unit un .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 5 z unit un un .dead .dead) rfl ?_
+  refine .step (s' := e 0 6 z unit un un un .dead) rfl ?_
+  refine .step (s' := e 0 7 z unit un un (arg n) .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := gBody) rfl rfl rfl rfl
+      (evalRvalueV2_ref_deref_ok rfl rfl rfl (span.valid rfl)) rfl
+  refine .step (s' := e 1 0 z unit un c un .dead) ?_ ?_
+  · exact evalStepV2_coreCall_ok (body := gBody) rfl rfl rfl rfl rfl rfl rfl rfl make rfl
+  refine .step (s' := e 1 1 z unit un c .dead .dead) rfl ?_
+  refine .step (s' := e 2 0 z unit c un .dead .dead) ?_ ?_
+  · exact evalStepV2_coreCall_ok (body := gBody) rfl rfl rfl rfl rfl rfl rfl rfl into rfl
+  refine .step (s' := e 2 1 z unit c .dead .dead .dead) rfl ?_
+  refine .step (s' := e 2 2 z unit c .dead .dead .dead) rfl ?_
+  refine .step (s' := e 2 3 z unit c .dead .dead un) rfl ?_
+  refine .step (s' := e 2 4 z unit un .dead .dead c) ?_ ?_
+  · let l := [un, arg n, z, unit, un, .dead, .dead, un, unit,
+      .dead, .dead, .dead, .dead, un, un, .dead, .dead, .dead]
+    refine evalStepV2_assign_local (body := gBody) (l1 := l) (m1 := m)
+      (v := cursor 0 n) rfl rfl rfl rfl ?_ rfl
+    change (if !refsValidInMem m gTy (cursor 0 n)
+      then Except.error FaultKind.undefined else .ok (cursor 0 n, l, m)) = _
+    rw [ref]; rfl
+  let pre (i : Nat) (s9 s10 s11 s12 : LocalSlot) :=
+    st bs 3 i [un, arg n, z, unit, un, .dead, .dead, c, unit,
+      s9, s10, s11, s12, un, un, .dead, .dead, .dead] m
+  refine .step (s' := pre 0 .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := pre 1 unit .dead .dead .dead) rfl ?_
+  refine .step (s' := pre 2 unit un .dead .dead) rfl ?_
+  refine .step (s' := pre 3 unit un un .dead) rfl ?_
+  refine .step (s' := pre 4 unit un un un) rfl ?_
+  refine .step (s' := st bs 3 5 (slots n zero unit un un rp un .dead .dead .dead)
+    (memory bs 0 n)) ?_ ?_
+  · exact evalStepV2_assign_local (body := gBody) rfl rfl rfl rfl
+      (borrow 2 slotValid) rfl
+  exact .step rfl (.refl _)
+
+noncomputable abbrev foldChunk (x : BitVec 128) :=
+  truncateBits .isize (bvXor (truncateBits .isize x) (truncateBits .isize (BitVec.ofNat 128 8)))
+abbrev item (a : UInt64) := iv (.optionVal (some (view a 8)))
+
+theorem body (len : UInt64) (x : BitVec 128) {off k : UInt64}
+    (here : Bounds bs o 8) :
+    ∃ z, checkValV2 (value z) usize = true ∧
+      RunsToV2 prog (gSite.after (caller bs)
+        (slots len x unit (item o) un rp un .dead .dead .dead) (memory bs off k))
+        (gSite.before (caller bs) (atCall len z) (memory bs off k)) := by
+  let m := memory bs off k
+  let chunk := iv (view o 8)
+  let val := item o
+  let step (b i : Nat) (a : BitVec 128) (s9 s10 s11 s12 s13 s15 s16 s17 : LocalSlot) :=
+    st bs b i (slots len a s9 s10 s11 s12 s13 s15 s16 s17) m
+  let disc := iv (.scalar ⟨.isize, true, BitVec.ofNat 128 1⟩)
+  let z := foldChunk x
+  have checked : checkValV2 (value z) usize = true :=
+    checkVal_scalar_truncateBits .isize false
+      (bvXor (truncateBits .isize x) (truncateBits .isize (BitVec.ofNat 128 8)))
+  refine ⟨z, checked, ?_⟩
+  refine runsToV2_trans (s2 := step 6 0 x unit val .dead rp un .dead .dead .dead) ?_ ?_
+  · exact branchSome (p := prog) gBody 4 11 10 13 7 6 5 (some (view o 8))
+      (assigned := slots len x unit val un rp un .dead .dead .dead)
+      (retired := slots len x unit val .dead rp un .dead .dead .dead)
+      (tagged := slots len x unit val .dead rp disc .dead .dead .dead)
+  refine .step (s' := step 6 1 x unit val .dead rp un un .dead .dead) rfl ?_
+  refine .step (s' := step 6 2 x unit val .dead rp un chunk .dead .dead) ?_ ?_
+  · let l := slots len x unit val .dead rp un un .dead .dead
+    refine evalStepV2_assign_local (body := gBody) (l1 := l) (m1 := m)
+      (v := view o 8) rfl rfl rfl rfl ?_ rfl
+    change (if !refsValidInMem m (.ref .shared (.slice byteTy)) (view o 8)
+      then Except.error FaultKind.undefined else .ok (view o 8, l, m)) = _
+    rw [here.ref (m := m) rfl]; rfl
+  refine .step (s' := step 6 3 x unit val .dead rp un chunk un .dead) rfl ?_
+  refine .step (s' := step 6 4 x unit val .dead rp un chunk un un) rfl ?_
+  refine .step (s' := step 6 5 x unit val .dead rp un chunk un chunk) ?_ ?_
+  · exact evalStepV2_assign_local (body := gBody) rfl rfl rfl rfl
+      (evalRvalueV2_ref_deref_ok rfl rfl rfl (here.valid rfl)) rfl
+  let count := iv (idx 8)
+  have size : execCoreCallOpWithMemOutcome m .sliceLen
+      [(.ref .shared (.slice byteTy), view o 8)] usize = .ok (idx 8) m := by
+    have h : execCoreCallOp m .sliceLen [(.ref .shared (.slice byteTy), view o 8)]
+        usize = .ok (idx 8) := by
+      change (match refValidInMem m .shared (.slice byteTy) (view o 8) with
+        | .error e => Except.error e
+        | .ok () => Except.ok (idx 8)) = _
+      rw [here.valid (m := m) rfl]
+    exact congrArg (fun r => match r with
+      | Except.ok v => CoreCallOutcome.ok v m
+      | .error e => .fault e) h
+  refine .step (s' := step 8 0 x unit val .dead rp un chunk count un) ?_ ?_
+  · exact evalStepV2_coreCall_ok (body := gBody) rfl rfl rfl rfl rfl rfl rfl rfl size rfl
+  refine .step (s' := step 8 1 x unit val .dead rp un chunk count .dead) rfl ?_
+  refine .step (s' := step 8 2 z unit val .dead rp un chunk un .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := gBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok checked rfl rfl)
+  refine .step (s' := step 8 3 z unit val .dead rp un chunk .dead .dead) rfl ?_
+  refine .step (s' := step 8 4 z unit val .dead rp un chunk .dead .dead) rfl ?_
+  refine .step (s' := step 8 5 z unit val .dead rp un .dead .dead .dead) rfl ?_
+  refine .step (s' := step 8 6 z unit val .dead .dead un .dead .dead .dead) rfl ?_
+  refine .step (s' := step 8 7 z unit .dead .dead .dead un .dead .dead .dead) rfl ?_
+  refine .step (s' := step 8 8 z .dead .dead .dead .dead un .dead .dead .dead) rfl ?_
+  refine .step (s' := step 8 9 z .dead .dead .dead .dead un .dead .dead .dead) rfl ?_
+  refine .step (s' := step 3 0 z .dead .dead .dead .dead un .dead .dead .dead) rfl ?_
+  refine .step (s' := step 3 1 z unit .dead .dead .dead un .dead .dead .dead) rfl ?_
+  refine .step (s' := step 3 2 z unit un .dead .dead un .dead .dead .dead) rfl ?_
+  refine .step (s' := step 3 3 z unit un un .dead un .dead .dead .dead) rfl ?_
+  refine .step (s' := step 3 4 z unit un un un un .dead .dead .dead) rfl ?_
+  refine .step (s' := step 3 5 z unit un un rp un .dead .dead .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := gBody) rfl rfl rfl rfl
+      (borrow 2 slotValid) rfl
+  exact .step rfl (.refl _)
+
+def post (data : List AllocByte) (out : TerminalOut) : Prop :=
+  ∃ x, out = .returned ⟨value x, caller data⟩
+
+theorem exit (len : UInt64) (x : BitVec 128) (checked : checkValV2 (value x) usize = true) :
+    RunsV2 prog (post bs) (gSite.after (caller bs)
+      (slots len x unit (iv (.optionVal none)) un rp un .dead .dead .dead) (memory bs o n)) := by
+  let step (b i : Nat) (s9 s10 s11 s12 s13 : LocalSlot) :=
+    st bs b i (slots len x s9 s10 s11 s12 s13 .dead .dead .dead) (memory bs o n)
+  let disc := iv (.scalar ⟨.isize, true, BitVec.ofNat 128 0⟩)
+  let done := iv (.optionVal none)
+  refine runsV2_step (s' := step 4 1 unit done .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 4 2 unit done .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 4 3 unit done .dead rp disc) rfl ?_
+  refine runsV2_step (s' := step 7 0 unit done .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 7 1 unit done .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 7 2 unit done .dead .dead un) rfl ?_
+  refine runsV2_step (s' := step 7 3 unit .dead .dead .dead un) rfl ?_
+  refine runsV2_step (s' := step 7 4 .dead .dead .dead .dead un) rfl ?_
+  let freed := { memory bs o n with allocations :=
+    [buf bs, { stack (bytes o n) with live := false }] }
+  let late (i : Nat) (s0 s2 s3 s4 : LocalSlot) :=
+    st bs 7 i [s0, arg len, s2, s3, s4, .dead, .dead, .dead, unit,
+      .dead, .dead, .dead, .dead, un, un, .dead, .dead, .dead] freed
+  refine runsV2_step (s' := late 5 un (accumulator x) unit un) rfl ?_
+  refine runsV2_step (s' := late 6 un (accumulator x) unit .dead) rfl ?_
+  refine runsV2_step (s' := late 7 un (accumulator x) .dead .dead) rfl ?_
+  refine runsV2_step (s' := late 8 (accumulator x) (accumulator x) .dead .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := gBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok checked rfl rfl)
+  refine runsV2_step (s' := late 9 (accumulator x) .dead .dead .dead) rfl ?_
+  exact runsV2_done (out := .returned ⟨value x, caller bs⟩) rfl ⟨x, rfl⟩
+
+inductive Inv (data : List AllocByte) (len : UInt64) :
+    Val → List LocalSlot → MemoryState → Prop where
+  | head (x : BitVec 128) {o n : UInt64} (valid : Bounds data o n)
+      (checked : checkValV2 (value x) usize = true) :
+    Inv data len (cursor o n) (atCall len x) (memory data o n)
+
+theorem iteration (data : List AllocByte) (len : UInt64) :
+    ∀ v l m, Inv data len v l m →
+      gSite.Iteration (caller data) (Inv data len) (post data) v l m := by
+  intro v l m inv
+  cases inv with
+  | @head x o n valid checked =>
+    refine ⟨rfl, statePtr, point, slots len x unit un un rp un .dead .dead .dead,
+      memory data o n, rfl, valid.receiver, ?_, ?_⟩
+    · intro _
+      exact ⟨_, _, rfl, exit len x checked⟩
+    · intro chunk tail poll
+      cases poll with
+      | @chunks _ _ _ _ _ _ k _ h =>
+        let ⟨off, eq, here, smaller⟩ := valid.advance h
+        cases eq
+        let ⟨z, good, run⟩ := body len x (off := off) (k := k) here
+        exact ⟨_, _, _, _, _, storeCursor off k, rfl, run, .head z smaller good⟩
+
+/-- A trailing fragment shorter than eight bytes exits the loop. The
+captured function leaves all caller bytes untouched for any length. -/
+theorem all (span : Bounds bs 0 n) (prov : maxByteProvAllocId bs = 0) :
+    SatisfiesPostV2 prog (query bs n) (post bs) ∧ ¬ DivergesV2 prog (query bs n) ∧
+      ∃ out, BehaviorV2 prog (query bs n) out ∧ post bs out :=
+  gSite.terminates (init span prov) (setup span) (.chunks _ _ _ _ _ _)
+    (Inv.head zero span rfl) (iteration bs n)
+
+end Chunks
+end SliceProof

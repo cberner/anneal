@@ -1,0 +1,678 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import IteratorChecks
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.InitLemmas
+open Anneal.LoopInvV2.Slice
+open SliceTests (aTy bSite bTy cTy eSite eTy)
+set_option maxRecDepth 4096
+set_option maxHeartbeats 4000000
+
+-- Both enumerated loops store a usize after the slice descriptor. The
+-- invariant i + remaining = len bounds the index through every cast
+-- and every round-trip through stack memory.
+namespace SliceProof
+variable {bs : List AllocByte} {o n : UInt64}
+
+open Anneal.LoopInvV2.Range (fits bits checked)
+abbrev enumCur (o n : UInt64) (i : Nat) : Val := .tuple [view o n, idx i]
+abbrev enumItem (o : UInt64) (i : Nat) : Val := .tuple [idx i, .ptr (ptr o)]
+abbrev enumSlot (o : UInt64) (i : Nat) := iv (.optionVal (some (enumItem o i)))
+noncomputable abbrev enumBytes (o n : UInt64) (i : Nat) := sliceBytes o n ++ idxBytes i
+noncomputable abbrev enumMem (data : List AllocByte) (o n : UInt64) (i : Nat) : MemoryState :=
+  { nextAllocId := 3, allocations := [buf data, stack (enumBytes o n i)] }
+noncomputable abbrev castIdx (i : Nat) :=
+  trunc (BitVec.ofNat 128 (truncateBits .isize (BitVec.ofNat 128 i)).toNat)
+
+theorem checkedCast (i : Nat) : checkValV2 (word (castIdx i)) U = true :=
+  checkVal_scalar_truncateBits .i64 false
+    (BitVec.ofNat 128 (truncateBits .isize (BitVec.ofNat 128 i)).toNat)
+
+variable {i : Nat}
+theorem decodeIndex (hi : fits i) :
+    decodeValV2 profileV2TargetEndian usize (idxBytes i) = .ok (some (idx i)) := by
+  have h := (LeBytesBridge.decodeVal_int_of_initBytes? .little .isize false
+    (bs := idxBytes i) (raw := encodeUInt .little 8 i) rfl rfl).1
+  rw [LeBytesBridge.decodeUInt_encodeUInt,
+    nat_mod_eq_of_lt (show i < Nat.pow 2 (8 * 8) from hi)] at h
+  exact h
+
+theorem encodeIndex (hi : fits i) :
+    encodeValV2 profileV2TargetEndian usize (idx i) = .ok (idxBytes i) := by
+  change (if !checkValV2 (idx i) usize then Except.error FaultKind.unsupported
+    else if !checkVal (idx i) usize then Except.error FaultKind.unsupported
+    else Except.ok (idxBytes (BitVec.ofNat 128 i).toNat)) = _
+  rw [show checkValV2 (idx i) usize = true from checked hi,
+    show checkVal (idx i) usize = true from checked hi, bits hi]
+  rfl
+
+theorem decodeCons {t : MirTy} {lay : LayoutData} {off : Nat} {offs : List Nat}
+    {ts : List MirTy} {v : Val} {vs : List Val}
+    (layout : layoutOfTyV2 t = some lay)
+    (one : decodeValV2 profileV2TargetEndian t ((bs.drop off).take lay.size) =
+      .ok (some v))
+    (more : decodeStructFieldsV2 profileV2TargetEndian bs offs ts = .ok (some vs)) :
+    decodeStructFieldsV2 profileV2TargetEndian bs (off :: offs) (t :: ts) =
+      .ok (some (v :: vs)) := by
+  change (match layoutOfTyV2 t with
+    | none => Except.error FaultKind.unsupported
+    | some fl =>
+      match decodeValV2 profileV2TargetEndian t ((bs.drop off).take fl.size),
+          decodeStructFieldsV2 profileV2TargetEndian bs offs ts with
+      | .error k, _ => Except.error k
+      | _, .error k => Except.error k
+      | .ok none, _ => .ok none
+      | _, .ok none => .ok none
+      | .ok (some x), .ok (some xs) => .ok (some (x :: xs))) = _
+  rw [layout]
+  dsimp only
+  rw [one, more]
+
+theorem decodeStruct {l : StructLayout} {ts : List MirTy} {vs : List Val} {lay : LayoutData}
+    (layout : layoutOfTyV2 (.struct_ l ts) = some lay)
+    (eq : Nat.beq bs.length lay.size = true)
+    (fields : decodeStructFieldsV2 profileV2TargetEndian bs l.fieldOffsets ts = .ok (some vs)) :
+    decodeValV2 profileV2TargetEndian (.struct_ l ts) bs = .ok (some (.tuple vs)) := by
+  change (match layoutOfTyV2 (.struct_ l ts) with
+    | none => Except.error FaultKind.unsupported
+    | some a =>
+      if !Nat.beq bs.length a.size then Except.error FaultKind.unsupported
+      else
+        match decodeStructFieldsV2 profileV2TargetEndian bs l.fieldOffsets ts with
+        | .error k => Except.error k
+        | .ok none => .ok none
+        | .ok (some xs) => .ok (some (Val.tuple xs))) = _
+  rw [layout]
+  dsimp only
+  rw [eq, ite_bool_false (rfl : (!true) = false), fields]
+
+-- Rust gives these two types distinct nominal ids. Their layout is
+-- checked against the capture by the receiver and store obligations.
+abbrev nominal : MirTy → Nat
+  | .struct_ l _ => l.id
+  | _ => 0
+
+noncomputable abbrev enumTy (mu : Mutability) :=
+  let id := match mu with | .shared => nominal bTy | .mut => nominal eTy
+  MirTy.struct_ ⟨id, 24, 3, [0, 16]⟩ [.ref mu (.slice U), usize]
+
+variable (mu : Mutability)
+theorem encodedEnum (hi : fits i) : encodeValV2 profileV2TargetEndian (enumTy mu) (enumCur o n i) =
+    .ok (enumBytes o n i) := by
+  have chk : checkValV2 (enumCur o n i) (enumTy mu) = true :=
+    (bool_and_iff _ _).mpr ⟨checked hi, rfl⟩
+  let t := enumTy mu
+  cases mu <;> (
+    change (if !checkValV2 (enumCur o n i) t then Except.error FaultKind.unsupported
+      else encodeStructFieldsV2 profileV2TargetEndian
+        (sliceBytes o n ++ List.replicate 8 .uninit) [16] [usize] [idx i]) = _
+    rw [chk, ite_bool_false (rfl : (!true) = false),
+      encodeStructFieldsV2, encodeIndex hi]
+    rfl)
+
+theorem decodedEnum (hi : fits i) : decodeValV2 profileV2TargetEndian (enumTy mu)
+    (enumBytes o n i) = .ok (some (enumCur o n i)) := by
+  have one : decodeValV2 profileV2TargetEndian (.ref mu (.slice U)) (sliceBytes o n) =
+      .ok (some (view o n)) := by
+    cases mu <;> change Except.ok (some (view
+      (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 o.toNat)))
+      (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 n.toNat))))) = _
+    <;> rw [decode, decode]
+  cases mu <;> refine decodeStruct (lay := ⟨24, 3⟩) rfl rfl ?_
+  <;> exact decodeCons (lay := ⟨16, 3⟩) rfl one
+    (decodeCons (lay := ⟨8, 3⟩) rfl (decodeIndex hi) rfl)
+
+theorem enumStore (o' n' : UInt64) (j : Nat) (hj : fits j) :
+    storeIndirectV2 (enumMem bs o n i) (enumTy mu) point (enumCur o' n' j) =
+      .ok (enumMem bs o' n' j) := by
+  unfold storeIndirectV2
+  rw [encodedEnum mu hj]
+  cases mu <;> rfl
+
+theorem validEnum (data : List AllocByte) (m : MemoryState) (o n : UInt64) (i : Nat)
+    (find : findAllocation 2 m.allocations = some (stack data))
+    (bound : isInBounds (stack data) 0 24 = true)
+    (dec : decodeValV2 profileV2TargetEndian (enumTy mu) ((data.drop 0).take 24) =
+      .ok (some (enumCur o n i))) :
+    refValidInMem m .mut (enumTy mu) (.ptr statePtr) = .ok () := by
+  let t := enumTy mu
+  cases mu <;> (
+    change (match findAllocation 2 m.allocations with
+      | none => Except.error FaultKind.undefined
+      | some a =>
+        if !a.live || !isInBounds a 0 24 || !isAligned a 0 3 then
+          Except.error FaultKind.undefined
+        else if true && Nat.blt 0 24 && !Mutability.beq a.mutability .mut then
+          Except.error FaultKind.undefined
+        else
+          match decodeValV2 profileV2TargetEndian t ((a.bytes.drop 0).take 24) with
+          | .ok (some val) => recOwnedValidFromV2 m true [2] t val
+          | .ok none => Except.error FaultKind.undefined
+          | .error k => Except.error k) = _
+    rw [find]
+    dsimp only
+    rw [bound, dec]
+    rfl)
+
+theorem enumReceiver (span : Span bs o n) (hi : fits i) :
+    Receiver (enumTy mu) (enumMem bs o n i) statePtr point (enumCur o n i) := by
+  have dec := decodedEnum mu (o := o) (n := n) hi
+  refine ⟨?_, ⟨⟨24, 3⟩, by cases mu <;> rfl, ?_⟩, ?_, ?_⟩
+  · exact validEnum mu (enumBytes o n i) _ o n i rfl rfl dec
+  · have h : loadIndirectV2 (enumMem bs o n i) (enumTy mu) ⟨2, UInt64.toNat 0⟩ = .ok (some (enumCur o n i)) := by
+      cases mu <;> exact dec
+    unfold loadMutSwapEndpointV2
+    dsimp only [statePtr]
+    rw [show findAllocation 2 (enumMem bs o n i).allocations =
+      some (stack (enumBytes o n i)) from rfl]
+    dsimp only
+    rw [h]; rfl
+  · exact (bool_and_iff _ _).mpr ⟨span.refAt 1 rfl mu, rfl⟩
+  · let isMut := Mutability.beq mu .mut
+    cases mu <;> (
+      change spansPairwiseDisjoint [(true, 2, 0, 24), (isMut, 1, o.toNat, n.toNat * 8)] = true
+      dsimp only [spansPairwiseDisjoint, spanDisjointWith, spanDisjoint]
+      cases Nat.beq (n.toNat * 8) 0 <;> rfl)
+
+namespace EnumMut
+noncomputable abbrev prog := entryProgForBody Captured.program eId
+abbrev st (data : List AllocByte) (b i : Nat) (l : List LocalSlot) (m : MemoryState) :=
+  stateV2 (frameV2 eId b i l) (caller data) m
+
+abbrev entry (data : List AllocByte) (len : UInt64) (b i : Nat)
+    (s2 s3 s4 s5 s6 : LocalSlot) :=
+  st data b i [unit, arg len, s2, s3, s4, s5, s6, unit,
+    .dead, .dead, .dead, .dead, un, un, .dead, .dead, .dead, .dead] (entryMem data)
+abbrev slots (len : UInt64)
+    (s8 s9 s10 s11 s12 s14 s15 s16 s17 : LocalSlot) :=
+  [unit, arg len, un, .dead, .dead, .dead, .indirect point, unit,
+    s8, s9, s10, s11, s12, un, s14, s15, s16, s17]
+abbrev atCall (len : UInt64) :=
+  slots len unit un rp rp un .dead .dead .dead .dead
+
+theorem init (span : Span bs 0 n) (prov : maxByteProvAllocId bs = 0) :
+    initStateV2 prog (query bs n) = .ok (entry bs n 0 0 .dead .dead .dead .dead .dead) := by
+  have valid : ValidEntryArgsV2 eBody (query bs n) := by
+    refine ⟨validCaller span, rfl, ?_, rfl, rfl⟩
+    change (refsValidInMem (entryMemoryWithCaller (caller bs)) (.ref .mut (.slice U))
+      (view 0 n) && true) = true
+    rw [entryEq prov, span.refAt 1 (m := entryMem bs) rfl]; rfl
+  have h := BodyCtx.initStateV2_ok_frameV2 ⟨prog, eId, eBody⟩ rfl (by decide +kernel) valid
+  rw [show (query bs n).callerMem = caller bs from rfl, entryEq prov] at h
+  exact h
+
+theorem setup (span : Span bs 0 n) :
+    RunsToV2 prog (entry bs n 0 0 .dead .dead .dead .dead .dead)
+      (eSite.before (caller bs) (atCall n) (enumMem bs 0 n 0)) := by
+  let m := entryMem bs
+  let x := iv (cur 0 n)
+  let y := iv (enumCur 0 n 0)
+  have plain : tryPayloadValidV2 m cTy (cur 0 n) = true :=
+    (bool_and_iff _ _).mpr ⟨(bool_and_iff _ _).mpr ⟨span.refAt 1 rfl .mut, rfl⟩, rfl⟩
+  have make : execCoreCallOpWithMemOutcome m .sliceIter [(.ref .mut (.slice U), view 0 n)]
+      cTy = .ok (cur 0 n) m := by
+    change (if !checkValV2 (cur 0 n) cTy || !tryPayloadValidV2 m cTy (cur 0 n)
+      then CoreCallOutcome.fault .undefined else .ok (cur 0 n) m) = _
+    rw [plain]; rfl
+  have ref : refsValidInMem m eTy (enumCur 0 n 0) = true :=
+    (bool_and_iff _ _).mpr ⟨span.refAt 1 rfl .mut, rfl⟩
+  have valid : tryPayloadValidV2 m eTy (enumCur 0 n 0) = true :=
+    (bool_and_iff _ _).mpr ⟨ref, rfl⟩
+  have enum : execCoreCallOpWithMemOutcome m .sliceEnumerate [(cTy, cur 0 n)] eTy =
+      .ok (enumCur 0 n 0) m := by
+    change (if !checkValV2 (enumCur 0 n 0) eTy || !tryPayloadValidV2 m eTy (enumCur 0 n 0)
+      then CoreCallOutcome.fault .undefined else .ok (enumCur 0 n 0) m) = _
+    rw [valid]; rfl
+  have into : execCoreCallOpWithMemOutcome m .sliceIntoIter [(eTy, enumCur 0 n 0)] eTy =
+      .ok (enumCur 0 n 0) m := by
+    change (if !tryPayloadValidV2 m eTy (enumCur 0 n 0)
+      then CoreCallOutcome.fault .undefined else .ok (enumCur 0 n 0) m) = _
+    rw [valid]; rfl
+  let e := entry bs n
+  refine .step (s' := e 0 1 un .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 2 un un .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 3 un un un .dead .dead) rfl ?_
+  refine .step (s' := e 0 4 un un un un .dead) rfl ?_
+  refine .step (s' := e 0 5 un un un (arg n) .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := eBody) rfl rfl rfl rfl
+      (evalRvalueV2_ref_deref_ok rfl rfl rfl (span.validAt 1 rfl .mut)) rfl
+  refine .step (s' := e 1 0 un un x un .dead) ?_ ?_
+  · exact evalStepV2_coreCall_ok (body := eBody) rfl rfl rfl rfl rfl rfl rfl rfl make rfl
+  refine .step (s' := e 1 1 un un x .dead .dead) rfl ?_
+  refine .step (s' := e 2 0 un y un .dead .dead) ?_ ?_
+  · exact evalStepV2_coreCall_ok (body := eBody) rfl rfl rfl rfl rfl rfl rfl rfl enum rfl
+  refine .step (s' := e 2 1 un y .dead .dead .dead) rfl ?_
+  refine .step (s' := e 3 0 y un .dead .dead .dead) ?_ ?_
+  · exact evalStepV2_coreCall_ok (body := eBody) rfl rfl rfl rfl rfl rfl rfl rfl into rfl
+  refine .step (s' := e 3 1 y .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 3 2 y .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 3 3 y .dead .dead .dead un) rfl ?_
+  refine .step (s' := e 3 4 un .dead .dead .dead y) ?_ ?_
+  · let l := [unit, arg n, un, .dead, .dead, .dead, un, unit,
+      .dead, .dead, .dead, .dead, un, un, .dead, .dead, .dead, .dead]
+    refine evalStepV2_assign_local (body := eBody) (l1 := l) (m1 := m)
+      (v := enumCur 0 n 0) rfl rfl rfl rfl ?_ rfl
+    change (if !refsValidInMem m eTy (enumCur 0 n 0)
+      then Except.error FaultKind.undefined else .ok (enumCur 0 n 0, l, m)) = _
+    rw [ref]; rfl
+  let pre (i : Nat) (a b c d : LocalSlot) :=
+    st bs 4 i [unit, arg n, un, .dead, .dead, .dead, y, unit,
+      a, b, c, d, un, un, .dead, .dead, .dead, .dead] m
+  refine .step (s' := pre 0 .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := pre 1 unit .dead .dead .dead) rfl ?_
+  refine .step (s' := pre 2 unit un .dead .dead) rfl ?_
+  refine .step (s' := pre 3 unit un un .dead) rfl ?_
+  refine .step (s' := pre 4 unit un un un) rfl ?_
+  refine .step (s' := st bs 4 5 (slots n unit un un rp un .dead .dead .dead .dead) (enumMem bs 0 n 0)) ?_ ?_
+  · exact evalStepV2_assign_local (body := eBody) rfl rfl rfl rfl
+      (borrow 2 (enumReceiver .mut span (i := 0) (by decide)).valid) rfl
+  exact .step rfl (.refl _)
+
+theorem body (orig : List AllocByte) (len : UInt64) {off k : UInt64} {i : Nat}
+    (span : Span bs o n) (here : o.toNat + 8 ≤ bs.length) (tail : Span bs off k)
+    (hi : fits i) (hj : fits (i + 1)) :
+    ∃ data, Span data off k ∧ data.length = bs.length ∧
+    RunsToV2 prog (eSite.after (caller orig)
+      (slots len unit (enumSlot o i) un rp un .dead .dead .dead .dead) (enumMem bs off k (i + 1)))
+      (eSite.before (caller orig) (atCall len) (enumMem data off k (i + 1))) := by
+  let m := enumMem bs off k (i + 1)
+  let ⟨x, read, valid⟩ := span.mutWord here (m := m) rfl
+  let moved := LocalSlot.partialTuple [some (idx i), none]
+  let z := xor x (castIdx i)
+  have good : checkValV2 (word z) U = true :=
+    checkVal_scalar_truncateBits .i64 false (bvXor (trunc x) (trunc (castIdx i)))
+  let m' := enumMem (edit bs o z) off k (i + 1)
+  let p := st orig
+  let v := iv (.ptr (ptr o))
+  let j := iv (idx i)
+  let a := acc (castIdx i)
+  let item := enumSlot o i
+  let disc := iv (tag (some (enumItem o i)))
+  refine ⟨_, span.preserved here z tail, span.editLength here z, ?_⟩
+  refine runsToV2_trans (s2 := p 7 0 (slots len unit item .dead rp un .dead .dead .dead .dead) m) ?_ ?_
+  · exact branchSome (p := prog) eBody 5 10 9 12 8 7 6 (some (enumItem o i))
+      (assigned := slots len unit item un rp un .dead .dead .dead .dead)
+      (retired := slots len unit item .dead rp un .dead .dead .dead .dead)
+      (tagged := slots len unit item .dead rp disc .dead .dead .dead .dead)
+  refine .step (s' := p 7 1 (slots len unit item .dead rp un un .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 2 (slots len unit item .dead rp un j .dead .dead .dead) m) ?_ ?_
+  · exact evalStepV2_assign_local (body := eBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok (checked hi) rfl rfl)
+  refine .step (s' := p 7 3 (slots len unit item .dead rp un j un .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 4 (slots len unit moved .dead rp un j v .dead .dead) m) ?_ ?_
+  · let l := slots len unit moved .dead rp un j un .dead .dead
+    refine evalStepV2_assign_local (body := eBody) (l1 := l) (m1 := m)
+      (v := .ptr (ptr o)) rfl rfl rfl rfl ?_ rfl
+    change (if !refsValidInMem m (.ref .mut U) (.ptr (ptr o))
+      then Except.error FaultKind.undefined else .ok (Val.ptr (ptr o), l, m)) = _
+    rw [valid]; rfl
+  refine .step (s' := p 7 5 (slots len unit moved .dead rp un j v un .dead) m) rfl ?_
+  refine .step (s' := p 7 6 (slots len unit moved .dead rp un j v un un) m) rfl ?_
+  refine .step (s' := p 7 7 (slots len unit moved .dead rp un j v un j) m) ?_ ?_
+  · exact evalStepV2_assign_local (body := eBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok (checked hi) rfl rfl)
+  refine .step (s' := p 7 8 (slots len unit moved .dead rp un j v a un) m) ?_ ?_
+  · exact evalStepV2_assign_local (body := eBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok (checkedCast i) rfl rfl)
+  refine .step (s' := p 7 9 (slots len unit moved .dead rp un j v a .dead) m) rfl ?_
+  refine .step (s' := p 7 10 (slots len unit moved .dead rp un j v un .dead) m') ?_ ?_
+  · exact xorAt (p := prog) (o := o) (data := bs) eBody eBody.basicBlocks[7] 15
+      (.move ⟨16, []⟩) (castIdx i) rfl read (span.storeWord here good)
+  refine .step (s' := p 7 11 (slots len unit moved .dead rp un j v .dead .dead) m') rfl ?_
+  refine .step (s' := p 7 12 (slots len unit moved .dead rp un j v .dead .dead) m') rfl ?_
+  refine .step (s' := p 7 13 (slots len unit moved .dead rp un j .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 7 14 (slots len unit moved .dead rp un .dead .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 7 15 (slots len unit moved .dead .dead un .dead .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 7 16 (slots len unit .dead .dead .dead un .dead .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 7 17 (slots len .dead .dead .dead .dead un .dead .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 7 18 (slots len .dead .dead .dead .dead un .dead .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 4 0 (slots len .dead .dead .dead .dead un .dead .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 4 1 (slots len unit .dead .dead .dead un .dead .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 4 2 (slots len unit un .dead .dead un .dead .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 4 3 (slots len unit un un .dead un .dead .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 4 4 (slots len unit un un un un .dead .dead .dead .dead) m') rfl ?_
+  refine .step (s' := p 4 5 (slots len unit un un rp un .dead .dead .dead .dead) m') ?_ ?_
+  · exact evalStepV2_assign_local (body := eBody) rfl rfl rfl rfl
+      (borrow 2 (l' := slots len unit un un un un .dead .dead .dead .dead)
+        (enumReceiver .mut (span.preserved here z tail) hj).valid) rfl
+  refine .step ?_ (.refl _)
+  exact evalStepV2_assign_local (body := eBody) rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl (enumReceiver .mut (span.preserved here z tail) hj).valid) rfl
+
+theorem exit {i : Nat} (orig : List AllocByte) (len : UInt64) (eq : bs.length = orig.length)
+    (span : Span bs o n) :
+    RunsV2 prog (changed orig) (eSite.after (caller orig)
+      (slots len unit empty un rp un .dead .dead .dead .dead) (enumMem bs o n i)) := by
+  let step (b pc : Nat) (s7 s8 s9 s10 s11 : LocalSlot) :=
+    st orig b pc (slots len s7 s8 s9 s10 s11 .dead .dead .dead .dead) (enumMem bs o n i)
+  let disc := iv (tag none)
+  refine runsV2_step (s' := step 5 1 unit empty .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 5 2 unit empty .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 5 3 unit empty .dead rp disc) rfl ?_
+  refine runsV2_step (s' := step 8 0 unit empty .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 8 1 unit empty .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 8 2 unit empty .dead .dead un) rfl ?_
+  refine runsV2_step (s' := step 8 3 unit .dead .dead .dead un) rfl ?_
+  refine runsV2_step (s' := step 8 4 .dead .dead .dead .dead un) rfl ?_
+  let freed := { enumMem bs o n i with allocations :=
+    [buf bs, { stack (enumBytes o n i) with live := false }] }
+  let late (i : Nat) (s2 : LocalSlot) :=
+    st orig 8 i [unit, arg len, s2, .dead, .dead, .dead, .dead, unit,
+      .dead, .dead, .dead, .dead, un, un, .dead, .dead, .dead, .dead] freed
+  refine runsV2_step (s' := late 5 un) rfl ?_
+  refine runsV2_step (s' := late 6 .dead) rfl ?_
+  exact runsV2_done (out := .returned ⟨.unit, caller bs⟩) rfl ⟨bs, rfl, eq, span.init⟩
+
+inductive Inv (orig : List AllocByte) (len : UInt64) :
+    Val → List LocalSlot → MemoryState → Prop where
+  | head {data : List AllocByte} {o n : UInt64} {i : Nat} (valid : Span data o n)
+      (count : i + n.toNat = len.toNat)
+      (eq : data.length = orig.length) :
+    Inv orig len (enumCur o n i) (atCall len) (enumMem data o n i)
+
+theorem iteration (orig : List AllocByte) (len : UInt64) :
+    ∀ v l m, Inv orig len v l m →
+      eSite.Iteration (caller orig) (Inv orig len) (changed orig) v l m := by
+  intro v l m inv
+  cases inv with
+  | @head data o n i valid count same =>
+    have hi : fits i := Nat.lt_of_le_of_lt (Nat.le_add_right _ _)
+      (by rw [count]; exact u64_toNat_lt len)
+    refine ⟨rfl, statePtr, point, slots len unit un un rp un .dead .dead .dead .dead,
+      enumMem data o n i, rfl, enumReceiver .mut valid hi, ?_, ?_⟩
+    · intro _
+      exact ⟨_, _, rfl, exit orig len same valid⟩
+    · intro item tail poll
+      cases poll with
+      | @enumerate _ _ _ _ _ _ _ k _ h =>
+        let ⟨off, eq, here, smaller⟩ := valid.prefixAt 1 rfl h
+        cases eq
+        have next : i + 1 + k.toNat = len.toNat := by
+          rw [Nat.add_assoc, h.length, count]
+        have hj : fits (i + 1) := Nat.lt_of_le_of_lt (Nat.le_add_right _ _)
+          (by rw [next]; exact u64_toNat_lt len)
+        let ⟨bs', keep, eq', run⟩ := body orig len valid here smaller hi hj
+        have okItem : checkValV2 (.optionVal (some (enumItem o i))) eSite.dstTy = true :=
+          (bool_and_iff _ _).mpr ⟨checked hi, rfl⟩
+        dsimp only
+        rw [bits hi]
+        refine ⟨_, _, _, _, _, enumStore .mut off k (i + 1) hj, ?_, run,
+          .head keep next (eq'.trans same)⟩
+        exact writePlaceV2_immediate_ok okItem rfl rfl
+
+theorem all (span : Span bs 0 n) (prov : maxByteProvAllocId bs = 0) :
+    SatisfiesPostV2 prog (query bs n) (changed bs) ∧ ¬ DivergesV2 prog (query bs n) ∧
+      ∃ out, BehaviorV2 prog (query bs n) out ∧ changed bs out :=
+  eSite.terminates (init span prov) (setup span) (.enumerate _ _ _ _ _ _ _)
+    (Inv.head span (Nat.zero_add _) rfl) (iteration bs n)
+end EnumMut
+
+namespace EnumShared
+noncomputable abbrev prog := entryProgForBody Captured.program bId
+abbrev st (data : List AllocByte) (b i : Nat) (l : List LocalSlot) (m : MemoryState) :=
+  stateV2 (frameV2 bId b i l) (caller data) m
+
+abbrev entry (data : List AllocByte) (len : UInt64) (b i : Nat)
+    (s2 s3 s4 s5 s6 s7 s8 : LocalSlot) :=
+  st data b i [un, arg len, s2, s3, s4, s5, s6, s7, s8, unit,
+    .dead, .dead, .dead, .dead, un, un, .dead, .dead, .dead, .dead, .dead, .dead] (entryMem data)
+abbrev slots (len : UInt64) (x : BitVec 128)
+    (s10 s11 s12 s13 s14 s16 s17 s18 s19 s20 s21 : LocalSlot) :=
+  [un, arg len, acc x, unit, un, .dead, .dead, .dead, .indirect point, unit,
+    s10, s11, s12, s13, s14, un, s16, s17, s18, s19, s20, s21]
+abbrev atCall (len : UInt64) (x : BitVec 128) :=
+  slots len x unit un rp rp un .dead .dead .dead .dead .dead .dead
+
+theorem init (span : Span bs 0 n) (prov : maxByteProvAllocId bs = 0) :
+    initStateV2 prog (query bs n) = .ok (entry bs n 0 0 .dead .dead .dead .dead .dead .dead .dead) := by
+  have valid : ValidEntryArgsV2 bBody (query bs n) := by
+    refine ⟨validCaller span, rfl, ?_, rfl, rfl⟩
+    change (refsValidInMem (entryMemoryWithCaller (caller bs)) (.ref .shared (.slice U))
+      (view 0 n) && true) = true
+    rw [entryEq prov, span.refAt 1 (m := entryMem bs) rfl]; rfl
+  have h := BodyCtx.initStateV2_ok_frameV2 ⟨prog, bId, bBody⟩ rfl (by decide +kernel) valid
+  rw [show (query bs n).callerMem = caller bs from rfl, entryEq prov] at h
+  exact h
+
+theorem setup (span : Span bs 0 n) :
+    RunsToV2 prog (entry bs n 0 0 .dead .dead .dead .dead .dead .dead .dead)
+      (bSite.before (caller bs) (atCall n zero) (enumMem bs 0 n 0)) := by
+  let m := entryMem bs
+  let x := iv (cur 0 n)
+  let y := iv (enumCur 0 n 0)
+  have plain : tryPayloadValidV2 m aTy (cur 0 n) = true :=
+    (bool_and_iff _ _).mpr ⟨(bool_and_iff _ _).mpr ⟨span.refAt 1 rfl .shared, rfl⟩, rfl⟩
+  have make : execCoreCallOpWithMemOutcome m .sliceIter [(.ref .shared (.slice U), view 0 n)]
+      aTy = .ok (cur 0 n) m := by
+    change (if !checkValV2 (cur 0 n) aTy || !tryPayloadValidV2 m aTy (cur 0 n)
+      then CoreCallOutcome.fault .undefined else .ok (cur 0 n) m) = _
+    rw [plain]; rfl
+  have ref : refsValidInMem m bTy (enumCur 0 n 0) = true :=
+    (bool_and_iff _ _).mpr ⟨span.refAt 1 rfl .shared, rfl⟩
+  have valid : tryPayloadValidV2 m bTy (enumCur 0 n 0) = true :=
+    (bool_and_iff _ _).mpr ⟨ref, rfl⟩
+  have enum : execCoreCallOpWithMemOutcome m .sliceEnumerate [(aTy, cur 0 n)] bTy =
+      .ok (enumCur 0 n 0) m := by
+    change (if !checkValV2 (enumCur 0 n 0) bTy || !tryPayloadValidV2 m bTy (enumCur 0 n 0)
+      then CoreCallOutcome.fault .undefined else .ok (enumCur 0 n 0) m) = _
+    rw [valid]; rfl
+  have into : execCoreCallOpWithMemOutcome m .sliceIntoIter [(bTy, enumCur 0 n 0)] bTy =
+      .ok (enumCur 0 n 0) m := by
+    change (if !tryPayloadValidV2 m bTy (enumCur 0 n 0)
+      then CoreCallOutcome.fault .undefined else .ok (enumCur 0 n 0) m) = _
+    rw [valid]; rfl
+  let e := entry bs n
+  refine .step (s' := e 0 1 un .dead .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 2 (acc zero) .dead .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 3 (acc zero) unit .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 4 (acc zero) unit un .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 5 (acc zero) unit un un .dead .dead .dead) rfl ?_
+  refine .step (s' := e 0 6 (acc zero) unit un un un .dead .dead) rfl ?_
+  refine .step (s' := e 0 7 (acc zero) unit un un un un .dead) rfl ?_
+  refine .step (s' := e 0 8 (acc zero) unit un un un (arg n) .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := bBody) rfl rfl rfl rfl
+      (evalRvalueV2_ref_deref_ok rfl rfl rfl (span.validAt 1 rfl .shared)) rfl
+  refine .step (s' := e 1 0 (acc zero) unit un un x un .dead) ?_ ?_
+  · exact evalStepV2_coreCall_ok (body := bBody) rfl rfl rfl rfl rfl rfl rfl rfl make rfl
+  refine .step (s' := e 1 1 (acc zero) unit un un x .dead .dead) rfl ?_
+  refine .step (s' := e 2 0 (acc zero) unit un y un .dead .dead) ?_ ?_
+  · exact evalStepV2_coreCall_ok (body := bBody) rfl rfl rfl rfl rfl rfl rfl rfl enum rfl
+  refine .step (s' := e 2 1 (acc zero) unit un y .dead .dead .dead) rfl ?_
+  refine .step (s' := e 3 0 (acc zero) unit y un .dead .dead .dead) ?_ ?_
+  · exact evalStepV2_coreCall_ok (body := bBody) rfl rfl rfl rfl rfl rfl rfl rfl into rfl
+  refine .step (s' := e 3 1 (acc zero) unit y .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 3 2 (acc zero) unit y .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := e 3 3 (acc zero) unit y .dead .dead .dead un) rfl ?_
+  refine .step (s' := e 3 4 (acc zero) unit un .dead .dead .dead y) ?_ ?_
+  · let l := [un, arg n, acc zero, unit, un, .dead, .dead, .dead, un, unit,
+      .dead, .dead, .dead, .dead, un, un, .dead, .dead, .dead, .dead, .dead, .dead]
+    refine evalStepV2_assign_local (body := bBody) (l1 := l) (m1 := m)
+      (v := enumCur 0 n 0) rfl rfl rfl rfl ?_ rfl
+    change (if !refsValidInMem m bTy (enumCur 0 n 0)
+      then Except.error FaultKind.undefined else .ok (enumCur 0 n 0, l, m)) = _
+    rw [ref]; rfl
+  let pre (i : Nat) (a b c d : LocalSlot) :=
+    st bs 4 i [un, arg n, acc zero, unit, un, .dead, .dead, .dead, y, unit,
+      a, b, c, d, un, un, .dead, .dead, .dead, .dead, .dead, .dead] m
+  refine .step (s' := pre 0 .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := pre 1 unit .dead .dead .dead) rfl ?_
+  refine .step (s' := pre 2 unit un .dead .dead) rfl ?_
+  refine .step (s' := pre 3 unit un un .dead) rfl ?_
+  refine .step (s' := pre 4 unit un un un) rfl ?_
+  refine .step (s' := st bs 4 5 (slots n zero unit un un rp un .dead .dead .dead .dead .dead .dead) (enumMem bs 0 n 0)) ?_ ?_
+  · exact evalStepV2_assign_local (body := bBody) rfl rfl rfl rfl
+      (borrow 2 (enumReceiver .shared span (i := 0) (by decide)).valid) rfl
+  exact .step rfl (.refl _)
+
+theorem body (len : UInt64) (x : BitVec 128) {off k : UInt64} {i : Nat}
+    (span : Span bs o n) (here : o.toNat + 8 ≤ bs.length) (tail : Span bs off k)
+    (hi : fits i) (hj : fits (i + 1)) :
+    ∃ z, checkValV2 (word z) U = true ∧
+    RunsToV2 prog (bSite.after (caller bs)
+      (slots len x unit (enumSlot o i) un rp un .dead .dead .dead .dead .dead .dead)
+      (enumMem bs off k (i + 1)))
+      (bSite.before (caller bs) (atCall len z) (enumMem bs off k (i + 1))) := by
+  let m := enumMem bs off k (i + 1)
+  let ⟨y, read, ok, valid⟩ := span.readAt 1 here (m := m) rfl
+  let w := xor y (castIdx i)
+  have hw : checkValV2 (word w) U = true :=
+    checkVal_scalar_truncateBits .i64 false (bvXor (trunc y) (trunc (castIdx i)))
+  let z := xor x w
+  have good : checkValV2 (word z) U = true :=
+    checkVal_scalar_truncateBits .i64 false (bvXor (trunc x) (trunc w))
+  let p := st bs
+  let v := iv (.ptr (ptr o))
+  let j := iv (idx i)
+  let a := acc (castIdx i)
+  let item := enumSlot o i
+  let disc := iv (tag (some (enumItem o i)))
+  refine ⟨z, good, ?_⟩
+  refine runsToV2_trans (s2 := p 7 0 (slots len x unit item .dead rp un .dead .dead .dead .dead .dead .dead) m) ?_ ?_
+  · exact branchSome (p := prog) bBody 5 12 11 14 8 7 6 (some (enumItem o i))
+      (assigned := slots len x unit item un rp un .dead .dead .dead .dead .dead .dead)
+      (retired := slots len x unit item .dead rp un .dead .dead .dead .dead .dead .dead)
+      (tagged := slots len x unit item .dead rp disc .dead .dead .dead .dead .dead .dead)
+  refine .step (s' := p 7 1 (slots len x unit item .dead rp un un .dead .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 2 (slots len x unit item .dead rp un j .dead .dead .dead .dead .dead) m) ?_ ?_
+  · exact evalStepV2_assign_local (body := bBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok (checked hi) rfl rfl)
+  refine .step (s' := p 7 3 (slots len x unit item .dead rp un j un .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 4 (slots len x unit item .dead rp un j v .dead .dead .dead .dead) m) ?_ ?_
+  · let l := slots len x unit item .dead rp un j un .dead .dead .dead .dead
+    refine evalStepV2_assign_local (body := bBody) (l1 := l) (m1 := m)
+      (v := .ptr (ptr o)) rfl rfl rfl rfl ?_ rfl
+    change (if !refsValidInMem m (.ref .shared U) (.ptr (ptr o))
+      then Except.error FaultKind.undefined else .ok (Val.ptr (ptr o), l, m)) = _
+    rw [valid]; rfl
+  refine .step (s' := p 7 5 (slots len x unit item .dead rp un j v un .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 6 (slots len x unit item .dead rp un j v un un .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 7 (slots len x unit item .dead rp un j v un (acc y) .dead .dead) m) ?_ ?_
+  · let l := slots len x unit item .dead rp un j v un un .dead .dead
+    refine evalStepV2_assign_local (body := bBody) (l1 := l) (m1 := m)
+      (v := word y) rfl rfl rfl rfl ?_ (writePlaceDestV2_immediate_ok ok rfl rfl)
+    have h : readPlaceV2 bBody.locals l m false ⟨17, [.deref]⟩ =
+        .ok (U, some (word y), l, m) := by
+      change (match loadIndirectV2 m U ⟨1, o.toNat⟩ with
+        | .error e => Except.error e
+        | .ok v => Except.ok (U, v, l, m)) = _
+      rw [read]
+    unfold evalRvalueV2
+    dsimp only [evalOperandToSlotV2]
+    rw [h]; rfl
+  refine .step (s' := p 7 8 (slots len x unit item .dead rp un j v un (acc y) un .dead) m) rfl ?_
+  refine .step (s' := p 7 9 (slots len x unit item .dead rp un j v un (acc y) un un) m) rfl ?_
+  refine .step (s' := p 7 10 (slots len x unit item .dead rp un j v un (acc y) un j) m) ?_ ?_
+  · exact evalStepV2_assign_local (body := bBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok (checked hi) rfl rfl)
+  refine .step (s' := p 7 11 (slots len x unit item .dead rp un j v un (acc y) a un) m) ?_ ?_
+  · exact evalStepV2_assign_local (body := bBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok (checkedCast i) rfl rfl)
+  refine .step (s' := p 7 12 (slots len x unit item .dead rp un j v un (acc y) a .dead) m) rfl ?_
+  refine .step (s' := p 7 13 (slots len x unit item .dead rp un j v (acc w) un un .dead) m) ?_ ?_
+  · exact evalStepV2_assign_local (body := bBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok hw rfl rfl)
+  refine .step (s' := p 7 14 (slots len x unit item .dead rp un j v (acc w) un .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 15 (slots len x unit item .dead rp un j v (acc w) .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 16 (slots len z unit item .dead rp un j v un .dead .dead .dead) m) ?_ ?_
+  · exact evalStepV2_assign_local (body := bBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok good rfl rfl)
+  refine .step (s' := p 7 17 (slots len z unit item .dead rp un j v .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 18 (slots len z unit item .dead rp un j v .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 19 (slots len z unit item .dead rp un j .dead .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 20 (slots len z unit item .dead rp un .dead .dead .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 21 (slots len z unit item .dead .dead un .dead .dead .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 22 (slots len z unit .dead .dead .dead un .dead .dead .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 23 (slots len z .dead .dead .dead .dead un .dead .dead .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 7 24 (slots len z .dead .dead .dead .dead un .dead .dead .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 4 0 (slots len z .dead .dead .dead .dead un .dead .dead .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 4 1 (slots len z unit .dead .dead .dead un .dead .dead .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 4 2 (slots len z unit un .dead .dead un .dead .dead .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 4 3 (slots len z unit un un .dead un .dead .dead .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 4 4 (slots len z unit un un un un .dead .dead .dead .dead .dead .dead) m) rfl ?_
+  refine .step (s' := p 4 5 (slots len z unit un un rp un .dead .dead .dead .dead .dead .dead) m) ?_ ?_
+  · exact evalStepV2_assign_local (body := bBody) rfl rfl rfl rfl
+      (borrow 2 (l' := slots len z unit un un un un .dead .dead .dead .dead .dead .dead)
+        (enumReceiver .shared tail hj).valid) rfl
+  refine .step ?_ (.refl _)
+  exact evalStepV2_assign_local (body := bBody) rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl (enumReceiver .shared tail hj).valid) rfl
+
+theorem exit {i : Nat} (len : UInt64) (x : BitVec 128) (checked : checkValV2 (word x) U = true) :
+    RunsV2 prog (returned bs) (bSite.after (caller bs)
+      (slots len x unit empty un rp un .dead .dead .dead .dead .dead .dead) (enumMem bs o n i)) := by
+  let step (b pc : Nat) (s8 s9 s10 s11 s12 : LocalSlot) :=
+    st bs b pc (slots len x s8 s9 s10 s11 s12 .dead .dead .dead .dead .dead .dead) (enumMem bs o n i)
+  let disc := iv (.scalar ⟨.isize, true, BitVec.ofNat 128 0⟩)
+  refine runsV2_step (s' := step 5 1 unit empty .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 5 2 unit empty .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 5 3 unit empty .dead rp disc) rfl ?_
+  refine runsV2_step (s' := step 8 0 unit empty .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 8 1 unit empty .dead rp un) rfl ?_
+  refine runsV2_step (s' := step 8 2 unit empty .dead .dead un) rfl ?_
+  refine runsV2_step (s' := step 8 3 unit .dead .dead .dead un) rfl ?_
+  refine runsV2_step (s' := step 8 4 .dead .dead .dead .dead un) rfl ?_
+  let freed := { enumMem bs o n i with allocations :=
+    [buf bs, { stack (enumBytes o n i) with live := false }] }
+  let late (i : Nat) (s0 s2 s3 s4 : LocalSlot) :=
+    st bs 8 i [s0, arg len, s2, s3, s4, .dead, .dead, .dead, .dead, unit,
+      .dead, .dead, .dead, .dead, un, un, .dead, .dead, .dead, .dead, .dead, .dead] freed
+  refine runsV2_step (s' := late 5 un (acc x) unit un) rfl ?_
+  refine runsV2_step (s' := late 6 un (acc x) unit .dead) rfl ?_
+  refine runsV2_step (s' := late 7 un (acc x) .dead .dead) rfl ?_
+  refine runsV2_step (s' := late 8 (acc x) (acc x) .dead .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := bBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok checked rfl rfl)
+  refine runsV2_step (s' := late 9 (acc x) .dead .dead .dead) rfl ?_
+  exact runsV2_done (out := .returned ⟨word x, caller bs⟩) rfl ⟨x, rfl⟩
+
+inductive Inv (data : List AllocByte) (len : UInt64) :
+    Val → List LocalSlot → MemoryState → Prop where
+  | head (x : BitVec 128) {o n : UInt64} {i : Nat} (valid : Span data o n)
+      (count : i + n.toNat = len.toNat)
+      (check : checkValV2 (word x) U = true) :
+    Inv data len (enumCur o n i) (atCall len x) (enumMem data o n i)
+
+theorem iteration (data : List AllocByte) (len : UInt64) :
+    ∀ v l m, Inv data len v l m →
+      bSite.Iteration (caller data) (Inv data len) (returned data) v l m := by
+  intro v l m inv
+  cases inv with
+  | @head x o n i valid count same =>
+    have hi : fits i := Nat.lt_of_le_of_lt (Nat.le_add_right _ _)
+      (by rw [count]; exact u64_toNat_lt len)
+    refine ⟨rfl, statePtr, point, slots len x unit un un rp un .dead .dead .dead .dead .dead .dead,
+      enumMem data o n i, rfl, enumReceiver .shared valid hi, ?_, ?_⟩
+    · intro _
+      exact ⟨_, _, rfl, exit len x same⟩
+    · intro item tail poll
+      cases poll with
+      | @enumerate _ _ _ _ _ _ _ k _ h =>
+        let ⟨off, eq, here, smaller⟩ := valid.prefixAt 1 rfl h
+        cases eq
+        have next : i + 1 + k.toNat = len.toNat := by
+          rw [Nat.add_assoc, h.length, count]
+        have hj : fits (i + 1) := Nat.lt_of_le_of_lt (Nat.le_add_right _ _)
+          (by rw [next]; exact u64_toNat_lt len)
+        let ⟨z, ok, run⟩ := body len x valid here smaller hi hj
+        have okItem : checkValV2 (.optionVal (some (enumItem o i))) bSite.dstTy = true :=
+          (bool_and_iff _ _).mpr ⟨checked hi, rfl⟩
+        dsimp only
+        rw [bits hi]
+        refine ⟨_, _, _, _, _, enumStore .shared off k (i + 1) hj, ?_, run,
+          .head z smaller next ok⟩
+        exact writePlaceV2_immediate_ok okItem rfl rfl
+
+theorem all (span : Span bs 0 n) (prov : maxByteProvAllocId bs = 0) :
+    SatisfiesPostV2 prog (query bs n) (returned bs) ∧ ¬ DivergesV2 prog (query bs n) ∧
+      ∃ out, BehaviorV2 prog (query bs n) out ∧ returned bs out :=
+  bSite.terminates (init span prov) (setup span) (.enumerate _ _ _ _ _ _ _)
+    (Inv.head zero span (Nat.zero_add _) rfl) (iteration bs n)
+end EnumShared
+
+end SliceProof

@@ -388,10 +388,10 @@ fn captures_array_index_range_and_range_from_in_profile_v2() {
     );
     compile_captured_lean_if_trusted_sources_present(&lean_path);
 
-    // Negative: RangeTo indexing on arrays stays fail-closed.
+    // Negative: `RangeToInclusive` indexing on arrays stays fail-closed.
     let neg_src = b"\
         pub fn selected<'a>(a: &'a [u8; 8], e: usize) -> &'a [u8] {\n\
-            &a[..e]\n\
+            &a[..=e]\n\
         }\n";
     let neg_fixture = Capture::new(neg_src);
     let neg_out = neg_fixture.selected_command().output().unwrap();

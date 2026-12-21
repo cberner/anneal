@@ -3340,10 +3340,10 @@ destination of `dlen` bytes at offset 4 of allocation 3 and a source of
   [(.ref .mut (.slice canaryU8Ty), .slicePtr ⟨some 3, 4, .isize⟩ dlen),
    (.ref .shared (.slice canaryU8Ty), .slicePtr ⟨some 5, 0, .isize⟩ slen)]
 
-/-- Canary: in any memory, the data-race footprint of `copy_from_slice` on
-two `&[u8]` spans of the same nonzero length is the reads of both argument
-references and a write of the whole destination span. A length mismatch,
-which panics, and an empty destination add no write. -/
+/-- Canary: in any memory, the data-race footprint of `copy_from_slice` from
+a `&[u8]` into a `&mut [u8]` of the same nonzero length is the reads of
+both argument references and a write of the whole destination span. A
+length mismatch, which panics, and an empty destination add no write. -/
 theorem canary_sliceCopyFromSlice_accesses (mem : MemoryState) :
     Trusted.Concurrency.nonAtomicCoreOpAccesses mem
         (.sliceCopyFromSlice canaryU8Ty) (canaryCopyFromSliceArgs 2 2) =

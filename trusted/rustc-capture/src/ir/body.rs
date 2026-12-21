@@ -3736,14 +3736,17 @@ impl Body {
                             ));
                         }
                     }
-                    // `mem::replace`, `Option::take`, and the raw-pointer/slice
-                    // `CoreCallOp`s enforce `moveDefinitelyDisjoint` via
+                    // `mem::replace`, `mem::swap`, `Option::take`,
+                    // `MaybeUninit::write`, `Range::next`, `copy_from_slice`,
+                    // and the raw-pointer/slice `CoreCallOp`s enforce
+                    // `moveDefinitelyDisjoint` via
                     // `Trusted.MirSemantics.coreCallOperandsAdmittedV2`: moved
                     // operands must be unprojected and pairwise disjoint from
-                    // each other and from `dst`. `mem::replace` and
-                    // `Option::take` also require unprojected copy operands,
-                    // and `mem::replace` on heap-owning types requires a moved
-                    // or constant source so no buffer gets two owners. Lean's
+                    // each other and from `dst`. The six calls before the
+                    // raw-pointer ones (`check_move_disjoint`) also require
+                    // unprojected copy operands, and `mem::replace` on
+                    // heap-owning types requires a moved or constant source so
+                    // no buffer gets two owners. Lean's
                     // `coreCallOperandsAdmittedV2` further rejects indirect
                     // destinations and in-place moved indirect arguments at
                     // runtime.

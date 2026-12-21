@@ -68,6 +68,8 @@ symbolic `.tuple` or `.structVal` (`0` `_sparseCasesOn`). -/
   | .intTryFrom sw ss dw ds t x =>
     some (.projField idx (.intTryFrom sw ss dw ds t x))
   | .resultOkPayload x => some (.projField idx (.resultOkPayload x))
+  | .coreCallVal m op ts xs d => some (.projField idx (.coreCallVal m op ts xs d))
+  | .rangeVal s e => some (.projField idx (.rangeVal s e))
 
 /-- Construct a symbolic array element projection, simplifying directly when
 `sv` is a symbolic `.array` of length `len` (`0` `_sparseCasesOn`). -/
@@ -100,6 +102,9 @@ symbolic `.tuple` or `.structVal` (`0` `_sparseCasesOn`). -/
   | .intTryFrom sw ss dw ds t x =>
     some (.projIndex len idx (.intTryFrom sw ss dw ds t x))
   | .resultOkPayload x => some (.projIndex len idx (.resultOkPayload x))
+  | .coreCallVal m op ts xs d =>
+    some (.projIndex len idx (.coreCallVal m op ts xs d))
+  | .rangeVal s e => some (.projIndex len idx (.rangeVal s e))
 
 /-- Build `n` optional `.projField` slots starting at `start` for splitting an
 opaque tuple `SymValV2` into a `.partialTuple` slot. -/
@@ -133,7 +138,7 @@ opaque tuple `SymValV2` into a `.partialTuple` slot. -/
   | .discriminant _ _ _ => none
   | .intFrom _ _ _ _ _ => none
   | .intTryFrom _ _ _ _ _ _ => none
-  | .resultOkPayload _ => none
+  | .resultOkPayload _ | .coreCallVal _ _ _ _ _ | .rangeVal _ _ => none
 
 /-- Project a symbolic value through a static `.field`/`.constantIndex` chain
 matching `projectValFieldV2`. -/
@@ -354,7 +359,15 @@ matching `projectValFieldV2`. -/
   | .unsupported => none
 
 /-- Evaluate a supported `CoreCallOp` symbolically against `mem`, returning
-`(result, sideObligations)` (`0` `_sparseCasesOn`). -/
+`(result, sideObligations)` (`0` `_sparseCasesOn`). The slice subslicing,
+chunking, element-reference, and slice-to-array calls, which only read memory
+(`isSymPureCoreCallV2`), evaluate to `.coreCallVal` of their arguments: the
+value of the trusted call itself. The subslicing calls are admitted for
+either mutability and for slice or array receivers (`&d[a..b]` and
+`&mut d[a..b]`): each returns a reference into its receiver. They add no side
+obligation of their own; the `.checkVal` obligation that the `.coreCall` step
+adds on the result needs that value to exist, so a proof must rule out the
+call's panics and faults. -/
 @[expose] noncomputable def symEvalCoreCallV2 (mem : SymMemV2)
     (op : CoreCallOp) (typedArgs : List (MirTy × SymValV2)) (dstTy : MirTy) :
     Option (SymValV2 × List SymObligationV2) :=
@@ -457,9 +470,15 @@ matching `projectValFieldV2`. -/
         else none
       | none => none
     | [] | _ :: _ :: _ => none
+  | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _ | .sliceIndexRangeTo _ _
+  | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
+  | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _
+  | .sliceLast _ | .sliceGet _ =>
+    some (.coreCallVal mem op (typedArgs.map Prod.fst)
+      (typedArgs.map Prod.snd) dstTy, [])
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
-  | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .sliceIndexRange _ _
-  | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
+  | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
+  | .sliceIsEmpty _ | .sliceSplitAt _ _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
@@ -514,11 +533,8 @@ matching `projectValFieldV2`. -/
   | .ptrCopyFromNonoverlapping _ | .ptrRead _ _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .nonNullNewUnchecked _
   | .usizeUncheckedSub | .arrayEq _ _
-  | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
-  | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _
   | .rangeIntoIter _ | .rangeNext _
-  | .sliceIndexRangeTo _ _ | .sliceAsChunksMut _ _ | .sliceLast _
-  | .sliceGet _ | .sliceCopyFromSlice _
+  | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
   | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut
@@ -586,7 +602,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .ptrAdd _ _ _ _ | .load _ _ _ | .ptrToPtr _ _ _ | .sliceLen _
   | .sliceConstElemPtr _ _ _ _ _ _ | .sliceDynElemPtr _ _ _ _
   | .discriminant _ _ _ | .intFrom _ _ _ _ _ | .intTryFrom _ _ _ _ _ _
-  | .resultOkPayload _ => none
+  | .resultOkPayload _ | .coreCallVal _ _ _ _ _ | .rangeVal _ _ => none
 
 /-- Symbolically evaluate payload-enum (`.adtEnum`) Option core calls
 (`Option::{is_some, is_none, take, unwrap}`) against `mem`, returning

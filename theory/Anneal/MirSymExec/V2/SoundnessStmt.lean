@@ -388,8 +388,56 @@ theorem checkAssignCopyHazardV2_of_safe {bodyLocals : List MirTy}
       | ref _ _ | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _
       | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
       | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hRv
+  | aggregateRange elemTy startOp endOp =>
+    dsimp only [checkAssignCopyHazardV2]
+    cases hRepr : copyReprOfTyV2 dstTy with
+    | zst _ => rfl
+    | scalar _ | scalarPair _ | memoryCopy =>
+      dsimp only [symEvalRvalueWithTreesV2] at hRv
+      cases hCond : (symMirTyEq elemTy (.int .isize false) &&
+          symMirTyEq dstTy (.range (.int .isize false))) with
+      | false => rw [hCond, ite_bool_false rfl] at hRv; cases hRv
+      | true =>
+        rw [hCond, ite_bool_true rfl] at hRv
+        cases hOps : symEvalOperandsWithTreesV2 (binTreeOfList bodyLocals) m
+            slots [startOp, endOp] with
+        | none => rw [hOps] at hRv; cases hRv
+        | some r =>
+          dsimp only [symAssignHazardSafe] at hSafe
+          rw [hRepr] at hSafe
+          dsimp only [isZstCopyReprV2] at hSafe
+          rw [hDestSpan]
+          have hObsOps : symObligationsHoldV2From args base r.2.2 := by
+            rw [hOps] at hRv; dsimp only at hRv
+            cases r with
+            | mk typedSvs r1 =>
+              cases r1 with
+              | mk s1 opsObs =>
+                cases typedSvs with
+                | nil => cases hRv
+                | cons p1 rest1 =>
+                  cases rest1 with
+                  | nil => cases hRv
+                  | cons p2 rest2 =>
+                    cases rest2 with
+                    | cons _ _ => cases hRv
+                    | nil =>
+                      cases p1 with
+                      | mk sTy sSv =>
+                        cases p2 with
+                        | mk eTy eSv =>
+                          dsimp only at hRv
+                          cases hTy : (symMirTyEq sTy (.int .isize false) &&
+                              symMirTyEq eTy (.int .isize false)) with
+                          | false => rw [hTy, ite_bool_false rfl] at hRv; cases hRv
+                          | true =>
+                            rw [hTy, ite_bool_true rfl] at hRv; cases hRv
+                            exact hObs
+          exact checkAggregateCopyHazardLoopV2_disjoint hMem hWf hConc 0 []
+            [elemTy, elemTy] [startOp, endOp] (fun _ _ h => h) hOps hObsOps rfl
+            (fun _ h => by cases h) hSafe
   | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
-  | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
+  | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
   | aggregateOrdering _ | unsupported => cases hSafe
 
 private theorem derefPlace_exact_srcPlaceCopySpanV2 {bodyLocals : List MirTy}

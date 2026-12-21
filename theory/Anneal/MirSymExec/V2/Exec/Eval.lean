@@ -580,7 +580,24 @@ locals and `SymMemV2`. -/
   | .repeat_ _ _ _ => none
   | .aggregateRangeTo _ _ => none
   | .aggregateRangeFrom _ _ => none
-  | .aggregateRange _ _ _ => none
+  | .aggregateRange elemTy startOp endOp =>
+    -- `Range<usize> { start, end }`, as the trusted `evalRvalueV2` builds it
+    -- from two initialized `usize` operands.
+    if symMirTyEq elemTy (.int .isize false) &&
+        symMirTyEq dstTy (.range (.int .isize false)) then
+      match symEvalOperandsWithTreesV2 localsT mem slotsT [startOp, endOp] with
+      | some (typedSvs, slots1, opsObs) =>
+        match typedSvs with
+        | [] => none
+        | [_] => none
+        | [(sTy, sSv), (eTy, eSv)] =>
+          if symMirTyEq sTy (.int .isize false) &&
+              symMirTyEq eTy (.int .isize false) then
+            some (.rangeVal sSv eSv, slots1, opsObs)
+          else none
+        | _ :: _ :: _ :: _ => none
+      | none => none
+    else none
   | .aggregateOption _ _ _ => none
   | .aggregateAdtEnum _ _ _ => none
   | .aggregateUnion _ _ _ => none

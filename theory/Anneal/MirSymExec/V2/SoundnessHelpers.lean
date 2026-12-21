@@ -418,6 +418,67 @@ private theorem evalDiscriminant_val_eq {bodyLocals : List MirTy}
     | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | struct_ _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hDisc)
 
+/-- The trusted `Range<usize>` aggregate of two operands that
+`evalArgOperandsV2` reads as `usize` scalars. -/
+private theorem evalRvalueV2_aggregateRange_usize {bodyLocals : List MirTy}
+    {ls ls1 : List LocalSlot} {memState : MemoryState} {startOp endOp : Operand}
+    {typedVals : List (MirTy × Val)} {sSv eSv : ScalarVal}
+    {vtables : List VTableDesc}
+    (hArgEval : evalArgOperandsV2 bodyLocals ls memState [startOp, endOp] =
+      .ok (typedVals, ls1, memState))
+    (hArgVs : argValues typedVals = [.scalar sSv, .scalar eSv])
+    (hTys : typedVals.map Prod.fst = [.int .isize false, .int .isize false]) :
+    evalRvalueV2 bodyLocals ls memState (.range (.int .isize false))
+        (.aggregateRange (.int .isize false) startOp endOp) vtables =
+      .ok (.range (UInt64.ofNat sSv.bits.toNat) (UInt64.ofNat eSv.bits.toNat),
+        ls1, memState) := by
+  cases hS : evalOperandToSlotV2 bodyLocals ls memState startOp with
+  | error k =>
+    dsimp only [evalArgOperandsV2] at hArgEval
+    rw [hS] at hArgEval; cases hArgEval
+  | ok r1 =>
+    cases r1 with
+    | mk ty1 r1 =>
+      cases r1 with
+      | mk ov1 r1 =>
+        cases r1 with
+        | mk lsA memA =>
+          cases ov1 with
+          | none =>
+            dsimp only [evalArgOperandsV2] at hArgEval
+            rw [hS] at hArgEval; cases hArgEval
+          | some v1 =>
+            cases hE : evalOperandToSlotV2 bodyLocals lsA memA endOp with
+            | error k =>
+              dsimp only [evalArgOperandsV2] at hArgEval
+              rw [hS] at hArgEval; dsimp only at hArgEval
+              rw [hE] at hArgEval; cases hArgEval
+            | ok r2 =>
+              cases r2 with
+              | mk ty2 r2 =>
+                cases r2 with
+                | mk ov2 r2 =>
+                  cases r2 with
+                  | mk lsB memB =>
+                    cases ov2 with
+                    | none =>
+                      dsimp only [evalArgOperandsV2] at hArgEval
+                      rw [hS] at hArgEval; dsimp only at hArgEval
+                      rw [hE] at hArgEval; cases hArgEval
+                    | some v2 =>
+                      dsimp only [evalArgOperandsV2] at hArgEval
+                      rw [hS] at hArgEval; dsimp only at hArgEval
+                      rw [hE] at hArgEval; dsimp only at hArgEval
+                      cases hArgEval
+                      cases hTys
+                      cases hArgVs
+                      have hB : (!MirTy.beq (MirTy.range (.int .isize false))
+                          (MirTy.range (.int .isize false))) = false := rfl
+                      dsimp only [evalRvalueV2]
+                      rw [ite_bool_false hB, hS]
+                      dsimp only
+                      rw [hE]
+
 theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
     {args : List Val} {base : MemoryState}
     {slots slots1 : BinTree SymSlotV2} {ls : List LocalSlot}
@@ -1396,8 +1457,72 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
     | adtEnum _ _ | unsupported =>
       dsimp only [asArrayTy?] at hRv; cases hRv
+  | aggregateRange elemTy startOp endOp =>
+    dsimp only [symEvalRvalueWithTreesV2] at hRv
+    cases hCond : (symMirTyEq elemTy (.int .isize false) &&
+        symMirTyEq dstTy (.range (.int .isize false))) with
+    | false => rw [hCond, ite_bool_false rfl] at hRv; cases hRv
+    | true =>
+      rw [hCond, ite_bool_true rfl] at hRv
+      have hElem := symMirTyEq_sound (symBoolAndLeft hCond)
+      have hDst := symMirTyEq_sound (symBoolAndRight hCond)
+      subst hElem; subst hDst
+      cases hOps : symEvalOperandsWithTreesV2 (binTreeOfList bodyLocals) m
+          slots [startOp, endOp] with
+      | none => rw [hOps] at hRv; cases hRv
+      | some r =>
+        cases r with
+        | mk typedSvs r1 =>
+          cases r1 with
+          | mk s1 opsObs =>
+            rw [hOps] at hRv; dsimp only at hRv
+            cases typedSvs with
+            | nil => cases hRv
+            | cons p1 rest1 =>
+              cases rest1 with
+              | nil => cases hRv
+              | cons p2 rest2 =>
+                cases rest2 with
+                | cons _ _ => cases hRv
+                | nil =>
+                  cases p1 with
+                  | mk sTy sSv =>
+                    cases p2 with
+                    | mk eTy eSv =>
+                      dsimp only at hRv
+                      cases hTy : (symMirTyEq sTy (.int .isize false) &&
+                          symMirTyEq eTy (.int .isize false)) with
+                      | false => rw [hTy, ite_bool_false rfl] at hRv; cases hRv
+                      | true =>
+                        rw [hTy, ite_bool_true rfl] at hRv; cases hRv
+                        have hS := symMirTyEq_sound (symBoolAndLeft hTy)
+                        have hE := symMirTyEq_sound (symBoolAndRight hTy)
+                        subst hS; subst hE
+                        rw [SymValV2.evalFrom_rangeVal] at hEv
+                        cases hSv : sSv.evalFrom args base with
+                        | none => rw [hSv] at hEv; cases hEv
+                        | some sVal =>
+                          rw [hSv] at hEv; dsimp only at hEv
+                          cases hEvE : eSv.evalFrom args base with
+                          | none => rw [hEvE] at hEv; cases hEv
+                          | some eVal =>
+                            rw [hEvE] at hEv; dsimp only at hEv
+                            have hEvList : evalSymValsV2From args base
+                                [sSv, eSv] = some [sVal, eVal] := by
+                              dsimp only [evalSymValsV2From, List.foldr]
+                              rw [hSv, hEvE]
+                            let ⟨typedVals, ls1, hArgVs, hTys, hWf1, hConc1,
+                                hArgEval⟩ :=
+                              symEvalOperandsWithTreesV2_sound hMem hWf hConc
+                                hOps hObs hEvList
+                            let ⟨sScalar, eScalar, hSEq, hEEq, hVEq⟩ :=
+                              valRangeUsize?_eq_some hEv
+                            subst hSEq; subst hEEq; subst hVEq
+                            refine ⟨ls1, hWf1, hConc1, ?_⟩
+                            exact evalRvalueV2_aggregateRange_usize hArgEval
+                              hArgVs hTys
   | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
-  | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
+  | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
   | aggregateOrdering _ | unsupported => cases hRv
 
 /-! ## 7. Ergonomic Codec & Projection Proof Helpers -/

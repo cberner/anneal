@@ -49,8 +49,9 @@ open Anneal.LoopInvV2 Anneal.SccSharding
 
 /-- One `.coreCall` step on a single-frame state for an op that
 `isSymSupportedCoreCallV2` admits (`.int{To,From}{Le,Be,Ne}Bytes`, `.sliceLen`,
-`.ptrAdd`, `.memSizeOf`, `.intFrom`, `.intTryFrom`, or `.resultUnwrap`), when
-`execCoreCallOpWithMemOutcome` returns without changing memory. -/
+`.ptrAdd`, `.memSizeOf`, `.intFrom`, `.intTryFrom`, `.resultUnwrap`, or a slice
+call that `isSymPureCoreCallV2` admits), when `execCoreCallOpWithMemOutcome`
+returns without changing memory. -/
 private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : BasicBlock}
     {defId : DefId} {b i : Nat} {l l1 l2 : List LocalSlot}
     {cm : CallerMemory} {m : MemoryState} {op : CoreCallOp}

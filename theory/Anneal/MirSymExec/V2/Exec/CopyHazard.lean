@@ -207,7 +207,9 @@ and index locals differ from `dstLid`. -/
   | .repeat_ _ _ _ => false
   | .aggregateRangeTo _ _ => false
   | .aggregateRangeFrom _ _ => false
-  | .aggregateRange _ _ _ => false
+  | .aggregateRange _ startOp endOp =>
+    isZstCopyReprV2 (copyReprOfTyV2 dstTy) ||
+      [startOp, endOp].all (symAggOperandSafeForLocal localsT slotsT dstLid)
   | .aggregateOption _ _ _ => false
   | .aggregateAdtEnum _ _ _ => false
   | .aggregateUnion _ _ _ => false

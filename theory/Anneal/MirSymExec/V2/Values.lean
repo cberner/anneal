@@ -41,7 +41,7 @@ predicate `SymTreeHoldsV2` for `Anneal.MirSymExec.V2`:
    `.store mem ptr ty val`) paired with pure symbolic value terms (including
    `.structVal`, `.ptrAdd`, `.load`, `.ptrToPtr`, `.sliceLen`,
    `.sliceConstElemPtr`, `.sliceDynElemPtr`, `.discriminant`, `.intFrom`,
-   `.intTryFrom`, and `.resultOkPayload`).
+   `.intTryFrom`, `.resultOkPayload`, `.coreCallVal`, and `.rangeVal`).
 3. **`BinTree` Symbolic Frames & Multi-Branch Trees (`SymFrameV2`,
    `SymTreeV2`):** `O(log N)` balanced local frames plus `.splitInt`
    multi-branch switch DAG nodes and `(frame, mem)` modular cutpoints.
@@ -1231,6 +1231,16 @@ mutual
     /-- The payload of `inner` when it is `Ok(v)` (variant `0` with one field),
     and no value otherwise (`valResultOkPayload?`). -/
     | resultOkPayload (inner : SymValV2)
+    /-- The result of the core call `op` on `args`, whose types are `argTys`,
+    with result type `dstTy`, in memory `mem`: the value that the trusted
+    `execCoreCallOpWithMemOutcome` returns, and no value when the call panics
+    or faults (`valCoreCallMem?`). The executor builds it only for calls that
+    leave memory unchanged (`isSymPureCoreCallV2`). -/
+    | coreCallVal (mem : SymMemV2) (op : CoreCallOp) (argTys : List MirTy)
+        (args : List SymValV2) (dstTy : MirTy)
+    /-- The `Range<usize>` value `start..end_` of two scalars
+    (`Rvalue.aggregateRange`, evaluated by `valRangeUsize?`). -/
+    | rangeVal (start end_ : SymValV2)
 end
 
 /-- Total boolean negation on `Val` with explicit arms (`0` `_sparseCasesOn`).
@@ -1590,6 +1600,65 @@ and `none` for every other value (`0` `_sparseCasesOn`). -/
   | .ordering _ | .unit | .enumVal _ _ | .array _ | .dynPtr _ _ | .dynMeta _
   | .bytes _ | .tuple _ => none
 
+/-- Pair argument types with argument values, in order, as the typed
+arguments of a core call; `none` when the two lists differ in length. -/
+@[expose] def zipArgTysVals : List MirTy → List Val → Option (List (MirTy × Val))
+  | [], [] => some []
+  | t :: ts, v :: vs =>
+    match zipArgTysVals ts vs with
+    | some rest => some ((t, v) :: rest)
+    | none => none
+  | [], _ :: _ => none
+  | _ :: _, [] => none
+
+/-- Total core-call evaluator on `Val`: the value that the trusted
+`execCoreCallOpWithMemOutcome` returns for `op` in `mem` on the arguments `vs`
+of types `argTys`, with result type `dstTy`. It is `none` when the call panics
+or faults, or when `argTys` and `vs` differ in length. The memory that the call
+returns is not part of the value; the executor uses this only for calls that
+leave memory unchanged (`isSymPureCoreCallV2`). -/
+@[expose] noncomputable def valCoreCallMem? (mem : MemoryState)
+    (op : CoreCallOp) (argTys : List MirTy) (vs : List Val) (dstTy : MirTy) :
+    Option Val :=
+  match zipArgTysVals argTys vs with
+  | none => none
+  | some typedVals =>
+    match execCoreCallOpWithMemOutcome mem op typedVals dstTy with
+    | .ok v _ => some v
+    | .panicked => none
+    | .fault _ => none
+
+/-- The `Range<usize>` value of two scalars, as `Rvalue.aggregateRange`
+builds it from two `usize` operands, and `none` for every other pair
+(`0` `_sparseCasesOn`). -/
+@[expose] def valRangeUsize? (s e : Val) : Option Val :=
+  match s with
+  | .scalar sSv =>
+    match e with
+    | .scalar eSv =>
+      some (.range (UInt64.ofNat sSv.bits.toNat) (UInt64.ofNat eSv.bits.toNat))
+    | .bool _ | .ptr _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _
+    | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ | .char _
+    | .ordering _ | .unit | .enumVal _ _ | .array _ | .adtVal _ _
+    | .dynPtr _ _ | .dynMeta _ | .bytes _ | .tuple _ => none
+  | .bool _ | .ptr _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _
+  | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _ | .char _
+  | .ordering _ | .unit | .enumVal _ _ | .array _ | .adtVal _ _
+  | .dynPtr _ _ | .dynMeta _ | .bytes _ | .tuple _ => none
+
+/-- `valRangeUsize?` succeeds only on two scalars. -/
+theorem valRangeUsize?_eq_some {s e v : Val} (h : valRangeUsize? s e = some v) :
+    ∃ sSv eSv, s = .scalar sSv ∧ e = .scalar eSv ∧
+      v = .range (UInt64.ofNat sSv.bits.toNat) (UInt64.ofNat eSv.bits.toNat) := by
+  cases s with
+  | scalar sSv =>
+    cases e with
+    | scalar eSv =>
+      injection h with hV
+      exact ⟨sSv, eSv, rfl, rfl, hV.symm⟩
+    | _ => cases h
+  | _ => cases h
+
 /-- Simultaneous evaluator for `SymMemV2` and `SymValV2` over `args` and an
 entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
 `_sparseCasesOn`). -/
@@ -1718,6 +1787,20 @@ entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
       match ih with
       | some v => valResultOkPayload? v
       | none => none)
+    (fun _ op argTys _ dTy ihMem ihArgs =>
+      match ihMem with
+      | none => none
+      | some mState =>
+        match ihArgs with
+        | none => none
+        | some vs => valCoreCallMem? mState op argTys vs dTy)
+    (fun _ _ ihS ihE =>
+      match ihS with
+      | none => none
+      | some s =>
+        match ihE with
+        | none => none
+        | some e => valRangeUsize? s e)
     (some [])
     (fun _ _ ihH ihT =>
       match ihH with
@@ -1853,6 +1936,20 @@ entry `base : MemoryState` (`@SymMemV2.rec`, zero `._unsafe_rec`, zero
       match ih with
       | some v => valResultOkPayload? v
       | none => none)
+    (fun _ op argTys _ dTy ihMem ihArgs =>
+      match ihMem with
+      | none => none
+      | some mState =>
+        match ihArgs with
+        | none => none
+        | some vs => valCoreCallMem? mState op argTys vs dTy)
+    (fun _ _ ihS ihE =>
+      match ihS with
+      | none => none
+      | some s =>
+        match ihE with
+        | none => none
+        | some e => valRangeUsize? s e)
     (some [])
     (fun _ _ ihH ihT =>
       match ihH with
@@ -1989,6 +2086,18 @@ private noncomputable def symValListEvalRaw (args : List Val)
       match ih with | some v => valIntTryFrom? sw ss dw ds dTy v | none => none)
     (fun _ ih =>
       match ih with | some v => valResultOkPayload? v | none => none)
+    (fun _ op argTys _ dTy ihMem ihArgs =>
+      match ihMem with
+      | none => none
+      | some mState =>
+        match ihArgs with
+        | none => none
+        | some vs => valCoreCallMem? mState op argTys vs dTy)
+    (fun _ _ ihS ihE =>
+      match ihS with
+      | none => none
+      | some s =>
+        match ihE with | none => none | some e => valRangeUsize? s e)
     (some [])
     (fun _ _ ihH ihT =>
       match ihH with
@@ -2343,7 +2452,8 @@ theorem symMemEvalFrom_callerScope (args : List Val) (cm : CallerMemory)
       (fun _ _ _ _ => trivial) (fun _ _ => trivial)
       (fun _ _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ _ _ => trivial)
       (fun _ _ _ _ => trivial) (fun _ _ _ _ _ _ => trivial)
-      (fun _ _ _ _ _ _ _ => trivial) (fun _ _ => trivial) trivial
+      (fun _ _ _ _ _ _ _ => trivial) (fun _ _ => trivial)
+      (fun _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ => trivial) trivial
       (fun _ _ _ _ => trivial)
   exact fun {m memState} h => hGen m memState h
 
@@ -2659,6 +2769,38 @@ theorem SymValV2.evalInMem_array (args : List Val) (cm : CallerMemory)
       | some vs => some (.array vs)
       | none => none :=
   SymValV2.evalFrom_array args (entryMemoryWithCaller cm) svs
+
+theorem SymValV2.evalFrom_coreCallVal (args : List Val) (base : MemoryState)
+    (m : SymMemV2) (op : CoreCallOp) (argTys : List MirTy)
+    (svs : List SymValV2) (dstTy : MirTy) :
+    (SymValV2.coreCallVal m op argTys svs dstTy).evalFrom args base =
+      match m.evalFrom args base with
+      | none => none
+      | some ms =>
+        match evalSymValsV2From args base svs with
+        | none => none
+        | some vs => valCoreCallMem? ms op argTys vs dstTy := by
+  change (match m.evalFrom args base with
+    | none => none
+    | some ms =>
+      match symValListEvalRaw args base svs with
+      | none => none
+      | some vs => valCoreCallMem? ms op argTys vs dstTy) = _
+  rw [listSymVal_evalRaw_eq]
+  rfl
+
+theorem SymValV2.evalInMem_coreCallVal (args : List Val) (cm : CallerMemory)
+    (m : SymMemV2) (op : CoreCallOp) (argTys : List MirTy)
+    (svs : List SymValV2) (dstTy : MirTy) :
+    (SymValV2.coreCallVal m op argTys svs dstTy).evalInMem args cm =
+      match m.eval args cm with
+      | none => none
+      | some ms =>
+        match evalSymValsV2InMem args cm svs with
+        | none => none
+        | some vs => valCoreCallMem? ms op argTys vs dstTy :=
+  SymValV2.evalFrom_coreCallVal args (entryMemoryWithCaller cm) m op argTys
+    svs dstTy
 
 theorem SymValV2.evalFrom_load (args : List Val) (base : MemoryState)
     (m : SymMemV2) (ptr : SymValV2) (pt : MirTy) :

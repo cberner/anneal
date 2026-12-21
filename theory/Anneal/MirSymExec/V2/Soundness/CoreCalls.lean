@@ -38,8 +38,9 @@ public section
 Pass-1 (`0` `._unsafe_rec`, `0` `_sparseCasesOn`, `0` `AST_REC`,
 `{propext}`-only) core-call admission predicate (`isSymSupportedCoreCallV2`)
 and soundness theorem (`symEvalCoreCallV2_sound`) covering byte codecs,
-`.sliceLen`, `.ptrAdd`, `.memSizeOf`, `.intFrom`, `.intTryFrom`, and
-`.resultUnwrap`.
+`.sliceLen`, `.ptrAdd`, `.memSizeOf`, `.intFrom`, `.intTryFrom`,
+`.resultUnwrap`, and the slice calls that read memory without changing it
+(`isSymPureCoreCallV2`).
 -/
 
 namespace Anneal.MirSymExec.V2
@@ -55,8 +56,8 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .sliceGetUncheckedRangeFrom => false
   | .sliceGetUncheckedRange => false
   | .sliceGetUncheckedIndex => false
-  | .sliceIndexRange _ _ => false
-  | .sliceIndexRangeFrom _ _ => false
+  | .sliceIndexRange _ _ => true
+  | .sliceIndexRangeFrom _ _ => true
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
   | .numIsMultipleOf _ _ => false
@@ -188,17 +189,17 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .intToNeBytes _ _ => true
   | .intFromNeBytes _ _ => true
   | .arrayEq _ _ => false
-  | .sliceFirstChunk _ _ => false
-  | .sliceLastChunk _ _ => false
-  | .sliceAsChunks _ _ => false
-  | .arrayRefTryFromSlice _ _ => false
-  | .arrayTryFromSlice _ _ => false
+  | .sliceFirstChunk _ _ => true
+  | .sliceLastChunk _ _ => true
+  | .sliceAsChunks _ _ => true
+  | .arrayRefTryFromSlice _ _ => true
+  | .arrayTryFromSlice _ _ => true
   | .rangeIntoIter _ => false
   | .rangeNext _ => false
-  | .sliceIndexRangeTo _ _ => false
+  | .sliceIndexRangeTo _ _ => true
   | .sliceAsChunksMut _ _ => false
-  | .sliceLast _ => false
-  | .sliceGet _ => false
+  | .sliceLast _ => true
+  | .sliceGet _ => true
   | .sliceCopyFromSlice _ => false
   | .panicAbort => false
   | .vecNew _ => false
@@ -253,10 +254,9 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .cellGetMut _ => false
   | .cellIntoInner _ => false
 
-/-- Whether `op` is `Result::unwrap`, the one `CoreCallOp` that
-`symEvalCoreCallV2` evaluates whose trusted semantics is in
-`execCoreContractOpOutcome` rather than `execCoreCallOp` (`0`
-`_sparseCasesOn`). -/
+/-- Whether `op` is `Result::unwrap`, whose trusted semantics is in
+`execCoreContractOpOutcome` rather than `execCoreCallOp` and whose symbolic
+value is the `Ok` payload of its argument (`0` `_sparseCasesOn`). -/
 @[expose] def isResultUnwrapOpV2 : CoreCallOp → Bool
   | .sliceLen => false
   | .sliceGetUncheckedRangeTo => false
@@ -461,6 +461,214 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .cellGetMut _ => false
   | .cellIntoInner _ => false
 
+/-- Core calls that `symEvalCoreCallV2` evaluates to `.coreCallVal`: the
+slice subslicing, chunking, element-reference, and slice-to-array calls, which
+read memory but never change it (`execCoreCallOpWithMemOutcome_keepsMem`)
+(`0` `_sparseCasesOn`). -/
+@[expose] def isSymPureCoreCallV2 : CoreCallOp → Bool
+  | .sliceLen => false
+  | .sliceGetUncheckedRangeTo => false
+  | .sliceGetUncheckedRangeFrom => false
+  | .sliceGetUncheckedRange => false
+  | .sliceGetUncheckedIndex => false
+  | .sliceIndexRange _ _ => true
+  | .sliceIndexRangeFrom _ _ => true
+  | .sliceIsEmpty _ => false
+  | .sliceSplitAt _ _ => false
+  | .numIsMultipleOf _ _ => false
+  | .numNextMultipleOf _ _ => false
+  | .numDivCeil _ _ => false
+  | .numCheckedAdd _ _ => false
+  | .numCheckedMul _ _ => false
+  | .numCheckedSub _ _ => false
+  | .numCheckedShl _ _ => false
+  | .numSaturatingAdd _ _ => false
+  | .numSaturatingSub _ _ => false
+  | .numSaturatingMul _ _ => false
+  | .numWrappingShl _ _ => false
+  | .numWrappingShr _ _ => false
+  | .numRotateLeft _ _ => false
+  | .numRotateRight _ _ => false
+  | .numLeadingZeros _ _ => false
+  | .numCountOnes _ _ => false
+  | .numTrailingZeros _ _ => false
+  | .numCountZeros _ _ => false
+  | .numSwapBytes _ _ => false
+  | .numReverseBits _ _ => false
+  | .numToLe _ _ => false
+  | .numFromLe _ _ => false
+  | .numToBe _ _ => false
+  | .numFromBe _ _ => false
+  | .intFrom _ _ _ _ => false
+  | .intTryFrom _ _ _ _ => false
+  | .numNextPowerOfTwo _ _ => false
+  | .numIsPowerOfTwo _ => false
+  | .numOverflowingAdd _ _ => false
+  | .numOverflowingSub _ _ => false
+  | .numOverflowingMul _ _ => false
+  | .nonZeroGet _ _ => false
+  | .nonZeroNew _ _ => false
+  | .nonZeroNewUnchecked _ _ => false
+  | .cmpMin _ _ => false
+  | .cmpMax _ _ => false
+  | .cmpClamp _ _ => false
+  | .memReplace _ => false
+  | .memSwap _ => false
+  | .manuallyDropNew _ => false
+  | .manuallyDropIntoInner _ => false
+  | .manuallyDropDeref _ _ => false
+  | .maybeUninitUninit _ => false
+  | .maybeUninitNew _ => false
+  | .maybeUninitZeroed _ => false
+  | .maybeUninitWrite _ => false
+  | .maybeUninitAsPtr _ => false
+  | .maybeUninitAsMutPtr _ => false
+  | .maybeUninitAssumeInit _ => false
+  | .maybeUninitAssumeInitRead _ => false
+  | .maybeUninitAssumeInitRef _ => false
+  | .maybeUninitAssumeInitMut _ => false
+  | .memSizeOf _ => false
+  | .memZeroed _ => false
+  | .memSizeOfVal _ => false
+  | .memAlignOfVal _ => false
+  | .strAsBytes => false
+  | .fmtWriteStr => false
+  | .simdSplat _ => false
+  | .simdFromArray _ => false
+  | .simdToArray _ => false
+  | .simdAdd _ => false
+  | .simdSub _ => false
+  | .simdMul _ => false
+  | .simdDiv _ => false
+  | .simdRem _ => false
+  | .simdShl _ => false
+  | .simdShr _ => false
+  | .simdAnd _ => false
+  | .simdOr _ => false
+  | .simdXor _ => false
+  | .simdEq _ => false
+  | .simdNe _ => false
+  | .simdLt _ => false
+  | .simdLe _ => false
+  | .simdGt _ => false
+  | .simdGe _ => false
+  | .ptrCast _ => false
+  | .optionIsSome _ => false
+  | .optionIsNone _ => false
+  | .optionTake _ => false
+  | .optionUnwrap _ => false
+  | .tryBranchResult _ _ => false
+  | .tryBranchOption _ => false
+  | .fromResidualResult _ _ => false
+  | .fromResidualOption _ => false
+  | .defaultVal _ => false
+  | .refIntPartialEq _ _ _ => false
+  | .refIntOrdCmp _ _ => false
+  | .unitPartialEq _ => false
+  | .scalarClone _ => false
+  | .ptrAdd _ _ => false
+  | .ptrOffset _ _ => false
+  | .ptrSub _ _ => false
+  | .ptrWrappingOffset _ _ => false
+  | .ptrWrappingAdd _ _ => false
+  | .ptrWrappingSub _ _ => false
+  | .ptrByteOffset _ _ => false
+  | .ptrByteAdd _ _ => false
+  | .ptrByteSub _ _ => false
+  | .ptrWrappingByteOffset _ _ => false
+  | .ptrWrappingByteAdd _ _ => false
+  | .ptrWrappingByteSub _ _ => false
+  | .ptrIsNull _ _ => false
+  | .ptrNull _ _ => false
+  | .ptrSliceFromRawParts _ _ => false
+  | .ptrIsAligned _ _ => false
+  | .ptrReadUnaligned _ _ => false
+  | .ptrWriteUnaligned _ => false
+  | .ptrCopyNonoverlapping _ _ => false
+  | .ptrCopyFromNonoverlapping _ => false
+  | .ptrRead _ _ => false
+  | .ptrWrite _ => false
+  | .ptrCopy _ _ => false
+  | .ptrCopyFrom _ => false
+  | .ptrSwap _ => false
+  | .nonNullNewUnchecked _ => false
+  | .sliceAsPtr _ => false
+  | .sliceAsMutPtr _ => false
+  | .sliceFromRawParts _ => false
+  | .sliceFromRawPartsMut _ => false
+  | .usizeUncheckedSub => false
+  | .intToLeBytes _ _ => false
+  | .intFromLeBytes _ _ => false
+  | .intToBeBytes _ _ => false
+  | .intFromBeBytes _ _ => false
+  | .intToNeBytes _ _ => false
+  | .intFromNeBytes _ _ => false
+  | .arrayEq _ _ => false
+  | .sliceFirstChunk _ _ => true
+  | .sliceLastChunk _ _ => true
+  | .sliceAsChunks _ _ => true
+  | .arrayRefTryFromSlice _ _ => true
+  | .arrayTryFromSlice _ _ => true
+  | .rangeIntoIter _ => false
+  | .rangeNext _ => false
+  | .sliceIndexRangeTo _ _ => true
+  | .sliceAsChunksMut _ _ => false
+  | .sliceLast _ => true
+  | .sliceGet _ => true
+  | .sliceCopyFromSlice _ => false
+  | .panicAbort => false
+  | .vecNew _ => false
+  | .vecWithCapacity _ => false
+  | .vecLen => false
+  | .vecPush => false
+  | .vecResize => false
+  | .vecExtendFromSlice => false
+  | .vecIndex => false
+  | .vecIndexMut => false
+  | .vecDeref => false
+  | .vecDerefMut => false
+  | .vecReserve => false
+  | .boxFromVec => false
+  | .boxDeref => false
+  | .boxDerefMut => false
+  | .boxClone => false
+  | .boxNew _ => false
+  | .partialEqNe _ => false
+  | .unsafeCellNew _ => false
+  | .unsafeCellGet _ => false
+  | .unsafeCellRawGet _ => false
+  | .unsafeCellGetMut _ => false
+  | .unsafeCellIntoInner _ => false
+  | .atomicNew _ => false
+  | .atomicLoad _ => false
+  | .atomicStore _ => false
+  | .atomicSwap _ => false
+  | .atomicCompareExchange _ => false
+  | .atomicCompareExchangeWeak _ => false
+  | .atomicFetchAdd _ => false
+  | .atomicFetchSub _ => false
+  | .atomicFetchAnd _ => false
+  | .atomicFetchOr _ => false
+  | .atomicFetchXor _ => false
+  | .atomicFetchMax _ => false
+  | .atomicFetchMin _ => false
+  | .atomicAsPtr _ => false
+  | .atomicGetMut _ => false
+  | .atomicIntoInner _ => false
+  | .atomicFence => false
+  | .atomicCompilerFence => false
+  | .spinLoop => false
+  | .resultIsOk _ _ => false
+  | .resultIsErr _ _ => false
+  | .resultUnwrap _ _ => false
+  | .cellNew _ => false
+  | .cellAsPtr _ => false
+  | .cellGet _ => false
+  | .cellSet _ => false
+  | .cellReplace _ => false
+  | .cellGetMut _ => false
+  | .cellIntoInner _ => false
+
 private theorem symEvalIntToBytesArg?_sound (args : List Val)
     (base : MemoryState) {endian : TargetEndian} {w : IntWidth} {s : Bool}
     {typedArgs : List (MirTy × SymValV2)} {dstTy : MirTy} {argSv : SymValV2}
@@ -634,8 +842,881 @@ private theorem symEvalIntFromBytesArg?_sound (args : List Val)
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
       | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hArg
 
-/-- `symEvalCoreCallV2_sound` for every op but `.resultUnwrap`, stated
-against `execCoreCallOp`. -/
+/-- A returning outcome carries memory `m`; a panic or a fault carries no
+memory. -/
+@[expose] def coreOutcomeKeepsMemV2 (m : MemoryState) :
+    CoreCallOutcome → Prop
+  | .ok _ m' => m' = m
+  | .panicked => True
+  | .fault _ => True
+
+/-- `Index<Range<usize>>` and friends on a slice return the memory they are
+given. -/
+private theorem execSliceSubsliceOutcome_keepsMem (m : MemoryState)
+    (r i : Mutability) (elem : MirTy) (p : PtrVal)
+    (len : UInt64) (s e : Nat) :
+    coreOutcomeKeepsMemV2 m (execSliceSubsliceOutcome m r i elem p len s e) := by
+  unfold execSliceSubsliceOutcome
+  cases isSizedNoRefV2Ty elem with
+  | false => exact True.intro
+  | true =>
+    cases (Mutability.beq i .shared && Mutability.beq r .mut) with
+    | true => exact True.intro
+    | false =>
+      cases refValidInMem m i (.slice elem) (.slicePtr p len) with
+      | error k => exact True.intro
+      | ok u =>
+        cases (!Nat.ble s e || !Nat.ble e len.toNat) with
+        | true => exact True.intro
+        | false =>
+          cases layoutOfTyV2 elem with
+          | none => exact True.intro
+          | some lay =>
+            dsimp only
+            cases ptrAddInMem m lay.size p s with
+            | error k => exact True.intro
+            | ok p' => exact rfl
+
+/-- `Index<Range<usize>>` and friends on an array return the memory they are
+given. -/
+private theorem execArraySubsliceOutcome_keepsMem (m : MemoryState)
+    (r i : Mutability) (elem : MirTy) (len : Nat)
+    (p : PtrVal) (s e : Nat) :
+    coreOutcomeKeepsMemV2 m (execArraySubsliceOutcome m r i elem len p s e) := by
+  unfold execArraySubsliceOutcome
+  cases Nat.blt len (Nat.pow 2 64) with
+  | false => exact True.intro
+  | true => exact execSliceSubsliceOutcome_keepsMem m r i elem p _ s e
+
+/-- `Index<Range<usize>>` on a slice or array returns the memory it is given. -/
+private theorem sliceIndexRangeCall_keepsMem (m : MemoryState) (r : Mutability) (elem : MirTy)
+    (args : List (MirTy × Val)) (d : MirTy) :
+    coreOutcomeKeepsMemV2 m (execCoreContractOpOutcome m (.sliceIndexRange r elem) args d) := by
+  cases args with
+  | nil => exact True.intro
+  | cons a rest =>
+    cases a with
+    | mk ty v =>
+      cases ty with
+      | ref inMut inner =>
+        cases inner with
+        | slice inElem =>
+          cases v with
+          | slicePtr p len =>
+            cases rest with
+            | cons b rest2 =>
+              cases b with
+              | mk ty2 v2 =>
+                cases ty2 with
+                | range ri =>
+                  cases ri with
+                  | int w sg =>
+                    cases w with
+                    | isize =>
+                      cases sg with
+                      | false =>
+                        cases v2 with
+                        | range s0 e0 =>
+                          cases rest2 with
+                          | nil =>
+                            cases d with
+                            | ref outMut oi =>
+                              cases oi with
+                              | slice outElem =>
+                                dsimp only [execCoreContractOpOutcome]
+                                cases (!MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+                                    !Mutability.beq r outMut) with
+                                | true => exact True.intro
+                                | false => exact execSliceSubsliceOutcome_keepsMem m r inMut elem p len _ _
+                              | _ => exact True.intro
+                            | _ => exact True.intro
+                          | cons _ _ => exact True.intro
+                        | _ => exact True.intro
+                      | true => exact True.intro
+                    | _ => exact True.intro
+                  | _ => exact True.intro
+                | _ => exact True.intro
+            | nil => exact True.intro
+          | _ => exact True.intro
+        | array inElem alen =>
+          cases v with
+          | ptr p =>
+            cases rest with
+            | cons b rest2 =>
+              cases b with
+              | mk ty2 v2 =>
+                cases ty2 with
+                | range ri =>
+                  cases ri with
+                  | int w sg =>
+                    cases w with
+                    | isize =>
+                      cases sg with
+                      | false =>
+                        cases v2 with
+                        | range s0 e0 =>
+                          cases rest2 with
+                          | nil =>
+                            cases d with
+                            | ref outMut oi =>
+                              cases oi with
+                              | slice outElem =>
+                                dsimp only [execCoreContractOpOutcome]
+                                cases (!MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+                                    !Mutability.beq r outMut) with
+                                | true => exact True.intro
+                                | false => exact execArraySubsliceOutcome_keepsMem m r inMut elem alen p _ _
+                              | _ => exact True.intro
+                            | _ => exact True.intro
+                          | cons _ _ => exact True.intro
+                        | _ => exact True.intro
+                      | true => exact True.intro
+                    | _ => exact True.intro
+                  | _ => exact True.intro
+                | _ => exact True.intro
+            | nil => exact True.intro
+          | _ => exact True.intro
+        | _ => exact True.intro
+      | _ => exact True.intro
+
+/-- `Index<RangeFrom<usize>>` on a slice or array returns the memory it is
+given. -/
+private theorem sliceIndexRangeFromCall_keepsMem (m : MemoryState) (r : Mutability) (elem : MirTy)
+    (args : List (MirTy × Val)) (d : MirTy) :
+    coreOutcomeKeepsMemV2 m (execCoreContractOpOutcome m (.sliceIndexRangeFrom r elem) args d) := by
+  cases args with
+  | nil => exact True.intro
+  | cons a rest =>
+    cases a with
+    | mk ty v =>
+      cases ty with
+      | ref inMut inner =>
+        cases inner with
+        | slice inElem =>
+          cases v with
+          | slicePtr p len =>
+            cases rest with
+            | cons b rest2 =>
+              cases b with
+              | mk ty2 v2 =>
+                cases ty2 with
+                | rangeFrom ri =>
+                  cases ri with
+                  | int w sg =>
+                    cases w with
+                    | isize =>
+                      cases sg with
+                      | false =>
+                        cases v2 with
+                        | rangeFrom s0 =>
+                          cases rest2 with
+                          | nil =>
+                            cases d with
+                            | ref outMut oi =>
+                              cases oi with
+                              | slice outElem =>
+                                dsimp only [execCoreContractOpOutcome]
+                                cases (!MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+                                    !Mutability.beq r outMut) with
+                                | true => exact True.intro
+                                | false => exact execSliceSubsliceOutcome_keepsMem m r inMut elem p len _ _
+                              | _ => exact True.intro
+                            | _ => exact True.intro
+                          | cons _ _ => exact True.intro
+                        | _ => exact True.intro
+                      | true => exact True.intro
+                    | _ => exact True.intro
+                  | _ => exact True.intro
+                | _ => exact True.intro
+            | nil => exact True.intro
+          | _ => exact True.intro
+        | array inElem alen =>
+          cases v with
+          | ptr p =>
+            cases rest with
+            | cons b rest2 =>
+              cases b with
+              | mk ty2 v2 =>
+                cases ty2 with
+                | rangeFrom ri =>
+                  cases ri with
+                  | int w sg =>
+                    cases w with
+                    | isize =>
+                      cases sg with
+                      | false =>
+                        cases v2 with
+                        | rangeFrom s0 =>
+                          cases rest2 with
+                          | nil =>
+                            cases d with
+                            | ref outMut oi =>
+                              cases oi with
+                              | slice outElem =>
+                                dsimp only [execCoreContractOpOutcome]
+                                cases (!MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+                                    !Mutability.beq r outMut) with
+                                | true => exact True.intro
+                                | false => exact execArraySubsliceOutcome_keepsMem m r inMut elem alen p _ _
+                              | _ => exact True.intro
+                            | _ => exact True.intro
+                          | cons _ _ => exact True.intro
+                        | _ => exact True.intro
+                      | true => exact True.intro
+                    | _ => exact True.intro
+                  | _ => exact True.intro
+                | _ => exact True.intro
+            | nil => exact True.intro
+          | _ => exact True.intro
+        | _ => exact True.intro
+      | _ => exact True.intro
+
+/-- `Index<RangeTo<usize>>` on a slice or array returns the memory it is
+given. -/
+private theorem sliceIndexRangeToCall_keepsMem (m : MemoryState) (r : Mutability) (elem : MirTy)
+    (args : List (MirTy × Val)) (d : MirTy) :
+    coreOutcomeKeepsMemV2 m (execCoreContractOpOutcome m (.sliceIndexRangeTo r elem) args d) := by
+  cases args with
+  | nil => exact True.intro
+  | cons a rest =>
+    cases a with
+    | mk ty v =>
+      cases ty with
+      | ref inMut inner =>
+        cases inner with
+        | slice inElem =>
+          cases v with
+          | slicePtr p len =>
+            cases rest with
+            | cons b rest2 =>
+              cases b with
+              | mk ty2 v2 =>
+                cases ty2 with
+                | rangeTo ri =>
+                  cases ri with
+                  | int w sg =>
+                    cases w with
+                    | isize =>
+                      cases sg with
+                      | false =>
+                        cases v2 with
+                        | rangeTo e0 =>
+                          cases rest2 with
+                          | nil =>
+                            cases d with
+                            | ref outMut oi =>
+                              cases oi with
+                              | slice outElem =>
+                                dsimp only [execCoreContractOpOutcome]
+                                cases (!MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+                                    !Mutability.beq r outMut) with
+                                | true => exact True.intro
+                                | false => exact execSliceSubsliceOutcome_keepsMem m r inMut elem p len _ _
+                              | _ => exact True.intro
+                            | _ => exact True.intro
+                          | cons _ _ => exact True.intro
+                        | _ => exact True.intro
+                      | true => exact True.intro
+                    | _ => exact True.intro
+                  | _ => exact True.intro
+                | _ => exact True.intro
+            | nil => exact True.intro
+          | _ => exact True.intro
+        | array inElem alen =>
+          cases v with
+          | ptr p =>
+            cases rest with
+            | cons b rest2 =>
+              cases b with
+              | mk ty2 v2 =>
+                cases ty2 with
+                | rangeTo ri =>
+                  cases ri with
+                  | int w sg =>
+                    cases w with
+                    | isize =>
+                      cases sg with
+                      | false =>
+                        cases v2 with
+                        | rangeTo e0 =>
+                          cases rest2 with
+                          | nil =>
+                            cases d with
+                            | ref outMut oi =>
+                              cases oi with
+                              | slice outElem =>
+                                dsimp only [execCoreContractOpOutcome]
+                                cases (!MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+                                    !Mutability.beq r outMut) with
+                                | true => exact True.intro
+                                | false => exact execArraySubsliceOutcome_keepsMem m r inMut elem alen p _ _
+                              | _ => exact True.intro
+                            | _ => exact True.intro
+                          | cons _ _ => exact True.intro
+                        | _ => exact True.intro
+                      | true => exact True.intro
+                    | _ => exact True.intro
+                  | _ => exact True.intro
+                | _ => exact True.intro
+            | nil => exact True.intro
+          | _ => exact True.intro
+        | _ => exact True.intro
+      | _ => exact True.intro
+
+/-- `<[T]>::first_chunk` returns the memory it is given. -/
+private theorem sliceFirstChunkCall_keepsMem (m : MemoryState) (elem : MirTy) (n : Nat)
+    (args : List (MirTy × Val)) (d : MirTy) :
+    coreOutcomeKeepsMemV2 m (execSliceChunkCall m (.sliceFirstChunk elem n) args d) := by
+  cases args with
+  | nil => exact True.intro
+  | cons a rest =>
+    cases a with
+    | mk ty v =>
+      cases ty with
+      | ref mu inner =>
+        cases mu with
+        | «mut» => exact True.intro
+        | shared =>
+          cases inner with
+          | slice inElem =>
+            cases v with
+            | slicePtr p len =>
+              cases rest with
+              | cons _ _ => exact True.intro
+              | nil =>
+                cases d with
+                | option o =>
+                  cases o with
+                  | ref omu oi =>
+                    cases omu with
+                    | «mut» => exact True.intro
+                    | shared =>
+                      cases oi with
+                      | array outElem outN =>
+                        dsimp only [execSliceChunkCall]
+                        cases (!MirTy.beq elem inElem || !MirTy.beq elem outElem || !Nat.beq n outN) with
+                        | true => exact True.intro
+                        | false =>
+                          cases sliceChunkPrecheckV2 m elem n p len with
+                          | error k => exact True.intro
+                          | ok _ =>
+                            cases Nat.blt len.toNat n with
+                            | true => exact rfl
+                            | false => exact rfl
+                      | _ => exact True.intro
+                  | _ => exact True.intro
+                | _ => exact True.intro
+            | _ => exact True.intro
+          | _ => exact True.intro
+      | _ => exact True.intro
+
+/-- `<[T]>::last_chunk` returns the memory it is given. -/
+private theorem sliceLastChunkCall_keepsMem (m : MemoryState) (elem : MirTy) (n : Nat)
+    (args : List (MirTy × Val)) (d : MirTy) :
+    coreOutcomeKeepsMemV2 m (execSliceChunkCall m (.sliceLastChunk elem n) args d) := by
+  cases args with
+  | nil => exact True.intro
+  | cons a rest =>
+    cases a with
+    | mk ty v =>
+      cases ty with
+      | ref mu inner =>
+        cases mu with
+        | «mut» => exact True.intro
+        | shared =>
+          cases inner with
+          | slice inElem =>
+            cases v with
+            | slicePtr p len =>
+              cases rest with
+              | cons _ _ => exact True.intro
+              | nil =>
+                cases d with
+                | option o =>
+                  cases o with
+                  | ref omu oi =>
+                    cases omu with
+                    | «mut» => exact True.intro
+                    | shared =>
+                      cases oi with
+                      | array outElem outN =>
+                        dsimp only [execSliceChunkCall]
+                        cases (!MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+                            !Nat.beq n outN) with
+                        | true => exact True.intro
+                        | false =>
+                          cases sliceChunkPrecheckV2 m elem n p len with
+                          | error k => exact True.intro
+                          | ok elemSize =>
+                            cases Nat.blt len.toNat n with
+                            | true => exact rfl
+                            | false =>
+                              dsimp only
+                              cases ptrAddInMem m elemSize p (len.toNat - n) with
+                              | error k => exact True.intro
+                              | ok p' => exact rfl
+                      | _ => exact True.intro
+                  | _ => exact True.intro
+                | _ => exact True.intro
+            | _ => exact True.intro
+          | _ => exact True.intro
+      | _ => exact True.intro
+
+/-- `<[T]>::as_chunks` returns the memory it is given. -/
+private theorem sliceAsChunksCall_keepsMem (m : MemoryState) (elem : MirTy) (n : Nat)
+    (args : List (MirTy × Val)) (d : MirTy) :
+    coreOutcomeKeepsMemV2 m (execSliceChunkCall m (.sliceAsChunks elem n) args d) := by
+  cases args with
+  | nil => exact True.intro
+  | cons a rest =>
+    cases a with
+    | mk ty v =>
+      cases ty with
+      | ref mu inner =>
+        cases mu with
+        | «mut» => exact True.intro
+        | shared =>
+          cases inner with
+          | slice inElem =>
+            cases v with
+            | slicePtr p len =>
+              cases rest with
+              | cons _ _ => exact True.intro
+              | nil =>
+                cases d with
+                | tuple ts =>
+                  cases ts with
+                  | nil => exact True.intro
+                  | cons t1 ts1 =>
+                    cases t1 with
+                    | ref mu1 i1 =>
+                      cases mu1 with
+                      | «mut» => exact True.intro
+                      | shared =>
+                        cases i1 with
+                        | slice a1 =>
+                          cases a1 with
+                          | array chunkElem outN =>
+                            cases ts1 with
+                            | nil => exact True.intro
+                            | cons t2 ts2 =>
+                              cases t2 with
+                              | ref mu2 i2 =>
+                                cases mu2 with
+                                | «mut» => exact True.intro
+                                | shared =>
+                                  cases i2 with
+                                  | slice restElem =>
+                                    cases ts2 with
+                                    | cons _ _ => exact True.intro
+                                    | nil =>
+                                      dsimp only [execSliceChunkCall]
+                                      cases (!MirTy.beq elem inElem ||
+                                          !MirTy.beq elem chunkElem ||
+                                          !MirTy.beq elem restElem ||
+                                          !Nat.beq n outN) with
+                                      | true => exact True.intro
+                                      | false =>
+                                        cases sliceChunkPrecheckV2 m elem n p len with
+                                        | error k => exact True.intro
+                                        | ok elemSize =>
+                                          cases Nat.beq n 0 with
+                                          | true => exact True.intro
+                                          | false =>
+                                            dsimp only
+                                            cases ptrAddInMem m elemSize p
+                                                (Nat.div len.toNat n * n) with
+                                            | error k => exact True.intro
+                                            | ok p' => exact rfl
+                                  | _ => exact True.intro
+                              | _ => exact True.intro
+                          | _ => exact True.intro
+                        | _ => exact True.intro
+                    | _ => exact True.intro
+                | _ => exact True.intro
+            | _ => exact True.intro
+          | _ => exact True.intro
+      | _ => exact True.intro
+
+/-- `<&[T; N]>::try_from` on a slice returns the memory it is given. -/
+private theorem arrayRefTryFromSliceCall_keepsMem (m : MemoryState) (elem : MirTy) (n : Nat)
+    (args : List (MirTy × Val)) (d : MirTy) :
+    coreOutcomeKeepsMemV2 m (execSliceToArrayCall m (.arrayRefTryFromSlice elem n) args d) := by
+  cases args with
+  | nil => exact True.intro
+  | cons a rest =>
+    cases a with
+    | mk ty v =>
+      cases ty with
+      | ref mu inner =>
+        cases mu with
+        | «mut» => exact True.intro
+        | shared =>
+          cases inner with
+          | slice inElem =>
+            cases v with
+            | slicePtr p len =>
+              cases rest with
+              | cons _ _ => exact True.intro
+              | nil =>
+                cases d with
+                | adtEnum eid vs =>
+                  cases vs with
+                  | nil => exact True.intro
+                  | cons v0 vs1 =>
+                    cases v0 with
+                    | struct_ sid0 fs0 =>
+                      cases fs0 with
+                      | nil => exact True.intro
+                      | cons f0 fs0' =>
+                        cases f0 with
+                        | ref omu oi =>
+                          cases omu with
+                          | «mut» => exact True.intro
+                          | shared =>
+                            cases oi with
+                            | array okElem okN =>
+                              cases fs0' with
+                              | cons _ _ => exact True.intro
+                              | nil =>
+                                cases vs1 with
+                                | nil => exact True.intro
+                                | cons v1 vs2 =>
+                                  cases v1 with
+                                  | struct_ sid1 fs1 =>
+                                    cases fs1 with
+                                    | nil => exact True.intro
+                                    | cons errTy fs1' =>
+                                      cases fs1' with
+                                      | cons _ _ => exact True.intro
+                                      | nil =>
+                                        cases vs2 with
+                                        | cons _ _ => exact True.intro
+                                        | nil =>
+                                          dsimp only [execSliceToArrayCall]
+                                          cases (!MirTy.beq elem inElem ||
+                                              !MirTy.beq elem okElem ||
+                                              !Nat.beq n okN ||
+                                              !isTryFromSliceErrorTyV2 errTy) with
+                                          | true => exact True.intro
+                                          | false =>
+                                            cases sliceChunkPrecheckV2 m elem n p len with
+                                            | error k => exact True.intro
+                                            | ok _ =>
+                                              cases Nat.beq len.toNat n with
+                                              | true => exact rfl
+                                              | false => exact rfl
+                                  | _ => exact True.intro
+                            | _ => exact True.intro
+                        | _ => exact True.intro
+                    | _ => exact True.intro
+                | _ => exact True.intro
+            | _ => exact True.intro
+          | _ => exact True.intro
+      | _ => exact True.intro
+
+/-- `<[T; N]>::try_from` on a slice returns the memory it is given. -/
+private theorem arrayTryFromSliceCall_keepsMem (m : MemoryState) (elem : MirTy) (n : Nat)
+    (args : List (MirTy × Val)) (d : MirTy) :
+    coreOutcomeKeepsMemV2 m (execSliceToArrayCall m (.arrayTryFromSlice elem n) args d) := by
+  cases args with
+  | nil => exact True.intro
+  | cons a rest =>
+    cases a with
+    | mk ty v =>
+      cases ty with
+      | ref mu inner =>
+        cases mu with
+        | «mut» => exact True.intro
+        | shared =>
+          cases inner with
+          | slice inElem =>
+            cases v with
+            | slicePtr p len =>
+              cases rest with
+              | cons _ _ => exact True.intro
+              | nil =>
+                cases d with
+                | adtEnum eid vs =>
+                  cases vs with
+                  | nil => exact True.intro
+                  | cons v0 vs1 =>
+                    cases v0 with
+                    | struct_ sid0 fs0 =>
+                      cases fs0 with
+                      | nil => exact True.intro
+                      | cons f0 fs0' =>
+                        cases f0 with
+                        | array okElem okN =>
+                          cases fs0' with
+                          | cons _ _ => exact True.intro
+                          | nil =>
+                            cases vs1 with
+                            | nil => exact True.intro
+                            | cons v1 vs2 =>
+                              cases v1 with
+                              | struct_ sid1 fs1 =>
+                                cases fs1 with
+                                | nil => exact True.intro
+                                | cons errTy fs1' =>
+                                  cases fs1' with
+                                  | cons _ _ => exact True.intro
+                                  | nil =>
+                                    cases vs2 with
+                                    | cons _ _ => exact True.intro
+                                    | nil =>
+                                      dsimp only [execSliceToArrayCall]
+                                      cases (!MirTy.beq elem inElem ||
+                                          !MirTy.beq elem okElem ||
+                                          !Nat.beq n okN ||
+                                          !isTryFromSliceErrorTyV2 errTy ||
+                                          !isSupportedV2DataTy (.array elem n)) with
+                                      | true => exact True.intro
+                                      | false =>
+                                        cases sliceChunkPrecheckV2 m elem n p len with
+                                        | error k => exact True.intro
+                                        | ok _ =>
+                                          cases Nat.beq len.toNat n with
+                                          | false => exact rfl
+                                          | true =>
+                                            dsimp only
+                                            cases p.allocId with
+                                            | none =>
+                                              dsimp only
+                                              cases decodeValV2 profileV2TargetEndian (.array elem n) [] with
+                                              | error k => exact True.intro
+                                              | ok o =>
+                                                cases o with
+                                                | none => exact True.intro
+                                                | some arr =>
+                                                  dsimp only
+                                                  cases checkValV2 arr (.array elem n) with
+                                                  | false => exact True.intro
+                                                  | true => exact rfl
+                                            | some aid =>
+                                              dsimp only
+                                              cases loadIndirectV2 m (.array elem n) ⟨aid, p.offsetBytes.toNat⟩ with
+                                              | error k => exact True.intro
+                                              | ok o =>
+                                                cases o with
+                                                | none => exact True.intro
+                                                | some arr =>
+                                                  dsimp only
+                                                  cases checkValV2 arr (.array elem n) with
+                                                  | false => exact True.intro
+                                                  | true => exact rfl
+                              | _ => exact True.intro
+                        | _ => exact True.intro
+                    | _ => exact True.intro
+                | _ => exact True.intro
+            | _ => exact True.intro
+          | _ => exact True.intro
+      | _ => exact True.intro
+
+/-- A reference to a slice element, or `None`, comes with the memory it is
+given. -/
+private theorem sliceElemRefOutcomeV2_keepsMem (m : MemoryState) (elem : MirTy)
+    (p : PtrVal) (len : UInt64)
+    (i : Nat) : coreOutcomeKeepsMemV2 m (sliceElemRefOutcomeV2 m elem p len i) := by
+  unfold sliceElemRefOutcomeV2
+  cases isSizedNoRefV2Ty elem with
+  | false => exact True.intro
+  | true =>
+    cases layoutOfTyV2 elem with
+    | none => exact True.intro
+    | some lay =>
+      dsimp only
+      cases refValidInMem m .shared (.slice elem) (.slicePtr p len) with
+      | error k => exact True.intro
+      | ok u =>
+        cases Nat.blt i len.toNat with
+        | false => exact rfl
+        | true =>
+          dsimp only
+          cases ptrAddInMem m lay.size p i with
+          | error k => exact True.intro
+          | ok p' => exact rfl
+
+/-- `<[T]>::last` returns the memory it is given. -/
+private theorem sliceLastCall_keepsMem (m : MemoryState) (elem : MirTy)
+    (args : List (MirTy × Val)) (d : MirTy) :
+    coreOutcomeKeepsMemV2 m (execSliceElemRefCall m (.sliceLast elem) args d) := by
+  cases args with
+  | cons a rest =>
+    cases a with
+    | mk ty v =>
+      cases ty with
+      | ref mu inner =>
+        cases mu with
+        | shared =>
+          cases inner with
+          | slice inElem =>
+            cases v with
+            | slicePtr p len =>
+              cases rest with
+              | nil =>
+                cases d with
+                | option o =>
+                  cases o with
+                  | ref omu outElem =>
+                    cases omu with
+                    | shared =>
+                      dsimp only [execSliceElemRefCall]
+                      cases (!MirTy.beq elem inElem || !MirTy.beq elem outElem) with
+                      | true => exact True.intro
+                      | false => exact sliceElemRefOutcomeV2_keepsMem m elem p len _
+                    | «mut» => exact True.intro
+                  | _ => exact True.intro
+                | _ => exact True.intro
+              | cons _ _ => exact True.intro
+            | _ => exact True.intro
+          | _ => exact True.intro
+        | «mut» => exact True.intro
+      | _ => exact True.intro
+  | nil => exact True.intro
+
+/-- `<[T]>::get` returns the memory it is given. -/
+private theorem sliceGetCall_keepsMem (m : MemoryState) (elem : MirTy)
+    (args : List (MirTy × Val)) (d : MirTy) :
+    coreOutcomeKeepsMemV2 m (execSliceElemRefCall m (.sliceGet elem) args d) := by
+  cases args with
+  | cons a rest =>
+    cases a with
+    | mk ty v =>
+      cases ty with
+      | ref mu inner =>
+        cases mu with
+        | shared =>
+          cases inner with
+          | slice inElem =>
+            cases v with
+            | slicePtr p len =>
+              cases rest with
+              | cons b rest2 =>
+                cases b with
+                | mk ty2 v2 =>
+                  cases ty2 with
+                  | int w sg =>
+                    cases w with
+                    | isize =>
+                      cases sg with
+                      | false =>
+                        cases v2 with
+                        | scalar iSv =>
+                          cases rest2 with
+                          | nil =>
+                            cases d with
+                            | option o =>
+                              cases o with
+                              | ref omu outElem =>
+                                cases omu with
+                                | shared =>
+                                  dsimp only [execSliceElemRefCall]
+                                  cases (!MirTy.beq elem inElem || !MirTy.beq elem outElem) with
+                                  | true => exact True.intro
+                                  | false => exact sliceElemRefOutcomeV2_keepsMem m elem p len _
+                                | «mut» => exact True.intro
+                              | _ => exact True.intro
+                            | _ => exact True.intro
+                          | cons _ _ => exact True.intro
+                        | _ => exact True.intro
+                      | true => exact True.intro
+                    | _ => exact True.intro
+                  | _ => exact True.intro
+              | nil => exact True.intro
+            | _ => exact True.intro
+          | _ => exact True.intro
+        | «mut» => exact True.intro
+      | _ => exact True.intro
+  | nil => exact True.intro
+
+/-- Every call that `isSymPureCoreCallV2` admits returns the memory it is
+given. -/
+theorem execCoreCallOpWithMemOutcome_keepsMem (m : MemoryState)
+    (op : CoreCallOp) (args : List (MirTy × Val)) (d : MirTy)
+    (hP : isSymPureCoreCallV2 op = true) :
+    coreOutcomeKeepsMemV2 m (execCoreCallOpWithMemOutcome m op args d) := by
+  cases op with
+  | sliceIndexRange r e => exact sliceIndexRangeCall_keepsMem m r e args d
+  | sliceIndexRangeFrom r e => exact sliceIndexRangeFromCall_keepsMem m r e args d
+  | sliceIndexRangeTo r e => exact sliceIndexRangeToCall_keepsMem m r e args d
+  | sliceFirstChunk e n => exact sliceFirstChunkCall_keepsMem m e n args d
+  | sliceLastChunk e n => exact sliceLastChunkCall_keepsMem m e n args d
+  | sliceAsChunks e n => exact sliceAsChunksCall_keepsMem m e n args d
+  | arrayRefTryFromSlice e n => exact arrayRefTryFromSliceCall_keepsMem m e n args d
+  | arrayTryFromSlice e n => exact arrayTryFromSliceCall_keepsMem m e n args d
+  | sliceLast e => exact sliceLastCall_keepsMem m e args d
+  | sliceGet e => exact sliceGetCall_keepsMem m e args d
+  | _ => exact Bool.noConfusion hP
+
+/-- `zipArgTysVals` recovers a typed argument list from its types and its
+values. -/
+theorem zipArgTysVals_typed :
+    ∀ (typedVals : List (MirTy × Val)),
+      zipArgTysVals (typedVals.map Prod.fst) (argValues typedVals) =
+        some typedVals
+  | [] => rfl
+  | (t, v) :: rest => by
+    change (match zipArgTysVals (rest.map Prod.fst) (argValues rest) with
+      | some r => some ((t, v) :: r)
+      | none => none) = _
+    rw [zipArgTysVals_typed rest]
+
+/-- `symEvalCoreCallV2_sound` for the calls that evaluate to `.coreCallVal`
+(`isSymPureCoreCallV2`): the symbolic value is the trusted call's own result,
+and the call leaves memory unchanged
+(`execCoreCallOpWithMemOutcome_keepsMem`). -/
+private theorem symEvalCoreCallV2_pureCall_sound {args : List Val}
+    {base : MemoryState} {m : SymMemV2} {memState : MemoryState}
+    {op : CoreCallOp} {typedArgs : List (MirTy × SymValV2)} {dstTy : MirTy}
+    {resSv : SymValV2} {callObs : List SymObligationV2} {resVal : Val}
+    (hMem : m.evalFrom args base = some memState)
+    (hCore : symEvalCoreCallV2 m op typedArgs dstTy = some (resSv, callObs))
+    (hEv : resSv.evalFrom args base = some resVal)
+    (hP : isSymPureCoreCallV2 op = true) :
+    isSymSupportedCoreCallV2 op = true ∧
+    ∃ vs, evalSymValsV2From args base (typedArgs.map Prod.snd) = some vs ∧
+      ∀ typedVals,
+        argValues typedVals = vs →
+        typedVals.map Prod.fst = typedArgs.map Prod.fst →
+        execCoreCallOpWithMemOutcome memState op typedVals dstTy =
+          .ok resVal memState := by
+  have hRes : resSv = .coreCallVal m op (typedArgs.map Prod.fst)
+      (typedArgs.map Prod.snd) dstTy := by
+    cases op <;> first
+      | exact Bool.noConfusion hP
+      | (dsimp only [symEvalCoreCallV2] at hCore; cases hCore; rfl)
+  have hSup : isSymSupportedCoreCallV2 op = true := by
+    cases op <;> first | exact Bool.noConfusion hP | rfl
+  subst hRes
+  rw [SymValV2.evalFrom_coreCallVal, hMem] at hEv
+  dsimp only at hEv
+  cases hVs : evalSymValsV2From args base (typedArgs.map Prod.snd) with
+  | none => rw [hVs] at hEv; cases hEv
+  | some vs =>
+    rw [hVs] at hEv
+    dsimp only at hEv
+    refine ⟨hSup, vs, rfl, fun typedVals hArgVs hTys => ?_⟩
+    have hZip : zipArgTysVals (typedArgs.map Prod.fst) vs = some typedVals := by
+      rw [← hTys, ← hArgVs]; exact zipArgTysVals_typed typedVals
+    unfold valCoreCallMem? at hEv
+    rw [hZip] at hEv
+    dsimp only at hEv
+    have hKeep :=
+      execCoreCallOpWithMemOutcome_keepsMem memState op typedVals dstTy hP
+    cases hOut : execCoreCallOpWithMemOutcome memState op typedVals dstTy with
+    | ok v m' =>
+      rw [hOut] at hEv hKeep
+      injection hEv with hV
+      subst hV
+      change m' = memState at hKeep
+      subst hKeep
+      rfl
+    | panicked => rw [hOut] at hEv; cases hEv
+    | fault k => rw [hOut] at hEv; cases hEv
+
+/-- `symEvalCoreCallV2_sound` for every op but `.resultUnwrap` and those that
+`isSymPureCoreCallV2` admits, stated against `execCoreCallOp`. -/
 private theorem symEvalCoreCallV2_sound_pure {args : List Val}
     {base : MemoryState}
     {m : SymMemV2} {memState : MemoryState} {op : CoreCallOp}
@@ -645,7 +1726,8 @@ private theorem symEvalCoreCallV2_sound_pure {args : List Val}
     (hCore : symEvalCoreCallV2 m op typedArgs dstTy = some (resSv, callObs))
     (hObs : symObligationsHoldV2From args base callObs)
     (hEv : resSv.evalFrom args base = some resVal)
-    (hNU : isResultUnwrapOpV2 op = false) :
+    (hNU : isResultUnwrapOpV2 op = false)
+    (hNP : isSymPureCoreCallV2 op = false) :
     isSymSupportedCoreCallV2 op = true ∧
     ∃ vs, evalSymValsV2From args base (typedArgs.map Prod.snd) = some vs ∧
       ∀ typedVals,
@@ -1010,9 +2092,13 @@ private theorem symEvalCoreCallV2_sound_pure {args : List Val}
                     subst hV0; subst hT0
                     exact hExecOk
   | resultUnwrap _ _ => exact Bool.noConfusion hNU
+  | sliceIndexRange _ _ | sliceIndexRangeFrom _ _ | sliceIndexRangeTo _ _
+  | sliceFirstChunk _ _ | sliceLastChunk _ _ | sliceAsChunks _ _
+  | arrayRefTryFromSlice _ _ | arrayTryFromSlice _ _
+  | sliceLast _ | sliceGet _ => exact Bool.noConfusion hNP
   | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
-  | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
-  | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
+  | sliceGetUncheckedRange | sliceGetUncheckedIndex
+  | sliceIsEmpty _ | sliceSplitAt _ _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
   | numCheckedShl _ _ | numSaturatingAdd _ _ | numSaturatingSub _ _
@@ -1074,11 +2160,8 @@ private theorem symEvalCoreCallV2_sound_pure {args : List Val}
   | sliceFromRawParts _
   | sliceFromRawPartsMut _
   | usizeUncheckedSub | arrayEq _ _
-  | sliceFirstChunk _ _ | sliceLastChunk _ _ | sliceAsChunks _ _
-  | arrayRefTryFromSlice _ _ | arrayTryFromSlice _ _
   | rangeIntoIter _ | rangeNext _
-  | sliceIndexRangeTo _ _ | sliceAsChunksMut _ _ | sliceLast _
-  | sliceGet _ | sliceCopyFromSlice _
+  | sliceAsChunksMut _ _ | sliceCopyFromSlice _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
   | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
@@ -1261,21 +2344,25 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
         typedVals.map Prod.fst = typedArgs.map Prod.fst →
         execCoreCallOpWithMemOutcome memState op typedVals dstTy =
           .ok resVal memState := by
-  cases hNU : isResultUnwrapOpV2 op with
+  cases hPure : isSymPureCoreCallV2 op with
+  | true => exact symEvalCoreCallV2_pureCall_sound hMem hCore hEv hPure
   | false =>
-    let ⟨hK, vs, hVs, hX⟩ :=
-      symEvalCoreCallV2_sound_pure hMem hCore hObs hEv hNU
-    refine ⟨hK, vs, hVs, fun typedVals hA hT => ?_⟩
-    have hE := hX typedVals hA hT
-    cases op <;> first
-      | exact Bool.noConfusion hK
-      | exact Bool.noConfusion hNU
-      | (dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
-           execAllocCoreCallInfallible, execCoreCallWithMemOutcome]; rw [hE])
-  | true =>
-    cases op <;> first
-      | exact Bool.noConfusion hNU
-      | exact symEvalCoreCallV2_resultUnwrap_sound hMem hCore hObs hEv
+    cases hNU : isResultUnwrapOpV2 op with
+    | false =>
+      let ⟨hK, vs, hVs, hX⟩ :=
+        symEvalCoreCallV2_sound_pure hMem hCore hObs hEv hNU hPure
+      refine ⟨hK, vs, hVs, fun typedVals hA hT => ?_⟩
+      have hE := hX typedVals hA hT
+      cases op <;> first
+        | exact Bool.noConfusion hK
+        | exact Bool.noConfusion hNU
+        | exact Bool.noConfusion hPure
+        | (dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
+             execAllocCoreCallInfallible, execCoreCallWithMemOutcome]; rw [hE])
+    | true =>
+      cases op <;> first
+        | exact Bool.noConfusion hNU
+        | exact symEvalCoreCallV2_resultUnwrap_sound hMem hCore hObs hEv
 
 /-- Payload-enum (`.adtEnum`) `Option` core-call predicate matching
 `symEvalAdtOptionCoreCallV2` (`0` `_sparseCasesOn`). -/
@@ -2364,7 +3451,8 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
           | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _ | sliceLen _
           | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
           | discriminant _ _ _ | intFrom _ _ _ _ _
-          | intTryFrom _ _ _ _ _ _ | resultOkPayload _ => cases hCore
+          | intTryFrom _ _ _ _ _ _ | resultOkPayload _
+          | coreCallVal _ _ _ _ _ | rangeVal _ _ => cases hCore
         | bool | int _ _ | unit | never | char | str | ordering | enum _
         | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _
         | box _ | rangeTo _ | rangeFrom _ | range _ | option _

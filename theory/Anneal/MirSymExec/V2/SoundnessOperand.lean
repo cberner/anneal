@@ -311,6 +311,16 @@ theorem SymValV2.evalFrom_resultOkPayload (args : List Val)
       | some v => valResultOkPayload? v
       | none => none := rfl
 
+theorem SymValV2.evalFrom_rangeVal (args : List Val) (base : MemoryState)
+    (s e : SymValV2) :
+    (SymValV2.rangeVal s e).evalFrom args base =
+      match s.evalFrom args base with
+      | none => none
+      | some sv =>
+        match e.evalFrom args base with
+        | none => none
+        | some ev => valRangeUsize? sv ev := rfl
+
 theorem SymValV2.evalInMem_arg (args : List Val) (cm : CallerMemory) (idx : Nat) :
     (SymValV2.arg idx).evalInMem args cm = Trusted.MirSemantics.getElem? args idx := rfl
 
@@ -456,6 +466,16 @@ theorem SymValV2.evalInMem_resultOkPayload (args : List Val)
       match x.evalInMem args cm with
       | some v => valResultOkPayload? v
       | none => none := rfl
+
+theorem SymValV2.evalInMem_rangeVal (args : List Val) (cm : CallerMemory)
+    (s e : SymValV2) :
+    (SymValV2.rangeVal s e).evalInMem args cm =
+      match s.evalInMem args cm with
+      | none => none
+      | some sv =>
+        match e.evalInMem args cm with
+        | none => none
+        | some ev => valRangeUsize? sv ev := rfl
 
 theorem immediateOrPartial_of_concretize {args : List Val} {base : MemoryState}
     {sl : SymSlotV2} {c : LocalSlot}
@@ -942,7 +962,8 @@ private theorem mkProjField_nonAgg {idx : Nat} {sv : SymValV2}
   | array _ | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _ | sliceLen _
   | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
   | discriminant _ _ _ | intFrom _ _ _ _ _ | intTryFrom _ _ _ _ _ _
-  | resultOkPayload _ => rfl
+  | resultOkPayload _
+  | coreCallVal _ _ _ _ _ | rangeVal _ _ => rfl
 
 private theorem mkProjIndex_nonArray {len idx : Nat} {sv : SymValV2}
     (hNA : ∀ svs, sv ≠ .array svs) :
@@ -955,7 +976,8 @@ private theorem mkProjIndex_nonArray {len idx : Nat} {sv : SymValV2}
   | tuple _ | structVal _ _ | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _
   | sliceLen _ | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
   | discriminant _ _ _ | intFrom _ _ _ _ _ | intTryFrom _ _ _ _ _ _
-  | resultOkPayload _ => rfl
+  | resultOkPayload _
+  | coreCallVal _ _ _ _ _ | rangeVal _ _ => rfl
 
 private theorem symProjectValV2_eval_nonAgg (args : List Val) (base : MemoryState) :
     ∀ {ty leafTy : MirTy} {sv leafSv : SymValV2} {leafV : Val}
@@ -1159,7 +1181,8 @@ theorem symProjectValV2_sound (args : List Val) (base : MemoryState) :
                 | ptrAdd _ _ _ _ | load _ _ _ | ptrToPtr _ _ _ | sliceLen _
                 | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _
                 | discriminant _ _ _ | intFrom _ _ _ _ _
-                | intTryFrom _ _ _ _ _ _ | resultOkPayload _ =>
+                | intTryFrom _ _ _ _ _ _ | resultOkPayload _
+                | coreCallVal _ _ _ _ _ | rangeVal _ _ =>
                   rw [hSv] at hMk
                   cases hMk
                   let ⟨nt, ns, na⟩ := isNotAggSymVal_projField idx sv
@@ -1237,7 +1260,8 @@ theorem symProjectValV2_sound (args : List Val) (base : MemoryState) :
                 | sliceLen _ | sliceConstElemPtr _ _ _ _ _ _
                 | sliceDynElemPtr _ _ _ _ | discriminant _ _ _
                 | intFrom _ _ _ _ _ | intTryFrom _ _ _ _ _ _
-                | resultOkPayload _ =>
+                | resultOkPayload _
+                | coreCallVal _ _ _ _ _ | rangeVal _ _ =>
                   rw [hSv] at hMk
                   cases hMk
                   let ⟨nt, ns, na⟩ := isNotAggSymVal_projIndex n0 idx sv
@@ -2382,7 +2406,8 @@ theorem symEvalOperandWithTreesV2_sound {bodyLocals : List MirTy}
                                 | discriminant _ _ _
                                 | intFrom _ _ _ _ _
                                 | intTryFrom _ _ _ _ _ _
-                                | resultOkPayload _ => cases hAs
+                                | resultOkPayload _
+                                | coreCallVal _ _ _ _ _ | rangeVal _ _ => cases hAs
                               subst hSvEq
                               rw [SymValV2.evalFrom_tuple] at hEv0
                               cases hEvs : evalSymValsV2From args base svs with

@@ -17,11 +17,12 @@ public import Anneal.MirSymExec.V2.Canaries.MemoryAndStructs
 public import Anneal.MirSymExec.V2.Canaries.SwitchAndEnum
 public import Anneal.MirSymExec.V2.Canaries.PointersAndSlices
 public import Anneal.MirSymExec.V2.Canaries.LoopsAndCuts
+public import Anneal.MirSymExec.V2.Canaries.SliceToArray
 
 /-!
 # Canaries for `Anneal.MirSymExec.V2`
 
-Stability barrel re-exporting the seven `Anneal.MirSymExec.V2.Canaries.*`
+Stability barrel re-exporting the eight `Anneal.MirSymExec.V2.Canaries.*`
 modules so downstream consumers importing `Anneal.MirSymExec.V2.Canaries`
 preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
 
@@ -46,4 +47,8 @@ preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
 7. `Anneal.MirSymExec.V2.Canaries.LoopsAndCuts` — 64-local `BinTreeLocals`,
    `auto_cut_blocks`, modular countdown loop proof, mid-block `cutSites`, and
    `.zeroSized` constant evaluation (Canaries 14–15).
+8. `Anneal.MirSymExec.V2.Canaries.SliceToArray` — xxh3's `get_u64`, which
+   indexes a `&[u8]` by a `Range<usize>` built from `size_of::<u64>()`,
+   converts the subslice to `[u8; 8]` with `try_into().unwrap()`, and decodes
+   it with `u64::from_le_bytes` (Canary 20).
 -/

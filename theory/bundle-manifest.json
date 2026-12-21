@@ -308,6 +308,12 @@
       "path": "theory/Anneal/MirWp/V2Memory/Refs.lean"
     },
     {
+      "path": "theory/Anneal/MirWp/V2Memory/Unaligned.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/V2Memory/UnalignedTransfer.lean"
+    },
+    {
       "path": "theory/Anneal/MirWp/V2ReturnMem.lean"
     },
     {

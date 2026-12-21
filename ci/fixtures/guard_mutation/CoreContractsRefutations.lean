@@ -1604,6 +1604,202 @@ theorem refute_core_result_unwrap_array_ref_guards :
     unwrap refRefTy p = .fault .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-! ### More slice APIs -/
+
+/-- `sliceInitMem` with its allocation shared (read-only). -/
+private noncomputable def sliceSharedMem : MemoryState :=
+  { allocations := [{
+      allocId := 2
+      alignLog2 := 0
+      mutability := .shared
+      bytes := [.init 10 none, .init 20 none, .init 30 none, .init 40 none]
+      live := true
+    }], nextAllocId := 3 }
+
+/-- Guards `core_slice_index_range_to_end`, `core_array_index_range_to_end`,
+and `core_slice_index_range_to_mut`: `&d[..2]` on the four-byte slice, and on
+a `&[u8; 4]`, is the slice of its first two elements, `&d[..5]` panics, and a
+shared index op with a mutable destination is `.unsupported`. -/
+theorem refute_core_slice_index_range_to_guards :
+    let u8 : MirTy := .int .i8 false
+    let m := sliceInitMem
+    let p : PtrVal := ⟨some 2, 0, .isize⟩
+    let usz : MirTy := .int .isize false
+    let sliceArg : MirTy × Val := (.ref .shared (.slice u8), .slicePtr p 4)
+    let arrayArg : MirTy × Val := (.ref .shared (.array u8 4), .ptr p)
+    let upTo (k : UInt64) : MirTy × Val := (.rangeTo usz, .rangeTo k)
+    let sharedSlice : MirTy := .ref .shared (.slice u8)
+    execCoreContractOpOutcome m (.sliceIndexRangeTo .shared u8)
+      [sliceArg, upTo 2] sharedSlice = .ok (.slicePtr p 2) m ∧
+    execCoreContractOpOutcome m (.sliceIndexRangeTo .shared u8)
+      [sliceArg, upTo 5] sharedSlice = .panicked ∧
+    execCoreContractOpOutcome m (.sliceIndexRangeTo .shared u8)
+      [arrayArg, upTo 2] sharedSlice = .ok (.slicePtr p 2) m ∧
+    execCoreContractOpOutcome m (.sliceIndexRangeTo .shared u8)
+      [arrayArg, upTo 5] sharedSlice = .panicked ∧
+    execCoreContractOpOutcome m (.sliceIndexRangeTo .shared u8)
+      [sliceArg, upTo 2] (.ref .mut (.slice u8)) = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `core_slice_elem_ref_bound`, `core_slice_elem_ref_offset`,
+`core_slice_elem_ref_ref_valid`, `core_slice_last_index`, and
+`core_slice_get_index`: on the four-byte slice, `last` returns a reference to
+element 3 and `None` on an empty slice, `get(2)` returns a reference to
+element 2 and `get(4)` returns `None`, and a dangling slice faults
+`.undefined` even for an index out of range. -/
+theorem refute_core_slice_elem_ref_guards :
+    let u8 : MirTy := .int .i8 false
+    let usz : MirTy := .int .isize false
+    let m := sliceInitMem
+    let pAt (k : UInt64) : PtrVal := ⟨some 2, k, .isize⟩
+    let dangling : PtrVal := ⟨some 9, 0, .isize⟩
+    let arg : MirTy × Val := (.ref .shared (.slice u8), .slicePtr (pAt 0) 4)
+    let idx (k : Nat) : MirTy × Val :=
+      (usz, .scalar ⟨.isize, false, BitVec.ofNat 128 k⟩)
+    let dst : MirTy := .option (.ref .shared u8)
+    execCoreContractOpOutcome m (.sliceLast u8) [arg] dst =
+      .ok (.optionVal (some (.ptr (pAt 3)))) m ∧
+    execCoreContractOpOutcome m (.sliceLast u8)
+      [(.ref .shared (.slice u8), .slicePtr (pAt 0) 0)] dst =
+      .ok (.optionVal none) m ∧
+    execCoreContractOpOutcome m (.sliceGet u8) [arg, idx 2] dst =
+      .ok (.optionVal (some (.ptr (pAt 2)))) m ∧
+    execCoreContractOpOutcome m (.sliceGet u8) [arg, idx 4] dst =
+      .ok (.optionVal none) m ∧
+    execCoreContractOpOutcome m (.sliceGet u8)
+      [(.ref .shared (.slice u8), .slicePtr dangling 4), idx 9] dst =
+      .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `core_slice_elem_ref_elem_size`: on a slice of four `u16` elements,
+`get(1)` returns a reference two bytes into the slice. -/
+theorem refute_core_slice_elem_ref_elem_size :
+    let u16 : MirTy := .int .i16 false
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 2
+          alignLog2 := 1
+          mutability := .mut
+          bytes := [.init 1 none, .init 0 none, .init 2 none, .init 0 none,
+            .init 3 none, .init 0 none, .init 4 none, .init 0 none]
+          live := true
+        }], nextAllocId := 3 }
+    let pAt (k : UInt64) : PtrVal := ⟨some 2, k, .isize⟩
+    execCoreContractOpOutcome m (.sliceGet u16)
+      [(.ref .shared (.slice u16), .slicePtr (pAt 0) 4),
+       (.int .isize false, .scalar ⟨.isize, false, BitVec.ofNat 128 1⟩)]
+      (.option (.ref .shared u16)) =
+      .ok (.optionVal (some (.ptr (pAt 2)))) m :=
+  rfl
+
+/-- Guards `core_slice_elem_ref_sized_no_ref`, `core_slice_last_shared_arg`,
+`core_slice_last_elem_ty`, `core_slice_get_shared_arg`, and
+`core_slice_get_elem_ty`: `last` and `get` refuse an element type that is not
+sized ref-free data (here a one-byte struct, whose slice is valid), a mutable
+slice argument, and a destination element type that disagrees with the op. -/
+theorem refute_core_slice_elem_ref_fail_closed :
+    let u8 : MirTy := .int .i8 false
+    let s8 : MirTy := .struct_ ⟨5, 1, 0, [0]⟩ [u8]
+    let usz : MirTy := .int .isize false
+    let m := sliceInitMem
+    let p : PtrVal := ⟨some 2, 0, .isize⟩
+    let idx : MirTy × Val := (usz, .scalar ⟨.isize, false, BitVec.ofNat 128 1⟩)
+    let dst : MirTy := .option (.ref .shared u8)
+    let boolDst : MirTy := .option (.ref .shared .bool)
+    execCoreContractOpOutcome m (.sliceGet s8)
+      [(.ref .shared (.slice s8), .slicePtr p 4), idx]
+      (.option (.ref .shared s8)) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceLast u8)
+      [(.ref .mut (.slice u8), .slicePtr p 4)] dst = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceLast u8)
+      [(.ref .shared (.slice u8), .slicePtr p 4)] boolDst =
+      .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceGet u8)
+      [(.ref .mut (.slice u8), .slicePtr p 4), idx] dst = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceGet u8)
+      [(.ref .shared (.slice u8), .slicePtr p 4), idx] boolDst =
+      .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `core_slice_as_chunks_mut_mut_dst`,
+`core_slice_as_chunks_mut_rest_elem`, `core_slice_as_chunks_mut_len_ty`,
+`core_slice_as_chunks_mut_sized_no_ref`, and
+`core_slice_as_chunks_mut_ref_valid`: `as_chunks_mut::<3>` on the mutable
+four-byte slice returns one chunk and a one-element remainder three elements
+in, and refuses a shared remainder, a remainder element type or chunk length
+that disagrees with the op, and a struct element type even when the slice is
+dangling. A mutable slice into a shared allocation faults `.undefined`. -/
+theorem refute_core_slice_as_chunks_mut_guards :
+    let u8 : MirTy := .int .i8 false
+    let s8 : MirTy := .struct_ ⟨5, 1, 0, [0]⟩ [u8]
+    let pAt (k : UInt64) : PtrVal := ⟨some 2, k, .isize⟩
+    let dangling : PtrVal := ⟨some 9, 0, .isize⟩
+    let arg : List (MirTy × Val) := [(.ref .mut (.slice u8), .slicePtr (pAt 0) 4)]
+    let dst (e : MirTy) (n : Nat) (rest : MirTy) : MirTy :=
+      .tuple [.ref .mut (.slice (.array e n)), .ref .mut (.slice rest)]
+    execCoreContractOpOutcome sliceInitMem (.sliceAsChunksMut u8 3) arg
+      (dst u8 3 u8) =
+      .ok (.tuple [.slicePtr (pAt 0) 1, .slicePtr (pAt 3) 1]) sliceInitMem ∧
+    execCoreContractOpOutcome sliceInitMem (.sliceAsChunksMut u8 3) arg
+      (.tuple [.ref .mut (.slice (.array u8 3)), .ref .shared (.slice u8)]) =
+      .fault .unsupported ∧
+    execCoreContractOpOutcome sliceInitMem (.sliceAsChunksMut u8 3) arg
+      (dst u8 3 .bool) = .fault .unsupported ∧
+    execCoreContractOpOutcome sliceInitMem (.sliceAsChunksMut u8 3) arg
+      (dst u8 2 u8) = .fault .unsupported ∧
+    execCoreContractOpOutcome sliceInitMem (.sliceAsChunksMut s8 3)
+      [(.ref .mut (.slice s8), .slicePtr dangling 4)] (dst s8 3 s8) =
+      .fault .unsupported ∧
+    execCoreContractOpOutcome sliceSharedMem (.sliceAsChunksMut u8 3) arg
+      (dst u8 3 u8) = .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Live mutable 8-byte allocation with id `2` holding
+`[10, 20, 30, 40, 1, 2, 3, 4]`, or `bytes` in place of its first four. -/
+private noncomputable def sliceCopyMem (bytes : List UInt8) : MemoryState :=
+  sliceBytesMem ((bytes ++ [1, 2, 3, 4]).map (fun b => .init b none))
+
+/-- Guards `core_slice_copy_from_slice_len_check`,
+`core_slice_copy_from_slice_direction`, `core_slice_copy_from_slice_unit_dst`,
+`core_slice_copy_from_slice_sized_no_ref`, and
+`core_slice_copy_from_slice_src_valid`: copying the two bytes at offset 4
+into the two bytes at offset 0 writes `[1, 2]` there, a source of another
+length panics, and a destination type other than `()`, a struct element type
+(whose slices are valid), and a dangling source are refused. -/
+theorem refute_core_slice_copy_from_slice_guards :
+    let u8 : MirTy := .int .i8 false
+    let s8 : MirTy := .struct_ ⟨5, 1, 0, [0]⟩ [u8]
+    let m := sliceCopyMem [10, 20, 30, 40]
+    let pAt (k : UInt64) : PtrVal := ⟨some 2, k, .isize⟩
+    let dangling : PtrVal := ⟨some 9, 0, .isize⟩
+    let args (e : MirTy) (dp : PtrVal) (dlen : UInt64) (sp : PtrVal)
+        (slen : UInt64) : List (MirTy × Val) :=
+      [(.ref .mut (.slice e), .slicePtr dp dlen),
+       (.ref .shared (.slice e), .slicePtr sp slen)]
+    execCoreContractOpOutcome m (.sliceCopyFromSlice u8)
+      (args u8 (pAt 0) 2 (pAt 4) 2) .unit =
+      .ok .unit (sliceCopyMem [1, 2, 30, 40]) ∧
+    execCoreContractOpOutcome m (.sliceCopyFromSlice u8)
+      (args u8 (pAt 0) 2 (pAt 4) 3) .unit = .panicked ∧
+    execCoreContractOpOutcome m (.sliceCopyFromSlice u8)
+      (args u8 (pAt 0) 2 (pAt 4) 2) u8 = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceCopyFromSlice s8)
+      (args s8 (pAt 0) 2 (pAt 4) 2) .unit = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceCopyFromSlice u8)
+      (args u8 (pAt 0) 2 dangling 2) .unit = .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `core_slice_copy_from_slice_dst_mut`: a non-empty mutable
+destination slice into a shared allocation faults `.undefined` before the
+length check, so here it does not panic on a source of another length. -/
+theorem refute_core_slice_copy_from_slice_dst_mut :
+    let u8 : MirTy := .int .i8 false
+    execCoreContractOpOutcome sliceSharedMem (.sliceCopyFromSlice u8)
+      [(.ref .mut (.slice u8), .slicePtr ⟨some 2, 0, .isize⟩ 2),
+       (.ref .shared (.slice u8), .slicePtr ⟨some 2, 2, .isize⟩ 1)] .unit =
+      .fault .undefined :=
+  rfl
+
 /-! ### `for` loops over `Range<usize>` -/
 
 /-- Live mutable allocation with id `2`, aligned to 8, holding `bytes`. -/

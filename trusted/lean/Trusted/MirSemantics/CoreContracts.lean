@@ -315,15 +315,20 @@ noncomputable def execOverflowingArith (op : BinOp) (w : IntWidth) (s : Bool)
     | .ok (resSv, ovf) =>
       .ok (.tuple [.scalar resSv, .bool ovf], m)
 
-/-- Execute `core::ops::Index<Range<usize>>` or `Index<RangeFrom<usize>>` on
-`&[elem]` / `&mut [elem]` (`index_mut` shares the same bounds and panic
-behavior), returning `CoreCallOutcome` so out-of-bounds ranges return
-`.panicked`
-rather than `.fault`, matching `library/core/src/slice/index.rs:435-458,567-588`
-(`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+/-- Execute `core::ops::Index<Range<usize>>`, `Index<RangeFrom<usize>>`, or
+`Index<RangeTo<usize>>` on `&[elem]` / `&mut [elem]` (`index_mut` shares the
+same bounds and panic behavior), returning `CoreCallOutcome` so out-of-bounds
+ranges return `.panicked`
+rather than `.fault`, matching
+`library/core/src/slice/index.rs:435-458,528-535,567-588`
+(`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). A `..end`
+range is the range `0..end`:
 
 > "if let Some(new_len) = usize::checked_sub(self.end, self.start)
 >     && self.end <= slice.len()"
+> "fn index(self, slice: &[T]) -> &[T] {
+>     (0..self.end).index(slice)
+> }"
 > "if self.start > slice.len() {
 >     slice_index_fail(self.start, slice.len(), slice.len())
 > }" -/
@@ -348,7 +353,8 @@ noncomputable def execSliceSubsliceOutcome (m : MemoryState)
           | .error k => .fault k
           | .ok p' => .ok (.slicePtr p' (UInt64.ofNat (endOff - startOff))) m
 
-/-- Execute `core::ops::Index<Range<usize>>` or `Index<RangeFrom<usize>>` on
+/-- Execute `core::ops::Index<Range<usize>>`, `Index<RangeFrom<usize>>`, or
+`Index<RangeTo<usize>>` on
 `&[elem; len]` / `&mut [elem; len]` (`index_mut` shares the same bounds and
 panic behavior), returning `CoreCallOutcome` so out-of-bounds ranges return
 `.panicked`, matching `library/core/src/array/mod.rs:383-405` (`rust-lang/rust`
@@ -561,6 +567,136 @@ noncomputable def execSliceChunkCall (m : MemoryState) (op : CoreCallOp)
           | .ok p' =>
             .ok (.tuple [.slicePtr p (UInt64.ofNat chunks),
               .slicePtr p' (UInt64.ofNat (len.toNat - rounded))]) m
+  | _, _, _ => .fault .unsupported
+
+/-- Execute `<[elem]>::as_chunks_mut::<n>` (`.sliceAsChunksMut elem n`) on
+the mutable slice argument. After the same type checks as `.sliceAsChunks`,
+the slice reference must be valid for writes (`refValidInMem m .mut`). The
+call then computes its result as `.sliceAsChunks` on the same slice
+(`execSliceChunkCall`), since the two functions split a slice the same way
+and a reference value does not record its mutability, which only the types
+carry. So the result is the whole chunks and the remainder, two disjoint
+slices that keep the provenance of the argument, and `.panicked` is the safe
+panic when `n = 0`.
+`library/core/src/slice/mod.rs:1553-1563` (`rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+```rust
+pub const fn as_chunks_mut<const N: usize>(&mut self) -> (&mut [[T; N]], &mut [T]) {
+    assert!(N != 0, "chunk size must be non-zero");
+    let len_rounded_down = self.len() / N * N;
+    // SAFETY: The rounded-down value is always the same or smaller than the
+    // original length, and thus must be in-bounds of the slice.
+    let (multiple_of_n, remainder) = unsafe { self.split_at_mut_unchecked(len_rounded_down) };
+    // SAFETY: We already panicked for zero, and ensured by construction
+    // that the length of the subslice is a multiple of N.
+    let array_slice = unsafe { multiple_of_n.as_chunks_unchecked_mut() };
+    (array_slice, remainder)
+}
+```
+
+The destination type must be `(&mut [[elem; n]], &mut [elem])`; any other
+shape fails closed with `.unsupported`. -/
+noncomputable def execSliceAsChunksMutCall (m : MemoryState) (elem : MirTy)
+    (n : Nat) (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
+  match args, dstTy with
+  | [(.ref .mut (.slice inElem), .slicePtr p len)],
+      .tuple [.ref .mut (.slice (.array chunkElem outN)),
+        .ref .mut (.slice restElem)] =>
+    if !(MirTy.beq elem inElem && MirTy.beq elem chunkElem &&
+        MirTy.beq elem restElem && Nat.beq n outN) ||
+        !isSizedNoRefV2Ty elem then
+      .fault .unsupported
+    else
+      match refValidInMem m .mut (.slice elem) (.slicePtr p len) with
+      | .error k => .fault k
+      | .ok () =>
+        execSliceChunkCall m (.sliceAsChunks elem n)
+          [(.ref .shared (.slice elem), .slicePtr p len)]
+          (.tuple [.ref .shared (.slice (.array elem n)),
+            .ref .shared (.slice elem)])
+  | _, _ => .fault .unsupported
+
+/-- `Some` of a shared reference to element `i` of the valid shared slice
+`&[elem]` with data pointer `p` and `len` elements when `i < len`, and `None`
+otherwise. The reference keeps the provenance of the slice. `elem` must be
+sized ref-free data with a Profile v2 layout (`.unsupported` otherwise), and
+an invalid slice fails with the fault of `refValidInMem`. -/
+noncomputable def sliceElemRefOutcomeV2 (m : MemoryState) (elem : MirTy)
+    (p : PtrVal) (len : UInt64) (i : Nat) : CoreCallOutcome :=
+  if !isSizedNoRefV2Ty elem then
+    .fault .unsupported
+  else
+    match layoutOfTyV2 elem with
+    | none => .fault .unsupported
+    | some lay =>
+      match refValidInMem m .shared (.slice elem) (.slicePtr p len) with
+      | .error k => .fault k
+      | .ok () =>
+        if !Nat.blt i len.toNat then
+          .ok (.optionVal none) m
+        else
+          match ptrAddInMem m lay.size p i with
+          | .error k => .fault k
+          | .ok p' => .ok (.optionVal (some (.ptr p'))) m
+
+/-- Execute `<[elem]>::last` (`.sliceLast elem`) or `<[elem]>::get::<usize>`
+(`.sliceGet elem`) on the shared slice argument with `sliceElemRefOutcomeV2`:
+`last` returns `None` on an empty slice and otherwise a reference to element
+`len - 1`, and `get(i)` returns a reference to element `i` when `i < len` and
+otherwise `None`. Neither panics nor changes memory.
+`library/core/src/slice/mod.rs:281-283,572-577` and
+`library/core/src/slice/index.rs:218-225` (`rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+```rust
+pub const fn last(&self) -> Option<&T> {
+    if let [.., last] = self { Some(last) } else { None }
+}
+```
+
+```rust
+pub const fn get<I>(&self, index: I) -> Option<&I::Output>
+where
+    I: [const] SliceIndex<Self>,
+{
+    index.get(self)
+}
+```
+
+```rust
+fn get(self, slice: &[T]) -> Option<&T> {
+    if self < slice.len() {
+        // SAFETY: `self` is checked to be in bounds.
+        unsafe { Some(slice_get_unchecked(slice, self)) }
+    } else {
+        None
+    }
+}
+```
+
+The index of `get` must be a `usize` and the destination type
+`Option<&elem>` (`.option`); any other operation or shape fails closed with
+`.unsupported`. -/
+noncomputable def execSliceElemRefCall (m : MemoryState) (op : CoreCallOp)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
+  match op, args, dstTy with
+  | .sliceLast elem, [(.ref .shared (.slice inElem), .slicePtr p len)],
+      .option (.ref .shared outElem) =>
+    if !MirTy.beq elem inElem || !MirTy.beq elem outElem then
+      .fault .unsupported
+    else
+      -- On an empty slice, index `0` is out of range, so the result is `None`.
+      sliceElemRefOutcomeV2 m elem p len
+        (if Nat.beq len.toNat 0 then 0 else len.toNat - 1)
+  | .sliceGet elem,
+      [(.ref .shared (.slice inElem), .slicePtr p len),
+       (.int .isize false, .scalar iSv)],
+      .option (.ref .shared outElem) =>
+    if !MirTy.beq elem inElem || !MirTy.beq elem outElem then
+      .fault .unsupported
+    else
+      sliceElemRefOutcomeV2 m elem p len (truncateBits .isize iSv.bits).toNat
   | _, _, _ => .fault .unsupported
 
 /-- Execute the slice-to-array conversion
@@ -1133,6 +1269,79 @@ noncomputable def execPtrCopyNonoverlapping (m : MemoryState) (elem : MirTy)
                 | .error k => .error k
                 | .ok m' => .ok (.unit, m')
         | _, _ => .error .undefined
+
+/-- Execute `<[elem]>::copy_from_slice` (`.sliceCopyFromSlice elem`), which
+copies the shared slice `src` into the mutable slice `self`. Both slice
+references must be valid (`refValidInMem`, for writes on `self`) and `elem`
+sized ref-free data. Unequal lengths are the safe panic of
+`len_mismatch_fail` (`.panicked`), before any memory changes. Otherwise the
+call is `ptr::copy_nonoverlapping(src.as_ptr(), dest.as_mut_ptr(),
+dest.len())` (`execPtrCopyNonoverlapping`), which faults with `.undefined` on
+overlapping spans. The result is `()`.
+`library/core/src/slice/mod.rs:4321-4327,5563-5588` (`rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+```rust
+pub const fn copy_from_slice(&mut self, src: &[T])
+where
+    T: Copy,
+{
+    // SAFETY: `T` implements `Copy`.
+    unsafe { copy_from_slice_impl(self, src) }
+}
+```
+
+```rust
+const unsafe fn copy_from_slice_impl<T: Clone>(dest: &mut [T], src: &[T]) {
+    // The panic code path was put into a cold function to not bloat the
+    // call site.
+    #[cfg_attr(not(panic = "immediate-abort"), inline(never), cold)]
+    #[cfg_attr(panic = "immediate-abort", inline)]
+    #[track_caller]
+    const fn len_mismatch_fail(dst_len: usize, src_len: usize) -> ! {
+        const_panic!(
+            "copy_from_slice: source slice length does not match destination slice length",
+            "copy_from_slice: source slice length ({src_len}) does not match destination slice length ({dst_len})",
+            src_len: usize,
+            dst_len: usize,
+        )
+    }
+
+    if dest.len() != src.len() {
+        len_mismatch_fail(dest.len(), src.len());
+    }
+
+    // SAFETY: `self` is valid for `self.len()` elements by definition, and `src` was
+    // checked to have the same length. The slices cannot overlap because
+    // mutable references are exclusive.
+    unsafe {
+        ptr::copy_nonoverlapping(src.as_ptr(), dest.as_mut_ptr(), dest.len());
+    }
+}
+```
+
+Any other argument or destination shape fails closed with `.unsupported`. -/
+noncomputable def execSliceCopyFromSliceCall (m : MemoryState) (elem : MirTy)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
+  match args with
+  | [(.ref .mut (.slice dElem), .slicePtr dp dlen),
+     (.ref .shared (.slice sElem), .slicePtr sp slen)] =>
+    if !MirTy.beq elem dElem || !MirTy.beq elem sElem ||
+        !MirTy.beq dstTy .unit || !isSizedNoRefV2Ty elem then
+      .fault .unsupported
+    else
+      match refValidInMem m .mut (.slice elem) (.slicePtr dp dlen) with
+      | .error k => .fault k
+      | .ok () =>
+        match refValidInMem m .shared (.slice elem) (.slicePtr sp slen) with
+        | .error k => .fault k
+        | .ok () =>
+          if !Nat.beq dlen.toNat slen.toNat then
+            .panicked
+          else
+            CoreCallOutcome.ofExcept
+              (execPtrCopyNonoverlapping m elem sp dp dlen.toNat)
+  | _ => .fault .unsupported
 
 /-- Execute untyped byte-preserving `core::ptr::copy` (and
 `<*const T>::copy_to`, `<*mut T>::copy_to`, and `<*mut T>::copy_from` with
@@ -2093,8 +2302,9 @@ noncomputable def evalAtomicRmwIntVal (op : AtomicRmwBinOp) (w : IntWidth)
 
 /-- Execute a `CoreContracts` operation returning `CoreCallOutcome`, so the
 safe unconditional panics of `sliceIndexRange`, `sliceIndexRangeFrom`,
-`sliceSplitAt`, `sliceAsChunks` with chunk length `0`, `optionUnwrap` on
-`None`, `resultUnwrap` on `Err`, and
+`sliceIndexRangeTo`, `sliceSplitAt`, `sliceAsChunks` and `sliceAsChunksMut`
+with chunk length `0`, `sliceCopyFromSlice` on slices of unequal lengths,
+`optionUnwrap` on `None`, `resultUnwrap` on `Err`, and
 primitive integer `cmpClamp` when `min > max` return `.panicked`, while
 structural and UB errors return `.fault`.
 Every other operation lifts `execCoreContractOpInfallible` via
@@ -2183,6 +2393,28 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       else
         execArraySubsliceOutcome m reqMut inMut elem len p startOff.toNat len
     | _ => .fault .unsupported
+  | .sliceIndexRangeTo reqMut elem,
+      [(.ref inMut (.slice inElem), .slicePtr p len),
+       (.rangeTo (.int .isize false), .rangeTo endOff)] =>
+    match dstTy with
+    | .ref outMut (.slice outElem) =>
+      if !MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+          !Mutability.beq reqMut outMut then
+        .fault .unsupported
+      else
+        execSliceSubsliceOutcome m reqMut inMut elem p len 0 endOff.toNat
+    | _ => .fault .unsupported
+  | .sliceIndexRangeTo reqMut elem,
+      [(.ref inMut (.array inElem len), .ptr p),
+       (.rangeTo (.int .isize false), .rangeTo endOff)] =>
+    match dstTy with
+    | .ref outMut (.slice outElem) =>
+      if !MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+          !Mutability.beq reqMut outMut then
+        .fault .unsupported
+      else
+        execArraySubsliceOutcome m reqMut inMut elem len p 0 endOff.toNat
+    | _ => .fault .unsupported
   | .sliceSplitAt reqMut elem, args =>
     execSliceSplitAtCall m reqMut elem args dstTy
   | .optionUnwrap inner, [(.option inInner, .optionVal optV)] =>
@@ -2240,9 +2472,14 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       | _, _ => .fault .undefined
   | .sliceFirstChunk _ _, _ | .sliceLastChunk _ _, _ | .sliceAsChunks _ _, _ =>
     execSliceChunkCall m op args dstTy
+  | .sliceAsChunksMut elem n, _ => execSliceAsChunksMutCall m elem n args dstTy
+  | .sliceLast _, _ | .sliceGet _, _ => execSliceElemRefCall m op args dstTy
+  | .sliceCopyFromSlice elem, _ =>
+    execSliceCopyFromSliceCall m elem args dstTy
   | .arrayRefTryFromSlice _ _, _ | .arrayTryFromSlice _ _, _ =>
     execSliceToArrayCall m op args dstTy
   | .sliceIndexRange _ _, _ | .sliceIndexRangeFrom _ _, _
+  | .sliceIndexRangeTo _ _, _
   | .optionUnwrap _, _ | .cmpClamp _ _, _ | .resultUnwrap _ _, _ =>
     .fault .unsupported
   | _, _ =>

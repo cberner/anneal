@@ -1400,6 +1400,39 @@ noncomputable def rangeNextAccesses (elem : MirTy) :
     | _, _ => []
   | _ => []
 
+/-- Write of `<[elem]>::copy_from_slice` (`.sliceCopyFromSlice elem`): when
+the destination and source slices have the same length, the call writes the
+whole destination span. It also reads both spans, which `argRefValAccesses`
+reports. A length mismatch panics before any write, and an empty span
+writes nothing. -/
+noncomputable def sliceCopyFromSliceWrites (elem : MirTy) :
+    List (MirTy × Val) → List MemAccess
+  | [(.ref _ _, .slicePtr dp dlen), (.ref _ _, .slicePtr _ slen)] =>
+    match dp.allocId, layoutOfTyV2 elem with
+    | some aid, some lay =>
+      let tot := dlen.toNat * lay.size
+      if !Nat.beq dlen.toNat slen.toNat || Nat.beq tot 0 then []
+      else
+        [{ kind := .write, allocId := aid, offset := dp.offsetBytes.toNat
+           size := tot }]
+    | _, _ => []
+  | _ => []
+
+/-- Accesses of `.sliceIndexRangeTo`, `.sliceAsChunksMut`, `.sliceLast`,
+`.sliceGet`, and `.sliceCopyFromSlice`, which `nonAtomicCoreOpAccesses`
+reaches through its last arm. Each reads the slices it validates
+(`argRefValAccesses`), and `.sliceCopyFromSlice` also writes its destination
+(`sliceCopyFromSliceWrites`). Every other operation is `.unsupported`. -/
+noncomputable def sliceCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
+    (argVals : List (MirTy × Val)) : Except FaultKind (List MemAccess) :=
+  match op with
+  | .sliceIndexRangeTo _ _ | .sliceAsChunksMut _ _ | .sliceLast _
+  | .sliceGet _ =>
+    .ok (argRefValAccesses mem argVals)
+  | .sliceCopyFromSlice elem =>
+    .ok (argRefValAccesses mem argVals ++ sliceCopyFromSliceWrites elem argVals)
+  | _ => .error .unsupported
+
 noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
     (argVals : List (MirTy × Val)) : Except FaultKind (List MemAccess) :=
   match op, argVals with
@@ -1488,7 +1521,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .refIntPartialEq _ _ _, _ | .refIntOrdCmp _ _, _
   | .manuallyDropDeref _ _, _ | .strAsBytes, _ =>
     .ok (argRefValAccesses mem argVals)
-  | _, _ => .error .unsupported
+  | _, _ => sliceCoreOpAccesses mem op argVals
 
 noncomputable def stepAccessesV2 (p : Program) (body : Body) (frame : FrameState)
     (callerFrames : List FrameState) (mem : MemoryState) :

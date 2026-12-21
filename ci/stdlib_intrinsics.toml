@@ -2477,3 +2477,33 @@ lean_ctor = "rangeNext"
 rust_variant = "RangeNext"
 reason = "tier1_candidate"
 note = "Iterator::next for Range<usize> (compare, return start, advance start); candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceIndexRangeTo"
+rust_variant = "SliceIndexRangeTo"
+reason = "tier1_candidate"
+note = "Index<RangeTo<usize>> on slices and arrays (the range 0..end); candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceAsChunksMut"
+rust_variant = "SliceAsChunksMut"
+reason = "tier1_candidate"
+note = "core::slice::<impl [T]>::as_chunks_mut chunk split; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceLast"
+rust_variant = "SliceLast"
+reason = "tier1_candidate"
+note = "core::slice::<impl [T]>::last emptiness check and reborrow; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceGet"
+rust_variant = "SliceGet"
+reason = "tier1_candidate"
+note = "core::slice::<impl [T]>::get with a usize index (bounds check and reborrow); candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceCopyFromSlice"
+rust_variant = "SliceCopyFromSlice"
+reason = "tier1_candidate"
+note = "core::slice::<impl [T]>::copy_from_slice length check and copy_nonoverlapping; candidate for Tier-1 MIR lowering."

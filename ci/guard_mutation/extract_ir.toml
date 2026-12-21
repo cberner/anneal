@@ -1219,3 +1219,121 @@ replacement = """
                             | Self::FmtFormatter
                     ) && pointee.is_supported_v2_local()"""
 unit_test_name = "ir::tests::core_calls::range_loop_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_as_chunks_mut_arg_mut"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "as_chunks_mut requires a mutable slice argument"
+anchor = """
+                            CoreCallOp::SliceAsChunksMut { elem, len },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],"""
+replacement = """
+                            CoreCallOp::SliceAsChunksMut { elem, len },
+                            [Ty::Ref { mutability: _, pointee }],"""
+unit_test_name = "ir::tests::core_calls::more_slice_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_as_chunks_mut_dst"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "as_chunks_mut requires a pair of mutable chunk and element slices as destination"
+anchor = """
+        CoreCallOp::SliceAsChunksMut { .. } => {
+            let mutable =
+                |pointee: Ty| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) };
+            *dst == Ty::Tuple {"""
+replacement = """
+        CoreCallOp::SliceAsChunksMut { .. } => {
+            let mutable =
+                |pointee: Ty| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) };
+            true || *dst == Ty::Tuple {"""
+unit_test_name = "ir::tests::core_calls::more_slice_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_last_dst"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "last requires an Option of a shared element reference as destination"
+anchor = """
+                            && dst_ty
+                                == Ty::Option {
+                                    elem: Box::new(Ty::Ref {
+                                        mutability: Mutability::Shared,
+                                        pointee: Box::new(elem.clone()),
+                                    }),
+                                } => {}
+                        (
+                            CoreCallOp::SliceGet { elem },"""
+replacement = """
+                            && (true
+                                || dst_ty
+                                    == Ty::Option {
+                                        elem: Box::new(Ty::Ref {
+                                            mutability: Mutability::Shared,
+                                            pointee: Box::new(elem.clone()),
+                                        }),
+                                    }) => {}
+                        (
+                            CoreCallOp::SliceGet { elem },"""
+unit_test_name = "ir::tests::core_calls::more_slice_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_get_index_usize"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "get requires a usize index"
+anchor = """
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, idx_ty],
+                        ) if *idx_ty == usize_ty"""
+replacement = """
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, idx_ty],
+                        ) if (true || *idx_ty == usize_ty)"""
+unit_test_name = "ir::tests::core_calls::more_slice_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_copy_from_slice_dst_mut"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "copy_from_slice requires a mutable destination slice"
+anchor = """
+                                Ty::Ref { mutability: Mutability::Mut, pointee: dst_pt },"""
+replacement = """
+                                Ty::Ref { mutability: _, pointee: dst_pt },"""
+unit_test_name = "ir::tests::core_calls::more_slice_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_copy_from_slice_unit"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "copy_from_slice requires a unit destination"
+anchor = """
+                            && matches!(&**src_pt, Ty::Slice { elem: e } if **e == *elem)
+                            && dst_ty == Ty::Unit => {}"""
+replacement = """
+                            && matches!(&**src_pt, Ty::Slice { elem: e } if **e == *elem)
+                            && (true || dst_ty == Ty::Unit) => {}"""
+unit_test_name = "ir::tests::core_calls::more_slice_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_index_range_to_mutability"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Index<RangeTo> requires the receiver mutability to equal the op mutability"
+anchor = """
+                            && *in_mut == *mutability
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: *mutability,
+                                    pointee: Box::new(Ty::Slice { elem: Box::new(elem.clone()) }),
+                                } => {}
+                        (CoreCallOp::SliceIsEmpty { elem }, [Ty::Ref { pointee, .. }])"""
+replacement = """
+                            && (true || *in_mut == *mutability)
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: *mutability,
+                                    pointee: Box::new(Ty::Slice { elem: Box::new(elem.clone()) }),
+                                } => {}
+                        (CoreCallOp::SliceIsEmpty { elem }, [Ty::Ref { pointee, .. }])"""
+unit_test_name = "ir::tests::core_calls::more_slice_core_calls_validate"

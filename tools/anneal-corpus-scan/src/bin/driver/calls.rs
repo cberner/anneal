@@ -723,7 +723,18 @@ fn core_non_ptr_call_supported<'tcx>(
         }
         "core::slice::<impl [T]>::first_chunk"
         | "core::slice::<impl [T]>::last_chunk"
-        | "core::slice::<impl [T]>::as_chunks" => is_chunk_elem(tcx, ta(0)?).then_some((SL, false)),
+        | "core::slice::<impl [T]>::as_chunks"
+        | "core::slice::<impl [T]>::as_chunks_mut" => {
+            is_chunk_elem(tcx, ta(0)?).then_some((SL, false))
+        }
+        // Capture's `CoreCallOp::{SliceLast, SliceCopyFromSlice}`, and
+        // `CoreCallOp::SliceGet` for a `usize` index only.
+        "core::slice::<impl [T]>::last" | "core::slice::<impl [T]>::copy_from_slice" => {
+            is_sized_no_ref(tcx, ta(0)?, 0).then_some((SL, false))
+        }
+        "core::slice::<impl [T]>::get" => {
+            (is_usz(ta(1)?) && is_sized_no_ref(tcx, ta(0)?, 0)).then_some((SL, false))
+        }
         "core::slice::<impl [T]>::as_ptr" | "core::slice::<impl [T]>::as_mut_ptr" => {
             let elem = ta(0)?;
             let sized = tcx.layout_of(tenv.as_query_input(elem)).is_ok_and(|l| !l.is_unsized());
@@ -765,7 +776,7 @@ fn core_non_ptr_call_supported<'tcx>(
                 }
                 _ => false,
             };
-            (self_ok && is_range_usize(tcx, ta(1)?, false)).then_some((SL, false))
+            (self_ok && is_range_usize(tcx, ta(1)?, true)).then_some((SL, false))
         }
         "core::cmp::min"
         | "core::cmp::max"

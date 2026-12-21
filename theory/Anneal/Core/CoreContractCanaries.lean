@@ -21,6 +21,7 @@ public import Trusted
 public import Trusted.MirAst
 public import Trusted.MirModel
 public import Trusted.MirSemantics
+public import Trusted.Concurrency
 public import Anneal.MirWp
 public import Anneal.Core.BitValidity
 
@@ -3325,6 +3326,39 @@ theorem canary_rangeLoop_fail_closed :
       [(.range canaryU32Ty, .range 2 4)] (.range canaryU32Ty) =
       .fault .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-! ## `copy_from_slice` data-race footprint
+
+`<[T]>::copy_from_slice` is the only one of the slice calls that
+`sliceCoreOpAccesses` covers that writes memory. -/
+
+/-- The `(&mut [u8], &[u8])` arguments of `copy_from_slice` with a
+destination of `dlen` bytes at offset 4 of allocation 3 and a source of
+`slen` bytes at offset 0 of allocation 5. -/
+@[expose] def canaryCopyFromSliceArgs (dlen slen : UInt64) :
+    List (MirTy × Val) :=
+  [(.ref .mut (.slice canaryU8Ty), .slicePtr ⟨some 3, 4, .isize⟩ dlen),
+   (.ref .shared (.slice canaryU8Ty), .slicePtr ⟨some 5, 0, .isize⟩ slen)]
+
+/-- Canary: in any memory, the data-race footprint of `copy_from_slice` on
+two `&[u8]` spans of the same nonzero length is the reads of both argument
+references and a write of the whole destination span. A length mismatch,
+which panics, and an empty destination add no write. -/
+theorem canary_sliceCopyFromSlice_accesses (mem : MemoryState) :
+    Trusted.Concurrency.nonAtomicCoreOpAccesses mem
+        (.sliceCopyFromSlice canaryU8Ty) (canaryCopyFromSliceArgs 2 2) =
+      .ok (Trusted.Concurrency.argRefValAccesses mem
+          (canaryCopyFromSliceArgs 2 2) ++
+        [{ kind := .write, allocId := 3, offset := 4, size := 2 }]) ∧
+    Trusted.Concurrency.nonAtomicCoreOpAccesses mem
+        (.sliceCopyFromSlice canaryU8Ty) (canaryCopyFromSliceArgs 2 1) =
+      .ok (Trusted.Concurrency.argRefValAccesses mem
+          (canaryCopyFromSliceArgs 2 1) ++ []) ∧
+    Trusted.Concurrency.nonAtomicCoreOpAccesses mem
+        (.sliceCopyFromSlice canaryU8Ty) (canaryCopyFromSliceArgs 0 0) =
+      .ok (Trusted.Concurrency.argRefValAccesses mem
+          (canaryCopyFromSliceArgs 0 0) ++ []) :=
+  ⟨rfl, rfl, rfl⟩
 
 end Anneal.Core
 

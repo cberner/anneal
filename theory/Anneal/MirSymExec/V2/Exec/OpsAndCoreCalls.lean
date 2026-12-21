@@ -517,6 +517,8 @@ matching `projectValFieldV2`. -/
   | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
   | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _
   | .rangeIntoIter _ | .rangeNext _
+  | .sliceIndexRangeTo _ _ | .sliceAsChunksMut _ _ | .sliceLast _
+  | .sliceGet _ | .sliceCopyFromSlice _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
   | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut
@@ -725,6 +727,8 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
   | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _
   | .rangeIntoIter _ | .rangeNext _
+  | .sliceIndexRangeTo _ _ | .sliceAsChunksMut _ _ | .sliceLast _
+  | .sliceGet _ | .sliceCopyFromSlice _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
   | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut

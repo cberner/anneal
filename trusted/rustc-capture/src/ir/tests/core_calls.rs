@@ -4065,3 +4065,342 @@ fn range_loop_core_calls_validate() {
         assert!(mk(dst, args, op).is_err(), "range loop op must reject {label}");
     }
 }
+
+#[test]
+fn more_slice_core_calls_validate() {
+    let mk = |dst: Ty, args: Vec<Ty>, op: CoreCallOp| {
+        let mut locals = vec![dst];
+        let ops: Vec<_> = (1..=args.len() as u32).map(|i| Operand::Move { local: i }).collect();
+        locals.extend(args);
+        Body::try_new(
+            locals.len() - 1,
+            false,
+            locals,
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args: ops,
+                        dst: Place { local: 0, projection: vec![] },
+                        target: Some(1),
+                        unwind: UnwindAction::Unreachable,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            "test::more_slice_core_call".into(),
+        )
+    };
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let u16_ty = Ty::Int(IntTy { width: IntWidth::I16, signed: false });
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let isize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: true });
+    let shared =
+        |pointee: Ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+    let mutable = |pointee: Ty| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) };
+    let slice = |elem: Ty| Ty::Slice { elem: Box::new(elem) };
+    let array = |elem: Ty, len: usize| Ty::Array { elem: Box::new(elem), len };
+    let option = |elem: Ty| Ty::Option { elem: Box::new(elem) };
+    let range_to = |elem: Ty| Ty::RangeTo { elem: Box::new(elem) };
+    let range_from = |elem: Ty| Ty::RangeFrom { elem: Box::new(elem) };
+    let struct_u8 =
+        Ty::Struct(StructTy::try_new(7201, 1, 0, vec![0], vec![u8_ty.clone()]).unwrap());
+    assert!(!struct_u8.is_sized_no_ref());
+
+    let last = |elem: Ty| CoreCallOp::SliceLast { elem };
+    let get = |elem: Ty| CoreCallOp::SliceGet { elem };
+    let copy = |elem: Ty| CoreCallOp::SliceCopyFromSlice { elem };
+    let chunks_mut = |elem: Ty, len| CoreCallOp::SliceAsChunksMut { elem, len };
+    let to = |mutability, elem: Ty| CoreCallOp::SliceIndexRangeTo { mutability, elem };
+    let opt_ref = |elem: Ty| option(shared(elem));
+    let chunks_mut_dst = |elem: Ty, len| Ty::Tuple {
+        fields: vec![mutable(slice(array(elem.clone(), len))), mutable(slice(elem))],
+    };
+    let ok_cases = [
+        ("last", opt_ref(u8_ty.clone()), vec![shared(slice(u8_ty.clone()))], last(u8_ty.clone())),
+        (
+            "last_u16",
+            opt_ref(u16_ty.clone()),
+            vec![shared(slice(u16_ty.clone()))],
+            last(u16_ty.clone()),
+        ),
+        (
+            "get",
+            opt_ref(u8_ty.clone()),
+            vec![shared(slice(u8_ty.clone())), usize_ty.clone()],
+            get(u8_ty.clone()),
+        ),
+        (
+            "copy_from_slice",
+            Ty::Unit,
+            vec![mutable(slice(u8_ty.clone())), shared(slice(u8_ty.clone()))],
+            copy(u8_ty.clone()),
+        ),
+        (
+            "as_chunks_mut",
+            chunks_mut_dst(u8_ty.clone(), 8),
+            vec![mutable(slice(u8_ty.clone()))],
+            chunks_mut(u8_ty.clone(), 8),
+        ),
+        (
+            "as_chunks_mut_zero",
+            chunks_mut_dst(u8_ty.clone(), 0),
+            vec![mutable(slice(u8_ty.clone()))],
+            chunks_mut(u8_ty.clone(), 0),
+        ),
+        (
+            "range_to_shared",
+            shared(slice(u8_ty.clone())),
+            vec![shared(slice(u8_ty.clone())), range_to(usize_ty.clone())],
+            to(Mutability::Shared, u8_ty.clone()),
+        ),
+        (
+            "range_to_mut",
+            mutable(slice(u16_ty.clone())),
+            vec![mutable(slice(u16_ty.clone())), range_to(usize_ty.clone())],
+            to(Mutability::Mut, u16_ty.clone()),
+        ),
+        (
+            "range_to_array",
+            shared(slice(u8_ty.clone())),
+            vec![shared(array(u8_ty.clone(), 4)), range_to(usize_ty.clone())],
+            to(Mutability::Shared, u8_ty.clone()),
+        ),
+    ];
+    for (label, dst, args, op) in ok_cases {
+        assert!(mk(dst, args, op).is_ok(), "{label} must validate");
+    }
+    let huge = (isize::MAX as usize) / 2 + 1;
+    let bad_cases = [
+        // `last` and `get`: a shared slice of the op's sized ref-free
+        // element, a `usize` index, and an `Option<&elem>` result.
+        (
+            "last_mut_arg",
+            opt_ref(u8_ty.clone()),
+            vec![mutable(slice(u8_ty.clone()))],
+            last(u8_ty.clone()),
+        ),
+        (
+            "last_array_arg",
+            opt_ref(u8_ty.clone()),
+            vec![shared(array(u8_ty.clone(), 2))],
+            last(u8_ty.clone()),
+        ),
+        (
+            "last_elem_mismatch",
+            opt_ref(u8_ty.clone()),
+            vec![shared(slice(u16_ty.clone()))],
+            last(u8_ty.clone()),
+        ),
+        (
+            "last_dst_elem_mismatch",
+            opt_ref(u16_ty.clone()),
+            vec![shared(slice(u8_ty.clone()))],
+            last(u8_ty.clone()),
+        ),
+        (
+            "last_mut_dst",
+            option(mutable(u8_ty.clone())),
+            vec![shared(slice(u8_ty.clone()))],
+            last(u8_ty.clone()),
+        ),
+        (
+            "last_bare_dst",
+            shared(u8_ty.clone()),
+            vec![shared(slice(u8_ty.clone()))],
+            last(u8_ty.clone()),
+        ),
+        ("last_no_args", opt_ref(u8_ty.clone()), vec![], last(u8_ty.clone())),
+        (
+            "last_struct_elem",
+            opt_ref(struct_u8.clone()),
+            vec![shared(slice(struct_u8.clone()))],
+            last(struct_u8.clone()),
+        ),
+        (
+            "last_ref_elem",
+            opt_ref(shared(u8_ty.clone())),
+            vec![shared(slice(shared(u8_ty.clone())))],
+            last(shared(u8_ty.clone())),
+        ),
+        (
+            "get_no_index",
+            opt_ref(u8_ty.clone()),
+            vec![shared(slice(u8_ty.clone()))],
+            get(u8_ty.clone()),
+        ),
+        (
+            "get_signed_index",
+            opt_ref(u8_ty.clone()),
+            vec![shared(slice(u8_ty.clone())), isize_ty.clone()],
+            get(u8_ty.clone()),
+        ),
+        (
+            "get_range_index",
+            opt_ref(u8_ty.clone()),
+            vec![shared(slice(u8_ty.clone())), range_to(usize_ty.clone())],
+            get(u8_ty.clone()),
+        ),
+        (
+            "get_mut_arg",
+            opt_ref(u8_ty.clone()),
+            vec![mutable(slice(u8_ty.clone())), usize_ty.clone()],
+            get(u8_ty.clone()),
+        ),
+        (
+            "get_bare_dst",
+            shared(u8_ty.clone()),
+            vec![shared(slice(u8_ty.clone())), usize_ty.clone()],
+            get(u8_ty.clone()),
+        ),
+        // `copy_from_slice`: `&mut [elem]`, then `&[elem]`, returning `()`.
+        (
+            "copy_shared_dst_slice",
+            Ty::Unit,
+            vec![shared(slice(u8_ty.clone())), shared(slice(u8_ty.clone()))],
+            copy(u8_ty.clone()),
+        ),
+        (
+            "copy_mut_src_slice",
+            Ty::Unit,
+            vec![mutable(slice(u8_ty.clone())), mutable(slice(u8_ty.clone()))],
+            copy(u8_ty.clone()),
+        ),
+        (
+            "copy_swapped",
+            Ty::Unit,
+            vec![shared(slice(u8_ty.clone())), mutable(slice(u8_ty.clone()))],
+            copy(u8_ty.clone()),
+        ),
+        (
+            "copy_elem_mismatch",
+            Ty::Unit,
+            vec![mutable(slice(u8_ty.clone())), shared(slice(u16_ty.clone()))],
+            copy(u8_ty.clone()),
+        ),
+        (
+            "copy_array_dst",
+            Ty::Unit,
+            vec![mutable(array(u8_ty.clone(), 2)), shared(slice(u8_ty.clone()))],
+            copy(u8_ty.clone()),
+        ),
+        (
+            "copy_non_unit_dst",
+            u8_ty.clone(),
+            vec![mutable(slice(u8_ty.clone())), shared(slice(u8_ty.clone()))],
+            copy(u8_ty.clone()),
+        ),
+        ("copy_one_arg", Ty::Unit, vec![mutable(slice(u8_ty.clone()))], copy(u8_ty.clone())),
+        (
+            "copy_struct_elem",
+            Ty::Unit,
+            vec![mutable(slice(struct_u8.clone())), shared(slice(struct_u8.clone()))],
+            copy(struct_u8.clone()),
+        ),
+        // `as_chunks_mut`: a mutable slice and two mutable results.
+        (
+            "chunks_mut_shared_arg",
+            chunks_mut_dst(u8_ty.clone(), 8),
+            vec![shared(slice(u8_ty.clone()))],
+            chunks_mut(u8_ty.clone(), 8),
+        ),
+        (
+            "chunks_mut_shared_dst",
+            Ty::Tuple {
+                fields: vec![shared(slice(array(u8_ty.clone(), 8))), shared(slice(u8_ty.clone()))],
+            },
+            vec![mutable(slice(u8_ty.clone()))],
+            chunks_mut(u8_ty.clone(), 8),
+        ),
+        (
+            "chunks_mut_len_mismatch",
+            chunks_mut_dst(u8_ty.clone(), 4),
+            vec![mutable(slice(u8_ty.clone()))],
+            chunks_mut(u8_ty.clone(), 8),
+        ),
+        (
+            "chunks_mut_struct_elem",
+            chunks_mut_dst(struct_u8.clone(), 2),
+            vec![mutable(slice(struct_u8.clone()))],
+            chunks_mut(struct_u8.clone(), 2),
+        ),
+        (
+            "chunks_mut_huge_chunk",
+            chunks_mut_dst(u16_ty.clone(), huge),
+            vec![mutable(slice(u16_ty.clone()))],
+            chunks_mut(u16_ty.clone(), huge),
+        ),
+        // `Index<RangeTo<usize>>`: a `usize` bound, a receiver of the op's
+        // mutability, and a result of the same mutability.
+        (
+            "range_to_range_from_index",
+            shared(slice(u8_ty.clone())),
+            vec![shared(slice(u8_ty.clone())), range_from(usize_ty.clone())],
+            to(Mutability::Shared, u8_ty.clone()),
+        ),
+        (
+            "range_to_signed_bound",
+            shared(slice(u8_ty.clone())),
+            vec![shared(slice(u8_ty.clone())), range_to(isize_ty.clone())],
+            to(Mutability::Shared, u8_ty.clone()),
+        ),
+        (
+            "range_to_mutability_mismatch",
+            mutable(slice(u8_ty.clone())),
+            vec![shared(slice(u8_ty.clone())), range_to(usize_ty.clone())],
+            to(Mutability::Mut, u8_ty.clone()),
+        ),
+        (
+            "range_to_dst_mutability_mismatch",
+            shared(slice(u8_ty.clone())),
+            vec![mutable(slice(u8_ty.clone())), range_to(usize_ty.clone())],
+            to(Mutability::Mut, u8_ty.clone()),
+        ),
+        (
+            "range_to_struct_elem",
+            shared(slice(struct_u8.clone())),
+            vec![shared(slice(struct_u8.clone())), range_to(usize_ty.clone())],
+            to(Mutability::Shared, struct_u8.clone()),
+        ),
+    ];
+    for (label, dst, args, op) in bad_cases {
+        assert!(mk(dst, args, op).is_err(), "{label} must be rejected");
+    }
+
+    // `copy_from_slice` writes through its `&mut [T]` argument, so capture
+    // checks its operands with `check_move_disjoint`, as for `RangeNext`:
+    // a projected operand is refused.
+    let src_ref = shared(slice(u8_ty.clone()));
+    let err = Body::try_new(
+        2,
+        false,
+        vec![Ty::Unit, mutable(slice(u8_ty.clone())), Ty::Tuple { fields: vec![src_ref.clone()] }],
+        vec![
+            Block {
+                statements: vec![],
+                terminator: Terminator::CoreCall {
+                    op: copy(u8_ty.clone()),
+                    args: vec![
+                        Operand::Move { local: 1 },
+                        Operand::CopyPlace {
+                            place: Place {
+                                local: 2,
+                                projection: vec![PlaceElem::Field { index: 0, ty: src_ref }],
+                            },
+                        },
+                    ],
+                    dst: Place { local: 0, projection: vec![] },
+                    target: Some(1),
+                    unwind: UnwindAction::Unreachable,
+                },
+                cleanup: false,
+            },
+            Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+        ],
+        "test::copy_from_slice_projected".into(),
+    )
+    .expect_err("copy_from_slice: projected operand must be refused");
+    assert!(err.contains("unprojected locals or constants"), "unexpected error `{err}`");
+}

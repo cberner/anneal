@@ -704,15 +704,18 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 elem: ty(tcx, elem_ty)?,
             })
         }
-        // `<[T]>::{first_chunk, last_chunk, as_chunks}::<N>`, shared receivers
-        // only (the `_mut` variants resolve to other paths and stay refused):
+        // `<[T]>::{first_chunk, last_chunk, as_chunks}::<N>` on shared
+        // receivers, and `<[T]>::as_chunks_mut::<N>` on a mutable one (the
+        // other `_mut` variants resolve to other paths and stay refused):
         // `fn_args` is `[T, N]`, the impl's `T` and the method's `const N`.
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L327-L335
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L509-L517
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L1397-L1407
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L1553-L1563
         "core::slice::<impl [T]>::first_chunk"
         | "core::slice::<impl [T]>::last_chunk"
-        | "core::slice::<impl [T]>::as_chunks" => {
+        | "core::slice::<impl [T]>::as_chunks"
+        | "core::slice::<impl [T]>::as_chunks_mut" => {
             let [elem_arg, len_arg] = fn_args.as_slice() else {
                 return Err(format!("unexpected generic arguments {fn_args:?} in {path}"));
             };
@@ -732,9 +735,51 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 ir::CoreCallOp::SliceFirstChunk { elem, len }
             } else if path.ends_with("::last_chunk") {
                 ir::CoreCallOp::SliceLastChunk { elem, len }
+            } else if path.ends_with("::as_chunks_mut") {
+                ir::CoreCallOp::SliceAsChunksMut { elem, len }
             } else {
                 ir::CoreCallOp::SliceAsChunks { elem, len }
             })
+        }
+        // `<[T]>::last` and `<[T]>::copy_from_slice`: `fn_args` is `[T]`.
+        // Both offset or copy whole elements, so the modeled layout of `T`
+        // must agree with `rustc`'s.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L281-L283
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L4321-L4327
+        "core::slice::<impl [T]>::last" | "core::slice::<impl [T]>::copy_from_slice" => {
+            let [elem_arg] = fn_args.as_slice() else {
+                return Err(format!("unexpected generic arguments {fn_args:?} in {path}"));
+            };
+            let Some(elem_ty) = elem_arg.as_type() else {
+                return Err(format!("unexpected generic arguments {fn_args:?} in {path}"));
+            };
+            let elem = verify_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?;
+            Ok(if path.ends_with("::last") {
+                ir::CoreCallOp::SliceLast { elem }
+            } else {
+                ir::CoreCallOp::SliceCopyFromSlice { elem }
+            })
+        }
+        // `<[T]>::get::<I>` for `I = usize` only: `fn_args` is `[T, I]`, and
+        // `index.get(self)` then resolves to `<usize as SliceIndex<[T]>>::get`.
+        // The range indices resolve to other `SliceIndex` impls and stay
+        // refused.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L572-L577
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/index.rs#L218-L225
+        "core::slice::<impl [T]>::get" => {
+            let [elem_arg, idx_arg] = fn_args.as_slice() else {
+                return Err(format!("unexpected generic arguments {fn_args:?} in {path}"));
+            };
+            let (Some(elem_ty), Some(idx_ty)) = (elem_arg.as_type(), idx_arg.as_type()) else {
+                return Err(format!("unexpected generic arguments {fn_args:?} in {path}"));
+            };
+            if !matches!(idx_ty.kind(), ty::Uint(ty::UintTy::Usize)) {
+                return Err(format!(
+                    "unsupported {path} index type {idx_ty:?}: only `usize` is modeled"
+                ));
+            }
+            let elem = verify_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?;
+            Ok(ir::CoreCallOp::SliceGet { elem })
         }
         "core::slice::<impl [T]>::as_ptr" | "core::slice::<impl [T]>::as_mut_ptr" => {
             let elem_ty = fn_args
@@ -796,9 +841,15 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                     mutability,
                     elem: *elem,
                 }),
-                (s_ty, i_ty) => Err(format!(
-                    "unsupported {path} receiver/index types ({s_ty:?}, {i_ty:?})"
-                )),
+                (
+                    ir::Ty::Slice { elem } | ir::Ty::Array { elem, .. },
+                    ir::Ty::RangeTo { elem: idx_e },
+                ) if *idx_e == usize_ty => {
+                    Ok(ir::CoreCallOp::SliceIndexRangeTo { mutability, elem: *elem })
+                }
+                (s_ty, i_ty) => {
+                    Err(format!("unsupported {path} receiver/index types ({s_ty:?}, {i_ty:?})"))
+                }
             }
         }
         "core::cmp::min"

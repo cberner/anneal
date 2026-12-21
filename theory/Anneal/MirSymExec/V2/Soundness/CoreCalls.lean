@@ -195,6 +195,11 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .arrayTryFromSlice _ _ => false
   | .rangeIntoIter _ => false
   | .rangeNext _ => false
+  | .sliceIndexRangeTo _ _ => false
+  | .sliceAsChunksMut _ _ => false
+  | .sliceLast _ => false
+  | .sliceGet _ => false
+  | .sliceCopyFromSlice _ => false
   | .panicAbort => false
   | .vecNew _ => false
   | .vecWithCapacity _ => false
@@ -398,6 +403,11 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .arrayTryFromSlice _ _ => false
   | .rangeIntoIter _ => false
   | .rangeNext _ => false
+  | .sliceIndexRangeTo _ _ => false
+  | .sliceAsChunksMut _ _ => false
+  | .sliceLast _ => false
+  | .sliceGet _ => false
+  | .sliceCopyFromSlice _ => false
   | .panicAbort => false
   | .vecNew _ => false
   | .vecWithCapacity _ => false
@@ -1067,6 +1077,8 @@ private theorem symEvalCoreCallV2_sound_pure {args : List Val}
   | sliceFirstChunk _ _ | sliceLastChunk _ _ | sliceAsChunks _ _
   | arrayRefTryFromSlice _ _ | arrayTryFromSlice _ _
   | rangeIntoIter _ | rangeNext _
+  | sliceIndexRangeTo _ _ | sliceAsChunksMut _ _ | sliceLast _
+  | sliceGet _ | sliceCopyFromSlice _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
   | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
@@ -1403,6 +1415,11 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .arrayTryFromSlice _ _ => false
   | .rangeIntoIter _ => false
   | .rangeNext _ => false
+  | .sliceIndexRangeTo _ _ => false
+  | .sliceAsChunksMut _ _ => false
+  | .sliceLast _ => false
+  | .sliceGet _ => false
+  | .sliceCopyFromSlice _ => false
   | .panicAbort => false
   | .vecNew _ => false
   | .vecWithCapacity _ => false
@@ -2394,6 +2411,8 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceFirstChunk _ _ | sliceLastChunk _ _ | sliceAsChunks _ _
   | arrayRefTryFromSlice _ _ | arrayTryFromSlice _ _
   | rangeIntoIter _ | rangeNext _
+  | sliceIndexRangeTo _ _ | sliceAsChunksMut _ _ | sliceLast _
+  | sliceGet _ | sliceCopyFromSlice _
   | intToLeBytes _ _ | intFromLeBytes _ _ | intToBeBytes _ _
   | intFromBeBytes _ _ | intToNeBytes _ _ | intFromNeBytes _ _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush

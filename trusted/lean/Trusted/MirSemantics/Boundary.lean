@@ -657,7 +657,8 @@ noncomputable def stmtDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
 `CoreCallOp`. -/
 noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CoreCallOp → Bool
-  | .sliceIndexRange _ ty | .sliceIndexRangeFrom _ ty | .sliceIsEmpty ty
+  | .sliceIndexRange _ ty | .sliceIndexRangeFrom _ ty | .sliceIndexRangeTo _ ty
+  | .sliceIsEmpty ty
   | .sliceSplitAt _ ty
   | .memReplace ty
   | .memSizeOf ty
@@ -722,6 +723,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .arrayEq ty _ | .vecNew ty | .vecWithCapacity ty | .boxNew ty
   | .sliceFirstChunk ty _ | .sliceLastChunk ty _ | .sliceAsChunks ty _
   | .arrayRefTryFromSlice ty _ | .arrayTryFromSlice ty _
+  | .sliceAsChunksMut ty _ | .sliceLast ty | .sliceGet ty
+  | .sliceCopyFromSlice ty
   | .rangeIntoIter ty | .rangeNext ty
   | .partialEqNe ty | .scalarClone ty
   | .simdSplat ty | .simdFromArray ty | .simdToArray ty

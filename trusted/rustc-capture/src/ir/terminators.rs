@@ -194,6 +194,13 @@ pub enum CoreCallOp {
         mutability: Mutability,
         elem: Ty,
     },
+    /// `<[elem] as core::ops::Index<RangeTo<usize>>>::index` (or `IndexMut`,
+    /// or the `[elem; N]` impls), the subslice `&d[..end]`, which panics when
+    /// `end` exceeds the length.
+    SliceIndexRangeTo {
+        mutability: Mutability,
+        elem: Ty,
+    },
     SliceIsEmpty {
         elem: Ty,
     },
@@ -628,6 +635,30 @@ pub enum CoreCallOp {
     SliceAsChunks {
         elem: Ty,
         len: usize,
+    },
+    /// `<[elem]>::as_chunks_mut::<len>`, which takes `&mut [elem]` and
+    /// returns `(&mut [[elem; len]], &mut [elem])`, the mutable counterpart of
+    /// [`Self::SliceAsChunks`]. Panics when `len == 0`.
+    SliceAsChunksMut {
+        elem: Ty,
+        len: usize,
+    },
+    /// `<[elem]>::last`, which takes `&[elem]` and returns `Option<&elem>`:
+    /// `None` on an empty slice, else a reference to its last element.
+    SliceLast {
+        elem: Ty,
+    },
+    /// `<[elem]>::get::<usize>`, which takes `&[elem]` and an index `i` and
+    /// returns `Option<&elem>`: a reference to element `i` when `i` is in
+    /// bounds, else `None`.
+    SliceGet {
+        elem: Ty,
+    },
+    /// `<[elem]>::copy_from_slice`, which takes `&mut [elem]` and `&[elem]`,
+    /// copies the second into the first, and returns `()`. Panics when the
+    /// lengths differ.
+    SliceCopyFromSlice {
+        elem: Ty,
     },
     /// `<&[elem; len] as core::convert::TryFrom<&[elem]>>::try_from`, which
     /// takes `&[elem]` and returns
@@ -1185,6 +1216,7 @@ impl Terminator {
                     | CoreCallOp::BoxNew { pointee } => 1 + pointee.ast_nodes(),
                     CoreCallOp::SliceIndexRange { elem, .. }
                     | CoreCallOp::SliceIndexRangeFrom { elem, .. }
+                    | CoreCallOp::SliceIndexRangeTo { elem, .. }
                     | CoreCallOp::SliceIsEmpty { elem }
                     | CoreCallOp::SliceSplitAt { elem, .. }
                     | CoreCallOp::SliceAsPtr { elem }
@@ -1200,6 +1232,10 @@ impl Terminator {
                     | CoreCallOp::SliceFirstChunk { elem, .. }
                     | CoreCallOp::SliceLastChunk { elem, .. }
                     | CoreCallOp::SliceAsChunks { elem, .. }
+                    | CoreCallOp::SliceAsChunksMut { elem, .. }
+                    | CoreCallOp::SliceLast { elem }
+                    | CoreCallOp::SliceGet { elem }
+                    | CoreCallOp::SliceCopyFromSlice { elem }
                     | CoreCallOp::ArrayRefTryFromSlice { elem, .. }
                     | CoreCallOp::ArrayTryFromSlice { elem, .. }
                     | CoreCallOp::RangeIntoIter { elem }

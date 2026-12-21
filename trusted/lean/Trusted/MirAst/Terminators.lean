@@ -341,6 +341,16 @@ Every other external `Call` remains `.unsupported`.
   `<[elem; len] as TryFrom<&[elem]>>::try_from`, which return
   `Err(TryFromSliceError(()))` unless the slice has exactly `len` elements
   (`library/core/src/array/mod.rs:252-262,304-311`, same pin).
+- `.sliceAsChunksMut elem len` is `<[elem]>::as_chunks_mut::<len>` on a
+  mutable slice (`library/core/src/slice/mod.rs:1553-1563`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). `.sliceLast elem` and
+  `.sliceGet elem` are `<[elem]>::last` and `<[elem]>::get::<usize>` on a
+  shared slice, which return a reference to the last or the indexed element,
+  or `None` (`library/core/src/slice/mod.rs:281-283,572-577` and
+  `library/core/src/slice/index.rs:218-225`, same pin).
+  `.sliceCopyFromSlice elem` is `<[elem]>::copy_from_slice`, which panics
+  unless the two slices have the same length
+  (`library/core/src/slice/mod.rs:4321-4327,5563-5588`, same pin).
 - `.rangeIntoIter elem` and `.rangeNext elem` are the two calls of a `for`
   loop over `start..end`: `<Range<elem> as IntoIterator>::into_iter`, the
   blanket impl that returns its argument
@@ -351,7 +361,8 @@ Every other external `Call` remains `.unsupported`.
   (`library/core/src/iter/range.rs:897-908,980-986`, both at `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Profile v2 admits only
   `elem = usize`.
-- `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIsEmpty`, `.sliceSplitAt`,
+- `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIndexRangeTo`,
+  `.sliceIsEmpty`, `.sliceSplitAt`,
   `.numIsMultipleOf`, `.numNextMultipleOf`, `.numDivCeil`, `.numCheckedAdd`,
   `.numCheckedMul`, `.numCheckedSub`, `.numCheckedShl`, `.numSaturatingAdd`,
   `.numSaturatingSub`, `.numSaturatingMul`, `.numWrappingShl`,
@@ -473,6 +484,7 @@ inductive CoreCallOp where
   | sliceGetUncheckedIndex
   | sliceIndexRange (mutability : Mutability) (elem : MirTy)
   | sliceIndexRangeFrom (mutability : Mutability) (elem : MirTy)
+  | sliceIndexRangeTo (mutability : Mutability) (elem : MirTy)
   | sliceIsEmpty (elem : MirTy)
   | sliceSplitAt (mutability : Mutability) (elem : MirTy)
   | sliceAsPtr (elem : MirTy)
@@ -589,6 +601,10 @@ inductive CoreCallOp where
   | sliceFirstChunk (elem : MirTy) (len : Nat)
   | sliceLastChunk (elem : MirTy) (len : Nat)
   | sliceAsChunks (elem : MirTy) (len : Nat)
+  | sliceAsChunksMut (elem : MirTy) (len : Nat)
+  | sliceLast (elem : MirTy)
+  | sliceGet (elem : MirTy)
+  | sliceCopyFromSlice (elem : MirTy)
   | arrayRefTryFromSlice (elem : MirTy) (len : Nat)
   | arrayTryFromSlice (elem : MirTy) (len : Nat)
   | rangeIntoIter (elem : MirTy)

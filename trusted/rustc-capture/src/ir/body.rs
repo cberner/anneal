@@ -66,13 +66,15 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// Whether `dst` is the destination type of the slice-to-array op `op`
-/// (`SliceFirstChunk`, `SliceLastChunk`, `SliceAsChunks`,
+/// (`SliceFirstChunk`, `SliceLastChunk`, `SliceAsChunks`, `SliceAsChunksMut`,
 /// `ArrayRefTryFromSlice`, or `ArrayTryFromSlice`) with chunk type
 /// `[elem; len]`, matching the destination shapes that
-/// `Trusted.MirSemantics.execSliceChunkCall` and
+/// `Trusted.MirSemantics.execSliceChunkCall`,
+/// `Trusted.MirSemantics.execSliceAsChunksMutCall`, and
 /// `Trusted.MirSemantics.execSliceToArrayCall` accept. The chunk type must have
 /// a Profile v2 pointee layout of at most `isize::MAX` bytes, the bound that
-/// `Trusted.MirSemantics.sliceChunkPrecheckV2` checks.
+/// `Trusted.MirSemantics.sliceChunkPrecheckV2` checks (for `SliceAsChunksMut`
+/// through `execSliceChunkCall`).
 fn slice_to_array_dst_admitted(op: &CoreCallOp, elem: &Ty, len: usize, dst: &Ty) -> bool {
     let chunk = Ty::Array { elem: Box::new(elem.clone()), len };
     if !chunk.is_supported_v2_pointee()
@@ -90,6 +92,16 @@ fn slice_to_array_dst_admitted(op: &CoreCallOp, elem: &Ty, len: usize, dst: &Ty)
                 fields: vec![
                     shared(Ty::Slice { elem: Box::new(chunk) }),
                     shared(Ty::Slice { elem: Box::new(elem.clone()) }),
+                ],
+            }
+        }
+        CoreCallOp::SliceAsChunksMut { .. } => {
+            let mutable =
+                |pointee: Ty| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) };
+            *dst == Ty::Tuple {
+                fields: vec![
+                    mutable(Ty::Slice { elem: Box::new(chunk) }),
+                    mutable(Ty::Slice { elem: Box::new(elem.clone()) }),
                 ],
             }
         }
@@ -2706,6 +2718,60 @@ impl Body {
                         ) if elem.is_sized_no_ref()
                             && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
                             && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}
+                        // `Trusted.MirSemantics.execSliceAsChunksMutCall`: the
+                        // same checks on a mutable slice.
+                        (
+                            CoreCallOp::SliceAsChunksMut { elem, len },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if elem.is_sized_no_ref()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}
+                        // `Trusted.MirSemantics.execSliceElemRefCall`: a shared
+                        // slice of sized ref-free elements with a Profile v2
+                        // layout (and a `usize` index for `get`), returning
+                        // `Option<&elem>`.
+                        (
+                            CoreCallOp::SliceLast { elem },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if elem.is_sized_no_ref()
+                            && elem.v2_layout().is_some()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && dst_ty
+                                == Ty::Option {
+                                    elem: Box::new(Ty::Ref {
+                                        mutability: Mutability::Shared,
+                                        pointee: Box::new(elem.clone()),
+                                    }),
+                                } => {}
+                        (
+                            CoreCallOp::SliceGet { elem },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, idx_ty],
+                        ) if *idx_ty == usize_ty
+                            && elem.is_sized_no_ref()
+                            && elem.v2_layout().is_some()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && dst_ty
+                                == Ty::Option {
+                                    elem: Box::new(Ty::Ref {
+                                        mutability: Mutability::Shared,
+                                        pointee: Box::new(elem.clone()),
+                                    }),
+                                } => {}
+                        // `Trusted.MirSemantics.execSliceCopyFromSliceCall`:
+                        // a mutable destination slice and a shared source
+                        // slice of the same sized ref-free elements,
+                        // returning `()`.
+                        (
+                            CoreCallOp::SliceCopyFromSlice { elem },
+                            [
+                                Ty::Ref { mutability: Mutability::Mut, pointee: dst_pt },
+                                Ty::Ref { mutability: Mutability::Shared, pointee: src_pt },
+                            ],
+                        ) if elem.is_sized_no_ref()
+                            && elem.v2_layout().is_some()
+                            && matches!(&**dst_pt, Ty::Slice { elem: e } if **e == *elem)
+                            && matches!(&**src_pt, Ty::Slice { elem: e } if **e == *elem)
+                            && dst_ty == Ty::Unit => {}
                         (
                             CoreCallOp::ArrayEq { elem, len },
                             [Ty::Ref { pointee: pt1, .. }, Ty::Ref { pointee: pt2, .. }],
@@ -2740,6 +2806,27 @@ impl Body {
                                 Ty::Ref { mutability: in_mut, pointee },
                                 Ty::RangeFrom { elem: idx_ty },
                             ],
+                        ) if **idx_ty == usize_ty
+                            && elem.is_sized_no_ref()
+                            && (matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                                || matches!(
+                                    &**pointee,
+                                    Ty::Array { elem: e, .. }
+                                        if **e == *elem
+                                            && pointee.is_supported_v2_pointee()
+                                            && pointee
+                                                .v2_layout()
+                                                .is_some_and(|(sz, _)| sz <= isize::MAX as usize)
+                                ))
+                            && *in_mut == *mutability
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: *mutability,
+                                    pointee: Box::new(Ty::Slice { elem: Box::new(elem.clone()) }),
+                                } => {}
+                        (
+                            CoreCallOp::SliceIndexRangeTo { mutability, elem },
+                            [Ty::Ref { mutability: in_mut, pointee }, Ty::RangeTo { elem: idx_ty }],
                         ) if **idx_ty == usize_ty
                             && elem.is_sized_no_ref()
                             && (matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
@@ -3678,7 +3765,10 @@ impl Body {
                         CoreCallOp::MemSwap { .. }
                         | CoreCallOp::OptionTake { .. }
                         | CoreCallOp::MaybeUninitWrite { .. }
-                        | CoreCallOp::RangeNext { .. } => check_move_disjoint(args, dst.local)?,
+                        | CoreCallOp::RangeNext { .. }
+                        | CoreCallOp::SliceCopyFromSlice { .. } => {
+                            check_move_disjoint(args, dst.local)?
+                        }
                         CoreCallOp::ManuallyDropNew { ty }
                         | CoreCallOp::ManuallyDropIntoInner { ty } => {
                             if ty.has_heap_handle_v2()
@@ -4671,6 +4761,11 @@ impl Body {
                         | CoreCallOp::RangeNext { elem: ty }
                         | CoreCallOp::SliceIndexRange { elem: ty, .. }
                         | CoreCallOp::SliceIndexRangeFrom { elem: ty, .. }
+                        | CoreCallOp::SliceIndexRangeTo { elem: ty, .. }
+                        | CoreCallOp::SliceAsChunksMut { elem: ty, .. }
+                        | CoreCallOp::SliceLast { elem: ty }
+                        | CoreCallOp::SliceGet { elem: ty }
+                        | CoreCallOp::SliceCopyFromSlice { elem: ty }
                         | CoreCallOp::SliceIsEmpty { elem: ty }
                         | CoreCallOp::SliceSplitAt { elem: ty, .. }
                         | CoreCallOp::SliceAsPtr { elem: ty }

@@ -1766,7 +1766,8 @@ fn profile_v2_captures_slice_to_array_conversions() {
 fn profile_v2_refuses_unmodeled_slice_to_array_calls() {
     let refused_cases: &[(&str, &[u8], &str)] = &[
         // The `&mut [T]` sources resolve to other `TryFrom` impls and the
-        // `_mut` accessors to other paths, none of them modeled.
+        // `_mut` accessors other than `as_chunks_mut` to other paths, none
+        // of them modeled.
         (
             "try_into_from_mut_slice",
             b"pub fn selected(d: &mut [u8]) -> [u8; 2] { d.try_into().unwrap() }\n",
@@ -1787,11 +1788,6 @@ fn profile_v2_refuses_unmodeled_slice_to_array_calls() {
             "last_chunk_mut",
             b"pub fn selected(d: &mut [u8]) -> u8 { d.last_chunk_mut::<2>().unwrap()[0] }\n",
             "unsupported core/alloc call `core::slice::<impl [T]>::last_chunk_mut`",
-        ),
-        (
-            "as_chunks_mut",
-            b"pub fn selected(d: &mut [u8]) -> usize { d.as_chunks_mut::<2>().0.len() }\n",
-            "unsupported core/alloc call `core::slice::<impl [T]>::as_chunks_mut`",
         ),
         // `Result<&mut [T; N], _>` holds a mutable reference, which no
         // Profile v2 payload enum field may.
@@ -1827,6 +1823,146 @@ fn profile_v2_refuses_unmodeled_slice_to_array_calls() {
               pub struct P(pub u8);\n\
               pub fn selected(d: &[P]) -> u8 { d.first_chunk::<2>().unwrap()[0].0 }\n",
             "invalid CoreCall SliceFirstChunk",
+        ),
+    ];
+    for (name, source, expected) in refused_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure.to_string().contains(expected),
+            "{name}: expected {expected:?}, got {failure}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn profile_v2_captures_more_slice_apis() {
+    // `<[T]>::last`, `<[T]>::get::<usize>`, `&d[..n]` on slices and arrays
+    // through `Index` and `IndexMut`, `<[T]>::copy_from_slice`,
+    // `<[T]>::as_chunks_mut`, and the xxh3 `hash64_1to3` body, which reads
+    // `*data.last().unwrap()`.
+    let fixture = Capture::new(
+        b"pub fn a(d: &[u8]) -> u8 { *d.last().unwrap() }\n\
+          pub fn b(d: &[u8], i: usize) -> Option<&u8> { d.get(i) }\n\
+          pub fn c(d: &[u8], n: usize) -> &[u8] { &d[..n] }\n\
+          pub fn c_mut(d: &mut [u16], n: usize) -> &mut [u16] { &mut d[..n] }\n\
+          pub fn c_array(d: &[u32; 4], n: usize) -> &[u32] { &d[..n] }\n\
+          pub fn e(dst: &mut [u8], src: &[u8]) { dst.copy_from_slice(src) }\n\
+          pub fn f(d: &mut [u8]) -> usize { let (c, r) = d.as_chunks_mut::<8>(); c.len() ^ r.len() }\n\
+          pub fn words(d: &[u64]) -> u64 { match d.last() { Some(w) => *w, None => 0 } }\n\
+          pub fn hash64_1to3(data: &[u8], seed: u64) -> u64 {\n\
+              let x1 = u32::from(data[0]);\n\
+              let x2 = u32::from(data[data.len() >> 1]);\n\
+              let x3 = u32::from(*data.last().unwrap());\n\
+              let x4 = data.len() as u32;\n\
+              let combined = u64::from((x1 << 16) | (x2 << 24) | x3 | (x4 << 8));\n\
+              seed ^ combined\n\
+          }\n",
+    );
+    let out =
+        fixture.command().args(["--scope=crate", "--shard-min-bodies=100"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "the slice APIs should capture:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = fixture.lean_source();
+    let ty = |name: &str| match name {
+        "u8" => "(Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i8 false)",
+        "u16" => "(Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i16 false)",
+        "u32" => "(Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i32 false)",
+        "u64" => "(Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i64 false)",
+        _ => unreachable!(),
+    };
+    let op = |name: &str, elem: &str| format!("(Trusted.MirAst.CoreCallOp.{name} {})", ty(elem));
+    let range_to = |mutability: &str, elem: &str| {
+        format!(
+            "(Trusted.MirAst.CoreCallOp.sliceIndexRangeTo Trusted.MirAst.Mutability.{mutability} \
+             {})",
+            ty(elem)
+        )
+    };
+    for (needle, count) in [
+        (op("sliceLast", "u8"), 2),
+        (op("sliceLast", "u64"), 1),
+        (op("sliceGet", "u8"), 1),
+        (op("sliceCopyFromSlice", "u8"), 1),
+        (format!("(Trusted.MirAst.CoreCallOp.sliceAsChunksMut {} 8)", ty("u8")), 1),
+        (range_to("shared", "u8"), 1),
+        (range_to("mut", "u16"), 1),
+        (range_to("shared", "u32"), 1),
+    ] {
+        assert_eq!(lean.matches(&needle).count(), count, "{needle} in:\n{lean}");
+    }
+    for (name, expected) in [
+        ("sliceLast", 3),
+        ("sliceGet", 1),
+        ("sliceCopyFromSlice", 1),
+        ("sliceAsChunksMut", 1),
+        ("sliceIndexRangeTo", 3),
+    ] {
+        let total = lean.matches(&format!("Trusted.MirAst.CoreCallOp.{name} ")).count();
+        assert_eq!(total, expected, "{name} in:\n{lean}");
+    }
+    // `data.last().unwrap()` unwraps an `Option<&u8>`.
+    let unwrap_ref = format!(
+        "(Trusted.MirAst.CoreCallOp.optionUnwrap (Trusted.MirAst.MirTy.ref \
+         Trusted.MirAst.Mutability.shared {}))",
+        ty("u8")
+    );
+    assert_eq!(lean.matches(&unwrap_ref).count(), 2, "{lean}");
+}
+
+#[test]
+fn profile_v2_refuses_unmodeled_slice_apis() {
+    let refused_cases: &[(&str, &[u8], &str)] = &[
+        // `get` with a range index resolves to another `SliceIndex` impl.
+        (
+            "get_range",
+            b"pub fn selected(d: &[u8]) -> Option<&[u8]> { d.get(1..3) }\n",
+            "unsupported core::slice::<impl [T]>::get index type std::ops::Range<usize>: only `usize` is modeled",
+        ),
+        // The `_mut` accessors and `clone_from_slice` are other paths.
+        (
+            "get_mut",
+            b"pub fn selected(d: &mut [u8]) -> u8 { *d.get_mut(0).unwrap() }\n",
+            "unsupported core/alloc call `core::slice::<impl [T]>::get_mut`",
+        ),
+        (
+            "last_mut",
+            b"pub fn selected(d: &mut [u8]) -> u8 { *d.last_mut().unwrap() }\n",
+            "unsupported core/alloc call `core::slice::<impl [T]>::last_mut`",
+        ),
+        (
+            "clone_from_slice",
+            b"pub fn selected(d: &mut [u8], s: &[u8]) { d.clone_from_slice(s) }\n",
+            "unsupported core/alloc call `core::slice::<impl [T]>::clone_from_slice`",
+        ),
+        // `..=end` is a `RangeToInclusive`, which no index op models.
+        (
+            "range_to_inclusive",
+            b"pub fn selected(d: &[u8], n: usize) -> &[u8] { &d[..=n] }\n",
+            "unsupported core::ops::index::Index::index receiver/index types",
+        ),
+        // Slices of structs are not slices of sized ref-free scalar data.
+        (
+            "last_of_structs",
+            b"#[derive(Clone, Copy)]\n\
+              pub struct P(pub u8);\n\
+              pub fn selected(d: &[P]) -> u8 { d.last().unwrap().0 }\n",
+            "invalid CoreCall SliceLast",
+        ),
+        (
+            "copy_from_slice_of_structs",
+            b"#[derive(Clone, Copy)]\n\
+              pub struct P(pub u8);\n\
+              pub fn selected(d: &mut [P], s: &[P]) { d.copy_from_slice(s) }\n",
+            "invalid CoreCall SliceCopyFromSlice",
         ),
     ];
     for (name, source, expected) in refused_cases {

@@ -1147,6 +1147,11 @@ pub enum CoreCallOp {
         mutability: Mutability,
         elem: Ty,
     },
+    /// `<[T]>::index(RangeTo)`; captured, but not yet evaluated.
+    SliceIndexRangeTo {
+        mutability: Mutability,
+        elem: Ty,
+    },
     /// `<[T]>::is_empty`; captured, but not yet evaluated.
     SliceIsEmpty {
         elem: Ty,
@@ -1418,6 +1423,23 @@ pub enum CoreCallOp {
     SliceAsChunks {
         elem: Ty,
         len: u64,
+    },
+    /// `<[T]>::as_chunks_mut::<N>`; captured, but not yet evaluated.
+    SliceAsChunksMut {
+        elem: Ty,
+        len: u64,
+    },
+    /// `<[T]>::last`; captured, but not yet evaluated.
+    SliceLast {
+        elem: Ty,
+    },
+    /// `<[T]>::get::<usize>`; captured, but not yet evaluated.
+    SliceGet {
+        elem: Ty,
+    },
+    /// `<[T]>::copy_from_slice`; captured, but not yet evaluated.
+    SliceCopyFromSlice {
+        elem: Ty,
     },
     /// `<&[T; N] as TryFrom<&[T]>>::try_from` and the forwarding
     /// `TryInto::try_into`; captured, but not yet evaluated.

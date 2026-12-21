@@ -962,6 +962,7 @@ private theorem evalBinOp_eq_uint {w : IntWidth} {a b : ScalarVal}
     (hbW : b.width = w) (hbS : b.signed = false) :
     evalBinOp .eq (.scalar a) (.scalar b) =
       .ok (.bool (Nat.beq (uintVal a) (uintVal b))) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   cases a with
   | mk wa sa ba =>
     cases b with
@@ -2086,8 +2087,6 @@ private theorem leadingZeros_loop_runs (w : IntWidth) (cm : CallerMemory)
     · exact stdlib_switchInt_bool_ok rfl rfl rfl rfl
         (stdlib_evalPrimitiveOperandV2_copy_local rfl rfl rfl rfl) rfl
     -- bb4: return
-    unfold leadingZerosFrom
-    rw [Nat.add_zero]
     apply runsV2_done (out := .returned ⟨.scalar (mkUint .i32 acc), cm⟩)
     · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     · rfl
@@ -2220,7 +2219,9 @@ private theorem leadingZeros_loop_runs (w : IntWidth) (cm : CallerMemory)
             (by cases w <;> rfl) (by cases w <;> rfl))
           (stdlib_evalPrimitiveOperandV2_const_uint h1LtW) hBitEq)
         (stdlib_writePlaceDestV2_local_imm rfl rfl rfl) rfl
-    unfold leadingZerosFrom
+    have hStep : leadingZerosFrom (uintVal a) (k + 1) =
+        (if Nat.beq bit 1 then 0 else 1 + leadingZerosFrom (uintVal a) k) := rfl
+    rw [hStep]
     cases hIsOne : Nat.beq bit 1 with
     | true =>
       -- bit is 1 -> jump to bb4, return acc

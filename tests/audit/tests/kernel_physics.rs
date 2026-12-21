@@ -44,6 +44,9 @@ use anneal_testkit::toolchain::{default_lean_path, lean_prefix};
 ///
 /// - `funext` in `prop_em` is inherent: Diaconescu's argument needs function
 ///   extensionality.
+/// - Lean generates `layoutOfTyV2.eq_def` when the bundled
+///   `Anneal.Stdlib.Mem.layoutOfTyV2_aligned` proof unfolds the recursive
+///   layout function. The generated equation uses function extensionality.
 /// - `Nat.instLawfulBEq` reaches `Quot.sound` through its `LawfulBEq` proof;
 ///   the canary exercises `list_beq_iff` at `Nat`. Elsewhere,
 ///   `of_decide_eq_true` avoids it.
@@ -56,6 +59,7 @@ use anneal_testkit::toolchain::{default_lean_path, lean_prefix};
 /// and a pair that disappears must be removed here so that it cannot return.
 const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
     ("funext", "Anneal.ClassicalEm.prop_em"),
+    ("funext", "Trusted.MirSemantics.layoutOfTyV2.eq_def"),
     ("Nat.instLawfulBEq", "Anneal.InitLemmas.canary_list_beq_edge"),
 ];
 
@@ -169,7 +173,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   `bundled_theory_kernel_physics_ratchet`).
 /// - `517 -> 521`: Profile v2 diagnostic traversal adds four splitters
 ///   to `SymValV2.failureFrom` for invalid operands and memory accesses.
-const MAX_SPARSE_CASES_ON: usize = 521;
+/// - `521 -> 792`: the expanded manifest adds Stdlib, BitValidity, both
+///   BitVec bridges, Word, WordProof and XXH3. The bundled census reports
+///   271 additional splitters across the 33 new modules.
+const MAX_SPARSE_CASES_ON: usize = 792;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

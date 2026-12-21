@@ -1566,6 +1566,7 @@ theorem evalBinOp_div_unsigned_eq_udiv {w : IntWidth}
     evalBinOp .div (.scalar (bvToScalar w false x))
         (.scalar (bvToScalar w false y)) =
       .ok (.scalar (bvToScalar w false (Anneal.BitVec.udiv x y))) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   refine (if_bool_false (evalBinOp_header_eq w false)).trans ?_
   change evalArithOp .div w false
     (decodeScalar (bvToScalar w false x))
@@ -1608,6 +1609,7 @@ theorem evalBinOp_rem_unsigned_eq_urem {w : IntWidth}
     evalBinOp .rem (.scalar (bvToScalar w false x))
         (.scalar (bvToScalar w false y)) =
       .ok (.scalar (bvToScalar w false (Anneal.BitVecArith.urem x y))) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   refine (if_bool_false (evalBinOp_header_eq w false)).trans ?_
   change evalArithOp .rem w false
     (decodeScalar (bvToScalar w false x))
@@ -1965,6 +1967,7 @@ theorem evalBinOp_eq_eq (w : IntWidth) (s : Bool)
     evalBinOp .eq (.scalar (bvToScalar w s x))
         (.scalar (bvToScalar w s y)) =
       .ok (.bool (decide (x = y))) := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   refine (if_bool_false (evalBinOp_header_eq w s)).trans ?_
   cases Nat.decEq x.toNat y.toNat with
   | isTrue hEq =>
@@ -2229,6 +2232,7 @@ theorem evalBinOp_shlUnchecked_unsigned_eq (w wR : IntWidth)
         .ok (.scalar (bvToScalar w false (Anneal.BitVec.shl x y.toNat)))
       else
         .error .undefined := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   change evalShiftOp .shlUnchecked w false (decodeScalar (bvToScalar w false x))
     (decodeScalar (bvToScalar wR false y)) = _
   unfold evalShiftOp
@@ -2292,6 +2296,7 @@ theorem evalBinOp_shrUnchecked_unsigned_eq (w wR : IntWidth)
         .ok (.scalar (bvToScalar w false (Anneal.BitVec.ushr x y.toNat)))
       else
         .error .undefined := by
+  let _ : LawfulBEq Int := Anneal.InitLemmas.intLawfulBEq
   change evalShiftOp .shrUnchecked w false (decodeScalar (bvToScalar w false x))
     (decodeScalar (bvToScalar wR false y)) = _
   unfold evalShiftOp

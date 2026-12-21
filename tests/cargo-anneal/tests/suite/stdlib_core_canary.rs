@@ -455,7 +455,7 @@ fn verbatim_sysroot_core_utf8_is_cont_byte_verify_e2e() {
 // `google/zerocopy` item) linking sysroot `core` and verifying
 // `core::slice::<impl [T]>::is_empty` (via trusted `CoreCallOp.sliceIsEmpty`)
 // alongside `core::cmp::Ordering::{Equal, Greater}` in Profile v2, independent
-// of the unbundled zero-`CoreCallOp` models in `Anneal.Stdlib.{Slice,Convert}`.
+// of the zero-`CoreCallOp` models in `Anneal.Stdlib.{Slice,Convert}`.
 const ZEROCOPY_SLICE_ORD_SOURCE: &str = r#"#![no_std]
 
 use core::cmp::Ordering;
@@ -677,7 +677,7 @@ fn zerocopy_style_slice_and_ordering_verify_e2e() {
 // verbatim `google/zerocopy` item) linking sysroot `core` and `alloc` and
 // verifying `core::mem::size_of::<u64>()` (via trusted `CoreCallOp.memSizeOf`)
 // alongside `alloc::vec::Vec::<u8>::new()` (via trusted `CoreCallOp.vecNew`) in
-// Profile v2, independent of the unbundled modules `Anneal.Stdlib.{Mem,Alloc}`.
+// Profile v2. The proof imports the packaged memory and BitVec libraries.
 const ZEROCOPY_MEM_ALLOC_SOURCE: &str = r#"#![no_std]
 extern crate alloc;
 
@@ -832,7 +832,12 @@ fn zerocopy_style_mem_alloc_verify_e2e() {
         &format!("{ZEROCOPY_MEM_ALLOC_SPEC_DECLS}\n\nend"),
     );
     let proof = lean_module_source(
-        "public import Expected\nimport Anneal.MirWp.V2Memory\nimport Anneal.MirWp.V2ReturnMem\nimport Anneal.MirWp.V2StepShield",
+        "public import Expected\n\
+         import Anneal.MirWp.V2Memory\n\
+         import Anneal.MirWp.V2ReturnMem\n\
+         import Anneal.MirWp.V2StepShield\n\
+         import Anneal.Stdlib.Mem\n\
+         import Anneal.Core.BitVecMirBridge",
         ZEROCOPY_MEM_ALLOC_PROOF_DECLS,
     );
     let staged = stage_work_files(

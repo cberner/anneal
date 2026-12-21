@@ -68,6 +68,15 @@
       "path": "theory/Anneal/ConjunctiveWp/Wlp.lean"
     },
     {
+      "path": "theory/Anneal/Core/BitValidity.lean"
+    },
+    {
+      "path": "theory/Anneal/Core/BitVecMirBridge.lean"
+    },
+    {
+      "path": "theory/Anneal/Core/BitVecMirBridgeExt.lean"
+    },
+    {
       "path": "theory/Anneal/Core/BlockTree.lean"
     },
     {
@@ -353,6 +362,87 @@
       "path": "theory/Anneal/SpineForce.lean"
     },
     {
+      "path": "theory/Anneal/Stdlib.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Alloc.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Array.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Char.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Clone.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Cmp.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Common.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Convert.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Default.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Mem.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/NonZero.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Num.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/NumAlign.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/NumBytes.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Option.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Ord.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Ptr.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Range.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Result.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/SignedChecked.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/SignedOverflow.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/SignedSaturating.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Slice.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/SliceExt.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Str.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/SysrootNum.lean"
+    },
+    {
+      "path": "theory/Anneal/Stdlib/Try.lean"
+    },
+    {
       "path": "theory/Anneal/VecBytesV2.lean"
     },
     {
@@ -365,7 +455,16 @@
       "path": "theory/Anneal/WlpStepV2.lean"
     },
     {
+      "path": "theory/Anneal/Word.lean"
+    },
+    {
+      "path": "theory/Anneal/WordProof.lean"
+    },
+    {
       "path": "theory/Anneal/Wp.lean"
+    },
+    {
+      "path": "theory/Anneal/XXH3.lean"
     }
   ]
 }

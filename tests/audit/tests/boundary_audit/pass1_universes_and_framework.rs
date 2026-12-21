@@ -401,8 +401,9 @@ fn parse_lean_header_imports_for_test(source: &str) -> Vec<String> {
 
 /// Ensures `theory/Anneal.lean` is absent, all four domain umbrellas
 /// (`Anneal.{Scalar,Wp,PureLift,Simd}`) exist in `theory/`,
-/// `theory/bundle-manifest.json` includes `Scalar` and `Wp`, excludes
-/// `*Canaries*`, and is transitively closed under `Anneal.*` header imports,
+/// `theory/bundle-manifest.json` includes `Scalar`, `Wp`, the standard library
+/// and both BitVec bridges, excludes `*Canaries*`, and is transitively closed
+/// under `Anneal.*` header imports,
 /// `Anneal.Scalar`'s closure stays free of `Trusted.*`, `MirWp*`, `LoopInv`,
 /// `ClassicalEm`, and `BitTrieLrat`, zero non-canary `theory/` modules import
 /// `*Canaries*`, and `scan_lean_tree` still discovers all decoupled
@@ -443,6 +444,23 @@ fn theory_umbrella_and_manifest_exclude_canaries_and_match() {
             theory_modules.contains_key(domain_umbrella),
             "expected domain umbrella {domain_umbrella} in theory/"
         );
+    }
+
+    for module in theory_modules
+        .keys()
+        .filter(|name| name.starts_with("Anneal.Stdlib.") && !name.contains("Canaries"))
+        .map(String::as_str)
+        .chain([
+            "Anneal.Stdlib",
+            "Anneal.Core.BitVecMirBridge",
+            "Anneal.Core.BitVecMirBridgeExt",
+            "Anneal.Word",
+            "Anneal.WordProof",
+            "Anneal.XXH3",
+        ])
+    {
+        let path = format!("theory/{}.lean", module.replace('.', "/"));
+        assert!(manifest_paths.contains(&path), "missing bundled proof library {module}");
     }
 
     let canary_modules: BTreeSet<String> =

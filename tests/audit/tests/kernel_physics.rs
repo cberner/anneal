@@ -182,7 +182,9 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   splitters. XXH3.AVX2 adds three for the two half-stripes.
 /// - `811 -> 814`: decoding an eight-lane stripe in XXH3.AVX512 adds
 ///   three splitters.
-const MAX_SPARSE_CASES_ON: usize = 814;
+/// - `814 -> 815`: the full-body proof in MirWp.V2Memory.UnalignedTransfer
+///   adds one splitter.
+const MAX_SPARSE_CASES_ON: usize = 815;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

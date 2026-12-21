@@ -1554,7 +1554,7 @@ private theorem adtOptionPred_eval_sound {args : List Val} {base : MemoryState}
   | error _ => rw [hRead] at hEv; cases hEv
   | ok lv =>
     rw [hRead] at hEv; dsimp only at hEv
-    dsimp only [valDiscriminant?, evalAdtDiscriminantOfVal] at hEv
+    dsimp only [valDiscriminant?, valDiscriminantResult, evalAdtDiscriminantOfVal] at hEv
     rw [ite_bool_false (by rw [mirTy_beq_refl]; rfl)] at hEv
     cases lv with
     | adtVal i pay =>

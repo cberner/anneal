@@ -350,7 +350,7 @@ theorem canary_cut_verified (q : Query) (hValid : ValidEntryArgsV2 cutBody q) :
 theorem canary_neg_outOfFuel :
     symExecTreeV2 tupleBody SymCutConfigV2.empty 0
         (initSymFrameV2 0 tupleBody) [] =
-      .error .outOfFuel := rfl
+      .error ⟨0, 0, .outOfFuel⟩ := rfl
 
 @[expose] def badStmtBody : Body :=
   mkCanaryBody "canary::bad_stmt" [.bool] 0
@@ -360,17 +360,84 @@ theorem canary_neg_outOfFuel :
 theorem canary_neg_unsupportedStmt :
     symExecTreeV2 badStmtBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 badStmtBody) [] =
-      .error (.unsupportedStmt .unsupported) := rfl
+      .error ⟨0, 0, .unsupportedStmt .unsupported⟩ := rfl
 
 @[expose] def badTermBody : Body :=
   mkCanaryBody "canary::bad_term" [.bool] 0
     [ { statements := []
         terminator := .unreachable } ]
 
-theorem canary_neg_unsupportedTerm :
+theorem canary_neg_unreachable :
     symExecTreeV2 badTermBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 badTermBody) [] =
-      .error (.unsupportedTerm .unreachable) := rfl
+      .error ⟨0, 0, .fault .undefined .unreachable⟩ := rfl
+
+/-- The false branch reaches a nonzero statement position before failing.
+Each error must survive recursive calls without the enclosing switch
+replacing the original location. -/
+@[expose] def diagnosisBody (stmt : StatementKind) (term : TerminatorKind)
+    (cleanup : Bool) : Body :=
+  mkCanaryBody "canary::diagnosis" [.bool, .bool] 1
+    [ { statements := []
+        terminator := .switchInt (.copy ⟨1, []⟩) ⟨[(0, 2)], 1⟩ }
+    , { statements := [.assign ⟨0, []⟩ (.use (.copy ⟨1, []⟩))]
+        terminator := .return_ }
+    , { statements := [.nop, stmt]
+        terminator := term
+        cleanup := cleanup } ]
+
+@[expose] noncomputable def diagnoseBody (body : Body) (fuel : Nat) :
+    Except SymErrV2 SymTreeV2 :=
+  symExecTreeV2 body SymCutConfigV2.empty fuel (initSymFrameV2 0 body) []
+
+theorem canary_diagnose_branch :
+    let b := diagnosisBody (.storageDead 0) .return_ false
+    diagnoseBody b 2 = .error ⟨2, 1, .outOfFuel⟩ ∧
+    diagnoseBody b 3 = .error ⟨2, 1, .invalidLocal 0⟩ ∧
+    diagnoseBody (diagnosisBody (.placeMention ⟨1, []⟩) .return_ false) 4 =
+      .error ⟨2, 1, .unsupportedStmt (.placeMention ⟨1, []⟩)⟩ :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem canary_diagnose_terminator :
+    diagnoseBody (diagnosisBody .nop .unwindResume false) 4 =
+      .error ⟨2, 2, .unsupportedTerm .unwindResume⟩ ∧
+    diagnoseBody (diagnosisBody .nop .unreachable false) 4 =
+      .error ⟨2, 2, .fault .undefined .unreachable⟩ ∧
+    diagnoseBody (diagnosisBody .nop .return_ true) 4 =
+      .error ⟨2, 2, .cleanupReturn⟩ :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- The failing division is nested under an aggregate and a cast. Changing
+only the input turns the fault into a normal value or a missing argument. -/
+theorem canary_diagnose_division :
+    let one := Val.scalar ⟨.i8, false, BitVec.ofNat 128 1⟩
+    let zero := Val.scalar ⟨.i8, false, BitVec.ofNat 128 0⟩
+    let div := SymValV2.binOp .div (.conc one) (.arg 0)
+    let term := SymValV2.tuple [.conc zero, .intCast u8Ty div]
+    term.evalResultFrom [zero] MemoryState.empty = .error (.fault .undefined div) ∧
+    term.evalResultFrom [] MemoryState.empty = .error (.missingArg 0) ∧
+    term.evalResultFrom [one] MemoryState.empty = .ok (.tuple [zero, one]) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- A failure resolving a concrete operand preserves the original operation
+even when it appears inside a load. -/
+theorem canary_diagnose_bad_slice_index :
+    let ptr := SymValV2.conc (.slicePtr ⟨none, 0, .isize⟩ 0)
+    let idx := SymValV2.conc (.scalar ⟨.isize, false, BitVec.ofNat 128 0⟩)
+    let elem := SymValV2.sliceDynElemPtr .entry u8Ty ptr idx
+    (SymValV2.load .entry elem u8Ty).evalResultFrom [] MemoryState.empty =
+      .error (.fault .undefined elem) := rfl
+
+theorem canary_diagnose_switch_fault :
+    let term := TerminatorKind.switchInt (.copy ⟨1, []⟩) ⟨[(2, 1)], 1⟩
+    diagnoseBody (diagnosisBody .nop term false) 4 =
+      .error ⟨2, 2, .fault .undefined term⟩ := rfl
+
+theorem canary_result_checked :
+    (SymValV2.arg 0).evalResultFrom [.unit] MemoryState.empty = .ok .unit := by
+  apply symResult_ok
+  change _ = _
+  rfl
 
 end Anneal.MirSymExec.V2.Canaries
 

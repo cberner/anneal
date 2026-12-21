@@ -590,8 +590,8 @@ theorem canary_checked_add_verified (q : Query)
 theorem canary_neg_binop_offset :
     symExecTreeV2 badOffsetBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 badOffsetBody) [] =
-      .error (.unsupportedStmt
-        (.assign ⟨0, []⟩ (.binaryOp .offset (.copy ⟨1, []⟩) (.copy ⟨1, []⟩)))) := rfl
+      .error ⟨0, 0, .unsupportedStmt
+        (.assign ⟨0, []⟩ (.binaryOp .offset (.copy ⟨1, []⟩) (.copy ⟨1, []⟩)))⟩ := rfl
 
 @[expose] def badCastBody : Body :=
   mkCanaryBody "canary::bad_cast" [u32Ty, u32Ty] 1
@@ -601,8 +601,8 @@ theorem canary_neg_binop_offset :
 theorem canary_neg_cast_ptrToPtr :
     symExecTreeV2 badCastBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 badCastBody) [] =
-      .error (.unsupportedStmt
-        (.assign ⟨0, []⟩ (.cast .ptrToPtr (.copy ⟨1, []⟩) u32Ty))) := rfl
+      .error ⟨0, 0, .unsupportedStmt
+        (.assign ⟨0, []⟩ (.cast .ptrToPtr (.copy ⟨1, []⟩) u32Ty))⟩ := rfl
 
 @[expose] def badCastConstToMutBody : Body :=
   mkCanaryBody "canary::bad_const_to_mut"
@@ -614,9 +614,9 @@ theorem canary_neg_cast_ptrToPtr :
 theorem canary_neg_cast_constToMut :
     symExecTreeV2 badCastConstToMutBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 badCastConstToMutBody) [] =
-      .error (.unsupportedStmt
+      .error ⟨0, 0, .unsupportedStmt
         (.assign ⟨0, []⟩ (.cast .ptrToPtr (.copy ⟨1, []⟩)
-          (.rawPtr .mut u8Ty)))) := rfl
+          (.rawPtr .mut u8Ty)))⟩ := rfl
 
 @[expose] def badCoreCallBody : Body :=
   mkCanaryBody "canary::bad_core_call"
@@ -630,9 +630,9 @@ theorem canary_neg_cast_constToMut :
 theorem canary_neg_coreCall_vecPush :
     symExecTreeV2 badCoreCallBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 badCoreCallBody) [] =
-      .error (.unsupportedTerm
+      .error ⟨0, 0, .unsupportedTerm
         (.coreCall .vecPush [.copy ⟨1, []⟩, .copy ⟨2, []⟩]
-          ⟨0, []⟩ (some 1) .continue_)) := rfl
+          ⟨0, []⟩ (some 1) .continue_)⟩ := rfl
 
 @[expose] def badIndexOobBody : Body :=
   mkCanaryBody "canary::bad_index_oob" [u8Ty, arr4Ty] 1
@@ -642,8 +642,8 @@ theorem canary_neg_coreCall_vecPush :
 theorem canary_neg_constIndex_oob :
     symExecTreeV2 badIndexOobBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 badIndexOobBody) [] =
-      .error (.unsupportedStmt
-        (.assign ⟨0, []⟩ (.use (.copy ⟨1, [.constantIndex 4 4 false]⟩)))) := rfl
+      .error ⟨0, 0, .unsupportedStmt
+        (.assign ⟨0, []⟩ (.use (.copy ⟨1, [.constantIndex 4 4 false]⟩)))⟩ := rfl
 
 /-! ## Canary 17: Pure `intToBeBytes` / `intFromBeBytes` Round-Trip -/
 

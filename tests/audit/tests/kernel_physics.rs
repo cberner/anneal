@@ -167,7 +167,9 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   and its soundness proofs in `Anneal.MirSymExec.V2`, adds 19
 ///   `_sparseCasesOn` splitters across the bundled theory (observed by
 ///   `bundled_theory_kernel_physics_ratchet`).
-const MAX_SPARSE_CASES_ON: usize = 517;
+/// - `517 -> 521`: Profile v2 diagnostic traversal adds four splitters
+///   to `SymValV2.failureFrom` for invalid operands and memory accesses.
+const MAX_SPARSE_CASES_ON: usize = 521;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

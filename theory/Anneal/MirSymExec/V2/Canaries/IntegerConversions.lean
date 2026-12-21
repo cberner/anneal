@@ -348,6 +348,14 @@ theorem unshifted_overflow :
   exact SymValV2.coreCall_panicked (ms := MemoryState.empty)
     (vs := [Val.adtVal 1 (.tuple [.tuple [.enumVal kind 2]])]) rfl rfl rfl
 
+/-- Failure of the unwrap is a panic, distinct from missing coverage in the
+executor and from an arithmetic fault. -/
+theorem unshifted_overflow_diagnostic :
+    let x := SymValV2.conc (.scalar ⟨.i128, false, BitVec.ofNat 128 (Nat.pow 2 64)⟩)
+    let r := SymValV2.coreCall .entry narrowOp [x] [u128Ty] resultTy
+    (SymValV2.coreCall .entry unwrapOp [r] [resultTy] u64Ty).evalResultFrom []
+      MemoryState.empty = .error (.panicked unwrapOp) := rfl
+
 end Anneal.MirSymExec.V2.Canaries.IntegerConversions
 
 end

@@ -494,6 +494,9 @@
       "path": "theory/Anneal/XXH3/Backend.lean"
     },
     {
+      "path": "theory/Anneal/XXH3/Dispatch.lean"
+    },
+    {
       "path": "theory/Anneal/XXH3/Large.lean"
     },
     {

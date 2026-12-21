@@ -159,6 +159,8 @@ exhaustive.
 - Yann Collet, Adrien Wu, and the xxHash contributors published the
   [XXH3 algorithm][xxh3-spec] and [seeded test vectors][xxh3-vectors] used
   to write and check Anneal's Lean reference specification.
+- Christopher Berner's [Rust implementation of XXH3][xxh3-rust] supplied
+  the SIMD kernels and dispatch rules modeled in Anneal's backend proofs.
 - The [`google/zerocopy`][zerocopy] contributors incubated Anneal and provide
   its primary first-customer verification targets and dogfood corpus.
 - The [Fuchsia] and [Starnix eBPF][starnix-ebpf] contributors' production Rust
@@ -236,5 +238,6 @@ and bundled static assets, see
 [p0668r5]: https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0668r5.html
 [p0982r1]: https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0982r1.html
 [x86-tso-paper]: https://doi.org/10.1007/978-3-642-03359-9_27
+[xxh3-rust]: https://github.com/cberner/xxh3/tree/9a1ebc79489fdd846c5bf73cee808c26bb9219ed
 [xxh3-spec]: https://github.com/Cyan4973/xxHash/blob/e626a72bc2321cd320e953a0ccf1584cad60f363/doc/xxhash_spec.md
 [xxh3-vectors]: https://github.com/Cyan4973/xxHash/blob/35b0373c697b5f160d3db26b1cbb45a0d5ba788c/cli/xsum_sanity_check.c

@@ -176,6 +176,12 @@ theorem vector64_2048_0 :
 theorem vector64_2048_prime64 :
     matches64 2048 prime64 0x66F81670669ABABC := check64 rfl
 
+theorem vector64_2099_0 :
+    matches64 2099 0 0xC6B9D9B3FC9AC765 := check64 rfl
+
+theorem vector64_2099_prime64 :
+    matches64 2099 prime64 0x184F316843663974 := check64 rfl
+
 theorem vector64_2240_0 :
     matches64 2240 0 0x6E73A90539CF2948 := check64 rfl
 

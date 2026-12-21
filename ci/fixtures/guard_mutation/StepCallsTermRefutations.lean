@@ -2246,6 +2246,14 @@ theorem refute_slice_next_dst :
     coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst = true :=
   ⟨rfl, rfl, rfl⟩
 
+theorem refute_slice_copy_from_slice_dst :
+    let op := CoreCallOp.sliceCopyFromSlice u8Ty
+    let dst : Place := ⟨0, []⟩
+    coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩] op [.copy ⟨1, []⟩] dst = false ∧
+    coreCallOperandsAdmittedV2 [.immediate none] op [.move dst] dst = false ∧
+    coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst = true :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- Guard `core_option_take_dst_admitted`: an `Option::take` destination that
 lives in memory is `.unsupported`. -/
 theorem refute_core_option_take_dst_admitted :

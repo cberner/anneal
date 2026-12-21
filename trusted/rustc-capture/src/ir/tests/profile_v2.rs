@@ -1012,6 +1012,56 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
             elem: Box::new(u32_ty.clone()),
         }),
     };
+    // A valid slice receiver alone cannot authorize a forged CoreCall.
+    // Check arity, index type, result mutability and the source of each
+    // write before Lean emission.
+    let valid = |op: CoreCallOp, locals: Vec<Ty>| {
+        let count = locals.len() - 1;
+        let args = (1..=count as u32).map(|local| Operand::Move { local }).collect();
+        check_core_call(locals, count, op, args).is_ok()
+    };
+    let last = CoreCallOp::SliceLast { elem: u8_ty.clone() };
+    let get = CoreCallOp::SliceGet { elem: u8_ty.clone() };
+    let option = |mutability| Ty::Option {
+        elem: Box::new(Ty::Ref { mutability, pointee: Box::new(u8_ty.clone()) }),
+    };
+    let out = option(Mutability::Shared);
+    let input = slice_u8_shared.clone();
+    assert!(valid(last.clone(), vec![out.clone(), input.clone()]));
+    assert!(!valid(last, vec![out.clone(), input.clone(), usize_ty.clone()]));
+    assert!(valid(get.clone(), vec![out.clone(), input.clone(), usize_ty.clone()]));
+    assert!(!valid(get.clone(), vec![out, input.clone(), u32_ty.clone()]));
+    assert!(!valid(get, vec![option(Mutability::Mut), input.clone(), usize_ty.clone()]));
+
+    let copy = CoreCallOp::SliceCopyFromSlice { elem: u8_ty.clone() };
+    assert!(valid(copy.clone(), vec![Ty::Unit, slice_u8_mut.clone(), input.clone()]));
+    assert!(!valid(copy.clone(), vec![Ty::Unit, input.clone(), input.clone()]));
+    assert!(!valid(copy, vec![Ty::Unit, slice_u8_mut.clone(), slice_u32_shared.clone()]));
+
+    let prefix = CoreCallOp::SliceIndexRangeTo {
+        mutability: Mutability::Shared,
+        elem: u8_ty.clone(),
+    };
+    let to = Ty::RangeTo { elem: Box::new(usize_ty.clone()) };
+    assert!(valid(prefix.clone(), vec![input.clone(), input.clone(), to.clone()]));
+    assert!(!valid(prefix, vec![slice_u8_mut.clone(), input.clone(), to]));
+
+    let chunks = CoreCallOp::SliceAsChunksMut { elem: u8_ty.clone(), len: 2 };
+    let output = |len| Ty::Tuple {
+        fields: vec![
+            Ty::Ref {
+                mutability: Mutability::Mut,
+                pointee: Box::new(Ty::Slice {
+                    elem: Box::new(Ty::Array { elem: Box::new(u8_ty.clone()), len }),
+                }),
+            },
+            slice_u8_mut.clone(),
+        ],
+    };
+    assert!(valid(chunks.clone(), vec![output(2), slice_u8_mut.clone()]));
+    assert!(!valid(chunks.clone(), vec![output(2), input]));
+    assert!(!valid(chunks, vec![output(3), slice_u8_mut.clone()]));
+
     let split_shared_dst = Ty::Tuple {
         fields: vec![slice_u8_shared.clone(), slice_u8_shared.clone()],
     };

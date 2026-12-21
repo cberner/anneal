@@ -1867,6 +1867,36 @@ reason = "existing_tier2_unmigrated"
 note = "Legacy slice indexing contract pending full registry migration."
 
 [[excluded]]
+lean_ctor = "sliceLast"
+rust_variant = "SliceLast"
+reason = "tier1_candidate"
+note = "Slice last is a candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceGet"
+rust_variant = "SliceGet"
+reason = "tier1_candidate"
+note = "Slice get::<usize> is a candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceIndexRangeTo"
+rust_variant = "SliceIndexRangeTo"
+reason = "tier1_candidate"
+note = "Slice Index<RangeTo<usize>> is a candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceCopyFromSlice"
+rust_variant = "SliceCopyFromSlice"
+reason = "tier1_candidate"
+note = "Slice copy_from_slice is a candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceAsChunksMut"
+rust_variant = "SliceAsChunksMut"
+reason = "tier1_candidate"
+note = "Slice as_chunks_mut is a candidate for Tier-1 MIR lowering."
+
+[[excluded]]
 lean_ctor = "sliceIsEmpty"
 rust_variant = "SliceIsEmpty"
 reason = "tier1_candidate"

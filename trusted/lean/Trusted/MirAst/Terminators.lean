@@ -341,7 +341,9 @@ Every other external `Call` remains `.unsupported`.
   `<[elem; len] as TryFrom<&[elem]>>::try_from`, which return
   `Err(TryFromSliceError(()))` unless the slice has exactly `len` elements
   (`library/core/src/array/mod.rs:252-262,304-311`, same pin).
-- `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIsEmpty`, `.sliceSplitAt`,
+- `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIndexRangeTo`,
+  `.sliceLast`, `.sliceGet`, `.sliceCopyFromSlice`, `.sliceAsChunksMut`,
+  `.sliceIsEmpty`, `.sliceSplitAt`,
   `.numIsMultipleOf`, `.numNextMultipleOf`, `.numDivCeil`, `.numCheckedAdd`,
   `.numCheckedMul`, `.numCheckedSub`, `.numCheckedShl`, `.numSaturatingAdd`,
   `.numSaturatingSub`, `.numSaturatingMul`, `.numWrappingShl`,
@@ -463,6 +465,11 @@ inductive CoreCallOp where
   | sliceGetUncheckedIndex
   | sliceIndexRange (mutability : Mutability) (elem : MirTy)
   | sliceIndexRangeFrom (mutability : Mutability) (elem : MirTy)
+  | sliceIndexRangeTo (mutability : Mutability) (elem : MirTy)
+  | sliceLast (elem : MirTy)
+  | sliceGet (elem : MirTy)
+  | sliceCopyFromSlice (elem : MirTy)
+  | sliceAsChunksMut (elem : MirTy) (len : Nat)
   | sliceIsEmpty (elem : MirTy)
   | sliceSplitAt (mutability : Mutability) (elem : MirTy)
   | sliceAsPtr (elem : MirTy)

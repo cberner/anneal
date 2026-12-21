@@ -194,6 +194,23 @@ pub enum CoreCallOp {
         mutability: Mutability,
         elem: Ty,
     },
+    SliceIndexRangeTo {
+        mutability: Mutability,
+        elem: Ty,
+    },
+    SliceLast {
+        elem: Ty,
+    },
+    SliceGet {
+        elem: Ty,
+    },
+    SliceCopyFromSlice {
+        elem: Ty,
+    },
+    SliceAsChunksMut {
+        elem: Ty,
+        len: usize,
+    },
     SliceIsEmpty {
         elem: Ty,
     },
@@ -1182,6 +1199,11 @@ impl Terminator {
                     | CoreCallOp::BoxNew { pointee } => 1 + pointee.ast_nodes(),
                     CoreCallOp::SliceIndexRange { elem, .. }
                     | CoreCallOp::SliceIndexRangeFrom { elem, .. }
+                    | CoreCallOp::SliceIndexRangeTo { elem, .. }
+                    | CoreCallOp::SliceLast { elem }
+                    | CoreCallOp::SliceGet { elem }
+                    | CoreCallOp::SliceCopyFromSlice { elem }
+                    | CoreCallOp::SliceAsChunksMut { elem, .. }
                     | CoreCallOp::SliceIsEmpty { elem }
                     | CoreCallOp::SliceSplitAt { elem, .. }
                     | CoreCallOp::SliceAsPtr { elem }

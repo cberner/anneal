@@ -1469,7 +1469,7 @@ theorem coreCall_sliceSplitAt_panics_of_gt {m : MemoryState}
     (hRef : refValidInMem m inMut (.slice elem) (.slicePtr p len) = .ok ())
     (hGt : len.toNat < mid) :
     execSliceSplitAtOutcome m reqMut inMut elem p len mid = .panicked := by
-  unfold execSliceSplitAtOutcome
+  unfold execSliceSplitAtOutcome sliceSplitElemV2
   rw [hElem, hNoUpgrade]
   dsimp only
   rw [hRef]
@@ -1510,7 +1510,7 @@ theorem coreCall_sliceSplitAt_ok_of_le {m : MemoryState}
     execSliceSplitAtOutcome m reqMut inMut elem p len mid =
       .ok (.tuple [.slicePtr p (UInt64.ofNat mid),
         .slicePtr p' (UInt64.ofNat (len.toNat - mid))]) m := by
-  unfold execSliceSplitAtOutcome
+  unfold execSliceSplitAtOutcome sliceSplitElemV2
   rw [hElem, hNoUpgrade]
   dsimp only
   rw [hRef]

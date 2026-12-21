@@ -2383,6 +2383,8 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
               | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
+              | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
+              | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _
               | .sliceIsEmpty _ | .sliceSplitAt _ _ | .sliceAsPtr _ | .sliceAsMutPtr _
               | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
               | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _

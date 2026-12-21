@@ -1147,6 +1147,23 @@ pub enum CoreCallOp {
         mutability: Mutability,
         elem: Ty,
     },
+    SliceIndexRangeTo {
+        mutability: Mutability,
+        elem: Ty,
+    },
+    SliceLast {
+        elem: Ty,
+    },
+    SliceGet {
+        elem: Ty,
+    },
+    SliceCopyFromSlice {
+        elem: Ty,
+    },
+    SliceAsChunksMut {
+        elem: Ty,
+        len: u64,
+    },
     /// `<[T]>::is_empty`; captured, but not yet evaluated.
     SliceIsEmpty {
         elem: Ty,

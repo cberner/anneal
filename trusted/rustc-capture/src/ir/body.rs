@@ -120,7 +120,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// Whether `dst` is the destination type of the slice-to-array op `op`
-/// (`SliceFirstChunk`, `SliceLastChunk`, `SliceAsChunks`,
+/// (`SliceFirstChunk`, `SliceLastChunk`, `SliceAsChunks`, `SliceAsChunksMut`,
 /// `ArrayRefTryFromSlice`, or `ArrayTryFromSlice`) with chunk type
 /// `[elem; len]`, matching the destination shapes that
 /// `Trusted.MirSemantics.execSliceChunkCall` and
@@ -144,6 +144,16 @@ fn slice_to_array_dst_admitted(op: &CoreCallOp, elem: &Ty, len: usize, dst: &Ty)
                 fields: vec![
                     shared(Ty::Slice { elem: Box::new(chunk) }),
                     shared(Ty::Slice { elem: Box::new(elem.clone()) }),
+                ],
+            }
+        }
+        CoreCallOp::SliceAsChunksMut { .. } => {
+            let mutable =
+                |pointee: Ty| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) };
+            *dst == Ty::Tuple {
+                fields: vec![
+                    mutable(Ty::Slice { elem: Box::new(chunk) }),
+                    mutable(Ty::Slice { elem: Box::new(elem.clone()) }),
                 ],
             }
         }
@@ -2885,6 +2895,38 @@ impl Body {
                             && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
                             && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}
                         (
+                            CoreCallOp::SliceAsChunksMut { elem, len },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if elem.is_sized_no_ref()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}
+                        (
+                            CoreCallOp::SliceCopyFromSlice { elem },
+                            [
+                                Ty::Ref { mutability: Mutability::Mut, pointee: dst },
+                                Ty::Ref { mutability: Mutability::Shared, pointee: src },
+                            ],
+                        ) if elem.is_sized_no_ref()
+                            && dst == src
+                            && matches!(&**dst, Ty::Slice { elem: e } if **e == *elem)
+                            && dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::SliceLast { elem } | CoreCallOp::SliceGet { elem },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, rest @ ..],
+                        ) if elem.is_sized_no_ref()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && match op {
+                                CoreCallOp::SliceLast { .. } => rest.is_empty(),
+                                _ => matches!(rest, [idx] if *idx == usize_ty),
+                            }
+                            && dst_ty
+                                == Ty::Option {
+                                    elem: Box::new(Ty::Ref {
+                                        mutability: Mutability::Shared,
+                                        pointee: Box::new(elem.clone()),
+                                    }),
+                                } => {}
+                        (
                             CoreCallOp::ArrayEq { elem, len },
                             [Ty::Ref { pointee: pt1, .. }, Ty::Ref { pointee: pt2, .. }],
                         ) if elem.is_array_eq_elem_supported()
@@ -2918,6 +2960,10 @@ impl Body {
                                 Ty::Ref { mutability: in_mut, pointee },
                                 Ty::RangeFrom { elem: idx_ty },
                             ],
+                        )
+                        | (
+                            CoreCallOp::SliceIndexRangeTo { mutability, elem },
+                            [Ty::Ref { mutability: in_mut, pointee }, Ty::RangeTo { elem: idx_ty }],
                         ) if **idx_ty == usize_ty
                             && elem.is_sized_no_ref()
                             && (matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
@@ -2944,7 +2990,9 @@ impl Body {
                             CoreCallOp::SliceSplitAt { mutability, elem },
                             [Ty::Ref { mutability: in_mut, pointee }, mid_ty],
                         ) if *mid_ty == usize_ty
-                            && elem.is_sized_no_ref()
+                            && (elem.is_sized_no_ref()
+                                || matches!(elem, Ty::Array { elem: inner, .. }
+                                    if matches!(**inner, Ty::Int(_))))
                             && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
                             && *in_mut == *mutability
                             && dst_ty
@@ -3840,6 +3888,7 @@ impl Body {
                         }
                         CoreCallOp::RangeNext
                         | CoreCallOp::SliceNext
+                        | CoreCallOp::SliceCopyFromSlice { .. }
                         | CoreCallOp::MemSwap { .. }
                         | CoreCallOp::OptionTake { .. }
                         | CoreCallOp::MaybeUninitWrite { .. } => {
@@ -4823,6 +4872,11 @@ impl Body {
                         | CoreCallOp::ArrayTryFromSlice { elem: ty, .. }
                         | CoreCallOp::SliceIndexRange { elem: ty, .. }
                         | CoreCallOp::SliceIndexRangeFrom { elem: ty, .. }
+                        | CoreCallOp::SliceIndexRangeTo { elem: ty, .. }
+                        | CoreCallOp::SliceLast { elem: ty }
+                        | CoreCallOp::SliceGet { elem: ty }
+                        | CoreCallOp::SliceCopyFromSlice { elem: ty }
+                        | CoreCallOp::SliceAsChunksMut { elem: ty, .. }
                         | CoreCallOp::SliceIsEmpty { elem: ty }
                         | CoreCallOp::SliceSplitAt { elem: ty, .. }
                         | CoreCallOp::SliceAsPtr { elem: ty }

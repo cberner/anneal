@@ -56,6 +56,11 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .sliceGetUncheckedIndex => false
   | .sliceIndexRange _ _ => false
   | .sliceIndexRangeFrom _ _ => false
+  | .sliceIndexRangeTo _ _ => false
+  | .sliceGet _ => false
+  | .sliceLast _ => false
+  | .sliceAsChunksMut _ _ => false
+  | .sliceCopyFromSlice _ => false
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
   | .numIsMultipleOf _ _ => false
@@ -704,6 +709,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
   | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
+  | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
+  | sliceAsChunksMut _ _ | sliceCopyFromSlice _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
   | numCheckedShl _ _ | numSaturatingAdd _ _ | numSaturatingSub _ _
@@ -813,6 +820,11 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .sliceGetUncheckedIndex => false
   | .sliceIndexRange _ _ => false
   | .sliceIndexRangeFrom _ _ => false
+  | .sliceIndexRangeTo _ _ => false
+  | .sliceGet _ => false
+  | .sliceLast _ => false
+  | .sliceAsChunksMut _ _ => false
+  | .sliceCopyFromSlice _ => false
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
   | .numIsMultipleOf _ _ => false
@@ -1898,6 +1910,8 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceLen | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
   | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
+  | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
+  | sliceAsChunksMut _ _ | sliceCopyFromSlice _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
   | numCheckedShl _ _ | numSaturatingAdd _ _ | numSaturatingSub _ _

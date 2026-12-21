@@ -1761,7 +1761,7 @@ fn profile_v2_captures_slice_to_array_conversions() {
 fn profile_v2_refuses_unmodeled_slice_to_array_calls() {
     let refused_cases: &[(&str, &[u8], &str)] = &[
         // The `&mut [T]` sources resolve to other `TryFrom` impls and the
-        // `_mut` accessors to other paths, none of them modeled.
+        // first and last mutable chunk accessors to unmodeled paths.
         (
             "try_into_from_mut_slice",
             b"pub fn selected(d: &mut [u8]) -> [u8; 2] { d.try_into().unwrap() }\n",
@@ -1782,11 +1782,6 @@ fn profile_v2_refuses_unmodeled_slice_to_array_calls() {
             "last_chunk_mut",
             b"pub fn selected(d: &mut [u8]) -> u8 { d.last_chunk_mut::<2>().unwrap()[0] }\n",
             "unsupported core/alloc call `core::slice::<impl [T]>::last_chunk_mut`",
-        ),
-        (
-            "as_chunks_mut",
-            b"pub fn selected(d: &mut [u8]) -> usize { d.as_chunks_mut::<2>().0.len() }\n",
-            "unsupported core/alloc call `core::slice::<impl [T]>::as_chunks_mut`",
         ),
         // `Result<&mut [T; N], _>` holds a mutable reference, which no
         // Profile v2 payload enum field may.

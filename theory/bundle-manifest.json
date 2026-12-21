@@ -485,10 +485,19 @@
       "path": "theory/Anneal/XXH3.lean"
     },
     {
+      "path": "theory/Anneal/XXH3/AVX2.lean"
+    },
+    {
       "path": "theory/Anneal/XXH3/Backend.lean"
     },
     {
       "path": "theory/Anneal/XXH3/Large.lean"
+    },
+    {
+      "path": "theory/Anneal/XXH3/Register.lean"
+    },
+    {
+      "path": "theory/Anneal/XXH3/Secret.lean"
     }
   ]
 }

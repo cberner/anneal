@@ -262,12 +262,12 @@ pub(in crate::capture) fn build_exclusion_index(
 /// "Some local type must appear in `Self`". So no local impl applies to a type
 /// that names no local type. That is not enough, because a value can hide the
 /// type of what it refers to, as `&dyn Debug`, `fmt::Arguments` and
-/// `io::Error` do. Hence this accepts a closed set of types: scalars and
-/// strings, and references, arrays, slices, tuples and `core` or `alloc` types
-/// built from accepted types. Every field of such a type must be accepted too.
-/// `in_field` marks a type found there. The set is smaller than it could be: it
-/// has no function pointers, for example, although their impl only prints an
-/// address.
+/// `io::Error` do. Hence this accepts a closed set of types: scalars, strings
+/// and `!`, and references, arrays, slices, tuples and `core` or `alloc` types
+/// built from accepted types. Every field of such a type must be accepted too,
+/// where a pattern type counts as its base type. `in_field` marks a type found
+/// there. The set is smaller than it could be: it has no function pointers, for
+/// example, although their impl only prints an address.
 ///
 /// A raw pointer is refused in a field, since the impl for the enclosing type
 /// could read through it. Elsewhere it is accepted for any pointee, because
@@ -275,9 +275,10 @@ pub(in crate::capture) fn build_exclusion_index(
 /// which prints the address and, for a wide pointer,
 /// `core::ptr::metadata(*self)`, a `usize` or a `DynMetadata`.
 ///
-/// `Vec` and `Box` hold their contents by raw pointers. Their impls run
-/// `fmt::Debug::fmt(&**self, f)`, which uses only the impls for their
-/// arguments, so their fields need no check.
+/// `Vec` and `Box` hold their contents by raw pointers. Each method of their
+/// impls calls the same method on `&**self`, as `fmt::Debug::fmt(&**self, f)`
+/// does. That uses only the impls for their arguments, so their fields need no
+/// check.
 ///
 /// `seen` holds the types under inspection and those accepted. It stops the
 /// recursion for a type that refers to itself.
@@ -285,7 +286,8 @@ pub(in crate::capture) fn build_exclusion_index(
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/fmt/mod.rs#L2996-L3008
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/fmt/mod.rs#L3064-L3075
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L4309-L4314
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/boxed.rs#L2233-L2238
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/boxed.rs#L2226-L2238
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/boxed.rs#L2421-L2436
 fn has_only_sysroot_impls<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,

@@ -12,8 +12,9 @@
 //! 1. Reified direct call, branch selection, array dispatch table, struct
 //!    field, `Option<fn(...)>`, higher-order `apply`, generic function
 //!    reification, `&fn(...)` reference load, `UnsafeFnPointer` widening,
-//!    pure `const F: fn(...) = local_fn;`, and `&mut u32` indirect callee
-//!    arguments agree across Miri, Lean v2, and Lean v3 TB.
+//!    a transmute round trip, pure `const F: fn(...) = local_fn;`, and
+//!    `&mut u32` indirect callee arguments agree across Miri, Lean v2,
+//!    and Lean v3 TB.
 //! 2. Deliberate-UB probes (calling a forged integer `fn`, calling through a
 //!    wrong-signature transmuted `fn`, and calling through a wrong-arity
 //!    transmuted `fn`) fault as UB in Miri, Lean v2, and Lean v3 TB.
@@ -140,6 +141,14 @@ pub fn indirect_unsafe_coercion(x: u32) -> u32 {
     unsafe { uf(x) }
 }
 
+pub fn indirect_transmute_roundtrip(x: u32) -> u32 {
+    let f: fn(u32) -> u32 = inc;
+    // Restore the original signature before calling the function.
+    let wide: fn(u64) -> u64 = unsafe { core::mem::transmute(f) };
+    let original: fn(u32) -> u32 = unsafe { core::mem::transmute(wide) };
+    original(x)
+}
+
 pub fn indirect_const_fnptr(x: u32) -> u32 {
     CONST_INC(x)
 }
@@ -192,6 +201,7 @@ fn fnptr_indirect_call_differential_probes_pass_live() {
         "indirect_generic_reify",
         "indirect_ref_load",
         "indirect_unsafe_coercion",
+        "indirect_transmute_roundtrip",
         "indirect_const_fnptr",
         "indirect_mut_ref_arg",
         "indirect_forged_int_ub",
@@ -217,7 +227,7 @@ fn fnptr_indirect_call_differential_probes_pass_live() {
     }
 
     // Positive probes: (id, fn_name, u32 args, expected u32 return).
-    let pass_probes: [(&str, &str, &[u128], u128); 15] = [
+    let pass_probes: [(&str, &str, &[u128], u128); 16] = [
         ("reify_direct", "indirect_reify_direct", &[41], 42),
         ("branch_inc", "indirect_branch_choice", &[1, 10], 11),
         ("branch_dbl", "indirect_branch_choice", &[0, 10], 20),
@@ -230,6 +240,7 @@ fn fnptr_indirect_call_differential_probes_pass_live() {
         ("generic_reify", "indirect_generic_reify", &[77], 77),
         ("ref_load", "indirect_ref_load", &[19], 20),
         ("unsafe_coerce", "indirect_unsafe_coercion", &[6], 12),
+        ("transmute_roundtrip", "indirect_transmute_roundtrip", &[41], 42),
         ("const_fnptr", "indirect_const_fnptr", &[33], 34),
         ("mut_ref_arg", "indirect_mut_ref_arg", &[5], 30),
         ("mut_ref_zero", "indirect_mut_ref_arg", &[0], 20),

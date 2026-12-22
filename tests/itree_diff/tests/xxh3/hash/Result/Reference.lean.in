@@ -1,0 +1,81 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Long
+import Public.Short64
+import Public.Short128
+import Public.Scalar64
+import Public.Scalar128
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The captured scalar bodies compute the seeded hashes of the reference.
+
+The input is every byte slice that `ValidEntryArgsV2` admits, of any length,
+offset and alignment, and the seed is every 64-bit word. The captured program
+answers that neither AVX2 nor AVX-512 is present, so its long inputs take the
+generic path.
+-/
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+theorem scalar_hashes : ReferenceHashes Captured.program (body% hash64_with_seed)
+    (body% hash128_with_seed) := by
+  refine ⟨fun q hq => query64 (std_selects false false) hq fun hi => ?_,
+    fun q hq => query128 (std_selects false false) hq fun hi => ?_⟩
+  · by_cases h : (inputOf q).length ≤ 240
+    · exact hash64_short _ _ _ (entry_fresh hq.1) hi h
+    · obtain ⟨_, rfl, hb⟩ := hi.buf (by omega)
+      exact hash64_scalar _ (entry_fresh hq.1) hb (by omega)
+  · by_cases h : (inputOf q).length ≤ 240
+    · exact hash128_short _ _ _ (entry_fresh hq.1) hi h
+    · obtain ⟨_, rfl, hb⟩ := hi.buf (by omega)
+      exact hash128_scalar _ (entry_fresh hq.1) hb (by omega)
+
+/-- The empty input, for every seed. The slice may be dangling. The secret is
+the constant of the capture. -/
+theorem empty (q : Query) (h : inputOf q = []) :
+    (ValidEntryArgsV2 (body% hash64_with_seed) q →
+      ReturnsExactlyV2 (entryProgForBody Captured.program (fn% hash64_with_seed)) q
+        ⟨u64 (Anneal.XXH3.XXH3_64bits_withSeed [] (seedOf q)), q.callerMem⟩) ∧
+    (ValidEntryArgsV2 (body% hash128_with_seed) q →
+      ReturnsExactlyV2 (entryProgForBody Captured.program (fn% hash128_with_seed)) q
+        ⟨u128 (Anneal.XXH3.XXH3_128bits_withSeed [] (seedOf q)), q.callerMem⟩) := by
+  have h64 := scalar_hashes.1 q; have h128 := scalar_hashes.2 q
+  rw [h] at h64 h128
+  exact ⟨h64, h128⟩
+
+/-- The generic long paths on their own, on every processor. -/
+theorem long_generic : everyX86Machine Captured.program fun p => ∀ q, Long q →
+    (ValidEntryArgsV2 (body% hash64_large_generic) q →
+      ReturnsExactlyV2 (entryProgForBody p (fn% hash64_large_generic)) q
+          ⟨hash64Of q, q.callerMem⟩) ∧
+    (ValidEntryArgsV2 (body% hash128_large_generic) q →
+      ReturnsExactlyV2 (entryProgForBody p (fn% hash128_large_generic)) q
+          ⟨hash128Of q, q.callerMem⟩) :=
+  every_build fun w _ hl => ⟨fun h => large64 rfl rfl (by constructor <;> rfl) rfl
+      (hash64_large_generic w) h hl,
+    fun h => large128 rfl rfl (by constructor <;> rfl) rfl (hash128_large_generic w) h hl⟩
+
+/-- info: 'Xxh.scalar_hashes' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms scalar_hashes
+
+/-- info: 'Xxh.empty' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms empty
+
+/-- info: 'Xxh.long_generic' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms long_generic
+
+end Xxh

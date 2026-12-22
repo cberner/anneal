@@ -62,6 +62,7 @@ fn v2_program(arg_count: usize, local_tys: Vec<Ty>, blocks: Vec<Block>) -> Progr
             local_tys,
             blocks,
             identity: "test::entry".into(),
+            ..Body::default()
         }],
         entry_def_id: 0,
         pointer_width_bits: 64,

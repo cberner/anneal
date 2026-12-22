@@ -160,7 +160,8 @@ exhaustive.
   [XXH3 algorithm][xxh3-spec] and [seeded test vectors][xxh3-vectors] used
   to write and check Anneal's Lean reference specification.
 - Christopher Berner's [Rust implementation of XXH3][xxh3-rust] supplied
-  the SIMD kernels and dispatch rules modeled in Anneal's backend proofs.
+  the SIMD kernels and dispatch rules modeled in Anneal's backend proofs, and
+  the captured bodies that `anneal-mir-eval` runs as a regression test.
 - The [`google/zerocopy`][zerocopy] contributors incubated Anneal and provide
   its primary first-customer verification targets and dogfood corpus.
 - The [Fuchsia] and [Starnix eBPF][starnix-ebpf] contributors' production Rust

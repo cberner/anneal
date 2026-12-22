@@ -59,10 +59,10 @@ fn single_block_body(
     Body {
         arg_count,
         is_unsafe: false,
-        target_feature: None,
         local_tys,
         blocks: vec![block],
         identity: identity.into(),
+        ..Body::default()
     }
 }
 
@@ -324,7 +324,7 @@ fn discriminant_rejects_non_isize_option_dst_and_unadmitted_enum() {
     // mutate `local_tys[0]` post-init to reach the step-level backup check.
     opt_prog.bodies[0].local_tys[0] = U8_TY;
     match st_v2.step(&opt_prog, &cfg_v2) {
-        StepOutcome::Fault(d) => assert_unsup_fault(&d, "Option discriminant must be isize"),
+        StepOutcome::Fault(d) => assert_unsup_fault(&d, "Discriminant destination type mismatch"),
         other => panic!("expected Unsupported fault, got {other:?}"),
     }
 

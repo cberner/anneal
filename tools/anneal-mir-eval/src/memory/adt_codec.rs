@@ -22,7 +22,10 @@ use super::{
 };
 use crate::{
     ir::{AdtEnumLayout, AdtTagEncoding, IntWidth, StructTy, Ty},
-    value::{AllocByte, FaultDetail, PtrVal, Val, find_discr_variant, tag_bits_to_discr_bits},
+    value::{
+        AllocByte, FaultDetail, PtrVal, Val, find_discr_variant, is_uninhabited_v2, simd_int_elem,
+        tag_bits_to_discr_bits,
+    },
 };
 
 /// Upper size bound for well-formed structs and payload enums (`2^61` bytes).
@@ -68,13 +71,13 @@ fn spans_disj(sp: &[(u64, u64)]) -> bool {
     sp.iter().enumerate().all(|(i, &a)| span_disj(a, &sp[i + 1..]))
 }
 const fn adt_tagged(enc: AdtTagEncoding, i: usize) -> bool {
-    !matches!(enc, AdtTagEncoding::Single)
+    !matches!(enc, AdtTagEncoding::Empty | AdtTagEncoding::Single)
         && !matches!(enc, AdtTagEncoding::Niche { untagged, .. } if i == untagged as usize)
 }
 
 fn adt_head_wf(l: &AdtEnumLayout, n: usize) -> bool {
     let (sz, mut seen, tm) = (l.size as u64, BTreeSet::new(), l.tag.width.mask());
-    let base = n > 0
+    let base = (n > 0 || matches!(l.encoding, AdtTagEncoding::Empty))
         && l.discriminants.len() == n
         && sz < STRUCT_SIZE_BOUND
         && l.align_log2 <= 29
@@ -84,6 +87,7 @@ fn adt_head_wf(l: &AdtEnumLayout, n: usize) -> bool {
     let tf = te.is_some_and(|e| e <= sz) && l.tag_valid_start <= tm && l.tag_valid_end <= tm;
     let ds = &l.discriminants;
     base && match l.encoding {
+        AdtTagEncoding::Empty => true,
         AdtTagEncoding::Single => {
             l.tag_valid_start < n as u128 && l.tag_valid_start == l.tag_valid_end
         }
@@ -101,6 +105,11 @@ fn adt_head_wf(l: &AdtEnumLayout, n: usize) -> bool {
     }
 }
 
+/// Byte spans of the fields of `s`, or `None` when one has no layout, is
+/// misaligned, or ends outside the struct, matching
+/// `Trusted.MirSemantics.structFieldSpansV2`. The alignment that an offset
+/// needs is capped at the struct's own, which for `repr(packed)` is below the
+/// field's.
 fn struct_spans(s: &StructTy) -> Option<Vec<(u64, u64)>> {
     let (sz, al) = (s.layout.size as u64, s.layout.align_log2);
     (s.layout.field_offsets.len() == s.fields.len()).then_some(())?;
@@ -110,12 +119,44 @@ fn struct_spans(s: &StructTy) -> Option<Vec<(u64, u64)>> {
         .zip(&s.fields)
         .map(|(&off, f)| {
             let (fl, o) = (layout_of_ty(f, true)?, off as u64);
-            let ok = o.checked_add(fl.size)? <= sz
-                && fl.align_log2 <= al
-                && offset_is_aligned(o, fl.align_log2);
+            let ok = o.checked_add(fl.size)? <= sz && offset_is_aligned(o, fl.align_log2.min(al));
             ok.then_some((o, fl.size))
         })
         .collect()
+}
+
+/// Whether variant `i` of an enum with layout `l` is well formed, matching
+/// `Trusted.MirSemantics.adtVariantWfV2`.
+///
+/// `rustc` puts every field of an uninhabited variant at offset 0
+/// (`FieldsShape::Union`), so only their number and layouts are checked, but
+/// no value can have such a variant, so it is neither the one variant of a
+/// `Single` enum nor the untagged variant of a `Niche` one.
+fn adt_variant_wf(l: &AdtEnumLayout, i: usize, v: &Ty) -> bool {
+    let Ty::Struct(s) = v else { return false };
+    if s.layout.size != l.size || s.layout.align_log2 != l.align_log2 {
+        return false;
+    }
+    if is_uninhabited_v2(v) {
+        let holds_untagged_value = match l.encoding {
+            AdtTagEncoding::Single => i as u128 == l.tag_valid_start,
+            AdtTagEncoding::Niche { untagged, .. } => i == untagged as usize,
+            _ => false,
+        };
+        return !holds_untagged_value
+            && s.layout.field_offsets.len() == s.fields.len()
+            && s.fields.iter().all(|f| layout_of_ty(f, true).is_some());
+    }
+    let selectable = match l.encoding {
+        AdtTagEncoding::Empty => false,
+        AdtTagEncoding::Single => i as u128 == l.tag_valid_start,
+        _ => true,
+    };
+    let tag = (l.tag_offset as u64, l.tag.width.byte_size() as u64);
+    selectable
+        && struct_spans(s).is_some_and(|sp| {
+            spans_disj(&sp) && (!adt_tagged(l.encoding, i) || span_disj(tag, &sp))
+        })
 }
 
 pub(super) fn layout_of_ty_v2(ty: &Ty) -> Option<LayoutData> {
@@ -129,6 +170,11 @@ pub(super) fn layout_of_ty_v2(ty: &Ty) -> Option<LayoutData> {
             let (sz, al) = (s.layout.size as u64, s.layout.align_log2);
             let ok = sz < STRUCT_SIZE_BOUND && al <= 29 && offset_is_aligned(sz, al);
             (ok && spans_disj(&struct_spans(s)?)).then_some(LayoutData { size: sz, align_log2: al })
+        }
+        Ty::Range { elem } if elem.is_usize() => Some(LayoutData { size: 16, align_log2: 3 }),
+        Ty::Simd { lanes, align_log2, .. } => {
+            let elem = int_layout(simd_int_elem(ty)?.width);
+            Some(LayoutData { size: *lanes as u64 * elem.size, align_log2: *align_log2 })
         }
         Ty::Box { pointee } => Some(pl(pointee)),
         Ty::Vec { .. } => Some(LayoutData { size: 24, align_log2: 3 }),
@@ -145,24 +191,8 @@ pub(super) fn layout_of_ty_v2(ty: &Ty) -> Option<LayoutData> {
         Ty::RecAdt { defn, .. } => layout_of_ty(defn, true),
         Ty::AdtEnum(a) => {
             let l = &a.layout;
-            let tsz = if matches!(l.encoding, AdtTagEncoding::Single) {
-                0
-            } else {
-                l.tag.width.byte_size()
-            };
-            let ts = (l.tag_offset as u64, tsz as u64);
             let ok = adt_head_wf(l, a.variants.len())
-                && a.variants.iter().enumerate().all(|(i, v)| {
-                    let Ty::Struct(sv) = v else { return false };
-                    let other = matches!(l.encoding, AdtTagEncoding::Single)
-                        && i as u128 != l.tag_valid_start;
-                    sv.layout.size == l.size
-                        && sv.layout.align_log2 == l.align_log2
-                        && (!other || sv.fields.iter().any(|f| matches!(f, Ty::Never)))
-                        && struct_spans(sv).is_some_and(|sp| {
-                            spans_disj(&sp) && (!adt_tagged(l.encoding, i) || span_disj(ts, &sp))
-                        })
-                });
+                && a.variants.iter().enumerate().all(|(i, v)| adt_variant_wf(l, i, v));
             ok.then_some(LayoutData { size: l.size as u64, align_log2: l.align_log2 })
         }
         _ => None,
@@ -174,8 +204,10 @@ fn adt_decode_var(
     l: &AdtEnumLayout,
     bs: &[AllocByte],
 ) -> Result<Option<usize>, FaultDetail> {
-    if matches!(l.encoding, AdtTagEncoding::Single) {
-        return Ok(usize::try_from(l.tag_valid_start).ok());
+    match l.encoding {
+        AdtTagEncoding::Empty => return Ok(None),
+        AdtTagEncoding::Single => return Ok(usize::try_from(l.tag_valid_start).ok()),
+        _ => {}
     }
     let tb = &bs[l.tag_offset..l.tag_offset + l.tag.width.byte_size()];
     let Some(raw) = init_bytes(tb) else { return Ok(None) };
@@ -218,6 +250,19 @@ pub(super) fn encode_val_v2(
     val: &Val,
 ) -> Result<Option<Vec<AllocByte>>, FaultDetail> {
     let out = match (ty, val) {
+        (Ty::Range { .. }, Val::Range { start, end }) => {
+            [enc_u64(e, *start, None), enc_u64(e, *end, None)].concat()
+        }
+        // Lanes occupy increasing addresses in every byte order, each stored
+        // as its integer type (`Trusted.MirSemantics.encodeValV2`).
+        (Ty::Simd { .. }, Val::Array(lanes)) => {
+            let ity = simd_int_elem(ty).ok_or_else(|| unsup("vector codec"))?;
+            let mut b = Vec::new();
+            for lane in lanes {
+                b.extend(encode_val(e, &Ty::Int(ity), lane, true)?);
+            }
+            b
+        }
         (Ty::Box { pointee }, Val::BoxPtr { ptr, len: None }) => {
             req(!pointee.is_unsized(), "thin Box for unsized pointee")?;
             enc_u64(e, ptr.offset_bytes, ptr.alloc_id)
@@ -338,6 +383,18 @@ pub(super) fn decode_val_v2(
     budget: &mut u64,
 ) -> Result<Option<Option<Val>>, FaultDetail> {
     let dec = match ty {
+        Ty::Range { elem } if elem.is_usize() => {
+            req(bs.len() == 16, "Range byte len")?;
+            let (start, end) = (dec_u64(e, &bs[..8]), dec_u64(e, &bs[8..]));
+            start.zip(end).map(|(start, end)| Val::Range { start, end })
+        }
+        Ty::Simd { .. } => {
+            let elem = Ty::Int(simd_int_elem(ty).ok_or_else(|| unsup("vector codec"))?);
+            let lay = layout_of_ty(ty, true).ok_or_else(|| unsup("vector layout"))?;
+            let size = layout_of_ty(&elem, true).map_or(1, |l| l.size as usize);
+            req(bs.len() as u64 == lay.size, "vector byte len")?;
+            dec_all(e, bs.chunks(size).map(|lane| (&elem, lane)), budget)?.map(Val::Array)
+        }
         Ty::Box { pointee } if pointee.is_unsized() => {
             req(matches!(**pointee, Ty::Slice { .. }) && bs.len() == 16, "wide Box codec")?;
             let (p, l) = (dec_ptr(e, &bs[..8]), dec_u64(e, &bs[8..]));
@@ -438,6 +495,11 @@ pub(super) fn decode_val_v2(
             req(bs.len() as u64 == lay.size, "AdtEnum byte len")?;
             let Some(i) = adt_decode_var(e, &a.layout, bs)? else { return Ok(Some(None)) };
             let vty = a.variants.get(i).ok_or_else(|| unsup("variant oob"))?;
+            // The fields of an uninhabited variant have no place in the enum
+            // (`Trusted.MirSemantics.decodeValNthV2`).
+            if is_uninhabited_v2(vty) {
+                return Ok(Some(None));
+            }
             decode_val_with_budget(e, vty, bs, true, budget)?
                 .map(|p| Val::AdtVal { variant: i, payload: Box::new(p) })
         }

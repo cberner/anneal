@@ -23,7 +23,7 @@ use crate::{
         Counterexample, ProbeConfig, ProbeReport, TraceLocation, probe_body_with_policy,
     },
     eval::{EvalConfig, Outcome, StepTrace, eval_body_with_caller_mem, layout_of_array_elem_v2},
-    ir::{IntTy, IntWidth, Mutability, Program, Ty, X86Requirement},
+    ir::{CoreCallOp, IntTy, IntWidth, Mutability, Program, Terminator, Ty, X86Requirement},
     memory::{CallerMemory, TargetEndian, decode_val, int_layout, layout_of_ty},
     value::{AllocByte, OrderingVal, ScalarVal, Val},
 };
@@ -481,6 +481,14 @@ fn rust_ty_str(ty: &Ty) -> String {
         Ty::Enum(ety) => format!("/* enum#{} */ _", ety.id),
         Ty::Struct(st) => format!("/* struct#{} */ _", st.layout.id),
         Ty::AdtEnum(aety) => format!("/* adt_enum#{} */ _", aety.layout.id),
+        Ty::Union(uty) => format!("/* union#{} */ _", uty.layout.id),
+        Ty::FmtFormatter => "core::fmt::Formatter<'_>".into(),
+        Ty::FnDef { id } => format!("/* fn_def#{id} */ _"),
+        Ty::FnPtr { id } => format!("/* fn_ptr#{id} */ _"),
+        Ty::DynTrait { trait_id } => format!("/* dyn trait#{trait_id} */ _"),
+        Ty::DynMetadata { trait_id } => format!("/* dyn_metadata#{trait_id} */ _"),
+        Ty::UnsafeCell { inner } => format!("core::cell::UnsafeCell<{}>", rust_ty_str(inner)),
+        Ty::Atomic { inner } => format!("/* atomic<{}> */ _", rust_ty_str(inner)),
         Ty::OverflowPair(ity) => format!("({}, bool)", ity.width.rust_name(ity.signed)),
         Ty::Tuple { fields } => {
             if fields.len() == 1 {
@@ -588,6 +596,15 @@ fn format_val_expr_rust(
         Val::Unit => "()".into(),
         Val::RangeTo(end) => format!("..{end}usize"),
         Val::RangeFrom(start) => format!("{start}usize.."),
+        Val::Range { start, end } => format!("({start}usize..{end}usize)"),
+        Val::Array(_) if matches!(ty, Some(Ty::Simd { .. })) => {
+            *faithful = false;
+            "/* unrenderable vector */".into()
+        }
+        Val::Tuple(_) if matches!(ty, Some(Ty::Struct(_))) => {
+            *faithful = false;
+            "/* unrenderable struct */".into()
+        }
         Val::Array(elems) => {
             let elem_ty = match ty {
                 Some(Ty::Array { elem, .. }) => Some(elem.as_ref()),
@@ -859,7 +876,7 @@ enum AbortSiteKind {
 }
 
 fn classify_abort_site(program: &Program, fault_location: Option<&TraceLocation>) -> AbortSiteKind {
-    use crate::ir::{AssertKind, BinOp, CoreCallOp, Terminator};
+    use crate::ir::{AssertKind, BinOp};
     let Some(loc) = fault_location else {
         return AbortSiteKind::CatchableGeneric;
     };
@@ -953,6 +970,20 @@ pub fn format_rust_panic_reproducer(
     fault_location: Option<&TraceLocation>,
     endian: TargetEndian,
 ) -> String {
+    format_reproducer(program, body_id, args, caller_mem, fault_location, endian, None)
+}
+
+/// [`format_rust_panic_reproducer`], with a note on the x86 features that the
+/// detectors reported to the witness, for a program that asks them.
+fn format_reproducer(
+    program: &Program,
+    body_id: usize,
+    args: &[Val],
+    caller_mem: &CallerMemory,
+    fault_location: Option<&TraceLocation>,
+    endian: TargetEndian,
+    detected: Option<&[X86Requirement]>,
+) -> String {
     let body = program.bodies.get(body_id);
     let identity = body.map_or("", |b| b.identity.as_str());
     let fn_path = identity.strip_prefix("rust-path-v1::").unwrap_or(identity);
@@ -962,10 +993,7 @@ pub fn format_rust_panic_reproducer(
     let param_tys = body.and_then(|b| b.param_tys()).unwrap_or(&[]);
     // The test function enables no CPU features, so rustc also requires
     // `unsafe` to call a safe `#[target_feature]` function.
-    let cpu_feature = body.and_then(|b| b.target_feature).map(|f| match f {
-        X86Requirement::Avx2 => "avx2",
-        X86Requirement::Avx512f => "avx512f",
-    });
+    let cpu_feature = body.and_then(|b| b.target_feature).map(X86Requirement::name);
     let is_unsafe = body.is_some_and(|b| b.is_unsafe) || cpu_feature.is_some();
     let site_kind = classify_abort_site(program, fault_location);
 
@@ -988,6 +1016,13 @@ pub fn format_rust_panic_reproducer(
     lines.push(format!("// Target: {identity} (body[{body_id}])"));
     if let Some(loc) = fault_location {
         lines.push(format!("// Abort site: {}", loc.format_site(Some(body_id))));
+    }
+    if let Some(detected) = detected {
+        let answers = [X86Requirement::Avx2, X86Requirement::Avx512f].map(|feature| {
+            let answer = if detected.contains(&feature) { "yes" } else { "no" };
+            format!("{}: {answer}", feature.name())
+        });
+        lines.push(format!("// Found with these detected CPU features: {}.", answers.join(", ")));
     }
     if !faithful {
         lines.push(
@@ -1089,18 +1124,26 @@ pub fn find_panic_body_with_policy(
             initial.args.clone(),
             initial.caller_mem.clone(),
             initial.trace.clone(),
-            probe.fuel,
+            initial.trace.fuel_limit,
             config,
         );
         let counterexample =
             Counterexample::from_trace_in_program(program, min_args, min_mem, min_trace);
-        let reproducer_rust = format_rust_panic_reproducer(
+        let detected = config.x86_features();
+        let queries_detector = program.bodies.iter().flat_map(|body| &body.blocks).any(|block| {
+            matches!(
+                block.terminator,
+                Terminator::CoreCall { op: CoreCallOp::X86Detect { .. }, .. }
+            )
+        });
+        let reproducer_rust = format_reproducer(
             program,
             body_id,
             &counterexample.args,
             &counterexample.caller_mem,
             counterexample.fault_location.as_ref(),
             config.endian,
+            queries_detector.then_some(&detected),
         );
         PanicCounterexample {
             body_id,

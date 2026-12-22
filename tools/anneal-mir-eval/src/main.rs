@@ -15,11 +15,11 @@
 use std::{env, fs, process::ExitCode};
 
 use anneal_mir_eval::{
-    AllocByte, Allocation, CallerMemory, CaptureInput, Counterexample, EnumTy, EvalConfig,
-    FaultKind, FindPanicReport, IntTy, IntWidth, Mutability, OrderingVal, Outcome, PanicStrategy,
-    ProbeConfig, ProbeReport, Program, PtrVal, Query, ScalarVal, TargetEndian, TerminalOut, Ty,
-    Val, eval_body_with_caller_mem, find_panic_body_with_policy, int_layout,
-    probe_body_with_policy, trace_location, validate_program_config,
+    Allocation, CallerMemory, CaptureInput, Counterexample, EnumTy, EvalConfig, FaultKind,
+    FindPanicReport, IntTy, IntWidth, Mutability, OrderingVal, Outcome, PanicStrategy, ProbeConfig,
+    ProbeReport, Program, PtrVal, Query, ScalarVal, TargetEndian, TerminalOut, Ty, Val,
+    X86Requirement, encode_val, eval_body_with_caller_mem, find_panic_body_with_policy,
+    layout_of_ty, probe_body_with_policy, trace_location, validate_program_config,
 };
 
 fn usage() -> &'static str {
@@ -30,12 +30,13 @@ fn usage() -> &'static str {
                        [--fuel <n>] [--endian big|little]
                        [--strict-v1 | --profile-v2]
                        [--panic abort|unwind] [--overflow-checks]
-                       [--trace] [--json]
+                       [--x86-feature avx2|avx512f]... [--trace] [--json]
   anneal-mir-eval probe <capture.json> [--body <idx|identity> | --all]
                         [--cases <n>] [--fuel <n>] [--seed <n>]
                         [--endian big|little] [--strict-v1 | --profile-v2]
                         [--panic abort|unwind] [--overflow-checks]
-                        [--find-panic] [--include-unsafe] [--json]
+                        [--x86-feature avx2|avx512f]... [--find-panic]
+                        [--include-unsafe] [--json]
   anneal-mir-eval --find-panic <capture.json> [probe flags...]"
 }
 
@@ -90,6 +91,14 @@ fn format_ty(ty: &Ty) -> String {
         Ty::RecAdt { id, .. } => format!("rec_adt#{id}"),
         Ty::RecSelf { id } => format!("rec_self#{id}"),
         Ty::AdtEnum(aty) => format!("adt_enum#{}", aty.layout.id),
+        Ty::Union(uty) => format!("union#{}", uty.layout.id),
+        Ty::FmtFormatter => "Formatter".into(),
+        Ty::FnDef { id } => format!("fn_def#{id}"),
+        Ty::FnPtr { id } => format!("fn_ptr#{id}"),
+        Ty::DynTrait { trait_id } => format!("dyn trait#{trait_id}"),
+        Ty::DynMetadata { trait_id } => format!("dyn_metadata#{trait_id}"),
+        Ty::UnsafeCell { inner } => format!("UnsafeCell<{}>", format_ty(inner)),
+        Ty::Atomic { inner } => format!("Atomic<{}>", format_ty(inner)),
         Ty::Unsupported => "<unsupported>".into(),
     }
 }
@@ -125,6 +134,7 @@ fn format_val(val: &Val) -> String {
         Val::AdtVal { variant, payload } => format!("adt::v{variant}({})", format_val(payload)),
         Val::Tuple(xs) => format!("({})", xs.iter().map(format_val).collect::<Vec<_>>().join(", ")),
         Val::Array(xs) => format!("[{}]", xs.iter().map(format_val).collect::<Vec<_>>().join(", ")),
+        Val::Range { start, end } => format!("{start}..{end}"),
         Val::RangeTo(end) => format!("..{end}"),
         Val::RangeFrom(start) => format!("{start}.."),
         Val::OptionVal(None) => "None".into(),
@@ -261,39 +271,86 @@ fn parse_enum_arg(raw: &str, ety: &EnumTy) -> Result<Val, String> {
     Ok(Val::EnumVal { ty: ety.clone(), variant })
 }
 
-fn parse_byte_slice_arg(
-    raw: &str,
-    mutability: Mutability,
-    allocations: &mut Vec<Allocation>,
-    next_alloc_id: &mut u64,
-) -> Result<Val, String> {
+/// Parse `[a,b,c]` or `bytes:a,b,c` as elements of type `elem_ty`.
+fn parse_elems(raw: &str, elem_ty: &Ty) -> Result<Vec<Val>, String> {
     let trimmed = raw.trim();
     let inner = trimmed
         .strip_prefix("bytes:")
         .or_else(|| trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
-        .ok_or_else(|| format!("expected byte slice as '[1,2,3]' or 'bytes:1,2,3', got '{raw}'"))?
+        .ok_or_else(|| format!("expected elements as '[1,2,3]' or 'bytes:1,2,3', got '{raw}'"))?
         .trim();
-    let mut bytes = Vec::new();
-    if !inner.is_empty() {
-        for elem in inner.split(',') {
-            let sv = parse_int_bits(elem, IntTy { width: IntWidth::I8, signed: false })?;
-            bytes.push(AllocByte::Init { byte: sv.bits as u8, prov: None });
+    if inner.is_empty() {
+        return Ok(Vec::new());
+    }
+    inner
+        .split(',')
+        .map(|elem| match elem_ty {
+            Ty::Int(ity) => parse_int_bits(elem, *ity).map(Val::Scalar),
+            Ty::Bool => match elem.trim() {
+                "true" => Ok(Val::Bool(true)),
+                "false" => Ok(Val::Bool(false)),
+                other => Err(format!("expected bool, got '{other}'")),
+            },
+            other => Err(format!(
+                "CLI --arg parsing unsupported for element type {} (pass --query <query.json>)",
+                format_ty(other)
+            )),
+        })
+        .collect()
+}
+
+/// Check the number of elements against an array length.
+fn check_elem_count(elems: &[Val], len: u64) -> Result<(), String> {
+    if elems.len() as u64 != len {
+        return Err(format!("expected {len} array elements, got {}", elems.len()));
+    }
+    Ok(())
+}
+
+/// Parse the argument for `&[T]`, `&mut [T]`, `&[T; N]`, or `&mut [T; N]`, and
+/// allocate its elements.
+fn parse_ref_arg(
+    raw: &str,
+    mutability: Mutability,
+    pointee: &Ty,
+    allocations: &mut Vec<Allocation>,
+    next_alloc_id: &mut u64,
+) -> Result<Val, String> {
+    let (elem, array_len) = match pointee {
+        Ty::Slice { elem } => (elem, None),
+        Ty::Array { elem, len } => (elem, Some(*len)),
+        other => {
+            return Err(format!(
+                "CLI --arg parsing unsupported for a reference to {} (pass --query <query.json>)",
+                format_ty(other)
+            ));
         }
+    };
+    let elems = parse_elems(raw, elem)?;
+    if let Some(len) = array_len {
+        check_elem_count(&elems, len)?;
+    }
+    let layout = layout_of_ty(elem, true)
+        .ok_or_else(|| format!("element type {} has no layout", format_ty(elem)))?;
+    let mut bytes = Vec::new();
+    for val in &elems {
+        // Only Profile v2 has references, and it is little-endian.
+        let encoded = encode_val(TargetEndian::Little, elem, val, true).map_err(|e| e.reason)?;
+        bytes.extend(encoded);
     }
     let aid = *next_alloc_id;
     *next_alloc_id += 1;
-    let len = bytes.len() as u64;
-    let lay = int_layout(IntWidth::I8);
     allocations.push(Allocation {
         alloc_id: aid,
-        align_log2: lay.align_log2,
+        align_log2: layout.align_log2,
         mutability,
         bytes,
         live: true,
     });
-    Ok(Val::SlicePtr {
-        ptr: PtrVal { alloc_id: Some(aid), offset_bytes: 0, width: IntWidth::Isize },
-        len,
+    let ptr = PtrVal { alloc_id: Some(aid), offset_bytes: 0, width: IntWidth::Isize };
+    Ok(match array_len {
+        Some(_) => Val::Ptr(ptr),
+        None => Val::SlicePtr { ptr, len: elems.len() as u64 },
     })
 }
 
@@ -377,6 +434,13 @@ fn parse_arg_for_ty(
         },
         Ty::Int(ity) => Ok(Val::Scalar(parse_int_bits(raw, *ity)?)),
         Ty::Enum(ety) => parse_enum_arg(raw, ety),
+        Ty::Range { elem } if elem.is_usize() => {
+            let (start, end) = raw
+                .split_once("..")
+                .ok_or_else(|| format!("expected a range as 'start..end', got '{raw}'"))?;
+            let bound = |raw| parse_int_bits(raw, IntTy { width: IntWidth::Isize, signed: false });
+            Ok(Val::Range { start: bound(start)?.bits as u64, end: bound(end)?.bits as u64 })
+        }
         Ty::RangeTo { elem } if elem.is_usize() => {
             let num = raw.trim().strip_prefix("..").unwrap_or(raw.trim());
             let sv = parse_int_bits(num, IntTy { width: IntWidth::Isize, signed: false })?;
@@ -387,17 +451,13 @@ fn parse_arg_for_ty(
             let sv = parse_int_bits(num, IntTy { width: IntWidth::Isize, signed: false })?;
             Ok(Val::RangeFrom(sv.bits as u64))
         }
-        Ty::Ref { mutability, pointee }
-            if matches!(
-                pointee.as_ref(),
-                Ty::Slice { elem }
-                    if matches!(
-                        elem.as_ref(),
-                        Ty::Int(IntTy { width: IntWidth::I8, signed: false })
-                    )
-            ) =>
-        {
-            parse_byte_slice_arg(raw, *mutability, allocations, next_alloc_id)
+        Ty::Array { elem, len } => {
+            let elems = parse_elems(raw, elem)?;
+            check_elem_count(&elems, *len)?;
+            Ok(Val::Array(elems))
+        }
+        Ty::Ref { mutability, pointee } => {
+            parse_ref_arg(raw, *mutability, pointee, allocations, next_alloc_id)
         }
         other => Err(format!(
             "CLI --arg parsing unsupported for parameter type {} (pass --query <query.json>)",
@@ -479,7 +539,7 @@ fn cmd_list(args: &[String]) -> Result<ExitCode, String> {
             params.join(", "),
             ret,
             body.is_unsafe,
-            body.target_feature.map_or("none".into(), |f| format!("{f:?}").to_lowercase()),
+            body.target_feature.map_or("none", X86Requirement::name),
             body.blocks.len()
         );
     }
@@ -494,6 +554,23 @@ fn next_flag_val<'a>(args: &'a [String], idx: &mut usize, flag: &str) -> Result<
 fn parse_endian(raw: &str) -> Result<TargetEndian, String> {
     TargetEndian::from_manifest_str(raw)
         .ok_or_else(|| format!("expected 'big' or 'little' for --endian, got '{raw}'"))
+}
+
+/// A feature that `is_x86_feature_detected!` reports on the modeled machine.
+/// Without the flag it reports none; the host CPU is never asked.
+fn parse_x86_feature(raw: &str) -> Result<X86Requirement, String> {
+    match raw {
+        "avx2" => Ok(X86Requirement::Avx2),
+        "avx512f" => Ok(X86Requirement::Avx512f),
+        _ => Err(format!("expected 'avx2' or 'avx512f' for --x86-feature, got '{raw}'")),
+    }
+}
+
+fn with_x86_features(cfg: EvalConfig, features: &[X86Requirement]) -> EvalConfig {
+    cfg.with_x86_features(
+        features.contains(&X86Requirement::Avx2),
+        features.contains(&X86Requirement::Avx512f),
+    )
 }
 
 fn parse_panic_strategy(raw: &str) -> Result<PanicStrategy, String> {
@@ -514,6 +591,7 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
     let mut profile_override = ProfileOverride::Auto;
     let mut panic_override: Option<PanicStrategy> = None;
     let mut overflow_checks_override = false;
+    let mut x86_features: Vec<X86Requirement> = Vec::new();
     let mut show_trace = false;
     let mut json_out = false;
 
@@ -547,6 +625,9 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
                     Some(parse_panic_strategy(next_flag_val(args, &mut i, "--panic")?)?)
             }
             "--overflow-checks" => overflow_checks_override = true,
+            "--x86-feature" => {
+                x86_features.push(parse_x86_feature(next_flag_val(args, &mut i, "--x86-feature")?)?)
+            }
             "--trace" => show_trace = true,
             "--json" => json_out = true,
             flag if flag.starts_with('-') => return Err(format!("unknown flag '{flag}'")),
@@ -593,7 +674,7 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
     };
 
     let config = match build_config(&program, endian_override, manifest_endian, profile_override) {
-        Ok(cfg) => cfg,
+        Ok(cfg) => with_x86_features(cfg, &x86_features),
         Err(fault) => {
             eprintln!("unsupported program: {}", fault.reason);
             return Ok(ExitCode::from(3));
@@ -746,6 +827,7 @@ fn cmd_probe(args: &[String], default_find_panic: bool) -> Result<ExitCode, Stri
     let mut profile_override = ProfileOverride::Auto;
     let mut panic_override: Option<PanicStrategy> = None;
     let mut overflow_checks_override = false;
+    let mut x86_features: Vec<X86Requirement> = Vec::new();
     let mut find_panic = default_find_panic;
     let mut include_unsafe = false;
     let mut json_out = false;
@@ -790,6 +872,9 @@ fn cmd_probe(args: &[String], default_find_panic: bool) -> Result<ExitCode, Stri
                     Some(parse_panic_strategy(next_flag_val(args, &mut i, "--panic")?)?)
             }
             "--overflow-checks" => overflow_checks_override = true,
+            "--x86-feature" => {
+                x86_features.push(parse_x86_feature(next_flag_val(args, &mut i, "--x86-feature")?)?)
+            }
             "--find-panic" => find_panic = true,
             "--include-unsafe" => include_unsafe = true,
             "--json" => json_out = true,
@@ -812,7 +897,7 @@ fn cmd_probe(args: &[String], default_find_panic: bool) -> Result<ExitCode, Stri
         program.overflow_checks = true;
     }
     let config = match build_config(&program, endian_override, manifest_endian, profile_override) {
-        Ok(cfg) => cfg,
+        Ok(cfg) => with_x86_features(cfg, &x86_features),
         Err(fault) => {
             eprintln!("unsupported program: {}", fault.reason);
             return Ok(ExitCode::from(3));

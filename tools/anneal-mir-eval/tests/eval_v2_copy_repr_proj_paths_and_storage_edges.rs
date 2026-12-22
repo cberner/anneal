@@ -65,10 +65,10 @@ fn body(arg_count: usize, local_tys: Vec<Ty>, blocks: Vec<Block>) -> Body {
     Body {
         arg_count,
         is_unsafe: false,
-        target_feature: None,
         local_tys,
         blocks,
         identity: "test::entry".into(),
+        ..Body::default()
     }
 }
 

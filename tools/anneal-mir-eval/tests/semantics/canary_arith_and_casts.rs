@@ -76,6 +76,7 @@ pub(super) fn canary_arithmetic_overflow_div_rem_and_shift_ub() {
             cleanup: false,
         }],
         identity: "test::div_zero".into(),
+        ..Body::default()
     }]);
     assert_fault(&eval_body(&div_zero, 0, &[Val::u32(10)], 32), FaultKind::Undefined);
 
@@ -151,6 +152,7 @@ pub(super) fn canary_unop_casts_cmp_and_chars() {
             cleanup: false,
         }],
         identity: "test::cast_i8_u32".into(),
+        ..Body::default()
     }]);
     assert_returned(&eval_body(&cast_prog, 0, &[Val::i8(-1)], 32), Val::u32(u32::MAX));
 
@@ -174,6 +176,7 @@ pub(super) fn canary_unop_casts_cmp_and_chars() {
             cleanup: false,
         }],
         identity: "test::u8_to_char".into(),
+        ..Body::default()
     }]);
     assert_returned(&eval_body(&u8_to_char, 0, &[Val::u8(65)], 32), Val::Char('A'));
 
@@ -196,6 +199,7 @@ pub(super) fn canary_unop_casts_cmp_and_chars() {
             cleanup: false,
         }],
         identity: "test::u16_to_char".into(),
+        ..Body::default()
     }]);
     assert_fault(&eval_body(&u16_to_char, 0, &[Val::u16(256)], 32), FaultKind::Unsupported);
 
@@ -226,6 +230,7 @@ pub(super) fn canary_unop_casts_cmp_and_chars() {
             cleanup: false,
         }],
         identity: "test::cmp_discr".into(),
+        ..Body::default()
     }]);
     assert_returned(&eval_body(&cmp_prog, 0, &[Val::u32(1), Val::u32(2)], 32), Val::i8(-1));
     assert_returned(&eval_body(&cmp_prog, 0, &[Val::u32(2), Val::u32(2)], 32), Val::i8(0));
@@ -253,6 +258,7 @@ pub(super) fn canary_unop_casts_cmp_and_chars() {
             cleanup: false,
         }],
         identity: "test::invalid_char_const".into(),
+        ..Body::default()
     }]);
     assert_fault(&eval_body(&invalid_char_const, 0, &[], 32), FaultKind::Undefined);
 }

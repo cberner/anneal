@@ -445,6 +445,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
                 },
                 Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -517,6 +518,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
                 },
                 Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -561,6 +563,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -609,6 +612,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
                 },
                 Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -880,6 +884,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,

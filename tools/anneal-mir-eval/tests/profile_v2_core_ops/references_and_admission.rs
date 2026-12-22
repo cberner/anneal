@@ -1,0 +1,269 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! References to packed structs and into payload enums, and the static checks
+//! that refuse a body before it runs.
+
+use super::*;
+
+fn ret() -> Value {
+    json!({ "kind": "ret" })
+}
+
+fn deref() -> Value {
+    json!({ "kind": "deref" })
+}
+
+fn downcast(variant: usize) -> Value {
+    json!({ "kind": "downcast", "variant_idx": variant })
+}
+
+/// `&` or `&mut` of a place.
+fn borrow(mutability: &str, local: usize, projection: &[Value]) -> Value {
+    let place = json!({ "local": local, "projection": projection });
+    json!({ "kind": "ref", "mutability": mutability, "place": place })
+}
+
+/// `#[repr(C, packed)] struct P { a: u8, b: u64 }`. A `&P` is valid at any
+/// address. The evaluator refuses only the under-aligned field itself, which
+/// Lean reads.
+#[test]
+fn references_to_packed_structs_are_valid() {
+    let packed = strukt(80, 9, 0, &[(0, U8), (1, U64)]);
+    let by_ref = reference(SHARED, packed.clone());
+    let mem = [alloc(1, SHARED, &[8, 1, 0, 0, 0, 0, 0, 0, 0, 0])];
+    let one = |ret_ty: &Ty, value: Value, arg: Val| {
+        let tys = [ret_ty.clone(), by_ref.clone()];
+        run(body(1, &tys, &[block(&[assign(0, value)], ret())]), &[arg], &mem).0
+    };
+    for offset in [0, 1] {
+        let want = Val::u8([8, 1][offset as usize]);
+        let read = usage(copy_place(1, &[deref(), field(0, &U8)]));
+        assert_eq!(one(&U8, read, ptr(1, offset)), Returned(want));
+        assert_eq!(
+            one(&by_ref, borrow("shared", 1, &[deref()]), ptr(1, offset)),
+            Returned(ptr(1, offset))
+        );
+    }
+    let read = usage(copy_place(1, &[deref(), field(1, &U64)]));
+    assert_eq!(one(&U64, read, ptr(1, 0)), Unsupported);
+    // One byte short.
+    assert_eq!(one(&by_ref, usage(cp(1)), ptr(1, 2)), Undefined(Some(UbClass::EntryInvalidRefArg)));
+
+    let slices = reference(SHARED, slice(packed));
+    let same = body(1, &[slices.clone(), slices], &[block(&[assign(0, usage(cp(1)))], ret())]);
+    assert_eq!(run(same, &[slice_at(1, 0, 0)], &mem).0, Returned(slice_at(1, 0, 0)));
+
+    // The callee checks its argument again.
+    let call = json!({
+        "kind": "call", "callee": 1, "args": [cp(1)], "dst": 0, "target": 1, "unwind": "continue",
+    });
+    let caller = body(1, &[U8, by_ref.clone()], &[block(&[], call), block(&[], ret())]);
+    let read = assign(0, usage(copy_place(1, &[deref(), field(0, &U8)])));
+    let callee = body(1, &[U8, by_ref.clone()], &[block(&[read], ret())]);
+    let got = run_program(&program(&[caller, callee]), &[ptr(1, 0)], &mem).0;
+    assert_eq!(got, Returned(Val::u8(8)));
+}
+
+/// `enum E { A, B(bool, X) }` with `A` in the niche of the `bool`.
+fn niche_enum(second: &[(u64, Ty)]) -> Ty {
+    let mut fields = vec![(0, Ty::Bool)];
+    fields.extend_from_slice(second);
+    let variants = [strukt(82, 1, 0, &[]), strukt(83, 1, 0, &fields)];
+    let mut wire = serde_json::to_value(tagged(81, 1, 0, &variants)).unwrap();
+    wire["layout"]["encoding"] =
+        json!({ "kind": "niche", "untagged": 1, "first": 0, "last": 0, "start": "2" });
+    wire["layout"]["tag_valid_end"] = json!("2");
+    ty(wire)
+}
+
+/// Lean has no layout for an enum whose untagged variant is uninhabited, so it
+/// accepts no reference to one, whatever the bytes. The evaluator reports that
+/// as unsupported, because a missing layout may also be its own limit.
+#[test]
+fn enums_with_an_uninhabited_untagged_variant_have_no_layout() {
+    let entered = |shape: Ty, byte| {
+        let tys = [Ty::Unit, reference(SHARED, shape)];
+        run(body(1, &tys, &[block(&[], ret())]), &[ptr(1, 0)], &[alloc(1, SHARED, &[byte])]).0
+    };
+    assert_eq!(entered(niche_enum(&[]), 2), Returned(Val::Unit));
+    assert_eq!(entered(niche_enum(&[]), 3), Undefined(Some(UbClass::EntryInvalidRefArg)));
+    for byte in [0, 2, 3] {
+        assert_eq!(entered(niche_enum(&[(1, Ty::Never)]), byte), Unsupported);
+    }
+}
+
+/// `match r { Q::B(x) => .. }` on a reference to
+/// `enum Q { A(u8), B(u64), C([Option<u32>; 2]) }`.
+#[test]
+fn payloads_are_read_and_borrowed_through_references() {
+    let nested = array(option(U32), 2);
+    let q = tagged(
+        84,
+        24,
+        3,
+        &[
+            strukt(85, 24, 3, &[(1, U8)]),
+            strukt(86, 24, 3, &[(8, U64)]),
+            strukt(87, 24, 3, &[(4, nested.clone())]),
+        ],
+    );
+    let memory = |tag: u8, mutability| {
+        let mut bytes = [0; 24];
+        (bytes[0], bytes[1], bytes[8]) = (tag, 5, 6);
+        // `[None, Some(7)]` at offset 4.
+        (bytes[4], bytes[12], bytes[16]) = if tag == 2 { (0, 1, 7) } else { (0, 0, 0) };
+        [alloc(1, mutability, &bytes)]
+    };
+    let one = |tag, mutability: Mutability, ret_ty: &Ty, value: Value| {
+        let tys = [ret_ty.clone(), reference(mutability, q.clone())];
+        let blocks = [block(&[assign(0, value)], ret())];
+        run(body(1, &tys, &blocks), &[ptr(1, 0)], &memory(tag, mutability)).0
+    };
+    let path = |variant, ty: &Ty| [deref(), downcast(variant), field(0, ty)];
+
+    assert_eq!(one(0, SHARED, &U8, usage(copy_place(1, &path(0, &U8)))), Returned(Val::u8(5)));
+    assert_eq!(one(1, SHARED, &U64, usage(copy_place(1, &path(1, &U64)))), Returned(Val::u64(6)));
+    let borrowed =
+        |tag, m, name: &str| one(tag, m, &reference(m, U64), borrow(name, 1, &path(1, &U64)));
+    assert_eq!(borrowed(1, SHARED, "shared"), Returned(ptr(1, 8)));
+    assert_eq!(borrowed(1, MUT, "mut"), Returned(ptr(1, 8)));
+
+    // The enum holds another variant.
+    assert_eq!(one(0, SHARED, &U64, usage(copy_place(1, &path(1, &U64)))), Undefined(None));
+    assert_eq!(borrowed(0, SHARED, "shared"), Undefined(None));
+    assert_eq!(borrowed(0, MUT, "mut"), Undefined(None));
+
+    // An `Option` in an array in the payload has a tag of its own.
+    let some_at = |i: u64| {
+        let elem = json!({
+            "kind": "constant_index", "offset": i, "min_length": 2, "from_end": false,
+        });
+        let [a, b, c] = path(2, &nested);
+        usage(copy_place(1, &[a, b, c, elem, downcast(1), field(0, &U32)]))
+    };
+    assert_eq!(one(2, SHARED, &U32, some_at(1)), Returned(Val::u32(7)));
+    assert_eq!(
+        one(2, SHARED, &U32, some_at(0)),
+        Undefined(Some(UbClass::InactiveOptionPayloadRead))
+    );
+}
+
+/// A write through `&mut` to the payload must not be able to change the
+/// variant, so the borrow is refused where the payload overlaps the tag
+/// unless each of its values selects the same variant.
+#[test]
+fn mutable_payload_borrows_keep_the_variant() {
+    let q = niche_enum(&[]);
+    let borrowed = |shape: &Ty, name: &str, m| {
+        let place = [deref(), downcast(1), field(0, &Ty::Bool)];
+        let tys = [reference(m, Ty::Bool), reference(m, shape.clone())];
+        let blocks = [block(&[assign(0, borrow(name, 1, &place))], ret())];
+        run(body(1, &tys, &blocks), &[ptr(1, 0)], &[alloc(1, m, &[1])]).0
+    };
+    // No `bool` is 2, the niche value that means `A`.
+    assert_eq!(borrowed(&q, "mut", MUT), Returned(ptr(1, 0)));
+
+    // With `A` encoded as 1, writing `true` would select it.
+    let mut wire = serde_json::to_value(&q).unwrap();
+    wire["layout"]["encoding"]["start"] = json!("1");
+    assert_eq!(borrowed(&ty(wire), "mut", MUT), Unsupported);
+}
+
+/// Slice iterators are recognized by their fields. A crate's own struct with
+/// the same fields is ordinary data, and Lean admits no `&mut` borrow of it.
+#[test]
+fn mutable_borrows_of_iterator_lookalikes_are_unsupported() {
+    let bytes = reference(SHARED, slice(U8));
+    let iter = strukt(88, 16, 3, &[(0, bytes.clone())]);
+    let own = strukt(89, 16, 3, &[(0, bytes.clone())]);
+    let own_mut = reference(MUT, own.clone());
+    let iter_mut = reference(MUT, iter.clone());
+    let item = option(reference(SHARED, U8));
+    let advance = |extra: &[Ty]| {
+        let mut tys =
+            vec![item.clone(), bytes.clone(), iter.clone(), iter_mut.clone(), iter_mut.clone()];
+        tys.extend_from_slice(extra);
+        let reborrow = [assign(3, borrow("mut", 2, &[])), assign(4, borrow("mut", 3, &[deref()]))];
+        let blocks = [
+            block(&[], core_call(json!({ "kind": "slice_iter" }), &[mv(1)], 2, 1)),
+            block(&reborrow, core_call(json!({ "kind": "slice_next" }), &[mv(4)], 0, 2)),
+            block(&[], ret()),
+        ];
+        run(body(1, &tys, &blocks), &[slice_at(1, 0, 1)], &[alloc(1, SHARED, &[1])]).0
+    };
+    let first = Returned(some(ptr(1, 0)));
+    assert_eq!(advance(&[]), first);
+    assert_eq!(advance(std::slice::from_ref(&own)), first);
+    for extra in [&own_mut, &tuple(&[own_mut.clone(), U8]), &option(own_mut.clone())] {
+        assert_eq!(advance(std::slice::from_ref(extra)), Unsupported, "{extra:?}");
+    }
+
+    // A body without an iterator operation holds no iterator.
+    let idle =
+        |extra: &Ty| run(body(0, &[Ty::Unit, extra.clone()], &[block(&[], ret())]), &[], &[]).0;
+    assert_eq!(idle(&own), Returned(Val::Unit));
+    assert_eq!(idle(&tuple(&[own.clone(), U8])), Returned(Val::Unit));
+    for extra in [&own_mut, &tuple(&[own_mut.clone(), U8]), &option(own_mut.clone())] {
+        assert_eq!(idle(extra), Unsupported, "{extra:?}");
+    }
+}
+
+/// The pointer that carries the metadata of a slice reference may have no
+/// other use, not even one without effect.
+#[test]
+fn a_metadata_pointer_has_no_other_use() {
+    let len_of = |extra: &[Value]| {
+        let fake = json!({
+            "kind": "fake_address_of", "place": { "local": 1, "projection": [deref()] },
+        });
+        let len = json!({ "kind": "unary", "op": "ptr_metadata", "operand": cp(2) });
+        let mut stmts = vec![assign(2, fake)];
+        stmts.extend_from_slice(extra);
+        stmts.push(assign(0, len));
+        let tys = [USIZE, reference(SHARED, slice(U8)), raw(SHARED, slice(U8))];
+        let mem = [alloc(1, SHARED, &[0; 3])];
+        run(body(1, &tys, &[block(&stmts, ret())]), &[slice_at(1, 0, 3)], &mem).0
+    };
+    assert_eq!(len_of(&[]), Returned(Val::usize_val(3)));
+    assert_eq!(
+        len_of(&[json!({ "kind": "place_mention", "local": 1 })]),
+        Returned(Val::usize_val(3))
+    );
+    assert_eq!(len_of(&[json!({ "kind": "place_mention", "local": 2 })]), Unsupported);
+    let mention = json!({ "kind": "place_mention_place", "place": { "local": 2 } });
+    assert_eq!(len_of(&[mention]), Unsupported);
+}
+
+/// `if cfg!(..) { avx2() }` with a constant `false` guards the call only when
+/// the constant is assigned by a plain use, as in Lean.
+#[test]
+fn a_constant_false_guard_is_a_plain_use() {
+    let guarded = |kind: &str| {
+        let guard = assign(2, json!({ "kind": kind, "operand": constant(&Ty::Bool, 0) }));
+        let switch = json!({
+            "kind": "switch_int", "operand": cp(2), "targets": [["0", 2]], "otherwise": 1,
+        });
+        let call = json!({
+            "kind": "call", "callee": 1, "args": [cp(1)], "dst": 0, "target": 3,
+            "unwind": "continue",
+        });
+        let blocks = [
+            block(&[guard], switch),
+            block(&[], call),
+            block(&[assign(0, usage(cp(1)))], json!({ "kind": "goto", "block": 3 })),
+            block(&[], ret()),
+        ];
+        let mut callee = body(1, &[U64, U64], &[block(&[assign(0, usage(cp(1)))], ret())]);
+        callee["target_feature"] = json!("avx2");
+        let bodies = [body(1, &[U64, U64, Ty::Bool], &blocks), callee];
+        run_program(&program(&bodies), &[Val::u64(5)], &[]).0
+    };
+    assert_eq!(guarded("use"), Returned(Val::u64(5)));
+    assert_eq!(guarded("use_retag"), Unsupported);
+}

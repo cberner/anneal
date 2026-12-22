@@ -25,7 +25,9 @@ use std::{
 };
 
 use anneal_mir_eval::{
-    eval::{EvalConfig, MachineState, Query, StepOutcome, is_fake_ptr_metadata_local_v2},
+    eval::{
+        EvalConfig, LocalSlot, MachineState, Query, StepOutcome, is_fake_ptr_metadata_local_v2,
+    },
     ir::{
         Block, Body, ConstLit, EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability, Operand,
         PanicStrategy, Place, Program, ProjectionElem, Rvalue, Scope, Statement, Terminator, Ty,
@@ -94,6 +96,7 @@ fn copy_body(id: &str, arg_count: usize, local_tys: Vec<Ty>, stmts: Vec<Statemen
         local_tys,
         blocks: vec![Block { statements: stmts, terminator: Terminator::Ret, cleanup: false }],
         identity: id.to_owned(),
+        ..Body::default()
     }
 }
 
@@ -296,18 +299,15 @@ fn unwind_cleanup_zst_disjoint_rvalue_mentions_and_force_allocation_edges() {
     );
     assert!(!is_fake_ptr_metadata_local_v2(&body_tup, 2));
 
-    // `MachineState::force_allocation` rejects `frames.len() != 1`.
+    // `MachineState::force_allocation` promotes the active frame's local and
+    // leaves the same local of its caller alone.
     let cfg = EvalConfig::profile_v2(TargetEndian::Little);
     let simple = v2_prog(vec![copy_body("demo::id", 0, vec![U32_TY, U32_TY], Vec::new())]);
     let mut st = MachineState::init(&simple, 0, &[], &cfg).expect("init state");
     st.frames.push(st.frames[0].clone());
-    let err_frames = st.force_allocation(&simple, 1, &cfg).unwrap_err();
-    assert_eq!(err_frames.kind, FaultKind::Unsupported);
-    assert!(
-        err_frames.reason.contains("force_allocation requires single active frame"),
-        "{}",
-        err_frames.reason
-    );
+    let place = st.force_allocation(&simple, 1, &cfg).expect("promote in the callee");
+    assert_eq!(st.frames[1].locals[1], LocalSlot::Indirect { place });
+    assert!(matches!(st.frames[0].locals[1], LocalSlot::Immediate { .. }));
 
     // `force_allocation` on an already-moved `Immediate { val: None }` local
     // propagates `mark_move_deinit_span` so subsequent deref yields

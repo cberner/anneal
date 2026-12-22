@@ -92,6 +92,7 @@ fn id_body(identity: &str, ty: Ty) -> Body {
             cleanup: false,
         }],
         identity: identity.to_owned(),
+        ..Body::default()
     }
 }
 
@@ -187,6 +188,7 @@ fn panic_reproducer_terminator_gate_and_overflow_expected_messages() {
                 Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
             identity: "rust-path-v1::demo::check".into(),
+            ..Body::default()
         };
         v2_prog(vec![body])
     };
@@ -264,6 +266,7 @@ fn cli_list_eval_typed_prefixes_option_val_and_ambiguous_body_edges() {
                 cleanup: false,
             }],
             identity: "demo::ret_some_u8".into(),
+            ..Body::default()
         },
     ]);
     fs::write(&prog_path, serde_json::to_string(&prog).expect("ser prog")).expect("write prog");
@@ -312,15 +315,15 @@ fn cli_list_eval_typed_prefixes_option_val_and_ambiguous_body_edges() {
 #[test]
 fn cli_probe_invalid_cases_extra_pos_and_find_panic_unsupported_exit_3() {
     let dir = ScopedDir::new("probe");
-    let prog_path = dir.path().join("arr_param.json");
-    let arr_ty = Ty::Array { elem: Box::new(U8_TY), len: 2 };
+    let prog_path = dir.path().join("vec_param.json");
+    let vec_ty = Ty::Vec { elem: Box::new(U8_TY) };
     let prog = v2_prog(vec![Body {
         arg_count: 1,
         is_unsafe: false,
-        target_feature: None,
-        local_tys: vec![Ty::Unit, arr_ty],
+        local_tys: vec![Ty::Unit, vec_ty],
         blocks: vec![Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false }],
-        identity: "rust-path-v1::demo::arr_param".into(),
+        identity: "rust-path-v1::demo::vec_param".into(),
+        ..Body::default()
     }]);
     fs::write(&prog_path, serde_json::to_string(&prog).expect("ser prog")).expect("write prog");
     let p = prog_path.to_str().expect("utf8 path");
@@ -334,7 +337,7 @@ fn cli_probe_invalid_cases_extra_pos_and_find_panic_unsupported_exit_3() {
     assert!(err_pos.contains("unexpected positional argument 'extra_pos'"), "stderr={err_pos}");
 
     // `--find-panic` must exit 3 (incomplete) when `validate_body_entry`
-    // rejects an unsupported local/parameter type (`Ty::Array`), reporting
+    // rejects an unsupported local/parameter type (`Ty::Vec`), reporting
     // `unsupported=1` (with `unsupported_param_shape=false`).
     let (c_fp, out_fp, err_fp) = run_cli(&["--find-panic", p, "--profile-v2", "--cases", "4"]);
     assert_eq!(c_fp, Some(3), "stdout={out_fp} stderr={err_fp}");

@@ -52,10 +52,10 @@ fn mk_body(id: &str, arg_count: usize, local_tys: Vec<Ty>, blocks: Vec<Block>) -
     Body {
         arg_count,
         is_unsafe: false,
-        target_feature: None,
         local_tys,
         blocks,
         identity: id.to_owned(),
+        ..Body::default()
     }
 }
 
@@ -392,4 +392,73 @@ fn raw_ptr_dangling_align_padded_alloc_range_and_tuple_cycling_edges() {
 
     let r_tup = probe(&prog, 5, 30, 1);
     assert_eq!(r_tup.returned_count, 30, "tuple boundary cycling report={r_tup:?}");
+}
+
+/// The limit on array arguments is on all values of the parameter together,
+/// or a nested array would exhaust memory.
+#[test]
+fn nested_array_parameters_have_one_value_limit() {
+    let array = |elem: Ty, len| Ty::Array { elem: Box::new(elem), len };
+    let shared =
+        |pointee: Ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+    let grid = |rows, columns| array(array(U8_TY, columns), rows);
+    let run = |param: &Ty| {
+        let body = mk_body("probe::grid", 1, vec![Ty::Unit, param.clone()], vec![ret_blk()]);
+        probe(&abort_prog(vec![body]), 0, 8, 1)
+    };
+    let halves = |a, b| Ty::Tuple { fields: vec![array(U8_TY, a), array(U8_TY, b)] };
+    for param in [grid(64, 64), shared(grid(64, 64)), halves(2048, 2048), grid(0, 4096)] {
+        let report = run(&param);
+        assert!(!report.unsupported_param_shape, "{param:?}: {report:?}");
+        assert!(report.cases_run > 0 && report.returned_count == report.cases_run, "{param:?}");
+    }
+    let mut deep = U8_TY;
+    for _ in 0..8 {
+        deep = array(deep, 4096);
+    }
+    let too_big = |param: &Ty| {
+        let report = run(param);
+        assert!(report.unsupported_param_shape && report.cases_run == 0, "{param:?}: {report:?}");
+    };
+    too_big(&halves(2048, 2049));
+    for param in [grid(64, 65), grid(4096, 4096), grid(0, 1 << 40), array(Ty::Unit, 1 << 40), deep]
+    {
+        too_big(&shared(param.clone()));
+        too_big(&raw_ptr_ty(param.clone()));
+        too_big(&param);
+    }
+}
+
+/// Fuel that is enough for a loop over 128 bytes is enough for the longest
+/// sampled slice, and a loop without an end still runs out.
+#[test]
+fn long_slices_get_proportionally_more_fuel() {
+    let count_to_len = |id: &str, step: u128| {
+        let mut round = vec![Statement::Nop; 8];
+        round.push(assign(3, bin(BinOp::Add, copy(3), k_sc(USIZE_TY, step))));
+        mk_body(
+            id,
+            1,
+            vec![Ty::Unit, slice_ref_ty(U8_TY), USIZE_TY, USIZE_TY, Ty::Bool],
+            vec![
+                blk(vec![assign(3, use_op(k_sc(USIZE_TY, 0)))], slice_len_term(2, 1)),
+                blk(vec![assign(4, bin(BinOp::Lt, copy(3), copy(2)))], sw1(4, 1, 2, 3)),
+                blk(round, Terminator::Goto { block: 1 }),
+                ret_blk(),
+            ],
+        )
+    };
+    let prog =
+        abort_prog(vec![count_to_len("probe::per_byte", 1), count_to_len("probe::endless", 0)]);
+    let config = EvalConfig::profile_v2(TargetEndian::Little);
+    let fuel = 128 * 13;
+    let probe = ProbeConfig { max_cases: 256, fuel, seed: 3 };
+
+    let report = probe_body(&prog, 0, &probe, &config);
+    assert_eq!((report.returned_count, report.out_of_fuel_count), (256, 0), "{report:?}");
+
+    let report = probe_body(&prog, 1, &probe, &config);
+    assert!(report.out_of_fuel_count > 0, "{report:?}");
+    let first = report.first_out_of_fuel.unwrap().trace;
+    assert_eq!((first.fuel_limit, first.steps_executed), (fuel, fuel), "short slices get no more");
 }

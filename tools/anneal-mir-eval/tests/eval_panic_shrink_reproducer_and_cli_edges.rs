@@ -88,10 +88,10 @@ fn body1(id: &str, arg: Ty, extra: Vec<Ty>, blocks: Vec<Block>) -> Body {
     Body {
         arg_count: 1,
         is_unsafe: false,
-        target_feature: None,
         local_tys,
         blocks,
         identity: id.into(),
+        ..Body::default()
     }
 }
 fn alloc(alloc_id: u64, align_log2: u32, mutability: Mutability, bytes: &[u8]) -> Allocation {
@@ -292,6 +292,7 @@ fn format_reproducer_scalar_min_bytes_raw_ptr_mut_refs_ident_and_div_by_zero() {
             local_tys,
             blocks,
             identity: id.into(),
+            ..Body::default()
         })
     };
     let loc = TraceLocation {
@@ -371,10 +372,10 @@ fn cli_find_panic_ub_and_incomplete_exit_codes() {
         let body = Body {
             arg_count: 0,
             is_unsafe: false,
-            target_feature: None,
             local_tys,
             blocks,
             identity: id.into(),
+            ..Body::default()
         };
         let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let p = std::env::temp_dir()

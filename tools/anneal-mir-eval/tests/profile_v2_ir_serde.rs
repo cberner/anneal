@@ -44,10 +44,10 @@ fn body_of(local_tys: Vec<Ty>, statements: Vec<Statement>, terminator: Terminato
     Body {
         arg_count: 0,
         is_unsafe: false,
-        target_feature: None,
         local_tys,
         blocks,
         identity: "test::v2_ir".into(),
+        ..Body::default()
     }
 }
 
@@ -55,7 +55,11 @@ fn assert_v2_unsup(body: Body) {
     let cfg = EvalConfig::profile_v2(TargetEndian::Little);
     let tr =
         eval_body_with_caller_mem(&prog_of(body, 2), 0, &[], CallerMemory::default(), 64, &cfg);
-    assert!(matches!(tr.outcome, Outcome::Fault(ref f) if f.kind == FaultKind::Unsupported));
+    assert!(
+        matches!(tr.outcome, Outcome::Fault(ref f) if f.kind == FaultKind::Unsupported),
+        "{:?}",
+        tr.outcome
+    );
 }
 
 #[test]
@@ -107,8 +111,12 @@ fn ty_adt_heap_and_rec_serde_predicates_and_fail_closed() {
         assert_eq!(err.kind, FaultKind::Unsupported);
         let b = body_of(vec![Ty::Unit, ty.clone()], vec![], Terminator::Ret);
         let rep = probe_body(&prog_of(b.clone(), 2), 0, &ProbeConfig::default(), &cfg);
-        assert_eq!(rep.unsupported_count, 1);
-        assert_v2_unsup(b);
+        // Structs and payload enums are in the evaluator's local fragment.
+        let modeled = matches!(ty, Ty::Struct(_) | Ty::AdtEnum(_));
+        assert_eq!(rep.unsupported_count, usize::from(!modeled), "{ty:?}");
+        if !modeled {
+            assert_v2_unsup(b);
+        }
     }
 
     let ref_u8 = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(U8) };
@@ -142,7 +150,7 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
     let ity = json!({"width": "i32", "signed": false});
     let _: [CastKind; 3] = rt_s(r#"["box_as_raw_ptr","box_as_ref","transmute"]"#);
     for raw in [
-        r#"{"kind":"place_mention_place","place":{"local":0,"projection":[]}}"#,
+        r#"{"kind":"place_mention_place","place":{"local":0,"projection":[{"kind":"deref"}]}}"#,
         r#"{"kind":"assign","local":0,"value":{"kind":"cast","cast_kind":"box_as_raw_ptr","operand":{"kind":"constant","ty":{"kind":"int","width":"i8","signed":false},"lit":{"kind":"scalar","bits":"0"}},"ty":{"kind":"unit"}}}"#,
         r#"{"kind":"assign","local":0,"value":{"kind":"cast","cast_kind":"box_as_ref","operand":{"kind":"constant","ty":{"kind":"int","width":"i8","signed":false},"lit":{"kind":"scalar","bits":"0"}},"ty":{"kind":"unit"}}}"#,
         r#"{"kind":"assign","local":0,"value":{"kind":"cast","cast_kind":"transmute","operand":{"kind":"constant","ty":{"kind":"int","width":"i32","signed":false},"lit":{"kind":"scalar","bits":"0"}},"ty":{"kind":"float","width":"f32"}}}"#,
@@ -292,5 +300,158 @@ fn x86_requirement_round_trips_and_gates_calls() {
         if !ok {
             assert!(matches!(outcome, Outcome::Fault(ref f) if f.kind == FaultKind::Unsupported));
         }
+    }
+}
+
+/// Every operation of `CoreCallOp` in the capture schema, by the fields it
+/// carries. The names are those that `anneal-rustc-capture` writes.
+#[test]
+fn every_core_call_op_round_trips() {
+    const PLAIN: &str = "slice_len slice_get_unchecked_range_to slice_get_unchecked_range_from \
+        slice_get_unchecked_range slice_get_unchecked_index str_as_bytes fmt_write_str \
+        usize_unchecked_sub slice_iter slice_into_iter slice_enumerate slice_zip \
+        slice_chunks_exact slice_next range_inclusive_new range_rev range_into_iter range_next \
+        vec_len vec_push vec_resize vec_extend_from_slice vec_index vec_index_mut vec_deref \
+        vec_deref_mut vec_reserve box_from_vec box_deref box_deref_mut box_clone atomic_fence \
+        atomic_compiler_fence spin_loop panic_abort";
+    const ON_INT: &str = "num_is_multiple_of num_next_multiple_of num_div_ceil num_checked_add \
+        num_checked_mul num_checked_sub num_checked_shl num_saturating_add num_saturating_sub \
+        num_saturating_mul num_wrapping_shl num_wrapping_shr num_rotate_left num_rotate_right \
+        num_leading_zeros num_count_ones num_trailing_zeros num_count_zeros num_swap_bytes \
+        num_reverse_bits num_to_le num_from_le num_to_be num_from_be num_next_power_of_two \
+        num_is_power_of_two non_zero_get non_zero_new non_zero_new_unchecked num_overflowing_add \
+        num_overflowing_sub num_overflowing_mul cmp_min cmp_max cmp_clamp";
+    const TY: &str = "mem_replace mem_swap manually_drop_new manually_drop_into_inner \
+        maybe_uninit_uninit maybe_uninit_new maybe_uninit_zeroed maybe_uninit_write \
+        maybe_uninit_as_ptr maybe_uninit_as_mut_ptr maybe_uninit_assume_init \
+        maybe_uninit_assume_init_read maybe_uninit_assume_init_ref maybe_uninit_assume_init_mut \
+        mem_size_of mem_zeroed simd_splat simd_from_array simd_to_array x86_mul_epu32 \
+        x86_set1_epi32 x86_set_epi64 simd_add simd_sub simd_mul simd_div simd_rem simd_shl \
+        simd_shr simd_and simd_or simd_xor simd_eq simd_ne simd_lt simd_le simd_gt simd_ge \
+        default_val scalar_clone ptr_write_unaligned ptr_write ptr_swap partial_eq_ne";
+    const ELEM: &str = "slice_last slice_get slice_copy_from_slice slice_is_empty \
+        ptr_copy_from_nonoverlapping ptr_copy_from slice_as_ptr slice_as_mut_ptr \
+        slice_from_raw_parts slice_from_raw_parts_mut vec_new vec_with_capacity";
+    const ELEM_LEN: &str = "slice_as_chunks_mut slice_first_chunk slice_last_chunk \
+        slice_as_chunks array_ref_try_from_slice array_try_from_slice array_eq";
+    const INNER: &str = "option_is_some option_is_none option_take option_unwrap \
+        try_branch_option from_residual_option unsafe_cell_new unsafe_cell_get \
+        unsafe_cell_raw_get unsafe_cell_get_mut unsafe_cell_into_inner cell_new cell_as_ptr \
+        cell_get cell_set cell_replace cell_get_mut cell_into_inner atomic_new atomic_load \
+        atomic_store atomic_swap atomic_compare_exchange atomic_compare_exchange_weak \
+        atomic_fetch_add atomic_fetch_sub atomic_fetch_and atomic_fetch_or atomic_fetch_xor \
+        atomic_fetch_max atomic_fetch_min atomic_as_ptr atomic_get_mut atomic_into_inner";
+    const INT_TY: &str = "ref_int_ord_cmp int_to_le_bytes int_from_le_bytes int_to_be_bytes \
+        int_from_be_bytes int_to_ne_bytes int_from_ne_bytes";
+    const MUT_POINTEE: &str = "ptr_add ptr_offset ptr_sub ptr_wrapping_offset ptr_wrapping_add \
+        ptr_wrapping_sub ptr_byte_offset ptr_byte_add ptr_byte_sub ptr_wrapping_byte_offset \
+        ptr_wrapping_byte_add ptr_wrapping_byte_sub ptr_is_null ptr_null ptr_is_aligned";
+    const MUT_ELEM: &str = "slice_index_range slice_index_range_from slice_index_range_to \
+        slice_split_at ptr_slice_from_raw_parts";
+
+    let int = json!({ "width": "i16", "signed": true });
+    let ty = json!({ "kind": "int", "width": "i8", "signed": false });
+    let groups = [
+        (PLAIN, json!({})),
+        (ON_INT, int.clone()),
+        (TY, json!({ "ty": ty })),
+        (ELEM, json!({ "elem": ty })),
+        (ELEM_LEN, json!({ "elem": ty, "len": 4 })),
+        (INNER, json!({ "inner": ty })),
+        (INT_TY, json!({ "int_ty": int })),
+        (MUT_POINTEE, json!({ "mutability": "mut", "pointee": ty })),
+        (MUT_ELEM, json!({ "mutability": "shared", "elem": ty })),
+        ("ptr_copy_nonoverlapping ptr_copy", json!({ "src_mutability": "shared", "elem": ty })),
+        ("ptr_read_unaligned ptr_read", json!({ "mutability": "shared", "ty": ty })),
+        ("manually_drop_deref", json!({ "mutability": "mut", "ty": ty })),
+        ("x86_srli_epi64 x86_slli_epi64 x86_shuffle_epi32", json!({ "ty": ty, "imm": 47 })),
+        (
+            "mem_size_of_val mem_align_of_val non_null_new_unchecked box_new",
+            json!({ "pointee": ty }),
+        ),
+        ("result_unwrap result_is_ok result_is_err", json!({ "ok_ty": ty, "err_ty": ty })),
+        ("try_branch_result from_residual_result", json!({ "ok": ty, "err": ty })),
+        ("int_from int_try_from", json!({ "src": int, "dst": int })),
+        ("ref_int_partial_eq", json!({ "int_ty": int, "is_ne": true })),
+        ("unit_partial_eq", json!({ "is_ne": true })),
+        ("x86_detect", json!({ "avx512f": true })),
+        ("ptr_cast", json!({ "mutability": "mut" })),
+    ];
+    let mut seen = HashSet::new();
+    for (kinds, fields) in groups {
+        for kind in kinds.split_whitespace() {
+            let mut wire = fields.clone();
+            wire["kind"] = json!(kind);
+            assert!(seen.insert(rt::<CoreCallOp>(wire)), "{kind} parses like another operation");
+        }
+    }
+    assert_eq!(seen.len(), 217);
+    assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
+}
+
+/// Types, rvalues, statements and terminators that load, so that a capture
+/// can be listed, and that no body may execute.
+#[test]
+fn listed_only_constructs_round_trip_and_are_unsupported() {
+    let u8_j = json!({ "kind": "int", "width": "i8", "signed": false });
+    let layout = json!({ "id": 5, "size": 1, "align_log2": 0, "field_offsets": [0, 0] });
+    let union_j =
+        json!({ "kind": "union", "layout": layout, "fields": [u8_j, { "kind": "bool" }] });
+    let fn_ptr_j = json!({ "kind": "fn_ptr", "id": 4 });
+    let tys = [
+        union_j.clone(),
+        fn_ptr_j.clone(),
+        json!({ "kind": "fmt_formatter" }),
+        json!({ "kind": "fn_def", "id": 3 }),
+        json!({ "kind": "dyn_trait", "trait_id": 2 }),
+        json!({ "kind": "dyn_metadata", "trait_id": 2 }),
+        json!({ "kind": "unsafe_cell", "inner": u8_j }),
+        json!({ "kind": "atomic", "inner": u8_j }),
+    ];
+    for wire in tys {
+        assert_v2_unsup(body_of(vec![Ty::Unit, rt(wire)], vec![], Terminator::Ret));
+    }
+
+    let copy = |local: u32| json!({ "kind": "copy", "local": local });
+    let ptr = |mutability, pointee: &Value| json!({ "kind": "raw_ptr", "mutability": mutability, "pointee": pointee });
+    let slice_j = json!({ "kind": "slice", "elem": u8_j });
+    let usize_j = json!({ "kind": "int", "width": "isize", "signed": false });
+    let rvalues = [
+        (
+            json!({ "kind": "aggregate_union", "union_ty": union_j, "field_idx": 1, "val": copy(1) }),
+            &union_j,
+            json!({ "kind": "bool" }),
+        ),
+        (
+            json!({
+                "kind": "aggregate_raw_ptr", "pointee_ty": slice_j, "mutability": "mut",
+                "data_ptr": copy(1), "meta": copy(1),
+            }),
+            &ptr("mut", &slice_j),
+            usize_j.clone(),
+        ),
+        (
+            json!({ "kind": "reify_fn_ptr", "callee": 0, "operand": copy(1), "ty": fn_ptr_j }),
+            &fn_ptr_j,
+            json!({ "kind": "fn_def", "id": 3 }),
+        ),
+    ];
+    for (value, dst, src) in rvalues {
+        let assign = json!({ "kind": "assign", "local": 0, "value": value });
+        assert_v2_unsup(body_of(vec![rt(dst.clone()), rt(src)], vec![rt(assign)], Terminator::Ret));
+    }
+
+    let call = json!({
+        "args": [copy(1)], "dst": 0, "target": 0, "unwind": "continue",
+    });
+    let terminators = [
+        ("vtable_call", json!({ "trait_id": 2, "slot_idx": 3 })),
+        ("call_indirect", json!({ "abi": { "kind": "c", "unwind": false }, "func": copy(1) })),
+    ];
+    for (kind, extra) in terminators {
+        let mut wire = call.clone();
+        wire["kind"] = json!(kind);
+        wire.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert_v2_unsup(body_of(vec![Ty::Unit, rt(usize_j.clone())], vec![], rt(wire)));
     }
 }

@@ -89,10 +89,10 @@ fn mk_body(id: &str, arg_count: usize, local_tys: Vec<Ty>, blocks: Vec<Block>) -
     Body {
         arg_count,
         is_unsafe: false,
-        target_feature: None,
         local_tys,
         blocks,
         identity: id.to_owned(),
+        ..Body::default()
     }
 }
 

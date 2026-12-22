@@ -74,6 +74,19 @@ unvendored build and toolchain dependencies fetched at build time.
   verbatim `OFL.txt` distributed alongside the font binaries per OFL 1.1
   condition 2.
 
+## Derived Test Fixtures
+
+### `tools/anneal-mir-eval/tests/fixtures/xxh3_profile_v2_packed.json` (`xxh3`)
+
+- **Upstream repository:** `https://github.com/cberner/xxh3`
+- **Upstream commit:** `9a1ebc79489fdd846c5bf73cee808c26bb9219ed`
+- **Copyright / authors:** Copyright (c) 2022 Christopher Berner
+- **License:** Dual-licensed under Apache License, Version 2.0 or MIT License,
+  at your option
+- **Contents:** The MIR of the crate's 52 function bodies as
+  `anneal-rustc-capture` wrote it, packed without loss into a smaller JSON
+  form. No upstream source file is included.
+
 ## Unvendored Package & Toolchain Dependencies
 
 Build, verification, and toolchain dependencies are resolved and fetched when

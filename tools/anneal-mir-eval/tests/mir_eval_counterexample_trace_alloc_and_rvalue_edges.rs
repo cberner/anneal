@@ -36,14 +36,7 @@ const SH: Mutability = Mutability::Shared;
 const MU: Mutability = Mutability::Mut;
 
 fn body(arg_count: usize, local_tys: Vec<Ty>, blocks: Vec<Block>, id: &str) -> Body {
-    Body {
-        arg_count,
-        is_unsafe: false,
-        target_feature: None,
-        local_tys,
-        blocks,
-        identity: id.into(),
-    }
+    Body { arg_count, is_unsafe: false, local_tys, blocks, identity: id.into(), ..Body::default() }
 }
 
 fn prog(ver: u32, bodies: Vec<Body>) -> Program {
@@ -164,6 +157,7 @@ fn trace_location_out_of_fuel_and_missing_body_identity_edges() {
         outcome: Outcome::OutOfFuel,
         events: vec![ev],
         final_state: None,
+        x86_features: Vec::new(),
     };
     let ce = Counterexample::from_trace_in_program(&p1, Vec::new(), Default::default(), oof);
     let loc = ce.fault_location.expect("out_of_fuel trace location");
@@ -178,6 +172,7 @@ fn trace_location_out_of_fuel_and_missing_body_identity_edges() {
         outcome: Outcome::Fault(FaultDetail::undefined("entry ub")),
         events: Vec::new(),
         final_state: None,
+        x86_features: Vec::new(),
     };
     assert_eq!(
         trace_location(&empty_p, &mk("missing_entry")).unwrap().body_identity.as_deref(),
@@ -297,7 +292,7 @@ fn random_sampling_rng_enum_ranges_slice_bytes_option_and_counts_edges() {
     let sp = p2(1, vec![Ty::Unit, sref, U8_TY, U8_TY], bbs, "sp");
     let sr = probe_body(&sp, 0, &ProbeConfig { max_cases: 96, fuel: 128, seed: 7 }, &cfg);
     assert_eq!(sr.unsupported_count, 0);
-    assert_eq!((sr.aborted_count, sr.undefined_count, sr.returned_count), (24, 14, 58));
+    assert_eq!((sr.aborted_count, sr.undefined_count, sr.returned_count), (21, 15, 60));
 
     // 6. `(u8, Option<u8>)` Option None sampling (`& 3 == 0`).
     let uw = core_call(CoreCallOp::OptionUnwrap { inner: U8_TY }, vec![move_l(2)], 1);

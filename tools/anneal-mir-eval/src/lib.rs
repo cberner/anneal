@@ -14,9 +14,11 @@
 //! - Profile v1 executes scalar, enum, and overflow-pair bodies with
 //!   multi-frame intra-crate `Call` (refusing `unsafe fn` callees) and pinned
 //!   `core::num` `SysrootCall` frames.
-//! - Profile v2 executes single-frame pointer, reference, slice, `RangeTo`/
-//!   `RangeFrom`, `CoreCall`, `Assert`, and single-level `PartialTuple` bodies
-//!   over explicit `CallerMemory`.
+//! - Profile v2 executes multi-frame bodies over explicit `CallerMemory`:
+//!   references, raw pointers, slices and their iterators, ranges, structs,
+//!   payload enums, integer vectors, `CoreCall`, and `Assert`. The answers of
+//!   x86 feature detection are inputs ([`EvalConfig::x86_avx2`] and
+//!   [`EvalConfig::x86_avx512f`]), never the host CPU's.
 //! - Byte-level memory reads and writes (`MemoryState::{read_bytes,
 //!   write_bytes, write_uninit}`) always resolve `alloc_id` first and check
 //!   alignment even at size 0, matching `Trusted.MirSemantics.Memory`.
@@ -42,16 +44,16 @@ pub use eval::{
     CallReturnTarget, EvalConfig, EvalProfile, FrameState, LocalSlot, MachineState, Outcome, Query,
     StepEvent, StepOutcome, StepTrace, TerminalOut, body_mixes_refs_and_raw_ptrs_v2, eval_body,
     eval_body_auto, eval_body_by_identity, eval_body_with_caller_mem, eval_body_with_config,
-    eval_body_with_query, is_undefined_fault, sysroot_num_bin_op, sysroot_num_body,
-    validate_body_entry, validate_body_in_program, validate_program_config,
+    eval_body_with_query, is_undefined_fault, single_array_access_v2, sysroot_num_bin_op,
+    sysroot_num_body, validate_body_entry, validate_body_in_program, validate_program_config,
 };
 pub use ir::{
     AdtEnumLayout, AdtEnumTy, AdtTagEncoding, AggregateKind, AssertKind, BinOp, Block, Body,
     CAPTURE_SCHEMA_VERSION, CallVia, CaptureInput, CastKind, ConstLit, CoreCallOp, EnumTagRepr,
-    EnumTy, FloatWidth, Instantiation, IntTy, IntWidth, Manifest, Mutability, Operand,
+    EnumTy, FloatWidth, FutexEff, Instantiation, IntTy, IntWidth, Manifest, Mutability, Operand,
     PanicStrategy, Place, Program, ProjectionElem, RodataByte, Rvalue, Scope, SimdElemTy,
     Statement, StdlibCrate, StructLayout, StructTy, SysrootNumKind, SysrootNumOp, Terminator, Ty,
-    UnOp, UnwindAction,
+    UnOp, UnionTy, UnwindAction, X86Requirement,
 };
 pub use memory::{
     Allocation, CallerMemory, ISIZE_MAX_BYTES, LayoutData, MAX_HOST_ALLOC_BYTES,
@@ -71,7 +73,7 @@ pub use panic_repro::{
 };
 pub use value::{
     AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val, WitnessClass,
-    check_args_match, check_val, enum_admitted, is_int_like_ty, is_primitive_readable_ty,
-    is_supported_local_ty, is_supported_v1_local_ty, is_supported_v2_local_ty, is_unicode_scalar,
-    is_zst_enum_ty, val_ty,
+    check_args_match, check_val, enum_admitted, is_data_ty_v2, is_int_like_ty,
+    is_primitive_readable_ty, is_supported_local_ty, is_supported_v1_local_ty,
+    is_supported_v2_local_ty, is_unicode_scalar, is_zst_enum_ty, val_ty,
 };

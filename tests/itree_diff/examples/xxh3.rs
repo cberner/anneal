@@ -222,10 +222,13 @@ fn main() {
     let stripe_proofs = [
         "CallerBounds",
         "ArrayLoads",
+        "LargeCalls",
         "StripeInputs",
         "WideMemory",
         "WideEntry",
         "WideOps",
+        "SecretAdd",
+        "SecretSetup",
         "StripeTransfer",
         "StripeCall",
         "WideKernels",

@@ -1,0 +1,258 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import EmptyEntry
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar Empty64 EmptyEntry
+
+namespace Empty128
+set_option maxRecDepth 4096
+noncomputable section
+
+theorem capture :
+    Captured.body_2.identity = "rust-path-v1::xxh3::hash128_with_seed" ∧
+    Captured.body_41.identity = "rust-path-v1::xxh3::hash128_0" := ⟨rfl, rfl⟩
+
+abbrev V := BitVec 128
+abbrev U128 := MirTy.int .i128 false
+abbrev large (x : V) := Val.scalar ⟨.i128, false, x⟩
+abbrev big (x : V) := iv (large x)
+abbrev widen (x : W) := BitVec.ofNat 128 x.toNat
+abbrev upper (x : W) := BitVec.ofNat 128 (x.toNat <<< 64)
+abbrev both (x y : W) := BitVec.ofNat 128 (join x.toNat y.toNat)
+
+theorem valid (v : V) : checkValV2 (large v) U128 = true :=
+  checkVal_scalar_of_toNat_lt v.isLt
+
+theorem extend (m : MemoryState) (x : W) :
+    execCoreCallOpWithMemOutcome m (.intFrom .i64 false .i128 false)
+      [(U, word x)] U128 = .ok (large (widen x)) m := by
+  change (match evalIntToIntCast (word x) U128 with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => CoreCallOutcome.fault k) = _
+  have h := evalIntToIntCast_unsigned .i64 .i128 false (bvZeroExtend 128 x)
+  rw [Anneal.InitLemmas.nat_mod_eq_of_lt (fits x),
+    Anneal.InitLemmas.nat_mod_eq_of_lt (show (bvZeroExtend 128 x).toNat <
+      intWidthModulus .i128 from (bvZeroExtend 128 x).isLt),
+    bvZeroExtend_128_toNat] at h
+  unfold word U128
+  rw [show BitVec.ofNat 128 x.toNat = bvZeroExtend 128 x from rfl, h]
+
+theorem shifted (x : W) :
+    evalBinOp .shl (large (widen x)) (.scalar ⟨.i32, true, 64⟩) =
+      .ok (large (upper x)) := by
+  have h := evalBinOp_shl_unsigned_signed_rhs_eq .i128 .i32
+    (b₁ := bvZeroExtend 128 x) (b₂ := 64) (bvZeroExtend 128 x).isLt (by decide)
+  rw [bvZeroExtend_128_toNat] at h
+  have bound : x.toNat <<< 64 < 2 ^ 128 := by
+    rw [Nat.shiftLeft_eq]
+    exact Nat.mul_lt_mul_of_pos_right x.isLt (by decide : 0 < 2 ^ 64)
+  rw [Anneal.InitLemmas.nat_mod_eq_of_lt
+    (show Nat.shiftLeft x.toNat (Nat.mod (64 : BitVec 128).toNat IntWidth.i128.bitWidth)
+      < intWidthModulus .i128 from bound)] at h
+  exact h
+
+theorem combineWords (x y : W) :
+    evalBinOp .bitOr (large (upper y)) (large (widen x)) =
+      .ok (large (both x y)) := by
+  have h := evalBinOp_bitOr_eq .i128 false (upper y) (bvZeroExtend 128 x)
+    (upper y).isLt (bvZeroExtend 128 x).isLt
+  have bound : y.toNat <<< 64 < 2 ^ 128 := by
+    rw [Nat.shiftLeft_eq]
+    exact Nat.mul_lt_mul_of_pos_right y.isLt (by decide : 0 < 2 ^ 64)
+  have eq : (upper y).toNat = y.toNat <<< 64 := Nat.mod_eq_of_lt bound
+  have lor : Nat.lor (y.toNat <<< 64) x.toNat = join x.toNat y.toNat :=
+    (Nat.shiftLeft_add_eq_or_of_lt x.isLt y.toNat).symm.trans (Nat.add_comm _ _)
+  rw [eq, bvZeroExtend_128_toNat, lor,
+    truncateBits_of_toNat_lt (w := .i128) (x := both x y) (both x y).isLt] at h
+  exact h
+
+-- hash128_0 first calls hash64_0 on secret[24..] for the high word.
+-- Its second call on secret[8..] supplies the low word.
+abbrev hiKey := view 2 24 168
+abbrev loKey := view 2 8 184
+
+abbrev half (seed : W) (offset : Nat) :=
+  digest (mixed seed (secretWord offset) (secretWord (offset + 8)))
+
+abbrev first (seed : W) (x y z : LocalSlot) :=
+  [un, iv secretSlice, slot seed, un, un, x, y, iv hiKey, iv hiKey,
+    d, d, d, z] ++ List.replicate 10 d
+
+abbrev highCall (seed : W) :=
+  let c := empty true seed
+  c.push (c.frame 41 1 6 (first seed un un un)) 5 2
+
+abbrev pc (seed : W) := (empty true seed).atPc 41
+abbrev p := (outer true).prog
+
+theorem enterHigh (seed : W) :
+    RunsToV2 p (beginLeaf true seed) (Empty64.start (highCall seed) hiKey seed) := by
+  let l := first seed un (iv hiKey)
+  refine runsToV2_trans (s2 := pc seed 1 5 (l un)) (advance_runs (n := 19) rfl) ?_
+  refine .step (s' := pc seed 1 6 (l (slot seed))) ?_ (.step ?_ (.refl _))
+  · exact evalStepV2_assign_local_callers
+      (lid := 12) (rv := .use (copy 2)) (l1 := l un) (m1 := EmptyEntry.mem)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked seed) rfl rfl)
+  · refine evalStepV2_call_ok_imm
+      (args := [mv 6, mv 12]) (u := .continue_)
+      (typedArgs := [(sliceTy, hiKey), (U, word seed)])
+      (vals := [hiKey, word seed]) (v := none)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
+      rfl rfl rfl rfl rfl rfl
+    change (true && (checkValV2 (word seed) U && true)) = true
+    rw [checked]
+    rfl
+
+abbrev highSlots (seed : W) (x y z : LocalSlot) :=
+  [un, iv secretSlice, slot seed, x, y, z, d, iv hiKey, iv hiKey] ++
+    List.replicate 14 d
+
+theorem saveHigh (seed x : W) :
+    RunsToV2 p (stop (highCall seed) hiKey seed x)
+      (pc seed 3 2 (highSlots seed (big (upper x)) un d)) := by
+  let l := highSlots seed un
+  let s := pc seed
+  refine .step (s' := s 2 0 (first seed (slot x) un un)) ?_ ?_
+  · exact evalStepV2_return_call_ok (m1 := EmptyEntry.mem)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok (checked x) rfl rfl)
+  refine runsToV2_trans (s2 := s 2 2 (l un (slot x))) (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := s 3 0 (l (big (widen x)) un)) ?_ ?_
+  · exact evalStepV2_coreCall_ok (locals1 := l un un)
+      rfl rfl rfl rfl rfl rfl rfl rfl (extend EmptyEntry.mem x)
+      (writePlaceV2_immediate_ok (valid _) rfl rfl)
+  refine .step (s' := s 3 1 (l (big (widen x)) d)) rfl (.step ?_ (.refl _))
+  have h : evalRvalueV2 Captured.body_41.locals (l (big (widen x)) d)
+      EmptyEntry.mem U128
+      (.binaryOp .shl (mv 4) (.constant ⟨.int .i32 true, .scalar 64⟩))
+      Captured.body_41.vtables =
+      resultOf (evalBinOp .shl (large (widen x)) (.scalar ⟨.i32, true, 64⟩))
+        (l un d) EmptyEntry.mem := rfl
+  rw [shifted] at h
+  exact evalStepV2_assign_local_callers (lid := 3)
+    rfl rfl rfl rfl h (writePlaceDestV2_immediate_ok (valid _) rfl rfl)
+
+abbrev second (seed x : W) (a b c : LocalSlot) :=
+  [un, iv secretSlice, slot seed, big (upper x), d, d, d, d, d, d, d, d, d,
+    un, a, b, iv loKey, iv loKey, d, d, c, d, d]
+
+abbrev lowCall (seed x : W) :=
+  let c := empty true seed
+  c.push (c.frame 41 4 6 (second seed x un un un)) 14 5
+
+theorem enterLow (seed x : W) :
+    RunsToV2 p (pc seed 3 2 (highSlots seed (big (upper x)) un d))
+      (Empty64.start (lowCall seed x) loKey seed) := by
+  let l := second seed x un (iv loKey)
+  refine runsToV2_trans (s2 := pc seed 4 5 (l un)) (advance_runs (n := 18) rfl) ?_
+  refine .step (s' := pc seed 4 6 (l (slot seed))) ?_ (.step ?_ (.refl _))
+  · exact evalStepV2_assign_local_callers
+      (lid := 20) (rv := .use (copy 2)) (l1 := l un) (m1 := EmptyEntry.mem)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked seed) rfl rfl)
+  · refine evalStepV2_call_ok_imm
+      (args := [mv 15, mv 20]) (u := .continue_)
+      (typedArgs := [(sliceTy, loKey), (U, word seed)])
+      (vals := [loKey, word seed]) (v := none)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
+      rfl rfl rfl rfl rfl rfl
+    change (true && (checkValV2 (word seed) U && true)) = true
+    rw [checked]
+    rfl
+
+abbrev lowSlots (seed x : W) (a b : LocalSlot) :=
+  [un, iv secretSlice, slot seed, big (upper x), d, d, d, d, d, d, d, d, d,
+    a, b, d, iv loKey, iv loKey, d, d, d, d, d]
+
+abbrev packing (seed x y : W) (out a b : LocalSlot) :=
+  [out, iv secretSlice, slot seed, big (upper x), d, d, d, d, d, d, d, d, d,
+    big (widen y), d, d, d, d, d, d, d, a, b]
+
+theorem saveLow (seed x y : W) :
+    RunsToV2 p (stop (lowCall seed x) loKey seed y)
+      (endLeaf true seed (both y x)) := by
+  let l := lowSlots seed x
+  let s := pc seed
+  refine .step (s' := s 5 0 (second seed x (slot y) un un)) ?_ ?_
+  · exact evalStepV2_return_call_ok (m1 := EmptyEntry.mem)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok (checked y) rfl rfl)
+  refine runsToV2_trans (s2 := s 5 2 (l un (slot y))) (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := s 6 0 (l (big (widen y)) un)) ?_ ?_
+  · exact evalStepV2_coreCall_ok (locals1 := l un un)
+      rfl rfl rfl rfl rfl rfl rfl rfl (extend EmptyEntry.mem y)
+      (writePlaceV2_immediate_ok (valid _) rfl rfl)
+  let z := packing seed x y un
+  let a := big (upper x)
+  let b := big (widen y)
+  refine runsToV2_trans (s2 := s 6 4 (z un d)) (advance_runs (n := 4) rfl) ?_
+  refine .step (s' := s 6 5 (z a d)) ?_ ?_
+  · exact evalStepV2_assign_local_callers
+      (lid := 21) (rv := .use (copy 3)) (l1 := z un d) (m1 := EmptyEntry.mem)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (valid (upper x)) rfl rfl)
+  refine .step (s' := s 6 6 (z a un)) rfl ?_
+  refine .step (s' := s 6 7 (z a b)) ?_ ?_
+  · exact evalStepV2_assign_local_callers
+      (lid := 22) (rv := .use (copy 13)) (l1 := z a un) (m1 := EmptyEntry.mem)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (valid (widen y)) rfl rfl)
+  refine .step (s' := s 6 8 (packing seed x y (big (both y x)) un un)) ?_ ?_
+  · have h : evalRvalueV2 Captured.body_41.locals (z a b) EmptyEntry.mem U128
+        (.binaryOp .bitOr (mv 21) (mv 22)) Captured.body_41.vtables =
+        resultOf (evalBinOp .bitOr (large (upper x)) (large (widen y)))
+          (z un un) EmptyEntry.mem := rfl
+    rw [combineWords] at h
+    exact evalStepV2_assign_local_callers (lid := 0)
+      rfl rfl rfl rfl h (writePlaceDestV2_immediate_ok (valid _) rfl rfl)
+  exact advance_runs (n := 4) rfl
+
+theorem execute (seed : W) :
+    RunsToV2 p (beginLeaf true seed)
+      (endLeaf true seed (both (half seed 64) (half seed 80))) := by
+  have highReads : Loads (highCall seed) hiKey seed (secretWord 80) (secretWord 88) :=
+    ⟨rfl, fun _ => rfl⟩
+  have lowReads : Loads (lowCall seed (half seed 80)) loKey seed
+      (secretWord 64) (secretWord 72) := ⟨rfl, fun _ => rfl⟩
+  refine runsToV2_trans (enterHigh seed) ?_
+  refine runsToV2_trans (Empty64.run _ _ _ _ _ highReads) ?_
+  refine runsToV2_trans (saveHigh seed (half seed 80)) ?_
+  refine runsToV2_trans (enterLow seed _) ?_
+  refine runsToV2_trans (Empty64.run _ _ _ _ _ lowReads) ?_
+  exact saveLow seed (half seed 80) (half seed 64)
+
+theorem halfNat (seed : W) (offset : Nat) :
+    (half seed offset).toNat = avalanche64 (Nat.xor seed.toNat (flip offset)) := by
+  have secretNat (i : Nat) : (secretWord i).toNat = read64 secret i :=
+    Nat.mod_eq_of_lt (Nat.mod_lt _ (Nat.two_pow_pos 64))
+  unfold half
+  rw [digestNat]
+  have h := Anneal.NatBitwise.xor_assoc seed.toNat (secretWord offset).toNat
+    (secretWord (offset + 8)).toNat
+  apply congrArg avalanche64
+  exact h.trans (by rw [secretNat, secretNat]; rfl)
+
+theorem reference128 (seed : W) :
+    both (half seed 64) (half seed 80) = XXH3_128bits_withSeed [] seed := by
+  unfold both XXH3_128bits_withSeed digest128
+  rw [halfNat, halfNat, ite_eq_left (show Nat.ble ([] : List UInt8).length 16 = true by rfl)]
+  unfold small128
+  rw [ite_eq_left (show Nat.beq ([] : List UInt8).length 0 = true by rfl)]
+
+theorem hash128_with_seed (seed : W) :
+    ReturnsExactlyV2 (entryProgForBody Captured.program 2) (EmptyEntry.query [] seed)
+      ⟨large (XXH3_128bits_withSeed [] seed), callerMem []⟩ := by
+  rw [← reference128]
+  exact fromRun (entry true seed) <| runsToV2_runsV2 (dispatch true seed) <|
+    runsToV2_runsV2 (execute seed) (resume true seed _ (valid _))
+
+/-- info: 'Empty128.hash128_with_seed' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms hash128_with_seed
+
+end
+end Empty128

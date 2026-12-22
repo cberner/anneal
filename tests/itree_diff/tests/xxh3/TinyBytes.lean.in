@@ -1,0 +1,380 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import EmptyEntry
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar Empty64
+
+namespace Tiny64
+set_option maxRecDepth 4096
+noncomputable section
+
+noncomputable def memoryFor (xs : List UInt8) : CallerMemory :=
+  ⟨(EmptyEntry.callerMem xs).allocations ++
+    [{ allocId := 2, alignLog2 := 0, mutability := .shared
+       bytes := defaultBytes.map rodataByteToAllocByte }]⟩
+
+-- Split on length independently of the symbolic bytes. This keeps the
+-- index and slice bounds concrete while evaluating the captured MIR.
+inductive Size where
+  | one | two | three
+
+namespace Size
+
+def bytes (x : Size) (a b c : UInt8) : List UInt8 :=
+  match x with
+  | .one => [a]
+  | .two => [a, b]
+  | .three => [a, b, c]
+
+def mid (x : Size) (a b : UInt8) :=
+  match x with
+  | .one => a
+  | .two | .three => b
+
+def last (x : Size) (a b c : UInt8) :=
+  match x with
+  | .one => a
+  | .two => b
+  | .three => c
+
+def len : Size → Nat
+  | .one => 1
+  | .two => 2
+  | .three => 3
+abbrev data (x : Size) := view 1 0 x.len
+abbrev cm (x : Size) (a b c : UInt8) : CallerMemory :=
+  memoryFor (x.bytes a b c)
+
+abbrev m (x : Size) (a b c : UInt8) := entryMemoryWithCaller (x.cm a b c)
+abbrev ctx (x : Size) (a b c : UInt8) : Context := ⟨31, (x.cm a b c), (x.m a b c), [], none, none⟩
+end Size
+
+abbrev k := EmptyEntry.secretSlice
+abbrev p := entryProgForBody Captured.program 31
+abbrev U32 := MirTy.int .i32 false
+abbrev w32 (n : Nat) := Val.scalar ⟨.i32, false, BitVec.ofNat 128 n⟩
+abbrev u (n : Nat) := iv (w32 n)
+abbrev pc (x : Size) (a b c : UInt8) (seed : W) (i j : Nat) (l : Locals) :=
+  (x.ctx a b c).atPc 31 i j ([un, iv x.data, iv k, slot seed] ++ l)
+
+abbrev initialSlots :=
+  [d, d, d, un, un, d, d, d, d, d, un, un] ++ List.replicate 30 d
+
+abbrev atFirst (x : Size) (a b : LocalSlot) :=
+  [a, b, us 0, us x.len, un, d, d, d, d, d, un, un] ++ List.replicate 30 d
+
+abbrev query (x : Size) (a b c : UInt8) (seed : W) : Query :=
+  ⟨[x.data, k, word seed], (x.cm a b c)⟩
+
+theorem init (x : Size) (a b c : UInt8) (seed : W) :
+    initStateV2 p (query x a b c seed) = .ok (pc x a b c seed 0 0 initialSlots) := by
+  cases x <;> refine initStateV2_ok_of (body := Captured.body_31)
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_ rfl rfl
+  all_goals
+    change (true && (true && (checkValV2 (word seed) U && true))) = true
+    rw [checked]
+    rfl
+
+abbrev octet := StripeProof.Scalar.byte
+abbrev code := Captured.body_31
+
+theorem byteRead {l : Locals} {m : MemoryState} (src : Place) (v : UInt8)
+    (h : readPlaceV2 code.locals l m false src =
+        match decodeValV2 .little B [.init v none] with
+        | .error f => Except.error f
+        | .ok z => Except.ok (B, z, l, m)) :
+    evalRvalueV2 code.locals l m B (.use (.copy src)) code.vtables =
+      .ok (octet v, l, m) := by
+  rw [(readByte v).1] at h
+  dsimp only [evalRvalueV2, evalOperandToSlotV2]
+  rw [h]
+  rfl
+
+theorem fit32 {n : Nat} (h : n < 2^32) :
+    (BitVec.ofNat 128 n).toNat < intWidthModulus .i32 := by
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_trans h (by decide : 2^32 < 2^128))]
+  exact h
+
+theorem valid32 {n : Nat} (h : n < 2^32) : checkValV2 (w32 n) U32 = true :=
+  checkVal_scalar_of_toNat_lt (fit32 h)
+
+theorem fits32 (v : UInt8) : v.toNat < 2^32 :=
+  Nat.lt_trans v.toBitVec.isLt (by decide : 2^8 < 2^32)
+
+theorem promote (m : MemoryState) (v : UInt8) :
+    execCoreCallOpWithMemOutcome m (.intFrom .i8 false .i32 false)
+      [(B, octet v)] U32 = .ok (w32 v.toNat) m := by
+  change (match evalIntToIntCast (octet v) U32 with
+    | .ok w => CoreCallOutcome.ok w m
+    | .error k => CoreCallOutcome.fault k) = _
+  have h := evalIntToIntCast_unsigned .i8 .i32 false (BitVec.ofNat 128 v.toNat)
+  have f : v.toNat < intWidthModulus .i8 := v.toBitVec.isLt
+  have g : v.toNat < intWidthModulus .i32 := fits32 v
+  rw [BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt (Nat.lt_trans (fits32 v) (by decide : 2^32 < 2^128)),
+    Anneal.InitLemmas.nat_mod_eq_of_lt f, Anneal.InitLemmas.nat_mod_eq_of_lt g] at h
+  unfold U32 octet StripeProof.Scalar.byte
+  rw [h]
+
+abbrev atMid (x : Size) (a : UInt8) (v w : LocalSlot) :=
+  [u a.toNat, d, d, us x.len, un, v, w, us (x.len / 2), d, d, us x.len, un] ++
+    List.replicate 30 d
+
+abbrev loaded (x : Size) (a b : UInt8) :=
+  [u a.toNat, d, d, us x.len, un, u (x.mid a b).toNat, d, d, d, d, us x.len, un]
+
+abbrev atLast (x : Size) (a b : UInt8) (v w : LocalSlot) :=
+  loaded x a b ++ [v, w, iv (.ptr (ptr 1 (x.len - 1)))] ++ List.replicate 27 d
+
+section
+variable (x : Size) (a b c : UInt8) (seed : W)
+
+abbrev full (l : Locals) := [un, iv x.data, iv k, slot seed] ++ l
+
+theorem firstLoad :
+    RunsToV2 p (pc x a b c seed 0 0 initialSlots)
+      (pc x a b c seed 2 0 (atFirst x (u a.toNat) un)) := by
+  let s := pc x a b c seed
+  let l := atFirst x
+  refine runsToV2_trans (s2 := s 1 0 (l un un))
+    (advance_runs (n := 7) (by cases x <;> rfl)) ?_
+  refine .step (s' := s 1 1 (l un (iv (octet a)))) ?_ (.step ?_ (.refl _))
+  · exact evalStepV2_assign_local_callers (lid := 5)
+      rfl rfl rfl rfl
+      (byteRead (l := full x seed (l un un)) (m := x.m a b c)
+        ⟨1, [.deref, .index 6]⟩ a (by cases x <;> rfl))
+      (writePlaceDestV2_immediate_ok (readByte a).2 rfl rfl)
+  · exact evalStepV2_coreCall_ok (locals1 := full x seed (l un un))
+      rfl rfl rfl rfl rfl rfl rfl rfl (promote (x.m a b c) a)
+      (writePlaceV2_immediate_ok (valid32 (fits32 a)) rfl rfl)
+
+theorem middleLoad :
+    RunsToV2 p (pc x a b c seed 2 0 (atFirst x (u a.toNat) un))
+      (pc x a b c seed 5 0 (atMid x a (u (x.mid a b).toNat) un)) := by
+  let s := pc x a b c seed
+  let l := atMid x a
+  refine runsToV2_trans (s2 := s 4 0 (l un un))
+    (advance_runs (n := 15) (by cases x <;> rfl)) ?_
+  refine .step (s' := s 4 1 (l un (iv (octet (x.mid a b))))) ?_ (.step ?_ (.refl _))
+  · exact evalStepV2_assign_local_callers (lid := 10)
+      rfl rfl rfl rfl
+      (byteRead (l := full x seed (l un un)) (m := x.m a b c)
+        ⟨1, [.deref, .index 11]⟩ (x.mid a b) (by cases x <;> rfl))
+      (writePlaceDestV2_immediate_ok (readByte (x.mid a b)).2 rfl rfl)
+  · exact evalStepV2_coreCall_ok (locals1 := full x seed (l un un))
+      rfl rfl rfl rfl rfl rfl rfl rfl (promote (x.m a b c) (x.mid a b))
+      (writePlaceV2_immediate_ok (valid32 (fits32 (x.mid a b))) rfl rfl)
+
+theorem lastLoad :
+    RunsToV2 p (pc x a b c seed 5 0 (atMid x a (u (x.mid a b).toNat) un))
+      (pc x a b c seed 8 0 (atLast x a b (u (x.last a b c).toNat) un)) := by
+  let s := pc x a b c seed
+  let l := atLast x a b
+  let ptrLast := Val.ptr (ptr 1 (x.len - 1))
+  let atOption := loaded x a b ++ [un, un, un, iv (.optionVal (some ptrLast)), un] ++
+    List.replicate 25 d
+  refine runsToV2_trans (s2 := s 6 0 atOption)
+    (advance_runs (n := 9) (by cases x <;> rfl)) ?_
+  let t := MirTy.ref .shared B
+  let m := x.m a b c
+  have refOk : refValidInMem m .shared B ptrLast = .ok () := by
+    have h : refValidInMem m .shared B ptrLast =
+        match decodeValV2 .little B [.init (x.last a b c) none] with
+        | .ok (some v) => recOwnedValidFromV2 m false [1] B v
+        | .ok none => Except.error FaultKind.undefined
+        | .error e => Except.error e := by cases x <;> rfl
+    rw [(readByte (x.last a b c)).1] at h
+    exact h
+  have ok : refsValidInMem m t ptrLast = true := by
+    change (match refValidInMem m .shared B ptrLast with
+      | .ok _ => true | .error _ => false) = true
+    rw [refOk]
+  have call : execCoreCallOpWithMemOutcome m (.optionUnwrap t)
+      [(.option t, .optionVal (some ptrLast))] t = .ok ptrLast m := by
+    change (if !refsValidInMem m t ptrLast then CoreCallOutcome.fault .undefined
+      else .ok ptrLast m) = _
+    rw [ok]
+    rfl
+  let tmp := loaded x a b ++ [un, un, un, un] ++ List.replicate 26 d
+  refine .step (s' := s 6 1 (atOption.set 16 d)) rfl ?_
+  refine .step (s' := s 7 0 (tmp.set 14 (iv ptrLast))) ?_ ?_
+  · exact evalStepV2_coreCall_ok (locals1 := full x seed tmp)
+      rfl rfl rfl rfl rfl rfl rfl rfl call rfl
+  refine .step (s' := s 7 1 (l un un)) rfl ?_
+  refine .step (s' := s 7 2 (l un (iv (octet (x.last a b c))))) ?_ (.step ?_ (.refl _))
+  · exact evalStepV2_assign_local_callers (lid := 17)
+      rfl rfl rfl rfl
+      (byteRead (l := full x seed (l un un)) (m := x.m a b c)
+        ⟨18, [.deref]⟩ (x.last a b c) (by cases x <;> rfl))
+      (writePlaceDestV2_immediate_ok (readByte (x.last a b c)).2 rfl rfl)
+  · exact evalStepV2_coreCall_ok (locals1 := full x seed (l un un))
+      rfl rfl rfl rfl rfl rfl rfl rfl (promote (x.m a b c) (x.last a b c))
+      (writePlaceV2_immediate_ok (valid32 (fits32 (x.last a b c))) rfl rfl)
+
+end
+
+theorem nat32 {n : Nat} (h : n < 2^32) : (BitVec.ofNat 128 n).toNat = n :=
+  Nat.mod_eq_of_lt (Nat.lt_trans h (by decide : 2^32 < 2^128))
+
+theorem shift {n i : Nat} (h : n < 2^32) (hi : i < 32) (hn : n <<< i < 2^32) :
+    evalBinOp .shl (w32 n) (.scalar ⟨.i32, true, BitVec.ofNat 128 i⟩) =
+      .ok (w32 (n <<< i)) := by
+  have e : (BitVec.ofNat 128 i).toNat = i :=
+    Nat.mod_eq_of_lt (Nat.lt_trans hi (by decide : 32 < 2^128))
+  have f : (BitVec.ofNat 128 i).toNat < intWidthHalfModulus .i32 := by
+    rw [e]
+    exact Nat.lt_trans hi (by decide)
+  have t := evalBinOp_shl_unsigned_signed_rhs_eq .i32 .i32 (fit32 h) f
+  rw [nat32 h, e, Anneal.InitLemmas.nat_mod_eq_of_lt
+    (show i < IntWidth.i32.bitWidth from hi),
+    Anneal.InitLemmas.nat_mod_eq_of_lt
+      (show Nat.shiftLeft n i < intWidthModulus .i32 from hn)] at t
+  exact t
+
+theorem mergeBits {n m : Nat} (h : n < 2^32) (g : m < 2^32) :
+    evalBinOp .bitOr (w32 n) (w32 m) = .ok (w32 (n ||| m)) := by
+  have t := evalBinOp_bitOr_eq .i32 false _ _ (fit32 h) (fit32 g)
+  rw [nat32 h, nat32 g, truncateBits_of_toNat_lt
+    (fit32 (show Nat.lor n m < 2^32 from Nat.or_lt_two_pow h g))] at t
+  exact t
+
+abbrev packed (x : Size) (a b c : UInt8) :=
+  (a.toNat <<< 16) ||| ((x.mid a b).toNat <<< 24) |||
+    (x.last a b c).toNat ||| (x.len <<< 8)
+
+theorem fits16 (a : UInt8) : a.toNat <<< 16 < 2^32 := by
+  rw [Nat.shiftLeft_eq]
+  exact Nat.mul_lt_mul_of_pos_right
+    (Nat.lt_trans a.toBitVec.isLt (by decide : 2^8 < 2^16)) (by decide : 0 < 2^16)
+
+theorem fits24 (a : UInt8) : a.toNat <<< 24 < 2^32 := by
+  rw [Nat.shiftLeft_eq]
+  exact Nat.mul_lt_mul_of_pos_right a.toBitVec.isLt (by decide : 0 < 2^24)
+
+theorem fitsLen (x : Size) : x.len <<< 8 < 2^32 := by cases x <;> decide
+
+theorem fitPacked (x : Size) (a b c : UInt8) : packed x a b c < 2^32 :=
+  Nat.or_lt_two_pow (Nat.or_lt_two_pow
+    (Nat.or_lt_two_pow (fits16 a) (fits24 _)) (fits32 _)) (fitsLen x)
+
+abbrev wide (n : Nat) := BitVec.ofNat 64 n
+
+theorem toWord (m : MemoryState) {n : Nat} (h : n < 2^32) :
+    execCoreCallOpWithMemOutcome m (.intFrom .i32 false .i64 false)
+      [(U32, w32 n)] U = .ok (word (wide n)) m := by
+  change (match evalIntToIntCast (w32 n) U with
+    | .ok w => CoreCallOutcome.ok w m
+    | .error k => CoreCallOutcome.fault k) = _
+  have t := evalIntToIntCast_unsigned .i32 .i64 false (BitVec.ofNat 128 n)
+  rw [nat32 h, Anneal.InitLemmas.nat_mod_eq_of_lt
+    (show n < intWidthModulus .i32 from h)] at t
+  unfold U w32
+  rw [t]
+  rfl
+
+abbrev saved (x : Size) (a b c : UInt8) :=
+  loaded x a b ++ [u (x.last a b c).toNat, d, d, d, d, u x.len, d, d]
+
+abbrev working (x : Size) (a b c : UInt8) (l : Locals) :=
+  saved x a b c ++ l ++ List.replicate 11 d
+
+theorem packStep {f : FrameState} {m : MemoryState} {cm : CallerMemory}
+    {l' : Locals} {op : BinOp} {v w : Val} {n : Nat}
+    (dst : Nat) (lhs rhs : Operand) (mid : Locals)
+    (e : evalBinOp op v w = .ok (w32 n)) (h : n < 2^32)
+    (hf : activeFrameBody p f = some code)
+    (hb : Trusted.MirSemantics.getElem? code.basicBlocks f.blockIdx =
+      some code.basicBlocks[9])
+    (hs : Trusted.MirSemantics.getElem? code.basicBlocks[9].statements f.stmtIdx =
+      some (.assign ⟨dst, []⟩ (.binaryOp op lhs rhs)))
+    (ht : placeStaticTyV2 code.locals ⟨dst, []⟩ = some U32)
+    (hr : evalRvalueV2 code.locals f.locals m U32 (.binaryOp op lhs rhs)
+      code.vtables = resultOf (evalBinOp op v w) mid m)
+    (hd : Trusted.MirSemantics.getElem? mid dst = some un)
+    (hw : Trusted.MirSemantics.setElem? mid dst (u n) = some l')
+    (haz : checkAssignCopyHazardV2 code.locals f.locals m (.local dst) U32
+      (.binaryOp op lhs rhs) = .ok ()) :
+    evalStepV2 p (stateV2 f cm m) =
+      .step (stateV2 {f with locals := l', stmtIdx := f.stmtIdx+1} cm m) := by
+  rw [e] at hr
+  exact evalStepV2_assign_local_callers hf hb hs ht hr
+    (writePlaceDestV2_immediate_ok (valid32 h) hd hw) haz
+
+abbrev amount (n : Nat) :=
+  Operand.constant ⟨.int .i32 true, .scalar (BitVec.ofNat 128 n)⟩
+
+abbrev afterPack (x : Size) (a b c : UInt8) :=
+  working x a b c [slot (wide (packed x a b c)), un, d, d, d, d, d, d, d, d, d]
+
+theorem packBytes (x : Size) (a b c : UInt8) (seed : W) :
+    RunsToV2 p (pc x a b c seed 8 0 (atLast x a b (u (x.last a b c).toNat) un))
+      (pc x a b c seed 10 0 (afterPack x a b c)) := by
+  let l := working x a b c
+  let s (j : Nat) (xs : Locals) := pc x a b c seed 9 j (l xs)
+  let f (xs : Locals) := full x seed (l xs)
+  let y := x.mid a b
+  let z := x.last a b c
+  let h := a.toNat <<< 16
+  let g := y.toNat <<< 24
+  let hg := h ||| g
+  let w := hg ||| z.toNat
+  have bound := Nat.or_lt_two_pow (fits16 a) (fits24 y)
+  have bound' := Nat.or_lt_two_pow bound (fits32 z)
+  let t0 (v r : LocalSlot) := [un, un, un, un, v, r, d, d, d, d, d]
+  let t1 (v r : LocalSlot) := [un, un, un, un, u h, d, v, r, d, d, d]
+  let t2 (v r : LocalSlot) := [un, un, un, v, d, d, d, d, r, d, d]
+  let t3 (v r : LocalSlot) := [un, un, u w, d, d, d, d, d, d, v, r]
+  refine runsToV2_trans (s2 := s 9 (t0 un un))
+    (advance_runs (n := 16) (by cases x <;> rfl)) ?_
+  refine .step (s' := s 10 (t0 un (u a.toNat))) ?_ ?_
+  · exact evalStepV2_assign_local_callers (lid := 29) (rv := .use (copy 4))
+      (l1 := f (t0 un un)) (m1 := x.m a b c)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (valid32 (fits32 a)) rfl rfl)
+  refine .step (s' := s 11 (t0 (u h) un))
+    (packStep 28 (mv 29) (amount 16) (f (t0 un un))
+      (shift (fits32 a) (by decide) (fits16 a)) (fits16 a)
+      rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := s 14 (t1 un un)) (advance_runs (n := 3) rfl) ?_
+  refine .step (s' := s 15 (t1 un (u y.toNat))) ?_ ?_
+  · exact evalStepV2_assign_local_callers (lid := 31) (rv := .use (copy 9))
+      (l1 := f (t1 un un)) (m1 := x.m a b c)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (valid32 (fits32 y)) rfl rfl)
+  refine .step (s' := s 16 (t1 (u g) un))
+    (packStep 30 (mv 31) (amount 24) (f (t1 un un))
+      (shift (fits32 y) (by decide) (fits24 y)) (fits24 y)
+      rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := s 17 (t1 (u g) d)) rfl ?_
+  let t (v : LocalSlot) := [un, un, un, v, un, d, un, d, d, d, d]
+  refine .step (s' := s 18 (t (u hg)))
+    (packStep 27 (mv 28) (mv 30) (f (t un)) (mergeBits (fits16 a) (fits24 y))
+      bound rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := s 21 (t2 (u hg) un)) (advance_runs (n := 3) rfl) ?_
+  refine .step (s' := s 22 (t2 (u hg) (u z.toNat))) ?_ ?_
+  · exact evalStepV2_assign_local_callers (lid := 32) (rv := .use (copy 16))
+      (l1 := f (t2 (u hg) un)) (m1 := x.m a b c)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (valid32 (fits32 z)) rfl rfl)
+  refine .step (s' := s 23 ((t2 un un).set 2 (u w)))
+    (packStep 26 (mv 27) (mv 32) (f (t2 un un)) (mergeBits bound (fits32 z))
+      bound' rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := s 30 (t3 (u (x.len <<< 8)) d))
+    (advance_runs (n := 7) (by cases x <;> rfl)) ?_
+  let last := [un, un, un, d, d, d, d, d, d, un, d]
+  refine .step (s' := s 31 (last.set 1 (u (packed x a b c))))
+    (packStep 25 (mv 26) (mv 33) (f last) (mergeBits bound' (fitsLen x))
+      (fitPacked x a b c) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  let done := [un, un, d, d, d, d, d, d, d, d, d]
+  refine runsToV2_trans (s2 := s 33 (done.set 1 (u (packed x a b c))))
+    (advance_runs (n := 2) rfl) ?_
+  exact .step (evalStepV2_coreCall_ok (locals1 := f done)
+    rfl rfl rfl rfl rfl rfl rfl rfl (toWord (x.m a b c) (fitPacked x a b c))
+    (writePlaceV2_immediate_ok (checked _) rfl rfl)) (.refl _)
+
+end
+end Tiny64

@@ -1,0 +1,459 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScalarLoop
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar
+
+namespace Empty64
+
+-- The default secret has 192 bytes. Its validity check and the two
+-- get_u64 calls reduce through the entire allocation.
+set_option maxRecDepth 4096
+noncomputable section
+
+abbrev program := entryProgForBody Captured.program 30
+
+def defaultBytes : List RodataByte :=
+  (Anneal.LeBytes.toLeBytesAux 192 secret).map (fun b => .init (UInt8.ofBitVec b))
+
+-- Check the entire constant from the short branch of hash64_with_seed.
+-- The helper test starts at hash64_0 with this shared allocation.
+theorem capture :
+    Captured.body_30.identity = "rust-path-v1::xxh3::hash64_0" ∧
+    Captured.body_1.identity = "rust-path-v1::xxh3::hash64_with_seed" ∧
+    Captured.body_1.basicBlocks[2].statements[6] =
+      .assign ⟨26, []⟩ (.useRetag (.constant
+        ⟨.ref .shared (.array B 192), .rodataRef defaultBytes 0 0 none⟩)) :=
+  ⟨rfl, rfl, rfl⟩
+
+def memory : CallerMemory :=
+  ⟨[{ allocId := 1, alignLog2 := 0, mutability := .shared
+      bytes := defaultBytes.map rodataByteToAllocByte }]⟩
+
+abbrev key := view 1 0 192
+def input (seed : W) : Query := ⟨[key, word seed], memory⟩
+abbrev mem0 := entryMemoryWithCaller memory
+
+-- Keep the memory and suspended stack when reusing a captured helper as
+-- part of a longer execution. At the entry point the stack tail is empty.
+structure Context where
+  root : Nat
+  cm : CallerMemory
+  mem : MemoryState
+  rest : List FrameState := []
+  dst : Option Place := none
+  target : Option Nat := none
+
+abbrev Context.prog (c : Context) := entryProgForBody Captured.program c.root
+
+abbrev Context.frame (c : Context) (id i j : Nat) (l : Locals) :=
+  callFrameV2 id i j l c.dst c.target
+
+abbrev Context.atPc (c : Context) (id i j : Nat) (l : Locals) :=
+  stackStateV2 (c.frame id i j l :: c.rest) c.cm c.mem
+
+abbrev Context.push (c : Context) (f : FrameState) (dst next : Nat) : Context :=
+  { c with rest := f :: c.rest, dst := some ⟨dst, []⟩, target := some next }
+
+abbrev base : Context := ⟨30, memory, mem0, [], none, none⟩
+
+-- The avalanche only manipulates immediate locals. It preserves memory
+-- and every frame below the active call, including the return address.
+abbrev frame (target : Nat) (i j : Nat) (l : Locals) :=
+  callFrameV2 5 i j l (some ⟨0, []⟩) (some target)
+
+abbrev av (c : Context) (target : Nat) (f : FrameState) (i j : Nat) (l : Locals) :=
+  stackStateV2 (frame target i j l :: f :: c.rest) c.cm c.mem
+
+abbrev initial (x : W) :=
+  [un, slot x, d, d, d, d, d, d, d, un, d, d, d, d, d, d, d, un, d, d]
+
+abbrev body := Captured.body_5
+abbrev prime (n : Nat) := BitVec.ofNat 64 n
+abbrev primes := iv (.array ([p64_1, p64_2, p64_3, p64_4, p64_5].map
+  (fun n => word (prime n))))
+abbrev mix (x : W) (k : Nat) := xorWord x (x >>> k)
+
+section Steps
+variable {c : Context} {target : Nat}
+variable {f : FrameState} {i j : Nat} {l l' : Locals}
+
+theorem assign (bb : BasicBlock) (dst : Nat) (rv : Rvalue)
+    (mid : Locals) (z : W) (old : Option Val)
+    (hb : Trusted.MirSemantics.getElem? body.basicBlocks i = some bb)
+    (hs : Trusted.MirSemantics.getElem? bb.statements j = some (.assign ⟨dst, []⟩ rv))
+    (ht : placeStaticTyV2 body.locals ⟨dst, []⟩ = some U)
+    (hr : evalRvalueV2 body.locals l c.mem U rv body.vtables = .ok (word z, mid, c.mem))
+    (hd : Trusted.MirSemantics.getElem? mid dst = some (.immediate old))
+    (hw : Trusted.MirSemantics.setElem? mid dst (slot z) = some l')
+    (haz : checkAssignCopyHazardV2 body.locals l c.mem (.local dst) U rv = .ok () := by rfl) :
+    evalStepV2 c.prog (av c target f i j l) = .step (av c target f i (j+1) l') :=
+  evalStepV2_assign_local_callers (body := body) rfl hb hs ht hr
+    (writePlaceDestV2_immediate_ok (checked z) hd hw) haz
+
+theorem binary (bb : BasicBlock) (dst : Nat) (lhs rhs : Operand)
+    (mid : Locals) (old : Option Val) {op : BinOp} {x y : Val} {z : W}
+    (he : evalBinOp op x y = .ok (word z))
+    (hb : Trusted.MirSemantics.getElem? body.basicBlocks i = some bb)
+    (hs : Trusted.MirSemantics.getElem? bb.statements j =
+      some (.assign ⟨dst, []⟩ (.binaryOp op lhs rhs)))
+    (ht : placeStaticTyV2 body.locals ⟨dst, []⟩ = some U)
+    (hr : evalRvalueV2 body.locals l c.mem U (.binaryOp op lhs rhs) body.vtables =
+      resultOf (evalBinOp op x y) mid c.mem)
+    (hd : Trusted.MirSemantics.getElem? mid dst = some (.immediate old))
+    (hw : Trusted.MirSemantics.setElem? mid dst (slot z) = some l')
+    (haz : checkAssignCopyHazardV2 body.locals l c.mem (.local dst) U
+      (.binaryOp op lhs rhs) = .ok () := by rfl) :
+    evalStepV2 c.prog (av c target f i j l) = .step (av c target f i (j+1) l') := by
+  rw [he] at hr
+  exact assign bb dst _ mid z old hb hs ht hr hd hw haz
+
+abbrev opMul := SysrootNumOp.mk .wrappingMul .i64 false
+
+theorem wrapping (bb : BasicBlock) (dst : Nat) (args : List Operand)
+    (mid : Locals) (x y : W)
+    (hb : Trusted.MirSemantics.getElem? body.basicBlocks i = some bb)
+    (hs : Trusted.MirSemantics.getElem? bb.statements 1 = none)
+    (hlen : Nat.beq 1 bb.statements.length = true)
+    (ht : bb.terminator = .sysrootCall opMul args ⟨dst, []⟩ (some (i+1)) .continue_)
+    (ha : sysrootCallTargetAdmittedV2 body (sysrootNumBody opMul) args ⟨dst, []⟩
+      (some (i+1)) .continue_ c.prog.panicStrategy = true)
+    (hr : evalArgOperandsV2 body.locals l c.mem args =
+      .ok ([(U, word x), (U, word y)], mid, c.mem))
+    (hd : Trusted.MirSemantics.getElem? mid dst = some un)
+    (hw : Trusted.MirSemantics.setElem? mid dst (slot (x*y)) = some l') :
+    evalStepV2 c.prog (av c target f i 1 l) = .step (av c target f (i+1) 0 l') := by
+  have hm : evalBinOp (sysrootNumBinOp opMul.kind) (word x) (word y) =
+      .ok (word (x*y)) := by
+    have h := evalBinOp_mul_unsigned_eq .i64 (fits x) (fits y)
+    rw [bvZeroExtend_128_toNat, bvZeroExtend_128_toNat] at h
+    exact h
+  have hwr : writePlaceV2 body.locals mid c.mem ⟨dst, []⟩ U (word (x*y)) =
+      .ok (l', c.mem) := writePlaceV2_immediate_ok (checked _) hd hw
+  have hterm : evalTerminatorV2 body bb (frame target i 1 l) c.mem c.cm
+      c.prog.panicStrategy c.prog.hasLocalPanicHandler c.prog.overflowChecks =
+      .step (stateV2 (frame target (i+1) 0 l') c.cm c.mem) := by
+    unfold evalTerminatorV2
+    rw [ht]
+    dsimp only
+    rw [ite_bool_false (by rw [ha]; rfl), hr]
+    dsimp only
+    rw [hm]
+    dsimp only
+    rw [hwr]
+    rfl
+  unfold evalStepV2
+  dsimp only
+  rw [show activeFrameBody c.prog (frame target i 1 l) = some body from rfl]
+  dsimp only
+  rw [hb]
+  dsimp only
+  rw [hs]
+  dsimp only
+  rw [ite_bool_true hlen, ht]
+  exact congrArg (attachCallers (f :: c.rest)) hterm
+
+end Steps
+
+-- At each multiplication the MIR still holds the five primes and the
+-- checked index in locals. The next block releases both temporaries
+-- and restores the initial slot layout with the new value in local 1.
+abbrev table0 (y : W) (r s t : LocalSlot) :=
+  [un, slot y, d, d, r, s, t, primes, us 1, un, d, d, d, d, d, d, d, un, d, d]
+
+abbrev table1 (y : W) (r s t : LocalSlot) :=
+  [un, slot y, d, d, d, d, d, d, d, un, d, d, r, s, t, primes, us 2, un, d, d]
+
+abbrev finalSlots (x : W) :=
+  [slot x, slot x, d, d, d, d, d, d, d, un, d, d, d, d, d, d, d, un, d, d]
+
+theorem phase0_run (c : Context) (target : Nat) (f : FrameState) (x : W) :
+    RunsToV2 c.prog (av c target f 0 0 (initial x))
+      (av c target f 2 6 (initial (mix x 33 * prime p64_2))) := by
+  let L (v : W) (s t : LocalSlot) :=
+    [un, slot v, s, t, d, d, d, d, d, un, d, d, d, d, d, d, d, un, d, d]
+  let y := mix x 33
+  let h := x >>> (33 : Nat)
+  refine runsToV2_trans (s2 := av c target f 0 2 (L x un un)) (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := av c target f 0 3 (L x un (slot x)))
+    (assign body.basicBlocks[0] 3 (.use (copy 1)) (L x un un) x none
+      rfl rfl rfl rfl rfl rfl) ?_
+  have shift : evalBinOp .shr (word x) (.scalar ⟨.i32, true, 33⟩) =
+      .ok (word h) := by
+    have e := evalBinOp_shr_unsigned_signed_rhs_eq .i64 .i32
+      (b₂ := 33) (fits x) (by decide)
+    rw [bvZeroExtend_128_toNat] at e
+    exact e
+  refine .step (s' := av c target f 0 4 (L x (slot h) un))
+    (binary body.basicBlocks[0] 2 (mv 3)
+      (.constant ⟨.int .i32 true, .scalar 33⟩) (L x un un) none shift
+      rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := av c target f 0 5 (L x (slot h) d)) rfl ?_
+  refine .step (s' := av c target f 0 6 (L y un d))
+    (binary body.basicBlocks[0] 1 (copy 1) (mv 2) (L x un d) (some (word x))
+      (StripeProof.Scalar.xor x h) rfl rfl rfl rfl rfl rfl) ?_
+  let M (s : LocalSlot) :=
+    [un, slot y, d, d, un, s, d, d, d, un, d, d, d, d, d, d, d, un, d, d]
+  refine runsToV2_trans (s2 := av c target f 0 9 (M un)) (advance_runs (n := 3) rfl) ?_
+  refine .step (s' := av c target f 0 10 (M (slot y)))
+    (assign body.basicBlocks[0] 5 (.use (copy 1)) (M un) y none
+      rfl rfl rfl rfl rfl rfl) ?_
+  let T := table0 y
+  let z := y * prime p64_2
+  refine runsToV2_trans (s2 := av c target f 1 1 (T un (slot y) (slot (prime p64_2))))
+    (advance_runs (n := 8) rfl) ?_
+  refine .step (s' := av c target f 2 0 (T (slot z) un un))
+    (wrapping body.basicBlocks[1] 4 [mv 5, mv 6] (T un un un)
+      y (prime p64_2) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  let N (v : W) (s : LocalSlot) :=
+    [un, slot v, d, d, s, d, d, primes, us 1, un, d, d, d, d, d, d, d, un, d, d]
+  refine runsToV2_trans (s2 := av c target f 2 2 (N y (slot z))) (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := av c target f 2 3 (N z un))
+    (assign body.basicBlocks[2] 1 (.use (mv 4)) (N y un) z (some (word y))
+      rfl rfl rfl rfl rfl rfl) ?_
+  exact advance_runs (n := 3) rfl
+
+theorem phase1_run (c : Context) (target : Nat) (f : FrameState) (x : W) :
+    RunsToV2 c.prog (av c target f 2 6 (initial x))
+      (av c target f 4 6 (initial (mix x 29 * prime p64_3))) := by
+  let L (v : W) (s t : LocalSlot) :=
+    [un, slot v, d, d, d, d, d, d, d, un, s, t, d, d, d, d, d, un, d, d]
+  let y := mix x 29
+  let h := x >>> (29 : Nat)
+  refine runsToV2_trans (s2 := av c target f 2 8 (L x un un)) (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := av c target f 2 9 (L x un (slot x)))
+    (assign body.basicBlocks[2] 11 (.use (copy 1)) (L x un un) x none
+      rfl rfl rfl rfl rfl rfl) ?_
+  have shift : evalBinOp .shr (word x) (.scalar ⟨.i32, true, 29⟩) =
+      .ok (word h) := by
+    have e := evalBinOp_shr_unsigned_signed_rhs_eq .i64 .i32
+      (b₂ := 29) (fits x) (by decide)
+    rw [bvZeroExtend_128_toNat] at e
+    exact e
+  refine .step (s' := av c target f 2 10 (L x (slot h) un))
+    (binary body.basicBlocks[2] 10 (mv 11)
+      (.constant ⟨.int .i32 true, .scalar 29⟩) (L x un un) none shift
+      rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := av c target f 2 11 (L x (slot h) d)) rfl ?_
+  refine .step (s' := av c target f 2 12 (L y un d))
+    (binary body.basicBlocks[2] 1 (copy 1) (mv 10) (L x un d) (some (word x))
+      (StripeProof.Scalar.xor x h) rfl rfl rfl rfl rfl rfl) ?_
+  let M (s : LocalSlot) :=
+    [un, slot y, d, d, d, d, d, d, d, un, d, d, un, s, d, d, d, un, d, d]
+  refine runsToV2_trans (s2 := av c target f 2 15 (M un)) (advance_runs (n := 3) rfl) ?_
+  refine .step (s' := av c target f 2 16 (M (slot y)))
+    (assign body.basicBlocks[2] 13 (.use (copy 1)) (M un) y none
+      rfl rfl rfl rfl rfl rfl) ?_
+  let T := table1 y
+  let z := y * prime p64_3
+  refine runsToV2_trans (s2 := av c target f 3 1 (T un (slot y) (slot (prime p64_3))))
+    (advance_runs (n := 8) rfl) ?_
+  refine .step (s' := av c target f 4 0 (T (slot z) un un))
+    (wrapping body.basicBlocks[3] 12 [mv 13, mv 14] (T un un un)
+      y (prime p64_3) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  let N (v : W) (s : LocalSlot) :=
+    [un, slot v, d, d, d, d, d, d, d, un, d, d, s, d, d, primes, us 2, un, d, d]
+  refine runsToV2_trans (s2 := av c target f 4 2 (N y (slot z))) (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := av c target f 4 3 (N z un))
+    (assign body.basicBlocks[4] 1 (.use (mv 12)) (N y un) z (some (word y))
+      rfl rfl rfl rfl rfl rfl) ?_
+  exact advance_runs (n := 3) rfl
+
+theorem phase2_run (c : Context) (target : Nat) (f : FrameState) (x : W) :
+    RunsToV2 c.prog (av c target f 4 6 (initial x))
+      (av c target f 4 14 (finalSlots (mix x 32))) := by
+  let L (v : W) (s t : LocalSlot) :=
+    [un, slot v, d, d, d, d, d, d, d, un, d, d, d, d, d, d, d, un, s, t]
+  let y := mix x 32
+  let h := x >>> (32 : Nat)
+  refine runsToV2_trans (s2 := av c target f 4 8 (L x un un)) (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := av c target f 4 9 (L x un (slot x)))
+    (assign body.basicBlocks[4] 19 (.use (copy 1)) (L x un un) x none
+      rfl rfl rfl rfl rfl rfl) ?_
+  have shift : evalBinOp .shr (word x) (.scalar ⟨.i32, true, 32⟩) =
+      .ok (word h) := by
+    have e := evalBinOp_shr_unsigned_signed_rhs_eq .i64 .i32
+      (b₂ := 32) (fits x) (by decide)
+    rw [bvZeroExtend_128_toNat] at e
+    exact e
+  refine .step (s' := av c target f 4 10 (L x (slot h) un))
+    (binary body.basicBlocks[4] 18 (mv 19)
+      (.constant ⟨.int .i32 true, .scalar 32⟩) (L x un un) none shift
+      rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := av c target f 4 11 (L x (slot h) d)) rfl ?_
+  refine .step (s' := av c target f 4 12 (L y un d))
+    (binary body.basicBlocks[4] 1 (copy 1) (mv 18) (L x un d) (some (word x))
+      (StripeProof.Scalar.xor x h) rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := av c target f 4 13 (L y d d)) rfl ?_
+  exact .step (assign body.basicBlocks[4] 0 (.use (copy 1)) (L y d d) y none
+    rfl rfl rfl rfl rfl rfl) (.refl _)
+
+abbrev digest (x : W) : W :=
+  let x := mix x 33 * prime p64_2
+  let x := mix x 29 * prime p64_3
+  mix x 32
+
+theorem avalanche (c : Context) (target : Nat) (f : FrameState) (x : W) :
+    RunsToV2 c.prog (av c target f 0 0 (initial x)) (av c target f 4 14 (finalSlots (digest x))) :=
+  runsToV2_trans (phase0_run c target f x)
+    (runsToV2_trans (phase1_run c target f _) (phase2_run c target f _))
+
+theorem mixNat (x : W) (k : Nat) :
+    (mix x k).toNat = xorShift x.toNat k := rfl
+
+theorem mulNat (x y : W) :
+    (x * y).toNat = mul x.toNat y.toNat := rfl
+
+theorem scale (x c : W) (k n : Nat) (hc : c.toNat = n) :
+    (mix x k * c).toNat = mul (xorShift x.toNat k) n := by
+  rw [mulNat, mixNat, hc]
+
+theorem digestNat (x : W) : (digest x).toNat = avalanche64 x.toNat := by
+  unfold digest avalanche64
+  rw [mixNat, scale _ _ 29 p64_3 rfl, scale _ _ 33 p64_2 rfl]
+
+abbrev state (c : Context) (k : Val) (seed : W) (b j : Nat) (xs : Locals) :=
+  c.atPc 30 b j ([un, iv k, slot seed] ++ xs)
+
+abbrev start (c : Context) (k : Val) (seed : W) :=
+  state c k seed 0 0 [d, d, d, d, d, d]
+
+abbrev stop (c : Context) (k : Val) (seed y : W) :=
+  c.atPc 30 3 2 [slot y, iv k, slot seed, d, d, d, d, d, d]
+
+abbrev mixed (seed a b : W) := xorWord (xorWord seed a) b
+
+-- The two calls to get_u64 depend on the secret slice. Check them by
+-- reduction at each of the three offsets Rust uses for the empty input.
+def Loads (c : Context) (k : Val) (seed a b : W) : Prop :=
+  (advance c.prog 46 (state c k seed 0 2 [slot seed, d, d, d, d, d]) =
+    some (state c k seed 1 1 [slot seed, slot a, d, d, d, d])) ∧
+  (∀ x : W, advance c.prog 47 (state c k seed 1 2 [slot x, un, d, d, d, d]) =
+    some (state c k seed 2 1 [slot x, d, d, slot b, d, d]))
+
+section Nested
+variable (c : Context) (k : Val)
+
+theorem reads (seed a b : W) (hL : Loads c k seed a b) :
+    RunsToV2 c.prog (start c k seed)
+      (state c k seed 2 5 [slot (mixed seed a b), d, d, d, d, slot (mixed seed a b)]) := by
+  let s := state c k seed
+  refine .step (s' := s 0 1 [un, d, d, d, d, d]) (by
+    cases c with | mk _ _ _ fs _ _ => cases fs <;> rfl) ?_
+  refine .step (s' := s 0 2 [slot seed, d, d, d, d, d]) ?_ ?_
+  · exact evalStepV2_assign_local_callers (body := Captured.body_30)
+      (bb := Captured.body_30.basicBlocks[0]) (lid := 3) (rv := .use (copy 2))
+      (l1 := [un, iv k, slot seed, un, d, d, d, d, d]) (m1 := c.mem)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked seed) rfl rfl)
+  refine runsToV2_trans (advance_runs hL.1) ?_
+  let x := xorWord seed a
+  refine .step (s' := s 1 2 [slot x, un, d, d, d, d]) ?_ ?_
+  · have h : evalRvalueV2 Captured.body_30.locals
+        [un, iv k, slot seed, slot seed, slot a, d, d, d, d] c.mem U
+        (.binaryOp .bitXor (copy 3) (mv 4)) Captured.body_30.vtables =
+        resultOf (evalBinOp .bitXor (word seed) (word a))
+          [un, iv k, slot seed, slot seed, un, d, d, d, d] c.mem := rfl
+    rw [StripeProof.Scalar.xor] at h
+    exact evalStepV2_assign_local_callers (body := Captured.body_30)
+      (bb := Captured.body_30.basicBlocks[1]) (lid := 3)
+      rfl rfl rfl rfl h (writePlaceDestV2_immediate_ok (checked x) rfl rfl)
+  refine runsToV2_trans (advance_runs (hL.2 x)) ?_
+  let y := mixed seed a b
+  refine .step (s' := s 2 2 [slot y, d, d, un, d, d]) ?_ ?_
+  · have h : evalRvalueV2 Captured.body_30.locals
+        [un, iv k, slot seed, slot x, d, d, slot b, d, d] c.mem U
+        (.binaryOp .bitXor (copy 3) (mv 6)) Captured.body_30.vtables =
+        resultOf (evalBinOp .bitXor (word x) (word b))
+          [un, iv k, slot seed, slot x, d, d, un, d, d] c.mem := rfl
+    rw [StripeProof.Scalar.xor] at h
+    exact evalStepV2_assign_local_callers (body := Captured.body_30)
+      (bb := Captured.body_30.basicBlocks[2]) (lid := 3)
+      rfl rfl rfl rfl h (writePlaceDestV2_immediate_ok (checked y) rfl rfl)
+  refine runsToV2_trans (s2 := s 2 4 [slot y, d, d, d, d, un])
+    (advance_runs (n := 2) (by cases c with | mk _ _ _ fs _ _ => cases fs <;> rfl)) ?_
+  refine .step ?_ (.refl _)
+  exact evalStepV2_assign_local_callers (body := Captured.body_30)
+    (bb := Captured.body_30.basicBlocks[2]) (lid := 8) (rv := .use (copy 3))
+    (l1 := [un, iv k, slot seed, slot y, d, d, d, d, un]) (m1 := c.mem)
+    rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked y) rfl rfl)
+
+-- Preserve the suspended hash64_0 frame while executing xxh64_avalanche.
+abbrev caller (seed x : W) :=
+  c.frame 30 2 5 [un, iv k, slot seed, slot x, d, d, d, d, un]
+
+theorem enter (seed x : W) :
+    evalStepV2 c.prog (state c k seed 2 5 [slot x, d, d, d, d, slot x]) =
+      .step (av c 3 (caller c k seed x) 0 0 (initial x)) := by
+  refine evalStepV2_call_ok_imm (body := Captured.body_30)
+    (calleeBody := Captured.body_5) (bb := Captured.body_30.basicBlocks[2])
+    (callee := 5) (args := [mv 8]) (dstTy := U) (retTy := U)
+    (typedArgs := [(U, word x)]) (vals := [word x]) (u := .continue_)
+    (v := none) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
+    rfl rfl rfl rfl rfl rfl
+  change (checkValV2 (word x) U && true) = true
+  rw [checked]
+  rfl
+
+theorem finish (seed x y : W) :
+    RunsToV2 c.prog (av c 3 (caller c k seed x) 4 14 (finalSlots y))
+      (stop c k seed y) := by
+  refine .step (s' := c.atPc 30 3 0
+      [slot y, iv k, slot seed, slot x, d, d, d, d, un]) ?_ ?_
+  · exact evalStepV2_return_call_ok
+      (body := body) (callerBody := Captured.body_30)
+      (bb := body.basicBlocks[4]) (callerBb := Captured.body_30.basicBlocks[2])
+      (f := frame 3 4 14 (finalSlots y)) (caller := caller c k seed x)
+      (retTy := U) (retVal := word y) (m1 := c.mem)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok (checked y) rfl rfl)
+  exact advance_runs (n := 2) (by cases c with | mk _ _ _ fs _ _ => cases fs <;> rfl)
+
+theorem run (seed a b : W) (loads : Loads c k seed a b) :
+    RunsToV2 c.prog (start c k seed) (stop c k seed (digest (mixed seed a b))) :=
+  runsToV2_trans (reads c k seed a b loads)
+    (.step (enter c k seed _) (runsToV2_trans (avalanche c 3 _ _)
+      (finish c k seed _ _)))
+
+end Nested
+
+abbrev a : W := 0x4C263A81E69035E0
+abbrev b : W := 0xCB00C391BB52283C
+
+theorem init (seed : W) : initStateV2 program (input seed) = .ok (start base key seed) := by
+  refine initStateV2_ok_of (p := program) (q := input seed)
+    (body := Captured.body_30) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_ rfl rfl
+  change (true && (checkValV2 (word seed) U && true)) = true
+  rw [checked]
+  rfl
+
+theorem reference (seed : W) :
+    digest (mixed seed a b) = XXH3_64bits_withSeed [] seed := by
+  rw [empty64]
+  have h : (mixed seed a b).toNat = Nat.xor seed.toNat
+      (Nat.xor 0x4C263A81E69035E0 0xCB00C391BB52283C) :=
+    Anneal.NatBitwise.xor_assoc seed.toNat a.toNat b.toNat
+  rw [← h, ← digestNat, Anneal.Core.ofNat_toNat_self]
+
+-- Exact termination on every seed also preserves the caller's secret.
+theorem hash64_0 (seed : W) :
+    ReturnsExactlyV2 (entryProgForBody Captured.program 30) (input seed)
+      ⟨word (XXH3_64bits_withSeed [] seed), memory⟩ := by
+  rw [← reference]
+  have loads : Loads base key seed a b := ⟨rfl, fun _ => rfl⟩
+  exact fromRun (init seed) (runsToV2_runsV2 (run base key seed a b loads)
+    (runsV2_done (out := .returned ⟨word (digest (mixed seed a b)), memory⟩)
+      rfl rfl))
+
+/-- info: 'Empty64.hash64_0' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms hash64_0
+
+end
+end Empty64

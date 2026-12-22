@@ -1,0 +1,225 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinyBytes
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar Empty64
+
+namespace Tiny64
+set_option maxRecDepth 4096
+noncomputable section
+
+theorem capture :
+    Captured.body_31.identity = "rust-path-v1::xxh3::hash64_1to3" := rfl
+
+abbrev salt := wide (flip32 0)
+abbrev combined (x : Size) (a b c : UInt8) := wide (packed x a b c)
+abbrev tailSlots (x : Size) (a b c : UInt8) (l : Locals) :=
+  saved x a b c ++ [slot (combined x a b c)] ++ List.replicate 10 d ++ l
+
+abbrev atAdd (x : Size) (a b c : UInt8) (i j t : LocalSlot) :=
+  tailSlots x a b c [slot salt, d, d, d, d, d, i, j, t, d, d]
+
+-- The two get_u32 calls read the first eight bytes of the secret.
+theorem secretReads (x : Size) (a b c : UInt8) (seed : W) :
+    advance p 104 (pc x a b c seed 10 0 (afterPack x a b c)) =
+      some (pc x a b c seed 13 5 (atAdd x a b c un (slot salt) un)) := by
+  rfl
+
+abbrev preMix (x : Size) (a b c : UInt8) (v s t : LocalSlot) :=
+  tailSlots x a b c [v, d, d, d, d, d, d, d, d, s, t]
+
+abbrev keyWord (x : Size) (a b c : UInt8) (seed : W) :=
+  xorWord (salt + seed) (combined x a b c)
+
+theorem keyedWord (x : Size) (a b c : UInt8) (seed : W) :
+    let z := slot (keyWord x a b c seed)
+    RunsToV2 p (pc x a b c seed 13 5 (atAdd x a b c un (slot salt) un))
+      (pc x a b c seed 14 10 (preMix x a b c z d z)) := by
+  let m := x.m a b c
+  let s := pc x a b c seed
+  let l := atAdd x a b c
+  let v := salt + seed
+  let r := preMix x a b c
+  let z := keyWord x a b c seed
+  let t (v w : LocalSlot) :=
+    tailSlots x a b c [v, d, d, d, d, d, w, d, d, d, d]
+  refine .step (s' := s 13 6 (l un (slot salt) (slot seed))) ?_ ?_
+  · exact evalStepV2_assign_local_callers (lid := 43) (rv := .use (copy 3))
+      (l1 := full x seed (l un (slot salt) un)) (m1 := m)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked seed) rfl rfl)
+  refine .step (s' := s 14 0 (l (slot v) un un)) ?_ ?_
+  · exact evalStepV2_sysrootNum_ok (l1 := full x seed (l un un un)) (m1 := m)
+      rfl rfl rfl rfl rfl rfl (StripeProof.Scalar.add salt seed)
+      (writePlaceV2_immediate_ok (checked v) rfl rfl)
+  refine runsToV2_trans (s2 := s 14 2 (t (slot salt) (slot v)))
+    (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := s 14 3 (t (slot v) un)) ?_ ?_
+  · exact evalStepV2_assign_local_callers (lid := 35) (rv := .use (mv 41))
+      (l1 := full x seed (t (slot salt) un)) (m1 := m)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked v) rfl rfl)
+  refine runsToV2_trans (s2 := s 14 5 (r (slot v) un d))
+    (advance_runs (n := 2) rfl) ?_
+  let w := combined x a b c
+  refine .step (s' := s 14 6 (r (slot v) (slot w) d)) ?_ ?_
+  · exact evalStepV2_assign_local_callers (lid := 44) (rv := .use (copy 24))
+      (l1 := full x seed (r (slot v) un d)) (m1 := m)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked w) rfl rfl)
+  refine .step (s' := s 14 7 (r (slot z) un d)) ?_ ?_
+  · have h : evalRvalueV2 code.locals (full x seed (r (slot v) (slot w) d))
+        m U (.binaryOp .bitXor (copy 35) (mv 44)) code.vtables =
+        resultOf (evalBinOp .bitXor (word v) (word w))
+          (full x seed (r (slot v) un d)) m := rfl
+    rw [StripeProof.Scalar.xor] at h
+    exact evalStepV2_assign_local_callers (lid := 35)
+      rfl rfl rfl rfl h (writePlaceDestV2_immediate_ok (checked z) rfl rfl)
+  refine runsToV2_trans (s2 := s 14 9 (r (slot z) d un))
+    (advance_runs (n := 2) rfl) ?_
+  exact .step (evalStepV2_assign_local_callers (lid := 45) (rv := .use (copy 35))
+    (l1 := full x seed (r (slot z) d un)) (m1 := m)
+    rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked z) rfl rfl)) (.refl _)
+
+abbrev doneSlots (x : Size) (seed out : W) :=
+  [slot out, iv x.data, iv k, slot seed, d, d, d, us x.len, un,
+    d, d, d, d, d, us x.len, un] ++ List.replicate 30 d
+
+theorem finish (x : Size) (a b c : UInt8) (seed z : W) :
+    RunsV2 p (fun t => t = .returned ⟨word (digest z), x.cm a b c⟩)
+      (pc x a b c seed 14 10 (preMix x a b c (slot z) d (slot z))) := by
+  let l := preMix x a b c (slot z) d un
+  let ctx := x.ctx a b c
+  let f := frameV2 31 14 10 (full x seed l)
+  refine runsV2_step (s' := av ctx 15 f 0 0 (initial z)) ?_ ?_
+  · refine evalStepV2_call_ok_imm (args := [mv 45]) (u := .continue_)
+      (typedArgs := [(U, word z)]) (vals := [word z]) (v := none)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
+      rfl rfl rfl rfl rfl rfl
+    change (checkValV2 (word z) U && true) = true
+    rw [checked]
+    rfl
+  refine runsToV2_runsV2 (Empty64.avalanche ctx 15 f z) ?_
+  let y := digest z
+  refine runsV2_step (s' := ctx.atPc 31 15 0 ((full x seed l).set 0 (slot y))) ?_ ?_
+  · exact evalStepV2_return_call_ok (m1 := ctx.mem)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok (checked y) rfl rfl)
+  refine runsToV2_runsV2 (s2 := ctx.atPc 31 15 7 (doneSlots x seed y))
+    (advance_runs (n := 7) rfl) ?_
+  exact runsV2_done (out := .returned ⟨word y, x.cm a b c⟩) rfl rfl
+
+theorem execute (x : Size) (a b c : UInt8) (seed : W) :
+    ReturnsExactlyV2 p (query x a b c seed)
+      ⟨word (digest (keyWord x a b c seed)), x.cm a b c⟩ := by
+  refine fromRun (init x a b c seed) ?_
+  refine runsToV2_runsV2 (firstLoad x a b c seed) ?_
+  refine runsToV2_runsV2 (middleLoad x a b c seed) ?_
+  refine runsToV2_runsV2 (lastLoad x a b c seed) ?_
+  refine runsToV2_runsV2 (packBytes x a b c seed) ?_
+  refine runsToV2_runsV2 (advance_runs (secretReads x a b c seed)) ?_
+  refine runsToV2_runsV2 (keyedWord x a b c seed) ?_
+  exact finish x a b c seed _
+
+theorem headByte (a : UInt8) (xs : List UInt8) :
+    Anneal.XXH3.byte (littleEndian (a :: xs)) 0 = a.toNat := by
+  change (a.toNat + 256 * littleEndian xs) % 256 = _
+  rw [Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt (show a.toNat < 256 from a.toBitVec.isLt)]
+
+theorem nextByte (a : UInt8) (xs : List UInt8) (i : Nat) :
+    Anneal.XXH3.byte (littleEndian (a :: xs)) (i+1) =
+      Anneal.XXH3.byte (littleEndian xs) i := by
+  have h : littleEndian (a :: xs) >>> 8 = littleEndian xs := by
+    rw [Nat.shiftRight_eq_div_pow]
+    change (a.toNat + 256 * littleEndian xs) / 256 = _
+    rw [Nat.add_mul_div_left _ _ (by decide), Nat.div_eq_of_lt (show a.toNat < 256 from a.toBitVec.isLt),
+      Nat.zero_add]
+  change ((littleEndian (a :: xs)) >>> (8 * (i+1))) % 256 =
+    (littleEndian xs >>> (8*i)) % 256
+  rw [Nat.mul_add, Nat.mul_one, Nat.add_comm, Nat.shiftRight_add, h]
+
+theorem assembled (n : Nat) (a b c : UInt8) (hn : n < 256) :
+    (a.toNat <<< 16) ||| (b.toNat <<< 24) ||| c.toNat ||| (n <<< 8) =
+      c.toNat + 256 * n + (a.toNat <<< 16) + (b.toNat <<< 24) := by
+  have lo : c.toNat ||| (n <<< 8) = c.toNat + 256 * n := by
+    rw [Nat.or_comm, ← Nat.shiftLeft_add_eq_or_of_lt (show c.toNat < 2^8 from c.toBitVec.isLt),
+      Nat.add_comm, Nat.shiftLeft_eq, Nat.mul_comm]
+  have hi : (a.toNat <<< 16) ||| (b.toNat <<< 24) =
+      (a.toNat ||| (b.toNat <<< 8)) <<< 16 := by
+    rw [Nat.shiftLeft_or_distrib, ← Nat.shiftLeft_add]
+  have bound : c.toNat + 256 * n < 2^16 := by
+    have hc : c.toNat < 256 := c.toBitVec.isLt
+    omega
+  rw [Nat.or_assoc _ c.toNat, lo, hi,
+    ← Nat.shiftLeft_add_eq_or_of_lt bound, Nat.add_comm,
+    Nat.shiftLeft_or_distrib, ← Nat.shiftLeft_add, Nat.or_comm,
+    ← Nat.shiftLeft_add_eq_or_of_lt
+      (show (a.toNat <<< 16) < 2^24 from by
+        rw [Nat.shiftLeft_eq]
+        exact Nat.mul_lt_mul_of_pos_right a.toBitVec.isLt (by decide : 0 < 2^16)),
+    Nat.add_comm (b.toNat <<< (8+16)), ← Nat.add_assoc]
+
+theorem packed_eq (x : Size) (a b c : UInt8) :
+    packed x a b c = combine (x.bytes a b c).length (littleEndian (x.bytes a b c)) := by
+  unfold packed combine
+  rw [assembled _ _ _ _ (by cases x <;> decide)]
+  cases x <;> simp only [Size.bytes, Size.len, Size.mid, Size.last, List.length_cons,
+    List.length_nil, Nat.reduceAdd, Nat.reduceSub, show Nat.div 1 2 = 0 from rfl, nextByte, headByte] <;> rfl
+
+theorem reference (x : Size) (a b c : UInt8) (seed : W) :
+    digest (keyWord x a b c seed) = XXH3_64bits_withSeed (x.bytes a b c) seed := by
+  let xs := x.bytes a b c
+  have n : xs.length = x.len := by cases x <;> rfl
+  have h : (combined x a b c).toNat = combine xs.length (littleEndian xs) :=
+    (Nat.mod_eq_of_lt (Nat.lt_trans (fitPacked x a b c)
+      (by decide : 2^32 < 2^64))).trans (packed_eq x a b c)
+  have eq : (keyWord x a b c seed).toNat = Nat.xor (Anneal.XXH3.add (flip32 0) seed.toNat)
+      (combine xs.length (littleEndian xs)) := by
+    rw [← h]
+    rfl
+  unfold XXH3_64bits_withSeed digest64
+  rw [ite_eq_left (show Nat.ble xs.length 16 = true by rw [n]; cases x <;> rfl)]
+  unfold small64
+  rw [ite_eq_right (show ¬ Nat.beq xs.length 0 = true by rw [n]; cases x <;> decide),
+    ite_eq_left (show Nat.ble xs.length 3 = true by rw [n]; cases x <;> rfl),
+    ← eq, ← digestNat, Anneal.Core.ofNat_toNat_self]
+
+theorem hash64_1to3 (x : Size) (a b c : UInt8) (seed : W) :
+    ReturnsExactlyV2 p (query x a b c seed)
+      ⟨word (XXH3_64bits_withSeed (x.bytes a b c) seed), x.cm a b c⟩ := by
+  rw [← reference]
+  exact execute x a b c seed
+
+-- Unlike the public entry point, hash64_1to3 takes the secret as a
+-- second slice. Both shared allocations must survive the call unchanged.
+theorem captured (xs : List UInt8) (seed : W)
+    (lo : 1 ≤ xs.length) (hi : xs.length ≤ 3) :
+    ReturnsExactlyV2 (entryProgForBody Captured.program 31)
+      ⟨[view 1 0 xs.length, k, word seed], memoryFor xs⟩
+      ⟨word (XXH3_64bits_withSeed xs seed), memoryFor xs⟩ := by
+  cases xs with
+  | nil => cases lo
+  | cons a xs =>
+    cases xs with
+    | nil => exact hash64_1to3 .one a 0 0 seed
+    | cons b xs =>
+      cases xs with
+      | nil => exact hash64_1to3 .two a b 0 seed
+      | cons c xs =>
+        cases xs with
+        | nil => exact hash64_1to3 .three a b c seed
+        | cons _ ds =>
+          exact False.elim (Nat.not_le_of_lt
+            (Nat.succ_lt_succ (Nat.succ_lt_succ (Nat.succ_lt_succ
+              (Nat.zero_lt_succ ds.length)))) hi)
+
+/-- info: 'Tiny64.captured' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms captured
+
+end
+end Tiny64

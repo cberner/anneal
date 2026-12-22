@@ -1,0 +1,264 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Empty64
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar Empty64
+
+namespace EmptyEntry
+set_option maxRecDepth 4096
+noncomputable section
+
+-- The caller supplies only a byte slice and a seed. The short branch
+-- materializes the default secret in a fresh read-only allocation.
+def callerMem (xs : List UInt8) : CallerMemory :=
+  ⟨[{ allocId := 1, alignLog2 := 0, mutability := .shared
+      bytes := Unaligned.plain xs }]⟩
+
+def query (xs : List UInt8) (seed : W) : Query :=
+  ⟨[view 1 0 xs.length, word seed], callerMem xs⟩
+
+abbrev data := view 1 0 0
+abbrev secretSlice := view 2 0 192
+abbrev mem := (allocRodataMemory (entryMemoryWithCaller (callerMem []))
+  (defaultBytes.map rodataByteToAllocByte) 0).1
+
+abbrev root (wide : Bool) := if wide then 2 else 1
+abbrev medium (wide : Bool) := if wide then 48 else 37
+abbrev small (wide : Bool) := if wide then 45 else 34
+abbrev leaf (wide : Bool) := if wide then 41 else 30
+abbrev outputTy (wide : Bool) := MirTy.int (if wide then .i128 else .i64) false
+
+abbrev outer (wide : Bool) : Context :=
+  ⟨root wide, callerMem [], mem, [], none, none⟩
+
+-- Locals 10, 16, 21 and 26 have no StorageLive in either public body.
+-- Local 26 holds the promoted reference until the top-level return.
+abbrev rootTail (last : LocalSlot) :=
+  [d, d, d, d, un, d, d, d, d, un, d, d, d, d, last]
+
+abbrev beginRoot (wide : Bool) (seed : W) :=
+  stateV2 (frameV2 (root wide) 0 0
+    ([un, iv data, slot seed] ++ [d, d, d, d, d, d, d, un, d] ++
+      rootTail un))
+    (callerMem []) (entryMemoryWithCaller (callerMem []))
+
+abbrev rootSlots (seed : W) (x y z : LocalSlot) :=
+  [un, iv data, slot seed, un, d, d, x, y, d, iv (arg 2), un, z] ++
+  rootTail (iv (arg 2))
+
+abbrev atCopy (wide : Bool) (seed : W) :=
+  (outer wide).atPc (root wide) 2 12
+    (rootSlots seed (iv data) (iv secretSlice) un)
+
+theorem entry (wide : Bool) (seed : W) :
+    initStateV2 (outer wide).prog (query [] seed) = .ok (beginRoot wide seed) := by
+  cases wide
+  · refine initStateV2_ok_of (body := Captured.body_1)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_ rfl rfl
+    change (true && (checkValV2 (word seed) U && true)) = true
+    rw [checked]
+    rfl
+  · refine initStateV2_ok_of (body := Captured.body_2)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_ rfl rfl
+    change (true && (checkValV2 (word seed) U && true)) = true
+    rw [checked]
+    rfl
+
+abbrev before (wide : Bool) (seed : W) :=
+  stateV2 (frameV2 (root wide) 2 6
+    ([un, iv data, slot seed, un, d, d, iv data, un, un, un, un, d] ++
+      rootTail un)) (callerMem []) (entryMemoryWithCaller (callerMem []))
+
+abbrev after (wide : Bool) (seed : W) :=
+  (outer wide).atPc (root wide) 2 7
+    ([un, iv data, slot seed, un, d, d, iv data, un, un, un, un, d] ++
+      rootTail (iv (arg 2)))
+
+theorem toSecret (wide : Bool) (seed : W) :
+    advance (outer wide).prog 14 (beginRoot wide seed) = some (before wide seed) := by
+  cases wide <;> rfl
+
+theorem loadSecret (wide : Bool) (seed : W) :
+    evalStepV2 (outer wide).prog (before wide seed) = .step (after wide seed) := by
+  let rv := Rvalue.useRetag (.constant
+    ⟨.ref .shared (.array B 192), .rodataRef defaultBytes 0 0 none⟩)
+  let mid := [un, iv data, slot seed, un, d, d, iv data, un, un, un, un, d] ++
+    rootTail un
+  cases wide
+  · exact evalStepV2_assign_local (body := Captured.body_1)
+      (bb := Captured.body_1.basicBlocks[2]) (lid := 26) (rv := rv)
+      (ty := .ref .shared (.array B 192)) (l1 := mid) (m1 := mem)
+      (v := arg 2) rfl rfl rfl rfl rfl rfl
+  · exact evalStepV2_assign_local (body := Captured.body_2)
+      (bb := Captured.body_2.basicBlocks[2]) (lid := 26) (rv := rv)
+      (ty := .ref .shared (.array B 192)) (l1 := mid) (m1 := mem)
+      (v := arg 2) rfl rfl rfl rfl rfl rfl
+
+theorem toCopy (wide : Bool) (seed : W) :
+    advance (outer wide).prog 5 (after wide seed) = some (atCopy wide seed) := by
+  cases wide <;> rfl
+
+abbrev middle (wide : Bool) (seed : W) :=
+  (outer wide).push
+    (frameV2 (root wide) 2 13 (rootSlots seed un un un)) 0 3
+
+abbrev beginMedium (wide : Bool) (seed : W) :=
+  (middle wide seed).atPc (medium wide) 0 0
+    ([un, iv data, iv secretSlice, slot seed] ++ List.replicate 15 d)
+
+theorem toMedium (wide : Bool) (seed : W) :
+    RunsToV2 (outer wide).prog (atCopy wide seed) (beginMedium wide seed) := by
+  let l := rootSlots seed (iv data) (iv secretSlice)
+  refine .step (s' := (outer wide).atPc (root wide) 2 13 (l (slot seed)))
+    ?_ (.step ?_ (.refl _))
+  · cases wide <;> exact evalStepV2_assign_local_callers
+      (lid := 11) (rv := .use (copy 2)) (l1 := l un) (m1 := mem)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked seed) rfl rfl)
+  · cases wide <;> refine evalStepV2_call_ok_imm
+      (args := [mv 6, mv 7, mv 11]) (u := .continue_)
+      (typedArgs := [(sliceTy, data), (sliceTy, secretSlice), (U, word seed)])
+      (vals := [data, secretSlice, word seed]) (v := none)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
+      rfl rfl rfl rfl rfl rfl
+    all_goals
+      change (true && (true && (checkValV2 (word seed) U && true))) = true
+      rw [checked]
+      rfl
+
+abbrev mediumSlots (seed : W) (x y z : LocalSlot) :=
+  [un, iv data, iv secretSlice, slot seed, un, d, d, x, y, z] ++
+    List.replicate 9 d
+
+abbrev short (wide : Bool) (seed : W) :=
+  let c := middle wide seed
+  c.push (c.frame (medium wide) 2 7 (mediumSlots seed un un un)) 0 3
+
+abbrev beginSmall (wide : Bool) (seed : W) :=
+  (short wide seed).atPc (small wide) 0 0
+    ([un, iv data, iv secretSlice, slot seed] ++ List.replicate 19 d)
+
+theorem toSmall (wide : Bool) (seed : W) :
+    RunsToV2 (outer wide).prog (beginMedium wide seed) (beginSmall wide seed) := by
+  let l := mediumSlots seed (iv data) (iv secretSlice)
+  let s := (middle wide seed).atPc (medium wide) 2
+  refine runsToV2_trans (s2 := s 6 (l un))
+    (advance_runs (n := 14) (by cases wide <;> rfl)) ?_
+  refine .step (s' := s 7 (l (slot seed))) ?_ (.step ?_ (.refl _))
+  · cases wide <;> exact evalStepV2_assign_local_callers
+      (lid := 9) (rv := .use (copy 3)) (l1 := l un) (m1 := mem)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked seed) rfl rfl)
+  · cases wide <;> refine evalStepV2_call_ok_imm
+      (args := [mv 7, mv 8, mv 9]) (u := .continue_)
+      (typedArgs := [(sliceTy, data), (sliceTy, secretSlice), (U, word seed)])
+      (vals := [data, secretSlice, word seed]) (v := none)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
+      rfl rfl rfl rfl rfl rfl
+    all_goals
+      change (true && (true && (checkValV2 (word seed) U && true))) = true
+      rw [checked]
+      rfl
+
+abbrev smallSlots (seed : W) (x y : LocalSlot) :=
+  [un, iv data, iv secretSlice, slot seed, un, d, x, y] ++ List.replicate 15 d
+
+abbrev empty (wide : Bool) (seed : W) :=
+  let c := short wide seed
+  c.push (c.frame (small wide) 2 5 (smallSlots seed un un)) 0 3
+
+abbrev beginLeaf (wide : Bool) (seed : W) :=
+  (empty wide seed).atPc (leaf wide) 0 0
+    ([un, iv secretSlice, slot seed] ++ List.replicate (if wide then 20 else 6) d)
+
+theorem toLeaf (wide : Bool) (seed : W) :
+    RunsToV2 (outer wide).prog (beginSmall wide seed) (beginLeaf wide seed) := by
+  let l := smallSlots seed (iv secretSlice)
+  let s := (short wide seed).atPc (small wide) 2
+  refine runsToV2_trans (s2 := s 4 (l un))
+    (advance_runs (n := 9) (by cases wide <;> rfl)) ?_
+  refine .step (s' := s 5 (l (slot seed))) ?_ (.step ?_ (.refl _))
+  · cases wide <;> exact evalStepV2_assign_local_callers
+      (lid := 7) (rv := .use (copy 3)) (l1 := l un) (m1 := mem)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked seed) rfl rfl)
+  · cases wide <;> refine evalStepV2_call_ok_imm
+      (args := [mv 6, mv 7]) (u := .continue_)
+      (typedArgs := [(sliceTy, secretSlice), (U, word seed)])
+      (vals := [secretSlice, word seed]) (v := none)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
+      rfl rfl rfl rfl rfl rfl
+    all_goals
+      change (true && (checkValV2 (word seed) U && true)) = true
+      rw [checked]
+      rfl
+
+theorem dispatch (wide : Bool) (seed : W) :
+    RunsToV2 (outer wide).prog (beginRoot wide seed) (beginLeaf wide seed) :=
+  runsToV2_trans (advance_runs (toSecret wide seed)) <|
+    .step (loadSecret wide seed) <|
+      runsToV2_trans (advance_runs (toCopy wide seed)) <|
+        runsToV2_trans (toMedium wide seed) <|
+          runsToV2_trans (toSmall wide seed) (toLeaf wide seed)
+
+abbrev result (wide : Bool) (v : BitVec 128) :=
+  Val.scalar ⟨if wide then .i128 else .i64, false, v⟩
+
+abbrev endLeaf (wide : Bool) (seed : W) (v : BitVec 128) :=
+  (empty wide seed).atPc (leaf wide) (if wide then 6 else 3)
+    (if wide then 12 else 2)
+    ([iv (result wide v), iv secretSlice, slot seed] ++
+      List.replicate (if wide then 20 else 6) d)
+
+-- At each return the callee stores the result in local zero of its
+-- caller. Check that the top-level return exposes only the input buffer.
+theorem resume (wide : Bool) (seed : W) (v : BitVec 128)
+    (ok : checkValV2 (result wide v) (outputTy wide) = true) :
+    RunsV2 (outer wide).prog
+      (fun t => t = .returned ⟨result wide v, callerMem []⟩)
+      (endLeaf wide seed v) := by
+  let y := iv (result wide v)
+  let args := [y, iv data, iv secretSlice, slot seed]
+  let s := (short wide seed).atPc (small wide)
+  let m := (middle wide seed).atPc (medium wide)
+  let r := (outer wide).atPc (root wide)
+  refine runsV2_step (s' := s 3 0 (y :: (smallSlots seed un un).tail)) ?_ ?_
+  · cases wide <;> exact evalStepV2_return_call_ok (m1 := mem)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok ok rfl rfl)
+  refine runsToV2_runsV2 (s2 := s 16 1 (args ++ List.replicate 19 d))
+    (advance_runs (n := 4) (by cases wide <;> rfl)) ?_
+  refine runsV2_step (s' := m 3 0 (y :: (mediumSlots seed un un un).tail)) ?_ ?_
+  · cases wide <;> exact evalStepV2_return_call_ok (m1 := mem)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok ok rfl rfl)
+  refine runsToV2_runsV2 (s2 := m 11 1 (args ++ List.replicate 15 d))
+    (advance_runs (n := 5) (by cases wide <;> rfl)) ?_
+  refine runsV2_step (s' := r 3 0 (y :: (rootSlots seed un un un).tail)) ?_ ?_
+  · cases wide <;> exact evalStepV2_return_call_ok (m1 := mem)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok ok rfl rfl)
+  refine runsToV2_runsV2 (s2 := r 20 0
+      ([y, iv data, slot seed, d, d, d, d, d, d, d, un, d] ++ rootTail (iv (arg 2))))
+    (advance_runs (n := 7) (by cases wide <;> rfl)) ?_
+  cases wide <;> exact runsV2_done rfl rfl
+
+theorem hash64_with_seed (seed : W) :
+    ReturnsExactlyV2 (entryProgForBody Captured.program 1) (query [] seed)
+      ⟨word (XXH3_64bits_withSeed [] seed), callerMem []⟩ := by
+  have h : Loads (empty false seed) secretSlice seed a b :=
+    ⟨rfl, fun _ => rfl⟩
+  rw [← Empty64.reference]
+  exact fromRun (entry false seed) <| runsToV2_runsV2 (dispatch false seed) <|
+    runsToV2_runsV2 (Empty64.run _ _ _ _ _ h) <|
+      resume false seed (BitVec.ofNat 128 (digest (mixed seed a b)).toNat) (checked _)
+
+/-- info: 'EmptyEntry.hash64_with_seed' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms hash64_with_seed
+end
+end EmptyEntry

@@ -522,14 +522,12 @@ needs_wf_helper = false
 guard_id = "step_v2_core_call_ptr_read_unaligned_no_prov"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
-description = "ptrReadUnaligned fails closed with .unsupported when any read byte carries pointer provenance (OFFSET_IS_ADDR = false)"
+description = "ptrReadUnaligned refuses marked bytes outside checked integer-array loads"
 anchor = """
-            | .ok bytes =>
-              if anyByteHasProv bytes then
+              if anyByteHasProv bytes && !integerArrayRead then
                 .error .unsupported"""
 replacement = """
-            | .ok bytes =>
-              if false then
+              if false && !integerArrayRead then
                 .error .unsupported"""
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_ptr_read_unaligned_no_prov"

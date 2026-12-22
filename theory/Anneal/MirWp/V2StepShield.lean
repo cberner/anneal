@@ -878,8 +878,8 @@ private theorem evalSingleFrameUnwindPanicV2_abort_ok {body : Body}
   | continue_ | unreachable | terminate => rfl
 
 /-- Execute a `.coreCall` terminator to `some target` when argument
-evaluation, `execCoreCallOpWithMemOutcome`, and writing the result succeed. -/
-theorem evalTerminatorV2_coreCall_ok {body : Body} {bb : BasicBlock}
+evaluation, `execCoreCallOpInBodyOutcome`, and writing the result succeed. -/
+theorem evalTerminatorV2_coreCall_inBody_ok {body : Body} {bb : BasicBlock}
     {f : FrameState} {cm : CallerMemory} {m m1 m2 m3 : MemoryState}
     {ps : PanicStrategy} {hLocal oc : Bool} {op : CoreCallOp}
     {args : List Operand} {dst : Place} {target : BasicBlockId}
@@ -892,14 +892,12 @@ theorem evalTerminatorV2_coreCall_ok {body : Body} {bb : BasicBlock}
       some dstTy)
     (hArgs : evalArgOperandsV2 body.locals f.locals m args =
       .ok (typedArgs, locals1, m1))
-    (hCall : execCoreCallOpWithMemOutcome m1 op typedArgs dstTy =
+    (hCall : execCoreCallOpInBodyOutcome body m1 op typedArgs dstTy =
       .ok resVal m2)
     (hWr : writePlaceV2 body.locals locals1 m2 dst dstTy resVal =
       .ok (locals2, m3))
     (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
-      by rfl)
-    (hVTab : execCoreCallOpWithVTablesOutcome body.vtables m1 op typedArgs dstTy =
-      execCoreCallOpWithMemOutcome m1 op typedArgs dstTy := by rfl) :
+      by rfl) :
     evalTerminatorV2 body bb f m cm ps hLocal oc =
       .step (stateV2 { f with
         blockIdx := target
@@ -940,19 +938,19 @@ theorem evalTerminatorV2_coreCall_ok {body : Body} {bb : BasicBlock}
   | dead => exact False.elim (hNeDead rfl)
   | immediate _ =>
     dsimp only; apply hBody
-    cases op <;> first | exact hCall | exact hVTab.trans hCall
+    cases op <;> exact hCall
   | indirect _ =>
     dsimp only; apply hBody
-    cases op <;> first | exact hCall | exact hVTab.trans hCall
+    cases op <;> exact hCall
   | partialTuple _ =>
     dsimp only; apply hBody
-    cases op <;> first | exact hCall | exact hVTab.trans hCall
+    cases op <;> exact hCall
   | movedEnumDiscr _ =>
     dsimp only; apply hBody
-    cases op <;> first | exact hCall | exact hVTab.trans hCall
+    cases op <;> exact hCall
 
 /-- One `.coreCall` step in the active frame above arbitrary callers. -/
-theorem evalStepV2_coreCall_ok {p : Program} {body : Body} {bb : BasicBlock}
+theorem evalStepV2_coreCall_inBody_ok {p : Program} {body : Body} {bb : BasicBlock}
     {f : FrameState} {callers : List FrameState} {cm : CallerMemory}
     {m m1 m2 m3 : MemoryState} {op : CoreCallOp} {args : List Operand}
     {dst : Place} {target : BasicBlockId} {uw : UnwindAction} {dstTy : MirTy}
@@ -969,14 +967,12 @@ theorem evalStepV2_coreCall_ok {p : Program} {body : Body} {bb : BasicBlock}
       some dstTy)
     (hArgs : evalArgOperandsV2 body.locals f.locals m args =
       .ok (typedArgs, locals1, m1))
-    (hCall : execCoreCallOpWithMemOutcome m1 op typedArgs dstTy =
+    (hCall : execCoreCallOpInBodyOutcome body m1 op typedArgs dstTy =
       .ok resVal m2)
     (hWr : writePlaceV2 body.locals locals1 m2 dst dstTy resVal =
       .ok (locals2, m3))
     (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
-      by rfl)
-    (hVTab : execCoreCallOpWithVTablesOutcome body.vtables m1 op typedArgs dstTy =
-      execCoreCallOpWithMemOutcome m1 op typedArgs dstTy := by rfl) :
+      by rfl) :
     evalStepV2 p (stackStateV2 (f :: callers) cm m) =
       .step (stackStateV2 ({ f with
         blockIdx := target
@@ -988,19 +984,19 @@ theorem evalStepV2_coreCall_ok {p : Program} {body : Body} {bb : BasicBlock}
   rw [ite_bool_true hLen, hTerm]
   cases callers with
   | nil =>
-    exact evalTerminatorV2_coreCall_ok hTerm hEmp hDstTy hArgs hCall hWr hAdm hVTab
+    exact evalTerminatorV2_coreCall_inBody_ok hTerm hEmp hDstTy hArgs hCall hWr hAdm
   | cons caller rest =>
     cases uw with
     | unreachable | terminate | cleanup _ =>
       dsimp only
-      rw [evalTerminatorV2_coreCall_ok hTerm hEmp hDstTy hArgs hCall hWr hAdm hVTab]
+      rw [evalTerminatorV2_coreCall_inBody_ok hTerm hEmp hDstTy hArgs hCall hWr hAdm]
       rfl
     | continue_ =>
       dsimp only
       cases hPs : p.panicStrategy with
       | abort =>
         dsimp only
-        rw [evalTerminatorV2_coreCall_ok hTerm hEmp hDstTy hArgs hCall hWr hAdm hVTab]
+        rw [evalTerminatorV2_coreCall_inBody_ok hTerm hEmp hDstTy hArgs hCall hWr hAdm]
         rfl
       | unwind =>
         dsimp only
@@ -1039,7 +1035,73 @@ theorem evalStepV2_coreCall_ok {p : Program} {body : Body} {bb : BasicBlock}
         | dead => exact False.elim (hNeDead rfl)
         | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
           dsimp only; apply hCont
-          cases op <;> first | exact hCall | exact hVTab.trans hCall
+          cases op <;> exact hCall
+
+/-- Execute a core call when body-specific dispatch agrees with the
+ordinary memory contract. -/
+theorem evalTerminatorV2_coreCall_ok {body : Body} {bb : BasicBlock}
+    {f : FrameState} {cm : CallerMemory} {m m1 m2 m3 : MemoryState}
+    {ps : PanicStrategy} {hLocal oc : Bool} {op : CoreCallOp}
+    {args : List Operand} {dst : Place} {target : BasicBlockId}
+    {uw : UnwindAction} {dstTy : MirTy}
+    {typedArgs : List (MirTy × Val)} {resVal : Val}
+    {locals1 locals2 : List LocalSlot}
+    (hTerm : bb.terminator = .coreCall op args dst (some target) uw)
+    (hEmp : dst.projection.isEmpty = true)
+    (hDstTy : Trusted.MirSemantics.getElem? body.locals dst.localId =
+      some dstTy)
+    (hArgs : evalArgOperandsV2 body.locals f.locals m args =
+      .ok (typedArgs, locals1, m1))
+    (hCall : execCoreCallOpWithMemOutcome m1 op typedArgs dstTy =
+      .ok resVal m2)
+    (hWr : writePlaceV2 body.locals locals1 m2 dst dstTy resVal =
+      .ok (locals2, m3))
+    (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
+      by rfl)
+    (hDispatch : execCoreCallOpInBodyOutcome body m1 op typedArgs dstTy =
+      execCoreCallOpWithMemOutcome m1 op typedArgs dstTy := by rfl) :
+    evalTerminatorV2 body bb f m cm ps hLocal oc =
+      .step (stateV2 { f with
+        blockIdx := target
+        stmtIdx := 0
+        locals := locals2 } cm m3) :=
+  evalTerminatorV2_coreCall_inBody_ok hTerm hEmp hDstTy hArgs
+    (hDispatch.trans hCall) hWr hAdm
+
+/-- One core-call step under the ordinary memory contract. Use
+`evalStepV2_coreCall_inBody_ok` for a body-specific contract. -/
+theorem evalStepV2_coreCall_ok {p : Program} {body : Body} {bb : BasicBlock}
+    {f : FrameState} {callers : List FrameState} {cm : CallerMemory}
+    {m m1 m2 m3 : MemoryState} {op : CoreCallOp} {args : List Operand}
+    {dst : Place} {target : BasicBlockId} {uw : UnwindAction} {dstTy : MirTy}
+    {typedArgs : List (MirTy × Val)} {resVal : Val}
+    {locals1 locals2 : List LocalSlot}
+    (hBody : activeFrameBody p f = some body)
+    (hBB : Trusted.MirSemantics.getElem? body.basicBlocks f.blockIdx =
+      some bb)
+    (hStmt : Trusted.MirSemantics.getElem? bb.statements f.stmtIdx = none)
+    (hLen : Nat.beq f.stmtIdx bb.statements.length = true)
+    (hTerm : bb.terminator = .coreCall op args dst (some target) uw)
+    (hEmp : dst.projection.isEmpty = true)
+    (hDstTy : Trusted.MirSemantics.getElem? body.locals dst.localId =
+      some dstTy)
+    (hArgs : evalArgOperandsV2 body.locals f.locals m args =
+      .ok (typedArgs, locals1, m1))
+    (hCall : execCoreCallOpWithMemOutcome m1 op typedArgs dstTy =
+      .ok resVal m2)
+    (hWr : writePlaceV2 body.locals locals1 m2 dst dstTy resVal =
+      .ok (locals2, m3))
+    (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
+      by rfl)
+    (hDispatch : execCoreCallOpInBodyOutcome body m1 op typedArgs dstTy =
+      execCoreCallOpWithMemOutcome m1 op typedArgs dstTy := by rfl) :
+    evalStepV2 p (stackStateV2 (f :: callers) cm m) =
+      .step (stackStateV2 ({ f with
+        blockIdx := target
+        stmtIdx := 0
+        locals := locals2 } :: callers) cm m3) :=
+  evalStepV2_coreCall_inBody_ok hBody hBB hStmt hLen hTerm hEmp hDstTy hArgs
+    (hDispatch.trans hCall) hWr hAdm
 
 /-- One non-allocating `.coreCall` step in the active frame above arbitrary
 callers (for `execCoreCallWithMemOutcome` when `execAllocCoreCallOutcome`
@@ -1069,7 +1131,7 @@ theorem evalStepV2_coreCall_contract_ok {p : Program} {body : Body} {bb : BasicB
       by rfl)
     (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
       by rfl)
-    (hVTab : execCoreCallOpWithVTablesOutcome body.vtables m1 op typedArgs dstTy =
+    (hDispatch : execCoreCallOpInBodyOutcome body m1 op typedArgs dstTy =
       execCoreCallOpWithMemOutcome m1 op typedArgs dstTy := by rfl) :
     evalStepV2 p (stackStateV2 (f :: callers) cm m) =
       .step (stackStateV2 ({ f with
@@ -1078,7 +1140,7 @@ theorem evalStepV2_coreCall_contract_ok {p : Program} {body : Body} {bb : BasicB
         locals := locals2 } :: callers) cm m3) :=
   evalStepV2_coreCall_ok hBody hBB hStmt hLen hTerm hEmp hDstTy hArgs
     (by unfold execCoreCallOpWithMemOutcome; rw [hAllocNone]; exact hCall)
-    hWr hAdm hVTab
+    hWr hAdm hDispatch
 
 /-- A `.coreCall` step whose outcome is `.panicked` aborts cleanly with
 caller memory when `panicStrategy = .abort` and no local panic handler exists.
@@ -1110,7 +1172,7 @@ theorem evalStepV2_coreCall_panicked {p : Program} {body : Body} {bb : BasicBloc
       | .continue_ | .unreachable | .terminate => true) uw = true)
     (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
       by rfl)
-    (hVTab : execCoreCallOpWithVTablesOutcome body.vtables m1 op typedArgs dstTy =
+    (hDispatch : execCoreCallOpInBodyOutcome body m1 op typedArgs dstTy =
       execCoreCallOpWithMemOutcome m1 op typedArgs dstTy := by rfl) :
     evalStepV2 p (stackStateV2 (f :: callers) cm m) =
       .done (.aborted (extractCallerMemory cm m1)) := by
@@ -1149,7 +1211,7 @@ theorem evalStepV2_coreCall_panicked {p : Program} {body : Body} {bb : BasicBloc
     | dead => exact False.elim (hNeDead rfl)
     | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
       dsimp only; apply hB
-      cases op <;> first | exact hPan | exact hVTab.trans hPan
+      cases op <;> first | exact hPan | exact hDispatch.trans hPan
   cases callers with
   | nil => exact hSingle
   | cons _ _ =>

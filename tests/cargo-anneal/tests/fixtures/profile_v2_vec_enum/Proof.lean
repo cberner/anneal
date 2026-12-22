@@ -440,7 +440,7 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
       .ok (locals2, mem3))
     (hAdm : coreCallOperandsAdmittedV2 frame.locals op args dst = true :=
       by rfl)
-    (hNoDynOp : execCoreCallOpWithVTablesOutcome body.vtables mem op typedArgs dstTy =
+    (hNoDynOp : execCoreCallOpInBodyOutcome body mem op typedArgs dstTy =
       execCoreCallOpWithMemOutcome mem op typedArgs dstTy := by rfl) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       .step ⟨[

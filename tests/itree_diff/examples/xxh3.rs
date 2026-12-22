@@ -6,7 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Replay the x86 stripe or word proofs against a fresh XXH3 capture.
+//! Replay x86 array loads and stripes or the word proof on an XXH3 capture.
 //!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
 //! 9a1ebc79489fdd846c5bf73cee808c26bb9219ed. From the Anneal root, run
@@ -220,6 +220,7 @@ fn main() {
         compile(&root.join(source), name);
     }
     let stripe_proofs = [
+        "ArrayLoads",
         "StripeInputs",
         "WideMemory",
         "WideEntry",

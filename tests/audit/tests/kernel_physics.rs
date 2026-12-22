@@ -184,7 +184,9 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   three splitters.
 /// - `814 -> 815`: the full-body proof in MirWp.V2Memory.UnalignedTransfer
 ///   adds one splitter.
-const MAX_SPARSE_CASES_ON: usize = 815;
+/// - `815 -> 814`: the initialized array load proof replaces the
+///   `Unaligned.load_fault` case split in MirWp.V2Memory.UnalignedTransfer.
+const MAX_SPARSE_CASES_ON: usize = 814;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

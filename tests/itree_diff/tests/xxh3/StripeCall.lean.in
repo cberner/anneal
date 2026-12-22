@@ -19,20 +19,22 @@ set_option maxHeartbeats 2000000
 
 abbrev simdAlign (n : Nat) := if n == 4 then 5 else 6
 
-theorem packed_load {n a : Nat} {m : MemoryState} {aid : Nat}
+theorem packed_load {body : Body} {n a : Nat} {m : MemoryState} {aid : Nat}
     {off : UInt64} {alloc : Allocation} {xs : List (BitVec 64)}
     (h : simdAdmitted (.int .i64 true) n a = true)
+    (hAccess : singleArrayAccessV2 body = true)
     (hXs : xs.length = n)
     (hFind : findAllocation aid m.allocations = some alloc)
     (hLive : alloc.live = true)
     (hBounds : isInBounds alloc off.toNat (n * 8) = true)
     (hBytes : (alloc.bytes.drop off.toNat).take (n * 8) = plain (pack xs)) :
     let ty := MirTy.simd (.int .i64 true) n a
-    execCoreCallOpWithMemOutcome m (.ptrReadUnaligned .shared ty)
+    execCoreCallOpInBodyOutcome body m (.ptrReadUnaligned .shared ty)
       [(.rawPtr .shared ty, .ptr (addr aid off))] ty = .ok (vector xs) m := by
   have hEq := unpack_pack xs
   rw [hXs] at hEq
-  have hLoad := load (off := off) h hFind hLive hBounds hBytes
+  have hLoad := load_array (off := off) (bs := pack xs) h hAccess
+    hFind hLive hBounds (by rw [hBytes]; exact LeBytesBridge.initBytes?_map_init _)
   rw [hEq] at hLoad
   exact hLoad
 
@@ -63,6 +65,9 @@ theorem read_call {p : Program} {cm : CallerMemory} {m : MemoryState}
       (transfer (callee id).identity (callee id).targetFeature .shared w k
         (.simd (.int .i64 true) n (simdAlign n))))
     (h : simdAdmitted (.int .i64 true) n (simdAlign n) = true)
+    (hAccess : singleArrayAccessV2 (transfer (callee id).identity
+      (callee id).targetFeature .shared w k
+      (.simd (.int .i64 true) n (simdAlign n))) = true)
     (hLen : Nat.blt k (Nat.pow 2 64) = true)
     (hSize : k * (intLayout w).size = n * 8)
     (hFind : findAllocation aid m.allocations = some alloc)
@@ -77,7 +82,7 @@ theorem read_call {p : Program} {cm : CallerMemory} {m : MemoryState}
         [reg (vector xs), reg (.ptr (addr aid off)), .dead, .dead, .dead, .dead]
         (some dst) (some t) :: cs) cm m) :=
   load_steps hBody h hLen hSize hRef hXs
-    (packed_load h hXs hFind hLive hBounds hBytes)
+    (packed_load h hAccess hXs hFind hLive hBounds hBytes)
 
 theorem write_call {p : Program} {cm : CallerMemory} {m : MemoryState}
     {id : DefId} {dst : Place} {t : BasicBlockId} {cs : List FrameState}
@@ -109,7 +114,7 @@ macro "read_lanes " n:num h:term:max xs:term:max len:term:max
     bound:term:max contents:term:max : tactic => `(tactic| (
   refine RunsToV2.step (evalStepV2_call_ok_imm rfl rfl rfl rfl rfl rfl rfl
     rfl rfl rfl rfl rfl rfl rfl (refs_head $h rfl) rfl rfl rfl rfl rfl) ?_
-  refine runsToV2_trans (read_call $n $xs $len $h rfl rfl rfl rfl
+  refine runsToV2_trans (read_call $n $xs $len $h rfl rfl rfl rfl rfl
     rfl rfl $bound $contents) ?_
   refine RunsToV2.step (evalStepV2_return_call_ok rfl rfl rfl rfl rfl rfl
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl

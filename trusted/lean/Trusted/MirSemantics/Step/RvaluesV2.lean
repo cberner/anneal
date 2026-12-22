@@ -906,7 +906,7 @@ noncomputable def evalFakeAddressOfRvalueV2 (bodyLocals : List MirTy)
   | _ => .error .unsupported
 
 mutual
-  /-- Return `true` when `ty` is a layout-verified, provenance-free,
+  /-- Return `true` when `ty` is a layout-verified,
   heap-handle-free Profile v2 data type whose bytes `encodeValV2` and
   `decodeValV2` round-trip with full validity checking: primitives, `NonZero`,
   `f32`/`f64`, `FnDef`, `FnPtr`, `char`, `Ordering`, `()`, `!`, admitted
@@ -989,10 +989,14 @@ byte size. Keeping both references `.shared`, excluding heap handles and
 nested references, and requiring equal byte extent preserves the borrow-tag
 range and prevents mutating caller memory to an invalid value of `srcTy`;
 `evalTransmuteV2` checks `refValidInMem` on the result for alignment, bounds,
-and target-type validity. -/
+and target-type validity. Do not retype function pointer storage. A shared
+cast bypasses `evalBitsTransmuteV2` and could expose callee indices or
+relative offsets as integers. -/
 noncomputable def isSharedRefTransmutePairV2 (srcTy castTy : MirTy) : Bool :=
   match srcTy, castTy with
   | .ref .shared srcPt, .ref .shared dstPt =>
+    let srcData := match srcPt with | .slice elem => elem | _ => srcPt
+    if tyHasFnPtrV2 srcData && !MirTy.beq srcPt dstPt then false else
     match sharedWideRefElemSizeV2 srcPt, sharedWideRefElemSizeV2 dstPt with
     | some sSz, some dSz => Nat.beq sSz dSz
     | none, none =>
@@ -1094,7 +1098,11 @@ noncomputable def evalBitsTransmuteV2 (srcTy : MirTy) (srcVal : Val)
     match encodeValV2 profileV2TargetEndian srcTy srcVal with
     | .error k => .error k
     | .ok bytes =>
-      if anyByteHasZeroProv bytes && !tyHasFnPtrV2 castTy && !tyHasDynV2 castTy then
+      -- Keep callee indices and relative offsets in their original fields.
+      let retypeFn := tyHasFnPtrV2 srcTy && !MirTy.beq srcTy castTy
+      let plain := !tyHasFnPtrV2 castTy && !tyHasDynV2 castTy
+      if (retypeFn && anyByteHasProv bytes) ||
+          (plain && anyByteHasZeroProv bytes) then
         .error .unsupported
       else
         match decodeValV2 profileV2TargetEndian castTy bytes with

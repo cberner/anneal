@@ -228,7 +228,7 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
     (hK : ∀ typedArgs l1 m1 res m2 l2 m3,
       evalArgOperandsV2 body.locals frame.locals m args =
         .ok (typedArgs, l1, m1) →
-      execCoreCallOpWithVTablesOutcome body.vtables m1 op typedArgs dstTy = .ok res m2 →
+      execCoreCallOpInBodyOutcome body m1 op typedArgs dstTy = .ok res m2 →
       writePlaceV2 body.locals l1 m2 dst dstTy res = .ok (l2, m3) →
       WlpV2 p stop post
         (mkStateV2 (frameAtHeadV2 frame t l2 :: callers) cm m3)) :
@@ -275,7 +275,7 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
           cases hDead
       | false =>
         have hCont : ∀ (out : CoreCallOutcome),
-            out = execCoreCallOpWithVTablesOutcome body.vtables r1.2.2 op r1.1 dstTy →
+            out = execCoreCallOpInBodyOutcome body r1.2.2 op r1.1 dstTy →
             match attachCallers callers
               (match out with
                | .fault k => StepResult.fault k
@@ -292,7 +292,7 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
             | .fault _ => True := by
           intro out hOut
           rw [hOut]
-          cases hC : execCoreCallOpWithVTablesOutcome body.vtables r1.2.2 op r1.1 dstTy with
+          cases hC : execCoreCallOpInBodyOutcome body r1.2.2 op r1.1 dstTy with
           | fault k =>
             dsimp only
             rw [attachCallers_fault]

@@ -36,19 +36,36 @@ pub(super) fn check_forged_olean_target_roots_and_panic_refs(
 
     // Forged `Lean.aliasExtension` entries exporting panic or `'!'`-helper
     // alias names (`isForbiddenRepoPanicRef aliasUser`) to benign targets are
-    // rejected in Pass-1 `"audit"` (`validateRepoAliases`).
-    for (label, alias_mod, entry_expr, expected_msg) in [
+    // rejected in Pass-1 `"audit"` (`validateRepoAliases`). So is a definition
+    // that names a metaprogramming type only in a projection
+    // (`validateRepoAutoParamAndMeta`).
+    let alias = |entry: &str| {
+        format!(
+            "entries := data.entries.push (Lean.aliasExtension.name, \
+             (unsafe unsafeCast (#[{entry}] : Array (Name × Name)) : Array EnvExtensionEntry))"
+        )
+    };
+    for (label, forged_mod, patch, expected_msg) in [
         (
             "panic_alias",
             "Anneal.ForgePanicAlias",
-            "(`panicCore, `Anneal.ForgePanicAlias.ok)",
+            alias("(`panicCore, `Anneal.ForgePanicAlias.ok)"),
             "disallowed export alias panicCore in Anneal.ForgePanicAlias",
         ),
         (
             "bang_alias",
             "Anneal.ForgeBangAlias",
-            "(`Anneal.ForgeBangAlias.bad!, `Anneal.ForgeBangAlias.ok)",
+            alias("(`Anneal.ForgeBangAlias.bad!, `Anneal.ForgeBangAlias.ok)"),
             "disallowed export alias Anneal.ForgeBangAlias.bad! in Anneal.ForgeBangAlias",
+        ),
+        (
+            "projection",
+            "Anneal.ForgeProjection",
+            "constants := data.constants.map fun\n    \
+               | .defnInfo d => .defnInfo { d with value := .proj `Lean.Syntax 0 d.value }\n    \
+               | c => c"
+                .to_string(),
+            "disallowed reference Lean.Syntax in compiled declaration Anneal.ForgeProjection.ok",
         ),
     ] {
         compile_forged_module(
@@ -56,10 +73,10 @@ pub(super) fn check_forged_olean_target_roots_and_panic_refs(
             forged_src,
             theory_lib,
             &[],
-            alias_mod,
-            &format!("prelude\nimport Init.Core\ndef {alias_mod}.ok : Prop := True\n"),
+            forged_mod,
+            &format!("prelude\nimport Init.Core\ndef {forged_mod}.ok : Prop := True\n"),
         );
-        let olean_path = theory_lib.join(format!("{}.olean", alias_mod.replace('.', "/")));
+        let olean_path = theory_lib.join(format!("{}.olean", forged_mod.replace('.', "/")));
         let patch_src = forged_src.join(format!("patch_{label}.lean"));
         fs::write(
             &patch_src,
@@ -67,10 +84,7 @@ pub(super) fn check_forged_olean_target_roots_and_panic_refs(
                 "import Lean\nopen Lean in\ndef main : IO Unit := do\n  \
                    let p := System.FilePath.mk {:?}\n  \
                    let (data, _) ← readModuleData p\n  \
-                   let e : Array EnvExtensionEntry := unsafe unsafeCast \
-                     (#[{entry_expr}] : Array (Name × Name))\n  \
-                   saveModuleData p `{alias_mod} \
-                     {{ data with entries := data.entries.push (Lean.aliasExtension.name, e) }}\n",
+                   saveModuleData p `{forged_mod} {{ data with {patch} }}\n",
                 olean_path.to_string_lossy()
             ),
         )
@@ -89,15 +103,15 @@ pub(super) fn check_forged_olean_target_roots_and_panic_refs(
         let err = checker
             .inspect(InspectorRequest::Audit {
                 trusted: vec!["Trusted".to_string()],
-                theory: vec!["Anneal".to_string(), alias_mod.to_string()],
+                theory: vec!["Anneal".to_string(), forged_mod.to_string()],
                 module_tiers: BTreeMap::from([("Trusted".to_string(), TrustTier::Vetted)]),
             })
             .unwrap_err();
         assert_eq!((err.code, err.phase.as_str()), (1, "audit"), "{label}: {err}");
         assert!(err.message.contains(expected_msg), "{label}: {err}");
         let adm = checker.admitted_mut().unwrap();
-        adm.artifacts.remove(alias_mod);
-        adm.graph.remove(alias_mod);
+        adm.artifacts.remove(forged_mod);
+        adm.graph.remove(forged_mod);
     }
 
     // 4. `Init.GetElem`'s `List.get!Internal` inside a proof-irrelevant

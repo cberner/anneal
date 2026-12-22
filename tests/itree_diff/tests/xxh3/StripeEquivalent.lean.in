@@ -74,5 +74,52 @@ theorem allBytes (u v : Bool) (a : Stripe) (x k : List UInt8)
 #guard_msgs in
 #print axioms allBytes
 
+namespace Wide
+
+private theorem pair (u v : Bool) :
+    AdmittedPairV2 (machine u v) .avx512f 28 29 Captured.body_28 Captured.body_29 :=
+  ⟨rfl, rfl, by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Even AVX2 availability does not admit the full-width entry. -/
+theorem needsAVX512F :
+    ¬ EquivalentBodiesV2 Captured.program .avx2 28 29 stripeDomain := by
+  intro h
+  obtain ⟨l, _, admitted, _⟩ := h.base
+  have eq : l = Captured.body_28 := Option.some.inj
+    (admitted.leftBody.symm.trans (pair false false).leftBody)
+  have target := admitted.leftTarget
+  rw [eq] at target
+  exact Bool.false_ne_true target
+
+private theorem compareOn (u v : Bool) :
+    EquivalentOnV2 (machine u v) .avx512f 28 29 stripeDomain := by
+  let zero := Stripe.ofFn fun _ => 0
+  refine ⟨_, _, pair u v,
+    ⟨query zero zero zero, valid_query zero zero zero rfl, zero, zero, zero, rfl⟩, ?_⟩
+  rintro q _ ⟨a, x, k, rfl⟩
+  exact ⟨output a x k, accumulate u v a x k, scalar_exact u v a x k⟩
+
+/-- The captured AVX-512F and generic stripe updates return the same
+complete caller memory for every setting of the runtime detectors. -/
+theorem accumulate_stripe :
+    EquivalentBodiesV2 Captured.program .avx512f 28 29 stripeDomain :=
+  ⟨defaults ▸ compareOn false false, compareOn⟩
+
+/-- The data and secret can be any two 64-byte sequences in the fixed
+three-buffer layout of `byteQuery`. -/
+theorem allBytes (u v : Bool) (a : Stripe) (x k : List UInt8)
+    (hx : x.length = 64) (hk : k.length = 64) :
+    EquivalentAtV2 (prog 28 u v) (prog 29 u v) (byteQuery a x k) := by
+  have h := coversQuery a x k hx hk
+  exact (compareOn u v).atQuery (pair u v).rightBody (validDomain rfl h) h
+
+/-- info: 'StripeProof.Wide.accumulate_stripe' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms accumulate_stripe
+/-- info: 'StripeProof.Wide.allBytes' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms allBytes
+
+end Wide
 end
 end StripeProof

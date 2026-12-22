@@ -46,7 +46,8 @@ private theorem viaRun {p : Program} {q : Query} {start finish : State} {out : O
     (runsToV2_runsV2 steps (runsV2_done hd rfl))
   exact .of_exec h
 
-private abbrev accLocals := [reg .unit, reg (arg 1), reg (arg 2), reg (arg 3)] ++
+private abbrev accLocals {x k : Stripe} (d : View x) (s : View k) :=
+  [reg .unit, reg (arg 1), reg (d.pointer 2), reg (s.pointer 3)] ++
   List.replicate 25 LocalSlot.dead
 
 private theorem accReg (a x k : Stripe) :
@@ -59,26 +60,26 @@ private theorem accReg (a x k : Stripe) :
   simp only [Register.step_eq]
   rfl
 
-private theorem accRun (b c : Bool) (a x k res : Stripe)
+private theorem accRun (b c : Bool) (a x k res : Stripe) (d : View x) (s : View k)
     (hr : X86.accumulate true (lanes a) (lanes x) (lanes k) = .ok (lanes res)) :
-    let cm := mem a x k
+    let cm := View.mem a d s
     let m := entryMemoryWithCaller cm
     RunsToV2 (prog 28 b c)
-      (stateV2 (frameV2 28 0 0 accLocals) cm m)
-      (stateV2 (frameV2 28 10 13 accLocals) cm (entryMemoryWithCaller (mem res x k))) := by
+      (stateV2 (frameV2 28 0 0 (accLocals d s)) cm m)
+      (stateV2 (frameV2 28 10 13 (accLocals d s)) cm (entryMemoryWithCaller (View.mem res d s))) := by
   intro cm m
   obtain ⟨z, lo, product, shuffled, sum, hz, hl, hp, hs, hu, ez, el, ep, es, eu, eout⟩ :=
     accumulate_ops (vec a) (vec x) (vec k) hr
   have ha := ref_acc (m := m) (s := a) rfl
-  have hx := ref_bytes (m := m) (id := 2) (s := x) rfl
-  have hk := ref_bytes (m := m) (id := 3) (s := k) rfl
+  have hx := d.valid (m := m) (id := 2) rfl
+  have hk := s.valid (m := m) (id := 3) rfl
   iterate 2 wide_live
   wide_ref hx
-  load_simd 8 hx (words x)
+  read_lanes 8 hx (words x) rfl d.bound d.read
   wide_dead
   iterate 2 wide_live
   wide_ref hk
-  load_simd 8 hk (words k)
+  read_lanes 8 hk (words k) rfl s.bound s.read
   wide_dead
   iterate 2 wide_live
   wide_copy (vec x)
@@ -126,32 +127,36 @@ private theorem accRun (b c : Bool) (a x k res : Stripe)
   iterate 9 wide_dead
   exact .refl _
 
-private theorem accumulateInit (avx2 avx512f : Bool) (a x k : Stripe) :
-    initStateV2 (prog 28 avx2 avx512f) (query a x k) =
-      .ok (stateV2 (frameV2 28 0 0 accLocals) (mem a x k)
-        (entryMemoryWithCaller (mem a x k))) := by
+private theorem accumulateInit (avx2 avx512f : Bool) (a x k : Stripe) (d : View x) (s : View k) :
+    initStateV2 (prog 28 avx2 avx512f) (View.query a d s) =
+      .ok (stateV2 (frameV2 28 0 0 (accLocals d s)) (View.mem a d s)
+        (entryMemoryWithCaller (View.mem a d s))) := by
   obtain ⟨hcm, hargs, hval, hdisj, _⟩ :=
-    valid_query (body := Captured.body_28) a x k rfl
+    View.valid_query (body := Captured.body_28) a d s rfl
   exact initStateV2_ok_of (p := prog 28 avx2 avx512f)
-    (q := query a x k) (body := Captured.body_28)
+    (q := View.query a d s) (body := Captured.body_28)
     rfl rfl hcm rfl rfl rfl rfl rfl rfl rfl rfl hargs hval hdisj
 
-private theorem accumulateReturn (avx2 avx512f : Bool) (a x k : Stripe) :
+private theorem accumulateReturn (avx2 avx512f : Bool) (a x k : Stripe) (d : View x) (s : View k) :
     evalStepV2 (prog 28 avx2 avx512f)
-      (stateV2 (frameV2 28 10 13 accLocals) (mem a x k)
-        (entryMemoryWithCaller (output a x k).callerMem)) = .done (.returned (output a x k)) :=
+      (stateV2 (frameV2 28 10 13 (accLocals d s)) (View.mem a d s)
+        (entryMemoryWithCaller (View.output a d s).callerMem)) = .done (.returned (View.output a d s)) :=
   rfl
 
 /-- With one disjoint allocation per input, accumulation returns unit,
 updates the eight accumulator lanes and preserves data and secret. -/
+theorem accumulateView (avx2 avx512f : Bool) (a x k : Stripe) (d : View x) (s : View k) :
+    ReturnsExactlyV2 (prog 28 avx2 avx512f) (View.query a d s) (View.output a d s) :=
+  viaRun (accumulateInit avx2 avx512f a x k d s)
+    (accRun avx2 avx512f a x k _ d s (accReg a x k))
+    (accumulateReturn avx2 avx512f a x k d s)
+
 theorem accumulate (avx2 avx512f : Bool) (a x k : Stripe) :
     ReturnsExactlyV2 (prog 28 avx2 avx512f) (query a x k) (output a x k) :=
-  viaRun (accumulateInit avx2 avx512f a x k)
-    (accRun avx2 avx512f a x k _ (accReg a x k))
-    (accumulateReturn avx2 avx512f a x k)
+  accumulateView avx2 avx512f a x k (.whole x) (.whole k)
 
-private abbrev mixLocals :=
-  [reg .unit, reg (arg 1), reg (arg 2)] ++ List.replicate 5 LocalSlot.dead ++
+private abbrev mixLocals {k : Stripe} (s : View k) :=
+  [reg .unit, reg (arg 1), reg (s.pointer 2)] ++ List.replicate 5 LocalSlot.dead ++
   [.immediate none] ++ List.replicate 28 LocalSlot.dead
 
 private theorem mixReg (a k : Stripe) :
@@ -164,19 +169,19 @@ private theorem mixReg (a k : Stripe) :
   simp only [Register.scramble_eq]
   rfl
 
-private theorem mixRun (b c : Bool) (a k res : Stripe)
+private theorem mixRun (b c : Bool) (a k res : Stripe) (s : View k)
     (hr : X86.scramble true (lanes a) (lanes k) = .ok (lanes res)) :
-    let cm := twin a k
+    let cm := View.twin a s
     let m := entryMemoryWithCaller cm
     RunsToV2 (prog 17 b c)
-      (stateV2 (frameV2 17 0 0 mixLocals) cm m)
-      (stateV2 (frameV2 17 13 15 mixLocals) cm (entryMemoryWithCaller (twin res k))) := by
+      (stateV2 (frameV2 17 0 0 (mixLocals s)) cm m)
+      (stateV2 (frameV2 17 13 15 (mixLocals s)) cm (entryMemoryWithCaller (View.twin res s))) := by
   intro cm m
   obtain ⟨p, shifted, x, y, hi, low, high, top, hp, hs, hx, hy, hi', hl, hh, ht,
     ep, es, ex, ey, ei, el, eh, et, eout⟩ :=
     scramble_ops (vec a) (vec k) hr
   have ha := ref_acc (m := m) (s := a) rfl
-  have hk := ref_bytes (m := m) (id := 2) (s := k) rfl
+  have hk := s.valid (m := m) (id := 2) rfl
   -- The prefix checks the array bounds, loads PRIME32[0] from the
   -- captured constants and converts the word to the signed splat input.
   iterate 12 refine RunsToV2.step rfl ?_
@@ -198,7 +203,7 @@ private theorem mixRun (b c : Bool) (a k res : Stripe)
   iterate 2 wide_dead
   iterate 2 wide_live
   wide_ref hk
-  load_simd 8 hk (words k)
+  read_lanes 8 hk (words k) rfl s.bound s.read
   wide_dead
   iterate 2 wide_live
   wide_copy hx
@@ -242,29 +247,33 @@ private theorem mixRun (b c : Bool) (a k res : Stripe)
   iterate 11 wide_dead
   exact .refl _
 
-private theorem scrambleInit (avx2 avx512f : Bool) (a k : Stripe) :
-    initStateV2 (prog 17 avx2 avx512f) (scrambleQuery a k) =
-      .ok (stateV2 (frameV2 17 0 0 mixLocals) (twin a k)
-        (entryMemoryWithCaller (twin a k))) := by
+private theorem scrambleInit (avx2 avx512f : Bool) (a k : Stripe) (s : View k) :
+    initStateV2 (prog 17 avx2 avx512f) (View.scrambleQuery a s) =
+      .ok (stateV2 (frameV2 17 0 0 (mixLocals s)) (View.twin a s)
+        (entryMemoryWithCaller (View.twin a s))) := by
   obtain ⟨hcm, hargs, hval, hdisj, _⟩ :=
-    valid_scramble (body := Captured.body_17) a k rfl
+    View.valid_scramble (body := Captured.body_17) a s rfl
   exact initStateV2_ok_of (p := prog 17 avx2 avx512f)
-    (q := scrambleQuery a k) (body := Captured.body_17)
+    (q := View.scrambleQuery a s) (body := Captured.body_17)
     rfl rfl hcm rfl rfl rfl rfl rfl rfl rfl rfl hargs hval hdisj
 
-private theorem scrambleReturn (avx2 avx512f : Bool) (a k : Stripe) :
+private theorem scrambleReturn (avx2 avx512f : Bool) (a k : Stripe) (s : View k) :
     evalStepV2 (prog 17 avx2 avx512f)
-      (stateV2 (frameV2 17 13 15 mixLocals) (twin a k)
-        (entryMemoryWithCaller (scrambled a k).callerMem)) = .done (.returned (scrambled a k)) :=
+      (stateV2 (frameV2 17 13 15 (mixLocals s)) (View.twin a s)
+        (entryMemoryWithCaller (View.scrambled a s).callerMem)) = .done (.returned (View.scrambled a s)) :=
   rfl
 
 /-- The captured scramble returns unit, updates the eight accumulator
 lanes and preserves the secret in its separate allocation. -/
+theorem scrambleView (avx2 avx512f : Bool) (a k : Stripe) (s : View k) :
+    ReturnsExactlyV2 (prog 17 avx2 avx512f) (View.scrambleQuery a s) (View.scrambled a s) :=
+  viaRun (scrambleInit avx2 avx512f a k s)
+    (mixRun avx2 avx512f a k _ s (mixReg a k))
+    (scrambleReturn avx2 avx512f a k s)
+
 theorem scramble (avx2 avx512f : Bool) (a k : Stripe) :
     ReturnsExactlyV2 (prog 17 avx2 avx512f) (scrambleQuery a k) (scrambled a k) :=
-  viaRun (scrambleInit avx2 avx512f a k)
-    (mixRun avx2 avx512f a k _ (mixReg a k))
-    (scrambleReturn avx2 avx512f a k)
+  scrambleView avx2 avx512f a k (.whole k)
 
 end
 end StripeProof.Wide

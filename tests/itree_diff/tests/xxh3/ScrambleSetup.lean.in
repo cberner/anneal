@@ -31,24 +31,67 @@ theorem retag {ty : MirTy} {tys : List MirTy} {v : Val} {vts : List VTableDesc}
   rw [mirTy_beq_refl, noDyn, h]
   rfl
 
-theorem init (v w : Bool) (a k : Stripe) :
-    initStateV2 (p v w) (scrambleQuery a k) =
-      .ok (st (twin a k) (start a k) 0 0 initSlots) := by
+theorem init (v w : Bool) (a : Stripe) (k : Region) :
+    initStateV2 (p v w) (View.scrambleQuery a k.asView) =
+      .ok (st (View.twin a k.asView) (start a k) 0 0 (initSlots k)) := by
   obtain ⟨hcm, hargs, hval, hdisj, _⟩ :=
-    valid_scramble (body := Captured.body_16) a k rfl
+    View.valid_scramble (body := Captured.body_16) a k.asView rfl
   rw [← initial, ← initLocals]
-  exact initStateV2_ok_of (q := scrambleQuery a k) (body := Captured.body_16)
+  exact initStateV2_ok_of (q := View.scrambleQuery a k.asView) (body := Captured.body_16)
     rfl rfl hcm rfl rfl rfl rfl rfl rfl rfl rfl hargs hval hdisj
 
-abbrev beforeIter :=
-  prologue ++ [reg (view 1 0 2), d, d, d, reg (view 2 0 2), d, d, d, u, u, u, u, d, d] ++ tail
+theorem addBytes (r : Region) {m : MemoryState} {id : Nat} (off next : UInt64)
+    (size n : Nat) (found : findAllocation id m.allocations = some (r.alloc id))
+    (step : off.toNat + n * size = next.toNat)
+    (fit : next.toNat ≤ 64) :
+    ptrAddInMem m size (addr id (shifted r off)) n = .ok (addr id (shifted r next)) := by
+  have lim : off.toNat + n * size ≤ 64 := step ▸ fit
+  have small := Nat.le_trans (Nat.le_add_right _ _) lim
+  have delta := Nat.le_trans (Nat.le_add_left _ _) lim
+  have lt := Nat.blt_eq.mpr (Nat.lt_of_le_of_lt delta (by decide : 64 < isizeMaxBytes))
+  have hb : Nat.ble ((shifted r off).toNat + n * size) (r.alloc id).bytes.length = true :=
+    r.inBounds id lim
+  dsimp only [ptrAddInMem, addr]
+  rw [lt, found]
+  dsimp only
+  rw [hb, shifted, r.position small, Nat.add_assoc, step]
+  rfl
+
+abbrev byteTy := MirTy.int .i8 false
+abbrev byteSlice := MirTy.ref .shared (.slice byteTy)
+
+theorem chunks (r : Region) {m : MemoryState} {id : Nat}
+    (found : findAllocation id m.allocations = some (r.alloc id)) :
+    execCoreCallOpWithMemOutcome m (.sliceAsChunks byteTy 32)
+      [(byteSlice, view id (shifted r 0) 64)]
+      (.tuple [.ref .shared (.slice key), byteSlice]) =
+      .ok (.tuple [view id (shifted r 0) 2, view id (shifted r 64) 0]) m := by
+  let p := addr id (shifted r 0)
+  have pre : sliceChunkPrecheckV2 m byteTy 32 p 64 = .ok 1 := by
+    unfold sliceChunkPrecheckV2
+    have hs : refValidInMem m .shared (.slice byteTy) (.slicePtr p 64) = .ok () :=
+      r.slice found
+    rw [hs]
+    rfl
+  change (match sliceChunkPrecheckV2 m byteTy 32 p 64 with
+    | .error e => CoreCallOutcome.fault e
+    | .ok size =>
+      match ptrAddInMem m size p 64 with
+      | .error e => .fault e
+      | .ok q => .ok (.tuple [.slicePtr p 2, .slicePtr q 0]) m) = _
+  rw [pre]
+  dsimp only
+  rw [addBytes r 0 64 1 64 found rfl (by decide)]
+
+abbrev beforeIter (k : Region) :=
+  prologue k ++ [reg (view 1 0 2), d, d, d, reg (view 2 (shifted k 0) 2), d, d, d, u, u, u, u, d, d] ++ tail
 
 /-- Make two equal-length slices of 32-byte chunks from the entry arrays. -/
-theorem setupSlices (v w : Bool) (cm : CallerMemory) (a k : Stripe) :
-    RunsToV2 (p v w) (st cm (start a k) 2 6 ready)
-      (st cm (start a k) 4 9 beforeIter) := by
+theorem setupSlices (v w : Bool) (cm : CallerMemory) (a : Stripe) (k : Region) :
+    RunsToV2 (p v w) (st cm (start a k) 2 6 (ready k))
+      (st cm (start a k) 4 9 (beforeIter k)) := by
   have ha := ref_acc (m := start a k) (s := a) rfl
-  have hk := ref_bytes (id := 2) (m := start a k) (s := k) rfl
+  have hk := k.asView.valid (id := 2) (m := start a k) rfl
   have hc := suffixes0 a k []
   obtain ⟨_, _, _, _, _, _, _, _, ha'⟩ :=
     array_span (n := 8) (a := 6) rfl rfl rfl ha
@@ -66,7 +109,10 @@ theorem setupSlices (v w : Bool) (cm : CallerMemory) (a k : Stripe) :
     (evalRvalueV2_ref_deref_ok rfl rfl rfl hk) rfl) ?_
   refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
     (unsize rfl hk hk' rfl) rfl) ?_
-  iterate 5 refine .step rfl ?_
+  refine .step rfl ?_
+  refine .step (evalStepV2_coreCall_ok (body := Captured.body_16)
+    rfl rfl rfl rfl rfl rfl rfl rfl (chunks k (id := 2) rfl) rfl) ?_
+  iterate 3 refine .step rfl ?_
   refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
     (retag (refsValidInMem_of_refValid hc.2) rfl) rfl) ?_
   iterate 5 refine .step rfl ?_

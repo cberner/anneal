@@ -21,41 +21,183 @@ each signature once, independently of the captured locals that follow.
 abbrev refMutAcc := MirTy.ref .mut (.array (.int .i64 false) 8)
 abbrev refData := MirTy.ref .shared (.array (.int .i8 false) 64)
 
-theorem valid_query (a x k : Stripe) {body : Body}
+open Anneal.MirWp.Unaligned
+
+/-- A shared input may have an arbitrary prefix and suffix. Only the
+64-byte window needs to encode unmarked integers. -/
+structure View (s : Stripe) where
+  storage : List AllocByte
+  off : UInt64
+  size : Nat.blt storage.length isizeMaxBytes = true
+  bound : Nat.ble (off.toNat + 64) storage.length = true
+  read : (storage.drop off.toNat).take 64 = bytes s
+
+namespace View
+
+variable {x k : Stripe}
+
+def whole (s : Stripe) : View s := ⟨bytes s, 0, rfl, rfl, rfl⟩
+
+def allocation (v : View x) (id : Nat) : Allocation :=
+  { allocId := id, alignLog2 := 0, mutability := .shared, bytes := v.storage }
+
+def pointer (v : View x) (id : Nat) : Val := .ptr ⟨some id, v.off, .isize⟩
+
+def mem (a : Stripe) (d : View x) (s : View k) : CallerMemory :=
+  ⟨[buffer 1 a, d.allocation 2, s.allocation 3]⟩
+
+def query (a : Stripe) (d : View x) (s : View k) : Query :=
+  ⟨[arg 1, d.pointer 2, s.pointer 3], mem a d s⟩
+
+def output (a : Stripe) (d : View x) (s : View k) : Out :=
+  ⟨.unit, mem (accumulateStripe a x k) d s⟩
+
+def twin (a : Stripe) (s : View k) : CallerMemory :=
+  ⟨[buffer 1 a, s.allocation 2]⟩
+
+def scrambleQuery (a : Stripe) (s : View k) : Query :=
+  ⟨[arg 1, s.pointer 2], twin a s⟩
+
+def scrambled (a : Stripe) (s : View k) : Out :=
+  ⟨.unit, twin (scrambleStripe a k) s⟩
+
+theorem valid (v : View x) {id : Nat} {m : MemoryState}
+    (h : findAllocation id m.allocations = some (v.allocation id)) :
+    refValidInMem m .shared (.array (.int .i8 false) 64) (v.pointer id) = .ok () :=
+  ref_array (bs := pack (words x)) h rfl v.bound (isAligned_zero _ _)
+    (by intro he; cases he) v.read
+
+theorem valid_query (a : Stripe) (d : View x) (s : View k) {body : Body}
     (h : (body.locals.drop 1).take body.argumentCount = [refMutAcc, refData, refData]) :
-    ValidEntryArgsV2 body (query a x k) := by
+    ValidEntryArgsV2 body (query a d s) := by
   unfold ValidEntryArgsV2
   rw [h]
   dsimp only [query]
   refine ⟨?_, rfl, ?_, rfl, ?_⟩
-  · dsimp only [mem, validCallerMemory, allocIdsValid, buffer]
-    rw [bytes_length, bytes_length, bytes_length]
+  · dsimp only [mem, validCallerMemory, allocIdsValid, buffer, allocation]
+    rw [bytes_length, d.size, s.size]
     rfl
-  · have ha := ref_acc (m := entryMemoryWithCaller (mem a x k)) (s := a) rfl
-    have hx := ref_bytes (id := 2) (m := entryMemoryWithCaller (mem a x k)) (s := x) rfl
-    have hk := ref_bytes (id := 3) (m := entryMemoryWithCaller (mem a x k)) (s := k) rfl
+  · have ha := ref_acc (m := entryMemoryWithCaller (mem a d s)) (s := a) rfl
+    have hx := d.valid (id := 2) (m := entryMemoryWithCaller (mem a d s)) rfl
+    have hk := s.valid (id := 3) (m := entryMemoryWithCaller (mem a d s)) rfl
     dsimp only [refsValidInMemList, refMutAcc, refData]
     rw [refsValidInMem_of_refValid ha, refsValidInMem_of_refValid hx,
       refsValidInMem_of_refValid hk]
     rfl
   · rfl
 
-theorem valid_scramble (a k : Stripe) {body : Body}
+theorem valid_scramble (a : Stripe) (s : View k) {body : Body}
     (h : (body.locals.drop 1).take body.argumentCount = [refMutAcc, refData]) :
-    ValidEntryArgsV2 body (scrambleQuery a k) := by
+    ValidEntryArgsV2 body (scrambleQuery a s) := by
   unfold ValidEntryArgsV2
   rw [h]
   dsimp only [scrambleQuery]
   refine ⟨?_, rfl, ?_, rfl, ?_⟩
-  · dsimp only [twin, validCallerMemory, allocIdsValid, buffer]
-    rw [bytes_length, bytes_length]
+  · dsimp only [twin, validCallerMemory, allocIdsValid, buffer, allocation]
+    rw [bytes_length, s.size]
     rfl
-  · have ha := ref_acc (m := entryMemoryWithCaller (twin a k)) (s := a) rfl
-    have hk := ref_bytes (id := 2) (m := entryMemoryWithCaller (twin a k)) (s := k) rfl
+  · have ha := ref_acc (m := entryMemoryWithCaller (twin a s)) (s := a) rfl
+    have hk := s.valid (id := 2) (m := entryMemoryWithCaller (twin a s)) rfl
     dsimp only [refsValidInMemList, refMutAcc, refData]
     rw [refsValidInMem_of_refValid ha, refsValidInMem_of_refValid hk]
     rfl
   · rfl
+
+end View
+
+theorem valid_query (a x k : Stripe) {body : Body}
+    (h : (body.locals.drop 1).take body.argumentCount = [refMutAcc, refData, refData]) :
+    ValidEntryArgsV2 body (query a x k) :=
+  View.valid_query a (.whole x) (.whole k) h
+
+theorem valid_scramble (a k : Stripe) {body : Body}
+    (h : (body.locals.drop 1).take body.argumentCount = [refMutAcc, refData]) :
+    ValidEntryArgsV2 body (scrambleQuery a k) :=
+  View.valid_scramble a (.whole k) h
+
+
+/-- The iterator spills to a fresh stack allocation. Unmarked caller
+buffers keep the next allocation ID independent of their lengths. -/
+structure Region where
+  value : Stripe
+  storage : List UInt8
+  off : Nat
+  size : storage.length < 2^63
+  bound : off + 64 ≤ storage.length
+  read : (storage.drop off).take 64 = pack (words value)
+
+namespace Region
+
+def whole (s : Stripe) : Region := ⟨s, pack (words s), 0, by change 64 < 2^63; decide, Nat.le_refl _, rfl⟩
+
+abbrev get (r : Region) := r.value.get
+
+theorem position (r : Region) {i : Nat} (hi : i ≤ 64) :
+    (UInt64.ofNat (r.off + i)).toNat = r.off + i :=
+  UInt64.toNat_ofNat_of_lt (Nat.lt_trans
+    (Nat.lt_of_le_of_lt (Nat.le_trans (Nat.add_le_add_left hi _) r.bound) r.size)
+    (by decide : 2^63 < UInt64.size))
+
+def asView (r : Region) : View r.value := by
+  refine ⟨plain r.storage, UInt64.ofNat r.off, ?_, ?_, ?_⟩
+  · rw [Nat.blt_eq, plain, List.length_map]
+    exact r.size
+  · have h : (UInt64.ofNat r.off).toNat = r.off := r.position (Nat.zero_le _)
+    rw [Nat.ble_eq, h, plain, List.length_map]
+    exact r.bound
+  · have h : (UInt64.ofNat r.off).toNat = r.off := r.position (Nat.zero_le _)
+    rw [h, plain, ← List.map_drop, ← List.map_take, r.read]
+    rfl
+
+abbrev alloc (r : Region) := r.asView.allocation
+abbrev arg (r : Region) := r.asView.pointer
+
+theorem clear (r : Region) (id : Nat) :
+    maxByteProvAllocId (r.alloc id).bytes = 0 := by
+  change maxByteProvAllocId (plain r.storage) = 0
+  induction r.storage with
+  | nil => rfl
+  | cons _ _ ih => exact ih
+
+theorem span (r : Region) {i n : Nat} (h : i + n ≤ 64) :
+    ((plain r.storage).drop (r.off + i)).take n =
+      ((bytes r.value).drop i).take n := by
+  have hh : ((plain r.storage).drop r.off).take 64 = bytes r.value := by
+    unfold plain
+    rw [← List.map_drop, ← List.map_take, r.read]
+    rfl
+  have inside (bs : List AllocByte) (i k : Nat) (h : i + n ≤ k) :
+      ((bs.take k).drop i).take n = (bs.drop i).take n := by
+    induction i generalizing bs k with
+    | zero =>
+      rw [Nat.zero_add] at h
+      rw [List.drop_zero, List.drop_zero, List.take_take, Nat.min_eq_left h]
+    | succ i ih =>
+      rw [Nat.succ_add] at h
+      cases k with
+      | zero => exact False.elim (Nat.not_succ_le_zero _ h)
+      | succ k =>
+        cases bs with
+        | nil => simp only [List.take_nil, List.drop_nil]
+        | cons _ xs => exact ih xs k (Nat.le_of_succ_le_succ h)
+  rw [← hh, inside _ _ _ h, List.drop_drop]
+
+theorem inBounds (r : Region) (id : Nat) {i n : Nat} (h : i + n ≤ 64) :
+    isInBounds (r.alloc id) (UInt64.ofNat (r.off + i)).toNat n = true := by
+  change Nat.ble ((UInt64.ofNat (r.off + i)).toNat + n) (plain r.storage).length = true
+  rw [Nat.ble_eq, r.position (Nat.le_trans (Nat.le_add_right _ _) h),
+    plain, List.length_map, Nat.add_assoc]
+  exact Nat.le_trans (Nat.add_le_add_left h _) r.bound
+
+theorem slice (r : Region) {m : MemoryState} {id : Nat}
+    (h : findAllocation id m.allocations = some (r.alloc id)) :
+    refValidInMem m .shared (.slice (.int .i8 false))
+      (.slicePtr ⟨some id, UInt64.ofNat r.off, .isize⟩ 64) = .ok () := by
+  obtain ⟨_, _, _, _, _, _, _, _, valid⟩ :=
+    array_span (n := 8) (a := 6) rfl rfl rfl (r.asView.valid h)
+  exact valid
+
+end Region
 
 end
 end StripeProof

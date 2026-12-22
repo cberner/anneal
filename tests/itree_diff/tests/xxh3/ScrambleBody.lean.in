@@ -22,16 +22,16 @@ set_option maxHeartbeats 3500000
 /-- Execute one four-lane scramble, including both load helpers, the
 store helper and the back edge. The offset names the selected chunk.
 The iterator has already moved to the following chunk. -/
-theorem body (v w : Bool) (cm : CallerMemory) (a k : Stripe)
+theorem body (v w : Bool) (cm : CallerMemory) (a : Stripe) (k : Region)
     (off next count : UInt64) (as ks out : Lanes)
-    (ha : Window a off as) (hk : Window k off ks)
+    (ha : Window a off as) (hk : Window k.value off ks)
     (hlen : out.length = 4)
     (hr : X86.scramble false (vector as) (vector ks) = .ok (vector out)) :
-    RunsToV2 (p v w) (st cm (active a k next count) 11 0 (selected off))
+    RunsToV2 (p v w) (st cm (active a k next count) 11 0 (selected k off))
       (st cm (written (active a k next count) (buffer 1 a) off.toNat out)
-        8 0 headLocals) := by
+        8 0 (headLocals k)) := by
   have h1 := ha.accum (m := active a k next count) rfl
-  have h2 := hk.data (m := active a k next count) (id := 2) rfl
+  have h2 := (hk.place k 2).data (m := active a k next count) rfl
   obtain ⟨c, shifted, x, y, hi, lo, high, top, hp, hs, hx, hy, hi', hl, hh, ht,
     ep, es, ex, ey, ei, el, eh, et, eout⟩ := scramble_ops ha.vec hk.vec hr
   have hc : c = prime := Except.ok.inj (ep.symm.trans (X86.primePacked false))
@@ -59,7 +59,7 @@ theorem body (v w : Bool) (cm : CallerMemory) (a k : Stripe)
 
   iterate 4 refine .step rfl ?_
   wide_ref h2
-  load_window h2 ks hk
+  load_window h2 ks (hk.place k 2)
   iterate 3 refine .step rfl ?_
   wide_copy hx
   refine .step rfl ?_

@@ -20,12 +20,12 @@ set_option maxHeartbeats 1400000
 abbrev iter := Captured.ty_8
 abbrev left := Val.tuple [view 1 0 2]
 
-theorem Suffixes.refs {m : MemoryState} {off n : UInt64} (h : Suffixes m off n) :
-    refsValidInMem m z (pair off n) = true :=
+theorem Suffixes.refs {k : Region} {m : MemoryState} {off n : UInt64} (h : Suffixes k m off n) :
+    refsValidInMem m z (pair k off n) = true :=
   (bool_and_iff _ _).mpr ⟨refsValidInMem_of_refValid h.1,
     (bool_and_iff _ _).mpr ⟨refsValidInMem_of_refValid h.2, rfl⟩⟩
 
-theorem setupIter {m : MemoryState} (h : Suffixes m 0 2) :
+theorem setupIter {k : Region} {m : MemoryState} (h : Suffixes k m 0 2) :
     execCoreCallOpWithMemOutcome m .sliceIter
       [(.ref .mut (.slice acc), view 1 0 2)] iter = .ok left m := by
   have ok : tryPayloadValidV2 m iter left = true :=
@@ -35,33 +35,33 @@ theorem setupIter {m : MemoryState} (h : Suffixes m 0 2) :
   rw [ok]
   rfl
 
-theorem setupZip {m : MemoryState} (h : Suffixes m 0 2) :
+theorem setupZip {k : Region} {m : MemoryState} (h : Suffixes k m 0 2) :
     execCoreCallOpWithMemOutcome m .sliceZip
-      [(iter, left), (.ref .shared (.slice key), view 2 0 2)] z = .ok (pair 0 2) m := by
-  have ok : tryPayloadValidV2 m z (pair 0 2) = true :=
+      [(iter, left), (.ref .shared (.slice key), view 2 (shifted k 0) 2)] z = .ok (pair k 0 2) m := by
+  have ok : tryPayloadValidV2 m z (pair k 0 2) = true :=
     (bool_and_iff _ _).mpr ⟨h.refs, rfl⟩
-  change (if !checkValV2 (pair 0 2) z || !tryPayloadValidV2 m z (pair 0 2)
-    then CoreCallOutcome.fault .undefined else .ok (pair 0 2) m) = _
+  change (if !checkValV2 (pair k 0 2) z || !tryPayloadValidV2 m z (pair k 0 2)
+    then CoreCallOutcome.fault .undefined else .ok (pair k 0 2) m) = _
   rw [ok]
   rfl
 
-theorem intoZip {m : MemoryState} (h : Suffixes m 0 2) :
+theorem intoZip {k : Region} {m : MemoryState} (h : Suffixes k m 0 2) :
     execCoreCallOpWithMemOutcome m .sliceIntoIter
-      [(z, pair 0 2)] z = .ok (pair 0 2) m := by
-  have ok : tryPayloadValidV2 m z (pair 0 2) = true :=
+      [(z, pair k 0 2)] z = .ok (pair k 0 2) m := by
+  have ok : tryPayloadValidV2 m z (pair k 0 2) = true :=
     (bool_and_iff _ _).mpr ⟨h.refs, rfl⟩
-  change (if !tryPayloadValidV2 m z (pair 0 2)
-    then CoreCallOutcome.fault .undefined else .ok (pair 0 2) m) = _
+  change (if !tryPayloadValidV2 m z (pair k 0 2)
+    then CoreCallOutcome.fault .undefined else .ok (pair k 0 2) m) = _
   rw [ok]
   rfl
 
-abbrev freshLocals :=
-  chunkLocals ++ [reg (pair 0 2)] ++ tail
+abbrev freshLocals (k : Region) :=
+  chunkLocals k ++ [reg (pair k 0 2)] ++ tail
 
 /-- Construct the mutable chunks iterator and zip it with the key chunks. -/
-theorem prepare (v w : Bool) (cm : CallerMemory) (a k : Stripe) :
-    RunsToV2 (p v w) (st cm (start a k) 4 9 beforeIter)
-      (st cm (start a k) 8 0 freshLocals) := by
+theorem prepare (v w : Bool) (cm : CallerMemory) (a : Stripe) (k : Region) :
+    RunsToV2 (p v w) (st cm (start a k) 4 9 (beforeIter k))
+      (st cm (start a k) 8 0 (freshLocals k)) := by
   have hc := suffixes0 a k []
   refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
     (evalRvalueV2_ref_deref_ok rfl rfl rfl hc.1) rfl) ?_

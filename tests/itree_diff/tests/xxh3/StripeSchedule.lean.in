@@ -1,0 +1,215 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import StripeCoverage
+import Anneal.XXH3.Large
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned Anneal.MirWp.LeBytesBridge
+namespace StripeProof.Wide
+noncomputable section
+open Bounds
+
+private theorem dropBytes (bs : List UInt8) (i : Nat) :
+    natOfLeBytes (bs.drop i) = natOfLeBytes bs >>> (8 * i) := by
+  induction i generalizing bs with
+  | zero => simp
+  | succ i ih =>
+    rw [Nat.mul_succ, Nat.add_comm (8 * i) 8, Nat.shiftRight_add]
+    cases bs with
+    | nil => simp [natOfLeBytes]
+    | cons b bs =>
+      rw [List.drop_succ_cons, ih, natOfLeBytes]
+      have h : (b.toNat + 256 * natOfLeBytes bs) >>> 8 = natOfLeBytes bs := by
+        rw [Nat.shiftRight_eq_div_pow, show 2 ^ 8 = 256 from rfl,
+          Nat.add_mul_div_left _ _ (by decide),
+          Nat.div_eq_of_lt (show b.toNat < 256 from b.toBitVec.isLt), Nat.zero_add]
+      rw [h]
+
+private theorem takeBytes (n k v : Nat) (h : k ≤ n) :
+    (leBytesOfNat n v).take k = leBytesOfNat k v := by
+  induction k generalizing n v with
+  | zero => rfl
+  | succ k ih =>
+    cases n with
+    | zero => cases h
+    | succ n =>
+      rw [leBytesOfNat, List.take_succ_cons, leBytesOfNat, ih _ _ (Nat.le_of_succ_le_succ h)]
+
+private theorem readWindow (bs : List UInt8) (off : Nat) (bound : off + 8 ≤ bs.length) :
+    decodeUInt .little ((bs.drop off).take 8) = read64 (natOfLeBytes bs) off := by
+  have eq : ((bs.drop off).take 8) = leBytesOfNat 8 (natOfLeBytes (bs.drop off)) := by
+    rw [← takeBytes (bs.drop off).length 8 _ (by rw [List.length_drop]; omega),
+      leBytesOfNat_natOfLeBytes]
+  rw [eq, dropBytes]
+  exact natOfLeBytes_leBytesOfNat 8 _
+
+theorem stripeAt_eq (bs : List UInt8) (off : Nat) (bound : off + 64 ≤ bs.length) :
+    stripeAt bs off = readStripe (natOfLeBytes bs) off := by
+  have word (i : Nat) (hi : i < 8) :=
+    readWindow bs (off + 8 * i) (by omega)
+  unfold stripeAt readStripe Stripe.ofFn
+  simp only [unpack, List.drop_take, List.take_take, List.drop_drop, List.getD,
+    List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD]
+  rw [← word 0 (by decide), ← word 1 (by decide), ← word 2 (by decide), ← word 3 (by decide),
+    ← word 4 (by decide), ← word 5 (by decide), ← word 6 (by decide), ← word 7 (by decide)]
+  rfl
+
+/-- A sequence of complete kernel entries. The output accumulator is
+the next input, while the two shared buffers stay unchanged. Each
+step carries the exact execution proofs for the captured kernels. -/
+inductive Prefix (u v : Bool) (data key : List UInt8) : Nat → Stripe → Prop
+  | start : Prefix u v data key 0 initial
+  | step {j : Nat} {a t s : Stripe} :
+    Prefix u v data key j a →
+    AccAt u v a data key (64 * j) (8 * (j % 16)) →
+    t = accumulateStripe a (stripeAt data (64 * j)) (stripeAt key (8 * (j % 16))) →
+    (if Nat.beq (j % 16) 15 then MixAt u v t key 128 ∧ s = scrambleStripe t (stripeAt key 128)
+      else s = t) →
+    Prefix u v data key (j + 1) s
+
+/-- The final unaligned stripe is always separate, including at block
+boundaries. There is no scramble after this call. -/
+def Schedule (u v : Bool) (data key : List UInt8) (s : Stripe) : Prop :=
+  ∃ a, Prefix u v data key (count data.length) a ∧
+    AccAt u v a data key (data.length - 64) 121 ∧
+    s = accumulateStripe a (stripeAt data (data.length - 64)) (stripeAt key 121)
+
+variable (u v : Bool) (data key : List UInt8)
+  (hd : data.length < 2^63) (hk : key.length = 192) (long : 240 < data.length)
+
+include hd hk long in
+private theorem prefix_run (j : Nat) (hj : j ≤ count data.length) :
+    ∃ a, Prefix u v data key j a ∧ ∀ b : Backend, b.Correct →
+      rounds j (some initial) (b.round (natOfLeBytes data) (natOfLeBytes key)) = some a := by
+  induction j with
+  | zero => exact ⟨_, .start, fun _ _ => rfl⟩
+  | succ j ih =>
+    obtain ⟨a, prev, ran⟩ := ih (Nat.le_of_succ_le hj)
+    have hd' : 64 * j + 64 ≤ data.length := by unfold count at hj; omega
+    have hk' : 8 * (j % 16) + 64 ≤ key.length := by omega
+    have acc := accumulateAt u v a data key _ _ hd (by omega) hd' hk'
+    let t := accumulateStripe a (stripeAt data (64 * j)) (stripeAt key (8 * (j % 16)))
+    let s := if Nat.beq (j % 16) 15 then scrambleStripe t (stripeAt key 128) else t
+    refine ⟨s, .step (t := t) prev acc rfl ?_, ?_⟩
+    · unfold s
+      cases test : Nat.beq (j % 16) 15 with
+      | false => exact rfl
+      | true =>
+        have mix := (longWindows u v t data key hd hk long).2.2.2
+        rw [hk] at mix
+        exact ⟨mix, rfl⟩
+    · intro b h
+      change b.round _ _ j (rounds j (some initial) (b.round _ _)) = some s
+      rw [ran b h]
+      unfold Backend.round
+      dsimp only
+      rw [h.accum, ← stripeAt_eq data _ hd', ← stripeAt_eq key (8 * Nat.mod j 16) hk']
+      dsimp only
+      unfold s
+      cases test : Nat.beq (j % 16) 15 with
+      | false => rfl
+      | true =>
+        rw [Anneal.InitLemmas.ite_true_of (rfl : true = true), h.scramble,
+          ← stripeAt_eq key 128 (by omega)]
+        rfl
+
+include hd hk long in
+theorem schedule_run :
+    ∃ s, Schedule u v data key s ∧ ∀ b : Backend, b.Correct →
+      b.run data.length (natOfLeBytes data) (natOfLeBytes key) = some s := by
+  obtain ⟨a, prev, ran⟩ := prefix_run u v data key hd hk long (count data.length) (Nat.le_refl _)
+  have last := (longWindows u v a data key hd hk long).2.2.1
+  rw [hk] at last
+  refine ⟨_, ⟨a, prev, last, rfl⟩, ?_⟩
+  intro b h
+  unfold Backend.run
+  rw [show Nat.div (data.length - 1) 64 = count data.length from rfl, ran b h]
+  dsimp only
+  rw [h.accum, ← stripeAt_eq data (data.length - 64) (by omega),
+    ← stripeAt_eq key 121 (by omega)]
+
+private theorem combineBound {x y n m : Nat} (hx : x < 2 ^ n) (hy : y < 2 ^ m) :
+    x + Nat.shiftLeft y n < 2 ^ (n + m) := by
+  change x + (y <<< n) < _
+  rw [Nat.shiftLeft_eq, Nat.pow_add, Nat.mul_comm y]
+  exact Nat.lt_of_lt_of_le
+    (show x + 2 ^ n * y < 2 ^ n * (y + 1) from by
+      rw [Nat.mul_succ, Nat.add_comm x]; exact Nat.add_lt_add_left hx _)
+    (Nat.mul_le_mul_left _ hy)
+
+private theorem roundsBound (x y : Nat → Nat)
+    (hx : ∀ i, x i < 2 ^ 64) (hy : ∀ i, y i < 2 ^ 64) (n : Nat) :
+    rounds n 0 (fun i acc => acc + Nat.shiftLeft (join (x i) (y i)) (128 * i)) <
+      2 ^ (128 * n) := by
+  induction n with
+  | zero => exact Nat.zero_lt_succ 0
+  | succ i ih =>
+    rw [Nat.mul_succ]
+    exact combineBound ih (combineBound (hx i) (hy i))
+
+set_option exponentiation.threshold 1536 in
+private theorem secretBound (seed : Nat) :
+    deriveSecret seed < 2 ^ (8 * 192) :=
+  roundsBound (fun i => add (read64 secret (16 * i)) seed)
+    (fun i => sub (read64 secret (16 * i + 8)) seed)
+    (fun _ => Nat.mod_lt _ (Nat.two_pow_pos 64))
+    (fun _ => Nat.mod_lt _ (Nat.two_pow_pos 64)) 12
+
+/-- Merge the accumulator produced by the actual sequence of stripe
+queries, using the two distinct secret offsets in the long branch. -/
+def finish (n key : Nat) (s : Stripe) : BitVec 64 × BitVec 128 :=
+  let lo := mergeStripe s key (mul n p64_1) 11
+  let hi := mergeStripe s key (Nat.pow 2 64 - 1 - mul n p64_2) 117
+  (BitVec.ofNat 64 lo, BitVec.ofNat 128 (join lo hi))
+
+private theorem packed (bs : List UInt8) : natOfLeBytes bs = littleEndian bs := by
+  induction bs with
+  | nil => rfl
+  | cons b bs ih => rw [natOfLeBytes, ih]; rfl
+
+set_option exponentiation.threshold 1536 in
+include hd long in
+/-- Couple every scheduled kernel entry to both digest widths. Secret
+generation and final merging use the value-level backend. The trace
+describes calls at the entry boundary with explicit caller memory. -/
+theorem schedule_large (seed : BitVec 64) :
+    let n := data.length
+    let d := natOfLeBytes data
+    let k := deriveSecret seed.toNat
+    ∃ s, Schedule u v data (leBytesOfNat 192 k) s ∧
+      scalar.large n d seed = some (finish n k s) ∧
+      AVX2.backend.large n d seed = some (finish n k s) ∧
+      AVX512.backend.large n d seed = some (finish n k s) ∧
+      finish n k s = (XXH3_64bits_withSeed data seed, XXH3_128bits_withSeed data seed) := by
+  let k := deriveSecret seed.toNat
+  obtain ⟨s, calls, ran⟩ := schedule_run u v data (leBytesOfNat 192 k) hd
+    (leBytesOfNat_length _ _) long
+  rw [natOfLeBytes_leBytesOfNat,
+    show Nat.mod k (Nat.pow 2 (8 * 192)) = k from Nat.mod_eq_of_lt (secretBound seed.toNat)] at ran
+  have result (b : Backend) (h : b.Correct) :
+      b.large data.length (natOfLeBytes data) seed = some (finish data.length k s) := by
+    unfold Backend.large
+    rw [h.generate]
+    dsimp only
+    rw [show deriveSecret seed.toNat = k from rfl, ran b h]
+    rfl
+  refine ⟨s, calls, result scalar scalar_correct, result _ AVX2.correct, result _ AVX512.correct, ?_⟩
+  have spec := scalar_correct.large data.length (natOfLeBytes data) seed long
+  have eq := Option.some.inj ((result scalar scalar_correct).symm.trans spec)
+  rw [packed] at eq
+  exact eq
+
+/-- info: 'StripeProof.Wide.schedule_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms schedule_run
+
+/-- info: 'StripeProof.Wide.schedule_large' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms schedule_large
+
+end
+end StripeProof.Wide

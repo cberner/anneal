@@ -40,33 +40,38 @@ private theorem upper (a k : Stripe) :
 
 -- Keep the result symbolic while checking the two memory updates. The
 -- register equalities determine its low and high lanes independently.
-private theorem run (v w : Bool) (a k out : Stripe)
-    (lo : X86.scramble false (vector (low a)) (vector (low k)) = .ok (vector (low out)))
-    (hi : X86.scramble false (vector (high a)) (vector (high k)) = .ok (vector (high out))) :
-    RunsV2 (p v w) (fun t => t = .returned ⟨.unit, twin out k⟩)
-      (st (twin a k) (start a k) 0 0 initSlots) := by
-  let cm := twin a k
+private theorem run (v w : Bool) (a : Stripe) (k : Region) (out : Stripe)
+    (lo : X86.scramble false (vector (low a)) (vector (low k.value)) = .ok (vector (low out)))
+    (hi : X86.scramble false (vector (high a)) (vector (high k.value)) = .ok (vector (high out))) :
+    RunsV2 (p v w) (fun t => t = .returned ⟨.unit, View.twin out k.asView⟩)
+      (st (View.twin a k.asView) (start a k) 0 0 (initSlots k)) := by
+  let cm := View.twin a k.asView
   let mid := halfway a out
-  refine runsToV2_runsV2 (setupPrime v w cm (start a k)) ?_
+  refine runsToV2_runsV2 (setupPrime k v w cm (start a k)) ?_
   refine runsToV2_runsV2 (setupSlices v w cm a k) ?_
   refine runsToV2_runsV2 (prepare v w cm a k) ?_
   refine runsToV2_runsV2 (promote v w cm a k) ?_
   refine runsToV2_runsV2 (next0 v w cm a k) ?_
-  refine runsToV2_runsV2 (body v w cm a k 0 32 1 (low a) (low k) (low out)
-    (firstWindow a) (firstWindow k) rfl lo) ?_
+  refine runsToV2_runsV2 (body v w cm a k 0 32 1 (low a) (low k.value) (low out)
+    (firstWindow a) (firstWindow k.value) rfl lo) ?_
   refine runsToV2_runsV2 (reborrow v w cm mid k 32 1 (ready32 mid k)) ?_
   refine runsToV2_runsV2 (next32 v w cm mid k) ?_
-  refine runsToV2_runsV2 (body v w cm mid k 32 64 0 (high a) (high k) (high out)
-    (secondWindow mid) (secondWindow k) rfl hi) ?_
+  refine runsToV2_runsV2 (body v w cm mid k 32 64 0 (high a) (high k.value) (high out)
+    (secondWindow mid) (secondWindow k.value) rfl hi) ?_
   refine runsToV2_runsV2 (reborrow v w cm out k 64 0 (ready64 out k)) ?_
   exact exit v w a out k
 
 /-- The captured AVX2 scramble finishes both iterations, returns unit,
-writes all eight scrambled lanes and preserves the secret bytes. -/
+writes all eight scrambled lanes and preserves the entire secret. -/
+theorem region (avx2 avx512f : Bool) (a : Stripe) (k : Region) :
+    ReturnsExactlyV2 (prog 16 avx2 avx512f) (View.scrambleQuery a k.asView)
+      (View.scrambled a k.asView) :=
+  fromRun (init avx2 avx512f a k)
+    (run avx2 avx512f a k (scrambleStripe a k.value) (lower a k.value) (upper a k.value))
+
 theorem all (avx2 avx512f : Bool) (a k : Stripe) :
     ReturnsExactlyV2 (prog 16 avx2 avx512f) (scrambleQuery a k) (scrambled a k) :=
-  fromRun (init avx2 avx512f a k)
-    (run avx2 avx512f a k (scrambleStripe a k) (lower a k) (upper a k))
+  region avx2 avx512f a (.whole k)
 
 end
 end StripeProof.Scramble

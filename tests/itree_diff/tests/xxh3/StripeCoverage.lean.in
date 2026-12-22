@@ -6,7 +6,12 @@
 -- This file may not be copied, modified, or distributed except according to
 -- those terms.
 
-import WideEntry
+import CallerBounds
+import WideKernels
+import StripeAcc
+import Scramble
+import ScalarProof
+import ScalarScramble
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
 open Anneal.MirWp.Unaligned
@@ -25,10 +30,11 @@ theorem coversBytes (bs : List UInt8) (h : bs.length = 64) :
   simp only [unpack] at inv
   exact ⟨⟨_, _, _, _, _, _, _, _⟩, inv⟩
 
-/-- The caller owns three distinct buffers. Offsets, alignment,
-permissions and allocation IDs are fixed. Only the contents vary. -/
+/-- The caller owns a dedicated accumulator and two distinct shared
+allocations. Each shared argument points at any 64 consecutive bytes
+in its own allocation. -/
 def stripeDomain (q : Query) : Prop :=
-  ∃ a x k : Stripe, q = query a x k
+  ∃ (a : Stripe) (x k : Region), q = View.query a x.asView k.asView
 
 def byteQuery (a : Stripe) (x k : List UInt8) : Query :=
   ⟨[arg 1, arg 2, arg 3], ⟨[buffer 1 a,
@@ -40,13 +46,144 @@ theorem coversQuery (a : Stripe) (x k : List UInt8)
     stripeDomain (byteQuery a x k) := by
   obtain ⟨xs, rfl⟩ := coversBytes x hx
   obtain ⟨ks, rfl⟩ := coversBytes k hk
-  exact ⟨a, xs, ks, rfl⟩
+  exact ⟨a, .whole xs, .whole ks, rfl⟩
 
 theorem validDomain {body : Body}
     (h : (body.locals.drop 1).take body.argumentCount = [refMutAcc, refData, refData])
     {q : Query} (hq : stripeDomain q) : ValidEntryArgsV2 body q := by
   obtain ⟨a, x, k, rfl⟩ := hq
-  exact valid_query a x k h
+  exact View.valid_query a x.asView k.asView h
+
+namespace Wide
+
+/-- Decode exactly eight little-endian words starting at the given byte. -/
+def stripeAt (bs : List UInt8) (off : Nat) : Stripe :=
+  let lane := (unpack 8 ((bs.drop off).take 64)).getD
+  ⟨lane 0 0, lane 1 0, lane 2 0, lane 3 0,
+   lane 4 0, lane 5 0, lane 6 0, lane 7 0⟩
+
+def frame (bs : List UInt8) (off : Nat) (size : bs.length < 2^63)
+    (bound : off + 64 ≤ bs.length) : Region := by
+  refine ⟨stripeAt bs off, bs, off, size, bound, ?_⟩
+  have hl : ((bs.drop off).take 64).length = 64 := by
+    rw [List.length_take, List.length_drop, Nat.min_eq_left (Nat.le_sub_of_add_le' bound)]
+  exact (pack_unpack 8 _ hl).symm
+
+def shared (id : Nat) (bs : List UInt8) : Allocation :=
+  { allocId := id, alignLog2 := 0, mutability := .shared, bytes := plain bs }
+
+/-- The captured scalar, AVX2 and AVX-512 stripe calls update the
+accumulator. Both shared buffers, including bytes outside the windows,
+are unchanged in the returned caller memory. -/
+def AccAt (u v : Bool) (a : Stripe) (data key : List UInt8) (pos off : Nat) : Prop :=
+  let caller := fun acc => CallerMemory.mk [buffer 1 acc, shared 2 data, shared 3 key]
+  let q := Query.mk [arg 1, .ptr (addr 2 (UInt64.ofNat pos)),
+    .ptr (addr 3 (UInt64.ofNat off))] (caller a)
+  let res := accumulateStripe a (stripeAt data pos) (stripeAt key off)
+  stripeDomain q ∧
+  ValidEntryArgsV2 Captured.body_27 q ∧
+  ValidEntryArgsV2 Captured.body_28 q ∧
+  ValidEntryArgsV2 Captured.body_29 q ∧
+  ReturnsExactlyV2 (prog 27 u v) q ⟨.unit, caller res⟩ ∧
+  ReturnsExactlyV2 (prog 28 u v) q ⟨.unit, caller res⟩ ∧
+  ReturnsExactlyV2 (prog 29 u v) q ⟨.unit, caller res⟩
+
+def MixAt (u v : Bool) (a : Stripe) (key : List UInt8) (off : Nat) : Prop :=
+  let caller := fun acc => CallerMemory.mk [buffer 1 acc, shared 2 key]
+  let q := Query.mk [arg 1, .ptr (addr 2 (UInt64.ofNat off))] (caller a)
+  ValidEntryArgsV2 Captured.body_16 q ∧
+  ValidEntryArgsV2 Captured.body_17 q ∧
+  ValidEntryArgsV2 Captured.body_18 q ∧
+  ReturnsExactlyV2 (prog 16 u v) q ⟨.unit, caller (scrambleStripe a (stripeAt key off))⟩ ∧
+  ReturnsExactlyV2 (prog 17 u v) q ⟨.unit, caller (scrambleStripe a (stripeAt key off))⟩ ∧
+  ReturnsExactlyV2 (prog 18 u v) q ⟨.unit, caller (scrambleStripe a (stripeAt key off))⟩
+
+theorem accumulateAt (u v : Bool) (a : Stripe) (data key : List UInt8)
+    (pos off : Nat) (hd : data.length < 2^63) (hk : key.length < 2^63)
+    (hp : pos + 64 ≤ data.length) (ho : off + 64 ≤ key.length) :
+    AccAt u v a data key pos off := by
+  let d := frame data pos hd hp
+  let s := frame key off hk ho
+  exact ⟨⟨a, d, s, rfl⟩, View.valid_query (body := Captured.body_27) a d.asView s.asView rfl,
+    View.valid_query (body := Captured.body_28) a d.asView s.asView rfl,
+    View.valid_query (body := Captured.body_29) a d.asView s.asView rfl,
+    Acc.region u v a d s, accumulateView u v a _ _ d.asView s.asView, scalar_region u v a d s⟩
+
+open Bounds
+
+/-- Discharge the subarray premises at the indices in hash_large_helper!
+for full blocks, the remaining block, the final stripe and each scramble.
+The statements concern kernel entries, not the outer MIR loop. -/
+theorem longWindows (u v : Bool) (a : Stripe) (data key : List UInt8)
+    (hd : data.length < 2^63) (hk : key.length = 192) (long : 240 < data.length) :
+    (∀ b i, b < blocks data.length → i < 16 →
+      AccAt u v a data key ((16 * b + i) * 64) (i * 8)) ∧
+    (∀ i, i < count data.length - blocks data.length * 16 →
+      AccAt u v a data key ((16 * blocks data.length + i) * 64) (i * 8)) ∧
+    AccAt u v a data key (data.length - 64) (key.length - 64 - 7) ∧
+    MixAt u v a key (key.length - 64) := by
+  have small : key.length < 2^63 := by omega
+  have step (j i : Nat) (hj : j < count data.length) (hi : i < 16) :
+      AccAt u v a data key (j * 64) (i * 8) := by
+    obtain ⟨hx, hs⟩ := regular _ _ _ hj hi
+    exact accumulateAt u v a data key _ _ hd small (Nat.le_of_lt hx) (hk.symm ▸ hs)
+  obtain ⟨_, hx, hs, hm⟩ := finalStripe _ long
+  refine ⟨fun b i hb hi => step _ _ (full _ _ _ hb hi) hi, ?_, ?_, ?_⟩
+  · intro i hi
+    obtain ⟨hj, hi'⟩ := tail _ _ hi
+    exact step _ _ hj hi'
+  · exact accumulateAt u v a data key _ _ hd small (Nat.le_of_eq hx) (by rw [hk]; exact hs)
+  · let s := frame key (key.length - 64) small (by rw [hk]; exact Nat.le_of_eq hm)
+    exact ⟨View.valid_scramble (body := Captured.body_16) a s.asView rfl,
+      View.valid_scramble (body := Captured.body_17) a s.asView rfl,
+      View.valid_scramble (body := Captured.body_18) a s.asView rfl,
+      Scramble.region u v a s, scrambleView u v a _ s.asView, ScalarMix.region u v a s⟩
+
+-- At 241 bytes the second stripe of the partial block starts at 64,
+-- and the overlapping last stripe starts at 177.
+example (u v : Bool) (a : Stripe) (data key : List UInt8)
+    (hd : data.length = 241) (hk : key.length = 192) :
+    AccAt u v a data key 64 8 ∧ AccAt u v a data key 177 121 := by
+  obtain ⟨_, partialBlock, last, _⟩ :=
+    longWindows u v a data key (by omega) hk (by omega)
+  rw [hd, hk] at last
+  rw [hd] at partialBlock
+  exact ⟨partialBlock 1 (by decide), last⟩
+
+/-- info: 'StripeProof.Wide.accumulateAt' depends on axioms: [propext] -/
+#guard_msgs in #print axioms accumulateAt
+
+/-- info: 'StripeProof.Wide.longWindows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms longWindows
+
+end Wide
+
+namespace SecretWindow
+
+private def caller : CallerMemory :=
+  ⟨[{ allocId := 1, alignLog2 := 0, mutability := .shared,
+      bytes := List.replicate 192 (.init 0 none) }]⟩
+
+private def check (off : Nat) (expected : TerminalOut) : Prop :=
+  let q : Query := ⟨[.slicePtr ⟨some 1, 0, .isize⟩ 192,
+    .scalar ⟨.isize, false, BitVec.ofNat 128 off⟩], caller⟩
+  ValidEntryArgsV2 Captured.body_0 q ∧
+    execProgV2 (entryProgForBody Captured.program 0) 32 q (fun o => o = expected)
+
+/-- The captured helper returns the final stripe's secret pointer. The
+last fitting offset still succeeds, while one byte further unwinds. -/
+theorem edges :
+    Captured.body_0.identity = "rust-path-v1::xxh3::secret_window" ∧
+    check 121 (.returned ⟨.ptr ⟨some 1, 121, .isize⟩, caller⟩) ∧
+    check 128 (.returned ⟨.ptr ⟨some 1, 128, .isize⟩, caller⟩) ∧
+    check 129 (.unwound caller) :=
+  ⟨rfl, ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩, ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩,
+   ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
+
+/-- info: 'StripeProof.SecretWindow.edges' depends on axioms: [propext] -/
+#guard_msgs in #print axioms edges
+
+end SecretWindow
 
 end
 end StripeProof

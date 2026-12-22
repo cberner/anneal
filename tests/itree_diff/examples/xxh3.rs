@@ -532,8 +532,6 @@ fn main() {
         "Scramble",
         "StripeIterator",
         "StripeAcc",
-        "StripeCoverage",
-        "StripeKernels",
         "ScalarWords",
         "ScalarBranches",
         "ScalarCallSites",
@@ -563,6 +561,11 @@ fn main() {
         "Tiny128",
         "ScalarLoop",
         "ScalarProof",
+        "ScrambleScalarLoop",
+        "ScalarScramble",
+        "StripeCoverage",
+        "StripeSchedule",
+        "StripeKernels",
         "StripeEquivalent",
     ];
     let proofs: &[&str] = if word { &["Mul128"] } else { &stripe_proofs };

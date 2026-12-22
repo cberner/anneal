@@ -18,51 +18,51 @@ noncomputable section
 set_option maxRecDepth 8192
 set_option maxHeartbeats 600000
 
-theorem initial (a k : Stripe) : entryMemoryWithCaller (twin a k) = start a k := rfl
+theorem initial (a : Stripe) (k : Region) : entryMemoryWithCaller (View.twin a k.asView) = start a k := by
+  dsimp only [entryMemoryWithCaller, View.twin, maxAllocAndProvId, maxAllocBytesProvId]
+  rw [k.clear 2]
+  rfl
 
 -- Both [u64; 4] and [u8; 32] chunks occupy exactly 32 initialized bytes.
 -- Decode each array independently of the values of those bytes.
-private theorem validate (w : IntWidth) (len : Nat) (s : Stripe)
+private theorem validate (w : IntWidth) (len : Nat) (bs : List UInt8)
     (size : 32 = len * (intLayout w).size) (off n : Nat)
-    (bounds : off + n * 32 ≤ 64) :
-    validateSliceElemsV2 (.array (.int w false) len) (bytes s) 32 off n = .ok () := by
+    (bounds : off + n * 32 ≤ bs.length) :
+    validateSliceElemsV2 (.array (.int w false) len) (plain bs) 32 off n = .ok () := by
   induction n generalizing off with
   | zero => rfl
   | succ n ih =>
     rw [Nat.succ_mul] at bounds
-    have step : off + 32 + n * 32 ≤ 64 := by
+    have step : off + 32 + n * 32 ≤ bs.length := by
       rw [Nat.add_assoc, Nat.add_comm 32]
       exact bounds
-    have avail : 32 ≤ 64 - off :=
+    have avail : 32 ≤ bs.length - off :=
       Nat.le_sub_of_add_le' (Nat.le_trans (Nat.le_add_right _ _) step)
-    have width : (pack (words s)).length = 64 := by
-      have h := bytes_length s
-      unfold bytes plain at h
-      rwa [List.length_map] at h
-    obtain ⟨v, _, hv⟩ := decode_array w len (((pack (words s)).drop off).take 32)
-      (by rw [List.length_take, List.length_drop, width, Nat.min_eq_left avail, size])
+    obtain ⟨v, _, hv⟩ := decode_array w len ((bs.drop off).take 32)
+      (by rw [List.length_take, List.length_drop, Nat.min_eq_left avail, size])
     have read : decodeValV2 profileV2TargetEndian (.array (.int w false) len)
-        (((bytes s).drop off).take 32) = .ok (some (.array v)) := by
-      unfold bytes plain
+        (((plain bs).drop off).take 32) = .ok (some (.array v)) := by
+      unfold plain
       rw [← List.map_drop, ← List.map_take]
       exact hv
     dsimp only [validateSliceElemsV2]
     rw [read]
     exact ih (off + 32) step
 
-def Suffixes (m : MemoryState) (off n : UInt64) : Prop :=
+def Suffixes (k : Region) (m : MemoryState) (off n : UInt64) : Prop :=
   refValidInMem m .mut (.slice acc) (view 1 off n) = .ok () ∧
-  refValidInMem m .shared (.slice key) (view 2 off n) = .ok ()
+  refValidInMem m .shared (.slice key) (view 2 (shifted k off) n) = .ok ()
 
 theorem refChunks {m : MemoryState} {mu : Mutability} {w : IntWidth}
-    {id n : Nat} {off count : UInt64} {s : Stripe}
+    {id n : Nat} {off count : UInt64} {a : Allocation} {bs : List UInt8}
     (size : 32 = n * (intLayout w).size)
-    (bounds : off.toNat + count.toNat * 32 ≤ 64)
+    (bounds : off.toNat + count.toNat * 32 ≤ bs.length)
+    (plainBytes : a.bytes = plain bs)
     (raw : sliceRefRawCheck m (Mutability.beq mu .mut) 32 (intLayout w).alignLog2
-        (addr id off) count = .ok (some (buffer id s))) :
+        (addr id off) count = .ok (some a)) :
     refValidInMem m mu (.slice (.array (.int w false) n)) (view id off count) =
       .ok () := by
-  have good := validate w n s size off.toNat count.toNat bounds
+  have good := validate w n bs size off.toNat count.toNat bounds
   dsimp only [view, refValidInMem]
   rw [show layoutOfTyV2 (.array (.int w false) n) =
     some ⟨32, (intLayout w).alignLog2⟩ from by rw [size]; rfl]
@@ -71,22 +71,45 @@ theorem refChunks {m : MemoryState} {mu : Mutability} {w : IntWidth}
     dsimp only [isInhabitedV2Ty]
     exact Bool.or_true _
   rw [raw, inh, Bool.not_true, Bool.and_false]
-  dsimp only [buffer]
-  rw [good]
+  dsimp only
+  rw [plainBytes, good]
   cases Nat.beq count.toNat 0 <;> rfl
 
-theorem suffixes0 (a k : Stripe) (rest : List Allocation) :
-    Suffixes (buffers a k rest) 0 2 := by
-  exact ⟨refChunks (s := a) rfl (by decide) rfl,
-         refChunks (s := k) rfl (by decide) rfl⟩
+theorem accChunks {m : MemoryState} {a : Stripe} {off n : UInt64}
+    (bounds : off.toNat + n.toNat * 32 ≤ 64)
+    (raw : sliceRefRawCheck m true 32 3 (addr 1 off) n = .ok (some (buffer 1 a))) :
+    refValidInMem m .mut (.slice acc) (view 1 off n) = .ok () :=
+  refChunks (bs := pack (words a)) rfl bounds rfl raw
 
-theorem suffixes32 (a k : Stripe) (rest : List Allocation) :
-    Suffixes (buffers a k rest) 32 1 := by
-  exact ⟨refChunks (s := a) rfl (by decide) rfl,
-         refChunks (s := k) rfl (by decide) rfl⟩
+theorem keyChunks {m : MemoryState} (k : Region) {id : Nat} {off n : UInt64}
+    (found : findAllocation id m.allocations = some (k.alloc id))
+    (bounds : off.toNat + n.toNat * 32 ≤ 64) :
+    refValidInMem m .shared (.slice key) (view id (shifted k off) n) = .ok () := by
+  have small := Nat.le_trans (Nat.le_add_right _ _) bounds
+  refine refChunks (bs := k.storage) (a := k.alloc id) rfl ?_ rfl ?_
+  · rw [shifted, k.position small, Nat.add_assoc]
+    exact Nat.le_trans (Nat.add_le_add_left bounds _) k.bound
+  · have hb := k.inBounds id bounds
+    have lt : Nat.blt (n.toNat * 32) isizeMaxBytes = true :=
+      Nat.blt_eq.mpr (Nat.lt_of_le_of_lt
+        (Nat.le_trans (Nat.le_add_left _ _) bounds) (by decide))
+    dsimp only [sliceRefRawCheck, addr]
+    rw [lt, found]
+    dsimp only
+    rw [hb, show (intLayout .i8).alignLog2 = 0 from rfl, isAligned_zero]
+    rfl
 
-theorem suffixes64 (a k : Stripe) (rest : List Allocation) :
-    Suffixes (buffers a k rest) 64 0 := ⟨rfl, rfl⟩
+theorem suffixes0 (a : Stripe) (k : Region) (rest : List Allocation) :
+    Suffixes k (buffers a k rest) 0 2 :=
+  ⟨accChunks (a := a) (by decide) rfl, keyChunks k rfl (by decide)⟩
+
+theorem suffixes32 (a : Stripe) (k : Region) (rest : List Allocation) :
+    Suffixes k (buffers a k rest) 32 1 :=
+  ⟨accChunks (a := a) (by decide) rfl, keyChunks k rfl (by decide)⟩
+
+theorem suffixes64 (a : Stripe) (k : Region) (rest : List Allocation) :
+    Suffixes k (buffers a k rest) 64 0 :=
+  ⟨rfl, keyChunks k rfl (by decide)⟩
 
 -- Borrow the iterator local. Its first borrow promotes it to stack
 -- memory. Subsequent borrows retain that indirect storage.

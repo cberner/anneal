@@ -1,0 +1,128 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScrambleScalarLoop
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+
+namespace StripeProof.ScalarMix
+noncomputable section
+open Scalar
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 400000
+
+variable (u v : Bool) (cm : CallerMemory) (a : Stripe) (k : Region)
+
+-- Keep all three stored values symbolic while checking the concrete
+-- index. Each read must recover the previous write at this same index.
+structure Writes (a : Stripe) (k : Region) (i : Nat) : Prop where
+  initial : get (mem a k (i + 1)) i (a.get i)
+  first : ∀ x, put (mem a k (i + 1)) i x (mid a k i x)
+  read : ∀ x, get (mid a k i x) i x
+  write : ∀ x y, put (mid a k i x) i y (mid a k i y)
+
+theorem accessAt (i : Nat) (h : Writes a k i) : Access a k i :=
+  ⟨h.initial, h.first _, h.read _, h.write _ _, h.read _, h.write _ _⟩
+
+-- The default certificates are evaluated only at the eight literal
+-- indices below. No precondition on the input words is needed.
+theorem iterateWord (i : Nat)
+    (ready : ReadyKey u v cm a k i := by
+      exact ⟨⟨⟨⟨rfl, ⟨_, rfl, rfl⟩, rfl, rfl⟩, rfl, rfl, rfl, rfl⟩, rfl,
+        validAt _ _ _ rfl rfl rfl⟩, rfl⟩)
+    (lane : Lane k i := by exact ⟨by decide, rfl⟩)
+    (offsets : Offsets u v i 18 := by intro _ _ _ _ _ _ _; rfl)
+    (w : Writes a k i := by constructor <;> intros <;> rfl)
+    (tailReady : ∀ b, usable b k (i + 1) := by
+      intro b
+      exact ⟨rfl, ⟨_, rfl, rfl⟩, rfl, rfl⟩) :
+    RunsToV2 (program u v) (head cm a k i) (head cm (update a k i) k (i + 1)) := by
+  have h := accessAt a k i w
+  refine runsToV2_trans (keyRun u v cm a k i ready lane offsets) ?_
+  refine runsToV2_trans (applyKey u v cm a k i h) ?_
+  refine runsToV2_trans (multiply u v cm a k i h) ?_
+  exact again u v cm _ k i (tailReady _)
+
+theorem lane0 :
+    RunsToV2 (program u v) (head cm a k 0) (head cm (update a k 0) k 1) :=
+  iterateWord u v cm a k 0
+
+theorem lane1 :
+    RunsToV2 (program u v) (head cm a k 1) (head cm (update a k 1) k 2) :=
+  iterateWord u v cm a k 1
+
+theorem lane2 :
+    RunsToV2 (program u v) (head cm a k 2) (head cm (update a k 2) k 3) :=
+  iterateWord u v cm a k 2
+
+theorem lane3 :
+    RunsToV2 (program u v) (head cm a k 3) (head cm (update a k 3) k 4) :=
+  iterateWord u v cm a k 3
+
+theorem lane4 :
+    RunsToV2 (program u v) (head cm a k 4) (head cm (update a k 4) k 5) :=
+  iterateWord u v cm a k 4
+
+theorem lane5 :
+    RunsToV2 (program u v) (head cm a k 5) (head cm (update a k 5) k 6) :=
+  iterateWord u v cm a k 5
+
+theorem lane6 :
+    RunsToV2 (program u v) (head cm a k 6) (head cm (update a k 6) k 7) :=
+  iterateWord u v cm a k 6
+
+theorem lane7 :
+    RunsToV2 (program u v) (head cm a k 7) (head cm (update a k 7) k 8) :=
+  iterateWord u v cm a k 7
+
+-- Keep the arithmetic opaque while composing the eight disjoint
+-- writes. Only the matching lane of each intermediate stripe changes.
+def walk (f : W → W → W) (a : Stripe) (k : Region) :=
+  let step := fun (s : Stripe) i => setLane s i (f (s.get i) (k.get i))
+  let a := step a 0
+  let a := step a 1
+  let a := step a 2
+  let a := step a 3
+  let a := step a 4
+  let a := step a 5
+  let a := step a 6
+  step a 7
+
+theorem walk_eq (f : W → W → W) :
+    walk f a k = Stripe.ofFn (fun i => f (a.get i) (k.get i)) := rfl
+
+theorem walkScramble : walk scrambleWord a k = scrambleStripe a k.value :=
+  walk_eq a k scrambleWord
+
+theorem run :
+    RunsToV2 (program u v) (head cm a k 0) (head cm (scrambleStripe a k.value) k 8) := by
+  rw [← walkScramble]
+  refine runsToV2_trans (lane0 u v cm a k) ?_
+  refine runsToV2_trans (lane1 u v cm _ k) ?_
+  refine runsToV2_trans (lane2 u v cm _ k) ?_
+  refine runsToV2_trans (lane3 u v cm _ k) ?_
+  refine runsToV2_trans (lane4 u v cm _ k) ?_
+  refine runsToV2_trans (lane5 u v cm _ k) ?_
+  refine runsToV2_trans (lane6 u v cm _ k) ?_
+  exact lane7 u v cm _ k
+
+/-- The generic scramble returns the whole key allocation intact. -/
+theorem region :
+    ReturnsExactlyV2 (program u v) (View.scrambleQuery a k.asView) (View.scrambled a k.asView) := by
+  let caller := View.twin a k.asView
+  exact fromRun (init u v a k)
+    (runsToV2_runsV2 (enter u v caller a k)
+      (runsToV2_runsV2 (run u v caller a k) (finish u v _ k a)))
+
+/-- info: 'StripeProof.ScalarMix.region' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms region
+
+end
+end StripeProof.ScalarMix

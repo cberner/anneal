@@ -19,22 +19,42 @@ set_option maxRecDepth 8192
 set_option maxHeartbeats 1600000
 
 abbrev zipDst := MirTy.option (.tuple [.ref .mut acc, .ref .shared key])
-abbrev two (off : UInt64) := Val.tuple [ptr 1 off, ptr 2 off]
-abbrev usable (a k : Stripe) (off n : UInt64) :=
-  Receiver z (active a k off n) (addr 3 0) ⟨3, 0⟩ (pair off n)
+abbrev two (k : Region) (off : UInt64) := Val.tuple [ptr 1 off, ptr 2 (shifted k off)]
+abbrev usable (a : Stripe) (k : Region) (off n : UInt64) :=
+  Receiver z (active a k off n) (addr 3 0) ⟨3, 0⟩ (pair k off n)
 
 theorem typed : Typed z zipDst := ⟨_, rfl, rfl, rfl⟩
 
-theorem ready0 (a k : Stripe) : usable a k 0 2 :=
-  ⟨rfl, ⟨_, rfl, rfl⟩, (suffixes0 a k _).refs, rfl⟩
-theorem ready32 (a k : Stripe) : usable a k 32 1 :=
-  ⟨rfl, ⟨_, rfl, rfl⟩, (suffixes32 a k _).refs, rfl⟩
-theorem ready64 (a k : Stripe) : usable a k 64 0 :=
-  ⟨rfl, ⟨_, rfl, rfl⟩, (suffixes64 a k _).refs, rfl⟩
+theorem usable_of_suffixes (a : Stripe) (k : Region) (off n : UInt64)
+    (h : Suffixes k (active a k off n) off n)
+    (apart : spansPairwiseDisjoint (valueAccessSpansList (active a k off n)
+      [.ref .mut z, z] [.ptr (addr 3 0), pair k off n]) = true) :
+    usable a k off n := by
+  refine ⟨?_, ⟨_, rfl, ?_⟩, h.refs, apart⟩
+  · change (match decodeValV2 .little z (slot k off n).bytes with
+      | .ok (some v) => recOwnedValidFromV2 (active a k off n) true [3] z v
+      | .ok none => .error .undefined
+      | .error e => .error e) = _
+    rw [decodePair]
+    rfl
+  · change (match decodeValV2 .little z (slot k off n).bytes with
+      | .error e => Except.error e
+      | .ok none => .error .undefined
+      | .ok (some v) => .ok (some (⟨3, 0⟩ : MemPlace), v)) = _
+    rw [decodePair]
 
-theorem promote (v w : Bool) (cm : CallerMemory) (a k : Stripe) :
-    RunsToV2 (p v w) (st cm (start a k) 8 0 freshLocals)
-      (st cm (active a k 0 2) 8 6 pollLocals) := by
+theorem ready0 (a : Stripe) (k : Region) : usable a k 0 2 :=
+  usable_of_suffixes a k 0 2 (suffixes0 a k _) rfl
+
+theorem ready32 (a : Stripe) (k : Region) : usable a k 32 1 :=
+  usable_of_suffixes a k 32 1 (suffixes32 a k _) rfl
+
+theorem ready64 (a : Stripe) (k : Region) : usable a k 64 0 :=
+  usable_of_suffixes a k 64 0 (suffixes64 a k _) rfl
+
+theorem promote (v w : Bool) (cm : CallerMemory) (a : Stripe) (k : Region) :
+    RunsToV2 (p v w) (st cm (start a k) 8 0 (freshLocals k))
+      (st cm (active a k 0 2) 8 6 (pollLocals k)) := by
   have h := (ready0 a k).valid
   iterate 4 refine .step rfl ?_
   refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
@@ -43,10 +63,10 @@ theorem promote (v w : Bool) (cm : CallerMemory) (a k : Stripe) :
     (evalRvalueV2_ref_deref_ok rfl rfl rfl h) rfl) ?_
   exact .refl _
 
-theorem reborrow (v w : Bool) (cm : CallerMemory) (a k : Stripe) (off n : UInt64)
+theorem reborrow (v w : Bool) (cm : CallerMemory) (a : Stripe) (k : Region) (off n : UInt64)
     (h : usable a k off n) :
-    RunsToV2 (p v w) (st cm (active a k off n) 8 0 headLocals)
-      (st cm (active a k off n) 8 6 pollLocals) := by
+    RunsToV2 (p v w) (st cm (active a k off n) 8 0 (headLocals k))
+      (st cm (active a k off n) 8 6 (pollLocals k)) := by
   iterate 4 refine .step rfl ?_
   refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
     (borrow 3 h.valid) rfl) ?_
@@ -54,66 +74,88 @@ theorem reborrow (v w : Bool) (cm : CallerMemory) (a k : Stripe) (off n : UInt64
     (evalRvalueV2_ref_deref_ok rfl rfl rfl h.valid) rfl) ?_
   exact .refl _
 
-abbrev selected (off : UInt64) :=
-  chunkLocals ++ [cursor, unit, unit, somePair off, d, rp, u, u] ++ List.replicate 30 d
+abbrev selected (k : Region) (off : UInt64) :=
+  chunkLocals k ++ [cursor, unit, unit, somePair k off, d, rp, u, u] ++ List.replicate 30 d
 
-abbrev afterBranch (item : Option Val) (discr : LocalSlot) :=
-  chunkLocals ++ [cursor, unit, unit, reg (.optionVal item), d, rp, discr, u] ++
+abbrev afterBranch (k : Region) (item : Option Val) (discr : LocalSlot) :=
+  chunkLocals k ++ [cursor, unit, unit, reg (.optionVal item), d, rp, discr, u] ++
     List.replicate 30 d
 
-private theorem dispatch (v w : Bool) (cm : CallerMemory) (m : MemoryState)
+private theorem dispatch (k : Region) (v w : Bool) (cm : CallerMemory) (m : MemoryState)
     (item : Option Val) :
-    RunsToV2 (p v w) (st cm m 9 0 (nextLocals (reg (.optionVal item))))
-      (st cm m (if item.isSome then 11 else 12) 0 (afterBranch item u)) :=
+    RunsToV2 (p v w) (st cm m 9 0 (nextLocals k (reg (.optionVal item))))
+      (st cm m (if item.isSome then 11 else 12) 0 (afterBranch k item u)) :=
   branchSome (p := p v w) Captured.body_16 9 26 25 28 12 11 10 item
-    (assigned := nextLocals (reg (.optionVal item)))
-    (retired := afterBranch item u)
-    (tagged := afterBranch item (reg (tag item)))
+    (assigned := nextLocals k (reg (.optionVal item)))
+    (retired := afterBranch k item u)
+    (tagged := afterBranch k item (reg (tag item)))
 
 -- The updated suffixes are already in memory when the loop body gets
 -- its pair of pointers. Capture both states on the successful branch.
-private theorem yielded {a k : Stripe} {off n next count : UInt64}
+private theorem yielded {a : Stripe} {k : Region} {off n next count : UInt64}
     (v w : Bool) (cm : CallerMemory) (h : usable a k off n)
-    (advance : sliceNextValue (active a k off n) z (addr 3 0) (pair off n) =
-      .ok (.optionVal (some (two off)), pair next count)) :
-    RunsToV2 (p v w) (st cm (active a k off n) 8 6 pollLocals)
-      (st cm (active a k next count) 11 0 (selected off)) := by
-  have store : storeIndirectV2 (active a k off n) z ⟨3, 0⟩ (pair next count) =
+    (advance : sliceNextValue (active a k off n) z (addr 3 0) (pair k off n) =
+      .ok (.optionVal (some (two k off)), pair k next count)) :
+    RunsToV2 (p v w) (st cm (active a k off n) 8 6 (pollLocals k))
+      (st cm (active a k next count) 11 0 (selected k off)) := by
+  have store : storeIndirectV2 (active a k off n) z ⟨3, 0⟩ (pair k next count) =
       .ok (active a k next count) := rfl
   refine .step (evalStepV2_coreCall_ok (body := Captured.body_16)
     rfl rfl rfl rfl rfl rfl rfl rfl (h.yielded typed advance store) rfl) ?_
-  exact dispatch v w cm (active a k next count) (some (two off))
+  exact dispatch k v w cm (active a k next count) (some (two k off))
 
-theorem next0 (v w : Bool) (cm : CallerMemory) (a k : Stripe) :
-    RunsToV2 (p v w) (st cm (active a k 0 2) 8 6 pollLocals)
-      (st cm (active a k 32 1) 11 0 (selected 0)) := by
+theorem takeKey (r : Region) {m : MemoryState} {id : Nat}
+    (off next n count : UInt64)
+    (found : findAllocation id m.allocations = some (r.alloc id))
+    (step : off.toNat + 1 * 32 = next.toNat)
+    (fit : next.toNat ≤ 64)
+    (len : sliceIteratorStep n.toNat 1 = some count.toNat) :
+    sliceIteratorTake m key (view id (shifted r off) n) 1 false =
+      .ok (some (ptr id (shifted r off), view id (shifted r next) count)) := by
+  unfold sliceIteratorTake
+  rw [show layoutOfTyV2 key = some ⟨32, 0⟩ from rfl]
+  dsimp only [view]
+  rw [len]
+  dsimp only
+  rw [addBytes r off next 32 1 found step fit]
+  dsimp only
+  rw [uint64_ofNat_toNat]
+  rfl
+
+theorem next0 (v w : Bool) (cm : CallerMemory) (a : Stripe) (k : Region) :
+    RunsToV2 (p v w) (st cm (active a k 0 2) 8 6 (pollLocals k))
+      (st cm (active a k 32 1) 11 0 (selected k 0)) := by
   have h := ready0 a k
   apply yielded v w cm h
   unfold sliceNextValue
   rw [h.refs, h.apart]
+  dsimp only [z, Captured.ty_7, pair]
+  rw [takeKey k (id := 2) 0 32 2 1 (m := active a k 0 2) rfl rfl (by decide) rfl]
   rfl
 
-theorem next32 (v w : Bool) (cm : CallerMemory) (a k : Stripe) :
-    RunsToV2 (p v w) (st cm (active a k 32 1) 8 6 pollLocals)
-      (st cm (active a k 64 0) 11 0 (selected 32)) := by
+theorem next32 (v w : Bool) (cm : CallerMemory) (a : Stripe) (k : Region) :
+    RunsToV2 (p v w) (st cm (active a k 32 1) 8 6 (pollLocals k))
+      (st cm (active a k 64 0) 11 0 (selected k 32)) := by
   have h := ready32 a k
   apply yielded v w cm h
   unfold sliceNextValue
   rw [h.refs, h.apart]
+  dsimp only [z, Captured.ty_7, pair]
+  rw [takeKey k (id := 2) 32 64 1 0 (m := active a k 32 1) rfl rfl (by decide) rfl]
   rfl
 
-theorem exit (v w : Bool) (orig a k : Stripe) :
-    RunsV2 (p v w) (fun t => t = .returned ⟨.unit, twin a k⟩)
-      (st (twin orig k) (active a k 64 0) 8 6 pollLocals) := by
+theorem exit (v w : Bool) (orig a : Stripe) (k : Region) :
+    RunsV2 (p v w) (fun t => t = .returned ⟨.unit, View.twin a k.asView⟩)
+      (st (View.twin orig k.asView) (active a k 64 0) 8 6 (pollLocals k)) := by
   have h := ready64 a k
-  have stop : sliceNextValue (active a k 64 0) z (addr 3 0) (pair 64 0) =
-      .ok (.optionVal none, pair 64 0) := by
+  have stop : sliceNextValue (active a k 64 0) z (addr 3 0) (pair k 64 0) =
+      .ok (.optionVal none, pair k 64 0) := by
     unfold sliceNextValue
     rw [h.refs, h.apart]
     rfl
   refine runsV2_step (evalStepV2_coreCall_ok (body := Captured.body_16)
     rfl rfl rfl rfl rfl rfl rfl rfl (h.stop typed stop) rfl) ?_
-  refine runsToV2_runsV2 (dispatch v w (twin orig k) (active a k 64 0) none) ?_
+  refine runsToV2_runsV2 (dispatch k v w (View.twin orig k.asView) (active a k 64 0) none) ?_
   iterate 9 refine runsV2_step rfl ?_
   exact runsV2_done rfl rfl
 

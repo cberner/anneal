@@ -1,0 +1,464 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScalarLoop
+import Scramble
+import Empty
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+
+namespace StripeProof.ScalarMix
+noncomputable section
+open Scalar
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 400000
+
+abbrev program := prog 18
+abbrev state (cm : CallerMemory) (m : MemoryState) (b j : Nat) (l : Locals) :=
+  stateV2 (frameV2 18 b j l) cm m
+
+-- Local 8 is Enumerate<IterMut<u64>>. Its address stays fixed as the
+-- iterator advances through the eight mutable words of the accumulator.
+abbrev cursor (i : Nat) : Allocation :=
+  { allocId := 3, alignLog2 := 3, mutability := .mut,
+    bytes := Scramble.slotBytes 1 (UInt64.ofNat (8 * i)) (UInt64.ofNat (8 - i)) ++
+      Unaligned.plain (encodeUInt .little 8 i) }
+abbrev mem (a : Stripe) (k : Region) (i : Nat) :=
+  Scramble.buffers a k [cursor i]
+
+abbrev prefixSlots (k : Region) := [unit, iv (arg 1), iv (k.arg 2)]
+abbrev endSlots := List.replicate 14 d ++ [un]
+abbrev entrySlots (k : Region) :=
+  prefixSlots k ++ List.replicate 6 d ++ [unit, d, d, d, d, un, un] ++ endSlots
+abbrev base (k : Region) :=
+  prefixSlots k ++ [un, d, d, d, d, Scramble.cursor, unit, unit]
+abbrev polling (k : Region) :=
+  base k ++ [un, Scramble.rp, Scramble.rp, un, un] ++ endSlots
+abbrev head (cm : CallerMemory) (a : Stripe) (k : Region) (i : Nat) :=
+  state cm (mem a k i) 4 6 (polling k)
+
+abbrev beforeKey (k : Region) (i : Nat) :=
+  base k ++ [.partialTuple [some (num i), none], d, Scramble.rp, un, un, us i,
+    iv (.ptr (ptr 1 (8 * i)))]
+abbrev keySlots (k : Region) (i : Nat) (s18 s19 s20 s21 : LocalSlot) :=
+  beforeKey k i ++ [s18, s19, s20, s21] ++ List.replicate 8 d ++ [un]
+
+variable (u v : Bool) (cm : CallerMemory) (a : Stripe) (k : Region)
+
+theorem init :
+    initStateV2 (program u v) (View.scrambleQuery a k.asView) =
+      .ok (state (View.twin a k.asView) (Scramble.start a k) 0 0 (entrySlots k)) := by
+  obtain ⟨hc, ha, hr, hd, _⟩ := View.valid_scramble (body := Captured.body_18) a k.asView rfl
+  have h : initLocalsLoop Captured.body_18 [arg 1, k.arg 2] 0 Captured.body_18.locals =
+      entrySlots k := rfl
+  rw [← Scramble.initial, ← h]
+  exact initStateV2_ok_of (q := View.scrambleQuery a k.asView) (body := Captured.body_18)
+    rfl rfl hc rfl rfl rfl rfl rfl rfl rfl rfl ha hr hd
+
+abbrev startLoop (k : Region) (s : LocalSlot) :=
+  prefixSlots k ++ [un, d, d, d, d, s, unit, d, d, d, d, un, un] ++ endSlots
+abbrev fresh (k : Region) := startLoop k (iv (.tuple [view 1 0 8, num 0]))
+
+theorem enter :
+    RunsToV2 (program u v) (state cm (Scramble.start a k) 0 0 (entrySlots k))
+      (head cm a k 0) := by
+  have h := ref_acc (m := Scramble.start a k) (s := a) rfl
+  iterate 5 refine .step rfl ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl h) rfl) ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
+    (StripeProof.unsize rfl h rfl rfl) rfl) ?_
+  refine runsToV2_trans (s2 := state cm (Scramble.start a k) 4 0 (fresh k))
+    (advance_runs (n := 11) rfl) ?_
+  iterate 6 refine .step rfl ?_
+  exact .refl _
+
+abbrev shifted (x : W) := xorWord x (x >>> (47 : Nat))
+abbrev keyedWord (x y : W) := xorWord (shifted x) y
+abbrev prime : W := BitVec.ofNat 64 p32_1
+
+theorem shift47 (x : W) :
+    evalBinOp .shr (word x) (word 47) = .ok (word (x >>> (47 : Nat))) := by
+  have h := evalBinOp_shr_unsigned_eq .i64 .i64 (fits x) (fits 47)
+  rw [bvZeroExtend_128_toNat, bvZeroExtend_128_toNat] at h
+  exact h
+
+theorem result_eq (x y : W) :
+    keyedWord x y * prime = scrambleWord x y := rfl
+
+abbrev call19 (f : FrameState) (cm : CallerMemory) (m : MemoryState) (j : Nat) (l : Locals) :=
+  stackStateV2 [callFrameV2 19 0 j l (some ⟨22, []⟩) (some 10), f] cm m
+
+abbrev shiftSlots (x : W) (s0 s3 s4 s5 s6 : LocalSlot) :=
+  [s0, slot x, slot 47, s3, s4, s5, s6]
+
+-- Execute the captured xorshift helper in the suspended scramble frame.
+theorem shiftRuns (u v : Bool) (f : FrameState) (cm : CallerMemory) (m : MemoryState) (x : W) :
+    RunsToV2 (program u v) (call19 f cm m 0 (shiftSlots x un d d d d))
+      (call19 f cm m 13 (shiftSlots x (slot (shifted x)) d d d d)) := by
+  let S := call19 f cm m
+  let L := shiftSlots x
+  let z := x >>> (47 : Nat)
+  refine .step (s' := S 1 (L un un d d d)) rfl ?_
+  refine .step (s' := S 2 (L un (slot x) d d d))
+    (EmptyInput.assign Captured.body_19 Captured.body_19.basicBlocks[0] 3
+      (L un un d d d) none (.use (copy 1)) (z := x)
+      rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  iterate 2 refine .step rfl ?_
+  refine .step (s' := S 5 (L un (slot x) un (slot x) d))
+    (EmptyInput.assign Captured.body_19 Captured.body_19.basicBlocks[0] 5
+      (L un (slot x) un un d) none (.use (copy 1)) (z := x)
+      rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  iterate 2 refine .step rfl ?_
+  refine .step (s' := S 8 (L un (slot x) (slot z) un un))
+    (EmptyInput.assign Captured.body_19 Captured.body_19.basicBlocks[0] 4
+      (L un (slot x) un un un) none (.binaryOp .shr (mv 5) (mv 6))
+      (shift47 x) rfl rfl rfl rfl rfl rfl rfl) ?_
+  iterate 2 refine .step rfl ?_
+  refine .step (s' := S 11 (L (slot (shifted x)) un un d d))
+    (EmptyInput.assign Captured.body_19 Captured.body_19.basicBlocks[0] 0
+      (L un un un d d) none (.binaryOp .bitXor (mv 3) (mv 4))
+      (Scalar.xor x z) rfl rfl rfl rfl rfl rfl rfl) ?_
+  exact advance_runs (n := 2) rfl
+
+abbrev wordRef : Place := ⟨17, [.deref]⟩
+abbrev types := Captured.body_18.locals
+abbrev place (i : Nat) : MemPlace := ⟨1, (ptr 1 (8 * i)).offsetBytes.toNat⟩
+abbrev dest (i : Nat) := PlaceDestV2.deref U ⟨8, 3⟩ (ptr 1 (8 * i))
+
+def get (m : MemoryState) (i : Nat) (x : W) : Prop :=
+  readBytes m (place i) 8 3 = .ok (Unaligned.plain (raw x))
+
+def put (m : MemoryState) (i : Nat) (x : W) (m' : MemoryState) : Prop :=
+  writeBytes m (place i) 3 (Unaligned.plain (raw x)) = .ok m'
+
+section Places
+variable {u v : Bool} {cm : CallerMemory} {m m' : MemoryState}
+    {b j : Nat} {l l' : Locals} {x z : W} {i : Nat}
+
+theorem read (h : get m i x)
+    (hl : Trusted.MirSemantics.getElem? l 17 = some (iv (.ptr (ptr 1 (8 * i))))) :
+    readPlaceV2 types l m false wordRef = .ok (U, some (word x), l, m) := by
+  have load : loadIndirectV2 m U (place i) = .ok (some (word x)) := by
+    change (match readBytes m (place i) 8 3 with
+      | .error e => Except.error e
+      | .ok bs => decodeValV2 .little U bs) = _
+    unfold get at h
+    rw [h]
+    exact readWord x
+  dsimp only [readPlaceV2, wordRef]
+  rw [hl, show Trusted.MirSemantics.getElem? types 17 = some (.ref .mut U) from rfl]
+  change (match loadIndirectV2 m U (place i) with
+    | .error e => Except.error e
+    | .ok opt => Except.ok (U, opt, l, m)) = _
+  rw [load]
+
+theorem write {a : Stripe} {k : Region} {n : Nat}
+    (h : put (mem a k n) i z m') :
+    writePlaceDestV2 l (mem a k n) (dest i) U (word z) = .ok (l, m') := by
+  have hs : storeIndirectV2 (mem a k n) U (place i) (word z) = .ok m' := by
+    unfold storeIndirectV2
+    rw [encoded]
+    exact h
+  unfold writePlaceDestV2
+  rw [checked]
+  change (match storeIndirectV2 (mem a k n) U (place i) (word z) with
+    | .ok m1 => Except.ok (l, m1)
+    | .error e => Except.error e) = _
+  rw [hs]
+
+theorem loadLocal (bb : BasicBlock) (dst : Nat) (h : get m i x)
+    (hl : Trusted.MirSemantics.getElem? l 17 = some (iv (.ptr (ptr 1 (8 * i)))))
+    (hbb : Trusted.MirSemantics.getElem? Captured.body_18.basicBlocks b = some bb)
+    (hs : Trusted.MirSemantics.getElem? bb.statements j =
+      some (.assign ⟨dst, []⟩ (.use (.copy wordRef))))
+    (ht : placeStaticTyV2 types ⟨dst, []⟩ = some U)
+    (hd : Trusted.MirSemantics.getElem? l dst = some un)
+    (hw : Trusted.MirSemantics.setElem? l dst (slot x) = some l') :
+    evalStepV2 (program u v) (state cm m b j l) = .step (state cm m b (j + 1) l') := by
+  have hv : evalRvalueV2 types l m U (.use (.copy wordRef)) Captured.body_18.vtables =
+      .ok (word x, l, m) := by
+    dsimp only [evalRvalueV2, evalOperandToSlotV2]
+    rw [read h hl]
+    rfl
+  exact evalStepV2_assign_local (body := Captured.body_18) rfl hbb hs ht hv
+    (writePlaceDestV2_immediate_ok (checked x) hd hw)
+
+theorem store (bb : BasicBlock) (rv : Rvalue) {a : Stripe} {k : Region} {n : Nat}
+    (hw : put (mem a k n) i z m')
+    (hbb : Trusted.MirSemantics.getElem? Captured.body_18.basicBlocks b = some bb)
+    (hs : Trusted.MirSemantics.getElem? bb.statements j = some (.assign wordRef rv))
+    (hr : resolvePlaceDestV2 types l (mem a k n) wordRef U = .ok (dest i))
+    (hv : evalRvalueV2 types l (mem a k n) U rv Captured.body_18.vtables =
+      .ok (word z, l', mem a k n))
+    (haz : checkAssignCopyHazardV2 types l (mem a k n) (dest i) U rv = .ok () := by rfl) :
+    evalStepV2 (program u v) (state cm (mem a k n) b j l) =
+      .step (state cm m' b (j + 1) l') := by
+  rw [evalStepV2_stmt (body := Captured.body_18) rfl hbb hs]
+  dsimp only [evalStatementV2, frameV2]
+  rw [show placeStaticTyV2 types wordRef = some U from rfl]
+  dsimp only
+  rw [hr]
+  dsimp only
+  rw [hv]
+  dsimp only
+  rw [write hw, haz]
+
+end Places
+
+theorem validAt (i : Nat) (bound : isInBounds (buffer 1 a) (place i).offset 8 = true)
+    (align : isAligned (buffer 1 a) (place i).offset 3 = true)
+    (read : (((buffer 1 a).bytes.drop (place i).offset).take 8) = Unaligned.plain (raw (a.get i))) :
+    refValidInMem (mem a k (i + 1)) .mut U (.ptr (ptr 1 (8 * i))) = .ok () := by
+  change (if (!(buffer 1 a).live || !isInBounds (buffer 1 a) (place i).offset 8 ||
+      !isAligned (buffer 1 a) (place i).offset 3) then Except.error FaultKind.undefined
+    else match decodeValV2 .little U (((buffer 1 a).bytes.drop (place i).offset).take 8) with
+      | .ok (some v) => recOwnedValidFromV2 (mem a k (i + 1)) true [1] U v
+      | .ok none => .error .undefined
+      | .error e => .error e) = _
+  rw [bound, align, read, readWord]
+  rfl
+
+open Anneal.LoopInvV2.Slice
+
+abbrev iter := Captured.ty_9
+abbrev outputTy := MirTy.option (.tuple [.int .isize false, .ref .mut U])
+abbrev position (i : Nat) :=
+  Val.tuple [view 1 (8 * i) (8 - i), num i]
+abbrev usable (a : Stripe) (k : Region) (i : Nat) :=
+  Receiver iter (mem a k i) (ptr 3) ⟨3, 0⟩ (position i)
+
+theorem typed : Typed iter outputTy := ⟨_, rfl, rfl, rfl⟩
+
+abbrev item (i : Nat) :=
+  Val.optionVal (some (.tuple [num i, .ptr (ptr 1 (8 * i))]))
+abbrev afterNext (k : Region) (x : Val) :=
+  base k ++ [iv x, un, Scramble.rp, un, un] ++ endSlots
+structure Next (a : Stripe) (k : Region) (i : Nat) : Prop where
+  ready : usable a k i
+  check : checkValV2 (item i) outputTy = true
+  step : sliceIteratorTake (mem a k i) U (view 1 (8 * i) (8 - i)) 1 false =
+    .ok (some (.ptr (ptr 1 (8 * i)), view 1 (8 * (i + 1)) (8 - (i + 1))))
+  inc : iteratorUsize ((BitVec.ofNat 128 i).toNat + 1) = num (i + 1)
+  store : storeIndirectV2 (mem a k i) iter ⟨3, 0⟩ (position (i + 1)) = .ok (mem a k (i + 1))
+
+theorem next (i : Nat) (h : Next a k i) :
+    evalStepV2 (program u v) (head cm a k i) =
+      .step (state cm (mem a k (i + 1)) 5 0 (afterNext k (item i))) := by
+  have adv : sliceNextValue (mem a k i) iter (ptr 3) (position i) =
+      .ok (item i, position (i + 1)) := by
+    unfold sliceNextValue
+    rw [h.ready.refs, h.ready.apart]
+    dsimp only [iter, Captured.ty_9, position, num]
+    rw [h.step]
+    dsimp only
+    rw [h.inc]
+    rfl
+  exact evalStepV2_coreCall_ok (body := Captured.body_18)
+    rfl rfl rfl rfl rfl rfl rfl rfl (h.ready.yielded typed adv h.store)
+    (writePlaceV2_immediate_ok h.check rfl rfl)
+
+abbrev selected (k : Region) (x : Val) :=
+  base k ++ [iv x, d, Scramble.rp, un, un] ++ endSlots
+structure Poll (a : Stripe) (k : Region) (i : Nat) : Prop where
+  ready : Next a k i
+  index : checkValV2 (num i) (.int .isize false) = true
+  valid : refValidInMem (mem a k (i + 1)) .mut U (.ptr (ptr 1 (8 * i))) = .ok ()
+
+theorem pollRun (i : Nat) (h : Poll a k i) :
+    RunsToV2 (program u v) (head cm a k i)
+      (state cm (mem a k (i + 1)) 7 7 (keySlots k i un un un d)) := by
+  refine .step (next u v cm a k i h.ready) ?_
+  refine runsToV2_trans (s2 := state cm (mem a k (i + 1)) 7 0 (selected k (item i)))
+    (branchSome Captured.body_18 5 12 11 14 8 7 6 (some (.tuple [num i, .ptr (ptr 1 (8 * i))]))) ?_
+  refine .step rfl ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl rfl
+    (writePlaceDestV2_immediate_ok h.index rfl rfl)) ?_
+  refine .step rfl ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
+    (Scramble.retag (refsValidInMem_of_refValid h.valid) rfl) rfl) ?_
+  iterate 3 refine .step rfl ?_
+  exact .refl _
+
+abbrev keyCaller (k : Region) (i : Nat) := frameV2 18 7 12 (keySlots k i un un d un)
+abbrev beforeShift (k : Region) (i : Nat) (s22 s23 : LocalSlot) :=
+  beforeKey k i ++ [slot (k.get i), d, d, d, s22, s23] ++ List.replicate 6 d ++ [un]
+
+structure ReadyKey (u v : Bool) (cm : CallerMemory) (a : Stripe) (k : Region) (i : Nat) : Prop where
+  poll : Poll a k i
+  copyIndex : advance (program u v) 3
+      (state cm (mem a k (i + 1)) 7 9 (keySlots k i un (iv (full 2 k.off)) un d)) =
+    some (state cm (mem a k (i + 1)) 7 12 (keySlots k i un (iv (full 2 k.off)) d (us i)))
+
+theorem keyReturn (i : Nat) (z : W) (m : MemoryState) :
+    evalStepV2 (program u v)
+      (loader 18 9 (keyCaller k i) cm m 6 2 (loadResult 2 k.off i z)) =
+      .step (state cm m 9 0 (keySlots k i (slot z) un d un)) := by
+  exact evalStepV2_return_call_ok
+    (body := Captured.body_4) (callerBody := Captured.body_18)
+    (bb := Captured.body_4.basicBlocks[6]) (callerBb := Captured.body_18.basicBlocks[7])
+    (f := callFrameV2 4 6 2 (loadResult 2 k.off i z) (some ⟨18, []⟩) (some 9))
+    (caller := keyCaller k i)
+    (retTy := U) (retVal := word z) (m1 := m)
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    (writePlaceV2_immediate_ok (checked z) rfl rfl)
+
+theorem keyRun (i : Nat) (h : ReadyKey u v cm a k i)
+    (lane : Lane k i) (off : Offsets u v i 18) :
+    RunsToV2 (program u v) (head cm a k i)
+      (state cm (mem a k (i + 1)) 9 4 (beforeShift k i un un)) := by
+  let m := mem a k (i + 1)
+  refine runsToV2_trans (pollRun u v cm a k i h.poll) ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl (k.asView.valid (id := 2) rfl)) rfl) ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
+    (StripeProof.unsize rfl (k.asView.valid (id := 2) rfl) (k.slice (id := 2) rfl) rfl) rfl) ?_
+  refine runsToV2_trans (advance_runs h.copyIndex) ?_
+  refine .step (evalStepV2_call_ok_imm rfl rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl rfl rfl rfl (by
+      change (true && (checkValV2 (num i) (.int .isize false) && true)) = true
+      rw [h.poll.index]; rfl) (by
+      exact (Anneal.InitLemmas.bool_and_iff _ _).mpr ⟨refsValidInMem_of_refValid
+        (k.slice (m := m) (id := 2) rfl), rfl⟩) rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (lane.runs (m := m) (id := 2) rfl off) ?_
+  refine .step (keyReturn u v cm k i (k.get i) m) ?_
+  exact advance_runs (n := 4) rfl
+
+abbrev shiftCaller (k : Region) (i : Nat) := frameV2 18 9 5 (beforeShift k i un un)
+
+theorem shiftReturn (i : Nat) (m : MemoryState) (x : W) :
+    evalStepV2 (program u v)
+      (call19 (shiftCaller k i) cm m 13 (shiftSlots x (slot (shifted x)) d d d d)) =
+      .step (state cm m 10 0 (beforeShift k i (slot (shifted x)) un)) := by
+  exact evalStepV2_return_call_ok
+    (body := Captured.body_19) (callerBody := Captured.body_18)
+    (bb := Captured.body_19.basicBlocks[0]) (callerBb := Captured.body_18.basicBlocks[9])
+    (f := callFrameV2 19 0 13 (shiftSlots x (slot (shifted x)) d d d d)
+      (some ⟨22, []⟩) (some 10))
+    (caller := shiftCaller k i)
+    (retTy := U) (retVal := word (shifted x)) (m1 := m)
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    (writePlaceV2_immediate_ok (checked _) rfl rfl)
+
+theorem runShift (i : Nat) (m : MemoryState) (x : W) (h : get m i x) :
+    RunsToV2 (program u v) (state cm m 9 4 (beforeShift k i un un))
+      (state cm m 10 1 (beforeShift k i (slot (shifted x)) d)) := by
+  refine .step (s' := state cm m 9 5 (beforeShift k i un (slot x)))
+    (loadLocal Captured.body_18.basicBlocks[9] 23 h rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := call19 (shiftCaller k i) cm m 0 (shiftSlots x un d d d d))
+    (evalStepV2_call_ok_imm (body := Captured.body_18) (calleeBody := Captured.body_19)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl (by
+        change (checkValV2 (word x) U && true) = true
+        rw [checked]; rfl) rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (shiftRuns u v _ _ _ x) ?_
+  refine .step (shiftReturn u v cm k i m x) ?_
+  exact .step rfl (.refl _)
+
+abbrev xorSlots (k : Region) (i : Nat) (s24 s25 s26 : LocalSlot) :=
+  beforeKey k i ++ [slot (k.get i), d, d, d, d, d, s24, s25, s26, d, d, d, un]
+
+abbrev xorExpr := Rvalue.binaryOp .bitXor (.copy wordRef) (mv 24)
+
+theorem xorEval (i : Nat) (m : MemoryState) (x : W) (h : get m i x) :
+    evalRvalueV2 types (xorSlots k i (slot (k.get i)) d d) m U xorExpr Captured.body_18.vtables =
+      .ok (word (xorWord x (k.get i)), xorSlots k i un d d, m) := by
+  dsimp only [evalRvalueV2, xorExpr, evalPrimitiveOperandV2, evalOperandToSlotV2]
+  rw [read (l := xorSlots k i (slot (k.get i)) d d) h rfl]
+  change resultOf (evalBinOp .bitXor (word x) (word (k.get i))) (xorSlots k i un d d) m = _
+  rw [Scalar.xor]
+  rfl
+
+abbrev mid (a : Stripe) (k : Region) (i : Nat) (z : W) :=
+  mem (setLane a i z) k (i + 1)
+
+abbrev firstValue (a : Stripe) (i : Nat) := shifted (a.get i)
+abbrev secondValue (a : Stripe) (k : Region) (i : Nat) := keyedWord (a.get i) (k.get i)
+abbrev firstMem (a : Stripe) (k : Region) (i : Nat) := mid a k i (firstValue a i)
+abbrev secondMem (a : Stripe) (k : Region) (i : Nat) := mid a k i (secondValue a k i)
+abbrev update (a : Stripe) (k : Region) (i : Nat) :=
+  setLane a i (scrambleWord (a.get i) (k.get i))
+
+-- Check each intermediate write, including the reload between successive
+-- assignments through the same mutable reference.
+structure Access (a : Stripe) (k : Region) (i : Nat) : Prop where
+  initial : get (mem a k (i + 1)) i (a.get i)
+  shift : put (mem a k (i + 1)) i (firstValue a i) (firstMem a k i)
+  shifted : get (firstMem a k i) i (firstValue a i)
+  key : put (firstMem a k i) i (secondValue a k i) (secondMem a k i)
+  keyed : get (secondMem a k i) i (secondValue a k i)
+  result : put (secondMem a k i) i (secondValue a k i * prime)
+    (mem (update a k i) k (i + 1))
+
+theorem applyKey (i : Nat) (h : Access a k i) :
+    RunsToV2 (program u v) (state cm (mem a k (i + 1)) 9 4 (beforeShift k i un un))
+      (state cm (secondMem a k i) 10 10 (xorSlots k i d un (slot (secondValue a k i)))) := by
+  let A := state cm (firstMem a k i) 10
+  let B := state cm (secondMem a k i) 10
+  let bb := Captured.body_18.basicBlocks[10]
+  refine runsToV2_trans (runShift u v cm k i _ _ h.initial) ?_
+  refine .step (s' := A 2 (beforeShift k i un d))
+    (store bb (.use (mv 22)) h.shift rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := A 4 (xorSlots k i un d d)) (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := A 5 (xorSlots k i (slot (k.get i)) d d))
+    (EmptyInput.assign Captured.body_18 bb 24 (xorSlots k i un d d) none (.use (copy 18))
+      (z := k.get i) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := B 6 (xorSlots k i un d d))
+    (store bb xorExpr h.key rfl rfl rfl (xorEval k i _ _ h.shifted)) ?_
+  refine runsToV2_trans (s2 := B 9 (xorSlots k i d un un)) (advance_runs (n := 3) rfl) ?_
+  exact .step (loadLocal bb 26 h.keyed rfl rfl rfl rfl rfl rfl) (.refl _)
+
+abbrev primes := iv (.array [word prime, word 0x85ebca77, word 0xc2b2ae3d])
+abbrev mulSlots (k : Region) (i : Nat) (s25 s26 s27 : LocalSlot) :=
+  beforeKey k i ++ [slot (k.get i), d, d, d, d, d, d, s25, s26, s27, primes, us 0, un]
+
+theorem multiply (i : Nat) (h : Access a k i) :
+    RunsToV2 (program u v)
+      (state cm (secondMem a k i) 10 10 (xorSlots k i d un (slot (secondValue a k i))))
+      (state cm (mem (update a k i) k (i + 1)) 12 3 (mulSlots k i un d d)) := by
+  let S := state cm (secondMem a k i)
+  let z := secondValue a k i
+  let L := mulSlots k i
+  refine runsToV2_trans (s2 := S 11 1 (L un (slot z) (slot prime))) (advance_runs (n := 8) rfl) ?_
+  refine .step (s' := S 12 0 (L (slot (z * prime)) un un))
+    (evalStepV2_sysrootNum_ok (body := Captured.body_18) rfl rfl rfl rfl rfl rfl
+      (EmptyInput.mulWord z prime) (writePlaceV2_immediate_ok (checked _) rfl rfl)) ?_
+  refine runsToV2_trans (s2 := S 12 2 (L (slot (z * prime)) d d)) (advance_runs (n := 2) rfl) ?_
+  exact .step (store Captured.body_18.basicBlocks[12] (.use (mv 25)) h.result rfl rfl rfl rfl)
+    (.refl _)
+
+-- The next poll borrows the stack slot again without a second promotion.
+theorem again (i : Nat) (h : usable a k (i + 1)) :
+    RunsToV2 (program u v) (state cm (mem a k (i + 1)) 12 3 (mulSlots k i un d d))
+      (head cm a k (i + 1)) := by
+  refine runsToV2_trans (s2 := state cm (mem a k (i + 1)) 4 0 (startLoop k Scramble.cursor))
+    (advance_runs (n := 12) rfl) ?_
+  iterate 4 refine .step rfl ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
+    (Scramble.borrow 3 h.valid) rfl) ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl h.valid) rfl) ?_
+  exact .refl _
+
+theorem finish (orig : Stripe) :
+    RunsV2 (program u v) (fun t => t = .returned ⟨.unit, View.twin a k.asView⟩)
+      (head (View.twin orig k.asView) a k 8) := by
+  have h : usable a k 8 := ⟨rfl, ⟨_, rfl, rfl⟩, rfl, rfl⟩
+  have stop : sliceNextValue (mem a k 8) iter (ptr 3) (position 8) =
+      .ok (.optionVal none, position 8) := by
+    unfold sliceNextValue
+    rw [h.refs, h.apart]
+    rfl
+  refine runsV2_step (evalStepV2_coreCall_ok (body := Captured.body_18)
+    rfl rfl rfl rfl rfl rfl rfl rfl (h.stop typed stop) rfl) ?_
+  refine runsToV2_runsV2 (branchSome Captured.body_18 5 12 11 14 8 7 6 none) ?_
+  iterate 6 refine runsV2_step rfl ?_
+  exact runsV2_done rfl rfl
+
+end
+end StripeProof.ScalarMix

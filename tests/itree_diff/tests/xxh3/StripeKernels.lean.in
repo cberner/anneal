@@ -29,12 +29,14 @@ def Entry (p : Program) (id : DefId) (b : Body) (name : String)
   b.identity = name ∧ b.targetFeature = feature ∧ BodyStaticAdmittedV2 p b = true
 
 def Accumulates (p : Program) (id : DefId) (b : Body) : Prop :=
-  ∀ a x k, ValidEntryArgsV2 b (query a x k) ∧
-    ReturnsExactlyV2 (entryProgForBody p id) (query a x k) (output a x k)
+  ∀ (a : Stripe) (x k : Region), ValidEntryArgsV2 b (View.query a x.asView k.asView) ∧
+    ReturnsExactlyV2 (entryProgForBody p id) (View.query a x.asView k.asView)
+      (View.output a x.asView k.asView)
 
 def Scrambles (p : Program) (id : DefId) (b : Body) : Prop :=
-  ∀ a k, ValidEntryArgsV2 b (scrambleQuery a k) ∧
-    ReturnsExactlyV2 (entryProgForBody p id) (scrambleQuery a k) (scrambled a k)
+  ∀ (a : Stripe) (k : Region), ValidEntryArgsV2 b (View.scrambleQuery a k.asView) ∧
+    ReturnsExactlyV2 (entryProgForBody p id) (View.scrambleQuery a k.asView)
+      (View.scrambled a k.asView)
 
 def Kernels (p : Program) : Prop :=
   Entry p 16 Captured.body_16 "rust-path-v1::xxh3::scramble_accumulators_avx2" .avx2 ∧
@@ -47,15 +49,15 @@ def Kernels (p : Program) : Prop :=
 theorem detectors (u v : Bool) : Kernels (machine u v) :=
   ⟨⟨rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl⟩,
    ⟨rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl⟩,
-   fun a k => ⟨valid_scramble a k rfl, Scramble.all u v a k⟩,
-   fun a k => ⟨valid_scramble a k rfl, Wide.scramble u v a k⟩,
-   fun a x k => ⟨valid_query a x k rfl, Acc.all u v a x k⟩,
-   fun a x k => ⟨valid_query a x k rfl, Wide.accumulate u v a x k⟩⟩
+   fun a k => ⟨View.valid_scramble a k.asView rfl, Scramble.region u v a k⟩,
+   fun a k => ⟨View.valid_scramble a k.asView rfl, Wide.scrambleView u v a _ k.asView⟩,
+   fun a x k => ⟨View.valid_query a x.asView k.asView rfl, Acc.region u v a x k⟩,
+   fun a x k => ⟨View.valid_query a x.asView k.asView rfl, Wide.accumulateView u v a _ _ x.asView k.asView⟩⟩
 
 theorem defaults : machine false false = Captured.program := rfl
 
 /-- Both stripe operations return normally with their exact specified
-memory for all input values under the fixed caller layout. -/
+memory for arbitrary shared windows and a dedicated accumulator. -/
 theorem x86_kernels : everyX86Machine Captured.program Kernels :=
   ⟨defaults ▸ detectors false false, detectors⟩
 

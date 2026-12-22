@@ -7,6 +7,7 @@
 -- those terms.
 
 import StripeTransfer
+import WideEntry
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
 open Anneal.MirWp.Unaligned
@@ -29,30 +30,32 @@ from this buffer sees the original high lanes. -/
 def halfway (a r : Stripe) : Stripe :=
   ⟨r.w0, r.w1, r.w2, r.w3, a.w4, a.w5, a.w6, a.w7⟩
 
+abbrev shifted (k : Region) (off : UInt64) := UInt64.ofNat (k.off + off.toNat)
+
 abbrev p := prog 16
 abbrev d := LocalSlot.dead
 abbrev u := LocalSlot.immediate none
 abbrev unit := reg .unit
 abbrev prime := vector (List.replicate 4 (BitVec.ofNat 64 0x9E3779B19E3779B1))
-abbrev initSlots :=
-  [unit, reg (arg 1), reg (arg 2)] ++ List.replicate 5 d ++
+abbrev initSlots (k : Region) :=
+  [unit, reg (arg 1), reg (k.arg 2)] ++ List.replicate 5 d ++
     [u] ++ List.replicate 14 d ++ [unit, d, d, d, d, u, u] ++ List.replicate 30 d
-abbrev prologue :=
-  [unit, reg (arg 1), reg (arg 2), reg prime, d, d, d, d, u]
+abbrev prologue (k : Region) :=
+  [unit, reg (arg 1), reg (k.arg 2), reg prime, d, d, d, d, u]
 abbrev tail :=
   [unit, d, d, d, d, u, u] ++ List.replicate 30 d
 
 abbrev st (cm : CallerMemory) (m : MemoryState) (b i : Nat) (l : List LocalSlot) :=
   stateV2 (frameV2 16 b i l) cm m
-abbrev ready :=
-  prologue ++ [d, u, u, u] ++ List.replicate 10 d ++ tail
+abbrev ready (k : Region) :=
+  prologue k ++ [d, u, u, u] ++ List.replicate 10 d ++ tail
 
-theorem initLocals :
-    initLocalsLoop Captured.body_16 [arg 1, arg 2] 0 Captured.body_16.locals =
-      initSlots := rfl
+theorem initLocals (k : Region) :
+    initLocalsLoop Captured.body_16 [arg 1, k.arg 2] 0 Captured.body_16.locals =
+      initSlots k := rfl
 
-theorem setupPrime (v w : Bool) (cm : CallerMemory) (m : MemoryState) :
-    RunsToV2 (p v w) (st cm m 0 0 initSlots) (st cm m 2 6 ready) := by
+theorem setupPrime (k : Region) (v w : Bool) (cm : CallerMemory) (m : MemoryState) :
+    RunsToV2 (p v w) (st cm m 0 0 (initSlots k)) (st cm m 2 6 (ready k)) := by
   iterate 19 refine .step rfl ?_
   exact .refl _
 
@@ -60,35 +63,52 @@ abbrev acc := MirTy.array (.int .i64 false) 4
 abbrev key := MirTy.array (.int .i8 false) 32
 abbrev view (id : Nat) (off count : UInt64) :=
   Val.slicePtr (addr id off) count
-abbrev pair (off count : UInt64) :=
-  Val.tuple [view 1 off count, view 2 off count]
-abbrev chunkLocals :=
-  prologue ++ [reg (view 1 0 2), d, d, d, reg (view 2 0 2)] ++
+abbrev pair (k : Region) (off count : UInt64) :=
+  Val.tuple [view 1 off count, view 2 (shifted k off) count]
+abbrev chunkLocals (k : Region) :=
+  prologue k ++ [reg (view 1 0 2), d, d, d, reg (view 2 (shifted k 0) 2)] ++
     [d, d, d, u, d, d, d, d]
 abbrev cursor := LocalSlot.indirect ⟨3, 0⟩
 abbrev rp := reg (.ptr (addr 3 0))
-abbrev pollLocals :=
-  chunkLocals ++ [cursor, unit, unit, u, rp, rp, u, u] ++ List.replicate 30 d
-abbrev headLocals :=
-  chunkLocals ++ [cursor] ++ tail
-abbrev somePair (off : UInt64) :=
-  reg (.optionVal (some (.tuple [.ptr (addr 1 off), .ptr (addr 2 off)])))
-abbrev nextLocals (v : LocalSlot) :=
-  chunkLocals ++ [cursor, unit, unit, v, u, rp, u, u] ++ List.replicate 30 d
+abbrev pollLocals (k : Region) :=
+  chunkLocals k ++ [cursor, unit, unit, u, rp, rp, u, u] ++ List.replicate 30 d
+abbrev headLocals (k : Region) :=
+  chunkLocals k ++ [cursor] ++ tail
+abbrev somePair (k : Region) (off : UInt64) :=
+  reg (.optionVal (some (.tuple [.ptr (addr 1 off), .ptr (addr 2 (shifted k off))])))
+abbrev nextLocals (k : Region) (v : LocalSlot) :=
+  chunkLocals k ++ [cursor, unit, unit, v, u, rp, u, u] ++ List.replicate 30 d
 -- Each slice stores its data pointer with provenance, followed by the
 -- remaining chunk count without provenance. The zip also has unused space.
 abbrev slotBytes (id : Nat) (off n : UInt64) :=
   (encodeUInt .little 8 off.toNat).map (fun b => AllocByte.init b (some id)) ++
     plain (encodeUInt .little 8 n.toNat)
-abbrev slot (off n : UInt64) : Allocation :=
+abbrev slot (k : Region) (off n : UInt64) : Allocation :=
   { allocId := 3, alignLog2 := 3, mutability := .mut,
-    bytes := slotBytes 1 off n ++ slotBytes 2 off n ++ List.replicate 16 .uninit }
-abbrev buffers (a k : Stripe) (rest : List Allocation) : MemoryState :=
-  { nextAllocId := 3 + rest.length, allocations := buffer 1 a :: buffer 2 k :: rest }
-abbrev start (a k : Stripe) := buffers a k []
-abbrev active (a k : Stripe) (off n : UInt64) := buffers a k [slot off n]
+    bytes := slotBytes 1 off n ++ slotBytes 2 (shifted k off) n ++ List.replicate 16 .uninit }
+abbrev buffers (a : Stripe) (k : Region) (rest : List Allocation) : MemoryState :=
+  { nextAllocId := 3 + rest.length, allocations := buffer 1 a :: k.alloc 2 :: rest }
+abbrev start (a : Stripe) (k : Region) := buffers a k []
+abbrev active (a : Stripe) (k : Region) (off n : UInt64) := buffers a k [slot k off n]
 abbrev ptr (id : Nat) (off : UInt64) := Val.ptr (addr id off)
 abbrev z := Captured.ty_7
+
+-- Symbolic cursor offsets survive promotion to memory. Keeping this
+-- identity separate avoids normalizing arbitrary offsets during a poll.
+abbrev restored (n : UInt64) :=
+  UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 n.toNat))
+
+theorem restore (n : UInt64) : restored n = n := by
+  unfold restored
+  rw [LeBytesBridge.decodeUInt_encodeUInt, show Nat.mod n.toNat (Nat.pow 2 (8 * 8)) =
+    n.toNat from Nat.mod_eq_of_lt (by exact n.toBitVec.isLt)]
+  exact uint64_ofNat_toNat n
+
+theorem decodePair (k : Region) (off n : UInt64) :
+    decodeValV2 .little z (slot k off n).bytes = .ok (some (pair k off n)) := by
+  change Except.ok (some (Val.tuple [view 1 (restored off) (restored n),
+    view 2 (restored (shifted k off)) (restored n)])) = _
+  rw [restore, restore, restore]
 
 end
 end StripeProof.Scramble

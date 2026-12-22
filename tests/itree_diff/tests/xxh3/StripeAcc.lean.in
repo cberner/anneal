@@ -21,24 +21,24 @@ set_option maxHeartbeats 2000000
 
 -- After moving the accumulator reference out of Some(((a, x), k)),
 -- local 26 retains k and x while the pair and a are unavailable.
-abbrev locals (off : UInt64) :=
-  prefixSlots ++ [cursor, unit, unit,
-    .partialTuple [none, some (ptr 3 off), none, some (ptr 2 off)], d, rp, u, u,
-    reg (ptr 1 off), reg (ptr 2 off), reg (ptr 3 off)]
+abbrev locals (x k : Region) (off : UInt64) :=
+  prefixSlots x k ++ [cursor, unit, unit,
+    .partialTuple [none, some (ptr 3 (Scramble.shifted k off)), none, some (ptr 2 (Scramble.shifted x off))], d, rp, u, u,
+    reg (ptr 1 off), reg (ptr 2 (Scramble.shifted x off)), reg (ptr 3 (Scramble.shifted k off))]
 
-abbrev loaded (off : UInt64) (xs ks : Lanes) :=
-  locals off ++ [reg (vector xs), d, reg (vector ks), u] ++ List.replicate 21 d
+abbrev loaded (x k : Region) (off : UInt64) (xs ks : Lanes) :=
+  locals x k off ++ [reg (vector xs), d, reg (vector ks), u] ++ List.replicate 21 d
 
-theorem readInputs (v w : Bool) (cm : CallerMemory) (a x k : Stripe)
+theorem readInputs (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : Region)
     (off next count : UInt64) (as xs ks : Lanes)
-    (ha : Window a off as) (hx : Window x off xs) (hk : Window k off ks) :
-    RunsToV2 (p v w) (st cm (active a x k next count) 9 0 (nextSlots (item off)))
-      (st cm (active a x k next count) 14 0 (loaded off xs ks)) := by
+    (ha : Window a off as) (hx : Window x.value off xs) (hk : Window k.value off ks) :
+    RunsToV2 (p v w) (st cm (active a x k next count) 9 0 (nextSlots x k (item x k off)))
+      (st cm (active a x k next count) 14 0 (loaded x k off xs ks)) := by
   have h1 := ha.accum (m := active a x k next count) rfl
-  have h2 := hx.data (m := active a x k next count) (id := 2) rfl
-  have h3 := hk.data (m := active a x k next count) (id := 3) rfl
+  have h2 := (hx.place x 2).data (m := active a x k next count) rfl
+  have h3 := (hk.place k 3).data (m := active a x k next count) rfl
   refine runsToV2_trans (branchSome Captured.body_27 9 27 26 29 12 11 10
-    (some (.tuple [.tuple [ptr 1 off, ptr 2 off], ptr 3 off]))) ?_
+    (some (.tuple [.tuple [ptr 1 off, ptr 2 (Scramble.shifted x off)], ptr 3 (Scramble.shifted k off)]))) ?_
   refine .step rfl ?_
   retag_valid (refsValidInMem_of_refValid h1)
   refine .step rfl ?_
@@ -47,26 +47,26 @@ theorem readInputs (v w : Bool) (cm : CallerMemory) (a x k : Stripe)
   retag_valid (refsValidInMem_of_refValid h3)
   iterate 2 refine .step rfl ?_
   borrow_array h2
-  load_window h2 xs hx
+  load_window h2 xs (hx.place x 2)
   iterate 3 refine .step rfl ?_
   borrow_array h3
-  load_window h3 ks hk
+  load_window h3 ks (hk.place k 3)
   exact .refl _
 
 -- Local order follows MIR blocks 14 through 21. A consumed temporary
 -- is uninitialized (u) until its StorageDead statement.
-abbrev regs (off : UInt64) (xs ks : Lanes) (decoded shuffled product data : Val) :=
-  locals off ++ [reg (vector xs), d, reg (vector ks), d, reg decoded, d, d, reg shuffled,
+abbrev regs (x k : Region) (off : UInt64) (xs ks : Lanes) (decoded shuffled product data : Val) :=
+  locals x k off ++ [reg (vector xs), d, reg (vector ks), d, reg decoded, d, d, reg shuffled,
     d, reg product, d, d, reg data]
 
-abbrev mixed (off : UInt64) (xs ks : Lanes) (decoded shuffled product data : Val) :=
-  regs off xs ks decoded shuffled product data ++ [u] ++ List.replicate 11 d
+abbrev mixed (x k : Region) (off : UInt64) (xs ks : Lanes) (decoded shuffled product data : Val) :=
+  regs x k off xs ks decoded shuffled product data ++ [u] ++ List.replicate 11 d
 
-abbrev sums (off : UInt64) (as xs ks rs : Lanes) (decoded shuffled product data sum : Val) :=
-  regs off xs ks decoded shuffled product data ++ [d, reg (vector as), d, reg sum,
+abbrev sums (x k : Region) (off : UInt64) (as xs ks rs : Lanes) (decoded shuffled product data sum : Val) :=
+  regs x k off xs ks decoded shuffled product data ++ [d, reg (vector as), d, reg sum,
     d, d, reg (vector rs), u, u, d, d, d]
 
-theorem mix (v w : Bool) (cm : CallerMemory) (m : MemoryState)
+theorem mix (x k : Region) (v w : Bool) (cm : CallerMemory) (m : MemoryState)
     (off : UInt64) (xs ks : Lanes) {z lo product shuffled : Val}
     (hx : X86.Vector false (vector xs)) (hk : X86.Vector false (vector ks))
     (hz : X86.Vector false z) (hl : X86.Vector false lo)
@@ -75,8 +75,8 @@ theorem mix (v w : Bool) (cm : CallerMemory) (m : MemoryState)
     (el : X86.unary false .shuffle 49 z = .ok lo)
     (ep : X86.binary false (.x86MulEpu32 (X86.vectorTy false)) z lo = .ok product)
     (es : X86.unary false .shuffle 78 (vector xs) = .ok shuffled) :
-    RunsToV2 (p v w) (st cm m 14 0 (loaded off xs ks))
-      (st cm m 18 0 (mixed off xs ks z lo product shuffled)) := by
+    RunsToV2 (p v w) (st cm m 14 0 (loaded x k off xs ks))
+      (st cm m 18 0 (mixed x k off xs ks z lo product shuffled)) := by
   iterate 3 refine .step rfl ?_
   wide_copy hx
   refine .step rfl ?_
@@ -95,7 +95,7 @@ theorem mix (v w : Bool) (cm : CallerMemory) (m : MemoryState)
   wide_op (lift_shuffle es) hs
   exact .refl _
 
-theorem add (v w : Bool) (cm : CallerMemory) (a x k : Stripe)
+theorem add (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : Region)
     (off next count : UInt64) (as xs ks rs : Lanes) (z lo : Val)
     {product shuffled sum : Val}
     (ha : Window a off as) (hr : X86.Vector false (vector rs))
@@ -103,8 +103,8 @@ theorem add (v w : Bool) (cm : CallerMemory) (a x k : Stripe)
     (hu : X86.Vector false sum)
     (eu : X86.binary false (.simdAdd (X86.vectorTy false)) (vector as) shuffled = .ok sum)
     (eout : X86.binary false (.simdAdd (X86.vectorTy false)) sum product = .ok (vector rs)) :
-    RunsToV2 (p v w) (st cm (active a x k next count) 18 0 (mixed off xs ks z lo product shuffled))
-      (st cm (active a x k next count) 21 0 (sums off as xs ks rs z lo product shuffled sum)) := by
+    RunsToV2 (p v w) (st cm (active a x k next count) 18 0 (mixed x k off xs ks z lo product shuffled))
+      (st cm (active a x k next count) 21 0 (sums x k off as xs ks rs z lo product shuffled sum)) := by
   have h1 := refValid_shared_of_mut (ha.accum (m := active a x k next count) rfl)
   iterate 3 refine .step rfl ?_
   borrow_array h1
@@ -121,12 +121,12 @@ theorem add (v w : Bool) (cm : CallerMemory) (a x k : Stripe)
   wide_op (lift_add eout) hr
   exact .refl _
 
-theorem writeBack (v w : Bool) (cm : CallerMemory) (a x k : Stripe)
+theorem writeBack (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : Region)
     (off next count : UInt64) (as xs ks rs : Lanes) (z lo product shuffled sum : Val)
     (ha : Window a off as) (len : rs.length = 4) :
     RunsToV2 (p v w)
-      (st cm (active a x k next count) 21 0 (sums off as xs ks rs z lo product shuffled sum))
-      (st cm (written (active a x k next count) (buffer 1 a) off.toNat rs) 8 0 header) := by
+      (st cm (active a x k next count) 21 0 (sums x k off as xs ks rs z lo product shuffled sum))
+      (st cm (written (active a x k next count) (buffer 1 a) off.toNat rs) 8 0 (header x k)) := by
   have h1 := ha.accum (m := active a x k next count) rfl
   have hr : X86.Vector false (vector rs) := ⟨rs, len, rfl⟩
   iterate 4 refine .step rfl ?_
@@ -139,78 +139,86 @@ theorem writeBack (v w : Bool) (cm : CallerMemory) (a x k : Stripe)
 
 /-- A successful poll performs one four-lane update. All memory facts
 concern only the input and the iterator position. -/
-theorem runHalf (v w : Bool) (cm : CallerMemory) (a x k : Stripe)
+theorem runHalf (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : Region)
     (off next count : UInt64) (as xs ks rs : Lanes)
-    (ha : Window a off as) (hx : Window x off xs) (hk : Window k off ks)
+    (ha : Window a off as) (hx : Window x.value off xs) (hk : Window k.value off ks)
     (len : rs.length = 4)
     (er : X86.accumulate false (vector as) (vector xs) (vector ks) = .ok (vector rs)) :
-    RunsToV2 (p v w) (st cm (active a x k next count) 9 0 (nextSlots (item off)))
-      (st cm (written (active a x k next count) (buffer 1 a) off.toNat rs) 8 0 header) := by
+    RunsToV2 (p v w) (st cm (active a x k next count) 9 0 (nextSlots x k (item x k off)))
+      (st cm (written (active a x k next count) (buffer 1 a) off.toNat rs) 8 0 (header x k)) := by
   have hr : X86.Vector false (vector rs) := ⟨rs, len, rfl⟩
   obtain ⟨z, lo, product, shuffled, sum, hz, hl, hp, hs, hu, ez, el, ep, es, eu, eout⟩ :=
     accumulate_ops ha.vec hx.vec hk.vec er
   refine runsToV2_trans (readInputs v w cm a x k off next count as xs ks ha hx hk) ?_
-  refine runsToV2_trans (mix v w cm _ off xs ks hx.vec hk.vec hz hl hp hs ez el ep es) ?_
+  refine runsToV2_trans (mix x k v w cm _ off xs ks hx.vec hk.vec hz hl hp hs ez el ep es) ?_
   refine runsToV2_trans (add v w cm a x k off next count as xs ks rs z lo ha hr hp hs hu eu eout) ?_
   exact writeBack v w cm a x k off next count as xs ks rs z lo product shuffled sum ha len
 
-theorem init (v w : Bool) (a x k : Stripe) :
-    initStateV2 (p v w) (query a x k) =
-      .ok (st (mem a x k) (start a x k) 0 0 initial) := by
+theorem init (v w : Bool) (a : Stripe) (x k : Region) :
+    initStateV2 (p v w) (View.query a x.asView k.asView) =
+      .ok (st (View.mem a x.asView k.asView) (start a x k) 0 0 (initial x k)) := by
   obtain ⟨hcm, hargs, hval, hdisj, _⟩ :=
-    valid_query (body := Captured.body_27) a x k rfl
-  rw [← init_eq]
-  exact initStateV2_ok_of (q := query a x k) (body := Captured.body_27)
+    View.valid_query (body := Captured.body_27) a x.asView k.asView rfl
+  have initialMem : entryMemoryWithCaller (View.mem a x.asView k.asView) = start a x k := by
+    dsimp only [entryMemoryWithCaller, View.mem, maxAllocAndProvId, maxAllocBytesProvId]
+    rw [x.clear 2, k.clear 3]
+    rfl
+  rw [← init_eq, ← initialMem]
+  exact initStateV2_ok_of (q := View.query a x.asView k.asView) (body := Captured.body_27)
     rfl rfl hcm rfl rfl rfl rfl rfl rfl rfl rfl hargs hval hdisj
 
-private theorem exit (v w : Bool) (orig a x k : Stripe) :
-    RunsV2 (p v w) (fun t => t = .returned ⟨.unit, mem a x k⟩)
-      (st (mem orig x k) (active a x k 64 0) 9 0 (nextSlots (.optionVal none))) := by
+private theorem exit (v w : Bool) (orig a : Stripe) (x k : Region) :
+    RunsV2 (p v w) (fun t => t = .returned ⟨.unit, View.mem a x.asView k.asView⟩)
+      (st (View.mem orig x.asView k.asView) (active a x k 64 0) 9 0 (nextSlots x k (.optionVal none))) := by
   refine runsToV2_runsV2 (branchSome Captured.body_27 9 27 26 29 12 11 10 none) ?_
   iterate 9 refine runsV2_step rfl ?_
   exact runsV2_done rfl rfl
 
-private theorem run (v w : Bool) (a x k r : Stripe)
-    (lower : X86.accumulate false (vector (low a)) (vector (low x)) (vector (low k)) =
+private theorem run (v w : Bool) (a : Stripe) (x k : Region) (r : Stripe)
+    (lower : X86.accumulate false (vector (low a)) (vector (low x.value)) (vector (low k.value)) =
       .ok (vector (low r)))
-    (upper : X86.accumulate false (vector (high a)) (vector (high x)) (vector (high k)) =
+    (upper : X86.accumulate false (vector (high a)) (vector (high x.value)) (vector (high k.value)) =
       .ok (vector (high r))) :
-    RunsV2 (p v w) (fun t => t = .returned ⟨.unit, mem r x k⟩)
-      (st (mem a x k) (start a x k) 0 0 initial) := by
-  let cm := mem a x k
+    RunsV2 (p v w) (fun t => t = .returned ⟨.unit, View.mem r x.asView k.asView⟩)
+      (st (View.mem a x.asView k.asView) (start a x k) 0 0 (initial x k)) := by
+  let cm := View.mem a x.asView k.asView
   let mid := Scramble.halfway a r
   refine runsToV2_runsV2 (splitInputs v w cm a x k) ?_
   refine runsToV2_runsV2 (prepare v w cm a x k) ?_
   refine runsToV2_runsV2 (promote v w cm a x k) ?_
   refine runsToV2_runsV2 (poll0 v w cm a x k) ?_
-  refine runsToV2_runsV2 (runHalf v w cm a x k 0 32 1 (low a) (low x) (low k) (low r)
-    (firstWindow a) (firstWindow x) (firstWindow k) rfl lower) ?_
+  refine runsToV2_runsV2 (runHalf v w cm a x k 0 32 1 (low a) (low x.value) (low k.value) (low r)
+    (firstWindow a) (firstWindow x.value) (firstWindow k.value) rfl lower) ?_
   refine runsToV2_runsV2 (reborrow v w cm mid x k 32 1 (ready32 mid x k)) ?_
   refine runsToV2_runsV2 (poll32 v w cm mid x k) ?_
-  refine runsToV2_runsV2 (runHalf v w cm mid x k 32 64 0 (high a) (high x) (high k) (high r)
-    (secondWindow mid) (secondWindow x) (secondWindow k) rfl upper) ?_
+  refine runsToV2_runsV2 (runHalf v w cm mid x k 32 64 0 (high a) (high x.value) (high k.value) (high r)
+    (secondWindow mid) (secondWindow x.value) (secondWindow k.value) rfl upper) ?_
   refine runsToV2_runsV2 (reborrow v w cm r x k 64 0 (ready64 r x k)) ?_
   refine runsToV2_runsV2 (poll64 v w cm r x k) ?_
   exact exit v w a r x k
 
 /-- Exact final memory, termination and absence of faults for every
 accumulator, data stripe and secret stripe on the captured AVX2 entry. -/
-theorem all (avx2 avx512f : Bool) (a x k : Stripe) :
-    ReturnsExactlyV2 (prog 27 avx2 avx512f) (query a x k) (output a x k) := by
-  have lower : X86.accumulate false (AVX2.lo a) (AVX2.lo x) (AVX2.lo k) =
-      .ok (AVX2.lo (accumulateStripe a x k)) := by
+theorem region (avx2 avx512f : Bool) (a : Stripe) (x k : Region) :
+    ReturnsExactlyV2 (prog 27 avx2 avx512f) (View.query a x.asView k.asView) (View.output a x.asView k.asView) := by
+  have lower : X86.accumulate false (AVX2.lo a) (AVX2.lo x.value) (AVX2.lo k.value) =
+      .ok (AVX2.lo (accumulateStripe a x.value k.value)) := by
     unfold AVX2.lo
     rw [X86.accumulate4]
     simp only [Register.step_eq]
     rfl
-  have upper : X86.accumulate false (AVX2.hi a) (AVX2.hi x) (AVX2.hi k) =
-      .ok (AVX2.hi (accumulateStripe a x k)) := by
+  have upper : X86.accumulate false (AVX2.hi a) (AVX2.hi x.value) (AVX2.hi k.value) =
+      .ok (AVX2.hi (accumulateStripe a x.value k.value)) := by
     unfold AVX2.hi
     rw [X86.accumulate4]
     simp only [Register.step_eq]
     rfl
   exact fromRun (init avx2 avx512f a x k)
-    (run avx2 avx512f a x k (accumulateStripe a x k) lower upper)
+    (run avx2 avx512f a x k (accumulateStripe a x.value k.value) lower upper)
+
+theorem all (avx2 avx512f : Bool) (a x k : Stripe) :
+    ReturnsExactlyV2 (prog 27 avx2 avx512f) (query a x k) (output a x k) :=
+  region avx2 avx512f a (.whole x) (.whole k)
 
 end
 end StripeProof.Acc

@@ -38,9 +38,24 @@ theorem secondWindow (s : Stripe) : Window s 32 (high s) := ⟨rfl, rfl, rfl, rf
 theorem Window.vec {s : Stripe} {off : UInt64} {xs : Lanes} (h : Window s off xs) :
     X86.Vector false (vector xs) := ⟨xs, h.length, rfl⟩
 
-theorem Window.data {s : Stripe} {off : UInt64} {xs : Lanes} (h : Window s off xs)
-    {m : MemoryState} {id : Nat} (hs : findAllocation id m.allocations = some (buffer id s)) :
-    refValidInMem m .shared key (ptr id off) = .ok () :=
+/-- A half-stripe window relative to the start of the caller subarray. -/
+structure Placed (r : Region) (id : Nat) (off : UInt64) (xs : Lanes) : Prop where
+  length : xs.length = 4
+  bounds : isInBounds (r.alloc id) (shifted r off).toNat 32 = true
+  read : ((r.alloc id).bytes.drop (shifted r off).toNat).take 32 = plain (pack xs)
+
+theorem Window.place (r : Region) (id : Nat) {off : UInt64} {xs : Lanes}
+    (h : Window r.value off xs) : Placed r id off xs := by
+  have hb := h.bounds
+  rw [bytes_length, Nat.ble_eq] at hb
+  refine ⟨h.length, r.inBounds id hb, ?_⟩
+  rw [shifted, r.position (Nat.le_trans (Nat.le_add_right _ _) hb)]
+  exact (r.span hb).trans h.read
+
+theorem Placed.data {r : Region} {id : Nat} {off : UInt64} {xs : Lanes}
+    (h : Placed r id off xs) {m : MemoryState}
+    (hs : findAllocation id m.allocations = some (r.alloc id)) :
+    refValidInMem m .shared key (ptr id (shifted r off)) = .ok () :=
   ref_array hs rfl h.bounds (isAligned_zero _ _) (by intro he; cases he) h.read
 
 theorem Window.accum {s : Stripe} {off : UInt64} {xs : Lanes} (h : Window s off xs)

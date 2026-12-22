@@ -499,18 +499,27 @@ impl rustc_driver::Callbacks for DriverCallbacks {
             }
             self.raw_fns.push(rec);
         }
-        if tcx.sess.opts.incremental.is_some()
-            || tcx.sess.threads().is_some_and(|n| n != 1)
-            || catch_unwind(AssertUnwindSafe(|| {
+        if tcx.sess.opts.incremental.is_some() || tcx.sess.threads().is_some_and(|n| n != 1) {
+            add_unit(&mut self.meta, TAINT_BLK);
+        } else {
+            // Capture audits first and then lets codegen evaluate the
+            // constants of the bodies it collects. In the other order, the
+            // audit would also refuse whatever the standard library's own
+            // constants name but never run.
+            let audited =
+                catch_unwind(AssertUnwindSafe(|| ctfe::audit_after_analysis(tcx))).is_ok();
+            if catch_unwind(AssertUnwindSafe(|| {
                 let _ = tcx.collect_and_partition_mono_items(());
             }))
             .is_err()
-        {
-            add_unit(&mut self.meta, TAINT_BLK);
-        } else if catch_unwind(AssertUnwindSafe(|| ctfe::audit_after_analysis(tcx))).is_err()
-            || ctfe::has_violation()
-        {
-            add_unit(&mut self.meta, "ctfe_ambient_location_and_intrinsics");
+            {
+                add_unit(&mut self.meta, TAINT_BLK);
+            } else if !audited
+                || catch_unwind(AssertUnwindSafe(|| ctfe::resolve_deferred_casts(tcx))).is_err()
+                || ctfe::has_violation()
+            {
+                add_unit(&mut self.meta, "ctfe_ambient_location_and_intrinsics");
+            }
         }
         self.analyzed = true;
         if self.stop { Compilation::Stop } else { Compilation::Continue }

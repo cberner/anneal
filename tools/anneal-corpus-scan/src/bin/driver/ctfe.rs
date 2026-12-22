@@ -11,7 +11,6 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Mutex, OnceLock},
 };
 
@@ -88,7 +87,6 @@ struct CtfeState {
     hook_violated: bool,
     seeded: bool,
     audit_done: bool,
-    draining: bool,
 }
 
 struct EvalGuard;
@@ -520,30 +518,24 @@ fn finish_hook(to_const: bool, build: impl FnOnce(&mut BodySummary)) {
     record_hook_summary(sum, to_const);
 }
 
-fn flush_eval<R>(tcx: TyCtxt<'_>, g: EvalGuard, r: R) -> R {
-    drop(g);
-    flush_post_audit(tcx);
-    r
-}
-
 fn hook_eval_alloc<'tcx>(tcx: TyCtxt<'tcx>, key: GId<'tcx>) -> ARes<'tcx> {
-    let (st, g) = enter_eval(tcx, &key);
+    let (st, _g) = enter_eval(tcx, &key);
     let r = (orig().eval_alloc)(tcx, key);
     if let Ok(ca) = &r {
         finish_hook(!st, |sum| scan_allocs(tcx, vec![ca.alloc_id], st, sum));
     }
-    flush_eval(tcx, g, r)
+    r
 }
 fn hook_eval_const_val<'tcx>(tcx: TyCtxt<'tcx>, key: GId<'tcx>) -> CRes<'tcx> {
-    let (st, g) = enter_eval(tcx, &key);
+    let (st, _g) = enter_eval(tcx, &key);
     let r = (orig().eval_const_val)(tcx, key);
     if let Ok(cv) = &r {
         finish_hook(!st, |sum| scan_cv(tcx, *cv, st, sum));
     }
-    flush_eval(tcx, g, r)
+    r
 }
 fn hook_eval_static_local<'tcx>(tcx: TyCtxt<'tcx>, did: LocalDefId) -> StRes<'tcx> {
-    let (read, g) = (in_eval(true), EvalGuard::enter(true));
+    let (read, _g) = (in_eval(true), EvalGuard::enter(true));
     with_state(|s| {
         s.static_roots.insert(bkey(did.to_def_id(), None));
         s.hook_violated |= read;
@@ -553,18 +545,17 @@ fn hook_eval_static_local<'tcx>(tcx: TyCtxt<'tcx>, did: LocalDefId) -> StRes<'tc
         let roots: Vec<_> = ca.inner().provenance().ptrs().values().map(|p| p.alloc_id()).collect();
         finish_hook(false, |sum| scan_allocs(tcx, roots, true, sum));
     }
-    flush_eval(tcx, g, r)
+    r
 }
 fn hook_eval_static_extern<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> StRes<'tcx> {
-    let (read, g) = (in_eval(true), EvalGuard::enter(true));
+    let (read, _g) = (in_eval(true), EvalGuard::enter(true));
     with_state(|s| s.hook_violated |= read);
-    flush_eval(tcx, g, (orig().eval_static_extern)(tcx, did))
+    (orig().eval_static_extern)(tcx, did)
 }
 fn record_loaded<'tcx>(tcx: TyCtxt<'tcx>, did: DefId, b: Body<'tcx, 'tcx>) -> Body<'tcx, 'tcx> {
     let st = tcx.is_static(did);
     let allow_tc = is_exempt_local_tracked_const_fn(tcx, did);
     record_mir_summary(bkey(did, None), summarize_mir(tcx, did, b, st, allow_tc), st);
-    flush_post_audit(tcx);
     b
 }
 fn hook_mir_for_ctfe_local<'tcx>(tcx: TyCtxt<'tcx>, d: LocalDefId) -> Body<'tcx, 'tcx> {
@@ -578,7 +569,6 @@ fn record_promoted<'tcx>(tcx: TyCtxt<'tcx>, did: DefId, bs: MirIdx<'tcx>) -> Mir
     for (p, b) in bs.iter_enumerated() {
         record_mir_summary(bkey(did, Some(p.as_u32())), summarize_mir(tcx, did, b, st, true), st);
     }
-    flush_post_audit(tcx);
     bs
 }
 fn hook_promoted_local<'tcx>(tcx: TyCtxt<'tcx>, d: LocalDefId) -> MirIdx<'tcx> {
@@ -592,7 +582,6 @@ fn hook_mir_shims<'tcx>(tcx: TyCtxt<'tcx>, inst: ty::InstanceKind<'tcx>) -> mir:
     if in_eval(false) {
         record_hook_summary(summarize_mir(tcx, inst.def_id(), &b, false, false), in_eval(true));
     }
-    flush_post_audit(tcx);
     b
 }
 fn hook_const_caller_loc<'tcx>(tcx: TyCtxt<'tcx>, f: Symbol, l: u32, c: u32) -> ConstValue {
@@ -694,49 +683,46 @@ fn summarize_reachable(tcx: TyCtxt<'_>) {
                 q.extend(cs.into_iter().filter(|c| !seen.contains(c)));
             }
         }
-        let deferred: Vec<BodyKey> = with_state(|s| {
-            s.summaries
-                .iter_mut()
-                .filter(|(_, v)| v.defer_casts && !v.ambient)
-                .map(|(k, v)| {
-                    v.defer_casts = false;
-                    *k
-                })
-                .collect()
-        });
-        if deferred.is_empty() {
+        if !resolve_deferred_casts(tcx) {
             break;
-        }
-        for k in deferred {
-            let did = kdef(k);
-            let body = if let Some(p) = k.2 {
-                &tcx.promoted_mir(did)[mir::Promoted::from_u32(p)]
-            } else {
-                tcx.mir_for_ctfe(did)
-            };
-            let amb = body.basic_blocks.iter().any(|bb| {
-                bb.statements.iter().any(|st| {
-                    matches!(&st.kind, mir::StatementKind::Assign(bx) if check_cast_rvalue(tcx, did, &bx.1, true).0)
-                })
-            });
-            if amb {
-                with_state(|s| {
-                    if let Some(sum) = s.summaries.get_mut(&k) {
-                        sum.ambient = true;
-                    }
-                });
-            }
         }
     }
 }
 
-fn flush_post_audit(tcx: TyCtxt<'_>) {
-    if in_eval(false) || !with_state(|s| s.audit_done && !s.draining) {
-        return;
+/// Check the casts that the MIR hooks deferred, and return whether there were
+/// any. Call this again after evaluation that follows the audit.
+pub(super) fn resolve_deferred_casts(tcx: TyCtxt<'_>) -> bool {
+    let deferred: Vec<BodyKey> = with_state(|s| {
+        s.summaries
+            .iter_mut()
+            .filter(|(_, v)| v.defer_casts && !v.ambient)
+            .map(|(k, v)| {
+                v.defer_casts = false;
+                *k
+            })
+            .collect()
+    });
+    for &k in &deferred {
+        let did = kdef(k);
+        let body = if let Some(p) = k.2 {
+            &tcx.promoted_mir(did)[mir::Promoted::from_u32(p)]
+        } else {
+            tcx.mir_for_ctfe(did)
+        };
+        let amb = body.basic_blocks.iter().any(|bb| {
+            bb.statements.iter().any(|st| {
+                matches!(&st.kind, mir::StatementKind::Assign(bx) if check_cast_rvalue(tcx, did, &bx.1, true).0)
+            })
+        });
+        if amb {
+            with_state(|s| {
+                if let Some(sum) = s.summaries.get_mut(&k) {
+                    sum.ambient = true;
+                }
+            });
+        }
     }
-    with_state(|s| s.draining = true);
-    let ok = catch_unwind(AssertUnwindSafe(|| summarize_reachable(tcx))).is_ok();
-    with_state(|s| (s.draining = false, s.hook_violated |= !ok));
+    !deferred.is_empty()
 }
 
 pub(super) fn audit_after_analysis(tcx: TyCtxt<'_>) {
@@ -782,8 +768,13 @@ fn bfs_violated<'a>(
     let (mut q, mut seen) = (roots.into_iter().copied().collect::<VecDeque<_>>(), BTreeSet::new());
     while let Some(k) = q.pop_front() {
         if seen.insert(k) {
-            let Some(sum) = s.summaries.get(&k) else { return true };
-            if sum.ambient || (sum.static_ref && !(allow && sum.is_static_init)) {
+            // The audit summarizes every body its roots reach. A body still
+            // missing is one that only code evaluated after the audit names,
+            // and that evaluation never ran it, because running a body loads
+            // it through the hooks (capture: `ctfe.rs#collect_bfs_violations`).
+            let Some(sum) = s.summaries.get(&k) else { continue };
+            if sum.ambient || sum.defer_casts || (sum.static_ref && !(allow && sum.is_static_init))
+            {
                 return true;
             }
             q.extend(sum.callees.iter().copied().filter(|c| !seen.contains(c)));

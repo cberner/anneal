@@ -50,7 +50,7 @@ use rustc_driver::Compilation;
 use rustc_hir::{Attribute::Parsed as PA, HirId, LangItem, attrs::*, def::DefKind, def_id::DefId};
 use rustc_interface::interface;
 use rustc_middle::{
-    middle::codegen_fn_attrs::{CodegenFnAttrFlags as CF, SanitizerFnAttrs},
+    middle::codegen_fn_attrs::{CodegenFnAttrFlags as CF, SanitizerFnAttrs, TargetFeatureKind},
     mir::{self, MirPhase, RuntimePhase},
     ty::{self, FnSig, TyCtxt},
 };
@@ -198,11 +198,51 @@ fn is_ffi_fn(tcx: TyCtxt<'_>, did: DefId, s: FnSig<'_>) -> bool {
     !matches!(s.abi(), ExternAbi::Rust) || s.c_variadic() || sym_attr
 }
 
+/// CPU features that capture records as an entry requirement of a function
+/// (`mir_shared.rs#x86_requirement`). AVX-512F implies AVX2, so the variants
+/// are ordered by what they cover.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum X86Feature {
+    Avx2,
+    Avx512f,
+}
+
+/// The recorded CPU requirement of `did`, or `Err` when it has target
+/// features that capture refuses.
+fn x86_requirement(tcx: TyCtxt<'_>, did: DefId) -> Result<Option<X86Feature>, ()> {
+    let a = tcx.codegen_fn_attrs(did);
+    if a.target_features.is_empty() && !a.safe_target_features {
+        return Ok(None);
+    }
+    let mut root = None;
+    for f in a.target_features.iter().filter(|f| f.kind != TargetFeatureKind::Implied) {
+        root = root.max(Some(match (f.kind, f.name.as_str()) {
+            (TargetFeatureKind::Enabled, "avx2") => X86Feature::Avx2,
+            (TargetFeatureKind::Enabled, "avx512f") => X86Feature::Avx512f,
+            _ => return Err(()),
+        }));
+    }
+    let admitted = root.is_some()
+        && tcx.sess.target.arch == rustc_target::spec::Arch::X86_64
+        && tcx.def_kind(did) == DefKind::Fn
+        && tcx.generics_of(did).count() == 0
+        && tcx.fn_sig(did).skip_binder().skip_binder().abi() == ExternAbi::Rust;
+    if admitted { Ok(root) } else { Err(()) }
+}
+
+/// Whether `did` is declared `unsafe`. The type of a safe `#[target_feature]`
+/// function is unsafe too, but capture checks its CPU requirement instead of
+/// assuming a contract (`extract/mod.rs`).
+fn is_unsafe_fn(tcx: TyCtxt<'_>, did: DefId) -> bool {
+    tcx.fn_sig(did).skip_binder().safety().is_unsafe()
+        && !(tcx.def_kind(did).has_codegen_attrs()
+            && tcx.codegen_fn_attrs(did).safe_target_features)
+}
+
 fn has_unmodeled_codegen_attrs(tcx: TyCtxt<'_>, did: DefId) -> bool {
     let a = tcx.codegen_fn_attrs(did);
     let ok = CF::COLD | CF::TRACK_CALLER | CF::NO_MANGLE;
-    !a.target_features.is_empty()
-        || a.safe_target_features
+    x86_requirement(tcx, did).is_err()
         || !a.flags.difference(ok).is_empty()
         || matches!(a.inline, InlineAttr::Force { .. })
         || a.sanitizers != SanitizerFnAttrs::default()
@@ -476,7 +516,7 @@ impl rustc_driver::Callbacks for DriverCallbacks {
             let fn_like = matches!(k, Fn | AssocFn);
             if fn_like {
                 let s = tcx.fn_sig(did).instantiate_identity().skip_binder();
-                rec.is_unsafe_fn = s.safety().is_unsafe();
+                rec.is_unsafe_fn = is_unsafe_fn(tcx, did);
                 check_fn_gates(tcx, did, s, |id| blk(&mut rec, id));
             }
             let gr = if fn_like { did } else { tcx.typeck_root_def_id(did) };

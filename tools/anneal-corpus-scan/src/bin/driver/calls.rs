@@ -22,9 +22,88 @@ use rustc_target::spec::PanicStrategy;
 use rustc_trait_selection::infer::{InferCtxtExt as _, TyCtxtInferExt as _};
 
 use crate::{
-    blk, classify, ctfe, has_unmodeled_codegen_attrs, uop,
+    X86Feature, blk, classify, ctfe, has_unmodeled_codegen_attrs, is_unsafe_fn, uop,
     walker::{self, MAX_WALK_DEPTH, is_ordering_enum},
+    x86_requirement,
 };
+
+/// The CPU feature that a sysroot `is_x86_feature_detected!` query tests, if
+/// capture models it.
+fn detected_feature(tcx: TyCtxt<'_>, did: DefId) -> Option<X86Feature> {
+    if did.is_local() || tcx.crate_name(did.krate).as_str() != "std_detect" {
+        return None;
+    }
+    let path = rustc_middle::ty::print::with_no_trimmed_paths!(
+        rustc_middle::ty::print::with_no_visible_paths!(tcx.def_path_str(did))
+    );
+    match path.strip_prefix("std_detect::detect::arch::x86::__is_feature_detected::")? {
+        "avx2" => Some(X86Feature::Avx2),
+        "avx512f" => Some(X86Feature::Avx512f),
+        _ => None,
+    }
+}
+
+/// Whether `body` runs with `feature`: its function requires the feature, or
+/// it queries the detector for it. Capture is stricter in two ways that a scan
+/// of one function does not check (`ir/serialize.rs`): the call must be on the
+/// true edge of that query, and a function that calls through a pointer must
+/// itself require every feature that any body in the captured program does.
+fn feature_available<'tcx>(tcx: TyCtxt<'tcx>, body: &mir::Body<'tcx>, feature: X86Feature) -> bool {
+    let caller = body.source.def_id();
+    let own = if tcx.def_kind(caller).has_codegen_attrs() {
+        x86_requirement(tcx, caller).ok().flatten()
+    } else {
+        None
+    };
+    own >= Some(feature)
+        || body.basic_blocks.iter().any(|bb| {
+            matches!(&bb.terminator().kind, mir::TerminatorKind::Call { func, .. }
+                if matches!(*func.ty(body, tcx).kind(), ty::FnDef(did, _)
+                    if detected_feature(tcx, did) == Some(feature)))
+        })
+}
+
+/// Whether capture lowers the stdarch function `did` in `body`
+/// (`extract/calls/core_ops.rs#x86_call`).
+fn x86_intrinsic_supported<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
+    did: DefId,
+    gargs: ty::GenericArgsRef<'tcx>,
+) -> bool {
+    let Some(path) = ctfe::core_or_alloc_def_path(tcx, did) else { return false };
+    let Some(name) = path.strip_prefix("core::core_arch::x86::") else { return false };
+    let immediate = match name {
+        "avx2::_mm256_srli_epi64"
+        | "avx2::_mm256_slli_epi64"
+        | "avx2::_mm256_shuffle_epi32"
+        | "avx512f::_mm512_srli_epi64"
+        | "avx512f::_mm512_slli_epi64"
+        | "avx512f::_mm512_shuffle_epi32" => true,
+        "avx2::_mm256_add_epi64"
+        | "avx2::_mm256_xor_si256"
+        | "avx2::_mm256_mul_epu32"
+        | "avx::_mm256_set1_epi32"
+        | "avx::_mm256_set_epi64x"
+        | "avx::_mm256_loadu_si256"
+        | "avx::_mm256_storeu_si256"
+        | "avx512f::_mm512_add_epi64"
+        | "avx512f::_mm512_xor_si512"
+        | "avx512f::_mm512_mul_epu32"
+        | "avx512f::_mm512_set1_epi32"
+        | "avx512f::_mm512_set_epi64"
+        | "avx512f::_mm512_loadu_si512"
+        | "avx512f::_mm512_storeu_si512" => false,
+        _ => return false,
+    };
+    let feature =
+        if name.starts_with("avx512f::") { X86Feature::Avx512f } else { X86Feature::Avx2 };
+    let caller = body.source.def_id();
+    !gargs.has_param()
+        && gargs.len() == usize::from(immediate)
+        && tcx.def_kind(caller).has_codegen_attrs()
+        && x86_requirement(tcx, caller).is_ok_and(|own| own >= Some(feature))
+}
 
 fn usize_range<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(*t.kind(), ty::Adt(adt, args)
@@ -53,6 +132,14 @@ fn simple_slice_iter<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
             && args.types().next().is_some_and(|e| is_array_eq_elem(tcx, e, 0)))
 }
 
+/// A `Zip` of two plain slice iterators, which a further `zip` may extend.
+fn zip_pair<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(*t.kind(), ty::Adt(adt, args)
+        if ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref()
+            == Some("core::iter::adapters::zip::Zip")
+            && args.types().all(|t| simple_slice_iter(tcx, t)))
+}
+
 pub(super) fn slice_iterator<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let ty::Adt(adt, args) = *t.kind() else { return false };
     let mut types = args.types();
@@ -61,7 +148,8 @@ pub(super) fn slice_iterator<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         Some("core::slice::iter::ChunksExact") => is_array_eq_elem(tcx, first, 0),
         Some("core::iter::adapters::enumerate::Enumerate") => simple_slice_iter(tcx, first),
         Some("core::iter::adapters::zip::Zip") => {
-            simple_slice_iter(tcx, first) && types.next().is_some_and(|t| simple_slice_iter(tcx, t))
+            (simple_slice_iter(tcx, first) || zip_pair(tcx, first))
+                && types.next().is_some_and(|t| simple_slice_iter(tcx, t))
         }
         _ => simple_slice_iter(tcx, t),
     }
@@ -69,7 +157,9 @@ pub(super) fn slice_iterator<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 
 pub(super) fn iterator_item<'tcx>(tcx: TyCtxt<'tcx>, ts: &'tcx ty::List<Ty<'tcx>>) -> bool {
     let elem = |t: Ty<'tcx>| matches!(*t.kind(), ty::Ref(_, e, _) if is_array_eq_elem(tcx, e, 0));
-    ts.len() == 2 && (ts[0] == tcx.types.usize || elem(ts[0])) && elem(ts[1])
+    let pair =
+        |t: Ty<'tcx>| matches!(*t.kind(), ty::Tuple(ts) if ts.len() == 2 && ts.iter().all(elem));
+    ts.len() == 2 && (ts[0] == tcx.types.usize || elem(ts[0]) || pair(ts[0])) && elem(ts[1])
 }
 
 fn is_range_usize(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
@@ -295,6 +385,8 @@ pub(super) fn reifiable_fn_callee_ok<'tcx>(
         || is_unsafe_trait_or_method(tcx, eff_did)
         || tcx.codegen_fn_attrs(eff_did).flags.contains(CodegenFnAttrFlags::TRACK_CALLER)
         || has_unmodeled_codegen_attrs(tcx, eff_did)
+        // An indirect call cannot show that its caller has the feature.
+        || x86_requirement(tcx, eff_did) != Ok(None)
     {
         return None;
     }
@@ -761,7 +853,8 @@ fn core_non_ptr_call_supported<'tcx>(
                 if Some(d.krate) == ctfe::sysroot_core_crate(tcx)))
     };
     match path {
-        "core::slice::<impl [T]>::iter" | "core::slice::<impl [T]>::iter_mut"
+        "core::slice::<impl [T]>::iter"
+        | "core::slice::<impl [T]>::iter_mut"
         | "core::slice::<impl [T]>::chunks_exact" => {
             (is_array_eq_elem(tcx, ta(0)?, 0) && core_impl()).then_some((SL, false))
         }
@@ -776,7 +869,9 @@ fn core_non_ptr_call_supported<'tcx>(
         "core::iter::traits::iterator::Iterator::enumerate" if simple_slice_iter(tcx, ta(0)?) => {
             core_impl().then_some((SL, false))
         }
-        "core::iter::traits::iterator::Iterator::zip" if simple_slice_iter(tcx, ta(0)?) => {
+        "core::iter::traits::iterator::Iterator::zip"
+            if simple_slice_iter(tcx, ta(0)?) || zip_pair(tcx, ta(0)?) =>
+        {
             ((iter_slice_ref(tcx, ta(1)?) || simple_slice_iter(tcx, ta(1)?)) && core_impl())
                 .then_some((SL, false))
         }
@@ -787,7 +882,9 @@ fn core_non_ptr_call_supported<'tcx>(
             core_impl().then_some((SC, false))
         }
         "core::iter::traits::collect::IntoIterator::into_iter"
-        | "core::iter::traits::iterator::Iterator::next" if range_iterator(tcx, ta(0)?) => {
+        | "core::iter::traits::iterator::Iterator::next"
+            if range_iterator(tcx, ta(0)?) =>
+        {
             core_impl().then_some((SC, false))
         }
         "core::slice::<impl [T]>::len" => slice_len_elem_ok(ta(0)?).then_some((SL, false)),
@@ -809,7 +906,9 @@ fn core_non_ptr_call_supported<'tcx>(
         "core::slice::<impl [T]>::first_chunk"
         | "core::slice::<impl [T]>::last_chunk"
         | "core::slice::<impl [T]>::as_chunks"
-        | "core::slice::<impl [T]>::as_chunks_mut" => is_chunk_elem(tcx, ta(0)?).then_some((SL, false)),
+        | "core::slice::<impl [T]>::as_chunks_mut" => {
+            is_chunk_elem(tcx, ta(0)?).then_some((SL, false))
+        }
         "core::slice::<impl [T]>::as_ptr" | "core::slice::<impl [T]>::as_mut_ptr" => {
             let elem = ta(0)?;
             let sized = tcx.layout_of(tenv.as_query_input(elem)).is_ok_and(|l| !l.is_unsized());
@@ -1353,6 +1452,7 @@ fn local_box_clone<'tcx>(
 
 fn record_local_callee<'tcx>(
     tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
     rec: &mut anneal_corpus_scan::RawFunctionInput,
     eff: DefId,
     resolved_item: bool,
@@ -1367,7 +1467,7 @@ fn record_local_callee<'tcx>(
     if matches!(tcx.def_kind(eff), DefKind::Closure) {
         return blk(rec, "term_call_closure_or_fnptr");
     }
-    let is_unsafe_fn = tcx.fn_sig(eff).instantiate_identity().skip_binder().safety().is_unsafe();
+    let is_unsafe_fn = is_unsafe_fn(tcx, eff);
     if is_unsafe_trait_or_method(tcx, eff) {
         blk(rec, "item_unsafe_trait_or_impl");
         if is_unsafe_fn {
@@ -1387,7 +1487,11 @@ fn record_local_callee<'tcx>(
     if (tcx.generics_of(eff).count() != 0 || !check_args.is_empty()) && !concrete_mono {
         blk(rec, "term_call_generic_callee");
     }
-    if tcx.def_kind(eff).has_codegen_attrs() && has_unmodeled_codegen_attrs(tcx, eff) {
+    if tcx.def_kind(eff).has_codegen_attrs()
+        && (has_unmodeled_codegen_attrs(tcx, eff)
+            || matches!(x86_requirement(tcx, eff), Ok(Some(feature))
+                if !feature_available(tcx, body, feature)))
+    {
         blk(rec, "crate_gate_codegen_attrs");
     }
 }
@@ -1605,16 +1709,26 @@ pub(super) fn walk_call<'tcx>(
         }
         let local_trait = is_trait && eff != did;
         let check_args = if local_trait { resolved.map_or(gargs, |i| i.args) } else { gargs };
-        return record_local_callee(tcx, rec, eff, resolved_item, check_args, dest_proj, sp);
+        return record_local_callee(tcx, body, rec, eff, resolved_item, check_args, dest_proj, sp);
     }
     if let Some((cmp_local, cmp_args)) = default_local_cmp_callee(tcx, tenv, did, gargs, resolved)
         .or_else(|| ref_forwarded_local_partial_eq(tcx, tenv, did, gargs, resolved))
     {
-        return record_local_callee(tcx, rec, cmp_local.to_def_id(), true, cmp_args, dest_proj, sp);
+        return record_local_callee(
+            tcx,
+            body,
+            rec,
+            cmp_local.to_def_id(),
+            true,
+            cmp_args,
+            dest_proj,
+            sp,
+        );
     }
     if let Some((clone_local, clone_args)) = local_box_clone(tcx, tenv, did, gargs, resolved) {
         return record_local_callee(
             tcx,
+            body,
             rec,
             clone_local.to_def_id(),
             true,
@@ -1625,24 +1739,25 @@ pub(super) fn walk_call<'tcx>(
     }
     let trait_level = matches!(
         ctfe::core_or_alloc_def_path(tcx, did).as_deref(),
-        Some("core::cmp::PartialEq::ne"
-            | "core::iter::traits::iterator::Iterator::enumerate"
-            | "core::iter::traits::iterator::Iterator::zip"
-            | "core::iter::traits::iterator::Iterator::rev"
-            | "core::iter::traits::iterator::Iterator::next"
-            | "core::iter::traits::collect::IntoIterator::into_iter")
-    )
-        || matches!(
-            ctfe::core_or_alloc_def_path(tcx, did).as_deref(),
-            Some(
-                "core::ops::index::Index::index"
-                    | "core::ops::index::IndexMut::index_mut"
-                    | "core::cmp::PartialEq::eq"
-            )
-        ) && gargs
-            .first()
-            .and_then(|a| a.as_type())
-            .is_some_and(|t| matches!(t.kind(), ty::Slice(_) | ty::Array(..)));
+        Some(
+            "core::cmp::PartialEq::ne"
+                | "core::iter::traits::iterator::Iterator::enumerate"
+                | "core::iter::traits::iterator::Iterator::zip"
+                | "core::iter::traits::iterator::Iterator::rev"
+                | "core::iter::traits::iterator::Iterator::next"
+                | "core::iter::traits::collect::IntoIterator::into_iter"
+        )
+    ) || matches!(
+        ctfe::core_or_alloc_def_path(tcx, did).as_deref(),
+        Some(
+            "core::ops::index::Index::index"
+                | "core::ops::index::IndexMut::index_mut"
+                | "core::cmp::PartialEq::eq"
+        )
+    ) && gargs
+        .first()
+        .and_then(|a| a.as_type())
+        .is_some_and(|t| matches!(t.kind(), ty::Slice(_) | ty::Array(..)));
     let (core_did, core_args) = if !trait_level
         && is_trait
         && ctfe::core_or_alloc_def_path(tcx, did).is_some()
@@ -1690,7 +1805,7 @@ pub(super) fn walk_call<'tcx>(
                 }
             }
             ty::FnDef(fn_did, fn_args) if fn_did.is_local() => {
-                return record_local_callee(tcx, rec, fn_did, true, fn_args, dest_proj, sp);
+                return record_local_callee(tcx, body, rec, fn_did, true, fn_args, dest_proj, sp);
             }
             _ => {}
         }
@@ -1740,6 +1855,16 @@ pub(super) fn walk_call<'tcx>(
         || ep.starts_with("std::sync")
     {
         return ret_uop(rec, UnsafeCls::FfiExternUnsafeFn, "std_atomics_and_threads");
+    }
+    if detected_feature(tcx, eff).is_some() {
+        return;
+    }
+    if x86_intrinsic_supported(tcx, body, eff, gargs) {
+        // Only the unaligned loads and stores are declared `unsafe`.
+        if is_unsafe_fn(tcx, eff) {
+            uop(rec, UnsafeCls::RawPtrDeref, "ty_simd_packed_v2", sp);
+        }
+        return;
     }
     if ep.starts_with("core::arch::")
         || ep.starts_with("core::core_arch::")

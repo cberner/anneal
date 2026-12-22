@@ -1526,12 +1526,13 @@ needs_wf_helper = false
 guard_id = "step_v2_transmute_rejects_zero_prov"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "evalBitsTransmuteV2 fails closed .unsupported when transmuting reserved symbolic provenance (some 0) into a non-fnPtr/non-dyn type"
+description = "evalBitsTransmuteV2 rejects retyping provenance-bearing function pointers as integer data"
 anchor = '''
-      if anyByteHasZeroProv bytes && !tyHasFnPtrV2 castTy && !tyHasDynV2 castTy then
+      if (retypeFn && anyByteHasProv bytes) ||
+          (plain && anyByteHasZeroProv bytes) then
         .error .unsupported'''
 replacement = '''
-      if false then
+      if false && (retypeFn || plain) then
         .error .unsupported'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_reify_and_unsafe_fn_ptr"

@@ -1,0 +1,60 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Captured
+import Anneal.MirWp.V2Memory.UnalignedTransfer
+
+namespace ArrayLoads
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirWp.Unaligned
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+/-- Verify the four safe helpers in the pinned 52-body capture,
+including their identities, features and complete bodies. -/
+theorem verified (specs : SpecsV2) :
+    BodyVerifiedWithCallSafetyV2 Captured.program 8 Captured.body_8 specs ∧
+    BodyVerifiedWithCallSafetyV2 Captured.program 10 Captured.body_10 specs ∧
+    BodyVerifiedWithCallSafetyV2 Captured.program 12 Captured.body_12 specs ∧
+    BodyVerifiedWithCallSafetyV2 Captured.program 14 Captured.body_14 specs :=
+  ⟨load_verified (name := "rust-path-v1::xxh3::load_bytes_avx2")
+      (feature := .avx2) (w := .i8) (k := 32) (n := 4) (a := 5)
+      specs rfl rfl rfl rfl rfl,
+   load_verified (name := "rust-path-v1::xxh3::load_u64s_avx2")
+      (feature := .avx2) (w := .i64) (k := 4) (n := 4) (a := 5)
+      specs rfl rfl rfl rfl rfl,
+   load_verified (name := "rust-path-v1::xxh3::load_bytes_avx512")
+      (feature := .avx512f) (w := .i8) (k := 64) (n := 8) (a := 6)
+      specs rfl rfl rfl rfl rfl,
+   load_verified (name := "rust-path-v1::xxh3::load_u64s_avx512")
+      (feature := .avx512f) (w := .i64) (k := 8) (n := 8) (a := 6)
+      specs rfl rfl rfl rfl rfl⟩
+
+private def input (size : Nat) (mark : Option Nat) : Query :=
+  ⟨[.ptr ⟨some 1, 0, .isize⟩], ⟨[{
+    allocId := 1, alignLog2 := 0, mutability := .mut
+    bytes := List.replicate (size - 1) (.init 0 none) ++ [.init 7 mark] }]⟩⟩
+
+private def check (id lanes : Nat) (b : Body) (mark : Option Nat) : Prop :=
+  let q := input (lanes * 8) mark
+  let expected := vector (List.replicate (lanes - 1) 0 ++ [0x0700000000000000])
+  ValidEntryArgsV2 b q ∧
+    execProgV2 (entryProgForBody Captured.program id) 20 q
+      (fun o => o = .returned ⟨expected, q.callerMem⟩)
+
+/-- Both runs preserve the final byte and their own caller memory. -/
+theorem last_byte :
+    check 8 4 Captured.body_8 (some 1) ∧ check 8 4 Captured.body_8 none ∧
+    check 12 8 Captured.body_12 (some 1) ∧ check 12 8 Captured.body_12 none :=
+  ⟨⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩, ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩,
+   ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩, ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
+
+/-- info: 'ArrayLoads.verified' depends on axioms: [propext] -/
+#guard_msgs in #print axioms verified
+
+end ArrayLoads

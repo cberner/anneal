@@ -26,49 +26,79 @@ theorem transfer_baseline (m : Mutability) (n : Nat) (w : IntWidth)
         .baseline m w n word extra :=
   rfl
 
-/-- Place the marked byte just before the array or at its last address.
-Both inputs validate as references, but only the first load succeeds. -/
+noncomputable abbrev word := MirTy.simd (.int .i64 true) 4 5
+
+noncomputable abbrev loadBody :=
+  Unaligned.transfer "load" .avx2 .shared .i8 32 word
+
+@[expose] def source (last : AllocByte) : Allocation :=
+  { allocId := 1, alignLog2 := 0, mutability := .mut
+    bytes := .init 31 (some 1) ::
+      (List.replicate 31 (.init 0 none) ++ [last]) }
+
+/-- Offset one tests an unaligned read ending exactly at the boundary.
+The marks outside and inside the span must survive in caller memory. -/
 theorem vector_load_boundary :
-    let b := Unaligned.transfer "load" .avx2 .shared .i8 32
-      (.simd (.int .i64 true) 4 5)
-    let p := { (program .shared) with bodies := [b] }
-    let source := fun (first last : Option Nat) =>
-      { allocId := 1, alignLog2 := 0, mutability := .mut
-        bytes := .init 31 first ::
-          (List.replicate 31 (.init 0 none) ++ [.init 7 last]) : Allocation }
-    let good : Query := ⟨[ptr], ⟨[source (some 1) none]⟩⟩
-    let bad : Query := ⟨[ptr], ⟨[source none (some 1)]⟩⟩
-    ValidEntryArgsV2 b good ∧ ValidEntryArgsV2 b bad ∧
-      WellFormedV2 (entryProgForBody p 0) good ∧
-      ¬ WellFormedV2 (entryProgForBody p 0) bad ∧
-      ∀ safety, ¬ BodyVerifiedV2 p 0 b safety := by
-  intro b p source good bad
-  have hg : ValidEntryArgsV2 b good := ⟨rfl, rfl, rfl, rfl, rfl⟩
-  have hb : ValidEntryArgsV2 b bad := ⟨rfl, rfl, rfl, rfl, rfl⟩
-  have domain : ∀ {q}, ValidEntryArgsV2 b q →
-      (WellFormedV2 (entryProgForBody p 0) q ↔ Unaligned.noProvenance q 32) :=
-    fun hv => Unaligned.load_wellFormed_iff
-      (name := "load") (feature := .avx2) (w := .i8) (k := 32)
-      (n := 4) (a := 5) rfl rfl rfl rfl rfl hv
-  have reject : ¬ WellFormedV2 (entryProgForBody p 0) bad := by
-    intro hw
-    have badByte : true = false :=
-      (domain hb).mp hw 1 1 (source none (some 1)) rfl rfl
-    cases badByte
-  refine ⟨hg, hb, (domain hg).mpr ?_, reject, ?_⟩
-  · intro aid off alloc hPtr hFind
-    injection hPtr with h _
-    injection h with h
-    injection h with ha ho _
-    injection ha with ha
-    subst aid
-    subst off
-    change some (source (some 1) none) = some alloc at hFind
-    injection hFind with h
-    subst alloc
-    rfl
-  · intro safety h
-    exact reject (h.2.2 bad hb (by intro hUnsafe; cases hUnsafe))
+    let p := { (program .shared) with bodies := [loadBody] }
+    let cm : CallerMemory := ⟨[source (.init 7 (some 1))]⟩
+    let q : Query := ⟨[ptr], cm⟩
+    let v := Unaligned.vector [0, 0, 0, 0x0700000000000000]
+    ValidEntryArgsV2 loadBody q ∧
+      execProgV2 p 20 q (fun o => o = .returned ⟨v, cm⟩) :=
+  ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+
+@[expose] noncomputable def readAt (body : Body) (a : Allocation) (v : Val) :=
+  execCoreCallOpInBodyOutcome body (entryMemoryWithCaller ⟨[a]⟩)
+    (.ptrReadUnaligned .shared word) [(.rawPtr .shared word, v)] word
+
+/-- A marked prefix cannot hide an uninitialized byte, a short or
+dead allocation, or a pointer without an allocation. -/
+theorem vector_load_invalid :
+    let a := source (.init 7 (some 1))
+    let hole := { a with bytes := .init 31 none :: .init 1 (some 1) ::
+      (List.replicate 30 (.init 0 none) ++ [.uninit]) }
+    readAt loadBody hole ptr = .fault .undefined ∧
+    readAt loadBody { a with bytes := a.bytes.take 32 } ptr = .fault .undefined ∧
+    readAt loadBody { a with live := false } ptr = .fault .undefined ∧
+    readAt loadBody a (.ptr ⟨none, 0, .isize⟩) = .fault .undefined ∧
+    readAt loadBody a (.ptr ⟨some 2, 1, .isize⟩) = .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A competing access breaks the derivation. The raw call alone
+cannot reinterpret even a single byte carrying provenance. -/
+theorem vector_load_requires_array :
+    let a := source (.init 7 (some 1))
+    let other := Unaligned.transfer "load" .avx2 .shared .i8 32 word
+      [.assign ⟨1, []⟩ (.use (.copy ⟨1, []⟩))]
+    singleArrayAccessV2 other = false ∧
+    readAt other a ptr = .fault .unsupported ∧
+    execCoreCallOp (entryMemoryWithCaller ⟨[a]⟩)
+      (.ptrReadUnaligned .shared word) [(.rawPtr .shared word, ptr)] word =
+        .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Keep function pointer encodings out of integer views. -/
+theorem vector_load_symbolic_source :
+    let f := MirTy.fnPtr 1
+    let src := MirTy.ref .shared (.array f 4)
+    let dst := MirTy.ref .shared (.array (.int .i8 false) 32)
+    let fs := Val.array (List.replicate 4 (.ptr ⟨some 0, 7, .isize⟩))
+    (match evalRefRvalueV2 [.array f 4] [.immediate (some fs)]
+        entryMemory src .shared ⟨0, []⟩ with
+      | .ok (v, _, m) => evalTransmuteV2 m src v dst = .error .unsupported
+      | .error _ => False) ∧
+    isSharedRefTransmutePairV2 (.ref .shared (.slice f))
+      (.ref .shared (.slice (.int .i64 false))) = false ∧
+    evalBitsTransmuteV2 (.array f 4) fs
+      (.struct_ ⟨1, 32, 3, [0, 8]⟩ [.int .i64 false, .array f 3]) =
+        .error .unsupported ∧
+    evalBitsTransmuteV2 f (.ptr ⟨some 1, 0, .isize⟩) (.int .isize false) =
+      .error .unsupported ∧
+    evalBitsTransmuteV2 (.array f 4) fs (.array f 4) = .ok fs ∧
+    isSharedRefTransmutePairV2 src src = true ∧
+    isSharedRefTransmutePairV2
+      (.ref .shared (.array (.int .i64 false) 4)) dst = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Full per-body verification also applies to the wider word-array store. -/
 theorem vector_store_verified (specs : SpecsV2) :

@@ -333,14 +333,14 @@ theorem loadCall (b j src out : Nat) (bb : BasicBlock)
     (hslot : Trusted.MirSemantics.getElem? l1 out = some un)
     (hset : Trusted.MirSemantics.setElem? l1 out (iv res) = some l')
     (hadm : coreCallOperandsAdmittedV2 l op [mv src] ⟨out, []⟩ = true)
-    (hvt : execCoreCallOpWithVTablesOutcome Captured.body_4.vtables m op
+    (hDispatch : execCoreCallOpInBodyOutcome Captured.body_4 m op
       [(ty, val)] outTy = execCoreCallOpWithMemOutcome m op [(ty, val)] outTy) :
     evalStepV2 (p u v) (loader dst target f cm m b j l) =
       .step (loader dst target f cm m (b + 1) 0 l') := by
   exact evalStepV2_coreCall_ok (body := Captured.body_4)
     (f := callFrameV2 4 b j l (some ⟨dst, []⟩) (some target))
     rfl hbb hend hlen ht rfl hout hargs hcall
-    (writePlaceV2_immediate_ok hcheck hslot hset) hadm hvt
+    (writePlaceV2_immediate_ok hcheck hslot hset) hadm hDispatch
 
 -- The slice checks leave the callee at block 3. Execute try_into,
 -- Result::unwrap and u64::from_le_bytes in order.

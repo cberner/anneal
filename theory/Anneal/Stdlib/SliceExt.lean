@@ -1790,10 +1790,10 @@ private theorem sliceExt_twoArg_coreCall_ok
     (hNoDyn1 : tyHasDynV2 arg1Ty = false := by rfl)
     (hNoDyn2 : tyHasDynV2 arg2Ty = false := by rfl)
     (hNoDyn0 : tyHasDynV2 retTy = false := by rfl)
-    (hVTab : execCoreCallOpWithVTablesOutcome [] (entryMemoryWithCaller cm) op
-      [(arg1Ty, v1), (arg2Ty, v2)] retTy =
+    (hDispatch : ∀ body, execCoreCallOpInBodyOutcome body
+      (entryMemoryWithCaller cm) op [(arg1Ty, v1), (arg2Ty, v2)] retTy =
       execCoreCallOpWithMemOutcome (entryMemoryWithCaller cm) op
-        [(arg1Ty, v1), (arg2Ty, v2)] retTy := by rfl) :
+        [(arg1Ty, v1), (arg2Ty, v2)] retTy := by intro; rfl) :
     StdlibResultWithV2
       { identity := id
         argumentCount := 2
@@ -1868,7 +1868,7 @@ private theorem sliceExt_twoArg_coreCall_ok
     [.immediate (some retVal), .immediate (some v1), .immediate (some v2)])
   · exact evalStepV2_coreCall_ok
       (p := stdlibProgWith body ps hlph) (body := body) (callers := [])
-      rfl rfl rfl rfl rfl rfl rfl hEvalArgs hCall hWr hAdm hVTab
+      rfl rfl rfl rfl rfl rfl rfl hEvalArgs hCall hWr hAdm (hDispatch body)
   apply runsV2_done (out := .returned ⟨retVal, cm⟩)
   · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl
       hStayRet hValidRet hDisjRet hNoRaw0 hNoDyn0
@@ -1897,10 +1897,10 @@ private theorem sliceExt_twoArg_coreCall_panics
       [(arg1Ty, v1), (arg2Ty, v2)] retTy = .panicked)
     (hNoDyn1 : tyHasDynV2 arg1Ty = false := by rfl)
     (hNoDyn2 : tyHasDynV2 arg2Ty = false := by rfl)
-    (hVTab : execCoreCallOpWithVTablesOutcome [] (entryMemoryWithCaller cm) op
-      [(arg1Ty, v1), (arg2Ty, v2)] retTy =
+    (hDispatch : ∀ body, execCoreCallOpInBodyOutcome body
+      (entryMemoryWithCaller cm) op [(arg1Ty, v1), (arg2Ty, v2)] retTy =
       execCoreCallOpWithMemOutcome (entryMemoryWithCaller cm) op
-        [(arg1Ty, v1), (arg2Ty, v2)] retTy := by rfl) :
+        [(arg1Ty, v1), (arg2Ty, v2)] retTy := by intro; rfl) :
     PureStdlibAbortV2
       { identity := id
         argumentCount := 2
@@ -1973,7 +1973,7 @@ private theorem sliceExt_twoArg_coreCall_panics
       (p := stdlibAbortProg body) (body := body) (callers := [])
       (slot := .immediate none)
       rfl rfl rfl rfl rfl rfl rfl hEvalArgs rfl (fun h => by cases h)
-      hPan rfl rfl rfl hAdm hVTab
+      hPan rfl rfl rfl hAdm (hDispatch body)
   rw [extractCallerMemory_entry cm hCM] at hStep
   exact runsV2_done hStep rfl
 

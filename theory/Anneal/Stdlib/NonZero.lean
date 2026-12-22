@@ -1260,7 +1260,7 @@ private theorem stdlib_coreCall_fault {body : Body} {ps : PanicStrategy}
     (hFault : execCoreCallOpWithMemOutcome (entryMemoryWithCaller cm)
       op typedArgs dstTy = .fault k)
     (hAdm : coreCallOperandsAdmittedV2 l op args dst = true := by rfl)
-    (hVTab : execCoreCallOpWithVTablesOutcome body.vtables
+    (hDispatch : execCoreCallOpInBodyOutcome body
       (entryMemoryWithCaller cm) op typedArgs dstTy =
       execCoreCallOpWithMemOutcome (entryMemoryWithCaller cm)
         op typedArgs dstTy := by rfl) :
@@ -1284,7 +1284,7 @@ private theorem stdlib_coreCall_fault {body : Body} {ps : PanicStrategy}
   | dead => exact False.elim (hNeDead rfl)
   | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
     dsimp only
-    rw [hVTab, hFault]
+    rw [hDispatch, hFault]
     cases op <;> rfl
 
 private theorem refsStay_optionNonZeroVal (cm : CallerMemory) (w : IntWidth)

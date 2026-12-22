@@ -616,9 +616,8 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
           | some _ =>
             match (match op with
               | .memSizeOfVal _ | .memAlignOfVal _
-              | .optionUnwrap _ | .tryBranchOption _ =>
-                execCoreCallOpWithVTablesOutcome body.vtables mem1 op
-                  typedArgs dstTy
+              | .optionUnwrap _ | .tryBranchOption _ | .ptrReadUnaligned _ _ =>
+                execCoreCallOpInBodyOutcome body mem1 op typedArgs dstTy
               | _ =>
                 execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy) with
             | .fault k => .fault k
@@ -1741,9 +1740,8 @@ noncomputable def evalUnwindableTermWithCallersV2 (p : Program) (body : Body)
             | some _ =>
               match (match op with
                 | .memSizeOfVal _ | .memAlignOfVal _
-                | .optionUnwrap _ | .tryBranchOption _ =>
-                  execCoreCallOpWithVTablesOutcome body.vtables mem1 op
-                    typedArgs dstTy
+                | .optionUnwrap _ | .tryBranchOption _ | .ptrReadUnaligned _ _ =>
+                  execCoreCallOpInBodyOutcome body mem1 op typedArgs dstTy
                 | _ =>
                   execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy) with
               | .fault k => .fault k

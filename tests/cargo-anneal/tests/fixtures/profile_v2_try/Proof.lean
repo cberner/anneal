@@ -660,7 +660,7 @@ private theorem step_coreCall {p : Program} {frame : FrameState}
       (.immediate (some v)) = some locals2)
     (hAdm : coreCallOperandsAdmittedV2 frame.locals op args ⟨dst, []⟩ = true :=
       by rfl)
-    (hNoDynOp : execCoreCallOpWithVTablesOutcome body.vtables mem1 op typed dstTy =
+    (hNoDynOp : execCoreCallOpInBodyOutcome body mem1 op typed dstTy =
       execCoreCallOpWithMemOutcome mem1 op typed dstTy := by rfl) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       .step ⟨[{ frame with blockIdx := target, stmtIdx := 0, locals := locals2 }],

@@ -937,10 +937,9 @@ signature, and any mismatch is `.unsupported`.
   >     self.is_aligned_to(align_of::<T>())
   > }"
 - `.ptrReadUnaligned`: reads `lay.size` bytes with alignment requirement
-  `0` (`align = 1`), fails closed with `.unsupported` if any read byte carries
-  pointer provenance (`anyByteHasProv`, preserving CTFE `OFFSET_IS_ADDR = false`
-  as `execPtrCopyNonoverlapping` does), and decodes a valid `ty` value; a ZST
-  read still requires
+  `0` (`align = 1`) and decodes a valid `ty` value. It refuses bytes
+  carrying provenance except for the checked integer-array read described
+  at `execCoreCallOpInBodyOutcome`. A ZST read still requires
   a non-null pointer (failing closed with `.unsupported` on unknown or
   out-of-bounds provenance pointers, matching `.ptrIsNull`;
   `library/core/src/ptr/mod.rs:18-20`, `1744-1748`, `1812-1824`,
@@ -1084,7 +1083,8 @@ signature, and any mismatch is `.unsupported`.
 A failed `core` precondition faults with `.undefined` instead of panicking,
 so no call unwinds (see `UnwindAction`). -/
 noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
-    (args : List (MirTy × Val)) (dstTy : MirTy) : Except FaultKind Val :=
+    (args : List (MirTy × Val)) (dstTy : MirTy)
+    (arrayBody : Option Body := none) : Except FaultKind Val :=
   match op, args with
   | .x86Detect _ detected, [] =>
     if MirTy.beq dstTy .bool then .ok (.bool detected) else .error .unsupported
@@ -1371,7 +1371,11 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
             match readBytes m ⟨aid, p.offsetBytes.toNat⟩ lay.size 0 with
             | .error k => .error k
             | .ok bytes =>
-              if anyByteHasProv bytes then
+              let integerArrayRead :=
+                match arrayBody, reqMut, ty with
+                | some b, .shared, .simd (.int _ _) _ _ => singleArrayAccessV2 b
+                | _, _, _ => false
+              if anyByteHasProv bytes && !integerArrayRead then
                 .error .unsupported
               else
                 match decodeValV2 profileV2TargetEndian ty bytes with
@@ -2091,6 +2095,40 @@ noncomputable def execCoreCallOpWithVTablesOutcome (vtables : List VTableDesc)
     else
       execCoreContractOpWithVTablesOutcome vtables m (.tryBranchOption inner) args dstTy
   | _ => execCoreCallOpWithMemOutcome m op args dstTy
+
+/-- Dispatch a core call in its executing Profile v2 body. Only a shared
+unaligned load of integer lanes in `singleArrayAccessV2` may read marked
+bytes. The sole pointer comes from the validated integer-array reference.
+It covers exactly that array, with no intervening write or pointer escape.
+An ordinary read of those integers already observes the initialized byte
+payloads (`decodeValV2`, `initBytes?`). Regrouping them into integer lanes
+observes the same bits. It neither exposes a pointer nor changes memory.
+
+This is the runtime rule. At rust-lang/rust
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, Miri's provenance uses
+`src/tools/miri/src/machine.rs:337`:
+
+> "const OFFSET_IS_ADDR: bool = true;"
+
+For a non-pointer scalar, after checking initialization,
+`compiler/rustc_middle/src/mir/interpret/allocation.rs:728-733` says:
+
+> "if Prov::OFFSET_IS_ADDR || self.provenance.range_empty(range, cx) {
+>     // We just strip provenance.
+>     return Ok(Scalar::from_uint(bits, range.size));
+> }"
+
+Arbitrary raw reads lack that typed source. The model encodes pointers as
+relative offsets (`encodeValV2`), so those reads still fail closed. -/
+noncomputable def execCoreCallOpInBodyOutcome (body : Body) (m : MemoryState)
+    (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
+    CoreCallOutcome :=
+  match op with
+  | .ptrReadUnaligned _ _ =>
+    match execCoreCallOp m op args dstTy (some body) with
+    | .ok v => .ok v m
+    | .error k => .fault k
+  | _ => execCoreCallOpWithVTablesOutcome body.vtables m op args dstTy
 
 /-! ### Cluster: CoreDispatchV2 — Tree Borrows Core-Call Hooks -/
 

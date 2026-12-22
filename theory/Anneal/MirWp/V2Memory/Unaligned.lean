@@ -23,8 +23,9 @@ open LeBytesBridge
 
 The x86-64 helpers transfer a packed vector of signed 64-bit lanes.
 The byte model stores the bit pattern of each lane in little-endian
-order. A load requires initialized bytes free of pointer provenance.
-A store overwrites the full span and requires no such precondition.
+order. In a checked integer-array load, only the initialized byte
+values determine the result. A raw load without that typed source
+still requires provenance-free bytes. A store overwrites the span.
 -/
 
 /-- Initialized bytes with no provenance, as produced by integer stores. -/
@@ -53,18 +54,26 @@ A store overwrites the full span and requires no such precondition.
 private theorem plain_length (bs : List UInt8) :
     (plain bs).length = bs.length := list_length_map _ bs
 
-private theorem plain_take :
-    ∀ (n : Nat) (bs : List UInt8), (plain bs).take n = plain (bs.take n)
-  | 0, _ => rfl
-  | _ + 1, [] => rfl
-  | n + 1, b :: bs =>
-    congrArg (List.cons (AllocByte.init b none)) (plain_take n bs)
-
-private theorem plain_drop :
-    ∀ (n : Nat) (bs : List UInt8), (plain bs).drop n = plain (bs.drop n)
-  | 0, _ => rfl
-  | _ + 1, [] => rfl
-  | n + 1, _ :: bs => plain_drop n bs
+private theorem init_split :
+    ∀ (n : Nat) {bytes : List AllocByte} {bs : List UInt8},
+      initBytes? bytes = some bs →
+      initBytes? (bytes.take n) = some (bs.take n) ∧
+      initBytes? (bytes.drop n) = some (bs.drop n)
+  | 0, _, _, h => ⟨rfl, h⟩
+  | _ + 1, [], _, h => by cases h; exact ⟨rfl, rfl⟩
+  | _ + 1, .uninit :: _, _, h => by cases h
+  | n + 1, .init b p :: rest, _, h => by
+    unfold initBytes? at h
+    cases hr : initBytes? rest with
+    | none => rw [hr] at h; cases h
+    | some _ =>
+      rw [hr] at h
+      injection h with he
+      subst he
+      let ⟨ht, hd⟩ := init_split n hr
+      refine ⟨?_, hd⟩
+      dsimp only [List.take, initBytes?]
+      rw [ht]
 
 private theorem plain_append :
     ∀ (xs ys : List UInt8), plain (xs ++ ys) = plain xs ++ plain ys
@@ -101,15 +110,15 @@ theorem unpack_length :
   | 0, _ => rfl
   | n + 1, bs => congrArg Nat.succ (unpack_length n (bs.drop 8))
 
-private theorem decoded_lane {bs : List UInt8} (h : bs.length = 8) :
-    decodeSimdLaneV2 .little (.int .i64 true) (plain bs) =
+private theorem decoded_lane {bytes : List AllocByte} {bs : List UInt8}
+    (hi : initBytes? bytes = some bs) (h : bs.length = 8) :
+    decodeSimdLaneV2 .little (.int .i64 true) bytes =
       .ok (some (lane (BitVec.ofNat 64 (decodeUInt .little bs)))) := by
   have hLt := decodeUInt_lt .little bs
   rw [h] at hLt
   unfold decodeSimdLaneV2
-  rw [plain_length, h,
-    show (!Nat.beq 8 (SimdElemTy.int .i64 true).byteSize) = false from rfl,
-    show initBytes? (plain bs) = some bs from initBytes?_map_init bs]
+  rw [← initBytes?_length hi, h,
+    show (!Nat.beq 8 (SimdElemTy.int .i64 true).byteSize) = false from rfl, hi]
   change (match evalConstLit (.int .i64 true)
       (.scalar (BitVec.ofNat 128 (decodeUInt .little bs))) with
     | .ok v => Except.ok (some v)
@@ -122,31 +131,42 @@ private theorem decoded_lane {bs : List UInt8} (h : bs.length = 8) :
     truncateBits_i64_ofNat_lt hLt]
 
 private theorem decode_chunks :
-    ∀ (n : Nat) (bs : List UInt8), bs.length = n * 8 →
+    ∀ (n : Nat) {bytes : List AllocByte} {bs : List UInt8},
+      initBytes? bytes = some bs → bs.length = n * 8 →
       decodeFixedChunks 8 (decodeSimdLaneV2 .little (.int .i64 true))
-        n (plain bs) = .ok (some ((unpack n bs).map lane))
-  | 0, [], _ => rfl
-  | 0, _ :: _, h => by cases h
-  | n + 1, bs, h => by
+        n bytes = .ok (some ((unpack n bs).map lane))
+  | 0, [], _, _, _ => rfl
+  | 0, _ :: _, _, hi, h => by rw [initBytes?_length hi] at h; cases h
+  | n + 1, _, _, hi, h => by
     let ⟨ht, hd⟩ := split_length h
+    let ⟨hit, hid⟩ := init_split 8 hi
     unfold decodeFixedChunks
-    rw [plain_take, plain_drop, decoded_lane ht, decode_chunks n _ hd]
+    rw [decoded_lane hit ht, decode_chunks n hid hd]
     rfl
+
+/-- Decoding observes only the initialized bits, independently of how
+the provenance marks are distributed across lanes. -/
+theorem decode_initialized {n a : Nat}
+    (h : simdAdmitted (.int .i64 true) n a = true)
+    {bytes : List AllocByte} {bs : List UInt8}
+    (hi : initBytes? bytes = some bs) (hLen : bs.length = n * 8) :
+    decodeValV2 .little (.simd (.int .i64 true) n a) bytes =
+      .ok (some (vector (unpack n bs))) := by
+  dsimp only [decodeValV2]
+  rw [← initBytes?_length hi, hLen, h, ite_bool_false (by
+    change (!true || !Nat.beq (n * 8) (n * 8)) = false
+    rw [nat_beq_refl]
+    rfl)]
+  rw [show (SimdElemTy.int .i64 true).byteSize = 8 from rfl,
+    decode_chunks n hi hLen]
+  rfl
 
 theorem decode_vector {n a : Nat}
     (h : simdAdmitted (.int .i64 true) n a = true)
     {bs : List UInt8} (hLen : bs.length = n * 8) :
     decodeValV2 .little (.simd (.int .i64 true) n a) (plain bs) =
-      .ok (some (vector (unpack n bs))) := by
-  dsimp only [decodeValV2]
-  rw [plain_length, hLen, h, ite_bool_false (by
-    change (!true || !Nat.beq (n * 8) (n * 8)) = false
-    rw [nat_beq_refl]
-    rfl)]
-  rw [show (SimdElemTy.int .i64 true).byteSize = 8 from rfl,
-    decode_chunks n bs hLen]
-
-  rfl
+      .ok (some (vector (unpack n bs))) :=
+  decode_initialized h (initBytes?_map_init bs) hLen
 
 private theorem valid_lane (x : BitVec 64) :
     checkSimdLaneVal (.int .i64 true) (lane x) = true := by
@@ -248,14 +268,16 @@ private theorem layout_vector {n a : Nat}
     some (LayoutData.mk (n * 8) a) else none) = _
   rw [ite_bool_true h]
 
-private theorem read_bytes {n a : Nat} {m : MemoryState} {aid : Nat}
+private theorem read_bytes (body : Option Body) {n a : Nat} {m : MemoryState} {aid : Nat}
     {off : UInt64} {bytes : List AllocByte}
     (h : simdAdmitted (.int .i64 true) n a = true)
     (hRead : readBytes m ⟨aid, off.toNat⟩ (n * 8) 0 = .ok bytes) :
     let ty := MirTy.simd (.int .i64 true) n a
     execCoreCallOp m (.ptrReadUnaligned .shared ty)
-      [(.rawPtr .shared ty, .ptr ⟨some aid, off, .isize⟩)] ty =
-      (if anyByteHasProv bytes then .error .unsupported
+      [(.rawPtr .shared ty, .ptr ⟨some aid, off, .isize⟩)] ty body =
+      (if anyByteHasProv bytes && !(match body with
+          | some b => singleArrayAccessV2 b | none => false) then
+         .error .unsupported
        else match decodeValV2 .little ty bytes with
        | .ok (some v) => .ok v
        | .ok none => .error .undefined
@@ -266,10 +288,9 @@ private theorem read_bytes {n a : Nat} {m : MemoryState} {aid : Nat}
   rw [nonempty h]
   rw [hRead]
   dsimp only [profileV2TargetEndian]
-  rfl
+  cases body <;> rfl
 
-/-- Even one byte of pointer provenance prevents an integer-vector
-load. The model classifies this refusal as unsupported. -/
+/-- With only a raw pointer, a marked byte still prevents the load. -/
 theorem load_unsupported {n a : Nat} {m : MemoryState} {aid : Nat}
     {off : UInt64} {alloc : Allocation}
     (h : simdAdmitted (.int .i64 true) n a = true)
@@ -284,9 +305,9 @@ theorem load_unsupported {n a : Nat} {m : MemoryState} {aid : Nat}
       .fault .unsupported := by
   have hRead := readBytes_ok_of_alloc (m := m) (place := ⟨aid, off.toNat⟩)
     hFind hLive hBounds (isAligned_zero alloc _)
-  have hOp := read_bytes (off := off) h hRead
+  have hOp := read_bytes (off := off) none h hRead
   dsimp only at hOp
-  rw [ite_bool_true hProv] at hOp
+  rw [hProv] at hOp
   dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
     execCoreCallWithMemOutcome]
   rw [hOp]
@@ -301,7 +322,7 @@ theorem read_vector {n a : Nat} {m : MemoryState} {aid : Nat}
     execCoreCallOp m (.ptrReadUnaligned .shared ty)
       [(.rawPtr .shared ty, .ptr ⟨some aid, off, .isize⟩)] ty =
       .ok (vector (unpack n bs)) := by
-  have hOp := read_bytes (off := off) h hRead
+  have hOp := read_bytes (off := off) none h hRead
   dsimp only at hOp
   dsimp only
   rw [hOp]
@@ -370,6 +391,34 @@ theorem load {n a : Nat} {m : MemoryState} {aid : Nat}
     execCoreCallWithMemOutcome]
   rw [hOp]
   rfl
+
+/-- An array-derived load accepts any initialized provenance pattern
+and leaves all bytes, including their marks, unchanged. -/
+theorem load_array {body : Body} {n a : Nat} {m : MemoryState} {aid : Nat}
+    {off : UInt64} {alloc : Allocation} {bs : List UInt8}
+    (h : simdAdmitted (.int .i64 true) n a = true)
+    (hAccess : singleArrayAccessV2 body = true)
+    (hFind : findAllocation aid m.allocations = some alloc)
+    (hLive : alloc.live = true)
+    (hBounds : isInBounds alloc off.toNat (n * 8) = true)
+    (hBytes : initBytes? ((alloc.bytes.drop off.toNat).take (n * 8)) =
+      some bs) :
+    let ty := MirTy.simd (.int .i64 true) n a
+    execCoreCallOpInBodyOutcome body m (.ptrReadUnaligned .shared ty)
+      [(.rawPtr .shared ty, .ptr ⟨some aid, off, .isize⟩)] ty =
+      .ok (vector (unpack n bs)) m := by
+  have hLen : bs.length = n * 8 := (initBytes?_length hBytes).trans
+    (list_drop_take_len _ _ _ (Nat.le_of_ble_eq_true hBounds))
+  have hRead := readBytes_ok_of_alloc (m := m) (place := ⟨aid, off.toNat⟩)
+    hFind hLive hBounds (isAligned_zero alloc _)
+  have hOp := read_bytes (off := off) (some body) h hRead
+  dsimp only at hOp
+  rw [ite_bool_false (by
+    rw [hAccess]
+    cases anyByteHasProv ((alloc.bytes.drop off.toNat).take (n * 8)) <;> rfl),
+    decode_initialized h hBytes hLen] at hOp
+  dsimp only [execCoreCallOpInBodyOutcome]
+  rw [hOp]
 
 /-- An unaligned store writes the little-endian lane bytes to exactly
 the designated span. The overwritten contents can be arbitrary. -/
@@ -513,6 +562,15 @@ private theorem array_init {w : IntWidth} {k : Nat} {bs : List AllocByte}
     cases vs with
     | none => rw [hd] at hOk; cases hOk
     | some _ => exact chunks_init k _ hd
+
+theorem payload_of_init :
+    ∀ (bytes : List AllocByte), isSliceAllInit bytes = true →
+      ∃ bs : List UInt8, initBytes? bytes = some bs
+  | [], _ => ⟨[], rfl⟩
+  | .uninit :: _, h => by cases h
+  | .init b _ :: bytes, hi => by
+    let ⟨bs, h⟩ := payload_of_init bytes hi
+    exact ⟨b :: bs, by rw [initBytes?, h]⟩
 
 theorem plain_of_init :
     ∀ (bytes : List AllocByte), isSliceAllInit bytes = true →

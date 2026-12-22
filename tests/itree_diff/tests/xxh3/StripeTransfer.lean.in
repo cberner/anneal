@@ -98,7 +98,8 @@ theorem load_steps {p : Program} {cm : CallerMemory} {m : MemoryState}
     (hXs : xs.length = n)
     (hCall :
       let ty := MirTy.simd (.int .i64 true) n a
-      execCoreCallOpWithMemOutcome m (.ptrReadUnaligned .shared ty)
+      execCoreCallOpInBodyOutcome (transfer name feature .shared w k ty)
+        m (.ptrReadUnaligned .shared ty)
         [(.rawPtr .shared ty, .ptr (addr aid off))] ty = .ok (vector xs) m) :
     RunsToV2 p
       (stackStateV2 (callFrameV2 id 0 0
@@ -123,7 +124,7 @@ theorem load_steps {p : Program} {cm : CallerMemory} {m : MemoryState}
   refine .step (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
     rfl rfl rfl) ?_
   refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
-  refine .step (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+  refine .step (evalStepV2_coreCall_inBody_ok hBody rfl rfl rfl rfl rfl rfl
     (move_arg (evalOperandToSlotV2_move_local_immediate_none
       rfl rfl (raw_local .shared h) rfl) rfl)
     hCall (writePlaceV2_immediate_ok (valid_vector h hXs) rfl rfl)) ?_

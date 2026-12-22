@@ -14,6 +14,7 @@ use std::{
     process::{Command, Output},
 };
 
+use anneal_testkit::captured_lean::trusted_lean_lib;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -149,59 +150,19 @@ pub(crate) fn compile_captured_lean_if_trusted_sources_present(
     let lean_src_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../trusted/lean");
     let captured_src = std::fs::read_to_string(captured_lean).expect("read Captured.lean");
     let needs_mir_semantics = captured_src.contains("import Trusted.MirSemantics.State");
-    let mut modules = vec![
-        "Trusted/MirAst/Types",
-        "Trusted/MirAst/Places",
-        "Trusted/MirAst/Rvalues",
-        "Trusted/MirAst/Statements",
-        "Trusted/MirAst/Terminators",
-        "Trusted/MirAst/Body",
-        "Trusted/MirAst",
-    ];
+    let mut modules = vec!["Trusted/MirAst"];
     if needs_mir_semantics {
-        modules.extend([
-            "Trusted/MirModel",
-            "Trusted/MirSemantics/Ops",
-            "Trusted/MirSemantics/Enum",
-            "Trusted/MirSemantics/Layout",
-            "Trusted/MirSemantics/Memory",
-            "Trusted/MirSemantics/Bytes",
-            "Trusted/MirSemantics/TreeBorrows",
-            "Trusted/MirSemantics/State",
-        ]);
+        modules.push("Trusted/MirSemantics/State");
     }
     if !modules.iter().all(|rel| lean_src_root.join(format!("{rel}.lean")).is_file()) {
         return false;
     }
 
     let lean_bin = anneal_testkit::default_lean_path().expect("resolve pinned Lean executable");
+    let trusted_lib = trusted_lean_lib(&lean_bin, &modules);
     let stage = tempfile::tempdir().expect("create temporary Lean build directory");
-    let lean_lib = stage.path().join("lib");
-    std::fs::create_dir_all(lean_lib.join("Trusted/MirAst")).unwrap();
-    if needs_mir_semantics {
-        std::fs::create_dir_all(lean_lib.join("Trusted/MirSemantics")).unwrap();
-    }
-
-    for rel in modules {
-        let src = lean_src_root.join(format!("{rel}.lean"));
-        let olean = lean_lib.join(format!("{rel}.olean"));
-        let out = Command::new(&lean_bin)
-            .current_dir(&lean_src_root)
-            .env("LEAN_PATH", &lean_lib)
-            .arg("-DwarningAsError=true")
-            .arg("-o")
-            .arg(&olean)
-            .arg(&src)
-            .output()
-            .expect("invoke pinned lean on Trusted.MirAst");
-        assert!(
-            out.status.success(),
-            "failed compiling {}: {}\n{}",
-            src.display(),
-            stdout(&out),
-            stderr(&out)
-        );
-    }
+    let lean_lib = stage.path();
+    let lean_path = std::env::join_paths([lean_lib, trusted_lib.as_path()]).unwrap();
 
     let captured_dir = captured_lean.parent().expect("Captured.lean parent");
     let shard_dir = captured_dir.join("Captured");
@@ -218,7 +179,7 @@ pub(crate) fn compile_captured_lean_if_trusted_sources_present(
             let shard_olean = lean_lib.join(format!("Captured/{stem}.olean"));
             let out = Command::new(&lean_bin)
                 .current_dir(captured_dir)
-                .env("LEAN_PATH", &lean_lib)
+                .env("LEAN_PATH", &lean_path)
                 .arg("-DwarningAsError=true")
                 .arg("-o")
                 .arg(&shard_olean)
@@ -237,7 +198,7 @@ pub(crate) fn compile_captured_lean_if_trusted_sources_present(
     let captured_olean = lean_lib.join("Captured.olean");
     let out = Command::new(&lean_bin)
         .current_dir(captured_lean.parent().expect("Captured.lean parent"))
-        .env("LEAN_PATH", &lean_lib)
+        .env("LEAN_PATH", &lean_path)
         .arg("-DwarningAsError=true")
         .arg("-o")
         .arg(&captured_olean)

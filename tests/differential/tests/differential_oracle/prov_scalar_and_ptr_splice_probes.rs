@@ -22,7 +22,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::Mutex,
+    sync::{Arc, Mutex, PoisonError, Weak},
     thread,
 };
 
@@ -293,7 +293,23 @@ pub(super) struct CompiledV2Capture {
 }
 
 impl LiveV2Env {
-    pub(super) fn prepare() -> Self {
+    /// Returns the environment that all live probes in this process share.
+    ///
+    /// Building one copies the Rust and Lean toolchains, hashes them, and
+    /// compiles the Lean semantics. The probes only read it, and each writes
+    /// to its own work directory.
+    pub(super) fn prepare() -> Arc<Self> {
+        static SHARED: Mutex<Weak<LiveV2Env>> = Mutex::new(Weak::new());
+        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        shared.upgrade().unwrap_or_else(|| {
+            let env = Arc::new(Self::build());
+            anneal_testkit::at_exit::drop_at_exit(Arc::clone(&env));
+            *shared = Arc::downgrade(&env);
+            env
+        })
+    }
+
+    fn build() -> Self {
         let (anneal_root, cache_root, cache_guard, prepared_tools) = resolve_base_toolchain();
         let miri_sysroot = resolve_miri_sysroot(&prepared_tools.tools.sysroot);
 

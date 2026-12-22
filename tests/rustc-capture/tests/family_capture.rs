@@ -32,7 +32,7 @@ extern crate rustc_span;
 extern crate rustc_target;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::Command,
     sync::{Mutex, Once},
@@ -45,7 +45,9 @@ use anneal_rustc_capture::family::{
     emit_lean_epilogue, emit_lean_family, emit_lean_gen_args, emit_lean_prelude,
     extract_closed_gen_args, extract_concrete_body, lower_family, override_session_queries,
 };
-use anneal_testkit::{default_lean_path, default_prebuilt_dir, default_rust_sysroot};
+use anneal_testkit::{
+    captured_lean::trusted_lean_lib, default_lean_path, default_prebuilt_dir, default_rust_sysroot,
+};
 use rustc_hir::def::DefKind;
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::LocalDefId;
@@ -2181,33 +2183,6 @@ fn has_generics_oleans(dir: &Path, theory_root: &Path) -> bool {
     )
 }
 
-fn collect_trusted_deps(
-    trusted_root: &Path,
-    rel: &str,
-    visited: &mut BTreeSet<String>,
-    order: &mut Vec<String>,
-) {
-    if !visited.insert(rel.to_owned()) {
-        return;
-    }
-    let src_path = trusted_root.join(format!("{rel}.lean"));
-    let content = std::fs::read_to_string(&src_path)
-        .unwrap_or_else(|e| panic!("read Lean module {}: {e}", src_path.display()));
-    for line in content.lines() {
-        let trimmed = line.trim();
-        let rest =
-            trimmed.strip_prefix("public import ").or_else(|| trimmed.strip_prefix("import "));
-        if let Some(mod_name) = rest {
-            let mod_name = mod_name.split_whitespace().next().unwrap_or("");
-            if mod_name == "Trusted" || mod_name.starts_with("Trusted.") {
-                let dep_rel = mod_name.replace('.', "/");
-                collect_trusted_deps(trusted_root, &dep_rel, visited, order);
-            }
-        }
-    }
-    order.push(rel.to_owned());
-}
-
 fn prepare_lean_oleans_paths_with_mode(
     stage_lib: &Path,
     allow_prebuilt: bool,
@@ -2232,29 +2207,13 @@ fn prepare_lean_oleans_paths_with_mode(
     }
 
     let trusted_prebuilt = prebuilt_candidates.into_iter().find(|d| has_trusted_oleans(d));
-    let mut lean_paths = vec![stage_lib.to_path_buf()];
-    if let Some(ref prebuilt_lib) = trusted_prebuilt {
-        lean_paths.push(prebuilt_lib.clone());
-    }
-    let lean_path_str =
-        lean_paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join(":");
-
-    if trusted_prebuilt.is_none() {
-        let trusted_root = repo_root.join("trusted/lean");
-        let mut visited = BTreeSet::new();
-        let mut order = Vec::new();
-        collect_trusted_deps(&trusted_root, "Trusted", &mut visited, &mut order);
-        collect_trusted_deps(
-            &trusted_root,
-            "Trusted/MirAst/TargetProfile",
-            &mut visited,
-            &mut order,
-        );
-        collect_trusted_deps(&trusted_root, "Trusted/MirSemantics", &mut visited, &mut order);
-        for rel in &order {
-            compile_lean_module(&lean, &trusted_root, &lean_path_str, stage_lib, rel);
-        }
-    }
+    let trusted_lib = trusted_prebuilt.clone().unwrap_or_else(|| {
+        trusted_lean_lib(
+            &lean,
+            &["Trusted", "Trusted/MirAst/TargetProfile", "Trusted/MirSemantics"],
+        )
+    });
+    let lean_path_str = format!("{}:{}", stage_lib.display(), trusted_lib.display());
 
     let theory_root = repo_root.join("theory");
     if !trusted_prebuilt.as_ref().is_some_and(|d| has_generics_oleans(d, &theory_root)) {
@@ -2816,12 +2775,18 @@ fn lean_non_prebuilt_fallback_builds_and_elaborates() {
     let stage_lib = dir.path().join("lib");
     std::fs::create_dir_all(&stage_lib).expect("create stage lib dir");
     let (lean, lean_path_str) = prepare_lean_oleans_paths_with_mode(&stage_lib, false);
+    // Compile nothing here, so that the assertions check what the fallback did.
+    let compiled_lib = trusted_lean_lib(&lean, &[]);
     assert!(
-        stage_lib.join("Trusted/MirSemantics/Step/EvalStep.olean").is_file(),
+        std::env::split_paths(&lean_path_str).any(|lib| lib == compiled_lib),
+        "non-prebuilt fallback must use the Trusted modules compiled from source: {lean_path_str}"
+    );
+    assert!(
+        compiled_lib.join("Trusted/MirSemantics/Step/EvalStep.olean").is_file(),
         "non-prebuilt fallback must compile Trusted/MirSemantics/Step/* submodules"
     );
     assert!(
-        stage_lib.join("Trusted/MirSemantics.olean").is_file(),
+        compiled_lib.join("Trusted/MirSemantics.olean").is_file(),
         "non-prebuilt fallback must compile Trusted/MirSemantics.olean"
     );
 

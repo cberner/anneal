@@ -17,7 +17,9 @@
 //! so it compiles cleanly on both stable and nightly Rust toolchains.
 
 pub mod assertions;
+pub mod at_exit;
 pub mod audit_fixture;
+pub mod captured_lean;
 pub mod case_runner;
 pub mod corpora;
 pub mod digest;

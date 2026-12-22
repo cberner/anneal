@@ -1,0 +1,136 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.HashArgs
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Valid references to byte arrays. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+theorem decode_init : ∀ (n : Nat) (l : List AllocByte) (v), decodeFixedChunks 1
+    (decodeValV2 profileV2TargetEndian B8) n l = .ok (some v) →
+    n ≤ l.length → ∃ r, initBytes? (l.take n) = some r
+  | 0, _, _, _, _ => ⟨[], rfl⟩
+  | n + 1, [], _, _, h => absurd h (Nat.not_succ_le_zero _)
+  | n + 1, .uninit :: l, _, h, _ => by
+    unfold decodeFixedChunks at h
+    rw [show decodeValV2 profileV2TargetEndian B8 ((AllocByte.uninit :: l).take 1) =
+        .ok none from rfl] at h
+    cases e : decodeFixedChunks 1 (decodeValV2 profileV2TargetEndian B8) n
+        ((AllocByte.uninit :: l).drop 1) <;> rw [e] at h <;> cases h
+  | n + 1, .init b p :: l, v, h, hl => by
+    unfold decodeFixedChunks at h
+    rw [show (AllocByte.init b p :: l).take 1 = [.init b p] from rfl,
+        show (AllocByte.init b p :: l).drop 1 = l from rfl, decodeByte] at h
+    cases e : decodeFixedChunks 1 (decodeValV2 profileV2TargetEndian B8) n l with
+    | error k => rw [e] at h; cases h
+    | ok o =>
+      cases o with
+      | none => rw [e] at h; cases h
+      | some w =>
+        obtain ⟨r, hr⟩ := decode_init n l w e (Nat.le_of_succ_le_succ hl)
+        refine ⟨b :: r, ?_⟩
+        rw [List.take_succ_cons]; unfold initBytes?; rw [hr]
+
+/-- A window with initialized bytes. -/
+theorem win_buf {m : MemoryState} {p : AllocId} {al : Nat} {mu : Mutability} {b : List AllocByte}
+    {o n : Nat} {r : List UInt8}
+    (e : findAllocation p m.allocations = some ⟨p, al, mu, b, true⟩) (h2 : o + n ≤ b.length)
+        (h4 : b.length < 9223372036854775808)
+    (hi : initBytes? ((b.drop o).take n) = some r) : Buf m p o n (Anneal.XXH3.littleEndian r) := by
+  refine ⟨⟨?_, by omega, by omega⟩, fun a ha => ?_⟩
+  · unfold slc
+    rw [V2Memory.Internal.refValidInMem_slice_int_eq, show layoutOfTyV2 (.int .i8 false) = some ⟨1,
+        0⟩ from rfl]
+    dsimp only
+    unfold sliceFromRawPartsCheck ptr
+    rw [seg_raw (mu := .shared) (off := o) (c := n) (sz := 1) (k := 0) e rfl (by dsimp only; omega)
+        (isAligned_zero ..) (fun h => by cases h) (by omega) (by omega) (by omega)]
+    dsimp only
+    rw [un (n := o) (by omega), un (n := n) (by omega), Nat.mul_one, all_init hi]
+    rfl
+  · rw [e] at ha; cases ha
+    have hl : r.length = n := by rw [init_length hi, List.length_take, List.length_drop]; omega
+    dsimp only
+    rw [hi, ← hl, bytes_eq]
+
+/-- The n bytes at p. The result has no meaning if they are not all readable. -/
+noncomputable def bytesAt (cm : CallerMemory) (p : PtrVal) (n : Nat) : List UInt8 :=
+  match p.allocId with
+  | none => []
+  | some aid => match findAllocation aid cm.allocations with
+    | none => []
+    | some a => (initBytes? ((a.bytes.drop p.offsetBytes.toNat).take n)).getD []
+
+/-- A valid reference to an array of n bytes. -/
+theorem arr_in {cm : CallerMemory} {n : Nat} {p : PtrVal} (hv : validCallerMemory cm = true)
+    (hw : p.width = .isize) (hn : 0 < n)
+    (hr : refValidInMem (entryMemoryWithCaller cm) .shared (.array B8 n) (.ptr p) = .ok ()) :
+    ∃ aid, p = ptr (some aid) p.offsetBytes.toNat ∧
+      Buf (entryMemoryWithCaller cm) aid p.offsetBytes.toNat n
+          (Anneal.XXH3.littleEndian (bytesAt cm p n)) := by
+  obtain ⟨aid, o, w⟩ := p
+  cases hw
+  rw [V2Memory.Internal.refValidInMem_ptr_eq _ .shared (.array B8 n) _ rfl rfl] at hr
+  unfold V2Memory.Internal.refPtrBody at hr
+  rw [lay_bytes] at hr
+  dsimp only at hr
+  cases aid with
+  | none =>
+    rw [show Nat.blt 0 n = true from Nat.ble_eq_true_of_le hn, Bool.or_true] at hr; cases hr
+  | some aid =>
+    dsimp only at hr
+    cases ha : findAllocation aid (entryMemoryWithCaller cm).allocations with
+    | none => rw [ha] at hr; cases hr
+    | some a =>
+      rw [ha] at hr
+      have hsz : a.bytes.length < 9223372036854775808 := size_lt hv a (find_mem ha)
+      dsimp only at hr
+      cases hx : (!a.live || !isInBounds a o.toNat n || !isAligned a o.toNat 0) with
+      | true => rw [hx] at hr; cases hr
+      | false =>
+        rw [hx] at hr
+        simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at hx
+        have hb : o.toNat + n ≤ a.bytes.length := Nat.le_of_ble_eq_true hx.1.2
+        have hl : ((a.bytes.drop o.toNat).take n).length = n := list_drop_take_len _ _ _ hb
+        have hr : (match decodeValV2 profileV2TargetEndian (.array B8 n)
+            ((a.bytes.drop o.toNat).take n) with
+            | .ok (some v) =>
+              recOwnedValidFromV2 (entryMemoryWithCaller cm) false [aid] (.array B8 n) v
+            | .ok none => .error .undefined
+            | .error k => .error k) = Except.ok () := hr
+        have hd : ∃ v, decodeFixedChunks 1 (decodeValV2 profileV2TargetEndian B8) n
+            ((a.bytes.drop o.toNat).take n) = .ok (some v) := by
+          unfold decodeValV2 at hr
+          rw [show layoutOfTyV2 B8 = some ⟨1, 0⟩ from rfl] at hr
+          dsimp only at hr
+          rw [hl, Nat.mul_one, Nat.beq_refl] at hr
+          simp only [Bool.not_true, Bool.false_eq_true, ite_false] at hr
+          cases e : decodeFixedChunks 1 (decodeValV2 profileV2TargetEndian B8) n
+              ((a.bytes.drop o.toNat).take n) with
+          | error k => rw [e] at hr; cases hr
+          | ok w =>
+            cases w with
+            | none => rw [e] at hr; cases hr
+            | some w => exact ⟨w, rfl⟩
+        obtain ⟨v, hd⟩ := hd
+        obtain ⟨r, hi⟩ := decode_init _ _ _ hd (by omega)
+        rw [List.take_of_length_le (by omega)] at hi
+        obtain ⟨id, al, mu, b, lv⟩ := a
+        cases findAllocation_id ha
+        cases hx.1.1
+        have ho : (UInt64.ofNat o.toNat) = o := UInt64.ofNat_toNat
+        have hw : bytesAt cm ⟨some id, o, .isize⟩ n = r := by
+          unfold bytesAt; dsimp only; rw [show findAllocation id cm.allocations = _ from ha];
+              dsimp only; rw [hi]; rfl
+        rw [hw]
+        exact ⟨id, by unfold ptr; rw [ho], win_buf ha hb hsz hi⟩
+
+end Xxh

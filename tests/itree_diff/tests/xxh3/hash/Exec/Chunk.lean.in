@@ -1,0 +1,77 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.ByteRules
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Rules for the long input paths: byte arrays as results, and windows of
+chunks. -/
+namespace Xxh
+section
+theorem u8s_spans : ∀ l : List UInt8, refAccessSpansArray B8
+    (l.map fun b => .scalar ⟨.i8, false, .ofNat 128 b.toNat⟩) = []
+  | [] => rfl
+  | _ :: l => u8s_spans l
+
+@[mir_rule] theorem bv_spans (m : MemoryState) (D k) : valueAccessSpans m (.array B8 k) (bv D k) =
+    [] :=
+  u8s_spans _
+
+theorem u64s_spans (A : Nat → BitVec 64) : ∀ l :
+    List Nat, refAccessSpansArray U64 (l.map fun i => u64 (A i)) = []
+  | [] => rfl
+  | i :: l => by rw [List.map_cons, u64_def (A i)]; exact u64s_spans A l
+
+@[mir_rule] theorem vals_spans (n A) : refAccessSpansArray U64 (vals n A) = [] := u64s_spans A _
+@[mir_rule] theorem if_tt {α : Sort _} (a b : α) : (if true = true then a else b) = a :=
+    ite_eq_left rfl
+
+@[mir_rule] theorem if_ft {α : Sort _} (a b : α) : (if false = true then a else b) = b :=
+    ite_eq_right Bool.false_ne_true
+
+@[mir_rule] theorem from_zero (A) : from' A 0 = A := funext fun i => congrArg A (Nat.zero_add i)
+@[mir_rule] theorem nat_div (a b : Nat) : Nat.div a b = a / b := rfl
+@[mir_rule] theorem nat_mod (a b : Nat) : Nat.mod a b = a % b := rfl
+end
+open Lean Meta in
+
+theorem trunc64 (z : Nat) : (truncateBits .i64 (.ofNat 128 z)).toNat = z % 2 ^ 64 := by
+  unfold truncateBits bvZeroExtend bvExtractLsb bvExtractLsb'
+  rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, BitVec.toNat_ofNat]
+  change ((z % 2 ^ 128 >>> 0) % 2 ^ 64) % 2 ^ 128 = z % 2 ^ 64
+  rw [Nat.shiftRight_zero]; omega
+
+@[mir_rule] theorem u64_not (x : BitVec 64) : evalUnOp .not (u64 x) = .ok (u64 (~~~x)) := by
+  have h := x.isLt
+  have e : truncateBits .i64 (bvOfInt 128 (Int.negSucc x.toNat)) = .ofNat 128 (~~~x).toNat := by
+    apply BitVec.eq_of_toNat_eq
+    unfold bvOfInt
+    rw [BitVec.toNat_not, trunc64, BitVec.toNat_ofNat]
+    generalize x.toNat = y at h
+    have : (intEmod (Int.negSucc y) (Int.ofNat (Nat.pow 2 128))).toNat = 2 ^ 128 -
+        (y % 2 ^ 128 + 1) := by
+      have hd (k : Nat) (hk : 0 < k) : (intEmod (Int.negSucc y) (Int.ofNat k)).toNat = k -
+          (y % k + 1) := by
+        change (Int.subNatNat k (Nat.succ (y % k))).toNat = _
+        rw [Int.subNatNat_of_le (Nat.succ_le_of_lt (Nat.mod_lt _ hk))]; rfl
+      exact hd _ (Nat.two_pow_pos 128)
+    rw [this]; omega
+  rw [u64_def, u64_def]
+  change (match truncateScalar .i64 false
+      (intNot (Int.ofNat (truncateBits .i64 (.ofNat 128 x.toNat)).toNat)) with
+    | .ok (res, _) => Except.ok (Val.scalar res) | .error k => .error k) = _
+  rw [truncateBits_of_toNat_lt (canon_lt (w := .i64) h), bv128_round (Nat.lt_trans h (by decide))]
+  change Except.ok (Val.scalar ⟨.i64, false,
+      truncateBits .i64 (bvOfInt 128 (Int.negSucc x.toNat))⟩) = _
+  rw [e]
+
+initialize
+  for n in [``valueAccessSpans, ``arr] do softRef.modify (·.insert n)
+  codecRef.modify (``arr_codec :: ·)
+
+end Xxh

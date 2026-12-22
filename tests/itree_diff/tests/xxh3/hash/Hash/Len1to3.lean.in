@@ -1,0 +1,42 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Mix
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 100000
+
+/-- The word that combines a one to three byte input with its length. -/
+noncomputable def word1to3 (D n : Nat) : BitVec 32 :=
+  (w8 D 0).setWidth 32 <<< 16 ||| (w8 D (n >>> 1)).setWidth 32 <<< 24 |||
+      (w8 D (n - 1)).setWidth 32 |||
+    BitVec.ofNat 32 n <<< 8
+
+noncomputable def h1to3 (D n E : Nat) (s : BitVec 64) : BitVec 64 :=
+  xav ((w32 E 0 ^^^ w32 E 4).setWidth 64 + s ^^^ (word1to3 D n).setWidth 64)
+
+noncomputable def flipSeed (s : BitVec 64) : BitVec 64 :=
+    s ^^^ (swap32 (s.setWidth 32)).setWidth 64 <<< 32
+
+noncomputable def h4to8 (D n E : Nat) (s : BitVec 64) : BitVec 64 :=
+  rrm (((w32 D (n - 4)).setWidth 64 ||| (w32 D 0).setWidth 64 <<< 32) ^^^
+      (w64 E 8 ^^^ w64 E 16) - flipSeed s)
+    (.ofNat 64 n)
+
+noncomputable def h9to16 (D n E : Nat) (s : BitVec 64) : BitVec 64 :=
+  let lo := w64 D 0 ^^^ (w64 E 24 ^^^ w64 E 32) + s
+  let hi := w64 D (n - 8) ^^^ (w64 E 40 ^^^ w64 E 48) - s
+  av (.ofNat 64 n + swap64 lo + hi + fold lo hi)
+
+@[mir_spec] theorem hash64_1to3 (w : Build) {m p off n D q off' n' E} (s) (h : Buf m p off n D)
+    (h' : Buf m q off' n' E) (h1 : 1 ≤ n) (h2 : n ≤ 3) (h3 : 192 ≤ n') :
+    Ret (P w) (fn% hash64_1to3) [slc (some p) off n, slc (some q) off' n', u64 s] m
+        (u64 (h1to3 D n E s)) := by
+  mir_enter; mir_auto; mir_end; rfl
+
+end Xxh

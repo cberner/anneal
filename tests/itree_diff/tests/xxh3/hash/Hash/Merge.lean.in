@@ -1,0 +1,66 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.IterRules
+import Hash.Avalanche
+import Hash.Load
+import Hash.Multiply
+import Exec.Countdown
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Merge the accumulators. Windows of the secret. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+attribute [mir_rule] vals_len
+theorem getElem?_eq {α} : ∀ (l : List α) i, Trusted.MirSemantics.getElem? l i = l[i]?
+  | [], _ => rfl
+  | _ :: _, 0 => rfl
+  | _ :: l, i + 1 => getElem?_eq l i
+
+@[mir_rule] theorem vals_at {n j A} (h : j < n) : Trusted.MirSemantics.getElem? (vals n A) j = some
+    (u64 (A j)) :=
+  (getElem?_eq _ _).trans (vals_get h)
+
+/-- The folded product of two accumulators with 16 bytes of the secret from byte
+j on. -/
+def mrg (A : Nat → BitVec 64) (E j i : Nat) : BitVec 64 :=
+  fold (A (2 * i) ^^^ w64 E (16 * i + j)) (A (2 * i + 1) ^^^ w64 E (16 * i + (j + 8)))
+
+def mrgs (A : Nat → BitVec 64) (E j : Nat) (s : BitVec 64) : Nat → BitVec 64 :=
+    iter s fun i r => r + mrg A E j i
+
+@[mir_spec] theorem merge (w : Build) {m A q off n E s} (hf : Fresh m) (h : Buf m q off n E)
+    (h1 : 64 ≤ n) :
+    Rtn (P w) (fn% merge_accumulators) [arr 8 A, slc (some q) off n, u64 s] m
+        (u64 (av (mrgs A E 0 s 4))) := by
+  mir_enter
+  mir_to 2 6
+  mir_loop k from 0 to 4
+    slots 4 := u64 (mrgs A E 0 s k)
+    cells 8 := rng k 4
+  · mir_to 2 6
+    mir_next ih
+  mir_auto
+  mir_done
+  refine ⟨?_, by mir_frame, trivial⟩
+  mir_unname; rfl
+
+@[mir_spec] theorem window (w : Build) {m q off n E o} (hf : Fresh m) (h : Buf m q off n E)
+    (h1 : o + 64 ≤ n) :
+    Rtn (P w) (fn% secret_window) [slc (some q) off n, usz o] m
+        (.ptr (ptr (some q) (off + o))) := by
+  mir_enter
+  mir_auto
+  mir_done
+  exact ⟨rfl, by mir_frame, trivial⟩
+end
+
+end Xxh

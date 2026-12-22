@@ -1,0 +1,48 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Len1to3
+import Hash.Wide1to3
+import Hash.Swap
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 100000
+
+noncomputable section
+def flipSeed32 (s : BitVec 64) : BitVec 64 := s ^^^ (swap32 (s.setWidth 32)).setWidth 64 <<< 32
+
+/-- Low and high words for four to eight bytes. -/
+def p4to8 (D n E : Nat) (s : BitVec 64) : BitVec 64 × BitVec 64 :=
+  let y := wide (((w32 D 0).setWidth 64 ||| (w32 D (n - 4)).setWidth 64 <<< 32) ^^^
+      (w64 E 16 ^^^ w64 E 24) + flipSeed32 s)
+    (11400714785074694791 + BitVec.ofNat 64 (n * 4))
+  let hi := (y >>> 64).setWidth 64 + y.setWidth 64 <<< 1
+  let l0 := y.setWidth 64 ^^^ hi >>> 3
+  let l1 := (l0 ^^^ l0 >>> 35) * 11507291218515648293
+  (l1 ^^^ l1 >>> 28, av hi)
+
+/-- Low and high words for nine to sixteen bytes. -/
+def p9to16 (D n E : Nat) (s : BitVec 64) : BitVec 64 × BitVec 64 :=
+  let x := w64 D (n - 8)
+  let r := wide (w64 D 0 ^^^ x ^^^ (w64 E 32 ^^^ w64 E 40) - s) 11400714785074694791
+  let y := x ^^^ (w64 E 48 ^^^ w64 E 56) + s
+  let hi := (r >>> 64).setWidth 64 + y + (y &&& 4294967295) * (2246822519 - 1#64)
+  let r2 := wide (r.setWidth 64 + (BitVec.ofNat 64 n - 1#64) <<< 54 ^^^ swap64 hi)
+      14029467366897019727
+  (av (r2.setWidth 64), av ((r2 >>> 64).setWidth 64 + hi * 14029467366897019727))
+
+/-- The 128-bit value of a pair of words. -/
+def join128 (p : BitVec 64 × BitVec 64) : BitVec 128 := wideOf p.1 p.2
+end
+@[mir_spec] theorem hash128_4to8 (w : Build) {m p off n D q off' n' E} (s) (h : Buf m p off n D)
+    (h' : Buf m q off' n' E) (h1 : 4 ≤ n) (h2 : n ≤ 8) (h3 : 192 ≤ n') :
+    Ret (P w) (fn% hash128_4to8) [slc (some p) off n, slc (some q) off' n', u64 s] m
+        (u128 (join128 (p4to8 D n E s))) := by
+  mir_enter; mir_auto; mir_end; rfl
+
+end Xxh

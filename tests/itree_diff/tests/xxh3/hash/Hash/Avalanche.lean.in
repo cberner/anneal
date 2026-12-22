@@ -1,0 +1,30 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Call
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 100000
+
+@[mir_spec] theorem xorshift (w : Build) (x s : BitVec 64) (m) :
+    Ret (P w) (fn% xorshift) [u64 x, u64 s] m (u64 (x ^^^ (x >>> (s.toNat % 64)))) := by
+  mir_enter; mir_run; mir_end; rfl
+
+def av (x : BitVec 64) : BitVec 64 :=
+  let y := (x ^^^ (x >>> 37)) * 1609587791953885689#64
+  y ^^^ (y >>> 32)
+
+@[mir_spec] theorem avalanche (w : Build) (x : BitVec 64) (m) :
+    Ret (P w) (fn% xxh3_avalanche) [u64 x] m (u64 (av x)) := by
+  mir_enter; mir_run
+  mir_ret xorshift w _ _ _
+  mir_ret xorshift w _ _ _
+  mir_end
+  rfl
+
+end Xxh

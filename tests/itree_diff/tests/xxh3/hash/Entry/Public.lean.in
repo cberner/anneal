@@ -1,0 +1,66 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Plain
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! From contracts of the public functions to statements about every valid
+query. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- The selecting functions of a build have the entry and the signature of the
+captured ones. -/
+structure Selects (w : Build) : Prop where
+  enter64 : Enters (prog w (fn% hash64_with_seed)) (bodyOf w (fn% hash64_with_seed))
+  enter128 : Enters (prog w (fn% hash128_with_seed)) (bodyOf w (fn% hash128_with_seed))
+  valid64 : ∀ {q}, ValidEntryArgsV2 (body% hash64_with_seed) q →
+      ValidEntryArgsV2 (bodyOf w (fn% hash64_with_seed)) q
+  valid128 : ∀ {q}, ValidEntryArgsV2 (body% hash128_with_seed) q →
+      ValidEntryArgsV2 (bodyOf w (fn% hash128_with_seed)) q
+  returns64 : Trusted.MirSemantics.getElem? (bodyOf w (fn% hash64_with_seed)).locals 0 = some U64'
+  returns128 : Trusted.MirSemantics.getElem? (bodyOf w (fn% hash128_with_seed)).locals 0 = some
+      (.int .i128 false)
+
+/-- The value and the memory that a contract promises for the arguments of q. -/
+theorem query64 {w : Build} (hw : Selects w) {q : Query}
+    (hq : ValidEntryArgsV2 (body% hash64_with_seed) q)
+    (h : ∀ {p off}, In (entryMemoryWithCaller q.callerMem) p off (inputOf q).length
+        (Anneal.XXH3.littleEndian (inputOf q)) →
+      Rtn (P w) (fn% hash64_with_seed) [slc p off (inputOf q).length, u64 (seedOf q)]
+          (entryMemoryWithCaller q.callerMem) (hash64Of q)) :
+    ReturnsExactlyV2 (prog w (fn% hash64_with_seed)) q ⟨hash64Of q, q.callerMem⟩ := by
+  obtain ⟨p, off, e, hi⟩ := hash_args hq.1 hq.2.1 hq.2.2.1
+  have h := h hi
+  rw [← e] at h
+  exact h.exact rfl hw.enter64 (hw.valid64 hq) hw.returns64 (plain_u64 _)
+
+theorem query128 {w : Build} (hw : Selects w) {q : Query}
+    (hq : ValidEntryArgsV2 (body% hash128_with_seed) q)
+    (h : ∀ {p off}, In (entryMemoryWithCaller q.callerMem) p off (inputOf q).length
+        (Anneal.XXH3.littleEndian (inputOf q)) →
+      Rtn (P w) (fn% hash128_with_seed) [slc p off (inputOf q).length, u64 (seedOf q)]
+          (entryMemoryWithCaller q.callerMem) (hash128Of q)) :
+    ReturnsExactlyV2 (prog w (fn% hash128_with_seed)) q ⟨hash128Of q, q.callerMem⟩ := by
+  obtain ⟨p, off, e, hi⟩ := hash_args hq.1 hq.2.1 hq.2.2.1
+  have h := h hi
+  rw [← e] at h
+  exact h.exact rfl hw.enter128 (hw.valid128 hq) hw.returns128 (plain_u128 _)
+
+/-- Both public functions of a program return the reference hash of the bytes
+and the seed, for every valid query. The input is every byte slice that a caller
+may pass, of any length, offset and alignment. The memory of the caller stays as
+it was. -/
+def ReferenceHashes (p : Program) (hash64 hash128 : Body) : Prop :=
+  (∀ q, ValidEntryArgsV2 hash64 q → ReturnsExactlyV2 (entryProgForBody p (fn% hash64_with_seed)) q
+    ⟨u64 (Anneal.XXH3.XXH3_64bits_withSeed (inputOf q) (seedOf q)), q.callerMem⟩) ∧
+  (∀ q, ValidEntryArgsV2 hash128 q → ReturnsExactlyV2 (entryProgForBody p (fn% hash128_with_seed)) q
+    ⟨u128 (Anneal.XXH3.XXH3_128bits_withSeed (inputOf q) (seedOf q)), q.callerMem⟩)
+
+end Xxh

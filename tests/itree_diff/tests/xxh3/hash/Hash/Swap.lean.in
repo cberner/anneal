@@ -1,0 +1,42 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Op
+initialize Xxh.blockedRef.modify fun s => s.insert ``Trusted.MirSemantics.execIntTryFrom
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+
+@[mir_rule] theorem try_hi (p : BitVec 128) {l a b c ety} (h1 : enumAdmitted ety = true)
+    (h2 : natListBeq ety.discriminants [0, 1, 2, 3, 4, 5] = true) :
+    execIntTryFrom .i128 false .i64 false [(.int .i128 false, u128 (p >>> 64))]
+      (.adtEnum l [.struct_ a [.int .i64 false], .struct_ b [.struct_ c [.enum ety]]]) =
+      .ok (.adtVal 0 (.tuple [u64 ((p >>> 64).setWidth 64)])) := by
+  have hp : (p >>> 64).toNat < 18446744073709551616 := by
+    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]; have := p.isLt; omega
+  have t : ∀ q : BitVec 128, truncateBits .i128 q = q := fun q => by
+    have := truncateBits_ofNat_of_lt .i128 (n := q.toNat) q.isLt
+    rwa [BitVec.ofNat_toNat, BitVec.setWidth_eq] at this
+  rw [u128_def]
+  generalize hq : p >>> 64 = q at *
+  unfold execIntTryFrom
+  dsimp only
+  have w : (⟨.i128, false, q⟩ : ScalarVal).wf = true := decide_eq_true (t q)
+  have d : decodeScalar ⟨.i128, false, q⟩ = (q.toNat : Int) := by
+    change Int.ofNat (truncateBits .i128 q).toNat = _; rw [t]; rfl
+  have e1 : decide ((q.toNat : Int) < 0) = false := decide_eq_false (by omega)
+  have e2 : decide (unsignedMaxInt .i64 < (q.toNat : Int)) = false :=
+    decide_eq_false (by rw [show unsignedMaxInt .i64 = 18446744073709551615 from rfl]; omega)
+  rw [h1, h2, w, d]
+  have c := cast_u128_u64 q
+  rw [u128_def] at c
+  rw [c]
+  change (if decide ((q.toNat : Int) < 0) = true then _ else if decide (unsignedMaxInt .i64 <
+      (q.toNat : Int)) = true then _ else _) = _
+  rw [e1, e2]; rfl
+
+end Xxh

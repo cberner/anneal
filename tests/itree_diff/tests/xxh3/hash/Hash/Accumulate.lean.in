@@ -1,0 +1,64 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Scramble
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Accumulate one stripe. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+
+/-- The product of the halves of a keyed word. -/
+def half (x : BitVec 64) : BitVec 64 := (x &&& 4294967295#64) * (x >>> 32)
+def accs (A : Nat → BitVec 64) (D E : Nat) : Nat → Nat → BitVec 64
+  | 0 => A
+  | k + 1 =>
+    let B := accs A D E k
+    let B1 := upd B (k ^^^ 1) (B (k ^^^ 1) + w64 D (k * 8))
+    upd B1 k (B1 k + half (w64 D (k * 8) ^^^ w64 E (k * 8)))
+
+/-- One stripe added to the accumulators. -/
+def acc (A : Nat → BitVec 64) (D E : Nat) (i : Nat) : BitVec 64 :=
+  A i + w64 D (8 * (i ^^^ 1)) + half (w64 D (8 * i) ^^^ w64 E (8 * i))
+
+theorem right_comm (a b c : BitVec 64) : a + b + c = a + c + b := by
+  rw [BitVec.add_assoc, BitVec.add_comm b, BitVec.add_assoc]
+
+theorem accs_eq (A D E) : ∀ i < 8, accs A D E 8 i = acc A D E i
+  | 0, _ | 2, _ | 4, _ | 6, _ => by exact right_comm ..
+  | 1, _ | 3, _ | 5, _ | 7, _ => rfl
+  | n + 8, h => absurd h (by omega)
+
+@[mir_spec] theorem accumulate_generic (w : Build) {m c al A p o n D q off n' E} (hf : Fresh m)
+    (h : Cell m c al (wv 8 A)) (hal : 3 ≤ al)
+    (h' : Buf m p o n D) (h1 : 64 ≤ n) (hp : p ≠ c) (h'' : Buf m q off n' E) (h2 : 64 ≤ n')
+        (hq : q ≠ c) :
+    Wr (P w) (fn% accumulate_stripe_generic) [.ptr ⟨some c, .ofNat 0, .isize⟩,
+        (.ptr (ptr (some p) o)), (.ptr (ptr (some q) off))] m .unit [c] fun m' => Cell m' c al
+        (wv 8 (acc A D E)) := by
+  mir_enter
+  mir_to 3 6
+  mir_loop k from 0 to 8
+    writes [c]
+    cells 9 := rng k 8
+    keep m' => Cell m' c al (wv 8 (accs A D E k))
+  · have hx : k ^^^ 1 < 8 := Nat.xor_lt_two_pow (n := 3) (by omega) (by omega)
+    mir_to 3 6
+    mir_next ih
+    mir_unname; rfl
+  mir_auto
+  mir_done
+  refine ⟨rfl, by mir_frame, ?_⟩
+  mir_cell
+  exact wv_congr (accs_eq A D E)
+end
+
+end Xxh

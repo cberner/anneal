@@ -1,0 +1,382 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Eval
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 4000
+
+abbrev sc (w : IntWidth) (n : Nat) : Val := .scalar ⟨w, false, .ofNat 128 n⟩
+
+theorem bits_lt (w : IntWidth) : intWidthModulus w ≤ 2 ^ 128 := by cases w <;> decide
+theorem ofNat_toNat {w : IntWidth} {n : Nat} (h : n < intWidthModulus w) :
+    (BitVec.ofNat 128 n).toNat = n :=
+  Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le h (bits_lt w))
+
+theorem canon_lt {w : IntWidth} {n : Nat} (h : n < intWidthModulus w) :
+    (BitVec.ofNat 128 n).toNat < intWidthModulus w := by rw [ofNat_toNat h]; exact h
+
+theorem sc_check (w : IntWidth) {n : Nat} (h : n < intWidthModulus w) :
+    checkValV2 (sc w n) (.int w false) = true :=
+  checkVal_scalar_of_toNat_lt (canon_lt h)
+
+@[mir_rule] theorem check_u8 (x) : checkValV2 (u8 x) (.int .i8 false) = true := by
+  rw [u8_def]; exact sc_check .i8 x.isLt
+
+@[mir_rule] theorem check_u32 (x) : checkValV2 (u32 x) (.int .i32 false) = true := by
+  rw [u32_def]; exact sc_check .i32 x.isLt
+
+@[mir_rule] theorem check_u64 (x) : checkValV2 (u64 x) (.int .i64 false) = true := by
+  rw [u64_def]; exact sc_check .i64 x.isLt
+
+@[mir_rule] theorem check_usz {n} (h : n < 18446744073709551616) :
+    checkValV2 (usz n) (.int .isize false) = true := by rw [usz_def]; exact sc_check .isize h
+
+@[mir_rule] theorem check_u128 (x) : checkValV2 (u128 x) (.int .i128 false) = true := by
+  rw [u128_def]; exact checkVal_scalar_of_toNat_lt x.isLt
+
+theorem dec_sc {w : IntWidth} {n : Nat} (h : n < intWidthModulus w) :
+    decodeScalar ⟨w, false, .ofNat 128 n⟩ = Int.ofNat n := by
+  have := decodeScalar_unsigned_of_lt (w := w) (b := .ofNat 128 n) (canon_lt h)
+  rw [this, ofNat_toNat h]
+
+section Arith
+variable {w : IntWidth} {a b : Nat} (ha : a < intWidthModulus w) (hb : b < intWidthModulus w)
+include ha hb
+theorem sc_add : evalBinOp .add (sc w a) (sc w b) = .ok (sc w ((a + b) % intWidthModulus w)) := by
+  have := evalBinOp_add_unsigned_eq w (canon_lt ha) (canon_lt hb)
+  rw [ofNat_toNat ha, ofNat_toNat hb] at this; exact this
+
+theorem sc_sub : evalBinOp .sub (sc w a) (sc w b) =
+    .ok (sc w ((a + (intWidthModulus w - b)) % intWidthModulus w)) := by
+  have := evalBinOp_sub_unsigned_eq w (canon_lt ha) (canon_lt hb)
+  rw [ofNat_toNat ha, ofNat_toNat hb] at this; exact this
+
+theorem sc_mul : evalBinOp .mul (sc w a) (sc w b) = .ok (sc w ((a * b) % intWidthModulus w)) := by
+  have := evalBinOp_mul_unsigned_eq w (canon_lt ha) (canon_lt hb)
+  rw [ofNat_toNat ha, ofNat_toNat hb] at this; exact this
+omit ha hb in
+theorem trunc_sc (h : a < intWidthModulus w) : truncateBits w (.ofNat 128 a) = .ofNat 128 a :=
+  truncateBits_of_toNat_lt (canon_lt h)
+
+theorem sc_xor (h : Nat.xor a b < intWidthModulus w) :
+    evalBinOp .bitXor (sc w a) (sc w b) = .ok (sc w (Nat.xor a b)) := by
+  have := evalBinOp_bitXor_eq w false _ _ (canon_lt ha) (canon_lt hb)
+  rw [ofNat_toNat ha, ofNat_toNat hb, truncateBits_of_toNat_lt (canon_lt h)] at this; exact this
+
+theorem sc_and (h : Nat.land a b < intWidthModulus w) :
+    evalBinOp .bitAnd (sc w a) (sc w b) = .ok (sc w (Nat.land a b)) := by
+  have := evalBinOp_bitAnd_eq w false _ _ (canon_lt ha) (canon_lt hb)
+  rw [ofNat_toNat ha, ofNat_toNat hb, truncateBits_of_toNat_lt (canon_lt h)] at this; exact this
+
+theorem sc_or (h : Nat.lor a b < intWidthModulus w) :
+    evalBinOp .bitOr (sc w a) (sc w b) = .ok (sc w (Nat.lor a b)) := by
+  have := evalBinOp_bitOr_eq w false _ _ (canon_lt ha) (canon_lt hb)
+  rw [ofNat_toNat ha, ofNat_toNat hb, truncateBits_of_toNat_lt (canon_lt h)] at this; exact this
+
+theorem sc_lt : evalBinOp .lt (sc w a) (sc w b) = .ok (.bool (Nat.blt a b)) := by
+  rw [(evalBinOp_cmp_eq w false _ _).2.2.1, dec_sc ha, dec_sc hb]
+  congr 2; apply Bool.eq_iff_iff.mpr; simp [Nat.blt, Int.ofNat_lt]; exact Iff.rfl
+
+theorem sc_le : evalBinOp .le (sc w a) (sc w b) = .ok (.bool (Nat.ble a b)) := by
+  rw [(evalBinOp_cmp_eq w false _ _).2.2.2.1, dec_sc ha, dec_sc hb]
+  congr 2; apply Bool.eq_iff_iff.mpr; simp [Int.ofNat_le]
+
+theorem sc_gt : evalBinOp .gt (sc w a) (sc w b) = .ok (.bool (Nat.blt b a)) := by
+  rw [(evalBinOp_cmp_eq w false _ _).2.2.2.2.1, dec_sc ha, dec_sc hb]
+  congr 2; apply Bool.eq_iff_iff.mpr; simp [Nat.blt, Int.ofNat_lt]; exact Iff.rfl
+
+theorem sc_ge : evalBinOp .ge (sc w a) (sc w b) = .ok (.bool (Nat.ble b a)) := by
+  rw [(evalBinOp_cmp_eq w false _ _).2.2.2.2.2, dec_sc ha, dec_sc hb]
+  congr 2; apply Bool.eq_iff_iff.mpr; simp [Int.ofNat_le]
+
+theorem sc_eq : evalBinOp .eq (sc w a) (sc w b) = .ok (.bool (Nat.beq a b)) := by
+  rw [(evalBinOp_cmp_eq w false _ _).1, dec_sc ha, dec_sc hb]
+  congr 2; apply Bool.eq_iff_iff.mpr; simp; omega
+
+theorem sc_ne : evalBinOp .ne (sc w a) (sc w b) = .ok (.bool (!Nat.beq a b)) := by
+  rw [(evalBinOp_cmp_eq w false _ _).2.1, dec_sc ha, dec_sc hb]
+  congr 2; cases h : Nat.beq a b with
+  | true => cases Nat.eq_of_beq_eq_true h; simp
+  | false => have := Nat.ne_of_beq_eq_false h; simp; omega
+
+end Arith
+
+theorem sc_div {w : IntWidth} {a b : Nat} (ha : a < intWidthModulus w)
+    (hb : b < intWidthModulus w) (h0 : 0 < b) :
+    evalBinOp .div (sc w a) (sc w b) = .ok (sc w (a / b)) := by
+  have hq : a / b < intWidthModulus w := Nat.lt_of_le_of_lt (Nat.div_le_self a b) ha
+  have hNe : (Int.ofNat b == 0) = false := by simp; omega
+  have hg : (!(IntWidth.beq w w && (false == false))) = false := by cases w <;> rfl
+  have e : (a : Nat).div b = a / b := rfl
+  dsimp only [evalBinOp]
+  rw [ite_bool_false (b := BinOp.div.isShift) rfl, ite_bool_false hg,
+    decodeScalar_unsigned_of_lt (canon_lt ha), decodeScalar_unsigned_of_lt (canon_lt hb),
+    ofNat_toNat ha, ofNat_toNat hb]
+  dsimp only [evalArithOp, intTdiv]
+  rw [ite_bool_false (b := (true && _)) (by rw [hNe]; rfl),
+      ite_bool_false (b := (false && true && _)) rfl,
+    truncateScalar_unsigned_eq]
+  dsimp only
+  rw [ite_bool_false (b := (_ && BinOp.div.isUnchecked)) (Bool.and_false _),
+    ite_bool_false (b := BinOp.div.isOverflowing) rfl]
+  congr 3
+  apply bitVec_eq_of_toNat_eq
+  rw [truncateBits_bvOfInt_ofNat_toNat, e, ofNat_toNat hq]
+  exact Nat.mod_eq_of_lt hq
+
+theorem sc_shl {w v : IntWidth} {s : Bool} {a k : Nat} (ha : a < intWidthModulus w)
+    (hk : decodeScalar ⟨v, s, .ofNat 128 k⟩ = Int.ofNat k) (hk' : k < 2 ^ 128) :
+    evalBinOp .shl (sc w a) (.scalar ⟨v, s, .ofNat 128 k⟩) =
+      .ok (sc w (Nat.shiftLeft a (k % w.bitWidth) % intWidthModulus w)) := by
+  have hk'' : (BitVec.ofNat 128 k).toNat = k := Nat.mod_eq_of_lt hk'
+  have := evalBinOp_shl_unsigned_of_decode_eq w v s (canon_lt ha) (b₂ := .ofNat 128 k)
+    (by rw [hk'']; exact hk)
+  rw [ofNat_toNat ha, hk''] at this; exact this
+
+theorem sc_shr {w v : IntWidth} {s : Bool} {a k : Nat} (ha : a < intWidthModulus w)
+    (hk : decodeScalar ⟨v, s, .ofNat 128 k⟩ = Int.ofNat k) (hk' : k < 2 ^ 128) :
+    evalBinOp .shr (sc w a) (.scalar ⟨v, s, .ofNat 128 k⟩) =
+      .ok (sc w (Nat.shiftRight a (k % w.bitWidth))) := by
+  have hk'' : (BitVec.ofNat 128 k).toNat = k := Nat.mod_eq_of_lt hk'
+  have := evalBinOp_shr_unsigned_of_decode_eq w v s (canon_lt ha) (b₂ := .ofNat 128 k)
+    (by rw [hk'']; exact hk)
+  rw [ofNat_toNat ha, hk''] at this; exact this
+
+theorem num64 {n : Nat} (x : BitVec 64) (h : n = x.toNat) : sc .i64 n = u64 x := by
+  subst h; exact (u64_def x).symm
+
+theorem num32 {n : Nat} (x : BitVec 32) (h : n = x.toNat) : sc .i32 n = u32 x := by
+  subst h; exact (u32_def x).symm
+
+theorem num128 {n : Nat} (x : BitVec 128) (h : n = x.toNat) : sc .i128 n = u128 x := by
+  subst h; rw [u128_def]; unfold sc; congr 2; exact BitVec.eq_of_toNat_eq (Nat.mod_eq_of_lt x.isLt)
+
+theorem u64_sc (x : BitVec 64) : u64 x = sc .i64 x.toNat := u64_def x
+theorem u32_sc (x : BitVec 32) : u32 x = sc .i32 x.toNat := u32_def x
+theorem u8_sc (x : BitVec 8) : u8 x = sc .i8 x.toNat := u8_def x
+theorem usz_sc (n : Nat) : usz n = sc .isize n := usz_def n
+theorem u128_sc (x : BitVec 128) : u128 x = sc .i128 x.toNat := (num128 x rfl).symm
+
+section U64
+variable (x y : BitVec 64)
+@[mir_rule] theorem u64_xor : evalBinOp .bitXor (u64 x) (u64 y) = .ok (u64 (x ^^^ y)) := by
+  rw [u64_sc, u64_sc]
+  exact (sc_xor (w := .i64) (a := x.toNat) (b := y.toNat) x.isLt y.isLt (x ^^^ y).isLt).trans
+      (congrArg Except.ok (num64 _ rfl))
+
+@[mir_rule] theorem u64_and : evalBinOp .bitAnd (u64 x) (u64 y) = .ok (u64 (x &&& y)) := by
+  rw [u64_sc, u64_sc]
+  exact (sc_and (w := .i64) (a := x.toNat) (b := y.toNat) x.isLt y.isLt (x &&& y).isLt).trans
+      (congrArg Except.ok (num64 _ rfl))
+
+@[mir_rule] theorem u64_or : evalBinOp .bitOr (u64 x) (u64 y) = .ok (u64 (x ||| y)) := by
+  rw [u64_sc, u64_sc]
+  exact (sc_or (w := .i64) (a := x.toNat) (b := y.toNat) x.isLt y.isLt (x ||| y).isLt).trans
+      (congrArg Except.ok (num64 _ rfl))
+
+@[mir_rule] theorem u64_add : evalBinOp .add (u64 x) (u64 y) = .ok (u64 (x + y)) := by
+  rw [u64_sc, u64_sc]
+  exact (sc_add x.isLt y.isLt).trans (congrArg Except.ok (num64 _ rfl))
+
+@[mir_rule] theorem u64_mul : evalBinOp .mul (u64 x) (u64 y) = .ok (u64 (x * y)) := by
+  rw [u64_sc, u64_sc]
+  exact (sc_mul x.isLt y.isLt).trans (congrArg Except.ok (num64 _ rfl))
+
+@[mir_rule] theorem u64_sub : evalBinOp .sub (u64 x) (u64 y) = .ok (u64 (x - y)) := by
+  rw [u64_sc x, u64_sc y]
+  refine (sc_sub x.isLt y.isLt).trans (congrArg Except.ok (num64 _ ?_))
+  rw [BitVec.toNat_sub, Nat.add_comm]; rfl
+
+@[mir_rule] theorem u64_shr : evalBinOp .shr (u64 x) (u64 y) = .ok
+    (u64 (x >>> (y.toNat % 64))) := by
+  rw [u64_sc x, u64_sc y]
+  exact (sc_shr x.isLt (dec_sc (w := .i64) y.isLt) (Nat.lt_trans y.isLt (by decide))).trans
+    (congrArg Except.ok (num64 _ (by rw [BitVec.toNat_ushiftRight]; rfl)))
+
+@[mir_rule] theorem u64_shl : evalBinOp .shl (u64 x) (u64 y) = .ok
+    (u64 (x <<< (y.toNat % 64))) := by
+  rw [u64_sc x, u64_sc y]
+  exact (sc_shl x.isLt (dec_sc (w := .i64) y.isLt) (Nat.lt_trans y.isLt (by decide))).trans
+    (congrArg Except.ok (num64 _ (by rw [BitVec.toNat_shiftLeft]; rfl)))
+
+theorem dec_i32 {k : BitVec 32} (h : k.toNat < 2147483648) :
+    decodeScalar ⟨.i32, true, .ofNat 128 k.toNat⟩ = Int.ofNat k.toNat := by
+  have e : (BitVec.ofNat 128 k.toNat).toNat = k.toNat := ofNat_toNat (w := .i32) k.isLt
+  have := decodeScalar_signed_of_lt_half (w := .i32) (b := .ofNat 128 k.toNat) (by rw [e]; exact h)
+  rw [this, e]
+
+@[mir_rule] theorem u64_shr_i32 {k : BitVec 32} (h : k.toNat < 2147483648) :
+    evalBinOp .shr (u64 x) (i32 k) = .ok (u64 (x >>> (k.toNat % 64))) := by
+  rw [u64_sc, i32_def]
+  exact (sc_shr x.isLt (dec_i32 h) (Nat.lt_trans k.isLt (by decide))).trans
+    (congrArg Except.ok (num64 _ (by rw [BitVec.toNat_ushiftRight]; rfl)))
+
+@[mir_rule] theorem u64_shl_i32 {k : BitVec 32} (h : k.toNat < 2147483648) :
+    evalBinOp .shl (u64 x) (i32 k) = .ok (u64 (x <<< (k.toNat % 64))) := by
+  rw [u64_sc, i32_def]
+  exact (sc_shl x.isLt (dec_i32 h) (Nat.lt_trans k.isLt (by decide))).trans
+    (congrArg Except.ok (num64 _ (by rw [BitVec.toNat_shiftLeft]; rfl)))
+
+end U64
+section U32
+variable (x y : BitVec 32)
+@[mir_rule] theorem u32_xor : evalBinOp .bitXor (u32 x) (u32 y) = .ok (u32 (x ^^^ y)) := by
+  rw [u32_sc, u32_sc]
+  exact (sc_xor (w := .i32) (a := x.toNat) (b := y.toNat) x.isLt y.isLt (x ^^^ y).isLt).trans
+      (congrArg Except.ok (num32 _ rfl))
+
+@[mir_rule] theorem u32_or : evalBinOp .bitOr (u32 x) (u32 y) = .ok (u32 (x ||| y)) := by
+  rw [u32_sc, u32_sc]
+  exact (sc_or (w := .i32) (a := x.toNat) (b := y.toNat) x.isLt y.isLt (x ||| y).isLt).trans
+      (congrArg Except.ok (num32 _ rfl))
+
+@[mir_rule] theorem u32_shl_i32 {k : BitVec 32} (h : k.toNat < 2147483648) :
+    evalBinOp .shl (u32 x) (i32 k) = .ok (u32 (x <<< (k.toNat % 32))) := by
+  rw [u32_sc, i32_def]
+  exact (sc_shl x.isLt (dec_i32 h) (Nat.lt_trans k.isLt (by decide))).trans
+    (congrArg Except.ok (num32 _ (by rw [BitVec.toNat_shiftLeft]; rfl)))
+
+end U32
+section U128
+variable (x y : BitVec 128)
+@[mir_rule] theorem u128_xor : evalBinOp .bitXor (u128 x) (u128 y) = .ok (u128 (x ^^^ y)) := by
+  rw [u128_sc, u128_sc]
+  exact (sc_xor (w := .i128) (a := x.toNat) (b := y.toNat) x.isLt y.isLt (x ^^^ y).isLt).trans
+      (congrArg Except.ok (num128 _ rfl))
+
+@[mir_rule] theorem u128_or : evalBinOp .bitOr (u128 x) (u128 y) = .ok (u128 (x ||| y)) := by
+  rw [u128_sc, u128_sc]
+  exact (sc_or (w := .i128) (a := x.toNat) (b := y.toNat) x.isLt y.isLt (x ||| y).isLt).trans
+      (congrArg Except.ok (num128 _ rfl))
+
+@[mir_rule] theorem u128_mul : evalBinOp .mul (u128 x) (u128 y) = .ok (u128 (x * y)) := by
+  rw [u128_sc, u128_sc]
+  exact (sc_mul x.isLt y.isLt).trans (congrArg Except.ok (num128 _ rfl))
+
+@[mir_rule] theorem u128_add : evalBinOp .add (u128 x) (u128 y) = .ok (u128 (x + y)) := by
+  rw [u128_sc, u128_sc]
+  exact (sc_add x.isLt y.isLt).trans (congrArg Except.ok (num128 _ rfl))
+
+@[mir_rule] theorem u128_shr_i32 {k : BitVec 32} (h : k.toNat < 2147483648) :
+    evalBinOp .shr (u128 x) (i32 k) = .ok (u128 (x >>> (k.toNat % 128))) := by
+  rw [u128_sc, i32_def]
+  exact (sc_shr x.isLt (dec_i32 h) (Nat.lt_trans k.isLt (by decide))).trans
+    (congrArg Except.ok (num128 _ (by rw [BitVec.toNat_ushiftRight]; rfl)))
+
+@[mir_rule] theorem u128_shl_i32 {k : BitVec 32} (h : k.toNat < 2147483648) :
+    evalBinOp .shl (u128 x) (i32 k) = .ok (u128 (x <<< (k.toNat % 128))) := by
+  rw [u128_sc, i32_def]
+  exact (sc_shl x.isLt (dec_i32 h) (Nat.lt_trans k.isLt (by decide))).trans
+    (congrArg Except.ok (num128 _ (by rw [BitVec.toNat_shiftLeft]; rfl)))
+
+end U128
+
+section Usize
+variable {a b : Nat} (ha : a < 18446744073709551616) (hb : b < 18446744073709551616)
+include ha hb
+@[mir_rule] theorem usz_add (h : a + b < 18446744073709551616) :
+    evalBinOp .add (usz a) (usz b) = .ok (usz (a + b)) := by
+  rw [usz_sc, usz_sc, usz_sc]
+  exact (sc_add (w := .isize) ha hb).trans
+      (by rw [show (a+b) % intWidthModulus .isize = a + b from Nat.mod_eq_of_lt h])
+
+@[mir_rule] theorem usz_mul (h : a * b < 18446744073709551616) :
+    evalBinOp .mul (usz a) (usz b) = .ok (usz (a * b)) := by
+  rw [usz_sc, usz_sc, usz_sc]
+  exact (sc_mul (w := .isize) ha hb).trans
+      (by rw [show (a*b) % intWidthModulus .isize = a * b from Nat.mod_eq_of_lt h])
+
+@[mir_rule] theorem usz_sub (h : b ≤ a) :
+    evalBinOp .sub (usz a) (usz b) = .ok (usz (a - b)) := by
+  rw [usz_sc, usz_sc, usz_sc]
+  exact (sc_sub (w := .isize) ha hb).trans (by
+    rw [show (a + (intWidthModulus .isize - b)) % intWidthModulus .isize = a - b from ?_]
+    change (a + (18446744073709551616 - b)) % 18446744073709551616 = a - b
+    omega)
+
+@[mir_rule] theorem usz_div (h : 0 < b) :
+    evalBinOp .div (usz a) (usz b) = .ok (usz (a / b)) := by
+  rw [usz_sc, usz_sc, usz_sc]; exact sc_div (w := .isize) ha hb h
+
+@[mir_rule] theorem usz_lt : evalBinOp .lt (usz a) (usz b) = .ok (.bool (Nat.blt a b)) := by
+  rw [usz_sc, usz_sc]; exact sc_lt (w := .isize) ha hb
+
+@[mir_rule] theorem usz_le : evalBinOp .le (usz a) (usz b) = .ok (.bool (Nat.ble a b)) := by
+  rw [usz_sc, usz_sc]; exact sc_le (w := .isize) ha hb
+
+@[mir_rule] theorem usz_gt : evalBinOp .gt (usz a) (usz b) = .ok (.bool (Nat.blt b a)) := by
+  rw [usz_sc, usz_sc]; exact sc_gt (w := .isize) ha hb
+
+@[mir_rule] theorem usz_ge : evalBinOp .ge (usz a) (usz b) = .ok (.bool (Nat.ble b a)) := by
+  rw [usz_sc, usz_sc]; exact sc_ge (w := .isize) ha hb
+
+@[mir_rule] theorem usz_eq : evalBinOp .eq (usz a) (usz b) = .ok (.bool (Nat.beq a b)) := by
+  rw [usz_sc, usz_sc]; exact sc_eq (w := .isize) ha hb
+
+@[mir_rule] theorem usz_ne : evalBinOp .ne (usz a) (usz b) = .ok (.bool (!Nat.beq a b)) := by
+  rw [usz_sc, usz_sc]; exact sc_ne (w := .isize) ha hb
+
+end Usize
+
+theorem sc_cast (w v : IntWidth) (n : Nat) (h : n < intWidthModulus w) :
+    evalIntToIntCast (sc w n) (.int v false) = .ok (sc v (n % intWidthModulus v)) := by
+  have := evalIntToIntCast_unsigned w v false (.ofNat 128 n)
+  rw [ofNat_toNat h, show Nat.mod n (intWidthModulus w) = n from Nat.mod_eq_of_lt h] at this
+  exact this
+
+@[mir_rule] theorem cast_u8_u32 (x : BitVec 8) :
+    evalIntToIntCast (u8 x) (.int .i32 false) = .ok (u32 (x.setWidth 32)) := by
+  rw [u8_sc]
+  exact (sc_cast .i8 .i32 _ x.isLt).trans
+      (congrArg Except.ok (num32 _ (by rw [BitVec.toNat_setWidth]; rfl)))
+
+@[mir_rule] theorem cast_u8_u64 (x : BitVec 8) :
+    evalIntToIntCast (u8 x) (.int .i64 false) = .ok (u64 (x.setWidth 64)) := by
+  rw [u8_sc]
+  exact (sc_cast .i8 .i64 _ x.isLt).trans
+      (congrArg Except.ok (num64 _ (by rw [BitVec.toNat_setWidth]; rfl)))
+
+@[mir_rule] theorem cast_u32_u64 (x : BitVec 32) :
+    evalIntToIntCast (u32 x) (.int .i64 false) = .ok (u64 (x.setWidth 64)) := by
+  rw [u32_sc]
+  exact (sc_cast .i32 .i64 _ x.isLt).trans
+      (congrArg Except.ok (num64 _ (by rw [BitVec.toNat_setWidth]; rfl)))
+
+@[mir_rule] theorem cast_u64_u32 (x : BitVec 64) :
+    evalIntToIntCast (u64 x) (.int .i32 false) = .ok (u32 (x.setWidth 32)) := by
+  rw [u64_sc]
+  exact (sc_cast .i64 .i32 _ x.isLt).trans
+      (congrArg Except.ok (num32 _ (by rw [BitVec.toNat_setWidth]; rfl)))
+
+@[mir_rule] theorem cast_u64_u128 (x : BitVec 64) :
+    evalIntToIntCast (u64 x) (.int .i128 false) = .ok (u128 (x.setWidth 128)) := by
+  rw [u64_sc]
+  exact (sc_cast .i64 .i128 _ x.isLt).trans
+      (congrArg Except.ok (num128 _ (by rw [BitVec.toNat_setWidth]; rfl)))
+
+@[mir_rule] theorem cast_u128_u64 (x : BitVec 128) :
+    evalIntToIntCast (u128 x) (.int .i64 false) = .ok (u64 (x.setWidth 64)) := by
+  rw [u128_sc]
+  exact (sc_cast .i128 .i64 _ x.isLt).trans
+      (congrArg Except.ok (num64 _ (by rw [BitVec.toNat_setWidth]; rfl)))
+
+@[mir_rule] theorem cast_usz_u64 {n : Nat} (h : n < 18446744073709551616) :
+    evalIntToIntCast (usz n) (.int .i64 false) = .ok (u64 (.ofNat 64 n)) := by
+  rw [usz_sc]
+  exact (sc_cast .isize .i64 n h).trans (congrArg Except.ok (num64 _ rfl))
+
+@[mir_rule] theorem cast_usz_u32 {n : Nat} (h : n < 18446744073709551616) :
+    evalIntToIntCast (usz n) (.int .i32 false) = .ok (u32 (.ofNat 32 n)) := by
+  rw [usz_sc]
+  exact (sc_cast .isize .i32 n h).trans (congrArg Except.ok (num32 _ rfl))
+
+@[mir_rule] theorem check_i32 (x) : checkValV2 (i32 x) (.int .i32 true) = true := by
+  rw [i32_def]; exact checkVal_scalar_of_toNat_lt (canon_lt (w := .i32) x.isLt)
+
+end Xxh

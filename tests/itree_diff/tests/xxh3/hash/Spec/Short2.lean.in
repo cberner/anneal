@@ -1,0 +1,130 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Spec.Short
+import Hash.Wide1to3
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Small inputs: the captured results are the reference results. -/
+namespace Xxh
+set_option maxRecDepth 100000
+open Anneal.XXH3 (add sub mul low low32 read64 read32 byte swap rounds join secret small64 small128
+    combine modifiedSeed flip32 avalanche64 foldProduct rotate xorShift)
+
+attribute [local irreducible] secret read64 read32 byte swap rol64 rol32 swap64 swap32 w64 w32 w8
+    fold av xav
+
+theorem n_flipSeed (s : BitVec 64) : (flipSeed s).toNat = modifiedSeed s.toNat := by
+  unfold flipSeed modifiedSeed
+  rw [n_xor, n_hi32, n_swap32, n_low32]
+  exact congrArg (fun z => Nat.xor s.toNat (Nat.shiftLeft z 32)) (swap_low 4 _ 32 (by decide))
+
+theorem nat64 {n : Nat} (h : n < 2 ^ 64) : (BitVec.ofNat 64 n).toNat = n := Nat.mod_eq_of_lt h
+theorem xc (x y : Nat) : Nat.xor x y = Nat.xor y x := Nat.xor_comm x y
+theorem xa (x y z : Nat) : Nat.xor (Nat.xor x y) z = Nat.xor x (Nat.xor y z) := Nat.xor_assoc x y z
+theorem low_add (x y : Nat) : low (low x + y) = low (x + y) := Nat.mod_add_mod ..
+theorem low_add3 (x y z : Nat) : low (low x + y + z) = low (x + y + z) := by
+  rw [Nat.add_assoc, low_add, Nat.add_assoc]
+
+theorem n_rrm (x n : BitVec 64) (hn : n.toNat ≤ 8) : (rrm x n).toNat =
+    xorShift (mul (Nat.xor (mul (Nat.xor (Nat.xor x.toNat (rotate x.toNat 49)) (rotate x.toNat 24))
+        Anneal.XXH3.mx2)
+      (Nat.shiftRight (mul (Nat.xor (Nat.xor x.toNat (rotate x.toNat 49)) (rotate x.toNat 24))
+          Anneal.XXH3.mx2) 35 + n.toNat))
+      Anneal.XXH3.mx2) 28 := by
+  unfold rrm
+  have h : ∀ z : BitVec 64, (z >>> 35 + n).toNat = Nat.shiftRight z.toNat 35 + n.toNat := by
+    intro z
+    have hz := z.isLt
+    rw [n_add, n_shr]
+    refine Nat.mod_eq_of_lt ?_
+    change z.toNat >>> 35 + n.toNat < 2 ^ 64
+    rw [Nat.shiftRight_eq_div_pow]; omega
+  have r1 := n_rol64 x (k := 49) (by decide) (by decide)
+  have r2 := n_rol64 x (k := 24) (by decide) (by decide)
+  dsimp only
+  rw [n_xs, n_mul, n_xor, h, n_mul, n_xor, n_xor, r1, r2, xa]; rfl
+
+section
+variable {n : Nat}
+theorem not0 (h : 1 ≤ n) : ¬ Nat.beq n 0 = true :=
+    fun h' => by have := Nat.eq_of_beq_eq_true h'; omega
+
+theorem notLe {k} (h : k < n) : ¬ Nat.ble n k = true :=
+    fun h' => by have := Nat.le_of_ble_eq_true h'; omega
+
+theorem isLe {k} (h : n ≤ k) : Nat.ble n k = true := Nat.ble_eq_true_of_le h
+end
+
+theorem shiftLeft_lt {x k b} (h : x < 2 ^ b) : x <<< k < 2 ^ (b + k) := by
+  rw [Nat.shiftLeft_eq, Nat.pow_add]; exact Nat.mul_lt_mul_of_pos_right h (Nat.two_pow_pos k)
+
+theorem orPerm (a b c d : Nat) : a ||| b ||| c ||| d = ((c ||| d) ||| a) ||| b := by ac_rfl
+theorem combineBits {x z y n : Nat} (hx : x < 256) (hy : y < 256) (hn : n ≤ 3) :
+    x <<< 16 ||| z <<< 24 ||| y ||| n <<< 8 =
+        y + 256 * n + Nat.shiftLeft x 16 + Nat.shiftLeft z 24 := by
+  have e : x <<< 16 ||| z <<< 24 ||| y ||| n <<< 8 = ((y ||| n <<< 8) ||| x <<< 16) ||| z <<< 24 :=
+      orPerm ..
+  have e8 : n <<< 8 = n * 256 := Nat.shiftLeft_eq n 8
+  have e16 : x <<< 16 = x * 65536 := Nat.shiftLeft_eq x 16
+  have l1 : y + n <<< 8 < 65536 := by rw [e8]; clear e e8 e16; omega
+  have l2 : y + n <<< 8 + x <<< 16 < 16777216 := by rw [e8, e16]; clear e e8 e16 l1; omega
+  rw [e, or_add (k := 8) hy, or_add (k := 16) l1, or_add (k := 24) l2, e8, Nat.mul_comm n]
+  rfl
+
+theorem word1to3_nat (D n : Nat) (h1 : 1 ≤ n) (h3 : n ≤ 3) :
+    (word1to3 D n).toNat = combine n D := by
+  unfold word1to3 combine
+  have ext : ∀ b : BitVec 8, (b.setWidth 32).toNat = b.toNat := fun b => by
+    rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (Nat.lt_trans b.isLt (by decide))]
+  have sh : ∀ (b : BitVec 32) k, b.toNat < 256 → k ≤ 24 → (b <<< k).toNat = b.toNat <<< k :=
+      fun b k hb hk => by
+    rw [BitVec.toNat_shiftLeft]
+    exact Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (shiftLeft_lt (b := 8) hb)
+        (Nat.pow_le_pow_right (by decide) (by omega)))
+  have b0 := byte_lt D 0; have b1 := byte_lt D (n >>> 1); have b2 := byte_lt D (n - 1)
+  have hn : (BitVec.ofNat 32 n).toNat = n := Nat.mod_eq_of_lt (by omega)
+  rw [BitVec.toNat_or, BitVec.toNat_or, BitVec.toNat_or, sh _ 16 (by rw [ext, n_w8]; exact b0)
+      (by decide),
+    sh _ 24 (by rw [ext, n_w8]; exact b1) (by decide), sh _ 8 (by rw [hn]; omega) (by decide), ext,
+        ext, ext, hn, n_w8, n_w8, n_w8,
+    show n >>> 1 = Nat.div n 2 from Nat.shiftRight_eq_div_pow n 1]
+  exact combineBits b0 b2 h3
+
+theorem spec_h0 (s) : (h0 secret s).toNat = small64 0 0 s.toNat := by
+  unfold h0; rw [n_xav, n_xor, n_xor, n_w64, n_w64, small64,
+      ite_eq_left (show Nat.beq 0 0 = true from rfl), xa]; rfl
+
+theorem spec_h1to3 (D n s) (h1 : 1 ≤ n) (h3 : n ≤ 3) :
+    (h1to3 D n secret s).toNat = small64 n D s.toNat := by
+  unfold h1to3 small64
+  rw [ite_eq_right (not0 h1), ite_eq_left (isLe h3)]
+  simp only [n_xav, n_xor, n_add, n_ext32, n_w32, word1to3_nat D n h1 h3]
+  rfl
+
+theorem spec_h4to8 (D n s) (h1 : 4 ≤ n) (h3 : n ≤ 8) :
+    (h4to8 D n secret s).toNat = small64 n D s.toNat := by
+  unfold h4to8 small64
+  rw [ite_eq_right (not0 (by omega)), ite_eq_right (notLe h1), ite_eq_left (isLe h3),
+      n_rrm _ _ (by rw [nat64 (by omega)]; exact h3)]
+  simp only [n_xor, n_sub, n_flipSeed, n_pair, n_w64, n_w32, nat64 (show n < 2 ^ 64 by omega)]
+  rw [xc (read32 D (n - 4) + _)]
+  rfl
+
+theorem spec_h9to16 (D n s) (h1 : 9 ≤ n) (h3 : n ≤ 16) :
+    (h9to16 D n secret s).toNat = small64 n D s.toNat := by
+  unfold h9to16 small64
+  rw [ite_eq_right (not0 (by omega)), ite_eq_right (notLe (by omega)), ite_eq_right (notLe h1)]
+  dsimp only
+  simp only [n_av, n_add, n_swap64, n_fold, n_sub, n_xor, n_w64, nat64 (show n < 2 ^ 64 by omega)]
+  rw [xc (read64 D 0), xc (read64 D (n - 8))]
+  unfold add
+  rw [low_add, low_add3]
+  rfl
+
+end Xxh

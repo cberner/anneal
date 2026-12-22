@@ -1,0 +1,100 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Loop
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Iterator receivers in private cells. -/
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+theorem Codec.valid {m ty v b c al} (C : Codec ty v b) (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩)
+    (h1 : refValidInMem m .mut ty (.ptr ⟨some c, 0, .isize⟩) = V2Memory.Internal.refPtrBody m .mut
+        ty ⟨some c, 0, .isize⟩)
+    (h2 : (!isSupportedV2PointeeTy ty && !(isIteratorReceiverV2 ty || isOwnedDataTyV2 ty)) = false)
+    (h3 : tyContainsUnsafeCellOrAtomic ty = false)
+        (hr : recOwnedValidFromV2 m true [c] ty v = .ok ()) :
+    refValidInMem m .mut ty (.ptr ⟨some c, 0, .isize⟩) = .ok () := by
+  obtain ⟨k, hl, hk⟩ := C.lay
+  rw [h1]
+  unfold V2Memory.Internal.refPtrBody
+  rw [h2, hl]
+  dsimp only
+  rw [e]
+  dsimp only
+  rw [show isInBounds ⟨c, al, .mut, b, true⟩ (0 : UInt64).toNat b.length = true from
+      Nat.ble_eq_true_of_le (by change 0 + b.length ≤ b.length; omega),
+    show isAligned ⟨c, al, .mut, b, true⟩ (0 : UInt64).toNat k = true from by
+      unfold isAligned; rw [show Nat.ble k al = true from Nat.ble_eq_true_of_le (by omega),
+          show Nat.mod (0 : UInt64).toNat (Nat.pow 2 k) = 0 from Nat.zero_mod _]; rfl,
+    h3, show Nat.blt 0 b.length = true from Nat.ble_eq_true_of_le C.pos]
+  change (match decodeValV2 profileV2TargetEndian ty ((b.drop 0).take b.length) with
+    | .ok (some v) => recOwnedValidFromV2 m true [c] ty v
+    | .ok none => .error .undefined
+    | .error k => .error k) = _
+  rw [List.drop_zero, List.take_length, C.dec]
+  exact hr
+
+theorem Codec.take {m ty v b c al} (C : Codec ty v b) (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩) {lay}
+        (hl : layoutOfTyV2 ty = some lay) :
+    loadMutSwapEndpointV2 m ty lay ⟨some c, 0, .isize⟩ = .ok (some ⟨c, 0⟩, v) := by
+  obtain ⟨k, hl', hk⟩ := C.lay
+  obtain rfl : lay = ⟨b.length, k⟩ := by rw [hl] at hl'; exact Option.some.inj hl'
+  have hp := C.pos
+  unfold loadMutSwapEndpointV2
+  dsimp only
+  rw [e]
+  dsimp only
+  rw [show Nat.blt 0 b.length = true from Nat.ble_eq_true_of_le hp]
+  change (match loadIndirectV2 m ty ⟨c, 0⟩ with
+      | .error k => .error k
+      | .ok none => .error .undefined
+      | .ok (some v) => .ok (some ⟨c, 0⟩, v) : Except FaultKind (Option MemPlace × Val)) = _
+  rw [C.load hal e]
+
+/-- One successful poll of an iterator in a private cell. -/
+theorem Codec.next {m ty v b c al step store item v' m'} (C : Codec ty v b) (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩)
+    (hv : refValidInMem m .mut ty (.ptr ⟨some c, 0, .isize⟩) = .ok ())
+    (hs : step v = .ok (.optionVal (some item), v')) (hm : store ⟨c, 0⟩ v' = .ok m') :
+    execIteratorNext m ty ⟨some c, 0, .isize⟩ step store = .ok (.optionVal (some item), m') := by
+  obtain ⟨k, hl, hk⟩ := C.lay
+  unfold execIteratorNext
+  rw [hv, hl]
+  dsimp only
+  rw [C.take hal e hl]
+  dsimp only
+  rw [hs]
+  dsimp only
+  rw [hm]
+
+theorem Codec.stop {m ty v b c al step store v'} (C : Codec ty v b) (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩)
+    (hv : refValidInMem m .mut ty (.ptr ⟨some c, 0, .isize⟩) = .ok ())
+    (hs : step v = .ok (.optionVal none, v')) :
+    execIteratorNext m ty ⟨some c, 0, .isize⟩ step store = .ok (.optionVal none, m) := by
+  obtain ⟨k, hl, hk⟩ := C.lay
+  unfold execIteratorNext
+  rw [hv, hl]
+  dsimp only
+  rw [C.take hal e hl]
+  dsimp only
+  rw [hs]
+
+/-- A reversed inclusive range. -/
+abbrev RngI (j : Nat) : MirTy := .struct_ ⟨j, 24, 3, [0, 8, 16]⟩ [Usz, Usz, .bool]
+abbrev Rev (i j : Nat) : MirTy := .struct_ ⟨i, 24, 3, [0]⟩ [RngI j]
+abbrev revVal (lo hi : Nat) (d : Bool) : Val := .tuple [.tuple [usz lo, usz hi, .bool d]]
+def flag (d : Bool) : List AllocByte := .init (if d then 1 else 0) none :: List.replicate 7 .uninit
+def rev (lo hi : Nat) (d : Bool) : List AllocByte := word lo ++ (word hi ++ flag d)
+end
+
+end Xxh

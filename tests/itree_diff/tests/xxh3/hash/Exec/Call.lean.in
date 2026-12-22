@@ -1,0 +1,251 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Cell
+open Lean Meta Elab Tactic
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 4000
+
+/-- The number whose bytes are those of D from byte j on. -/
+def skip (D j : Nat) : Nat := D >>> (8 * j)
+@[mir_rule] theorem w64_skip (D i j : Nat) : w64 (skip D i) j = w64 D (i + j) := w64_shift D i j
+@[mir_rule] theorem w32_skip (D i j : Nat) : w32 (skip D i) j = w32 D (i + j) := w32_shift D i j
+@[mir_rule] theorem w8_skip (D i j : Nat) : w8 (skip D i) j = w8 D (i + j) := w8_shift D i j
+@[mir_rule] theorem skip_skip (D i j : Nat) : skip (skip D i) j = skip D (i + j) := by
+  unfold skip; rw [← Nat.shiftRight_add, Nat.mul_add]
+
+theorem Buf.at {m p off n D} (h : Buf m p off n D) (o j k : Nat) (h1 : off + j = o)
+    (h2 : o + k ≤ off + n) :
+    Buf m p o k (skip D j) := by subst h1; exact h.sub j k (by omega)
+
+theorem Buf.slcAt {m p off n D} (h : Buf m p off n D) (o k : Nat) (h1 : off ≤ o)
+    (h2 : o + k ≤ off + n) :
+    Slc m (some p) o k := by
+  have := (h.sub (o - off) k (by omega)).toSlc; rwa [show off + (o - off) = o by omega] at this
+
+theorem Slc.at {m p off n} (h : Slc m p off n) (o k : Nat) (h1 : off ≤ o) (h2 : o + k ≤ off + n) :
+    Slc m p o k := by
+  have := h.sub (o - off) k (by omega); rwa [show off + (o - off) = o by omega] at this
+attribute [mir_rule] w64_shift w32_shift w8_shift
+theorem Ret.cast {p f args m v v'} (h : Ret p f args m v) (e : v = v') : Ret p f args m v' := e ▸ h
+
+/-- A function that returns v, writes only the allocations T, and establishes E.
+-/
+abbrev Wr (p : Program) (f : Nat) (args : List Val) (m : MemoryState) (v : Val) (T : List Nat)
+    (E : MemoryState → Prop) : Prop :=
+  Fn p f args m fun r m' => r = v ∧ Step T m m' ∧ E m'
+
+/-- A function that returns v and leaves the allocations of its caller
+unchanged. -/
+abbrev Rtn (p : Program) (f : Nat) (args : List Val) (m : MemoryState) (v : Val) : Prop :=
+  Wr p f args m v [] fun _ => True
+
+theorem Wr.cast {p f args m v v' T E} (h : Wr p f args m v T E) (e : v = v') :
+    Wr p f args m v' T E := e ▸ h
+
+theorem Reach.wr {p : Program} {f args rd rt caller rest cm m v T E Q} (hf : Wr p f args m v T E)
+    (hb : Trusted.MirSemantics.getElem? p.bodies f = some (bodyAt p f))
+    (k : ∀ m', Step T m m' → E m' → After p (resume p f rd rt caller rest cm m' v) Q) :
+    Reach p ⟨entry p f args rd rt :: caller :: rest, cm, m⟩ Q :=
+  Reach.call hf hb fun _ _ ⟨h1, h2, h3⟩ => h1 ▸ k _ h2 h3
+
+/-- Contracts by the name of the called body. -/
+initialize specExt : SimplePersistentEnvExtension Name (Array Name) ←
+  registerSimplePersistentEnvExtension {
+    addEntryFn := Array.push
+    addImportedFn := fun as => as.foldl (· ++ ·) #[] }
+
+initialize registerBuiltinAttribute {
+  name := `mir_spec
+  descr := "contract of a captured function"
+  add := fun n _ _ => modifyEnv (specExt.addEntry · n) }
+
+/-- Body, arguments and conclusion parts of a contract. -/
+def specParts (ty : Expr) : MetaM (Option (Expr × Expr × Expr × Expr × Option Expr)) := do
+  match ty.getAppFnArgs with
+  | (``Wr, #[p, f, args, m, v, _, _]) => return some (p, f, args, m, some v)
+  | (``Rtn, #[p, f, args, m, v]) => return some (p, f, args, m, some v)
+  | (``Ret, #[p, f, args, m, v]) => return some (p, f, args, m, some v)
+  | (``Fn, #[p, f, args, m, _]) => return some (p, f, args, m, none)
+  | _ => return none
+
+def closeSide (x : Expr) : MetaM Bool := do
+  let ty ← instantiateMVars (← inferType x)
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    if ← withReducible (isDefEq d.type ty) then return ← isDefEq x (mkFVar d.fvarId)
+  match ty.getAppFnArgs with
+  | (``Fresh, #[m]) =>
+    let some h ← belowOf (← tidyAllocs (mkApp (mkConst ``MemoryState.allocations) m)) | return false
+    isDefEq x (← mkExpectedTypeHint h ty)
+  | (``Buf, #[m, p, o, k, D]) =>
+    let r ← findRange m p true fun h off n => do
+      let j ← relOffset o off
+      -- a contract that does not fix the length gets the whole rest of the
+      -- range
+      let k ← instantiateMVars k
+      if k.isMVar then unless ← isDefEq k (← mkSub n j) do return none
+      let h ← mkAppM ``Buf.at #[h, o, j, ← instantiateMVars k]
+      let (ms, _, ty') ← forallMetaTelescope (← inferType h)
+      for y in ms do
+        let some q ← omegaClose (← instantiateMVars (← inferType y)) | return none
+        y.mvarId!.assign q
+      let some D' := (← instantiateMVars ty').getAppArgs[4]? | return none
+      return some { expr := D', proof? := ← instantiateMVars (mkAppN h ms) }
+    let some r := r | return false
+    return (← isDefEq D r.expr) && (← isDefEq x r.proof?.get!)
+  | (``Slc, #[m, p, o, k]) =>
+    let r ← findRange m p false fun h _ _ => do
+      let h ← mkAppM ``Slc.at #[h, o, k]
+      let (ms, _, _) ← forallMetaTelescope (← inferType h)
+      for y in ms do
+        let some q ← omegaClose (← instantiateMVars (← inferType y)) | return none
+        y.mvarId!.assign q
+      return some { expr := D0, proof? := ← instantiateMVars (mkAppN h ms) }
+    let some r := r | return false
+    isDefEq x r.proof?.get!
+  | (``Cell, #[m, c, al, b]) =>
+    let c ← instantiateMVars c
+    if c.hasExprMVar then return false
+    let some (a, e) ← lookup c (← tidyAllocs (mkApp (mkConst ``MemoryState.allocations) m))
+        | return false
+    let a ← wh a
+    unless a.isAppOfArity ``Allocation.mk 5 do return false
+    unless (← isDefEq al (a.getArg! 1)) && (← isDefEq b (a.getArg! 3)) do return false
+    let t ← mkEq (← mkAppM ``findAllocation #[c, mkApp (mkConst ``MemoryState.allocations) m])
+      (← mkAppM ``Option.some #[mkApp5 (mkConst ``Allocation.mk) c al (mkConst ``Mutability.mut) b
+          (mkConst ``true)])
+    isDefEq x (← mkExpectedTypeHint (← mkExpectedTypeHint e t) ty)
+  | _ =>
+    let some h ← arith ty | return false
+    isDefEq x h
+where D0 := mkNatLit 0
+
+/-- The proof of a contract for the call at the top of the state. -/
+def findSpec (s : Expr) : MetaM (Expr × Expr) := do
+  let some fr := s.find? (·.isAppOfArity ``FrameState.mk 6) | throwError "no frame"
+  let some f ← natLit? (fr.getArg! 0) | throwError "no body id"
+  let some av := fr.find? (·.isAppOfArity ``argValues 1) | throwError "no arguments"
+  let some (_, pairs) := (← instantiateMVars av.appArg!).listLit?
+      | throwError "arguments are not a list"
+  let vals ← pairs.mapM fun e => do
+    let_expr Prod.mk _ _ _ v := e | throwError "not a pair"
+    return v
+  let args ← mkListLit (mkConst ``Val) vals
+  let mut msgs := m!""
+  for n in (specExt.getState (← getEnv)).reverse do
+    let saved ← saveState
+    let c ← mkConstWithFreshMVarLevels n
+    let (ms, _, ty) ← forallMetaTelescopeReducing (← inferType c) (some <| ← arity n)
+    let some (_, f', args', _, _) ← specParts ty | throwError "bad contract {n}"
+    if (← natLit? f') != some f then saved.restore; continue
+    unless ← isDefEq args' args do
+      msgs := msgs ++ m!"\n{n} does not match{indentExpr args}"
+      saved.restore; continue
+    -- the memory and the program come from the state
+    let_expr Trusted.MirSemantics.State.mk _ _ m := s | throwError "not a state"
+    let some (_, _, _, m', _) ← specParts ty | unreachable!
+    unless ← isDefEq m' m do saved.restore; continue
+    let mut ok := true
+    for pass in [0, 1] do
+      for x in ms do
+        if ← x.mvarId!.isAssigned then continue
+        unless ← isProp (← inferType x) do continue
+        unless ← closeSide x do
+          if pass == 1 then
+            msgs := msgs ++ m!"\n{n}: cannot prove{indentExpr (← instantiateMVars (← inferType x))}"
+            ok := false
+    if ok then
+      return (← instantiateMVars (mkAppN c ms), ← instantiateMVars ty)
+    saved.restore
+  throwError "no contract for body {f}{msgs}"
+where
+  arity (n : Name) : MetaM Nat := do
+    forallTelescope (← getConstInfo n).type fun xs _ => return xs.size
+
+/-- Apply the contract of the called function. -/
+def callGoal (g : MVarId) : MetaM (MVarId × Bool) := g.withContext do
+  let_expr Reach p s _ := ← whnfR (← g.getType) | throwError "not a Reach goal"
+  let (h, ty) ← findSpec s
+  let some (p', _, _, _, v?) ← specParts ty | unreachable!
+  unless ← isDefEq p' p do throwError "other program"
+  let h ← instantiateMVars h
+  match v? with
+  | none =>
+    let g' ← use g ``Reach.call h (← rflBody p ty)
+    return (g', false)
+  | some v =>
+    let v ← instantiateMVars v
+    let wr := !ty.isAppOf ``Ret
+    let h ← match ← ruleOnce v with
+      | none => pure h
+      | some r => mkAppM (if wr then ``Wr.cast else ``Ret.cast) #[h, r.proof?.get!]
+    let g' ← use g (if wr then ``Reach.wr else ``Reach.ret) h (← rflBody p ty)
+    let g' ← if wr then splitPost g' else pure g'
+    let g' ← g'.withContext do
+      let_expr After p e₀ q := ← whnfR (← g'.getType) | throwError "not an After goal"
+      let r ← run ((← unfoldDefinition? e₀).getD e₀)
+      let (t, pf) ← normState e₀ r
+      let g'' ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Reach) p t q) (← g'.getTag)
+      g'.assign (mkApp6 (mkConst ``After.mk) p e₀ q t pf g'')
+      return g''.mvarId!
+    return (g', true)
+where
+  splitPost (g : MVarId) : MetaM MVarId := do
+    let (_, g) ← g.introN 2 [`m, `hm]
+    let (h, g) ← g.intro `he
+    let mut g ← g.withContext do g.replaceLocalDeclDefEq h (← Core.betaReduce
+        (← instantiateMVars (← h.getType)))
+    let mut todo := [← g.withContext do return (← getLCtx).lastDecl.get!.fvarId]
+    while true do
+      let h :: rest := todo | break
+      todo := rest
+      let ty ← g.withContext h.getType
+      if ty.isAppOfArity ``And 2 then
+        let #[s] ← g.cases h #[{ varNames := [`h1, `h2] }] | throwError "conjunction"
+        g := s.mvarId
+        todo := s.fields.toList.map (·.fvarId!) ++ todo
+      else if ty.isConstOf ``True then g ← g.clear h
+    return g
+  use (g : MVarId) (n : Name) (h hb : Expr) : MetaM MVarId := do
+    let c ← mkConstWithFreshMVarLevels n
+    let (ms, _, ty) ← forallMetaTelescopeReducing (← inferType c)
+        (some (← getConstInfo n).type.getNumHeadForalls)
+    let k := ms.size
+    let hf := ms[k - 3]!
+    unless ← isDefEq (← inferType hf) (← inferType h) do
+      throwError "contract shape{indentExpr (← inferType h)}"
+    hf.mvarId!.assign h
+    unless ← isDefEq (← inferType ms[k - 2]!) (← inferType hb) do throwError "body lookup"
+    ms[k - 2]!.mvarId!.assign hb
+    unless ← isDefEq ty (← g.getType) do throwError "the contract does not fit{indentExpr ty}"
+    g.assign (mkAppN c ms)
+    return ms[k - 1]!.mvarId!
+  rflBody (p ty : Expr) : MetaM Expr := do
+    let some (_, f, _) ← specParts ty | unreachable!
+    let b ← mkAppM ``bodyAt #[p, f]
+    mkEqRefl (← mkAppM ``Option.some #[b])
+
+/-- Run, applying contracts of functions that leave memory unchanged. -/
+def autoTac (verbose : Bool) : TacticM Unit := do
+  let mut go := true
+  while go do
+    runTac verbose
+    let g ← nameWords (← getMainGoal)
+    replaceMainGoal [g]
+    if ← atCall g then
+      let (g', more) ← callGoal g
+      replaceMainGoal [g']
+      go := more
+    else go := false
+
+elab "mir_auto" : tactic => autoTac false
+elab "mir_auto?" : tactic => autoTac true
+
+end Xxh

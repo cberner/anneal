@@ -1,0 +1,25 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Machine
+import Result.ScalarPaths
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The scalar hash paths of the whole crate return normally on every x86
+processor. -/
+namespace Xxh
+
+theorem scalar_paths : everyX86Machine Captured.program ScalarPathsReturn :=
+    every_build scalar_paths_return
+
+/-- info: 'Xxh.scalar_paths' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms scalar_paths
+
+end Xxh

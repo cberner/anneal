@@ -1,0 +1,180 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Frame
+import Anneal.MirWp.LeBytesBridge
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Iterator cells. -/
+namespace Xxh
+set_option maxRecDepth 4000
+
+noncomputable section
+def raw (l : List UInt8) : List AllocByte := l.map (.init · none)
+theorem init_raw : ∀ l, initBytes? (raw l) = some l
+  | [] => rfl
+  | b :: l => by change (match initBytes? (raw l) with
+      | some bs => some (b :: bs)
+      | none => none) = _; rw [init_raw l]
+
+theorem raw_len (l) : (raw l).length = l.length := List.length_map _
+def word (n : Nat) : List AllocByte := raw (leBytesOfNat 8 n)
+theorem word_len (n) : (word n).length = 8 := (raw_len _).trans (leBytes_length _ _)
+abbrev Usz := MirTy.int .isize false
+abbrev Rng := MirTy.range Usz
+
+theorem store_at {m ty v b c al o k} {pre old post : List AllocByte} (hal : k ≤ al)
+    (he : encodeValV2 profileV2TargetEndian ty v = .ok b)
+        (hl : layoutOfTyV2 ty = some ⟨b.length, k⟩)
+    (hp : 0 < b.length) (ho : pre.length = o) (hold : old.length = b.length)
+    (hk : Nat.mod o (Nat.pow 2 k) = 0)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, pre ++ old ++ post, true⟩) :
+    storeIndirectV2 m ty ⟨c, o⟩ v =
+      .ok { m with allocations := replaceAllocation ⟨c, al, .mut, pre ++ b ++ post,
+                       true⟩ m.allocations } := by
+  unfold storeIndirectV2 writeBytes
+  rw [hl]; dsimp only; rw [he]; dsimp only; rw [e]; dsimp only
+  rw [show Nat.beq b.length 0 = false from Bool.eq_false_iff.mpr fun e => by
+      have := Nat.eq_of_beq_eq_true e; omega,
+    show isInBounds ⟨c, al, .mut, pre ++ old ++ post, true⟩ o b.length =
+        true from Nat.ble_eq_true_of_le (by
+      simp only [List.length_append]; omega),
+    show isAligned ⟨c, al, .mut, pre ++ old ++ post, true⟩ o k = true from by
+      unfold isAligned; rw [show Nat.ble k al = true from Nat.ble_eq_true_of_le hal, hk]; rfl]
+  change Except.ok { m with allocations := replaceAllocation ⟨c, al, .mut,
+                                (pre ++ old ++ post).take o ++ b ++ (pre ++ old ++ post).drop
+                                (o + b.length), true⟩ m.allocations } = _
+  rw [List.append_assoc pre old post, ← ho, List.take_left, ← List.drop_drop, List.drop_left,
+      ← hold, List.drop_left]
+
+/-- The two words of a half-open range. -/
+def rng (lo hi : Nat) : List AllocByte := word lo ++ word hi
+theorem nat_word {n : Nat} (h : n < 18446744073709551616) : natOfLeBytes (leBytesOfNat 8 n) = n :=
+  (LeBytesBridge.natOfLeBytes_leBytesOfNat 8 n).trans (Nat.mod_eq_of_lt h)
+
+theorem rng_codec {lo hi : Nat} (h1 : lo < 18446744073709551616) (h2 : hi < 18446744073709551616) :
+    Codec Rng (.range (.ofNat lo) (.ofNat hi)) (rng lo hi) := by
+  have hl : (rng lo hi).length = 16 := by unfold rng; rw [List.length_append, word_len, word_len]
+  refine ⟨?_, ?_, ⟨3, ?_, Nat.le_refl _⟩, by omega⟩
+  · change Except.ok ((leBytesOfNat 8 (UInt64.ofNat lo).toNat ++ leBytesOfNat 8
+      (UInt64.ofNat hi).toNat).map _) = _
+    rw [un h1, un h2, List.map_append]; rfl
+  · unfold decodeValV2
+    rw [hl, show rng lo hi = raw (leBytesOfNat 8 lo ++ leBytesOfNat 8 hi)
+        from (List.map_append ..).symm, init_raw]
+    change Except.ok (some (Val.range (.ofNat (natOfLeBytes (List.take 8 _)))
+        (.ofNat (natOfLeBytes (List.drop 8 _))))) = _
+    rw [List.take_left' (leBytes_length _ _), List.drop_left' (leBytes_length _ _), nat_word h1,
+        nat_word h2]
+  · rw [hl]; rfl
+
+theorem enc_int {w s} {sv : ScalarVal} (h : checkValV2 (.scalar sv) (.int w s) = true) :
+    encodeValV2 profileV2TargetEndian (.int w s) (.scalar sv) = .ok
+        (raw (leBytesOfNat w.byteSize sv.bits.toNat)) := by
+  have h' : checkVal (.scalar sv) (.int w s) = true := h
+  unfold encodeValV2
+  rw [h]
+  change encodeVal profileV2TargetEndian (.int w s) (.scalar sv) = _
+  unfold encodeVal
+  rw [h']; rfl
+
+theorem usz_codec {n : Nat} (h : n < 18446744073709551616) : encodeValV2 profileV2TargetEndian Usz
+    (iteratorUsize n) = .ok (word n) := by
+  have hc : checkValV2 (iteratorUsize n) Usz = true := by
+    have := check_usz h; rw [usz_def] at this; exact this
+  refine (enc_int hc).trans ?_
+  change Except.ok (raw (leBytesOfNat 8 (BitVec.ofNat 128 n).toNat)) = _
+  rw [bv128_round (Nat.lt_trans h (by decide))]; rfl
+
+theorem rng_valid {m c al lo hi} (h1 : lo < 18446744073709551616) (h2 : hi < 18446744073709551616)
+    (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, rng lo hi, true⟩) :
+    refValidInMem m .mut Rng (.ptr ⟨some c, 0, .isize⟩) = .ok () := by
+  have hl : (rng lo hi).length = 16 := by unfold rng; rw [List.length_append, word_len, word_len]
+  rw [V2Memory.Internal.refValidInMem_ptr_eq m .mut Rng _ rfl rfl]
+  unfold V2Memory.Internal.refPtrBody
+  rw [show layoutOfTyV2 Rng = some ⟨16, 3⟩ from rfl]
+  dsimp only
+  rw [e]
+  dsimp only
+  rw [show isInBounds ⟨c, al, .mut, rng lo hi, true⟩ (0 : UInt64).toNat 16 =
+      true from Nat.ble_eq_true_of_le (by dsimp only; rw [hl]; exact Nat.le_refl _),
+    show isAligned ⟨c, al, .mut, rng lo hi, true⟩ (0 : UInt64).toNat 3 = true from by
+      unfold isAligned; rw [show Nat.ble 3 al = true from Nat.ble_eq_true_of_le hal]; rfl]
+  change (match decodeValV2 profileV2TargetEndian Rng (((rng lo hi).drop 0).take 16) with
+    | .ok (some v) => recOwnedValidFromV2 m true [c] Rng v
+    | .ok none => .error .undefined
+    | .error k => .error k) = _
+  rw [List.drop_zero, ← hl, List.take_length, (rng_codec h1 h2).dec]
+  rfl
+
+theorem rng_load {m c al lo hi} (h1 : lo < 18446744073709551616) (h2 : hi < 18446744073709551616)
+    (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, rng lo hi, true⟩) :
+    loadMutSwapEndpointV2 m Rng ⟨16, 3⟩ ⟨some c, 0, .isize⟩ = .ok
+        (some ⟨c, 0⟩, .range (.ofNat lo) (.ofNat hi)) := by
+  unfold loadMutSwapEndpointV2
+  dsimp only
+  rw [e]
+  dsimp only
+  change (match loadIndirectV2 m Rng ⟨c, 0⟩ with
+      | .error k => .error k
+      | .ok none => .error .undefined
+      | .ok (some v) => .ok (some ⟨c, 0⟩, v) : Except FaultKind (Option MemPlace × Val)) = _
+  rw [(rng_codec h1 h2).load hal e]
+
+theorem rng_step {lo hi : Nat} (h1 : lo < 18446744073709551616) (h2 : hi < 18446744073709551616) :
+    rangeIteratorNextValue (.range (.ofNat lo) (.ofNat hi)) =
+      if lo < hi then .ok (.optionVal (some (usz lo)), .range (.ofNat (lo + 1)) (.ofNat hi))
+      else .ok (.optionVal none, .range (.ofNat lo) (.ofNat hi)) := by
+  unfold rangeIteratorNextValue rangeNextValue
+  dsimp only
+  rw [un h1, un h2]
+  unfold rangeIteratorStep
+  by_cases h : lo < hi
+  · rw [show Nat.blt lo hi = true from Nat.ble_eq_true_of_le h, ite_eq_left h, usz_def]; rfl
+  · rw [show Nat.blt lo hi = false from Bool.eq_false_iff.mpr fun e => h (Nat.le_of_ble_eq_true e),
+      ite_eq_right h]; rfl
+
+theorem rng_next {m c al lo hi} (h1 : lo < hi) (h2 : hi < 18446744073709551616) (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, rng lo hi, true⟩) :
+    execIteratorNext m Rng ⟨some c, 0, .isize⟩ rangeIteratorNextValue (storeRangeProgress m Rng) =
+      .ok (.optionVal (some (usz lo)),
+        { m with allocations := replaceAllocation ⟨c, al, .mut, rng (lo + 1) hi,
+                     true⟩ m.allocations }) := by
+  have h0 := Nat.lt_trans h1 h2
+  have h3 : lo + 1 < 18446744073709551616 := Nat.lt_of_le_of_lt h1 h2
+  unfold execIteratorNext
+  rw [rng_valid h0 h2 hal e, show layoutOfTyV2 Rng = some ⟨16, 3⟩ from rfl]
+  dsimp only
+  rw [rng_load h0 h2 hal e]
+  dsimp only
+  rw [rng_step h0 h2, ite_eq_left h1]
+  change (match storeIndirectV2 m Usz ⟨c, 0⟩ (iteratorUsize (UInt64.ofNat (lo + 1)).toNat) with
+    | .error k => .error k
+    | .ok m1 => .ok (.optionVal (some (usz lo)), m1) : Except FaultKind (Val × MemoryState)) = _
+  rw [un h3, store_at (o := 0) (pre := []) (old := word lo) (post := word hi) hal (usz_codec h3)
+    (show layoutOfTyV2 Usz = some ⟨(word (lo + 1)).length, 3⟩ by rw [word_len]; rfl)
+        (by rw [word_len]; decide) rfl
+    (by rw [word_len, word_len]) rfl e]
+  rfl
+
+theorem rng_stop {m c al lo hi} (h1 : hi ≤ lo) (h2 : lo < 18446744073709551616) (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, rng lo hi, true⟩) :
+    execIteratorNext m Rng ⟨some c, 0, .isize⟩ rangeIteratorNextValue (storeRangeProgress m Rng) =
+      .ok (.optionVal none, m) := by
+  have h0 := Nat.lt_of_le_of_lt h1 h2
+  unfold execIteratorNext
+  rw [rng_valid h2 h0 hal e, show layoutOfTyV2 Rng = some ⟨16, 3⟩ from rfl]
+  dsimp only
+  rw [rng_load h2 h0 hal e]
+  dsimp only
+  rw [rng_step h2 h0, ite_eq_right (Nat.not_lt.mpr h1)]
+end
+
+end Xxh

@@ -1,0 +1,124 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Spec.UpTo240
+import Hash.Blocks
+import Anneal.XXH3.Large
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Inputs above 240 bytes: the block loop computes the lanes of the reference.
+-/
+namespace Xxh
+set_option maxRecDepth 100000
+open Anneal.XXH3 (add mul low low32 read64 rounds join foldProduct xorShift initialLane accumulate
+    lane p32_1 p64_1 p64_2)
+
+attribute [local irreducible] read64 w64 fold av skip
+
+theorem n_half (x : BitVec 64) : (half x).toNat = mul (low32 x.toNat)
+    (Nat.shiftRight x.toNat 32) := by
+  unfold half; rw [n_mul, n_shr]; exact congrArg (mul · _) (n_and32 x)
+
+theorem n_acc (A : Nat → BitVec 64) (D E p q i : Nat) :
+    (acc A (skip D p) (skip E q) i).toNat = accumulate D E p q i (A i).toNat := by
+  unfold acc
+  rw [n_add, n_add, n_half, n_xor, w64_skip, w64_skip, w64_skip, n_w64, n_w64, n_w64, add_mul_low,
+      low_add4, Nat.add_assoc]
+  rfl
+
+theorem n_scr (a k : BitVec 64) :
+    (scr a k).toNat = mul (Nat.xor (xorShift a.toNat 47) k.toNat) p32_1 := by
+  unfold scr; rw [n_mul, n_xor, n_xs]; rfl
+
+/-- The step of the reference for lane i. -/
+def laneStep (D E i j old : Nat) : Nat :=
+  let stripe := Nat.mod j 16
+  let x := accumulate D E (64 * j) (8 * stripe) i old
+  if Nat.beq stripe 15 then mul (Nat.xor (xorShift x 47) (read64 E (128 + 8 * i))) p32_1 else x
+
+theorem laneStep_acc {D E i k j old : Nat} (h : j < 15) :
+    laneStep D E i (16 * k + j) old = accumulate D E (1024 * k + 64 * j) (8 * j) i old := by
+  unfold laneStep
+  have e : Nat.mod (16 * k + j) 16 = j := show (16 * k + j) % 16 = j by omega
+  dsimp only
+  rw [e, ite_eq_right (fun h' => by have := Nat.eq_of_beq_eq_true h'; omega),
+      show 64 * (16 * k + j) = 1024 * k + 64 * j by omega]
+
+theorem laneStep_scr {D E i k old : Nat} : laneStep D E i (16 * k + 15) old =
+    mul (Nat.xor (xorShift (accumulate D E (1024 * k + 64 * 15) (8 * 15) i old) 47)
+        (read64 E (128 + 8 * i))) p32_1 := by
+  unfold laneStep
+  have e : Nat.mod (16 * k + 15) 16 = 15 := show (16 * k + 15) % 16 = 15 by omega
+  dsimp only
+  rw [e, ite_eq_left (show Nat.beq 15 15 = true from rfl),
+      show 64 * (16 * k + 15) = 1024 * k + 64 * 15 by omega]
+
+theorem strs_succ (D E pos A k) : strs D E pos A (k + 1) = acc (strs D E pos A k)
+    (skip D (pos + 64 * k)) (skip E (8 * k)) := rfl
+
+theorem strs_nat {A : Nat → BitVec 64} {D E i k x : Nat}
+    (h : (A i).toNat = rounds (16 * k) x (laneStep D E i)) :
+    ∀ j ≤ 15, (strs D E (1024 * k) A j i).toNat = rounds (16 * k + j) x (laneStep D E i)
+  | 0, _ => h
+  | j + 1, hj => by
+    rw [strs_succ, n_acc, strs_nat h j (by omega), ← Nat.add_assoc, rounds_succ,
+        laneStep_acc (by omega)]
+
+theorem ini_nat : ∀ i, (ini i).toNat = initialLane i
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | _ + 7 => rfl
+
+theorem blks_nat (D E i : Nat) : ∀ k, (blks D E k i).toNat = rounds (16 * k) (initialLane i)
+    (laneStep D E i)
+  | 0 => ini_nat i
+  | k + 1 => by
+    unfold blks
+    rw [show 16 * (k + 1) = 16 * k + 15 + 1 by omega,
+        rounds_succ, laneStep_scr, ← strs_nat (blks_nat D E i k) 15 (Nat.le_refl _),
+      n_scr, w64_skip, n_w64, strs_succ, n_acc]
+
+theorem fin_nat (D n E i : Nat) : (fin D n E i).toNat = lane n D E i := by
+  unfold fin
+  rw [n_acc, strs_nat (blks_nat D E i _) _ (by omega),
+    show 16 * ((n - 1) / 1024) + (n - 1 - 1024 * ((n - 1) / 1024)) / 64 = (n - 1) / 64 by omega]
+  rfl
+
+theorem mrgs_nat {A : Nat → BitVec 64} {D n E : Nat} (h : ∀ i, (A i).toNat = lane n D E i) (o : Nat)
+    (s : BitVec 64) :
+    (av (mrgs A (skip E o) 0 s 4)).toNat = Anneal.XXH3.merge n D E s.toNat o := by
+  unfold mrgs Anneal.XXH3.merge
+  rw [n_av]
+  refine congrArg _ (n_iter BitVec.toNat rfl (fun i a => ?_) 4)
+  unfold mrg
+  rw [n_add, n_fold, n_xor, n_xor, h, h, w64_skip, w64_skip, n_w64, n_w64,
+      show o + (16 * i + 0) = o + 8 * (2 * i) by omega,
+    show o + (16 * i + (0 + 8)) = o + 8 * (2 * i + 1) by omega]
+
+theorem hl_nat (D n E : Nat) : (hl D n E).toNat = Anneal.XXH3.merge n D E (mul n p64_1) 11 := by
+  unfold hl; rw [mrgs_nat (fin_nat D n E), n_start]
+
+theorem pl_nat (D n E : Nat) : (join128 (pl D n E)).toNat =
+    join (Anneal.XXH3.merge n D E (mul n p64_1) 11)
+        (Anneal.XXH3.merge n D E (Nat.pow 2 64 - 1 - mul n p64_2) 117) := by
+  rw [n_join]
+  unfold pl
+  dsimp only
+  rw [hl_nat, mrgs_nat (fin_nat D n E), BitVec.toNat_not, n_len]
+  rfl
+
+/-- Above 240 bytes the 64-bit value is the reference digest. -/
+theorem long64 (D n : Nat) (s : BitVec 64) (h : 240 < n) (_hn : n < 2 ^ 63) :
+    hl D n (sec Anneal.XXH3.secret s) = BitVec.ofNat 64 (Anneal.XXH3.digest64 n D s.toNat) := by
+  rw [sec_eq, Anneal.XXH3.digest64_long D _ h]; exact of_nat (hl_nat ..)
+
+/-- Above 240 bytes the 128-bit value is the reference digest. -/
+theorem long128 (D n : Nat) (s : BitVec 64) (h : 240 < n) (_hn : n < 2 ^ 63) :
+    join128 (pl D n (sec Anneal.XXH3.secret s)) = BitVec.ofNat 128
+        (Anneal.XXH3.digest128 n D s.toNat) := by
+  rw [sec_eq, Anneal.XXH3.digest128_long D _ h]; exact of_nat (pl_nat ..)
+
+end Xxh

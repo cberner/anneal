@@ -1,0 +1,101 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Attr
+import Exec.Build
+import Anneal.MirWp.CallSafety
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+noncomputable section
+namespace Xxh
+
+/-! Machine values are opaque, so neither the elaborator nor the kernel
+evaluates arithmetic on symbolic words. The equations below are used by the
+rules. -/
+opaque u8Impl : {f : BitVec 8 → Val // ∀ x, f x = .scalar ⟨.i8, false, .ofNat 128 x.toNat⟩} :=
+    ⟨fun x => .scalar ⟨.i8, false, .ofNat 128 x.toNat⟩, fun _ => rfl⟩
+
+def u8 (x : BitVec 8) : Val := u8Impl.1 x
+theorem u8_def (x : BitVec 8) : u8 x = .scalar ⟨.i8, false, .ofNat 128 x.toNat⟩ := u8Impl.2 x
+opaque u32Impl : {f : BitVec 32 → Val // ∀ x, f x = .scalar ⟨.i32, false, .ofNat 128 x.toNat⟩} :=
+    ⟨fun x => .scalar ⟨.i32, false, .ofNat 128 x.toNat⟩, fun _ => rfl⟩
+
+def u32 (x : BitVec 32) : Val := u32Impl.1 x
+theorem u32_def (x : BitVec 32) : u32 x = .scalar ⟨.i32, false, .ofNat 128 x.toNat⟩ := u32Impl.2 x
+opaque i32Impl : {f : BitVec 32 → Val // ∀ x, f x = .scalar ⟨.i32, true, .ofNat 128 x.toNat⟩} :=
+    ⟨fun x => .scalar ⟨.i32, true, .ofNat 128 x.toNat⟩, fun _ => rfl⟩
+
+def i32 (x : BitVec 32) : Val := i32Impl.1 x
+theorem i32_def (x : BitVec 32) : i32 x = .scalar ⟨.i32, true, .ofNat 128 x.toNat⟩ := i32Impl.2 x
+opaque u64Impl : {f : BitVec 64 → Val // ∀ x, f x = .scalar ⟨.i64, false, .ofNat 128 x.toNat⟩} :=
+    ⟨fun x => .scalar ⟨.i64, false, .ofNat 128 x.toNat⟩, fun _ => rfl⟩
+
+def u64 (x : BitVec 64) : Val := u64Impl.1 x
+theorem u64_def (x : BitVec 64) : u64 x = .scalar ⟨.i64, false, .ofNat 128 x.toNat⟩ := u64Impl.2 x
+opaque u128Impl : {f : BitVec 128 → Val // ∀ x, f x = .scalar ⟨.i128, false, x⟩} :=
+    ⟨fun x => .scalar ⟨.i128, false, x⟩, fun _ => rfl⟩
+
+def u128 (x : BitVec 128) : Val := u128Impl.1 x
+theorem u128_def (x : BitVec 128) : u128 x = .scalar ⟨.i128, false, x⟩ := u128Impl.2 x
+opaque uszImpl : {f : Nat → Val // ∀ x, f x = .scalar ⟨.isize, false, .ofNat 128 x⟩} :=
+    ⟨fun x => .scalar ⟨.isize, false, .ofNat 128 x⟩, fun _ => rfl⟩
+
+def usz (x : Nat) : Val := uszImpl.1 x
+theorem usz_def (x : Nat) : usz x = .scalar ⟨.isize, false, .ofNat 128 x⟩ := uszImpl.2 x
+
+
+def Reach (p : Program) (s : State) (Q : State → Prop) : Prop :=
+  ∃ t, RunsToV2 p s t ∧ Q t
+
+theorem Reach.now {p s Q} (h : Q s) : Reach p s Q := ⟨s, .refl s, h⟩
+
+theorem Reach.step {p s t Q} (h : evalStepV2 p s = .step t) (r : Reach p t Q) :
+    Reach p s Q := let ⟨u, r, q⟩ := r; ⟨u, .step h r, q⟩
+
+theorem Reach.trans {p s Q R} (h : Reach p s Q) (k : ∀ t, Q t → Reach p t R) :
+    Reach p s R :=
+  let ⟨t, r, q⟩ := h; let ⟨u, r', q'⟩ := k t q
+  ⟨u, runsToV2_trans r r', q'⟩
+
+theorem Reach.mono {p s Q R} (h : Reach p s Q) (k : ∀ t, Q t → R t) : Reach p s R :=
+  let ⟨t, r, q⟩ := h; ⟨t, r, k t q⟩
+
+noncomputable def noBody : Body := (Captured.program.bodies.head?).getD Captured.body_0
+def bodyAt (p : Program) (f : Nat) : Body := (Trusted.MirSemantics.getElem? p.bodies f).getD noBody
+
+def entry (p : Program) (f : Nat) (args : List Val) (rd : Option Place) (rt : Option BasicBlockId) :
+    FrameState :=
+  { defId := f, blockIdx := 0, stmtIdx := 0
+    locals := initLocalsLoop (bodyAt p f) args 0 (bodyAt p f).locals
+    retDst? := rd, retTarget? := rt }
+
+/-- The locals in memory have allocation ids from N on, so the call created
+them. -/
+def Own (N : Nat) : List LocalSlot → Prop
+  | [] => True
+  | .indirect c :: l => N ≤ c.allocId ∧ Own N l
+  | _ :: l => Own N l
+
+/-- Control sits at the return terminator of body f, and leaving the frame
+yields r and m. -/
+structure AtReturn (p : Program) (f : Nat) (rd : Option Place) (rt : Option BasicBlockId)
+    (cm : CallerMemory) (N : Nat) (post : Val → MemoryState → Prop) (s : State) : Prop where
+  ex : ∃ b l m r m' bb,
+    s = ⟨[{ defId := f, blockIdx := b, stmtIdx := bb.statements.length, locals := l, retDst? := rd,
+            retTarget? := rt }], cm, m⟩ ∧
+    Trusted.MirSemantics.getElem? (bodyAt p f).basicBlocks b = some bb ∧
+    bb.terminator = .return_ ∧ bb.cleanup = false ∧
+    Trusted.MirSemantics.getElem? l 0 = some (.immediate (some r)) ∧ Own N l ∧
+    deallocateFrameLocalsV2 m l = .ok m' ∧ post r m'
+
+def Fn (p : Program) (f : Nat) (args : List Val) (m : MemoryState)
+    (post : Val → MemoryState → Prop) : Prop :=
+  ∀ rd rt cm, Reach p ⟨[entry p f args rd rt], cm, m⟩ (AtReturn p f rd rt cm m.nextAllocId post)
+
+end Xxh
+end

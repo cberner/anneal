@@ -1,0 +1,1097 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Core
+open Lean Meta Elab Tactic
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+initialize registerTraceClass `mir
+namespace Xxh
+
+theorem ble_true {a b : Nat} (h : a ≤ b) : Nat.ble a b = true := Nat.ble_eq_true_of_le h
+theorem ble_false {a b : Nat} (h : b < a) : Nat.ble a b = false := by
+  cases e : Nat.ble a b with
+  | false => rfl
+  | true => exact absurd (Nat.le_of_ble_eq_true e) (Nat.not_le_of_lt h)
+
+theorem blt_true {a b : Nat} (h : a < b) : Nat.blt a b = true := ble_true h
+theorem blt_false {a b : Nat} (h : b ≤ a) : Nat.blt a b = false := ble_false (Nat.lt_succ_of_le h)
+theorem beq_true {a b : Nat} (h : a = b) : Nat.beq a b = true := by subst h; exact Nat.beq_refl a
+theorem beq_false {a b : Nat} (h : a ≠ b) : Nat.beq a b = false := by
+  cases e : Nat.beq a b with
+  | false => rfl
+  | true => exact absurd (Nat.eq_of_beq_eq_true e) h
+
+theorem isTrue_eq {p : Prop} (d : Decidable p) (h : p) : d = isTrue h := by
+  cases d with | isTrue _ => rfl | isFalse n => exact absurd h n
+
+theorem isFalse_eq {p : Prop} (d : Decidable p) (h : ¬p) : d = isFalse h := by
+  cases d with | isFalse _ => rfl | isTrue n => exact absurd n h
+
+theorem ne_of_bool {b c : Bool} (h : b = c) : ¬ (b = !c) := by subst h; cases b <;> decide
+
+/-- Atoms: symbolic execution uses proved rules for these. -/
+def valueForms : List Name := [``u8, ``u32, ``i32, ``u64, ``u128, ``usz]
+
+initialize blockedRef : IO.Ref NameSet ← IO.mkRef <| NameSet.ofList (valueForms ++ [
+  ``findAllocation, ``replaceAllocation,
+  ``readBytes, ``writeBytes, ``loadIndirectV2, ``storeIndirectV2,
+  ``sliceFromRawPartsCheck, ``sliceRefRawCheck, ``ptrAddInMem, ``ptrSubInMem,
+  ``refValidInMem, ``bodyCallAdmittedWithProgramV2, ``evalStepV2,
+  ``BitVec.ofNat, ``BitVec.toNat, ``UInt64.toNat, ``UInt64.ofNat,
+  ``Nat.pow, ``Nat.add, ``Nat.sub, ``Nat.mul, ``Nat.div, ``Nat.mod, ``Nat.ble, ``Nat.beq, ``Nat.blt,
+  ``Nat.land, ``Nat.lor, ``Nat.xor, ``Nat.shiftLeft, ``Nat.shiftRight,
+  ``hasStorageAnnotation, ``evalBinOp, ``evalIntToIntCast, ``evalUnOp, ``truncateBits,
+      ``initLocalsLoop,
+  ``ite, ``dite, ``Decidable.decide,
+  ``checkValV2, ``encodeValV2, ``decodeValV2])
+
+/-- Operations that unfold when no rule applies. -/
+initialize softRef : IO.Ref NameSet ← IO.mkRef <| NameSet.ofList [
+  ``execCoreCallOpWithMemOutcome, ``checkValV2]
+
+initialize atomRef : IO.Ref (Option (NameSet × NameSet)) ← IO.mkRef none
+
+elab "mir_block " ns:ident* : command => do
+  for n in ns do
+    let c ← Command.liftCoreM <| realizeGlobalConstNoOverload n
+    blockedRef.modify (·.insert c)
+  atomRef.set none
+
+def pred (blocked : NameSet) (_ : Meta.Config) (i : ConstantInfo) : CoreM Bool :=
+  return !blocked.contains i.name
+
+register_option mir.enter : Bool := { defValue := false, descr := "open frame initialisation" }
+def entering : MetaM Bool := return mir.enter.get (← getOptions)
+def withEnter (b : Bool) (k : MetaM α) : MetaM α := withOptions (mir.enter.set · b) k
+
+/-- The constants that evaluation leaves folded. -/
+def atomSet : MetaM NameSet := do
+  let (b, c) ← match ← atomRef.get with
+    | some s => pure s
+    | none =>
+      let mut b ← blockedRef.get
+      for n in ← softRef.get do b := b.insert n
+      let s := (b, b.erase ``initLocalsLoop)
+      atomRef.set (some s)
+      pure s
+  return if ← entering then c else b
+
+def withAtoms (k : MetaM α) : MetaM α := do
+  let b ← atomSet
+  withCanUnfoldPred (pred b) <| withTransparency .default k
+
+abbrev Memo := IO.Ref (PersistentHashMap (Bool × Expr) Expr)
+@[noinline] def Memo.find (m : Memo) (k : Bool × Expr) : BaseIO (Option Expr) :=
+    return (← m.get).find? k
+
+@[noinline] def Memo.put (m : Memo) (k : Bool × Expr) (r : Expr) : BaseIO Unit :=
+    m.modify (·.insert k r)
+
+initialize whRef : Memo ← IO.mkRef {}
+
+/-- Nat literals as constructor applications. -/
+def natCtor (e : Expr) : Expr :=
+  match e with
+  | .lit (.natVal 0) => mkConst ``Nat.zero
+  | .lit (.natVal (n + 1)) => .app (mkConst ``Nat.succ) (.lit (.natVal n))
+  | _ => match e.getAppFnArgs with
+    | (``OfNat.ofNat, #[_, .lit (.natVal 0), _]) => mkConst ``Nat.zero
+    | (``OfNat.ofNat, #[_, .lit (.natVal (n + 1)), _]) =>
+      .app (mkConst ``Nat.succ) (.lit (.natVal n))
+    | _ => e
+
+/-- Constructor of an evaluated term, with all its arguments. -/
+def ctorOf? (env : Environment) (e : Expr) : Option (ConstructorVal × Array Expr) :=
+  let e := natCtor e
+  match e.getAppFn with
+  | .const n _ => match env.find? n with
+    | some (.ctorInfo c) =>
+      if e.getAppNumArgs == c.numParams + c.numFields then some (c, e.getAppArgs) else none
+    | _ => none
+  | _ => none
+
+mutual
+
+/-- Weak head reduction. Definitions unfold directly, blocked constants stay. A
+stuck term is returned with its blocking case split exposed. Every step is a
+definitional unfolding. -/
+partial def reduce (b : NameSet) (e : Expr) : MetaM Expr := do
+  match e with
+  | .mdata _ e => reduce b e
+  | .letE _ _ v k _ => reduce b (k.instantiate1 v)
+  | .proj s i x =>
+    let x' ← reduceC b x
+    match ctorOf? (← getEnv) x' with
+    | some (c, as) => reduce b as[c.numParams + i]!
+    | none => return .proj s i x'
+  | .const .. | .app .. =>
+    let f := e.getAppFn
+    match f with
+    | .lam .. => reduce b (f.betaRev e.getAppRevArgs)
+    | .mdata _ f => reduce b (mkAppN f e.getAppArgs)
+    | .letE .. | .proj .. =>
+      let f' ← reduce b f
+      if f' == f then return e else reduce b (mkAppN f' e.getAppArgs)
+    | .const n us =>
+      if b.contains n then
+        if let some r ← reduceNat? e then return r
+        return e
+      let env ← getEnv
+      match env.find? n with
+      | some (.defnInfo v) => delta b env e n us v.levelParams v.value
+      | some (.thmInfo v) => delta b env e n us v.levelParams v.value
+      | some (.recInfo v) => iota b env e v us
+      | _ => return e
+    | _ => return e
+  | _ => return e
+
+/-- The first n elements and the rest of a list. The list is evaluated as far as
+needed. -/
+partial def listAt (b : NameSet) (l : Expr) (n : Nat) (acc : Array Expr) :
+    MetaM (Option (Array Expr × Expr)) := do
+  match l.consumeMData with
+  | .app (.app (.app (.const ``List.cons _) _) a) t =>
+    if n == 0 then return some (acc, l) else listAt b t (n - 1) (acc.push a)
+  | .app (.const ``List.nil _) _ => return some (acc, l)
+  | l =>
+    let l' ← reduceC b l
+    if l'.isAppOfArity ``List.cons 3 || l'.isAppOfArity ``List.nil 1 then listAt b l' n acc
+    else return none
+
+/-- List access by position, checked by computation. -/
+partial def listStep? (b : NameSet) (t : Expr) : MetaM (Option Expr) := do
+  match t.getAppFnArgs with
+  | (``Trusted.MirSemantics.getElem?, #[α, l, n]) =>
+    let some k ← closed? n | return none
+    let some (_, r) ← listAt b l k #[] | return none
+    if r.isAppOfArity ``List.cons 3 then
+      return some (mkApp2 (mkConst ``Option.some [.zero]) α (r.getArg! 1))
+    return some (mkApp (mkConst ``Option.none [.zero]) α)
+  | (``Trusted.MirSemantics.setElem?, #[α, l, n, v]) =>
+    let some k ← closed? n | return none
+    let some (as, r) ← listAt b l k #[] | return none
+    let L := mkApp (mkConst ``List [.zero]) α
+    unless r.isAppOfArity ``List.cons 3 do return some (mkApp (mkConst ``Option.none [.zero]) L)
+    let mut out := mkApp3 (mkConst ``List.cons [.zero]) α v (r.getArg! 2)
+    for a in as.reverse do out := mkApp3 (mkConst ``List.cons [.zero]) α a out
+    return some (mkApp2 (mkConst ``Option.some [.zero]) L out)
+  | _ => return none
+where
+  closed? (n : Expr) : MetaM (Option Nat) := do
+    if let some k := lit? n then return some k
+    let n ← reduceC b n
+    if let some k := lit? n then return some k
+    if n.hasFVar || n.hasMVar then return none
+    return lit? (← ofExceptKernelException (Kernel.whnf (← getEnv) {} n))
+  lit? (n : Expr) : Option Nat :=
+    match n with
+    | .lit (.natVal k) => some k
+    | .const ``Nat.zero _ => some 0
+    | _ => n.nat?
+
+/-- Reduction with a memory. -/
+partial def reduceC (b : NameSet) (e : Expr) : MetaM Expr := do
+  if e.isFVar || e.isLit || e.isLambda || e.isSort then return e
+  if e.hasMVar then return ← reduce b e
+  let key := (← entering, e)
+  if let some r := ← whRef.find key then return r
+  let r ← reduce b e
+  whRef.put key r
+  return r
+
+partial def delta (b : NameSet) (env : Environment) (e : Expr) (n : Name) (us : List Level)
+    (ps : List Name) (v : Expr) :
+    MetaM Expr := do
+  if let some r ← reduceNat? e then return r
+  if n == ``Trusted.MirSemantics.getElem? || n == ``Trusted.MirSemantics.setElem? then
+    if let some r ← listStep? b e then return r
+  if isCasesOnRecursor env n then
+    let some (.inductInfo i) := env.find? n.getPrefix | return e
+    let args := e.getAppArgs
+    let m := i.numParams + 1 + i.numIndices
+    if args.size < m + 1 + i.numCtors then return e
+    let x ← reduceC b args[m]!
+    match ctorOf? env x with
+    | some (c, as) =>
+      let alt := args[m + 1 + c.cidx]!
+      return ← reduce b ((alt.beta (as.extract c.numParams as.size)).beta
+          (args.extract (m + 1 + i.numCtors) args.size))
+    | none => return mkAppN e.getAppFn (args.set! m x)
+  if env.contains (mkSmartUnfoldingNameFor n) then
+    if let some k ← Meta.getStructuralRecArgPos? n then if e.getAppNumArgs ≤ k then return e
+    if !e.hasFVar && !e.hasMVar then
+      -- closed tests: the kernel is fastest and the result has no arguments
+      let ty ← whnfR (← inferType e)
+      if ty.isConstOf ``Bool || ty.isConstOf ``Nat then
+        let r ← ofExceptKernelException (Kernel.whnf env {} e)
+        if ctorOf? env r |>.isSome then return r
+    -- a structural recursion unfolds when its argument is evaluated
+    let args ← e.getAppArgs.mapM fun a => do
+      if a.isApp || a.isConst || a.isProj then
+        if ctorOf? env a |>.isSome then return a
+        let ty ← whnfR (← inferType a)
+        unless ty.getAppFn.isConst && !ty.isSort do return a
+        if ty.isAppOf ``MemoryState || ty.isAppOf ``Body || ty.isAppOf ``Program || ty.isAppOf
+            ``FrameState then
+          return a
+        let a' ← reduceC b a
+        return if ctorOf? env a' |>.isSome then a' else a
+      else return a
+    let e' := mkAppN e.getAppFn args
+    match ← unfoldDefinition? e' with
+    | some r => return ← reduce b r
+    | none => return e'
+  reduce b ((v.instantiateLevelParams ps us).betaRev e.getAppRevArgs)
+
+partial def iota (b : NameSet) (env : Environment) (e : Expr) (v : RecursorVal) (us : List Level) :
+    MetaM Expr := do
+  let args := e.getAppArgs
+  let m := v.getMajorIdx
+  if args.size ≤ m then return e
+  let x ← reduceC b args[m]!
+  let stuck := mkAppN e.getAppFn (args.set! m x)
+  match ctorOf? env x with
+  | some (c, as) =>
+    let some rule := v.rules.find? (·.ctor == c.name) | return stuck
+    let r := (rule.rhs.instantiateLevelParams v.levelParams us).beta
+        (args.extract 0 (v.numParams + v.numMotives + v.numMinors))
+    reduce b ((r.beta (as.extract (as.size - rule.nfields) as.size)).beta
+        (args.extract (m + 1) args.size))
+  | none => return stuck
+end
+
+/-- Weak head normal form with the atoms folded. Terms repeat from step to step,
+so results are kept. -/
+def wh (e : Expr) : MetaM Expr := do
+  let e ← if e.hasMVar then instantiateMVars e else pure e
+  withAtoms <| reduceC (← atomSet) e
+
+def isValue (e : Expr) : MetaM Bool := do
+  if e.isLit || e.isLambda || e.isSort || e.isForall then return true
+  return (← isConstructorApp? e).isSome
+
+/-- The application context around the major premise that blocks reduction of
+`e`. -/
+partial def major? (e : Expr) : MetaM (Option ((Expr → Expr) × Expr)) := do
+  if let .proj s i b := e then return some (fun x => .proj s i x, b)
+  if let .mdata _ b := e then return ← major? b
+  let f := e.getAppFn
+  let args := e.getAppArgs
+  let .const n _ := f | return none
+  if n == ``Decidable.decide then return none
+  let env ← getEnv
+  let at? (i : Nat) : Option ((Expr → Expr) × Expr) :=
+    if h : i < args.size then some (fun x => mkAppN f (args.set! i x), args[i]) else none
+  if isCasesOnRecursor env n then
+    let ind := n.getPrefix
+    let .inductInfo v ← getConstInfo ind | return none
+    return at? (v.numParams + 1 + v.numIndices)
+  match ← getConstInfo n with
+  | .recInfo v => return at? v.getMajorIdx
+  | _ => pure ()
+  if let some info ← getProjectionFnInfo? n then
+    return at? info.numParams
+  return none
+
+/-- Expose the case split underneath a stuck match. -/
+partial def exposeMatch (e : Expr) : MetaM Expr := do
+  let f := e.getAppFn
+  let .const n us := f | return e
+  if (← getMatcherInfo? n).isSome then
+    let v ← instantiateValueLevelParams (← getConstInfo n) us
+    exposeMatch (← withAtoms <| whnfCore (v.beta e.getAppArgs))
+  else return e
+
+structure Res where
+  expr : Expr
+  proof? : Option Expr := none
+
+def Res.trans (r₁ r₂ : Res) (e₀ : Expr) : MetaM Res := do
+  match r₁.proof?, r₂.proof? with
+  | none, _ => return r₂
+  | _, none => return { expr := r₂.expr, proof? := r₁.proof? }
+  | some p, some q =>
+    let α ← inferType e₀
+    let u ← getLevel α
+    return { expr := r₂.expr,
+             proof? := some (mkApp6 (mkConst ``Eq.trans [u]) α e₀ r₁.expr r₂.expr p q) }
+
+def Res.congr (C : Expr → Expr) (t : Expr) (r : Res) : MetaM Res := do
+  match r.proof? with
+  | none => return { expr := C r.expr }
+  | some p =>
+    let α ← inferType t
+    let β ← inferType (C t)
+    let lam ← withLocalDeclD `x α fun x => mkLambdaFVars #[x] (C x)
+    let u ← getLevel α; let v ← getLevel β
+    return { expr := C r.expr,
+             proof? := some (mkApp6 (mkConst ``congrArg [u, v]) α β t r.expr lam p) }
+
+theorem congr_dep {α : Sort u} {β : Sort v} {P : α → Prop} (F : (x : α) → P x → β) {t t' : α}
+    (h : t = t') (p : P t) : F t p = F t' (Eq.mp (congrArg P h) p) := by subst h; rfl
+
+/-- Rewrite the scrutinee t of the stuck term e = C t. Case splits can carry a
+proof about the scrutinee, which is transported. -/
+def replace (e : Expr) (C : Expr → Expr) (t : Expr) (r : Res) : MetaM Res := do
+  let some h := r.proof? | return { expr := C r.expr }
+  let f := e.getAppFn
+  let args := e.getAppArgs
+  let .const n _ := f | return ← Res.congr C t r
+  let (i, start) ←
+    if isCasesOnRecursor (← getEnv) n then
+      let .inductInfo v ← getConstInfo n.getPrefix | return ← Res.congr C t r
+      pure (v.numParams + 1 + v.numIndices, v.numParams + 2 + v.numIndices + v.ctors.length)
+    else
+      match ← getConstInfo n with
+      | .recInfo v => pure (v.getMajorIdx, v.getMajorIdx + 1)
+      | _ => return ← Res.congr C t r
+  if start ≥ args.size then return ← Res.congr C t r
+  let args ← args.mapM instantiateMVars
+  let t ← instantiateMVars t
+  let mut js := #[]
+  for j in [start:args.size] do
+    if ← isProof args[j]! then js := js.push j
+  if js.isEmpty then
+    -- a default branch mentions the scrutinee in its binder type
+    let at_ (x : Expr) : Expr := Id.run do
+      let mut as := args.set! i x
+      for j in [start:args.size] do
+        as := as.set! j (args[j]!.replace fun s => if s == t then some x else none)
+      return mkAppN f as
+    return ← Res.congr at_ t r
+  unless js.size == 1 do throwError "several dependent arguments"
+  let j := js[0]!
+  let α ← inferType t
+  let F ← withLocalDeclD `x α fun x => do
+    let pre := mkAppN f ((args.set! i x).extract 0 j)
+    let .forallE _ dom _ _ ← whnf (← inferType pre) | throwError "not a function"
+    withLocalDeclD `h dom fun hx => mkLambdaFVars #[x, hx] (mkAppN f ((args.set! i x).set! j hx))
+  let pf ← mkAppM ``congr_dep #[F, h, args[j]!]
+  let some (_, _, rhs) := (← inferType pf).eq? | throwError "not an equation"
+  return { expr := rhs.headBeta, proof? := some (← mkExpectedTypeHint pf (← mkEq e rhs.headBeta)) }
+
+def closedNat? (n : Expr) : MetaM (Option Nat) := do
+  let n ← instantiateMVars n
+  if let some v ← getNatValue? n then return some v
+  if n.hasFVar || n.hasMVar then return none
+  return (← ofExceptKernelException (Kernel.whnf (← getEnv) {} n)).rawNatLit?
+
+/-- Is this a machine scalar that has a canonical name? -/
+def foldVal? (e : Expr) : MetaM (Option Expr) := do
+  let_expr Val.scalar s := e | return none
+  let s ← whnfD s
+  let .app (.app (.app _ w) sg) bits := s | return none
+  let w ← whnfD w; let sg ← whnfD sg
+  let some k := w.constName? | return none
+  let signed := sg.isConstOf ``true
+  let b ← whnfR bits
+  let (c, sz) ←
+    if k == ``IntWidth.i64 && !signed then pure (``u64, 64)
+    else if k == ``IntWidth.i32 && !signed then pure (``u32, 32)
+    else if k == ``IntWidth.i32 && signed then pure (``i32, 32)
+    else if k == ``IntWidth.i8 && !signed then pure (``u8, 8)
+    else if k == ``IntWidth.i128 && !signed then pure (``u128, 128)
+    else if k == ``IntWidth.isize && !signed then pure (``usz, 0)
+    else return none
+  let n := match b.getAppFnArgs with
+    | (``BitVec.ofNat, #[_, n]) => n
+    | _ => mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 128) bits
+  if let some v ← closedNat? n then
+    if c == ``usz then return some (mkApp (mkConst c) (mkNatLit v))
+    return some (mkApp (mkConst c) (toExpr (BitVec.ofNat sz v)))
+  if c == ``u128 then return some (mkApp (mkConst c) bits)
+  if c == ``usz then return some (mkApp (mkConst c) n)
+  match n.getAppFnArgs with
+  | (``BitVec.toNat, #[w', x]) =>
+    if (← getNatValue? w') == some sz then return some (mkApp (mkConst c) x) else return none
+  | _ => return none
+
+def formDef (c : Name) : Name := c.appendAfter "_def"
+
+simproc_decl foldScalar (Val.scalar _) := fun e => do
+  let some r ← foldVal? e | return .continue
+  let h ← mkEqSymm (mkApp (mkConst (formDef r.getAppFn.constName!)) r.appArg!)
+  return .done { expr := r, proof? := some (← mkExpectedTypeHint h (← mkEq e r)) }
+
+/-- Arithmetic facts carried by memory hypotheses. The hook is set after the
+predicates exist. -/
+initialize factsRef : IO.Ref (Expr → Expr → MetaM (List Expr)) ← IO.mkRef fun _ _ => return []
+
+def arithFacts : MetaM (List Expr) := do
+  let k ← factsRef.get
+  let mut out := []
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let ty ← instantiateMVars d.type
+    out := (← k (mkFVar d.fvarId) ty) ++ out
+    -- arithmetic works on Nat, so show ids as numbers
+    let core := (ty.not?).getD ty
+    if core.isAppOfArity ``Ne 3 || core.isAppOfArity ``Eq 3 || core.isAppOfArity ``LT.lt 4 ||
+        core.isAppOfArity ``LE.le 4 then
+      if (core.getArg! 0).isConstOf ``AllocId then
+        let ty' := ty.replace fun e => if e.isConstOf ``AllocId then some (mkConst ``Nat) else none
+        out := (← mkExpectedTypeHint (mkFVar d.fvarId) ty') :: out
+  return out
+
+/-- Results of linear arithmetic, by goal and last hypothesis. A proof is reused
+while its hypotheses are in scope. -/
+initialize omegaRef : IO.Ref (PersistentHashMap Expr (Expr × Option FVarId)) ← IO.mkRef {}
+
+/-- Division and remainder in the form that linear arithmetic knows. -/
+partial def divForm (e : Expr) : Expr := e.replace fun
+  | .app (.app (.const ``Nat.div _) a) b => some (mkNatDiv (divForm a) (divForm b))
+  | .app (.app (.const ``Nat.mod _) a) b => some (mkNatMod (divForm a) (divForm b))
+  | _ => none
+where
+  mkNatDiv a b := mkApp6 (mkConst ``HDiv.hDiv [0, 0, 0]) (mkConst ``Nat) (mkConst ``Nat)
+      (mkConst ``Nat)
+    (mkApp2 (mkConst ``instHDiv [0]) (mkConst ``Nat) (mkConst ``Nat.instDiv)) a b
+  mkNatMod a b := mkApp6 (mkConst ``HMod.hMod [0, 0, 0]) (mkConst ``Nat) (mkConst ``Nat)
+      (mkConst ``Nat)
+    (mkApp2 (mkConst ``instHMod [0]) (mkConst ``Nat) (mkConst ``Nat.instMod)) a b
+
+partial def omegaClose (prop : Expr) : MetaM (Option Expr) := do
+  let prop := divForm (← instantiateMVars prop)
+  if prop.hasMVar then return ← go prop
+  let lctx ← getLCtx
+  let last := lctx.lastDecl.map (·.fvarId)
+  if let some (pf, l) := (← omegaRef.get).find? prop then
+    if pf.isConstOf ``False then
+      if l == last then return none
+    else if !pf.hasAnyFVar fun f => !lctx.contains f then return some pf
+  let r ← go prop
+  match r with
+  | some pf => unless pf.hasMVar do omegaRef.modify (·.insert prop (pf, last))
+  | none => omegaRef.modify (·.insert prop (mkConst ``False, last))
+  return r
+where go (prop : Expr) : MetaM (Option Expr) := do
+  let saved ← saveState
+  try
+    let g ← mkFreshExprSyntheticOpaqueMVar prop
+    let some g' ← g.mvarId!.falseOrByContra | return some (← instantiateMVars g)
+    g'.withContext do
+      Omega.omega ((← getLocalHyps).toList ++ (← arithFacts)) g' {}
+    return some (← instantiateMVars g)
+  catch _ => saved.restore; return none
+
+partial def discharge (prop : Expr) : Simp.SimpM (Option Expr) := do
+  let prop ← instantiateMVars prop
+  if let some h ← findLocalDeclWithType? prop then return some (.fvar h)
+  if !prop.hasFVar && !prop.hasMVar then
+    let h? ← try
+        let d ← mkDecide prop
+        if (← ofExceptKernelException (Kernel.whnf (← getEnv) {} d)).isConstOf ``true then
+          pure (some (mkApp3 (mkConst ``of_decide_eq_true) prop d.appArg!
+              (← mkEqRefl (mkConst ``true))))
+        else pure none
+      catch _ => pure none
+    if h?.isSome then return h?
+  if let some h ← (omegaClose prop : MetaM _) then return some h
+  let r ← Simp.simp prop
+  if r.expr.isTrue then return some (← mkOfEqTrue (← r.getProof))
+  if r.expr != prop then
+    if let some h ← (omegaClose r.expr : MetaM _) then return some (← mkEqMPR (← r.getProof) h)
+  return none
+
+initialize ctxRef : IO.Ref (Option (Option FVarId × Nat × Simp.Context)) ← IO.mkRef none
+
+partial def simpCtx : MetaM Simp.Context := do
+  let lctx ← getLCtx
+  let last := lctx.lastDecl.map (·.fvarId)
+  let n := lctx.numIndices
+  if let some (l, k, c) ← ctxRef.get then if l == last && k == n && last.isSome then return c
+  let c ← make
+  ctxRef.set (some (last, n, c))
+  return c
+where make : MetaM Simp.Context := do
+  let some ext ← getSimpExtension? `mir_rule | throwError "no rule set"
+  let mut thms := #[← ext.getTheorems]
+  let mut hs : SimpTheorems := {}
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    if ← isProp d.type then
+      let ty ← instantiateMVars d.type
+      if ty.isAppOf ``Reach then continue
+      try hs ← hs.add (.fvar d.fvarId) #[] (mkFVar d.fvarId) catch _ => pure ()
+  thms := thms.push hs
+  Simp.mkContext { decide := false, ground := false, contextual := false, maxDischargeDepth := 6 }
+    (simpTheorems := thms) (congrTheorems := ← getSimpCongrTheorems)
+
+/-- Compute closed natural number subterms, such as reduced shift amounts. -/
+simproc_decl closedNat (_) := fun e => do
+  if !e.isApp || e.hasFVar || e.hasMVar || e.hasLooseBVars then return .continue
+  if e.isAppOfArity ``OfNat.ofNat 3 then return .continue
+  unless (← inferType e).isConstOf ``Nat do return .continue
+  let v ← ofExceptKernelException (Kernel.whnf (← getEnv) {} e)
+  let some n := v.rawNatLit? | return .continue
+  let r := mkNatLit n
+  return .done { expr := r, proof? := some (← mkExpectedTypeHint (← mkEqRefl r) (← mkEq e r)) }
+
+def ruleOnce (t : Expr) : MetaM (Option Res) := do
+  let ctx ← simpCtx
+  let procs ← ({} : Simprocs).add ``closedNat false
+  let procs ← procs.add ``foldScalar true
+  let (r, _) ← simp t ctx #[procs] (discharge? := some discharge)
+  if r.expr == t then return none
+  return some { expr := r.expr, proof? := r.proof? }
+
+/-- Facts about memory, found among the hypotheses by location. The hook is set
+after the lemmas exist. -/
+initialize memRuleRef : IO.Ref (Expr → MetaM (Option Res)) ← IO.mkRef fun _ => return none
+
+def natBool (t : Expr) : MetaM (Option Res) := do
+  let nat := mkConst ``Nat
+  let eq (a b : Expr) := mkApp3 (mkConst ``Eq [.succ .zero]) nat a b
+  let lt (a b : Expr) := mkApp4 (mkConst ``LT.lt [.zero]) nat (mkConst ``instLTNat) a b
+  let le (a b : Expr) := mkApp4 (mkConst ``LE.le [.zero]) nat (mkConst ``instLENat) a b
+  let mk (yes no : Expr) (lemT lemF : Name) : MetaM (Option Res) := do
+    if let some h ← omegaClose yes then
+      return some { expr := mkConst ``true, proof? := some (← mkAppM lemT #[h]) }
+    if let some h ← omegaClose no then
+      return some { expr := mkConst ``false, proof? := some (← mkAppM lemF #[h]) }
+    return none
+  match t.getAppFnArgs with
+  | (``Nat.ble, #[a, b]) => mk (le a b) (lt b a) ``ble_true ``ble_false
+  | (``Nat.blt, #[a, b]) => mk (lt a b) (le b a) ``blt_true ``blt_false
+  | (``Nat.beq, #[a, b]) => mk (eq a b) (mkNot (eq a b)) ``beq_true ``beq_false
+  | _ => return none
+
+initialize closedRef : IO.Ref (PersistentHashMap Expr Expr) ← IO.mkRef {}
+
+/-- Closed terms go to the kernel's evaluator. -/
+def closedEval (e : Expr) : MetaM (Option Expr) := do
+  let e ← instantiateMVars e
+  if e.hasMVar then return none
+  if let some r := (← closedRef.get).find? e then return some r
+  let r ← ofExceptKernelException (Kernel.whnf (← getEnv) (← getLCtx) e)
+  closedRef.modify (·.insert e r)
+  return some r
+
+def onlyBuildVars (e : Expr) : MetaM Bool := do
+  let s := (collectFVars {} (← instantiateMVars e)).fvarIds
+  s.allM fun f => return [``Bool, ``Build].any (← f.getType).isConstOf
+
+/-- Value of a statement or block counter. -/
+partial def counter? (e : Expr) : MetaM (Option Nat) := do
+  let e ← wh e
+  if let some n := e.rawNatLit? then return some n
+  match e.getAppFnArgs with
+  | (``OfNat.ofNat, #[_, n, _]) => return n.rawNatLit?
+  | (``Nat.add, #[a, b]) => do
+    let some a ← counter? a | return none
+    let some b ← counter? b | return none
+    return some (a + b)
+  | (``Nat.succ, #[a]) => return (← counter? a).map (· + 1)
+  | _ => return none
+
+/-- Puts a memory expression in normal form. The hook is set with the frame
+rules. -/
+initialize memNormRef : IO.Ref (Expr → MetaM Expr) ← IO.mkRef fun e => return e
+
+/-- Reduce a projection of an evaluated structure. -/
+partial def tidyNat (e : Expr) : MetaM Expr := do
+  let e ← instantiateMVars e
+  if let some n := e.rawNatLit? then return mkNatLit n
+  match e.getAppFnArgs with
+  | (``HAdd.hAdd, #[a, b, c, d, x, y]) =>
+    return mkApp6 e.getAppFn a b c d (← tidyNat x) (← tidyNat y)
+  | (``Nat.add, #[x, y]) => return mkApp2 e.getAppFn (← tidyNat x) (← tidyNat y)
+  | (``Nat.succ, #[x]) => return .app e.getAppFn (← tidyNat x)
+  | (n, as) =>
+    let info? := (← getEnv).getProjectionFnInfo? n
+    let (i, x, s) ← match e, info? with
+      | .proj s i x, _ => pure (i, x, s)
+      | _, some info =>
+        if as.size == info.numParams + 1 then pure (info.i, as.back!, n.getPrefix) else return e
+      | _, none => return e
+    let x ← wh x
+    if let some (c, args) ← constructorApp? x then return ← tidyNat args[c.numParams + i]!
+    let some f := (getStructureFields (← getEnv) s)[i]? | return e
+    mkAppM (s ++ f) #[x]
+
+initialize normRef : Memo ← IO.mkRef {}
+
+mutual
+
+/-- Evaluate to a constructor, using rules where definitional reduction stops.
+-/
+partial def run (e₀ : Expr) : MetaM Res := do
+  let e ← wh e₀
+  if ← isValue e then return { expr := e }
+  let e' ← exposeMatch e
+  if ← isValue e' then return { expr := e' }
+  match ← major? e' with
+  | some (C, t) =>
+    let r ← run t
+    unless ← isValue r.expr do throwError "no rule for{indentExpr r.expr}"
+    if r.expr == t then throwError "no progress at{indentExpr e'}"
+    let r₁ ← replace e' C t r
+    let r₂ ← run r₁.expr
+    Res.trans r₁ r₂ e₀
+  | none =>
+    match ← atom e' with
+    | some r => let r₂ ← run r.expr; Res.trans r r₂ e₀
+    | none => return { expr := e' }
+
+partial def atom (t : Expr) : MetaM (Option Res) := do
+  let f := t.getAppFn
+  match t.getAppFnArgs with
+  | (``ite, #[α, c, inst, a, b]) =>
+    let some (v, h?) ← decideProp c inst | throwError "undecided branch{indentExpr c}"
+    let u ← getLevel α
+    let lem := mkConst (if v then ``ite_eq_left else ``ite_eq_right) [u]
+    let pf := h?.map (fun h => mkApp6 lem c inst h α a b)
+    return some ⟨if v then a else b, pf⟩
+  | (``dite, #[α, c, inst, a, b]) =>
+    let some (v, h?) ← decideProp c inst | throwError "undecided branch{indentExpr c}"
+    let h ← match h? with
+      | some h => pure h
+      | none =>
+        let rhs := toExpr v
+        mkAppOptM (if v then ``of_decide_eq_true else ``of_decide_eq_false) #[c, inst,
+            ← mkEqRefl rhs]
+    let pf ← mkAppOptM (if v then ``dif_pos else ``dif_neg) #[c, inst, h, α, a, b]
+    return some ⟨if v then a.beta #[h] else b.beta #[h], some pf⟩
+  | (``Decidable.decide, #[c, inst]) =>
+    let some (v, h?) ← decideProp c inst | throwError "undecided test{indentExpr c}"
+    let some h := h? | return some { expr := toExpr v }
+    return some { expr := toExpr v,
+                  proof? := ← mkAppOptM (if v then ``decide_eq_true else ``decide_eq_false) #[c,
+                  inst, h] }
+  | _ => pure ()
+  if let .const n _ := f then
+    if valueForms.contains n then
+      let h := mkApp (mkConst (formDef n)) t.appArg!
+      return some { expr := (← inferType h).eq?.get!.2.2, proof? := h }
+  if ← onlyBuildVars t then
+    if let some v ← closedEval t then
+      if v != t && (← isValue v) then return some { expr := v }
+  if let some r ← natBool t then return some r
+  let t' ← foldArgs t
+  trace[mir] "atom {t'}"
+  if let some r ← ruleOnce t' then
+    if r.expr != t then return some r
+  if let some r ← (← memRuleRef.get) t' then return some r
+  if let .const n _ := f then
+    if (← softRef.get).contains n then
+      return (← unfoldDefinition? t').map ({ expr := · })
+    if !(← blockedRef.get).contains n || (n == ``initLocalsLoop && (← entering)) then
+      -- structural recursion waits for one of its arguments
+      let args := t.getAppArgs
+      for h : i in [0:args.size] do
+        let a := args[i]
+        let ty ← whnfR (← inferType a)
+        unless [``List, ``Option, ``Bool, ``Val, ``MirTy].any ty.isAppOf do continue
+        if ← isValue (← instantiateMVars a) then continue
+        let r ← run a
+        if r.expr != a && (← isValue r.expr) then
+          return some (← Res.congr (fun x => mkAppN f (args.set! i x)) a r)
+  return none
+
+
+partial def norm (e₀ : Expr) : MetaM Expr := do
+  let key := (← entering, e₀)
+  if let some r := ← normRef.find key then return r
+  let ty ← whnfR (← inferType e₀)
+  let some tn := ty.getAppFn.constName? | return e₀
+  if tn == ``UInt64 then
+    if e₀.isAppOfArity ``UInt64.ofNat 1 then return .app e₀.appFn! (← tidyNat e₀.appArg!)
+    return e₀
+  if tn == ``CallerMemory then return ← wh e₀
+  if tn == ``MemoryState then return ← (← memNormRef.get) (← wh e₀)
+  if tn == ``Nat then
+    if e₀.isAppOfArity ``OfNat.ofNat 3 then return e₀
+    if let some n ← counter? e₀ then return mkNatLit n
+    return ← tidyNat e₀
+  if tn == ``BitVec then return e₀
+  let e₁ ← wh e₀
+  if let some n := e₁.getAppFn.constName? then if valueForms.contains n then return e₁
+  let r ← normData e₁
+  unless e₀.hasMVar || r.hasMVar || (r.find? fun e => e.isConstOf ``MemoryState.mk).isSome do
+    normRef.put key r; normRef.put (key.1, r) r
+  return r
+
+partial def normData (e₁ : Expr) : MetaM Expr := do
+  let e ← if ← entering then
+      let r ← run e₁
+      if r.proof?.isSome then throwError "normalisation needs a rule" else pure r.expr
+    else pure e₁
+  normGo e
+
+partial def normGo (e : Expr) : MetaM Expr := do
+  let some (c, args) ← constructorApp? e | return e
+  let mut as := e.getAppArgs
+  if as.size == args.size then
+    for i in [c.numParams:as.size] do as := as.set! i (← norm as[i]!)
+    return mkAppN e.getAppFn as
+  return e
+
+/-- Normalise the data arguments of an operation before matching a rule. -/
+partial def foldArgs (t : Expr) : MetaM Expr := do
+  let f := t.getAppFn
+  let args ← t.getAppArgs.mapM fun a => do
+    let ty ← whnfR (← inferType a)
+    if [``Val, ``List, ``MirTy, ``PtrVal, ``MemPlace, ``CoreCallOp, ``BinOp, ``UnOp, ``ScalarVal,
+        ``IntWidth,
+        ``Bool, ``Mutability, ``MemoryState].any (ty.isAppOf ·) then norm a
+    else return a
+  return mkAppN f args
+
+/-- Decide a proposition. No proof means that the test reduces definitionally.
+-/
+partial def decideProp (p inst : Expr) : MetaM (Option (Bool × Option Expr)) := do
+  let p' ← whnfR p
+  if let some (ty, a, b) := p'.eq? then
+    if ty.isConstOf ``Bool then
+      let b ← wh b
+      let r ← run a
+      if r.expr.isConstOf ``true || r.expr.isConstOf ``false then
+        if b.isConstOf ``true || b.isConstOf ``false then
+          let v := r.expr == b
+          let some pf := r.proof? | return some (v, none)
+          if v then return some (true, ← mkExpectedTypeHint pf p)
+          else
+            return some (false, ← mkExpectedTypeHint (mkApp3 (mkConst ``ne_of_bool) a r.expr pf)
+                (mkNot p))
+      return none
+  if !p.hasFVar && !inst.hasFVar then
+    let d := mkApp2 (mkConst ``Decidable.decide) p inst
+    let v ← ofExceptKernelException (Kernel.whnf (← getEnv) {} d)
+    if v.isConstOf ``true then return some (true, none)
+    if v.isConstOf ``false then return some (false, none)
+  if let some h ← omegaClose p then return some (true, h)
+  if let some h ← omegaClose (mkNot p) then return some (false, h)
+  let r ← ruleOnce p
+  if let some r := r then
+    if r.expr.isConstOf ``True then return some (true, ← mkOfEqTrue r.proof?.get!)
+    if r.expr.isConstOf ``False then return some (false, ← mkOfEqFalse r.proof?.get!)
+  return none
+end
+
+/-- Restate the goal with a normalised state. -/
+def normGoal (g : MVarId) (enter : Bool) : MetaM MVarId := g.withContext do
+  let_expr Reach p s q := ← whnfR (← g.getType) | throwError "not a Reach goal"
+  let t ← withEnter enter (norm s)
+  g.replaceTargetDefEq (mkApp3 (mkConst ``Reach) p t q)
+
+/-- Open a function contract at its entry frame. -/
+elab "mir_enter" : tactic => do
+  evalTactic (← `(tactic| intro rd rt cm))
+  replaceMainGoal [← normGoal (← getMainGoal) true]
+
+/-- Normalise a state. Frames of the wrapping arithmetic wrappers are opened,
+user frames are not. -/
+def normState₀ (t : Expr) : MetaM Expr := do
+  let t ← norm t
+  if (t.find? (·.isConstOf ``sysrootNumBody)).isSome then
+    withEnter true (norm t)
+  else return t
+
+def rounds? (e : Expr) : Bool := (e.find? fun e =>
+  e.isAppOfArity ``Val.scalar 1 || e.isAppOf ``truncateBits ||
+  (e.isAppOfArity ``BitVec.toNat 2 && (e.getArg! 1).isAppOf ``BitVec.ofNat) ||
+  (e.isAppOfArity ``UInt64.toNat 1 && (e.getArg! 0).isAppOf ``UInt64.ofNat)).isSome
+
+/-- Normalise the state reached by a computation e₀ whose value is known. -/
+def normState (e₀ : Expr) (r : Res) : MetaM (Expr × Expr) := do
+  let_expr StepResult.step _ _ t := r.expr | throwError "stuck at{indentExpr r.expr}"
+  let t ← normState₀ t
+  let mk (t : Expr) := mkApp3 (mkConst ``StepResult.step) (mkConst ``Trusted.MirSemantics.State)
+      (mkConst ``TerminalOut) t
+  let pf ← match r.proof? with
+    | some pf => mkExpectedTypeHint pf (← mkEq e₀ (mk t))
+    | none => mkExpectedTypeHint (← mkEqRefl e₀) (← mkEq e₀ (mk t))
+  if rounds? t then
+    if let some r' ← ruleOnce t then
+      let t' ← normState₀ r'.expr
+      let some q := r'.proof? | return (t', ← mkExpectedTypeHint pf (← mkEq e₀ (mk t')))
+      let q ← mkExpectedTypeHint q (← mkEq t t')
+      let q ← mkCongrArg (.lam `t (mkConst ``Trusted.MirSemantics.State) (mk (.bvar 0)) .default) q
+      return (t', ← mkEqTrans pf q)
+  return (t, pf)
+
+/-- One transition. -/
+def stepGoal (g : MVarId) : MetaM MVarId := g.withContext do
+  let ty ← g.getType
+  let_expr Reach p s q := ← whnfR (← g.getType) | throwError "not a Reach goal{indentExpr ty}"
+  let e₀ := mkApp2 (mkConst ``evalStepV2) p s
+  let e ← delta? e₀
+  let e := (← unfoldDefinition? e₀).getD (e.getD e₀)
+  let r ← run e
+  let (t, pf) ← normState e₀ r
+  let g' ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Reach) p t q) (← g.getTag)
+  g.assign (mkApp6 (mkConst ``Reach.step) p s t q pf g')
+  return g'.mvarId!
+
+/-- Does the top frame belong to a callee that has a contract? -/
+def atCall (g : MVarId) : MetaM Bool := g.withContext do
+  let_expr Reach _ s _ := ← whnfR (← g.getType) | return false
+  return (s.find? (·.isConstOf ``initLocalsLoop)).isSome
+
+elab "mir_step" n:(ppSpace num)? : tactic => do
+  for _ in [0:(n.map (·.getNat)).getD 1] do
+    replaceMainGoal [← stepGoal (← getMainGoal)]
+
+/-- Run until a call, a return, an undecided branch or a missing rule. -/
+def runTac (verbose : Bool) : TacticM Unit := do
+  let mut go := true
+  while go do
+    let g ← getMainGoal
+    if ← atCall g then go := false
+    else
+      let saved ← saveState
+      try replaceMainGoal [← stepGoal g]
+      catch e =>
+        saved.restore
+        if verbose then logInfo e.toMessageData
+        go := false
+
+elab "mir_run" : tactic => runTac false
+elab "mir_run?" : tactic => runTac true
+
+/-- After a callee returns r in memory m, evaluate the rest of the return
+transition. -/
+noncomputable def resume (p : Program) (f : Nat) (rd : Option Place) (rt : Option BasicBlockId)
+    (caller : FrameState) (rest : List FrameState) (cm : CallerMemory) (m : MemoryState) (r : Val) :
+    StepResult Trusted.MirSemantics.State TerminalOut :=
+  match Trusted.MirSemantics.getElem? (bodyAt p f).locals 0 with
+  | none => .fault .unsupported
+  | some retTy =>
+    if !(if !tyHasDynV2 retTy then refsValidInMem m retTy r
+         else refsValidInMemWithVTables (bodyAt p f).vtables m retTy r) ||
+        !spansPairwiseDisjoint
+          (if !tyHasDynV2 retTy then valueAccessSpans m retTy r
+           else valueAccessSpansWithVTables (bodyAt p f).vtables m retTy r) then
+      .fault .undefined
+    else
+      match rd, rt with
+      | some dst, some t =>
+        match activeFrameBody p caller with
+        | none => .fault .unsupported
+        | some cb =>
+          match Trusted.MirSemantics.getElem? cb.basicBlocks caller.blockIdx with
+          | none => .fault .unsupported
+          | some bb =>
+            match bb.terminator with
+            | .call _ _ _ _ _ =>
+              match Trusted.MirSemantics.getElem? cb.locals dst.localId with
+              | none => .fault .unsupported
+              | some dstTy =>
+                if !Nat.beq caller.stmtIdx bb.statements.length || !dst.projection.isEmpty then
+                  .fault .unsupported
+                else
+                  match writePlaceV2 cb.locals caller.locals m dst dstTy r with
+                  | .error k => .fault k
+                  | .ok (locals2, mem2) =>
+                    .step ⟨{ caller with blockIdx := t, stmtIdx := 0, locals := locals2 } :: rest,
+                        cm, mem2⟩
+            | _ => .fault .unsupported
+      | _, _ => .fault .unsupported
+
+def After (p : Program) (r : StepResult Trusted.MirSemantics.State TerminalOut)
+    (Q : Trusted.MirSemantics.State → Prop) : Prop :=
+  ∃ t, r = .step t ∧ Reach p t Q
+
+theorem After.mk (p : Program) (r : StepResult Trusted.MirSemantics.State TerminalOut)
+    (Q : Trusted.MirSemantics.State → Prop) (t) (h : r = .step t) (k : Reach p t Q) : After p r Q :=
+  ⟨t, h, k⟩
+
+theorem getElem?_length {α} (l : List α) : Trusted.MirSemantics.getElem? l l.length = none := by
+  induction l with
+  | nil => rfl
+  | cons _ _ ih => exact ih
+
+theorem return_step {p : Program} {f : Nat} {b l m r m1 bb rd rt caller rest cm t}
+    (hf : Trusted.MirSemantics.getElem? p.bodies f = some (bodyAt p f))
+    (hb : Trusted.MirSemantics.getElem? (bodyAt p f).basicBlocks b = some bb)
+    (ht : bb.terminator = .return_) (hc : bb.cleanup = false)
+    (hl : Trusted.MirSemantics.getElem? l 0 = some (.immediate (some r)))
+    (hd : deallocateFrameLocalsV2 m l = .ok m1)
+    (h : resume p f rd rt caller rest cm m1 r = .step t) :
+    evalStepV2 p ⟨({ defId := f, blockIdx := b, stmtIdx := bb.statements.length, locals := l
+                     retDst? := rd, retTarget? := rt } : FrameState) :: caller :: rest, cm, m⟩ =
+      .step t := by
+  unfold evalStepV2
+  simp only [activeFrameBody, hf, hb, getElem?_length, Nat.beq_refl, ht, ite_true]
+  unfold evalReturnToCallerV2
+  unfold resume at h
+  simp only [hc, hl, hd, Bool.false_eq_true, ite_false]
+  revert h
+  generalize Trusted.MirSemantics.getElem? (bodyAt p f).locals 0 = o
+  cases o with
+  | none => exact id
+  | some retTy =>
+    dsimp only
+    generalize (_ || _ : Bool) = c
+    cases c with
+    | true => exact id
+    | false =>
+      cases rd with
+      | none => exact id
+      | some dst =>
+        cases rt with
+        | none => exact id
+        | some tg =>
+          dsimp only
+          generalize activeFrameBody p caller = o
+          cases o with
+          | none => exact id
+          | some cb =>
+            dsimp only
+            generalize Trusted.MirSemantics.getElem? cb.basicBlocks caller.blockIdx = o
+            cases o with
+            | none => exact id
+            | some bb' =>
+              obtain ⟨sts, tm, cl⟩ := bb'
+              cases tm
+              case call =>
+                dsimp only
+                generalize Trusted.MirSemantics.getElem? cb.locals dst.localId = o
+                cases o <;> exact id
+              all_goals first | exact id | (intro h; cases h)
+
+theorem Reach.call {p : Program} {f args rd rt caller rest cm m post Q}
+    (hf : Fn p f args m post)
+    (hb : Trusted.MirSemantics.getElem? p.bodies f = some (bodyAt p f))
+    (k : ∀ r m', post r m' → After p (resume p f rd rt caller rest cm m' r) Q) :
+    Reach p ⟨entry p f args rd rt :: caller :: rest, cm, m⟩ Q := by
+  obtain ⟨s, run, ⟨b, l, m0, r, m1, bb, rfl, h1, h2, h3, h4, _, h5, h6⟩⟩ := hf rd rt cm
+  obtain ⟨t, h7, h8⟩ := k r m1 h6
+  obtain ⟨u, h9, h10⟩ := h8
+  exact ⟨u, runsToV2_trans (runsToV2_frame_lift (caller :: rest) run)
+    (.step (return_step hb h1 h2 h3 h4 h5 h7) h9), h10⟩
+
+/-- Evaluate the caller's half of a return. -/
+elab "mir_after" : tactic => do
+  let g ← getMainGoal
+  let g' ← g.withContext do
+    let_expr After p e₀ q := ← whnfR (← g.getType) | throwError "not an After goal"
+    let r ← run ((← unfoldDefinition? e₀).getD e₀)
+    let (t, pf) ← normState e₀ r
+    let g' ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Reach) p t q) (← g.getTag)
+    g.assign (mkApp6 (mkConst ``After.mk) p e₀ q t pf g')
+    return g'.mvarId!
+  replaceMainGoal [g']
+
+theorem Reach.done {p : Program} {f b n l m r m1 bb rd rt cm N post}
+    (h1 : Trusted.MirSemantics.getElem? (bodyAt p f).basicBlocks b = some bb)
+    (h2 : n = bb.statements.length) (h3 : bb.terminator = .return_) (h4 : bb.cleanup = false)
+    (h5 : Trusted.MirSemantics.getElem? l 0 = some (.immediate (some r)))
+    (h0 : Own N l) (h6 : deallocateFrameLocalsV2 m l = .ok m1) (h7 : post r m1) :
+    Reach p ⟨[{ defId := f, blockIdx := b, stmtIdx := n, locals := l, retDst? := rd,
+                retTarget? := rt }], cm, m⟩
+      (AtReturn p f rd rt cm N post) := by
+  subst h2; exact .now ⟨⟨_, _, _, _, _, _, rfl, h1, h3, h4, h5, h0, h6, h7⟩⟩
+
+/-- Solve `computation = .ok ?result` by evaluation. -/
+def evalGoal (g : MVarId) : MetaM Unit := g.withContext do
+  let some (_, lhs, rhs) := (← instantiateMVars (← g.getType)).eq? | throwError "not an equation"
+  let r ← run lhs
+  unless ← isDefEq rhs r.expr do throwError "stuck at{indentExpr r.expr}"
+  match r.proof? with
+  | some pf => g.assign (← mkExpectedTypeHint pf (← g.getType))
+  | none => g.assign (← mkExpectedTypeHint (← mkEqRefl lhs) (← g.getType))
+
+elab "mir_eval" : tactic => do
+  let g ← getMainGoal
+  evalGoal g
+  replaceMainGoal []
+
+/-- Close `Own N l` for an explicit list of locals. -/
+partial def ownGoal (g : MVarId) : MetaM Unit := g.withContext do
+  let ty ← whnf (← instantiateMVars (← g.getType))
+  if ty.isConstOf ``True then g.assign (mkConst ``True.intro); return
+  let_expr And a b := ty | throwError "the locals are not explicit{indentExpr ty}"
+  let some h ← omegaClose a | throwError "cannot prove{indentExpr a}"
+  let g' ← mkFreshExprSyntheticOpaqueMVar b
+  ownGoal g'.mvarId!
+  g.assign (← mkExpectedTypeHint (mkApp4 (mkConst ``And.intro) a b h (← instantiateMVars g'))
+      (← g.getType))
+
+/-- Close a goal whose state sits at the return terminator, leaving the
+postcondition. -/
+elab "mir_done" : tactic => do
+  let g ← getMainGoal
+  let gs ← g.withContext do g.apply (mkConst ``Reach.done) { newGoals := .nonDependentOnly }
+  let mut out := []
+  for (g, i) in gs.zipIdx do
+    if i < 5 then (try g.refl catch _ => throwError "the state is not at a return")
+    else if i == 5 then ownGoal g
+    else if i == 6 then evalGoal g
+    else out := out ++ [g]
+  replaceMainGoal (← out.filterM fun g => return !(← g.isAssigned))
+
+/-- A function that returns v and leaves memory unchanged. -/
+abbrev Ret (p : Program) (f : Nat) (args : List Val) (m : MemoryState) (v : Val) : Prop :=
+  Fn p f args m fun r m' => r = v ∧ m' = m
+
+theorem Reach.ret {p : Program} {f args rd rt caller rest cm m v Q} (hf : Ret p f args m v)
+    (hb : Trusted.MirSemantics.getElem? p.bodies f = some (bodyAt p f))
+    (k : After p (resume p f rd rt caller rest cm m v) Q) :
+    Reach p ⟨entry p f args rd rt :: caller :: rest, cm, m⟩ Q :=
+  Reach.call hf hb fun _ _ ⟨h1, h2⟩ => h1 ▸ h2 ▸ k
+
+/-- Use the contract of a function that leaves memory unchanged, then run on. -/
+macro "mir_ret " h:term : tactic =>
+  `(tactic| (refine Reach.ret $h rfl ?_; mir_after; mir_run))
+
+/-- x abbreviates the word e. -/
+def Named {α : Sort u} (x e : α) : Prop := e = x
+theorem Named.intro {α : Sort u} {P : α → Prop} (e : α) (k : ∀ x, Named x e → P x) : P e := k e rfl
+theorem Named.elim {α : Sort u} {P : α → Prop} {x e : α} (h : Named x e) (k : P e) : P x :=
+    Eq.rec (motive := fun x _ => P x) k h
+
+/-- Name the large words of the target. -/
+partial def nameWords (g : MVarId) : MetaM MVarId := g.withContext do
+  let ty ← instantiateMVars (← g.getType)
+  let_expr Reach p s q := ty | return g
+  let big (e : Expr) : Bool := [``u64, ``u32, ``u128, ``u8].any (e.isAppOfArity · 1) &&
+    !e.appArg!.isFVar && !e.appArg!.hasLooseBVars && e.appArg!.approxDepth ≥ 6
+  let some t := s.find? big | return g
+  let e := t.appArg!
+  let s' := s.replace fun x => if x == e then some (.bvar 0) else none
+  let P := .lam `x (← inferType e) (mkApp3 (mkConst ``Reach) p s' q) .default
+  let c ← mkAppOptM ``Named.intro #[none, some P, some e]
+  let ty' := (← inferType c).bindingDomain!
+  let g' ← mkFreshExprSyntheticOpaqueMVar ty'.headBeta (← g.getTag)
+  g.assign (mkApp c g')
+  let (_, g'') ← g'.mvarId!.introN 2 [`w, `hw]
+  let t ← Core.betaReduce (← g''.getType)
+  nameWords (← g''.replaceTargetDefEq t)
+
+/-- Replace the names by what they abbreviate. -/
+def unname (g : MVarId) : MetaM MVarId := do
+  let mut g := g
+  let hs ← g.withContext do
+    let mut out := #[]
+    for d in ← getLCtx do if d.type.isAppOf ``Named then out := out.push d.fvarId
+    return out
+  for h in hs.reverse do
+    g ← g.withContext do
+      let ty ← instantiateMVars (← g.getType)
+      let_expr Named _ x e := (← instantiateMVars (← h.getType)) | return g
+      unless ty.containsFVar x.fvarId! do return g
+      let P ← mkLambdaFVars #[x] ty
+      let c ← mkAppOptM ``Named.elim #[none, some P, some x, some e, some (.fvar h)]
+      let g' ← mkFreshExprSyntheticOpaqueMVar (P.beta #[e]) (← g.getTag)
+      g.assign (mkApp c g')
+      return g'.mvarId!
+  return g
+
+elab "mir_name" : tactic => do replaceMainGoal [← nameWords (← getMainGoal)]
+elab "mir_unname" : tactic => do replaceMainGoal [← unname (← getMainGoal)]
+
+/-- Finish a function that leaves memory unchanged. -/
+macro "mir_end" : tactic => `(tactic| (mir_done; refine ⟨?_, rfl⟩; mir_unname))
+
+/-- Continue after a call with a proved contract. -/
+macro "mir_call " h:term : tactic =>
+  `(tactic| refine Reach.call $h rfl ?_)
+
+end Xxh

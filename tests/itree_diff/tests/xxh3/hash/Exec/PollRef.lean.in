@@ -1,0 +1,86 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Poll
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+theorem dec_int64 {n : Nat} (h : n < 18446744073709551616) : decodeValV2 profileV2TargetEndian Usz
+    (word n) = .ok (some (usz n)) := by
+  have e := (LeBytesBridge.decodeVal_int_of_initBytes? .little .isize false (word_len n)
+      (init_raw _)).1
+  rw [show decodeUInt .little (leBytesOfNat 8 n) = n from nat_word h] at e
+  rw [usz_def]; exact e
+
+theorem lay_revI (j) : layoutOfTyV2 (RngI j) = some ⟨24, 3⟩ := by with_unfolding_all rfl
+theorem lay_rev (i j) : layoutOfTyV2 (Rev i j) = some ⟨24, 3⟩ := by with_unfolding_all rfl
+theorem enc_step {b buf buf' : List AllocByte} {ty v off offs tys vs}
+    (h : encodeValV2 profileV2TargetEndian ty v = .ok b)
+    (h' : overwriteBytesAt buf off b = some buf') :
+    encodeStructFieldsV2 profileV2TargetEndian buf (off :: offs) (ty :: tys) (v :: vs) =
+      encodeStructFieldsV2 profileV2TargetEndian buf' offs tys vs := by
+  rw [encodeStructFieldsV2, h]; dsimp only; rw [h']
+
+theorem enc_struct {l fs vs b} (hc : checkValV2 (.tuple vs) (.struct_ l fs) = true) {y}
+    (hl : layoutOfTyV2 (.struct_ l fs) = some y)
+    (h : encodeStructFieldsV2 profileV2TargetEndian (List.replicate l.size .uninit) l.fieldOffsets
+        fs vs = .ok b) :
+    encodeValV2 profileV2TargetEndian (.struct_ l fs) (.tuple vs) = .ok b := by
+  unfold encodeValV2
+  rw [hc]
+  dsimp only
+  rw [hl]; exact h
+
+theorem dec_step {b : List AllocByte} {ty v vs off offs tys lay} (hl : layoutOfTyV2 ty = some lay)
+    (h : decodeValV2 profileV2TargetEndian ty ((b.drop off).take lay.size) = .ok (some v))
+    (h' : decodeStructFieldsV2 profileV2TargetEndian b offs tys = .ok (some vs)) :
+    decodeStructFieldsV2 profileV2TargetEndian b (off :: offs)
+        (ty :: tys) = .ok (some (v :: vs)) := by
+  rw [decodeStructFieldsV2, hl]; dsimp only; rw [h, h']
+
+theorem dec_struct {l fs b vs} (hl : layoutOfTyV2 (.struct_ l fs) = some ⟨b.length, l.alignLog2⟩)
+    (h : decodeStructFieldsV2 profileV2TargetEndian b l.fieldOffsets fs = .ok (some vs)) :
+    decodeValV2 profileV2TargetEndian (.struct_ l fs) b = .ok (some (.tuple vs)) := by
+  unfold decodeValV2
+  rw [hl]; dsimp only
+  rw [Nat.beq_refl, h]; rfl
+
+theorem check_and {a b : Bool} (h : a = true) (h' : b = true) : (a && b) = true := by
+  rw [h, h']; rfl
+
+theorem dec_bool (d : Bool) : decodeValV2 profileV2TargetEndian .bool
+    [.init (if d then 1 else 0) none] = .ok (some (.bool d)) := by
+  cases d <;> rfl
+
+theorem enc_bool (d : Bool) : encodeValV2 profileV2TargetEndian .bool (.bool d) = .ok
+    [.init (if d then 1 else 0) none] := by
+  cases d <;> rfl
+
+theorem rev_codec {i j lo hi d} (h1 : lo < 18446744073709551616) (h2 : hi < 18446744073709551616) :
+    Codec (Rev i j) (revVal lo hi d) (rev lo hi d) := by
+  have c1 : checkValV2 (.tuple [usz lo, usz hi, .bool d]) (RngI j) = true :=
+      check_and (check_usz h1) (check_and (check_usz h2) rfl)
+  have e1 := usz_codec h1
+  have e2 := usz_codec h2
+  refine ⟨?_, ?_, ⟨3, ?_, Nat.le_refl _⟩, ?_⟩
+  · refine enc_struct (check_and c1 rfl) (lay_rev i j)
+      (Eq.trans (enc_step (b := rev lo hi d) (enc_struct c1 (lay_revI j) ?_) rfl) rfl)
+    rw [usz_def, usz_def]
+    exact (enc_step e1 rfl).trans ((enc_step e2 rfl).trans ((enc_step (enc_bool d) rfl).trans rfl))
+  · refine dec_struct (lay_rev i j) (dec_step (v := .tuple [usz lo, usz hi, .bool d]) (vs := [])
+      (lay := ⟨24, 3⟩) (lay_revI j) ?_ rfl)
+    refine dec_struct (lay_revI j) ?_
+    exact dec_step (lay := ⟨8, 3⟩) rfl (dec_int64 h1) (dec_step (lay := ⟨8, 3⟩) rfl (dec_int64 h2)
+        (dec_step (lay := ⟨1, 0⟩) rfl (dec_bool d) rfl))
+  · exact lay_rev i j
+  · cases d <;> exact Nat.zero_lt_succ _
+end
+
+end Xxh

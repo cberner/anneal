@@ -1,0 +1,82 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Plain
+import Entry.StripeArgs
+import Hash.Len0to240
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! What valid queries to the hashes of at most 240 bytes provide. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- The bytes that the second argument of a query refers to. -/
+noncomputable def secretOf (q : Query) : List UInt8 :=
+    sliceBytes (entryMemoryWithCaller q.callerMem) (arg q 1)
+
+/-- At most 240 bytes of input with at least 192 bytes of secret, which is how
+the public functions call. -/
+def Short (q : Query) : Prop := (inputOf q).length ≤ 240 ∧ 192 ≤ (secretOf q).length
+theorem ref_ok {m v} (h : refsValidInMem m bytesTy v = true) :
+    refValidInMem m .shared (.slice B8) v = .ok () := by
+  unfold refsValidInMem at h
+  split at h
+  · rename_i e; exact e
+  · cases h
+
+theorem short_args {q : Query} (h1 : validCallerMemory q.callerMem = true)
+    (h2 : checkArgsMatchV2 q.args [bytesTy, bytesTy, U64'] = true)
+    (h3 : refsValidInMemList (entryMemoryWithCaller q.callerMem) [bytesTy, bytesTy,
+        U64'] q.args = true) :
+    ∃ p o p' o', q.args = [slc p o (inputOf q).length, slc p' o' (secretOf q).length,
+        u64 (wordOf (arg q 2))] ∧
+      In (entryMemoryWithCaller q.callerMem) p o (inputOf q).length
+          (Anneal.XXH3.littleEndian (inputOf q)) ∧
+      In (entryMemoryWithCaller q.callerMem) p' o' (secretOf q).length
+          (Anneal.XXH3.littleEndian (secretOf q)) := by
+  obtain ⟨e, hc0, hc1, hc2⟩ := three_args h2
+  rw [e] at h3
+  unfold refsValidInMemList at h3; rw [Bool.and_eq_true] at h3
+  obtain ⟨hr0, h3⟩ := h3
+  unfold refsValidInMemList at h3; rw [Bool.and_eq_true] at h3
+  obtain ⟨p, o, e0, hi⟩ := slice_in h1 hc0 (ref_ok hr0)
+  obtain ⟨p', o', e1, hi'⟩ := slice_in h1 hc1 (ref_ok h3.1)
+  refine ⟨p, o, p', o', ?_, hi, hi'⟩
+  rw [e]
+  exact (congrArg (fun a => [a, _, _]) e0).trans ((congrArg (fun a => [_, a, _]) e1).trans
+      (congrArg (fun a => [_, _, a]) (check_word hc2)))
+
+/-- The computed results, in terms of the bytes that the query refers to. -/
+noncomputable def shortHash64 (q : Query) : BitVec 64 :=
+  h0to240 (Anneal.XXH3.littleEndian (inputOf q)) (inputOf q).length
+      (Anneal.XXH3.littleEndian (secretOf q)) (wordOf (arg q 2))
+
+noncomputable def shortHash128 (q : Query) : BitVec 128 :=
+  join128 (p0to240 (Anneal.XXH3.littleEndian (inputOf q)) (inputOf q).length
+      (Anneal.XXH3.littleEndian (secretOf q)) (wordOf (arg q 2)))
+
+theorem short64_query (w : Build) {q : Query}
+    (hq : ValidEntryArgsV2 (bodyOf w (fn% hash64_0to240)) q) (hs : Short q) :
+    ReturnsExactlyV2 (prog w (fn% hash64_0to240)) q ⟨u64 (shortHash64 q), q.callerMem⟩ := by
+  obtain ⟨p, o, p', o', e, hi, hi'⟩ := short_args hq.1 hq.2.1 hq.2.2.1
+  obtain ⟨aid, rfl, hb⟩ := hi'.buf (Nat.lt_of_lt_of_le (by decide) hs.2)
+  have h := hash64_0to240 w (wordOf (arg q 2)) (entry_fresh hq.1) hi hb hs.1 hs.2
+  rw [← e] at h
+  exact h.exact rfl (by constructor <;> rfl) hq rfl (plain_u64 _)
+
+theorem short128_query (w : Build) {q : Query}
+    (hq : ValidEntryArgsV2 (bodyOf w (fn% hash128_0to240)) q) (hs : Short q) :
+    ReturnsExactlyV2 (prog w (fn% hash128_0to240)) q ⟨u128 (shortHash128 q), q.callerMem⟩ := by
+  obtain ⟨p, o, p', o', e, hi, hi'⟩ := short_args hq.1 hq.2.1 hq.2.2.1
+  obtain ⟨aid, rfl, hb⟩ := hi'.buf (Nat.lt_of_lt_of_le (by decide) hs.2)
+  have h := hash128_0to240 w (wordOf (arg q 2)) (entry_fresh hq.1) hi hb hs.1 hs.2
+  rw [← e] at h
+  exact h.exact rfl (by constructor <;> rfl) hq rfl (plain_u128 _)
+
+end Xxh

@@ -1,0 +1,65 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Loop
+import Hash.Mix
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The paths for 129 to 240 bytes. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+noncomputable section
+
+/-- x plus the first k terms of f. -/
+def sum (x : BitVec 64) (f : Nat → BitVec 64) : Nat → BitVec 64
+  | 0 => x
+  | k + 1 => sum x f k + f k
+
+@[mir_rule] theorem mix_shift (D i E j a s) : mix (skip D a) i E j s = mix D (a + i) E j s := by
+  unfold mix; rw [w64_skip, w64_skip, Nat.add_assoc]
+
+@[mir_rule] theorem mix_shift' (D i E j a s) : mix D i (skip E a) j s = mix D i E (a + j) s := by
+  unfold mix; rw [w64_skip, w64_skip, Nat.add_assoc]
+
+def h129to240 (D n E : Nat) (s : BitVec 64) : BitVec 64 :=
+  av (sum (av (sum (11400714785074694791 * .ofNat 64 n) (fun j => mix D (16 * j) E (16 * j) s) 8))
+    (fun j => mix D (16 * (8 + j)) E (16 * j + 3) s) (n / 16 - 8) + mix D (n - 16) E 119 s)
+
+@[mir_spec] theorem hash64_129to240 (w : Build) {m p off n D q off' n' E} (s) (hf : Fresh m)
+    (h : Buf m p off n D)
+    (h' : Buf m q off' n' E) (h1 : 129 ≤ n) (h2 : n ≤ 240) (h3 : 192 ≤ n') :
+    Rtn (P w) (fn% hash64_129to240) [slc (some p) off n, slc (some q) off' n', u64 s] m
+        (u64 (h129to240 D n E s)) := by
+  mir_enter
+  mir_to 5 5
+  mir_loop k from 0 to 8
+    slots 4 := u64 (sum (11400714785074694791 * .ofNat 64 n) (fun j => mix D (16 * j) E
+        (16 * j) s) k)
+    cells 15 := rng k 8
+  · mir_to 5 5
+    mir_next ih
+  mir_to 18 5
+  mir_loop k from 0 to n / 16 - 8
+    slots 4 := u64 (sum (av (sum (11400714785074694791 * .ofNat 64 n) (fun j => mix D (16 * j) E
+        (16 * j) s) 8))
+      (fun j => mix D (16 * (8 + j)) E (16 * j + 3) s) k)
+    cells 52 := rng (8 + k) (n / 16)
+  · mir_to 18 5
+    mir_next ih
+  mir_auto
+
+  mir_done
+  refine ⟨?_, ?_, ?_⟩
+  · mir_unname; rfl
+  mir_frame
+  trivial
+end
+
+end Xxh

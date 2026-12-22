@@ -1,0 +1,293 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Op
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Private stack cells and the caller memory around them. -/
+namespace Xxh
+set_option maxRecDepth 4000
+
+/-- Ids as plain numbers, for linear arithmetic. -/
+abbrev idOf (a : Allocation) : Nat := a.allocId
+abbrev nx (m : MemoryState) : Nat := m.nextAllocId
+
+theorem find_eq {p : Nat} {a l} (h : idOf a = p) : findAllocation p (a :: l) = some a := by
+  unfold findAllocation; rw [show Nat.beq a.allocId p = true from h ▸ Nat.beq_refl _]; rfl
+
+theorem find_ne {p : Nat} {a l} (h : idOf a ≠ p) :
+    findAllocation p (a :: l) = findAllocation p l := by
+  rw [findAllocation, show Nat.beq a.allocId p = false from Bool.eq_false_iff.mpr fun e => h
+      (Nat.eq_of_beq_eq_true e)]
+  rfl
+
+theorem find_mem {p : Nat} {a} : ∀ {l}, findAllocation p l = some a → a ∈ l
+  | [], h => by cases h
+  | x :: l, h => by
+    unfold findAllocation at h
+    cases e : Nat.beq x.allocId p with
+    | true => rw [e] at h; cases h; exact List.mem_cons_self
+    | false => rw [e] at h; exact List.mem_cons_of_mem _ (find_mem h)
+
+theorem find_append_ne {p : Nat} {a} (h : idOf a ≠ p) : ∀ l, findAllocation p (l ++ [a]) =
+    findAllocation p l
+  | [] => find_ne h
+  | x :: l => by
+    rw [List.cons_append, findAllocation, findAllocation]
+    cases Nat.beq x.allocId p with
+    | true => rfl
+    | false => exact find_append_ne h l
+
+theorem find_replace_ne {p : Nat} {a} (h : idOf a ≠ p) :
+    ∀ l, findAllocation p (replaceAllocation a l) = findAllocation p l
+  | [] => rfl
+  | x :: l => by
+    unfold replaceAllocation
+    by_cases e : idOf x = idOf a
+    · rw [show Nat.beq x.allocId a.allocId = true from (congrArg (Nat.beq · _) e).trans
+        (Nat.beq_refl _)]
+      exact (find_ne h).trans (find_ne (e ▸ h)).symm
+    · rw [show Nat.beq x.allocId a.allocId = false from Bool.eq_false_iff.mpr fun e' => e
+        (Nat.eq_of_beq_eq_true e')]
+      by_cases e' : x.allocId = p
+      · exact (find_eq e').trans (find_eq e').symm
+      · exact (find_ne e').trans ((find_replace_ne h l).trans (find_ne e').symm)
+
+theorem find_replace_eq {p : Nat} {a b} (h : idOf a = p) : ∀ {l}, findAllocation p l = some b →
+    findAllocation p (replaceAllocation a l) = some a
+  | [], e => by cases e
+  | x :: l, e => by
+    unfold replaceAllocation
+    subst h
+    by_cases hx : idOf x = idOf a
+    · rw [show Nat.beq x.allocId a.allocId = true from (congrArg (Nat.beq · _) hx).trans
+        (Nat.beq_refl _)]; exact find_eq rfl
+    · rw [show Nat.beq x.allocId a.allocId = false from Bool.eq_false_iff.mpr fun e' => hx
+        (Nat.eq_of_beq_eq_true e')]
+      rw [find_ne hx] at e
+      exact (find_ne hx).trans (find_replace_eq rfl e)
+
+theorem replace_mem {a x} : ∀ {l}, x ∈ replaceAllocation a l → x = a ∨ x ∈ l
+  | [], h => by cases h
+  | y :: l, h => by
+    unfold replaceAllocation at h
+    split at h
+    · rcases List.mem_cons.mp h with h | h
+      · exact .inl h
+      · exact .inr (List.mem_cons_of_mem _ h)
+    · rcases List.mem_cons.mp h with h | h
+      · exact .inr (h ▸ List.mem_cons_self)
+      · exact (replace_mem h).imp id (List.mem_cons_of_mem _)
+
+theorem replace_ids (a) : ∀ l, (replaceAllocation a l).map idOf = l.map idOf
+  | [] => rfl
+  | x :: l => by
+    unfold replaceAllocation
+    by_cases hx : idOf x = idOf a
+    · rw [show Nat.beq x.allocId a.allocId = true from (congrArg (Nat.beq · _) hx).trans
+        (Nat.beq_refl _)]
+      change idOf a :: _ = idOf x :: _; rw [hx]
+    · rw [show Nat.beq x.allocId a.allocId = false from Bool.eq_false_iff.mpr fun e' => hx
+        (Nat.eq_of_beq_eq_true e')]
+      change idOf x :: _ = idOf x :: _; rw [replace_ids a l]
+
+/-- The ids are distinct, and the allocator's next id is above them. -/
+structure Below (N : Nat) (l : List Allocation) : Prop where
+  lt : ∀ a ∈ l, idOf a < N
+  nodup : (l.map idOf).Nodup
+
+theorem Below.tail {N x l} (h : Below N (x :: l)) : Below N l :=
+  ⟨fun a ha => h.lt a (List.mem_cons_of_mem _ ha), (List.nodup_cons.mp h.nodup).2⟩
+
+theorem Below.find {N l} {p : Nat} {a} (h : Below N l) (e : findAllocation p l = some a) : p < N :=
+  findAllocation_id e ▸ h.lt a (find_mem e)
+
+theorem Below.none {N p : Nat} : ∀ {l}, Below N l → N ≤ p → findAllocation p l = none
+  | [], _, _ => rfl
+  | x :: l, h, hp =>
+    (find_ne (by have := h.lt x List.mem_cons_self; omega)).trans (Below.none h.tail hp)
+
+theorem Below.mem {N a} : ∀ {l}, Below N l → a ∈ l → findAllocation (idOf a) l = some a
+  | x :: l, h, ha => by
+    rcases List.mem_cons.mp ha with rfl | ha
+    · exact find_eq rfl
+    · rw [find_ne fun e => (List.nodup_cons.mp h.nodup).1 (e ▸ List.mem_map_of_mem ha)];
+        exact h.tail.mem ha
+
+theorem find_append_eq {N p : Nat} {a} (h : idOf a = p) (hp : N ≤ p) : ∀ {l}, Below N l →
+    findAllocation p (l ++ [a]) = some a
+  | [], _ => find_eq h
+  | x :: l, hb =>
+    (find_ne (by have := hb.lt x List.mem_cons_self; omega)).trans (find_append_eq h hp hb.tail)
+
+theorem Below.cons {N l a} (h : Below N l) (ha : idOf a = N) : Below (N + 1) (a :: l) := by
+  refine ⟨fun x hx => ?_, List.nodup_cons.mpr ⟨fun e => ?_, h.nodup⟩⟩
+  · rcases List.mem_cons.mp hx with hx | hx
+    · rw [hx]; omega
+    · exact Nat.lt_succ_of_lt (h.lt x hx)
+  · obtain ⟨x, hx, e⟩ := List.mem_map.mp e
+    have := h.lt x hx; omega
+
+theorem Below.push {N l a} (h : Below N l) (ha : idOf a = N) : Below (N + 1) (l ++ [a]) := by
+  refine ⟨fun x hx => (h.cons ha).lt x ?_, ?_⟩
+  · rcases List.mem_append.mp hx with hx | hx
+    · exact List.mem_cons_of_mem _ hx
+    · rw [List.mem_singleton.mp hx]; exact List.mem_cons_self
+  · rw [List.map_append, List.nodup_append]
+    refine ⟨h.nodup, List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩, fun x hx y hy e => ?_⟩
+    obtain ⟨z, hz, e'⟩ := List.mem_map.mp hx
+    have := h.lt z hz; have := List.mem_singleton.mp hy; omega
+
+theorem Below.set {N l a} (h : Below N l) (ha : idOf a < N) : Below N (replaceAllocation a l) := by
+  refine ⟨fun x hx => ?_, by rw [replace_ids]; exact h.nodup⟩
+  rcases replace_mem hx with hx | hx
+  · exact hx ▸ ha
+  · exact h.lt x hx
+
+def Fresh (m : MemoryState) : Prop := Below m.nextAllocId m.allocations
+
+/-- The allocator state N, l extends m. Allocations of m outside T are
+unchanged, and new ones outside T are dead or read-only. -/
+structure Frame (T : List Nat) (m : MemoryState) (N : Nat) (l : List Allocation) : Prop where
+  same : ∀ p : Nat, p < nx m → p ∉ T → findAllocation p l = findAllocation p m.allocations
+  tidy : ∀ (p : Nat) a, nx m ≤ p → p ∉ T → findAllocation p l = some a → a.live = true →
+      a.mutability = .shared
+  next : nx m ≤ N
+  below : Below N l
+
+theorem Frame.refl {m} (h : Fresh m) : Frame [] m m.nextAllocId m.allocations :=
+  ⟨fun _ _ _ => rfl, fun _ _ hp _ e => absurd (Below.find h e) (Nat.not_lt.mpr hp), Nat.le_refl _,
+      h⟩
+
+theorem Frame.push {T m N l a} (h : Frame T m N l) (ha : idOf a = N) :
+    Frame (N :: T) m (N + 1) (l ++ [a]) := by
+  refine ⟨fun p hp hT => ?_, fun p b hp hT e => ?_, Nat.le_succ_of_le h.next, h.below.push ha⟩
+  · have := h.next
+    rw [find_append_ne (by omega)]; exact h.same p hp fun ht => hT (List.mem_cons_of_mem _ ht)
+  · have hne : idOf a ≠ p := fun e => hT (by rw [← e, ha]; exact List.mem_cons_self)
+    rw [find_append_ne hne] at e
+    exact h.tidy p b hp (fun ht => hT (List.mem_cons_of_mem _ ht)) e
+
+theorem Frame.rodata {T m N l a} (h : Frame T m N l) (ha : idOf a = N)
+    (hs : a.mutability = .shared) :
+    Frame T m (N + 1) (a :: l) := by
+  have := h.next
+  refine ⟨fun p hp hT => ?_, fun p b hp hT e => ?_, Nat.le_succ_of_le h.next, h.below.cons ha⟩
+  · rw [find_ne (by omega)]; exact h.same p hp hT
+  · by_cases hx : idOf a = p
+    · rw [find_eq hx] at e; cases e; exact fun _ => hs
+    · rw [find_ne hx] at e; exact h.tidy p b hp hT e
+
+theorem Frame.set {T m N l a} (h : Frame T m N l) (hT : idOf a ∈ T) (hN : idOf a < N) :
+    Frame T m N (replaceAllocation a l) := by
+  refine ⟨fun p hp hp' => ?_, fun p b hp hp' e => ?_, h.next, h.below.set hN⟩
+  · rw [find_replace_ne (fun e : idOf a = p => hp' (e ▸ hT))]; exact h.same p hp hp'
+  · rw [find_replace_ne (fun e : idOf a = p => hp' (e ▸ hT))] at e; exact h.tidy p b hp hp' e
+
+/-- A dead cell leaves the exceptions. -/
+theorem Frame.drop {T T' m N l} (h : Frame T m N l) (c : Nat)
+    (hT : ∀ t ∈ T, t ∈ T' ∨ t = c) (hc : nx m ≤ c) {a} (e : findAllocation c l = some a)
+        (hd : a.live = false) :
+    Frame T' m N l := by
+  refine ⟨fun p hp hp' => h.same p hp fun ht => ?_, fun p b hp hp' e' => ?_, h.next, h.below⟩
+  · rcases hT p ht with h1 | h1
+    · exact hp' h1
+    · omega
+  · by_cases hpc : p = c
+    · subst hpc; rw [e] at e'; cases e'; intro hl; rw [hd] at hl; cases hl
+    · exact h.tidy p b hp (fun ht => (hT p ht).elim hp' hpc) e'
+
+theorem Frame.weaken {T T' m N l} (h : Frame T m N l) (hT : ∀ t ∈ T, t ∈ T') : Frame T' m N l :=
+  ⟨fun p hp hp' => h.same p hp fun ht => hp' (hT p ht),
+      fun p a hp hp' => h.tidy p a hp fun ht => hp' (hT p ht), h.next, h.below⟩
+
+theorem Frame.trans {T T' m M N l} (h : Frame T m (nx M) M.allocations) (h' : Frame T' M N l) :
+    Frame (T ++ T') m N l := by
+  have h1 := h.next
+  refine ⟨fun p hp hT => ?_, fun p a hp hT e hl => ?_, Nat.le_trans h1 h'.next, h'.below⟩
+  · rw [h'.same p (by omega) fun ht => hT (List.mem_append_right _ ht)]
+    exact h.same p hp fun ht => hT (List.mem_append_left _ ht)
+  · by_cases hM : p < nx M
+    · rw [h'.same p hM fun ht => hT (List.mem_append_right _ ht)] at e
+      exact h.tidy p a hp (fun ht => hT (List.mem_append_left _ ht)) e hl
+    · exact h'.tidy p a (by omega) (fun ht => hT (List.mem_append_right _ ht)) e hl
+
+/-- Memory m' after a call that writes only the allocations T of m. -/
+structure Step (T : List Nat) (m m' : MemoryState) : Prop where
+  frame : Frame T m m'.nextAllocId m'.allocations
+  exposed : m'.exposedAllocs = m.exposedAllocs
+
+theorem Step.fresh {T m m'} (h : Step T m m') : Fresh m' := h.frame.below
+
+theorem check_move {m m' p o n a} (e : findAllocation p m.allocations = some a)
+    (e' : findAllocation p m'.allocations = some a) (b : Bool) :
+    sliceFromRawPartsCheck m' b 1 0 (ptr (some p) o) n = sliceFromRawPartsCheck m b 1 0
+        (ptr (some p) o) n := by
+  unfold sliceFromRawPartsCheck sliceRefRawCheck
+  dsimp only [ptr]
+  rw [e, e']
+
+theorem Slc.move {m m' p off n a} (h : Slc m (some p) off n)
+    (e : findAllocation p m.allocations = some a)
+    (e' : findAllocation p m'.allocations = some a) : Slc m' (some p) off n :=
+  ⟨refValidInMem_of_sliceCheck ((check_move e e' _).trans (sliceCheck_of_refValidInMem h.ok)),
+      h.fits, h.len⟩
+
+theorem Buf.move {m m' p off n D a} (h : Buf m p off n D)
+    (e : findAllocation p m.allocations = some a)
+    (e' : findAllocation p m'.allocations = some a) : Buf m' p off n D :=
+  { h.toSlc.move e e' with data := fun b hb => h.data b (e.trans (e'.symm.trans hb)) }
+
+theorem Buf.id_lt {m p off n D} (h : Buf m p off n D) (hf : Fresh m) : p < nx m := hf.find h.find
+theorem Slc.id_lt {m p off n} (h : Slc m (some p) off n) (hf : Fresh m) : p < nx m := hf.find h.find
+
+/-! ### Typed cells -/
+
+/-- The bytes b represent the value v at type ty. -/
+structure Codec (ty : MirTy) (v : Val) (b : List AllocByte) : Prop where
+  enc : encodeValV2 profileV2TargetEndian ty v = .ok b
+  dec : decodeValV2 profileV2TargetEndian ty b = .ok (some v)
+  lay : ∃ k, layoutOfTyV2 ty = some ⟨b.length, k⟩ ∧ k ≤ 3
+  pos : 0 < b.length
+
+theorem Codec.load {m ty v b c al mu} (h : Codec ty v b) (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, mu, b, true⟩) :
+    loadIndirectV2 m ty ⟨c, 0⟩ = .ok (some v) := by
+  obtain ⟨k, hl, hk⟩ := h.lay
+  unfold loadIndirectV2 readBytes
+  rw [hl]; dsimp only; rw [e]; dsimp only
+  rw [show Nat.beq b.length 0 = false from Bool.eq_false_iff.mpr fun e => by
+      have := Nat.eq_of_beq_eq_true e; have := h.pos; omega,
+    show isInBounds ⟨c, al, mu, b, true⟩ 0 b.length = true from Nat.ble_eq_true_of_le
+        (by dsimp only; omega),
+    show isAligned ⟨c, al, mu, b, true⟩ 0 k = true from by
+      unfold isAligned; rw [show Nat.ble k al = true from Nat.ble_eq_true_of_le (by omega),
+          show Nat.mod 0 (Nat.pow 2 k) = 0 from Nat.zero_mod _]; rfl]
+  change decodeValV2 _ _ ((b.drop 0).take b.length) = _
+  rw [List.drop_zero, List.take_length]; exact h.dec
+
+theorem Codec.store {m ty v b c al b0} (h : Codec ty v b) (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, b0, true⟩)
+        (hn : b0.length = b.length) :
+    storeIndirectV2 m ty ⟨c, 0⟩ v =
+      .ok { m with allocations := replaceAllocation ⟨c, al, .mut, b, true⟩ m.allocations } := by
+  obtain ⟨k, hl, hk⟩ := h.lay
+  unfold storeIndirectV2 writeBytes
+  rw [hl]; dsimp only; rw [h.enc]; dsimp only; rw [e]; dsimp only
+  rw [show Nat.beq b.length 0 = false from Bool.eq_false_iff.mpr fun e => by
+      have := Nat.eq_of_beq_eq_true e; have := h.pos; omega,
+    show isInBounds ⟨c, al, .mut, b0, true⟩ 0 b.length = true from Nat.ble_eq_true_of_le
+        (by dsimp only; omega),
+    show isAligned ⟨c, al, .mut, b0, true⟩ 0 k = true from by
+      unfold isAligned; rw [show Nat.ble k al = true from Nat.ble_eq_true_of_le (by omega),
+          show Nat.mod 0 (Nat.pow 2 k) = 0 from Nat.zero_mod _]; rfl]
+  change Except.ok { m with allocations := replaceAllocation ⟨c, al, .mut, b0.take 0 ++ b ++ b0.drop
+                                (0 + b.length), true⟩ m.allocations } = _
+  rw [List.take_zero, List.nil_append, Nat.zero_add, ← hn, List.drop_length, List.append_nil]
+
+end Xxh

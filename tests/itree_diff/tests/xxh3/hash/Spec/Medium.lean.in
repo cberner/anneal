@@ -1,0 +1,146 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Spec.Secret
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Inputs of 17 to 240 bytes: the computed results are the reference results.
+-/
+namespace Xxh
+set_option maxRecDepth 100000
+open Anneal.XXH3 (add sub mul low high low32 read64 rounds join secret p64_1 p64_2 p64_4 mixPair
+    medium64 medium128)
+
+attribute [local irreducible] secret read64 w64 fold av
+
+theorem n_mix (D i k : Nat) (s : BitVec 64) :
+    (mix D i secret k s).toNat = Anneal.XXH3.mix D i k s.toNat := by
+  unfold mix Anneal.XXH3.mix
+  rw [n_fold, n_xor, n_xor, n_add, n_sub, n_w64, n_w64, n_w64, n_w64]
+
+theorem n_len (p : BitVec 64) (n : Nat) : (p * BitVec.ofNat 64 n).toNat = mul n p.toNat := by
+  rw [n_mul, BitVec.toNat_ofNat]; unfold mul; rw [Nat.mul_comm n]; exact Nat.mul_mod_mod ..
+
+theorem n_start (n : Nat) : (11400714785074694791 * BitVec.ofNat 64 n).toNat = mul n p64_1 :=
+    n_len _ n
+
+theorem rounds_congr {α : Type} {x y : α} {f g : Nat → α → α} (h : x = y) :
+    ∀ k, (∀ i < k, ∀ a, f i a = g i a) → rounds k x f = rounds k y g
+  | 0, _ => h
+  | k + 1, e =>
+    (e k (Nat.lt_succ_self k) _).trans
+        (congrArg (g k) (rounds_congr h k fun i hi => e i (Nat.lt_succ_of_lt hi)))
+
+theorem n_iter {α β : Type} (v : α → β) {x : α} {y : β} {f : Nat → α → α} {g : Nat → β → β}
+    (h : v x = y)
+    (e : ∀ i a, v (f i a) = g i (v a)) : ∀ k, v (iter x f k) = rounds k y g
+  | 0 => h
+  | k + 1 => (e k _).trans (congrArg (g k) (n_iter v h e k))
+
+theorem n_sum {x : BitVec 64} {y : Nat} {f : Nat → BitVec 64} {g : Nat → Nat} (h : x.toNat = y)
+    (e : ∀ i, (f i).toNat = g i) : ∀ k, (sum x f k).toNat = rounds k y fun i a => add a (g i)
+  | 0 => h
+  | k + 1 => (n_add ..).trans ((congrArg (add · _) (n_sum h e k)).trans (congrArg (add _) (e k)))
+
+theorem spec_h17to128 (D n s) (h1 : 17 ≤ n) (h2 : n ≤ 128) :
+    (h17to128 D n secret s).toNat = medium64 n D s.toNat := by
+  unfold h17to128 medium64 r3
+  dsimp only
+  rw [ite_eq_left (isLe h2), n_av]
+  have hc : Nat.div (n + 31) 32 = (n - 1) / 32 + 1 := show (n + 31) / 32 = _ by omega
+  rw [hc]
+  refine congrArg _ (n_iter BitVec.toNat (n_start n) (fun i a => ?_) _)
+  rw [n_add, n_add, n_mix, n_mix, show n - 16 * ((n - 1) / 32 - i + 1) = n - 16 *
+      ((n - 1) / 32 - i) - 16 by omega]
+  exact low_add _ _
+
+theorem spec_h129to240 (D n s) (h1 : 129 ≤ n) :
+    (h129to240 D n secret s).toNat = medium64 n D s.toNat := by
+  unfold h129to240 medium64
+  dsimp only
+  rw [ite_eq_right (notLe h1), n_av, n_add, n_mix]
+  refine congrArg (fun z => Anneal.XXH3.avalanche (add z _)) (n_sum ?_ (fun i => ?_) _)
+  · exact (n_av _).trans (congrArg _ (n_sum (n_start n) (fun i => n_mix ..) 8))
+  · rw [n_mix, Nat.mul_add, Nat.add_comm (16 * i) 3]
+
+/-- The two words as natural numbers. -/
+def natPair (p : W2) : Nat × Nat := (p.1.toNat, p.2.toNat)
+theorem n_mix2 (p : W2) (D i j k : Nat) (s : BitVec 64) :
+    natPair (mix2 p D i D j secret k s) = mixPair D i j k s.toNat (natPair p) := by
+  unfold natPair mix2 mixPair
+  dsimp only
+  rw [n_xor, n_xor, n_add, n_add, n_add, n_add, n_mix, n_mix, n_w64, n_w64, n_w64, n_w64]
+
+theorem n_start2 (n : Nat) : natPair (start2 n) = (mul n p64_1, 0) := congrArg (·, 0) (n_start n)
+
+/-- The last step of the 128-bit paths. -/
+def lastNat (n seed : Nat) (acc : Nat × Nat) : Nat :=
+  join (Anneal.XXH3.avalanche (add acc.1 acc.2))
+    (sub 0 (Anneal.XXH3.avalanche (low (acc.1 * p64_1 + acc.2 * p64_4 + sub n seed * p64_2))))
+
+theorem low_mul3 (x y z : Nat) : add (add (low x) (low y)) (low z) = low (x + y + z) := by
+  rw [add_low, add_low, low_add']; exact low_add4 x y z
+
+theorem n_finish2 (p : W2) (n : Nat) (s : BitVec 64) (hn : n < 2 ^ 64) :
+    (join128 (finish2 p n s)).toNat = lastNat n s.toNat (natPair p) := by
+  rw [n_join]
+  unfold finish2 lastNat natPair
+  dsimp only
+  have c1 : (11400714785074694791 : BitVec 64).toNat = Anneal.XXH3.p64_1 := rfl
+  have c2 : (14029467366897019727 : BitVec 64).toNat = Anneal.XXH3.p64_2 := rfl
+  have c4 : (9650029242287828579 : BitVec 64).toNat = Anneal.XXH3.p64_4 := rfl
+  rw [n_av, n_add, n_sub, n_av, n_add, n_add, n_mul, n_mul, n_mul, n_sub, nat64 hn, c1, c2, c4]
+  unfold mul
+  rw [low_mul3]; rfl
+
+/-- The rounds for 17 to 128 bytes, from the outside in. -/
+def outerRounds (n D seed c : Nat) : Nat × Nat :=
+  rounds c (mul n p64_1, 0) fun j p => mixPair D (16 * (c - 1 - j)) (n - 16 * (c - 1 - j) - 16)
+      (32 * (c - 1 - j)) seed p
+
+theorem outerRounds_eq (D n s) (h1 : 17 ≤ n) (h2 : n ≤ 128) :
+    natPair (mix2 (s32 D n secret s) D 0 D (n - 16) secret 0 s) = outerRounds n D s.toNat
+        ((n + 31) / 32) := by
+  rw [n_mix2]; unfold s32 s64 s96
+  by_cases h32 : 32 < n
+  · rw [ite_eq_left h32, n_mix2]
+    by_cases h64 : 64 < n
+    · rw [ite_eq_left h64, n_mix2]
+      by_cases h96 : 96 < n
+      · rw [ite_eq_left h96, n_mix2, n_start2, show (n + 31) / 32 = 4 by omega]; rfl
+      · rw [ite_eq_right h96, n_start2, show (n + 31) / 32 = 3 by omega]; rfl
+    · rw [ite_eq_right h64, ite_eq_right (show ¬ 96 < n by omega), n_start2,
+        show (n + 31) / 32 = 2 by omega]; rfl
+  · rw [ite_eq_right h32, ite_eq_right (show ¬ 64 < n by omega),
+      ite_eq_right (show ¬ 96 < n by omega), n_start2,
+      show (n + 31) / 32 = 1 by omega]; rfl
+
+theorem spec_p17to128 (D n s) (h1 : 17 ≤ n) (h2 : n ≤ 128) :
+    (join128 (p17to128 D n secret s)).toNat = medium128 n D s.toNat := by
+  unfold p17to128 medium128
+  dsimp only
+  rw [n_finish2 _ n s (by omega), outerRounds_eq D n s h1 h2, ite_eq_left (isLe h2)]
+  rfl
+
+theorem spec_p129to240 (D n s) (h1 : 129 ≤ n) (h2 : n ≤ 240) :
+    (join128 (p129to240 D n secret s)).toNat = medium128 n D s.toNat := by
+  unfold p129to240 medium128
+  dsimp only
+  rw [n_finish2 _ n s (by omega), ite_eq_right (notLe h1), n_mix2, n_sub]
+  refine congrArg (fun z => lastNat n s.toNat (mixPair D (n - 16) (n - 32) 103 (sub 0 s.toNat) z))
+      ?_
+  refine n_iter natPair ?_ (fun i p => ?_) _
+  · have h := n_iter natPair (n_start2 n) (fun i p => n_mix2 p D (32 * i) (32 * i + 16)
+      (32 * i) s) 4
+    refine Eq.trans (b := (Anneal.XXH3.avalanche (natPair (r1 D n secret s 4)).1,
+      Anneal.XXH3.avalanche (natPair (r1 D n secret s 4)).2)) ?_ ?_
+    · exact congr (congrArg Prod.mk (n_av _)) (n_av _)
+    · exact congrArg (fun z : Nat × Nat => (Anneal.XXH3.avalanche z.1, Anneal.XXH3.avalanche z.2)) h
+  · rw [n_mix2, Nat.mul_add, Nat.add_right_comm]
+
+end Xxh

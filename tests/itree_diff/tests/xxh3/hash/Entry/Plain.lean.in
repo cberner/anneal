@@ -1,0 +1,87 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.HashArgs
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Results without pointers, and contracts that leave the memory of the caller
+alone. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+theorem plain_int (w s v) : Plain (.int w s) (.scalar v) := by
+  constructor
+  · intro cm m
+    unfold hasEscapingRodataPtr ptrOrRefAllocIds; rfl
+  · intro cm
+    unfold refsStayInCallerMem refAllocIds; rfl
+  · intro m; exact int_refs ..
+  · intro m; unfold valueAccessSpans; rfl
+  · rfl
+
+theorem plain_u64 (x : BitVec 64) : Plain U64' (u64 x) := by rw [u64_def]; exact plain_int ..
+theorem plain_u128 (x : BitVec 128) : Plain (.int .i128 false) (u128 x) := by
+  rw [u128_def]; exact plain_int ..
+
+/-- The body f of the program on a machine with the given detector answers. -/
+noncomputable abbrev bodyOf (w : Build) (f : Nat) : Body := bodyAt (P w) f
+theorem same_mem {T} {q : Query} (hT : T = []) (m' : MemoryState)
+    (hs : Step T (entryMemoryWithCaller q.callerMem) m')
+    (hv : validCallerMemory q.callerMem = true) :
+    ∀ a ∈ q.callerMem.allocations, findAllocation a.allocId m'.allocations = some (id a) := by
+  intro a ha; subst hT
+  have hf := entry_fresh hv
+  rw [hs.frame.same _ (hf.lt a ha) List.not_mem_nil]
+  exact nodup_mem hf.nodup ha
+
+theorem Rtn.exact {w : Build} {f : Nat} {q : Query} {v} {body : Body} {ty}
+    (h : Rtn (P w) f q.args (entryMemoryWithCaller q.callerMem) v)
+    (hb : Trusted.MirSemantics.getElem? (P w).bodies f = some body) (hi : Enters (prog w f) body)
+    (hq : ValidEntryArgsV2 body q) (hr : Trusted.MirSemantics.getElem? body.locals 0 = some ty)
+        (hp : Plain ty v) :
+    ReturnsExactlyV2 (prog w f) q ⟨v, q.callerMem⟩ := by
+  have := Wr.exact (u := id) h hb hi hq hr hp
+      (fun _ h => absurd h List.not_mem_nil) fun m' _ hs => same_mem rfl m' hs hq.1
+  rwa [List.map_id] at this
+
+theorem plain_unit : Plain .unit .unit := by
+  constructor
+  · intro cm m; unfold hasEscapingRodataPtr ptrOrRefAllocIds; rfl
+  · intro cm; unfold refsStayInCallerMem refAllocIds; rfl
+  · intro m; unfold refsValidInMem; rfl
+  · intro m; unfold valueAccessSpans refAccessSpans; rfl
+  · rfl
+
+theorem plain_bytes (D k : Nat) : Plain (.array B8 k) (bv D k) := by
+  have ids : ∀ l : List UInt8, ptrOrRefAllocIdsArray B8
+      (l.map fun b => .scalar ⟨.i8, false, .ofNat 128 b.toNat⟩) = [] := by
+    intro l; induction l with
+    | nil => rfl
+    | cons b l ih => unfold List.map ptrOrRefAllocIdsArray; rw [ih]; unfold ptrOrRefAllocIds; rfl
+  have rids : ∀ l : List UInt8, refAllocIdsArray B8
+      (l.map fun b => .scalar ⟨.i8, false, .ofNat 128 b.toNat⟩) = [] := by
+    intro l; induction l with
+    | nil => rfl
+    | cons b l ih => unfold List.map refAllocIdsArray; rw [ih]; unfold refAllocIds; rfl
+  have sp : ∀ l : List UInt8, refAccessSpansArray B8
+      (l.map fun b => .scalar ⟨.i8, false, .ofNat 128 b.toNat⟩) = [] := by
+    intro l; induction l with
+    | nil => rfl
+    | cons b l ih => unfold List.map refAccessSpansArray; rw [ih]; unfold refAccessSpans; rfl
+  constructor
+  · intro cm m; unfold hasEscapingRodataPtr ptrOrRefAllocIds bv; dsimp only; rw [ids]; rfl
+  · intro cm; unfold refsStayInCallerMem refAllocIds bv; dsimp only; rw [rids]; rfl
+  · intro m; exact refsArray m _
+  · intro m
+    unfold valueAccessSpans
+    rw [show tyHasNestedHeapHandleV2 (.array B8 k) = false from rfl]
+    unfold refAccessSpans bv; exact sp _
+  · rfl
+
+end Xxh

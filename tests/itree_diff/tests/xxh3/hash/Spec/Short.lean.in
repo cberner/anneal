@@ -1,0 +1,91 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Spec.Words
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+open Anneal.XXH3 (add sub mul low low32 read64 read32 byte swap rounds join)
+
+theorem leBytes_snoc : ∀ (n D : Nat), leBytesOfNat (n + 1) D = leBytesOfNat n D ++
+    [UInt8.ofNat (byte D n)]
+  | 0, D => rfl
+  | n + 1, D => by
+    have h := leBytes_snoc n (Nat.div D 256)
+    have e : byte (Nat.div D 256) n = byte D (n + 1) := by
+      change (D / 256) >>> (8 * n) % 256 = D >>> (8 * (n + 1)) % 256
+      rw [show D / 256 = D >>> 8 from (Nat.shiftRight_eq_div_pow D 8).symm, ← Nat.shiftRight_add]
+      congr 2; omega
+    rw [e] at h
+    rw [leBytesOfNat, h, leBytesOfNat, List.cons_append]
+
+theorem byte_lt (D n) : byte D n < 256 := Nat.mod_lt _ (by decide)
+theorem swapBytes (n x : Nat) : natOfLeBytes (leBytesOfNat n x).reverse = swap n x := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [leBytes_snoc, List.reverse_append, List.reverse_singleton, List.singleton_append,
+        natOfLeBytes, ih]
+    change _ = 256 * swap n x + byte x n
+    rw [show (UInt8.ofNat (byte x n)).toNat = byte x n from Nat.mod_eq_of_lt (byte_lt x n),
+        Nat.add_comm]
+
+theorem swap_lt (n x : Nat) : swap n x < 256 ^ n := by
+  induction n with
+  | zero => exact Nat.zero_lt_one
+  | succ n ih =>
+    change 256 * swap n x + byte x n < _
+    have := byte_lt x n
+    rw [Nat.pow_succ]; omega
+
+theorem n_swap64 (x : BitVec 64) : (swap64 x).toNat = swap 8 x.toNat := by
+  change natOfLeBytes (leBytesOfNat 8 x.toNat).reverse % 2 ^ 64 = _
+  rw [swapBytes, Nat.mod_eq_of_lt (swap_lt 8 _)]
+
+theorem n_swap32 (x : BitVec 32) : (swap32 x).toNat = swap 4 x.toNat := by
+  change natOfLeBytes (leBytesOfNat 4 x.toNat).reverse % 2 ^ 32 = _
+  rw [swapBytes, Nat.mod_eq_of_lt (swap_lt 4 _)]
+
+theorem byte_low (x k i : Nat) (h : 8 * i + 8 ≤ k) : byte (x % 2 ^ k) i = byte x i := by
+  apply Nat.eq_of_testBit_eq; intro j
+  change ((x % 2 ^ k) >>> (8 * i) % 2 ^ 8).testBit j = (x >>> (8 * i) % 2 ^ 8).testBit j
+  rw [Nat.testBit_mod_two_pow, Nat.testBit_mod_two_pow, Nat.testBit_shiftRight,
+      Nat.testBit_shiftRight, Nat.testBit_mod_two_pow]
+  by_cases hj : j < 8
+  · rw [decide_eq_true (show 8 * i + j < k by omega), Bool.true_and]
+  · rw [decide_eq_false hj, Bool.false_and, Bool.false_and]
+
+theorem swap_low (n x k : Nat) (h : 8 * n ≤ k) : swap n (x % 2 ^ k) = swap n x := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    change 256 * swap n _ + byte _ n = 256 * swap n x + byte x n
+    rw [ih (by omega), byte_low x k n (by omega)]
+
+/-- Two words side by side. -/
+theorem n_pair (x y : BitVec 32) :
+    (x.setWidth 64 ||| y.setWidth 64 <<< 32 : BitVec 64).toNat =
+        x.toNat + Nat.shiftLeft y.toNat 32 := by
+  have hx := x.isLt; have hy := y.isLt
+  rw [BitVec.toNat_or, BitVec.toNat_shiftLeft, BitVec.toNat_setWidth, BitVec.toNat_setWidth,
+    Nat.mod_eq_of_lt (Nat.lt_trans hx (by decide)), Nat.mod_eq_of_lt (Nat.lt_trans hy (by decide)),
+    Nat.mod_eq_of_lt (by rw [Nat.shiftLeft_eq]; omega), or_add hx]
+  rfl
+
+theorem n_hi32 (y : BitVec 32) : (y.setWidth 64 <<< 32 : BitVec 64).toNat =
+    Nat.shiftLeft y.toNat 32 := by
+  have hy := y.isLt
+  rw [BitVec.toNat_shiftLeft, BitVec.toNat_setWidth, Nat.mod_eq_of_lt (Nat.lt_trans hy (by decide)),
+    Nat.mod_eq_of_lt (by rw [Nat.shiftLeft_eq]; omega)]
+  rfl
+
+theorem n_ext32 (y : BitVec 32) : (y.setWidth 64).toNat = y.toNat := by
+  rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (Nat.lt_trans y.isLt (by decide))]
+
+theorem n_low32 (x : BitVec 64) : (x.setWidth 32).toNat = low32 x.toNat := BitVec.toNat_setWidth ..
+
+end Xxh

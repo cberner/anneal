@@ -12,9 +12,10 @@
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
+use anneal_testkit::captured_lean::elaborate_captured_lean;
 use serde_json::Value;
 
 struct Capture {
@@ -65,53 +66,6 @@ impl Capture {
             &std::fs::read(self.output.join("capture.json")).expect("read capture manifest"),
         )
         .expect("parse capture manifest")
-    }
-}
-
-/// Elaborate `Captured.lean` against `Trusted.MirAst` with the pinned Lean.
-fn elaborate_captured_lean(captured_lean: &Path) {
-    let lean_src_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../trusted/lean");
-    if !lean_src_root.join("Trusted/MirAst.lean").is_file() {
-        return;
-    }
-    let lean_bin = anneal_testkit::default_lean_path().expect("resolve pinned Lean executable");
-    let stage = tempfile::tempdir().expect("create temporary Lean build directory");
-    let lean_lib = stage.path().join("lib");
-    std::fs::create_dir_all(lean_lib.join("Trusted/MirAst")).unwrap();
-    let modules = [
-        "Trusted/MirAst/Types",
-        "Trusted/MirAst/Places",
-        "Trusted/MirAst/Rvalues",
-        "Trusted/MirAst/Statements",
-        "Trusted/MirAst/Terminators",
-        "Trusted/MirAst/Body",
-        "Trusted/MirAst",
-    ];
-    let captured_dir = captured_lean.parent().unwrap().to_path_buf();
-    let sources = modules
-        .iter()
-        .map(|rel| {
-            let src = lean_src_root.join(format!("{rel}.lean"));
-            (lean_src_root.clone(), src, format!("{rel}.olean"))
-        })
-        .chain([(captured_dir, captured_lean.to_path_buf(), "Captured.olean".to_owned())]);
-    for (dir, src, olean) in sources {
-        let out = Command::new(&lean_bin)
-            .current_dir(dir)
-            .env("LEAN_PATH", &lean_lib)
-            .arg("-DwarningAsError=true")
-            .arg("-o")
-            .arg(lean_lib.join(olean))
-            .arg(&src)
-            .output()
-            .expect("invoke pinned lean");
-        assert!(
-            out.status.success(),
-            "failed compiling {}: {}\n{}",
-            src.display(),
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
     }
 }
 

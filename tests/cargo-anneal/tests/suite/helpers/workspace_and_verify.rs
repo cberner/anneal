@@ -10,7 +10,7 @@
 
 use std::{
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -18,8 +18,8 @@ use std::{
 };
 
 use anneal_testkit::{
-    ExecutedRun, Invocation, StagedWorkspace, ToolchainEnv, ToolchainMode, VerifyReceipt,
-    WorkspaceBuilder, workspace::Building,
+    ExecutedRun, Invocation, SharedOleanCache, StagedWorkspace, ToolchainEnv, ToolchainMode,
+    VerifyReceipt, WorkspaceBuilder, workspace::Building,
 };
 use sha2::{Digest, Sha256};
 
@@ -92,12 +92,53 @@ pub fn stage_work_files(prefix: &str, files: &[(&str, &[u8])]) -> StagedWorkspac
     builder.stage().expect("stage workspace")
 }
 
+/// Returns whether `args` already choose a `.olean` source or a Lean policy.
+fn has_cache_override<'a>(args: impl IntoIterator<Item = &'a OsStr>) -> bool {
+    args.into_iter().any(|a| {
+        let s = a.to_string_lossy();
+        matches!(
+            s.as_ref(),
+            "--no-cache"
+                | "--prebuilt-dir"
+                | "--olean-cache-dir"
+                | "--no-rebuild-bundled"
+                | "--allow-unpinned-lean"
+                | "--lean-memory-mb"
+        ) || s.starts_with("--prebuilt-dir=")
+            || s.starts_with("--olean-cache-dir=")
+            || s.starts_with("--lean-memory-mb=")
+    })
+}
+
+/// Returns the persistent test `.olean` cache as `verify` arguments.
+///
+/// The supervisor clears the environment of every child, and `verify` keeps no
+/// `.olean` cache without a `HOME`. Without this cache or a prebuilt bundle,
+/// each call compiles the bundled `Trusted.*`, `Anneal.*`, and inspector
+/// modules again.
+fn shared_olean_cache_args() -> Vec<OsString> {
+    static CACHE: OnceLock<Option<SharedOleanCache>> = OnceLock::new();
+    match CACHE.get_or_init(|| SharedOleanCache::shared().ok()) {
+        Some(cache) => vec!["--olean-cache-dir".into(), cache.olean_cache_dir().into()],
+        None => Vec::new(),
+    }
+}
+
 /// Runs `cargo-anneal verify` via `StagedWorkspace::run_verify` using `&str`
 /// arguments, propagating workspace tool flags (`--capture`, `--sysroot`,
-/// `--lean`).
+/// `--lean`). Reuses the shared `.olean` cache unless `args` make a choice of
+/// their own or `run_verify` adds a prebuilt bundle.
 pub fn run_verify_strs(staged: &StagedWorkspace, args: &[&str]) -> ExecutedRun<VerifyReceipt> {
-    let os_args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-    staged.run_verify(workspace_tools(), &os_args).expect("execute cargo-anneal verify")
+    let tools = workspace_tools();
+    let cache_args =
+        if tools.prebuilt_dir.is_some() || has_cache_override(args.iter().map(OsStr::new)) {
+            Vec::new()
+        } else {
+            shared_olean_cache_args()
+        };
+    let os_args: Vec<&OsStr> =
+        cache_args.iter().map(OsString::as_os_str).chain(args.iter().map(OsStr::new)).collect();
+    staged.run_verify(tools, &os_args).expect("execute cargo-anneal verify")
 }
 
 /// Constructs a `cargo-anneal verify` [`Invocation`] pinned to test tools.
@@ -133,34 +174,30 @@ pub fn with_host_cargo_env(staged: &StagedWorkspace, mut inv: Invocation) -> Inv
 }
 
 /// Executes a pre-built `verify` command and parses its Schema v3 receipt.
+///
+/// An invocation that does not choose a `.olean` source gets the workspace's
+/// prebuilt bundle, or else the shared `.olean` cache. One that forwards `HOME`
+/// already has the cache under it.
 pub fn run_verify_inv(staged: &StagedWorkspace, inv: &Invocation) -> ExecutedRun<VerifyReceipt> {
-    let has_cache_override = inv.arguments.iter().any(|a| {
-        let s = a.to_string_lossy();
-        matches!(
-            s.as_ref(),
-            "--no-cache"
-                | "--prebuilt-dir"
-                | "--olean-cache-dir"
-                | "--no-rebuild-bundled"
-                | "--allow-unpinned-lean"
-                | "--lean-memory-mb"
-        ) || s.starts_with("--prebuilt-dir=")
-            || s.starts_with("--olean-cache-dir=")
-            || s.starts_with("--lean-memory-mb=")
-    }) || inv.environment.contains_key(OsStr::new("XDG_CACHE_HOME"))
-        || inv.environment.contains_key(OsStr::new("ANNEAL_OLEAN_CACHE_DIR"));
-    let mut owned;
-    let effective = if !has_cache_override
-        && inv.arguments.first().is_some_and(|a| a == OsStr::new("verify"))
-        && let Some(pb) = &workspace_tools().prebuilt_dir
+    let sets_env = |key: &str| inv.environment.contains_key(OsStr::new(key));
+    let olean_args = if inv.arguments.first().is_none_or(|a| a != OsStr::new("verify"))
+        || has_cache_override(inv.arguments.iter().map(OsString::as_os_str))
+        || sets_env("XDG_CACHE_HOME")
+        || sets_env("ANNEAL_OLEAN_CACHE_DIR")
     {
-        owned = inv.clone();
-        owned.arguments.splice(1..1, [std::ffi::OsString::from("--prebuilt-dir"), pb.into()]);
-        &owned
+        Vec::new()
+    } else if let Some(pb) = &workspace_tools().prebuilt_dir {
+        vec![OsString::from("--prebuilt-dir"), pb.into()]
+    } else if sets_env("HOME") {
+        Vec::new()
     } else {
-        inv
+        shared_olean_cache_args()
     };
-    let raw = staged.exec(effective).expect("execute cargo-anneal verify");
+    let mut effective = inv.clone();
+    if !olean_args.is_empty() {
+        effective.arguments.splice(1..1, olean_args);
+    }
+    let raw = staged.exec(&effective).expect("execute cargo-anneal verify");
     let receipt = VerifyReceipt::from_json_slice(&raw.process.stdout).unwrap_or_else(|err| {
         panic!("parse verify receipt failed: {err}\n{}", raw.process.describe())
     });

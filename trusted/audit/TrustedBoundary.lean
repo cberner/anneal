@@ -139,7 +139,9 @@ across eleven JSON IPC modes (`run` and `main`):
   the foundation axiom allowlist, core weakest-precondition and canary theorem
   non-backsliding (`verifyMirWpCoreTheorems`), and fresh kernel replay of every
   repository constant against `foundation-lock.json`
-  (`base.toKernelEnv.replay`).
+  (`Kernel.Environment.replay`). Each module is replayed in its own task, onto
+  an environment that holds only the foundation and modules whose replay has
+  already succeeded (`replayGroupsInParallel`).
 - **`"correspondence-audit"` (Pass 2 MIR correspondence and `lean-miri` full
   standalone kernel replay and cone audit):**
   Loads `Trusted.Correspondence`, `Anneal.MirCorrespondenceProof`, and the
@@ -156,11 +158,12 @@ across eleven JSON IPC modes (`run` and `main`):
   `.sysrootFoundation` base on every run (cold build and cache hit alike),
   replays all repository declarations (including `trusted/correspondence/` and
   `correspondence/`) directly on top of that replayed vendor kernel
-  environment, checks that the 36-root `Miri.Interpreter.ExecutionMachine` cone
-  and correspondence cone are free of `unsafe`, `partial`, `.vendorMiri`
-  `opaque`, and unapproved axioms, and verifies all 25 Pass 2 correspondence,
-  wiring, `AllowedStep` soundness, byte-codec, and `PurePanicHooks` claims plus
-  reference-evaluator independence checks.
+  environment (both with one task per module, like `"audit"`), checks that the
+  36-root `Miri.Interpreter.ExecutionMachine` cone and correspondence cone are
+  free of `unsafe`, `partial`, `.vendorMiri` `opaque`, and unapproved axioms,
+  and verifies all 25 Pass 2 correspondence, wiring, `AllowedStep` soundness,
+  byte-codec, and `PurePanicHooks` claims plus reference-evaluator independence
+  checks.
 - **`"target-export"` (isolated structural proof-artifact exporter):**
   Runs in a dedicated sandboxed child process with no write access to the
   verdict output of `"target-audit"`. It imports the compiled target artifacts

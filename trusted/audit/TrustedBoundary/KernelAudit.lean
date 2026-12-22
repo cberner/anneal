@@ -121,6 +121,12 @@ def origin (env : Environment) (n : Name) : IO Name := do
     | fail s!"invalid module index: {n}"
   return mod.module
 
+/-- Return the position in `env.header.modules` of the module that defines `n`,
+or `0` if there is none. Only for grouping declarations: a check needs
+`origin`. -/
+def moduleIndex (env : Environment) (n : Name) : Nat :=
+  (env.getModuleIdxFor? n).elim 0 (·.toNat)
+
 /-- Return the defining module name and origin classification `ρ` for constant
 `n` in `env`, rejecting constants from any module outside `roles`. -/
 def constProvenance (env : Environment) (roles : Std.HashMap Name ρ)
@@ -2851,6 +2857,152 @@ def replayOntoBase (base : Environment)
   let replayed ← replayKernelEnv base.toKernelEnv replayMap errPrefix
   checkAlternateProofs replayed alternateProofs
   return replayed
+
+/-- Declarations that `replayGroupsInParallel` replays as one task. -/
+private structure ReplayGroup where
+  constants : Std.HashMap Name ConstantInfo := {}
+  /-- Groups whose declarations refer to this one. -/
+  dependents : Array Nat := #[]
+  /-- Number of groups this one refers to that are not accepted yet. -/
+  waiting : Nat := 0
+  deriving Inhabited
+
+/-- Partition `replayMap` by `groupOf` and link each group to the groups its
+declarations refer to. -/
+private def replayGroups (replayMap : Std.HashMap Name ConstantInfo)
+    (groupOf : Name → Nat) : IO (Array ReplayGroup) := do
+  let mut byKey : Std.TreeMap Nat (Std.HashMap Name ConstantInfo) := {}
+  for (n, ci) in replayMap do
+    byKey := byKey.alter (groupOf n) fun group? =>
+      some ((group?.getD {}).insert n ci)
+  let mut groups : Array ReplayGroup := #[]
+  let mut indexOf : Std.HashMap Name Nat := {}
+  for (_, constants) in byKey do
+    for (n, _) in constants do
+      indexOf := indexOf.insert n groups.size
+    groups := groups.push { constants }
+  let references ← parallelMapM groups fun group => do
+    let mut refs : Std.HashSet Nat := {}
+    for (_, ci) in group.constants do
+      for dep in ci.getUsedConstantsAsSet do
+        if let some j := indexOf.get? dep then
+          refs := refs.insert j
+    return refs
+  for refs in references, i in [0:references.size] do
+    for j in refs.erase i do
+      groups := groups.modify i fun g => { g with waiting := g.waiting + 1 }
+      groups := groups.modify j fun g =>
+        { g with dependents := g.dependents.push i }
+  return groups
+
+/-- Fail if `env` already has a declaration of `group`. The groups are disjoint
+and none of them shadows the foundation, so another group's inductive family
+must have generated it, for example as a recursor that its module leaves out. -/
+private def rejectRedeclaration (env : Kernel.Environment)
+    (group : Std.HashMap Name ConstantInfo) (errPrefix : String) :
+    IO Unit := do
+  for (n, _) in group do
+    if (env.find? n).isSome then
+      throw <| IO.userError
+        s!"{errPrefix}: another module already declares or generates {n}"
+
+/-- Add the declarations of `group`, which `replayKernelEnv` has accepted, to
+`env`. Definitions, theorems, and opaque constants enter without a second check,
+so `rejectRedeclaration` must rule out that they replace a declaration.
+Everything else, which means inductive families in a repository audit, goes
+through `replayKernelEnv` again.
+
+That second replay does not see dependencies that pass through the body of a
+definition, so it can reach a family before another one that it needs. If
+anything fails, all of `group` is replayed onto `env` instead. -/
+private def addAcceptedGroup (env : Kernel.Environment)
+    (group : Std.HashMap Name ConstantInfo) (errPrefix : String) :
+    IO Kernel.Environment := do
+  rejectRedeclaration env group errPrefix
+  let addUnchecked : IO Kernel.Environment := do
+    let mut env := env
+    let mut others : Std.HashMap Name ConstantInfo := {}
+    for (n, ci) in group do
+      let decl ← match ci with
+        | .defnInfo v => pure (Declaration.defnDecl v)
+        | .thmInfo v => pure (Declaration.thmDecl v)
+        | .opaqueInfo v => pure (Declaration.opaqueDecl v)
+        | _ =>
+          others := others.insert n ci
+          continue
+      match env.addDeclWithoutChecking decl with
+      | .ok next => env := next
+      | .error _ => throw <| IO.userError s!"cannot add declaration {n}"
+    replayKernelEnv env others errPrefix
+  try
+    addUnchecked
+  catch _ =>
+    replayKernelEnv env group errPrefix
+
+/-- Replay `replayMap` onto `base` like `replayKernelEnv`, with one task for
+all declarations to which `groupOf` gives the same number.
+
+Every declaration goes through the unmodified `replayKernelEnv`. Its task gets
+an environment that holds only `base` and groups that `replayKernelEnv` has
+already accepted, so the kernel never relies on a declaration that is still
+unchecked. A group starts when every group it refers to has been accepted. If
+`groupOf` or that order were wrong, the kernel would miss a constant and reject
+the group. `replayKernelEnv` also validates cached metadata, so that happens
+here just before each group reaches the kernel, not for `replayMap` as a whole.
+
+All constants of an inductive family must be in one group, as Lean stores them
+in one module. `replayKernelEnv` alone would accept a family of which another
+module stores the recursor.
+
+All groups that can start do so even after a failure, and the error reported is
+that of the failed group with the lowest number. If two groups declare the same
+name, the one accepted later fails. -/
+def replayGroupsInParallel (base : Kernel.Environment)
+    (replayMap : Std.HashMap Name ConstantInfo) (groupOf : Name → Nat)
+    (errPrefix : String := "kernel replay failed") :
+    IO Kernel.Environment := do
+  validateReplayMap base replayMap errPrefix
+  let mut groups ← replayGroups replayMap groupOf
+  let mut env := base
+  let mut ready := (Array.range groups.size).filter (groups[·]!.waiting == 0)
+  let mut running : List (Nat × Task (Nat × Except IO.Error Unit)) := []
+  let mut failure? : Option (Nat × IO.Error) := none
+  let mut accepted := 0
+  repeat
+    for i in ready do
+      let (current, constants) := (env, groups[i]!.constants)
+      let task ← BaseIO.asTask do
+        let replay : IO Unit := do
+          rejectRedeclaration current constants errPrefix
+          discard <| replayKernelEnv current constants errPrefix
+        return (i, ← replay.toBaseIO)
+      running := (i, task) :: running
+    ready := #[]
+    let first :: rest := running | break
+    let (i, result) ← IO.waitAny (first.2 :: rest.map (·.2))
+    running := running.filter (·.1 != i)
+    let next ← match result with
+      | .error error => pure (.error error)
+      | .ok () =>
+        (addAcceptedGroup env groups[i]!.constants errPrefix).toBaseIO
+    match next with
+    | .error error =>
+      if failure?.all (i < ·.1) then failure? := some (i, error)
+    | .ok next =>
+      env := next
+      accepted := accepted + 1
+      for j in groups[i]!.dependents do
+        groups := groups.modify j fun g => { g with waiting := g.waiting - 1 }
+        if groups[j]!.waiting == 0 then
+          ready := ready.push j
+  if let some (_, error) := failure? then
+    throw error
+  unless accepted == groups.size do
+    throw <| IO.userError s!"{errPrefix}: groups refer to each other"
+  for (k, ci) in replayMap do
+    unless (env.find? k).any (sameConstantShape · ci) do
+      throw <| IO.userError s!"{errPrefix}: declaration {k} was not replayed"
+  return env
 
 /-- Verify that `claimName` is a universe-monomorphic `.defnInfo` definition in
 `expectedClaimMod` referencing every constant in the non-empty `reqConsts`

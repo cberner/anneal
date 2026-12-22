@@ -373,9 +373,10 @@ def audit (j : Json) (env : Environment) (foundation : Array Name)
     closure (lookupConst env) provenance axiomPolicy allLocalRoots onVisit
       (edgesOf := edges.edgesOf)
   -- Replay repository constants through the kernel against only the locked
-  -- foundation (`loadExts := false`).
+  -- foundation (`loadExts := false`), one task per defining module.
   let base ← importEnv j foundation
-  discard <| replayOntoBase base locals alternateProofs
+  let replayed ← replayGroupsInParallel base.toKernelEnv locals (moduleIndex env)
+  checkAlternateProofs replayed alternateProofs
   return Json.mkObj [
     ("graph", graph env), ("declarations", .arr inventory),
     ("kernelDeclarations", toJson inventory.size),
@@ -1355,7 +1356,8 @@ def validateVendorAliases (env : Environment)
 
 /-- Collect validated `.repo`, correspondence, and `.vendorMiri` inventories
 from the full Pass 2 environment in a dedicated scope so `env` can be released
-before constructing the clean sysroot replay base under `-M8192`. -/
+before constructing the clean sysroot replay base under `-M8192`. The last
+result maps each constant to replay to its `moduleIndex`. -/
 def collectCorrEnv (j : Json) (sysrootStr : String)
     (foundation allTrusted allTheory vendorMiri : Array Name)
     (corrModSet : NameSet)
@@ -1363,7 +1365,7 @@ def collectCorrEnv (j : Json) (sysrootStr : String)
     IO (Std.HashMap Name CorrOrigin × Std.HashMap Name ConstantInfo ×
       Std.HashMap Name ConstantInfo × Std.HashMap Name ConstantInfo ×
       Array ConstantInfo × Array ConstantInfo × Std.HashMap Name Name ×
-      List Name × Array Name) := do
+      List Name × Array Name × Std.HashMap Name Nat) := do
   validateCorrSearchPathPreImport sysrootStr
     (foundation ++ allTrusted ++ allTheory ++ vendorMiri) expectedIsMod
   let env ← importCorrEnv (foundation ++ allTrusted ++ allTheory ++ vendorMiri)
@@ -1423,9 +1425,13 @@ def collectCorrEnv (j : Json) (sysrootStr : String)
     vendorLocals.fold (init := ({} : Std.HashMap Name ConstantInfo))
       fun acc n ci =>
         if ci.isPartial then acc else acc.insert n ci
+  let mut moduleIndices : Std.HashMap Name Nat := {}
+  for replayLocals in [vendorReplayLocals, repoLocals] do
+    for (n, _) in replayLocals do
+      moduleIndices := moduleIndices.insert n (moduleIndex env n)
   return (roles, repoLocals, corrLocals, vendorReplayLocals,
     repoAlternateProofs, vendorAlternateProofs, pairedUnsafeRecs, repoAltRoots,
-    sysrootBaseMods)
+    sysrootBaseMods, moduleIndices)
 
 /-- Initialize `Lean.searchPathRef` from `leanSysroot` and explicit staged
 directories `sp`, ignoring ambient `LEAN_PATH` (which is used only to bootstrap
@@ -1439,10 +1445,11 @@ clean `baseEnv` containing strictly the authenticated `.foundation` and
 `.sysrootFoundation` modules (dropping repository and vendor directories from
 the search path), then—whenever `replayRepo` is `true`—replay all `.repo`
 declarations (Pass 1 + Pass 2 correspondence) directly onto that replayed
-vendor kernel environment.
+vendor kernel environment. Each replay runs one task per defining module, which
+`moduleIndices` names.
 
 Returns `(miriReplayed, corrReplayed)`, counted from the kernel environments
-that `Kernel.Environment.replay` returns rather than from the request:
+that `replayGroupsInParallel` returns rather than from the request:
 
 - `miriReplayed` counts the `vendorReplayLocals` declarations present in the
   replayed vendor environment.
@@ -1460,7 +1467,8 @@ def replayCorrAndVendor (sysrootStr : String)
     (roles : Std.HashMap Name CorrOrigin) (sysrootBaseMods : Array Name)
     (vendorReplayLocals repoLocals corrLocals : Std.HashMap Name ConstantInfo)
     (vendorAlternateProofs repoAlternateProofs : Array ConstantInfo)
-    (replayRepo : Bool) : IO (Nat × Nat) := do
+    (replayRepo : Bool) (moduleIndices : Std.HashMap Name Nat) :
+    IO (Nat × Nat) := do
   initHermeticSearchPath sysrootStr
   let baseEnv ← importCorrEnv sysrootBaseMods
   for m in baseEnv.header.modules do
@@ -1471,7 +1479,8 @@ def replayCorrAndVendor (sysrootStr : String)
   for (n, _) in vendorReplayLocals do
     if (baseEnv.checked.get.find? n).isSome then
       fail s!"vendor Miri constant {n} shadows sysroot declaration"
-  let replayedVendor ← replayKernelEnv baseEnv.toKernelEnv vendorReplayLocals
+  let replayedVendor ← replayGroupsInParallel baseEnv.toKernelEnv
+    vendorReplayLocals (moduleIndices.getD · 0)
     "vendor Miri kernel replay failed"
   checkAlternateProofs replayedVendor vendorAlternateProofs
   let miriReplayed :=
@@ -1482,8 +1491,8 @@ def replayCorrAndVendor (sysrootStr : String)
       fail s!"repository constant {n} shadows vendor/sysroot declaration"
   if !replayRepo then
     return (miriReplayed, 0)
-  let replayedRepo ← replayKernelEnv replayedVendor repoLocals
-    "correspondence kernel replay failed"
+  let replayedRepo ← replayGroupsInParallel replayedVendor repoLocals
+    (moduleIndices.getD · 0) "correspondence kernel replay failed"
   checkAlternateProofs replayedRepo repoAlternateProofs
   let corrReplayed :=
     corrLocals.fold (init := (0 : Nat)) fun acc n _ =>
@@ -1567,13 +1576,14 @@ def auditCorrespondence (j : Json) (sysrootStr : String)
   let expectedIsMod ←
     parseModuleIsModule j (allTrusted ++ allTheory ++ vendorMiri)
   let (roles, repoLocals, corrLocals, vendorReplayLocals, repoAlternateProofs,
-      vendorAlternateProofs, _pairedUnsafeRecs, repoAltRoots, sysrootBaseMods) ←
+      vendorAlternateProofs, _pairedUnsafeRecs, repoAltRoots, sysrootBaseMods,
+      moduleIndices) ←
     collectCorrEnv j sysrootStr foundation allTrusted allTheory vendorMiri
       corrModSet expectedIsMod
   let (miriReplayed, corrReplayed) ←
     replayCorrAndVendor sysrootStr roles sysrootBaseMods vendorReplayLocals
       repoLocals corrLocals vendorAlternateProofs repoAlternateProofs
-      (!corrModSet.isEmpty)
+      (!corrModSet.isEmpty) moduleIndices
   -- Restore the Pass 2 search path dropped during sysroot-only vendor replay.
   initHermeticSearchPath sysrootStr (spRaw.toList.map System.FilePath.mk)
   let (miriAxioms, miriVisitedSize, corrAxioms, corrVisitedSize) ←

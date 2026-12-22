@@ -3,7 +3,8 @@
 # Provides:
 #   - Trimmed Lean v4.35.0 (per-file foundation-lock.json verified, /nix stripped)
 #   - Capture nightly (nightly-2026-05-31, rustc-dev, miri, rust-src, llvm-tools,
-#     symlink-deduped libLLVM/librustc_driver, /opt/anneal-nix/{runtime-libs,build-rustc})
+#     AArch64 GNU/Linux rust-std, symlink-deduped libLLVM/librustc_driver,
+#     /opt/anneal-nix/{runtime-libs,build-rustc})
 #   - Explicit stable Rust 1.100.0 at /opt/anneal-rust-stable/bin with
 #     RUSTUP_HOME=/opt/anneal-rust-stable-rustup
 #   - cargo-nextest 0.9.152, patchelf, jq, bwrap, zstd, python3 (PyYAML)
@@ -114,6 +115,7 @@ RUN set -eux; \
     chmod 0755 /tmp/rustup-init; \
     /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${CAPTURE_NIGHTLY}"; \
     rustup component add --toolchain "${CAPTURE_NIGHTLY}" rustc-dev miri rust-src llvm-tools; \
+    rustup target add --toolchain "${CAPTURE_NIGHTLY}" aarch64-unknown-linux-gnu; \
     rustc --version --verbose | grep -F "commit-hash: ${CAPTURE_RUSTC_COMMIT}"; \
     NIGHTLY_ROOT="$(rustc --print sysroot)"; \
     HOST_LIB="${NIGHTLY_ROOT}/lib"; \

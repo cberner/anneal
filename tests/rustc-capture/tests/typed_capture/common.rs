@@ -48,6 +48,18 @@ impl Capture {
         self.command_with("session", true)
     }
 
+    pub(crate) fn aarch64_command(&self) -> Command {
+        let root = sysroot();
+        let target = "aarch64-unknown-linux-gnu";
+        assert!(
+            root.join("lib/rustlib").join(target).join("lib").is_dir(),
+            "missing {target} rust-std in {}. Install it with \
+             `rustup target add --toolchain nightly-2026-05-31 {target}`",
+            root.display(),
+        );
+        self.command_for_target(&root, "session", true, target)
+    }
+
     pub(crate) fn command_with(&self, crate_name: &str, declare_source: bool) -> Command {
         self.command_in(&sysroot(), crate_name, declare_source)
     }
@@ -58,6 +70,16 @@ impl Capture {
         crate_name: &str,
         declare_source: bool,
     ) -> Command {
+        self.command_for_target(sysroot, crate_name, declare_source, "x86_64-unknown-linux-gnu")
+    }
+
+    pub(crate) fn command_for_target(
+        &self,
+        sysroot: &Path,
+        crate_name: &str,
+        declare_source: bool,
+        target: &str,
+    ) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_anneal-rustc-capture-test-bin"));
         command
             .current_dir(self.directory.path())
@@ -65,7 +87,7 @@ impl Capture {
             .arg("--crate-root")
             .arg(&self.source)
             .arg(format!("--crate-name={crate_name}"))
-            .arg("--target=x86_64-unknown-linux-gnu")
+            .arg(format!("--target={target}"))
             .arg("--out-dir")
             .arg(&self.output)
             .arg("--sysroot")

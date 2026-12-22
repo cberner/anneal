@@ -1,0 +1,43 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ArmScalar
+import X86Scalar
+import Trusted.MirSemantics
+
+open Trusted.MirAst Trusted.MirSemantics
+
+namespace CrossScalar
+
+-- Both modules come from the same selected roots, separately compiled
+-- with their target's standard library. Check all transitively called
+-- bodies as well as the four entry points.
+theorem roots :
+    ArmScalar.body_0.identity = "rust-path-v1::xxh3::hash64_0to240" ∧
+    ArmScalar.body_1.identity = "rust-path-v1::xxh3::hash64_large_generic" ∧
+    ArmScalar.body_2.identity = "rust-path-v1::xxh3::hash128_0to240" ∧
+    ArmScalar.body_3.identity = "rust-path-v1::xxh3::hash128_large_generic" ∧
+    ArmScalar.program.bodies.length = 32 :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+theorem sameProgram : ArmScalar.program = X86Scalar.program := rfl
+
+-- Quantify over the complete query, including the seed, the slice's
+-- position in its allocation and all other caller memory. This also
+-- transfers any proof of a particular return value in either direction.
+theorem scalarResults (id : Nat) (q : Query) (out : TerminalOut)
+    (post : TerminalOut → Prop) :
+    let arm := entryProgForBody ArmScalar.program id
+    let x86 := entryProgForBody X86Scalar.program id
+    (BehaviorV2 arm q out ↔ BehaviorV2 x86 q out) ∧
+    (SatisfiesPostV2 arm q post ↔ SatisfiesPostV2 x86 q post) ∧
+    (DivergesV2 arm q ↔ DivergesV2 x86 q) := by
+  rw [sameProgram]
+  exact ⟨Iff.rfl, Iff.rfl, Iff.rfl⟩
+
+end CrossScalar

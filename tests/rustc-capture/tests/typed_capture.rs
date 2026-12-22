@@ -13,8 +13,8 @@
 //! in this single `typed_capture` integration test binary so Cargo discovery
 //! and CI sharding need no manifest edits.
 
-// The packaged compiler has only its native standard library. The typed
-// capture profile requires the x86-64 Linux standard library.
+// The tests run on x86-64 Linux. Cross-capture also needs the pinned
+// aarch64-unknown-linux-gnu standard library in the test sysroot.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 #[path = "typed_capture/common.rs"]

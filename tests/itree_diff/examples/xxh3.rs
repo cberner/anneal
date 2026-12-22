@@ -14,6 +14,10 @@
 //! with the pinned Rust and Lean toolchains on x86_64 Linux. Append
 //! `--word` after the checkout path to select only `xxh3::mul128_and_xor`
 //! and prove the result against its emitted program with WordProof.
+//! Use `--cross-scalar` with the matching AArch64 GNU/Linux rust-std
+//! component to prove identical scalar behavior on both targets. Install
+//! rust-std with rustup target add --toolchain nightly-2026-05-31
+//! aarch64-unknown-linux-gnu. Reference correctness is a separate theorem.
 //!
 //! Only the two pinned Rust files are staged. The capture uses the std
 //! feature and one module so body indices remain stable. Check the entire
@@ -40,6 +44,32 @@ fn pinned(path: &Path, expected: &str) -> Vec<u8> {
     bytes
 }
 
+// Pin the target library files from the 2026-05-31 nightly archive
+// rust-std-nightly-aarch64-unknown-linux-gnu.tar.xz, SHA-256
+// 44808b777a7e217776d825e884a0876ab531b90fd1aef5f2db28f45daf923ae3.
+// Hash each filename and content digest in sorted order so the check
+// works with both rustup and manually unpacked sysroots.
+fn check_arm_std(sysroot: &Path) {
+    let lib = sysroot.join("lib/rustlib/aarch64-unknown-linux-gnu/lib");
+    let mut files: Vec<_> = fs::read_dir(lib)
+        .expect("install the pinned AArch64 rust-std component")
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .collect();
+    files.sort();
+    let mut hash = Sha256::new();
+    for path in files {
+        hash.update(path.file_name().unwrap().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(Sha256::digest(fs::read(path).unwrap()));
+    }
+    assert_eq!(
+        format!("{:x}", hash.finalize()),
+        "76b9ae2e7de9a4c6c101d77498877e5525235e8879e892f36b719ee51f42d368",
+        "AArch64 rust-std differs from the pinned nightly"
+    );
+}
+
 fn run(inv: &Invocation, dir: &Path) {
     let out = run_supervised_with_prefix("anneal-xxh3-", inv, Some(dir), 300).unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -56,10 +86,11 @@ fn run(inv: &Invocation, dir: &Path) {
 fn main() {
     let mut args = env::args_os().skip(1);
     let checkout = args.next().expect("supply the pinned xxh3 checkout");
-    let word = match args.next() {
-        None => false,
-        Some(flag) if flag == "--word" => true,
-        Some(_) => panic!("expected --word after the checkout path"),
+    let (word, cross) = match args.next() {
+        None => (false, false),
+        Some(flag) if flag == "--word" => (true, false),
+        Some(flag) if flag == "--cross-scalar" => (false, true),
+        Some(_) => panic!("expected --word or --cross-scalar after the checkout path"),
     };
     assert!(args.next().is_none(), "unexpected extra arguments");
     let src = Path::new(&checkout).join("src");
@@ -87,37 +118,70 @@ fn main() {
     let cache = resolve_default_cache_root(&root);
     let session = LeanTraceSession::prepare(&root, &cache).unwrap();
     let capture = dir.join("capture");
-    let inv = build_capture_invocation_with_env(
-        &session.capture_bin,
-        &lib,
-        "xxh3",
-        "x86_64-unknown-linux-gnu",
-        &capture,
-        &session.rust_sysroot,
-        &session.dylib_search_path,
-        &session.child_path,
-        &[],
-        Some(&dir),
-        |k| env::var_os(k),
-    )
-    .arg("--source-file")
-    .arg(module)
-    .arg("--cfg")
-    .arg("feature=\"std\"");
-    let (inv, fingerprint) = if word {
-        (
-            inv.arg("--select").arg("xxh3::mul128_and_xor"),
-            "0649a03d3b01cfa96b371ae692b35e0d9b63911eeac5996d14022c30943c543d",
+    let invocation = |target: &str, output: &Path| {
+        build_capture_invocation_with_env(
+            &session.capture_bin,
+            &lib,
+            "xxh3",
+            target,
+            output,
+            &session.rust_sysroot,
+            &session.dylib_search_path,
+            &session.child_path,
+            &[],
+            Some(&dir),
+            |k| env::var_os(k),
         )
-    } else {
-        (
-            inv.arg("--scope").arg("crate").arg("--shard-min-bodies").arg("52"),
-            "2008db9358d4bab259b8e37a9b076aaba0073658cdf2f8fa60af47240a6aeeae",
-        )
+        .arg("--source-file")
+        .arg(&module)
+        .arg("--cfg")
+        .arg("feature=\"std\"")
     };
-    run(&inv, &dir);
-    fs::write(dir.join("Captured.lean"), pinned(&capture.join("Captured.lean"), fingerprint))
-        .unwrap();
+    let x86 = "x86_64-unknown-linux-gnu";
+    if cross {
+        check_arm_std(&session.rust_sysroot);
+        for (target, name) in [(x86, "X86Scalar"), ("aarch64-unknown-linux-gnu", "ArmScalar")] {
+            let output = dir.join(target);
+            let inv = invocation(target, &output)
+                .arg("--select=xxh3::hash64_0to240")
+                .arg("--select=xxh3::hash128_0to240")
+                .arg("--select=xxh3::hash64_large_generic")
+                .arg("--select=xxh3::hash128_large_generic")
+                .arg("--shard-min-bodies=52");
+            run(&inv, &dir);
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(output.join("capture.json")).unwrap()).unwrap();
+            assert_eq!(manifest["configuration"]["target"], target);
+            let source = pinned(
+                &output.join("Captured.lean"),
+                "c9ccdc8ed51a0bf46954e8d85f4e123096f1c25ec3e7ec8fd0cd8b57a3a1ccf1",
+            );
+            // Keep the two programs separate. Only rename the enclosing
+            // namespace after checking the digest of the entire module.
+            let source = String::from_utf8(source).unwrap();
+            assert_eq!(source.matches("Captured").count(), 2);
+            let renamed = source
+                .replace("namespace Captured", &format!("namespace {name}"))
+                .replace("end Captured", &format!("end {name}"));
+            fs::write(dir.join(format!("{name}.lean")), renamed).unwrap();
+        }
+    } else {
+        let inv = invocation(x86, &capture);
+        let (inv, fingerprint) = if word {
+            (
+                inv.arg("--select").arg("xxh3::mul128_and_xor"),
+                "0649a03d3b01cfa96b371ae692b35e0d9b63911eeac5996d14022c30943c543d",
+            )
+        } else {
+            (
+                inv.arg("--scope").arg("crate").arg("--shard-min-bodies").arg("52"),
+                "2008db9358d4bab259b8e37a9b076aaba0073658cdf2f8fa60af47240a6aeeae",
+            )
+        };
+        run(&inv, &dir);
+        fs::write(dir.join("Captured.lean"), pinned(&capture.join("Captured.lean"), fingerprint))
+            .unwrap();
+    }
 
     // Lean resolves a whole top-level namespace from its first matching
     // directory. Put the trace session's base and our additional modules
@@ -152,6 +216,14 @@ fn main() {
             });
         run(&inv, &dir);
     };
+    if cross {
+        compile(&dir, "X86Scalar");
+        compile(&dir, "ArmScalar");
+        fs::write(dir.join("CrossScalar.lean"), include_str!("../tests/xxh3/CrossScalar.lean.in"))
+            .unwrap();
+        compile(&dir, "CrossScalar");
+        return;
+    }
     compile(&dir, "Captured");
     // Extra imports beyond the standard trace session, in dependency order.
     let stripe_imports = [

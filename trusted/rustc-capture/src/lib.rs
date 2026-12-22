@@ -730,10 +730,19 @@ fn resolve_verify_shard_plan(
     }
 }
 
+// Both targets use "pointer_width: 64" and a little-endian layout
+// ("e-m:e-"). Check the actual session layout, including integer, pointer
+// and aggregate ABI alignments, in verified_profile_config as well.
+// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_unknown_linux_gnu.rs#L14-L16
+// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_gnu.rs#L31-L34
+fn supported_target(target: &str) -> bool {
+    matches!(target, "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu")
+}
+
 fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
-    if args.target != "x86_64-unknown-linux-gnu" {
+    if !supported_target(&args.target) {
         return Err(Failure::unsupported(
-            "the initial adapter supports only x86_64-unknown-linux-gnu",
+            "capture supports only x86_64-unknown-linux-gnu and aarch64-unknown-linux-gnu",
         ));
     }
     // Declarations, selectors, and cfgs are sets. A declared alias selects its

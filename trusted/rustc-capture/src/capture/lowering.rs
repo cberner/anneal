@@ -76,6 +76,14 @@ pub(super) fn verify_crate_admission(
     if tcx.dcx().has_errors().is_some() {
         return Err(Failure::compiler("compiler diagnostics prohibit capture"));
     }
+    // Require the requested built-in target ("TargetTuple(String)").
+    // A TargetJson with the same name could change cfg or ABI facts.
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/mod.rs#L3880-L3887
+    if !matches!(&tcx.sess.opts.target_triple,
+        rustc_target::spec::TargetTuple::TargetTuple(t) if t == cfg.target)
+    {
+        return Err(Failure::tool("compiler session target diverged from requested target"));
+    }
     let profile = verified_profile_config(tcx, cfg.expected_overflow_checks)?;
     let sysroot = verify_session_sysroot(
         tcx.sess.opts.sysroot.path(),
@@ -222,9 +230,7 @@ pub(crate) fn verify_session_crate_admission(
         .as_deref()
         .ok_or_else(|| "explicit --sysroot is required during capture".to_owned())?;
     let target = match &opts.target_triple {
-        rustc_target::spec::TargetTuple::TargetTuple(t) if t == "x86_64-unknown-linux-gnu" => {
-            t.as_str()
-        }
+        rustc_target::spec::TargetTuple::TargetTuple(t) if crate::supported_target(t) => t.as_str(),
         other => {
             return Err(format!("unsupported target `{other:?}` during capture"));
         }

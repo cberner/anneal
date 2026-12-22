@@ -81,6 +81,14 @@
             ''
           else "${rustToolchain}/bin/rustc";
 
+          # Cross-capture needs the matching target libraries in the test
+          # sysroot. Keep the host toolchain and release archive unchanged.
+          armTarget = "aarch64-unknown-linux-gnu";
+          armStd = pkgs.fetchurl {
+            url = "https://static.rust-lang.org/dist/${rustDate}/rust-std-nightly-${armTarget}.tar.xz";
+            sha256 = "44808b777a7e217776d825e884a0876ab531b90fd1aef5f2db28f45daf923ae3";
+          };
+
           # Compiler-session tests query bin/rustc in their sysroot. Keep the
           # pinned libraries unchanged, but route that query through the same
           # loader wrapper used to build the driver inside Nix's sandbox.
@@ -90,6 +98,9 @@
             postBuild = ''
               rm "$out/bin/rustc"
               ln -s "${rustCompilerForBuild}" "$out/bin/rustc"
+            '' + pkgs.lib.optionalString (system == "x86_64-linux") ''
+              tar -xJf ${armStd} -C "$out" --strip-components=2 \
+                "rust-std-nightly-${armTarget}/rust-std-${armTarget}/lib/rustlib/${armTarget}"
             '';
           } else rustToolchain;
         in

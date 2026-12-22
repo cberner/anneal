@@ -16,6 +16,57 @@ use sha2::{Digest, Sha256};
 use crate::common::*;
 
 #[test]
+fn unsupported_target_is_refused_before_loading_its_sysroot() {
+    let fixture = Capture::new(b"pub fn selected() {}");
+    for target in [
+        "aarch64_be-unknown-linux-gnu",
+        "aarch64-unknown-linux-musl",
+        "riscv64gc-unknown-linux-gnu",
+    ] {
+        let output = fixture
+            .command_for_target(&sysroot(), "session", true, target)
+            .arg("--select=selected")
+            .output()
+            .unwrap();
+        assert_refused(target, &fixture, &output, "capture supports only");
+    }
+}
+
+#[test]
+fn aarch64_refuses_sysroot_without_target_libraries() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("lib/rustlib/x86_64-unknown-linux-gnu/lib")).unwrap();
+    let fixture = Capture::new(b"pub fn selected() {}");
+    let output = fixture
+        .command_for_target(root.path(), "session", true, "aarch64-unknown-linux-gnu")
+        .arg("--select=selected")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let failure = status(&output);
+    assert_eq!(failure["status"], "tool_failed", "{failure}");
+    assert!(failure["diagnostics"][0].as_str().unwrap().contains("invalid Rust sysroot layout"));
+    fixture.assert_no_capture_artifacts();
+}
+
+#[test]
+fn aarch64_selects_target_cfg_and_records_target() {
+    let fixture = Capture::new(
+        br#"
+        #[cfg(not(target_arch = "aarch64"))]
+        compile_error!("wrong target");
+        pub fn selected(x: u128) -> u128 { x }
+    "#,
+    );
+    let output = fixture.aarch64_command().arg("--select=selected").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let manifest = fixture.manifest();
+    assert_eq!(manifest["configuration"]["target"], "aarch64-unknown-linux-gnu");
+    assert_eq!(manifest["configuration"]["pointer_bits"], 64);
+    assert_eq!(manifest["configuration"]["endian"], "little");
+}
+
+#[test]
 fn no_arguments_show_help_without_running_the_compiler() {
     let output = Command::new(env!("CARGO_BIN_EXE_anneal-rustc-capture-test-bin"))
         .output()

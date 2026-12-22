@@ -821,6 +821,12 @@ fn body_inner_in_mode<'tcx>(
         tcx, def.to_def_id(), abi.is_rust(), false, !abi.is_rust(), admit_feature,
     )?;
     let target_feature = crate::mir_shared::x86_requirement(tcx, def.to_def_id())?;
+    // ForeignEntryContract and ffi_exports.json cannot express a CPU
+    // precondition. A build-wide feature applies even without an attribute
+    // on this definition. Foreign stubs have no executable body here.
+    if !abi.is_rust() && target_feature.is_some() {
+        return Err("foreign exports with target feature requirements are unsupported".into());
+    }
     // A cleanup block "lies on an unwind path", and "Unwind blocks must only
     // branch to other unwind blocks." On non-Rust ABIs (`!abi.is_rust()`),
     // refuse every cleanup block before translating locals (preserving

@@ -2337,6 +2337,11 @@ pub(crate) fn run(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_driver_impl/src/lib.rs#L171-L187
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_driver_impl/src/args.rs#L14-L32
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_driver_impl/src/args.rs#L94-L108
+    // Let rustc derive cfg(target_feature) and all implied features from
+    // the same codegen option that controls instruction selection.
+    if let Some(feature) = &args.target_feature {
+        compiler_args.push(format!("-Ctarget-feature=+{feature}"));
+    }
     for cfg in &args.cfg {
         compiler_args.push(format!("--cfg={cfg}"));
     }

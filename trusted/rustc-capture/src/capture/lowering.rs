@@ -2160,6 +2160,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
                 panic: requested_panic,
                 edition: args.edition.clone(),
                 target: args.target.clone(),
+                target_feature: args.target_feature.clone(),
                 cfg: args.cfg.clone(),
                 env: declared_env.clone(),
                 opt_level: profile.opt_level,

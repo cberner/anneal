@@ -1,0 +1,202 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import BuildCall
+import Anneal.MirWp.V2ReturnMem
+import Anneal.MirWp.Equivalence
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp DispatchSteps
+namespace BuildDispatch
+noncomputable section
+set_option maxRecDepth 16384
+set_option maxHeartbeats 3000000
+
+def cleanup : X86Requirement → Nat
+  | .baseline => 5
+  | .avx2 => 7
+  | .avx512f => 8
+
+def finalSlots (x s r : Val) : List LocalSlot :=
+  [iv r, iv x, iv s, d, d, d, d, d, d, d, un, d, d, d, d, un, d, d, d, un, d, d, d, d, un]
+
+/-- After the selected backend returns, only storage cleanup and the
+return remain. The public wrapper preserves the digest and caller memory. -/
+theorem leave (req : X86Requirement) (wide : Bool) (x s : Val) (digest : ScalarVal)
+    (cm : CallerMemory) (post : MemoryState)
+    (visible : extractReturnMemoryV2 cm post (finalSlots x s (.scalar digest)) = cm) :
+    let id := if wide then 2 else 1
+    let p := entryProgForBody (compiled req) id
+    let start := stateV2 (frameV2 id (next req) 0 (iv (.scalar digest) :: (slots req x s un un).tail))
+      cm post
+    let last := stateV2 (frameV2 id 14 0 (finalSlots x s (.scalar digest))) cm post
+    RunsToV2 p start last ∧ evalStepV2 p last = .done (.returned ⟨.scalar digest, cm⟩) := by
+  refine ⟨advance_runs (n := cleanup req) ?_, ?_⟩
+  · cases req <;> cases wide <;> rfl
+  · conv => rhs; arg 1; arg 1; arg 2; rw [← visible]
+    cases req <;> cases wide
+    · exact evalStepV2_return_ok (body := Baseline.body_1) (bb := Baseline.body_1.basicBlocks[14])
+        (retTy := .int .i64 false) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    · exact evalStepV2_return_ok (body := Baseline.body_2) (bb := Baseline.body_2.basicBlocks[14])
+        (retTy := .int .i128 false) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    · exact evalStepV2_return_ok (body := Avx2.body_1) (bb := Avx2.body_1.basicBlocks[14])
+        (retTy := .int .i64 false) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    · exact evalStepV2_return_ok (body := Avx2.body_2) (bb := Avx2.body_2.basicBlocks[14])
+        (retTy := .int .i128 false) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    · exact evalStepV2_return_ok (body := Avx512.body_1) (bb := Avx512.body_1.basicBlocks[14])
+        (retTy := .int .i64 false) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    · exact evalStepV2_return_ok (body := Avx512.body_2) (bb := Avx512.body_2.basicBlocks[14])
+        (retTy := .int .i128 false) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+
+open Anneal.Core Anneal.XXH3
+abbrev digestOf (wide : Bool) (pair : BitVec 64 × BitVec 128) : ScalarVal :=
+  if wide then bvToScalar .i128 false pair.2 else bvToScalar .i64 false pair.1
+
+/-- Separate the backend execution obligation from the compiled caller.
+It runs from the real pushed frame through return to the caller. -/
+def backendReturns (req : X86Requirement) (wide : Bool) (x s : Val)
+    (cm : CallerMemory) (digest : ScalarVal) : Prop :=
+  let id := if wide then 2 else 1
+  let dest := chosen req + (if wide then 11 else 0)
+  ∃ post : MemoryState,
+    extractReturnMemoryV2 cm post (finalSlots x s (.scalar digest)) = cm ∧
+    RunsToV2 (entryProgForBody (compiled req) id)
+      (started dest (next req) (((compiled req).bodies[dest]?).getD Baseline.body_38) x s
+        (waiting req id x s) cm)
+      (stateV2 (frameV2 id (next req) 0 (iv (.scalar digest) :: (slots req x s un un).tail))
+        cm post)
+
+/-- Read the exact byte range of the public slice, including its offset.
+The digest depends on byte values, not their provenance tags. -/
+def inputBytes (a : PtrVal) (cm : CallerMemory) (data : List UInt8) : Prop :=
+  ∃ id raw, a.allocId = some id ∧
+    readBytes (entryMemoryWithCaller cm) ⟨id, a.offsetBytes.toNat⟩ data.length 0 = .ok raw ∧
+    initBytes? raw = some data
+
+-- The input relation reads from the given offset in a larger allocation.
+example : inputBytes ⟨some 2, 1, .isize⟩
+    ⟨[⟨2, 0, .shared, [.init 0, .init 17, .init 23, .init 0], true⟩]⟩ [17, 23] :=
+  ⟨2, [.init 17, .init 23], rfl, rfl, rfl⟩
+
+-- A callee that took a local's address leaves a dead allocation and an
+-- advanced counter. The wrapper can still finish with unchanged caller memory.
+example (req : X86Requirement) (wide : Bool) (x s : Val) (digest : ScalarVal) :
+    let cm : CallerMemory := ⟨[]⟩
+    let (stack, ptr) := allocateStack (entryMemoryWithCaller cm) (intLayout .i64)
+    let id := if wide then 2 else 1
+    let p := entryProgForBody (compiled req) id
+    ∃ post last, deallocateStack stack ptr = .ok post ∧ post.nextAllocId = 3 ∧
+      RunsToV2 p (stateV2 (frameV2 id (next req) 0
+        (iv (.scalar digest) :: (slots req x s un un).tail)) cm post) last ∧
+      evalStepV2 p last = .done (.returned ⟨.scalar digest, cm⟩) := by
+  exact ⟨_, _, rfl, rfl, leave req wide x s digest ⟨[]⟩ _ rfl⟩
+
+/-- The outstanding execution contract for the selected large backend.
+The backend may leave dead frame allocations and advance nextAllocId. -/
+def implementsLong (req : X86Requirement) (wide : Bool) : Prop :=
+  ∀ (a : PtrVal) (cm : CallerMemory) (data : List UInt8) (seed : BitVec 64),
+    let x := Val.slicePtr a (UInt64.ofNat data.length)
+    let s := Val.scalar (bvToScalar .i64 false seed)
+    240 < data.length → data.length < 2^64 →
+    ValidEntryArgsV2 Baseline.body_1 ⟨[x, s], cm⟩ → inputBytes a cm data →
+    ∀ pair, Dispatch.hash (Dispatch.x86Backend req) data.length (littleEndian data) seed =
+      some pair → backendReturns req wide x s cm (digestOf wide pair)
+
+/-- From the threshold comparison, a backend implementing its algorithm
+suffices for the compiled public wrapper to return the reference digest.
+Only the selected backend is required, including on the baseline build. -/
+theorem inheritResult (req : X86Requirement) (wide : Bool) (a : PtrVal)
+    (data : List UInt8) (seed : BitVec 64) (cm : CallerMemory)
+    (h : 240 < data.length) (size : data.length < 2^64) :
+    let x := Val.slicePtr a (UInt64.ofNat data.length)
+    let s := Val.scalar (bvToScalar .i64 false seed)
+    let id := if wide then 2 else 1
+    let p := entryProgForBody (compiled req) id
+    let m := entryMemoryWithCaller cm
+    let result := digestOf wide (XXH3_64bits_withSeed data seed, XXH3_128bits_withSeed data seed)
+    ValidEntryArgsV2 Baseline.body_1 ⟨[x, s], cm⟩ →
+    inputBytes a cm data → implementsLong req wide →
+    ∃ last, RunsToV2 p (stateV2 (before id x s tail (BitVec.ofNat 64 data.length)) cm m) last ∧
+      evalStepV2 p last = .done (.returned ⟨.scalar result, cm⟩) := by
+  intro x s id p m result valid bytes backend
+  have branch := compareLength req wide x s (BitVec.ofNat 64 data.length) cm m
+  have sz : (BitVec.ofNat 64 data.length).toNat = data.length := Nat.mod_eq_of_lt size
+  dsimp only at branch
+  rw [sz, decide_eq_false (Nat.not_le_of_gt h)] at branch
+  obtain ⟨post, visible, ret⟩ := backend a cm data seed h size valid bytes _
+    (long req wide a data seed cm m h size).2.2
+  have done := leave req wide x s result cm post visible
+  exact ⟨_, .step branch (runsToV2_trans (enter req wide x s cm valid)
+    (runsToV2_trans ret done.1)), done.2⟩
+
+/-- Entry through slice::len to the comparison in the actual wrapper. -/
+theorem startLong (req : X86Requirement) (wide : Bool) (aid : Option Nat)
+    (off n : UInt64) (seed : Val) (cm : CallerMemory)
+    (valid : ValidEntryArgsV2 Baseline.body_1 (input aid off n seed cm)) :
+    let id := if wide then 2 else 1
+    let p := entryProgForBody (compiled req) id
+    let x := Val.slicePtr ⟨aid, off, .isize⟩ n
+    let m := entryMemoryWithCaller cm
+    ∃ st, initStateV2 p (input aid off n seed cm) = .ok st ∧
+      RunsToV2 p st (stateV2 (before id x seed tail n.toBitVec) cm m) := by
+  intro id p x m
+  have vr : refsValidInMemList m [dataTy, U] [x, seed] = true := valid.2.2.1
+  have validRef : refValidInMem m .shared slice x = .ok () := by
+    simp only [refsValidInMemList, refsValidInMem, dataTy] at vr
+    cases e : refValidInMem m .shared slice x with
+    | error k => rw [e] at vr; cases vr
+    | ok z => cases z; rfl
+  let b := (p.bodies[id]?).getD Baseline.body_1
+  let bb := (b.basicBlocks[0]?).getD Baseline.body_1.basicBlocks[0]
+  let ctx : BodyCtx := ⟨compiled req, id, b⟩
+  have hb : ctx.HasBody := by cases req <;> cases wide <;> rfl
+  have args : ValidEntryArgsV2 b (input aid off n seed cm) := by
+    cases req <;> cases wide <;> exact valid
+  have entry := ctx.initStateV2_ok_frameV2 hb (by cases req <;> cases wide <;> rfl)
+    args (by cases req <;> cases wide <;> rfl)
+  have locs : initLocalsLoop b (input aid off n seed cm).args 0 b.locals =
+      init x seed tail.tail := by cases req <;> cases wide <;> rfl
+  change initStateV2 p (input aid off n seed cm) =
+    .ok (stateV2 (frameV2 id 0 0 (initLocalsLoop b (input aid off n seed cm).args 0 b.locals)) cm m) at entry
+  rw [locs] at entry
+  obtain ⟨borrow, measure⟩ := lengthSteps p b bb id aid off n seed tail.tail cm m validRef
+    hb (by cases req <;> cases wide <;> rfl) (by cases req <;> cases wide <;> rfl)
+    (by cases req <;> cases wide <;> rfl) (by cases req <;> cases wide <;> rfl)
+  refine ⟨_, entry, runsToV2_trans (advance_runs (n := 3) ?_)
+    (.step borrow (.step measure (advance_runs (n := 1) ?_)))⟩
+  all_goals cases req <;> cases wide <;> rfl
+
+/-- Conditional composition from the actual public entry, for both widths.
+The separate backend contract still requires a proof of the large loop. -/
+theorem publicLong (req : X86Requirement) (wide : Bool) (aid : Nat) (off : UInt64)
+    (data : List UInt8) (seed : BitVec 64) (cm : CallerMemory)
+    (h : 240 < data.length) (size : data.length < 2^64)
+    (bytes : inputBytes ⟨some aid, off, .isize⟩ cm data)
+    (backend : implementsLong req wide) :
+    let q := input (some aid) off (UInt64.ofNat data.length) (.scalar (bvToScalar .i64 false seed)) cm
+    let id := if wide then 2 else 1
+    let result := digestOf wide (XXH3_64bits_withSeed data seed, XXH3_128bits_withSeed data seed)
+    ValidEntryArgsV2 (((compiled req).bodies[id]?).getD Baseline.body_1) q →
+      ReturnsExactlyV2 (entryProgForBody (compiled req) id) q ⟨.scalar result, cm⟩ := by
+  intro q id result valid
+  have args : ValidEntryArgsV2 Baseline.body_1 q := by
+    cases req <;> cases wide <;> exact valid
+  obtain ⟨st, initState, reach⟩ := startLong req wide (some aid) off
+    (UInt64.ofNat data.length) (.scalar (bvToScalar .i64 false seed)) cm args
+  obtain ⟨last, trace, done⟩ := inheritResult req wide ⟨some aid, off, .isize⟩
+    data seed cm h size args bytes backend
+  have run : RunsV2 (entryProgForBody (compiled req) id)
+      (fun out => out = .returned ⟨.scalar result, cm⟩) st :=
+    runsToV2_runsV2 reach (runsToV2_runsV2 trace (runsV2_done done rfl))
+  obtain ⟨_, ok⟩ := execProgV2_of_runsV2 initState run
+  exact ReturnsExactlyV2.of_exec ok
+
+/-- info: 'BuildDispatch.publicLong' depends on axioms: [propext] -/
+#guard_msgs in #print axioms publicLong
+
+end
+end BuildDispatch

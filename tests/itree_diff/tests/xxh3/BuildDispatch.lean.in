@@ -1,0 +1,144 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Baseline
+import Avx2
+import Avx512
+import DispatchEntry
+import Anneal.XXH3.Dispatch
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open DispatchSteps Anneal.Core Anneal.XXH3.Dispatch
+namespace BuildDispatch
+noncomputable section
+set_option maxRecDepth 16384
+set_option maxHeartbeats 4000000
+
+abbrev tail := [d, d, d, d, d, un, d, d, d, d, un, d, d, d, un, d, d, d, d, un]
+
+def compiled : X86Requirement → Program
+  | .baseline => Baseline.program
+  | .avx2 => Avx2.program
+  | .avx512f => Avx512.program
+
+def chosen : X86Requirement → Nat
+  | .baseline => 38
+  | .avx2 => 39
+  | .avx512f => 40
+
+def distance : X86Requirement → Nat
+  | .avx512f => 7
+  | _ => 13
+
+def dispatch (req : X86Requirement) (wide : Bool) (x seed : Val)
+    (cm : CallerMemory) (m : MemoryState) (short : Bool) :=
+  let id := if wide then 2 else 1
+  follow (entryProgForBody (compiled req) id) (if short then 1 else distance req)
+    (stateV2 (after id x seed tail short) cm m)
+
+theorem selected (req : X86Requirement) (wide : Bool) (x seed : Val)
+    (cm : CallerMemory) (m : MemoryState) (short : Bool) :
+    dispatch req wide x seed cm m short =
+      some ((if short then 37 else chosen req) + (if wide then 11 else 0), req) := by
+  cases req <;> cases wide <;> cases short <;> rfl
+
+theorem permits (req : X86Requirement) :
+    (compiled req).bodies[1]?.map Body.targetFeature = some req ∧
+    (compiled req).bodies[2]?.map Body.targetFeature = some req ∧
+    coversX86 req req = true := by
+  cases req <;> exact ⟨rfl, rfl, rfl⟩
+
+theorem compareLength (req : X86Requirement) (wide : Bool) (x seed : Val)
+    (n : BitVec 64) (cm : CallerMemory) (m : MemoryState) :
+    let id := if wide then 2 else 1
+    evalStepV2 (entryProgForBody (compiled req) id)
+      (stateV2 (before id x seed tail n) cm m) =
+        .step (stateV2 (after id x seed tail (decide (n.toNat ≤ 240))) cm m) := by
+  cases req <;> cases wide
+  · exact DispatchSteps.compare _ Baseline.body_1 Baseline.body_1.basicBlocks[1] 1
+      x seed tail n cm m rfl rfl rfl rfl rfl rfl
+  · exact DispatchSteps.compare _ Baseline.body_2 Baseline.body_2.basicBlocks[1] 2
+      x seed tail n cm m rfl rfl rfl rfl rfl rfl
+  · exact DispatchSteps.compare _ Avx2.body_1 Avx2.body_1.basicBlocks[1] 1
+      x seed tail n cm m rfl rfl rfl rfl rfl rfl
+  · exact DispatchSteps.compare _ Avx2.body_2 Avx2.body_2.basicBlocks[1] 2
+      x seed tail n cm m rfl rfl rfl rfl rfl rfl
+  · exact DispatchSteps.compare _ Avx512.body_1 Avx512.body_1.basicBlocks[1] 1
+      x seed tail n cm m rfl rfl rfl rfl rfl rfl
+  · exact DispatchSteps.compare _ Avx512.body_2 Avx512.body_2.basicBlocks[1] 2
+      x seed tail n cm m rfl rfl rfl rfl rfl rfl
+
+theorem fromLength (req : X86Requirement) (wide : Bool) (x seed : Val)
+    (cm : CallerMemory) (m : MemoryState) (n : BitVec 64) :
+    let short := decide (n.toNat ≤ 240)
+    let id := if wide then 2 else 1
+    follow (entryProgForBody (compiled req) id) ((if short then 1 else distance req) + 1)
+      (stateV2 (before id x seed tail n) cm m) =
+      some ((if short then 37 else chosen req) + (if wide then 11 else 0), req) := by
+  dsimp only
+  rw [follow, compareLength req wide x seed n cm m]
+  exact selected req wide x seed cm m _
+
+/-- The long branch inherits the algorithmic result of its selected backend.
+The execution statement ends at the call block, before the backend runs. -/
+theorem long (req : X86Requirement) (wide : Bool) (p : PtrVal)
+    (input : List UInt8) (seed : BitVec 64) (cm : CallerMemory) (m : MemoryState)
+    (h : 240 < input.length) (size : input.length < 2^64) :
+    let id := if wide then 2 else 1
+    follow (entryProgForBody (compiled req) id) (distance req + 1)
+      (stateV2 (before id (.slicePtr p (UInt64.ofNat input.length))
+        (.scalar (bvToScalar .i64 false seed)) tail (BitVec.ofNat 64 input.length)) cm m) =
+        some (chosen req + (if wide then 11 else 0), req) ∧
+    coversX86 req req = true ∧
+    Dispatch.hash (x86Backend req) input.length (littleEndian input) seed =
+      some (XXH3_64bits_withSeed input seed, XXH3_128bits_withSeed input seed) := by
+  have steps := fromLength req wide (.slicePtr p (UInt64.ofNat input.length))
+    (.scalar (bvToScalar .i64 false seed)) cm m (BitVec.ofNat 64 input.length)
+  have hn : (BitVec.ofNat 64 input.length).toNat = input.length := Nat.mod_eq_of_lt size
+  dsimp only at steps
+  rw [hn, decide_eq_false (Nat.not_le_of_gt h)] at steps
+  exact ⟨steps, (permits req).2.2, hash_eq (x86_correct req) _ _ _⟩
+
+/-- From a valid public query, execute initialization, the length
+comparison and every dispatch step up to the chosen call block. -/
+theorem publicEntry (req : X86Requirement) (wide : Bool)
+    (aid : Option Nat) (off n : UInt64) (seed : Val) (cm : CallerMemory)
+    (valid : ValidEntryArgsV2
+      (((compiled req).bodies[if wide then 2 else 1]?).getD Baseline.body_1)
+      (input aid off n seed cm)) :
+    let short := decide (n.toNat ≤ 240)
+    observe (entryProgForBody (compiled req) (if wide then 2 else 1)) (input aid off n seed cm)
+      (((if short then 1 else distance req) + 1) + 6) =
+      some ((if short then 37 else chosen req) + (if wide then 11 else 0),
+        req) := by
+  let k := (if decide (n.toNat ≤ 240) then 1 else distance req) + 1
+  have next := fromLength req wide (.slicePtr ⟨aid, off, .isize⟩ n)
+    seed cm (entryMemoryWithCaller cm) n.toBitVec
+  refine Eq.trans ?_ next
+  cases req <;> cases wide
+  · exact entry ⟨Baseline.program, 1, Baseline.body_1⟩ Baseline.body_1.basicBlocks[0]
+      tail.tail aid off n seed cm valid _
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  · exact entry ⟨Baseline.program, 2, Baseline.body_2⟩ Baseline.body_2.basicBlocks[0]
+      tail.tail aid off n seed cm valid _
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  · exact entry ⟨Avx2.program, 1, Avx2.body_1⟩ Avx2.body_1.basicBlocks[0]
+      tail.tail aid off n seed cm valid _
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  · exact entry ⟨Avx2.program, 2, Avx2.body_2⟩ Avx2.body_2.basicBlocks[0]
+      tail.tail aid off n seed cm valid _
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  · exact entry ⟨Avx512.program, 1, Avx512.body_1⟩ Avx512.body_1.basicBlocks[0]
+      tail.tail aid off n seed cm valid _
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  · exact entry ⟨Avx512.program, 2, Avx512.body_2⟩ Avx512.body_2.basicBlocks[0]
+      tail.tail aid off n seed cm valid _
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+
+end
+end BuildDispatch

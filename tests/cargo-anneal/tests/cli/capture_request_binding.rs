@@ -260,7 +260,7 @@ fn capture_manifest_schema_config_and_source_binding_rejections() {
     ] {
         bad(&Cap::json(s, ok_c, m, "", sc_i, src), msg);
     }
-    for cfg in r#""crate_name":"wrong"|"crate_type":"bin"|"panic":"abort"|"overflow_checks":true|"target":"aarch64-unknown-linux-gnu"|"edition":"2021"|"cfg":["x"]|"env":{"K":"V"}|"experimental_tree_borrows":true"#.split('|') {
+    for cfg in r#""crate_name":"wrong"|"crate_type":"bin"|"panic":"abort"|"overflow_checks":true|"target":"aarch64-unknown-linux-gnu"|"target_feature":"avx2"|"edition":"2021"|"cfg":["x"]|"env":{"K":"V"}|"experimental_tree_borrows":true"#.split('|') {
         bad(&Cap::json(5, true, 1, &format!(",{cfg}"), sc, ""), diff);
     }
     // `cargo anneal verify` never requests `--extern` or
@@ -272,6 +272,31 @@ fn capture_manifest_schema_config_and_source_binding_rejections() {
         r#""pruned_native_libraries":true"#.to_owned(),
     ] {
         bad(&Cap::json(5, true, 1, &format!(",{cfg}"), sc, ""), diff);
+    }
+    assert!(!e.0.path().join("lean.ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn capture_binds_the_requested_cpu_feature() {
+    let e = Cap::new();
+    let sc = r#"{"kind":"selected_unit","roots":["id"]}"#;
+    let flags = &["--select", "id", "--target-feature", "avx512f"];
+    for (cfg, message) in [
+        ("", "capture differs from the requested compilation or scope"),
+        (r#","target_feature":"avx2""#, "capture differs from the requested compilation or scope"),
+        // A matching manifest reaches the missing Lean file in this fixture.
+        (r#","target_feature":"avx512f""#, "No such file or directory"),
+    ] {
+        e.chk(
+            Route::Direct,
+            flags,
+            &Cap::json(5, true, 2, cfg, sc, ""),
+            (0, r#"{"status":"captured"}"#, ""),
+            (2, "tool_failed", message),
+        );
+        let args = std::fs::read_to_string(e.0.path().join("args")).unwrap();
+        assert!(args.lines().any(|arg| arg == "--target-feature=avx512f"));
     }
     assert!(!e.0.path().join("lean.ran").exists());
 }

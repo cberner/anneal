@@ -822,9 +822,18 @@ pub(crate) fn x86_requirement(
 ) -> Result<Option<ir::X86Requirement>> {
     use rustc_middle::middle::codegen_fn_attrs::TargetFeatureKind;
     use ir::X86Requirement::{Avx2, Avx512f};
+    // A codegen feature is a requirement on every entry in the build,
+    // including callers whose cfg! guards folded to true. An explicit
+    // function attribute may strengthen it but cannot weaken it.
+    let build = match tcx.sess.opts.cg.target_feature.as_str() {
+        "" => None,
+        "+avx2" => Some(Avx2),
+        "+avx512f" => Some(Avx512f),
+        _ => return Err("unsupported codegen target feature".into()),
+    };
     let attrs = tcx.codegen_fn_attrs(def);
     if attrs.target_features.is_empty() && !attrs.safe_target_features {
-        return Ok(None);
+        return Ok(build);
     }
     let mut root = None;
     for f in &attrs.target_features {
@@ -838,7 +847,7 @@ pub(crate) fn x86_requirement(
     if root.is_none() || tcx.sess.target.arch != rustc_target::spec::Arch::X86_64 {
         return Err("target-feature entry obligations are unsupported".into());
     }
-    Ok(root)
+    Ok(if build == Some(Avx512f) { build } else { root })
 }
 
 /// Refuse code-generation attributes whose effect the model does not state.

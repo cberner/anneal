@@ -1,0 +1,74 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Anneal.MirWp.V2StepShield
+import Anneal.Core.BitVecMirBridge
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.Core
+namespace DispatchSteps
+noncomputable section
+
+/-- Observe the direct call in the block reached by the captured
+switches. Failure to reach a call in the given step count is observable. -/
+def follow (p : Program) : Nat → State → Option (DefId × X86Requirement)
+  | 0, s => do
+    let [f] := s.frames | none
+    let b ← Trusted.MirSemantics.getElem? p.bodies f.defId
+    let block ← Trusted.MirSemantics.getElem? b.basicBlocks f.blockIdx
+    let .call id _ ⟨0, []⟩ (some _) .continue_ := block.terminator | none
+    let callee ← Trusted.MirSemantics.getElem? p.bodies id
+    return (id, callee.targetFeature)
+  | k + 1, s =>
+    match evalStepV2 p s with
+    | .step next => follow p k next
+    | _ => none
+
+abbrev d := LocalSlot.dead
+abbrev un := LocalSlot.immediate none
+abbrev iv (x : Val) := LocalSlot.immediate (some x)
+
+def before (id : Nat) (x seed : Val) (tail : List LocalSlot) (n : BitVec 64) :=
+  frameV2 id 1 1 (un :: iv x :: iv seed :: un ::
+    iv (.scalar (bvToScalar .isize false n)) :: tail)
+
+def after (id : Nat) (x seed : Val) (tail : List LocalSlot) (short : Bool) :=
+  frameV2 id 1 2 (un :: iv x :: iv seed :: iv (.bool short) :: un :: tail)
+
+abbrev rv := Rvalue.binaryOp .le (.move ⟨4, []⟩)
+  (.constant ⟨.int .isize false, .scalar 240⟩)
+
+def result (v : Except FaultKind Val) (l : List LocalSlot) (m : MemoryState) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  match v with
+  | .error e => .error e
+  | .ok value => .ok (value, l, m)
+
+/-- The actual unsigned comparison moves the usize from local 4 into
+the threshold test in local 3. The input, seed and memory are arbitrary. -/
+theorem compare (p : Program) (b : Body) (bb : BasicBlock) (id : Nat)
+    (x seed : Val) (tail : List LocalSlot) (n : BitVec 64)
+    (cm : CallerMemory) (m : MemoryState)
+    (hb : activeFrameBody p (before id x seed tail n) = some b)
+    (hbb : Trusted.MirSemantics.getElem? b.basicBlocks 1 = some bb)
+    (hs : Trusted.MirSemantics.getElem? bb.statements 1 = some (.assign ⟨3, []⟩ rv))
+    (ht : placeStaticTyV2 b.locals ⟨3, []⟩ = some .bool)
+    (hr : evalRvalueV2 b.locals (before id x seed tail n).locals m .bool rv b.vtables =
+      result (evalBinOp .le (.scalar (bvToScalar .isize false n))
+        (.scalar (bvToScalar .isize false 240))) (un :: iv x :: iv seed :: un :: un :: tail) m)
+    (haz : checkAssignCopyHazardV2 b.locals (before id x seed tail n).locals m
+      (.local 3) .bool rv = .ok ()) :
+    evalStepV2 p (stateV2 (before id x seed tail n) cm m) =
+      .step (stateV2 (after id x seed tail (decide (n.toNat ≤ 240))) cm m) := by
+  rw [evalBinOp_le_unsigned_eq .isize n 240] at hr
+  exact evalStepV2_assign_local_callers (callers := []) hb hbb hs ht
+    (v := .bool (decide (n.toNat ≤ 240)))
+    (l1 := un :: iv x :: iv seed :: un :: un :: tail) (m1 := m)
+    (l2 := (after id x seed tail (decide (n.toNat ≤ 240))).locals) hr rfl haz
+
+end
+end DispatchSteps

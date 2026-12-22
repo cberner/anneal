@@ -1,0 +1,176 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import DispatchSteps
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.Core
+namespace DispatchSteps
+noncomputable section
+
+abbrev slice := MirTy.slice (.int .i8 false)
+abbrev dataTy := MirTy.ref .shared slice
+abbrev sizeTy := MirTy.int .isize false
+abbrev sizeVal (n : UInt64) := Val.scalar (bvToScalar .isize false n.toBitVec)
+
+theorem checkedSize (n : UInt64) : checkValV2 (sizeVal n) sizeTy = true := by
+  change checkVal (.scalar ⟨.isize, false, BitVec.ofNat 128 n.toNat⟩) sizeTy = true
+  apply checkVal_scalar_of_toNat_lt
+  change n.toBitVec.toNat % 2^128 < 2^64
+  rw [Nat.mod_eq_of_lt (Nat.lt_trans n.toBitVec.isLt (by decide : (2 : Nat)^64 < 2^128))]
+  exact n.toBitVec.isLt
+
+theorem lengthCall (m : MemoryState) (p : PtrVal) (n : UInt64)
+    (h : refValidInMem m .shared slice (.slicePtr p n) = .ok ()) :
+    execCoreCallOpWithMemOutcome m .sliceLen [(dataTy, .slicePtr p n)] sizeTy =
+      .ok (sizeVal n) m := by
+  have hex : execCoreCallOp m .sliceLen [(dataTy, .slicePtr p n)] sizeTy =
+      .ok (sizeVal n) := by
+    change (match refValidInMem m .shared slice (.slicePtr p n) with
+      | .error k => Except.error k
+      | .ok () => Except.ok (Val.scalar ⟨.isize, false,
+          truncateBits .isize (BitVec.ofNat 128 n.toNat)⟩)) = _
+    rw [h]
+    dsimp only
+    rw [truncateBits_ofNat_of_lt .isize (n := n.toNat) n.toBitVec.isLt]
+    rfl
+  change (match execCoreCallOp m .sliceLen [(dataTy, .slicePtr p n)] sizeTy with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => CoreCallOutcome.fault k) = _
+  rw [hex]
+
+abbrev init (x seed : Val) (t : List LocalSlot) :=
+  un :: iv x :: iv seed :: d :: d :: d :: t
+abbrev tmp (x seed : Val) (a b : LocalSlot) (t : List LocalSlot) :=
+  un :: iv x :: iv seed :: un :: a :: b :: t
+
+theorem lengthSteps (p : Program) (b : Body) (bb : BasicBlock) (id : Nat)
+    (aid : Option Nat) (off n : UInt64) (seed : Val) (t : List LocalSlot)
+    (cm : CallerMemory) (m : MemoryState)
+    (valid : refValidInMem m .shared slice (.slicePtr ⟨aid, off, .isize⟩ n) = .ok ())
+    (body : Trusted.MirSemantics.getElem? p.bodies id = some b)
+    (block : Trusted.MirSemantics.getElem? b.basicBlocks 0 = some bb)
+    (tys : b.locals.take 6 =
+      [b.locals.headD .unit, dataTy, .int .i64 false, .bool, sizeTy, dataTy])
+    (code : bb.statements = [.storageLive 3, .storageLive 4, .storageLive 5,
+      .assign ⟨5, []⟩ (.ref .shared ⟨1, [.deref]⟩)])
+    (term : bb.terminator = .coreCall .sliceLen [.move ⟨5, []⟩] ⟨4, []⟩ (some 1) .continue_) :
+    let x := Val.slicePtr ⟨aid, off, .isize⟩ n
+    let cur := stateV2 (frameV2 id 0 3 (tmp x seed un un t)) cm m
+    let arg := stateV2 (frameV2 id 0 4 (tmp x seed un (iv x) t)) cm m
+    let ret := stateV2 (frameV2 id 1 0 (tmp x seed (iv (sizeVal n)) un t)) cm m
+    evalStepV2 p cur = .step arg ∧ evalStepV2 p arg = .step ret := by
+  let x := Val.slicePtr ⟨aid, off, .isize⟩ n
+  have shape : ∃ ret rest, b.locals = ret :: dataTy :: .int .i64 false ::
+      .bool :: sizeTy :: dataTy :: rest := by
+    exact ⟨b.locals.headD .unit, b.locals.drop 6,
+      (List.take_append_drop 6 b.locals).symm.trans (by rw [tys]; rfl)⟩
+  obtain ⟨ret, rest, shape⟩ := shape
+  have borrow : evalStepV2 p (stateV2 (frameV2 id 0 3 (tmp x seed un un t)) cm m) =
+      .step (stateV2 (frameV2 id 0 4 (tmp x seed un (iv x) t)) cm m) := by
+    apply evalStepV2_assign_local (lid := 5) (rv := .ref .shared ⟨1, [.deref]⟩)
+      (ty := dataTy) (l1 := tmp x seed un un t) (m1 := m) (v := x) body block
+    · rw [code]; rfl
+    · rw [shape]; rfl
+    · exact evalRvalueV2_ref_deref_ok (srcMut := .shared) (by rw [shape]; rfl) rfl rfl valid
+    · rfl
+  have measure : evalStepV2 p (stateV2 (frameV2 id 0 4 (tmp x seed un (iv x) t)) cm m) =
+      .step (stateV2 (frameV2 id 1 0 (tmp x seed (iv (sizeVal n)) un t)) cm m) := by
+    refine evalStepV2_coreCall_ok (f := frameV2 id 0 4 (tmp x seed un (iv x) t))
+      (callers := []) (locals1 := tmp x seed un un t) (m1 := m) (m2 := m)
+      (locals2 := tmp x seed (iv (sizeVal n)) un t) body block ?_ ?_ term rfl ?_ ?_
+      (lengthCall m _ _ valid) (writePlaceV2_immediate_ok (checkedSize n) rfl rfl)
+    · rw [code]; rfl
+    · rw [code]; rfl
+    · rw [shape]; rfl
+    · rw [shape]; rfl
+  exact ⟨borrow, measure⟩
+
+/-- The two public entries have a common six-instruction prefix.
+Observe the real reference reborrow and the call to slice::len. -/
+theorem prefixSteps (p : Program) (b : Body) (bb : BasicBlock) (id : Nat)
+    (aid : Option Nat) (off n : UInt64) (seed : Val) (t : List LocalSlot)
+    (cm : CallerMemory) (m : MemoryState)
+    (valid : refValidInMem m .shared slice (.slicePtr ⟨aid, off, .isize⟩ n) = .ok ())
+    (body : Trusted.MirSemantics.getElem? p.bodies id = some b)
+    (block : Trusted.MirSemantics.getElem? b.basicBlocks 0 = some bb)
+    (tys : b.locals.take 6 =
+      [b.locals.headD .unit, dataTy, .int .i64 false, .bool, sizeTy, dataTy])
+    (code : bb.statements = [.storageLive 3, .storageLive 4, .storageLive 5,
+      .assign ⟨5, []⟩ (.ref .shared ⟨1, [.deref]⟩)])
+    (term : bb.terminator = .coreCall .sliceLen [.move ⟨5, []⟩] ⟨4, []⟩ (some 1) .continue_)
+    (k : Nat)
+    (start : let x := Val.slicePtr ⟨aid, off, .isize⟩ n
+      follow p (k + 6) (stateV2 (frameV2 id 0 0 (init x seed t)) cm m) =
+      follow p (k + 3) (stateV2 (frameV2 id 0 3 (tmp x seed un un t)) cm m))
+    (stop : let x := Val.slicePtr ⟨aid, off, .isize⟩ n
+      follow p (k + 1) (stateV2 (frameV2 id 1 0 (tmp x seed (iv (sizeVal n)) un t)) cm m) =
+      follow p k (stateV2 (before id x seed (d :: t) n.toBitVec) cm m)) :
+    let x := Val.slicePtr ⟨aid, off, .isize⟩ n
+    follow p (k + 6) (stateV2 (frameV2 id 0 0 (init x seed t)) cm m) =
+    follow p k (stateV2 (before id x seed (d :: t) n.toBitVec) cm m) := by
+  let x := Val.slicePtr ⟨aid, off, .isize⟩ n
+  obtain ⟨borrow, measure⟩ := lengthSteps p b bb id aid off n seed t cm m valid
+    body block tys code term
+  dsimp only at start stop ⊢
+  rw [start, follow, borrow]
+  change follow p (k + 2) (stateV2 (frameV2 id 0 4 (tmp x seed un (iv x) t)) cm m) = _
+  rw [follow, measure]
+  exact stop
+
+abbrev input (aid : Option Nat) (off n : UInt64) (seed : Val) (cm : CallerMemory) : Query :=
+  ⟨[.slicePtr ⟨aid, off, .isize⟩ n, seed], cm⟩
+
+def observe (p : Program) (q : Query) (steps : Nat) :=
+  match initStateV2 p q with
+  | .error _ => none
+  | .ok s => follow p steps s
+
+/-- Obtain the entry reference obligation from the public contract.
+No alignment of the input to a word or SIMD boundary is required. -/
+theorem entry (ctx : BodyCtx) (bb : BasicBlock) (t : List LocalSlot)
+    (aid : Option Nat) (off n : UInt64) (seed : Val) (cm : CallerMemory)
+    (valid : ValidEntryArgsV2 ctx.body (input aid off n seed cm))
+    (k : Nat) (hb : ctx.HasBody)
+    (adm : BodyStaticAdmittedV2 ctx.program ctx.body = true)
+    (params : (ctx.body.locals.drop 1).take ctx.body.argumentCount =
+      [dataTy, .int .i64 false])
+    (locs : initLocalsLoop ctx.body (input aid off n seed cm).args 0 ctx.body.locals =
+      init (.slicePtr ⟨aid, off, .isize⟩ n) seed t)
+    (block : Trusted.MirSemantics.getElem? ctx.body.basicBlocks 0 = some bb)
+    (tys : ctx.body.locals.take 6 =
+      [ctx.body.locals.headD .unit, dataTy, .int .i64 false, .bool, sizeTy, dataTy])
+    (code : bb.statements = [.storageLive 3, .storageLive 4, .storageLive 5,
+      .assign ⟨5, []⟩ (.ref .shared ⟨1, [.deref]⟩)])
+    (term : bb.terminator = .coreCall .sliceLen [.move ⟨5, []⟩] ⟨4, []⟩ (some 1) .continue_)
+    (start : let x := Val.slicePtr ⟨aid, off, .isize⟩ n
+      let st := fun f => stateV2 f cm (entryMemoryWithCaller cm)
+      follow ctx.entryProg (k + 6) (st (frameV2 ctx.defId 0 0 (init x seed t))) =
+      follow ctx.entryProg (k + 3) (st (frameV2 ctx.defId 0 3 (tmp x seed un un t))))
+    (stop : let x := Val.slicePtr ⟨aid, off, .isize⟩ n
+      let st := fun f => stateV2 f cm (entryMemoryWithCaller cm)
+      follow ctx.entryProg (k + 1) (st (frameV2 ctx.defId 1 0 (tmp x seed (iv (sizeVal n)) un t))) =
+      follow ctx.entryProg k (st (before ctx.defId x seed (d :: t) n.toBitVec))) :
+    observe ctx.entryProg (input aid off n seed cm) (k + 6) =
+      follow ctx.entryProg k (stateV2 (before ctx.defId (.slicePtr ⟨aid, off, .isize⟩ n)
+        seed (d :: t) n.toBitVec) cm (entryMemoryWithCaller cm)) := by
+  have h := valid.2.2.1
+  dsimp only [input] at h
+  rw [params] at h
+  have hv : refValidInMem (entryMemoryWithCaller cm) .shared slice
+      (.slicePtr ⟨aid, off, .isize⟩ n) = .ok () := by
+    dsimp only [refsValidInMemList, refsValidInMem, dataTy] at h
+    cases he : refValidInMem (entryMemoryWithCaller cm) .shared slice
+        (.slicePtr ⟨aid, off, .isize⟩ n) with
+    | error e => rw [he] at h; cases h
+    | ok u => cases u; rfl
+  rw [observe, ctx.initStateV2_ok_frameV2 hb adm valid (by rw [params]; rfl), locs]
+  exact prefixSteps ctx.entryProg ctx.body bb ctx.defId aid off n seed t cm _ hv
+    hb block tys code term k start stop
+
+end
+end DispatchSteps

@@ -122,6 +122,9 @@ pub struct Args {
     edition: String,
     #[arg(long)]
     target: String,
+    /// Compile for this x86 CPU feature and its rustc-implied prerequisites.
+    #[arg(long, value_parser = ["avx2", "avx512f"])]
+    target_feature: Option<String>,
     /// Report all refused MIR sites per function and counts by reason in
     /// JSON. Use --scope crate for a crate-wide report. Does not publish
     /// artifacts even on success. Refusals still exit with status 1.
@@ -742,6 +745,9 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
         return Err(Failure::unsupported(
             "capture supports only x86_64-unknown-linux-gnu and aarch64-unknown-linux-gnu",
         ));
+    }
+    if args.target_feature.is_some() && args.target != "x86_64-unknown-linux-gnu" {
+        return Err(Failure::unsupported("x86 target features require x86_64-unknown-linux-gnu"));
     }
     // Declarations, selectors, and cfgs are sets. A declared alias selects its
     // canonical filename; it does not expose other ambient aliases to rustc.

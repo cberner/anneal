@@ -817,6 +817,9 @@ pub struct Configuration {
     pub panic: PanicStrategy,
     pub edition: String,
     pub target: String,
+    /// Explicit codegen feature above the target baseline, if requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_feature: Option<String>,
     pub cfg: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub opt_level: u8,

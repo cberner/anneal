@@ -1637,6 +1637,9 @@ struct RustcArgs {
     /// Target triple for the verification profile.
     #[arg(long, default_value = "x86_64-unknown-linux-gnu")]
     target: String,
+    /// Require this x86 codegen feature and its rustc-implied prerequisites.
+    #[arg(long, value_parser = ["avx2", "avx512f"])]
+    target_feature: Option<String>,
     /// Conditional compilation `cfg` flag passed to capture.
     #[arg(long)]
     cfg: Vec<String>,
@@ -2276,6 +2279,8 @@ struct Compilation {
     edition: String,
     #[serde(default = "target")]
     target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_feature: Option<String>,
     #[serde(default)]
     cfg: BTreeSet<String>,
     #[serde(default)]
@@ -3565,6 +3570,7 @@ fn cargo_compilation(
             concurrent,
             edition: target_meta["edition"].as_str().unwrap_or("2024").to_owned(),
             target: target(),
+            target_feature: None,
             cfg,
             env: BTreeMap::new(),
             source_files,
@@ -3963,6 +3969,7 @@ fn prepare_rustc_request(
             concurrent: rustc.concurrent,
             edition: rustc.edition.clone(),
             target: rustc.target.clone(),
+            target_feature: rustc.target_feature.clone(),
             cfg: rustc.cfg.iter().cloned().collect(),
             env: rustc.env.iter().cloned().collect(),
             source_files,
@@ -5580,6 +5587,14 @@ fn run_capture_process(
             }
         }
     }
+    if let Some(feature) = &compilation.target_feature {
+        if compilation.target != "x86_64-unknown-linux-gnu"
+            || !matches!(feature.as_str(), "avx2" | "avx512f")
+        {
+            return Err(error("unsupported", "request", "unsupported compilation target feature"));
+        }
+        command.arg(format!("--target-feature={feature}"));
+    }
     // Preserve each cfg as option data through capture's parser. Capture must
     // use the joined form again when rebuilding compiler argv: the pinned
     // response-file expansion gate is "arg.strip_prefix('@')", before --cfg
@@ -5690,6 +5705,8 @@ fn run_capture_process(
         || manifest.configuration["panic"] != compilation.panic.as_str()
         || manifest.configuration["overflow_checks"] != json!(compilation.overflow_checks)
         || manifest.configuration["target"] != compilation.target
+        || manifest.configuration.get("target_feature").cloned()
+            != compilation.target_feature.as_ref().map(|feature| json!(feature))
         || manifest.configuration["edition"] != compilation.edition
         || manifest.configuration["cfg"] != json!(compilation.cfg)
         || manifest.configuration["env"] != json!(compilation.env)
@@ -11962,6 +11979,7 @@ mod tests {
             concurrent: false,
             edition: "2024".to_owned(),
             target: target(),
+            target_feature: None,
             cfg: vec!["foo".to_owned()],
             env: vec![("CARGO_PKG_VERSION".to_owned(), "0.8.64".to_owned())],
             source_file: vec![runfiles.join("lib.rs"), runfiles.join("helper.rs")],
@@ -12028,6 +12046,7 @@ mod tests {
                 concurrent: false,
                 edition: "2024".to_owned(),
                 target: target(),
+                target_feature: None,
                 cfg: Vec::new(),
                 env: Vec::new(),
                 source_file: Vec::new(),
@@ -12347,6 +12366,7 @@ mod tests {
             concurrent: false,
             edition: "2024".to_owned(),
             target: "x86_64-unknown-linux-gnu".to_owned(),
+            target_feature: None,
             cfg: Vec::new(),
             env: Vec::new(),
             source_file: Vec::new(),

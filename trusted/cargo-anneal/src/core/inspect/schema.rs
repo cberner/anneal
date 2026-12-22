@@ -626,6 +626,8 @@ pub struct SuccessReceipt {
     pub panic: String,
     pub edition: String,
     pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_feature: Option<String>,
     pub cfg: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub opt_level: u64,
@@ -1384,6 +1386,12 @@ fn parse_success_receipt(
     check_trimmed_nonempty("/configuration", "edition", &edition, violations);
     let target = cfg.req_str("target")?.to_owned();
     check_trimmed_nonempty("/configuration", "target", &target, violations);
+    let target_feature = cfg.opt_str("target_feature")?.map(str::to_owned);
+    if let Some(feature) = &target_feature
+        && (target != "x86_64-unknown-linux-gnu" || !matches!(feature.as_str(), "avx2" | "avx512f"))
+    {
+        violations.push("unsupported configuration.target_feature for target".to_owned());
+    }
     let cfg_flags = cfg.req_str_array("cfg")?;
     for (i, flag) in cfg_flags.iter().enumerate() {
         if flag.trim().is_empty() {
@@ -2270,6 +2278,7 @@ fn parse_success_receipt(
         panic,
         edition,
         target,
+        target_feature,
         cfg: cfg_flags,
         env: env_map,
         opt_level,

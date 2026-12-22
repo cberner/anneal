@@ -1,0 +1,128 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import BuildDispatch
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp DispatchSteps
+namespace BuildDispatch
+noncomputable section
+set_option maxRecDepth 16384
+set_option maxHeartbeats 5000000
+
+abbrev U := MirTy.int .i64 false
+abbrev mv (i : Nat) := Operand.move ⟨i, []⟩
+
+-- Collapse fixed sequences such as storage statements and range checks.
+-- Only actual deterministic steps can advance. The proof below turns
+-- each successful calculation into a trace of evalStepV2.
+def advance (p : Program) : Nat → State → Option State
+  | 0, s => some s
+  | n + 1, s =>
+    match evalStepV2 p s with
+    | .step t => advance p n t
+    | _ => none
+
+theorem advance_runs {p : Program} {s t : State} {n : Nat}
+    (h : advance p n s = some t) : RunsToV2 p s t := by
+  induction n generalizing s with
+  | zero =>
+    cases h
+    exact .refl _
+  | succ n ih =>
+    rw [advance] at h
+    cases hs : evalStepV2 p s with
+    | step next =>
+      rw [hs] at h
+      exact .step hs (ih h)
+    | _ =>
+      rw [hs] at h
+      cases h
+
+def slots (req : X86Requirement) (x s : Val) (a b : LocalSlot) :=
+  [un, iv x, iv s, un, d, d, d, d, d, d, un, d] ++
+  match req with
+  | .baseline => [d, d, d, un, d, d, d, un, d, d, a, b, un]
+  | .avx2 => [iv .unit, d, d, un, d, d, un, un, a, b, d, d, un]
+  | .avx512f => [iv .unit, iv .unit, un, un, a, b, d, un, d, d, d, d, un]
+
+def started (id next : Nat) (b : Body) (x s : Val) (caller : FrameState) (cm : CallerMemory) :=
+  stackStateV2 [callFrameV2 id 0 0 (initLocalsLoop b [x, s] 0 b.locals)
+    (some ⟨0, []⟩) (some next), caller] cm (entryMemoryWithCaller cm)
+
+def next : X86Requirement → Nat
+  | .baseline => 11
+  | .avx2 => 10
+  | .avx512f => 6
+
+def waiting (req : X86Requirement) (id : Nat) (x s : Val) :=
+  let locals := slots req x s un un
+  match req with
+  | .baseline => frameV2 id 9 7 locals
+  | .avx2 => frameV2 id 8 4 locals
+  | .avx512f => frameV2 id 5 4 locals
+
+macro "enterLong " req:term:max root:term:max parent:term:max idx:term:max next:term:max
+    n:term:max j:term:max dst:term:max out:term:max dest:term:max helper:term:max
+    cm:term:max x:term:max s:term:max hv:term:max : tactic =>
+  `(tactic|
+    (let m := entryMemoryWithCaller $cm
+     let S := fun i l => stateV2 (frameV2 $root $idx i l) $cm m
+     let L := slots $req $x $s
+     have h1 : checkArgsMatchV2 [$x, $s] [dataTy, U] = true := ($hv).2.1
+     have h2 : refsValidInMemList m [dataTy, U] [$x, $s] = true := ($hv).2.2.1
+     simp only [checkArgsMatchV2, Bool.and_eq_true_iff] at h1
+     simp only [refsValidInMemList, Bool.and_eq_true_iff] at h2
+     have hr : refValidInMem m .shared slice $x = .ok () := by
+       have hh := h2.1
+       simp only [dataTy, refsValidInMem] at hh
+       cases e : refValidInMem m .shared slice $x with
+       | ok z => cases z; rfl
+       | error k => rw [e] at hh; contradiction
+     refine runsToV2_trans (s2 := S $j (L un d)) (advance_runs (n := $n) rfl) ?_
+     refine .step (s' := S ($j + 1) (L (iv $x) d))
+       (evalStepV2_assign_local (body := $parent) (bb := ($parent).basicBlocks[$idx])
+         (lid := $dst) (ty := dataTy) (rv := .ref .shared ⟨1, [.deref]⟩) rfl rfl rfl rfl
+         (evalRvalueV2_ref_deref_ok (srcMut := .shared) rfl rfl rfl hr)
+         (writePlaceDestV2_immediate_ok h1.1 rfl rfl)) ?_
+     refine .step (s' := S ($j + 2) (L (iv $x) un)) rfl ?_
+     refine .step (s' := S ($j + 3) (L (iv $x) (iv $s)))
+       (evalStepV2_assign_local (body := $parent) (bb := ($parent).basicBlocks[$idx])
+         (lid := $dst + 1) (ty := U) (rv := .use (.copy ⟨2, []⟩))
+         (l1 := L (iv $x) un) (m1 := m) (v := $s)
+         rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok h1.2.1 rfl rfl)) ?_
+     exact .step (evalStepV2_call_ok_imm (body := $parent) (calleeBody := $helper)
+       (bb := ($parent).basicBlocks[$idx])
+       (frame := frameV2 $root $idx ($j + 3) (L (iv $x) (iv $s)))
+       (args := [mv $dst, mv ($dst + 1)]) (dst := ⟨0, []⟩) (u := .continue_)
+       (dstTy := $out) (retTy := $out) (typedArgs := [(dataTy, $x), (U, $s)])
+       (locals1 := L un un) (v := none) (vals := [$x, $s]) (callee := $dest)
+       (calleeLocals := initLocalsLoop $helper [$x, $s] 0 ($helper).locals)
+       (t := $next) (mem1 := m)
+       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ($hv).2.1 ($hv).2.2.1
+       ($hv).2.2.2.1 rfl rfl rfl rfl) (.refl _)))
+
+/-- The compiled branch pushes the selected long backend with exactly
+the input slice, seed and caller allocations from the public query. -/
+theorem enter (req : X86Requirement) (wide : Bool) (x s : Val) (cm : CallerMemory)
+    (hv : ValidEntryArgsV2 Baseline.body_1 ⟨[x, s], cm⟩) :
+    let id := if wide then 2 else 1
+    let dest := chosen req + (if wide then 11 else 0)
+    RunsToV2 (entryProgForBody (compiled req) id)
+      (stateV2 (after id x s tail false) cm (entryMemoryWithCaller cm))
+      (started dest (next req) (((compiled req).bodies[dest]?).getD Baseline.body_38) x s
+        (waiting req id x s) cm) := by
+  cases req <;> cases wide
+  · enterLong .baseline 1 Baseline.body_1 9 11 17 4 22 (.int .i64 false) 38 Baseline.body_38 cm x s hv
+  · enterLong .baseline 2 Baseline.body_2 9 11 17 4 22 (.int .i128 false) 49 Baseline.body_49 cm x s hv
+  · enterLong .avx2 1 Avx2.body_1 8 10 14 1 20 (.int .i64 false) 39 Avx2.body_39 cm x s hv
+  · enterLong .avx2 2 Avx2.body_2 8 10 14 1 20 (.int .i128 false) 50 Avx2.body_50 cm x s hv
+  · enterLong .avx512f 1 Avx512.body_1 5 6 8 1 16 (.int .i64 false) 40 Avx512.body_40 cm x s hv
+  · enterLong .avx512f 2 Avx512.body_2 5 6 8 1 16 (.int .i128 false) 51 Avx512.body_51 cm x s hv
+
+end
+end BuildDispatch

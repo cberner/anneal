@@ -1204,6 +1204,16 @@ pub fn diff_receipts(
                 "already-stabilized #![feature] attributes changed",
             );
         }
+        if b.target_feature != h.target_feature {
+            push(
+                &mut changes,
+                DiffTier::TierA,
+                "configuration.target_feature",
+                b.target_feature.as_deref().unwrap_or("<baseline>").to_owned(),
+                h.target_feature.as_deref().unwrap_or("<baseline>").to_owned(),
+                "compilation CPU feature requirement changed",
+            );
+        }
         if b.stdlib_crate != h.stdlib_crate {
             push(
                 &mut changes,
@@ -3704,6 +3714,29 @@ mod tests {
                 d.changes
             );
         }
+    }
+
+    #[test]
+    fn cpu_features_are_visible_in_receipts_and_diffs() {
+        let parse = |v: &serde_json::Value| {
+            parse_and_validate_receipt(&serde_json::to_vec(v).unwrap()).unwrap()
+        };
+        let mut receipt = sample_success_json();
+        let baseline = parse(&receipt);
+        for feature in ["avx2", "avx512f"] {
+            receipt["configuration"]["target_feature"] = json!(feature);
+            let changed = parse(&receipt);
+            assert!(changed.invariant_violations.is_empty());
+            let diff = diff_receipts(&baseline, &changed, false);
+            assert!(diff.has_regressions);
+            assert!(
+                diff.changes
+                    .iter()
+                    .any(|c| { c.field == "configuration.target_feature" && c.head == feature })
+            );
+        }
+        receipt["configuration"]["target"] = json!("aarch64-unknown-linux-gnu");
+        assert!(!parse(&receipt).invariant_violations.is_empty());
     }
 
     #[test]

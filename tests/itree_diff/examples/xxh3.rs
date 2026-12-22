@@ -20,6 +20,9 @@
 //! callee closure on both Linux targets. Check initialization, every step,
 //! and transfer of verification results for arbitrary specifications.
 //!
+//! Append `--no-std` to check both public dispatchers at the 240-byte
+//! boundary on baseline, AVX2 and AVX-512F builds without CPU probes.
+//!
 //!
 //! Only the two pinned Rust files are staged. The capture uses the std
 //! feature and one module so body indices remain stable. Check the entire
@@ -91,13 +94,67 @@ fn run(inv: &Invocation, dir: &Path) {
     eprint!("{stderr}");
 }
 
+// Follow the constant switches in the pinned no_std MIR. Check their
+// folded values as well as the target requirements on both sides.
+fn check_dispatch(output: &Path, feature: Option<&str>) {
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("capture.json")).unwrap()).unwrap();
+    assert_eq!(manifest["configuration"]["target_feature"], serde_json::json!(feature));
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 52);
+    for (entry, width) in [(1, 64), (2, 128)] {
+        let body = &bodies[entry];
+        assert_eq!(body["identity"], format!("rust-path-v1::xxh3::hash{width}_with_seed"));
+        assert_eq!(body["target_feature"], serde_json::json!(feature));
+        let blocks = &body["blocks"];
+        let branch = |index: usize, condition: bool| {
+            let term = &blocks[index]["terminator"];
+            assert_eq!(term["kind"], "switch_int");
+            assert_eq!(term["targets"][0][0], "0");
+            let dest = if condition { &term["otherwise"] } else { &term["targets"][0][1] };
+            dest.as_u64().unwrap() as usize
+        };
+        let assignment = |index: usize| {
+            &blocks[index]["statements"].as_array().unwrap().last().unwrap()["value"]
+        };
+        let test = assignment(1);
+        assert_eq!(test["op"], "le");
+        let limit = test["right"]["lit"]["bits"].as_str().unwrap().parse::<usize>().unwrap();
+        for n in [240, 241] {
+            let mut block = branch(1, n <= limit);
+            for guard in [4, 7] {
+                if block == guard {
+                    let value = &assignment(block)["operand"]["lit"]["bits"];
+                    assert!(value == "0" || value == "1");
+                    block = branch(block, value == "1");
+                }
+            }
+            let term = &blocks[block]["terminator"];
+            assert_eq!(term["kind"], "call");
+            let callee = &bodies[term["callee"].as_u64().unwrap() as usize];
+            let suffix = if n == 240 {
+                "0to240"
+            } else {
+                match feature {
+                    Some("avx512f") => "large_avx512",
+                    Some("avx2") => "large_avx2",
+                    _ => "large_generic",
+                }
+            };
+            assert_eq!(callee["identity"], format!("rust-path-v1::xxh3::hash{width}_{suffix}"));
+            assert_eq!(callee["target_feature"], serde_json::json!(feature));
+        }
+    }
+}
+
 fn main() {
     let mut args = env::args_os().skip(1);
     let checkout = args.next().expect("supply the pinned xxh3 checkout");
     let flag = args.next();
     let word = flag.as_deref() == Some(std::ffi::OsStr::new("--word"));
     let scalar_targets = flag.as_deref() == Some(std::ffi::OsStr::new("--scalar-targets"));
-    assert!(flag.is_none() || word || scalar_targets, "unknown mode");
+    let no_std = flag.as_deref() == Some(std::ffi::OsStr::new("--no-std"));
+    assert!(flag.is_none() || word || scalar_targets || no_std, "unknown mode");
     assert!(args.next().is_none(), "unexpected extra arguments");
     let src = Path::new(&checkout).join("src");
     let tmp = tempfile::tempdir().unwrap();
@@ -197,6 +254,7 @@ fn main() {
         "Anneal.XXH3.Backend",
         "Anneal.XXH3.Secret",
         "Anneal.XXH3.Large",
+        "Anneal.XXH3.Neon",
         "Anneal.ListChunks",
         "Anneal.Core.BitValidity",
         "Anneal.Core.BitVecMirBridge",
@@ -206,6 +264,7 @@ fn main() {
         "Anneal.XXH3.Register",
         "Anneal.XXH3.AVX2",
         "Anneal.XXH3.AVX512",
+        "Anneal.XXH3.Dispatch",
     ];
     let word_imports = [
         "Anneal.BitVec",
@@ -248,6 +307,42 @@ fn main() {
             compile(&root.join(source), name);
         }
     };
+    if no_std {
+        for (feature, name, fingerprint) in [
+            (None, "Baseline", "fbf996c8ec6d4cfb3403b9f0b8ba867458fb5dc22ee55a241f10d03f0c0735ff"),
+            (
+                Some("avx2"),
+                "Avx2",
+                "af6fece9c3d3dd15e2af6ee9cc331beb49bbe2f55ef0e0edf277838d67058e00",
+            ),
+            (
+                Some("avx512f"),
+                "Avx512",
+                "157504a9a4c23556b2ace4e08c3581736396820e822eb33b077cf4f842fb87a0",
+            ),
+        ] {
+            let out = dir.join(feature.unwrap_or("baseline"));
+            let mut request = invoke("x86_64-unknown-linux-gnu", &out)
+                .arg("--scope")
+                .arg("crate")
+                .arg("--shard-min-bodies")
+                .arg("52");
+            if let Some(name) = feature {
+                request = request.arg("--target-feature").arg(name);
+            }
+            run(&request, &dir);
+            check_dispatch(&out, feature);
+            named_capture(&dir, &out, name, fingerprint);
+            compile(&dir, name);
+        }
+        compile_imports();
+        proof("DispatchSteps");
+        proof("DispatchEntry");
+        proof("BuildDispatch");
+        proof("BuildCall");
+        proof("BuildReturn");
+        return;
+    }
     let invoke =
         |target: &str, output: &Path| invoke(target, output).arg("--cfg").arg("feature=\"std\"");
     const ARM_STD: &str = "507a4439b2995cee7e09dd4aa3fbb82040374c925e5897a9635afc499f7f24e4";
@@ -309,6 +404,8 @@ fn main() {
         "CallerBounds",
         "ArrayLoads",
         "LargeCalls",
+        "DispatchSteps",
+        "DispatchEntry",
         "StripeInputs",
         "WideMemory",
         "WideEntry",

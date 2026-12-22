@@ -3178,3 +3178,59 @@ pub fn uc_stub(c: &UnsafeCell<u32>) -> u32 {
         },
     );
 }
+
+// Exercise the host sysroot on the supported x86 target. Both admitted
+// foreign calling conventions need a baseline CPU contract.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn foreign_exports_reject_build_wide_cpu_requirements() {
+    let src = r#"
+        #![crate_type = "lib"]
+        pub extern "C" fn c_entry(x: u32) -> u32 { x }
+        pub extern "system" fn system_entry(x: u32) -> u32 { x }
+        pub fn rust_entry(x: u32) -> u32 { x }
+    "#;
+    for feature in ["", "+avx2", "+avx512f"] {
+        crate::family::lower::tests::run_unit_tcx_with(
+            "foreign_cpu_requirements",
+            src,
+            |opts| {
+                opts.cg.target_feature = feature.into();
+                opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+                opts.unstable_opts.mir_preserve_ub = true;
+                opts.unstable_opts.mir_opt_level = Some(0);
+            },
+            move |tcx| {
+                for name in ["c_entry", "system_entry", "rust_entry"] {
+                    let def = tcx
+                        .hir_crate_items(())
+                        .definitions()
+                        .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                        .unwrap_or_else(|| panic!("missing function {name}"));
+                    let body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                    let result = super::extract_body_with_aliasing(
+                        tcx,
+                        def,
+                        &body,
+                        crate::capture::FeaturePolicy::Normal(&[]),
+                        true,
+                        crate::ir::AliasingMode::NoAliasingV2,
+                    );
+                    if name == "rust_entry" || feature.is_empty() {
+                        let (extracted, _) =
+                            result.unwrap_or_else(|err| panic!("{name} ({feature}): {err}"));
+                        assert_eq!(extracted.ffi_export.is_some(), name != "rust_entry");
+                        assert_eq!(extracted.target_feature.is_some(), !feature.is_empty());
+                    } else {
+                        assert_eq!(
+                            result.err().as_deref(),
+                            Some(
+                                "foreign exports with target feature requirements are unsupported"
+                            )
+                        );
+                    }
+                }
+            },
+        );
+    }
+}

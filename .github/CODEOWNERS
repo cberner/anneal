@@ -26,6 +26,7 @@
 /ci/checks/** @joshlf @jswrenn @mdittmer
 /ci/engine/** @joshlf @jswrenn @mdittmer
 /ci/fast_checks.toml @joshlf @jswrenn @mdittmer
+/ci/test-profile.toml @joshlf @jswrenn @mdittmer
 /ci/zone2_*.toml @joshlf @jswrenn @mdittmer
 /ci/anneal-lean-run @joshlf @jswrenn @mdittmer
 /ci/anneal-lsp @joshlf @jswrenn @mdittmer

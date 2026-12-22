@@ -76,7 +76,7 @@ private theorem decode_lanes (w : IntWidth) :
       rw [hLane, hVal]
       rfl
 
-private theorem decode_load {w : IntWidth} {k : Nat}
+theorem decode_load {w : IntWidth} {k : Nat}
     {bytes : List AllocByte} {bs : List UInt8}
     (h : simdAdmitted (.int w false) k 4 = true)
     (hi : initBytes? bytes = some bs) (hLen : bs.length = k * w.byteSize) :

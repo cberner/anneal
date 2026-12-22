@@ -1,0 +1,162 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Captured
+import NeonOps
+import Anneal.MirWp.V2StepShield
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3.Neon NeonOps
+namespace NeonProducts
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 4000000
+
+abbrev d := LocalSlot.dead
+abbrev u := LocalSlot.immediate none
+abbrev reg (x : Val) := LocalSlot.immediate (some x)
+abbrev lo (x : Pair) := (narrow x.1, narrow x.2)
+abbrev hi (x : Pair) := (shiftNarrow x.1, shiftNarrow x.2)
+abbrev p : Half := (prime, prime)
+abbrev prod (x : Pair) :=
+  (mulLong (hi x).1 prime, mulLong (hi x).2 prime)
+abbrev top (x : Pair) :=
+  (Anneal.BitVec.shl (prod x).1 32, Anneal.BitVec.shl (prod x).2 32)
+abbrev plus (a : Pair) (x y : Half) : Pair :=
+  (mulAddLong a.1 x.1 y.1, mulAddLong a.2 x.2 y.2)
+
+theorem call_lower (m : MemoryState) (x : Pair) :
+    execCoreCallOpWithMemOutcome m (.neon .narrow) [(words, wide x)] halves =
+      .ok (thin (narrow x.1, narrow x.2)) m := by
+  change (match execNeonValueV2 .narrow [(words, wide x)] halves with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => CoreCallOutcome.fault k) = _
+  rw [NeonOps.lower]
+
+theorem call_upper (m : MemoryState) (x : Pair) :
+    execCoreCallOpWithMemOutcome m (.neon (.shiftNarrow 32)) [(words, wide x)] halves =
+      .ok (thin (shiftNarrow x.1, shiftNarrow x.2)) m := by
+  change (match execNeonValueV2 (.shiftNarrow 32) [(words, wide x)] halves with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => CoreCallOutcome.fault k) = _
+  rw [NeonOps.upper]
+
+theorem call_multiply (m : MemoryState) (x y : Half) :
+    execCoreCallOpWithMemOutcome m (.neon .mulLong) [(halves, thin x), (halves, thin y)] words =
+      .ok (wide (mulLong x.1 y.1, mulLong x.2 y.2)) m := by
+  change (match execNeonValueV2 .mulLong [(halves, thin x), (halves, thin y)] words with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => CoreCallOutcome.fault k) = _
+  rw [NeonOps.multiply]
+
+theorem call_left (m : MemoryState) (x : Pair) :
+    execCoreCallOpWithMemOutcome m (.neon (.shiftLeft 32)) [(words, wide x)] words =
+      .ok (wide (Anneal.BitVec.shl x.1 32, Anneal.BitVec.shl x.2 32)) m := by
+  change (match execNeonValueV2 (.shiftLeft 32) [(words, wide x)] words with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => CoreCallOutcome.fault k) = _
+  rw [NeonOps.left]
+
+theorem call_multiplyAdd (m : MemoryState) (a : Pair) (x y : Half) :
+    execCoreCallOpWithMemOutcome m (.neon .mulAddLong) [(words, wide a), (halves, thin x), (halves, thin y)] words =
+      .ok (wide (mulAddLong a.1 x.1 y.1, mulAddLong a.2 x.2 y.2)) m := by
+  change (match execNeonValueV2 .mulAddLong [(words, wide a), (halves, thin x), (halves, thin y)] words with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => CoreCallOutcome.fault k) = _
+  rw [NeonOps.multiplyAdd]
+
+macro "copyReg " h:term:max : tactic => `(tactic| (
+  refine RunsToV2.step (evalStepV2_assign_local rfl rfl rfl rfl
+    (evalRvalueV2_use_copy_ok rfl rfl rfl)
+    (writePlaceDestV2_immediate_ok $h rfl rfl)) ?_ ))
+
+macro "neonOp " h:term:max v:term:max : tactic => `(tactic| (
+  refine RunsToV2.step (evalStepV2_coreCall_ok rfl rfl rfl rfl rfl rfl rfl rfl
+    $h (writePlaceV2_immediate_ok $v rfl rfl)) ?_ ))
+
+def slots (l : Nat → LocalSlot) (i n : Nat) :=
+  (List.range n).map (fun j => l (i + j))
+
+def acc (l : Nat → LocalSlot) (a x : Pair) (finish : Bool) :=
+  slots l 0 45 ++ [reg (wide a), l 46, l 47, reg (wide x)] ++
+  (if finish then [d, d, d, reg (thin (lo x)), d, reg (thin (hi x)), d,
+    reg (wide (plus a (lo x) (hi x))), u, u, u] else [u, d, d] ++ List.replicate 8 d) ++
+  slots l 60 3
+
+/-- Starting with the accumulator plus its neighbor and the reinterpreted
+XOR, execute both narrows and the widening multiply-add up to the store block. -/
+theorem accumulate (cm : CallerMemory) (m : MemoryState) (l : Nat → LocalSlot) (a x : Pair) :
+    RunsToV2 (entryProgForBody Captured.program 4)
+      (stateV2 (frameV2 4 20 0 (acc l a x false)) cm m)
+      (stateV2 (frameV2 4 23 0 (acc l a x true)) cm m) := by
+  iterate 3 refine .step rfl ?_
+  copyReg (checked x)
+  neonOp (call_lower m x) (halvesChecked (lo x))
+  iterate 3 refine .step rfl ?_
+  copyReg (checked x)
+  neonOp (call_upper m x) (halvesChecked (hi x))
+  iterate 3 refine .step rfl ?_
+  copyReg (checked a)
+  refine .step rfl ?_
+  copyReg (halvesChecked (lo x))
+  refine .step rfl ?_
+  copyReg (halvesChecked (hi x))
+  neonOp (call_multiplyAdd m a (lo x) (hi x)) (checked (plus a (lo x) (hi x)))
+  exact .refl _
+
+def scr (l : Nat → LocalSlot) (x : Pair) (finish : Bool) :=
+  slots l 0 3 ++ [reg (thin p)] ++ slots l 4 38 ++ [reg (wide x)] ++
+  (if finish then [d, d, d, reg (thin (lo x)), d, reg (thin (hi x)), d, reg (wide (top x)),
+    d, d, d, reg (wide (plus (top x) (lo x) p)), u, u, u] else [u, u, d] ++ List.replicate 12 d) ++
+  slots l 58 3
+
+/-- The captured scramble reconstructs the high half of the product
+with a shift, then adds the low product with 64-bit wraparound. -/
+theorem scramble (cm : CallerMemory) (m : MemoryState) (l : Nat → LocalSlot) (x : Pair) :
+    RunsToV2 (entryProgForBody Captured.program 3)
+      (stateV2 (frameV2 3 20 0 (scr l x false)) cm m)
+      (stateV2 (frameV2 3 25 0 (scr l x true)) cm m) := by
+  iterate 4 refine .step rfl ?_
+  copyReg (checked x)
+  neonOp (call_lower m x) (halvesChecked (lo x))
+  iterate 3 refine .step rfl ?_
+  copyReg (checked x)
+  neonOp (call_upper m x) (halvesChecked (hi x))
+  iterate 4 refine .step rfl ?_
+  copyReg (halvesChecked (hi x))
+  refine .step rfl ?_
+  copyReg (halvesChecked p)
+  neonOp (call_multiply m (hi x) p) (checked (prod x))
+  iterate 2 refine .step rfl ?_
+  neonOp (call_left m (prod x)) (checked (top x))
+  iterate 3 refine .step rfl ?_
+  copyReg (checked (top x))
+  refine .step rfl ?_
+  copyReg (halvesChecked (lo x))
+  refine .step rfl ?_
+  copyReg (halvesChecked p)
+  neonOp (call_multiplyAdd m (top x) (lo x) p) (checked (plus (top x) (lo x) p))
+  exact .refl _
+
+abbrev keyed (a k : BitVec 64) :=
+  BitVec.xor (BitVec.xor a (Anneal.BitVec.ushr a 47)) k
+
+theorem scrambleResult (a k : Pair) :
+    let x := (keyed a.1 k.1, keyed a.2 k.2)
+    plus (top x) (lo x) p =
+      (Anneal.XXH3.scrambleWord a.1 k.1, Anneal.XXH3.scrambleWord a.2 k.2) :=
+  scramblePair_eq a k
+
+theorem accumulateResult (a x k : Pair) :
+    let y := (a.1 + x.2, a.2 + x.1)
+    let z := (xorBytes x.1 k.1, xorBytes x.2 k.2)
+    plus y (lo z) (hi z) =
+      (Anneal.XXH3.step a.1 x.1 x.2 k.1, Anneal.XXH3.step a.2 x.2 x.1 k.2) :=
+  accumulatePair_eq a x k
+
+end
+end NeonProducts

@@ -1,0 +1,75 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import NeonMemory
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.XXH3.Neon
+
+namespace NeonMemory
+noncomputable section
+
+/-- A pair of little-endian words at any valid offset. Only word loads
+and stores need eight-byte alignment. -/
+structure Span (m : MemoryState) (p : MemPlace) (a : Allocation)
+    (words : Bool) (bs : List UInt8) : Prop where
+  found : findAllocation p.allocId m.allocations = some a
+  live : a.live = true
+  bounds : isInBounds a p.offset 16 = true
+  align : words = true → isAligned a p.offset 3 = true
+  init : initBytes? ((a.bytes.drop p.offset).take 16) = some bs
+
+def pair (bs : List UInt8) : Pair :=
+  (BitVec.ofNat 64 (decodeUInt .little (bs.take 8)),
+   BitVec.ofNat 64 (decodeUInt .little ((bs.drop 8).take 8)))
+
+variable {m : MemoryState} {p q r : MemPlace} {a x k : Allocation}
+  {acc data key : List UInt8}
+
+theorem Span.read {words : Bool} (s : Span m p a words acc) :
+    load m p words = some (pair acc) :=
+  load_exact words acc s.found s.live s.bounds s.align s.init
+
+/-- Model one iteration of each NEON zip, including the writeback.
+The caller supplies the disjointness of Rust references separately. -/
+def accumulate (m : MemoryState) (p q r : MemPlace) : Option MemoryState := do
+  let a ← load m p true
+  let x ← load m q false
+  let k ← load m r false
+  (store m p (accumulatePair a x k)).toOption
+
+def scramble (m : MemoryState) (p r : MemPlace) : Option MemoryState := do
+  let a ← load m p true
+  let k ← load m r false
+  (store m p (scramblePair a k)).toOption
+
+theorem accumulate_scalar (ha : Span m p a true acc)
+    (hx : Span m q x false data) (hk : Span m r k false key)
+    (writable : a.mutability = .mut) :
+    accumulate m p q r = some (Unaligned.written m a p.offset
+      [Anneal.XXH3.step (pair acc).1 (pair data).1 (pair data).2 (pair key).1,
+       Anneal.XXH3.step (pair acc).2 (pair data).2 (pair data).1 (pair key).2]) := by
+  unfold accumulate
+  rw [ha.read, hx.read, hk.read]
+  simp only [Option.bind_some, Option.bind_eq_bind, accumulatePair_eq]
+  rw [store_exact _ ha.found ha.live writable ha.bounds (ha.align rfl)]
+  rfl
+
+theorem scramble_scalar (ha : Span m p a true acc) (hk : Span m r k false key)
+    (writable : a.mutability = .mut) :
+    scramble m p r = some (Unaligned.written m a p.offset
+      [Anneal.XXH3.scrambleWord (pair acc).1 (pair key).1,
+       Anneal.XXH3.scrambleWord (pair acc).2 (pair key).2]) := by
+  unfold scramble
+  rw [ha.read, hk.read]
+  simp only [Option.bind_some, Option.bind_eq_bind, scramblePair_eq]
+  rw [store_exact _ ha.found ha.live writable ha.bounds (ha.align rfl)]
+  rfl
+
+end
+end NeonMemory

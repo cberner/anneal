@@ -1,0 +1,39 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Captured
+
+open Trusted.MirAst
+
+namespace ArmCalls
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+/-- Both callers share the scalar secret generator. The two optimized
+calls update the accumulator. Other calls and unwind edges are unchanged. -/
+def specialize (block : BasicBlock) : BasicBlock :=
+  match block.terminator with
+  | .call id args dst next unwind =>
+    let callee := match id with
+      | 20 => 19
+      | 12 => 11
+      | other => other
+    { block with terminator := .call callee args dst next unwind }
+  | _ => block
+
+def variant (scalar : Body) (name : String) : Body :=
+  { scalar with
+    identity := name
+    basicBlocks := scalar.basicBlocks.map specialize }
+
+theorem neon :
+    Captured.body_30 = variant Captured.body_29 "rust-path-v1::xxh3::hash64_large_neon" ∧
+    Captured.body_40 = variant Captured.body_39 "rust-path-v1::xxh3::hash128_large_neon" :=
+  ⟨rfl, rfl⟩
+
+end ArmCalls

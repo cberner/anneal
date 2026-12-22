@@ -1,0 +1,122 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import NeonTransfer
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp
+open Anneal.MirWp.Unaligned Anneal.MirWp.LeBytesBridge Captured
+
+namespace NeonTransfer
+noncomputable section
+
+private theorem encode_byte (b : UInt8) :
+    encodeSimdLaneV2 .little (.int .i8 false)
+      (.scalar ⟨.i8, false, BitVec.ofNat 128 (decodeUInt .little [b])⟩) =
+      .ok (plain [b]) := by
+  have h : decodeUInt .little [b] < intWidthModulus .i8 := decodeUInt_lt .little [b]
+  have ht := toNat_bvOfNat_128 (Nat.lt_of_lt_of_le h (intWidthModulus_le_2_128 .i8))
+  have hv : checkSimdLaneVal (.int .i8 false)
+      (.scalar ⟨.i8, false, BitVec.ofNat 128 (decodeUInt .little [b])⟩) = true := by
+    apply checkVal_scalar_of_toNat_lt
+    rw [ht]
+    exact h
+  dsimp only [encodeSimdLaneV2]
+  rw [ite_bool_true hv, ht]
+  exact congrArg (fun bs => Except.ok (plain bs)) (encodeUInt_decodeUInt .little [b])
+
+private theorem encode_byte_lanes :
+    ∀ (n : Nat) (bs : List UInt8), bs.length = n →
+      encodeValListWith (encodeSimdLaneV2 .little (.int .i8 false)) (lanes .i8 n bs) =
+        .ok (plain bs)
+  | 0, [], _ => rfl
+  | 0, _ :: _, h => by cases h
+  | _ + 1, [], h => by cases h
+  | n + 1, b :: bs, h => by
+    change encodeValListWith (encodeSimdLaneV2 .little (.int .i8 false))
+      (.scalar ⟨.i8, false, BitVec.ofNat 128 (decodeUInt .little [b])⟩ ::
+        lanes .i8 n bs) = _
+    unfold encodeValListWith
+    rw [encode_byte, encode_byte_lanes n bs (Nat.succ.inj h)]
+    rfl
+
+/-- Reinterpreting the result of the byte reader gives the same two
+little-endian lanes as reading the same bytes through a word array. -/
+theorem reinterpret_bytes {bs : List UInt8} (h : bs.length = 16) :
+    execNeonValueV2 .reinterpret
+      [(.simd (.int .i8 false) 16 4, .array (lanes .i8 16 bs))]
+      (.simd (.int .i64 false) 2 4) = .ok (.array (lanes .i64 2 bs)) := by
+  have hi : initBytes? (plain bs) = some bs := initBytes?_map_init bs
+  have hv := (decode_load (w := .i8) (k := 16) rfl hi h).2
+  have hd := (decode_load (w := .i64) (k := 2) rfl hi h).1
+  have hl : (lanes .i8 16 bs).length = 16 := by
+    dsimp only [checkValV2] at hv
+    exact Nat.eq_of_beq_eq_true (bool_and_right (bool_and_left hv))
+  have he : encodeValV2 .little (.simd (.int .i8 false) 16 4)
+      (.array (lanes .i8 16 bs)) = .ok (plain bs) := by
+    dsimp only [encodeValV2]
+    rw [hv, hl]
+    exact encode_byte_lanes 16 bs h
+  have hArg : [(MirTy.simd (.int .i8 false) 16 4, Val.array (lanes .i8 16 bs))].all
+      (fun a => checkValV2 a.2 a.1) = true := by
+    dsimp only [List.all]
+    rw [hv]
+    rfl
+  dsimp only [execNeonValueV2, profileV2TargetEndian]
+  rw [hArg, he]
+  dsimp only
+  rw [hd]
+  rfl
+
+private theorem decode_word {raw : List UInt8} (h : raw.length = 8) :
+    Val.scalar ⟨.i64, false, BitVec.ofNat 128 (decodeUInt .little raw)⟩ =
+      wordLane (BitVec.ofNat 64 (decodeUInt .little raw)) := by
+  have hl := decodeUInt_lt .little raw
+  rw [h] at hl
+  unfold wordLane
+  rw [← truncateBits_i64_ofNat, truncateBits_i64_ofNat_lt hl]
+
+/-- The low word precedes the high word in both readers and the writer. -/
+theorem lanes_pair {bs : List UInt8} (h : bs.length = 16) :
+    Val.array (lanes .i64 2 bs) =
+      pair (BitVec.ofNat 64 (decodeUInt .little (bs.take 8)))
+        (BitVec.ofNat 64 (decodeUInt .little ((bs.drop 8).take 8))) := by
+  have lo : (bs.take 8).length = 8 :=
+    list_drop_take_len 0 8 bs (by rw [h]; decide)
+  have hi : ((bs.drop 8).take 8).length = 8 :=
+    list_drop_take_len 8 8 bs (by rw [h]; decide)
+  dsimp only [lanes, IntWidth.byteSize]
+  rw [decode_word lo, decode_word hi]
+  rfl
+
+/-- Follow the return of either captured reader through the kernel's
+conversion to two unsigned 64-bit words. The conversion is the identity
+for the word reader. -/
+theorem reader_pair (words : Bool) (q : Query)
+    (hValid : ValidEntryArgsV2 (if words then body_1 else body_0) q) :
+    ∃ (aid : Nat) (off : UInt64) (alloc : Allocation) (bs : List UInt8) (ret : Val),
+      q.args = [.ptr ⟨some aid, off, .isize⟩] ∧
+      findAllocation aid q.callerMem.allocations = some alloc ∧
+      initBytes? ((alloc.bytes.drop off.toNat).take 16) = some bs ∧
+      bs.length = 16 ∧
+      Result (entryProgForBody program (if words then 1 else 0)) q
+        (.returned ⟨ret, q.callerMem⟩) ∧
+      (if words then Except.ok ret else
+        execNeonValueV2 .reinterpret [(.simd (.int .i8 false) 16 4, ret)]
+          (.simd (.int .i64 false) 2 4)) =
+        .ok (pair (BitVec.ofNat 64 (decodeUInt .little (bs.take 8)))
+          (BitVec.ofNat 64 (decodeUInt .little ((bs.drop 8).take 8)))) := by
+  cases words
+  · let ⟨aid, off, alloc, bs, args, found, init, len, run⟩ := read_bytes q hValid
+    refine ⟨aid, off, alloc, bs, _, args, found, init, len, run, ?_⟩
+    exact (reinterpret_bytes len).trans (congrArg Except.ok (lanes_pair len))
+  · let ⟨aid, off, alloc, bs, args, found, init, len, run⟩ := read_words q hValid
+    refine ⟨aid, off, alloc, bs, _, args, found, init, len, run, ?_⟩
+    exact congrArg Except.ok (lanes_pair len)
+
+end
+end NeonTransfer

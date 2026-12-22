@@ -1,0 +1,137 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Anneal.XXH3.Neon
+import Anneal.MirWp.Reflection
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3.Neon
+namespace NeonOps
+noncomputable section
+
+abbrev words := MirTy.simd (.int .i64 false) 2 4
+abbrev halves := MirTy.simd (.int .i32 false) 2 3
+abbrev Half := BitVec 32 × BitVec 32
+abbrev word (x : BitVec 64) := Val.scalar ⟨.i64, false, BitVec.ofNat 128 x.toNat⟩
+abbrev half (x : BitVec 32) := Val.scalar ⟨.i32, false, BitVec.ofNat 128 x.toNat⟩
+abbrev wide (x : Pair) := Val.array [word x.1, word x.2]
+abbrev thin (x : Half) := Val.array [half x.1, half x.2]
+
+theorem extend {n} (x : BitVec n) (h : 2 ^ n ≤ 2 ^ 128) : (BitVec.ofNat 128 x.toNat).toNat = x.toNat :=
+  Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt h)
+
+theorem checked (x : Pair) : checkValV2 (wide x) words = true := by
+  have h (y : BitVec 64) : checkSimdLaneVal (.int .i64 false) (word y) = true := by
+    change checkVal (word y) (.int .i64 false) = true
+    apply checkVal_scalar_of_toNat_lt
+    rw [extend y (by decide)]
+    exact y.isLt
+  change (true && (checkSimdLaneVal (.int .i64 false) (word x.1) &&
+    (checkSimdLaneVal (.int .i64 false) (word x.2) && true))) = true
+  rw [h, h]
+  rfl
+
+theorem halvesChecked (x : Half) : checkValV2 (thin x) halves = true := by
+  have h (y : BitVec 32) : checkSimdLaneVal (.int .i32 false) (half y) = true := by
+    change checkVal (half y) (.int .i32 false) = true
+    apply checkVal_scalar_of_toNat_lt
+    rw [extend y (by decide)]
+    exact y.isLt
+  change (true && (checkSimdLaneVal (.int .i32 false) (half x.1) &&
+    (checkSimdLaneVal (.int .i32 false) (half x.2) && true))) = true
+  rw [h, h]
+  rfl
+
+theorem extract (x y : Pair) :
+    execNeonValueV2 (.extract 1) [(words, wide x), (words, wide y)] words =
+      .ok (wide (extract1 x y)) := by
+  unfold execNeonValueV2
+  simp only [List.all_cons, List.all_nil, checked]
+  rfl
+
+theorem lower (x : Pair) :
+    execNeonValueV2 .narrow [(words, wide x)] halves =
+      .ok (thin (narrow x.1, narrow x.2)) := by
+  unfold execNeonValueV2
+  simp only [List.all_cons, List.all_nil, checked]
+  change Except.ok (neonPair true (BitVec.ofNat 128 x.1.toNat).toNat
+    (BitVec.ofNat 128 x.2.toNat).toNat) = _
+  rw [extend x.1 (by decide), extend x.2 (by decide)]
+  rfl
+
+theorem upper (x : Pair) :
+    execNeonValueV2 (.shiftNarrow 32) [(words, wide x)] halves =
+      .ok (thin (shiftNarrow x.1, shiftNarrow x.2)) := by
+  unfold execNeonValueV2
+  simp only [List.all_cons, List.all_nil, checked]
+  change Except.ok (neonPair true
+    (Nat.shiftRight (BitVec.ofNat 128 x.1.toNat).toNat 32)
+    (Nat.shiftRight (BitVec.ofNat 128 x.2.toNat).toNat 32)) = _
+  rw [extend x.1 (by decide), extend x.2 (by decide)]
+  rfl
+
+theorem left (x : Pair) :
+    execNeonValueV2 (.shiftLeft 32) [(words, wide x)] words =
+      .ok (wide (Anneal.BitVec.shl x.1 32, Anneal.BitVec.shl x.2 32)) := by
+  unfold execNeonValueV2
+  simp only [List.all_cons, List.all_nil, checked]
+  change Except.ok (neonPair false
+    (Nat.shiftLeft (BitVec.ofNat 128 x.1.toNat).toNat 32)
+    (Nat.shiftLeft (BitVec.ofNat 128 x.2.toNat).toNat 32)) = _
+  rw [extend x.1 (by decide), extend x.2 (by decide)]
+  have pair (a b : Nat) : neonPair false a b = wide (BitVec.ofNat 64 a, BitVec.ofNat 64 b) := rfl
+  rw [pair]
+  rfl
+
+theorem right (x : Pair) :
+    execNeonValueV2 (.shiftRight 47) [(words, wide x)] words =
+      .ok (wide (Anneal.BitVec.ushr x.1 47, Anneal.BitVec.ushr x.2 47)) := by
+  unfold execNeonValueV2
+  simp only [List.all_cons, List.all_nil, checked]
+  change Except.ok (neonPair false
+    (Nat.shiftRight (BitVec.ofNat 128 x.1.toNat).toNat 47)
+    (Nat.shiftRight (BitVec.ofNat 128 x.2.toNat).toNat 47)) = _
+  rw [extend x.1 (by decide), extend x.2 (by decide)]
+  have h (v : BitVec 64) :
+      Nat.mod (Nat.shiftRight v.toNat 47) (2^64) = (Anneal.BitVec.ushr v 47).toNat :=
+    Nat.mod_eq_of_lt (Anneal.BitVec.ushr v 47).isLt
+  change Except.ok (Val.array [
+    .scalar ⟨.i64, false, BitVec.ofNat 128 (Nat.mod (Nat.shiftRight x.1.toNat 47) (2^64))⟩,
+    .scalar ⟨.i64, false, BitVec.ofNat 128 (Nat.mod (Nat.shiftRight x.2.toNat 47) (2^64))⟩]) = _
+  rw [h, h]
+
+theorem multiply (x y : Half) :
+    execNeonValueV2 .mulLong [(halves, thin x), (halves, thin y)] words =
+      .ok (wide (mulLong x.1 y.1, mulLong x.2 y.2)) := by
+  unfold execNeonValueV2
+  simp only [List.all_cons, List.all_nil, halvesChecked]
+  change Except.ok (neonPair false
+    ((BitVec.ofNat 128 x.1.toNat).toNat * (BitVec.ofNat 128 y.1.toNat).toNat)
+    ((BitVec.ofNat 128 x.2.toNat).toNat * (BitVec.ofNat 128 y.2.toNat).toNat)) = _
+  rw [extend x.1 (by decide), extend x.2 (by decide),
+      extend y.1 (by decide), extend y.2 (by decide)]
+  rfl
+
+theorem multiplyAdd (a : Pair) (x y : Half) :
+    execNeonValueV2 .mulAddLong [(words, wide a), (halves, thin x), (halves, thin y)] words =
+      .ok (wide (mulAddLong a.1 x.1 y.1, mulAddLong a.2 x.2 y.2)) := by
+  unfold execNeonValueV2
+  simp only [List.all_cons, List.all_nil, halvesChecked, checked]
+  change Except.ok (neonPair false
+    ((BitVec.ofNat 128 a.1.toNat).toNat +
+      (BitVec.ofNat 128 x.1.toNat).toNat * (BitVec.ofNat 128 y.1.toNat).toNat)
+    ((BitVec.ofNat 128 a.2.toNat).toNat +
+      (BitVec.ofNat 128 x.2.toNat).toNat * (BitVec.ofNat 128 y.2.toNat).toNat)) = _
+  rw [extend x.1 (by decide), extend x.2 (by decide),
+      extend y.1 (by decide), extend y.2 (by decide),
+      extend a.1 (by decide), extend a.2 (by decide)]
+  simp only [wide, word, mulAddLong, mulLong, BitVec.toNat_add,
+    BitVec.toNat_ofNat, Nat.add_mod_mod]
+  rfl
+
+end
+end NeonOps

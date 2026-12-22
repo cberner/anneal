@@ -1,0 +1,167 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import NeonKeys
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3.Neon NeonOps
+open Anneal.Core Anneal.MirWp.LeBytesBridge NeonTransfer
+namespace NeonProducts
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 4000000
+
+def bx (x y : UInt8) := UInt8.ofBitVec (Anneal.BitVec.xor x.toBitVec y.toBitVec)
+private def byteVal (x : UInt8) := Val.scalar
+  ⟨.i8, false, BitVec.ofNat 128 (decodeUInt .little [x])⟩
+
+private theorem byteXor (x y : UInt8) :
+    simdLaneBinOpV2 .bitXor .i8 false (byteVal x) (byteVal y) = .ok (byteVal (bx x y)) := by
+  have he : evalBinOp .bitXor (byteVal x) (byteVal y) = .ok (byteVal (bx x y)) := by
+    simp only [byteVal, decodeUInt_singleton]
+    exact evalBinOp_bitXor_eq_xor .i8 false x.toBitVec y.toBitVec
+  unfold simdLaneBinOpV2
+  rw [he]
+  rfl
+
+private theorem zipXor (n : Nat) (xs ys : List UInt8) (hx : xs.length = n) (hy : ys.length = n) :
+    simdZipLanesV2 (simdLaneBinOpV2 .bitXor .i8 false) (lanes .i8 n xs) (lanes .i8 n ys) =
+      .ok (lanes .i8 n (List.zipWith bx xs ys)) := by
+  induction n generalizing xs ys with
+  | zero => rfl
+  | succ n ih =>
+    cases xs with
+    | nil => cases hx
+    | cons x xs =>
+      cases ys with
+      | nil => cases hy
+      | cons y ys =>
+        change simdZipLanesV2 _ (byteVal x :: lanes .i8 n xs) (byteVal y :: lanes .i8 n ys) =
+          .ok (byteVal (bx x y) :: lanes .i8 n (List.zipWith bx xs ys))
+        rw [simdZipLanesV2, byteXor, ih xs ys (Nat.succ.inj hx) (Nat.succ.inj hy)]
+
+theorem call_byteXor (m : MemoryState) (xs ys : List UInt8)
+    (hx : xs.length = 16) (hy : ys.length = 16) :
+    execCoreCallOpWithMemOutcome m (.simdXor bytes) [(bytes, raw xs), (bytes, raw ys)] bytes =
+      .ok (raw (List.zipWith bx xs ys)) m := by
+  change (match execSimdLanewiseV2 .bitXor bytes [(bytes, raw xs), (bytes, raw ys)] bytes with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => CoreCallOutcome.fault k) = _
+  have op : execSimdLanewiseV2 .bitXor bytes [(bytes, raw xs), (bytes, raw ys)] bytes =
+      .ok (raw (List.zipWith bx xs ys)) := by
+    change (if false || !checkValV2 (raw xs) bytes || !checkValV2 (raw ys) bytes then
+      Except.error FaultKind.unsupported
+      else
+        match simdZipLanesV2 (simdLaneBinOpV2 .bitXor .i8 false)
+          (lanes .i8 16 xs) (lanes .i8 16 ys) with
+        | .error k => .error k
+        | .ok vs => .ok (Val.array vs)) = _
+    rw [byteCheck xs hx, byteCheck ys hy, zipXor 16 xs ys hx hy]
+    rfl
+  rw [op]
+
+theorem call_extract (m : MemoryState) (x : Pair) :
+    execCoreCallOpWithMemOutcome m (.neon (.extract 1)) [(words, wide x), (words, wide x)] words =
+      .ok (wide (extract1 x x)) m := by
+  change (match execNeonValueV2 (.extract 1) [(words, wide x), (words, wide x)] words with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => CoreCallOutcome.fault k) = _
+  rw [NeonOps.extract]
+
+def beforeAcc (l : Nat → LocalSlot) (xs : List UInt8) (done : Bool) :=
+  slots l 0 34 ++ [reg (raw xs), d, l 36] ++
+  (if done then [d, reg (wide (decode xs)), d, reg (wide (extract1 (decode xs) (decode xs))), u, u]
+    else [u, d, d, d, d, d]) ++ slots l 43 20
+
+theorem swap (cm : CallerMemory) (m : MemoryState) (l : Nat → LocalSlot)
+    (xs : List UInt8) (hx : xs.length = 16) :
+    RunsToV2 (entryProgForBody Captured.program 4)
+      (stateV2 (frameV2 4 14 0 (beforeAcc l xs false)) cm m)
+      (stateV2 (frameV2 4 16 0 (beforeAcc l xs true)) cm m) := by
+  iterate 3 refine .step rfl ?_
+  copyReg (byteCheck xs hx)
+  neonOp (call_cast m xs hx) (checked (decode xs))
+  iterate 3 refine .step rfl ?_
+  copyReg (checked (decode xs))
+  refine .step rfl ?_
+  copyReg (checked (decode xs))
+  neonOp (call_extract m (decode xs)) (checked (extract1 (decode xs) (decode xs)))
+  exact .refl _
+
+def accSaved (l : Nat → LocalSlot) (a swapped : Pair) (xs ys : List UInt8) (i : Nat) :=
+  match i with
+  | 34 => reg (raw xs)
+  | 36 => reg (raw ys)
+  | 40 => reg (wide swapped)
+  | 43 => reg (wide a)
+  | 35 | 37 | 39 | 41 | 42 | 44 | 46 | 47 => d
+  | _ => l i
+
+def afterAccLoad (l : Nat → LocalSlot) (a swapped : Pair) (xs ys : List UInt8) :=
+  slots l 0 34 ++ [reg (raw xs), d, reg (raw ys), d, l 38, d, reg (wide swapped),
+    d, d, reg (wide a), u] ++ List.replicate 15 d ++ slots l 60 3
+
+/-- Execute the captured byte XOR, cast and multiply-add up to the store. -/
+theorem mixAcc (cm : CallerMemory) (m : MemoryState) (l : Nat → LocalSlot)
+    (a swapped : Pair) (xs ys : List UInt8) (hx : xs.length = 16) (hy : ys.length = 16) :
+    RunsToV2 (entryProgForBody Captured.program 4)
+      (stateV2 (frameV2 4 17 0 (afterAccLoad l a swapped xs ys)) cm m)
+      (stateV2 (frameV2 4 23 0 (acc (accSaved l a swapped xs ys) (add a swapped)
+        (decode (List.zipWith bx xs ys)) true)) cm m) := by
+  have hz : (List.zipWith bx xs ys).length = 16 := by simp [hx, hy]
+  refine runsToV2_trans ?_ (accumulate cm m (accSaved l a swapped xs ys)
+    (add a swapped) (decode (List.zipWith bx xs ys)))
+  iterate 3 refine .step rfl ?_
+  copyReg (checked a)
+  refine .step rfl ?_
+  copyReg (checked swapped)
+  neonOp (call_add m a swapped) (checked (add a swapped))
+  iterate 5 refine .step rfl ?_
+  copyReg (byteCheck xs hx)
+  refine .step rfl ?_
+  copyReg (byteCheck ys hy)
+  neonOp (call_byteXor m xs ys hx hy) (byteCheck _ hz)
+  iterate 2 refine .step rfl ?_
+  neonOp (call_cast m _ hz) (checked (decode (List.zipWith bx xs ys)))
+  exact .refl _
+
+open Anneal.LeBytes
+
+private theorem unpack (xs : List UInt8) (hx : xs.length = 8) :
+    toLeBytes 8 (BitVec.ofNat 64 (decodeUInt .little xs)) = xs.map UInt8.toBitVec := by
+  have lt := LeBytesBridge.decodeUInt_lt .little xs
+  rw [hx] at lt
+  have round := toLeBytesAux_fromLeBytes (xs.map UInt8.toBitVec)
+  rw [List.length_map, hx] at round
+  unfold toLeBytes
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt lt, LeBytesBridge.decodeUInt_little_eq_fromLeBytes]
+  exact round
+
+private theorem xorWord (xs ys : List UInt8) (hx : xs.length = 8) (hy : ys.length = 8) :
+    BitVec.ofNat 64 (decodeUInt .little (List.zipWith bx xs ys)) =
+      xorBytes (BitVec.ofNat 64 (decodeUInt .little xs)) (BitVec.ofNat 64 (decodeUInt .little ys)) := by
+  unfold xorBytes
+  rw [unpack xs hx, unpack ys hy, LeBytesBridge.decodeUInt_little_eq_fromLeBytes, List.map_zipWith, List.zipWith_map]
+  rfl
+
+/-- Relate byte XOR and neighbor extraction to two scalar steps. -/
+theorem mixAccResult (a : Pair) (xs ys : List UInt8) (hx : xs.length = 16) (hy : ys.length = 16) :
+    let x := decode xs
+    let k := decode ys
+    let z := decode (List.zipWith bx xs ys)
+    plus (add a (extract1 x x)) (lo z) (hi z) =
+      (Anneal.XXH3.step a.1 x.1 x.2 k.1, Anneal.XXH3.step a.2 x.2 x.1 k.2) := by
+  have eq : decode (List.zipWith bx xs ys) =
+      (xorBytes (decode xs).1 (decode ys).1, xorBytes (decode xs).2 (decode ys).2) := by
+    simp only [decode, List.drop_zipWith, List.take_zipWith]
+    exact Prod.ext (xorWord _ _ (by simp [hx]) (by simp [hy]))
+      (xorWord _ _ (by simp [hx]) (by simp [hy]))
+  rw [eq]
+  exact accumulateResult a (decode xs) (decode ys)
+
+end
+end NeonProducts

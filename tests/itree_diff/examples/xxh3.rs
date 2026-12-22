@@ -392,6 +392,7 @@ fn main() {
         proof("DispatchSteps");
         proof("DispatchEntry");
         proof("ArmDispatch");
+        proof("ArmCalls");
         return;
     }
     if neon || neon_transfers {
@@ -422,6 +423,11 @@ fn main() {
         proof("NeonTransfer");
         if neon {
             proof("NeonAdmission");
+            proof("NeonReinterpret");
+            proof("NeonOps");
+            proof("NeonProducts");
+            proof("NeonKeys");
+            proof("NeonAcc");
         } else {
             proof("NeonSpec");
             proof("NeonProof");
@@ -504,6 +510,7 @@ fn main() {
         "DispatchEntry",
         "RuntimeDispatch",
         "NeonMemory",
+        "NeonPair",
         "StripeInputs",
         "WideMemory",
         "WideEntry",

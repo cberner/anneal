@@ -1,0 +1,144 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import NeonProducts
+import NeonReinterpret
+import Anneal.Core.BitVecMirBridge
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3.Neon NeonOps
+open Anneal.Core
+namespace NeonProducts
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 3000000
+
+abbrev W := BitVec 64
+abbrev xor (x k : Pair) := (Anneal.BitVec.xor x.1 k.1, Anneal.BitVec.xor x.2 k.2)
+abbrev add (x k : Pair) := (x.1 + k.1, x.2 + k.2)
+abbrev shr (x : Pair) := (Anneal.BitVec.ushr x.1 47, Anneal.BitVec.ushr x.2 47)
+
+private theorem pairOp (op : BinOp) (notCmp : simdBinOpIsComparison op = false)
+    (f : W → W → W)
+    (ok : ∀ a b, evalBinOp op (word a) (word b) = .ok (word (f a b))) (x y : Pair) :
+    execSimdLanewiseV2 op words [(words, wide x), (words, wide y)] words =
+      .ok (wide (f x.1 y.1, f x.2 y.2)) := by
+  have lane (a b : W) :
+      simdLaneBinOpV2 op .i64 false (word a) (word b) = .ok (word (f a b)) := by
+    unfold simdLaneBinOpV2
+    rw [ok]
+    dsimp only
+    rw [notCmp]
+    rfl
+  dsimp only [execSimdLanewiseV2, words, wide]
+  rw [notCmp]
+  change (if false || !checkValV2 (wide x) words || !checkValV2 (wide y) words then
+    Except.error FaultKind.unsupported
+    else
+      match simdZipLanesV2 (simdLaneBinOpV2 op .i64 false)
+        [word x.1, word x.2] [word y.1, word y.2] with
+      | .error k => .error k
+      | .ok vs => .ok (Val.array vs)) = _
+  rw [checked, checked]
+  simp only [simdZipLanesV2, lane]
+  rfl
+
+private def keep (m : MemoryState) (v : Except FaultKind Val) :=
+  match v with
+  | .ok x => CoreCallOutcome.ok x m
+  | .error e => CoreCallOutcome.fault e
+
+theorem call_xor (m : MemoryState) (x y : Pair) :
+    execCoreCallOpWithMemOutcome m (.simdXor words) [(words, wide x), (words, wide y)] words =
+      .ok (wide (xor x y)) m :=
+  congrArg (keep m) (pairOp .bitXor rfl Anneal.BitVec.xor
+    (fun a b => evalBinOp_bitXor_eq_xor .i64 false a b) x y)
+
+theorem call_add (m : MemoryState) (x y : Pair) :
+    execCoreCallOpWithMemOutcome m (.simdAdd words) [(words, wide x), (words, wide y)] words =
+      .ok (wide (add x y)) m :=
+  congrArg (keep m) (pairOp .add rfl (fun a b => a + b)
+    (fun a b => evalBinOp_add_eq_add .i64 false a b) x y)
+
+theorem call_right (m : MemoryState) (x : Pair) :
+    execCoreCallOpWithMemOutcome m (.neon (.shiftRight 47)) [(words, wide x)] words =
+      .ok (wide (shr x)) m := by
+  change (match execNeonValueV2 (.shiftRight 47) [(words, wide x)] words with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => CoreCallOutcome.fault k) = _
+  rw [NeonOps.right]
+
+abbrev bytes := MirTy.simd (.int .i8 false) 16 4
+abbrev raw (bs : List UInt8) := Val.array (NeonTransfer.lanes .i8 16 bs)
+abbrev decode (bs : List UInt8) : Pair :=
+  (BitVec.ofNat 64 (decodeUInt .little (bs.take 8)),
+   BitVec.ofNat 64 (decodeUInt .little ((bs.drop 8).take 8)))
+
+theorem call_cast (m : MemoryState) (bs : List UInt8) (h : bs.length = 16) :
+    execCoreCallOpWithMemOutcome m (.neon .reinterpret) [(bytes, raw bs)] words =
+      .ok (wide (decode bs)) m := by
+  change (match execNeonValueV2 .reinterpret [(bytes, raw bs)] words with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => CoreCallOutcome.fault k) = _
+  unfold raw bytes words
+  rw [NeonTransfer.reinterpret_bytes h, NeonTransfer.lanes_pair h]
+  rfl
+
+def beforeMix (l : Nat → LocalSlot) (a : Pair) (done : Bool) :=
+  slots l 0 33 ++ [reg (wide a)] ++
+  (if done then [d, reg (wide (shr a)), d, reg (wide (xor a (shr a))), u, u]
+    else [u, d, d, d, d, d]) ++ slots l 40 21
+
+/-- Execute the captured xor-shift between the two load helpers. -/
+theorem xorShift (cm : CallerMemory) (m : MemoryState) (l : Nat → LocalSlot) (a : Pair) :
+    RunsToV2 (entryProgForBody Captured.program 3)
+      (stateV2 (frameV2 3 15 0 (beforeMix l a false)) cm m)
+      (stateV2 (frameV2 3 17 0 (beforeMix l a true)) cm m) := by
+  iterate 3 refine .step rfl ?_
+  copyReg (checked a)
+  neonOp (call_right m a) (checked (shr a))
+  iterate 3 refine .step rfl ?_
+  copyReg (checked a)
+  refine .step rfl ?_
+  copyReg (checked (shr a))
+  neonOp (call_xor m a (shr a)) (checked (xor a (shr a)))
+  exact .refl _
+
+def saved (l : Nat → LocalSlot) (a : Pair) (bs : List UInt8) (i : Nat) :=
+  if i == 37 then reg (wide a)
+  else if i == 38 || i == 39 || i == 41 then d
+  else if i == 40 then reg (raw bs) else l i
+
+def afterKeyLoad (l : Nat → LocalSlot) (a : Pair) (bs : List UInt8) :=
+  slots l 0 3 ++ [reg (thin p)] ++ slots l 4 33 ++
+    [reg (wide a), d, d, reg (raw bs), u] ++ List.replicate 16 d ++ slots l 58 3
+
+open Anneal.MirWp.Unaligned Anneal.MirWp.LeBytesBridge
+
+theorem byteCheck (bs : List UInt8) (h : bs.length = 16) :
+    checkValV2 (raw bs) bytes = true :=
+  (NeonTransfer.decode_load (w := .i8) (k := 16) rfl (initBytes?_map_init bs) h).2
+
+/-- Execution from the return of the key load through the complete
+arithmetic tail. The key is sixteen arbitrary initialized bytes. -/
+theorem mix (cm : CallerMemory) (m : MemoryState) (l : Nat → LocalSlot)
+    (a : Pair) (bs : List UInt8) (h : bs.length = 16) :
+    RunsToV2 (entryProgForBody Captured.program 3)
+      (stateV2 (frameV2 3 18 0 (afterKeyLoad l a bs)) cm m)
+      (stateV2 (frameV2 3 25 0 (scr (saved l a bs) (xor a (decode bs)) true)) cm m) := by
+  refine runsToV2_trans ?_ (scramble cm m (saved l a bs) (xor a (decode bs)))
+  iterate 3 refine .step rfl ?_
+  copyReg (checked a)
+  iterate 2 refine .step rfl ?_
+  copyReg (byteCheck bs h)
+  neonOp (call_cast m bs h) (checked (decode bs))
+  refine .step rfl ?_
+  neonOp (call_xor m a (decode bs)) (checked (xor a (decode bs)))
+  exact .refl _
+
+end
+end NeonProducts

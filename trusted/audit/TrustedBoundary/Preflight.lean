@@ -839,23 +839,40 @@ partial def checkSyntaxPureRefs (currNs : Name) (openDecls : List OpenDecl)
       checkSyntaxPureRefs currNs openDecls child
   | _ => pure ()
 
+/-- Identifiers that `inspectSyntax` already accepted in one lexical context.
+
+Checking an identifier expands it under every namespace prefix and open
+declaration, and sources repeat the same identifiers many times. The verdict
+depends only on the name, `allowedFieldOrCtor?`, and the `requirePrelude`,
+`isTrusted`, `currNs`, `openDecls`, and `checkPureRefs` arguments. A memo is
+therefore shared only between calls that agree on those five arguments, and it
+records acceptances only, so a hit repeats the verdict of a full check. -/
+abbrev AcceptedIdents := IO.Ref NameHashSet
+
 /-- Recursively validate syntax tree `s` in a single top-down pass against the
 closed `allowedKinds` allowlist during `"preflight"` (with `requirePrelude :=
 true`) or `"headers"` (with `requirePrelude := false`). Pattern-matching
 exhaustively on `Syntax` rejects recovery placeholders (`.missing`), validates
 every identifier with `isValidSourceIdent`, and requires every non-`null`
-`Syntax.node` kind to belong to `allowedKinds` and satisfy `inspectNodeKind`. -/
+`Syntax.node` kind to belong to `allowedKinds` and satisfy `inspectNodeKind`.
+
+`accepted?` skips identifiers this lexical context already accepted. Recursive
+calls that change `openDecls` or `checkPureRefs` never receive it. -/
 partial def inspectSyntax (allowedKinds : NameSet) (s : Syntax)
     (requirePrelude : Bool := true)
     (currNs : Name := .anonymous) (openDecls : List OpenDecl := [])
     (checkPureRefs : Bool := true) (isTrusted : Bool := false)
     (allowLocalSemireducible : Bool := false)
-    (allowedFieldOrCtor? : Option Name := none) :
+    (allowedFieldOrCtor? : Option Name := none)
+    (accepted? : Option AcceptedIdents := none) :
     IO Unit := do
   match s with
   | .missing => fail "unexpected missing syntax node"
   | .atom _ _ => pure ()
   | .ident _ _ val _ =>
+    if let some accepted := accepted? then
+      if (← accepted.get).contains val then
+        return
     unless isValidSourceIdent val do
       fail s!"invalid identifier {val}"
     if checkPureRefs then
@@ -863,6 +880,11 @@ partial def inspectSyntax (allowedKinds : NameSet) (s : Syntax)
       checkPureIdentRef val val allowLean allowedFieldOrCtor?
       for cand in candidateOpenNamespaces currNs openDecls val do
         checkPureIdentRef val cand allowLean allowedFieldOrCtor?
+    if let some accepted := accepted? then
+      -- `allowedFieldOrCtor?` only exempts the one name it holds, so any other
+      -- accepted name is accepted in every slot.
+      if allowedFieldOrCtor? != some val then
+        accepted.modify (·.insert val)
   | .node _ k args =>
     -- The one admitted `local` attribute (see `localSemireducibleAllowlist`).
     -- `allowLocalSemireducible` is set only for top-level commands of
@@ -871,7 +893,7 @@ partial def inspectSyntax (allowedKinds : NameSet) (s : Syntax)
     if allowLocalSemireducible && k == ``Parser.Command.in then
       if let some (_, decl) := matchLocalSemireducibleIn? args then
         inspectSyntax allowedKinds decl requirePrelude currNs openDecls
-          checkPureRefs isTrusted
+          checkPureRefs isTrusted (accepted? := accepted?)
         return
     if forbiddenPureTermKinds.contains k then
       fail s!"disallowed syntax {k}"
@@ -885,24 +907,24 @@ partial def inspectSyntax (allowedKinds : NameSet) (s : Syntax)
       return
     if k == ``Parser.Command.in && checkPureRefs then
       inspectSyntax allowedKinds args[0]! requirePrelude currNs openDecls
-        checkPureRefs isTrusted
+        checkPureRefs isTrusted (accepted? := accepted?)
       inspectSyntax allowedKinds args[1]! requirePrelude currNs openDecls
-        checkPureRefs isTrusted
+        checkPureRefs isTrusted (accepted? := accepted?)
       let nextOpen := extendOpenDeclsForOpenCmd currNs openDecls args[0]!
       inspectSyntax allowedKinds args[2]! requirePrelude currNs nextOpen
-        checkPureRefs isTrusted
+        checkPureRefs isTrusted (accepted? := some (← IO.mkRef {}))
     else if k == ``Parser.Command.mutual && checkPureRefs then
       inspectSyntax allowedKinds args[0]! requirePrelude currNs openDecls
-        checkPureRefs isTrusted
+        checkPureRefs isTrusted (accepted? := accepted?)
       let mut mutOpen := openDecls
       for child in args[1]!.getArgs do
         inspectSyntax allowedKinds child requirePrelude currNs mutOpen
-          checkPureRefs isTrusted
+          checkPureRefs isTrusted (accepted? := some (← IO.mkRef {}))
         let childExports := collectRepoExportDecls currNs mutOpen child
         mutOpen := extendOpenDeclsForOpenCmd currNs mutOpen child
         mutOpen := childExports ++ mutOpen
       inspectSyntax allowedKinds args[2]! requirePrelude currNs openDecls
-        checkPureRefs isTrusted
+        checkPureRefs isTrusted (accepted? := accepted?)
     else if (k == ``Parser.Command.open || k == ``Parser.Command.namespace) &&
         requirePrelude then
       -- `applyCommandScope` validates `open` and `namespace` targets via
@@ -914,7 +936,7 @@ partial def inspectSyntax (allowedKinds : NameSet) (s : Syntax)
       validateRepoExport currNs openDecls args isTrusted
       for child in args do
         inspectSyntax allowedKinds child requirePrelude currNs openDecls
-          checkPureRefs isTrusted
+          checkPureRefs isTrusted (accepted? := accepted?)
     else if k == ``Parser.Term.structInstField && args.size == 2 &&
         !args[1]!.isNone &&
         args[0]!.isOfKind ``Parser.Term.structInstLVal &&
@@ -925,26 +947,29 @@ partial def inspectSyntax (allowedKinds : NameSet) (s : Syntax)
       inspectNodeKind ``Parser.Term.structInstLVal lval.getArgs requirePrelude
       inspectSyntax allowedKinds lval[0] requirePrelude currNs openDecls
         checkPureRefs isTrusted (allowedFieldOrCtor? := some `panic)
+        (accepted? := accepted?)
       inspectSyntax allowedKinds lval[1] requirePrelude currNs openDecls
-        checkPureRefs isTrusted
+        checkPureRefs isTrusted (accepted? := accepted?)
       inspectSyntax allowedKinds args[1]! requirePrelude currNs openDecls
-        checkPureRefs isTrusted
+        checkPureRefs isTrusted (accepted? := accepted?)
     else if k == ``Parser.Term.proj && args.size == 3 then
       inspectSyntax allowedKinds args[0]! requirePrelude currNs openDecls
-        checkPureRefs isTrusted
+        checkPureRefs isTrusted (accepted? := accepted?)
       inspectSyntax allowedKinds args[1]! requirePrelude currNs openDecls
-        checkPureRefs isTrusted
+        checkPureRefs isTrusted (accepted? := accepted?)
       inspectSyntax allowedKinds args[2]! requirePrelude currNs openDecls
         checkPureRefs isTrusted (allowedFieldOrCtor? := some `panic)
+        (accepted? := accepted?)
     else if k == ``Parser.Term.dotIdent && args.size == 2 then
       inspectSyntax allowedKinds args[0]! requirePrelude currNs openDecls
-        checkPureRefs isTrusted
+        checkPureRefs isTrusted (accepted? := accepted?)
       inspectSyntax allowedKinds args[1]! requirePrelude currNs openDecls
         checkPureRefs isTrusted (allowedFieldOrCtor? := some `outOfBounds)
+        (accepted? := accepted?)
     else
       for child in args do
         inspectSyntax allowedKinds child requirePrelude currNs openDecls
-          checkPureRefs isTrusted
+          checkPureRefs isTrusted (accepted? := accepted?)
 
 /-- Collect every namespace that registers at least one scoped entry in any
 registered `ScopedEnvExtension` of `env` (including
@@ -1256,12 +1281,14 @@ partial def applyCommandScope (scopedNamespaces scopedPrefixes : NameSet)
 /-- Parse and validate all commands in `ctx` starting from `state` and
 `messages` using the authenticated `parserEnv`, lexical scope stack `scopes`,
 `scopedNamespaces`, `scopedPrefixes`, and the role's `allowedKinds`, without
-elaborating the inspected commands. -/
+elaborating the inspected commands. `accepted` holds the identifiers accepted
+under the namespace and open declarations of `scopes.head!`; a command that
+changes either starts an empty one. -/
 partial def parseAndInspectCommands (ctx : Parser.InputContext)
     (scopedNamespaces scopedPrefixes : NameSet) (parserEnv : Environment)
     (scopes : List ParseScope) (moduleName : Name) (allowedKinds : NameSet)
     (state : Parser.ModuleParserState) (messages : MessageLog)
-    (isTrusted : Bool := false)
+    (accepted : AcceptedIdents) (isTrusted : Bool := false)
     (allowLocalSemireducible : Bool := false) : IO Unit := do
   let previous := state.pos
   let top := scopes.head!
@@ -1287,10 +1314,15 @@ partial def parseAndInspectCommands (ctx : Parser.InputContext)
       "one in `localSemireducibleAllowlist`")
   inspectSyntax allowedKinds stx true top.currNamespace top.openDecls true
     isTrusted (allowLocalSemireducible := allowLocalSemireducible)
+    (accepted? := some accepted)
   let (nextEnv, nextScopes) ←
     applyCommandScope scopedNamespaces scopedPrefixes parserEnv scopes stx
+  let next := nextScopes.head!
+  let sameContext := next.currNamespace == top.currNamespace &&
+    next.openDecls == top.openDecls
+  let nextAccepted ← if sameContext then pure accepted else IO.mkRef {}
   parseAndInspectCommands ctx scopedNamespaces scopedPrefixes nextEnv nextScopes
-    moduleName allowedKinds nextState nextMessages isTrusted
+    moduleName allowedKinds nextState nextMessages nextAccepted isTrusted
     allowLocalSemireducible
 
 /-- Parsed header and tier metadata produced by `inspectSource` for one
@@ -1381,8 +1413,8 @@ def inspectSource (scopedNamespaces scopedPrefixes : NameSet)
     { header := "", currNamespace := .anonymous, openDecls := [] }
   let allowLocalSemireducible := allowLocalSemireducible && role == .theory
   parseAndInspectCommands ctx scopedNamespaces scopedPrefixes parserEnv
-    [rootScope] moduleName allowedKinds initial log (role matches .trusted _)
-    allowLocalSemireducible
+    [rootScope] moduleName allowedKinds initial log (← IO.mkRef {})
+    (role matches .trusted _) allowLocalSemireducible
   return { moduleName, imports, isModule, role }
 
 /-- Validate target module import edges (`"headers"`, `"spec-preflight"`, and

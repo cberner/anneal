@@ -80,9 +80,16 @@ fn rejects_forged_olean_keys_dups_replay_invariants_and_foundation_axiom_hijack(
     let checker = pass1_replay_invariants::rejects_forged_keys_headers_and_replay_maps(
         checker,
         stage.clone(),
-        forged_lib,
+        forged_lib.clone(),
         core_edge.clone(),
         &inspect_pass1_mod,
+    );
+    let checker = ill_typed_modules::rejects_ill_typed_modules(
+        checker,
+        &stage,
+        &forged_lib,
+        &orig_arts,
+        &orig_graph,
     );
     let checker = foundation_alternates::rejects_axiom_hijack_and_forged_alternates(
         checker,
@@ -103,6 +110,8 @@ fn rejects_forged_olean_keys_dups_replay_invariants_and_foundation_axiom_hijack(
 
 #[path = "forged_olean_replay/foundation_alternates.rs"]
 mod foundation_alternates;
+#[path = "forged_olean_replay/ill_typed_modules.rs"]
+mod ill_typed_modules;
 #[path = "forged_olean_replay/pass1_replay_invariants.rs"]
 mod pass1_replay_invariants;
 #[path = "forged_olean_replay/sysroot_alternate_order.rs"]

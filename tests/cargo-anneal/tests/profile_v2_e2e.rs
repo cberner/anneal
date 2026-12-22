@@ -46,6 +46,8 @@ mod panic_abort;
 mod raw_ptr;
 #[path = "profile_v2_e2e/structs_and_aggregates.rs"]
 mod structs_and_aggregates;
+#[path = "profile_v2_e2e/xxh3_transfers.rs"]
+mod xxh3_transfers;
 #[path = "profile_v2_e2e/zerocopy.rs"]
 mod zerocopy;
 
@@ -319,4 +321,21 @@ fn verifies_verbatim_zerocopy_into_byte_slice_via_v2_symexec() {
 #[test]
 fn rejects_verbatim_zerocopy_into_byte_slice_wrong_return_via_v2_symexec() {
     zerocopy::rejects_verbatim_zerocopy_into_byte_slice_wrong_return_via_v2_symexec();
+}
+
+#[test]
+fn verifies_xxh3_array_transfers() {
+    xxh3_transfers::fixture();
+}
+
+#[test]
+#[ignore = "set XXH3_CHECKOUT to the offline checkout at 9a1ebc79489fdd846c5bf73cee808c26bb9219ed"]
+fn verifies_pinned_xxh3_array_transfers() {
+    xxh3_transfers::pinned_x86();
+}
+
+#[test]
+#[ignore = "requires the pinned XXH3_CHECKOUT and aarch64-unknown-linux-gnu std"]
+fn verifies_pinned_xxh3_array_transfers_neon() {
+    xxh3_transfers::pinned_neon();
 }

@@ -547,4 +547,163 @@ theorem refute_cursor_local_confinement :
     bodyIteratorUsesValidV2 (mk regular 0 peek .return_) = true :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-! ### `neonArrayAccessV2` -/
+
+noncomputable def neonU8 : MirTy := .int .i8 false
+noncomputable def neonU64 : MirTy := .int .i64 false
+noncomputable def neonU8x16 : MirTy := .simd (.int .i8 false) 16 4
+noncomputable def neonU64x2 : MirTy := .simd (.int .i64 false) 2 4
+
+/-- First block: local `q` gets the element pointer of the borrowed array. -/
+noncomputable def neonBorrowBlock (q : Nat) (m : Mutability) (elem : MirTy) :
+    BasicBlock := {
+  statements := [
+    .storageLive (q + 2),
+    .assign ⟨q + 2, []⟩ (.ref m ⟨1, [.deref]⟩),
+    .assign ⟨q + 1, []⟩
+      (.cast .unsize (.move ⟨q + 2, []⟩) (.ref m (.slice elem)))]
+  terminator := .coreCall
+    (match m with
+      | .shared => .sliceAsPtr elem
+      | .mut => .sliceAsMutPtr elem)
+    [.move ⟨q + 1, []⟩] ⟨q, []⟩ (some 1) .continue_
+}
+
+/-- Second block of a load through the pointer in local `a`. -/
+noncomputable def neonLoadBlock (a : Nat) (vec : MirTy) : BasicBlock := {
+  statements := []
+  terminator := .coreCall (.neonLd1 vec) [.move ⟨a, []⟩] ⟨0, []⟩ (some 2)
+    .continue_
+}
+
+/-- Second block of a store of local `b` through the pointer in local `a`.
+Local `c` gets a copy of the value parameter. -/
+noncomputable def neonStoreBlock (a b c : Nat) (vec : MirTy) : BasicBlock := {
+  statements := [.assign ⟨c, []⟩ (.use (.copy ⟨2, []⟩))]
+  terminator := .coreCall (.neonSt1 vec) [.move ⟨a, []⟩, .move ⟨b, []⟩] ⟨0, []⟩
+    (some 2) .continue_
+}
+
+noncomputable def neonDoneBlock : BasicBlock :=
+  { statements := [], terminator := .return_ }
+
+/-- A load of `vec` from `&[elem; n]` with the given last two blocks. -/
+noncomputable def neonLoadBody (elem : MirTy) (n : Nat) (vec : MirTy)
+    (access done : BasicBlock) : Body := {
+  argumentCount := 1
+  locals := [vec, .ref .shared (.array elem n), .rawPtr .shared elem,
+    .ref .shared (.slice elem), .ref .shared (.array elem n)]
+  basicBlocks := [neonBorrowBlock 2 .shared elem, access, done]
+  identity := "guard_mutation::neon_load"
+}
+
+/-- A store of `vec` to `&mut [elem; n]` with the given second block. -/
+noncomputable def neonStoreBody (elem : MirTy) (n : Nat) (vec : MirTy)
+    (access : BasicBlock) : Body := {
+  argumentCount := 2
+  locals := [.unit, .ref .mut (.array elem n), vec, .rawPtr .mut elem,
+    .ref .mut (.slice elem), .ref .mut (.array elem n), vec]
+  basicBlocks := [neonBorrowBlock 3 .mut elem, access, neonDoneBlock]
+  identity := "guard_mutation::neon_store"
+}
+
+/-- Anti-overreach canary: the three modeled transfers have the form. -/
+theorem positive_state_v2_neon_array_access :
+    singleArrayAccessV2 (neonLoadBody neonU8 16 neonU8x16
+        (neonLoadBlock 2 neonU8x16) neonDoneBlock) = true ∧
+      singleArrayAccessV2 (neonLoadBody neonU64 2 neonU64x2
+        (neonLoadBlock 2 neonU64x2) neonDoneBlock) = true ∧
+      singleArrayAccessV2 (neonStoreBody neonU64 2 neonU64x2
+        (neonStoreBlock 3 6 6 neonU64x2)) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `state_v2_neon_transfer_store_u8`: no store of bytes is modeled. -/
+theorem refute_state_v2_neon_transfer_store_u8 :
+    neonTransferV2 .mut neonU8x16 = none :=
+  rfl
+
+/-- Guards `state_v2_neon_load_arg_count` and `state_v2_neon_load_locals`: the
+array reference is the only parameter, and there is no further local. -/
+theorem refute_state_v2_neon_load_signature :
+    let load := neonLoadBody neonU64 2 neonU64x2 (neonLoadBlock 2 neonU64x2)
+      neonDoneBlock
+    neonArrayAccessV2 { load with
+        argumentCount := 0
+        basicBlocks := [neonBorrowBlock 1 .shared neonU64,
+          neonLoadBlock 1 neonU64x2, neonDoneBlock] } = false ∧
+      neonArrayAccessV2 { load with locals := load.locals ++ [.unit] } =
+        false :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `state_v2_neon_store_arg_count`, `state_v2_neon_store_unit`, and
+`state_v2_neon_store_locals`: the same for a store, which returns nothing. -/
+theorem refute_state_v2_neon_store_signature :
+    let store := neonStoreBody neonU64 2 neonU64x2
+      (neonStoreBlock 3 6 6 neonU64x2)
+    neonArrayAccessV2 { store with
+        argumentCount := 1
+        basicBlocks := [neonBorrowBlock 2 .mut neonU64,
+          neonStoreBlock 2 5 5 neonU64x2, neonDoneBlock] } = false ∧
+      neonArrayAccessV2 { store with
+        locals := neonU64x2 :: store.locals.drop 1 } = false ∧
+      neonArrayAccessV2 { store with locals := store.locals ++ [.unit] } =
+        false :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guards `state_v2_neon_array_element`, `state_v2_neon_array_length`, and
+`state_v2_neon_array_transfer`: the array has the lanes of a vector that a
+modeled instruction transfers. -/
+theorem refute_state_v2_neon_array_size :
+    let u32x2 := MirTy.simd (.int .i32 false) 2 3
+    neonArrayAccessV2 (neonLoadBody (.int .i64 true) 2 neonU64x2
+        (neonLoadBlock 2 neonU64x2) neonDoneBlock) = false ∧
+      neonArrayAccessV2 (neonLoadBody neonU64 1 neonU64x2
+        (neonLoadBlock 2 neonU64x2) neonDoneBlock) = false ∧
+      neonArrayAccessV2 (neonLoadBody (.int .i32 false) 2 u32x2
+        (neonLoadBlock 2 u32x2) neonDoneBlock) = false :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guards `state_v2_neon_load_stmts`, `state_v2_neon_load_pointer`, and
+`state_v2_neon_load_type`: the block of a load only loads the vector through
+the element pointer. -/
+theorem refute_state_v2_neon_load_use :
+    let body := fun access =>
+      neonLoadBody neonU64 2 neonU64x2 access neonDoneBlock
+    neonArrayAccessV2 (body { neonLoadBlock 2 neonU64x2 with
+        statements := [.nop] }) = false ∧
+      neonArrayAccessV2 (body (neonLoadBlock 1 neonU64x2)) = false ∧
+      neonArrayAccessV2 (body (neonLoadBlock 2 neonU8x16)) = false :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guards `state_v2_neon_store_pointer`, `state_v2_neon_store_value`,
+`state_v2_neon_store_type`, and `state_v2_neon_store_copy`: the block of a
+store only stores the copied parameter through the element pointer. -/
+theorem refute_state_v2_neon_store_use :
+    let body := neonStoreBody neonU64 2 neonU64x2
+    neonArrayAccessV2 (body (neonStoreBlock 1 6 6 neonU64x2)) = false ∧
+      neonArrayAccessV2 (body (neonStoreBlock 3 2 2 neonU64x2)) = false ∧
+      neonArrayAccessV2 (body (neonStoreBlock 3 6 6 neonU8x16)) = false ∧
+      neonArrayAccessV2 (body (neonStoreBlock 3 6 2 neonU64x2)) = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guards `state_v2_neon_no_cleanup`, `state_v2_neon_borrow`,
+`state_v2_neon_done_stmts`, and `state_v2_neon_done_return`: no block is a
+cleanup block, the first block only derives the pointer, and the last block
+only returns. -/
+theorem refute_state_v2_neon_blocks :
+    let access := neonLoadBlock 2 neonU64x2
+    let load := neonLoadBody neonU64 2 neonU64x2 access
+    let borrow := neonBorrowBlock 2 .shared neonU64
+    neonArrayAccessV2 (neonLoadBody neonU64 2 neonU64x2
+        { access with cleanup := true } neonDoneBlock) = false ∧
+      neonArrayAccessV2 { load neonDoneBlock with
+        basicBlocks := [
+          { borrow with statements := borrow.statements ++ [.nop] },
+          access, neonDoneBlock] } = false ∧
+      neonArrayAccessV2 (load { neonDoneBlock with statements := [.nop] }) =
+        false ∧
+      neonArrayAccessV2 (load { neonDoneBlock with
+        terminator := .unreachable }) = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

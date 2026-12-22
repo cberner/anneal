@@ -1,0 +1,53 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Simd.Words
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Results of the NEON operations on lanes, and the word identities behind the
+NEON kernels. -/
+namespace Xxh
+
+noncomputable section
+
+/-- The low half of every lane. -/
+def nlo (A : Nat → BitVec 64) : Nat → BitVec 32 := fun i => (A i).setWidth 32
+
+/-- The low half of every lane shifted right by k. -/
+def nshr (A : Nat → BitVec 64) (k : Nat) : Nat → BitVec 32 := fun i => (A i >>> k).setWidth 32
+
+/-- The products of 32-bit lanes. -/
+def nmul (A B : Nat → BitVec 32) : Nat → BitVec 64 := fun i => (A i).setWidth 64 * (B i).setWidth 64
+
+/-- The multiplier of the scramble step. -/
+def nprime : Nat → BitVec 32 := fun _ => 2654435761#32
+theorem wide_low (x : BitVec 64) : (x.setWidth 32).setWidth 64 = low x := by
+  apply BitVec.eq_of_toNat_eq
+  rw [low_nat, BitVec.toNat_setWidth, BitVec.toNat_setWidth]; omega
+
+theorem wide_high (x : BitVec 64) : ((x >>> 32).setWidth 32).setWidth 64 = x >>> 32 := by
+  apply BitVec.eq_of_toNat_eq
+  have := x.isLt
+  rw [BitVec.toNat_setWidth, BitVec.toNat_setWidth, high_nat]; omega
+
+/-- The scramble step on one lane. -/
+theorem scr_neon (A K : Nat → BitVec 64) (i : Nat) :
+    vadd (vshl (nmul (nshr (vxor (vxor A (vshr A 47)) K) 32) nprime) 32)
+        (nmul (nlo (vxor (vxor A (vshr A 47)) K)) nprime) i = scr (A i) (K i) := by
+  unfold vadd vshl nmul nlo nshr
+  rw [wide_high, wide_low, BitVec.add_comm,
+      show (nprime i).setWidth 64 = low 2654435761#64 from rfl, split_mul]; rfl
+
+/-- The accumulator step on one lane. -/
+theorem acc_neon (A X Z : Nat → BitVec 64) (i : Nat) :
+    vadd (vadd A (vsw X)) (nmul (nlo Z) (nshr Z 32)) i = A i + X (i ^^^ 1) + half (Z i) := by
+  unfold vadd vsw nmul nlo nshr half
+  rw [wide_high, wide_low]; rfl
+end
+
+end Xxh

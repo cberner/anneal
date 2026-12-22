@@ -16,6 +16,7 @@ mod body_places;
 mod calls_terminators;
 mod core_calls;
 mod fake_address_of;
+mod neon;
 mod profile_v2;
 mod types_layout;
 

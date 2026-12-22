@@ -759,20 +759,30 @@ pub(super) fn terminator<'tcx>(
                 // defining crate. Ignore local spellings and reexports.
                 // "Check for the presence of a CPU feature at runtime."
                 // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L19-L26
+                // The detector for "neon" has the name `asimd`:
+                // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/aarch64.rs#L115
+                use rustc_target::spec::Arch;
                 let path = canonical_def_path(tcx, callee_did);
-                let avx512f = match path.as_str() {
-                    "std_detect::detect::arch::x86::__is_feature_detected::avx512f" => true,
-                    "std_detect::detect::arch::x86::__is_feature_detected::avx2" => false,
+                let (op, arch) = match path.as_str() {
+                    "std_detect::detect::arch::x86::__is_feature_detected::avx512f" => {
+                        (ir::CoreCallOp::X86Detect { avx512f: true }, Arch::X86_64)
+                    }
+                    "std_detect::detect::arch::x86::__is_feature_detected::avx2" => {
+                        (ir::CoreCallOp::X86Detect { avx512f: false }, Arch::X86_64)
+                    }
+                    "std_detect::detect::arch::aarch64::__is_feature_detected::asimd" => {
+                        (ir::CoreCallOp::NeonDetect, Arch::AArch64)
+                    }
                     _ => return Err(format!("unsupported CPU feature detector {path}")),
                 };
                 if !generic_args.is_empty() || !args.is_empty()
-                    || tcx.sess.target.arch != rustc_target::spec::Arch::X86_64
+                    || tcx.sess.target.arch != arch
                     || current_aliasing_mode() != ir::AliasingMode::NoAliasingV2
                 {
                     return Err(format!("unsupported CPU detection context for {path}"));
                 }
                 RawTerminator::Resolved(ir::Terminator::CoreCall {
-                    op: ir::CoreCallOp::X86Detect { avx512f },
+                    op,
                     args,
                     dst: place(tcx, destination)?,
                     target: Some(target_bb.as_u32()),

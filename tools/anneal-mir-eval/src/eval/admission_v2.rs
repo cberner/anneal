@@ -16,7 +16,7 @@ use super::{
     body_fake_address_of_valid_v2, body_mixes_refs_and_raw_ptrs_v2, cast_types_valid,
     discriminant_types_valid, layout_of_array_elem_v2, operand_mentions_local_v2,
     place_mentions_local_v2, place_parts_mention_local_v2, rvalue_mentions_local_v2,
-    storage_annotations_in_bounds, terminator_mentions_local_v2,
+    simd_v2::neon_transfer, storage_annotations_in_bounds, terminator_mentions_local_v2,
 };
 use crate::{
     ir::{
@@ -272,20 +272,26 @@ fn call_shape<'a>(bb: &'a Block, args: &[u32], dst: u32, target: u32) -> Option<
     }
 }
 
-/// Whether `body` is the closed four-block shape that borrows its sole array
-/// reference and transfers the whole array through one unaligned raw access,
-/// matching `Trusted.MirSemantics.singleArrayAccessV2`.
+/// Whether `body` is the closed shape that borrows its sole array reference
+/// and transfers the whole array through one unaligned raw access, matching
+/// `Trusted.MirSemantics.singleArrayAccessV2`. The NEON intrinsics take the
+/// element pointer, so their form (`neonArrayAccessV2`) has no block that casts
+/// it.
 ///
 /// This is the only shape in which references and raw pointers may mix, and
 /// the only one in which an unaligned load of an integer or of integer lanes
 /// may read bytes that carry provenance.
 pub fn single_array_access_v2(body: &Body) -> bool {
-    let [borrow, cast, access, done] = body.blocks.as_slice() else { return false };
+    let (borrow, cast, access, done) = match body.blocks.as_slice() {
+        [borrow, cast, access, done] => (borrow, Some(cast), access, done),
+        [borrow, access, done] => (borrow, None, access, done),
+        _ => return false,
+    };
     let [ret, arr_ref @ Ty::Ref { mutability, pointee }, rest @ ..] = body.local_tys.as_slice()
     else {
         return false;
     };
-    let Ty::Array { elem, .. } = pointee.as_ref() else { return false };
+    let Ty::Array { elem, len } = pointee.as_ref() else { return false };
     let m = *mutability;
     let value = match (m, rest) {
         (Mutability::Mut, [v, ..]) => v,
@@ -293,6 +299,7 @@ pub fn single_array_access_v2(body: &Body) -> bool {
     };
     if !matches!(elem.as_ref(), Ty::Int(_))
         || !(matches!(value, Ty::Int(_)) || simd_int_elem(value).is_some())
+        || (cast.is_none() && neon_transfer(m, value) != Some((elem.as_ref().clone(), *len)))
     {
         return false;
     }
@@ -302,16 +309,18 @@ pub fn single_array_access_v2(body: &Body) -> bool {
     };
     let raw = |ty: &Ty| Ty::RawPtr { mutability: m, pointee: Box::new(ty.clone()) };
     let slice = Ty::Ref { mutability: m, pointee: Box::new(Ty::Slice { elem: elem.clone() }) };
-    let temps = [raw(value), raw(elem), slice.clone(), arr_ref.clone()];
-    let expected: Vec<Ty> = match m {
-        Mutability::Shared => temps.to_vec(),
-        Mutability::Mut => {
-            let mut tys = vec![value.clone()];
-            tys.extend(temps);
-            tys.push(value.clone());
-            tys
-        }
-    };
+    let temps = [raw(elem), slice.clone(), arr_ref.clone()];
+    let mut expected = Vec::new();
+    if m == Mutability::Mut {
+        expected.push(value.clone());
+    }
+    if cast.is_some() {
+        expected.push(raw(value));
+    }
+    expected.extend(temps);
+    if m == Mutability::Mut {
+        expected.push(value.clone());
+    }
     let signature_ok = match m {
         Mutability::Shared => body.arg_count == 1,
         Mutability::Mut => body.arg_count == 2 && *ret == Ty::Unit,
@@ -330,13 +339,16 @@ pub fn single_array_access_v2(body: &Body) -> bool {
             .cloned()
             .collect()
     };
+    // The pointer of the access, the element pointer, and the last block.
     let p = if m == Mutability::Shared { 2 } else { 3 };
+    let q = if cast.is_some() { p + 1 } else { p };
+    let last = body.blocks.len() as u32 - 1;
     let borrow_stmts = stmts(borrow);
     let [reborrow, unsize] = borrow_stmts.as_slice() else { return false };
     let reborrow_ok = matches!(
         reborrow.as_assign(),
         Some((dst, [], Rvalue::Ref { mutability, place }))
-            if dst == p + 3
+            if dst == q + 2
                 && *mutability == m
                 && place.local == 1
                 && matches!(place.projection.as_slice(), [ProjectionElem::Deref])
@@ -344,42 +356,49 @@ pub fn single_array_access_v2(body: &Body) -> bool {
     let unsize_ok = matches!(
         unsize.as_assign(),
         Some((dst, [], Rvalue::Cast { cast_kind: CastKind::Unsize, operand, ty }))
-            if dst == p + 2 && is_unprojected(operand, p + 3, true) && ty.structural_eq(&slice)
+            if dst == q + 1 && is_unprojected(operand, q + 2, true) && ty.structural_eq(&slice)
     );
-    let source_ok = match (call_shape(borrow, &[p + 2], p + 1, 1), m) {
+    let source_ok = match (call_shape(borrow, &[q + 1], q, 1), m) {
         (Some(CoreCallOp::SliceAsPtr { elem: e }), Mutability::Shared)
         | (Some(CoreCallOp::SliceAsMutPtr { elem: e }), Mutability::Mut) => e.structural_eq(elem),
         _ => false,
     };
-    let cast_ok = stmts(cast).is_empty()
-        && matches!(
-            call_shape(cast, &[p + 1], p, 2),
-            Some(CoreCallOp::PtrCast { mutability }) if *mutability == m
-        );
+    let cast_ok = cast.is_none_or(|cast| {
+        stmts(cast).is_empty()
+            && matches!(
+                call_shape(cast, &[q], p, 2),
+                Some(CoreCallOp::PtrCast { mutability }) if *mutability == m
+            )
+    });
     let access_stmts = stmts(access);
     let access_ok = match m {
         Mutability::Shared => {
             access_stmts.is_empty()
-                && matches!(
-                    call_shape(access, &[p], 0, 3),
-                    Some(CoreCallOp::PtrReadUnaligned { mutability: Mutability::Shared, ty })
-                        if ty.structural_eq(value)
-                )
+                && match call_shape(access, &[p], 0, last) {
+                    Some(CoreCallOp::PtrReadUnaligned { mutability: Mutability::Shared, ty }) => {
+                        cast.is_some() && ty.structural_eq(value)
+                    }
+                    Some(CoreCallOp::NeonLd1 { ty }) => cast.is_none() && ty.structural_eq(value),
+                    _ => false,
+                }
         }
         Mutability::Mut => {
             let copies_value = match access_stmts.as_slice() {
                 [stmt] => matches!(
                     stmt.as_assign(),
                     Some((dst, [], Rvalue::Use { operand, .. }))
-                        if dst == p + 4 && is_unprojected(operand, 2, false)
+                        if dst == q + 3 && is_unprojected(operand, 2, false)
                 ),
                 _ => false,
             };
             copies_value
-                && matches!(
-                    call_shape(access, &[p, p + 4], 0, 3),
-                    Some(CoreCallOp::PtrWriteUnaligned { ty }) if ty.structural_eq(value)
-                )
+                && match call_shape(access, &[p, q + 3], 0, last) {
+                    Some(CoreCallOp::PtrWriteUnaligned { ty }) => {
+                        cast.is_some() && ty.structural_eq(value)
+                    }
+                    Some(CoreCallOp::NeonSt1 { ty }) => cast.is_none() && ty.structural_eq(value),
+                    _ => false,
+                }
         }
     };
     reborrow_ok
@@ -423,17 +442,38 @@ fn is_x86_core_call(op: &CoreCallOp) -> bool {
     )
 }
 
+/// `Trusted.MirSemantics.isNeonCoreCall`, the same list for aarch64.
+fn is_neon_core_call(op: &CoreCallOp) -> bool {
+    matches!(
+        op,
+        CoreCallOp::NeonDetect
+            | CoreCallOp::NeonLd1 { .. }
+            | CoreCallOp::NeonSt1 { .. }
+            | CoreCallOp::NeonReinterpretU64U8
+            | CoreCallOp::NeonMovnU64
+            | CoreCallOp::NeonShrnU64 { .. }
+            | CoreCallOp::NeonExtU64 { .. }
+            | CoreCallOp::NeonShrU64 { .. }
+            | CoreCallOp::NeonShlU64 { .. }
+            | CoreCallOp::NeonMullU32
+            | CoreCallOp::NeonMlalU32
+    )
+}
+
 /// `Trusted.MirSemantics.targetMachineAdmittedV2`: a body uses only the CPU
 /// that `Program::target` names. No body is admitted for another target.
 fn target_machine_admitted_v2(program: &Program, body: &Body) -> bool {
+    let calls = |listed: fn(&CoreCallOp) -> bool| {
+        body.blocks
+            .iter()
+            .any(|bb| matches!(&bb.terminator, Terminator::CoreCall { op, .. } if listed(op)))
+    };
     match program.target {
-        CaptureTarget::X86_64UnknownLinuxGnu => true,
+        CaptureTarget::X86_64UnknownLinuxGnu => !calls(is_neon_core_call),
         CaptureTarget::Aarch64UnknownLinuxGnu => {
             covers_x86(None, program.target_feature)
                 && covers_x86(None, body.target_feature)
-                && !body.blocks.iter().any(|bb| {
-                    matches!(&bb.terminator, Terminator::CoreCall { op, .. } if is_x86_core_call(op))
-                })
+                && !calls(is_x86_core_call)
         }
         CaptureTarget::Other => false,
     }

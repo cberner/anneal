@@ -15,10 +15,26 @@ use rustc_span::def_id::DefId;
 use crate::extract::Result;
 use crate::extract::types::{current_aliasing_mode, ty, ty_in, ty_nested};
 use crate::ir::{self, IntTy, IntWidth};
+use crate::mir_shared::check_neon_session;
 
 use super::{
     core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_int_try_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call, try_verify_sysroot_slice_to_array_call,
 };
+
+/// The single const argument of a stdarch intrinsic. Only values that fit in
+/// 8 bits are accepted, so no negative one is.
+fn immediate<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Option<usize> {
+    let [arg] = fn_args.as_slice() else { return None };
+    let raw = ty::Unnormalized::new(arg.as_const()?);
+    let ct = tcx.try_normalize_erasing_regions(typing_env, raw).ok()?;
+    let ty::ConstKind::Value(v) = ct.kind() else { return None };
+    let ty::ValTreeKind::Leaf(n) = *v.valtree else { return None };
+    u8::try_from(n.to_bits_unchecked()).ok().map(usize::from)
+}
 
 /// Map the closed set of authenticated x86 stdarch paths to their packed
 /// vector contracts. The call site checks the caller's target features
@@ -66,16 +82,7 @@ fn x86_call<'tcx>(
         lanes,
         align_log2,
     };
-    let immediate = || -> Result<usize> {
-        let [arg] = fn_args.as_slice() else { return Err(error()) };
-        let raw = arg.as_const().ok_or_else(error)?;
-        let ct = tcx
-            .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(raw))
-            .map_err(|_| error())?;
-        let ty::ConstKind::Value(v) = ct.kind() else { return Err(error()) };
-        let ty::ValTreeKind::Leaf(n) = *v.valtree else { return Err(error()) };
-        u8::try_from(n.to_bits_unchecked()).map(usize::from).map_err(|_| error())
-    };
+    let immediate = || immediate(tcx, typing_env, fn_args).ok_or_else(error);
     Ok(match (module, name) {
         ("avx2", "_mm256_srli_epi64") | ("avx512f", "_mm512_srli_epi64") => {
             ir::CoreCallOp::X86SrliEpi64 { ty, imm: immediate()? }
@@ -98,6 +105,79 @@ fn x86_call<'tcx>(
         ("avx", "_mm256_storeu_si256") | ("avx512f", "_mm512_storeu_si512") => {
             ir::CoreCallOp::PtrWriteUnaligned { ty }
         }
+        _ => return Err(error()),
+    })
+}
+
+/// Map the closed set of authenticated NEON stdarch paths to their contracts.
+/// Every caller may use them, because the session enables NEON everywhere.
+/// `check_neon_session` also requires a little-endian target: `vextq_u64` has
+/// another body on big-endian ones. MIR validation checks the operands and
+/// the result.
+///
+/// rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, under
+/// library/stdarch/crates/core_arch/src/:
+/// - arm_shared/neon/generated.rs:12463-12465: `vdup_n_u32` is
+///   "uint32x2_t::splat(value)".
+/// - arm_shared/neon/generated.rs:13194-13196,13320-13322: `veorq_u8` and
+///   `veorq_u64` are "unsafe { simd_xor(a, b) }".
+/// - arm_shared/neon/generated.rs:2020-2022: `vaddq_u64` is
+///   "unsafe { simd_add(a, b) }".
+/// - aarch64/neon/generated.rs:10097-10099,10163-10165: `vld1q_u8` and
+///   `vld1q_u64` are "crate::ptr::read_unaligned(ptr.cast())".
+/// - aarch64/neon/generated.rs:24878-24880: `vst1q_u64` is
+///   "crate::ptr::write_unaligned(ptr.cast(), a)".
+///
+/// The bounds of each immediate are those of the intrinsic's `static_assert!`.
+/// They are checked here too, so that nothing depends on when the compiler
+/// evaluates that assertion. See `execNeonV2` for their citations and for the
+/// other operations.
+fn neon_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    path: &str,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<ir::CoreCallOp> {
+    let error = || format!("unsupported NEON intrinsic or immediate in {path} {fn_args:?}");
+    check_neon_session(tcx)?;
+    if current_aliasing_mode() != ir::AliasingMode::NoAliasingV2 {
+        return Err(format!("NEON intrinsic {path} is modeled only in the default profile"));
+    }
+    let imm = |bounds: std::ops::RangeInclusive<usize>| {
+        immediate(tcx, typing_env, fn_args).filter(|n| bounds.contains(n)).ok_or_else(error)
+    };
+    let vector = |width, lanes, align_log2| ir::Ty::Simd {
+        elem: ir::SimdElemTy::Int(IntTy { width, signed: false }),
+        lanes,
+        align_log2,
+    };
+    let u8x16 = vector(IntWidth::I8, 16, 4);
+    let u64x2 = vector(IntWidth::I64, 2, 4);
+    Ok(match path {
+        "arm_shared::neon::generated::vextq_u64" => ir::CoreCallOp::NeonExtU64 { imm: imm(0..=1)? },
+        "arm_shared::neon::generated::vshrq_n_u64" => {
+            ir::CoreCallOp::NeonShrU64 { imm: imm(1..=64)? }
+        }
+        "arm_shared::neon::generated::vshlq_n_u64" => {
+            ir::CoreCallOp::NeonShlU64 { imm: imm(0..=63)? }
+        }
+        "arm_shared::neon::generated::vshrn_n_u64" => {
+            ir::CoreCallOp::NeonShrnU64 { imm: imm(1..=32)? }
+        }
+        _ if !fn_args.is_empty() => return Err(error()),
+        "aarch64::neon::generated::vld1q_u8" => ir::CoreCallOp::NeonLd1 { ty: u8x16 },
+        "aarch64::neon::generated::vld1q_u64" => ir::CoreCallOp::NeonLd1 { ty: u64x2 },
+        "aarch64::neon::generated::vst1q_u64" => ir::CoreCallOp::NeonSt1 { ty: u64x2 },
+        "arm_shared::neon::generated::vreinterpretq_u64_u8" => ir::CoreCallOp::NeonReinterpretU64U8,
+        "arm_shared::neon::generated::vmovn_u64" => ir::CoreCallOp::NeonMovnU64,
+        "arm_shared::neon::generated::vmull_u32" => ir::CoreCallOp::NeonMullU32,
+        "arm_shared::neon::generated::vmlal_u32" => ir::CoreCallOp::NeonMlalU32,
+        "arm_shared::neon::generated::vdup_n_u32" => {
+            ir::CoreCallOp::SimdSplat { ty: vector(IntWidth::I32, 2, 3) }
+        }
+        "arm_shared::neon::generated::veorq_u8" => ir::CoreCallOp::SimdXor { ty: u8x16 },
+        "arm_shared::neon::generated::veorq_u64" => ir::CoreCallOp::SimdXor { ty: u64x2 },
+        "arm_shared::neon::generated::vaddq_u64" => ir::CoreCallOp::SimdAdd { ty: u64x2 },
         _ => return Err(error()),
     })
 }
@@ -684,6 +764,11 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     };
     if let Some(x86) = path.strip_prefix("core::core_arch::x86::") {
         return x86_call(tcx, typing_env, x86, fn_args);
+    }
+    if let Some(neon) = path.strip_prefix("core::core_arch::")
+        && (neon.starts_with("aarch64::") || neon.starts_with("arm_shared::"))
+    {
+        return neon_call(tcx, typing_env, neon, fn_args);
     }
     let usize_int = IntTy {
         width: IntWidth::Isize,

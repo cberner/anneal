@@ -823,3 +823,65 @@ replacement = "  | .baseline, _ | _, .avx2 | _, .avx512f => true"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_x86_order"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_neon"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An x86_64 program has no NEON call"
+anchor = '''
+      | .coreCall op _ _ _ _ => !isNeonCoreCall op'''
+replacement = '''
+      | .coreCall op _ _ _ _ => true'''
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_neon"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_neon_detector_listed"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "isNeonCoreCall lists the NEON detector"
+anchor = '''
+  | .neonDetect | .neonLd1 _ | .neonSt1 _ | .neonReinterpretU64U8
+  | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _ | .neonShrU64 _
+  | .neonShlU64 _ | .neonMullU32 | .neonMlalU32 => true'''
+replacement = '''
+  | .neonLd1 _ | .neonSt1 _ | .neonReinterpretU64U8
+  | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _ | .neonShrU64 _
+  | .neonShlU64 _ | .neonMullU32 | .neonMlalU32 => true'''
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_neon_core_calls_listed"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_neon_memory_listed"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "isNeonCoreCall lists the NEON load and store"
+anchor = '''
+  | .neonDetect | .neonLd1 _ | .neonSt1 _ | .neonReinterpretU64U8
+  | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _ | .neonShrU64 _
+  | .neonShlU64 _ | .neonMullU32 | .neonMlalU32 => true'''
+replacement = '''
+  | .neonDetect | .neonReinterpretU64U8
+  | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _ | .neonShrU64 _
+  | .neonShlU64 _ | .neonMullU32 | .neonMlalU32 => true'''
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_neon_core_calls_listed"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_neon_registers_listed"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "isNeonCoreCall lists the NEON register operations"
+anchor = '''
+  | .neonDetect | .neonLd1 _ | .neonSt1 _ | .neonReinterpretU64U8
+  | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _ | .neonShrU64 _
+  | .neonShlU64 _ | .neonMullU32 | .neonMlalU32 => true'''
+replacement = '''
+  | .neonDetect | .neonLd1 _ | .neonSt1 _ => true'''
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_neon_core_calls_listed"
+needs_wf_helper = false

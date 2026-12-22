@@ -873,3 +873,329 @@ anchor = "  iteratorUsesValidFromV2 body 0 body.locals"
 replacement = "  true"
 fixture_module = "StateRefutations"
 theorem_name = "refute_cursor_local_confinement"
+
+[[guards]]
+guard_id = "state_v2_neon_transfer_store_u8"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonTransferV2 has no store of bytes"
+anchor = '''
+  | .shared, .simd (.int .i8 false) 16 4 => some (.int .i8 false, 16)'''
+replacement = '''
+  | _, .simd (.int .i8 false) 16 4 => some (.int .i8 false, 16)'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_transfer_store_u8"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_load_arg_count"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 requires one parameter of a load"
+anchor = '''
+      | .shared => Nat.beq body.argumentCount 1 && MirTy.beqList rest temps
+      | .mut => Nat.beq body.argumentCount 2 && MirTy.beq ret .unit &&
+          MirTy.beqList rest (value :: (temps ++ [value]))
+    let sizeOk := match neonTransferV2 m value with'''
+replacement = '''
+      | .shared => true && MirTy.beqList rest temps
+      | .mut => Nat.beq body.argumentCount 2 && MirTy.beq ret .unit &&
+          MirTy.beqList rest (value :: (temps ++ [value]))
+    let sizeOk := match neonTransferV2 m value with'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_load_signature"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_load_locals"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 checks every local of a load"
+anchor = '''
+      | .shared => Nat.beq body.argumentCount 1 && MirTy.beqList rest temps
+      | .mut => Nat.beq body.argumentCount 2 && MirTy.beq ret .unit &&
+          MirTy.beqList rest (value :: (temps ++ [value]))
+    let sizeOk := match neonTransferV2 m value with'''
+replacement = '''
+      | .shared => Nat.beq body.argumentCount 1
+      | .mut => Nat.beq body.argumentCount 2 && MirTy.beq ret .unit &&
+          MirTy.beqList rest (value :: (temps ++ [value]))
+    let sizeOk := match neonTransferV2 m value with'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_load_signature"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_store_arg_count"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 requires two parameters of a store"
+anchor = '''
+      | .shared => Nat.beq body.argumentCount 1 && MirTy.beqList rest temps
+      | .mut => Nat.beq body.argumentCount 2 && MirTy.beq ret .unit &&
+          MirTy.beqList rest (value :: (temps ++ [value]))
+    let sizeOk := match neonTransferV2 m value with'''
+replacement = '''
+      | .shared => Nat.beq body.argumentCount 1 && MirTy.beqList rest temps
+      | .mut => true && MirTy.beq ret .unit &&
+          MirTy.beqList rest (value :: (temps ++ [value]))
+    let sizeOk := match neonTransferV2 m value with'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_store_signature"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_store_unit"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 requires that a store returns nothing"
+anchor = '''
+      | .shared => Nat.beq body.argumentCount 1 && MirTy.beqList rest temps
+      | .mut => Nat.beq body.argumentCount 2 && MirTy.beq ret .unit &&
+          MirTy.beqList rest (value :: (temps ++ [value]))
+    let sizeOk := match neonTransferV2 m value with'''
+replacement = '''
+      | .shared => Nat.beq body.argumentCount 1 && MirTy.beqList rest temps
+      | .mut => Nat.beq body.argumentCount 2 && true &&
+          MirTy.beqList rest (value :: (temps ++ [value]))
+    let sizeOk := match neonTransferV2 m value with'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_store_signature"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_store_locals"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 checks every local of a store"
+anchor = '''
+      | .shared => Nat.beq body.argumentCount 1 && MirTy.beqList rest temps
+      | .mut => Nat.beq body.argumentCount 2 && MirTy.beq ret .unit &&
+          MirTy.beqList rest (value :: (temps ++ [value]))
+    let sizeOk := match neonTransferV2 m value with'''
+replacement = '''
+      | .shared => Nat.beq body.argumentCount 1 && MirTy.beqList rest temps
+      | .mut => Nat.beq body.argumentCount 2 && MirTy.beq ret .unit &&
+          true
+    let sizeOk := match neonTransferV2 m value with'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_store_signature"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_array_element"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 compares the array elements with the lanes"
+anchor = '''
+      | some (e, k) => MirTy.beq elem e && Nat.beq n k
+      | none => false'''
+replacement = '''
+      | some (e, k) => true && Nat.beq n k
+      | none => false'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_array_size"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_array_length"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 compares the array length with the lane count"
+anchor = '''
+      | some (e, k) => MirTy.beq elem e && Nat.beq n k
+      | none => false'''
+replacement = '''
+      | some (e, k) => MirTy.beq elem e && true
+      | none => false'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_array_size"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_array_transfer"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 admits only the vectors of the modeled instructions"
+anchor = '''
+      | some (e, k) => MirTy.beq elem e && Nat.beq n k
+      | none => false'''
+replacement = '''
+      | some (e, k) => MirTy.beq elem e && Nat.beq n k
+      | none => true'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_array_size"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_load_stmts"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 admits no statement next to a load"
+anchor = '''
+        (arrayAccessStmtsV2 access).isEmpty && Nat.beq a p &&
+          MirTy.beq t value'''
+replacement = '''
+        true && Nat.beq a p &&
+          MirTy.beq t value'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_load_use"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_load_pointer"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 loads through the element pointer"
+anchor = '''
+        (arrayAccessStmtsV2 access).isEmpty && Nat.beq a p &&
+          MirTy.beq t value'''
+replacement = '''
+        (arrayAccessStmtsV2 access).isEmpty && true &&
+          MirTy.beq t value'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_load_use"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_load_type"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 loads the returned vector type"
+anchor = '''
+        (arrayAccessStmtsV2 access).isEmpty && Nat.beq a p &&
+          MirTy.beq t value'''
+replacement = '''
+        (arrayAccessStmtsV2 access).isEmpty && Nat.beq a p &&
+          true'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_load_use"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_store_pointer"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 stores through the element pointer"
+anchor = '''
+        Nat.beq a p && Nat.beq b (p + 3) && MirTy.beq t value &&'''
+replacement = '''
+        true && Nat.beq b (p + 3) && MirTy.beq t value &&'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_store_use"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_store_value"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 stores the last local"
+anchor = '''
+        Nat.beq a p && Nat.beq b (p + 3) && MirTy.beq t value &&'''
+replacement = '''
+        Nat.beq a p && true && MirTy.beq t value &&'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_store_use"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_store_type"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 stores the type of the parameter"
+anchor = '''
+        Nat.beq a p && Nat.beq b (p + 3) && MirTy.beq t value &&'''
+replacement = '''
+        Nat.beq a p && Nat.beq b (p + 3) && true &&'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_store_use"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_store_copy"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 stores the copy of the parameter"
+anchor = '''
+          | [.assign ⟨c, []⟩ (.use (.copy ⟨2, []⟩))] => Nat.beq c b'''
+replacement = '''
+          | [.assign ⟨c, []⟩ (.use (.copy ⟨2, []⟩))] => true'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_store_use"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_no_cleanup"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 admits no cleanup block"
+anchor = '''
+    sigOk && sizeOk && !(borrow.cleanup || access.cleanup || done.cleanup) &&
+      arrayAccessBorrowV2 p m elem borrow && use &&
+      (arrayAccessStmtsV2 done).isEmpty &&
+      match done.terminator with | .return_ => true | _ => false'''
+replacement = '''
+    sigOk && sizeOk &&
+      arrayAccessBorrowV2 p m elem borrow && use &&
+      (arrayAccessStmtsV2 done).isEmpty &&
+      match done.terminator with | .return_ => true | _ => false'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_blocks"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_borrow"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 checks how the pointer is derived"
+anchor = '''
+    sigOk && sizeOk && !(borrow.cleanup || access.cleanup || done.cleanup) &&
+      arrayAccessBorrowV2 p m elem borrow && use &&
+      (arrayAccessStmtsV2 done).isEmpty &&
+      match done.terminator with | .return_ => true | _ => false'''
+replacement = '''
+    sigOk && sizeOk && !(borrow.cleanup || access.cleanup || done.cleanup) &&
+      true && use &&
+      (arrayAccessStmtsV2 done).isEmpty &&
+      match done.terminator with | .return_ => true | _ => false'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_blocks"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_done_stmts"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 admits no statement after the access"
+anchor = '''
+    sigOk && sizeOk && !(borrow.cleanup || access.cleanup || done.cleanup) &&
+      arrayAccessBorrowV2 p m elem borrow && use &&
+      (arrayAccessStmtsV2 done).isEmpty &&
+      match done.terminator with | .return_ => true | _ => false'''
+replacement = '''
+    sigOk && sizeOk && !(borrow.cleanup || access.cleanup || done.cleanup) &&
+      arrayAccessBorrowV2 p m elem borrow && use &&
+      true &&
+      match done.terminator with | .return_ => true | _ => false'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_blocks"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_neon_done_return"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "neonArrayAccessV2 requires that the last block returns"
+anchor = '''
+    sigOk && sizeOk && !(borrow.cleanup || access.cleanup || done.cleanup) &&
+      arrayAccessBorrowV2 p m elem borrow && use &&
+      (arrayAccessStmtsV2 done).isEmpty &&
+      match done.terminator with | .return_ => true | _ => false'''
+replacement = '''
+    sigOk && sizeOk && !(borrow.cleanup || access.cleanup || done.cleanup) &&
+      arrayAccessBorrowV2 p m elem borrow && use &&
+      (arrayAccessStmtsV2 done).isEmpty &&
+      match done.terminator with | .return_ => true | _ => true'''
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_v2_neon_blocks"
+needs_wf_helper = false

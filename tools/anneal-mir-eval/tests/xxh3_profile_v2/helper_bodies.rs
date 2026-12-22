@@ -9,7 +9,7 @@
 //! Captured helper bodies: the word result of issue #45, the vector loads of
 //! issue #44, and the kernels of each backend against independent references.
 
-use super::*;
+use super::{variants::aarch64, *};
 
 /// Run a body that returns a value and touches no memory.
 fn value_of(name: &str, args: &[Val]) -> Val {
@@ -58,6 +58,23 @@ fn vector_loads_accept_a_marked_byte_and_keep_the_mark() {
             assert_eq!(mem, [input], "{name} with mark {mark:?}");
         }
     }
+    for mark in [Some(1), None] {
+        // `&[u64; 2]` needs an aligned allocation.
+        let input = Allocation { align_log2: 3, ..last_byte_input(16, mark) };
+        let mut bytes = [0; 16];
+        bytes[15] = 7;
+        let bytes = Val::Array(bytes.map(Val::u8).to_vec());
+        for (name, want) in
+            [("load_bytes_neon", bytes), ("load_u64s_neon", uint64x2([0, 0x0700_0000_0000_0000]))]
+        {
+            let got = returned(run_in(aarch64(), name, SCALAR, &[thin(1)], vec![input.clone()]));
+            assert_eq!(got, (want, vec![input.clone()]), "{name} with mark {mark:?}");
+        }
+    }
+}
+
+fn uint64x2(lanes: [u64; 2]) -> Val {
+    Val::Array(lanes.map(Val::u64).to_vec())
 }
 
 #[test]
@@ -79,6 +96,14 @@ fn array_transfers_preserve_lanes_and_bytes() {
             assert_eq!(mem, [alloc(1, align, MUT, &u64s(words))], "{store}");
         }
     }
+    let words = [words[0], words[1]];
+    let source = alloc(1, 3, SHARED, &u64s(&words));
+    let load = run_in(aarch64(), "load_u64s_neon", SCALAR, &[thin(1)], vec![source.clone()]);
+    assert_eq!(returned(load), (uint64x2(words), vec![source]));
+    let args = [thin(1), uint64x2(words)];
+    let target = alloc(1, 3, MUT, &[0xaa; 16]);
+    let store = run_in(aarch64(), "store_u64s_neon", SCALAR, &args, vec![target]);
+    assert_eq!(returned(store), (Val::Unit, vec![alloc(1, 3, MUT, &u64s(&words))]));
 }
 
 const PRIME32_1: u64 = 0x9e37_79b1;
@@ -92,11 +117,11 @@ fn words(seed: u64) -> [u64; 8] {
 
 /// Run a kernel that updates `accumulators` through its first argument and
 /// reads the 64-byte arrays `inputs` through the others.
-fn updated(name: &str, accumulators: [u64; 8], inputs: &[[u64; 8]]) -> Vec<u8> {
+fn updated(program: &Program, name: &str, accumulators: [u64; 8], inputs: &[[u64; 8]]) -> Vec<u8> {
     let mut mem = vec![alloc(1, 3, MUT, &u64s(&accumulators))];
     mem.extend((2..).zip(inputs).map(|(id, words)| alloc(id, 0, SHARED, &u64s(words))));
     let args: Vec<Val> = (1..=mem.len() as u64).map(thin).collect();
-    let (ret, after) = returned(run(name, SCALAR, &args, mem.clone()));
+    let (ret, after) = returned(run_in(program, name, SCALAR, &args, mem.clone()));
     assert_eq!(ret, Val::Unit, "{name}");
     assert_eq!(after[1..], mem[1..], "{name} changed an input");
     after[0]
@@ -122,11 +147,17 @@ fn stripe_kernels_match_the_reference_in_every_backend() {
         }
         let scrambled: [u64; 8] =
             std::array::from_fn(|i| (acc[i] ^ acc[i] >> 47 ^ secret[i]).wrapping_mul(PRIME32_1));
-        for backend in ["generic", "avx2", "avx512"] {
+        for (program, backend) in [
+            (program(), "generic"),
+            (program(), "avx2"),
+            (program(), "avx512"),
+            (aarch64(), "neon"),
+        ] {
             let name = format!("accumulate_stripe_{backend}");
-            assert_eq!(updated(&name, acc, &[data, secret]), u64s(&accumulated), "{name}");
+            let got = updated(program, &name, acc, &[data, secret]);
+            assert_eq!(got, u64s(&accumulated), "{name}");
             let name = format!("scramble_accumulators_{backend}");
-            assert_eq!(updated(&name, acc, &[secret]), u64s(&scrambled), "{name}");
+            assert_eq!(updated(program, &name, acc, &[secret]), u64s(&scrambled), "{name}");
         }
     }
 }

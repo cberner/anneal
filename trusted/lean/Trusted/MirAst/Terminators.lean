@@ -277,6 +277,26 @@ Every other external `Call` remains `.unsupported`.
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
   `library/stdarch/crates/core_arch/src/x86/avx2.rs:2867`. The dispatch
   rules cite the corresponding implementations of both vector widths.
+- `.neonReinterpretU64U8`, `.neonMovnU64`, `.neonShrnU64 imm`,
+  `.neonExtU64 imm`, `.neonShrU64 imm`, `.neonShlU64 imm`, `.neonMullU32`, and
+  `.neonMlalU32` are the `core::arch::aarch64` functions
+  `vreinterpretq_u64_u8`, `vmovn_u64`, `vshrn_n_u64`, `vextq_u64`,
+  `vshrq_n_u64`, `vshlq_n_u64`, `vmull_u32`, and `vmlal_u32`. Each has one
+  signature, so no type is carried. `imm` is the monomorphized `const N: i32`.
+  `Trusted.MirSemantics.execNeonV2` quotes their bodies.
+- `.neonLd1 ty` is `vld1q_u8` or `vld1q_u64` with the vector result `ty`, and
+  `.neonSt1 ty` is `vst1q_u64` with the vector argument `ty`. The pointer
+  argument points to one element of `ty`. See
+  `Trusted.MirSemantics.neonPtrCastV2`.
+- `.neonDetect` is the runtime detector behind
+  `is_aarch64_feature_detected!("neon")`. The macro expands to
+  "$(cfg!(target_feature = $target_feature_lit) ||)*
+  $crate::detect::__is_feature_detected::$feature()" with the feature
+  "asimd: \"neon\"" (`library/std_detect/src/detect/macros.rs:9-10` and
+  `library/std_detect/src/detect/arch/aarch64.rs:115`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). The aarch64 target enables
+  `neon`, so the call is dead code. Capture refuses one that is not, and
+  executing it faults with `.unsupported`.
 - `.simdAdd ty`, `.simdSub ty`, `.simdMul ty`, `.simdDiv ty`, `.simdRem ty`,
   `.simdShl ty`, `.simdShr ty`, `.simdAnd ty`, `.simdOr ty`, `.simdXor ty`,
   `.simdEq ty`, `.simdNe ty`, `.simdLt ty`, `.simdLe ty`, `.simdGt ty`, and
@@ -541,6 +561,7 @@ inductive CoreCallOp where
   | fmtWriteStr
   /-- The second bit is instantiated uniformly by everyX86Machine. -/
   | x86Detect (avx512f : Bool) (detected : Bool)
+  | neonDetect
   | ptrCast (mutability : Mutability)
   | optionIsSome (inner : MirTy)
   | optionIsNone (inner : MirTy)
@@ -647,6 +668,16 @@ inductive CoreCallOp where
   | x86SrliEpi64 (ty : MirTy) (imm : Nat)
   | x86SlliEpi64 (ty : MirTy) (imm : Nat)
   | x86ShuffleEpi32 (ty : MirTy) (imm : Nat)
+  | neonLd1 (ty : MirTy)
+  | neonSt1 (ty : MirTy)
+  | neonReinterpretU64U8
+  | neonMovnU64
+  | neonShrnU64 (imm : Nat)
+  | neonExtU64 (imm : Nat)
+  | neonShrU64 (imm : Nat)
+  | neonShlU64 (imm : Nat)
+  | neonMullU32
+  | neonMlalU32
   | simdAdd (ty : MirTy)
   | simdSub (ty : MirTy)
   | simdMul (ty : MirTy)

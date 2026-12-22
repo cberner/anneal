@@ -2718,6 +2718,21 @@ theorem refute_step_v2_ptr_cast_operand_guards :
       (.ptrCast .mut) [.copy ⟨1, []⟩] ⟨0, []⟩ = false :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `step_v2_core_call_neon_operands`: the NEON load and store refuse
+aliased move/dst locals, in-place moved indirect arguments, and indirect
+destinations, like the raw-pointer core calls. -/
+theorem refute_step_v2_neon_operand_guards :
+    let vec := MirTy.simd (.int .i64 false) 2 4
+    let refused := fun op =>
+      coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨0, []⟩] ⟨0, []⟩ =
+          false ∧
+        coreCallOperandsAdmittedV2 [.immediate none, .indirect ⟨1, 0⟩] op
+          [.move ⟨1, []⟩] ⟨0, []⟩ = false ∧
+        coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩, .immediate none] op
+          [.copy ⟨1, []⟩] ⟨0, []⟩ = false
+    refused (.neonLd1 vec) ∧ refused (.neonSt1 vec) :=
+  ⟨⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩⟩
+
 noncomputable def vtStepU32 : MirTy := .int .i32 false
 
 noncomputable def vtStepAlloc : Allocation := {

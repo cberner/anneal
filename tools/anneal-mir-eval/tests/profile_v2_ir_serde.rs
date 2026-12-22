@@ -313,7 +313,8 @@ fn every_core_call_op_round_trips() {
         slice_chunks_exact slice_next range_inclusive_new range_rev range_into_iter range_next \
         vec_len vec_push vec_resize vec_extend_from_slice vec_index vec_index_mut vec_deref \
         vec_deref_mut vec_reserve box_from_vec box_deref box_deref_mut box_clone atomic_fence \
-        atomic_compiler_fence spin_loop panic_abort";
+        atomic_compiler_fence spin_loop panic_abort neon_detect neon_reinterpret_u64_u8 \
+        neon_movn_u64 neon_mull_u32 neon_mlal_u32";
     const ON_INT: &str = "num_is_multiple_of num_next_multiple_of num_div_ceil num_checked_add \
         num_checked_mul num_checked_sub num_checked_shl num_saturating_add num_saturating_sub \
         num_saturating_mul num_wrapping_shl num_wrapping_shr num_rotate_left num_rotate_right \
@@ -328,7 +329,8 @@ fn every_core_call_op_round_trips() {
         mem_size_of mem_zeroed simd_splat simd_from_array simd_to_array x86_mul_epu32 \
         x86_set1_epi32 x86_set_epi64 simd_add simd_sub simd_mul simd_div simd_rem simd_shl \
         simd_shr simd_and simd_or simd_xor simd_eq simd_ne simd_lt simd_le simd_gt simd_ge \
-        default_val scalar_clone ptr_write_unaligned ptr_write ptr_swap partial_eq_ne";
+        default_val scalar_clone ptr_write_unaligned ptr_write ptr_swap partial_eq_ne neon_ld1 \
+        neon_st1";
     const ELEM: &str = "slice_last slice_get slice_copy_from_slice slice_is_empty \
         ptr_copy_from_nonoverlapping ptr_copy_from slice_as_ptr slice_as_mut_ptr \
         slice_from_raw_parts slice_from_raw_parts_mut vec_new vec_with_capacity";
@@ -375,6 +377,7 @@ fn every_core_call_op_round_trips() {
         ("ref_int_partial_eq", json!({ "int_ty": int, "is_ne": true })),
         ("unit_partial_eq", json!({ "is_ne": true })),
         ("x86_detect", json!({ "avx512f": true })),
+        ("neon_shrn_u64 neon_ext_u64 neon_shr_u64 neon_shl_u64", json!({ "imm": 1 })),
         ("ptr_cast", json!({ "mutability": "mut" })),
     ];
     let mut seen = HashSet::new();
@@ -385,7 +388,7 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{kind} parses like another operation");
         }
     }
-    assert_eq!(seen.len(), 217);
+    assert_eq!(seen.len(), 228);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

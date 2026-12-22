@@ -28,9 +28,10 @@ the initialized byte values determine the result. Without that typed
 source, `ptrReadUnaligned` still requires provenance-free bytes. A store
 overwrites the span.
 
-The x86-64 helpers transfer signed 64-bit lanes, so their exact values are
-stated on `List (BitVec 64)`. The byte model stores the bit pattern of each
-lane in little-endian order.
+The vector helpers of `xxh3` transfer 64-bit lanes, signed on x86-64 and
+unsigned on AArch64, so their exact values are stated on `List (BitVec 64)`.
+The byte model stores the bit pattern of each lane in little-endian order. The
+NEON helpers also load a vector of 16 unsigned bytes.
 -/
 
 /-- A transferable value type and its size in bytes. -/
@@ -44,11 +45,19 @@ inductive BitsTy : MirTy → Nat → Prop where
 @[expose] def plain (bs : List UInt8) : List AllocByte :=
   bs.map (fun b => AllocByte.init b none)
 
-/-- The bit pattern of an i64 lane, without sign extension. -/
+/-- The bit pattern of a 64-bit lane, without sign extension. -/
+@[expose] noncomputable def laneOf (s : Bool) (x : BitVec 64) : Val :=
+  .scalar ⟨.i64, s, bvZeroExtend 128 x⟩
+
+/-- A packed vector of 64-bit lanes, in increasing lane order. -/
+@[expose] noncomputable def vectorOf (s : Bool) (xs : List (BitVec 64)) : Val :=
+  .array (xs.map (laneOf s))
+
+/-- `laneOf` for an i64 lane. -/
 @[expose] noncomputable def lane (x : BitVec 64) : Val :=
   .scalar ⟨.i64, true, bvZeroExtend 128 x⟩
 
-/-- A packed vector, in increasing lane order. -/
+/-- `vectorOf` for i64 lanes. -/
 @[expose] noncomputable def vector (xs : List (BitVec 64)) : Val :=
   .array (xs.map lane)
 
@@ -56,6 +65,13 @@ inductive BitsTy : MirTy → Nat → Prop where
 @[expose] noncomputable def integer (w : IntWidth) (s : Bool)
     (bs : List UInt8) : Val :=
   .scalar ⟨w, s, BitVec.ofNat 128 (decodeUInt .little bs)⟩
+
+/-- The `n` integers stored one after another in `bs`. -/
+@[expose] noncomputable def integers (w : IntWidth) (s : Bool) :
+    Nat → List UInt8 → List Val
+  | 0, _ => []
+  | n + 1, bs => integer w s (bs.take w.byteSize) ::
+      integers w s n (bs.drop w.byteSize)
 
 /-- Split a full span into little-endian lanes, starting at the low address. -/
 @[expose] noncomputable def unpack : Nat → List UInt8 → List (BitVec 64)
@@ -159,42 +175,58 @@ private theorem decoded_int_lane {w : IntWidth} {bytes : List AllocByte}
     ite_bool_false (bv128_bne_self_eq_false _)]
   rfl
 
-private theorem integer_lane {bs : List UInt8} (h : bs.length = 8) :
-    integer .i64 true bs = lane (BitVec.ofNat 64 (decodeUInt .little bs)) := by
-  have hLt := decodeUInt_lt .little bs
-  rw [h] at hLt
-  unfold integer lane
-  rw [← truncateBits_i64_ofNat, truncateBits_i64_ofNat_lt hLt]
-
-private theorem decoded_lane {bytes : List AllocByte} {bs : List UInt8}
-    (hi : initBytes? bytes = some bs) (h : bs.length = 8) :
-    decodeSimdLaneV2 .little (.int .i64 true) bytes =
-      .ok (some (lane (BitVec.ofNat 64 (decodeUInt .little bs)))) :=
-  (decoded_int_lane (w := .i64) true hi h).trans
-    (congrArg (fun v => Except.ok (some v)) (integer_lane h))
-
 private theorem decode_lanes {w : IntWidth} (s : Bool) :
     ∀ (n : Nat) {bytes : List AllocByte} {bs : List UInt8},
       initBytes? bytes = some bs → bs.length = n * w.byteSize →
-      ∃ vs, decodeFixedChunks w.byteSize (decodeSimdLaneV2 .little (.int w s))
-          n bytes = .ok (some vs) ∧ vs.length = n ∧
-        checkValUniformV2 (checkSimdLaneVal (.int w s)) vs = true
-  | 0, [], _, _, _ => ⟨[], rfl, rfl, rfl⟩
+      decodeFixedChunks w.byteSize (decodeSimdLaneV2 .little (.int w s))
+          n bytes = .ok (some (integers w s n bs)) ∧
+        (integers w s n bs).length = n ∧
+        checkValUniformV2 (checkSimdLaneVal (.int w s))
+          (integers w s n bs) = true
+  | 0, [], _, _, _ => ⟨rfl, rfl, rfl⟩
   | 0, _ :: _, _, hi, h => by
     rw [initBytes?_length hi, Nat.zero_mul] at h
     cases h
   | n + 1, _, bs, hi, h => by
     let ⟨ht, hd⟩ := split_length h
     let ⟨hit, hid⟩ := init_split w.byteSize hi
-    let ⟨vs, hvs, hn, hv⟩ := decode_lanes s n hid hd
-    refine ⟨integer w s (bs.take w.byteSize) :: vs, ?_,
-      congrArg Nat.succ hn, ?_⟩
+    let ⟨hvs, hn, hv⟩ := decode_lanes s n hid hd
+    refine ⟨?_, congrArg Nat.succ hn, ?_⟩
     · unfold decodeFixedChunks
       rw [decoded_int_lane s hit ht, hvs]
-    · unfold checkValUniformV2
+      rfl
+    · unfold integers checkValUniformV2
       rw [show checkSimdLaneVal (.int w s) (integer w s _) = true from
         (integer_valid s ht).2, hv]
       rfl
+
+/-- 64-bit integers are the lanes that `unpack` splits off. -/
+theorem integers_words (s : Bool) :
+    ∀ (n : Nat) {bs : List UInt8}, bs.length = n * 8 →
+      integers .i64 s n bs = (unpack n bs).map (laneOf s)
+  | 0, _, _ => rfl
+  | n + 1, bs, h => by
+    let ⟨ht, hd⟩ := split_length h
+    have hLt := decodeUInt_lt .little (bs.take 8)
+    rw [ht] at hLt
+    change integer .i64 s (bs.take 8) :: integers .i64 s n (bs.drop 8) =
+      laneOf s (BitVec.ofNat 64 (decodeUInt .little (bs.take 8))) ::
+        (unpack n (bs.drop 8)).map (laneOf s)
+    rw [integers_words s n hd]
+    unfold integer laneOf
+    rw [← truncateBits_i64_ofNat, truncateBits_i64_ofNat_lt hLt]
+
+/-- 8-bit integers are the bytes themselves. -/
+theorem integers_bytes (s : Bool) :
+    ∀ bs : List UInt8, integers .i8 s bs.length bs =
+      bs.map (fun b => Val.scalar ⟨.i8, s, BitVec.ofNat 128 b.toNat⟩)
+  | [] => rfl
+  | b :: bs => by
+    change integer .i8 s [b] :: integers .i8 s bs.length bs = _
+    rw [integers_bytes s bs]
+    unfold integer
+    rw [decodeUInt_singleton]
+    rfl
 
 private theorem encode_int_lanes {w : IntWidth} {s : Bool} :
     ∀ vs : List Val,
@@ -220,18 +252,24 @@ private theorem encode_int_lanes {w : IntWidth} {s : Bool} :
         exact (Nat.succ_mul _ _).symm
     | _ => cases hv
 
-private theorem decode_chunks :
-    ∀ (n : Nat) {bytes : List AllocByte} {bs : List UInt8},
-      initBytes? bytes = some bs → bs.length = n * 8 →
-      decodeFixedChunks 8 (decodeSimdLaneV2 .little (.int .i64 true))
-        n bytes = .ok (some ((unpack n bs).map lane))
-  | 0, [], _, _, _ => rfl
-  | 0, _ :: _, _, hi, h => by rw [initBytes?_length hi] at h; cases h
-  | n + 1, _, _, hi, h => by
-    let ⟨ht, hd⟩ := split_length h
-    let ⟨hit, hid⟩ := init_split 8 hi
-    unfold decodeFixedChunks
-    rw [decoded_lane hit ht, decode_chunks n hid hd]
+/-- Initialized bytes decode to the little-endian integers they hold. -/
+theorem decode_simd {w : IntWidth} {s : Bool} {n a : Nat}
+    (h : simdAdmitted (.int w s) n a = true)
+    {bytes : List AllocByte} {bs : List UInt8}
+    (hi : initBytes? bytes = some bs) (hLen : bs.length = n * w.byteSize) :
+    decodeValV2 .little (.simd (.int w s) n a) bytes =
+        .ok (some (.array (integers w s n bs))) ∧
+      checkValV2 (.array (integers w s n bs)) (.simd (.int w s) n a) =
+        true := by
+  let ⟨hvs, hn, hv⟩ := decode_lanes s n hi hLen
+  refine ⟨?_, ?_⟩
+  · dsimp only [decodeValV2]
+    rw [← initBytes?_length hi, hLen, h, ite_bool_false (by
+      change (!true || !Nat.beq (n * w.byteSize) (n * w.byteSize)) = false
+      rw [nat_beq_refl]
+      rfl), show (SimdElemTy.int w s).byteSize = w.byteSize from rfl, hvs]
+  · dsimp only [checkValV2]
+    rw [h, hn, nat_beq_refl, hv]
     rfl
 
 /-- Decoding observes only the initialized bits, independently of how
@@ -242,14 +280,9 @@ theorem decode_initialized {n a : Nat}
     (hi : initBytes? bytes = some bs) (hLen : bs.length = n * 8) :
     decodeValV2 .little (.simd (.int .i64 true) n a) bytes =
       .ok (some (vector (unpack n bs))) := by
-  dsimp only [decodeValV2]
-  rw [← initBytes?_length hi, hLen, h, ite_bool_false (by
-    change (!true || !Nat.beq (n * 8) (n * 8)) = false
-    rw [nat_beq_refl]
-    rfl)]
-  rw [show (SimdElemTy.int .i64 true).byteSize = 8 from rfl,
-    decode_chunks n hi hLen]
-  rfl
+  have hd := (decode_simd h hi hLen).1
+  rw [integers_words true n hLen] at hd
+  exact hd
 
 theorem decode_vector {n a : Nat}
     (h : simdAdmitted (.int .i64 true) n a = true)
@@ -258,61 +291,74 @@ theorem decode_vector {n a : Nat}
       .ok (some (vector (unpack n bs))) :=
   decode_initialized h (initBytes?_map_init bs) hLen
 
-private theorem valid_lane (x : BitVec 64) :
-    checkSimdLaneVal (.int .i64 true) (lane x) = true := by
+private theorem valid_lane (s : Bool) (x : BitVec 64) :
+    checkSimdLaneVal (.int .i64 s) (laneOf s x) = true := by
   apply checkVal_scalar_of_toNat_lt
   rw [bvZeroExtend_128_toNat]
   exact x.isLt
 
-private theorem valid_lanes :
-    ∀ xs : List (BitVec 64),
-      checkValUniformV2 (checkSimdLaneVal (.int .i64 true)) (xs.map lane) = true
+private theorem valid_lanes (s : Bool) :
+    ∀ xs : List (BitVec 64), checkValUniformV2
+      (checkSimdLaneVal (.int .i64 s)) (xs.map (laneOf s)) = true
   | [] => rfl
   | x :: xs => by
     unfold List.map checkValUniformV2
     rw [valid_lane, valid_lanes]
     rfl
 
-theorem valid_vector {n a : Nat}
-    (h : simdAdmitted (.int .i64 true) n a = true)
+theorem valid_vectorOf {s : Bool} {n a : Nat}
+    (h : simdAdmitted (.int .i64 s) n a = true)
     {xs : List (BitVec 64)} (hLen : xs.length = n) :
-    checkValV2 (vector xs) (.simd (.int .i64 true) n a) = true := by
-  dsimp only [vector, checkValV2]
+    checkValV2 (vectorOf s xs) (.simd (.int .i64 s) n a) = true := by
+  dsimp only [vectorOf, checkValV2]
   rw [h, list_length_map, hLen, nat_beq_refl, valid_lanes]
   rfl
 
-private theorem encode_lane (x : BitVec 64) :
-    encodeSimdLaneV2 .little (.int .i64 true) (lane x) =
+theorem valid_vector {n a : Nat}
+    (h : simdAdmitted (.int .i64 true) n a = true)
+    {xs : List (BitVec 64)} (hLen : xs.length = n) :
+    checkValV2 (vector xs) (.simd (.int .i64 true) n a) = true :=
+  valid_vectorOf h hLen
+
+private theorem encode_lane (s : Bool) (x : BitVec 64) :
+    encodeSimdLaneV2 .little (.int .i64 s) (laneOf s x) =
       .ok (plain (encodeUInt .little 8 x.toNat)) := by
-  have hv := valid_lane x
-  unfold lane at hv
-  dsimp only [lane, encodeSimdLaneV2]
+  have hv := valid_lane s x
+  unfold laneOf at hv
+  dsimp only [laneOf, encodeSimdLaneV2]
   rw [ite_bool_true hv, bvZeroExtend_128_toNat]
   rfl
 
-private theorem encode_lanes :
+private theorem encode_lanes (s : Bool) :
     ∀ xs : List (BitVec 64),
-      encodeValListWith (encodeSimdLaneV2 .little (.int .i64 true))
-        (xs.map lane) = .ok (plain (pack xs))
+      encodeValListWith (encodeSimdLaneV2 .little (.int .i64 s))
+        (xs.map (laneOf s)) = .ok (plain (pack xs))
   | [] => rfl
   | x :: xs => by
     unfold List.map encodeValListWith pack
     rw [encode_lane, encode_lanes, plain_append]
 
+theorem encode_vectorOf {s : Bool} {n a : Nat}
+    (h : simdAdmitted (.int .i64 s) n a = true)
+    {xs : List (BitVec 64)} (hLen : xs.length = n) :
+    encodeValV2 .little (.simd (.int .i64 s) n a) (vectorOf s xs) =
+      .ok (plain (pack xs)) := by
+  change (if !checkValV2 (vectorOf s xs) (.simd (.int .i64 s) n a) then
+    Except.error FaultKind.unsupported
+  else if !simdAdmitted (.int .i64 s) n a ||
+      !Nat.beq (xs.map (laneOf s)).length n then
+    .error .unsupported
+  else encodeValListWith (encodeSimdLaneV2 .little (.int .i64 s))
+    (xs.map (laneOf s))) = _
+  rw [valid_vectorOf h hLen, h, list_length_map, hLen, nat_beq_refl]
+  exact encode_lanes s xs
+
 theorem encode_vector {n a : Nat}
     (h : simdAdmitted (.int .i64 true) n a = true)
     {xs : List (BitVec 64)} (hLen : xs.length = n) :
     encodeValV2 .little (.simd (.int .i64 true) n a) (vector xs) =
-      .ok (plain (pack xs)) := by
-  change (if !checkValV2 (vector xs) (.simd (.int .i64 true) n a) then
-    Except.error FaultKind.unsupported
-  else if !simdAdmitted (.int .i64 true) n a ||
-      !Nat.beq (xs.map lane).length n then
-    .error .unsupported
-  else encodeValListWith (encodeSimdLaneV2 .little (.int .i64 true))
-    (xs.map lane)) = _
-  rw [valid_vector h hLen, h, list_length_map, hLen, nat_beq_refl]
-  exact encode_lanes xs
+      .ok (plain (pack xs)) :=
+  encode_vectorOf h hLen
 
 private theorem take_drop :
     ∀ (n : Nat) (bs : List UInt8), bs.take n ++ bs.drop n = bs
@@ -419,17 +465,7 @@ theorem decode (h : BitsTy ty size) {bytes : List AllocByte}
       checkValV2 v ty = true := by
   cases h with
   | int w s => exact ⟨integer w s bs, decode_int s hi hLen⟩
-  | @simd w s n a h =>
-    let ⟨vs, hvs, hn, hv⟩ := decode_lanes s n hi hLen
-    refine ⟨.array vs, ?_, ?_⟩
-    · dsimp only [decodeValV2]
-      rw [← initBytes?_length hi, hLen, h, ite_bool_false (by
-        change (!true || !Nat.beq (n * w.byteSize) (n * w.byteSize)) = false
-        rw [nat_beq_refl]
-        rfl), show (SimdElemTy.int w s).byteSize = w.byteSize from rfl, hvs]
-    · dsimp only [checkValV2]
-      rw [h, hn, nat_beq_refl, hv]
-      rfl
+  | simd h => exact ⟨_, decode_simd h hi hLen⟩
 
 /-- Every valid value encodes to exactly its layout size. -/
 theorem encode (h : BitsTy ty size) {v : Val} (hv : checkValV2 v ty = true) :
@@ -567,6 +603,64 @@ theorem write_span {size : Nat} {m : MemoryState} {aid off : Nat}
     (by rw [hLen]; exact hPos) hFind hLive hMut
     (by rw [hLen]; exact hBounds) (isAligned_zero alloc _)
 
+/-! ## The NEON memory intrinsics
+
+`vld1q_u8`, `vld1q_u64` and `vst1q_u64` take a pointer to one element. They
+cast it to the vector type and then make the unaligned access above.
+-/
+
+/-- A NEON transfer of `k` unsigned integers of width `w`, by a load
+(`.shared`) or a store (`.mut`), and the vector type that holds them. -/
+inductive NeonTy : Mutability → IntWidth → Nat → MirTy → Prop where
+  | bytes : NeonTy .shared .i8 16 (.simd (.int .i8 false) 16 4)
+  | words (m : Mutability) : NeonTy m .i64 2 (.simd (.int .i64 false) 2 4)
+
+theorem NeonTy.bits {m : Mutability} {w : IntWidth} {k : Nat} {ty : MirTy}
+    (h : NeonTy m w k ty) : BitsTy ty 16 := by
+  cases h with
+  | bytes => exact .simd (w := .i8) (n := 16) rfl
+  | words => exact .simd (w := .i64) (n := 2) rfl
+
+/-- Every NEON transfer moves exactly 16 bytes. -/
+theorem NeonTy.span {m : Mutability} {w : IntWidth} {k : Nat} {ty : MirTy}
+    (h : NeonTy m w k ty) :
+    Nat.blt k (Nat.pow 2 64) = true ∧ k * (intLayout w).size = 16 := by
+  cases h <;> exact ⟨rfl, rfl⟩
+
+/-- An array-derived load returns the integers that the span holds, whatever
+provenance the bytes carry. Memory, including the marks, is unchanged. -/
+theorem neon_load {body : Body} {w : IntWidth} {k : Nat} {ty : MirTy}
+    {m : MemoryState} {aid : Nat} {off : UInt64} {bytes : List AllocByte}
+    {bs : List UInt8} (h : NeonTy .shared w k ty)
+    (hAccess : singleArrayAccessV2 body = true)
+    (hRead : readBytes m ⟨aid, off.toNat⟩ 16 0 = .ok bytes)
+    (hBytes : initBytes? bytes = some bs) (hLen : bs.length = 16) :
+    execCoreCallOpInBodyOutcome body m (.neonLd1 ty)
+        [(.rawPtr .shared (.int w false), .ptr ⟨some aid, off, .isize⟩)] ty =
+        .ok (.array (integers w false k bs)) m ∧
+      checkValV2 (.array (integers w false k bs)) ty = true := by
+  cases h with
+  | bytes =>
+    let ⟨hDec, hv⟩ := decode_simd (w := .i8) (s := false) (n := 16) (a := 4)
+      rfl hBytes hLen
+    exact ⟨load_bits (NeonTy.bits .bytes) hAccess hRead hDec, hv⟩
+  | words =>
+    let ⟨hDec, hv⟩ := decode_simd (w := .i64) (s := false) (n := 2) (a := 4)
+      rfl hBytes hLen
+    exact ⟨load_bits (NeonTy.bits (.words .shared)) hAccess hRead hDec, hv⟩
+
+/-- A store writes the little-endian bytes of both lanes to exactly the
+designated span. The overwritten contents can be arbitrary. -/
+theorem neon_store {m out : MemoryState} {aid : Nat} {off : UInt64}
+    {xs : List (BitVec 64)} (hLen : xs.length = 2)
+    (hWrite : writeBytes m ⟨aid, off.toNat⟩ 0 (plain (pack xs)) = .ok out) :
+    let ty := MirTy.simd (.int .i64 false) 2 4
+    execCoreCallOpWithMemOutcome m (.neonSt1 ty)
+      [(.rawPtr .mut (.int .i64 false), .ptr ⟨some aid, off, .isize⟩),
+        (ty, vectorOf false xs)] .unit = .ok .unit out :=
+  store_bits (NeonTy.bits (.words .mut)) (valid_vectorOf rfl hLen)
+    (encode_vectorOf rfl hLen) hWrite
+
 /-! ## Transfers of signed 64-bit lanes -/
 
 theorem packed_length :
@@ -662,45 +756,73 @@ theorem store {n a : Nat} {m : MemoryState} {aid : Nat}
 
 /-! ## Inverting the checked arguments -/
 
-private theorem lane_of_valid {v : Val}
-    (h : checkSimdLaneVal (.int .i64 true) v = true) :
-    ∃ x : BitVec 64, v = lane x := by
+private theorem lane_of_valid {w : IntWidth} {s : Bool} {v : Val}
+    (h : checkSimdLaneVal (.int w s) v = true) :
+    ∃ x : BitVec 128, v = .scalar ⟨w, s, truncateBits w x⟩ := by
   cases v with
   | scalar sv =>
     let ⟨bits, hv, ht⟩ :=
-      (checkVal_int_iff (w := .i64) (s := true) (v := .scalar sv)).mp h
-    have hBits : BitVec.ofNat 128 bits.toNat = bits :=
-      bitVec_eq_of_toNat_eq (Nat.mod_eq_of_lt bits.isLt)
-    refine ⟨BitVec.ofNat 64 bits.toNat, ?_⟩
-    unfold lane
-    rw [← truncateBits_i64_ofNat, hBits, ht, hv]
+      (checkVal_int_iff (w := w) (s := s) (v := .scalar sv)).mp h
+    exact ⟨bits, by rw [ht]; exact hv⟩
   | _ => cases h
 
-private theorem lanes_of_valid :
-    ∀ vs : List Val,
-      checkValUniformV2 (checkSimdLaneVal (.int .i64 true)) vs = true →
-      ∃ xs : List (BitVec 64), vs = xs.map lane
-  | [], _ => ⟨[], rfl⟩
-  | v :: vs, h => by
-    unfold checkValUniformV2 at h
-    let ⟨x, hx⟩ := lane_of_valid (bool_and_left h)
-    let ⟨xs, hxs⟩ := lanes_of_valid vs (bool_and_right h)
-    exact ⟨x :: xs, by rw [hx, hxs]; rfl⟩
-
-/-- Every checked vector argument is covered by the lane model. -/
-theorem vector_of_valid {n a : Nat} {v : Val}
-    (h : checkValV2 v (.simd (.int .i64 true) n a) = true) :
-    ∃ xs : List (BitVec 64), v = vector xs ∧ xs.length = n := by
+/-- Every checked integer vector is a list of truncated lanes. -/
+theorem lanes_of_valid {w : IntWidth} {s : Bool} {n a : Nat} {v : Val}
+    (h : checkValV2 v (.simd (.int w s) n a) = true) :
+    ∃ xs : List (BitVec 128), xs.length = n ∧
+      v = .array (xs.map fun x => .scalar ⟨w, s, truncateBits w x⟩) := by
+  have each : ∀ vs : List Val,
+      checkValUniformV2 (checkSimdLaneVal (.int w s)) vs = true →
+      ∃ xs : List (BitVec 128),
+        vs = xs.map fun x => .scalar ⟨w, s, truncateBits w x⟩ := by
+    intro vs
+    induction vs with
+    | nil => exact fun _ => ⟨[], rfl⟩
+    | cons v vs ih =>
+      intro hv
+      unfold checkValUniformV2 at hv
+      let ⟨x, hx⟩ := lane_of_valid (bool_and_left hv)
+      let ⟨xs, hxs⟩ := ih (bool_and_right hv)
+      exact ⟨x :: xs, by rw [hx, hxs]; rfl⟩
   cases v with
   | array vs =>
     dsimp only [checkValV2] at h
-    let ⟨xs, hxs⟩ := lanes_of_valid vs (bool_and_right h)
+    let ⟨xs, hxs⟩ := each vs (bool_and_right h)
     have hLen := Nat.eq_of_beq_eq_true (bool_and_right (bool_and_left h))
     rw [hxs, list_length_map] at hLen
-    exact ⟨xs, congrArg Val.array hxs, hLen⟩
+    exact ⟨xs, hLen, congrArg Val.array hxs⟩
   | optionVal o => cases o <;> cases h
   | boxPtr _ l => cases l <;> cases h
   | _ => cases h
+
+private theorem words_of_lanes (s : Bool) :
+    ∀ xs : List (BitVec 128),
+      xs.map (fun x => Val.scalar ⟨.i64, s, truncateBits .i64 x⟩) =
+        (xs.map fun x => BitVec.ofNat 64 x.toNat).map (laneOf s)
+  | [] => rfl
+  | x :: xs => by
+    have hBits : BitVec.ofNat 128 x.toNat = x :=
+      bitVec_eq_of_toNat_eq (Nat.mod_eq_of_lt x.isLt)
+    have hx : laneOf s (BitVec.ofNat 64 x.toNat) =
+        .scalar ⟨.i64, s, truncateBits .i64 x⟩ := by
+      unfold laneOf
+      rw [← truncateBits_i64_ofNat, hBits]
+    exact congr (congrArg List.cons hx.symm) (words_of_lanes s xs)
+
+/-- Every checked vector argument is covered by the lane model. -/
+theorem vectorOf_of_valid {s : Bool} {n a : Nat} {v : Val}
+    (h : checkValV2 v (.simd (.int .i64 s) n a) = true) :
+    ∃ xs : List (BitVec 64), v = vectorOf s xs ∧ xs.length = n :=
+  let ⟨xs, hLen, hv⟩ := lanes_of_valid h
+  ⟨xs.map fun x => BitVec.ofNat 64 x.toNat,
+    hv.trans (congrArg Val.array (words_of_lanes s xs)),
+    (list_length_map _ xs).trans hLen⟩
+
+/-- `vectorOf_of_valid` for signed lanes. -/
+theorem vector_of_valid {n a : Nat} {v : Val}
+    (h : checkValV2 v (.simd (.int .i64 true) n a) = true) :
+    ∃ xs : List (BitVec 64), v = vector xs ∧ xs.length = n :=
+  vectorOf_of_valid h
 
 open V2Memory.Internal
 

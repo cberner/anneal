@@ -60,6 +60,43 @@ reserved for testing rejection of competing accesses. -/
           else [.storageDead 2]
         terminator := .return_ }] }
 
+/-- The full bodies of the three-block NEON helpers. Their intrinsics take the
+element pointer, so no block casts it. The aarch64 target always has NEON, so
+a body records no requirement. The extra statements are reserved for testing
+rejection of competing accesses. -/
+@[expose] noncomputable def neonTransfer (name : String) (m : Mutability)
+    (w : IntWidth) (n : Nat) (word : MirTy)
+    (extra : List StatementKind := []) : Body :=
+  let elem := MirTy.int w false
+  let array := MirTy.ref m (.array elem n)
+  let slice := MirTy.ref m (.slice elem)
+  let write := Mutability.beq m .mut
+  let p := if write then 3 else 2
+  let ptr := if write then CoreCallOp.sliceAsMutPtr elem else .sliceAsPtr elem
+  let args := if write then [MirTy.unit, array, word] else [word, array]
+  let moved := fun i => Operand.move ⟨i, []⟩
+  let call := fun op xs dst bb =>
+    TerminatorKind.coreCall op xs ⟨dst, []⟩ (some bb) .continue_
+  { argumentCount := if write then 2 else 1
+    identity := name
+    locals := args ++ [MirTy.rawPtr m elem, slice, array] ++
+      (if write then [word] else [])
+    basicBlocks := [
+      { statements := [
+          .storageLive p, .storageLive (p + 1), .storageLive (p + 2),
+          .assign ⟨p + 2, []⟩ (.ref m ⟨1, [.deref]⟩),
+          .assign ⟨p + 1, []⟩ (.cast .unsize (moved (p + 2)) slice),
+          .storageDead (p + 2)]
+        terminator := call ptr [moved (p + 1)] p 1 },
+      { statements := extra ++ .storageDead (p + 1) :: (if write then
+          [.storageLive 6, .assign ⟨6, []⟩ (.use (.copy ⟨2, []⟩))] else [])
+        terminator := if write then
+          call (.neonSt1 word) [moved p, moved 6] 0 2
+        else call (.neonLd1 word) [moved p] 0 2 },
+      { statements := if write then [.storageDead 6, .storageDead 3]
+          else [.storageDead 2]
+        terminator := .return_ }] }
+
 private theorem unsize {locals : List MirTy} {l l' : List LocalSlot}
     {m : MemoryState} {req : Mutability} {w : IntWidth} {k : Nat}
     {p : PtrVal} {op : Operand} {vt : List VTableDesc}
@@ -332,6 +369,125 @@ private theorem store_run {p : Program} {cm : CallerMemory}
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) ?_
   rw [extractReturnMemoryV2_of_sub _ hIds]
 
+private theorem neon_load_run {p : Program} {cm : CallerMemory}
+    {name : String} {w : IntWidth} {k aid : Nat} {off : UInt64}
+    {word : MirTy} {v : Val} (h : NeonTy .shared w k word)
+    (hv : checkValV2 v word = true)
+    (hBody : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some
+      (neonTransfer name .shared w k word))
+    (hRef : refValidInMem (entryMemoryWithCaller cm) .shared
+      (.array (.int w false) k) (.ptr ⟨some aid, off, .isize⟩) = .ok ())
+    (hSlice : refValidInMem (entryMemoryWithCaller cm) .shared
+      (.slice (.int w false))
+      (.slicePtr ⟨some aid, off, .isize⟩ (UInt64.ofNat k)) = .ok ())
+    (hCall : execCoreCallOpInBodyOutcome (neonTransfer name .shared w k word)
+      (entryMemoryWithCaller cm) (.neonLd1 word)
+      [(.rawPtr .shared (.int w false), .ptr ⟨some aid, off, .isize⟩)] word =
+        .ok v (entryMemoryWithCaller cm))
+    (hValid : ValidEntryArgsV2 (neonTransfer name .shared w k word)
+      ⟨[.ptr ⟨some aid, off, .isize⟩], cm⟩)
+    (hAdm : BodyStaticAdmittedV2 p
+      (neonTransfer name .shared w k word) = true) :
+    let q : Query := ⟨[.ptr ⟨some aid, off, .isize⟩], cm⟩
+    Result p q (.returned ⟨v, cm⟩) := by
+  intro q
+  let ⟨hStay, hRefs, hDisj, hNoRaw, hNoDyn⟩ :=
+    h.bits.returns hv cm (entryMemoryWithCaller cm)
+  refine result_of_run
+    (initStateV2_ok_of_admitted hBody hAdm hValid) ?_
+  intro safety
+  change SafeRunsV2 p safety _ (stateV2 (frameV2 p.entryDefId 0 0
+    [liveUninitSlot word, .immediate (some (.ptr ⟨some aid, off, .isize⟩)),
+     .dead, .dead, .dead]) cm (entryMemoryWithCaller cm))
+  rw [h.bits.uninit]
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl hRef) rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
+    (unsize h.span.1 hRef hSlice rfl) rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+      rfl (slice_ptr rfl hSlice) rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_coreCall_inBody_ok hBody rfl rfl rfl rfl rfl rfl
+      rfl hCall (writePlaceV2_immediate_ok hv rfl rfl)) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  exact safeRunsV2_done (evalStepV2_return_entry_ok hValid.1 hBody
+    rfl rfl rfl rfl rfl rfl rfl hStay hRefs hDisj hNoRaw hNoDyn) rfl
+
+private theorem neon_store_run {p : Program} {cm : CallerMemory}
+    {name : String} {aid : Nat} {off : UInt64} {xs : List (BitVec 64)}
+    {out : MemoryState}
+    (hLen : xs.length = 2)
+    (hBody : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some
+      (neonTransfer name .mut .i64 2 (.simd (.int .i64 false) 2 4)))
+    (hRef : refValidInMem (entryMemoryWithCaller cm) .mut
+      (.array (.int .i64 false) 2) (.ptr ⟨some aid, off, .isize⟩) = .ok ())
+    (hSlice : refValidInMem (entryMemoryWithCaller cm) .mut
+      (.slice (.int .i64 false))
+      (.slicePtr ⟨some aid, off, .isize⟩ 2) = .ok ())
+    (hWrite : writeBytes (entryMemoryWithCaller cm) ⟨aid, off.toNat⟩ 0
+      (plain (pack xs)) = .ok out)
+    (hIds : ∀ b, b ∈ out.allocations → b.allocId ∈ allocIdsOf cm.allocations)
+    (hValid : ValidEntryArgsV2
+      (neonTransfer name .mut .i64 2 (.simd (.int .i64 false) 2 4))
+      ⟨[.ptr ⟨some aid, off, .isize⟩, vectorOf false xs], cm⟩)
+    (hAdm : BodyStaticAdmittedV2 p
+      (neonTransfer name .mut .i64 2 (.simd (.int .i64 false) 2 4)) = true) :
+    let q : Query := ⟨[.ptr ⟨some aid, off, .isize⟩, vectorOf false xs], cm⟩
+    Result p q (.returned ⟨.unit, extractCallerMemory cm out⟩) := by
+  intro q
+  have hv := valid_vectorOf (s := false) (n := 2) (a := 4) rfl hLen
+  refine result_of_run
+    (initStateV2_ok_of_admitted hBody hAdm hValid) ?_
+  intro safety
+  change SafeRunsV2 p safety _ (stateV2 (frameV2 p.entryDefId 0 0
+    [.immediate (some .unit), .immediate (some (.ptr ⟨some aid, off, .isize⟩)),
+     .immediate (some (vectorOf false xs)), .dead, .dead, .dead, .dead])
+      cm (entryMemoryWithCaller cm))
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl hRef) rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
+    (unsize rfl hRef hSlice rfl) rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+      rfl (slice_ptr rfl hSlice) rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
+    (evalRvalueV2_use_copy_ok rfl rfl rfl)
+    (writePlaceDestV2_immediate_ok hv rfl rfl)) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+      rfl (neon_store hLen hWrite) rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_done (evalStepV2_return_ok hBody
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  rw [extractReturnMemoryV2_of_sub _ hIds]
+
 private theorem arguments {body : Body} {cm : CallerMemory}
     {args : List Val} {req : Mutability} {w : IntWidth}
     {k size : Nat} {word : MirTy} {other : List MirTy}
@@ -536,6 +692,124 @@ theorem store_bits_verified {p : Program} {id : DefId} (specs : SpecsV2)
   verified_of_results specs hBody hAdm fun _ hValid =>
     let ⟨_, _, _, _, _, _, _, _, _, _, _, result⟩ :=
       store_bits_body hBody hAdm hBits hLen hSize hValid
+    ⟨_, result⟩
+
+/-! ## The NEON helpers
+
+Every valid entry of the three helper bodies runs to a return. The pointer is
+valid for all 16 bytes, at alignment one.
+-/
+
+/-- The body checks itself, whatever its name. -/
+theorem neon_access {name : String} {m : Mutability} {w : IntWidth} {k : Nat}
+    {word : MirTy} (h : NeonTy m w k word) :
+    singleArrayAccessV2 (neonTransfer name m w k word) = true := by
+  cases h with
+  | bytes => rfl
+  | words => cases m <;> rfl
+
+/-- Every valid array yields the integers it holds, as one vector. Caller
+memory, including all provenance marks, is unchanged. -/
+theorem neon_load_body {p : Program} {id : DefId} {q : Query}
+    {name : String} {w : IntWidth} {k : Nat} {word : MirTy}
+    (h : NeonTy .shared w k word)
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (neonTransfer name .shared w k word))
+    (hAdm : BodyStaticAdmittedV2 p
+      (neonTransfer name .shared w k word) = true)
+    (hValid : ValidEntryArgsV2 (neonTransfer name .shared w k word) q) :
+    ∃ (aid : Nat) (off : UInt64) (alloc : Allocation) (bs : List UInt8),
+      let bytes := (alloc.bytes.drop off.toNat).take 16
+      q.args = [.ptr ⟨some aid, off, .isize⟩] ∧
+      findAllocation aid q.callerMem.allocations = some alloc ∧
+      readBytes (entryMemoryWithCaller q.callerMem) ⟨aid, off.toNat⟩ 16 0 =
+        .ok bytes ∧
+      initBytes? bytes = some bs ∧ bs.length = 16 ∧
+      Result (entryProgForBody p id) q
+        (.returned ⟨.array (integers w false k bs), q.callerMem⟩) := by
+  cases q with
+  | mk args cm =>
+    let ⟨aid, off, rest, alloc, hv, hr, hf, hl, hb, _, hi, hRef, hs⟩ :=
+      arguments (req := .shared) (other := []) h.bits h.span.1 h.span.2 rfl
+        hValid
+    rw [checkArgsMatchV2_nil_iff.mp hr] at hv
+    let ⟨bs, hBytes⟩ := payload_of_init _ hi
+    have hBs : bs.length = 16 :=
+      (LeBytesBridge.initBytes?_length hBytes).trans
+        (list_drop_take_len _ _ _ (Nat.le_of_ble_eq_true hb))
+    have hRead := readBytes_ok_of_alloc (m := entryMemoryWithCaller cm)
+      (place := ⟨aid, off.toNat⟩) hf hl hb (isAligned_zero alloc _)
+    refine ⟨aid, off, alloc, bs, hv, hf, hRead, hBytes, hBs, ?_⟩
+    rw [hv] at hValid
+    rw [hv]
+    let ⟨hCall, hCheck⟩ :=
+      neon_load h (neon_access (name := name) h) hRead hBytes hBs
+    exact neon_load_run h hCheck hBody hRef hs hCall hValid hAdm
+
+/-- Every checked vector and every valid destination array are covered.
+There is no provenance or prior-content restriction on the store. -/
+theorem neon_store_body {p : Program} {id : DefId} {q : Query}
+    {name : String}
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (neonTransfer name .mut .i64 2 (.simd (.int .i64 false) 2 4)))
+    (hAdm : BodyStaticAdmittedV2 p
+      (neonTransfer name .mut .i64 2 (.simd (.int .i64 false) 2 4)) = true)
+    (hValid : ValidEntryArgsV2
+      (neonTransfer name .mut .i64 2 (.simd (.int .i64 false) 2 4)) q) :
+    ∃ (aid : Nat) (off : UInt64) (alloc : Allocation) (xs : List (BitVec 64)),
+      let mem := entryMemoryWithCaller q.callerMem
+      let out := written mem alloc off.toNat xs
+      q.args = [.ptr ⟨some aid, off, .isize⟩, vectorOf false xs] ∧
+      xs.length = 2 ∧
+      findAllocation aid q.callerMem.allocations = some alloc ∧
+      writeBytes mem ⟨aid, off.toNat⟩ 0 (plain (pack xs)) = .ok out ∧
+      Result (entryProgForBody p id) q
+        (.returned ⟨.unit, extractCallerMemory q.callerMem out⟩) := by
+  cases q with
+  | mk args cm =>
+    have h := NeonTy.words .mut
+    let ⟨aid, off, rest, alloc, hv, hr, hf, hl, hb, hm, _, hRef, hs⟩ :=
+      arguments (req := .mut) (other := [.simd (.int .i64 false) 2 4])
+        h.bits h.span.1 h.span.2 rfl hValid
+    let ⟨v, hRest, hValue⟩ := checkArgsMatchV2_singleton_inv hr
+    let ⟨xs, hx, hXs⟩ := vectorOf_of_valid hValue
+    rw [hRest, hx] at hv
+    have hWrite := write_span (off := off.toNat) h.bits.nonempty
+      (by rw [packed_length, hXs]) hf hl (hm rfl) hb
+    rw [overwrite_vector] at hWrite
+    refine ⟨aid, off, alloc, xs, hv, hXs, hf, hWrite, ?_⟩
+    rw [hv] at hValid
+    rw [hv]
+    exact neon_store_run hXs hBody hRef hs hWrite
+      (mem_replaceAllocation_ids (fun _ hb => mem_allocIdsOf hb)) hValid hAdm
+
+/-- `neon_load_body` as a per-body verification. -/
+theorem neon_load_verified {p : Program} {id : DefId} (specs : SpecsV2)
+    {name : String} {w : IntWidth} {k : Nat} {word : MirTy}
+    (h : NeonTy .shared w k word)
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (neonTransfer name .shared w k word))
+    (hAdm : BodyStaticAdmittedV2 p
+      (neonTransfer name .shared w k word) = true) :
+    BodyVerifiedWithCallSafetyV2 p id
+      (neonTransfer name .shared w k word) specs :=
+  verified_of_results specs hBody hAdm fun _ hValid =>
+    let ⟨_, _, _, _, _, _, _, _, _, result⟩ :=
+      neon_load_body h hBody hAdm hValid
+    ⟨_, result⟩
+
+/-- `neon_store_body` as a per-body verification. -/
+theorem neon_store_verified {p : Program} {id : DefId} (specs : SpecsV2)
+    {name : String}
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (neonTransfer name .mut .i64 2 (.simd (.int .i64 false) 2 4)))
+    (hAdm : BodyStaticAdmittedV2 p
+      (neonTransfer name .mut .i64 2 (.simd (.int .i64 false) 2 4)) = true) :
+    BodyVerifiedWithCallSafetyV2 p id
+      (neonTransfer name .mut .i64 2 (.simd (.int .i64 false) 2 4)) specs :=
+  verified_of_results specs hBody hAdm fun _ hValid =>
+    let ⟨_, _, _, _, _, _, _, _, result⟩ :=
+      neon_store_body hBody hAdm hValid
     ⟨_, result⟩
 
 /-! ## Transfers of one integer -/

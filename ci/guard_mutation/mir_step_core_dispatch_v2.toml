@@ -2022,3 +2022,208 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_x86_immediate"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_result_type"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execNeonV2 checks the result type"
+anchor = '''
+    MirTy.beq dstTy dst && args.all (fun a => checkValV2 a.2 a.1)'''
+replacement = '''
+    true && args.all (fun a => checkValV2 a.2 a.1)'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_typed"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_valid_lanes"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execNeonV2 checks the lanes of every argument"
+anchor = '''
+    MirTy.beq dstTy dst && args.all (fun a => checkValV2 a.2 a.1)'''
+replacement = '''
+    MirTy.beq dstTy dst && true'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_typed"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_shrn_min"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A narrowing shift count is at least 1"
+anchor = '''
+    if !typed u32x2 || !(Nat.ble 1 imm && Nat.ble imm 32) then'''
+replacement = '''
+    if !typed u32x2 || !(true && Nat.ble imm 32) then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_immediate"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_shrn_max"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A narrowing shift count is at most 32"
+anchor = '''
+    if !typed u32x2 || !(Nat.ble 1 imm && Nat.ble imm 32) then'''
+replacement = '''
+    if !typed u32x2 || !(Nat.ble 1 imm && true) then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_immediate"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_shr_min"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A right shift count is at least 1"
+anchor = '''
+    if !typed u64x2 || !(Nat.ble 1 imm && Nat.ble imm 64) then'''
+replacement = '''
+    if !typed u64x2 || !(true && Nat.ble imm 64) then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_immediate"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_shr_max"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A right shift count is at most 64"
+anchor = '''
+    if !typed u64x2 || !(Nat.ble 1 imm && Nat.ble imm 64) then'''
+replacement = '''
+    if !typed u64x2 || !(Nat.ble 1 imm && true) then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_immediate"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_shl_max"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A left shift count is at most 63"
+anchor = '''
+    if !typed u64x2 || !Nat.ble imm 63 then .error .unsupported'''
+replacement = '''
+    if !typed u64x2 || false then .error .unsupported'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_immediate"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_ext_max"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The first lane of an extraction is 0 or 1"
+anchor = '''
+      | 1 => .ok (.array [a1, b0])
+      | _ => .error .unsupported'''
+replacement = '''
+      | 1 => .ok (.array [a1, b0])
+      | _ => .ok (.array [a1, b0])'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_immediate"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_operand_types"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execNeonV2 refuses every other operand list"
+anchor = '''
+          neonLaneV2 .i64 (y.bits.toNat + b.bits.toNat * d.bits.toNat)])
+  | _, _ => .error .unsupported'''
+replacement = '''
+          neonLaneV2 .i64 (y.bits.toNat + b.bits.toNat * d.bits.toNat)])
+  | _, _ => .ok .unit'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_operand_types"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_ptr_mutability"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "neonPtrCastV2 checks the mutability of the pointer"
+anchor = '''
+      if Mutability.beq k m && MirTy.beq e elem then'''
+replacement = '''
+      if true && MirTy.beq e elem then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_ptr_cast"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_ptr_element"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "neonPtrCastV2 checks the element type of the pointer"
+anchor = '''
+      if Mutability.beq k m && MirTy.beq e elem then'''
+replacement = '''
+      if Mutability.beq k m && true then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_ptr_cast"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_detect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The NEON detector has no modeled answer"
+anchor = '''
+  | .neonDetect => .fault .unsupported'''
+replacement = '''
+  | .neonDetect => .ok (.bool true) m'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_detect"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_ld1_array_body"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A NEON load reads marked bytes only in a singleArrayAccessV2 body"
+anchor = '''
+                | some b, .shared, .int _ _
+                | some b, .shared, .simd (.int _ _) _ _ => singleArrayAccessV2 b'''
+replacement = '''
+                | some _, .shared, .int _ _
+                | some _, .shared, .simd (.int _ _) _ _ => true'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_ld1_array_body"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_tb_memory"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Tree Borrows does not treat NEON memory intrinsics or the detector as pure"
+anchor = '''
+noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
+  | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _'''
+replacement = '''
+noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
+  | .neonLd1 _ | .neonSt1 _ | .neonDetect
+  | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_tb_memory"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

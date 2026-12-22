@@ -2130,3 +2130,50 @@ pub fn direct(a: __m256i, b: __m256i) -> __m256i { unsafe { _mm256_add_epi64(a, 
         assert!(has(&get("direct").direct_blockers, "std_simd_intrinsics_and_portable_simd"));
     }
 }
+
+#[test]
+fn neon_contracts() {
+    let x = Ctx::new("neon");
+    let source = r#"
+use core::arch::aarch64::*;
+#[target_feature(enable = "neon")]
+pub unsafe fn all(p: *const u8, s: *const u64, q: *mut u64) {
+    let a = vreinterpretq_u64_u8(veorq_u8(unsafe { vld1q_u8(p) }, unsafe { vld1q_u8(p) }));
+    let b = veorq_u64(unsafe { vld1q_u64(s) }, vshlq_n_u64::<32>(vextq_u64::<1>(a, a)));
+    let c = vmull_u32(vmovn_u64(b), vshrn_n_u64::<32>(vshrq_n_u64::<47>(b)));
+    unsafe { vst1q_u64(q, vaddq_u64(vmlal_u32(c, vmovn_u64(a), vdup_n_u32(7)), b)) }
+}
+#[target_feature(enable = "neon")]
+fn backend(v: u64) -> u64 { v }
+pub fn direct(v: u64) -> u64 { unsafe { backend(v) } }
+pub fn dispatch(v: u64) -> u64 {
+    if std::arch::is_aarch64_feature_detected!("neon") { unsafe { backend(v) } } else { v }
+}
+#[target_feature(enable = "neon")]
+pub fn unlisted(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t { vsubq_u64(a, b) }
+#[target_feature(enable = "sve")]
+pub fn unknown(v: u64) -> u64 { v }
+#[target_feature(enable = "neon")]
+pub fn generic<T: Copy>(v: T) -> T { v }
+#[target_feature(enable = "neon")]
+pub fn enclosing(v: u64) -> u64 { (|x: u64| x ^ 1)(v) }
+pub fn other_detector() -> bool { std::arch::is_aarch64_feature_detected!("sve") }
+"#;
+    let rep = x.lib(source, &["-Cpanic=abort", "--target=aarch64-unknown-linux-gnu"]);
+    let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
+    for n in ["all", "backend", "direct", "dispatch"] {
+        assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
+    }
+    let sites = |n: &str| &get(n).unsafe_ops;
+    for n in ["backend", "direct", "dispatch"] {
+        assert!(!get(n).is_unsafe_fn && sites(n).is_empty(), "{n}: {:?}", sites(n));
+    }
+    let simd = sites("all").iter().filter(|s| s.construct_id == "ty_simd_packed_v2");
+    let support: Vec<_> = simd.map(|s| s.modeled_or_assumed).collect();
+    assert_eq!(support, [UnsafeSupportKind::Modeled; 4], "three loads and a store");
+    for n in ["unknown", "generic", "enclosing::{closure#0}"] {
+        assert!(has(&get(n).direct_blockers, "crate_gate_codegen_attrs"), "{n}");
+    }
+    assert!(has(&get("unlisted").direct_blockers, "std_simd_intrinsics_and_portable_simd"));
+    assert!(!get("other_detector").direct_blockers.is_empty());
+}

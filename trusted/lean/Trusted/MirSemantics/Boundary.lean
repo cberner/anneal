@@ -728,6 +728,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .simdSplat ty | .simdFromArray ty | .simdToArray ty
   | .x86MulEpu32 ty | .x86Set1Epi32 ty | .x86SetEpi64 ty
   | .x86SrliEpi64 ty _ | .x86SlliEpi64 ty _ | .x86ShuffleEpi32 ty _
+  | .neonLd1 ty | .neonSt1 ty
   | .simdAdd ty | .simdSub ty | .simdMul ty | .simdDiv ty | .simdRem ty
   | .simdShl ty | .simdShr ty | .simdAnd ty | .simdOr ty | .simdXor ty
   | .simdEq ty | .simdNe ty | .simdLt ty | .simdLe ty | .simdGt ty
@@ -750,7 +751,9 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .nonZeroGet _ _ | .nonZeroNew _ _ | .nonZeroNewUnchecked _ _
   | .cmpMin _ _ | .cmpMax _ _ | .strAsBytes | .ptrCast _ | .cmpClamp _ _ | .fmtWriteStr
-  | .x86Detect _ _
+  | .x86Detect _ _ | .neonDetect
+  | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _
+  | .neonShrU64 _ | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
   | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
   | .rangeInclusiveNew
   | .rangeRev
@@ -953,17 +956,38 @@ noncomputable def isX86CoreCall : CoreCallOp → Bool
   | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _ => true
   | _ => false
 
+/-- Core calls that model a NEON instruction or the NEON detector. Upstream
+compiles the intrinsics under
+"#[cfg(any(target_arch = \"aarch64\", target_arch = \"arm64ec\", doc))]" and
+the detector under
+"@CFG: any(target_arch = \"aarch64\", target_arch = \"arm64ec\");", so no
+`x86_64` target can call them. Every new NEON operation of `CoreCallOp` must be
+listed here: the last arm treats an unlisted one as portable.
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/stdarch/crates/core_arch/src/mod.rs#L345-L347
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/aarch64.rs#L4-L5 -/
+noncomputable def isNeonCoreCall : CoreCallOp → Bool
+  | .neonDetect | .neonLd1 _ | .neonSt1 _ | .neonReinterpretU64U8
+  | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _ | .neonShrU64 _
+  | .neonShlU64 _ | .neonMullU32 | .neonMlalU32 => true
+  | _ => false
+
 /-- A body may use only the machine that `Program.target` names. An `aarch64`
 CPU has no `x86` feature that the build could enable or that a body could
-require on entry, detect, or execute. This fails closed on a capture whose
-target field and contents disagree.
+require on entry, detect, or execute, and an `x86_64` CPU has no NEON. The
+`aarch64` target enables NEON for the whole program, so NEON calls there need
+no further requirement. This fails closed on a capture whose target field and
+contents disagree.
 
 Static admission in Profiles v2 and v3 and of concurrent thread entries reaches
 this check. Profile v1 does not: `BodyStaticAdmitted` ignores `Program.target`
 and `Body.targetFeature`, and its machine runs no core call. -/
 noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   match p.target with
-  | .x86_64UnknownLinuxGnu => true
+  | .x86_64UnknownLinuxGnu =>
+    body.basicBlocks.all (fun bb =>
+      match bb.terminator with
+      | .coreCall op _ _ _ _ => !isNeonCoreCall op
+      | _ => true)
   | .aarch64UnknownLinuxGnu =>
     coversX86 .baseline p.targetFeature &&
       coversX86 .baseline body.targetFeature &&

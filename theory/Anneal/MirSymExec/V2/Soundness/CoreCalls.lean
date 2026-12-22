@@ -141,6 +141,17 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .x86SrliEpi64 _ _ => false
   | .x86SlliEpi64 _ _ => false
   | .x86ShuffleEpi32 _ _ => false
+  | .neonDetect => false
+  | .neonLd1 _ => false
+  | .neonSt1 _ => false
+  | .neonReinterpretU64U8 => false
+  | .neonMovnU64 => false
+  | .neonShrnU64 _ => false
+  | .neonExtU64 _ => false
+  | .neonShrU64 _ => false
+  | .neonShlU64 _ => false
+  | .neonMullU32 => false
+  | .neonMlalU32 => false
   | .simdAdd _ => false
   | .simdSub _ => false
   | .simdMul _ => false
@@ -858,6 +869,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | simdSplat _ | simdFromArray _ | simdToArray _
   | x86MulEpu32 _ | x86Set1Epi32 _ | x86SetEpi64 _
   | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _
+  | neonDetect | neonLd1 _ | neonSt1 _ | neonReinterpretU64U8
+  | neonMovnU64 | neonShrnU64 _ | neonExtU64 _ | neonShrU64 _
+  | neonShlU64 _ | neonMullU32 | neonMlalU32
   | simdAdd _ | simdSub _ | simdMul _ | simdDiv _ | simdRem _
   | simdShl _ | simdShr _ | simdAnd _ | simdOr _ | simdXor _
   | simdEq _ | simdNe _ | simdLt _ | simdLe _ | simdGt _ | simdGe _
@@ -984,6 +998,17 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .x86SrliEpi64 _ _ => false
   | .x86SlliEpi64 _ _ => false
   | .x86ShuffleEpi32 _ _ => false
+  | .neonDetect => false
+  | .neonLd1 _ => false
+  | .neonSt1 _ => false
+  | .neonReinterpretU64U8 => false
+  | .neonMovnU64 => false
+  | .neonShrnU64 _ => false
+  | .neonExtU64 _ => false
+  | .neonShrU64 _ => false
+  | .neonShlU64 _ => false
+  | .neonMullU32 => false
+  | .neonMlalU32 => false
   | .simdAdd _ => false
   | .simdSub _ => false
   | .simdMul _ => false
@@ -2046,6 +2071,9 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | simdSplat _ | simdFromArray _ | simdToArray _
   | x86MulEpu32 _ | x86Set1Epi32 _ | x86SetEpi64 _
   | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _
+  | neonDetect | neonLd1 _ | neonSt1 _ | neonReinterpretU64U8
+  | neonMovnU64 | neonShrnU64 _ | neonExtU64 _ | neonShrU64 _
+  | neonShlU64 _ | neonMullU32 | neonMlalU32
   | simdAdd _ | simdSub _ | simdMul _ | simdDiv _ | simdRem _
   | simdShl _ | simdShr _ | simdAnd _ | simdOr _ | simdXor _
   | simdEq _ | simdNe _ | simdLt _ | simdLe _ | simdGt _ | simdGe _

@@ -1336,6 +1336,9 @@ fn reproducer_names_the_build() {
     assert!(!snippet(x86_64, None).contains("Captured"));
     let aarch64 = snippet(CaptureTarget::Aarch64UnknownLinuxGnu, None);
     assert!(aarch64.contains("// Captured for aarch64-unknown-linux-gnu;"), "{aarch64}");
+    // rustc requires `unsafe` for a function that enables `neon`.
+    let call = "    #[allow(unused_unsafe)]\n    let _ = unsafe { math::add() };";
+    assert!(aarch64.contains(call), "{aarch64}");
     for feature in [X86Requirement::Avx2, X86Requirement::Avx512f] {
         let got = snippet(x86_64, Some(feature));
         let line = format!("// Captured with -Ctarget-feature=+{};", feature.name());

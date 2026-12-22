@@ -1334,6 +1334,7 @@ anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>
@@ -1344,6 +1345,7 @@ replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>
@@ -1364,6 +1366,7 @@ anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>
@@ -1374,6 +1377,7 @@ replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>
@@ -1394,6 +1398,7 @@ anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>
@@ -1404,6 +1409,7 @@ replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>
@@ -1474,6 +1480,7 @@ anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>"""
@@ -1481,6 +1488,7 @@ replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .neonLd1 _ | .neonSt1 _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _ =>"""
@@ -1755,4 +1763,19 @@ replacement = """
     true &&"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_cursor_boundary_callee"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_neon_operands"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "coreCallOperandsAdmittedV2 lists the NEON load and store"
+anchor = '''
+  | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .neonLd1 _ | .neonSt1 _'''
+replacement = '''
+  | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_neon_operand_guards"
+sanity_module = "PositiveSanity"
 needs_wf_helper = false

@@ -377,6 +377,9 @@
       "path": "theory/Anneal/Simd/Layout.lean"
     },
     {
+      "path": "theory/Anneal/Simd/Neon.lean"
+    },
+    {
       "path": "theory/Anneal/Simd/X86.lean"
     },
     {

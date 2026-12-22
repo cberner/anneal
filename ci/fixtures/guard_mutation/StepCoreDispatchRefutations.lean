@@ -1054,4 +1054,112 @@ theorem refute_step_v2_x86_immediate :
       [(ty, v)] ty = .error .unsupported :=
   rfl
 
+noncomputable def neonU64x2Ty : MirTy := .simd (.int .i64 false) 2 4
+noncomputable def neonU32x2Ty : MirTy := .simd (.int .i32 false) 2 3
+
+/-- A vector value of two unsigned lanes. -/
+noncomputable def neonPair (w : IntWidth) (x y : BitVec 128) : Val :=
+  .array [.scalar ⟨w, false, x⟩, .scalar ⟨w, false, y⟩]
+
+/-- Guards `step_v2_neon_result_type` and `step_v2_neon_valid_lanes`: a NEON
+operation has one result type, and its lanes are integers of the lane type. -/
+theorem refute_step_v2_neon_typed :
+    let run := fun v dst =>
+      execCoreCallOp MemoryState.empty .neonMovnU64 [(neonU64x2Ty, v)] dst
+    run (neonPair .i64 1 2) neonU64x2Ty = .error .unsupported ∧
+      run (neonPair .i32 1 2) neonU32x2Ty = .error .unsupported ∧
+      run (neonPair .i64 0x100000001 2) neonU32x2Ty =
+        .ok (neonPair .i32 1 2) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_neon_shrn_min`, `step_v2_neon_shrn_max`,
+`step_v2_neon_shr_min`, `step_v2_neon_shr_max`, `step_v2_neon_shl_max`, and
+`step_v2_neon_ext_max`: the immediates are those that the static assertions of
+the intrinsics accept. -/
+theorem refute_step_v2_neon_immediate :
+    let v := neonPair .i64 0x8000000000000001 2
+    let run := fun op dst =>
+      execCoreCallOp MemoryState.empty op [(neonU64x2Ty, v)] dst
+    let ext := fun imm =>
+      execCoreCallOp MemoryState.empty (.neonExtU64 imm)
+        [(neonU64x2Ty, v), (neonU64x2Ty, neonPair .i64 3 4)] neonU64x2Ty
+    run (.neonShrnU64 0) neonU32x2Ty = .error .unsupported ∧
+      run (.neonShrnU64 33) neonU32x2Ty = .error .unsupported ∧
+      run (.neonShrU64 0) neonU64x2Ty = .error .unsupported ∧
+      run (.neonShrU64 65) neonU64x2Ty = .error .unsupported ∧
+      run (.neonShlU64 64) neonU64x2Ty = .error .unsupported ∧
+      ext 2 = .error .unsupported ∧
+      run (.neonShrnU64 32) neonU32x2Ty = .ok (neonPair .i32 0x80000000 0) ∧
+      run (.neonShrU64 64) neonU64x2Ty = .ok (neonPair .i64 0 0) ∧
+      run (.neonShlU64 63) neonU64x2Ty =
+        .ok (neonPair .i64 0x8000000000000000 0) ∧
+      ext 1 = .ok (neonPair .i64 2 3) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_neon_operand_types`: a NEON operation refuses vectors with
+other lanes. -/
+theorem refute_step_v2_neon_operand_types :
+    execCoreCallOp MemoryState.empty .neonMullU32
+      [(neonU64x2Ty, neonPair .i64 1 2), (neonU64x2Ty, neonPair .i64 3 4)]
+      neonU64x2Ty = .error .unsupported :=
+  rfl
+
+/-- Guards `step_v2_neon_ptr_mutability` and `step_v2_neon_ptr_element`: the
+memory intrinsics take a pointer of one mutability to one element type. -/
+theorem refute_step_v2_neon_ptr_cast :
+    let p : Val := .ptr ⟨some 1, 0, .isize⟩
+    let u64Ty : MirTy := .int .i64 false
+    neonPtrCastV2 .shared neonU64x2Ty [(.rawPtr .mut u64Ty, p)] = none ∧
+      neonPtrCastV2 .shared neonU64x2Ty
+        [(.rawPtr .shared (.int .i8 false), p)] = none ∧
+      neonPtrCastV2 .shared neonU64x2Ty [(.rawPtr .shared u64Ty, p)] =
+        some [(.rawPtr .shared neonU64x2Ty, p)] :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_neon_detect`: the detector has no modeled answer. -/
+theorem refute_step_v2_neon_detect :
+    execCoreCallWithMemOutcome MemoryState.empty .neonDetect [] .bool =
+      .fault .unsupported :=
+  rfl
+
+/-- Guard `step_v2_neon_ld1_array_body`: a NEON load reads marked bytes in a
+body of the form that `neonArrayAccessV2` checks, but in no other body. -/
+theorem refute_step_v2_neon_ld1_array_body :
+    let u64Ty : MirTy := .int .i64 false
+    let arrRef : MirTy := .ref .shared (.array u64Ty 2)
+    let sliceRef : MirTy := .ref .shared (.slice u64Ty)
+    let body : Body :=
+      { argumentCount := 1, identity := "load"
+        locals := [neonU64x2Ty, arrRef, .rawPtr .shared u64Ty, sliceRef, arrRef]
+        basicBlocks := [
+          { statements := [
+              .assign ⟨4, []⟩ (.ref .shared ⟨1, [.deref]⟩),
+              .assign ⟨3, []⟩ (.cast .unsize (.move ⟨4, []⟩) sliceRef)]
+            terminator := .coreCall (.sliceAsPtr u64Ty) [.move ⟨3, []⟩]
+              ⟨2, []⟩ (some 1) .continue_ },
+          { statements := []
+            terminator := .coreCall (.neonLd1 neonU64x2Ty) [.move ⟨2, []⟩]
+              ⟨0, []⟩ (some 2) .continue_ },
+          { statements := [], terminator := .return_ }] }
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 3, mutability := .mut,
+              bytes := List.replicate 16 (.init 1 (some 1)), live := true } ],
+        nextAllocId := 2 }
+    let run := fun body =>
+      execCoreCallOpInBodyOutcome body mem (.neonLd1 neonU64x2Ty)
+        [(.rawPtr .shared u64Ty, .ptr ⟨some 1, 0, .isize⟩)] neonU64x2Ty
+    let lane : BitVec 128 := 0x0101010101010101
+    run { body with basicBlocks := [] } = .fault .unsupported ∧
+      run body = .ok (neonPair .i64 lane lane) mem :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_neon_tb_memory`: Tree Borrows execution has no rule for the
+NEON memory intrinsics or the detector, so they are not pure operations. -/
+theorem refute_step_v2_neon_tb_memory :
+    isPureValueCoreCallOpTb (.neonLd1 neonU64x2Ty) = false ∧
+      isPureValueCoreCallOpTb (.neonSt1 neonU64x2Ty) = false ∧
+      isPureValueCoreCallOpTb .neonDetect = false :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

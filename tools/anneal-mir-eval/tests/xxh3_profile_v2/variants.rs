@@ -42,10 +42,9 @@ pub static NO_STD_AVX2: Variant = Variant {
     program: OnceLock::new(),
 };
 
-/// The functions that `--scalar` selects in
-/// `tests/itree_diff/examples/xxh3.rs`, captured for aarch64.
+/// The whole crate for aarch64. Its public hashes use NEON for long inputs.
 pub static AARCH64: Variant = Variant {
-    name: "aarch64-scalar",
+    name: "aarch64-std",
     file: "xxh3_aarch64_packed.json",
     packed: include_str!("../fixtures/xxh3_aarch64_packed.json"),
     features: &["std"],
@@ -54,6 +53,11 @@ pub static AARCH64: Variant = Variant {
 };
 
 pub const ALL: [&Variant; 2] = [&NO_STD_AVX2, &AARCH64];
+
+/// The aarch64 capture, the only one with the NEON bodies.
+pub fn aarch64() -> &'static Program {
+    AARCH64.program()
+}
 
 fn bodies(program: &Value) -> &[Value] {
     program["bodies"].as_array().unwrap()
@@ -143,7 +147,7 @@ fn fixtures_are_the_packed_differences() {
 fn manifests_configure_the_target_and_its_feature() {
     let (x86, arm) = (CaptureTarget::X86_64UnknownLinuxGnu, CaptureTarget::Aarch64UnknownLinuxGnu);
     for (variant, bodies, target, feature) in
-        [(&NO_STD_AVX2, 52, x86, Some(X86Requirement::Avx2)), (&AARCH64, 32, arm, None)]
+        [(&NO_STD_AVX2, 52, x86, Some(X86Requirement::Avx2)), (&AARCH64, 41, arm, None)]
     {
         let program = variant.program();
         let got = (program.bodies.len(), program.target, program.target_feature);
@@ -234,18 +238,92 @@ fn the_build_feature_covers_its_backend() {
     assert!(fault.reason.contains("target features"), "{}", fault.reason);
 }
 
-/// The captured functions for the two targets are the same, and so are their
-/// results.
+/// The answers of the x86 detectors do not matter to this program.
 #[test]
-fn the_aarch64_capture_runs() {
-    let program = AARCH64.program();
-    for (name, len) in [("hash64_large_generic", 1025), ("hash128_large_generic", 241)] {
-        let input: Vec<u8> = (0..len).map(|i| (i * 7) as u8).collect();
-        let args = [slice(1, input.len()), Val::u64(9)];
-        let mem = vec![alloc(1, 0, SHARED, &input)];
-        let (got, after) = returned(run_in(program, name, SCALAR, &args, mem.clone()));
-        assert_eq!((got, after), returned(run(name, SCALAR, &args, mem)), "{name}");
+fn the_aarch64_capture_hashes_with_neon() {
+    check_all(aarch64(), SCALAR);
+    for width in ["hash64", "hash128"] {
+        let bodies = entered(aarch64(), &format!("{width}_with_seed"), BOTH, 1025);
+        for kernel in [&format!("{width}_large"), "accumulate_stripe", "scramble_accumulators"] {
+            let entered = |isa| bodies.contains(&format!("rust-path-v1::xxh3::{kernel}_{isa}"));
+            assert!(entered("neon") && !entered("generic"), "{kernel}: {bodies:?}");
+        }
     }
+}
+
+/// The public hashes hold a detector call that the literal of
+/// `cfg!(target_feature = "neon")` skips. A run that gets there has no result.
+#[test]
+fn the_neon_detector_is_dead_code() {
+    let mut json = AARCH64.json().clone();
+    let body = &mut json["bodies"][body_id_in(aarch64(), "hash64_with_seed")];
+    let detect = json!({ "kind": "neon_detect" });
+    let id = |block: usize| json!(block);
+    let blocks = body["blocks"].as_array_mut().unwrap();
+    let detector = blocks.iter().position(|b| b["terminator"]["op"] == detect).unwrap();
+    let guards: Vec<&mut Value> = (blocks.iter_mut())
+        .filter(|b| b["terminator"]["targets"] == json!([["0", id(detector)]]))
+        .collect();
+    let [guard] = guards.try_into().unwrap();
+    let last = guard["statements"].as_array_mut().unwrap().last_mut().unwrap();
+    replace(last, &json!("1"), &json!("0"));
+    let program = parse(&json);
+    let hash = |len: usize| {
+        let mem = vec![alloc(1, 0, SHARED, &vec![1; len])];
+        run_in(&program, "hash64_with_seed", BOTH, &[slice(1, len), Val::u64(0)], mem)
+    };
+    // Short inputs do not ask for a backend.
+    returned(hash(240));
+    let fault = fault(hash(241));
+    assert_eq!(fault.kind, FaultKind::Unsupported);
+    assert!(fault.reason.contains("NEON detector"), "{}", fault.reason);
+}
+
+/// `Trusted.MirSemantics.neonArrayAccessV2`: references and raw pointers mix
+/// only in the exact load and store bodies.
+#[test]
+fn other_neon_bodies_with_references_are_unsupported() {
+    let run = |name: &str, args: &[Val], edit: &dyn Fn(&mut Value)| {
+        let mut json = AARCH64.json().clone();
+        edit(&mut json["bodies"][body_id_in(aarch64(), name)]);
+        run_in(&parse(&json), name, SCALAR, args, vec![alloc(1, 3, MUT, &[1; 16])])
+    };
+    let lanes = Val::Array(vec![Val::u64(5), Val::u64(6)]);
+    for (name, args) in [
+        ("load_bytes_neon", vec![thin(1)]),
+        ("load_u64s_neon", vec![thin(1)]),
+        ("store_u64s_neon", vec![thin(1), lanes]),
+    ] {
+        returned(run(name, &args, &|_| ()));
+        for block in 0..3 {
+            let outcome = run(name, &args, &|body| {
+                let statements = &mut body["blocks"][block]["statements"];
+                statements.as_array_mut().unwrap().push(json!({ "kind": "nop" }));
+            });
+            let fault = fault(outcome);
+            assert_eq!(fault.kind, FaultKind::Unsupported, "{name} {block}: {}", fault.reason);
+        }
+    }
+}
+
+/// `Trusted.MirSemantics.targetMachineAdmittedV2`: an x86-64 program has no
+/// NEON operation, also when a run would not reach it.
+#[test]
+fn an_x86_64_program_has_no_neon_parts() {
+    let mut json = AARCH64.json().clone();
+    json["target"] = json!("x86_64-unknown-linux-gnu");
+    let program = parse(&json);
+    let mem = |len| vec![alloc(1, 0, SHARED, &vec![1; len])];
+    for (name, args, len) in [
+        ("load_bytes_neon", vec![thin(1)], 16),
+        ("hash64_with_seed", vec![slice(1, 4), Val::u64(0)], 4),
+    ] {
+        let fault = fault(run_in(&program, name, SCALAR, &args, mem(len)));
+        assert_eq!(fault.kind, FaultKind::Unsupported, "{name}");
+        assert!(fault.reason.contains("needs a CPU"), "{name}: {}", fault.reason);
+    }
+    let args = [slice(1, 241), Val::u64(0)];
+    returned(run_in(&program, "hash64_large_generic", SCALAR, &args, mem(241)));
 }
 
 /// `Trusted.MirSemantics.targetMachineAdmittedV2`: an aarch64 program can

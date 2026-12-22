@@ -369,6 +369,43 @@ pub enum CoreCallOp {
         ty: Ty,
         imm: usize,
     },
+    /// The std_detect detector for `neon`, in dead code only. See
+    /// `is_dead_detector`. Lean gives it no result.
+    NeonDetect,
+    /// `vld1q_u8` or `vld1q_u64`: load the vector `ty` from a pointer to one
+    /// of its elements.
+    NeonLd1 {
+        ty: Ty,
+    },
+    /// `vst1q_u64`: store the vector `ty` to a pointer to one of its elements.
+    NeonSt1 {
+        ty: Ty,
+    },
+    /// `vreinterpretq_u64_u8`. This and the variants below have one signature
+    /// each, see `neon_signature`.
+    NeonReinterpretU64U8,
+    /// `vmovn_u64`: keep the low half of each lane.
+    NeonMovnU64,
+    /// `vshrn_n_u64`: shift right, then keep the low half of each lane.
+    NeonShrnU64 {
+        imm: usize,
+    },
+    /// `vextq_u64`: lanes `imm` and `imm + 1` of the two vectors in a row.
+    NeonExtU64 {
+        imm: usize,
+    },
+    /// `vshrq_n_u64`: logical right shift, zeroing for a count of 64.
+    NeonShrU64 {
+        imm: usize,
+    },
+    /// `vshlq_n_u64`: left shift.
+    NeonShlU64 {
+        imm: usize,
+    },
+    /// `vmull_u32`: multiply to lanes of double width.
+    NeonMullU32,
+    /// `vmlal_u32`: add the product of `vmull_u32` to the first vector.
+    NeonMlalU32,
     /// `core::intrinsics::simd::simd_add` on two `ty` operands.
     SimdAdd {
         ty: Ty,
@@ -1278,6 +1315,8 @@ impl Terminator {
                     | CoreCallOp::X86SrliEpi64 { ty, .. }
                     | CoreCallOp::X86SlliEpi64 { ty, .. }
                     | CoreCallOp::X86ShuffleEpi32 { ty, .. }
+                    | CoreCallOp::NeonLd1 { ty }
+                    | CoreCallOp::NeonSt1 { ty }
                     | CoreCallOp::SimdAdd { ty }
                     | CoreCallOp::SimdSub { ty }
                     | CoreCallOp::SimdMul { ty }
@@ -1404,6 +1443,15 @@ impl Terminator {
                     | CoreCallOp::IntTryFrom { .. }
                     | CoreCallOp::StrAsBytes
                     | CoreCallOp::X86Detect { .. }
+                    | CoreCallOp::NeonDetect
+                    | CoreCallOp::NeonReinterpretU64U8
+                    | CoreCallOp::NeonMovnU64
+                    | CoreCallOp::NeonShrnU64 { .. }
+                    | CoreCallOp::NeonExtU64 { .. }
+                    | CoreCallOp::NeonShrU64 { .. }
+                    | CoreCallOp::NeonShlU64 { .. }
+                    | CoreCallOp::NeonMullU32
+                    | CoreCallOp::NeonMlalU32
                     | CoreCallOp::FmtWriteStr
                     | CoreCallOp::PtrCast { .. }
                     | CoreCallOp::PanicAbort

@@ -828,6 +828,138 @@ noncomputable def execX86V2 (op : CoreCallOp)
       | _, _ => .error .unsupported
   | _ => .error .unsupported
 
+/-- An unsigned vector lane that keeps the low `w` bits of `n`. The NEON
+storage types have unsigned lanes, see `neonTransferV2`. -/
+noncomputable def neonLaneV2 (w : IntWidth) (n : Nat) : Val :=
+  .scalar ⟨w, false, truncateBits w (BitVec.ofNat 128 n)⟩
+
+/-- Apply `f` to both lanes and keep the low `w` bits of each result. -/
+noncomputable def neonMapV2 (w : IntWidth) (f : Nat → Nat) :
+    List Val → Except FaultKind Val
+  | [.scalar x, .scalar y] =>
+    .ok (.array [neonLaneV2 w (f x.bits.toNat), neonLaneV2 w (f y.bits.toNat)])
+  | _ => .error .unsupported
+
+/-- NEON operations on registers. Reject any mismatch in input and result
+types, lane validity, arity or immediate range. rust-lang/rust
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, under
+`library/stdarch/crates/core_arch/src/`,
+`arm_shared/neon/mod.rs:70,83,101`:
+> "pub struct uint32x2_t(2 x pub(crate) u32);"
+> "pub struct uint8x16_t(16 x pub(crate) u8);"
+> "pub struct uint64x2_t(2 x pub(crate) u64);"
+
+The bodies are in `arm_shared/neon/generated.rs`:
+
+* 46362-46364, `vreinterpretq_u64_u8`, keeps the 16 bytes. This goes through
+  the modeled little-endian encoding, as `transmute` does for other types:
+  > "unsafe { transmute(a) }"
+* 32103-32105, `vmovn_u64`, keeps the low half of each lane:
+  > "unsafe { simd_cast(a) }"
+* 56712-56715, `vshrn_n_u64`, keeps the low half of each shifted lane:
+  > "static_assert!(N >= 1 && N <= 32);"
+  > "unsafe { simd_cast(simd_shr(a, vdupq_n_u64(N as _))) }"
+* 14554-14557, `vextq_u64`, the `target_endian = "little"` definition. The
+  other one, for big-endian targets, has no modeled target:
+  > "static_assert_uimm_bits!(N, 1);"
+  > "unsafe { simd_shuffle!(a, b, [N as u32, N as u32 + 1]) }"
+* 56569-56577, `vshrq_n_u64`. A count of 64 clears both lanes, which is also
+  what shifting a 64-bit number by 64 gives:
+  > "static_assert!(N >= 1 && N <= 64);"
+  > "let n: i32 = if N == 64 {
+  >     return vdupq_n_u64(0);
+  > } else {
+  >     N
+  > };
+  > unsafe { simd_shr(a, vdupq_n_u64(n as _)) }"
+* 55556-55559, `vshlq_n_u64`:
+  > "static_assert_uimm_bits!(N, 6);"
+  > "unsafe { simd_shl(a, vdupq_n_u64(N as _)) }"
+* 33670-33672, `vmull_u32`, widens before it multiplies:
+  > "unsafe { simd_mul(simd_cast(a), simd_cast(b)) }"
+* 29925-29927, `vmlal_u32`. `simd_add` wraps (`core::intrinsics::simd`):
+  > "unsafe { simd_add(a, vmull_u32(b, c)) }"
+
+`static_assert_uimm_bits!` (`macros.rs:40`) checks:
+> "0 <= $imm && $imm < (1 << $bits),"
+
+An integer `simd_cast` (`library/core/src/intrinsics/simd/mod.rs:209`)
+> "truncates or extends the value, maintaining the sign for signed integers." -/
+noncomputable def execNeonV2 (op : CoreCallOp)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : Except FaultKind Val :=
+  let u8x16 := MirTy.simd (.int .i8 false) 16 4
+  let u64x2 := MirTy.simd (.int .i64 false) 2 4
+  let u32x2 := MirTy.simd (.int .i32 false) 2 3
+  let typed := fun dst =>
+    MirTy.beq dstTy dst && args.all (fun a => checkValV2 a.2 a.1)
+  match op, args with
+  | .neonReinterpretU64U8, [(.simd (.int .i8 false) 16 4, v)] =>
+    if !typed u64x2 then .error .unsupported
+    else
+      match encodeValV2 profileV2TargetEndian u8x16 v with
+      | .error k => .error k
+      | .ok bytes =>
+        match decodeValV2 profileV2TargetEndian u64x2 bytes with
+        | .ok (some r) => .ok r
+        | .ok none => .error .undefined
+        | .error k => .error k
+  | .neonMovnU64, [(.simd (.int .i64 false) 2 4, .array vs)] =>
+    if !typed u32x2 then .error .unsupported
+    else neonMapV2 .i32 (fun n => n) vs
+  | .neonShrnU64 imm, [(.simd (.int .i64 false) 2 4, .array vs)] =>
+    if !typed u32x2 || !(Nat.ble 1 imm && Nat.ble imm 32) then
+      .error .unsupported
+    else neonMapV2 .i32 (fun n => Nat.shiftRight n imm) vs
+  | .neonShrU64 imm, [(.simd (.int .i64 false) 2 4, .array vs)] =>
+    if !typed u64x2 || !(Nat.ble 1 imm && Nat.ble imm 64) then
+      .error .unsupported
+    else neonMapV2 .i64 (fun n => Nat.shiftRight n imm) vs
+  | .neonShlU64 imm, [(.simd (.int .i64 false) 2 4, .array vs)] =>
+    if !typed u64x2 || !Nat.ble imm 63 then .error .unsupported
+    else neonMapV2 .i64 (fun n => Nat.shiftLeft n imm) vs
+  | .neonExtU64 imm, [(.simd (.int .i64 false) 2 4, .array [a0, a1]),
+      (.simd (.int .i64 false) 2 4, .array [b0, _])] =>
+    if !typed u64x2 then .error .unsupported
+    else
+      match imm with
+      | 0 => .ok (.array [a0, a1])
+      | 1 => .ok (.array [a1, b0])
+      | _ => .error .unsupported
+  | .neonMullU32, [(.simd (.int .i32 false) 2 3, .array [.scalar a, .scalar b]),
+      (.simd (.int .i32 false) 2 3, .array [.scalar c, .scalar d])] =>
+    if !typed u64x2 then .error .unsupported
+    else
+      .ok (.array [neonLaneV2 .i64 (a.bits.toNat * c.bits.toNat),
+        neonLaneV2 .i64 (b.bits.toNat * d.bits.toNat)])
+  | .neonMlalU32, [(.simd (.int .i64 false) 2 4, .array [.scalar x, .scalar y]),
+      (.simd (.int .i32 false) 2 3, .array [.scalar a, .scalar b]),
+      (.simd (.int .i32 false) 2 3, .array [.scalar c, .scalar d])] =>
+    if !typed u64x2 then .error .unsupported
+    else
+      .ok (.array
+        [neonLaneV2 .i64 (x.bits.toNat + a.bits.toNat * c.bits.toNat),
+          neonLaneV2 .i64 (y.bits.toNat + b.bits.toNat * d.bits.toNat)])
+  | _, _ => .error .unsupported
+
+/-- The `ptr.cast()` of the NEON memory intrinsics. It changes the pointee
+from the element type to the vector type and keeps the pointer value. Their
+bodies then are the modeled unaligned accesses. rust-lang/rust
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+`library/stdarch/crates/core_arch/src/aarch64/neon/generated.rs:10098,10164`
+and `:24879`:
+> "crate::ptr::read_unaligned(ptr.cast())"
+> "crate::ptr::write_unaligned(ptr.cast(), a)" -/
+noncomputable def neonPtrCastV2 (m : Mutability) (ty : MirTy) :
+    List (MirTy × Val) → Option (List (MirTy × Val))
+  | (.rawPtr k e, .ptr p) :: rest =>
+    match neonTransferV2 m ty with
+    | some (elem, _) =>
+      if Mutability.beq k m && MirTy.beq e elem then
+        some ((.rawPtr m ty, .ptr p) :: rest)
+      else none
+    | none => none
+  | _ => none
+
 /-- Execute a closed-world `CoreCallOp` primitive in Profile v2 against memory
 `m`. Every argument and result is checked against the callee's `core`
 signature, and any mismatch is `.unsupported`.
@@ -1842,6 +1974,10 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
   | .x86MulEpu32 _, _ | .x86Set1Epi32 _, _ | .x86SetEpi64 _, _
   | .x86SrliEpi64 _ _, _ | .x86SlliEpi64 _ _, _ | .x86ShuffleEpi32 _ _, _ =>
     execX86V2 op args dstTy
+  | .neonReinterpretU64U8, _ | .neonMovnU64, _ | .neonShrnU64 _, _
+  | .neonExtU64 _, _ | .neonShrU64 _, _ | .neonShlU64 _, _
+  | .neonMullU32, _ | .neonMlalU32, _ =>
+    execNeonV2 op args dstTy
   -- The lane-wise `core::intrinsics::simd` integer intrinsics `simd_add`
   -- through `simd_ge` (`library/core/src/intrinsics/simd/mod.rs`, same pin):
   -- arithmetic, bitwise, shift, and comparison (`execSimdLanewiseV2`).
@@ -1862,6 +1998,15 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
   | .simdGt ty, _ => execSimdLanewiseV2 .gt ty args dstTy
   | .simdGe ty, _ => execSimdLanewiseV2 .ge ty args dstTy
   | _, _ => .error .unsupported
+
+/-- Execute `CoreCallOp.neonLd1`. `arrayBody` has the meaning it has for
+`.ptrReadUnaligned`. -/
+noncomputable def execNeonLd1V2 (m : MemoryState) (ty : MirTy)
+    (args : List (MirTy × Val)) (dstTy : MirTy)
+    (arrayBody : Option Body := none) : Except FaultKind Val :=
+  match neonPtrCastV2 .shared ty args with
+  | none => .error .unsupported
+  | some xs => execCoreCallOp m (.ptrReadUnaligned .shared ty) xs dstTy arrayBody
 
 /-- Execute any `CoreCallOp` in Profile v2, threading updated `MemoryState`
 for memory-mutating core contracts (`CoreContracts`) while delegating
@@ -1906,6 +2051,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .maybeUninitAssumeInitRef _ | .maybeUninitAssumeInitMut _
   | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
   | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
+  | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _
+  | .neonShrU64 _ | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _
@@ -1961,6 +2108,16 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
   | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _ =>
     execCoreContractOpOutcome m op args dstTy
+  | .neonLd1 ty =>
+    match execNeonLd1V2 m ty args dstTy with
+    | .ok v => .ok v m
+    | .error k => .fault k
+  | .neonSt1 ty =>
+    match neonPtrCastV2 .mut ty args with
+    | none => .fault .unsupported
+    | some xs => execCoreContractOpOutcome m (.ptrWriteUnaligned ty) xs dstTy
+  -- Capture admits only a dead call to the detector. No answer is modeled.
+  | .neonDetect => .fault .unsupported
   | .maybeUninitWrite ty =>
     match args with
     | [(.ref .mut muTy, .ptr p), (valTy, v)] =>
@@ -2098,13 +2255,14 @@ noncomputable def execCoreCallOpWithVTablesOutcome (vtables : List VTableDesc)
   | _ => execCoreCallOpWithMemOutcome m op args dstTy
 
 /-- Dispatch a core call in its executing Profile v2 body. Only a shared
-unaligned load in `singleArrayAccessV2` may read marked bytes, and only as
-one integer or as a vector of integer lanes. The sole pointer comes from the
-validated integer-array reference. It covers exactly that array, with no
-intervening write or pointer escape. An ordinary read of those integers
-already observes the initialized byte payloads (`decodeValV2`,
-`initBytes?`). Regrouping them into one wider integer or into integer lanes
-observes the same bits. It neither exposes a pointer nor changes memory.
+unaligned load in `singleArrayAccessV2`, by `ptrReadUnaligned` or `neonLd1`,
+may read marked bytes, and only as one integer or as a vector of integer
+lanes. The sole pointer comes from the validated integer-array reference. It
+covers exactly that array, with no intervening write or pointer escape. An
+ordinary read of those integers already observes the initialized byte payloads
+(`decodeValV2`, `initBytes?`). Regrouping them into one wider integer or into
+integer lanes observes the same bits. It neither exposes a pointer nor changes
+memory.
 
 This is the runtime rule. At rust-lang/rust
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, Miri's provenance uses
@@ -2121,8 +2279,8 @@ vector, after checking initialization,
 >     return Ok(Scalar::from_uint(bits, range.size));
 > }"
 
-Any other `ptrReadUnaligned` lacks that typed source. The model encodes
-pointers as relative offsets (`encodeValV2`), so it refuses marked bytes.
+Any other such load lacks that typed source. The model encodes pointers as
+relative offsets (`encodeValV2`), so it refuses marked bytes.
 Place reads, even through a raw pointer, are not core calls. They decode the
 payloads of marked integers with `decodeValV2`. -/
 noncomputable def execCoreCallOpInBodyOutcome (body : Body) (m : MemoryState)
@@ -2131,6 +2289,10 @@ noncomputable def execCoreCallOpInBodyOutcome (body : Body) (m : MemoryState)
   match op with
   | .ptrReadUnaligned _ _ =>
     match execCoreCallOp m op args dstTy (some body) with
+    | .ok v => .ok v m
+    | .error k => .fault k
+  | .neonLd1 ty =>
+    match execNeonLd1V2 m ty args dstTy (some body) with
     | .ok v => .ok v m
     | .error k => .fault k
   | _ => execCoreCallOpWithVTablesOutcome body.vtables m op args dstTy
@@ -2217,6 +2379,8 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .maybeUninitAssumeInit _
   | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
   | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
+  | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _
+  | .neonShrU64 _ | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _

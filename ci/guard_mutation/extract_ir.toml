@@ -1158,3 +1158,528 @@ anchor = """
 replacement = """
             Self::Array { elem, .. } => elem.is_sized_no_ref(),"""
 unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_neon_transfer_store_bytes"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_transfer models no store of bytes"
+anchor = """
+    } else if mutability == Mutability::Shared && *vector == neon_ty(IntWidth::I8, 16, 4) {"""
+replacement = "    } else if *vector == neon_ty(IntWidth::I8, 16, 4) {"
+unit_test_name = "ir::tests::neon::neon_memory_calls_take_a_pointer_to_one_lane"
+
+[[guards]]
+guard_id = "extract_ir_neon_element_ptr_mutability"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature requires *const for a load and *mut for a store"
+anchor = """
+        matches!(arg, Ty::RawPtr { mutability, pointee } if *mutability == m
+            && neon_transfer"""
+replacement = """
+        matches!(arg, Ty::RawPtr { pointee, .. } if true
+            && neon_transfer"""
+unit_test_name = "ir::tests::neon::neon_memory_calls_take_a_pointer_to_one_lane"
+
+[[guards]]
+guard_id = "extract_ir_neon_ld1_result"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature requires the vector type as the result of a load"
+anchor = """
+            dst == ty && matches!(args, [p] if element_ptr(Mutability::Shared, p, ty))"""
+replacement = """
+            matches!(args, [p] if element_ptr(Mutability::Shared, p, ty))"""
+unit_test_name = "ir::tests::neon::neon_memory_calls_take_a_pointer_to_one_lane"
+
+[[guards]]
+guard_id = "extract_ir_neon_ld1_pointer"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature requires a pointer to one lane as the argument of a load"
+anchor = """
+            dst == ty && matches!(args, [p] if element_ptr(Mutability::Shared, p, ty))"""
+replacement = "            dst == ty && args.len() == 1"
+unit_test_name = "ir::tests::neon::neon_memory_calls_take_a_pointer_to_one_lane"
+
+[[guards]]
+guard_id = "extract_ir_neon_st1_result"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature requires the unit type as the result of a store"
+anchor = """
+            *dst == Ty::Unit
+                && matches!(args, [p, v] if element_ptr(Mutability::Mut, p, ty) && v == ty)"""
+replacement = """
+            matches!(args, [p, v] if element_ptr(Mutability::Mut, p, ty) && v == ty)"""
+unit_test_name = "ir::tests::neon::neon_memory_calls_take_a_pointer_to_one_lane"
+
+[[guards]]
+guard_id = "extract_ir_neon_st1_pointer"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature requires a pointer to one lane as the first argument of a store"
+anchor = """
+            *dst == Ty::Unit
+                && matches!(args, [p, v] if element_ptr(Mutability::Mut, p, ty) && v == ty)"""
+replacement = """
+            *dst == Ty::Unit && matches!(args, [_, v] if v == ty)"""
+unit_test_name = "ir::tests::neon::neon_memory_calls_take_a_pointer_to_one_lane"
+
+[[guards]]
+guard_id = "extract_ir_neon_st1_value"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature requires the vector type as the second argument of a store"
+anchor = """
+            *dst == Ty::Unit
+                && matches!(args, [p, v] if element_ptr(Mutability::Mut, p, ty) && v == ty)"""
+replacement = """
+            *dst == Ty::Unit
+                && matches!(args, [p, _] if element_ptr(Mutability::Mut, p, ty))"""
+unit_test_name = "ir::tests::neon::neon_memory_calls_take_a_pointer_to_one_lane"
+
+[[guards]]
+guard_id = "extract_ir_neon_reinterpret_u64_u8_result"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the result type of vreinterpretq_u64_u8"
+anchor = """
+CoreCallOp::NeonReinterpretU64U8 => *dst == u64x2 && args == [u8x16],"""
+replacement = "CoreCallOp::NeonReinterpretU64U8 => args == [u8x16],"
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_reinterpret_u64_u8_operands"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the operand types of vreinterpretq_u64_u8"
+anchor = """
+CoreCallOp::NeonReinterpretU64U8 => *dst == u64x2 && args == [u8x16],"""
+replacement = """
+CoreCallOp::NeonReinterpretU64U8 => *dst == u64x2 && args.len() == 1,"""
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_movn_u64_result"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the result type of vmovn_u64"
+anchor = "CoreCallOp::NeonMovnU64 => *dst == u32x2 && args == [u64x2],"
+replacement = "CoreCallOp::NeonMovnU64 => args == [u64x2],"
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_movn_u64_operands"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the operand types of vmovn_u64"
+anchor = "CoreCallOp::NeonMovnU64 => *dst == u32x2 && args == [u64x2],"
+replacement = "CoreCallOp::NeonMovnU64 => *dst == u32x2 && args.len() == 1,"
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_shrn_u64_result"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the result type of vshrn_n_u64"
+anchor = """
+            *dst == u32x2 && args == [u64x2] && (1..=32).contains(imm)"""
+replacement = "            args == [u64x2] && (1..=32).contains(imm)"
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_shrn_u64_operands"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the operand types of vshrn_n_u64"
+anchor = """
+            *dst == u32x2 && args == [u64x2] && (1..=32).contains(imm)"""
+replacement = """
+            *dst == u32x2 && args.len() == 1 && (1..=32).contains(imm)"""
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_shr_u64_result"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the result type of vshrq_n_u64"
+anchor = """
+            *dst == u64x2 && args == [u64x2] && (1..=64).contains(imm)"""
+replacement = "            args == [u64x2] && (1..=64).contains(imm)"
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_shr_u64_operands"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the operand types of vshrq_n_u64"
+anchor = """
+            *dst == u64x2 && args == [u64x2] && (1..=64).contains(imm)"""
+replacement = """
+            *dst == u64x2 && args.len() == 1 && (1..=64).contains(imm)"""
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_shl_u64_result"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the result type of vshlq_n_u64"
+anchor = """
+CoreCallOp::NeonShlU64 { imm } => *dst == u64x2 && args == [u64x2] && *imm <= 63,"""
+replacement = """
+CoreCallOp::NeonShlU64 { imm } => args == [u64x2] && *imm <= 63,"""
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_shl_u64_operands"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the operand types of vshlq_n_u64"
+anchor = """
+CoreCallOp::NeonShlU64 { imm } => *dst == u64x2 && args == [u64x2] && *imm <= 63,"""
+replacement = """
+CoreCallOp::NeonShlU64 { imm } => *dst == u64x2 && args.len() == 1 && *imm <= 63,"""
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_ext_u64_result"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the result type of vextq_u64"
+anchor = """
+            *dst == u64x2 && args == [u64x2.clone(), u64x2] && *imm <= 1"""
+replacement = "            args == [u64x2.clone(), u64x2] && *imm <= 1"
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_ext_u64_operands"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the operand types of vextq_u64"
+anchor = """
+            *dst == u64x2 && args == [u64x2.clone(), u64x2] && *imm <= 1"""
+replacement = "            *dst == u64x2 && args.len() == 2 && *imm <= 1"
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_mull_u32_result"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the result type of vmull_u32"
+anchor = """
+CoreCallOp::NeonMullU32 => *dst == u64x2 && args == [u32x2.clone(), u32x2],"""
+replacement = "CoreCallOp::NeonMullU32 => args == [u32x2.clone(), u32x2],"
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_mull_u32_operands"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the operand types of vmull_u32"
+anchor = """
+CoreCallOp::NeonMullU32 => *dst == u64x2 && args == [u32x2.clone(), u32x2],"""
+replacement = "CoreCallOp::NeonMullU32 => *dst == u64x2 && args.len() == 2,"
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_mlal_u32_result"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the result type of vmlal_u32"
+anchor = """
+CoreCallOp::NeonMlalU32 => *dst == u64x2 && args == [u64x2, u32x2.clone(), u32x2],"""
+replacement = """
+CoreCallOp::NeonMlalU32 => args == [u64x2, u32x2.clone(), u32x2],"""
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_mlal_u32_operands"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature checks the operand types of vmlal_u32"
+anchor = """
+CoreCallOp::NeonMlalU32 => *dst == u64x2 && args == [u64x2, u32x2.clone(), u32x2],"""
+replacement = "CoreCallOp::NeonMlalU32 => *dst == u64x2 && args.len() == 3,"
+unit_test_name = "ir::tests::neon::neon_register_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_neon_shrn_min"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature requires an immediate of vshrn_n_u64 of at least 1"
+anchor = "(1..=32).contains(imm)"
+replacement = "(0..=32).contains(imm)"
+unit_test_name = "ir::tests::neon::neon_immediates_stay_in_the_range_of_the_intrinsic"
+
+[[guards]]
+guard_id = "extract_ir_neon_shrn_max"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature requires an immediate of vshrn_n_u64 of at most 32"
+anchor = "(1..=32).contains(imm)"
+replacement = "(1..=33).contains(imm)"
+unit_test_name = "ir::tests::neon::neon_immediates_stay_in_the_range_of_the_intrinsic"
+
+[[guards]]
+guard_id = "extract_ir_neon_shr_min"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature requires an immediate of vshrq_n_u64 of at least 1"
+anchor = "(1..=64).contains(imm)"
+replacement = "(0..=64).contains(imm)"
+unit_test_name = "ir::tests::neon::neon_immediates_stay_in_the_range_of_the_intrinsic"
+
+[[guards]]
+guard_id = "extract_ir_neon_shr_max"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature requires an immediate of vshrq_n_u64 of at most 64"
+anchor = "(1..=64).contains(imm)"
+replacement = "(1..=65).contains(imm)"
+unit_test_name = "ir::tests::neon::neon_immediates_stay_in_the_range_of_the_intrinsic"
+
+[[guards]]
+guard_id = "extract_ir_neon_shl_max"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature requires an immediate of vshlq_n_u64 of at most 63"
+anchor = "*imm <= 63"
+replacement = "*imm <= 64"
+unit_test_name = "ir::tests::neon::neon_immediates_stay_in_the_range_of_the_intrinsic"
+
+[[guards]]
+guard_id = "extract_ir_neon_ext_max"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "neon_signature requires an immediate of vextq_u64 of at most 1"
+anchor = "args == [u64x2.clone(), u64x2] && *imm <= 1"
+replacement = "args == [u64x2.clone(), u64x2] && *imm <= 2"
+unit_test_name = "ir::tests::neon::neon_immediates_stay_in_the_range_of_the_intrinsic"
+
+[[guards]]
+guard_id = "extract_ir_neon_detect_arguments"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "the NEON detector takes no argument"
+anchor = """
+                        (CoreCallOp::NeonDetect, []) if dst_ty == Ty::Bool => {}"""
+replacement = """
+                        (CoreCallOp::NeonDetect, _) if dst_ty == Ty::Bool => {}"""
+unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
+
+[[guards]]
+guard_id = "extract_ir_neon_detect_result"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "the NEON detector returns a bool"
+anchor = """
+                        (CoreCallOp::NeonDetect, []) if dst_ty == Ty::Bool => {}"""
+replacement = "                        (CoreCallOp::NeonDetect, []) => {}"
+unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
+
+[[guards]]
+guard_id = "extract_ir_neon_detect_dead"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "a NEON detector call must be dead code"
+anchor = """
+CoreCallOp::NeonDetect if !is_dead_detector(blocks, block) => {"""
+replacement = """
+CoreCallOp::NeonDetect if false && !is_dead_detector(blocks, block) => {"""
+unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
+
+[[guards]]
+guard_id = "extract_ir_dead_cfg_arm_entry"
+target_file = "trusted/rustc-capture/src/ir/serialize.rs"
+mode = "unit"
+description = "dead_cfg_arm refuses the first block, which always runs"
+anchor = """
+    if id == 0 || !blocks.iter().any(|bb| reaches(&bb.terminator, id)) {"""
+replacement = """
+    if !blocks.iter().any(|bb| reaches(&bb.terminator, id)) {"""
+unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
+
+[[guards]]
+guard_id = "extract_ir_dead_cfg_arm_no_edge"
+target_file = "trusted/rustc-capture/src/ir/serialize.rs"
+mode = "unit"
+description = "dead_cfg_arm refuses a block without an incoming edge"
+anchor = """
+    if id == 0 || !blocks.iter().any(|bb| reaches(&bb.terminator, id)) {"""
+replacement = "    if id == 0 {"
+unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
+
+[[guards]]
+guard_id = "extract_ir_dead_cfg_arm_edge"
+target_file = "trusted/rustc-capture/src/ir/serialize.rs"
+mode = "unit"
+description = "dead_cfg_arm requires the edge that the literal rules out"
+anchor = """
+                && *(if cfg { no } else { otherwise }) == id)"""
+replacement = "                && (*no == id || *otherwise == id))"
+unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
+
+[[guards]]
+guard_id = "extract_ir_dead_cfg_arm_both_edges"
+target_file = "trusted/rustc-capture/src/ir/serialize.rs"
+mode = "unit"
+description = "dead_cfg_arm refuses a switch whose two edges lead to the block"
+anchor = """
+if matches!(&targets[..], [(0, no)] if no != otherwise
+"""
+replacement = """
+if matches!(&targets[..], [(0, no)] if true
+"""
+unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
+
+[[guards]]
+guard_id = "extract_ir_dead_cfg_arm_literal"
+target_file = "trusted/rustc-capture/src/ir/serialize.rs"
+mode = "unit"
+description = "dead_cfg_arm requires a literal of the given value"
+anchor = "    }) if *dest == local && *bits == u128::from(value))"
+replacement = "    }) if *dest == local && *bits <= 1)"
+unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
+
+[[guards]]
+guard_id = "extract_ir_dead_cfg_arm_switch_local"
+target_file = "trusted/rustc-capture/src/ir/serialize.rs"
+mode = "unit"
+description = "dead_cfg_arm requires the literal in the local of the switch"
+anchor = "    }) if *dest == local && *bits == u128::from(value))"
+replacement = "    }) if *bits == u128::from(value))"
+unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
+
+[[guards]]
+guard_id = "extract_ir_array_access_neon_transfer"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "single_array_access requires the array that the NEON call transfers"
+anchor = """
+        || (cast.is_none() && neon_transfer(m, value) != Some(((**elem).clone(), *len)))
+"""
+replacement = ""
+unit_test_name = "ir::tests::neon::neon_array_access_has_one_form"
+
+[[guards]]
+guard_id = "extract_ir_array_access_locals"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "single_array_access requires the exact temporaries"
+anchor = """
+    if locals[arg_count + 1..] != temps || blocks.iter().any(|bb| bb.cleanup) {"""
+replacement = "    if blocks.iter().any(|bb| bb.cleanup) {"
+unit_test_name = "ir::tests::neon::neon_array_access_has_one_form"
+
+[[guards]]
+guard_id = "extract_ir_array_access_cleanup"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "single_array_access refuses cleanup blocks"
+anchor = """
+    if locals[arg_count + 1..] != temps || blocks.iter().any(|bb| bb.cleanup) {"""
+replacement = "    if locals[arg_count + 1..] != temps {"
+unit_test_name = "ir::tests::neon::neon_array_access_has_one_form"
+
+[[guards]]
+guard_id = "extract_ir_array_access_borrow"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "single_array_access requires the element pointer from as_ptr or as_mut_ptr of the slice"
+anchor = """
+    ) || borrow.terminator != call(source, vec![moved(q + 1)], q, 1)"""
+replacement = """
+    ) || (borrow.terminator != call(source, vec![moved(q + 1)], q, 1) && false)"""
+unit_test_name = "ir::tests::neon::neon_array_access_has_one_form"
+
+[[guards]]
+guard_id = "extract_ir_array_access_end_statements"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "single_array_access requires a last block without statements"
+anchor = """
+        || !stmts_match(end, &[])
+        || end.terminator != Terminator::Ret
+"""
+replacement = """
+        || end.terminator != Terminator::Ret
+"""
+unit_test_name = "ir::tests::neon::neon_array_access_has_one_form"
+
+[[guards]]
+guard_id = "extract_ir_array_access_return"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "single_array_access requires a return right after the access"
+anchor = """
+        || !stmts_match(end, &[])
+        || end.terminator != Terminator::Ret
+"""
+replacement = """
+        || !stmts_match(end, &[])
+"""
+unit_test_name = "ir::tests::neon::neon_array_access_has_one_form"
+
+[[guards]]
+guard_id = "extract_ir_array_access_load_statements"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "single_array_access requires a load block without statements"
+anchor = """
+            stmts_match(access, &[]) && access.terminator == call(read, vec![moved(p)], 0, last)"""
+replacement = """
+            access.terminator == call(read, vec![moved(p)], 0, last)"""
+unit_test_name = "ir::tests::neon::neon_array_access_has_one_form"
+
+[[guards]]
+guard_id = "extract_ir_array_access_load"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "single_array_access requires the load of the whole array into the return place"
+anchor = """
+            stmts_match(access, &[]) && access.terminator == call(read, vec![moved(p)], 0, last)"""
+replacement = """
+            let _ = read;
+            stmts_match(access, &[])"""
+unit_test_name = "ir::tests::neon::neon_array_access_has_one_form"
+
+[[guards]]
+guard_id = "extract_ir_array_access_store"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "single_array_access requires the store of the copied parameter"
+anchor = """
+            ) && access.terminator == call(write, vec![moved(p), moved(q + 3)], 0, last)"""
+replacement = """
+            ) || access.terminator == call(write, vec![moved(p), moved(q + 3)], 0, last)"""
+unit_test_name = "ir::tests::neon::neon_array_access_has_one_form"
+
+[[guards]]
+guard_id = "extract_ir_neon_ld1_move_disjoint"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body::try_new enforces check_move_definitely_disjoint on CoreCallOp::NeonLd1"
+anchor = """
+                        | CoreCallOp::NeonLd1 { .. }
+                        | CoreCallOp::NeonSt1 { .. }
+"""
+replacement = """
+                        | CoreCallOp::NeonSt1 { .. }
+"""
+unit_test_name = "ir::tests::neon::neon_memory_calls_enforce_move_definitely_disjoint"
+
+[[guards]]
+guard_id = "extract_ir_neon_st1_move_disjoint"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body::try_new enforces check_move_definitely_disjoint on CoreCallOp::NeonSt1"
+anchor = """
+                        | CoreCallOp::NeonLd1 { .. }
+                        | CoreCallOp::NeonSt1 { .. }
+"""
+replacement = """
+                        | CoreCallOp::NeonLd1 { .. }
+"""
+unit_test_name = "ir::tests::neon::neon_memory_calls_enforce_move_definitely_disjoint"

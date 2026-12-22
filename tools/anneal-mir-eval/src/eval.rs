@@ -1982,6 +1982,8 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::PtrIsAligned { .. }
         | CoreCallOp::PtrReadUnaligned { .. }
         | CoreCallOp::PtrWriteUnaligned { .. }
+        | CoreCallOp::NeonLd1 { .. }
+        | CoreCallOp::NeonSt1 { .. }
         | CoreCallOp::PtrCopyNonoverlapping { .. }
         | CoreCallOp::PtrCopyFromNonoverlapping { .. }
         | CoreCallOp::PtrCast { .. }
@@ -6034,8 +6036,33 @@ fn exec_core_call_op(
             | CoreCallOp::PtrCast { .. },
             _,
         ) => values_v2::exec_value_op_v2(mem, op, args, dst_ty, endian),
+        (CoreCallOp::NeonDetect, _) => {
+            Err(FaultDetail::unsupported("a NEON detector call has no modeled answer"))
+        }
+        // The load and store are unaligned ones through the cast pointer, as
+        // in `Trusted.MirSemantics.neonPtrCastV2`.
+        (CoreCallOp::NeonLd1 { ty }, [ptr]) => {
+            let read =
+                CoreCallOp::PtrReadUnaligned { mutability: Mutability::Shared, ty: ty.clone() };
+            let args = [simd_v2::neon_ptr_cast(Mutability::Shared, ty, ptr)?];
+            exec_core_call_op(mem, moved, body, &read, &args, dst_ty, config)
+        }
+        (CoreCallOp::NeonSt1 { ty }, [ptr, val]) => {
+            let write = CoreCallOp::PtrWriteUnaligned { ty: ty.clone() };
+            let args = [simd_v2::neon_ptr_cast(Mutability::Mut, ty, ptr)?, val.clone()];
+            exec_core_call_op(mem, moved, body, &write, &args, dst_ty, config)
+        }
         (
-            CoreCallOp::SimdAdd { .. }
+            CoreCallOp::SimdSplat { .. }
+            | CoreCallOp::NeonReinterpretU64U8
+            | CoreCallOp::NeonMovnU64
+            | CoreCallOp::NeonShrnU64 { .. }
+            | CoreCallOp::NeonExtU64 { .. }
+            | CoreCallOp::NeonShrU64 { .. }
+            | CoreCallOp::NeonShlU64 { .. }
+            | CoreCallOp::NeonMullU32
+            | CoreCallOp::NeonMlalU32
+            | CoreCallOp::SimdAdd { .. }
             | CoreCallOp::SimdSub { .. }
             | CoreCallOp::SimdMul { .. }
             | CoreCallOp::SimdAnd { .. }
@@ -6306,7 +6333,8 @@ fn exec_core_call_op(
             };
             // The one provenance strip that Lean admits: a read of an integer
             // or of integer lanes in a body that accesses a single array
-            // (`ptrReadUnaligned`'s `integerArrayRead`).
+            // (`integerArrayRead` of `ptrReadUnaligned`, `arrayBody` of
+            // `neonLd1`).
             let strips_provenance = || {
                 *mutability == Mutability::Shared
                     && (matches!(ty, Ty::Int(_)) || simd_int_elem(ty).is_some())

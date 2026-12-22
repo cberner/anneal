@@ -201,6 +201,128 @@ theorem int_transfers_verified (specs : SpecsV2) :
     Unaligned.store_bits_verified (name := "store") (feature := .baseline)
       (w := .i8) (k := 8) specs (.int .i64 false) rfl rfl rfl rfl⟩
 
+/-! ## NEON helpers -/
+
+noncomputable abbrev u8x16 := MirTy.simd (.int .i8 false) 16 4
+
+noncomputable abbrev u64x2 := MirTy.simd (.int .i64 false) 2 4
+
+noncomputable abbrev neonBytes :=
+  Unaligned.neonTransfer "load" .shared .i8 16 u8x16
+
+noncomputable abbrev neonWords :=
+  Unaligned.neonTransfer "load" .shared .i64 2 u64x2
+
+noncomputable abbrev neonStore :=
+  Unaligned.neonTransfer "store" .mut .i64 2 u64x2
+
+@[expose] noncomputable def neonProgram (m : Mutability) (b : Body) :
+    Program :=
+  { (program m) with bodies := [b], target := .aarch64UnknownLinuxGnu }
+
+/-- Marked bytes in front of the array, one or eight of them so that the
+reference to `[u8; 16]` or `[u64; 2]` has the least alignment it needs. The
+array ends with `last`, at the end of the allocation. -/
+@[expose] def neonSource (words : Bool) (last : AllocByte) : Allocation :=
+  { allocId := 1, alignLog2 := if words then 3 else 0, mutability := .mut
+    bytes := List.replicate (if words then 8 else 1) (.init 31 (some 1)) ++
+      .init 3 none :: (List.replicate 14 (.init 0 none) ++ [last]) }
+
+@[expose] noncomputable def wordPtr : Val := .ptr ⟨some 1, 8, .isize⟩
+
+@[expose] noncomputable def neonU64s (x y : BitVec 128) : Val :=
+  .array [.scalar ⟨.i64, false, x⟩, .scalar ⟨.i64, false, y⟩]
+
+/-- Both loads read 16 bytes up to the boundary. The first byte is the low byte
+of the first lane. Marks do not matter, and they stay in caller memory. -/
+theorem neon_load_boundary :
+    let cm := fun words : Bool =>
+      CallerMemory.mk [neonSource words (.init 7 (some 1))]
+    let u8 := fun x => Val.scalar ⟨.i8, false, x⟩
+    let bytes := Val.array (u8 3 :: (List.replicate 14 (u8 0) ++ [u8 7]))
+    ValidEntryArgsV2 neonBytes ⟨[ptr], cm false⟩ ∧
+      ValidEntryArgsV2 neonWords ⟨[wordPtr], cm true⟩ ∧
+      execProgV2 (neonProgram .shared neonBytes) 20 ⟨[ptr], cm false⟩
+        (fun o => o = .returned ⟨bytes, cm false⟩) ∧
+      execProgV2 (neonProgram .shared neonWords) 20 ⟨[wordPtr], cm true⟩
+        (fun o => o =
+          .returned ⟨neonU64s 3 0x0700000000000000, cm true⟩) :=
+  ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl⟩
+
+/-- The store writes the first lane first, lowest byte first. It replaces a
+marked byte, and keeps the bytes in front of the array. -/
+theorem neon_store_boundary :
+    let q : Query :=
+      ⟨[wordPtr, neonU64s 0x0807060504030201 0x100f0e0d0c0b0a09],
+        ⟨[neonSource true (.init 7 (some 1))]⟩⟩
+    let out : Allocation := { neonSource true .uninit with
+      bytes := List.replicate 8 (.init 31 (some 1)) ++ Unaligned.plain
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] }
+    ValidEntryArgsV2 neonStore q ∧
+      execProgV2 (neonProgram .mut neonStore) 24 q
+        (fun o => o = .returned ⟨.unit, ⟨[out]⟩⟩) :=
+  ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+
+/-- One NEON load, from a `*const u8` or a `*const u64`. -/
+@[expose] noncomputable def neonAt (body : Body) (a : Allocation) (v : Val)
+    (w : IntWidth) (word : MirTy) :=
+  execCoreCallOpInBodyOutcome body (entryMemoryWithCaller ⟨[a]⟩)
+    (.neonLd1 word) [(.rawPtr .shared (.int w false), v)] word
+
+/-- An uninitialized byte, a short or dead allocation, and a pointer without
+an allocation are undefined, as for the other loads. The load itself needs no
+alignment. -/
+theorem neon_load_invalid :
+    let a := neonSource false (.init 7 (some 1))
+    let v := neonU64s 3 0x0700000000000000
+    neonAt neonWords a ptr .i64 u64x2 =
+      .ok v (entryMemoryWithCaller ⟨[a]⟩) ∧
+    neonAt neonWords (neonSource false .uninit) ptr .i64 u64x2 =
+      .fault .undefined ∧
+    neonAt neonWords { a with bytes := a.bytes.take 16 } ptr .i64 u64x2 =
+      .fault .undefined ∧
+    neonAt neonWords { a with live := false } ptr .i64 u64x2 =
+      .fault .undefined ∧
+    neonAt neonWords a (.ptr ⟨none, 0, .isize⟩) .i64 u64x2 =
+      .fault .undefined ∧
+    neonAt neonWords a (.ptr ⟨some 2, 1, .isize⟩) .i64 u64x2 =
+      .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A competing access breaks the derivation from the array. Then a marked
+byte refuses the load. The element type must fit the vector. -/
+theorem neon_load_requires_array :
+    let a := neonSource false (.init 7 (some 1))
+    let other := Unaligned.neonTransfer "load" .shared .i64 2 u64x2
+      [.assign ⟨1, []⟩ (.use (.copy ⟨1, []⟩))]
+    let short := Unaligned.neonTransfer "load" .shared .i64 1 u64x2
+    singleArrayAccessV2 neonWords = true ∧
+    singleArrayAccessV2 other = false ∧
+    singleArrayAccessV2 short = false ∧
+    neonAt other a ptr .i64 u64x2 = .fault .unsupported ∧
+    neonAt neonWords a ptr .i8 u64x2 = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The same bodies are refused for the x86-64 target. -/
+theorem neon_requires_aarch64 :
+    let x86 := { neonProgram .shared neonWords with
+      target := .x86_64UnknownLinuxGnu }
+    BodyStaticAdmittedV2 (neonProgram .shared neonWords) neonWords = true ∧
+      BodyStaticAdmittedV2 x86 neonWords = false :=
+  ⟨rfl, rfl⟩
+
+/-- Per-body verification of the three helpers. -/
+theorem neon_transfers_verified (specs : SpecsV2) :
+    BodyVerifiedWithCallSafetyV2 (neonProgram .shared neonBytes)
+        0 neonBytes specs ∧
+      BodyVerifiedWithCallSafetyV2 (neonProgram .shared neonWords)
+        0 neonWords specs ∧
+      BodyVerifiedWithCallSafetyV2 (neonProgram .mut neonStore)
+        0 neonStore specs :=
+  ⟨Unaligned.neon_load_verified specs .bytes rfl rfl,
+    Unaligned.neon_load_verified specs (.words .shared) rfl rfl,
+    Unaligned.neon_store_verified specs rfl rfl⟩
+
 end Anneal.MirWp.ArrayAccess
 
 end

@@ -461,6 +461,9 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .simdSplat _ | .simdFromArray _ | .simdToArray _
   | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
   | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
+  | .neonDetect | .neonLd1 _ | .neonSt1 _ | .neonReinterpretU64U8
+  | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _ | .neonShrU64 _
+  | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _
@@ -720,6 +723,9 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .simdSplat _ | .simdFromArray _ | .simdToArray _
   | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
   | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
+  | .neonDetect | .neonLd1 _ | .neonSt1 _ | .neonReinterpretU64U8
+  | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _ | .neonShrU64 _
+  | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _

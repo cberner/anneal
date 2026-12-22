@@ -1237,6 +1237,9 @@ pub enum CoreCallOp {
     X86Detect {
         avx512f: bool,
     },
+    /// The detector behind `is_aarch64_feature_detected!("neon")`. The capture
+    /// has it only in dead code, so a run that reaches it is `Unsupported`.
+    NeonDetect,
     SliceLen,
     SliceGetUncheckedRangeTo,
     SliceGetUncheckedRangeFrom,
@@ -1380,7 +1383,7 @@ pub enum CoreCallOp {
     MemZeroed {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_splat` / `Simd::splat`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_splat` / `Simd::splat`.
     SimdSplat {
         ty: Ty,
     },
@@ -1419,6 +1422,39 @@ pub enum CoreCallOp {
         ty: Ty,
         imm: usize,
     },
+    /// `vld1q_u8` or `vld1q_u64`: load a vector through a pointer to a lane.
+    NeonLd1 {
+        ty: Ty,
+    },
+    /// `vst1q_u64`: store a vector through a pointer to a lane.
+    NeonSt1 {
+        ty: Ty,
+    },
+    /// `vreinterpretq_u64_u8`.
+    #[serde(rename = "neon_reinterpret_u64_u8")]
+    NeonReinterpretU64U8,
+    /// `vmovn_u64`: the low half of each lane.
+    NeonMovnU64,
+    /// `vshrn_n_u64`: the low half of each lane after a right shift.
+    NeonShrnU64 {
+        imm: usize,
+    },
+    /// `vextq_u64`: two lanes from lane `imm` on of both vectors in a row.
+    NeonExtU64 {
+        imm: usize,
+    },
+    /// `vshrq_n_u64`: logical right shift, zeroing for a count of 64.
+    NeonShrU64 {
+        imm: usize,
+    },
+    /// `vshlq_n_u64`: left shift.
+    NeonShlU64 {
+        imm: usize,
+    },
+    /// `vmull_u32`: full product of each lane.
+    NeonMullU32,
+    /// `vmlal_u32`: add the full product of each lane to the first vector.
+    NeonMlalU32,
     /// `core::intrinsics::simd::simd_add`.
     SimdAdd {
         ty: Ty,
@@ -2113,8 +2149,8 @@ pub struct Body {
     pub arg_count: usize,
     #[serde(default)]
     pub is_unsafe: bool,
-    /// `#[target_feature]` requirement of the function itself; `None` means
-    /// that it declares none.
+    /// `#[target_feature]` requirement of the function itself. `None` means
+    /// that it declares none, or only `neon`, which every aarch64 function has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_feature: Option<X86Requirement>,
     pub local_tys: Vec<Ty>,

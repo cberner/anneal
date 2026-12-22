@@ -329,3 +329,72 @@ pub fn selected(p: core::ptr::NonNull<[u8; 2]>) -> core::ptr::NonNull<[u8]> {
 }
 """
 expected_baseline_diagnostic = "only `NonNull::new_unchecked` and `NonNull::cast` may produce a NonNull"
+
+[[guards]]
+guard_id = "extract_neon_session_arch"
+target_file = "trusted/rustc-capture/src/mir_shared.rs"
+mode = "unit"
+description = "check_neon_target requires an aarch64 target"
+anchor = """
+    if *arch != rustc_target::spec::Arch::AArch64 || endian != Endian::Little || !neon {"""
+replacement = "    if endian != Endian::Little || !neon {"
+unit_test_name = "extract::tests::neon_needs_a_little_endian_aarch64_session_that_enables_it"
+
+[[guards]]
+guard_id = "extract_neon_session_endian"
+target_file = "trusted/rustc-capture/src/mir_shared.rs"
+mode = "unit"
+description = "check_neon_target requires a little-endian target"
+anchor = """
+    if *arch != rustc_target::spec::Arch::AArch64 || endian != Endian::Little || !neon {"""
+replacement = "    if *arch != rustc_target::spec::Arch::AArch64 || !neon {"
+unit_test_name = "extract::tests::neon_needs_a_little_endian_aarch64_session_that_enables_it"
+
+[[guards]]
+guard_id = "extract_neon_session_feature"
+target_file = "trusted/rustc-capture/src/mir_shared.rs"
+mode = "unit"
+description = "check_neon_target requires a session that enables neon"
+anchor = """
+    if *arch != rustc_target::spec::Arch::AArch64 || endian != Endian::Little || !neon {"""
+replacement = """
+    if *arch != rustc_target::spec::Arch::AArch64 || endian != Endian::Little {"""
+unit_test_name = "extract::tests::neon_needs_a_little_endian_aarch64_session_that_enables_it"
+
+[[guards]]
+guard_id = "extract_neon_features_none"
+target_file = "trusted/rustc-capture/src/mir_shared.rs"
+mode = "unit"
+description = "enables_only_neon refuses a function without an explicit feature"
+anchor = """
+    roots.peek().is_some() && roots.all(|root| root == (TargetFeatureKind::Enabled, "neon"))"""
+replacement = """
+    roots.all(|root| root == (TargetFeatureKind::Enabled, "neon"))"""
+unit_test_name = "extract::tests::aarch64_functions_may_enable_only_neon"
+
+[[guards]]
+guard_id = "extract_neon_features_other"
+target_file = "trusted/rustc-capture/src/mir_shared.rs"
+mode = "unit"
+description = "enables_only_neon refuses every explicit feature but neon"
+anchor = """
+    roots.peek().is_some() && roots.all(|root| root == (TargetFeatureKind::Enabled, "neon"))"""
+replacement = """
+    roots.peek().is_some() && roots.any(|root| root == (TargetFeatureKind::Enabled, "neon"))"""
+unit_test_name = "extract::tests::aarch64_functions_may_enable_only_neon"
+
+[[guards]]
+guard_id = "capture_aarch64_target_feature_other"
+target_file = "trusted/rustc-capture/src/mir_shared.rs"
+mode = "capture"
+description = "x86_requirement refuses an aarch64 function that enables a feature other than neon"
+anchor = """
+        if !enables_only_neon(attrs.target_features.iter().map(|f| (f.kind, f.name.as_str()))) {"""
+replacement = """
+        if false && !enables_only_neon(attrs.target_features.iter().map(|f| (f.kind, f.name.as_str()))) {"""
+target = "aarch64-unknown-linux-gnu"
+negative_source = """
+#[target_feature(enable = "sve")]
+pub fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "target-feature entry obligations are unsupported"

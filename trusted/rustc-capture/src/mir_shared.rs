@@ -32,7 +32,9 @@ use rustc_hir::{
     intravisit,
 };
 use rustc_middle::{
-    middle::codegen_fn_attrs::{CodegenFnAttrFlags, CodegenFnAttrs, SanitizerFnAttrs},
+    middle::codegen_fn_attrs::{
+        CodegenFnAttrFlags, CodegenFnAttrs, SanitizerFnAttrs, TargetFeatureKind,
+    },
     mir,
     mir::interpret::{AllocRange, Allocation, GlobalAlloc, Provenance},
     ty::{self, TyCtxt, TypeFoldable, TypeSuperFoldable, TypingEnv},
@@ -816,14 +818,24 @@ const ADMITTED_CODEGEN_FLAGS: CodegenFnAttrFlags = CodegenFnAttrFlags::COLD;
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L82-L87
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L115-L131
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/target_features.rs#L451
+///
+/// On aarch64 only `neon` is admitted. The target has it for every function
+/// ([`check_neon_session`]), so `#[target_feature(enable = "neon")]` adds no
+/// requirement on callers, and none is returned.
 pub(crate) fn x86_requirement(
     tcx: TyCtxt<'_>,
     def: DefId,
 ) -> Result<Option<ir::X86Requirement>> {
-    use rustc_middle::middle::codegen_fn_attrs::TargetFeatureKind;
     use ir::X86Requirement::{Avx2, Avx512f};
     let attrs = tcx.codegen_fn_attrs(def);
     if attrs.target_features.is_empty() && !attrs.safe_target_features {
+        return Ok(None);
+    }
+    if tcx.sess.target.arch == rustc_target::spec::Arch::AArch64 {
+        check_neon_session(tcx)?;
+        if !enables_only_neon(attrs.target_features.iter().map(|f| (f.kind, f.name.as_str()))) {
+            return Err("target-feature entry obligations are unsupported".into());
+        }
         return Ok(None);
     }
     let mut root = None;
@@ -839,6 +851,40 @@ pub(crate) fn x86_requirement(
         return Err("target-feature entry obligations are unsupported".into());
     }
     Ok(root)
+}
+
+/// Whether the explicit features of an aarch64 function are `neon` alone.
+pub(crate) fn enables_only_neon<'a>(
+    features: impl Iterator<Item = (TargetFeatureKind, &'a str)>,
+) -> bool {
+    let mut roots = features.filter(|(kind, _)| *kind != TargetFeatureKind::Implied).peekable();
+    roots.peek().is_some() && roots.all(|root| root == (TargetFeatureKind::Enabled, "neon"))
+}
+
+/// Require a little-endian aarch64 session in which every function may use
+/// NEON. `aarch64-unknown-linux-gnu` is one: "Everything else is assumed to
+/// use a hardfloat ABI. neon and fp-armv8 must be enabled."
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/target_features.rs#L1228-L1232
+/// `unstable_target_features` is the set "used by rustc internally to
+/// determine which target features are truly available".
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/target_features.rs#L230-L377
+pub(crate) fn check_neon_session(tcx: TyCtxt<'_>) -> Result<()> {
+    let sess = tcx.sess;
+    let neon = sess.unstable_target_features.iter().any(|f| f.as_str() == "neon");
+    check_neon_target(&sess.target.arch, sess.target.endian, neon)
+}
+
+/// The condition of [`check_neon_session`]. `neon` says whether the session
+/// enables the feature.
+pub(crate) fn check_neon_target(
+    arch: &rustc_target::spec::Arch,
+    endian: Endian,
+    neon: bool,
+) -> Result<()> {
+    if *arch != rustc_target::spec::Arch::AArch64 || endian != Endian::Little || !neon {
+        return Err("NEON requires a little-endian aarch64 target that enables it".into());
+    }
+    Ok(())
 }
 
 /// Refuse code-generation attributes whose effect the model does not state.

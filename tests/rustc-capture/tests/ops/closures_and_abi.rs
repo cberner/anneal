@@ -1329,3 +1329,150 @@ fn dispatch_requires_the_correct_detector_on_every_path() {
         fixture.assert_no_capture_artifacts();
     }
 }
+
+#[test]
+fn compile_time_dispatch_binds_cfg_and_entry_requirements() {
+    let source = br#"
+        #![no_std]
+        #[target_feature(enable = "avx2")]
+        fn narrow(x: u64) -> u64 { x }
+        #[target_feature(enable = "avx512f")]
+        fn wide(x: u64) -> u64 { x }
+
+        pub fn selected(x: u64) -> u64 {
+            if cfg!(target_feature = "avx512f") {
+                return unsafe { wide(x) };
+            }
+            if cfg!(target_feature = "avx2") {
+                return unsafe { narrow(x) };
+            }
+            x
+        }
+    "#;
+    for (profile, minimum, bits) in [
+        ("baseline", None, ["0", "0"]),
+        ("+avx2", Some("avx2"), ["0", "1"]),
+        ("+avx512f", Some("avx512f"), ["1", "1"]),
+    ] {
+        let cap = Capture::new(source);
+        let output = cap
+            .command()
+            .arg("--scope=crate")
+            .arg(format!("--target-feature={profile}"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{} {}", stdout(&output), stderr(&output));
+        let manifest = cap.manifest();
+        let config = &manifest["configuration"];
+        assert_eq!(config["target_feature"], profile);
+        assert_eq!(status(&output)["target_feature"], profile);
+        assert_eq!(status(&output)["target_features"], config["target_features"]);
+        let features = config["target_features"].as_array().unwrap();
+        assert!(features.iter().any(|f| f == "sse2"));
+        assert_eq!(features.iter().any(|f| f == "avx2"), bits[1] == "1");
+        assert_eq!(features.iter().any(|f| f == "avx512f"), bits[0] == "1");
+
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let body = |name: &str| {
+            bodies.iter().find(|b| b["identity"].as_str().unwrap().ends_with(name)).unwrap()
+        };
+        let entry = body("selected");
+        assert_eq!(entry["target_feature"].as_str(), minimum);
+        assert_eq!(body("wide")["target_feature"], "avx512f");
+        let narrow = if profile == "+avx512f" { "avx512f" } else { "avx2" };
+        assert_eq!(body("narrow")["target_feature"], narrow);
+        let constants: Vec<_> = entry["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|bb| bb["statements"].as_array().unwrap())
+            .map(|stmt| &stmt["value"]["operand"])
+            .filter(|op| op["ty"]["kind"] == "bool")
+            .map(|op| op["lit"]["bits"].as_str().unwrap())
+            .collect();
+        assert_eq!(constants, bits);
+        let lean = cap.lean_source();
+        assert!(!lean.contains("x86Detect"));
+        assert_eq!(
+            lean.matches("targetFeature := .avx512f").count(),
+            if profile == "+avx512f" { 3 } else { 1 }
+        );
+    }
+}
+
+#[test]
+fn compile_time_features_cannot_authorize_stronger_calls() {
+    let source = br#"
+        #[target_feature(enable = "avx512f")]
+        fn wide() {}
+        pub fn selected() { unsafe { wide() } }
+    "#;
+    for profile in ["+avx2", "+avx2,+avx512f", "+fma"] {
+        let cap = Capture::new(source);
+        let output = cap
+            .command()
+            .arg("--scope=crate")
+            .arg(format!("--target-feature={profile}"))
+            .output()
+            .unwrap();
+        if profile == "+avx2" {
+            assert_eq!(output.status.code(), Some(1));
+            assert!(stdout(&output).contains("does not establish target-feature"));
+        } else {
+            assert_eq!(output.status.code(), Some(2));
+            assert!(stdout(&output).contains("invalid value"));
+        }
+        cap.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn target_feature_cfg_cannot_forge_codegen_support() {
+    let cap = Capture::new(
+        br#"
+        #![allow(explicit_builtin_cfgs_in_flags)]
+        pub fn selected() -> bool { cfg!(target_feature = "avx512f") }
+    "#,
+    );
+    let output = cap
+        .command()
+        .args(["--scope=crate", "--target-feature=+avx2", "--cfg=target_feature=\"avx512f\""])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stdout(&output).contains("session target features disagree"), "{output:?}");
+    cap.assert_no_capture_artifacts();
+}
+
+#[test]
+fn x86_build_features_require_an_x86_target() {
+    let cap = Capture::new(b"pub fn selected() {}");
+    let output = cap
+        .command_for_target(&sysroot(), "session", true, "aarch64-unknown-linux-gnu")
+        .args(["--scope=crate", "--target-feature=+avx2"])
+        .output()
+        .unwrap();
+    assert_refused("wrong architecture", &cap, &output, "--target-feature requires x86_64");
+}
+
+#[test]
+fn build_feature_covers_matching_intrinsic_without_function_attribute() {
+    for flag in ["baseline", "+avx2", "+avx512f"] {
+        let cap = Capture::new(
+            br#"
+            use core::arch::x86_64::{__m256i, _mm256_add_epi64};
+            pub fn selected(a: __m256i, b: __m256i) -> __m256i {
+                unsafe { _mm256_add_epi64(a, b) }
+            }
+        "#,
+        );
+        let output =
+            cap.selected_command().arg(format!("--target-feature={flag}")).output().unwrap();
+        if flag == "baseline" {
+            assert_refused(flag, &cap, &output, "requires target-feature");
+        } else {
+            assert!(output.status.success(), "{}", stdout(&output));
+            assert_eq!(cap.manifest()["program"]["bodies"][0]["target_feature"], &flag[1..]);
+        }
+    }
+}

@@ -799,7 +799,15 @@ pub(super) fn terminator<'tcx>(
                 };
                 if let Some(feature) = required {
                     let context = crate::mir_shared::x86_requirement(tcx, body.source.def_id())?;
-                    if !feature.covered_by(context) {
+                    // Crate admission checked the codegen flag and effective
+                    // features before extraction. Every emitted entry also
+                    // carries at least this build requirement.
+                    let build = match tcx.sess.opts.cg.target_feature.as_str() {
+                        "+avx2" => Some(ir::X86Requirement::Avx2),
+                        "+avx512f" => Some(ir::X86Requirement::Avx512f),
+                        _ => None,
+                    };
+                    if !feature.covered_by(context) && !feature.covered_by(build) {
                         return Err(format!("intrinsic {path} requires target-feature {feature:?}"));
                     }
                 }

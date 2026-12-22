@@ -605,6 +605,9 @@ fn render_human(
                     SanitizedInline(&s.panic),
                     stdlib_suffix,
                 );
+                if let Some(flag) = &s.target_feature {
+                    let _ = writeln!(out, "  target feature: {}", SanitizedInline(flag));
+                }
                 let _ = writeln!(
                     out,
                     "  theorem: {} == {}",
@@ -1084,6 +1087,9 @@ fn render_ledger(
             }
             let _ = writeln!(out, "crate.name={}", SanitizedInline(&s.crate_name));
             let _ = writeln!(out, "crate.target={}", SanitizedInline(&s.target));
+            if let Some(flag) = &s.target_feature {
+                let _ = writeln!(out, "crate.target_feature={}", SanitizedInline(flag));
+            }
             if let Some(sc) = &s.stdlib_crate {
                 let _ = writeln!(out, "crate.stdlib_crate={}", SanitizedInline(sc));
             }
@@ -1273,6 +1279,9 @@ fn render_markdown(
             format_gfm_code_cell(&s.crate_name),
             format_gfm_code_cell(&s.target)
         );
+        if let Some(flag) = &s.target_feature {
+            let _ = writeln!(out, "| Target feature | {} |", format_gfm_code_cell(flag));
+        }
         let _ = writeln!(
             out,
             "| Scope | {} ({} selected / {} census) |",

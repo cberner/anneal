@@ -5122,7 +5122,11 @@ pub fn drop_two_boxes<T>(x: Box<T>, y: Box<T>) -> Box<T> {
 }
 "#;
         let sysroot = test_explicit_sysroot();
-        let mut opts = rustc_session::config::Options::default();
+        // Match the pinned nightly driver's target feature cfg (including x87).
+        let mut opts = rustc_session::config::Options {
+            unstable_features: rustc_feature::UnstableFeatures::Allow,
+            ..Default::default()
+        };
         opts.sysroot.explicit = Some(sysroot.clone());
         opts.sysroot.default = sysroot;
         opts.crate_types = vec![rustc_session::config::CrateType::Rlib];
@@ -5329,7 +5333,11 @@ pub fn require_non_zst<T>() -> usize {
 }
 "#;
         let sysroot = test_explicit_sysroot();
-        let mut opts = rustc_session::config::Options::default();
+        // Match the pinned nightly driver's target feature cfg (including x87).
+        let mut opts = rustc_session::config::Options {
+            unstable_features: rustc_feature::UnstableFeatures::Allow,
+            ..Default::default()
+        };
         opts.sysroot.explicit = Some(sysroot.clone());
         opts.sysroot.default = sysroot;
         opts.crate_types = vec![rustc_session::config::CrateType::Rlib];
@@ -5468,7 +5476,11 @@ pub unsafe fn call_generic_unsafe<T>(p: *mut T) -> usize {
 }
 "#;
         let sysroot = test_explicit_sysroot();
-        let mut opts = rustc_session::config::Options::default();
+        // Match the pinned nightly driver's target feature cfg (including x87).
+        let mut opts = rustc_session::config::Options {
+            unstable_features: rustc_feature::UnstableFeatures::Allow,
+            ..Default::default()
+        };
         opts.sysroot.explicit = Some(sysroot.clone());
         opts.sysroot.default = sysroot;
         opts.crate_types = vec![rustc_session::config::CrateType::Rlib];

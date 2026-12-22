@@ -386,3 +386,66 @@ fn capture_concurrent_opt_in_forwards_flag_and_authenticates_configuration() {
     );
     assert!(!e.0.path().join("lean.ran").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn capture_binds_build_features_and_rejects_weaker_entries() {
+    let e = Cap::new();
+    let sc = r#"{"kind":"selected_unit","roots":["id"]}"#;
+    let diff = "capture differs from the requested compilation or scope";
+    let ok = (0, r#"{"status":"captured"}"#, "");
+    let flags = ["--select", "id", "--target-feature=+avx2"];
+    let cfg = r#","target_feature":"+avx2","target_features":["avx","avx2","fxsr","sse","sse2","sse3","sse4.1","sse4.2","ssse3","x87"]"#;
+    let good = Cap::json(5, true, 2, cfg, sc, "");
+    e.chk(Route::Direct, &flags, &good, ok, (2, "tool_failed", "No such file or directory"));
+    let argv = std::fs::read_to_string(e.0.path().join("args")).unwrap();
+    assert!(argv.lines().any(|arg| arg == "--target-feature=+avx2"));
+    assert!(!argv.lines().any(|arg| arg == "--allow-foreign-exports"));
+    let foreign = Cap::json(5, true, 2, &format!(r#"{cfg},"allow_foreign_exports":true"#), sc, "");
+    e.chk(Route::Direct, &flags, &foreign, ok, (2, "tool_failed", "foreign exports incompatible"));
+    e.chk(Route::Direct, &flags[..2], &good, ok, (2, "tool_failed", diff));
+    for bad in [
+        Cap::json(5, true, 2, "", sc, ""),
+        Cap::json(5, true, 1, cfg, sc, ""),
+        good.replace("+avx2", "+avx512f"),
+        good.replace("\"avx2\",", ""),
+        good.replace(
+            "\"bodies\":[]",
+            r#""bodies":[{"arg_count":0,"identity":"id","is_unsafe":false}]"#,
+        ),
+    ] {
+        e.chk(Route::Direct, &flags, &bad, ok, (2, "tool_failed", diff));
+    }
+    assert!(!e.0.path().join("lean.ran").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires ANNEAL_CAPTURE and ANNEAL_SYSROOT from the pinned build"]
+fn real_capture_accepts_verifier_build_profiles() {
+    let capture = env::var_os("ANNEAL_CAPTURE").unwrap();
+    let sysroot = env::var_os("ANNEAL_SYSROOT").unwrap();
+    for feature in ["baseline", "+avx2", "+avx512f"] {
+        let e = Cap::new();
+        let dir = e.0.path();
+        std::fs::write(dir.join("lib.rs"), "pub fn id(x: u64) -> u64 { x }\n").unwrap();
+        // Stop at the Lean identity check after authenticating the capture.
+        let out = command(Route::Direct, dir)
+            .args(["verify", "--format", "json", "--capture"])
+            .arg(&capture)
+            .arg("--sysroot")
+            .arg(&sysroot)
+            .args(["--lean", "/bin/false", "rustc", "lib.rs", "--crate-name", "demo"])
+            .arg(format!("--target-feature={feature}"))
+            .args(["--spec-file", "Spec=Spec.lean", "--proof-file", "Proof=Proof.lean"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let receipt: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(receipt["phase"], "audit", "{feature}: {receipt}");
+        assert!(
+            receipt["detail"].as_str().unwrap().contains("Lean binary SHA-256 differs"),
+            "{feature}: {receipt}"
+        );
+    }
+}

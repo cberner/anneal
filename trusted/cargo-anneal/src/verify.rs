@@ -45,7 +45,7 @@ use crate::{
         cartridges::CartridgesLock,
         inspect::schema::{
             SpecClosureGolden, SpecEnvelopeSummary, SpecModuleGolden, SpecUserDecl,
-            canonical_root_is_envelope, is_fatal_envelope_spec_warning,
+            build_profile_features, canonical_root_is_envelope, is_fatal_envelope_spec_warning,
             validate_spec_envelope_metadata,
         },
         unstable::observed_receipt_unstable_features,
@@ -1637,6 +1637,9 @@ struct RustcArgs {
     /// Target triple for the verification profile.
     #[arg(long, default_value = "x86_64-unknown-linux-gnu")]
     target: String,
+    /// Minimum x86 CPU profile for the entire compilation.
+    #[arg(long, value_enum)]
+    target_feature: Option<BuildFeature>,
     /// Conditional compilation `cfg` flag passed to capture.
     #[arg(long)]
     cfg: Vec<String>,
@@ -2276,6 +2279,8 @@ struct Compilation {
     edition: String,
     #[serde(default = "target")]
     target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_feature: Option<BuildFeature>,
     #[serde(default)]
     cfg: BTreeSet<String>,
     #[serde(default)]
@@ -2455,6 +2460,49 @@ enum AuthoredRole {
 struct SourceIdentity {
     relative_path: PathBuf,
     sha256: String,
+}
+
+/// A build profile fixes cfg decisions and establishes a minimum CPU
+/// requirement on every emitted body. The request digest binds the profile,
+/// and the verification receipt includes the full capture configuration.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, clap::ValueEnum)]
+enum BuildFeature {
+    #[serde(rename = "baseline")]
+    Baseline,
+    #[serde(rename = "+avx2")]
+    #[value(name = "+avx2")]
+    Avx2,
+    #[serde(rename = "+avx512f")]
+    #[value(name = "+avx512f")]
+    Avx512f,
+}
+
+impl BuildFeature {
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Baseline => "baseline",
+            Self::Avx2 => "+avx2",
+            Self::Avx512f => "+avx512f",
+        }
+    }
+
+    // Match the sorted cfg set checked by capture for the pinned compiler.
+    // Reject an omitted or weaker body requirement even if the configuration
+    // names the requested profile. A function may require a stronger CPU.
+    fn matches(self, capture: &CaptureReceipt) -> bool {
+        let Some(expected) = build_profile_features(self.flag()) else {
+            return false;
+        };
+        capture.configuration["target"] == "x86_64-unknown-linux-gnu"
+            && (matches!(self, Self::Baseline) || capture.program.mir_profile_version == 2)
+            && capture.configuration["target_feature"] == self.flag()
+            && capture.configuration["target_features"] == json!(expected)
+            && capture.program.bodies.iter().all(|body| match self {
+                Self::Baseline => true,
+                Self::Avx2 => body.target_feature.is_some(),
+                Self::Avx512f => matches!(body.target_feature, Some(CapturedFeature::Avx512f)),
+            })
+    }
 }
 
 #[derive(Deserialize)]
@@ -3565,6 +3613,7 @@ fn cargo_compilation(
             concurrent,
             edition: target_meta["edition"].as_str().unwrap_or("2024").to_owned(),
             target: target(),
+            target_feature: None,
             cfg,
             env: BTreeMap::new(),
             source_files,
@@ -3963,6 +4012,7 @@ fn prepare_rustc_request(
             concurrent: rustc.concurrent,
             edition: rustc.edition.clone(),
             target: rustc.target.clone(),
+            target_feature: rustc.target_feature,
             cfg: rustc.cfg.iter().cloned().collect(),
             env: rustc.env.iter().cloned().collect(),
             source_files,
@@ -5539,6 +5589,9 @@ fn run_capture_process(
         ])
         .arg(capture_dir)
         .current_dir(rust_stage);
+    if let Some(feature) = compilation.target_feature {
+        command.arg(format!("--target-feature={}", feature.flag()));
+    }
     if let Some(sysroot) = &tools.sysroot {
         let sysroot = normalize_lexical_absolute(sysroot).map_err(|e| io("sysroot", e))?;
         if !fs::metadata(&sysroot).map_err(|e| io("sysroot", e))?.is_dir() {
@@ -5608,7 +5661,8 @@ fn run_capture_process(
     }
     if let Some(stdlib_crate) = compilation.stdlib_crate {
         command.args(["--stdlib-crate", stdlib_crate.as_str()]);
-    } else {
+    } else if compilation.target_feature.is_none() {
+        // Explicit CPU profiles keep foreign entry points disabled.
         // Opt into non-variadic, non-unwinding foreign-ABI export capture;
         // `cargo-anneal` consumes `ffi_exports.json` and enforces Receipt v3
         // `ForeignEntryContract` obligations below.
@@ -5690,6 +5744,13 @@ fn run_capture_process(
         || manifest.configuration["panic"] != compilation.panic.as_str()
         || manifest.configuration["overflow_checks"] != json!(compilation.overflow_checks)
         || manifest.configuration["target"] != compilation.target
+        || match compilation.target_feature {
+            Some(feature) => !feature.matches(&manifest),
+            None => {
+                manifest.configuration.get("target_feature").is_some()
+                    || manifest.configuration.get("target_features").is_some()
+            }
+        }
         || manifest.configuration["edition"] != compilation.edition
         || manifest.configuration["cfg"] != json!(compilation.cfg)
         || manifest.configuration["env"] != json!(compilation.env)
@@ -5739,6 +5800,13 @@ fn run_capture_process(
             ));
         }
     };
+    if compilation.target_feature.is_some() && capture_allow_foreign_exports {
+        return Err(error(
+            "tool_failed",
+            "capture",
+            "foreign exports incompatible with build profile",
+        ));
+    }
     if compilation.stdlib_crate.is_some() && capture_allow_foreign_exports {
         return Err(error(
             "tool_failed",
@@ -11962,6 +12030,7 @@ mod tests {
             concurrent: false,
             edition: "2024".to_owned(),
             target: target(),
+            target_feature: None,
             cfg: vec!["foo".to_owned()],
             env: vec![("CARGO_PKG_VERSION".to_owned(), "0.8.64".to_owned())],
             source_file: vec![runfiles.join("lib.rs"), runfiles.join("helper.rs")],
@@ -12028,6 +12097,7 @@ mod tests {
                 concurrent: false,
                 edition: "2024".to_owned(),
                 target: target(),
+                target_feature: None,
                 cfg: Vec::new(),
                 env: Vec::new(),
                 source_file: Vec::new(),
@@ -12347,6 +12417,7 @@ mod tests {
             concurrent: false,
             edition: "2024".to_owned(),
             target: "x86_64-unknown-linux-gnu".to_owned(),
+            target_feature: None,
             cfg: Vec::new(),
             env: Vec::new(),
             source_file: Vec::new(),

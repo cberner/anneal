@@ -2324,6 +2324,11 @@ pub(crate) fn run(
         format!("--out-dir={}", compiler_path(&args.out_dir)?),
     ];
     compiler_args.push(format!("--sysroot={}", compiler_path(verified_sysroot)?));
+    if let Some(feature) = &args.target_feature
+        && feature != "baseline"
+    {
+        compiler_args.push(format!("-Ctarget-feature={feature}"));
+    }
     // The pinned driver expands argument files before parsing compiler options:
     // "Replaces any `@file` arguments with the contents of `file`, with each
     // line of `file` as a separate argument." Keep cfg text attached to its

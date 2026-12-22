@@ -1119,6 +1119,8 @@ mod tests {
                 panic: ir::PanicStrategy::Unwind,
                 edition: "2024".into(),
                 target: "x86_64-unknown-linux-gnu".into(),
+                target_feature: None,
+                target_features: Vec::new(),
                 cfg: Vec::new(),
                 env: BTreeMap::new(),
                 opt_level: 0,

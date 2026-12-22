@@ -20,7 +20,10 @@
 //! rust-std with rustup target add --toolchain nightly-2026-05-31
 //! aarch64-unknown-linux-gnu. Reference correctness is a separate theorem.
 //!
-//! Only the two pinned Rust files are staged. The capture uses the std
+//! Use `--no-std baseline`, `--no-std +avx2` or `--no-std +avx512f` to
+//! check compile-time dispatch for both widths at the 240-byte boundary.
+//!
+//! Only the two pinned Rust files are staged. The default uses the std
 //! feature and one module so body indices remain stable. Check the entire
 //! generated Lean file before running any proofs. No external build scripts,
 //! prebuilt proofs or object files from xxh3 are used.
@@ -87,11 +90,40 @@ fn run(inv: &Invocation, dir: &Path) {
 fn main() {
     let mut args = env::args_os().skip(1);
     let checkout = args.next().expect("supply the pinned xxh3 checkout");
+    let mut profile = None;
     let (word, cross) = match args.next() {
         None => (false, false),
         Some(flag) if flag == "--word" => (true, false),
         Some(flag) if flag == "--cross-scalar" => (false, true),
-        Some(_) => panic!("expected --word or --cross-scalar after the checkout path"),
+        Some(flag) if flag == "--no-std" => {
+            let feature = args.next().expect("supply a build profile");
+            profile = Some(match feature.to_str() {
+                Some("baseline") => (
+                    "baseline",
+                    "baseline",
+                    "generic",
+                    "12",
+                    "fbf996c8ec6d4cfb3403b9f0b8ba867458fb5dc22ee55a241f10d03f0c0735ff",
+                ),
+                Some("+avx2") => (
+                    "+avx2",
+                    "avx2",
+                    "avx2",
+                    "12",
+                    "af6fece9c3d3dd15e2af6ee9cc331beb49bbe2f55ef0e0edf277838d67058e00",
+                ),
+                Some("+avx512f") => (
+                    "+avx512f",
+                    "avx512f",
+                    "avx512",
+                    "6",
+                    "157504a9a4c23556b2ace4e08c3581736396820e822eb33b077cf4f842fb87a0",
+                ),
+                _ => panic!("expected baseline, +avx2 or +avx512f"),
+            });
+            (false, false)
+        }
+        Some(_) => panic!("expected --word, --cross-scalar or --no-std"),
     };
     assert!(args.next().is_none(), "unexpected extra arguments");
     let src = Path::new(&checkout).join("src");
@@ -120,7 +152,7 @@ fn main() {
     let session = LeanTraceSession::prepare(&root, &cache).unwrap();
     let capture = dir.join("capture");
     let invocation = |target: &str, output: &Path| {
-        build_capture_invocation_with_env(
+        let inv = build_capture_invocation_with_env(
             &session.capture_bin,
             &lib,
             "xxh3",
@@ -134,9 +166,11 @@ fn main() {
             |k| env::var_os(k),
         )
         .arg("--source-file")
-        .arg(&module)
-        .arg("--cfg")
-        .arg("feature=\"std\"")
+        .arg(&module);
+        match profile {
+            Some((flag, ..)) => inv.arg(format!("--target-feature={flag}")),
+            None => inv.arg("--cfg").arg("feature=\"std\""),
+        }
     };
     let x86 = "x86_64-unknown-linux-gnu";
     if cross {
@@ -176,7 +210,9 @@ fn main() {
         } else {
             (
                 inv.arg("--scope").arg("crate").arg("--shard-min-bodies").arg("52"),
-                "2008db9358d4bab259b8e37a9b076aaba0073658cdf2f8fa60af47240a6aeeae",
+                profile
+                    .map(|p| p.4)
+                    .unwrap_or("2008db9358d4bab259b8e37a9b076aaba0073658cdf2f8fa60af47240a6aeeae"),
             )
         };
         run(&inv, &dir);
@@ -226,6 +262,24 @@ fn main() {
         return;
     }
     compile(&dir, "Captured");
+    if let Some((_, requirement, backend, steps, _)) = profile {
+        for name in ["Anneal.MirWp.V2ReturnMem", "Anneal.XXH3"] {
+            compile(&root.join("theory"), name);
+        }
+        fs::write(
+            dir.join("DispatchCore.lean"),
+            include_str!("../tests/xxh3/DispatchCore.lean.in"),
+        )
+        .unwrap();
+        compile(&dir, "DispatchCore");
+        let proof = include_str!("../tests/xxh3/BuildDispatch.lean.in")
+            .replace("@REQ@", requirement)
+            .replace("@NAME@", backend)
+            .replace("@STEPS@", steps);
+        fs::write(dir.join("BuildDispatch.lean"), proof).unwrap();
+        compile(&dir, "BuildDispatch");
+        return;
+    }
     // Extra imports beyond the standard trace session, in dependency order.
     let stripe_imports = [
         "Trusted.Framework",

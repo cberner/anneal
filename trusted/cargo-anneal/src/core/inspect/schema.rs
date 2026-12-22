@@ -626,6 +626,10 @@ pub struct SuccessReceipt {
     pub panic: String,
     pub edition: String,
     pub target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_feature: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub target_features: Vec<String>,
     pub cfg: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub opt_level: u64,
@@ -1138,6 +1142,47 @@ fn parse_failure_receipt(
     })
 }
 
+/// Exact, sorted rustc cfg values for the pinned x86-64 build profiles.
+/// Verify and inspect must agree on the effective features for each flag.
+pub(crate) fn build_profile_features(flag: &str) -> Option<&'static [&'static str]> {
+    match flag {
+        "baseline" => Some(&["fxsr", "sse", "sse2", "x87"]),
+        "+avx2" => Some(&[
+            "avx", "avx2", "fxsr", "sse", "sse2", "sse3", "sse4.1", "sse4.2", "ssse3", "x87",
+        ]),
+        "+avx512f" => Some(&[
+            "avx", "avx2", "avx512f", "f16c", "fma", "fxsr", "sse", "sse2", "sse3", "sse4.1",
+            "sse4.2", "ssse3", "x87",
+        ]),
+        _ => None,
+    }
+}
+
+fn parse_build_profile(
+    cfg: &mut ObjectCursor<'_>,
+    target: &str,
+    violations: &mut Vec<String>,
+) -> Result<(Option<String>, Vec<String>), String> {
+    // Implicit builds omit both fields. An explicit baseline is a distinct
+    // request, and neither null nor a partial pair describes that request.
+    if cfg.get("target_feature").is_none() && cfg.get("target_features").is_none() {
+        return Ok((None, Vec::new()));
+    }
+    let flag = cfg.req_str("target_feature")?;
+    let features = cfg.req_str_array("target_features")?;
+    if target != "x86_64-unknown-linux-gnu" {
+        violations.push("configuration.target_feature requires x86_64-unknown-linux-gnu".into());
+    }
+    match build_profile_features(flag) {
+        None => violations.push("unsupported configuration.target_feature".into()),
+        Some(expected) if features != expected => violations.push(
+            "configuration.target_features disagrees with configuration.target_feature".into(),
+        ),
+        Some(_) => {}
+    }
+    Ok((Some(flag.to_owned()), features))
+}
+
 fn parse_success_receipt(
     schema_version: u64,
     status: String,
@@ -1384,6 +1429,7 @@ fn parse_success_receipt(
     check_trimmed_nonempty("/configuration", "edition", &edition, violations);
     let target = cfg.req_str("target")?.to_owned();
     check_trimmed_nonempty("/configuration", "target", &target, violations);
+    let (target_feature, target_features) = parse_build_profile(&mut cfg, &target, violations)?;
     let cfg_flags = cfg.req_str_array("cfg")?;
     for (i, flag) in cfg_flags.iter().enumerate() {
         if flag.trim().is_empty() {
@@ -1615,6 +1661,9 @@ fn parse_success_receipt(
     if stdlib_crate.is_some() && allow_foreign_exports {
         violations.push("configuration.stdlib_crate excludes allow_foreign_exports".into());
     }
+    if target_feature.is_some() && allow_foreign_exports {
+        violations.push("configuration.target_feature excludes allow_foreign_exports".into());
+    }
     if !externs.is_empty() && allow_foreign_exports {
         violations.push("configuration.externs excludes allow_foreign_exports".into());
     }
@@ -1825,6 +1874,9 @@ fn parse_success_receipt(
     let is_v2_semantics =
         is_legacy_v2_root || (is_envelope_root && audit_mir_profile_version == Some(2));
     let is_v3_semantics = is_envelope_root && audit_mir_profile_version == Some(3);
+    if matches!(target_feature.as_deref(), Some("+avx2" | "+avx512f")) && !is_v2_semantics {
+        violations.push("AVX configuration.target_feature requires Profile v2".into());
+    }
     let has_v2_assumption =
         assumptions.iter().any(|a| a.starts_with("experimental Profile v2 MIR semantics"));
     let has_v3_assumption =
@@ -2270,6 +2322,8 @@ fn parse_success_receipt(
         panic,
         edition,
         target,
+        target_feature,
+        target_features,
         cfg: cfg_flags,
         env: env_map,
         opt_level,

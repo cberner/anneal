@@ -817,6 +817,12 @@ pub struct Configuration {
     pub panic: PanicStrategy,
     pub edition: String,
     pub target: String,
+    /// Explicit build profile and sorted rustc target_feature cfg values.
+    /// Omit both for legacy invocations without --target-feature.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_feature: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub target_features: Vec<String>,
     pub cfg: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub opt_level: u8,

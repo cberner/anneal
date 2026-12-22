@@ -10,16 +10,7 @@
 
 use super::*;
 
-/// Runs the Profile v2 receipt checks.
-pub(super) fn checks_profile_v2_receipts(
-    tmp: &tempfile::TempDir,
-    clean: Value,
-    clean_path: PathBuf,
-) {
-    // Profile v2 receipts (`*TheoremV2`, Profile v2 MIR assumption, and
-    // pinned `correspondence_provenance.applicable == false`) pass strict
-    // validation across CLI formats and diffing, while mismatches fail closed.
-    let mut v2_unit = clean.clone();
+fn profile_v2_unit(mut v2_unit: Value) -> Value {
     v2_unit["status"] = json!("selected_unit_verified");
     v2_unit["scope"] = json!({
         "kind": "selected_unit",
@@ -39,6 +30,102 @@ pub(super) fn checks_profile_v2_receipts(
         "applicable": false,
         "reason": "bundled Pass 2 correspondence covers Profile v1 semantics only"
     });
+    v2_unit
+}
+
+#[test]
+fn inspect_target_feature_profiles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (clean, ..) = sample_receipt_bundle(&tmp.path().join("artifacts"));
+    let mut unit = profile_v2_unit(clean.clone());
+    let mut previous = tmp.path().join("implicit.json");
+    fs::write(&previous, serde_json::to_vec(&unit).unwrap()).unwrap();
+    let mut previous_flag = "implicit";
+    for (flag, features) in [
+        ("baseline", "fxsr sse sse2 x87"),
+        ("+avx2", "avx avx2 fxsr sse sse2 sse3 sse4.1 sse4.2 ssse3 x87"),
+        ("+avx512f", "avx avx2 avx512f f16c fma fxsr sse sse2 sse3 sse4.1 sse4.2 ssse3 x87"),
+    ] {
+        unit["configuration"]["target_feature"] = json!(flag);
+        let enabled = json!(features.split_whitespace().collect::<Vec<_>>());
+        unit["configuration"]["target_features"] = enabled.clone();
+        let path = tmp.path().join(format!("{flag}.json"));
+        fs::write(&path, serde_json::to_vec(&unit).unwrap()).unwrap();
+        let input = path.to_str().unwrap();
+        let out = run_inspect(&[input, "--unknown-fields", "deny", "--format", "json"], None);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(parsed["receipt"]["target_feature"], flag);
+        assert_eq!(parsed["receipt"]["target_features"], enabled);
+        for format in ["ledger", "human", "markdown"] {
+            let out = run_inspect(&[input, "--format", format], None);
+            assert!(out.status.success());
+            assert!(String::from_utf8_lossy(&out.stdout).contains(flag), "{format}");
+        }
+        for (strict, tier, code) in [(false, "tier_b", 0), (true, "tier_a", 1)] {
+            let mut args = vec![
+                "--diff",
+                previous.to_str().unwrap(),
+                input,
+                "--format",
+                "json",
+                "--no-regressions",
+            ];
+            if strict {
+                args.push("--require-unchanged-specs");
+            }
+            let out = run_inspect(&args, None);
+            let diff: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(out.status.code(), Some(code), "{diff}");
+            let changes = diff["changes"].as_array().unwrap();
+            let change = changes.iter().find(|c| c["field"] == "configuration.target_feature");
+            let change = change.unwrap_or_else(|| panic!("{diff}"));
+            assert_eq!(change["tier"], tier);
+            assert_eq!(change["base"], previous_flag);
+            assert_eq!(change["head"], flag);
+        }
+        previous = path;
+        previous_flag = flag;
+    }
+
+    let reject = |receipt: &Value, code| {
+        let bytes = serde_json::to_vec(receipt).unwrap();
+        let out = run_inspect(&["-", "--format", "human"], Some(&bytes));
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        let report = [out.stdout, out.stderr].concat();
+        let report = String::from_utf8_lossy(&report);
+        assert!(report.contains("target_feature"), "{report}");
+    };
+    for key in ["target_feature", "target_features"] {
+        let mut bad = unit.clone();
+        bad["configuration"].as_object_mut().unwrap().remove(key);
+        reject(&bad, 2);
+        bad["configuration"][key] = Value::Null;
+        reject(&bad, 2);
+    }
+    for (key, value) in [
+        ("target", json!("aarch64-unknown-linux-gnu")),
+        ("target_feature", json!("+avx")),
+        ("target_feature", json!("+avx2")),
+        ("target_features", json!([])),
+        ("allow_foreign_exports", json!(true)),
+    ] {
+        let mut bad = unit.clone();
+        bad["configuration"][key] = value;
+        reject(&bad, 1);
+    }
+    let mut v1 = clean;
+    v1["configuration"] = unit["configuration"].clone();
+    reject(&v1, 1);
+}
+
+/// Runs the Profile v2 receipt checks.
+pub(super) fn checks_profile_v2_receipts(
+    tmp: &tempfile::TempDir,
+    clean: Value,
+    clean_path: PathBuf,
+) {
+    let v2_unit = profile_v2_unit(clean.clone());
     let v2_unit_path = tmp.path().join("v2_unit.json");
     fs::write(&v2_unit_path, serde_json::to_vec(&v2_unit).unwrap()).unwrap();
 

@@ -1315,6 +1315,17 @@ pub fn diff_receipts(
                 push(&mut changes, cfg_tier, field, bv.clone(), hv.clone(), note);
             }
         }
+        // The schema binds each explicit profile to one exact feature list.
+        if b.target_feature != h.target_feature {
+            push(
+                &mut changes,
+                cfg_tier,
+                "configuration.target_feature",
+                b.target_feature.as_deref().unwrap_or("implicit").to_owned(),
+                h.target_feature.as_deref().unwrap_or("implicit").to_owned(),
+                "target CPU feature profile changed",
+            );
+        }
         if b.overflow_checks != h.overflow_checks {
             push(
                 &mut changes,

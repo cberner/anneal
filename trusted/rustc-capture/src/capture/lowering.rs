@@ -235,6 +235,9 @@ pub(crate) fn verify_session_crate_admission(
             return Err(format!("unsupported target `{other:?}` during capture"));
         }
     };
+    // Family and parity extraction have no build-profile field. Do not
+    // accept code compiled with additional CPU assumptions on this path.
+    checked_target_features(tcx, None).map_err(|err| format!("{err:?}"))?;
     let verified_sysroot =
         identity::normalize_logical_sysroot(raw_sysroot).map_err(|err| format!("{err:?}"))?;
     let requested_crate_type = match opts.crate_types.as_slice() {
@@ -367,6 +370,62 @@ pub(crate) fn finalize_session_ctfe_audit(tcx: TyCtxt<'_>) -> Result<(), String>
     Ok(())
 }
 
+/// Check both the codegen option and the features that cfg! observes.
+/// rustc calls the session set the "Set of enabled features for the current
+/// target." It adds the same features to cfg with
+/// "tf_cfg.target_features.into_iter().map(|feat| (tf, Some(feat)))".
+/// Compare against the pinned targets' --print cfg sets so
+/// an extra feature cannot escape the Lean X86Requirement closure.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_session/src/session.rs#L140-L141
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_interface/src/util.rs#L50-L56
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/target_features.rs#L420-L451
+fn checked_target_features(
+    tcx: TyCtxt<'_>,
+    requested: Option<&str>,
+) -> Result<(Option<ir::X86Requirement>, Vec<String>), Failure> {
+    use ir::X86Requirement::{Avx2, Avx512f};
+    let (flag, minimum) = match requested {
+        None | Some("baseline") => ("", None),
+        Some("+avx2") => ("+avx2", Some(Avx2)),
+        Some("+avx512f") => ("+avx512f", Some(Avx512f)),
+        _ => return Err(Failure::tool("unsupported target feature")),
+    };
+    let mut expected = match tcx.sess.target.arch {
+        rustc_target::spec::Arch::X86_64 => BTreeSet::from(["fxsr", "sse", "sse2", "x87"]),
+        rustc_target::spec::Arch::AArch64 if requested.is_none() => {
+            BTreeSet::from(["neon", "outline-atomics"])
+        }
+        _ => return Err(Failure::unsupported("unsupported target feature profile")),
+    };
+    if minimum.is_some() {
+        expected.extend(["avx", "avx2", "sse3", "sse4.1", "sse4.2", "ssse3"]);
+    }
+    if minimum == Some(Avx512f) {
+        expected.extend(["avx512f", "f16c", "fma"]);
+    }
+    let sess = tcx.sess;
+    let enabled: BTreeSet<_> = sess.target_features.iter().map(|f| f.as_str()).collect();
+    let configured: BTreeSet<_> = sess
+        .config
+        .iter()
+        .filter(|(name, _)| name.as_str() == "target_feature")
+        .map(|(_, value)| value.as_ref().map(|f| f.as_str()).unwrap_or_default())
+        .collect();
+    if sess.opts.cg.target_cpu.is_some()
+        || sess.opts.cg.target_feature != flag
+        || enabled != expected
+        || configured != enabled
+    {
+        return Err(Failure::unsupported("session target features disagree with build profile"));
+    }
+    let features = if requested.is_some() {
+        enabled.into_iter().map(str::to_owned).collect()
+    } else {
+        Vec::new()
+    };
+    Ok((minimum, features))
+}
+
 pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<CaptureArtifacts, Failure> {
     let Callbacks {
         args, declared_env, declared_externs, verified_sysroot, verified_compiler, ..
@@ -397,6 +456,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
             feature_policy,
         },
     )?;
+    let (minimum, target_features) = checked_target_features(tcx, args.target_feature.as_deref())?;
     let crate_facts = tripwires::CrateFacts {
         crate_name: &args.crate_name,
         crate_type: requested_crate_type,
@@ -2115,6 +2175,16 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
         .collect::<Result<_, _>>()?;
     declared_source_files.sort();
     let source_files = manifest_source_files(&reads, source_root)?;
+    // Apply the build requirement to every entry before validating call
+    // edges. A function may still require more than the build (e.g. an
+    // AVX-512F backend in an AVX2 build). Keep its stronger requirement.
+    if let Some(required) = minimum {
+        for body in &mut bodies {
+            if !required.covered_by(body.target_feature) {
+                body.target_feature = Some(required);
+            }
+        }
+    }
     let program = ir::Program::try_new_with_options_mode_and_vtables(
         scope.clone(),
         profile.overflow_checks,
@@ -2166,6 +2236,8 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
                 panic: requested_panic,
                 edition: args.edition.clone(),
                 target: args.target.clone(),
+                target_feature: args.target_feature.clone(),
+                target_features,
                 cfg: args.cfg.clone(),
                 env: declared_env.clone(),
                 opt_level: profile.opt_level,

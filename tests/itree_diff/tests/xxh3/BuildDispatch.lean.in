@@ -1,0 +1,91 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import DispatchCore
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp DispatchCore
+namespace BuildDispatch
+noncomputable section
+
+set_option maxRecDepth 4096
+set_option maxHeartbeats 2000000
+
+theorem entries :
+    Captured.body_1.identity = "rust-path-v1::xxh3::hash64_with_seed" ∧
+    Captured.body_2.identity = "rust-path-v1::xxh3::hash128_with_seed" ∧
+    Captured.body_1.locals.length = 25 ∧ Captured.body_2.locals.length = 25 ∧
+    usesX86Detection Captured.program = false ∧
+    Captured.body_1.targetFeature = .@REQ@ ∧
+    Captured.body_2.targetFeature = .@REQ@ ∧
+    name false (.large .@REQ@) = "rust-path-v1::xxh3::hash64_large_@NAME@" ∧
+    name true (.large .@REQ@) = "rust-path-v1::xxh3::hash128_large_@NAME@" :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem large (wide : Bool) (x : Input) (h : x.Valid) :
+    RunsToV2 (program .compiled wide) (x.branch (entry wide) false)
+      ((Route.large .@REQ@).entered x .compiled wide) := by
+  let n := @STEPS@ + (match X86Requirement.@REQ@ with
+    | .baseline => 4
+    | _ => 1)
+  cases wide <;> enter_large n x h
+
+/-- The minimum CPU profile comes from the build request. The proof checks
+the real callee's feature metadata and executes the call with that profile.
+Compile-time feature choices remain constants throughout execution. -/
+theorem compiled (wide : Bool) (x : Input) (h : x.Valid) :
+    Selected x .compiled wide
+      (if x.len.toNat ≤ 240 then .short else .large .@REQ@)
+      .@REQ@ (coversX86 .@REQ@) := by
+  have hd := dispatch x h .compiled wide .@REQ@ (large wide x h)
+  by_cases hs : x.len.toNat ≤ 240
+  · rw [ite_eq_left hs] at hd ⊢
+    cases wide <;> exact ⟨rfl, rfl, rfl, rfl, hd⟩
+  · rw [ite_eq_right hs] at hd ⊢
+    cases wide <;> exact ⟨rfl, rfl, rfl, rfl, hd⟩
+
+/-- Above the short-input boundary the compiled branch is fixed. The
+backend supplies the digest and final memory. The captured public path
+inherits both and cannot diverge after the backend has returned. -/
+theorem inherits (wide : Bool) (x : Input) (h : x.Valid)
+    (long : 240 < x.len.toNat) :
+    let r := Route.large .@REQ@
+    let p := program .compiled wide
+    Selected x .compiled wide r .@REQ@ (coversX86 .@REQ@) ∧
+    ∃ xs, x.Reads xs ∧ ∀ m,
+      r.Returns x .compiled wide (digest wide (reference x wide xs)) m →
+      let out := returned x wide (reference x wide xs) m
+      BehaviorV2 p x.query out ∧ ¬ DivergesV2 p x.query ∧
+        SatisfiesPostV2 p x.query (· = out) := by
+  have selected := compiled wide x h
+  rw [ite_eq_right (Nat.not_le_of_gt long)] at selected
+  obtain ⟨xs, read, inheritResult⟩ := selected.referenceResult h
+  refine ⟨selected, xs, read, ?_⟩
+  intro m run
+  obtain ⟨_, complete⟩ := inheritResult m (fun _ => run)
+  obtain ⟨_, behavior, finite, post⟩ := spec_and_behaviorV2_of_exec_eq complete
+  exact ⟨behavior, finite, post _ rfl⟩
+
+/-- info: 'BuildDispatch.inherits' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms inherits
+
+theorem boundary (wide : Bool) :
+    Selected (exampleInput 240) .compiled wide .short .@REQ@ (coversX86 .@REQ@) ∧
+    Selected (exampleInput 241) .compiled wide (.large .@REQ@)
+      .@REQ@ (coversX86 .@REQ@) :=
+  ⟨compiled wide _ validExamples.1, compiled wide _ validExamples.2⟩
+
+/-- info: 'BuildDispatch.compiled' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms compiled
+/-- info: 'BuildDispatch.boundary' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms boundary
+
+end
+end BuildDispatch

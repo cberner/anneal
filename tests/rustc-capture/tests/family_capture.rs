@@ -1278,6 +1278,14 @@ pub fn unrelated_error() -> u32 {
         |tcx| assert_all_three_fail(tcx, &clean_family, "-Coverflow-checks=no"),
     );
 
+    // Direct sessions have no way to publish a build feature requirement.
+    run_with_crate_source(
+        clean_src,
+        "avx_family",
+        &["-Cpanic=abort", "-Ctarget-feature=+avx2"],
+        |tcx| assert_all_three_fail(tcx, &clean_family, "session target features disagree"),
+    );
+
     // 6. Ambient built-in macros (`line!()`, `file!()`) must fail closed on
     //    all three entry points.
     let line_src = r#"

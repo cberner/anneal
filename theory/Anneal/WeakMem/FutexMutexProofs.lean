@@ -569,15 +569,22 @@ then takes the payload pointer. -/
 /-- `racePrefix` followed by thread `1`'s payload write. -/
 @[expose] def raceTrace : List ConcChoice := racePrefix ++ [stp 1]
 
+/-- Facts about two relaxed schedules, in one proof to share their prefix. -/
+private theorem relaxed_checks :
+    traceCheck relaxedProg racePrefix s2 (fun s => atB s 1 8 0) = true ∧
+    traceFault relaxedProg raceTrace s2 = some .undefined :=
+  ⟨rfl, rfl⟩
+
 /-- `racePrefix` takes every step without a fault and leaves thread `1` at
 its payload write (`bb8`, statement `0`), so the fault of `raceTrace` is
 that write. -/
 theorem relaxed_prefix_trace :
     traceCheck relaxedProg racePrefix s2 (fun s => atB s 1 8 0) = true :=
-  rfl
+  relaxed_checks.1
 
 theorem relaxed_fault_trace :
-    traceFault relaxedProg raceTrace s2 = some .undefined := rfl
+    traceFault relaxedProg raceTrace s2 = some .undefined :=
+  relaxed_checks.2
 
 /-- Negative control 1: the `Acquire -> Relaxed` mutant reaches a faulting
 step. Thread `1`'s `Relaxed` swap does not acquire the clock that thread
@@ -594,7 +601,10 @@ return. -/
   raceTrace ++ [sel 1 3 tsE, stp 1, stp 1, stp 1, stp 0, stp 0]
 
 theorem futex_same_schedule_trace :
-    traceCheck futexProg raceFullTrace s2 allFinishedB = true := rfl
+    traceCheck futexProg raceFullTrace s2 allFinishedB = true :=
+  -- A bare `rfl` would replay the schedule once more, to register a `dsimp`
+  -- lemma.
+  (rfl)
 
 /-- Paired control: with the `Acquire` swap the same schedule takes every
 step without a fault and finishes both threads. One schedule only. -/
@@ -621,8 +631,20 @@ unlocks by swapping `LOCKED` out (so it skips `futex_wake`), and returns. -/
 @[expose] noncomputable def lostDead : ConcurrentState :=
   traceEndOr lostWakeProg lostTrace s3
 
+/-- Facts about `lostDead`, in one proof so that `lostTrace` runs once. -/
+private theorem lostDead_checks :
+    (traceEnd lostWakeProg lostTrace s3).isSome = true ∧
+    waitingB lostDead 1 = true ∧
+    waitingB lostDead 2 = true ∧
+    (∀ a, tryConcStepV2 lostWakeProg lostDead ⟨0, a⟩ = none) ∧
+    (∀ n a, tryConcStepV2 lostWakeProg lostDead ⟨n + 3, a⟩ = none) ∧
+    noEpisodeB lostDead 0 = true ∧
+    ∀ n, noEpisodeB lostDead (n + 3) = true :=
+  ⟨rfl, rfl, rfl, fun _ => rfl, fun _ _ => rfl, rfl, fun _ => rfl⟩
+
 theorem lostTrace_replays :
-    (traceEnd lostWakeProg lostTrace s3).isSome = true := rfl
+    (traceEnd lostWakeProg lostTrace s3).isSome = true :=
+  lostDead_checks.1
 
 theorem lostDead_reachable : ConcReachesV2 lostWakeProg s3 lostDead :=
   traceEndOr_reaches lostTrace_replays
@@ -632,13 +654,15 @@ theorem lostDead_reachable : ConcReachesV2 lostWakeProg s3 lostDead :=
 theorem lostDead_outside_stuck :
     ∀ c : ConcChoice, ¬ c.tid ∈ [1, 2] →
       tryConcStepV2 lostWakeProg lostDead c = none
-  | ⟨0, _⟩, _ => rfl
+  | ⟨0, a⟩, _ => lostDead_checks.2.2.2.1 a
   | ⟨1, _⟩, h => False.elim (h (List.Mem.head _))
   | ⟨2, _⟩, h => False.elim (h (List.Mem.tail _ (List.Mem.head _)))
-  | ⟨_ + 3, _⟩, _ => rfl
+  | ⟨n + 3, a⟩, _ => lostDead_checks.2.2.2.2.1 n a
 
-theorem lostDead_waiting1 : waitingB lostDead 1 = true := rfl
-theorem lostDead_waiting2 : waitingB lostDead 2 = true := rfl
+theorem lostDead_waiting1 : waitingB lostDead 1 = true :=
+  lostDead_checks.2.1
+theorem lostDead_waiting2 : waitingB lostDead 2 = true :=
+  lostDead_checks.2.2.1
 
 /-- Threads `1` and `2` are a progress-deadlocked subsystem of `lostDead`:
 only a spurious wakeup can resume either of them. -/
@@ -646,8 +670,8 @@ theorem lostDead_progress_deadlock :
     IsDeadlockedSubsystemProgress (tryConcStepV2 lostWakeProg) lostDead
       [1, 2] :=
   ⟨(fun h => nomatch h), fun s' hreach tid htid => by
-    have hs : s' = lostDead := outside_frozen hreach lostDead_outside_stuck
-    subst hs
+    -- `subst` would evaluate `lostDead` to look for a variable in it.
+    rw [outside_frozen hreach lostDead_outside_stuck]
     cases htid with
     | head => exact isFutexWaiting_of_waitingB lostDead_waiting1
     | tail _ h2 =>
@@ -675,23 +699,34 @@ the thread writes, unlocks, and returns. -/
   [stp tid, sel tid 2 tsA, stp tid, sel tid 2 tsD, stp tid, stp tid,
     stp tid, stp tid, sel tid 3 tsE, stp tid, stp tid]
 
+/-- Both retries from `lostDead`, in one proof to evaluate it once. -/
+private theorem lostRetry_checks :
+    traceCheck lostWakeProg (lostRetry 1) lostDead
+      (fun s => noEpisodeB s 1) = true ∧
+    traceCheck lostWakeProg (lostRetry 2) lostDead
+      (fun s => noEpisodeB s 2) = true :=
+  ⟨rfl, rfl⟩
+
 theorem lostRetry1_trace :
     traceCheck lostWakeProg (lostRetry 1) lostDead
-      (fun s => noEpisodeB s 1) = true := rfl
+      (fun s => noEpisodeB s 1) = true :=
+  lostRetry_checks.1
 
 theorem lostRetry2_trace :
     traceCheck lostWakeProg (lostRetry 2) lostDead
-      (fun s => noEpisodeB s 2) = true := rfl
+      (fun s => noEpisodeB s 2) = true :=
+  lostRetry_checks.2
 
 /-- From `lostDead`, every thread id has a reachable state in which that
 thread is outside a wait episode. -/
 theorem lostDead_episode_ends :
     ∀ tid : ThreadId, ∃ s', ConcReachesV2 lostWakeProg lostDead s' ∧
       noEpisodeB s' tid = true
-  | 0 => ⟨lostDead, ConcReachesCore.refl _, rfl⟩
+  | 0 => ⟨lostDead, ConcReachesCore.refl _, lostDead_checks.2.2.2.2.2.1⟩
   | 1 => traceCheck_sound lostRetry1_trace
   | 2 => traceCheck_sound lostRetry2_trace
-  | _ + 3 => ⟨lostDead, ConcReachesCore.refl _, rfl⟩
+  | n + 3 =>
+    ⟨lostDead, ConcReachesCore.refl _, lostDead_checks.2.2.2.2.2.2 n⟩
 
 /-- The lost wake is a progress deadlock only: no thread set is a
 wait-episode-deadlocked subsystem of `lostDead`, because a spuriously woken
@@ -738,13 +773,22 @@ thread `0` unlocks, wakes it, and returns, and thread `1` finishes. -/
 @[expose] def handoffTrace : List ConcChoice :=
   lockHold ++ contendWait ++ unlockWake ++ [stp 0] ++ resumeFinish
 
+/-- Two handoff schedules, in one proof to replay their prefix once. -/
+private theorem handoff_checks :
+    traceCheck futexProg handoffTrace s2 allFinishedB = true ∧
+    traceCheck futexProg (lockHold ++ contendWait) s2
+      (fun s => waitingB s 1) = true :=
+  ⟨rfl, rfl⟩
+
 theorem handoff_trace :
-    traceCheck futexProg handoffTrace s2 allFinishedB = true := rfl
+    traceCheck futexProg handoffTrace s2 allFinishedB = true :=
+  handoff_checks.1
 
 /-- After `lockHold ++ contendWait`, thread `1` is `.waiting`. -/
 theorem contended_blocks_trace :
     traceCheck futexProg (lockHold ++ contendWait) s2
-      (fun s => waitingB s 1) = true := rfl
+      (fun s => waitingB s 1) = true :=
+  handoff_checks.2
 
 /-- Positive witness (a): the contended `futex_wait` / `futex_wake` handoff
 schedule takes every step without a fault, both threads write the payload,
@@ -771,7 +815,7 @@ thread `0`. -/
 
 theorem handoff_views_trace :
     traceCheck futexProg (lockHold ++ contendWait ++ unlockWake) s2
-      handoffB = true := rfl
+      handoffB = true := (rfl)
 
 /-- Right after thread `0`'s `futex_wake`, thread `1` is `.active` and its
 `(moCur, hbCur)` include the `(moCur, hbCur)` that thread `0` published in
@@ -791,13 +835,22 @@ unlocks. -/
   lockHold ++ contendWait ++ spuriousRetry ++ unlockWake ++ [stp 0] ++
     resumeFinish
 
+/-- Two spurious-wake schedules, in one proof to replay their prefix once. -/
+private theorem spurious_checks :
+    traceCheck futexProg spuriousTrace s2 allFinishedB = true ∧
+    traceCheck futexProg (lockHold ++ contendWait ++ spuriousRetry) s2
+      (fun s => waitingB s 1) = true :=
+  ⟨rfl, rfl⟩
+
 theorem spurious_trace :
-    traceCheck futexProg spuriousTrace s2 allFinishedB = true := rfl
+    traceCheck futexProg spuriousTrace s2 allFinishedB = true :=
+  spurious_checks.1
 
 /-- After the spurious wakeup and retry, thread `1` is `.waiting` again. -/
 theorem spurious_blocks_again_trace :
     traceCheck futexProg (lockHold ++ contendWait ++ spuriousRetry) s2
-      (fun s => waitingB s 1) = true := rfl
+      (fun s => waitingB s 1) = true :=
+  spurious_checks.2
 
 /-- Positive witness (b): a demonic spurious wakeup (`.stepNormal` of a
 `.waiting` thread) makes thread `1` retry and block again, and the
@@ -821,7 +874,7 @@ thread `0`. -/
 
 theorem spurious_no_sync_trace :
     traceCheck futexProg (lockHold ++ contendWait ++ [stp 0, stp 1]) s2
-      noSyncB = true := rfl
+      noSyncB = true := (rfl)
 
 /-- A spurious wakeup after thread `0`'s payload write resumes thread `1`
 with no happens-before edge from thread `0`: its `hbCur` entry for thread

@@ -454,6 +454,50 @@ theorem refValidInMem_ptr_eq (m : MemoryState) (reqMut : Mutability)
   | fmtFormatter => cases hNotFmt
   | _ => rfl
 
+/-- `refNestedRefBody` with a single catch-all arm for decoded values other
+than a thin pointer, as in `refValidInMem`. -/
+private theorem refNestedRefBody_eq (m : MemoryState)
+    (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :
+    refNestedRefBody m reqMut innerMut innerPt p =
+      if !Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt
+      then .error .unsupported
+      else
+        match p.allocId with
+        | none => .error .undefined
+        | some aid =>
+          match findAllocation aid m.allocations with
+          | none => .error .undefined
+          | some a =>
+            if !a.live || !isInBounds a p.offsetBytes.toNat 8 ||
+                !isAligned a p.offsetBytes.toNat 3 then
+              .error .undefined
+            else
+              let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 8
+              match decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
+                  sliceBytes with
+              | .ok (some (.ptr innerP)) =>
+                ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
+                  innerPt innerP
+              | .ok (some _) => .error .unsupported
+              | .ok none => .error .undefined
+              | .error k => .error k := by
+  unfold refNestedRefBody
+  cases p.allocId with
+  | none => rfl
+  | some aid =>
+    dsimp only
+    cases findAllocation aid m.allocations with
+    | none => rfl
+    | some a =>
+      dsimp only
+      cases decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
+          ((a.bytes.drop p.offsetBytes.toNat).take 8) with
+      | error k => rfl
+      | ok o =>
+        cases o with
+        | none => rfl
+        | some w => cases w <;> rfl
+
 theorem refValidInMem_nestedRef_eq (m : MemoryState)
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal)
     (hNotSR : isSharedIntRef (.ref innerMut innerPt) = false)
@@ -461,120 +505,19 @@ theorem refValidInMem_nestedRef_eq (m : MemoryState)
     (hNotSl : isSliceTy innerPt = false) :
     refValidInMem m reqMut (.ref innerMut innerPt) (.ptr p) =
       refNestedRefBody m reqMut innerMut innerPt p := by
-  cases h1 : (!Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt) with
-  | true =>
-    cases innerMut with
-    | «mut» =>
-      cases innerPt with
-      | str => cases hNotStr
-      | slice _ => cases hNotSl
-      | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1]; rfl
-    | shared =>
-      cases innerPt with
-      | int _ _ => cases hNotSR
-      | str => cases hNotStr
-      | slice _ => cases hNotSl
-      | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1]; rfl
-  | false =>
-    cases p with | mk pAid pOff pW =>
-    cases pAid with
-    | none =>
-      cases innerMut with
-      | «mut» =>
-        cases innerPt with
-        | str => cases hNotStr
-        | slice _ => cases hNotSl
-        | _ => rfl
-      | shared =>
-        cases innerPt with
-        | int _ _ => cases hNotSR
-        | str => cases hNotStr
-        | slice _ => cases hNotSl
-        | _ => rfl
-    | some aid =>
-      cases hF : findAllocation aid m.allocations with
-      | none =>
-        cases innerMut with
-        | «mut» =>
-          cases innerPt with
-          | str => cases hNotStr
-          | slice _ => cases hNotSl
-          | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]
-        | shared =>
-          cases innerPt with
-          | int _ _ => cases hNotSR
-          | str => cases hNotStr
-          | slice _ => cases hNotSl
-          | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]
-      | some a =>
-        cases hB : (!a.live || !isInBounds a pOff.toNat 8 || !isAligned a pOff.toNat 3) with
-        | true =>
-          cases innerMut with
-          | «mut» =>
-            cases innerPt with
-            | str => cases hNotStr
-            | slice _ => cases hNotSl
-            | _ =>
-              unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB]; rfl
-          | shared =>
-            cases innerPt with
-            | int _ _ => cases hNotSR
-            | str => cases hNotStr
-            | slice _ => cases hNotSl
-            | _ =>
-              unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB]; rfl
-        | false =>
-          cases hDec : decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
-              ((a.bytes.drop pOff.toNat).take 8) with
-          | error k =>
-            cases innerMut with
-            | «mut» =>
-              cases innerPt with
-              | str => cases hNotStr
-              | slice _ => cases hNotSl
-              | _ =>
-                unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
-            | shared =>
-              cases innerPt with
-              | int _ _ => cases hNotSR
-              | str => cases hNotStr
-              | slice _ => cases hNotSl
-              | _ =>
-                unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
-          | ok opt =>
-            cases opt with
-            | none =>
-              cases innerMut with
-              | «mut» =>
-                cases innerPt with
-                | str => cases hNotStr
-                | slice _ => cases hNotSl
-                | _ =>
-                  unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
-              | shared =>
-                cases innerPt with
-                | int _ _ => cases hNotSR
-                | str => cases hNotStr
-                | slice _ => cases hNotSl
-                | _ =>
-                  unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
-            | some dv =>
-              cases innerMut with
-              | «mut» =>
-                cases innerPt with
-                | str => cases hNotStr
-                | slice _ => cases hNotSl
-                | _ =>
-                  unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
-                  cases dv <;> rfl
-              | shared =>
-                cases innerPt with
-                | int _ _ => cases hNotSR
-                | str => cases hNotStr
-                | slice _ => cases hNotSl
-                | _ =>
-                  unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
-                  cases dv <;> rfl
+  rw [refNestedRefBody_eq]
+  cases innerMut with
+  | «mut» =>
+    cases innerPt with
+    | str => cases hNotStr
+    | slice _ => cases hNotSl
+    | _ => rfl
+  | shared =>
+    cases innerPt with
+    | int _ _ => cases hNotSR
+    | str => cases hNotStr
+    | slice _ => cases hNotSl
+    | _ => rfl
 end V2Memory.Internal
 
 end Anneal.MirWp

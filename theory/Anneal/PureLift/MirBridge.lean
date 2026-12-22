@@ -2940,9 +2940,21 @@ theorem mirTyBeq_overflowPair_eq (w : IntWidth) (s : Bool) (b : MirTy) :
     | cons t₁ r =>
       cases t₁ with
       | int w₂ s₂ =>
-        cases r with
-        | nil => cases w <;> cases w₂ <;> rfl
-        | cons t₂ r' => cases t₂ <;> cases r' <;> cases w <;> cases w₂ <;> rfl
+        -- Rewrite the width comparison: splitting on both widths would repeat
+        -- every case below for each pair of widths.
+        have hW : mirTyBeq (.tuple [.int w s, .bool])
+              (.tuple (.int w₂ s₂ :: r)) =
+            (IntWidth.beq w w₂ && (s == s₂) &&
+              MirTy.beq (.tuple [.bool]) (.tuple r)) := by
+          rw [← mirIntWidthBeq_eq]
+          cases r with
+          | nil => rfl
+          | cons t₂ r' =>
+            cases t₂ with
+            | bool => cases r' <;> rfl
+            | _ => rfl
+        rw [hW]
+        rfl
       | _ => rfl
   | _ => rfl
 
@@ -4392,7 +4404,7 @@ theorem mir_compute_linear_lifted_eval :
     evalFnValue mirValAlg [⟨.byVal, u32Val 30⟩, ⟨.byVal, u32Val 6⟩]
       (liftedPlanOrSkip progComputeLinearU32).1
       (liftedPlanOrSkip progComputeLinearU32).2 =
-      .ok ⟨u32Val 42, []⟩ := rfl
+      .ok ⟨u32Val 42, []⟩ := (rfl)
 
 /-- Standalone kernel evaluation of `MirRunsTo` for `progComputeLinearU32` on
 `(30u32, 6u32)`. -/

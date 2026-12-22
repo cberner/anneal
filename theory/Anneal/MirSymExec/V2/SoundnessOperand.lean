@@ -1054,12 +1054,16 @@ theorem symProjectValV2_sound (args : List Val) (base : MemoryState) :
       symProjectValV2 ty sv projs = some (leafTy, leafSv) →
       leafSv.evalFrom args base = some leafV →
       projs.all isStaticFieldOrIndexProj = true ∧
-      projectValFieldV2 ty v projs = .ok (leafTy, leafV)
-  | _, _, _, _, v, leafV, [], hEv0, hP, hEvL => by
+      projectValFieldV2 ty v projs = .ok (leafTy, leafV) := by
+  intro ty leafTy sv leafSv v leafV projs
+  induction projs generalizing ty sv v with
+  | nil =>
+    intro hEv0 hP hEvL
     cases hP
     rw [hEv0] at hEvL; cases hEvL
     exact ⟨rfl, rfl⟩
-  | ty, leafTy, sv, leafSv, v, leafV, proj :: rest, hEv0, hP, hEvL => by
+  | cons proj rest ih =>
+    intro hEv0 hP hEvL
     cases proj with
     | field idx fTy =>
       dsimp only [symProjectValV2] at hP
@@ -1142,7 +1146,7 @@ theorem symProjectValV2_sound (args : List Val) (base : MemoryState) :
                       (symMirTyEq_mirTyBeq hEq)⟩
               let ⟨elemV, hEvElem, hOne⟩ := hStep
               let ⟨hAllRest, hProjRest⟩ :=
-                symProjectValV2_sound args base hEvElem hP hEvL
+                ih hEvElem hP hEvL
               refine ⟨hAllRest, ?_⟩
               dsimp only [projectValFieldV2]
               rw [hOne]
@@ -1220,7 +1224,7 @@ theorem symProjectValV2_sound (args : List Val) (base : MemoryState) :
                   rw [hGetV]
               let ⟨elemV, hEvElem, hOne⟩ := hStep
               let ⟨hAllRest, hProjRest⟩ :=
-                symProjectValV2_sound args base hEvElem hP hEvL
+                ih hEvElem hP hEvL
               refine ⟨hAllRest, ?_⟩
               dsimp only [projectValFieldV2]
               rw [hOne]

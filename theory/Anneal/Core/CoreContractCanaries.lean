@@ -481,11 +481,6 @@ theorem canary_sliceIndexRange_ok :
        (.range canaryUsizeTy, .range 1 3)]
       (.ref .shared (.slice canaryU8Ty)) =
       .ok (.slicePtr ⟨some 2, 1, .isize⟩ 2, m) := by
-  unfold execCoreContractOp execCoreContractOpOutcome
-    execCoreContractOpInfallible execSliceSubsliceOutcome isSizedNoRefV2Ty
-    refValidInMem sliceFromRawPartsCheck sliceRefRawCheck findAllocation
-    layoutOfTyV2 layoutOfTy intLayout ptrAddInMem
-    isInBounds isAligned isSliceAllInit
   rfl
 
 /-- Canary 2: `<[u8] as Index<Range<usize>>>::index` fails closed via
@@ -498,11 +493,6 @@ theorem canary_sliceIndexRange_oob_traps :
        (.range canaryUsizeTy, .range 2 5)]
       (.ref .shared (.slice canaryU8Ty)) =
       .error corePanicTrap := by
-  unfold execCoreContractOp execCoreContractOpOutcome
-    execCoreContractOpInfallible execSliceSubsliceOutcome isSizedNoRefV2Ty
-    refValidInMem sliceFromRawPartsCheck sliceRefRawCheck findAllocation
-    layoutOfTyV2 layoutOfTy intLayout
-    isInBounds isAligned isSliceAllInit corePanicTrap
   rfl
 
 /-- Canary 3: `core::slice::split_at` on `4`-byte slice at `mid = 2` returns
@@ -516,12 +506,6 @@ theorem canary_sliceSplitAt_ok :
        (canaryUsizeTy, canaryUsizeVal 2)]
       (.tuple [sliceRefTy, sliceRefTy]) =
       .ok (.tuple [.slicePtr p 2, .slicePtr ⟨some 2, 2, .isize⟩ 2], m) := by
-  unfold execCoreContractOp execCoreContractOpOutcome
-    execCoreContractOpInfallible execSliceSplitAtCall execSliceSplitAtOutcome
-    sliceSplitElemV2 isSizedNoRefV2Ty
-    refValidInMem sliceFromRawPartsCheck sliceRefRawCheck findAllocation
-    layoutOfTyV2 layoutOfTy intLayout ptrAddInMem
-    isInBounds isAligned isSliceAllInit canaryUsizeVal
   rfl
 
 /-- Canary 4: `u64::is_multiple_of` matches Rust on `(0, 0)`, `(5, 0)`, and
@@ -536,10 +520,7 @@ theorem canary_isMultipleOf_cases :
     execCoreContractOp MemoryState.empty (.numIsMultipleOf .i64 false)
       [(canaryU64Ty, canaryU64Val 6), (canaryU64Ty, canaryU64Val 3)] .bool =
       .ok (.bool true, MemoryState.empty) := by
-  refine ⟨?_, ?_, ?_⟩ <;> (
-    unfold execCoreContractOp execCoreContractOpOutcome
-      execCoreContractOpInfallible canaryU64Val
-    rfl)
+  exact ⟨rfl, rfl, rfl⟩
 
 /-- Canary 5: `checked_add`, `saturating_add`, `wrapping_shl`, `leading_zeros`,
 and `overflowing_sub` match Rust `u8` semantics. -/
@@ -562,12 +543,7 @@ theorem canary_scalar_ops :
       [(canaryU8Ty, canaryU8Val 0), (canaryU8Ty, canaryU8Val 1)]
       (.tuple [canaryU8Ty, .bool]) =
       .ok (.tuple [canaryU8Val 255, .bool true], MemoryState.empty) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> (
-    unfold execCoreContractOp execCoreContractOpOutcome
-      execCoreContractOpInfallible execCheckedArith execOverflowingArith
-      saturateScalar evalShiftOp leadingZerosFrom
-      decodeScalar truncateScalar truncateBits canaryU8Val
-    rfl)
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Canary 6: single-step `evalStepV2` constructs `Some(77u8)`, computes
 `discriminant` (`1`), downcasts `(opt as Some).0`, and reaches `return_`. -/
@@ -625,15 +601,6 @@ theorem canary_memReplace_roundtrip :
       oldVal = canaryU8Val 42 ∧
       loadIndirectV2 m1 canaryU8Ty ⟨2, 0⟩ = .ok (some (canaryU8Val 99))
     | .error _ => False := by
-  unfold execCoreContractOp execCoreContractOpOutcome
-    execCoreContractOpInfallible execMemReplace isSizedNoRefV2Ty refValidInMem
-    checkValV2 checkVal Val.ty? refsValidInMem layoutOfTyV2 layoutOfTy
-    intLayout findAllocation
-    loadIndirectV2 storeIndirectV2 readBytes writeBytes encodeValV2
-    decodeValV2 encodeVal decodeVal replaceAllocation isInBounds isAligned
-    spansPairwiseDisjoint spanDisjointWith spanDisjoint valueAccessSpansList
-    tyListHasNestedHeapHandleV2 tyHasNestedHeapHandleV2 refAccessSpansList
-    refAccessSpans ownedHandleAccessSpans canaryU8Val
   exact ⟨rfl, rfl⟩
 
 /-- Canary 8: `core::cmp::min` tie returns `self` (`lSv`) and `core::cmp::max`
@@ -659,10 +626,7 @@ theorem canary_cmp_min_max_tie_break :
       [(.int .i8 true, .scalar lI8), (.int .i8 true, .scalar rI8)]
       (.int .i8 true) =
       .ok (.scalar rI8, MemoryState.empty) := by
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> (
-    unfold execCoreContractOp execCoreContractOpOutcome
-      execCoreContractOpInfallible decodeScalar truncateBits
-    rfl)
+  exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Canary 9: `isSizedNoRefV2Ty` and `isNicheFreeOptionPayloadV2` fail closed
 on `#[repr(Rust)]` tuples (`(u8, u32, u8)` and `OverflowPair`), ranges
@@ -2154,7 +2118,7 @@ theorem intTryFrom_u128_u64_ok_of_lt (m : MemoryState) (n : Nat)
   have hDispatch : ∀ (args : List (MirTy × Val)) (dstTy : MirTy),
       execCoreCallOp m (.intTryFrom .i128 false .i64 false) args dstTy =
         execIntTryFrom .i128 false .i64 false args dstTy := fun _ _ => rfl
-  have hB1 : IntWidth.beq .i128 .i64 = false := rfl
+  have hPair : intTryFromPairAdmitted .i128 false .i64 false = true := rfl
   have hB2 : IntWidth.beq .i128 .i128 = true := rfl
   have hB3 : IntWidth.beq .i64 .i64 = true := rfl
   have hNeg : ¬ ((n : Int) < 0) :=
@@ -2174,8 +2138,8 @@ theorem intTryFrom_u128_u64_ok_of_lt (m : MemoryState) (n : Nat)
     simp [hT128, hToNat, hT64]
   rw [hDispatch]
   unfold execIntTryFrom
-  simp [intTryFromPairAdmitted, intFromPairAdmitted, ScalarVal.wf, hT128,
-    hAdm, hDiscr, decodeScalar, hToNat, hB1, hB2, hB3, hNeg, hPos, hCast]
+  simp [hPair, ScalarVal.wf, hT128, hAdm, hDiscr, decodeScalar, hToNat, hB2,
+    hB3, hNeg, hPos, hCast]
 
 /-- `Result::unwrap` on `Ok(v)` of an integer returns `v` and leaves memory
 unchanged, whatever plain-data error type the `Result` carries. -/
@@ -2652,7 +2616,7 @@ theorem unwind_cleanup_v2_multiframe_canary :
         allocId := 1, alignLog2 := 0, mutability := .mut,
         bytes := [.init 9 none], live := true
       }]⟩)) :=
-  rfl
+  (rfl)
 
 /-- Negative `-Cpanic=unwind` canaries in Profile v2:
 1. Double-panic in callee cleanup (`unwind := .terminate`) aborts cleanly with

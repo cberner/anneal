@@ -1161,16 +1161,26 @@ private theorem extractSlice_write_roundtrip (sl : SubRegSlice) (m : WriteMode)
     (src dst : Reg256) :
     extractSlice sl (applyReg256Write sl m (packSlice sl (extractSlice sl src)) dst) =
       extractSlice sl src := by
-  cases sl with
-  | lo8 => rfl
-  | hi8 => rfl
-  | lo16 => rfl
-  | lo32 => rfl
-  | hi32 => rfl
-  | full64 => rfl
-  | xmm128 => rfl
-  | ymm256 => rfl
-  | ymmHi128 => rfl
+  -- Name each lane: comparing the two `extractSlice` calls directly makes the
+  -- unifier compare whole registers once per lane.
+  cases src with
+  | mk b0 b1 b2 b3 b4 b5 b6 b7 xmmHi ymmHi =>
+    cases sl with
+    | lo8 => exact (rfl : _ = [LaneVal.u8 b0])
+    | hi8 => exact (rfl : _ = [LaneVal.u8 b1])
+    | lo16 => exact (rfl : _ = [LaneVal.u8 b0, .u8 b1])
+    | lo32 => exact (rfl : _ = [LaneVal.u8 b0, .u8 b1, .u8 b2, .u8 b3])
+    | hi32 => exact (rfl : _ = [LaneVal.u8 b4, .u8 b5, .u8 b6, .u8 b7])
+    | full64 =>
+      exact (rfl : _ = [LaneVal.u8 b0, .u8 b1, .u8 b2, .u8 b3,
+        .u8 b4, .u8 b5, .u8 b6, .u8 b7])
+    | xmm128 =>
+      exact (rfl : _ = [LaneVal.u8 b0, .u8 b1, .u8 b2, .u8 b3,
+        .u8 b4, .u8 b5, .u8 b6, .u8 b7, .u64 xmmHi])
+    | ymm256 =>
+      exact (rfl : _ = [LaneVal.u8 b0, .u8 b1, .u8 b2, .u8 b3,
+        .u8 b4, .u8 b5, .u8 b6, .u8 b7, .u64 xmmHi, .u128 ymmHi])
+    | ymmHi128 => exact (rfl : _ = [LaneVal.u128 ymmHi])
 
 private theorem listMap_eq_of_pointwise {α β : Type} (f g : α → β) :
     ∀ (xs : List α), (∀ x, x ∈ xs → f x = g x) → listMap f xs = listMap g xs

@@ -351,18 +351,29 @@ calls `futex_wake` while no thread waits, and returns. -/
 @[expose] def staleSetup : List ConcChoice :=
   lockHold ++ contendNoWait ++ unlockWake ++ [stp 0]
 
+/-- Facts about `staleSetup`, in one proof so that the schedule runs once. -/
+private theorem staleSetup_checks :
+    traceCheck futexProg staleSetup s2 (fun s => atB s 1 6 0) = true ∧
+    (traceEnd futexProg staleSetup s2).isSome = true ∧
+    tryConcStepV2 futexProg (traceEndOr futexProg staleSetup s2)
+      (sel 1 2 tsA) = none ∧
+    traceCheck futexProg (staleSetup ++ [sel 1 3 tsA] ++ resumeFinish) s2
+      allFinishedB = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 /-- After `staleSetup`, thread `1` is at the `futex_wait` terminator
 (`bb6`, statement `0`). -/
 theorem staleSetup_trace :
     traceCheck futexProg staleSetup s2 (fun s => atB s 1 6 0) = true :=
-  rfl
+  staleSetup_checks.1
 
 /-- State at the end of `staleSetup`. -/
 @[expose] noncomputable def staleReady : ConcurrentState :=
   traceEndOr futexProg staleSetup s2
 
 theorem staleSetup_replays :
-    (traceEnd futexProg staleSetup s2).isSome = true := rfl
+    (traceEnd futexProg staleSetup s2).isSome = true :=
+  staleSetup_checks.2.1
 
 theorem staleReady_reachable : ConcReachesV2 futexProg s2 staleReady :=
   traceEndOr_reaches staleSetup_replays
@@ -373,7 +384,8 @@ left the slot's view of the word at message `3` (`UNLOCKED`), and
 `futex_wait` raises thread `1`'s view to it before the load. One state and
 one choice only. -/
 theorem futex_mutex_stale_wait_disabled :
-    tryConcStepV2 futexProg staleReady (sel 1 2 tsA) = none := rfl
+    tryConcStepV2 futexProg staleReady (sel 1 2 tsA) = none :=
+  staleSetup_checks.2.2.1
 
 /-- `staleSetup` followed by a `futex_wait` whose load reads message `3`
 (`UNLOCKED`) and returns `false`; thread `1` then finishes as in
@@ -382,7 +394,8 @@ theorem futex_mutex_stale_wait_disabled :
   staleSetup ++ [sel 1 3 tsA] ++ resumeFinish
 
 theorem fresh_trace :
-    traceCheck futexProg freshTrace s2 allFinishedB = true := rfl
+    traceCheck futexProg freshTrace s2 allFinishedB = true :=
+  staleSetup_checks.2.2.2
 
 /-- With the `futex_wait` load reading message `3`, the schedule of
 `staleSetup` takes every step without a fault and finishes both threads.
@@ -396,11 +409,21 @@ has unlocked (message `3`) and is at `futex_wake` (`bb10`). -/
 @[expose] def unlockedNoWake : List ConcChoice :=
   lockHold ++ contendNoWait ++ [stp 0, sel 0 2 tsD, stp 0]
 
+/-- Two stale-wait schedules, in one proof to replay their prefix once. -/
+private theorem staleBeforeWake_checks :
+    traceCheck futexProg (unlockedNoWake ++ [sel 1 2 tsA]) s2
+      (fun s => waitingB s 1) = true ∧
+    traceCheck futexProg
+      (unlockedNoWake ++ [sel 1 2 tsA, stp 0, stp 0] ++ resumeFinish) s2
+      allFinishedB = true :=
+  ⟨rfl, rfl⟩
+
 /-- Before thread `0`'s `futex_wake`, thread `1`'s `futex_wait` may read
 message `2` although message `3` exists, and it blocks. -/
 theorem stale_wait_before_wake_blocks :
     traceCheck futexProg (unlockedNoWake ++ [sel 1 2 tsA]) s2
-      (fun s => waitingB s 1) = true := rfl
+      (fun s => waitingB s 1) = true :=
+  staleBeforeWake_checks.1
 
 /-- `unlockedNoWake`, the stale `futex_wait` of thread `1`, thread `0`'s
 `futex_wake` and return, and thread `1` finishing as in `resumeFinish`. -/
@@ -409,7 +432,7 @@ theorem stale_wait_before_wake_blocks :
 
 theorem stale_before_wake_trace :
     traceCheck futexProg staleBeforeWakeTrace s2 allFinishedB = true :=
-  rfl
+  staleBeforeWake_checks.2
 
 /-- Paired control for `futex_mutex_stale_wait_disabled`: a stale
 `futex_wait` read that precedes the `futex_wake` blocks, the wake resumes

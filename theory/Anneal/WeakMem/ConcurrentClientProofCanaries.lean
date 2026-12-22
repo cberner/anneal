@@ -135,8 +135,12 @@ written.
 - Sections 4, 5, and 8 compare states by reduction of whole states. Lean
   caches `whnf` results for closed terms only, so the cost of that
   comparison grows with the number of steps taken, and a state with a
-  symbolic timestamp is reduced again at every use. Sections 9 to 24 do
-  not use that method.
+  symbolic timestamp is reduced again at every use. Sections 4 and 5
+  therefore prove the rows `(i, _)` of a grid in one declaration
+  (`onceReady_line0`, `lockHeld_line0`), in which the rows share the cached
+  states, and sections 3 and 8 rewrite a symbolic state to an explicit term
+  (`lockWon0_explicit`, `arcDec1_explicit`) before they step it. Sections 9
+  to 24 do not use that method.
 -/
 
 /-! ## 1. `tryConcStepV2` Invariant Bridge -/
@@ -397,6 +401,33 @@ theorem lock_first_acquire_0 :
   | _ + 1, _, _, false, _, h => (none_ne_some h rfl).elim
   | _, _, _, true, _, h => (none_ne_some h rfl).elim
 
+/-- `lockWon 0 q` as an explicit term, on which a step is cheap to evaluate. -/
+private theorem lockWon0_explicit (q : PosDyadic) :
+    lockWon 0 q =
+      ⟨{ nextAllocId := 3, allocations := [
+          ⟨1, 0, .mut, [.init 0 none], true⟩,
+          ⟨2, 0, .mut, [.init 1 none], true⟩] }, syncCm 0,
+        [⟨1, ⟨(0, 0), [], none⟩, [], [], []⟩,
+          ⟨2, ⟨(0, 0), [], none⟩,
+            [(0, ⟨(0, 0), [], some ⟨[1], [1], some 1, 0⟩⟩)],
+            [⟨0, 1, [⟨.bot, tsA, [.init 0 none], [], [], []⟩,
+              ⟨tsA, .pos (.right q), [.init 1 none], [], [], []⟩]⟩],
+            [(0, .pos (.right q))]⟩],
+        [⟨0, [⟨0, 1, 0,
+          [.immediate (some .unit), .immediate (some atomPtr),
+            .immediate (some cellPtr),
+            .immediate (some (.adtVal 0 (.tuple [.scalar ⟨.i8, false, 0⟩]))),
+            .immediate none, .immediate (some .unit), .immediate none],
+          none, none, none⟩], [((2, 0), .pos (.right q))], [], [], [], [], [],
+          ⟨[2], [], []⟩, .active, true, false, none⟩,
+        ⟨1, [⟨0, 0, 0,
+          [.immediate (some .unit), .immediate (some atomPtr),
+            .immediate (some cellPtr),
+            .immediate none,
+            .immediate none, .immediate (some .unit), .immediate none],
+          none, none, none⟩], [], [], [], [], [], [],
+          ⟨[0, 1], [], []⟩, .active, false, false, none⟩], [], []⟩ := rfl
+
 /-- Mutual exclusion of the `Acquire` `compare_exchange` for every
 timestamp: after thread `0` takes the lock with any timestamp
 `.pos (.right q)`, every enabled `compare_exchange` choice of thread `1`
@@ -409,14 +440,17 @@ theorem lock_second_acquire_excluded_01 (q : PosDyadic) :
       (r : StepResult ConcurrentState TerminalOut),
       tryConcStepV2 (lockProg ordAcquire) (lockWon 0 q)
         ⟨1, .atomicSelect m f t b⟩ = some r →
-      r = .step (lockLost 0 1 q)
-  | 0, _, .bot, false, _, h => (none_ne_some h rfl).elim
-  | 0, _, .pos .mid, false, _, h => (none_ne_some h rfl).elim
-  | 0, _, .pos (.left _), false, _, h => (none_ne_some h rfl).elim
-  | 0, _, .pos (.right _), false, _, h => (none_ne_some h rfl).elim
-  | 1, _, _, false, _, h => eq_step_of_try h rfl
-  | _ + 2, _, _, false, _, h => (none_ne_some h rfl).elim
-  | _, _, _, true, _, h => (none_ne_some h rfl).elim
+      r = .step (lockLost 0 1 q) := by
+  unfold lockLost
+  rw [lockWon0_explicit q]
+  exact fun
+    | 0, _, .bot, false, _, h => (none_ne_some h rfl).elim
+    | 0, _, .pos .mid, false, _, h => (none_ne_some h rfl).elim
+    | 0, _, .pos (.left _), false, _, h => (none_ne_some h rfl).elim
+    | 0, _, .pos (.right _), false, _, h => (none_ne_some h rfl).elim
+    | 1, _, _, false, _, h => eq_step_of_try h rfl
+    | _ + 2, _, _, false, _, h => (none_ne_some h rfl).elim
+    | _, _, _, true, _, h => (none_ne_some h rfl).elim
 
 /-- From the unlocked state, every enabled `compare_exchange` choice of
 thread `1` (every message index, timestamp interval, and spurious-failure
@@ -434,6 +468,33 @@ theorem lock_first_acquire_1 :
   | _ + 1, _, _, false, _, h => (none_ne_some h rfl).elim
   | _, _, _, true, _, h => (none_ne_some h rfl).elim
 
+/-- `lockWon 1 q` as an explicit term, on which a step is cheap to evaluate. -/
+private theorem lockWon1_explicit (q : PosDyadic) :
+    lockWon 1 q =
+      ⟨{ nextAllocId := 3, allocations := [
+          ⟨1, 0, .mut, [.init 0 none], true⟩,
+          ⟨2, 0, .mut, [.init 1 none], true⟩] }, syncCm 0,
+        [⟨1, ⟨(0, 0), [], none⟩, [], [], []⟩,
+          ⟨2, ⟨(0, 0), [], none⟩,
+            [(0, ⟨(0, 0), [], some ⟨[0, 1], [0, 1], some 1, 0⟩⟩)],
+            [⟨0, 1, [⟨.bot, tsA, [.init 0 none], [], [], []⟩,
+              ⟨tsA, .pos (.right q), [.init 1 none], [], [], []⟩]⟩],
+            [(0, .pos (.right q))]⟩],
+        [⟨0, [⟨0, 0, 0,
+          [.immediate (some .unit), .immediate (some atomPtr),
+            .immediate (some cellPtr),
+            .immediate none,
+            .immediate none, .immediate (some .unit), .immediate none],
+          none, none, none⟩], [], [], [], [], [], [],
+          ⟨[1], [], []⟩, .active, false, false, none⟩,
+        ⟨1, [⟨0, 1, 0,
+          [.immediate (some .unit), .immediate (some atomPtr),
+            .immediate (some cellPtr),
+            .immediate (some (.adtVal 0 (.tuple [.scalar ⟨.i8, false, 0⟩]))),
+            .immediate none, .immediate (some .unit), .immediate none],
+          none, none, none⟩], [((2, 0), .pos (.right q))], [], [], [], [], [],
+          ⟨[0, 2], [], []⟩, .active, true, false, none⟩], [], []⟩ := rfl
+
 /-- Mutual exclusion of the `Acquire` `compare_exchange` for every
 timestamp: after thread `1` takes the lock with any timestamp
 `.pos (.right q)`, every enabled `compare_exchange` choice of thread `0`
@@ -446,14 +507,17 @@ theorem lock_second_acquire_excluded_10 (q : PosDyadic) :
       (r : StepResult ConcurrentState TerminalOut),
       tryConcStepV2 (lockProg ordAcquire) (lockWon 1 q)
         ⟨0, .atomicSelect m f t b⟩ = some r →
-      r = .step (lockLost 1 0 q)
-  | 0, _, .bot, false, _, h => (none_ne_some h rfl).elim
-  | 0, _, .pos .mid, false, _, h => (none_ne_some h rfl).elim
-  | 0, _, .pos (.left _), false, _, h => (none_ne_some h rfl).elim
-  | 0, _, .pos (.right _), false, _, h => (none_ne_some h rfl).elim
-  | 1, _, _, false, _, h => eq_step_of_try h rfl
-  | _ + 2, _, _, false, _, h => (none_ne_some h rfl).elim
-  | _, _, _, true, _, h => (none_ne_some h rfl).elim
+      r = .step (lockLost 1 0 q) := by
+  unfold lockLost
+  rw [lockWon1_explicit q]
+  exact fun
+    | 0, _, .bot, false, _, h => (none_ne_some h rfl).elim
+    | 0, _, .pos .mid, false, _, h => (none_ne_some h rfl).elim
+    | 0, _, .pos (.left _), false, _, h => (none_ne_some h rfl).elim
+    | 0, _, .pos (.right _), false, _, h => (none_ne_some h rfl).elim
+    | 1, _, _, false, _, h => eq_step_of_try h rfl
+    | _ + 2, _, _, false, _, h => (none_ne_some h rfl).elim
+    | _, _, _, true, _, h => (none_ne_some h rfl).elim
 
 /-! ## 4. `AtomicOnceU64`: Already-Initialized Fast Path -/
 
@@ -477,518 +541,701 @@ its first `j` steps (each thread takes 5 steps in total). -/
   ∃ i j : Nat, Nat.ble i 5 = true ∧ Nat.ble j 5 = true ∧
     s = onceReadyG i j
 
-theorem onceReady_row_0_0 :
-    SymRow2 (onceProg ordRelease) (onceReadyG 0 0)
-      OnceReadyInv :=
-  ⟨ThRow.select0 (s' := onceReadyG 1 0) rfl
+/-- Step of thread `0` to `s'`, compared with `s'` through explicit values. -/
+private theorem onceReady_step0 {s s' : ConcurrentState}
+    (cc : List (Nat × MemoryCellClocks))
+    {th o : ConcThreadState}
+    (h : tryConcStepV2 (onceProg ordRelease) s ⟨0, .stepNormal⟩ =
+      some (.step ⟨{ nextAllocId := 3, allocations := [
+          ⟨1, 0, .mut, [.init 0 none], true⟩,
+          ⟨2, 0, .mut, [.init 2 none], true⟩] }, syncCm 2,
+        [⟨1, ⟨(0, 0), [], none⟩, cc, [], []⟩,
+          ⟨2, ⟨(0, 0), [], none⟩,
+            [(0, ⟨(0, 0), [], some ⟨[1, 1], [], some 1, 0⟩⟩)],
+            [⟨0, 1, [⟨.bot, .pos .mid, [.init 2 none], [], [], []⟩]⟩],
+            [(0, .pos .mid)]⟩], [th, o], [], []⟩))
+    (h' : s' = ⟨{ nextAllocId := 3, allocations := [
+          ⟨1, 0, .mut, [.init 0 none], true⟩,
+          ⟨2, 0, .mut, [.init 2 none], true⟩] }, syncCm 2,
+        [⟨1, ⟨(0, 0), [], none⟩, cc, [], []⟩,
+          ⟨2, ⟨(0, 0), [], none⟩,
+            [(0, ⟨(0, 0), [], some ⟨[1, 1], [], some 1, 0⟩⟩)],
+            [⟨0, 1, [⟨.bot, .pos .mid, [.init 2 none], [], [], []⟩]⟩],
+            [(0, .pos .mid)]⟩], [th, o], [], []⟩) :
+    tryConcStepV2 (onceProg ordRelease) s ⟨0, .stepNormal⟩ =
+      some (.step s') := by
+  rw [h']; exact h
+
+/-- Rows `(0, 0)` to `(0, 5)`, in one proof so that they share the replay. -/
+private theorem onceReady_line0 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 0 0) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 0 1) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 0 2) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 0 3) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 0 4) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 0 5) OnceReadyInv :=
+  ⟨⟨ThRow.select0 (s' := onceReadyG 1 0) rfl
       (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
       ⟨1, 0, rfl, rfl, rfl⟩,
     ThRow.select0 (s' := onceReadyG 0 1) rfl
       (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
       ⟨0, 1, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
-
-theorem onceReady_row_0_1 :
-    SymRow2 (onceProg ordRelease) (onceReadyG 0 1)
-      OnceReadyInv :=
-  ⟨ThRow.select0 (s' := onceReadyG 1 1) rfl
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.select0 (s' := onceReadyG 1 1) rfl
       (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
       ⟨1, 1, rfl, rfl, rfl⟩,
     ThRow.normal (s' := onceReadyG 0 2) rfl
       (fun _ _ _ _ => rfl) ⟨0, 2, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
-
-theorem onceReady_row_0_2 :
-    SymRow2 (onceProg ordRelease) (onceReadyG 0 2)
-      OnceReadyInv :=
-  ⟨ThRow.select0 (s' := onceReadyG 1 2) rfl
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.select0 (s' := onceReadyG 1 2) rfl
       (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
       ⟨1, 2, rfl, rfl, rfl⟩,
     ThRow.normal (s' := onceReadyG 0 3) rfl
       (fun _ _ _ _ => rfl) ⟨0, 3, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
-
-theorem onceReady_row_0_3 :
-    SymRow2 (onceProg ordRelease) (onceReadyG 0 3)
-      OnceReadyInv :=
-  ⟨ThRow.select0 (s' := onceReadyG 1 3) rfl
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.select0 (s' := onceReadyG 1 3) rfl
       (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
       ⟨1, 3, rfl, rfl, rfl⟩,
     ThRow.normal (s' := onceReadyG 0 4) rfl
       (fun _ _ _ _ => rfl) ⟨0, 4, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
-
-theorem onceReady_row_0_4 :
-    SymRow2 (onceProg ordRelease) (onceReadyG 0 4)
-      OnceReadyInv :=
-  ⟨ThRow.select0 (s' := onceReadyG 1 4) rfl
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.select0 (s' := onceReadyG 1 4) rfl
       (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
       ⟨1, 4, rfl, rfl, rfl⟩,
     ThRow.normal (s' := onceReadyG 0 5) rfl
       (fun _ _ _ _ => rfl) ⟨0, 5, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.select0 (s' := onceReadyG 1 5) rfl
+      (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
+      ⟨1, 5, rfl, rfl, rfl⟩,
+    ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    fun _ _ => rfl, fun _ => rfl⟩⟩
+
+theorem onceReady_row_0_0 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 0 0)
+      OnceReadyInv :=
+  onceReady_line0.1
+
+theorem onceReady_row_0_1 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 0 1)
+      OnceReadyInv :=
+  onceReady_line0.2.1
+
+theorem onceReady_row_0_2 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 0 2)
+      OnceReadyInv :=
+  onceReady_line0.2.2.1
+
+theorem onceReady_row_0_3 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 0 3)
+      OnceReadyInv :=
+  onceReady_line0.2.2.2.1
+
+theorem onceReady_row_0_4 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 0 4)
+      OnceReadyInv :=
+  onceReady_line0.2.2.2.2.1
 
 theorem onceReady_row_0_5_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 0 5) 0
       OnceReadyInv :=
-  ThRow.select0 (s' := onceReadyG 1 5) rfl
-      (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
-      ⟨1, 5, rfl, rfl, rfl⟩
+  onceReady_line0.2.2.2.2.2.t0
 
 theorem onceReady_row_0_5_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 0 5) 1
       OnceReadyInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  onceReady_line0.2.2.2.2.2.t1
 
 theorem onceReady_row_0_5 :
     SymRow2 (onceProg ordRelease) (onceReadyG 0 5)
       OnceReadyInv :=
-  ⟨onceReady_row_0_5_t0, onceReady_row_0_5_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line0.2.2.2.2.2
 
-theorem onceReady_row_1_0 :
-    SymRow2 (onceProg ordRelease) (onceReadyG 1 0)
-      OnceReadyInv :=
-  ⟨ThRow.normal (s' := onceReadyG 2 0) rfl
+/-- Rows `(1, 0)` to `(1, 5)`, in one proof so that they share the replay. -/
+private theorem onceReady_line1 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 1 0) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 1 1) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 1 2) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 1 3) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 1 4) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 1 5) OnceReadyInv :=
+  ⟨⟨ThRow.normal (s' := onceReadyG 2 0) rfl
       (fun _ _ _ _ => rfl) ⟨2, 0, rfl, rfl, rfl⟩,
     ThRow.select0 (s' := onceReadyG 1 1) rfl
       (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
       ⟨1, 1, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 2 1)
+      (onceReady_step0 [] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨2, 1, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 1 2) rfl
+      (fun _ _ _ _ => rfl) ⟨1, 2, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 2 2)
+      (onceReady_step0 [] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨2, 2, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 1 3) rfl
+      (fun _ _ _ _ => rfl) ⟨1, 3, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 2 3)
+      (onceReady_step0 [] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨2, 3, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 1 4) rfl
+      (fun _ _ _ _ => rfl) ⟨1, 4, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 2 4)
+      (onceReady_step0 [(0, ⟨(0, 0), [0, 4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨2, 4, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 1 5) rfl
+      (fun _ _ _ _ => rfl) ⟨1, 5, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 2 5)
+      (onceReady_step0 (o := ⟨1, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 2 none], true⟩]⟩⟩), _, _, _⟩)
+        [(0, ⟨(0, 0), [0, 4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨2, 5, rfl, rfl, rfl⟩,
+    ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    fun _ _ => rfl, fun _ => rfl⟩⟩
+
+theorem onceReady_row_1_0 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 1 0)
+      OnceReadyInv :=
+  onceReady_line1.1
 
 theorem onceReady_row_1_1 :
     SymRow2 (onceProg ordRelease) (onceReadyG 1 1)
       OnceReadyInv :=
-  ⟨ThRow.normal (s' := onceReadyG 2 1) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 1, rfl, rfl, rfl⟩,
-    ThRow.normal (s' := onceReadyG 1 2) rfl
-      (fun _ _ _ _ => rfl) ⟨1, 2, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line1.2.1
 
 theorem onceReady_row_1_2 :
     SymRow2 (onceProg ordRelease) (onceReadyG 1 2)
       OnceReadyInv :=
-  ⟨ThRow.normal (s' := onceReadyG 2 2) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 2, rfl, rfl, rfl⟩,
-    ThRow.normal (s' := onceReadyG 1 3) rfl
-      (fun _ _ _ _ => rfl) ⟨1, 3, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line1.2.2.1
 
 theorem onceReady_row_1_3 :
     SymRow2 (onceProg ordRelease) (onceReadyG 1 3)
       OnceReadyInv :=
-  ⟨ThRow.normal (s' := onceReadyG 2 3) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 3, rfl, rfl, rfl⟩,
-    ThRow.normal (s' := onceReadyG 1 4) rfl
-      (fun _ _ _ _ => rfl) ⟨1, 4, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line1.2.2.2.1
 
 theorem onceReady_row_1_4_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 1 4) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 2 4) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 4, rfl, rfl, rfl⟩
+  onceReady_line1.2.2.2.2.1.t0
 
 theorem onceReady_row_1_4_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 1 4) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 1 5) rfl
-      (fun _ _ _ _ => rfl) ⟨1, 5, rfl, rfl, rfl⟩
+  onceReady_line1.2.2.2.2.1.t1
 
 theorem onceReady_row_1_4 :
     SymRow2 (onceProg ordRelease) (onceReadyG 1 4)
       OnceReadyInv :=
-  ⟨onceReady_row_1_4_t0, onceReady_row_1_4_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line1.2.2.2.2.1
 
 theorem onceReady_row_1_5_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 1 5) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 2 5) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 5, rfl, rfl, rfl⟩
+  onceReady_line1.2.2.2.2.2.t0
 
 theorem onceReady_row_1_5_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 1 5) 1
       OnceReadyInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  onceReady_line1.2.2.2.2.2.t1
 
 theorem onceReady_row_1_5 :
     SymRow2 (onceProg ordRelease) (onceReadyG 1 5)
       OnceReadyInv :=
-  ⟨onceReady_row_1_5_t0, onceReady_row_1_5_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line1.2.2.2.2.2
 
-theorem onceReady_row_2_0 :
-    SymRow2 (onceProg ordRelease) (onceReadyG 2 0)
-      OnceReadyInv :=
-  ⟨ThRow.normal (s' := onceReadyG 3 0) rfl
+/-- Rows `(2, 0)` to `(2, 5)`, in one proof so that they share the replay. -/
+private theorem onceReady_line2 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 2 0) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 2 1) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 2 2) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 2 3) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 2 4) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 2 5) OnceReadyInv :=
+  ⟨⟨ThRow.normal (s' := onceReadyG 3 0) rfl
       (fun _ _ _ _ => rfl) ⟨3, 0, rfl, rfl, rfl⟩,
     ThRow.select0 (s' := onceReadyG 2 1) rfl
       (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
       ⟨2, 1, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 3 1)
+      (onceReady_step0 [] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨3, 1, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 2 2) rfl
+      (fun _ _ _ _ => rfl) ⟨2, 2, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 3 2)
+      (onceReady_step0 [] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨3, 2, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 2 3) rfl
+      (fun _ _ _ _ => rfl) ⟨2, 3, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 3 3)
+      (onceReady_step0 [] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨3, 3, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 2 4) rfl
+      (fun _ _ _ _ => rfl) ⟨2, 4, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 3 4)
+      (onceReady_step0 [(0, ⟨(0, 0), [0, 4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨3, 4, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 2 5) rfl
+      (fun _ _ _ _ => rfl) ⟨2, 5, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 3 5)
+      (onceReady_step0 (o := ⟨1, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 2 none], true⟩]⟩⟩), _, _, _⟩)
+        [(0, ⟨(0, 0), [0, 4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨3, 5, rfl, rfl, rfl⟩,
+    ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    fun _ _ => rfl, fun _ => rfl⟩⟩
+
+theorem onceReady_row_2_0 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 2 0)
+      OnceReadyInv :=
+  onceReady_line2.1
 
 theorem onceReady_row_2_1 :
     SymRow2 (onceProg ordRelease) (onceReadyG 2 1)
       OnceReadyInv :=
-  ⟨ThRow.normal (s' := onceReadyG 3 1) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 1, rfl, rfl, rfl⟩,
-    ThRow.normal (s' := onceReadyG 2 2) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 2, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line2.2.1
 
 theorem onceReady_row_2_2 :
     SymRow2 (onceProg ordRelease) (onceReadyG 2 2)
       OnceReadyInv :=
-  ⟨ThRow.normal (s' := onceReadyG 3 2) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 2, rfl, rfl, rfl⟩,
-    ThRow.normal (s' := onceReadyG 2 3) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 3, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line2.2.2.1
 
 theorem onceReady_row_2_3_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 2 3) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 3 3) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 3, rfl, rfl, rfl⟩
+  onceReady_line2.2.2.2.1.t0
 
 theorem onceReady_row_2_3_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 2 3) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 2 4) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 4, rfl, rfl, rfl⟩
+  onceReady_line2.2.2.2.1.t1
 
 theorem onceReady_row_2_3 :
     SymRow2 (onceProg ordRelease) (onceReadyG 2 3)
       OnceReadyInv :=
-  ⟨onceReady_row_2_3_t0, onceReady_row_2_3_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line2.2.2.2.1
 
 theorem onceReady_row_2_4_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 2 4) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 3 4) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 4, rfl, rfl, rfl⟩
+  onceReady_line2.2.2.2.2.1.t0
 
 theorem onceReady_row_2_4_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 2 4) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 2 5) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 5, rfl, rfl, rfl⟩
+  onceReady_line2.2.2.2.2.1.t1
 
 theorem onceReady_row_2_4 :
     SymRow2 (onceProg ordRelease) (onceReadyG 2 4)
       OnceReadyInv :=
-  ⟨onceReady_row_2_4_t0, onceReady_row_2_4_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line2.2.2.2.2.1
 
 theorem onceReady_row_2_5_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 2 5) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 3 5) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 5, rfl, rfl, rfl⟩
+  onceReady_line2.2.2.2.2.2.t0
 
 theorem onceReady_row_2_5_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 2 5) 1
       OnceReadyInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  onceReady_line2.2.2.2.2.2.t1
 
 theorem onceReady_row_2_5 :
     SymRow2 (onceProg ordRelease) (onceReadyG 2 5)
       OnceReadyInv :=
-  ⟨onceReady_row_2_5_t0, onceReady_row_2_5_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line2.2.2.2.2.2
 
-theorem onceReady_row_3_0 :
-    SymRow2 (onceProg ordRelease) (onceReadyG 3 0)
-      OnceReadyInv :=
-  ⟨ThRow.normal (s' := onceReadyG 4 0) rfl
+/-- Rows `(3, 0)` to `(3, 5)`, in one proof so that they share the replay. -/
+private theorem onceReady_line3 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 3 0) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 3 1) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 3 2) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 3 3) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 3 4) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 3 5) OnceReadyInv :=
+  ⟨⟨ThRow.normal (s' := onceReadyG 4 0) rfl
       (fun _ _ _ _ => rfl) ⟨4, 0, rfl, rfl, rfl⟩,
     ThRow.select0 (s' := onceReadyG 3 1) rfl
       (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
       ⟨3, 1, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 4 1)
+      (onceReady_step0 [(0, ⟨(0, 0), [4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨4, 1, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 3 2) rfl
+      (fun _ _ _ _ => rfl) ⟨3, 2, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 4 2)
+      (onceReady_step0 [(0, ⟨(0, 0), [4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨4, 2, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 3 3) rfl
+      (fun _ _ _ _ => rfl) ⟨3, 3, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 4 3)
+      (onceReady_step0 [(0, ⟨(0, 0), [4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨4, 3, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 3 4) rfl
+      (fun _ _ _ _ => rfl) ⟨3, 4, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 4 4)
+      (onceReady_step0 [(0, ⟨(0, 0), [4, 4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨4, 4, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 3 5) rfl
+      (fun _ _ _ _ => rfl) ⟨3, 5, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 4 5)
+      (onceReady_step0 (o := ⟨1, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 2 none], true⟩]⟩⟩), _, _, _⟩)
+        [(0, ⟨(0, 0), [4, 4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨4, 5, rfl, rfl, rfl⟩,
+    ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    fun _ _ => rfl, fun _ => rfl⟩⟩
+
+theorem onceReady_row_3_0 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 3 0)
+      OnceReadyInv :=
+  onceReady_line3.1
 
 theorem onceReady_row_3_1 :
     SymRow2 (onceProg ordRelease) (onceReadyG 3 1)
       OnceReadyInv :=
-  ⟨ThRow.normal (s' := onceReadyG 4 1) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 1, rfl, rfl, rfl⟩,
-    ThRow.normal (s' := onceReadyG 3 2) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 2, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line3.2.1
 
 theorem onceReady_row_3_2_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 3 2) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 4 2) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 2, rfl, rfl, rfl⟩
+  onceReady_line3.2.2.1.t0
 
 theorem onceReady_row_3_2_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 3 2) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 3 3) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 3, rfl, rfl, rfl⟩
+  onceReady_line3.2.2.1.t1
 
 theorem onceReady_row_3_2 :
     SymRow2 (onceProg ordRelease) (onceReadyG 3 2)
       OnceReadyInv :=
-  ⟨onceReady_row_3_2_t0, onceReady_row_3_2_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line3.2.2.1
 
 theorem onceReady_row_3_3_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 3 3) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 4 3) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 3, rfl, rfl, rfl⟩
+  onceReady_line3.2.2.2.1.t0
 
 theorem onceReady_row_3_3_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 3 3) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 3 4) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 4, rfl, rfl, rfl⟩
+  onceReady_line3.2.2.2.1.t1
 
 theorem onceReady_row_3_3 :
     SymRow2 (onceProg ordRelease) (onceReadyG 3 3)
       OnceReadyInv :=
-  ⟨onceReady_row_3_3_t0, onceReady_row_3_3_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line3.2.2.2.1
 
 theorem onceReady_row_3_4_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 3 4) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 4 4) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 4, rfl, rfl, rfl⟩
+  onceReady_line3.2.2.2.2.1.t0
 
 theorem onceReady_row_3_4_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 3 4) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 3 5) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 5, rfl, rfl, rfl⟩
+  onceReady_line3.2.2.2.2.1.t1
 
 theorem onceReady_row_3_4 :
     SymRow2 (onceProg ordRelease) (onceReadyG 3 4)
       OnceReadyInv :=
-  ⟨onceReady_row_3_4_t0, onceReady_row_3_4_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line3.2.2.2.2.1
 
 theorem onceReady_row_3_5_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 3 5) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 4 5) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 5, rfl, rfl, rfl⟩
+  onceReady_line3.2.2.2.2.2.t0
 
 theorem onceReady_row_3_5_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 3 5) 1
       OnceReadyInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  onceReady_line3.2.2.2.2.2.t1
 
 theorem onceReady_row_3_5 :
     SymRow2 (onceProg ordRelease) (onceReadyG 3 5)
       OnceReadyInv :=
-  ⟨onceReady_row_3_5_t0, onceReady_row_3_5_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line3.2.2.2.2.2
 
-theorem onceReady_row_4_0 :
-    SymRow2 (onceProg ordRelease) (onceReadyG 4 0)
-      OnceReadyInv :=
-  ⟨ThRow.normal (s' := onceReadyG 5 0) rfl
+/-- Rows `(4, 0)` to `(4, 5)`, in one proof so that they share the replay. -/
+private theorem onceReady_line4 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 4 0) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 4 1) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 4 2) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 4 3) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 4 4) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 4 5) OnceReadyInv :=
+  ⟨⟨ThRow.normal (s' := onceReadyG 5 0) rfl
       (fun _ _ _ _ => rfl) ⟨5, 0, rfl, rfl, rfl⟩,
     ThRow.select0 (s' := onceReadyG 4 1) rfl
       (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
       ⟨4, 1, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 5 1)
+      (onceReady_step0 (th := ⟨0, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 2 none], true⟩]⟩⟩), _, _, _⟩)
+        [(0, ⟨(0, 0), [4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨5, 1, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 4 2) rfl
+      (fun _ _ _ _ => rfl) ⟨4, 2, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 5 2)
+      (onceReady_step0 (th := ⟨0, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 2 none], true⟩]⟩⟩), _, _, _⟩)
+        [(0, ⟨(0, 0), [4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨5, 2, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 4 3) rfl
+      (fun _ _ _ _ => rfl) ⟨4, 3, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 5 3)
+      (onceReady_step0 (th := ⟨0, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 2 none], true⟩]⟩⟩), _, _, _⟩)
+        [(0, ⟨(0, 0), [4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨5, 3, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 4 4) rfl
+      (fun _ _ _ _ => rfl) ⟨4, 4, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 5 4)
+      (onceReady_step0 (th := ⟨0, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 2 none], true⟩]⟩⟩), _, _, _⟩)
+        [(0, ⟨(0, 0), [4, 4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨5, 4, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := onceReadyG 4 5) rfl
+      (fun _ _ _ _ => rfl) ⟨4, 5, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := onceReadyG 5 5)
+      (onceReady_step0 (th := ⟨0, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 2 none], true⟩]⟩⟩), _, _, _⟩)
+        (o := ⟨1, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 2 none], true⟩]⟩⟩), _, _, _⟩)
+        [(0, ⟨(0, 0), [4, 4], none⟩)] rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨5, 5, rfl, rfl, rfl⟩,
+    ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    fun _ _ => rfl, fun _ => rfl⟩⟩
+
+theorem onceReady_row_4_0 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 4 0)
+      OnceReadyInv :=
+  onceReady_line4.1
 
 theorem onceReady_row_4_1_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 4 1) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 5 1) rfl
-      (fun _ _ _ _ => rfl) ⟨5, 1, rfl, rfl, rfl⟩
+  onceReady_line4.2.1.t0
 
 theorem onceReady_row_4_1_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 4 1) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 4 2) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 2, rfl, rfl, rfl⟩
+  onceReady_line4.2.1.t1
 
 theorem onceReady_row_4_1 :
     SymRow2 (onceProg ordRelease) (onceReadyG 4 1)
       OnceReadyInv :=
-  ⟨onceReady_row_4_1_t0, onceReady_row_4_1_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line4.2.1
 
 theorem onceReady_row_4_2_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 4 2) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 5 2) rfl
-      (fun _ _ _ _ => rfl) ⟨5, 2, rfl, rfl, rfl⟩
+  onceReady_line4.2.2.1.t0
 
 theorem onceReady_row_4_2_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 4 2) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 4 3) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 3, rfl, rfl, rfl⟩
+  onceReady_line4.2.2.1.t1
 
 theorem onceReady_row_4_2 :
     SymRow2 (onceProg ordRelease) (onceReadyG 4 2)
       OnceReadyInv :=
-  ⟨onceReady_row_4_2_t0, onceReady_row_4_2_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line4.2.2.1
 
 theorem onceReady_row_4_3_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 4 3) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 5 3) rfl
-      (fun _ _ _ _ => rfl) ⟨5, 3, rfl, rfl, rfl⟩
+  onceReady_line4.2.2.2.1.t0
 
 theorem onceReady_row_4_3_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 4 3) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 4 4) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 4, rfl, rfl, rfl⟩
+  onceReady_line4.2.2.2.1.t1
 
 theorem onceReady_row_4_3 :
     SymRow2 (onceProg ordRelease) (onceReadyG 4 3)
       OnceReadyInv :=
-  ⟨onceReady_row_4_3_t0, onceReady_row_4_3_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line4.2.2.2.1
 
 theorem onceReady_row_4_4_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 4 4) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 5 4) rfl
-      (fun _ _ _ _ => rfl) ⟨5, 4, rfl, rfl, rfl⟩
+  onceReady_line4.2.2.2.2.1.t0
 
 theorem onceReady_row_4_4_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 4 4) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 4 5) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 5, rfl, rfl, rfl⟩
+  onceReady_line4.2.2.2.2.1.t1
 
 theorem onceReady_row_4_4 :
     SymRow2 (onceProg ordRelease) (onceReadyG 4 4)
       OnceReadyInv :=
-  ⟨onceReady_row_4_4_t0, onceReady_row_4_4_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line4.2.2.2.2.1
 
 theorem onceReady_row_4_5_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 4 5) 0
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 5 5) rfl
-      (fun _ _ _ _ => rfl) ⟨5, 5, rfl, rfl, rfl⟩
+  onceReady_line4.2.2.2.2.2.t0
 
 theorem onceReady_row_4_5_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 4 5) 1
       OnceReadyInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  onceReady_line4.2.2.2.2.2.t1
 
 theorem onceReady_row_4_5 :
     SymRow2 (onceProg ordRelease) (onceReadyG 4 5)
       OnceReadyInv :=
-  ⟨onceReady_row_4_5_t0, onceReady_row_4_5_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line4.2.2.2.2.2
+
+/-- Rows `(5, 0)` to `(5, 5)`, in one proof so that they share the replay. -/
+private theorem onceReady_line5 :
+    SymRow2 (onceProg ordRelease) (onceReadyG 5 0) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 5 1) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 5 2) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 5 3) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 5 4) OnceReadyInv ∧
+    SymRow2 (onceProg ordRelease) (onceReadyG 5 5) OnceReadyInv :=
+  ⟨⟨ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    ThRow.select0 (s' := onceReadyG 5 1) rfl
+      (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
+      ⟨5, 1, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    ThRow.normal (s' := onceReadyG 5 2) rfl
+      (fun _ _ _ _ => rfl) ⟨5, 2, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    ThRow.normal (s' := onceReadyG 5 3) rfl
+      (fun _ _ _ _ => rfl) ⟨5, 3, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    ThRow.normal (s' := onceReadyG 5 4) rfl
+      (fun _ _ _ _ => rfl) ⟨5, 4, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    ThRow.normal (s' := onceReadyG 5 5) rfl
+      (fun _ _ _ _ => rfl) ⟨5, 5, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    fun _ _ => rfl, fun _ => rfl⟩⟩
 
 theorem onceReady_row_5_0_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 5 0) 0
       OnceReadyInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  onceReady_line5.1.t0
 
 theorem onceReady_row_5_0_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 5 0) 1
       OnceReadyInv :=
-  ThRow.select0 (s' := onceReadyG 5 1) rfl
-      (fun _ _ _ => rfl) (fun _ _ _ _ => rfl)
-      ⟨5, 1, rfl, rfl, rfl⟩
+  onceReady_line5.1.t1
 
 theorem onceReady_row_5_0 :
     SymRow2 (onceProg ordRelease) (onceReadyG 5 0)
       OnceReadyInv :=
-  ⟨onceReady_row_5_0_t0, onceReady_row_5_0_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line5.1
 
 theorem onceReady_row_5_1_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 5 1) 0
       OnceReadyInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  onceReady_line5.2.1.t0
 
 theorem onceReady_row_5_1_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 5 1) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 5 2) rfl
-      (fun _ _ _ _ => rfl) ⟨5, 2, rfl, rfl, rfl⟩
+  onceReady_line5.2.1.t1
 
 theorem onceReady_row_5_1 :
     SymRow2 (onceProg ordRelease) (onceReadyG 5 1)
       OnceReadyInv :=
-  ⟨onceReady_row_5_1_t0, onceReady_row_5_1_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line5.2.1
 
 theorem onceReady_row_5_2_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 5 2) 0
       OnceReadyInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  onceReady_line5.2.2.1.t0
 
 theorem onceReady_row_5_2_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 5 2) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 5 3) rfl
-      (fun _ _ _ _ => rfl) ⟨5, 3, rfl, rfl, rfl⟩
+  onceReady_line5.2.2.1.t1
 
 theorem onceReady_row_5_2 :
     SymRow2 (onceProg ordRelease) (onceReadyG 5 2)
       OnceReadyInv :=
-  ⟨onceReady_row_5_2_t0, onceReady_row_5_2_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line5.2.2.1
 
 theorem onceReady_row_5_3_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 5 3) 0
       OnceReadyInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  onceReady_line5.2.2.2.1.t0
 
 theorem onceReady_row_5_3_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 5 3) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 5 4) rfl
-      (fun _ _ _ _ => rfl) ⟨5, 4, rfl, rfl, rfl⟩
+  onceReady_line5.2.2.2.1.t1
 
 theorem onceReady_row_5_3 :
     SymRow2 (onceProg ordRelease) (onceReadyG 5 3)
       OnceReadyInv :=
-  ⟨onceReady_row_5_3_t0, onceReady_row_5_3_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line5.2.2.2.1
 
 theorem onceReady_row_5_4_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 5 4) 0
       OnceReadyInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  onceReady_line5.2.2.2.2.1.t0
 
 theorem onceReady_row_5_4_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 5 4) 1
       OnceReadyInv :=
-  ThRow.normal (s' := onceReadyG 5 5) rfl
-      (fun _ _ _ _ => rfl) ⟨5, 5, rfl, rfl, rfl⟩
+  onceReady_line5.2.2.2.2.1.t1
 
 theorem onceReady_row_5_4 :
     SymRow2 (onceProg ordRelease) (onceReadyG 5 4)
       OnceReadyInv :=
-  ⟨onceReady_row_5_4_t0, onceReady_row_5_4_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line5.2.2.2.2.1
 
 theorem onceReady_row_5_5_t0 :
     ThRow (onceProg ordRelease) (onceReadyG 5 5) 0
       OnceReadyInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  onceReady_line5.2.2.2.2.2.t0
 
 theorem onceReady_row_5_5_t1 :
     ThRow (onceProg ordRelease) (onceReadyG 5 5) 1
       OnceReadyInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  onceReady_line5.2.2.2.2.2.t1
 
 theorem onceReady_row_5_5 :
     SymRow2 (onceProg ordRelease) (onceReadyG 5 5)
       OnceReadyInv :=
-  ⟨onceReady_row_5_5_t0, onceReady_row_5_5_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  onceReady_line5.2.2.2.2.2
 
 theorem onceReady_rows :
     ∀ i j : Nat, Nat.ble i 5 = true → Nat.ble j 5 = true →
@@ -1081,320 +1328,452 @@ its first `j` steps (each thread takes 4 steps in total). -/
   ∃ i j : Nat, Nat.ble i 4 = true ∧ Nat.ble j 4 = true ∧
     s = lockHeldG i j
 
-theorem lockHeld_row_0_0 :
-    SymRow2 (lockProg ordAcquire) (lockHeldG 0 0)
-      LockHeldInv :=
-  ⟨ThRow.casFail0 (s' := lockHeldG 1 0) rfl
+/-- Step of thread `0` to `s'`, compared with `s'` through explicit values. -/
+private theorem lockHeld_step0 {s s' : ConcurrentState}
+    {th o : ConcThreadState}
+    (h : tryConcStepV2 (lockProg ordAcquire) s ⟨0, .stepNormal⟩ =
+      some (.step ⟨{ nextAllocId := 3, allocations := [
+          ⟨1, 0, .mut, [.init 0 none], true⟩,
+          ⟨2, 0, .mut, [.init 1 none], true⟩] }, syncCm 1,
+        [⟨1, ⟨(0, 0), [], none⟩, [], [], []⟩,
+          ⟨2, ⟨(0, 0), [], none⟩,
+            [(0, ⟨(0, 0), [], some ⟨[1, 1], [], some 1, 0⟩⟩)],
+            [⟨0, 1, [⟨.bot, .pos .mid, [.init 1 none], [], [], []⟩]⟩],
+            [(0, .pos .mid)]⟩], [th, o], [], []⟩))
+    (h' : s' = ⟨{ nextAllocId := 3, allocations := [
+          ⟨1, 0, .mut, [.init 0 none], true⟩,
+          ⟨2, 0, .mut, [.init 1 none], true⟩] }, syncCm 1,
+        [⟨1, ⟨(0, 0), [], none⟩, [], [], []⟩,
+          ⟨2, ⟨(0, 0), [], none⟩,
+            [(0, ⟨(0, 0), [], some ⟨[1, 1], [], some 1, 0⟩⟩)],
+            [⟨0, 1, [⟨.bot, .pos .mid, [.init 1 none], [], [], []⟩]⟩],
+            [(0, .pos .mid)]⟩], [th, o], [], []⟩) :
+    tryConcStepV2 (lockProg ordAcquire) s ⟨0, .stepNormal⟩ =
+      some (.step s') := by
+  rw [h']; exact h
+
+/-- Rows `(0, 0)` to `(0, 4)`, in one proof so that they share the replay. -/
+private theorem lockHeld_line0 :
+    SymRow2 (lockProg ordAcquire) (lockHeldG 0 0) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 0 1) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 0 2) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 0 3) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 0 4) LockHeldInv :=
+  ⟨⟨ThRow.casFail0 (s' := lockHeldG 1 0) rfl
       (fun _ _ => rfl) (fun _ _ _ => rfl)
       (fun _ _ _ => rfl) ⟨1, 0, rfl, rfl, rfl⟩,
     ThRow.casFail0 (s' := lockHeldG 0 1) rfl
       (fun _ _ => rfl) (fun _ _ _ => rfl)
       (fun _ _ _ => rfl) ⟨0, 1, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
-
-theorem lockHeld_row_0_1 :
-    SymRow2 (lockProg ordAcquire) (lockHeldG 0 1)
-      LockHeldInv :=
-  ⟨ThRow.casFail0 (s' := lockHeldG 1 1) rfl
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.casFail0 (s' := lockHeldG 1 1) rfl
       (fun _ _ => rfl) (fun _ _ _ => rfl)
       (fun _ _ _ => rfl) ⟨1, 1, rfl, rfl, rfl⟩,
     ThRow.normal (s' := lockHeldG 0 2) rfl
       (fun _ _ _ _ => rfl) ⟨0, 2, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
-
-theorem lockHeld_row_0_2 :
-    SymRow2 (lockProg ordAcquire) (lockHeldG 0 2)
-      LockHeldInv :=
-  ⟨ThRow.casFail0 (s' := lockHeldG 1 2) rfl
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.casFail0 (s' := lockHeldG 1 2) rfl
       (fun _ _ => rfl) (fun _ _ _ => rfl)
       (fun _ _ _ => rfl) ⟨1, 2, rfl, rfl, rfl⟩,
     ThRow.normal (s' := lockHeldG 0 3) rfl
       (fun _ _ _ _ => rfl) ⟨0, 3, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
-
-theorem lockHeld_row_0_3 :
-    SymRow2 (lockProg ordAcquire) (lockHeldG 0 3)
-      LockHeldInv :=
-  ⟨ThRow.casFail0 (s' := lockHeldG 1 3) rfl
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.casFail0 (s' := lockHeldG 1 3) rfl
       (fun _ _ => rfl) (fun _ _ _ => rfl)
       (fun _ _ _ => rfl) ⟨1, 3, rfl, rfl, rfl⟩,
     ThRow.normal (s' := lockHeldG 0 4) rfl
       (fun _ _ _ _ => rfl) ⟨0, 4, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.casFail0 (s' := lockHeldG 1 4) rfl
+      (fun _ _ => rfl) (fun _ _ _ => rfl)
+      (fun _ _ _ => rfl) ⟨1, 4, rfl, rfl, rfl⟩,
+    ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    fun _ _ => rfl, fun _ => rfl⟩⟩
+
+theorem lockHeld_row_0_0 :
+    SymRow2 (lockProg ordAcquire) (lockHeldG 0 0)
+      LockHeldInv :=
+  lockHeld_line0.1
+
+theorem lockHeld_row_0_1 :
+    SymRow2 (lockProg ordAcquire) (lockHeldG 0 1)
+      LockHeldInv :=
+  lockHeld_line0.2.1
+
+theorem lockHeld_row_0_2 :
+    SymRow2 (lockProg ordAcquire) (lockHeldG 0 2)
+      LockHeldInv :=
+  lockHeld_line0.2.2.1
+
+theorem lockHeld_row_0_3 :
+    SymRow2 (lockProg ordAcquire) (lockHeldG 0 3)
+      LockHeldInv :=
+  lockHeld_line0.2.2.2.1
 
 theorem lockHeld_row_0_4 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 0 4)
       LockHeldInv :=
-  ⟨ThRow.casFail0 (s' := lockHeldG 1 4) rfl
-      (fun _ _ => rfl) (fun _ _ _ => rfl)
-      (fun _ _ _ => rfl) ⟨1, 4, rfl, rfl, rfl⟩,
-    ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line0.2.2.2.2
 
-theorem lockHeld_row_1_0 :
-    SymRow2 (lockProg ordAcquire) (lockHeldG 1 0)
-      LockHeldInv :=
-  ⟨ThRow.normal (s' := lockHeldG 2 0) rfl
+/-- Rows `(1, 0)` to `(1, 4)`, in one proof so that they share the replay. -/
+private theorem lockHeld_line1 :
+    SymRow2 (lockProg ordAcquire) (lockHeldG 1 0) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 1 1) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 1 2) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 1 3) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 1 4) LockHeldInv :=
+  ⟨⟨ThRow.normal (s' := lockHeldG 2 0) rfl
       (fun _ _ _ _ => rfl) ⟨2, 0, rfl, rfl, rfl⟩,
     ThRow.casFail0 (s' := lockHeldG 1 1) rfl
       (fun _ _ => rfl) (fun _ _ _ => rfl)
       (fun _ _ _ => rfl) ⟨1, 1, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := lockHeldG 2 1)
+      (lockHeld_step0 rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨2, 1, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := lockHeldG 1 2) rfl
+      (fun _ _ _ _ => rfl) ⟨1, 2, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := lockHeldG 2 2)
+      (lockHeld_step0 rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨2, 2, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := lockHeldG 1 3) rfl
+      (fun _ _ _ _ => rfl) ⟨1, 3, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := lockHeldG 2 3)
+      (lockHeld_step0 rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨2, 3, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := lockHeldG 1 4) rfl
+      (fun _ _ _ _ => rfl) ⟨1, 4, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := lockHeldG 2 4)
+      (lockHeld_step0 (o := ⟨1, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 1 none], true⟩]⟩⟩), _, _, _⟩)
+        rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨2, 4, rfl, rfl, rfl⟩,
+    ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    fun _ _ => rfl, fun _ => rfl⟩⟩
+
+theorem lockHeld_row_1_0 :
+    SymRow2 (lockProg ordAcquire) (lockHeldG 1 0)
+      LockHeldInv :=
+  lockHeld_line1.1
 
 theorem lockHeld_row_1_1 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 1 1)
       LockHeldInv :=
-  ⟨ThRow.normal (s' := lockHeldG 2 1) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 1, rfl, rfl, rfl⟩,
-    ThRow.normal (s' := lockHeldG 1 2) rfl
-      (fun _ _ _ _ => rfl) ⟨1, 2, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line1.2.1
 
 theorem lockHeld_row_1_2 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 1 2)
       LockHeldInv :=
-  ⟨ThRow.normal (s' := lockHeldG 2 2) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 2, rfl, rfl, rfl⟩,
-    ThRow.normal (s' := lockHeldG 1 3) rfl
-      (fun _ _ _ _ => rfl) ⟨1, 3, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line1.2.2.1
 
 theorem lockHeld_row_1_3 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 1 3)
       LockHeldInv :=
-  ⟨ThRow.normal (s' := lockHeldG 2 3) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 3, rfl, rfl, rfl⟩,
-    ThRow.normal (s' := lockHeldG 1 4) rfl
-      (fun _ _ _ _ => rfl) ⟨1, 4, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line1.2.2.2.1
 
 theorem lockHeld_row_1_4_t0 :
     ThRow (lockProg ordAcquire) (lockHeldG 1 4) 0
       LockHeldInv :=
-  ThRow.normal (s' := lockHeldG 2 4) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 4, rfl, rfl, rfl⟩
+  lockHeld_line1.2.2.2.2.t0
 
 theorem lockHeld_row_1_4_t1 :
     ThRow (lockProg ordAcquire) (lockHeldG 1 4) 1
       LockHeldInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  lockHeld_line1.2.2.2.2.t1
 
 theorem lockHeld_row_1_4 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 1 4)
       LockHeldInv :=
-  ⟨lockHeld_row_1_4_t0, lockHeld_row_1_4_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line1.2.2.2.2
 
-theorem lockHeld_row_2_0 :
-    SymRow2 (lockProg ordAcquire) (lockHeldG 2 0)
-      LockHeldInv :=
-  ⟨ThRow.normal (s' := lockHeldG 3 0) rfl
+/-- Rows `(2, 0)` to `(2, 4)`, in one proof so that they share the replay. -/
+private theorem lockHeld_line2 :
+    SymRow2 (lockProg ordAcquire) (lockHeldG 2 0) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 2 1) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 2 2) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 2 3) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 2 4) LockHeldInv :=
+  ⟨⟨ThRow.normal (s' := lockHeldG 3 0) rfl
       (fun _ _ _ _ => rfl) ⟨3, 0, rfl, rfl, rfl⟩,
     ThRow.casFail0 (s' := lockHeldG 2 1) rfl
       (fun _ _ => rfl) (fun _ _ _ => rfl)
       (fun _ _ _ => rfl) ⟨2, 1, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := lockHeldG 3 1)
+      (lockHeld_step0 rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨3, 1, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := lockHeldG 2 2) rfl
+      (fun _ _ _ _ => rfl) ⟨2, 2, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := lockHeldG 3 2)
+      (lockHeld_step0 rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨3, 2, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := lockHeldG 2 3) rfl
+      (fun _ _ _ _ => rfl) ⟨2, 3, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := lockHeldG 3 3)
+      (lockHeld_step0 rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨3, 3, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := lockHeldG 2 4) rfl
+      (fun _ _ _ _ => rfl) ⟨2, 4, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := lockHeldG 3 4)
+      (lockHeld_step0 (o := ⟨1, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 1 none], true⟩]⟩⟩), _, _, _⟩)
+        rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨3, 4, rfl, rfl, rfl⟩,
+    ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    fun _ _ => rfl, fun _ => rfl⟩⟩
+
+theorem lockHeld_row_2_0 :
+    SymRow2 (lockProg ordAcquire) (lockHeldG 2 0)
+      LockHeldInv :=
+  lockHeld_line2.1
 
 theorem lockHeld_row_2_1 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 2 1)
       LockHeldInv :=
-  ⟨ThRow.normal (s' := lockHeldG 3 1) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 1, rfl, rfl, rfl⟩,
-    ThRow.normal (s' := lockHeldG 2 2) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 2, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line2.2.1
 
 theorem lockHeld_row_2_2 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 2 2)
       LockHeldInv :=
-  ⟨ThRow.normal (s' := lockHeldG 3 2) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 2, rfl, rfl, rfl⟩,
-    ThRow.normal (s' := lockHeldG 2 3) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 3, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line2.2.2.1
 
 theorem lockHeld_row_2_3_t0 :
     ThRow (lockProg ordAcquire) (lockHeldG 2 3) 0
       LockHeldInv :=
-  ThRow.normal (s' := lockHeldG 3 3) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 3, rfl, rfl, rfl⟩
+  lockHeld_line2.2.2.2.1.t0
 
 theorem lockHeld_row_2_3_t1 :
     ThRow (lockProg ordAcquire) (lockHeldG 2 3) 1
       LockHeldInv :=
-  ThRow.normal (s' := lockHeldG 2 4) rfl
-      (fun _ _ _ _ => rfl) ⟨2, 4, rfl, rfl, rfl⟩
+  lockHeld_line2.2.2.2.1.t1
 
 theorem lockHeld_row_2_3 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 2 3)
       LockHeldInv :=
-  ⟨lockHeld_row_2_3_t0, lockHeld_row_2_3_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line2.2.2.2.1
 
 theorem lockHeld_row_2_4_t0 :
     ThRow (lockProg ordAcquire) (lockHeldG 2 4) 0
       LockHeldInv :=
-  ThRow.normal (s' := lockHeldG 3 4) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 4, rfl, rfl, rfl⟩
+  lockHeld_line2.2.2.2.2.t0
 
 theorem lockHeld_row_2_4_t1 :
     ThRow (lockProg ordAcquire) (lockHeldG 2 4) 1
       LockHeldInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  lockHeld_line2.2.2.2.2.t1
 
 theorem lockHeld_row_2_4 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 2 4)
       LockHeldInv :=
-  ⟨lockHeld_row_2_4_t0, lockHeld_row_2_4_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line2.2.2.2.2
 
-theorem lockHeld_row_3_0 :
-    SymRow2 (lockProg ordAcquire) (lockHeldG 3 0)
-      LockHeldInv :=
-  ⟨ThRow.normal (s' := lockHeldG 4 0) rfl
+/-- Rows `(3, 0)` to `(3, 4)`, in one proof so that they share the replay. -/
+private theorem lockHeld_line3 :
+    SymRow2 (lockProg ordAcquire) (lockHeldG 3 0) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 3 1) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 3 2) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 3 3) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 3 4) LockHeldInv :=
+  ⟨⟨ThRow.normal (s' := lockHeldG 4 0) rfl
       (fun _ _ _ _ => rfl) ⟨4, 0, rfl, rfl, rfl⟩,
     ThRow.casFail0 (s' := lockHeldG 3 1) rfl
       (fun _ _ => rfl) (fun _ _ _ => rfl)
       (fun _ _ _ => rfl) ⟨3, 1, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := lockHeldG 4 1)
+      (lockHeld_step0 (th := ⟨0, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 1 none], true⟩]⟩⟩), _, _, _⟩)
+        rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨4, 1, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := lockHeldG 3 2) rfl
+      (fun _ _ _ _ => rfl) ⟨3, 2, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := lockHeldG 4 2)
+      (lockHeld_step0 (th := ⟨0, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 1 none], true⟩]⟩⟩), _, _, _⟩)
+        rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨4, 2, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := lockHeldG 3 3) rfl
+      (fun _ _ _ _ => rfl) ⟨3, 3, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := lockHeldG 4 3)
+      (lockHeld_step0 (th := ⟨0, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 1 none], true⟩]⟩⟩), _, _, _⟩)
+        rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨4, 3, rfl, rfl, rfl⟩,
+    ThRow.normal (s' := lockHeldG 3 4) rfl
+      (fun _ _ _ _ => rfl) ⟨3, 4, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.normal (s' := lockHeldG 4 4)
+      (lockHeld_step0 (th := ⟨0, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 1 none], true⟩]⟩⟩), _, _, _⟩)
+        (o := ⟨1, [], _, _, _, _, _, _, _,
+          .finished (.returned ⟨.unit, ⟨[⟨1, 0, .mut, [.init 0 none], true⟩,
+            ⟨2, 0, .mut, [.init 1 none], true⟩]⟩⟩), _, _, _⟩)
+        rfl rfl)
+      (fun _ _ _ _ => rfl) ⟨4, 4, rfl, rfl, rfl⟩,
+    ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    fun _ _ => rfl, fun _ => rfl⟩⟩
+
+theorem lockHeld_row_3_0 :
+    SymRow2 (lockProg ordAcquire) (lockHeldG 3 0)
+      LockHeldInv :=
+  lockHeld_line3.1
 
 theorem lockHeld_row_3_1 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 3 1)
       LockHeldInv :=
-  ⟨ThRow.normal (s' := lockHeldG 4 1) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 1, rfl, rfl, rfl⟩,
-    ThRow.normal (s' := lockHeldG 3 2) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 2, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line3.2.1
 
 theorem lockHeld_row_3_2_t0 :
     ThRow (lockProg ordAcquire) (lockHeldG 3 2) 0
       LockHeldInv :=
-  ThRow.normal (s' := lockHeldG 4 2) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 2, rfl, rfl, rfl⟩
+  lockHeld_line3.2.2.1.t0
 
 theorem lockHeld_row_3_2_t1 :
     ThRow (lockProg ordAcquire) (lockHeldG 3 2) 1
       LockHeldInv :=
-  ThRow.normal (s' := lockHeldG 3 3) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 3, rfl, rfl, rfl⟩
+  lockHeld_line3.2.2.1.t1
 
 theorem lockHeld_row_3_2 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 3 2)
       LockHeldInv :=
-  ⟨lockHeld_row_3_2_t0, lockHeld_row_3_2_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line3.2.2.1
 
 theorem lockHeld_row_3_3_t0 :
     ThRow (lockProg ordAcquire) (lockHeldG 3 3) 0
       LockHeldInv :=
-  ThRow.normal (s' := lockHeldG 4 3) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 3, rfl, rfl, rfl⟩
+  lockHeld_line3.2.2.2.1.t0
 
 theorem lockHeld_row_3_3_t1 :
     ThRow (lockProg ordAcquire) (lockHeldG 3 3) 1
       LockHeldInv :=
-  ThRow.normal (s' := lockHeldG 3 4) rfl
-      (fun _ _ _ _ => rfl) ⟨3, 4, rfl, rfl, rfl⟩
+  lockHeld_line3.2.2.2.1.t1
 
 theorem lockHeld_row_3_3 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 3 3)
       LockHeldInv :=
-  ⟨lockHeld_row_3_3_t0, lockHeld_row_3_3_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line3.2.2.2.1
 
 theorem lockHeld_row_3_4_t0 :
     ThRow (lockProg ordAcquire) (lockHeldG 3 4) 0
       LockHeldInv :=
-  ThRow.normal (s' := lockHeldG 4 4) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 4, rfl, rfl, rfl⟩
+  lockHeld_line3.2.2.2.2.t0
 
 theorem lockHeld_row_3_4_t1 :
     ThRow (lockProg ordAcquire) (lockHeldG 3 4) 1
       LockHeldInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  lockHeld_line3.2.2.2.2.t1
 
 theorem lockHeld_row_3_4 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 3 4)
       LockHeldInv :=
-  ⟨lockHeld_row_3_4_t0, lockHeld_row_3_4_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line3.2.2.2.2
+
+/-- Rows `(4, 0)` to `(4, 4)`, in one proof so that they share the replay. -/
+private theorem lockHeld_line4 :
+    SymRow2 (lockProg ordAcquire) (lockHeldG 4 0) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 4 1) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 4 2) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 4 3) LockHeldInv ∧
+    SymRow2 (lockProg ordAcquire) (lockHeldG 4 4) LockHeldInv :=
+  ⟨⟨ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    ThRow.casFail0 (s' := lockHeldG 4 1) rfl
+      (fun _ _ => rfl) (fun _ _ _ => rfl)
+      (fun _ _ _ => rfl) ⟨4, 1, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    ThRow.normal (s' := lockHeldG 4 2) rfl
+      (fun _ _ _ _ => rfl) ⟨4, 2, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    ThRow.normal (s' := lockHeldG 4 3) rfl
+      (fun _ _ _ _ => rfl) ⟨4, 3, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    ThRow.normal (s' := lockHeldG 4 4) rfl
+      (fun _ _ _ _ => rfl) ⟨4, 4, rfl, rfl, rfl⟩,
+    fun _ _ => rfl, fun _ => rfl⟩,
+   ⟨ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
+    fun _ _ => rfl, fun _ => rfl⟩⟩
 
 theorem lockHeld_row_4_0 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 4 0)
       LockHeldInv :=
-  ⟨ThRow.done rfl (fun _ _ _ _ => rfl) rfl,
-    ThRow.casFail0 (s' := lockHeldG 4 1) rfl
-      (fun _ _ => rfl) (fun _ _ _ => rfl)
-      (fun _ _ _ => rfl) ⟨4, 1, rfl, rfl, rfl⟩,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line4.1
 
 theorem lockHeld_row_4_1_t0 :
     ThRow (lockProg ordAcquire) (lockHeldG 4 1) 0
       LockHeldInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  lockHeld_line4.2.1.t0
 
 theorem lockHeld_row_4_1_t1 :
     ThRow (lockProg ordAcquire) (lockHeldG 4 1) 1
       LockHeldInv :=
-  ThRow.normal (s' := lockHeldG 4 2) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 2, rfl, rfl, rfl⟩
+  lockHeld_line4.2.1.t1
 
 theorem lockHeld_row_4_1 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 4 1)
       LockHeldInv :=
-  ⟨lockHeld_row_4_1_t0, lockHeld_row_4_1_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line4.2.1
 
 theorem lockHeld_row_4_2_t0 :
     ThRow (lockProg ordAcquire) (lockHeldG 4 2) 0
       LockHeldInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  lockHeld_line4.2.2.1.t0
 
 theorem lockHeld_row_4_2_t1 :
     ThRow (lockProg ordAcquire) (lockHeldG 4 2) 1
       LockHeldInv :=
-  ThRow.normal (s' := lockHeldG 4 3) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 3, rfl, rfl, rfl⟩
+  lockHeld_line4.2.2.1.t1
 
 theorem lockHeld_row_4_2 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 4 2)
       LockHeldInv :=
-  ⟨lockHeld_row_4_2_t0, lockHeld_row_4_2_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line4.2.2.1
 
 theorem lockHeld_row_4_3_t0 :
     ThRow (lockProg ordAcquire) (lockHeldG 4 3) 0
       LockHeldInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  lockHeld_line4.2.2.2.1.t0
 
 theorem lockHeld_row_4_3_t1 :
     ThRow (lockProg ordAcquire) (lockHeldG 4 3) 1
       LockHeldInv :=
-  ThRow.normal (s' := lockHeldG 4 4) rfl
-      (fun _ _ _ _ => rfl) ⟨4, 4, rfl, rfl, rfl⟩
+  lockHeld_line4.2.2.2.1.t1
 
 theorem lockHeld_row_4_3 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 4 3)
       LockHeldInv :=
-  ⟨lockHeld_row_4_3_t0, lockHeld_row_4_3_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line4.2.2.2.1
 
 theorem lockHeld_row_4_4_t0 :
     ThRow (lockProg ordAcquire) (lockHeldG 4 4) 0
       LockHeldInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  lockHeld_line4.2.2.2.2.t0
 
 theorem lockHeld_row_4_4_t1 :
     ThRow (lockProg ordAcquire) (lockHeldG 4 4) 1
       LockHeldInv :=
-  ThRow.done rfl (fun _ _ _ _ => rfl) rfl
+  lockHeld_line4.2.2.2.2.t1
 
 theorem lockHeld_row_4_4 :
     SymRow2 (lockProg ordAcquire) (lockHeldG 4 4)
       LockHeldInv :=
-  ⟨lockHeld_row_4_4_t0, lockHeld_row_4_4_t1,
-    fun _ _ => rfl, fun _ => rfl⟩
+  lockHeld_line4.2.2.2.2
 
 theorem lockHeld_rows :
     ∀ i j : Nat, Nat.ble i 4 = true → Nat.ble j 4 = true →
@@ -2141,13 +2520,44 @@ theorem arc_first_decrement :
   | 0, _, .pos (.left _), _, _, h => (none_ne_some h rfl).elim
   | _ + 1, _, _, _, _, h => (none_ne_some h rfl).elim
 
+/-- `arcDec1 q₁` as an explicit term, on which a step is cheap to evaluate. -/
+private theorem arcDec1_explicit (q₁ : PosDyadic) :
+    arcDec1 q₁ =
+      ⟨{ nextAllocId := 3, allocations := [
+          ⟨1, 0, .mut, [.init 0 none], true⟩,
+          ⟨2, 0, .mut, [.init 1 none], true⟩] }, syncCm 2,
+        [⟨1, ⟨(0, 0), [], none⟩, [(0, ⟨(0, 0), [2, 2], none⟩)], [], []⟩,
+          ⟨2, ⟨(0, 0), [], none⟩,
+            [(0, ⟨(0, 0), [], some ⟨[3], [3], some 1, 0⟩⟩)],
+            [⟨0, 1, [⟨.bot, tsA, [.init 2 none], [], [], []⟩,
+              ⟨tsA, .pos (.right q₁), [.init 1 none],
+                [((2, 0), .pos (.right q₁))], [3], []⟩]⟩],
+            [(0, .pos (.right q₁))]⟩],
+        [⟨0, [⟨0, 2, 0,
+          [.immediate (some .unit), .immediate (some atomPtr),
+            .immediate (some cellPtr), .immediate (some cellPtr),
+            .immediate (some (.scalar ⟨.i8, false, 0⟩)),
+            .immediate (some (.scalar ⟨.i8, false, 2⟩)),
+            .immediate (some .unit)],
+          none, none, none⟩], [((2, 0), .pos (.right q₁))], [], [], [], [],
+          [], ⟨[4], [], []⟩, .active, true, false, none⟩,
+        ⟨1, [⟨0, 1, 1,
+          [.immediate (some .unit), .immediate (some atomPtr),
+            .immediate (some cellPtr), .immediate (some cellPtr),
+            .immediate (some (.scalar ⟨.i8, false, 0⟩)), .immediate none,
+            .immediate (some .unit)],
+          none, none, none⟩], [], [], [], [], [], [],
+          ⟨[0, 3], [], []⟩, .active, false, false, none⟩], [], []⟩ := rfl
+
 /-- The second `fetch_sub` of `arcProg arcFenceTerm` is the gated RMW
 primitive inside `arcRmwTry`, for every message index and timestamp. -/
 theorem arc_second_decrement_decomp (q₁ : PosDyadic) (m : Nat)
     (f t : DenseTime) (b : Bool) :
     tryConcStepV2 (arcProg arcFenceTerm) (arcDec1 q₁)
         ⟨1, .atomicSelect m f t b⟩ =
-      arcRmwTry applyAtomicRmwGated (arcDec1 q₁) 1 m t := rfl
+      arcRmwTry applyAtomicRmwGated (arcDec1 q₁) 1 m t := by
+  rw [arcDec1_explicit]
+  rfl
 
 /-- The gated RMW primitive of the second `fetch_sub` is its guard-free
 forward form whenever the new timestamp is above the first decrement. The
@@ -2158,8 +2568,9 @@ theorem arc_second_decrement_prim (q₁ q₂ : PosDyadic)
     applyAtomicRmwGated 1 .release 2 0 1 1 (.pos (.right q₂)) arcNext
         (arcDec1 q₁) (thOf (arcDec1 q₁) 1) =
       applyAtomicRmwFwd 1 .release 2 0 1 1 (.pos (.right q₂)) arcNext
-        (arcDec1 q₁) (thOf (arcDec1 q₁) 1) :=
-  (applyAtomicRmwGated_eq_orc11 rfl rfl).trans
+        (arcDec1 q₁) (thOf (arcDec1 q₁) 1) := by
+  rw [arcDec1_explicit]
+  exact (applyAtomicRmwGated_eq_orc11 rfl rfl).trans
     (applyAtomicRmwOrc11_eq_fwd (hOrd := rfl) (hAlloc := rfl) (hWr := rfl)
       (hPool := rfl) (hMsg := rfl) (hLe := rfl) (hLt := h)
       (hDisj := disjointFromPool_cons rfl
@@ -2172,8 +2583,9 @@ the new timestamp is not above the first decrement. -/
 theorem arc_second_decrement_prim_blocked (q₁ q₂ : PosDyadic)
     (h : PosDyadic.lt q₁ q₂ = false) :
     applyAtomicRmwGated 1 .release 2 0 1 1 (.pos (.right q₂)) arcNext
-        (arcDec1 q₁) (thOf (arcDec1 q₁) 1) = none :=
-  (applyAtomicRmwGated_eq_orc11 rfl rfl).trans
+        (arcDec1 q₁) (thOf (arcDec1 q₁) 1) = none := by
+  rw [arcDec1_explicit]
+  exact (applyAtomicRmwGated_eq_orc11 rfl rfl).trans
     (applyAtomicRmwOrc11_none_of_not_lt (hAlloc := rfl) (hWr := rfl)
       (hPool := rfl) (hMsg := rfl) (hLt := h))
 
@@ -2187,10 +2599,12 @@ theorem arc_second_decrement (q₁ q₂ : PosDyadic)
         ⟨1, .atomicSelect 1 f (.pos (.right q₂)) b⟩ =
       some (.step (arcDec2 q₁ q₂)) :=
   (arc_second_decrement_decomp q₁ 1 f _ b).trans
-    ((arcRmwTry_congr (fun th hth => by
-        have e := thOf_of_get hth
-        subst e
-        exact arc_second_decrement_prim q₁ q₂ h)).trans rfl)
+    ((arcRmwTry_congr (G' := applyAtomicRmwFwd) (fun th hth => by
+        rw [thOf_of_get hth]
+        exact arc_second_decrement_prim q₁ q₂ h)).trans (by
+          unfold arcDec2
+          rw [arcDec1_explicit]
+          rfl))
 
 /-- A second decrement at a timestamp that is not above the first
 decrement is not enabled. -/
@@ -2201,9 +2615,10 @@ theorem arc_second_decrement_blocked (q₁ q₂ : PosDyadic)
   (arc_second_decrement_decomp q₁ 1 f _ b).trans
     ((arcRmwTry_congr (G' := fun _ _ _ _ _ _ _ _ _ _ => none)
       (fun th hth => by
-        have e := thOf_of_get hth
-        subst e
-        exact arc_second_decrement_prim_blocked q₁ q₂ h)).trans rfl)
+        rw [thOf_of_get hth]
+        exact arc_second_decrement_prim_blocked q₁ q₂ h)).trans (by
+          rw [arcDec1_explicit]
+          rfl))
 
 /-- No second `fetch_sub` choice re-reads the initial count `2` at a
 timestamp that is not `.pos (.right _)`. -/
@@ -2212,8 +2627,9 @@ theorem arc_second_decrement_stale_low (q₁ : PosDyadic) (f : DenseTime)
     tryConcStepV2 (arcProg arcFenceTerm) (arcDec1 q₁)
         ⟨1, .atomicSelect 0 f .bot b⟩ = none ∧
       tryConcStepV2 (arcProg arcFenceTerm) (arcDec1 q₁)
-        ⟨1, .atomicSelect 0 f (.pos .mid) b⟩ = none :=
-  ⟨rfl, rfl⟩
+        ⟨1, .atomicSelect 0 f (.pos .mid) b⟩ = none := by
+  rw [arcDec1_explicit]
+  exact ⟨rfl, rfl⟩
 
 /-- No second `fetch_sub` choice re-reads the initial count `2`: its write
 interval would overlap `(tsA, .pos (.right q₁)]`. -/
@@ -2222,8 +2638,9 @@ theorem arc_second_decrement_stale (q₁ q : PosDyadic) (f : DenseTime)
     tryConcStepV2 (arcProg arcFenceTerm) (arcDec1 q₁)
         ⟨1, .atomicSelect 0 f (.pos (.left q)) b⟩ = none ∧
       tryConcStepV2 (arcProg arcFenceTerm) (arcDec1 q₁)
-        ⟨1, .atomicSelect 0 f (.pos (.right q)) b⟩ = none :=
-  ⟨rfl, rfl⟩
+        ⟨1, .atomicSelect 0 f (.pos (.right q)) b⟩ = none := by
+  rw [arcDec1_explicit]
+  exact ⟨rfl, rfl⟩
 
 /-- A second `fetch_sub` reading the message of thread `0` is not enabled
 at a timestamp that is not `.pos (.right _)`. -/
@@ -2232,8 +2649,9 @@ theorem arc_second_decrement_low (q₁ : PosDyadic) (f : DenseTime)
     tryConcStepV2 (arcProg arcFenceTerm) (arcDec1 q₁)
         ⟨1, .atomicSelect 1 f .bot b⟩ = none ∧
       tryConcStepV2 (arcProg arcFenceTerm) (arcDec1 q₁)
-        ⟨1, .atomicSelect 1 f (.pos .mid) b⟩ = none :=
-  ⟨rfl, rfl⟩
+        ⟨1, .atomicSelect 1 f (.pos .mid) b⟩ = none := by
+  rw [arcDec1_explicit]
+  exact ⟨rfl, rfl⟩
 
 /-- A second `fetch_sub` reading the message of thread `0` is not enabled
 at a timestamp `.pos (.left _)`, and the pool holds two messages. -/
@@ -2242,8 +2660,9 @@ theorem arc_second_decrement_left (q₁ q : PosDyadic) (m : Nat)
     tryConcStepV2 (arcProg arcFenceTerm) (arcDec1 q₁)
         ⟨1, .atomicSelect 1 f (.pos (.left q)) b⟩ = none ∧
       tryConcStepV2 (arcProg arcFenceTerm) (arcDec1 q₁)
-        ⟨1, .atomicSelect (m + 2) f t b⟩ = none :=
-  ⟨rfl, rfl⟩
+        ⟨1, .atomicSelect (m + 2) f t b⟩ = none := by
+  rw [arcDec1_explicit]
+  exact ⟨rfl, rfl⟩
 
 /-- Every enabled second `fetch_sub` choice of thread `1` (every message
 index, timestamp interval, and spurious-failure flag) reads the message
@@ -2329,7 +2748,10 @@ which Lean caches for closed terms only. -/
 its threads and the shadow metadata of the atomic word: every other
 component is the component of the closed state `arcDec2C`. -/
 theorem arcDec2_eq_skel (q₁ q₂ : PosDyadic) :
-    arcDec2 q₁ q₂ = skelState 2 arcDec2C (arcDec2 q₁ q₂) := rfl
+    arcDec2 q₁ q₂ = skelState 2 arcDec2C (arcDec2 q₁ q₂) := by
+  unfold arcDec2
+  rw [arcDec1_explicit]
+  rfl
 
 /-- State after thread `1` then branches on the old count `1`. -/
 @[expose] noncomputable def arcTail1 (q₁ q₂ : PosDyadic) :

@@ -158,10 +158,13 @@ class CheckExperimentalIsolationTests(unittest.TestCase):
             self.assertTrue(any("forbidden inbound edge" in e for e in errs), errs)
             (root / "tools/demo/lib.rs").unlink()
 
-            # Capitalized Lean import and Lean 4.35 `import all`.
+            # Capitalized Lean import, Lean 4.35 `import all`, and guillemets
+            # around or inside the name.
             for bad_lean in (
                 "import Experimental.Alpha\n",
                 "import all Experimental.Alpha\n",
+                "import «Experimental».Alpha\n",
+                "import Experi«mental».Alpha\n",
             ):
                 _write(root / "theory/Foo.lean", bad_lean)
                 errs = cei.check_repo(root)

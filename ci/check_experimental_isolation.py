@@ -1317,6 +1317,11 @@ def _scan_inbound_edges(repo_root: Path, errors: list[str]) -> None:
                 continue
             text = raw.decode("utf-8", errors="replace")
             if full.suffix.lower() == ".lean":
+                # The scan only blanks characters and drops guillemets, so it
+                # cannot reveal a word that `text` lacks without guillemets.
+                bare = text.replace("«", "").replace("»", "")
+                if "experimental" not in bare.lower():
+                    continue
                 lean_clean = _strip_lean_comments_and_guillemets(text)
                 if "experimental" in lean_clean.lower():
                     label, pat = INBOUND_EDGE_PATTERNS[2]

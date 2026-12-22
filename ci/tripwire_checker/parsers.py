@@ -106,10 +106,22 @@ def cfg_disallows_ci(attr_inner: str) -> str | None:
     return None if compact in _ALLOWED_CI_CFGS else f"#[{s}]"
 
 
+# Each pattern matches wherever a branch of `scan_rust_tokens` other than
+# "advance one character" can fire in that lexical state. The scanner jumps
+# between matches, so a new branch needs its characters here.
+_RUST_CODE_STOP_RE = re.compile(r"""["'/]|b"|(?:br|cr|r)#*\"""")
+_RUST_COMMENT_STOP_RE = re.compile(r"/\*|\*/")
+_RUST_STRING_STOP_RE = re.compile(r'["\\]')
+
+
+def _skip_to(stop_re: re.Pattern[str], text: str, start: int) -> int:
+    """Return the first match of `stop_re` at or after `start`, or the end."""
+    m = stop_re.search(text, start)
+    return len(text) if m is None else m.start()
+
+
 def _blank_range(buf: list[str], start: int, end: int) -> None:
-    for k in range(start, end):
-        if buf[k] not in ("\n", "\r"):
-            buf[k] = " "
+    buf[start:end] = [ch if ch in "\r\n" else " " for ch in buf[start:end]]
 
 
 def scan_rust_tokens(text: str) -> RustScanResult:
@@ -126,7 +138,7 @@ def scan_rust_tokens(text: str) -> RustScanResult:
             while i < n and depth > 0:
                 if text.startswith("/*", i): depth, i = depth + 1, i + 2
                 elif text.startswith("*/", i): depth, i = depth - 1, i + 2
-                else: i += 1
+                else: i = _skip_to(_RUST_COMMENT_STOP_RE, text, i + 1)
             _blank_range(nc, start, i); _blank_range(ns, start, i); comments.append(text[start:i])
         elif (rm := _RAW_STR_RE.match(text, i)) is not None and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
             close_pat, q_idx = '"' + rm.group("hashes"), rm.end() - 1
@@ -137,12 +149,12 @@ def scan_rust_tokens(text: str) -> RustScanResult:
             j = (i if ch == '"' else i + 1) + 1
             q_start = j - 1
             while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
+                j = j + 2 if text[j] == "\\" else _skip_to(_RUST_STRING_STOP_RE, text, j + 1)
             _blank_range(ns, q_start + 1, j if j < n else n); i = min(n, j + 1)
         elif ch == "'" and (cm := _CHAR_LIT_RE.match(text, i)) is not None:
             _blank_range(ns, i + 1, cm.end() - 1); i = cm.end()
         else:
-            i += 1
+            i = _skip_to(_RUST_CODE_STOP_RE, text, i + 1)
     return RustScanResult("".join(nc), "".join(ns), tuple(line_spans), tuple(comments))
 
 
@@ -162,15 +174,14 @@ def find_matching_delimiter(code_ns: str, open_idx: int) -> int | None:
 
 def find_rust_attributes(code_ns: str, code_nc: str | None = None) -> list[tuple[int, int, str, bool]]:
     """Return `(start, end, inner_text, is_inner)` for `#![...]` / `#[...]`."""
-    src, attrs, i, n = (code_nc if code_nc is not None else code_ns), [], 0, len(code_ns)
-    while i < n:
-        if code_ns[i] == "#":
-            is_inner = i + 1 < n and code_ns[i + 1] == "!"
-            j = i + (2 if is_inner else 1)
-            while j < n and code_ns[j].isspace(): j += 1
-            if j < n and code_ns[j] == "[" and (end_br := find_matching_delimiter(code_ns, j)) is not None:
-                attrs.append((i, end_br + 1, src[j + 1 : end_br], is_inner)); i = end_br + 1; continue
-        i += 1
+    src, attrs, i, n = (code_nc if code_nc is not None else code_ns), [], code_ns.find("#"), len(code_ns)
+    while i != -1:
+        is_inner = i + 1 < n and code_ns[i + 1] == "!"
+        j, after = i + (2 if is_inner else 1), i + 1
+        while j < n and code_ns[j].isspace(): j += 1
+        if j < n and code_ns[j] == "[" and (end_br := find_matching_delimiter(code_ns, j)) is not None:
+            attrs.append((i, end_br + 1, src[j + 1 : end_br], is_inner)); after = end_br + 1
+        i = code_ns.find("#", after)
     return attrs
 
 
@@ -802,6 +813,11 @@ def parse_comment_tripwires(text: str, source_path: str) -> tuple[list[TripwireE
     if is_rust:
         scan_text, split_errs = split_rust_production_section(text, source_path, allow_multiple_cfg_test=True)
         errors.extend(split_errs)
+    # The masks below only blank characters, so both start patterns need the
+    # marker to occur in the unmasked text.
+    if "PHASE0_TRIPWIRE" not in scan_text:
+        return [], errors
+    if is_rust:
         scanned_rust = scan_rust_tokens(scan_text)
         code_ns = scanned_rust.code_no_strings_or_comments
         for s, e, inner, is_inner in find_rust_attributes(code_ns, scanned_rust.code_no_comments):

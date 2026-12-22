@@ -730,10 +730,17 @@ fn resolve_verify_shard_plan(
     }
 }
 
+// Admit only built-in target tuples. The driver independently checks the
+// target sysroot, pointer width, endianness and each modeled ABI alignment.
+// Explicit x86 feature requirements remain gated by the session architecture.
+fn supported_target(target: &str) -> bool {
+    matches!(target, "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu")
+}
+
 fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
-    if args.target != "x86_64-unknown-linux-gnu" {
+    if !supported_target(&args.target) {
         return Err(Failure::unsupported(
-            "the initial adapter supports only x86_64-unknown-linux-gnu",
+            "capture supports only x86_64-unknown-linux-gnu and aarch64-unknown-linux-gnu",
         ));
     }
     // Declarations, selectors, and cfgs are sets. A declared alias selects its

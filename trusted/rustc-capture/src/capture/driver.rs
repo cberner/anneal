@@ -1297,6 +1297,10 @@ pub(super) fn collect_sysroot_lib_identities(
             target_lib.display()
         )));
     }
+    #[cfg(unix)]
+    if target == "aarch64-unknown-linux-gnu" {
+        return identity::verified_arm_libraries(&target_lib);
+    }
     let mut allowed = BTreeSet::new();
     let entries = std::fs::read_dir(&target_lib).map_err(Failure::io)?;
     for entry in entries {

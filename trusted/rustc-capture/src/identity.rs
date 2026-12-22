@@ -2131,6 +2131,51 @@ fn verify_driver_residency(_sysroot: &Path, _host: &str) -> Result<DriverIdentit
     ))
 }
 
+/// The host bundle does not include this cross-target component. Authenticate
+/// the complete installed lib directory before rustc runs and again when
+/// admitting dependencies, using the file identities from the hashed handles.
+///
+/// Source: https://static.rust-lang.org/dist/2026-05-31/rust-std-nightly-aarch64-unknown-linux-gnu.tar.xz
+/// SHA-256: 44808b777a7e217776d825e884a0876ab531b90fd1aef5f2db28f45daf923ae3
+/// The directory digest covers all 61 files in bytewise filename order.
+/// For each, hash the filename, a NUL, then the lowercase hex SHA-256
+/// of the contents. This binds the metadata, archives and shared library.
+#[cfg(unix)]
+pub(crate) fn verified_arm_libraries(dir: &Path) -> Result<BTreeSet<DevIno>, Failure> {
+    const PIN: &str = "1048085752924aaffe786aea750f57823d814ccee2155216a746317a846cd336";
+    let (digest, ids) = library_directory_digest(dir).map_err(Failure::io)?;
+    if digest != PIN {
+        return Err(Failure::tool(
+            "AArch64 rust-std differs from the pinned nightly-2026-05-31 distribution",
+        ));
+    }
+    Ok(ids)
+}
+
+#[cfg(unix)]
+fn library_directory_digest(dir: &Path) -> io::Result<(String, BTreeSet<DevIno>)> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let mut entries = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    let mut ids = BTreeSet::new();
+    let mut hash = Sha256::new();
+    for entry in entries {
+        let path = entry.path();
+        // Reject special files before opening them, including named pipes.
+        let before = regular_file_dev_ino(&path)?;
+        let (content, id) = open_regular_and_hash(&path)?;
+        if before != id {
+            return Err(io::Error::other("target library changed while opening"));
+        }
+        hash.update(entry.file_name().as_bytes());
+        hash.update([0]);
+        hash.update(content.as_bytes());
+        ids.insert(id);
+    }
+    Ok((digest_to_hex(&hash.finalize()), ids))
+}
+
 /// Verify ambient loader hygiene, sysroot layout, pinned linked driver
 /// version, sanitized `<sysroot>/bin/rustc --version --verbose` agreement with
 /// the pinned commit, pre/post `<sysroot>/bin/rustc` TOCTOU identity, and
@@ -2162,6 +2207,10 @@ pub(crate) fn verify_compiler(sysroot: &Path, target: &str) -> Result<VerifiedCo
             "invalid Rust sysroot layout at {}",
             sysroot.display()
         )));
+    }
+    #[cfg(unix)]
+    if target == "aarch64-unknown-linux-gnu" {
+        verified_arm_libraries(&sysroot.join("lib/rustlib").join(target).join("lib"))?;
     }
     let rustc_bin = sysroot.join("bin/rustc");
     let (rustc_sha256, rustc_id_before) = open_regular_and_hash(&rustc_bin).map_err(|error| {
@@ -2254,6 +2303,33 @@ pub(crate) fn verify_compiler(sysroot: &Path, target: &str) -> Result<VerifiedCo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn arm_libraries_bind_names_and_contents_and_reject_foreign_trees() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let a = dir.join("a.rlib");
+        let b = dir.join("b.rmeta");
+        fs::write(&b, b"metadata").unwrap();
+        fs::write(&a, b"archive").unwrap();
+        let (original, ids) = library_directory_digest(dir).unwrap();
+        let expected =
+            format!("a.rlib\0{}b.rmeta\0{}", sha256_bytes(b"archive"), sha256_bytes(b"metadata"));
+        assert_eq!(original, sha256_bytes(expected.as_bytes()));
+        assert_eq!(
+            ids,
+            BTreeSet::from([regular_file_dev_ino(&a).unwrap(), regular_file_dev_ino(&b).unwrap()])
+        );
+        assert!(verified_arm_libraries(dir).is_err());
+        fs::write(&b, b"modified").unwrap();
+        assert_ne!(original, library_directory_digest(dir).unwrap().0);
+        fs::write(&b, b"metadata").unwrap();
+        fs::rename(&b, dir.join("c.rmeta")).unwrap();
+        assert_ne!(original, library_directory_digest(dir).unwrap().0);
+        fs::create_dir(dir.join("unexpected")).unwrap();
+        assert!(library_directory_digest(dir).is_err());
+    }
 
     #[test]
     fn parse_maps_preserves_trailing_spaces_handles_non_utf8_and_decodes_dev() {

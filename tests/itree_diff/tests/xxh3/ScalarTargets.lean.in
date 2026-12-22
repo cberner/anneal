@@ -1,0 +1,55 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Aarch64Scalar
+import X86Scalar
+import Trusted.MirSemantics
+
+open Trusted.MirAst Trusted.MirSemantics
+namespace ScalarTargets
+
+set_option maxRecDepth 16384
+set_option maxHeartbeats 4000000
+
+/-- Both named captures contain the same four entry points, in the same
+order, followed by the same 28 transitive callees. No remapping of
+function ids, layouts, call arguments or return values is needed. -/
+theorem sameProgram : Aarch64Scalar.program = X86Scalar.program := rfl
+
+theorem roots :
+    Aarch64Scalar.body_0.identity = "rust-path-v1::xxh3::hash64_0to240" ∧
+    Aarch64Scalar.body_1.identity = "rust-path-v1::xxh3::hash64_large_generic" ∧
+    Aarch64Scalar.body_2.identity = "rust-path-v1::xxh3::hash128_0to240" ∧
+    Aarch64Scalar.body_3.identity = "rust-path-v1::xxh3::hash128_large_generic" ∧
+    Aarch64Scalar.program.bodies.length = 32 :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+theorem admitted :
+    Aarch64Scalar.program.bodies.all
+      (fun b => BodyStaticAdmittedV2 Aarch64Scalar.program b &&
+        targetCallsAdmittedV2 Aarch64Scalar.program b) = true := by rfl
+
+/-- Equal initialization and lockstep transitions cover every query and
+state. In particular unwind, faults and caller memory are observable. -/
+theorem execution (id : DefId) (q : Query) (s : State) :
+    initStateV2 (entryProgForBody Aarch64Scalar.program id) q =
+      initStateV2 (entryProgForBody X86Scalar.program id) q ∧
+    evalStepV2 (entryProgForBody Aarch64Scalar.program id) s =
+      evalStepV2 (entryProgForBody X86Scalar.program id) s := by
+  rw [sameProgram]
+  exact ⟨rfl, rfl⟩
+
+theorem verification (specs : SpecsV2) :
+    ProgramVerifiedV2 Aarch64Scalar.program specs ↔
+      ProgramVerifiedV2 X86Scalar.program specs := by rw [sameProgram]
+
+theorem contracts (id : DefId) (b : Body) (c : SafeContractV2) :
+    BodySatisfiesSafeContractV2 Aarch64Scalar.program id b c ↔
+      BodySatisfiesSafeContractV2 X86Scalar.program id b c := by rw [sameProgram]
+
+end ScalarTargets

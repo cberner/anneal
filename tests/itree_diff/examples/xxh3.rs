@@ -6,7 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Replay x86 array loads and stripes or the word proof on an XXH3 capture.
+//! Replay XXH3 proofs on pinned x86-64 and AArch64 captures.
 //!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
 //! 9a1ebc79489fdd846c5bf73cee808c26bb9219ed. From the Anneal root, run
@@ -14,6 +14,12 @@
 //! with the pinned Rust and Lean toolchains on x86_64 Linux. Append
 //! `--word` after the checkout path to select only `xxh3::mul128_and_xor`
 //! and prove the result against its emitted program with WordProof.
+//!
+//! With the pinned AArch64 standard library installed, append
+//! `--scalar-targets` to compare the four scalar roots and their entire
+//! callee closure on both Linux targets. Check initialization, every step,
+//! and transfer of verification results for arbitrary specifications.
+//!
 //!
 //! Only the two pinned Rust files are staged. The capture uses the std
 //! feature and one module so body indices remain stable. Check the entire
@@ -40,6 +46,38 @@ fn pinned(path: &Path, expected: &str) -> Vec<u8> {
     bytes
 }
 
+// Check both metadata and archives of the pinned target libraries.
+// rustc can use a standalone metadata file or an archive.
+fn check_std(sysroot: &Path, target: &str, expected: &str) {
+    let dir = sysroot.join("lib/rustlib").join(target).join("lib");
+    let mut digest = Sha256::new();
+    for name in ["core", "alloc", "std"] {
+        for ext in ["rmeta", "rlib"] {
+            let prefix = format!("lib{name}-");
+            let mut files =
+                fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path()).filter(|p| {
+                    p.extension().is_some_and(|e| e == ext)
+                        && p.file_name().unwrap().as_encoded_bytes().starts_with(prefix.as_bytes())
+                });
+            let path = files.next().expect("install the pinned target standard library");
+            assert!(files.next().is_none(), "ambiguous {name} in {}", dir.display());
+            digest.update(Sha256::digest(fs::read(path).unwrap()));
+        }
+    }
+    assert_eq!(format!("{:x}", digest.finalize()), expected, "{target} libraries changed");
+}
+
+// Qualify declarations by the build they came from, after authenticating
+// the entire generated source. The body definitions stay byte-identical.
+fn named_capture(dir: &Path, out: &Path, name: &str, fingerprint: &str) {
+    let source = String::from_utf8(pinned(&out.join("Captured.lean"), fingerprint)).unwrap();
+    assert_eq!(source.matches("Captured").count(), 2);
+    let qualified = source
+        .replace("namespace Captured", &format!("namespace {name}"))
+        .replace("end Captured", &format!("end {name}"));
+    fs::write(dir.join(format!("{name}.lean")), qualified).unwrap();
+}
+
 fn run(inv: &Invocation, dir: &Path) {
     let out = run_supervised_with_prefix("anneal-xxh3-", inv, Some(dir), 300).unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -56,11 +94,10 @@ fn run(inv: &Invocation, dir: &Path) {
 fn main() {
     let mut args = env::args_os().skip(1);
     let checkout = args.next().expect("supply the pinned xxh3 checkout");
-    let word = match args.next() {
-        None => false,
-        Some(flag) if flag == "--word" => true,
-        Some(_) => panic!("expected --word after the checkout path"),
-    };
+    let flag = args.next();
+    let word = flag.as_deref() == Some(std::ffi::OsStr::new("--word"));
+    let scalar_targets = flag.as_deref() == Some(std::ffi::OsStr::new("--scalar-targets"));
+    assert!(flag.is_none() || word || scalar_targets, "unknown mode");
     assert!(args.next().is_none(), "unexpected extra arguments");
     let src = Path::new(&checkout).join("src");
     let tmp = tempfile::tempdir().unwrap();
@@ -87,38 +124,23 @@ fn main() {
     let cache = resolve_default_cache_root(&root);
     let session = LeanTraceSession::prepare(&root, &cache).unwrap();
     let capture = dir.join("capture");
-    let inv = build_capture_invocation_with_env(
-        &session.capture_bin,
-        &lib,
-        "xxh3",
-        "x86_64-unknown-linux-gnu",
-        &capture,
-        &session.rust_sysroot,
-        &session.dylib_search_path,
-        &session.child_path,
-        &[],
-        Some(&dir),
-        |k| env::var_os(k),
-    )
-    .arg("--source-file")
-    .arg(module)
-    .arg("--cfg")
-    .arg("feature=\"std\"");
-    let (inv, fingerprint) = if word {
-        (
-            inv.arg("--select").arg("xxh3::mul128_and_xor"),
-            "0649a03d3b01cfa96b371ae692b35e0d9b63911eeac5996d14022c30943c543d",
+    let invoke = |target: &str, output: &Path| {
+        build_capture_invocation_with_env(
+            &session.capture_bin,
+            &lib,
+            "xxh3",
+            target,
+            output,
+            &session.rust_sysroot,
+            &session.dylib_search_path,
+            &session.child_path,
+            &[],
+            Some(&dir),
+            |k| env::var_os(k),
         )
-    } else {
-        (
-            inv.arg("--scope").arg("crate").arg("--shard-min-bodies").arg("52"),
-            "2008db9358d4bab259b8e37a9b076aaba0073658cdf2f8fa60af47240a6aeeae",
-        )
+        .arg("--source-file")
+        .arg(&module)
     };
-    run(&inv, &dir);
-    fs::write(dir.join("Captured.lean"), pinned(&capture.join("Captured.lean"), fingerprint))
-        .unwrap();
-
     // Lean resolves a whole top-level namespace from its first matching
     // directory. Put the trace session's base and our additional modules
     // under one root, without writing into the shared cache.
@@ -152,7 +174,12 @@ fn main() {
             });
         run(&inv, &dir);
     };
-    compile(&dir, "Captured");
+    let templates = root.join("tests/itree_diff/tests/xxh3");
+    let proof = |name: &str| {
+        fs::copy(templates.join(format!("{name}.lean.in")), dir.join(format!("{name}.lean")))
+            .unwrap();
+        compile(&dir, name);
+    };
     // Extra imports beyond the standard trace session, in dependency order.
     let stripe_imports = [
         "Trusted.Framework",
@@ -215,10 +242,69 @@ fn main() {
         "Anneal.WordProof",
     ];
     let imports: &[&str] = if word { &word_imports } else { &stripe_imports };
-    for &name in imports {
-        let source = if name.starts_with("Trusted.") { "trusted/lean" } else { "theory" };
-        compile(&root.join(source), name);
+    let compile_imports = || {
+        for &name in imports {
+            let source = if name.starts_with("Trusted.") { "trusted/lean" } else { "theory" };
+            compile(&root.join(source), name);
+        }
+    };
+    let invoke =
+        |target: &str, output: &Path| invoke(target, output).arg("--cfg").arg("feature=\"std\"");
+    const ARM_STD: &str = "507a4439b2995cee7e09dd4aa3fbb82040374c925e5897a9635afc499f7f24e4";
+    if scalar_targets {
+        let fingerprint = "c9ccdc8ed51a0bf46954e8d85f4e123096f1c25ec3e7ec8fd0cd8b57a3a1ccf1";
+        for (target, name, std_digest) in [
+            (
+                "x86_64-unknown-linux-gnu",
+                "X86Scalar",
+                "208b0f8dc71a95d2c3bb9feb068aa174bf78a9dddab49a5d655373090224177e",
+            ),
+            ("aarch64-unknown-linux-gnu", "Aarch64Scalar", ARM_STD),
+        ] {
+            check_std(&session.rust_sysroot, target, std_digest);
+            let output = dir.join(target);
+            let mut request = invoke(target, &output).arg("--shard-min-bodies").arg("52");
+            for root in [
+                "xxh3::hash64_0to240",
+                "xxh3::hash128_0to240",
+                "xxh3::hash64_large_generic",
+                "xxh3::hash128_large_generic",
+            ] {
+                request = request.arg("--select").arg(root);
+            }
+            run(&request, &dir);
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(output.join("capture.json")).unwrap()).unwrap();
+            assert_eq!(manifest["configuration"]["target"], target);
+            assert_eq!(manifest["program"]["bodies"].as_array().unwrap().len(), 32);
+            assert_eq!(manifest["configuration"]["pointer_bits"], 64);
+            assert_eq!(manifest["configuration"]["endian"], "little");
+            named_capture(&dir, &output, name, fingerprint);
+            compile(&dir, name);
+        }
+        let proof = root.join("tests/itree_diff/tests/xxh3/ScalarTargets.lean.in");
+        fs::copy(proof, dir.join("ScalarTargets.lean")).unwrap();
+        compile(&dir, "ScalarTargets");
+        return;
     }
+    let inv = invoke("x86_64-unknown-linux-gnu", &capture);
+    let (inv, fingerprint) = if word {
+        (
+            inv.arg("--select").arg("xxh3::mul128_and_xor"),
+            "0649a03d3b01cfa96b371ae692b35e0d9b63911eeac5996d14022c30943c543d",
+        )
+    } else {
+        (
+            inv.arg("--scope").arg("crate").arg("--shard-min-bodies").arg("52"),
+            "2008db9358d4bab259b8e37a9b076aaba0073658cdf2f8fa60af47240a6aeeae",
+        )
+    };
+    run(&inv, &dir);
+    fs::write(dir.join("Captured.lean"), pinned(&capture.join("Captured.lean"), fingerprint))
+        .unwrap();
+
+    compile(&dir, "Captured");
+    compile_imports();
     let stripe_proofs = [
         "CallerBounds",
         "ArrayLoads",
@@ -253,11 +339,8 @@ fn main() {
         "ScalarProof",
         "StripeEquivalent",
     ];
-    let templates = root.join("tests/itree_diff/tests/xxh3");
     let proofs: &[&str] = if word { &["Mul128"] } else { &stripe_proofs };
     for &name in proofs {
-        fs::copy(templates.join(format!("{name}.lean.in")), dir.join(format!("{name}.lean")))
-            .unwrap();
-        compile(&dir, name);
+        proof(name);
     }
 }

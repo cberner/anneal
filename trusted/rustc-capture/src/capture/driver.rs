@@ -29,7 +29,9 @@ use rustc_middle::mir;
 use rustc_middle::ty::TyCtxt;
 use rustc_middle::util::Providers;
 use rustc_session::EarlyDiagCtxt;
-use rustc_session::config::{CrateType, ExternLocation, Externs, OptLevel, Options};
+use rustc_session::config::{
+    Cfg, CrateType, ExternLocation, Externs, OptLevel, Options, build_configuration,
+};
 use rustc_session::lint::Level;
 use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE, LocalDefId};
 use rustc_span::hygiene::{ExpnData, ExpnKind, LocalExpnId, MacroKind};
@@ -1886,6 +1888,106 @@ pub(super) fn checked_target_alignments(actual: [u64; 7]) -> Result<(), Failure>
         }
     }
     Ok(())
+}
+
+/// Check that the compiler session built for `target`: the requested triple,
+/// the platform and data layout of its specification, and the builtin cfgs that
+/// select code by platform.
+///
+/// The session's cfgs are "the configuration requested by the session (command
+/// line) with some default and generated configuration items", so `--cfg` can
+/// only add to what rustc derives from the specification.
+/// `check_builtin_cfg_lint` keeps `--cfg` from adding a cfg that rustc sets on
+/// some other target. The comparison here does not depend on that lint and
+/// also refuses forms that the lint skips, such as `unix="x"`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_session/src/config.rs#L1568-L1576
+pub(super) fn check_session_target(
+    tcx: TyCtxt<'_>,
+    target: ir::CaptureTarget,
+) -> Result<(), Failure> {
+    let sess = tcx.sess;
+    match &sess.opts.target_triple {
+        rustc_target::spec::TargetTuple::TargetTuple(triple) if triple == target.as_str() => {}
+        other => {
+            return Err(Failure::tool(format!(
+                "compiler session target {other:?} disagreed with configured target {}",
+                target.as_str()
+            )));
+        }
+    }
+    let spec = &sess.target;
+    checked_target_spec(
+        target,
+        spec.arch.desc(),
+        spec.os.desc(),
+        spec.env.desc(),
+        &spec.data_layout,
+    )?;
+    let entries = |cfg: &Cfg| -> Vec<(String, Option<String>)> {
+        cfg.iter().map(|(name, value)| (name.to_string(), value.map(|v| v.to_string()))).collect()
+    };
+    checked_target_cfgs(
+        target,
+        &entries(&sess.config),
+        &entries(&build_configuration(sess, Cfg::default())),
+    )
+}
+
+/// Compare the loaded target specification with the modeled one. The data
+/// layout is pinned as a whole string, so a compiler that changes it is
+/// refused until the model has been compared with the new one.
+pub(super) fn checked_target_spec(
+    target: ir::CaptureTarget,
+    arch: &str,
+    os: &str,
+    env: &str,
+    data_layout: &str,
+) -> Result<(), Failure> {
+    for (field, got, required) in [
+        ("arch", arch, target.arch()),
+        ("os", os, "linux"),
+        ("env", env, "gnu"),
+        ("data_layout", data_layout, target.data_layout()),
+    ] {
+        if got != required {
+            return Err(Failure::unsupported(format!(
+                "target specification {field} of {} is {got:?}; only {required:?} is modeled",
+                target.as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Require the platform cfgs of the session to be exactly those that rustc
+/// derives from the target specification. The prefix also catches names that
+/// `target` does not set at all. `target_feature` and `target_has_reliable_*`
+/// come from the code generation backend, so only `check_builtin_cfg_lint`
+/// covers them.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_interface/src/util.rs#L45-L74
+pub(super) fn checked_target_cfgs(
+    target: ir::CaptureTarget,
+    session: &[(String, Option<String>)],
+    builtin: &[(String, Option<String>)],
+) -> Result<(), Failure> {
+    let platform = |cfgs: &[(String, Option<String>)]| -> BTreeSet<(String, Option<String>)> {
+        cfgs.iter()
+            .filter(|(name, _)| {
+                matches!(name.as_str(), "unix" | "windows")
+                    || (name.starts_with("target_")
+                        && name != "target_feature"
+                        && !name.starts_with("target_has_reliable_"))
+            })
+            .cloned()
+            .collect()
+    };
+    match platform(session).symmetric_difference(&platform(builtin)).next() {
+        None => Ok(()),
+        Some((name, value)) => Err(Failure::unsupported(format!(
+            "cfg({name}) with value {value:?} disagrees with the specification of {}",
+            target.as_str()
+        ))),
+    }
 }
 
 /// Validate and derive the captured target and compiler-flag profile from

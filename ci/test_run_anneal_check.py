@@ -387,6 +387,7 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
         extra_elf_needed: str | None = None,
         leak_darwin_nix_dylib: bool = False,
         rustdoc_as_dir: bool = False,
+        omit_std_target: str | None = None,
     ) -> dict[str, Path]:
         target = rust_target or (
             self.RUST_TARGET if platform == "linux" else "aarch64-apple-darwin"
@@ -594,6 +595,11 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
             ),
             f"lib/rustlib/{target}/lib/librustc_driver-deadbeef.so": b"driver-shared-bytes-v1",
         }
+        for std_target in {target, "aarch64-unknown-linux-gnu"} - {omit_std_target}:
+            std_dir = f"lib/rustlib/{std_target}/lib"
+            for lib_name in ("core", "alloc", "std"):
+                rust_files[f"{std_dir}/lib{lib_name}-0123.rlib"] = b"target-std"
+            rust_files[f"{std_dir}/librustc-nightly_rt.tsan.a"] = b"excluded-rt-a"
         if rustdoc_as_dir:
             rust_files.pop("bin/rustdoc")
             (rust_tc / "bin" / "rustdoc").mkdir(parents=True, exist_ok=True)
@@ -897,6 +903,8 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
                 "rust/lib/rustlib/src/rust/library/core/src/lib.rs",
                 f"rust/lib/rustlib/{self.RUST_TARGET}/bin/llc",
                 f"rust/lib/rustlib/{self.RUST_TARGET}/bin/rust-objcopy",
+                f"rust/lib/rustlib/{self.RUST_TARGET}/lib/librustc-nightly_rt.asan.a",
+                "rust/lib/rustlib/aarch64-unknown-linux-gnu/lib/librustc-nightly_rt.tsan.a",
                 "share/anneal/theory/Anneal/Canaries.lean",
                 "share/anneal/theory/Anneal.lean",
                 "share/anneal/prebuilt/lib/Anneal.olean",
@@ -904,6 +912,8 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
                 self.assertNotIn(forbidden, members)
 
             for required in (
+                f"rust/lib/rustlib/{self.RUST_TARGET}/lib/libstd-0123.rlib",
+                "rust/lib/rustlib/aarch64-unknown-linux-gnu/lib/libstd-0123.rlib",
                 "share/anneal/trusted/audit/SpecPreflight.lean",
                 "share/anneal/prebuilt/SpecPreflight.olean",
                 "share/anneal/theory/Anneal/MirWp.lean",
@@ -1268,6 +1278,18 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
                 "linux",
                 {"rustdoc_as_dir": True},
                 "expected archive entry missing or not a file/symlink",
+            ),
+            (
+                "missing_host_std",
+                "linux",
+                {"omit_std_target": self.RUST_TARGET},
+                f"missing libcore for target {self.RUST_TARGET}",
+            ),
+            (
+                "missing_aarch64_std",
+                "linux",
+                {"omit_std_target": "aarch64-unknown-linux-gnu"},
+                "missing libcore for target aarch64-unknown-linux-gnu",
             ),
         ]
         for label, plat, kwargs, expected_error in cases:

@@ -1880,7 +1880,7 @@ fn write_body_def(out: &mut String, tys: &TyDefs, name: &str, body: &ir::Body) {
 
 /// Target pointer width pinned by capture (`capture.rs` refuses any target
 /// that is not 64-bit little-endian, matching `Trusted.MirAst.Program`). The
-/// MIR semantic profile version is not pinned: [`render`] emits
+/// MIR semantic profile version is not pinned: [`render_for_target`] emits
 /// `ir::Program::mir_profile_version`, computed from the captured bodies.
 const POINTER_WIDTH_BITS: u32 = 64;
 
@@ -1927,13 +1927,14 @@ fn render_tb_program_meta_def(bodies: &[ir::Body]) -> String {
     )
 }
 
-/// The last `Program` member. The Lean default is the target baseline, so an
-/// absent feature renders nothing and such captures keep their exact bytes.
+/// The `targetFeature` member of `Program`. The Lean default is the target
+/// baseline, so an absent feature renders nothing and such captures keep their
+/// exact bytes.
 fn target_feature_field(feature: Option<ir::X86Requirement>) -> String {
     feature.map_or_else(String::new, |f| format!(",\n    targetFeature := .{}", f.as_str()))
 }
 
-pub fn render(program: &ir::Program) -> String {
+pub fn render_for_target(program: &ir::Program, target: ir::CaptureTarget) -> String {
     let scope = match program.scope() {
         ir::Scope::SelectedUnit { .. } => "unit",
         ir::Scope::Crate { .. } => "crate",
@@ -1966,6 +1967,7 @@ pub fn render(program: &ir::Program) -> String {
     let overflow_checks = program.overflow_checks();
     let panic_strategy = program.panic().as_str();
     let has_local_panic_handler = program.has_local_panic_handler();
+    let target = target.lean_ctor();
     let vtables_field = if vtables_expr.is_empty() {
         String::new()
     } else {
@@ -1989,10 +1991,17 @@ pub fn render(program: &ir::Program) -> String {
          \x20   overflowChecks := {overflow_checks},\n\
          \x20   panicStrategy := Trusted.MirAst.PanicStrategy.{panic_strategy},\n\
          \x20   hasLocalPanicHandler := {has_local_panic_handler}\
-         {vtables_field}{target_feature_field}\n\
+         {vtables_field}{target_feature_field},\n\
+         \x20   target := Trusted.MirAst.CaptureTarget.{target}\n\
          \x20 }}\n{tb_meta_def}\nend Captured\n\nend\n"
     );
     out
+}
+
+/// [`render_for_target`] for tests that do not depend on the target.
+#[cfg(test)]
+pub(crate) fn render(program: &ir::Program) -> String {
+    render_for_target(program, ir::CaptureTarget::X86_64UnknownLinuxGnu)
 }
 
 /// Render a standalone `Captured/Shard_<k>.lean` module (`TargetRole::Capture`)
@@ -2031,6 +2040,7 @@ pub(crate) fn render_shard_module(shard_idx: usize, bodies: &[ir::Body]) -> Stri
 /// body `0` of that canonical order.
 pub(crate) fn render_sharded_root(
     scope: &ir::Scope,
+    target: ir::CaptureTarget,
     profile_version: u32,
     overflow_checks: bool,
     panic: ir::PanicStrategy,
@@ -2045,6 +2055,7 @@ pub(crate) fn render_sharded_root(
         ir::Scope::Crate { .. } => "crate",
     };
     let panic_strategy = panic.as_str();
+    let target = target.lean_ctor();
     let mut out = String::from(LICENSE_PREAMBLE);
     out.push_str("module\nprelude\npublic import Trusted.MirAst\n");
     if profile_version == 3 {
@@ -2095,7 +2106,8 @@ pub(crate) fn render_sharded_root(
          \x20   overflowChecks := {overflow_checks},\n\
          \x20   panicStrategy := Trusted.MirAst.PanicStrategy.{panic_strategy},\n\
          \x20   hasLocalPanicHandler := {has_local_panic_handler}\
-         {vtables_field}{target_feature_field}\n\
+         {vtables_field}{target_feature_field},\n\
+         \x20   target := Trusted.MirAst.CaptureTarget.{target}\n\
          \x20 }}\n{tb_meta_def}\nend Captured\n\nend\n"
     );
     out
@@ -2107,11 +2119,11 @@ mod tests {
 
     use super::{
         MAX_LIST_CHUNK_LEN, TyDefs, block_at, identity, list, list_pretty, render,
-        render_shard_module,
+        render_for_target, render_shard_module,
     };
     use crate::ir::{
-        Block, Body, ConstLit, EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability, Operand, Place,
-        PlaceElem, Program, Rvalue, Scope, Statement, StructTy, Terminator, Ty,
+        Block, Body, CaptureTarget, ConstLit, EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability,
+        Operand, Place, PlaceElem, Program, Rvalue, Scope, Statement, StructTy, Terminator, Ty,
     };
 
     fn max_paren_depth(text: &str) -> usize {
@@ -2327,6 +2339,14 @@ mod tests {
             "{rendered}"
         );
         assert!(!rendered.contains("unit_fn"), "{rendered}");
+
+        // Every program names its target, the x86_64 default included, and
+        // two targets never render the same program.
+        let [x86, arm] = CaptureTarget::ALL.map(|target| render_for_target(&program, target));
+        let field = |ctor| format!("    target := Trusted.MirAst.CaptureTarget.{ctor}\n  }}");
+        assert!(x86.contains(&field("x86_64UnknownLinuxGnu")), "{x86}");
+        assert!(arm.contains(&field("aarch64UnknownLinuxGnu")), "{arm}");
+        assert_eq!(x86.replace("x86_64Unknown", "aarch64Unknown"), arm);
 
         let selected = Program::try_new(
             Scope::SelectedUnit {
@@ -2629,7 +2649,8 @@ mod tests {
             "            ]\n            1)),\n",
             "    bodies := [\n      body_0,\n      body_1\n    ],\n    overflowChecks := false,\n",
             "    panicStrategy := Trusted.MirAst.PanicStrategy.unwind,\n",
-            "    hasLocalPanicHandler := false\n",
+            "    hasLocalPanicHandler := false,\n",
+            "    target := Trusted.MirAst.CaptureTarget.x86_64UnknownLinuxGnu\n",
         ] {
             assert!(
                 rendered.contains(expected),

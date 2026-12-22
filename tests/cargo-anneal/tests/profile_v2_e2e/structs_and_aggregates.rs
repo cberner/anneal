@@ -9,7 +9,7 @@
 //! Concrete structs, reordered field layouts, unit and recursive aggregates,
 //! recursive memory-ID accessors, and no-drop-glue `Drop` terminators.
 
-use std::fs;
+use std::{fs, path::Path};
 
 use anneal_testkit::VerifyReceipt;
 use serde_json::{Value, json};
@@ -143,15 +143,11 @@ pub(crate) fn verifies_profile_v2_no_drop_glue_drop() {
     run_request(dir.path(), "drop-ok", &drop_request).expect_ok("selected_unit_verified");
 }
 
-/// Verifies `Rvalue::Aggregate(AggregateKind::Tuple, [])` (the ZST unit value
-/// `()`) across direct return, `&mut ()` deref store (zero-byte encoding), and
-/// compound tuple `(u32, ())` construction under `CrateTheoremV2`
-/// (`["propext"]`, zero taint), and confirms a contradictory postcondition is
-/// rejected.
-pub(crate) fn verifies_profile_v2_unit_aggregate() {
-    let dir = TempDir::new().unwrap();
-    let rust_dir = dir.path().join("rust");
-    let lean_dir = dir.path().join("lean");
+/// Write the unit-aggregate fixture under `dir` and return the request that
+/// verifies it for `target`.
+fn unit_aggregate_request(dir: &Path, target: &str) -> Value {
+    let rust_dir = dir.join("rust");
+    let lean_dir = dir.join("lean");
     fs::create_dir_all(&rust_dir).unwrap();
     fs::create_dir_all(&lean_dir).unwrap();
 
@@ -159,7 +155,7 @@ pub(crate) fn verifies_profile_v2_unit_aggregate() {
     fs::write(lean_dir.join("Spec.lean"), UNIT_AGG_SPEC).unwrap();
     fs::write(lean_dir.join("Proof.lean"), UNIT_AGG_PROOF).unwrap();
 
-    let request = json!({
+    json!({
         "schema_version": 1,
         "compilation": {
             "source_root": rust_dir.to_str().unwrap(),
@@ -167,7 +163,7 @@ pub(crate) fn verifies_profile_v2_unit_aggregate() {
             "crate_name": "unit_agg_demo",
             "panic": "abort",
             "edition": "2021",
-            "target": "x86_64-unknown-linux-gnu",
+            "target": target,
             "cfg": [],
             "source_files": ["lib.rs"]
         },
@@ -181,8 +177,17 @@ pub(crate) fn verifies_profile_v2_unit_aggregate() {
                 {"module": "Proof", "path": "Proof.lean", "role": "proof"}
             ]
         }
-    });
+    })
+}
 
+/// Verifies `Rvalue::Aggregate(AggregateKind::Tuple, [])` (the ZST unit value
+/// `()`) across direct return, `&mut ()` deref store (zero-byte encoding), and
+/// compound tuple `(u32, ())` construction under `CrateTheoremV2`
+/// (`["propext"]`, zero taint), and confirms a contradictory postcondition is
+/// rejected.
+pub(crate) fn verifies_profile_v2_unit_aggregate() {
+    let dir = TempDir::new().unwrap();
+    let request = unit_aggregate_request(dir.path(), "x86_64-unknown-linux-gnu");
     let ok = run_request(dir.path(), "unit-agg-ok", &request);
     ok.expect_ok("crate_verified");
     ok.expect_profile_v2_assumptions();
@@ -203,8 +208,27 @@ pub(crate) fn verifies_profile_v2_unit_aggregate() {
         1,
     );
     assert_ne!(bad_spec, UNIT_AGG_SPEC);
-    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    fs::write(dir.path().join("lean/Spec.lean"), bad_spec).unwrap();
     run_request(dir.path(), "unit-agg-wrong-ret", &request).expect_proof_failed();
+}
+
+/// Verifies the same crate for `aarch64` on an x86-64 host. The receipt and the
+/// captured program must name that target.
+pub(crate) fn verifies_profile_v2_unit_aggregate_for_aarch64() {
+    let target = "aarch64-unknown-linux-gnu";
+    let dir = TempDir::new().unwrap();
+    let request = unit_aggregate_request(dir.path(), target);
+    let ok = run_request(dir.path(), "unit-agg-aarch64", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+    let VerifyReceipt::Verified(verified) = &ok.receipt else {
+        panic!("expected verified receipt, got {:?}", ok.receipt);
+    };
+    assert_eq!(verified.configuration["target"], target, "{:?}", verified.configuration);
+    let captured_lean =
+        fs::read_to_string(dir.path().join("artifacts-unit-agg-aarch64/capture/Captured.lean"))
+            .unwrap();
+    assert!(captured_lean.contains("CaptureTarget.aarch64UnknownLinuxGnu"), "{captured_lean}");
 }
 
 /// Verifies the verbatim Starnix eBPF `MemoryId::id(&self) -> u64` (`self.id`)

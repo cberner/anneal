@@ -993,6 +993,7 @@ pub fn maybe_shard_manifest(
 
     let root_lean = lean::render_sharded_root(
         manifest.program.scope(),
+        manifest.configuration.target,
         manifest.program.mir_profile_version(),
         manifest.program.overflow_checks(),
         manifest.program.panic(),
@@ -1119,7 +1120,7 @@ mod tests {
                 crate_type: ir::CrateType::Lib,
                 panic: ir::PanicStrategy::Unwind,
                 edition: "2024".into(),
-                target: "x86_64-unknown-linux-gnu".into(),
+                target: ir::CaptureTarget::X86_64UnknownLinuxGnu,
                 cfg: Vec::new(),
                 env: BTreeMap::new(),
                 opt_level: 0,
@@ -1400,9 +1401,17 @@ mod tests {
         );
         assert!(!sharded.root_lean.contains("targetFeature"), "{}", sharded.root_lean);
 
-        // Verify `overflow_checks`, `panic`, `has_local_panic_handler`, and
-        // `target_feature` survive body reordering and render into
-        // `Captured.program`.
+        assert!(
+            sharded
+                .root_lean
+                .contains("    target := Trusted.MirAst.CaptureTarget.x86_64UnknownLinuxGnu\n  }"),
+            "expected the x86_64 target in sharded root:\n{}",
+            sharded.root_lean
+        );
+
+        // Verify `overflow_checks`, `panic`, `has_local_panic_handler`,
+        // `target_feature` and `target` survive body reordering and render
+        // into `Captured.program`.
         let mut checked_bodies = vec![synth_body(
             "rust-path-v1::top_caller",
             1,
@@ -1414,6 +1423,7 @@ mod tests {
         let mut checked = dummy_manifest(checked_bodies.clone());
         checked.configuration.overflow_checks = true;
         checked.configuration.target_feature = Some(ir::X86Requirement::Avx2);
+        checked.configuration.target = ir::CaptureTarget::Aarch64UnknownLinuxGnu;
         checked.program = ir::Program::try_new_with_options_mode_and_vtables(
             Scope::Crate { excluded_traits: BTreeSet::new() },
             true,
@@ -1433,8 +1443,8 @@ mod tests {
         assert!(
             checked_sharded
                 .root_lean
-                .contains("hasLocalPanicHandler := true,\n    targetFeature := .avx2\n  }"),
-            "expected the build feature as the last member of the sharded root:\n{}",
+                .contains("hasLocalPanicHandler := true,\n    targetFeature := .avx2,\n"),
+            "expected the build feature in the sharded root:\n{}",
             checked_sharded.root_lean
         );
         assert!(
@@ -1452,6 +1462,13 @@ mod tests {
         assert!(
             checked_sharded.root_lean.contains("hasLocalPanicHandler := true"),
             "expected hasLocalPanicHandler := true in sharded root:\n{}",
+            checked_sharded.root_lean
+        );
+        assert!(
+            checked_sharded
+                .root_lean
+                .contains("    target := Trusted.MirAst.CaptureTarget.aarch64UnknownLinuxGnu\n  }"),
+            "expected the aarch64 target in sharded root:\n{}",
             checked_sharded.root_lean
         );
 

@@ -223,6 +223,53 @@ select_root = "outer::selected"
 expected_baseline_diagnostic = "enum identity collision"
 
 [[guards]]
+guard_id = "extract_target_closed_set_of_triples"
+target_file = "trusted/rustc-capture/src/ir/serialize.rs"
+mode = "unit"
+description = "CaptureTarget::parse admits only the exact triple of a modeled target"
+anchor = "        Self::ALL.into_iter().find(|target| target.as_str() == triple)"
+replacement = "        Self::ALL.into_iter().find(|target| triple.starts_with(target.arch()))"
+unit_test_name = "tests::resolved_target_admits_a_closed_set_of_triples"
+
+[[guards]]
+guard_id = "extract_target_concurrent_x86_64_only"
+target_file = "trusted/rustc-capture/src/lib.rs"
+mode = "unit"
+description = "resolved_target refuses --concurrent for every target but x86_64"
+anchor = "        if self.concurrent && target != ir::CaptureTarget::X86_64UnknownLinuxGnu {"
+replacement = "        if false && self.concurrent && target != ir::CaptureTarget::X86_64UnknownLinuxGnu {"
+unit_test_name = "tests::resolved_target_admits_a_closed_set_of_triples"
+
+[[guards]]
+guard_id = "extract_target_specification_matches"
+target_file = "trusted/rustc-capture/src/capture/driver.rs"
+mode = "unit"
+description = "checked_target_spec requires the platform and data layout of the target"
+anchor = "        if got != required {"
+replacement = "        if false {"
+unit_test_name = "capture::tests::target_specification_gate_requires_the_named_platform_and_data_layout"
+
+[[guards]]
+guard_id = "extract_target_cfgs_match_specification"
+target_file = "trusted/rustc-capture/src/capture/driver.rs"
+mode = "unit"
+description = "checked_target_cfgs refuses a platform cfg that the specification does not set"
+anchor = "    match platform(session).symmetric_difference(&platform(builtin)).next() {"
+replacement = "    match platform(builtin).difference(&platform(session)).next() {"
+unit_test_name = "capture::tests::target_cfg_gate_requires_exactly_the_platform_cfgs_of_the_specification"
+
+[[guards]]
+guard_id = "extract_target_session_checked"
+target_file = "trusted/rustc-capture/src/capture/lowering.rs"
+mode = "capture"
+description = "verify_crate_admission compares the target of the compiler session with the request"
+anchor = "    check_session_target(tcx, cfg.target)?;"
+replacement = "    let _ = check_session_target(tcx, cfg.target);"
+negative_source = "pub fn selected(_x: u64) -> bool { cfg!(target_arch) }"
+cfg = "target_arch"
+expected_baseline_diagnostic = "disagrees with the specification of"
+
+[[guards]]
 guard_id = "extract_reject_cfg_attr_rustc_private"
 target_file = "trusted/rustc-capture/src/capture/driver.rs"
 mode = "capture"

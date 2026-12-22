@@ -383,6 +383,79 @@ fn target_profile_gate_requires_64_bit_little_endian() {
 }
 
 #[test]
+fn target_specification_gate_requires_the_named_platform_and_data_layout() {
+    use ir::CaptureTarget::{Aarch64UnknownLinuxGnu, X86_64UnknownLinuxGnu};
+    for (target, other) in [
+        (X86_64UnknownLinuxGnu, Aarch64UnknownLinuxGnu),
+        (Aarch64UnknownLinuxGnu, X86_64UnknownLinuxGnu),
+    ] {
+        let good = [target.arch(), "linux", "gnu", target.data_layout()];
+        checked_target_spec(target, good[0], good[1], good[2], good[3]).unwrap();
+        for (i, (field, wrong)) in [
+            ("arch", other.arch()),
+            ("os", "freebsd"),
+            ("env", "musl"),
+            ("data_layout", other.data_layout()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut got = good;
+            got[i] = wrong;
+            let err = checked_target_spec(target, got[0], got[1], got[2], got[3]).unwrap_err();
+            assert_eq!(err.status, "unsupported");
+            assert!(err.diagnostics[0].contains(field), "{field}: {err:?}");
+        }
+    }
+}
+
+#[test]
+fn target_cfg_gate_requires_exactly_the_platform_cfgs_of_the_specification() {
+    let target = ir::CaptureTarget::X86_64UnknownLinuxGnu;
+    let cfgs = |entries: &[(&str, Option<&str>)]| -> Vec<(String, Option<String>)> {
+        entries.iter().map(|(name, value)| ((*name).into(), value.map(Into::into))).collect()
+    };
+    let builtin = cfgs(&[
+        ("unix", None),
+        ("target_arch", Some("x86_64")),
+        ("target_vendor", Some("unknown")),
+        ("target_has_atomic", None),
+        ("target_has_atomic", Some("64")),
+    ]);
+    // The backend adds the first two. The user sets the others.
+    let other = cfgs(&[
+        ("target_feature", Some("sse2")),
+        ("target_has_reliable_f16", None),
+        ("feature", Some("std")),
+        ("target", None),
+    ]);
+    checked_target_cfgs(target, &[&builtin[..], &other[..]].concat(), &builtin).unwrap();
+    let refused = |session: &[(String, Option<String>)], name: &str| {
+        let err = checked_target_cfgs(target, session, &builtin).unwrap_err();
+        assert_eq!(err.status, "unsupported");
+        assert!(err.diagnostics[0].contains(&format!("cfg({name})")), "{name}: {err:?}");
+    };
+    // A second value, a name that this target does not set, and a form that
+    // rustc never sets.
+    for extra in [
+        ("target_arch", Some("aarch64")),
+        ("target_arch", None),
+        ("target_vendor", Some("apple")),
+        ("target_has_atomic", Some("128")),
+        ("target_abi", Some("eabi")),
+        ("windows", None),
+        ("unix", Some("x")),
+    ] {
+        refused(&[&builtin[..], &cfgs(&[extra])].concat(), extra.0);
+    }
+    for i in 0..builtin.len() {
+        let mut missing = builtin.clone();
+        let (name, _) = missing.remove(i);
+        refused(&missing, &name);
+    }
+}
+
+#[test]
 fn target_alignment_gate_requires_exactly_the_modeled_alignments() {
     let modeled = MODELED_TARGET_ALIGNMENTS.map(|(_, align)| align);
     assert_eq!(modeled, [1, 2, 4, 8, 16, 8, 1]);

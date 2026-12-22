@@ -1468,6 +1468,12 @@ thread `1` then reads the payload. -/
 theorem seqMutant_admitted :
     concEntriesAdmittedV2 seqProg seqEntries = true := rfl
 
+/-- The machine excludes load buffering, so it admits no `aarch64` entry. -/
+theorem seq_not_admitted_on_aarch64 :
+    concEntriesAdmittedV2
+      { seqProg with target := .aarch64UnknownLinuxGnu } seqEntries =
+        false := rfl
+
 theorem seq_valid_entry :
     ValidConcurrentEntryArgsV2 seqProg
       (pinnedHarness (fun tid => tid) (syncCm 0) syncArgss) (syncCm 0)

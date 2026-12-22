@@ -525,11 +525,12 @@ fn cmd_list(args: &[String]) -> Result<ExitCode, String> {
     }
     println!(
         "bodies: {} (pointer_width_bits={}, mir_profile_version={}, overflow_checks={}, \
-         target_feature={})",
+         target={}, target_feature={})",
         program.bodies.len(),
         program.pointer_width_bits,
         program.mir_profile_version,
         program.overflow_checks,
+        program.target.name(),
         program.target_feature.map_or("none", X86Requirement::name)
     );
     for (idx, body) in program.bodies.iter().enumerate() {

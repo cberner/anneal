@@ -49,11 +49,11 @@ pub use eval::{
 };
 pub use ir::{
     AdtEnumLayout, AdtEnumTy, AdtTagEncoding, AggregateKind, AssertKind, BinOp, Block, Body,
-    CAPTURE_SCHEMA_VERSION, CallVia, CaptureInput, CastKind, ConstLit, CoreCallOp, EnumTagRepr,
-    EnumTy, FloatWidth, FutexEff, Instantiation, IntTy, IntWidth, Manifest, Mutability, Operand,
-    PanicStrategy, Place, Program, ProjectionElem, RodataByte, Rvalue, Scope, SimdElemTy,
-    Statement, StdlibCrate, StructLayout, StructTy, SysrootNumKind, SysrootNumOp, Terminator, Ty,
-    UnOp, UnionTy, UnwindAction, X86Requirement,
+    CAPTURE_SCHEMA_VERSION, CallVia, CaptureInput, CaptureTarget, CastKind, ConstLit, CoreCallOp,
+    EnumTagRepr, EnumTy, FloatWidth, FutexEff, Instantiation, IntTy, IntWidth, Manifest,
+    Mutability, Operand, PanicStrategy, Place, Program, ProjectionElem, RodataByte, Rvalue, Scope,
+    SimdElemTy, Statement, StdlibCrate, StructLayout, StructTy, SysrootNumKind, SysrootNumOp,
+    Terminator, Ty, UnOp, UnionTy, UnwindAction, X86Requirement,
 };
 pub use memory::{
     Allocation, CallerMemory, ISIZE_MAX_BYTES, LayoutData, MAX_HOST_ALLOC_BYTES,

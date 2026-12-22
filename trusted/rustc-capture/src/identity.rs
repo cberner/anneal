@@ -2152,14 +2152,20 @@ pub(crate) fn verify_compiler(sysroot: &Path, target: &str) -> Result<VerifiedCo
     if !sysroot.is_dir()
         || !sysroot.join("lib").is_dir()
         || !sysroot.join("lib/rustlib").is_dir()
-        || !sysroot
-            .join("lib/rustlib")
-            .join(target)
-            .join("lib")
-            .is_dir()
     {
         return Err(Failure::tool(format!(
             "invalid Rust sysroot layout at {}",
+            sysroot.display()
+        )));
+    }
+    if !sysroot
+        .join("lib/rustlib")
+        .join(target)
+        .join("lib")
+        .is_dir()
+    {
+        return Err(Failure::tool(format!(
+            "invalid Rust sysroot layout at {}: no standard library for target {target}",
             sysroot.display()
         )));
     }

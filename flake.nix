@@ -22,7 +22,7 @@
 
       platforms = {
         x86_64-linux = {
-          rustSha256 = "sha256-MmvOgC3shIOVMWT1MTRajw8JuLwRk/P3LsmGVslNGKw=";
+          rustSha256 = "sha256-qk001xFC9UnJriO2Qb+vNJNHqJDgTplfRusgK8Zbz1s=";
           leanPlatform = "linux";
           leanLockTriple = "x86_64-unknown-linux-gnu";
           leanSha256 = "7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d";
@@ -164,7 +164,7 @@
             buildPhase = ''
               set -euo pipefail
               mkdir -p "$out" tmp_extract
-              # Download and decompress all 7 upstream component tarballs in
+              # Download and decompress all upstream component tarballs in
               # parallel into isolated slot directories, then merge them into
               # `$out` in deterministic order so the fixed-output NAR hash stays
               # bit-for-bit identical across all platforms.
@@ -190,6 +190,16 @@
               fetch_and_unpack 6 "rust-src" \
                 "https://static.rust-lang.org/dist/${rustDate}/rust-src-nightly.tar.gz" &
               pids+=("$!")
+              # Capture on x86-64 Linux also admits the AArch64 target, whose
+              # standard library upstream publishes with SHA-256
+              # c9a350e9d36ae269ec3ab2d1d6d810ecf601dbceac11ae0f715a32ee14e7bf92.
+              cross_std=(${pkgs.lib.optionalString (system == "x86_64-linux")
+                "rust-std-nightly-aarch64-unknown-linux-gnu"})
+              for archive in "''${cross_std[@]}"; do
+                fetch_and_unpack 7 "$archive" \
+                  "https://static.rust-lang.org/dist/${rustDate}/$archive.tar.gz" &
+                pids+=("$!")
+              done
               for pid in "''${pids[@]}"; do
                 wait "$pid"
               done
@@ -206,6 +216,9 @@
               test -n "$top_dir"
               test -d "tmp_extract/6/$top_dir/rust-src"
               cp -r "tmp_extract/6/$top_dir/rust-src"/* "$out"/
+              for archive in "''${cross_std[@]}"; do
+                cp -r "tmp_extract/7/$archive"/rust-std-*/lib/. "$out/lib/"
+              done
               rm -rf tmp_extract
             '';
           };

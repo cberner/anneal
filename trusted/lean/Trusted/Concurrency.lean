@@ -2444,13 +2444,29 @@ noncomputable def concEntriesArgsMatchV2 : List ConcThreadEntry → Bool
         ((e.body.locals.drop 1).take e.body.argumentCount) &&
       concEntriesArgsMatchV2 rest
 
+/-- Targets whose hardware the concurrent machine covers. The machine runs
+each thread in program order, and a load reads only a message that already
+exists, so no execution has a cycle in `po ∪ rf`. An `aarch64` CPU may complete
+a store before an earlier relaxed load of another location (load buffering).
+Two threads that each load one location and then store the other can therefore
+both read the other's store, which the machine excludes. An `x86_64` CPU keeps
+a store after the loads that precede it. A claim about an `aarch64` program
+would leave out behaviors of its hardware, so `ConcurrentClientClaim` admits
+none. `ConcurrentLibClaim` has no static admission. It speaks only about the
+steps of the machine. -/
+noncomputable def concurrentTargetAdmittedV2 : CaptureTarget → Bool
+  | .x86_64UnknownLinuxGnu => true
+  | .aarch64UnknownLinuxGnu => false
+
 /-- Static admission of a thread entry body for the concurrent machine: the
 checks of `Trusted.MirSemantics.BodyStaticAdmittedV2`, with its refusal of
 bodies mixing reference and raw-pointer locals replaced by the confinement of
 raw pointers to `UnsafeCell`/atomic interiors that
-`bodyCallConcurrentAdmittedV2` also requires of every callee. -/
+`bodyCallConcurrentAdmittedV2` also requires of every callee, and with
+`concurrentTargetAdmittedV2`. -/
 noncomputable def concEntryBodyAdmittedV2 (p : Program) (body : Body) : Bool :=
-  Nat.beq p.pointerWidthBits 64 &&
+  concurrentTargetAdmittedV2 p.target &&
+    Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 2 &&
     !stringIsEmpty body.identity &&
     !body.isExternal &&

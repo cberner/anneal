@@ -1577,13 +1577,14 @@ theorem collectBody_spec (acc : List MirTy) (b : Body) :
 
 /-- Unconditional global anti-laundering theorem: every `p : Program` with
 inline `MirTy` round-trips through `encodeProg` and `decodeProg` with zero
-preconditions, including its target `pointerWidthBits`, `mirProfileVersion`,
-and `scope`. -/
+preconditions, including its `target`, `pointerWidthBits`,
+`mirProfileVersion`, and `scope`. -/
 theorem decodeProg_encodeProg_base : DecodeProgEncodeProgClaim := by
   intro p
   cases p with
   | mk bodies entryDefId pointerWidthBits mirProfileVersion scope
-      overflowChecks panicStrategy hasLocalPanicHandler vtables targetFeature =>
+      overflowChecks panicStrategy hasLocalPanicHandler vtables targetFeature
+      target =>
     dsimp only [encodeProg, decodeProg, collectProgTypes]
     let ⟨_, h_dec₁⟩ := foldl_collect_mapOption_spec collectBody
       encodeBody decodeBody collectBody_spec [] bodies

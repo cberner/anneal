@@ -304,6 +304,11 @@ fn verifies_profile_v2_unit_aggregate() {
 }
 
 #[test]
+fn verifies_profile_v2_unit_aggregate_for_aarch64() {
+    structs_and_aggregates::verifies_profile_v2_unit_aggregate_for_aarch64();
+}
+
+#[test]
 fn verifies_profile_v2_recursive_memory_id_and_rejects_wrong_field() {
     structs_and_aggregates::verifies_profile_v2_recursive_memory_id_and_rejects_wrong_field();
 }

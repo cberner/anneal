@@ -1372,7 +1372,7 @@ fn build_target_feature_is_recorded_and_selects_cfg() {
         let program = lean.split("def program :").nth(1).unwrap();
         match feature {
             Some(feature) => {
-                assert!(program.contains(&format!("targetFeature := .{feature}\n")), "{program}")
+                assert!(program.contains(&format!("targetFeature := .{feature},\n")), "{program}")
             }
             None => assert!(!program.contains("targetFeature"), "{program}"),
         }

@@ -304,6 +304,14 @@ fn malformed_arguments_emit_distinguishing_diagnostics() {
         ("-q -v skill", "'--quiet' cannot be used with '--verbose'"),
         ("--color bogus skill", "invalid value 'bogus' for '--color <WHEN>'"),
         ("shard-plan", "specify one of `--request <JSON>` or `--manifest-path <Cargo.toml>`"),
+        (
+            "verify --request r.json --target aarch64-unknown-linux-gnu",
+            "cannot be used with '--target",
+        ),
+        (
+            "shard-plan --request r.json --target aarch64-unknown-linux-gnu",
+            "cannot be used with '--target",
+        ),
         ("inspect", "required arguments were not provided"),
     ];
     for route in [Route::Direct, Route::Cargo] {

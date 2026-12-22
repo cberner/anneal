@@ -6,15 +6,15 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Captures of the same crate for another build.
+//! Captures of the same crate for another build and for another target.
 //!
 //! Most of their bodies equal those of [`program_json`]. A fixture stores such
 //! a body as its index there and the other bodies in full.
 
-use anneal_mir_eval::FaultKind;
+use anneal_mir_eval::{CaptureTarget, FaultKind};
 
 use super::{
-    faults_and_admission::fault,
+    faults_and_admission::{fault, replace},
     known_answers::{check_all, entered},
     parsing_and_cli::manifest,
     *,
@@ -42,7 +42,18 @@ pub static NO_STD_AVX2: Variant = Variant {
     program: OnceLock::new(),
 };
 
-pub const ALL: [&Variant; 1] = [&NO_STD_AVX2];
+/// The functions that `--scalar` selects in
+/// `tests/itree_diff/examples/xxh3.rs`, captured for aarch64.
+pub static AARCH64: Variant = Variant {
+    name: "aarch64-scalar",
+    file: "xxh3_aarch64_packed.json",
+    packed: include_str!("../fixtures/xxh3_aarch64_packed.json"),
+    features: &["std"],
+    json: OnceLock::new(),
+    program: OnceLock::new(),
+};
+
+pub const ALL: [&Variant; 2] = [&NO_STD_AVX2, &AARCH64];
 
 fn bodies(program: &Value) -> &[Value] {
     program["bodies"].as_array().unwrap()
@@ -129,19 +140,24 @@ fn fixtures_are_the_packed_differences() {
 /// The compiler configuration of a capture manifest reaches the program, and
 /// both survive another round of writing and reading.
 #[test]
-fn manifests_configure_the_target_feature() {
-    assert_eq!(program().target_feature, None);
-    let (variant, bodies, feature) = (&NO_STD_AVX2, 52, Some(X86Requirement::Avx2));
-    let program = variant.program();
-    let got = (program.bodies.len(), program.target_feature);
-    assert_eq!(got, (bodies, feature), "{}", variant.name);
+fn manifests_configure_the_target_and_its_feature() {
+    let (x86, arm) = (CaptureTarget::X86_64UnknownLinuxGnu, CaptureTarget::Aarch64UnknownLinuxGnu);
+    for (variant, bodies, target, feature) in
+        [(&NO_STD_AVX2, 52, x86, Some(X86Requirement::Avx2)), (&AARCH64, 32, arm, None)]
+    {
+        let program = variant.program();
+        let got = (program.bodies.len(), program.target, program.target_feature);
+        assert_eq!(got, (bodies, target, feature), "{}", variant.name);
 
-    let input = CaptureInput::from_json_str(&manifest(variant.json()).to_string()).unwrap();
-    assert_eq!(input.manifest().unwrap().configuration.target_feature, feature);
-    assert!(input.manifest().unwrap().to_program() == *program);
-    let again = serde_json::to_string(input.manifest().unwrap()).unwrap();
-    assert!(CaptureInput::from_json_str(&again).unwrap() == input, "{}", variant.name);
-    assert!(input.into_program() == *program, "{}", variant.name);
+        let input = CaptureInput::from_json_str(&manifest(variant.json()).to_string()).unwrap();
+        assert_eq!(input.manifest().unwrap().configuration.target_feature, feature);
+        assert!(input.manifest().unwrap().to_program() == *program);
+        let again = serde_json::to_string(input.manifest().unwrap()).unwrap();
+        assert!(CaptureInput::from_json_str(&again).unwrap() == input, "{}", variant.name);
+        assert!(input.into_program() == *program, "{}", variant.name);
+    }
+    let std = program();
+    assert_eq!((std.target, std.target_feature), (x86, None));
 }
 
 #[test]
@@ -159,6 +175,7 @@ fn inconsistent_manifests_do_not_load() {
         (error(|m| m["program"]["target_feature"] = Value::Null), "target feature mismatch"),
         (error(|m| m["configuration"]["target_feature"] = Value::Null), "target feature mismatch"),
         (error(|m| m["configuration"]["target_feature"] = json!("neon")), "unknown variant"),
+        (error(|m| m["program"]["target"] = json!("aarch64-unknown-linux-gnu")), "target mismatch"),
     ] {
         assert!(got.contains(want), "{got}");
     }
@@ -168,6 +185,21 @@ fn inconsistent_manifests_do_not_load() {
     drop_feature(&mut manifest["program"]);
     drop_feature(&mut manifest["configuration"]);
     CaptureInput::from_json_str(&manifest.to_string()).unwrap();
+}
+
+/// Lean has two targets, so there is no program for a third one to agree with.
+#[test]
+fn other_targets_load_but_do_not_run() {
+    let mut manifest = manifest(program_json());
+    manifest["configuration"]["target"] = json!("aarch64-apple-darwin");
+    let program = CaptureInput::from_json_str(&manifest.to_string()).unwrap().into_program();
+    assert_eq!(program.target, CaptureTarget::Other);
+    let again = serde_json::to_value(&program).unwrap();
+    assert_eq!(parse(&again).target, CaptureTarget::Other);
+    let args = [Val::u64(1), Val::u64(7)];
+    let fault = fault(run_in(&program, "mul128_and_xor", SCALAR, &args, vec![]));
+    assert_eq!(fault.kind, FaultKind::Unsupported);
+    assert!(fault.reason.contains("needs a CPU"), "{}", fault.reason);
 }
 
 /// The build chooses the AVX2 backend, whatever a detector would answer.
@@ -200,4 +232,61 @@ fn the_build_feature_covers_its_backend() {
     let fault = fault(run(Value::Null));
     assert_eq!(fault.kind, FaultKind::Unsupported);
     assert!(fault.reason.contains("target features"), "{}", fault.reason);
+}
+
+/// The captured functions for the two targets are the same, and so are their
+/// results.
+#[test]
+fn the_aarch64_capture_runs() {
+    let program = AARCH64.program();
+    for (name, len) in [("hash64_large_generic", 1025), ("hash128_large_generic", 241)] {
+        let input: Vec<u8> = (0..len).map(|i| (i * 7) as u8).collect();
+        let args = [slice(1, input.len()), Val::u64(9)];
+        let mem = vec![alloc(1, 0, SHARED, &input)];
+        let (got, after) = returned(run_in(program, name, SCALAR, &args, mem.clone()));
+        assert_eq!((got, after), returned(run(name, SCALAR, &args, mem)), "{name}");
+    }
+}
+
+/// `Trusted.MirSemantics.targetMachineAdmittedV2`: an aarch64 program can
+/// neither be built for or require an x86 feature nor use an x86 instruction or
+/// detector.
+#[test]
+fn an_aarch64_program_has_no_x86_parts() {
+    let relabel = |edit: &dyn Fn(&mut Value)| {
+        let mut json = program_json().clone();
+        json["target"] = json!("aarch64-unknown-linux-gnu");
+        edit(&mut json);
+        parse(&json)
+    };
+    let bytes = |len| vec![alloc(1, 0, SHARED, &vec![1; len])];
+    let refused = |program: &Program, name: &str, args: &[Val], mem| {
+        let fault = fault(run_in(program, name, BOTH, args, mem));
+        assert_eq!(fault.kind, FaultKind::Unsupported, "{name}");
+        assert!(fault.reason.contains("needs a CPU"), "{name}: {}", fault.reason);
+    };
+
+    let plain = relabel(&|_| ());
+    let product = run_in(&plain, "mul128_and_xor", BOTH, &[Val::u64(1), Val::u64(7)], vec![]);
+    assert_eq!(returned(product).0, Val::u64(7));
+    // The entry requires AVX2 but contains no x86 operation.
+    refused(&plain, "load_bytes_avx2", &[thin(1)], bytes(32));
+    // The detector is in the root. The backends are behind it.
+    refused(&plain, "hash64_with_seed", &[slice(1, 4), Val::u64(0)], bytes(4));
+    // An x86 build feature refuses even a body without x86 parts.
+    let built = relabel(&|json| json["target_feature"] = json!("avx2"));
+    refused(&built, "mul128_and_xor", &[Val::u64(1), Val::u64(7)], vec![]);
+
+    // An x86 operation in a body that declares no feature, also when only a
+    // callee has it.
+    let undeclared = relabel(&|json| {
+        for body in json["bodies"].as_array_mut().unwrap() {
+            body.as_object_mut().unwrap().remove("target_feature");
+        }
+        let callee = json!(body_id("mix16"));
+        let kernel = json!(body_id("hash64_large_avx2"));
+        replace(&mut json["bodies"][body_id("hash64_17to128")], &callee, &kernel);
+    });
+    refused(&undeclared, "gen_secret_avx2", &[Val::u64(0)], vec![]);
+    refused(&undeclared, "hash64_17to128", &[slice(1, 17), slice(1, 17), Val::u64(0)], bytes(17));
 }

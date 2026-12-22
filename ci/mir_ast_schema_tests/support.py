@@ -54,6 +54,7 @@ ALLOWED_DEFAULT_FIELDS: dict[tuple[str, str], str] = {
     ("Program", "hasLocalPanicHandler"): "true",
     ("Program", "vtables"): "[]",
     ("Program", "targetFeature"): ".baseline",
+    ("Program", "target"): ".x86_64UnknownLinuxGnu",
     ("Place", "projection"): "[]",
 }
 

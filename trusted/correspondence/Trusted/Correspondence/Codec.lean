@@ -145,11 +145,11 @@ store `TyId` indices into `RefProg.types`.
 
 `isUnsafe`, `targetFeature`, and `identity` are preserved by `encodeProg` and
 `decodeProg` for structural alignment with `Body`. `evalRefStep` never
-consults them, and nothing here reads `targetFeature`: only Profile v2
-admission checks it, and this machine admits only Profile v1. `initRefState`
-reads `isUnsafe` and `identity` only for entry admission, mirroring
-`callsAdmitted`/`singleBodyStaticAdmitted`: `refCallsAdmitted` rejects
-`isUnsafe` `.call` targets and `refSingleBodyStaticAdmitted` requires a
+consults them, and nothing here reads `targetFeature`: only static admission in
+Profiles v2 and v3 checks it, and this machine admits only Profile v1.
+`initRefState` reads `isUnsafe` and `identity` only for entry admission,
+mirroring `callsAdmitted`/`singleBodyStaticAdmitted`: `refCallsAdmitted`
+rejects `isUnsafe` `.call` targets and `refSingleBodyStaticAdmitted` requires a
 non-empty `identity`. -/
 structure RefBody where
   argumentCount : Nat
@@ -179,10 +179,11 @@ read-only accesses.
 `pointerWidthBits` and `mirProfileVersion` carry `Program.pointerWidthBits` and
 `Program.mirProfileVersion` across the codec so that `initRefState`
 independently rejects non-64-bit targets and unsupported MIR profile versions,
-matching `Trusted.MirSemantics.initState`. `scope` and `targetFeature` carry
-the fields of `Program` with those names for structural round-trip alignment
-only. Both are inert in $M_{\text{ref}}$ (never consulted by `initRefState` or
-`evalRefStep`). -/
+matching `Trusted.MirSemantics.initState`. `scope`, `targetFeature` and `target`
+carry the fields of `Program` with those names for structural round-trip
+alignment only. They are inert in $M_{\text{ref}}$ (never consulted by
+`initRefState` or `evalRefStep`). Only static admission in Profiles v2 and v3
+checks the latter two. -/
 structure RefProg where
   bodies : List RefBody
   entryDefId : DefId := 0
@@ -195,6 +196,7 @@ structure RefProg where
   hasLocalPanicHandler : Bool := true
   vtables : List RefVTableDesc := []
   targetFeature : X86Requirement := .baseline
+  target : CaptureTarget := .x86_64UnknownLinuxGnu
 
 /-! ## Canonical Type Interning and Codec (`encodeProg` / `decodeProg`) -/
 
@@ -538,7 +540,7 @@ noncomputable def encodeProg (p : Program) : RefProg :=
   ⟨p.bodies.map (encodeBody ts), p.entryDefId, ts, p.pointerWidthBits,
    p.mirProfileVersion, p.scope, p.overflowChecks, p.panicStrategy,
    p.hasLocalPanicHandler, p.vtables.map (encodeVTableDesc ts),
-   p.targetFeature⟩
+   p.targetFeature, p.target⟩
 
 /-- Decode a `RefProjectionElem` against type table `ts`. -/
 noncomputable def decodeProjElem (ts : List MirTy) :
@@ -720,7 +722,7 @@ some p`). -/
 noncomputable def decodeProg (rp : RefProg) : Option Program :=
   optMap2 (fun bodies vts => ⟨bodies, rp.entryDefId, rp.pointerWidthBits,
       rp.mirProfileVersion, rp.scope, rp.overflowChecks, rp.panicStrategy,
-      rp.hasLocalPanicHandler, vts, rp.targetFeature⟩)
+      rp.hasLocalPanicHandler, vts, rp.targetFeature, rp.target⟩)
     (mapOption (decodeBody rp.types) rp.bodies)
     (mapOption (decodeVTableDesc rp.types) rp.vtables)
 

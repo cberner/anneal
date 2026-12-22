@@ -693,7 +693,7 @@ tar_args=(
   --exclude="$rust_base/lib/rustlib/src"
   --exclude="$rust_base/lib/rustlib/rustc-src"
   --exclude="$rust_base/lib/rustlib/etc"
-  --exclude="$rust_base/lib/rustlib/$rust_target/lib/librustc-*_rt.*.a"
+  --exclude="$rust_base/lib/rustlib/*/lib/librustc-*_rt.*.a"
   --exclude="$rust_base/lib/rustlib/$rust_target/bin/llc"
   --exclude="$rust_base/lib/rustlib/$rust_target/bin/llvm-*"
   --exclude="$rust_base/lib/rustlib/$rust_target/bin/opt"
@@ -992,6 +992,16 @@ if experimental_leaks:
         f"ERROR: experimental/ incubator files leaked into {out_archive}: "
         f"{experimental_leaks[:5]}"
     )
+
+# `aarch64-unknown-linux-gnu` is a capture target on every Linux host, and
+# `x86_64-unknown-linux-gnu` on an x86-64 one. Capture needs the standard
+# library of its target.
+if platform == "linux":
+    for std_target in sorted({rust_target, "aarch64-unknown-linux-gnu"}):
+        for lib_name in ("core", "alloc", "std"):
+            std_prefix = f"rust/lib/rustlib/{std_target}/lib/lib{lib_name}-"
+            if not any(e.startswith(std_prefix) for e in seen_non_dir_entries):
+                sys.exit(f"ERROR: missing lib{lib_name} for target {std_target}")
 
 if platform == "linux":
     for lib_prefix in ("libLLVM", "librustc_driver-"):

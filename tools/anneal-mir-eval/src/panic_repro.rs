@@ -23,7 +23,10 @@ use crate::{
         Counterexample, ProbeConfig, ProbeReport, TraceLocation, probe_body_with_policy,
     },
     eval::{EvalConfig, Outcome, StepTrace, eval_body_with_caller_mem, layout_of_array_elem_v2},
-    ir::{CoreCallOp, IntTy, IntWidth, Mutability, Program, Terminator, Ty, X86Requirement},
+    ir::{
+        CaptureTarget, CoreCallOp, IntTy, IntWidth, Mutability, Program, Terminator, Ty,
+        X86Requirement,
+    },
     memory::{CallerMemory, TargetEndian, decode_val, int_layout, layout_of_ty},
     value::{AllocByte, OrderingVal, ScalarVal, Val},
 };
@@ -1016,6 +1019,9 @@ fn format_reproducer(
     lines.push(format!("// Target: {identity} (body[{body_id}])"));
     if let Some(loc) = fault_location {
         lines.push(format!("// Abort site: {}", loc.format_site(Some(body_id))));
+    }
+    if program.target == CaptureTarget::Aarch64UnknownLinuxGnu {
+        lines.push(format!("// Captured for {}; run the test there.", program.target.name()));
     }
     if let Some(feature) = program.target_feature {
         lines

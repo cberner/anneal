@@ -106,7 +106,7 @@ def run_unsupported(cli):
         stage_fixture(directory)
         request_path = directory / "request.json"
         request = json.loads(request_path.read_text())
-        request["compilation"]["target"] = "aarch64-unknown-linux-gnu"
+        request["compilation"]["target"] = "aarch64-unknown-linux-musl"
         request_path.write_text(json.dumps(request))
         refused, line = check(cli, directory, 1, "unsupported")
         if refused["phase"] != "capture":

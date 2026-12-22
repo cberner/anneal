@@ -13,12 +13,12 @@
 //! `9a1ebc79489fdd846c5bf73cee808c26bb9219ed`, for x86_64 Linux with the `std`
 //! feature. `packed_json` restores the JSON value of the program without loss.
 //! The one addition is `pointer_width_bits`, copied from the configuration in
-//! the capture manifest. The fixture of `variants` holds a capture of another
-//! build in the same way. To recreate the fixtures, capture the crate as
-//! `tests/itree_diff/examples/xxh3.rs` does, write the output of each capture
-//! to the directory that [`X86_64_STD`] or `variants` names for it, set
-//! `XXH3_CAPTURES` to the absolute path of their parent, and run the ignored
-//! test `regenerate_the_packed_fixtures`.
+//! the capture manifest. The fixtures of `variants` hold captures for another
+//! build and another target in the same way. To recreate the fixtures, capture
+//! the crate as `tests/itree_diff/examples/xxh3.rs` does, write the output of
+//! each capture to the directory that [`X86_64_STD`] or `variants` names for
+//! it, set `XXH3_CAPTURES` to the absolute path of their parent, and run the
+//! ignored test `regenerate_the_packed_fixtures`.
 
 #![forbid(unsafe_code)]
 
@@ -149,12 +149,13 @@ fn returned(outcome: Outcome) -> (Val, Vec<Allocation>) {
 /// Fixture text with one table entry and one body per line.
 fn render_fixture(program: &Value, features: &[&str]) -> String {
     let packed = packed_json::pack(program);
+    let target = program.get("target").and_then(Value::as_str);
     let about = json!({
         "source": "https://github.com/cberner/xxh3",
         "commit": "9a1ebc79489fdd846c5bf73cee808c26bb9219ed",
         "license": "MIT OR Apache-2.0",
         "features": features,
-        "target": "x86_64-unknown-linux-gnu",
+        "target": target.unwrap_or("x86_64-unknown-linux-gnu"),
     });
     let mut out = format!("{{\"about\":{about},\n");
     let lines =
@@ -181,8 +182,13 @@ fn captured_program(name: &str) -> Value {
     let path = PathBuf::from(root).join(name).join("capture.json");
     let capture: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     let mut program = capture["program"].clone();
-    // A standalone program states the width that a manifest configures.
-    program["pointer_width_bits"] = capture["configuration"]["pointer_bits"].clone();
+    // A standalone program states the width and the target that a manifest
+    // configures. The default target stays implicit.
+    let configuration = &capture["configuration"];
+    program["pointer_width_bits"] = configuration["pointer_bits"].clone();
+    if configuration["target"] != "x86_64-unknown-linux-gnu" {
+        program["target"] = configuration["target"].clone();
+    }
     program
 }
 

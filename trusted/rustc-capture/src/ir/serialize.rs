@@ -195,13 +195,80 @@ impl PanicStrategy {
     }
 }
 
+/// Closed set of Rust targets that capture admits.
+///
+/// Each variant maps to one `Trusted.MirAst.CaptureTarget` constructor, whose
+/// documentation compares the data layout, ABI, and target features of the two
+/// targets. `capture::driver::check_session_target` checks the compiler
+/// session against [`Self::arch`] and [`Self::data_layout`], so this name
+/// always describes the code that was captured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureTarget {
+    X86_64UnknownLinuxGnu,
+    Aarch64UnknownLinuxGnu,
+}
+
+impl CaptureTarget {
+    pub const ALL: [Self; 2] = [Self::X86_64UnknownLinuxGnu, Self::Aarch64UnknownLinuxGnu];
+
+    /// The `rustc` target triple.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::X86_64UnknownLinuxGnu => "x86_64-unknown-linux-gnu",
+            Self::Aarch64UnknownLinuxGnu => "aarch64-unknown-linux-gnu",
+        }
+    }
+
+    /// The admitted target with exactly this triple, if any.
+    pub fn parse(triple: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|target| target.as_str() == triple)
+    }
+
+    /// The `Trusted.MirAst.CaptureTarget` constructor.
+    pub const fn lean_ctor(self) -> &'static str {
+        match self {
+            Self::X86_64UnknownLinuxGnu => "x86_64UnknownLinuxGnu",
+            Self::Aarch64UnknownLinuxGnu => "aarch64UnknownLinuxGnu",
+        }
+    }
+
+    /// The value of `cfg(target_arch)`.
+    pub const fn arch(self) -> &'static str {
+        match self {
+            Self::X86_64UnknownLinuxGnu => "x86_64",
+            Self::Aarch64UnknownLinuxGnu => "aarch64",
+        }
+    }
+
+    /// The `data_layout` of the pinned target specification. The Lean model
+    /// was compared with these exact strings.
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_gnu.rs#L33-L34
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_unknown_linux_gnu.rs#L15
+    pub const fn data_layout(self) -> &'static str {
+        match self {
+            Self::X86_64UnknownLinuxGnu => {
+                "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+            }
+            Self::Aarch64UnknownLinuxGnu => {
+                "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+            }
+        }
+    }
+}
+
+impl Serialize for CaptureTarget {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// Single authoritative capture scope recorded on [`Program`] and matching
 /// the `scope` schema of `cargo-anneal verify`.
 ///
-/// `lean::render` inspects only the enum variant (`SelectedUnit` vs `Crate`)
-/// when emitting `Trusted.MirAst.VerificationScope`, so raw selector strings
-/// never enter the emitted Lean subject while remaining available in
-/// `capture.json` for receipt authentication.
+/// `lean::render_for_target` inspects only the enum variant (`SelectedUnit`
+/// vs `Crate`) when emitting `Trusted.MirAst.VerificationScope`, so raw
+/// selector strings never enter the emitted Lean subject while remaining
+/// available in `capture.json` for receipt authentication.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Instantiation {
@@ -841,7 +908,7 @@ pub struct Configuration {
     pub crate_type: CrateType,
     pub panic: PanicStrategy,
     pub edition: String,
-    pub target: String,
+    pub target: CaptureTarget,
     pub cfg: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub opt_level: u8,
@@ -959,8 +1026,8 @@ pub struct Unsupported {
 /// Bind the proof subject to the compilation and observed input evidence.
 /// JSON metadata supports host authentication and coverage checks, with
 /// `program.scope` serving as the single authoritative scope for both receipt
-/// authentication and `lean::render`; only the owned `program` constructors
-/// are rendered into the Lean subject.
+/// authentication and `lean::render_for_target`; only the owned `program`
+/// constructors and `configuration.target` are rendered into the Lean subject.
 #[derive(Debug, Serialize)]
 pub struct Manifest {
     pub schema_version: u32,

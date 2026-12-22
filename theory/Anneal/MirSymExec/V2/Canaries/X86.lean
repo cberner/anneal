@@ -229,5 +229,95 @@ theorem detector_returns (m : MemoryState) (wide result : Bool) :
     execCoreCallWithMemOutcome m (.x86Detect wide result) [] .bool =
       .ok (.bool result) m := rfl
 
+/-! ## The target of a program -/
+
+/-- The same bodies, claimed for an `aarch64` machine. -/
+def onAArch64 (p : Program) : Program :=
+  { p with target := .aarch64UnknownLinuxGnu }
+
+def plainBody : Body := { X86.identityBody with targetFeature := .baseline }
+
+def plainProgram : Program := { X86.identityProgram with bodies := [plainBody] }
+
+/-- A claim about one target is never a claim about the other, even if both
+compile to the same bodies. -/
+theorem targets_differ : onAArch64 plainProgram ≠ plainProgram := by
+  intro h
+  have := congrArg Program.target h
+  cases this
+
+/-- Both targets admit a body without machine-specific parts. Only `x86_64`
+admits an `x86` entry feature or CPU feature detector. -/
+theorem admitted_per_target :
+    BodyStaticAdmittedV2 plainProgram plainBody = true ∧
+    BodyStaticAdmittedV2 (onAArch64 plainProgram) plainBody = true ∧
+    BodyStaticAdmittedV2 X86.identityProgram X86.identityBody = true ∧
+    BodyStaticAdmittedV2 (onAArch64 X86.identityProgram) X86.identityBody =
+      false ∧
+    BodyStaticAdmittedV2 (twice true true)
+      (dispatch false true [testBlock false true 3, testBlock true true 3]) =
+        true ∧
+    BodyStaticAdmittedV2 (onAArch64 (twice true true))
+      (dispatch false true [testBlock false true 3, testBlock true true 3]) =
+        false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem unwind_ignores_target (p : Program) (t : CaptureTarget)
+    (m : MemoryState) (cm : CallerMemory) (fs : List FrameState) :
+    propagateUnwindV2 { p with target := t } m cm fs =
+      propagateUnwindV2 p m cm fs := by
+  induction fs generalizing m with
+  | nil => rfl
+  | cons f fs ih =>
+    unfold propagateUnwindV2
+    simp only [ih]
+    rfl
+
+private theorem eval_ignores_target (p : Program) (t : CaptureTarget)
+    (s : State) : evalStepV2 { p with target := t } s = evalStepV2 p s := by
+  unfold evalStepV2 evalUnwindResumeV2 evalUnwindableTermWithCallersV2
+    evalUnwindPanicV2
+  simp only [unwind_ignores_target]
+  rfl
+
+private theorem step_ignores_target (p : Program) (t : CaptureTarget) :
+    StepV2 { p with target := t } = StepV2 p := by
+  funext s r
+  unfold StepV2 evalStepV2Choice evalFmtWriteStrStepV2 evalUnwindPanicV2
+  simp only [eval_ignores_target, unwind_ignores_target]
+  rfl
+
+private theorem reaches_on_target {p : Program} {a b : State}
+    (t : CaptureTarget) (h : ReachesV2 p a b) :
+    ReachesV2 { p with target := t } a b := by
+  induction h with
+  | refl => exact .refl _
+  | tail _ step ih =>
+    exact .tail ih (by rw [step_ignores_target]; exact step)
+
+/-- Replacing the target twice gives `p` back, so the converse holds too. -/
+private theorem reaches_ignores_target (p : Program) (t : CaptureTarget)
+    (a b : State) : ReachesV2 { p with target := t } a b ↔ ReachesV2 p a b :=
+  ⟨reaches_on_target p.target, reaches_on_target t⟩
+
+/-- No step, no final result, and no fault depends on the target. If both
+targets compile a crate to the same bodies, every query therefore has the same
+results on both, and it is well-formed on both or on neither. -/
+theorem execution_ignores_target (p : Program) (t : CaptureTarget) :
+    StepV2 { p with target := t } = StepV2 p ∧
+    (∀ q r, ReachesResultV2 { p with target := t } q r ↔
+      ReachesResultV2 p q r) ∧
+    (∀ q, WellFormedV2 { p with target := t } q ↔ WellFormedV2 p q) := by
+  have init (q) : initStateV2 { p with target := t } q = initStateV2 p q := rfl
+  have result (q r) : ReachesResultV2 { p with target := t } q r ↔
+      ReachesResultV2 p q r := by
+    unfold ReachesResultV2
+    rw [init, step_ignores_target]
+    simp only [reaches_ignores_target]
+  refine ⟨step_ignores_target p t, result, fun q => ?_⟩
+  unfold WellFormedV2
+  simp only [result, init, reaches_ignores_target]
+  exact Iff.rfl
+
 end Anneal.MirSymExec.V2.Canaries.Detection
 end

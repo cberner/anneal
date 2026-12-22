@@ -61,6 +61,15 @@ impl Fixture {
     /// Run a selected-root capture into a fresh output directory, returning
     /// the process output and that directory.
     fn capture(&mut self, crate_name: &str, extra: &[&str]) -> (Output, PathBuf) {
+        self.capture_for("x86_64-unknown-linux-gnu", crate_name, extra)
+    }
+
+    fn capture_for(
+        &mut self,
+        target: &str,
+        crate_name: &str,
+        extra: &[&str],
+    ) -> (Output, PathBuf) {
         self.outputs += 1;
         let output_dir = self.directory.path().join(format!("output-{}", self.outputs));
         let mut command = Command::new(env!("CARGO_BIN_EXE_anneal-rustc-capture-test-bin"));
@@ -70,7 +79,7 @@ impl Fixture {
             .arg("--crate-root")
             .arg(&self.root)
             .arg(format!("--crate-name={crate_name}"))
-            .arg("--target=x86_64-unknown-linux-gnu")
+            .arg(format!("--target={target}"))
             .arg("--out-dir")
             .arg(&output_dir)
             .arg("--sysroot")

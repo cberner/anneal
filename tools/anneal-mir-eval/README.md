@@ -69,6 +69,8 @@ CI ergonomics:
        from `EvalConfig` (`--x86-feature` on the command line). A call of a
        body with target features must be guarded by the matching detector or
        come from a body or a build that has them, or the run is `Unsupported`.
+       So is a run of x86 parts in a program for aarch64 Linux, and every
+       run of a program for a target other than these two Linux ones.
    - All constructs of the capture schema parse, so `list` works on any
      capture. A run that needs one without an evaluation rule is `Unsupported`:
      heap types (`Vec`, `Box`), recursive types, `NonZero`, floats, unions,

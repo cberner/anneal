@@ -56,7 +56,12 @@ theorem refValidInMem_slice_of_heapBufValidInMem {m : MemoryState}
       .ok ())
     (hNoCell : tyContainsUnsafeCellOrAtomic elem = false := by rfl) :
     refValidInMem m reqMut (.slice elem) (.slicePtr p len) = .ok () := by
-  cases hHB : tyHasHeapHandleV2 elem <;> (
+  have hInt : v2IsIntMirTy elem = false := by
+    cases elem with
+    | int _ _ => cases hNotInt
+    | _ => rfl
+  rw [refValidInMem_slice_nonint_eq m reqMut elem p len hInt,
+    ite_bool_false hAdm]
   unfold heapBufValidInMem at h
   have ⟨_, h1⟩ := ite_err_eq_ok h
   cases hLay : layoutOfTyV2 elem with
@@ -70,146 +75,138 @@ theorem refValidInMem_slice_of_heapBufValidInMem {m : MemoryState}
       cases hb : Nat.blt (cap.toNat * lay.size) isizeMaxBytes with
       | true => exact lt_of_blt_true hb
       | false => rw [hb] at hCapB; cases hCapB
-    unfold refValidInMem
     dsimp only
-    rw [ite_bool_false hAdm, hLay]
-    dsimp only
-    cases elem with
-    | int _ _ => cases hNotInt
-    | _ =>
-      first | dsimp only | refine ?_
-      rw [hInh, Bool.not_true, Bool.and_false, ite_bool_false rfl]
-      cases hZ : Nat.beq lay.size 0 with
+    unfold sliceNonIntBody
+    rw [hInh, Bool.not_true, Bool.and_false, ite_bool_false rfl]
+    cases hZ : Nat.beq lay.size 0 with
+    | true =>
+      have hSz : lay.size = 0 := Nat.eq_of_beq_eq_true hZ
+      rw [hZ, ite_bool_true rfl] at h3
+      cases hZc : zeroCapPtrValidInMem m lay.alignLog2 p with
+      | error k => rw [hZc] at h3; cases h3
+      | ok u =>
+        cases u
+        have ⟨o, hR⟩ :=
+          sliceRefRawCheck_of_zeroCap (isMut := Mutability.beq reqMut .mut)
+            (len := len) (elemSize := lay.size)
+            (by rw [hSz, Nat.mul_zero]) hZc
+        rw [hR]
+        first | dsimp only | refine ?_
+        rw [Bool.or_true]
+        rfl
+    | false =>
+      rw [hZ] at hLe
+      have hLenCap : len.toNat ≤ cap.toNat := by
+        cases hb : Nat.ble len.toNat cap.toNat with
+        | true => exact Nat.le_of_ble_eq_true hb
+        | false => rw [hb] at hLe; cases hLe
+      have hLenLt : len.toNat * lay.size < isizeMaxBytes :=
+        Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ hLenCap) hCapLt
+      rw [hZ, ite_bool_false rfl] at h3
+      cases hC : Nat.beq cap.toNat 0 with
       | true =>
-        have hSz : lay.size = 0 := Nat.eq_of_beq_eq_true hZ
-        rw [hZ, ite_bool_true rfl] at h3
-        cases hZc : zeroCapPtrValidInMem m lay.alignLog2 p with
-        | error k => rw [hZc] at h3; cases h3
-        | ok u =>
-          cases u
-          have ⟨o, hR⟩ :=
-            sliceRefRawCheck_of_zeroCap (isMut := Mutability.beq reqMut .mut)
-              (len := len) (elemSize := lay.size)
-              (by rw [hSz, Nat.mul_zero]) hZc
-          rw [hR]
-          first | dsimp only | refine ?_
-          rw [Bool.or_true]
-          rfl
+        have hCap0 : cap.toNat = 0 := Nat.eq_of_beq_eq_true hC
+        have hLen0 : len.toNat = 0 :=
+          Nat.eq_zero_of_le_zero (hCap0 ▸ hLenCap)
+        rw [hC, ite_bool_true rfl] at h3
+        have ⟨o, hR⟩ :=
+          sliceRefRawCheck_of_zeroCap (isMut := Mutability.beq reqMut .mut)
+            (len := len) (elemSize := lay.size)
+            (by rw [hLen0, Nat.zero_mul]) h3
+        rw [hR]
+        first | dsimp only | refine ?_
+        have hL : Nat.beq len.toNat 0 = true := by rw [hLen0]; rfl
+        rw [hL, Bool.true_or]
+        rfl
       | false =>
-        rw [hZ] at hLe
-        have hLenCap : len.toNat ≤ cap.toNat := by
-          cases hb : Nat.ble len.toNat cap.toNat with
-          | true => exact Nat.le_of_ble_eq_true hb
-          | false => rw [hb] at hLe; cases hLe
-        have hLenLt : len.toNat * lay.size < isizeMaxBytes :=
-          Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ hLenCap) hCapLt
-        rw [hZ, ite_bool_false rfl] at h3
-        cases hC : Nat.beq cap.toNat 0 with
-        | true =>
-          have hCap0 : cap.toNat = 0 := Nat.eq_of_beq_eq_true hC
-          have hLen0 : len.toNat = 0 :=
-            Nat.eq_zero_of_le_zero (hCap0 ▸ hLenCap)
-          rw [hC, ite_bool_true rfl] at h3
-          have ⟨o, hR⟩ :=
-            sliceRefRawCheck_of_zeroCap (isMut := Mutability.beq reqMut .mut)
-              (len := len) (elemSize := lay.size)
-              (by rw [hLen0, Nat.zero_mul]) h3
-          rw [hR]
-          first | dsimp only | refine ?_
-          have hL : Nat.beq len.toNat 0 = true := by rw [hLen0]; rfl
-          rw [hL, Bool.true_or]
-          rfl
-        | false =>
-          rw [hC, ite_bool_false rfl] at h3
-          cases hAid : p.allocId with
-          | none => rw [hAid] at h3; cases h3
-          | some aid =>
-            rw [hAid] at h3
+        rw [hC, ite_bool_false rfl] at h3
+        cases hAid : p.allocId with
+        | none => rw [hAid] at h3; cases h3
+        | some aid =>
+          rw [hAid] at h3
+          first | dsimp only at h3 | refine ?_
+          cases hFind : findAllocation aid m.allocations with
+          | none => rw [hFind] at h3; cases h3
+          | some a =>
+            rw [hFind] at h3
             first | dsimp only at h3 | refine ?_
-            cases hFind : findAllocation aid m.allocations with
-            | none => rw [hFind] at h3; cases h3
-            | some a =>
-              rw [hFind] at h3
-              first | dsimp only at h3 | refine ?_
-              have ⟨hG, h4⟩ := ite_err_eq_ok h3
-              have ⟨hM, h5⟩ := ite_err_eq_ok h4
-              rw [hNotInt, ite_bool_false rfl] at h5
-              have hLive : a.live = true := by
-                cases hL : a.live with
-                | true => rfl
-                | false => rw [hL] at hG; cases hG
-              rw [hLive] at hG
-              have hInCap :
-                  isInBounds a p.offsetBytes.toNat (cap.toNat * lay.size) =
-                    true := by
-                cases hI : isInBounds a p.offsetBytes.toNat
-                    (cap.toNat * lay.size) with
-                | true => rfl
-                | false => rw [hI] at hG; cases hG
-              rw [hInCap] at hG
-              have hAl : isAligned a p.offsetBytes.toNat lay.alignLog2 =
-                  true := by
-                cases hA : isAligned a p.offsetBytes.toNat lay.alignLog2 with
-                | true => rfl
-                | false => rw [hA] at hG; cases hG
-              have hInLen :
-                  isInBounds a p.offsetBytes.toNat (len.toNat * lay.size) =
-                    true :=
-                Nat.ble_eq_true_of_le (Nat.le_trans
-                  (Nat.add_le_add_left (Nat.mul_le_mul_right _ hLenCap) _)
-                  (Nat.le_of_ble_eq_true hInCap))
-              have hMutSlice :
-                  (Mutability.beq reqMut .mut &&
-                    Nat.blt 0 (len.toNat * lay.size) &&
-                    !Mutability.beq a.mutability .mut) = false := by
-                cases hReq : Mutability.beq reqMut .mut with
-                | false => rfl
-                | true =>
-                  rw [hReq] at hM
-                  cases hAM : Mutability.beq a.mutability .mut with
-                  | true => cases Nat.blt 0 (len.toNat * lay.size) <;> rfl
-                  | false => rw [hAM] at hM; cases hM
-              have hRaw : sliceRefRawCheck m (Mutability.beq reqMut .mut)
-                  lay.size lay.alignLog2 p len = .ok (some a) := by
-                unfold sliceRefRawCheck
-                dsimp only
-                have hB : Nat.blt (len.toNat * lay.size) isizeMaxBytes =
-                    true := Nat.ble_eq_true_of_le hLenLt
-                rw [hB, hAid]
-                first | dsimp only | refine ?_
-                rw [hFind]
-                first | dsimp only | refine ?_
-                rw [hLive, hInLen, hAl, hMutSlice]
-                rfl
-              rw [hRaw]
-              first | dsimp only | refine ?_
-              cases hL0 : Nat.beq len.toNat 0 with
+            have ⟨hG, h4⟩ := ite_err_eq_ok h3
+            have ⟨hM, h5⟩ := ite_err_eq_ok h4
+            rw [hNotInt, ite_bool_false rfl] at h5
+            have hLive : a.live = true := by
+              cases hL : a.live with
               | true => rfl
-              | false =>
-                first | dsimp only | refine ?_
-                rw [ite_bool_false (rfl : (false || false) = false)]
-                first | dsimp only | refine ?_
-                rw [hNoCell, ite_bool_false rfl]
-                first | dsimp only | refine ?_
-                rw [validateSliceElemsV2_of_sliceElemsValidV2 a.bytes len.toNat
-                  p.offsetBytes.toNat h5]
-                first | dsimp only | refine ?_
-                rw [hHB]
-                first
-                  | rfl
-                  | (have ⟨vs, vis', hvs, hall⟩ := hHeap hHB aid a hAid hFind
-                     unfold heapElemsOfV2 at hvs
-                     rw [hLay] at hvs
-                     first | dsimp only at hvs | refine ?_
-                     rw [hAid] at hvs
-                     first | dsimp only at hvs | refine ?_
-                     rw [hFind] at hvs
-                     first | dsimp only at hvs | refine ?_
-                     first | dsimp only | refine ?_
-                     rw [hvs]
-                     first | dsimp only | refine ?_
-                     rw [hall]
-                     rfl))
+              | false => rw [hL] at hG; cases hG
+            rw [hLive] at hG
+            have hInCap :
+                isInBounds a p.offsetBytes.toNat (cap.toNat * lay.size) =
+                  true := by
+              cases hI : isInBounds a p.offsetBytes.toNat
+                  (cap.toNat * lay.size) with
+              | true => rfl
+              | false => rw [hI] at hG; cases hG
+            rw [hInCap] at hG
+            have hAl : isAligned a p.offsetBytes.toNat lay.alignLog2 =
+                true := by
+              cases hA : isAligned a p.offsetBytes.toNat lay.alignLog2 with
+              | true => rfl
+              | false => rw [hA] at hG; cases hG
+            have hInLen :
+                isInBounds a p.offsetBytes.toNat (len.toNat * lay.size) =
+                  true :=
+              Nat.ble_eq_true_of_le (Nat.le_trans
+                (Nat.add_le_add_left (Nat.mul_le_mul_right _ hLenCap) _)
+                (Nat.le_of_ble_eq_true hInCap))
+            have hMutSlice :
+                (Mutability.beq reqMut .mut &&
+                  Nat.blt 0 (len.toNat * lay.size) &&
+                  !Mutability.beq a.mutability .mut) = false := by
+              cases hReq : Mutability.beq reqMut .mut with
+              | false => rfl
+              | true =>
+                rw [hReq] at hM
+                cases hAM : Mutability.beq a.mutability .mut with
+                | true => cases Nat.blt 0 (len.toNat * lay.size) <;> rfl
+                | false => rw [hAM] at hM; cases hM
+            have hRaw : sliceRefRawCheck m (Mutability.beq reqMut .mut)
+                lay.size lay.alignLog2 p len = .ok (some a) := by
+              unfold sliceRefRawCheck
+              dsimp only
+              have hB : Nat.blt (len.toNat * lay.size) isizeMaxBytes =
+                  true := Nat.ble_eq_true_of_le hLenLt
+              rw [hB, hAid]
+              first | dsimp only | refine ?_
+              rw [hFind]
+              first | dsimp only | refine ?_
+              rw [hLive, hInLen, hAl, hMutSlice]
+              rfl
+            rw [hRaw]
+            first | dsimp only | refine ?_
+            cases hL0 : Nat.beq len.toNat 0 with
+            | true => rfl
+            | false =>
+              first | dsimp only | refine ?_
+              rw [ite_bool_false (rfl : (false || false) = false)]
+              first | dsimp only | refine ?_
+              rw [hNoCell, ite_bool_false rfl]
+              first | dsimp only | refine ?_
+              rw [validateSliceElemsV2_of_sliceElemsValidV2 a.bytes len.toNat
+                p.offsetBytes.toNat h5]
+              first | dsimp only | refine ?_
+              cases hHB : tyHasHeapHandleV2 elem with
+              | false => rfl
+              | true =>
+                have ⟨vs, vis', hvs, hall⟩ := hHeap hHB aid a hAid hFind
+                unfold heapElemsOfV2 at hvs
+                rw [hLay] at hvs
+                dsimp only at hvs
+                rw [hAid] at hvs
+                dsimp only at hvs
+                rw [hFind] at hvs
+                dsimp only at hvs
+                rw [ite_bool_false (rfl : (!true) = false), hvs]
+                dsimp only
+                rw [hall]
 
 /-- A valid `Vec<elem>` of a sized, inhabited, non-integer, heap-free `elem`
 is a valid slice reference to its `len` elements, also when their padding is

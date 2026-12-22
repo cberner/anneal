@@ -549,6 +549,42 @@ Layout:
 
 @[expose] def canaryValidElfObj : List UInt8 := mkCanaryElfObj
 
+/-- One parse serves every canary that varies only text, symbol, or RELAs. -/
+private theorem mkCanaryElfObj_parse (text : List UInt8)
+    {t0 t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11 : UInt8}
+    (hText : text = [t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11])
+    (symInfo rela0Off rela0Type rela0Add rela1Off rela1Type rela1Add sym1Val
+      rela1Sym : Nat) :
+    parseElf64Object?
+      (mkCanaryElfObj EM_AARCH64 SHF_ALLOC 0 symInfo rela0Off rela0Type
+        rela0Add rela1Off rela1Type rela1Add (SHF_ALLOC + SHF_EXECINSTR) 1 0 0
+        16 16 sym1Val rela1Sym canarySym0 canaryStaticShTail text) =
+    match parseSym? (mkElf64Sym 1 symInfo 2 sym1Val 16) canaryStrtab 1 0,
+        parseRela? (mkElf64Rela rela0Off 1 rela0Type rela0Add) 0,
+        parseRela? (mkElf64Rela rela1Off rela1Sym rela1Type rela1Add) 0 with
+    | some sym1, some rela0, some rela1 =>
+      some {
+        header := ⟨1, 183, 1, 244, 0, 64, 64, 7, 6⟩
+        sections := [
+          ⟨0, 0, [], 0, 0, 0, 0, 0, 0, 0, 0, 0⟩,
+          ⟨1, 1, [0x2E, 0x74, 0x65, 0x78, 0x74], 1, 6, 0, 64, 12, 0, 0, 4, 0⟩,
+          ⟨2, 7, [0x2E, 0x72, 0x6F, 0x64, 0x61, 0x74, 0x61],
+            1, 2, 0, 76, 16, 0, 0, 16, 0⟩,
+          ⟨3, 15, [0x2E, 0x73, 0x79, 0x6D, 0x74, 0x61, 0x62],
+            2, 0, 0, 92, 48, 4, 2, 4, 24⟩,
+          ⟨4, 23, [0x2E, 0x73, 0x74, 0x72, 0x74, 0x61, 0x62],
+            3, 0, 0, 140, 4, 0, 0, 4, 0⟩,
+          ⟨5, 31, [0x2E, 0x72, 0x65, 0x6C, 0x61, 0x2E, 0x74, 0x65, 0x78, 0x74],
+            4, 0, 0, 144, 48, 3, 1, 4, 24⟩,
+          ⟨6, 42, [0x2E, 0x73, 0x68, 0x73, 0x74, 0x72, 0x74, 0x61, 0x62],
+            3, 0, 0, 192, 52, 0, 0, 4, 0⟩]
+        symtabIdx := some 3
+        symbols := [⟨0, 0, [], 0, 0, 0, 0, 0⟩, sym1]
+        relaSections := [⟨5, 1, 3, [rela0, rela1]⟩] }
+    | _, _, _ => none := by
+  subst hText
+  rfl
+
 theorem canary_elf64_positive_valid :
     objectHasNoForbiddenElfFeatures canaryValidElfObj = true ∧
     (decodeFuncFromElf? canaryRelocCfg canaryValidElfObj 1 0 12).isSome =
@@ -557,15 +593,18 @@ theorem canary_elf64_positive_valid :
       { rOffset := 4, rSym := 1, rType := R_AARCH64_LDST128_ABS_LO12_NC,
         rAddend := Int.ofNat 0 } =
       some { offset := 4, kind := .ldst128AbsLo12Nc, secIdx := 2,
-             target := Int.ofNat 0 } :=
-  ⟨rfl, rfl, rfl⟩
+             target := Int.ofNat 0 } := by
+  unfold canaryValidElfObj
+  unfold decodeFuncFromElf?
+  rw [objectHasNoForbiddenElfFeatures, resolveAArch64RodataReloc,
+    mkCanaryElfObj_parse canaryElfText rfl]
+  exact ⟨rfl, rfl, rfl⟩
 
 theorem canary_elf64_positive_merge :
     -- SHF_MERGE same-entry positive control (`entsize = 16`, `sym.stValue = 0`)
     (decodeFuncFromElf? canaryRelocCfg
       (mkCanaryElfObj (roFlags := SHF_ALLOC + SHF_MERGE) (roEntsize := 16))
-      1 0 12).isSome = true :=
-  rfl
+      1 0 12).isSome = true := (rfl)
 
 theorem canary_elf64_positive_nonoverlap_and_jump26 :
     -- Non-overlapping 8B `R_AARCH64_ABS64` (257) at offset 0 (`[0, 8)`)
@@ -579,8 +618,11 @@ theorem canary_elf64_positive_nonoverlap_and_jump26 :
       (mkCanaryElfObj (rela0Off := 4) (rela0Type := 282)
         (rela1Off := 0) (rela1Type := 257)
         (textBytes := canaryLitPoolBeforeRetText))
-      1 8 4).isSome = true :=
-  ⟨rfl, rfl⟩
+      1 8 4).isSome = true := by
+  unfold decodeFuncFromElf?
+  rw [mkCanaryElfObj_parse canaryLitPoolBeforeRetText rfl,
+    mkCanaryElfObj_parse canaryLitPoolBeforeRetText rfl]
+  exact ⟨rfl, rfl⟩
 
 theorem canary_elf64_reject_header_fields :
     -- Wrong machine (`EM_X86_64`), non-zero `EI_PAD[9]`, non-zero `e_flags`
@@ -595,8 +637,10 @@ theorem canary_elf64_reject_wx_and_ifunc :
       (mkCanaryElfObj (textFlags := SHF_ALLOC + SHF_WRITE + SHF_EXECINSTR)) =
       false ∧
     objectHasNoForbiddenElfFeatures
-      (mkCanaryElfObj (symInfo := STT_GNU_IFUNC)) = false :=
-  ⟨rfl, rfl⟩
+      (mkCanaryElfObj (symInfo := STT_GNU_IFUNC)) = false := by
+  refine ⟨rfl, ?_⟩
+  rw [objectHasNoForbiddenElfFeatures, mkCanaryElfObj_parse canaryElfText rfl]
+  rfl
 
 theorem canary_elf64_reject_irelative_and_rodata_write :
     -- `R_AARCH64_IRELATIVE` (1032) and writable `.rodata` (`SHF_WRITE`)
@@ -604,8 +648,10 @@ theorem canary_elf64_reject_irelative_and_rodata_write :
       (mkCanaryElfObj (rela1Type := R_AARCH64_IRELATIVE)) = false ∧
     (decodeFuncFromElf? canaryRelocCfg
       (mkCanaryElfObj (roFlags := SHF_ALLOC + SHF_WRITE)) 1 0 12).isNone =
-      true :=
-  ⟨rfl, rfl⟩
+      true := by
+  refine ⟨?_, rfl⟩
+  rw [objectHasNoForbiddenElfFeatures, mkCanaryElfObj_parse canaryElfText rfl]
+  rfl
 
 theorem canary_elf64_reject_global_sym_and_merge_section :
     -- Non-local symbol (`STB_GLOBAL = 1`) and `SHF_MERGE` + `STT_SECTION`
@@ -613,8 +659,11 @@ theorem canary_elf64_reject_global_sym_and_merge_section :
       (mkCanaryElfObj (symInfo := 17)) 1 0 12).isNone = true ∧
     (decodeFuncFromElf? canaryRelocCfg
       (mkCanaryElfObj (roFlags := SHF_ALLOC + SHF_MERGE) (roEntsize := 16)
-        (symInfo := STT_SECTION)) 1 0 12).isNone = true :=
-  ⟨rfl, rfl⟩
+        (symInfo := STT_SECTION)) 1 0 12).isNone = true := by
+  refine ⟨?_, rfl⟩
+  unfold decodeFuncFromElf?
+  rw [mkCanaryElfObj_parse canaryElfText rfl]
+  rfl
 
 theorem canary_elf64_reject_merge_escape_and_abs64_overlap :
     -- `SHF_MERGE` cross-entry escape (`entsize = 8`, 16B load) rejected
@@ -626,8 +675,11 @@ theorem canary_elf64_reject_merge_escape_and_abs64_overlap :
       (mkCanaryElfObj (rela0Off := 4) (rela0Type := 257)
         (rela1Off := 0) (rela1Type := 257)
         (textBytes := canaryLitPoolBeforeRetText))
-      1 8 4).isNone = true :=
-  ⟨rfl, rfl⟩
+      1 8 4).isNone = true := by
+  refine ⟨rfl, ?_⟩
+  unfold decodeFuncFromElf?
+  rw [mkCanaryElfObj_parse canaryLitPoolBeforeRetText rfl]
+  rfl
 
 theorem canary_elf64_reject_adrp_lo12_mismatch :
     -- Mismatched `ADRP` (`addend = 8`) vs `LO12` (`addend = 0`) rejected
@@ -636,8 +688,11 @@ theorem canary_elf64_reject_adrp_lo12_mismatch :
     -- Mismatched `ADRP` register (`x1`) vs `LO12` base (`x0`) rejected
     (decodeFuncFromElf? canaryRelocCfg
       (mkCanaryElfObj (textBytes := canaryWrongAdrpRegText)) 1 0 12).isNone =
-      true :=
-  ⟨rfl, rfl⟩
+      true := by
+  unfold decodeFuncFromElf?
+  rw [mkCanaryElfObj_parse canaryElfText rfl,
+    mkCanaryElfObj_parse canaryWrongAdrpRegText rfl]
+  exact ⟨rfl, rfl⟩
 
 theorem canary_elf64_reject_misaligned_or_oob_reloc :
     -- Misaligned `funcOff = 2` or out-of-section `rOffset = 12` rejected
@@ -648,8 +703,10 @@ theorem canary_elf64_reject_misaligned_or_oob_reloc :
     resolveAArch64RodataReloc
       (mkCanaryElfObj (rela1Off := 12)) 1 0
       { rOffset := 12, rSym := 1, rType := R_AARCH64_LDST128_ABS_LO12_NC,
-        rAddend := Int.ofNat 0 } = none :=
-  ⟨rfl, rfl⟩
+        rAddend := Int.ofNat 0 } = none := by
+  rw [resolveAArch64RodataReloc, mkCanaryElfObj_parse canaryElfText rfl,
+    resolveAArch64RodataReloc, mkCanaryElfObj_parse canaryElfText rfl]
+  exact ⟨rfl, rfl⟩
 
 theorem canary_elf64_reject_fabricated_reloc_and_bad_slice :
     -- Fabricated `Elf64Rela` not present in `.rela.text` rejected
@@ -663,8 +720,11 @@ theorem canary_elf64_reject_fabricated_reloc_and_bad_slice :
     (decodeFuncFromElf? canaryRelocCfg canaryValidElfObj 1 2 8).isNone =
       true ∧
     (decodeFuncFromElf? canaryRelocCfg canaryValidElfObj 1 0 16).isNone =
-      true :=
-  ⟨rfl, rfl, rfl, rfl⟩
+      true := by
+  unfold canaryValidElfObj
+  unfold decodeFuncFromElf?
+  rw [resolveAArch64RodataReloc, mkCanaryElfObj_parse canaryElfText rfl]
+  exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Complete ELF64 object adding an `SHT_RELA` section (`sh7`, reusing the
 `.rela.text` name string, targeting `sh_info = 2` `.rodata`) with
@@ -701,14 +761,17 @@ theorem canary_elf64_extract_relocs_validates_slice :
     extractFuncRodataRelocs? canaryValidElfObj 1 2 8 = none ∧
     extractFuncRodataRelocs? canaryValidElfObj 1 8 2 = none ∧
     extractFuncRodataRelocs? canaryValidElfObj 1 0 0 = none ∧
-    extractFuncRodataRelocs? canaryValidElfObj 1 0 16 = none :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    extractFuncRodataRelocs? canaryValidElfObj 1 0 16 = none := by
+  unfold canaryValidElfObj
+  repeat rw [extractFuncRodataRelocs?]
+  rw [mkCanaryElfObj_parse canaryElfText rfl]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem canary_elf64_reject_stn_undef :
     -- Non-zero `sym[0]` (`STN_UNDEF` violation) rejected by parser
     (parseElf64Object?
       (mkCanaryElfObj (sym0Bytes := mkElf64Sym 1 1 2 0 16))).isNone = true :=
-  rfl
+  (rfl)
 
 theorem canary_elf64_reject_rsym_zero :
     -- Defense-in-depth `r_sym == 0` guard in `resolveParsedRodataReloc?`,
@@ -733,31 +796,29 @@ theorem canary_elf64_reject_rsym_zero :
         symtabIdx := some 1, symbols := [sym0], relaSections := [] }
     resolveParsedRodataReloc? obj 0
       { rOffset := 4, rSym := 0, rType := R_AARCH64_LDST128_ABS_LO12_NC,
-        rAddend := Int.ofNat 0 } = none :=
-  rfl
+        rAddend := Int.ofNat 0 } = none := (rfl)
 
 theorem canary_elf64_reject_shf_tls :
     (decodeFuncFromElf? canaryRelocCfg
       (mkCanaryElfObj (roFlags := SHF_ALLOC + SHF_TLS)) 1 0 12).isNone =
-      true :=
-  rfl
+      true := (rfl)
 
 theorem canary_elf64_reject_stt_tls :
     (decodeFuncFromElf? canaryRelocCfg
-      (mkCanaryElfObj (symInfo := STT_TLS)) 1 0 12).isNone = true :=
+      (mkCanaryElfObj (symInfo := STT_TLS)) 1 0 12).isNone = true := by
+  unfold decodeFuncFromElf?
+  rw [mkCanaryElfObj_parse canaryElfText rfl]
   rfl
 
 theorem canary_elf64_reject_shf_compressed :
     (decodeFuncFromElf? canaryRelocCfg
       (mkCanaryElfObj (roFlags := SHF_ALLOC + SHF_COMPRESSED))
-      1 0 12).isNone = true :=
-  rfl
+      1 0 12).isNone = true := (rfl)
 
 theorem canary_elf64_reject_shf_exclude_text :
     (funcTextBytes?
       (mkCanaryElfObj (textFlags := SHF_ALLOC + SHF_EXECINSTR + SHF_EXCLUDE))
-      1 0 12).isNone = true :=
-  rfl
+      1 0 12).isNone = true := (rfl)
 
 theorem canary_elf64_reject_merge_partial_entry :
     -- Isolates `shSize % shEntsize == 0` (`24 % 16 != 0`) with `sym1Val = 0`
@@ -767,57 +828,49 @@ theorem canary_elf64_reject_merge_partial_entry :
         (rela1Type := R_AARCH64_LDST64_ABS_LO12_NC))
       1 0
       { rOffset := 4, rSym := 1, rType := R_AARCH64_LDST64_ABS_LO12_NC,
-        rAddend := Int.ofNat 0 } = none :=
-  rfl
+        rAddend := Int.ofNat 0 } = none := (rfl)
 
 theorem canary_elf64_reject_merge_misaligned_entsize :
     -- Isolates `shEntsize % accBytes == 0` (`24 % 16 != 0`) for `LDST128`
     (decodeFuncFromElf? canaryRelocCfg
       (mkCanaryElfObj (roFlags := SHF_ALLOC + SHF_MERGE) (roEntsize := 24)
         (roSize := 24))
-      1 0 12).isNone = true :=
-  rfl
+      1 0 12).isNone = true := (rfl)
 
 theorem canary_elf64_reject_misaligned_effoff :
     -- Misaligned `effOff = 4` on `R_AARCH64_LDST128_ABS_LO12_NC` (`roSize=20`)
     (decodeFuncFromElf? canaryRelocCfg
       (mkCanaryElfObj (roSize := 20) (rela0Add := 4) (rela1Add := 4))
-      1 0 12).isNone = true :=
-  rfl
+      1 0 12).isNone = true := (rfl)
 
 theorem canary_elf64_reject_insufficient_rodata_align :
     -- Insufficient `.rodata` `sh_addralign = 4` for `LDST128` (`16` required)
     (decodeFuncFromElf? canaryRelocCfg
-      (mkCanaryElfObj (roAlign := 4)) 1 0 12).isNone = true :=
-  rfl
+      (mkCanaryElfObj (roAlign := 4)) 1 0 12).isNone = true := (rfl)
 
 theorem canary_elf64_reject_compressed_shstrtab :
     -- Byte 9 = `8` sets `sh_flags = 0x0800 = SHF_COMPRESSED` on `.shstrtab`
     (parseElf64Object?
       (mkCanaryElfObj (shTail := mkCanaryShTail (shstrFHi := 8)))).isNone =
-      true :=
-  rfl
+      true := (rfl)
 
 theorem canary_elf64_reject_compressed_rela :
     -- Byte 9 = `8` sets `sh_flags = 0x0800 = SHF_COMPRESSED` on `.rela.text`
     (parseElf64Object?
       (mkCanaryElfObj (shTail := mkCanaryShTail (relaFHi := 8)))).isNone =
-      true :=
-  rfl
+      true := (rfl)
 
 theorem canary_elf64_reject_compressed_symtab :
     -- Byte 9 = `8` sets `sh_flags = 0x0800 = SHF_COMPRESSED` on `.symtab`
     (parseElf64Object?
       (mkCanaryElfObj (shTail := mkCanaryShTail (symFHi := 8)))).isNone =
-      true :=
-  rfl
+      true := (rfl)
 
 theorem canary_elf64_reject_compressed_strtab :
     -- Byte 9 = `8` sets `sh_flags = 0x0800 = SHF_COMPRESSED` on `.strtab`
     (parseElf64Object?
       (mkCanaryElfObj (shTail := mkCanaryShTail (strFHi := 8)))).isNone =
-      true :=
-  rfl
+      true := (rfl)
 
 theorem canary_elf64_reject_duplicate_rodata_reloc :
     -- Duplicate `LDST128` relocation at `rOffset = 4` rejected
@@ -826,7 +879,8 @@ theorem canary_elf64_reject_duplicate_rodata_reloc :
         (rela0Type := R_AARCH64_LDST128_ABS_LO12_NC))
       1 0
       { rOffset := 4, rSym := 1, rType := R_AARCH64_LDST128_ABS_LO12_NC,
-        rAddend := Int.ofNat 0 } = none :=
+        rAddend := Int.ofNat 0 } = none := by
+  rw [resolveAArch64RodataReloc, mkCanaryElfObj_parse canaryElfText rfl]
   rfl
 
 theorem canary_elf64_reject_overlapping_abs64_reloc :
@@ -835,14 +889,14 @@ theorem canary_elf64_reject_overlapping_abs64_reloc :
       (mkCanaryElfObj (rela0Off := 0) (rela0Type := 257))
       1 0
       { rOffset := 4, rSym := 1, rType := R_AARCH64_LDST128_ABS_LO12_NC,
-        rAddend := Int.ofNat 0 } = none :=
+        rAddend := Int.ofNat 0 } = none := by
+  rw [resolveAArch64RodataReloc, mkCanaryElfObj_parse canaryElfText rfl]
   rfl
 
 theorem canary_elf64_reject_decode_without_pcrel_reloc_req :
     -- `ET_REL` ELF decoding requires `cfg.requireRelocForPcRel = true`
     (decodeFuncFromElf? canaryNoRelocCfg canaryValidElfObj 1 0 12).isNone =
-      true :=
-  rfl
+      true := (rfl)
 
 theorem canary_adrp_lo12_rejects_bl_target_and_indirect_branch :
     let rHi : AArch64Reloc :=

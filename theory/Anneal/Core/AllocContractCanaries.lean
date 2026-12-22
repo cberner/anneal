@@ -853,9 +853,15 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
     have hPtCases :
         (∃ elem, b.pointee = .slice elem) ∨
           (∃ pt, (∀ elem, pt ≠ .slice elem) ∧ b.pointee = pt) := by
+      have hNe : ∀ pt : MirTy,
+          Nat.beq pt.ctorIdx (MirTy.slice .unit).ctorIdx = false →
+          ∀ elem, pt ≠ .slice elem := by
+        intro pt hNot elem hEq
+        rw [hEq] at hNot
+        cases hNot
       cases hP : b.pointee with
       | slice elem => exact .inl ⟨elem, rfl⟩
-      | _ => exact .inr ⟨_, (fun _ h => by cases h), rfl⟩
+      | _ => exact .inr ⟨_, hNe _ rfl, rfl⟩
     cases hPtCases with
     | inl hS =>
       cases hS with

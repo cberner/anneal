@@ -984,8 +984,11 @@ private theorem divUsize_abort_of_zero {ps : PanicStrategy} {q : Query}
     rw [evalStepV2Choice_eq_of_noFmt hNoFmt]
     unfold evalStepV2 evalTerminatorV2 evalPrimitiveOperandV2
       evalOperandToSlotV2 readPlaceV2
+    -- State the one type check needed: unfolding `isSupportedV2LocalTy` would
+    -- bring in an equation for each of its arms.
+    have hSup : isSupportedV2LocalTy .bool = true := rfl
     simp [divUsizeProgV2, divUsizeBodyV2, Trusted.MirSemantics.getElem?,
-      isSupportedV2LocalTy, isPrimitiveReadableTy, assertMsgMayPanicV2,
+      hSup, isPrimitiveReadableTy, assertMsgMayPanicV2,
       evalSingleFrameUnwindPanicV2, activeFrameBody]
     cases ps
     · dsimp only [deallocateFrameLocalsV2, deallocateLocal]
@@ -1017,6 +1020,9 @@ theorem canary_safe_contract_v2_div_usize :
       { behaviorPre := fun _ => True,
         effects := { allowAbort := true },
         postAbort := fun _ _ => True } := by
+  -- The one type check needed below; unfolding `isSupportedV2LocalTy` would
+  -- bring in an equation for each of its arms.
+  have hBoolSup : isSupportedV2LocalTy .bool = true := rfl
   have hCommon : ∀ (allowAbort : Bool) (q : Query),
       ValidEntryArgsV2 divUsizeBodyV2 q →
       (if allowAbort then True else
@@ -1057,7 +1063,7 @@ theorem canary_safe_contract_v2_div_usize :
           unfold evalStepV2 evalTerminatorV2 evalPrimitiveOperandV2
             evalOperandToSlotV2 readPlaceV2
           simp [divUsizeProgV2, divUsizeBodyV2, Trusted.MirSemantics.getElem?,
-            isSupportedV2LocalTy, isPrimitiveReadableTy, assertMsgMayPanicV2,
+            hBoolSup, isPrimitiveReadableTy, assertMsgMayPanicV2,
             evalSingleFrameUnwindPanicV2, activeFrameBody,
             extractCallerMemory_entry q.callerMem hCM]
         have hExec : execProgV2 (divUsizeProgV2 .abort) 2 q
@@ -1106,7 +1112,7 @@ theorem canary_safe_contract_v2_div_usize :
         unfold evalStepV2 evalTerminatorV2 evalPrimitiveOperandV2
           evalOperandToSlotV2 readPlaceV2
         simp [divUsizeProgV2, divUsizeBodyV2, Trusted.MirSemantics.getElem?,
-          isSupportedV2LocalTy, isPrimitiveReadableTy, jumpToBlock,
+          hBoolSup, isPrimitiveReadableTy, jumpToBlock,
           activeFrameBody]
       have hS3 := divUsize_step_bb1_div .abort a b q.callerMem haEq hbEq hDivOp hOutWf
       have hS4 : evalStepV2 (divUsizeProgV2 .abort)

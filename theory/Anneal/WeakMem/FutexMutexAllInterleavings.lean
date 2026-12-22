@@ -5787,56 +5787,61 @@ private theorem phase_eq_of_active {p1 p2 : ThreadPhase}
     | at0 | at1_0_ok | at1_0_err _ | at1_1_ok | at1_1_err | at2 | at3 _ | at4
     | at5 _ | at6 | waiting | at7 | at8_0 | at8_1 | at9 _ | at10 => nomatch hb
 
+/-- The phase of a thread, classified by the status that it implies. -/
+private theorem threadInv_cases {i : ThreadId} {p : ThreadPhase}
+    {th : ConcThreadState} (h : ThreadInv i p th) :
+    (p = .finished ∧ ∃ out, th.status = .finished out) ∨
+    (p = .waiting ∧ th.status = .waiting futexAddr) ∨
+    (p ≠ .finished ∧ p ≠ .waiting ∧ th.status = .active ∧
+      ∃ f, th.frames = [f] ∧ f.defId = 0 ∧ LocalsShape f.locals) := by
+  cases p with
+  | finished => exact Or.inl ⟨rfl, h.2.2.2.2⟩
+  | waiting => exact Or.inr (Or.inl ⟨rfl, h.2.2.2.1⟩)
+  | at0 | at1_0_ok | at1_0_err _ | at1_1_ok | at1_1_err | at2 | at3 _ | at4
+  | at5 _ | at6 | at7 | at8_0 | at8_1 | at9 _ | at10 | at11 =>
+    let ⟨_, _, _, hst, f, hfr, hdef, _, _, _, hLm⟩ := h
+    exact Or.inr (Or.inr ⟨(fun e => nomatch e), (fun e => nomatch e), hst, f,
+      hfr, hdef, hLm.1⟩)
+
 private theorem phase_eq_of_threadInv {i : ThreadId} {p1 p2 : ThreadPhase}
     {th : ConcThreadState}
     (h1 : ThreadInv i p1 th) (h2 : ThreadInv i p2 th) : p1 = p2 := by
-  cases p1 with
-  | finished =>
-    let ⟨_, _, _, _, out, hst1⟩ := h1
-    cases p2 with
-    | finished => rfl
-    | waiting =>
-      have hst2 := h2.2.2.2.1
-      rw [hst1] at hst2; nomatch hst2
-    | at0 | at1_0_ok | at1_0_err _ | at1_1_ok | at1_1_err | at2 | at3 _ | at4
-    | at5 _ | at6 | at7 | at8_0 | at8_1 | at9 _ | at10 | at11 =>
-      have hst2 := h2.2.2.2.1
-      rw [hst1] at hst2; nomatch hst2
-  | waiting =>
-    have hst1 := h1.2.2.2.1
-    cases p2 with
-    | waiting => rfl
-    | finished =>
-      let ⟨_, _, _, _, _, hst2⟩ := h2
-      rw [hst1] at hst2; nomatch hst2
-    | at0 | at1_0_ok | at1_0_err _ | at1_1_ok | at1_1_err | at2 | at3 _ | at4
-    | at5 _ | at6 | at7 | at8_0 | at8_1 | at9 _ | at10 | at11 =>
-      have hst2 := h2.2.2.2.1
-      rw [hst1] at hst2; nomatch hst2
-  | at0 | at1_0_ok | at1_0_err _ | at1_1_ok | at1_1_err | at2 | at3 _ | at4
-  | at5 _ | at6 | at7 | at8_0 | at8_1 | at9 _ | at10 | at11 =>
-    have ha1 := threadInv_active_parts h1 (fun hx => nomatch hx)
-      (fun hx => nomatch hx)
-    cases p2 with
-    | finished =>
-      let ⟨_, _, _, _, _, hst2⟩ := h2
-      rw [ha1.1] at hst2; nomatch hst2
-    | waiting =>
-      have hst2 := h2.2.2.2.1
-      rw [ha1.1] at hst2; nomatch hst2
-    | at0 | at1_0_ok | at1_0_err _ | at1_1_ok | at1_1_err | at2 | at3 _ | at4
-    | at5 _ | at6 | at7 | at8_0 | at8_1 | at9 _ | at10 | at11 =>
-      have ha2 := threadInv_active_parts h2 (fun hx => nomatch hx)
-        (fun hx => nomatch hx)
-      let ⟨f1, hfr1, hb1, hs1, hl1⟩ := ha1.2
-      let ⟨f2, hfr2, hb2, hs2, hl2⟩ := ha2.2
-      have hfeq : f1 = f2 := by
-        have h := hfr1.symm.trans hfr2
-        injection h
-      subst hfeq
-      exact phase_eq_of_active (hb1.symm.trans hb2) (hs1.symm.trans hs2)
-        hl1 hl2 (fun hx => nomatch hx) (fun hx => nomatch hx)
-        (fun hx => nomatch hx) (fun hx => nomatch hx)
+  -- A direct `cases p1` and `cases p2` would split into 324 cases.
+  cases threadInv_cases h1 with
+  | inl c1 =>
+    let ⟨e1, _, hst1⟩ := c1
+    cases threadInv_cases h2 with
+    | inl c2 => exact e1.trans c2.1.symm
+    | inr c2 =>
+      cases c2 with
+      | inl c2 => nomatch hst1.symm.trans c2.2
+      | inr c2 => nomatch hst1.symm.trans c2.2.2.1
+  | inr c1 =>
+    cases c1 with
+    | inl c1 =>
+      cases threadInv_cases h2 with
+      | inl c2 => let ⟨_, _, hst2⟩ := c2; nomatch c1.2.symm.trans hst2
+      | inr c2 =>
+        cases c2 with
+        | inl c2 => exact c1.1.trans c2.1.symm
+        | inr c2 => nomatch c1.2.symm.trans c2.2.2.1
+    | inr c1 =>
+      cases threadInv_cases h2 with
+      | inl c2 => let ⟨_, _, hst2⟩ := c2; nomatch c1.2.2.1.symm.trans hst2
+      | inr c2 =>
+        cases c2 with
+        | inl c2 => nomatch c1.2.2.1.symm.trans c2.2
+        | inr c2 =>
+          let ⟨_, f1, hfr1, hb1, hs1, hl1⟩ :=
+            threadInv_active_parts h1 c1.1 c1.2.1
+          let ⟨_, f2, hfr2, hb2, hs2, hl2⟩ :=
+            threadInv_active_parts h2 c2.1 c2.2.1
+          have hfeq : f1 = f2 := by
+            have h := hfr1.symm.trans hfr2
+            injection h
+          subst hfeq
+          exact phase_eq_of_active (hb1.symm.trans hb2) (hs1.symm.trans hs2)
+            hl1 hl2 c1.1 c1.2.1 c2.1 c2.2.1
 
 private theorem inv_thread_exists {s : ConcurrentState} {a1 a2 : Allocation}
     {e1 e2 : AllocConcExtra} {t0 t1 : ConcThreadState}
@@ -5886,22 +5891,14 @@ theorem active_frame_locals {s : ConcurrentState} {a1 a2 : Allocation}
         .immediate (some (.optionVal none)),
         .immediate o4, .immediate o5, .immediate o6, .immediate o7,
         .immediate o8, .immediate o9, .immediate o10, .immediate o11] := by
-  have hTi := (h.hThInv tid th hth).1
-  cases hph : ph tid with
-  | finished =>
-    rw [hph] at hTi
-    let ⟨_, _, _, _, _, hst'⟩ := hTi
-    rw [hst] at hst'; nomatch hst'
-  | waiting =>
-    rw [hph] at hTi
-    have hst' := hTi.2.2.2.1
-    rw [hst] at hst'; nomatch hst'
-  | at0 | at1_0_ok | at1_0_err _ | at1_1_ok | at1_1_err | at2 | at3 _ | at4
-  | at5 _ | at6 | at7 | at8_0 | at8_1 | at9 _ | at10 | at11 =>
-    rw [hph] at hTi
-    let ⟨_, _, _, _, f, hfr, hdef, _, _, _, hLm⟩ := hTi
-    let ⟨o4, o5, o6, o7, o8, o9, o10, o11, hlocs⟩ := hLm.1
-    exact ⟨f, o4, o5, o6, o7, o8, o9, o10, o11, hfr, hdef, hlocs⟩
+  cases threadInv_cases (h.hThInv tid th hth).1 with
+  | inl c => let ⟨_, _, hst'⟩ := c; nomatch hst.symm.trans hst'
+  | inr c =>
+    cases c with
+    | inl c => nomatch hst.symm.trans c.2
+    | inr c =>
+      let ⟨_, _, _, f, hfr, hdef, o4, o5, o6, o7, o8, o9, o10, o11, hlocs⟩ := c
+      exact ⟨f, o4, o5, o6, o7, o8, o9, o10, o11, hfr, hdef, hlocs⟩
 
 /-- Under `FutexStateInv`, any thread satisfying `IsFutexWaiting` has `w < 2`
 and `ph w = .waiting`. -/
@@ -5914,18 +5911,12 @@ theorem phase_eq_waiting_of_isFutexWaiting {s : ConcurrentState}
   let ⟨th, addr, hget, hst⟩ := hw
   have hlt : w < 2 := by rw [h.hThreads] at hget; exact listGet?_two_lt2 hget
   refine ⟨hlt, ?_⟩
-  have hTi := (h.hThInv w th hget).1
-  cases hph : ph w with
-  | waiting => rfl
-  | finished =>
-    rw [hph] at hTi
-    let ⟨_, _, _, _, _, hst'⟩ := hTi
-    rw [hst] at hst'; nomatch hst'
-  | at0 | at1_0_ok | at1_0_err _ | at1_1_ok | at1_1_err | at2 | at3 _ | at4
-  | at5 _ | at6 | at7 | at8_0 | at8_1 | at9 _ | at10 | at11 =>
-    rw [hph] at hTi
-    have hst' := hTi.2.2.2.1
-    rw [hst] at hst'; nomatch hst'
+  cases threadInv_cases (h.hThInv w th hget).1 with
+  | inl c => let ⟨_, _, hst'⟩ := c; nomatch hst.symm.trans hst'
+  | inr c =>
+    cases c with
+    | inl c => exact c.1
+    | inr c => nomatch hst.symm.trans c.2.2.1
 
 /-- Under `FutexStateInv`, a thread not in `.waiting` does not satisfy
 `IsFutexWaiting`. -/

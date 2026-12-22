@@ -186,7 +186,12 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   adds one splitter.
 /// - `815 -> 814`: the initialized array load proof replaces the
 ///   `Unaligned.load_fault` case split in MirWp.V2Memory.UnalignedTransfer.
-const MAX_SPARSE_CASES_ON: usize = 814;
+/// - `814 -> 815`: `MirAbsSlot.never` adds one splitter to AiPcc.MirBridge.
+/// - `815 -> 810`: faster proofs remove 21 splitters from Stdlib.Clone and
+///   add one to MirWp.V2Memory.RefValidCore. MirSymExec.V2.Values gains 15,
+///   because MirWp.V2Memory.InitPlaces no longer generates the equation
+///   lemmas of `refsValidInMem` that it uses.
+const MAX_SPARSE_CASES_ON: usize = 810;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

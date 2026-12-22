@@ -154,14 +154,21 @@ theorem encodeValV2_simd_length (endian : TargetEndian) (elem : SimdElemTy)
     (lanes alignLog2 : Nat) (v : Val) (bs : List AllocByte)
     (h : encodeValV2 endian (.simd elem lanes alignLog2) v = .ok bs) :
     bs.length = lanes * elem.byteSize := by
-  unfold encodeValV2 at h
-  cases hChk : checkValV2 v (.simd elem lanes alignLog2) with
-  | false => rw [hChk] at h; cases h
-  | true =>
-    rw [hChk] at h
-    cases v with
-    | array vs =>
-      dsimp only at h
+  cases v with
+  | array vs =>
+    -- Only the `.simd` arm of `encodeValV2` matters here; `unfold` would
+    -- rewrite with all of its arms.
+    change (if !checkValV2 (.array vs) (.simd elem lanes alignLog2) then
+        .error .unsupported
+      else if !simdAdmitted elem lanes alignLog2 ||
+          !Nat.beq vs.length lanes then
+        .error .unsupported
+      else encodeValListWith (encodeSimdLaneV2 endian elem) vs) =
+        Except.ok bs at h
+    cases hChk : checkValV2 (.array vs) (.simd elem lanes alignLog2) with
+    | false => rw [hChk] at h; cases h
+    | true =>
+      rw [hChk] at h
       cases hBad : (!simdAdmitted elem lanes alignLog2 ||
           !Nat.beq vs.length lanes) with
       | true => rw [hBad] at h; cases h
@@ -173,12 +180,11 @@ theorem encodeValV2_simd_length (endian : TargetEndian) (elem : SimdElemTy)
           (fun x b hx => encodeSimdLaneV2_length endian elem x b hx) vs bs h
         rw [hLen] at hEnc
         exact hEnc
-    | optionVal o => cases o <;> cases hChk
-    | boxPtr _ l => cases l <;> cases hChk
-    | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
-    | slicePtr _ _ | dynPtr _ _ | dynMeta _ | rangeTo _ | rangeFrom _
-    | range _ _ | tuple _ | vec _ _ _ | adtVal _ _ | bytes _ =>
-      cases hChk
+  | optionVal o => cases o <;> cases h
+  | boxPtr _ l => cases l <;> cases h
+  | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
+  | slicePtr _ _ | dynPtr _ _ | dynMeta _ | rangeTo _ | rangeFrom _
+  | range _ _ | tuple _ | vec _ _ _ | adtVal _ _ | bytes _ => cases h
 
 /-- Decoding a packed SIMD vector from a byte slice whose length differs from
 `lanes * elem.byteSize` fails closed with `.error .unsupported`. -/
@@ -187,7 +193,8 @@ theorem decodeValV2_simd_wrong_len (endian : TargetEndian) (elem : SimdElemTy)
     (hLen : Nat.beq bytes.length (lanes * elem.byteSize) = false) :
     decodeValV2 endian (.simd elem lanes alignLog2) bytes =
       .error .unsupported := by
-  dsimp only [decodeValV2]
+  change (if !simdAdmitted elem lanes alignLog2 ||
+    !Nat.beq bytes.length (lanes * elem.byteSize) then _ else _) = _
   rw [hLen]
   cases simdAdmitted elem lanes alignLog2 <;> rfl
 
@@ -198,7 +205,8 @@ theorem decodeValV2_simd_unadmitted (endian : TargetEndian) (elem : SimdElemTy)
     (hAdm : simdAdmitted elem lanes alignLog2 = false) :
     decodeValV2 endian (.simd elem lanes alignLog2) bytes =
       .error .unsupported := by
-  dsimp only [decodeValV2]
+  change (if !simdAdmitted elem lanes alignLog2 ||
+    !Nat.beq bytes.length (lanes * elem.byteSize) then _ else _) = _
   rw [hAdm]
   rfl
 
@@ -230,7 +238,8 @@ theorem execCoreCallOp_simdSplat_ok (m : MemoryState) (elem : SimdElemTy)
     execCoreCallOp m (.simdSplat (.simd elem lanes alignLog2))
       [(elem.toMirTy, v)] (.simd elem lanes alignLog2) =
       .ok (.array (List.replicate lanes v)) := by
-  dsimp only [execCoreCallOp]
+  unfold execCoreCallOp
+  dsimp only
   rw [mirTy_beq_simd_refl, mirTy_beq_simdElem_toMirTy_refl, hAdm, hLane]
   rfl
 
@@ -242,7 +251,8 @@ theorem execCoreCallOp_simdFromArray_ok (m : MemoryState) (elem : SimdElemTy)
     execCoreCallOp m (.simdFromArray (.simd elem lanes alignLog2))
       [(.array elem.toMirTy lanes, .array vs)] (.simd elem lanes alignLog2) =
       .ok (.array vs) := by
-  dsimp only [execCoreCallOp]
+  unfold execCoreCallOp
+  dsimp only
   rw [mirTy_beq_simd_refl, mirTy_beq_simdElem_toMirTy_refl, nat_beq_refl,
     hAdm, hChk]
   rfl
@@ -255,7 +265,8 @@ theorem execCoreCallOp_simdToArray_ok (m : MemoryState) (elem : SimdElemTy)
     execCoreCallOp m (.simdToArray (.simd elem lanes alignLog2))
       [(.simd elem lanes alignLog2, .array vs)] (.array elem.toMirTy lanes) =
       .ok (.array vs) := by
-  dsimp only [execCoreCallOp]
+  unfold execCoreCallOp
+  dsimp only
   rw [mirTy_beq_simd_refl, mirTy_beq_array_simdElem_refl, hAdm, hChk]
   rfl
 

@@ -215,137 +215,149 @@ match (zero `_sparseCasesOn` helpers). -/
         | .opaqueComposite => none)
     fuel a b
 
+/-- Types with different head tags are unequal. -/
+private theorem mirTy_beq_of_tag_ne {a b : MirTy}
+    (hT : Nat.beq (mirTyToHead a).tag (mirTyToHead b).tag = false) :
+    false = MirTy.beq a b := by
+  cases hB : MirTy.beq a b with
+  | false => rfl
+  | true =>
+    exact absurd
+      (congrArg (fun t => (mirTyToHead t).tag) (MirTy.beq_iff.mp hB))
+      (Nat.ne_of_beq_eq_false hT)
+
 /-- Unconditional soundness of `mirTyEqExact` against `MirTy.beq`. -/
 theorem mirTyEqExact_eq :
     ∀ (fuel : Nat) (a b : MirTy) (r : Bool),
-      mirTyEqExact fuel a b = some r → r = MirTy.beq a b
-  | 0, a, b, r, h => by
-    cases a <;> cases b <;>
-      first
-        | (cases h; rfl)
-        | (dsimp only [mirTyEqExact, mirTyToHead] at h; cases h;
-           dsimp only [MirTy.beq];
-           first
-             | (rw [intWidthBeqComp_eq, boolBeqComp_eq])
-             | (rw [enumTyBeqComp_eq]))
-        | (change none = some r at h; cases h)
-  | fuel + 1, a, b, r, h => by
-    cases a with
-    | bool | unit | never | char | ordering =>
-      cases b <;> first | (cases h; rfl) | (change none = some r at h; cases h)
-    | int w1 s1 =>
-      cases b with
-      | int w2 s2 =>
-        change some (intWidthBeqComp w1 w2 && boolBeqComp s1 s2) = some r at h
-        cases h; dsimp only [MirTy.beq]; rw [intWidthBeqComp_eq, boolBeqComp_eq]
-      | _ => cases h; rfl
-    | enum e1 =>
-      cases b with
-      | enum e2 =>
-        change some (enumTyBeqComp e1 e2) = some r at h
-        cases h; dsimp only [MirTy.beq]; rw [enumTyBeqComp_eq]
-      | _ => cases h; rfl
-    | tuple ps1 =>
-      cases b with
-      | tuple ps2 =>
-        exact mirTyListEqExact_eq (mirTyEqExact fuel) (mirTyEqExact_eq fuel)
-          ps1 ps2 r h
-      | _ => cases h; rfl
-    | ref m1 p1 =>
-      cases b with
-      | ref m2 p2 =>
-        change (if mutabilityBeqComp m1 m2 then mirTyEqExact fuel p1 p2
-          else some false) = some r at h
-        dsimp only [MirTy.beq]
-        rw [← mutabilityBeqComp_eq m1 m2]
-        cases hm : mutabilityBeqComp m1 m2 with
-        | false => rw [hm] at h; cases h; rfl
-        | true => rw [hm] at h; exact mirTyEqExact_eq fuel p1 p2 r h
-      | _ => cases h; rfl
-    | rawPtr m1 p1 =>
-      cases b with
-      | rawPtr m2 p2 =>
-        change (if mutabilityBeqComp m1 m2 then mirTyEqExact fuel p1 p2
-          else some false) = some r at h
-        dsimp only [MirTy.beq]
-        rw [← mutabilityBeqComp_eq m1 m2]
-        cases hm : mutabilityBeqComp m1 m2 with
-        | false => rw [hm] at h; cases h; rfl
-        | true => rw [hm] at h; exact mirTyEqExact_eq fuel p1 p2 r h
-      | _ => cases h; rfl
-    | slice e1 =>
-      cases b with
-      | slice e2 => exact mirTyEqExact_eq fuel e1 e2 r h
-      | _ => cases h; rfl
-    | str =>
-      cases b <;> (cases h; rfl)
-    | array _ _ =>
-      cases b <;> first | (cases h; rfl) | (change none = some r at h; cases h)
-    | rangeTo e1 =>
-      cases b with
-      | rangeTo e2 => exact mirTyEqExact_eq fuel e1 e2 r h
-      | _ => cases h; rfl
-    | rangeFrom e1 =>
-      cases b with
-      | rangeFrom e2 => exact mirTyEqExact_eq fuel e1 e2 r h
-      | _ => cases h; rfl
-    | range e1 =>
-      cases b with
-      | range e2 => exact mirTyEqExact_eq fuel e1 e2 r h
-      | _ => cases h; rfl
-    | option e1 =>
-      cases b with
-      | option e2 => exact mirTyEqExact_eq fuel e1 e2 r h
-      | _ => cases h; rfl
-    | vec e1 =>
-      cases b with
-      | vec e2 => exact mirTyEqExact_eq fuel e1 e2 r h
-      | _ => cases h; rfl
-    | box e1 =>
-      cases b with
-      | box e2 => exact mirTyEqExact_eq fuel e1 e2 r h
-      | _ => cases h; rfl
-    | struct_ l1 fs1 =>
-      cases b with
-      | struct_ l2 fs2 =>
-        change (if structLayoutBeqComp l1 l2 then
-          mirTyListEqExact (mirTyEqExact fuel) fs1 fs2
-          else some false) = some r at h
-        dsimp only [MirTy.beq]
-        rw [← structLayoutBeqComp_eq l1 l2]
-        cases hl : structLayoutBeqComp l1 l2 with
-        | false => rw [hl] at h; cases h; rfl
-        | true =>
-          rw [hl] at h
-          exact mirTyListEqExact_eq (mirTyEqExact fuel)
-            (mirTyEqExact_eq fuel) fs1 fs2 r h
-      | _ => cases h; rfl
-    | recAdt i1 d1 =>
-      cases b with
-      | recAdt i2 d2 =>
-        change (if Nat.beq i1 i2 then mirTyEqExact fuel d1 d2
-          else some false) = some r at h
-        dsimp only [MirTy.beq]
-        cases hi : Nat.beq i1 i2 with
-        | false => rw [hi] at h; cases h; rfl
-        | true => rw [hi] at h; exact mirTyEqExact_eq fuel d1 d2 r h
-      | _ => cases h; rfl
-    | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | union_ _ _ | unsafeCell _ | atomic _ =>
-      cases b <;> first | (cases h; rfl) | (change none = some r at h; cases h)
-    | fmtFormatter =>
-      cases b <;> (cases h; rfl)
-    | recSelf i1 =>
-      cases b <;> (cases h; rfl)
-    | dynTrait _ =>
-      cases b <;> (cases h; rfl)
-    | dynMetadata _ =>
-      cases b <;> (cases h; rfl)
-    | fnDef _ =>
-      cases b <;> (cases h; rfl)
-    | fnPtr _ =>
-      cases b <;> (cases h; rfl)
-    | unsupported =>
-      cases b <;> (cases h; rfl)
+      mirTyEqExact fuel a b = some r → r = MirTy.beq a b := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro a b r h
+    change mirTyEqExact Nat.zero a b = some r at h
+    dsimp only [mirTyEqExact] at h
+    -- Different tags are settled once here. The case splits below then refute
+    -- every off-diagonal pair by `hT`, without evaluating the comparison.
+    cases hT : Nat.beq (mirTyToHead a).tag (mirTyToHead b).tag with
+    | false => rw [hT] at h; cases h; exact mirTy_beq_of_tag_ne hT
+    | true =>
+      rw [hT] at h
+      cases a <;> first
+        | (cases h <;> rfl)
+        | (cases b <;> first
+            | exact Bool.noConfusion hT
+            | (cases h; rfl)
+            | (cases h; dsimp only [MirTy.beq, mirTyToHead]
+               first
+                 | rw [intWidthBeqComp_eq, boolBeqComp_eq]
+                 | rw [enumTyBeqComp_eq]))
+  | succ fuel ih =>
+    intro a b r h
+    change mirTyEqExact (Nat.succ fuel) a b = some r at h
+    dsimp only [mirTyEqExact] at h
+    cases hT : Nat.beq (mirTyToHead a).tag (mirTyToHead b).tag with
+    | false => rw [hT] at h; cases h; exact mirTy_beq_of_tag_ne hT
+    | true =>
+      rw [hT] at h
+      cases a with
+      | bool | unit | never | char | ordering | str | recSelf _ | dynTrait _
+      | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | unsupported =>
+        cases b <;> first | exact Bool.noConfusion hT | (cases h; rfl)
+      | int w1 s1 =>
+        cases b with
+        | int w2 s2 =>
+          change some (intWidthBeqComp w1 w2 && boolBeqComp s1 s2) = some r at h
+          cases h; dsimp only [MirTy.beq]; rw [intWidthBeqComp_eq, boolBeqComp_eq]
+        | _ => cases hT
+      | enum e1 =>
+        cases b with
+        | enum e2 =>
+          change some (enumTyBeqComp e1 e2) = some r at h
+          cases h; dsimp only [MirTy.beq]; rw [enumTyBeqComp_eq]
+        | _ => cases hT
+      | tuple ps1 =>
+        cases b with
+        | tuple ps2 =>
+          exact mirTyListEqExact_eq (mirTyEqExact fuel) ih
+            ps1 ps2 r h
+        | _ => cases hT
+      | ref m1 p1 =>
+        cases b with
+        | ref m2 p2 =>
+          change (if mutabilityBeqComp m1 m2 then mirTyEqExact fuel p1 p2
+            else some false) = some r at h
+          dsimp only [MirTy.beq]
+          rw [← mutabilityBeqComp_eq m1 m2]
+          cases hm : mutabilityBeqComp m1 m2 with
+          | false => rw [hm] at h; cases h; rfl
+          | true => rw [hm] at h; exact ih p1 p2 r h
+        | _ => cases hT
+      | rawPtr m1 p1 =>
+        cases b with
+        | rawPtr m2 p2 =>
+          change (if mutabilityBeqComp m1 m2 then mirTyEqExact fuel p1 p2
+            else some false) = some r at h
+          dsimp only [MirTy.beq]
+          rw [← mutabilityBeqComp_eq m1 m2]
+          cases hm : mutabilityBeqComp m1 m2 with
+          | false => rw [hm] at h; cases h; rfl
+          | true => rw [hm] at h; exact ih p1 p2 r h
+        | _ => cases hT
+      | slice e1 =>
+        cases b with
+        | slice e2 => exact ih e1 e2 r h
+        | _ => cases hT
+      | rangeTo e1 =>
+        cases b with
+        | rangeTo e2 => exact ih e1 e2 r h
+        | _ => cases hT
+      | rangeFrom e1 =>
+        cases b with
+        | rangeFrom e2 => exact ih e1 e2 r h
+        | _ => cases hT
+      | range e1 =>
+        cases b with
+        | range e2 => exact ih e1 e2 r h
+        | _ => cases hT
+      | option e1 =>
+        cases b with
+        | option e2 => exact ih e1 e2 r h
+        | _ => cases hT
+      | vec e1 =>
+        cases b with
+        | vec e2 => exact ih e1 e2 r h
+        | _ => cases hT
+      | box e1 =>
+        cases b with
+        | box e2 => exact ih e1 e2 r h
+        | _ => cases hT
+      | struct_ l1 fs1 =>
+        cases b with
+        | struct_ l2 fs2 =>
+          change (if structLayoutBeqComp l1 l2 then
+            mirTyListEqExact (mirTyEqExact fuel) fs1 fs2
+            else some false) = some r at h
+          dsimp only [MirTy.beq]
+          rw [← structLayoutBeqComp_eq l1 l2]
+          cases hl : structLayoutBeqComp l1 l2 with
+          | false => rw [hl] at h; cases h; rfl
+          | true =>
+            rw [hl] at h
+            exact mirTyListEqExact_eq (mirTyEqExact fuel)
+              ih fs1 fs2 r h
+        | _ => cases hT
+      | recAdt i1 d1 =>
+        cases b with
+        | recAdt i2 d2 =>
+          change (if Nat.beq i1 i2 then mirTyEqExact fuel d1 d2
+            else some false) = some r at h
+          dsimp only [MirTy.beq]
+          cases hi : Nat.beq i1 i2 with
+          | false => rw [hi] at h; cases h; rfl
+          | true => rw [hi] at h; exact ih d1 d2 r h
+        | _ => cases hT
+      | array _ _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _
+      | union_ _ _ | unsafeCell _ | atomic _ => cases h
 
 /-- Kernel-reducible `checkVal` mirror returning `none` only if `ty`
 nesting exceeds `fuel`. -/

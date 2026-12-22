@@ -1668,14 +1668,14 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
     (hOk : TermOkE tg cfg body.locals bb.terminator = true) :
     EffLocalV2 tg W R n0 bases f cm
       (evalTerminatorV2 body bb f m cm ps hp oc) := by
-  unfold evalTerminatorV2
-  revert hOk
-  cases bb.terminator with
+  -- `evalTerminatorV2` stays folded across the case split on the operation.
+  cases bb with
+  | mk stmts term cl =>
+  cases term with
   | goto t =>
-    intro _
     exact jump_eff (SameFrV2.refl f) hL hM
   | switchInt o tgs =>
-    intro hOk
+    unfold evalTerminatorV2
     dsimp only
     cases hA : evalPrimitiveOperandV2 body.locals f.locals m o with
     | error e => exact True.intro
@@ -1687,7 +1687,7 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
           let ⟨hL1, hM1⟩ := prim_eff hE hL hM hOk hA
           exact targ_eff (fun _ => jump_eff (SameFrV2.refl f) hL1 hM1)
   | assert o ex msg t u =>
-    intro hOk
+    unfold evalTerminatorV2
     dsimp only
     cases hA : evalPrimitiveOperandV2 body.locals f.locals m o with
     | error e => exact True.intro
@@ -1714,16 +1714,13 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
                   rw [hPs, hk]
                   exact True.intro
           | _ => exact True.intro
-  | unreachable => intro _; exact True.intro
+  | unreachable => exact True.intro
   | coreCall op args dst tgt u =>
-    cases op with
-    | panicAbort =>
-      cases tgt with
-      | some t =>
-        cases dst with
-        | mk k projs => cases projs <;> (intro hOk; cases hOk)
-      | none =>
-        intro _
+    cases tgt with
+    | none =>
+      cases op with
+      | panicAbort =>
+        unfold evalTerminatorV2
         dsimp only
         cases !dst.projection.isEmpty with
         | true => exact True.intro
@@ -1779,163 +1776,47 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
                             exact True.intro
                 | _ => exact True.intro
             | _ => exact True.intro
-    | vecIndexMut =>
-      cases args with
-      | nil =>
-        cases dst with
-        | mk k projs => cases projs <;> cases tgt <;> (intro hOk; cases hOk)
-      | cons o1 r =>
-        cases r with
-        | nil =>
-          cases dst with
-          | mk k projs =>
-            cases projs <;> cases tgt <;> (intro hOk; cases hOk)
-        | cons o2 r2 =>
-          cases r2 with
-          | cons _ _ =>
-            cases dst with
-            | mk k projs =>
-              cases projs <;> cases tgt <;> (intro hOk; cases hOk)
-          | nil =>
-            cases dst with
-            | mk k projs =>
-              cases projs with
-              | cons _ _ => cases tgt <;> (intro hOk; cases hOk)
-              | nil =>
-                cases tgt with
-                | none => intro hOk; cases hOk
-                | some t =>
-                  intro hOk
-                  exact vecIndexMut_core hE hL hM hPs hOk
-    | vecPush =>
-      cases args with
-      | nil =>
-        cases dst with
-        | mk k projs => cases projs <;> cases tgt <;> (intro hOk; cases hOk)
-      | cons o1 r =>
-        cases r with
-        | nil =>
-          cases dst with
-          | mk k projs =>
-            cases projs <;> cases tgt <;> (intro hOk; cases hOk)
-        | cons o2 r2 =>
-          cases r2 with
-          | cons _ _ =>
-            cases dst with
-            | mk k projs =>
-              cases projs <;> cases tgt <;> (intro hOk; cases hOk)
-          | nil =>
-            cases dst with
-            | mk k projs =>
-              cases projs with
-              | cons _ _ => cases tgt <;> (intro hOk; cases hOk)
-              | nil =>
-                cases tgt with
-                | none => intro hOk; cases hOk
-                | some t =>
-                  intro hOk
-                  exact vecPush_core hE hL hM hPs hOk
-    | memReplace _ | memSizeOfVal _ | memAlignOfVal _ | memSwap _ | manuallyDropNew _ | manuallyDropIntoInner _ | manuallyDropDeref _ _
-    | optionTake _ | optionUnwrap _ | tryBranchOption _
-    | ptrOffset _ _ | ptrSub _ _ | ptrWrappingOffset _ _ | ptrWrappingAdd _ _
-    | ptrWrappingSub _ _ | ptrByteOffset _ _ | ptrByteAdd _ _ | ptrByteSub _ _
-    | ptrWrappingByteOffset _ _ | ptrWrappingByteAdd _ _
-    | ptrWrappingByteSub _ _
-    | ptrIsNull _ _ | ptrNull _ _ | ptrSliceFromRawParts _ _
-    | ptrIsAligned _ _ | ptrReadUnaligned _ _
-    | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
-    | ptrCopyFromNonoverlapping _
-    | ptrRead _ _
-    | ptrWrite _
-    | ptrCopy _ _
-    | ptrCopyFrom _
-    | ptrSwap _
-    | nonNullNewUnchecked _
-    | ptrCast _
-    | sliceAsPtr _
-    | sliceAsMutPtr _
-    | sliceFromRawParts _
-    | sliceFromRawPartsMut _
-    | unsafeCellNew _
-    | unsafeCellGet _
-    | unsafeCellRawGet _
-    | unsafeCellGetMut _
-    | unsafeCellIntoInner _
-    | atomicNew _
-    | atomicLoad _
-    | atomicStore _
-    | atomicSwap _
-    | atomicCompareExchange _
-    | atomicCompareExchangeWeak _
-    | atomicFetchAdd _
-    | atomicFetchSub _
-    | atomicFetchAnd _
-    | atomicFetchOr _
-    | atomicFetchXor _
-    | atomicFetchMax _
-    | atomicFetchMin _
-    | atomicAsPtr _
-    | atomicGetMut _
-    | atomicIntoInner _
-    | atomicFence
-    | atomicCompilerFence
-    | spinLoop
-    | resultIsOk _ _
-    | resultIsErr _ _
-    | cellNew _
-    | cellAsPtr _
-    | cellGet _
-    | cellSet _
-    | cellReplace _
-    | cellGetMut _
-    | cellIntoInner _
-    | x86Detect _ _ | fmtWriteStr
-    | simdSplat _
-    | simdFromArray _
-    | simdToArray _
-    | x86MulEpu32 _
-    | x86Set1Epi32 _
-    | x86SetEpi64 _
-    | x86SrliEpi64 _ _
-    | x86SlliEpi64 _ _
-    | x86ShuffleEpi32 _ _
-    | neonDetect | neonLd1 _ | neonSt1 _ | neonReinterpretU64U8
-    | neonMovnU64 | neonShrnU64 _ | neonExtU64 _ | neonShrU64 _
-    | neonShlU64 _ | neonMullU32 | neonMlalU32
-    | simdAdd _
-    | simdSub _
-    | simdMul _
-    | simdDiv _
-    | simdRem _
-    | simdShl _
-    | simdShr _
-    | simdAnd _
-    | simdOr _
-    | simdXor _
-    | simdEq _
-    | simdNe _
-    | simdLt _
-    | simdLe _
-    | simdGt _
-    | simdGe _
-    | maybeUninitUninit _ | maybeUninitNew _ | maybeUninitZeroed _
-    | maybeUninitWrite _ | maybeUninitAsPtr _ | maybeUninitAsMutPtr _
-    | maybeUninitAssumeInit _ | maybeUninitAssumeInitRead _
-    | maybeUninitAssumeInitRef _ | maybeUninitAssumeInitMut _ =>
-      cases dst with
-      | mk k projs => cases projs <;> cases tgt <;> (intro hOk; cases hOk)
-    | _ =>
+      | _ => exact True.intro
+    | some t =>
       cases dst with
       | mk k projs =>
         cases projs with
-        | cons _ _ => cases tgt <;> (intro hOk; cases hOk)
+        | cons _ _ =>
+          cases op with
+          | vecIndexMut | vecPush =>
+            cases args with
+            | nil => cases hOk
+            | cons _ r =>
+              cases r with
+              | nil => cases hOk
+              | cons _ r2 => cases r2 <;> cases hOk
+          | _ => cases hOk
         | nil =>
-          cases tgt with
-          | none => intro hOk; cases hOk
-          | some t =>
-            intro hOk
+          cases op with
+          | vecIndexMut =>
+            cases args with
+            | nil => cases hOk
+            | cons o1 r =>
+              cases r with
+              | nil => cases hOk
+              | cons o2 r2 =>
+                cases r2 with
+                | cons _ _ => cases hOk
+                | nil => exact vecIndexMut_core hE hL hM hPs hOk
+          | vecPush =>
+            cases args with
+            | nil => cases hOk
+            | cons o1 r =>
+              cases r with
+              | nil => cases hOk
+              | cons o2 r2 =>
+                cases r2 with
+                | cons _ _ => cases hOk
+                | nil => exact vecPush_core hE hL hM hPs hOk
+          | vecIndex | vecLen | vecDeref | numCheckedAdd _ _ =>
             exact plainCore_term hE hL hM hPs hOk
-  | _ => intro hOk; cases hOk
+          | _ => cases hOk
+  | _ => cases hOk
 
 /-! ## Calls Through Summaries -/
 

@@ -216,45 +216,48 @@ noncomputable abbrev ret3 : List SymSlot :=
 noncomputable abbrev tail6 : List SymSlot :=
   [slN, slI x0, slI f1, slD, slI f2, slD, slI f3, slD, slI and3, slD]
 
+-- `(rfl)` keeps these evaluations out of the `dsimp` set. A bare `rfl` would
+-- make Lean evaluate each of them once more to decide whether `dsimp` may use
+-- it.
 theorem chunk01 :
     symProgRunSteps progP 4 (symProgEntry 0 canaryBodyParityCall [.scalar x0]) =
-      .step (st [foldF 0 (fold0 x0 4) 2 1, rootF 0 3 callerAt1]) := rfl
+      .step (st [foldF 0 (fold0 x0 4) 2 1, rootF 0 3 callerAt1]) := (rfl)
 theorem chunk02 :
     symProgRunSteps progP 7
         (st [foldF 0 (fold0 x0 4) 2 1, rootF 0 3 callerAt1]) =
-      .step (st [foldF 7 (fold7 x0 4) 2 1, rootF 0 3 callerAt1]) := rfl
+      .step (st [foldF 7 (fold7 x0 4) 2 1, rootF 0 3 callerAt1]) := (rfl)
 theorem chunk03 :
     symProgRunSteps progP 7
         (st [foldF 7 (fold7 x0 4) 2 1, rootF 0 3 callerAt1]) =
-      .step (st [rootF 1 0 ret1]) := rfl
+      .step (st [rootF 1 0 ret1]) := (rfl)
 theorem chunk04 :
     symProgRunSteps progP 5 (st [rootF 1 0 ret1]) =
-      .step (st [foldF 0 (fold0 f1 2) 4 2, rootF 1 4 callerAt2]) := rfl
+      .step (st [foldF 0 (fold0 f1 2) 4 2, rootF 1 4 callerAt2]) := (rfl)
 theorem chunk05 :
     symProgRunSteps progP 7
         (st [foldF 0 (fold0 f1 2) 4 2, rootF 1 4 callerAt2]) =
-      .step (st [foldF 7 (fold7 f1 2) 4 2, rootF 1 4 callerAt2]) := rfl
+      .step (st [foldF 7 (fold7 f1 2) 4 2, rootF 1 4 callerAt2]) := (rfl)
 theorem chunk06 :
     symProgRunSteps progP 7
         (st [foldF 7 (fold7 f1 2) 4 2, rootF 1 4 callerAt2]) =
-      .step (st [rootF 2 0 ret2]) := rfl
+      .step (st [rootF 2 0 ret2]) := (rfl)
 theorem chunk07 :
     symProgRunSteps progP 5 (st [rootF 2 0 ret2]) =
-      .step (st [foldF 0 (fold0 f2 1) 6 3, rootF 2 4 callerAt3]) := rfl
+      .step (st [foldF 0 (fold0 f2 1) 6 3, rootF 2 4 callerAt3]) := (rfl)
 theorem chunk08 :
     symProgRunSteps progP 7
         (st [foldF 0 (fold0 f2 1) 6 3, rootF 2 4 callerAt3]) =
-      .step (st [foldF 7 (fold7 f2 1) 6 3, rootF 2 4 callerAt3]) := rfl
+      .step (st [foldF 7 (fold7 f2 1) 6 3, rootF 2 4 callerAt3]) := (rfl)
 theorem chunk09 :
     symProgRunSteps progP 7
         (st [foldF 7 (fold7 f2 1) 6 3, rootF 2 4 callerAt3]) =
-      .step (st [rootF 3 0 ret3]) := rfl
+      .step (st [rootF 3 0 ret3]) := (rfl)
 theorem chunk10 :
     symProgRunSteps progP 6 (st [rootF 3 0 ret3]) =
-      .step (st [rootF 3 6 tail6]) := rfl
+      .step (st [rootF 3 6 tail6]) := (rfl)
 theorem chunk11 :
     symProgRunSteps progP 6 (st [rootF 3 6 tail6]) =
-      .ret (.bool paritySymOutCall) [] := rfl
+      .ret (.bool paritySymOutCall) [] := (rfl)
 
 /-- Kernel-checked multi-frame canary (`["propext"]` only, default
 `maxHeartbeats`): the whole captured `parity_even_call` run, including three
@@ -276,10 +279,10 @@ noncomputable def parityCallCheck (n : Nat) : Bool :=
   decide (paritySymOutCall.eval (parityEnv n) = parityEvenSpec n)
 
 -- Four checks of 64 inputs each, as for `parityCheck`.
-theorem parityCallCheck_0 : natAllFrom 0 64 parityCallCheck = true := rfl
-theorem parityCallCheck_64 : natAllFrom 64 64 parityCallCheck = true := rfl
-theorem parityCallCheck_128 : natAllFrom 128 64 parityCallCheck = true := rfl
-theorem parityCallCheck_192 : natAllFrom 192 64 parityCallCheck = true := rfl
+theorem parityCallCheck_0 : natAllFrom 0 64 parityCallCheck = true := (rfl)
+theorem parityCallCheck_64 : natAllFrom 64 64 parityCallCheck = true := (rfl)
+theorem parityCallCheck_128 : natAllFrom 128 64 parityCallCheck = true := (rfl)
+theorem parityCallCheck_192 : natAllFrom 192 64 parityCallCheck = true := (rfl)
 
 theorem paritySymOutCall_eval {n : Nat} (hn : n < 256) :
     paritySymOutCall.eval (parityEnv n) = parityEvenSpec n := by
@@ -401,7 +404,7 @@ noncomputable abbrev addB : SymScalar := .var 1 .i32 false
 theorem symExec_addU32_canary :
     symProgRunSteps (entryProgForBody canaryProgAddU32 0) 13
         (symProgEntry 0 canaryBodyAddU32 [.scalar addA, .scalar addB]) =
-      .ret (.scalar (.binOp .add addA (.cast .i64 false addB))) [] := rfl
+      .ret (.scalar (.binOp .add addA (.cast .i64 false addB))) [] := (rfl)
 
 end Anneal.MirSymExecCall.Canaries
 

@@ -182,9 +182,12 @@ private theorem symExecTreeV2WithTrees_extractObs {p : Program} {body : Body}
       symExecTreeV2WithTrees body (binTreeOfList body.locals)
           (binTreeOfList body.basicBlocks) cuts bypass fl fx ox = .ok tx →
       SymTreeHoldsV2From p q base post onCutBlock onCutCall tx →
-      symObligationsHoldV2From q.args base ox
-  | _, 0, _, _, _, h, _ => by cases h
-  | bypass, fl' + 1, fx, ox, tx, hEx, hHo => by
+      symObligationsHoldV2From q.args base ox := by
+  intro bypass fl
+  induction fl generalizing bypass with
+  | zero => intro _ _ _ h _; cases h
+  | succ fl' ih =>
+    intro fx ox tx hEx hHo
     dsimp only [symExecTreeV2WithTrees] at hEx
     cases hC : (!bypass && isCutSiteV2 cuts fx.blockIdx fx.stmtIdx) with
     | true => rw [hC, ite_bool_true rfl] at hEx; cases hEx; exact hHo.1
@@ -202,7 +205,7 @@ private theorem symExecTreeV2WithTrees_extractObs {p : Program} {body : Body}
           | ok r0 =>
             rw [hSt0] at hEx; dsimp only at hEx
             exact (symObligationsHoldV2_appendObs.mp
-              (symExecTreeV2WithTrees_extractObs hEx hHo)).1
+              (ih hEx hHo)).1
         | none =>
           rw [hS0] at hEx; dsimp only at hEx
           cases hLen0 : Nat.beq fx.stmtIdx bb0.statements.length with
@@ -212,7 +215,7 @@ private theorem symExecTreeV2WithTrees_extractObs {p : Program} {body : Body}
             dsimp only [symStepTermWithTreesV2] at hEx
             cases hT0 : bb0.terminator with
             | goto tgt0 =>
-              rw [hT0] at hEx; exact symExecTreeV2WithTrees_extractObs hEx hHo
+              rw [hT0] at hEx; exact ih hEx hHo
             | return_ =>
               rw [hT0] at hEx; dsimp only at hEx
               cases hCl0 : bb0.cleanup with
@@ -378,7 +381,7 @@ private theorem symExecTreeV2WithTrees_extractObs {p : Program} {body : Body}
                               | some slots20 =>
                                 rw [hSet0] at hEx; dsimp only at hEx
                                 exact (symObligationsHoldV2_appendObs.mp
-                                  (symExecTreeV2WithTrees_extractObs hEx hHo)).1
+                                  (ih hEx hHo)).1
             | sysrootCall op0 args0 dst0 optT0 uw0 =>
               rw [hT0] at hEx
               cases dst0 with
@@ -450,8 +453,7 @@ private theorem symExecTreeV2WithTrees_extractObs {p : Program} {body : Body}
                                         | some _ =>
                                           rw [hSet0] at hEx; dsimp only at hEx
                                           exact (symObligationsHoldV2_appendObs.mp
-                                            (symExecTreeV2WithTrees_extractObs
-                                              hEx hHo)).1
+                                            (ih hEx hHo)).1
             | unreachable => rw [hT0] at hEx; cases hEx
             | unwindResume => rw [hT0] at hEx; cases hEx
             | callNe _ _ _ _ _ => rw [hT0] at hEx; cases hEx
@@ -469,9 +471,12 @@ private theorem symExecTreeV2WithTrees_ret_noDyn {body : Body}
       symExecTreeV2WithTrees body (binTreeOfList body.locals)
           (binTreeOfList body.basicBlocks) cuts bypass fl fx ox =
         .ok (.ret retTy retSv obs mem) →
-      tyHasDynV2 retTy = false
-  | _, 0, _, _, _, _, _, _, h => by cases h
-  | bypass, fl' + 1, fx, ox, retTy, retSv, obs, mem, hEx => by
+      tyHasDynV2 retTy = false := by
+  intro bypass fl
+  induction fl generalizing bypass with
+  | zero => intro _ _ _ _ _ _ h; cases h
+  | succ fl' ih =>
+    intro fx ox retTy retSv obs mem hEx
     dsimp only [symExecTreeV2WithTrees] at hEx
     cases hC : (!bypass && isCutSiteV2 cuts fx.blockIdx fx.stmtIdx) with
     | true => rw [hC, ite_bool_true rfl] at hEx; cases hEx
@@ -488,7 +493,7 @@ private theorem symExecTreeV2WithTrees_ret_noDyn {body : Body}
           | error _ => rw [hSt0] at hEx; cases hEx
           | ok r0 =>
             rw [hSt0] at hEx; dsimp only at hEx
-            exact symExecTreeV2WithTrees_ret_noDyn hEx
+            exact ih hEx
         | none =>
           rw [hS0] at hEx; dsimp only at hEx
           cases hLen0 : Nat.beq fx.stmtIdx bb0.statements.length with
@@ -498,7 +503,7 @@ private theorem symExecTreeV2WithTrees_ret_noDyn {body : Body}
             dsimp only [symStepTermWithTreesV2] at hEx
             cases hT0 : bb0.terminator with
             | goto tgt0 =>
-              rw [hT0] at hEx; exact symExecTreeV2WithTrees_ret_noDyn hEx
+              rw [hT0] at hEx; exact ih hEx
             | return_ =>
               rw [hT0] at hEx; dsimp only at hEx
               cases hCl0 : bb0.cleanup with
@@ -657,7 +662,7 @@ private theorem symExecTreeV2WithTrees_ret_noDyn {body : Body}
                               | none => rw [hSet0] at hEx; cases hEx
                               | some slots20 =>
                                 rw [hSet0] at hEx; dsimp only at hEx
-                                exact symExecTreeV2WithTrees_ret_noDyn hEx
+                                exact ih hEx
             | sysrootCall op0 args0 dst0 optT0 uw0 =>
               rw [hT0] at hEx
               cases dst0 with
@@ -728,7 +733,7 @@ private theorem symExecTreeV2WithTrees_ret_noDyn {body : Body}
                                         | none => rw [hSet0] at hEx; cases hEx
                                         | some _ =>
                                           rw [hSet0] at hEx; dsimp only at hEx
-                                          exact symExecTreeV2WithTrees_ret_noDyn hEx
+                                          exact ih hEx
             | unreachable => rw [hT0] at hEx; cases hEx
             | unwindResume => rw [hT0] at hEx; cases hEx
             | callNe _ _ _ _ _ => rw [hT0] at hEx; cases hEx
@@ -778,10 +783,14 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
           (binTreeOfList body.basicBlocks) cuts bypass fuel f accObs = .ok tree →
       SymTreeHoldsV2From p q base post onCutBlock onCutCall tree →
       ∃ stepFuel, wpUntilOkV2 p stop post stepFuel
-        (stateV2 (frameV2 f.defId f.blockIdx f.stmtIdx ls) q.callerMem memState)
-  | _, 0, _, _, _, _, _, _, _, _, _, hExec, _ => by cases hExec
-  | bypass, fuel + 1, f, accObs, memState, ls, tree,
-      hBody, hMem, hWf, hConc, hExec, hHolds => by
+        (stateV2 (frameV2 f.defId f.blockIdx f.stmtIdx ls) q.callerMem memState) := by
+  -- Callers supply `hCM`, but no step below needs it.
+  have _ := hCM
+  intro bypass fuel
+  induction fuel generalizing bypass with
+  | zero => intro _ _ _ _ _ _ _ _ _ hExec _; cases hExec
+  | succ fuel ih =>
+    intro f accObs memState ls tree hBody hMem hWf hConc hExec hHolds
     dsimp only [symExecTreeV2WithTrees] at hExec
     cases hCut : (!bypass && isCutSiteV2 cuts f.blockIdx f.stmtIdx) with
     | true =>
@@ -817,8 +826,7 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
               symStepStmtWithTreesV2_sound (cm := q.callerMem) (base := base)
                 hBody hBB' hStmt' hMem hWf hConc hSt hStepObs
             rw [← hDefEq] at hBody
-            let ⟨fTail, hTail⟩ := symExecTreeV2WithTrees_wpUntilOkV2 hCM hBaseScope hCutBlock
-              hCutCall hBody hMem' hWf' hConc' hExec hHolds
+            let ⟨fTail, hTail⟩ := ih hBody hMem' hWf' hConc' hExec hHolds
             exact ⟨fTail + 1, wpUntilV2_step_eq hEvalStep hTail⟩
         | none =>
           rw [hStmt] at hExec; dsimp only at hExec
@@ -833,9 +841,9 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
             cases hTerm : bb.terminator with
             | goto target =>
               rw [hTerm] at hExec
-              let ⟨fTail, hTail⟩ := symExecTreeV2WithTrees_wpUntilOkV2
-                (f := { f with blockIdx := target, stmtIdx := 0 })
-                hCM hBaseScope hCutBlock hCutCall hBody hMem hWf hConc hExec hHolds
+              let ⟨fTail, hTail⟩ :=
+                ih (f := { f with blockIdx := target, stmtIdx := 0 })
+                  hBody hMem hWf hConc hExec hHolds
               exact ⟨fTail + 1, wpUntilV2_step_eq
                 (evalStepV2_goto hBody hBB' hStmt' hEnd hTerm) hTail⟩
             | return_ =>
@@ -929,20 +937,16 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                           cases b with
                           | false =>
                             let ⟨fTail, hTail⟩ :=
-                              symExecTreeV2WithTrees_wpUntilOkV2
-                                (f := ⟨f.defId, tgtF, 0, slots1, f.mem⟩)
-                                hCM hBaseScope hCutBlock hCutCall hBody hMem hWf1 hConc1
-                                hEF (hOnF rfl)
+                              ih (f := ⟨f.defId, tgtF, 0, slots1, f.mem⟩)
+                                hBody hMem hWf1 hConc1 hEF (hOnF rfl)
                             exact ⟨fTail + 1, wpUntilV2_step_eq
                               (evalStepV2_switchInt_bool hBody hBB' hStmt' hEnd
                                 hTerm hPrim hBF)
                               hTail⟩
                           | true =>
                             let ⟨fTail, hTail⟩ :=
-                              symExecTreeV2WithTrees_wpUntilOkV2
-                                (f := ⟨f.defId, tgtT, 0, slots1, f.mem⟩)
-                                hCM hBaseScope hCutBlock hCutCall hBody hMem hWf1 hConc1
-                                hET (hOnT rfl)
+                              ih (f := ⟨f.defId, tgtT, 0, slots1, f.mem⟩)
+                                hBody hMem hWf1 hConc1 hET (hOnT rfl)
                             exact ⟨fTail + 1, wpUntilV2_step_eq
                               (evalStepV2_switchInt_bool hBody hBB' hStmt' hEnd
                                 hTerm hPrim hBT)
@@ -982,10 +986,9 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                             evalSwitchBranches sv.width sv.bits targets.otherwise
                               targets.branches = .ok tgt := by
                           rw [hSvW]; exact hEvalBr
-                        let ⟨fTail, hTail⟩ := symExecTreeV2WithTrees_wpUntilOkV2
-                          (f := ⟨f.defId, tgt, 0, slots1, f.mem⟩)
-                          hCM hBaseScope hCutBlock hCutCall hBody hMem hWf1 hConc1
-                          hExecSub hSubH
+                        let ⟨fTail, hTail⟩ :=
+                          ih (f := ⟨f.defId, tgt, 0, slots1, f.mem⟩)
+                            hBody hMem hWf1 hConc1 hExecSub hSubH
                         exact ⟨fTail + 1, wpUntilV2_step_eq
                           (evalStepV2_switchInt_scalar hBody hBB' hStmt' hEnd
                             hTerm hPrim hEvalBrSv)
@@ -1023,9 +1026,9 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                       symEvalOperandWithTreesV2_sound hMem hWf hConc hOp hOpObs
                         hEvExp
                     have hPrim := evalPrimitiveOperandV2_of_slot hSlot1
-                    let ⟨fTail, hTail⟩ := symExecTreeV2WithTrees_wpUntilOkV2
-                      (f := ⟨f.defId, target, 0, slots1, f.mem⟩)
-                      hCM hBaseScope hCutBlock hCutCall hBody hMem hWf1 hConc1 hEN hNextH
+                    let ⟨fTail, hTail⟩ :=
+                      ih (f := ⟨f.defId, target, 0, slots1, f.mem⟩)
+                        hBody hMem hWf1 hConc1 hEN hNextH
                     exact ⟨fTail + 1, wpUntilV2_step_eq
                       (evalStepV2_assert_bool_ok hBody hBB' hStmt' hEnd hTerm
                         hPrim)
@@ -1132,10 +1135,8 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                                   hOldKind (hCoreExec typedVals hArgVs hTysEq)
                                   hChkRes hSetLs2
                                 let ⟨fTail, hTail⟩ :=
-                                  symExecTreeV2WithTrees_wpUntilOkV2
-                                    (f := ⟨f.defId, target, 0, slots2, f.mem⟩)
-                                    hCM hBaseScope hCutBlock hCutCall hBody hMem hWf2 hConc2
-                                    hExec hHolds
+                                  ih (f := ⟨f.defId, target, 0, slots2, f.mem⟩)
+                                    hBody hMem hWf2 hConc2 hExec hHolds
                                 exact ⟨fTail + 1, wpUntilV2_step_eq hStepOk hTail⟩
             | sysrootCall op args dst optTgt uw =>
               rw [hTerm] at hExec
@@ -1304,10 +1305,8 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                                                               hBin hChkRes hLs1Get
                                                               hOldKind hSetLs2
                                                           let ⟨fTail, hTail⟩ :=
-                                                            symExecTreeV2WithTrees_wpUntilOkV2
-                                                              (f := ⟨f.defId, target,
+                                                            ih (f := ⟨f.defId, target,
                                                                 0, slots2, f.mem⟩)
-                                                              hCM hBaseScope hCutBlock hCutCall
                                                               hBody hMem hWf2 hConc2
                                                               hExec hHolds
                                                           exact ⟨fTail + 1,

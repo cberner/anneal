@@ -29,9 +29,9 @@ public section
 /-!
 # Profile v2 Symbolic Memory, Values, Frames & Trees (`Anneal.MirSymExec.V2.Values`)
 
-Pass-1 (`0` `._unsafe_rec`, `0` `_sparseCasesOn`, `{propext}`-only) core data
-definitions, evaluation semantics, caller-scope return safety lemmas, and tree
-predicate `SymTreeHoldsV2` for `Anneal.MirSymExec.V2`:
+Pass-1 (`0` `._unsafe_rec`, `{propext}`-only) core data definitions, evaluation
+semantics, caller-scope return safety lemmas, and tree predicate
+`SymTreeHoldsV2` for `Anneal.MirSymExec.V2`:
 
 1. **Caller-Scope Entry & Return Safety:**
    `refsStayInCallerMem_of_callerScope_refsValid` and
@@ -436,120 +436,50 @@ private theorem refValidInMem_nestedRef_eq (m : MemoryState)
     (hNotSl : isSliceTy innerPt = false) :
     refValidInMem m reqMut (.ref innerMut innerPt) (.ptr p) =
       refNestedRefBody m reqMut innerMut innerPt p := by
-  cases h1 : (!Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt) with
-  | true =>
-    cases innerMut with
-    | «mut» =>
-      cases innerPt with
-      | str => cases hNotStr
-      | slice _ => cases hNotSl
-      | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1]; rfl
-    | shared =>
-      cases innerPt with
-      | int _ _ => cases hNotSR
-      | str => cases hNotStr
-      | slice _ => cases hNotSl
-      | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1]; rfl
-  | false =>
-    cases p with | mk pAid pOff pW =>
-    cases pAid with
-    | none =>
-      cases innerMut with
-      | «mut» =>
-        cases innerPt with
-        | str => cases hNotStr
-        | slice _ => cases hNotSl
-        | _ => rfl
-      | shared =>
-        cases innerPt with
-        | int _ _ => cases hNotSR
-        | str => cases hNotStr
-        | slice _ => cases hNotSl
-        | _ => rfl
-    | some aid =>
-      cases hF : findAllocation aid m.allocations with
-      | none =>
-        cases innerMut with
-        | «mut» =>
-          cases innerPt with
-          | str => cases hNotStr
-          | slice _ => cases hNotSl
-          | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]
-        | shared =>
-          cases innerPt with
-          | int _ _ => cases hNotSR
-          | str => cases hNotStr
-          | slice _ => cases hNotSl
-          | _ => unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]
-      | some a =>
-        cases hB : (!a.live || !isInBounds a pOff.toNat 8 || !isAligned a pOff.toNat 3) with
-        | true =>
-          cases innerMut with
-          | «mut» =>
-            cases innerPt with
-            | str => cases hNotStr
-            | slice _ => cases hNotSl
-            | _ =>
-              unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB]; rfl
-          | shared =>
-            cases innerPt with
-            | int _ _ => cases hNotSR
-            | str => cases hNotStr
-            | slice _ => cases hNotSl
-            | _ =>
-              unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB]; rfl
-        | false =>
-          cases hDec : decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
-              ((a.bytes.drop pOff.toNat).take 8) with
-          | error k =>
-            cases innerMut with
-            | «mut» =>
-              cases innerPt with
-              | str => cases hNotStr
-              | slice _ => cases hNotSl
-              | _ =>
-                unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
-            | shared =>
-              cases innerPt with
-              | int _ _ => cases hNotSR
-              | str => cases hNotStr
-              | slice _ => cases hNotSl
-              | _ =>
-                unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
+  -- The bodies are compared one branch at a time: unfolding `refValidInMem`
+  -- would copy all of its arms into every goal.
+  cases innerMut with
+  | «mut» =>
+    cases innerPt with
+    | str => cases hNotStr
+    | slice _ => cases hNotSl
+    | _ =>
+      refine congrArg (ite _ _) ?_
+      cases p.allocId with
+      | none => rfl
+      | some aid =>
+        dsimp only
+        cases findAllocation aid m.allocations with
+        | none => rfl
+        | some a =>
+          refine congrArg (ite _ _) ?_
+          cases decodeValV2 profileV2TargetEndian _ _ with
+          | error k => rfl
           | ok opt =>
             cases opt with
-            | none =>
-              cases innerMut with
-              | «mut» =>
-                cases innerPt with
-                | str => cases hNotStr
-                | slice _ => cases hNotSl
-                | _ =>
-                  unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
-              | shared =>
-                cases innerPt with
-                | int _ _ => cases hNotSR
-                | str => cases hNotStr
-                | slice _ => cases hNotSl
-                | _ =>
-                  unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
-            | some dv =>
-              cases innerMut with
-              | «mut» =>
-                cases innerPt with
-                | str => cases hNotStr
-                | slice _ => cases hNotSl
-                | _ =>
-                  unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
-                  cases dv <;> rfl
-              | shared =>
-                cases innerPt with
-                | int _ _ => cases hNotSR
-                | str => cases hNotStr
-                | slice _ => cases hNotSl
-                | _ =>
-                  unfold refValidInMem refNestedRefBody; dsimp only; rw [h1, hF]; dsimp only; rw [hB, hDec]
-                  cases dv <;> rfl
+            | none => rfl
+            | some dv => cases dv <;> rfl
+  | shared =>
+    cases innerPt with
+    | int _ _ => cases hNotSR
+    | str => cases hNotStr
+    | slice _ => cases hNotSl
+    | _ =>
+      refine congrArg (ite _ _) ?_
+      cases p.allocId with
+      | none => rfl
+      | some aid =>
+        dsimp only
+        cases findAllocation aid m.allocations with
+        | none => rfl
+        | some a =>
+          refine congrArg (ite _ _) ?_
+          cases decodeValV2 profileV2TargetEndian _ _ with
+          | error k => rfl
+          | ok opt =>
+            cases opt with
+            | none => rfl
+            | some dv => cases dv <;> rfl
 
 private theorem refAllocIds_ref_ptr (reqMut : Mutability) (pt : MirTy)
     (p : PtrVal) :
@@ -851,9 +781,12 @@ tuple, struct, `Option`, array, or `adtEnum` variant traversed by
 
 private theorem refAllocIds_nil_of_noRefGo :
     ∀ (fuel : Nat) (ty : MirTy) (v : Val),
-      tyHasNoRefV2Go fuel ty = true → refAllocIds ty v = []
-  | 0, _, _, hN => by cases hN
-  | fuel + 1, ty, v, hN => by
+      tyHasNoRefV2Go fuel ty = true → refAllocIds ty v = [] := by
+  intro fuel
+  induction fuel with
+  | zero => intro _ _ hN; cases hN
+  | succ fuel ih =>
+    intro ty v hN
     have ihList : ∀ (ts : List MirTy) (vs : List Val),
         mirTyListAll (tyHasNoRefV2Go fuel) ts = true → refAllocIdsList ts vs = [] := by
       intro ts
@@ -865,7 +798,7 @@ private theorem refAllocIds_nil_of_noRefGo :
         | nil => rfl
         | cons x xs =>
           change refAllocIds t x ++ refAllocIdsList rest xs = []
-          rw [refAllocIds_nil_of_noRefGo fuel t x (bool_and_eq_true_left hAll),
+          rw [ih t x (bool_and_eq_true_left hAll),
             ihTs xs (bool_and_eq_true_right hAll)]
           rfl
     have ihNth : ∀ (ts : List MirTy) (i : Nat) (t : MirTy) (p : Val),
@@ -880,7 +813,7 @@ private theorem refAllocIds_nil_of_noRefGo :
         cases i with
         | zero =>
           cases hG
-          exact refAllocIds_nil_of_noRefGo fuel hd p (bool_and_eq_true_left hAll)
+          exact ih hd p (bool_and_eq_true_left hAll)
         | succ i' =>
           exact ihTs i' t p (bool_and_eq_true_right hAll) hG
     cases ty with
@@ -911,7 +844,7 @@ private theorem refAllocIds_nil_of_noRefGo :
           | nil => rfl
           | cons x rest ihX =>
             change refAllocIds elem x ++ refAllocIdsArray elem rest = []
-            rw [refAllocIds_nil_of_noRefGo fuel elem x hN, ihX]; rfl
+            rw [ih elem x hN, ihX]; rfl
         exact hArr vs
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
       | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | tuple _ | rangeTo _
@@ -922,7 +855,7 @@ private theorem refAllocIds_nil_of_noRefGo :
       | optionVal o =>
         cases o with
         | none => rfl
-        | some w => exact refAllocIds_nil_of_noRefGo fuel inner w hN
+        | some w => exact ih inner w hN
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
       | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _
       | rangeTo _ | rangeFrom _ | range _ _ | boxPtr _ _ | vec _ _ _
@@ -990,9 +923,12 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
     ∀ (fuel : Nat) (ty : MirTy) (v : Val),
       refsTrackedByValidV2Go fuel ty = true →
       refsValidInMem mem ty v = true →
-      refsStayInCallerMem cm ty v = true
-  | 0, _, _, hTr, _ => by cases hTr
-  | fuel + 1, ty, v, hTr, hV => by
+      refsStayInCallerMem cm ty v = true := by
+  intro fuel
+  induction fuel with
+  | zero => intro _ _ hTr _; cases hTr
+  | succ fuel ih =>
+    intro ty v hTr hV
     have ihList : ∀ (ts : List MirTy) (vs : List Val),
         mirTyListAll (refsTrackedByValidV2Go fuel) ts = true →
         refsValidInMemList mem ts vs = true →
@@ -1012,7 +948,7 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
             (fun aid => (findAllocation aid cm.allocations).isSome) = true
           have h1 : (refAllocIds t x).all
               (fun aid => (findAllocation aid cm.allocations).isSome) = true :=
-            refsStayInCallerMem_of_callerScope_refsValidGo cm mem hScope fuel t x
+            ih t x
               (bool_and_eq_true_left hAll) (bool_and_eq_true_left hVL)
           rw [list_all_append, h1,
             ihTs xs (bool_and_eq_true_right hAll) (bool_and_eq_true_right hVL)]
@@ -1030,7 +966,7 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
         cases i with
         | zero =>
           cases hG
-          exact refsStayInCallerMem_of_callerScope_refsValidGo cm mem hScope fuel hd p
+          exact ih hd p
             (bool_and_eq_true_left hAll) hVP
         | succ i' =>
           exact ihTs i' t p (bool_and_eq_true_right hAll) hG hVP
@@ -1083,7 +1019,7 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
                 (fun aid => (findAllocation aid cm.allocations).isSome) = true
               have h1 : (refAllocIds elem x).all
                   (fun aid => (findAllocation aid cm.allocations).isSome) = true :=
-                refsStayInCallerMem_of_callerScope_refsValidGo cm mem hScope fuel elem x hTr
+                ih elem x hTr
                   (bool_and_eq_true_left hX)
               rw [list_all_append, h1, ihX (bool_and_eq_true_right hX)]
               rfl
@@ -1098,8 +1034,7 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
         cases o with
         | none => rfl
         | some w =>
-          exact refsStayInCallerMem_of_callerScope_refsValidGo cm mem hScope
-            fuel inner w hTr hV
+          exact ih inner w hTr hV
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
       | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _
       | rangeTo _ | rangeFrom _ | range _ _ | boxPtr _ _ | vec _ _ _

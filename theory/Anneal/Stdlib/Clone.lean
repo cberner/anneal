@@ -125,6 +125,27 @@ private theorem isClonePrimitiveTy_mirTy_beq_refl {ty : MirTy}
   | int w s => exact mirTy_int_beq_refl w s
   | _ => cases hPrim
 
+/-- `CoreCallOp.scalarClone` at a primitive type is one load through `p`. -/
+private theorem coreCall_scalarClone_load (m : MemoryState) {ty : MirTy}
+    (p : PtrVal) (hPrim : isClonePrimitiveTy ty = true) :
+    execCoreContractOpInfallible m (.scalarClone ty)
+        [(.ref .shared ty, .ptr p)] ty =
+      match p.allocId with
+      | none => .error .undefined
+      | some aid =>
+        match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+        | .error k => .error k
+        | .ok (some v) => .ok (v, m)
+        | .ok none => .error .undefined := by
+  cases ty with
+  | bool | char => rfl
+  | int w s =>
+    change (if (!true || !MirTy.beq (.int w s) (.int w s) ||
+      !MirTy.beq (.int w s) (.int w s)) = true then _ else _) = _
+    rw [mirTy_int_beq_refl w s]
+    rfl
+  | _ => cases hPrim
+
 /-- Universal operational bridge for trusted `CoreCallOp.scalarClone`: on any
 primitive type `ty` (`.bool`, `.char`, `.int w s`), memory `m`, and valid
 provenance-bearing shared reference `p`, `execCoreContractOpInfallible` loads
@@ -136,28 +157,9 @@ theorem coreCall_scalarClone_eq {m : MemoryState} {ty : MirTy} {p : PtrVal}
     (hLoad : loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ = .ok (some v)) :
     execCoreContractOpInfallible m (.scalarClone ty)
       [(.ref .shared ty, .ptr p)] ty = .ok (v, m) := by
-  unfold execCoreContractOpInfallible
-  cases ty with
-  | bool =>
-    dsimp only
-    rw [show (!true || !MirTy.bool.beq MirTy.bool || !MirTy.bool.beq MirTy.bool) = false from rfl]
-    rw [ite_false_of (fun h => Bool.noConfusion h), hAid]
-    dsimp only
-    rw [hLoad]
-  | char =>
-    dsimp only
-    rw [show (!true || !MirTy.char.beq MirTy.char || !MirTy.char.beq MirTy.char) = false from rfl]
-    rw [ite_false_of (fun h => Bool.noConfusion h), hAid]
-    dsimp only
-    rw [hLoad]
-  | int w s =>
-    dsimp only
-    rw [mirTy_int_beq_refl w s]
-    rw [show (!true || !true || !true) = false from rfl]
-    rw [ite_false_of (fun h => Bool.noConfusion h), hAid]
-    dsimp only
-    rw [hLoad]
-  | _ => cases hPrim
+  rw [coreCall_scalarClone_load m p hPrim, hAid]
+  dsimp only
+  rw [hLoad]
 
 /-- `execCoreCallWithMemOutcome` specialization for `CoreCallOp.scalarClone`.
 -/
@@ -208,15 +210,7 @@ theorem coreCall_scalarClone_null_undefined {m : MemoryState} {ty : MirTy}
     (hNull : p.allocId = none) :
     execCoreContractOpInfallible m (.scalarClone ty)
       [(.ref .shared ty, .ptr p)] ty = .error .undefined := by
-  unfold execCoreContractOpInfallible
-  cases ty with
-  | bool => dsimp only; rw [hNull]; rfl
-  | char => dsimp only; rw [hNull]; rfl
-  | int w s =>
-    dsimp only
-    rw [mirTy_int_beq_refl w s]
-    rw [hNull]; rfl
-  | _ => cases hPrim
+  rw [coreCall_scalarClone_load m p hPrim, hNull]
 
 /-- `CoreCallOp.scalarClone` faults `.undefined` whenever the pointee bytes are
 uninitialized (`loadIndirectV2 = .ok none`). -/
@@ -227,15 +221,9 @@ theorem coreCall_scalarClone_uninit_undefined {m : MemoryState} {ty : MirTy}
     (hUninit : loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ = .ok none) :
     execCoreContractOpInfallible m (.scalarClone ty)
       [(.ref .shared ty, .ptr p)] ty = .error .undefined := by
-  unfold execCoreContractOpInfallible
-  cases ty with
-  | bool => dsimp only; rw [hAid]; dsimp only; rw [hUninit]; rfl
-  | char => dsimp only; rw [hAid]; dsimp only; rw [hUninit]; rfl
-  | int w s =>
-    dsimp only
-    rw [mirTy_int_beq_refl w s]
-    rw [hAid]; dsimp only; rw [hUninit]; rfl
-  | _ => cases hPrim
+  rw [coreCall_scalarClone_load m p hPrim, hAid]
+  dsimp only
+  rw [hUninit]
 
 /-- `CoreCallOp.scalarClone` propagates memory load faults from `loadIndirectV2`
 unchanged. -/
@@ -246,15 +234,9 @@ theorem coreCall_scalarClone_loadError_eq {m : MemoryState} {ty : MirTy}
     (hLoadErr : loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ = .error k) :
     execCoreContractOpInfallible m (.scalarClone ty)
       [(.ref .shared ty, .ptr p)] ty = .error k := by
-  unfold execCoreContractOpInfallible
-  cases ty with
-  | bool => dsimp only; rw [hAid]; dsimp only; rw [hLoadErr]; rfl
-  | char => dsimp only; rw [hAid]; dsimp only; rw [hLoadErr]; rfl
-  | int w s =>
-    dsimp only
-    rw [mirTy_int_beq_refl w s]
-    rw [hAid]; dsimp only; rw [hLoadErr]; rfl
-  | _ => cases hPrim
+  rw [coreCall_scalarClone_load m p hPrim, hAid]
+  dsimp only
+  rw [hLoadErr]
 
 /-- `CoreCallOp.scalarClone` fails closed `.unsupported` on non-primitive
 types (`isClonePrimitiveTy ty = false`). -/
@@ -263,7 +245,6 @@ theorem coreCall_scalarClone_nonPrim_unsupported {m : MemoryState}
     (hNotPrim : isClonePrimitiveTy ty = false) :
     execCoreContractOpInfallible m (.scalarClone ty)
       [(.ref .shared pt, .ptr p)] dstTy = .error .unsupported := by
-  unfold execCoreContractOpInfallible
   cases ty with
   | bool | char | int _ _ => cases hNotPrim
   | _ => rfl
@@ -454,9 +435,9 @@ private theorem cloneScalarRef_spansDisj {mem : MemoryState} {ty : MirTy}
     {v : Val} (hPrim : isClonePrimitiveTy ty = true) :
     spansPairwiseDisjoint (valueAccessSpans mem ty v) = true := by
   cases ty with
-  | bool => unfold valueAccessSpans refAccessSpans; cases v <;> rfl
-  | char => unfold valueAccessSpans refAccessSpans; cases v <;> rfl
-  | int w s => unfold valueAccessSpans refAccessSpans; cases v <;> rfl
+  | bool => cases v <;> rfl
+  | char => cases v <;> rfl
+  | int w s => cases v <;> rfl
   | _ => cases hPrim
 
 private theorem evalRvalueV2_cloneScalarRef_ok {ty : MirTy}
@@ -543,15 +524,15 @@ theorem cloneScalarRef_exec {ty : MirTy} (cm : CallerMemory) (pv : PtrVal)
     rw [hRef]; rfl
   have hDisj : spansPairwiseDisjoint (valueAccessSpansList
       (entryMemoryWithCaller cm) [.ref .shared ty] [.ptr pv]) = true := by
-    cases hAidPv : pv.allocId with
-    | none => rw [hAidPv] at hAid; cases hAid
-    | some _ =>
-      cases ty with
-      | bool => unfold valueAccessSpansList refAccessSpansList refAccessSpans; rw [hAidPv]; rfl
-      | char => unfold valueAccessSpansList refAccessSpansList refAccessSpans; rw [hAidPv]; rfl
-      | int w s =>
-        cases w <;> (unfold valueAccessSpansList refAccessSpansList refAccessSpans; rw [hAidPv]; rfl)
-      | _ => cases hPrim
+    cases pv with
+    | mk pAid _ _ =>
+      cases pAid with
+      | none => cases hAid
+      | some _ =>
+        cases ty with
+        | bool | char => rfl
+        | int w _ => cases w <;> rfl
+        | _ => cases hPrim
   have hNoRawArgs : tyListHasRawPtrV2 [.ref .shared ty] = false := by
     cases ty with
     | bool => rfl
@@ -627,11 +608,8 @@ theorem cloneOption_exec_uint (w : IntWidth) (cm : CallerMemory)
       .ok (stdlibState cm 0 0
         [.immediate none, .immediate (some (.optionVal optV)),
          .immediate none, .immediate none]) :=
-    stdlib_init_ok hCM
-      (by cases w <;> rfl) (by cases w <;> rfl) (by cases w <;> rfl)
-      (by cases w <;> rfl) (by cases w <;> rfl) (by cases w <;> rfl)
-      (by cases w <;> rfl) hChkArgs hRefs hSpans
-      (by cases w <;> rfl) (by cases w <;> rfl) (by cases w <;> rfl)
+    stdlib_init_ok hCM rfl rfl rfl rfl rfl rfl rfl hChkArgs hRefs hSpans rfl rfl
+      rfl
   apply pureStdlibResultV2_of_runs hInit
   cases optV with
   | none =>
@@ -659,10 +637,9 @@ theorem cloneOption_exec_uint (w : IntWidth) (cm : CallerMemory)
         stdlib_evalRvalueV2_aggregateOption_none_ok
           (by unfold MirTy.beq; exact mirTy_beq_refl (.int w false))
       exact stdlib_assign_local_ok rfl rfl rfl hRvNone
-        (stdlib_writePlaceDestV2_local_imm (by cases w <;> rfl) rfl rfl) rfl
+        (stdlib_writePlaceDestV2_local_imm rfl rfl rfl) rfl
     apply runsV2_done (out := .returned ⟨.optionVal none, cm⟩)
-    · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
-        (by cases w <;> rfl)
+    · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     · rfl
   | some v =>
     let ⟨sv, hvEq, hChkSv⟩ := checkValV2_int_is_scalar hChkOpt
@@ -766,8 +743,7 @@ theorem cloneOption_exec_uint (w : IntWidth) (cm : CallerMemory)
           rfl rfl)
         rfl
     apply runsV2_done (out := .returned ⟨.optionVal (some (.scalar sv)), cm⟩)
-    · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
-        (by cases w <;> rfl)
+    · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     · rfl
 
 /-- `(uN, uM)::clone` executes cleanly in Profile v2, preserves caller memory,
@@ -793,11 +769,7 @@ theorem clonePair_exec_uint (w1 w2 : IntWidth) (cm : CallerMemory)
       .ok (stdlibState cm 0 0
         [.immediate none, .immediate (some (.tuple [.scalar a, .scalar b])),
          .immediate none, .immediate none]) :=
-    stdlib_init_ok hCM rfl rfl rfl rfl rfl rfl
-      (by cases w1 <;> cases w2 <;> rfl) hChkArgs
-      (by cases w1 <;> cases w2 <;> rfl)
-      (by cases w1 <;> cases w2 <;> rfl)
-      (by cases w1 <;> cases w2 <;> rfl) rfl rfl
+    stdlib_init_ok hCM rfl rfl rfl rfl rfl rfl rfl hChkArgs rfl rfl rfl rfl rfl
   apply pureStdlibResultV2_of_runs hInit
   have hProj1 : projectValFieldV2 (.tuple [.int w1 false, .int w2 false])
       (.tuple [.scalar a, .scalar b]) [.field 0 (.int w1 false)] =
@@ -824,7 +796,7 @@ theorem clonePair_exec_uint (w1 w2 : IntWidth) (cm : CallerMemory)
         (stdlib_evalOperandToSlotV2_copy_field rfl rfl hProj1)
         (mirTy_int_beq_refl w1 false))
       (stdlib_writePlaceDestV2_local_imm hA rfl rfl)
-      (by cases w1 <;> cases w2 <;> rfl)
+      rfl
   apply runsV2_step (s' := stdlibState cm 0 2
     [.immediate none, .immediate (some (.tuple [.scalar a, .scalar b])),
      .immediate (some (.scalar a)), .immediate (some (.scalar b))])
@@ -833,7 +805,7 @@ theorem clonePair_exec_uint (w1 w2 : IntWidth) (cm : CallerMemory)
         (stdlib_evalOperandToSlotV2_copy_field rfl rfl hProj2)
         (mirTy_int_beq_refl w2 false))
       (stdlib_writePlaceDestV2_local_imm hB rfl rfl)
-      (by cases w1 <;> cases w2 <;> rfl)
+      rfl
   have hAgg : evalRvalueV2
       (clonePairBody (.int w1 false) (.int w2 false)).locals
       [.immediate none, .immediate (some (.tuple [.scalar a, .scalar b])),
@@ -858,10 +830,7 @@ theorem clonePair_exec_uint (w1 w2 : IntWidth) (cm : CallerMemory)
       (stdlib_writePlaceDestV2_local_imm (checkValV2_tuple2 hA hB) rfl rfl)
       (by cases w1 <;> cases w2 <;> rfl)
   apply runsV2_done (out := .returned ⟨.tuple [.scalar a, .scalar b], cm⟩)
-  · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl
-      (by cases w1 <;> cases w2 <;> rfl)
-      (by cases w1 <;> cases w2 <;> rfl)
-      (by cases w1 <;> cases w2 <;> rfl)
+  · exact stdlib_return_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   · rfl
 
 end Anneal.Stdlib.Clone

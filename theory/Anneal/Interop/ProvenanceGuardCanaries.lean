@@ -21,7 +21,7 @@ public section
 /-!
 # Provenance Guard Canaries (`Anneal.Interop.ProvenanceGuardCanaries`)
 
-Non-re-exported `rfl` positive and negative control suite for
+Non-re-exported positive and negative control suite for
 `Anneal.Interop.ProvenanceGuard` (following the `Anneal.Interop.Canaries`
 convention so demo fixtures stay out of the `Anneal.Interop` umbrella):
 
@@ -174,109 +174,160 @@ namespace Anneal.Interop.ProvenanceCanaries
   let proj := if strEq aid.toolName "stateright" then .inCrateView else .none
   .verifiedReplay aid (mkRun cmd cov states proj) .reproduced
 
+/-- A receipt-less implementation claim fails with its provenance check. -/
+private theorem pathway1_rejected {pol : ProvenancePolicy Nat}
+    {prov : RunnerProvenance Nat} {store : List (KernelReceiptEntry Nat)}
+    {rec : ProvenanceRecord Nat} {spec : Nat} {reqDisc : Bool}
+    (hImpl : rec.summary.target = .implementation)
+    (hNoRec : rec.refinementReceiptDigest = none)
+    (h : verifyAdapterProvenance pol rec.adapter spec rec.summary.property
+      rec.summary.coverage rec.summary.trustedComponents rec.exploredStates
+      rec.stateProjection rec.summary.nonVacuity rec.summary.clausesUnchecked
+      rec.reproduceCmd rec.sources prov = false) :
+    admitProvenanceClaim pol prov store rec spec reqDisc = none := by
+  unfold admitProvenanceClaim
+  cases provenanceBaseOk pol rec reqDisc with
+  | false => rfl
+  | true => rw [hNoRec, hImpl, h, Bool.and_false]
+
 -- All 6 unlisted-adapter / arbitrary-digest bypasses fail closed (`none`).
 theorem canary_reject_tlc_impl :
     admitProvenanceClaim demoPolicy
       (mkReplayProv { toolName := "tlc", adapterBase := "anneal-evidence-tlc" }
         ["cargo", "test"]) demoStore
-      (mkImplRec "tlc" "anneal-evidence-tlc" ["cargo", "test"] .none none) implDigest true = none := rfl
+      (mkImplRec "tlc" "anneal-evidence-tlc" ["cargo", "test"] .none none) implDigest true = none :=
+  pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_tlc2_impl :
     admitProvenanceClaim demoPolicy
       (mkReplayProv { toolName := "tlc2", adapterBase := "anneal-evidence-tlc2" }
         ["cargo", "test"]) demoStore
-      (mkImplRec "tlc2" "anneal-evidence-tlc2" ["cargo", "test"] .none none) implDigest true = none := rfl
+      (mkImplRec "tlc2" "anneal-evidence-tlc2" ["cargo", "test"] .none none) implDigest true = none :=
+  pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_apalache_impl :
     admitProvenanceClaim demoPolicy
       (mkReplayProv { toolName := "apalache", adapterBase := "anneal-evidence-apalache" }
         ["cargo", "test"]) demoStore
-      (mkImplRec "apalache" "anneal-evidence-apalache" ["cargo", "test"] .none none) implDigest true = none := rfl
+      (mkImplRec "apalache" "anneal-evidence-apalache" ["cargo", "test"] .none none) implDigest true = none :=
+  pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_spin_impl :
     admitProvenanceClaim demoPolicy
       (mkReplayProv { toolName := "spin", adapterBase := "anneal-evidence-spin" }
         ["cargo", "test"]) demoStore
-      (mkImplRec "spin" "anneal-evidence-spin" ["cargo", "test"] .none none) implDigest true = none := rfl
+      (mkImplRec "spin" "anneal-evidence-spin" ["cargo", "test"] .none none) implDigest true = none :=
+  pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_stateright_tla_adapter_impl :
     admitProvenanceClaim demoPolicy
       (mkReplayProv { toolName := "stateright", adapterBase := "anneal-xfv-tla" }
         ["cargo", "test"]) demoStore
-      (mkImplRec "stateright" "anneal-xfv-tla" ["cargo", "test"] .inCrateView none) implDigest true = none := rfl
+      (mkImplRec "stateright" "anneal-xfv-tla" ["cargo", "test"] .inCrateView none) implDigest true = none :=
+  pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_unindexed_receipt_digest :
     admitProvenanceClaim demoPolicy .none demoStore
       (mkModelUpRec "tlc" "anneal-evidence-tlc" ["tlc", "P.tla"] srcList 9999)
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 -- Self-declared string spoofing (unscrubbed, scrubbed, forged cmd w/o
 -- provenance, and Cargo `--config` runner override) all fail closed.
 theorem canary_reject_spoof_unscrubbed_reproduce :
     admitProvenanceClaim demoPolicy (mkDigestProv srBinDigest ["tlc", "P.tla"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright" ["tlc", "P.tla"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_spoof_scrubbed_reproduce :
     admitProvenanceClaim demoPolicy (mkDigestProv srBinDigest []) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright" [] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_spoof_self_declared_none :
     admitProvenanceClaim demoPolicy .none demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright" ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
+
+/-- A refused argv rejects its replay, for every tool, adapter and view. -/
+private theorem replay_rejected {aid : AdapterId} {cmd : List String}
+    {tool adapter : String} {proj : StateProjectionMode}
+    (h : allowedCommandPrefix aid cmd = false) :
+    admitProvenanceClaim demoPolicy (mkReplayProv aid cmd) demoStore
+      (mkImplRec tool adapter cmd proj none) implDigest true = none :=
+  pathway1_rejected rfl rfl (by
+    change (_ && (_ && allowedCommandPrefix aid cmd)) = false
+    rw [h, Bool.and_false, Bool.and_false])
+
+/-- The driver prefix `cargo test` is clean, so its arguments decide. -/
+private theorem cargoTest_argv (args : List String) :
+    allowedCommandPrefix staterightAid ("cargo" :: "test" :: args) =
+      commandTokensValid false args := (rfl)
+
+/-- A forbidden first argument refuses the argv. -/
+private theorem forbidden_first {tok : String} {args : List String}
+    (h : isAlwaysForbiddenCommandToken tok = true) :
+    commandTokensValid false (tok :: args) = false := by
+  change (if isAlwaysForbiddenCommandToken tok then false else _) = false
+  rw [h]
+  rfl
+
+/-- Finds a listed flag by rewriting, without comparing it with the others. -/
+private theorem strEq_self (s : String) : strEq s s = true :=
+  (strEq_true_iff s s).2 rfl
 
 theorem canary_reject_cargo_config_override :
     admitProvenanceClaim demoPolicy
       (mkReplayProv staterightAid ["cargo", "test", "--config", "runner=tlc"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--config", "runner=tlc"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 -- Pathway 1 positive controls (adapterDigest and verifiedReplay).
 theorem canary_accept_stateright_adapter_digest :
     admitProvenanceClaim demoPolicy (mkDigestProv srBinDigest ["cargo", "test"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright" ["cargo", "test"] .inCrateView none)
-      implDigest true = some .allowlistedAdapter := rfl
+      implDigest true = some .allowlistedAdapter := (rfl)
 
 theorem canary_accept_stateright_verified_replay :
     admitProvenanceClaim demoPolicy
       (mkReplayProv staterightAid ["cargo", "test", "--offline"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright" ["cargo", "test", "--offline"]
         .inCrateView none)
-      implDigest true = some .allowlistedAdapter := rfl
+      implDigest true = some .allowlistedAdapter := (rfl)
 
 -- Pathway 2 positive and adversarial negative controls.
 theorem canary_accept_tlc_verified_kernel_receipt :
     admitProvenanceClaim demoPolicy .none demoStore
       (mkModelUpRec "tlc" "anneal-evidence-tlc" ["tlc", "P.tla"] srcList goodReceiptDigest)
       implDigest true =
-        some (.kernelRefinementReceipt implDigest .unauthenticatedUpstream) := rfl
+        some (.kernelRefinementReceipt implDigest .unauthenticatedUpstream) :=
+  (rfl)
 
 theorem canary_reject_tampered_receipt :
     admitProvenanceClaim demoPolicy .none demoStore
       (mkModelUpRec "tlc" "anneal-evidence-tlc" ["tlc", "P.tla"] srcList tamperedReceiptDigest)
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 theorem canary_reject_unaudited_receipt :
     admitProvenanceClaim demoPolicy .none demoStore
       (mkModelUpRec "tlc" "anneal-evidence-tlc" ["tlc", "P.tla"] srcList unaudReceiptDigest)
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 theorem canary_reject_incomplete_receipt :
     admitProvenanceClaim demoPolicy .none demoStore
       (mkModelUpRec "tlc" "anneal-evidence-tlc" ["tlc", "P.tla"] srcList incReceiptDigest)
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 theorem canary_reject_stale_sources_receipt :
     admitProvenanceClaim demoPolicy .none demoStore
       (mkModelUpRec "tlc" "anneal-evidence-tlc" ["tlc", "P.tla"] staleSrcList goodReceiptDigest)
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 theorem canary_reject_missing_discrimination :
     admitProvenanceClaim demoPolicy (mkDigestProv srBinDigest ["cargo", "test"]) demoStore
-      mkNoDiscImplRec implDigest true = none := rfl
+      mkNoDiscImplRec implDigest true = none := (rfl)
 
 @[expose] def mkKernelImpersonationRec : ProvenanceRecord Nat where
   summary :=
@@ -310,7 +361,7 @@ theorem canary_reject_kernel_impersonation :
         { mkRun ["cargo", "kani", "--exact"] .universal defaultStates .none with
           trustedComponents := [leanKernelId] })
       demoStore
-      mkKernelImpersonationRec implDigest true = none := rfl
+      mkKernelImpersonationRec implDigest true = none := (rfl)
 
 theorem canary_reject_manifest_drive_letter_split :
     admitProvenanceClaim demoPolicy
@@ -319,7 +370,7 @@ theorem canary_reject_manifest_drive_letter_split :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--manifest-path", "C:/evil/Cargo.toml"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((cargoTest_argv _).trans rfl)
 
 theorem canary_reject_manifest_drive_letter_inline :
     admitProvenanceClaim demoPolicy
@@ -328,7 +379,7 @@ theorem canary_reject_manifest_drive_letter_inline :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--manifest-path=C:/evil/Cargo.toml"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((cargoTest_argv _).trans rfl)
 
 theorem canary_reject_manifest_leading_dash :
     admitProvenanceClaim demoPolicy
@@ -337,11 +388,11 @@ theorem canary_reject_manifest_leading_dash :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--manifest-path", "--no-run"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((cargoTest_argv _).trans rfl)
 
 theorem canary_reject_model_only_zero_explored_states :
     admitProvenanceClaim demoPolicy .none demoStore
-      mkModelZeroStatesRec implDigest true = none := rfl
+      mkModelZeroStatesRec implDigest true = none := (rfl)
 
 theorem canary_reject_standalone_unlisted_verified_replay :
     verifyAdapterProvenance demoPolicy
@@ -349,7 +400,12 @@ theorem canary_reject_standalone_unlisted_verified_replay :
       implDigest "SafetyInv" defaultCov [1] defaultStates .inCrateView
       defaultNonVac [] ["cargo", "test"] srcList
       (mkReplayProv { toolName := "stateright", adapterBase := "anneal-xfv-tla" }
-        ["cargo", "test"]) = false := rfl
+        ["cargo", "test"]) = false := (rfl)
+
+/-- The driver prefix `cargo nextest run` is clean, so its arguments decide. -/
+private theorem nextestRun_argv (args : List String) :
+    allowedCommandPrefix staterightAid ("cargo" :: "nextest" :: "run" :: args) =
+      commandTokensValid false args := (rfl)
 
 -- Nextest metadata/config/remap, test-filtering, Kani soundness-weakening
 -- flags, and sampled-only (`proptest`/`runtime_checks`) coverage escalation
@@ -361,7 +417,9 @@ theorem canary_reject_nextest_binaries_metadata :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--binaries-metadata", "m.json"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_nextest_cargo_metadata :
     admitProvenanceClaim demoPolicy
@@ -370,7 +428,12 @@ theorem canary_reject_nextest_cargo_metadata :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--cargo-metadata=m.json"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken,
+      show strStartsWith "--cargo-metadata=m.json" "--cargo-metadata=" = true from rfl,
+      Bool.or_true]
+    rfl)))
 
 theorem canary_reject_nextest_tool_config_file :
     admitProvenanceClaim demoPolicy
@@ -379,7 +442,9 @@ theorem canary_reject_nextest_tool_config_file :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--tool-config-file", "t.toml"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_nextest_workspace_remap :
     admitProvenanceClaim demoPolicy
@@ -388,7 +453,9 @@ theorem canary_reject_nextest_workspace_remap :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--workspace-remap", "/tmp/x"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_nextest_target_dir_remap :
     admitProvenanceClaim demoPolicy
@@ -397,41 +464,69 @@ theorem canary_reject_nextest_target_dir_remap :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--target-dir-remap=/tmp/t"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken,
+      show strStartsWith "--target-dir-remap=/tmp/t" "--target-dir-remap=" = true from rfl,
+      Bool.or_true]
+    rfl)))
 
 theorem canary_reject_cargo_test_ignored :
     admitProvenanceClaim demoPolicy
       (mkReplayProv staterightAid ["cargo", "test", "--ignored"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--ignored"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
+
+/-- The allowlisted `cargo kani` prefix leaves only the argument checks. -/
+private theorem kani_argv (arg : String) (args : List String) :
+    allowedCommandPrefix kaniAid ("cargo" :: "kani" :: arg :: args) =
+      (strStartsWith arg "-" &&
+        commandTokensValid true ("cargo" :: "kani" :: arg :: args)) := (rfl)
+
+/-- `forbidden_first` for the arguments of `cargo kani`. -/
+private theorem kani_forbidden_first {tok : String} {args : List String}
+    (h : isAlwaysForbiddenCommandToken tok = true) :
+    allowedCommandPrefix kaniAid ("cargo" :: "kani" :: tok :: args) = false := by
+  rw [kani_argv]
+  change (_ && if isAlwaysForbiddenCommandToken tok then false else _) = false
+  rw [h]
+  exact Bool.and_false _
 
 theorem canary_reject_kani_cbmc_args :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "--cbmc-args", "--no-assertions"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--cbmc-args", "--no-assertions"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected (kani_forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl))
 
 theorem canary_reject_kani_enable_unstable :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "--enable-unstable"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--enable-unstable"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected (kani_forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl))
 
 theorem canary_reject_kani_no_overflow_checks :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "--no-overflow-checks"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--no-overflow-checks"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected (kani_forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl))
 
 theorem canary_reject_proptest_claiming_exhaustive :
     admitProvenanceClaim demoPolicy
       (mkReplayProv proptestAid ["cargo", "test"]) demoStore
       (mkImplRec "proptest" "anneal-evidence-proptest" ["cargo", "test"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 theorem canary_reject_runtime_checks_claiming_universal :
     admitProvenanceClaim demoPolicy
@@ -439,7 +534,7 @@ theorem canary_reject_runtime_checks_claiming_universal :
       { mkImplRec "runtime_checks" "anneal-evidence-runtime-checks" ["cargo", "test"] .none none with
         summary :=
           { mkSummary implDigest .implementation true with coverage := .universal } }
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 -- Pathway 2 wrong `expectedImplSpec` over identical `sources`, plus `--bench`,
 -- `--benches`, nextest `--partition`, and Kani `--ignore-global-asm` fail
@@ -447,21 +542,23 @@ theorem canary_reject_runtime_checks_claiming_universal :
 theorem canary_reject_wrong_impl_spec_digest_receipt :
     admitProvenanceClaim demoPolicy .none demoStore
       (mkModelUpRec "tlc" "anneal-evidence-tlc" ["tlc", "P.tla"] srcList goodReceiptDigest)
-      999 true = none := rfl
+      999 true = none := (rfl)
 
 theorem canary_reject_cargo_bench :
     admitProvenanceClaim demoPolicy
       (mkReplayProv staterightAid ["cargo", "test", "--", "--bench"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--", "--bench"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((cargoTest_argv _).trans rfl)
 
 theorem canary_reject_cargo_benches :
     admitProvenanceClaim demoPolicy
       (mkReplayProv staterightAid ["cargo", "test", "--benches"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--benches"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_nextest_partition :
     admitProvenanceClaim demoPolicy
@@ -470,26 +567,32 @@ theorem canary_reject_nextest_partition :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--partition", "count:1/2"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_kani_ignore_global_asm :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "--ignore-global-asm"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--ignore-global-asm"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected (kani_forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl))
 
 theorem canary_reject_kani_prove_safety_only :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "--prove-safety-only"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--prove-safety-only"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected (kani_forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl))
 
 theorem canary_reject_pathway1_wrong_impl_spec :
     admitProvenanceClaim demoPolicy (mkDigestProv srBinDigest ["cargo", "test"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright" ["cargo", "test"] .inCrateView none)
-      999 true = none := rfl
+      999 true = none := pathway1_rejected rfl rfl rfl
 
 -- Kani `--no-codegen`, positional subcommands (`list`, `help`, `playback`,
 -- `autoharness`, `verify-std`, `setup`, `assess`, or unknown), `--unstable` /
@@ -504,7 +607,7 @@ theorem canary_accept_kani_allowed_z_flags :
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "-Z", "valid-value-checks", "-Z", "uninit-checks"]
         .none none)
-      implDigest true = some .allowlistedAdapter := rfl
+      implDigest true = some .allowlistedAdapter := (rfl)
 
 theorem canary_reject_kani_unstable_options_split :
     admitProvenanceClaim demoPolicy
@@ -514,7 +617,7 @@ theorem canary_reject_kani_unstable_options_split :
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "-Z", "unstable-options", "--unlisted-flag"]
         .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_unstable_options_inline :
     admitProvenanceClaim demoPolicy
@@ -523,7 +626,7 @@ theorem canary_reject_kani_unstable_options_inline :
       demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "-Zunstable-options"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_function_contracts_split :
     admitProvenanceClaim demoPolicy
@@ -532,7 +635,7 @@ theorem canary_reject_kani_function_contracts_split :
       demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "-Z", "function-contracts"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_function_contracts_inline :
     admitProvenanceClaim demoPolicy
@@ -541,7 +644,7 @@ theorem canary_reject_kani_function_contracts_inline :
       demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "-Zfunction-contracts"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_no_codegen :
     admitProvenanceClaim demoPolicy
@@ -550,31 +653,33 @@ theorem canary_reject_kani_no_codegen :
       demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--no-codegen"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected (kani_forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl))
 
 theorem canary_reject_kani_subcmd_list :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "list"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani" ["cargo", "kani", "list"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_subcmd_help :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "help"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani" ["cargo", "kani", "help"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_subcmd_playback :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "playback"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani" ["cargo", "kani", "playback"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_subcmd_autoharness :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "autoharness"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani" ["cargo", "kani", "autoharness"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_subcmd_autoharness_after_flag :
     admitProvenanceClaim demoPolicy
@@ -582,7 +687,7 @@ theorem canary_reject_kani_subcmd_autoharness_after_flag :
       demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--tests", "autoharness"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_subcmd_verify_std :
     admitProvenanceClaim demoPolicy
@@ -590,26 +695,26 @@ theorem canary_reject_kani_subcmd_verify_std :
       demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "verify-std", "std"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_subcmd_setup :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "setup"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani" ["cargo", "kani", "setup"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_subcmd_assess :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "assess"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani" ["cargo", "kani", "assess"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_subcmd_unknown :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "future-subcmd"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "future-subcmd"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_future_subcmd_after_flag :
     admitProvenanceClaim demoPolicy
@@ -617,7 +722,7 @@ theorem canary_reject_kani_future_subcmd_after_flag :
       demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--tests", "future-subcmd"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_kani_unstable_split :
     admitProvenanceClaim demoPolicy
@@ -625,7 +730,9 @@ theorem canary_reject_kani_unstable_split :
       demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--unstable", "stubbing"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected (kani_forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl))
 
 theorem canary_reject_kani_unstable_inline :
     admitProvenanceClaim demoPolicy
@@ -633,7 +740,12 @@ theorem canary_reject_kani_unstable_inline :
       demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--unstable=stubbing"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected (kani_forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken,
+      show strStartsWith "--unstable=stubbing" "--unstable=" = true from rfl,
+      Bool.or_true]
+    rfl))
 
 theorem canary_reject_kani_unstable_allowlisted_name :
     admitProvenanceClaim demoPolicy
@@ -641,7 +753,12 @@ theorem canary_reject_kani_unstable_allowlisted_name :
         ["cargo", "kani", "--unstable=uninit-checks"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--unstable=uninit-checks"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected (kani_forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken,
+      show strStartsWith "--unstable=uninit-checks" "--unstable=" = true from rfl,
+      Bool.or_true]
+    rfl))
 
 theorem canary_reject_kani_z_stubbing :
     admitProvenanceClaim demoPolicy
@@ -649,7 +766,7 @@ theorem canary_reject_kani_z_stubbing :
       demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "-Z", "stubbing"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 theorem canary_reject_proptest_relabeling_as_stateright :
     admitProvenanceClaim demoPolicy
@@ -658,7 +775,7 @@ theorem canary_reject_proptest_relabeling_as_stateright :
         .reproduced) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_runtime_checks_relabeling_as_stateright :
     admitProvenanceClaim demoPolicy
@@ -667,7 +784,7 @@ theorem canary_reject_runtime_checks_relabeling_as_stateright :
         .reproduced) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_unlisted_attested_relabeling_as_stateright :
     admitProvenanceClaim demoPolicy
@@ -676,7 +793,7 @@ theorem canary_reject_unlisted_attested_relabeling_as_stateright :
         .reproduced) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_verified_replay_zero_tests :
     admitProvenanceClaim demoPolicy
@@ -685,7 +802,7 @@ theorem canary_reject_verified_replay_zero_tests :
         .reproduced) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "no_such_test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_pathway1_unsanitized_env_replay :
     admitProvenanceClaim demoPolicy
@@ -694,7 +811,7 @@ theorem canary_reject_pathway1_unsanitized_env_replay :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_pathway1_unsanitized_env_digest :
     admitProvenanceClaim demoPolicy
@@ -703,7 +820,7 @@ theorem canary_reject_pathway1_unsanitized_env_digest :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_pathway1_mismatched_sources_replay :
     admitProvenanceClaim demoPolicy
@@ -712,7 +829,7 @@ theorem canary_reject_pathway1_mismatched_sources_replay :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_pathway1_mismatched_sources_digest :
     admitProvenanceClaim demoPolicy
@@ -721,7 +838,7 @@ theorem canary_reject_pathway1_mismatched_sources_digest :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 -- Kani `--solver` override, deny-listed Kani subcommand after flags,
 -- `adapterDigest` command mismatch and zero-test execution, and Cargo/nextest
@@ -732,21 +849,28 @@ theorem canary_reject_kani_solver_bin_split :
       (mkReplayProv kaniAid ["cargo", "kani", "--solver", "bin=./fake"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--solver", "bin=./fake"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected (kani_forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl))
 
 theorem canary_reject_kani_solver_bin_inline :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "--solver=bin=./fake"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--solver=bin=./fake"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected (kani_forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken,
+      show strStartsWith "--solver=bin=./fake" "--solver=" = true from rfl,
+      Bool.or_true]
+    rfl))
 
 theorem canary_reject_kani_subcmd_setup_after_flag :
     admitProvenanceClaim demoPolicy
       (mkReplayProv kaniAid ["cargo", "kani", "--tests", "setup"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--tests", "setup"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((kani_argv _ _).trans rfl)
 
 -- Isolate `listStrEq run.executedCmd recCmd`: both commands are allowlisted,
 -- so rejection comes solely from the runner/record argv mismatch.
@@ -756,7 +880,7 @@ theorem canary_reject_adapter_digest_mismatched_exec_cmd :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_verified_replay_mismatched_exec_cmd :
     admitProvenanceClaim demoPolicy
@@ -765,7 +889,7 @@ theorem canary_reject_verified_replay_mismatched_exec_cmd :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_adapter_digest_disallowed_exec_cmd :
     admitProvenanceClaim demoPolicy
@@ -773,7 +897,7 @@ theorem canary_reject_adapter_digest_disallowed_exec_cmd :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_adapter_digest_zero_tests :
     admitProvenanceClaim demoPolicy
@@ -782,21 +906,25 @@ theorem canary_reject_adapter_digest_zero_tests :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "no_such_test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_cargo_release_flag :
     admitProvenanceClaim demoPolicy
       (mkReplayProv staterightAid ["cargo", "test", "--release"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--release"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_cargo_release_short_flag :
     admitProvenanceClaim demoPolicy
       (mkReplayProv staterightAid ["cargo", "test", "-r"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "-r"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_cargo_profile_flag :
     admitProvenanceClaim demoPolicy
@@ -804,14 +932,21 @@ theorem canary_reject_cargo_profile_flag :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--profile", "release"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_cargo_profile_inline :
     admitProvenanceClaim demoPolicy
       (mkReplayProv staterightAid ["cargo", "test", "--profile=release"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--profile=release"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken,
+      show strStartsWith "--profile=release" "--profile=" = true from rfl,
+      Bool.or_true]
+    rfl)))
 
 theorem canary_reject_nextest_retries_split :
     admitProvenanceClaim demoPolicy
@@ -819,7 +954,9 @@ theorem canary_reject_nextest_retries_split :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--retries", "3"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_nextest_retries_inline :
     admitProvenanceClaim demoPolicy
@@ -827,7 +964,12 @@ theorem canary_reject_nextest_retries_inline :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--retries=3"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken,
+      show strStartsWith "--retries=3" "--retries=" = true from rfl,
+      Bool.or_true]
+    rfl)))
 
 theorem canary_reject_nextest_cargo_profile_split :
     admitProvenanceClaim demoPolicy
@@ -836,7 +978,9 @@ theorem canary_reject_nextest_cargo_profile_split :
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--cargo-profile", "release"]
         .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_nextest_cargo_profile_inline :
     admitProvenanceClaim demoPolicy
@@ -845,7 +989,12 @@ theorem canary_reject_nextest_cargo_profile_inline :
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--cargo-profile=release"]
         .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken,
+      show strStartsWith "--cargo-profile=release" "--cargo-profile=" = true from rfl,
+      Bool.or_true]
+    rfl)))
 
 theorem canary_reject_nextest_profile_short_split :
     admitProvenanceClaim demoPolicy
@@ -853,7 +1002,9 @@ theorem canary_reject_nextest_profile_short_split :
         ["cargo", "nextest", "run", "-P", "ci"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "-P", "ci"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_nextest_profile_short_bundled :
     admitProvenanceClaim demoPolicy
@@ -861,7 +1012,7 @@ theorem canary_reject_nextest_profile_short_bundled :
         ["cargo", "nextest", "run", "-Pci"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "-Pci"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((nextestRun_argv _).trans rfl)
 
 -- Pathway 2 `.allSafetyInvariants` fails closed so non-safety (e.g. liveness)
 -- properties cannot piggyback on a safety-only refinement receipt.
@@ -872,7 +1023,7 @@ theorem canary_reject_all_safety_invariants_liveness_property :
         summary :=
           { mkSummary modelDigest .implementation true with
             property := "EventuallyResponds" } }
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 -- Nextest execution wrappers (`--debugger`, `--tracer`) fail closed, and
 -- positive controls confirm plain `cargo nextest run`, sampled `proptest` /
@@ -885,7 +1036,9 @@ theorem canary_reject_nextest_debugger_split :
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--debugger", "./fake", "some_test"]
         .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_nextest_debugger_inline :
     admitProvenanceClaim demoPolicy
@@ -895,7 +1048,12 @@ theorem canary_reject_nextest_debugger_inline :
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--debugger=./fake", "some_test"]
         .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken,
+      show strStartsWith "--debugger=./fake" "--debugger=" = true from rfl,
+      Bool.or_true]
+    rfl)))
 
 theorem canary_reject_nextest_tracer_split :
     admitProvenanceClaim demoPolicy
@@ -905,7 +1063,9 @@ theorem canary_reject_nextest_tracer_split :
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--tracer", "./fake", "some_test"]
         .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_nextest_tracer_inline :
     admitProvenanceClaim demoPolicy
@@ -915,14 +1075,19 @@ theorem canary_reject_nextest_tracer_inline :
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--tracer=./fake", "some_test"]
         .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken,
+      show strStartsWith "--tracer=./fake" "--tracer=" = true from rfl,
+      Bool.or_true]
+    rfl)))
 
 theorem canary_accept_stateright_nextest_run :
     admitProvenanceClaim demoPolicy
       (mkReplayProv staterightAid ["cargo", "nextest", "run"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run"] .inCrateView none)
-      implDigest true = some .allowlistedAdapter := rfl
+      implDigest true = some .allowlistedAdapter := (rfl)
 
 theorem canary_accept_proptest_sampled :
     admitProvenanceClaim demoPolicy
@@ -933,7 +1098,7 @@ theorem canary_accept_proptest_sampled :
         summary :=
           { mkSummary implDigest .implementation true with
             coverage := .sampled .fuzzOnly [("cases", 256)] } }
-      implDigest true = some .allowlistedAdapter := rfl
+      implDigest true = some .allowlistedAdapter := (rfl)
 
 theorem canary_accept_runtime_checks_sampled :
     admitProvenanceClaim demoPolicy
@@ -944,7 +1109,7 @@ theorem canary_accept_runtime_checks_sampled :
         summary :=
           { mkSummary implDigest .implementation true with
             coverage := .sampled .runtimeCheck [] } }
-      implDigest true = some .allowlistedAdapter := rfl
+      implDigest true = some .allowlistedAdapter := (rfl)
 
 theorem canary_accept_safe_relative_manifest_path_split :
     admitProvenanceClaim demoPolicy
@@ -953,7 +1118,7 @@ theorem canary_accept_safe_relative_manifest_path_split :
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--manifest-path", "crates/x/Cargo.toml"]
         .inCrateView none)
-      implDigest true = some .allowlistedAdapter := rfl
+      implDigest true = some .allowlistedAdapter := (rfl)
 
 theorem canary_accept_safe_relative_manifest_path_inline :
     admitProvenanceClaim demoPolicy
@@ -962,7 +1127,7 @@ theorem canary_accept_safe_relative_manifest_path_inline :
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--manifest-path=crates/x/Cargo.toml"]
         .inCrateView none)
-      implDigest true = some .allowlistedAdapter := rfl
+      implDigest true = some .allowlistedAdapter := (rfl)
 
 -- Cargo/nextest `--target-dir` artifact-substitution overrides fail closed.
 theorem canary_reject_cargo_target_dir_split :
@@ -972,7 +1137,9 @@ theorem canary_reject_cargo_target_dir_split :
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--target-dir", "/tmp/prebaked"]
         .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_cargo_target_dir_inline :
     admitProvenanceClaim demoPolicy
@@ -981,7 +1148,12 @@ theorem canary_reject_cargo_target_dir_inline :
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "nextest", "run", "--target-dir=/tmp/prebaked"]
         .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((nextestRun_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken,
+      show strStartsWith "--target-dir=/tmp/prebaked" "--target-dir=" = true from rfl,
+      Bool.or_true]
+    rfl)))
 
 -- Runner-attested `executedProperties` binding rejects subset-selection runs
 -- that omit `rec.summary.property` (e.g. `--harness trivial --exact`) and
@@ -994,7 +1166,7 @@ theorem canary_reject_kani_wrong_harness_property :
           executedProperties := ["trivial"] } .reproduced) demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--harness", "trivial", "--exact"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_adapter_digest_wrong_harness_property :
     admitProvenanceClaim demoPolicy
@@ -1004,7 +1176,7 @@ theorem canary_reject_adapter_digest_wrong_harness_property :
           executedProperties := ["trivial"] }) demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--harness", "trivial", "--exact"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_accept_kani_matching_harness_property :
     admitProvenanceClaim demoPolicy
@@ -1013,7 +1185,7 @@ theorem canary_accept_kani_matching_harness_property :
       demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--harness", "SafetyInv", "--exact"] .none none)
-      implDigest true = some .allowlistedAdapter := rfl
+      implDigest true = some .allowlistedAdapter := (rfl)
 
 -- Finite-state `stateright` `.universal` ceiling and Pathway 1 runner-attested
 -- `coverage` / `exploredStates` binding all fail closed on escalation.
@@ -1025,7 +1197,7 @@ theorem canary_reject_stateright_claiming_universal :
         summary :=
           { mkSummary implDigest .implementation true with
             coverage := .universal } }
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 theorem canary_reject_pathway1_coverage_escalation_replay :
     admitProvenanceClaim demoPolicy
@@ -1033,7 +1205,7 @@ theorem canary_reject_pathway1_coverage_escalation_replay :
         (.exhaustiveWithin [("N", 2)])) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_pathway1_coverage_escalation_digest :
     admitProvenanceClaim demoPolicy
@@ -1044,7 +1216,7 @@ theorem canary_reject_pathway1_coverage_escalation_digest :
         summary :=
           { mkSummary implDigest .implementation true with
             coverage := .universal } }
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_pathway1_explored_states_mismatch :
     admitProvenanceClaim demoPolicy
@@ -1052,7 +1224,7 @@ theorem canary_reject_pathway1_explored_states_mismatch :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 -- Feature-selection, `--all-targets`, `--target`, and unattested Pathway 1
 -- `nonVacuity` / `clausesUnchecked` claims all fail closed.
@@ -1062,7 +1234,9 @@ theorem canary_reject_cargo_features_split :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--features", "skip-checks"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_cargo_features_inline :
     admitProvenanceClaim demoPolicy
@@ -1070,7 +1244,12 @@ theorem canary_reject_cargo_features_inline :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--features=skip-checks"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken,
+      show strStartsWith "--features=skip-checks" "--features=" = true from rfl,
+      Bool.or_true]
+    rfl)))
 
 theorem canary_reject_cargo_features_short_split :
     admitProvenanceClaim demoPolicy
@@ -1078,7 +1257,9 @@ theorem canary_reject_cargo_features_short_split :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "-F", "skip-checks"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_cargo_features_short_bundled :
     admitProvenanceClaim demoPolicy
@@ -1086,7 +1267,7 @@ theorem canary_reject_cargo_features_short_bundled :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "-Fskip-checks"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := replay_rejected ((cargoTest_argv _).trans rfl)
 
 theorem canary_reject_cargo_all_features :
     admitProvenanceClaim demoPolicy
@@ -1094,7 +1275,9 @@ theorem canary_reject_cargo_all_features :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--all-features"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_cargo_no_default_features :
     admitProvenanceClaim demoPolicy
@@ -1102,7 +1285,9 @@ theorem canary_reject_cargo_no_default_features :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--no-default-features"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_cargo_all_targets :
     admitProvenanceClaim demoPolicy
@@ -1110,7 +1295,9 @@ theorem canary_reject_cargo_all_targets :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--all-targets"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_cargo_target_override :
     admitProvenanceClaim demoPolicy
@@ -1119,7 +1306,9 @@ theorem canary_reject_cargo_target_override :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test", "--target", "x86_64-unknown-none"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none :=
+  replay_rejected ((cargoTest_argv _).trans (forbidden_first (by
+    rw [isAlwaysForbiddenCommandToken, strEq_self, Bool.or_true]; rfl)))
 
 theorem canary_reject_pathway1_unattested_nonvacuity :
     admitProvenanceClaim demoPolicy
@@ -1129,7 +1318,7 @@ theorem canary_reject_pathway1_unattested_nonvacuity :
         .reproduced) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_pathway1_undisclosed_clauses_unchecked :
     admitProvenanceClaim demoPolicy
@@ -1138,7 +1327,7 @@ theorem canary_reject_pathway1_undisclosed_clauses_unchecked :
           clausesUnchecked := [("post", "skipped")] }) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 -- Pathway 1 runner-attested `stateProjection` binding and invalid projection
 -- modes (`shadowWrapper` relabeled as `inCrateView`, `modelViewTrait`, and
@@ -1150,7 +1339,7 @@ theorem canary_reject_shadow_wrapper_relabeled_as_in_crate_view :
         .reproduced) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_model_view_trait_projection :
     admitProvenanceClaim demoPolicy
@@ -1159,7 +1348,7 @@ theorem canary_reject_model_view_trait_projection :
         .reproduced) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .modelViewTrait none)
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 theorem canary_reject_stateright_none_projection :
     admitProvenanceClaim demoPolicy
@@ -1168,7 +1357,7 @@ theorem canary_reject_stateright_none_projection :
         .reproduced) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 -- Pathway 1 cross-spec relabeling: a genuine passing run whose runner-attested
 -- `implSpecDigest` is `implDigest` cannot be relabeled as evidence for a
@@ -1180,7 +1369,7 @@ theorem canary_reject_pathway1_relabeled_impl_spec_replay :
       { mkImplRec "stateright" "anneal-xfv-stateright"
           ["cargo", "test"] .inCrateView none with
         summary := mkSummary 999 .implementation true }
-      999 true = none := rfl
+      999 true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_pathway1_relabeled_impl_spec_digest :
     admitProvenanceClaim demoPolicy
@@ -1188,7 +1377,7 @@ theorem canary_reject_pathway1_relabeled_impl_spec_digest :
       { mkImplRec "stateright" "anneal-xfv-stateright"
           ["cargo", "test"] .inCrateView none with
         summary := mkSummary 999 .implementation true }
-      999 true = none := rfl
+      999 true = none := pathway1_rejected rfl rfl rfl
 
 -- Finite-state `stateright` `.universal` ceiling applies across `modelOnly`
 -- and Pathway 2 (`kernelRefinementReceipt`), not only Pathway 1.
@@ -1198,7 +1387,7 @@ theorem canary_reject_stateright_universal_model_only :
           ["cargo", "test"] .inCrateView none with
         summary := { mkSummary modelDigest .modelOnly true with
           coverage := .universal } }
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 theorem canary_reject_stateright_universal_pathway2_receipt :
     admitProvenanceClaim demoPolicy .none demoStore
@@ -1206,7 +1395,7 @@ theorem canary_reject_stateright_universal_pathway2_receipt :
           ["cargo", "test"] srcList goodReceiptDigest with
         summary := { mkSummary modelDigest .implementation true with
           coverage := .universal } }
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 -- Pathway 1 non-fresh build state (pre-populated `target/` or unverified
 -- dependency caches) fails closed on both `verifiedReplay` and `adapterDigest`.
@@ -1217,7 +1406,7 @@ theorem canary_reject_stale_build_state_replay :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_stale_build_state_digest :
     admitProvenanceClaim demoPolicy
@@ -1226,7 +1415,7 @@ theorem canary_reject_stale_build_state_digest :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 -- Duplicate binary digests in `ProvenancePolicy` fail closed via
 -- `policyWellFormed` (preventing list-order shadowing between adapters).
@@ -1239,7 +1428,7 @@ theorem canary_reject_duplicate_policy_digest :
       (mkDigestProv srBinDigest ["cargo", "test"]) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 -- Pathway 1 mis-declared `trustedComponents` (record under-reports the
 -- runner-attested trust set) fails closed on `verifiedReplay`/`adapterDigest`.
@@ -1251,7 +1440,7 @@ theorem canary_reject_pathway1_misdeclared_trust_replay :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_pathway1_misdeclared_trust_digest :
     admitProvenanceClaim demoPolicy
@@ -1260,7 +1449,7 @@ theorem canary_reject_pathway1_misdeclared_trust_digest :
       demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 -- Pathway 2 receipt binding negative controls: wrong property scope, wrong
 -- `modelSpecDigest`, undisclosed receipt `clausesUnchecked`, and degenerate
@@ -1270,21 +1459,21 @@ theorem canary_reject_receipt_wrong_property_scope :
       [{ goodReceipt with scope := .properties ["OtherInv"] }]
       (mkModelUpRec "tlc" "anneal-evidence-tlc" ["tlc", "P.tla"] srcList
         goodReceiptDigest)
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 theorem canary_reject_receipt_wrong_model_spec_digest :
     admitProvenanceClaim demoPolicy .none
       [{ goodReceipt with modelSpecDigest := 888 }]
       (mkModelUpRec "tlc" "anneal-evidence-tlc" ["tlc", "P.tla"] srcList
         goodReceiptDigest)
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 theorem canary_reject_receipt_undisclosed_clauses :
     admitProvenanceClaim demoPolicy .none
       [{ goodReceipt with clausesUnchecked := [("post", "skipped")] }]
       (mkModelUpRec "tlc" "anneal-evidence-tlc" ["tlc", "P.tla"] srcList
         goodReceiptDigest)
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 theorem canary_reject_receipt_degenerate_same_endpoints :
     admitProvenanceClaim demoPolicy .none
@@ -1294,7 +1483,7 @@ theorem canary_reject_receipt_degenerate_same_endpoints :
       { mkModelUpRec "tlc" "anneal-evidence-tlc" ["tlc", "P.tla"] srcList
           goodReceiptDigest with
         summary := mkSummary implDigest .implementation true }
-      implDigest true = none := rfl
+      implDigest true = none := (rfl)
 
 -- Pathway 1 Kani `.adapterDigest` positive control plus unregistered and
 -- cross-adapter digest negative controls.
@@ -1303,7 +1492,7 @@ theorem canary_accept_kani_adapter_digest :
       (mkDigestProv kaniBinDigest ["cargo", "kani", "--exact"]) demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--exact"] .none none)
-      implDigest true = some .allowlistedAdapter := rfl
+      implDigest true = some .allowlistedAdapter := (rfl)
 
 theorem canary_reject_unregistered_adapter_digest :
     admitProvenanceClaim demoPolicy
@@ -1312,14 +1501,14 @@ theorem canary_reject_unregistered_adapter_digest :
       demoStore
       (mkImplRec "kani" "anneal-evidence-kani"
         ["cargo", "kani", "--exact"] .none none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 theorem canary_reject_cross_adapter_digest :
     admitProvenanceClaim demoPolicy
       (.adapterDigest kaniBinDigest (mkRun ["cargo", "test"])) demoStore
       (mkImplRec "stateright" "anneal-xfv-stateright"
         ["cargo", "test"] .inCrateView none)
-      implDigest true = none := rfl
+      implDigest true = none := pathway1_rejected rfl rfl rfl
 
 end Anneal.Interop.ProvenanceCanaries
 end

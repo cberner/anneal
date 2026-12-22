@@ -1,0 +1,68 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Anneal.XXH3.Neon
+import Anneal.MirWp.V2Memory.Unaligned
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirWp.Unaligned
+open Anneal.XXH3.Neon
+
+namespace NeonMemory
+noncomputable section
+
+/-- Model the two 16-byte reads after reinterpretation as a pair of
+little-endian words. The byte source needs alignment one, the word
+source alignment eight. Both require initialized bytes. -/
+def load (m : MemoryState) (p : MemPlace) (wordSource : Bool) : Option Pair :=
+  match readBytes m p 16 (if wordSource then 3 else 0) with
+  | .ok raw =>
+    match initBytes? raw with
+    | some bs =>
+      match unpack 2 bs with
+      | [lo, hi] => some (lo, hi)
+      | _ => none
+    | none => none
+  | .error _ => none
+
+def store (m : MemoryState) (p : MemPlace) (v : Pair) :=
+  writeBytes m p 3 (plain (pack [v.1, v.2]))
+
+variable {m : MemoryState} {p : MemPlace} {a : Allocation}
+
+theorem load_exact (words : Bool) (bs : List UInt8)
+    (found : findAllocation p.allocId m.allocations = some a)
+    (live : a.live = true) (bounds : isInBounds a p.offset 16 = true)
+    (align : words = true → isAligned a p.offset 3 = true)
+    (init : initBytes? ((a.bytes.drop p.offset).take 16) = some bs) :
+    load m p words = some (BitVec.ofNat 64 (decodeUInt .little (bs.take 8)),
+      BitVec.ofNat 64 (decodeUInt .little ((bs.drop 8).take 8))) := by
+  have aligned : isAligned a p.offset (if words then 3 else 0) = true := by
+    cases words
+    · exact isAligned_zero a _
+    · exact align rfl
+  unfold load
+  rw [readBytes_ok_of_alloc found live bounds aligned]
+  dsimp only
+  rw [init]
+  rfl
+
+/-- The word store changes exactly the selected pair. -/
+theorem store_exact (v : Pair)
+    (found : findAllocation p.allocId m.allocations = some a)
+    (live : a.live = true) (writable : a.mutability = .mut)
+    (bounds : isInBounds a p.offset 16 = true)
+    (align : isAligned a p.offset 3 = true) :
+    store m p v = .ok (written m a p.offset [v.1, v.2]) := by
+  unfold store
+  rw [writeBytes_ok_of_alloc found live writable (by rw [packed_length]; exact bounds) align]
+  unfold written
+  rw [packed_length]
+  rfl
+
+end
+end NeonMemory

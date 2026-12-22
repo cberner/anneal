@@ -23,6 +23,7 @@
 //! Append `--no-std` to check both public dispatchers at the 240-byte
 //! boundary on baseline, AVX2 and AVX-512F builds without CPU probes.
 //!
+//! Append `--neon` to check the five AArch64 transfer and stripe helpers.
 //!
 //! Only the two pinned Rust files are staged. The capture uses the std
 //! feature and one module so body indices remain stable. Check the entire
@@ -154,7 +155,8 @@ fn main() {
     let word = flag.as_deref() == Some(std::ffi::OsStr::new("--word"));
     let scalar_targets = flag.as_deref() == Some(std::ffi::OsStr::new("--scalar-targets"));
     let no_std = flag.as_deref() == Some(std::ffi::OsStr::new("--no-std"));
-    assert!(flag.is_none() || word || scalar_targets || no_std, "unknown mode");
+    let neon = flag.as_deref() == Some(std::ffi::OsStr::new("--neon"));
+    assert!(flag.is_none() || word || scalar_targets || no_std || neon, "unknown mode");
     assert!(args.next().is_none(), "unexpected extra arguments");
     let src = Path::new(&checkout).join("src");
     let tmp = tempfile::tempdir().unwrap();
@@ -346,6 +348,31 @@ fn main() {
     let invoke =
         |target: &str, output: &Path| invoke(target, output).arg("--cfg").arg("feature=\"std\"");
     const ARM_STD: &str = "507a4439b2995cee7e09dd4aa3fbb82040374c925e5897a9635afc499f7f24e4";
+    if neon {
+        let target = "aarch64-unknown-linux-gnu";
+        check_std(&session.rust_sysroot, target, ARM_STD);
+        let mut request = invoke(target, &capture);
+        for op in ["load_bytes", "load_u64s", "store_u64s"] {
+            request = request.arg("--select").arg(format!("xxh3::{op}_neon"));
+        }
+        if neon {
+            for op in ["scramble_accumulators", "accumulate_stripe"] {
+                request = request.arg("--select").arg(format!("xxh3::{op}_neon"));
+            }
+        }
+        run(&request, &dir);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(capture.join("capture.json")).unwrap()).unwrap();
+        assert_eq!(manifest["configuration"]["target"], target);
+        let fingerprint = "b1944a33b48ce2ca37c39d74231c46ee0d350b254e4660e2bc31aae086ef0eb4";
+        fs::write(dir.join("Captured.lean"), pinned(&capture.join("Captured.lean"), fingerprint))
+            .unwrap();
+        compile(&dir, "Captured");
+        compile_imports();
+        proof("NeonTransfer");
+        proof("NeonAdmission");
+        return;
+    }
     if scalar_targets {
         let fingerprint = "c9ccdc8ed51a0bf46954e8d85f4e123096f1c25ec3e7ec8fd0cd8b57a3a1ccf1";
         for (target, name, std_digest) in [
@@ -406,6 +433,7 @@ fn main() {
         "LargeCalls",
         "DispatchSteps",
         "DispatchEntry",
+        "NeonMemory",
         "StripeInputs",
         "WideMemory",
         "WideEntry",

@@ -77,6 +77,53 @@ theorem vector_load_requires_array :
         .error .unsupported :=
   ⟨rfl, rfl, rfl⟩
 
+/-- A three-block wrapper with no explicit pointer cast. Keep the source
+independent of the intrinsic to test mismatches, including equal spans. -/
+@[expose] noncomputable def neonWrapper (op : NeonOp) (m : Mutability)
+    (w : IntWidth) (n : Nat) (extra : List StatementKind := []) : Body :=
+  let elem := MirTy.int w false
+  let array := MirTy.ref m (.array elem n)
+  let slice := MirTy.ref m (.slice elem)
+  let vec := match op with
+    | .loadBytes => MirTy.simd (.int .i8 false) 16 4
+    | _ => MirTy.simd (.int .i64 false) 2 4
+  let store := match op with | .storeWords => true | _ => false
+  let p := if store then 3 else 2
+  let args := if store then [MirTy.unit, array, vec] else [vec, array]
+  let ptr := if Mutability.beq m .mut then CoreCallOp.sliceAsMutPtr elem else .sliceAsPtr elem
+  let moved := fun i => Operand.move ⟨i, []⟩
+  { argumentCount := if store then 2 else 1
+    locals := args ++ [.rawPtr m elem, slice, array] ++ (if store then [vec] else [])
+    basicBlocks := [
+      { statements := [
+          .assign ⟨p + 2, []⟩ (.ref m ⟨1, [.deref]⟩),
+          .assign ⟨p + 1, []⟩ (.cast .unsize (moved (p + 2)) slice)]
+        terminator := .coreCall ptr [moved (p + 1)] ⟨p, []⟩ (some 1) .continue_ },
+      { statements := extra ++ (if store then
+          [.assign ⟨6, []⟩ (.use (.copy ⟨2, []⟩))] else [])
+        terminator := .coreCall (.neon op) (if store then [moved p, moved 6] else [moved p])
+          ⟨0, []⟩ (some 2) .continue_ },
+      { statements := [], terminator := .return_ }] }
+
+/-- Check both the recognizer and its effect on the mixed-pointer refusal. -/
+theorem neon_array_access :
+    let accepts := fun b => singleArrayAccessV2 b = true ∧ bodyMixesRefsAndRawPtrsV2 b = false
+    accepts (neonWrapper .loadBytes .shared .i8 16) ∧
+    accepts (neonWrapper .loadWords .shared .i64 2) ∧
+    accepts (neonWrapper .storeWords .mut .i64 2) :=
+  ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
+
+/-- Reject a competing access via the reference, a different element type
+of the same total size, a short array and a store through a shared borrow. -/
+theorem neon_array_access_rejected :
+    let rejects := fun b => singleArrayAccessV2 b = false ∧ bodyMixesRefsAndRawPtrsV2 b = true
+    rejects (neonWrapper .storeWords .mut .i64 2
+      [.assign ⟨1, [.deref]⟩ (.use (.copy ⟨1, [.deref]⟩))]) ∧
+    rejects (neonWrapper .loadWords .shared .i8 16) ∧
+    rejects (neonWrapper .loadWords .shared .i64 1) ∧
+    rejects (neonWrapper .storeWords .shared .i64 2) :=
+  ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
+
 /-- Keep function pointer encodings out of integer views. -/
 theorem vector_load_symbolic_source :
     let f := MirTy.fnPtr 1

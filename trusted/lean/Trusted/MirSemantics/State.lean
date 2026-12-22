@@ -1197,15 +1197,66 @@ noncomputable def arrayAccessUseV2 (p : Nat) (m : Mutability) (value : MirTy)
       | _ => false
   | _, _ => false
 
+/-- The AArch64 load and store wrappers perform the cast inside stdarch.
+Require the exact reference, array, register and every use of the pointer.
+The span is 16 bytes in all three signatures. -/
+noncomputable def singleNeonArrayAccessV2 (body : Body) : Bool :=
+  match body.locals, body.basicBlocks with
+  | ret :: .ref m (.array (.int w false) n) :: rest, [borrow, access, done] =>
+    let elem := MirTy.int w false
+    let arr := MirTy.array elem n
+    let slice := MirTy.ref m (.slice elem)
+    let vec := MirTy.simd (.int w false) n 4
+    let temps := [MirTy.rawPtr m elem, slice, .ref m arr]
+    let p := body.argumentCount + 1
+    let sigOk := match m with
+      | .shared => Nat.beq body.argumentCount 1 && MirTy.beq ret vec &&
+          MirTy.beqList rest temps
+      | .mut => Nat.beq body.argumentCount 2 && MirTy.beq ret .unit &&
+          MirTy.beqList rest (vec :: (temps ++ [vec]))
+    let init := match arrayAccessStmtsV2 borrow with
+      | [.assign ⟨a, []⟩ (.ref k ⟨1, [.deref]⟩),
+         .assign ⟨b, []⟩ (.cast .unsize (.move ⟨c, []⟩) ty)] =>
+        Nat.beq a (p + 2) && Nat.beq b (p + 1) && Nat.beq c a &&
+          Mutability.beq k m && MirTy.beq ty slice
+      | _ => false
+    let source := match borrow.terminator with
+      | .coreCall op [.move ⟨a, []⟩] ⟨b, []⟩ (some 1) .continue_ =>
+        Nat.beq a (p + 1) && Nat.beq b p &&
+          match op, m with
+          | .sliceAsPtr e, .shared | .sliceAsMutPtr e, .mut => MirTy.beq e elem
+          | _, _ => false
+      | _ => false
+    let transfer := match m, access.terminator with
+      | .shared, .coreCall (.neon op) [.move ⟨a, []⟩] ⟨0, []⟩ (some 2) .continue_ =>
+        Nat.beq a p && (arrayAccessStmtsV2 access).isEmpty &&
+          match op, w, n with
+          | .loadBytes, .i8, 16 | .loadWords, .i64, 2 => true
+          | _, _, _ => false
+      | .mut, .coreCall (.neon .storeWords) [.move ⟨a, []⟩, .move ⟨b, []⟩]
+          ⟨0, []⟩ (some 2) .continue_ =>
+        IntWidth.beq w .i64 && Nat.beq n 2 && Nat.beq a p && Nat.beq b (p + 3) &&
+          match arrayAccessStmtsV2 access with
+          | [.assign ⟨c, []⟩ (.use (.copy ⟨2, []⟩))] => Nat.beq c b
+          | _ => false
+      | _, _ => false
+    sigOk && init && source && transfer &&
+      !(borrow.cleanup || access.cleanup || done.cleanup) &&
+      (arrayAccessStmtsV2 done).isEmpty &&
+      match done.terminator with | .return_ => true | _ => false
+  | _, _ => false
+
 /-- A closed, straight-line fragment for one unaligned access to an
 entire integer array. The array and the transferred integer or integer
 vector have equal byte sizes. Pointee validity, liveness, mutability and
 initialization remain dynamic obligations. Only the reference needs the
 array's alignment. The final access uses alignment one.
 
-The pinned temporary order after the parameters is the cast pointer,
+The four-block form has the following temporaries after the parameters:
+the cast pointer,
 element pointer, slice borrow, array reborrow, then the store value if
-present. No further locals, calls, exits or pointer escapes are admitted. -/
+present. The three-block NEON form omits only the cast pointer and its
+call. No further locals, calls, exits or pointer escapes are admitted. -/
 noncomputable def singleArrayAccessV2 (body : Body) : Bool :=
   match body.locals, body.basicBlocks with
   | ret :: .ref m (.array (.int w s) n) :: rest, [borrow, cast, access, done] =>
@@ -1232,7 +1283,7 @@ noncomputable def singleArrayAccessV2 (body : Body) : Bool :=
       match layoutOfTyV2 arr, layoutOfTyV2 value with
       | some a, some v => Nat.blt 0 a.size && Nat.beq a.size v.size
       | _, _ => false
-  | _, _ => false
+  | _, _ => singleNeonArrayAccessV2 body
 
 /-- Return `true` for prohibited mixing of references and raw pointers.
 

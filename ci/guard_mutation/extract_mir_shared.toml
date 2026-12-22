@@ -31,8 +31,11 @@ target_file = "trusted/rustc-capture/src/mir_shared.rs"
 mode = "capture"
 description = "Reject unmodeled target-feature roots"
 anchor = """
+            (TargetFeatureKind::Enabled, "avx2") => { root.get_or_insert(Avx2); }
             _ => return Err("target-feature entry obligations are unsupported".into()),"""
-replacement = "            _ => root = Some(Avx2),"
+replacement = """
+            (TargetFeatureKind::Enabled, "avx2") => { root.get_or_insert(Avx2); }
+            _ => root = Some(Avx2),"""
 negative_source = """
 #[cfg(not(target_arch = "x86_64"))]
 compile_error!(

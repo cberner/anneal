@@ -809,6 +809,19 @@ pub(crate) fn check_non_null_rvalue<'tcx>(
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L156-L214
 const ADMITTED_CODEGEN_FLAGS: CodegenFnAttrFlags = CodegenFnAttrFlags::COLD;
 
+/// NEON is a baseline feature of this exact target (rust-lang/rust
+/// f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+/// compiler/rustc_target/src/spec/targets/aarch64_unknown_linux_gnu.rs).
+/// For the hard-float ABI rustc requires
+/// `FeatureConstraints { required: &["neon"], incompatible: &[] }`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/target_features.rs#L1228-L1232
+/// Also check the active compiler features, excluding disabled NEON.
+pub(crate) fn neon_baseline(tcx: TyCtxt<'_>) -> bool {
+    tcx.sess.opts.target_triple.to_string() == "aarch64-unknown-linux-gnu"
+        && tcx.sess.opts.cg.target_feature.is_empty()
+        && tcx.sess.target_features.contains(&rustc_span::Symbol::intern("neon"))
+}
+
 /// "Implied target features have already been applied." Classify only
 /// explicit roots. The closed AVX-512F requirement includes AVX2 via
 /// `("avx512f", Stable, &["avx2", "fma", "f16c"])`. Never erase a forced
@@ -834,6 +847,19 @@ pub(crate) fn x86_requirement(
     let attrs = tcx.codegen_fn_attrs(def);
     if attrs.target_features.is_empty() && !attrs.safe_target_features {
         return Ok(build);
+    }
+    if neon_baseline(tcx) {
+        let mut explicit = false;
+        for f in &attrs.target_features {
+            match (f.kind, f.name.as_str()) {
+                (TargetFeatureKind::Implied, _) => {}
+                (TargetFeatureKind::Enabled, "neon") => explicit = true,
+                _ => return Err("target-feature entry obligations are unsupported".into()),
+            }
+        }
+        if explicit {
+            return Ok(None);
+        }
     }
     let mut root = None;
     for f in &attrs.target_features {

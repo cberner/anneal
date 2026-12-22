@@ -1862,6 +1862,112 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
   | .simdGe ty, _ => execSimdLanewiseV2 .ge ty args dstTy
   | _, _ => .error .unsupported
 
+/-- Each NEON arithmetic operation uses exactly two unsigned lanes. Keep
+the intermediate multiply and add in Nat before truncating to the result
+width. Rust source references here and below use rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/stdarch/crates/core_arch/src/arm_shared/neon/generated.rs:
+
+* 29925, 33670: "simd_add(a, vmull_u32(b, c))" and
+  "simd_mul(simd_cast(a), simd_cast(b))".
+* 32103, 56712: "simd_cast(a)" and
+  "simd_cast(simd_shr(a, vdupq_n_u64(N as _)))".
+* 14554 (little endian): "simd_shuffle!(a, b, [N as u32, N as u32 + 1])".
+* 55556, 56569: "static_assert_uimm_bits!(N, 6)" and
+  "static_assert!(N >= 1 && N <= 64)". The latter returns zero at 64.
+* 46362: "transmute(a)" between two 16-byte vectors. -/
+noncomputable def neonPair (narrow : Bool) (lo hi : Nat) : Val :=
+  let lane := fun n =>
+    Val.scalar ⟨if narrow then .i32 else .i64, false,
+      BitVec.ofNat 128 (Nat.mod n (Nat.pow 2 (if narrow then 32 else 64)))⟩
+  .array [lane lo, lane hi]
+
+/-- Validate input and output register layouts before computing the value. -/
+noncomputable def execNeonValueV2 (op : NeonOp) (args : List (MirTy × Val))
+    (dst : MirTy) : Except FaultKind Val :=
+  let bytes := MirTy.simd (.int .i8 false) 16 4
+  let words := MirTy.simd (.int .i64 false) 2 4
+  let halves := MirTy.simd (.int .i32 false) 2 3
+  if !args.all (fun a => checkValV2 a.2 a.1) then .error .unsupported
+  else
+    match op, args with
+    | .reinterpret, [(t, v)] =>
+      if !MirTy.beq t bytes || !MirTy.beq dst words then .error .unsupported
+      else
+        match encodeValV2 profileV2TargetEndian bytes v with
+        | .error k => .error k
+        | .ok bs =>
+          match decodeValV2 profileV2TargetEndian words bs with
+          | .ok (some r) => .ok r
+          | _ => .error .unsupported
+    | .extract n, [(a, .array [x, y]), (b, .array [z, _])] =>
+      if MirTy.beq a words && MirTy.beq b words && MirTy.beq dst words &&
+          Nat.blt n 2 then
+        .ok (.array (if Nat.beq n 0 then [x, y] else [y, z]))
+      else .error .unsupported
+    | .mulLong, [(a, .array [.scalar x, .scalar y]),
+        (b, .array [.scalar u, .scalar v])] =>
+      if MirTy.beq a halves && MirTy.beq b halves && MirTy.beq dst words then
+        .ok (neonPair false (x.bits.toNat * u.bits.toNat) (y.bits.toNat * v.bits.toNat))
+      else .error .unsupported
+    | .mulAddLong, [(t, .array [.scalar lo, .scalar hi]),
+        (a, .array [.scalar x, .scalar y]), (b, .array [.scalar u, .scalar v])] =>
+      if MirTy.beq t words && MirTy.beq a halves && MirTy.beq b halves &&
+          MirTy.beq dst words then
+        .ok (neonPair false (lo.bits.toNat + x.bits.toNat * u.bits.toNat)
+          (hi.bits.toNat + y.bits.toNat * v.bits.toNat))
+      else .error .unsupported
+    | op, [(t, .array [.scalar x, .scalar y])] =>
+      if !MirTy.beq t words then .error .unsupported
+      else
+        let a := x.bits.toNat
+        let b := y.bits.toNat
+        match op with
+        | .narrow =>
+          if MirTy.beq dst halves then .ok (neonPair true a b)
+          else .error .unsupported
+        | .shiftLeft n =>
+          if MirTy.beq dst words && Nat.blt n 64 then
+            .ok (neonPair false (Nat.shiftLeft a n) (Nat.shiftLeft b n))
+          else .error .unsupported
+        | .shiftRight n =>
+          if MirTy.beq dst words && Nat.blt 0 n && Nat.ble n 64 then
+            .ok (neonPair false (Nat.shiftRight a n) (Nat.shiftRight b n))
+          else .error .unsupported
+        | .shiftNarrow n =>
+          if MirTy.beq dst halves && Nat.blt 0 n && Nat.ble n 32 then
+            .ok (neonPair true (Nat.shiftRight a n) (Nat.shiftRight b n))
+          else .error .unsupported
+        | _ => .error .unsupported
+    | _, _ => .error .unsupported
+
+/-- The pinned AArch64 definitions use "crate::ptr::read_unaligned(ptr.cast())"
+and "crate::ptr::write_unaligned(ptr.cast(), a)" at lines 10097, 10163 and
+24878 of library/stdarch/crates/core_arch/src/aarch64/neon/generated.rs
+(rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1). These thin casts
+preserve the offset and provenance. Reuse the existing unaligned contracts
+and their single-array restriction on marked bytes. -/
+noncomputable def execNeonV2 (body : Option Body) (m : MemoryState)
+    (op : NeonOp) (args : List (MirTy × Val)) (dst : MirTy) : CoreCallOutcome :=
+  let words := MirTy.simd (.int .i64 false) 2 4
+  let read := fun (t : MirTy) (p : PtrVal) =>
+    match execCoreCallOp m (.ptrReadUnaligned .shared t)
+        [(.rawPtr .shared t, .ptr p)] dst body with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => CoreCallOutcome.fault k
+  match op, args with
+  | .loadBytes, [(.rawPtr .shared (.int .i8 false), .ptr p)] =>
+    read (.simd (.int .i8 false) 16 4) p
+  | .loadWords, [(.rawPtr .shared (.int .i64 false), .ptr p)] =>
+    read words p
+  | .storeWords, [(.rawPtr .mut (.int .i64 false), .ptr p), x] =>
+    execCoreContractOpOutcome m (.ptrWriteUnaligned words)
+      [(.rawPtr .mut words, .ptr p), x] dst
+  | _, _ =>
+    match execNeonValueV2 op args dst with
+    | .ok v => .ok v m
+    | .error k => .fault k
+
 /-- Execute any `CoreCallOp` in Profile v2, threading updated `MemoryState`
 for memory-mutating core contracts (`CoreContracts`) while delegating
 slice, raw-pointer, integer byte-conversion, lossless integer `From`,
@@ -1876,6 +1982,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     CoreCallOutcome :=
   match op with
+  | .neon n => execNeonV2 none m n args dstTy
   | .sliceLen | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
@@ -2124,6 +2231,7 @@ noncomputable def execCoreCallOpInBodyOutcome (body : Body) (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     CoreCallOutcome :=
   match op with
+  | .neon n => execNeonV2 (some body) m n args dstTy
   | .ptrReadUnaligned _ _ =>
     match execCoreCallOp m op args dstTy (some body) with
     | .ok v => .ok v m

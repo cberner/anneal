@@ -358,6 +358,51 @@ theorem x86_nested_zip_projections :
     read moved false [.field 0 pair] = .error .undefined :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Check high-half truncation, lane selection, wrapping and the shift
+boundary against the actual NEON executor. -/
+theorem neon_pair_arithmetic :
+    let w := MirTy.simd (.int .i64 false) 2 4
+    let h := MirTy.simd (.int .i32 false) 2 3
+    let a := neonPair false 0x100000003 0x200000004
+    let b := neonPair true 0xffffffff 3
+    let c := neonPair true 2 5
+    let d := neonPair false 0xffffffffffffffff 1
+    execNeonValueV2 .narrow [(w, a)] h = .ok (neonPair true 3 4) ∧
+    execNeonValueV2 (.shiftNarrow 32) [(w, a)] h = .ok (neonPair true 1 2) ∧
+    execNeonValueV2 (.extract 1) [(w, a), (w, d)] w =
+      .ok (neonPair false 0x200000004 0xffffffffffffffff) ∧
+    execNeonValueV2 (.shiftRight 64) [(w, d)] w = .ok (neonPair false 0 0) ∧
+    execNeonValueV2 (.shiftLeft 63) [(w, d)] w =
+      .ok (neonPair false 0x8000000000000000 0x8000000000000000) ∧
+    execNeonValueV2 .mulLong [(h, b), (h, c)] w =
+      .ok (neonPair false 0x1fffffffe 15) ∧
+    execNeonValueV2 .mulAddLong [(w, d), (h, b), (h, c)] w =
+      .ok (neonPair false 0x1fffffffd 16) ∧
+    execNeonValueV2 (.shiftNarrow 33) [(w, a)] h = .error .unsupported ∧
+    execNeonValueV2 (.extract 2) [(w, a), (w, d)] w = .error .unsupported ∧
+    execNeonValueV2 .mulLong [(h, b), (w, d)] w = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Test the raw-pointer signatures independently of the slice wrappers.
+An unaligned access must fit fully and stores need write permission. -/
+theorem neon_unaligned_access :
+    let p := Val.ptr ⟨some 1, 1, .isize⟩
+    let w := MirTy.simd (.int .i64 false) 2 4
+    let u := MirTy.int .i64 false
+    let m := vectorMem 17 .mut
+    let z := neonPair false 0 0
+    execCoreCallWithMemOutcome m (.neon .loadWords)
+      [(.rawPtr .shared u, p)] w = .ok z m ∧
+    execCoreCallWithMemOutcome m (.neon .storeWords)
+      [(.rawPtr .mut u, p), (w, z)] .unit = .ok .unit m ∧
+    execCoreCallWithMemOutcome (vectorMem 16 .shared) (.neon .loadWords)
+      [(.rawPtr .shared u, p)] w = .fault .undefined ∧
+    execCoreCallWithMemOutcome (vectorMem 17 .shared) (.neon .storeWords)
+      [(.rawPtr .mut u, p), (w, z)] .unit = .fault .undefined ∧
+    execCoreCallWithMemOutcome m (.neon .loadBytes)
+      [(.rawPtr .shared u, p)] w = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 end Anneal.Simd.Canaries
 
 end

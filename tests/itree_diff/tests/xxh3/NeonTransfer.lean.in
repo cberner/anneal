@@ -1,0 +1,421 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+module
+prelude
+public import Captured
+public import Anneal.MirWp.V2Memory.UnalignedTransfer
+
+public section
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp
+open Anneal.MirWp.Unaligned Anneal.MirWp.LeBytesBridge Captured
+
+namespace NeonTransfer
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 6000000
+
+theorem bytes_admitted : BodyStaticAdmittedV2 program body_0 = true := by rfl
+theorem words_admitted : BodyStaticAdmittedV2 program body_1 = true := by rfl
+theorem store_admitted : BodyStaticAdmittedV2 program body_2 = true := by rfl
+
+/-- Unsigned lanes starting at the low address of the input span. -/
+@[expose] def lanes (w : IntWidth) : Nat → List UInt8 → List Val
+  | 0, _ => []
+  | n + 1, bs =>
+    .scalar ⟨w, false, BitVec.ofNat 128 (decodeUInt .little (bs.take w.byteSize))⟩ ::
+      lanes w n (bs.drop w.byteSize)
+
+private theorem decode_lanes (w : IntWidth) :
+    ∀ (n : Nat) {bytes : List AllocByte} {bs : List UInt8},
+      initBytes? bytes = some bs → bs.length = n * w.byteSize →
+      decodeFixedChunks w.byteSize (decodeSimdLaneV2 .little (.int w false))
+        n bytes = .ok (some (lanes w n bs)) ∧
+      (lanes w n bs).length = n ∧
+      checkValUniformV2 (checkSimdLaneVal (.int w false)) (lanes w n bs) = true
+  | 0, [], _, _, _ => ⟨rfl, rfl, rfl⟩
+  | 0, _ :: _, _, hi, h => by
+    rw [initBytes?_length hi, Nat.zero_mul] at h
+    cases h
+  | n + 1, _, bs, hi, h => by
+    rw [Nat.succ_mul] at h
+    have ht : (bs.take w.byteSize).length = w.byteSize :=
+      list_drop_take_len 0 _ bs (by rw [Nat.zero_add, h]; exact Nat.le_add_left _ _)
+    have hd : (bs.drop w.byteSize).length = n * w.byteSize := by
+      rw [drop_length, h, Nat.add_sub_cancel]
+    let ⟨hit, hid⟩ := init_split w.byteSize hi
+    let ⟨hDec, hLen, hVal⟩ := decode_lanes w n hid hd
+    have hLt : decodeUInt .little (bs.take w.byteSize) < intWidthModulus w := by
+      have hl := decodeUInt_lt .little (bs.take w.byteSize)
+      rw [ht] at hl
+      cases w <;> exact hl
+    have hLane := checkVal_scalar_of_toNat_lt (w := w) (s := false)
+      (x := BitVec.ofNat 128 (decodeUInt .little (bs.take w.byteSize)))
+      (by rw [toNat_bvOfNat_128 (Nat.lt_of_lt_of_le hLt
+        (intWidthModulus_le_2_128 w))]; exact hLt)
+    refine ⟨?_, congrArg Nat.succ hLen, ?_⟩
+    · unfold decodeFixedChunks
+      rw [hDec]
+      dsimp only [decodeSimdLaneV2]
+      rw [← initBytes?_length hit, ht, ite_bool_false (by
+        change (!Nat.beq w.byteSize w.byteSize) = false
+        rw [nat_beq_refl]
+        rfl), hit]
+      dsimp only [evalConstLitV2, SimdElemTy.toMirTy, evalConstLit]
+      rw [truncateBits_ofNat_of_lt _ hLt,
+        ite_bool_false (bv128_bne_self_eq_false _)]
+      rfl
+    · dsimp only [lanes, checkValUniformV2, checkSimdLaneVal]
+      rw [hLane, hVal]
+      rfl
+
+private theorem decode_load {w : IntWidth} {k : Nat}
+    {bytes : List AllocByte} {bs : List UInt8}
+    (h : simdAdmitted (.int w false) k 4 = true)
+    (hi : initBytes? bytes = some bs) (hLen : bs.length = k * w.byteSize) :
+    let value := Val.array (lanes w k bs)
+    let ty := MirTy.simd (.int w false) k 4
+    decodeValV2 .little ty bytes = .ok (some value) ∧ checkValV2 value ty = true := by
+  let ⟨hd, hl, hv⟩ := decode_lanes w k hi hLen
+  constructor
+  · dsimp only [decodeValV2]
+    rw [← initBytes?_length hi, hLen, h, ite_bool_false (by
+      change (!true || !Nat.beq (k * w.byteSize) (k * w.byteSize)) = false
+      rw [nat_beq_refl]
+      rfl), show (SimdElemTy.int w false).byteSize = w.byteSize from rfl, hd]
+  · dsimp only [checkValV2]
+    rw [h, hl, nat_beq_refl, hv]
+    rfl
+
+private def reader (name : String) (w : IntWidth) (k : Nat) (op : NeonOp) : Body :=
+  let elem := MirTy.int w false
+  let array := MirTy.ref .shared (.array elem k)
+  let slice := MirTy.ref .shared (.slice elem)
+  let moved := fun i => Operand.move ⟨i, []⟩
+  { argumentCount := 1
+    identity := name
+    locals := [.simd (.int w false) k 4, array, .rawPtr .shared elem, slice, array]
+    basicBlocks := [
+      { statements := [
+          .storageLive 2, .storageLive 3, .storageLive 4,
+          .assign ⟨4, []⟩ (.ref .shared ⟨1, [.deref]⟩),
+          .assign ⟨3, []⟩ (.cast .unsize (moved 4) slice), .storageDead 4]
+        terminator := .coreCall (.sliceAsPtr elem) [moved 3] ⟨2, []⟩ (some 1) .continue_ },
+      { statements := [.storageDead 3]
+        terminator := .coreCall (.neon op) [moved 2] ⟨0, []⟩ (some 2) .continue_ },
+      { statements := [.storageDead 2], terminator := .return_ }] }
+
+private theorem read_run {p : Program} {cm : CallerMemory} {name : String}
+    {w : IntWidth} {k aid : Nat} {op : NeonOp} {off : UInt64} {vs : List Val}
+    (hBody : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some
+      (reader name w k op))
+    (hLen : Nat.blt k (Nat.pow 2 64) = true)
+    (hRef : refValidInMem (entryMemoryWithCaller cm) .shared
+      (.array (.int w false) k) (.ptr ⟨some aid, off, .isize⟩) = .ok ())
+    (hSlice : refValidInMem (entryMemoryWithCaller cm) .shared
+      (.slice (.int w false))
+      (.slicePtr ⟨some aid, off, .isize⟩ (UInt64.ofNat k)) = .ok ())
+    (hCall : execCoreCallOpInBodyOutcome (reader name w k op)
+        (entryMemoryWithCaller cm) (.neon op)
+        [(.rawPtr .shared (.int w false), .ptr ⟨some aid, off, .isize⟩)]
+        (.simd (.int w false) k 4) = .ok (.array vs) (entryMemoryWithCaller cm))
+    (hv : checkValV2 (.array vs) (.simd (.int w false) k 4) = true)
+    (hValid : ValidEntryArgsV2 (reader name w k op)
+      ⟨[.ptr ⟨some aid, off, .isize⟩], cm⟩)
+    (hAdm : BodyStaticAdmittedV2 p (reader name w k op) = true) :
+    Result p ⟨[.ptr ⟨some aid, off, .isize⟩], cm⟩ (.returned ⟨.array vs, cm⟩) := by
+  refine result_of_run (initStateV2_ok_of_admitted hBody hAdm hValid) ?_
+  intro safety
+  change SafeRunsV2 p safety _ (stateV2 (frameV2 p.entryDefId 0 0
+    [.immediate none, .immediate (some (.ptr ⟨some aid, off, .isize⟩)),
+     .dead, .dead, .dead]) cm (entryMemoryWithCaller cm))
+  refine safeRunsV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl hRef) rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
+    (unsize hLen hRef hSlice rfl) rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+    rfl (slice_ptr rfl hSlice) rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_coreCall_inBody_ok hBody rfl rfl rfl rfl rfl rfl
+    rfl hCall (writePlaceV2_immediate_ok hv rfl rfl) (by cases op <;> rfl)) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  exact safeRunsV2_done (evalStepV2_return_entry_ok hValid.1 hBody
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) rfl
+
+/-- A valid query for this reader returns exactly the initialized input
+bytes in little-endian lanes, without changing any caller memory. -/
+@[expose] def Reads (id : Nat) (body : Body) (w : IntWidth) (k : Nat) : Prop :=
+  ∀ q, ValidEntryArgsV2 body q →
+    ∃ (aid : Nat) (off : UInt64) (alloc : Allocation) (bs : List UInt8),
+      q.args = [.ptr ⟨some aid, off, .isize⟩] ∧
+      findAllocation aid q.callerMem.allocations = some alloc ∧
+      initBytes? ((alloc.bytes.drop off.toNat).take 16) = some bs ∧
+      bs.length = 16 ∧
+      Result (entryProgForBody program id) q
+        (.returned ⟨.array (lanes w k bs), q.callerMem⟩)
+
+private inductive ReaderShape : IntWidth → Nat → NeonOp → Prop where
+  | bytes : ReaderShape .i8 16 .loadBytes
+  | words : ReaderShape .i64 2 .loadWords
+
+private theorem read_op {name : String} {w : IntWidth} {k : Nat} {op : NeonOp}
+    {cm : CallerMemory} {aid : Nat} {off : UInt64} {bs : List UInt8} {bytes : List AllocByte}
+    (shape : ReaderShape w k op)
+    (hRead : readBytes (entryMemoryWithCaller cm) ⟨aid, off.toNat⟩ (2 * 8) 0 = .ok bytes)
+    (hDec : decodeValV2 .little (.simd (.int w false) k 4) bytes =
+      .ok (some (.array (lanes w k bs)))) :
+    execCoreCallOpInBodyOutcome (reader name w k op) (entryMemoryWithCaller cm) (.neon op)
+      [(.rawPtr .shared (.int w false), .ptr ⟨some aid, off, .isize⟩)] (.simd (.int w false) k 4) =
+      .ok (.array (lanes w k bs)) (entryMemoryWithCaller cm) := by
+  have hRaw :
+      let ty := MirTy.simd (.int w false) k 4
+      execCoreCallOp (entryMemoryWithCaller cm) (.ptrReadUnaligned .shared ty)
+        [(.rawPtr .shared ty, .ptr ⟨some aid, off, .isize⟩)] ty
+        (some (reader name w k op)) = .ok (.array (lanes w k bs)) := by
+    let ty := MirTy.simd (.int w false) k 4
+    have hSup : isSupportedV2PointeeTy ty = true := by
+      cases shape <;> rfl
+    have hLay : layoutOfTyV2 ty = some ⟨2 * 8, 4⟩ := by
+      cases shape <;> rfl
+    have hAccess : singleArrayAccessV2 (reader name w k op) = true := by
+      cases shape <;> rfl
+    dsimp only [execCoreCallOp]
+    unfold ty at hSup hLay
+    rw [mirTy_beq_refl, hSup, hLay]
+    dsimp only
+    rw [show Nat.beq (2 * 8) 0 = false from rfl, hRead]
+    change (if anyByteHasProv bytes && !singleArrayAccessV2 (reader name w k op)
+        then Except.error FaultKind.unsupported
+        else match decodeValV2 .little (.simd (.int w false) k 4) bytes with
+        | .ok (some v) => .ok v
+        | .ok none => .error .undefined
+        | .error err => .error err) = _
+    rw [ite_bool_false (by rw [hAccess]; cases anyByteHasProv bytes <;> rfl), hDec]
+  dsimp only at hRaw
+  cases shape <;>
+    dsimp only [execCoreCallOpInBodyOutcome, execNeonV2] <;> rw [hRaw]
+
+private theorem read_body {name : String} {w : IntWidth} {k id : Nat} {op : NeonOp}
+    (hBody : Trusted.MirSemantics.getElem? program.bodies id = some (reader name w k op))
+    (hAdm : BodyStaticAdmittedV2 (entryProgForBody program id) (reader name w k op) = true)
+    (shape : ReaderShape w k op) :
+    Reads id (reader name w k op) w k := by
+  intro q hValid
+  cases q
+  rename_i args cm
+  have hs : simdAdmitted (.int w false) k 4 = true := by
+    cases shape <;> rfl
+  have hLen : Nat.blt k (Nat.pow 2 64) = true := by
+    cases shape <;> rfl
+  have hSize : k * (intLayout w).size = 2 * 8 := by
+    cases shape <;> rfl
+  let ⟨aid, off, rest, alloc, hv, hr, hf, hl, hb, _, hi, hRef, hSlice⟩ :=
+    arguments (req := .shared) (other := []) (a := 4) rfl hLen hSize rfl hValid
+  rw [checkArgsMatchV2_nil_iff.mp hr] at hv
+  let ⟨bs, hBytes⟩ := payload_of_init _ hi
+  have hBs : bs.length = 16 := (initBytes?_length hBytes).trans
+    (list_drop_take_len _ _ _ (Nat.le_of_ble_eq_true hb))
+  refine ⟨aid, off, alloc, bs, hv, hf, hBytes, hBs, ?_⟩
+  rw [hv] at hValid
+  rw [hv]
+  have hSize' : k * w.byteSize = 16 := by
+    cases shape <;> rfl
+  let ⟨hDec, hVal⟩ := decode_load hs hBytes (hBs.trans hSize'.symm)
+  refine read_run hBody hLen hRef hSlice ?_ hVal hValid hAdm
+  have hRead := readBytes_ok_of_alloc (m := entryMemoryWithCaller cm)
+    (place := ⟨aid, off.toNat⟩) hf hl hb (isAligned_zero alloc _)
+  exact read_op shape hRead hDec
+
+theorem read_bytes : Reads 0 body_0 .i8 16 :=
+  read_body (name := body_0.identity) (op := .loadBytes)
+    rfl bytes_admitted .bytes
+
+theorem read_words : Reads 1 body_1 .i64 2 :=
+  read_body (name := body_1.identity) (op := .loadWords)
+    rfl words_admitted .words
+
+@[expose] def wordLane (x : BitVec 64) : Val :=
+  .scalar ⟨.i64, false, bvZeroExtend 128 x⟩
+
+@[expose] def pair (x y : BitVec 64) : Val := .array [wordLane x, wordLane y]
+
+private theorem word_ok (x : BitVec 64) :
+    checkSimdLaneVal (.int .i64 false) (wordLane x) = true := by
+  apply checkVal_scalar_of_toNat_lt
+  rw [bvZeroExtend_128_toNat]
+  exact x.isLt
+
+private theorem word_of_valid {v : Val}
+    (h : checkSimdLaneVal (.int .i64 false) v = true) :
+    ∃ x : BitVec 64, v = wordLane x := by
+  cases v with
+  | scalar sv =>
+    let ⟨bits, hv, ht⟩ :=
+      (checkVal_int_iff (w := .i64) (s := false) (v := .scalar sv)).mp h
+    have hBits : BitVec.ofNat 128 bits.toNat = bits :=
+      bitVec_eq_of_toNat_eq (Nat.mod_eq_of_lt bits.isLt)
+    refine ⟨BitVec.ofNat 64 bits.toNat, ?_⟩
+    unfold wordLane
+    rw [← truncateBits_i64_ofNat, hBits, ht, hv]
+  | _ => cases h
+
+private abbrev words := MirTy.simd (.int .i64 false) 2 4
+
+private theorem pair_of_valid {v : Val} (h : checkValV2 v words = true) :
+    ∃ x y, v = pair x y := by
+  cases v with
+  | array vs =>
+    dsimp only [words, checkValV2] at h
+    have hLen := Nat.eq_of_beq_eq_true (bool_and_right (bool_and_left h))
+    have hVals := bool_and_right h
+    match vs with
+    | [a, b] =>
+      let ⟨x, hx⟩ := word_of_valid (bool_and_left hVals)
+      let ⟨y, hy⟩ := word_of_valid (bool_and_left (bool_and_right hVals))
+      exact ⟨x, y, by rw [hx, hy]; rfl⟩
+    | [] | [_] | _ :: _ :: _ :: _ => cases hLen
+  | optionVal o => cases o <;> cases h
+  | boxPtr _ l => cases l <;> cases h
+  | _ => cases h
+
+private theorem pair_ok (x y : BitVec 64) : checkValV2 (pair x y) words = true := by
+  dsimp only [pair, words, checkValV2, checkValUniformV2]
+  rw [word_ok x, word_ok y]
+  rfl
+
+private theorem encode_word (x : BitVec 64) :
+    encodeSimdLaneV2 .little (.int .i64 false) (wordLane x) =
+      .ok (plain (encodeUInt .little 8 x.toNat)) := by
+  have hv := word_ok x
+  unfold wordLane at hv
+  dsimp only [wordLane, encodeSimdLaneV2]
+  rw [ite_bool_true hv, bvZeroExtend_128_toNat]
+  rfl
+
+private theorem encode_pair (x y : BitVec 64) :
+    encodeValV2 .little words (pair x y) = .ok (plain (pack [x, y])) := by
+  change (if !checkValV2 (pair x y) words then Except.error FaultKind.unsupported
+    else if !simdAdmitted (.int .i64 false) 2 4 ||
+        !Nat.beq [wordLane x, wordLane y].length 2 then
+      .error .unsupported
+    else encodeValListWith (encodeSimdLaneV2 .little (.int .i64 false))
+      [wordLane x, wordLane y]) = _
+  rw [pair_ok]
+  unfold encodeValListWith pack
+  rw [encode_word x, plain_append]
+  unfold encodeValListWith pack
+  rw [encode_word y, plain_append]
+  rfl
+
+private theorem write_pair {m : MemoryState} {aid : Nat} {off : UInt64}
+    {alloc : Allocation} (x y : BitVec 64)
+    (hf : findAllocation aid m.allocations = some alloc)
+    (hl : alloc.live = true) (hm : alloc.mutability = .mut)
+    (hb : isInBounds alloc off.toNat 16 = true) :
+    execCoreContractOpInfallible m (.ptrWriteUnaligned words)
+      [(.rawPtr .mut words, .ptr ⟨some aid, off, .isize⟩), (words, pair x y)]
+      .unit = .ok (.unit, written m alloc off.toNat [x, y]) := by
+  have hWrite := writeBytes_nonempty_ok_of_alloc (m := m)
+    (place := ⟨aid, off.toNat⟩) (bytes := plain (pack [x, y]))
+    (by rw [packed_length]; rfl) hf hl hm
+    (by rw [packed_length]; exact hb) (isAligned_zero alloc _)
+  dsimp only [execCoreContractOpInfallible]
+  rw [mirTy_beq_refl, show isSupportedV2PointeeTy words = true by rfl,
+    show layoutOfTyV2 words = some ⟨16, 4⟩ by rfl, pair_ok]
+  dsimp only [profileV2TargetEndian]
+  rw [encode_pair]
+  dsimp only
+  rw [hWrite]
+  unfold written
+  rw [packed_length]
+  rfl
+
+private theorem write_run {cm : CallerMemory} {aid : Nat} {off : UInt64}
+    {x y : BitVec 64} {alloc : Allocation}
+    (hRef : refValidInMem (entryMemoryWithCaller cm) .mut
+      (.array (.int .i64 false) 2) (.ptr ⟨some aid, off, .isize⟩) = .ok ())
+    (hSlice : refValidInMem (entryMemoryWithCaller cm) .mut
+      (.slice (.int .i64 false))
+      (.slicePtr ⟨some aid, off, .isize⟩ (UInt64.ofNat 2)) = .ok ())
+    (hCall : execCoreCallOpInBodyOutcome body_2 (entryMemoryWithCaller cm)
+      (.neon .storeWords)
+      [(.rawPtr .mut (.int .i64 false), .ptr ⟨some aid, off, .isize⟩), (words, pair x y)]
+      .unit = .ok .unit (written (entryMemoryWithCaller cm) alloc off.toNat [x, y]))
+    (hValid : ValidEntryArgsV2 body_2
+      ⟨[.ptr ⟨some aid, off, .isize⟩, pair x y], cm⟩) :
+    let q : Query := ⟨[.ptr ⟨some aid, off, .isize⟩, pair x y], cm⟩
+    Result (entryProgForBody program 2) q (.returned ⟨.unit, extractCallerMemory cm
+        (written (entryMemoryWithCaller cm) alloc off.toNat [x, y])⟩) := by
+  intro q
+  let p := entryProgForBody program 2
+  have hBody : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body_2 := rfl
+  refine result_of_run (initStateV2_ok_of_admitted hBody store_admitted hValid) ?_
+  intro safety
+  change SafeRunsV2 p safety _ (stateV2 (frameV2 p.entryDefId 0 0
+    [.immediate (some .unit), .immediate (some (.ptr ⟨some aid, off, .isize⟩)),
+     .immediate (some (pair x y)), .dead, .dead, .dead, .dead])
+      cm (entryMemoryWithCaller cm))
+  refine safeRunsV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl hRef) rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
+    (unsize rfl hRef hSlice rfl) rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+    rfl (slice_ptr rfl hSlice) rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
+    (evalRvalueV2_use_copy_ok rfl rfl rfl)
+    (writePlaceDestV2_immediate_ok (pair_ok x y) rfl rfl)) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_coreCall_inBody_ok hBody rfl rfl rfl rfl rfl rfl
+    rfl hCall rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_done (evalStepV2_return_ok hBody
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  rw [extractReturnMemoryV2_of_sub _
+    (mem_replaceAllocation_ids (fun _ hb => mem_allocIdsOf hb))]
+
+/-- Every valid word pair overwrites exactly the addressed sixteen bytes. -/
+theorem write_words (q : Query) (hValid : ValidEntryArgsV2 body_2 q) :
+    ∃ (aid : Nat) (off : UInt64) (alloc : Allocation) (x y : BitVec 64),
+      q.args = [.ptr ⟨some aid, off, .isize⟩, pair x y] ∧
+      findAllocation aid q.callerMem.allocations = some alloc ∧
+      Result (entryProgForBody program 2) q
+        (.returned ⟨.unit, extractCallerMemory q.callerMem
+          (written (entryMemoryWithCaller q.callerMem) alloc off.toNat [x, y])⟩) := by
+  cases q with
+  | mk args cm =>
+    let ⟨aid, off, rest, alloc, hv, hr, hf, hl, hb, hm, _, hRef, hs⟩ :=
+      arguments (req := .mut) (other := [words]) (n := 2) (a := 4) (k := 2) (w := .i64)
+        rfl rfl rfl rfl hValid
+    let ⟨v, hRest, hValue⟩ := checkArgsMatchV2_singleton_inv hr
+    let ⟨x, y, hx⟩ := pair_of_valid hValue
+    rw [hRest, hx] at hv
+    refine ⟨aid, off, alloc, x, y, hv, hf, ?_⟩
+    rw [hv] at hValid
+    rw [hv]
+    refine write_run hRef hs ?_ hValid
+    have hw := write_pair (off := off) x y hf hl (hm rfl) hb
+    dsimp only [execCoreCallOpInBodyOutcome, execNeonV2, execCoreContractOpOutcome]
+    rw [hw]
+    rfl
+
+end
+end NeonTransfer
+
+end

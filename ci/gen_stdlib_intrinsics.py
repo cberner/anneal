@@ -61,7 +61,7 @@ VALID_CATEGORIES = frozenset({
     "panic_intrinsic",
 })
 VALID_RUST_STYLES = frozenset({"unit", "tuple", "struct"})
-VALID_PARAM_KINDS = frozenset({"ty", "mutability", "int_ty", "bool", "nat"})
+VALID_PARAM_KINDS = frozenset({"ty", "mutability", "int_ty", "bool", "nat", "neon_op"})
 
 ALLOWED_ENTRY_KEYS = frozenset({
     "id",
@@ -452,6 +452,8 @@ def render_lean_ctor(spec: IntrinsicSpec) -> str:
             parts.append("(width : IntWidth) (signed : Bool)")
         elif p.kind == "bool":
             parts.append(f"({_snake_to_camel(p.name)} : Bool)")
+        elif p.kind == "neon_op":
+            parts.append(f"({_snake_to_camel(p.name)} : NeonOp)")
         elif p.kind == "nat":
             parts.append(f"({_snake_to_camel(p.name)} : Nat)")
     return f"  | {spec.lean_ctor} " + " ".join(parts)
@@ -464,6 +466,7 @@ def _rust_type_for(kind: str) -> str:
         "int_ty": "IntTy",
         "bool": "bool",
         "nat": "usize",
+        "neon_op": "NeonOp",
     }[kind]
 
 
@@ -529,6 +532,9 @@ def render_lean_emitter_arm(spec: IntrinsicSpec) -> str:
             fmt_tokens.append("Trusted.MirAst.IntWidth.{} {}")
             fmt_args.append(f"{b}.width.lean_name()")
             fmt_args.append(f"{b}.signed")
+        elif p.kind == "neon_op":
+            fmt_tokens.append("{}")
+            fmt_args.append(f"{b}.lean_expr()")
         elif p.kind in ("bool", "nat"):
             fmt_tokens.append(f"{{{b}}}")
     fmt_str = "(" + " ".join(fmt_tokens) + ")"

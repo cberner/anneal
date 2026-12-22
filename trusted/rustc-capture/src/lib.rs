@@ -970,6 +970,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn target_and_feature_rejections_precede_input_resolution() {
+        let base = [
+            "anneal-rustc-capture capture",
+            "--crate-root=missing.rs",
+            "--crate-name=demo",
+            "--scope=crate",
+            "--out-dir=out",
+            "--source-file=missing.rs",
+        ];
+        let reject = |opts: &[&str], message: &str| {
+            let args = Args::try_parse_from(base.into_iter().chain(opts.iter().copied())).unwrap();
+            let failure = run(args).unwrap_err();
+            assert_eq!(failure.status, "unsupported");
+            assert_eq!(failure.diagnostics, [message]);
+        };
+        assert!(supported_target("x86_64-unknown-linux-gnu"));
+        assert!(supported_target("aarch64-unknown-linux-gnu"));
+        reject(
+            &["--target=riscv64gc-unknown-linux-gnu"],
+            "capture supports only x86_64-unknown-linux-gnu and aarch64-unknown-linux-gnu",
+        );
+        for feature in ["--target-feature=avx2", "--target-feature=avx512f"] {
+            reject(
+                &["--target=aarch64-unknown-linux-gnu", feature],
+                "x86 target features require x86_64-unknown-linux-gnu",
+            );
+        }
+        assert!(
+            Args::try_parse_from(
+                base.into_iter()
+                    .chain(["--target=x86_64-unknown-linux-gnu", "--target-feature=aes"])
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn parse_env_binding_validates_syntax_and_nul_bytes() {
         assert_eq!(
             parse_env_binding("CARGO_PKG_VERSION=0.8.64").unwrap(),

@@ -125,6 +125,21 @@ inductive AssertKind where
   | nullPtrDeref
   | unsupported
 
+/-- Little-endian AArch64 NEON operations needing a specialized contract.
+Lane-wise addition, XOR and splat use the existing SIMD contracts. -/
+inductive NeonOp where
+  | loadBytes
+  | loadWords
+  | storeWords
+  | reinterpret
+  | narrow
+  | extract (n : Nat)
+  | shiftLeft (n : Nat)
+  | shiftRight (n : Nat)
+  | shiftNarrow (n : Nat)
+  | mulLong
+  | mulAddLong
+
 /-- Closed set of modeled `core` library calls in Profile v2
 (`TerminatorKind.coreCall`). Capture (`core_call_op` for returning calls and
 `terminator` for diverging `.panicAbort` in
@@ -641,6 +656,7 @@ inductive CoreCallOp where
   | simdSplat (ty : MirTy)
   | simdFromArray (ty : MirTy)
   | simdToArray (ty : MirTy)
+  | neon (op : NeonOp)
   | x86MulEpu32 (ty : MirTy)
   | x86Set1Epi32 (ty : MirTy)
   | x86SetEpi64 (ty : MirTy)

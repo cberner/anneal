@@ -60,7 +60,7 @@ reserved for testing rejection of competing accesses. -/
           else [.storageDead 2]
         terminator := .return_ }] }
 
-private theorem unsize {locals : List MirTy} {l l' : List LocalSlot}
+theorem unsize {locals : List MirTy} {l l' : List LocalSlot}
     {m : MemoryState} {req : Mutability} {w : IntWidth} {k : Nat}
     {p : PtrVal} {op : Operand} {vt : List VTableDesc}
     (hLen : Nat.blt k (Nat.pow 2 64) = true)
@@ -80,7 +80,7 @@ private theorem unsize {locals : List MirTy} {l l' : List LocalSlot}
   rw [hSlice]
   cases req <;> rfl
 
-private theorem slice_ptr {m : MemoryState} {w : IntWidth} {p : PtrVal}
+theorem slice_ptr {m : MemoryState} {w : IntWidth} {p : PtrVal}
     {req : Mutability} {len : UInt64} (hWidth : p.width = .isize)
     (hSlice : refValidInMem m req (.slice (.int w false))
       (.slicePtr p len) = .ok ()) :
@@ -126,7 +126,7 @@ structure Result (p : Program) (q : Query) (out : TerminalOut) : Prop where
   terminates : ¬ DivergesV2 p q
   callSafe : ∀ safety, CallSiteSafetyV2 p safety q
 
-private theorem result_of_run {p : Program} {q : Query} {s : State}
+theorem result_of_run {p : Program} {q : Query} {s : State}
     {out : TerminalOut}
     (hInit : initStateV2 p q = .ok s)
     (hRun : ∀ safety, SafeRunsV2 p safety (fun o => o = out) s) :
@@ -281,7 +281,7 @@ private theorem store_run {p : Program} {cm : CallerMemory}
   rw [extractReturnMemoryV2_of_sub _
     (mem_replaceAllocation_ids (fun _ hb => mem_allocIdsOf hb))]
 
-private theorem arguments {body : Body} {cm : CallerMemory}
+theorem arguments {body : Body} {cm : CallerMemory}
     {args : List Val} {req : Mutability} {w : IntWidth}
     {k n a : Nat} {other : List MirTy}
     (h : simdAdmitted (.int .i64 true) n a = true)

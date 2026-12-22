@@ -174,6 +174,75 @@ impl FutexEff {
     }
 }
 
+/// Little-endian AArch64 operations without a generic SIMD contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NeonOp {
+    LoadBytes,
+    LoadWords,
+    StoreWords,
+    Reinterpret,
+    Narrow,
+    Extract { n: usize },
+    ShiftLeft { n: usize },
+    ShiftRight { n: usize },
+    ShiftNarrow { n: usize },
+    MulLong,
+    MulAddLong,
+}
+
+impl NeonOp {
+    pub fn lean_expr(self) -> String {
+        let name = match self {
+            Self::LoadBytes => "loadBytes".into(),
+            Self::LoadWords => "loadWords".into(),
+            Self::StoreWords => "storeWords".into(),
+            Self::Reinterpret => "reinterpret".into(),
+            Self::Narrow => "narrow".into(),
+            Self::Extract { n } => format!("extract {n}"),
+            Self::ShiftLeft { n } => format!("shiftLeft {n}"),
+            Self::ShiftRight { n } => format!("shiftRight {n}"),
+            Self::ShiftNarrow { n } => format!("shiftNarrow {n}"),
+            Self::MulLong => "mulLong".into(),
+            Self::MulAddLong => "mulAddLong".into(),
+        };
+        format!("(Trusted.MirAst.NeonOp.{name})")
+    }
+
+    pub fn vector(width: IntWidth) -> Ty {
+        Ty::Simd {
+            elem: super::SimdElemTy::Int(IntTy { width, signed: false }),
+            lanes: if width == IntWidth::I8 { 16 } else { 2 },
+            align_log2: if width == IntWidth::I32 { 3 } else { 4 },
+        }
+    }
+
+    pub fn valid(self, args: &[Ty], dst: &Ty) -> bool {
+        let bytes = Self::vector(IntWidth::I8);
+        let halves = Self::vector(IntWidth::I32);
+        let words = Self::vector(IntWidth::I64);
+        let ptr = |mutability, width| Ty::RawPtr {
+            mutability,
+            pointee: Box::new(Ty::Int(IntTy { width, signed: false })),
+        };
+        match self {
+            Self::LoadBytes => args == [ptr(Mutability::Shared, IntWidth::I8)] && *dst == bytes,
+            Self::LoadWords => args == [ptr(Mutability::Shared, IntWidth::I64)] && *dst == words,
+            Self::StoreWords => {
+                args == [ptr(Mutability::Mut, IntWidth::I64), words] && *dst == Ty::Unit
+            }
+            Self::Reinterpret => args == [bytes] && *dst == words,
+            Self::Narrow => args == [words] && *dst == halves,
+            Self::Extract { n } => n < 2 && *dst == words && args == [words.clone(), words],
+            Self::ShiftLeft { n } => n < 64 && *dst == words && args == [words],
+            Self::ShiftRight { n } => (1..=64).contains(&n) && *dst == words && args == [words],
+            Self::ShiftNarrow { n } => (1..=32).contains(&n) && *dst == halves && args == [words],
+            Self::MulLong => *dst == words && args == [halves.clone(), halves],
+            Self::MulAddLong => *dst == words && args == [words, halves.clone(), halves],
+        }
+    }
+}
+
 /// The closed table of sysroot `core` calls that Profile v2 executes,
 /// matching `Trusted.MirAst.CoreCallOp` 1:1. `extract::core_call_op` maps
 /// returning entries and `extract::terminator` maps diverging
@@ -329,6 +398,9 @@ pub enum CoreCallOp {
     FmtWriteStr,
     /// Machine-wide std_detect result. See everyX86Machine in Lean.
     X86Detect { avx512f: bool },
+    Neon {
+        op: NeonOp,
+    },
     /// `core::intrinsics::simd::simd_splat` or
     /// `core::simd::Simd::<T, N>::splat`.
     SimdSplat {
@@ -1403,6 +1475,7 @@ impl Terminator {
                     | CoreCallOp::IntFrom { .. }
                     | CoreCallOp::IntTryFrom { .. }
                     | CoreCallOp::StrAsBytes
+                    | CoreCallOp::Neon { .. }
                     | CoreCallOp::X86Detect { .. }
                     | CoreCallOp::FmtWriteStr
                     | CoreCallOp::PtrCast { .. }

@@ -17,7 +17,7 @@ use super::{
         refuse_overflow_pair_pointee,
     },
     terminators::{
-        AbiKind, AssertKind, CallVia, CoreCallOp, Terminator, UnwindAction, VTableDesc,
+        AbiKind, AssertKind, CallVia, CoreCallOp, NeonOp, Terminator, UnwindAction, VTableDesc,
         check_move_definitely_disjoint, check_move_disjoint, check_switch_targets,
     },
     types::{
@@ -585,7 +585,11 @@ pub(crate) fn validate_local_tys_with_exemptions(
 /// allowed. Even a larger backing allocation does not authorize a wider
 /// access. Mirror singleArrayAccessV2 in Trusted.MirSemantics.State.
 fn single_array_access(arg_count: usize, locals: &[Ty], blocks: &[Block]) -> bool {
-    let [borrow, cast, access, end] = blocks else { return false };
+    let (borrow, cast, access, end) = match blocks {
+        [borrow, cast, access, end] => (borrow, Some(cast), access, end),
+        [borrow, access, end] => (borrow, None, access, end),
+        _ => return false,
+    };
     let [ret, Ty::Ref { mutability, pointee }, ..] = locals else { return false };
     let Ty::Array { elem, .. } = &**pointee else { return false };
     let m = *mutability;
@@ -610,14 +614,19 @@ fn single_array_access(arg_count: usize, locals: &[Ty], blocks: &[Block]) -> boo
     // search for a matching subsequence in a larger body.
     let raw = |ty: &Ty| Ty::RawPtr { mutability: m, pointee: Box::new(ty.clone()) };
     let slice = Ty::Ref { mutability: m, pointee: Box::new(Ty::Slice { elem: elem.clone() }) };
-    let mut temps = vec![raw(value), raw(elem), slice.clone(), locals[1].clone()];
+    // AArch64 stdarch performs the pointer cast inside the intrinsic.
+    let mut temps = Vec::new();
+    if cast.is_some() {
+        temps.push(raw(value));
+    }
+    temps.extend([raw(elem), slice.clone(), locals[1].clone()]);
     if m == Mutability::Mut {
         temps.push(value.clone());
     }
     if locals[arg_count + 1..] != temps || blocks.iter().any(|bb| bb.cleanup) {
         return false;
     }
-    let p = arg_count as u32 + 1;
+    let p = arg_count as u32 + u32::from(cast.is_some());
     let moved = |local| Operand::Move { local };
     let call = |op, args, local, target| Terminator::CoreCall {
         op,
@@ -658,29 +667,145 @@ fn single_array_access(arg_count: usize, locals: &[Ty], blocks: &[Block]) -> boo
             },
         ],
     ) || borrow.terminator != call(source, vec![moved(p + 2)], p + 1, 1)
-        || !stmts_match(cast, &[])
-        || cast.terminator != call(CoreCallOp::PtrCast { mutability: m }, vec![moved(p + 1)], p, 2)
         || !stmts_match(end, &[])
         || end.terminator != Terminator::Ret
     {
         return false;
     }
+    let (op, ptr, done) = if let Some(cast) = cast {
+        if !stmts_match(cast, &[])
+            || cast.terminator
+                != call(CoreCallOp::PtrCast { mutability: m }, vec![moved(p + 1)], p, 2)
+        {
+            return false;
+        }
+        let op = match m {
+            Mutability::Shared => CoreCallOp::PtrReadUnaligned { mutability: m, ty: value.clone() },
+            Mutability::Mut => CoreCallOp::PtrWriteUnaligned { ty: value.clone() },
+        };
+        (op, p, 3)
+    } else {
+        let Ty::Int(IntTy { width, signed: false }) = &**elem else { return false };
+        let op = match (m, width) {
+            (Mutability::Shared, IntWidth::I8) => NeonOp::LoadBytes,
+            (Mutability::Shared, IntWidth::I64) => NeonOp::LoadWords,
+            (Mutability::Mut, IntWidth::I64) => NeonOp::StoreWords,
+            _ => return false,
+        };
+        if *value != NeonOp::vector(*width) {
+            return false;
+        }
+        (CoreCallOp::Neon { op }, p + 1, 2)
+    };
     match m {
         Mutability::Shared => {
-            let read = CoreCallOp::PtrReadUnaligned { mutability: m, ty: value.clone() };
-            stmts_match(access, &[]) && access.terminator == call(read, vec![moved(p)], 0, 3)
+            stmts_match(access, &[]) && access.terminator == call(op, vec![moved(ptr)], 0, done)
         }
         Mutability::Mut => {
-            let write = CoreCallOp::PtrWriteUnaligned { ty: value.clone() };
             stmts_match(
                 access,
                 &[Statement::Assign {
                     local: p + 4,
                     value: Rvalue::Use { operand: Operand::Copy { local: 2 }, with_retag: true },
                 }],
-            ) && access.terminator == call(write, vec![moved(p), moved(p + 4)], 0, 3)
+            ) && access.terminator == call(op, vec![moved(ptr), moved(p + 4)], 0, done)
         }
     }
+}
+
+// Mirror the acceptance and rejection cases in UnalignedCanaries.lean.
+#[test]
+fn single_neon_array_access() {
+    use IntWidth::{I8, I64};
+    use Mutability::{Mut, Shared};
+    use NeonOp::{LoadBytes, LoadWords, StoreWords};
+
+    fn accepts(
+        op: NeonOp,
+        mutability: Mutability,
+        width: IntWidth,
+        len: usize,
+        mut extra: Vec<Statement>,
+    ) -> bool {
+        let elem = Ty::Int(IntTy { width, signed: false });
+        let array = Ty::Ref {
+            mutability,
+            pointee: Box::new(Ty::Array { elem: Box::new(elem.clone()), len }),
+        };
+        let slice =
+            Ty::Ref { mutability, pointee: Box::new(Ty::Slice { elem: Box::new(elem.clone()) }) };
+        let raw = Ty::RawPtr { mutability, pointee: Box::new(elem.clone()) };
+        let vector = NeonOp::vector(if op == LoadBytes { I8 } else { I64 });
+        let moved = |local| Operand::Move { local };
+        let (locals, p, args) = if op == StoreWords {
+            extra.push(Statement::Assign {
+                local: 6,
+                value: Rvalue::Use { operand: Operand::Copy { local: 2 }, with_retag: true },
+            });
+            (
+                vec![Ty::Unit, array.clone(), vector.clone(), raw, slice.clone(), array, vector],
+                3,
+                vec![moved(3), moved(6)],
+            )
+        } else {
+            (vec![vector, array.clone(), raw, slice.clone(), array], 2, vec![moved(2)])
+        };
+        let ptr = match mutability {
+            Shared => CoreCallOp::SliceAsPtr { elem },
+            Mut => CoreCallOp::SliceAsMutPtr { elem },
+        };
+        let call = |op, args, local, target| Terminator::CoreCall {
+            op,
+            args,
+            dst: Place { local, projection: vec![] },
+            target: Some(target),
+            unwind: UnwindAction::Continue,
+        };
+        let blocks = [
+            Block {
+                statements: vec![
+                    Statement::Assign {
+                        local: p + 2,
+                        value: Rvalue::Ref {
+                            mutability,
+                            place: Place { local: 1, projection: vec![PlaceElem::Deref] },
+                        },
+                    },
+                    Statement::Assign {
+                        local: p + 1,
+                        value: Rvalue::Cast {
+                            cast_kind: CastKind::Unsize,
+                            operand: moved(p + 2),
+                            ty: slice,
+                        },
+                    },
+                ],
+                terminator: call(ptr, vec![moved(p + 1)], p, 1),
+                cleanup: false,
+            },
+            Block {
+                statements: extra,
+                terminator: call(CoreCallOp::Neon { op }, args, 0, 2),
+                cleanup: false,
+            },
+            Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+        ];
+        single_array_access(p as usize - 1, &locals, &blocks)
+    }
+
+    assert!(accepts(LoadBytes, Shared, I8, 16, vec![]));
+    assert!(accepts(LoadWords, Shared, I64, 2, vec![]));
+    assert!(accepts(StoreWords, Mut, I64, 2, vec![]));
+
+    let place = Place { local: 1, projection: vec![PlaceElem::Deref] };
+    let competing = Statement::AssignPlace {
+        place: place.clone(),
+        value: Rvalue::Use { operand: Operand::CopyPlace { place }, with_retag: true },
+    };
+    assert!(!accepts(StoreWords, Mut, I64, 2, vec![competing]));
+    assert!(!accepts(LoadWords, Shared, I8, 16, vec![]));
+    assert!(!accepts(LoadWords, Shared, I64, 1, vec![]));
+    assert!(!accepts(StoreWords, Shared, I64, 2, vec![]));
 }
 
 // Block, optional statement index (None for the terminator), and reason.
@@ -3353,6 +3478,7 @@ impl Body {
                                         })),
                                     }),
                                 } => {}
+                        (CoreCallOp::Neon { op }, args) if op.valid(args, &dst_ty) => {}
                         (CoreCallOp::X86Detect { .. }, []) if dst_ty == Ty::Bool => {}
                         (
                             CoreCallOp::FmtWriteStr,
@@ -4094,6 +4220,9 @@ impl Body {
                         | CoreCallOp::PtrNull { .. }
                         | CoreCallOp::PtrSliceFromRawParts { .. }
                         | CoreCallOp::PtrIsAligned { .. }
+                        | CoreCallOp::Neon {
+                            op: NeonOp::LoadBytes | NeonOp::LoadWords | NeonOp::StoreWords,
+                        }
                         | CoreCallOp::PtrReadUnaligned { .. }
                         | CoreCallOp::PtrWriteUnaligned { .. }
                         | CoreCallOp::PtrRead { .. }
@@ -5176,6 +5305,7 @@ impl Body {
                         | CoreCallOp::IntFrom { .. }
                         | CoreCallOp::IntTryFrom { .. }
                         | CoreCallOp::StrAsBytes
+                        | CoreCallOp::Neon { .. }
                         | CoreCallOp::X86Detect { .. }
                         | CoreCallOp::FmtWriteStr
                         | CoreCallOp::PtrCast { .. }

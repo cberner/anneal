@@ -1171,6 +1171,7 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SimdToArray { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.simdToArray {})", ty_at(tys, ty, indent))
         }
+        CoreCallOp::Neon { op } => format!("(Trusted.MirAst.CoreCallOp.neon {})", op.lean_expr()),
         CoreCallOp::X86MulEpu32 { ty } => format!(
             "(Trusted.MirAst.CoreCallOp.x86MulEpu32 {})",
             ty_at(tys, ty, indent)

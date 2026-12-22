@@ -3923,3 +3923,40 @@ fn slice_to_array_core_calls_validate() {
         assert!(mk(dst, args, op).is_err(), "ResultUnwrap must reject {label}");
     }
 }
+
+#[test]
+fn neon_immediates_and_operands_match_the_pinned_signatures() {
+    let words = NeonOp::vector(IntWidth::I64);
+    let halves = NeonOp::vector(IntWidth::I32);
+    let bytes = NeonOp::vector(IntWidth::I8);
+    let w = std::slice::from_ref(&words);
+    for (op, dst, valid) in [
+        (NeonOp::ShiftLeft { n: 0 }, &words, true),
+        (NeonOp::ShiftLeft { n: 64 }, &words, false),
+        (NeonOp::ShiftRight { n: 0 }, &words, false),
+        (NeonOp::ShiftRight { n: 64 }, &words, true),
+        (NeonOp::ShiftRight { n: 65 }, &words, false),
+        (NeonOp::ShiftNarrow { n: 0 }, &halves, false),
+        (NeonOp::ShiftNarrow { n: 32 }, &halves, true),
+        (NeonOp::ShiftNarrow { n: 33 }, &halves, false),
+        (NeonOp::Narrow, &halves, true),
+        (NeonOp::Narrow, &bytes, false),
+    ] {
+        assert_eq!(op.valid(w, dst), valid, "{op:?} -> {dst:?}");
+    }
+    let pair = [words.clone(), words.clone()];
+    assert!(NeonOp::Extract { n: 1 }.valid(&pair, &words));
+    assert!(!NeonOp::Extract { n: 2 }.valid(&pair, &words));
+    assert!(NeonOp::Reinterpret.valid(std::slice::from_ref(&bytes), &words));
+    assert!(NeonOp::MulLong.valid(&[halves.clone(), halves.clone()], &words));
+    assert!(!NeonOp::MulLong.valid(&pair, &words));
+    assert!(NeonOp::MulAddLong.valid(&[words.clone(), halves.clone(), halves], &words));
+    let ptr = |mutability| Ty::RawPtr {
+        mutability,
+        pointee: Box::new(Ty::Int(IntTy { width: IntWidth::I64, signed: false })),
+    };
+    assert!(NeonOp::LoadWords.valid(&[ptr(Mutability::Shared)], &words));
+    assert!(!NeonOp::LoadBytes.valid(&[ptr(Mutability::Shared)], &bytes));
+    assert!(NeonOp::StoreWords.valid(&[ptr(Mutability::Mut), words.clone()], &Ty::Unit));
+    assert!(!NeonOp::StoreWords.valid(&[ptr(Mutability::Shared), words], &Ty::Unit));
+}

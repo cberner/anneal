@@ -1333,6 +1333,7 @@ description = "coreCallOperandsAdmittedV2 refuses aliased move/dst locals on raw
 anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .neon .loadBytes | .neon .loadWords | .neon .storeWords
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
@@ -1343,6 +1344,7 @@ anchor = """
 replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .neon .loadBytes | .neon .loadWords | .neon .storeWords
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
@@ -1363,6 +1365,7 @@ description = "coreCallOperandsAdmittedV2 refuses in-place moved indirect argume
 anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .neon .loadBytes | .neon .loadWords | .neon .storeWords
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
@@ -1373,6 +1376,7 @@ anchor = """
 replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .neon .loadBytes | .neon .loadWords | .neon .storeWords
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
@@ -1393,6 +1397,7 @@ description = "coreCallOperandsAdmittedV2 refuses indirect destinations on raw-p
 anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .neon .loadBytes | .neon .loadWords | .neon .storeWords
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
@@ -1403,6 +1408,7 @@ anchor = """
 replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .neon .loadBytes | .neon .loadWords | .neon .storeWords
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
@@ -1473,6 +1479,7 @@ description = "coreCallOperandsAdmittedV2 includes .ptrCast in the raw-pointer m
 anchor = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .neon .loadBytes | .neon .loadWords | .neon .storeWords
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
@@ -1480,6 +1487,7 @@ anchor = """
 replacement = """
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .neon .loadBytes | .neon .loadWords | .neon .storeWords
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _
   | .sliceAsPtr _ | .sliceAsMutPtr _

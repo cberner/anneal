@@ -54,7 +54,7 @@ still requires provenance-free bytes. A store overwrites the span.
 private theorem plain_length (bs : List UInt8) :
     (plain bs).length = bs.length := list_length_map _ bs
 
-private theorem init_split :
+theorem init_split :
     ∀ (n : Nat) {bytes : List AllocByte} {bs : List UInt8},
       initBytes? bytes = some bs →
       initBytes? (bytes.take n) = some (bs.take n) ∧
@@ -75,7 +75,7 @@ private theorem init_split :
       dsimp only [List.take, initBytes?]
       rw [ht]
 
-private theorem plain_append :
+theorem plain_append :
     ∀ (xs ys : List UInt8), plain (xs ++ ys) = plain xs ++ plain ys
   | [], _ => rfl
   | x :: xs, ys => congrArg (List.cons (AllocByte.init x none)) (plain_append xs ys)
@@ -85,7 +85,7 @@ private theorem plain_no_prov :
   | [] => rfl
   | _ :: bs => plain_no_prov bs
 
-private theorem drop_length :
+theorem drop_length :
     ∀ (n : Nat) (bs : List UInt8), (bs.drop n).length = bs.length - n
   | 0, _ => rfl
   | n + 1, [] => by

@@ -64,6 +64,33 @@ pub(super) use self::slice_to_array::*;
 pub(super) use self::sysroot_num::*;
 pub(super) use self::sysroot_traits::*;
 
+fn asimd_probe(
+    tcx: TyCtxt<'_>,
+    path: &str,
+    generic_args: ty::GenericArgsRef<'_>,
+    args: &[ir::Operand],
+) -> Option<ir::Terminator> {
+    // The pinned std_detect macro short-circuits the asimd probe
+    // when cfg!(target_feature = "neon") holds. Retain a fault
+    // on the fallback edge so verification must prove that the
+    // probe is unreachable. Never invent a runtime detector answer.
+    // `asimd: "neon";`
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/aarch64.rs#L115
+    // `$(cfg!(target_feature = $target_feature_lit) ||)*`
+    //     `$crate::detect::__is_feature_detected::$feature()`
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/macros.rs#L9-L10
+    if path == "std_detect::detect::arch::aarch64::__is_feature_detected::asimd"
+        && crate::mir_shared::neon_baseline(tcx)
+        && generic_args.is_empty()
+        && args.is_empty()
+        && current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+    {
+        Some(ir::Terminator::Unsupported)
+    } else {
+        None
+    }
+}
+
 // RUSTC-WORKAROUND(#4364): codegen rewrites `Use` calls after capture.
 /// Fail closed on `TerminatorKind::Call` with `CallSource::Use` before any
 /// future `Call` lowering can run.
@@ -760,6 +787,9 @@ pub(super) fn terminator<'tcx>(
                 // "Check for the presence of a CPU feature at runtime."
                 // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L19-L26
                 let path = canonical_def_path(tcx, callee_did);
+                if let Some(probe) = asimd_probe(tcx, &path, generic_args, &args) {
+                    return Ok(RawTerminator::Resolved(probe));
+                }
                 let avx512f = match path.as_str() {
                     "std_detect::detect::arch::x86::__is_feature_detected::avx512f" => true,
                     "std_detect::detect::arch::x86::__is_feature_detected::avx2" => false,

@@ -9,6 +9,9 @@
 //! Classification of sysroot `core`/`alloc` callees into the closed
 //! [`ir::CoreCallOp`] table, plus the argument-shape checks it uses.
 
+#[cfg(test)]
+mod feature_tests;
+
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::DefId;
 
@@ -19,6 +22,68 @@ use crate::ir::{self, IntTy, IntWidth};
 use super::{
     core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_int_try_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call, try_verify_sysroot_slice_to_array_call,
 };
+
+/// Map authenticated stdarch definitions to the pinned AArch64 contracts.
+/// In rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1 under
+/// library/stdarch/crates/core_arch/src/arm_shared/neon/generated.rs,
+/// lines 2020, 12463, 13194, 13320 use `simd_add`, `splat` and `simd_xor`.
+/// The remaining operations and immediate bounds are cited in Lean.
+fn neon_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    path: &str,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<ir::CoreCallOp> {
+    use ir::{CoreCallOp, NeonOp};
+    let error = || format!("unsupported NEON operation or immediate in {path}");
+    if !crate::mir_shared::neon_baseline(tcx)
+        || current_aliasing_mode() != ir::AliasingMode::NoAliasingV2
+    {
+        return Err(error());
+    }
+    let immediate = |min, max| -> Result<usize> {
+        let [arg] = fn_args.as_slice() else { return Err(error()) };
+        let raw = arg.as_const().ok_or_else(error)?;
+        let ct = tcx
+            .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(raw))
+            .map_err(|_| error())?;
+        let ty::ConstKind::Value(v) = ct.kind() else { return Err(error()) };
+        let ty::ValTreeKind::Leaf(n) = *v.valtree else { return Err(error()) };
+        let n = usize::try_from(n.to_bits_unchecked()).map_err(|_| error())?;
+        if !(min..=max).contains(&n) {
+            return Err(error());
+        }
+        Ok(n)
+    };
+    let op = match path {
+        "arm_shared::neon::generated::vextq_u64" => NeonOp::Extract { n: immediate(0, 1)? },
+        "arm_shared::neon::generated::vshlq_n_u64" => NeonOp::ShiftLeft { n: immediate(0, 63)? },
+        "arm_shared::neon::generated::vshrq_n_u64" => NeonOp::ShiftRight { n: immediate(1, 64)? },
+        "arm_shared::neon::generated::vshrn_n_u64" => NeonOp::ShiftNarrow { n: immediate(1, 32)? },
+        _ if !fn_args.is_empty() => return Err(error()),
+        "aarch64::neon::generated::vld1q_u8" => NeonOp::LoadBytes,
+        "aarch64::neon::generated::vld1q_u64" => NeonOp::LoadWords,
+        "aarch64::neon::generated::vst1q_u64" => NeonOp::StoreWords,
+        "arm_shared::neon::generated::vreinterpretq_u64_u8" => NeonOp::Reinterpret,
+        "arm_shared::neon::generated::vmovn_u64" => NeonOp::Narrow,
+        "arm_shared::neon::generated::vmull_u32" => NeonOp::MulLong,
+        "arm_shared::neon::generated::vmlal_u32" => NeonOp::MulAddLong,
+        "arm_shared::neon::generated::vdup_n_u32" => {
+            return Ok(CoreCallOp::SimdSplat { ty: NeonOp::vector(IntWidth::I32) });
+        }
+        "arm_shared::neon::generated::veorq_u8" => {
+            return Ok(CoreCallOp::SimdXor { ty: NeonOp::vector(IntWidth::I8) });
+        }
+        "arm_shared::neon::generated::veorq_u64" => {
+            return Ok(CoreCallOp::SimdXor { ty: NeonOp::vector(IntWidth::I64) });
+        }
+        "arm_shared::neon::generated::vaddq_u64" => {
+            return Ok(CoreCallOp::SimdAdd { ty: NeonOp::vector(IntWidth::I64) });
+        }
+        _ => return Err(error()),
+    };
+    Ok(CoreCallOp::Neon { op })
+}
 
 /// Map the closed set of authenticated x86 stdarch paths to their packed
 /// vector contracts. The call site checks the caller's target features
@@ -684,6 +749,11 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     };
     if let Some(x86) = path.strip_prefix("core::core_arch::x86::") {
         return x86_call(tcx, typing_env, x86, fn_args);
+    }
+    if let Some(arm) = path.strip_prefix("core::core_arch::")
+        && (arm.starts_with("arm_shared::neon::") || arm.starts_with("aarch64::neon::"))
+    {
+        return neon_call(tcx, typing_env, arm, fn_args);
     }
     let usize_int = IntTy {
         width: IntWidth::Isize,

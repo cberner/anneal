@@ -78,7 +78,7 @@ the operands are evaluated:
     would give each buffer two owners.
 - For raw-pointer core calls (`.ptrIsNull`, `.ptrNull`,
   `.ptrSliceFromRawParts`, `.ptrIsAligned`, `.ptrReadUnaligned`,
-  `.ptrWriteUnaligned`, `.ptrCopyNonoverlapping`,
+  `.ptrWriteUnaligned`, NEON transfers, `.ptrCopyNonoverlapping`,
   `.ptrCopyFromNonoverlapping`, `.ptrRead`, `.ptrWrite`, `.ptrCopy`,
   `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`, `.ptrCast`), and the
   reference-taking `MaybeUninit` calls (`.maybeUninitAsPtr`,
@@ -114,6 +114,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
     | _ => !tyHasHeapHandleV2 ty
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .neon .loadBytes | .neon .loadWords | .neon .storeWords
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .nonNullNewUnchecked _ | .ptrCast _
   | .sliceAsPtr _ | .sliceAsMutPtr _
@@ -616,7 +617,7 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
           | some _ =>
             match (match op with
               | .memSizeOfVal _ | .memAlignOfVal _
-              | .optionUnwrap _ | .tryBranchOption _ | .ptrReadUnaligned _ _ =>
+              | .optionUnwrap _ | .tryBranchOption _ | .ptrReadUnaligned _ _ | .neon _ =>
                 execCoreCallOpInBodyOutcome body mem1 op typedArgs dstTy
               | _ =>
                 execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy) with
@@ -1740,7 +1741,7 @@ noncomputable def evalUnwindableTermWithCallersV2 (p : Program) (body : Body)
             | some _ =>
               match (match op with
                 | .memSizeOfVal _ | .memAlignOfVal _
-                | .optionUnwrap _ | .tryBranchOption _ | .ptrReadUnaligned _ _ =>
+                | .optionUnwrap _ | .tryBranchOption _ | .ptrReadUnaligned _ _ | .neon _ =>
                   execCoreCallOpInBodyOutcome body mem1 op typedArgs dstTy
                 | _ =>
                   execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy) with

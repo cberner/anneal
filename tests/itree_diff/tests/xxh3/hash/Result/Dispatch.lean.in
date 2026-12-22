@@ -1,0 +1,152 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Machine
+import Entry.NextCall
+import Entry.Long
+import Entry.Constant
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The public functions call only what the processor supports.
+
+For at most 240 bytes, a run calls a function without target features, whatever
+the processor answers. For more, it calls the backend of `backend64` or
+`backend128`, whose target features the answers of the processor cover. By
+`admitted` the public functions pass the static check that every call to a
+function with target features, on any path, is behind the detector of those
+features. -/
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+/-- The features that the processor reports. AVX-512 includes AVX2, as in
+`coversX86`. -/
+def reported (avx2 avx512f : Bool) : X86Requirement :=
+  if avx512f then .avx512f else if avx2 then .avx2 else .baseline
+
+def backend64 (avx2 avx512f : Bool) : DefId :=
+  if avx512f then fn% hash64_large_avx512
+  else if avx2 then fn% hash64_large_avx2 else fn% hash64_large_generic
+
+def backend128 (avx2 avx512f : Bool) : DefId :=
+  if avx512f then fn% hash128_large_avx512
+  else if avx2 then fn% hash128_large_avx2 else fn% hash128_large_generic
+
+theorem supported (a b : Bool) :
+    coversX86 (reported a b) (bodyAt (P (std a b)) (backend64 a b)).targetFeature = true ∧
+    coversX86 (reported a b) (bodyAt (P (std a b)) (backend128 a b)).targetFeature = true ∧
+    (bodyAt (P (std a b)) (fn% hash64_0to240)).targetFeature = .baseline ∧
+    (bodyAt (P (std a b)) (fn% hash128_0to240)).targetFeature = .baseline := by
+  cases a <;> cases b <;> exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The static checks of the profile. One of them is `targetCallsAdmittedV2`,
+about the detectors. -/
+theorem admitted (a b : Bool) :
+    BodyStaticAdmittedV2 (P (std a b)) (body% hash64_with_seed) = true ∧
+    BodyStaticAdmittedV2 (P (std a b)) (body% hash128_with_seed) = true := by
+  cases a <;> cases b <;> exact ⟨rfl, rfl⟩
+
+/-- The check about the detectors holds for every function of the crate. -/
+theorem calls_admitted (a b : Bool) :
+    (P (std a b)).bodies.all (targetCallsAdmittedV2 (P (std a b))) = true := by
+  cases a <;> cases b <;> decide +kernel
+
+theorem short_dispatch (a b : Bool) (q : Query) (hl : (inputOf q).length ≤ 240) :
+    (ValidEntryArgsV2 (body% hash64_with_seed) q →
+      Dispatches (entryProgForBody (P (std a b)) (fn% hash64_with_seed)) q (fn% hash64_0to240)) ∧
+    (ValidEntryArgsV2 (body% hash128_with_seed) q →
+      Dispatches (entryProgForBody (P (std a b)) (fn% hash128_with_seed)) q
+          (fn% hash128_0to240)) := by
+  have w := std_selects a b
+  constructor <;> intro hq
+  · refine dispatches rfl w.enter64 (w.valid64 hq) ?_
+    obtain ⟨p, off, e, hi⟩ := hash_args hq.1 hq.2.1 hq.2.2.1
+    rw [e]
+    have hs := hi.toSlc
+    have hf := entry_fresh hq.1
+    generalize entryMemoryWithCaller q.callerMem = m at *
+    generalize (inputOf q).length = n at *
+    generalize Anneal.XXH3.littleEndian (inputOf q) = D at *
+    generalize seedOf q = s at *
+    have hD : Dflt dflt := ⟨rfl⟩
+    generalize dflt = dD at hD
+    have hf' : Fresh (withSecret m dD) := (secret_step dD hf).frame.below
+    have hs' := (hi.old dD hf).toSlc
+    have hb' := secret_buf m dD
+    cases p <;> (mir_enter; mir_to 2 13; mir_run; exact .now rfl)
+  · refine dispatches rfl w.enter128 (w.valid128 hq) ?_
+    obtain ⟨p, off, e, hi⟩ := hash_args hq.1 hq.2.1 hq.2.2.1
+    rw [e]
+    have hs := hi.toSlc
+    have hf := entry_fresh hq.1
+    generalize entryMemoryWithCaller q.callerMem = m at *
+    generalize (inputOf q).length = n at *
+    generalize Anneal.XXH3.littleEndian (inputOf q) = D at *
+    generalize seedOf q = s at *
+    have hD : Dflt dflt := ⟨rfl⟩
+    generalize dflt = dD at hD
+    have hf' : Fresh (withSecret m dD) := (secret_step dD hf).frame.below
+    have hs' := (hi.old dD hf).toSlc
+    have hb' := secret_buf m dD
+    cases p <;> (mir_enter; mir_to 2 13; mir_run; exact .now rfl)
+
+theorem long_dispatch (a b : Bool) (q : Query) (hl : Long q) :
+    (ValidEntryArgsV2 (body% hash64_with_seed) q →
+      Dispatches (entryProgForBody (P (std a b)) (fn% hash64_with_seed)) q (backend64 a b)) ∧
+    (ValidEntryArgsV2 (body% hash128_with_seed) q →
+      Dispatches (entryProgForBody (P (std a b)) (fn% hash128_with_seed)) q (backend128 a b)) := by
+  have w := std_selects a b
+  constructor <;> intro hq
+  · refine dispatches rfl w.enter64 (w.valid64 hq) ?_
+    obtain ⟨p, off, e, hi⟩ := hash_args hq.1 hq.2.1 hq.2.2.1
+    obtain ⟨_, rfl, h⟩ := hi.buf (Nat.zero_lt_of_lt hl)
+    rw [e]
+    have hs := h.toSlc
+    have hf := entry_fresh hq.1
+    unfold Long at hl
+    generalize entryMemoryWithCaller q.callerMem = m at *
+    generalize (inputOf q).length = n at *
+    generalize Anneal.XXH3.littleEndian (inputOf q) = D at *
+    generalize seedOf q = s at *
+    cases a <;> cases b <;> (mir_enter; mir_run; exact .now rfl)
+  · refine dispatches rfl w.enter128 (w.valid128 hq) ?_
+    obtain ⟨p, off, e, hi⟩ := hash_args hq.1 hq.2.1 hq.2.2.1
+    obtain ⟨_, rfl, h⟩ := hi.buf (Nat.zero_lt_of_lt hl)
+    rw [e]
+    have hs := h.toSlc
+    have hf := entry_fresh hq.1
+    unfold Long at hl
+    generalize entryMemoryWithCaller q.callerMem = m at *
+    generalize (inputOf q).length = n at *
+    generalize Anneal.XXH3.littleEndian (inputOf q) = D at *
+    generalize seedOf q = s at *
+    cases a <;> cases b <;> (mir_enter; mir_run; exact .now rfl)
+
+/-- info: 'Xxh.short_dispatch' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms short_dispatch
+
+/-- info: 'Xxh.long_dispatch' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms long_dispatch
+
+/-- info: 'Xxh.supported' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms supported
+
+/-- info: 'Xxh.admitted' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms admitted
+
+/-- info: 'Xxh.calls_admitted' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms calls_admitted
+
+end Xxh

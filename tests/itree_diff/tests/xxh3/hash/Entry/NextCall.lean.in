@@ -1,0 +1,41 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Public
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Which function a public function calls. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- The captured function that a state is about to start, called directly from
+the function of the query. -/
+def started (s : State) : Option DefId :=
+  match s.frames with
+  | [f, _] => if f.blockIdx = 0 ∧ f.stmtIdx = 0 then some f.defId else none
+  | _ => none
+
+/-- The run of a query on a public function calls callee. -/
+def Dispatches (p : Program) (q : Query) (callee : DefId) : Prop :=
+  ∃ s t, initStateV2 p q = .ok s ∧ RunsToV2 p s t ∧ started t = some callee
+
+theorem dispatches {w : Build} {f callee : Nat} {q : Query} {body : Body}
+    (hb : Trusted.MirSemantics.getElem? (P w).bodies f = some body) (hi : Enters (prog w f) body)
+        (hq : ValidEntryArgsV2 body q)
+    (h : ∀ rd rt cm, Reach (P w) ⟨[entry (P w) f q.args rd rt], cm,
+        entryMemoryWithCaller q.callerMem⟩
+      fun t => started t = some callee) : Dispatches (prog w f) q callee := by
+  obtain ⟨t, r, e⟩ := h none none q.callerMem
+  have hbf : bodyAt (P w) f = body := by unfold bodyAt; rw [hb]; rfl
+  refine ⟨_, t, hi.init (q := q) hb hq, ?_, e⟩
+  have r := runs_entry (f := f) r
+  unfold entry at r; rw [hbf] at r
+  exact r
+
+end Xxh

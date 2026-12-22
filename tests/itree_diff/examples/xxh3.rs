@@ -118,10 +118,13 @@ const HASH_PROOFS: &[&str] = &[
     "Result.Avx2",
     "Result.Avx512",
     "Result.NoStd",
+    "Result.Public",
+    "Result.Dispatch",
 ];
 
 /// Those for aarch64.
-const NEON_PROOFS: &[&str] = &["Result.NeonWindows", "Result.Neon"];
+const NEON_PROOFS: &[&str] =
+    &["Result.NeonWindows", "Result.Neon", "Result.NeonPublic", "Result.NeonDispatch"];
 
 /// Those that need only the functions in `SCALAR`, for either target.
 const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];

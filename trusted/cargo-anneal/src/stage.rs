@@ -3388,7 +3388,8 @@ impl Checker {
             }
         }
         let plan =
-            ParallelDagPlan::from_module_order(order, imports, "preflight", "module import cycle")?;
+            ParallelDagPlan::from_module_order(order, imports, "preflight", "module import cycle")?
+                .with_source_sizes(order.iter().map(|module| sources[module].as_path()));
         self.execution_began = true;
 
         if !self.olean_cache.is_enabled() && self.olean_cache.prebuilt_required() {

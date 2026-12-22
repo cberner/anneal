@@ -11,6 +11,7 @@
 //! parallel DAG scheduling.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs, io,
@@ -1167,7 +1168,7 @@ fn default_lean_path_for_platform(
                     (mtime, p)
                 })
                 .collect();
-            dirs.sort_by_key(|a| std::cmp::Reverse(a.0));
+            dirs.sort_by_key(|a| Reverse(a.0));
             candidate_paths.extend(dirs.into_iter().map(|(_, p)| p));
         }
     }
@@ -1698,6 +1699,10 @@ pub struct ParallelDagPlan {
     in_degree: Vec<usize>,
     dependents: Vec<Vec<usize>>,
     min_active_descendant: Vec<usize>,
+    topo_order: Vec<usize>,
+    /// Cost of the most expensive chain of dependents that starts at each
+    /// node, including the node itself.
+    chain_cost: Vec<u64>,
 }
 
 impl ParallelDagPlan {
@@ -1747,7 +1752,46 @@ impl ParallelDagPlan {
             }
             min_active_descendant[u] = best;
         }
-        Ok(Self { active, in_degree, dependents: normalized, min_active_descendant })
+        let plan = Self {
+            active,
+            in_degree,
+            dependents: normalized,
+            min_active_descendant,
+            topo_order,
+            chain_cost: Vec::new(),
+        };
+        Ok(plan.with_costs(&vec![1; total_len]))
+    }
+
+    /// Start ready nodes on the most expensive chain of dependents first, where
+    /// node `i` costs `costs[i]` and inactive nodes cost nothing.
+    ///
+    /// Costs only decide which ready node starts next, so a long chain does not
+    /// run alone after everything else has finished. Every node still waits for
+    /// all its dependencies. If every failure is an ordinary one (`code == 1`),
+    /// costs do not affect which of them is reported. If operational failures
+    /// (`code != 1`) occur too, the starting order can decide which nodes get
+    /// to fail, just as the number and the timing of the workers can.
+    #[must_use]
+    pub fn with_costs(mut self, costs: &[u64]) -> Self {
+        let mut chain_cost = vec![0u64; self.active.len()];
+        for &u in self.topo_order.iter().rev() {
+            let own = if self.active[u] { costs.get(u).copied().unwrap_or(0) } else { 0 };
+            let rest = self.dependents[u].iter().map(|&v| chain_cost[v]).max().unwrap_or(0);
+            chain_cost[u] = own.saturating_add(rest);
+        }
+        self.chain_cost = chain_cost;
+        self
+    }
+
+    /// [`Self::with_costs`] with each node costing the size of its source file.
+    /// A file that cannot be inspected costs nothing here; compiling it reports
+    /// the error.
+    #[must_use]
+    pub fn with_source_sizes<'a>(self, sources: impl IntoIterator<Item = &'a Path>) -> Self {
+        let costs: Vec<u64> =
+            sources.into_iter().map(|path| fs::metadata(path).map_or(0, |m| m.len())).collect();
+        self.with_costs(&costs)
     }
 
     /// Build a validated DAG plan over `order` (all nodes active) from the
@@ -1785,13 +1829,37 @@ impl ParallelDagPlan {
     pub fn active_count(&self) -> usize {
         self.active.iter().filter(|&&a| a).count()
     }
+
+    fn ready_key(&self, idx: usize) -> (Reverse<u64>, usize, usize) {
+        (Reverse(self.chain_cost[idx]), self.min_active_descendant[idx], idx)
+    }
 }
 
 struct DagState {
-    ready: BTreeSet<(usize, usize)>,
+    /// Ready nodes as `(Reverse(chain_cost), min_active_descendant, index)`.
+    ready: BTreeSet<(Reverse<u64>, usize, usize)>,
     in_degree: Vec<usize>,
     active_workers: usize,
     first_error: Option<(usize, Failure)>,
+}
+
+impl DagState {
+    /// Whether a recorded failure already precedes every node index from
+    /// `min_desc` on, so running such a node cannot change the ordinary
+    /// (`code == 1`) failure that is reported.
+    fn beats(&self, min_desc: usize) -> bool {
+        self.first_error.as_ref().is_some_and(|(best_idx, _)| *best_idx < min_desc)
+    }
+
+    /// Take the next ready node, dropping nodes that a failure already beats.
+    fn pop_ready(&mut self) -> Option<usize> {
+        while let Some((_, min_desc, idx)) = self.ready.pop_first() {
+            if !self.beats(min_desc) {
+                return Some(idx);
+            }
+        }
+        None
+    }
 }
 
 struct DagWorkerPanicGuard<'sync, 's, S> {
@@ -1846,23 +1914,16 @@ fn record_earliest_dag_error(slot: &mut Option<(usize, Failure)>, entry_idx: usi
 
 fn propagate_dag_completions(
     mut newly_done: Vec<usize>,
-    active: &[bool],
-    min_active_descendant: &[usize],
-    dependents: &[Vec<usize>],
+    plan: &ParallelDagPlan,
     state: &mut DagState,
 ) {
     while let Some(done_idx) = newly_done.pop() {
-        for &dep_idx in &dependents[done_idx] {
+        for &dep_idx in &plan.dependents[done_idx] {
             state.in_degree[dep_idx] -= 1;
             if state.in_degree[dep_idx] == 0 {
-                if active[dep_idx] {
-                    let min_desc = min_active_descendant[dep_idx];
-                    let dep_beaten = state
-                        .first_error
-                        .as_ref()
-                        .is_some_and(|(best_idx, _)| *best_idx < min_desc);
-                    if !dep_beaten {
-                        state.ready.insert((min_desc, dep_idx));
+                if plan.active[dep_idx] {
+                    if !state.beats(plan.min_active_descendant[dep_idx]) {
+                        state.ready.insert(plan.ready_key(dep_idx));
                     }
                 } else {
                     newly_done.push(dep_idx);
@@ -1904,7 +1965,9 @@ fn verify_dag_acyclic(
 /// For each ready node `idx`, `prepare` runs under the scheduler mutex before
 /// spawning unlocked concurrent work in `run`, and `commit` runs under the
 /// same mutex upon successful completion (unless an earlier node index has
-/// already failed) before unlocking dependent nodes.
+/// already failed) before unlocking dependent nodes. Ready nodes on the most
+/// expensive chain of dependents start first
+/// ([`ParallelDagPlan::with_costs`]).
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn run_parallel_dag<S, P, T, FP, FR, FC>(
@@ -1939,19 +2002,13 @@ where
     for idx in 0..total_len {
         if init_state.in_degree[idx] == 0 {
             if plan.active[idx] {
-                init_state.ready.insert((plan.min_active_descendant[idx], idx));
+                init_state.ready.insert(plan.ready_key(idx));
             } else {
                 inactive_roots.push(idx);
             }
         }
     }
-    propagate_dag_completions(
-        inactive_roots,
-        &plan.active,
-        &plan.min_active_descendant,
-        &plan.dependents,
-        &mut init_state,
-    );
+    propagate_dag_completions(inactive_roots, plan, &mut init_state);
 
     let sync = (Mutex::new((init_state, shared)), Condvar::new());
     std::thread::scope(|scope| {
@@ -1962,18 +2019,7 @@ where
                     let (entry_idx, prepared) = {
                         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                         let (state, shared_ref) = &mut *guard;
-                        while let Some(&(last_min_desc, _)) = state.ready.last() {
-                            let beaten = state
-                                .first_error
-                                .as_ref()
-                                .is_some_and(|(best_idx, _)| *best_idx < last_min_desc);
-                            if beaten {
-                                state.ready.pop_last();
-                            } else {
-                                break;
-                            }
-                        }
-                        if let Some((_, next_idx)) = state.ready.pop_first() {
+                        if let Some(next_idx) = state.pop_ready() {
                             let _notify = NotifyOnDrop(cvar);
                             match prepare(*shared_ref, next_idx) {
                                 Ok(prep) => {
@@ -2012,20 +2058,10 @@ where
                     let _notify = NotifyOnDrop(cvar);
                     let (state, shared_ref) = &mut *guard;
                     state.active_workers -= 1;
-                    let min_desc = plan.min_active_descendant[entry_idx];
-                    let beaten = state
-                        .first_error
-                        .as_ref()
-                        .is_some_and(|(best_idx, _)| *best_idx < min_desc);
+                    let beaten = state.beats(plan.min_active_descendant[entry_idx]);
                     match run_res {
                         Ok(output) if !beaten => match commit(*shared_ref, entry_idx, output) {
-                            Ok(()) => propagate_dag_completions(
-                                vec![entry_idx],
-                                &plan.active,
-                                &plan.min_active_descendant,
-                                &plan.dependents,
-                                state,
-                            ),
+                            Ok(()) => propagate_dag_completions(vec![entry_idx], plan, state),
                             Err(err) => {
                                 record_earliest_dag_error(&mut state.first_error, entry_idx, err)
                             }
@@ -2761,19 +2797,19 @@ mod parallel_dag_tests {
     fn preserves_earliest_index_failure_and_prunes_beaten_descendants() {
         // Graph on indices 0..5 with non-topological edges `3 -> 0` and
         // `3 -> 4`, plus independent roots `1` and `2`:
-        // - `min_active_descendant` is `[0, 1, 2, 0, 4]`, so initial
-        //   `state.ready` is `{(0, 3), (1, 1), (2, 2)}`.
-        // - With `max_workers = 2`, the first worker to lock pops `(0, 3)`,
+        // - `min_active_descendant` is `[0, 1, 2, 0, 4]` and `chain_cost` is
+        //   `[1, 1, 1, 2, 1]`, so the roots start in the order `3`, `1`, `2`.
+        // - With `max_workers = 2`, the first worker to lock pops `3`,
         //   releases the lock, and waits on `rx.recv()` inside `run(3)`. The
-        //   second worker pops `(1, 1)` and fails inside `prepare(1)` while
+        //   second worker pops `1` and fails inside `prepare(1)` while
         //   holding the scheduler mutex: it signals `tx` and records
         //   `first_error = (1, "failure-1")` before releasing the mutex, so
         //   `first_error` is already set before `run(3)` can lock to commit or
-        //   fail and before the next `state.ready` loop prunes `(2, 2)`.
+        //   fail and before the next `pop_ready` drops `2`.
         //
         // Case A (`run(3)` succeeds, then `run(0)` fails):
         // - `propagate_dag_completions(3)` unlocks `0` (`min_desc = 0 <= 1`)
-        //   while `dep_beaten` prunes `4` (`min_desc = 4 > 1`).
+        //   while `beats` prunes `4` (`min_desc = 4 > 1`).
         // - `0` fails (`"failure-0"`), overwriting `(1, ...)` via `0 < 1`.
         let plan = ParallelDagPlan::from_indexed_edges(
             vec![true, true, true, true, true],
@@ -2854,6 +2890,125 @@ mod parallel_dag_tests {
         assert_eq!(err_b, Failure::policy("dag", "failure-1"));
         assert_eq!(prepared_b.map(|c| c.into_inner()), [0, 1, 0, 1, 0]);
         assert_eq!(ran_b.map(|c| c.into_inner()), [0, 0, 0, 1, 0]);
+    }
+
+    /// Run `plan` on one worker, failing every node in `failing`, and return
+    /// the order in which nodes ran with the overall result.
+    fn run_on_one_worker(
+        plan: &ParallelDagPlan,
+        failing: &[usize],
+    ) -> (Vec<usize>, Result<(), Failure>) {
+        let ran = Mutex::new(Vec::new());
+        let result = run_parallel_dag(
+            plan,
+            1,
+            "dag",
+            "panic",
+            &mut (),
+            |_, _| Ok(()),
+            |idx, ()| {
+                ran.lock().unwrap().push(idx);
+                if failing.contains(&idx) {
+                    return Err(Failure::policy("dag", format!("failure-{idx}")));
+                }
+                Ok(())
+            },
+            |_, _, ()| Ok(()),
+        );
+        (ran.into_inner().unwrap(), result)
+    }
+
+    /// Roots `0`, `1`, and `2`, where only `2` has dependents: `2 -> 3 -> 4`.
+    /// Node `4` is inactive when `last_active` is false.
+    fn chain_beside_two_roots(last_active: bool) -> ParallelDagPlan {
+        ParallelDagPlan::from_indexed_edges(
+            vec![true, true, true, true, last_active],
+            vec![vec![], vec![], vec![3], vec![4], vec![]],
+            "dag",
+            "cycle",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_most_expensive_chain_starts_first() {
+        // Without costs, the longest chain is the most expensive one, and
+        // equally expensive nodes start in index order.
+        assert_eq!(run_on_one_worker(&chain_beside_two_roots(true), &[]).0, [2, 3, 0, 1, 4]);
+
+        // A root that costs more than the whole chain starts before it, and a
+        // chain counts the cost of nodes that are not ready yet.
+        let plan = chain_beside_two_roots(true).with_costs(&[2, 9, 1, 1, 5]);
+        assert_eq!(run_on_one_worker(&plan, &[]).0, [1, 2, 3, 4, 0]);
+
+        // An inactive node adds nothing to its chain, whatever its cost.
+        let plan = chain_beside_two_roots(false).with_costs(&[3, 9, 1, 1, 5]);
+        assert_eq!(run_on_one_worker(&plan, &[]).0, [1, 0, 2, 3]);
+
+        // Nodes without a cost still run.
+        let plan = chain_beside_two_roots(true).with_costs(&[]);
+        assert_eq!(run_on_one_worker(&plan, &[]).0, [0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn costs_never_change_which_ordinary_failure_is_reported() {
+        let cases: [(&[usize], usize); 5] =
+            [(&[1, 3], 1), (&[0, 1, 2], 0), (&[3, 4], 3), (&[1, 2], 1), (&[4], 4)];
+        for costs in [[1, 1, 1, 1, 1], [9, 1, 1, 1, 1], [1, 9, 1, 1, 1], [1, 1, 1, 1, 9]] {
+            for (failing, expected) in cases {
+                let plan = chain_beside_two_roots(true).with_costs(&costs);
+                let (ran, result) = run_on_one_worker(&plan, failing);
+                assert_eq!(
+                    result,
+                    Err(Failure::policy("dag", format!("failure-{expected}"))),
+                    "costs {costs:?}, failing {failing:?}, ran {ran:?}"
+                );
+                // Every node that could have failed at a lower index ran.
+                for idx in 0..expected {
+                    assert!(ran.contains(&idx), "costs {costs:?}, failing {failing:?}: {ran:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn costs_decide_whether_an_operational_failure_is_seen_before_an_ordinary_one() {
+        let run = |costs: &[u64]| {
+            let plan = chain_beside_two_roots(true).with_costs(costs);
+            run_parallel_dag(
+                &plan,
+                1,
+                "dag",
+                "panic",
+                &mut (),
+                |_, _| Ok(()),
+                |idx, ()| match idx {
+                    0 => Err(Failure::policy("dag", "ordinary")),
+                    1 => Err(Failure::operational("dag", "operational")),
+                    _ => Ok(()),
+                },
+                |_, _, ()| Ok(()),
+            )
+        };
+        // Node `0` fails first, so node `1` never starts.
+        assert_eq!(run(&[9, 1, 1, 1, 1]), Err(Failure::policy("dag", "ordinary")));
+        // Node `1` fails first. Node `0` still runs, but its ordinary failure
+        // does not replace an operational one.
+        assert_eq!(run(&[1, 9, 1, 1, 1]), Err(Failure::operational("dag", "operational")));
+    }
+
+    #[test]
+    fn source_sizes_order_modules_and_tolerate_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<PathBuf> =
+            (0..5).map(|idx| dir.path().join(format!("M{idx}.lean"))).collect();
+        for (path, len) in paths.iter().zip([10, 90, 1, 1]) {
+            fs::write(path, "x".repeat(len)).unwrap();
+        }
+        // `M4.lean` does not exist, so it costs nothing but still runs.
+        let plan =
+            chain_beside_two_roots(true).with_source_sizes(paths.iter().map(PathBuf::as_path));
+        assert_eq!(run_on_one_worker(&plan, &[]).0, [1, 0, 2, 3, 4]);
     }
 
     #[test]

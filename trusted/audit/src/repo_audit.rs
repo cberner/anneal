@@ -2159,7 +2159,8 @@ impl Checker {
             dependents,
             "miri-pin",
             "import cycle in Miri closure modules",
-        )?;
+        )?
+        .with_source_sizes(header_sources.iter().map(|(_, path)| path.as_path()));
 
         let runtime = self.inner.ensure_sandbox_ready()?;
         let child_timeout = self.inner.child_timeout();
@@ -2234,7 +2235,8 @@ impl Checker {
             imports,
             "preflight",
             "Pass 2 correspondence import cycle",
-        )?;
+        )?
+        .with_source_sizes(order.iter().map(|module| staged_sources[module].as_path()));
         self.inner.set_sandbox_mode(SandboxMode::RequireBwrap);
         let runtime = self.inner.ensure_sandbox_ready()?;
         let child_timeout = self.inner.child_timeout();

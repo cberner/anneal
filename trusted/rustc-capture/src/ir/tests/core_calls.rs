@@ -3784,8 +3784,20 @@ fn slice_to_array_core_calls_validate() {
     ] {
         assert!(mk(dst, vec![slice_u8.clone()], op).is_ok(), "{label} must validate");
     }
+    let chunks_mut = CoreCallOp::SliceAsChunksMut { elem: u8_ty.clone(), len: 2 };
+    let chunks_mut_dst =
+        Ty::Tuple { fields: vec![mutable(slice(arr2.clone())), mutable(slice(u8_ty.clone()))] };
+    let mut_slice_u8 = mutable(slice(u8_ty.clone()));
+    assert!(mk(chunks_mut_dst.clone(), vec![mut_slice_u8.clone()], chunks_mut.clone()).is_ok());
     let huge = (isize::MAX as usize) / 2 + 1;
     for (label, dst, args, op) in [
+        (
+            "chunks_mut_shared_dst",
+            chunks_dst(u8_ty.clone(), 2),
+            vec![mut_slice_u8.clone()],
+            chunks_mut.clone(),
+        ),
+        ("chunks_mut_shared_arg", chunks_mut_dst.clone(), vec![slice_u8.clone()], chunks_mut),
         ("first_mut_arg", opt_ref2.clone(), vec![mutable(slice(u8_ty.clone()))], first(u8_ty.clone(), 2)),
         ("first_array_arg", opt_ref2.clone(), vec![shared(arr2.clone())], first(u8_ty.clone(), 2)),
         ("first_elem_mismatch", opt_ref2.clone(), vec![shared(slice(Ty::Bool))], first(u8_ty.clone(), 2)),
@@ -3827,12 +3839,7 @@ fn slice_to_array_core_calls_validate() {
             vec![slice_u8.clone()],
             chunks(u8_ty.clone(), 2),
         ),
-        (
-            "chunks_mut_dst",
-            Ty::Tuple { fields: vec![mutable(slice(arr2.clone())), mutable(slice(u8_ty.clone()))] },
-            vec![slice_u8.clone()],
-            chunks(u8_ty.clone(), 2),
-        ),
+        ("chunks_mut_dst", chunks_mut_dst, vec![slice_u8.clone()], chunks(u8_ty.clone(), 2)),
         ("ref_try_value_dst", ok_res_arr.clone(), vec![slice_u8.clone()], ref_try(u8_ty.clone(), 2)),
         (
             "ref_try_len_mismatch",

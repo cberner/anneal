@@ -13,12 +13,11 @@
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::DefId;
 
-use crate::extract::{Result, codegen_attrs_for_def};
+use crate::extract::Result;
 use crate::ir;
 
-use super::{
-    core_def_path, sysroot_core_crate, verify_pointee_v2_layout, verify_sysroot_blanket_forwarding,
-};
+use super::conversions::{ConversionCall, ConversionKind};
+use super::{core_def_path, verify_pointee_v2_layout};
 
 /// The resolved `try_from` of
 /// `impl<T, const N: usize> TryFrom<&[T]> for [T; N] where T: Copy`, as
@@ -50,7 +49,7 @@ const ARRAY_REF_TRY_FROM_SLICE: &str =
 ///
 /// A `TryFrom` call must resolve to one of the two `core` impls below. A
 /// `TryInto` call must resolve to the blanket impl, whose body must forward to
-/// that same `TryFrom` impl ([`verify_sysroot_blanket_forwarding`]).
+/// that same `TryFrom` impl ([`ConversionCall::resolve_impl`]).
 ///
 /// `library/core/src/array/mod.rs:252-262,304-311`, `rust-lang/rust`
 /// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
@@ -86,37 +85,11 @@ pub(in crate::extract) fn try_verify_sysroot_slice_to_array_call<'tcx>(
     def_id: DefId,
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<Option<ir::CoreCallOp>> {
-    let Some(core_crate) = sysroot_core_crate(tcx) else {
+    let Some(call) = ConversionCall::recognize(tcx, ConversionKind::Checked, def_id, fn_args)
+    else {
         return Ok(None);
     };
-    let Some(try_from_trait) = tcx.get_diagnostic_item(rustc_span::sym::TryFrom) else {
-        return Ok(None);
-    };
-    let Some(try_into_trait) = tcx.get_diagnostic_item(rustc_span::sym::TryInto) else {
-        return Ok(None);
-    };
-    if try_from_trait.is_local()
-        || try_from_trait.krate != core_crate
-        || try_into_trait.is_local()
-        || try_into_trait.krate != core_crate
-    {
-        return Ok(None);
-    }
-    let via_try_into = match tcx.trait_of_assoc(def_id) {
-        Some(trait_did) if trait_did == try_from_trait => false,
-        Some(trait_did) if trait_did == try_into_trait => true,
-        _ => return Ok(None),
-    };
-    // Both trait methods take `[Self, T]` and no other generic argument.
-    let [self_arg, param_arg] = fn_args.as_slice() else {
-        return Ok(None);
-    };
-    let (Some(self_ty), Some(param_ty)) = (self_arg.as_type(), param_arg.as_type()) else {
-        return Ok(None);
-    };
-    // `<$target as TryFrom<$source>>::try_from` and
-    // `<$source as TryInto<$target>>::try_into`.
-    let (src_ty, dst_ty) = if via_try_into { (self_ty, param_ty) } else { (param_ty, self_ty) };
+    let (src_ty, dst_ty) = (call.src, call.dst);
     let ty::Ref(_, src_pointee, ty::Mutability::Not) = *src_ty.kind() else {
         return Ok(None);
     };
@@ -136,90 +109,25 @@ pub(in crate::extract) fn try_verify_sysroot_slice_to_array_call<'tcx>(
     if dst_elem != src_elem {
         return Ok(None);
     }
-    let try_from_args = tcx.mk_args(&[dst_ty.into(), src_ty.into()]);
-    let try_from_method = if via_try_into {
-        verify_sysroot_blanket_forwarding(
-            tcx,
-            typing_env,
-            "core::convert::TryInto::try_into",
-            false,
-            (def_id, fn_args, try_into_trait),
-            (try_from_trait, try_from_args),
-        )?
-    } else {
-        def_id
-    };
+    let context = call.context();
     let expected = if by_ref { ARRAY_REF_TRY_FROM_SLICE } else { ARRAY_TRY_FROM_SLICE };
-    verify_sysroot_slice_to_array_impl(
-        tcx,
-        typing_env,
-        try_from_method,
-        try_from_args,
-        try_from_trait,
-        expected,
-    )?;
+    let impl_method = call.resolve_impl(tcx, typing_env)?.def_id();
+    let path = core_def_path(tcx, impl_method);
+    if path.as_deref() != Some(expected) {
+        return Err(format!(
+            "{context}: resolved impl `{}` is not `{expected}`",
+            path.unwrap_or_else(|| tcx.def_path_str(impl_method))
+        ));
+    }
     // The model reads and points at `[T; N]` with its Profile v2 layout, so
     // that layout must agree with `rustc`'s.
-    let ir::Ty::Array { elem, len } =
-        verify_pointee_v2_layout(tcx, typing_env, array_ty, "core::convert::TryFrom::try_from")?
+    let ir::Ty::Array { elem, len } = verify_pointee_v2_layout(tcx, typing_env, array_ty, context)?
     else {
-        return Err(format!("core::convert::TryFrom::try_from: `{array_ty:?}` is not an array"));
+        return Err(format!("{context}: `{array_ty:?}` is not an array"));
     };
     Ok(Some(if by_ref {
         ir::CoreCallOp::ArrayRefTryFromSlice { elem: *elem, len }
     } else {
         ir::CoreCallOp::ArrayTryFromSlice { elem: *elem, len }
     }))
-}
-
-/// Check that `<dst as TryFrom<src>>::try_from`, with
-/// `try_from_args = [dst, src]`, resolves to the `core` impl whose method
-/// [`core_def_path`] names `expected`.
-fn verify_sysroot_slice_to_array_impl<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typing_env: TypingEnv<'tcx>,
-    try_from_method: DefId,
-    try_from_args: ty::GenericArgsRef<'tcx>,
-    try_from_trait: DefId,
-    expected: &str,
-) -> Result<()> {
-    let context = "core::convert::TryFrom::try_from";
-    if tcx.trait_of_assoc(try_from_method) != Some(try_from_trait) {
-        return Err(format!(
-            "{context}: `{}` is not a method of core::convert::TryFrom",
-            tcx.def_path_str(try_from_method)
-        ));
-    }
-    let inst = ty::Instance::try_resolve(tcx, typing_env, try_from_method, try_from_args)
-        .map_err(|err| format!("{context}: failed to resolve TryFrom impl: {err:?}"))?
-        .ok_or_else(|| format!("{context}: unresolvable TryFrom impl"))?;
-    let ty::InstanceKind::Item(impl_method_did) = inst.def else {
-        return Err(format!("{context}: unexpected non-item TryFrom instance {:?}", inst.def));
-    };
-    if impl_method_did.is_local() || Some(impl_method_did.krate) != sysroot_core_crate(tcx) {
-        return Err(format!(
-            "{context}: non-core TryFrom impl `{}` is unsupported",
-            tcx.def_path_str(impl_method_did)
-        ));
-    }
-    let impl_did = tcx
-        .impl_of_assoc(impl_method_did)
-        .ok_or_else(|| format!("{context}: resolved TryFrom method lacks parent impl"))?;
-    if tcx.associated_item(impl_method_did).trait_item_def_id() != Some(try_from_method)
-        || tcx.impl_trait_header(impl_did).trait_ref.skip_binder().def_id != try_from_trait
-        || tcx.intrinsic(impl_method_did).is_some()
-    {
-        return Err(format!(
-            "{context}: resolved method does not implement core::convert::TryFrom"
-        ));
-    }
-    let path = core_def_path(tcx, impl_method_did);
-    if path.as_deref() != Some(expected) {
-        return Err(format!(
-            "{context}: resolved impl `{}` is not `{expected}`",
-            path.unwrap_or_else(|| tcx.def_path_str(impl_method_did))
-        ));
-    }
-    codegen_attrs_for_def(tcx, impl_method_did, false)?;
-    Ok(())
 }

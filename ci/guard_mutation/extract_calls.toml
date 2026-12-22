@@ -243,7 +243,7 @@ negative_source = """
 pub fn selected(x: u64) -> u64 { u64::from(x) }
 """
 expected_baseline_diagnostic = "unsupported core/alloc call `<T as core::convert::From<T>>::from`"
-expected_fallback_diagnostic = "generic or intrinsic From impl"
+expected_fallback_diagnostic = "core::convert::From::from: generic impl"
 allow_downstream_fallback = true
 
 [[guards]]
@@ -263,7 +263,7 @@ negative_source = """
 pub fn selected(x: u8) -> bool { u16::try_from(x).is_ok() }
 """
 expected_baseline_diagnostic = "unsupported core/alloc call `<T as core::convert::TryFrom<U>>::try_from`"
-expected_fallback_diagnostic = "generic or intrinsic TryFrom impl"
+expected_fallback_diagnostic = "core::convert::TryFrom::try_from: generic impl"
 allow_downstream_fallback = true
 
 [[guards]]

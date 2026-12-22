@@ -56,6 +56,7 @@ fn mk_binop_prog(op: BinOp, ret_ty: Ty, lhs_ty: Ty, rhs_ty: Ty) -> Program {
     single_unit_program(vec![Body {
         arg_count: 2,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![ret_ty, lhs_ty, rhs_ty],
         blocks: vec![Block {
             statements: vec![Statement::Assign {
@@ -78,6 +79,7 @@ fn mk_unop_prog(op: UnOp, ty: Ty) -> Program {
     single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![ty.clone(), ty],
         blocks: vec![Block {
             statements: vec![Statement::Assign {
@@ -174,6 +176,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
     let enum_u8 = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U8_TY, Ty::Enum(repr_u8.clone())],
         blocks: vec![Block {
             statements: vec![
@@ -207,6 +210,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
     let enum_signed = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![ISIZE_TY, Ty::Enum(signed_enum.clone())],
         blocks: vec![Block {
             statements: vec![
@@ -240,6 +244,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
     let zst_ret = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Enum(single_zst.clone())],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         identity: "test::zst_enum_ret".into(),
@@ -249,6 +254,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
     let invalid_tag = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U8_TY, Ty::Enum(repr_u8.clone())],
         blocks: vec![Block {
             statements: vec![
@@ -275,6 +281,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
     let uninit_discr = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U8_TY, Ty::Enum(repr_u8)],
         blocks: vec![Block {
             statements: vec![
@@ -295,6 +302,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
     let storage_dead_ret = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit],
         blocks: vec![Block {
             statements: vec![Statement::StorageDead { local: 0 }],
@@ -308,6 +316,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
     let unreachable = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit],
         blocks: vec![Block {
             statements: vec![],
@@ -321,6 +330,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
     let unsupported_stmt = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit],
         blocks: vec![Block {
             statements: vec![Statement::Unsupported],
@@ -337,6 +347,7 @@ fn canary_memory_lifecycle_and_force_allocation() {
     let prog = single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U32_TY, U32_TY, U32_TY],
         blocks: vec![Block {
             statements: vec![
@@ -401,6 +412,7 @@ fn canary_memory_lifecycle_and_force_allocation() {
     let ill_typed = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U32_TY, Ty::Bool],
         blocks: vec![Block {
             statements: vec![
@@ -433,6 +445,7 @@ fn fuel_limit_and_json_roundtrip_edge_cases() {
     let infinite_loop = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit],
         blocks: vec![Block {
             statements: vec![],
@@ -570,6 +583,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
             Body {
                 arg_count: 1,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![ovf_ty.clone(), U32_TY],
                 blocks: vec![
                     Block {
@@ -595,6 +609,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
             Body {
                 arg_count: 2,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![ovf_ty, U32_TY, U32_TY],
                 blocks: vec![Block {
                     statements: vec![Statement::Assign {
@@ -636,6 +651,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
         Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![U32_TY, U32_TY],
             blocks: vec![
                 Block {
@@ -668,6 +684,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
         Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![U32_TY, U32_TY],
             blocks: vec![Block {
                 statements: vec![Statement::Assign {
@@ -699,6 +716,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
         Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![Ty::Unit],
             blocks: vec![Block {
                 statements: vec![],
@@ -717,6 +735,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
         Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![Ty::Unit],
             blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
             identity: "test::unit_callee".into(),
@@ -738,6 +757,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
     let countdown_prog = single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U32_TY, U32_TY, U32_TY],
         blocks: vec![
             Block {
@@ -793,6 +813,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
     let diverge_prog = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit],
         blocks: vec![
             Block {
@@ -823,6 +844,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
         single_unit_program(vec![Body {
             arg_count: 2,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![ty.clone(), ty.clone(), ty],
             blocks: vec![
                 Block {
@@ -875,6 +897,7 @@ fn counterexample_prober_finds_ub_and_validates_safe_fn() {
     let unsafe_guarded = single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: true,
+        target_feature: None,
         local_tys: vec![U32_TY, Ty::Bool],
         blocks: vec![
             Block {
@@ -977,6 +1000,7 @@ fn canary_switch_int_place_mention_cleanup_and_indirect_move() {
     let place_mention = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit, U32_TY],
         blocks: vec![Block {
             statements: vec![
@@ -994,6 +1018,7 @@ fn canary_switch_int_place_mention_cleanup_and_indirect_move() {
     let cleanup_ret = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: true }],
         identity: "test::cleanup_ret".into(),
@@ -1004,6 +1029,7 @@ fn canary_switch_int_place_mention_cleanup_and_indirect_move() {
     let bool_sw_ub = single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U32_TY, Ty::Bool],
         blocks: vec![
             Block {
@@ -1040,6 +1066,7 @@ fn canary_switch_int_place_mention_cleanup_and_indirect_move() {
     let ovf_sw_empty = single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U32_TY, ovf_ty],
         blocks: vec![
             Block {
@@ -1083,6 +1110,7 @@ fn canary_switch_int_place_mention_cleanup_and_indirect_move() {
     let indirect_ops = single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U32_TY, U32_TY],
         blocks: vec![Block {
             statements: vec![
@@ -1134,6 +1162,7 @@ fn strict_profile_v1_rejections_and_semantic_edge_precedence() {
     let mut bad_ver = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         identity: "test::v2_prog".into(),
@@ -1154,6 +1183,7 @@ fn strict_profile_v1_rejections_and_semantic_edge_precedence() {
     let mut bad_ptr_bits = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         identity: "test::32bit".into(),
@@ -1173,6 +1203,7 @@ fn strict_profile_v1_rejections_and_semantic_edge_precedence() {
     let empty_prog = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         identity: "test::caller_mem".into(),
@@ -1192,6 +1223,7 @@ fn strict_profile_v1_rejections_and_semantic_edge_precedence() {
     let dead_proj_discr = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U8_TY, Ty::Enum(repr_u8)],
         blocks: vec![Block {
             statements: vec![
@@ -1217,6 +1249,7 @@ fn strict_profile_v1_rejections_and_semantic_edge_precedence() {
     let retag_norm_ovf = single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![norm_ovf.clone(), norm_ovf],
         blocks: vec![Block {
             statements: vec![Statement::Assign {
@@ -1251,6 +1284,7 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
             Body {
                 arg_count: 0,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![Ty::Unit],
                 blocks: vec![
                     Block {
@@ -1272,6 +1306,7 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
             Body {
                 arg_count: 0,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![Ty::Unit],
                 blocks: vec![Block {
                     statements: vec![],
@@ -1296,6 +1331,7 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![U8_TY],
             blocks: vec![
                 Block {
@@ -1340,6 +1376,7 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![Ty::Unit],
             blocks: vec![
                 Block {
@@ -1400,6 +1437,7 @@ fn profile_v2_partial_tuple_move_preserves_sibling_fields() {
             Body {
                 arg_count: 1,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![Ty::Bool, pair_ty.clone(), U32_TY],
                 blocks: vec![Block {
                     statements: vec![
@@ -1442,6 +1480,7 @@ fn profile_v2_partial_tuple_move_preserves_sibling_fields() {
             Body {
                 arg_count: 1,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![U32_TY, pair_ty.clone(), U32_TY],
                 blocks: vec![Block {
                     statements: vec![
@@ -1484,6 +1523,7 @@ fn profile_v2_partial_tuple_move_preserves_sibling_fields() {
             Body {
                 arg_count: 1,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![U32_TY, nested_ty.clone()],
                 blocks: vec![Block {
                     statements: vec![Statement::Assign {
@@ -1509,6 +1549,7 @@ fn profile_v2_partial_tuple_move_preserves_sibling_fields() {
             Body {
                 arg_count: 1,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![U32_TY, nested_ty],
                 blocks: vec![Block {
                     statements: vec![Statement::Assign {
@@ -1575,6 +1616,7 @@ fn profile_v2_empty_tuple_aggregate_and_probe_distinguish_unit() {
             Body {
                 arg_count: 0,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![empty_tuple_ty.clone()],
                 blocks: vec![Block {
                     statements: vec![Statement::Assign {
@@ -1590,6 +1632,7 @@ fn profile_v2_empty_tuple_aggregate_and_probe_distinguish_unit() {
             Body {
                 arg_count: 0,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![Ty::Unit],
                 blocks: vec![Block {
                     statements: vec![Statement::Assign {
@@ -1608,6 +1651,7 @@ fn profile_v2_empty_tuple_aggregate_and_probe_distinguish_unit() {
             Body {
                 arg_count: 1,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![empty_tuple_ty.clone(), empty_tuple_ty],
                 blocks: vec![Block {
                     statements: vec![Statement::Assign {
@@ -1626,6 +1670,7 @@ fn profile_v2_empty_tuple_aggregate_and_probe_distinguish_unit() {
             Body {
                 arg_count: 0,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![Ty::Tuple { fields: vec![U32_TY] }],
                 blocks: vec![Block {
                     statements: vec![Statement::Assign {
@@ -1670,6 +1715,7 @@ fn partial_tuple_force_allocation_rejects_partial_and_avoids_leak_on_error() {
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![Ty::Unit, overflow_ty, Ty::Tuple { fields: vec![U32_TY, U32_TY] }],
             blocks: vec![Block {
                 statements: Vec::new(),
@@ -1813,6 +1859,7 @@ fn pointer_and_ref_layout_and_encoding_match_profile_v1_vs_v2() {
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![Ty::Unit, raw_ty],
             blocks: vec![Block {
                 statements: Vec::new(),
@@ -1844,6 +1891,7 @@ fn ret_with_malformed_single_frame_return_to_faults_instead_of_panicking() {
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![Ty::Unit],
             blocks: vec![Block {
                 statements: Vec::new(),
@@ -1902,6 +1950,7 @@ fn zst_unit_slot_and_partial_tuple_unit_move_match_trusted_mir_semantics() {
             Body {
                 arg_count: 1,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![U32_TY, u32_unit.clone(), Ty::Unit],
                 blocks: vec![Block {
                     statements: vec![
@@ -1957,6 +2006,7 @@ fn zst_unit_slot_and_partial_tuple_unit_move_match_trusted_mir_semantics() {
             Body {
                 arg_count: 0,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![Ty::Unit, u32_unit],
                 blocks: vec![Block {
                     statements: vec![
@@ -1986,6 +2036,7 @@ fn zst_unit_slot_and_partial_tuple_unit_move_match_trusted_mir_semantics() {
             Body {
                 arg_count: 0,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![all_zst_pair.clone(), all_zst_pair],
                 blocks: vec![Block {
                     statements: vec![
@@ -2008,6 +2059,7 @@ fn zst_unit_slot_and_partial_tuple_unit_move_match_trusted_mir_semantics() {
             Body {
                 arg_count: 0,
                 is_unsafe: false,
+                target_feature: None,
                 local_tys: vec![Ty::Unit, Ty::Unit],
                 blocks: vec![Block {
                     statements: vec![
@@ -2050,6 +2102,7 @@ fn profile_v2_version_bounds_ptr_checks_and_entry_ref_validity() {
     let mut unit_prog = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         identity: "test::ver_check".into(),
@@ -2097,6 +2150,7 @@ fn profile_v2_version_bounds_ptr_checks_and_entry_ref_validity() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![Ty::Unit, ref_ty],
             blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
             identity: "test::take_ref".into(),
@@ -2250,6 +2304,7 @@ fn profile_v2_ill_typed_tuple_and_call_fault_unsupported_before_uninit_ub() {
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             identity: "rust-path-v1::bad_tuple".into(),
             local_tys: vec![U32_TY, Ty::Bool],
             blocks: vec![Block {
@@ -2284,6 +2339,7 @@ fn profile_v2_ill_typed_tuple_and_call_fault_unsupported_before_uninit_ub() {
             Body {
                 arg_count: 0,
                 is_unsafe: false,
+                target_feature: None,
                 identity: "rust-path-v1::caller".into(),
                 local_tys: vec![U32_TY, Ty::Bool],
                 blocks: vec![
@@ -2305,6 +2361,7 @@ fn profile_v2_ill_typed_tuple_and_call_fault_unsupported_before_uninit_ub() {
             Body {
                 arg_count: 1,
                 is_unsafe: false,
+                target_feature: None,
                 identity: "rust-path-v1::callee".into(),
                 local_tys: vec![U32_TY, U32_TY],
                 blocks: vec![Block {
@@ -2425,6 +2482,7 @@ fn probe_body_validates_program_body_and_all_params_before_uninhabited_or_zero_c
     let never_body = Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         identity: "demo::never".into(),
         local_tys: vec![Ty::Unit, Ty::Never],
         blocks: vec![ret_block.clone()],
@@ -2464,6 +2522,7 @@ fn probe_body_validates_program_body_and_all_params_before_uninhabited_or_zero_c
     let bad_local_body = Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         identity: "demo::bad_local".into(),
         local_tys: vec![Ty::Unit, u32_ty.clone(), unsupported_ty.clone()],
         blocks: vec![ret_block.clone()],
@@ -2485,6 +2544,7 @@ fn probe_body_validates_program_body_and_all_params_before_uninhabited_or_zero_c
     let tuple_never_ptr = Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         identity: "demo::tuple_never_ptr".into(),
         local_tys: vec![Ty::Unit, Ty::Tuple { fields: vec![Ty::Never, raw_ptr_ty] }],
         blocks: vec![ret_block.clone()],
@@ -2508,6 +2568,7 @@ fn probe_body_validates_program_body_and_all_params_before_uninhabited_or_zero_c
     let tuple_never_unsup = Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         identity: "demo::tuple_never_unsup".into(),
         local_tys: vec![Ty::Unit, Ty::Tuple { fields: vec![Ty::Never, unsupported_ty] }],
         blocks: vec![ret_block],
@@ -2544,6 +2605,7 @@ fn profile_v2_deref_cast_and_discriminant_dst_ty_validation() {
     let deref_cast_body = Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         identity: "demo::deref_cast_mismatch".into(),
         local_tys: vec![Ty::Unit, mut_u32_ref.clone(), u8_ty],
         blocks: vec![Block {
@@ -2568,6 +2630,7 @@ fn profile_v2_deref_cast_and_discriminant_dst_ty_validation() {
     let unproj_discr_body = Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         identity: "demo::unproj_discr_mismatch".into(),
         local_tys: vec![u32_ty.clone(), Ty::Enum(enum_u8.clone())],
         blocks: vec![Block {
@@ -2588,6 +2651,7 @@ fn profile_v2_deref_cast_and_discriminant_dst_ty_validation() {
     let deref_discr_init_body = Body {
         arg_count: 2,
         is_unsafe: false,
+        target_feature: None,
         identity: "demo::deref_discr_mismatch".into(),
         local_tys: vec![Ty::Unit, mut_u32_ref.clone(), Ty::Enum(enum_u8.clone())],
         blocks: vec![Block {
@@ -2602,6 +2666,7 @@ fn profile_v2_deref_cast_and_discriminant_dst_ty_validation() {
     let deref_discr_uninit_body = Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         identity: "demo::deref_discr_uninit".into(),
         local_tys: vec![Ty::Unit, mut_u32_ref, Ty::Enum(enum_u8.clone())],
         blocks: vec![Block {
@@ -2621,6 +2686,7 @@ fn profile_v2_deref_cast_and_discriminant_dst_ty_validation() {
     let field_dest_body = Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         identity: "demo::field_dest_unsupported".into(),
         local_tys: vec![dst_tuple, u32_ty.clone()],
         blocks: vec![Block {
@@ -2727,6 +2793,7 @@ fn validate_rejects_empty_bodies_oob_entry_empty_identity_and_invalid_skipped_un
     let valid_unsafe = Body {
         arg_count: 0,
         is_unsafe: true,
+        target_feature: None,
         identity: "demo::valid_unsafe".into(),
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
@@ -2780,6 +2847,7 @@ fn validate_rejects_empty_bodies_oob_entry_empty_identity_and_invalid_skipped_un
     let dup_a = Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         identity: "rust-path-v1::demo::dup".into(),
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
@@ -2819,6 +2887,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::inc_in_place".into(),
             local_tys: vec![U32_TY, mut_u32_ref.clone(), U32_TY],
             blocks: vec![Block {
@@ -2900,6 +2969,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
             Body {
                 arg_count: 0,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::uninit_dest_before_rvalue".into(),
                 local_tys: vec![Ty::Unit, mut_u32_ptr.clone()],
                 blocks: vec![Block {
@@ -2927,6 +2997,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
             Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::null_dest_after_div0".into(),
                 local_tys: vec![Ty::Unit, mut_u32_ptr.clone()],
                 blocks: vec![Block {
@@ -2951,6 +3022,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
             Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::null_dest_store".into(),
                 local_tys: vec![Ty::Unit, mut_u32_ptr.clone()],
                 blocks: vec![Block {
@@ -2971,6 +3043,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
             Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::move_through_deref_unsup".into(),
                 local_tys: vec![U32_TY, mut_u32_ptr.clone()],
                 blocks: vec![Block {
@@ -3038,6 +3111,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
         bodies: vec![Body {
             arg_count: 2,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::slice_core_calls".into(),
             local_tys: vec![
                 Ty::Tuple {
@@ -3220,6 +3294,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
             Body {
                 arg_count: 2,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::ptr_offset_and_add".into(),
                 local_tys: vec![U32_TY, const_u32_ptr.clone(), ISIZE_TY, const_u32_ptr.clone()],
                 blocks: vec![
@@ -3274,6 +3349,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
             Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::const_to_mut_cast".into(),
                 local_tys: vec![mut_u32_ptr.clone(), USIZE_TY, const_u32_ptr.clone()],
                 blocks: vec![Block {
@@ -3305,6 +3381,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
             Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::zero_offset".into(),
                 local_tys: vec![const_u32_ptr.clone(), const_u32_ptr.clone()],
                 blocks: vec![
@@ -3428,6 +3505,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
             Body {
                 arg_count: 1,
                 is_unsafe: false,
+                target_feature: None,
                 identity: "test::stack_escape".into(),
                 local_tys: vec![shared_u32_ref.clone(), U32_TY],
                 blocks: vec![Block {
@@ -3448,6 +3526,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
             Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::overlapping_mut_ret".into(),
                 local_tys: vec![
                     Ty::Tuple { fields: vec![mut_u32_ref.clone(), mut_u32_ref.clone()] },
@@ -3493,6 +3572,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
             Body {
                 arg_count: 0,
                 is_unsafe: false,
+                target_feature: None,
                 identity: "test::mixed_ref_raw".into(),
                 local_tys: vec![Ty::Unit, shared_u32_ref, const_u32_ptr],
                 blocks: vec![Block {
@@ -3738,6 +3818,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
             bodies: vec![Body {
                 arg_count: 0,
                 is_unsafe: false,
+                target_feature: None,
                 identity: "test::move_never_init".into(),
                 local_tys: vec![U32_TY, U32_TY],
                 blocks: vec![Block {
@@ -3798,6 +3879,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                 Body {
                     arg_count: 1,
                     is_unsafe: false,
+                    target_feature: None,
                     identity: "test::indirect_ret_after_move".into(),
                     local_tys: vec![U32_TY, U32_TY, U32_TY],
                     blocks: vec![Block {
@@ -3826,6 +3908,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                 Body {
                     arg_count: 0,
                     is_unsafe: false,
+                    target_feature: None,
                     identity: "test::indirect_ret_never_init".into(),
                     local_tys: vec![U32_TY],
                     blocks: vec![Block {
@@ -3877,6 +3960,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
             Body {
                 arg_count: 1,
                 is_unsafe: false,
+                target_feature: None,
                 identity: "test::indirect_field_after_move".into(),
                 local_tys: vec![U32_TY, ovf_ty.clone(), ovf_ty.clone()],
                 blocks: vec![Block {
@@ -3911,6 +3995,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
             Body {
                 arg_count: 0,
                 is_unsafe: false,
+                target_feature: None,
                 identity: "test::indirect_field_never_init".into(),
                 local_tys: vec![U32_TY, ovf_ty],
                 blocks: vec![Block {
@@ -3973,6 +4058,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "test::deref_uninit_pointee".into(),
             local_tys: vec![U32_TY, const_u32_ptr],
             blocks: vec![Block {
@@ -4035,6 +4121,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
             Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::addr_then_move_then_deref".into(),
                 local_tys: vec![U32_TY, U32_TY, const_u32_ptr.clone(), U32_TY],
                 blocks: vec![Block {
@@ -4077,6 +4164,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
             Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::move_then_addr_then_deref".into(),
                 local_tys: vec![U32_TY, U32_TY, const_u32_ptr.clone(), U32_TY],
                 blocks: vec![Block {
@@ -4119,6 +4207,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
             Body {
                 arg_count: 0,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::never_init_addr_then_deref".into(),
                 local_tys: vec![U32_TY, U32_TY, const_u32_ptr],
                 blocks: vec![Block {
@@ -4154,6 +4243,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
             Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::move_then_reinit_via_ptr".into(),
                 local_tys: vec![U32_TY, U32_TY, mut_u32_ptr.clone(), U32_TY],
                 blocks: vec![Block {
@@ -4208,6 +4298,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
             Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::move_then_partial_reinit_then_deref".into(),
                 local_tys: vec![U32_TY, U32_TY, mut_u32_ptr.clone(), U32_TY, mut_u16_ptr.clone()],
                 blocks: vec![Block {
@@ -4271,6 +4362,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
             Body {
                 arg_count: 0,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::never_init_partial_write_then_deref".into(),
                 local_tys: vec![U32_TY, U32_TY, mut_u32_ptr, mut_u16_ptr.clone()],
                 blocks: vec![Block {
@@ -4394,6 +4486,7 @@ fn caller_memory_u64_max_rejected_and_stack_alloc_id_overflow_fails_closed() {
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::u64_max_cm".into(),
             local_tys: vec![Ty::Unit],
             blocks: vec![Block {
@@ -4503,6 +4596,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
             Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::write_const_ptr".into(),
                 local_tys: vec![Ty::Unit, const_u32_ptr.clone()],
                 blocks: vec![Block {
@@ -4524,6 +4618,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
             Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::mut_reborrow_shared".into(),
                 local_tys: vec![mut_u32_ref, shared_u32_ref.clone()],
                 blocks: vec![Block {
@@ -4543,6 +4638,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
             Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::mut_raw_reborrow_const".into(),
                 local_tys: vec![mut_u32_ptr, const_u32_ptr],
                 blocks: vec![Block {
@@ -4563,6 +4659,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
             Body {
                 arg_count: 2,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::get_unchecked_mut_from_shared".into(),
                 local_tys: vec![mut_slice_u8_ref, slice_u8_ref.clone(), range_to_ty],
                 blocks: vec![
@@ -4588,6 +4685,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
             Body {
                 arg_count: 0,
                 is_unsafe: true,
+                target_feature: None,
                 identity: "test::ptr_metadata_dead_ref".into(),
                 local_tys: vec![Ty::Unit, U32_TY, shared_u32_ref],
                 blocks: vec![Block {
@@ -4703,6 +4801,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::agg_tuple_into_unit".into(),
             local_tys: vec![Ty::Unit],
             blocks: vec![Block {
@@ -4876,6 +4975,7 @@ fn unmodeled_shape_program(
     let mut program = single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![ret_ty, U8_TY],
         blocks: vec![
             Block { statements, terminator, cleanup: false },
@@ -5069,6 +5169,83 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
             CORE_CALL,
             Some(V1_TERMINATOR),
         ),
+        ("CoreCallOp::SliceIter", core_call(CoreCallOp::SliceIter), CORE_CALL, Some(V1_TERMINATOR)),
+        (
+            "CoreCallOp::SliceIntoIter",
+            core_call(CoreCallOp::SliceIntoIter),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::SliceEnumerate",
+            core_call(CoreCallOp::SliceEnumerate),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        ("CoreCallOp::SliceZip", core_call(CoreCallOp::SliceZip), CORE_CALL, Some(V1_TERMINATOR)),
+        (
+            "CoreCallOp::SliceChunksExact",
+            core_call(CoreCallOp::SliceChunksExact),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        ("CoreCallOp::SliceNext", core_call(CoreCallOp::SliceNext), CORE_CALL, Some(V1_TERMINATOR)),
+        (
+            "CoreCallOp::RangeInclusiveNew",
+            core_call(CoreCallOp::RangeInclusiveNew),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        ("CoreCallOp::RangeRev", core_call(CoreCallOp::RangeRev), CORE_CALL, Some(V1_TERMINATOR)),
+        (
+            "CoreCallOp::RangeIntoIter",
+            core_call(CoreCallOp::RangeIntoIter),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        ("CoreCallOp::RangeNext", core_call(CoreCallOp::RangeNext), CORE_CALL, Some(V1_TERMINATOR)),
+        (
+            "CoreCallOp::X86Detect",
+            core_call(CoreCallOp::X86Detect { avx512f: false }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::X86MulEpu32",
+            core_call(CoreCallOp::X86MulEpu32 { ty: U8_TY }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::X86Set1Epi32",
+            core_call(CoreCallOp::X86Set1Epi32 { ty: U8_TY }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::X86SetEpi64",
+            core_call(CoreCallOp::X86SetEpi64 { ty: U8_TY }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::X86SrliEpi64",
+            core_call(CoreCallOp::X86SrliEpi64 { ty: U8_TY, imm: 1 }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::X86SlliEpi64",
+            core_call(CoreCallOp::X86SlliEpi64 { ty: U8_TY, imm: 1 }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
+            "CoreCallOp::X86ShuffleEpi32",
+            core_call(CoreCallOp::X86ShuffleEpi32 { ty: U8_TY, imm: 1 }),
+            CORE_CALL,
+            Some(V1_TERMINATOR),
+        ),
         (
             "CoreCallOp::SliceLast",
             core_call(CoreCallOp::SliceLast { elem: U8_TY }),
@@ -5089,7 +5266,10 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
         ),
         (
             "CoreCallOp::SliceIndexRangeTo",
-            core_call(CoreCallOp::SliceIndexRangeTo { elem: U8_TY, mutability: Mutability::Shared }),
+            core_call(CoreCallOp::SliceIndexRangeTo {
+                elem: U8_TY,
+                mutability: Mutability::Shared,
+            }),
             CORE_CALL,
             Some(V1_TERMINATOR),
         ),
@@ -5257,6 +5437,7 @@ fn entry_alloc_id_freshness_assign_overlap_ub_and_slice_elem_size_parity() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "test::dangling_raw_ptr_vs_stack_alloc".into(),
             local_tys: vec![U8_TY, raw_u8_const.clone(), U8_TY, raw_u8_const.clone()],
             blocks: vec![Block {
@@ -5344,6 +5525,7 @@ fn entry_alloc_id_freshness_assign_overlap_ub_and_slice_elem_size_parity() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::self_assign".into(),
             local_tys: vec![Ty::Unit, ty],
             blocks: vec![Block {
@@ -5438,6 +5620,7 @@ fn entry_alloc_id_freshness_assign_overlap_ub_and_slice_elem_size_parity() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::swap_in_place".into(),
             local_tys: vec![Ty::Unit, tup2_ty],
             blocks: vec![Block {
@@ -5523,6 +5706,7 @@ fn profile_v2_fake_address_of_executes_metadata_only_and_rejects_misuse() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::mut_slice_fake_meta_len".into(),
             local_tys: vec![USIZE_TY, mut_slice_ref.clone(), const_slice_ptr.clone()],
             blocks: vec![Block {
@@ -5600,6 +5784,7 @@ fn profile_v2_fake_address_of_executes_metadata_only_and_rejects_misuse() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "test::raw_only_escaped_fake_meta".into(),
             local_tys: vec![const_u8_ptr.clone(), const_u8_ptr.clone(), const_u8_ptr],
             blocks: vec![Block {
@@ -5645,6 +5830,7 @@ fn profile_v2_fake_address_of_executes_metadata_only_and_rejects_misuse() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "test::terminator_escape_fake_meta".into(),
             local_tys: vec![const_u8_ptr_t.clone(), const_u8_ptr_t.clone(), const_u8_ptr_t],
             blocks: vec![
@@ -5701,6 +5887,7 @@ fn mk_panic_abort_prog(
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::panics".into(),
             local_tys: vec![Ty::Unit, Ty::Never],
             blocks: vec![Block {
@@ -5831,6 +6018,7 @@ fn str_ptr_metadata_and_serde_mirror_profile_v2() {
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::str_len".into(),
             local_tys: vec![USIZE_TY],
             blocks: vec![Block {
@@ -5917,6 +6105,7 @@ fn str_rodata_escape_spans_codec_and_caller_args_mirror_profile_v2() {
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::ret_str".into(),
             local_tys: vec![str_ref.clone()],
             blocks: vec![Block {
@@ -5962,6 +6151,7 @@ fn str_rodata_escape_spans_codec_and_caller_args_mirror_profile_v2() {
         bodies: vec![Body {
             arg_count: 2,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::overlap".into(),
             local_tys: vec![Ty::Unit, str_ref.clone(), mut_u8.clone()],
             blocks: vec![Block {
@@ -6007,6 +6197,7 @@ fn str_rodata_escape_spans_codec_and_caller_args_mirror_profile_v2() {
         bodies: vec![Body {
             arg_count: 2,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::arg_panic".into(),
             local_tys: vec![Ty::Unit, str_ref.clone(), mut_u8, Ty::Never],
             blocks: vec![Block {
@@ -6126,6 +6317,7 @@ fn probe_generates_shared_str_parameters() {
             bodies: vec![Body {
                 arg_count: 1,
                 is_unsafe: false,
+                target_feature: None,
                 identity: "test::str_param".into(),
                 local_tys: tys,
                 blocks: vec![block],
@@ -6200,6 +6392,7 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::take_empty_mut_v2".into(),
             local_tys: vec![USIZE_TY, mut_slice_u8],
             blocks: vec![Block {
@@ -6285,6 +6478,7 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::mut_ref_unit".into(),
             local_tys: vec![USIZE_TY, mut_unit.clone(), mut_unit],
             blocks: vec![Block {
@@ -6340,6 +6534,7 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             identity: "test::mut_ref_u8".into(),
             local_tys: vec![Ty::Unit, mut_u8],
             blocks: vec![Block {
@@ -6372,6 +6567,7 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "test::raw_write_ro_u8".into(),
             local_tys: vec![
                 Ty::Unit,
@@ -6428,6 +6624,7 @@ fn raw_ptr_guards_slice_ptr_unaligned_and_copy_core_calls() {
         bodies: vec![Body {
             arg_count: local_tys.len() - 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "test::core_ptr_op".into(),
             local_tys,
             blocks: vec![
@@ -6745,6 +6942,7 @@ fn raw_ptr_guards_slice_ptr_unaligned_and_copy_core_calls() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "demo::self_read_unaligned".into(),
             local_tys: vec![u32_ty.clone(), u32_ty.clone(), raw_const_u32],
             blocks: vec![
@@ -6806,6 +7004,7 @@ fn raw_ptr_guards_slice_ptr_unaligned_and_copy_core_calls() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "demo::self_write_unaligned".into(),
             local_tys: vec![Ty::Unit, u32_ty.clone(), raw_mut_u32],
             blocks: vec![
@@ -6870,6 +7069,7 @@ fn raw_ptr_core_calls_track_move_deinit_bytes_and_ub_class() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "demo::read_uninit_u8".into(),
             local_tys: vec![u8_ty.clone(), raw_const_u8.clone()],
             blocks: vec![
@@ -6931,6 +7131,7 @@ fn raw_ptr_core_calls_track_move_deinit_bytes_and_ub_class() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "demo::read_moved_local".into(),
             // _0: u8, _1: u8 (indirect via AddressOf), _2: *const u8, _3: u8
             local_tys: vec![u8_ty.clone(), u8_ty.clone(), raw_const_u8.clone(), u8_ty.clone()],
@@ -7001,6 +7202,7 @@ fn raw_ptr_core_calls_track_move_deinit_bytes_and_ub_class() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "demo::copy_moved_then_read".into(),
             // _0: u8, _1: u8 (src), _2: *const u8, _3: u8, _4: u8 (dst),
             // _5: *mut u8, _6: *const u8, _7: usize, _8: ()
@@ -7132,6 +7334,7 @@ fn raw_ptr_core_calls_track_move_deinit_bytes_and_ub_class() {
         bodies: vec![Body {
             arg_count: 2,
             is_unsafe: true,
+            target_feature: None,
             identity: "demo::write_unaligned_and_copy_uninit_clear_moved".into(),
             // _0: u8, _1: u8 (moved), _2: *const u8 (uninit caller),
             // _3: *mut u8 (&mut _1), _4: *const u8 (&_1), _5: u8,
@@ -7283,6 +7486,7 @@ fn ptr_read_unaligned_rejects_provenance_bearing_bytes_as_unsupported() {
             bodies: vec![Body {
                 arg_count: 1,
                 is_unsafe: true,
+                target_feature: None,
                 identity: format!("demo::leak_{label}"),
                 local_tys: vec![read_ty.clone(), ptr_ty],
                 blocks: vec![
@@ -7387,6 +7591,7 @@ fn uninhabited_zero_variant_never_validity_layout_and_ub_parity() {
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             identity: "demo::unused_never_local".into(),
             local_tys: vec![u8_ty.clone(), Ty::Never],
             blocks: vec![Block {
@@ -7425,6 +7630,7 @@ fn uninhabited_zero_variant_never_validity_layout_and_ub_parity() {
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             identity: "demo::read_uninit_never".into(),
             local_tys: vec![Ty::Unit, Ty::Never, Ty::Never],
             blocks: vec![Block {
@@ -7457,6 +7663,7 @@ fn uninhabited_zero_variant_never_validity_layout_and_ub_parity() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "demo::deref_raw_never".into(),
             local_tys: vec![Ty::Unit, raw_ptr_never.clone(), Ty::Never],
             blocks: vec![Block {
@@ -7507,6 +7714,7 @@ fn uninhabited_zero_variant_never_validity_layout_and_ub_parity() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             identity: "demo::take_never".into(),
             local_tys: vec![u8_ty, Ty::Never],
             blocks: vec![Block {
@@ -7760,6 +7968,7 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             identity: "demo::nested_slice_read".into(),
             local_tys: vec![
                 u8_ty.clone(),
@@ -7843,6 +8052,7 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             identity: "demo::nested_str_len".into(),
             local_tys: vec![
                 usize_ty.clone(),
@@ -7906,6 +8116,7 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             identity: "demo::sig_nested_slice".into(),
             local_tys: vec![Ty::Unit, ref_ref_slice],
             blocks: vec![Block {

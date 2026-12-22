@@ -1133,7 +1133,9 @@ pub enum AssertKind {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CoreCallOp {
     /// The evaluator has no machine input and leaves this unsupported.
-    X86Detect { avx512f: bool },
+    X86Detect {
+        avx512f: bool,
+    },
     SliceLen,
     SliceGetUncheckedRangeTo,
     SliceGetUncheckedRangeFrom,
@@ -1678,12 +1680,25 @@ pub struct Block {
     pub cleanup: bool,
 }
 
+/// CPU features a body requires on entry, matching
+/// `Trusted.MirAst.X86Requirement`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum X86Requirement {
+    Avx2,
+    /// Also provides AVX2.
+    Avx512f,
+}
+
 /// Captured MIR function body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Body {
     pub arg_count: usize,
     #[serde(default)]
     pub is_unsafe: bool,
+    /// `#[target_feature]` requirement; `None` means the target baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_feature: Option<X86Requirement>,
     pub local_tys: Vec<Ty>,
     pub blocks: Vec<Block>,
     #[serde(default)]

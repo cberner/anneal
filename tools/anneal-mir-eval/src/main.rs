@@ -474,11 +474,12 @@ fn cmd_list(args: &[String]) -> Result<ExitCode, String> {
         let params: Vec<String> = body.param_tys().unwrap_or(&[]).iter().map(format_ty).collect();
         let ret = body.return_ty().map(format_ty).unwrap_or_else(|| "?".into());
         println!(
-            "  [{idx}] {}({}) -> {} [unsafe={}, blocks={}]",
+            "  [{idx}] {}({}) -> {} [unsafe={}, target_feature={}, blocks={}]",
             body.identity,
             params.join(", "),
             ret,
             body.is_unsafe,
+            body.target_feature.map_or("none".into(), |f| format!("{f:?}").to_lowercase()),
             body.blocks.len()
         );
     }

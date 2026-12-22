@@ -90,6 +90,7 @@ fn copy_body(id: &str, arg_count: usize, local_tys: Vec<Ty>, stmts: Vec<Statemen
     Body {
         arg_count,
         is_unsafe: false,
+        target_feature: None,
         local_tys,
         blocks: vec![Block { statements: stmts, terminator: Terminator::Ret, cleanup: false }],
         identity: id.to_owned(),

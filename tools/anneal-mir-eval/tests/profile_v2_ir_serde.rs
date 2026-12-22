@@ -41,7 +41,14 @@ fn prog_of(body: Body, ver: u32) -> Program {
 
 fn body_of(local_tys: Vec<Ty>, statements: Vec<Statement>, terminator: Terminator) -> Body {
     let blocks = vec![Block { statements, terminator, cleanup: false }];
-    Body { arg_count: 0, is_unsafe: false, local_tys, blocks, identity: "test::v2_ir".into() }
+    Body {
+        arg_count: 0,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys,
+        blocks,
+        identity: "test::v2_ir".into(),
+    }
 }
 
 fn assert_v2_unsup(body: Body) {
@@ -164,12 +171,19 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
     let alias: Terminator = serde_json::from_str(r#"{"kind":"call_ne","eq_callee":0,"args":[],"dst_local":5,"target":1,"unwind":"continue"}"#).unwrap();
     assert!(matches!(alias, Terminator::CallNe { dst_local: 5, .. }));
 
-    let mut ops: Vec<Value> = "slice_get_unchecked_range slice_get_unchecked_index str_as_bytes vec_len vec_push vec_resize vec_extend_from_slice vec_index vec_index_mut vec_deref vec_deref_mut vec_reserve box_from_vec box_deref box_deref_mut box_clone"
+    let mut ops: Vec<Value> = "slice_get_unchecked_range slice_get_unchecked_index str_as_bytes vec_len vec_push vec_resize vec_extend_from_slice vec_index vec_index_mut vec_deref vec_deref_mut vec_reserve box_from_vec box_deref box_deref_mut box_clone slice_iter slice_into_iter slice_enumerate slice_zip slice_chunks_exact slice_next range_inclusive_new range_rev range_into_iter range_next"
         .split_whitespace().map(|k| json!({"kind": k})).collect();
     let num = "num_next_multiple_of num_div_ceil num_checked_shl num_count_ones num_trailing_zeros num_next_power_of_two num_is_power_of_two non_zero_get non_zero_new non_zero_new_unchecked num_overflowing_mul";
     ops.extend(num.split_whitespace().map(|k| json!({"kind": k, "width": "i32", "signed": false})));
     for k in ["mem_size_of", "mem_zeroed", "default_val", "scalar_clone", "partial_eq_ne"] {
         ops.push(json!({"kind": k, "ty": u8_j}));
+    }
+    ops.push(json!({"kind": "x86_detect", "avx512f": true}));
+    for k in ["x86_mul_epu32", "x86_set1_epi32", "x86_set_epi64"] {
+        ops.push(json!({"kind": k, "ty": u8_j}));
+    }
+    for k in ["x86_srli_epi64", "x86_slli_epi64", "x86_shuffle_epi32"] {
+        ops.push(json!({"kind": k, "ty": u8_j, "imm": 7}));
     }
     for k in ["try_branch_result", "from_residual_result"] {
         ops.push(json!({"kind": k, "ok": u8_j, "err": {"kind": "bool"}}));
@@ -240,4 +254,43 @@ fn manifest_extra_v5_metadata_and_external_stub_decode_and_fail_closed() {
     let inp = CaptureInput::from_json_str(&raw.to_string()).expect("decode manifest");
     assert_eq!(inp.manifest().expect("manifest").program.scope, Scope::Crate);
     assert_v2_unsup(inp.into_program().bodies.pop().unwrap());
+}
+
+#[test]
+fn x86_requirement_round_trips_and_gates_calls() {
+    let wire = |feature: Option<&str>| {
+        let mut body = json!({"arg_count": 0, "is_unsafe": false, "local_tys": [{"kind": "unit"}],
+            "blocks": [{"statements": [], "terminator": {"kind": "ret"}}], "identity": "test::f"});
+        if let Some(feature) = feature {
+            body["target_feature"] = json!(feature);
+        }
+        body
+    };
+    for feature in [None, Some("avx2"), Some("avx512f")] {
+        let _: Body = rt(wire(feature));
+    }
+    assert!(serde_json::from_value::<Body>(wire(Some("aes"))).is_err());
+
+    for (caller, callee, ok) in [
+        (None, None, true),
+        (None, Some("avx2"), false),
+        (Some("avx2"), Some("avx2"), true),
+        (Some("avx512f"), Some("avx2"), true),
+        (Some("avx2"), Some("avx512f"), false),
+    ] {
+        let mut body = wire(caller);
+        body["identity"] = json!("test::caller");
+        body["blocks"] = json!([
+            {"statements": [], "terminator": {"kind": "call", "callee": 1, "args": [], "dst": 0,
+                "target": 1, "unwind": "continue"}},
+            {"statements": [], "terminator": {"kind": "ret"}},
+        ]);
+        let mut p = prog_of(serde_json::from_value(body).unwrap(), 1);
+        p.bodies.push(serde_json::from_value(wire(callee)).unwrap());
+        let outcome = eval_body(&p, 0, &[], 16).outcome;
+        assert_eq!(matches!(outcome, Outcome::Returned(_)), ok, "{caller:?} -> {callee:?}: {outcome:?}");
+        if !ok {
+            assert!(matches!(outcome, Outcome::Fault(ref f) if f.kind == FaultKind::Unsupported));
+        }
+    }
 }

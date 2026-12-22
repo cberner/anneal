@@ -36,7 +36,14 @@ const SH: Mutability = Mutability::Shared;
 const MU: Mutability = Mutability::Mut;
 
 fn body(arg_count: usize, local_tys: Vec<Ty>, blocks: Vec<Block>, id: &str) -> Body {
-    Body { arg_count, is_unsafe: false, local_tys, blocks, identity: id.into() }
+    Body {
+        arg_count,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys,
+        blocks,
+        identity: id.into(),
+    }
 }
 
 fn prog(ver: u32, bodies: Vec<Body>) -> Program {

@@ -960,7 +960,9 @@ pub fn format_rust_panic_reproducer(
     let call_target = if fn_path.is_empty() { "target_fn" } else { fn_path };
     let test_name = sanitize_test_ident(call_target, body_id);
     let param_tys = body.and_then(|b| b.param_tys()).unwrap_or(&[]);
-    let is_unsafe = body.is_some_and(|b| b.is_unsafe);
+    // The test function enables no CPU features, so rustc also requires
+    // `unsafe` to call a safe `#[target_feature]` function.
+    let is_unsafe = body.is_some_and(|b| b.is_unsafe || b.target_feature.is_some());
     let site_kind = classify_abort_site(program, fault_location);
 
     let mut faithful = true;

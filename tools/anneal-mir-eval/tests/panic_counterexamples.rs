@@ -113,6 +113,7 @@ fn build_slice_index_parser_body(identity: &str, min_guard: u64, index_pos: u64)
     Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U8_TY, slice_ty, USIZE_TY, Ty::Bool, USIZE_TY, Ty::Bool],
         blocks: vec![
             // bb0: _2 = slice_len(_1) -> bb1
@@ -197,6 +198,7 @@ fn build_overflow_add_body(identity: &str) -> Body {
     Body {
         arg_count: 2,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U8_TY, U8_TY, U8_TY, ovf_ty],
         blocks: vec![
             Block {
@@ -242,6 +244,7 @@ fn build_checked_add_unwrap_body(identity: &str) -> Body {
     Body {
         arg_count: 2,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U8_TY, U8_TY, U8_TY, opt_u8],
         blocks: vec![
             Block {
@@ -290,6 +293,7 @@ fn assert_parity_matches_ring0_abort_and_fail_closed_matrix() {
         bodies: vec![Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![Ty::Unit],
             blocks: vec![
                 Block {
@@ -464,6 +468,7 @@ fn option_unwrap_and_checked_arith_abort_parity() {
         Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![U8_TY, Ty::Option { elem: Box::new(U8_TY) }, U8_TY],
             blocks: vec![
                 Block {
@@ -524,6 +529,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
     let read_slice_body = Body {
         arg_count: 2,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U8_TY, shared_byte_slice_ty(), USIZE_TY],
         blocks: vec![Block {
             statements: vec![assign(
@@ -579,6 +585,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
     let const_end_body = Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U8_TY, shared_byte_slice_ty()],
         blocks: vec![Block {
             statements: vec![assign(
@@ -621,6 +628,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
     let write_slice_body = Body {
         arg_count: 2,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit, mut_byte_slice_ty(), USIZE_TY],
         blocks: vec![Block {
             statements: vec![
@@ -671,6 +679,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
     let bad_shared_write = Body {
         arg_count: 2,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit, shared_byte_slice_ty(), USIZE_TY],
         blocks: vec![Block {
             statements: vec![Statement::Assign {
@@ -700,6 +709,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
     let bad_move_slice = Body {
         arg_count: 2,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U8_TY, shared_byte_slice_ty(), USIZE_TY],
         blocks: vec![Block {
             statements: vec![assign(
@@ -732,6 +742,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
     let reborrow_body = Body {
         arg_count: 2,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![ref_u8, shared_byte_slice_ty(), USIZE_TY],
         blocks: vec![Block {
             statements: vec![assign(
@@ -770,6 +781,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
     let addr_of_body = Body {
         arg_count: 2,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![raw_u8, raw_const_byte_slice_ty(), USIZE_TY],
         blocks: vec![Block {
             statements: vec![assign(
@@ -812,6 +824,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
     let deref_field_body = Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![USIZE_TY, ref_range_to],
         blocks: vec![Block {
             statements: vec![assign(
@@ -1114,6 +1127,7 @@ fn cli_find_panic_overflow_and_real_captured_fixtures() {
     let panic_abort_body = Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit, str_ty, Ty::Never],
         blocks: vec![Block {
             statements: Vec::new(),
@@ -1162,6 +1176,7 @@ fn cli_find_panic_overflow_and_real_captured_fixtures() {
     let enum_panic_body = Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit, Ty::Enum(enum_ty)],
         blocks: vec![
             Block {

@@ -1,0 +1,41 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Spec.Long
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The memory after the constant secret is made addressable. -/
+namespace Xxh
+
+noncomputable abbrev withSecret (m : MemoryState) (E : Nat) : MemoryState :=
+  ⟨m.nextAllocId + 1, ⟨m.nextAllocId, 0, .shared, byt 192 E, true⟩ :: m.allocations,
+      m.exposedAllocs⟩
+
+theorem In.old {m p off n D} (E) (hf : Fresh m) (h : In m p off n D) :
+    In (withSecret m E) p off n D := by
+  cases p with
+  | none =>
+    refine ⟨⟨?_, h.fits, h.len⟩, fun hn => ?_⟩
+    · have := h.ok; exact this
+    · obtain ⟨_, e, _⟩ := h.buf hn; cases e
+  | some q =>
+    obtain ⟨a, ha, _⟩ := h.toSlc.found
+    have hq := h.toSlc.id_lt hf
+    have ha' : findAllocation q (withSecret m E).allocations = some a :=
+        (find_ne (show m.nextAllocId ≠ q from fun e => Nat.lt_irrefl _ (e ▸ hq))).trans ha
+    refine ⟨h.toSlc.move ha ha', fun hn => ?_⟩
+    obtain ⟨_, e, hb⟩ := h.buf hn
+    cases e; exact ⟨q, rfl, hb.move ha ha'⟩
+
+theorem secret_buf (m : MemoryState) (E : Nat) : Buf (withSecret m E) m.nextAllocId 0 192 E :=
+  byt_buf (by decide) (al := 0) (mu := .shared) (find_eq rfl)
+
+theorem secret_step {m} (E) (hf : Fresh m) : Step [] m (withSecret m E) :=
+  ⟨(Frame.refl hf).rodata rfl rfl, rfl⟩
+
+end Xxh

@@ -1,0 +1,26 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Machine
+import Public.Script
+import Hash.Long64
+import Spec.Long
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The public 64-bit function on more than 240 bytes, on a processor without
+vector instructions. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+theorem hash64_scalar {m p off n D} (s) (hf : Fresh m) (h : Buf m p off n D) (h1 : 240 < n) :
+    Rtn (P (std false false)) (fn% hash64_with_seed) [slc (some p) off n, u64 s] m
+        (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D s.toNat))) := by
+  mir_long long64
+
+end Xxh

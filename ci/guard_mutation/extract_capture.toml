@@ -525,13 +525,13 @@ exclude_traits = ["core::fmt::Debug"]
 guard_id = "capture_exclude_trait_nonlocal_predicates"
 target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
 mode = "capture"
-description = "check_fn_ty elaborates instantiated predicates_of for non-local FnDefs to reject external callees with excluded-trait bounds"
+description = "check_fn_ty elaborates instantiated predicates_of for non-local FnDefs to reject external callees with an excluded-trait bound that a local impl could meet"
 anchor = """
                 if !def_id.is_local() {
-                    self.check_nonlocal_predicates(tcx, def_id, args, context)?;"""
+                    self.check_nonlocal_predicates(tcx, typing_env, def_id, args, context)?;"""
 replacement = """
                 if false && !def_id.is_local() {
-                    self.check_nonlocal_predicates(tcx, def_id, args, context)?;"""
+                    self.check_nonlocal_predicates(tcx, typing_env, def_id, args, context)?;"""
 negative_source = """
 #[derive(Debug)]
 pub enum E { A }
@@ -546,7 +546,7 @@ exclude_traits = ["core::fmt::Debug"]
 guard_id = "capture_exclude_trait_resolved_instance_predicates"
 target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
 mode = "capture"
-description = "check_fn_ty elaborates predicates_of for the non-local item a trait method resolves to, so blanket impls bounded on excluded traits fail closed"
+description = "check_fn_ty elaborates predicates_of for the non-local item a trait method resolves to, so blanket impls with an excluded-trait bound that a local impl could meet fail closed"
 anchor = """
                             if let ty::InstanceKind::Item(item_did) = instance.def
                                 && item_did != def_id"""
@@ -566,6 +566,109 @@ pub fn zero() -> u64 { C }
 capture_scope = "crate"
 expected_baseline_diagnostic = "trait bound"
 exclude_traits = ["core::fmt::Display"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_bound_local_adt"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
+mode = "capture"
+description = "has_only_sysroot_impls refuses every struct, enum, and union that core and alloc do not define"
+anchor = """
+            let Some(path) = core_or_alloc_def_path(tcx, adt.did()) else { return false };"""
+replacement = """
+            let path = core_or_alloc_def_path(tcx, adt.did()).unwrap_or_default();"""
+negative_source = """
+#[derive(Debug)]
+pub enum E { A }
+pub const C: u64 = { let _ = Result::<u8, E>::unwrap; 42 };
+pub fn zero() -> u64 { C }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "trait bound"
+exclude_traits = ["core::fmt::Debug"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_bound_type_argument"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
+mode = "capture"
+description = "has_only_sysroot_impls checks the type arguments of core and alloc types"
+anchor = """
+            args.types().all(|arg| accepted(arg, in_field))"""
+replacement = """
+            args.types().all(|arg| true || accepted(arg, in_field))"""
+negative_source = """
+#[derive(Debug)]
+pub enum E { A }
+pub const C: u64 = { let _ = Result::<u8, Vec<E>>::unwrap; 42 };
+pub fn zero() -> u64 { C }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "trait bound"
+exclude_traits = ["core::fmt::Debug"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_bound_field"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
+mode = "capture"
+description = "has_only_sysroot_impls checks the fields of core and alloc types, which can hide a type as fmt::Arguments does"
+anchor = """
+                        .all(|field| accepted("""
+replacement = """
+                        .all(|field| true || accepted("""
+negative_source = """
+pub const C: u64 = { let _ = Result::<u8, core::fmt::Arguments<'static>>::unwrap; 42 };
+pub fn zero() -> u64 { C }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "trait bound"
+exclude_traits = ["core::fmt::Debug"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_bound_field_pointer"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
+mode = "capture"
+description = "has_only_sysroot_impls refuses a raw pointer in a field, since the enclosing impl could read through it"
+anchor = """
+        ty::RawPtr(..) => !in_field,"""
+replacement = """
+        ty::RawPtr(..) => true,"""
+negative_source = """
+pub const C: u64 = { let _ = Result::<u8, core::ptr::NonNull<u8>>::unwrap; 42 };
+pub fn zero() -> u64 { C }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "trait bound"
+exclude_traits = ["core::fmt::Debug"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_bound_closed_types"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
+mode = "capture"
+description = "has_only_sysroot_impls refuses trait objects and every other type outside its closed set"
+anchor = """
+            let Some(path) = core_or_alloc_def_path(tcx, adt.did()) else { return false };
+            args.types().all(|arg| accepted(arg, in_field))
+                && (matches!(path.as_str(), "alloc::vec::Vec" | "alloc::boxed::Box")
+                    || adt
+                        .all_fields()
+                        .all(|field| accepted(field.ty(tcx, args).skip_norm_wip(), true)))
+        }
+        _ => false,"""
+replacement = """
+            let Some(path) = core_or_alloc_def_path(tcx, adt.did()) else { return false };
+            args.types().all(|arg| accepted(arg, in_field))
+                && (matches!(path.as_str(), "alloc::vec::Vec" | "alloc::boxed::Box")
+                    || adt
+                        .all_fields()
+                        .all(|field| accepted(field.ty(tcx, args).skip_norm_wip(), true)))
+        }
+        _ => true,"""
+negative_source = """
+pub const C: u64 = { let _ = Result::<u8, &'static dyn core::any::Any>::unwrap; 42 };
+pub fn zero() -> u64 { C }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "trait bound"
+exclude_traits = ["core::fmt::Debug"]
 
 [[guards]]
 guard_id = "capture_exclude_trait_user_unsafe_block"

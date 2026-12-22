@@ -10,7 +10,7 @@
 //! and the local definitions beneath their impls, plus its trait-, type-, and
 //! predicate-level checks.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use rustc_hir as hir;
@@ -22,6 +22,7 @@ use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypingEnv};
 use rustc_span::def_id::{DefId, LocalDefId};
 use rustc_span::{Symbol, sym};
 
+use crate::mir_shared::core_or_alloc_def_path;
 use crate::{Failure, extract, ir};
 
 use super::admit_safe_impl;
@@ -253,6 +254,71 @@ pub(in crate::capture) fn build_exclusion_index(
     Ok(ExclusionIndex { excluded_traits, excluded_defs })
 }
 
+/// Whether the impls of the excludable traits for `ty`, and all that they call
+/// on a value of `ty`, belong to sysroot `core` and `alloc`.
+///
+/// A local impl of a non-local trait must meet two conditions: "All type
+/// parameters in `Self` must be \"covered\" by some local type constructor" and
+/// "Some local type must appear in `Self`". So no local impl applies to a type
+/// that names no local type. That is not enough, because a value can hide the
+/// type of what it refers to, as `&dyn Debug`, `fmt::Arguments` and
+/// `io::Error` do. Hence this accepts a closed set of types: scalars and
+/// strings, and references, arrays, slices, tuples and `core` or `alloc` types
+/// built from accepted types. Every field of such a type must be accepted too.
+/// `in_field` marks a type found there. The set is smaller than it could be: it
+/// has no function pointers, for example, although their impl only prints an
+/// address.
+///
+/// A raw pointer is refused in a field, since the impl for the enclosing type
+/// could read through it. Elsewhere it is accepted for any pointee, because
+/// `impl<T: PointeeSized> Debug for *const T` runs `Pointer::fmt(self, f)`,
+/// which prints the address and, for a wide pointer,
+/// `core::ptr::metadata(*self)`, a `usize` or a `DynMetadata`.
+///
+/// `Vec` and `Box` hold their contents by raw pointers. Their impls run
+/// `fmt::Debug::fmt(&**self, f)`, which uses only the impls for their
+/// arguments, so their fields need no check.
+///
+/// `seen` holds the types under inspection and those accepted. It stops the
+/// recursion for a type that refers to itself.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir_analysis/src/coherence/orphan.rs#L280-L283
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/fmt/mod.rs#L2996-L3008
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/fmt/mod.rs#L3064-L3075
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L4309-L4314
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/boxed.rs#L2233-L2238
+fn has_only_sysroot_impls<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    ty: ty::Ty<'tcx>,
+    in_field: bool,
+    seen: &mut HashSet<(ty::Ty<'tcx>, bool)>,
+) -> bool {
+    let Ok(ty) = tcx.try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(ty)) else {
+        return false;
+    };
+    if !seen.insert((ty, in_field)) {
+        return true;
+    }
+    let mut accepted = |ty, in_field| has_only_sysroot_impls(tcx, typing_env, ty, in_field, seen);
+    match *ty.kind() {
+        ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::Str | ty::Never => true,
+        ty::RawPtr(..) => !in_field,
+        ty::Ref(_, inner, _) | ty::Array(inner, _) | ty::Slice(inner) | ty::Pat(inner, _) => {
+            accepted(inner, in_field)
+        }
+        ty::Tuple(fields) => fields.iter().all(|field| accepted(field, in_field)),
+        ty::Adt(adt, args) => {
+            let Some(path) = core_or_alloc_def_path(tcx, adt.did()) else { return false };
+            args.types().all(|arg| accepted(arg, in_field))
+                && (matches!(path.as_str(), "alloc::vec::Vec" | "alloc::boxed::Box")
+                    || adt
+                        .all_fields()
+                        .all(|field| accepted(field.ty(tcx, args).skip_norm_wip(), true)))
+        }
+        _ => false,
+    }
+}
+
 impl ExclusionIndex {
     pub(in crate::capture) fn is_empty(&self) -> bool {
         self.excluded_traits.is_empty()
@@ -331,9 +397,9 @@ impl ExclusionIndex {
     /// `FnDef`s elaborates `tcx.predicates_of(def_id).instantiate(tcx, args)`
     /// via `rustc_trait_selection::traits::elaborate` so external callees with
     /// excluded-trait bounds (or supertrait bounds, e.g. `Result::unwrap`) fail
-    /// closed before reaching excluded impls. The predicates of a non-local
-    /// resolved instance are elaborated too, so a blanket impl bounded on an
-    /// excluded trait fails closed.
+    /// closed for a type whose impl can reach an excluded one. The predicates
+    /// of a non-local resolved instance are elaborated too, so the same holds
+    /// for a blanket impl bounded on an excluded trait.
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L489-L505
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/mod.rs#L1962-L1969
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/queries.rs#L423-L425
@@ -372,6 +438,7 @@ impl ExclusionIndex {
                             {
                                 self.check_nonlocal_predicates(
                                     tcx,
+                                    typing_env,
                                     item_did,
                                     instance.args,
                                     context,
@@ -411,7 +478,7 @@ impl ExclusionIndex {
                     ));
                 }
                 if !def_id.is_local() {
-                    self.check_nonlocal_predicates(tcx, def_id, args, context)?;
+                    self.check_nonlocal_predicates(tcx, typing_env, def_id, args, context)?;
                 }
                 Ok(())
             }
@@ -422,11 +489,18 @@ impl ExclusionIndex {
 
     /// Elaborate `tcx.predicates_of(def_id).instantiate(tcx, args)` (which
     /// includes the predicates of `def_id`'s parent impl or trait) for a
-    /// non-local item and check every trait bound, and its supertraits,
-    /// against the exclusion set.
+    /// non-local item, and refuse a bound `T: Trait` on an excluded trait
+    /// unless [`has_only_sysroot_impls`] holds for `T`. A bound on a subtrait
+    /// needs no case of its own, because elaboration adds its supertraits.
+    ///
+    /// The item sees `T` only through its bounds, so it can call the impl of
+    /// `Trait` for `T` and what that impl calls. `assert_eq!` on two `usize`
+    /// calls `core::panicking::assert_failed::<usize, usize>`, which formats
+    /// them with impls of `core`. On a local type it runs a local impl.
     pub(in crate::capture) fn check_nonlocal_predicates<'tcx>(
         &self,
         tcx: TyCtxt<'tcx>,
+        typing_env: TypingEnv<'tcx>,
         def_id: DefId,
         args: ty::GenericArgsRef<'tcx>,
         context: &str,
@@ -437,15 +511,23 @@ impl ExclusionIndex {
             .into_iter()
             .map(|pred| pred.skip_norm_wip());
         for clause in rustc_trait_selection::traits::elaborate(tcx, clauses) {
-            if let ty::ClauseKind::Trait(trait_pred) = clause.kind().skip_binder() {
-                self.check_trait_or_supertraits(
+            let kind = tcx.instantiate_bound_regions_with_erased(clause.kind());
+            if let ty::ClauseKind::Trait(trait_pred) = kind
+                && let Some(&tr) = self.excluded_traits.get(&trait_pred.def_id())
+                && !has_only_sysroot_impls(
                     tcx,
-                    trait_pred.def_id(),
-                    &format!(
-                        "{context} (non-local callee `{}` trait bound)",
-                        tcx.def_path_str(def_id)
-                    ),
-                )?;
+                    typing_env,
+                    trait_pred.self_ty(),
+                    false,
+                    &mut HashSet::new(),
+                )
+            {
+                return Err(format!(
+                    "{context} (non-local callee `{}` trait bound) may run an excluded impl of `{}` for `{}`",
+                    tcx.def_path_str(def_id),
+                    tr.as_str(),
+                    trait_pred.self_ty()
+                ));
             }
         }
         Ok(())

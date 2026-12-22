@@ -684,8 +684,8 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
 /// must remain free of trait dispatch into crate-local excluded impls; adding
 /// any new `core`/`alloc` op whose bounds or body can invoke a trait method
 /// must be checked against `ExclusionIndex::check_fn_ty` (which also rejects
-/// non-local `FnDef`s whose elaborated `predicates_of` mention an excluded
-/// trait or supertrait).
+/// non-local `FnDef`s whose elaborated `predicates_of` bound a type by an
+/// excluded trait, unless `has_only_sysroot_impls` accepts that type).
 pub(in crate::extract) fn core_call_op<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,

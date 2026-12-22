@@ -1095,6 +1095,133 @@ fn exclude_trait_refuses_nonlocal_callee_predicates_and_promoted_mir() {
     assert!(status(&out).to_string().contains("excluded"), "{out:?}");
 }
 
+const EXCLUDE_ALL: [&str; 4] = [
+    "--scope=crate",
+    "--exclude-trait=core::fmt::Debug",
+    "--exclude-trait=core::fmt::Display",
+    "--exclude-trait=core::error::Error",
+];
+
+/// Panics that format only values of `core` and `alloc` types cannot run a
+/// local impl, so excluding the traits removes the impls and nothing else.
+#[test]
+fn exclude_trait_keeps_panics_that_format_sysroot_types() {
+    let source = b"#[derive(Debug)]\n\
+        pub struct Hidden(pub u8);\n\
+        pub fn eq(a: &[u8], b: &[u8]) -> usize { assert_eq!(a.len(), b.len()); a.len() }\n\
+        pub fn ne(a: u32, b: u32) -> u32 { assert_ne!(a, b, \"got {} and {:?}\", a, b); a }\n\
+        pub fn debug_eq(a: bool, b: bool) -> bool { debug_assert_eq!(a, b); a }\n\
+        pub fn message(a: u64) -> u64 { if a == 0 { panic!(\"{a}\") } a }\n\
+        pub fn unwrap(r: Result<u32, core::num::TryFromIntError>) -> u32 { r.unwrap() }\n";
+    let program = |args: &[&str]| {
+        let fixture = Capture::new(source);
+        let out = fixture.command().args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", stdout(&out));
+        fixture.manifest()["program"]["bodies"].as_array().unwrap().clone()
+    };
+    let excluded = program(&EXCLUDE_ALL);
+    assert_eq!(excluded.len(), 5, "{excluded:?}");
+    // The derived impl does not capture, so compare with a crate without it.
+    let text = std::str::from_utf8(source).unwrap().replace("#[derive(Debug)]", "");
+    let fixture = Capture::new(text.as_bytes());
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}", stdout(&out));
+    let plain = fixture.manifest()["program"]["bodies"].as_array().unwrap().clone();
+    let terminators = |bodies: &[serde_json::Value]| -> Vec<_> {
+        let blocks = bodies.iter().flat_map(|b| b["blocks"].as_array().unwrap());
+        blocks.map(|b| b["terminator"].clone()).collect()
+    };
+    assert_eq!(terminators(&excluded), terminators(&plain));
+}
+
+/// A bound on an excluded trait is accepted only for a closed set of types.
+/// Their impls use no local impl, which for a raw pointer holds whatever its
+/// pointee is.
+#[test]
+fn exclude_trait_bounds_accept_only_types_without_local_impls() {
+    let capture = |types: &[&str]| {
+        // `Result::<T, E>::unwrap` needs `E: Debug`.
+        let uses: String =
+            types.iter().map(|ty| format!("let _ = Result::<u8, {ty}>::unwrap;\n")).collect();
+        let fixture = Capture::new(
+            format!(
+                "extern crate alloc;\n\
+                 #[derive(Debug)]\n\
+                 pub struct Local(pub u8);\n\
+                 pub const C: u64 = {{ {uses} let _ = <u8 as ToString>::to_string; 42 }};\n\
+                 pub fn zero() -> u64 {{ C }}\n"
+            )
+            .as_bytes(),
+        );
+        let out = fixture.command().args(EXCLUDE_ALL).output().unwrap();
+        (fixture, out)
+    };
+    let (_, out) = capture(&[
+        "(u8, char, f64, bool, ())",
+        "&'static mut [[i128; 3]]",
+        "&'static str",
+        "*const u8",
+        "(*const Local, &'static *mut Local)",
+        "Option<core::cmp::Ordering>",
+        "core::num::NonZeroU32",
+        "core::ops::RangeInclusive<usize>",
+        "core::cell::RefCell<u8>",
+        "core::num::ParseIntError",
+        "core::str::Utf8Error",
+        "alloc::string::String",
+        "alloc::boxed::Box<[alloc::vec::Vec<*const u8>]>",
+        "alloc::string::FromUtf8Error",
+    ]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    let refused = [
+        "Local",
+        "&'static Local",
+        "[Local; 0]",
+        "(u8, Local)",
+        "Option<Local>",
+        "core::marker::PhantomData<Local>",
+        "alloc::vec::Vec<Local>",
+        "alloc::boxed::Box<[Local]>",
+        // These can hide the type of a value that they refer to.
+        "&'static dyn core::any::Any",
+        "alloc::boxed::Box<dyn core::any::Any + Send>",
+        "core::fmt::Arguments<'static>",
+        "std::io::Error",
+        // These hold a raw pointer, which their impls could read through.
+        "core::ptr::NonNull<u8>",
+        "Option<*const u8>",
+        "alloc::rc::Rc<u8>",
+        // The closed set leaves function pointers out.
+        "fn()",
+    ];
+    for ty in refused {
+        let (fixture, out) = capture(&[ty]);
+        assert_refused(ty, &fixture, &out, "trait bound) may run an excluded impl");
+    }
+}
+
+/// The panics themselves are refused when they format a local type.
+#[test]
+fn exclude_trait_refuses_panics_that_format_local_types() {
+    for body in [
+        "pub fn f(a: E, b: E) { assert_eq!(a, b); }",
+        "pub fn f(a: Option<E>, b: Option<E>) { assert_ne!(a, b); }",
+        "pub fn f(r: Result<u8, E>) -> u8 { r.unwrap() }",
+        "pub fn f(r: Result<u8, E>) -> u8 { r.expect(\"r\") }",
+        "pub fn f(a: E) { panic!(\"{:?}\", a) }",
+        "pub fn f(a: u8, b: u8, e: E) { assert_eq!(a, b, \"{e:?}\"); }",
+        "fn g<T: core::fmt::Debug + PartialEq>(a: T, b: T) { assert_eq!(a, b); }\n\
+         pub fn f(a: E, b: E) { g(a, b) }",
+    ] {
+        let fixture = Capture::new(
+            format!("#[derive(Debug, PartialEq, Clone, Copy)]\npub enum E {{ A }}\n{body}\n")
+                .as_bytes(),
+        );
+        let out = fixture.command().args(EXCLUDE_ALL).output().unwrap();
+        assert_refused(body, &fixture, &out, "trait bound) may run an excluded impl");
+    }
+}
+
 /// Trait associated constants of type `&'static [T]` capture as `.rodata`
 /// slices whether a body names the impl directly or reaches it through a
 /// monomorphized generic call.

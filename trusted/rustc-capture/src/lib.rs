@@ -85,6 +85,23 @@ impl From<CliPanicStrategy> for ir::PanicStrategy {
     }
 }
 
+/// Closed `--target-feature` values. Each means the feature and everything it
+/// implies. See [`ir::X86Requirement`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum CliTargetFeature {
+    Avx2,
+    Avx512f,
+}
+
+impl From<CliTargetFeature> for ir::X86Requirement {
+    fn from(value: CliTargetFeature) -> Self {
+        match value {
+            CliTargetFeature::Avx2 => Self::Avx2,
+            CliTargetFeature::Avx512f => Self::Avx512f,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum CliStdlibCrate {
     Core,
@@ -118,6 +135,16 @@ pub struct Args {
     /// capture instead of `-Coverflow-checks=no`.
     #[arg(long)]
     overflow_checks: bool,
+    /// Compile the whole crate with one x86 feature and everything it implies
+    /// (`-Ctarget-feature=+avx2` or `+avx512f`). The capture then describes
+    /// only hardware with that feature. Recorded in `capture.json` and in
+    /// `Captured.program`; without it the target baseline applies.
+    #[arg(
+        long,
+        value_enum,
+        conflicts_with_all = ["stdlib_crate", "experimental_tree_borrows", "concurrent"]
+    )]
+    target_feature: Option<CliTargetFeature>,
     #[arg(long, default_value = "2024", value_parser = ["2015", "2018", "2021", "2024"])]
     edition: String,
     #[arg(long)]

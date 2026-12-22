@@ -179,9 +179,10 @@ read-only accesses.
 `pointerWidthBits` and `mirProfileVersion` carry `Program.pointerWidthBits` and
 `Program.mirProfileVersion` across the codec so that `initRefState`
 independently rejects non-64-bit targets and unsupported MIR profile versions,
-matching `Trusted.MirSemantics.initState`. `scope` carries `Program.scope` for
-structural round-trip alignment only and is inert in $M_{\text{ref}}$ (never
-consulted by `initRefState` or `evalRefStep`). -/
+matching `Trusted.MirSemantics.initState`. `scope` and `targetFeature` carry
+the fields of `Program` with those names for structural round-trip alignment
+only. Both are inert in $M_{\text{ref}}$ (never consulted by `initRefState` or
+`evalRefStep`). -/
 structure RefProg where
   bodies : List RefBody
   entryDefId : DefId := 0
@@ -193,6 +194,7 @@ structure RefProg where
   panicStrategy : PanicStrategy := .unwind
   hasLocalPanicHandler : Bool := true
   vtables : List RefVTableDesc := []
+  targetFeature : X86Requirement := .baseline
 
 /-! ## Canonical Type Interning and Codec (`encodeProg` / `decodeProg`) -/
 
@@ -535,7 +537,8 @@ noncomputable def encodeProg (p : Program) : RefProg :=
   let ts := collectProgTypes p
   ⟨p.bodies.map (encodeBody ts), p.entryDefId, ts, p.pointerWidthBits,
    p.mirProfileVersion, p.scope, p.overflowChecks, p.panicStrategy,
-   p.hasLocalPanicHandler, p.vtables.map (encodeVTableDesc ts)⟩
+   p.hasLocalPanicHandler, p.vtables.map (encodeVTableDesc ts),
+   p.targetFeature⟩
 
 /-- Decode a `RefProjectionElem` against type table `ts`. -/
 noncomputable def decodeProjElem (ts : List MirTy) :
@@ -717,7 +720,7 @@ some p`). -/
 noncomputable def decodeProg (rp : RefProg) : Option Program :=
   optMap2 (fun bodies vts => ⟨bodies, rp.entryDefId, rp.pointerWidthBits,
       rp.mirProfileVersion, rp.scope, rp.overflowChecks, rp.panicStrategy,
-      rp.hasLocalPanicHandler, vts⟩)
+      rp.hasLocalPanicHandler, vts, rp.targetFeature⟩)
     (mapOption (decodeBody rp.types) rp.bodies)
     (mapOption (decodeVTableDesc rp.types) rp.vtables)
 

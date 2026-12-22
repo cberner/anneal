@@ -230,6 +230,17 @@ fn x86_requirement(tcx: TyCtxt<'_>, did: DefId) -> Result<Option<X86Feature>, ()
     if admitted { Ok(root) } else { Err(()) }
 }
 
+/// The feature that the session's `-Ctarget-feature` gives every function, in
+/// the only two forms that capture accepts
+/// (`capture/driver.rs#validate_target_feature_options`).
+fn build_feature(tcx: TyCtxt<'_>) -> Option<X86Feature> {
+    match tcx.sess.opts.cg.target_feature.as_str() {
+        "+avx2" => Some(X86Feature::Avx2),
+        "+avx512f" => Some(X86Feature::Avx512f),
+        _ => None,
+    }
+}
+
 /// Whether `did` is declared `unsafe`. The type of a safe `#[target_feature]`
 /// function is unsafe too, but capture checks its CPU requirement instead of
 /// assuming a contract (`extract/mod.rs`).

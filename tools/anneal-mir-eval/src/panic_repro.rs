@@ -1017,11 +1017,23 @@ fn format_reproducer(
     if let Some(loc) = fault_location {
         lines.push(format!("// Abort site: {}", loc.format_site(Some(body_id))));
     }
-    if let Some(detected) = detected {
-        let answers = [X86Requirement::Avx2, X86Requirement::Avx512f].map(|feature| {
-            let answer = if detected.contains(&feature) { "yes" } else { "no" };
-            format!("{}: {answer}", feature.name())
-        });
+    if let Some(feature) = program.target_feature {
+        lines
+            .push(format!("// Captured with -Ctarget-feature=+{}; build the test", feature.name()));
+        lines.push("// with it too, for a CPU that has the feature.".to_string());
+    }
+    // `is_x86_feature_detected!` asks no detector for a feature of the build.
+    let asked = |feature: &X86Requirement| Some(*feature) > program.target_feature;
+    if let Some(detected) = detected
+        && asked(&X86Requirement::Avx512f)
+    {
+        let features = [X86Requirement::Avx2, X86Requirement::Avx512f].into_iter().filter(asked);
+        let answers: Vec<String> = features
+            .map(|feature| {
+                let answer = if detected.contains(&feature) { "yes" } else { "no" };
+                format!("{}: {answer}", feature.name())
+            })
+            .collect();
         lines.push(format!("// Found with these detected CPU features: {}.", answers.join(", ")));
     }
     if !faithful {

@@ -1259,6 +1259,32 @@ pub fn diff_receipts(
                 },
             );
         }
+        let cfg_tier = if require_unchanged_specs { DiffTier::TierA } else { DiffTier::TierB };
+        if b.target_feature != h.target_feature {
+            // `BUILD_TARGET_FEATURES` ascends, and an absent feature sorts
+            // first. Any name outside it counts as a new requirement.
+            let rank = |feature: &Option<String>| {
+                feature
+                    .as_ref()
+                    .map(|f| super::schema::BUILD_TARGET_FEATURES.iter().position(|k| k == f))
+                    .map(|known| known.unwrap_or(usize::MAX))
+            };
+            let raised = rank(&h.target_feature) >= rank(&b.target_feature);
+            let show =
+                |feature: &Option<String>| feature.clone().unwrap_or_else(|| "<none>".to_owned());
+            push(
+                &mut changes,
+                if raised { DiffTier::TierA } else { cfg_tier },
+                "configuration.target_feature",
+                show(&b.target_feature),
+                show(&h.target_feature),
+                if raised {
+                    "compile-time target feature added or raised: the result needs more CPU support"
+                } else {
+                    "compile-time target feature removed or lowered"
+                },
+            );
+        }
         if b.mir_preserve_ub != h.mir_preserve_ub {
             push(
                 &mut changes,
@@ -1301,7 +1327,6 @@ pub fn diff_receipts(
                 },
             );
         }
-        let cfg_tier = if require_unchanged_specs { DiffTier::TierA } else { DiffTier::TierB };
         for (field, bv, hv, note) in [
             ("configuration.crate_name", &b.crate_name, &h.crate_name, "crate name changed"),
             ("configuration.crate_root", &b.crate_root, &h.crate_root, "crate root path changed"),
@@ -2165,7 +2190,10 @@ mod tests {
     use super::*;
     use crate::core::inspect::schema::{
         parse_and_validate_receipt,
-        tests::{sample_ndjson_success_json, sample_success_json},
+        tests::{
+            build_target_feature_receipt_json, sample_envelope_v2_json, sample_ndjson_success_json,
+            sample_success_json,
+        },
     };
 
     #[test]
@@ -3703,6 +3731,29 @@ mod tests {
                 "{:?}",
                 d.changes
             );
+        }
+    }
+
+    #[test]
+    fn raising_the_build_target_feature_is_a_regression() {
+        let parse = |v: &serde_json::Value| {
+            parse_and_validate_receipt(&serde_json::to_vec(v).unwrap()).unwrap()
+        };
+        let baseline = parse(&sample_envelope_v2_json());
+        let avx2 = parse(&build_target_feature_receipt_json("avx2"));
+        let avx512f = parse(&build_target_feature_receipt_json("avx512f"));
+        let tier = |base, head, strict| {
+            diff_receipts(base, head, strict)
+                .changes
+                .iter()
+                .find(|c| c.field == "configuration.target_feature")
+                .map(|c| c.tier)
+        };
+        for (low, high) in [(&baseline, &avx2), (&baseline, &avx512f), (&avx2, &avx512f)] {
+            assert_eq!(tier(low, high, false), Some(DiffTier::TierA));
+            assert_eq!(tier(high, low, false), Some(DiffTier::TierB));
+            assert_eq!(tier(high, low, true), Some(DiffTier::TierA));
+            assert_eq!(tier(high, high, true), None);
         }
     }
 

@@ -35,6 +35,23 @@ pub enum X86Requirement {
 }
 
 impl X86Requirement {
+    /// The `rustc` feature name, also the constructor name in Lean.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Avx2 => "avx2",
+            Self::Avx512f => "avx512f",
+        }
+    }
+
+    /// The whole `-Ctarget-feature` value of a build. Empty is the default.
+    pub(crate) const fn flag(build: Option<Self>) -> &'static str {
+        match build {
+            None => "",
+            Some(Self::Avx2) => "+avx2",
+            Some(Self::Avx512f) => "+avx512f",
+        }
+    }
+
     pub(crate) fn covered_by(self, caller: Option<Self>) -> bool {
         caller == Some(self) || caller == Some(Self::Avx512f)
     }

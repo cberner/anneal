@@ -997,6 +997,7 @@ pub fn maybe_shard_manifest(
         manifest.program.overflow_checks(),
         manifest.program.panic(),
         manifest.program.has_local_panic_handler(),
+        manifest.program.target_feature(),
         manifest.program.vtables(),
         &shard_entries,
         manifest.program.bodies(),
@@ -1124,6 +1125,7 @@ mod tests {
                 opt_level: 0,
                 debug_assertions: false,
                 overflow_checks: false,
+                target_feature: None,
                 mir_preserve_ub: true,
                 pointer_bits: 64,
                 endian: "little",
@@ -1396,9 +1398,11 @@ mod tests {
             "expected default hasLocalPanicHandler := false in sharded root:\n{}",
             sharded.root_lean
         );
+        assert!(!sharded.root_lean.contains("targetFeature"), "{}", sharded.root_lean);
 
-        // Verify `overflow_checks`, `panic`, and `has_local_panic_handler`
-        // survive body reordering and render into `Captured.program`.
+        // Verify `overflow_checks`, `panic`, `has_local_panic_handler`, and
+        // `target_feature` survive body reordering and render into
+        // `Captured.program`.
         let mut checked_bodies = vec![synth_body(
             "rust-path-v1::top_caller",
             1,
@@ -1409,18 +1413,30 @@ mod tests {
         }
         let mut checked = dummy_manifest(checked_bodies.clone());
         checked.configuration.overflow_checks = true;
-        checked.program = ir::Program::try_new_with_options(
+        checked.configuration.target_feature = Some(ir::X86Requirement::Avx2);
+        checked.program = ir::Program::try_new_with_options_mode_and_vtables(
             Scope::Crate { excluded_traits: BTreeSet::new() },
             true,
             ir::PanicStrategy::Abort,
             true,
+            Some(ir::X86Requirement::Avx2),
+            ir::AliasingMode::NoAliasingV2,
             checked_bodies,
+            Vec::new(),
         )
         .unwrap();
         let checked_sharded = maybe_shard_manifest(&mut checked, cfg).unwrap().unwrap();
         assert!(checked.program.overflow_checks());
         assert_eq!(checked.program.panic(), ir::PanicStrategy::Abort);
         assert!(checked.program.has_local_panic_handler());
+        assert_eq!(checked.program.target_feature(), Some(ir::X86Requirement::Avx2));
+        assert!(
+            checked_sharded
+                .root_lean
+                .contains("hasLocalPanicHandler := true,\n    targetFeature := .avx2\n  }"),
+            "expected the build feature as the last member of the sharded root:\n{}",
+            checked_sharded.root_lean
+        );
         assert!(
             checked_sharded.root_lean.contains("overflowChecks := true,"),
             "expected overflowChecks := true in sharded root:\n{}",

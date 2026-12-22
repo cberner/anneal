@@ -141,6 +141,7 @@ fn build_batch_unit_args(
         overflow_checks: false,
         experimental_tree_borrows: false,
         concurrent: false,
+        target_feature: None,
         select: Vec::new(),
         instantiate: Vec::new(),
         exclude_trait: Vec::new(),
@@ -1204,6 +1205,27 @@ impl StdlibCrate {
     }
 }
 
+/// Compile-time x86 feature of a request: capture passes it to `rustc` as
+/// `-Ctarget-feature=+<name>`, so it and the features it implies hold for
+/// every function of the captured crate. The list is closed; absent means the
+/// target's baseline. Capture records the same names per function for
+/// `#[target_feature]` entry requirements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+enum TargetFeature {
+    Avx2,
+    Avx512f,
+}
+
+impl TargetFeature {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Avx2 => "avx2",
+            Self::Avx512f => "avx512f",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 enum PanicStrategy {
@@ -1272,6 +1294,7 @@ pub struct VerifyArgs {
             "overflow_checks",
             "experimental_tree_borrows",
             "concurrent",
+            "target_feature",
             "select",
             "instantiate",
             "exclude_trait",
@@ -1297,6 +1320,7 @@ pub struct VerifyArgs {
             "overflow_checks",
             "experimental_tree_borrows",
             "concurrent",
+            "target_feature",
             "select",
             "instantiate",
             "exclude_trait",
@@ -1349,6 +1373,16 @@ pub struct VerifyArgs {
         conflicts_with_all = ["request", "experimental_tree_borrows"]
     )]
     concurrent: bool,
+    /// Compile the capture with this x86 target feature and the features it
+    /// implies (`-Ctarget-feature`); the receipt records the CPU support this
+    /// assumes. Omit for the target's baseline.
+    #[arg(
+        long,
+        value_enum,
+        requires = "manifest_path",
+        conflicts_with_all = ["request", "experimental_tree_borrows", "concurrent"]
+    )]
+    target_feature: Option<TargetFeature>,
     /// Select a function by its compiler path; omit to require the whole crate.
     #[arg(long, requires = "manifest_path", conflicts_with = "request")]
     select: Vec<String>,
@@ -1627,6 +1661,15 @@ struct RustcArgs {
     /// `Trusted.Concurrency.ConcurrentClientClaim` root.
     #[arg(long, conflicts_with = "experimental_tree_borrows")]
     concurrent: bool,
+    /// Compile the capture with this x86 target feature and the features it
+    /// implies (`-Ctarget-feature`); the receipt records the CPU support this
+    /// assumes. Omit for the target's baseline.
+    #[arg(
+        long,
+        value_enum,
+        conflicts_with_all = ["experimental_tree_borrows", "concurrent", "stdlib_crate"]
+    )]
+    target_feature: Option<TargetFeature>,
     /// Rust edition (`2015`, `2018`, `2021`, or `2024`).
     #[arg(
         long,
@@ -1722,6 +1765,7 @@ pub struct ShardPlanArgs {
             "panic",
             "overflow_checks",
             "experimental_tree_borrows",
+            "target_feature",
             "select",
             "instantiate",
             "assume_stub",
@@ -1745,6 +1789,15 @@ pub struct ShardPlanArgs {
     /// (`mir_profile_version = 3`) for Cargo discovery.
     #[arg(long, requires = "manifest_path")]
     experimental_tree_borrows: bool,
+    /// Compile the capture with this x86 target feature
+    /// (`-Ctarget-feature`) for Cargo discovery.
+    #[arg(
+        long,
+        value_enum,
+        requires = "manifest_path",
+        conflicts_with = "experimental_tree_borrows"
+    )]
+    target_feature: Option<TargetFeature>,
     /// Select a function path; omit to plan the whole crate.
     #[arg(long, requires = "manifest_path")]
     select: Vec<String>,
@@ -2029,6 +2082,7 @@ impl VerifyArgs {
                 || self.overflow_checks
                 || self.experimental_tree_borrows
                 || self.concurrent
+                || self.target_feature.is_some()
                 || !self.select.is_empty()
                 || !self.instantiate.is_empty()
                 || !self.exclude_trait.is_empty()
@@ -2041,7 +2095,7 @@ impl VerifyArgs {
                     ErrorKind::ArgumentConflict,
                     "--request, --batch, --batch-jobs, --manifest-path, --proof-dir, parent \
                      --panic, parent --overflow-checks, parent --experimental-tree-borrows, \
-                     parent --concurrent, \
+                     parent --concurrent, parent --target-feature, \
                      parent --select, parent --instantiate, parent --exclude-trait, \
                      parent --assume-stub, --features, --all-features, \
                      and --no-default-features cannot be used with the `rustc` subcommand",
@@ -2272,6 +2326,10 @@ struct Compilation {
     /// so requests without it keep their encoding and digest.
     #[serde(default, skip_serializing_if = "is_false")]
     concurrent: bool,
+    /// Compile-time x86 target feature. Omitted when absent so baseline
+    /// requests keep their encoding and digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_feature: Option<TargetFeature>,
     #[serde(default = "edition")]
     edition: String,
     #[serde(default = "target")]
@@ -2305,6 +2363,33 @@ fn target() -> String {
 struct Instantiation {
     path: String,
     args: Vec<String>,
+}
+
+/// Refuse a target feature together with a mode or target that capture
+/// refuses it for, so that a `--request` JSON fails before any tool runs.
+fn check_target_feature_request(compilation: &Compilation) -> Result<()> {
+    if compilation.target_feature.is_none() {
+        return Ok(());
+    }
+    if compilation.experimental_tree_borrows
+        || compilation.concurrent
+        || compilation.stdlib_crate.is_some()
+    {
+        return Err(error(
+            "unsupported",
+            "request",
+            "a target_feature request supports none of experimental_tree_borrows, concurrent, \
+             and stdlib_crate",
+        ));
+    }
+    if !compilation.target.starts_with("x86_64-") {
+        return Err(error(
+            "unsupported",
+            "request",
+            "compilation.target_feature requires an x86_64 target",
+        ));
+    }
+    Ok(())
 }
 
 fn parse_instantiation_arg(raw: &str) -> std::result::Result<Instantiation, String> {
@@ -2484,6 +2569,7 @@ fn default_profile_version() -> u32 {
 #[derive(Deserialize)]
 struct CaptureProgram {
     scope: Scope,
+    target_feature: Option<TargetFeature>,
     #[serde(default)]
     has_local_panic_handler: bool,
     #[serde(default = "default_profile_version")]
@@ -2493,7 +2579,7 @@ struct CaptureProgram {
 
 #[derive(Deserialize)]
 struct CapturedBodyMeta {
-    target_feature: Option<CapturedFeature>,
+    target_feature: Option<TargetFeature>,
     arg_count: usize,
     identity: String,
     is_unsafe: bool,
@@ -2503,19 +2589,9 @@ struct CapturedBodyMeta {
     abi: CapturedBodyAbi,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum CapturedFeature {
-    Avx2,
-    Avx512f,
-}
-
 impl CapturedBodyMeta {
     fn hardware_assumption(&self) -> Option<String> {
-        let feature = match self.target_feature.as_ref()? {
-            CapturedFeature::Avx2 => "avx2",
-            CapturedFeature::Avx512f => "avx512f",
-        };
+        let feature = self.target_feature?.as_str();
         Some(format!(
             "entry to {} requires CPU support for {feature} and its implied features",
             self.identity
@@ -3383,6 +3459,7 @@ fn cargo_compilation(
     overflow_checks: bool,
     experimental_tree_borrows: bool,
     concurrent: bool,
+    target_feature: Option<TargetFeature>,
     select: &[String],
     instantiate: &[Instantiation],
     exclude_trait: &[ExcludedTrait],
@@ -3563,6 +3640,7 @@ fn cargo_compilation(
             overflow_checks,
             experimental_tree_borrows,
             concurrent,
+            target_feature,
             edition: target_meta["edition"].as_str().unwrap_or("2024").to_owned(),
             target: target(),
             cfg,
@@ -3589,6 +3667,7 @@ fn cargo_request(args: &VerifyArgs, manifest: &Path) -> Result<(Request, PathBuf
         args.overflow_checks,
         args.experimental_tree_borrows,
         args.concurrent,
+        args.target_feature,
         &args.select,
         &args.instantiate,
         &args.exclude_trait,
@@ -3961,6 +4040,7 @@ fn prepare_rustc_request(
             overflow_checks: rustc.overflow_checks,
             experimental_tree_borrows: rustc.experimental_tree_borrows,
             concurrent: rustc.concurrent,
+            target_feature: rustc.target_feature,
             edition: rustc.edition.clone(),
             target: rustc.target.clone(),
             cfg: rustc.cfg.iter().cloned().collect(),
@@ -5606,6 +5686,9 @@ fn run_capture_process(
     if compilation.concurrent {
         command.arg("--concurrent");
     }
+    if let Some(feature) = compilation.target_feature {
+        command.args(["--target-feature", feature.as_str()]);
+    }
     if let Some(stdlib_crate) = compilation.stdlib_crate {
         command.args(["--stdlib-crate", stdlib_crate.as_str()]);
     } else {
@@ -5660,10 +5743,11 @@ fn run_capture_process(
     // pass `--experimental-tree-borrows` and require Profile v3 with
     // `configuration.experimental_tree_borrows = true`. Concurrent requests
     // pass `--concurrent` and require Profile v2 with
-    // `configuration.concurrent = true`.
+    // `configuration.concurrent = true`. Requests with a target feature
+    // require Profile v2 because only its static checks read the feature.
     let expected_profile_ok = if compilation.experimental_tree_borrows {
         manifest.program.mir_profile_version == 3
-    } else if compilation.concurrent {
+    } else if compilation.concurrent || compilation.target_feature.is_some() {
         manifest.program.mir_profile_version == 2
     } else {
         matches!(manifest.program.mir_profile_version, 1 | 2)
@@ -5706,6 +5790,12 @@ fn run_capture_process(
         // otherwise, so concurrent and default captures cannot substitute
         // for one another.
         || manifest.configuration.get("concurrent").cloned() != expected_concurrent
+        // Capture records `target_feature` only when requested, in the
+        // configuration and in the program whose Lean rendering the theorem
+        // is about. Both must be the requested value.
+        || manifest.configuration.get("target_feature").cloned()
+            != compilation.target_feature.map(|feature| json!(feature.as_str()))
+        || manifest.program.target_feature != compilation.target_feature
         // `cargo anneal verify` never passes `--extern` or
         // `--allow-pruned-native-libraries` to capture, so a capture reporting
         // either does not answer this request.
@@ -6755,6 +6845,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             "a concurrent request supports neither experimental_tree_borrows nor stdlib_crate",
         ));
     }
+    check_target_feature_request(&request.compilation)?;
     if request.compilation.stdlib_crate.is_some() && !args.allow_unstable_feature.is_empty() {
         return Err(error(
             "tool_failed",
@@ -7635,6 +7726,13 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // Entry features are independent of safety specifications. In particular
     // safe target-feature functions still need this disclosure.
     assumptions.extend(manifest.program.bodies.iter().filter_map(CapturedBodyMeta::hardware_assumption));
+    // The build feature is a requirement of the captured crate: the compiler
+    // may use it in every function, and compile-time dispatch relies on it.
+    // `run_capture_process` has bound it to the request and the capture.
+    if let Some(feature) = request.compilation.target_feature {
+        assumptions
+            .push(crate::core::inspect::schema::build_target_feature_assumption(feature.as_str()));
+    }
     assumptions.push(lean_assumption.clone());
     assumptions.push("intact compiler and verification environment".to_owned());
     if !allowed_features.is_empty() {
@@ -9620,6 +9718,7 @@ fn run_shard_plan(args: &ShardPlanArgs, work: &Path) -> Result<ShardPlan> {
             args.experimental_tree_borrows,
             // `shard-plan` has no concurrent mode.
             false,
+            args.target_feature,
             &args.select,
             &args.instantiate,
             &[],
@@ -9634,6 +9733,7 @@ fn run_shard_plan(args: &ShardPlanArgs, work: &Path) -> Result<ShardPlan> {
     if compilation.source_files.is_empty() {
         return Err(error("unsupported", "request", "empty compilation source list"));
     }
+    check_target_feature_request(&compilation)?;
     // FIXME: Interim operator opt-in gate for `compilation.stdlib_crate` in
     // `--request` JSON pending pinned sysroot `library/core` source-hash
     // authentication in `check_stdlib_capability`.
@@ -11401,6 +11501,7 @@ mod tests {
             overflow_checks: false,
             experimental_tree_borrows: false,
             concurrent: false,
+            target_feature: None,
             select: Vec::new(),
             instantiate: Vec::new(),
             exclude_trait: Vec::new(),
@@ -11466,6 +11567,7 @@ mod tests {
                             overflow_checks: false,
                             experimental_tree_borrows: false,
                             concurrent: false,
+                            target_feature: None,
                             select: Vec::new(),
                             instantiate: Vec::new(),
                             exclude_trait: Vec::new(),
@@ -11960,6 +12062,7 @@ mod tests {
             overflow_checks: false,
             experimental_tree_borrows: false,
             concurrent: false,
+            target_feature: None,
             edition: "2024".to_owned(),
             target: target(),
             cfg: vec!["foo".to_owned()],
@@ -12026,6 +12129,7 @@ mod tests {
                 overflow_checks: false,
                 experimental_tree_borrows: false,
                 concurrent: false,
+                target_feature: None,
                 edition: "2024".to_owned(),
                 target: target(),
                 cfg: Vec::new(),
@@ -12205,6 +12309,7 @@ mod tests {
             overflow_checks: false,
             experimental_tree_borrows: false,
             concurrent: false,
+            target_feature: None,
             select: Vec::new(),
             instantiate: Vec::new(),
             exclude_trait: Vec::new(),
@@ -12271,6 +12376,7 @@ mod tests {
                 overflow_checks: false,
                 experimental_tree_borrows: false,
                 concurrent: false,
+                target_feature: None,
                 select: Vec::new(),
                 instantiate: Vec::new(),
                 exclude_trait: Vec::new(),
@@ -12345,6 +12451,7 @@ mod tests {
             overflow_checks: false,
             experimental_tree_borrows: false,
             concurrent: false,
+            target_feature: None,
             edition: "2024".to_owned(),
             target: "x86_64-unknown-linux-gnu".to_owned(),
             cfg: Vec::new(),
@@ -13794,6 +13901,46 @@ mod tests {
         assert!(conc_json.contains("\"concurrent\": true"), "{conc_json}");
         let decoded_conc: Request = serde_json::from_str(&conc_json).unwrap();
         assert!(decoded_conc.compilation.concurrent);
+
+        // `target_feature` is omitted when absent, so baseline request
+        // digests are unchanged, and admits only two names.
+        assert_eq!(defaulted.compilation.target_feature, None);
+        assert!(!defaulted_json.contains("target_feature"), "{defaulted_json}");
+        for (feature, name) in [(TargetFeature::Avx2, "avx2"), (TargetFeature::Avx512f, "avx512f")]
+        {
+            let mut built = defaulted.clone();
+            built.compilation.target_feature = Some(feature);
+            let built_json = String::from_utf8(encoded(&built).unwrap()).unwrap();
+            assert!(
+                built_json.contains(&format!("\"target_feature\": \"{name}\"")),
+                "{built_json}"
+            );
+            let decoded: Request = serde_json::from_str(&built_json).unwrap();
+            assert_eq!(decoded.compilation.target_feature, Some(feature));
+            let mut raw: Value = serde_json::from_str(&built_json).unwrap();
+            for bad in [json!("+avx2"), json!("-avx2"), json!("avx"), json!("aes"), json!("AVX2")] {
+                raw["compilation"]["target_feature"] = bad;
+                assert!(serde_json::from_value::<Request>(raw.clone()).is_err(), "{raw}");
+            }
+
+            assert!(check_target_feature_request(&built.compilation).is_ok());
+            let refused: [fn(&mut Compilation); 4] = [
+                |c| c.experimental_tree_borrows = true,
+                |c| c.concurrent = true,
+                |c| c.stdlib_crate = Some(StdlibCrate::Core),
+                |c| c.target = "aarch64-unknown-linux-gnu".to_owned(),
+            ];
+            for refuse in refused {
+                let mut compilation = built.compilation.clone();
+                refuse(&mut compilation);
+                assert_eq!(
+                    check_target_feature_request(&compilation).unwrap_err().status,
+                    "unsupported"
+                );
+                compilation.target_feature = None;
+                assert!(check_target_feature_request(&compilation).is_ok());
+            }
+        }
     }
 
     #[test]
@@ -14189,6 +14336,7 @@ mod tests {
             overflow_checks: false,
             experimental_tree_borrows: false,
             concurrent: false,
+            target_feature: None,
             select: Vec::new(),
             instantiate: Vec::new(),
             exclude_trait: Vec::new(),

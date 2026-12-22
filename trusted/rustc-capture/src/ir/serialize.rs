@@ -269,6 +269,13 @@ pub enum Scope {
 pub struct Program {
     pub(super) scope: Scope,
     pub(super) overflow_checks: bool,
+    /// Feature closure of the session that compiled the captured crate. It
+    /// does not describe the sysroot or an `--extern` artifact, which were
+    /// built earlier. Capture does not record their features, and a constant
+    /// from them keeps the value of their own build. Omitted at the target
+    /// baseline so such captures keep their exact serialized bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) target_feature: Option<X86Requirement>,
     pub(super) panic: PanicStrategy,
     pub(super) has_local_panic_handler: bool,
     pub(super) mir_profile_version: u32,
@@ -355,6 +362,7 @@ impl Program {
             overflow_checks,
             panic,
             has_local_panic_handler,
+            None,
             AliasingMode::NoAliasingV2,
             bodies,
             Vec::new(),
@@ -375,6 +383,7 @@ impl Program {
             overflow_checks,
             panic,
             has_local_panic_handler,
+            None,
             aliasing_mode,
             bodies,
             Vec::new(),
@@ -395,17 +404,20 @@ impl Program {
             overflow_checks,
             panic,
             has_local_panic_handler,
+            None,
             AliasingMode::NoAliasingV2,
             bodies,
             vtables,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn try_new_with_options_mode_and_vtables(
         scope: Scope,
         overflow_checks: bool,
         panic: PanicStrategy,
         has_local_panic_handler: bool,
+        target_feature: Option<X86Requirement>,
         aliasing_mode: AliasingMode,
         bodies: Vec<Body>,
         vtables: Vec<VTableDesc>,
@@ -440,6 +452,10 @@ impl Program {
                  ConcurrentV2 (mirProfileVersion = 2) program",
                 body.identity
             ));
+        }
+        // Only the default Profile v2 predicates check hardware requirements.
+        if target_feature.is_some() && aliasing_mode != AliasingMode::NoAliasingV2 {
+            return Err(format!("a build target feature is unsupported under {aliasing_mode:?}"));
         }
         let mut identities = BTreeSet::new();
         for body in &bodies {
@@ -494,8 +510,11 @@ impl Program {
             }
             for (idx, block) in body.blocks.iter().enumerate() {
                 let check = |callee: &Body| {
+                    // A caller has the features of the session's build as well
+                    // as its own; see `Trusted.MirSemantics.buildCoversX86`.
                     if let Some(required) = callee.target_feature
                         && !required.covered_by(body.target_feature)
+                        && !required.covered_by(target_feature)
                         && !(matches!(block.terminator, Terminator::Call { .. })
                             && guarded_backend(body, idx, required))
                     {
@@ -713,6 +732,7 @@ impl Program {
         });
         let uses_profile_v2 = !vtables.is_empty()
             || calls_unsafe_callee
+            || target_feature.is_some()
             || bodies.iter().any(|body| body.profile_v2_trigger().is_some());
         let mir_profile_version = if aliasing_mode == AliasingMode::TreeBorrowsV3 {
             3
@@ -724,6 +744,7 @@ impl Program {
         Ok(Self {
             scope,
             overflow_checks,
+            target_feature,
             panic,
             has_local_panic_handler,
             mir_profile_version,
@@ -738,6 +759,10 @@ impl Program {
 
     pub fn overflow_checks(&self) -> bool {
         self.overflow_checks
+    }
+
+    pub fn target_feature(&self) -> Option<X86Requirement> {
+        self.target_feature
     }
 
     pub fn panic(&self) -> PanicStrategy {
@@ -822,6 +847,13 @@ pub struct Configuration {
     pub opt_level: u8,
     pub debug_assertions: bool,
     pub overflow_checks: bool,
+    /// The `--target-feature` root, equal to `program.target_feature`. The
+    /// session enabled exactly the target baseline plus its closure (see
+    /// `capture::check_target_feature_sets`). Like that field, it says nothing
+    /// about `--extern` artifacts. Omitted at the baseline so default captures
+    /// keep their exact manifest bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_feature: Option<X86Requirement>,
     pub mir_preserve_ub: bool,
     pub pointer_bits: u64,
     pub endian: &'static str,
@@ -1053,6 +1085,7 @@ impl Manifest {
             self.program.overflow_checks,
             self.program.panic,
             self.program.has_local_panic_handler,
+            self.program.target_feature,
             aliasing_mode,
             new_bodies,
             new_vtables,

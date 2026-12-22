@@ -403,8 +403,8 @@ inductive PanicStrategy where
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,
 the MIR semantic profile version `mirProfileVersion`, the capture scope
-`scope`, and whether the program was compiled with runtime overflow checks
-`overflowChecks`.
+`scope`, whether the program was compiled with runtime overflow checks
+`overflowChecks`, and the x86 feature of that compilation `targetFeature`.
 
 1. **Target pointer width (`pointerWidthBits`):**
    `pointerWidthBits` records the target layout that `rustc` used when it
@@ -442,6 +442,18 @@ the MIR semantic profile version `mirProfileVersion`, the capture scope
    such checks when overflow checks are off. It also lets a specification
    state which compilation it describes.
 
+4. **Build target feature (`targetFeature`):**
+   `targetFeature` records the x86 closure that `-Ctarget-feature` enabled for
+   every function that the capturing session compiled, or `.baseline` for the
+   target's default. The session has already evaluated the crate's own
+   `cfg!(target_feature = "...")` from it, so the results are constants in the
+   captured bodies. A constant from another crate, which was built earlier,
+   keeps the value of that build, whose features the field does not record.
+   Only `Trusted.MirSemantics.targetCallsAdmittedV2` reads the field, to
+   decide which callees any body may enter. The semantics models no
+   processor. Neither this field nor a theorem about the program states that a
+   machine has the feature. The verification receipt states that assumption.
+
 **Producer obligations:** `Program.pointerWidthBits`,
 `Program.mirProfileVersion`, and `Program.scope` carry no defaults so every
 `Program` literal (both hand-written canaries and serialized captures) must
@@ -457,8 +469,9 @@ are explicitly supplied) and default omitted Tree Borrows locals to strictest
 `Freeze + Unpin` (`MiriTypeFacts` / `TbTypeMeta` defaults reject interior
 mutation through shared references and `UnsafeCell`/`Cell` core ops unless
 explicit unfrozen facts are supplied),
-`Program.entryDefId := 0` selects body `0` as the entry point, and
-`Program.overflowChecks := false` matches the default capture configuration.
+`Program.entryDefId := 0` selects body `0` as the entry point,
+`Program.overflowChecks := false` matches the default capture configuration,
+and `Program.targetFeature := .baseline` licenses no x86 callee by itself.
 The remaining defaults fail closed: `Body.isUnsafe := false` withholds
 caller safety preconditions, `Body.identity := ""` is rejected by
 `BodyStaticAdmitted`, `Body.isExternal := false` prevents accidental stub
@@ -471,8 +484,8 @@ producer (such as `anneal-rustc-capture`) MUST explicitly populate all of these
 fields—`pointerWidthBits` (from the compiled target's data layout),
 `mirProfileVersion` (from the capture profile contract), `scope`, `entryDefId`,
 `overflowChecks` (from the compiler session), `panicStrategy`,
-`hasLocalPanicHandler`, `Body.isUnsafe`,
-`Body.targetFeature` (when above baseline), `Body.identity`, `Body.isExternal`,
+`hasLocalPanicHandler`, `targetFeature` and `Body.targetFeature` (when above
+baseline), `Body.isUnsafe`, `Body.identity`, `Body.isExternal`,
 `Body.abi`, `Body.tbMeta` (under Profile v3 when any local or struct field is
 `!Freeze`), `BasicBlock.cleanup` (from `BasicBlockData::is_cleanup`), and
 `Place.projection` (from `Place::projection`). Likewise, when `scope = .crate`,
@@ -490,6 +503,8 @@ structure Program where
   panicStrategy : PanicStrategy := .unwind
   hasLocalPanicHandler : Bool := true
   vtables : List VTableDesc := []
+  /-- Hardware that the session's build assumes, on top of each body's own. -/
+  targetFeature : X86Requirement := .baseline
 
 end Trusted.MirAst
 

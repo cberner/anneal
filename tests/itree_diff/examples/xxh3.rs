@@ -6,26 +6,36 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Replay x86 array loads, array stores and stripes, the word proof, or the
-//! proofs of the hash functions, on an XXH3 capture.
+//! Replay proofs about captures of XXH3.
 //!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
 //! 9a1ebc79489fdd846c5bf73cee808c26bb9219ed. From the Anneal root, run
 //! `cargo run --locked -p anneal-itree-diff --example xxh3 -- /path/to/xxh3`
-//! with the pinned Rust and Lean toolchains on x86_64 Linux. Append
-//! `--word` after the checkout path to select only `xxh3::mul128_and_xor`
-//! and prove the result against its emitted program with WordProof.
+//! with the pinned Rust and Lean toolchains on x86_64 Linux. This replays x86
+//! array loads, array stores and stripes on the whole crate. After the
+//! checkout path, append one of these for other proofs:
 //!
-//! Append `--hash` instead to check the modules under `tests/xxh3/hash`, which
-//! run the captured hash functions on every valid query. The roots are listed
-//! in `HASH_PROOFS`. The proofs take about half an hour of processor time,
-//! on up to three cores, and up to 4 GB of memory for one module. The limits of
-//! this mode are therefore higher than those of the others.
+//! - `--word` selects only `xxh3::mul128_and_xor` and proves the result
+//!   against its emitted program with WordProof.
+//! - `--hash` checks the modules under `tests/xxh3/hash` that run the hash
+//!   functions of the whole crate on every valid query. `HASH_PROOFS` lists
+//!   the ones that state results. It also captures the three builds of
+//!   `--no-std` and proves their results.
+//! - `--no-std` and one of `baseline`, `avx2` and `avx512f` captures the crate
+//!   without the std feature, built with that x86 target feature. There the
+//!   choice of the backend is made at compile time. The proof runs the two
+//!   seeded hash functions up to the call that the build selects, for all
+//!   inputs, and checks that the recorded feature covers it.
 //!
-//! Only the two pinned Rust files are staged. The capture uses the std
-//! feature and one module so body indices remain stable. Check the entire
-//! generated Lean file before running any proofs. No external build scripts,
-//! prebuilt proofs or object files from xxh3 are used.
+//! The proofs of `--hash` take about half an hour of processor time, on up
+//! to three cores, and up to 4 GB of memory for one module. The limits of this
+//! mode are therefore higher than those of the others.
+//!
+//! Only the two pinned Rust files are staged. Only the three builds of
+//! `--no-std` lack the std feature. Every capture has one module so body
+//! indices remain stable. Check the entire generated Lean file before running
+//! any proofs. No external build scripts, prebuilt proofs or object files from
+//! xxh3 are used.
 
 use std::{
     collections::HashSet,
@@ -47,6 +57,68 @@ use anneal_itree_diff::{
 };
 use anneal_testkit::{Invocation, Termination};
 use sha2::{Digest, Sha256};
+
+const X86_64: &str = "x86_64-unknown-linux-gnu";
+
+/// The modules under `tests/xxh3/hash` that state results of `--hash`.
+const HASH_PROOFS: &[&str] = &[
+    "Result.ScalarTotal",
+    "Result.Reference",
+    "Result.Windows",
+    "Result.Avx2",
+    "Result.Avx512",
+    "Result.NoStd",
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Stripes,
+    Word,
+    Hash,
+    NoStd(Build),
+}
+
+/// How the crate is built.
+#[derive(Clone, Copy, PartialEq)]
+enum Build {
+    Std,
+    Baseline,
+    Avx2,
+    Avx512f,
+}
+
+impl Build {
+    const NO_STD: [Self; 3] = [Self::Baseline, Self::Avx2, Self::Avx512f];
+
+    fn target_feature(self) -> Option<&'static str> {
+        match self {
+            Self::Std | Self::Baseline => None,
+            Self::Avx2 => Some("avx2"),
+            Self::Avx512f => Some("avx512f"),
+        }
+    }
+
+    /// The Lean module that `--hash` gives the capture.
+    fn module(self) -> &'static str {
+        match self {
+            Self::Std => "Captured",
+            Self::Baseline => "NoStdBaseline",
+            Self::Avx2 => "NoStdAvx2",
+            Self::Avx512f => "NoStdAvx512f",
+        }
+    }
+}
+
+/// The SHA-256 of the whole generated `Captured.lean`.
+fn fingerprint(mode: Mode, build: Build) -> &'static str {
+    match (mode, build) {
+        (Mode::Word, _) => "0649a03d3b01cfa96b371ae692b35e0d9b63911eeac5996d14022c30943c543d",
+        (_, Build::Std) => "2008db9358d4bab259b8e37a9b076aaba0073658cdf2f8fa60af47240a6aeeae",
+        (_, Build::Baseline) => "fbf996c8ec6d4cfb3403b9f0b8ba867458fb5dc22ee55a241f10d03f0c0735ff",
+        (_, Build::Avx2) => "b751fc85dc13dfa5406496ecf98cb2ada969b5eb7a3c5a4a4007cf3f389164fd",
+        (_, Build::Avx512f) => "84ba5d2d4adf8c8c3fa0b31a38b1b423a3113af7eb117eacaa999919de294b92",
+    }
+}
 
 fn pinned(path: &Path, expected: &str) -> Vec<u8> {
     let bytes = fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -75,16 +147,52 @@ fn run(inv: &Invocation, dir: &Path) {
     execute(inv, dir, 300).unwrap_or_else(|e| panic!("{e}"));
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Stripes,
-    Word,
-    Hash,
-}
+/// Capture the crate at `lib` and write the result as a module of `dir`.
+fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build) {
+    let out = dir.join(format!("capture-{}", build.module()));
+    let mut inv = build_capture_invocation_with_env(
+        &session.capture_bin,
+        &dir.join("lib.rs"),
+        "xxh3",
+        X86_64,
+        &out,
+        &session.rust_sysroot,
+        &session.dylib_search_path,
+        &session.child_path,
+        &[],
+        Some(dir),
+        |k| env::var_os(k),
+    )
+    .arg("--source-file")
+    .arg(dir.join("xxh3.rs"));
+    if build == Build::Std {
+        inv = inv.arg("--cfg").arg("feature=\"std\"");
+    }
+    if let Some(feature) = build.target_feature() {
+        inv = inv.arg("--target-feature").arg(feature);
+    }
+    let inv = if mode == Mode::Word {
+        inv.arg("--select").arg("xxh3::mul128_and_xor")
+    } else {
+        inv.arg("--scope").arg("crate")
+    };
+    run(&inv.arg("--shard-min-bodies").arg("52"), dir);
 
-/// The modules under `tests/xxh3/hash` that state results.
-const HASH_PROOFS: &[&str] =
-    &["Result.ScalarTotal", "Result.Reference", "Result.Windows", "Result.Avx2", "Result.Avx512"];
+    let record = fs::read(out.join("capture.json")).unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+    for part in ["configuration", "program"] {
+        assert_eq!(record[part]["target_feature"].as_str(), build.target_feature(), "{part}");
+    }
+    let lean = pinned(&out.join("Captured.lean"), fingerprint(mode, build));
+    let mut lean = String::from_utf8(lean).unwrap();
+    let mut module = "Captured";
+    if mode == Mode::Hash {
+        // Several captures share one Lean session. Each has its own namespace.
+        module = build.module();
+        lean = lean.replace("Captured", module);
+    }
+    fs::write(dir.join(format!("{module}.lean")), lean).unwrap();
+}
 
 /// A Lean module that a proof needs, with its source under `base`.
 struct Module {
@@ -94,9 +202,9 @@ struct Module {
 }
 
 /// Collect the modules that `name` needs and that `dir` has no object file for,
-/// imports first. A proof is copied from its template to `dir`, where the
-/// captured module already is. Other modules come from the repository. Imports
-/// found in none of these belong to Lean.
+/// imports first. A proof is copied from its template to `dir`, where captured
+/// modules already are. Other modules come from the repository. Imports found
+/// in none of these belong to Lean.
 fn collect(root: &Path, dir: &Path, name: &str, modules: &mut Vec<Module>) {
     let rel = name.replace('.', "/");
     if modules.iter().any(|m| m.name == name) || dir.join(format!("{rel}.olean")).is_file() {
@@ -177,72 +285,51 @@ fn compile_all(modules: &[Module], compile: impl Fn(&Module) -> Result<(), Strin
     }
 }
 
-fn main() {
+fn arguments() -> (PathBuf, Mode) {
     let mut args = env::args_os().skip(1);
     let checkout = args.next().expect("supply the pinned xxh3 checkout");
-    let mode = match args.next() {
-        None => Mode::Stripes,
-        Some(flag) if flag == "--word" => Mode::Word,
-        Some(flag) if flag == "--hash" => Mode::Hash,
-        Some(_) => panic!("expected --word or --hash after the checkout path"),
-    };
-    assert!(args.next().is_none(), "unexpected extra arguments");
-    let src = Path::new(&checkout).join("src");
+    let mut mode = Mode::Stripes;
+    while let Some(flag) = args.next() {
+        let new = match flag.to_str() {
+            Some("--word") => Mode::Word,
+            Some("--hash") => Mode::Hash,
+            Some("--no-std") => {
+                Mode::NoStd(match args.next().as_deref().and_then(|b| b.to_str()) {
+                    Some("baseline") => Build::Baseline,
+                    Some("avx2") => Build::Avx2,
+                    Some("avx512f") => Build::Avx512f,
+                    _ => panic!("expected baseline, avx2 or avx512f after --no-std"),
+                })
+            }
+            _ => panic!("unexpected argument {flag:?}"),
+        };
+        assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
+        mode = new;
+    }
+    (checkout.into(), mode)
+}
+
+fn main() {
+    let (checkout, mode) = arguments();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
-    let lib = dir.join("lib.rs");
-    let module = dir.join("xxh3.rs");
-    fs::write(
-        &lib,
-        pinned(
-            &src.join("lib.rs"),
-            "097f81b368a72f5d4f4b30692daa3a3ac7c999b33122f72a8fe9344561735607",
-        ),
-    )
-    .unwrap();
-    fs::write(
-        &module,
-        pinned(
-            &src.join("xxh3.rs"),
-            "277bafe5c0f9eb1c4008161d2e60a2d018b8ad012e6d3bf2d7122c6f523cbdee",
-        ),
-    )
-    .unwrap();
+    for (name, expected) in [
+        ("lib.rs", "097f81b368a72f5d4f4b30692daa3a3ac7c999b33122f72a8fe9344561735607"),
+        ("xxh3.rs", "277bafe5c0f9eb1c4008161d2e60a2d018b8ad012e6d3bf2d7122c6f523cbdee"),
+    ] {
+        fs::write(dir.join(name), pinned(&checkout.join("src").join(name), expected)).unwrap();
+    }
     let root = workspace_anneal_root().unwrap();
     let cache = resolve_default_cache_root(&root);
     let session = LeanTraceSession::prepare(&root, &cache).unwrap();
-    let capture = dir.join("capture");
-    let inv = build_capture_invocation_with_env(
-        &session.capture_bin,
-        &lib,
-        "xxh3",
-        "x86_64-unknown-linux-gnu",
-        &capture,
-        &session.rust_sysroot,
-        &session.dylib_search_path,
-        &session.child_path,
-        &[],
-        Some(&dir),
-        |k| env::var_os(k),
-    )
-    .arg("--source-file")
-    .arg(module)
-    .arg("--cfg")
-    .arg("feature=\"std\"");
-    let (inv, fingerprint) = if mode == Mode::Word {
-        (
-            inv.arg("--select").arg("xxh3::mul128_and_xor"),
-            "0649a03d3b01cfa96b371ae692b35e0d9b63911eeac5996d14022c30943c543d",
-        )
-    } else {
-        (
-            inv.arg("--scope").arg("crate").arg("--shard-min-bodies").arg("52"),
-            "2008db9358d4bab259b8e37a9b076aaba0073658cdf2f8fa60af47240a6aeeae",
-        )
+    let builds = match mode {
+        Mode::NoStd(build) => vec![build],
+        Mode::Hash => [&[Build::Std][..], &Build::NO_STD].concat(),
+        _ => vec![Build::Std],
     };
-    run(&inv, &dir);
-    fs::write(dir.join("Captured.lean"), pinned(&capture.join("Captured.lean"), fingerprint))
-        .unwrap();
+    for build in builds {
+        capture(&session, &dir, mode, build);
+    }
 
     // Lean resolves a whole top-level namespace from its first matching
     // directory. Put the trace session's base and our additional modules
@@ -318,6 +405,7 @@ fn main() {
         "Anneal.XXH3.AVX2",
         "Anneal.XXH3.AVX512",
     ];
+    let dispatch_imports = ["Anneal.MirWp.ProofErgonomics", "Anneal.MirWp.V2ReturnMem"];
     let word_imports = [
         "Anneal.BitVec",
         "Anneal.BitVecArith",
@@ -352,8 +440,11 @@ fn main() {
         "Anneal.MirSymExec.V2",
         "Anneal.WordProof",
     ];
-    let word = mode == Mode::Word;
-    let imports: &[&str] = if word { &word_imports } else { &stripe_imports };
+    let imports: &[&str] = match mode {
+        Mode::NoStd(_) => &dispatch_imports,
+        Mode::Word => &word_imports,
+        _ => &stripe_imports,
+    };
     for &name in imports {
         let source = if name.starts_with("Trusted.") { "trusted/lean" } else { "theory" };
         compile(&root.join(source), name);
@@ -386,10 +477,26 @@ fn main() {
         "StripeEquivalent",
     ];
     let templates = root.join("tests/itree_diff/tests/xxh3");
-    let proofs: &[&str] = if word { &["Mul128"] } else { &stripe_proofs };
+    let proofs: &[&str] = match mode {
+        Mode::NoStd(_) => &["Dispatch"],
+        Mode::Word => &["Mul128"],
+        _ => &stripe_proofs,
+    };
     for &name in proofs {
         fs::copy(templates.join(format!("{name}.lean.in")), dir.join(format!("{name}.lean")))
             .unwrap();
         compile(&dir, name);
+    }
+    if let Mode::NoStd(build) = mode {
+        // Name the feature that Dispatch read from the capture.
+        let recorded = build.target_feature().unwrap_or("baseline");
+        fs::write(
+            dir.join("Recorded.lean"),
+            format!(
+                "import Dispatch\nexample : Captured.program.targetFeature = .{recorded} := rfl\n"
+            ),
+        )
+        .unwrap();
+        compile(&dir, "Recorded");
     }
 }

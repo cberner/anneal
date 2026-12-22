@@ -84,6 +84,21 @@ pub const PRUNED_NATIVE_LIBRARIES_ASSUMPTION: &str = "crate-local or --extern #[
     functions only through --assume-stub targets or unreachable diverging calls, and the \
     libraries' link-time and load-time effects (such as .init_array constructors or .globl \
     symbol interposition) are not verified";
+/// Values of `configuration.target_feature`, in ascending order: each implies
+/// the ones before it.
+pub const BUILD_TARGET_FEATURES: &[&str] = &["avx2", "avx512f"];
+/// Prefix of the assumption that [`build_target_feature_assumption`] builds.
+const BUILD_TARGET_FEATURE_ASSUMPTION_PREFIX: &str =
+    "the crate was captured with -Ctarget-feature=";
+/// Assumption `cargo anneal verify` records when
+/// `configuration.target_feature` is present. The theorem covers the captured
+/// build and does not itself mention the CPU.
+pub fn build_target_feature_assumption(feature: &str) -> String {
+    format!(
+        "{BUILD_TARGET_FEATURE_ASSUMPTION_PREFIX}+{feature}; running any of its code requires \
+         CPU support for {feature} and its implied features"
+    )
+}
 /// Crate names an `--extern` binding may not use, kept in lockstep with
 /// `anneal-rustc-capture`'s `RESERVED_OR_SYSROOT_CRATE_NAMES` (checked by
 /// test).
@@ -631,6 +646,8 @@ pub struct SuccessReceipt {
     pub opt_level: u64,
     pub debug_assertions: bool,
     pub overflow_checks: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_feature: Option<String>,
     pub mir_preserve_ub: bool,
     pub pointer_bits: u64,
     pub endian: String,
@@ -1411,6 +1428,23 @@ fn parse_success_receipt(
         violations.push("configuration.debug_assertions must be false".into());
     }
     let overflow_checks = cfg.req_bool("overflow_checks")?;
+    let target_feature = match cfg.get("target_feature") {
+        None => None,
+        Some(Value::String(feature)) => {
+            if !BUILD_TARGET_FEATURES.contains(&feature.as_str()) {
+                violations.push(format!("unknown configuration.target_feature `{feature}`"));
+            }
+            if !target.starts_with("x86_64-") {
+                violations.push("configuration.target_feature requires an x86_64 target".into());
+            }
+            Some(feature.clone())
+        }
+        Some(_) => {
+            return Err(
+                "field `/configuration/target_feature` must be a string when present".into()
+            );
+        }
+    };
     let mir_preserve_ub = cfg.req_bool("mir_preserve_ub")?;
     if !mir_preserve_ub {
         violations.push("configuration.mir_preserve_ub must be true".into());
@@ -1630,6 +1664,23 @@ fn parse_success_receipt(
             violations.push(format!("`{field}` must match exactly one disclosing assumption"));
         }
     }
+    let disclosed_target_features: Vec<&str> = assumptions
+        .iter()
+        .map(String::as_str)
+        .filter(|a| a.starts_with(BUILD_TARGET_FEATURE_ASSUMPTION_PREFIX))
+        .collect();
+    let expected_target_feature = target_feature.as_deref().map(build_target_feature_assumption);
+    if disclosed_target_features
+        != expected_target_feature.as_deref().into_iter().collect::<Vec<_>>()
+    {
+        violations.push(
+            "configuration.target_feature must match exactly one disclosing hardware assumption"
+                .into(),
+        );
+    }
+    if target_feature.is_some() && stdlib_crate.is_some() {
+        violations.push("configuration.target_feature excludes stdlib_crate".into());
+    }
     // FIXME: Interim cross-check requiring `configuration.stdlib_crate`
     // receipts to carry `unauthenticated_stdlib_crate` taint and its
     // assumption pending pinned sysroot source-hash authentication.
@@ -1845,6 +1896,13 @@ fn parse_success_receipt(
         violations.push(format!(
             "`/configuration/experimental_tree_borrows` ({experimental_tree_borrows}) disagrees \
              with Profile v3 `audit.mirProfileVersion` ({audit_mir_profile_version:?})"
+        ));
+    }
+    // Only the default Profile v2 predicates read the feature.
+    if target_feature.is_some() && !is_v2_semantics {
+        violations.push(format!(
+            "configuration.target_feature requires a default Profile v2 result, not \
+             `audit.canonicalRoot` `{canonical_root}`"
         ));
     }
     let profile_label = if is_v3_semantics { "Profile v3" } else { "Profile v2" };
@@ -2275,6 +2333,7 @@ fn parse_success_receipt(
         opt_level,
         debug_assertions,
         overflow_checks,
+        target_feature,
         mir_preserve_ub,
         pointer_bits,
         endian,
@@ -4835,6 +4894,72 @@ pub(crate) mod tests {
             "{:?}",
             bad_env.invariant_violations
         );
+    }
+
+    /// A default Profile v2 receipt captured with `feature`.
+    pub fn build_target_feature_receipt_json(feature: &str) -> Value {
+        let mut receipt = sample_envelope_v2_json();
+        receipt["configuration"]["target_feature"] = json!(feature);
+        receipt["assumptions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(build_target_feature_assumption(feature)));
+        receipt
+    }
+
+    #[test]
+    fn build_target_feature_is_closed_and_must_be_disclosed() {
+        let violations = |receipt: &Value| parse_json(receipt).invariant_violations;
+        for feature in BUILD_TARGET_FEATURES {
+            let receipt = build_target_feature_receipt_json(feature);
+            let env = parse_json(&receipt);
+            assert!(env.unrecognized_fields.is_empty(), "{:?}", env.unrecognized_fields);
+            assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+            let ParsedReceipt::Success(s) = &env.receipt else { panic!("expected success") };
+            assert_eq!(s.target_feature.as_deref(), Some(*feature));
+        }
+        let ok = build_target_feature_receipt_json("avx2");
+        type Case = (&'static str, fn(&mut Value));
+        let cases: [Case; 8] = [
+            ("must match exactly one disclosing hardware assumption", |r| {
+                r["assumptions"].as_array_mut().unwrap().pop();
+            }),
+            ("must match exactly one disclosing hardware assumption", |r| {
+                r["configuration"].as_object_mut().unwrap().remove("target_feature");
+            }),
+            ("must match exactly one disclosing hardware assumption", |r| {
+                r["configuration"]["target_feature"] = json!("avx512f");
+            }),
+            ("must match exactly one disclosing hardware assumption", |r| {
+                let twice = json!(build_target_feature_assumption("avx2"));
+                r["assumptions"].as_array_mut().unwrap().push(twice);
+            }),
+            ("unknown configuration.target_feature `aes`", |r| {
+                r["configuration"]["target_feature"] = json!("aes");
+            }),
+            ("requires an x86_64 target", |r| {
+                r["configuration"]["target"] = json!("aarch64-unknown-linux-gnu");
+            }),
+            ("target_feature excludes stdlib_crate", |r| {
+                r["configuration"]["stdlib_crate"] = json!("core");
+            }),
+            ("requires a default Profile v2 result", |r| {
+                let mut v1 = sample_success_json();
+                v1["configuration"]["target_feature"] = json!("avx2");
+                *r = v1;
+            }),
+        ];
+        for (needle, change) in cases {
+            let mut receipt = ok.clone();
+            change(&mut receipt);
+            let found = violations(&receipt);
+            assert!(found.iter().any(|v| v.contains(needle)), "{needle}: {found:?}");
+        }
+        for bad in [Value::Null, json!(true), json!(["avx2"])] {
+            let mut receipt = ok.clone();
+            receipt["configuration"]["target_feature"] = bad;
+            assert!(parse_and_validate_receipt(&serde_json::to_vec(&receipt).unwrap()).is_err());
+        }
     }
 
     #[test]

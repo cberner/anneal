@@ -103,6 +103,7 @@ fn prog(version: u32, bodies: Vec<Body>) -> Program {
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
         mir_profile_version: version,
+        ..Program::default()
     }
 }
 fn p2(args: usize, tys: &[Ty], stmts: Vec<Statement>) -> Program {

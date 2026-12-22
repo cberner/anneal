@@ -106,6 +106,7 @@ fn v2_prog(bodies: Vec<Body>) -> Program {
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
         mir_profile_version: 2,
+        ..Program::default()
     }
 }
 

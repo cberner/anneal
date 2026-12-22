@@ -70,6 +70,7 @@ fn v2_program(arg_count: usize, local_tys: Vec<Ty>, blocks: Vec<Block>) -> Progr
         overflow_checks: false,
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     }
 }
 

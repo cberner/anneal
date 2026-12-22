@@ -426,6 +426,8 @@ class ExtractGuard:
     # `--exclude-trait` paths for `capture` mode. Such guards use
     # `EXCLUDE_TRAIT_POSITIVE_SANITY_SOURCE` as their positive sanity input.
     exclude_traits: tuple[str, ...] = ()
+    # `--cfg` argument for `capture` mode. The positive sanity input gets none.
+    cfg: str = ""
     unit_test_name: str = ""
     # Capture mode only: instead of a rejected baseline, require the baseline
     # to capture `negative_source` with this needle absent from Captured.lean,
@@ -4314,6 +4316,7 @@ def _run_extract_capture(
     stdlib_crate: str = "",
     panic_strategy: str = "",
     exclude_traits: tuple[str, ...] = (),
+    cfg: str = "",
     work_dir: Path,
     tag: str,
     sysroot: str,
@@ -4354,6 +4357,8 @@ def _run_extract_capture(
         cmd.extend(["--allow-unstable-feature", feat])
     for trait_path in exclude_traits:
         cmd.extend(["--exclude-trait", trait_path])
+    if cfg:
+        cmd.extend(["--cfg", cfg])
     if capture_scope == "crate":
         cmd.extend(["--scope", "crate"])
     elif capture_scope == "instantiate":
@@ -4831,6 +4836,7 @@ def _check_one_extract_guard(
             stdlib_crate=guard.stdlib_crate,
             panic_strategy=guard.panic_strategy,
             exclude_traits=guard.exclude_traits,
+            cfg=guard.cfg,
             work_dir=tmp_path,
             tag="neg",
             sysroot=sysroot,
@@ -7332,6 +7338,7 @@ def run_guard_mutation_suite(
                             stdlib_crate=guard.stdlib_crate,
             panic_strategy=guard.panic_strategy,
                             exclude_traits=guard.exclude_traits,
+                            cfg=guard.cfg,
                             work_dir=ext_base_work,
                             tag=f"neg_{guard.guard_id}",
                             sysroot=r_sysroot,

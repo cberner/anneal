@@ -207,6 +207,80 @@ fn call_sysroot_call_and_unchecked_arith_validation() {
     assert!(mismatch.contains("disagrees with callee"), "{mismatch}");
 }
 
+/// The feature of the build covers a callee's requirement for every caller.
+/// That needs the predicates of default Profile v2, so a build feature
+/// selects that profile and is refused under any other aliasing mode.
+#[test]
+fn build_target_feature_covers_callees_and_selects_default_profile_v2() {
+    use X86Requirement::{Avx2, Avx512f};
+
+    let program = |build, callee, mode| {
+        let caller = single_block_body(
+            0,
+            vec![u32_ty()],
+            vec![],
+            Terminator::Call {
+                callee: 1,
+                args: vec![],
+                dst: 0,
+                target: Some(1),
+                unwind: UnwindAction::Continue,
+            },
+            "rust-path-v1::caller",
+        )
+        .unwrap();
+        let mut leaf =
+            single_block_body(0, vec![u32_ty()], vec![], Terminator::Ret, "rust-path-v1::leaf")
+                .unwrap();
+        leaf.target_feature = callee;
+        Program::try_new_with_options_mode_and_vtables(
+            Scope::Crate { excluded_traits: BTreeSet::new() },
+            false,
+            PanicStrategy::Unwind,
+            false,
+            build,
+            mode,
+            vec![caller, leaf],
+            vec![],
+        )
+    };
+    let default = AliasingMode::NoAliasingV2;
+    for (build, callee) in [
+        (None, None),
+        (Some(Avx2), None),
+        (Some(Avx2), Some(Avx2)),
+        (Some(Avx512f), Some(Avx2)),
+        (Some(Avx512f), Some(Avx512f)),
+    ] {
+        let program = program(build, callee, default).unwrap();
+        assert_eq!(program.target_feature(), build);
+        assert_eq!(program.mir_profile_version(), if build.is_some() { 2 } else { 1 });
+        let field = match build {
+            None => "\n  }\n",
+            Some(Avx2) => ",\n    targetFeature := .avx2\n  }\n",
+            Some(Avx512f) => ",\n    targetFeature := .avx512f\n  }\n",
+        };
+        let rendered = crate::lean::render(&program);
+        let tail = format!("    hasLocalPanicHandler := false{field}\nend Captured\n\nend\n");
+        assert!(rendered.ends_with(&tail), "{rendered}");
+        let json = serde_json::to_value(&program).unwrap();
+        assert_eq!(
+            json.get("target_feature").and_then(|v| v.as_str()),
+            build.map(X86Requirement::as_str)
+        );
+    }
+    for (build, callee) in [(None, Some(Avx2)), (None, Some(Avx512f)), (Some(Avx2), Some(Avx512f))]
+    {
+        let err = program(build, callee, default).unwrap_err();
+        assert!(err.contains("does not establish target-feature"), "{err}");
+    }
+    for mode in [AliasingMode::ConcurrentV2, AliasingMode::TreeBorrowsV3] {
+        assert!(program(None, None, mode).is_ok());
+        let err = program(Some(Avx2), None, mode).unwrap_err();
+        assert!(err.contains("a build target feature is unsupported"), "{err}");
+    }
+}
+
 #[test]
 fn array_eq_rejects_enum_elements() {
     let enum_ty = EnumTy::try_new(

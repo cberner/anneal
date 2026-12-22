@@ -56,6 +56,103 @@ replacement = """
 unit_test_name = "capture::tests::compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks"
 
 [[guards]]
+guard_id = "extract_target_feature_flag_text"
+target_file = "trusted/rustc-capture/src/capture/driver.rs"
+mode = "unit"
+description = "validate_target_feature_options requires the exact -Ctarget-feature text of the request"
+anchor = "    if opts.cg.target_feature != flag {"
+replacement = "    if false {"
+unit_test_name = "capture::tests::target_feature_options_gate_admits_only_the_requested_flag"
+
+[[guards]]
+guard_id = "extract_target_feature_no_target_cpu"
+target_file = "trusted/rustc-capture/src/capture/driver.rs"
+mode = "unit"
+description = "validate_target_feature_options forbids -Ctarget-cpu"
+anchor = "    if let Some(cpu) = &opts.cg.target_cpu {"
+replacement = "    if let Some(cpu) = opts.cg.target_cpu.as_ref().filter(|_| false) {"
+unit_test_name = "capture::tests::target_feature_options_gate_admits_only_the_requested_flag"
+
+[[guards]]
+guard_id = "extract_target_feature_cfg_matches_session"
+target_file = "trusted/rustc-capture/src/capture/driver.rs"
+mode = "unit"
+description = "check_target_feature_sets requires cfg(target_feature) to be the session's exposed features"
+anchor = "    if *cfg != exposed.iter().copied().map(Some).collect() || !exposed.is_subset(enabled) {"
+replacement = "    if !exposed.is_subset(enabled) {"
+unit_test_name = "capture::tests::session_target_features_must_be_the_recorded_closure"
+
+[[guards]]
+guard_id = "extract_target_feature_exposed_enabled"
+target_file = "trusted/rustc-capture/src/capture/driver.rs"
+mode = "unit"
+description = "check_target_feature_sets requires every exposed feature to be enabled"
+anchor = "    if *cfg != exposed.iter().copied().map(Some).collect() || !exposed.is_subset(enabled) {"
+replacement = "    if *cfg != exposed.iter().copied().map(Some).collect() {"
+unit_test_name = "capture::tests::session_target_features_must_be_the_recorded_closure"
+
+[[guards]]
+guard_id = "extract_target_feature_exact_closure"
+target_file = "trusted/rustc-capture/src/capture/driver.rs"
+mode = "unit"
+description = "check_target_feature_sets requires the enabled features to be the baseline and the recorded closure"
+anchor = "    if *enabled != wanted {"
+replacement = "    if false {"
+unit_test_name = "capture::tests::session_target_features_must_be_the_recorded_closure"
+
+[[guards]]
+guard_id = "extract_target_feature_x86_64_only"
+target_file = "trusted/rustc-capture/src/capture/driver.rs"
+mode = "unit"
+description = "check_target_feature_sets refuses a build feature on other architectures"
+anchor = '            Some(_) => Err("--target-feature requires an x86_64 target".into()),'
+replacement = "            Some(_) => Ok(()),"
+unit_test_name = "capture::tests::session_target_features_must_be_the_recorded_closure"
+
+[[guards]]
+guard_id = "extract_target_feature_session_checked"
+target_file = "trusted/rustc-capture/src/capture/driver.rs"
+mode = "capture"
+description = "verified_profile_config compares the session's target features and cfg with the request"
+anchor = "    check_session_target_features(tcx, expected_target_feature)?;"
+replacement = "    let _ = check_session_target_features(tcx, expected_target_feature);"
+negative_source = "pub fn selected(_x: u64) -> bool { cfg!(target_feature) }"
+cfg = "target_feature"
+expected_baseline_diagnostic = "cfg(target_feature) values"
+
+[[guards]]
+guard_id = "extract_builtin_cfg_lint_level"
+target_file = "trusted/rustc-capture/src/capture/lowering.rs"
+mode = "capture"
+description = "verify_crate_admission refuses a crate that lowers the lint against forged builtin cfgs"
+anchor = "    check_builtin_cfg_lint(tcx)?;"
+replacement = "    let _ = check_builtin_cfg_lint(tcx);"
+negative_source = """
+#![allow(explicit_builtin_cfgs_in_flags)]
+pub fn selected(_x: u64) -> bool { cfg!(panic = "abort") }
+"""
+cfg = 'panic="abort"'
+expected_baseline_diagnostic = "admits a forged builtin --cfg"
+
+[[guards]]
+guard_id = "extract_target_feature_callee_covered"
+target_file = "trusted/rustc-capture/src/ir/serialize.rs"
+mode = "unit"
+description = "Program construction refuses a call whose requirement the build does not cover"
+anchor = "                        && !required.covered_by(target_feature)"
+replacement = "                        && false"
+unit_test_name = "ir::tests::calls_terminators::build_target_feature_covers_callees_and_selects_default_profile_v2"
+
+[[guards]]
+guard_id = "extract_target_feature_default_mode_only"
+target_file = "trusted/rustc-capture/src/ir/serialize.rs"
+mode = "unit"
+description = "Program construction refuses a build feature outside the default Profile v2"
+anchor = "        if target_feature.is_some() && aliasing_mode != AliasingMode::NoAliasingV2 {"
+replacement = "        if false {"
+unit_test_name = "ir::tests::calls_terminators::build_target_feature_covers_callees_and_selects_default_profile_v2"
+
+[[guards]]
 guard_id = "extract_profile_require_64bit_pointers"
 target_file = "trusted/rustc-capture/src/capture/driver.rs"
 mode = "unit"

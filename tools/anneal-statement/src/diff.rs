@@ -813,6 +813,31 @@ fn diff_statements_inner(
             provenance: prov_for(base, head, "trusted_base.overflow_checks"),
         });
     }
+    // Building for more hardware narrows what the claim is about. Building
+    // for less still changes which code was verified.
+    let feature_rank = |feature: &Option<String>| match feature.as_deref() {
+        None => 0,
+        Some("avx2") => 1,
+        Some(_) => 2,
+    };
+    let base_feature = &base.trusted_base.target_feature;
+    let head_feature = &head.trusted_base.target_feature;
+    if base_feature != head_feature {
+        changes.push(DiffEntry {
+            severity: if feature_rank(base_feature) < feature_rank(head_feature) {
+                DiffSeverity::Regression
+            } else {
+                DiffSeverity::Change
+            },
+            field: "trusted_base.target_feature".into(),
+            summary: "compile-time target feature changed".into(),
+            target: None,
+            base_value: base_feature.clone(),
+            head_value: head_feature.clone(),
+            provenance: prov_for(base, head, "trusted_base.target_feature")
+                .or(Some(ProvenanceLabel::Receipt)),
+        });
+    }
     diff_monotonic_bool(
         &mut changes,
         "trusted_base.replay",

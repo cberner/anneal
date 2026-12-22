@@ -106,6 +106,29 @@ fn request_sha256_canonical_hash_and_schema_rejection_edges() {
     let sha_empty_src = Request::from_json(&empty_proof_sources).unwrap().request_sha256.unwrap();
     assert_eq!(sha_empty_src, "4dd5263036e407d61b32e4cb7b775637b72b5e8122ffd64acf50c0dea66e77b1");
 
+    // The build feature comes after `overflow_checks`, as in the request that
+    // `cargo-anneal` hashes. An absent or null one leaves the hash unchanged.
+    let with_feature = |feature: Value| {
+        let mut built = full.clone();
+        built["compilation"].as_object_mut().unwrap().remove("stdlib_crate");
+        built["compilation"]["target_feature"] = feature;
+        Request::from_json(&built).unwrap().request_sha256.unwrap()
+    };
+    assert_eq!(
+        with_feature(json!("avx2")),
+        "2198bd7c44206ec96e69f0932d6b9dcdaee8abb5e23ad995a46eb53905ab8871"
+    );
+    assert_eq!(
+        with_feature(json!("avx512f")),
+        "de84765446d2883c419ee32f48a4627ec0b8b8922050cf14d53d781eaac6010e"
+    );
+    let mut no_feature = full.clone();
+    no_feature["compilation"].as_object_mut().unwrap().remove("stdlib_crate");
+    assert_eq!(
+        Request::from_json(&no_feature).unwrap().request_sha256,
+        Some(with_feature(Value::Null))
+    );
+
     // Omitting any required `/compilation` path key falls back to `Ok(None)`.
     for omitted in ["source_root", "crate_root", "crate_name", "source_files"] {
         let mut stub = full.clone();
@@ -115,7 +138,7 @@ fn request_sha256_canonical_hash_and_schema_rejection_edges() {
 
     // Schema/type errors inside canonical_request_sha256 fail closed.
     type MutCase<'a> = (&'a str, fn(&mut Value));
-    let bad_cases: [MutCase<'_>; 21] = [
+    let bad_cases: [MutCase<'_>; 23] = [
         ("/proof must be an object", |v| v["proof"] = json!(42)),
         ("unknown field `extra` in request", |v| v["extra"] = json!(1)),
         ("unknown field `/compilation/bogus`", |v| v["compilation"]["bogus"] = json!(1)),
@@ -128,6 +151,12 @@ fn request_sha256_canonical_hash_and_schema_rejection_edges() {
         ("unrecognized `/compilation/panic`", |v| v["compilation"]["panic"] = json!("trap")),
         ("/compilation/overflow_checks must be a boolean", |v| {
             v["compilation"]["overflow_checks"] = json!("yes");
+        }),
+        ("/compilation/target_feature must be `avx2` or `avx512f`", |v| {
+            v["compilation"]["target_feature"] = json!("+avx2");
+        }),
+        ("/compilation/target_feature must be `avx2` or `avx512f`", |v| {
+            v["compilation"]["target_feature"] = json!(true);
         }),
         ("/compilation/cfg must be an array of strings", |v| v["compilation"]["cfg"] = json!([1])),
         ("/compilation/env must be an object", |v| v["compilation"]["env"] = json!([])),

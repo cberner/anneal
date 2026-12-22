@@ -1,0 +1,609 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Captured
+import Anneal.MirWp
+import Anneal.MirWp.ProofErgonomics
+import Anneal.MirWp.V2ReturnMem
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+namespace Dispatch
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+/-!
+The compile-time dispatch of `hash64_with_seed` and `hash128_with_seed` in the
+captures without the std feature. One proof serves the baseline, the avx2 and
+the avx512f build. The expected backend is computed from the build feature
+that the capture recorded, so the three fingerprints pin three results.
+
+The steps are those of `evalStepV2` from the state that `initStateV2` makes.
+The input bytes, their number, the seed and the caller's memory are arbitrary.
+The run stops when the callee is entered. This says nothing about the value
+that the callee computes, nor whether it returns.
+-/
+
+abbrev u8s := MirTy.slice (.int .i8 false)
+abbrev params : List MirTy := [.ref .shared u8s, .int .i64 false]
+abbrev secretTy := MirTy.array (.int .i8 false) 192
+abbrev reg (v : Val) := LocalSlot.immediate (some v)
+abbrev word (k : BitVec 128) : Val := .scalar ⟨.i64, false, k⟩
+abbrev size (n : UInt64) : Val :=
+  .scalar ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 n.toNat)⟩
+abbrev pointer (a : Option AllocId) (off : UInt64) : PtrVal := ⟨a, off, .isize⟩
+
+abbrev bodyAt (id : DefId) : Option Body :=
+  Trusted.MirSemantics.getElem? Captured.program.bodies id
+
+/-- The size of the hash. The two functions have bodies of the same shape. -/
+inductive Width | w64 | w128
+
+/-- `hash64_with_seed` and `hash128_with_seed`. See `names`. -/
+def Width.entry : Width → DefId
+  | .w64 => 1
+  | .w128 => 2
+
+/-- `hash64_0to240` and `hash128_0to240`. -/
+def Width.short : Width → DefId
+  | .w64 => 37
+  | .w128 => 48
+
+/-- The backend for longer inputs in a build with the given feature. -/
+def Width.large : Width → X86Requirement → DefId
+  | .w64, .baseline => 38
+  | .w64, .avx2 => 39
+  | .w64, .avx512f => 40
+  | .w128, .baseline => 49
+  | .w128, .avx2 => 50
+  | .w128, .avx512f => 51
+
+abbrev program (w : Width) : Program :=
+  { Captured.program with entryDefId := w.entry }
+
+abbrev body : Width → Body
+  | .w64 => Captured.body_1
+  | .w128 => Captured.body_2
+
+/-- The 192 secret bytes that the short path borrows, read from its MIR. -/
+def secret : List RodataByte :=
+  match (Trusted.MirSemantics.getElem? Captured.body_1.basicBlocks 2).bind
+    (Trusted.MirSemantics.getElem? ·.statements 6) with
+  | some (.assign _ (.useRetag (.constant ⟨_, .rodataRef b _ _ _⟩))) => b
+  | _ => []
+
+abbrev secretBytes : List AllocByte := secret.map rodataByteToAllocByte
+
+abbrev secretConst : Operand :=
+  .constant ⟨.ref .shared secretTy, .rodataRef secret 0 0 none⟩
+
+/-- The memory `m` after the short path has allocated its borrowed secret. -/
+def secretMemory (m : MemoryState) : MemoryState :=
+  (allocRodataMemory m secretBytes 0).1
+
+abbrev secretPtr (m : MemoryState) : PtrVal := pointer (some m.nextAllocId) 0
+
+private theorem secret_find (m : MemoryState) :
+    findAllocation m.nextAllocId (secretMemory m).allocations =
+      some ⟨m.nextAllocId, 0, .shared, secretBytes, true⟩ :=
+  findAllocation_cons_eq (Nat.beq_refl _)
+
+private theorem secret_slice (m : MemoryState) :
+    refValidInMem (secretMemory m) .shared u8s (.slicePtr (secretPtr m) 192) =
+      .ok () := by
+  apply refValidInMem_of_sliceCheck (v := .slicePtr (secretPtr m) 192)
+  unfold sliceFromRawPartsCheck sliceRefRawCheck
+  dsimp only
+  rw [secret_find]
+  rfl
+
+private theorem secret_array (m : MemoryState) :
+    refValidInMem (secretMemory m) .shared secretTy (.ptr (secretPtr m)) =
+      .ok () := by
+  dsimp only [refValidInMem]
+  rw [secret_find]
+  rfl
+
+private theorem borrow_secret {bl : List MirTy} {l : List LocalSlot}
+    {m : MemoryState} {vt : List VTableDesc} :
+    evalRvalueV2 bl l m (.ref .shared secretTy) (.useRetag secretConst) vt =
+      .ok (.ptr (secretPtr m), l, secretMemory m) := by
+  have h : evalOperandToSlotV2 bl l m secretConst =
+      .ok (.ref .shared secretTy, some (.ptr (secretPtr m)), l,
+        secretMemory m) := by
+    have h0 : (!Nat.blt secret.length isizeMaxBytes || !Nat.ble 0 29 ||
+      !Nat.blt 0 (Nat.pow 2 64)) = false := by decide +kernel
+    have h1 : (isUnsizedTy secretTy ||
+      !rodataPointeeOkV2 secretTy secretBytes 0) = false := by rfl
+    dsimp only [evalOperandToSlotV2, evalRodataRefConstV2]
+    rw [h0]
+    change (if (isUnsizedTy secretTy ||
+      !rodataPointeeOkV2 secretTy secretBytes 0) then _ else if _ then _ else
+      match refValidInMem (secretMemory m) .shared secretTy
+        (.ptr (secretPtr m)) with
+      | .error k => _
+      | .ok () => _) = _
+    rw [h1, secret_array]
+    rfl
+  dsimp only [evalRvalueV2]
+  rw [h]
+  dsimp only
+  rw [ite_bool_false (by rfl), ite_bool_false (by
+    change (!refsValidInMem _ _ _) = false
+    rw [refsValidInMem_of_refValid (secret_array m)]; rfl)]
+
+/-- The borrowed secret is a new allocation, so the input stays valid. -/
+private theorem frame {cm : CallerMemory} {a : Option AllocId} {off n : UInt64}
+    (h : refValidInMem (entryMemoryWithCaller cm) .shared u8s
+      (.slicePtr (pointer a off) n) = .ok ()) :
+    refValidInMem (secretMemory (entryMemoryWithCaller cm)) .shared u8s
+      (.slicePtr (pointer a off) n) = .ok () := by
+  have hs := sliceCheck_of_refValidInMem h
+  refine refValidInMem_of_sliceCheck (v := .slicePtr (pointer a off) n) ?_
+  rw [← hs]
+  cases a with
+  | none => rfl
+  | some id =>
+    have hf : findAllocation id
+          (secretMemory (entryMemoryWithCaller cm)).allocations =
+        findAllocation id (entryMemoryWithCaller cm).allocations := by
+      cases hid : findAllocation id cm.allocations with
+      | none =>
+        unfold sliceFromRawPartsCheck sliceRefRawCheck at hs
+        dsimp only at hs
+        rw [show (entryMemoryWithCaller cm).allocations =
+          cm.allocations from rfl, hid] at hs
+        split at hs <;> simp_all
+      | some _ =>
+        have := entryMemoryWithCaller_nextAllocId_ge_succ hid
+        exact findAllocation_cons_ne (Nat.ne_of_gt this)
+    unfold sliceFromRawPartsCheck sliceRefRawCheck
+    dsimp only
+    rw [hf]
+
+private theorem reborrow {bl : List MirTy} {l : List LocalSlot}
+    {m : MemoryState} {id : LocalId} {pt : MirTy} {v : Val}
+    {vt : List VTableDesc}
+    (hTy : Trusted.MirSemantics.getElem? bl id = some (.ref .shared pt))
+    (hSlot : Trusted.MirSemantics.getElem? l id = some (reg v))
+    (h : refValidInMem m .shared pt v = .ok ())
+    (hDyn : tyHasDynV2 (.ref .shared pt) = false := by rfl) :
+    evalRvalueV2 bl l m (.ref .shared pt) (.ref .shared ⟨id, [.deref]⟩) vt =
+      .ok (v, l, m) :=
+  evalRvalueV2_ref_deref_ok hTy hSlot rfl h hDyn
+
+private theorem len_call {m : MemoryState} {p : PtrVal} {n : UInt64}
+    (h : refValidInMem m .shared u8s (.slicePtr p n) = .ok ()) :
+    execCoreCallOpWithMemOutcome m .sliceLen
+      [(.ref .shared u8s, .slicePtr p n)] (.int .isize false) =
+      .ok (size n) m := by
+  dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
+    execCoreCallWithMemOutcome, execCoreCallOp]
+  rw [h]
+  rfl
+
+private theorem le240 (n : UInt64) :
+    evalBinOp .le (size n) (.scalar ⟨.isize, false, BitVec.ofNat 128 240⟩) =
+      .ok (.bool (decide (n.toNat ≤ 240))) := by
+  have ht := truncateBits_ofNat_lt_width (w := .isize) n.toNat_lt
+  dsimp only [evalBinOp, size]
+  rw [ht]
+  have hn : (BitVec.ofNat 128 n.toNat).toNat = n.toNat := by
+    rw [BitVec.toNat_ofNat]
+    exact Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)
+  have hl : decodeScalar ⟨.isize, false, BitVec.ofNat 128 n.toNat⟩ =
+      (n.toNat : Int) := by
+    simp [decodeScalar, ht, hn]
+  rw [hl, show decodeScalar ⟨.isize, false, BitVec.ofNat 128 240⟩ =
+    240 from rfl]
+  exact congrArg (fun b => Except.ok (Val.bool b))
+    (decide_eq_decide.mpr (by omega))
+
+private theorem compare_len {n : UInt64} {b : Bool}
+    (hb : decide (n.toNat ≤ 240) = b)
+    {bl : List MirTy} {l l' : List LocalSlot} {m : MemoryState}
+    {vt : List VTableDesc}
+    (h : evalPrimitiveOperandV2 bl l m (.move ⟨4, []⟩) = .ok (size n, l', m)) :
+    evalRvalueV2 bl l m .bool (.binaryOp .le (.move ⟨4, []⟩)
+      (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 240)⟩)) vt =
+      .ok (.bool b, l', m) := by
+  subst hb
+  dsimp only [evalRvalueV2]
+  rw [h]
+  dsimp only
+  rw [show evalPrimitiveOperandV2 bl l' m (.constant ⟨.int .isize false,
+    .scalar (BitVec.ofNat 128 240)⟩) = .ok (.scalar ⟨.isize, false,
+      BitVec.ofNat 128 240⟩, l', m) from rfl]
+  dsimp only
+  rw [le240]
+
+private theorem unsize {bl : List MirTy} {l l' : List LocalSlot}
+    {m : MemoryState} {p : PtrVal} {op : Operand} {vt : List VTableDesc}
+    (hArray : refValidInMem m .shared secretTy (.ptr p) = .ok ())
+    (hSlice : refValidInMem m .shared u8s (.slicePtr p 192) = .ok ())
+    (hOp : evalOperandToSlotV2 bl l m op =
+      .ok (.ref .shared secretTy, some (.ptr p), l', m)) :
+    evalRvalueV2 bl l m (.ref .shared u8s)
+      (.cast .unsize op (.ref .shared u8s)) vt =
+      .ok (.slicePtr p 192, l', m) := by
+  dsimp only [evalRvalueV2]
+  rw [show MirTy.beq (.ref .shared u8s) (.ref .shared u8s) = true from rfl, hOp]
+  dsimp only
+  rw [hArray]
+  dsimp only
+  rw [show UInt64.ofNat 192 = 192 from rfl, hSlice]
+  rfl
+
+macro "live" : tactic => `(tactic|
+  refine RunsToV2.step
+    (evalStepV2_storageLive rfl rfl rfl rfl rfl rfl rfl) ?_)
+
+macro "dead" : tactic => `(tactic|
+  refine RunsToV2.step
+    (evalStepV2_storageDead rfl rfl rfl rfl rfl rfl rfl) ?_)
+
+macro "assign " h:term:max c:term:max : tactic => `(tactic|
+  refine RunsToV2.step (evalStepV2_assign_local rfl rfl rfl rfl
+    $h (writePlaceDestV2_immediate_ok $c rfl rfl)) ?_)
+
+macro "switch" : tactic => `(tactic|
+  refine RunsToV2.step (evalStepV2_switchInt_bool_callers (callers := [])
+    rfl rfl rfl rfl rfl rfl rfl) ?_)
+
+macro "compare_length " h:term:max hn:term:max : tactic => `(tactic| (
+  live
+  live
+  live
+  assign (reborrow rfl rfl $h) rfl
+  refine RunsToV2.step (evalStepV2_coreCall_ok (callers := []) rfl rfl rfl
+    rfl rfl rfl rfl rfl (len_call $h) (writePlaceV2_immediate_ok
+      (checkVal_scalar_truncateBits .isize false _) rfl rfl)) ?_
+  dead
+  assign (compare_len $hn rfl) rfl
+  switch))
+
+private theorem args_ok {p : PtrVal} {n : UInt64} {k : BitVec 128}
+    (hp : p.width = .isize)
+    (hk : checkValV2 (word k) (.int .i64 false) = true) :
+    checkArgsMatchV2 [.slicePtr p n, word k] params = true := by
+  change (IntWidth.beq p.width .isize && (checkValV2 _ _ && true)) = true
+  rw [hp, hk]
+  rfl
+
+private theorem refs_ok {m : MemoryState} {p : PtrVal} {n : UInt64}
+    {k : BitVec 128}
+    (h : refValidInMem m .shared u8s (.slicePtr p n) = .ok ()) :
+    refsValidInMemList m params [.slicePtr p n, word k] = true := by
+  change (refsValidInMem _ _ _ && true) = true
+  rw [refsValidInMem_of_refValid h]
+  rfl
+
+private theorem spans_ok {m : MemoryState} {p : PtrVal} {n : UInt64}
+    {k : BitVec 128} :
+    spansPairwiseDisjoint
+      (valueAccessSpansList m params [.slicePtr p n, word k]) = true := by
+  obtain ⟨a, _, _⟩ := p
+  cases a <;> rfl
+
+macro "backend " h:term:max hk:term:max : tactic => `(tactic| (
+  live
+  assign (reborrow rfl rfl $h) rfl
+  live
+  assign rfl $hk
+  refine RunsToV2.step (evalStepV2_call_ok_imm (callers := [])
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    (args_ok rfl $hk) (refs_ok $h) spans_ok rfl rfl rfl rfl) ?_
+  exact .refl _))
+
+private theorem short_args_ok {a b : Option AllocId} {off off' n n' : UInt64}
+    {k : BitVec 128} (hk : checkValV2 (word k) (.int .i64 false) = true) :
+    checkArgsMatchV2
+      [.slicePtr (pointer a off) n, .slicePtr (pointer b off') n', word k]
+      [.ref .shared u8s, .ref .shared u8s, .int .i64 false] = true := by
+  change (checkValV2 _ _ && true) = true
+  rw [hk]
+  rfl
+
+private theorem short_refs_ok {m : MemoryState} {p q : PtrVal} {n n' : UInt64}
+    {k : BitVec 128}
+    (h : refValidInMem m .shared u8s (.slicePtr p n) = .ok ())
+    (h' : refValidInMem m .shared u8s (.slicePtr q n') = .ok ()) :
+    refsValidInMemList m [.ref .shared u8s, .ref .shared u8s, .int .i64 false]
+      [.slicePtr p n, .slicePtr q n', word k] = true := by
+  change (refsValidInMem _ _ _ && (refsValidInMem _ _ _ && true)) = true
+  rw [refsValidInMem_of_refValid h, refsValidInMem_of_refValid h']
+  rfl
+
+private theorem short_spans_ok {m : MemoryState} {p q : PtrVal} {n n' : UInt64}
+    {k : BitVec 128} :
+    spansPairwiseDisjoint (valueAccessSpansList m
+      [.ref .shared u8s, .ref .shared u8s, .int .i64 false]
+      [.slicePtr p n, .slicePtr q n', word k]) = true := by
+  obtain ⟨a, _, _⟩ := p
+  obtain ⟨b, _, _⟩ := q
+  cases a <;> cases b <;> rfl
+
+/-- `s` is about to run the first statement of `callee`, called with `args` by
+the public function of width `w`. The callee returns into the public result
+place. The memory is `m`. -/
+structure Entered (w : Width) (callee : DefId) (args : List Val)
+    (cm : CallerMemory) (m : MemoryState) (s : State) : Prop where
+  frames : ∃ (b : Body) (next : BasicBlockId) (caller : List LocalSlot)
+      (blockIdx stmtIdx : Nat),
+    bodyAt callee = some b ∧
+    s.frames = [callFrameV2 callee 0 0 (initLocalsLoop b args 0 b.locals)
+        (some ⟨0, []⟩) (some next),
+      frameV2 w.entry blockIdx stmtIdx caller]
+  callerMem : s.callerMem = cm
+  mem : s.mem = m
+
+private theorem to_large (w : Width) {cm : CallerMemory} {m : MemoryState}
+    {a : Option AllocId} {off n : UInt64} {k : BitVec 128}
+    (h : refValidInMem m .shared u8s (.slicePtr (pointer a off) n) = .ok ())
+    (hk : checkValV2 (word k) (.int .i64 false) = true)
+    (hn : decide (n.toNat ≤ 240) = false) :
+    ∃ t, RunsToV2 (program w) (stateV2 (frameV2 w.entry 0 0
+        (initLocalsLoop (body w) [.slicePtr (pointer a off) n, word k] 0
+          (body w).locals)) cm m) t ∧
+      Entered w (w.large Captured.program.targetFeature)
+        [.slicePtr (pointer a off) n, word k] cm m t := by
+  cases w <;> refine ⟨?_, ?_, ?_⟩
+  -- The final state is known once the steps have been replayed.
+  case w64.refine_2 | w128.refine_2 =>
+    compare_length h hn
+    dead
+    live
+    live
+    live
+    assign rfl rfl
+    switch
+    first
+    | backend h hk
+    | assign rfl rfl
+      dead
+      dead
+      live
+      assign rfl rfl
+      switch
+      first
+      | backend h hk
+      | assign rfl rfl
+        dead
+        dead
+        backend h hk
+  all_goals exact ⟨⟨_, _, _, _, _, rfl, rfl⟩, rfl, rfl⟩
+
+private theorem to_short (w : Width) {cm : CallerMemory} {m : MemoryState}
+    {a : Option AllocId} {off n : UInt64} {k : BitVec 128}
+    (h : refValidInMem m .shared u8s (.slicePtr (pointer a off) n) = .ok ())
+    (h' : refValidInMem (secretMemory m) .shared u8s
+      (.slicePtr (pointer a off) n) = .ok ())
+    (hk : checkValV2 (word k) (.int .i64 false) = true)
+    (hn : decide (n.toNat ≤ 240) = true) :
+    ∃ t, RunsToV2 (program w) (stateV2 (frameV2 w.entry 0 0
+        (initLocalsLoop (body w) [.slicePtr (pointer a off) n, word k] 0
+          (body w).locals)) cm m) t ∧
+      Entered w w.short [.slicePtr (pointer a off) n,
+        .slicePtr (secretPtr m) 192, word k] cm (secretMemory m) t := by
+  cases w <;> refine ⟨?_, ?_, ?_⟩
+  case w64.refine_2 | w128.refine_2 =>
+    compare_length h hn
+    dead
+    live
+    assign (reborrow rfl rfl h) rfl
+    live
+    live
+    live
+    assign borrow_secret rfl
+    assign (reborrow rfl rfl (secret_array m)) rfl
+    assign (reborrow rfl rfl (secret_array m)) rfl
+    assign (unsize (secret_array m) (secret_slice m) rfl) rfl
+    dead
+    live
+    assign rfl hk
+    refine RunsToV2.step (evalStepV2_call_ok_imm (callers := [])
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (short_args_ok hk) (short_refs_ok h' (secret_slice m)) short_spans_ok
+      rfl rfl rfl rfl) ?_
+    exact .refl _
+  all_goals exact ⟨⟨_, _, _, _, _, rfl, rfl⟩, rfl, rfl⟩
+
+theorem entry_body (w : Width) : bodyAt w.entry = some (body w) := by
+  cases w <;> rfl
+
+/-- What the body indices stand for. -/
+theorem names :
+    [1, 2, 37, 48, 38, 39, 40, 49, 50, 51].map (fun id =>
+      (bodyAt id).map (·.identity)) =
+    ["rust-path-v1::xxh3::hash64_with_seed",
+      "rust-path-v1::xxh3::hash128_with_seed",
+      "rust-path-v1::xxh3::hash64_0to240",
+      "rust-path-v1::xxh3::hash128_0to240",
+      "rust-path-v1::xxh3::hash64_large_generic",
+      "rust-path-v1::xxh3::hash64_large_avx2",
+      "rust-path-v1::xxh3::hash64_large_avx512",
+      "rust-path-v1::xxh3::hash128_large_generic",
+      "rust-path-v1::xxh3::hash128_large_avx2",
+      "rust-path-v1::xxh3::hash128_large_avx512"].map some := by
+  decide +kernel
+
+/-- Every call in the program passes the static check of target features. -/
+theorem calls_admitted :
+    Captured.program.bodies.all (targetCallsAdmittedV2 Captured.program) =
+      true := by
+  decide +kernel
+
+/-- The two public functions pass all static checks of the profile. -/
+theorem admitted (w : Width) :
+    BodyStaticAdmittedV2 Captured.program (body w) = true := by
+  cases w <;> decide +kernel
+
+/-- With the record reset to the baseline, the static check refuses the public
+functions of the avx2 and avx512f builds. -/
+theorem record_needed (w : Width) :
+    targetCallsAdmittedV2
+      { Captured.program with targetFeature := .baseline } (body w) =
+      coversX86 .baseline Captured.program.targetFeature := by
+  cases w <;> decide +kernel
+
+/-- The backend requires exactly the recorded feature. The public function
+itself requires only the baseline, so the build must cover the call. -/
+theorem requirement (w : Width) :
+    (bodyAt (w.large Captured.program.targetFeature)).map (·.targetFeature) =
+      some Captured.program.targetFeature ∧
+    (body w).targetFeature = .baseline ∧
+    buildCoversX86 Captured.program (body w)
+      Captured.program.targetFeature = true := by
+  cases w <;> exact ⟨rfl, rfl, rfl⟩
+
+private theorem args_shape {args : List Val}
+    (h : checkArgsMatchV2 args params = true) :
+    ∃ a off n k, args = [.slicePtr (pointer a off) n, word k] ∧
+      checkValV2 (word k) (.int .i64 false) = true := by
+  match args, h with
+  | [], h => cases h
+  | [_], h => cases (Bool.and_eq_true_iff.mp h).2
+  | _ :: _ :: _ :: _, h =>
+    cases (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp h).2).2
+  | [x, y], h =>
+    have h : (checkValV2 x (.ref .shared u8s) &&
+      (checkValV2 y (.int .i64 false) && true)) = true := h
+    simp only [Bool.and_eq_true, and_true] at h
+    obtain ⟨k, rfl, _⟩ := checkValV2_int_iff.mp h.2
+    cases x with
+    | slicePtr p n =>
+      obtain ⟨a, off, width⟩ := p
+      cases width <;> first
+        | exact ⟨a, off, n, k, rfl, h.2⟩
+        | cases h.1
+    | boxPtr _ o => cases o <;> cases h.1
+    | optionVal o => cases o <;> cases h.1
+    | _ => cases h.1
+
+/-- For every valid query the public function reaches a call after finitely
+many steps. An input of at most 240 bytes goes to the short path with the
+borrowed secret. A longer one goes to the backend of the recorded feature, with
+the input, the seed and the memory all unchanged. -/
+theorem dispatch (w : Width) (q : Query) (hq : ValidEntryArgsV2 (body w) q) :
+    ∃ input len seed s t,
+      q.args = [.slicePtr input len, word seed] ∧
+      initStateV2 (program w) q = .ok s ∧
+      RunsToV2 (program w) s t ∧
+      (len.toNat ≤ 240 → Entered w w.short
+        [.slicePtr input len,
+          .slicePtr (secretPtr (entryMemoryWithCaller q.callerMem)) 192,
+          word seed]
+        q.callerMem (secretMemory (entryMemoryWithCaller q.callerMem)) t) ∧
+      (240 < len.toNat → Entered w (w.large Captured.program.targetFeature)
+        [.slicePtr input len, word seed]
+        q.callerMem (entryMemoryWithCaller q.callerMem) t) := by
+  have hargs : checkArgsMatchV2 q.args params = true := by
+    cases w <;> exact hq.2.1
+  have hrefs : refsValidInMemList (entryMemoryWithCaller q.callerMem) params
+      q.args = true := by
+    cases w <;> exact hq.2.2.1
+  obtain ⟨a, off, n, k, ha, hk⟩ := args_shape hargs
+  have h : refValidInMem (entryMemoryWithCaller q.callerMem) .shared u8s
+      (.slicePtr (pointer a off) n) = .ok () := by
+    rw [ha] at hrefs
+    have hrefs : (refsValidInMem _ (.ref .shared u8s) _ && _) = true := hrefs
+    have hrefs := (Bool.and_eq_true_iff.mp hrefs).1
+    change (match refValidInMem _ _ _ _ with
+      | .ok () => true
+      | .error _ => false) = true at hrefs
+    split at hrefs
+    · assumption
+    · cases hrefs
+  have hinit : initStateV2 (program w) q = .ok (stateV2 (frameV2 w.entry 0 0
+      (initLocalsLoop (body w) q.args 0 (body w).locals)) q.callerMem
+      (entryMemoryWithCaller q.callerMem)) :=
+    BodyCtx.initStateV2_ok_frameV2 ⟨Captured.program, w.entry, body w⟩
+      (entry_body w) (by cases w <;> decide +kernel) hq (by cases w <;> rfl)
+  rw [ha] at hinit
+  by_cases hn : n.toNat ≤ 240
+  · obtain ⟨t, hrun, ht⟩ := to_short w h (frame h) hk (decide_eq_true hn)
+    exact ⟨_, n, k, _, t, ha, hinit, hrun, fun _ => ht,
+      fun hl => absurd hn (by omega)⟩
+  · obtain ⟨t, hrun, ht⟩ := to_large w h hk (decide_eq_false hn)
+    exact ⟨_, n, k, _, t, ha, hinit, hrun, fun hs => absurd hs hn, fun _ => ht⟩
+
+/-- An input of `n` zero bytes and seed zero. -/
+def zeros (n : Nat) : Query :=
+  ⟨[.slicePtr (pointer (some 1) 0) (UInt64.ofNat n), word 0],
+    ⟨[⟨1, 0, .shared, List.replicate n (.init 0 none), true⟩]⟩⟩
+
+/-- The two theorems below are not vacuous. -/
+theorem zeros_valid (w : Width) :
+    ValidEntryArgsV2 (body w) (zeros 240) ∧
+      ValidEntryArgsV2 (body w) (zeros 241) := by
+  cases w <;> constructor <;>
+    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel,
+      by decide +kernel, by change ownedTreeOkV2 _ _ _ = true; decide +kernel⟩
+
+/-- The longest input of the short path. -/
+theorem at_240 (w : Width) (q : Query) (hq : ValidEntryArgsV2 (body w) q)
+    {p : PtrVal} {k : BitVec 128} (ha : q.args = [.slicePtr p 240, word k]) :
+    ∃ s t, initStateV2 (program w) q = .ok s ∧ RunsToV2 (program w) s t ∧
+      Entered w w.short [.slicePtr p 240,
+          .slicePtr (secretPtr (entryMemoryWithCaller q.callerMem)) 192, word k]
+        q.callerMem (secretMemory (entryMemoryWithCaller q.callerMem)) t := by
+  obtain ⟨_, _, _, s, t, h, hs, hr, he, _⟩ := dispatch w q hq
+  cases ha.symm.trans h
+  exact ⟨s, t, hs, hr, he (by decide)⟩
+
+/-- The shortest input of the backends. -/
+theorem at_241 (w : Width) (q : Query) (hq : ValidEntryArgsV2 (body w) q)
+    {p : PtrVal} {k : BitVec 128} (ha : q.args = [.slicePtr p 241, word k]) :
+    ∃ s t, initStateV2 (program w) q = .ok s ∧ RunsToV2 (program w) s t ∧
+      Entered w (w.large Captured.program.targetFeature)
+        [.slicePtr p 241, word k]
+        q.callerMem (entryMemoryWithCaller q.callerMem) t := by
+  obtain ⟨_, _, _, s, t, h, hs, hr, _, he⟩ := dispatch w q hq
+  cases ha.symm.trans h
+  exact ⟨s, t, hs, hr, he (by decide)⟩
+
+/-- info: 'Dispatch.names' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms names
+
+/-- info: 'Dispatch.calls_admitted' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms calls_admitted
+
+/-- info: 'Dispatch.admitted' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms admitted
+
+/-- info: 'Dispatch.record_needed' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms record_needed
+
+/-- info: 'Dispatch.requirement' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms requirement
+
+/-- info: 'Dispatch.dispatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms dispatch
+
+/-- info: 'Dispatch.zeros_valid' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms zeros_valid
+
+/-- info: 'Dispatch.at_240' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms at_240
+
+/-- info: 'Dispatch.at_241' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms at_241
+
+end
+end Dispatch

@@ -13,10 +13,12 @@
 //! `9a1ebc79489fdd846c5bf73cee808c26bb9219ed`, for x86_64 Linux with the `std`
 //! feature. `packed_json` restores the JSON value of the program without loss.
 //! The one addition is `pointer_width_bits`, copied from the configuration in
-//! the capture manifest. To recreate the fixture, capture the crate as
-//! `tests/itree_diff/examples/xxh3.rs` does, set `XXH3_CAPTURE_JSON` to the
-//! absolute path of the `capture.json`, and run the ignored test
-//! `regenerate_the_packed_fixture`.
+//! the capture manifest. The fixture of `variants` holds a capture of another
+//! build in the same way. To recreate the fixtures, capture the crate as
+//! `tests/itree_diff/examples/xxh3.rs` does, write the output of each capture
+//! to the directory that [`X86_64_STD`] or `variants` names for it, set
+//! `XXH3_CAPTURES` to the absolute path of their parent, and run the ignored
+//! test `regenerate_the_packed_fixtures`.
 
 #![forbid(unsafe_code)]
 
@@ -39,8 +41,12 @@ mod known_answers;
 mod packed_json;
 #[path = "xxh3_profile_v2/parsing_and_cli.rs"]
 mod parsing_and_cli;
+#[path = "xxh3_profile_v2/variants.rs"]
+mod variants;
 
 const PACKED: &str = include_str!("fixtures/xxh3_profile_v2_packed.json");
+/// Directory of the capture that [`PACKED`] holds.
+const X86_64_STD: &str = "x86_64-std";
 const SHARED: Mutability = Mutability::Shared;
 const MUT: Mutability = Mutability::Mut;
 
@@ -73,9 +79,13 @@ fn config(program: &Program, (avx2, avx512f): Detected) -> EvalConfig {
     config
 }
 
-fn body_id(name: &str) -> usize {
+fn body_id_in(program: &Program, name: &str) -> usize {
     let identity = format!("rust-path-v1::xxh3::{name}");
-    program().bodies.iter().position(|b| b.identity == identity).expect(name)
+    program.bodies.iter().position(|b| b.identity == identity).expect(name)
+}
+
+fn body_id(name: &str) -> usize {
+    body_id_in(program(), name)
 }
 
 fn init(bytes: &[u8]) -> Vec<AllocByte> {
@@ -118,7 +128,8 @@ fn run_in(
 ) -> Outcome {
     let config = config(program, detected);
     let mem = CallerMemory { allocations };
-    eval_body_with_caller_mem(program, body_id(name), args, mem, 200_000, &config).outcome
+    let id = body_id_in(program, name);
+    eval_body_with_caller_mem(program, id, args, mem, 200_000, &config).outcome
 }
 
 fn run(name: &str, detected: Detected, args: &[Val], allocations: Vec<Allocation>) -> Outcome {
@@ -136,13 +147,13 @@ fn returned(outcome: Outcome) -> (Val, Vec<Allocation>) {
 }
 
 /// Fixture text with one table entry and one body per line.
-fn render_fixture(program: &Value) -> String {
+fn render_fixture(program: &Value, features: &[&str]) -> String {
     let packed = packed_json::pack(program);
     let about = json!({
         "source": "https://github.com/cberner/xxh3",
         "commit": "9a1ebc79489fdd846c5bf73cee808c26bb9219ed",
         "license": "MIT OR Apache-2.0",
-        "features": ["std"],
+        "features": features,
         "target": "x86_64-unknown-linux-gnu",
     });
     let mut out = format!("{{\"about\":{about},\n");
@@ -164,17 +175,30 @@ fn render_fixture(program: &Value) -> String {
     out
 }
 
-#[test]
-#[ignore = "needs a capture of the xxh3 crate in XXH3_CAPTURE_JSON"]
-fn regenerate_the_packed_fixture() {
-    let path = env::var_os("XXH3_CAPTURE_JSON").expect("path of capture.json");
+/// The program in the output directory `name` of a capture.
+fn captured_program(name: &str) -> Value {
+    let root = env::var_os("XXH3_CAPTURES").expect("directory of the captures");
+    let path = PathBuf::from(root).join(name).join("capture.json");
     let capture: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     let mut program = capture["program"].clone();
     // A standalone program states the width that a manifest configures.
     program["pointer_width_bits"] = capture["configuration"]["pointer_bits"].clone();
-    let fixture = render_fixture(&program);
+    program
+}
+
+fn write_fixture(file: &str, text: &str) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    fs::write(dir.join(file), text).unwrap();
+}
+
+#[test]
+#[ignore = "needs captures of the xxh3 crate in XXH3_CAPTURES"]
+fn regenerate_the_packed_fixtures() {
+    let program = captured_program(X86_64_STD);
+    let fixture = render_fixture(&program, &["std"]);
     assert_eq!(packed_json::unpack(&serde_json::from_str(&fixture).unwrap()), program);
-    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/xxh3_profile_v2_packed.json");
-    fs::write(out, fixture).unwrap();
+    write_fixture("xxh3_profile_v2_packed.json", &fixture);
+    for variant in variants::ALL {
+        variant.regenerate(&program);
+    }
 }

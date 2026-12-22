@@ -595,13 +595,18 @@ fn render_human(
                     .stdlib_crate
                     .as_deref()
                     .map_or_else(String::new, |sc| format!(", stdlib={}", SanitizedInline(sc)));
+                let feature_suffix = s
+                    .target_feature
+                    .as_deref()
+                    .map_or_else(String::new, |f| format!("+{}", SanitizedInline(f)));
                 let _ = writeln!(
                     out,
-                    "  crate: {} ({}, edition {}, target {}, panic={}{})",
+                    "  crate: {} ({}, edition {}, target {}{}, panic={}{})",
                     SanitizedInline(&s.crate_name),
                     SanitizedInline(&s.crate_type),
                     SanitizedInline(&s.edition),
                     SanitizedInline(&s.target),
+                    feature_suffix,
                     SanitizedInline(&s.panic),
                     stdlib_suffix,
                 );
@@ -1084,6 +1089,9 @@ fn render_ledger(
             }
             let _ = writeln!(out, "crate.name={}", SanitizedInline(&s.crate_name));
             let _ = writeln!(out, "crate.target={}", SanitizedInline(&s.target));
+            if let Some(feature) = &s.target_feature {
+                let _ = writeln!(out, "crate.target_feature={}", SanitizedInline(feature));
+            }
             if let Some(sc) = &s.stdlib_crate {
                 let _ = writeln!(out, "crate.stdlib_crate={}", SanitizedInline(sc));
             }
@@ -1267,9 +1275,13 @@ fn render_markdown(
         }
     );
     if let ParsedReceipt::Success(s) = &env.receipt {
+        let feature_suffix = s
+            .target_feature
+            .as_deref()
+            .map_or_else(String::new, |f| format!(", built with {}", format_gfm_code_cell(f)));
         let _ = writeln!(
             out,
-            "| Target | {} ({}) |",
+            "| Target | {} ({}{feature_suffix}) |",
             format_gfm_code_cell(&s.crate_name),
             format_gfm_code_cell(&s.target)
         );
@@ -2146,6 +2158,35 @@ mod tests {
         // A stable receipt prints no channel line.
         let stable = render(&sample_success_json(), InspectFormat::Human);
         assert!(!stable.contains("stability_channel"), "{stable}");
+    }
+
+    #[test]
+    fn renders_build_target_feature_next_to_the_target() {
+        let render = |raw: &serde_json::Value, format| {
+            let env = parse_and_validate_receipt(&serde_json::to_vec(raw).unwrap()).unwrap();
+            render_inspection(
+                &env,
+                None,
+                &[],
+                &RenderOptions { format, verbose: true, ..RenderOptions::default() },
+            )
+        };
+        let built = crate::core::inspect::schema::tests::build_target_feature_receipt_json("avx2");
+        let text = render(&built, InspectFormat::Human);
+        assert!(text.contains("target x86_64-unknown-linux-gnu+avx2, panic="), "{text}");
+        assert!(text.contains("requires CPU support for avx2"), "{text}");
+        let ledger = render(&built, InspectFormat::Ledger);
+        assert!(ledger.contains("crate.target_feature=avx2\n"), "{ledger}");
+        let md = render(&built, InspectFormat::Markdown);
+        assert!(md.contains("(`x86_64-unknown-linux-gnu`, built with `avx2`) |"), "{md}");
+
+        let baseline = crate::core::inspect::schema::tests::sample_success_json();
+        let text = render(&baseline, InspectFormat::Human);
+        assert!(text.contains("target x86_64-unknown-linux-gnu, panic="), "{text}");
+        let ledger = render(&baseline, InspectFormat::Ledger);
+        assert!(!ledger.contains("target_feature"), "{ledger}");
+        let md = render(&baseline, InspectFormat::Markdown);
+        assert!(md.contains("(`x86_64-unknown-linux-gnu`) |"), "{md}");
     }
 
     #[test]

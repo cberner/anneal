@@ -524,11 +524,13 @@ fn cmd_list(args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     println!(
-        "bodies: {} (pointer_width_bits={}, mir_profile_version={}, overflow_checks={})",
+        "bodies: {} (pointer_width_bits={}, mir_profile_version={}, overflow_checks={}, \
+         target_feature={})",
         program.bodies.len(),
         program.pointer_width_bits,
         program.mir_profile_version,
-        program.overflow_checks
+        program.overflow_checks,
+        program.target_feature.map_or("none", X86Requirement::name)
     );
     for (idx, body) in program.bodies.iter().enumerate() {
         let params: Vec<String> = body.param_tys().unwrap_or(&[]).iter().map(format_ty).collect();
@@ -1021,6 +1023,7 @@ mod tests {
             panic: anneal_mir_eval::PanicStrategy::Unwind,
             has_local_panic_handler: true,
             mir_profile_version: 1,
+            ..Program::default()
         };
         let v2_prog = Program { mir_profile_version: 2, ..v1_prog.clone() };
 

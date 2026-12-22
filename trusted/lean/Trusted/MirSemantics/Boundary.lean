@@ -925,6 +925,21 @@ noncomputable def guardedBackend (body : Body) (dest : Nat) (wide : Bool) : Bool
         p.projection.isEmpty && x86SwitchSource body e.2 p.localId e.1.statements wide
     | _ => false)
 
+/-- A function that the capturing session compiles has the features of that
+build as well as its own. The pinned compiler gives LLVM both sets for every
+function:
+`let target_features =
+global_features.chain(function_features).intersperse(",").collect::<String>();`
+The closures are totally ordered, so one of the two covers any requirement
+that their union covers. This compares recorded features. That the machine
+has the build's feature is an assumption of the receipt. A body from an
+`--extern` crate may have been compiled without it, and then only that
+assumption lets the body enter such a callee.
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_llvm/src/attributes.rs#L356-L367 -/
+noncomputable def buildCoversX86 (p : Program) (body : Body)
+    (required : X86Requirement) : Bool :=
+  coversX86 body.targetFeature required || coversX86 p.targetFeature required
+
 /-- For indirect calls the runtime callee is unknown. Conservatively check
 all possible bodies, including those reached through vtables. -/
 noncomputable def targetCallsAdmittedV2 (p : Program) (body : Body) : Bool :=
@@ -933,7 +948,7 @@ noncomputable def targetCallsAdmittedV2 (p : Program) (body : Body) : Bool :=
     | .call id _ _ _ _ =>
       match getElem? p.bodies id with
       | none => false
-      | some b => coversX86 body.targetFeature b.targetFeature ||
+      | some b => buildCoversX86 p body b.targetFeature ||
         match b.targetFeature with
         | .baseline => true
         | .avx2 => guardedBackend body e.2 false
@@ -941,9 +956,9 @@ noncomputable def targetCallsAdmittedV2 (p : Program) (body : Body) : Bool :=
     | .callNe id _ _ _ _ | .callVia _ id _ _ _ _ =>
       match getElem? p.bodies id with
       | none => false
-      | some b => coversX86 body.targetFeature b.targetFeature
+      | some b => buildCoversX86 p body b.targetFeature
     | .callIndirect _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ =>
-      p.bodies.all (fun b => coversX86 body.targetFeature b.targetFeature)
+      p.bodies.all (fun b => buildCoversX86 p body b.targetFeature)
     | _ => true)
 
 /-- Check hardware, self-recursive types and vtables together to preserve

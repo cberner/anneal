@@ -25,7 +25,7 @@ use rustc_target::spec::PanicStrategy as RustcPanicStrategy;
 use super::{
     driver::{
         Callbacks, CaptureArtifacts, FeaturePolicy, OBSERVED_HOOK, check_allowed_features,
-        check_current_inputs, check_env_depinfo, check_extern_capabilities,
+        check_builtin_cfg_lint, check_current_inputs, check_env_depinfo, check_extern_capabilities,
         check_no_ambient_builtin_macros, check_no_cfg_miri, check_no_custom_allocator,
         check_stdlib_capability, manifest_source_files, validate_allow_features_option,
         verified_profile_config, verify_session_sysroot, verify_sysroot_only_crates,
@@ -40,6 +40,7 @@ use crate::{DeclaredExtern, Failure, ctfe, extract, identity, ir, mono, tripwire
 
 pub(super) struct CrateAdmissionConfig<'a> {
     pub(super) expected_overflow_checks: bool,
+    pub(super) expected_target_feature: Option<ir::X86Requirement>,
     pub(super) verified_sysroot: &'a Path,
     pub(super) verified_sysroot_id: identity::DevIno,
     pub(super) target: &'a str,
@@ -65,6 +66,8 @@ pub(super) fn verify_crate_admission(
     tcx: TyCtxt<'_>,
     cfg: &CrateAdmissionConfig<'_>,
 ) -> Result<AdmittedCrate, Failure> {
+    // Before `has_errors`, which then also covers a forged builtin cfg.
+    check_builtin_cfg_lint(tcx)?;
     // `has_errors` "excludes delayed bugs". `run_compiler` flushes those after
     // the callbacks return and panics if any exist without an emitted error;
     // `catch_fatal_errors` resumes that non-fatal unwind, so `run_capture`
@@ -76,7 +79,8 @@ pub(super) fn verify_crate_admission(
     if tcx.dcx().has_errors().is_some() {
         return Err(Failure::compiler("compiler diagnostics prohibit capture"));
     }
-    let profile = verified_profile_config(tcx, cfg.expected_overflow_checks)?;
+    let profile =
+        verified_profile_config(tcx, cfg.expected_overflow_checks, cfg.expected_target_feature)?;
     let sysroot = verify_session_sysroot(
         tcx.sess.opts.sysroot.path(),
         cfg.verified_sysroot,
@@ -191,14 +195,16 @@ impl SessionCrateAdmission {
 /// - `-Coverflow-checks=no` (`expected_overflow_checks = false`, matching
 ///   `Trusted.MirSemantics.evalTerminatorV2`'s `overflowChecks := false`),
 ///   `-Copt-level=0`, `-Cdebug-assertions=no`, `-Zmir-preserve-ub`,
-///   `-Zmir-opt-level=0`, `-Zallow-features=`, non-incremental compilation
+///   `-Zmir-opt-level=0`, `-Zallow-features=`, no `-Ctarget-feature` or
+///   `-Ctarget-cpu`, non-incremental compilation
 ///   (`opts.incremental.is_none()`), fixed MIR-pass and UB-check flags (no
 ///   `-Zmir-enable-passes`, `-Zinline-mir`, `-Zunsound-mir-opts`, or
 ///   `-Zub-checks=yes` / `tcx.sess.ub_checks()`), and banned raw `--env-set`
 ///   (`opts.logical_env` must equal the explicitly configured
 ///   `session_declared_env`, empty by default);
-/// - `verify_sysroot_only_crates`, `check_no_cfg_miri`, crate-local lang-item
-///   and custom-allocator checks, and `check_allowed_features`;
+/// - `verify_sysroot_only_crates`, `check_no_cfg_miri`,
+///   `check_builtin_cfg_lint`, crate-local lang-item and custom-allocator
+///   checks, and `check_allowed_features`;
 /// - Phase-0 crate tripwires (`tripwires::check_crate`), ambient built-in macro
 ///   checks (`check_no_ambient_builtin_macros`), and full CTFE hook checks +
 ///   post-analysis audit (`ctfe::verify_session_hooks_installed`,
@@ -291,6 +297,7 @@ pub(crate) fn verify_session_crate_admission(
         tcx,
         &CrateAdmissionConfig {
             expected_overflow_checks: false,
+            expected_target_feature: None,
             verified_sysroot: &verified_sysroot,
             verified_sysroot_id,
             target,
@@ -380,6 +387,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
         tcx,
         &CrateAdmissionConfig {
             expected_overflow_checks: args.overflow_checks,
+            expected_target_feature: args.target_feature.map(Into::into),
             verified_sysroot,
             verified_sysroot_id: verified_compiler.sysroot_id,
             target: &args.target,
@@ -2114,6 +2122,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
         profile.overflow_checks,
         requested_panic,
         has_local_panic_handler,
+        args.target_feature.map(Into::into),
         aliasing_mode,
         bodies,
         vtables,
@@ -2165,6 +2174,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
                 opt_level: profile.opt_level,
                 debug_assertions: profile.debug_assertions,
                 overflow_checks: profile.overflow_checks,
+                target_feature: args.target_feature.map(Into::into),
                 mir_preserve_ub: profile.mir_preserve_ub,
                 pointer_bits: profile.pointer_bits,
                 endian: profile.endian,

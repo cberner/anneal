@@ -32,6 +32,7 @@ MIR_AST_UMBRELLA = MIR_AST_DIR.with_suffix(".lean")
 ALLOWED_DEFAULT_FIELDS: dict[tuple[str, str], str] = {
     ("BasicBlock", "cleanup"): "false",
     ("Body", "isUnsafe"): "false",
+    ("Body", "targetFeature"): ".baseline",
     ("Body", "identity"): '""',
     ("Body", "isExternal"): "false",
     ("Body", "abi"): ".rust",
@@ -52,6 +53,7 @@ ALLOWED_DEFAULT_FIELDS: dict[tuple[str, str], str] = {
     ("Program", "panicStrategy"): ".unwind",
     ("Program", "hasLocalPanicHandler"): "true",
     ("Program", "vtables"): "[]",
+    ("Program", "targetFeature"): ".baseline",
     ("Place", "projection"): "[]",
 }
 

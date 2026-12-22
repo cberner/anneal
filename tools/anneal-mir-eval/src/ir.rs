@@ -2143,6 +2143,27 @@ pub struct Program {
     pub has_local_panic_handler: bool,
     #[serde(default = "default_mir_profile_version")]
     pub mir_profile_version: u32,
+    /// Target feature that `-Ctarget-feature` enabled for every captured body
+    /// (`Trusted.MirAst.Program.targetFeature`); `None` is the baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_feature: Option<X86Requirement>,
+}
+
+impl Default for Program {
+    /// An empty crate with the value that each omitted field has in JSON.
+    fn default() -> Self {
+        Self {
+            scope: Scope::Crate,
+            bodies: Vec::new(),
+            entry_def_id: 0,
+            pointer_width_bits: default_pointer_width_bits(),
+            overflow_checks: false,
+            panic: PanicStrategy::default(),
+            has_local_panic_handler: default_has_local_panic_handler(),
+            mir_profile_version: default_mir_profile_version(),
+            target_feature: None,
+        }
+    }
 }
 
 /// Crate compilation type recorded in capture manifests.
@@ -2210,6 +2231,9 @@ pub struct Configuration {
     pub opt_level: u8,
     pub debug_assertions: bool,
     pub overflow_checks: bool,
+    /// Compile-time x86 feature, equal to [`Program::target_feature`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_feature: Option<X86Requirement>,
     pub mir_preserve_ub: bool,
     pub pointer_bits: u64,
     pub endian: String,
@@ -2268,22 +2292,25 @@ pub struct Manifest {
 
 impl Manifest {
     /// Extract an evaluation-ready `Program` carrying the manifest's configured
-    /// target `pointer_bits`, `overflow_checks`, and `panic` strategy.
+    /// `pointer_bits`, `overflow_checks`, `panic` strategy, and
+    /// `target_feature`.
     pub fn into_program(mut self) -> Program {
-        self.program.pointer_width_bits = self.configuration.pointer_bits;
-        self.program.overflow_checks = self.configuration.overflow_checks;
-        self.program.panic = self.configuration.panic;
+        self.configure_program();
         self.program
     }
 
-    /// Borrow a cloned evaluation-ready `Program` with `pointer_width_bits`,
-    /// `overflow_checks`, and `panic` synchronized from `configuration`.
+    /// Borrow a cloned evaluation-ready `Program` with the fields that
+    /// [`Self::into_program`] takes from `configuration`.
     pub fn to_program(&self) -> Program {
-        let mut program = self.program.clone();
-        program.pointer_width_bits = self.configuration.pointer_bits;
-        program.overflow_checks = self.configuration.overflow_checks;
-        program.panic = self.configuration.panic;
-        program
+        self.clone().into_program()
+    }
+
+    fn configure_program(&mut self) {
+        let configuration = &self.configuration;
+        self.program.pointer_width_bits = configuration.pointer_bits;
+        self.program.overflow_checks = configuration.overflow_checks;
+        self.program.panic = configuration.panic;
+        self.program.target_feature = configuration.target_feature;
     }
 }
 
@@ -2350,9 +2377,14 @@ impl CaptureInput {
                     ));
                 }
             }
-            manifest.program.pointer_width_bits = manifest.configuration.pointer_bits;
-            manifest.program.overflow_checks = manifest.configuration.overflow_checks;
-            manifest.program.panic = manifest.configuration.panic;
+            // Capture writes the feature in both places or in neither.
+            if manifest.program.target_feature != manifest.configuration.target_feature {
+                return Err(format!(
+                    "manifest target feature mismatch: configuration.target_feature={:?} != program.target_feature={:?}",
+                    manifest.configuration.target_feature, manifest.program.target_feature
+                ));
+            }
+            manifest.configure_program();
             Ok(Self::Manifest(Box::new(manifest)))
         } else {
             if !obj.contains_key("pointer_width_bits") || !obj.contains_key("mir_profile_version") {
@@ -2367,9 +2399,8 @@ impl CaptureInput {
         }
     }
 
-    /// Return the evaluation-ready [`Program`] (propagating manifest
-    /// `configuration.pointer_bits` and `configuration.overflow_checks` when
-    /// loaded from a manifest).
+    /// Return the evaluation-ready [`Program`] (see [`Manifest::into_program`]
+    /// for the fields that a manifest configures).
     pub fn into_program(self) -> Program {
         match self {
             Self::Manifest(m) => m.into_program(),

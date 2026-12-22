@@ -575,6 +575,12 @@ pub fn render_statement_markdown(stmt: &VerificationStatement) -> String {
             stmt.trusted_base.overflow_checks
         );
     }
+    if let Some(feature) = &stmt.trusted_base.target_feature {
+        let _ = writeln!(
+            out,
+            "- **Compile-time target feature:** `{feature}`. The claim assumes hardware with it and every feature it implies."
+        );
+    }
     if !stmt.non_vacuity.refutations.is_empty() {
         let _ = writeln!(
             out,

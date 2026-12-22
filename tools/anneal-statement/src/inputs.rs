@@ -708,6 +708,19 @@ fn extract_model_system_relation(
     }))
 }
 
+/// The compile-time x86 target feature, absent for the target's baseline.
+/// Capture admits only these two names.
+fn opt_target_feature(
+    obj: &serde_json::Map<String, Value>,
+    ctx: &str,
+) -> Result<Option<String>, String> {
+    match obj.get("target_feature") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if matches!(s.as_str(), "avx2" | "avx512f") => Ok(Some(s.clone())),
+        Some(other) => Err(format!("{ctx} has unrecognized `target_feature` {other}")),
+    }
+}
+
 /// Cross-validate every statement-relevant field of `inspect.receipt` against
 /// the parsed raw Receipt v3 JSON so a stale or hand-crafted `--inspect-json`
 /// cannot smuggle forged fields under a `[receipt]` label.
@@ -775,6 +788,13 @@ fn cross_check_inspect_against_raw(
     if raw_overflow_checks != insp_overflow_checks {
         return Err(format!(
             "inspect/raw receipt mismatch on `overflow_checks`: inspect={insp_overflow_checks} vs raw={raw_overflow_checks}"
+        ));
+    }
+    let raw_target_feature = opt_target_feature(raw_cfg, "raw receipt /configuration")?;
+    let insp_target_feature = opt_target_feature(rec, "inspect /receipt")?;
+    if raw_target_feature != insp_target_feature {
+        return Err(format!(
+            "inspect/raw receipt mismatch on `target_feature`: inspect={insp_target_feature:?} vs raw={raw_target_feature:?}"
         ));
     }
     if opt_str(raw, "assurance_stage") != opt_str(rec, "assurance_stage") {
@@ -2141,6 +2161,7 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
     let opt_level = opt_u64_default(rec, "opt_level", 0, "receipt")?;
     let debug_assertions = opt_bool_default(rec, "debug_assertions", false, "receipt")?;
     let overflow_checks = opt_bool_default(rec, "overflow_checks", false, "receipt")?;
+    let target_feature = opt_target_feature(rec, "receipt")?;
     let mut sorry_declarations = opt_str_vec(rec, "sorry_declarations", "receipt")?;
     sorry_declarations.sort();
     sorry_declarations.dedup();
@@ -2223,6 +2244,9 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
     prov.insert("trusted_base.opt_level".into(), ProvenanceLabel::Receipt);
     prov.insert("trusted_base.debug_assertions".into(), ProvenanceLabel::Receipt);
     prov.insert("trusted_base.overflow_checks".into(), ProvenanceLabel::Receipt);
+    if target_feature.is_some() {
+        prov.insert("trusted_base.target_feature".into(), ProvenanceLabel::Receipt);
+    }
     prov.insert("trusted_base.sorry_declarations".into(), ProvenanceLabel::Receipt);
     prov.insert("trusted_base.unhashed".into(), ProvenanceLabel::Receipt);
     if model_system_relation.is_some() {
@@ -3079,6 +3103,7 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
             opt_level,
             debug_assertions,
             overflow_checks,
+            target_feature,
             sorry_declarations,
             unhashed,
             kernels_passed,

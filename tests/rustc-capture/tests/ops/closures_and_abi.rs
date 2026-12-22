@@ -1329,3 +1329,156 @@ fn dispatch_requires_the_correct_detector_on_every_path() {
         fixture.assert_no_capture_artifacts();
     }
 }
+
+/// The calls that a build with avx2 or avx512f makes without any detection.
+const COMPILE_TIME_DISPATCH: &str = r#"
+    #[target_feature(enable = "avx2")]
+    fn narrow(x: u64) -> u64 { x }
+    #[target_feature(enable = "avx512f")]
+    fn wide(x: u64) -> u64 { x }
+
+    pub fn selected(x: u64) -> u64 {
+        if cfg!(target_feature = "avx512f") {
+            return unsafe { wide(x) };
+        }
+        if cfg!(target_feature = "avx2") {
+            return unsafe { narrow(x) };
+        }
+        x
+    }
+"#;
+
+#[test]
+fn build_target_feature_is_recorded_and_selects_cfg() {
+    for (feature, literals) in
+        [(None, ["0", "0"]), (Some("avx2"), ["0", "1"]), (Some("avx512f"), ["1", "1"])]
+    {
+        let fixture = Capture::new(COMPILE_TIME_DISPATCH.as_bytes());
+        let mut command = fixture.command();
+        command.arg("--scope=crate");
+        if let Some(feature) = feature {
+            command.arg("--target-feature").arg(feature);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{} {}", stdout(&output), stderr(&output));
+        let manifest = fixture.manifest();
+        // Without the option the members are left out, not null.
+        for part in ["configuration", "program"] {
+            let recorded = manifest[part].as_object().unwrap().get("target_feature");
+            assert_eq!(recorded, feature.map(serde_json::Value::from).as_ref(), "{part}");
+        }
+        assert_eq!(manifest["program"]["mir_profile_version"], 2);
+        let lean = fixture.lean_source();
+        let program = lean.split("def program :").nth(1).unwrap();
+        match feature {
+            Some(feature) => {
+                assert!(program.contains(&format!("targetFeature := .{feature}\n")), "{program}")
+            }
+            None => assert!(!program.contains("targetFeature"), "{program}"),
+        }
+        // `cfg!` became these constants, first for avx512f and then for avx2.
+        let bits: Vec<_> = lean
+            .split("MirTy.bool (Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 ")
+            .skip(1)
+            .map(|rest| rest.split(')').next().unwrap())
+            .collect();
+        assert_eq!(bits, literals, "{feature:?}");
+    }
+}
+
+#[test]
+fn build_target_feature_covers_requirements_up_to_its_own() {
+    for (build, callee, admitted) in [
+        (None, "avx2", false),
+        (Some("avx2"), "avx2", true),
+        (Some("avx2"), "avx512f", false),
+        (Some("avx512f"), "avx2", true),
+        (Some("avx512f"), "avx512f", true),
+    ] {
+        let source = format!(
+            r#"
+            #[target_feature(enable = "{callee}")]
+            fn backend(x: u64) -> u64 {{ x }}
+            pub fn selected(x: u64) -> u64 {{ unsafe {{ backend(x) }} }}
+        "#
+        );
+        let fixture = Capture::new(source.as_bytes());
+        let mut command = fixture.command();
+        command.arg("--scope=crate");
+        if let Some(build) = build {
+            command.arg("--target-feature").arg(build);
+        }
+        let output = command.output().unwrap();
+        let case = format!("{build:?} {callee}");
+        if admitted {
+            assert!(output.status.success(), "{case}: {}", stderr(&output));
+        } else {
+            assert_eq!(output.status.code(), Some(1), "{case}: {output:?}");
+            let failure = status(&output).to_string();
+            assert!(failure.contains("does not establish target-feature"), "{case}: {failure}");
+            fixture.assert_no_capture_artifacts();
+        }
+    }
+}
+
+#[test]
+fn build_target_feature_is_a_closed_option_of_the_default_profile() {
+    // No sign, list, other name, or second value reaches rustc.
+    for args in [
+        &["--target-feature="][..],
+        &["--target-feature=+avx2"],
+        &["--target-feature=-avx2"],
+        &["--target-feature=avx2,avx512f"],
+        &["--target-feature=avx"],
+        &["--target-feature=avx512vl"],
+        &["--target-feature=baseline"],
+        &["--target-feature=avx2", "--target-feature=avx512f"],
+        &["--target-cpu=native"],
+        &["--target-feature=avx2", "--stdlib-crate=core"],
+        &["--target-feature=avx2", "--experimental-tree-borrows"],
+        &["--target-feature=avx2", "--concurrent"],
+    ] {
+        let fixture = Capture::new(COMPILE_TIME_DISPATCH.as_bytes());
+        let output = fixture.command().arg("--scope=crate").args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert_eq!(status(&output)["status"], "tool_failed", "{args:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn builtin_cfgs_cannot_be_forged() {
+    let refused = |header: &str, cfg: Option<&str>, kind: &str| {
+        let fixture = Capture::new(format!("{header}{COMPILE_TIME_DISPATCH}").as_bytes());
+        let mut command = fixture.command();
+        command.arg("--scope=crate");
+        if let Some(cfg) = cfg {
+            command.arg("--cfg").arg(cfg);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{header} {cfg:?}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], kind, "{header} {cfg:?}: {failure}");
+        fixture.assert_no_capture_artifacts();
+        format!("{failure}{}", stderr(&output))
+    };
+    // rustc denies these by a lint. A crate that lowers the lint is refused,
+    // also when it has nothing to hide.
+    let forged = ["target_feature=\"avx2\"", "target_arch=\"aarch64\"", "debug_assertions"];
+    for cfg in forged {
+        let message = refused("", Some(cfg), "compiler_failed");
+        assert!(message.contains("explicit_builtin_cfgs_in_flags"), "{cfg}: {message}");
+    }
+    for level in ["allow", "warn"] {
+        let header = format!("#![{level}(explicit_builtin_cfgs_in_flags)]");
+        for cfg in forged.map(Some).into_iter().chain([None]) {
+            let message = refused(&header, cfg, "unsupported");
+            let expected = format!("`explicit_builtin_cfgs_in_flags` is at level `{level}`");
+            assert!(message.contains(&expected), "{cfg:?}: {message}");
+        }
+    }
+    // The lint does not cover the bare name, which would make
+    // `cfg!(target_feature)` true. Only the check of the session's cfg does.
+    let message = refused("", Some("target_feature"), "unsupported");
+    assert!(message.contains("cfg(target_feature) values"), "{message}");
+}

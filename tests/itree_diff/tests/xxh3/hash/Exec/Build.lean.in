@@ -25,37 +25,47 @@ partial def charsOf (e : Expr) (out : String) : String :=
   | .mdata _ e => charsOf e out
   | _ => out
 
-/-- The number of the captured function with this last part of its Rust path. -/
-def functionNumber (n : Ident) : TermElabM Nat := do
+/-- The number of a function in the capture with namespace `capture`, found by
+the last part of its Rust path. -/
+def functionNumber (capture : Name) (n : Ident) : TermElabM Nat := do
   let some field := (getStructureFields (← getEnv) ``Body).idxOf? `identity
       | throwError "bodies have no name"
   let mut i := 0
   while true do
-    let some (.defnInfo d) := (← getEnv).find? (`Captured ++ Name.mkSimple s!"body_{i}")
+    let some (.defnInfo d) := (← getEnv).find? (capture ++ Name.mkSimple s!"body_{i}")
         | throwErrorAt n "no captured function {n.getId}"
     if (charsOf (d.value.getAppArgs[field]!) "").endsWith s!"::{n.getId}" then return i
     i := i + 1
   unreachable!
 
-/-- The number of a captured function. -/
-elab "fn% " n:ident : term => return mkNatLit (← functionNumber n)
+/-- The number of a captured function. It is the same in every capture. -/
+elab "fn% " n:ident : term => return mkNatLit (← functionNumber `Captured n)
 
-/-- The body of a captured function. -/
-elab "body% " n:ident : term =>
-  return mkConst (`Captured ++ Name.mkSimple s!"body_{← functionNumber n}")
+/-- The body of a function in a capture. -/
+def functionBody (capture : Name) (n : Ident) : TermElabM Expr :=
+  return mkConst (capture ++ Name.mkSimple s!"body_{← functionNumber capture n}")
+
+/-- A captured function. -/
+elab "body% " n:ident : term => functionBody `Captured n
+
+/-- A function of another capture. -/
+elab "body%[" c:ident "] " n:ident : term => functionBody c.getId n
 
 /-- The parts of the crate that depend on how it was built and on the processor
-that runs it: the two functions that select an implementation. Everything else
-is the same for every build. -/
+that runs it: the two functions that select an implementation and the vector
+instructions that the build assumes. Everything else is the same for every
+build. -/
 structure Build where
   hash64 : Body
   hash128 : Body
+  feature : X86Requirement := .baseline
 
 /-- The program of a build. Contracts of other functions hold for every choice
 of these parts. -/
 noncomputable abbrev P (w : Build) : Program :=
   { Captured.program with
     bodies := (Captured.program.bodies.set (fn% hash64_with_seed) w.hash64).set
-        (fn% hash128_with_seed) w.hash128 }
+        (fn% hash128_with_seed) w.hash128
+    targetFeature := w.feature }
 
 end Xxh

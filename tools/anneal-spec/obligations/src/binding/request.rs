@@ -44,6 +44,7 @@ pub(crate) fn canonical_request_sha256(
                 | "crate_type"
                 | "panic"
                 | "overflow_checks"
+                | "target_feature"
                 | "edition"
                 | "target"
                 | "cfg"
@@ -87,6 +88,11 @@ pub(crate) fn canonical_request_sha256(
         Some(v) => v.as_bool().ok_or("/compilation/overflow_checks must be a boolean")?,
     };
     let edition = opt_str(comp_val, "edition", "2024", "/compilation")?;
+    let target_feature = match comp_val.get("target_feature") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if matches!(s.as_str(), "avx2" | "avx512f") => Some(s.clone()),
+        Some(_) => return Err("/compilation/target_feature must be `avx2` or `avx512f`".into()),
+    };
     let target = opt_str(comp_val, "target", "x86_64-unknown-linux-gnu", "/compilation")?;
     let cfg: BTreeSet<String> = match comp_val.get("cfg") {
         None => BTreeSet::new(),
@@ -261,6 +267,9 @@ pub(crate) fn canonical_request_sha256(
     ];
     if overflow_checks {
         comp_fields.push(("overflow_checks", CanonicalField::Json(json!(true))));
+    }
+    if let Some(feature) = target_feature {
+        comp_fields.push(("target_feature", CanonicalField::Json(json!(feature))));
     }
     comp_fields.extend([
         ("edition", CanonicalField::Json(json!(edition))),

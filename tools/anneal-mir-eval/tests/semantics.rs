@@ -49,6 +49,7 @@ fn single_unit_program(bodies: Vec<Body>) -> Program {
         overflow_checks: false,
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     }
 }
 
@@ -644,6 +645,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
         ],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
 
     assert_returned(
@@ -1354,6 +1356,7 @@ fn profile_v2_evaluates_calls_and_separates_panics_from_unmodeled_asserts() {
         ],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     assert_returned(&eval_body_with_config(&prog_call, 0, &[], 32, &v2_cfg), Val::Unit);
 
@@ -1395,6 +1398,7 @@ fn profile_v2_evaluates_calls_and_separates_panics_from_unmodeled_asserts() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     assert_returned(&eval_body_with_config(&prog_sysroot, 0, &[], 32, &v2_cfg), Val::u8(3));
 
@@ -1435,6 +1439,7 @@ fn profile_v2_evaluates_calls_and_separates_panics_from_unmodeled_asserts() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     assert_returned(
         &eval_body_with_config(&mk_assert_prog(1, AssertKind::NullPtrDeref), 0, &[], 32, &v2_cfg),
@@ -1623,6 +1628,7 @@ fn profile_v2_partial_tuple_move_preserves_sibling_fields() {
         ],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let pair_val = Val::Tuple(vec![Val::u32(42), Val::Bool(true)]);
     let v2_cfg = EvalConfig::profile_v2(TargetEndian::Little);
@@ -1743,6 +1749,7 @@ fn profile_v2_empty_tuple_aggregate_and_probe_distinguish_unit() {
         overflow_checks: false,
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
 
     let cfg = EvalConfig::profile_v2(TargetEndian::Little);
@@ -1784,6 +1791,7 @@ fn partial_tuple_force_allocation_rejects_partial_and_avoids_leak_on_error() {
         overflow_checks: false,
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let cfg = EvalConfig::profile_v2(TargetEndian::Little);
     let mut err_state = MachineState::init(&bad_prog, 0, &[], &cfg).unwrap();
@@ -1929,6 +1937,7 @@ fn pointer_and_ref_layout_and_encoding_match_profile_v1_vs_v2() {
         overflow_checks: false,
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let cfg = EvalConfig::profile_v2(TargetEndian::Little);
     let mut state = MachineState::init(&prog, 0, &[], &cfg).unwrap();
@@ -1962,6 +1971,7 @@ fn ret_with_malformed_single_frame_return_to_faults_instead_of_panicking() {
         overflow_checks: false,
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let cfg = EvalConfig::profile_v2(TargetEndian::Little);
     let mut state = MachineState::init(&prog, 0, &[], &cfg).unwrap();
@@ -2145,6 +2155,7 @@ fn zst_unit_slot_and_partial_tuple_unit_move_match_trusted_mir_semantics() {
         overflow_checks: false,
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
 
     let cfg = EvalConfig::profile_v2(TargetEndian::Little);
@@ -2219,6 +2230,7 @@ fn profile_v2_version_bounds_ptr_checks_and_entry_ref_validity() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let null_trace = eval_body_with_config(&ref_prog, 0, &[null_isize], 16, &v2_cfg);
     match &null_trace.outcome {
@@ -2384,6 +2396,7 @@ fn profile_v2_ill_typed_tuple_and_call_fault_order_matches_lean() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     match eval_body_with_config(&bad_tuple, 0, &[], 100, &cfg).outcome {
         Outcome::Fault(f) => assert_eq!(f.kind, FaultKind::Unsupported, "{f:?}"),
@@ -2446,6 +2459,7 @@ fn profile_v2_ill_typed_tuple_and_call_fault_order_matches_lean() {
         ],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let uninit = eval_body_with_config(&bad_call, 0, &[], 100, &cfg);
     assert_fault(&uninit, FaultKind::Undefined);
@@ -2564,6 +2578,7 @@ fn probe_body_validates_program_body_and_all_params_before_uninhabited_or_zero_c
         bodies: vec![never_body.clone()],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let r32 = probe_body(&prog_32, 0, &ProbeConfig::default(), &EvalConfig::profile_v1());
     assert_eq!(r32.unsupported_count, 1);
@@ -2794,6 +2809,7 @@ fn profile_v2_deref_cast_and_discriminant_dst_ty_validation() {
         ],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let cfg = EvalConfig::profile_v2(TargetEndian::Little);
     let cm = CallerMemory {
@@ -3008,6 +3024,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let cm = CallerMemory {
         allocations: vec![Allocation {
@@ -3146,6 +3163,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
         ],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let null_ptr = Val::Ptr(PtrVal { alloc_id: None, offset_bytes: 0, width: IntWidth::Isize });
     match &eval_body_with_config(&resolve_order, 0, &[], 32, &cfg).outcome {
@@ -3305,6 +3323,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let slice_cm = CallerMemory {
         allocations: vec![Allocation {
@@ -3498,6 +3517,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
         ],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let mut arr_bytes = encode_val(TargetEndian::Little, &U32_TY, &Val::u32(100), true).unwrap();
     arr_bytes.extend(encode_val(TargetEndian::Little, &U32_TY, &Val::u32(200), true).unwrap());
@@ -3674,6 +3694,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
         ],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     match &eval_body_with_config(&stack_escape_prog, 0, &[Val::u32(7)], 32, &cfg).outcome {
         Outcome::Fault(f) => {
@@ -3930,6 +3951,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
             }],
             panic: PanicStrategy::Unwind,
             has_local_panic_handler: true,
+            ..Program::default()
         };
         match &eval_body_with_config(&prog, 0, &[], 16, cfg).outcome {
             Outcome::Fault(f) => {
@@ -4013,6 +4035,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
             ],
             panic: PanicStrategy::Unwind,
             has_local_panic_handler: true,
+            ..Program::default()
         };
         let mut st_moved = MachineState::init(&prog, 0, &[Val::u32(7)], cfg).unwrap();
         assert!(matches!(st_moved.step(&prog, cfg), StepOutcome::Stepped { .. }));
@@ -4115,6 +4138,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
         ],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let pair = Val::overflow_pair(ScalarVal::new(IntWidth::I32, false, 5), false);
     let mut st_field_moved = MachineState::init(&field_prog, 0, &[pair], &v2_cfg).unwrap();
@@ -4174,6 +4198,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let uninit_cm = CallerMemory {
         allocations: vec![Allocation {
@@ -4518,6 +4543,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
         ],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
 
     for (body_id, label) in [
@@ -4600,6 +4626,7 @@ fn caller_memory_u64_max_rejected_and_stack_alloc_id_overflow_fails_closed() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let v2_cfg = EvalConfig::profile_v2(TargetEndian::Little);
     assert_eq!(
@@ -4835,6 +4862,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
         ],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
 
     let valid_u32_cm = CallerMemory {
@@ -4925,6 +4953,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     assert_returned(&eval_body_with_config(&agg_unit_prog, 0, &[], 16, &v2_cfg), Val::Unit);
 
@@ -5620,6 +5649,7 @@ fn entry_alloc_id_freshness_assign_overlap_ub_and_slice_elem_size_parity() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let dangling_arg =
         Val::Ptr(PtrVal { alloc_id: Some(2), offset_bytes: 0, width: IntWidth::Isize });
@@ -5683,6 +5713,7 @@ fn entry_alloc_id_freshness_assign_overlap_ub_and_slice_elem_size_parity() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
 
     let v_u32_1 = Val::Scalar(ScalarVal::new(IntWidth::I32, false, 1));
@@ -5793,6 +5824,7 @@ fn entry_alloc_id_freshness_assign_overlap_ub_and_slice_elem_size_parity() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     assert_fault(
         &eval_body_with_config(
@@ -5875,6 +5907,7 @@ fn profile_v2_fake_address_of_executes_metadata_only_and_rejects_misuse() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let cm = CallerMemory {
         allocations: vec![Allocation {
@@ -5954,6 +5987,7 @@ fn profile_v2_fake_address_of_executes_metadata_only_and_rejects_misuse() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let raw_ptr = Val::Ptr(PtrVal { alloc_id: None, offset_bytes: 1, width: IntWidth::Isize });
     assert_fault(
@@ -6003,6 +6037,7 @@ fn profile_v2_fake_address_of_executes_metadata_only_and_rejects_misuse() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     assert_fault(
         &eval_body_with_config(&term_escape_prog, 0, std::slice::from_ref(&raw_ptr), 16, &v2_cfg),
@@ -6055,6 +6090,7 @@ fn mk_panic_abort_prog(
             }],
             ..Body::default()
         }],
+        ..Program::default()
     }
 }
 
@@ -6188,6 +6224,7 @@ fn str_ptr_metadata_and_serde_mirror_profile_v2() {
             }],
             ..Body::default()
         }],
+        ..Program::default()
     };
     // `PtrMetadata` on `&str` is the byte length.
     assert_returned(&eval_body_with_config(&prog, 0, &[], 16, &cfg), Val::usize_val(6));
@@ -6265,6 +6302,7 @@ fn str_rodata_escape_spans_codec_and_caller_args_mirror_profile_v2() {
             }],
             ..Body::default()
         }],
+        ..Program::default()
     };
 
     // Returning a pointer into callee `.rodata` is `Unsupported`
@@ -6472,6 +6510,7 @@ fn probe_generates_shared_str_parameters() {
                 blocks: vec![block],
                 ..Body::default()
             }],
+            ..Program::default()
         };
 
     // `fn(s: &str) -> usize { s.len() }` runs on every candidate.
@@ -6559,6 +6598,7 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
             }],
             ..Body::default()
         }],
+        ..Program::default()
     };
 
     let ro_empty_cm = CallerMemory {
@@ -6667,6 +6707,7 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
             }],
             ..Body::default()
         }],
+        ..Program::default()
     };
     assert_returned(
         &eval_body_with_caller_mem(&unit_mut_prog, 0, &[Val::Ptr(ro_ptr)], ro_empty_cm, 16, &cfg),
@@ -6696,6 +6737,7 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
             }],
             ..Body::default()
         }],
+        ..Program::default()
     };
     assert_fault(
         &eval_body_with_caller_mem(
@@ -6740,6 +6782,7 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
             }],
             ..Body::default()
         }],
+        ..Program::default()
     };
     assert_fault(
         &eval_body_with_caller_mem(
@@ -6797,6 +6840,7 @@ fn raw_ptr_guards_slice_ptr_unaligned_and_copy_core_calls() {
             ],
             ..Body::default()
         }],
+        ..Program::default()
     };
 
     // 1. PtrIsNull (false on dangling non-null, true on null)
@@ -7136,6 +7180,7 @@ fn raw_ptr_guards_slice_ptr_unaligned_and_copy_core_calls() {
             ],
             ..Body::default()
         }],
+        ..Program::default()
     };
     assert_fault(
         &eval_body_with_caller_mem(
@@ -7189,6 +7234,7 @@ fn raw_ptr_guards_slice_ptr_unaligned_and_copy_core_calls() {
             ],
             ..Body::default()
         }],
+        ..Program::default()
     };
     assert_fault(
         &eval_body_with_caller_mem(
@@ -7248,6 +7294,7 @@ fn raw_ptr_core_calls_track_move_deinit_bytes_and_ub_class() {
             ],
             ..Body::default()
         }],
+        ..Program::default()
     };
     let uninit_cm = CallerMemory {
         allocations: vec![Allocation {
@@ -7329,6 +7376,7 @@ fn raw_ptr_core_calls_track_move_deinit_bytes_and_ub_class() {
             ],
             ..Body::default()
         }],
+        ..Program::default()
     };
     let out_moved = eval_body_with_caller_mem(
         &read_moved_prog,
@@ -7457,6 +7505,7 @@ fn raw_ptr_core_calls_track_move_deinit_bytes_and_ub_class() {
             ],
             ..Body::default()
         }],
+        ..Program::default()
     };
     let out_copy_moved = eval_body_with_caller_mem(
         &copy_moved_prog,
@@ -7596,6 +7645,7 @@ fn raw_ptr_core_calls_track_move_deinit_bytes_and_ub_class() {
             ],
             ..Body::default()
         }],
+        ..Program::default()
     };
     let out_cleared = eval_body_with_caller_mem(
         &overwrite_then_copy_uninit_prog,
@@ -7669,6 +7719,7 @@ fn ptr_read_unaligned_rejects_provenance_bearing_bytes_as_unsupported() {
                 ],
                 ..Body::default()
             }],
+            ..Program::default()
         };
         let out =
             eval_body_with_caller_mem(&prog, 0, std::slice::from_ref(&ptr), cm.clone(), 16, &cfg);
@@ -7777,6 +7828,7 @@ fn uninhabited_zero_variant_never_validity_layout_and_ub_parity() {
             }],
             ..Body::default()
         }],
+        ..Program::default()
     };
     let out = eval_body_with_config(&unused_never_local, 0, &[], 32, &cfg_v2);
     assert_eq!(
@@ -8197,6 +8249,7 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
             }],
             ..Body::default()
         }],
+        ..Program::default()
     };
     let cm = CallerMemory {
         allocations: vec![Allocation {

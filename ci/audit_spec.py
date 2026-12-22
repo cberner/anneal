@@ -228,6 +228,7 @@ COMPILATION_DEFAULTS: dict[str, Any] = {
     "crate_type": "lib",
     "panic": "unwind",
     "overflow_checks": False,
+    "target_feature": None,
     "edition": "2024",
     "target": "x86_64-unknown-linux-gnu",
     "cfg": [],

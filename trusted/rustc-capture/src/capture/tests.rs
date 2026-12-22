@@ -283,6 +283,93 @@ fn compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks
 }
 
 #[test]
+fn target_feature_options_gate_admits_only_the_requested_flag() {
+    use ir::X86Requirement::{Avx2, Avx512f};
+
+    let opts = |feature: &str| {
+        let mut opts = valid_capture_options(CrateType::Rlib);
+        opts.cg.target_feature = feature.to_owned();
+        opts
+    };
+    for (feature, expected) in [("", None), ("+avx2", Some(Avx2)), ("+avx512f", Some(Avx512f))] {
+        assert_eq!(validate_target_feature_options(&opts(feature), expected), Ok(()));
+        for other in [None, Some(Avx2), Some(Avx512f)].into_iter().filter(|o| *o != expected) {
+            assert!(validate_target_feature_options(&opts(feature), other).is_err());
+        }
+    }
+    // rustc accepts all of these. It warns about an unknown name and about a
+    // missing sign, and lets the last sign win.
+    for feature in
+        ["avx2", "-avx2", "+avx2,", "+avx2,-avx2", "+avx2,+bmi2", "+avx", "+AVX2", "+nosuch"]
+    {
+        for expected in [None, Some(Avx2), Some(Avx512f)] {
+            let err = validate_target_feature_options(&opts(feature), expected).unwrap_err();
+            assert!(err.contains("-Ctarget-feature="), "{feature}: {err}");
+        }
+    }
+    for expected in [None, Some(Avx2), Some(Avx512f)] {
+        let mut opts = opts(ir::X86Requirement::flag(expected));
+        opts.cg.target_cpu = Some("native".to_owned());
+        let err = validate_target_feature_options(&opts, expected).unwrap_err();
+        assert!(err.contains("-Ctarget-cpu=native is forbidden"), "{err}");
+    }
+}
+
+#[test]
+fn session_target_features_must_be_the_recorded_closure() {
+    let baseline = BTreeSet::from(X86_64_BASELINE_FEATURES);
+    let avx2 = BTreeSet::from(["avx", "avx2", "sse", "sse2", "sse3", "sse4.1", "sse4.2", "ssse3"]);
+    let with = |more: &BTreeSet<&'static str>| -> BTreeSet<&'static str> { &baseline | more };
+    let cfg = |features: &BTreeSet<&'static str>| -> BTreeSet<Option<&'static str>> {
+        features.iter().copied().map(Some).collect()
+    };
+    let check = |closure: Option<&BTreeSet<&str>>, session: &BTreeSet<&'static str>| {
+        check_target_feature_sets(true, closure, &cfg(session), session, session)
+    };
+    assert_eq!(check(None, &baseline), Ok(()));
+    assert_eq!(check(Some(&avx2), &with(&avx2)), Ok(()));
+
+    // The session enables less, more or something else than the record says.
+    for (closure, session) in [
+        (Some(&avx2), baseline.clone()),
+        (Some(&avx2), with(&BTreeSet::from(["avx2"]))),
+        (Some(&avx2), &with(&avx2) | &BTreeSet::from(["bmi2"])),
+        (None, with(&avx2)),
+        (None, with(&BTreeSet::from(["aes"]))),
+        (None, BTreeSet::from(["sse", "sse2"])),
+    ] {
+        let err = check(closure, &session).unwrap_err();
+        assert!(err.contains("differ from the recorded build's"), "{err}");
+    }
+    // Only one of the two session sets has the extra feature. The compiler
+    // may leave an enabled feature out of `cfg`, as it does with `x87` when it
+    // is not a nightly build, but never the other way around.
+    for (exposed, enabled, ok) in [
+        (&baseline, &with(&avx2), false),
+        (&with(&avx2), &baseline, false),
+        (&BTreeSet::from(["fxsr", "sse", "sse2"]), &baseline, true),
+    ] {
+        let checked = check_target_feature_sets(true, None, &cfg(exposed), exposed, enabled);
+        assert_eq!(checked.is_ok(), ok, "{checked:?}");
+    }
+    // A cfg value that no session feature backs, including the bare name.
+    for forged in [Some("avx2"), None] {
+        let mut cfg = cfg(&baseline);
+        cfg.insert(forged);
+        let err = check_target_feature_sets(true, None, &cfg, &baseline, &baseline).unwrap_err();
+        assert!(err.contains("cfg(target_feature) values"), "{err}");
+    }
+    let err =
+        check_target_feature_sets(true, None, &BTreeSet::new(), &baseline, &baseline).unwrap_err();
+    assert!(err.contains("cfg(target_feature) values"), "{err}");
+    // Other architectures have a default feature set but no recorded root.
+    let neon = BTreeSet::from(["neon"]);
+    let other = |closure| check_target_feature_sets(false, closure, &cfg(&neon), &neon, &neon);
+    assert_eq!(other(None), Ok(()));
+    assert!(other(Some(&avx2)).unwrap_err().contains("requires an x86_64 target"));
+}
+
+#[test]
 fn target_profile_gate_requires_64_bit_little_endian() {
     assert_eq!(checked_target_profile(64, Endian::Little).unwrap(), (64, "little"));
     for (bits, endian) in [(32, Endian::Little), (64, Endian::Big), (32, Endian::Big)] {

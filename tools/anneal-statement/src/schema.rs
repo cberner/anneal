@@ -392,6 +392,11 @@ pub struct TrustedBaseSection {
     pub opt_level: u64,
     pub debug_assertions: bool,
     pub overflow_checks: bool,
+    /// Compile-time x86 target feature of the capture. The claim assumes
+    /// hardware with it and the features it implies. Absent for the target's
+    /// baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_feature: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sorry_declarations: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

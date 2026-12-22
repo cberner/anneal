@@ -1428,7 +1428,31 @@ pub fn read_raw_env() -> &'static str { env!("ANNEAL_RAW_ENV_SET_TEST") }
         |tcx| assert_all_three_fail(tcx, &clean_family, "--env-set"),
     );
 
-    // 15. `configure_session` must also fail closed if raw `--env-set` already
+    // 15. The family route records no target feature, so the flags that enable
+    //     one must fail closed on all three entry points. So must a builtin
+    //     cfg set by hand: a crate or `--cap-lints` can lower the lint that
+    //     denies it, and that lint does not cover a bare `target_feature`.
+    let allow_src = "#![allow(explicit_builtin_cfgs_in_flags)]\npub fn id<T>(x: T) -> T { x }\n";
+    let lint = "`explicit_builtin_cfgs_in_flags` is at level `allow`";
+    for (index, (source, args, expected)) in [
+        (clean_src, &["-Ctarget-feature=+avx2"][..], "-Ctarget-feature="),
+        (clean_src, &["-Ctarget-cpu=x86-64-v3"], "-Ctarget-cpu=x86-64-v3 is forbidden"),
+        (clean_src, &["--cfg=target_feature"], "cfg(target_feature) values"),
+        (allow_src, &["--cfg=target_feature=\"avx2\""], lint),
+        (allow_src, &["--cfg=target_arch=\"aarch64\""], lint),
+        (allow_src, &[], lint),
+        (clean_src, &["--cap-lints=allow", "--cfg=target_arch=\"aarch64\""], lint),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let args = [&["-Cpanic=abort"], args].concat();
+        run_with_crate_source(source, &format!("target_feature_family_{index}"), &args, |tcx| {
+            assert_all_three_fail(tcx, &clean_family, expected)
+        });
+    }
+
+    // 16. `configure_session` must also fail closed if raw `--env-set` already
     //     populated `config.opts.logical_env`.
     {
         let _guard = COMPILER_LOCK.lock().unwrap_or_else(|e| e.into_inner());

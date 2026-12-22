@@ -449,6 +449,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let uadd_report = probe_body(
         &uadd_prog,
@@ -522,6 +523,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let v2_cfg = EvalConfig::profile_v2(TargetEndian::Little);
     let ptr_add_report =
@@ -567,6 +569,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let deref_report =
         probe_body(&deref_prog, 0, &ProbeConfig { max_cases: 32, fuel: 32, seed: 1 }, &v2_cfg);
@@ -616,6 +619,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let dead_cm = CallerMemory {
         allocations: vec![Allocation {
@@ -888,6 +892,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     };
     let overlap_args = vec![Val::Tuple(vec![Val::u32(1), Val::u32(2), Val::u32(3)])];
     let overlap_cm = CallerMemory::default();

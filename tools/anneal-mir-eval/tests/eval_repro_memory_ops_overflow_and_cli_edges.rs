@@ -128,6 +128,7 @@ fn v2_prog(bodies: Vec<Body>) -> Program {
         panic: PanicStrategy::Abort,
         has_local_panic_handler: false,
         mir_profile_version: 2,
+        ..Program::default()
     }
 }
 fn run_shrink(body: Body, args: Vec<Val>, mem: CallerMemory) -> (Vec<Val>, CallerMemory) {

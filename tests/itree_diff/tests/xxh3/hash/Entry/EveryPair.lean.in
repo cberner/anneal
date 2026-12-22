@@ -1,0 +1,20 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Machine
+import Entry.Pair
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Two functions that agree on every x86 processor. -/
+namespace Xxh
+
+theorem every_pair {r f g D} (h : ∀ a b, EquivalentOnV2 (P (std a b)) r f g D) :
+    EquivalentBodiesV2 Captured.program r f g D :=
+  every_machine (F := fun m => EquivalentOnV2 m r f g D) h
+
+end Xxh

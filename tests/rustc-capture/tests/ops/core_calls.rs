@@ -923,7 +923,7 @@ fn refuses_unsupported_core_scalar_ops() {
             "pub unsafe fn selected<'a>(s: &'a [u16], start: usize, end: usize) -> &'a [u16] {\n\
                  unsafe { s.get_unchecked(start..=end) }\n\
              }\n",
-            "unsupported core/alloc call",
+            "unsupported get_unchecked index type",
         ),
         (
             "get-unchecked-mut-index",

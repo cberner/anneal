@@ -7,7 +7,6 @@
 -- those terms.
 
 import ScalarScramble
-import StripeCoverage
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
 open V2Memory.Internal
@@ -51,11 +50,11 @@ theorem init :
       .ok (atBlock (scrambleMem a k.window) (windowBuffers a k.window [])
         0 0 (initialSlots k)) := by
   obtain ⟨hc, ha, hr, hd, _⟩ :=
-    validScrambleWindowQuery (body := Captured.body_18) a k.window rfl
+    validScrambleWindowQuery (body := scrambleBody) a k.window rfl
   change initStateV2 _ _ = .ok (atBlock _ (Scramble.start a k.window) 0 0 _)
   rw [← Scramble.initial]
   exact initStateV2_ok_of (p := program u v) (q := scrambleWindowQuery a k.window)
-    (body := Captured.body_18) rfl rfl hc rfl rfl rfl rfl rfl rfl rfl rfl ha hr hd
+    (body := scrambleBody) rfl rfl hc rfl rfl rfl rfl rfl rfl rfl rfl ha hr hd
 
 abbrev iterVal (i : Nat) := Val.tuple [view 1 (8 * i) (8 - i), num i]
 abbrev afterSeed (k : Input) := baseSlots k ++
@@ -73,9 +72,9 @@ theorem enter :
     [un, un, un, iv (view 1 0 8), un, d, unit, d, d, d, d] ++ tailSlots
   refine runsToV2_trans (s2 := atBlock cm m 0 5 before) (advance_runs (n := 5) rfl) ?_
   refine runsToV2_trans (s2 := atBlock cm m 0 7 after) ?_ ?_
-  · refine .step (evalStepV2_assign_local (body := Captured.body_18)
+  · refine .step (evalStepV2_assign_local (body := scrambleBody)
       rfl rfl rfl rfl (evalRvalueV2_ref_deref_ok rfl rfl rfl ha) rfl) ?_
-    exact .step (evalStepV2_assign_local (body := Captured.body_18)
+    exact .step (evalStepV2_assign_local (body := scrambleBody)
       rfl rfl rfl rfl (StripeProof.unsize rfl ha rfl rfl) rfl) (.refl _)
   refine runsToV2_trans (s2 := atBlock cm m 4 0 (afterSeed k)) (advance_runs (n := 11) rfl) ?_
   exact advance_runs (n := 6) rfl
@@ -116,14 +115,14 @@ theorem project (i : Nat)
     RunsToV2 (program u v) (poll cm a k i)
       (atBlock cm (active a k (i + 1)) 7 7 (beforeKey k i)) := by
   refine runsToV2_trans (advance_runs hc) ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_18)
+  refine .step (evalStepV2_assign_local (body := scrambleBody)
     rfl rfl rfl rfl (Scramble.retag (refsValidInMem_of_refValid h) rfl) rfl) ?_
   exact advance_runs (n := 3) rfl
 
 abbrev keyLocals (k : Input) (i : Nat) (key view tmp idx : LocalSlot) :=
   itemSlots k i ++ [key, view, tmp, idx] ++ List.replicate 8 d ++ [un]
 
-abbrev frame (k : Input) (i : Nat) := frameV2 18 7 12 (keyLocals k i un un d un)
+abbrev frame (k : Input) (i : Nat) := frameV2 scrambleId 7 12 (keyLocals k i un un d un)
 
 abbrev saved (k : Input) (i : Nat) (j : Fin 22) :=
   (itemSlots k i ++ [un, d, d, d])[j.val]'j.isLt
@@ -148,19 +147,19 @@ theorem readKey (i : Nat) (hi : i < 8)
   have hk := k.window.valid (m := m) 2 rfl
   have fk := fullValid k.window (m := m) (id := 2) rfl
   refine runsToV2_trans (s2 := S 7 9 (keyLocals k i un (iv (full k.window 2)) un d)) ?_ ?_
-  · refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
+  · refine .step (evalStepV2_assign_local (body := scrambleBody) rfl rfl rfl rfl
       (evalRvalueV2_ref_deref_ok rfl rfl rfl hk) rfl) ?_
-    exact .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
+    exact .step (evalStepV2_assign_local (body := scrambleBody) rfl rfl rfl rfl
       (StripeProof.unsize rfl hk fk rfl) rfl) (.refl _)
   refine runsToV2_trans (advance_runs hc) ?_
   refine .step (evalStepV2_call_ok_imm rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     rfl rfl rfl (args_pair rfl check) (refs_head fk rfl) rfl rfl rfl rfl rfl) ?_
-  refine runsToV2_trans (getWord u v (entryId := 18) (id := 2) k rfl hi) ?_
+  refine runsToV2_trans (getWord u v (entryId := scrambleId) (id := 2) k rfl hi) ?_
   refine .step (s' := S 9 0 (keyLocals k i (slot (k.get i)) un d un)) ?_ ?_
   · exact evalStepV2_return_call_ok
-      (body := Captured.body_4) (callerBody := Captured.body_18)
+      (body := Captured.body_4) (callerBody := scrambleBody)
       (bb := Captured.body_4.basicBlocks[6])
-      (callerBb := Captured.body_18.basicBlocks[7])
+      (callerBb := scrambleBody.basicBlocks[7])
       (f := callFrameV2 4 6 2 (loadResult k.window 2 i (k.get i)) (some ⟨18, []⟩) (some 9))
       (caller := frame k i)
       (retTy := U) (retVal := word (k.get i)) (m1 := m)
@@ -263,13 +262,13 @@ private theorem execute :
 /-- Decode the eight words directly from the caller's byte array. -/
 theorem window (secret : SharedWindow) :
     let key := readStripe (natOfLeBytes secret.data) secret.start
-    ReturnsExactlyV2 (prog 18 u v) (scrambleWindowQuery a secret)
+    ReturnsExactlyV2 (prog scrambleId u v) (scrambleWindowQuery a secret)
       ⟨.unit, scrambleMem (scrambleStripe a key) secret⟩ :=
   execute u v a ⟨secret, _, secret.model⟩
 
 /-- The dedicated array layout uses the same word order as the SIMD entries. -/
 theorem all (key : Stripe) :
-    ReturnsExactlyV2 (prog 18 u v) (scrambleQuery a key) (scrambled a key) :=
+    ReturnsExactlyV2 (prog scrambleId u v) (scrambleQuery a key) (scrambled a key) :=
   execute u v a ⟨.whole key, key, SharedWindow.whole_holds key⟩
 
 end

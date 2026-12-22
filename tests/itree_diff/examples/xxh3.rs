@@ -379,6 +379,7 @@ fn main() {
         "WideKernels",
         "StripeWide",
         "StripeBranch",
+        "ScrambleCommon",
         "ScrambleBase",
         "StripeWindow",
         "ScrambleChunks",
@@ -434,6 +435,12 @@ fn main() {
         "NeonIterator",
         "NeonAcc",
         "NeonScramble",
+        "ScrambleCommon",
+        "ScalarWords",
+        "ScalarLoop",
+        "ScalarScramble",
+        "GenericScramble",
+        "ScalarProof",
         "NeonKernels",
     ];
     let templates = root.join("tests/itree_diff/tests/xxh3");
@@ -444,6 +451,15 @@ fn main() {
     } else {
         &stripe_proofs
     };
+    if !word {
+        let (stripe, scramble, shift) = if neon { ("20", "12", "13") } else { ("29", "18", "19") };
+        let bindings = include_str!("../tests/xxh3/ScalarBindings.lean.in")
+            .replace("@STRIPE@", stripe)
+            .replace("@SCRAMBLE@", scramble)
+            .replace("@SHIFT@", shift);
+        fs::write(dir.join("ScalarBindings.lean"), bindings).unwrap();
+        compile(&dir, "ScalarBindings");
+    }
     for &name in proofs {
         fs::copy(templates.join(format!("{name}.lean.in")), dir.join(format!("{name}.lean")))
             .unwrap();

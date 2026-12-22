@@ -7,7 +7,6 @@
 -- those terms.
 
 import ScalarLoop
-import StripeCoverage
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
 
@@ -104,7 +103,7 @@ open Scalar
 Its only caller-visible writes are the accumulator updates. -/
 theorem Scalar.window (u v : Bool) (a x k : Stripe)
     {data secret : SharedWindow} (xd : data.Holds x) (kd : secret.Holds k) :
-    ReturnsExactlyV2 (prog 29 u v) (windowQuery a data secret)
+    ReturnsExactlyV2 (prog stripeId u v) (windowQuery a data secret)
       ⟨.unit, windowMem (accumulateStripe a x k) data secret⟩ := by
   let input : Input := ⟨data, x, xd⟩
   let key : Input := ⟨secret, k, kd⟩
@@ -119,7 +118,7 @@ The result reads the full backing arrays at the specified byte offsets. -/
 theorem scalar_window (u v : Bool) (a : Stripe) (x k : SharedWindow) :
     let result := accumulateStripe a (readStripe (natOfLeBytes x.data) x.start)
       (readStripe (natOfLeBytes k.data) k.start)
-    ReturnsExactlyV2 (prog 29 u v) (windowQuery a x k) ⟨.unit, windowMem result x k⟩ :=
+    ReturnsExactlyV2 (prog stripeId u v) (windowQuery a x k) ⟨.unit, windowMem result x k⟩ :=
   Scalar.window u v a _ _ x.model k.model
 
 /-- info: 'StripeProof.scalar_window' depends on axioms: [propext] -/
@@ -128,7 +127,7 @@ theorem scalar_window (u v : Bool) (a : Stripe) (x k : SharedWindow) :
 
 /-- The dedicated arrays are the special case of two whole windows. -/
 theorem scalar_exact (avx2 avx512f : Bool) (a x k : Stripe) :
-    ReturnsExactlyV2 (prog 29 avx2 avx512f) (query a x k) (output a x k) := by
+    ReturnsExactlyV2 (prog stripeId avx2 avx512f) (query a x k) (output a x k) := by
   have h := Scalar.window avx2 avx512f a x k (SharedWindow.whole_holds x)
     (SharedWindow.whole_holds k)
   rw [show windowQuery a (.whole x) (.whole k) = query a x k from rfl,

@@ -6,8 +6,7 @@
 -- This file may not be copied, modified, or distributed except according to
 -- those terms.
 
-import StripeTransfer
-import StripeShared
+import ScrambleCommon
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
 open Anneal.MirWp.Unaligned
@@ -76,20 +75,9 @@ abbrev somePair (k : SharedWindow) (off : UInt64) :=
   reg (.optionVal (some (.tuple [.ptr (addr 1 off), .ptr (addr 2 (k.pos off))])))
 abbrev nextLocals (k : SharedWindow) (v : LocalSlot) :=
   chunkLocals k ++ [cursor, unit, unit, v, u, rp, u, u] ++ List.replicate 30 d
--- Each slice stores its data pointer with provenance, followed by the
--- remaining chunk count without provenance. The zip also has unused space.
-abbrev slotBytes (id : Nat) (off n : UInt64) :=
-  (encodeUInt .little 8 off.toNat).map (fun b => AllocByte.init b (some id)) ++
-    plain (encodeUInt .little 8 n.toNat)
 abbrev slot (k : SharedWindow) (off n : UInt64) : Allocation :=
   { allocId := 3, alignLog2 := 3, mutability := .mut,
     bytes := slotBytes 1 off n ++ slotBytes 2 (k.pos off) n ++ List.replicate 16 .uninit }
--- ScalarScramble uses the dedicated secret allocation.
-abbrev buffers (a k : Stripe) (rest : List Allocation) : MemoryState :=
-  { nextAllocId := 3 + rest.length, allocations := buffer 1 a :: buffer 2 k :: rest }
-abbrev windowBuffers (a : Stripe) (k : SharedWindow) (rest : List Allocation) : MemoryState :=
-  { nextAllocId := 3 + rest.length, allocations := buffer 1 a :: k.alloc 2 :: rest }
-abbrev start (a : Stripe) (k : SharedWindow) := windowBuffers a k []
 abbrev active (a : Stripe) (k : SharedWindow) (off n : UInt64) := windowBuffers a k [slot k off n]
 abbrev ptr (id : Nat) (off : UInt64) := Val.ptr (addr id off)
 abbrev z := Captured.ty_7

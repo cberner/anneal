@@ -6,8 +6,9 @@
 -- This file may not be copied, modified, or distributed except according to
 -- those terms.
 
-import StripeWindow
-import ScrambleSetup
+import ScrambleCommon
+import ScalarBindings
+import StripeCall
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
 open Anneal.MirWp.LeBytesBridge
@@ -16,12 +17,12 @@ namespace StripeProof.Scalar
 noncomputable section
 
 /-
-Follow the captured accumulate_stripe_generic (body 29) through the loop
+Follow the captured accumulate_stripe_generic through the loop
 entry and both get_u64 calls. The two feature flags u and v stay arbitrary
 because the scalar path uses no feature tests.
 -/
 
-abbrev p := prog 29
+abbrev p := prog stripeId
 
 section Values
 
@@ -485,7 +486,7 @@ section Entry
 
 -- Preserve the caller snapshot cm as the live memory m changes.
 abbrev st (cm : CallerMemory) (m : MemoryState) (b j : Nat) (l : List LocalSlot) :=
-  stateV2 (frameV2 29 b j l) cm m
+  stateV2 (frameV2 stripeId b j l) cm m
 
 abbrev tail : List LocalSlot :=
   [d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, un,
@@ -509,8 +510,8 @@ abbrev head (cm : CallerMemory) (a : Stripe) (x k : Input) (i : Nat) :=
 variable (u v : Bool) (a : Stripe) (x k : Input) (cm : CallerMemory)
 
 theorem localsStart :
-    initLocalsLoop Captured.body_29 [arg 1, x.window.ptr 2, k.window.ptr 3] 0
-      Captured.body_29.locals = start x k := rfl
+    initLocalsLoop stripeBody [arg 1, x.window.ptr 2, k.window.ptr 3] 0
+      stripeBody.locals = start x k := rfl
 
 theorem entry :
     entryMemoryWithCaller (windowMem a x.window k.window) = startMem a x k := by
@@ -522,10 +523,10 @@ theorem entry :
 theorem init :
     initStateV2 (p u v) (windowQuery a x.window k.window) =
       .ok (st (windowMem a x.window k.window) (startMem a x k) 0 0 (start x k)) := by
-  let ⟨hc, ha, hr, hd, _⟩ := validWindowQuery a x.window k.window (body := Captured.body_29) rfl
+  let ⟨hc, ha, hr, hd, _⟩ := validWindowQuery a x.window k.window (body := stripeBody) rfl
   rw [← entry, ← localsStart]
-  exact initStateV2_ok_of (p := prog 29 u v) (q := windowQuery a x.window k.window)
-    (body := Captured.body_29) rfl rfl hc rfl rfl rfl rfl rfl rfl rfl rfl ha hr hd
+  exact initStateV2_ok_of (p := prog stripeId u v) (q := windowQuery a x.window k.window)
+    (body := stripeBody) rfl rfl hc rfl rfl rfl rfl rfl rfl rfl rfl ha hr hd
 
 -- Specialize the private unsize proof in UnalignedTransfer to shared
 -- references. Only the source of the initial borrow may be mutable.
@@ -555,21 +556,21 @@ theorem borrow (b j src tmp out : Nat) (bb : BasicBlock) (srcMut : Mutability)
     (w : IntWidth) (n id off : Nat) (l1 l2 : List LocalSlot) {l : List LocalSlot}
     (hArr : refValidInMem m .shared (.array (.int w false) n) (.ptr (ptr id off)) = .ok ())
     (hSlice : refValidInMem m .shared (.slice (.int w false)) (view id off n) = .ok ())
-    (hbb : Trusted.MirSemantics.getElem? Captured.body_29.basicBlocks b = some bb)
+    (hbb : Trusted.MirSemantics.getElem? stripeBody.basicBlocks b = some bb)
     (hRef : Trusted.MirSemantics.getElem? bb.statements j =
       some (.assign ⟨tmp, []⟩ (.ref .shared ⟨src, [.deref]⟩)))
     (hCast : Trusted.MirSemantics.getElem? bb.statements (j + 1) =
       some (.assign ⟨out, []⟩ (.cast .unsize (mv tmp) (.ref .shared (.slice (.int w false))))))
-    (hSrc : Trusted.MirSemantics.getElem? Captured.body_29.locals src =
+    (hSrc : Trusted.MirSemantics.getElem? stripeBody.locals src =
       some (.ref srcMut (.array (.int w false) n)))
     (hSlot : Trusted.MirSemantics.getElem? l src = some (iv (.ptr (ptr id off))))
-    (hTmp : placeStaticTyV2 Captured.body_29.locals ⟨tmp, []⟩ =
+    (hTmp : placeStaticTyV2 stripeBody.locals ⟨tmp, []⟩ =
       some (.ref .shared (.array (.int w false) n)))
-    (hOut : placeStaticTyV2 Captured.body_29.locals ⟨out, []⟩ =
+    (hOut : placeStaticTyV2 stripeBody.locals ⟨out, []⟩ =
       some (.ref .shared (.slice (.int w false))))
     (hW : writePlaceDestV2 l m (.local tmp) (.ref .shared (.array (.int w false) n))
       (.ptr (ptr id off)) = .ok (l1, m))
-    (hOp : evalOperandToSlotV2 Captured.body_29.locals l1 m (mv tmp) =
+    (hOp : evalOperandToSlotV2 stripeBody.locals l1 m (mv tmp) =
       .ok (.ref .shared (.array (.int w false) n), some (.ptr (ptr id off)), l, m))
     (hW' : writePlaceDestV2 l m (.local out) (.ref .shared (.slice (.int w false)))
       (view id off n) = .ok (l2, m))
@@ -578,9 +579,9 @@ theorem borrow (b j src tmp out : Nat) (bb : BasicBlock) (srcMut : Mutability)
   have hMut : (Mutability.beq srcMut .shared && Mutability.beq .shared .mut) = false := by
     cases srcMut <;> rfl
   refine .step (s' := st cm m b (j + 1) l1) ?_ (.step ?_ (.refl _))
-  · exact evalStepV2_assign_local (body := Captured.body_29) rfl hbb hRef hTmp
+  · exact evalStepV2_assign_local (body := stripeBody) rfl hbb hRef hTmp
       (evalRvalueV2_ref_deref_ok hSrc hSlot hMut hArr) hW
-  · exact evalStepV2_assign_local (body := Captured.body_29) rfl hbb hCast hOut
+  · exact evalStepV2_assign_local (body := stripeBody) rfl hbb hCast hOut
       (unsize (p := ptr id off) hLen hArr hSlice hOp) hW'
 
 theorem reach (u v : Bool) (cm : CallerMemory) :
@@ -590,7 +591,7 @@ theorem reach (u v : Bool) (cm : CallerMemory) :
   let R := iv (.range 0 8)
   refine runsToV2_trans (s2 := S 0 5 (L un un)) (advance_runs (n := 5) rfl) ?_
   refine runsToV2_trans (s2 := S 0 7 (L (iv (view 1 0 8)) un)) ?_ ?_
-  · exact borrow 0 5 1 8 7 Captured.body_29.basicBlocks[0] .mut .i64 8 1 0
+  · exact borrow 0 5 1 8 7 stripeBody.basicBlocks[0] .mut .i64 8 1 0
       (L un (iv (arg 1))) _ (refValid_shared_of_mut (ref_acc (s := a) rfl))
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   refine runsToV2_trans (s2 := S 2 0 (top x k R un d d d d d d d d)) (advance_runs (n := 6) rfl) ?_
@@ -621,11 +622,11 @@ abbrev kSlots (x k : Input) (i : Nat) (z : W) (s24 s25 s26 s27 : LocalSlot) :=
 
 abbrev loadX (x k : Input) (cm : CallerMemory) (m : MemoryState) (i b j : Nat)
     (l : List LocalSlot) :=
-  loader 18 8 (frameV2 29 6 10 (xSlots x k i un un d un)) cm m b j l
+  loader 18 8 (frameV2 stripeId 6 10 (xSlots x k i un un d un)) cm m b j l
 
 abbrev loadK (x k : Input) (cm : CallerMemory) (m : MemoryState) (i : Nat) (z : W) (b j : Nat)
     (l : List LocalSlot) :=
-  loader 24 9 (frameV2 29 8 13 (kSlots x k i z un un d un)) cm m b j l
+  loader 24 9 (frameV2 stripeId 8 13 (kSlots x k i z un un d un)) cm m b j l
 
 variable (u v : Bool) (a : Stripe) (x k : Input) (cm : CallerMemory)
 
@@ -633,11 +634,11 @@ theorem returnX (m : MemoryState) (i : Nat) (z : W) :
     evalStepV2 (p u v) (loadX x k cm m i 6 2 (loadResult x.window 2 i z)) =
       .step (st cm m 8 0 (xSlots x k i (slot z) un d un)) := by
   exact evalStepV2_return_call_ok
-    (body := Captured.body_4) (callerBody := Captured.body_29)
+    (body := Captured.body_4) (callerBody := stripeBody)
     (bb := Captured.body_4.basicBlocks[6])
-    (callerBb := Captured.body_29.basicBlocks[6])
+    (callerBb := stripeBody.basicBlocks[6])
     (f := callFrameV2 4 6 2 (loadResult x.window 2 i z) (some ⟨18, []⟩) (some 8))
-    (caller := frameV2 29 6 10 (xSlots x k i un un d un))
+    (caller := frameV2 stripeId 6 10 (xSlots x k i un un d un))
     (retTy := U) (retVal := word z) (m1 := m)
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (writePlaceV2_immediate_ok (checked z) rfl rfl)
@@ -646,11 +647,11 @@ theorem returnK (m : MemoryState) (i : Nat) (z y : W) :
     evalStepV2 (p u v) (loadK x k cm m i z 6 2 (loadResult k.window 3 i y)) =
       .step (st cm m 9 0 (kSlots x k i z (slot y) un d un)) := by
   exact evalStepV2_return_call_ok
-    (body := Captured.body_4) (callerBody := Captured.body_29)
+    (body := Captured.body_4) (callerBody := stripeBody)
     (bb := Captured.body_4.basicBlocks[6])
-    (callerBb := Captured.body_29.basicBlocks[8])
+    (callerBb := stripeBody.basicBlocks[8])
     (f := callFrameV2 4 6 2 (loadResult k.window 3 i y) (some ⟨24, []⟩) (some 9))
-    (caller := frameV2 29 8 13 (kSlots x k i z un un d un))
+    (caller := frameV2 stripeId 8 13 (kSlots x k i z un un d un))
     (retTy := U) (retVal := word y) (m1 := m)
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (writePlaceV2_immediate_ok (checked y) rfl rfl)
@@ -712,18 +713,18 @@ theorem getWord {entryId : DefId} {m : MemoryState} {id i : Nat} (src : Input)
 theorem copyScalar {m : MemoryState} {b j : Nat}
     {l l' : List LocalSlot} (bb : BasicBlock) (src dst : Nat) {ty : MirTy} {z : Val}
     (hc : checkValV2 z ty = true)
-    (hbb : Trusted.MirSemantics.getElem? Captured.body_29.basicBlocks b = some bb)
+    (hbb : Trusted.MirSemantics.getElem? stripeBody.basicBlocks b = some bb)
     (hs : Trusted.MirSemantics.getElem? bb.statements j =
       some (.assign ⟨dst, []⟩ (.use (.copy ⟨src, []⟩))))
-    (ht : placeStaticTyV2 Captured.body_29.locals ⟨dst, []⟩ = some ty)
-    (hr : evalRvalueV2 Captured.body_29.locals l m ty (.use (.copy ⟨src, []⟩))
-      Captured.body_29.vtables = .ok (z, l, m))
+    (ht : placeStaticTyV2 stripeBody.locals ⟨dst, []⟩ = some ty)
+    (hr : evalRvalueV2 stripeBody.locals l m ty (.use (.copy ⟨src, []⟩))
+      stripeBody.vtables = .ok (z, l, m))
     (hd : Trusted.MirSemantics.getElem? l dst = some un)
     (hw : Trusted.MirSemantics.setElem? l dst (iv z) = some l')
-    (haz : checkAssignCopyHazardV2 Captured.body_29.locals l m (.local dst) ty
+    (haz : checkAssignCopyHazardV2 stripeBody.locals l m (.local dst) ty
       (.use (.copy ⟨src, []⟩)) = .ok () := by rfl) :
     evalStepV2 (p u v) (st cm m b j l) = .step (st cm m b (j + 1) l') := by
-  exact evalStepV2_assign_local (body := Captured.body_29) rfl hbb hs ht hr
+  exact evalStepV2_assign_local (body := stripeBody) rfl hbb hs ht hr
     (writePlaceDestV2_immediate_ok hc hd hw) haz
 
 theorem saveX (m : MemoryState) (i : Nat) (z : W) :
@@ -733,7 +734,7 @@ theorem saveX (m : MemoryState) (i : Nat) (z : W) :
     base x k i ++ [slot z, d, d, d, un, s23, d, d, d, d] ++ after27
   refine runsToV2_trans (s2 := st cm m 8 4 (L un)) (advance_runs (n := 4) rfl) ?_
   exact .step (s' := st cm m 8 5 (L (slot z)))
-    (copyScalar u v cm Captured.body_29.basicBlocks[8] 18 23 (checked z) rfl rfl rfl rfl rfl rfl)
+    (copyScalar u v cm stripeBody.basicBlocks[8] 18 23 (checked z) rfl rfl rfl rfl rfl rfl)
     (advance_runs (n := 3) rfl)
 
 abbrev atXor (cm : CallerMemory) (a : Stripe) (x k : Input) (i : Nat) :=
@@ -748,23 +749,23 @@ theorem reads (i : Nat) (hi : i < 8) (h : Ready u v cm a x k i)
   have fk := fullValid k.window (m := m) (id := 3) rfl
   refine runsToV2_trans (advance_runs h.poll) ?_
   refine runsToV2_trans (s2 := st cm m 6 7 (xSlots x k i un (iv (full x.window 2)) un d)) ?_ ?_
-  · exact borrow 6 5 2 20 19 Captured.body_29.basicBlocks[6] .shared .i8 64 2 x.window.start
+  · exact borrow 6 5 2 20 19 stripeBody.basicBlocks[6] .shared .i8 64 2 x.window.start
       (xSlots x k i un un (iv (x.window.ptr 2)) d) _ (x.window.valid 2 rfl)
       fx rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   refine runsToV2_trans (advance_runs h.callX) ?_
   refine .step (evalStepV2_call_ok_imm rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     rfl rfl rfl (args_pair rfl check) (refs_head fx rfl) rfl rfl rfl rfl rfl) ?_
-  refine runsToV2_trans (getWord u v (entryId := 29) (id := 2) x rfl hi) ?_
+  refine runsToV2_trans (getWord u v (entryId := stripeId) (id := 2) x rfl hi) ?_
   refine .step (returnX u v x k cm m i z) ?_
   refine runsToV2_trans (saveX u v x k cm m i z) ?_
   refine runsToV2_trans (s2 := st cm m 8 10 (kSlots x k i z un (iv (full k.window 3)) un d)) ?_ ?_
-  · exact borrow 8 8 3 26 25 Captured.body_29.basicBlocks[8] .shared .i8 64 3 k.window.start
+  · exact borrow 8 8 3 26 25 stripeBody.basicBlocks[8] .shared .i8 64 3 k.window.start
       (kSlots x k i z un un (iv (k.window.ptr 3)) d) _ (k.window.valid 3 rfl)
       fk rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   refine runsToV2_trans (advance_runs h.callK) ?_
   refine .step (evalStepV2_call_ok_imm rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     rfl rfl rfl (args_pair rfl check) (refs_head fk rfl) rfl rfl rfl rfl rfl) ?_
-  exact runsToV2_trans (getWord u v (entryId := 29) (id := 3) k rfl hi)
+  exact runsToV2_trans (getWord u v (entryId := stripeId) (id := 3) k rfl hi)
     (.step (returnK u v x k cm m i z (k.get i)) (.refl _))
 
 end ReadInputs

@@ -18,17 +18,6 @@ noncomputable section
 set_option maxRecDepth 8192
 set_option maxHeartbeats 600000
 
-theorem noProv (bs : List UInt8) : maxByteProvAllocId (plain bs) = 0 := by
-  induction bs with
-  | nil => rfl
-  | cons _ _ h => exact h
-
-theorem initial (a : Stripe) (k : SharedWindow) : entryMemoryWithCaller (scrambleMem a k) = start a k := by
-  dsimp only [entryMemoryWithCaller, scrambleMem, maxAllocAndProvId,
-    maxAllocBytesProvId, SharedWindow.alloc]
-  rw [noProv]
-  rfl
-
 -- Both [u64; 4] and [u8; 32] chunks occupy exactly 32 initialized bytes.
 -- Decode each array independently of the values of those bytes.
 private theorem validate (w : IntWidth) (len : Nat) (bs : List UInt8)

@@ -1,0 +1,75 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import StripeTransfer
+import StripeShared
+import Anneal.LoopInvV2.Slice
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned Anneal.InitLemmas Anneal.LoopInvV2.Slice
+
+namespace StripeProof.Scramble
+noncomputable section
+
+-- Each slice stores its data pointer with provenance, followed by the
+-- remaining chunk count without provenance. The zip also has unused space.
+abbrev slotBytes (id : Nat) (off n : UInt64) :=
+  (encodeUInt .little 8 off.toNat).map (fun b => AllocByte.init b (some id)) ++
+    plain (encodeUInt .little 8 n.toNat)
+
+-- ScalarScramble uses the dedicated secret allocation.
+abbrev buffers (a k : Stripe) (rest : List Allocation) : MemoryState :=
+  { nextAllocId := 3 + rest.length, allocations := buffer 1 a :: buffer 2 k :: rest }
+abbrev windowBuffers (a : Stripe) (k : SharedWindow) (rest : List Allocation) : MemoryState :=
+  { nextAllocId := 3 + rest.length, allocations := buffer 1 a :: k.alloc 2 :: rest }
+abbrev start (a : Stripe) (k : SharedWindow) := windowBuffers a k []
+
+theorem noProv (bs : List UInt8) : maxByteProvAllocId (plain bs) = 0 := by
+  induction bs with
+  | nil => rfl
+  | cons _ _ h => exact h
+
+theorem initial (a : Stripe) (k : SharedWindow) : entryMemoryWithCaller (scrambleMem a k) = start a k := by
+  dsimp only [entryMemoryWithCaller, scrambleMem, maxAllocAndProvId,
+    maxAllocBytesProvId, SharedWindow.alloc]
+  rw [noProv]
+  rfl
+
+theorem retag {ty : MirTy} {tys : List MirTy} {v : Val} {vts : List VTableDesc}
+    {m : MemoryState} {op : Operand} {l l' : List LocalSlot}
+    (h : refsValidInMem m ty v = true)
+    (rd : evalOperandToSlotV2 tys l m op = .ok (ty, some v, l', m))
+    (noDyn : tyHasDynV2 ty = false := by rfl) :
+    evalRvalueV2 tys l m ty (.useRetag op) vts = .ok (v, l', m) := by
+  dsimp only [evalRvalueV2]
+  rw [rd]
+  dsimp only
+  rw [mirTy_beq_refl, noDyn, h]
+  rfl
+
+/-- Advance within a shared window, including a one-past pointer for
+the empty suffix. The original allocation and provenance stay intact. -/
+theorem advance {m : MemoryState} {id : Nat} (k : SharedWindow)
+    (find : findAllocation id m.allocations = some (k.alloc id))
+    (off : UInt64) (size n : Nat) (bound : off.toNat + n * size ≤ 64) :
+    ptrAddInMem m size (addr id (k.pos off)) n =
+      .ok (addr id (UInt64.ofNat (k.start + (off.toNat + n * size)))) := by
+  have inside := k.within id bound
+  have small : Nat.blt (n * size) isizeMaxBytes = true :=
+    (nat_blt_iff _ _).mpr
+      (Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_left _ _) bound) (by decide))
+  dsimp only [ptrAddInMem, addr]
+  rw [small, find]
+  dsimp only
+  unfold isInBounds at inside
+  rw [inside, SharedWindow.pos,
+    k.exactOffset (Nat.le_trans (Nat.le_add_right _ _) bound), Nat.add_assoc]
+  rfl
+
+end
+end StripeProof.Scramble

@@ -8,6 +8,8 @@
 
 import NeonAcc
 import NeonScramble
+import GenericScramble
+import ScalarProof
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
 open Anneal.MirWp.Unaligned
@@ -198,6 +200,26 @@ theorem windows (a : Stripe) (x k : SharedWindow) :
       ⟨.unit, windowMem (accumulateStripe a data key) x k⟩ :=
   ⟨validScrambleWindowQuery a k rfl, Scramble.window a _ k.model,
     validWindowQuery a x k rfl, Acc.window a _ _ x.model k.model⟩
+
+/-- Compare both pairs in the very same AArch64 capture. The complete
+returned memories coincide, including all bytes outside the two windows. -/
+theorem equivalent (a : Stripe) (x k : SharedWindow) :
+    let run := entryProgForBody Captured.program
+    ValidEntryArgsV2 Captured.body_11 (scrambleWindowQuery a k) ∧
+    ValidEntryArgsV2 Captured.body_12 (scrambleWindowQuery a k) ∧
+    EquivalentAtV2 (run 11) (run 12) (scrambleWindowQuery a k) ∧
+    ValidEntryArgsV2 Captured.body_19 (windowQuery a x k) ∧
+    ValidEntryArgsV2 Captured.body_20 (windowQuery a x k) ∧
+    EquivalentAtV2 (run 19) (run 20) (windowQuery a x k) := by
+  obtain ⟨hs, scramble, ha, acc⟩ := windows a x k
+  exact ⟨hs, validScrambleWindowQuery a k rfl,
+    ⟨_, scramble, GenericScramble.window false false a k⟩,
+    ha, validWindowQuery a x k rfl,
+    ⟨_, acc, scalar_window false false a x k⟩⟩
+
+/-- info: 'StripeProof.Neon.equivalent' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms equivalent
 
 /-- info: 'StripeProof.Neon.kernels' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in

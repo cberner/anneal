@@ -1784,6 +1784,23 @@ impl Checker {
         }
     }
 
+    /// Return the `-j<n>` flag for launching the inspector in `mode`.
+    ///
+    /// The repository modes spread per-module and per-declaration checks over
+    /// Lean's task pool, which this flag sizes. At most four pool threads and
+    /// the main thread share the memory limit of the process. The other modes
+    /// start no tasks and keep a pool of one. The size of the pool never
+    /// changes which checks run.
+    fn inspector_threads_flag(mode: &str) -> String {
+        let threads = match mode {
+            "preflight" | "audit" | "correspondence-preflight" | "correspondence-audit" => {
+                crate::toolchain::bounded_compile_workers(4, 4)
+            }
+            _ => 1,
+        };
+        format!("-j{threads}")
+    }
+
     /// Return the canonicalized bundle or repository root directory.
     #[doc(hidden)]
     pub fn root(&self) -> &Path {
@@ -5070,7 +5087,7 @@ impl Checker {
 
         let mem_limit = format!("-M{}", self.effective_lean_memory_limit_mb(Some(mode)));
         let args = vec![
-            "-j1".to_string(),
+            Self::inspector_threads_flag(mode),
             mem_limit,
             "--run".to_string(),
             mapper.map_str(&in_entry)?,
@@ -5159,7 +5176,7 @@ impl Checker {
 
         let mem_limit = format!("-M{}", self.effective_lean_memory_limit_mb(Some(mode)));
         let args = vec![
-            "-j1".to_string(),
+            Self::inspector_threads_flag(mode),
             mem_limit,
             "--run".to_string(),
             entry.to_string_lossy().into_owned(),
@@ -7001,6 +7018,17 @@ mod process_tests {
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("audit")), 12288);
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("resolve-imports")), 12288);
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("correspondence-audit")), 12288);
+    }
+
+    #[test]
+    fn only_repository_inspector_modes_get_a_task_pool() {
+        let pool = format!("-j{}", crate::toolchain::bounded_compile_workers(4, 4));
+        for mode in ["preflight", "audit", "correspondence-preflight", "correspondence-audit"] {
+            assert_eq!(Checker::inspector_threads_flag(mode), pool, "{mode}");
+        }
+        for mode in ["headers", "resolve-imports", "target-audit", "target-session"] {
+            assert_eq!(Checker::inspector_threads_flag(mode), "-j1", "{mode}");
+        }
     }
 
     #[test]

@@ -1309,7 +1309,7 @@ def preflightCorrespondence (j : Json) (sysrootStr : String)
   let scopedNamespaces ← collectScopedExtensionNamespaces env
   let scopedPrefixes := collectScopedNamespacePrefixes scopedNamespaces
   let inspected ←
-    sources.mapM fun (n, p) =>
+    parallelMapM sources fun (n, p) =>
       inspectSource scopedNamespaces scopedPrefixes env n.toName p
   checkPreflightTierImports inspected foundationSet baseTiers reservedModules
   return Json.mkObj [("headers", .arr (inspected.map InspectedSource.renderJson))]

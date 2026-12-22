@@ -414,6 +414,18 @@ def artifacts (j : Json) : IO (NameMap ImportArtifacts) := do
     return acc.insert modName
       (.ofArrays (parts.map (·.map System.FilePath.mk)))
 
+/-- Apply `f` to every element of `xs` on Lean's task pool, which `lean -j<n>`
+sizes, and return the results in input order.
+
+Every task finishes before this returns or throws. When several elements fail,
+this throws the error of the first one in input order, like `xs.mapM f`. The
+tasks share the memory limit of the process (`lean -M`). Exceeding it ends the
+process, and then no element's error is reported. -/
+def parallelMapM (xs : Array α) (f : α → IO β) : IO (Array β) := do
+  let tasks ← xs.mapM fun x => IO.asTask (f x)
+  let results ← tasks.mapM fun task => IO.wait task
+  results.mapM ofExcept
+
 /-- Serialize the compiled module header import DAG of `env` as JSON. -/
 def graph (env : Environment) : Json :=
   Json.mkObj <|

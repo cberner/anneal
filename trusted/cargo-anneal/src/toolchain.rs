@@ -1666,7 +1666,8 @@ pub fn default_compile_workers(cap: usize) -> usize {
 
 /// Like [`default_compile_workers`], but also enforces an upper `hard_cap`
 /// that `ANNEAL_COMPILE_WORKERS` cannot exceed (used for arena-backed
-/// standalone NDJSON kernels with fixed address-space budgets).
+/// standalone NDJSON kernels with fixed address-space budgets, and for the
+/// threads of one inspector process, which share its memory limit).
 pub(crate) fn bounded_compile_workers(cap: usize, hard_cap: usize) -> usize {
     compile_workers_with_limits(cap, Some(hard_cap))
 }

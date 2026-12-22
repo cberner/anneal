@@ -274,7 +274,7 @@ def run (j : Json) : IO Json := do
     -- Set only by Pass 1 (see `localSemireducibleAllowlist`).
     let allowLocalSemireducible ← field (α := Bool) j "allowLocalSemireducible"
     let inspected ←
-      sources.mapM fun (n, p) =>
+      parallelMapM sources fun (n, p) =>
         inspectSource scopedNamespaces scopedPrefixes env n.toName p
           (allowLocalSemireducible := allowLocalSemireducible)
     checkPreflightTierImports inspected foundationSet baseTiers reservedModules

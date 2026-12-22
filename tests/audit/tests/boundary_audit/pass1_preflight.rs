@@ -833,6 +833,67 @@ fn preflight_rejects_pure_signature_io_debug_dynlib_and_system_uv() {
     }
 }
 
+/// Preflight skips an identifier that its lexical context already accepted
+/// (`AcceptedIdents`) and inspects sources in parallel. Neither may change what
+/// it rejects or which source it reports.
+#[test]
+fn preflight_rejects_names_accepted_elsewhere_and_reports_the_first_source() {
+    let fix = TempFixture::new(None);
+    let mut checker = fix.checker();
+    checker.tool_admission().unwrap();
+    let mut reject = |sources: &[(&str, String)]| {
+        let sources = sources
+            .iter()
+            .map(|(module, text)| {
+                let path = checker.stage().join(format!("{module}.lean"));
+                fs::write(&path, text).unwrap();
+                (module.to_string(), path)
+            })
+            .collect();
+        let err = checker
+            .inspect(InspectorRequest::Preflight {
+                sources,
+                base_trusted_sources: Vec::new(),
+                allow_local_semireducible: false,
+            })
+            .unwrap_err();
+        assert_eq!(err.code, 1, "{err}");
+        err.message
+    };
+
+    // Each source first uses a name where preflight accepts it, then where it
+    // must reject the same name.
+    let cases = [
+        ("UV.Loop.mk", "def f := UV.Loop.mk\nopen Std.Internal\ndef g := UV.Loop.mk\n"),
+        (
+            "UV.Loop.mk",
+            "def f := UV.Loop.mk\nnamespace Std.Internal\ndef g := UV.Loop.mk\nend Std.Internal\n",
+        ),
+        ("UV.Loop.mk", "def f := UV.Loop.mk\nopen Std.Internal in\ndef g := UV.Loop.mk\n"),
+        (
+            "UV.Loop.mk",
+            "mutual\ndef f := UV.Loop.mk\nopen Std.Internal\ndef g := UV.Loop.mk\nend\n",
+        ),
+        ("panic", "def f (x : Nat) : Nat := (x).panic\ndef g : Nat := panic \"\"\n"),
+    ];
+    let theory_header = "prelude\nimport Init.NotationExtra\n";
+    for (name, body) in cases {
+        for (module, header) in [("Trusted", HEADER), ("Anneal", theory_header)] {
+            let message = reject(&[(module, format!("{header}{body}"))]);
+            let expected = format!("disallowed reference {name}");
+            assert!(message.contains(&expected), "{module}: {body}: {message}");
+        }
+    }
+
+    // `Anneal.Second` fails long before `Anneal.First`.
+    let slow_prefix: String = (0..500).map(|i| format!("def f{i} : Nat := {i}\n")).collect();
+    let message = reject(&[
+        ("Anneal.First", format!("{theory_header}{slow_prefix}def g : Nat := panic \"\"\n")),
+        ("Anneal.Second", format!("{theory_header}open Std.Internal in\ndef f := UV.Loop.mk\n")),
+    ]);
+    assert!(message.contains("disallowed reference panic"), "{message}");
+}
+
 /// Pass-1 `"audit"` admits sibling modules independently realizing the same
 /// equation theorem (`sameRealizedThmHeader`) and computable well-founded
 /// recursive definitions (`wfStep._unsafe_rec` paired with safe `wfStep`),

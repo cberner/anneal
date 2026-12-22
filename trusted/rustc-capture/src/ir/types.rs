@@ -480,7 +480,13 @@ pub struct StructTy {
     /// retaining the pre-hash key lets [`check_synthetic_struct_ids`] reject
     /// 32-bit digest collisions even between distinct synthetic structs that
     /// share a layout and field list.
-    #[serde(skip)]
+    // Preserve the same reserved cursor distinction as the high bit in
+    // the emitted Lean layout ID. Keep the internal nominal key private.
+    #[serde(
+        rename = "slice_iterator",
+        skip_serializing_if = "not_slice_iterator",
+        serialize_with = "serialize_iterator_marker"
+    )]
     pub(super) synthetic: Option<String>,
     /// The key of the generic crate-local struct definition that this
     /// synthetic struct instantiates ([`StructTy::with_instance_def`]), which
@@ -488,6 +494,17 @@ pub struct StructTy {
     /// printed path are refused.
     #[serde(skip)]
     pub(super) instance_def: Option<u32>,
+}
+
+fn not_slice_iterator(key: &Option<String>) -> bool {
+    !key.as_deref().is_some_and(|k| k.starts_with("anneal:iterator:"))
+}
+
+fn serialize_iterator_marker<S: serde::Serializer>(
+    key: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(!not_slice_iterator(key))
 }
 
 impl StructTy {
@@ -1871,13 +1888,7 @@ impl Ty {
 
     pub(crate) fn slice_iterator_fields(&self) -> Option<&[Ty]> {
         match self {
-            Self::Struct(s)
-                if s.synthetic
-                    .as_deref()
-                    .is_some_and(|key| key.starts_with("anneal:iterator:")) =>
-            {
-                Some(s.fields())
-            }
+            Self::Struct(s) if !not_slice_iterator(&s.synthetic) => Some(s.fields()),
             _ => None,
         }
     }

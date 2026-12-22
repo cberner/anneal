@@ -313,7 +313,7 @@ fn cli_list_eval_typed_prefixes_option_val_and_ambiguous_body_edges() {
 fn cli_probe_invalid_cases_extra_pos_and_find_panic_unsupported_exit_3() {
     let dir = ScopedDir::new("probe");
     let prog_path = dir.path().join("arr_param.json");
-    let arr_ty = Ty::Array { elem: Box::new(U8_TY), len: 2 };
+    let arr_ty = Ty::Array { elem: Box::new(Ty::Bool), len: 2 };
     let prog = v2_prog(vec![Body {
         arg_count: 1,
         is_unsafe: false,
@@ -334,7 +334,7 @@ fn cli_probe_invalid_cases_extra_pos_and_find_panic_unsupported_exit_3() {
     assert!(err_pos.contains("unexpected positional argument 'extra_pos'"), "stderr={err_pos}");
 
     // `--find-panic` must exit 3 (incomplete) when `validate_body_entry`
-    // rejects an unsupported local/parameter type (`Ty::Array`), reporting
+    // rejects an unsupported local/parameter type (`[bool; 2]`), reporting
     // `unsupported=1` (with `unsupported_param_shape=false`).
     let (c_fp, out_fp, err_fp) = run_cli(&["--find-panic", p, "--profile-v2", "--cases", "4"]);
     assert_eq!(c_fp, Some(3), "stdout={out_fp} stderr={err_fp}");

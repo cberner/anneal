@@ -1270,10 +1270,134 @@ fn strict_profile_v1_rejections_and_semantic_edge_precedence() {
 }
 
 #[test]
-fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
+fn profile_v2_nested_calls_preserve_slice_memory_and_frame_locations() {
+    let slice = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(U8_TY) }),
+    };
+    let arg = Operand::Move { local: 1, projection: vec![] };
+    let forward = |callee| Terminator::Call {
+        callee,
+        args: vec![arg.clone()],
+        dst_local: 0,
+        dst_projection: vec![],
+        target: Some(1),
+        unwind: UnwindAction::Continue,
+    };
+    let body = |name: &str, terminator| Body {
+        arg_count: 1,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys: vec![USIZE_TY, slice.clone()],
+        identity: name.into(),
+        blocks: vec![
+            Block { statements: vec![], terminator, cleanup: false },
+            Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+        ],
+    };
+    let len = Terminator::CoreCall {
+        op: CoreCallOp::SliceLen,
+        args: vec![arg.clone()],
+        dst: Place { local: 0, projection: vec![] },
+        target: Some(1),
+        unwind: UnwindAction::Continue,
+    };
+    let mut program = single_unit_program(vec![
+        body("outer", forward(1)),
+        body("inner", forward(2)),
+        body("length", len),
+    ]);
+    program.mir_profile_version = 2;
+    let mem = CallerMemory { allocations: vec![caller_alloc(1, Mutability::Shared, b"abcd")] };
+    let ptr = PtrVal { alloc_id: Some(1), offset_bytes: 1, width: IntWidth::Isize };
+    let run = |program: &Program| {
+        eval_body_with_caller_mem(
+            program,
+            0,
+            &[Val::slice_ptr(ptr, 3)],
+            mem.clone(),
+            32,
+            &EvalConfig::profile_v2(TargetEndian::Little),
+        )
+    };
+    let trace = run(&program);
+    assert_eq!(
+        trace.outcome,
+        Outcome::Returned(TerminalOut::Returned {
+            ret: Val::usize_val(3),
+            caller_mem: mem.clone()
+        })
+    );
+    assert_eq!(trace.events.iter().map(|e| e.def_id).collect::<Vec<_>>(), [0, 1, 2, 2, 1, 0]);
+    // A fault in a nested frame must reach the root, without writing
+    // the caller's destination or treating the fault as a return.
+    program.bodies[2].blocks[0].terminator = Terminator::Unreachable;
+    let fault = run(&program);
+    assert_fault(&fault, FaultKind::Undefined);
+    assert_eq!(fault.events.last().unwrap().def_id, 2);
+    program.bodies[1].blocks[0].terminator = forward(0);
+    assert_fault(&run(&program), FaultKind::Unsupported);
+}
+
+fn assert_undefined_class(trace: &StepTrace, class: UbClass) {
+    assert_fault(trace, FaultKind::Undefined);
+    let Outcome::Fault(fault) = &trace.outcome else { unreachable!() };
+    assert_eq!(fault.ub_class, Some(class));
+}
+
+#[test]
+fn profile_v2_index_immediate_array_tracks_initialization() {
+    let array = Ty::Array { elem: Box::new(U8_TY), len: 1 };
+    let mut program = single_unit_program(vec![Body {
+        arg_count: 1,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys: vec![U8_TY, USIZE_TY, array.clone(), array],
+        blocks: vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                projection: vec![],
+                value: Rvalue::Use {
+                    with_retag: false,
+                    operand: Operand::Copy {
+                        local: 2,
+                        projection: vec![ProjectionElem::Index { local: 1 }],
+                    },
+                },
+            }],
+            terminator: Terminator::Ret,
+            cleanup: false,
+        }],
+        identity: "test::index".into(),
+    }]);
+    program.mir_profile_version = 2;
+    let config = EvalConfig::profile_v2(TargetEndian::Little);
+    let run =
+        |program: &Program, args: &[Val]| eval_body_with_config(program, 0, args, 16, &config);
+    assert_undefined_class(&run(&program, &[Val::usize_val(0)]), UbClass::UninitLocalRead);
+
+    program.bodies[0].arg_count = 2;
+    let args = [Val::usize_val(0), Val::Array(vec![Val::u8(7)])];
+    assert_returned(&run(&program, &args), Val::u8(7));
+    program.bodies[0].blocks[0].statements.insert(
+        0,
+        Statement::Assign {
+            local: 3,
+            projection: vec![],
+            value: Rvalue::Use {
+                with_retag: false,
+                operand: Operand::Move { local: 2, projection: vec![] },
+            },
+        },
+    );
+    assert_undefined_class(&run(&program, &args), UbClass::MoveDeinitLocalRead);
+}
+
+#[test]
+fn profile_v2_direct_calls_sysroot_calls_and_panicking_assert() {
     let v2_cfg = EvalConfig::profile_v2(TargetEndian::Little);
 
-    // 1. Profile v2 refuses `Terminator::Call` (`Unsupported`).
+    // 1. A safe direct call resumes at the caller continuation.
     let prog_call = Program {
         scope: Scope::Crate,
         entry_def_id: 0,
@@ -1319,9 +1443,48 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
     };
-    assert_fault(&eval_body_with_config(&prog_call, 0, &[], 32, &v2_cfg), FaultKind::Unsupported);
+    let trace = eval_body_with_config(&prog_call, 0, &[], 32, &v2_cfg);
+    assert_returned(&trace, Val::Unit);
+    assert_eq!(trace.steps_executed, 3);
+    let mut unsafe_call = prog_call.clone();
+    unsafe_call.bodies[1].is_unsafe = true;
+    assert_fault(&eval_body_with_config(&unsafe_call, 0, &[], 32, &v2_cfg), FaultKind::Unsupported);
+    let mut cleanup = prog_call.clone();
+    let Terminator::Call { unwind, .. } = &mut cleanup.bodies[0].blocks[0].terminator else {
+        unreachable!()
+    };
+    *unwind = UnwindAction::Cleanup { block: 1 };
+    assert_fault(&eval_body_with_config(&cleanup, 0, &[], 32, &v2_cfg), FaultKind::Unsupported);
 
-    // 2. Profile v2 refuses `Terminator::SysrootCall` (`Unsupported`).
+    let mut dead = prog_call;
+    dead.bodies[0].local_tys.extend([Ty::Unit, U8_TY]);
+    dead.bodies[0].blocks[1].statements.push(Statement::StorageLive { local: 1 });
+    let Terminator::Call { dst_local, .. } = &mut dead.bodies[0].blocks[0].terminator else {
+        unreachable!()
+    };
+    *dst_local = 1;
+    let run = |program: &Program| eval_body_with_config(program, 0, &[], 32, &v2_cfg);
+    assert_undefined_class(&run(&dead), UbClass::DeadLocalAccess);
+
+    dead.bodies[1].arg_count = 1;
+    dead.bodies[1].local_tys.push(U8_TY);
+    let Terminator::Call { args, .. } = &mut dead.bodies[0].blocks[0].terminator else {
+        unreachable!()
+    };
+    args.push(Operand::Copy { local: 2, projection: vec![] });
+    assert_undefined_class(&run(&dead), UbClass::UninitLocalRead);
+
+    // Indirect destinations are refused before argument evaluation.
+    let mut machine = anneal_mir_eval::MachineState::init(&dead, 0, &[], &v2_cfg).unwrap();
+    machine.frames[0].locals[1] = anneal_mir_eval::LocalSlot::Indirect {
+        place: anneal_mir_eval::MemPlace { alloc_id: 1, offset: 0 },
+    };
+    assert!(matches!(
+        machine.step(&dead, &v2_cfg),
+        anneal_mir_eval::StepOutcome::Fault(FaultDetail { kind: FaultKind::Unsupported, .. })
+    ));
+
+    // 2. A numeric call takes one step, followed by the return.
     let prog_sysroot = Program {
         scope: Scope::Crate,
         entry_def_id: 0,
@@ -1359,10 +1522,31 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
     };
-    assert_fault(
-        &eval_body_with_config(&prog_sysroot, 0, &[], 32, &v2_cfg),
-        FaultKind::Unsupported,
-    );
+    for (kind, expected) in [
+        (SysrootNumKind::WrappingAdd, Some(3)),
+        (SysrootNumKind::WrappingSub, Some(255)),
+        (SysrootNumKind::WrappingMul, Some(2)),
+        (SysrootNumKind::UncheckedAdd, Some(3)),
+        (SysrootNumKind::UncheckedSub, None),
+        (SysrootNumKind::UncheckedMul, Some(2)),
+    ] {
+        let mut program = prog_sysroot.clone();
+        let Terminator::SysrootCall { op, .. } = &mut program.bodies[0].blocks[0].terminator else {
+            unreachable!()
+        };
+        op.kind = kind;
+        if let Some(n) = expected {
+            let trace = eval_body_with_config(&program, 0, &[], 2, &v2_cfg);
+            assert_returned(&trace, Val::u8(n));
+            assert_eq!(trace.steps_executed, 2);
+            assert_eq!(trace.events[1].block_idx, 1);
+        } else {
+            // The unchecked underflow faults at the call terminator.
+            let trace = eval_body_with_config(&program, 0, &[], 1, &v2_cfg);
+            assert_fault(&trace, FaultKind::Undefined);
+            assert_eq!(trace.steps_executed, 1);
+        }
+    }
 
     // 3. Profile v2 `Assert`: passing advances to `target`; failed asserts
     //    (including `NullPtrDeref`/`MisalignedPtrDeref`, `BoundsCheck`, and
@@ -4949,19 +5133,19 @@ fn real_capture_schema5_rvalue_drift_fixture_parses_and_evaluates() {
         assert_returned(&trace, Val::Scalar(ScalarVal::new(IntWidth::I32, true, expected)));
     }
 
-    // The other bodies have array or array-reference locals, which are
-    // outside the Profile v2 local fragment, so they fail closed at entry
-    // validation before any step runs; the new shapes in them are never
-    // evaluated here. `unmodeled_schema5_shapes_fail_closed_during_evaluation`
-    // reaches each new arm directly.
-    for (body_id, body) in bodies.iter().enumerate().skip(1) {
-        let err = validate_body_entry(body, &cfg).unwrap_err();
-        assert_eq!(err.kind, FaultKind::Unsupported, "body {body_id}");
-        assert_eq!(err.reason, "body contains unsupported local variable type", "body {body_id}");
+    // Array literals and repeats execute. Rodata cannot escape the root.
+    for body in &bodies[1..] {
+        validate_body_entry(body, &cfg).unwrap();
     }
-    let trace = eval_body_with_config(program, 2, &[Val::u8(7)], 64, &cfg);
-    assert_eq!(trace.steps_executed, 0);
+    let trace = eval_body_with_config(program, 7, &[], 64, &cfg);
     assert_fault(&trace, FaultKind::Unsupported);
+    assert!(matches!(&trace.outcome, Outcome::Fault(e) if e.reason.contains("rodata")));
+    let trace = eval_body_with_config(program, 1, &[Val::u8(1), Val::u8(2)], 64, &cfg);
+    assert_returned(&trace, Val::Array(vec![Val::u8(1), Val::u8(2)]));
+    let trace = eval_body_with_config(program, 2, &[Val::u8(7)], 64, &cfg);
+    assert_returned(&trace, Val::Array(vec![Val::u8(7); 4]));
+    let trace = eval_body_with_config(program, 5, &[Val::u32(0x04030201)], 64, &cfg);
+    assert_returned(&trace, Val::Array(vec![Val::u8(1), Val::u8(2), Val::u8(3), Val::u8(4)]));
 }
 
 /// One-block body `fn(u8) -> ret_ty` (local 1 is the `u8` argument) running
@@ -5295,7 +5479,7 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
             "ConstLit::RodataBytes",
             use_const(
                 Ty::Unit,
-                Ty::Array { elem: Box::new(U8_TY), len: 3 },
+                Ty::Array { elem: Box::new(Ty::Bool), len: 3 },
                 ConstLit::RodataBytes { bytes: rodata.clone() },
             ),
             CONST_LIT,
@@ -6429,6 +6613,26 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
         }],
     };
     let ro_ptr = PtrVal { alloc_id: Some(2), offset_bytes: 0, width: IntWidth::Isize };
+
+    // A nonempty slice of empty arrays covers zero bytes.
+    let mut zst = slice_len_prog.clone();
+    zst.bodies[0].local_tys[1] = Ty::Ref {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::Slice {
+            elem: Box::new(Ty::Array { elem: Box::new(u8_ty.clone()), len: 0 }),
+        }),
+    };
+    assert_returned(
+        &eval_body_with_caller_mem(
+            &zst,
+            0,
+            &[Val::SlicePtr { ptr: ro_ptr, len: 7 }],
+            ro_empty_cm.clone(),
+            16,
+            &cfg,
+        ),
+        Val::usize_val(7),
+    );
 
     assert_returned(
         &eval_body_with_caller_mem(
@@ -8130,5 +8334,172 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
     match eval_body_with_caller_mem(&sig_nested_prog, 0, &[ptr(1)], cm, 32, &cfg_v2).outcome {
         Outcome::Fault(f) => assert_eq!(f.kind, FaultKind::Unsupported, "{f:?}"),
         other => panic!("expected Unsupported on signature &&[u8], got {other:?}"),
+    }
+}
+
+fn eval_v2_assignments(local_tys: Vec<Ty>, statements: Vec<Statement>) -> StepTrace {
+    let mut program = single_unit_program(vec![Body {
+        arg_count: 0,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys,
+        blocks: vec![Block { statements, terminator: Terminator::Ret, cleanup: false }],
+        identity: "test::entry".into(),
+    }]);
+    program.mir_profile_version = 2;
+    eval_body_with_config(&program, 0, &[], 16, &EvalConfig::profile_v2(TargetEndian::Little))
+}
+
+#[test]
+fn profile_v2_rodata_array_requires_initialized_bytes() {
+    let array = Ty::Array { elem: Box::new(U8_TY), len: 1 };
+    let run = |bytes| {
+        let operand = Operand::Constant { ty: array.clone(), lit: ConstLit::RodataBytes { bytes } };
+        eval_v2_assignments(
+            vec![array.clone()],
+            vec![Statement::Assign {
+                local: 0,
+                projection: vec![],
+                value: Rvalue::Use { operand, with_retag: false },
+            }],
+        )
+    };
+    assert_returned(&run(vec![RodataByte::Init { byte: 7 }]), Val::Array(vec![Val::u8(7)]));
+    assert_fault(&run(vec![RodataByte::Uninit]), FaultKind::Undefined);
+    assert_fault(&run(vec![]), FaultKind::Unsupported);
+}
+
+#[test]
+fn profile_v2_unsize_reference_tracks_initialization() {
+    let shared = |ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(ty) };
+    let array = shared(Ty::Array { elem: Box::new(U8_TY), len: 1 });
+    let slice = shared(Ty::Slice { elem: Box::new(U8_TY) });
+    let run = |mut statements: Vec<Statement>| {
+        statements.push(Statement::Assign {
+            local: 0,
+            projection: vec![],
+            value: Rvalue::Cast {
+                cast_kind: CastKind::Unsize,
+                operand: Operand::Copy { local: 1, projection: vec![] },
+                ty: slice.clone(),
+            },
+        });
+        eval_v2_assignments(vec![slice.clone(), array.clone(), array.clone()], statements)
+    };
+    assert_undefined_class(&run(vec![]), UbClass::UninitLocalRead);
+    let assign = |local, operand| Statement::Assign {
+        local,
+        projection: vec![],
+        value: Rvalue::Use { operand, with_retag: false },
+    };
+    let init = assign(
+        1,
+        Operand::Constant {
+            ty: array.clone(),
+            lit: ConstLit::RodataRef {
+                bytes: vec![RodataByte::Init { byte: 7 }],
+                align_log2: 0,
+                offset_bytes: 0,
+                slice_len: None,
+            },
+        },
+    );
+    let take = assign(2, Operand::Move { local: 1, projection: vec![] });
+    assert_undefined_class(&run(vec![init, take]), UbClass::MoveDeinitLocalRead);
+}
+
+#[test]
+#[ignore = "set ANNEAL_XXH3_CAPTURE to the pinned XXH3 crate capture.json"]
+fn captured_xxh3() {
+    let path = std::env::var_os("ANNEAL_XXH3_CAPTURE").expect("missing ANNEAL_XXH3_CAPTURE");
+    let json = std::fs::read_to_string(path).unwrap();
+    let CaptureInput::Manifest(manifest) = CaptureInput::from_json_str(&json).unwrap() else {
+        panic!("expected capture manifest")
+    };
+    // Source pins from tests/itree_diff/examples/xxh3.rs.
+    for digest in [
+        "097f81b368a72f5d4f4b30692daa3a3ac7c999b33122f72a8fe9344561735607",
+        "277bafe5c0f9eb1c4008161d2e60a2d018b8ad012e6d3bf2d7122c6f523cbdee",
+    ] {
+        assert!(manifest.source_files.iter().any(|file| file.sha256 == digest));
+    }
+    let neon = manifest.configuration.target == "aarch64-unknown-linux-gnu";
+    let program = manifest.into_program();
+    let find = |name| program.bodies.iter().position(|body| body.identity == name).unwrap();
+    let hash64 = find("rust-path-v1::xxh3::hash64_with_seed");
+    let hash128 = find("rust-path-v1::xxh3::hash128_with_seed");
+    let config = EvalConfig::profile_v2(TargetEndian::Little);
+    // libxxhash XXH3_{64,128}bits_withSeed on bytes 0..len with seed 42.
+    for (len, expected64, expected128) in [
+        (0, 0xb029411ff43d84d2, 0x16c20acd33f7af2f3c1d09e9fe249164),
+        (3, 0x75881294bdbaf34c, 0xbfa7eeaf8785c32275881294bdbaf34c),
+        (4, 0xd8571bd6d6d17e42, 0x48a24076e64dae48d876c6f1307e7b64),
+        (8, 0x533b2c25fa397f0b, 0x724208a039d6b33311d820aa80c49954),
+        (9, 0xec60d7913c5410f9, 0x8fa44248294e1bc593f7f6ff021d1475),
+        (16, 0x74891a34d3fff0a9, 0x6a60d699e874c2188397ff66a715007f),
+        (17, 0x2668e3977d451c23, 0xe218637beef5edb4ff1759db8e15f1ad),
+        (128, 0xa7f863935f4a4028, 0x2cfa5536407c26cecd7065b1aea2e4e9),
+        (129, 0x82b80bdd4ac29db5, 0x9e41bfeaf492d7e540b91a40e61888b9),
+        (240, 0x4c023d24e6a84d31, 0x8e76dd8a173ddbc5ba3788ebe65051f7),
+        (241, 0x26e3d358d4e0a1d6, 0xd591e680c65b77ff26e3d358d4e0a1d6),
+        (1024, 0x2976c34b83200df6, 0x8fc81e6f32d573602976c34b83200df6),
+        (1025, 0xd6dee707e1b271b4, 0xdd1205e7ec33ba32d6dee707e1b271b4),
+        (2049, 0x6a7b1541af0ae92c, 0x753eb815018ebbb96a7b1541af0ae92c),
+    ] {
+        let bytes: Vec<u8> = (0..len).map(|n| n as u8).collect();
+        let mem = CallerMemory { allocations: vec![caller_alloc(1, Mutability::Shared, &bytes)] };
+        let ptr = PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize };
+        let args = [Val::slice_ptr(ptr, len), Val::u64(42)];
+        for (id, expected) in [(hash64, Val::u64(expected64)), (hash128, Val::u128(expected128))] {
+            let trace =
+                eval_body_with_caller_mem(&program, id, &args, mem.clone(), 100_000, &config);
+            assert_returned(&trace, expected);
+            let Outcome::Returned(TerminalOut::Returned { caller_mem, .. }) = &trace.outcome else {
+                unreachable!()
+            };
+            assert_eq!(caller_mem, &mem);
+        }
+    }
+
+    // Cross-check the captured word and the marked high byte of the
+    // unaligned vectors against WordProof and ArrayLoads.last_byte.
+    let word = find("rust-path-v1::xxh3::mul128_and_xor");
+    for (a, b) in [(1, 7), (u64::MAX, u64::MAX)] {
+        let p = u128::from(a) * u128::from(b);
+        assert_returned(
+            &eval_body_with_config(&program, word, &[Val::u64(a), Val::u64(b)], 128, &config),
+            Val::u64((p ^ (p >> 64)) as u64),
+        );
+    }
+    let loads: &[(&str, usize)] = if neon {
+        &[("rust-path-v1::xxh3::load_bytes_neon", 2)]
+    } else {
+        &[("rust-path-v1::xxh3::load_bytes_avx2", 4), ("rust-path-v1::xxh3::load_bytes_avx512", 8)]
+    };
+    for &(name, n) in loads {
+        let id = find(name);
+        let ptr = Val::Ptr(PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize });
+        let run = |program: &Program, byte| {
+            let mut alloc = caller_alloc(1, Mutability::Mut, &vec![0; n * 8]);
+            alloc.bytes[n * 8 - 1] = byte;
+            let mem = CallerMemory { allocations: vec![alloc] };
+            eval_body_with_caller_mem(program, id, core::slice::from_ref(&ptr), mem, 32, &config)
+        };
+        for prov in [None, Some(1)] {
+            let trace = run(&program, AllocByte::Init { byte: 7, prov });
+            let (width, count, last) =
+                if neon { (IntWidth::I8, 16, 7) } else { (IntWidth::I64, n, 7 << 56) };
+            let lane = |bits| Val::Scalar(ScalarVal::new(width, !neon, bits));
+            let mut expected = vec![lane(0); count];
+            expected[count - 1] = lane(last);
+            assert_returned(&trace, Val::Array(expected));
+        }
+        let mut invalid = program.clone();
+        invalid.bodies[id].blocks[1].statements.push(Statement::Nop);
+        assert_fault(
+            &run(&invalid, AllocByte::Init { byte: 7, prov: None }),
+            FaultKind::Unsupported,
+        );
+        assert_fault(&run(&program, AllocByte::Uninit), FaultKind::Undefined);
     }
 }

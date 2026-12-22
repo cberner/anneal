@@ -31,6 +31,9 @@ pub struct StructLayout {
 /// `Trusted.MirAst.MirTy.struct_`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct StructTy {
+    /// Logical slice cursor in the reserved Lean layout namespace.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub slice_iterator: bool,
     pub layout: StructLayout,
     pub fields: Vec<Ty>,
 }

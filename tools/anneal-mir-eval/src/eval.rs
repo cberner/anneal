@@ -9,8 +9,11 @@
 //! Deterministic small-step MIR evaluator (`eval_body` / `MachineState`)
 //! aligned with `Trusted.MirSemantics.{State,Step,Boundary}` across both
 //! Profile v1 (with intra-crate `Call` and pinned `SysrootCall`) and Profile v2
-//! (with caller memory, references, raw pointers, slices, `CoreCall`, `Assert`,
-//! and single-level `PartialTuple` moves).
+//! (with direct calls, caller memory, references, raw pointers, slices,
+//! `CoreCall`, `Assert`, and single-level `PartialTuple` moves).
+
+mod iter;
+mod vector;
 
 use alloc::{
     borrow::Cow, boxed::Box, collections::BTreeSet, format, string::String, vec, vec::Vec,
@@ -35,9 +38,10 @@ use crate::{
     },
     ops::{eval_bin_op, eval_int_to_int_cast, eval_un_op},
     value::{
-        AllocByte, FaultDetail, FaultKind, PtrVal, ScalarVal, UbClass, Val, check_args_match,
-        check_val, enum_admitted, is_int_like_ty, is_primitive_readable_ty, is_supported_local_ty,
-        is_supported_v1_local_ty, is_supported_v2_local_ty, is_unicode_scalar, is_zst_enum_ty,
+        AllocByte, BYTE, FaultDetail, FaultKind, PtrVal, ScalarVal, UbClass, Val, check_args_match,
+        check_val, conversion_result, enum_admitted, is_int_like_ty, is_primitive_readable_ty,
+        is_supported_local_ty, is_supported_v1_local_ty, is_supported_v2_local_ty,
+        is_unicode_scalar, is_zst_enum_ty,
     },
 };
 
@@ -59,7 +63,7 @@ pub enum LocalSlot {
     Indirect { place: MemPlace },
 }
 
-/// Return continuation for Profile v1 nested function calls.
+/// Return continuation for nested function calls.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallReturnTarget {
     pub block_idx: Option<usize>,
@@ -114,9 +118,9 @@ pub enum EvalProfile {
     /// Profile v1 (`mir_profile_version == 1`): scalars/enums/overflow pairs
     /// with multi-frame intra-crate `Call` and pinned `SysrootCall`.
     StrictV1,
-    /// Profile v2 (`mir_profile_version == 2`): single-frame execution with
-    /// caller memory, references, raw pointers, slices, `CoreCall`, `Assert`,
-    /// and single-level `PartialTuple` moves.
+    /// Profile v2 (`mir_profile_version == 2`) supports direct calls with
+    /// scalar results, caller memory, references, raw pointers, slices,
+    /// `CoreCall`, `Assert`, and single-level `PartialTuple` moves.
     ProfileV2,
 }
 
@@ -473,11 +477,12 @@ pub fn body_has_raw_ptr_local_v2(body: &Body) -> bool {
         .any(|(idx, ty)| ty.has_raw_ptr_v2() && !is_fake_ptr_metadata_local_v2(body, idx))
 }
 
-/// Return `true` when `body` contains both reference-typed and non-fake
-/// raw-pointer-typed locals, matching
-/// `Trusted.MirSemantics.bodyMixesRefsAndRawPtrsV2`.
+/// Reject mixed references and real raw pointers except for the closed
+/// single-array transfer checked by `singleArrayAccessV2`.
 pub fn body_mixes_refs_and_raw_ptrs_v2(body: &Body) -> bool {
-    body.local_tys.iter().any(Ty::has_ref_v2) && body_has_raw_ptr_local_v2(body)
+    body.local_tys.iter().any(Ty::has_ref_v2)
+        && body_has_raw_ptr_local_v2(body)
+        && !vector::single_access(body)
 }
 
 /// Validate program-level target, MIR profile, and body-table invariants
@@ -732,15 +737,17 @@ impl MachineState {
 
     fn step_v2(&mut self, program: &Program, config: &EvalConfig) -> StepOutcome {
         self.ensure_moved_tracking();
-        if self.frames.len() != 1 {
+        let Some(frame) = self.frames.last() else {
+            return StepOutcome::Fault(FaultDetail::unsupported("missing Profile v2 frame"));
+        };
+        if self.frames.len() > 1 && frame.return_to.is_none() {
             return StepOutcome::Fault(FaultDetail::unsupported(
-                "Profile v2 requires single active frame",
+                "non-root frame missing return destination",
             ));
         }
-        let def_id = self.frames[0].def_id;
-        let block_idx = self.frames[0].block_idx;
-        let stmt_idx = self.frames[0].stmt_idx;
-        let Some(body) = program.bodies.get(def_id) else {
+        let block_idx = frame.block_idx;
+        let stmt_idx = frame.stmt_idx;
+        let Some(body) = active_frame_body(program, frame) else {
             return StepOutcome::Fault(FaultDetail::unsupported("frame def_id out of bounds"));
         };
         let Some(bb) = body.blocks.get(block_idx) else {
@@ -748,9 +755,9 @@ impl MachineState {
         };
         self.step_count += 1;
         if let Some(stmt) = bb.statements.get(stmt_idx) {
-            self.eval_statement_v2(body, stmt, config)
+            self.eval_statement_v2(&body, stmt, config)
         } else if stmt_idx == bb.statements.len() {
-            self.eval_terminator_v2(program, body, bb, config)
+            self.eval_terminator_v2(program, &body, bb, config)
         } else {
             StepOutcome::Fault(FaultDetail::unsupported("statement index out of bounds"))
         }
@@ -1245,7 +1252,19 @@ impl MachineState {
         self.moved_locals_per_frame[frame_idx] = next_moved;
         self.move_deinit_bytes = next_move_bytes;
         self.mem = next_mem;
-        let callee_locals = init_locals(callee_body, &arg_vals);
+        self.push_call(callee_def_id, sysroot_op, callee_body, &arg_vals, dst_local, target)
+    }
+
+    fn push_call(
+        &mut self,
+        callee_def_id: usize,
+        sysroot_op: Option<SysrootNumOp>,
+        callee_body: &Body,
+        arg_vals: &[Val],
+        dst_local: u32,
+        target: Option<u32>,
+    ) -> StepOutcome {
+        let callee_locals = init_locals(callee_body, arg_vals);
         self.frames.push(FrameState {
             def_id: callee_def_id,
             block_idx: 0,
@@ -1266,15 +1285,180 @@ impl MachineState {
         StepOutcome::Stepped { summary }
     }
 
+    /// Calls only cross this boundary with scalar values or shared integer
+    /// slices. A scalar result cannot let a reference escape the callee.
+    /// Every caller propagates unwinding directly, so no cleanup is skipped.
+    fn call_v2(
+        &mut self,
+        program: &Program,
+        body: &Body,
+        bb: &Block,
+        config: &EvalConfig,
+    ) -> Result<StepOutcome, FaultDetail> {
+        let (def_id, sysroot_op, callee, args, dst, projection, target, unwind) = match &bb
+            .terminator
+        {
+            Terminator::Call { callee, args, dst_local, dst_projection, target, unwind } => {
+                let id = *callee as usize;
+                let callee = program
+                    .bodies
+                    .get(id)
+                    .ok_or_else(|| FaultDetail::unsupported("missing callee"))?;
+                if self.frames.iter().any(|f| f.def_id == id && f.sysroot_op.is_none()) {
+                    return Err(FaultDetail::unsupported("recursive Profile v2 call"));
+                }
+                (
+                    id,
+                    None,
+                    Cow::Borrowed(callee),
+                    args,
+                    *dst_local,
+                    dst_projection,
+                    *target,
+                    *unwind,
+                )
+            }
+            Terminator::SysrootCall { op, args, dst_local, dst_projection, target, unwind } => (
+                0,
+                Some(*op),
+                Cow::Owned(sysroot_num_body(*op)),
+                args,
+                *dst_local,
+                dst_projection,
+                *target,
+                *unwind,
+            ),
+            _ => unreachable!(),
+        };
+        validate_body_entry(&callee, config)?;
+        let params = callee
+            .param_tys()
+            .ok_or_else(|| FaultDetail::unsupported("missing parameter types"))?;
+        let idx = self.frames.len() - 1;
+        let supported_param = |ty: &Ty| {
+            matches!(
+                ty,
+                Ty::Int(_)
+                    | Ty::Bool
+                    | Ty::Array { .. }
+                    | Ty::Struct(_)
+                    | Ty::Simd { .. }
+                    | Ty::Ref { .. }
+            ) && !ty.has_nested_ref_v2()
+        };
+        if (callee.is_unsafe && sysroot_op.is_none())
+            || (sysroot_op.is_none() && local_is_indirect_v2(&self.frames[idx].locals, dst))
+            || callee.target_feature > body.target_feature
+            || unwind != UnwindAction::Continue
+            || !target.is_some_and(|t| body.blocks.get(t as usize).is_some_and(|b| !b.cleanup))
+            || !call_args_match_body(&body.local_tys, args, params)
+            || bb.cleanup
+            || !projection.is_empty()
+            || !move_definitely_disjoint(args, dst, projection)
+            || body.local_tys.get(dst as usize) != callee.return_ty()
+            || !matches!(
+                callee.return_ty(),
+                Some(
+                    Ty::Int(_)
+                        | Ty::Unit
+                        | Ty::Bool
+                        | Ty::Struct(_)
+                        | Ty::Simd { .. }
+                        | Ty::Array { .. }
+                        | Ty::Ref { .. }
+                )
+            )
+            || !params.iter().all(supported_param)
+            || call_in_place_args_v2(&self.frames[idx].locals, args)
+        {
+            return Err(FaultDetail::unsupported(
+                "unsupported Profile v2 call signature or continuation",
+            ));
+        }
+        let mut locals = self.frames[idx].locals.clone();
+        let mut local_moves = self.moved_locals_per_frame[idx].clone();
+        let mut bytes = self.move_deinit_bytes.clone();
+        let mut mem = self.mem.clone();
+        let mut moved = MoveTracker { locals: &mut local_moves, bytes: &mut bytes };
+        let typed = eval_arg_operands_v2(
+            &body.local_tys,
+            &mut locals,
+            &mut moved,
+            &mut mem,
+            args,
+            config.endian,
+        )?;
+        // CallsTermV2 executes the pinned numeric operation and the
+        // continuation jump in one step, without a synthetic frame.
+        if let Some(op) = sysroot_op {
+            let [(_, left), (_, right)] = typed.as_slice() else {
+                return Err(FaultDetail::unsupported("invalid sysroot arguments"));
+            };
+            let value = eval_bin_op(sysroot_num_bin_op(op.kind), left, right)?;
+            let ty = &Ty::Int(op.ty);
+            let place = resolve_place_dest_v2(
+                &body.local_tys,
+                &locals,
+                moved.as_view(),
+                &mem,
+                dst,
+                projection,
+                ty,
+                config.endian,
+            )?;
+            write_place_dest_v2(
+                &mut locals,
+                &mut moved,
+                &mut mem,
+                &place,
+                ty,
+                value,
+                config.endian,
+            )?;
+            let frame = &mut self.frames[idx];
+            frame.locals = locals;
+            frame.block_idx = target.expect("checked continuation") as usize;
+            frame.stmt_idx = 0;
+            self.moved_locals_per_frame[idx] = local_moves;
+            self.move_deinit_bytes = bytes;
+            self.mem = mem;
+            return Ok(StepOutcome::Stepped { summary: format!("sysroot_call({op:?})") });
+        }
+        match locals.get(dst as usize) {
+            Some(LocalSlot::Dead) => {
+                return Err(FaultDetail::undefined_classified(
+                    UbClass::DeadLocalAccess,
+                    "write to dead destination local",
+                ));
+            }
+            Some(LocalSlot::Immediate { .. }) => {}
+            _ => return Err(FaultDetail::unsupported("expected immediate call destination")),
+        }
+        let vals: Vec<_> = typed.into_iter().map(|(_, v)| v).collect();
+        if !check_args_match(&vals, params, true) {
+            return Err(FaultDetail::unsupported("call argument type mismatch"));
+        }
+        refs_valid_in_mem_list(&mem, config.endian, params, &vals)?;
+        if !spans_pairwise_disjoint(&ref_access_spans_list(params, &vals)) {
+            return Err(FaultDetail::undefined("overlapping mutable arguments in call"));
+        }
+        self.frames[idx].locals = locals;
+        self.moved_locals_per_frame[idx] = local_moves;
+        self.move_deinit_bytes = bytes;
+        self.mem = mem;
+        Ok(self.push_call(def_id, sysroot_op, &callee, &vals, dst, target))
+    }
+
     fn eval_statement_v2(
         &mut self,
         body: &Body,
         stmt: &Statement,
         config: &EvalConfig,
     ) -> StepOutcome {
+        let frame_idx = self.frames.len() - 1;
         let summary = match stmt {
             Statement::Nop => {
-                self.frames[0].stmt_idx += 1;
+                self.frames[frame_idx].stmt_idx += 1;
                 "nop".into()
             }
             Statement::PlaceMention { local, projection } => {
@@ -1293,7 +1477,7 @@ impl MachineState {
                         "PlaceMention on unsized local is unsupported",
                     ));
                 }
-                self.frames[0].stmt_idx += 1;
+                self.frames[frame_idx].stmt_idx += 1;
                 format!("place_mention(_{local})")
             }
             Statement::StorageLive { local } => {
@@ -1303,18 +1487,18 @@ impl MachineState {
                         "StorageLive local out of bounds in body",
                     ));
                 };
-                let Some(old) = self.frames[0].locals.get(idx).cloned() else {
+                let Some(old) = self.frames[frame_idx].locals.get(idx).cloned() else {
                     return StepOutcome::Fault(FaultDetail::unsupported(
                         "StorageLive local out of bounds in frame",
                     ));
                 };
-                self.frames[0].locals[idx] = live_uninit_slot(local_ty);
-                self.moved_locals_per_frame[0].remove(local);
+                self.frames[frame_idx].locals[idx] = live_uninit_slot(local_ty);
+                self.moved_locals_per_frame[frame_idx].remove(local);
                 if let Err(err) = deallocate_local(&mut self.mem, &mut self.move_deinit_bytes, &old)
                 {
                     return StepOutcome::Fault(err);
                 }
-                self.frames[0].stmt_idx += 1;
+                self.frames[frame_idx].stmt_idx += 1;
                 format!("storage_live(_{local})")
             }
             Statement::StorageDead { local } => {
@@ -1324,18 +1508,18 @@ impl MachineState {
                     ));
                 }
                 let idx = *local as usize;
-                let Some(old) = self.frames[0].locals.get(idx).cloned() else {
+                let Some(old) = self.frames[frame_idx].locals.get(idx).cloned() else {
                     return StepOutcome::Fault(FaultDetail::unsupported(
                         "StorageDead local out of bounds",
                     ));
                 };
-                self.frames[0].locals[idx] = LocalSlot::Dead;
-                self.moved_locals_per_frame[0].remove(local);
+                self.frames[frame_idx].locals[idx] = LocalSlot::Dead;
+                self.moved_locals_per_frame[frame_idx].remove(local);
                 if let Err(err) = deallocate_local(&mut self.mem, &mut self.move_deinit_bytes, &old)
                 {
                     return StepOutcome::Fault(err);
                 }
-                self.frames[0].stmt_idx += 1;
+                self.frames[frame_idx].stmt_idx += 1;
                 format!("storage_dead(_{local})")
             }
             stmt if stmt.as_assign().is_some() => {
@@ -1349,12 +1533,12 @@ impl MachineState {
                 // `Trusted.MirSemantics.evalStatementV2`
                 // (`resolvePlaceDestV2`).
                 let moved_view = MoveView {
-                    locals: &self.moved_locals_per_frame[0],
+                    locals: &self.moved_locals_per_frame[frame_idx],
                     bytes: &self.move_deinit_bytes,
                 };
                 let dest = match resolve_place_dest_v2(
                     &body.local_tys,
-                    &self.frames[0].locals,
+                    &self.frames[frame_idx].locals,
                     moved_view,
                     &self.mem,
                     local,
@@ -1365,8 +1549,8 @@ impl MachineState {
                     Ok(d) => d,
                     Err(err) => return StepOutcome::Fault(err),
                 };
-                let mut next_locals = self.frames[0].locals.clone();
-                let mut next_moved = self.moved_locals_per_frame[0].clone();
+                let mut next_locals = self.frames[frame_idx].locals.clone();
+                let mut next_moved = self.moved_locals_per_frame[frame_idx].clone();
                 let mut next_move_bytes = self.move_deinit_bytes.clone();
                 let mut next_mem = self.mem.clone();
                 let mut moved =
@@ -1396,7 +1580,7 @@ impl MachineState {
                 }
                 if let Err(err) = check_assign_copy_hazard_v2(
                     &body.local_tys,
-                    &self.frames[0].locals,
+                    &self.frames[frame_idx].locals,
                     &self.mem,
                     &dest,
                     &dst_ty,
@@ -1405,11 +1589,11 @@ impl MachineState {
                 ) {
                     return StepOutcome::Fault(err);
                 }
-                self.frames[0].locals = next_locals;
-                self.moved_locals_per_frame[0] = next_moved;
+                self.frames[frame_idx].locals = next_locals;
+                self.moved_locals_per_frame[frame_idx] = next_moved;
                 self.move_deinit_bytes = next_move_bytes;
                 self.mem = next_mem;
-                self.frames[0].stmt_idx += 1;
+                self.frames[frame_idx].stmt_idx += 1;
                 if projection.is_empty() {
                     format!("assign(_{local})")
                 } else {
@@ -1440,10 +1624,11 @@ impl MachineState {
         bb: &Block,
         config: &EvalConfig,
     ) -> StepOutcome {
+        let frame_idx = self.frames.len() - 1;
         match &bb.terminator {
             Terminator::Goto { block } => {
-                self.frames[0].block_idx = *block as usize;
-                self.frames[0].stmt_idx = 0;
+                self.frames[frame_idx].block_idx = *block as usize;
+                self.frames[frame_idx].stmt_idx = 0;
                 StepOutcome::Stepped { summary: format!("goto(bb{block})") }
             }
             Terminator::Ret => {
@@ -1452,7 +1637,7 @@ impl MachineState {
                         "Return from cleanup block is unsupported",
                     ));
                 }
-                if self.frames[0].return_to.is_some() {
+                if frame_idx == 0 && self.frames[frame_idx].return_to.is_some() {
                     return StepOutcome::Fault(FaultDetail::unsupported(
                         "root frame cannot carry a return_to continuation",
                     ));
@@ -1462,10 +1647,10 @@ impl MachineState {
                         "body missing return local _0 type",
                     ));
                 };
-                let ret_val = match self.frames[0].locals.first() {
+                let ret_val = match self.frames[frame_idx].locals.first() {
                     Some(LocalSlot::Immediate { val: Some(v) }) => v.clone(),
                     Some(LocalSlot::Immediate { val: None }) => {
-                        let class = uninit_class(&self.moved_locals_per_frame[0], 0);
+                        let class = uninit_class(&self.moved_locals_per_frame[frame_idx], 0);
                         return StepOutcome::Fault(FaultDetail::undefined_classified(
                             class,
                             "returning with uninitialized _0",
@@ -1488,7 +1673,7 @@ impl MachineState {
                             Ok(Some(v)) => v,
                             Ok(None) => {
                                 let moved = MoveView {
-                                    locals: &self.moved_locals_per_frame[0],
+                                    locals: &self.moved_locals_per_frame[frame_idx],
                                     bytes: &self.move_deinit_bytes,
                                 };
                                 let class = moved.uninit_indirect_local(0, *place, ret_ty, true);
@@ -1506,6 +1691,58 @@ impl MachineState {
                         ));
                     }
                 };
+                if frame_idx > 0 {
+                    let Some(CallReturnTarget {
+                        block_idx: Some(target),
+                        dst_local,
+                        dst_projection,
+                    }) = self.frames[frame_idx].return_to.as_ref()
+                    else {
+                        return StepOutcome::Fault(FaultDetail::unsupported(
+                            "invalid call continuation",
+                        ));
+                    };
+                    let (target, dst) = (*target, *dst_local as usize);
+                    let caller = &self.frames[frame_idx - 1];
+                    if !dst_projection.is_empty()
+                        || !check_val(&ret_val, ret_ty, true)
+                        || !matches!(caller.locals.get(dst), Some(LocalSlot::Immediate { .. }))
+                        || !active_frame_body(program, caller).is_some_and(|b| {
+                            b.local_tys.get(dst) == Some(ret_ty) && target < b.blocks.len()
+                        })
+                    {
+                        return StepOutcome::Fault(FaultDetail::unsupported(
+                            "unsupported Profile v2 return",
+                        ));
+                    }
+                    for local in &self.frames[frame_idx].locals {
+                        if let Err(err) =
+                            deallocate_local(&mut self.mem, &mut self.move_deinit_bytes, local)
+                        {
+                            return StepOutcome::Fault(err);
+                        }
+                    }
+                    if let Err(err) = refs_valid_in_mem(&self.mem, config.endian, ret_ty, &ret_val)
+                    {
+                        return StepOutcome::Fault(err);
+                    }
+                    if !spans_pairwise_disjoint(&ref_access_spans(ret_ty, &ret_val)) {
+                        return StepOutcome::Fault(FaultDetail::undefined_classified(
+                            UbClass::OverlappingMutRefsReturned,
+                            "overlapping mutable references returned",
+                        ));
+                    }
+                    self.frames.pop();
+                    self.moved_locals_per_frame.pop();
+                    let caller = &mut self.frames[frame_idx - 1];
+                    caller.locals[dst] = LocalSlot::Immediate { val: Some(ret_val) };
+                    self.moved_locals_per_frame[frame_idx - 1].remove(&(dst as u32));
+                    caller.block_idx = target;
+                    caller.stmt_idx = 0;
+                    return StepOutcome::Stepped {
+                        summary: format!("return_to_caller(bb{target})"),
+                    };
+                }
                 if has_escaping_rodata_ptr(&self.caller_mem, &self.mem, ret_ty, &ret_val) {
                     return StepOutcome::Fault(FaultDetail::unsupported(
                         "returning a pointer into callee .rodata is unsupported",
@@ -1536,8 +1773,8 @@ impl MachineState {
                 "executed Unreachable terminator",
             )),
             Terminator::SwitchInt { operand, targets, otherwise } => {
-                let mut next_locals = self.frames[0].locals.clone();
-                let mut next_moved = self.moved_locals_per_frame[0].clone();
+                let mut next_locals = self.frames[frame_idx].locals.clone();
+                let mut next_moved = self.moved_locals_per_frame[frame_idx].clone();
                 let mut next_move_bytes = self.move_deinit_bytes.clone();
                 let mut next_mem = self.mem.clone();
                 let mut moved =
@@ -1555,20 +1792,20 @@ impl MachineState {
                 };
                 match eval_switch_target(&discr_val, *otherwise, targets) {
                     Ok(target) => {
-                        self.frames[0].locals = next_locals;
-                        self.moved_locals_per_frame[0] = next_moved;
+                        self.frames[frame_idx].locals = next_locals;
+                        self.moved_locals_per_frame[frame_idx] = next_moved;
                         self.move_deinit_bytes = next_move_bytes;
                         self.mem = next_mem;
-                        self.frames[0].block_idx = target as usize;
-                        self.frames[0].stmt_idx = 0;
+                        self.frames[frame_idx].block_idx = target as usize;
+                        self.frames[frame_idx].stmt_idx = 0;
                         StepOutcome::Stepped { summary: format!("switch_int(->bb{target})") }
                     }
                     Err(err) => StepOutcome::Fault(err),
                 }
             }
             Terminator::Assert { cond, expected, msg, target, unwind } => {
-                let mut next_locals = self.frames[0].locals.clone();
-                let mut next_moved = self.moved_locals_per_frame[0].clone();
+                let mut next_locals = self.frames[frame_idx].locals.clone();
+                let mut next_moved = self.moved_locals_per_frame[frame_idx].clone();
                 let mut next_move_bytes = self.move_deinit_bytes.clone();
                 let mut next_mem = self.mem.clone();
                 let mut moved =
@@ -1590,12 +1827,12 @@ impl MachineState {
                     ));
                 };
                 if actual == *expected {
-                    self.frames[0].locals = next_locals;
-                    self.moved_locals_per_frame[0] = next_moved;
+                    self.frames[frame_idx].locals = next_locals;
+                    self.moved_locals_per_frame[frame_idx] = next_moved;
                     self.move_deinit_bytes = next_move_bytes;
                     self.mem = next_mem;
-                    self.frames[0].block_idx = *target as usize;
-                    self.frames[0].stmt_idx = 0;
+                    self.frames[frame_idx].block_idx = *target as usize;
+                    self.frames[frame_idx].stmt_idx = 0;
                     StepOutcome::Stepped { summary: format!("assert_ok(->bb{target})") }
                 } else {
                     self.eval_assert_failure_v2(
@@ -1618,7 +1855,7 @@ impl MachineState {
                         "CoreCall destination must be an unprojected local",
                     ));
                 }
-                if !core_call_operands_admitted_v2(&self.frames[0].locals, op, args, dst) {
+                if !core_call_operands_admitted_v2(&self.frames[frame_idx].locals, op, args, dst) {
                     return StepOutcome::Fault(FaultDetail::unsupported(
                         "CoreCall operands or destination fail Profile v2 admission \
                          (overlapping move/dst or indirect in-place/destination local)",
@@ -1629,8 +1866,8 @@ impl MachineState {
                         "CoreCall destination local out of bounds",
                     ));
                 };
-                let mut next_locals = self.frames[0].locals.clone();
-                let mut next_moved = self.moved_locals_per_frame[0].clone();
+                let mut next_locals = self.frames[frame_idx].locals.clone();
+                let mut next_moved = self.moved_locals_per_frame[frame_idx].clone();
                 let mut next_move_bytes = self.move_deinit_bytes.clone();
                 let mut next_mem = self.mem.clone();
                 let mut moved =
@@ -1667,6 +1904,7 @@ impl MachineState {
                     &typed_args,
                     dst_ty,
                     config.endian,
+                    Some(body),
                 ) {
                     Ok(CoreCallValue::Returned(v)) => v,
                     Ok(CoreCallValue::Panicked(reason)) => {
@@ -1708,12 +1946,12 @@ impl MachineState {
                 ) {
                     return StepOutcome::Fault(err);
                 }
-                self.frames[0].locals = next_locals;
-                self.moved_locals_per_frame[0] = next_moved;
+                self.frames[frame_idx].locals = next_locals;
+                self.moved_locals_per_frame[frame_idx] = next_moved;
                 self.move_deinit_bytes = next_move_bytes;
                 self.mem = next_mem;
-                self.frames[0].block_idx = *target as usize;
-                self.frames[0].stmt_idx = 0;
+                self.frames[frame_idx].block_idx = *target as usize;
+                self.frames[frame_idx].stmt_idx = 0;
                 StepOutcome::Stepped { summary: format!("core_call({op:?}->bb{target})") }
             }
             Terminator::CoreCall {
@@ -1733,7 +1971,7 @@ impl MachineState {
                 }
                 let dst_idx = dst.local as usize;
                 if !matches!(
-                    (body.local_tys.get(dst_idx), self.frames[0].locals.get(dst_idx)),
+                    (body.local_tys.get(dst_idx), self.frames[frame_idx].locals.get(dst_idx)),
                     (
                         Some(Ty::Never),
                         Some(LocalSlot::Immediate { .. } | LocalSlot::Indirect { .. })
@@ -1743,8 +1981,8 @@ impl MachineState {
                         "panicAbort destination must be a live `!` local",
                     ));
                 }
-                let mut next_locals = self.frames[0].locals.clone();
-                let mut next_moved = self.moved_locals_per_frame[0].clone();
+                let mut next_locals = self.frames[frame_idx].locals.clone();
+                let mut next_moved = self.moved_locals_per_frame[frame_idx].clone();
                 let mut next_move_bytes = self.move_deinit_bytes.clone();
                 let mut next_mem = self.mem.clone();
                 let mut moved =
@@ -1790,9 +2028,10 @@ impl MachineState {
                     caller_mem: self.mem.extract_caller_memory(&self.caller_mem),
                 })
             }
+            Terminator::Call { .. } | Terminator::SysrootCall { .. } => {
+                self.call_v2(program, body, bb, config).unwrap_or_else(StepOutcome::Fault)
+            }
             Terminator::CoreCall { target: None, .. }
-            | Terminator::Call { .. }
-            | Terminator::SysrootCall { .. }
             | Terminator::CallNe { .. }
             | Terminator::CallVia { .. }
             | Terminator::CallIndirect { .. }
@@ -1816,6 +2055,7 @@ impl MachineState {
         next_mem: MemoryState,
         context: &str,
     ) -> StepOutcome {
+        let frame_idx = self.frames.len() - 1;
         if has_local_panic_handler {
             return StepOutcome::Fault(FaultDetail::unsupported(format!(
                 "{context} with a crate-local #[panic_handler] is unsupported"
@@ -1847,12 +2087,12 @@ impl MachineState {
             (PanicStrategy::Unwind, UnwindAction::Cleanup { block }) => {
                 match body.blocks.get(block as usize) {
                     Some(target_bb) if target_bb.cleanup => {
-                        self.frames[0].locals = next_locals;
-                        self.moved_locals_per_frame[0] = next_moved;
+                        self.frames[frame_idx].locals = next_locals;
+                        self.moved_locals_per_frame[frame_idx] = next_moved;
                         self.move_deinit_bytes = next_move_bytes;
                         self.mem = next_mem;
-                        self.frames[0].block_idx = block as usize;
-                        self.frames[0].stmt_idx = 0;
+                        self.frames[frame_idx].block_idx = block as usize;
+                        self.frames[frame_idx].stmt_idx = 0;
                         StepOutcome::Stepped { summary: format!("unwind_cleanup(->bb{block})") }
                     }
                     _ => StepOutcome::Fault(FaultDetail::unsupported(format!(
@@ -2535,11 +2775,22 @@ fn core_call_operands_admitted_v2(
     dst: &Place,
 ) -> bool {
     match op {
-        CoreCallOp::MemReplace { .. } | CoreCallOp::OptionTake { .. } => {
+        CoreCallOp::RangeNext
+        | CoreCallOp::SliceNext
+        | CoreCallOp::SliceCopyFromSlice { .. }
+        | CoreCallOp::MemReplace { .. }
+        | CoreCallOp::OptionTake { .. } => {
             move_definitely_disjoint(args, dst.local, &dst.projection)
                 && !local_is_indirect_v2(locals, dst.local)
         }
-        CoreCallOp::PtrIsNull { .. }
+        CoreCallOp::Neon {
+            intrinsic:
+                crate::ir::NeonOp::LoadU8 | crate::ir::NeonOp::LoadU64 | crate::ir::NeonOp::StoreU64,
+        }
+        | CoreCallOp::PtrCast { .. }
+        | CoreCallOp::SliceAsPtr { .. }
+        | CoreCallOp::SliceAsMutPtr { .. }
+        | CoreCallOp::PtrIsNull { .. }
         | CoreCallOp::PtrIsAligned { .. }
         | CoreCallOp::PtrReadUnaligned { .. }
         | CoreCallOp::PtrWriteUnaligned { .. }
@@ -2697,6 +2948,9 @@ pub fn validate_body_entry(body: &Body, config: &EvalConfig) -> Result<(), Fault
     if !cast_types_valid(body) {
         return Err(FaultDetail::unsupported("cast assignment destination type invalid"));
     }
+    if config.enable_profile_v2() && !iter::uses_valid(body) {
+        return Err(FaultDetail::unsupported("invalid slice iterator use"));
+    }
     if config.enable_profile_v2() && body_mixes_refs_and_raw_ptrs_v2(body) {
         return Err(FaultDetail::unsupported(
             "Profile v2 refuses bodies mixing reference and raw-pointer locals",
@@ -2788,6 +3042,8 @@ fn deallocate_local(
 fn tuple_field_tys(ty: &Ty) -> Option<Vec<Ty>> {
     if let Some(ity) = ty.as_overflow_pair() {
         Some(vec![Ty::Int(ity), Ty::Bool])
+    } else if let Ty::Struct(s) = ty {
+        Some(s.fields.clone())
     } else if let Ty::Tuple { fields } = ty {
         Some(fields.clone())
     } else {
@@ -3055,6 +3311,7 @@ fn write_place_v1(
 
 #[derive(Clone, Debug)]
 enum PlaceDestV2 {
+    Field(u32, u32),
     Local(u32),
     Deref { pointee: Ty, lay: LayoutData, pv: PtrVal },
     DerefProjected { pt_lay: LayoutData, leaf_ty: Ty, sub_off: u64, pv: PtrVal },
@@ -3532,6 +3789,9 @@ fn place_static_ty_v2(body_locals: &[Ty], local: u32, projection: &[ProjectionEl
     let base = body_locals.get(local as usize)?;
     match projection {
         [] => Some(base.clone()),
+        [ProjectionElem::Field { .. }] if matches!(base, Ty::Struct(_)) => {
+            step_projected_ty_v2(base, projection)
+        }
         [ProjectionElem::Deref, rest @ ..] => match base {
             Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } => {
                 if rest.is_empty() {
@@ -3561,6 +3821,14 @@ fn resolve_place_dest_v2(
 ) -> Result<PlaceDestV2, FaultDetail> {
     match projection {
         [] => Ok(PlaceDestV2::Local(local)),
+        [ProjectionElem::Field { field_idx, .. }]
+            if matches!(
+                locals.get(local as usize),
+                Some(LocalSlot::Immediate { val: Some(Val::Tuple(_)) })
+            ) =>
+        {
+            Ok(PlaceDestV2::Field(local, *field_idx))
+        }
         [ProjectionElem::Deref] => {
             let (Some(ptr_ty), Some(slot)) =
                 (body_locals.get(local as usize), locals.get(local as usize))
@@ -3696,6 +3964,17 @@ fn write_place_dest_v2(
         ));
     }
     match dest {
+        PlaceDestV2::Field(local, idx) => {
+            let Some(LocalSlot::Immediate { val: Some(Val::Tuple(fields)) }) =
+                locals.get_mut(*local as usize)
+            else {
+                return Err(FaultDetail::unsupported("expected initialized struct"));
+            };
+            *fields
+                .get_mut(*idx as usize)
+                .ok_or_else(|| FaultDetail::unsupported("invalid struct field"))? = val;
+            Ok(())
+        }
         PlaceDestV2::Local(local_id) => {
             let Some(slot) = locals.get_mut(*local_id as usize) else {
                 return Err(FaultDetail::unsupported("destination local id out of bounds"));
@@ -4318,7 +4597,15 @@ fn project_memory_field_layout_v2(base_ty: &Ty, projs: &[ProjectionElem]) -> Opt
         let ProjectionElem::Field { field_idx, ty: f_ty } = elem else {
             return None;
         };
-        if let Some(ity) = cur_ty.as_overflow_pair() {
+        if let Ty::Struct(s) = &cur_ty {
+            let idx = *field_idx as usize;
+            let ty = s.fields.get(idx)?;
+            if !ty.structural_eq(f_ty) {
+                return None;
+            }
+            off = off.checked_add(u64::try_from(*s.layout.field_offsets.get(idx)?).ok()?)?;
+            cur_ty = ty.clone();
+        } else if let Some(ity) = cur_ty.as_overflow_pair() {
             match *field_idx {
                 0 => {
                     let expected = Ty::Int(ity);
@@ -4356,6 +4643,9 @@ fn dest_copy_span_v2(
     dst_ty: &Ty,
 ) -> Option<CopyPlaceSpanV2> {
     match dest {
+        PlaceDestV2::Field(local, idx) => {
+            Some(CopyPlaceSpanV2::ImmPath { local_id: *local, steps: vec![*idx] })
+        }
         PlaceDestV2::Local(lid) => match locals.get(*lid as usize)? {
             LocalSlot::Indirect { place } => {
                 let lay = layout_of_ty(dst_ty, true)?;
@@ -4402,6 +4692,26 @@ fn dest_aggregate_sub_span_v2(
             Some(CopyPlaceSpanV2::ImmPath { local_id: *local_id, steps: next })
         }
         CopyPlaceSpanV2::MemRange { alloc_id, offset, .. } => {
+            if let Ty::Struct(s) = agg_ty {
+                let field_offset = u64::try_from(*s.layout.field_offsets.get(idx)?).ok()?;
+                return Some(CopyPlaceSpanV2::MemRange {
+                    alloc_id: *alloc_id,
+                    offset: offset.checked_add(field_offset)?,
+                    size: layout_of_ty(s.fields.get(idx)?, true)?.size,
+                });
+            }
+            if let Ty::Array { elem, len } = agg_ty {
+                let index = u64::try_from(idx).ok()?;
+                if index >= *len {
+                    return None;
+                }
+                let size = layout_of_ty(elem, true)?.size;
+                return Some(CopyPlaceSpanV2::MemRange {
+                    alloc_id: *alloc_id,
+                    offset: offset.checked_add(index.checked_mul(size)?)?,
+                    size,
+                });
+            }
             let ity = agg_ty.as_overflow_pair()?;
             match idx {
                 0 => Some(CopyPlaceSpanV2::MemRange {
@@ -4575,19 +4885,26 @@ fn check_assign_copy_hazard_v2(
             }
         }
         Rvalue::AggregateTuple { fields }
+        | Rvalue::AggregateStruct { fields, .. }
+        | Rvalue::AggregateArray { elems: fields, .. }
         | Rvalue::Aggregate { aggregate_kind: AggregateKind::Tuple, fields } => {
             if matches!(copy_repr_of_ty_v2(dst_ty), CopyReprV2::Zst { .. }) {
                 return Ok(());
             }
-            let (Some(field_tys), Some(base_span)) =
-                (tuple_field_tys(dst_ty), dest_copy_span_v2(locals, dest, dst_ty))
-            else {
+            let tuple_fields = tuple_field_tys(dst_ty);
+            let field_ty = |idx| match dst_ty {
+                Ty::Array { elem, len } if *len == fields.len() as u64 => Some(elem.as_ref()),
+                _ => tuple_fields.as_ref()?.get(idx),
+            };
+            let Some(base_span) = dest_copy_span_v2(locals, dest, dst_ty) else {
                 return Err(FaultDetail::unsupported(
-                    "unresolved destination span in Profile v2 AggregateTuple hazard check",
+                    "unresolved destination span in Profile v2 aggregate hazard check",
                 ));
             };
             let mut written_spans: Vec<CopyPlaceSpanV2> = Vec::with_capacity(fields.len());
-            for (idx, (field_ty, opnd)) in field_tys.iter().zip(fields.iter()).enumerate() {
+            for (idx, opnd) in fields.iter().enumerate() {
+                let field_ty = field_ty(idx)
+                    .ok_or_else(|| FaultDetail::unsupported("invalid aggregate field index"))?;
                 let op_span = operand_copy_span_v2(body_locals, locals, mem, opnd, endian);
                 if let Some(ref os) = op_span
                     && written_spans.iter().any(|w| copy_spans_overlap_v2(w, os))
@@ -4651,8 +4968,6 @@ fn check_assign_copy_hazard_v2(
         | Rvalue::Unary { .. }
         | Rvalue::Cast { .. }
         | Rvalue::Discriminant { .. }
-        | Rvalue::AggregateArray { .. }
-        | Rvalue::AggregateStruct { .. }
         | Rvalue::AggregateOrdering { .. }
         | Rvalue::AggregateAdtEnum { .. }
         | Rvalue::Repeat { .. }
@@ -4829,7 +5144,7 @@ fn project_val_field_v2(
         };
         let idx = *field_idx as usize;
         match (&cur_ty, &cur_val) {
-            (Ty::Tuple { .. } | Ty::OverflowPair(_), Val::Tuple(vs)) => {
+            (Ty::Tuple { .. } | Ty::Struct(_) | Ty::OverflowPair(_), Val::Tuple(vs)) => {
                 let Some(ts) = tuple_field_tys(&cur_ty) else {
                     return Err(FaultDetail::unsupported("expected tuple field types"));
                 };
@@ -5317,6 +5632,74 @@ fn read_place_v2(
         // `readPlaceV2`'s `.downcast _ :: _` arm: copies only, through an
         // immediate value (`Option` locals never enter memory here because
         // this evaluator assigns them no layout).
+        // Moving the unique reference from an enumerated or zipped
+        // iterator item leaves its sibling fields available.
+        [
+            ProjectionElem::Downcast { variant_idx: 1 },
+            ProjectionElem::Field { field_idx: 0, ty: inner },
+            ProjectionElem::Field { field_idx, ty },
+            rest @ ..,
+        ] if matches!(base_ty,Ty::Option{elem} if elem.as_ref()==inner)
+            && matches!(inner, Ty::Tuple { .. }) =>
+        {
+            let Ty::Tuple { fields: tys } = inner else { unreachable!() };
+            let f = *field_idx as usize;
+            if tys.get(f) != Some(ty) {
+                return Err(FaultDetail::unsupported("invalid iterator item projection"));
+            }
+            let mut fields = match slot {
+                LocalSlot::Immediate { val: Some(Val::OptionVal(Some(payload))) } => {
+                    let Val::Tuple(vs) = *payload else {
+                        return Err(FaultDetail::unsupported("invalid iterator item"));
+                    };
+                    vs.into_iter().map(Some).collect()
+                }
+                LocalSlot::PartialTuple { fields } => fields,
+                LocalSlot::Immediate { val: None } => {
+                    return Err(FaultDetail::undefined_classified(
+                        moved.as_view().uninit_local(local),
+                        "uninitialized iterator item",
+                    ));
+                }
+                LocalSlot::Immediate { val: Some(Val::OptionVal(None)) } => {
+                    return Err(FaultDetail::undefined_classified(
+                        UbClass::InactiveOptionPayloadRead,
+                        "iterator item is absent",
+                    ));
+                }
+                _ => return Err(FaultDetail::unsupported("expected immediate iterator item")),
+            };
+            let (f, ty) = match rest {
+                [] => (f, ty),
+                [ProjectionElem::Field { field_idx, ty: leaf }]
+                    if f == 0
+                        && matches!(tys.as_slice(),[Ty::Tuple{fields},Ty::Ref{..}] if matches!(fields.as_slice(),[Ty::Ref{..},Ty::Ref{..}]) && fields.get(*field_idx as usize)==Some(leaf)) =>
+                {
+                    // Keep the outer pair unavailable after an inner move.
+                    if fields.len() == 2 {
+                        let Some(Val::Tuple(pair)) = fields[0].take() else {
+                            return Err(FaultDetail::undefined_classified(
+                                UbClass::MoveDeinitLocalRead,
+                                "zip pair already moved",
+                            ));
+                        };
+                        fields.extend(pair.into_iter().map(Some));
+                    }
+                    (2 + *field_idx as usize, leaf)
+                }
+                _ => return Err(FaultDetail::unsupported("invalid nested iterator projection")),
+            };
+            let val = fields.get_mut(f).and_then(Option::take).ok_or_else(|| {
+                FaultDetail::undefined_classified(
+                    UbClass::MoveDeinitLocalRead,
+                    "iterator field already moved",
+                )
+            })?;
+            if is_move {
+                locals[idx] = LocalSlot::PartialTuple { fields }
+            }
+            Ok((ty.clone(), ReadSlotVal::Init(val)))
+        }
         [ProjectionElem::Downcast { .. }, ..] => {
             if is_move {
                 return Err(FaultDetail::unsupported("Move through Downcast projection"));
@@ -5335,6 +5718,32 @@ fn read_place_v2(
                     Err(FaultDetail::unsupported("Downcast projection requires an immediate local"))
                 }
             }
+        }
+        [ProjectionElem::Index { local: index }]
+            if !is_move && matches!(base_ty, Ty::Array { .. }) =>
+        {
+            let Ty::Array { elem, len } = base_ty else { unreachable!() };
+            let n = read_index_local_v2(body_locals, locals, moved.as_view(), mem, *index, endian)?;
+            if n >= *len {
+                return Err(FaultDetail::undefined("array index out of bounds"));
+            }
+            let items = match slot {
+                LocalSlot::Immediate { val: Some(Val::Array(items)) } => items,
+                LocalSlot::Immediate { val: None } => {
+                    return Err(FaultDetail::undefined_classified(
+                        moved.as_view().uninit_local(local),
+                        "indexing uninitialized array",
+                    ));
+                }
+                _ => return Err(FaultDetail::unsupported("expected immediate array")),
+            };
+            let item = items
+                .get(n as usize)
+                .ok_or_else(|| FaultDetail::unsupported("array length mismatch"))?;
+            if !check_val(item, elem, true) {
+                return Err(FaultDetail::unsupported("array element mismatch"));
+            }
+            Ok(((**elem).clone(), ReadSlotVal::Init(item.clone())))
         }
         [
             ProjectionElem::ConstantIndex { .. }
@@ -5355,6 +5764,30 @@ fn eval_operand_to_slot_v2(
     endian: TargetEndian,
 ) -> Result<(Ty, ReadSlotVal), FaultDetail> {
     match opnd {
+        Operand::Constant { ty: ty @ Ty::Array { .. }, lit: ConstLit::RodataBytes { bytes } }
+            if is_supported_v2_local_ty(ty) =>
+        {
+            let bytes = rodata_bytes(bytes);
+            let v = decode_val(endian, ty, &bytes, true)?
+                .ok_or_else(|| FaultDetail::undefined("uninitialized array constant"))?;
+            Ok((ty.clone(), ReadSlotVal::Init(v)))
+        }
+        Operand::Constant {
+            ty: ty @ Ty::Ref { mutability: Mutability::Shared, pointee },
+            lit: ConstLit::RodataRef { bytes, align_log2, offset_bytes, slice_len: None },
+        } if matches!(pointee.as_ref(), Ty::Array { elem, .. } if **elem == BYTE) => {
+            if *align_log2 > 29 || bytes.len() as u64 >= ISIZE_MAX_BYTES {
+                return Err(FaultDetail::unsupported("invalid array constant layout"));
+            }
+            let id = mem.try_allocate_rodata(rodata_bytes(bytes), *align_log2)?;
+            let v = Val::Ptr(PtrVal {
+                alloc_id: Some(id),
+                offset_bytes: *offset_bytes,
+                width: IntWidth::Isize,
+            });
+            ref_valid_in_mem(mem, endian, Mutability::Shared, pointee, &v)?;
+            Ok((ty.clone(), ReadSlotVal::Init(v)))
+        }
         Operand::Constant {
             ty: ty @ Ty::Ref { mutability: Mutability::Shared, pointee },
             lit: ConstLit::RodataRef { bytes, align_log2, offset_bytes, slice_len: Some(len) },
@@ -5376,11 +5809,20 @@ fn eval_operand_to_slot_v2(
     }
 }
 
+fn rodata_bytes(bytes: &[RodataByte]) -> Vec<AllocByte> {
+    bytes
+        .iter()
+        .map(|b| match b {
+            RodataByte::Uninit => AllocByte::Uninit,
+            RodataByte::Init { byte } => AllocByte::Init { byte: *byte, prov: None },
+        })
+        .collect()
+}
+
 /// The shared `&str` arm of `Trusted.MirSemantics.evalRodataRefConstV2`:
 /// allocate the read-only bytes, check `refValidInMem .shared .str`, and fail
 /// closed with `Unsupported` on initialized non-UTF-8 bytes
-/// (`strSliceUtf8InMem`). Other `.rodata` reference constants are not yet
-/// evaluated here.
+/// (`strSliceUtf8InMem`).
 fn eval_rodata_str_const_v2(
     mem: &mut MemoryState,
     endian: TargetEndian,
@@ -5392,13 +5834,7 @@ fn eval_rodata_str_const_v2(
     if bytes.len() as u64 >= ISIZE_MAX_BYTES || align_log2 > 29 {
         return Err(FaultDetail::unsupported("`&str` rodata constant out of range"));
     }
-    let alloc_bytes = bytes
-        .iter()
-        .map(|b| match b {
-            RodataByte::Uninit => AllocByte::Uninit,
-            RodataByte::Init { byte } => AllocByte::Init { byte: *byte, prov: None },
-        })
-        .collect();
+    let alloc_bytes = rodata_bytes(bytes);
     let alloc_id = mem.try_allocate_rodata(alloc_bytes, align_log2)?;
     let ptr = PtrVal { alloc_id: Some(alloc_id), offset_bytes, width: IntWidth::Isize };
     let val = Val::SlicePtr { ptr, len };
@@ -6411,6 +6847,20 @@ fn eval_rvalue_v2(
                 _ => Err(FaultDetail::unsupported("AggregateRangeTo end must be usize")),
             }
         }
+        Rvalue::AggregateRange { elem_ty, start, end } => {
+            if !elem_ty.is_usize() || !matches!(dst_ty, Ty::Range { elem } if elem.is_usize()) {
+                return Err(FaultDetail::unsupported("expected Range<usize>"));
+            }
+            let mut bounds = vec![];
+            for op in [start, end] {
+                let bound = eval_primitive_operand_v2(body_locals, locals, moved, mem, op, endian)?;
+                if !check_val(&bound, elem_ty, true) {
+                    return Err(FaultDetail::unsupported("range bound must be usize"));
+                }
+                bounds.push(bound);
+            }
+            Ok(Val::Tuple(bounds))
+        }
         Rvalue::AggregateRangeFrom { elem_ty, start } => {
             let expected = Ty::RangeFrom {
                 elem: Box::new(Ty::Int(IntTy { width: IntWidth::Isize, signed: false })),
@@ -6462,6 +6912,35 @@ fn eval_rvalue_v2(
                 _ => Err(FaultDetail::unsupported("invalid AggregateOption variant/payload")),
             }
         }
+        Rvalue::Cast { cast_kind: CastKind::Unsize, operand, ty }
+            if ty == dst_ty
+                && matches!(ty, Ty::Ref { pointee,.. }
+                    if matches!(pointee.as_ref(), Ty::Slice { elem } if matches!(elem.as_ref(),Ty::Int(_)))) =>
+        {
+            let (src_ty, slot) =
+                eval_operand_to_slot_v2(body_locals, locals, moved, mem, operand, endian)?;
+            if let ReadSlotVal::Uninit(class) = slot {
+                return Err(FaultDetail::undefined_classified(
+                    class,
+                    "unsizing uninitialized reference",
+                ));
+            }
+            let (Ty::Ref { mutability, pointee }, ReadSlotVal::Init(Val::Ptr(ptr))) =
+                (src_ty, slot)
+            else {
+                return Err(FaultDetail::unsupported("expected shared array reference"));
+            };
+            let Ty::Array { elem, len } = pointee.as_ref() else {
+                return Err(FaultDetail::unsupported("expected array"));
+            };
+            if !matches!(ty,Ty::Ref {mutability:m,pointee:p} if *m==mutability && matches!(p.as_ref(),Ty::Slice{elem:e} if e==elem))
+                || ptr.width != IntWidth::Isize
+            {
+                return Err(FaultDetail::unsupported("array and slice types disagree"));
+            }
+            ref_valid_in_mem(mem, endian, mutability, &pointee, &Val::Ptr(ptr))?;
+            Ok(Val::SlicePtr { ptr, len: *len })
+        }
         Rvalue::Cast {
             cast_kind:
                 CastKind::Unsize
@@ -6474,13 +6953,38 @@ fn eval_rvalue_v2(
         }
         | Rvalue::ReifyFnPtr { .. }
         | Rvalue::Aggregate { .. }
-        | Rvalue::AggregateStruct { .. }
         | Rvalue::AggregateOrdering { .. }
         | Rvalue::AggregateAdtEnum { .. }
-        | Rvalue::AggregateRange { .. }
-        | Rvalue::AggregateArray { .. }
-        | Rvalue::Repeat { .. }
         | Rvalue::Unsupported => Err(FaultDetail::unsupported("unmodeled Profile v2 MIR rvalue")),
+        Rvalue::AggregateStruct { ty, fields } if ty == dst_ty && matches!(ty, Ty::Struct(_)) => {
+            let vals = eval_arg_operands_v2(body_locals, locals, moved, mem, fields, endian)?;
+            let v = Val::Tuple(vals.into_iter().map(|(_, v)| v).collect());
+            if !check_val(&v, ty, true) {
+                return Err(FaultDetail::unsupported("invalid struct fields"));
+            }
+            Ok(v)
+        }
+        Rvalue::AggregateArray { elem_ty, elems } if matches!(dst_ty,Ty::Array{elem,len} if elem.as_ref()==elem_ty && *len==elems.len() as u64) =>
+        {
+            let vals = eval_arg_operands_v2(body_locals, locals, moved, mem, elems, endian)?;
+            if vals.iter().any(|(t, _)| t != elem_ty) {
+                return Err(FaultDetail::unsupported("invalid array elements"));
+            }
+            Ok(Val::Array(vals.into_iter().map(|(_, v)| v).collect()))
+        }
+        Rvalue::Repeat { operand, elem_ty, count }
+            if *count < crate::memory::MAX_HOST_DECODE_NODES
+                && matches!(dst_ty,Ty::Array{elem,len} if elem.as_ref()==elem_ty && len==count && matches!(elem_ty,Ty::Int(_))) =>
+        {
+            let v = eval_primitive_operand_v2(body_locals, locals, moved, mem, operand, endian)?;
+            if !check_val(&v, elem_ty, true) {
+                return Err(FaultDetail::unsupported("repeat type mismatch"));
+            }
+            Ok(Val::Array(vec![v; *count as usize]))
+        }
+        Rvalue::AggregateStruct { .. } | Rvalue::AggregateArray { .. } | Rvalue::Repeat { .. } => {
+            Err(FaultDetail::unsupported("unmodeled Profile v2 MIR rvalue"))
+        }
     }
 }
 
@@ -6498,8 +7002,268 @@ fn exec_core_call_op(
     args: &[(Ty, Val)],
     dst_ty: &Ty,
     endian: TargetEndian,
+    body: Option<&Body>,
 ) -> Result<CoreCallValue, FaultDetail> {
     match (op, args) {
+        (
+            CoreCallOp::SliceLast { elem },
+            [
+                (
+                    Ty::Ref { mutability: Mutability::Shared, pointee },
+                    v @ Val::SlicePtr { ptr, len },
+                ),
+            ],
+        ) if elem == &BYTE
+            && ptr.width == IntWidth::Isize
+            && matches!(pointee.as_ref(), Ty::Slice { elem: e } if **e == BYTE)
+            && matches!(dst_ty, Ty::Option { elem: inner }
+                if matches!(inner.as_ref(), Ty::Ref { mutability: Mutability::Shared, pointee: p } if **p == BYTE)) =>
+        {
+            ref_valid_in_mem(mem, endian, Mutability::Shared, pointee, v)?;
+            let last = match len.checked_sub(1) {
+                Some(i) => Some(Box::new(Val::Ptr(ptr_add_in_mem(mem, 1, *ptr, i)?))),
+                None => None,
+            };
+            Ok(CoreCallValue::Returned(Val::OptionVal(last)))
+        }
+        (CoreCallOp::IntTryFrom { src, dst }, [(ty, v @ Val::Scalar(sv))])
+            if ty == &Ty::Int(*src)
+                && check_val(v, ty, true)
+                && !src.signed
+                && !dst.signed
+                && src.width.bits() > dst.width.bits()
+                && dst.width != IntWidth::Isize =>
+        {
+            let Some((Ty::Int(ok), Ty::Struct(err))) = conversion_result(dst_ty) else {
+                return Err(FaultDetail::unsupported("expected integer conversion Result"));
+            };
+            if ok != dst {
+                return Err(FaultDetail::unsupported("integer conversion Result type mismatch"));
+            }
+            let (variant, field) = if sv.bits > dst.width.mask() {
+                let [Ty::Enum(ety)] = err.fields.as_slice() else {
+                    return Err(FaultDetail::unsupported("invalid conversion error type"));
+                };
+                // execIntTryFrom uses IntErrorKind::PosOverflow for this case.
+                (1, Val::Tuple(vec![Val::EnumVal { ty: ety.clone(), variant: 2 }]))
+            } else {
+                (0, Val::Scalar(ScalarVal::new(dst.width, false, sv.bits)))
+            };
+            Ok(CoreCallValue::Returned(Val::AdtVal {
+                variant,
+                payload: Box::new(Val::Tuple(vec![field])),
+            }))
+        }
+        (
+            CoreCallOp::SliceIsEmpty { elem },
+            [
+                (
+                    Ty::Ref { mutability: Mutability::Shared, pointee },
+                    v @ Val::SlicePtr { ptr, len },
+                ),
+            ],
+        ) if ptr.width == IntWidth::Isize
+            && dst_ty == &Ty::Bool
+            && matches!(pointee.as_ref(), Ty::Slice { elem: e } if e.as_ref() == elem) =>
+        {
+            ref_valid_in_mem(mem, endian, Mutability::Shared, pointee, v)?;
+            Ok(CoreCallValue::Returned(Val::Bool(*len == 0)))
+        }
+        (
+            CoreCallOp::SliceIndexRangeFrom { mutability: Mutability::Shared, elem },
+            [
+                (
+                    src @ Ty::Ref { mutability: Mutability::Shared, pointee },
+                    v @ Val::SlicePtr { ptr, len },
+                ),
+                (Ty::RangeFrom { elem: bound }, Val::RangeFrom(start)),
+            ],
+        ) if ptr.width == IntWidth::Isize
+            && src == dst_ty
+            && bound.is_usize()
+            && elem == &BYTE
+            && matches!(pointee.as_ref(), Ty::Slice { elem: e } if **e == BYTE) =>
+        {
+            ref_valid_in_mem(mem, endian, Mutability::Shared, pointee, v)?;
+            if start > len {
+                return Ok(CoreCallValue::Panicked("slice start out of bounds"));
+            }
+            slice_get_unchecked_check(mem, *ptr, *len, *start, *len, 1).map(CoreCallValue::Returned)
+        }
+        (CoreCallOp::MemSizeOf { ty: Ty::Int(i) }, []) if dst_ty.is_usize() => {
+            Ok(CoreCallValue::Returned(Val::usize_val(int_layout(i.width).size)))
+        }
+        (
+            CoreCallOp::SliceAsPtr { elem } | CoreCallOp::SliceAsMutPtr { elem },
+            [(Ty::Ref { mutability, pointee }, val @ Val::SlicePtr { ptr, .. })],
+        ) if ptr.width == IntWidth::Isize
+            && matches!(pointee.as_ref(), Ty::Slice { elem: e } if e.as_ref() == elem)
+            && matches!(dst_ty, Ty::RawPtr { mutability: m, pointee: p } if m == mutability && p.as_ref() == elem)
+            && (*mutability == Mutability::Mut)
+                == matches!(op, CoreCallOp::SliceAsMutPtr { .. }) =>
+        {
+            ref_valid_in_mem(mem, endian, *mutability, pointee, val)
+                .map_err(downgrade_conservative_ref_check)?;
+            Ok(CoreCallValue::Returned(Val::Ptr(*ptr)))
+        }
+        (
+            CoreCallOp::SliceIndexRange { mutability: Mutability::Shared, elem },
+            [
+                (
+                    src @ Ty::Ref { mutability: Mutability::Shared, pointee },
+                    val @ Val::SlicePtr { ptr, len },
+                ),
+                (range_ty @ Ty::Range { .. }, range @ Val::Tuple(bounds)),
+            ],
+        ) if ptr.width == IntWidth::Isize
+            && elem == &BYTE
+            && src == dst_ty
+            && matches!(pointee.as_ref(), Ty::Slice { elem: e } if **e == BYTE)
+            && check_val(range, range_ty, true) =>
+        {
+            let [Val::Scalar(start), Val::Scalar(end)] = bounds.as_slice() else {
+                return Err(FaultDetail::unsupported("invalid range bounds"));
+            };
+            ref_valid_in_mem(mem, endian, Mutability::Shared, pointee, val)
+                .map_err(downgrade_conservative_ref_check)?;
+            if start.bits > end.bits || end.bits > u128::from(*len) {
+                return Ok(CoreCallValue::Panicked("slice index range out of bounds"));
+            }
+            slice_get_unchecked_check(mem, *ptr, *len, start.bits as u64, end.bits as u64, 1)
+                .map(CoreCallValue::Returned)
+        }
+        (
+            CoreCallOp::ArrayTryFromSlice { elem, len },
+            [
+                (
+                    Ty::Ref { mutability: Mutability::Shared, pointee },
+                    val @ Val::SlicePtr { ptr, len: n },
+                ),
+            ],
+        ) if ptr.width == IntWidth::Isize
+            && elem == &BYTE
+            && matches!(pointee.as_ref(), Ty::Slice { elem: e } if **e == BYTE) =>
+        {
+            let Some((array @ Ty::Array { len: expected, .. }, _)) = conversion_result(dst_ty)
+            else {
+                return Err(FaultDetail::unsupported("expected byte array conversion Result"));
+            };
+            if expected != len {
+                return Err(FaultDetail::unsupported("array length mismatch"));
+            }
+            ref_valid_in_mem(mem, endian, Mutability::Shared, pointee, val)
+                .map_err(downgrade_conservative_ref_check)?;
+            let (variant, field) = if n != len {
+                (1, Val::Tuple(vec![Val::Unit]))
+            } else if *n == 0 {
+                (0, Val::Array(vec![]))
+            } else {
+                let alloc_id = ptr
+                    .alloc_id
+                    .ok_or_else(|| FaultDetail::unsupported("missing slice allocation"))?;
+                let value = load_indirect(
+                    mem,
+                    endian,
+                    array,
+                    MemPlace { alloc_id, offset: ptr.offset_bytes },
+                    true,
+                )?
+                .ok_or_else(|| FaultDetail::undefined("uninitialized byte in slice conversion"))?;
+                (0, value)
+            };
+            Ok(CoreCallValue::Returned(Val::AdtVal {
+                variant,
+                payload: Box::new(Val::Tuple(vec![field])),
+            }))
+        }
+        (
+            CoreCallOp::ResultUnwrap { ok_ty, err_ty },
+            [(ty, v @ Val::AdtVal { variant, payload })],
+        ) if conversion_result(ty) == Some((ok_ty, err_ty))
+            && dst_ty == ok_ty
+            && check_val(v, ty, true) =>
+        {
+            if *variant == 1 {
+                return Ok(CoreCallValue::Panicked("Result::unwrap on Err"));
+            }
+            let Val::Tuple(fields) = payload.as_ref() else {
+                return Err(FaultDetail::unsupported("invalid Result payload"));
+            };
+            Ok(CoreCallValue::Returned(fields[0].clone()))
+        }
+        (CoreCallOp::IntToLeBytes { int_ty }, [(ty, Val::Scalar(s))])
+            if ty == &Ty::Int(*int_ty)
+                && check_val(&Val::Scalar(*s), ty, true)
+                && matches!(dst_ty, Ty::Array { elem, len } if **elem == BYTE && *len == int_ty.width.byte_size() as u64) =>
+        {
+            let bytes = s.bits.to_le_bytes();
+            Ok(CoreCallValue::Returned(Val::Array(
+                bytes[..int_ty.width.byte_size()].iter().copied().map(Val::u8).collect(),
+            )))
+        }
+        (
+            CoreCallOp::IntFromLeBytes { int_ty },
+            [(ty @ Ty::Array { elem, len }, v @ Val::Array(bytes))],
+        ) if dst_ty == &Ty::Int(*int_ty)
+            && **elem == BYTE
+            && *len == int_ty.width.byte_size() as u64
+            && check_val(v, ty, true) =>
+        {
+            let mut bits = 0;
+            for b in bytes.iter().rev() {
+                let Val::Scalar(s) = b else {
+                    return Err(FaultDetail::unsupported("invalid byte"));
+                };
+                bits = (bits << 8) | s.bits;
+            }
+            Ok(CoreCallValue::Returned(Val::Scalar(ScalarVal::new(
+                int_ty.width,
+                int_ty.signed,
+                bits,
+            ))))
+        }
+        (CoreCallOp::IntFrom { src, dst }, [(Ty::Int(arg), val)])
+            if src == arg && check_val(val, &Ty::Int(*src), true) && dst_ty == &Ty::Int(*dst) =>
+        {
+            // From impls must be lossless even on 16-bit pointer targets.
+            let admitted = match (src.width, dst.width) {
+                (IntWidth::Isize, _) => false,
+                (_, IntWidth::Isize) => {
+                    src.width == IntWidth::I8
+                        || (src.width == IntWidth::I16 && src.signed == dst.signed)
+                }
+                (a, b) => a.bits() < b.bits(),
+            };
+            if !admitted || (src.signed && !dst.signed) {
+                return Err(FaultDetail::unsupported("invalid integer From pair"));
+            }
+            eval_int_to_int_cast(CastKind::IntToInt, val, dst_ty).map(CoreCallValue::Returned)
+        }
+        (
+            CoreCallOp::NumRotateLeft(ty) | CoreCallOp::NumRotateRight(ty),
+            [(arg, Val::Scalar(v)), (count_ty, Val::Scalar(n))],
+        ) if arg == dst_ty
+            && arg == &Ty::Int(*ty)
+            && check_val(&Val::Scalar(*v), arg, true)
+            && count_ty == &Ty::Int(IntTy { width: IntWidth::I32, signed: false })
+            && check_val(&Val::Scalar(*n), count_ty, true) =>
+        {
+            let width = ty.width.bits();
+            let shift = n.bits as u32 % width;
+            let left = if matches!(op, CoreCallOp::NumRotateLeft(_)) {
+                shift
+            } else {
+                (width - shift) % width
+            };
+            let bits = (v.bits << left) | (v.bits >> ((width - left) % width));
+            Ok(CoreCallValue::Returned(Val::Scalar(ScalarVal::new(ty.width, ty.signed, bits))))
+        }
+        (CoreCallOp::NumSwapBytes(ty), [(arg, Val::Scalar(v))])
+            if arg == dst_ty && arg == &Ty::Int(*ty) && check_val(&Val::Scalar(*v), arg, true) =>
+        {
+            let bits = v.bits.swap_bytes() >> (128 - ty.width.bits());
+            Ok(CoreCallValue::Returned(Val::Scalar(ScalarVal::new(ty.width, ty.signed, bits))))
+        }
         (
             CoreCallOp::SliceLen,
             [(Ty::Ref { mutability, pointee }, val @ Val::SlicePtr { len, .. })],
@@ -6705,7 +7469,8 @@ fn exec_core_call_op(
                 || !dst_ty.structural_eq(ty)
                 || ty.is_unsized()
                 || ty.as_overflow_pair().is_some()
-                || !is_supported_v1_local_ty(ty)
+                || !(is_supported_v1_local_ty(ty)
+                    || matches!(ty, Ty::Simd { .. }) && is_supported_v2_local_ty(ty))
                 || p.width != IntWidth::Isize
             {
                 return Err(FaultDetail::unsupported(
@@ -6756,7 +7521,12 @@ fn exec_core_call_op(
                     mem.read_bytes(MemPlace { alloc_id: aid, offset: p.offset_bytes }, lay.size, 0)?
                 }
             };
-            if bytes.iter().any(|b| matches!(b, AllocByte::Init { prov: Some(_), .. })) {
+            let array_read = matches!(ty, Ty::Simd { .. })
+                && *mutability == Mutability::Shared
+                && body.is_some_and(vector::single_access);
+            if !array_read
+                && bytes.iter().any(|b| matches!(b, AllocByte::Init { prov: Some(_), .. }))
+            {
                 return Err(FaultDetail::unsupported(
                     "PtrReadUnaligned cannot read provenance-bearing pointer bytes as a \
                      non-pointer value under CTFE OFFSET_IS_ADDR = false",
@@ -6791,7 +7561,8 @@ fn exec_core_call_op(
                 || *dst_ty != Ty::Unit
                 || ty.is_unsized()
                 || ty.as_overflow_pair().is_some()
-                || !is_supported_v1_local_ty(ty)
+                || !(is_supported_v1_local_ty(ty)
+                    || matches!(ty, Ty::Simd { .. }) && is_supported_v2_local_ty(ty))
                 || p.width != IntWidth::Isize
                 || !check_val(val, ty, true)
             {
@@ -6968,7 +7739,33 @@ fn exec_core_call_op(
                 None => Ok(CoreCallValue::Panicked("Option::unwrap on None")),
             }
         }
-        _ => Err(FaultDetail::unsupported("invalid CoreCallOp arguments or signature")),
+        (CoreCallOp::PtrCast { mutability }, [(t @ Ty::RawPtr { mutability: m, .. }, v)])
+            if m == mutability && matches!(dst_ty,Ty::RawPtr{mutability:d,..} if d==m) =>
+        {
+            // The library contract preserves wide pointee types. A MIR
+            // PtrToPtr cast has a separate, more permissive contract.
+            if let (Ty::RawPtr { pointee: from, .. }, Ty::RawPtr { pointee: to, .. }) = (t, dst_ty)
+                && to.is_unsized()
+                && !from.structural_eq(to)
+            {
+                return Err(FaultDetail::unsupported("wide ptr::cast changes pointee type"));
+            }
+            eval_ptr_to_ptr_cast_v2(t, v.clone(), dst_ty).map(CoreCallValue::Returned)
+        }
+        (
+            CoreCallOp::Neon {
+                intrinsic:
+                    op @ (crate::ir::NeonOp::LoadU8
+                    | crate::ir::NeonOp::LoadU64
+                    | crate::ir::NeonOp::StoreU64),
+            },
+            _,
+        ) => {
+            let (transfer, cast) = vector::neon_transfer(*op, args)?;
+            exec_core_call_op(mem, moved, &transfer, &cast, dst_ty, endian, body)
+        }
+        _ if matches!(dst_ty, Ty::Simd { .. }) => vector::execute(op, args, dst_ty),
+        _ => iter::execute(mem, moved, op, args, dst_ty, endian),
     }
 }
 
@@ -7842,7 +8639,318 @@ mod ptr_and_slice_core_call_tests {
         let mut locals = BTreeSet::new();
         let mut bytes = BTreeSet::new();
         let mut moved = MoveTracker { locals: &mut locals, bytes: &mut bytes };
-        exec_core_call_op(mem, &mut moved, op, args, dst_ty, endian)
+        exec_core_call_op(mem, &mut moved, op, args, dst_ty, endian, None)
+    }
+
+    #[test]
+    fn aggregate_overlap_checks_struct_fields_and_array_elements() {
+        let byte = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+        let pair = Ty::Array { elem: Box::new(byte), len: 2 };
+        let ty = Ty::Struct(crate::StructTy {
+            slice_iterator: false,
+            layout: crate::StructLayout { id: 1, size: 2, align_log2: 0, field_offsets: vec![0] },
+            fields: vec![pair.clone()],
+        });
+        let field = Operand::Copy {
+            local: 0,
+            projection: vec![ProjectionElem::Field { field_idx: 0, ty: pair.clone() }],
+        };
+        let make = Rvalue::AggregateStruct { ty: ty.clone(), fields: vec![field] };
+        let locals = [LocalSlot::Immediate { val: None }, LocalSlot::Immediate { val: None }];
+        let check = |dst| {
+            check_assign_copy_hazard_v2(
+                &[ty.clone(), ty.clone()],
+                &locals,
+                &MemoryState::empty(),
+                &PlaceDestV2::Local(dst),
+                &ty,
+                &make,
+                TargetEndian::Little,
+            )
+        };
+        assert!(matches!(check(0), Err(FaultDetail { kind: FaultKind::Undefined, .. })));
+        assert_eq!(check(1), Ok(()));
+
+        let array = Ty::Array { elem: Box::new(pair.clone()), len: 1 };
+        let build = Rvalue::AggregateArray {
+            elem_ty: pair.clone(),
+            elems: vec![Operand::Copy { local: 1, projection: vec![] }],
+        };
+        let indirect = |offset| LocalSlot::Indirect { place: MemPlace { alloc_id: 1, offset } };
+        let check = |offset| {
+            check_assign_copy_hazard_v2(
+                &[array.clone(), pair.clone()],
+                &[indirect(0), indirect(offset)],
+                &MemoryState::empty(),
+                &PlaceDestV2::Local(0),
+                &array,
+                &build,
+                TargetEndian::Little,
+            )
+        };
+        assert!(matches!(check(1), Err(FaultDetail { kind: FaultKind::Undefined, .. })));
+        assert_eq!(check(2), Ok(()));
+    }
+
+    #[test]
+    fn slice_copy_rejects_provenance_before_writing() {
+        let byte = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+        let arg = |mutability, alloc_id| {
+            (
+                Ty::Ref {
+                    mutability,
+                    pointee: Box::new(Ty::Slice { elem: Box::new(byte.clone()) }),
+                },
+                Val::SlicePtr {
+                    ptr: PtrVal {
+                        alloc_id: Some(alloc_id),
+                        offset_bytes: 0,
+                        width: IntWidth::Isize,
+                    },
+                    len: 1,
+                },
+            )
+        };
+        let alloc = |alloc_id, prov| Allocation {
+            alloc_id,
+            align_log2: 0,
+            mutability: Mutability::Mut,
+            live: true,
+            bytes: vec![AllocByte::Init { byte: alloc_id as u8, prov }],
+        };
+        let args = [arg(Mutability::Mut, 1), arg(Mutability::Shared, 2)];
+        let mut mem = MemoryState::new(3, vec![alloc(1, None), alloc(2, Some(1))]);
+        let copy = |m: &mut MemoryState| {
+            call_core_op(
+                m,
+                &CoreCallOp::SliceCopyFromSlice { elem: byte.clone() },
+                &args,
+                &Ty::Unit,
+                TargetEndian::Little,
+            )
+        };
+        let original = mem.clone();
+        assert!(matches!(copy(&mut mem), Err(FaultDetail { kind: FaultKind::Unsupported, .. })));
+        assert_eq!(mem, original);
+        mem.allocations[1] = alloc(2, None);
+        assert!(matches!(copy(&mut mem), Ok(CoreCallValue::Returned(Val::Unit))));
+        assert_eq!(mem.allocations[0].bytes, mem.allocations[1].bytes);
+    }
+
+    #[test]
+    fn pointer_contract_keeps_wide_pointee_and_refuses_self_moves() {
+        let op = CoreCallOp::PtrCast { mutability: Mutability::Shared };
+        let arg = Operand::Move { local: 0, projection: vec![] };
+        let dst = Place { local: 0, projection: vec![] };
+        let local = LocalSlot::Immediate { val: None };
+        for op in [
+            &op,
+            &CoreCallOp::SliceNext,
+            &CoreCallOp::RangeNext,
+            &CoreCallOp::Neon { intrinsic: crate::ir::NeonOp::LoadU8 },
+        ] {
+            assert!(!core_call_operands_admitted_v2(
+                core::slice::from_ref(&local),
+                op,
+                core::slice::from_ref(&arg),
+                &dst
+            ));
+        }
+        let ptr = |width| Ty::RawPtr {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Slice {
+                elem: Box::new(Ty::Int(IntTy { width, signed: false })),
+            }),
+        };
+        let source = Val::SlicePtr {
+            ptr: PtrVal { alloc_id: None, offset_bytes: 4, width: IntWidth::Isize },
+            len: 0,
+        };
+        let cast = |width| {
+            call_core_op(
+                &mut MemoryState::empty(),
+                &op,
+                &[(ptr(IntWidth::I8), source.clone())],
+                &ptr(width),
+                TargetEndian::Little,
+            )
+        };
+        assert!(matches!(cast(IntWidth::I8), Ok(CoreCallValue::Returned(v)) if v == source));
+        assert!(matches!(
+            cast(IntWidth::I16),
+            Err(FaultDetail { kind: FaultKind::Unsupported, .. })
+        ));
+    }
+
+    #[test]
+    fn ordinary_struct_is_not_a_slice_cursor() {
+        let ty = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Slice {
+                elem: Box::new(Ty::Int(IntTy { width: IntWidth::I8, signed: false })),
+            }),
+        };
+        let ptr = PtrVal { alloc_id: None, offset_bytes: 1, width: IntWidth::Isize };
+        let make = |slice_iterator| {
+            call_core_op(
+                &mut MemoryState::empty(),
+                &CoreCallOp::SliceIter,
+                &[(ty.clone(), Val::SlicePtr { ptr, len: 0 })],
+                &Ty::Struct(crate::StructTy {
+                    layout: crate::StructLayout {
+                        id: 17,
+                        size: 16,
+                        align_log2: 3,
+                        field_offsets: vec![0],
+                    },
+                    fields: vec![ty.clone()],
+                    slice_iterator,
+                }),
+                TargetEndian::Little,
+            )
+        };
+        assert!(matches!(make(false), Err(FaultDetail { kind: FaultKind::Unsupported, .. })));
+        assert!(matches!(make(true), Ok(CoreCallValue::Returned(_))));
+    }
+
+    #[test]
+    fn rotate_swap_and_lossless_integer_conversion() {
+        let mut mem = MemoryState::empty();
+        let u64_ty = IntTy { width: IntWidth::I64, signed: false };
+        let u128_ty = IntTy { width: IntWidth::I128, signed: false };
+        let word = Ty::Int(u64_ty);
+        let n = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+        let x = 0x8123_4567_89ab_cdef_u64;
+        let input = (word.clone(), Val::u64(x));
+        for shift in [0, 1, 63, 64, 129, u32::MAX] {
+            let args = [input.clone(), (n.clone(), Val::u32(shift))];
+            for (op, expected) in [
+                (CoreCallOp::NumRotateLeft(u64_ty), x.rotate_left(shift)),
+                (CoreCallOp::NumRotateRight(u64_ty), x.rotate_right(shift)),
+            ] {
+                let out = call_core_op(&mut mem, &op, &args, &word, TargetEndian::Little);
+                assert!(matches!(out, Ok(CoreCallValue::Returned(v)) if v == Val::u64(expected)));
+            }
+        }
+        let args = [input];
+        let out = call_core_op(
+            &mut mem,
+            &CoreCallOp::NumSwapBytes(u64_ty),
+            &args,
+            &word,
+            TargetEndian::Little,
+        );
+        assert!(matches!(out, Ok(CoreCallValue::Returned(v)) if v == Val::u64(x.swap_bytes())));
+        let widen = CoreCallOp::IntFrom { src: u64_ty, dst: u128_ty };
+        let out = call_core_op(&mut mem, &widen, &args, &Ty::Int(u128_ty), TargetEndian::Little);
+        assert!(matches!(out, Ok(CoreCallValue::Returned(v)) if v == Val::u128(x.into())));
+        let narrow = CoreCallOp::IntFrom { src: u128_ty, dst: u64_ty };
+        let args = [(Ty::Int(u128_ty), Val::u128(7))];
+        let out = call_core_op(&mut mem, &narrow, &args, &word, TargetEndian::Little);
+        assert!(matches!(out, Err(e) if e.kind == FaultKind::Unsupported));
+    }
+
+    #[test]
+    fn byte_range_to_word_checks_bounds_and_preserves_byte_order() {
+        let mut mem = MemoryState::new(
+            2,
+            vec![Allocation {
+                alloc_id: 1,
+                align_log2: 0,
+                mutability: Mutability::Shared,
+                live: true,
+                bytes: (0..=8).map(|byte| AllocByte::Init { byte, prov: None }).collect(),
+            }],
+        );
+        let ptr = PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize };
+        let slice = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Slice { elem: Box::new(BYTE) }),
+        };
+        let index = CoreCallOp::SliceIndexRange { mutability: Mutability::Shared, elem: BYTE };
+        let range =
+            Ty::Range { elem: Box::new(Ty::Int(IntTy { width: IntWidth::Isize, signed: false })) };
+        let args = |end| {
+            [
+                (slice.clone(), Val::slice_ptr(ptr, 9)),
+                (range.clone(), Val::Tuple(vec![Val::usize_val(1), Val::usize_val(end)])),
+            ]
+        };
+        let out = call_core_op(&mut mem, &index, &args(10), &slice, TargetEndian::Little);
+        assert!(matches!(out, Ok(CoreCallValue::Panicked(_))));
+        let Ok(CoreCallValue::Returned(window)) =
+            call_core_op(&mut mem, &index, &args(9), &slice, TargetEndian::Little)
+        else {
+            panic!("valid range")
+        };
+        let raw = Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(BYTE) };
+        let as_ptr = CoreCallOp::SliceAsPtr { elem: BYTE };
+        let inputs = [(slice.clone(), window)];
+        let out = call_core_op(&mut mem, &as_ptr, &inputs, &raw, TargetEndian::Little);
+        assert!(
+            matches!(out, Ok(CoreCallValue::Returned(Val::Ptr(p))) if p == PtrVal { offset_bytes: 1, ..ptr })
+        );
+        let result: Ty = serde_json::from_value(serde_json::json!({
+            "kind":"adt_enum","layout":{"id":1,"size":9,"align_log2":0,
+                "discr":{"width":"isize","signed":true},"discriminants":["0","1"],
+                "tag_offset":0,"tag":{"width":"i8","signed":false},
+                "tag_valid_start":"0","tag_valid_end":"1","encoding":{"kind":"direct"}},
+            "variants":[
+                {"kind":"struct","layout":{"id":2,"size":9,"align_log2":0,"field_offsets":[1]},
+                    "fields":[{"kind":"array","elem":BYTE,"len":8}]},
+                {"kind":"struct","layout":{"id":3,"size":9,"align_log2":0,"field_offsets":[1]},
+                    "fields":[{"kind":"struct","layout":{"id":4,"size":0,"align_log2":0,
+                    "field_offsets":[0]},"fields":[{"kind":"unit"}]}]}
+            ]
+        }))
+        .unwrap();
+        let (array, err) = conversion_result(&result).unwrap();
+        let convert = CoreCallOp::ArrayTryFromSlice { elem: BYTE, len: 8 };
+        let unwrap = CoreCallOp::ResultUnwrap { ok_ty: array.clone(), err_ty: err.clone() };
+        for (input, success) in [(inputs, true), ([(slice.clone(), Val::slice_ptr(ptr, 9))], false)]
+        {
+            let Ok(CoreCallValue::Returned(r)) =
+                call_core_op(&mut mem, &convert, &input, &result, TargetEndian::Little)
+            else {
+                panic!("conversion")
+            };
+            let out = call_core_op(
+                &mut mem,
+                &unwrap,
+                &[(result.clone(), r)],
+                array,
+                TargetEndian::Little,
+            );
+            if !success {
+                assert!(matches!(out, Ok(CoreCallValue::Panicked(_))));
+                continue;
+            }
+            let Ok(CoreCallValue::Returned(bytes)) = out else { panic!("unwrap") };
+            let int_ty = IntTy { width: IntWidth::I64, signed: false };
+            let op = CoreCallOp::IntFromLeBytes { int_ty };
+            let out = call_core_op(
+                &mut mem,
+                &op,
+                &[(array.clone(), bytes)],
+                &Ty::Int(int_ty),
+                TargetEndian::Big,
+            );
+            assert!(
+                matches!(out, Ok(CoreCallValue::Returned(v)) if v == Val::u64(0x0807_0605_0403_0201))
+            );
+        }
+        let malformed = Val::slice_ptr(PtrVal { width: IntWidth::I32, ..ptr }, 9);
+        let out = call_core_op(
+            &mut mem,
+            &as_ptr,
+            &[(slice.clone(), malformed)],
+            &raw,
+            TargetEndian::Little,
+        );
+        assert!(matches!(out, Err(e) if e.kind == FaultKind::Unsupported));
+        let dangling = Val::slice_ptr(PtrVal { alloc_id: None, ..ptr }, 9);
+        let out = call_core_op(&mut mem, &as_ptr, &[(slice, dangling)], &raw, TargetEndian::Little);
+        assert!(matches!(out, Err(e) if e.kind == FaultKind::Undefined));
     }
 
     #[test]

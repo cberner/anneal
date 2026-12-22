@@ -126,8 +126,16 @@ pub fn check_val(val: &Val, ty: &Ty, enable_profile_v2: bool) -> bool {
         (Val::BoxPtr { ptr, len: Some(_) }, Ty::Box { pointee }) => {
             matches!(pointee.as_ref(), Ty::Slice { .. }) && ptr.width == IntWidth::Isize
         }
+        (Val::Tuple(fields), Ty::Range { elem }) => {
+            elem.is_usize() && fields.len() == 2 && fields.iter().all(|v| check_val(v, elem, true))
+        }
         (Val::RangeTo(_), Ty::RangeTo { elem }) | (Val::RangeFrom(_), Ty::RangeFrom { elem }) => {
             elem.is_usize()
+        }
+        (Val::Array(vals), Ty::Simd { elem: crate::ir::SimdElemTy::Int(i), lanes, .. }) => {
+            is_supported_v2_local_ty(ty)
+                && vals.len() == *lanes
+                && vals.iter().all(|x| check_val(x, &Ty::Int(*i), true))
         }
         (Val::Array(vals), Ty::Array { elem, len }) => {
             (vals.len() as u64) == *len && vals.iter().all(|v| check_val(v, elem, true))
@@ -181,6 +189,30 @@ pub fn is_supported_nested_ref_v2(inner_mut: Mutability, inner_pt: &Ty) -> bool 
     }
 }
 
+pub(crate) const BYTE: Ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+
+/// Identify byte-array and unsigned integer conversion Result payloads.
+/// Each variant wraps its sole field in a struct, even for a ZST.
+pub(crate) fn conversion_result(ty: &Ty) -> Option<(&Ty, &Ty)> {
+    let Ty::AdtEnum(adt) = ty else { return None };
+    let [Ty::Struct(ok), Ty::Struct(err)] = adt.variants.as_slice() else { return None };
+    let [value] = ok.fields.as_slice() else { return None };
+    let [error @ Ty::Struct(e)] = err.fields.as_slice() else { return None };
+    let valid = match (value, e.fields.as_slice()) {
+        (Ty::Array { elem, .. }, [Ty::Unit]) => **elem == BYTE && e.layout.size == 0,
+        (Ty::Int(i), [Ty::Enum(ety)]) => {
+            !i.signed && enum_admitted(ety) && ety.discriminants == [0, 1, 2, 3, 4, 5]
+        }
+        _ => false,
+    };
+    (valid
+        && !adt.local
+        && adt.layout.discriminants == [0, 1]
+        && adt.layout.encoding == crate::ir::AdtTagEncoding::Direct
+        && crate::memory::layout_of_ty(ty, true).is_some())
+    .then_some((value, error))
+}
+
 /// Whether `ty` belongs to the Profile v2 local type fragment, matching
 /// `Trusted.MirSemantics.isSupportedV2LocalTy`.
 pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
@@ -189,6 +221,14 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
         Ty::Enum(ety) => enum_admitted(ety),
         Ty::OverflowPair(_) => true,
         Ty::Tuple { fields } => fields.iter().all(is_supported_v2_local_ty),
+        // Reference validation decodes the array plus each element.
+        // Exceeding the host budget is unsupported, not invalid input.
+        Ty::Ref { pointee, .. }
+            if matches!(pointee.as_ref(), Ty::Array { elem, len }
+                if matches!(elem.as_ref(), Ty::Int(_)) && *len < crate::memory::MAX_HOST_DECODE_NODES) =>
+        {
+            is_supported_v2_local_ty(pointee)
+        }
         Ty::Ref { mutability: Mutability::Shared, pointee } if **pointee == Ty::Str => true,
         Ty::Ref { mutability: Mutability::Shared, pointee }
             if matches!(pointee.as_ref(), Ty::Ref { .. }) =>
@@ -201,12 +241,32 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
             }
         }
         Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } => match pointee.as_ref() {
-            Ty::Slice { elem } => matches!(elem.as_ref(), Ty::Int(_)),
+            Ty::Slice { elem } => {
+                matches!(elem.as_ref(), Ty::Int(_) | Ty::Array { .. })
+                    && is_supported_v2_local_ty(elem)
+            }
+            Ty::Simd { .. } if matches!(ty, Ty::RawPtr { .. }) => is_supported_v2_local_ty(pointee),
+            Ty::Struct(_) | Ty::Range { .. } if matches!(ty, Ty::Ref { .. }) => {
+                is_supported_v2_local_ty(pointee)
+            }
             other => other.as_overflow_pair().is_none() && is_supported_v1_local_ty(other),
         },
-        Ty::RangeTo { elem } | Ty::RangeFrom { elem } => elem.is_usize(),
+        Ty::Array { elem, len } => {
+            let Ty::Int(i) = elem.as_ref() else { return false };
+            len.checked_mul(i.width.byte_size() as u64)
+                .is_some_and(|n| n < crate::memory::ISIZE_MAX_BYTES)
+        }
+        Ty::Simd { .. } => crate::memory::layout_of_ty(ty, true).is_some(),
+        Ty::Struct(s) => {
+            s.fields.iter().all(is_supported_v2_local_ty)
+                && crate::memory::layout_of_ty(ty, true).is_some()
+        }
+        Ty::AdtEnum(_) => conversion_result(ty).is_some(),
+        Ty::Range { elem } | Ty::RangeTo { elem } | Ty::RangeFrom { elem } => elem.is_usize(),
         Ty::Option { elem } => {
-            is_supported_v2_local_ty(elem) && is_option_payload_supported_v2(elem)
+            is_supported_v2_local_ty(elem)
+                && (is_option_payload_supported_v2(elem)
+                    || matches!(elem.as_ref(), Ty::Tuple { .. }))
         }
         _ => false,
     }

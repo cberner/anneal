@@ -14,9 +14,12 @@
 //! - Profile v1 executes scalar, enum, and overflow-pair bodies with
 //!   multi-frame intra-crate `Call` (refusing `unsafe fn` callees) and pinned
 //!   `core::num` `SysrootCall` frames.
-//! - Profile v2 executes single-frame pointer, reference, slice, `RangeTo`/
+//! - Profile v2 executes pointer, reference, slice, `RangeTo`/
 //!   `RangeFrom`, `CoreCall`, `Assert`, and single-level `PartialTuple` bodies
-//!   over explicit `CallerMemory`.
+//!   over explicit `CallerMemory`. Direct calls can pass integer arrays,
+//!   references, data structs and x86 vectors. Numeric `SysrootCall`s
+//!   execute in one step. Runtime x86 detectors use the captured default
+//!   (false). Recursive calls and cleanup continuations remain unsupported.
 //! - Byte-level memory reads and writes (`MemoryState::{read_bytes,
 //!   write_bytes, write_uninit}`) always resolve `alloc_id` first and check
 //!   alignment even at size 0, matching `Trusted.MirSemantics.Memory`.
@@ -48,7 +51,7 @@ pub use eval::{
 pub use ir::{
     AdtEnumLayout, AdtEnumTy, AdtTagEncoding, AggregateKind, AssertKind, BinOp, Block, Body,
     CAPTURE_SCHEMA_VERSION, CallVia, CaptureInput, CastKind, ConstLit, CoreCallOp, EnumTagRepr,
-    EnumTy, FloatWidth, Instantiation, IntTy, IntWidth, Manifest, Mutability, Operand,
+    EnumTy, FloatWidth, Instantiation, IntTy, IntWidth, Manifest, Mutability, NeonOp, Operand,
     PanicStrategy, Place, Program, ProjectionElem, RodataByte, Rvalue, Scope, SimdElemTy,
     Statement, StdlibCrate, StructLayout, StructTy, SysrootNumKind, SysrootNumOp, Terminator, Ty,
     UnOp, UnwindAction,

@@ -799,13 +799,32 @@ fn boundary_candidates_for_ty(
                 .map(|start| ArgCandidate::pure(Val::RangeFrom(start)))
                 .collect(),
         ),
+        Ty::Simd { .. } | Ty::Array { .. } if enable_profile_v2 && is_supported_v2_local_ty(ty) => {
+            // Bound synthesized candidates even for very large array types.
+            let (t, n) = match ty {
+                Ty::Array { elem, len } if *len <= 256 => (elem.as_ref().clone(), *len as usize),
+                Ty::Simd { elem: crate::ir::SimdElemTy::Int(i), lanes, .. } => {
+                    (Ty::Int(*i), *lanes)
+                }
+                _ => return None,
+            };
+            let Ty::Int(i) = t else { return None };
+            Some(
+                boundary_values_for_int(i)
+                    .into_iter()
+                    .map(|v| ArgCandidate::pure(Val::Array(vec![v; n])))
+                    .collect(),
+            )
+        }
         Ty::Ref { mutability, pointee } if enable_profile_v2 && is_supported_v2_local_ty(ty) => {
             boundary_candidates_for_ref(*mutability, pointee, endian)
         }
         Ty::RawPtr { mutability, pointee } if enable_profile_v2 && is_supported_v2_local_ty(ty) => {
             boundary_candidates_for_raw_ptr(*mutability, pointee, endian)
         }
-        Ty::Tuple { fields } if enable_profile_v2 => {
+        Ty::Tuple { fields } | Ty::Struct(crate::ir::StructTy { fields, .. })
+            if enable_profile_v2 =>
+        {
             if fields.is_empty() {
                 return Some(vec![ArgCandidate::pure(Val::Tuple(Vec::new()))]);
             }
@@ -985,10 +1004,15 @@ fn random_candidate_for_ty(
             (!boundary_pool.is_empty())
                 .then(|| boundary_pool[rng.choose_index(boundary_pool.len())].clone())
         }
-        Ty::RawPtr { .. } if enable_profile_v2 && is_supported_v2_local_ty(ty) => (!boundary_pool
-            .is_empty())
-        .then(|| boundary_pool[rng.choose_index(boundary_pool.len())].clone()),
-        Ty::Tuple { fields } if enable_profile_v2 => {
+        Ty::Array { .. } | Ty::Simd { .. } | Ty::RawPtr { .. }
+            if enable_profile_v2 && is_supported_v2_local_ty(ty) =>
+        {
+            (!boundary_pool.is_empty())
+                .then(|| boundary_pool[rng.choose_index(boundary_pool.len())].clone())
+        }
+        Ty::Tuple { fields } | Ty::Struct(crate::ir::StructTy { fields, .. })
+            if enable_profile_v2 =>
+        {
             let mut field_cands = Vec::with_capacity(fields.len());
             for f in fields {
                 let pool = boundary_candidates_for_ty(f, true, endian)?;

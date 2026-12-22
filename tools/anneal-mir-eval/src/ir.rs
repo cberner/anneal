@@ -338,7 +338,7 @@ pub enum Ty {
     RangeFrom {
         elem: Box<Ty>,
     },
-    /// `core::ops::Range<T>`; captured, but not yet evaluated.
+    /// `core::ops::Range<T>`.
     Range {
         elem: Box<Ty>,
     },
@@ -363,7 +363,7 @@ pub enum Ty {
     Float {
         width: FloatWidth,
     },
-    /// Packed fixed-width `#[repr(simd)]` vector; captured, not yet evaluated.
+    /// Packed vector. Execution covers the x86 and NEON shapes used by XXH3.
     Simd {
         elem: SimdElemTy,
         lanes: usize,
@@ -592,7 +592,8 @@ impl Ty {
     /// `Trusted.MirSemantics.tyHasNestedRefV2`.
     pub fn has_nested_ref_v2(&self) -> bool {
         match self {
-            Self::Ref { pointee, .. } => matches!(pointee.as_ref(), Self::Ref { .. }),
+            Self::Ref { pointee, .. } => pointee.has_ref_v2(),
+            Self::Struct(_) => self.has_ref_v2(),
             Self::Tuple { fields } => fields.iter().any(Self::has_nested_ref_v2),
             Self::Option { elem } => elem.has_nested_ref_v2(),
             _ => false,
@@ -627,8 +628,7 @@ pub enum ProjectionElem {
     Downcast {
         variant_idx: u64,
     },
-    /// `ProjectionElem::Index` (`PlaceElem::Index`); captured, but not yet
-    /// evaluated.
+    /// Dynamic indexing of slices and arrays.
     Index {
         local: u32,
     },
@@ -671,11 +671,11 @@ pub enum ConstLit {
         )]
         bits: u128,
     },
-    /// By-value read-only data constant; captured, but not yet evaluated.
+    /// By-value read-only data, evaluated for integer arrays.
     RodataBytes {
         bytes: Vec<RodataByte>,
     },
-    /// Reference to read-only data; captured, but not yet evaluated.
+    /// Reference to read-only data, evaluated for strings and byte arrays.
     RodataRef {
         bytes: Vec<RodataByte>,
         align_log2: u32,
@@ -746,7 +746,7 @@ pub enum CastKind {
     PtrToPtr,
     IntToPtr,
     PtrToInt,
-    /// `PointerCoercion::Unsize`; captured, but not yet evaluated.
+    /// `PointerCoercion::Unsize` for integer arrays.
     Unsize,
     BoxAsRawPtr,
     BoxAsRef,
@@ -851,7 +851,7 @@ pub enum Rvalue {
     AggregateTuple {
         fields: Vec<Operand>,
     },
-    /// `AggregateKind::Array`; captured, but not yet evaluated.
+    /// `AggregateKind::Array`.
     AggregateArray {
         elem_ty: Ty,
         elems: Vec<Operand>,
@@ -860,7 +860,7 @@ pub enum Rvalue {
         ty: Ty,
         fields: Vec<Operand>,
     },
-    /// `Rvalue::Repeat`; captured, but not yet evaluated.
+    /// `Rvalue::Repeat`.
     Repeat {
         operand: Operand,
         elem_ty: Ty,
@@ -874,8 +874,7 @@ pub enum Rvalue {
         elem_ty: Ty,
         start: Operand,
     },
-    /// `AggregateKind::Adt` for `core::ops::Range`; captured, but not yet
-    /// evaluated.
+    /// `AggregateKind::Adt` for `core::ops::Range`, evaluated for `usize`.
     AggregateRange {
         elem_ty: Ty,
         start: Operand,
@@ -1127,26 +1126,56 @@ pub enum AssertKind {
     Unsupported,
 }
 
+/// Fixed AArch64 operations corresponding to `Trusted.MirAst.NeonOp`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NeonOp {
+    DetectFallback,
+    LoadU8,
+    LoadU64,
+    StoreU64,
+    Reinterpret,
+    Narrow,
+    Extract { imm: usize },
+    Shl { imm: usize },
+    Shr { imm: usize },
+    ShrNarrow { imm: usize },
+    MulLong,
+    MulAddLong,
+}
+
 /// Closed table of `core` primitive calls executed in Profile v2,
 /// matching `Trusted.MirAst.CoreCallOp`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CoreCallOp {
-    /// The evaluator has no machine input and leaves this unsupported.
+    Neon {
+        intrinsic: NeonOp,
+    },
+    /// Use the default false answer emitted by the capture driver.
     X86Detect {
         avx512f: bool,
     },
     SliceLen,
+    SliceAsPtr {
+        elem: Ty,
+    },
+    SliceAsMutPtr {
+        elem: Ty,
+    },
+    NumRotateLeft(IntTy),
+    NumRotateRight(IntTy),
+    NumSwapBytes(IntTy),
     SliceGetUncheckedRangeTo,
     SliceGetUncheckedRangeFrom,
     SliceGetUncheckedRange,
     SliceGetUncheckedIndex,
-    /// `<[T]>::index(Range)`; captured, but not yet evaluated.
+    /// `<[T]>::index(Range)`, evaluated for shared byte slices.
     SliceIndexRange {
         mutability: Mutability,
         elem: Ty,
     },
-    /// `<[T]>::index(RangeFrom)`; captured, but not yet evaluated.
+    /// `<[T]>::index(RangeFrom)`, evaluated for shared byte slices.
     SliceIndexRangeFrom {
         mutability: Mutability,
         elem: Ty,
@@ -1168,11 +1197,11 @@ pub enum CoreCallOp {
         elem: Ty,
         len: u64,
     },
-    /// `<[T]>::is_empty`; captured, but not yet evaluated.
+    /// `<[T]>::is_empty` for shared integer slices.
     SliceIsEmpty {
         elem: Ty,
     },
-    /// `<[T]>::split_at{,_mut}`; captured, but not yet evaluated.
+    /// `<[T]>::split_at{,_mut}`.
     SliceSplitAt {
         mutability: Mutability,
         elem: Ty,
@@ -1224,7 +1253,7 @@ pub enum CoreCallOp {
     MemZeroed {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_splat` / `Simd::splat`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_splat` / `Simd::splat` for NEON u32 pairs.
     SimdSplat {
         ty: Ty,
     },
@@ -1263,7 +1292,7 @@ pub enum CoreCallOp {
         ty: Ty,
         imm: usize,
     },
-    /// `core::intrinsics::simd::simd_add`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_add` on packed i64 lanes.
     SimdAdd {
         ty: Ty,
     },
@@ -1299,7 +1328,7 @@ pub enum CoreCallOp {
     SimdOr {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_xor`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_xor` on packed i64 lanes.
     SimdXor {
         ty: Ty,
     },
@@ -1333,7 +1362,7 @@ pub enum CoreCallOp {
     },
     /// `str::as_bytes`; captured, but not yet evaluated.
     StrAsBytes,
-    /// `core::ptr::cast`; captured, but not yet evaluated.
+    /// `core::ptr::cast`.
     PtrCast {
         mutability: Mutability,
     },
@@ -1427,7 +1456,7 @@ pub enum CoreCallOp {
     RangeRev,
     RangeIntoIter,
     RangeNext,
-    /// `{integer}::to_le_bytes`; captured, but not yet evaluated.
+    /// `{integer}::to_le_bytes`.
     IntToLeBytes {
         int_ty: IntTy,
     },
@@ -1451,28 +1480,28 @@ pub enum CoreCallOp {
         int_ty: IntTy,
     },
     /// Lossless `<$large as From<$small>>::from` and the forwarding
-    /// `<$small as Into<$large>>::into`; captured, but not yet evaluated.
+    /// `<$small as Into<$large>>::into`.
     IntFrom {
         src: IntTy,
         dst: IntTy,
     },
     /// Checked `<$dst as TryFrom<$src>>::try_from` and the forwarding
-    /// `<$src as TryInto<$dst>>::try_into`; captured, but not yet evaluated.
+    /// `<$src as TryInto<$dst>>::try_into` for unsigned narrowing.
     IntTryFrom {
         src: IntTy,
         dst: IntTy,
     },
-    /// `<[T]>::first_chunk::<N>`; captured, but not yet evaluated.
+    /// `<[T]>::first_chunk::<N>`.
     SliceFirstChunk {
         elem: Ty,
         len: u64,
     },
-    /// `<[T]>::last_chunk::<N>`; captured, but not yet evaluated.
+    /// `<[T]>::last_chunk::<N>`.
     SliceLastChunk {
         elem: Ty,
         len: u64,
     },
-    /// `<[T]>::as_chunks::<N>`; captured, but not yet evaluated.
+    /// `<[T]>::as_chunks::<N>`.
     SliceAsChunks {
         elem: Ty,
         len: u64,
@@ -1484,13 +1513,13 @@ pub enum CoreCallOp {
         len: u64,
     },
     /// `<[T; N] as TryFrom<&[T]>>::try_from` and the forwarding
-    /// `TryInto::try_into`; captured, but not yet evaluated.
+    /// `TryInto::try_into`, evaluated for byte arrays.
     ArrayTryFromSlice {
         elem: Ty,
         len: u64,
     },
     /// `Result::<T, E>::unwrap` for `E` one of `TryFromIntError` and
-    /// `TryFromSliceError`; captured, but not yet evaluated.
+    /// `TryFromSliceError`, evaluated for byte array and integer conversions.
     ResultUnwrap {
         ok_ty: Ty,
         err_ty: Ty,

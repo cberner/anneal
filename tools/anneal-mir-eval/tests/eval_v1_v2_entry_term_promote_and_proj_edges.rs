@@ -220,7 +220,7 @@ fn v1_ret_call_and_v2_step_frame_guards() {
     step_unsup(pv1, &ret_v1, &cfg_v1, "partially moved tuple in Profile v1 return");
     let mut two_v2 = MachineState::init(&ret_v2, 0, &[], &cfg_v2).expect("init v2");
     two_v2.frames.push(two_v2.frames[0].clone());
-    step_unsup(two_v2, &ret_v2, &cfg_v2, "Profile v2 requires single active frame");
+    step_unsup(two_v2, &ret_v2, &cfg_v2, "non-root frame missing return destination");
 
     let mut ind_ret = base_v1.clone();
     let mut cal_ind = ind_ret.frames[0].clone();

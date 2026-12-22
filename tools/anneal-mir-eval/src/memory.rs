@@ -11,6 +11,7 @@
 //! `Trusted.MirSemantics.{Layout,Memory,Bytes}`.
 
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, BTreeSet},
     vec,
     vec::Vec,
@@ -157,6 +158,19 @@ pub fn layout_of_ty(ty: &Ty, enable_profile_v2: bool) -> Option<LayoutData> {
                 Some(LayoutData { size: 8, align_log2: 3 })
             }
         }
+        Ty::Simd { elem: crate::ir::SimdElemTy::Int(i), lanes, align_log2 }
+            if matches!(
+                (i.width, i.signed, *lanes, *align_log2),
+                (IntWidth::I64, true, 4, 5)
+                    | (IntWidth::I64, true, 8, 6)
+                    | (IntWidth::I64, false, 2, 4)
+                    | (IntWidth::I8, false, 16, 4)
+                    | (IntWidth::I32, false, 2, 3)
+            ) =>
+        {
+            Some(LayoutData { size: 1 << align_log2, align_log2: *align_log2 })
+        }
+        Ty::Range { elem } if elem.is_usize() => Some(LayoutData { size: 16, align_log2: 3 }),
         Ty::RangeTo { elem } | Ty::RangeFrom { elem } if elem.is_usize() => {
             Some(LayoutData { size: 8, align_log2: 3 })
         }
@@ -1101,6 +1115,21 @@ pub fn encode_val(
                 out.extend(init_alloc_bytes(encode_uint(endian, 8, u128::from(*len)), None));
                 return Ok(out);
             }
+            (Ty::Simd { elem: crate::ir::SimdElemTy::Int(i), lanes, .. }, _)
+                if layout_of_ty(ty, true).is_some() =>
+            {
+                return encode_val(
+                    endian,
+                    &Ty::Array { elem: Box::new(Ty::Int(*i)), len: *lanes as u64 },
+                    val,
+                    true,
+                );
+            }
+            (Ty::Range { elem }, Val::Tuple(vs)) if elem.is_usize() => {
+                let mut out = encode_val(endian, elem, &vs[0], true)?;
+                out.extend(encode_val(endian, elem, &vs[1], true)?);
+                return Ok(out);
+            }
             (Ty::RangeTo { elem }, Val::RangeTo(bound))
             | (Ty::RangeFrom { elem }, Val::RangeFrom(bound))
                 if elem.is_usize() =>
@@ -1210,6 +1239,25 @@ pub(super) fn decode_val_with_budget(
                     }))),
                     _ => Ok(None),
                 };
+            }
+            Ty::Simd { elem: crate::ir::SimdElemTy::Int(i), lanes, .. }
+                if layout_of_ty(ty, true).is_some() =>
+            {
+                return decode_val_with_budget(
+                    endian,
+                    &Ty::Array { elem: Box::new(Ty::Int(*i)), len: *lanes as u64 },
+                    bytes,
+                    true,
+                    budget,
+                );
+            }
+            Ty::Range { elem } if elem.is_usize() && bytes.len() == 16 => {
+                return Ok(init_bytes(bytes).map(|b| {
+                    Val::Tuple(vec![
+                        Val::usize_val(decode_uint(endian, &b[..8]) as u64),
+                        Val::usize_val(decode_uint(endian, &b[8..]) as u64),
+                    ])
+                }));
             }
             Ty::RangeTo { elem } if elem.is_usize() => {
                 if bytes.len() != 8 {
@@ -1363,12 +1411,11 @@ pub fn ref_valid_in_mem(
             Err(FaultDetail::unsupported("`&str` reference requires a SlicePtr runtime value"))
         }
         (Ty::Slice { elem }, Val::SlicePtr { ptr, len }) => {
-            let Ty::Int(ity) = elem.as_ref() else {
-                return Err(FaultDetail::unsupported(
-                    "only integer slice references are supported in Profile v2",
-                ));
-            };
-            let lay = int_layout(ity.width);
+            let lay = layout_of_ty(elem, true)
+                .filter(|_| matches!(elem.as_ref(), Ty::Int(_) | Ty::Array { .. }))
+                .ok_or_else(|| {
+                    FaultDetail::unsupported("expected integer or integer-array slice")
+                })?;
             slice_from_raw_parts_check(
                 mem,
                 req_mut == Mutability::Mut,
@@ -1560,9 +1607,10 @@ pub fn refs_valid_in_mem(
                 }
             })
         }
-        (Ty::Tuple { fields }, Val::Tuple(vals)) => {
-            refs_valid_in_mem_list(mem, endian, fields, vals)
-        }
+        (
+            Ty::Tuple { fields } | Ty::Struct(crate::ir::StructTy { fields, .. }),
+            Val::Tuple(vals),
+        ) => refs_valid_in_mem_list(mem, endian, fields, vals),
         (Ty::Option { elem }, Val::OptionVal(Some(inner))) => {
             refs_valid_in_mem(mem, endian, elem, inner)
         }
@@ -1629,10 +1677,9 @@ fn collect_ref_access_spans(ty: &Ty, val: &Val, out: &mut Vec<RefAccessSpan>) {
         }
         (Ty::Ref { mutability, pointee }, Val::SlicePtr { ptr, len }) => {
             if let Ty::Slice { elem } = pointee.as_ref()
-                && let Ty::Int(ity) = elem.as_ref()
+                && let Some(lay) = layout_of_ty(elem, true)
                 && let Some(alloc_id) = ptr.alloc_id
             {
-                let lay = int_layout(ity.width);
                 out.push(RefAccessSpan {
                     is_mut: *mutability == Mutability::Mut,
                     alloc_id,
@@ -1651,7 +1698,10 @@ fn collect_ref_access_spans(ty: &Ty, val: &Val, out: &mut Vec<RefAccessSpan>) {
                 });
             }
         }
-        (Ty::Tuple { fields }, Val::Tuple(vals)) => {
+        (
+            Ty::Tuple { fields } | Ty::Struct(crate::ir::StructTy { fields, .. }),
+            Val::Tuple(vals),
+        ) => {
             for (t, v) in fields.iter().zip(vals.iter()) {
                 collect_ref_access_spans(t, v, out);
             }
@@ -1702,7 +1752,10 @@ fn collect_ptr_or_ref_alloc_ids(ty: &Ty, val: &Val, out: &mut Vec<u64>) {
             out.extend(ptr.alloc_id);
         }
         (Ty::Ref { .. } | Ty::RawPtr { .. }, Val::Ptr(p)) => out.extend(p.alloc_id),
-        (Ty::Tuple { fields }, Val::Tuple(vals)) if fields.len() == vals.len() => {
+        (
+            Ty::Tuple { fields } | Ty::Struct(crate::ir::StructTy { fields, .. }),
+            Val::Tuple(vals),
+        ) if fields.len() == vals.len() => {
             for (t, v) in fields.iter().zip(vals.iter()) {
                 collect_ptr_or_ref_alloc_ids(t, v, out);
             }
@@ -1757,7 +1810,10 @@ pub fn refs_stay_in_caller_mem(cm: &CallerMemory, ty: &Ty, val: &Val) -> Result<
             }
             Ok(())
         }
-        (Ty::Tuple { fields }, Val::Tuple(vals)) => {
+        (
+            Ty::Tuple { fields } | Ty::Struct(crate::ir::StructTy { fields, .. }),
+            Val::Tuple(vals),
+        ) => {
             for (t, v) in fields.iter().zip(vals.iter()) {
                 refs_stay_in_caller_mem(cm, t, v)?;
             }

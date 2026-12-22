@@ -28,7 +28,7 @@ const USIZE: IntTy = IntTy { width: IntWidth::Isize, signed: false };
 
 fn st(id: u32, size: usize, align_log2: u32, offs: &[usize], fields: Vec<Ty>) -> Ty {
     let layout = StructLayout { id, size, align_log2, field_offsets: offs.to_vec() };
-    Ty::Struct(StructTy { layout, fields })
+    Ty::Struct(StructTy { layout, fields, slice_iterator: false })
 }
 fn adt(
     (id, size, align_log2, tag): (u32, usize, u32, IntTy),

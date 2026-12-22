@@ -29,7 +29,7 @@ const U8: Ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
 fn mk_struct(id: u32, fields: Vec<Ty>) -> Ty {
     let field_offsets = (0..fields.len()).collect();
     let layout = StructLayout { id, size: fields.len(), align_log2: 0, field_offsets };
-    Ty::Struct(StructTy { layout, fields })
+    Ty::Struct(StructTy { layout, fields, slice_iterator: false })
 }
 
 fn prog_of(body: Body, ver: u32) -> Program {
@@ -107,8 +107,13 @@ fn ty_adt_heap_and_rec_serde_predicates_and_fail_closed() {
         assert_eq!(err.kind, FaultKind::Unsupported);
         let b = body_of(vec![Ty::Unit, ty.clone()], vec![], Terminator::Ret);
         let rep = probe_body(&prog_of(b.clone(), 2), 0, &ProbeConfig::default(), &cfg);
-        assert_eq!(rep.unsupported_count, 1);
-        assert_v2_unsup(b);
+        if ty == &st {
+            assert_eq!(rep.returned_count, 1);
+            assert_eq!(rep.unsupported_count, 0);
+        } else {
+            assert_eq!(rep.unsupported_count, 1);
+            assert_v2_unsup(b);
+        }
     }
 
     let ref_u8 = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(U8) };
@@ -134,6 +139,16 @@ fn ty_adt_heap_and_rec_serde_predicates_and_fail_closed() {
     let Ty::AdtEnum(mut flipped) = enums[1].clone() else { unreachable!() };
     flipped.local = !flipped.local;
     assert!(enums[1].structural_eq(&Ty::AdtEnum(flipped)));
+}
+
+#[test]
+fn slice_pointer_and_integer_ops_match_capture_tags() {
+    for kind in ["slice_as_ptr", "slice_as_mut_ptr"] {
+        rt::<CoreCallOp>(json!({"kind":kind, "elem":U8}));
+    }
+    for kind in ["num_rotate_left", "num_rotate_right", "num_swap_bytes"] {
+        rt::<CoreCallOp>(json!({"kind":kind,"width":"i64","signed":false}));
+    }
 }
 
 #[test]
@@ -288,7 +303,11 @@ fn x86_requirement_round_trips_and_gates_calls() {
         let mut p = prog_of(serde_json::from_value(body).unwrap(), 1);
         p.bodies.push(serde_json::from_value(wire(callee)).unwrap());
         let outcome = eval_body(&p, 0, &[], 16).outcome;
-        assert_eq!(matches!(outcome, Outcome::Returned(_)), ok, "{caller:?} -> {callee:?}: {outcome:?}");
+        assert_eq!(
+            matches!(outcome, Outcome::Returned(_)),
+            ok,
+            "{caller:?} -> {callee:?}: {outcome:?}"
+        );
         if !ok {
             assert!(matches!(outcome, Outcome::Fault(ref f) if f.kind == FaultKind::Unsupported));
         }

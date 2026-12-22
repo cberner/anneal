@@ -377,6 +377,40 @@ fn parse_arg_for_ty(
         },
         Ty::Int(ity) => Ok(Val::Scalar(parse_int_bits(raw, *ity)?)),
         Ty::Enum(ety) => parse_enum_arg(raw, ety),
+        Ty::Ref { mutability, pointee } if matches!(pointee.as_ref(),Ty::Array{elem,..} if matches!(elem.as_ref(),Ty::Int(_))) =>
+        {
+            let Ty::Array { elem, len } = pointee.as_ref() else { unreachable!() };
+            let Ty::Int(i) = **elem else { unreachable!() };
+            let parts = raw
+                .trim()
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .ok_or("expected an integer array")?;
+            let vals = if parts.trim().is_empty() {
+                vec![]
+            } else {
+                parts
+                    .split(',')
+                    .map(|v| parse_int_bits(v, i).map(Val::Scalar))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            if vals.len() as u64 != *len {
+                return Err(format!("expected {len} array elements"));
+            }
+            let bytes =
+                anneal_mir_eval::encode_val(TargetEndian::Little, pointee, &Val::Array(vals), true)
+                    .map_err(|err| err.reason)?;
+            let aid = *next_alloc_id;
+            *next_alloc_id += 1;
+            allocations.push(Allocation {
+                alloc_id: aid,
+                align_log2: int_layout(i.width).align_log2,
+                mutability: *mutability,
+                bytes,
+                live: true,
+            });
+            Ok(Val::Ptr(PtrVal { alloc_id: Some(aid), offset_bytes: 0, width: IntWidth::Isize }))
+        }
         Ty::RangeTo { elem } if elem.is_usize() => {
             let num = raw.trim().strip_prefix("..").unwrap_or(raw.trim());
             let sv = parse_int_bits(num, IntTy { width: IntWidth::Isize, signed: false })?;

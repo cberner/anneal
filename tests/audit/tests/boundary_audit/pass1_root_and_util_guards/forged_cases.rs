@@ -94,6 +94,22 @@ pub(super) const FORGED_CASES: &[(&str, &[&str], &str, &str)] = &[
              def Anneal.ForgeListGetBangDef.x (xs : List Nat) (i : Nat) : Nat := List.get!Internal xs i\n",
         "disallowed reference List.get!Internal",
     ),
+    // The audit remembers, per module, which constants it has already admitted.
+    // A constant admitted inside a proof must stay rejected in a definition.
+    (
+        "Anneal.ForgeListGetBangAfterProof",
+        &["Init.GetElem", "Init.NotationExtra"],
+        "prelude\nimport Init.GetElem\nimport Init.NotationExtra\n\
+             theorem Anneal.ForgeListGetBangAfterProof.a : (1 : Nat) = 1 :=\n\
+               Eq.refl (List.get!Internal [1] 0)\n\
+             theorem Anneal.ForgeListGetBangAfterProof.b : (2 : Nat) = 2 :=\n\
+               Eq.refl (List.get!Internal [2] 0)\n\
+             theorem Anneal.ForgeListGetBangAfterProof.c : (3 : Nat) = 3 :=\n\
+               Eq.refl (List.get!Internal [3] 0)\n\
+             def Anneal.ForgeListGetBangAfterProof.x (xs : List Nat) (i : Nat) : Nat :=\n\
+               List.get!Internal xs i\n",
+        "disallowed reference List.get!Internal",
+    ),
     (
         "Anneal.ForgeListGetBangThmType",
         &["Init.GetElem", "Init.NotationExtra"],

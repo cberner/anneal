@@ -1373,12 +1373,20 @@ uses `autoParam` strictly in complete 2-argument `(autoParam dom tac)` form
 where `tac` is an authenticated `_auto_<N>` / `_autoParam` constant from
 `theory/`/`correspondence/` or `.foundation`, and contains zero unguarded
 references to `autoParam`, `_auto_<N>`, `Lean.Syntax*`, `Lean.Name*`,
-`Lean.Elab*`, `Lean.Macro*`, or `Init.System*`. -/
+`Lean.Elab*`, `Lean.Macro*`, or `Init.System*`.
+
+`plain` holds each `(name, inThmProofValue)` that an earlier call with the same
+`env`, `validatedAutos`, and `isFoundationAuto` found to be neither an
+`autoParam` use nor forbidden, so that this call does not test it again. -/
 private partial def checkRepoExprAutoAndMeta (env : Environment)
     (validatedAutos : NameSet) (isFoundationAuto : Name → Bool)
+    (plain : IO.Ref (Std.HashSet (Name × Bool)))
     (modName cName : Name) (rootExpr : Expr)
     (inThmProofValue : Bool := false) : IO Unit := do
-  let used := rootExpr.getUsedConstants
+  let known ← plain.get
+  -- `getUsedConstants` also returns the structure name of every projection.
+  let used := rootExpr.getUsedConstants.filter fun n =>
+    !known.contains (n, inThmProofValue)
   let hasAuto := used.any fun n =>
     isAutoParamConst n || validatedAutos.contains n ||
       (isAutoParamAuxName n && isFoundationAuto n)
@@ -1387,11 +1395,7 @@ private partial def checkRepoExprAutoAndMeta (env : Environment)
       if isForbiddenRepoMetaConst env n inThmProofValue then
         fail (s!"disallowed reference {n} in compiled declaration " ++
           s!"{cName} ({modName})")
-    if let some (.proj s _ _) := rootExpr.find? (fun
-        | .proj s _ _ => isForbiddenRepoMetaConst env s inThmProofValue
-        | _ => false) then
-      fail (s!"disallowed reference {s} in compiled declaration " ++
-        s!"{cName} ({modName})")
+      plain.modify (·.insert (n, inThmProofValue))
     return ()
   let mut seen : Std.HashSet Expr := {}
   let mut stack : List Expr := [rootExpr]
@@ -1459,11 +1463,13 @@ def validateRepoAutoParamAndMeta (env : Environment) (roles : Std.HashMap Name �
       | some mod => (roles.get? mod).any isFoundationRole
       | none => false
     | none => false
-  let mut validatedAutos : NameSet := {}
-  for m in env.header.modules, data in env.header.moduleData do
-    let some modRole := roles.get? m.module | continue
-    unless isRepoRole modRole do
-      continue
+  let repoModules := (env.header.modules.zip env.header.moduleData).filterMap
+    fun (m, data) => do
+      let modRole ← roles.get? m.module
+      guard (isRepoRole modRole)
+      return (m, modRole, data)
+  let autosByModule ← parallelMapM repoModules fun (m, modRole, data) => do
+    let mut validatedAutos : Array Name := #[]
     for ci in data.constants do
       let (orig, origRole) ← constProvenance env roles ci.name
       let effMod := if orig == m.module then m.module else orig
@@ -1486,22 +1492,22 @@ def validateRepoAutoParamAndMeta (env : Environment) (roles : Std.HashMap Name �
         inspectSyntax allowedTheorySyntaxKinds stx (requirePrelude := false)
           (currNs := effMod) (openDecls := []) (checkPureRefs := true)
         inspectDecodedAutoPreresolved stx
-        validatedAutos := validatedAutos.insert ci.name
-  for m in env.header.modules, data in env.header.moduleData do
-    let some modRole := roles.get? m.module | continue
-    unless isRepoRole modRole do
-      continue
+        validatedAutos := validatedAutos.push ci.name
+    return validatedAutos
+  let validatedAutos := NameSet.ofList autosByModule.flatten.toList
+  discard <| parallelMapM repoModules fun (m, _, data) => do
+    let plain ← IO.mkRef {}
     for ci in data.constants do
       if validatedAutos.contains ci.name then
         continue
-      checkRepoExprAutoAndMeta env validatedAutos isFoundationAuto m.module
-        ci.name ci.type
+      checkRepoExprAutoAndMeta env validatedAutos isFoundationAuto plain
+        m.module ci.name ci.type
       if let some val := ci.value? (allowOpaque := true) then
-        checkRepoExprAutoAndMeta env validatedAutos isFoundationAuto m.module
-          ci.name val (inThmProofValue := ci matches .thmInfo _)
+        checkRepoExprAutoAndMeta env validatedAutos isFoundationAuto plain
+          m.module ci.name val (inThmProofValue := ci matches .thmInfo _)
       if let .recInfo rv := ci then
         for rule in rv.rules do
-          checkRepoExprAutoAndMeta env validatedAutos isFoundationAuto
+          checkRepoExprAutoAndMeta env validatedAutos isFoundationAuto plain
             m.module ci.name rule.rhs
 
 /-- Return `true` when `(n, userN)` (with `userN := privateToUserName n`) is
@@ -1723,14 +1729,47 @@ def validateRepoConstant (env : Environment) (allMatchers : NameSet)
       ensureReplayableConstant "declaration" s!" in {m}" ci
   checkReplayable
 
+/-- Constants with their `declarationEdges`, or with the error that
+`declarationEdges` threw. Several checks walk the same edges, so a repository
+audit computes them once. -/
+abbrev EdgeTable := Std.HashMap Name (ConstantInfo × Except IO.Error NameSet)
+
+/-- Fill an `EdgeTable` with the constants of every module whose role satisfies
+`isRepoRole`, one module per task. -/
+def EdgeTable.build (env : Environment) (roles : Std.HashMap Name ρ)
+    (isRepoRole : ρ → Bool) : IO EdgeTable := do
+  let modules := (env.header.modules.zip env.header.moduleData).filter
+    fun (m, _) => (roles.get? m.module).any isRepoRole
+  let entries ← parallelMapM modules fun (_, data) =>
+    data.constants.mapM fun ci =>
+      return (ci, ← (declarationEdges ci).toBaseIO)
+  let mut table : EdgeTable := {}
+  for moduleEntries in entries do
+    for entry in moduleEntries do
+      -- Keep the copy of the module that `origin` reports, the first one that
+      -- exports the name. `env` holds the last copy, so `edgesOf` computes the
+      -- edges of a proof that differs.
+      table := table.insertIfNew entry.1.name entry
+  return table
+
+/-- Return `declarationEdges ci`, or throw its error. Modules can store
+different proofs of one theorem under the same name, so an entry counts only if
+it holds the same declaration as `ci`. -/
+def EdgeTable.edgesOf (table : EdgeTable) (ci : ConstantInfo) : IO NameSet :=
+  match table.get? ci.name with
+  | some (known, edges) =>
+    if sameConstantShape known ci then ofExcept edges else declarationEdges ci
+  | none => declarationEdges ci
+
 /-- Enforce `violation?` across every kernel dependency edge of `locals`. -/
 def checkDeclarationEdges (env : Environment) (roles : Std.HashMap Name ρ)
     (locals : Std.HashMap Name ConstantInfo)
-    (violation? : Name → ρ → Name → Name → ρ → Option String) :
+    (violation? : Name → ρ → Name → Name → ρ → Option String)
+    (edgesOf : ConstantInfo → IO NameSet := declarationEdges) :
     IO Unit := do
   for (cName, ci) in locals do
     let (_, cRole) ← constProvenance env roles cName
-    for dep in ← declarationEdges ci do
+    for dep in ← edgesOf ci do
       let (depOrigin, depRole) ← constProvenance env roles dep
       if let some msg := violation? cName cRole dep depOrigin depRole then
         fail msg
@@ -1887,7 +1926,8 @@ def collectRepoModuleConstants (env : Environment) (allMatchers : NameSet)
     (locals : Std.HashMap Name ConstantInfo)
     (pairedUnsafeRecs : Std.HashMap Name Name)
     (extraNames : NameSet) (alternateProofs : Array ConstantInfo)
-    (altRoots : List Name) :
+    (altRoots : List Name)
+    (edgesOf : ConstantInfo → IO NameSet := declarationEdges) :
     IO (Std.HashMap Name ConstantInfo × Std.HashMap Name Name × NameSet ×
       Array ConstantInfo × List Name) := do
   let mut locals := locals
@@ -1947,7 +1987,7 @@ def collectRepoModuleConstants (env : Environment) (allMatchers : NameSet)
       fail s!"unsafe/partial declaration {unsafeCi.name} in {mName}"
   for (_, ci) in modConsts do
     if !pairedUnsafeRecs.contains ci.name then
-      for dep in ← declarationEdges ci do
+      for dep in ← edgesOf ci do
         if pairedUnsafeRecs.contains dep then
           fail s!"{pairedHelperLabel dep} {dep} cannot be referenced logically"
   for n in data.extraConstNames do

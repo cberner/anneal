@@ -44,7 +44,8 @@ and logical-admission rules to repository declarations. Return all repository
 constants, the compiler-only (IR) names of `Trusted` modules, and any alternate
 serialized foundation theorem proofs for replay checking. -/
 def verifyAndCollectLocals (env : Environment)
-    (roles : Std.HashMap Name RepoOrigin) :
+    (roles : Std.HashMap Name RepoOrigin)
+    (edgesOf : ConstantInfo → IO NameSet := declarationEdges) :
     IO (Std.HashMap Name ConstantInfo × Std.HashMap Name Name × NameSet ×
       Array ConstantInfo × List Name) := do
   let loadedMods : NameSet :=
@@ -92,7 +93,7 @@ def verifyAndCollectLocals (env : Environment)
         collectRepoModuleConstants env allMatchers roles isTrustedConst
           isFoundationConst (fun _ => true) RepoOrigin.edgeViolation?
           m.module srcRole role data locals pairedUnsafeRecs extraNames
-          alternateProofs altRoots
+          alternateProofs altRoots edgesOf
       locals := nextLocals
       pairedUnsafeRecs := nextPaired
       extraNames := nextExtras
@@ -326,11 +327,13 @@ def audit (j : Json) (env : Environment) (foundation : Array Name)
   validateGraph j env
   let axiomPolicy ← field (α := Array (String × String)) j "axioms"
   let roles ← buildRepoOrigins j foundation trusted theory
+  let edges ← EdgeTable.build env roles (· matches .repo _)
   let (locals, pairedUnsafeRecs, extraNames, alternateProofs, altRoots) ←
-    verifyAndCollectLocals env roles
-  checkDeclarationEdges env roles locals RepoOrigin.edgeViolation?
+    verifyAndCollectLocals env roles edges.edgesOf
+  checkDeclarationEdges env roles locals RepoOrigin.edgeViolation? edges.edgesOf
   let arts ← artifacts j
-  for m in env.header.modules, data in env.header.moduleData do
+  let modules := env.header.modules.zip env.header.moduleData
+  discard <| parallelMapM modules fun (m, data) => do
     if let some (modRole@(.repo srcRole)) := roles.get? m.module then
       if let some expected := expectedIsMod.get? m.module then
         validateTargetModuleIsModuleConsistency m.module data.isModule expected
@@ -353,7 +356,7 @@ def audit (j : Json) (env : Environment) (foundation : Array Name)
     let (orig, cRole) ← constProvenance env roles cName
     match cRole with
     | .repo (.trusted tier) =>
-      let deps := (← declarationEdges ci).toArray.qsort Name.lt
+      let deps := (← edges.edgesOf ci).toArray.qsort Name.lt
       return acc.push <| Json.mkObj [
         ("name", toJson cName), ("module", toJson orig),
         ("kind", toJson (kind ci)), ("trustStatus", toJson tier.render),
@@ -368,6 +371,7 @@ def audit (j : Json) (env : Environment) (foundation : Array Name)
       fail s!"{pairedHelperLabel n} {n} cannot be referenced logically"
   let (allAxioms, allVisited) ←
     closure (lookupConst env) provenance axiomPolicy allLocalRoots onVisit
+      (edgesOf := edges.edgesOf)
   -- Replay repository constants through the kernel against only the locked
   -- foundation (`loadExts := false`).
   let base ← importEnv j foundation
@@ -499,7 +503,8 @@ sibling-module `.thmInfo` duplicates (lazily synthesized equation or
 `congr_simp` lemmas), and verifies completeness across
 `env.checked.get.constants`. -/
 def verifyAndCollectCorrLocals (env : Environment)
-    (roles : Std.HashMap Name CorrOrigin) (corrModules : NameSet) :
+    (roles : Std.HashMap Name CorrOrigin) (corrModules : NameSet)
+    (edgesOf : ConstantInfo → IO NameSet := declarationEdges) :
     IO (Std.HashMap Name ConstantInfo × Std.HashMap Name ConstantInfo ×
       Std.HashMap Name ConstantInfo × Array ConstantInfo ×
       Array ConstantInfo × Std.HashMap Name Name × List Name) := do
@@ -636,7 +641,7 @@ def verifyAndCollectCorrLocals (env : Environment)
           isFoundationConst
           (fun r => !(r matches .vendorMiri))
           CorrOrigin.edgeViolation? m.module srcRole role data repoLocals
-          pairedUnsafeRecs {} alternateProofs altRoots
+          pairedUnsafeRecs {} alternateProofs altRoots edgesOf
       repoLocals := nextLocals
       pairedUnsafeRecs := nextPaired
       alternateProofs := nextAlts
@@ -1364,18 +1369,21 @@ def collectCorrEnv (j : Json) (sysrootStr : String)
   let env ← importCorrEnv (foundation ++ allTrusted ++ allTheory ++ vendorMiri)
   let roles ← classifyCorrModules j env foundation allTrusted
     allTheory vendorMiri
+  let edges ← EdgeTable.build env roles (· matches .repo _)
   let (repoLocals, corrLocals, vendorLocals, repoAlternateProofs,
       vendorAlternateProofs, pairedUnsafeRecs, repoAltRoots) ←
-    verifyAndCollectCorrLocals env roles corrModSet
+    verifyAndCollectCorrLocals env roles corrModSet edges.edgesOf
   checkDeclarationEdges env roles repoLocals CorrOrigin.edgeViolation?
+    edges.edgesOf
   for (_, ci) in repoLocals do
-    for dep in ← declarationEdges ci do
+    for dep in ← edges.edgesOf ci do
       if pairedUnsafeRecs.contains dep then
         fail s!"{pairedHelperLabel dep} {dep} cannot be referenced logically"
   for dep in repoAltRoots do
     if pairedUnsafeRecs.contains dep then
       fail s!"{pairedHelperLabel dep} {dep} cannot be referenced logically"
-  for m in env.header.modules, data in env.header.moduleData do
+  let modules := env.header.modules.zip env.header.moduleData
+  discard <| parallelMapM modules fun (m, data) => do
     match roles.get? m.module with
     | some (modRole@(.repo srcRole)) =>
       if let some expected := expectedIsMod.get? m.module then

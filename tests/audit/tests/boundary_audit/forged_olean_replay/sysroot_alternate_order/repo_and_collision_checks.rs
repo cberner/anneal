@@ -109,6 +109,14 @@ pub(super) fn append_repo_and_collision_checks(probe_src: &mut String) {
     let envRepoOk ← Lean.importModules #[{ module := `Anneal.TheoryRealized }] {}
       (trustLevel := 0) (plugins := #[]) (loadExts := false) (level := .private) (arts := arts)
     let envRepoOk ← TrustedBoundary.finalizeImportedEnv envRepoOk
+    -- Two modules store different proofs of `External.Alt.t`. The edge table
+    -- must not return the edges of one proof for the other.
+    let edges ← TrustedBoundary.EdgeTable.build envRepoOk
+      (p2SharedRoles.insert `Anneal.TheoryRealized (.repo .theory)) (fun _ => true)
+    for data in envRepoOk.header.moduleData do
+      for ci in data.constants do
+        unless (← edges.edgesOf ci).toArray == (← TrustedBoundary.declarationEdges ci).toArray do
+          throw <| IO.userError s!"edge table returned the edges of another proof of {ci.name}"
     let (_, _, _, p1Alts, _) ← TrustedBoundary.verifyAndCollectLocals envRepoOk
       (p1SharedRoles.insert `Anneal.TheoryRealized (.repo .theory))
     unless p1Alts.size == 2 do

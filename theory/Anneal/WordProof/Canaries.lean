@@ -66,6 +66,22 @@ theorem mul128_and_xor (x y : U64) (cm : CallerMemory)
     Returns mul128AndXor [x, y] cm (foldWide x y) :=
   prove 40 (binaryArgs _ x y cm hc rfl) (by decide) rfl rfl rfl
 
+/-- Exercise a nonzero entry with a different function in slot zero.
+Neither panic setting is fixed by the certificate. -/
+def twoBodies (strategy : PanicStrategy) (localHandler : Bool) : Program :=
+  { bodies := [avalancheBody, mul128AndXor], entryDefId := 1,
+    pointerWidthBits := 64, mirProfileVersion := 2, scope := .unit,
+    panicStrategy := strategy, hasLocalPanicHandler := localHandler }
+
+theorem selected (strategy : PanicStrategy) (localHandler : Bool)
+    (x y : U64) (cm : CallerMemory) (hc : validCallerMemory cm = true) :
+    ReturnsIn (twoBodies strategy localHandler) [x, y] cm (foldWide x y) :=
+  proveIn 40 rfl (binaryArgs mul128AndXor x y cm hc rfl) rfl rfl rfl rfl
+
+theorem missing_entry (x y : U64) :
+    computeIn (entryProgForBody (twoBodies .abort false) 2)
+      [x, y] ⟨[]⟩ rfl 40 = none := rfl
+
 /-- The checker must see a successful return and discharge every check,
 even when the return value is already known. -/
 theorem reject (x : U64) :

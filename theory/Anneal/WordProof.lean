@@ -16,7 +16,8 @@ public import Anneal.MirSymExec.V2
 /-!
 # Checking straight-line unsigned arithmetic
 
-`prove` reduces a symbolic return tree to an equality between word expressions.
+Use `proveIn` with a captured program, or `prove` for a standalone body.
+Both reduce a symbolic return tree to an equality between word expressions.
 Every computed intermediate comes with its evaluation proof. An unsupported
 expression, a non-return leaf or an undischarged obligation produces `none`.
 No instruction or obligation can be ignored to make a proof succeed.
@@ -178,6 +179,7 @@ noncomputable def dischargeAll (r : Reducer xs m) (obs : List SymObligationV2) :
       | some h, some hs => some ⟨⟨h.proof, hs.proof⟩⟩
       | _, _ => none) obs
 
+/-- A standalone test program with the default panic configuration. -/
 def program (body : Body) : Program :=
   { bodies := [body], pointerWidthBits := 64, mirProfileVersion := 2, scope := .unit }
 
@@ -187,14 +189,14 @@ noncomputable def query (xs : List U64) (cm : CallerMemory) : Query :=
 noncomputable def output (cm : CallerMemory) (x : U64) : TerminalOut :=
   .returned ⟨val .i64 x, cm⟩
 
-abbrev Holds (body : Body) (xs : List U64) (cm : CallerMemory) (t : SymTreeV2)
+abbrev HoldsIn (p : Program) (xs : List U64) (cm : CallerMemory) (t : SymTreeV2)
     (x : U64) : Prop :=
-  SymTreeHoldsV2 (program body) (query xs cm) (fun o => o = output cm x)
+  SymTreeHoldsV2 p (query xs cm) (fun o => o = output cm x)
     (fun _ _ _ => False) (fun _ _ _ _ _ _ => False) t
 
-noncomputable def certify (body : Body) (xs : List U64) (cm : CallerMemory)
+noncomputable def certifyIn (p : Program) (xs : List U64) (cm : CallerMemory)
     (hc : validCallerMemory cm = true) (fuel : Nat) :
-    ∀ t : SymTreeV2, Option (Certified (Holds body xs cm t))
+    ∀ t : SymTreeV2, Option (Certified (HoldsIn p xs cm t))
   | .ret (.int .i64 false) sv obs .entry =>
     let m := entryMemoryWithCaller cm
     let r := reduce xs m fuel
@@ -204,6 +206,14 @@ noncomputable def certify (body : Body) (xs : List U64) (cm : CallerMemory)
         by rw [show (query xs cm).callerMem = cm from rfl, extractCallerMemory_entry cm hc]; rfl⟩
     | _, _ => none
   | _ => none
+
+abbrev Holds (body : Body) (xs : List U64) (cm : CallerMemory) (t : SymTreeV2)
+    (x : U64) : Prop := HoldsIn (program body) xs cm t x
+
+noncomputable def certify (body : Body) (xs : List U64) (cm : CallerMemory)
+    (hc : validCallerMemory cm = true) (fuel : Nat) :
+    ∀ t : SymTreeV2, Option (Certified (Holds body xs cm t)) :=
+  certifyIn (program body) xs cm hc fuel
 
 theorem unary (b : Body) (x : U64) (cm : CallerMemory) (hc : validCallerMemory cm = true)
     (hp : (b.locals.drop 1).take b.argumentCount = [u64]) :
@@ -237,20 +247,64 @@ theorem in_bounds (ys : List Val) (k : Nat) (h : k < ys.length) :
     | succ i => exact ih i (Nat.lt_of_succ_lt_succ h)
 
 /-- An exact normal return, including preservation of caller memory. -/
-def Returns (body : Body) (xs : List U64) (cm : CallerMemory) (y : U64) : Prop :=
-  let p := program body
+def ReturnsIn (p : Program) (xs : List U64) (cm : CallerMemory) (y : U64) : Prop :=
   let q := query xs cm
   WellFormedV2 p q ∧ BehaviorV2 p q (output cm y) ∧
     SatisfiesPostV2 p q (fun o => o = output cm y)
 
+/-- Execute the body selected by the program. An absent entry fails before
+symbolic execution. Only a certified return yields a candidate word. -/
+noncomputable def computeIn (p : Program) (xs : List U64) (cm : CallerMemory)
+    (hc : validCallerMemory cm = true) (fuel : Nat) : Option U64 :=
+  match Trusted.MirSemantics.getElem? p.bodies p.entryDefId with
+  | none => none
+  | some body =>
+    match symExecTreeV2 body SymCutConfigV2.empty fuel (initSymFrameV2 p.entryDefId body) [] with
+    | .error _ => none
+    | .ok t =>
+      match certifyIn p xs cm hc fuel t with
+      | none => none
+      | some c => some c.value
+
+/-- Check the exact entry and configuration in `p`. To start at a different
+body of a multi-body capture, use `entryProgForBody Captured.program id`.
+Use `rfl` for the final goal when the spec is in word normal form. -/
+theorem proveIn {p : Program} {body : Body} {xs : List U64} {cm : CallerMemory} {y : U64}
+    (fuel : Nat)
+    (hb : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body)
+    (hv : ValidEntryArgsV2 body (query xs cm))
+    (ha : BodyStaticAdmittedV2 p body = true)
+    (hn : tyListHasRawPtrV2 ((body.locals.drop 1).take body.argumentCount) = false)
+    (hl : (args xs).length = body.argumentCount)
+    (h : computeIn p xs cm hv.1 fuel = some y) :
+    ReturnsIn p xs cm y := by
+  unfold computeIn at h
+  rw [hb] at h
+  dsimp only at h
+  cases he : symExecTreeV2 body SymCutConfigV2.empty fuel
+      (initSymFrameV2 p.entryDefId body) [] with
+  | error _ => rw [he] at h; cases h
+  | ok t =>
+    rw [he] at h
+    dsimp only at h
+    cases hc : certifyIn p xs cm hv.1 fuel t with
+    | none => rw [hc] at h; cases h
+    | some c =>
+      rw [hc] at h
+      cases h
+      exact symExecV2_exact_of_tree
+        (p := p) (defId := p.entryDefId) (body := body) (out := output cm c.value)
+        (onCutBlock := fun _ _ _ => False) (onCutCall := fun _ _ _ _ _ _ => False)
+        hb ha hv hn (fun k hk => in_bounds (args xs) k (by rw [hl]; exact hk)) he
+        (fun _ _ _ f => False.elim f) (fun _ _ _ _ _ _ f => False.elim f) c.proof
+
+/-- Standalone body version of `ReturnsIn`. -/
+def Returns (body : Body) (xs : List U64) (cm : CallerMemory) (y : U64) : Prop :=
+  ReturnsIn (program body) xs cm y
+
 noncomputable def compute (body : Body) (xs : List U64) (cm : CallerMemory)
     (hc : validCallerMemory cm = true) (fuel : Nat) : Option U64 :=
-  match symExecTreeV2 body SymCutConfigV2.empty fuel (initSymFrameV2 0 body) [] with
-  | .error _ => none
-  | .ok t =>
-    match certify body xs cm hc fuel t with
-    | none => none
-    | some c => some c.value
+  computeIn (program body) xs cm hc fuel
 
 /-- Use `rfl` for the final goal when the spec is in word normal form.
 Otherwise rewrite it using the arithmetic identities in `Anneal.BitVec`.
@@ -261,23 +315,8 @@ theorem prove {body : Body} {xs : List U64} {cm : CallerMemory} {y : U64}
     (hn : tyListHasRawPtrV2 ((body.locals.drop 1).take body.argumentCount) = false)
     (hl : (args xs).length = body.argumentCount)
     (h : compute body xs cm hv.1 fuel = some y) :
-    Returns body xs cm y := by
-  unfold compute at h
-  cases he : symExecTreeV2 body SymCutConfigV2.empty fuel (initSymFrameV2 0 body) [] with
-  | error _ => rw [he] at h; cases h
-  | ok t =>
-    rw [he] at h
-    dsimp only at h
-    cases hc : certify body xs cm hv.1 fuel t with
-    | none => rw [hc] at h; cases h
-    | some c =>
-      rw [hc] at h
-      cases h
-      exact symExecV2_exact_of_tree
-        (p := program body) (defId := 0) (body := body) (out := output cm c.value)
-        (onCutBlock := fun _ _ _ => False) (onCutCall := fun _ _ _ _ _ _ => False)
-        rfl ha hv hn (fun k hk => in_bounds (args xs) k (by rw [hl]; exact hk)) he
-        (fun _ _ _ f => False.elim f) (fun _ _ _ _ _ _ f => False.elim f) c.proof
+    Returns body xs cm y :=
+  proveIn (p := program body) fuel rfl hv ha hn hl h
 
 end Anneal.WordProof
 

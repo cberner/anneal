@@ -6,12 +6,14 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Replay the x86 stripe proofs against a fresh whole-crate capture.
+//! Replay the x86 stripe or word proofs against a fresh XXH3 capture.
 //!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
 //! 9a1ebc79489fdd846c5bf73cee808c26bb9219ed. From the Anneal root, run
 //! `cargo run --locked -p anneal-itree-diff --example xxh3 -- /path/to/xxh3`
-//! with the pinned Rust and Lean toolchains on x86_64 Linux.
+//! with the pinned Rust and Lean toolchains on x86_64 Linux. Append
+//! `--word` after the checkout path to select only `xxh3::mul128_and_xor`
+//! and prove the result against its emitted program with WordProof.
 //!
 //! Only the two pinned Rust files are staged. The capture uses the std
 //! feature and one module so body indices remain stable. Check the entire
@@ -54,7 +56,12 @@ fn run(inv: &Invocation, dir: &Path) {
 fn main() {
     let mut args = env::args_os().skip(1);
     let checkout = args.next().expect("supply the pinned xxh3 checkout");
-    assert!(args.next().is_none(), "expected one path");
+    let word = match args.next() {
+        None => false,
+        Some(flag) if flag == "--word" => true,
+        Some(_) => panic!("expected --word after the checkout path"),
+    };
+    assert!(args.next().is_none(), "unexpected extra arguments");
     let src = Path::new(&checkout).join("src");
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
@@ -95,21 +102,22 @@ fn main() {
     )
     .arg("--source-file")
     .arg(module)
-    .arg("--scope")
-    .arg("crate")
     .arg("--cfg")
-    .arg("feature=\"std\"")
-    .arg("--shard-min-bodies")
-    .arg("52");
-    run(&inv, &dir);
-    fs::write(
-        dir.join("Captured.lean"),
-        pinned(
-            &capture.join("Captured.lean"),
+    .arg("feature=\"std\"");
+    let (inv, fingerprint) = if word {
+        (
+            inv.arg("--select").arg("xxh3::mul128_and_xor"),
+            "0649a03d3b01cfa96b371ae692b35e0d9b63911eeac5996d14022c30943c543d",
+        )
+    } else {
+        (
+            inv.arg("--scope").arg("crate").arg("--shard-min-bodies").arg("52"),
             "2008db9358d4bab259b8e37a9b076aaba0073658cdf2f8fa60af47240a6aeeae",
-        ),
-    )
-    .unwrap();
+        )
+    };
+    run(&inv, &dir);
+    fs::write(dir.join("Captured.lean"), pinned(&capture.join("Captured.lean"), fingerprint))
+        .unwrap();
 
     // Lean resolves a whole top-level namespace from its first matching
     // directory. Put the trace session's base and our additional modules
@@ -146,7 +154,7 @@ fn main() {
     };
     compile(&dir, "Captured");
     // Extra imports beyond the standard trace session, in dependency order.
-    for name in [
+    let stripe_imports = [
         "Trusted.Framework",
         "Trusted.Framework.Link",
         "Anneal.SafeTwin.V2",
@@ -171,11 +179,47 @@ fn main() {
         "Anneal.XXH3.Register",
         "Anneal.XXH3.AVX2",
         "Anneal.XXH3.AVX512",
-    ] {
+    ];
+    let word_imports = [
+        "Anneal.BitVec",
+        "Anneal.BitVecArith",
+        "Anneal.ListChunks",
+        "Anneal.Core.BitValidity",
+        "Anneal.Core.BitVecMirBridge",
+        "Anneal.Word",
+        "Anneal.MirWp.V2ReturnMem",
+        "Anneal.LoopInvV2",
+        "Anneal.SccSharding.BinChunkTree",
+        "Anneal.MirSymExec.V2.BinTreeLocals",
+        "Anneal.MirSymExec.V2.MemLawsBytes",
+        "Anneal.MirSymExec.V2.MemLawsCodec",
+        "Anneal.MirSymExec.V2.MemLaws",
+        "Anneal.MirSymExec.V2.Values",
+        "Anneal.MirSymExec.V2.Exec.AstHelpers",
+        "Anneal.MirSymExec.V2.Exec.OpsAndCoreCalls",
+        "Anneal.MirSymExec.V2.Exec.Eval",
+        "Anneal.MirSymExec.V2.Exec.CopyHazard",
+        "Anneal.MirSymExec.V2.Exec.Step",
+        "Anneal.MirSymExec.V2.Exec",
+        "Anneal.MirSymExec.V2.SoundnessOperand",
+        "Anneal.MirSymExec.V2.SoundnessHelpers",
+        "Anneal.MirSymExec.V2.SoundnessCopyHazard",
+        "Anneal.MirSymExec.V2.SoundnessStmt",
+        "Anneal.MirSymExec.V2.Soundness.TermSteps",
+        "Anneal.MirSymExec.V2.Soundness.CoreCalls",
+        "Anneal.MirSymExec.V2.Soundness.Tree",
+        "Anneal.MirSymExec.V2.Soundness.Adequacy",
+        "Anneal.MirSymExec.V2.Soundness",
+        "Anneal.MirSymExec.V2.AutoCuts",
+        "Anneal.MirSymExec.V2",
+        "Anneal.WordProof",
+    ];
+    let imports: &[&str] = if word { &word_imports } else { &stripe_imports };
+    for &name in imports {
         let source = if name.starts_with("Trusted.") { "trusted/lean" } else { "theory" };
         compile(&root.join(source), name);
     }
-    for name in [
+    let stripe_proofs = [
         "StripeInputs",
         "WideMemory",
         "WideEntry",
@@ -200,8 +244,10 @@ fn main() {
         "ScalarLoop",
         "ScalarProof",
         "StripeEquivalent",
-    ] {
-        let templates = root.join("tests/itree_diff/tests/xxh3");
+    ];
+    let templates = root.join("tests/itree_diff/tests/xxh3");
+    let proofs: &[&str] = if word { &["Mul128"] } else { &stripe_proofs };
+    for &name in proofs {
         fs::copy(templates.join(format!("{name}.lean.in")), dir.join(format!("{name}.lean")))
             .unwrap();
         compile(&dir, name);

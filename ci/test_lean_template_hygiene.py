@@ -284,6 +284,10 @@ def strip_lean_comments_and_strings(source: str) -> str:
 
 def scan_lean_source(source: str, display_path: str, base_line: int = 1) -> list[HygieneFinding]:
     """Scan Lean source text (after stripping comments/strings) for forbidden tokens."""
+    # Stripping keeps every position and creates no letters, so it cannot
+    # reveal a token that the raw source lacks.
+    if "sorry" not in source and "admit" not in source:
+        return []
     stripped = strip_lean_comments_and_strings(source)
     raw_lines = source.splitlines()
     findings: list[HygieneFinding] = []

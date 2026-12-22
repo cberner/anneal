@@ -87,6 +87,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import MISSING, asdict, dataclass, fields
+import functools
 import json
 import os
 from pathlib import Path
@@ -996,6 +997,24 @@ def apply_single_guard_mutation(
     return source_text.replace(anchor, replacement, 1)
 
 
+_DECL_LINE_RE = re.compile(
+    r"^(?:theorem|lemma|def|noncomputable\s+def|example|instance|"
+    r"abbrev|structure|inductive|class|opaque|end)\b|^@\["
+)
+
+
+@functools.lru_cache(maxsize=256)
+def _decl_lines(text: str) -> tuple[int, tuple[tuple[int, str], ...]]:
+    """Return the line count and each `(1-based number, line)` starting a
+    top-level declaration. Cached because many guards share one fixture."""
+    lines = text.splitlines()
+    return len(lines), tuple(
+        (number, line)
+        for number, line in enumerate(lines, start=1)
+        if _DECL_LINE_RE.match(line)
+    )
+
+
 def find_theorem_line_span(
     fixture_text: str,
     theorem_name: str,
@@ -1006,24 +1025,19 @@ def find_theorem_line_span(
     originated inside the guard's dedicated refutation theorem rather than in
     an unrelated declaration or file header.
     """
-    lines = fixture_text.splitlines()
-    decl_re = re.compile(
-        r"^(?:theorem|lemma|def|noncomputable\s+def|example|instance|"
-        r"abbrev|structure|inductive|class|opaque|end)\b|^@\["
-    )
+    line_count, decl_lines = _decl_lines(fixture_text)
     target_re = re.compile(rf"^theorem\s+{re.escape(theorem_name)}\b")
     start: int | None = None
-    for idx, line in enumerate(lines, start=1):
-        if start is None:
-            if target_re.match(line):
-                start = idx
-        elif decl_re.match(line):
-            return (start, idx - 1)
+    for number, line in decl_lines:
+        if start is not None:
+            return (start, number - 1)
+        if target_re.match(line):
+            start = number
     if start is None:
         raise ValueError(
             f"theorem {theorem_name!r} not found in fixture source"
         )
-    return (start, len(lines))
+    return (start, line_count)
 
 
 def classify_refutation_failure(
@@ -5096,6 +5110,20 @@ def _validate_declaration_free_barrel(text: str, module_name: str) -> list[str]:
     return errors
 
 
+# Each pattern matches wherever a branch of `_strip_lean_comments_and_strings`
+# other than "copy or drop one character" can fire in that lexical state. The
+# scanner jumps between matches, so a new branch needs its characters here.
+_COMMENT_STOP_RE = re.compile(r"/-|-/")
+_STRING_STOP_RE = re.compile(r'["\\]')
+_CODE_STOP_RE = re.compile(r"""["']|/-|--|r(?=#*")""")
+
+
+def _skip_to(stop_re: re.Pattern[str], text: str, start: int) -> int:
+    """Return the first match of `stop_re` at or after `start`, or the end."""
+    m = stop_re.search(text, start)
+    return len(text) if m is None else m.start()
+
+
 def _strip_lean_comments_and_strings(text: str) -> str:
     """Strip Lean comments, string literals, and char literals for linting."""
     out: list[str] = []
@@ -5117,9 +5145,9 @@ def _strip_lean_comments_and_strings(text: str) -> str:
                     out.append(" ")
                 i += 2
                 continue
-            if ch == "\n":
-                out.append("\n")
-            i += 1
+            end = _skip_to(_COMMENT_STOP_RE, text, i + 1)
+            out.append("\n" * text.count("\n", i, end))
+            i = end
             continue
         if in_str:
             if ch == "\\" and i + 1 < n:
@@ -5130,17 +5158,19 @@ def _strip_lean_comments_and_strings(text: str) -> str:
             if ch == '"':
                 in_str = False
                 out.append(" ")
-            elif ch == "\n":
-                out.append("\n")
-            i += 1
+                i += 1
+                continue
+            end = _skip_to(_STRING_STOP_RE, text, i + 1)
+            out.append("\n" * text.count("\n", i, end))
+            i = end
             continue
         if ch == "/" and nxt == "-":
             block_depth = 1
             i += 2
             continue
         if ch == "-" and nxt == "-":
-            while i < n and text[i] != "\n":
-                i += 1
+            end = text.find("\n", i)
+            i = n if end == -1 else end
             continue
         if ch == "r" and (
             i == 0
@@ -5151,17 +5181,13 @@ def _strip_lean_comments_and_strings(text: str) -> str:
                 j += 1
             if j < n and text[j] == '"':
                 close_seq = '"' + ("#" * (j - (i + 1)))
-                k = j + 1
-                while k < n:
-                    if text.startswith(close_seq, k):
-                        out.append(" ")
-                        i = k + len(close_seq)
-                        break
-                    if text[k] == "\n":
-                        out.append("\n")
-                    k += 1
-                else:
+                end = text.find(close_seq, j + 1)
+                if end == -1:
+                    out.append("\n" * text.count("\n", j + 1))
                     i = n
+                else:
+                    out.append("\n" * text.count("\n", j + 1, end) + " ")
+                    i = end + len(close_seq)
                 continue
         if ch == '"':
             in_str = True
@@ -5175,8 +5201,9 @@ def _strip_lean_comments_and_strings(text: str) -> str:
                 out.append(" ")
                 i = m_char.end()
                 continue
-        out.append(ch)
-        i += 1
+        end = _skip_to(_CODE_STOP_RE, text, i + 1)
+        out.append(text[i:end])
+        i = end
     return "".join(out)
 
 
@@ -5252,22 +5279,28 @@ def _extract_lean_imports(text: str) -> list[str]:
     return imports
 
 
+def _semantics_module_imports(trusted_lean_dir: Path) -> dict[str, list[str]]:
+    """Map each existing baseline semantics module to the paths it imports."""
+    return {
+        mod: [
+            imp.replace(".", "/")
+            for imp in _extract_lean_imports(path.read_text(encoding="utf-8"))
+        ]
+        for mod in BASELINE_SEMANTICS_MODULES
+        if (path := trusted_lean_dir / f"{mod}.lean").is_file()
+    }
+
+
 def _compute_true_semantics_downstream(
-    trusted_lean_dir: Path,
+    module_imports: dict[str, list[str]],
 ) -> dict[str, set[str]]:
     """Compute true transitive downstream closure across `BASELINE_SEMANTICS_MODULES`."""
     sem_set = set(BASELINE_SEMANTICS_MODULES)
     direct_importers: dict[str, set[str]] = {
         m: set() for m in BASELINE_SEMANTICS_MODULES
     }
-    for mod in BASELINE_SEMANTICS_MODULES:
-        mod_path = trusted_lean_dir / f"{mod}.lean"
-        if not mod_path.is_file():
-            continue
-        for mod_tok in _extract_lean_imports(
-            mod_path.read_text(encoding="utf-8")
-        ):
-            imp = mod_tok.replace(".", "/")
+    for mod, imports in module_imports.items():
+        for imp in imports:
             if imp in sem_set:
                 direct_importers[imp].add(mod)
     closure: dict[str, set[str]] = {}
@@ -5345,6 +5378,14 @@ def validate_catalog_invariants(
                 _load_guard_catalog(root_shards_dir)
             except ValueError as exc:
                 errors.append(str(exc))
+    texts: dict[Path, str] = {}
+
+    def read_text(path: Path) -> str:
+        """Read `path` once per validation; many guards share a file."""
+        if path not in texts:
+            texts[path] = path.read_text(encoding="utf-8")
+        return texts[path]
+
     seen_ids: set[str] = set()
     fixtures_dir = anneal_root / "ci/fixtures/guard_mutation"
     trusted_lean_dir = anneal_root / "trusted/lean"
@@ -5416,25 +5457,17 @@ def validate_catalog_invariants(
     baseline_idx = {
         mod: idx for idx, mod in enumerate(BASELINE_SEMANTICS_MODULES)
     }
-    for idx, mod in enumerate(BASELINE_SEMANTICS_MODULES):
-        mod_path = trusted_lean_dir / f"{mod}.lean"
-        if not mod_path.is_file():
-            continue
-        for mod_tok in _extract_lean_imports(
-            mod_path.read_text(encoding="utf-8")
-        ):
-            imp = mod_tok.replace(".", "/")
+    semantics_imports = _semantics_module_imports(trusted_lean_dir)
+    for mod, imports in semantics_imports.items():
+        idx = baseline_idx[mod]
+        for imp in imports:
             imp_idx = baseline_idx.get(imp)
             if imp_idx is not None and imp_idx >= idx:
                 errors.append(
                     "BASELINE_SEMANTICS_MODULES is not topologically ordered: "
                     f"{mod} (index {idx}) imports {imp} (index {imp_idx})"
                 )
-    try:
-        true_downstream = _compute_true_semantics_downstream(trusted_lean_dir)
-    except ValueError as exc:
-        errors.append(str(exc))
-        true_downstream = {}
+    true_downstream = _compute_true_semantics_downstream(semantics_imports)
     fixture_import_cache: dict[str, set[str]] = {}
     checked_fixture_files: set[Path] = set()
     for helper in FIXTURE_HELPERS_END_TO_END:
@@ -5461,7 +5494,7 @@ def validate_catalog_invariants(
         if not target_path.is_file():
             errors.append(f"{guard.guard_id}: missing target_file {target_path}")
         else:
-            text = target_path.read_text(encoding="utf-8")
+            text = read_text(target_path)
             try:
                 apply_single_guard_mutation(
                     text, guard.anchor, guard.replacement, guard_id=guard.guard_id
@@ -5474,7 +5507,7 @@ def validate_catalog_invariants(
                 f"{guard.guard_id}: missing fixture_module {fixture_path}"
             )
         else:
-            ftext = fixture_path.read_text(encoding="utf-8")
+            ftext = read_text(fixture_path)
             if fixture_path not in checked_fixture_files:
                 checked_fixture_files.add(fixture_path)
                 bad_toks = _find_forbidden_fixture_tokens(ftext)
@@ -5559,7 +5592,7 @@ def validate_catalog_invariants(
         if not target_path.is_file():
             errors.append(f"{guard.guard_id}: missing target_file {target_path}")
         else:
-            text = target_path.read_text(encoding="utf-8")
+            text = read_text(target_path)
             try:
                 apply_single_guard_mutation(
                     text, guard.anchor, guard.replacement, guard_id=guard.guard_id
@@ -5639,7 +5672,7 @@ def validate_catalog_invariants(
                     f"{guard.guard_id}: missing target_file {target_path}"
                 )
             else:
-                text = target_path.read_text(encoding="utf-8")
+                text = read_text(target_path)
                 try:
                     apply_single_guard_mutation(
                         text,

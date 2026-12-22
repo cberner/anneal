@@ -671,6 +671,29 @@ def _match_interpolated_prefix(
     return None
 
 
+# Each pattern matches wherever a branch of `strip_lean_comments_and_strings`
+# other than "copy or blank one character" can fire in that lexical state. The
+# scanner jumps between matches, so a new branch needs its characters here.
+_COMMENT_STOP_RE = re.compile(r"/-|-/")
+_STRING_STOP_RE = re.compile(r'["\\]')
+_INTERP_STRING_STOP_RE = re.compile(r'["\\{]')
+_CODE_STOP_RE = re.compile(r"""["'«»]|/-|--|r(?=#*")|(?:println|[smf])!""")
+_SPLICE_STOP_RE = re.compile(
+    r"""["'«»{}]|/-|--|r(?=#*")|(?:println|[smf])!"""
+)
+
+
+def _skip_to(stop_re: re.Pattern[str], text: str, start: int) -> int:
+    """Return the first match of `stop_re` at or after `start`, or the end."""
+    m = stop_re.search(text, start)
+    return len(text) if m is None else m.start()
+
+
+def _blank(text: str) -> str:
+    """Replace every character of `text` except newlines with a space."""
+    return "\n".join(" " * len(line) for line in text.split("\n"))
+
+
 def strip_lean_comments_and_strings(
     text: str,
     *,
@@ -707,8 +730,9 @@ def strip_lean_comments_and_strings(
                 out.append("  ")
                 i += 2
             else:
-                out.append("\n" if ch == "\n" else " ")
-                i += 1
+                end = _skip_to(_COMMENT_STOP_RE, text, i + 1)
+                out.append(_blank(text[i:end]))
+                i = end
         elif modes[-1][0] == "str":
             is_interp = bool(modes[-1][1])
             str_raw_hashes = modes[-1][2]
@@ -728,10 +752,14 @@ def strip_lean_comments_and_strings(
                     modes.append(("code", 0, None))
                     i += 1
                 else:
-                    out.append(
-                        ("\n" if ch == "\n" else " ") if strip_strings else ch
+                    raw_stop_re = re.compile(
+                        close_pat + (r"|\{" if is_interp else "")
                     )
-                    i += 1
+                    end = _skip_to(raw_stop_re, text, i + 1)
+                    out.append(
+                        _blank(text[i:end]) if strip_strings else text[i:end]
+                    )
+                    i = end
             elif ch == "\\" and i + 1 < n:
                 if strip_strings:
                     out.append("  " if text[i + 1] != "\n" else " \n")
@@ -747,10 +775,15 @@ def strip_lean_comments_and_strings(
                 modes.pop()
                 i += 1
             else:
-                out.append(
-                    ("\n" if ch == "\n" else " ") if strip_strings else ch
+                end = _skip_to(
+                    _INTERP_STRING_STOP_RE if is_interp else _STRING_STOP_RE,
+                    text,
+                    i + 1,
                 )
-                i += 1
+                out.append(
+                    _blank(text[i:end]) if strip_strings else text[i:end]
+                )
+                i = end
         else:
             interp = _match_interpolated_prefix(text, i)
             if interp is not None:
@@ -825,9 +858,10 @@ def strip_lean_comments_and_strings(
                 out.append("  ")
                 i += 2
             elif ch == "-" and i + 1 < n and text[i + 1] == "-":
-                while i < n and text[i] != "\n":
-                    out.append(" ")
-                    i += 1
+                end = text.find("\n", i)
+                end = n if end == -1 else end
+                out.append(" " * (end - i))
+                i = end
             elif ch == "{" and len(modes) >= 2:
                 modes[-1] = ("code", int(modes[-1][1]) + 1, None)
                 out.append(ch)
@@ -842,8 +876,13 @@ def strip_lean_comments_and_strings(
                     out.append(" " if strip_strings else "}")
                 i += 1
             else:
-                out.append(ch)
-                i += 1
+                end = _skip_to(
+                    _SPLICE_STOP_RE if len(modes) >= 2 else _CODE_STOP_RE,
+                    text,
+                    i + 1,
+                )
+                out.append(text[i:end])
+                i = end
 
     if fail_unterminated:
         if depth > 0:
@@ -854,6 +893,18 @@ def strip_lean_comments_and_strings(
                     raise ValueError("unterminated Lean raw string literal at EOF")
                 raise ValueError("unterminated Lean string literal at EOF")
     return "".join(out)
+
+
+def _references_canary_dir(src: str) -> bool:
+    """Return whether Lean code or strings in `src` name `ci/fixtures/canaries`.
+
+    Removing comments only blanks characters and drops guillemets, so the path
+    can appear in the result only if it appears in `src` without guillemets.
+    """
+    needle = "ci/fixtures/canaries"
+    if needle not in src.replace("«", "").replace("»", ""):
+        return False
+    return needle in strip_lean_comments_and_strings(src, strip_strings=False)
 
 
 def _is_allowed_canary_import(
@@ -1078,9 +1129,6 @@ def check_static_invariants(
                 continue
             try:
                 stripped = strip_lean_comments_and_strings(src, fail_unterminated=True)
-                no_comments = strip_lean_comments_and_strings(
-                    src, strip_strings=False, fail_unterminated=True
-                )
             except ValueError as exc:
                 errors.append(f"{fp.relative_to(repo_root)}: {exc}")
                 continue
@@ -1090,7 +1138,7 @@ def check_static_invariants(
                     errors.append(
                         f"{fp.relative_to(repo_root)}: forbidden back-import of relocated canary module {imp!r}"
                     )
-            if "ci/fixtures/canaries" in no_comments:
+            if _references_canary_dir(src):
                 errors.append(
                     f"{fp.relative_to(repo_root)}: forbidden reference to ci/fixtures/canaries in Lean code"
                 )

@@ -19,6 +19,8 @@
 //!    comparisons, arithmetic, unary negation/not, bitwise ops, shifts, and
 //!    signed-to-unsigned casts using bundled `import Anneal.AiPcc.MirPcc`
 //!    with zero manual WP stepping, emitting an untainted Receipt v3.
+//! 3. A function with two `while` loops, using only its loop-header invariants
+//!    (`AutoProve.bodyVerified_of_autoVerifyCutpoints`).
 
 use std::{
     fs,
@@ -29,6 +31,8 @@ use std::{
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
+#[path = "aipcc_e2e/loops.rs"]
+mod loops;
 #[path = "aipcc_e2e/signed_crate.rs"]
 mod signed_crate;
 #[path = "aipcc_e2e/spec_proof.rs"]

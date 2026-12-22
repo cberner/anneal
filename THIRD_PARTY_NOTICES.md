@@ -95,6 +95,15 @@ unvendored build and toolchain dependencies fetched at build time.
   `tests/cargo-anneal/tests/fixtures/profile_v2_neon_array_access/lib.rs` of the
   three AArch64 ones, without their `cfg` attributes.
 
+### `tests/cargo-anneal/tests/aipcc_e2e/loops.rs` (`raptorq`)
+
+- **Upstream repository:** `https://github.com/cberner/raptorq`
+- **Upstream commit:** `f5fa585754806e369b0311a23e93a5a98eb97a66`
+- **Copyright / authors:** Christopher Berner
+- **License:** Apache License, Version 2.0
+- **Copied functions:** `gf256_mul_11b` from `src/octets_gfni.rs`, made public
+  and without its `cfg` attribute.
+
 ## Unvendored Package & Toolchain Dependencies
 
 Build, verification, and toolchain dependencies are resolved and fetched when

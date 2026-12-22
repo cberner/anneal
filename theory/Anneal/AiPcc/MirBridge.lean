@@ -3377,6 +3377,8 @@ inductive MirAbsSlot where
   | sint (w : IntWidth) (a : AbsVal)
   | bool (b : BoolAbs)
   | unit
+  /-- A live local of type `!`, which holds no value. -/
+  | never
 
 /-- Abstract MIR local frame (`MirAbsEnv`). -/
 abbrev MirAbsEnv := List MirAbsSlot
@@ -3387,6 +3389,7 @@ abbrev MirAbsEnv := List MirAbsSlot
   | .int w true => some (.sint w (AbsVal.uninit (bitWidthComp w)))
   | .bool => some (.bool .uninit)
   | .unit => some .unit
+  | .never => some .never
   | _ => none
 
 /-- Concrete denotation of one `MirAbsSlot` against `ty` and `LocalSlot`. -/
@@ -3418,6 +3421,7 @@ abbrev MirAbsEnv := List MirAbsSlot
     | .immediate opt => ba.denote locals opt
     | _ => False
   | .unit => ty = .unit ∧ cslot = .immediate (some .unit)
+  | .never => ty = .never ∧ cslot = .immediate none
 
 /-- True iff `slot` carries no frame-relative `RelGuard` (required on return
 postcondition slots `retInv`, which describe a standalone returned `Val` after
@@ -3445,6 +3449,7 @@ theorem mirAbsSlot_valDenote_of_denote {ty : MirTy} {locals : List LocalSlot}
   | uint _ _ => exact hDen
   | sint _ _ => exact hDen
   | unit => exact hDen
+  | never => exact hDen
   | bool ba =>
     refine ⟨hDen.1, ?_⟩
     cases v with
@@ -3486,6 +3491,7 @@ theorem mirAbsSlot_valDenote_of_denote {ty : MirTy} {locals : List LocalSlot}
     intWidthBeqComp w1 w2 && AbsVal.le (bitWidthComp w1) a1 a2
   | .bool b1, .bool b2 => BoolAbs.le b1 b2
   | .unit, .unit => true
+  | .never, .never => true
   | _, _ => false
 
 /-- Soundness of `MirAbsSlot.le`. -/
@@ -3498,6 +3504,8 @@ theorem mirAbsSlot_le_sound {ty : MirTy} {locals : List LocalSlot}
     cases b <;> dsimp only [MirAbsSlot.le] at hLe <;> first | exact ha | nomatch hLe
   | unit =>
     cases b <;> dsimp only [MirAbsSlot.le] at hLe <;> first | exact ha | nomatch hLe
+  | never =>
+    cases b <;> dsimp only [MirAbsSlot.le] at hLe <;> first | exact ha | nomatch hLe
   | bool b1 =>
     cases b with
     | bool b2 =>
@@ -3505,7 +3513,7 @@ theorem mirAbsSlot_le_sound {ty : MirTy} {locals : List LocalSlot}
       cases cs with
       | dead | indirect _ | partialTuple _ | movedEnumDiscr _ => exact False.elim ha.2
       | immediate opt => exact boolAbs_le_sound hLe ha.2
-    | dead | uint _ _ | sint _ _ | unit => nomatch hLe
+    | dead | uint _ _ | sint _ _ | unit | never => nomatch hLe
   | uint w1 a1 =>
     cases b with
     | uint w2 a2 =>
@@ -3528,7 +3536,7 @@ theorem mirAbsSlot_le_sound {ty : MirTy} {locals : List LocalSlot}
           | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
           | vec _ _ _ | boxPtr _ _
           | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim ha.2
-    | dead | sint _ _ | bool _ | unit => nomatch hLe
+    | dead | sint _ _ | bool _ | unit | never => nomatch hLe
   | sint w1 a1 =>
     cases b with
     | sint w2 a2 =>
@@ -3552,7 +3560,7 @@ theorem mirAbsSlot_le_sound {ty : MirTy} {locals : List LocalSlot}
           | enumVal _ _ | tuple _ | bytes _ | range _ _ | boxPtr _ _
           | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim ha.2
           | optionVal optV => cases optV <;> (exact False.elim ha.2)
-    | dead | uint _ _ | bool _ | unit => nomatch hLe
+    | dead | uint _ _ | bool _ | unit | never => nomatch hLe
 
 /-- Pointwise inclusion on `MirAbsEnv`. -/
 @[expose] def mirAbsEnvLe (e1 e2 : MirAbsEnv) : Bool :=
@@ -3641,6 +3649,7 @@ theorem mirAbsEnvLe_sound {tys : List MirTy} {e1 e2 : MirAbsEnv}
       none
   | .bool b1, .bool b2 => some (.bool (BoolAbs.join b1 b2))
   | .unit, .unit => some .unit
+  | .never, .never => some .never
   | _, _ => none
 
 /-- Pointwise join on `MirAbsEnv`. -/
@@ -3724,11 +3733,15 @@ theorem mirAbsSlot_join_sound_left {ty : MirTy} {locals : List LocalSlot}
   | dead =>
     cases b with
     | dead => injection hJ with hc; subst hc; exact ha
-    | uint _ _ | sint _ _ | bool _ | unit => nomatch hJ
+    | uint _ _ | sint _ _ | bool _ | unit | never => nomatch hJ
   | unit =>
     cases b with
     | unit => injection hJ with hc; subst hc; exact ha
-    | dead | uint _ _ | sint _ _ | bool _ => nomatch hJ
+    | dead | uint _ _ | sint _ _ | bool _ | never => nomatch hJ
+  | never =>
+    cases b with
+    | never => injection hJ with hc; subst hc; exact ha
+    | dead | uint _ _ | sint _ _ | bool _ | unit => nomatch hJ
   | bool b1 =>
     cases b with
     | bool b2 =>
@@ -3737,7 +3750,7 @@ theorem mirAbsSlot_join_sound_left {ty : MirTy} {locals : List LocalSlot}
       cases cs with
       | dead | indirect _ | partialTuple _ | movedEnumDiscr _ => exact False.elim ha.2
       | immediate opt => exact boolAbs_join_sound_left ha.2
-    | dead | uint _ _ | sint _ _ | unit => nomatch hJ
+    | dead | uint _ _ | sint _ _ | unit | never => nomatch hJ
   | uint w1 a1 =>
     cases b with
     | uint w2 a2 =>
@@ -3762,7 +3775,7 @@ theorem mirAbsSlot_join_sound_left {ty : MirTy} {locals : List LocalSlot}
             | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
             | vec _ _ _ | boxPtr _ _
             | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim ha.2
-    | dead | sint _ _ | bool _ | unit => nomatch hJ
+    | dead | sint _ _ | bool _ | unit | never => nomatch hJ
   | sint w1 a1 =>
     cases b with
     | sint w2 a2 =>
@@ -3789,7 +3802,7 @@ theorem mirAbsSlot_join_sound_left {ty : MirTy} {locals : List LocalSlot}
             | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
               exact False.elim ha.2
             | optionVal optV => cases optV <;> (exact False.elim ha.2)
-    | dead | uint _ _ | bool _ | unit => nomatch hJ
+    | dead | uint _ _ | bool _ | unit | never => nomatch hJ
 
 /-- Right join soundness on `MirAbsSlot`. -/
 theorem mirAbsSlot_join_sound_right {ty : MirTy} {locals : List LocalSlot}
@@ -3800,11 +3813,15 @@ theorem mirAbsSlot_join_sound_right {ty : MirTy} {locals : List LocalSlot}
   | dead =>
     cases b with
     | dead => injection hJ with hc; subst hc; exact hb
-    | uint _ _ | sint _ _ | bool _ | unit => nomatch hJ
+    | uint _ _ | sint _ _ | bool _ | unit | never => nomatch hJ
   | unit =>
     cases b with
     | unit => injection hJ with hc; subst hc; exact hb
-    | dead | uint _ _ | sint _ _ | bool _ => nomatch hJ
+    | dead | uint _ _ | sint _ _ | bool _ | never => nomatch hJ
+  | never =>
+    cases b with
+    | never => injection hJ with hc; subst hc; exact hb
+    | dead | uint _ _ | sint _ _ | bool _ | unit => nomatch hJ
   | bool b1 =>
     cases b with
     | bool b2 =>
@@ -3813,7 +3830,7 @@ theorem mirAbsSlot_join_sound_right {ty : MirTy} {locals : List LocalSlot}
       cases cs with
       | dead | indirect _ | partialTuple _ | movedEnumDiscr _ => exact False.elim hb.2
       | immediate opt => exact boolAbs_join_sound_right hb.2
-    | dead | uint _ _ | sint _ _ | unit => nomatch hJ
+    | dead | uint _ _ | sint _ _ | unit | never => nomatch hJ
   | uint w1 a1 =>
     cases b with
     | uint w2 a2 =>
@@ -3839,7 +3856,7 @@ theorem mirAbsSlot_join_sound_right {ty : MirTy} {locals : List LocalSlot}
             | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
             | vec _ _ _ | boxPtr _ _
             | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => exact False.elim hb.2
-    | dead | sint _ _ | bool _ | unit => nomatch hJ
+    | dead | sint _ _ | bool _ | unit | never => nomatch hJ
   | sint w1 a1 =>
     cases b with
     | sint w2 a2 =>
@@ -3867,7 +3884,7 @@ theorem mirAbsSlot_join_sound_right {ty : MirTy} {locals : List LocalSlot}
             | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ =>
               exact False.elim hb.2
             | optionVal optV => cases optV <;> (exact False.elim hb.2)
-    | dead | uint _ _ | bool _ | unit => nomatch hJ
+    | dead | uint _ _ | bool _ | unit | never => nomatch hJ
 
 private theorem compGetElem?_exists_of_len {α β : Type} :
     ∀ (xs : List α) (ys : List β) (i : Nat) (y : β),
@@ -4160,6 +4177,7 @@ theorem setMirAbsSlot_sound {tys : List MirTy} {env env' : MirAbsEnv}
         cases oldSlot with
         | dead => exact hOldDen
         | unit => exact hOldDen
+        | never => exact hOldDen
         | uint w a => exact hOldDen
         | sint w a => exact hOldDen
         | bool ba =>
@@ -4331,7 +4349,7 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
     | none => exact hEnv
     | some s =>
       cases s with
-      | dead | sint _ _ | bool _ | unit => exact hEnv
+      | dead | sint _ _ | bool _ | unit | never => exact hEnv
       | uint w' a =>
         dsimp only
         cases hC : intWidthBeqComp w w' && a.isInit with
@@ -4380,7 +4398,7 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
     | none => exact hEnv
     | some s =>
       cases s with
-      | dead | sint _ _ | bool _ | unit => exact hEnv
+      | dead | sint _ _ | bool _ | unit | never => exact hEnv
       | uint w' a =>
         dsimp only
         cases hC : intWidthBeqComp w w' && a.isInit with
@@ -4429,13 +4447,13 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
     | none => exact hEnv
     | some sl =>
       cases sl with
-      | dead | sint _ _ | bool _ | unit => exact hEnv
+      | dead | sint _ _ | bool _ | unit | never => exact hEnv
       | uint wl al =>
         cases hGetR : compGetElem? env r with
         | none => exact hEnv
         | some sr =>
           cases sr with
-          | dead | sint _ _ | bool _ | unit => exact hEnv
+          | dead | sint _ _ | bool _ | unit | never => exact hEnv
           | uint wr ar =>
             dsimp only
             cases hC : intWidthBeqComp w wl && intWidthBeqComp w wr &&
@@ -4511,13 +4529,13 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
     | none => exact hEnv
     | some sl =>
       cases sl with
-      | dead | sint _ _ | bool _ | unit => exact hEnv
+      | dead | sint _ _ | bool _ | unit | never => exact hEnv
       | uint wl al =>
         cases hGetR : compGetElem? env r with
         | none => exact hEnv
         | some sr =>
           cases sr with
-          | dead | sint _ _ | bool _ | unit => exact hEnv
+          | dead | sint _ _ | bool _ | unit | never => exact hEnv
           | uint wr ar =>
             dsimp only
             cases hC : intWidthBeqComp w wl && intWidthBeqComp w wr &&
@@ -4593,7 +4611,7 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
     | none => exact hEnv
     | some s =>
       cases s with
-      | dead | sint _ _ | bool _ | unit => exact hEnv
+      | dead | sint _ _ | bool _ | unit | never => exact hEnv
       | uint w' a =>
         dsimp only
         cases hC : intWidthBeqComp w w' && a.isInit with
@@ -4640,7 +4658,7 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
     | none => exact hEnv
     | some s =>
       cases s with
-      | dead | uint _ _ | bool _ | unit => exact hEnv
+      | dead | uint _ _ | bool _ | unit | never => exact hEnv
       | sint w' a =>
         dsimp only
         cases hC : intWidthBeqComp w w' && a.isInit &&
@@ -4692,7 +4710,7 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
     | none => exact hEnv
     | some s =>
       cases s with
-      | dead | uint _ _ | bool _ | unit => exact hEnv
+      | dead | uint _ _ | bool _ | unit | never => exact hEnv
       | sint w' a =>
         dsimp only
         cases hC : intWidthBeqComp w w' && a.isInit &&
@@ -4744,7 +4762,7 @@ theorem refineEnvByGuard_sound {tys : List MirTy} {env : MirAbsEnv}
     | none => exact hEnv
     | some s =>
       cases s with
-      | dead | uint _ _ | bool _ | unit => exact hEnv
+      | dead | uint _ _ | bool _ | unit | never => exact hEnv
       | sint w' a =>
         dsimp only
         cases hC : intWidthBeqComp w w' && a.isInit with

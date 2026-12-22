@@ -6,7 +6,8 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Replay x86 array loads and stripes or the word proof on an XXH3 capture.
+//! Replay x86 array loads, array stores and stripes, or the word proof, on an
+//! XXH3 capture.
 //!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
 //! 9a1ebc79489fdd846c5bf73cee808c26bb9219ed. From the Anneal root, run

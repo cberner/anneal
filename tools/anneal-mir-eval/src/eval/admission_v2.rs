@@ -276,7 +276,8 @@ fn call_shape<'a>(bb: &'a Block, args: &[u32], dst: u32, target: u32) -> Option<
 /// matching `Trusted.MirSemantics.singleArrayAccessV2`.
 ///
 /// This is the only shape in which references and raw pointers may mix, and
-/// the only one in which a vector load may read bytes that carry provenance.
+/// the only one in which an unaligned load of an integer or of integer lanes
+/// may read bytes that carry provenance.
 pub fn single_array_access_v2(body: &Body) -> bool {
     let [borrow, cast, access, done] = body.blocks.as_slice() else { return false };
     let [ret, arr_ref @ Ty::Ref { mutability, pointee }, rest @ ..] = body.local_tys.as_slice()

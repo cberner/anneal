@@ -108,14 +108,62 @@ private theorem move_arg {locals : List MirTy} {l l' l'' : List LocalSlot}
   dsimp only
   rw [hArgs]
 
-private theorem raw_local {n a : Nat} (req : Mutability)
-    (h : simdAdmitted (.int .i64 true) n a = true) :
-    isSupportedV2LocalTy (.rawPtr req (.simd (.int .i64 true) n a)) =
-      true := by
-  change (simdAdmitted (.int .i64 true) n a ||
-    simdAdmitted (.int .i64 true) n a) = true
-  rw [h]
-  rfl
+namespace BitsTy
+
+variable {ty : MirTy} {size : Nat}
+
+private theorem raw_local (h : BitsTy ty size) (req : Mutability) :
+    isSupportedV2LocalTy (.rawPtr req ty) = true := by
+  have hp := h.pointee
+  cases h <;> exact hp
+
+private theorem is_local (h : BitsTy ty size) :
+    isSupportedV2LocalTy ty = true := by
+  cases h with
+  | int => rfl
+  | simd h => exact h
+
+private theorem uninit (h : BitsTy ty size) :
+    liveUninitSlot ty = .immediate none := by
+  cases h <;> rfl
+
+private theorem cast_ptr (h : BitsTy ty size) (m : MemoryState)
+    (req : Mutability) (w : IntWidth) (p : PtrVal) :
+    execCoreCallOpWithMemOutcome m (.ptrCast req)
+      [(.rawPtr req (.int w false), .ptr p)] (.rawPtr req ty) =
+      .ok (.ptr p) m := by
+  cases h <;> cases req <;> rfl
+
+private theorem raw_value (h : BitsTy ty size) (req : Mutability)
+    (aid : Nat) (off : UInt64) :
+    checkValV2 (.ptr ⟨some aid, off, .isize⟩) (.rawPtr req ty) = true := by
+  cases h <;> rfl
+
+private theorem entry_memory (h : BitsTy ty size) (cm : CallerMemory)
+    (req : Mutability) (w : IntWidth) (k : Nat) (args : List Val) :
+    entryMemoryForArgsV2 cm [.ref req (.array (.int w false) k), ty] args =
+      entryMemoryWithCaller cm := by
+  cases h <;> rfl
+
+/-- Returning a transferred value exposes no reference or pointer. -/
+private theorem returns (h : BitsTy ty size) {v : Val}
+    (hv : checkValV2 v ty = true) (cm : CallerMemory) (m : MemoryState) :
+    refsStayInCallerMem cm ty v = true ∧ refsValidInMem m ty v = true ∧
+      spansPairwiseDisjoint (valueAccessSpans m ty v) = true ∧
+      tyHasRawPtrV2 ty = false ∧ tyHasDynV2 ty = false := by
+  cases h with
+  | int =>
+    let ⟨_, hx, _⟩ := checkValV2_int_iff.mp hv
+    subst hx
+    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  | simd h =>
+    cases v with
+    | array vs => exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+    | optionVal o => cases o <;> cases hv
+    | boxPtr _ l => cases l <;> cases hv
+    | _ => cases hv
+
+end BitsTy
 
 /-- Total correctness of the helper on one query. No calls push a frame,
 so the conclusion also covers programs with other unsafe callees. -/
@@ -137,156 +185,159 @@ private theorem result_of_run {p : Program} {q : Query} {s : State}
   exact ⟨hw, by rw [← hv]; exact hb, hs, ht,
     fun safety => callSiteSafetyV2_of_safeRunsV2 hInit (hRun safety)⟩
 
-private noncomputable abbrev before_load (id aid : Nat) (off : UInt64) (cm : CallerMemory) :=
-  stateV2 (frameV2 id 2 1
-    [.immediate none, .immediate (some (.ptr ⟨some aid, off, .isize⟩)),
-     .immediate (some (.ptr ⟨some aid, off, .isize⟩)), .dead, .dead, .dead])
-    cm (entryMemoryWithCaller cm)
-
-private theorem load_prefix {p : Program} {cm : CallerMemory}
-    {name : String} {feature : X86Requirement} {w : IntWidth}
-    {k n a aid : Nat} {off : UInt64} (safety : String → Query → Prop)
-    (hBody : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some
-      (transfer name feature .shared w k (.simd (.int .i64 true) n a)))
-    (hLen : Nat.blt k (Nat.pow 2 64) = true)
-    (hRef : refValidInMem (entryMemoryWithCaller cm) .shared
-      (.array (.int w false) k) (.ptr ⟨some aid, off, .isize⟩) = .ok ())
-    (hSlice : refValidInMem (entryMemoryWithCaller cm) .shared
-      (.slice (.int w false))
-      (.slicePtr ⟨some aid, off, .isize⟩ (UInt64.ofNat k)) = .ok ()) :
-    SafeRunsToV2 p safety
-      (stateV2 (frameV2 p.entryDefId 0 0
-        [.immediate none, .immediate (some (.ptr ⟨some aid, off, .isize⟩)),
-         .dead, .dead, .dead, .dead]) cm (entryMemoryWithCaller cm))
-      (before_load p.entryDefId aid off cm) := by
-  refine safeRunsToV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
-  refine safeRunsToV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
-  refine safeRunsToV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
-  refine safeRunsToV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
-  refine safeRunsToV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
-    (evalRvalueV2_ref_deref_ok rfl rfl rfl hRef) rfl) ?_
-  refine safeRunsToV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
-    (unsize hLen hRef hSlice rfl) rfl) ?_
-  refine safeRunsToV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
-  refine safeRunsToV2_step_le_len (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
-    rfl (slice_ptr rfl hSlice) rfl) ?_
-  refine safeRunsToV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
-  refine safeRunsToV2_step_le_len (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
-    rfl rfl rfl) ?_
-  refine safeRunsToV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
-  exact .refl _
-
 private theorem load_run {p : Program} {cm : CallerMemory}
     {name : String} {feature : X86Requirement} {w : IntWidth}
-    {k n a aid : Nat} {off : UInt64} {bs : List UInt8}
+    {k size aid : Nat} {off : UInt64} {word : MirTy} {v : Val}
+    (hBits : BitsTy word size) (hv : checkValV2 v word = true)
     (hBody : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some
-      (transfer name feature .shared w k (.simd (.int .i64 true) n a)))
+      (transfer name feature .shared w k word))
     (hLen : Nat.blt k (Nat.pow 2 64) = true)
     (hRef : refValidInMem (entryMemoryWithCaller cm) .shared
       (.array (.int w false) k) (.ptr ⟨some aid, off, .isize⟩) = .ok ())
     (hSlice : refValidInMem (entryMemoryWithCaller cm) .shared
       (.slice (.int w false))
       (.slicePtr ⟨some aid, off, .isize⟩ (UInt64.ofNat k)) = .ok ())
-    (h : simdAdmitted (.int .i64 true) n a = true)
-    (hCall :
-      let ty := MirTy.simd (.int .i64 true) n a
-      execCoreCallOpInBodyOutcome (transfer name feature .shared w k ty)
-        (entryMemoryWithCaller cm) (.ptrReadUnaligned .shared ty)
-        [(.rawPtr .shared ty, .ptr ⟨some aid, off, .isize⟩)] ty =
-        .ok (vector (unpack n bs)) (entryMemoryWithCaller cm))
-    (hValid : ValidEntryArgsV2
-      (transfer name feature .shared w k (.simd (.int .i64 true) n a))
+    (hCall : execCoreCallOpInBodyOutcome
+      (transfer name feature .shared w k word) (entryMemoryWithCaller cm)
+      (.ptrReadUnaligned .shared word)
+      [(.rawPtr .shared word, .ptr ⟨some aid, off, .isize⟩)] word =
+        .ok v (entryMemoryWithCaller cm))
+    (hValid : ValidEntryArgsV2 (transfer name feature .shared w k word)
       ⟨[.ptr ⟨some aid, off, .isize⟩], cm⟩)
     (hAdm : BodyStaticAdmittedV2 p
-      (transfer name feature .shared w k (.simd (.int .i64 true) n a)) = true) :
+      (transfer name feature .shared w k word) = true) :
     let q : Query := ⟨[.ptr ⟨some aid, off, .isize⟩], cm⟩
-    Result p q (.returned ⟨vector (unpack n bs), cm⟩) := by
+    Result p q (.returned ⟨v, cm⟩) := by
   intro q
+  let ⟨hStay, hRefs, hDisj, hNoRaw, hNoDyn⟩ :=
+    hBits.returns hv cm (entryMemoryWithCaller cm)
   refine result_of_run
     (initStateV2_ok_of_admitted hBody hAdm hValid) ?_
   intro safety
-  refine safeRunsToV2_safeRunsV2 (load_prefix safety hBody hLen hRef hSlice) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_coreCall_inBody_ok hBody rfl rfl rfl rfl rfl rfl
-    (move_arg (evalOperandToSlotV2_move_local_immediate_none
-      rfl rfl (raw_local .shared h) rfl) rfl)
-    hCall (writePlaceV2_immediate_ok (valid_vector h (unpack_length n bs))
-      rfl rfl)) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  change SafeRunsV2 p safety _ (stateV2 (frameV2 p.entryDefId 0 0
+    [liveUninitSlot word, .immediate (some (.ptr ⟨some aid, off, .isize⟩)),
+     .dead, .dead, .dead, .dead]) cm (entryMemoryWithCaller cm))
+  rw [hBits.uninit]
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl hRef) rfl) ?_
+  refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
+    (unsize hLen hRef hSlice rfl) rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+      rfl (slice_ptr rfl hSlice) rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+      rfl (hBits.cast_ptr _ .shared w _)
+      (writePlaceV2_immediate_ok (hBits.raw_value .shared aid off) rfl rfl)) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_coreCall_inBody_ok hBody rfl rfl rfl rfl rfl rfl
+      (move_arg (evalOperandToSlotV2_move_local_immediate_none
+        rfl rfl (hBits.raw_local .shared) rfl) rfl)
+      hCall (writePlaceV2_immediate_ok hv rfl rfl)) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
   exact safeRunsV2_done (evalStepV2_return_entry_ok hValid.1 hBody
-    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) rfl
+    rfl rfl rfl rfl rfl rfl rfl hStay hRefs hDisj hNoRaw hNoDyn) rfl
 
 private theorem store_run {p : Program} {cm : CallerMemory}
     {name : String} {feature : X86Requirement} {w : IntWidth}
-    {k n a aid : Nat} {off : UInt64} {xs : List (BitVec 64)}
-    {alloc : Allocation} (hXs : xs.length = n)
+    {k size aid : Nat} {off : UInt64} {word : MirTy} {v : Val}
+    {out : MemoryState}
+    (hBits : BitsTy word size) (hv : checkValV2 v word = true)
     (hBody : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some
-      (transfer name feature .mut w k (.simd (.int .i64 true) n a)))
+      (transfer name feature .mut w k word))
     (hLen : Nat.blt k (Nat.pow 2 64) = true)
     (hRef : refValidInMem (entryMemoryWithCaller cm) .mut
       (.array (.int w false) k) (.ptr ⟨some aid, off, .isize⟩) = .ok ())
     (hSlice : refValidInMem (entryMemoryWithCaller cm) .mut
       (.slice (.int w false))
       (.slicePtr ⟨some aid, off, .isize⟩ (UInt64.ofNat k)) = .ok ())
-    (h : simdAdmitted (.int .i64 true) n a = true)
-    (hCall :
-      let ty := MirTy.simd (.int .i64 true) n a
-      execCoreCallOpWithMemOutcome (entryMemoryWithCaller cm)
-        (.ptrWriteUnaligned ty)
-        [(.rawPtr .mut ty, .ptr ⟨some aid, off, .isize⟩), (ty, vector xs)] .unit =
-        .ok .unit (written (entryMemoryWithCaller cm) alloc off.toNat xs))
-    (hValid : ValidEntryArgsV2
-      (transfer name feature .mut w k (.simd (.int .i64 true) n a))
-      ⟨[.ptr ⟨some aid, off, .isize⟩, vector xs], cm⟩)
+    (hCall : execCoreCallOpWithMemOutcome (entryMemoryWithCaller cm)
+      (.ptrWriteUnaligned word)
+      [(.rawPtr .mut word, .ptr ⟨some aid, off, .isize⟩), (word, v)] .unit =
+        .ok .unit out)
+    (hIds : ∀ b, b ∈ out.allocations → b.allocId ∈ allocIdsOf cm.allocations)
+    (hValid : ValidEntryArgsV2 (transfer name feature .mut w k word)
+      ⟨[.ptr ⟨some aid, off, .isize⟩, v], cm⟩)
     (hAdm : BodyStaticAdmittedV2 p
-      (transfer name feature .mut w k (.simd (.int .i64 true) n a)) = true) :
-    let q : Query := ⟨[.ptr ⟨some aid, off, .isize⟩, vector xs], cm⟩
-    Result p q (.returned ⟨.unit, extractCallerMemory cm
-        (written (entryMemoryWithCaller cm) alloc off.toNat xs)⟩) := by
+      (transfer name feature .mut w k word) = true) :
+    let q : Query := ⟨[.ptr ⟨some aid, off, .isize⟩, v], cm⟩
+    Result p q (.returned ⟨.unit, extractCallerMemory cm out⟩) := by
   intro q
   refine result_of_run
     (initStateV2_ok_of_admitted hBody hAdm hValid) ?_
   intro safety
   change SafeRunsV2 p safety _ (stateV2 (frameV2 p.entryDefId 0 0
     [.immediate (some .unit), .immediate (some (.ptr ⟨some aid, off, .isize⟩)),
-     .immediate (some (vector xs)), .dead, .dead, .dead, .dead, .dead])
-      cm (entryMemoryWithCaller cm))
-  refine safeRunsV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+     .immediate (some v), .dead, .dead, .dead, .dead, .dead])
+      cm (entryMemoryForArgsV2 cm [.ref .mut (.array (.int w false) k), word]
+        [.ptr ⟨some aid, off, .isize⟩, v]))
+  rw [hBits.entry_memory]
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
   refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
     (evalRvalueV2_ref_deref_ok rfl rfl rfl hRef) rfl) ?_
   refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
     (unsize hLen hRef hSlice rfl) rfl) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
-    rfl (slice_ptr rfl hSlice) rfl) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
-    rfl rfl rfl) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+      rfl (slice_ptr rfl hSlice) rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+      rfl (hBits.cast_ptr _ .mut w _)
+      (writePlaceV2_immediate_ok (hBits.raw_value .mut aid off) rfl rfl)) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageLive hBody rfl rfl rfl rfl rfl rfl) ?_
   refine safeRunsV2_step_le_len (evalStepV2_assign_local hBody rfl rfl rfl
-    (evalRvalueV2_use_copy_ok rfl rfl h)
-    (writePlaceDestV2_immediate_ok (valid_vector h hXs) rfl rfl)) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
-    (move_arg (evalOperandToSlotV2_move_local_immediate_none
-      rfl rfl (raw_local .mut h) rfl)
+    (evalRvalueV2_use_copy_ok rfl rfl hBits.is_local)
+    (writePlaceDestV2_immediate_ok hv (congrArg some hBits.uninit) rfl)
+    (by cases hBits <;> rfl)) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
       (move_arg (evalOperandToSlotV2_move_local_immediate_none
-        rfl rfl h rfl) rfl)) hCall rfl) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
-  refine safeRunsV2_step_le_len (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+        rfl rfl (hBits.raw_local .mut) rfl)
+        (move_arg (evalOperandToSlotV2_move_local_immediate_none
+          rfl rfl hBits.is_local rfl hBits.uninit) rfl)) hCall rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
+  refine safeRunsV2_step_le_len
+    (evalStepV2_storageDead hBody rfl rfl rfl rfl rfl rfl) ?_
   refine safeRunsV2_done (evalStepV2_return_ok hBody
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) ?_
-  rw [extractReturnMemoryV2_of_sub _
-    (mem_replaceAllocation_ids (fun _ hb => mem_allocIdsOf hb))]
+  rw [extractReturnMemoryV2_of_sub _ hIds]
 
 private theorem arguments {body : Body} {cm : CallerMemory}
     {args : List Val} {req : Mutability} {w : IntWidth}
-    {k n a : Nat} {other : List MirTy}
-    (h : simdAdmitted (.int .i64 true) n a = true)
+    {k size : Nat} {word : MirTy} {other : List MirTy}
+    (hBits : BitsTy word size)
     (hLen : Nat.blt k (Nat.pow 2 64) = true)
-    (hSize : k * (intLayout w).size = n * 8)
+    (hSize : k * (intLayout w).size = size)
     (hParams : (body.locals.drop 1).take body.argumentCount =
       .ref req (.array (.int w false) k) :: other)
     (hValid : ValidEntryArgsV2 body ⟨args, cm⟩) :
@@ -295,9 +346,9 @@ private theorem arguments {body : Body} {cm : CallerMemory}
       let ptr : PtrVal := ⟨some aid, off, .isize⟩
       args = Val.ptr ptr :: rest ∧ checkArgsMatchV2 rest other = true ∧
       findAllocation aid mem.allocations = some alloc ∧ alloc.live = true ∧
-      isInBounds alloc off.toNat (n * 8) = true ∧
+      isInBounds alloc off.toNat size = true ∧
       (req = .mut → alloc.mutability = .mut) ∧
-      isSliceAllInit ((alloc.bytes.drop off.toNat).take (n * 8)) = true ∧
+      isSliceAllInit ((alloc.bytes.drop off.toNat).take size) = true ∧
       refValidInMem mem req (.array (.int w false) k) (.ptr ptr) = .ok () ∧
       refValidInMem mem req (.slice (.int w false))
         (.slicePtr ptr (UInt64.ofNat k)) = .ok () := by
@@ -313,7 +364,7 @@ private theorem arguments {body : Body} {cm : CallerMemory}
   | ok u =>
     cases u
     let ⟨aid, alloc, ha, hf, hl, hb, hm, hi, hs⟩ :=
-      array_span h hLen hSize hRef
+      array_span_of_bits hBits hLen hSize hRef
     have he : ptr = ⟨some aid, ptr.offsetBytes, .isize⟩ := by
       rw [← ha, ← hw]
     refine ⟨aid, ptr.offsetBytes, rest, alloc, ?_, hRest, hf, hl, hb, hm,
@@ -328,21 +379,229 @@ private theorem arguments {body : Body} {cm : CallerMemory}
 /-- The transfer contains a reference and a real raw pointer. Static
 admission therefore establishes the single-access check used at runtime. -/
 theorem load_access {p : Program} {name : String} {feature : X86Requirement}
-    {w : IntWidth} {k n a : Nat}
+    {w : IntWidth} {k size : Nat} {word : MirTy} (hBits : BitsTy word size)
     (hAdm : BodyStaticAdmittedV2 p
-      (transfer name feature .shared w k (.simd (.int .i64 true) n a)) = true) :
-    singleArrayAccessV2
-      (transfer name feature .shared w k (.simd (.int .i64 true) n a)) =
-        true := by
+      (transfer name feature .shared w k word) = true) :
+    singleArrayAccessV2 (transfer name feature .shared w k word) = true := by
   unfold BodyStaticAdmittedV2 at hAdm
-  have h := bool_and_right (bool_and_left (bool_and_left
-    (bool_and_left (bool_and_left (bool_and_left hAdm)))))
-  change (!!singleArrayAccessV2
-    (transfer name feature .shared w k (.simd (.int .i64 true) n a))) = true at h
-  cases he : singleArrayAccessV2
-      (transfer name feature .shared w k (.simd (.int .i64 true) n a)) with
+  have h := V2Memory.Internal.bool_and_right (V2Memory.Internal.bool_and_left
+    (V2Memory.Internal.bool_and_left (V2Memory.Internal.bool_and_left
+      (V2Memory.Internal.bool_and_left (V2Memory.Internal.bool_and_left
+        hAdm)))))
+  have h : (!!singleArrayAccessV2
+      (transfer name feature .shared w k word)) = true := by
+    cases hBits <;> exact h
+  cases he : singleArrayAccessV2 (transfer name feature .shared w k word) with
   | false => rw [he] at h; cases h
   | true => rfl
+
+/-! ## Transfers of any integer or integer vector
+
+The two theorems below hold for every valid entry. The array reference alone
+makes the pointer valid for the whole transfer, at alignment one
+(`readBytes _ _ _ 0`, `writeBytes _ _ 0 _`). -/
+
+/-- Every valid array, at any offset and with any provenance marks, yields
+its decoded span. Caller memory is unchanged. -/
+theorem load_bits_body {p : Program} {id : DefId} {q : Query}
+    {name : String} {feature : X86Requirement} {w : IntWidth}
+    {k size : Nat} {word : MirTy}
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (transfer name feature .shared w k word))
+    (hAdm : BodyStaticAdmittedV2 p
+      (transfer name feature .shared w k word) = true)
+    (hBits : BitsTy word size)
+    (hLen : Nat.blt k (Nat.pow 2 64) = true)
+    (hSize : k * (intLayout w).size = size)
+    (hValid : ValidEntryArgsV2 (transfer name feature .shared w k word) q) :
+    ∃ (aid : Nat) (off : UInt64) (alloc : Allocation) (bs : List UInt8)
+      (v : Val),
+      let bytes := (alloc.bytes.drop off.toNat).take size
+      q.args = [.ptr ⟨some aid, off, .isize⟩] ∧
+      findAllocation aid q.callerMem.allocations = some alloc ∧
+      readBytes (entryMemoryWithCaller q.callerMem) ⟨aid, off.toNat⟩ size 0 =
+        .ok bytes ∧
+      initBytes? bytes = some bs ∧ bs.length = size ∧
+      decodeValV2 .little word bytes = .ok (some v) ∧
+      Result (entryProgForBody p id) q (.returned ⟨v, q.callerMem⟩) := by
+  cases q with
+  | mk args cm =>
+    let ⟨aid, off, rest, alloc, hv, hr, hf, hl, hb, _, hi, hRef, hs⟩ :=
+      arguments (req := .shared) (other := []) hBits hLen hSize rfl hValid
+    rw [checkArgsMatchV2_nil_iff.mp hr] at hv
+    let ⟨bs, hBytes⟩ := payload_of_init _ hi
+    have hBs : bs.length = size :=
+      (LeBytesBridge.initBytes?_length hBytes).trans
+        (list_drop_take_len _ _ _ (Nat.le_of_ble_eq_true hb))
+    have hRead := readBytes_ok_of_alloc (m := entryMemoryWithCaller cm)
+      (place := ⟨aid, off.toNat⟩) hf hl hb (isAligned_zero alloc _)
+    let ⟨v, hDec, hCheck⟩ := hBits.decode hBytes hBs
+    refine ⟨aid, off, alloc, bs, v, hv, hf, hRead, hBytes, hBs, hDec, ?_⟩
+    rw [hv] at hValid
+    rw [hv]
+    exact load_run hBits hCheck hBody hLen hRef hs
+      (load_bits hBits (load_access hBits hAdm) hRead hDec) hValid hAdm
+
+/-- Every checked value and every valid destination array are covered.
+There is no provenance or prior-content restriction on the store. -/
+theorem store_bits_body {p : Program} {id : DefId} {q : Query}
+    {name : String} {feature : X86Requirement} {w : IntWidth}
+    {k size : Nat} {word : MirTy}
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (transfer name feature .mut w k word))
+    (hAdm : BodyStaticAdmittedV2 p
+      (transfer name feature .mut w k word) = true)
+    (hBits : BitsTy word size)
+    (hLen : Nat.blt k (Nat.pow 2 64) = true)
+    (hSize : k * (intLayout w).size = size)
+    (hValid : ValidEntryArgsV2 (transfer name feature .mut w k word) q) :
+    ∃ (aid : Nat) (off : UInt64) (alloc : Allocation) (v : Val)
+      (bytes : List AllocByte),
+      let mem := entryMemoryWithCaller q.callerMem
+      let out := overwrite mem alloc off.toNat bytes
+      q.args = [.ptr ⟨some aid, off, .isize⟩, v] ∧
+      checkValV2 v word = true ∧
+      findAllocation aid q.callerMem.allocations = some alloc ∧
+      encodeValV2 .little word v = .ok bytes ∧ bytes.length = size ∧
+      writeBytes mem ⟨aid, off.toNat⟩ 0 bytes = .ok out ∧
+      Result (entryProgForBody p id) q
+        (.returned ⟨.unit, extractCallerMemory q.callerMem out⟩) := by
+  cases q with
+  | mk args cm =>
+    let ⟨aid, off, rest, alloc, hv, hr, hf, hl, hb, hm, _, hRef, hs⟩ :=
+      arguments (req := .mut) (other := [word]) hBits hLen hSize rfl hValid
+    let ⟨v, hRest, hValue⟩ := checkArgsMatchV2_singleton_inv hr
+    let ⟨bytes, hEnc, hBytes⟩ := hBits.encode hValue
+    rw [hRest] at hv
+    have hWrite := write_span (off := off.toNat) hBits.nonempty hBytes hf hl
+      (hm rfl) hb
+    refine ⟨aid, off, alloc, v, bytes, hv, hValue, hf, hEnc, hBytes, hWrite,
+      ?_⟩
+    rw [hv] at hValid
+    rw [hv]
+    exact store_run hBits hValue hBody hLen hRef hs
+      (store_bits hBits hValue hEnc hWrite)
+      (mem_replaceAllocation_ids (fun _ hb => mem_allocIdsOf hb)) hValid hAdm
+
+/-- Full per-body verification, including the call-site obligation in
+programs that contain calls to unsafe functions. No precondition from
+the specification is needed. -/
+private theorem verified_of_results {p : Program} {id : DefId} {body : Body}
+    (specs : SpecsV2)
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some body)
+    (hAdm : BodyStaticAdmittedV2 p body = true)
+    (hRun : ∀ q, ValidEntryArgsV2 body q →
+      ∃ out, Result (entryProgForBody p id) q out) :
+    BodyVerifiedWithCallSafetyV2 p id body specs := by
+  have hVerified : BodyVerifiedV2 p id body (specs.safety body.identity) :=
+    ⟨hBody, hAdm, fun q hValid _ =>
+      let ⟨_, result⟩ := hRun q hValid
+      result.wellFormed⟩
+  unfold BodyVerifiedWithCallSafetyV2
+  cases programHasUnsafeCallV2 p with
+  | false => exact hVerified
+  | true => exact ⟨hVerified, fun q hValid _ =>
+      let ⟨_, result⟩ := hRun q hValid
+      result.callSafe specs.safety⟩
+
+/-- `load_bits_body` as a per-body verification. -/
+theorem load_bits_verified {p : Program} {id : DefId} (specs : SpecsV2)
+    {name : String} {feature : X86Requirement} {w : IntWidth}
+    {k size : Nat} {word : MirTy} (hBits : BitsTy word size)
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (transfer name feature .shared w k word))
+    (hAdm : BodyStaticAdmittedV2 p
+      (transfer name feature .shared w k word) = true)
+    (hLen : Nat.blt k (Nat.pow 2 64) = true)
+    (hSize : k * (intLayout w).size = size) :
+    BodyVerifiedWithCallSafetyV2 p id
+      (transfer name feature .shared w k word) specs :=
+  verified_of_results specs hBody hAdm fun _ hValid =>
+    let ⟨_, _, _, _, _, _, _, _, _, _, _, result⟩ :=
+      load_bits_body hBody hAdm hBits hLen hSize hValid
+    ⟨_, result⟩
+
+/-- `store_bits_body` as a per-body verification. -/
+theorem store_bits_verified {p : Program} {id : DefId} (specs : SpecsV2)
+    {name : String} {feature : X86Requirement} {w : IntWidth}
+    {k size : Nat} {word : MirTy} (hBits : BitsTy word size)
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (transfer name feature .mut w k word))
+    (hAdm : BodyStaticAdmittedV2 p
+      (transfer name feature .mut w k word) = true)
+    (hLen : Nat.blt k (Nat.pow 2 64) = true)
+    (hSize : k * (intLayout w).size = size) :
+    BodyVerifiedWithCallSafetyV2 p id
+      (transfer name feature .mut w k word) specs :=
+  verified_of_results specs hBody hAdm fun _ hValid =>
+    let ⟨_, _, _, _, _, _, _, _, _, _, _, result⟩ :=
+      store_bits_body hBody hAdm hBits hLen hSize hValid
+    ⟨_, result⟩
+
+/-! ## Transfers of one integer -/
+
+/-- Every valid array yields its payload as one little-endian integer.
+Caller memory, including all provenance marks, is unchanged. -/
+theorem load_int_body {p : Program} {id : DefId} {q : Query}
+    {name : String} {feature : X86Requirement} {w t : IntWidth}
+    {s : Bool} {k : Nat}
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (transfer name feature .shared w k (.int t s)))
+    (hAdm : BodyStaticAdmittedV2 p
+      (transfer name feature .shared w k (.int t s)) = true)
+    (hLen : Nat.blt k (Nat.pow 2 64) = true)
+    (hSize : k * (intLayout w).size = (intLayout t).size)
+    (hValid : ValidEntryArgsV2
+      (transfer name feature .shared w k (.int t s)) q) :
+    ∃ (aid : Nat) (off : UInt64) (alloc : Allocation) (bs : List UInt8),
+      let size := (intLayout t).size
+      let bytes := (alloc.bytes.drop off.toNat).take size
+      q.args = [.ptr ⟨some aid, off, .isize⟩] ∧
+      findAllocation aid q.callerMem.allocations = some alloc ∧
+      readBytes (entryMemoryWithCaller q.callerMem) ⟨aid, off.toNat⟩ size 0 =
+        .ok bytes ∧
+      initBytes? bytes = some bs ∧
+      Result (entryProgForBody p id) q
+        (.returned ⟨integer t s bs, q.callerMem⟩) := by
+  let ⟨aid, off, alloc, bs, _, hv, hf, hRead, hBytes, hBs, hDec, result⟩ :=
+    load_bits_body hBody hAdm (.int t s) hLen hSize hValid
+  have he := (decode_int s hBytes hBs).1.symm.trans hDec
+  injection he with he
+  injection he with he
+  exact ⟨aid, off, alloc, bs, hv, hf, hRead, hBytes,
+    by rw [he]; exact result⟩
+
+/-- Every integer and every valid destination array are covered. The store
+writes the little-endian bytes of the integer. -/
+theorem store_int_body {p : Program} {id : DefId} {q : Query}
+    {name : String} {feature : X86Requirement} {w t : IntWidth}
+    {s : Bool} {k : Nat}
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (transfer name feature .mut w k (.int t s)))
+    (hAdm : BodyStaticAdmittedV2 p
+      (transfer name feature .mut w k (.int t s)) = true)
+    (hLen : Nat.blt k (Nat.pow 2 64) = true)
+    (hSize : k * (intLayout w).size = (intLayout t).size)
+    (hValid : ValidEntryArgsV2
+      (transfer name feature .mut w k (.int t s)) q) :
+    ∃ (aid : Nat) (off : UInt64) (alloc : Allocation) (x : BitVec 128),
+      let bytes := plain (encodeUInt .little t.byteSize x.toNat)
+      let mem := entryMemoryWithCaller q.callerMem
+      let out := overwrite mem alloc off.toNat bytes
+      q.args = [.ptr ⟨some aid, off, .isize⟩, .scalar ⟨t, s, x⟩] ∧
+      findAllocation aid q.callerMem.allocations = some alloc ∧
+      writeBytes mem ⟨aid, off.toNat⟩ 0 bytes = .ok out ∧
+      Result (entryProgForBody p id) q
+        (.returned ⟨.unit, extractCallerMemory q.callerMem out⟩) := by
+  let ⟨aid, off, alloc, _, _, hv, hCheck, hf, hEnc, _, hWrite, result⟩ :=
+    store_bits_body hBody hAdm (.int t s) hLen hSize hValid
+  let ⟨x, hx, _⟩ := checkValV2_int_iff.mp hCheck
+  rw [hx] at hv hEnc hCheck
+  injection (encode_int hCheck).symm.trans hEnc with he
+  rw [← he] at hWrite result
+  exact ⟨aid, off, alloc, x, hv, hf, hWrite, result⟩
+
+/-! ## Transfers of signed 64-bit lanes -/
 
 /-- Every valid array yields exactly its byte payload in lane order.
 The return preserves caller memory, including all provenance marks. -/
@@ -359,25 +618,22 @@ theorem load_body {p : Program} {id : DefId} {q : Query}
     (hValid : ValidEntryArgsV2
       (transfer name feature .shared w k (.simd (.int .i64 true) n a)) q) :
     ∃ (aid : Nat) (off : UInt64) (alloc : Allocation) (bs : List UInt8),
+      let bytes := (alloc.bytes.drop off.toNat).take (n * 8)
       q.args = [.ptr ⟨some aid, off, .isize⟩] ∧
       findAllocation aid q.callerMem.allocations = some alloc ∧
-      initBytes? ((alloc.bytes.drop off.toNat).take (n * 8)) = some bs ∧
+      readBytes (entryMemoryWithCaller q.callerMem) ⟨aid, off.toNat⟩ (n * 8)
+        0 = .ok bytes ∧
+      initBytes? bytes = some bs ∧
       pack (unpack n bs) = bs ∧
       Result (entryProgForBody p id) q
         (.returned ⟨vector (unpack n bs), q.callerMem⟩) := by
-  cases q with
-  | mk args cm =>
-    let ⟨aid, off, rest, alloc, hv, hr, hf, hl, hb, _, hi, hRef, hs⟩ :=
-      arguments (req := .shared) (other := []) h hLen hSize rfl hValid
-    rw [checkArgsMatchV2_nil_iff.mp hr] at hv
-    let ⟨bs, hBytes⟩ := payload_of_init _ hi
-    have hBs : bs.length = n * 8 := (LeBytesBridge.initBytes?_length hBytes).trans
-      (list_drop_take_len _ _ _ (Nat.le_of_ble_eq_true hb))
-    refine ⟨aid, off, alloc, bs, hv, hf, hBytes, pack_unpack n bs hBs, ?_⟩
-    rw [hv] at hValid
-    rw [hv]
-    exact load_run hBody hLen hRef hs h
-      (load_array h (load_access hAdm) hf hl hb hBytes) hValid hAdm
+  let ⟨aid, off, alloc, bs, _, hv, hf, hRead, hBytes, hBs, hDec, result⟩ :=
+    load_bits_body hBody hAdm (.simd h) hLen hSize hValid
+  have he := (decode_initialized h hBytes hBs).symm.trans hDec
+  injection he with he
+  injection he with he
+  exact ⟨aid, off, alloc, bs, hv, hf, hRead, hBytes, pack_unpack n bs hBs,
+    by rw [he]; exact result⟩
 
 /-- Every checked vector and every valid destination array are covered.
 There is no provenance or prior-content restriction on the store. -/
@@ -394,28 +650,22 @@ theorem store_body {p : Program} {id : DefId} {q : Query}
     (hValid : ValidEntryArgsV2
       (transfer name feature .mut w k (.simd (.int .i64 true) n a)) q) :
     ∃ (aid : Nat) (off : UInt64) (alloc : Allocation) (xs : List (BitVec 64)),
+      let mem := entryMemoryWithCaller q.callerMem
+      let out := written mem alloc off.toNat xs
       q.args = [.ptr ⟨some aid, off, .isize⟩, vector xs] ∧ xs.length = n ∧
       findAllocation aid q.callerMem.allocations = some alloc ∧
+      writeBytes mem ⟨aid, off.toNat⟩ 0 (plain (pack xs)) = .ok out ∧
       Result (entryProgForBody p id) q
-        (.returned ⟨.unit, extractCallerMemory q.callerMem
-          (written (entryMemoryWithCaller q.callerMem) alloc off.toNat xs)⟩) := by
-  cases q with
-  | mk args cm =>
-    let ⟨aid, off, rest, alloc, hv, hr, hf, hl, hb, hm, _, hRef, hs⟩ :=
-      arguments (req := .mut) (other := [.simd (.int .i64 true) n a])
-        h hLen hSize rfl hValid
-    let ⟨v, hRest, hValue⟩ := checkArgsMatchV2_singleton_inv hr
-    let ⟨xs, hx, hXs⟩ := vector_of_valid hValue
-    rw [hRest, hx] at hv
-    refine ⟨aid, off, alloc, xs, hv, hXs, hf, ?_⟩
-    rw [hv] at hValid
-    rw [hv]
-    exact store_run hXs hBody hLen hRef hs h
-      (store h hXs hf hl (hm rfl) hb) hValid hAdm
+        (.returned ⟨.unit, extractCallerMemory q.callerMem out⟩) := by
+  let ⟨aid, off, alloc, _, _, hv, hCheck, hf, hEnc, _, hWrite, result⟩ :=
+    store_bits_body hBody hAdm (.simd h) hLen hSize hValid
+  let ⟨xs, hx, hXs⟩ := vector_of_valid hCheck
+  rw [hx] at hv hEnc
+  injection (encode_vector h hXs).symm.trans hEnc with he
+  rw [← he, overwrite_vector] at hWrite result
+  exact ⟨aid, off, alloc, xs, hv, hXs, hf, hWrite, result⟩
 
-/-- Full per-body verification, including the call-site obligation in
-programs that contain calls to unsafe functions. No precondition from
-the specification is needed. -/
+/-- `load_bits_verified` for a vector of signed 64-bit lanes. -/
 theorem load_verified {p : Program} {id : DefId} (specs : SpecsV2)
     {name : String} {feature : X86Requirement} {w : IntWidth}
     {k n a : Nat}
@@ -427,23 +677,10 @@ theorem load_verified {p : Program} {id : DefId} (specs : SpecsV2)
     (hLen : Nat.blt k (Nat.pow 2 64) = true)
     (hSize : k * (intLayout w).size = n * 8) :
     BodyVerifiedWithCallSafetyV2 p id
-      (transfer name feature .shared w k (.simd (.int .i64 true) n a)) specs := by
-  have hVerified : BodyVerifiedV2 p id
-      (transfer name feature .shared w k (.simd (.int .i64 true) n a))
-      (specs.safety name) := by
-    refine ⟨hBody, hAdm, fun _ hValid _ => ?_⟩
-    let ⟨_, _, _, _, _, _, _, _, result⟩ :=
-      load_body hBody hAdm h hLen hSize hValid
-    exact result.wellFormed
-  unfold BodyVerifiedWithCallSafetyV2
-  cases programHasUnsafeCallV2 p with
-  | false => exact hVerified
-  | true =>
-    refine ⟨hVerified, fun _ hValid _ => ?_⟩
-    let ⟨_, _, _, _, _, _, _, _, result⟩ :=
-      load_body hBody hAdm h hLen hSize hValid
-    exact result.callSafe specs.safety
+      (transfer name feature .shared w k (.simd (.int .i64 true) n a)) specs :=
+  load_bits_verified specs (.simd h) hBody hAdm hLen hSize
 
+/-- `store_bits_verified` for a vector of signed 64-bit lanes. -/
 theorem store_verified {p : Program} {id : DefId} (specs : SpecsV2)
     {name : String} {feature : X86Requirement} {w : IntWidth}
     {k n a : Nat}
@@ -455,22 +692,8 @@ theorem store_verified {p : Program} {id : DefId} (specs : SpecsV2)
     (hLen : Nat.blt k (Nat.pow 2 64) = true)
     (hSize : k * (intLayout w).size = n * 8) :
     BodyVerifiedWithCallSafetyV2 p id
-      (transfer name feature .mut w k (.simd (.int .i64 true) n a)) specs := by
-  have hVerified : BodyVerifiedV2 p id
-      (transfer name feature .mut w k (.simd (.int .i64 true) n a))
-      (specs.safety name) := by
-    refine ⟨hBody, hAdm, fun _ hValid _ => ?_⟩
-    let ⟨_, _, _, _, _, _, _, result⟩ :=
-      store_body hBody hAdm h hLen hSize hValid
-    exact result.wellFormed
-  unfold BodyVerifiedWithCallSafetyV2
-  cases programHasUnsafeCallV2 p with
-  | false => exact hVerified
-  | true =>
-    refine ⟨hVerified, fun _ hValid _ => ?_⟩
-    let ⟨_, _, _, _, _, _, _, result⟩ :=
-      store_body hBody hAdm h hLen hSize hValid
-    exact result.callSafe specs.safety
+      (transfer name feature .mut w k (.simd (.int .i64 true) n a)) specs :=
+  store_bits_verified specs (.simd h) hBody hAdm hLen hSize
 
 end Anneal.MirWp.Unaligned
 

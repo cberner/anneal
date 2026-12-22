@@ -1373,6 +1373,7 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
             | .ok bytes =>
               let integerArrayRead :=
                 match arrayBody, reqMut, ty with
+                | some b, .shared, .int _ _
                 | some b, .shared, .simd (.int _ _) _ _ => singleArrayAccessV2 b
                 | _, _, _ => false
               if anyByteHasProv bytes && !integerArrayRead then
@@ -2097,11 +2098,12 @@ noncomputable def execCoreCallOpWithVTablesOutcome (vtables : List VTableDesc)
   | _ => execCoreCallOpWithMemOutcome m op args dstTy
 
 /-- Dispatch a core call in its executing Profile v2 body. Only a shared
-unaligned load of integer lanes in `singleArrayAccessV2` may read marked
-bytes. The sole pointer comes from the validated integer-array reference.
-It covers exactly that array, with no intervening write or pointer escape.
-An ordinary read of those integers already observes the initialized byte
-payloads (`decodeValV2`, `initBytes?`). Regrouping them into integer lanes
+unaligned load in `singleArrayAccessV2` may read marked bytes, and only as
+one integer or as a vector of integer lanes. The sole pointer comes from the
+validated integer-array reference. It covers exactly that array, with no
+intervening write or pointer escape. An ordinary read of those integers
+already observes the initialized byte payloads (`decodeValV2`,
+`initBytes?`). Regrouping them into one wider integer or into integer lanes
 observes the same bits. It neither exposes a pointer nor changes memory.
 
 This is the runtime rule. At rust-lang/rust
@@ -2110,7 +2112,8 @@ This is the runtime rule. At rust-lang/rust
 
 > "const OFFSET_IS_ADDR: bool = true;"
 
-For a non-pointer scalar, after checking initialization,
+For a non-pointer scalar, such as the loaded integer or a lane of the loaded
+vector, after checking initialization,
 `compiler/rustc_middle/src/mir/interpret/allocation.rs:728-733` says:
 
 > "if Prov::OFFSET_IS_ADDR || self.provenance.range_empty(range, cx) {
@@ -2118,8 +2121,10 @@ For a non-pointer scalar, after checking initialization,
 >     return Ok(Scalar::from_uint(bits, range.size));
 > }"
 
-Arbitrary raw reads lack that typed source. The model encodes pointers as
-relative offsets (`encodeValV2`), so those reads still fail closed. -/
+Any other `ptrReadUnaligned` lacks that typed source. The model encodes
+pointers as relative offsets (`encodeValV2`), so it refuses marked bytes.
+Place reads, even through a raw pointer, are not core calls. They decode the
+payloads of marked integers with `decodeValV2`. -/
 noncomputable def execCoreCallOpInBodyOutcome (body : Body) (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     CoreCallOutcome :=

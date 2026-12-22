@@ -326,7 +326,8 @@ theorem store :
   exact ⟨rfl, h.1, h.2.1⟩
 
 /-- A valid array reference guarantees access to the entire span. Reading
-integer bits that carry provenance still fails closed. -/
+integer bits that carry provenance still fails closed when the raw call is
+not executed in its `singleArrayAccessV2` body. -/
 theorem reject_provenance :
     let mem : CallerMemory :=
       ⟨[{ allocId := 1, alignLog2 := 0, mutability := .mut
@@ -338,6 +339,22 @@ theorem reject_provenance :
         (.ptrReadUnaligned .shared word) [(.rawPtr .shared word, ptr)] word =
         .error .unsupported :=
   ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+
+/-- The refusal belongs to the core call. A place read through a raw pointer
+decodes the payload of the same marked byte. -/
+theorem raw_place_read_provenance :
+    let mem : CallerMemory :=
+      ⟨[{ allocId := 1, alignLog2 := 0, mutability := .shared
+          bytes := [.init 42 (some 1)] }]⟩
+    let byte := MirTy.int .i8 false
+    let p := Val.ptr ⟨some 1, 0, .isize⟩
+    BodyStaticAdmittedV2 progV2LoadU8 bodyV2LoadU8 = true ∧
+      execProgV2 progV2LoadU8 2 ⟨[p], mem⟩
+        (fun o => o = .returned ⟨u8Val 42, mem⟩) ∧
+      execCoreCallOp (entryMemoryWithCaller mem)
+        (.ptrReadUnaligned .shared byte) [(.rawPtr .shared byte, p)] byte =
+        .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
 
 theorem reject_short_borrow :
     bodyMixesRefsAndRawPtrsV2 (transfer .shared 7) = true ∧

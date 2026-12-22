@@ -778,8 +778,8 @@ mutual
   these relative encodings as integers. `bodyMixesRefsAndRawPtrsV2`
   checks `bodyHasFnPtrProvSourceV2` because `tyHasPtrOrRefLeafV2`
   excludes function pointers. The `singleArrayAccessV2` exception
-  admits one raw access to an integer array. Vector reads there agree
-  with typed array reads. `isSharedRefTransmutePairV2` and
+  admits one raw access to an integer array. Integer and integer-vector
+  reads there agree with typed array reads. `isSharedRefTransmutePairV2` and
   `evalBitsTransmuteV2` guard against exposing function pointer encodings.
   Other `ptrReadUnaligned` calls and `execPtrCopyNonoverlapping` reject
   `anyByteHasProv bytes`. Length and range bytes carry no provenance.

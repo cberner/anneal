@@ -38,7 +38,8 @@ public section
 Pass-1 (`0` `._unsafe_rec`, `0` `_sparseCasesOn`, `0` `AST_REC`,
 `{propext}`-only) core-call admission predicate (`isSymSupportedCoreCallV2`)
 and soundness theorem (`symEvalCoreCallV2_sound`) covering byte codecs,
-integer conversions, `.sliceLen`, `.ptrAdd`, and `.memSizeOf`.
+integer conversions, `Result::unwrap`, slice length, range indexing, chunk
+and slice-to-array operations, `.ptrAdd`, and `.memSizeOf`.
 -/
 
 namespace Anneal.MirSymExec.V2

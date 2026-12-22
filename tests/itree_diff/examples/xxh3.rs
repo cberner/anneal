@@ -23,6 +23,9 @@
 //! Append `--no-std` to check both public dispatchers at the 240-byte
 //! boundary on baseline, AVX2 and AVX-512F builds without CPU probes.
 //!
+//! Append `--arm` to check dispatch and the two long callers on the
+//! complete AArch64 Linux std capture. The pinned target enables NEON.
+//!
 //! Append `--neon` to check the five AArch64 transfer and stripe helpers.
 //! Use `--neon-transfers` for the three-body unit with `NeonSpec:Spec.specs`
 //! and `NeonProof:Proof.verify`, including `NeonTransfer` as a proof module.
@@ -163,10 +166,18 @@ fn main() {
     let scalar_targets = flag.as_deref() == Some(std::ffi::OsStr::new("--scalar-targets"));
     let no_std = flag.as_deref() == Some(std::ffi::OsStr::new("--no-std"));
     let transfers = flag.as_deref() == Some(std::ffi::OsStr::new("--transfers"));
+    let arm = flag.as_deref() == Some(std::ffi::OsStr::new("--arm"));
     let neon_transfers = flag.as_deref() == Some(std::ffi::OsStr::new("--neon-transfers"));
     let neon = flag.as_deref() == Some(std::ffi::OsStr::new("--neon"));
     assert!(
-        flag.is_none() || word || scalar_targets || no_std || transfers || neon || neon_transfers,
+        flag.is_none()
+            || word
+            || scalar_targets
+            || no_std
+            || transfers
+            || neon
+            || neon_transfers
+            || arm,
         "unknown mode"
     );
     assert!(args.next().is_none(), "unexpected extra arguments");
@@ -360,6 +371,29 @@ fn main() {
     let invoke =
         |target: &str, output: &Path| invoke(target, output).arg("--cfg").arg("feature=\"std\"");
     const ARM_STD: &str = "507a4439b2995cee7e09dd4aa3fbb82040374c925e5897a9635afc499f7f24e4";
+    if arm {
+        let target = "aarch64-unknown-linux-gnu";
+        check_std(&session.rust_sysroot, target, ARM_STD);
+        let request = invoke(target, &capture)
+            .arg("--scope")
+            .arg("crate")
+            .arg("--shard-min-bodies")
+            .arg("52");
+        run(&request, &dir);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(capture.join("capture.json")).unwrap()).unwrap();
+        assert_eq!(manifest["configuration"]["target"], target);
+        assert_eq!(manifest["program"]["bodies"].as_array().unwrap().len(), 41);
+        let fingerprint = "4e681a4c686602542085b26ea5b3ba94bbd59056bc663b8366beb33ea5a1d734";
+        fs::write(dir.join("Captured.lean"), pinned(&capture.join("Captured.lean"), fingerprint))
+            .unwrap();
+        compile(&dir, "Captured");
+        compile_imports();
+        proof("DispatchSteps");
+        proof("DispatchEntry");
+        proof("ArmDispatch");
+        return;
+    }
     if neon || neon_transfers {
         let target = "aarch64-unknown-linux-gnu";
         check_std(&session.rust_sysroot, target, ARM_STD);
@@ -465,8 +499,10 @@ fn main() {
         "CallerBounds",
         "ArrayLoads",
         "LargeCalls",
+        "DispatchGuards",
         "DispatchSteps",
         "DispatchEntry",
+        "RuntimeDispatch",
         "NeonMemory",
         "StripeInputs",
         "WideMemory",

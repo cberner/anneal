@@ -1,0 +1,95 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Captured
+import DispatchEntry
+import Anneal.XXH3.Dispatch
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open DispatchSteps Anneal.Core Anneal.XXH3.Dispatch
+namespace RuntimeDispatch
+noncomputable section
+set_option maxRecDepth 16384
+set_option maxHeartbeats 4000000
+
+abbrev tail :=
+  [d, d, d, d, d, un, d, d, d, d, d, un, d, d, d, d, un, d, d, d, d, un]
+
+def chosen (u v : Bool) : Nat :=
+  if v then 40 else if u then 39 else 38
+
+def program (u v wide : Bool) :=
+  entryProgForBody (onX86Machine Captured.program u v) (if wide then 2 else 1)
+
+theorem compareLength (u v wide : Bool) (x seed : Val) (n : BitVec 64)
+    (cm : CallerMemory) (m : MemoryState) :
+    let id := if wide then 2 else 1
+    evalStepV2 (program u v wide) (stateV2 (before id x seed tail n) cm m) =
+      .step (stateV2 (after id x seed tail (decide (n.toNat ≤ 240))) cm m) := by
+  cases wide
+  · exact DispatchSteps.compare _ ((program u v false).bodies[1]?.getD Captured.body_1) Captured.body_1.basicBlocks[1] 1
+      x seed tail n cm m rfl rfl rfl rfl rfl rfl
+  · exact DispatchSteps.compare _ ((program u v true).bodies[2]?.getD Captured.body_2) Captured.body_2.basicBlocks[1] 2
+      x seed tail n cm m rfl rfl rfl rfl rfl rfl
+
+def dispatch (u v wide : Bool) (x seed : Val) (cm : CallerMemory)
+    (m : MemoryState) (short : Bool) :=
+  follow (program u v wide) (if short then 1 else if v then 11 else 21)
+    (stateV2 (after (if wide then 2 else 1) x seed tail short) cm m)
+
+/-- Execute the captured threshold switch, constant arms, feature probes
+and their switches, stopping at the selected direct call block. -/
+theorem selected (u v wide : Bool) (x seed : Val)
+    (cm : CallerMemory) (m : MemoryState) (short : Bool) :
+    dispatch u v wide x seed cm m short =
+      some ((if short then 37 else chosen u v) + (if wide then 11 else 0),
+        if short then .baseline else x86Choice u v) := by
+  cases short
+  · cases v <;> cases u <;> cases wide <;> rfl
+  · cases wide <;> rfl
+
+theorem fromLength (u v wide : Bool) (x seed : Val)
+    (cm : CallerMemory) (m : MemoryState) (n : BitVec 64) :
+    let short := decide (n.toNat ≤ 240)
+    let id := if wide then 2 else 1
+    follow (program u v wide) ((if short then 1 else if v then 11 else 21) + 1)
+      (stateV2 (before id x seed tail n) cm m) =
+      some ((if short then 37 else chosen u v) + (if wide then 11 else 0),
+        if short then .baseline else x86Choice u v) := by
+  dsimp only
+  rw [follow, compareLength u v wide x seed n cm m]
+  exact selected u v wide x seed cm m _
+
+/-- From a valid public query, execute initialization, the length
+comparison and every dispatch step up to the chosen call block. -/
+theorem publicEntry (u v wide : Bool)
+    (aid : Option Nat) (off n : UInt64) (seed : Val) (cm : CallerMemory)
+    (valid : ValidEntryArgsV2
+      (((onX86Machine Captured.program u v).bodies[if wide then 2 else 1]?).getD Captured.body_1)
+      (input aid off n seed cm)) :
+    let short := decide (n.toNat ≤ 240)
+    observe (program u v wide) (input aid off n seed cm)
+      (((if short then 1 else if v then 11 else 21) + 1) + 6) =
+      some ((if short then 37 else chosen u v) + (if wide then 11 else 0),
+        if short then .baseline else x86Choice u v) := by
+  let k := (if decide (n.toNat ≤ 240) then 1 else if v then 11 else 21) + 1
+  have next := fromLength u v wide (.slicePtr ⟨aid, off, .isize⟩ n)
+    seed cm (entryMemoryWithCaller cm) n.toBitVec
+  refine Eq.trans ?_ next
+  cases wide
+  · exact entry ⟨onX86Machine Captured.program u v, 1,
+      ((onX86Machine Captured.program u v).bodies[1]?).getD Captured.body_1⟩
+      Captured.body_1.basicBlocks[0] tail.tail aid off n seed cm valid k
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  · exact entry ⟨onX86Machine Captured.program u v, 2,
+      ((onX86Machine Captured.program u v).bodies[2]?).getD Captured.body_1⟩
+      Captured.body_2.basicBlocks[0] tail.tail aid off n seed cm valid k
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+
+end
+end RuntimeDispatch

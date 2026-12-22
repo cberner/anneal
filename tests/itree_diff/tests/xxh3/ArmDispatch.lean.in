@@ -1,0 +1,92 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Captured
+import DispatchEntry
+import Anneal.XXH3.Dispatch
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open DispatchSteps Anneal.Core Anneal.XXH3.Dispatch
+namespace ArmDispatch
+noncomputable section
+set_option maxRecDepth 16384
+set_option maxHeartbeats 4000000
+
+abbrev tail := [d, d, d, d, d, un, d, d, d, d, un, d, d, d, d, un]
+
+def program (wide : Bool) :=
+  entryProgForBody Captured.program (if wide then 2 else 1)
+
+theorem compareLength (wide : Bool) (x seed : Val) (n : BitVec 64)
+    (cm : CallerMemory) (m : MemoryState) :
+    let id := if wide then 2 else 1
+    evalStepV2 (program wide) (stateV2 (before id x seed tail n) cm m) =
+      .step (stateV2 (after id x seed tail (decide (n.toNat ≤ 240))) cm m) := by
+  cases wide
+  · exact DispatchSteps.compare _ ((program false).bodies[1]?.getD Captured.body_1) Captured.body_1.basicBlocks[1] 1
+      x seed tail n cm m rfl rfl rfl rfl rfl rfl
+  · exact DispatchSteps.compare _ ((program true).bodies[2]?.getD Captured.body_2) Captured.body_2.basicBlocks[1] 2
+      x seed tail n cm m rfl rfl rfl rfl rfl rfl
+
+def dispatch (wide : Bool) (x seed : Val) (cm : CallerMemory)
+    (m : MemoryState) (short : Bool) :=
+  follow (program wide) (if short then 1 else 11)
+    (stateV2 (after (if wide then 2 else 1) x seed tail short) cm m)
+
+/-- The AArch64 Linux baseline includes NEON. Executing the switches
+proves that the fallback detector block, which faults if reached, is
+unreachable for either public entry. -/
+theorem selected (wide : Bool) (x seed : Val)
+    (cm : CallerMemory) (m : MemoryState) (short : Bool) :
+    dispatch wide x seed cm m short =
+      some ((if short then 28 else 30) + (if wide then 10 else 0),
+        .baseline) := by
+  cases short
+  · cases wide <;> rfl
+  · cases wide <;> rfl
+
+theorem fromLength (wide : Bool) (x seed : Val)
+    (cm : CallerMemory) (m : MemoryState) (n : BitVec 64) :
+    let short := decide (n.toNat ≤ 240)
+    let id := if wide then 2 else 1
+    follow (program wide) ((if short then 1 else 11) + 1)
+      (stateV2 (before id x seed tail n) cm m) =
+      some ((if short then 28 else 30) + (if wide then 10 else 0),
+        .baseline) := by
+  dsimp only
+  rw [follow, compareLength wide x seed n cm m]
+  exact selected wide x seed cm m _
+
+/-- From a valid public query, execute initialization, the length
+comparison and every dispatch step up to the chosen call block. -/
+theorem publicEntry (wide : Bool)
+    (aid : Option Nat) (off n : UInt64) (seed : Val) (cm : CallerMemory)
+    (valid : ValidEntryArgsV2
+      ((Captured.program.bodies[if wide then 2 else 1]?).getD Captured.body_1)
+      (input aid off n seed cm)) :
+    let short := decide (n.toNat ≤ 240)
+    observe (program wide) (input aid off n seed cm)
+      (((if short then 1 else 11) + 1) + 6) =
+      some ((if short then 28 else 30) + (if wide then 10 else 0),
+        .baseline) := by
+  let k := (if decide (n.toNat ≤ 240) then 1 else 11) + 1
+  have next := fromLength wide (.slicePtr ⟨aid, off, .isize⟩ n)
+    seed cm (entryMemoryWithCaller cm) n.toBitVec
+  refine Eq.trans ?_ next
+  cases wide
+  · exact entry ⟨Captured.program, 1,
+      (Captured.program.bodies[1]?).getD Captured.body_1⟩
+      Captured.body_1.basicBlocks[0] tail.tail aid off n seed cm valid k
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  · exact entry ⟨Captured.program, 2,
+      (Captured.program.bodies[2]?).getD Captured.body_1⟩
+      Captured.body_2.basicBlocks[0] tail.tail aid off n seed cm valid k
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+
+end
+end ArmDispatch

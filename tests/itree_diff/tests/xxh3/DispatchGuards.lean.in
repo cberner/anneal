@@ -1,0 +1,48 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Captured
+import Trusted.MirSemantics
+
+namespace DispatchGuards
+open Trusted.MirAst Trusted.MirSemantics
+noncomputable section
+
+/-- The 128-bit dispatcher changes only the digest width and the
+corresponding callees. The threshold, CPU probes, branch order,
+arguments and unwind edges are identical. -/
+def widen (block : BasicBlock) : BasicBlock :=
+  match block.terminator with
+  | .call id args dst next unwind =>
+    let callee := match id with
+      | 37 => 48
+      | 38 => 49
+      | 39 => 50
+      | 40 => 51
+      | other => other
+    { block with terminator := .call callee args dst next unwind }
+  | _ => block
+
+theorem bothWidths :
+    Captured.body_2 = { Captured.body_1 with
+      locals := .int .i128 false :: Captured.body_1.locals.tail
+      identity := "rust-path-v1::xxh3::hash128_with_seed"
+      basicBlocks := Captured.body_1.basicBlocks.map widen } := rfl
+
+/-- Check every incoming edge of each SIMD call on the actual public
+entries. The baseline caller has no static feature assumption. -/
+def guarded (body : Body) : Prop :=
+  body.targetFeature = .baseline ∧
+  targetCallsAdmittedV2 Captured.program body = true ∧
+  guardedBackend body 8 true = true ∧ guardedBackend body 14 false = true
+
+theorem runtime : guarded Captured.body_1 ∧ guarded Captured.body_2 :=
+  ⟨⟨rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl⟩⟩
+
+end
+end DispatchGuards

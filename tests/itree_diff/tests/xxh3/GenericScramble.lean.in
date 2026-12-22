@@ -1,0 +1,276 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScalarScramble
+import StripeCoverage
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open V2Memory.Internal
+open StripeProof.Scalar
+open StripeProof.Scramble (slotBytes windowBuffers)
+open StripeProof.ScalarScramble (atBlock offset program)
+
+namespace StripeProof.GenericScramble
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 1000000
+
+-- The enumerator stores the remaining mutable slice and its index.
+-- The first borrow promotes it to stack allocation 3.
+abbrev enumerator (i : Nat) : Allocation :=
+  { allocId := 3, alignLog2 := 3, mutability := .mut,
+    bytes := slotBytes 1 (UInt64.ofNat (8 * i)) (UInt64.ofNat (8 - i)) ++
+      Unaligned.plain (encodeUInt .little 8 i) }
+
+abbrev active (a : Stripe) (k : Input) (i : Nat) := windowBuffers a k.window [enumerator i]
+abbrev baseSlots (k : Input) := [unit, iv (arg 1), iv (k.window.ptr 2)]
+abbrev tailSlots := [un, un] ++ List.replicate 14 d ++ [un]
+abbrev initialSlots (k : Input) :=
+  baseSlots k ++ [d, d, d, d, d, d, unit, d, d, d, d] ++ tailSlots
+
+abbrev cursorSlot := LocalSlot.indirect ⟨3, 0⟩
+abbrev rp3 := iv (arg 3)
+abbrev topSlots (k : Input) (item r s : LocalSlot) :=
+  baseSlots k ++ [un, d, d, d, d, cursorSlot, unit, unit, item, r, s]
+abbrev pollSlots (k : Input) := topSlots k un rp3 rp3 ++ tailSlots
+
+abbrev poll (cm : CallerMemory) (a : Stripe) (k : Input) (i : Nat) :=
+  atBlock cm (active a k i) 4 6 (pollSlots k)
+
+variable (u v : Bool) (cm : CallerMemory) (a : Stripe) (k : Input)
+
+-- Check the actual entry arguments before taking the first step.
+theorem init :
+    initStateV2 (program u v) (scrambleWindowQuery a k.window) =
+      .ok (atBlock (scrambleMem a k.window) (windowBuffers a k.window [])
+        0 0 (initialSlots k)) := by
+  obtain ⟨hc, ha, hr, hd, _⟩ :=
+    validScrambleWindowQuery (body := Captured.body_18) a k.window rfl
+  change initStateV2 _ _ = .ok (atBlock _ (Scramble.start a k.window) 0 0 _)
+  rw [← Scramble.initial]
+  exact initStateV2_ok_of (p := program u v) (q := scrambleWindowQuery a k.window)
+    (body := Captured.body_18) rfl rfl hc rfl rfl rfl rfl rfl rfl rfl rfl ha hr hd
+
+abbrev iterVal (i : Nat) := Val.tuple [view 1 (8 * i) (8 - i), num i]
+abbrev afterSeed (k : Input) := baseSlots k ++
+  [un, d, d, d, d, iv (iterVal 0), unit, d, d, d, d] ++ tailSlots
+
+-- Borrow the accumulator, form the slice and run iter_mut, enumerate,
+-- into_iter and the initial borrow of the enumerator in blocks 0–4.
+theorem enter :
+    RunsToV2 (program u v) (atBlock cm (windowBuffers a k.window []) 0 0 (initialSlots k))
+      (poll cm a k 0) := by
+  let m := windowBuffers a k.window []
+  have ha := ref_acc (m := m) (s := a) rfl
+  let before := baseSlots k ++ [un, un, un, un, un, d, unit, d, d, d, d] ++ tailSlots
+  let after := baseSlots k ++
+    [un, un, un, iv (view 1 0 8), un, d, unit, d, d, d, d] ++ tailSlots
+  refine runsToV2_trans (s2 := atBlock cm m 0 5 before) (advance_runs (n := 5) rfl) ?_
+  refine runsToV2_trans (s2 := atBlock cm m 0 7 after) ?_ ?_
+  · refine .step (evalStepV2_assign_local (body := Captured.body_18)
+      rfl rfl rfl rfl (evalRvalueV2_ref_deref_ok rfl rfl rfl ha) rfl) ?_
+    exact .step (evalStepV2_assign_local (body := Captured.body_18)
+      rfl rfl rfl rfl (StripeProof.unsize rfl ha rfl rfl) rfl) (.refl _)
+  refine runsToV2_trans (s2 := atBlock cm m 4 0 (afterSeed k)) (advance_runs (n := 11) rfl) ?_
+  exact advance_runs (n := 6) rfl
+
+-- Moving the mutable reference out of Some((i, lane)) leaves the
+-- copied index in the partially moved tuple.
+abbrev moved (i : Nat) := LocalSlot.partialTuple [some (num i), none]
+abbrev itemSlots (k : Input) (i : Nat) :=
+  topSlots k (moved i) d rp3 ++ [un, un, us i, iv (.ptr (ptr 1 (8 * i)))]
+abbrev beforeKey (k : Input) (i : Nat) :=
+  itemSlots k i ++ [un, un, un] ++ List.replicate 9 d ++ [un]
+
+abbrev item (i : Nat) := Val.tuple [num i, .ptr (ptr 1 (8 * i))]
+
+theorem laneValid (i : Nat)
+    (hb : isInBounds (buffer 1 a) (offset i) 8 = true)
+    (ha : isAligned (buffer 1 a) (offset i) 3 = true)
+    (h : ((buffer 1 a).bytes.drop (offset i)).take 8 = Unaligned.plain (raw (a.get i))) :
+    refValidInMem (active a k (i + 1)) .mut U (.ptr (ptr 1 (8 * i))) = .ok () := by
+  rw [refValidInMem_ptr_eq _ _ _ _ rfl]
+  dsimp only [refPtrBody, ptr]
+  rw [show layoutOfTyV2 U = some ⟨8, 3⟩ from rfl]
+  dsimp only
+  rw [show findAllocation 1 (active a k (i + 1)).allocations = some (buffer 1 a) from rfl]
+  dsimp only
+  unfold offset at hb ha h
+  rw [hb, ha, h, profileV2TargetEndian, readWord]
+  rfl
+
+-- Poll, follow the Some branch, and validate the yielded mutable
+-- reference in the state where the iterator already points one past it.
+theorem project (i : Nat)
+    (hc : advance (program u v) 8 (poll cm a k i) =
+      some (atBlock cm (active a k (i + 1)) 7 3
+        (topSlots k (iv (.optionVal (some (item i)))) d rp3 ++
+          [un, un, us i, un] ++ List.replicate 12 d ++ [un])))
+    (h : refValidInMem (active a k (i + 1)) .mut U (.ptr (ptr 1 (8 * i))) = .ok ()) :
+    RunsToV2 (program u v) (poll cm a k i)
+      (atBlock cm (active a k (i + 1)) 7 7 (beforeKey k i)) := by
+  refine runsToV2_trans (advance_runs hc) ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_18)
+    rfl rfl rfl rfl (Scramble.retag (refsValidInMem_of_refValid h) rfl) rfl) ?_
+  exact advance_runs (n := 3) rfl
+
+abbrev keyLocals (k : Input) (i : Nat) (key view tmp idx : LocalSlot) :=
+  itemSlots k i ++ [key, view, tmp, idx] ++ List.replicate 8 d ++ [un]
+
+abbrev frame (k : Input) (i : Nat) := frameV2 18 7 12 (keyLocals k i un un d un)
+
+abbrev saved (k : Input) (i : Nat) (j : Fin 22) :=
+  (itemSlots k i ++ [un, d, d, d])[j.val]'j.isLt
+
+abbrev readLane (cm : CallerMemory) (a : Stripe) (k : Input) (i : Nat) :=
+  atBlock cm (active a k (i + 1)) 9 4
+    (ScalarScramble.slots (ScalarScramble.bodyInputs (saved k i) k.value i) un un)
+
+-- The index is copied into the call argument. getWord checks the
+-- range against the slice and decodes the word at the caller's offset.
+theorem readKey (i : Nat) (hi : i < 8)
+    (hc : advance (program u v) 3
+      (atBlock cm (active a k (i + 1)) 7 9
+        (keyLocals k i un (iv (full k.window 2)) un d)) =
+      some (atBlock cm (active a k (i + 1)) 7 12
+        (keyLocals k i un (iv (full k.window 2)) d (us i))))
+    (check : checkValV2 (num i) (.int .isize false) = true) :
+    RunsToV2 (program u v) (atBlock cm (active a k (i + 1)) 7 7 (beforeKey k i))
+      (readLane cm a k i) := by
+  let m := active a k (i + 1)
+  let S := atBlock cm m
+  have hk := k.window.valid (m := m) 2 rfl
+  have fk := fullValid k.window (m := m) (id := 2) rfl
+  refine runsToV2_trans (s2 := S 7 9 (keyLocals k i un (iv (full k.window 2)) un d)) ?_ ?_
+  · refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
+      (evalRvalueV2_ref_deref_ok rfl rfl rfl hk) rfl) ?_
+    exact .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
+      (StripeProof.unsize rfl hk fk rfl) rfl) (.refl _)
+  refine runsToV2_trans (advance_runs hc) ?_
+  refine .step (evalStepV2_call_ok_imm rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl (args_pair rfl check) (refs_head fk rfl) rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (getWord u v (entryId := 18) (id := 2) k rfl hi) ?_
+  refine .step (s' := S 9 0 (keyLocals k i (slot (k.get i)) un d un)) ?_ ?_
+  · exact evalStepV2_return_call_ok
+      (body := Captured.body_4) (callerBody := Captured.body_18)
+      (bb := Captured.body_4.basicBlocks[6])
+      (callerBb := Captured.body_18.basicBlocks[7])
+      (f := callFrameV2 4 6 2 (loadResult k.window 2 i (k.get i)) (some ⟨18, []⟩) (some 9))
+      (caller := frame k i)
+      (retTy := U) (retVal := word (k.get i)) (m1 := m)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok (checked _) rfl rfl)
+  exact advance_runs (n := 4) rfl
+
+abbrev restartSlots (k : Input) :=
+  baseSlots k ++ [un, d, d, d, d, cursorSlot, unit, d, d, d, d] ++ tailSlots
+
+abbrev written (cm : CallerMemory) (a : Stripe) (k : Input) (i : Nat) :=
+  atBlock cm (active a k (i + 1)) 12 3
+    (ScalarScramble.productSlots (ScalarScramble.bodyInputs (saved k i) k.value i) un d d)
+
+-- Drop the loop temporaries before borrowing the same iterator again.
+theorem reborrow (i : Nat)
+    (h : advance (program u v) 6
+      (atBlock cm (active a k (i + 1)) 4 0 (restartSlots k)) =
+        some (poll cm a k (i + 1))) :
+    RunsToV2 (program u v) (written cm a k i) (poll cm a k (i + 1)) :=
+  runsToV2_trans (advance_runs (n := 12) rfl) (advance_runs h)
+
+-- The ninth poll follows None. StorageDead releases the stack slot
+-- before the return projects the two caller allocations.
+theorem finish (orig : Stripe) :
+    RunsV2 (program u v) (fun t => t = .returned ⟨.unit, scrambleMem a k.window⟩)
+      (poll (scrambleMem orig k.window) a k 8) := by
+  let cm := scrambleMem orig k.window
+  let done := topSlots k (iv (.optionVal none)) d rp3 ++ tailSlots
+  let released := windowBuffers a k.window [{enumerator 8 with live := false}]
+  refine runsToV2_runsV2 (s2 := atBlock cm (active a k 8) 8 0 done)
+    (advance_runs (n := 5) rfl) ?_
+  refine runsToV2_runsV2 (s2 := atBlock cm released 8 6 (initialSlots k))
+    (advance_runs (n := 6) rfl) ?_
+  exact runsV2_done (out := .returned ⟨.unit, scrambleMem a k.window⟩) rfl rfl
+
+-- Discharge every index-dependent check with the contents of both
+-- allocations still symbolic. The loop body preserves the enumerator.
+theorem round (i : Nat) (hi : i < 8) :
+    RunsToV2 (program u v) (poll cm a k i)
+      (poll cm (ScalarScramble.updated a k.value i) k (i + 1)) := by
+  have load : RunsToV2 (program u v) (poll cm a k i) (readLane cm a k i) := by
+    match i with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 =>
+      exact runsToV2_trans
+        (project u v cm a k _ rfl (laneValid a k _ rfl rfl rfl))
+        (readKey u v cm a k _ hi rfl rfl)
+    | n + 8 => exact False.elim (Nat.not_lt_of_ge (Nat.le_add_left 8 n) hi)
+  have again (x : Stripe) :
+      RunsToV2 (program u v) (written cm x k i) (poll cm x k (i + 1)) := by
+    match i with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => exact reborrow u v cm x k _ rfl
+    | n + 8 => exact False.elim (Nat.not_lt_of_ge (Nat.le_add_left 8 n) hi)
+  refine runsToV2_trans load ?_
+  refine runsToV2_trans (ScalarScramble.run u v cm a k.value
+    (k.window.alloc 2) [enumerator (i + 1)] (saved k i) i (ScalarScramble.access i hi)) ?_
+  exact again _
+
+-- Keep the operation abstract while reducing the lane projections.
+-- Each of the eight updates sees the original value of its own lane.
+def walk (f : W → W → W) (a k : Stripe) :=
+  let update (x k : Stripe) (i : Nat) := setLane x i (f (x.get i) (k.get i))
+  let a := update a k 0
+  let a := update a k 1
+  let a := update a k 2
+  let a := update a k 3
+  let a := update a k 4
+  let a := update a k 5
+  let a := update a k 6
+  update a k 7
+
+theorem walk_eq (a k : Stripe) (f : W → W → W) :
+    walk f a k = Stripe.ofFn (fun i => f (a.get i) (k.get i)) := rfl
+
+theorem allLanes :
+    RunsToV2 (program u v) (poll cm a k 0)
+      (poll cm (scrambleStripe a k.value) k 8) := by
+  have h : walk scrambleWord a k.value = scrambleStripe a k.value :=
+    walk_eq a k.value scrambleWord
+  rw [← h]
+  refine runsToV2_trans (round u v cm a k 0 (by decide)) ?_
+  refine runsToV2_trans (round u v cm _ k 1 (by decide)) ?_
+  refine runsToV2_trans (round u v cm _ k 2 (by decide)) ?_
+  refine runsToV2_trans (round u v cm _ k 3 (by decide)) ?_
+  refine runsToV2_trans (round u v cm _ k 4 (by decide)) ?_
+  refine runsToV2_trans (round u v cm _ k 5 (by decide)) ?_
+  refine runsToV2_trans (round u v cm _ k 6 (by decide)) ?_
+  exact round u v cm _ k 7 (by decide)
+
+/-- The captured generic entry updates the eight accumulator words and
+returns unit. All caller-visible secret bytes survive unchanged. -/
+private theorem execute :
+    ReturnsExactlyV2 (program u v) (scrambleWindowQuery a k.window)
+      ⟨.unit, scrambleMem (scrambleStripe a k.value) k.window⟩ := by
+  refine fromRun (init u v a k) ?_
+  refine runsToV2_runsV2 (enter u v (scrambleMem a k.window) a k) ?_
+  refine runsToV2_runsV2 (allLanes u v (scrambleMem a k.window) a k) ?_
+  exact finish u v (scrambleStripe a k.value) k a
+
+/-- Decode the eight words directly from the caller's byte array. -/
+theorem window (secret : SharedWindow) :
+    let key := readStripe (natOfLeBytes secret.data) secret.start
+    ReturnsExactlyV2 (prog 18 u v) (scrambleWindowQuery a secret)
+      ⟨.unit, scrambleMem (scrambleStripe a key) secret⟩ :=
+  execute u v a ⟨secret, _, secret.model⟩
+
+/-- The dedicated array layout uses the same word order as the SIMD entries. -/
+theorem all (key : Stripe) :
+    ReturnsExactlyV2 (prog 18 u v) (scrambleQuery a key) (scrambled a key) :=
+  execute u v a ⟨.whole key, key, SharedWindow.whole_holds key⟩
+
+end
+end StripeProof.GenericScramble

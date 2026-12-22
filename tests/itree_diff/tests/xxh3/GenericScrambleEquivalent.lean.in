@@ -1,0 +1,145 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import GenericScramble
+import StripeKernels
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+
+namespace StripeProof
+noncomputable section
+
+set_option maxRecDepth 8192
+
+theorem scrambleReference (u v : Bool) :
+    Entry (machine u v) 18 Captured.body_18
+      "rust-path-v1::xxh3::scramble_accumulators_generic" .baseline ∧
+    Scrambles (machine u v) 18 Captured.body_18 :=
+  ⟨⟨rfl, rfl, rfl, rfl⟩, fun a k =>
+    ⟨valid_scramble a k rfl, GenericScramble.all u v a k⟩⟩
+
+/-- The accumulator has eight arbitrary lanes. The shared pointer may
+start at any byte of a separate allocation with 64 bytes remaining. -/
+def scrambleDomain (q : Query) : Prop :=
+  ∃ (a : Stripe) (k : SharedWindow), q = scrambleWindowQuery a k
+
+def ScrambleComparisons (u v : Bool) (q : Query) : Prop :=
+  ValidEntryArgsV2 Captured.body_16 q ∧ ValidEntryArgsV2 Captured.body_17 q ∧
+  ValidEntryArgsV2 Captured.body_18 q ∧
+  EquivalentAtV2 (prog 16 u v) (prog 18 u v) q ∧
+  EquivalentAtV2 (prog 17 u v) (prog 18 u v) q
+
+/-- Relate all three executions to the same eight little-endian words at
+the actual offset. The postcondition includes the entire backing array. -/
+theorem WindowScramble.compare {u v : Bool} {a : Stripe} {k : SharedWindow}
+    (h : WindowScramble u v a k) :
+    ScrambleComparisons u v (scrambleWindowQuery a k) := by
+  obtain ⟨h16, h17, avx2, avx512⟩ := h
+  have scalar := GenericScramble.window u v a k
+  exact ⟨h16, h17, validScrambleWindowQuery a k rfl,
+    ⟨_, avx2, scalar⟩, ⟨_, avx512, scalar⟩⟩
+
+theorem compareScramble (u v : Bool) (a : Stripe) (k : SharedWindow) :
+    ScrambleComparisons u v (scrambleWindowQuery a k) :=
+  (scrambleWindow u v a k).compare
+
+/-- Every 64-byte secret in the dedicated layout is covered. -/
+theorem scrambleBytes (u v : Bool) (a : Stripe) (key : List UInt8)
+    (size : key.length = 64) :
+    ScrambleComparisons u v
+      ⟨[arg 1, arg 2], ⟨[buffer 1 a,
+        { allocId := 2, alignLog2 := 0,
+          mutability := .shared, bytes := Unaligned.plain key }]⟩⟩ :=
+  compareScramble u v a ⟨key, 0, by rw [size]; decide, Nat.le_of_eq size.symm⟩
+
+private theorem witness :
+    ∃ q, ValidEntryArgsV2 Captured.body_18 q ∧ scrambleDomain q := by
+  let zero := Stripe.ofFn fun _ => 0
+  exact ⟨scrambleQuery zero zero, valid_scramble zero zero rfl, zero, .whole zero, rfl⟩
+
+private theorem avx2On (u v : Bool) :
+    EquivalentOnV2 (machine u v) .avx2 16 18 scrambleDomain := by
+  refine ⟨Captured.body_16, Captured.body_18,
+    ⟨rfl, rfl, by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, witness, ?_⟩
+  rintro q _ ⟨a, k, rfl⟩
+  exact (compareScramble u v a k).2.2.2.1
+
+private theorem avx512On (u v : Bool) :
+    EquivalentOnV2 (machine u v) .avx512f 17 18 scrambleDomain := by
+  refine ⟨Captured.body_17, Captured.body_18,
+    ⟨rfl, rfl, by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, witness, ?_⟩
+  rintro q _ ⟨a, k, rfl⟩
+  exact (compareScramble u v a k).2.2.2.2
+
+/-- The direct AVX2 entry and the generic reference agree on the full
+returned memory under every runtime detector assignment. -/
+theorem scramble_accumulators :
+    EquivalentBodiesV2 Captured.program .avx2 16 18 scrambleDomain :=
+  ⟨defaults ▸ avx2On false false, avx2On⟩
+
+theorem Wide.scramble_accumulators :
+    EquivalentBodiesV2 Captured.program .avx512f 17 18 scrambleDomain :=
+  ⟨defaults ▸ avx512On false false, avx512On⟩
+
+/-- Reuse the offset and bounds from the block schedule. -/
+theorem ScrambleAt.compare {u v : Bool} {key : List UInt8} {offset : Nat}
+    (h : ScrambleAt u v key offset) :
+    ∃ (small : key.length < isizeMaxBytes) (fits : offset + 64 ≤ key.length),
+      ∀ a, ScrambleComparisons u v (scrambleWindowQuery a ⟨key, offset, small, fits⟩) := by
+  obtain ⟨small, fits, runs⟩ := h
+  exact ⟨small, fits, fun a => (runs a).compare⟩
+
+-- The first full block scrambles using the last 64 bytes of the secret.
+example (u v : Bool) (data key : List UInt8)
+    (hd : data.length = 1025) (hk : key.length = 192) :
+    ∀ a, ScrambleComparisons u v (scrambleWindowQuery a
+      ⟨key, 128, by rw [hk]; decide, by rw [hk]; decide⟩) := by
+  have calls := longHashCalls u v data key (by rw [hd]; decide) (by rw [hd]; decide) hk
+  rw [hk] at calls
+  obtain ⟨_, _, compared⟩ := calls.2.2.1.compare
+  exact compared
+
+-- No alignment assumption on the key. Both the prefix and suffix survive.
+example (u v : Bool) (a : Stripe) (key : List UInt8) (size : key.length = 66) :
+    ScrambleComparisons u v
+      ⟨[arg 1, .ptr ⟨some 2, 1, .isize⟩], ⟨[buffer 1 a,
+        { allocId := 2, alignLog2 := 0,
+          mutability := .shared, bytes := Unaligned.plain key }]⟩⟩ :=
+  compareScramble u v a ⟨key, 1, by rw [size]; decide, by rw [size]; decide⟩
+
+-- The detector settings cannot waive a direct entry's target feature.
+private theorem insufficient {id : DefId} {body : Body} {req : X86Requirement}
+    (h : Trusted.MirSemantics.getElem? Captured.program.bodies id = some body)
+    (miss : coversX86 req body.targetFeature = false) :
+    ¬ EquivalentBodiesV2 Captured.program req id 18 scrambleDomain := by
+  intro he
+  obtain ⟨l, _, pair, _⟩ := he.base
+  have eq : l = body := Option.some.inj (pair.leftBody.symm.trans h)
+  have target := pair.leftTarget
+  rw [eq, miss] at target
+  exact Bool.false_ne_true target
+
+example : ¬ EquivalentBodiesV2 Captured.program .baseline 16 18 scrambleDomain :=
+  insufficient (body := Captured.body_16) rfl rfl
+
+example : ¬ EquivalentBodiesV2 Captured.program .avx2 17 18 scrambleDomain :=
+  insufficient (body := Captured.body_17) rfl rfl
+
+/--
+info: 'StripeProof.scramble_accumulators' depends on axioms: [propext]
+-/
+#guard_msgs in
+#print axioms scramble_accumulators
+/--
+info: 'StripeProof.Wide.scramble_accumulators' depends on axioms: [propext]
+-/
+#guard_msgs in
+#print axioms Wide.scramble_accumulators
+
+end
+end StripeProof

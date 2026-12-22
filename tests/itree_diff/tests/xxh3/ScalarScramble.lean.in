@@ -1,0 +1,419 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScalarLoop
+import Scramble
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.LeBytesBridge
+open StripeProof.Scalar
+
+namespace StripeProof.ScalarScramble
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 1200000
+
+abbrev program := prog 18
+abbrev shifted (a : W) := a >>> (47 : Nat)
+abbrev mixed (a : W) := xorWord a (shifted a)
+
+theorem shift (a : W) :
+    evalBinOp .shr (word a) (word 47) = .ok (word (shifted a)) := by
+  have h := evalBinOp_shr_unsigned_eq .i64 .i64 (fits a) (fits 47)
+  rw [bvZeroExtend_128_toNat, bvZeroExtend_128_toNat] at h
+  exact h
+
+private theorem mul (x y : W) :
+    evalBinOp .mul (word x) (word y) =
+      .ok (word (BitVec.ofNat 64 (x.toNat * y.toNat))) := by
+  have h := evalBinOp_mul_unsigned_eq .i64 (fits x) (fits y)
+  rw [bvZeroExtend_128_toNat, bvZeroExtend_128_toNat] at h
+  exact h
+
+theorem multiply (a k : W) :
+    evalBinOp .mul (word (xorWord (mixed a) k)) (word 0x9E3779B1) =
+      .ok (word (scrambleWord a k)) := by
+  exact mul (xorWord (mixed a) k) 0x9E3779B1
+
+-- Body 18 calls xorshift in block 9 and resumes in block 10.
+abbrev helper (cm : CallerMemory) (m : MemoryState) (caller : FrameState)
+    (j : Nat) (l : Locals) :=
+  stackStateV2 [callFrameV2 19 0 j l (some ⟨22, []⟩) (some 10), caller] cm m
+
+variable {u v : Bool} {cm : CallerMemory} {m : MemoryState}
+    {caller : FrameState} {j : Nat} {l l' : Locals}
+
+private theorem bin (bb : BasicBlock) (dst : Nat) (l1 : Locals)
+    {op : BinOp} (lhs rhs : Operand) {x y z : Val} {ty : MirTy}
+    (he : evalBinOp op x y = .ok z) (hc : checkValV2 z ty = true)
+    (hbb : Trusted.MirSemantics.getElem? Captured.body_19.basicBlocks 0 = some bb)
+    (hs : Trusted.MirSemantics.getElem? bb.statements j =
+      some (.assign ⟨dst, []⟩ (.binaryOp op lhs rhs)))
+    (ht : placeStaticTyV2 Captured.body_19.locals ⟨dst, []⟩ = some ty)
+    (hr : evalRvalueV2 Captured.body_19.locals l m ty (.binaryOp op lhs rhs)
+      Captured.body_19.vtables =
+      resultOf (evalBinOp op x y) l1 m)
+    (hd : Trusted.MirSemantics.getElem? l1 dst = some un)
+    (hw : Trusted.MirSemantics.setElem? l1 dst (iv z) = some l')
+    (haz : checkAssignCopyHazardV2 Captured.body_19.locals l m (.local dst) ty
+      (.binaryOp op lhs rhs) = .ok () := by rfl) :
+    evalStepV2 (program u v) (helper cm m caller j l) =
+      .step (helper cm m caller (j + 1) l') := by
+  rw [he] at hr
+  exact evalStepV2_assign_local_callers (body := Captured.body_19) rfl hbb hs ht hr
+    (writePlaceDestV2_immediate_ok hc hd hw) haz
+
+abbrev args (a : W) := [un, slot a, slot 47, d, d, d, d]
+abbrev result (a : W) := [slot (mixed a), slot a, slot 47, d, d, d, d]
+
+theorem xorshift (u v : Bool) (cm : CallerMemory) (m : MemoryState)
+    (caller : FrameState) (a : W) :
+    RunsToV2 (program u v) (helper cm m caller 0 (args a))
+      (helper cm m caller 13 (result a)) := by
+  let S := helper cm m caller
+  let L (s3 s4 s5 s6 : LocalSlot) := [un, slot a, slot 47, s3, s4, s5, s6]
+  let bb := Captured.body_19.basicBlocks[0]
+  refine .step (s' := S 1 (L un d d d)) rfl ?_
+  refine .step (s' := S 2 (L (slot a) d d d)) ?_ ?_
+  · exact evalStepV2_assign_local_callers (body := Captured.body_19)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked a) rfl rfl)
+  refine runsToV2_trans (s2 := S 4 (L (slot a) un un d))
+    (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := S 5 (L (slot a) un (slot a) d)) ?_ ?_
+  · exact evalStepV2_assign_local_callers (body := Captured.body_19)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked a) rfl rfl)
+  refine runsToV2_trans (s2 := S 7 (L (slot a) un (slot a) (slot 47)))
+    (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := S 8 (L (slot a) (slot (shifted a)) un un))
+    (bin bb 4 (L (slot a) un un un) (mv 5) (mv 6) (shift a)
+      (checked _) rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := S 10 (L (slot a) (slot (shifted a)) d d))
+    (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := S 11 [slot (mixed a), slot a, slot 47, un, un, d, d])
+    (bin bb 0 (L un un d d) (mv 3) (mv 4) (xor a (shifted a))
+      (checked _) rfl rfl rfl rfl rfl rfl) ?_
+  exact advance_runs (n := 2) rfl
+
+-- Leave iterator state, the current lane reference and the loaded key
+-- unchanged. Only locals 22 and 23 participate in the call.
+abbrev prefixSlots (l : Fin 22 → LocalSlot) :=
+  [l 0, l 1, l 2, l 3, l 4, l 5, l 6, l 7, l 8, l 9, l 10, l 11, l 12,
+   l 13, l 14, l 15, l 16, l 17, l 18, l 19, l 20, l 21]
+
+abbrev slots (l : Fin 22 → LocalSlot) (out input : LocalSlot) :=
+  prefixSlots l ++ [out, input,
+   d, d, d, d, d, d, un]
+
+abbrev suspended (l : Fin 22 → LocalSlot) := frameV2 18 9 5 (slots l un un)
+
+theorem call (u v : Bool) (cm : CallerMemory) (m : MemoryState)
+    (l : Fin 22 → LocalSlot) (a : W) :
+    RunsToV2 (program u v)
+      (stateV2 (frameV2 18 9 5 (slots l un (slot a))) cm m)
+      (stateV2 (frameV2 18 10 0 (slots l (slot (mixed a)) un)) cm m) := by
+  refine .step (s' := helper cm m (suspended l) 0 (args a)) ?_ ?_
+  · exact evalStepV2_call_ok_imm
+      (frame := frameV2 18 9 5 (slots l un (slot a))) (callers := [])
+      (body := Captured.body_18) (calleeBody := Captured.body_19)
+      (bb := Captured.body_18.basicBlocks[9])
+      (typedArgs := [(U, word a), (U, word 47)]) (vals := [word a, word 47])
+      (locals1 := slots l un un) (mem1 := m) (v := none)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (Anneal.InitLemmas.bool_and_iff _ _ |>.mpr ⟨checked a, rfl⟩)
+      rfl rfl rfl rfl rfl rfl
+  refine runsToV2_trans (xorshift u v cm m (suspended l) a) ?_
+  refine .step ?_ (.refl _)
+  exact evalStepV2_return_call_ok
+    (body := Captured.body_19) (callerBody := Captured.body_18)
+    (bb := Captured.body_19.basicBlocks[0])
+    (callerBb := Captured.body_18.basicBlocks[9])
+    (f := callFrameV2 19 0 13 (result a) (some ⟨22, []⟩) (some 10))
+    (caller := suspended l)
+    (retTy := U) (retVal := word (mixed a)) (m1 := m)
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    (writePlaceV2_immediate_ok (checked (mixed a)) rfl rfl)
+
+abbrev primes := iv (.array [word 0x9E3779B1, word 0x85EBCA77, word 0xC2B2AE3D])
+
+abbrev productSlots (l : Fin 22 → LocalSlot) (out x y : LocalSlot) :=
+  prefixSlots l ++ [d, d, d, out, x, y, primes, us 0, un]
+
+abbrev beforePrime (l : Fin 22 → LocalSlot) (x : W) :=
+  prefixSlots l ++ [d, d, d, un, slot x, d, d, d, un]
+
+abbrev atBlock (cm : CallerMemory) (m : MemoryState) (b j : Nat) (l : Locals) :=
+  stateV2 (frameV2 18 b j l) cm m
+
+/-- Read the first prime from the captured constant array, check its index,
+and multiply the keyed lane using the captured wrapping operation. -/
+theorem product (u v : Bool) (cm : CallerMemory) (m : MemoryState)
+    (l : Fin 22 → LocalSlot) (a k : W) :
+    RunsToV2 (program u v)
+      (atBlock cm m 10 10 (beforePrime l (xorWord (mixed a) k)))
+      (atBlock cm m 12 0 (productSlots l (slot (scrambleWord a k)) un un)) := by
+  let x := xorWord (mixed a) k
+  refine runsToV2_trans (s2 := atBlock cm m 11 1
+    (productSlots l un (slot x) (slot 0x9E3779B1)))
+    (advance_runs (n := 8) rfl) ?_
+  refine .step ?_ (.refl _)
+  exact evalStepV2_sysrootNum_ok (body := Captured.body_18)
+    (bb := Captured.body_18.basicBlocks[11])
+    (l1 := productSlots l un un un)
+    rfl rfl rfl rfl rfl rfl (multiply a k)
+    (writePlaceV2_immediate_ok (checked (scrambleWord a k)) rfl rfl)
+    rfl rfl rfl rfl rfl rfl rfl
+
+abbrev lane : Place := ⟨17, [.deref]⟩
+abbrev types := Captured.body_18.locals
+abbrev table := Captured.body_18.vtables
+
+def Reads (m : MemoryState) (l : Locals) (a : W) : Prop :=
+  readPlaceV2 types l m false lane = .ok (U, some (word a), l, m)
+
+private theorem store {b i : Nat} {rv : Rvalue} {x : W} {m' : MemoryState}
+    (bb : BasicBlock)
+    (hb : Trusted.MirSemantics.getElem? Captured.body_18.basicBlocks b = some bb)
+    (hs : Trusted.MirSemantics.getElem? bb.statements i = some (.assign lane rv))
+    (hv : evalRvalueV2 types l m U rv table = .ok (word x, l', m))
+    (dest : PlaceDestV2)
+    (hd : resolvePlaceDestV2 types l m lane U = .ok dest)
+    (hw : writePlaceDestV2 l' m dest U (word x) = .ok (l', m'))
+    (haz : checkAssignCopyHazardV2 types l m dest U rv = .ok ()) :
+    evalStepV2 (program u v) (atBlock cm m b i l) =
+      .step (atBlock cm m' b (i + 1) l') := by
+  unfold atBlock
+  rw [evalStepV2_stmt (body := Captured.body_18) rfl hb hs]
+  dsimp only [evalStatementV2, frameV2]
+  rw [show placeStaticTyV2 types lane = some U from rfl]
+  dsimp only
+  rw [hd]
+  dsimp only
+  rw [hv]
+  dsimp only
+  rw [hw]
+  simp only [haz]
+
+abbrev dest (off : Nat) := PlaceDestV2.deref U ⟨8, 3⟩ (ptr 1 off)
+
+def Writes (m m' : MemoryState) (off : Nat) (x : W) : Prop :=
+  ∀ l, writePlaceDestV2 l m (dest off) U (word x) = .ok (l, m')
+
+abbrev inputs (l : Fin 22 → LocalSlot) (off : Nat) (k : W) :=
+  fun i : Fin 22 => if i = 17 then iv (.ptr (ptr 1 off))
+    else if i = 18 then slot k else l i
+
+abbrev keySlots (l : Fin 22 → LocalSlot) (key : LocalSlot) :=
+  prefixSlots l ++ [d, d, key, d, d, d, d, d, un]
+
+abbrev readySlots (l : Fin 22 → LocalSlot) :=
+  prefixSlots l ++ [d, d, d, un, un, d, d, d, un]
+
+private theorem keyXor (l : Fin 22 → LocalSlot) (x k : W)
+    (hr : Reads m (keySlots l (slot k)) x) :
+    evalRvalueV2 types (keySlots l (slot k)) m U
+      (.binaryOp .bitXor (.copy lane) (mv 24)) table =
+      .ok (word (xorWord x k), keySlots l un, m) := by
+  unfold Reads at hr
+  have h : evalPrimitiveOperandV2 types (keySlots l (slot k)) m (.copy lane) =
+      .ok (word x, keySlots l (slot k), m) := by
+    dsimp only [evalPrimitiveOperandV2, evalOperandToSlotV2]
+    rw [hr]
+    rfl
+  dsimp only [evalRvalueV2]
+  rw [h]
+  change resultOf (evalBinOp .bitXor (word x) (word k)) (keySlots l un) m = _
+  rw [Scalar.xor]
+  rfl
+
+theorem mix (u v : Bool) (cm : CallerMemory) (m m₁ m₂ : MemoryState)
+    (l : Fin 22 → LocalSlot) (off : Nat) (a k : W)
+    (w₁ : Writes m m₁ off (mixed a))
+    (r₁ : Reads m₁ (keySlots (inputs l off k) (slot k)) (mixed a))
+    (w₂ : Writes m₁ m₂ off (xorWord (mixed a) k))
+    (r₂ : Reads m₂ (readySlots (inputs l off k)) (xorWord (mixed a) k)) :
+    RunsToV2 (program u v)
+      (atBlock cm m 9 5 (slots (inputs l off k) un (slot a)))
+      (atBlock cm m₂ 10 10 (beforePrime (inputs l off k) (xorWord (mixed a) k))) := by
+  let L := inputs l off k
+  let S := fun m => atBlock cm m 10
+  let bb := Captured.body_18.basicBlocks[10]
+  refine runsToV2_trans (call u v cm m L a) ?_
+  refine .step (s' := S m 1 (prefixSlots L ++ [slot (mixed a), d, d, d, d, d, d, d, un]))
+    rfl ?_
+  refine .step (s' := S m₁ 2 (prefixSlots L ++ [un, d, d, d, d, d, d, d, un]))
+    (store (rv := .use (mv 22)) bb rfl rfl rfl (dest off) rfl (w₁ _) rfl) ?_
+  refine runsToV2_trans (s2 := S m₁ 4 (keySlots L un)) (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := S m₁ 5 (keySlots L (slot k))) ?_ ?_
+  · exact evalStepV2_assign_local (body := Captured.body_18)
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked k) rfl rfl)
+  refine .step (s' := S m₂ 6 (keySlots L un))
+    (store bb rfl rfl (keyXor L (mixed a) k r₁) (dest off) rfl (w₂ _) rfl) ?_
+  refine runsToV2_trans (s2 := S m₂ 9 (readySlots L)) (advance_runs (n := 3) rfl) ?_
+  have hr : evalRvalueV2 types (readySlots L) m₂ U (.use (.copy lane)) table =
+      .ok (word (xorWord (mixed a) k), readySlots L, m₂) := by
+    dsimp only [evalRvalueV2, evalOperandToSlotV2]
+    unfold Reads at r₂
+    rw [r₂]
+    rfl
+  exact .step (evalStepV2_assign_local (body := Captured.body_18)
+    rfl rfl rfl rfl hr (writePlaceDestV2_immediate_ok (checked _) rfl rfl)) (.refl _)
+
+-- Once the caller has loaded the secret word, the body needs only
+-- the accumulator. Leave the backing allocation and stack unchanged.
+abbrev buffers (a : Stripe) (key : Allocation) (rest : List Allocation) : MemoryState :=
+  { nextAllocId := 3 + rest.length, allocations := buffer 1 a :: key :: rest }
+
+abbrev offset (i : Nat) := (UInt64.ofNat (8 * i)).toNat
+
+theorem write {a a' : Stripe} {k : Allocation} {rest : List Allocation} {i : Nat} {x : W}
+    (hw : writeBytes (buffers a k rest) ⟨1, offset i⟩ 3 (Unaligned.plain (raw x)) =
+      .ok (buffers a' k rest)) :
+    Writes (buffers a k rest) (buffers a' k rest) (8 * i) x := by
+  intro l
+  unfold writePlaceDestV2
+  rw [checked]
+  change (match storeIndirectV2 (buffers a k rest) U ⟨1, offset i⟩ (word x) with
+    | .ok mem => Except.ok (l, mem)
+    | .error e => Except.error e) = _
+  unfold storeIndirectV2
+  rw [encoded]
+  change (match writeBytes (buffers a k rest) ⟨1, offset i⟩ 3 (Unaligned.plain (raw x)) with
+    | .ok mem => Except.ok (l, mem)
+    | .error e => Except.error e) = _
+  rw [hw]
+
+theorem read {i : Nat} {x : W}
+    (hl : Trusted.MirSemantics.getElem? l 17 = some (iv (.ptr (ptr 1 (8 * i)))))
+    (hr : readBytes m ⟨1, offset i⟩ 8 3 = .ok (Unaligned.plain (raw x))) :
+    Reads m l x := by
+  have h : loadIndirectV2 m U ⟨1, offset i⟩ = .ok (some (word x)) := by
+    change (match readBytes m ⟨1, offset i⟩ 8 3 with
+      | .error e => Except.error e
+      | .ok bs => decodeValV2 .little U bs) = _
+    rw [hr]
+    exact readWord x
+  dsimp only [Reads, readPlaceV2, lane]
+  rw [hl]
+  change (match loadIndirectV2 m U ⟨1, offset i⟩ with
+    | .error e => Except.error e
+    | .ok value => Except.ok (U, value, l, m)) = _
+  rw [h]
+
+abbrev stateAt (cm : CallerMemory) (a k : Stripe) (rest : List Allocation)
+    (b j : Nat) (l : Locals) := atBlock cm (Scramble.buffers a k rest) b j l
+
+abbrev updated (a k : Stripe) (i : Nat) :=
+  setLane a i (scrambleWord (a.get i) (k.get i))
+
+abbrev bodyInputs (l : Fin 22 → LocalSlot) (k : Stripe) (i : Nat) :=
+  inputs l (8 * i) (k.get i)
+
+def Body (u v : Bool) (cm : CallerMemory) (a k : Stripe)
+    (key : Allocation) (rest : List Allocation)
+    (l : Fin 22 → LocalSlot) (i : Nat) : Prop :=
+  RunsToV2 (program u v)
+    (atBlock cm (buffers a key rest) 9 4 (slots (bodyInputs l k i) un un))
+    (atBlock cm (buffers (updated a k i) key rest) 12 3 (productSlots (bodyInputs l k i) un d d))
+
+abbrev first (a : Stripe) (i : Nat) := setLane a i (mixed (a.get i))
+abbrev keyed (a k : Stripe) (i : Nat) :=
+  setLane a i (xorWord (mixed (a.get i)) (k.get i))
+
+theorem body (u v : Bool) (cm : CallerMemory) (a k : Stripe)
+    (key : Allocation) (rest : List Allocation)
+    (l : Fin 22 → LocalSlot) (i : Nat)
+    (r₀ : Reads (buffers a key rest) (slots (bodyInputs l k i) un un) (a.get i))
+    (w₁ : Writes (buffers a key rest) (buffers (first a i) key rest) (8 * i) (mixed (a.get i)))
+    (r₁ : Reads (buffers (first a i) key rest)
+      (keySlots (bodyInputs l k i) (slot (k.get i))) (mixed (a.get i)))
+    (w₂ : Writes (buffers (first a i) key rest) (buffers (keyed a k i) key rest)
+      (8 * i) (xorWord (mixed (a.get i)) (k.get i)))
+    (r₂ : Reads (buffers (keyed a k i) key rest) (readySlots (bodyInputs l k i))
+      (xorWord (mixed (a.get i)) (k.get i)))
+    (w₃ : Writes (buffers (keyed a k i) key rest) (buffers (updated a k i) key rest)
+      (8 * i) (scrambleWord (a.get i) (k.get i))) :
+    Body u v cm a k key rest l i := by
+  let L := bodyInputs l k i
+  let M := buffers (keyed a k i) key rest
+  have hr : evalRvalueV2 types (slots L un un) (buffers a key rest) U
+      (.use (.copy lane)) table = .ok (word (a.get i), slots L un un, buffers a key rest) := by
+    dsimp only [evalRvalueV2, evalOperandToSlotV2]
+    unfold Reads at r₀
+    rw [r₀]
+    rfl
+  refine .step (s' := atBlock cm (buffers a key rest) 9 5 (slots L un (slot (a.get i)))) ?_ ?_
+  · exact evalStepV2_assign_local (body := Captured.body_18)
+      rfl rfl rfl rfl hr (writePlaceDestV2_immediate_ok (checked _) rfl rfl)
+  refine runsToV2_trans (mix u v cm _ _ M l (8 * i) (a.get i) (k.get i) w₁ r₁ w₂ r₂) ?_
+  refine runsToV2_trans (product u v cm M L (a.get i) (k.get i)) ?_
+  refine runsToV2_trans (s2 := atBlock cm M 12 2
+    (productSlots L (slot (scrambleWord (a.get i) (k.get i))) d d))
+    (advance_runs (n := 2) rfl) ?_
+  exact .step (store (rv := .use (mv 25)) Captured.body_18.basicBlocks[12]
+    rfl rfl rfl (dest (8 * i)) rfl (w₃ _) rfl) (.refl _)
+
+-- Check byte offsets independently of the arithmetic expressions.
+structure Access (i : Nat) : Prop where
+  load : ∀ (a : Stripe) (key : Allocation) (rest : List Allocation),
+    readBytes (buffers a key rest) ⟨1, offset i⟩ 8 3 =
+      .ok (Unaligned.plain (raw (a.get i)))
+  save : ∀ (a : Stripe) (key : Allocation) (rest : List Allocation) (x : W),
+    writeBytes (buffers a key rest) ⟨1, offset i⟩ 3 (Unaligned.plain (raw x)) =
+      .ok (buffers (setLane a i x) key rest)
+  same : ∀ (a : Stripe) (x : W), (setLane a i x).get i = x
+  replace : ∀ (a : Stripe) (x y : W), setLane (setLane a i x) i y = setLane a i y
+
+theorem run (u v : Bool) (cm : CallerMemory) (a k : Stripe)
+    (key : Allocation) (rest : List Allocation)
+    (l : Fin 22 → LocalSlot) (i : Nat) (h : Access i) :
+    Body u v cm a k key rest l i := by
+  apply body
+  · exact read rfl (h.load a key rest)
+  · exact write (h.save a key rest _)
+  · have hr := h.load (first a i) key rest
+    unfold first at hr
+    rw [h.same] at hr
+    exact read rfl hr
+  · have hw := h.save (first a i) key rest (xorWord (mixed (a.get i)) (k.get i))
+    unfold first at hw
+    rw [h.replace] at hw
+    exact write (a := first a i) hw
+  · have hr := h.load (keyed a k i) key rest
+    unfold keyed at hr
+    rw [h.same] at hr
+    exact read rfl hr
+  · have hw := h.save (keyed a k i) key rest (scrambleWord (a.get i) (k.get i))
+    unfold keyed at hw
+    rw [h.replace] at hw
+    exact write (a := keyed a k i) hw
+
+theorem access (i : Nat) (hi : i < 8) : Access i := by
+  match i with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => constructor <;> intros <;> rfl
+  | n + 8 => exact False.elim (Nat.not_lt_of_ge (Nat.le_add_left 8 n) hi)
+
+/-- From the accumulator read in block 9 through the last store in block
+12, the generic path writes exactly the lane specified by scrambleStripe.
+The caller supplies the current lane reference and the loaded secret word.
+The other lanes, secret bytes, and remaining allocations are preserved. -/
+theorem laneBody (u v : Bool) (cm : CallerMemory) (a k : Stripe)
+    (rest : List Allocation) (l : Fin 22 → LocalSlot) (i : Nat) (hi : i < 8) :
+    RunsToV2 (program u v)
+      (stateAt cm a k rest 9 4 (slots (bodyInputs l k i) un un))
+      (stateAt cm (setLane a i ((scrambleStripe a k).get i)) k rest 12 3
+        (productSlots (bodyInputs l k i) un d d)) := by
+  have h : (scrambleStripe a k).get i = scrambleWord (a.get i) (k.get i) := by
+    match i with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => rfl
+    | n + 8 => exact False.elim (Nat.not_lt_of_ge (Nat.le_add_left 8 n) hi)
+  rw [h]
+  exact run u v cm a k (buffer 2 k) rest l i (access i hi)
+
+end
+end StripeProof.ScalarScramble

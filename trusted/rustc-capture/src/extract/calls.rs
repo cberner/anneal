@@ -807,9 +807,14 @@ pub(super) fn terminator<'tcx>(
                     Some(name) if name.starts_with("_mm512_") => Some(ir::X86Requirement::Avx512f),
                     _ => None,
                 };
+                // A function also has the features of the session's build, as
+                // for calls in `ir/serialize.rs`. `verified_profile_config`
+                // checked this text and the feature set, and `Program` records
+                // the build.
                 if let Some(feature) = required {
-                    let context = crate::mir_shared::x86_requirement(tcx, body.source.def_id())?;
-                    if !feature.covered_by(context) {
+                    let own = crate::mir_shared::x86_requirement(tcx, body.source.def_id())?;
+                    let build = ir::X86Requirement::from_flag(&tcx.sess.opts.cg.target_feature);
+                    if !feature.covered_by(own) && !feature.covered_by(build) {
                         return Err(format!("intrinsic {path} requires target-feature {feature:?}"));
                     }
                 }

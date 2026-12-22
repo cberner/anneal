@@ -59,6 +59,17 @@ fn detector_supported(tcx: TyCtxt<'_>, did: DefId) -> bool {
             && detector_path(tcx, did).as_deref() == Some("aarch64::__is_feature_detected::asimd")
 }
 
+/// The x86 feature that every run of the function `caller` has: the greater of
+/// the one it requires and the one the build enables.
+fn static_feature(tcx: TyCtxt<'_>, caller: DefId) -> Option<X86Feature> {
+    let own = if tcx.def_kind(caller).has_codegen_attrs() {
+        x86_requirement(tcx, caller).ok().flatten()
+    } else {
+        None
+    };
+    own.max(build_feature(tcx))
+}
+
 /// Whether `body` runs with `feature`: the build enables the feature, its
 /// function requires it, or it queries the detector for it. Capture is
 /// stricter in two ways that a scan of one function does not check
@@ -66,13 +77,7 @@ fn detector_supported(tcx: TyCtxt<'_>, did: DefId) -> bool {
 /// function that calls through a pointer must get every feature that any body
 /// in the captured program requires from the build or its own attribute.
 fn feature_available<'tcx>(tcx: TyCtxt<'tcx>, body: &mir::Body<'tcx>, feature: X86Feature) -> bool {
-    let caller = body.source.def_id();
-    let own = if tcx.def_kind(caller).has_codegen_attrs() {
-        x86_requirement(tcx, caller).ok().flatten()
-    } else {
-        None
-    };
-    own.max(build_feature(tcx)) >= Some(feature)
+    static_feature(tcx, body.source.def_id()) >= Some(feature)
         || body.basic_blocks.iter().any(|bb| {
             matches!(&bb.terminator().kind, mir::TerminatorKind::Call { func, .. }
                 if matches!(*func.ty(body, tcx).kind(), ty::FnDef(did, _)
@@ -115,11 +120,9 @@ fn x86_intrinsic_supported<'tcx>(
     };
     let feature =
         if name.starts_with("avx512f::") { X86Feature::Avx512f } else { X86Feature::Avx2 };
-    let caller = body.source.def_id();
     !gargs.has_param()
         && gargs.len() == usize::from(immediate)
-        && tcx.def_kind(caller).has_codegen_attrs()
-        && x86_requirement(tcx, caller).is_ok_and(|own| own >= Some(feature))
+        && static_feature(tcx, body.source.def_id()) >= Some(feature)
 }
 
 /// Whether capture lowers the stdarch function `did` on aarch64

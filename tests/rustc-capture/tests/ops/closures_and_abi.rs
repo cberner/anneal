@@ -1421,6 +1421,57 @@ fn build_target_feature_covers_requirements_up_to_its_own() {
     }
 }
 
+/// A function that the build compiles with a feature may use its intrinsics
+/// without an attribute of its own, as it may call functions that need it.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn build_target_feature_covers_intrinsics_up_to_its_own() {
+    let add = |bits, attribute| {
+        format!(
+            "use core::arch::x86_64::*;\n{attribute}\n\
+             pub fn selected(a: __m{bits}i, b: __m{bits}i) -> __m{bits}i {{\n\
+                 unsafe {{ _mm{bits}_add_epi64(a, b) }}\n\
+             }}\n"
+        )
+    };
+    for (build, bits, attribute, missing) in [
+        (None, 256, "", Some("Avx2")),
+        (None, 256, r#"#[target_feature(enable = "avx2")]"#, None),
+        (Some("avx2"), 256, "", None),
+        (Some("avx2"), 512, "", Some("Avx512f")),
+        (Some("avx2"), 512, r#"#[target_feature(enable = "avx2")]"#, Some("Avx512f")),
+        (Some("avx2"), 512, r#"#[target_feature(enable = "avx512f")]"#, None),
+        (Some("avx512f"), 256, "", None),
+        (Some("avx512f"), 512, "", None),
+        (Some("avx512f"), 512, r#"#[target_feature(enable = "avx2")]"#, None),
+    ] {
+        let fixture = Capture::new(add(bits, attribute).as_bytes());
+        let mut command = fixture.command();
+        command.arg("--scope=crate");
+        if let Some(build) = build {
+            command.arg("--target-feature").arg(build);
+        }
+        let output = command.output().unwrap();
+        let case = format!("{build:?} {bits} {attribute}");
+        if let Some(missing) = missing {
+            assert_eq!(output.status.code(), Some(1), "{case}: {output:?}");
+            let failure = status(&output).to_string();
+            let wanted = format!("requires target-feature {missing}");
+            assert!(failure.contains(&wanted), "{case}: {failure}");
+            fixture.assert_no_capture_artifacts();
+            continue;
+        }
+        assert!(output.status.success(), "{case}: {}", stderr(&output));
+        // The record that makes the build an assumption stays, and the body
+        // claims no more than its attribute.
+        let program = &fixture.manifest()["program"];
+        assert_eq!(program["target_feature"].as_str(), build, "{case}");
+        let body = &program["bodies"][0];
+        assert_eq!(body["target_feature"].is_null(), attribute.is_empty(), "{case}: {body}");
+        assert_eq!(body["blocks"][0]["terminator"]["op"]["kind"], "simd_add", "{case}: {body}");
+    }
+}
+
 #[test]
 fn build_target_feature_is_a_closed_option_of_the_default_profile() {
     // No sign, list, other name, or second value reaches rustc.

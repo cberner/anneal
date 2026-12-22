@@ -220,6 +220,7 @@ fn main() {
         compile(&root.join(source), name);
     }
     let stripe_proofs = [
+        "CallerBounds",
         "ArrayLoads",
         "StripeInputs",
         "WideMemory",
@@ -242,6 +243,9 @@ fn main() {
         "StripeCoverage",
         "StripeKernels",
         "ScalarWords",
+        "ScalarBranches",
+        "ScalarCallSites",
+        "ScalarPush",
         "ScalarLoop",
         "ScalarProof",
         "StripeEquivalent",

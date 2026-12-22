@@ -1,0 +1,200 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScalarWords
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.Core
+open StripeProof StripeProof.Scalar
+
+namespace ScalarBranches
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+abbrev sizeTy := MirTy.int .isize false
+abbrev size (n : W) := Val.scalar (bvToScalar .isize false n)
+abbrev bytes (p : PtrVal) (n : W) := Val.slicePtr p (UInt64.ofBitVec n)
+
+theorem sizeOK (n : W) : checkValV2 (size n) sizeTy = true :=
+  checkVal_scalar_of_toNat_lt (w := .isize) (s := false) (fits n)
+
+theorem length (m : MemoryState) (p : PtrVal) (n : W)
+    (h : refValidInMem m .shared (.slice B) (bytes p n) = .ok ()) :
+    execCoreCallOpWithMemOutcome m .sliceLen [(sliceTy, bytes p n)] sizeTy =
+      .ok (size n) m := by
+  have e : execCoreCallOp m .sliceLen [(sliceTy, bytes p n)] sizeTy = .ok (size n) := by
+    change (match refValidInMem m .shared (.slice B) (bytes p n) with
+      | .error k => Except.error k
+      | .ok () => Except.ok (Val.scalar ⟨.isize, false,
+          truncateBits .isize (bvZeroExtend 128 n)⟩)) = _
+    rw [h]
+    dsimp only
+    rw [truncateBits_of_toNat_lt (w := .isize) (fits n)]
+    rfl
+  change (match execCoreCallOp m .sliceLen [(sliceTy, bytes p n)] sizeTy with
+    | .ok x => CoreCallOutcome.ok x m
+    | .error k => .fault k) = _
+  rw [e]
+
+abbrev cmp (src : Nat) (k : W) := Rvalue.binaryOp .le (mv src)
+  (.constant ⟨sizeTy, .scalar (bvZeroExtend 128 k)⟩)
+
+def result (e : Except FaultKind Val) (l : List LocalSlot) (m : MemoryState) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  match e with
+  | .ok x => .ok (x, l, m)
+  | .error k => .error k
+
+theorem test {p : Program} {body : Body} {bb : BasicBlock}
+    {id b i : Nat} {l l2 : List LocalSlot} {cm : CallerMemory} {m : MemoryState}
+    (src dst : Nat) (n k : W) (l1 : List LocalSlot)
+    (hb : Trusted.MirSemantics.getElem? p.bodies id = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks b = some bb)
+    (hs : Trusted.MirSemantics.getElem? bb.statements i =
+      some (.assign ⟨dst, []⟩ (cmp src k)))
+    (ht : placeStaticTyV2 body.locals ⟨dst, []⟩ = some .bool)
+    (hr : evalRvalueV2 body.locals l m .bool (cmp src k) body.vtables =
+      result (evalBinOp .le (size n) (size k)) l1 m)
+    (hw : writePlaceDestV2 l1 m (.local dst) .bool (.bool (decide (n.toNat ≤ k.toNat))) =
+      .ok (l2, m))
+    (hz : checkAssignCopyHazardV2 body.locals l m (.local dst) .bool (cmp src k) = .ok ()) :
+    evalStepV2 p (stateV2 (frameV2 id b i l) cm m) =
+      .step (stateV2 (frameV2 id b (i + 1) l2) cm m) := by
+  rw [evalBinOp_le_unsigned_eq .isize n k] at hr
+  exact evalStepV2_assign_local hb hbb hs ht hr hw hz
+
+abbrev base (p : PtrVal) (n : W) (key seed : Val) :=
+  [un, iv (bytes p n), iv key, iv seed]
+
+abbrev first (p : PtrVal) (n : W) (key seed : Val) (a b c : LocalSlot) :=
+  base p n key seed ++ [a, b, c] ++ List.replicate 12 d
+
+abbrev later (p : PtrVal) (n : W) (key seed : Val) (a b c : LocalSlot) :=
+  base p n key seed ++ [un, d, d, d, d, d, a, b, c] ++ List.replicate 6 d
+
+abbrev beginState (id : Nat) (cm : CallerMemory) (m : MemoryState)
+    (p : PtrVal) (n : W) (key seed : Val) :=
+  stateV2 (frameV2 id 0 0 (first p n key seed d d d)) cm m
+
+def selected (id : Nat) (cm : CallerMemory) (m : MemoryState)
+    (p : PtrVal) (n : W) (key seed : Val) :=
+  let S := fun b l => stateV2 (frameV2 id b 0 l) cm m
+  if n.toNat ≤ 16 then S 2 (first p n key seed un un d)
+  else S (if n.toNat ≤ 128 then 6 else 8) (later p n key seed un un d)
+
+variable (u v : Bool) (cm : CallerMemory) (m : MemoryState)
+  (p : PtrVal) (n : W) (key seed : Val)
+  (h : refValidInMem m .shared (.slice B) (bytes p n) = .ok ())
+  (hc : checkValV2 (bytes p n) sliceTy = true)
+
+
+-- Both bodies have the same local numbers and the same comparison and
+-- switch instructions. Each instantiation checks the actual basic blocks.
+macro "branchPath " body:term:max id:term:max cm:term:max m:term:max
+    p:term:max n:term:max key:term:max seed:term:max h:term:max hc:term:max : tactic =>
+  `(tactic|
+    (let S := fun b j l => stateV2 (frameV2 $id b j l) $cm $m
+     let A := first $p $n $key $seed
+     let D := later $p $n $key $seed
+     let x := iv (bytes $p $n)
+     let z := iv (size $n)
+     refine runsToV2_trans (s2 := S 0 3 (A un un un)) (advance_runs (n := 3) rfl) ?_
+     refine .step (s' := S 0 4 (A un un x))
+       (evalStepV2_assign_local (body := $body) (bb := ($body).basicBlocks[0])
+         (lid := 6) (ty := sliceTy) (rv := .ref .shared ⟨1, [.deref]⟩) rfl rfl rfl rfl
+         (evalRvalueV2_ref_deref_ok (srcMut := .shared) rfl rfl rfl $h)
+         (writePlaceDestV2_immediate_ok $hc rfl rfl)) ?_
+     refine .step (s' := S 1 0 (A un z un))
+       (evalStepV2_coreCall_ok (body := $body) (bb := ($body).basicBlocks[0])
+         (op := .sliceLen) (args := [mv 6]) (dst := ⟨5, []⟩) (target := 1)
+         (dstTy := sizeTy) (uw := .continue_) (typedArgs := [(sliceTy, bytes $p $n)])
+         (m1 := $m) (m2 := $m) (locals1 := A un un un)
+         rfl rfl rfl rfl rfl rfl rfl rfl (length $m $p $n $h)
+         (writePlaceV2_immediate_ok (sizeOK $n) rfl rfl)) ?_
+     refine .step (s' := S 1 1 (A un z d)) rfl ?_
+     refine .step (s' := S 1 2 (A (iv (.bool (decide (($n).toNat ≤ 16)))) un d))
+       (test (body := $body) (bb := ($body).basicBlocks[1])
+         5 4 $n 16 (A un un d) rfl rfl rfl rfl rfl rfl rfl) ?_
+     unfold selected
+     by_cases small : ($n).toNat ≤ 16
+     · rw [ite_eq_left small, decide_eq_true small]
+       exact advance_runs (n := 1) rfl
+     rw [ite_eq_right small, decide_eq_false small]
+     refine runsToV2_trans (s2 := S 4 4 (D un un un)) (advance_runs (n := 5) rfl) ?_
+     refine .step (s' := S 4 5 (D un un x))
+       (evalStepV2_assign_local (body := $body) (bb := ($body).basicBlocks[4])
+         (lid := 12) (ty := sliceTy) (rv := .ref .shared ⟨1, [.deref]⟩) rfl rfl rfl rfl
+         (evalRvalueV2_ref_deref_ok (srcMut := .shared) rfl rfl rfl $h)
+         (writePlaceDestV2_immediate_ok $hc rfl rfl)) ?_
+     refine .step (s' := S 5 0 (D un z un))
+       (evalStepV2_coreCall_ok (body := $body) (bb := ($body).basicBlocks[4])
+         (op := .sliceLen) (args := [mv 12]) (dst := ⟨11, []⟩) (target := 5)
+         (dstTy := sizeTy) (uw := .continue_) (typedArgs := [(sliceTy, bytes $p $n)])
+         (m1 := $m) (m2 := $m) (locals1 := D un un un)
+         rfl rfl rfl rfl rfl rfl rfl rfl (length $m $p $n $h)
+         (writePlaceV2_immediate_ok (sizeOK $n) rfl rfl)) ?_
+     refine .step (s' := S 5 1 (D un z d)) rfl ?_
+     refine .step (s' := S 5 2 (D (iv (.bool (decide (($n).toNat ≤ 128)))) un d))
+       (test (body := $body) (bb := ($body).basicBlocks[5])
+         11 10 $n 128 (D un un d) rfl rfl rfl rfl rfl rfl rfl) ?_
+     by_cases mid : ($n).toNat ≤ 128
+     · rw [ite_eq_left mid, decide_eq_true mid]
+       exact advance_runs (n := 1) rfl
+     rw [ite_eq_right mid, decide_eq_false mid]
+     exact advance_runs (n := 1) rfl))
+
+abbrev id (wide : Bool) : Nat := if wide then 48 else 37
+
+include h hc in
+theorem path (wide : Bool) :
+    RunsToV2 (prog (id wide) u v) (beginState (id wide) cm m p n key seed)
+      (selected (id wide) cm m p n key seed) := by
+  cases wide
+  · branchPath Captured.body_37 37 cm m p n key seed h hc
+  · branchPath Captured.body_48 48 cm m p n key seed h hc
+
+abbrev body (wide : Bool) := if wide then Captured.body_48 else Captured.body_37
+abbrev input (cm : CallerMemory) (p : PtrVal) (n : W) (key seed : Val) : Query :=
+  ⟨[bytes p n, key, seed], cm⟩
+
+/-- Start with a valid scalar query in arbitrary caller memory. Both
+threshold tests use the actual slice length. No dispatch instruction can
+panic, read outside the slice, modify caller memory or diverge. -/
+theorem enter (wide : Bool) (valid : ValidEntryArgsV2 (body wide) (input cm p n key seed)) :
+    let m := entryMemoryWithCaller cm
+    let s := beginState (id wide) cm m p n key seed
+    initStateV2 (prog (id wide) u v) (input cm p n key seed) = .ok s ∧
+      RunsToV2 (prog (id wide) u v) s (selected (id wide) cm m p n key seed) := by
+  let ⟨mem, args, refs, disjoint, _⟩ := valid
+  constructor
+  · cases wide
+    · exact initStateV2_ok_of (p := prog 37 u v) (q := input cm p n key seed)
+        (body := Captured.body_37) rfl rfl mem rfl rfl rfl rfl rfl rfl rfl rfl args refs disjoint
+    · exact initStateV2_ok_of (p := prog 48 u v) (q := input cm p n key seed)
+        (body := Captured.body_48) rfl rfl mem rfl rfl rfl rfl rfl rfl rfl rfl args refs disjoint
+  · have shape : ((body wide).locals.drop 1).take (body wide).argumentCount =
+        [sliceTy, sliceTy, U] := by cases wide <;> rfl
+    rw [shape] at args refs
+    apply path
+    · change (refsValidInMem (entryMemoryWithCaller cm) sliceTy (bytes p n) &&
+        refsValidInMemList (entryMemoryWithCaller cm) [sliceTy, U] [key, seed]) = true at refs
+      have r := (Bool.and_eq_true_iff.mp refs).1
+      change (match refValidInMem (entryMemoryWithCaller cm) .shared (.slice B) (bytes p n) with
+        | .ok () => true | .error _ => false) = true at r
+      cases e : refValidInMem (entryMemoryWithCaller cm) .shared (.slice B) (bytes p n) with
+      | ok z => cases z; rfl
+      | error k => rw [e] at r; contradiction
+    · change (checkValV2 (bytes p n) sliceTy && checkArgsMatchV2 [key, seed] [sliceTy, U]) =
+        true at args
+      exact (Bool.and_eq_true_iff.mp args).1
+
+/-- info: 'ScalarBranches.enter' depends on axioms: [propext] -/
+#guard_msgs in #print axioms enter
+
+end
+end ScalarBranches

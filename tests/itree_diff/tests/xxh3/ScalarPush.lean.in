@@ -1,0 +1,137 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScalarCallSites
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+open StripeProof StripeProof.Scalar
+
+namespace ScalarBranches
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+-- Keep both slices and the seed unchanged across the call. The helper
+-- may read additional bytes only when its own length guard allows it.
+structure Ready (cm : CallerMemory) (x k : Val) (s : W) : Prop where
+  checked : checkArgsMatchV2 [x, k, word s] [sliceTy, sliceTy, U] = true
+  valid : refsValidInMemList (entryMemoryWithCaller cm) [sliceTy, sliceTy, U] [x, k, word s] = true
+  disjoint : spansPairwiseDisjoint (valueAccessSpansList (entryMemoryWithCaller cm)
+    [sliceTy, sliceTy, U] [x, k, word s]) = true
+
+theorem refOK {m : MemoryState} {x : Val} (v : refsValidInMem m sliceTy x = true) :
+    refValidInMem m .shared (.slice B) x = .ok () := by
+  simp only [sliceTy, refsValidInMem] at v
+  cases e : refValidInMem m .shared (.slice B) x with
+  | ok z => cases z; rfl
+  | error k => rw [e] at v; contradiction
+
+abbrev atHelper (callee : Body) (dest next : Nat) (x k : Val) (s : W) (caller : FrameState)
+    (cm : CallerMemory) :=
+  let l := initLocalsLoop callee [x, k, word s] 0 callee.locals
+  stackStateV2 [callFrameV2 dest 0 0 l (some ⟨0, []⟩) (some next), caller]
+    cm (entryMemoryWithCaller cm)
+
+abbrev slots (x k : Val) (s : W) (a b c : LocalSlot) :=
+  [un, iv x, iv k, slot s, un, d, d, a, b, c] ++ List.replicate 9 d
+abbrev midSlots (x k : Val) (s : W) (a b c : LocalSlot) :=
+  [un, iv x, iv k, slot s, un, d, d, d, d, d, un, d, d, a, b, c] ++ List.replicate 3 d
+abbrev lastSlots (x k : Val) (s : W) (a b c : LocalSlot) :=
+  [un, iv x, iv k, slot s, un, d, d, d, d, d, un, d, d, d, d, d, a, b, c]
+
+-- The three branch blocks above differ in the first local holding
+-- the call arguments. Check every instruction, including the call.
+macro "pushHelper " parent:term:max rootId:term:max out:term:max
+    idx:term:max dst:term:max helper:term:max dest:term:max layout:term:max
+    cm:term:max x:term:max k:term:max s:term:max ready:term:max : tactic =>
+  `(tactic|
+    (let m := entryMemoryWithCaller $cm
+     let S := fun j l => stateV2 (frameV2 $rootId $idx j l) $cm m
+     let L := $layout $x $k $s
+     have h1 := ($ready).checked
+     have h2 := ($ready).valid
+     simp only [checkArgsMatchV2, Bool.and_eq_true_iff] at h1
+     simp only [refsValidInMemList, Bool.and_eq_true_iff] at h2
+     refine ⟨frameV2 $rootId $idx 7 (L un un un), $idx + 1, ?_⟩
+     refine runsToV2_trans (s2 := S 2 (L un d d)) (advance_runs (n := 2) rfl) ?_
+     refine .step (s' := S 3 (L (iv $x) d d))
+       (evalStepV2_assign_local (body := $parent) (bb := ($parent).basicBlocks[$idx])
+         (lid := $dst) (ty := sliceTy) (rv := .ref .shared ⟨1, [.deref]⟩) rfl rfl rfl rfl
+         (evalRvalueV2_ref_deref_ok (srcMut := .shared) rfl rfl rfl (refOK h2.1))
+         (writePlaceDestV2_immediate_ok h1.1 rfl rfl)) ?_
+     refine .step (s' := S 4 (L (iv $x) un d)) rfl ?_
+     refine .step (s' := S 5 (L (iv $x) (iv $k) d))
+       (evalStepV2_assign_local (body := $parent) (bb := ($parent).basicBlocks[$idx])
+         (lid := $dst + 1) (ty := sliceTy) (rv := .ref .shared ⟨2, [.deref]⟩) rfl rfl rfl rfl
+         (evalRvalueV2_ref_deref_ok (srcMut := .shared) rfl rfl rfl (refOK h2.2.1))
+         (writePlaceDestV2_immediate_ok h1.2.1 rfl rfl)) ?_
+     refine .step (s' := S 6 (L (iv $x) (iv $k) un)) rfl ?_
+     refine .step (s' := S 7 (L (iv $x) (iv $k) (slot $s)))
+       (evalStepV2_assign_local (body := $parent) (bb := ($parent).basicBlocks[$idx])
+         (lid := $dst + 2) (ty := U) (rv := .use (.copy ⟨3, []⟩))
+         (l1 := L (iv $x) (iv $k) un) (m1 := m) (v := word $s)
+         rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (checked $s) rfl rfl)) ?_
+     exact .step (evalStepV2_call_ok_imm (body := $parent) (calleeBody := $helper)
+       (bb := ($parent).basicBlocks[$idx])
+       (frame := frameV2 $rootId $idx 7 (L (iv $x) (iv $k) (slot $s)))
+       (args := [mv $dst, mv ($dst + 1), mv ($dst + 2)]) (dst := ⟨0, []⟩) (u := .continue_)
+       (dstTy := $out) (retTy := $out) (typedArgs := [(sliceTy, $x), (sliceTy, $k), (U, word $s)])
+       (locals1 := L un un un) (v := none) (vals := [$x, $k, word $s]) (callee := $dest)
+       (calleeLocals := initLocalsLoop $helper [$x, $k, word $s] 0 ($helper).locals)
+       (t := $idx + 1) (mem1 := m)
+       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ($ready).checked ($ready).valid
+       ($ready).disjoint rfl rfl rfl rfl) (.refl _)))
+
+theorem push (u v wide : Bool) (cm : CallerMemory) (p : PtrVal) (n : W) (k : Val) (s : W)
+    (h : Ready cm (bytes p n) k s) :
+    ∃ caller next, RunsToV2 (prog (id wide) u v)
+      (selected (id wide) cm (entryMemoryWithCaller cm) p n k (word s))
+      (atHelper (callee wide n) (target wide n) next (bytes p n) k s caller cm) := by
+  unfold selected callee target
+  by_cases small : n.toNat ≤ 16
+  · rw [ite_eq_left small, ite_eq_left small, ite_eq_left small]
+    cases wide
+    · pushHelper Captured.body_37 37 U 2 7 Captured.body_34 34 slots cm (bytes p n) k s h
+    · pushHelper Captured.body_48 48 (.int .i128 false) 2 7 Captured.body_45 45 slots cm (bytes p n) k s h
+  rw [ite_eq_right small, ite_eq_right small, ite_eq_right small]
+  by_cases mid : n.toNat ≤ 128
+  · rw [ite_eq_left mid, ite_eq_left mid, ite_eq_left mid]
+    cases wide
+    · pushHelper Captured.body_37 37 U 6 13 Captured.body_35 35 midSlots cm (bytes p n) k s h
+    · pushHelper Captured.body_48 48 (.int .i128 false) 6 13 Captured.body_46 46 midSlots cm (bytes p n) k s h
+  rw [ite_eq_right mid, ite_eq_right mid, ite_eq_right mid]
+  cases wide
+  · pushHelper Captured.body_37 37 U 8 16 Captured.body_36 36 lastSlots cm (bytes p n) k s h
+  · pushHelper Captured.body_48 48 (.int .i128 false) 8 16 Captured.body_47 47 lastSlots cm (bytes p n) k s h
+
+/-- Execute the selected reborrows, copy and call, preserving valid
+arguments and the exact original bytes in arbitrary caller memory. -/
+theorem call (u v wide : Bool) (cm : CallerMemory) (p : PtrVal) (n : W) (k : Val) (s : W)
+    (bound : n.toNat ≤ 240)
+    (valid : ValidEntryArgsV2 (body wide) (input cm p n k (word s))) :
+    let q := input cm p n k (word s)
+    let m := entryMemoryWithCaller cm
+    let program := prog (id wide) u v
+    let first := beginState (id wide) cm m p n k (word s)
+    initStateV2 program q = .ok first ∧
+      ValidEntryArgsV2 (callee wide n) q ∧
+      domain n (target wide n - (if wide then 45 else 34)) ∧
+      ∃ caller next, RunsToV2 program first
+        (atHelper (callee wide n) (target wide n) next (bytes p n) k s caller cm) := by
+  have reached := dispatch u v wide cm p n k (word s) bound valid
+  have ready : Ready cm (bytes p n) k s := by
+    cases wide <;> exact ⟨valid.2.1, valid.2.2.1, valid.2.2.2.1⟩
+  obtain ⟨caller, next, steps⟩ := push u v wide cm p n k s ready
+  exact ⟨reached.1, reached.2.2.2.1, reached.2.2.2.2, caller, next,
+    runsToV2_trans reached.2.1 steps⟩
+
+/-- info: 'ScalarBranches.call' depends on axioms: [propext] -/
+#guard_msgs in #print axioms call
+
+end
+end ScalarBranches

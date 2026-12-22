@@ -1,0 +1,105 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScalarBranches
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+open StripeProof StripeProof.Scalar
+
+namespace ScalarBranches
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+-- The short dispatchers share a source-level layout. The helper
+-- called by each arm depends on the requested output width.
+abbrev target (wide : Bool) (n : W) :=
+  (if wide then 45 else 34) + (if n.toNat ≤ 16 then 0 else if n.toNat ≤ 128 then 1 else 2)
+
+def callee (wide : Bool) (n : W) : Body :=
+  if n.toNat ≤ 16 then (if wide then Captured.body_45 else Captured.body_34)
+  else if n.toNat ≤ 128 then (if wide then Captured.body_46 else Captured.body_35)
+  else (if wide then Captured.body_47 else Captured.body_36)
+
+abbrev prepare (dead first : Nat) : List StatementKind :=
+  [.storageDead dead, .storageLive first,
+   .assign ⟨first, []⟩ (.ref .shared ⟨1, [.deref]⟩),
+   .storageLive (first + 1), .assign ⟨first + 1, []⟩ (.ref .shared ⟨2, [.deref]⟩),
+   .storageLive (first + 2), .assign ⟨first + 2, []⟩ (.use (.copy ⟨3, []⟩))]
+
+def reaches (program : Program) (state : State) (dest : Nat) (helper : Body) : Prop :=
+  ∃ f block dead first next,
+    state.frames = [f] ∧ f.stmtIdx = 0 ∧
+    (activeFrameBody program f).bind
+      (fun b => Trusted.MirSemantics.getElem? b.basicBlocks f.blockIdx) = some block ∧
+    block.statements = prepare dead first ∧
+    block.terminator = .call dest [mv first, mv (first + 1), mv (first + 2)]
+      ⟨0, []⟩ (some next) .continue_ ∧
+    Trusted.MirSemantics.getElem? program.bodies dest = some helper
+
+variable (u v wide : Bool) (cm : CallerMemory) (p : PtrVal) (n : W) (key seed : Val)
+
+theorem callBlock :
+    reaches (prog (id wide) u v) (selected (id wide) cm (entryMemoryWithCaller cm) p n key seed)
+      (target wide n) (callee wide n) := by
+  unfold target callee selected
+  by_cases small : n.toNat ≤ 16
+  · rw [ite_eq_left small, ite_eq_left small, ite_eq_left small]
+    cases wide
+    · exact ⟨_, Captured.body_37.basicBlocks[2], 5, 7, 3, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · exact ⟨_, Captured.body_48.basicBlocks[2], 5, 7, 3, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  rw [ite_eq_right small, ite_eq_right small, ite_eq_right small]
+  by_cases mid : n.toNat ≤ 128
+  · rw [ite_eq_left mid, ite_eq_left mid, ite_eq_left mid]
+    cases wide
+    · exact ⟨_, Captured.body_37.basicBlocks[6], 11, 13, 7, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · exact ⟨_, Captured.body_48.basicBlocks[6], 11, 13, 7, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  rw [ite_eq_right mid, ite_eq_right mid, ite_eq_right mid]
+  cases wide
+  · exact ⟨_, Captured.body_37.basicBlocks[8], 11, 16, 9, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · exact ⟨_, Captured.body_48.basicBlocks[8], 11, 16, 9, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+def domain (n : W) (which : Nat) : Prop :=
+  match which with
+  | 0 => n.toNat ≤ 16
+  | 1 => 16 < n.toNat ∧ n.toNat ≤ 128
+  | _ => 128 < n.toNat ∧ n.toNat ≤ 240
+
+/-- Follow the actual comparisons to a block preparing the two
+reborrows and seed copy, and discharge the selected length bound
+and the helper's input validity condition. -/
+theorem dispatch (bound : n.toNat ≤ 240)
+    (valid : ValidEntryArgsV2 (body wide) (input cm p n key seed)) :
+    let q := input cm p n key seed
+    let m := entryMemoryWithCaller cm
+    let program := prog (id wide) u v
+    let first := beginState (id wide) cm m p n key seed
+    let last := selected (id wide) cm m p n key seed
+    initStateV2 program q = .ok first ∧ RunsToV2 program first last ∧
+      reaches program last (target wide n) (callee wide n) ∧
+      ValidEntryArgsV2 (callee wide n) q ∧
+      domain n (target wide n - (if wide then 45 else 34)) := by
+  have path := enter u v cm p n key seed wide valid
+  refine ⟨path.1, path.2, callBlock u v wide cm p n key seed, ?_, ?_⟩
+  · unfold callee
+    split
+    · cases wide <;> exact valid
+    · split <;> cases wide <;> exact valid
+  · unfold target
+    rw [Nat.add_sub_cancel_left]
+    split
+    · exact ‹n.toNat ≤ 16›
+    · split
+      · exact ⟨Nat.lt_of_not_ge ‹¬ n.toNat ≤ 16›, ‹n.toNat ≤ 128›⟩
+      · exact ⟨Nat.lt_of_not_ge ‹¬ n.toNat ≤ 128›, bound⟩
+
+/-- info: 'ScalarBranches.dispatch' depends on axioms: [propext] -/
+#guard_msgs in #print axioms dispatch
+
+end
+end ScalarBranches

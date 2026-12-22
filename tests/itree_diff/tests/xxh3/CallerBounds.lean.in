@@ -1,0 +1,94 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Init
+
+namespace StripeProof.Bounds
+
+/-!
+Index obligations at the calls in the pinned xxh3 source. All positions
+are byte offsets into the original slice, before slicing. A span of 16
+bytes suffices for both word reads of mix16. A mix32 uses two such data
+spans and consecutive secret spans. These arithmetic lemmas do not by
+themselves establish that a captured loop reaches its return.
+-/
+
+theorem tiny (n : Nat) (h : n ≤ 16) :
+    (0 < n → n / 2 < n ∧ n - 1 < n) ∧
+    (4 ≤ n → n - (n - 4) = 4) ∧
+    (8 < n → 8 ≤ n ∧ n - (n - 8) = 8) ∧
+    n * 4 < 2^64 := by omega
+
+-- The largest secret index in either small path is word eight in
+-- hash64_0 called from hash128_0 with the secret shifted by 24 bytes.
+theorem smallSecret (off i : Nat) (ho : off ≤ 24) (hi : i ≤ 8) :
+    off + (i + 1) * 8 ≤ 192 := by omega
+
+/-- The descending mix16 loop and the unrolled mix32 calls share these
+indices. For i > 0 the guard is n > 32 * i. -/
+theorem mirrored (n i : Nat) (lo : 16 < n) (hi : n ≤ 128)
+    (guard : i ≤ (n - 1) / 32) :
+    16 * i + 16 ≤ n ∧ 16 * (i + 1) ≤ n ∧
+    n - 16 * (i + 1) + 16 ≤ n ∧ 32 * i + 16 + 16 ≤ 192 := by omega
+
+theorem midsize (n : Nat) (lo : 128 < n) (hi : n ≤ 240) :
+    (∀ i, i < 8 → 16 * i + 16 ≤ n ∧ 16 * i + 16 ≤ 192) ∧
+    (∀ i, 8 ≤ i → i < n / 16 →
+      16 * i + 16 ≤ n ∧ 16 * (i - 8) + 3 + 16 ≤ 192) ∧
+    (∀ i, i < 4 → 32 * i + 16 + 16 ≤ n ∧ 32 * i + 32 ≤ 192) ∧
+    (∀ i, 4 ≤ i → i < n / 32 →
+      32 * i + 16 + 16 ≤ n ∧ 3 + 32 * (i - 4) + 32 ≤ 192) ∧
+    32 ≤ n ∧ n - 32 + 16 ≤ n ∧ n - 16 + 16 ≤ n ∧
+    136 - 17 + 16 ≤ 192 ∧ 136 - 33 + 32 ≤ 192 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> intros <;> omega
+
+/-- gen_secret_generic reads two words and writes two eight-byte
+slices at each step, including when the seed is zero. -/
+theorem generate (i : Nat) (h : i < 192 / 16) :
+    (2 * i + 1) * 8 = 16 * i + 8 ∧
+    (2 * i + 1 + 1) * 8 = 16 * (i + 1) ∧
+    16 * (i + 1) ≤ 192 ∧ 16 * (i + 1) - (16 * i + 8) = 8 := by omega
+
+theorem merge (i : Nat) (h : i < 4) :
+    2 * i + 1 < 8 ∧ 11 + 16 * i + 16 ≤ 192 ∧
+    (192 - 64 - 11) + 16 * i + 16 ≤ 192 := by omega
+
+abbrev count (n : Nat) := (n - 1) / 64
+abbrev blocks (n : Nat) := (n - 1) / (64 * ((192 - 64) / 8))
+
+/-- split_at can separate exactly the full blocks. The tail has fewer
+than 16 stripes and may be empty, including at 1025 bytes. -/
+theorem splitAt (n : Nat) :
+    blocks n * 16 ≤ count n ∧ count n - blocks n * 16 < 16 := by
+  unfold blocks count
+  omega
+
+theorem full (n b i : Nat) (hb : b < blocks n) (hi : i < 16) :
+    16 * b + i < count n := by
+  have := splitAt n
+  omega
+
+theorem tail (n i : Nat) (hi : i < count n - blocks n * 16) :
+    16 * blocks n + i < count n ∧ i < 16 := by
+  have := splitAt n
+  omega
+
+/-- All regular stripes end strictly before the last byte. The secret
+offset is local to the block, so its maximum is 120 even for long data. -/
+theorem regular (n j i : Nat) (hj : j < count n) (hi : i < 16) :
+    j * 64 + 64 < n ∧ i * 8 + 64 ≤ 192 := by
+  unfold count at hj
+  omega
+
+/-- The last stripe may overlap its predecessor. Scrambling instead
+uses the last 64 bytes of the secret, seven bytes further along. -/
+theorem finalStripe (n : Nat) (h : 240 < n) :
+    64 ≤ n ∧ n - 64 + 64 = n ∧
+    192 - 64 - 7 + 64 ≤ 192 ∧ 192 - 64 + 64 = 192 := by omega
+
+end StripeProof.Bounds

@@ -376,50 +376,81 @@ theorem SafetyRefinementV2On.programVerifiedV2_transfer
     (specs.safety body.identity) (h_dom defId body h_get)
     h_bv).2.2 q h_args h_pre
 
-/-- Domain-relativized `CrateTheoremV2` transfer under
-`SafetyRefinementV2On`. -/
+/-- Combine two facts that hold on every x86 machine that a claim covers. -/
+theorem everyX86Machine_map₂ {p : Program} {a b c : Program → Prop}
+    (h : ∀ r, a r → b r → c r)
+    (ha : MirSemantics.everyX86Machine p a)
+    (hb : MirSemantics.everyX86Machine p b) :
+    MirSemantics.everyX86Machine p c := by
+  unfold MirSemantics.everyX86Machine at ha hb
+  unfold MirSemantics.everyX86Machine
+  cases hd : MirSemantics.usesX86Detection p with
+  | false => rw [hd] at ha hb; exact h p ha hb
+  | true =>
+    rw [hd] at ha hb
+    exact ⟨h p ha.1 hb.1, fun x y => h _ (ha.2 x y) (hb.2 x y)⟩
+
+/-- A fact about every program holds on every x86 machine. -/
+theorem everyX86Machine_of_forall {p : Program} {a : Program → Prop}
+    (h : ∀ r, a r) : MirSemantics.everyX86Machine p a := by
+  unfold MirSemantics.everyX86Machine
+  cases MirSemantics.usesX86Detection p with
+  | false => exact h p
+  | true => exact ⟨h p, fun _ _ => h _⟩
+
+/-- Domain-relativized `CrateTheoremV2` transfer under `SafetyRefinementV2On`,
+on every x86 machine that `CrateTheoremV2` covers. -/
 theorem SafetyRefinementV2On.crateTheoremV2_transfer
     {D : Program → Query → Prop} {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2On D encode) (c : MirSemantics.CrateV2)
-    (h_dom : ∀ (defId : DefId) (body : Body),
-      MirSemantics.getElem? c.program.bodies defId = some body →
-      ∀ q : Query,
-        ValidEntryArgsV2 body q →
-        (body.isUnsafe = true → c.specs.safety body.identity q) →
-        D (entryProgForBody c.program defId) q)
+    (h_dom : MirSemantics.everyX86Machine c.program (fun p =>
+      ∀ (defId : DefId) (body : Body),
+        MirSemantics.getElem? p.bodies defId = some body →
+        ∀ q : Query,
+          ValidEntryArgsV2 body q →
+          (body.isUnsafe = true → c.specs.safety body.identity q) →
+          D (entryProgForBody p defId) q))
     (h_ct : MirSemantics.CrateTheoremV2 c) :
     c.program.scope = VerificationScope.crate ∧
-    (∀ (defId : DefId) (body : Body),
-      MirSemantics.getElem? c.program.bodies defId = some body →
-      ∀ q : Query,
-        ValidEntryArgsV2 body q →
-        (body.isUnsafe = true → c.specs.safety body.identity q) →
-        RefWellFormedV2 (encode (entryProgForBody c.program defId)) q) ∧
-    c.specs.property c.program :=
-  let h_pv := h_ref.programVerifiedV2_transfer c.program c.specs h_dom h_ct.2
-  ⟨h_ct.1, h_pv.2.2.2.2.2.1, h_pv.2.2.2.2.2.2⟩
+    MirSemantics.everyX86Machine c.program (fun p =>
+      (∀ (defId : DefId) (body : Body),
+        MirSemantics.getElem? p.bodies defId = some body →
+        ∀ q : Query,
+          ValidEntryArgsV2 body q →
+          (body.isUnsafe = true → c.specs.safety body.identity q) →
+          RefWellFormedV2 (encode (entryProgForBody p defId)) q) ∧
+      c.specs.property p) :=
+  ⟨h_ct.1, everyX86Machine_map₂
+    (fun p h_d h_pv =>
+      (h_ref.programVerifiedV2_transfer p c.specs h_d h_pv).2.2.2.2.2)
+    h_dom h_ct.2⟩
 
-/-- Domain-relativized `UnitTheoremV2` transfer under `SafetyRefinementV2On`. -/
+/-- Domain-relativized `UnitTheoremV2` transfer under `SafetyRefinementV2On`,
+on every x86 machine that `UnitTheoremV2` covers. -/
 theorem SafetyRefinementV2On.unitTheoremV2_transfer
     {D : Program → Query → Prop} {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2On D encode) (c : MirSemantics.CrateV2)
-    (h_dom : ∀ (defId : DefId) (body : Body),
-      MirSemantics.getElem? c.program.bodies defId = some body →
-      ∀ q : Query,
-        ValidEntryArgsV2 body q →
-        (body.isUnsafe = true → c.specs.safety body.identity q) →
-        D (entryProgForBody c.program defId) q)
+    (h_dom : MirSemantics.everyX86Machine c.program (fun p =>
+      ∀ (defId : DefId) (body : Body),
+        MirSemantics.getElem? p.bodies defId = some body →
+        ∀ q : Query,
+          ValidEntryArgsV2 body q →
+          (body.isUnsafe = true → c.specs.safety body.identity q) →
+          D (entryProgForBody p defId) q))
     (h_ut : MirSemantics.UnitTheoremV2 c) :
     c.program.scope = VerificationScope.unit ∧
-    (∀ (defId : DefId) (body : Body),
-      MirSemantics.getElem? c.program.bodies defId = some body →
-      ∀ q : Query,
-        ValidEntryArgsV2 body q →
-        (body.isUnsafe = true → c.specs.safety body.identity q) →
-        RefWellFormedV2 (encode (entryProgForBody c.program defId)) q) ∧
-    c.specs.property c.program :=
-  let h_pv := h_ref.programVerifiedV2_transfer c.program c.specs h_dom h_ut.2
-  ⟨h_ut.1, h_pv.2.2.2.2.2.1, h_pv.2.2.2.2.2.2⟩
+    MirSemantics.everyX86Machine c.program (fun p =>
+      (∀ (defId : DefId) (body : Body),
+        MirSemantics.getElem? p.bodies defId = some body →
+        ∀ q : Query,
+          ValidEntryArgsV2 body q →
+          (body.isUnsafe = true → c.specs.safety body.identity q) →
+          RefWellFormedV2 (encode (entryProgForBody p defId)) q) ∧
+      c.specs.property p) :=
+  ⟨h_ut.1, everyX86Machine_map₂
+    (fun p h_d h_pv =>
+      (h_ref.programVerifiedV2_transfer p c.specs h_d h_pv).2.2.2.2.2)
+    h_dom h_ut.2⟩
 
 /-- Universal Profile v2 postcondition transfer (both return value and
 post-state `CallerMemory`) from `SafetyRefinementV2Bundle`. -/
@@ -505,15 +536,16 @@ theorem SafetyRefinementV2Bundle.crateTheoremV2_transfer
     (h_ref : SafetyRefinementV2Bundle encode) (c : MirSemantics.CrateV2)
     (h_ct : MirSemantics.CrateTheoremV2 c) :
     c.program.scope = VerificationScope.crate ∧
-    (∀ (defId : DefId) (body : Body),
-      MirSemantics.getElem? c.program.bodies defId = some body →
-      ∀ q : Query,
-        ValidEntryArgsV2 body q →
-        (body.isUnsafe = true → c.specs.safety body.identity q) →
-        RefWellFormedV2 (encode (entryProgForBody c.program defId)) q) ∧
-    c.specs.property c.program :=
+    MirSemantics.everyX86Machine c.program (fun p =>
+      (∀ (defId : DefId) (body : Body),
+        MirSemantics.getElem? p.bodies defId = some body →
+        ∀ q : Query,
+          ValidEntryArgsV2 body q →
+          (body.isUnsafe = true → c.specs.safety body.identity q) →
+          RefWellFormedV2 (encode (entryProgForBody p defId)) q) ∧
+      c.specs.property p) :=
   (h_ref.toOn (fun _ _ => True)).crateTheoremV2_transfer c
-    (fun _ _ _ _ _ _ => trivial) h_ct
+    (everyX86Machine_of_forall (fun _ _ _ _ _ _ _ => trivial)) h_ct
 
 /-- Top-level `UnitTheoremV2` transfer under `SafetyRefinementV2Bundle`. -/
 theorem SafetyRefinementV2Bundle.unitTheoremV2_transfer
@@ -521,15 +553,16 @@ theorem SafetyRefinementV2Bundle.unitTheoremV2_transfer
     (h_ref : SafetyRefinementV2Bundle encode) (c : MirSemantics.CrateV2)
     (h_ut : MirSemantics.UnitTheoremV2 c) :
     c.program.scope = VerificationScope.unit ∧
-    (∀ (defId : DefId) (body : Body),
-      MirSemantics.getElem? c.program.bodies defId = some body →
-      ∀ q : Query,
-        ValidEntryArgsV2 body q →
-        (body.isUnsafe = true → c.specs.safety body.identity q) →
-        RefWellFormedV2 (encode (entryProgForBody c.program defId)) q) ∧
-    c.specs.property c.program :=
+    MirSemantics.everyX86Machine c.program (fun p =>
+      (∀ (defId : DefId) (body : Body),
+        MirSemantics.getElem? p.bodies defId = some body →
+        ∀ q : Query,
+          ValidEntryArgsV2 body q →
+          (body.isUnsafe = true → c.specs.safety body.identity q) →
+          RefWellFormedV2 (encode (entryProgForBody p defId)) q) ∧
+      c.specs.property p) :=
   (h_ref.toOn (fun _ _ => True)).unitTheoremV2_transfer c
-    (fun _ _ _ _ _ _ => trivial) h_ut
+    (everyX86Machine_of_forall (fun _ _ _ _ _ _ _ => trivial)) h_ut
 
 /-- Unified `FaultKind`-indexed equivalence from `BiFaultEquivV2On`. -/
 theorem BiFaultEquivV2On.fault_iff {D : Program → Query → Prop}

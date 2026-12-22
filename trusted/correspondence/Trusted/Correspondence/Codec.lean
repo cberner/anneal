@@ -143,9 +143,11 @@ structure RefVTableDesc where
 /-- Reference MIR function body (`Miri.MIR.Body`) whose local declarations
 store `TyId` indices into `RefProg.types`.
 
-`isUnsafe` and `identity` are preserved by `encodeProg` and `decodeProg` for
-structural alignment with `Body`. `evalRefStep` never consults them;
-`initRefState` reads them only for entry admission, mirroring
+`isUnsafe`, `targetFeature`, and `identity` are preserved by `encodeProg` and
+`decodeProg` for structural alignment with `Body`. `evalRefStep` never
+consults them, and nothing here reads `targetFeature`: only Profile v2
+admission checks it, and this machine admits only Profile v1. `initRefState`
+reads `isUnsafe` and `identity` only for entry admission, mirroring
 `callsAdmitted`/`singleBodyStaticAdmitted`: `refCallsAdmitted` rejects
 `isUnsafe` `.call` targets and `refSingleBodyStaticAdmitted` requires a
 non-empty `identity`. -/
@@ -154,6 +156,7 @@ structure RefBody where
   locals : List TyId
   basicBlocks : List RefBasicBlock
   isUnsafe : Bool := false
+  targetFeature : X86Requirement := .baseline
   identity : String := ""
   isExternal : Bool := false
   abi : AbiKind := .rust
@@ -520,6 +523,7 @@ noncomputable def encodeBody (ts : List MirTy) (b : Body) : RefBody :=
    b.locals.map (lookupTyId ts),
    b.basicBlocks.map (encodeBasicBlock ts),
    b.isUnsafe,
+   b.targetFeature,
    b.identity,
    b.isExternal,
    b.abi,
@@ -704,8 +708,8 @@ noncomputable def decodeBody (ts : List MirTy) (b : RefBody) : Option Body :=
       mapOption (decodeBasicBlock ts) b.basicBlocks,
       mapOption (decodeVTableDesc ts) b.vtables with
   | some locals, some bbs, some vts =>
-    some ⟨b.argumentCount, locals, bbs, b.isUnsafe, b.identity,
-      b.isExternal, b.abi, vts, b.tbMeta⟩
+    some ⟨b.argumentCount, locals, bbs, b.isUnsafe, b.targetFeature,
+      b.identity, b.isExternal, b.abi, vts, b.tbMeta⟩
   | _, _, _ => none
 
 /-- Total decoder inverting `encodeProg` (`∀ p, decodeProg (encodeProg p) =

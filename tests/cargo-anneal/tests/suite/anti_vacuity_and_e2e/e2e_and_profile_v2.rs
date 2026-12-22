@@ -238,3 +238,59 @@ fn onboarding_init_and_diagnostic_hints_e2e() {
         "{ref_receipt}"
     );
 }
+
+#[test]
+fn init_profile_v2_reaches_body_goals_with_and_without_x86_detection() {
+    use crate::helpers::{
+        expect_failed, run_verify_inv, stage_work_files, verify_invocation, with_host_cargo_env,
+    };
+
+    let manifest = b"[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let source = br#"pub fn load(x: &u64) -> u64 { *x }
+
+pub fn detect() -> bool {
+    std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("avx512f")
+}
+"#;
+    let staged =
+        stage_work_files("anneal-init-v2-", &[("Cargo.toml", manifest), ("src/lib.rs", source)]);
+    let cli = workspace_tools().cli.as_deref().unwrap();
+    let init = Command::new(cli)
+        .current_dir(staged.work_dir())
+        .args(["init", "--profile", "v2"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+
+    // The same starter must fit both captures. Selecting only `load` keeps
+    // Profile v2 but removes the detectors from the program.
+    let verify = with_host_cargo_env(
+        &staged,
+        verify_invocation(&[]).arg("--manifest-path=Cargo.toml").arg("--proof-dir=proof"),
+    );
+    for (inv, detects) in [(verify.clone(), true), (verify.arg("--select").arg("load"), false)] {
+        let run = run_verify_inv(&staged, &inv);
+        let failure =
+            expect_failed(&run, 1, "proof_failed", Some("audit"), "BodyVerifiedWithCallSafetyV2");
+        assert!(
+            failure.hint.as_deref().is_some_and(|h| h.contains("Complete the remaining proof")),
+            "{failure:?}"
+        );
+        let mut saw_captured = false;
+        let mut saw_machine = false;
+        for line in failure.detail.lines().map(str::trim).filter(|line| line.starts_with('{')) {
+            let msg: Value = serde_json::from_str(line).unwrap();
+            if msg["severity"] != "error" {
+                continue;
+            }
+            let kind = msg["kind"].as_str().unwrap();
+            assert!(matches!(kind, "Elab.synthPlaceholder" | "Tactic.unsolvedGoals"), "{msg}");
+            let goal = msg["data"].as_str().unwrap();
+            assert!(goal.contains("BodyVerifiedWithCallSafetyV2"), "{goal}");
+            saw_captured |= goal.contains("Captured.program.bodies");
+            saw_machine |= goal.contains("onX86Machine");
+        }
+        assert!(saw_captured, "{failure:?}");
+        assert_eq!(saw_machine, detects, "{failure:?}");
+    }
+}

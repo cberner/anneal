@@ -165,15 +165,26 @@ namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
--- `Expected.claim` is `UnitTheoremV2` or `CrateTheoremV2`. Replace the
--- placeholder hole below with a `BodyVerifiedWithCallSafetyV2` proof for
--- each captured body in `Captured.program.bodies`: a `BodyVerifiedV2` proof
+-- For `UnitTheoremV2` and `CrateTheoremV2`, fill each hole with a
+-- `BodyVerifiedWithCallSafetyV2` proof for every body. Prove `BodyVerifiedV2`
 -- (static admission and `WellFormedV2` for every valid `Query`, for example
--- by evaluating `execProgV2`) and, when the program calls an intra-crate
--- `unsafe fn`, `CallSiteSafetyV2` for every valid `Query`.
+-- by evaluating `execProgV2`). If the program calls an intra-crate `unsafe fn`,
+-- also prove `CallSiteSafetyV2` for every valid `Query`.
 public theorem verify : Expected.claim := by
-  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩
-  exact ?_
+  refine ⟨rfl, ?_⟩
+  have captured : ProgramVerifiedV2 Captured.program Spec.specs := by
+    refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩
+    exact ?_
+
+  -- Only programs with runtime x86 detection reach the second hole.
+  -- `everyX86Machine` requires a proof for every pair of detector answers.
+  first
+  | exact captured
+  | refine ⟨captured, fun avx2 avx512f => ?_⟩
+    change ProgramVerifiedV2
+      (onX86Machine Captured.program avx2 avx512f) Spec.specs
+    refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩
+    exact ?_
 
 end Proof
 "

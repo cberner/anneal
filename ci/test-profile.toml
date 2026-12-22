@@ -1,0 +1,23 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Cargo settings that make local test runs faster. Pass them by hand:
+#
+#   cargo --config ci/test-profile.toml test --workspace --locked
+#
+# Tests hash the whole Rust and Lean toolchains many times, and an unoptimized
+# build of `sha2` hashes about 12 times slower than an optimized one. CI passes
+# the same settings as `--config` flags. The repository forbids a `.cargo`
+# directory, and `anneal-audit` rejects a `[profile]` table in the root
+# `Cargo.toml`, so Cargo cannot find these settings by itself.
+
+[profile.dev.package]
+cpufeatures.opt-level = 3
+digest.opt-level = 3
+sha2.opt-level = 3
+zstd-sys.opt-level = 3

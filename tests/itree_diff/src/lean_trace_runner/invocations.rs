@@ -98,6 +98,9 @@ pub fn build_capture_invocation_with_env(
 /// Build the clean-environment Cargo invocation used to compile
 /// `anneal-rustc-capture`, preserving host temporary/profile/toolchain
 /// variables alongside pinned `rustup` toolchain metadata.
+///
+/// `ci/test-profile.toml` beside `manifest_path` optimizes hashing, because
+/// every capture hashes the Rust sysroot.
 #[allow(clippy::too_many_arguments)]
 pub fn build_capture_cargo_invocation_with_env(
     cargo_bin: &Path,
@@ -111,6 +114,8 @@ pub fn build_capture_cargo_invocation_with_env(
     get_env: impl Fn(&str) -> Option<OsString>,
 ) -> Invocation {
     let mut inv = Invocation::new(cargo_bin, &["build", "--offline", "--locked"])
+        .arg("--config")
+        .arg(manifest_path.with_file_name("ci/test-profile.toml"))
         .arg("--manifest-path")
         .arg(manifest_path)
         .arg("-p")

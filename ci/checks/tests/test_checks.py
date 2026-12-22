@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 CHECKS_DIR = pathlib.Path(__file__).resolve().parents[1]
@@ -35,6 +36,7 @@ VENDOR_SCRIPT_DIR = next(
 sys.path.insert(0, str(CHECKS_DIR))
 sys.path.insert(0, str(VENDOR_SCRIPT_DIR))
 
+import _bundle_stage  # noqa: E402
 import _common  # noqa: E402
 import _lint_helpers  # noqa: E402
 import _olean_builder  # noqa: E402
@@ -272,6 +274,20 @@ class TestDriverWiring(unittest.TestCase):
             rc2 = _olean_builder.main(["--work-dir", str(work), "--output-dir", str(out2), "--scratch-dir", str(root / "sc2"), "--lean", str(fake_lean), "--workers", "2", "--base-cache-dir", str(out1)])
             self.assertEqual(rc2, 0)
             self.assertFalse(log_file.exists(), "expected 100% Merkle-DAG cache reuse with 0 lean invocations")
+
+    def test_local_cargo_settings_match_ci(self) -> None:
+        """The CI builds that optimize the hashing crates use exactly the settings of `ci/test-profile.toml`."""
+        local = tomllib.loads((REPO_ROOT / "ci/test-profile.toml").read_text(encoding="utf-8"))
+        nextest = ws_build.build_nextest_steps(ws_build.parse_args(["--sub-sandbox", "anneal-ws-nextest-archive-v1"]), pathlib.Path("/out"))
+        ring0 = ws_meta_and_ring0.build_steps(ws_meta_and_ring0.parse_args([]))
+        commands = {"FULL_OPT_ARGS": list(_bundle_stage.FULL_OPT_ARGS), **{step[0]: step[1] for step in (*nextest, *ring0)}}
+        checked = set()
+        for name, cmd in commands.items():
+            flags = [value for flag, value in zip(cmd, cmd[1:]) if flag == "--config" and value.startswith("profile.")]
+            if flags:
+                self.assertEqual(tomllib.loads("\n".join(flags)), local, name)
+                checked.add(name)
+        self.assertLessEqual({"FULL_OPT_ARGS", "build-nextest-archive", "bundle-freshness-check"}, checked)
 
     def test_ws_test_and_ws_heavy_bundle_paths_env_and_5_selectors(self) -> None:
         old_shard = os.environ.get("ANNEAL_CI_SHARD")

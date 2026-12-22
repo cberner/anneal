@@ -203,6 +203,48 @@ theorem deallocateStack_ret_alloc2_v2
         intro r hr; rw [hr]
       exact h_wrap _ h_dealloc
 
+/-- `ref_ok_of_coreExec` from the equations of one step and a return. -/
+private theorem ref_ok_of_step_return {rp : RefProg} {q : Query} {rt : MirTy}
+    {rpl : Miri.Interpreter.MPlaceTy Miri.Memory.Provenance}
+    {m₀ m₁ m₂ : RefMiriState} {v : Val} {cm : CallerMemory}
+    (h_init : ∀ ms : Nat, initRefStateV2 rp q ms =
+      .ok { miri := m₀, retTy := rt, retPlace := rpl,
+            stepsExecuted := 0, maxSteps := ms })
+    (h_step0 : Miri.Interpreter.ExecutionMachine.step
+      (refExecutionConfigV2 rp) refLimitsV2 0 m₀ = (m₁, .ok true))
+    (h_ne : m₁.stack.frames.isEmpty = false)
+    (h_step1 : Miri.Interpreter.ExecutionMachine.step
+      (refExecutionConfigV2 rp) refLimitsV2 0 m₁ = (m₂, .ok true))
+    (h_e : m₂.stack.frames.isEmpty = true)
+    (h_rv : refReadReturnValV2 m₂.machine.memory m₂.machine.user.callerMem rt
+      rpl = .ok v)
+    (h_cm : refExtractCallerMemoryV2 m₂.machine.user.callerMem
+      m₂.machine.memory = cm) :
+    RefWellFormedV2 rp q ∧ RefBehaviorV2 rp q (.returned ⟨v, cm⟩) := by
+  -- Callers pass equations: elaborating a term against the type
+  -- `refCoreExecV2 …` of a concrete state runs the interpreter.
+  have h_exec : refCoreExecV2 rp rt rpl (fun o => o = .returned ⟨v, cm⟩)
+      False False 2 m₀ := by
+    change (match evalRefCoreV2 rp rt rpl m₀ with
+      | .running m' => match evalRefCoreV2 rp rt rpl m' with
+        | .running _ => False
+        | .returned out => out = .returned ⟨v, cm⟩
+        | .ub | .blocked => False
+      | .returned out => out = .returned ⟨v, cm⟩
+      | .ub | .blocked => False)
+    dsimp only [evalRefCoreV2]
+    rw [h_step0]
+    dsimp only
+    rw [h_ne, ite_false_eq]
+    dsimp only
+    rw [h_step1]
+    dsimp only
+    rw [h_e, ite_true_eq, h_rv]
+    dsimp only
+    rw [h_cm]
+  let ⟨h_rwf, h_rbeh, _, _⟩ := ref_ok_of_coreExec h_init h_exec
+  exact ⟨h_rwf, h_rbeh⟩
+
 /-- Conservative Edge 1 separation witness: zero-offset `BinOp.offset(p, 0)` on
 an out-of-bounds provenance pointer faults with `.undefined` in `evalStepV2`,
 while `ProfileV2RefMachine` is `RefWellFormedV2` and returns the pointer
@@ -392,51 +434,20 @@ theorem conservative_edge1_zero_offset_oob_separation :
       (congrArg (· :: [])
         (refExtractOneCallerAllocV2_of_allocByteSliceRel mem' alloc2 alloc2
           raw alloc2IdV2 ⟨.machine (), ma2⟩ rfl rfl h_find2 h_rel))
-  have h_exec : refCoreExecV2 rp (.rawPtr .shared u8Ty) retPlace
-      (fun o => o = .returned ⟨.ptr ⟨some 2, 8, .isize⟩, callerMemEdge1⟩)
-      False False 2 m0 := by
-    change (match evalRefCoreV2 rp (.rawPtr .shared u8Ty) retPlace m0 with
-      | .running m' => match evalRefCoreV2 rp (.rawPtr .shared u8Ty) retPlace m' with
-        | .running _ => False
-        | .returned out => out = .returned ⟨.ptr ⟨some 2, 8, .isize⟩, callerMemEdge1⟩
-        | .ub | .blocked => False
-      | .returned out => out = .returned ⟨.ptr ⟨some 2, 8, .isize⟩, callerMemEdge1⟩
-      | .ub | .blocked => False)
-    dsimp only [evalRefCoreV2]
-    rw [h_step0]
-    dsimp only [m1, mkRefMiriState]
-    simp only [show ({ toList := [frame1] } : Array (Miri.Interpreter.Frame
-        Miri.Memory.Provenance Miri.Interpreter.LocalLayout
-        Miri.Interpreter.MachineHooks.FrameExtra)).isEmpty = false from rfl,
-      Bool.false_eq_true, ite_false]
-    rw [show Miri.Interpreter.ExecutionMachine.step (refExecutionConfigV2 rp)
-        refLimitsV2 0 { m0 with stack := ⟨Array.mk [frame1]⟩ } = _ from h_step1]
-    dsimp only
-    rw [show ({ m1 with stack := ⟨Array.empty⟩, machine := _ } :
-        RefMiriState).stack.frames.isEmpty = true from rfl, ite_true_eq]
-    have h_rval : refReadReturnValV2 mem' callerMemEdge1 (.rawPtr .shared u8Ty)
-        retPlace = .ok (.ptr ⟨some 2, 8, .isize⟩) := by
-      have h_f' : mem'.live[retAllocIdV2]? = some ⟨.stack, afterRet⟩ := by
-        rw [h_mem']
-        simp
-      dsimp only [refReadReturnValV2, retPlace, retMemPlaceV2, retPtrV2,
-        refTyLayoutFitsU64V2, Bool.not_true, ite_false]
-      rw [h_f']
-      dsimp only [refReadValFromAllocV2]
-      rw [show Miri.ABI.Size.ofBytes (UInt64.ofNat 0) = Miri.ABI.Size.ZERO
-        from rfl, h_rd]
-      rfl
-    rw [show ({ m1 with
-        stack := ⟨Array.empty⟩
-        machine := { m1.machine with
-          memory := mem'
-          user := { m1.machine.user with
-            control := advanceRefControl refInitControl } } } :
-        RefMiriState).machine.user.callerMem = callerMemEdge1 from rfl]
-    rw [h_rval]
-    dsimp only
-    rw [h_cm]
-  let ⟨h_rwf, h_rbeh, _, _⟩ := ref_ok_of_coreExec h_init h_exec
+  have h_rval : refReadReturnValV2 mem' callerMemEdge1 (.rawPtr .shared u8Ty)
+      retPlace = .ok (.ptr ⟨some 2, 8, .isize⟩) := by
+    have h_f' : mem'.live[retAllocIdV2]? = some ⟨.stack, afterRet⟩ := by
+      rw [h_mem']
+      simp
+    dsimp only [refReadReturnValV2, retPlace, retMemPlaceV2, retPtrV2,
+      refTyLayoutFitsU64V2, Bool.not_true, ite_false]
+    rw [h_f']
+    dsimp only [refReadValFromAllocV2]
+    rw [show Miri.ABI.Size.ofBytes (UInt64.ofNat 0) = Miri.ABI.Size.ZERO
+      from rfl, h_rd]
+    rfl
+  let ⟨h_rwf, h_rbeh⟩ :=
+    ref_ok_of_step_return h_init h_step0 rfl h_step1 rfl h_rval h_cm
   exact ⟨h_rwf, h_rbeh, fun ms => (h_rwf ms).2.1⟩
 
 /-- Conservative Edge 2 separation witness: dereferencing a provenance-less
@@ -819,28 +830,9 @@ theorem conservative_edge2_null_zst_deref_separation :
     (toMiriBasicBlockV2 rp.types
       (@GetElem.getElem _ Nat _ _ _ rbody.basicBlocks 0 (by decide)))
     rfl rfl rfl rfl rfl h_bt_ok h_rf
-  have h_exec : refCoreExecV2 rp .unit retPlace
-      (fun o => o = .returned ⟨.unit, ⟨[]⟩⟩) False False 2 m0 := by
-    change (match evalRefCoreV2 rp .unit retPlace m0 with
-      | .running m' => match evalRefCoreV2 rp .unit retPlace m' with
-        | .running _ => False
-        | .returned out => out = .returned ⟨.unit, ⟨[]⟩⟩
-        | .ub | .blocked => False
-      | .returned out => out = .returned ⟨.unit, ⟨[]⟩⟩
-      | .ub | .blocked => False)
-    dsimp only [evalRefCoreV2]
-    rw [h_step0]
-    dsimp only [m1, m0A, mkRefMiriState]
-    rw [show (Array.mk [frame1]).isEmpty = false from rfl]
-    simp only [Bool.false_eq_true, ite_false]
-    rw [h_step1]
-    dsimp only [stEnd, stMid, m1, m0A, mkRefMiriState]
-    rw [show (⟨Array.empty⟩ : Miri.Interpreter.Stack Miri.Memory.Provenance
-        Miri.Interpreter.LocalLayout Miri.Interpreter.MachineHooks.FrameExtra
-        ).frames.isEmpty = true from rfl]
-    simp only [ite_true]
-    rfl
-  let ⟨h_rwf, h_rbeh, _, _⟩ := ref_ok_of_coreExec h_init h_exec
+  let ⟨h_rwf, h_rbeh⟩ :=
+    ref_ok_of_step_return (v := .unit) (cm := ⟨[]⟩) h_init h_step0 rfl h_step1
+      rfl rfl rfl
   exact ⟨h_rwf, h_rbeh, fun ms => (h_rwf ms).2.1⟩
 
 /-- Conservative Edge 3 separation witness: casting `*const u32` to `*mut u32`
@@ -992,53 +984,20 @@ theorem conservative_edge3_const_to_mut_cast_separation :
       (congrArg (· :: [])
         (refExtractOneCallerAllocV2_of_allocByteSliceRel mem' alloc2 alloc2
           raw alloc2IdV2 ⟨.machine (), ma2⟩ rfl rfl h_find2 h_rel))
-  have h_exec : refCoreExecV2 rp (.rawPtr .mut u32Ty) retPlace
-      (fun o => o = .returned ⟨.ptr ⟨some 2, 0, .isize⟩, callerMemEdge3⟩)
-      False False 2 m0 := by
-    change (match evalRefCoreV2 rp (.rawPtr .mut u32Ty) retPlace m0 with
-      | .running m' => match evalRefCoreV2 rp (.rawPtr .mut u32Ty) retPlace m' with
-        | .running _ => False
-        | .returned out => out =
-          .returned ⟨.ptr ⟨some 2, 0, .isize⟩, callerMemEdge3⟩
-        | .ub | .blocked => False
-      | .returned out => out =
-        .returned ⟨.ptr ⟨some 2, 0, .isize⟩, callerMemEdge3⟩
-      | .ub | .blocked => False)
-    dsimp only [evalRefCoreV2]
-    rw [h_step0]
-    dsimp only [m1, mkRefMiriState]
-    simp only [show ({ toList := [frame1] } : Array (Miri.Interpreter.Frame
-        Miri.Memory.Provenance Miri.Interpreter.LocalLayout
-        Miri.Interpreter.MachineHooks.FrameExtra)).isEmpty = false from rfl,
-      Bool.false_eq_true, ite_false]
-    rw [show Miri.Interpreter.ExecutionMachine.step (refExecutionConfigV2 rp)
-        refLimitsV2 0 { m0 with stack := ⟨Array.mk [frame1]⟩ } = _ from h_step1]
-    dsimp only
-    rw [show ({ m1 with stack := ⟨Array.empty⟩, machine := _ } :
-        RefMiriState).stack.frames.isEmpty = true from rfl, ite_true_eq]
-    have h_rval : refReadReturnValV2 mem' callerMemEdge3 (.rawPtr .mut u32Ty)
-        retPlace = .ok (.ptr ⟨some 2, 0, .isize⟩) := by
-      have h_f' : mem'.live[retAllocIdV2]? = some ⟨.stack, afterRet⟩ := by
-        rw [h_mem']
-        simp
-      dsimp only [refReadReturnValV2, retPlace, retMemPlaceV2, retPtrV2,
-        refTyLayoutFitsU64V2, Bool.not_true, ite_false]
-      rw [h_f']
-      dsimp only [refReadValFromAllocV2]
-      rw [show Miri.ABI.Size.ofBytes (UInt64.ofNat 0) = Miri.ABI.Size.ZERO
-        from rfl, h_rd]
-      rfl
-    rw [show ({ m1 with
-        stack := ⟨Array.empty⟩
-        machine := { m1.machine with
-          memory := mem'
-          user := { m1.machine.user with
-            control := advanceRefControl refInitControl } } } :
-        RefMiriState).machine.user.callerMem = callerMemEdge3 from rfl]
-    rw [h_rval]
-    dsimp only
-    rw [h_cm]
-  let ⟨h_rwf, h_rbeh, _, _⟩ := ref_ok_of_coreExec h_init h_exec
+  have h_rval : refReadReturnValV2 mem' callerMemEdge3 (.rawPtr .mut u32Ty)
+      retPlace = .ok (.ptr ⟨some 2, 0, .isize⟩) := by
+    have h_f' : mem'.live[retAllocIdV2]? = some ⟨.stack, afterRet⟩ := by
+      rw [h_mem']
+      simp
+    dsimp only [refReadReturnValV2, retPlace, retMemPlaceV2, retPtrV2,
+      refTyLayoutFitsU64V2, Bool.not_true, ite_false]
+    rw [h_f']
+    dsimp only [refReadValFromAllocV2]
+    rw [show Miri.ABI.Size.ofBytes (UInt64.ofNat 0) = Miri.ABI.Size.ZERO
+      from rfl, h_rd]
+    rfl
+  let ⟨h_rwf, h_rbeh⟩ :=
+    ref_ok_of_step_return h_init h_step0 rfl h_step1 rfl h_rval h_cm
   exact ⟨h_rwf, h_rbeh, fun ms => (h_rwf ms).2.2⟩
 
 /-! ## Section 3: Boundary & Panic-Abort Regression Witnesses -/

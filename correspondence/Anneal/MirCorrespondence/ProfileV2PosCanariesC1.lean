@@ -990,14 +990,14 @@ theorem c1f_callRange (bb : Nat) (h_lt : bb < 4) (isRangeTo : Bool)
       rw [show resolveTy c1Rp.types c1RTo.ty =
             some (.rangeTo (.int .isize false)) from rfl]
       dsimp only
-      rw [show ((Array.mk [c1OpS, c1OpM alloc3IdV2 c1RTo]).size != 2 || !true) = false from rfl]
-      simp only [Bool.false_eq_true, ite_false]
+      rw [show ((Array.mk [c1OpS, c1OpM alloc3IdV2 c1RTo]).size != 2 || !true) = false from rfl,
+        ite_false_eq]
       rw [show resolveTy c1Rp.types c1Sl.ty =
             some (.ref .shared (.slice (.int .i8 false))) from rfl]
       dsimp only
       rw [show (Trusted.MirAst.Mutability.beq .shared .shared &&
-          Trusted.MirAst.Mutability.beq .shared .mut) = false from rfl]
-      simp only [Bool.false_eq_true, ite_false]
+          Trusted.MirAst.Mutability.beq .shared .mut) = false from rfl,
+        ite_false_eq]
       rw [show Miri.Interpreter.PlaceMachine.readImmediate (refAccessConfigV2 c1Rp.types)
             c1OpS c1T0 = .ok ⟨c1Slice 0 5, c1Sl⟩ c1T0 from rfl]
       dsimp only
@@ -1022,8 +1022,8 @@ theorem c1f_callRange (bb : Nat) (h_lt : bb < 4) (isRangeTo : Bool)
         rfl
       rw [h_vr]
       dsimp only
-      rw [show (if True then 0 else UInt64.toNat 2) = 0 from rfl,
-        show (if True then UInt64.toNat 2 else UInt64.toNat 5) = 2 from rfl,
+      rw [show (if true = true then 0 else UInt64.toNat 2) = 0 from rfl,
+        show (if true = true then UInt64.toNat 2 else UInt64.toNat 5) = 2 from rfl,
         show (!(0 : Nat).ble 2 || !(2 : Nat).ble (UInt64.toNat 5)) = false from rfl,
         ite_false_eq,
         show (Int64.ofInt (Int.ofNat 0)) = 0 from rfl,
@@ -1053,8 +1053,8 @@ theorem c1f_callRange (bb : Nat) (h_lt : bb < 4) (isRangeTo : Bool)
             some (.ref .shared (.slice (.int .i8 false))) from rfl]
       dsimp only
       rw [show (Trusted.MirAst.Mutability.beq .shared .shared &&
-          Trusted.MirAst.Mutability.beq .shared .mut) = false from rfl]
-      simp only [Bool.false_eq_true, ite_false]
+          Trusted.MirAst.Mutability.beq .shared .mut) = false from rfl,
+        ite_false_eq]
       rw [show Miri.Interpreter.PlaceMachine.readImmediate (refAccessConfigV2 c1Rp.types)
             c1OpS c1T1 = .ok ⟨c1Slice 0 5, c1Sl⟩ c1T1 from rfl]
       dsimp only
@@ -1138,8 +1138,7 @@ theorem c1f_callRange (bb : Nat) (h_lt : bb < 4) (isRangeTo : Bool)
     dsimp only [refExecCoreCallForeignV2]
     rw [show ("__anneal_core_slice_get_unchecked_range_to" == "__anneal_core_slice_len") = false from rfl,
       ite_false_eq,
-      show ("__anneal_core_slice_get_unchecked_range_to" == "__anneal_core_slice_get_unchecked_range_to") = true from rfl,
-      ite_true_eq]
+      beq_self_eq_true, ite_true_eq]
     rw [show Miri.Interpreter.RuntimeStackPlace.toRuntimePlace _ = c1Local 3 c1Sl from rfl]
     exact h_exec
   | inr h1 =>
@@ -1164,8 +1163,7 @@ theorem c1f_callRange (bb : Nat) (h_lt : bb < 4) (isRangeTo : Bool)
       ite_false_eq,
       show ("__anneal_core_slice_get_unchecked_range_from" == "__anneal_core_slice_get_unchecked_range_to") = false from rfl,
       ite_false_eq,
-      show ("__anneal_core_slice_get_unchecked_range_from" == "__anneal_core_slice_get_unchecked_range_from") = true from rfl,
-      ite_true_eq]
+      beq_self_eq_true, ite_true_eq]
     rw [show Miri.Interpreter.RuntimeStackPlace.toRuntimePlace _ = c1Local 5 c1Sl from rfl]
     exact h_exec
 
@@ -1275,12 +1273,12 @@ theorem c1_validateChild_slice (off : UInt64) (len : Nat) (ss : Int)
   dsimp only [refValidateChildMirror, bind, Bind.bind, pure, Pure.pure]
   rw [refValHooksV2_withGhostValidation]
   rw [Miri.Interpreter.ValidityVisitor.visit.eq_2]
-  dsimp only [bind, Bind.bind, pure, Pure.pure]
-  simp only [eStateM_bind_assoc]
-  rw [eStateM_bind_ok (show (refValHooksV2 c1Rp.types).classify 0
-      (c1Key off len).layout.ty st = .ok (.sequence (tyIdFor c1Rp.types u8Ty)) st from rfl)]
+  refine (congrFun (eStateM_bind_assoc _ _ _) st).trans ?_
+  refine eStateM_apply_bind _ _ (Miri.Interpreter.ValidityVisitor.TypeKind.sequence
+    (tyIdFor c1Rp.types u8Ty)) st st rfl ?_
+  refine (congrFun (eStateM_bind_assoc _ _ _) st).trans ?_
   refine eStateM_apply_bind _ _ none st st rfl ?_
-  dsimp only
+  dsimp only [bind, Bind.bind, pure, Pure.pure]
   simp only [eStateM_bind_assoc]
   rw [eStateM_bind_ok (show (refValHooksV2 c1Rp.types).classify 0
       (tyIdFor c1Rp.types u8Ty) st = .ok .integer st from rfl)]
@@ -1442,14 +1440,15 @@ theorem c1f_validatePre_slice (i : Nat) (off : UInt64) (len : Nat) (ss : Int)
   dsimp only [EStateM.bind]
   rw [refValHooksV2_toOp, h_toOp]
   dsimp only
+  refine eStateM_apply_bind _ _ (c1Sess off len) st st ?_ rfl
   rw [Miri.Interpreter.ValidityVisitor.visit.eq_2]
-  dsimp only [bind, Bind.bind, pure, Pure.pure]
-  simp only [eStateM_bind_assoc]
   refine eStateM_apply_bind _ _
     (Miri.Interpreter.ValidityVisitor.TypeKind.reference false) st st rfl ?_
-  dsimp only [bind, Bind.bind, pure, Pure.pure]
-  change EStateM.bind (EStateM.bind (EStateM.bind
-    ((refValHooksV2 c1Rp.types).readImmediate 0 (c1Local i c1Sl) .reference) _) _) _ st = _
+  -- The reference check returns a session. Split off the rest of `visit`
+  -- here, so that the steps below do not normalize it.
+  refine eStateM_apply_bind _ _ (some (c1Sess off len)) st st ?_ rfl
+  change EStateM.bind (EStateM.bind
+    ((refValHooksV2 c1Rp.types).readImmediate 0 (c1Local i c1Sl) .reference) _) _ st = _
   simp only [eStateM_bind_assoc]
   rw [eStateM_bind_ok h_ri]
   simp only [ite_true]
@@ -1803,7 +1802,8 @@ private theorem c1g_clearProv (st : RefMiriState) (i : Nat)
     (Miri.Interpreter.PlaceMachine.accessHooks cfg) rfl h_find rfl rfl
     (by decide) rfl rfl
   have h_gpl := getPlaceAllocMut_sized_of_access_v2' st.machine.memory
-    st.machine.memory ⟨st.machine, none⟩
+    st.machine.memory
+    (⟨st.machine, none⟩ : Miri.Interpreter.PlaceMachine.AccessState Unit RefUser)
     ⟨c1Mp aid, Miri.Interpreter.localMemoryLayout c1Us⟩ true none
     cfg.globalHooks (Miri.Interpreter.PlaceMachine.accessHooks cfg)
     cfg.dynamicLayout ⟨aid, c1gRng8, c1gA8E⟩ rfl rfl h_ga
@@ -1839,163 +1839,87 @@ private theorem c1g_validatePre_range (st : RefMiriState) (i : Nat)
     rw [h_toOpF]; dsimp only
     exact c1g_readImm_u64 st aid h_find
   have h_clr := c1g_clearProv st i aid h_toOpF h_asMpF h_find
-  cases h_lay with
-  | inl hl =>
-    subst hl
-    dsimp only [refValidatePreMirror, bind, Bind.bind, pure, Pure.pure]
-    rw [eStateM_bind_ok (refValHooksV2_typeName c1Rp.types 0 _ st),
-      refValHooksV2_withGhostValidation, ite_true_eq]
-    dsimp only [EStateM.bind]; rw [refValHooksV2_toOp, h_toOpD]
-    dsimp only; rw [Miri.Interpreter.ValidityVisitor.visit.eq_2]
-    dsimp only [bind, Bind.bind, pure, Pure.pure]
-    simp only [eStateM_bind_assoc]
-    refine eStateM_apply_bind _ _
-      (Miri.Interpreter.ValidityVisitor.TypeKind.aggregate false false false) st st rfl ?_
-    dsimp only [bind, Bind.bind, pure, Pure.pure]
-    refine eStateM_apply_bind _ _ none st st rfl ?_
-    dsimp only
-    rw [show (Miri.Interpreter.ValidityVisitor.TypeKind.aggregate false false false == .box) =
-        false from rfl, ite_false_eq]
-    rw [show c1RTo.layout.fields =
-        .Arbitrary (Array.mk [Miri.ABI.Size.ZERO]) (Array.mk [0]) from rfl]
-    dsimp only
-    rw [← Array.forIn_toList, show (Array.mk [0] : Array Nat).toList = [0] from rfl,
-      List.forIn_cons]
-    dsimp only [bind, Bind.bind, pure, Pure.pure]
-    simp only [eStateM_bind_assoc]
-    rw [eStateM_bind_ok h_fld]
-    rw [eStateM_bind_ok (show (refValHooksV2 c1Rp.types).fieldPath 0 c1RTo 0 c1Us.ty st =
-      .ok (.tupleElem 0) st from rfl)]
-    rw [Miri.Interpreter.ValidityVisitor.visit.eq_2]
-    dsimp only [bind, Bind.bind, pure, Pure.pure]
-    simp only [eStateM_bind_assoc]
-    rw [eStateM_bind_ok (show (refValHooksV2 c1Rp.types).classify 0 c1Us.ty st =
-      .ok .integer st from rfl)]
-    dsimp only [bind, Bind.bind, pure, Pure.pure]
-    change EStateM.bind (EStateM.bind
-      ((refValHooksV2 c1Rp.types).readImmediate 0 (c1gF i) .integer) _) _ st = _
-    simp only [eStateM_bind_assoc]
+  let ⟨h_cls, h_flds, h_path, h_vars, h_inh, h_saa, h_size⟩ :
+      (refValHooksV2 c1Rp.types).classify 0 lay.ty st =
+        .ok (.aggregate false false false) st ∧
+      lay.layout.fields =
+        .Arbitrary (Array.mk [Miri.ABI.Size.ZERO]) (Array.mk [0]) ∧
+      (refValHooksV2 c1Rp.types).fieldPath 0 lay 0 c1Us.ty st =
+        .ok (.tupleElem 0) st ∧
+      lay.layout.variants = .Single 0 ∧
+      (refValHooksV2 c1Rp.types).opsemInhabited 0 lay.ty st = .ok true st ∧
+      (refValHooksV2 c1Rp.types).sizeAndAlign 0 ⟨c1Mp aid, lay⟩ st =
+        .ok (some (lay.layout.size, lay.layout.align.abi)) st ∧
+      lay.layout.size = Miri.ABI.Size.ofBytes 8 := by
+    cases h_lay with
+    | inl h => subst h; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    | inr h => subst h; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  dsimp only [refValidatePreMirror, bind, Bind.bind, pure, Pure.pure]
+  rw [eStateM_bind_ok (refValHooksV2_typeName c1Rp.types 0 _ st),
+    refValHooksV2_withGhostValidation, ite_true_eq]
+  dsimp only [EStateM.bind]; rw [refValHooksV2_toOp, h_toOpD]
+  dsimp only; rw [Miri.Interpreter.ValidityVisitor.visit.eq_2]
+  refine (congrFun (eStateM_bind_assoc _ _ _) st).trans ?_
+  refine eStateM_apply_bind _ _
+    (Miri.Interpreter.ValidityVisitor.TypeKind.aggregate false false false) st st h_cls ?_
+  refine (congrFun (eStateM_bind_assoc _ _ _) st).trans ?_
+  refine eStateM_apply_bind _ _ none st st rfl ?_
+  dsimp only
+  rw [show (Miri.Interpreter.ValidityVisitor.TypeKind.aggregate false false false == .box) =
+      false from rfl, ite_false_eq]
+  rw [h_flds, h_vars]
+  dsimp only
+  rw [← Array.forIn_toList, show (Array.mk [0] : Array Nat).toList = [0] from rfl,
+    List.forIn_cons]
+  dsimp only [bind, Bind.bind, pure, Pure.pure]
+  simp only [eStateM_bind_assoc]
+  rw [eStateM_bind_ok h_fld]
+  rw [eStateM_bind_ok h_path]
+  refine eStateM_apply_bind
+    (α := Miri.Interpreter.ValidityVisitor.Session Miri.Memory.Provenance) _ _
+    { path := ({ originalType := "" } : Miri.Memory.ValidationPath).push (.tupleElem 0),
+      flags := ⟨true, false || false⟩, ctfeMode := none,
+      refTracking := some Miri.Memory.Validity.RefTracking.empty,
+      dataBytes := some (exceptOkGet (Miri.Memory.Validity.DataRangeSet.empty.addRange
+        Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 8)) rfl) } st st ?_ ?_
+  · rw [Miri.Interpreter.ValidityVisitor.visit.eq_2]
+    refine eStateM_apply_bind _ _ Miri.Interpreter.ValidityVisitor.TypeKind.integer
+      st st rfl ?_
+    -- The integer check returns a session. Split off the rest of `visit`
+    -- here, so that the steps below do not normalize it.
+    refine eStateM_apply_bind _ _ (some _) st st ?_ rfl
+    change EStateM.bind
+      ((refValHooksV2 c1Rp.types).readImmediate 0 (c1gF i) .integer) _ st = _
     rw [eStateM_bind_ok h_rd]
     dsimp only [bind, Bind.bind, pure, Pure.pure]
-    simp only [eStateM_bind_assoc]
     refine eStateM_apply_bind _ _ (c1Usize 2) st st rfl ?_
     rw [show (Miri.Interpreter.ValidityVisitor.TypeKind.integer == .boolean) = false from rfl,
       ite_false_eq,
       show (Miri.Interpreter.ValidityVisitor.TypeKind.integer == .character) = false from rfl,
       ite_false_eq]
-    simp only [ite_true, eStateM_bind_assoc]
+    simp only [ite_true]
     rw [eStateM_bind_ok h_clr]
     refine eStateM_apply_bind
-      (α := Miri.Interpreter.ValidityVisitor.Session Miri.Memory.Provenance) _ _
-      { path := ({ originalType := "" } : Miri.Memory.ValidationPath).push (.tupleElem 0),
-        flags := ⟨true, false || false⟩, ctfeMode := none,
-        refTracking := some Miri.Memory.Validity.RefTracking.empty,
-        dataBytes := some (exceptOkGet (Miri.Memory.Validity.DataRangeSet.empty.addRange
-          Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 8)) rfl) } st st ?_ ?_
-    · change (if (!c1Us.layout.isSized) = true then _
-        else EStateM.bind (EStateM.bind ((refValHooksV2 c1Rp.types).toOp 0 (c1gF i)) _) _) st = _
-      rw [show c1Us.layout.isSized = true from rfl]
-      simp only [Bool.not_true, Bool.false_eq_true, ite_false, eStateM_bind_assoc]
-      rw [eStateM_bind_ok (by rw [refValHooksV2_toOp, h_toOpF])]; rfl
-    dsimp only [List.forIn_nil, pure, Pure.pure]
-    rw [eStateM_bind_pure, eStateM_bind_pure, eStateM_bind_pure]
-    rw [show c1RTo.layout.variants = .Single 0 from rfl]
-    dsimp only
-    rw [eStateM_pure_bind]
-    simp only [eStateM_bind_assoc]
-    rw [eStateM_bind_ok (show (refValHooksV2 c1Rp.types).opsemInhabited 0 c1RTo.ty st =
-      .ok true st from rfl)]
-    dsimp only [refResetPaddingMirror, bind, Bind.bind, EStateM.bind, pure, Pure.pure, EStateM.pure]
-    rw [show (refValHooksV2 c1Rp.types).debugAssertions = false from rfl]
-    simp only [Bool.false_eq_true, ite_false, ite_true]
-    dsimp only [EStateM.pure, EStateM.bind]
-    rw [show (refValHooksV2 c1Rp.types).projection.place =
-      (refBasePlaceProjectionHooksV2 c1Rp.types).place from rfl, h_fa]
-    dsimp only
-    rw [show (refValHooksV2 c1Rp.types).sizeAndAlign 0 ⟨c1Mp aid, c1RTo⟩ st =
-      .ok (some (c1RTo.layout.size, c1RTo.layout.align.abi)) st from rfl]
-    dsimp only [Option.getD]
-    rw [show (c1Mp aid).ptr.offset = Miri.ABI.Size.ZERO from rfl,
-      show c1RTo.layout.size = Miri.ABI.Size.ofBytes 8 from rfl]
-    rfl
-  | inr hl =>
-    subst hl
-    dsimp only [refValidatePreMirror, bind, Bind.bind, pure, Pure.pure]
-    rw [eStateM_bind_ok (refValHooksV2_typeName c1Rp.types 0 _ st),
-      refValHooksV2_withGhostValidation, ite_true_eq]
-    dsimp only [EStateM.bind]; rw [refValHooksV2_toOp, h_toOpD]
-    dsimp only; rw [Miri.Interpreter.ValidityVisitor.visit.eq_2]
-    dsimp only [bind, Bind.bind, pure, Pure.pure]
-    simp only [eStateM_bind_assoc]
-    refine eStateM_apply_bind _ _
-      (Miri.Interpreter.ValidityVisitor.TypeKind.aggregate false false false) st st rfl ?_
-    dsimp only [bind, Bind.bind, pure, Pure.pure]
-    refine eStateM_apply_bind _ _ none st st rfl ?_
-    dsimp only
-    rw [show (Miri.Interpreter.ValidityVisitor.TypeKind.aggregate false false false == .box) =
-        false from rfl, ite_false_eq]
-    rw [show c1RFrom.layout.fields =
-        .Arbitrary (Array.mk [Miri.ABI.Size.ZERO]) (Array.mk [0]) from rfl]
-    dsimp only
-    rw [← Array.forIn_toList, show (Array.mk [0] : Array Nat).toList = [0] from rfl,
-      List.forIn_cons]
-    dsimp only [bind, Bind.bind, pure, Pure.pure]
-    simp only [eStateM_bind_assoc]
-    rw [eStateM_bind_ok h_fld]
-    rw [eStateM_bind_ok (show (refValHooksV2 c1Rp.types).fieldPath 0 c1RFrom 0 c1Us.ty st =
-      .ok (.tupleElem 0) st from rfl)]
-    rw [Miri.Interpreter.ValidityVisitor.visit.eq_2]
-    dsimp only [bind, Bind.bind, pure, Pure.pure]
-    simp only [eStateM_bind_assoc]
-    rw [eStateM_bind_ok (show (refValHooksV2 c1Rp.types).classify 0 c1Us.ty st =
-      .ok .integer st from rfl)]
-    dsimp only [bind, Bind.bind, pure, Pure.pure]
-    change EStateM.bind (EStateM.bind
-      ((refValHooksV2 c1Rp.types).readImmediate 0 (c1gF i) .integer) _) _ st = _
-    simp only [eStateM_bind_assoc]
-    rw [eStateM_bind_ok h_rd]
-    dsimp only [bind, Bind.bind, pure, Pure.pure]
-    simp only [eStateM_bind_assoc]
-    refine eStateM_apply_bind _ _ (c1Usize 2) st st rfl ?_
-    rw [show (Miri.Interpreter.ValidityVisitor.TypeKind.integer == .boolean) = false from rfl,
-      ite_false_eq,
-      show (Miri.Interpreter.ValidityVisitor.TypeKind.integer == .character) = false from rfl,
-      ite_false_eq]
-    simp only [ite_true, eStateM_bind_assoc]
-    rw [eStateM_bind_ok h_clr]
-    refine eStateM_apply_bind
-      (α := Miri.Interpreter.ValidityVisitor.Session Miri.Memory.Provenance) _ _
-      { path := ({ originalType := "" } : Miri.Memory.ValidationPath).push (.tupleElem 0),
-        flags := ⟨true, false || false⟩, ctfeMode := none,
-        refTracking := some Miri.Memory.Validity.RefTracking.empty,
-        dataBytes := some (exceptOkGet (Miri.Memory.Validity.DataRangeSet.empty.addRange
-          Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 8)) rfl) } st st ?_ ?_
-    · change (if (!c1Us.layout.isSized) = true then _
-        else EStateM.bind (EStateM.bind ((refValHooksV2 c1Rp.types).toOp 0 (c1gF i)) _) _) st = _
-      rw [show c1Us.layout.isSized = true from rfl]
-      simp only [Bool.not_true, Bool.false_eq_true, ite_false, eStateM_bind_assoc]
-      rw [eStateM_bind_ok (by rw [refValHooksV2_toOp, h_toOpF])]; rfl
-    dsimp only [List.forIn_nil, pure, Pure.pure]
-    rw [eStateM_bind_pure, eStateM_bind_pure, eStateM_bind_pure]
-    rw [show c1RFrom.layout.variants = .Single 0 from rfl]
-    dsimp only
-    rw [eStateM_pure_bind]
-    simp only [eStateM_bind_assoc]
-    rw [eStateM_bind_ok (show (refValHooksV2 c1Rp.types).opsemInhabited 0 c1RFrom.ty st =
-      .ok true st from rfl)]
-    dsimp only [refResetPaddingMirror, bind, Bind.bind, EStateM.bind, pure, Pure.pure, EStateM.pure]
-    rw [show (refValHooksV2 c1Rp.types).debugAssertions = false from rfl]
-    simp only [Bool.false_eq_true, ite_false, ite_true]
-    dsimp only [EStateM.pure, EStateM.bind]
-    rw [show (refValHooksV2 c1Rp.types).projection.place =
-      (refBasePlaceProjectionHooksV2 c1Rp.types).place from rfl, h_fa]
-    dsimp only
-    rw [show (refValHooksV2 c1Rp.types).sizeAndAlign 0 ⟨c1Mp aid, c1RFrom⟩ st =
-      .ok (some (c1RFrom.layout.size, c1RFrom.layout.align.abi)) st from rfl]
-    dsimp only [Option.getD]
-    rw [show (c1Mp aid).ptr.offset = Miri.ABI.Size.ZERO from rfl,
-      show c1RFrom.layout.size = Miri.ABI.Size.ofBytes 8 from rfl]
-    rfl
+      (α := Miri.Interpreter.ValidityVisitor.Session Miri.Memory.Provenance) _ _ _ st st ?_ rfl
+    change (if (!c1Us.layout.isSized) = true then _
+      else EStateM.bind (EStateM.bind ((refValHooksV2 c1Rp.types).toOp 0 (c1gF i)) _) _) st = _
+    rw [show c1Us.layout.isSized = true from rfl]
+    simp only [Bool.not_true, Bool.false_eq_true, ite_false, eStateM_bind_assoc]
+    rw [eStateM_bind_ok (by rw [refValHooksV2_toOp, h_toOpF])]; rfl
+  dsimp only [List.forIn_nil, pure, Pure.pure]
+  rw [eStateM_bind_pure, eStateM_bind_pure]
+  rw [eStateM_bind_ok h_inh]
+  dsimp only [refResetPaddingMirror, bind, Bind.bind, EStateM.bind, pure, Pure.pure, EStateM.pure]
+  rw [show (refValHooksV2 c1Rp.types).debugAssertions = false from rfl]
+  simp only [Bool.false_eq_true, ite_false, ite_true]
+  dsimp only [EStateM.pure, EStateM.bind]
+  rw [show (refValHooksV2 c1Rp.types).projection.place =
+    (refBasePlaceProjectionHooksV2 c1Rp.types).place from rfl, h_fa]
+  dsimp only
+  rw [h_saa]
+  dsimp only [Option.getD]
+  rw [show (c1Mp aid).ptr.offset = Miri.ABI.Size.ZERO from rfl, h_size]
+  rfl
 
 /-- Locals before step 0. -/
 noncomputable abbrev c1gL0 := c1Locals c1Two c1U c1U c1U c1U c1U
@@ -2521,15 +2445,18 @@ theorem c1b_copy0 :
     change (match targetUIntBytesMirror refRuntimeLayoutV2.base (Size.ofBytes 8)
         (BitVec.ofNat 128 3) with | .ok _ => _ | .error _ => _) = _
     rw [targetUIntBytesMirror_le8_v2]; rfl
-  have h_wr0 := PlaceMachine.writeMemory_of_result cfg (fun _ => true)
-    (c1Slice 2 3) ⟨c1Mp alloc5IdV2, c1Sl⟩ (c1bSm 0 c1U c1Two c1bA0) m2
-    (some ⟨alloc5IdV2, allocRange Size.ZERO (Size.ofBytes 16), c1bA2⟩) rfl
-    (writeImmediate_pair_of_access m0 m1 m2 hk
-      ⟨c1Mp alloc5IdV2, localMemoryLayout c1Sl⟩ refRuntimeLayoutV2 none
-      cfg.globalHooks (PlaceMachine.accessHooks cfg) cfg.dynamicLayout
-      (c1PtrSc 2) (c1Usize 3) _ _ (Size.ofBytes 8) alloc5IdV2 c1bA0 c1bA1 c1bA2
-      rfl rfl rfl trivial rfl (by decide) (by decide) (by decide) h_gpl
-      h_w0 (c1bMem_setLive_a5 c1bA0 c1bA1) h_w1 (c1bMem_setLive_a5 c1bA1 c1bA2))
+  have h_wr0 : c1gPlace.writeMemoryNoValidate 0 (c1Slice 2 3)
+      ⟨c1Mp alloc5IdV2, c1Sl⟩ (c1bSm 0 c1U c1Two c1bA0) =
+      .ok () (c1bSm 0 c1U c1Two c1bA2) :=
+    PlaceMachine.writeMemory_of_result cfg (fun _ => true)
+      (c1Slice 2 3) ⟨c1Mp alloc5IdV2, c1Sl⟩ (c1bSm 0 c1U c1Two c1bA0) m2
+      (some ⟨alloc5IdV2, allocRange Size.ZERO (Size.ofBytes 16), c1bA2⟩) rfl
+      (writeImmediate_pair_of_access m0 m1 m2 hk
+        ⟨c1Mp alloc5IdV2, localMemoryLayout c1Sl⟩ refRuntimeLayoutV2 none
+        cfg.globalHooks (PlaceMachine.accessHooks cfg) cfg.dynamicLayout
+        (c1PtrSc 2) (c1Usize 3) _ _ (Size.ofBytes 8) alloc5IdV2 c1bA0 c1bA1 c1bA2
+        rfl rfl rfl trivial rfl (by decide) (by decide) (by decide) h_gpl
+        h_w0 (c1bMem_setLive_a5 c1bA0 c1bA1) h_w1 (c1bMem_setLive_a5 c1bA1 c1bA2))
   change EStateM.bind (EStateM.bind (EStateM.bind
     ((ExecutionMachine.projectionHooks
       (refExecCfgV2 c1Rp)).place.allocateStack 0 c1Tup) _) _) _ c1bSa = _
@@ -2566,16 +2493,19 @@ theorem c1b_copy1 :
     change (match targetUIntBytesMirror refRuntimeLayoutV2.base (Size.ofBytes 8)
         (BitVec.ofNat 128 2) with | .ok _ => _ | .error _ => _) = _
     rw [targetUIntBytesMirror_le8_v2]; rfl
-  exact PlaceMachine.writeMemory_of_result cfg (fun _ => true)
-    (.scalar (c1Usize 2)) ⟨c1bMp16' alloc5IdV2, c1Us⟩
-    (c1bSm 0 c1U c1U c1bA2) m3
-    (some ⟨alloc5IdV2, allocRange (Size.ofBytes 16) (Size.ofBytes 8), c1bA3⟩)
-    rfl
-    (writeImmediate_scalar_u64_at_poly m2 m3 hk (c1bMp16' alloc5IdV2)
-      (some c1Us.ty) false _ 2 none cfg.globalHooks
-      (PlaceMachine.accessHooks cfg) cfg.dynamicLayout (fun _ => true)
-      ⟨alloc5IdV2, allocRange (Size.ofBytes 16) (Size.ofBytes 8), c1bA2⟩
-      _ c1bA3 h_gpl rfl h_w2 (c1bMem_setLive_a5 c1bA2 c1bA3))
+  have h_wr : c1gPlace.writeMemoryNoValidate 0 (.scalar (c1Usize 2))
+      ⟨c1bMp16' alloc5IdV2, c1Us⟩ (c1bSm 0 c1U c1U c1bA2) = .ok () c1bS0 :=
+    PlaceMachine.writeMemory_of_result cfg (fun _ => true)
+      (.scalar (c1Usize 2)) ⟨c1bMp16' alloc5IdV2, c1Us⟩
+      (c1bSm 0 c1U c1U c1bA2) m3
+      (some ⟨alloc5IdV2, allocRange (Size.ofBytes 16) (Size.ofBytes 8), c1bA3⟩)
+      rfl
+      (writeImmediate_scalar_u64_at_poly m2 m3 hk (c1bMp16' alloc5IdV2)
+        (some c1Us.ty) false _ 2 none cfg.globalHooks
+        (PlaceMachine.accessHooks cfg) cfg.dynamicLayout (fun _ => true)
+        ⟨alloc5IdV2, allocRange (Size.ofBytes 16) (Size.ofBytes 8), c1bA2⟩
+        _ c1bA3 h_gpl rfl h_w2 (c1bMem_setLive_a5 c1bA2 c1bA3))
+  exact h_wr
 
 /-- Validity `resolvePointer` bridge via `refResolvePointerPure`. -/
 theorem c1b_val_rp (mem : RefMiriMem)
@@ -2745,7 +2675,8 @@ theorem c1b_val_reset0_abs (st : RefMiriState) (mem : RefMiriMem)
     st.machine id Size.ZERO mp.ptr (.concrete BorTag.one)
     c1bValAcc.globalHooks c1bValAcc.accessHooks rfl h_find h_mut rfl (by decide)
     h_cb h_rp
-  have ht := getPlaceAllocMut_sized_of_access_v2' mem mem ⟨st.machine, none⟩
+  have ht := getPlaceAllocMut_sized_of_access_v2' mem mem
+    (⟨st.machine, none⟩ : PlaceMachine.AccessState Unit RefUser)
     ⟨mp, lay⟩ true none c1bValAcc.globalHooks c1bValAcc.accessHooks
     c1bValAcc.dynamicLayout ⟨id, allocRange Size.ZERO (Size.ofBytes 16), a⟩
     rfl rfl h_ga_t
@@ -2846,7 +2777,8 @@ private theorem c1b_val_ri_step (st : RefMiriState) (mem : RefMiriMem)
       h_find h_sz h_nz h_cb (c1b_val_rp mem st.machine mp.ptr ss id off h_rp)
   rw [← h_sz_eq] at h_ga
   have h_gpl := getPlaceAlloc_sized_of_access_v2' st.machine.memory
-    st.machine.memory ⟨st.machine, none⟩ ⟨mp, layOp⟩ true none
+    st.machine.memory (⟨st.machine, none⟩ : PlaceMachine.AccessState Unit RefUser)
+    ⟨mp, layOp⟩ true none
     c1bValAcc.globalHooks c1bValAcc.accessHooks c1bValAcc.dynamicLayout _
     h_us h_aln h_ga
   rw [h_sz_eq] at h_gpl
@@ -3050,9 +2982,11 @@ theorem c1b_visit_slice_field (st : RefMiriState) (mem : RefMiriMem)
   rw [ValidityVisitor.visit.eq_2]
   refine eStateM_apply_bind _ _ (.reference false) st st
     (by rw [hs.h_flay0]; rfl) ?_
-  dsimp only [bind, Bind.bind, pure, Pure.pure]
-  change EStateM.bind (EStateM.bind (EStateM.bind
-    ((refValHooksV2 c1Rp.types).readImmediate 0 f0 .reference) _) _) _ st = _
+  -- The reference check returns a session. Split off the rest of `visit`
+  -- here, so that the steps below do not normalize it.
+  refine eStateM_apply_bind _ _ (some _) st st ?_ rfl
+  change EStateM.bind (EStateM.bind
+    ((refValHooksV2 c1Rp.types).readImmediate 0 f0 .reference) _) _ st = _
   simp only [eStateM_bind_assoc]
   rw [eStateM_bind_ok (c1b_val_ri_sl st mem m id place f0 f1 hs)]
   dsimp only [sess]
@@ -3122,20 +3056,18 @@ theorem c1b_visit_u64_field (st : RefMiriState) (mem : RefMiriMem)
   intro sess
   rw [ValidityVisitor.visit.eq_2]
   refine eStateM_apply_bind _ _ .integer st st (by rw [hs.h_flay1]; rfl) ?_
-  dsimp only [bind, Bind.bind, pure, Pure.pure]
-  change EStateM.bind (EStateM.bind
-    ((refValHooksV2 c1Rp.types).readImmediate 0 f1 .integer) _) _ st = _
-  simp only [eStateM_bind_assoc]
+  refine eStateM_apply_bind _ _ (some _) st st ?_ rfl
+  change EStateM.bind
+    ((refValHooksV2 c1Rp.types).readImmediate 0 f1 .integer) _ st = _
   rw [eStateM_bind_ok (c1b_val_ri_u64 st mem m id place f0 f1 hs)]
   dsimp only [bind, Bind.bind, pure, Pure.pure]
-  simp only [eStateM_bind_assoc]
   refine eStateM_apply_bind _ _ (c1Usize 2) st st ?_ ?_
   · rfl
   · rw [show (ValidityVisitor.TypeKind.integer == .boolean) = false from rfl,
       show (ValidityVisitor.TypeKind.integer == .character) = false from rfl]
     simp only [Bool.false_eq_true, ite_false]
     dsimp only [sess]
-    simp only [ite_true, eStateM_bind_assoc]
+    simp only [ite_true]
     rw [eStateM_bind_ok hs.h_clr1]
     refine eStateM_apply_bind _ _ { sess with dataBytes := some c1bRange024 }
       st st ?_ ?_
@@ -3311,7 +3243,7 @@ private theorem c1b_clearProv1 (st : RefMiriState) (m : InitMaskBlocks)
     (c1bMp16' id).ptr (.concrete BorTag.one) cfg.globalHooks
     (PlaceMachine.accessHooks cfg) rfl h_find rfl rfl (by decide) rfl rfl
   have h_gpl := getPlaceAllocMut_sized_of_access_v2' st.machine.memory
-    st.machine.memory ⟨st.machine, none⟩
+    st.machine.memory (⟨st.machine, none⟩ : PlaceMachine.AccessState Unit RefUser)
     ⟨c1bMp16' id, localMemoryLayout c1Us⟩ true none
     cfg.globalHooks (PlaceMachine.accessHooks cfg) cfg.dynamicLayout
     ⟨id, rng, c1bA3m m⟩ rfl rfl h_ga
@@ -3949,35 +3881,40 @@ theorem c1b_cleanup :
   let deadD1 := deadD0.insert alloc3IdV2 ⟨Size.ofBytes 8, Align.EIGHT⟩
   let stD0 := mkD (c1bMem liveD0 deadD0)
   let stD1 := mkD (c1bMem liveD1 deadD1)
+  -- Stated for arbitrary `live` and `dead`: instantiating `c1b_deallocStack`
+  -- directly at the concrete maps is slow to check.
+  have h_dealloc : ∀ (live : RefLiveMap) (dead : RefDeadMap)
+      (aid : Miri.Memory.AllocId) (alc : RefMiriAlloc),
+      live[aid]? = some ⟨.stack, alc⟩ → dead.contains aid = false →
+      alc.mutability = .Mut →
+      refDeallocateStackV2 (c1Mp aid).ptr (mkD (c1bMem live dead)) =
+        .ok () (mkD (c1bMem (live.erase aid)
+          (dead.insert aid ⟨alc.byteSize, alc.align⟩))) :=
+    fun live dead aid alc => c1b_deallocStack aid alc (mkD (c1bMem live dead))
   have h_d0 : refDeallocateStackV2 (c1Mp alloc5IdV2).ptr c1bStE' =
       .ok () stD0 :=
-    c1b_deallocStack alloc5IdV2 c1bA3 c1bStE' c1bLiveRetB_find_a5
-      (by
-        dsimp only [c1bStE', c1bStE, c1bMem, c1bDead0, Miri.Memory.MemoryState.empty]
-        exact Std.ExtTreeMap.contains_empty) rfl
-  have h_f3_d0 : stD0.machine.memory.live[alloc3IdV2]? = some c1Loc8 := by
-    dsimp only [stD0, mkD, c1bMem, c1Mem, MemoryState.setIssuedIds, liveD0]
+    h_dealloc c1bLiveRetB c1bDead0 alloc5IdV2 c1bA3 c1bLiveRetB_find_a5
+      Std.ExtTreeMap.contains_empty rfl
+  have h_f3_d0 : liveD0[alloc3IdV2]? = some c1Loc8 := by
     have h53 : compare alloc5IdV2 alloc3IdV2 ≠ Ordering.eq := by decide
     rw [Std.ExtTreeMap.getElem?_erase, ite_not_eq_false _ _ h53]
     exact c1bLiveRetB_find_a3
-  have h_nd3_d0 : stD0.machine.memory.dead.contains alloc3IdV2 = false := by
-    dsimp only [stD0, mkD, c1bMem, deadD0, c1bDead0, Miri.Memory.MemoryState.empty]
+  have h_nd3_d0 : deadD0.contains alloc3IdV2 = false := by
     rw [Std.ExtTreeMap.contains_insert,
       show (compare alloc5IdV2 alloc3IdV2 == Ordering.eq) = false from by decide,
       Bool.false_or]
     exact Std.ExtTreeMap.contains_empty
   have h_d1 : refDeallocateStackV2 (c1Mp alloc3IdV2).ptr stD0 =
       .ok () stD1 :=
-    c1b_deallocStack alloc3IdV2 (c1A8.withExtra (c1Tree 8)) stD0 h_f3_d0 h_nd3_d0 rfl
-  have h_f4_d1 : stD1.machine.memory.live[alloc4IdV2]? = some c1Loc8 := by
-    dsimp only [stD1, mkD, c1bMem, c1Mem, MemoryState.setIssuedIds, liveD1, liveD0]
+    h_dealloc liveD0 deadD0 alloc3IdV2 (c1A8.withExtra (c1Tree 8)) h_f3_d0
+      h_nd3_d0 rfl
+  have h_f4_d1 : liveD1[alloc4IdV2]? = some c1Loc8 := by
     have h34 : compare alloc3IdV2 alloc4IdV2 ≠ Ordering.eq := by decide
     have h54 : compare alloc5IdV2 alloc4IdV2 ≠ Ordering.eq := by decide
     rw [Std.ExtTreeMap.getElem?_erase, ite_not_eq_false _ _ h34,
       Std.ExtTreeMap.getElem?_erase, ite_not_eq_false _ _ h54]
     exact c1bLiveRetB_find_a4
-  have h_nd4_d1 : stD1.machine.memory.dead.contains alloc4IdV2 = false := by
-    dsimp only [stD1, mkD, c1bMem, deadD1, deadD0, c1bDead0, Miri.Memory.MemoryState.empty]
+  have h_nd4_d1 : deadD1.contains alloc4IdV2 = false := by
     rw [Std.ExtTreeMap.contains_insert,
       show (compare alloc3IdV2 alloc4IdV2 == Ordering.eq) = false from by decide,
       Bool.false_or, Std.ExtTreeMap.contains_insert,
@@ -3986,7 +3923,8 @@ theorem c1b_cleanup :
     exact Std.ExtTreeMap.contains_empty
   have h_d2 : refDeallocateStackV2 (c1Mp alloc4IdV2).ptr stD1 =
       .ok () c1bSend :=
-    c1b_deallocStack alloc4IdV2 (c1A8.withExtra (c1Tree 8)) stD1 h_f4_d1 h_nd4_d1 rfl
+    h_dealloc liveD1 deadD1 alloc4IdV2 (c1A8.withExtra (c1Tree 8)) h_f4_d1
+      h_nd4_d1 rfl
   dsimp only [CallMachine.cleanup, bind, Bind.bind, EStateM.bind,
     pure, Pure.pure, EStateM.pure]
   rw [show (c1Frame 3 1 (c1bLocals (c1M alloc5IdV2) c1U c1U)).returnContinuation
@@ -4000,8 +3938,15 @@ theorem c1b_cleanup :
       from rfl,
     show (refStorageHooksV2 c1Rp.types).deallocateStack =
       refDeallocateStackV2 from rfl]
-  simp only [List.forIn_cons, List.forIn_nil, bind, Bind.bind, EStateM.bind,
-    pure, Pure.pure, EStateM.pure, h_d0, h_d1, h_d2]; rfl
+  change EStateM.bind (EStateM.bind (EStateM.bind
+    (refDeallocateStackV2 (c1Mp alloc5IdV2).ptr) _) _) _ c1bStE' = _
+  rw [eStateM_bind3_ok h_d0]
+  change EStateM.bind (EStateM.bind (EStateM.bind
+    (refDeallocateStackV2 (c1Mp alloc3IdV2).ptr) _) _) _ stD0 = _
+  rw [eStateM_bind3_ok h_d1]
+  change EStateM.bind (EStateM.bind (EStateM.bind
+    (refDeallocateStackV2 (c1Mp alloc4IdV2).ptr) _) _) _ stD1 = _
+  rw [eStateM_bind3_ok h_d2]; rfl
 
 /-- Step 6 (`(bb3, 1)`): `Return` copies the tuple to `retPlace` and frees
 local stack buffers `_0`, `_4`, and `_6`, ending with `c1bSend`. -/

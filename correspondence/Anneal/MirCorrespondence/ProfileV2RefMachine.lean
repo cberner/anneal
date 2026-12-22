@@ -3193,6 +3193,88 @@ mutual
       rfl
 end
 
+/-- A check of one live row ignores the memory or is a function of that row. -/
+private theorem refLiveRowCheck_shape (aid? : Option Trusted.MirAst.AllocId)
+    (c : Bool) (k : FaultKind) (x : Except FaultKind Unit)
+    (f : Miri.Memory.LocalAllocation Miri.Memory.Provenance
+      Miri.TreeBorrows.BorrowTree Unit → Except FaultKind Unit)
+    (hasId : Trusted.MirAst.AllocId → Bool)
+    (g : RefMiriMem → Except FaultKind Unit)
+    (h_g : ∀ m, g m =
+      if c then .error k
+      else match aid? with
+        | none => x
+        | some aid => match refExactAllocIdV2 aid with
+          | none => .error .undefined
+          | some mid => match m.live[mid]? with
+            | none => .error .undefined
+            | some la => f la)
+    (h_id : ∀ aid id, aid? = some aid → hasId id = Nat.beq aid id) :
+    (∃ r, ∀ m, g m = r) ∨
+    ∃ aid mid, ∃ f' : Miri.Memory.LocalAllocation Miri.Memory.Provenance
+        Miri.TreeBorrows.BorrowTree Unit → Except FaultKind Unit,
+      (∀ id, hasId id = Nat.beq aid id) ∧
+      refExactAllocIdV2 aid = some mid ∧
+      ∀ m, g m = match m.live[mid]? with
+        | none => .error .undefined
+        | some la => f' la := by
+  cases c with
+  | true => exact .inl ⟨.error k, h_g⟩
+  | false =>
+    cases aid? with
+    | none => exact .inl ⟨x, h_g⟩
+    | some aid =>
+      cases h_ex : refExactAllocIdV2 aid with
+      | none =>
+        refine .inl ⟨.error .undefined, fun m => ?_⟩
+        rw [h_g m]
+        simp only [Bool.false_eq_true, ite_false, h_ex]
+      | some mid =>
+        refine .inr ⟨aid, mid, f, fun id => h_id aid id rfl, h_ex, fun m => ?_⟩
+        rw [h_g m]
+        simp only [Bool.false_eq_true, ite_false, h_ex]
+
+/-- `refLiveRowCheck_shape` for `refValidateRefInMiriV2`. -/
+private theorem refValidateRefInMiriV2_shape
+    (reqMut : Trusted.MirAst.Mutability) (pointee : MirTy)
+    (v : Trusted.MirSemantics.Val) :
+    (∃ r, ∀ m, refValidateRefInMiriV2 m reqMut pointee v = r) ∨
+    ∃ aid mid, ∃ f : Miri.Memory.LocalAllocation Miri.Memory.Provenance
+        Miri.TreeBorrows.BorrowTree Unit → Except FaultKind Unit,
+      (∀ id, refValHasAllocIdV2 id v = Nat.beq aid id) ∧
+      refExactAllocIdV2 aid = some mid ∧
+      ∀ m, refValidateRefInMiriV2 m reqMut pointee v =
+        match m.live[mid]? with
+        | none => .error .undefined
+        | some la => f la := by
+  have h_sl : (∃ elem, pointee = .slice elem) ∨
+      ∀ elem, pointee = .slice elem → False := by
+    cases pointee with
+    | slice elem => exact .inl ⟨elem, rfl⟩
+    | _ => exact .inr (fun _ h => nomatch h)
+  cases h_sl with
+  | inl h =>
+    let ⟨elem, h_elem⟩ := h
+    subst h_elem
+    cases elem with
+    | int w s =>
+      cases v with
+      | slicePtr pv len =>
+        exact refLiveRowCheck_shape pv.allocId _ _ _ _ _ _ (fun _ => rfl)
+          (fun _ _ h => by dsimp only [refValHasAllocIdV2]; rw [h])
+      | _ => exact .inl ⟨_, fun _ => rfl⟩
+    | _ => exact .inl ⟨_, fun _ => rfl⟩
+  | inr h_p =>
+    -- The equations cover every other pointee at once, without splitting it.
+    cases v with
+    | ptr pv =>
+      exact refLiveRowCheck_shape pv.allocId _ _ _ _ _ _
+        (fun m => refValidateRefInMiriV2.eq_3 m reqMut pointee pv h_p)
+        (fun _ _ h => by dsimp only [refValHasAllocIdV2]; rw [h])
+    | _ =>
+      exact .inl ⟨_, fun m => refValidateRefInMiriV2.eq_4 m reqMut pointee _
+        h_p (fun _ h => nomatch h) (fun _ _ _ _ h _ => h_p _ h)⟩
+
 private theorem refValidateRefInMiriV2_push_spec (mBefore mAfter : RefMiriMem)
     (row : Miri.Memory.AllocId × Miri.Memory.LocalAllocation
       Miri.Memory.Provenance Miri.TreeBorrows.BorrowTree Unit)
@@ -3233,128 +3315,45 @@ private theorem refValidateRefInMiriV2_push_spec (mBefore mAfter : RefMiriMem)
       cases h_ne
     rw [h_live]
     simp [Std.ExtTreeMap.getElem?_insert, h_ne_id]
-  cases v with
-  | slicePtr pv len =>
-    cases pointee with
-    | slice elem =>
-      cases elem with
-      | int w s =>
-        dsimp only [refValidateRefInMiriV2]
-        refine ⟨fun h_fr => ?_, fun h_fresh h_ok => ?_⟩
-        · cases !Nat.blt (len.toNat *
-              (refScalarLayoutDataV2 w false).size.bytes.toNat)
-              (Nat.pow 2 63) with
-          | true => rfl
-          | false =>
-            simp only [Bool.false_eq_true, ite_false]
-            cases h_aid : pv.allocId with
-            | none => rfl
-            | some aid =>
-              dsimp only
-              cases h_ex : refExactAllocIdV2 aid with
-              | none => rfl
-              | some mid =>
-                dsimp only [refValHasAllocIdV2] at h_fr
-                rw [h_aid] at h_fr
-                dsimp only at h_fr
-                dsimp only
-                rw [h_live_ne aid mid h_fr h_ex]
-        · cases h_sz : !Nat.blt (len.toNat *
-              (refScalarLayoutDataV2 w false).size.bytes.toNat)
-              (Nat.pow 2 63) with
-          | true =>
-            rw [h_sz] at h_ok; simp only [ite_true] at h_ok; cases h_ok
-          | false =>
-            rw [h_sz] at h_ok
-            simp only [Bool.false_eq_true, ite_false] at h_ok
-            simp only [Bool.false_eq_true, ite_false]
-            cases h_aid : pv.allocId with
-            | none =>
-              rw [h_aid] at h_ok; dsimp only at h_ok; dsimp only; exact h_ok
-            | some aid =>
-              rw [h_aid] at h_ok; dsimp only at h_ok; dsimp only
-              cases h_ex : refExactAllocIdV2 aid with
-              | none =>
-                rw [h_ex] at h_ok; dsimp only at h_ok; cases h_ok
-              | some mid =>
-                rw [h_ex] at h_ok; dsimp only at h_ok; dsimp only
-                cases h_f : mBefore.live[mid]? with
-                | none =>
-                  rw [h_f] at h_ok; dsimp only at h_ok; cases h_ok
-                | some _ =>
-                  rw [h_f] at h_ok; dsimp only at h_ok
-                  rw [h_live_mono h_fresh mid h_f]; exact h_ok
-      | _ => exact ⟨fun _ => rfl, fun _ => id⟩
-    | _ => exact ⟨fun _ => rfl, fun _ => id⟩
-  | ptr pv =>
-    cases pointee with
-    | slice elem => cases elem <;> exact ⟨fun _ => rfl, fun _ => id⟩
-    | _ =>
-      dsimp only [refValidateRefInMiriV2]
-      refine ⟨fun h_fr => ?_, fun h_fresh h_ok => ?_⟩
-      · cases !refIsSupportedPointeeTyV2 _ || !refTyLayoutFitsU64V2 _ with
-        | true => rfl
-        | false =>
-          simp only [Bool.false_eq_true, ite_false]
-          cases h_aid : pv.allocId with
-          | none => rfl
-          | some aid =>
-            dsimp only
-            cases h_ex : refExactAllocIdV2 aid with
-            | none => rfl
-            | some mid =>
-              dsimp only [refValHasAllocIdV2] at h_fr
-              rw [h_aid] at h_fr
-              dsimp only at h_fr
-              dsimp only
-              rw [h_live_ne aid mid h_fr h_ex]
-      · cases h_sup : (!refIsSupportedPointeeTyV2 _ ||
-            !refTyLayoutFitsU64V2 _) with
-        | true =>
-          rw [h_sup] at h_ok; simp only [ite_true] at h_ok; cases h_ok
-        | false =>
-          rw [h_sup] at h_ok
-          simp only [Bool.false_eq_true, ite_false] at h_ok
-          simp only [Bool.false_eq_true, ite_false]
-          cases h_aid : pv.allocId with
-          | none =>
-            rw [h_aid] at h_ok; dsimp only at h_ok; dsimp only; exact h_ok
-          | some aid =>
-            rw [h_aid] at h_ok; dsimp only at h_ok; dsimp only
-            cases h_ex : refExactAllocIdV2 aid with
-            | none =>
-              rw [h_ex] at h_ok; dsimp only at h_ok; cases h_ok
-            | some mid =>
-              rw [h_ex] at h_ok; dsimp only at h_ok; dsimp only
-              cases h_f : mBefore.live[mid]? with
-              | none =>
-                rw [h_f] at h_ok; dsimp only at h_ok; cases h_ok
-              | some _ =>
-                rw [h_f] at h_ok; dsimp only at h_ok
-                rw [h_live_mono h_fresh mid h_f]; exact h_ok
-  | scalar _ | dynMeta _ | bool _ | char _ | ordering _ | unit
-  | enumVal _ _ | tuple _
-  | array _ | range _ _ | rangeTo _ | rangeFrom _ | optionVal _
-  | vec _ _ _ | boxPtr _ _ | bytes _ | adtVal _ _ | dynPtr _ _ =>
-    cases pointee with
-    | slice elem => cases elem <;> exact ⟨fun _ => rfl, fun _ => id⟩
-    | _ => exact ⟨fun _ => rfl, fun _ => id⟩
+  cases refValidateRefInMiriV2_shape reqMut pointee v with
+  | inl h =>
+    let ⟨r, h_r⟩ := h
+    rw [h_r mAfter, h_r mBefore]
+    exact ⟨fun _ => rfl, fun _ => id⟩
+  | inr h =>
+    let ⟨aid, mid, f, h_id, h_ex, h_f⟩ := h
+    rw [h_f mAfter, h_f mBefore]
+    refine ⟨fun h_fr => ?_, fun h_fresh h_ok => ?_⟩
+    · rw [h_id] at h_fr
+      rw [h_live_ne aid mid h_fr h_ex]
+    · cases h_find : mBefore.live[mid]? with
+      | none => rw [h_find] at h_ok; cases h_ok
+      | some _ =>
+        rw [h_find] at h_ok
+        rw [h_live_mono h_fresh mid h_find]
+        exact h_ok
 
 private theorem refRefsValidInMiriV2_rangeTo_indep
     (m1 m2 : RefMiriMem) (pt : MirTy) (v : Trusted.MirSemantics.Val) :
     refRefsValidInMiriV2 m1 (.rangeTo pt) v =
       refRefsValidInMiriV2 m2 (.rangeTo pt) v := by
   cases pt with
-  | int w s => cases w <;> cases s <;> cases v <;> rfl
-  | _ => cases v <;> rfl
+  | int w s =>
+    cases w with
+    | isize => cases s <;> cases v <;> rfl
+    | _ => unfold refRefsValidInMiriV2; rfl
+  | _ => unfold refRefsValidInMiriV2; rfl
 
 private theorem refRefsValidInMiriV2_rangeFrom_indep
     (m1 m2 : RefMiriMem) (pt : MirTy) (v : Trusted.MirSemantics.Val) :
     refRefsValidInMiriV2 m1 (.rangeFrom pt) v =
       refRefsValidInMiriV2 m2 (.rangeFrom pt) v := by
   cases pt with
-  | int w s => cases w <;> cases s <;> cases v <;> rfl
-  | _ => cases v <;> rfl
+  | int w s =>
+    cases w with
+    | isize => cases s <;> cases v <;> rfl
+    | _ => unfold refRefsValidInMiriV2; rfl
+  | _ => unfold refRefsValidInMiriV2; rfl
 
 mutual
   /-- Fresh-allocation insert framing and monotonicity for
@@ -3435,7 +3434,8 @@ mutual
     | .union_ _ _, v
     | .unsafeCell _, v
     | .atomic _, v => by
-      cases v <;> exact ⟨fun _ => rfl, fun _ => id⟩
+      unfold refRefsValidInMiriV2
+      exact ⟨fun _ => rfl, fun _ => id⟩
 
   /-- Fresh-allocation insert framing and monotonicity for
   `refRefsValidInMiriListV2`. -/

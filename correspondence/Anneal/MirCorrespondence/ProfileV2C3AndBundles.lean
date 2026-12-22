@@ -926,8 +926,12 @@ private theorem abort_init_and_step0 (msg : AssertKind) (oc : Bool) :
   have h_read7 :
       abortA2PostExtra.readScalar refRuntimeLayoutV2.base rng false =
         .ok (.fromScalarInt (miriScalar .i8 (BitVec.ofNat 128 7))) :=
-    (Miri.Memory.Allocation.readScalar_int_of_bytes _ refRuntimeLayoutV2.base
-      _ (Array.mk [7]) rfl rfl (by decide) (Or.inr rfl)).trans rfl
+    -- The range is written out because `rfl` is slow to evaluate it through
+    -- the local `rng`.
+    (Miri.Memory.Allocation.readScalar_int_of_bytes abortA2PostExtra
+      refRuntimeLayoutV2.base
+      (Miri.Memory.allocRange Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 1))
+      (Array.mk [7]) rfl rfl (by decide) (Or.inr rfl)).trans rfl
   have h_find2 :
       (abortMem (abortLive2 rawRet)).live[alloc2IdV2]? =
         some ⟨.machine (), abortA2PostExtra⟩ := by
@@ -1645,7 +1649,10 @@ private theorem assign_deref_u8_const_absent_ub_v2 (rp : RefProg)
         ⟨st.machine.memory, ⟨st.machine, none⟩, none,
           .error (.rawAccess (.globalAccess (.notFound dstId)))⟩ := by
     refine getPtrAllocMut_raw_err_v2 (Miri.ABI.Size.ofBytes 1) 1
-      st.machine.memory ⟨st.machine, none⟩ dstMp.ptr none
+      st.machine.memory
+      (⟨st.machine, none⟩ :
+        Miri.Interpreter.PlaceMachine.AccessState Unit RefUser)
+      dstMp.ptr none
       (refAccessConfigV2 rp.types).globalHooks
       (Miri.Interpreter.PlaceMachine.accessHooks
         (refAccessConfigV2 rp.types))
@@ -1928,6 +1935,20 @@ private theorem mulWithOverflow_isize_1_1_v2 :
         (bvOfInt 128 (bvOfInt 128 1).toInt)) != (bvOfInt 128 1).toInt)) =
       false from by decide]
 
+/-- One `refCoreExecV2` step that ends in undefined behavior yields `onUb`. -/
+private theorem refCoreExecV2_ub_v2 {rp : RefProg} {rt : MirTy}
+    {rpl : Miri.Interpreter.MPlaceTy Miri.Memory.Provenance}
+    {onRet : TerminalOut → Prop} {onUb onBlk : Prop} {n : Nat}
+    {m m' : RefMiriState} {msg : String}
+    (h_step : Miri.Interpreter.ExecutionMachine.step (refExecutionConfigV2 rp)
+      refLimitsV2 0 m = (m', .error (.undefinedBehavior msg))) :
+    refCoreExecV2 rp rt rpl onRet onUb onBlk (n + 1) m = onUb := by
+  change (match evalRefCoreV2 rp rt rpl m with
+    | .running m' => refCoreExecV2 rp rt rpl onRet onUb onBlk n m'
+    | .returned out => onRet out | .ub => onUb | .blocked => onBlk) = _
+  dsimp only [evalRefCoreV2]
+  rw [h_step]
+
 /-- Regression witness covering entry caller-only reference validation and full
 provenance-freshness isolation (`CallerMemory` allocation ids, `CallerMemory`
 byte provenances across live and dead allocations, and argument pointer
@@ -2186,7 +2207,13 @@ theorem profileV2_entry_ref_and_provenance_isolation :
       (∃ ms : Nat,
         RefReachesOutcomeV2 (encodeProg progRawWrite1) qRaw1 ms .ub) ∧
       ¬ RefWellFormedV2 (encodeProg progRawWrite1) qRaw1 := by
-    let rp := encodeProg progRawWrite1
+    -- `rp` is the encoded program with its type table written out, so that the
+    -- `rfl` steps below do not collect the table again each time.
+    let tys : List MirTy := [u8Ty, .rawPtr .mut u8Ty]
+    let rp : RefProg := { encodeProg progRawWrite1 with
+      types := tys
+      bodies := progRawWrite1.bodies.map (encodeBody tys) }
+    rw [show encodeProg progRawWrite1 = rp from rfl]
     let rbody := @GetElem.getElem _ Nat _ _ _ rp.bodies 0 (by decide)
     let u8Lay := refLocalLayoutForTyV2 rp.types u8Ty
     let ptrLay := refLocalLayoutForTyV2 rp.types (.rawPtr .mut u8Ty)
@@ -2295,17 +2322,8 @@ theorem profileV2_entry_ref_and_provenance_isolation :
       rw [show (!Nat.beq (UInt64.ofNat (1 + 2)).toNat (1 + 2)) = false from rfl]
       simp only [Bool.false_eq_true, ite_false]
       rfl
-    have h_exec : refCoreExecV2 rp u8Ty retPlace (fun _ => False) True False 1
-        m0 := by
-      dsimp only [refCoreExecV2]
-      change (match evalRefCoreV2 rp u8Ty retPlace m0 with
-        | .running miri' => refCoreExecV2 rp u8Ty retPlace (fun _ => False)
-            True False 0 miri'
-        | .returned _ => False | .ub => True | .blocked => False)
-      dsimp only [evalRefCoreV2]
-      rw [h_s]
-      exact True.intro
-    let ⟨h1, h2, _, _, _⟩ := ref_ub_of_coreExec h_init h_exec
+    let ⟨h1, h2, _, _, _⟩ := ref_ub_of_coreExec (fuel := 1) h_init (by
+      rw [refCoreExecV2_ub_v2 h_s]; exact True.intro)
     exact ⟨h1, h2⟩
   have h_2b_ref :
       (∃ ms : Nat,
@@ -2313,7 +2331,11 @@ theorem profileV2_entry_ref_and_provenance_isolation :
       ¬ RefWellFormedV2 (encodeProg progRawOff1) qRaw1 ∧
       (∀ out : TerminalOut,
         ¬ RefBehaviorV2 (encodeProg progRawOff1) qRaw1 out) := by
-    let rp := encodeProg progRawOff1
+    let tys : List MirTy := [u8Ty, .rawPtr .shared u8Ty, .int .isize true]
+    let rp : RefProg := { encodeProg progRawOff1 with
+      types := tys
+      bodies := progRawOff1.bodies.map (encodeBody tys) }
+    rw [show encodeProg progRawOff1 = rp from rfl]
     let rbody := @GetElem.getElem _ Nat _ _ _ rp.bodies 0 (by decide)
     let rawTy := MirTy.rawPtr .shared u8Ty
     let ptrLay := refLocalLayoutForTyV2 rp.types rawTy
@@ -2648,7 +2670,11 @@ theorem profileV2_entry_ref_and_provenance_isolation :
       (∃ ms : Nat,
         RefReachesOutcomeV2 (encodeProg progStackRaw) qRaw2 ms .ub) ∧
       ¬ RefWellFormedV2 (encodeProg progStackRaw) qRaw2 := by
-    let rp := encodeProg progStackRaw
+    let tys : List MirTy := [u8Ty, .rawPtr .mut u8Ty, .unit, .rawPtr .shared .unit]
+    let rp : RefProg := { encodeProg progStackRaw with
+      types := tys
+      bodies := progStackRaw.bodies.map (encodeBody tys) }
+    rw [show encodeProg progStackRaw = rp from rfl]
     let rbody := @GetElem.getElem _ Nat _ _ _ rp.bodies 0 (by decide)
     let u8Lay := refLocalLayoutForTyV2 rp.types u8Ty
     let ptrU8Lay := refLocalLayoutForTyV2 rp.types (.rawPtr .mut u8Ty)
@@ -2920,24 +2946,9 @@ theorem profileV2_entry_ref_and_provenance_isolation :
         alloc2IdV2 99 rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
         h_live2_none h_glob2_none
     let ⟨_, _, h_s1⟩ := h_step1_m
-    have h_exec : refCoreExecV2 rp u8Ty retPlace (fun _ => False) True False 2
-        m0 := by
-      dsimp only [refCoreExecV2]
-      change (match evalRefCoreV2 rp u8Ty retPlace m0 with
-        | .running miri' =>
-          match evalRefCoreV2 rp u8Ty retPlace miri' with
-          | .running miri'' =>
-            refCoreExecV2 rp u8Ty retPlace (fun _ => False) True False 0 miri''
-          | .returned _ => False | .ub => True | .blocked => False
-        | .returned _ => False | .ub => True | .blocked => False)
-      dsimp only [evalRefCoreV2]
-      rw [h_step0]
-      dsimp only
-      rw [show m1.stack.frames.isEmpty = false from rfl, ite_false_eq]
-      dsimp only [evalRefCoreV2]
-      rw [h_s1]
-      exact True.intro
-    let ⟨h1, h2, _, _, _⟩ := ref_ub_of_coreExec h_init h_exec
+    let ⟨h1, h2, _, _, _⟩ := ref_ub_of_coreExec (fuel := 2) h_init (by
+      rw [refCoreExecV2_running h_step0 rfl, refCoreExecV2_ub_v2 h_s1]
+      exact True.intro)
     exact ⟨h1, h2⟩
   have h_4_bytes :
       ∃ st : RefState,

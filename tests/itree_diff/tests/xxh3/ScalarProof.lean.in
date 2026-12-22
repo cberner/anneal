@@ -1,0 +1,112 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScalarLoop
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+
+namespace StripeProof.Scalar
+noncomputable section
+
+/-
+Finish checking the upper four lanes. Compose all eight iterations and
+connect the resulting stores to accumulateStripe.
+-/
+
+section Execution
+
+variable (u v : Bool) (cm : CallerMemory) (a x k : Stripe)
+
+theorem lane4 :
+    RunsToV2 (p u v) (head cm a x k 4) (head cm (updated a x k 4) x k 5) :=
+  round u v cm a x k 4
+
+theorem lane5 :
+    RunsToV2 (p u v) (head cm a x k 5) (head cm (updated a x k 5) x k 6) :=
+  round u v cm a x k 5
+
+theorem lane6 :
+    RunsToV2 (p u v) (head cm a x k 6) (head cm (updated a x k 6) x k 7) :=
+  round u v cm a x k 6
+
+theorem lane7 :
+    RunsToV2 (p u v) (head cm a x k 7) (head cm (updated a x k 7) x k 8) :=
+  round u v cm a x k 7
+
+abbrev released (a x k : Stripe) : MemoryState :=
+  { nextAllocId := 5, allocations :=
+      [buffer 1 a, buffer 2 x, buffer 3 k, {range 8 with live := false}] }
+
+-- The ninth poll returns None. Drop the iterator's stack allocation
+-- and check the entire caller-visible state on normal return.
+theorem finish (final : Stripe) :
+    RunsV2 (p u v) (fun t => t = .returned ⟨.unit, mem final x k⟩)
+      (head (mem a x k) final x k 8) := by
+  let cm := mem a x k
+  let noItem := top un d d d d cur unit (iv (.optionVal none)) d rp
+  refine runsToV2_runsV2 (s2 := st cm (live final x k 8) 7 0 noItem)
+    (advance_runs (n := 5) rfl) ?_
+  refine runsToV2_runsV2 (s2 := st cm (released final x k) 7 6 start)
+    (advance_runs (n := 6) rfl) ?_
+  exact runsV2_done (out := .returned ⟨.unit, mem final x k⟩) rfl rfl
+
+def walk (a x k : Stripe) :=
+  let a := updated a x k 0
+  let a := updated a x k 1
+  let a := updated a x k 2
+  let a := updated a x k 3
+  let a := updated a x k 4
+  let a := updated a x k 5
+  let a := updated a x k 6
+  updated a x k 7
+
+def pairs (p q r s : W × W) : Stripe :=
+  ⟨p.1, p.2, q.1, q.2, r.1, r.2, s.1, s.2⟩
+
+-- Iterations 2j and 2j + 1 touch the same pair in opposite order.
+-- Use the scalar pair theorem to match the stripe specification.
+theorem walk_eq : walk a x k = accumulateStripe a x k := by
+  change pairs
+    (scalarPair a.w0 a.w1 x.w0 x.w1 k.w0 k.w1)
+    (scalarPair a.w2 a.w3 x.w2 x.w3 k.w2 k.w3)
+    (scalarPair a.w4 a.w5 x.w4 x.w5 k.w4 k.w5)
+    (scalarPair a.w6 a.w7 x.w6 x.w7 k.w6 k.w7) = _
+  rw [scalarPair_eq, scalarPair_eq, scalarPair_eq, scalarPair_eq]
+  rfl
+
+theorem allLanes (cm : CallerMemory) :
+    RunsToV2 (p u v) (head cm a x k 0) (head cm (accumulateStripe a x k) x k 8) := by
+  rw [← walk_eq]
+  refine runsToV2_trans (lane0 u v cm a x k) ?_
+  refine runsToV2_trans (lane1 u v cm _ x k) ?_
+  refine runsToV2_trans (lane2 u v cm _ x k) ?_
+  refine runsToV2_trans (lane3 u v cm _ x k) ?_
+  refine runsToV2_trans (lane4 u v cm _ x k) ?_
+  refine runsToV2_trans (lane5 u v cm _ x k) ?_
+  refine runsToV2_trans (lane6 u v cm _ x k) ?_
+  exact lane7 u v cm _ x k
+
+end Execution
+
+end
+end StripeProof.Scalar
+
+namespace StripeProof
+open Scalar
+
+/-- For all accumulator, data and secret values in the three disjoint
+allocations of query, the captured scalar entry terminates without faults
+and returns exactly output. The two CPU feature flags are arbitrary. -/
+theorem scalar_exact (avx2 avx512f : Bool) (a x k : Stripe) :
+    ReturnsExactlyV2 (prog 29 avx2 avx512f) (query a x k) (output a x k) := by
+  let done := finish avx2 avx512f a x k (accumulateStripe a x k)
+  let ran := runsToV2_runsV2 (allLanes avx2 avx512f a x k (mem a x k)) done
+  let total := runsToV2_runsV2 (reach a x k avx2 avx512f (mem a x k)) ran
+  exact fromRun (Scalar.init avx2 avx512f a x k) total
+
+end StripeProof

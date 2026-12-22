@@ -196,6 +196,10 @@ fn main() {
         "StripeAcc",
         "StripeCoverage",
         "StripeKernels",
+        "ScalarWords",
+        "ScalarLoop",
+        "ScalarProof",
+        "StripeEquivalent",
     ] {
         let templates = root.join("tests/itree_diff/tests/xxh3");
         fs::copy(templates.join(format!("{name}.lean.in")), dir.join(format!("{name}.lean")))

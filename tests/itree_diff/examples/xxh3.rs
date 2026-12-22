@@ -18,9 +18,10 @@
 //! - `--word` selects only `xxh3::mul128_and_xor` and proves the result
 //!   against its emitted program with WordProof.
 //! - `--hash` checks the modules under `tests/xxh3/hash` that run the hash
-//!   functions of the whole crate on every valid query. `HASH_PROOFS` lists
-//!   the ones that state results. It also captures the three builds of
-//!   `--no-std` and proves their results.
+//!   functions of the whole crate on every valid query. `HASH_PROOFS` and
+//!   `NEON_PROOFS` list the ones that state results for each target. For
+//!   x86_64 it also captures the three builds of `--no-std` and proves their
+//!   results.
 //! - `--scalar` selects the 32 functions that use no vector registers and
 //!   checks the modules of `SCALAR_PROOFS`, from the same directory.
 //! - `--no-std` and one of `baseline`, `avx2` and `avx512f` captures the crate
@@ -29,11 +30,12 @@
 //!   seeded hash functions up to the call that the build selects, for all
 //!   inputs, and checks that the recorded feature covers it.
 //!
-//! `--target=aarch64-unknown-linux-gnu` captures `--word` or `--scalar` for
-//! that target. It needs the target's standard library in the pinned Rust
-//! toolchain. The captures of one selection for the two targets differ only in
-//! the `target` field of the program, which each run checks, and both replay
-//! the same proofs.
+//! `--target=aarch64-unknown-linux-gnu` captures `--word`, `--scalar` or
+//! `--hash` for that target. It needs the target's standard library in the
+//! pinned Rust toolchain. The captures of `--word` for the two targets differ
+//! only in the `target` field of the program, which each run checks, and both
+//! replay the same proofs. So do those of `--scalar`. The whole crate selects
+//! its NEON functions instead of the x86 ones.
 //!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
@@ -107,7 +109,8 @@ const SCALAR: [&str; 32] = [
     "hash128_large_generic",
 ];
 
-/// The modules under `tests/xxh3/hash` that state results of `--hash`.
+/// The modules under `tests/xxh3/hash` that state results of `--hash` for
+/// x86_64.
 const HASH_PROOFS: &[&str] = &[
     "Result.ScalarTotal",
     "Result.Reference",
@@ -117,7 +120,10 @@ const HASH_PROOFS: &[&str] = &[
     "Result.NoStd",
 ];
 
-/// Those that need only the functions in `SCALAR`.
+/// Those for aarch64.
+const NEON_PROOFS: &[&str] = &["Result.NeonWindows"];
+
+/// Those that need only the functions in `SCALAR`, for either target.
 const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -187,7 +193,10 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (_, Build::Avx512f, X86_64) => {
             "f08096a999424ae6c41df3143caf1b13a81e9d7b8fc544d2eed67cd4067215ff"
         }
-        _ => panic!("{target} needs --word or --scalar: NEON is not modeled"),
+        (Mode::Hash, Build::Std, AARCH64) => {
+            "c7ae609d1455f9d8c80f286f1cf1528f157baadf5910ebc238a6193631f1665d"
+        }
+        _ => panic!("{target} needs --word, --scalar or --hash"),
     }
 }
 
@@ -430,7 +439,7 @@ fn main() {
     let session = LeanTraceSession::prepare(&root, &cache).unwrap();
     let builds = match mode {
         Mode::NoStd(build) => vec![build],
-        Mode::Hash => [&[Build::Std][..], &Build::NO_STD].concat(),
+        Mode::Hash if target == X86_64 => [&[Build::Std][..], &Build::NO_STD].concat(),
         _ => vec![Build::Std],
     };
     for build in builds {
@@ -470,7 +479,8 @@ fn main() {
         execute(&inv, &dir, seconds)
     };
     let results = match mode {
-        Mode::Hash => HASH_PROOFS,
+        Mode::Hash if target == X86_64 => HASH_PROOFS,
+        Mode::Hash => NEON_PROOFS,
         Mode::Scalar => SCALAR_PROOFS,
         _ => &[],
     };

@@ -27,8 +27,9 @@ operations on each word, including the eight bytewise XORs.
 The intrinsic definitions are in `arm_shared/neon/generated.rs` under
 `library/stdarch/crates/core_arch/src` in `rust-lang/rust` at
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`. This proof starts with
-register values. AArch64 MIR capture, intrinsic semantics, memory safety
-and CPU feature checks are separate obligations.
+register values. `Anneal.Simd.Neon` proves that the modeled intrinsics compute
+these functions. The connection to a captured body, memory safety and CPU
+feature checks are separate obligations.
 -/
 
 abbrev Pair := BitVec 64 × BitVec 64

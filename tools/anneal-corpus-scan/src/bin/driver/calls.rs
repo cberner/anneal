@@ -22,25 +22,41 @@ use rustc_target::spec::PanicStrategy;
 use rustc_trait_selection::infer::{InferCtxtExt as _, TyCtxtInferExt as _};
 
 use crate::{
-    X86Feature, blk, build_feature, classify, ctfe, has_unmodeled_codegen_attrs, is_unsafe_fn, uop,
+    X86Feature, blk, build_feature, classify, ctfe, has_unmodeled_codegen_attrs, is_unsafe_fn,
+    neon_session, uop,
     walker::{self, MAX_WALK_DEPTH, is_ordering_enum},
     x86_requirement,
 };
 
-/// The CPU feature that a sysroot `is_x86_feature_detected!` query tests, if
-/// capture models it.
-fn detected_feature(tcx: TyCtxt<'_>, did: DefId) -> Option<X86Feature> {
+/// The path below `std_detect::detect::arch` of a sysroot feature detector.
+fn detector_path(tcx: TyCtxt<'_>, did: DefId) -> Option<String> {
     if did.is_local() || tcx.crate_name(did.krate).as_str() != "std_detect" {
         return None;
     }
     let path = rustc_middle::ty::print::with_no_trimmed_paths!(
         rustc_middle::ty::print::with_no_visible_paths!(tcx.def_path_str(did))
     );
-    match path.strip_prefix("std_detect::detect::arch::x86::__is_feature_detected::")? {
+    path.strip_prefix("std_detect::detect::arch::").map(str::to_owned)
+}
+
+/// The CPU feature that a sysroot `is_x86_feature_detected!` query tests, if
+/// capture models it.
+fn detected_feature(tcx: TyCtxt<'_>, did: DefId) -> Option<X86Feature> {
+    match detector_path(tcx, did)?.strip_prefix("x86::__is_feature_detected::")? {
         "avx2" => Some(X86Feature::Avx2),
         "avx512f" => Some(X86Feature::Avx512f),
         _ => None,
     }
+}
+
+/// Whether capture admits the detector `did`. It also requires that the call
+/// of the one for NEON is unreachable, which holds in every expansion of
+/// `is_aarch64_feature_detected!("neon")` for a target that has NEON
+/// (`ir/body.rs#is_dead_detector`).
+fn detector_supported(tcx: TyCtxt<'_>, did: DefId) -> bool {
+    detected_feature(tcx, did).is_some()
+        || neon_session(tcx)
+            && detector_path(tcx, did).as_deref() == Some("aarch64::__is_feature_detected::asimd")
 }
 
 /// Whether `body` runs with `feature`: the build enables the feature, its
@@ -104,6 +120,42 @@ fn x86_intrinsic_supported<'tcx>(
         && gargs.len() == usize::from(immediate)
         && tcx.def_kind(caller).has_codegen_attrs()
         && x86_requirement(tcx, caller).is_ok_and(|own| own >= Some(feature))
+}
+
+/// Whether capture lowers the stdarch function `did` on aarch64
+/// (`extract/calls/core_ops.rs#neon_call`). Its caller needs no attribute.
+fn neon_intrinsic_supported<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    did: DefId,
+    gargs: ty::GenericArgsRef<'tcx>,
+) -> bool {
+    if !neon_session(tcx) || gargs.has_param() {
+        return false;
+    }
+    let Some(path) = ctfe::core_or_alloc_def_path(tcx, did) else { return false };
+    let immediates = match path.strip_prefix("core::core_arch::") {
+        Some(
+            "arm_shared::neon::generated::vextq_u64"
+            | "arm_shared::neon::generated::vshrq_n_u64"
+            | "arm_shared::neon::generated::vshlq_n_u64"
+            | "arm_shared::neon::generated::vshrn_n_u64",
+        ) => 1,
+        Some(
+            "aarch64::neon::generated::vld1q_u8"
+            | "aarch64::neon::generated::vld1q_u64"
+            | "aarch64::neon::generated::vst1q_u64"
+            | "arm_shared::neon::generated::vreinterpretq_u64_u8"
+            | "arm_shared::neon::generated::vmovn_u64"
+            | "arm_shared::neon::generated::vmull_u32"
+            | "arm_shared::neon::generated::vmlal_u32"
+            | "arm_shared::neon::generated::vdup_n_u32"
+            | "arm_shared::neon::generated::veorq_u8"
+            | "arm_shared::neon::generated::veorq_u64"
+            | "arm_shared::neon::generated::vaddq_u64",
+        ) => 0,
+        _ => return false,
+    };
+    gargs.len() == immediates
 }
 
 fn usize_range<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
@@ -1858,10 +1910,10 @@ pub(super) fn walk_call<'tcx>(
     {
         return ret_uop(rec, UnsafeCls::FfiExternUnsafeFn, "std_atomics_and_threads");
     }
-    if detected_feature(tcx, eff).is_some() {
+    if detector_supported(tcx, eff) {
         return;
     }
-    if x86_intrinsic_supported(tcx, body, eff, gargs) {
+    if x86_intrinsic_supported(tcx, body, eff, gargs) || neon_intrinsic_supported(tcx, eff, gargs) {
         // Only the unaligned loads and stores are declared `unsafe`.
         if is_unsafe_fn(tcx, eff) {
             uop(rec, UnsafeCls::RawPtrDeref, "ty_simd_packed_v2", sp);

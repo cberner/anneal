@@ -12,40 +12,43 @@ use std::path::PathBuf;
 use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
 
-use super::body::{Body, X86Requirement};
+use super::body::{Block, Body, X86Requirement};
 use super::terminators::{CoreCallOp, UnwindAction};
 use super::rvalues::{AliasingMode, Operand};
 use super::terminators::{Terminator, VTableDesc, check_call_via_callee};
 use super::types::{Mutability, Ty, check_rec_tys};
 
-fn ends_in_false(block: &super::body::Block, local: u32) -> bool {
+fn ends_in_bool(block: &Block, local: u32, value: bool) -> bool {
     use super::rvalues::{Rvalue, Statement};
     use super::types::ConstLit;
     matches!(block.statements.last(), Some(Statement::Assign {
         local: dest,
         value: Rvalue::Use {
-            operand: Operand::Constant { ty: Ty::Bool, lit: ConstLit::Scalar { bits: 0 } },
+            operand: Operand::Constant { ty: Ty::Bool, lit: ConstLit::Scalar { bits } },
             ..
         },
-    }) if *dest == local)
+    }) if *dest == local && *bits == u128::from(value))
 }
 
-// In a block expression, rustc can materialize the macro's constant
-// true result in a separate block. Only ignore that block if every
-// incoming edge would require a literal false to branch as true.
-fn unreachable_cfg_arm(body: &Body, arm: usize) -> bool {
+// Whether every edge into `arm` is the branch for `!cfg` of a switch on a
+// local that was just assigned the literal `cfg`. In a block expression,
+// rustc can materialize the macro's constant true result in a separate
+// block. That block is ignored if it requires a literal false to branch
+// as true. A detector call is dead behind a literal true.
+pub(super) fn dead_cfg_arm(blocks: &[Block], arm: usize, cfg: bool) -> bool {
     let Ok(id) = u32::try_from(arm) else { return false };
-    if id == 0 || !body.blocks.iter().any(|bb| reaches(&bb.terminator, id)) {
+    if id == 0 || !blocks.iter().any(|bb| reaches(&bb.terminator, id)) {
         return false;
     }
-    body.blocks.iter().all(|pred| {
+    blocks.iter().all(|pred| {
         if !reaches(&pred.terminator, id) {
             return true;
         }
         matches!(&pred.terminator, Terminator::SwitchInt {
             operand: Operand::Move { local } | Operand::Copy { local }, targets, otherwise
-        } if *otherwise == id && matches!(&targets[..], [(0, no)] if *no != id)
-            && ends_in_false(pred, *local))
+        } if matches!(&targets[..], [(0, no)] if no != otherwise
+                && *(if cfg { no } else { otherwise }) == id)
+            && ends_in_bool(pred, *local, cfg))
     })
 }
 
@@ -74,7 +77,7 @@ fn guarded_backend(body: &Body, target: usize, feature: X86Requirement) -> bool 
         if *otherwise != target || !matches!(&targets[..], [(0, no)] if *no != target) {
             return false;
         }
-        if ends_in_false(pred, *local) {
+        if ends_in_bool(pred, *local, false) {
             return true;
         }
         let Ok(idx) = u32::try_from(idx) else { return false };
@@ -84,7 +87,7 @@ fn guarded_backend(body: &Body, target: usize, feature: X86Requirement) -> bool 
         idx != 0 && unchanged && body.blocks.iter().enumerate().all(|(i, source)| {
             !reaches(&source.terminator, idx)
             || (matches!(source.terminator, Terminator::Goto { .. })
-                && unreachable_cfg_arm(body, i))
+                && dead_cfg_arm(&body.blocks, i, false))
             || matches!(&source.terminator,
                 Terminator::CoreCall {
                     op: CoreCallOp::X86Detect { avx512f },

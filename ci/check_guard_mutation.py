@@ -428,6 +428,9 @@ class ExtractGuard:
     exclude_traits: tuple[str, ...] = ()
     # `--cfg` argument for `capture` mode. The positive sanity input gets none.
     cfg: str = ""
+    # `--target` of the negative source in `capture` mode, by default the
+    # host. The positive sanity input is always captured for the host.
+    target: str = ""
     unit_test_name: str = ""
     # Capture mode only: instead of a rejected baseline, require the baseline
     # to capture `negative_source` with this needle absent from Captured.lean,
@@ -4317,6 +4320,7 @@ def _run_extract_capture(
     panic_strategy: str = "",
     exclude_traits: tuple[str, ...] = (),
     cfg: str = "",
+    target: str = "",
     work_dir: Path,
     tag: str,
     sysroot: str,
@@ -4339,7 +4343,7 @@ def _run_extract_capture(
         "--edition",
         "2024",
         "--target",
-        host_triple,
+        target or host_triple,
         "--out-dir",
         str(out_dir),
         "--sysroot",
@@ -4837,6 +4841,7 @@ def _check_one_extract_guard(
             panic_strategy=guard.panic_strategy,
             exclude_traits=guard.exclude_traits,
             cfg=guard.cfg,
+            target=guard.target,
             work_dir=tmp_path,
             tag="neg",
             sysroot=sysroot,
@@ -7339,6 +7344,7 @@ def run_guard_mutation_suite(
             panic_strategy=guard.panic_strategy,
                             exclude_traits=guard.exclude_traits,
                             cfg=guard.cfg,
+                            target=guard.target,
                             work_dir=ext_base_work,
                             tag=f"neg_{guard.guard_id}",
                             sysroot=r_sysroot,

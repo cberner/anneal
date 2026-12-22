@@ -208,26 +208,44 @@ enum X86Feature {
 }
 
 /// The recorded CPU requirement of `did`, or `Err` when it has target
-/// features that capture refuses.
+/// features that capture refuses. `neon` on aarch64 records none, because
+/// every function of the target has it.
 fn x86_requirement(tcx: TyCtxt<'_>, did: DefId) -> Result<Option<X86Feature>, ()> {
     let a = tcx.codegen_fn_attrs(did);
     if a.target_features.is_empty() && !a.safe_target_features {
         return Ok(None);
     }
     let mut root = None;
+    let mut neon = false;
     for f in a.target_features.iter().filter(|f| f.kind != TargetFeatureKind::Implied) {
-        root = root.max(Some(match (f.kind, f.name.as_str()) {
-            (TargetFeatureKind::Enabled, "avx2") => X86Feature::Avx2,
-            (TargetFeatureKind::Enabled, "avx512f") => X86Feature::Avx512f,
+        root = root.max(match (f.kind, f.name.as_str()) {
+            (TargetFeatureKind::Enabled, "avx2") => Some(X86Feature::Avx2),
+            (TargetFeatureKind::Enabled, "avx512f") => Some(X86Feature::Avx512f),
+            (TargetFeatureKind::Enabled, "neon") => {
+                neon = true;
+                None
+            }
             _ => return Err(()),
-        }));
+        });
     }
-    let admitted = root.is_some()
-        && tcx.sess.target.arch == rustc_target::spec::Arch::X86_64
+    let known = match tcx.sess.target.arch {
+        rustc_target::spec::Arch::X86_64 => root.is_some() && !neon,
+        rustc_target::spec::Arch::AArch64 => root.is_none() && neon && neon_session(tcx),
+        _ => false,
+    };
+    let admitted = known
         && tcx.def_kind(did) == DefKind::Fn
         && tcx.generics_of(did).count() == 0
         && tcx.fn_sig(did).skip_binder().skip_binder().abi() == ExternAbi::Rust;
     if admitted { Ok(root) } else { Err(()) }
+}
+
+/// Whether every function of this session may use the NEON operations that
+/// capture models (`mir_shared.rs#check_neon_session`).
+fn neon_session(tcx: TyCtxt<'_>) -> bool {
+    tcx.sess.target.arch == rustc_target::spec::Arch::AArch64
+        && tcx.sess.target.endian == rustc_abi::Endian::Little
+        && tcx.sess.unstable_target_features.iter().any(|f| f.as_str() == "neon")
 }
 
 /// The feature that the session's `-Ctarget-feature` gives every function, in
@@ -529,6 +547,9 @@ impl rustc_driver::Callbacks for DriverCallbacks {
                 let s = tcx.fn_sig(did).instantiate_identity().skip_binder();
                 rec.is_unsafe_fn = is_unsafe_fn(tcx, did);
                 check_fn_gates(tcx, did, s, |id| blk(&mut rec, id));
+            } else if matches!(k, Closure) && x86_requirement(tcx, did).is_err() {
+                // A closure gets the features of the function around it.
+                blk(&mut rec, "crate_gate_codegen_attrs");
             }
             let gr = if fn_like { did } else { tcx.typeck_root_def_id(did) };
             rec.is_generic = tcx.generics_of(gr).requires_monomorphization(tcx);

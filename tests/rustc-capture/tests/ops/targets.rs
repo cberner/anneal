@@ -10,6 +10,8 @@
 
 use std::process::Output;
 
+use serde_json::json;
+
 use super::common::*;
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
@@ -204,55 +206,220 @@ fn atomics_are_captured_only_for_x86_64() {
     fixture.assert_no_capture_artifacts();
 }
 
+const NEON_IMPORT: &str = "#![allow(unused)]\nuse core::arch::aarch64::*;\n";
+
 #[test]
-fn aarch64_target_features_and_vendor_intrinsics_are_refused() {
-    for (name, source, expected) in [
-        (
-            "NEON function",
-            r#"
+fn neon_intrinsics_capture_operations_and_immediates() {
+    let fixture = captured_for(
+        AARCH64,
+        &format!(
+            r#"{NEON_IMPORT}
             #[target_feature(enable = "neon")]
-            pub fn selected(x: u64) -> u64 { x }
-            "#,
-            "target-feature entry obligations are unsupported",
+            pub fn registers(a: uint64x2_t, b: uint8x16_t, c: u32) -> uint64x2_t {{
+                let bytes = vreinterpretq_u64_u8(veorq_u8(b, b));
+                let (low, high) = (vmovn_u64(a), vshrn_n_u64::<32>(a));
+                let sum = vmlal_u32(vmull_u32(low, vdup_n_u32(c)), high, low);
+                let mixed = vextq_u64::<1>(sum, bytes);
+                vaddq_u64(vshlq_n_u64::<63>(mixed), veorq_u64(vshrq_n_u64::<64>(a), bytes))
+            }}
+            // A caller needs no `target_feature` of its own.
+            pub fn first_immediates(a: uint64x2_t) -> uint32x2_t {{
+                unsafe {{
+                    let b = vshlq_n_u64::<0>(vshrq_n_u64::<1>(a));
+                    vshrn_n_u64::<1>(vextq_u64::<0>(a, b))
+                }}
+            }}
+            pub fn load_bytes(src: &[u8; 16]) -> uint8x16_t {{
+                unsafe {{ vld1q_u8(src.as_ptr()) }}
+            }}
+            pub fn load_words(src: &[u64; 2]) -> uint64x2_t {{
+                unsafe {{ vld1q_u64(src.as_ptr()) }}
+            }}
+            pub fn store_words(dst: &mut [u64; 2], value: uint64x2_t) {{
+                unsafe {{ vst1q_u64(dst.as_mut_ptr(), value) }}
+            }}
+            "#
+        ),
+    );
+    let vector = |width: &str, lanes: u32, align_log2: u32| {
+        json!({
+            "kind": "simd",
+            "elem": {"kind": "int", "width": width, "signed": false},
+            "lanes": lanes,
+            "align_log2": align_log2,
+        })
+    };
+    let (u8x16, u64x2, u32x2) = (vector("i8", 16, 4), vector("i64", 2, 4), vector("i32", 2, 3));
+    let elem = |width: &str| json!({"kind": "int", "width": width, "signed": false});
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    for (name, expected) in [
+        (
+            "registers",
+            vec![
+                json!({"kind": "simd_xor", "ty": u8x16}),
+                json!({"kind": "neon_reinterpret_u64_u8"}),
+                json!({"kind": "neon_movn_u64"}),
+                json!({"kind": "neon_shrn_u64", "imm": 32}),
+                json!({"kind": "simd_splat", "ty": u32x2}),
+                json!({"kind": "neon_mull_u32"}),
+                json!({"kind": "neon_mlal_u32"}),
+                json!({"kind": "neon_ext_u64", "imm": 1}),
+                json!({"kind": "neon_shl_u64", "imm": 63}),
+                json!({"kind": "neon_shr_u64", "imm": 64}),
+                json!({"kind": "simd_xor", "ty": u64x2}),
+                json!({"kind": "simd_add", "ty": u64x2}),
+            ],
         ),
         (
-            "NEON detector",
-            r#"
-            pub fn selected() -> bool { std::arch::is_aarch64_feature_detected!("neon") }
-            "#,
-            "unsupported CPU feature detector",
+            "first_immediates",
+            vec![
+                json!({"kind": "neon_shr_u64", "imm": 1}),
+                json!({"kind": "neon_shl_u64", "imm": 0}),
+                json!({"kind": "neon_ext_u64", "imm": 0}),
+                json!({"kind": "neon_shrn_u64", "imm": 1}),
+            ],
         ),
         (
-            "NEON intrinsic",
-            r#"
-            use core::arch::aarch64::{uint64x2_t, veorq_u64};
-            pub fn selected(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
-                unsafe { veorq_u64(a, b) }
-            }
-            "#,
-            "unsupported core/alloc call",
+            "load_bytes",
+            vec![
+                json!({"kind": "slice_as_ptr", "elem": elem("i8")}),
+                json!({"kind": "neon_ld1", "ty": u8x16}),
+            ],
         ),
         (
-            "SVE function",
-            r#"
-            #[target_feature(enable = "sve")]
-            pub fn selected(x: u64) -> u64 { x }
-            "#,
-            "target-feature entry obligations are unsupported",
+            "load_words",
+            vec![
+                json!({"kind": "slice_as_ptr", "elem": elem("i64")}),
+                json!({"kind": "neon_ld1", "ty": u64x2}),
+            ],
+        ),
+        (
+            "store_words",
+            vec![
+                json!({"kind": "slice_as_mut_ptr", "elem": elem("i64")}),
+                json!({"kind": "neon_st1", "ty": u64x2}),
+            ],
         ),
     ] {
-        let (fixture, output) = capture_for(AARCH64, source, &[]);
-        assert_refused(name, &fixture, &output, expected);
-        assert_eq!(status(&output)["status"], "unsupported", "{name}: {}", status(&output));
+        let suffix = format!("::{name}");
+        let body = bodies.iter().find(|b| b["identity"].as_str().unwrap().ends_with(&suffix));
+        let body = body.unwrap();
+        assert!(body["target_feature"].is_null(), "{name}: {body}");
+        let ops: Vec<_> = body["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|block| block["terminator"].get("op"))
+            .cloned()
+            .collect();
+        assert_eq!(ops, expected, "{name}");
     }
-    // An x86 detector, feature, or vendor module does not exist on this
-    // target, so the compiler itself refuses it.
-    for source in [
-        r#"pub fn selected() -> bool { std::is_x86_feature_detected!("avx2") }"#,
-        r#"#[target_feature(enable = "avx2")] pub fn selected(x: u64) -> u64 { x }"#,
-        "pub use core::arch::x86_64::__m128i;",
+    compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+}
+
+/// The macro tests `cfg!(target_feature = "neon")` first, so the compiler
+/// leaves the detector in a block that never runs.
+#[test]
+fn neon_detector_is_captured_as_dead_code() {
+    let fixture = captured_for(
+        AARCH64,
+        r#"
+        pub fn selected() -> bool { std::arch::is_aarch64_feature_detected!("neon") }
+        pub fn after(other: bool) -> bool {
+            other || std::arch::is_aarch64_feature_detected!("neon")
+        }
+        "#,
+    );
+    assert_eq!(fixture.lean_source().matches("CoreCallOp.neonDetect").count(), 2);
+    compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+}
+
+#[test]
+fn neon_outside_the_modeled_set_is_refused() {
+    let features = "target-feature entry obligations are unsupported";
+    let intrinsic = "unsupported NEON intrinsic or immediate";
+    let detector = "unsupported CPU feature detector";
+    let mixed = "body mixes reference and raw-pointer locals";
+    for (source, expected) in [
+        (r#"#[target_feature(enable = "sve")] pub fn selected(x: u64) -> u64 { x }"#, features),
+        (r#"#[target_feature(enable = "fp16")] pub fn selected(x: u64) -> u64 { x }"#, features),
+        (
+            r#"#[target_feature(enable = "neon,sha3")] pub fn selected(x: u64) -> u64 { x }"#,
+            features,
+        ),
+        (
+            r#"pub fn selected() -> bool { std::arch::is_aarch64_feature_detected!("sve") }"#,
+            detector,
+        ),
+        (
+            r#"#[target_feature(enable = "neon")]
+            pub fn selected(a: uint64x2_t) -> uint64x2_t { vsubq_u64(a, a) }"#,
+            intrinsic,
+        ),
+        (
+            "pub unsafe fn selected(dst: *mut u8, a: uint8x16_t) { unsafe { vst1q_u8(dst, a) } }",
+            intrinsic,
+        ),
+        // A pointer from a reference is admitted only for the whole array.
+        ("pub fn selected(a: &[u64; 4]) -> uint64x2_t { unsafe { vld1q_u64(a.as_ptr()) } }", mixed),
+        ("pub fn selected(a: &[u8; 8]) -> uint8x16_t { unsafe { vld1q_u8(a.as_ptr()) } }", mixed),
     ] {
-        let (fixture, output) = capture_for(AARCH64, source, &[]);
+        let (fixture, output) = capture_for(AARCH64, &format!("{NEON_IMPORT}{source}"), &[]);
+        assert_refused(source, &fixture, &output, expected);
+        assert_eq!(status(&output)["status"], "unsupported", "{source}: {}", status(&output));
+    }
+    let source = format!(
+        "{NEON_IMPORT}pub fn selected(a: uint64x2_t) -> uint32x2_t {{ unsafe {{ vmovn_u64(a) }} }}"
+    );
+    captured_for(AARCH64, &source);
+    let (fixture, output) = capture_for(AARCH64, &source, &["--experimental-tree-borrows"]);
+    assert_refused(&source, &fixture, &output, "is modeled only in the default profile");
+    // The detector is modeled only there too.
+    let detector =
+        "pub fn selected() -> bool { std::arch::is_aarch64_feature_detected!(\"neon\") }";
+    captured_for(AARCH64, detector);
+    let (fixture, output) = capture_for(AARCH64, detector, &["--experimental-tree-borrows"]);
+    assert_refused(detector, &fixture, &output, "unsupported CPU detection context");
+    // No option turns the feature off.
+    let (fixture, output) = capture_for(AARCH64, &source, &["--target-feature=-neon"]);
+    assert_eq!(status(&output)["status"], "tool_failed", "{output:?}");
+    fixture.assert_no_capture_artifacts();
+}
+
+#[test]
+fn the_compiler_refuses_wrong_immediates_and_the_other_architecture() {
+    let neon = |call: &str| {
+        format!("{NEON_IMPORT}pub unsafe fn selected(a: uint64x2_t) {{ unsafe {{ {call}; }} }}")
+    };
+    // The intrinsics assert the range of their constant. An x86 detector,
+    // feature, or vendor module does not exist on aarch64, and the reverse.
+    for (target, source) in [
+        (AARCH64, neon("vshrn_n_u64::<0>(a)")),
+        (AARCH64, neon("vshrn_n_u64::<33>(a)")),
+        (AARCH64, neon("vshrq_n_u64::<0>(a)")),
+        (AARCH64, neon("vshrq_n_u64::<65>(a)")),
+        (AARCH64, neon("vshlq_n_u64::<-1>(a)")),
+        (AARCH64, neon("vshlq_n_u64::<64>(a)")),
+        (AARCH64, neon("vextq_u64::<2>(a, a)")),
+        (AARCH64, r#"pub fn selected() -> bool { std::is_x86_feature_detected!("avx2") }"#.into()),
+        (
+            AARCH64,
+            r#"#[target_feature(enable = "avx2")] pub fn selected(x: u64) -> u64 { x }"#.into(),
+        ),
+        (AARCH64, "pub use core::arch::x86_64::__m128i;".into()),
+        (X86_64, neon("vmovn_u64(a)")),
+        (
+            X86_64,
+            r#"#[target_feature(enable = "neon")] pub fn selected(x: u64) -> u64 { x }"#.into(),
+        ),
+        (
+            X86_64,
+            r#"pub fn selected() -> bool { std::arch::is_aarch64_feature_detected!("neon") }"#
+                .into(),
+        ),
+    ] {
+        let (fixture, output) = capture_for(target, &source, &[]);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert_eq!(status(&output)["status"], "compiler_failed", "{source}: {}", status(&output));
         fixture.assert_no_capture_artifacts();

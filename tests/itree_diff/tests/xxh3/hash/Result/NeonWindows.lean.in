@@ -1,0 +1,76 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Neon.Selection
+import Neon.Stripe
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The NEON stripe functions have no undefined behavior on windows of larger
+allocations.
+
+The domain is that of the x86 proofs: the accumulators fill an allocation of
+their own and carry no pointer provenance, as in the long hash functions, and
+the 64-byte windows of the input and of the secret start at any offset and
+alignment of any other allocations. -/
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- Function f is admitted, and every valid query of the domain returns without
+a panic, fault or divergence. It writes the words B into the accumulators and
+nothing else. One query of the domain is given, so the claim is not empty. -/
+def VerifiedOnWindows (f : Nat) (body : Body) (B : Query → (Nat → BitVec 64) → Nat → BitVec 64) :
+    Prop :=
+  Trusted.MirSemantics.getElem? Captured.program.bodies f = some body ∧
+  BodyStaticAdmittedV2 Captured.program body = true ∧
+  (∃ q c al A, ValidEntryArgsV2 body q ∧ Accumulators q c al A) ∧
+  ∀ q c al A, ValidEntryArgsV2 body q → Accumulators q c al A →
+    WellFormedV2 (entryProgForBody Captured.program f) q ∧
+    ReturnsExactlyV2 (entryProgForBody Captured.program f) q
+        ⟨.unit, withWords q.callerMem c (B q A)⟩
+
+/-- Both windows start at odd offsets of one allocation that holds other bytes
+too. -/
+noncomputable def windowSample : CallerMemory :=
+  ⟨[⟨1, 3, .mut, wv 8 fun _ => 7, true⟩, ⟨2, 0, .shared, List.replicate 200 (.init 5 none), true⟩]⟩
+
+noncomputable def windowAt (o : Nat) : Val := .ptr ⟨some 2, .ofNat o, .isize⟩
+theorem neon_scramble_verified : VerifiedOnWindows (fn% scramble_accumulators_neon)
+    (body% scramble_accumulators_neon)
+    fun q A i => scr (A i) (w64 (windowOf q 1) (8 * i)) :=
+  ⟨rfl, rfl, ⟨⟨[.ptr ⟨some 1, 0, .isize⟩, windowAt 1], windowSample⟩, 1, 3, _,
+      ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl⟩⟩,
+    fun q c al A hq ha => by
+      have h : ReturnsExactlyV2 (entryProgForBody Captured.program (fn% scramble_accumulators_neon))
+          q _ :=
+        scramble_neon_query arm hq ha
+      exact ⟨h.1.1, h⟩⟩
+
+theorem neon_accumulate_verified : VerifiedOnWindows (fn% accumulate_stripe_neon)
+    (body% accumulate_stripe_neon)
+    fun q A => acc A (windowOf q 1) (windowOf q 2) :=
+  ⟨rfl, rfl, ⟨⟨[.ptr ⟨some 1, 0, .isize⟩, windowAt 1, windowAt 67], windowSample⟩, 1, 3, _,
+      ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl⟩⟩,
+    fun q c al A hq ha => by
+      have h : ReturnsExactlyV2 (entryProgForBody Captured.program (fn% accumulate_stripe_neon)) q _
+          :=
+        accumulate_neon_query arm hq ha
+      exact ⟨h.1.1, h⟩⟩
+
+/-- info: 'Xxh.neon_scramble_verified' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms neon_scramble_verified
+
+/-- info: 'Xxh.neon_accumulate_verified' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms neon_accumulate_verified
+
+end Xxh

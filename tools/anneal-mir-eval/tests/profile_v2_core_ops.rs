@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 
 #[path = "profile_v2_core_ops/calls.rs"]
 mod calls;
+#[path = "profile_v2_core_ops/neon.rs"]
+mod neon;
 #[path = "profile_v2_core_ops/references_and_admission.rs"]
 mod references_and_admission;
 

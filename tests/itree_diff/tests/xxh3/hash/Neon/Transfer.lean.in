@@ -1,0 +1,49 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Load
+import Neon.Memory
+import Simd.Cells
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The NEON load and store helpers. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+
+/-- Load 16 bytes at any offset. -/
+@[mir_spec] theorem load_bytes_neon (w : Build) {m p off D} (h : Buf m p off 16 D) :
+    Ret (P w) (fn% load_bytes_neon) [.ptr (ptr (some p) off)] m (v8 D) := by
+  mir_enter; mir_run; mir_end; rfl
+
+/-- Load 2 words of a cell. -/
+@[mir_spec] theorem load_u64s_neon (w : Build) {m c al n A o} (h : Cell m c al (wv n A))
+    (hal : 3 ≤ al) (ho : o % 8 = 0)
+    (h1 : o + 16 ≤ 8 * n) (hn : n < 1152921504606846976) :
+    Ret (P w) (fn% load_u64s_neon) [.ptr ⟨some c, .ofNat o, .isize⟩] m
+        (v64 fun i => A (o / 8 + i)) := by
+  obtain ⟨j, rfl⟩ : ∃ j, o = 8 * j := ⟨o / 8, by omega⟩
+  rw [Nat.mul_div_cancel_left j (by decide), ← v64_pack (n := n) (by omega)]
+  mir_enter; mir_run; mir_end; rfl
+
+/-- Store 2 words into a cell. -/
+@[mir_spec] theorem store_u64s_neon (w : Build) {m c al n A o B} (hf : Fresh m)
+    (h : Cell m c al (wv n A)) (hal : 3 ≤ al) (ho : o % 8 = 0)
+    (h1 : o + 16 ≤ 8 * n) (hn : n < 1152921504606846976) :
+    Wr (P w) (fn% store_u64s_neon) [.ptr ⟨some c, .ofNat o, .isize⟩, v64 B] m .unit
+        [c] fun m' => Cell m' c al (wv n (put A (o / 8) 2 B)) := by
+  obtain ⟨j, rfl⟩ : ∃ j, o = 8 * j := ⟨o / 8, by omega⟩
+  rw [Nat.mul_div_cancel_left j (by decide)]
+  mir_enter; mir_auto; mir_done
+  refine ⟨rfl, by mir_frame, ?_⟩
+  mir_cell; rfl
+end
+
+end Xxh

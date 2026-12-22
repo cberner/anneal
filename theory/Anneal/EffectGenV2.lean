@@ -1899,6 +1899,9 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
     | x86SrliEpi64 _ _
     | x86SlliEpi64 _ _
     | x86ShuffleEpi32 _ _
+    | neonDetect | neonLd1 _ | neonSt1 _ | neonReinterpretU64U8
+    | neonMovnU64 | neonShrnU64 _ | neonExtU64 _ | neonShrU64 _
+    | neonShlU64 _ | neonMullU32 | neonMlalU32
     | simdAdd _
     | simdSub _
     | simdMul _

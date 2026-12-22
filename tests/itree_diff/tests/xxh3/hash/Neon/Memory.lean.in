@@ -1,0 +1,141 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Neon.Ops
+import Simd.Memory
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The NEON loads and stores. -/
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+
+/-- An unaligned load of a vector of integers with w bytes from readable memory.
+-/
+theorem Buf.loadLanes {m p off n D x s c g v w k b} (h : Buf m p off n D) (o j : Nat)
+    (hj : off + j = o) (h2 : o + w ≤ off + n) (hw : 0 < w)
+    (ht : MirTy.beq (.simd (.int x s) c g) (.simd (.int x s) c g) = true)
+        (hp : isSupportedV2PointeeTy (.simd (.int x s) c g) = true)
+    (hy : layoutOfTyV2 (.simd (.int x s) c g) = some ⟨w, k⟩)
+    (hd : ∀ l, l.length = w → initBytes? l = some (leBytesOfNat w (D >>> (8 * j))) →
+      decodeValV2 profileV2TargetEndian (.simd (.int x s) c g) l = .ok (some v))
+    (hb : singleArrayAccessV2 b = true) :
+    execCoreCallOp m (.ptrReadUnaligned .shared (.simd (.int x s) c g))
+      [(.rawPtr .shared (.simd (.int x s) c g), .ptr ⟨some p, .ofNat o, .isize⟩)]
+          (.simd (.int x s) c g) (some b) = .ok v := by
+  subst hj
+  have hv := h.sub j w (by omega)
+  obtain ⟨a, e, hl, hn, hi⟩ := hv.alloc
+  have r := read_found e hl hn hw
+  unfold execCoreCallOp
+  dsimp only
+  rw [ht, hp, hy, un hv.off_lt]
+  dsimp only
+  rw [r]
+  dsimp only
+  have hc : ∀ x : Bool, (x && !singleArrayAccessV2 b) ≠ true :=
+      fun x => by rw [hb]; cases x <;> decide
+  rw [show Nat.beq w 0 = false from beq_false (by omega), ite_eq_right (hc _),
+      hd _ (list_drop_take_len _ _ a.bytes hn) hi]; rfl
+
+/-- Load 16 bytes. The offset need not be aligned. -/
+theorem Buf.neon8 {m p off n D b} (h : Buf m p off n D) (o j : Nat) (hj : off + j = o)
+    (h2 : o + 16 ≤ off + n) (hb : singleArrayAccessV2 b = true) :
+    execCoreCallOpInBodyOutcome b m (.neonLd1 V8)
+        [(.rawPtr .shared B8, .ptr ⟨some p, .ofNat o, .isize⟩)] V8 = .ok (v8 (skip D j)) m := by
+  refine congrArg (keepMem m)
+      (a₁ := execNeonLd1V2 m V8 [(.rawPtr .shared B8, .ptr ⟨some p, .ofNat o, .isize⟩)] V8 (some b))
+      (a₂ := .ok _) ?_
+  exact h.loadLanes o j hj h2 (by decide) rfl rfl rfl (fun _ => dec_v8) hb
+
+/-- Load two words. -/
+theorem Buf.neon64 {m p off n D b} (h : Buf m p off n D) (o j : Nat) (hj : off + j = o)
+    (h2 : o + 16 ≤ off + n) (hb : singleArrayAccessV2 b = true) :
+    execCoreCallOpInBodyOutcome b m (.neonLd1 V64)
+        [(.rawPtr .shared U64, .ptr ⟨some p, .ofNat o, .isize⟩)] V64 = .ok (v64 (wds D j)) m := by
+  refine congrArg (keepMem m)
+      (a₁ := execNeonLd1V2 m V64 [(.rawPtr .shared U64, .ptr ⟨some p, .ofNat o, .isize⟩)] V64
+      (some b)) (a₂ := .ok _) ?_
+  have hd : wds (D >>> (8 * j)) 0 = wds D j := funext fun i => by
+    unfold wds; rw [w64_shift, Nat.zero_add]
+  rw [← hd]
+  exact h.loadLanes o j hj h2 (by decide) rfl rfl rfl (fun _ => dec_v64) hb
+
+theorem v64_pack {n j A} (h : j + 2 ≤ n) : v64 (wds (pack n A) (8 * j)) = v64 fun i => A (j + i) :=
+  v64_congr (pack_get (by omega)) (by unfold wds; rw [← Nat.mul_add]; exact pack_get (by omega))
+
+/-- Store two words into a cell of words. -/
+theorem neon_put {m c al n A B}
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, wv n A, true⟩) (o j : Nat)
+    (ho : o = 8 * j)
+    (h : j + 2 ≤ n) (hn : n < 1152921504606846976) :
+    execCoreCallOpWithMemOutcome m (.neonSt1 V64)
+        [(.rawPtr .mut U64, .ptr ⟨some c, .ofNat o, .isize⟩), (V64, v64 B)] .unit =
+      .ok .unit { m with allocations := replaceAllocation ⟨c, al, .mut, wv n (put A j 2 B),
+                             true⟩ m.allocations } := by
+  subst ho
+  have hl := wv_len n A
+  have hp : ((wv n A).take (8 * j)).length = 8 * j := by rw [List.length_take]; omega
+  have hm : (((wv n A).drop (8 * j)).take 16).length = (wv 2 B).length := by
+    rw [List.length_take, List.length_drop, wv_len 2]; omega
+  have e' : findAllocation c m.allocations =
+      some ⟨c, al, .mut, (wv n A).take (8 * j) ++ ((wv n A).drop (8 * j)).take 16 ++ (wv n A).drop
+          (8 * j + 8 * 2), true⟩ := by
+    rw [List.append_assoc, ← List.drop_drop, List.take_append_drop, List.take_append_drop]; exact e
+  have W := write_cell hp hm (by rw [wv_len]; omega) e'
+  rw [wv_put h] at W
+  change execCoreCallOpWithMemOutcome m (.ptrWriteUnaligned V64)
+      [(.rawPtr .mut V64, .ptr ⟨some c, .ofNat (8 * j), .isize⟩), (V64, v64 B)] .unit = _
+  dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome, execCoreCallWithMemOutcome,
+      execCoreContractOpOutcome, execCoreContractOpInfallible]
+  rw [show MirTy.beq V64 V64 = true from rfl, show isSupportedV2PointeeTy V64 = true from rfl,
+      v64_check, show layoutOfTyV2 V64 = some ⟨16, 4⟩ from rfl,
+    un (n := 8 * j) (by omega)]
+  dsimp only
+  rw [show Nat.beq 16 0 = false from rfl, enc_v64]
+  dsimp only
+  rw [W]; rfl
+end
+open Lean Meta
+
+/-- The NEON loads and stores. -/
+def neonRule (t : Expr) : MetaM (Option Res) := do
+  let first (args : Expr) : MetaM (Option (Expr × Expr × Option Expr)) := do
+    let some (_, x :: _) := (← instantiateMVars args).listLit? | return none
+    let_expr Prod.mk _ _ _ x := x | return none
+    ptrOf x
+  match t.getAppFnArgs with
+  | (``execCoreCallOpInBodyOutcome, #[_, m, op, args, _]) =>
+    unless op.isAppOf ``CoreCallOp.neonLd1 do return none
+    let some (p, o, _) ← first args | return none
+    findRange m p true fun h off _ => do
+      let j ← relOffset o off
+      if let some r ← closeBy ``Buf.neon8 #[h, o, j] t then return some r
+      closeBy ``Buf.neon64 #[h, o, j] t
+  | (``execCoreCallOpWithMemOutcome, #[m, op, args, _]) =>
+    unless op.isAppOf ``CoreCallOp.neonSt1 do return none
+    let some (c, o, _) ← first args | return none
+    let l := mkApp (mkConst ``MemoryState.allocations) m
+    let some (a, e) ← lookup c (← tidyAllocs l) | return none
+    let e ← mkExpectedTypeHint e (← mkEq (← mkAppM ``findAllocation #[c, l])
+        (← mkAppM ``Option.some #[a]))
+    let some j ← divIdx o 8 | return none
+    closeBy ``neon_put #[e, o, j] t
+  | _ => return none
+
+initialize
+  for n in [``v8, ``v64, ``v32, ``nlo, ``nshr, ``nmul, ``nprime] do
+    blockedRef.modify (·.insert n)
+  atomRef.set none
+  let old ← memRuleRef.get
+  memRuleRef.set fun t => do
+    if let some r ← neonRule t then return some r
+    old t
+
+end Xxh

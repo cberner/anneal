@@ -998,6 +998,8 @@ fn format_reproducer(
     // `unsafe` to call a safe `#[target_feature]` function.
     let cpu_feature = body.and_then(|b| b.target_feature).map(X86Requirement::name);
     let is_unsafe = body.is_some_and(|b| b.is_unsafe) || cpu_feature.is_some();
+    // The same holds for `neon`, which a capture does not record.
+    let maybe_neon = !is_unsafe && program.target == CaptureTarget::Aarch64UnknownLinuxGnu;
     let site_kind = classify_abort_site(program, fault_location);
 
     let mut faithful = true;
@@ -1115,7 +1117,12 @@ fn format_reproducer(
     }
     lines.extend(arg_lines);
     let call_args: Vec<String> = (0..args.len()).map(|i| format!("arg{i}")).collect();
-    if is_unsafe {
+    if maybe_neon {
+        lines
+            .push("    // Needed if the function has #[target_feature(enable = \"neon\")].".into());
+        lines.push("    #[allow(unused_unsafe)]".into());
+    }
+    if is_unsafe || maybe_neon {
         lines.push(format!("    let _ = unsafe {{ {call_target}({}) }};", call_args.join(", ")));
     } else {
         lines.push(format!("    let _ = {call_target}({});", call_args.join(", ")));

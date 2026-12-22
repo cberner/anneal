@@ -14,11 +14,48 @@ use rustc_middle::mir;
 use rustc_middle::mir::interpret::{AllocRange, Allocation};
 
 use crate::ir::{self, ConstLit, IntTy, IntWidth};
-use crate::mir_shared::read_rodata_scalar_from_alloc;
+use crate::mir_shared::{check_neon_target, enables_only_neon, read_rodata_scalar_from_alloc};
 
 use super::calls::*;
 use super::drops::*;
 use super::rvalues::*;
+
+/// The command line cannot disable `neon`, so only this test covers a session
+/// without it.
+#[test]
+fn neon_needs_a_little_endian_aarch64_session_that_enables_it() {
+    use rustc_abi::Endian;
+    use rustc_target::spec::Arch;
+    check_neon_target(&Arch::AArch64, Endian::Little, true).unwrap();
+    for (arch, endian, neon) in [
+        (Arch::AArch64, Endian::Little, false),
+        (Arch::AArch64, Endian::Big, true),
+        (Arch::Arm64EC, Endian::Little, true),
+        (Arch::X86_64, Endian::Little, true),
+    ] {
+        let err = check_neon_target(&arch, endian, neon).unwrap_err();
+        assert!(err.to_string().contains("NEON requires"), "{err}");
+    }
+}
+
+/// `x86_requirement` records nothing for an aarch64 function whose only
+/// explicit feature is `neon`, and refuses every other one.
+#[test]
+fn aarch64_functions_may_enable_only_neon() {
+    use rustc_middle::middle::codegen_fn_attrs::TargetFeatureKind::{Enabled, Forced, Implied};
+    let only_neon = |features: &[_]| enables_only_neon(features.iter().copied());
+    assert!(only_neon(&[(Enabled, "neon"), (Implied, "fp-armv8")]));
+    for features in [
+        &[][..],
+        &[(Implied, "neon")],
+        &[(Forced, "neon")],
+        &[(Enabled, "sve"), (Implied, "neon")],
+        &[(Enabled, "neon"), (Enabled, "sha3")],
+        &[(Enabled, "neon"), (Forced, "sha3")],
+    ] {
+        assert!(!only_neon(features), "{features:?}");
+    }
+}
 
 #[test]
 fn use_retag_is_admitted_only_for_retag_noop_types() {

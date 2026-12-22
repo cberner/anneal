@@ -87,9 +87,11 @@ The `anneal-corpus-scan-driver` binary links `rustc_private` compiler
 internals and therefore builds only under the opt-in `rustc-driver` feature
 with the pinned nightly toolchain (`rustc_toolchain_channel` in
 `ci/miri_oracle_pin.json`). Run the `--features rustc-driver` tests locally
-with the pinned nightly toolchain:
+with the pinned nightly toolchain, which needs the standard library of
+`aarch64-unknown-linux-gnu` for one of them:
 
 ```bash
+rustup target add --toolchain nightly-2026-05-31 aarch64-unknown-linux-gnu
 cargo +nightly-2026-05-31 test --locked --offline \
   --manifest-path tools/anneal-corpus-scan/Cargo.toml --features rustc-driver
 ```

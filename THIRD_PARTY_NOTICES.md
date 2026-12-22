@@ -91,8 +91,9 @@ unvendored build and toolchain dependencies fetched at build time.
   source.
 - **Copied functions:**
   `tests/cargo-anneal/tests/fixtures/profile_v2_array_access/lib.rs` contains
-  copies of the eight x86-64 vector load and store helpers, without their `cfg`
-  attributes.
+  copies of the eight x86-64 vector load and store helpers, and
+  `tests/cargo-anneal/tests/fixtures/profile_v2_neon_array_access/lib.rs` of the
+  three AArch64 ones, without their `cfg` attributes.
 
 ## Unvendored Package & Toolchain Dependencies
 

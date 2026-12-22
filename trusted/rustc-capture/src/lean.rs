@@ -1195,6 +1195,29 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             "(Trusted.MirAst.CoreCallOp.x86ShuffleEpi32 {} {imm})",
             ty_at(tys, ty, indent)
         ),
+        CoreCallOp::NeonDetect => "Trusted.MirAst.CoreCallOp.neonDetect".into(),
+        CoreCallOp::NeonLd1 { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.neonLd1 {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::NeonSt1 { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.neonSt1 {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::NeonReinterpretU64U8 => "Trusted.MirAst.CoreCallOp.neonReinterpretU64U8".into(),
+        CoreCallOp::NeonMovnU64 => "Trusted.MirAst.CoreCallOp.neonMovnU64".into(),
+        CoreCallOp::NeonShrnU64 { imm } => {
+            format!("(Trusted.MirAst.CoreCallOp.neonShrnU64 {imm})")
+        }
+        CoreCallOp::NeonExtU64 { imm } => {
+            format!("(Trusted.MirAst.CoreCallOp.neonExtU64 {imm})")
+        }
+        CoreCallOp::NeonShrU64 { imm } => {
+            format!("(Trusted.MirAst.CoreCallOp.neonShrU64 {imm})")
+        }
+        CoreCallOp::NeonShlU64 { imm } => {
+            format!("(Trusted.MirAst.CoreCallOp.neonShlU64 {imm})")
+        }
+        CoreCallOp::NeonMullU32 => "Trusted.MirAst.CoreCallOp.neonMullU32".into(),
+        CoreCallOp::NeonMlalU32 => "Trusted.MirAst.CoreCallOp.neonMlalU32".into(),
         CoreCallOp::SimdAdd { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.simdAdd {})", ty_at(tys, ty, indent))
         }

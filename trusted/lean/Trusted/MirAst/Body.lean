@@ -452,8 +452,18 @@ for `aarch64` and refuses every atomic without that flag.
 
 **Target features.** `X86Requirement` and `CoreCallOp.x86Detect` describe `x86`
 hardware. `Trusted.MirSemantics.targetMachineAdmittedV2` rejects both on
-`aarch64`. The `aarch64` baseline includes `neon`, but no constructor models an
-`aarch64` feature, detector, or intrinsic, and capture refuses all three. -/
+`aarch64`, and the NEON operations of `CoreCallOp` on `x86_64`. The hard-float
+ABI of the `aarch64` target requires NEON
+(`compiler/rustc_target/src/target_features.rs:1229-1231`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "// Everything else is assumed to use a hardfloat ABI. neon and fp-armv8 must
+> be enabled."
+> "FeatureConstraints { required: &[\"neon\"], incompatible: &[] }"
+
+So a function with `#[target_feature(enable = "neon")]` asks for nothing that
+the target lacks, and the program records no requirement for it. Capture checks
+that the session has `neon` and refuses every other `aarch64` feature. -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu

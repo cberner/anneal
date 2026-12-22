@@ -1,0 +1,77 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Neon.Transfer
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The kernels with four vectors of two lanes. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+
+/-- Scramble the accumulators in four vectors. -/
+@[mir_spec] theorem scramble_neon (w : Build) {m c al A q off n E} (hf : Fresh m)
+    (h : Cell m c al (wv 8 A)) (hal : 3 ≤ al)
+    (h' : Buf m q off n E) (h1 : 64 ≤ n) (hq : q ≠ c) :
+    Wr (P w) (fn% scramble_accumulators_neon) [.ptr ⟨some c, .ofNat 0, .isize⟩,
+        .ptr (ptr (some q) off)] m .unit [c]
+      fun m' => Cell m' c al (wv 8 fun i => scr (A i) (w64 E (8 * i))) := by
+  mir_enter
+  mir_to 4 0
+  mir_slot 3 := v32 nprime using Eq.refl (v32 nprime)
+  mir_to 10 6
+  mir_loop k from 0 to 4
+    writes [c]
+    cells 23 := zipS c (16 * k) (4 - k) q (off + 16 * k) (4 - k)
+    keep m' => Cell m' c al (wv 8 (upto A (fun i => scr (A i) (w64 E (8 * i))) (2 * k)))
+  · mir_to 10 6
+    mir_next ih
+    refine wv_upto (by omega) (by omega) fun i hi => ?_
+    rw [scr_neon, wds_at, upto_out (by omega),
+        show 16 * k / 8 = 2 * k by omega, show 16 * k + 8 * i = 8 * (2 * k + i) by omega]
+  mir_auto
+  mir_done
+  refine ⟨rfl, by mir_frame, ?_⟩
+  mir_cell
+  exact wv_congr fun i hi => upto_in hi
+
+/-- Neighbours of a lane stay in its group of two. -/
+theorem next_xor : ∀ k < 4, ∀ i < 2, (2 * k + i) ^^^ 1 = 2 * k + (i ^^^ 1) := by decide
+
+/-- Accumulate one stripe in four vectors. -/
+@[mir_spec] theorem accumulate_neon (w : Build) {m c al A p o n D q off n' E} (hf : Fresh m)
+    (h : Cell m c al (wv 8 A)) (hal : 3 ≤ al)
+    (h' : Buf m p o n D) (h1 : 64 ≤ n) (hp : p ≠ c) (h'' : Buf m q off n' E) (h2 : 64 ≤ n')
+        (hq : q ≠ c) :
+    Wr (P w) (fn% accumulate_stripe_neon) [.ptr ⟨some c, .ofNat 0, .isize⟩, (.ptr (ptr (some p) o)),
+        (.ptr (ptr (some q) off))] m .unit [c]
+      fun m' => Cell m' c al (wv 8 (acc A D E)) := by
+  mir_enter
+  mir_to 8 6
+  mir_loop k from 0 to 4
+    writes [c]
+    cells 23 := zip3S c (16 * k) (4 - k) p (o + 16 * k) (4 - k) q (off + 16 * k) (4 - k)
+    keep m' => Cell m' c al (wv 8 (upto A (acc A D E) (2 * k)))
+  · mir_to 8 6
+    mir_next ih
+    refine wv_upto (by omega) (by omega) fun i hi => ?_
+    rw [acc_neon, wds_at, upto_out (by omega), show 16 * k / 8 = 2 * k by omega]
+    unfold vxor acc
+    rw [wds_at, wds_at, show 16 * k + 8 * (i ^^^ 1) = 8 *
+        (2 * k + (i ^^^ 1)) by omega, ← next_xor k h2 i hi,
+      show 16 * k + 8 * i = 8 * (2 * k + i) by omega]
+  mir_auto
+  mir_done
+  refine ⟨rfl, by mir_frame, ?_⟩
+  mir_cell
+  exact wv_congr fun i hi => upto_in hi
+end
+
+end Xxh

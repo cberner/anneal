@@ -6,18 +6,19 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Packed-integer core calls of Profile v2: the generic lane-wise operations
-//! (`execSimdLanewiseV2`) and the x86 intrinsics that have a model
-//! (`execX86V2`), both in `Trusted.MirSemantics.Step.CoreDispatchV2`.
+//! Packed-integer core calls of Profile v2: `simdSplat`, the generic lane-wise
+//! operations (`execSimdLanewiseV2`), and the x86 and NEON intrinsics that have
+//! a model (`execX86V2`, `execNeonV2`), all in
+//! `Trusted.MirSemantics.Step.CoreDispatchV2`.
 //!
 //! The evaluator computes every lane itself. It never executes a vector
 //! instruction of the host.
 
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 
 use super::CoreCallValue;
 use crate::{
-    ir::{BinOp, CoreCallOp, IntTy, IntWidth, SimdElemTy, Ty},
+    ir::{BinOp, CoreCallOp, IntTy, IntWidth, Mutability, SimdElemTy, Ty},
     ops::eval_bin_op,
     value::{FaultDetail, ScalarVal, Val, check_val, simd_int_elem},
 };
@@ -37,6 +38,15 @@ pub(super) fn exec_simd_op_v2(op: &CoreCallOp, args: &[(Ty, Val)], dst_ty: &Ty) 
         CoreCallOp::SimdAnd { ty } => exec_lanewise(BinOp::BitAnd, ty, args, dst_ty),
         CoreCallOp::SimdOr { ty } => exec_lanewise(BinOp::BitOr, ty, args, dst_ty),
         CoreCallOp::SimdXor { ty } => exec_lanewise(BinOp::BitXor, ty, args, dst_ty),
+        CoreCallOp::SimdSplat { ty } => exec_splat(ty, args, dst_ty),
+        CoreCallOp::NeonReinterpretU64U8
+        | CoreCallOp::NeonMovnU64
+        | CoreCallOp::NeonShrnU64 { .. }
+        | CoreCallOp::NeonExtU64 { .. }
+        | CoreCallOp::NeonShrU64 { .. }
+        | CoreCallOp::NeonShlU64 { .. }
+        | CoreCallOp::NeonMullU32
+        | CoreCallOp::NeonMlalU32 => exec_neon(op, args, dst_ty),
         _ => exec_x86(op, args, dst_ty),
     }?;
     Ok(CoreCallValue::Returned(Val::Array(lanes)))
@@ -67,6 +77,113 @@ fn exec_lanewise(
     }
     let (lhs, rhs) = (lanes_of(lhs, ty)?, lanes_of(rhs, ty)?);
     lhs.iter().zip(rhs).map(|(l, r)| eval_bin_op(op, l, r)).collect()
+}
+
+/// Copy one integer to every lane of `ty`.
+fn exec_splat(ty: &Ty, args: &[(Ty, Val)], dst_ty: &Ty) -> Result<Vec<Val>, FaultDetail> {
+    let (Some(elem), Ty::Simd { lanes, .. }, [(arg_ty, val)]) = (simd_int_elem(ty), ty, args)
+    else {
+        return Err(signature_mismatch());
+    };
+    if !dst_ty.structural_eq(ty)
+        || !arg_ty.structural_eq(&Ty::Int(elem))
+        || !check_val(val, arg_ty, true)
+    {
+        return Err(signature_mismatch());
+    }
+    Ok(vec![val.clone(); *lanes])
+}
+
+const fn neon_ty(width: IntWidth, lanes: usize, align_log2: u32) -> Ty {
+    Ty::Simd { elem: SimdElemTy::Int(IntTy { width, signed: false }), lanes, align_log2 }
+}
+
+const U8X16: Ty = neon_ty(IntWidth::I8, 16, 4);
+const U64X2: Ty = neon_ty(IntWidth::I64, 2, 4);
+const U32X2: Ty = neon_ty(IntWidth::I32, 2, 3);
+
+/// The element type and length of the array that a modeled NEON load (`Shared`)
+/// or store (`Mut`) of `vector` covers, matching
+/// `Trusted.MirSemantics.neonTransferV2`. No store of bytes is modeled.
+pub(super) fn neon_transfer(mutability: Mutability, vector: &Ty) -> Option<(Ty, u64)> {
+    let int = |width| Ty::Int(IntTy { width, signed: false });
+    if vector.structural_eq(&U64X2) {
+        Some((int(IntWidth::I64), 2))
+    } else if mutability == Mutability::Shared && vector.structural_eq(&U8X16) {
+        Some((int(IntWidth::I8), 16))
+    } else {
+        None
+    }
+}
+
+/// Cast the element pointer of a NEON load or store to a pointer to its vector
+/// type `ty`, matching `Trusted.MirSemantics.neonPtrCastV2`.
+pub(super) fn neon_ptr_cast(
+    mutability: Mutability,
+    ty: &Ty,
+    ptr: &(Ty, Val),
+) -> Result<(Ty, Val), FaultDetail> {
+    let raw = |pointee| Ty::RawPtr { mutability, pointee: Box::new(pointee) };
+    match neon_transfer(mutability, ty) {
+        Some((elem, _)) if ptr.0.structural_eq(&raw(elem.clone())) => {
+            Ok((raw(ty.clone()), ptr.1.clone()))
+        }
+        _ => Err(signature_mismatch()),
+    }
+}
+
+/// A NEON intrinsic on registers. Each one has a single signature.
+fn exec_neon(op: &CoreCallOp, args: &[(Ty, Val)], dst_ty: &Ty) -> Result<Vec<Val>, FaultDetail> {
+    let bits = |arg, ty: &Ty| -> Result<Vec<u64>, FaultDetail> {
+        lanes_of(arg, ty)?
+            .iter()
+            .map(|val| match val {
+                Val::Scalar(sv) => Ok(sv.truncated_bits() as u64),
+                _ => Err(signature_mismatch()),
+            })
+            .collect()
+    };
+    let map = |arg, f: &dyn Fn(u64) -> u64| -> Result<Vec<u64>, FaultDetail> {
+        Ok(bits(arg, &U64X2)?.into_iter().map(f).collect())
+    };
+    let product = |lhs, rhs| -> Result<Vec<u64>, FaultDetail> {
+        // Lanes of 32 bits, so no product overflows.
+        Ok(bits(lhs, &U32X2)?.iter().zip(bits(rhs, &U32X2)?).map(|(l, r)| l * r).collect())
+    };
+    let (result_ty, lanes) = match (op, args) {
+        (CoreCallOp::NeonReinterpretU64U8, [arg]) => {
+            let bytes: Vec<u8> = bits(arg, &U8X16)?.into_iter().map(|byte| byte as u8).collect();
+            (U64X2, bytes.as_chunks().0.iter().copied().map(u64::from_le_bytes).collect())
+        }
+        (CoreCallOp::NeonMovnU64, [arg]) => (U32X2, map(arg, &|bits| bits)?),
+        (CoreCallOp::NeonShrnU64 { imm: imm @ 1..=32 }, [arg]) => {
+            (U32X2, map(arg, &|bits| bits >> imm)?)
+        }
+        (CoreCallOp::NeonShrU64 { imm: imm @ 1..=64 }, [arg]) => {
+            (U64X2, map(arg, &|bits| bits.checked_shr(*imm as u32).unwrap_or(0))?)
+        }
+        (CoreCallOp::NeonShlU64 { imm: imm @ 0..=63 }, [arg]) => {
+            (U64X2, map(arg, &|bits| bits << imm)?)
+        }
+        (CoreCallOp::NeonExtU64 { imm: imm @ 0..=1 }, [low, high]) => {
+            let mut lanes = bits(low, &U64X2)?;
+            lanes.extend(bits(high, &U64X2)?);
+            (U64X2, lanes[*imm..*imm + 2].to_vec())
+        }
+        (CoreCallOp::NeonMullU32, [lhs, rhs]) => (U64X2, product(lhs, rhs)?),
+        (CoreCallOp::NeonMlalU32, [acc, lhs, rhs]) => {
+            let products = product(lhs, rhs)?;
+            let acc = bits(acc, &U64X2)?;
+            (U64X2, acc.iter().zip(products).map(|(a, p)| a.wrapping_add(p)).collect())
+        }
+        _ => return Err(signature_mismatch()),
+    };
+    if !dst_ty.structural_eq(&result_ty) {
+        return Err(signature_mismatch());
+    }
+    let width = if result_ty == U32X2 { IntWidth::I32 } else { IntWidth::I64 };
+    let lane = |bits| Val::Scalar(ScalarVal::new(width, false, u128::from(bits)));
+    Ok(lanes.into_iter().map(lane).collect())
 }
 
 fn lane(bits: u64) -> Val {

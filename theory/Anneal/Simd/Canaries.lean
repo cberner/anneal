@@ -18,6 +18,7 @@ public import Trusted.MirAst
 public import Trusted.MirSemantics
 public import Anneal.Simd.Layout
 public import Anneal.Simd.Codec
+public import Anneal.Simd.Neon
 
 public section
 
@@ -357,6 +358,47 @@ theorem x86_nested_zip_projections :
     read moved true [.field 0 pair, .field 0 acc] = .error .undefined ∧
     read moved false [.field 0 pair] = .error .undefined :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-! ## NEON registers -/
+
+open Anneal.Simd.Neon in
+/-- One round of each NEON kernel on fixed words. The data words are
+`0x0706050403020100` and `0x0f0e0d0c0b0a0908`, so a wrong byte or lane order
+changes the result. The first sum wraps. -/
+theorem neon_rounds :
+    let a := (0xffffffffffffffff, 2)
+    let x := (0x0706050403020100, 0x0f0e0d0c0b0a0908)
+    let k := (0, 0x0000000100000000)
+    let m := MemoryState.empty
+    accumulate m (pair a) (bytes x) (bytes k) =
+        .ok (pair (0x0f232d2e27170d07, 0x07ac36a80b69de6a)) ∧
+      scramble m (pair a) (bytes k) =
+        .ok (pair (0xfffec3910c9e0000, 0x9e3779b23c6ef362)) :=
+  ⟨rfl, rfl⟩
+
+open Anneal.Simd.Neon in
+/-- `vextq_u64::<1>` is not symmetric. Signed lanes, a `u8x16` operand in
+place of the `u64x2` one, and shift counts outside the range of the intrinsic
+are refused. -/
+theorem neon_refusals :
+    let m := MemoryState.empty
+    let a := pair (1, 2)
+    let i64x2 := MirTy.simd (.int .i64 true) 2 4
+    let signed := Val.array [.scalar ⟨.i64, true, 1⟩, .scalar ⟨.i64, true, 2⟩]
+    let one := fun op ty v dst => execCoreCallOp m op [(ty, v)] dst
+    execCoreCallOp m (.neonExtU64 1) [(u64x2, a), (u64x2, pair (3, 4))]
+      u64x2 = .ok (pair (2, 3)) ∧
+    execCoreCallOp m (.neonExtU64 2) [(u64x2, a), (u64x2, a)] u64x2 =
+      .error .unsupported ∧
+    one .neonMovnU64 i64x2 signed u32x2 = .error .unsupported ∧
+    one .neonMovnU64 u64x2 signed u32x2 = .error .unsupported ∧
+    one .neonMovnU64 u8x16 (bytes (1, 2)) u32x2 = .error .unsupported ∧
+    one (.neonShrnU64 0) u64x2 a u32x2 = .error .unsupported ∧
+    one (.neonShrnU64 33) u64x2 a u32x2 = .error .unsupported ∧
+    one (.neonShrU64 64) u64x2 a u64x2 = .ok (pair (0, 0)) ∧
+    one (.neonShrU64 65) u64x2 a u64x2 = .error .unsupported ∧
+    one (.neonShlU64 64) u64x2 a u64x2 = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end Anneal.Simd.Canaries
 

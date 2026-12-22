@@ -1144,6 +1144,36 @@ theorem positive_boundary_v2_target_machine_admitted :
         (machineBodyV2 .baseline none) = true :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Guard `boundary_v2_target_machine_neon`: a body with a NEON call refutes
+`BodyVerifiedV2` in an `x86_64` program. The same body is admitted in an
+`aarch64` one. -/
+theorem refute_boundary_v2_target_machine_neon :
+    let vec := MirTy.simd (.int .i64 false) 2 4
+    let body : Body :=
+      { argumentCount := 1
+        locals := [vec, vec]
+        basicBlocks := [
+          { statements := []
+            terminator := .coreCall (.neonShlU64 1) [.copy ⟨1, []⟩] ⟨0, []⟩
+              (some 1) .continue_ },
+          { statements := [], terminator := .return_ }]
+        identity := "guard_mutation::neon_shift" }
+    let prog := fun target =>
+      { machineProgV2 target .baseline none with bodies := [body] }
+    ¬ BodyVerifiedV2 (prog .x86_64UnknownLinuxGnu) 0 body (fun _ => True) ∧
+      BodyStaticAdmittedV2 (prog .aarch64UnknownLinuxGnu) body = true :=
+  ⟨fun hVer => Bool.noConfusion hVer.2.1, rfl⟩
+
+/-- Guards `boundary_v2_neon_detector_listed`,
+`boundary_v2_neon_memory_listed`, and `boundary_v2_neon_registers_listed`:
+`isNeonCoreCall` lists every NEON operation. -/
+theorem refute_boundary_v2_neon_core_calls_listed :
+    let vec := MirTy.simd (.int .i64 false) 2 4
+    [CoreCallOp.neonDetect, .neonLd1 vec, .neonSt1 vec, .neonReinterpretU64U8,
+      .neonMovnU64, .neonShrnU64 1, .neonExtU64 1, .neonShrU64 1,
+      .neonShlU64 1, .neonMullU32, .neonMlalU32].all isNeonCoreCall = true :=
+  rfl
+
 /-- A Profile v1 body marked `isExternal := true` (even with non-empty blocks)
 must fail `singleBodyStaticAdmitted` and `BodyVerified`. -/
 noncomputable def extBodyV1 : Body := {

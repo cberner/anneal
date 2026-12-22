@@ -63,14 +63,16 @@ CI ergonomics:
        conversions, `From` and `TryFrom`, `Option::unwrap` and
        `Result::unwrap`, checked arithmetic, pointer arithmetic, casts,
        unaligned accesses and copies.
-     - *x86-64*: lane-wise vector `+`, `-`, `*`, `&`, `|` and `^`, and the AVX2
-       and AVX-512F intrinsics of the capture schema, computed lane by lane and
-       never by an instruction of the host. `is_x86_feature_detected!` answers
-       from `EvalConfig` (`--x86-feature` on the command line). A call of a
-       body with target features must be guarded by the matching detector or
-       come from a body or a build that has them, or the run is `Unsupported`.
-       So is a run of x86 parts in a program for aarch64 Linux, and every
-       run of a program for a target other than these two Linux ones.
+     - *Vectors*: integer splats, lane-wise `+`, `-`, `*`, `&`, `|` and `^`,
+       and the AVX2, AVX-512F and NEON intrinsics of the capture schema,
+       computed lane by lane and never by an instruction of the host.
+       `is_x86_feature_detected!` answers from `EvalConfig` (`--x86-feature` on
+       the command line). A call of a body with target features must be guarded
+       by the matching detector or come from a body or a build that has them,
+       or the run is `Unsupported`. So is a run that reaches the NEON detector,
+       which a capture has only in dead code, a run of x86 parts in a program
+       for aarch64 Linux or of NEON parts in one for x86-64 Linux, and every
+       run of a program for another target.
    - All constructs of the capture schema parse, so `list` works on any
      capture. A run that needs one without an evaluation rule is `Unsupported`:
      heap types (`Vec`, `Box`), recursive types, `NonZero`, floats, unions,
@@ -78,8 +80,8 @@ CI ergonomics:
      casts; the terminators `Drop`, `CallNe`, `CallVia`, `CallIndirect`,
      `VtableCall` and `OsSync`; `SetDiscriminant`; and the remaining
      `CoreCallOp`s, among them `SliceGet`, `ArrayEq`, `MemReplace`, `PtrRead`,
-     the queries of `Option` through a reference, and vector division, shifts,
-     comparisons and splats.
+     the queries of `Option` through a reference, and vector division, shifts
+     and comparisons.
    - In a few places the evaluator is narrower than Lean, and also answers
      `Unsupported`: a reference to an `Option` *local*, an `Option` behind a
      pointer whose payload is not an integer, `&mut str`, `&&mut str`, raw `str`
@@ -245,13 +247,13 @@ Exit codes for `eval` and `probe`:
 
 ## Captured XXH3 Regression Tests
 
-`tests/xxh3_profile_v2.rs` runs a capture of the
-[`xxh3`](https://github.com/cberner/xxh3) crate: `hash64_with_seed` and
-`hash128_with_seed` against known answers for short and long inputs under each
-detector setting, the vector loads and stores, and the static check of target
-features. The program is stored packed in
-`tests/fixtures/xxh3_profile_v2_packed.json`. The header of the test says how
-to regenerate it.
+`tests/xxh3_profile_v2.rs` runs captures of the
+[`xxh3`](https://github.com/cberner/xxh3) crate for x86-64 and aarch64:
+`hash64_with_seed` and `hash128_with_seed` against known answers for short and
+long inputs under each detector setting and with NEON, the vector loads and
+stores, and the static check of target features. The programs are stored packed
+in `tests/fixtures/xxh3_*_packed.json`. The header of the test says how to
+regenerate them.
 
 ## Miri Witness-Replay Gate
 

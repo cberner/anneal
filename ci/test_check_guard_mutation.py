@@ -1358,6 +1358,35 @@ class GuardMutationUnitTests(unittest.TestCase):
             ],
         )
 
+    def test_run_extract_capture_targets_the_host_by_default(self):
+        seen: list[str] = []
+
+        def fake_run(cmd, **_kwargs):
+            seen.append(cmd[cmd.index("--target") + 1])
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            check_guard_mutation.subprocess, "run", side_effect=fake_run
+        ):
+            for target in ("", "aarch64-unknown-linux-gnu"):
+                check_guard_mutation._run_extract_capture(
+                    Path(tmp) / "capture",
+                    "pub fn zero() -> u64 { 0 }\n",
+                    capture_scope="crate",
+                    select_root="selected",
+                    instantiate_json="",
+                    target=target,
+                    work_dir=Path(tmp),
+                    tag="neg",
+                    sysroot="/sysroot",
+                    host_triple="x86_64-unknown-linux-gnu",
+                    env={},
+                    timeout_sec=5,
+                )
+        self.assertEqual(
+            seen, ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+        )
+
     def test_semantics_downstream_covers_transitive_importers(self):
         # Verify that for every `target_module` in `SEMANTICS_DOWNSTREAM`,
         # the rebuild list matches the exact intersection of transitive

@@ -2411,7 +2411,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
               | .ptrWrappingByteSub _ _ | .ptrCast _ | .ptrIsNull _ _ | .ptrNull _ _
               | .ptrSliceFromRawParts _ _ | .ptrIsAligned _ _
-              | .ptrReadUnaligned _ _ | .ptrWriteUnaligned _
+              | .ptrReadUnaligned _ _ | .ptrWriteUnaligned _ | .neonLd1 _ | .neonSt1 _
               | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _
               | .ptrRead _ _ | .ptrWrite _ | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _
               | .nonNullNewUnchecked _
@@ -2458,7 +2458,10 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
               | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _
               | .intToNeBytes _ _ | .intFromNeBytes _ _ | .intFrom _ _ _ _
-              | .x86Detect _ _
+              | .x86Detect _ _ | .neonDetect
+              | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _
+              | .neonExtU64 _ | .neonShrU64 _ | .neonShlU64 _
+              | .neonMullU32 | .neonMlalU32
               | .rangeInclusiveNew
               | .rangeRev
               | .rangeIntoIter

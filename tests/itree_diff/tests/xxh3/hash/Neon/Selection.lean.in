@@ -1,0 +1,24 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Public
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The captured program on aarch64. That target always has NEON, so there is
+only one processor to consider. -/
+namespace Xxh
+set_option maxRecDepth 100000
+
+noncomputable abbrev arm : Build :=
+    { hash64 := body% hash64_with_seed, hash128 := body% hash128_with_seed }
+
+theorem P_arm : P arm = Captured.program := by rfl
+theorem arm_selects : Selects arm :=
+    ⟨by constructor <;> rfl, by constructor <;> rfl, id, id, rfl, rfl⟩
+
+end Xxh

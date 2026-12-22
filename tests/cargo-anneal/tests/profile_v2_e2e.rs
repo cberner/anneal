@@ -269,6 +269,21 @@ fn refuses_access_longer_than_the_array() {
 }
 
 #[test]
+fn verifies_neon_array_loads_and_stores() {
+    array_access::verifies_neon_array_loads_and_stores();
+}
+
+#[test]
+fn rejects_swapped_neon_lanes() {
+    array_access::rejects_swapped_neon_lanes();
+}
+
+#[test]
+fn refuses_neon_access_longer_than_the_array() {
+    array_access::refuses_neon_access_longer_than_the_array();
+}
+
+#[test]
 fn verifies_bundled_profile_v2_example() {
     raw_ptr::verifies_bundled_profile_v2_example();
 }

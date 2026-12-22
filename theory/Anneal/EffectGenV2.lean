@@ -1889,7 +1889,7 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
     | cellReplace _
     | cellGetMut _
     | cellIntoInner _
-    | x86Detect _ _ | fmtWriteStr
+    | neon _ | x86Detect _ _ | fmtWriteStr
     | simdSplat _
     | simdFromArray _
     | simdToArray _

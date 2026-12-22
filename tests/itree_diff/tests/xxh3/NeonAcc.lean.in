@@ -1,0 +1,187 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import NeonWindow
+import NeonIterator
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned
+open Anneal.XXH3.Neon (Pair)
+open NeonPair (valid validBytes validHalf)
+
+namespace StripeProof.Neon.Acc
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 3500000
+
+def result (a x k : Pair) : Pair :=
+  (Anneal.XXH3.step a.1 x.1 x.2 k.1, Anneal.XXH3.step a.2 x.2 x.1 k.2)
+
+-- After moving the mutable reference the tuple retains only the
+-- two shared references, including the nested one at field three.
+abbrev locals (x k : SharedWindow) (off : UInt64) :=
+  prefixSlots x k ++ [cursor, unit, unit,
+    .partialTuple [none, some (ptr 3 (k.pos off)), none, some (ptr 2 (x.pos off))],
+    d, rp, u, u, reg (ptr 1 off), reg (ptr 2 (x.pos off)), reg (ptr 3 (k.pos off))]
+
+abbrev loaded (x k : SharedWindow) (off : UInt64) (xs ks : Pair) :=
+  locals x k off ++ [reg (NeonPair.byteVector xs), d, reg (NeonPair.byteVector ks), u] ++
+    List.replicate 25 d
+
+theorem loadInputs (cm : CallerMemory) (a x k : Stripe)
+    {data secret : SharedWindow} (xd : data.Holds x) (kd : secret.Holds k)
+    (off next count : UInt64) (as xs ks : Pair)
+    (ha : Window a off as) (hx : Window x off xs) (hk : Window k off ks) :
+    RunsToV2 p
+      (st cm (active a data secret next count) 9 0
+        (nextSlots data secret (item data secret off)))
+      (st cm (active a data secret next count) 14 0 (loaded data secret off xs ks)) := by
+  let m := active a data secret next count
+  have h1 := ha.accum (m := m) rfl
+  have h2 := hx.data xd (m := m) (id := 2) rfl
+  have h3 := hk.data kd (m := m) (id := 3) rfl
+  refine runsToV2_trans (branchSome Captured.body_19 9 27 26 29 12 11 10
+    (some (.tuple [.tuple [ptr 1 off, ptr 2 (data.pos off)], ptr 3 (secret.pos off)]))) ?_
+  refine .step rfl ?_
+  neon_retag (refsValidInMem_of_refValid h1)
+  refine .step rfl ?_
+  neon_retag (refsValidInMem_of_refValid h2)
+  refine .step rfl ?_
+  neon_retag (refsValidInMem_of_refValid h3)
+  iterate 2 refine .step rfl ?_
+  neon_borrow h2
+  neon_load true h2 xs (validBytes xs) (hx.shared xd 2).1 (hx.shared xd 2).2
+  iterate 3 refine .step rfl ?_
+  neon_borrow h3
+  neon_load true h3 ks (validBytes ks) (hk.shared kd 3).1 (hk.shared kd 3).2
+  exact .refl _
+
+abbrev regs (data secret : SharedWindow) (off : UInt64)
+    (as xs ks y sum : Pair) :=
+  locals data secret off ++ [reg (NeonPair.byteVector xs), d, reg (NeonPair.byteVector ks), d,
+    reg (NeonPair.pack xs), d, reg (NeonPair.pack y), d, d, reg (NeonPair.pack as), d,
+    reg (NeonPair.pack sum)]
+
+abbrev added (data secret : SharedWindow) (off : UInt64) (as xs ks y sum : Pair) :=
+  regs data secret off as xs ks y sum ++ [u, u] ++ List.replicate 15 d
+
+theorem add (cm : CallerMemory) (a : Stripe) (data secret : SharedWindow)
+    (off next count : UInt64) (as xs ks y sum : Pair) (ha : Window a off as)
+    (ey : execNeonV2 (.extract 1)
+      [(NeonPair.ty, NeonPair.pack xs), (NeonPair.ty, NeonPair.pack xs)] NeonPair.ty =
+        .ok (NeonPair.pack y))
+    (es : NeonPair.binary (.simdAdd NeonPair.ty) as y = .ok (NeonPair.pack sum)) :
+    RunsToV2 p
+      (st cm (active a data secret next count) 14 0 (loaded data secret off xs ks))
+      (st cm (active a data secret next count) 18 0 (added data secret off as xs ks y sum)) := by
+  let m := active a data secret next count
+  have hs := refValid_shared_of_mut (ha.accum (m := m) rfl)
+  iterate 3 refine .step rfl ?_
+  neon_copy (validBytes xs)
+  neon_op m (NeonPair.reinterpret xs) (valid xs)
+  iterate 3 refine .step rfl ?_
+  neon_copy (valid xs)
+  refine .step rfl ?_
+  neon_copy (valid xs)
+  neon_op m ey (valid y)
+  iterate 4 refine .step rfl ?_
+  neon_borrow hs
+  neon_load false hs as (valid as) ha.bounds ha.read
+  iterate 3 refine .step rfl ?_
+  neon_copy (valid as)
+  refine .step rfl ?_
+  neon_copy (valid y)
+  neon_op m es (valid sum)
+  exact .refl _
+
+private theorem finish (cm : CallerMemory) (a : Stripe) (data secret : SharedWindow)
+    (off next count : UInt64) (as xs ks y sum z out : Pair)
+    (lo hi : NeonPair.Pair32) (ha : Window a off as)
+    (ex : execSimdLanewiseV2 .bitXor NeonPair.octetTy
+      [(NeonPair.octetTy, NeonPair.byteVector xs), (NeonPair.octetTy, NeonPair.byteVector ks)]
+      NeonPair.octetTy = .ok (NeonPair.byteVector z))
+    (el : execNeonV2 .narrow [(NeonPair.ty, NeonPair.pack z)] NeonPair.halfTy =
+      .ok (NeonPair.halves lo))
+    (eh : execNeonV2 (.shrNarrow 32) [(NeonPair.ty, NeonPair.pack z)] NeonPair.halfTy =
+      .ok (NeonPair.halves hi))
+    (eout : execNeonV2 .mulAddLong [(NeonPair.ty, NeonPair.pack sum),
+      (NeonPair.halfTy, NeonPair.halves lo), (NeonPair.halfTy, NeonPair.halves hi)]
+        NeonPair.ty = .ok (NeonPair.pack out)) :
+    RunsToV2 p
+      (st cm (active a data secret next count) 18 0 (added data secret off as xs ks y sum))
+      (st cm (written (active a data secret next count) (buffer 1 a) off.toNat
+        [out.1, out.2]) 8 0 (header data secret)) := by
+  let m := active a data secret next count
+  have h1 := ha.accum (m := m) rfl
+  iterate 5 refine .step rfl ?_
+  neon_copy (validBytes xs)
+  refine .step rfl ?_
+  neon_copy (validBytes ks)
+  neon_op m ex (validBytes z)
+  iterate 2 refine .step rfl ?_
+  neon_op m (NeonPair.reinterpret z) (valid z)
+  iterate 3 refine .step rfl ?_
+  neon_copy (valid z)
+  neon_op m el (validHalf lo)
+  iterate 3 refine .step rfl ?_
+  neon_copy (valid z)
+  neon_op m eh (validHalf hi)
+  iterate 3 refine .step rfl ?_
+  neon_copy (valid sum)
+  refine .step rfl ?_
+  neon_copy (validHalf lo)
+  refine .step rfl ?_
+  neon_copy (validHalf hi)
+  neon_op m eout (valid out)
+
+  iterate 5 refine .step rfl ?_
+  neon_borrow h1
+  refine .step rfl ?_
+  neon_copy (valid out)
+  neon_store h1 out ha.bounds
+  iterate 22 refine .step rfl ?_
+  exact .refl _
+
+/-- The body reads the data twice from a single register. The extraction
+swaps the two words. The XOR uses the original byte order. -/
+theorem body (cm : CallerMemory) (a x k : Stripe)
+    {data secret : SharedWindow} (xd : data.Holds x) (kd : secret.Holds k)
+    (off next count : UInt64) (as xs ks : Pair)
+    (ha : Window a off as) (hx : Window x off xs) (hk : Window k off ks) :
+    let out := result as xs ks
+    RunsToV2 p
+      (st cm (active a data secret next count) 9 0
+        (nextSlots data secret (item data secret off)))
+      (st cm (written (active a data secret next count) (buffer 1 a) off.toNat
+        [out.1, out.2]) 8 0 (header data secret)) := by
+  let z := NeonPair.keyWords xs ks
+  obtain ⟨y, sum, lo, hi, ey, es, el, eh, eout⟩ := NeonPair.accumulate as xs ks
+  refine runsToV2_trans (loadInputs cm a x k xd kd off next count as xs ks ha hx hk) ?_
+  refine runsToV2_trans (add cm a data secret off next count as xs ks y sum ha ey es) ?_
+  exact finish cm a data secret off next count as xs ks y sum z
+    (result as xs ks) lo hi ha (NeonPair.byteXor xs ks) el eh eout
+
+theorem init (a : Stripe) (x k : SharedWindow) :
+    initStateV2 p (windowQuery a x k) =
+      .ok (st (windowMem a x k) (start a x k) 0 0 (initial x k)) := by
+  obtain ⟨hcm, hargs, hval, hdisj, _⟩ :=
+    validWindowQuery (body := Captured.body_19) a x k rfl
+  rw [← entry, ← init_eq]
+  exact initStateV2_ok_of (q := windowQuery a x k) (body := Captured.body_19)
+    rfl rfl hcm rfl rfl rfl rfl rfl rfl rfl rfl hargs hval hdisj
+
+theorem exit (orig a : Stripe) (x k : SharedWindow) :
+    RunsV2 p (fun t => t = .returned ⟨.unit, windowMem a x k⟩)
+      (st (windowMem orig x k) (active a x k 64 0) 9 0 (nextSlots x k (.optionVal none))) := by
+  refine runsToV2_runsV2 (branchSome Captured.body_19 9 27 26 29 12 11 10 none) ?_
+  iterate 9 refine runsV2_step rfl ?_
+  exact runsV2_done rfl rfl
+
+end
+end StripeProof.Neon.Acc

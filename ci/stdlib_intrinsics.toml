@@ -696,6 +696,7 @@ rust_style = "struct"
 taxonomy_construct = "ty_simd_packed_v2"
 rust_paths = [
   "core::intrinsics::simd::simd_splat",
+  "core::core_arch::arm_shared::neon::generated::vdup_n_u32",
   "core::core_simd::vector::Simd::<T, N>::splat",
   "core::simd::Simd::<T, N>::splat",
 ]
@@ -747,6 +748,44 @@ requires_unsafe = false
 tier1_ineligible_reason = "Extracts [T; N] lanes from a #[repr(simd)] core::simd::Simd<T, N> value."
 params = [
   { name = "ty", kind = "ty" },
+]
+
+# Only the three scalar-pointer transfers require unsafe calls. They access
+# one unaligned 16-byte vector. The mixed reference/raw-pointer exception
+# requires the complete single-array access checked by singleArrayAccessV2.
+# The std_detect asimd fallback has no core path. Capture requires its only
+# incoming edge to be the false branch of a literal-true switch. Executing
+# that fallback faults as unsupported.
+[[intrinsics]]
+id = "neon"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "neon"
+rust_variant = "Neon"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = [
+  "core::core_arch::aarch64::neon::generated::vld1q_u8",
+  "core::core_arch::aarch64::neon::generated::vld1q_u64",
+  "core::core_arch::aarch64::neon::generated::vst1q_u64",
+  "core::core_arch::arm_shared::neon::generated::vreinterpretq_u64_u8",
+  "core::core_arch::arm_shared::neon::generated::vmovn_u64",
+  "core::core_arch::arm_shared::neon::generated::vextq_u64",
+  "core::core_arch::arm_shared::neon::generated::vshlq_n_u64",
+  "core::core_arch::arm_shared::neon::generated::vshrq_n_u64",
+  "core::core_arch::arm_shared::neon::generated::vshrn_n_u64",
+  "core::core_arch::arm_shared::neon::generated::vmull_u32",
+  "core::core_arch::arm_shared::neon::generated::vmlal_u32",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = """
+AArch64 NEON wrappers rely on compiler SIMD operations, immediate operands
+and unaligned vector transfers through scalar pointers."""
+params = [
+  { name = "intrinsic", kind = "neon_op" },
 ]
 
 [[intrinsics]]
@@ -889,6 +928,7 @@ rust_style = "struct"
 taxonomy_construct = "ty_simd_packed_v2"
 rust_paths = [
   "core::intrinsics::simd::simd_add",
+  "core::core_arch::arm_shared::neon::generated::vaddq_u64",
   "core::core_arch::x86::avx2::_mm256_add_epi64",
   "core::core_arch::x86::avx512f::_mm512_add_epi64",
 ]
@@ -1055,6 +1095,8 @@ rust_style = "struct"
 taxonomy_construct = "ty_simd_packed_v2"
 rust_paths = [
   "core::intrinsics::simd::simd_xor",
+  "core::core_arch::arm_shared::neon::generated::veorq_u8",
+  "core::core_arch::arm_shared::neon::generated::veorq_u64",
   "core::core_arch::x86::avx2::_mm256_xor_si256",
   "core::core_arch::x86::avx512f::_mm512_xor_si512",
 ]

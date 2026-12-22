@@ -20,6 +20,9 @@
 //! rust-std with rustup target add --toolchain nightly-2026-05-31
 //! aarch64-unknown-linux-gnu. Reference correctness is a separate theorem.
 //!
+//! Use `--neon` with that same target library to verify both captured
+//! NEON kernels, including the helper calls and the complete loop.
+//!
 //! Use `--no-std baseline`, `--no-std +avx2` or `--no-std +avx512f` to
 //! check compile-time dispatch for both widths at the 240-byte boundary.
 //!
@@ -91,8 +94,11 @@ fn main() {
     let mut args = env::args_os().skip(1);
     let checkout = args.next().expect("supply the pinned xxh3 checkout");
     let mut profile = None;
-    let (word, cross) = match args.next() {
+    let mode = args.next();
+    let neon = mode.as_deref().is_some_and(|s| s == "--neon");
+    let (word, cross) = match mode {
         None => (false, false),
+        Some(_) if neon => (false, false),
         Some(flag) if flag == "--word" => (true, false),
         Some(flag) if flag == "--cross-scalar" => (false, true),
         Some(flag) if flag == "--no-std" => {
@@ -123,7 +129,7 @@ fn main() {
             });
             (false, false)
         }
-        Some(_) => panic!("expected --word, --cross-scalar or --no-std"),
+        Some(_) => panic!("expected --word, --cross-scalar, --neon or --no-std"),
     };
     assert!(args.next().is_none(), "unexpected extra arguments");
     let src = Path::new(&checkout).join("src");
@@ -173,9 +179,12 @@ fn main() {
         }
     };
     let x86 = "x86_64-unknown-linux-gnu";
-    if cross {
+    let arm = "aarch64-unknown-linux-gnu";
+    if cross || neon {
         check_arm_std(&session.rust_sysroot);
-        for (target, name) in [(x86, "X86Scalar"), ("aarch64-unknown-linux-gnu", "ArmScalar")] {
+    }
+    if cross {
+        for (target, name) in [(x86, "X86Scalar"), (arm, "ArmScalar")] {
             let output = dir.join(target);
             let inv = invocation(target, &output)
                 .arg("--select=xxh3::hash64_0to240")
@@ -201,7 +210,8 @@ fn main() {
             fs::write(dir.join(format!("{name}.lean")), renamed).unwrap();
         }
     } else {
-        let inv = invocation(x86, &capture);
+        let target = if neon { arm } else { x86 };
+        let inv = invocation(target, &capture);
         let (inv, fingerprint) = if word {
             (
                 inv.arg("--select").arg("xxh3::mul128_and_xor"),
@@ -210,12 +220,21 @@ fn main() {
         } else {
             (
                 inv.arg("--scope").arg("crate").arg("--shard-min-bodies").arg("52"),
-                profile
-                    .map(|p| p.4)
-                    .unwrap_or("2008db9358d4bab259b8e37a9b076aaba0073658cdf2f8fa60af47240a6aeeae"),
+                if neon {
+                    "549536dde62e9169271952db6532dd7d1be00dc14976b41d3932ca21a526c1d6"
+                } else {
+                    profile.map(|p| p.4).unwrap_or(
+                        "2008db9358d4bab259b8e37a9b076aaba0073658cdf2f8fa60af47240a6aeeae",
+                    )
+                },
             )
         };
         run(&inv, &dir);
+        if neon {
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(capture.join("capture.json")).unwrap()).unwrap();
+            assert_eq!(manifest["configuration"]["target"], arm);
+        }
         fs::write(dir.join("Captured.lean"), pinned(&capture.join("Captured.lean"), fingerprint))
             .unwrap();
     }
@@ -306,6 +325,7 @@ fn main() {
         "Anneal.XXH3.Register",
         "Anneal.XXH3.AVX2",
         "Anneal.XXH3.AVX512",
+        "Anneal.XXH3.Neon",
     ];
     let word_imports = [
         "Anneal.BitVec",
@@ -348,6 +368,7 @@ fn main() {
     }
     let stripe_proofs = [
         "ArrayLoads",
+        "NeonPair",
         "StripeInputs",
         "WideMemory",
         "WideEntry",
@@ -393,8 +414,36 @@ fn main() {
         "ScalarProof",
         "StripeEquivalent",
     ];
+    let neon_proofs = [
+        "NeonPair",
+        "StripeInputs",
+        "WideMemory",
+        "WideEntry",
+        "StripeShared",
+        "StripeTransfer",
+        "StripeCall",
+        "StripeBranch",
+        "NeonCodec",
+        "NeonBase",
+        "NeonTransfer",
+        "NeonWindow",
+        "NeonChunks",
+        "NeonSetup",
+        "NeonZip",
+        "NeonPoll",
+        "NeonIterator",
+        "NeonAcc",
+        "NeonScramble",
+        "NeonKernels",
+    ];
     let templates = root.join("tests/itree_diff/tests/xxh3");
-    let proofs: &[&str] = if word { &["Mul128"] } else { &stripe_proofs };
+    let proofs: &[&str] = if word {
+        &["Mul128"]
+    } else if neon {
+        &neon_proofs
+    } else {
+        &stripe_proofs
+    };
     for &name in proofs {
         fs::copy(templates.join(format!("{name}.lean.in")), dir.join(format!("{name}.lean")))
             .unwrap();

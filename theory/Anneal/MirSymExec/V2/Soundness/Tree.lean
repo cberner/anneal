@@ -72,7 +72,10 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm m) =
       .step (stateV2 (frameV2 defId target 0 l2) cm m) := by
   have hAdm : coreCallOperandsAdmittedV2 l op args ⟨dstLid, []⟩ = true := by
-    cases op <;> first | rfl | exact Bool.noConfusion hOpKind
+    cases op with
+    | neon intrinsic =>
+      cases intrinsic <;> first | rfl | exact Bool.noConfusion hOpKind
+    | _ => first | rfl | exact Bool.noConfusion hOpKind
   rw [evalStepV2_term hBody hBB hStmt hEnd (by rw [hTerm]; rfl)]
   unfold evalTerminatorV2
   rw [hTerm]
@@ -109,12 +112,18 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
     let ⟨_, hEq⟩ := hI; subst hEq
     dsimp only
     apply hStep
-    cases op <;> first | exact Bool.noConfusion hOpKind | exact hOut
+    cases op with
+    | neon intrinsic =>
+      cases intrinsic <;> first | exact Bool.noConfusion hOpKind | exact hOut
+    | _ => first | exact Bool.noConfusion hOpKind | exact hOut
   | inr hP =>
     let ⟨_, hEq⟩ := hP; subst hEq
     dsimp only
     apply hStep
-    cases op <;> first | exact Bool.noConfusion hOpKind | exact hOut
+    cases op with
+    | neon intrinsic =>
+      cases intrinsic <;> first | exact Bool.noConfusion hOpKind | exact hOut
+    | _ => first | exact Bool.noConfusion hOpKind | exact hOut
 
 private theorem symExecSwitchBranchesV2_select {p : Program} {q : Query}
     {base : MemoryState}

@@ -992,4 +992,10 @@ theorem refute_step_v2_x86_immediate :
       [(ty, v)] ty = .error .unsupported :=
   rfl
 
+/-- Shifting a u64 by 33 is valid on its own, but exceeds the maximum
+immediate for the NEON narrowing shift to u32. -/
+theorem refute_step_v2_neon_shr_narrow :
+    neonShrNarrow 33 = .fault .unsupported :=
+  rfl
+
 end GuardMutation

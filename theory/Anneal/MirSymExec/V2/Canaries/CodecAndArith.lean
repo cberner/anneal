@@ -669,6 +669,40 @@ theorem canary_be_bytes_tree :
         , .checkVal (.intFromBytes .big .i16 false (.intToBytes .big .i16 false (.arg 0)))
             (.int .i16 false) ] .entry) := rfl
 
+/-- A narrowing shift must produce a return obligation. Out-of-range
+immediates cannot satisfy that obligation, even with valid lanes. -/
+theorem canary_neon_shift :
+    let src := MirTy.simd (.int .i64 false) 2 4
+    let dst := MirTy.simd (.int .i32 false) 2 3
+    let op := CoreCallOp.neon (.shrNarrow 32)
+    let bad := CoreCallOp.neon (.shrNarrow 33)
+    let v := Val.scalar ⟨.i64, false, 0x123456789abcdef0⟩
+    let xs := [Val.array [v, v]]
+    let y := Val.scalar ⟨.i32, false, 0x12345678⟩
+    symEvalCoreCallV2 .entry op [(src, .arg 0)] dst =
+      some (.coreCall .entry op [.arg 0] [src] dst,
+        [.coreCallReturns .entry op [.arg 0] [src] dst]) ∧
+    (SymValV2.coreCall .entry op [.arg 0] [src] dst).evalFrom xs entryMemory =
+      some (.array [y, y]) ∧
+    (SymValV2.coreCall .entry bad [.arg 0] [src] dst).evalFrom xs entryMemory =
+      none ∧
+    ¬symObligationHoldsV2From xs entryMemory
+      (.coreCallReturns .entry bad [.arg 0] [src] dst) := by
+  refine ⟨rfl, rfl, rfl, ?_⟩
+  intro ⟨m, vs, v, hm, ha, h⟩
+  cases hm
+  cases ha
+  cases h
+
+/-- Memory calls and runtime detection cannot use the pure call path. -/
+theorem canary_neon_rejected (m : SymMemV2) (args : List (MirTy × SymValV2))
+    (ty : MirTy) :
+    symEvalCoreCallV2 m (.neon .loadU8) args ty = none ∧
+    symEvalCoreCallV2 m (.neon .loadU64) args ty = none ∧
+    symEvalCoreCallV2 m (.neon .storeU64) args ty = none ∧
+    symEvalCoreCallV2 m (.neon .detectFallback) args ty = none :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end Anneal.MirSymExec.V2.Canaries
 
 end

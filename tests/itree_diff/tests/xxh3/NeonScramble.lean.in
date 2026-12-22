@@ -1,0 +1,106 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import NeonWindow
+import NeonPoll
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned
+open Anneal.XXH3.Neon (Pair)
+open NeonPair (valid validBytes validHalf)
+
+namespace StripeProof.Neon.Scramble
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 3500000
+
+def result (a k : Pair) : Pair :=
+  (scrambleWord a.1 k.1, scrambleWord a.2 k.2)
+
+/-- Follow a yielded pair through both helper calls, both halves of
+the multiplication, the store and the jump to the loop header. -/
+theorem body (cm : CallerMemory) (a k : Stripe) {keyBuf : SharedWindow}
+    (holds : keyBuf.Holds k) (off next count : UInt64) (as ks : Pair)
+    (ha : Window a off as) (hk : Window k off ks) :
+    let out := result as ks
+    RunsToV2 p (st cm (active a keyBuf next count) 13 0 (selected keyBuf off))
+      (st cm (written (active a keyBuf next count) (buffer 1 a) off.toNat
+        [out.1, out.2]) 10 0 (headLocals keyBuf)) := by
+  let m := active a keyBuf next count
+  have h1 := ha.accum (m := m) rfl
+  have h2 := hk.data holds (m := m) (id := 2) rfl
+  have hs := refValid_shared_of_mut h1
+  obtain ⟨c, shifted, mixed, z, lo, hi, prod, top, ep, es, em, ez, el, eh,
+    eprod, et, eout⟩ := NeonPair.scramble as ks
+  have hp : prime = NeonPair.halves c := Except.ok.inj ep
+  have hc : checkValV2 prime NeonPair.halfTy = true := rfl
+  rw [← hp] at eprod eout
+  refine .step rfl ?_
+  refine .step (evalStepV2_assign_local rfl rfl rfl rfl
+    (retag (refsValidInMem_of_refValid h1) rfl) rfl) ?_
+  refine .step rfl ?_
+  refine .step (evalStepV2_assign_local rfl rfl rfl rfl
+    (retag (refsValidInMem_of_refValid h2) rfl) rfl) ?_
+  iterate 2 refine .step rfl ?_
+  refine .step (evalStepV2_assign_local rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl hs) rfl) ?_
+  neon_load false hs as (valid as) ha.bounds ha.read
+  iterate 3 refine .step rfl ?_
+  neon_copy (valid as)
+  neon_op m es (valid shifted)
+  iterate 3 refine .step rfl ?_
+  neon_copy (valid as)
+  refine .step rfl ?_
+  neon_copy (valid shifted)
+  neon_op m em (valid mixed)
+
+  iterate 4 refine .step rfl ?_
+  refine .step (evalStepV2_assign_local rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl h2) rfl) ?_
+  neon_load true h2 ks (validBytes ks) (hk.shared holds 2).1 (hk.shared holds 2).2
+  iterate 3 refine .step rfl ?_
+  neon_copy (valid mixed)
+  iterate 2 refine .step rfl ?_
+  neon_copy (validBytes ks)
+  neon_op m (NeonPair.reinterpret ks) (valid ks)
+  refine .step rfl ?_
+  neon_op m ez (valid z)
+
+  iterate 4 refine .step rfl ?_
+  neon_copy (valid z)
+  neon_op m el (validHalf lo)
+  iterate 3 refine .step rfl ?_
+  neon_copy (valid z)
+  neon_op m eh (validHalf hi)
+  iterate 4 refine .step rfl ?_
+  neon_copy (validHalf hi)
+  refine .step rfl ?_
+  neon_copy hc
+  neon_op m eprod (valid prod)
+  iterate 2 refine .step rfl ?_
+  neon_op m et (valid top)
+  iterate 3 refine .step rfl ?_
+  neon_copy (valid top)
+  refine .step rfl ?_
+  neon_copy (validHalf lo)
+  refine .step rfl ?_
+  neon_copy hc
+  neon_op m eout (valid (result as ks))
+
+  iterate 5 refine .step rfl ?_
+  refine .step (evalStepV2_assign_local rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl h1) rfl) ?_
+  refine .step rfl ?_
+  neon_copy (valid (result as ks))
+  neon_store h1 (result as ks) ha.bounds
+  iterate 20 refine .step rfl ?_
+  exact .refl _
+
+end
+end StripeProof.Neon.Scramble

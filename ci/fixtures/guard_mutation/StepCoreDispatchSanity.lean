@@ -178,4 +178,20 @@ theorem sanity_step_v2_ptr_null_and_slice_from_raw_parts_ok :
       .ok (.slicePtr ⟨none, 0, .isize⟩ 99) :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Run the NEON narrowing shift on two distinct unsigned lanes. -/
+noncomputable def neonShrNarrow (n : Nat) : CoreCallOutcome :=
+  let words := MirTy.simd (.int .i64 false) 2 4
+  let halves := MirTy.simd (.int .i32 false) 2 3
+  let v := Val.array [.scalar ⟨.i64, false, 0x89abcdef01234567⟩,
+    .scalar ⟨.i64, false, 0x12345678fedcba98⟩]
+  execCoreCallOpWithMemOutcome MemoryState.empty (.neon (.shrNarrow n))
+    [(words, v)] halves
+
+/-- At the largest legal shift each result is the high half of its lane. -/
+theorem sanity_step_v2_neon_shr_narrow :
+    neonShrNarrow 32 =
+      .ok (.array [.scalar ⟨.i32, false, 0x89abcdef⟩,
+        .scalar ⟨.i32, false, 0x12345678⟩]) MemoryState.empty :=
+  rfl
+
 end GuardMutation

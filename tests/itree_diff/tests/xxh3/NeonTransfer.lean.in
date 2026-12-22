@@ -1,0 +1,192 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import NeonCodec
+import StripeCall
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirWp.Unaligned
+open Anneal.XXH3.Neon
+
+namespace StripeProof.Neon
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 1500000
+
+/-!
+Follow each helper on the caller's live stack. The slice conversion
+checks the source array, then the NEON operation casts the raw pointer.
+-/
+
+private theorem slice_ptr {m : MemoryState} {w : IntWidth} {p : PtrVal}
+    {req : Mutability} {len : UInt64} (hWidth : p.width = .isize)
+    (hSlice : refValidInMem m req (.slice (.int w false))
+      (.slicePtr p len) = .ok ()) :
+    let elem := MirTy.int w false
+    let op := match req with
+      | .shared => CoreCallOp.sliceAsPtr elem
+      | .mut => CoreCallOp.sliceAsMutPtr elem
+    execCoreCallOpWithMemOutcome m op
+      [(.ref req (.slice elem), .slicePtr p len)] (.rawPtr req elem) =
+      .ok (.ptr p) m := by
+  cases req <;>
+    dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
+      execCoreCallWithMemOutcome, execCoreCallOp] <;>
+    rw [mirTy_beq_refl, mirTy_beq_refl, hWidth, hSlice] <;> rfl
+
+private theorem read {body : Body} {m : MemoryState} {aid : Nat}
+    {off : UInt64} {alloc : Allocation} (bytes : Bool) (x : Pair)
+    (find : findAllocation aid m.allocations = some alloc)
+    (live : alloc.live = true)
+    (bounds : isInBounds alloc off.toNat 16 = true)
+    (contents : (alloc.bytes.drop off.toNat).take 16 = NeonPair.payload x) :
+    let w := if bytes then IntWidth.i8 else .i64
+    execCoreCallOpInBodyOutcome body m
+      (.neon (if bytes then .loadU8 else .loadU64))
+      [(.rawPtr .shared (.int w false), .ptr (addr aid off))]
+      (.simd (.int w false) (if bytes then 16 else 2) 4) =
+      .ok (if bytes then NeonPair.byteVector x else NeonPair.pack x) m := by
+  have hr := readBytes_ok_of_alloc (m := m) (place := ⟨aid, off.toNat⟩)
+    find live bounds (isAligned_zero alloc _)
+  rw [contents] at hr
+  let ty := if bytes then NeonPair.octetTy else NeonPair.ty
+  have run :
+      (match (match readBytes m ⟨aid, off.toNat⟩ 16 0 with
+        | .error k => Except.error k
+        | .ok bs =>
+          if anyByteHasProv bs && !singleArrayAccessV2 body then
+            .error .unsupported
+          else match decodeValV2 .little ty bs with
+            | .ok (some x) => .ok x
+            | .ok none => .error .undefined
+            | .error k => .error k) with
+       | .ok v => CoreCallOutcome.ok v m
+       | .error k => .fault k) =
+        .ok (if bytes then NeonPair.byteVector x else NeonPair.pack x) m := by
+    rw [hr]
+    dsimp only
+    have noProv : anyByteHasProv (NeonPair.payload x) = false := rfl
+    rw [noProv]
+    unfold ty
+    cases bytes with
+    | true => simp only [ite_true, NeonPair.decodeBytes]; rfl
+    | false => simp only [Bool.false_eq_true, ite_false, NeonPair.decodeWords]; rfl
+  cases bytes <;> exact run
+
+theorem loadCall {p : Program} {cm : CallerMemory} {m : MemoryState}
+    {id : DefId} {dst : Place} {t : BasicBlockId} {cs : List FrameState}
+    {aid : Nat} {off : UInt64} {alloc : Allocation} (bytes : Bool) (x : Pair)
+    (hRef : refValidInMem m .shared
+      (if bytes then .array (.int .i8 false) 16 else .array (.int .i64 false) 2)
+      (.ptr (addr aid off)) = .ok ())
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id =
+      some (if bytes then Captured.body_8 else Captured.body_9))
+    (find : findAllocation aid m.allocations = some alloc)
+    (live : alloc.live = true)
+    (bounds : isInBounds alloc off.toNat 16 = true)
+    (contents : (alloc.bytes.drop off.toNat).take 16 = NeonPair.payload x) :
+    RunsToV2 p
+      (stackStateV2 (callFrameV2 id 0 0
+        [.immediate none, reg (.ptr (addr aid off)), .dead, .dead, .dead]
+        (some dst) (some t) :: cs) cm m)
+      (stackStateV2 (callFrameV2 id 2 1
+        [reg (if bytes then NeonPair.byteVector x else NeonPair.pack x),
+          reg (.ptr (addr aid off)), .dead, .dead, .dead]
+        (some dst) (some t) :: cs) cm m) := by
+  have valid : checkValV2 (if bytes then NeonPair.byteVector x else NeonPair.pack x)
+      (if bytes then NeonPair.octetTy else NeonPair.ty) = true := by
+    cases bytes with
+    | true => exact NeonPair.validBytes x
+    | false => exact NeonPair.valid x
+  have op := read (body := if bytes then Captured.body_8 else Captured.body_9)
+    (off := off) bytes x find live bounds contents
+  cases bytes <;> simp only [Bool.false_eq_true, ite_false, ite_true] at hRef hBody op valid
+  all_goals
+    obtain ⟨_, _, _, _, _, _, _, _, hSlice⟩ :=
+      array_span (n := 2) (a := 4) rfl rfl rfl hRef
+    iterate 3 refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+    refine .step (evalStepV2_assign_local_callers hBody rfl rfl rfl
+      (evalRvalueV2_ref_deref_ok rfl rfl rfl hRef) rfl) ?_
+    refine .step (evalStepV2_assign_local_callers hBody rfl rfl rfl
+      (unsize rfl hRef hSlice rfl) rfl) ?_
+    refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+    refine .step (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+      rfl (slice_ptr rfl hSlice) rfl) ?_
+    refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+    refine .step (evalStepV2_coreCall_inBody_ok hBody rfl rfl rfl rfl rfl rfl
+      rfl op (writePlaceV2_immediate_ok valid rfl rfl)) ?_
+    exact .step (evalStepV2_stmt_callers hBody rfl rfl rfl) (.refl _)
+
+private theorem write {m : MemoryState} {aid : Nat}
+    {off : UInt64} {alloc : Allocation} (x : Pair)
+    (find : findAllocation aid m.allocations = some alloc)
+    (live : alloc.live = true) (writable : alloc.mutability = .mut)
+    (bounds : isInBounds alloc off.toNat 16 = true) :
+    execCoreCallOpWithMemOutcome m (.neon .storeU64)
+      [(.rawPtr .mut (.int .i64 false), .ptr (addr aid off)),
+       (NeonPair.ty, NeonPair.pack x)] .unit =
+      .ok .unit (written m alloc off.toNat [x.1, x.2]) := by
+  have hw := writeBytes_nonempty_ok_of_alloc (m := m)
+    (place := ⟨aid, off.toNat⟩) (bytes := NeonPair.payload x)
+    rfl find live writable bounds (isAligned_zero alloc _)
+  have h : execCoreContractOpInfallible m (.ptrWriteUnaligned NeonPair.ty)
+      [(.rawPtr .mut NeonPair.ty, .ptr (addr aid off)),
+       (NeonPair.ty, NeonPair.pack x)] .unit =
+        .ok (.unit, written m alloc off.toNat [x.1, x.2]) := by
+    dsimp only [execCoreContractOpInfallible]
+    rw [NeonPair.valid]
+    change (match encodeValV2 .little NeonPair.ty (NeonPair.pack x) with
+      | .error k => Except.error k
+      | .ok bs => match writeBytes m ⟨aid, off.toNat⟩ 0 bs with
+        | .error k => .error k
+        | .ok m' => .ok (Val.unit, m')) = _
+    rw [NeonPair.encodeWords]
+    dsimp only
+    rw [hw]
+    rfl
+  dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
+    execCoreCallWithMemOutcome, execNeonWithMemV2, execCoreContractOpOutcome]
+  erw [h]
+  rfl
+
+theorem storeCall {p : Program} {cm : CallerMemory} {m : MemoryState}
+    {id : DefId} {dst : Place} {t : BasicBlockId} {cs : List FrameState}
+    {aid : Nat} {off : UInt64} {alloc : Allocation} (x : Pair)
+    (hRef : refValidInMem m .mut (.array (.int .i64 false) 2)
+      (.ptr (addr aid off)) = .ok ())
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some Captured.body_10)
+    (find : findAllocation aid m.allocations = some alloc)
+    (live : alloc.live = true) (writable : alloc.mutability = .mut)
+    (bounds : isInBounds alloc off.toNat 16 = true) :
+    let l := [reg .unit, reg (.ptr (addr aid off)), reg (NeonPair.pack x),
+      .dead, .dead, .dead, .dead]
+    RunsToV2 p
+      (stackStateV2 (callFrameV2 id 0 0 l (some dst) (some t) :: cs) cm m)
+      (stackStateV2 (callFrameV2 id 2 2 l (some dst) (some t) :: cs) cm
+        (written m alloc off.toNat [x.1, x.2])) := by
+  obtain ⟨_, _, _, _, _, _, _, _, hSlice⟩ :=
+    array_span (n := 2) (a := 4) rfl rfl rfl hRef
+  iterate 3 refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_assign_local_callers hBody rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl hRef) rfl) ?_
+  refine .step (evalStepV2_assign_local_callers hBody rfl rfl rfl
+    (unsize rfl hRef hSlice rfl) rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+    rfl (slice_ptr rfl hSlice) rfl) ?_
+  iterate 2 refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_assign_local_callers hBody rfl rfl rfl
+    (evalRvalueV2_use_copy_ok rfl rfl rfl)
+    (writePlaceDestV2_immediate_ok (NeonPair.valid x) rfl rfl)) ?_
+  refine .step (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+    rfl (write (off := off) x find live writable bounds) rfl) ?_
+  iterate 2 refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  exact .refl _
+
+end
+end StripeProof.Neon

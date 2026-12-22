@@ -1285,7 +1285,9 @@ private theorem stdlib_coreCall_fault {body : Body} {ps : PanicStrategy}
   | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
     dsimp only
     rw [hDispatch, hFault]
-    cases op <;> rfl
+    cases op with
+    | neon intrinsic => cases intrinsic <;> rfl
+    | _ => rfl
 
 private theorem refsStay_optionNonZeroVal (cm : CallerMemory) (w : IntWidth)
     (s : Bool) (sv : ScalarVal) :

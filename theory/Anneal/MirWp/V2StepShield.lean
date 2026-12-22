@@ -877,6 +877,35 @@ private theorem evalSingleFrameUnwindPanicV2_abort_ok {body : Body}
   | cleanup _ => cases hUw
   | continue_ | unreachable | terminate => rfl
 
+/-- Only NEON loads consult the executing body. The dispatchers agree
+on stores even when the arguments are malformed. -/
+theorem neonStore_dispatch (body : Body) (m : MemoryState)
+    (args : List (MirTy × Val)) (dstTy : MirTy) :
+    execCoreCallOpWithMemOutcome m (.neon .storeU64) args dstTy =
+      execCoreCallOpInBodyOutcome body m (.neon .storeU64) args dstTy := by
+  cases args with
+  | nil => rfl
+  | cons p rest =>
+    cases p with
+    | mk ty v =>
+      cases ty with
+      | rawPtr k t =>
+        cases k with
+        | shared => rfl
+        | «mut» =>
+          cases t with
+          | int w s =>
+            cases w with
+            | i64 =>
+              cases s <;> cases v <;> first
+                | rfl
+                | (cases rest with
+                  | nil => rfl
+                  | cons _ tail => cases tail <;> rfl)
+            | _ => rfl
+          | _ => rfl
+      | _ => rfl
+
 /-- Execute a `.coreCall` terminator to `some target` when argument
 evaluation, `execCoreCallOpInBodyOutcome`, and writing the result succeed. -/
 theorem evalTerminatorV2_coreCall_inBody_ok {body : Body} {bb : BasicBlock}
@@ -936,18 +965,15 @@ theorem evalTerminatorV2_coreCall_inBody_ok {body : Body} {bb : BasicBlock}
     rfl
   cases slot with
   | dead => exact False.elim (hNeDead rfl)
-  | immediate _ =>
+  | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
     dsimp only; apply hBody
-    cases op <;> exact hCall
-  | indirect _ =>
-    dsimp only; apply hBody
-    cases op <;> exact hCall
-  | partialTuple _ =>
-    dsimp only; apply hBody
-    cases op <;> exact hCall
-  | movedEnumDiscr _ =>
-    dsimp only; apply hBody
-    cases op <;> exact hCall
+    cases op with
+    | neon intrinsic =>
+      cases intrinsic with
+      | storeU64 =>
+        exact (neonStore_dispatch body m1 typedArgs dstTy).trans hCall
+      | _ => exact hCall
+    | _ => exact hCall
 
 /-- One `.coreCall` step in the active frame above arbitrary callers. -/
 theorem evalStepV2_coreCall_inBody_ok {p : Program} {body : Body} {bb : BasicBlock}
@@ -1035,7 +1061,13 @@ theorem evalStepV2_coreCall_inBody_ok {p : Program} {body : Body} {bb : BasicBlo
         | dead => exact False.elim (hNeDead rfl)
         | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
           dsimp only; apply hCont
-          cases op <;> exact hCall
+          cases op with
+          | neon intrinsic =>
+            cases intrinsic with
+            | storeU64 =>
+              exact (neonStore_dispatch body m1 typedArgs dstTy).trans hCall
+            | _ => exact hCall
+          | _ => exact hCall
 
 /-- Execute a core call when body-specific dispatch agrees with the
 ordinary memory contract. -/
@@ -1211,7 +1243,10 @@ theorem evalStepV2_coreCall_panicked {p : Program} {body : Body} {bb : BasicBloc
     | dead => exact False.elim (hNeDead rfl)
     | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
       dsimp only; apply hB
-      cases op <;> first | exact hPan | exact hDispatch.trans hPan
+      cases op with
+      | neon intrinsic =>
+        cases intrinsic <;> first | exact hPan | exact hDispatch.trans hPan
+      | _ => first | exact hPan | exact hDispatch.trans hPan
   cases callers with
   | nil => exact hSingle
   | cons _ _ =>

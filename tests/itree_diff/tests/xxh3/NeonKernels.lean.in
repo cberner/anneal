@@ -1,0 +1,210 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import NeonAcc
+import NeonScramble
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned
+open Anneal.XXH3.Neon (Pair)
+
+namespace StripeProof.Neon
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+/-!
+The inputs are the same array values and shared caller windows used
+by StripeInputs and StripeShared. The window proofs leave all bytes
+outside the accumulator intact, including the prefix and suffix of
+each shared allocation. These representations use distinct buffers.
+-/
+
+-- At each back edge only the pairs strictly before the cursor have
+-- changed. The next iteration therefore reads the original input.
+def afterOne (a r : Stripe) : Stripe :=
+  ⟨r.w0, r.w1, a.w2, a.w3, a.w4, a.w5, a.w6, a.w7⟩
+
+def afterTwo (a r : Stripe) : Stripe :=
+  ⟨r.w0, r.w1, r.w2, r.w3, a.w4, a.w5, a.w6, a.w7⟩
+
+def afterThree (a r : Stripe) : Stripe :=
+  ⟨r.w0, r.w1, r.w2, r.w3, r.w4, r.w5, a.w6, a.w7⟩
+
+namespace Scramble
+
+private theorem update (cm : CallerMemory) (a k : Stripe) {keyBuf : SharedWindow}
+    (holds : keyBuf.Holds k) (off next count : UInt64) (as ks : Pair)
+    (ha : Window a off as) (hk : Window k off ks)
+    (out : Pair) (eq : result as ks = out) :
+    RunsToV2 p (st cm (active a keyBuf next count) 13 0 (selected keyBuf off))
+      (st cm (written (active a keyBuf next count) (buffer 1 a) off.toNat
+        [out.1, out.2]) 10 0 (headLocals keyBuf)) := by
+  subst out
+  exact body cm a k holds off next count as ks ha hk
+
+private theorem trace (a k out : Stripe) {key : SharedWindow} (h : key.Holds k)
+    (eq0 : result (firstPair a) (firstPair k) = firstPair out)
+    (eq1 : result (secondPair a) (secondPair k) = secondPair out)
+    (eq2 : result (thirdPair a) (thirdPair k) = thirdPair out)
+    (eq3 : result (fourthPair a) (fourthPair k) = fourthPair out) :
+    ReturnsExactlyV2 p (scrambleWindowQuery a key)
+      ⟨.unit, scrambleMem out key⟩ := by
+  let cm := scrambleMem a key
+  let b := afterOne a out
+  let c := afterTwo a out
+  let d := afterThree a out
+  refine fromRun (init a key) ?_
+  refine runsToV2_runsV2 (setupPrime key cm (start a key)) ?_
+  refine runsToV2_runsV2 (setupSlices cm a key) ?_
+  refine runsToV2_runsV2 (prepare cm a key) ?_
+  refine runsToV2_runsV2 (promote cm a key) ?_
+  refine runsToV2_runsV2 (next0 cm a key) ?_
+  refine runsToV2_runsV2 (update cm a k h 0 16 3 _ _
+    (firstWindow a) (firstWindow k) (firstPair out) eq0) ?_
+  refine runsToV2_runsV2 (reborrow cm b key 16 3 (receiver b key 16 3)) ?_
+  refine runsToV2_runsV2 (next16 cm b key) ?_
+  refine runsToV2_runsV2 (update cm b k h 16 32 2 _ _
+    (secondWindow b) (secondWindow k) (secondPair out) eq1) ?_
+  refine runsToV2_runsV2 (reborrow cm c key 32 2 (receiver c key 32 2)) ?_
+  refine runsToV2_runsV2 (next32 cm c key) ?_
+  refine runsToV2_runsV2 (update cm c k h 32 48 1 _ _
+    (thirdWindow c) (thirdWindow k) (thirdPair out) eq2) ?_
+  refine runsToV2_runsV2 (reborrow cm d key 48 1 (receiver d key 48 1)) ?_
+  refine runsToV2_runsV2 (next48 cm d key) ?_
+  refine runsToV2_runsV2 (update cm d k h 48 64 0 _ _
+    (fourthWindow d) (fourthWindow k) (fourthPair out) eq3) ?_
+  refine runsToV2_runsV2 (reborrow cm out key 64 0 (receiver out key 64 0)) ?_
+  exact exit a out key
+
+theorem window (a k : Stripe) {key : SharedWindow} (h : key.Holds k) :
+    ReturnsExactlyV2 p (scrambleWindowQuery a key)
+      ⟨.unit, scrambleMem (scrambleStripe a k) key⟩ :=
+  trace a k (scrambleStripe a k) h rfl rfl rfl rfl
+
+end Scramble
+
+namespace Acc
+
+private theorem update (cm : CallerMemory) (a x k : Stripe)
+    {data secret : SharedWindow} (xd : data.Holds x) (kd : secret.Holds k)
+    (off next count : UInt64) (as xs ks : Pair)
+    (ha : Window a off as) (hx : Window x off xs) (hk : Window k off ks)
+    (out : Pair) (eq : result as xs ks = out) :
+    RunsToV2 p
+      (st cm (active a data secret next count) 9 0
+        (nextSlots data secret (item data secret off)))
+      (st cm (written (active a data secret next count) (buffer 1 a) off.toNat
+        [out.1, out.2]) 8 0 (header data secret)) := by
+  subst out
+  exact body cm a x k xd kd off next count as xs ks ha hx hk
+
+private theorem trace (a x k out : Stripe) {data secret : SharedWindow}
+    (hx : data.Holds x) (hk : secret.Holds k)
+    (eq0 : result (firstPair a) (firstPair x) (firstPair k) = firstPair out)
+    (eq1 : result (secondPair a) (secondPair x) (secondPair k) = secondPair out)
+    (eq2 : result (thirdPair a) (thirdPair x) (thirdPair k) = thirdPair out)
+    (eq3 : result (fourthPair a) (fourthPair x) (fourthPair k) = fourthPair out) :
+    ReturnsExactlyV2 p (windowQuery a data secret)
+      ⟨.unit, windowMem out data secret⟩ := by
+  let cm := windowMem a data secret
+  let b := afterOne a out
+  let c := afterTwo a out
+  let d := afterThree a out
+  refine fromRun (init a data secret) ?_
+  refine runsToV2_runsV2 (splitInputs cm a data secret) ?_
+  refine runsToV2_runsV2 (prepare cm a data secret) ?_
+  refine runsToV2_runsV2 (promote cm a data secret) ?_
+  refine runsToV2_runsV2 (poll0 cm a data secret) ?_
+  refine runsToV2_runsV2 (update cm a x k hx hk 0 16 3 _ _ _
+    (firstWindow a) (firstWindow x) (firstWindow k) (firstPair out) eq0) ?_
+  refine runsToV2_runsV2 (reborrow cm b data secret 16 3 (ready b data secret 16 3)) ?_
+  refine runsToV2_runsV2 (poll16 cm b data secret) ?_
+  refine runsToV2_runsV2 (update cm b x k hx hk 16 32 2 _ _ _
+    (secondWindow b) (secondWindow x) (secondWindow k) (secondPair out) eq1) ?_
+  refine runsToV2_runsV2 (reborrow cm c data secret 32 2 (ready c data secret 32 2)) ?_
+  refine runsToV2_runsV2 (poll32 cm c data secret) ?_
+  refine runsToV2_runsV2 (update cm c x k hx hk 32 48 1 _ _ _
+    (thirdWindow c) (thirdWindow x) (thirdWindow k) (thirdPair out) eq2) ?_
+  refine runsToV2_runsV2 (reborrow cm d data secret 48 1 (ready d data secret 48 1)) ?_
+  refine runsToV2_runsV2 (poll48 cm d data secret) ?_
+  refine runsToV2_runsV2 (update cm d x k hx hk 48 64 0 _ _ _
+    (fourthWindow d) (fourthWindow x) (fourthWindow k) (fourthPair out) eq3) ?_
+  refine runsToV2_runsV2 (reborrow cm out data secret 64 0 (ready out data secret 64 0)) ?_
+  refine runsToV2_runsV2 (poll64 cm out data secret) ?_
+  exact exit a out data secret
+
+theorem window (a x k : Stripe) {data secret : SharedWindow}
+    (hx : data.Holds x) (hk : secret.Holds k) :
+    ReturnsExactlyV2 p (windowQuery a data secret)
+      ⟨.unit, windowMem (accumulateStripe a x k) data secret⟩ :=
+  trace a x k (accumulateStripe a x k) hx hk rfl rfl rfl rfl
+
+end Acc
+
+theorem scramble (a k : Stripe) :
+    ReturnsExactlyV2 (entryProgForBody Captured.program 11)
+      (scrambleQuery a k) (scrambled a k) := by
+  have h := Scramble.window a k (SharedWindow.whole_holds k)
+  rw [show scrambleWindowQuery a (.whole k) = scrambleQuery a k from rfl,
+    show scrambleMem (scrambleStripe a k) (.whole k) =
+      twin (scrambleStripe a k) k from rfl] at h
+  exact h
+
+theorem accumulate (a x k : Stripe) :
+    ReturnsExactlyV2 (entryProgForBody Captured.program 19)
+      (query a x k) (output a x k) := by
+  have h := Acc.window a x k (SharedWindow.whole_holds x) (SharedWindow.whole_holds k)
+  rw [show windowQuery a (.whole x) (.whole k) = query a x k from rfl,
+    show windowMem (accumulateStripe a x k) (.whole x) (.whole k) =
+      mem (accumulateStripe a x k) x k from rfl] at h
+  exact h
+
+/-- Both captured entries on arbitrary initialized stripes. The
+postconditions use the generic lane functions and include every byte
+of the returned caller memory. -/
+theorem kernels :
+    let p := Captured.program
+    Trusted.MirSemantics.getElem? p.bodies 11 = some Captured.body_11 ∧
+    Captured.body_11.identity = "rust-path-v1::xxh3::scramble_accumulators_neon" ∧
+    BodyStaticAdmittedV2 p Captured.body_11 = true ∧
+    Trusted.MirSemantics.getElem? p.bodies 19 = some Captured.body_19 ∧
+    Captured.body_19.identity = "rust-path-v1::xxh3::accumulate_stripe_neon" ∧
+    BodyStaticAdmittedV2 p Captured.body_19 = true ∧
+    (∀ a k, ValidEntryArgsV2 Captured.body_11 (scrambleQuery a k) ∧
+      ReturnsExactlyV2 (entryProgForBody p 11) (scrambleQuery a k) (scrambled a k)) ∧
+    (∀ a x k, ValidEntryArgsV2 Captured.body_19 (query a x k) ∧
+      ReturnsExactlyV2 (entryProgForBody p 19) (query a x k) (output a x k)) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl,
+    fun a k => ⟨valid_scramble a k rfl, scramble a k⟩,
+    fun a x k => ⟨valid_query a x k rfl, accumulate a x k⟩⟩
+
+/-- Data and key windows can start at arbitrary byte offsets. All
+bytes outside the accumulator remain unchanged. -/
+theorem windows (a : Stripe) (x k : SharedWindow) :
+    let data := readStripe (natOfLeBytes x.data) x.start
+    let key := readStripe (natOfLeBytes k.data) k.start
+    ValidEntryArgsV2 Captured.body_11 (scrambleWindowQuery a k) ∧
+    ReturnsExactlyV2 (entryProgForBody Captured.program 11) (scrambleWindowQuery a k)
+      ⟨.unit, scrambleMem (scrambleStripe a key) k⟩ ∧
+    ValidEntryArgsV2 Captured.body_19 (windowQuery a x k) ∧
+    ReturnsExactlyV2 (entryProgForBody Captured.program 19) (windowQuery a x k)
+      ⟨.unit, windowMem (accumulateStripe a data key) x k⟩ :=
+  ⟨validScrambleWindowQuery a k rfl, Scramble.window a _ k.model,
+    validWindowQuery a x k rfl, Acc.window a _ _ x.model k.model⟩
+
+/-- info: 'StripeProof.Neon.kernels' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms kernels
+/-- info: 'StripeProof.Neon.windows' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms windows
+
+end
+end StripeProof.Neon

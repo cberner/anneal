@@ -1,0 +1,91 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import NeonPair
+import StripeTransfer
+import StripeShared
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned
+
+namespace StripeProof.Neon.Scramble
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 1200000
+
+/-!
+Frame snapshots for `scramble_accumulators_neon`. Each snapshot records
+dead locals (`d`), live uninitialized locals (`u`), and initialized values.
+At the loop head, the iterator moves from a pair of slice values into
+stack allocation 3. Its two remaining slices then advance together.
+-/
+
+abbrev p := entryProgForBody Captured.program 11
+abbrev d := LocalSlot.dead
+abbrev u := LocalSlot.immediate none
+abbrev unit := reg .unit
+abbrev prime := NeonPair.halves (Anneal.XXH3.Neon.prime, Anneal.XXH3.Neon.prime)
+abbrev initSlots (k : SharedWindow) :=
+  [unit, reg (arg 1), reg (k.ptr 2)] ++ List.replicate 6 d ++
+    [u] ++ List.replicate 14 d ++ [unit, d, d, d, d, u, u] ++ List.replicate 30 d
+abbrev prologue (k : SharedWindow) :=
+  [unit, reg (arg 1), reg (k.ptr 2), reg prime, d, d, d, d, d, u]
+abbrev tail :=
+  [unit, d, d, d, d, u, u] ++ List.replicate 30 d
+
+abbrev st (cm : CallerMemory) (m : MemoryState) (b i : Nat) (l : List LocalSlot) :=
+  stateV2 (frameV2 11 b i l) cm m
+abbrev ready (k : SharedWindow) :=
+  prologue k ++ [d, u, u, u] ++ List.replicate 10 d ++ tail
+
+theorem initLocals (k : SharedWindow) :
+    initLocalsLoop Captured.body_11 [arg 1, k.ptr 2] 0 Captured.body_11.locals =
+      (initSlots k) := rfl
+
+theorem setupPrime (k : SharedWindow) (cm : CallerMemory) (m : MemoryState) :
+    RunsToV2 p (st cm m 0 0 (initSlots k)) (st cm m 4 6 (ready k)) := by
+  iterate 22 refine .step rfl ?_
+  exact .refl _
+
+abbrev acc := MirTy.array (.int .i64 false) 2
+abbrev key := MirTy.array (.int .i8 false) 16
+abbrev view (id : Nat) (off count : UInt64) :=
+  Val.slicePtr (addr id off) count
+abbrev pair (k : SharedWindow) (off count : UInt64) :=
+  Val.tuple [view 1 off count, view 2 (k.pos off) count]
+abbrev chunkLocals (k : SharedWindow) :=
+  prologue k ++ [reg (view 1 0 4), d, d, d, reg (view 2 (k.pos 0) 4)] ++
+    [d, d, d, u, d, d, d, d]
+abbrev cursor := LocalSlot.indirect ⟨3, 0⟩
+abbrev rp := reg (.ptr (addr 3 0))
+abbrev pollLocals (k : SharedWindow) :=
+  chunkLocals k ++ [cursor, unit, unit, u, rp, rp, u, u] ++ List.replicate 30 d
+abbrev headLocals (k : SharedWindow) :=
+  chunkLocals k ++ [cursor] ++ tail
+abbrev somePair (k : SharedWindow) (off : UInt64) :=
+  reg (.optionVal (some (.tuple [.ptr (addr 1 off), .ptr (addr 2 (k.pos off))])))
+abbrev nextLocals (k : SharedWindow) (v : LocalSlot) :=
+  chunkLocals k ++ [cursor, unit, unit, v, u, rp, u, u] ++ List.replicate 30 d
+-- Each slice stores its data pointer with provenance, followed by the
+-- remaining chunk count without provenance. The zip also has unused space.
+abbrev slotBytes (id : Nat) (off n : UInt64) :=
+  (encodeUInt .little 8 off.toNat).map (fun b => AllocByte.init b (some id)) ++
+    plain (encodeUInt .little 8 n.toNat)
+abbrev slot (k : SharedWindow) (off n : UInt64) : Allocation :=
+  { allocId := 3, alignLog2 := 3, mutability := .mut,
+    bytes := slotBytes 1 off n ++ slotBytes 2 (k.pos off) n ++ List.replicate 16 .uninit }
+abbrev windowBuffers (a : Stripe) (k : SharedWindow) (rest : List Allocation) : MemoryState :=
+  { nextAllocId := 3 + rest.length, allocations := buffer 1 a :: k.alloc 2 :: rest }
+abbrev start (a : Stripe) (k : SharedWindow) := windowBuffers a k []
+abbrev active (a : Stripe) (k : SharedWindow) (off n : UInt64) := windowBuffers a k [slot k off n]
+abbrev ptr (id : Nat) (off : UInt64) := Val.ptr (addr id off)
+abbrev z := Captured.ty_12
+
+end
+end StripeProof.Neon.Scramble

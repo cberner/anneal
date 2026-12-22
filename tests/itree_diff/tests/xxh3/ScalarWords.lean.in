@@ -426,7 +426,7 @@ theorem Input.read (x : Input) (i : Nat)
     have h := x.holds
     unfold SharedWindow.Holds at h
     rw [x.window.offset] at h
-    rw [off, ← List.drop_drop, ← laneBytes x.value i hi, ← h, Acc.slice _ _ _ _ bound]
+    rw [off, ← List.drop_drop, ← laneBytes x.value i hi, ← h, SharedWindow.slice _ _ _ _ bound]
     rfl
   constructor
   · have check : sliceFromRawPartsCheck m false 1 0

@@ -20,6 +20,78 @@ use super::{
     core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_int_try_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call, try_verify_sysroot_slice_to_array_call,
 };
 
+/// Match only authenticated stdarch wrappers on little-endian AArch64.
+/// See `execNeonV2` for lane semantics, `neon_signature` for layout checks.
+/// rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, under
+/// library/stdarch/crates/core_arch/src/arm_shared/neon/generated.rs:
+/// - 2020,13194,13320: "simd_add(a, b)" and "simd_xor(a, b)".
+/// - 12463: "uint32x2_t::splat(value)".
+/// - 14554,55556: "static_assert_uimm_bits!(N, 1);" and
+///   "static_assert_uimm_bits!(N, 6);".
+/// - 56569,56712: "static_assert!(N >= 1 && N <= 64);" and
+///   "static_assert!(N >= 1 && N <= 32);".
+/// The memory operations are defined separately in aarch64/neon/generated.rs
+/// at 10097,10163,24878: "crate::ptr::read_unaligned(ptr.cast())" and
+/// "crate::ptr::write_unaligned(ptr.cast(), a)".
+fn neon_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    module: &str,
+    name: &str,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<ir::CoreCallOp> {
+    use ir::{CoreCallOp, NeonOp};
+    let error =
+        || format!("unsupported NEON intrinsic or immediate in {module}::{name} {fn_args:?}");
+    let immediate = |range: std::ops::RangeInclusive<usize>| -> Result<usize> {
+        let [arg] = fn_args.as_slice() else { return Err(error()) };
+        let raw = arg.as_const().ok_or_else(error)?;
+        let ct = tcx
+            .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(raw))
+            .map_err(|_| error())?;
+        let ty::ConstKind::Value(v) = ct.kind() else { return Err(error()) };
+        let ty::ValTreeKind::Leaf(n) = *v.valtree else { return Err(error()) };
+        let imm = usize::try_from(n.to_bits_unchecked()).map_err(|_| error())?;
+        if !range.contains(&imm) {
+            return Err(error());
+        }
+        Ok(imm)
+    };
+    let vector = |width, lanes, align_log2| ir::Ty::Simd {
+        elem: ir::SimdElemTy::Int(IntTy { width, signed: false }),
+        lanes,
+        align_log2,
+    };
+    let intrinsic = match (module, name) {
+        ("arm_shared", "vextq_u64") => NeonOp::Extract { imm: immediate(0..=1)? },
+        ("arm_shared", "vshlq_n_u64") => NeonOp::Shl { imm: immediate(0..=63)? },
+        ("arm_shared", "vshrq_n_u64") => NeonOp::Shr { imm: immediate(1..=64)? },
+        ("arm_shared", "vshrn_n_u64") => NeonOp::ShrNarrow { imm: immediate(1..=32)? },
+        _ if !fn_args.is_empty() => return Err(error()),
+        ("aarch64", "vld1q_u8") => NeonOp::LoadU8,
+        ("aarch64", "vld1q_u64") => NeonOp::LoadU64,
+        ("aarch64", "vst1q_u64") => NeonOp::StoreU64,
+        ("arm_shared", "vreinterpretq_u64_u8") => NeonOp::Reinterpret,
+        ("arm_shared", "vmovn_u64") => NeonOp::Narrow,
+        ("arm_shared", "vmull_u32") => NeonOp::MulLong,
+        ("arm_shared", "vmlal_u32") => NeonOp::MulAddLong,
+        ("arm_shared", "vdup_n_u32") => {
+            return Ok(CoreCallOp::SimdSplat { ty: vector(IntWidth::I32, 2, 3) });
+        }
+        ("arm_shared", "vaddq_u64") => {
+            return Ok(CoreCallOp::SimdAdd { ty: vector(IntWidth::I64, 2, 4) });
+        }
+        ("arm_shared", "veorq_u64") => {
+            return Ok(CoreCallOp::SimdXor { ty: vector(IntWidth::I64, 2, 4) });
+        }
+        ("arm_shared", "veorq_u8") => {
+            return Ok(CoreCallOp::SimdXor { ty: vector(IntWidth::I8, 16, 4) });
+        }
+        _ => return Err(error()),
+    };
+    Ok(CoreCallOp::Neon { intrinsic })
+}
+
 /// Map the closed set of authenticated x86 stdarch paths to their packed
 /// vector contracts. The call site checks the caller's target features
 /// before classifying a core_arch call. MIR validation checks every operand
@@ -682,6 +754,14 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             tcx.def_path_str(def_id)
         ));
     };
+    if let Some(arch) = path.strip_prefix("core::core_arch::")
+        && let Some((module, name)) = arch.split_once("::neon::generated::")
+        && matches!(module, "arm_shared" | "aarch64")
+        && tcx.sess.target.arch == rustc_target::spec::Arch::AArch64
+        && tcx.sess.target_features.iter().any(|f| f.as_str() == "neon")
+    {
+        return neon_call(tcx, typing_env, module, name, fn_args);
+    }
     if let Some(x86) = path.strip_prefix("core::core_arch::x86::") {
         return x86_call(tcx, typing_env, x86, fn_args);
     }

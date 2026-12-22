@@ -828,6 +828,97 @@ noncomputable def execX86V2 (op : CoreCallOp)
       | _, _ => .error .unsupported
   | _ => .error .unsupported
 
+/-- Change the lane width of a pair of unsigned integer lanes. The caller
+checks the source vector type and values. Narrowing discards the high
+bits, widening a u32 preserves the zero-extended bits.
+rust-lang/rust `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+`library/stdarch/crates/core_arch/src/arm_shared/neon/generated.rs`:
+32103: "unsafe { simd_cast(a) }"
+33670: "unsafe { simd_mul(simd_cast(a), simd_cast(b)) }" -/
+noncomputable def neonCastPairV2 (w : IntWidth) : Val → Except FaultKind Val
+  | .array [.scalar x, .scalar y] =>
+    .ok (.array [.scalar ⟨w, false, truncateBits w x.bits⟩,
+      .scalar ⟨w, false, truncateBits w y.bits⟩])
+  | _ => .error .unsupported
+
+/-- The register operations of little-endian AArch64 NEON. Check the
+exact layouts before interpreting the lanes. The right shift by 64 is
+a special zero result in stdarch, never an unchecked shift by 64.
+
+rust-lang/rust `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+`library/stdarch/crates/core_arch/src/arm_shared/neon/generated.rs`:
+- 14554: "static_assert_uimm_bits!(N, 1);" and
+  "unsafe { simd_shuffle!(a, b, [N as u32, N as u32 + 1]) }".
+- 29925: "unsafe { simd_add(a, vmull_u32(b, c)) }".
+- 46362: "unsafe { transmute(a) }".
+- 55556: "static_assert_uimm_bits!(N, 6);" and
+  "unsafe { simd_shl(a, vdupq_n_u64(N as _)) }".
+- 56569: "static_assert!(N >= 1 && N <= 64);", "return vdupq_n_u64(0);"
+  and "unsafe { simd_shr(a, vdupq_n_u64(n as _)) }".
+- 56712: "static_assert!(N >= 1 && N <= 32);" and
+  "unsafe { simd_cast(simd_shr(a, vdupq_n_u64(N as _))) }". -/
+noncomputable def execNeonV2 (op : NeonOp)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : Except FaultKind Val :=
+  let bytes := MirTy.simd (.int .i8 false) 16 4
+  let words := MirTy.simd (.int .i64 false) 2 4
+  let halves := MirTy.simd (.int .i32 false) 2 3
+  let splat := fun n => Val.array (List.replicate 2
+    (.scalar ⟨.i64, false, BitVec.ofNat 128 n⟩))
+  let shift := fun bin x n =>
+    execSimdLanewiseV2 bin words [(words, x), (words, splat n)] words
+  let product := fun x y =>
+    match neonCastPairV2 .i64 x, neonCastPairV2 .i64 y with
+    | .ok a, .ok b => execSimdLanewiseV2 .mul words [(words, a), (words, b)] words
+    | _, _ => Except.error FaultKind.unsupported
+  if !args.all (fun a => checkValV2 a.2 a.1) then .error .unsupported
+  else
+    match op, args with
+    | .reinterpret, [(t, x)] =>
+      if !MirTy.beq t bytes || !MirTy.beq dstTy words then .error .unsupported
+      else
+        match encodeValV2 profileV2TargetEndian bytes x with
+        | .error k => .error k
+        | .ok bs =>
+          match decodeValV2 profileV2TargetEndian words bs with
+          | .ok (some v) => .ok v
+          | .ok none => .error .undefined
+          | .error k => .error k
+    | .extract n, [(t, .array [a, b]), (u, .array [c, _])] =>
+      if !MirTy.beq t words || !MirTy.beq u words || !MirTy.beq dstTy words ||
+          !Nat.blt n 2 then .error .unsupported
+      else .ok (.array (if Nat.beq n 0 then [a, b] else [b, c]))
+    | .narrow, [(t, x)] =>
+      if !MirTy.beq t words || !MirTy.beq dstTy halves then .error .unsupported
+      else neonCastPairV2 .i32 x
+    | .shl n, [(t, x)] =>
+      if !MirTy.beq t words || !MirTy.beq dstTy words || !Nat.blt n 64 then
+        .error .unsupported
+      else shift .shlUnchecked x n
+    | .shr n, [(t, x)] =>
+      if !MirTy.beq t words || !MirTy.beq dstTy words ||
+          Nat.beq n 0 || !Nat.ble n 64 then .error .unsupported
+      else if Nat.beq n 64 then .ok (splat 0)
+      else shift .shrUnchecked x n
+    | .shrNarrow n, [(t, x)] =>
+      if !MirTy.beq t words || !MirTy.beq dstTy halves ||
+          Nat.beq n 0 || !Nat.ble n 32 then .error .unsupported
+      else
+        match shift .shrUnchecked x n with
+        | .ok v => neonCastPairV2 .i32 v
+        | .error k => .error k
+    | .mulLong, [(t, x), (u, y)] =>
+      if !MirTy.beq t halves || !MirTy.beq u halves || !MirTy.beq dstTy words then
+        .error .unsupported
+      else product x y
+    | .mulAddLong, [(s, z), (t, x), (u, y)] =>
+      if !MirTy.beq s words || !MirTy.beq t halves || !MirTy.beq u halves ||
+          !MirTy.beq dstTy words then .error .unsupported
+      else
+        match product x y with
+        | .ok v => execSimdLanewiseV2 .add words [(words, z), (words, v)] words
+        | .error k => .error k
+    | _, _ => .error .unsupported
+
 /-- Execute a closed-world `CoreCallOp` primitive in Profile v2 against memory
 `m`. Every argument and result is checked against the callee's `core`
 signature, and any mismatch is `.unsupported`.
@@ -1838,6 +1929,7 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
       else
         .ok (.array vs)
     | _ => .error .unsupported
+  | .neon intrinsic, _ => execNeonV2 intrinsic args dstTy
   | .x86MulEpu32 _, _ | .x86Set1Epi32 _, _ | .x86SetEpi64 _, _
   | .x86SrliEpi64 _ _, _ | .x86SlliEpi64 _ _, _ | .x86ShuffleEpi32 _ _, _ =>
     execX86V2 op args dstTy
@@ -1862,6 +1954,41 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
   | .simdGe ty, _ => execSimdLanewiseV2 .ge ty args dstTy
   | _, _ => .error .unsupported
 
+/-- Preserve the provenance and address of the scalar pointer across
+the internal cast. Delegate all byte, alignment, liveness and validity
+checks to the ordinary unaligned operations on a full 16-byte vector.
+Only the executing body can supply the typed-array read exception.
+rust-lang/rust `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+`library/stdarch/crates/core_arch/src/aarch64/neon/generated.rs`:
+10097,10163: "crate::ptr::read_unaligned(ptr.cast())"
+24878: "crate::ptr::write_unaligned(ptr.cast(), a)" -/
+noncomputable def execNeonWithMemV2 (m : MemoryState) (op : NeonOp)
+    (args : List (MirTy × Val)) (dstTy : MirTy) (arrayBody : Option Body) :
+    CoreCallOutcome :=
+  let words := MirTy.simd (.int .i64 false) 2 4
+  let load := fun t p =>
+    match execCoreCallOp m (.ptrReadUnaligned .shared t)
+        [(.rawPtr .shared t, .ptr p)] dstTy arrayBody with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => .fault k
+  match op, args with
+  -- std_detect expands to "cfg!(target_feature = $target_feature_lit) ||"
+  -- before the runtime call (rust-lang/rust
+  -- f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/std_detect/src/detect/macros.rs:9). Capture checks the sole
+  -- incoming edge. Require unreachability again during verification.
+  | .detectFallback, _ => .fault .unsupported
+  | .loadU8, [(.rawPtr .shared (.int .i8 false), .ptr p)] =>
+    load (.simd (.int .i8 false) 16 4) p
+  | .loadU64, [(.rawPtr .shared (.int .i64 false), .ptr p)] => load words p
+  | .storeU64, [(.rawPtr .mut (.int .i64 false), .ptr p), arg] =>
+    execCoreContractOpOutcome m (.ptrWriteUnaligned words)
+      [(.rawPtr .mut words, .ptr p), arg] dstTy
+  | _, _ =>
+    match execNeonV2 op args dstTy with
+    | .ok v => .ok v m
+    | .error k => .fault k
+
 /-- Execute any `CoreCallOp` in Profile v2, threading updated `MemoryState`
 for memory-mutating core contracts (`CoreContracts`) while delegating
 slice, raw-pointer, integer byte-conversion, lossless integer `From`,
@@ -1876,6 +2003,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     CoreCallOutcome :=
   match op with
+  | .neon intrinsic => execNeonWithMemV2 m intrinsic args dstTy none
   | .sliceLen | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
@@ -2124,6 +2252,7 @@ noncomputable def execCoreCallOpInBodyOutcome (body : Body) (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     CoreCallOutcome :=
   match op with
+  | .neon intrinsic => execNeonWithMemV2 m intrinsic args dstTy (some body)
   | .ptrReadUnaligned _ _ =>
     match execCoreCallOp m op args dstTy (some body) with
     | .ok v => .ok v m
@@ -2207,6 +2336,9 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memSizeOf _ | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .optionUnwrap _
+  | .neon .reinterpret | .neon .narrow | .neon (.extract _)
+  | .neon (.shl _) | .neon (.shr _) | .neon (.shrNarrow _)
+  | .neon .mulLong | .neon .mulAddLong
   | .simdSplat _ | .simdFromArray _ | .simdToArray _
   | .maybeUninitUninit _ | .maybeUninitNew _ | .maybeUninitZeroed _
   | .maybeUninitAssumeInit _

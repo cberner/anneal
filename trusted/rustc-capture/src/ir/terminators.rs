@@ -174,6 +174,34 @@ impl FutexEff {
     }
 }
 
+/// Fixed-width stdarch operations with a scalar pointer, a change of
+/// lane type, or an immediate. See `neon_call` and `Trusted.MirAst.NeonOp`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NeonOp {
+    /// Short-circuited by the compile-time NEON test. Fault if reached.
+    DetectFallback,
+    LoadU8,
+    LoadU64,
+    StoreU64,
+    Reinterpret,
+    Narrow,
+    Extract {
+        imm: usize,
+    },
+    Shl {
+        imm: usize,
+    },
+    Shr {
+        imm: usize,
+    },
+    ShrNarrow {
+        imm: usize,
+    },
+    MulLong,
+    MulAddLong,
+}
+
 /// The closed table of sysroot `core` calls that Profile v2 executes,
 /// matching `Trusted.MirAst.CoreCallOp` 1:1. `extract::core_call_op` maps
 /// returning entries and `extract::terminator` maps diverging
@@ -341,6 +369,9 @@ pub enum CoreCallOp {
     /// `core::simd::Simd::<T, N>::to_array`.
     SimdToArray {
         ty: Ty,
+    },
+    Neon {
+        intrinsic: NeonOp,
     },
     /// Multiply unsigned low dwords in each 64-bit lane.
     X86MulEpu32 {
@@ -1403,6 +1434,7 @@ impl Terminator {
                     | CoreCallOp::IntFrom { .. }
                     | CoreCallOp::IntTryFrom { .. }
                     | CoreCallOp::StrAsBytes
+                    | CoreCallOp::Neon { .. }
                     | CoreCallOp::X86Detect { .. }
                     | CoreCallOp::FmtWriteStr
                     | CoreCallOp::PtrCast { .. }

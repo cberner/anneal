@@ -125,6 +125,24 @@ inductive AssertKind where
   | nullPtrDeref
   | unsupported
 
+/-- Fixed unsigned NEON signatures on little-endian AArch64. The
+memory calls have a scalar pointer and cast it inside stdarch. See
+`execNeonV2` and `execNeonWithMemV2` for the pinned implementations.
+Keep immediates explicit so both capture and execution can check them. -/
+inductive NeonOp where
+  | detectFallback
+  | loadU8
+  | loadU64
+  | storeU64
+  | reinterpret
+  | narrow
+  | extract (imm : Nat)
+  | shl (imm : Nat)
+  | shr (imm : Nat)
+  | shrNarrow (imm : Nat)
+  | mulLong
+  | mulAddLong
+
 /-- Closed set of modeled `core` library calls in Profile v2
 (`TerminatorKind.coreCall`). Capture (`core_call_op` for returning calls and
 `terminator` for diverging `.panicAbort` in
@@ -641,6 +659,7 @@ inductive CoreCallOp where
   | simdSplat (ty : MirTy)
   | simdFromArray (ty : MirTy)
   | simdToArray (ty : MirTy)
+  | neon (intrinsic : NeonOp)
   | x86MulEpu32 (ty : MirTy)
   | x86Set1Epi32 (ty : MirTy)
   | x86SetEpi64 (ty : MirTy)

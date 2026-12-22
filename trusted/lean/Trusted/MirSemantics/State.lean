@@ -1157,25 +1157,32 @@ slice methods preserve its data pointer (rust-lang/rust
 > "self as *const [T] as *const T"
 > "self as *mut [T] as *mut T"
 
-Check every local use in the prefix, including the cast. -/
-noncomputable def arrayAccessPrefixV2 (p : Nat) (m : Mutability) (elem : MirTy)
-    (borrow cast : BasicBlock) : Bool :=
+Check every local use through the element pointer in local `p`. -/
+noncomputable def arrayAccessSourceV2 (p : Nat) (m : Mutability) (elem : MirTy)
+    (borrow : BasicBlock) : Bool :=
   let init :=
     match arrayAccessStmtsV2 borrow with
     | [.assign ⟨a, []⟩ (.ref k ⟨1, [.deref]⟩),
        .assign ⟨b, []⟩ (.cast .unsize (.move ⟨c, []⟩) ty)] =>
-      Nat.beq a (p + 3) && Nat.beq b (p + 2) && Nat.beq c a &&
+      Nat.beq a (p + 2) && Nat.beq b (p + 1) && Nat.beq c a &&
         Mutability.beq k m && MirTy.beq ty (.ref m (.slice elem))
     | _ => false
   let source :=
     match borrow.terminator with
     | .coreCall op [.move ⟨a, []⟩] ⟨b, []⟩ (some 1) .continue_ =>
-      Nat.beq a (p + 2) && Nat.beq b (p + 1) &&
+      Nat.beq a (p + 1) && Nat.beq b p &&
         match op, m with
         | .sliceAsPtr e, .shared | .sliceAsMutPtr e, .mut => MirTy.beq e elem
         | _, _ => false
     | _ => false
-  init && source && (arrayAccessStmtsV2 cast).isEmpty &&
+  init && source
+
+/-- An explicit pointer cast adds a block and a temporary before the
+unaligned access. The input pointer must be the one just derived. -/
+noncomputable def arrayAccessPrefixV2 (p : Nat) (m : Mutability) (elem : MirTy)
+    (borrow cast : BasicBlock) : Bool :=
+  arrayAccessSourceV2 (p + 1) m elem borrow &&
+    (arrayAccessStmtsV2 cast).isEmpty &&
     match cast.terminator with
     | .coreCall (.ptrCast k) [.move ⟨a, []⟩] ⟨b, []⟩ (some 2) .continue_ =>
       Mutability.beq k m && Nat.beq a (p + 1) && Nat.beq b p
@@ -1197,6 +1204,43 @@ noncomputable def arrayAccessUseV2 (p : Nat) (m : Mutability) (value : MirTy)
       | _ => false
   | _, _ => false
 
+/-- The AArch64 stdarch calls perform the cast internally. At rust-lang/rust
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+`library/stdarch/crates/core_arch/src/aarch64/neon/generated.rs`:
+10097,10163: "crate::ptr::read_unaligned(ptr.cast())"
+24878: "crate::ptr::write_unaligned(ptr.cast(), a)"
+
+Require exactly one 16-byte array, a matching scalar pointer, one
+access and no other uses. The store copies its by-value argument. -/
+noncomputable def neonArrayAccessV2 (body : Body) (borrow access done : BasicBlock)
+    (m : Mutability) (elem : MirTy) (n : Nat) : Bool :=
+  let vec := MirTy.simd (.int .i64 false) 2 4
+  let temps := [MirTy.rawPtr m elem, .ref m (.slice elem),
+    .ref m (.array elem n)]
+  let arr := MirTy.ref m (.array elem n)
+  let words := MirTy.beq elem (.int .i64 false) && Nat.beq n 2
+  let bytes := MirTy.beq elem (.int .i8 false) && Nat.beq n 16
+  !(borrow.cleanup || access.cleanup || done.cleanup) &&
+    (arrayAccessStmtsV2 done).isEmpty &&
+    (match done.terminator with | .return_ => true | _ => false) &&
+    arrayAccessSourceV2 (body.argumentCount + 1) m elem borrow &&
+    match m, access.terminator with
+    | .shared, .coreCall (.neon op) [.move ⟨2, []⟩] ⟨0, []⟩ (some 2) .continue_ =>
+      Nat.beq body.argumentCount 1 && (arrayAccessStmtsV2 access).isEmpty &&
+        match op with
+        | .loadU8 => bytes && MirTy.beqList body.locals
+            (.simd (.int .i8 false) 16 4 :: arr :: temps)
+        | .loadU64 => words && MirTy.beqList body.locals (vec :: arr :: temps)
+        | _ => false
+    | .mut, .coreCall (.neon .storeU64)
+        [.move ⟨3, []⟩, .move ⟨6, []⟩] ⟨0, []⟩ (some 2) .continue_ =>
+      words && Nat.beq body.argumentCount 2 &&
+        MirTy.beqList body.locals (.unit :: arr :: vec :: (temps ++ [vec])) &&
+        match arrayAccessStmtsV2 access with
+        | [.assign ⟨6, []⟩ (.use (.copy ⟨2, []⟩))] => true
+        | _ => false
+    | _, _ => false
+
 /-- A closed, straight-line fragment for one unaligned access to an
 entire integer array. The array and the transferred integer or integer
 vector have equal byte sizes. Pointee validity, liveness, mutability and
@@ -1205,9 +1249,12 @@ array's alignment. The final access uses alignment one.
 
 The pinned temporary order after the parameters is the cast pointer,
 element pointer, slice borrow, array reborrow, then the store value if
-present. No further locals, calls, exits or pointer escapes are admitted. -/
+present. Omit the cast pointer and block only in `neonArrayAccessV2`.
+No further locals, calls, exits or pointer escapes are admitted. -/
 noncomputable def singleArrayAccessV2 (body : Body) : Bool :=
   match body.locals, body.basicBlocks with
+  | _ :: .ref m (.array elem n) :: _, [borrow, access, done] =>
+    neonArrayAccessV2 body borrow access done m elem n
   | ret :: .ref m (.array (.int w s) n) :: rest, [borrow, cast, access, done] =>
     let elem := MirTy.int w s
     let arr := MirTy.array elem n

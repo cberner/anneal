@@ -2796,3 +2796,180 @@ fn x86_integer_intrinsics_reject_missing_features_and_unknown_ops() {
         fixture.assert_no_capture_artifacts();
     }
 }
+
+#[test]
+fn aarch64_neon_binary_ops_preserve_lane_widths() {
+    let cap = Capture::new(
+        br#"
+        use core::arch::aarch64::*;
+        #[target_feature(enable = "neon")]
+        pub fn words(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+            veorq_u64(vaddq_u64(a, b), b)
+        }
+        #[target_feature(enable = "neon")]
+        pub fn bytes(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
+            veorq_u8(a, b)
+        }
+    "#,
+    );
+    let output = cap.aarch64_command().arg("--scope=crate").output().unwrap();
+    assert!(output.status.success(), "{}", stdout(&output));
+    let manifest = cap.manifest();
+    let ops: Vec<_> = manifest["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|b| b["blocks"].as_array().unwrap())
+        .filter_map(|bb| bb["terminator"].get("op"))
+        .map(|op| (op["kind"].as_str().unwrap(), op["ty"]["lanes"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(ops, [("simd_add", 2), ("simd_xor", 2), ("simd_xor", 16)]);
+
+    let extra = Capture::new(
+        br#"
+        #[target_feature(enable = "neon,aes")]
+        pub fn selected() {}
+    "#,
+    );
+    let output = extra.aarch64_command().arg("--select=selected").output().unwrap();
+    assert_refused("non-baseline feature", &extra, &output, "target-feature entry");
+
+    let other = Capture::new(
+        br#"
+        use core::arch::aarch64::*;
+        #[target_feature(enable = "neon")]
+        pub fn selected(x: uint8x16_t) -> uint8x16_t { vsubq_u8(x, x) }
+    "#,
+    );
+    let output = other.aarch64_command().arg("--select=selected").output().unwrap();
+    assert_refused("unknown wrapper", &other, &output, "unsupported NEON intrinsic");
+}
+
+/// Exercise the Lean contracts even when rustc has no AArch64 sysroot.
+#[test]
+fn aarch64_neon_contracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Neon.lean");
+    std::fs::write(&source, include_str!("Neon.lean.in")).unwrap();
+    compile_captured_lean_if_trusted_sources_present(&source);
+}
+
+#[test]
+fn aarch64_neon_transfers_and_widening_capture() {
+    let fixture = Capture::new(
+        br#"
+use core::arch::aarch64::*;
+
+pub fn detected() -> bool { std::arch::is_aarch64_feature_detected!("neon") }
+
+#[target_feature(enable = "neon")]
+fn bytes(src: &[u8; 16]) -> uint8x16_t { unsafe { vld1q_u8(src.as_ptr()) } }
+
+#[target_feature(enable = "neon")]
+fn load(src: &[u64; 2]) -> uint64x2_t { unsafe { vld1q_u64(src.as_ptr()) } }
+
+#[target_feature(enable = "neon")]
+fn store(dst: &mut [u64; 2], x: uint64x2_t) { unsafe { vst1q_u64(dst.as_mut_ptr(), x) } }
+
+#[target_feature(enable = "neon")]
+pub fn mix(dst: &mut [u64; 2], src: &[u8; 16], k: u32) {
+    let a = load(dst);
+    let b = vreinterpretq_u64_u8(bytes(src));
+    let x = vextq_u64(a, b, 1);
+    let y = veorq_u64(x, vshrq_n_u64(x, 47));
+    let lo = vmovn_u64(y);
+    let hi = vshrn_n_u64(y, 32);
+    let factor = vdup_n_u32(k);
+    let product = vshlq_n_u64(vmull_u32(hi, factor), 32);
+    store(dst, vmlal_u32(product, lo, factor));
+}
+
+#[target_feature(enable = "neon")]
+pub fn endpoints(x: uint64x2_t) -> uint64x2_t {
+    vextq_u64(vshlq_n_u64(x, 0), vshrq_n_u64(x, 64), 0)
+}
+"#,
+    );
+    let out = fixture.aarch64_command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    for op in [
+        "detectFallback",
+        "loadU8",
+        "loadU64",
+        "storeU64",
+        "reinterpret",
+        "extract 1",
+        "shr 47",
+        "narrow",
+        "shrNarrow 32",
+        "mulLong",
+        "shl 32",
+        "mulAddLong",
+        "extract 0",
+        "shl 0",
+        "shr 64",
+    ] {
+        assert_eq!(lean.matches(&format!("Trusted.MirAst.NeonOp.{op})")).count(), 1, "{op}");
+    }
+    let manifest = fixture.manifest();
+    let ops: Vec<_> = manifest["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|b| b["blocks"].as_array().unwrap())
+        .filter_map(|bb| bb["terminator"].get("op"))
+        .collect();
+    let splat = ops.iter().find(|op| op["kind"] == "simd_splat").unwrap();
+    assert_eq!(splat["ty"]["elem"]["width"], "i32");
+    assert_eq!(splat["ty"]["elem"]["signed"], false);
+    assert_eq!(splat["ty"]["lanes"], 2);
+    assert_eq!(splat["ty"]["align_log2"], 3);
+    assert_eq!(ops.iter().filter(|op| op["kind"] == "neon").count(), 15);
+    assert!(
+        ops.iter()
+            .any(|op| op["intrinsic"]["kind"] == "shr_narrow" && op["intrinsic"]["imm"] == 32)
+    );
+    compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+}
+
+#[test]
+fn aarch64_neon_rejects_bad_immediates_and_mixed_accesses() {
+    for (name, function, reason) in [
+        (
+            "non-baseline detection",
+            r#"fn selected() -> bool { std::arch::is_aarch64_feature_detected!("aes") }"#,
+            "unsupported CPU feature detector",
+        ),
+        (
+            "oversized extraction",
+            "fn selected(x: uint64x2_t) -> uint64x2_t { vextq_u64(x, x, 2) }",
+            "unsupported NEON intrinsic or immediate",
+        ),
+        (
+            "zero narrowing shift",
+            "fn selected(x: uint64x2_t) -> uint32x2_t { vshrn_n_u64(x, 0) }",
+            "unsupported NEON intrinsic or immediate",
+        ),
+        (
+            "short source",
+            "fn selected(x: &[u64; 1]) -> uint64x2_t { unsafe { vld1q_u64(x.as_ptr()) } }",
+            "mixes reference and raw-pointer locals",
+        ),
+        (
+            "second use",
+            "fn selected(x: &mut [u64; 2], v: uint64x2_t) {
+                unsafe { vst1q_u64(x.as_mut_ptr(), v); vst1q_u64(x.as_mut_ptr(), v) }
+            }",
+            "mixes reference and raw-pointer locals",
+        ),
+    ] {
+        // A private root avoids rustc instantiating stdarch's inline
+        // asserts before we can test the capture-time immediate check.
+        let src =
+            format!("use core::arch::aarch64::*; #[target_feature(enable = \"neon\")] {function}");
+        let fixture = Capture::new(src.as_bytes());
+        let out = fixture.aarch64_command().arg("--select=selected").output().unwrap();
+        assert_refused(name, &fixture, &out, reason);
+    }
+}

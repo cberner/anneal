@@ -38,22 +38,6 @@ theorem secondWindow (s : Stripe) : Window s 32 (high s) := ⟨rfl, rfl, rfl, rf
 theorem Window.vec {s : Stripe} {off : UInt64} {xs : Lanes} (h : Window s off xs) :
     X86.Vector false (vector xs) := ⟨xs, h.length, rfl⟩
 
--- Keep the load proof independent of choice in List.drop_take.
-theorem slice {α : Type} (xs : List α) (i n k : Nat) (h : i + n ≤ k) :
-    ((xs.take k).drop i).take n = (xs.drop i).take n := by
-  induction i generalizing xs k with
-  | zero =>
-    rw [Nat.zero_add] at h
-    rw [List.drop_zero, List.drop_zero, List.take_take, Nat.min_eq_left h]
-  | succ i ih =>
-    rw [Nat.succ_add] at h
-    cases k with
-    | zero => exact False.elim (Nat.not_succ_le_zero _ h)
-    | succ k =>
-      cases xs with
-      | nil => rfl
-      | cons x xs => exact ih xs k (Nat.le_of_succ_le_succ h)
-
 /-- A zip item indexes the caller allocation relative to its entry
 pointer. Its half-stripe has the same contents as the value-level half. -/
 theorem Window.shared {s : Stripe} {off : UInt64} {xs : Lanes}
@@ -66,7 +50,7 @@ theorem Window.shared {s : Stripe} {off : UInt64} {xs : Lanes}
   unfold SharedWindow.Holds at hs
   rw [w.offset] at hs
   rw [SharedWindow.pos, w.exactOffset (Nat.le_trans (Nat.le_add_right _ _) ho),
-    ← List.drop_drop, ← h.read, ← hs, slice _ _ _ _ ho]
+    ← List.drop_drop, ← h.read, ← hs, SharedWindow.slice _ _ _ _ ho]
   rfl
 
 theorem Window.data {s : Stripe} {off : UInt64} {xs : Lanes}

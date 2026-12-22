@@ -17,7 +17,7 @@ use super::{
         refuse_overflow_pair_pointee,
     },
     terminators::{
-        AbiKind, AssertKind, CallVia, CoreCallOp, Terminator, UnwindAction, VTableDesc,
+        AbiKind, AssertKind, CallVia, CoreCallOp, NeonOp, Terminator, UnwindAction, VTableDesc,
         check_move_definitely_disjoint, check_move_disjoint, check_switch_targets,
     },
     types::{
@@ -104,6 +104,39 @@ fn slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
             }
         }
         _ => false,
+    }
+}
+
+/// The three unsigned NEON shapes in `neon_call`. The scalar pointer
+/// still has its original MIR type. stdarch casts it inside the wrapper.
+fn neon_signature(op: NeonOp, args: &[Ty], dst: &Ty) -> bool {
+    let vector = |width, lanes, align_log2| Ty::Simd {
+        elem: super::SimdElemTy::Int(IntTy { width, signed: false }),
+        lanes,
+        align_log2,
+    };
+    let bytes = vector(IntWidth::I8, 16, 4);
+    let words = vector(IntWidth::I64, 2, 4);
+    let halves = vector(IntWidth::I32, 2, 3);
+    let ptr = |mutability, width| Ty::RawPtr {
+        mutability,
+        pointee: Box::new(Ty::Int(IntTy { width, signed: false })),
+    };
+    match op {
+        NeonOp::DetectFallback => *dst == Ty::Bool && args.is_empty(),
+        NeonOp::LoadU8 => *dst == bytes && args == [ptr(Mutability::Shared, IntWidth::I8)],
+        NeonOp::LoadU64 => *dst == words && args == [ptr(Mutability::Shared, IntWidth::I64)],
+        NeonOp::StoreU64 => {
+            *dst == Ty::Unit && args == [ptr(Mutability::Mut, IntWidth::I64), words]
+        }
+        NeonOp::Reinterpret => *dst == words && args == [bytes],
+        NeonOp::Narrow => *dst == halves && args == [words],
+        NeonOp::Extract { imm } => imm < 2 && *dst == words && args == [words.clone(), words],
+        NeonOp::Shl { imm } => imm < 64 && *dst == words && args == [words],
+        NeonOp::Shr { imm } => (1..=64).contains(&imm) && *dst == words && args == [words],
+        NeonOp::ShrNarrow { imm } => (1..=32).contains(&imm) && *dst == halves && args == [words],
+        NeonOp::MulLong => *dst == words && args == [halves.clone(), halves],
+        NeonOp::MulAddLong => *dst == words && args == [words, halves.clone(), halves],
     }
 }
 
@@ -585,7 +618,13 @@ pub(crate) fn validate_local_tys_with_exemptions(
 /// allowed. Even a larger backing allocation does not authorize a wider
 /// access. Mirror singleArrayAccessV2 in Trusted.MirSemantics.State.
 fn single_array_access(arg_count: usize, locals: &[Ty], blocks: &[Block]) -> bool {
-    let [borrow, cast, access, end] = blocks else { return false };
+    // NEON takes the element pointer directly. Its internal cast replaces
+    // exactly one block and one temporary, with the same ownership chain.
+    let (borrow, cast, access, end) = match blocks {
+        [borrow, cast, access, end] => (borrow, Some(cast), access, end),
+        [borrow, access, end] => (borrow, None, access, end),
+        _ => return false,
+    };
     let [ret, Ty::Ref { mutability, pointee }, ..] = locals else { return false };
     let Ty::Array { elem, .. } = &**pointee else { return false };
     let m = *mutability;
@@ -610,7 +649,11 @@ fn single_array_access(arg_count: usize, locals: &[Ty], blocks: &[Block]) -> boo
     // search for a matching subsequence in a larger body.
     let raw = |ty: &Ty| Ty::RawPtr { mutability: m, pointee: Box::new(ty.clone()) };
     let slice = Ty::Ref { mutability: m, pointee: Box::new(Ty::Slice { elem: elem.clone() }) };
-    let mut temps = vec![raw(value), raw(elem), slice.clone(), locals[1].clone()];
+    let mut temps = Vec::new();
+    if cast.is_some() {
+        temps.push(raw(value));
+    }
+    temps.extend([raw(elem), slice.clone(), locals[1].clone()]);
     if m == Mutability::Mut {
         temps.push(value.clone());
     }
@@ -618,6 +661,8 @@ fn single_array_access(arg_count: usize, locals: &[Ty], blocks: &[Block]) -> boo
         return false;
     }
     let p = arg_count as u32 + 1;
+    let element = p + u32::from(cast.is_some());
+    let next = if cast.is_some() { 3 } else { 2 };
     let moved = |local| Operand::Move { local };
     let call = |op, args, local, target| Terminator::CoreCall {
         op,
@@ -642,24 +687,27 @@ fn single_array_access(arg_count: usize, locals: &[Ty], blocks: &[Block]) -> boo
         borrow,
         &[
             Statement::Assign {
-                local: p + 3,
+                local: element + 2,
                 value: Rvalue::Ref {
                     mutability: m,
                     place: Place { local: 1, projection: vec![PlaceElem::Deref] },
                 },
             },
             Statement::Assign {
-                local: p + 2,
+                local: element + 1,
                 value: Rvalue::Cast {
                     cast_kind: CastKind::Unsize,
-                    operand: moved(p + 3),
+                    operand: moved(element + 2),
                     ty: slice,
                 },
             },
         ],
-    ) || borrow.terminator != call(source, vec![moved(p + 2)], p + 1, 1)
-        || !stmts_match(cast, &[])
-        || cast.terminator != call(CoreCallOp::PtrCast { mutability: m }, vec![moved(p + 1)], p, 2)
+    ) || borrow.terminator != call(source, vec![moved(element + 1)], element, 1)
+        || cast.is_some_and(|bb| {
+            !stmts_match(bb, &[])
+                || bb.terminator
+                    != call(CoreCallOp::PtrCast { mutability: m }, vec![moved(element)], p, 2)
+        })
         || !stmts_match(end, &[])
         || end.terminator != Terminator::Ret
     {
@@ -667,18 +715,31 @@ fn single_array_access(arg_count: usize, locals: &[Ty], blocks: &[Block]) -> boo
     }
     match m {
         Mutability::Shared => {
-            let read = CoreCallOp::PtrReadUnaligned { mutability: m, ty: value.clone() };
-            stmts_match(access, &[]) && access.terminator == call(read, vec![moved(p)], 0, 3)
+            let read = if cast.is_some() {
+                CoreCallOp::PtrReadUnaligned { mutability: m, ty: value.clone() }
+            } else {
+                let intrinsic = match **elem {
+                    Ty::Int(IntTy { width: IntWidth::I8, signed: false }) => NeonOp::LoadU8,
+                    Ty::Int(IntTy { width: IntWidth::I64, signed: false }) => NeonOp::LoadU64,
+                    _ => return false,
+                };
+                CoreCallOp::Neon { intrinsic }
+            };
+            stmts_match(access, &[]) && access.terminator == call(read, vec![moved(p)], 0, next)
         }
         Mutability::Mut => {
-            let write = CoreCallOp::PtrWriteUnaligned { ty: value.clone() };
+            let write = if cast.is_some() {
+                CoreCallOp::PtrWriteUnaligned { ty: value.clone() }
+            } else {
+                CoreCallOp::Neon { intrinsic: NeonOp::StoreU64 }
+            };
             stmts_match(
                 access,
                 &[Statement::Assign {
-                    local: p + 4,
+                    local: element + 3,
                     value: Rvalue::Use { operand: Operand::Copy { local: 2 }, with_retag: true },
                 }],
-            ) && access.terminator == call(write, vec![moved(p), moved(p + 4)], 0, 3)
+            ) && access.terminator == call(write, vec![moved(p), moved(element + 3)], 0, next)
         }
     }
 }
@@ -3378,6 +3439,8 @@ impl Body {
                                                 && sty.layout().align_log2() == 0
                                     )
                             }) => {}
+                        (CoreCallOp::Neon { intrinsic }, args)
+                            if neon_signature(*intrinsic, args, &dst_ty) => {}
                         (op, args) if x86_signature(op, args, &dst_ty) => {}
                         (CoreCallOp::SimdSplat { ty }, [arg_ty])
                             if matches!(
@@ -4090,7 +4153,10 @@ impl Body {
                                 ));
                             }
                         }
-                        CoreCallOp::PtrIsNull { .. }
+                        CoreCallOp::Neon {
+                            intrinsic: NeonOp::LoadU8 | NeonOp::LoadU64 | NeonOp::StoreU64,
+                        }
+                        | CoreCallOp::PtrIsNull { .. }
                         | CoreCallOp::PtrNull { .. }
                         | CoreCallOp::PtrSliceFromRawParts { .. }
                         | CoreCallOp::PtrIsAligned { .. }
@@ -5176,6 +5242,7 @@ impl Body {
                         | CoreCallOp::IntFrom { .. }
                         | CoreCallOp::IntTryFrom { .. }
                         | CoreCallOp::StrAsBytes
+                        | CoreCallOp::Neon { .. }
                         | CoreCallOp::X86Detect { .. }
                         | CoreCallOp::FmtWriteStr
                         | CoreCallOp::PtrCast { .. }

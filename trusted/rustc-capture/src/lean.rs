@@ -1171,6 +1171,24 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SimdToArray { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.simdToArray {})", ty_at(tys, ty, indent))
         }
+        CoreCallOp::Neon { intrinsic } => {
+            use ir::NeonOp;
+            let name = match intrinsic {
+                NeonOp::DetectFallback => "detectFallback".into(),
+                NeonOp::LoadU8 => "loadU8".into(),
+                NeonOp::LoadU64 => "loadU64".into(),
+                NeonOp::StoreU64 => "storeU64".into(),
+                NeonOp::Reinterpret => "reinterpret".into(),
+                NeonOp::Narrow => "narrow".into(),
+                NeonOp::Extract { imm } => format!("extract {imm}"),
+                NeonOp::Shl { imm } => format!("shl {imm}"),
+                NeonOp::Shr { imm } => format!("shr {imm}"),
+                NeonOp::ShrNarrow { imm } => format!("shrNarrow {imm}"),
+                NeonOp::MulLong => "mulLong".into(),
+                NeonOp::MulAddLong => "mulAddLong".into(),
+            };
+            format!("(Trusted.MirAst.CoreCallOp.neon (Trusted.MirAst.NeonOp.{name}))")
+        }
         CoreCallOp::X86MulEpu32 { ty } => format!(
             "(Trusted.MirAst.CoreCallOp.x86MulEpu32 {})",
             ty_at(tys, ty, indent)

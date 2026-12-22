@@ -1,0 +1,263 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Anneal.XXH3.Neon
+import Anneal.Core.BitVecMirBridge
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.Core Anneal.XXH3
+open Anneal.XXH3.Neon
+
+namespace NeonPair
+noncomputable section
+
+/-!
+Connect the AArch64 word operations to the scalar lane model. The
+accumulation starts with the little-endian words of the byte inputs
+and their bytewise XOR. Memory transfers, byte reinterpretation and
+loop control require separate execution proofs.
+-/
+
+abbrev ty := MirTy.simd (.int .i64 false) 2 4
+abbrev lane (x : BitVec 64) := Val.scalar (bvToScalar .i64 false x)
+def pack (x : Pair) := Val.array [lane x.1, lane x.2]
+
+def binary (op : CoreCallOp) (a b : Pair) :=
+  execCoreCallOp MemoryState.empty op [(ty, pack a), (ty, pack b)] ty
+
+theorem valid (x : Pair) : checkValV2 (pack x) ty = true := by
+  change (true && (checkVal (lane x.1) (.int .i64 false) &&
+    (checkVal (lane x.2) (.int .i64 false) && true))) = true
+  unfold lane
+  rw [checkVal_bvToScalar .i64 false x.1, checkVal_bvToScalar .i64 false x.2]
+  rfl
+
+private theorem run (op : BinOp) (g : BitVec 64 → BitVec 64 → BitVec 64)
+    (cmp : simdBinOpIsComparison op = false)
+    (exec : ∀ x y, evalBinOp op (lane x) (lane y) = .ok (lane (g x y)))
+    (a b : Pair) :
+    execSimdLanewiseV2 op ty [(ty, pack a), (ty, pack b)] ty =
+      .ok (pack (g a.1 b.1, g a.2 b.2)) := by
+  have step (x y : BitVec 64) :
+      simdLaneBinOpV2 op .i64 false (lane x) (lane y) = .ok (lane (g x y)) := by
+    unfold simdLaneBinOpV2
+    rw [exec, cmp]
+    rfl
+  dsimp only [execSimdLanewiseV2, pack, ty]
+  rw [cmp]
+  change (if false || !checkValV2 (pack a) ty || !checkValV2 (pack b) ty then
+      Except.error FaultKind.unsupported
+    else
+      match simdZipLanesV2 (simdLaneBinOpV2 op .i64 false)
+          [lane a.1, lane a.2] [lane b.1, lane b.2] with
+      | .error k => .error k
+      | .ok vs => .ok (Val.array vs)) = _
+  rw [valid, valid, simdZipLanesV2, step, simdZipLanesV2, step]
+  rfl
+
+theorem add (a b : Pair) :
+    binary (.simdAdd ty) a b = .ok (pack (a.1 + b.1, a.2 + b.2)) :=
+  run .add (fun x y => x + y) rfl (evalBinOp_add_eq_add .i64 false) a b
+
+theorem xor (a b : Pair) :
+    binary (.simdXor ty) a b =
+      .ok (pack (Anneal.BitVec.xor a.1 b.1, Anneal.BitVec.xor a.2 b.2)) :=
+  run .bitXor Anneal.BitVec.xor rfl (evalBinOp_bitXor_eq_xor .i64 false) a b
+
+open Anneal.MirWp
+
+abbrev Pair32 := BitVec 32 × BitVec 32
+abbrev halfTy := MirTy.simd (.int .i32 false) 2 3
+abbrev halfLane (x : BitVec 32) := Val.scalar (bvToScalar .i32 false x)
+def halves (x : Pair32) := Val.array [halfLane x.1, halfLane x.2]
+def widen (x : BitVec 32) := BitVec.ofNat 64 x.toNat
+def wide (x : Pair32) := (widen x.1, widen x.2)
+def low (x : Pair) := (narrow x.1, narrow x.2)
+def high (x : Pair) := (shiftNarrow x.1, shiftNarrow x.2)
+def product (x y : Pair32) := (mulLong x.1 y.1, mulLong x.2 y.2)
+
+theorem validHalf (x : Pair32) : checkValV2 (halves x) halfTy = true := by
+  change (true && (checkVal (halfLane x.1) (.int .i32 false) &&
+    (checkVal (halfLane x.2) (.int .i32 false) && true))) = true
+  unfold halfLane
+  rw [checkVal_bvToScalar .i32 false x.1, checkVal_bvToScalar .i32 false x.2]
+  rfl
+
+private theorem truncate (x : BitVec 64) :
+    truncateBits .i32 (bvZeroExtend 128 x) = bvZeroExtend 128 (narrow x) := by
+  apply Anneal.BitVec.eq_of_toNat_eq
+  rw [toNat_truncateBits, toNat_bvZeroExtend_of_le (by decide : 64 ≤ 128),
+    toNat_bvZeroExtend_of_le (by decide : 32 ≤ 128)]
+  rfl
+
+private theorem extend (x : BitVec 32) :
+    truncateBits .i64 (bvZeroExtend 128 x) = bvZeroExtend 128 (widen x) := by
+  apply Anneal.BitVec.eq_of_toNat_eq
+  rw [toNat_truncateBits, toNat_bvZeroExtend_of_le (by decide : 32 ≤ 128),
+    toNat_bvZeroExtend_of_le (by decide : 64 ≤ 128)]
+  rfl
+
+theorem lower (x : Pair) :
+    execNeonV2 .narrow [(ty, pack x)] halfTy = .ok (halves (low x)) := by
+  simp only [execNeonV2, List.all_cons, List.all_nil, valid]
+  change neonCastPairV2 .i32 (pack x) = _
+  unfold pack lane bvToScalar
+  dsimp only [neonCastPairV2]
+  erw [truncate x.1, truncate x.2]
+  rfl
+
+theorem extract (x y : Pair) :
+    execNeonV2 (.extract 1) [(ty, pack x), (ty, pack y)] ty =
+      .ok (pack (extract1 x y)) := by
+  simp only [execNeonV2, List.all_cons, List.all_nil, valid]
+  rfl
+
+theorem cast (x : Pair32) :
+    neonCastPairV2 .i64 (halves x) = .ok (pack (wide x)) := by
+  unfold halves halfLane bvToScalar
+  dsimp only [neonCastPairV2]
+  erw [extend x.1, extend x.2]
+  rfl
+
+theorem mul (x y : Pair32) :
+    execSimdLanewiseV2 .mul ty [(ty, pack (wide x)), (ty, pack (wide y))] ty =
+      .ok (pack (product x y)) := by
+  rw [run .mul Anneal.BitVec.mul rfl (evalBinOp_mul_eq_mul .i64 false)]
+  have eq (a b : BitVec 32) :
+      Anneal.BitVec.mul (widen a) (widen b) = mulLong a b := by
+    apply Anneal.BitVec.eq_of_toNat_eq
+    have h (n : BitVec 32) : (widen n).toNat = n.toNat :=
+      toNat_bvZeroExtend_of_le (by decide : 32 ≤ 64) n
+    rw [Anneal.BitVec.toNat_mul, h, h]
+    rfl
+  unfold wide
+  dsimp only
+  rw [eq, eq]
+  rfl
+
+theorem multiplyLong (x y : Pair32) :
+    execNeonV2 .mulLong [(halfTy, halves x), (halfTy, halves y)] ty =
+      .ok (pack (product x y)) := by
+  simp only [execNeonV2, List.all_cons, List.all_nil, validHalf, cast]
+  exact mul x y
+
+def plus (x y : Pair) : Pair := (x.1 + y.1, x.2 + y.2)
+
+theorem multiplyAdd (a : Pair) (x y : Pair32) :
+    execNeonV2 .mulAddLong [(ty, pack a), (halfTy, halves x),
+        (halfTy, halves y)] ty =
+      .ok (pack (plus a (product x y))) := by
+  simp only [execNeonV2, List.all_cons, List.all_nil, valid, validHalf, cast, mul]
+  exact add a (product x y)
+
+def shr (a : Pair) (n : Nat) : Pair :=
+  (Anneal.BitVec.ushr a.1 n, Anneal.BitVec.ushr a.2 n)
+def shl (a : Pair) (n : Nat) : Pair :=
+  (Anneal.BitVec.shl a.1 n, Anneal.BitVec.shl a.2 n)
+def repeatShift (n : Nat) := pack (BitVec.ofNat 64 n, BitVec.ofNat 64 n)
+
+private theorem shift (op : BinOp) (x : Pair) (n : Nat)
+    (f : BitVec 64 → BitVec 64)
+    (cmp : simdBinOpIsComparison op = false)
+    (h : ∀ y, evalBinOp op (lane y) (lane (BitVec.ofNat 64 n)) =
+      .ok (lane (f y))) :
+    execSimdLanewiseV2 op ty [(ty, pack x), (ty, repeatShift n)] ty =
+      .ok (pack (f x.1, f x.2)) := by
+  let a := BitVec.ofNat 64 n
+  have step (y : BitVec 64) :
+      simdLaneBinOpV2 op .i64 false (lane y) (lane a) = .ok (lane (f y)) := by
+    unfold simdLaneBinOpV2
+    rw [h, cmp]
+    rfl
+  dsimp only [execSimdLanewiseV2, pack, repeatShift, ty]
+  rw [cmp]
+  change (if false || !checkValV2 (pack x) ty || !checkValV2 (pack (a,a)) ty then
+      Except.error FaultKind.unsupported
+    else
+      match simdZipLanesV2 (simdLaneBinOpV2 op .i64 false)
+          [lane x.1, lane x.2] [lane a, lane a] with
+      | .error k => .error k
+      | .ok vs => .ok (Val.array vs)) = _
+  rw [valid, valid, simdZipLanesV2, step, simdZipLanesV2, step]
+  rfl
+
+theorem shrNarrow (x : Pair) :
+    execNeonV2 (.shrNarrow 32) [(ty, pack x)] halfTy = .ok (halves (high x)) := by
+  have hs := shift .shrUnchecked x 32 (fun a => Anneal.BitVec.ushr a 32) rfl
+    (fun a => (evalBinOp_shrUnchecked_unsigned_eq .i64 .i64 a
+      (BitVec.ofNat 64 32)).trans (ite_eq_left (by decide)))
+  simp only [execNeonV2, List.all_cons, List.all_nil, valid]
+  change (match execSimdLanewiseV2 .shrUnchecked ty
+      [(ty, pack x), (ty, repeatShift 32)] ty with
+    | .ok v => neonCastPairV2 .i32 v
+    | .error k => .error k) = _
+  rw [hs]
+  have hl := lower (shr x 32)
+  simp only [execNeonV2, List.all_cons, List.all_nil, valid] at hl
+  exact hl
+
+theorem shr47 (x : Pair) :
+    execNeonV2 (.shr 47) [(ty, pack x)] ty = .ok (pack (shr x 47)) := by
+  simp only [execNeonV2, List.all_cons, List.all_nil, valid]
+  exact shift .shrUnchecked x 47 (fun a => Anneal.BitVec.ushr a 47) rfl
+    (fun a => (evalBinOp_shrUnchecked_unsigned_eq .i64 .i64 a
+      (BitVec.ofNat 64 47)).trans (ite_eq_left (by decide)))
+
+theorem shl32 (x : Pair) :
+    execNeonV2 (.shl 32) [(ty, pack x)] ty = .ok (pack (shl x 32)) := by
+  simp only [execNeonV2, List.all_cons, List.all_nil, valid]
+  exact shift .shlUnchecked x 32 (fun a => Anneal.BitVec.shl a 32) rfl
+    (fun a => (evalBinOp_shlUnchecked_unsigned_eq .i64 .i64 a
+      (BitVec.ofNat 64 32)).trans (ite_eq_left (by decide)))
+
+def keyWords (x k : Pair) := (xorBytes x.1 k.1, xorBytes x.2 k.2)
+
+-- Start after the two byte loads and the bytewise XOR. Connect the
+-- register operations on their little-endian words to both scalar lanes.
+theorem accumulate (a x k : Pair) :
+    let z := keyWords x k
+    ∃ y sum lo hi,
+      execNeonV2 (.extract 1) [(ty, pack x), (ty, pack x)] ty = .ok (pack y) ∧
+      binary (.simdAdd ty) a y = .ok (pack sum) ∧
+      execNeonV2 .narrow [(ty, pack z)] halfTy = .ok (halves lo) ∧
+      execNeonV2 (.shrNarrow 32) [(ty, pack z)] halfTy = .ok (halves hi) ∧
+      execNeonV2 .mulAddLong [(ty, pack sum), (halfTy, halves lo),
+          (halfTy, halves hi)] ty = .ok (pack
+        (Anneal.XXH3.step a.1 x.1 x.2 k.1, Anneal.XXH3.step a.2 x.2 x.1 k.2)) := by
+  rw [← accumulatePair_eq]
+  exact ⟨_, _, _, _, extract x x, add a _, lower _, shrNarrow _, multiplyAdd _ _ _⟩
+
+-- The key is the reinterpretation of the shared byte load. The
+-- multiplication uses two 32-bit products and one wrapping addition.
+theorem scramble (a k : Pair) :
+    ∃ p shifted mixed z lo hi prod top,
+      execCoreCallOp MemoryState.empty (.simdSplat halfTy)
+        [(.int .i32 false, halfLane prime)] halfTy = .ok (halves p) ∧
+      execNeonV2 (.shr 47) [(ty, pack a)] ty = .ok (pack shifted) ∧
+      binary (.simdXor ty) a shifted = .ok (pack mixed) ∧
+      binary (.simdXor ty) mixed k = .ok (pack z) ∧
+      execNeonV2 .narrow [(ty, pack z)] halfTy = .ok (halves lo) ∧
+      execNeonV2 (.shrNarrow 32) [(ty, pack z)] halfTy = .ok (halves hi) ∧
+      execNeonV2 .mulLong [(halfTy, halves hi), (halfTy, halves p)] ty =
+        .ok (pack prod) ∧
+      execNeonV2 (.shl 32) [(ty, pack prod)] ty = .ok (pack top) ∧
+      execNeonV2 .mulAddLong [(ty, pack top), (halfTy, halves lo),
+          (halfTy, halves p)] ty = .ok (pack
+        (Anneal.XXH3.scrambleWord a.1 k.1, Anneal.XXH3.scrambleWord a.2 k.2)) := by
+  rw [← scramblePair_eq]
+  exact ⟨(prime, prime), _, _, _, _, _, _, _, rfl, shr47 a, xor a _, xor _ k,
+    lower _, shrNarrow _, multiplyLong _ _, shl32 _, multiplyAdd _ _ _⟩
+
+/-- info: 'NeonPair.accumulate' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms accumulate
+/-- info: 'NeonPair.scramble' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms scramble
+
+end
+end NeonPair

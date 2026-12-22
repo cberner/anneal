@@ -317,12 +317,24 @@ panic, faults, and changes to the symbolic frame's memory. -/
   let tys := typedArgs.map Prod.fst
   some (.coreCall mem op svs tys dstTy, [.coreCallReturns mem op svs tys dstTy])
 
+/-- Memory operations require operand alias checks and body-specific load
+dispatch. The runtime detection fallback must remain unreachable. -/
+@[expose] def isSymNeonRegisterV2 : NeonOp → Bool
+  | .reinterpret | .narrow | .extract _ | .shl _ | .shr _ | .shrNarrow _
+  | .mulLong | .mulAddLong => true
+  | .detectFallback | .loadU8 | .loadU64 | .storeU64 => false
+
 /-- Evaluate a supported `CoreCallOp` symbolically against `mem`, returning
 `(result, sideObligations)` (`0` `_sparseCasesOn`). -/
 @[expose] noncomputable def symEvalCoreCallV2 (mem : SymMemV2)
     (op : CoreCallOp) (typedArgs : List (MirTy × SymValV2)) (dstTy : MirTy) :
     Option (SymValV2 × List SymObligationV2) :=
   match op with
+  | .neon intrinsic =>
+    if isSymNeonRegisterV2 intrinsic then
+      symEvalPureCoreCallV2 mem op typedArgs dstTy
+    else none
+  | .simdSplat _ | .simdAdd _ | .simdMul _ | .simdXor _
   | .intFrom _ _ _ _ | .intTryFrom _ _ _ _ | .resultUnwrap _ _ =>
     symEvalPureCoreCallV2 mem op typedArgs dstTy
   | .intToLeBytes w s =>
@@ -458,11 +470,11 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .ptrWrappingByteAdd _ _
   | .ptrWrappingByteSub _ _
   | .x86Detect _ _ | .fmtWriteStr
-  | .simdSplat _ | .simdFromArray _ | .simdToArray _
+  | .simdFromArray _ | .simdToArray _
   | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
   | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
-  | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
-  | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
+  | .simdSub _ | .simdDiv _ | .simdRem _
+  | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .ptrRead _ _ | .ptrWrite _
@@ -717,7 +729,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .ptrByteOffset _ _ | .ptrByteAdd _ _ | .ptrByteSub _ _
   | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
   | .ptrWrappingByteSub _ _ | .x86Detect _ _ | .fmtWriteStr
-  | .simdSplat _ | .simdFromArray _ | .simdToArray _
+  | .neon _ | .simdSplat _ | .simdFromArray _ | .simdToArray _
   | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
   | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _

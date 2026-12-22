@@ -1991,3 +1991,19 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_x86_immediate"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_shr_narrow"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Limit vshrn_n_u64 to shifts of at most 32 bits"
+anchor = '''    | .shrNarrow n, [(t, x)] =>
+      if !MirTy.beq t words || !MirTy.beq dstTy halves ||
+          Nat.beq n 0 || !Nat.ble n 32 then .error .unsupported'''
+replacement = '''    | .shrNarrow n, [(t, x)] =>
+      if !MirTy.beq t words || !MirTy.beq dstTy halves ||
+          Nat.beq n 0 || !Nat.ble n 33 then .error .unsupported'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_shr_narrow"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

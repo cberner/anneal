@@ -1,0 +1,76 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+prelude
+import Trusted.MirSemantics.Step.CoreDispatchV2
+
+open Trusted.MirAst Trusted.MirSemantics
+
+noncomputable section
+abbrev words := MirTy.simd (.int .i64 false) 2 4
+abbrev halves := MirTy.simd (.int .i32 false) 2 3
+abbrev bytes := MirTy.simd (.int .i8 false) 16 4
+def lane (w : IntWidth) (x : Nat) := Val.scalar ⟨w, false, BitVec.ofNat 128 x⟩
+def pair (w : IntWidth) (x y : Nat) := Val.array [lane w x, lane w y]
+def a := pair .i64 0xffffffffffffffff 0x8000000000000001
+def b := pair .i64 0x81234567 0x12345678
+def c := pair .i32 0xffffffff 1
+def d := pair .i32 0x80000000 2
+def pureOp (op : NeonOp) (args : List (MirTy × Val)) (t : MirTy) :=
+  execCoreCallOpWithMemOutcome MemoryState.empty (.neon op) args t
+def ret (v : Val) := CoreCallOutcome.ok v MemoryState.empty
+
+-- Include high-bit inputs, a wrapping multiply-add and a shuffle of
+-- distinct sources so a signed shift or a lane swap cannot pass.
+example : pureOp (.shr 64) [(words, a)] words = ret (pair .i64 0 0) := rfl
+example : pureOp (.shr 47) [(words, a)] words = ret (pair .i64 131071 65536) := rfl
+example : pureOp (.shl 32) [(words, a)] words =
+    ret (pair .i64 0xffffffff00000000 0x100000000) := rfl
+example : pureOp .narrow [(words, a)] halves = ret c := rfl
+example : pureOp (.shrNarrow 32) [(words, a)] halves =
+    ret (pair .i32 0xffffffff 0x80000000) := rfl
+example : pureOp (.extract 1) [(words, a), (words, b)] words =
+    ret (pair .i64 0x8000000000000001 0x81234567) := rfl
+example : pureOp (.extract 0) [(words, a), (words, b)] words = ret a := rfl
+example : pureOp .mulLong [(halves, c), (halves, d)] words =
+    ret (pair .i64 0x7fffffff80000000 2) := rfl
+example : pureOp .mulAddLong [(words, a), (halves, c), (halves, d)] words =
+    ret (pair .i64 0x7fffffff7fffffff 0x8000000000000003) := rfl
+example : pureOp .reinterpret [(bytes, .array ((List.range 16).map (lane .i8)))] words =
+    ret (pair .i64 0x0706050403020100 0x0f0e0d0c0b0a0908) := rfl
+example : pureOp (.shr 0) [(words, a)] words = .fault .unsupported := rfl
+example : pureOp (.shl 64) [(words, a)] words = .fault .unsupported := rfl
+example : pureOp (.shrNarrow 33) [(words, a)] halves = .fault .unsupported := rfl
+example : pureOp (.extract 2) [(words, a), (words, b)] words = .fault .unsupported := rfl
+example : pureOp .mulLong [(words, a), (words, b)] words = .fault .unsupported := rfl
+example : pureOp .detectFallback [] .bool = .fault .unsupported := rfl
+
+-- The pinned wrappers use byte alignment. A 16-byte access at offset
+-- one must succeed with 17 bytes and fail with 16.
+def src (n : Nat) : Allocation :=
+  ⟨1, 0, .mut, List.replicate n (.init 7 none), true⟩
+def mem (n : Nat) := entryMemoryWithCaller ⟨[src n]⟩
+def ptr := Val.ptr ⟨some 1, 1, .isize⟩
+def readAt (n : Nat) := execCoreCallOpWithMemOutcome (mem n) (.neon .loadU64)
+    [(.rawPtr .shared (.int .i64 false), ptr)] words
+example : readAt 17 = .ok (pair .i64 0x0707070707070707 0x0707070707070707) (mem 17) := rfl
+example : readAt 16 = .fault .undefined := rfl
+def writeAt (n : Nat) := execCoreCallOpWithMemOutcome (mem n) (.neon .storeU64)
+    [(.rawPtr .mut (.int .i64 false), ptr), (words, a)] .unit
+example : writeAt 16 = .fault .undefined := rfl
+example : execCoreCallOpWithMemOutcome (mem 17) (.neon .loadU64)
+    [(.rawPtr .shared (.int .i8 false), ptr)] words = .fault .unsupported := rfl
+example : execCoreCallOpWithMemOutcome (mem 17) (.neon .storeU64)
+    [(.rawPtr .shared (.int .i64 false), ptr), (words, a)] .unit =
+    .fault .unsupported := rfl
+example : (match writeAt 17 with
+  | .ok .unit m => execCoreCallOpWithMemOutcome m (.neon .loadU64)
+      [(.rawPtr .shared (.int .i64 false), ptr)] words = .ok a m
+  | _ => False) := rfl
+
+end

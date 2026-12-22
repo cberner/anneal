@@ -170,7 +170,9 @@ pub(crate) fn compile_captured_lean_if_trusted_sources_present(
 ) -> bool {
     let lean_src_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../trusted/lean");
     let captured_src = std::fs::read_to_string(captured_lean).expect("read Captured.lean");
-    let needs_mir_semantics = captured_src.contains("import Trusted.MirSemantics.State");
+    let needs_dispatch = captured_src.contains("import Trusted.MirSemantics.Step.CoreDispatchV2");
+    let needs_mir_semantics =
+        needs_dispatch || captured_src.contains("import Trusted.MirSemantics.State");
     let mut modules = vec![
         "Trusted/MirAst/Types",
         "Trusted/MirAst/Places",
@@ -192,6 +194,13 @@ pub(crate) fn compile_captured_lean_if_trusted_sources_present(
             "Trusted/MirSemantics/State",
         ]);
     }
+    if needs_dispatch {
+        modules.extend([
+            "Trusted/MirSemantics/CoreContracts",
+            "Trusted/MirSemantics/AllocContracts",
+            "Trusted/MirSemantics/Step/CoreDispatchV2",
+        ]);
+    }
     if !modules.iter().all(|rel| lean_src_root.join(format!("{rel}.lean")).is_file()) {
         return false;
     }
@@ -201,7 +210,7 @@ pub(crate) fn compile_captured_lean_if_trusted_sources_present(
     let lean_lib = stage.path().join("lib");
     std::fs::create_dir_all(lean_lib.join("Trusted/MirAst")).unwrap();
     if needs_mir_semantics {
-        std::fs::create_dir_all(lean_lib.join("Trusted/MirSemantics")).unwrap();
+        std::fs::create_dir_all(lean_lib.join("Trusted/MirSemantics/Step")).unwrap();
     }
 
     for rel in modules {

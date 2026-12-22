@@ -322,10 +322,14 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
               exact hK r1.1 r1.2.1 r1.2.2 res m2 r3.1 r3.2 hA hC hW
         cases slot with
         | dead => cases hDead
-        | immediate _ => dsimp only; apply hCont; cases op <;> rfl
-        | indirect _ => dsimp only; apply hCont; cases op <;> rfl
-        | partialTuple _ => dsimp only; apply hCont; cases op <;> rfl
-        | movedEnumDiscr _ => dsimp only; apply hCont; cases op <;> rfl
+        | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
+          dsimp only; apply hCont
+          cases op with
+          | neon intrinsic =>
+            cases intrinsic with
+            | storeU64 => exact neonStore_dispatch body r1.2.2 r1.1 dstTy
+            | _ => rfl
+          | _ => rfl
 
 /-- `t` is the branch target that `evalTerminatorV2` selects for a
 `switchInt` on the value `v`. -/

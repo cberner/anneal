@@ -2411,6 +2411,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
               | .ptrWrappingByteSub _ _ | .ptrCast _ | .ptrIsNull _ _ | .ptrNull _ _
               | .ptrSliceFromRawParts _ _ | .ptrIsAligned _ _
+              | .neon .loadU8 | .neon .loadU64 | .neon .storeU64
               | .ptrReadUnaligned _ _ | .ptrWriteUnaligned _
               | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _
               | .ptrRead _ _ | .ptrWrite _ | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _
@@ -2458,7 +2459,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
               | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _
               | .intToNeBytes _ _ | .intFromNeBytes _ _ | .intFrom _ _ _ _
-              | .x86Detect _ _
+              | .neon _ | .x86Detect _ _
               | .rangeInclusiveNew
               | .rangeRev
               | .rangeIntoIter

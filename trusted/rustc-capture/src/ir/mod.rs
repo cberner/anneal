@@ -33,8 +33,8 @@ pub use serialize::{
     Unsupported,
 };
 pub use terminators::{
-    AbiKind, AssertKind, CallVia, CoreCallOp, FutexEff, SysrootNumKind, SysrootNumOp, Terminator,
-    UnwindAction, UnwindTerminateReason, VTableDesc, VTableMethodEntry,
+    AbiKind, AssertKind, CallVia, CoreCallOp, FutexEff, NeonOp, SysrootNumKind, SysrootNumOp,
+    Terminator, UnwindAction, UnwindTerminateReason, VTableDesc, VTableMethodEntry,
 };
 #[cfg(test)]
 pub use types::check_use_retag;

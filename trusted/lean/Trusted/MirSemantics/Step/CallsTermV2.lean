@@ -112,6 +112,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
     match args with
     | [.move _] | [.constant _] => true
     | _ => !tyHasHeapHandleV2 ty
+  | .neon .loadU8 | .neon .loadU64 | .neon .storeU64
   | .ptrIsNull _ _ | .ptrNull _ _ | .ptrSliceFromRawParts _ _
   | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
@@ -616,7 +617,8 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
           | some _ =>
             match (match op with
               | .memSizeOfVal _ | .memAlignOfVal _
-              | .optionUnwrap _ | .tryBranchOption _ | .ptrReadUnaligned _ _ =>
+              | .optionUnwrap _ | .tryBranchOption _ | .ptrReadUnaligned _ _
+              | .neon .loadU8 | .neon .loadU64 =>
                 execCoreCallOpInBodyOutcome body mem1 op typedArgs dstTy
               | _ =>
                 execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy) with
@@ -1740,7 +1742,8 @@ noncomputable def evalUnwindableTermWithCallersV2 (p : Program) (body : Body)
             | some _ =>
               match (match op with
                 | .memSizeOfVal _ | .memAlignOfVal _
-                | .optionUnwrap _ | .tryBranchOption _ | .ptrReadUnaligned _ _ =>
+                | .optionUnwrap _ | .tryBranchOption _ | .ptrReadUnaligned _ _
+                | .neon .loadU8 | .neon .loadU64 =>
                   execCoreCallOpInBodyOutcome body mem1 op typedArgs dstTy
                 | _ =>
                   execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy) with

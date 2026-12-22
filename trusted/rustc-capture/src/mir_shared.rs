@@ -826,6 +826,20 @@ pub(crate) fn x86_requirement(
     if attrs.target_features.is_empty() && !attrs.safe_target_features {
         return Ok(None);
     }
+    // On hard-float AArch64, "neon and fp-armv8 must be enabled."
+    // Accept only the exact baseline feature, checking the compiler's
+    // enabled set independently of user cfgs. No x86 requirement applies.
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/target_features.rs#L1228-L1232
+    if tcx.sess.target.arch == rustc_target::spec::Arch::AArch64
+        && !attrs.target_features.is_empty()
+        && attrs.target_features.iter().all(|f| {
+            matches!(f.kind, TargetFeatureKind::Enabled)
+                && f.name.as_str() == "neon"
+                && tcx.sess.target_features.contains(&f.name)
+        })
+    {
+        return Ok(None);
+    }
     let mut root = None;
     for f in &attrs.target_features {
         match (f.kind, f.name.as_str()) {

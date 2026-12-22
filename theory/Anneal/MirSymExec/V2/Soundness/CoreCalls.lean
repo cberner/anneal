@@ -39,7 +39,8 @@ Pass-1 (`0` `._unsafe_rec`, `0` `_sparseCasesOn`, `0` `AST_REC`,
 `{propext}`-only) core-call admission predicate (`isSymSupportedCoreCallV2`)
 and soundness theorem (`symEvalCoreCallV2_sound`) covering byte codecs,
 integer conversions, `Result::unwrap`, slice length, range indexing, chunk
-and slice-to-array operations, `.ptrAdd`, and `.memSizeOf`.
+and slice-to-array operations, `.ptrAdd`, `.memSizeOf`, and the NEON and
+shared SIMD register operations used by XXH3.
 -/
 
 namespace Anneal.MirSymExec.V2
@@ -132,7 +133,8 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .memAlignOfVal _ => false
   | .strAsBytes => false
   | .x86Detect _ _ | .fmtWriteStr => false
-  | .simdSplat _ => false
+  | .neon intrinsic => isSymNeonRegisterV2 intrinsic
+  | .simdSplat _ => true
   | .simdFromArray _ => false
   | .simdToArray _ => false
   | .x86MulEpu32 _ => false
@@ -141,16 +143,16 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .x86SrliEpi64 _ _ => false
   | .x86SlliEpi64 _ _ => false
   | .x86ShuffleEpi32 _ _ => false
-  | .simdAdd _ => false
+  | .simdAdd _ => true
   | .simdSub _ => false
-  | .simdMul _ => false
+  | .simdMul _ => true
   | .simdDiv _ => false
   | .simdRem _ => false
   | .simdShl _ => false
   | .simdShr _ => false
   | .simdAnd _ => false
   | .simdOr _ => false
-  | .simdXor _ => false
+  | .simdXor _ => true
   | .simdEq _ => false
   | .simdNe _ => false
   | .simdLt _ => false
@@ -499,6 +501,16 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
         typedVals.map Prod.fst = typedArgs.map Prod.fst →
         execCoreCallOpWithMemOutcome memState op typedVals dstTy = .ok resVal memState := by
   cases op with
+  | neon intrinsic =>
+    dsimp only [symEvalCoreCallV2] at hCore
+    cases hReg : isSymNeonRegisterV2 intrinsic with
+    | false => rw [hReg] at hCore; cases hCore
+    | true =>
+      rw [hReg] at hCore
+      exact ⟨hReg, symEvalPureCoreCallV2_sound (op := .neon intrinsic)
+        hMem hCore hObs hEv⟩
+  | simdSplat ty | simdAdd ty | simdMul ty | simdXor ty =>
+    exact ⟨rfl, symEvalPureCoreCallV2_sound hMem hCore hObs hEv⟩
   | intFrom sw ss dw ds =>
     exact ⟨rfl, symEvalPureCoreCallV2_sound (op := .intFrom sw ss dw ds)
       hMem hCore hObs hEv⟩
@@ -855,11 +867,11 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | ptrNull _ _
   | ptrSliceFromRawParts _ _
   | x86Detect _ _ | fmtWriteStr
-  | simdSplat _ | simdFromArray _ | simdToArray _
+  | simdFromArray _ | simdToArray _
   | x86MulEpu32 _ | x86Set1Epi32 _ | x86SetEpi64 _
   | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _
-  | simdAdd _ | simdSub _ | simdMul _ | simdDiv _ | simdRem _
-  | simdShl _ | simdShr _ | simdAnd _ | simdOr _ | simdXor _
+  | simdSub _ | simdDiv _ | simdRem _
+  | simdShl _ | simdShr _ | simdAnd _ | simdOr _
   | simdEq _ | simdNe _ | simdLt _ | simdLe _ | simdGt _ | simdGe _
   | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
   | ptrCopyFromNonoverlapping _
@@ -975,7 +987,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .memAlignOfVal _ => false
   | .strAsBytes => false
   | .x86Detect _ _ | .fmtWriteStr => false
-  | .simdSplat _ => false
+  | .neon _ | .simdSplat _ => false
   | .simdFromArray _ => false
   | .simdToArray _ => false
   | .x86MulEpu32 _ => false
@@ -2043,7 +2055,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | ptrByteAdd _ _ | ptrByteSub _ _ | ptrWrappingByteOffset _ _
   | ptrWrappingByteAdd _ _ | ptrWrappingByteSub _ _
   | ptrNull _ _ | ptrSliceFromRawParts _ _ | x86Detect _ _ | fmtWriteStr
-  | simdSplat _ | simdFromArray _ | simdToArray _
+  | neon _ | simdSplat _ | simdFromArray _ | simdToArray _
   | x86MulEpu32 _ | x86Set1Epi32 _ | x86SetEpi64 _
   | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _
   | simdAdd _ | simdSub _ | simdMul _ | simdDiv _ | simdRem _

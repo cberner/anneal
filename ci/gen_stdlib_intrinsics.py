@@ -17,7 +17,8 @@ This script is strictly read-only (never mutates `trusted/`):
 - `--check` validates the declarative schema and enforces two-way lockstep:
   every `status = "implemented"` entry must match `Terminators.lean`,
   `ir/terminators.rs` (`pub enum CoreCallOp` and `Terminator::ast_nodes`),
-  `lean.rs`, and `canonical_taxonomy_v1.json`; every `status = "planned"` entry
+  `lean.rs`, and `canonical_taxonomy_v1.json`. The nested `NeonOp` variants,
+  immediate fields and emitter are checked too. Every `status = "planned"` entry
   must be absent from `Terminators.lean` and `ir/terminators.rs`; and every
   live `CoreCallOp` in `Terminators.lean` and `ir/terminators.rs` must be
   classified as either `implemented` or `[[excluded]]` (`rust_paths` is
@@ -62,6 +63,24 @@ VALID_CATEGORIES = frozenset({
 })
 VALID_RUST_STYLES = frozenset({"unit", "tuple", "struct"})
 VALID_PARAM_KINDS = frozenset({"ty", "mutability", "int_ty", "bool", "nat"})
+
+# The Neon variant carries a closed operation enum. Pin each variant and
+# whether it takes an immediate independently of the two declarations and
+# the emitter, so coordinated drift in those three files also fails CI.
+NEON_OPS = (
+    ("DetectFallback", False),
+    ("LoadU8", False),
+    ("LoadU64", False),
+    ("StoreU64", False),
+    ("Reinterpret", False),
+    ("Narrow", False),
+    ("Extract", True),
+    ("Shl", True),
+    ("Shr", True),
+    ("ShrNarrow", True),
+    ("MulLong", False),
+    ("MulAddLong", False),
+)
 
 ALLOWED_ENTRY_KEYS = frozenset({
     "id",
@@ -275,6 +294,9 @@ def load_registry(
 
         raw_params = entry["params"]
         params: list[IntrinsicParam] = []
+        # Reserve the nested enum for this one contract. Keep the generic
+        # parameter kinds shared with scaffold_mir_op unchanged.
+        kinds = {"neon_op"} if rust_variant == "Neon" else VALID_PARAM_KINDS
         if not isinstance(raw_params, list):
             errors.append(f"{loc}: params must be a list")
         else:
@@ -301,10 +323,18 @@ def load_registry(
                     errors.append(f"{loc}: duplicate param `{pname}`")
                     continue
                 seen_pnames.add(pname)
-                if not isinstance(pkind, str) or pkind not in VALID_PARAM_KINDS:
+                if not isinstance(pkind, str) or pkind not in kinds:
                     errors.append(f"{loc}: param `{pname}` bad kind {pkind!r}")
                     continue
                 params.append(IntrinsicParam(name=pname, kind=pkind))
+
+        if rust_variant == "Neon" and (
+            rust_style != "struct"
+            or params != [IntrinsicParam("intrinsic", "neon_op")]
+        ):
+            errors.append(
+                f"{loc}: Neon requires struct field intrinsic: NeonOp"
+            )
 
         if sum(1 for p in params if p.kind == "int_ty") > 1:
             errors.append(
@@ -454,6 +484,8 @@ def render_lean_ctor(spec: IntrinsicSpec) -> str:
             parts.append(f"({_snake_to_camel(p.name)} : Bool)")
         elif p.kind == "nat":
             parts.append(f"({_snake_to_camel(p.name)} : Nat)")
+        elif p.kind == "neon_op":
+            parts.append(f"({_snake_to_camel(p.name)} : NeonOp)")
     return f"  | {spec.lean_ctor} " + " ".join(parts)
 
 
@@ -464,6 +496,7 @@ def _rust_type_for(kind: str) -> str:
         "int_ty": "IntTy",
         "bool": "bool",
         "nat": "usize",
+        "neon_op": "NeonOp",
     }[kind]
 
 
@@ -515,6 +548,26 @@ def render_lean_emitter_arm(spec: IntrinsicSpec) -> str:
     else:
         binds = [p.name for p in spec.params]
         pat = f"CoreCallOp::{spec.rust_variant} {{ {', '.join(binds)} }}"
+
+    if spec.rust_variant == "Neon":
+        lines = [
+            f"{pat} => {{",
+            "    use ir::NeonOp;",
+            "    let name = match intrinsic {",
+        ]
+        for variant, immediate in NEON_OPS:
+            name = _pascal_to_camel(variant)
+            if immediate:
+                arm = f'{variant} {{ imm }} => format!("{name} {{imm}}"),'
+            else:
+                arm = f'{variant} => "{name}".into(),'
+            lines.append(f"        NeonOp::{arm}")
+        lines.extend([
+            "    };",
+            f'    format!("({ctor} (Trusted.MirAst.NeonOp.{{name}}))")',
+            "},",
+        ])
+        return "\n".join(lines)
 
     fmt_tokens: list[str] = [ctor]
     fmt_args: list[str] = []
@@ -771,10 +824,12 @@ def _extract_brace_block(src: str, open_brace_idx: int) -> str | None:
     return None
 
 
-def _parse_lean_core_call_op_ctors(term_src: str) -> dict[str, str] | None:
-    """Parse `inductive CoreCallOp where` into `{ctor_name: normalized_line}`."""
+def _parse_lean_ctors(term_src: str, name: str) -> dict[str, str] | None:
+    """Parse a Lean inductive into `{ctor_name: normalized_line}`."""
     clean = _strip_lean_comments(term_src)
-    m = re.search(r"(?m)^inductive\s+CoreCallOp\s+where\b[^\n]*\n", clean)
+    m = re.search(
+        rf"(?m)^inductive\s+{re.escape(name)}\s+where\b[^\n]*\n", clean
+    )
     if not m:
         return None
     tail = clean[m.end() :]
@@ -851,10 +906,10 @@ def _strip_rust_attrs(text: str) -> str:
     return "".join(out)
 
 
-def _parse_rust_core_call_op_variants(ir_src: str) -> dict[str, str] | None:
-    """Parse `pub enum CoreCallOp { ... }` into `{variant: normalized_decl}`."""
+def _parse_rust_variants(ir_src: str, name: str) -> dict[str, str] | None:
+    """Parse a public Rust enum into `{variant: normalized_decl}`."""
     clean = _strip_rust_comments(ir_src)
-    m = re.search(r"\bpub\s+enum\s+CoreCallOp\s*\{", clean)
+    m = re.search(rf"\bpub\s+enum\s+{re.escape(name)}\s*\{{", clean)
     if not m:
         return None
     body = _extract_brace_block(clean, m.end() - 1)
@@ -907,10 +962,39 @@ def _parse_rust_core_call_op_variants(ir_src: str) -> dict[str, str] | None:
     return variants
 
 
+def _check_neon_payload(
+    term_path: Path, term_src: str, ir_src: str, errors: list[str]
+) -> None:
+    """Check both the full name lists and the fields of the nested enum."""
+    lean, rust = {}, {}
+    for variant, immediate in NEON_OPS:
+        name = _pascal_to_camel(variant)
+        lean[name] = f"| {name}" + (" (imm : Nat)" if immediate else "")
+        rust[variant] = variant + (" { imm: usize }" if immediate else "")
+    ctors = lean_inductive_ctors([term_path], "NeonOp")
+    variants = rust_enum_variants(ir_src, "NeonOp")
+    if (
+        sorted(ctors or []) != sorted(lean)
+        or _parse_lean_ctors(term_src, "NeonOp") != lean
+    ):
+        errors.append("Lean NeonOp constructor signature drift")
+    if (
+        sorted(variants or []) != sorted(rust)
+        or _parse_rust_variants(ir_src, "NeonOp") != rust
+    ):
+        errors.append("Rust NeonOp variant declaration drift")
+
+
 def _normalize_rust_match_arm(arm: str) -> str:
     """Normalize whitespace, optional outer RHS block, and trailing commas in
     a `CoreCallOp` match arm (`pat => expr`)."""
-    norm = _normalize_ws(arm).rstrip(",").strip()
+    lhs, rhs = arm.split("=>", 1)
+    rhs = rhs.strip().removesuffix(",").rstrip()
+    if rhs.startswith("{"):
+        inner = _extract_brace_block(rhs, 0)
+        if inner is not None and len(inner) + 2 == len(rhs):
+            rhs = inner.strip()
+    norm = _normalize_ws(f"{lhs.strip()} => {rhs}")
     norm = re.sub(r"\s*,\s*}", " }", norm)
     norm = re.sub(r"\s*,\s*\)", ")", norm)
     norm = re.sub(r"\{\s+", "{ ", norm)
@@ -1038,10 +1122,6 @@ def _parse_lean_rs_core_call_op_arms(lean_rs_src: str) -> dict[str, str] | None:
         if not vm:
             continue
         variant = vm.group(1)
-        if rhs.startswith("{"):
-            inner = _extract_brace_block(rhs, 0)
-            if inner is not None and len(inner) + 2 == len(rhs):
-                rhs = inner.strip()
         normalized = _normalize_rust_match_arm(f"{lhs} => {rhs}")
         if variant in arms:
             arms[variant] = f"<duplicate: {arms[variant]} | {normalized}>"
@@ -1122,10 +1202,6 @@ def _parse_rust_ast_nodes_arms(ir_src: str) -> dict[str, str] | None:
             continue
         lhs, rhs = raw_arm.split("=>", 1)
         rhs = rhs.strip()
-        if rhs.startswith("{"):
-            inner = _extract_brace_block(rhs, 0)
-            if inner is not None and len(inner) + 2 == len(rhs):
-                rhs = inner.strip()
         for pat in _split_rust_or_patterns(lhs):
             pat_clean = _strip_rust_attrs(pat).strip()
             vm = re.match(r"^CoreCallOp::([A-Z][A-Za-z0-9]*)\b", pat_clean)
@@ -1173,7 +1249,7 @@ def check_against_repo(
     lean_ctor_set = set(lean_ctors)
 
     term_src = term_path.read_text(encoding="utf-8")
-    lean_ctor_sigs = _parse_lean_core_call_op_ctors(term_src)
+    lean_ctor_sigs = _parse_lean_ctors(term_src, "CoreCallOp")
     if lean_ctor_sigs is None:
         errors.append(
             "could not parse `inductive CoreCallOp` signatures in Terminators.lean"
@@ -1188,12 +1264,15 @@ def check_against_repo(
         )
         return specs, errors
     rust_variant_set = set(rust_variants)
-    rust_variant_decls = _parse_rust_core_call_op_variants(ir_src)
+    rust_variant_decls = _parse_rust_variants(ir_src, "CoreCallOp")
     if rust_variant_decls is None:
         errors.append(
             "could not parse `pub enum CoreCallOp` bodies in ir/terminators.rs"
         )
         return specs, errors
+
+    if "Neon" in rust_variant_set or "neon" in lean_ctor_set:
+        _check_neon_payload(term_path, term_src, ir_src, errors)
 
     ast_nodes_arms = _parse_rust_ast_nodes_arms(ir_src)
     if ast_nodes_arms is None:

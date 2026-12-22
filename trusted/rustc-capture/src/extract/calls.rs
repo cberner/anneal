@@ -364,6 +364,34 @@ pub(super) fn resolve_reifiable_fn_callee<'tcx>(
     Ok((CalleeRef::Local(local_callee), abi))
 }
 
+/// At rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+/// library/std_detect/src/detect/arch/aarch64.rs:115 maps 'asimd: "neon";'.
+/// macros.rs:9-10 emits "cfg!(target_feature = $target_feature_lit) ||"
+/// before "$crate::detect::__is_feature_detected::$feature()". Admit
+/// only a fallback reached solely on false after assigning literal true
+/// to the switched local. Preserve the call and both branches. Executing
+/// the fallback still faults, regardless of runtime CPU capabilities.
+fn guarded_neon_fallback(body: &mir::Body<'_>, bb: mir::BasicBlock) -> bool {
+    let [pred] = body.basic_blocks.predecessors()[bb].as_slice() else { return false };
+    let block = &body.basic_blocks[*pred];
+    let mir::TerminatorKind::SwitchInt { discr: mir::Operand::Move(place), targets } =
+        &block.terminator().kind
+    else {
+        return false;
+    };
+    let Some(mir::StatementKind::Assign(assign)) = block.statements.last().map(|s| &s.kind) else {
+        return false;
+    };
+    bb != mir::START_BLOCK
+        && !block.is_cleanup
+        && !body.basic_blocks[bb].is_cleanup
+        && matches!(targets.as_static_if(), Some((0, no, yes)) if no == bb && yes != bb)
+        && place.projection.is_empty()
+        && assign.0 == *place
+        && matches!(&assign.1, mir::Rvalue::Use(mir::Operand::Constant(c), _)
+            if c.const_.ty().is_bool() && c.const_.try_to_bool() == Some(true))
+}
+
 pub(super) fn terminator<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -760,19 +788,33 @@ pub(super) fn terminator<'tcx>(
                 // "Check for the presence of a CPU feature at runtime."
                 // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L19-L26
                 let path = canonical_def_path(tcx, callee_did);
-                let avx512f = match path.as_str() {
-                    "std_detect::detect::arch::x86::__is_feature_detected::avx512f" => true,
-                    "std_detect::detect::arch::x86::__is_feature_detected::avx2" => false,
-                    _ => return Err(format!("unsupported CPU feature detector {path}")),
-                };
                 if !generic_args.is_empty() || !args.is_empty()
-                    || tcx.sess.target.arch != rustc_target::spec::Arch::X86_64
                     || current_aliasing_mode() != ir::AliasingMode::NoAliasingV2
                 {
                     return Err(format!("unsupported CPU detection context for {path}"));
                 }
+                use rustc_target::spec::Arch;
+                let op = match (&tcx.sess.target.arch, path.as_str()) {
+                    (
+                        Arch::X86_64,
+                        "std_detect::detect::arch::x86::__is_feature_detected::avx512f",
+                    ) => ir::CoreCallOp::X86Detect { avx512f: true },
+                    (
+                        Arch::X86_64,
+                        "std_detect::detect::arch::x86::__is_feature_detected::avx2",
+                    ) => ir::CoreCallOp::X86Detect { avx512f: false },
+                    (
+                        Arch::AArch64,
+                        "std_detect::detect::arch::aarch64::__is_feature_detected::asimd",
+                    ) if tcx.sess.target_features.iter().any(|f| f.as_str() == "neon")
+                        && guarded_neon_fallback(body, cur_bb) =>
+                    {
+                        ir::CoreCallOp::Neon { intrinsic: ir::NeonOp::DetectFallback }
+                    }
+                    _ => return Err(format!("unsupported CPU feature detector {path}")),
+                };
                 RawTerminator::Resolved(ir::Terminator::CoreCall {
-                    op: ir::CoreCallOp::X86Detect { avx512f },
+                    op,
                     args,
                     dst: place(tcx, destination)?,
                     target: Some(target_bb.as_u32()),

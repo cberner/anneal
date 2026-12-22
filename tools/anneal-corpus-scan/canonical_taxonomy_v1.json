@@ -508,7 +508,7 @@
     {
       "id": "term_call_core_scalar_cmp_mem_option",
       "mir_family": "TerminatorKind",
-      "variant": "Call(CoreCallOp: checked/saturating/wrapping/overflowing/bits/div_ceil/NonZero/cmp/mem::{replace,size_of,size_of_val,align_of_val,zeroed}/str::as_bytes/fmt::Formatter::write_str/Option/Try/FromResidual/Default/IntFrom/IntTryFrom/ResultUnwrap/ScalarClone/PartialEq/ArrayEq/PtrAdd/PtrCast/PtrIsNull/PtrIsAligned/PtrReadUnaligned/PtrWriteUnaligned/PtrCopyNonoverlapping/PtrCopyFromNonoverlapping/NonNullNewUnchecked/usize Range and RangeInclusive iteration with optional Rev)",
+      "variant": "Call(CoreCallOp: checked/saturating/wrapping/overflowing/bits/div_ceil/NonZero/cmp/mem::{replace,size_of,size_of_val,align_of_val,zeroed}/str::as_bytes/fmt::Formatter::write_str/Option/Try/FromResidual/Default/IntFrom/IntTryFrom/ResultUnwrap/ScalarClone/PartialEq/ArrayEq/PtrAdd/PtrCast/PtrIsNull/PtrIsAligned/PtrReadUnaligned/PtrWriteUnaligned (including the scalar-pointer transfers in NEON wrappers)/PtrCopyNonoverlapping/PtrCopyFromNonoverlapping/NonNullNewUnchecked/usize Range and RangeInclusive iteration with optional Rev)",
       "primary_category": "scalars_control_flow",
       "secondary_categories": [
         "memory_refs_slices",
@@ -1879,7 +1879,7 @@
     {
       "id": "ty_simd_packed_v2",
       "mir_family": "TyKind",
-      "variant": "Adt(packed fixed-width #[repr(simd)] vectors with zero trailing padding, core::arch::* / core::simd::Simd<T, N>, plus simd_splat / Simd::{splat, from_array, to_array} and integer-lane core::intrinsics::simd::simd_{add, sub, mul, div, rem, shl, shr, and, or, xor, eq, ne, lt, le, gt, ge}, and the modeled core::arch::x86_64 AVX2 / AVX-512F integer operations)",
+      "variant": "Adt(packed fixed-width #[repr(simd)] vectors with zero trailing padding, core::arch::* / core::simd::Simd<T, N>, plus simd_splat / Simd::{splat, from_array, to_array} and integer-lane core::intrinsics::simd::simd_{add, sub, mul, div, rem, shl, shr, and, or, xor, eq, ne, lt, le, gt, ge}, the modeled core::arch::x86_64 AVX2 / AVX-512F integer operations, and the little-endian AArch64 NEON subset on uint8x16_t, uint64x2_t and uint32x2_t with checked immediates and unaligned 16-byte transfers)",
       "primary_category": "enums_unions_layout",
       "secondary_categories": [
         "scalars_control_flow"
@@ -1890,10 +1890,11 @@
       "unsafe_class": "none",
       "oracle_coverage": "RUSTC_AND_MIRI",
       "correspondence_tier": "NO_CORRESPONDENCE_PROOF",
-      "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#simd_ty; trusted/rustc-capture/src/extract/calls/core_ops.rs#core_call_op",
-      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Types.lean#MirTy; trusted/lean/Trusted/MirSemantics/Enum.lean#simdAdmitted; trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean#execCoreCallOp",
+      "rustc_capture_ref": "trusted/rustc-capture/src/extract/types.rs#simd_ty; trusted/rustc-capture/src/extract/calls/core_ops.rs#core_call_op,neon_call; trusted/rustc-capture/src/extract/calls.rs#guarded_neon_fallback; trusted/rustc-capture/src/ir/body.rs#neon_signature,single_array_access",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Types.lean#MirTy; trusted/lean/Trusted/MirSemantics/Enum.lean#simdAdmitted; trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean#execCoreCallOp,execNeonV2,execNeonWithMemV2; trusted/lean/Trusted/MirSemantics/State.lean#neonArrayAccessV2",
       "atomic_subcodes": [],
       "source_variants": [
+        "ir:CoreCallOp::Neon",
         "ir:CoreCallOp::SimdAdd",
         "ir:CoreCallOp::SimdAnd",
         "ir:CoreCallOp::SimdDiv",
@@ -1920,6 +1921,7 @@
         "ir:CoreCallOp::X86SlliEpi64",
         "ir:CoreCallOp::X86ShuffleEpi32",
         "ir:Ty::Simd",
+        "lean:CoreCallOp::neon",
         "lean:CoreCallOp::simdAdd",
         "lean:CoreCallOp::simdAnd",
         "lean:CoreCallOp::simdDiv",
@@ -2622,7 +2624,7 @@
     {
       "id": "std_simd_intrinsics_and_portable_simd",
       "mir_family": "CoreIntrinsic_StdApi",
-      "variant": "core::arch::{x86_64, aarch64} intrinsics outside the modeled AVX2 / AVX-512F set / #[repr(simd)] / std::simd",
+      "variant": "core::arch::{x86_64, aarch64} intrinsics outside the modeled AVX2 / AVX-512F and baseline NEON subsets / unsupported #[repr(simd)] and std::simd operations",
       "primary_category": "unsafe_ops",
       "secondary_categories": [
         "enums_unions_layout"
@@ -2971,17 +2973,25 @@
       "lean:StatementKind::placeMention": [
         "stmt_place_mention_unprojected",
         "stmt_place_mention_projected"
+      ],
+      "ir:CoreCallOp::Neon": [
+        "ty_simd_packed_v2",
+        "term_call_core_scalar_cmp_mem_option"
+      ],
+      "lean:CoreCallOp::neon": [
+        "ty_simd_packed_v2",
+        "term_call_core_scalar_cmp_mem_option"
       ]
     },
     "exempt_variants_rationale": {
       "ir:Rvalue::Binary": "Dispatcher container wrapping gated ir:BinOp enum (all 26 BinOp variants individually mapped).",
       "ir:Rvalue::Unary": "Dispatcher container wrapping gated ir:UnOp enum (all 3 UnOp variants individually mapped).",
       "ir:Rvalue::Cast": "Dispatcher container wrapping gated ir:CastKind enum (all 9 CastKind variants individually mapped).",
-      "ir:Terminator::CoreCall": "Dispatcher container wrapping gated ir:CoreCallOp enum (all 217 CoreCallOp variants individually mapped).",
+      "ir:Terminator::CoreCall": "Dispatcher container wrapping gated ir:CoreCallOp enum (all 218 CoreCallOp variants individually mapped).",
       "lean:Rvalue::binaryOp": "Dispatcher container wrapping gated lean:BinOp inductive (all 26 BinOp constructors individually mapped).",
       "lean:Rvalue::unaryOp": "Dispatcher container wrapping gated lean:UnOp inductive (all 3 UnOp constructors individually mapped).",
       "lean:Rvalue::cast": "Dispatcher container wrapping gated lean:CastKind inductive (all 9 CastKind constructors individually mapped).",
-      "lean:TerminatorKind::coreCall": "Dispatcher container wrapping gated lean:CoreCallOp inductive (all 217 CoreCallOp constructors individually mapped).",
+      "lean:TerminatorKind::coreCall": "Dispatcher container wrapping gated lean:CoreCallOp inductive (all 218 CoreCallOp constructors individually mapped).",
       "lean:CastKind::unsupported": "Lean-only fail-closed sentinel constructor never emitted by rustc-capture; faults .unsupported if ever constructed.",
       "lean:Rvalue::unsupported": "Lean-only fail-closed sentinel constructor never emitted by rustc-capture; faults .unsupported if ever constructed.",
       "lean:StatementKind::unsupported": "Lean-only fail-closed sentinel constructor never emitted by rustc-capture; faults .unsupported if ever constructed.",
@@ -2990,7 +3000,7 @@
     "enum_counts": {
       "ir:BinOp": 26,
       "ir:CastKind": 9,
-      "ir:CoreCallOp": 217,
+      "ir:CoreCallOp": 218,
       "ir:Rvalue": 22,
       "ir:Statement": 10,
       "ir:SysrootNumKind": 6,
@@ -2999,7 +3009,7 @@
       "ir:UnOp": 3,
       "lean:BinOp": 26,
       "lean:CastKind": 9,
-      "lean:CoreCallOp": 217,
+      "lean:CoreCallOp": 218,
       "lean:MirTy": 35,
       "lean:Rvalue": 23,
       "lean:StatementKind": 9,
@@ -3007,8 +3017,8 @@
       "lean:TerminatorKind": 16,
       "lean:UnOp": 3
     },
-    "gated_variant_count": 688,
-    "mapped_to_construct_count": 676,
+    "gated_variant_count": 690,
+    "mapped_to_construct_count": 678,
     "intentionally_exempt_meta_count": 12
   },
   "variant_to_construct_map": {
@@ -3170,6 +3180,7 @@
     "ir:CoreCallOp::SimdFromArray": "ty_simd_packed_v2",
     "ir:CoreCallOp::SimdSplat": "ty_simd_packed_v2",
     "ir:CoreCallOp::SimdToArray": "ty_simd_packed_v2",
+    "ir:CoreCallOp::Neon": "ty_simd_packed_v2",
     "ir:CoreCallOp::SimdAdd": "ty_simd_packed_v2",
     "ir:CoreCallOp::SimdSub": "ty_simd_packed_v2",
     "ir:CoreCallOp::SimdMul": "ty_simd_packed_v2",
@@ -3483,6 +3494,7 @@
     "lean:CoreCallOp::simdFromArray": "ty_simd_packed_v2",
     "lean:CoreCallOp::simdSplat": "ty_simd_packed_v2",
     "lean:CoreCallOp::simdToArray": "ty_simd_packed_v2",
+    "lean:CoreCallOp::neon": "ty_simd_packed_v2",
     "lean:CoreCallOp::simdAdd": "ty_simd_packed_v2",
     "lean:CoreCallOp::simdSub": "ty_simd_packed_v2",
     "lean:CoreCallOp::simdMul": "ty_simd_packed_v2",

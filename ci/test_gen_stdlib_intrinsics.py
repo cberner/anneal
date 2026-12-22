@@ -73,6 +73,33 @@ class TestGenStdlibIntrinsics(unittest.TestCase):
         self.assertEqual(impl_rust | excl_rust, rust_live)
         self.assertTrue(plan_rust.isdisjoint(rust_live))
 
+    def test_neon_payload_and_emitter_must_agree(self) -> None:
+        registry = CI_DIR / "stdlib_intrinsics.toml"
+        lean = "trusted/lean/Trusted/MirAst/Terminators.lean"
+        rust = "trusted/rustc-capture/src/ir/terminators.rs"
+        emit = "trusted/rustc-capture/src/lean.rs"
+        taxonomy = "tools/anneal-corpus-scan/canonical_taxonomy_v1.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in (lean, rust, emit, taxonomy):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes((REPO_ROOT / name).read_bytes())
+            self.assertEqual(gen.check_against_repo(root, registry)[1], [])
+            mutations = [
+                (lean, "extract (imm : Nat)", "extract", "Lean NeonOp"),
+                (rust, "LoadU64,", "LoadI64,", "Rust NeonOp"),
+                (emit, '"shr {imm}"', '"shl {imm}"', "emitter mismatch"),
+            ]
+            for name, old, new, expected in mutations:
+                with self.subTest(name=name):
+                    path = root / name
+                    source = path.read_text(encoding="utf-8")
+                    self.assertEqual(source.count(old), 1)
+                    path.write_text(source.replace(old, new), encoding="utf-8")
+                    _, errors = gen.check_against_repo(root, registry)
+                    self.assertIn(expected, "\n".join(errors))
+                    path.write_text(source, encoding="utf-8")
+
     def test_cli_check_json_and_dry_run_determinism(self) -> None:
         buf_check = io.StringIO()
         with contextlib.redirect_stdout(buf_check):

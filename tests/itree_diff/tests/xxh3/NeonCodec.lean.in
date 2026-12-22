@@ -1,0 +1,212 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import NeonPair
+import StripeInputs
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.Core Anneal.MirWp
+open Anneal.XXH3.Neon Anneal.LeBytes Anneal.InitLemmas
+
+namespace NeonPair
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 1500000
+
+/-!
+Use one byte string for both loads, the bytewise XOR, reinterpretation
+and the eventual store. The low-addressed lane is always first.
+-/
+abbrev octetTy := MirTy.simd (.int .i8 false) 16 4
+def octets (x : Pair) := toLeBytes 8 x.1 ++ toLeBytes 8 x.2
+def payload (x : Pair) := Unaligned.plain (Unaligned.pack [x.1, x.2])
+
+private abbrev scalar (w : IntWidth) (x : BitVec (8 * w.byteSize)) :=
+  Val.scalar (bvToScalar w false x)
+private def wire (w : IntWidth) : List (BitVec (8 * w.byteSize)) → List AllocByte
+  | [] => []
+  | x :: xs => Unaligned.plain (encodeUInt .little w.byteSize x.toNat) ++ wire w xs
+
+def byteVector (x : Pair) := Val.array ((octets x).map (scalar .i8))
+
+private theorem octets_length (x : Pair) : (octets x).length = 16 := by
+  rw [octets, List.length_append, toLeBytes_length, toLeBytes_length]
+
+private theorem byteWire (bs : List (BitVec 8)) :
+    wire .i8 bs = Unaligned.plain (bs.map UInt8.ofBitVec) := by
+  induction bs with
+  | nil => rfl
+  | cons b bs ih =>
+    erw [wire, ih]
+    have h : encodeUInt .little 1 b.toNat = [UInt8.ofBitVec b] := by
+      rw [Anneal.Core.encodeUInt_little_eq_toLeBytes 1 b]
+      unfold toLeBytes
+      rw [toLeBytesAux_succ, toLeBytesAux_nil, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+      rfl
+    erw [h]
+    rfl
+
+private theorem bytePayload (x : Pair) : wire .i8 (octets x) = payload x := by
+  rw [byteWire, octets, List.map_append,
+    ← Anneal.Core.encodeUInt_little_eq_toLeBytes 8 x.1,
+    ← Anneal.Core.encodeUInt_little_eq_toLeBytes 8 x.2]
+  rfl
+
+private theorem validList (w : IntWidth) (xs : List (BitVec (8 * w.byteSize))) :
+    checkValUniformV2 (checkSimdLaneVal (.int w false)) (xs.map (scalar w)) = true := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.map_cons, checkValUniformV2, ih,
+      show checkSimdLaneVal (.int w false) (scalar w x) = true from
+        checkVal_bvToScalar w false x]
+    rfl
+
+theorem validBytes (x : Pair) : checkValV2 (byteVector x) octetTy = true := by
+  dsimp only [byteVector, octetTy, checkValV2]
+  erw [validList .i8 (octets x), List.length_map, octets_length]
+  rfl
+
+private theorem encode (w : IntWidth) (xs : List (BitVec (8 * w.byteSize))) :
+    encodeValListWith (encodeSimdLaneV2 .little (.int w false))
+      (xs.map (scalar w)) = .ok (wire w xs) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    have h : encodeSimdLaneV2 .little (.int w false) (scalar w x) =
+        .ok (Unaligned.plain (encodeUInt .little w.byteSize x.toNat)) := by
+      have hv : checkSimdLaneVal (.int w false) (scalar w x) = true :=
+        checkVal_bvToScalar w false x
+      unfold scalar at hv
+      dsimp only [scalar, encodeSimdLaneV2]
+      rw [hv]
+      have he := encodeVal_bvToScalar .little w false x
+      unfold encodeVal at he
+      rw [checkVal_bvToScalar] at he
+      exact he
+    rw [List.map_cons, encodeValListWith, h, ih, wire]
+
+private theorem decode (w : IntWidth) (xs : List (BitVec (8 * w.byteSize))) :
+    decodeFixedChunks w.byteSize (decodeSimdLaneV2 .little (.int w false))
+      xs.length (wire w xs) = .ok (some (xs.map (scalar w))) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    let raw := Unaligned.plain (encodeUInt .little w.byteSize x.toNat)
+    have len : raw.length = w.byteSize := by
+      unfold raw Unaligned.plain
+      rw [List.length_map, LeBytesBridge.encodeUInt_length]
+    have h : decodeSimdLaneV2 .little (.int w false) raw = .ok (some (scalar w x)) := by
+      obtain ⟨bs, he, hd⟩ := decodeVal_encodeVal_bvToScalar .little w false x
+      rw [encodeVal_bvToScalar] at he
+      cases he
+      change decodeVal .little (.int w false) raw = _ at hd
+      dsimp only [decodeVal, layoutOfTy] at hd
+      rw [len, LeBytesBridge.intLayout_size_beq_zero,
+        LeBytesBridge.intLayout_size_eq_byteSize, nat_beq_refl] at hd
+      unfold decodeSimdLaneV2
+      rw [len, show (SimdElemTy.int w false).byteSize = w.byteSize from rfl, nat_beq_refl]
+      exact hd
+    have ht := List.take_left (l₁ := raw) (l₂ := wire w xs)
+    have hd := List.drop_left (l₁ := raw) (l₂ := wire w xs)
+    rw [len] at ht hd
+    rw [List.length_cons, wire, decodeFixedChunks, ht, hd, h, ih]
+    rfl
+
+theorem encodeBytes (x : Pair) :
+    encodeValV2 .little octetTy (byteVector x) = .ok (payload x) := by
+  dsimp only [encodeValV2, octetTy, byteVector]
+  erw [validBytes x, List.length_map, octets_length, encode .i8 (octets x), bytePayload]
+  rfl
+
+theorem decodeBytes (x : Pair) :
+    decodeValV2 .little octetTy (payload x) = .ok (some (byteVector x)) := by
+  have h := decode .i8 (octets x)
+  erw [octets_length, bytePayload] at h
+  dsimp only [decodeValV2, octetTy]
+  erw [h]
+  rfl
+
+theorem encodeWords (x : Pair) :
+    encodeValV2 .little ty (pack x) = .ok (payload x) := by
+  dsimp only [encodeValV2, ty, pack]
+  erw [valid x]
+  exact encode .i64 [x.1, x.2]
+
+theorem decodeWords (x : Pair) :
+    decodeValV2 .little ty (payload x) = .ok (some (pack x)) := by
+  have h := decode .i64 [x.1, x.2]
+  dsimp only [decodeValV2, ty]
+  erw [h]
+  rfl
+
+theorem reinterpret (x : Pair) :
+    execNeonV2 .reinterpret [(octetTy, byteVector x)] ty = .ok (pack x) := by
+  simp only [execNeonV2, List.all_cons, List.all_nil, validBytes]
+  erw [encodeBytes]
+  dsimp only
+  erw [decodeWords]
+  rfl
+
+private theorem xorList (bs ks : List (BitVec 8)) (h : bs.length = ks.length) :
+    simdZipLanesV2 (simdLaneBinOpV2 .bitXor .i8 false)
+      (bs.map (scalar .i8)) (ks.map (scalar .i8)) =
+        .ok ((List.zipWith Anneal.BitVec.xor bs ks).map (scalar .i8)) := by
+  induction bs generalizing ks with
+  | nil => cases ks with
+    | nil => rfl
+    | cons => cases h
+  | cons x xs ih =>
+    cases ks with
+    | nil => cases h
+    | cons y ys =>
+      have step : simdLaneBinOpV2 .bitXor .i8 false (scalar .i8 x) (scalar .i8 y) =
+          .ok (scalar .i8 (Anneal.BitVec.xor x y)) := by
+        unfold simdLaneBinOpV2
+        erw [evalBinOp_bitXor_eq_xor .i8 false x y]
+        rfl
+      erw [List.map_cons, List.map_cons, simdZipLanesV2, step, ih _ (Nat.succ.inj h)]
+      rfl
+
+private theorem wordXor (a b : BitVec 64) :
+    toLeBytes 8 (xorBytes a b) =
+      List.zipWith Anneal.BitVec.xor (toLeBytes 8 a) (toLeBytes 8 b) := by
+  let bs := List.zipWith Anneal.BitVec.xor (toLeBytes 8 a) (toLeBytes 8 b)
+  have len : bs.length = 8 := rfl
+  have h := toLeBytesAux_fromLeBytes bs
+  have bound := fromLeBytes_lt bs
+  rw [len] at h bound
+  change toLeBytesAux 8 (BitVec.ofNat 64 (fromLeBytes bs)).toNat = bs
+  have reduced : (BitVec.ofNat 64 (fromLeBytes bs)).toNat = fromLeBytes bs :=
+    Nat.mod_eq_of_lt bound
+  rw [reduced, h]
+
+theorem byteXor (x k : Pair) :
+    execSimdLanewiseV2 .bitXor octetTy
+      [(octetTy, byteVector x), (octetTy, byteVector k)] octetTy =
+      .ok (byteVector (keyWords x k)) := by
+  have h := xorList (octets x) (octets k) rfl
+  have hx : octets (keyWords x k) =
+      List.zipWith Anneal.BitVec.xor (octets x) (octets k) := by
+    dsimp only [octets, keyWords]
+    rw [wordXor, wordXor]
+    rfl
+  have out := congrArg (fun bs => Val.array (bs.map (scalar .i8))) hx
+  change byteVector (keyWords x k) = _ at out
+  rw [out]
+  change (if false || !checkValV2 (byteVector x) octetTy ||
+      !checkValV2 (byteVector k) octetTy then Except.error FaultKind.unsupported
+    else match simdZipLanesV2 (simdLaneBinOpV2 .bitXor .i8 false)
+        ((octets x).map (scalar .i8)) ((octets k).map (scalar .i8)) with
+      | .ok vs => Except.ok (Val.array vs)
+      | .error e => Except.error e) = _
+  rw [validBytes, validBytes, h]
+  rfl
+
+end
+end NeonPair

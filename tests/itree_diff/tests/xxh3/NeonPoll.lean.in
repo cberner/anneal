@@ -1,0 +1,179 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import NeonZip
+import StripeBranch
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned Anneal.InitLemmas Anneal.LoopInvV2.Slice
+
+namespace StripeProof.Neon.Scramble
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 1600000
+
+abbrev zipDst := MirTy.option (.tuple [.ref .mut acc, .ref .shared key])
+abbrev two (k : SharedWindow) (off : UInt64) := Val.tuple [ptr 1 off, ptr 2 (k.pos off)]
+abbrev usable (a : Stripe) (k : SharedWindow) (off n : UInt64) :=
+  Receiver z (active a k off n) (addr 3 0) ⟨3, 0⟩ (pair k off n)
+
+theorem typed : Typed z zipDst := ⟨_, rfl, rfl, rfl⟩
+
+-- The stack slot for a slice contains the offset encoded as a u64.
+theorem decodeOffset (off : UInt64) :
+    UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 off.toNat)) = off := by
+  rw [LeBytesBridge.decodeUInt_encodeUInt, nat_mod_eq_of_lt (u64_toNat_lt off)]
+  exact UInt64.ofNat_toNat
+
+theorem receiver (a : Stripe) (k : SharedWindow) (off n : UInt64)
+    (bounds : off.toNat + n.toNat * 16 ≤ 64 := by decide)
+    (raw : sliceRefRawCheck (active a k off n) true 16 3 (addr 1 off) n =
+      .ok (some (buffer 1 a)) := by rfl)
+    (apart : spansPairwiseDisjoint (valueAccessSpansList (active a k off n)
+      [.ref .mut z, z] [.ptr (addr 3 0), pair k off n]) = true := by rfl) :
+    usable a k off n := by
+  refine ⟨rfl, ⟨_, rfl, ?_⟩, (suffixes a k _ off n bounds raw).refs, apart⟩
+  let decoded := fun o : UInt64 =>
+    UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 o.toNat))
+  change Except.ok (ε := FaultKind) (some (MemPlace.mk 3 0), Val.tuple [
+    view 1 (decoded off) (decoded n), view 2 (decoded (k.pos off)) (decoded n)]) = _
+  dsimp only [decoded]
+  rw [decodeOffset, decodeOffset, decodeOffset]
+
+theorem promote (cm : CallerMemory) (a : Stripe) (k : SharedWindow) :
+    RunsToV2 p (st cm (start a k) 10 0 (freshLocals k))
+      (st cm (active a k 0 4) 10 6 (pollLocals k)) := by
+  have h := (receiver a k 0 4).valid
+  iterate 4 refine .step rfl ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_11) rfl rfl rfl rfl
+    (borrow 3 h) rfl) ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_11) rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl h) rfl) ?_
+  exact .refl _
+
+theorem reborrow (cm : CallerMemory) (a : Stripe) (k : SharedWindow) (off n : UInt64)
+    (h : usable a k off n) :
+    RunsToV2 p (st cm (active a k off n) 10 0 (headLocals k))
+      (st cm (active a k off n) 10 6 (pollLocals k)) := by
+  iterate 4 refine .step rfl ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_11) rfl rfl rfl rfl
+    (borrow 3 h.valid) rfl) ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_11) rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl h.valid) rfl) ?_
+  exact .refl _
+
+abbrev selected (k : SharedWindow) (off : UInt64) :=
+  chunkLocals k ++ [cursor, unit, unit, somePair k off, d, rp, u, u] ++ List.replicate 30 d
+
+abbrev afterBranch (k : SharedWindow) (item : Option Val) (discr : LocalSlot) :=
+  chunkLocals k ++ [cursor, unit, unit, reg (.optionVal item), d, rp, discr, u] ++
+    List.replicate 30 d
+
+private theorem dispatch (k : SharedWindow) (cm : CallerMemory) (m : MemoryState)
+    (item : Option Val) :
+    RunsToV2 p (st cm m 11 0 (nextLocals k (reg (.optionVal item))))
+      (st cm m (if item.isSome then 13 else 14) 0 (afterBranch k item u)) :=
+  branchSome (p := p) Captured.body_11 11 27 26 29 14 13 12 item
+    (assigned := nextLocals k (reg (.optionVal item)))
+    (retired := afterBranch k item u)
+    (tagged := afterBranch k item (reg (tag item)))
+
+-- The updated suffixes are already in memory when the loop body gets
+-- its pair of pointers. Capture both states on the successful branch.
+private theorem yielded {a : Stripe} {k : SharedWindow} {off n next count : UInt64}
+    (cm : CallerMemory) (h : usable a k off n)
+    (advance : sliceNextValue (active a k off n) z (addr 3 0) (pair k off n) =
+      .ok (.optionVal (some (two k off)), pair k next count)) :
+    RunsToV2 p (st cm (active a k off n) 10 6 (pollLocals k))
+      (st cm (active a k next count) 13 0 (selected k off)) := by
+  have store : storeIndirectV2 (active a k off n) z ⟨3, 0⟩ (pair k next count) =
+      .ok (active a k next count) := rfl
+  refine .step (evalStepV2_coreCall_ok (body := Captured.body_11)
+    rfl rfl rfl rfl rfl rfl rfl rfl (h.yielded typed advance store) rfl) ?_
+  exact dispatch k cm (active a k next count) (some (two k off))
+
+theorem takeKey {m : MemoryState} {id : Nat} (k : SharedWindow)
+    (find : findAllocation id m.allocations = some (k.alloc id))
+    (off n : UInt64) (bound : off.toNat + 16 ≤ 64) (pos : 0 < n.toNat) :
+    sliceIteratorTake m key (view id (k.pos off) n) 1 false =
+      .ok (some (ptr id (k.pos off),
+        view id (UInt64.ofNat (k.start + (off.toNat + 16))) (UInt64.ofNat (n.toNat - 1)))) := by
+  have step : sliceIteratorStep n.toNat 1 = some (n.toNat - 1) := by
+    unfold sliceIteratorStep
+    rw [Nat.ble_eq_true_of_le pos]
+    rfl
+  dsimp only [sliceIteratorTake, view]
+  rw [show layoutOfTyV2 key = some ⟨16, 0⟩ from rfl]
+  dsimp only
+  rw [step]
+  dsimp only
+  rw [advance k find off 16 1 bound]
+  rfl
+
+theorem next0 (cm : CallerMemory) (a : Stripe) (k : SharedWindow) :
+    RunsToV2 p (st cm (active a k 0 4) 10 6 (pollLocals k))
+      (st cm (active a k 16 3) 13 0 (selected k 0)) := by
+  have h := receiver a k 0 4
+  apply yielded cm h
+  unfold sliceNextValue
+  rw [h.refs, h.apart]
+  dsimp only [z, Captured.ty_12, pair]
+  erw [takeKey k (id := 2) rfl 0 4 (by decide) (by decide)]
+  rfl
+
+theorem next16 (cm : CallerMemory) (a : Stripe) (k : SharedWindow) :
+    RunsToV2 p (st cm (active a k 16 3) 10 6 (pollLocals k))
+      (st cm (active a k 32 2) 13 0 (selected k 16)) := by
+  have h := receiver a k 16 3
+  apply yielded cm h
+  unfold sliceNextValue
+  rw [h.refs, h.apart]
+  dsimp only [z, Captured.ty_12, pair]
+  erw [takeKey k (id := 2) rfl 16 3 (by decide) (by decide)]
+  rfl
+
+theorem next32 (cm : CallerMemory) (a : Stripe) (k : SharedWindow) :
+    RunsToV2 p (st cm (active a k 32 2) 10 6 (pollLocals k))
+      (st cm (active a k 48 1) 13 0 (selected k 32)) := by
+  have h := receiver a k 32 2
+  apply yielded cm h
+  unfold sliceNextValue
+  rw [h.refs, h.apart]
+  dsimp only [z, Captured.ty_12, pair]
+  erw [takeKey k (id := 2) rfl 32 2 (by decide) (by decide)]
+  rfl
+
+theorem next48 (cm : CallerMemory) (a : Stripe) (k : SharedWindow) :
+    RunsToV2 p (st cm (active a k 48 1) 10 6 (pollLocals k))
+      (st cm (active a k 64 0) 13 0 (selected k 48)) := by
+  have h := receiver a k 48 1
+  apply yielded cm h
+  unfold sliceNextValue
+  rw [h.refs, h.apart]
+  dsimp only [z, Captured.ty_12, pair]
+  erw [takeKey k (id := 2) rfl 48 1 (by decide) (by decide)]
+  rfl
+
+theorem exit (orig a : Stripe) (k : SharedWindow) :
+    RunsV2 p (fun t => t = .returned ⟨.unit, scrambleMem a k⟩)
+      (st (scrambleMem orig k) (active a k 64 0) 10 6 (pollLocals k)) := by
+  have h := receiver a k 64 0
+  have stop : sliceNextValue (active a k 64 0) z (addr 3 0) (pair k 64 0) =
+      .ok (.optionVal none, pair k 64 0) := by
+    unfold sliceNextValue
+    rw [h.refs, h.apart]
+    rfl
+  refine runsV2_step (evalStepV2_coreCall_ok (body := Captured.body_11)
+    rfl rfl rfl rfl rfl rfl rfl rfl (h.stop typed stop) rfl) ?_
+  refine runsToV2_runsV2 (dispatch k (scrambleMem orig k) (active a k 64 0) none) ?_
+  iterate 9 refine runsV2_step rfl ?_
+  exact runsV2_done rfl rfl
+
+end
+end StripeProof.Neon.Scramble

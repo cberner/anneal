@@ -517,6 +517,7 @@ fn main() {
         "WideOps",
         "SecretAdd",
         "SecretSetup",
+        "SecretBlocks",
         "StripeTransfer",
         "StripeCall",
         "WideKernels",

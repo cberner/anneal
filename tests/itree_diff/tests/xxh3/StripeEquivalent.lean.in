@@ -74,5 +74,40 @@ theorem allBytes (u v : Bool) (a : Stripe) (x k : List UInt8)
 #guard_msgs in
 #print axioms allBytes
 
+namespace Wide
+
+theorem admittedPair (u v : Bool) :
+    AdmittedPairV2 (machine u v) .avx512f 28 29 Captured.body_28 Captured.body_29 :=
+  ⟨rfl, rfl, by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem compareOn (u v : Bool) :
+    EquivalentOnV2 (machine u v) .avx512f 28 29 stripeDomain := by
+  let zero := Stripe.ofFn fun _ => 0
+  refine ⟨_, _, admittedPair u v,
+    ⟨query zero zero zero, valid_query zero zero zero rfl, zero, zero, zero, rfl⟩, ?_⟩
+  rintro q _ ⟨a, x, k, rfl⟩
+  exact ⟨output a x k, accumulate u v a x k, scalar_exact u v a x k⟩
+
+/-- Compare the captured AVX-512 and generic functions, including every
+byte in the caller memory. The direct call requires AVX-512F even when
+runtime detection is disabled. -/
+theorem accumulate_stripe :
+    EquivalentBodiesV2 Captured.program .avx512f 28 29 stripeDomain :=
+  ⟨defaults ▸ compareOn false false, compareOn⟩
+
+theorem allBytes (u v : Bool) (a : Stripe) (x k : List UInt8)
+    (hx : x.length = 64) (hk : k.length = 64) :
+    EquivalentAtV2 (prog 28 u v) (prog 29 u v) (byteQuery a x k) := by
+  have h := coversQuery a x k hx hk
+  exact (compareOn u v).atQuery (admittedPair u v).rightBody (validDomain rfl h) h
+
+/-- info: 'StripeProof.Wide.accumulate_stripe' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms accumulate_stripe
+/-- info: 'StripeProof.Wide.allBytes' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms allBytes
+
+end Wide
 end
 end StripeProof

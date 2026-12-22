@@ -44,4 +44,11 @@ theorem avx2 :
       "rust-path-v1::xxh3::hash128_large_avx2" .avx2 25 27 16 :=
   ⟨rfl, rfl⟩
 
+theorem avx512 :
+    Captured.body_40 = variant Captured.body_38
+      "rust-path-v1::xxh3::hash64_large_avx512" .avx512f 26 28 17 ∧
+    Captured.body_51 = variant Captured.body_49
+      "rust-path-v1::xxh3::hash128_large_avx512" .avx512f 26 28 17 :=
+  ⟨rfl, rfl⟩
+
 end LargeCalls

@@ -21,6 +21,7 @@ pub(super) fn canary_d1_d2_basic_and_unit() {
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         identity: "test::empty_unit".into(),
+        ..Body::default()
     }]);
     assert_returned(&eval_body(&empty_unit, 0, &[], 64), Val::Unit);
 }
@@ -97,6 +98,7 @@ pub(super) fn canary_stmts_and_control_flow() {
             },
         ],
         identity: "test::stmts_and_cf".into(),
+        ..Body::default()
     }]);
 
     assert_returned(&eval_body(&prog, 0, &[Val::u32(10)], 64), Val::u32(100));

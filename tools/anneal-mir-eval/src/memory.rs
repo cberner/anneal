@@ -24,11 +24,12 @@ pub use self::adt_codec::{
     STRUCT_SIZE_BOUND, VEC_CAP_OFFSET_V2, VEC_LEN_OFFSET_V2, VEC_NONE_NICHE_V2, VEC_PTR_OFFSET_V2,
 };
 use crate::{
-    ir::{ConstLit, EnumTagRepr, IntWidth, Mutability, Ty},
+    ir::{ConstLit, EnumTagRepr, IntWidth, Mutability, StructTy, Ty},
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val, check_val,
-        enum_admitted, find_discr_variant, is_unicode_scalar, is_zst_enum_ty,
-        tag_bits_to_discr_bits,
+        enum_admitted, find_discr_variant, is_iterator_receiver_v2, is_owned_data_ty_v2,
+        is_sized_no_ref_v2, is_supported_pointee_v2, is_unicode_scalar, is_uninhabited_v2,
+        is_zst_enum_ty, simd_int_elem, tag_bits_to_discr_bits,
     },
 };
 
@@ -71,6 +72,17 @@ pub(crate) const HOST_ZST_ARRAY_LIMIT_MSG: &str =
 
 pub(crate) const HOST_DECODE_NODE_LIMIT_MSG: &str =
     "decoded value exceeds evaluator host node limit";
+
+/// [`ref_valid_in_mem`] has no layout for the type behind a reference. `rustc`
+/// always has one, so the type is one that the evaluator cannot lay out.
+const NO_POINTEE_LAYOUT_MSG: &str = "reference pointee has no Profile v2 layout";
+
+/// Fail closed on a value of `nodes` nodes that would exceed the decoder's
+/// node budget.
+pub(crate) fn check_host_val_nodes(nodes: u64) -> Result<(), FaultDetail> {
+    let mut budget = MAX_HOST_DECODE_NODES;
+    charge_decode_nodes(&mut budget, nodes)
+}
 
 pub(super) fn charge_decode_nodes(budget: &mut u64, count: u64) -> Result<(), FaultDetail> {
     if count > *budget {
@@ -239,6 +251,26 @@ pub struct MemoryState {
     released_sizes: BTreeMap<u64, u64>,
     #[serde(default)]
     pub exposed_allocs: Vec<(u64, Mutability)>,
+    /// Inverse mutations of the MIR step in progress, or `None` between steps.
+    /// The stepper mutates memory in place and calls [`Self::roll_back`] when
+    /// a step faults, so a fault reports the memory from before the step
+    /// without a copy of every allocation per step.
+    #[serde(skip)]
+    undo: Option<Vec<UndoEntry>>,
+}
+
+/// One reversible mutation recorded in [`MemoryState::undo`].
+#[derive(Clone, Debug)]
+enum UndoEntry {
+    /// Former contents of `bytes[start..start + old.len()]`.
+    Bytes { alloc_id: u64, start: usize, old: Vec<AllocByte> },
+    /// An allocation was pushed under the id just below `next_alloc_id`.
+    Allocated,
+    /// A live allocation was retired. `released` holds its bytes when
+    /// [`MemoryState::deallocate_stack`] dropped them.
+    Deallocated { alloc_id: u64, released: Option<Vec<AllocByte>> },
+    /// Former `exposed_allocs`.
+    Exposed(Vec<(u64, Mutability)>),
 }
 
 /// Stride separating synthetic 64-bit allocation base addresses (`2^32`).
@@ -296,6 +328,7 @@ fn max_val_ptr_alloc_id(v: &Val) -> u64 {
         | Val::Ordering(_)
         | Val::Unit
         | Val::EnumVal { .. }
+        | Val::Range { .. }
         | Val::RangeTo(_)
         | Val::RangeFrom(_) => 0,
     }
@@ -311,6 +344,7 @@ impl MemoryState {
             caller_alloc_limit: 0,
             released_sizes: BTreeMap::new(),
             exposed_allocs: Vec::new(),
+            undo: None,
         }
     }
 
@@ -355,11 +389,52 @@ impl MemoryState {
             caller_alloc_limit,
             released_sizes: BTreeMap::new(),
             exposed_allocs: Vec::new(),
+            undo: None,
         })
+    }
+
+    /// Start recording inverse mutations for [`Self::roll_back`].
+    pub(crate) fn begin_step(&mut self) {
+        self.undo = Some(Vec::new());
+    }
+
+    /// Keep every mutation since [`Self::begin_step`].
+    pub(crate) fn commit_step(&mut self) {
+        self.undo = None;
+    }
+
+    /// Reverse every mutation since [`Self::begin_step`].
+    pub(crate) fn roll_back(&mut self) {
+        for entry in self.undo.take().unwrap_or_default().into_iter().rev() {
+            match entry {
+                UndoEntry::Bytes { alloc_id, start, old } => {
+                    if let Some(alloc) = self.find_mut(alloc_id) {
+                        alloc.bytes[start..start + old.len()].copy_from_slice(&old);
+                    }
+                }
+                UndoEntry::Allocated => {
+                    self.allocations.pop();
+                    self.next_alloc_id -= 1;
+                }
+                UndoEntry::Deallocated { alloc_id, released } => {
+                    if let Some(alloc) = self.find_mut(alloc_id) {
+                        alloc.live = true;
+                        if let Some(bytes) = released {
+                            alloc.bytes = bytes;
+                            self.released_sizes.remove(&alloc_id);
+                        }
+                    }
+                }
+                UndoEntry::Exposed(old) => self.exposed_allocs = old,
+            }
+        }
     }
 
     /// Record that `alloc_id` was exposed with `mutability` (`.Mut` dominates).
     pub fn mark_alloc_exposed(&mut self, alloc_id: u64, mutability: Mutability) {
+        if let Some(log) = &mut self.undo {
+            log.push(UndoEntry::Exposed(self.exposed_allocs.clone()));
+        }
         if let Some((_, old_m)) = self.exposed_allocs.iter_mut().find(|(id, _)| *id == alloc_id) {
             if matches!(mutability, Mutability::Mut) {
                 *old_m = Mutability::Mut;
@@ -437,13 +512,32 @@ impl MemoryState {
         })
     }
 
+    /// Index of allocation `alloc_id` in [`Self::allocations`].
+    ///
+    /// Callee allocations take consecutive ids and are pushed in id order, so
+    /// their position follows from the distance to `next_alloc_id`. Caller
+    /// allocations may carry any id and fall back to a scan.
+    fn position(&self, alloc_id: u64) -> Option<usize> {
+        let guess = self
+            .next_alloc_id
+            .checked_sub(alloc_id)
+            .and_then(|back| usize::try_from(back).ok())
+            .and_then(|back| self.allocations.len().checked_sub(back));
+        if let Some(idx) = guess
+            && self.allocations.get(idx).is_some_and(|a| a.alloc_id == alloc_id)
+        {
+            return Some(idx);
+        }
+        self.allocations.iter().position(|a| a.alloc_id == alloc_id)
+    }
+
     /// Look up an allocation by id (live or deallocated).
     pub fn find(&self, alloc_id: u64) -> Option<&Allocation> {
-        self.allocations.iter().find(|a| a.alloc_id == alloc_id)
+        self.position(alloc_id).map(|idx| &self.allocations[idx])
     }
 
     fn find_mut(&mut self, alloc_id: u64) -> Option<&mut Allocation> {
-        self.allocations.iter_mut().find(|a| a.alloc_id == alloc_id)
+        self.position(alloc_id).map(|idx| &mut self.allocations[idx])
     }
 
     /// Allocate a fresh live read-only allocation holding `bytes`, matching
@@ -461,6 +555,9 @@ impl MemoryState {
             bytes,
             live: true,
         });
+        if let Some(log) = &mut self.undo {
+            log.push(UndoEntry::Allocated);
+        }
         Ok(alloc_id)
     }
 
@@ -472,10 +569,10 @@ impl MemoryState {
         if layout.size > MAX_HOST_ALLOC_BYTES {
             return Err(FaultDetail::unsupported("allocation exceeds evaluator host byte limit"));
         }
-        let alloc_id = self.reserve_alloc_id()?;
         let size = usize::try_from(layout.size).map_err(|_| {
             FaultDetail::unsupported("stack layout size exceeds host address space")
         })?;
+        let alloc_id = self.reserve_alloc_id()?;
         self.allocations.push(Allocation {
             alloc_id,
             align_log2: layout.align_log2,
@@ -483,6 +580,9 @@ impl MemoryState {
             bytes: vec![AllocByte::Uninit; size],
             live: true,
         });
+        if let Some(log) = &mut self.undo {
+            log.push(UndoEntry::Allocated);
+        }
         Ok(MemPlace { alloc_id, offset: 0 })
     }
 
@@ -526,12 +626,15 @@ impl MemoryState {
         }
         let orig_len = alloc.bytes.len() as u64;
         alloc.live = false;
+        // Release callee host storage while recording the original length in
+        // `released_sizes`; caller bytes stay intact for
+        // `extract_caller_memory` (`Memory.lean:176-178, 449-451`).
+        let released = release_bytes.then(|| core::mem::take(&mut alloc.bytes));
         if release_bytes {
-            // Release callee host storage while recording the original length
-            // in `released_sizes`; caller bytes stay intact for
-            // `extract_caller_memory` (`Memory.lean:176-178, 449-451`).
-            alloc.bytes = Vec::new();
             self.released_sizes.insert(place.alloc_id, orig_len);
+        }
+        if let Some(log) = &mut self.undo {
+            log.push(UndoEntry::Deallocated { alloc_id: place.alloc_id, released });
         }
         Ok(())
     }
@@ -673,6 +776,12 @@ impl MemoryState {
         Ok(Some((alloc, start, len)))
     }
 
+    fn log_overwrite(&mut self, alloc_id: u64, start: usize, old: Vec<AllocByte>) {
+        if let Some(log) = &mut self.undo {
+            log.push(UndoEntry::Bytes { alloc_id, start, old });
+        }
+    }
+
     /// Overwrite `bytes` at `place`, matching
     /// `Trusted.MirSemantics.writeBytes`.
     ///
@@ -688,7 +797,10 @@ impl MemoryState {
         if let Some((alloc, start, len)) =
             self.check_write_range(place, bytes.len() as u64, align_log2)?
         {
-            alloc.bytes[start..start + len].copy_from_slice(bytes);
+            let dst = &mut alloc.bytes[start..start + len];
+            let old = dst.to_vec();
+            dst.copy_from_slice(bytes);
+            self.log_overwrite(place.alloc_id, start, old);
         }
         Ok(())
     }
@@ -702,7 +814,10 @@ impl MemoryState {
         align_log2: u32,
     ) -> Result<(), FaultDetail> {
         if let Some((alloc, start, len)) = self.check_write_range(place, size, align_log2)? {
-            alloc.bytes[start..start + len].fill(AllocByte::Uninit);
+            let dst = &mut alloc.bytes[start..start + len];
+            let old = dst.to_vec();
+            dst.fill(AllocByte::Uninit);
+            self.log_overwrite(place.alloc_id, start, old);
         }
         Ok(())
     }
@@ -813,6 +928,27 @@ pub fn slice_from_raw_parts_check(
     ptr: PtrVal,
     len: u64,
 ) -> Result<Val, FaultDetail> {
+    let bytes = slice_ref_raw_check(mem, is_mut, elem_size, elem_align_log2, ptr, len)?;
+    if !is_slice_all_init(bytes) {
+        return Err(FaultDetail::undefined_classified(
+            UbClass::RefPointeeUninitOrInvalid,
+            "slice reference points to uninitialized bytes",
+        ));
+    }
+    Ok(Val::SlicePtr { ptr, len })
+}
+
+/// Check the bounds, liveness, alignment, and mutability of a slice reference
+/// without reading its elements, matching
+/// `Trusted.MirSemantics.sliceRefRawCheck`, and return the bytes it covers.
+fn slice_ref_raw_check(
+    mem: &MemoryState,
+    is_mut: bool,
+    elem_size: u64,
+    elem_align_log2: u32,
+    ptr: PtrVal,
+    len: u64,
+) -> Result<&[AllocByte], FaultDetail> {
     let total_bytes = u128::from(len) * u128::from(elem_size);
     if total_bytes >= u128::from(ISIZE_MAX_BYTES) {
         return Err(FaultDetail::undefined_classified(
@@ -835,7 +971,7 @@ pub fn slice_from_raw_parts_check(
                     "misaligned provenance-free empty slice reference",
                 ));
             }
-            Ok(Val::SlicePtr { ptr, len })
+            Ok(&[])
         }
         Some(aid) => {
             let Some(alloc) = mem.find(aid) else {
@@ -879,13 +1015,7 @@ pub fn slice_from_raw_parts_check(
             }
             let start = usize::try_from(ptr.offset_bytes).expect("in-bounds offset fits usize");
             let byte_len = usize::try_from(total_u64).expect("in-bounds length fits usize");
-            if !is_slice_all_init(&alloc.bytes[start..start + byte_len]) {
-                return Err(FaultDetail::undefined_classified(
-                    UbClass::RefPointeeUninitOrInvalid,
-                    "slice reference points to uninitialized bytes",
-                ));
-            }
-            Ok(Val::SlicePtr { ptr, len })
+            Ok(&alloc.bytes[start..start + byte_len])
         }
     }
 }
@@ -1342,8 +1472,49 @@ pub fn deinit_indirect(
     mem.write_uninit(place, layout.size, layout.align_log2)
 }
 
-/// Validate Rust language validity invariants for a `&T`, `&mut T`, `&[uN]`,
-/// `&mut [uN]`, or `&str` value in `mem` (`Trusted.MirSemantics.refValidInMem`).
+/// Whether every initialized byte string of the size of `ty` is a valid value
+/// of it: an integer, or an array or vector of integers. Validating such a
+/// pointee needs no decoding.
+fn is_valid_when_init(ty: &Ty) -> bool {
+    match ty {
+        Ty::Int(_) => true,
+        Ty::Simd { .. } => simd_int_elem(ty).is_some(),
+        Ty::Array { elem, .. } => is_valid_when_init(elem),
+        _ => false,
+    }
+}
+
+/// Check that `bytes` hold one valid `ty`, classifying every failure as an
+/// invalid reference pointee.
+fn pointee_bytes_valid(
+    endian: TargetEndian,
+    ty: &Ty,
+    bytes: &[AllocByte],
+) -> Result<(), FaultDetail> {
+    let invalid =
+        |reason| FaultDetail::undefined_classified(UbClass::RefPointeeUninitOrInvalid, reason);
+    if is_valid_when_init(ty) && !bytes.is_empty() {
+        if is_slice_all_init(bytes) {
+            return Ok(());
+        }
+        return Err(invalid("reference points to uninitialized or uninhabited memory"));
+    }
+    match decode_val(endian, ty, bytes, true) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(invalid(if bytes.is_empty() {
+            "reference points to uninhabited or invalid ZST pointee"
+        } else {
+            "reference points to uninitialized or uninhabited memory"
+        })),
+        Err(err) if err.kind == FaultKind::Undefined => {
+            Err(FaultDetail::undefined_classified(UbClass::RefPointeeUninitOrInvalid, err.reason))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
+/// `&mut [T]`, or `&str` value in `mem` (`Trusted.MirSemantics.refValidInMem`).
 pub fn ref_valid_in_mem(
     mem: &MemoryState,
     endian: TargetEndian,
@@ -1363,21 +1534,27 @@ pub fn ref_valid_in_mem(
             Err(FaultDetail::unsupported("`&str` reference requires a SlicePtr runtime value"))
         }
         (Ty::Slice { elem }, Val::SlicePtr { ptr, len }) => {
-            let Ty::Int(ity) = elem.as_ref() else {
-                return Err(FaultDetail::unsupported(
-                    "only integer slice references are supported in Profile v2",
-                ));
+            let is_mut = req_mut == Mutability::Mut;
+            if !is_sized_no_ref_v2(elem) && !is_owned_data_ty_v2(elem) {
+                return Err(FaultDetail::unsupported("unsupported slice reference element type"));
+            }
+            let Some(lay) = layout_of_ty(elem, true) else {
+                return Err(FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG));
             };
-            let lay = int_layout(ity.width);
-            slice_from_raw_parts_check(
-                mem,
-                req_mut == Mutability::Mut,
-                lay.size,
-                lay.align_log2,
-                *ptr,
-                *len,
-            )?;
-            Ok(())
+            if is_valid_when_init(elem) {
+                slice_from_raw_parts_check(mem, is_mut, lay.size, lay.align_log2, *ptr, *len)?;
+                return Ok(());
+            }
+            if *len > 0 && is_uninhabited_v2(elem) {
+                return Err(FaultDetail::undefined_classified(
+                    UbClass::RefPointeeUninitOrInvalid,
+                    "non-empty slice reference to an uninhabited element type",
+                ));
+            }
+            let bytes = slice_ref_raw_check(mem, is_mut, lay.size, lay.align_log2, *ptr, *len)?;
+            // An element of size 0 has no bytes to check.
+            let size = usize::try_from(lay.size).unwrap_or(usize::MAX).max(1);
+            bytes.chunks(size).try_for_each(|b| pointee_bytes_valid(endian, elem, b))
         }
         (Ty::Slice { .. }, _) => {
             Err(FaultDetail::unsupported("slice reference requires a SlicePtr runtime value"))
@@ -1394,7 +1571,7 @@ pub fn ref_valid_in_mem(
                 ));
             }
             let Some(lay) = layout_of_ty(pointee, true) else {
-                return Err(FaultDetail::unsupported("inner reference has no Profile v2 layout"));
+                return Err(FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG));
             };
             let Some(aid) = p.alloc_id else {
                 return Err(FaultDetail::undefined_classified(
@@ -1440,8 +1617,14 @@ pub fn ref_valid_in_mem(
             ref_valid_in_mem(mem, endian, *inner_mut, inner_pt, &inner_val)
         }
         (pt, Val::Ptr(p)) => {
+            if !is_supported_pointee_v2(pt)
+                && !is_iterator_receiver_v2(pt)
+                && !is_owned_data_ty_v2(pt)
+            {
+                return Err(FaultDetail::unsupported("unsupported reference pointee type"));
+            }
             let Some(lay) = layout_of_ty(pt, true) else {
-                return Err(FaultDetail::unsupported("reference pointee has no Profile v2 layout"));
+                return Err(FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG));
             };
             match p.alloc_id {
                 None => {
@@ -1457,20 +1640,7 @@ pub fn ref_valid_in_mem(
                             "misaligned provenance-free ZST reference",
                         ));
                     }
-                    match decode_val(endian, pt, &[], true) {
-                        Ok(Some(_)) => Ok(()),
-                        Ok(None) => Err(FaultDetail::undefined_classified(
-                            UbClass::RefPointeeUninitOrInvalid,
-                            "reference points to uninhabited or invalid ZST pointee",
-                        )),
-                        Err(err) if err.kind == FaultKind::Undefined => {
-                            Err(FaultDetail::undefined_classified(
-                                UbClass::RefPointeeUninitOrInvalid,
-                                err.reason,
-                            ))
-                        }
-                        Err(err) => Err(err),
-                    }
+                    pointee_bytes_valid(endian, pt, &[])
                 }
                 Some(aid) => {
                     let Some(alloc) = mem.find(aid) else {
@@ -1518,20 +1688,7 @@ pub fn ref_valid_in_mem(
                     let start =
                         usize::try_from(p.offset_bytes).expect("in-bounds offset fits usize");
                     let len = usize::try_from(lay.size).expect("in-bounds size fits usize");
-                    match decode_val(endian, pt, &alloc.bytes[start..start + len], true) {
-                        Ok(Some(_)) => Ok(()),
-                        Ok(None) => Err(FaultDetail::undefined_classified(
-                            UbClass::RefPointeeUninitOrInvalid,
-                            "reference points to uninitialized or uninhabited memory",
-                        )),
-                        Err(err) if err.kind == FaultKind::Undefined => {
-                            Err(FaultDetail::undefined_classified(
-                                UbClass::RefPointeeUninitOrInvalid,
-                                err.reason,
-                            ))
-                        }
-                        Err(err) => Err(err),
-                    }
+                    pointee_bytes_valid(endian, pt, &alloc.bytes[start..start + len])
                 }
             }
         }
@@ -1539,11 +1696,21 @@ pub fn ref_valid_in_mem(
     }
 }
 
+/// Whether `err` is a limit of the evaluator, which says nothing about whether
+/// the reference that [`ref_valid_in_mem`] checked is valid.
+fn is_evaluator_limit(err: &FaultDetail) -> bool {
+    err.kind == FaultKind::Unsupported
+        && [HOST_ZST_ARRAY_LIMIT_MSG, HOST_DECODE_NODE_LIMIT_MSG, NO_POINTEE_LAYOUT_MSG]
+            .contains(&err.reason.as_str())
+}
+
 /// Validate all references inside `(ty, val)` against `mem`, matching
 /// `Trusted.MirSemantics.refsValidInMem`.
 ///
-/// Always returns `FaultKind::Undefined` on failure (mirroring `refsValidInMem`
-/// returning `false` whenever `refValidInMem` returns any error).
+/// Lean's `refsValidInMem` is `false` whenever `refValidInMem` returns an
+/// error, and its callers then fault `undefined`. So every failure here is
+/// [`FaultKind::Undefined`], except that a limit of the evaluator stays
+/// [`FaultKind::Unsupported`].
 pub fn refs_valid_in_mem(
     mem: &MemoryState,
     endian: TargetEndian,
@@ -1553,19 +1720,26 @@ pub fn refs_valid_in_mem(
     match (ty, val) {
         (Ty::Ref { mutability, pointee }, v) => {
             ref_valid_in_mem(mem, endian, *mutability, pointee, v).map_err(|err| {
-                if err.kind == FaultKind::Undefined {
+                if err.kind == FaultKind::Undefined || is_evaluator_limit(&err) {
                     err
                 } else {
                     FaultDetail::undefined(err.reason)
                 }
             })
         }
-        (Ty::Tuple { fields }, Val::Tuple(vals)) => {
+        (Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals)) => {
             refs_valid_in_mem_list(mem, endian, fields, vals)
         }
         (Ty::Option { elem }, Val::OptionVal(Some(inner))) => {
             refs_valid_in_mem(mem, endian, elem, inner)
         }
+        (Ty::Array { elem, .. }, Val::Array(vals)) if elem.has_ref_v2() => {
+            vals.iter().try_for_each(|v| refs_valid_in_mem(mem, endian, elem, v))
+        }
+        (Ty::AdtEnum(aty), Val::AdtVal { variant, payload }) => match aty.variants.get(*variant) {
+            Some(vty) => refs_valid_in_mem(mem, endian, vty, payload),
+            None => Err(FaultDetail::undefined("payload enum variant index out of bounds")),
+        },
         _ => Ok(()),
     }
 }
@@ -1629,10 +1803,8 @@ fn collect_ref_access_spans(ty: &Ty, val: &Val, out: &mut Vec<RefAccessSpan>) {
         }
         (Ty::Ref { mutability, pointee }, Val::SlicePtr { ptr, len }) => {
             if let Ty::Slice { elem } = pointee.as_ref()
-                && let Ty::Int(ity) = elem.as_ref()
-                && let Some(alloc_id) = ptr.alloc_id
+                && let (Some(lay), Some(alloc_id)) = (layout_of_ty(elem, true), ptr.alloc_id)
             {
-                let lay = int_layout(ity.width);
                 out.push(RefAccessSpan {
                     is_mut: *mutability == Mutability::Mut,
                     alloc_id,
@@ -1651,9 +1823,19 @@ fn collect_ref_access_spans(ty: &Ty, val: &Val, out: &mut Vec<RefAccessSpan>) {
                 });
             }
         }
-        (Ty::Tuple { fields }, Val::Tuple(vals)) => {
+        (Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals)) => {
             for (t, v) in fields.iter().zip(vals.iter()) {
                 collect_ref_access_spans(t, v, out);
+            }
+        }
+        (Ty::Array { elem, .. }, Val::Array(vals)) if elem.has_ref_v2() => {
+            for v in vals {
+                collect_ref_access_spans(elem, v, out);
+            }
+        }
+        (Ty::AdtEnum(aty), Val::AdtVal { variant, payload }) => {
+            if let Some(vty) = aty.variants.get(*variant) {
+                collect_ref_access_spans(vty, payload, out);
             }
         }
         (Ty::Option { elem }, Val::OptionVal(Some(inner))) => {
@@ -1702,9 +1884,21 @@ fn collect_ptr_or_ref_alloc_ids(ty: &Ty, val: &Val, out: &mut Vec<u64>) {
             out.extend(ptr.alloc_id);
         }
         (Ty::Ref { .. } | Ty::RawPtr { .. }, Val::Ptr(p)) => out.extend(p.alloc_id),
-        (Ty::Tuple { fields }, Val::Tuple(vals)) if fields.len() == vals.len() => {
+        (Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals))
+            if fields.len() == vals.len() =>
+        {
             for (t, v) in fields.iter().zip(vals.iter()) {
                 collect_ptr_or_ref_alloc_ids(t, v, out);
+            }
+        }
+        (Ty::Array { elem, .. }, Val::Array(vals)) => {
+            for v in vals {
+                collect_ptr_or_ref_alloc_ids(elem, v, out);
+            }
+        }
+        (Ty::AdtEnum(aty), Val::AdtVal { variant, payload }) => {
+            if let Some(vty) = aty.variants.get(*variant) {
+                collect_ptr_or_ref_alloc_ids(vty, payload, out);
             }
         }
         (Ty::Option { elem }, Val::OptionVal(Some(inner))) => {
@@ -1757,12 +1951,19 @@ pub fn refs_stay_in_caller_mem(cm: &CallerMemory, ty: &Ty, val: &Val) -> Result<
             }
             Ok(())
         }
-        (Ty::Tuple { fields }, Val::Tuple(vals)) => {
+        (Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals)) => {
             for (t, v) in fields.iter().zip(vals.iter()) {
                 refs_stay_in_caller_mem(cm, t, v)?;
             }
             Ok(())
         }
+        (Ty::Array { elem, .. }, Val::Array(vals)) => {
+            vals.iter().try_for_each(|v| refs_stay_in_caller_mem(cm, elem, v))
+        }
+        (Ty::AdtEnum(aty), Val::AdtVal { variant, payload }) => match aty.variants.get(*variant) {
+            Some(vty) => refs_stay_in_caller_mem(cm, vty, payload),
+            None => Ok(()),
+        },
         (Ty::Option { elem }, Val::OptionVal(Some(inner))) => {
             refs_stay_in_caller_mem(cm, elem, inner)
         }

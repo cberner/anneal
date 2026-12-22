@@ -134,8 +134,15 @@ pub enum Val {
         variant: usize,
         payload: Box<Val>,
     },
+    /// Fields of a tuple or of a [`crate::ir::Ty::Struct`].
     Tuple(Vec<Val>),
+    /// Elements of an array, or lanes of a [`crate::ir::Ty::Simd`] vector.
     Array(Vec<Val>),
+    /// `core::ops::Range<usize>` value (`start..end`).
+    Range {
+        start: u64,
+        end: u64,
+    },
     RangeTo(u64),
     RangeFrom(u64),
     /// `Option<T>` value (`Trusted.MirSemantics.Val.optionVal`).
@@ -195,6 +202,11 @@ impl Val {
     /// Construct a wide slice pointer `(ptr, len)` value.
     pub const fn slice_ptr(ptr: PtrVal, len: u64) -> Self {
         Self::SlicePtr { ptr, len }
+    }
+
+    /// Construct a `core::ops::Range<usize>` value (`start..end`).
+    pub const fn range(start: u64, end: u64) -> Self {
+        Self::Range { start, end }
     }
 
     /// Construct a `core::ops::RangeTo<usize>` value (`..end`).

@@ -54,6 +54,7 @@ pub(super) fn index_projection_single_element_fails_closed_as_unsupported() {
             terminator: Terminator::Ret,
             cleanup: false,
         }],
+        ..Body::default()
     };
     let program = single_body_v2_program(body);
     let elem = Val::Scalar(ScalarVal::new(IntWidth::I8, false, 1));
@@ -71,7 +72,7 @@ pub(super) fn index_projection_single_element_fails_closed_as_unsupported() {
             trace.outcome,
             Outcome::Fault(ref fault)
                 if fault.kind == FaultKind::Unsupported
-                    && fault.reason == "unsupported place projection element"
+                    && fault.reason == "index projection of a non-array value"
         ),
         "expected single-element ProjectionElem::Index Unsupported fault, got {:?}",
         trace.outcome
@@ -118,6 +119,7 @@ fn baseline_fake_ptr_metadata_body(extra_block: Option<Block>) -> Body {
             u8_ty,
         ],
         blocks,
+        ..Body::default()
     }
 }
 

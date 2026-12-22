@@ -189,6 +189,7 @@ fn build_slice_index_parser_body(identity: &str, min_guard: u64, index_pos: u64)
             },
         ],
         identity: identity.into(),
+        ..Body::default()
     }
 }
 
@@ -235,6 +236,7 @@ fn build_overflow_add_body(identity: &str) -> Body {
             },
         ],
         identity: identity.into(),
+        ..Body::default()
     }
 }
 
@@ -273,6 +275,7 @@ fn build_checked_add_unwrap_body(identity: &str) -> Body {
             Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
         ],
         identity: identity.into(),
+        ..Body::default()
     }
 }
 
@@ -311,6 +314,7 @@ fn assert_parity_matches_ring0_abort_and_fail_closed_matrix() {
                 Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
             identity: "test::assert_matrix".into(),
+            ..Body::default()
         }],
     };
 
@@ -486,6 +490,7 @@ fn option_unwrap_and_checked_arith_abort_parity() {
                 Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
             identity: "test::dead_dst_unwrap".into(),
+            ..Body::default()
         },
         false,
     );
@@ -547,6 +552,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
             cleanup: false,
         }],
         identity: "test::deref_index_read".into(),
+        ..Body::default()
     };
     let prog_read = abort_v2_program(read_slice_body, false);
     let data: Vec<u8> = (10u8..34u8).collect();
@@ -610,6 +616,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
             cleanup: false,
         }],
         identity: "test::deref_const_from_end".into(),
+        ..Body::default()
     };
     let prog_ce = abort_v2_program(const_end_body, false);
     let tr_ce = eval_body_with_caller_mem(
@@ -656,6 +663,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
             cleanup: false,
         }],
         identity: "test::deref_index_write".into(),
+        ..Body::default()
     };
     let prog_write = abort_v2_program(write_slice_body, false);
     let tr_w = eval_body_with_caller_mem(
@@ -695,6 +703,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
             cleanup: false,
         }],
         identity: "test::shared_slice_write".into(),
+        ..Body::default()
     };
     let tr_sw = eval_body_with_caller_mem(
         &abort_v2_program(bad_shared_write, false),
@@ -727,6 +736,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
             cleanup: false,
         }],
         identity: "test::move_deref_index".into(),
+        ..Body::default()
     };
     let tr_mv = eval_body_with_caller_mem(
         &abort_v2_program(bad_move_slice, false),
@@ -760,6 +770,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
             cleanup: false,
         }],
         identity: "test::ref_deref_index".into(),
+        ..Body::default()
     };
     let prog_ref = abort_v2_program(reborrow_body, false);
     let tr_ref = eval_body_with_caller_mem(
@@ -799,6 +810,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
             cleanup: false,
         }],
         identity: "test::addr_of_deref_index".into(),
+        ..Body::default()
     };
     let prog_raw = abort_v2_program(addr_of_body, false);
     let tr_raw = eval_body_with_caller_mem(
@@ -845,6 +857,7 @@ fn chained_deref_index_constant_index_and_field_projections() {
             cleanup: false,
         }],
         identity: "test::deref_field_range".into(),
+        ..Body::default()
     };
     let prog_field = abort_v2_program(deref_field_body, false);
     let encoded_end: Vec<AllocByte> =
@@ -1142,6 +1155,7 @@ fn cli_find_panic_overflow_and_real_captured_fixtures() {
             cleanup: false,
         }],
         identity: "rust-path-v1::demo::abort_nounwind".into(),
+        ..Body::default()
     };
     let pa_prog = abort_v2_program(panic_abort_body, false);
     let pa_fp = find_panic_body(
@@ -1194,6 +1208,7 @@ fn cli_find_panic_overflow_and_real_captured_fixtures() {
             Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
         ],
         identity: "rust-path-v1::demo::enum_bounds".into(),
+        ..Body::default()
     };
     let ep_prog = abort_v2_program(enum_panic_body, false);
     let ep_fp = find_panic_body(
@@ -1249,6 +1264,50 @@ fn cli_find_panic_overflow_and_real_captured_fixtures() {
         "expected non-standalone call path ignore attribute:\n{}",
         ti_cex.reproducer_rust
     );
+}
+
+/// A witness that depends on a feature detector must state its answers.
+#[test]
+fn reproducer_states_detector_answers() {
+    let detect = Terminator::CoreCall {
+        op: CoreCallOp::X86Detect { avx512f: true },
+        args: Vec::new(),
+        dst: Place::local(1),
+        target: Some(1),
+        unwind: UnwindAction::Continue,
+    };
+    let check = |expected| Terminator::Assert {
+        cond: Operand::Copy { local: 1, projection: Vec::new() },
+        expected,
+        msg: AssertKind::OverflowNeg,
+        target: 2,
+        unwind: UnwindAction::Continue,
+    };
+    let snippet = |expected, config: EvalConfig| {
+        let block = |terminator| Block { statements: Vec::new(), terminator, cleanup: false };
+        let body = Body {
+            local_tys: vec![Ty::Unit, Ty::Bool],
+            blocks: vec![block(detect.clone()), block(check(expected)), block(Terminator::Ret)],
+            identity: "rust-path-v1::backend::select".into(),
+            ..Body::default()
+        };
+        let program = abort_v2_program(body, true);
+        let found = find_panic_body(&program, 0, &ProbeConfig::default(), &config);
+        let witness = found.panic_counterexample.unwrap_or_else(|| panic!("{:?}", found.report));
+        witness.reproducer_rust
+    };
+    for (avx2, avx512f, line) in [
+        (false, false, "avx2: no, avx512f: no"),
+        (true, false, "avx2: yes, avx512f: no"),
+        (false, true, "avx2: no, avx512f: yes"),
+        (true, true, "avx2: yes, avx512f: yes"),
+    ] {
+        let config = EvalConfig::profile_v2(TargetEndian::Little).with_x86_features(avx2, avx512f);
+        // The assertion fails for the answer that the machine gives.
+        let got = snippet(!avx512f, config);
+        let line = format!("// Found with these detected CPU features: {line}.");
+        assert!(got.contains(&line), "{got}");
+    }
 }
 
 /// A `#[target_feature]` reproducer must check the CPU before its unsafe

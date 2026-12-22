@@ -941,6 +941,45 @@ esac
     assert!(bytes_skipped.tool_error.is_none());
     assert!(matches!(bytes_skipped.outcome, TerminalOutcome::CaptureRefused { .. }));
 
+    // A returned struct has no layout in the evaluator's JSON, so it cannot be
+    // compared with the bytes that the native side reports. Taking its fields
+    // for a tuple would report a false `UnsoundAccept`.
+    let struct_ret = r#"{"outcome":{"kind":"returned","value":{"kind":"returned","ret":{"kind":"tuple","value":[{"kind":"scalar","value":{"width":"i8","signed":false,"bits":"1"}},{"kind":"scalar","value":{"width":"i32","signed":false,"bits":"123"}}]}}}}"#;
+    let shape = ReturnShape::PaddedStruct { type_name: "PaddedHeader".to_string() };
+    let struct_skipped = parse_mir_eval_output_with_expected_args(
+        Some(0),
+        struct_ret,
+        "",
+        64,
+        1,
+        Some(&shape),
+        None,
+    );
+    assert!(struct_skipped.tool_error.is_none());
+    assert!(matches!(struct_skipped.outcome, TerminalOutcome::CaptureRefused { .. }));
+    let native_struct = AuthorityRunResult {
+        outcome: TerminalOutcome::Returned {
+            ret: TraceVal::PaddedBytes {
+                type_name: "PaddedHeader".to_string(),
+                bytes: vec![Some(1), None, None, None, Some(123), Some(0), Some(0), Some(0)],
+            },
+            mem_digest: String::new(),
+        },
+        ..full_ref_leg.clone()
+    };
+    assert!(matches!(
+        classify_four_way(
+            &native_struct,
+            &native_struct,
+            Some(&native_struct),
+            Some(&native_struct),
+            Some(&struct_skipped),
+            SpineCompareMode::OutcomeOnly,
+            None,
+        ),
+        TraceVerdict::ConservativeOverApprox { .. }
+    ));
+
     // Explicit `boundary_slots` on nonterminal (`Fault` undefined/unsupported,
     // `OutOfFuel`) and skipped `Returned(Bytes)` outputs must match
     // `expected_entry_slots` (`Some(2)`), failing closed as `ToolError` when

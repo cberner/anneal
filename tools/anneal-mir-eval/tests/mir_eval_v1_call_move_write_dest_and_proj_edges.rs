@@ -87,10 +87,10 @@ fn b1(id: &str, args: usize, tys: &[Ty], stmts: Vec<Statement>) -> Body {
     Body {
         arg_count: args,
         is_unsafe: false,
-        target_feature: None,
         local_tys: tys.to_vec(),
         blocks,
         identity: id.into(),
+        ..Body::default()
     }
 }
 fn prog(version: u32, bodies: Vec<Body>) -> Program {
@@ -166,10 +166,10 @@ fn term_body(id: &str, term: Terminator) -> Body {
     Body {
         arg_count: 0,
         is_unsafe: false,
-        target_feature: None,
         local_tys: vec![T_U32],
         blocks: b,
         identity: id.into(),
+        ..Body::default()
     }
 }
 fn assert_ret_sc(tr: &StepTrace, want: Val, sc: usize) {
@@ -247,11 +247,11 @@ fn step_count_and_v1_admission_edges() {
 fn move_deinit_span_and_clear_local_edges() {
     let em = CallerMemory::default();
     let seed = [Ty::Bool, T_OP32, ptr_t(T_U8), T_OP32, T_U32];
-    let exec = [Ty::Bool, T_OP32, ref_t(T_OP32), T_OP32, T_U32];
+    let exec = [Ty::Bool, T_OP32, ptr_t(T_OP32), T_OP32, T_U32];
     let mk_p = |tail: Vec<Statement>| {
         let mut s = vec![
             asg(1, add_ovf(U32_I, 1, 2)),
-            asg(2, rf(1)),
+            asg(2, ao(1)),
             asg(3, uo(Operand::Move { local: 1, projection: vec![] })),
             asgp(2, vec![DRF, fld(0, T_U32)], uo(cu(T_U32, 10))),
         ];
@@ -329,11 +329,11 @@ fn v2_index_local_and_step_projected_ty_edges() {
     let mk_f = |ft: Ty| {
         let s = vec![
             asg(1, add_ovf(U16_I, 1, 2)),
-            asg(2, rf(1)),
+            asg(2, ao(1)),
             asgp(2, vec![DRF, fld(0, ft)], uo(cu(T_U16, 42))),
             asg(0, uo(cp(2, vec![DRF, fld(0, T_U16)]))),
         ];
-        p2(0, &[T_U16, T_OP16, ref_t(T_OP16)], s)
+        p2(0, &[T_U16, T_OP16, ptr_t(T_OP16)], s)
     };
     let sd_f = [T_U16, T_OP16, ptr_t(T_U8)];
     ok0("step_proj_f_ok", &sd_f, &mk_f(T_U16), Val::u16(42));
@@ -417,12 +417,18 @@ fn copy_span_and_proj_path_v2_edges() {
     let sd = [T_OP32, T_OP32, ptr_t(T_U8)];
     let s_ro = vec![
         asg(1, add_ovf(U32_I, 1, 2)),
-        asg(2, rf(1)),
+        asg(2, ao(1)),
         asg(1, uo(cp(2, vec![DRF]))),
         asg(0, uo(cp(1, vec![]))),
     ];
-    let p_ro = p2(0, &[T_OP32, T_OP32, ref_t(T_OP32)], s_ro);
-    ub0("ref_ovlp", &sd, &p_ro, UbClass::OverlappingMemoryCopy, "overlap");
+    let p_ro = p2(0, &[T_OP32, T_OP32, ptr_t(T_OP32)], s_ro);
+    ub0("ptr_ovlp", &sd, &p_ro, UbClass::OverlappingMemoryCopy, "overlap");
+
+    // `refValidInMem` admits no overflow pair as a reference pointee.
+    let s_rf = vec![asg(1, add_ovf(U32_I, 1, 2)), asg(2, rf(1)), asg(0, uo(cp(2, vec![DRF])))];
+    let p_rf = p2(0, &[T_OP32, T_OP32, ref_t(T_OP32)], s_rf);
+    let mut st_rf = init_v2(&[], &sd, &em);
+    run_v2("ref_pair", &mut st_rf, &p_rf, Err((UNSUP, "unsupported reference pointee type")));
 
     let s_po = vec![asg(1, add_ovf(U32_I, 3, 4)), asg(2, ao(1)), asg(0, uo(cp(2, vec![DRF])))];
     let p_po = p2(0, &[T_OP32, T_OP32, ptr_t(T_OP32)], s_po);

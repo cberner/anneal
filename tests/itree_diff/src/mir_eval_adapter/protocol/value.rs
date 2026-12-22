@@ -76,6 +76,12 @@ pub(super) fn convert_eval_val(
                 tag_bytes,
             }))
         }
+        // The native side reports this shape as bytes at the offsets that
+        // `rustc` chose. The evaluator's JSON has the field values only, so
+        // there is nothing to compare them with.
+        RawEvalVal::Tuple(_) if matches!(ret_shape, Some(ReturnShape::PaddedStruct { .. })) => {
+            Ok(None)
+        }
         RawEvalVal::Tuple(fields) => {
             let mut converted = Vec::with_capacity(fields.len());
             for f in fields {

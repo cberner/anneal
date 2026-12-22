@@ -72,6 +72,7 @@ fn mk_binop_prog(op: BinOp, ret_ty: Ty, lhs_ty: Ty, rhs_ty: Ty) -> Program {
             cleanup: false,
         }],
         identity: "test::binop".into(),
+        ..Body::default()
     }])
 }
 
@@ -94,6 +95,7 @@ fn mk_unop_prog(op: UnOp, ty: Ty) -> Program {
             cleanup: false,
         }],
         identity: "test::unop".into(),
+        ..Body::default()
     }])
 }
 
@@ -203,6 +205,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
             cleanup: false,
         }],
         identity: "test::enum_repr_u8".into(),
+        ..Body::default()
     }]);
     assert_returned(&eval_body(&enum_u8, 0, &[], 32), Val::u8(20));
 
@@ -237,6 +240,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
             cleanup: false,
         }],
         identity: "test::enum_signed".into(),
+        ..Body::default()
     }]);
     assert_returned(&eval_body(&enum_signed, 0, &[], 32), Val::isize_val(-1));
 
@@ -248,6 +252,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
         local_tys: vec![Ty::Enum(single_zst.clone())],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         identity: "test::zst_enum_ret".into(),
+        ..Body::default()
     }]);
     assert_returned(&eval_body(&zst_ret, 0, &[], 32), Val::EnumVal { ty: single_zst, variant: 0 });
 
@@ -275,6 +280,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
             cleanup: false,
         }],
         identity: "test::invalid_tag".into(),
+        ..Body::default()
     }]);
     assert_fault(&eval_body(&invalid_tag, 0, &[], 32), FaultKind::Undefined);
 
@@ -296,6 +302,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
             cleanup: false,
         }],
         identity: "test::uninit_discr".into(),
+        ..Body::default()
     }]);
     assert_fault(&eval_body(&uninit_discr, 0, &[], 32), FaultKind::Undefined);
 
@@ -310,6 +317,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
             cleanup: false,
         }],
         identity: "test::dead_ret_place".into(),
+        ..Body::default()
     }]);
     assert_fault(&eval_body(&storage_dead_ret, 0, &[], 32), FaultKind::Unsupported);
 
@@ -324,6 +332,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
             cleanup: false,
         }],
         identity: "test::unreachable".into(),
+        ..Body::default()
     }]);
     assert_fault(&eval_body(&unreachable, 0, &[], 32), FaultKind::Undefined);
 
@@ -338,6 +347,7 @@ fn canary_enums_storage_unreachable_and_unsupported() {
             cleanup: false,
         }],
         identity: "test::unsupported_stmt".into(),
+        ..Body::default()
     }]);
     assert_fault(&eval_body(&unsupported_stmt, 0, &[], 32), FaultKind::Unsupported);
 }
@@ -374,6 +384,7 @@ fn canary_memory_lifecycle_and_force_allocation() {
             cleanup: false,
         }],
         identity: "test::mem_lifecycle".into(),
+        ..Body::default()
     }]);
 
     let cfg = EvalConfig::profile_v1();
@@ -430,6 +441,7 @@ fn canary_memory_lifecycle_and_force_allocation() {
             cleanup: false,
         }],
         identity: "test::ill_typed_indirect".into(),
+        ..Body::default()
     }]);
     let mut ill_state = MachineState::init(&ill_typed, 0, &[], &cfg).unwrap();
     let _ = ill_state.step(&ill_typed, &cfg);
@@ -453,6 +465,7 @@ fn fuel_limit_and_json_roundtrip_edge_cases() {
             cleanup: false,
         }],
         identity: "test::infinite".into(),
+        ..Body::default()
     }]);
     let trace = eval_body(&infinite_loop, 0, &[], 5);
     assert_eq!(trace.steps_executed, 5);
@@ -604,6 +617,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
                     Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
                 ],
                 identity: "test::caller".into(),
+                ..Body::default()
             },
             // Body 1: safe callee performing AddWithOverflow.
             Body {
@@ -625,6 +639,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
                     cleanup: false,
                 }],
                 identity: "test::checked_inc".into(),
+                ..Body::default()
             },
         ],
         panic: PanicStrategy::Unwind,
@@ -680,6 +695,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
                 },
             ],
             identity: "test::alias_caller".into(),
+            ..Body::default()
         },
         Body {
             arg_count: 1,
@@ -699,6 +715,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
                 cleanup: false,
             }],
             identity: "test::id_u32".into(),
+            ..Body::default()
         },
     ]);
     assert_fault(&eval_body(&aliasing_move, 0, &[Val::u32(7)], 64), FaultKind::Unsupported);
@@ -731,6 +748,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
                 cleanup: false,
             }],
             identity: "test::diverging_caller".into(),
+            ..Body::default()
         },
         Body {
             arg_count: 0,
@@ -739,6 +757,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
             local_tys: vec![Ty::Unit],
             blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
             identity: "test::unit_callee".into(),
+            ..Body::default()
         },
     ]);
     let div_trace = eval_body(&diverging_return, 0, &[], 64);
@@ -807,6 +826,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
             Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
         ],
         identity: "test::countdown".into(),
+        ..Body::default()
     }]);
     assert_returned(&eval_body(&countdown_prog, 0, &[Val::u32(256)], 100_000), Val::u32(0));
 
@@ -831,6 +851,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
             Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
         ],
         identity: "test::diverge".into(),
+        ..Body::default()
     }]);
     let div_fuel = eval_body(&diverge_prog, 0, &[], 600);
     assert_eq!(div_fuel.outcome, Outcome::OutOfFuel);
@@ -865,6 +886,7 @@ fn profile_v1_intra_crate_calls_and_sysroot_num_ops() {
                 Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
             identity: "test::sysroot_op".into(),
+            ..Body::default()
         }])
     };
     let uadd = mk_sysroot(SysrootNumKind::UncheckedAdd, false);
@@ -927,6 +949,7 @@ fn counterexample_prober_finds_ub_and_validates_safe_fn() {
             Block { statements: vec![], terminator: Terminator::Unreachable, cleanup: false },
         ],
         identity: "canary::unsafe_guarded".into(),
+        ..Body::default()
     }]);
 
     let report = probe_body(
@@ -986,6 +1009,7 @@ fn counterexample_prober_finds_ub_and_validates_safe_fn() {
             outcome,
             events: Vec::new(),
             final_state: None,
+            x86_features: Vec::new(),
         };
         let encoded = serde_json::to_string(&trace).unwrap();
         let decoded: StepTrace = serde_json::from_str(&encoded).unwrap();
@@ -1012,6 +1036,7 @@ fn canary_switch_int_place_mention_cleanup_and_indirect_move() {
             cleanup: false,
         }],
         identity: "test::place_mention".into(),
+        ..Body::default()
     }]);
     assert_returned(&eval_body(&place_mention, 0, &[], 32), Val::Unit);
 
@@ -1022,6 +1047,7 @@ fn canary_switch_int_place_mention_cleanup_and_indirect_move() {
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: true }],
         identity: "test::cleanup_ret".into(),
+        ..Body::default()
     }]);
     assert_fault(&eval_body(&cleanup_ret, 0, &[], 32), FaultKind::Unsupported);
 
@@ -1058,6 +1084,7 @@ fn canary_switch_int_place_mention_cleanup_and_indirect_move() {
             },
         ],
         identity: "test::bool_sw_ub".into(),
+        ..Body::default()
     }]);
     assert_fault(&eval_body(&bool_sw_ub, 0, &[Val::Bool(true)], 32), FaultKind::Undefined);
 
@@ -1095,6 +1122,7 @@ fn canary_switch_int_place_mention_cleanup_and_indirect_move() {
             },
         ],
         identity: "test::ovf_sw".into(),
+        ..Body::default()
     }]);
     assert_returned(
         &eval_body(
@@ -1128,6 +1156,7 @@ fn canary_switch_int_place_mention_cleanup_and_indirect_move() {
             cleanup: false,
         }],
         identity: "test::indirect_ops".into(),
+        ..Body::default()
     }]);
     let cfg = EvalConfig::profile_v1();
     let mut state = MachineState::init(&indirect_ops, 0, &[Val::u32(0xDEAD_BEEF)], &cfg).unwrap();
@@ -1166,6 +1195,7 @@ fn strict_profile_v1_rejections_and_semantic_edge_precedence() {
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         identity: "test::v2_prog".into(),
+        ..Body::default()
     }]);
     bad_ver.mir_profile_version = 2;
     assert_fault(&eval_body(&bad_ver, 0, &[], 16), FaultKind::Unsupported);
@@ -1187,6 +1217,7 @@ fn strict_profile_v1_rejections_and_semantic_edge_precedence() {
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         identity: "test::32bit".into(),
+        ..Body::default()
     }]);
     bad_ptr_bits.pointer_width_bits = 32;
     assert_fault(&eval_body(&bad_ptr_bits, 0, &[], 16), FaultKind::Unsupported);
@@ -1207,6 +1238,7 @@ fn strict_profile_v1_rejections_and_semantic_edge_precedence() {
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         identity: "test::caller_mem".into(),
+        ..Body::default()
     }]);
     let err = MachineState::init_with_caller_mem(
         &empty_prog,
@@ -1241,6 +1273,7 @@ fn strict_profile_v1_rejections_and_semantic_edge_precedence() {
             cleanup: false,
         }],
         identity: "test::dead_proj_discr".into(),
+        ..Body::default()
     }]);
     assert_fault(&eval_body(&dead_proj_discr, 0, &[], 16), FaultKind::Undefined);
 
@@ -1264,16 +1297,17 @@ fn strict_profile_v1_rejections_and_semantic_edge_precedence() {
             cleanup: false,
         }],
         identity: "test::retag_norm_ovf".into(),
+        ..Body::default()
     }]);
     let arg_pair = Val::overflow_pair(ScalarVal::new(IntWidth::I32, false, 7), false);
     assert_returned(&eval_body(&retag_norm_ovf, 0, std::slice::from_ref(&arg_pair), 16), arg_pair);
 }
 
 #[test]
-fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
+fn profile_v2_evaluates_calls_and_separates_panics_from_unmodeled_asserts() {
     let v2_cfg = EvalConfig::profile_v2(TargetEndian::Little);
 
-    // 1. Profile v2 refuses `Terminator::Call` (`Unsupported`).
+    // 1. Profile v2 enters a captured callee and returns from it.
     let prog_call = Program {
         scope: Scope::Crate,
         entry_def_id: 0,
@@ -1302,6 +1336,7 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
                     Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
                 ],
                 identity: "test::v2_caller".into(),
+                ..Body::default()
             },
             Body {
                 arg_count: 0,
@@ -1314,14 +1349,15 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
                     cleanup: false,
                 }],
                 identity: "test::v2_callee".into(),
+                ..Body::default()
             },
         ],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
     };
-    assert_fault(&eval_body_with_config(&prog_call, 0, &[], 32, &v2_cfg), FaultKind::Unsupported);
+    assert_returned(&eval_body_with_config(&prog_call, 0, &[], 32, &v2_cfg), Val::Unit);
 
-    // 2. Profile v2 refuses `Terminator::SysrootCall` (`Unsupported`).
+    // 2. Profile v2 runs `Terminator::SysrootCall` in one step.
     let prog_sysroot = Program {
         scope: Scope::Crate,
         entry_def_id: 0,
@@ -1355,18 +1391,17 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
                 Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
             identity: "test::v2_sysroot".into(),
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
     };
-    assert_fault(
-        &eval_body_with_config(&prog_sysroot, 0, &[], 32, &v2_cfg),
-        FaultKind::Unsupported,
-    );
+    assert_returned(&eval_body_with_config(&prog_sysroot, 0, &[], 32, &v2_cfg), Val::u8(3));
 
-    // 3. Profile v2 `Assert`: passing advances to `target`; failed asserts
-    //    (including `NullPtrDeref`/`MisalignedPtrDeref`, `BoundsCheck`, and
-    //    `Overflow`) fail closed as `Unsupported` (never `Undefined`).
+    // 3. Profile v2 `Assert`: passing advances to `target`. Failing a pointer
+    //    check, an overflow check without `-C overflow-checks`, or any check
+    //    under a crate-local panic handler is `Unsupported` (never
+    //    `Undefined`). A failing bounds check otherwise unwinds.
     let mk_assert_prog = |cond: u128, msg: AssertKind| Program {
         scope: Scope::Crate,
         entry_def_id: 0,
@@ -1396,6 +1431,7 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
                 Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
             identity: "test::v2_assert".into(),
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -1414,6 +1450,15 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
             &eval_body_with_config(&mk_assert_prog(0, msg), 0, &[], 32, &v2_cfg),
             FaultKind::Unsupported,
         );
+        let mut prog = mk_assert_prog(0, msg);
+        prog.has_local_panic_handler = false;
+        let outcome = eval_body_with_config(&prog, 0, &[], 32, &v2_cfg).outcome;
+        match (msg, outcome) {
+            (AssertKind::BoundsCheck, Outcome::Returned(TerminalOut::Unwound { .. })) => {}
+            (AssertKind::BoundsCheck, other) => panic!("expected an unwind, got {other:?}"),
+            (_, Outcome::Fault(f)) => assert_eq!(f.kind, FaultKind::Unsupported, "{msg:?}"),
+            (_, other) => panic!("{msg:?}: expected a fault, got {other:?}"),
+        }
     }
 }
 
@@ -1474,6 +1519,7 @@ fn profile_v2_partial_tuple_move_preserves_sibling_fields() {
                     cleanup: false,
                 }],
                 identity: "test::partial_move".into(),
+                ..Body::default()
             },
             // Body 1: single-level move `_2 = move (_1.0)` followed by
             // re-reading `_1.0` faults `Undefined(MoveDeinitLocalRead)`.
@@ -1517,6 +1563,7 @@ fn profile_v2_partial_tuple_move_preserves_sibling_fields() {
                     cleanup: false,
                 }],
                 identity: "test::moved_field_undef".into(),
+                ..Body::default()
             },
             // Body 2: nested field move `move ((_1.0).0)` faults `Unsupported`
             // matching `Step.lean` single-level `PartialTuple`.
@@ -1544,6 +1591,7 @@ fn profile_v2_partial_tuple_move_preserves_sibling_fields() {
                     cleanup: false,
                 }],
                 identity: "test::nested_move_unsup".into(),
+                ..Body::default()
             },
             // Body 3: nested field copy `copy ((_1.0).0)` succeeds.
             Body {
@@ -1570,6 +1618,7 @@ fn profile_v2_partial_tuple_move_preserves_sibling_fields() {
                     cleanup: false,
                 }],
                 identity: "test::nested_copy_ok".into(),
+                ..Body::default()
             },
         ],
         panic: PanicStrategy::Unwind,
@@ -1628,6 +1677,7 @@ fn profile_v2_empty_tuple_aggregate_and_probe_distinguish_unit() {
                     cleanup: false,
                 }],
                 identity: "test::make_empty_tuple".into(),
+                ..Body::default()
             },
             Body {
                 arg_count: 0,
@@ -1647,6 +1697,7 @@ fn profile_v2_empty_tuple_aggregate_and_probe_distinguish_unit() {
                     cleanup: false,
                 }],
                 identity: "test::make_unit".into(),
+                ..Body::default()
             },
             Body {
                 arg_count: 1,
@@ -1666,6 +1717,7 @@ fn profile_v2_empty_tuple_aggregate_and_probe_distinguish_unit() {
                     cleanup: false,
                 }],
                 identity: "test::id_empty_tuple".into(),
+                ..Body::default()
             },
             Body {
                 arg_count: 0,
@@ -1682,6 +1734,7 @@ fn profile_v2_empty_tuple_aggregate_and_probe_distinguish_unit() {
                     cleanup: false,
                 }],
                 identity: "test::mismatched_empty_agg".into(),
+                ..Body::default()
             },
         ],
         entry_def_id: 0,
@@ -1723,6 +1776,7 @@ fn partial_tuple_force_allocation_rejects_partial_and_avoids_leak_on_error() {
                 cleanup: false,
             }],
             identity: "test::bad_force".into(),
+            ..Body::default()
         }],
         entry_def_id: 0,
         pointer_width_bits: 64,
@@ -1867,6 +1921,7 @@ fn pointer_and_ref_layout_and_encoding_match_profile_v1_vs_v2() {
                 cleanup: false,
             }],
             identity: "test::raw_ptr_local".into(),
+            ..Body::default()
         }],
         entry_def_id: 0,
         pointer_width_bits: 64,
@@ -1899,6 +1954,7 @@ fn ret_with_malformed_single_frame_return_to_faults_instead_of_panicking() {
                 cleanup: false,
             }],
             identity: "test::ret".into(),
+            ..Body::default()
         }],
         entry_def_id: 0,
         pointer_width_bits: 64,
@@ -2001,6 +2057,7 @@ fn zst_unit_slot_and_partial_tuple_unit_move_match_trusted_mir_semantics() {
                     cleanup: false,
                 }],
                 identity: "test::move_unit_field_twice".into(),
+                ..Body::default()
             },
             // Body 1: reading an uninitialized `(u32, ())` faults Undefined.
             Body {
@@ -2030,6 +2087,7 @@ fn zst_unit_slot_and_partial_tuple_unit_move_match_trusted_mir_semantics() {
                     cleanup: false,
                 }],
                 identity: "test::copy_uninit_zst_field".into(),
+                ..Body::default()
             },
             // Body 2: `live_uninit_slot` does NOT pre-initialize `((), ())`
             // (`Enum.lean:430-435`), so copying before writing faults UB.
@@ -2054,6 +2112,7 @@ fn zst_unit_slot_and_partial_tuple_unit_move_match_trusted_mir_semantics() {
                     cleanup: false,
                 }],
                 identity: "test::copy_uninit_all_zst_tuple".into(),
+                ..Body::default()
             },
             // Body 3: `live_uninit_slot` DOES initialize bare `Ty::Unit`.
             Body {
@@ -2077,6 +2136,7 @@ fn zst_unit_slot_and_partial_tuple_unit_move_match_trusted_mir_semantics() {
                     cleanup: false,
                 }],
                 identity: "test::copy_uninit_unit_local".into(),
+                ..Body::default()
             },
         ],
         entry_def_id: 0,
@@ -2106,6 +2166,7 @@ fn profile_v2_version_bounds_ptr_checks_and_entry_ref_validity() {
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         identity: "test::ver_check".into(),
+        ..Body::default()
     }]);
     let v2_cfg = EvalConfig::profile_v2(TargetEndian::Little);
     for bad in [0u32, 3, 99] {
@@ -2154,6 +2215,7 @@ fn profile_v2_version_bounds_ptr_checks_and_entry_ref_validity() {
             local_tys: vec![Ty::Unit, ref_ty],
             blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
             identity: "test::take_ref".into(),
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -2290,7 +2352,7 @@ fn zero_sized_memory_ops_check_allocation_and_alignment_only() {
 }
 
 #[test]
-fn profile_v2_ill_typed_tuple_and_call_fault_unsupported_before_uninit_ub() {
+fn profile_v2_ill_typed_tuple_and_call_fault_order_matches_lean() {
     let cfg = EvalConfig::profile_v2(TargetEndian::Little);
 
     // Tuple aggregate assigning an uninitialized `bool` into a `u32` local
@@ -2318,6 +2380,7 @@ fn profile_v2_ill_typed_tuple_and_call_fault_unsupported_before_uninit_ub() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -2327,9 +2390,10 @@ fn profile_v2_ill_typed_tuple_and_call_fault_unsupported_before_uninit_ub() {
         other => panic!("expected Unsupported fault, got {other:?}"),
     }
 
-    // `Terminator::Call` with mismatched arity/type and an uninitialized local
-    // must classify as `FaultKind::Unsupported` rather than `Undefined`.
-    let bad_call = Program {
+    // `evalCallV2` reads the arguments before it compares their types, so an
+    // uninitialized argument of the wrong type is `Undefined`, and an
+    // initialized one is `Unsupported`.
+    let mut bad_call = Program {
         scope: Scope::Crate,
         entry_def_id: 0,
         pointer_width_bits: 64,
@@ -2357,6 +2421,7 @@ fn profile_v2_ill_typed_tuple_and_call_fault_unsupported_before_uninit_ub() {
                     },
                     Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
                 ],
+                ..Body::default()
             },
             Body {
                 arg_count: 1,
@@ -2376,15 +2441,17 @@ fn profile_v2_ill_typed_tuple_and_call_fault_unsupported_before_uninit_ub() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
         ],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
     };
-    match eval_body_with_config(&bad_call, 0, &[], 100, &cfg).outcome {
-        Outcome::Fault(f) => assert_eq!(f.kind, FaultKind::Unsupported, "{f:?}"),
-        other => panic!("expected Unsupported fault, got {other:?}"),
-    }
+    let uninit = eval_body_with_config(&bad_call, 0, &[], 100, &cfg);
+    assert_fault(&uninit, FaultKind::Undefined);
+    bad_call.bodies[0].arg_count = 1;
+    let ill_typed = eval_body_with_config(&bad_call, 0, &[Val::Bool(true)], 100, &cfg);
+    assert_fault(&ill_typed, FaultKind::Unsupported);
 }
 
 #[test]
@@ -2486,6 +2553,7 @@ fn probe_body_validates_program_body_and_all_params_before_uninhabited_or_zero_c
         identity: "demo::never".into(),
         local_tys: vec![Ty::Unit, Ty::Never],
         blocks: vec![ret_block.clone()],
+        ..Body::default()
     };
     let prog_32 = Program {
         scope: Scope::Crate,
@@ -2526,6 +2594,7 @@ fn probe_body_validates_program_body_and_all_params_before_uninhabited_or_zero_c
         identity: "demo::bad_local".into(),
         local_tys: vec![Ty::Unit, u32_ty.clone(), unsupported_ty.clone()],
         blocks: vec![ret_block.clone()],
+        ..Body::default()
     };
     let prog_bad_local = Program {
         pointer_width_bits: 64,
@@ -2548,6 +2617,7 @@ fn probe_body_validates_program_body_and_all_params_before_uninhabited_or_zero_c
         identity: "demo::tuple_never_ptr".into(),
         local_tys: vec![Ty::Unit, Ty::Tuple { fields: vec![Ty::Never, raw_ptr_ty] }],
         blocks: vec![ret_block.clone()],
+        ..Body::default()
     };
     let prog_tuple = Program {
         pointer_width_bits: 64,
@@ -2572,6 +2642,7 @@ fn probe_body_validates_program_body_and_all_params_before_uninhabited_or_zero_c
         identity: "demo::tuple_never_unsup".into(),
         local_tys: vec![Ty::Unit, Ty::Tuple { fields: vec![Ty::Never, unsupported_ty] }],
         blocks: vec![ret_block],
+        ..Body::default()
     };
     let prog_unsup = Program {
         pointer_width_bits: 64,
@@ -2623,6 +2694,7 @@ fn profile_v2_deref_cast_and_discriminant_dst_ty_validation() {
             terminator: Terminator::Ret,
             cleanup: false,
         }],
+        ..Body::default()
     };
     // 2. Unprojected `_0 = Discriminant(_1)` with `_0: u32` and `_1: Enum(u8)`
     //    fails static `discriminant_types_valid` at `initStateV2`
@@ -2642,6 +2714,7 @@ fn profile_v2_deref_cast_and_discriminant_dst_ty_validation() {
             terminator: Terminator::Ret,
             cleanup: false,
         }],
+        ..Body::default()
     };
     // 3. `*_1 = Discriminant(_2)` with `_1: &mut u32` and initialized enum `_2`
     //    reaches `write_place_dest_v2` and faults `Unsupported` (`u8 != u32`),
@@ -2662,6 +2735,7 @@ fn profile_v2_deref_cast_and_discriminant_dst_ty_validation() {
             terminator: Terminator::Ret,
             cleanup: false,
         }],
+        ..Body::default()
     };
     let deref_discr_uninit_body = Body {
         arg_count: 1,
@@ -2680,9 +2754,10 @@ fn profile_v2_deref_cast_and_discriminant_dst_ty_validation() {
             terminator: Terminator::Ret,
             cleanup: false,
         }],
+        ..Body::default()
     };
-    // 4. `(_0.0) = ...` (`ProjectionElem::Field` destination) is rejected
-    //    fail-closed by `place_static_ty_v2` (`Unsupported`).
+    // 4. `(_0.0) = ...` on an uninitialized immediate `_0` is `Unsupported`:
+    //    `writePlaceV2` updates a field only inside a whole value.
     let field_dest_body = Body {
         arg_count: 0,
         is_unsafe: false,
@@ -2701,6 +2776,7 @@ fn profile_v2_deref_cast_and_discriminant_dst_ty_validation() {
             terminator: Terminator::Ret,
             cleanup: false,
         }],
+        ..Body::default()
     };
 
     let prog = Program {
@@ -2774,7 +2850,7 @@ fn profile_v2_deref_cast_and_discriminant_dst_ty_validation() {
     expect_fault_reason(
         &eval_body_with_config(&prog, 4, &[], 32, &cfg),
         FaultKind::Unsupported,
-        "assignment destination place has no Profile v2 static type",
+        "projected write to an uninitialized or partially moved local",
     );
 }
 
@@ -2797,6 +2873,7 @@ fn validate_rejects_empty_bodies_oob_entry_empty_identity_and_invalid_skipped_un
         identity: "demo::valid_unsafe".into(),
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
+        ..Body::default()
     };
     let oob_entry_prog =
         Program { entry_def_id: 1, ..single_unit_program(vec![valid_unsafe.clone()]) };
@@ -2851,6 +2928,7 @@ fn validate_rejects_empty_bodies_oob_entry_empty_identity_and_invalid_skipped_un
         identity: "rust-path-v1::demo::dup".into(),
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
+        ..Body::default()
     };
     let dup_b = dup_a.clone();
     let dup_prog = single_unit_program(vec![dup_a, dup_b]);
@@ -2926,6 +3004,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -2993,6 +3072,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             Body {
                 arg_count: 1,
@@ -3018,6 +3098,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             Body {
                 arg_count: 1,
@@ -3039,6 +3120,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             Body {
                 arg_count: 1,
@@ -3059,6 +3141,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
         ],
         panic: PanicStrategy::Unwind,
@@ -3218,6 +3301,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
                     cleanup: false,
                 },
             ],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -3344,6 +3428,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
                         cleanup: false,
                     },
                 ],
+                ..Body::default()
             },
             // Body 1: `IntToPtr` + `*const -> *mut` refusal (`Unsupported`).
             Body {
@@ -3376,6 +3461,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             // Body 2: `PtrAdd(0)` on raw ptr (for zero-offset-dead contrast).
             Body {
@@ -3407,6 +3493,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
                     },
                     Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
                 ],
+                ..Body::default()
             },
         ],
         panic: PanicStrategy::Unwind,
@@ -3520,6 +3607,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             // Body 1: returns `(&mut *r, &mut *r)` ->
             // `Undefined(OverlappingMutRefsReturned)`.
@@ -3566,6 +3654,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             // Body 2: mixes `Ty::Ref` and `Ty::RawPtr` -> fails
             // `bodyMixesRefsAndRawPtrsV2`.
@@ -3580,6 +3669,7 @@ fn profile_v2_pointers_slices_retag_refs_casts_offset_and_core_calls() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
         ],
         panic: PanicStrategy::Unwind,
@@ -3836,6 +3926,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             }],
             panic: PanicStrategy::Unwind,
             has_local_panic_handler: true,
@@ -3904,6 +3995,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                         terminator: Terminator::Ret,
                         cleanup: false,
                     }],
+                    ..Body::default()
                 },
                 Body {
                     arg_count: 0,
@@ -3916,6 +4008,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                         terminator: Terminator::Ret,
                         cleanup: false,
                     }],
+                    ..Body::default()
                 },
             ],
             panic: PanicStrategy::Unwind,
@@ -3991,6 +4084,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             Body {
                 arg_count: 0,
@@ -4016,6 +4110,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
         ],
         panic: PanicStrategy::Unwind,
@@ -4075,6 +4170,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -4159,6 +4255,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             // Body 1: `_3 = Move(_1); _2 = &raw const _1; _0 = Copy(*_2)`
             Body {
@@ -4202,6 +4299,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             // Body 2: never-initialized `_1`, `_2 = &raw const _1; _0 = *_2`
             Body {
@@ -4238,6 +4336,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             // Body 3: `_2 = &raw mut _1; _3 = Move(_1); *_2 = 77; _0 = *_2`
             Body {
@@ -4291,6 +4390,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             // Body 4: move `_1: u32`, overwrite low 2 bytes via `*mut u16`,
             // then read `u32` (`*_2`) -> remaining high 2 bytes are still
@@ -4355,6 +4455,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             // Body 5: never-init `_1: u32`, write low 2 bytes via `*mut u16`,
             // then read `u32` (`*_2`) -> high 2 bytes were never initialized
@@ -4412,6 +4513,7 @@ fn move_on_never_init_and_indirect_move_ret_field_classification() {
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
         ],
         panic: PanicStrategy::Unwind,
@@ -4494,6 +4596,7 @@ fn caller_memory_u64_max_rejected_and_stack_alloc_id_overflow_fails_closed() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -4613,6 +4716,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             // Body 1: synthetic `&mut *shared_ref`.
             Body {
@@ -4633,6 +4737,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             // Body 2: synthetic `&raw mut *const_ptr`.
             Body {
@@ -4653,6 +4758,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
             // Body 3: synthetic `SliceGetUncheckedRangeTo` producing
             // `&mut [u8]` from `&[u8]`.
@@ -4679,6 +4785,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
                     },
                     Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
                 ],
+                ..Body::default()
             },
             // Body 4: `PtrMetadata` on a `&u32` whose target was freed mid-body
             // (conservative `refValidInMem` re-check -> `ModelOnlyUnreplayed`).
@@ -4723,6 +4830,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
                     terminator: Terminator::Ret,
                     cleanup: false,
                 }],
+                ..Body::default()
             },
         ],
         panic: PanicStrategy::Unwind,
@@ -4789,9 +4897,9 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
         other => panic!("body 4: expected ModelOnlyUnreplayed, got {other:?}"),
     }
 
-    // 4. Schema-5 `AggregateTuple { fields: [] }` into `Ty::Unit` fails closed
-    //    `Unsupported` (matching `Step/RvaluesV2.lean#evalRvalueV2`), and
-    //    Profile v2 fails closed on `TargetEndian::Big`.
+    // 4. Schema-5 `AggregateTuple { fields: [] }` into `Ty::Unit` gives `()`
+    //    (matching `Step/RvaluesV2.lean#evalRvalueV2`), and Profile v2 fails
+    //    closed on `TargetEndian::Big`.
     let agg_unit_prog = Program {
         scope: Scope::Crate,
         entry_def_id: 0,
@@ -4813,14 +4921,12 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
     };
-    assert_fault(
-        &eval_body_with_config(&agg_unit_prog, 0, &[], 16, &v2_cfg),
-        FaultKind::Unsupported,
-    );
+    assert_returned(&eval_body_with_config(&agg_unit_prog, 0, &[], 16, &v2_cfg), Val::Unit);
 
     assert_eq!(
         EvalConfig::for_program(&agg_unit_prog, Some(TargetEndian::Big)).unwrap_err().kind,
@@ -4949,19 +5055,33 @@ fn real_capture_schema5_rvalue_drift_fixture_parses_and_evaluates() {
         assert_returned(&trace, Val::Scalar(ScalarVal::new(IntWidth::I32, true, expected)));
     }
 
-    // The other bodies have array or array-reference locals, which are
-    // outside the Profile v2 local fragment, so they fail closed at entry
-    // validation before any step runs; the new shapes in them are never
-    // evaluated here. `unmodeled_schema5_shapes_fail_closed_during_evaluation`
-    // reaches each new arm directly.
-    for (body_id, body) in bodies.iter().enumerate().skip(1) {
-        let err = validate_body_entry(body, &cfg).unwrap_err();
-        assert_eq!(err.kind, FaultKind::Unsupported, "body {body_id}");
-        assert_eq!(err.reason, "body contains unsupported local variable type", "body {body_id}");
+    // So do the array bodies.
+    let bytes = |bs: &[u8]| Val::Array(bs.iter().map(|&b| Val::u8(b)).collect());
+    let run = |body_id, args: &[Val]| eval_body_with_config(program, body_id, args, 64, &cfg);
+    assert_returned(&run(1, &[Val::u8(5), Val::u8(6)]), bytes(&[5, 6]));
+    assert_returned(&run(2, &[Val::u8(7)]), bytes(&[7; 4]));
+    assert_returned(&run(3, &[bytes(&[9, 8, 7, 6])]), Val::u8(9));
+    assert_returned(&run(5, &[Val::u32(0x0403_0201)]), bytes(&[1, 2, 3, 4]));
+    let caller_mem = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: 1,
+            align_log2: 0,
+            mutability: Mutability::Shared,
+            bytes: vec![AllocByte::Init { byte: 3, prov: None }; 4],
+            live: true,
+        }],
+    };
+    let ptr = PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize };
+    let trace = eval_body_with_caller_mem(program, 4, &[Val::Ptr(ptr)], caller_mem, 64, &cfg);
+    assert_returned(&trace, Val::SlicePtr { ptr, len: 4 });
+
+    // `[T; N] == [T; N]` is unmodeled, and a returned `&'static [u8]` has no
+    // address in the caller's memory. Both are unsupported after entry.
+    for (body_id, args) in [(6, vec![bytes(&[1, 2]), bytes(&[1, 2])]), (7, Vec::new())] {
+        let trace = run(body_id, &args);
+        assert_ne!(trace.steps_executed, 0, "body {body_id}");
+        assert_fault(&trace, FaultKind::Unsupported);
     }
-    let trace = eval_body_with_config(program, 2, &[Val::u8(7)], 64, &cfg);
-    assert_eq!(trace.steps_executed, 0);
-    assert_fault(&trace, FaultKind::Unsupported);
 }
 
 /// One-block body `fn(u8) -> ret_ty` (local 1 is the `u8` argument) running
@@ -4982,21 +5102,24 @@ fn unmodeled_shape_program(
             Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
         ],
         identity: "test::entry".into(),
+        ..Body::default()
     }]);
     program.mir_profile_version = profile;
     program
 }
 
 #[test]
-fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
+fn ill_typed_schema5_shapes_fail_closed_during_evaluation() {
     // Every local is in the Profile v2 local fragment (and, except for the
     // `RodataRef` case's `&[u8]`, the v1 fragment), so entry validation
     // passes and each fault below comes from evaluating the shape, not from
     // `validate_body_entry`.
     const ENTRY_REASON: &str = "body contains unsupported local variable type";
-    const V2_RVALUE: &str = "unmodeled Profile v2 MIR rvalue";
     const V1_RVALUE: &str = "unmodeled Profile v1 MIR rvalue";
-    const PROJECTION: &str = "unsupported place projection element";
+    const PROJECTION: &str = "index projection of a non-array value";
+    const VALUE_CALL: &str = "core call signature is outside the Profile v2 model";
+    const SLICE_CALL: &str = "core slice call signature is outside the Profile v2 model";
+    const VECTOR_CALL: &str = "vector core call signature is outside the Profile v2 model";
     const CORE_CALL: &str = "invalid CoreCallOp arguments or signature";
     const CONST_LIT: &str = "unsupported constant type/literal combination";
     const V1_PROJECTION: &str = "projected operand unsupported in Profile v1";
@@ -5066,19 +5189,19 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
                     ty: u8_slice_ref.clone(),
                 },
             ),
-            V2_RVALUE,
+            "Unsize destination type mismatch",
             Some(V1_RVALUE),
         ),
         (
             "Rvalue::AggregateArray",
             assign(Ty::Unit, Rvalue::AggregateArray { elem_ty: U8_TY, elems: vec![arg()] }),
-            V2_RVALUE,
+            "AggregateArray requires an array destination",
             Some(V1_RVALUE),
         ),
         (
             "Rvalue::Repeat",
             assign(Ty::Unit, Rvalue::Repeat { operand: arg(), elem_ty: U8_TY, count: 4 }),
-            V2_RVALUE,
+            "Repeat requires an array destination",
             Some(V1_RVALUE),
         ),
         (
@@ -5086,7 +5209,7 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
             core_call(CoreCallOp::IntToLeBytes {
                 int_ty: IntTy { width: IntWidth::I8, signed: false },
             }),
-            CORE_CALL,
+            VALUE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5094,7 +5217,7 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
             core_call(CoreCallOp::IntToBeBytes {
                 int_ty: IntTy { width: IntWidth::I8, signed: false },
             }),
-            CORE_CALL,
+            VALUE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5102,7 +5225,7 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
             core_call(CoreCallOp::IntFromBeBytes {
                 int_ty: IntTy { width: IntWidth::I8, signed: false },
             }),
-            CORE_CALL,
+            VALUE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5110,7 +5233,7 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
             core_call(CoreCallOp::IntToNeBytes {
                 int_ty: IntTy { width: IntWidth::I8, signed: false },
             }),
-            CORE_CALL,
+            VALUE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5118,7 +5241,7 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
             core_call(CoreCallOp::IntFromNeBytes {
                 int_ty: IntTy { width: IntWidth::I8, signed: false },
             }),
-            CORE_CALL,
+            VALUE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5127,7 +5250,7 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
                 src: IntTy { width: IntWidth::I8, signed: false },
                 dst: IntTy { width: IntWidth::I16, signed: false },
             }),
-            CORE_CALL,
+            VALUE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5136,74 +5259,89 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
                 src: IntTy { width: IntWidth::I16, signed: false },
                 dst: IntTy { width: IntWidth::I8, signed: false },
             }),
-            CORE_CALL,
+            VALUE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
             "CoreCallOp::ResultUnwrap",
             core_call(CoreCallOp::ResultUnwrap { ok_ty: U8_TY, err_ty: U8_TY }),
-            CORE_CALL,
+            VALUE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
             "CoreCallOp::SliceFirstChunk",
             core_call(CoreCallOp::SliceFirstChunk { elem: U8_TY, len: 8 }),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
             "CoreCallOp::SliceLastChunk",
             core_call(CoreCallOp::SliceLastChunk { elem: U8_TY, len: 8 }),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
             "CoreCallOp::SliceAsChunks",
             core_call(CoreCallOp::SliceAsChunks { elem: U8_TY, len: 8 }),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
             "CoreCallOp::SliceAsChunksMut",
             core_call(CoreCallOp::SliceAsChunksMut { elem: U8_TY, len: 8 }),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
-        ("CoreCallOp::SliceIter", core_call(CoreCallOp::SliceIter), CORE_CALL, Some(V1_TERMINATOR)),
+        (
+            "CoreCallOp::SliceIter",
+            core_call(CoreCallOp::SliceIter),
+            SLICE_CALL,
+            Some(V1_TERMINATOR),
+        ),
         (
             "CoreCallOp::SliceIntoIter",
             core_call(CoreCallOp::SliceIntoIter),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
             "CoreCallOp::SliceEnumerate",
             core_call(CoreCallOp::SliceEnumerate),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
-        ("CoreCallOp::SliceZip", core_call(CoreCallOp::SliceZip), CORE_CALL, Some(V1_TERMINATOR)),
+        ("CoreCallOp::SliceZip", core_call(CoreCallOp::SliceZip), SLICE_CALL, Some(V1_TERMINATOR)),
         (
             "CoreCallOp::SliceChunksExact",
             core_call(CoreCallOp::SliceChunksExact),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
-        ("CoreCallOp::SliceNext", core_call(CoreCallOp::SliceNext), CORE_CALL, Some(V1_TERMINATOR)),
+        (
+            "CoreCallOp::SliceNext",
+            core_call(CoreCallOp::SliceNext),
+            SLICE_CALL,
+            Some(V1_TERMINATOR),
+        ),
         (
             "CoreCallOp::RangeInclusiveNew",
             core_call(CoreCallOp::RangeInclusiveNew),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
-        ("CoreCallOp::RangeRev", core_call(CoreCallOp::RangeRev), CORE_CALL, Some(V1_TERMINATOR)),
+        ("CoreCallOp::RangeRev", core_call(CoreCallOp::RangeRev), SLICE_CALL, Some(V1_TERMINATOR)),
         (
             "CoreCallOp::RangeIntoIter",
             core_call(CoreCallOp::RangeIntoIter),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
-        ("CoreCallOp::RangeNext", core_call(CoreCallOp::RangeNext), CORE_CALL, Some(V1_TERMINATOR)),
+        (
+            "CoreCallOp::RangeNext",
+            core_call(CoreCallOp::RangeNext),
+            SLICE_CALL,
+            Some(V1_TERMINATOR),
+        ),
         (
             "CoreCallOp::X86Detect",
             core_call(CoreCallOp::X86Detect { avx512f: false }),
@@ -5213,43 +5351,43 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
         (
             "CoreCallOp::X86MulEpu32",
             core_call(CoreCallOp::X86MulEpu32 { ty: U8_TY }),
-            CORE_CALL,
+            VECTOR_CALL,
             Some(V1_TERMINATOR),
         ),
         (
             "CoreCallOp::X86Set1Epi32",
             core_call(CoreCallOp::X86Set1Epi32 { ty: U8_TY }),
-            CORE_CALL,
+            VECTOR_CALL,
             Some(V1_TERMINATOR),
         ),
         (
             "CoreCallOp::X86SetEpi64",
             core_call(CoreCallOp::X86SetEpi64 { ty: U8_TY }),
-            CORE_CALL,
+            VECTOR_CALL,
             Some(V1_TERMINATOR),
         ),
         (
             "CoreCallOp::X86SrliEpi64",
             core_call(CoreCallOp::X86SrliEpi64 { ty: U8_TY, imm: 1 }),
-            CORE_CALL,
+            VECTOR_CALL,
             Some(V1_TERMINATOR),
         ),
         (
             "CoreCallOp::X86SlliEpi64",
             core_call(CoreCallOp::X86SlliEpi64 { ty: U8_TY, imm: 1 }),
-            CORE_CALL,
+            VECTOR_CALL,
             Some(V1_TERMINATOR),
         ),
         (
             "CoreCallOp::X86ShuffleEpi32",
             core_call(CoreCallOp::X86ShuffleEpi32 { ty: U8_TY, imm: 1 }),
-            CORE_CALL,
+            VECTOR_CALL,
             Some(V1_TERMINATOR),
         ),
         (
             "CoreCallOp::SliceLast",
             core_call(CoreCallOp::SliceLast { elem: U8_TY }),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5261,7 +5399,7 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
         (
             "CoreCallOp::SliceCopyFromSlice",
             core_call(CoreCallOp::SliceCopyFromSlice { elem: U8_TY }),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5270,7 +5408,7 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
                 elem: U8_TY,
                 mutability: Mutability::Shared,
             }),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5282,7 +5420,7 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
         (
             "CoreCallOp::ArrayTryFromSlice",
             core_call(CoreCallOp::ArrayTryFromSlice { elem: U8_TY, len: 8 }),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5298,7 +5436,7 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
                 Ty::Array { elem: Box::new(U8_TY), len: 3 },
                 ConstLit::RodataBytes { bytes: rodata.clone() },
             ),
-            CONST_LIT,
+            "Use operand type disagrees with destination type",
             Some(CONST_LIT),
         ),
         (
@@ -5313,7 +5451,7 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
                     slice_len: Some(3),
                 },
             ),
-            CONST_LIT,
+            "returning a pointer into callee .rodata is unsupported",
             None,
         ),
     ];
@@ -5478,6 +5616,7 @@ fn entry_alloc_id_freshness_assign_overlap_ub_and_slice_elem_size_parity() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -5540,6 +5679,7 @@ fn entry_alloc_id_freshness_assign_overlap_ub_and_slice_elem_size_parity() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -5649,6 +5789,7 @@ fn entry_alloc_id_freshness_assign_overlap_ub_and_slice_elem_size_parity() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -5730,6 +5871,7 @@ fn profile_v2_fake_address_of_executes_metadata_only_and_rejects_misuse() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -5808,6 +5950,7 @@ fn profile_v2_fake_address_of_executes_metadata_only_and_rejects_misuse() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -5856,6 +5999,7 @@ fn profile_v2_fake_address_of_executes_metadata_only_and_rejects_misuse() {
                 },
                 Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
+            ..Body::default()
         }],
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
@@ -5909,6 +6053,7 @@ fn mk_panic_abort_prog(
                 },
                 cleanup: false,
             }],
+            ..Body::default()
         }],
     }
 }
@@ -6041,6 +6186,7 @@ fn str_ptr_metadata_and_serde_mirror_profile_v2() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
     };
     // `PtrMetadata` on `&str` is the byte length.
@@ -6117,6 +6263,7 @@ fn str_rodata_escape_spans_codec_and_caller_args_mirror_profile_v2() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
     };
 
@@ -6159,6 +6306,7 @@ fn str_rodata_escape_spans_codec_and_caller_args_mirror_profile_v2() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         ..ret_prog(rodata_str(Vec::new()))
     };
@@ -6224,6 +6372,7 @@ fn str_rodata_escape_spans_codec_and_caller_args_mirror_profile_v2() {
                 },
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         ..ret_prog(rodata_str(Vec::new()))
     };
@@ -6321,6 +6470,7 @@ fn probe_generates_shared_str_parameters() {
                 identity: "test::str_param".into(),
                 local_tys: tys,
                 blocks: vec![block],
+                ..Body::default()
             }],
         };
 
@@ -6407,6 +6557,7 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
     };
 
@@ -6514,6 +6665,7 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
     };
     assert_returned(
@@ -6542,6 +6694,7 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
     };
     assert_fault(
@@ -6585,6 +6738,7 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
     };
     assert_fault(
@@ -6641,6 +6795,7 @@ fn raw_ptr_guards_slice_ptr_unaligned_and_copy_core_calls() {
                 },
                 Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
+            ..Body::default()
         }],
     };
 
@@ -6979,6 +7134,7 @@ fn raw_ptr_guards_slice_ptr_unaligned_and_copy_core_calls() {
                 },
                 Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
+            ..Body::default()
         }],
     };
     assert_fault(
@@ -7031,6 +7187,7 @@ fn raw_ptr_guards_slice_ptr_unaligned_and_copy_core_calls() {
                 },
                 Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
+            ..Body::default()
         }],
     };
     assert_fault(
@@ -7089,6 +7246,7 @@ fn raw_ptr_core_calls_track_move_deinit_bytes_and_ub_class() {
                 },
                 Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
+            ..Body::default()
         }],
     };
     let uninit_cm = CallerMemory {
@@ -7169,6 +7327,7 @@ fn raw_ptr_core_calls_track_move_deinit_bytes_and_ub_class() {
                 },
                 Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
+            ..Body::default()
         }],
     };
     let out_moved = eval_body_with_caller_mem(
@@ -7296,6 +7455,7 @@ fn raw_ptr_core_calls_track_move_deinit_bytes_and_ub_class() {
                 },
                 Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
+            ..Body::default()
         }],
     };
     let out_copy_moved = eval_body_with_caller_mem(
@@ -7434,6 +7594,7 @@ fn raw_ptr_core_calls_track_move_deinit_bytes_and_ub_class() {
                 },
                 Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
+            ..Body::default()
         }],
     };
     let out_cleared = eval_body_with_caller_mem(
@@ -7506,6 +7667,7 @@ fn ptr_read_unaligned_rejects_provenance_bearing_bytes_as_unsupported() {
                     },
                     Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
                 ],
+                ..Body::default()
             }],
         };
         let out =
@@ -7613,6 +7775,7 @@ fn uninhabited_zero_variant_never_validity_layout_and_ub_parity() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
     };
     let out = eval_body_with_config(&unused_never_local, 0, &[], 32, &cfg_v2);
@@ -7649,6 +7812,7 @@ fn uninhabited_zero_variant_never_validity_layout_and_ub_parity() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         ..unused_never_local.clone()
     };
@@ -7684,6 +7848,7 @@ fn uninhabited_zero_variant_never_validity_layout_and_ub_parity() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         ..unused_never_local.clone()
     };
@@ -7722,6 +7887,7 @@ fn uninhabited_zero_variant_never_validity_layout_and_ub_parity() {
                 terminator: Terminator::Unreachable,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         ..unused_never_local
     };
@@ -7930,16 +8096,9 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         (
             Ty::Ref {
                 mutability: Mutability::Shared,
-                pointee: Box::new(Ty::Slice { elem: Box::new(Ty::Bool) }),
+                pointee: Box::new(Ty::Option { elem: Box::new(Ty::Char) }),
             },
             dangling_ptr.clone(),
-        ),
-        (
-            Ty::Ref {
-                mutability: Mutability::Shared,
-                pointee: Box::new(Ty::Option { elem: Box::new(u8_ty.clone()) }),
-            },
-            dangling_ptr,
         ),
     ] {
         let err = memory::ref_valid_in_mem(
@@ -7951,6 +8110,21 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         )
         .unwrap_err();
         assert_eq!(err.kind, FaultKind::Unsupported, "{pt:?} {outer_val:?}: {err:?}");
+    }
+    // Admitted inner reference types are UB behind the same null pointer.
+    for elem in
+        [Ty::Slice { elem: Box::new(Ty::Bool) }, Ty::Option { elem: Box::new(u8_ty.clone()) }]
+    {
+        let pt = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(elem) };
+        let err = memory::ref_valid_in_mem(
+            &mem,
+            TargetEndian::Little,
+            Mutability::Shared,
+            &pt,
+            &dangling_ptr,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, FaultKind::Undefined, "{pt:?}: {err:?}");
     }
 
     // 3. End-to-end execution of intra-body `&&[u8]`
@@ -8021,6 +8195,7 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
     };
     let cm = CallerMemory {
@@ -8095,6 +8270,7 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         ..nested_slice_prog.clone()
     };
@@ -8124,6 +8300,7 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
                 terminator: Terminator::Ret,
                 cleanup: false,
             }],
+            ..Body::default()
         }],
         ..nested_slice_prog
     };

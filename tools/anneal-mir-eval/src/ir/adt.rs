@@ -35,10 +35,20 @@ pub struct StructTy {
     pub fields: Vec<Ty>,
 }
 
+/// Pointer-free union type matching `Trusted.MirAst.MirTy.union_`, whose fields
+/// all start at offset 0.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct UnionTy {
+    pub layout: StructLayout,
+    pub fields: Vec<Ty>,
+}
+
 /// Tag encoding of a payload enum matching `Trusted.MirAst.AdtTagEncoding`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AdtTagEncoding {
+    /// An enum with no variants, which has no values.
+    Empty,
     Single,
     Direct,
     Niche {

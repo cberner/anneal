@@ -65,10 +65,10 @@ fn body(name: &str, args: usize, locals: Vec<Ty>, blocks: Vec<Block>) -> Body {
     Body {
         arg_count: args,
         is_unsafe: false,
-        target_feature: None,
         local_tys: locals,
         blocks,
         identity: name.into(),
+        ..Body::default()
     }
 }
 
@@ -220,7 +220,7 @@ fn v1_ret_call_and_v2_step_frame_guards() {
     step_unsup(pv1, &ret_v1, &cfg_v1, "partially moved tuple in Profile v1 return");
     let mut two_v2 = MachineState::init(&ret_v2, 0, &[], &cfg_v2).expect("init v2");
     two_v2.frames.push(two_v2.frames[0].clone());
-    step_unsup(two_v2, &ret_v2, &cfg_v2, "Profile v2 requires single active frame");
+    step_unsup(two_v2, &ret_v2, &cfg_v2, "callee frame has no return continuation");
 
     let mut ind_ret = base_v1.clone();
     let mut cal_ind = ind_ret.frames[0].clone();
@@ -282,7 +282,7 @@ fn v2_terminator_return_assert_and_core_call_edges() {
     );
     assert!(matches!(ok_assert, Outcome::Returned(_)));
     let bad_assert = run_v2(vec![Ty::Unit], assert_blks(const_num(U32_TY, 1)), &[]);
-    unsup(bad_assert, "Assert condition must be bool");
+    unsup(bad_assert, "Assert condition is not `bool`");
 
     let checked_add = CoreCallOp::NumCheckedAdd(IntTy { width: IntWidth::I8, signed: false });
     let opt_u8 = Ty::Option { elem: Box::new(U8_TY) };
@@ -360,7 +360,9 @@ fn promote_local_to_memory_and_project_val_field_v2_edges() {
         vec![ret_blk(vec![pair_init(1, 1, 2), assign(0, bad_ref)])],
         &[],
     );
-    unsup(bad_ref_out, "unsupported Ref place projection in Profile v2");
+    // `(u32, u32)` has no layout in `layoutOfTyV2`, so its field has no
+    // address.
+    unsup(bad_ref_out, "address-taken local has no Profile v2 layout");
 
     let prom_body =
         body("test::p", 0, vec![raw_ty(U32_TY), U32_TY], vec![ret_blk(vec![addr_of(0, 1)])]);
@@ -391,9 +393,9 @@ fn promote_local_to_memory_and_project_val_field_v2_edges() {
 
     let bad_cidx = ProjectionElem::ConstantIndex { offset: 0, min_length: 1, from_end: false };
     for (proj, dst, needle) in [
-        (vec![fld(0, inner.clone()), bad_cidx], U8_TY, "unsupported nested projection element"),
-        (vec![fld(0, inner), fld(0, Ty::Bool)], Ty::Bool, "tuple field projection type mismatch"),
-        (vec![fld(1, U8_TY), fld(0, U8_TY)], U8_TY, "field projection on non-tuple/range value"),
+        (vec![fld(0, inner.clone()), bad_cidx], U8_TY, "index projection of a non-array value"),
+        (vec![fld(0, inner), fld(0, Ty::Bool)], Ty::Bool, "field projection type mismatch"),
+        (vec![fld(1, U8_TY), fld(0, U8_TY)], U8_TY, "field projection type mismatch"),
     ] {
         unsup(read_proj(proj, dst), needle);
     }

@@ -75,18 +75,23 @@ pub(super) fn unmodeled_option_shapes_fail_closed() {
     );
     assert_eq!(fault_kind(run(&nested, &[])), FaultKind::Unsupported);
 
-    let opt_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(opt(U8_TY)) };
+    // `Option<u8>` has a layout, so `&Option<u8>` reads through memory, while
+    // `&Option<char>` is refused at body-entry validation (`steps_executed` 0).
     let cfg = EvalConfig::profile_v2(TargetEndian::Little);
-    // `&Option<u8>` is rejected at body-entry validation (`steps_executed` 0)
-    // because `Option<T>` has no memory layout in this evaluator.
-    let bad_local_prog = v2_program(1, vec![Ty::Bool, opt_ref], vec![ret_block(Vec::new())]);
+    let deref = Operand::Copy { local: 1, projection: vec![ProjectionElem::Deref] };
+    let read = vec![assign(0, Rvalue::Use { operand: deref, with_retag: false })];
+    let opt_ref = |elem| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(opt(elem)) };
     let mut mem = caller_mem_with_bytes(2);
     mem.allocations[0].bytes[0] = AllocByte::Init { byte: 1, prov: None };
     mem.allocations[0].bytes[1] = AllocByte::Init { byte: 7, prov: None };
-    let ptr = Val::Ptr(PtrVal { alloc_id: Some(2), offset_bytes: 0, width: IntWidth::Isize });
-    let entry_trace = eval_body_with_caller_mem(&bad_local_prog, 0, &[ptr], mem, 256, &cfg);
-    assert_eq!(entry_trace.steps_executed, 0);
-    assert_eq!(fault_kind(entry_trace.outcome), FaultKind::Unsupported);
+    let ptr = [Val::Ptr(PtrVal { alloc_id: Some(2), offset_bytes: 0, width: IntWidth::Isize })];
+    let good = v2_program(1, vec![opt(U8_TY), opt_ref(U8_TY)], vec![ret_block(read)]);
+    let trace = eval_body_with_caller_mem(&good, 0, &ptr, mem.clone(), 256, &cfg);
+    assert_eq!(returned(trace.outcome), some(Val::u8(7)));
+    let bad = v2_program(1, vec![Ty::Unit, opt_ref(Ty::Char)], vec![ret_block(Vec::new())]);
+    let trace = eval_body_with_caller_mem(&bad, 0, &ptr, mem, 256, &cfg);
+    assert_eq!(trace.steps_executed, 0);
+    assert_eq!(fault_kind(trace.outcome), FaultKind::Unsupported);
 
     // With supported immediate `Option<u8>` locals, `OptionIsSome`,
     // `OptionIsNone`, and `OptionTake` reach `exec_core_call_op` and fail

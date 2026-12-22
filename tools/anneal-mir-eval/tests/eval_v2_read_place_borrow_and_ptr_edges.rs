@@ -69,10 +69,10 @@ fn body_of(arg_count: usize, local_tys: Vec<Ty>, statements: Vec<Statement>) -> 
     Body {
         arg_count,
         is_unsafe: false,
-        target_feature: None,
         local_tys,
         blocks: vec![block],
         identity: "entry".into(),
+        ..Body::default()
     }
 }
 fn prog_v2(body: Body) -> Program {
@@ -171,7 +171,7 @@ fn read_place_v2_deref_tuple_and_downcast_edges() {
     let one = [Val::u8(1)];
 
     let bad_frag = body_of(0, pair(&arr_ty, &arr_ty), vec![assign0(use_op(copy_proj(1, vec![])))]);
-    step_fault(&seed_u8, &one, &empty, (false, false), bad_frag, None, "outside Profile v2");
+    step_fault(&seed_u8, &one, &empty, (false, false), bad_frag, None, "disagrees with Profile v2");
 
     let mv0 = Statement::Assign {
         local: 2,
@@ -208,14 +208,14 @@ fn read_place_v2_deref_tuple_and_downcast_edges() {
 
     let chain_rv = use_op(copy_proj(1, vec![ProjectionElem::Deref, field(0, U8_TY)]));
     let r_ro = pair(&U8_TY, &ref_ty(SHARED, U8_TY));
-    unsup_rv(r_ro, &[ptr_val(Some(1), 0)], &ro_mem_u8(9), chain_rv, "chained projection");
+    unsup_rv(r_ro, &[ptr_val(Some(1), 0)], &ro_mem_u8(9), chain_rv, "unsupported field projection");
     let nest_rv = use_op(move_proj(1, vec![field(0, pair_ty.clone()), field(0, U8_TY)]));
     let nest_t = Ty::Tuple { fields: vec![pair_ty.clone()] };
     u_one(pair(&U8_TY, &nest_t), Val::Tuple(vec![pair_val.clone()]), nest_rv, "nested field move");
 
     let mv_f0 = use_op(move_proj(1, vec![field(0, U8_TY)]));
     live_ub(pair(&U8_TY, &pair_ty), mv_f0.clone(), UB_UNINIT_LOC, "field move from uninit");
-    u_one(pair(&U8_TY, &U8_TY), Val::u8(1), mv_f0.clone(), "requires immediate or partially");
+    u_one(pair(&U8_TY, &U8_TY), Val::u8(1), mv_f0.clone(), "unsupported field projection");
     let mv_oob = use_op(move_proj(1, vec![field(3, U8_TY)]));
     u_one(pair(&U8_TY, &pair_ty), pair_val.clone(), mv_oob, "index out of bounds");
     let mv2 = body_of(1, vec![U8_TY, pair_ty.clone(), U8_TY], vec![mv0, assign0(mv_f0)]);
@@ -225,11 +225,11 @@ fn read_place_v2_deref_tuple_and_downcast_edges() {
     u_one(pair(&U16_TY, &pair_ty), pair_val, mv_bad, "move type mismatch");
 
     let cp_f0 = use_op(copy_proj(1, vec![field(0, U8_TY)]));
-    live_ub(pair(&U8_TY, &pair_ty), cp_f0.clone(), UB_UNINIT_LOC, "field copy from uninit");
+    live_ub(pair(&U8_TY, &pair_ty), cp_f0.clone(), UB_UNINIT_LOC, "projected copy from uninit");
     let ovf_ty = Ty::OverflowPair(IntTy { width: IntWidth::I8, signed: false });
     let seed_ovf = body_of(0, pair(&U8_TY, &ovf_ty), Vec::new());
     let cp_ovf = body_of(0, pair(&U8_TY, &ovf_ty), vec![assign0(cp_f0.clone())]);
-    step_e(&seed_ovf, (true, false), cp_ovf, UB_UNINIT_MEM, "field copy from uninitialized");
+    step_e(&seed_ovf, (true, false), cp_ovf, UB_UNINIT_MEM, "reading uninitialized value");
     let seed_pair = body_of(0, pair(&U8_TY, &pair_ty), Vec::new());
     let cp_pair = body_of(0, pair(&U8_TY, &pair_ty), vec![assign0(cp_f0)]);
 
@@ -237,7 +237,11 @@ fn read_place_v2_deref_tuple_and_downcast_edges() {
     let oob_cp = use_op(copy_proj(1, vec![field(3, U8_TY)]));
     let bad_cp = use_op(copy_proj(1, vec![field(1, U16_TY)]));
     let sf_pair = |b, ub, sub| step_e(&seed_pair, (false, true), b, ub, sub);
-    sf_pair(body_of(0, pair(&U8_TY, &pair_ty), vec![assign0(nest_cp)]), None, "nested field copy");
+    sf_pair(
+        body_of(0, pair(&U8_TY, &pair_ty), vec![assign0(nest_cp)]),
+        None,
+        "projection of a partially moved tuple",
+    );
     sf_pair(body_of(0, pair(&U8_TY, &pair_ty), vec![assign0(oob_cp)]), None, "index out of bounds");
     sf_pair(cp_pair, UB_MOVED, "copying already-moved");
     sf_pair(body_of(0, pair(&U16_TY, &pair_ty), vec![assign0(bad_cp)]), None, "copy type mismatch");
@@ -246,10 +250,10 @@ fn read_place_v2_deref_tuple_and_downcast_edges() {
     let s5 = Val::OptionVal(Some(Box::new(Val::u8(5))));
     u_one(pair(&U8_TY, &opt_u8), s5, use_op(move_proj(1, dc_prj.clone())), "Move through Downcast");
     let dc_cp = use_op(copy_proj(1, dc_prj));
-    live_ub(pair(&U8_TY, &opt_u8), dc_cp.clone(), UB_UNINIT_LOC, "Downcast copy from uninit");
+    live_ub(pair(&U8_TY, &opt_u8), dc_cp.clone(), UB_UNINIT_LOC, "projected copy from uninit");
     let seed_opt = body_of(0, pair(&U8_TY, &opt_u8), Vec::new());
     let dc_b = body_of(0, pair(&U8_TY, &opt_u8), vec![assign0(dc_cp)]);
-    step_e(&seed_opt, (false, true), dc_b, None, "requires an immediate");
+    step_e(&seed_opt, (false, true), dc_b, None, "projection of a partially moved tuple");
 }
 
 #[test]
@@ -287,7 +291,7 @@ fn eval_ref_and_address_of_rvalue_v2_edges() {
     let mut_reb = ref_rv(MUT, 1, deref.clone());
     ub_rv(pair(&rm_u8, &r_u8), slice::from_ref(&p1), &ro, mut_reb, None, "mutable reborrow");
     u_ro(pair(&r_u16, &r_u8), ref_d.clone(), "reborrow destination");
-    u_ro(pair(&r_u8, &r_u8), ref_rv(SHARED, 1, bad_p.clone()), "unsupported Ref place");
+    u_ro(pair(&r_u8, &r_u8), ref_rv(SHARED, 1, bad_p.clone()), "unsupported field projection");
     live_ub(pair(&r_u8, &r_u8), ref_d.clone(), UB_UNINIT_LOC, "reborrowing uninit");
 
     let seed_ref = body_of(0, pair(&r_u8, &r_u8), Vec::new());
@@ -302,7 +306,7 @@ fn eval_ref_and_address_of_rvalue_v2_edges() {
     let mut_raw = addr_rv(MUT, 1, deref);
     ub_rv(pair(&pm_u8, &p_u8), slice::from_ref(&null_p), &empty, mut_raw, None, "mutable raw");
     u_np(pair(&p_u16, &p_u8), addr_d.clone(), "disagrees with raw pointer");
-    u_np(pair(&p_u8, &p_u8), addr_rv(SHARED, 1, bad_p), "unsupported AddressOf");
+    u_np(pair(&p_u8, &p_u8), addr_rv(SHARED, 1, bad_p), "part of a local that holds pointers");
     live_ub(pair(&p_u8, &p_u8), addr_d.clone(), UB_UNINIT_LOC, "AddressOf on uninitialized");
 
     let seed_ptr = body_of(0, pair(&p_u8, &p_u8), Vec::new());

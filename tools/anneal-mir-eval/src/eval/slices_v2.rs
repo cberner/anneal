@@ -1,0 +1,781 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! `core::slice` and range-iterator core calls of Profile v2, matching
+//! `execCoreContractOpOutcome` and its helpers in
+//! `Trusted.MirSemantics.CoreContracts`.
+//!
+//! A failed bounds check is a panic (`CoreCallValue::Panicked`), an invalid
+//! reference is `Undefined`, and a signature or element type outside the model
+//! is `Unsupported`, in that module's order.
+
+use alloc::{boxed::Box, vec, vec::Vec};
+
+use super::{CoreCallValue, MoveTracker, exec_ptr_copy_nonoverlapping, store_indirect_tracked};
+use crate::{
+    ir::{CoreCallOp, IntTy, IntWidth, Mutability, StructTy, Ty},
+    memory::{
+        ISIZE_MAX_BYTES, MemPlace, MemoryState, TargetEndian, decode_val, layout_of_ty,
+        load_indirect, ptr_add_in_mem, ref_access_spans, ref_access_spans_list, ref_valid_in_mem,
+        refs_valid_in_mem, spans_pairwise_disjoint,
+    },
+    value::{
+        FaultDetail, PtrVal, UbClass, Val, check_val, is_data_ty_v2, is_sized_no_ref_v2,
+        is_slice_iterator_state,
+    },
+};
+
+type OpResult = Result<CoreCallValue, FaultDetail>;
+
+fn signature_mismatch() -> FaultDetail {
+    FaultDetail::unsupported("core slice call signature is outside the Profile v2 model")
+}
+
+fn returned(val: Val) -> OpResult {
+    Ok(CoreCallValue::Returned(val))
+}
+
+fn some(val: Val) -> Val {
+    Val::OptionVal(Some(Box::new(val)))
+}
+
+/// `(mutability, element type)` of `&[T]` or `&mut [T]`.
+fn slice_ref(ty: &Ty) -> Option<(Mutability, &Ty)> {
+    let Ty::Ref { mutability, pointee } = ty else { return None };
+    let Ty::Slice { elem } = pointee.as_ref() else { return None };
+    Some((*mutability, elem))
+}
+
+/// A slice reference argument together with its element type.
+struct SliceArg<'a> {
+    mutability: Mutability,
+    elem: &'a Ty,
+    ptr: PtrVal,
+    len: u64,
+}
+
+fn slice_arg<'a>(arg: &'a (Ty, Val)) -> Option<SliceArg<'a>> {
+    let (mutability, elem) = slice_ref(&arg.0)?;
+    let Val::SlicePtr { ptr, len } = arg.1 else { return None };
+    Some(SliceArg { mutability, elem, ptr, len })
+}
+
+/// A slice argument, or an array reference argument read as a slice.
+fn slice_or_array_arg<'a>(arg: &'a (Ty, Val)) -> Option<SliceArg<'a>> {
+    if let (Ty::Ref { mutability, pointee }, Val::Ptr(ptr)) = (&arg.0, &arg.1)
+        && let Ty::Array { elem, len } = pointee.as_ref()
+    {
+        return Some(SliceArg { mutability: *mutability, elem, ptr: *ptr, len: *len });
+    }
+    slice_arg(arg)
+}
+
+fn shared_slice_arg<'a>(args: &'a [(Ty, Val)]) -> Option<SliceArg<'a>> {
+    let [arg] = args else { return None };
+    slice_arg(arg).filter(|s| s.mutability == Mutability::Shared)
+}
+
+fn elem_size(elem: &Ty) -> Result<u64, FaultDetail> {
+    layout_of_ty(elem, true)
+        .map(|lay| lay.size)
+        .ok_or_else(|| FaultDetail::unsupported("slice element has no Profile v2 layout"))
+}
+
+fn check_slice(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    mutability: Mutability,
+    elem: &Ty,
+    ptr: PtrVal,
+    len: u64,
+) -> Result<(), FaultDetail> {
+    let pointee = Ty::Slice { elem: Box::new(elem.clone()) };
+    ref_valid_in_mem(mem, endian, mutability, &pointee, &Val::SlicePtr { ptr, len })
+}
+
+/// Evaluate one of the slice and range-iterator operations.
+pub(super) fn exec_slice_op_v2(
+    mem: &mut MemoryState,
+    moved: &mut MoveTracker<'_>,
+    op: &CoreCallOp,
+    args: &[(Ty, Val)],
+    dst_ty: &Ty,
+    endian: TargetEndian,
+) -> OpResult {
+    match op {
+        CoreCallOp::SliceIndexRange { mutability, elem } => {
+            let [_, (Ty::Range { elem: idx }, Val::Range { start, end })] = args else {
+                return Err(signature_mismatch());
+            };
+            exec_subslice(mem, endian, *mutability, elem, args, dst_ty, idx, *start, Some(*end))
+        }
+        CoreCallOp::SliceIndexRangeFrom { mutability, elem } => {
+            let [_, (Ty::RangeFrom { elem: idx }, Val::RangeFrom(start))] = args else {
+                return Err(signature_mismatch());
+            };
+            exec_subslice(mem, endian, *mutability, elem, args, dst_ty, idx, *start, None)
+        }
+        CoreCallOp::SliceIndexRangeTo { mutability, elem } => {
+            let [_, (Ty::RangeTo { elem: idx }, Val::RangeTo(end))] = args else {
+                return Err(signature_mismatch());
+            };
+            exec_subslice(mem, endian, *mutability, elem, args, dst_ty, idx, 0, Some(*end))
+        }
+        CoreCallOp::SliceIsEmpty { elem } => {
+            let [arg] = args else { return Err(signature_mismatch()) };
+            let s = slice_arg(arg).ok_or_else(signature_mismatch)?;
+            if !elem.structural_eq(s.elem) || *dst_ty != Ty::Bool || !is_sized_no_ref_v2(elem) {
+                return Err(signature_mismatch());
+            }
+            check_slice(mem, endian, s.mutability, elem, s.ptr, s.len)?;
+            returned(Val::Bool(s.len == 0))
+        }
+        CoreCallOp::SliceLast { elem } => {
+            let s = shared_slice_arg(args).ok_or_else(signature_mismatch)?;
+            let dst_ok = matches!(dst_ty, Ty::Option { elem: r } if matches!(r.as_ref(),
+                Ty::Ref { mutability: Mutability::Shared, pointee } if pointee.structural_eq(elem)));
+            if !is_sized_no_ref_v2(elem) || !elem.structural_eq(s.elem) || !dst_ok {
+                return Err(signature_mismatch());
+            }
+            check_slice(mem, endian, Mutability::Shared, elem, s.ptr, s.len)?;
+            let Some(last) = s.len.checked_sub(1) else {
+                return returned(Val::OptionVal(None));
+            };
+            returned(some(Val::Ptr(ptr_add_in_mem(mem, elem_size(elem)?, s.ptr, last)?)))
+        }
+        CoreCallOp::SliceSplitAt { mutability, elem } => {
+            exec_split_at(mem, endian, *mutability, elem, args, dst_ty)
+        }
+        CoreCallOp::SliceFirstChunk { elem, len } => {
+            let s = chunk_ref_signature(elem, *len, args, dst_ty)?;
+            chunk_precheck(mem, endian, elem, *len, &s)?;
+            returned(Val::OptionVal((s.len >= *len).then(|| Box::new(Val::Ptr(s.ptr)))))
+        }
+        CoreCallOp::SliceLastChunk { elem, len } => {
+            let s = chunk_ref_signature(elem, *len, args, dst_ty)?;
+            let size = chunk_precheck(mem, endian, elem, *len, &s)?;
+            let Some(start) = s.len.checked_sub(*len) else {
+                return returned(Val::OptionVal(None));
+            };
+            returned(some(Val::Ptr(ptr_add_in_mem(mem, size, s.ptr, start)?)))
+        }
+        CoreCallOp::SliceAsChunks { elem, len } => {
+            let s = shared_slice_arg(args).ok_or_else(signature_mismatch)?;
+            exec_as_chunks(mem, endian, Mutability::Shared, elem, *len, &s, dst_ty)
+        }
+        CoreCallOp::SliceAsChunksMut { elem, len } => {
+            let [arg] = args else { return Err(signature_mismatch()) };
+            let s = slice_arg(arg)
+                .filter(|s| s.mutability == Mutability::Mut)
+                .ok_or_else(signature_mismatch)?;
+            if !matches!(dst_ty, Ty::Tuple { fields } if matches!(fields.as_slice(), [
+                Ty::Ref { mutability: Mutability::Mut, .. },
+                Ty::Ref { mutability: Mutability::Mut, .. },
+            ])) {
+                return Err(signature_mismatch());
+            }
+            check_slice(mem, endian, Mutability::Mut, s.elem, s.ptr, s.len)?;
+            exec_as_chunks(mem, endian, Mutability::Mut, elem, *len, &s, dst_ty)
+        }
+        CoreCallOp::ArrayTryFromSlice { elem, len } => {
+            exec_array_try_from_slice(mem, moved, endian, elem, *len, args, dst_ty)
+        }
+        CoreCallOp::SliceCopyFromSlice { elem } => {
+            let [dst, src] = args else { return Err(signature_mismatch()) };
+            let (Some(dst), Some(src)) = (slice_arg(dst), slice_arg(src)) else {
+                return Err(signature_mismatch());
+            };
+            if dst.mutability != Mutability::Mut
+                || src.mutability != Mutability::Shared
+                || *dst_ty != Ty::Unit
+                || !is_sized_no_ref_v2(elem)
+                || !dst.elem.structural_eq(elem)
+                || !src.elem.structural_eq(elem)
+            {
+                return Err(signature_mismatch());
+            }
+            check_slice(mem, endian, Mutability::Mut, elem, dst.ptr, dst.len)?;
+            check_slice(mem, endian, Mutability::Shared, elem, src.ptr, src.len)?;
+            if dst.len != src.len {
+                return Ok(CoreCallValue::Panicked("copy_from_slice length mismatch"));
+            }
+            exec_ptr_copy_nonoverlapping(mem, moved, elem, src.ptr, dst.ptr, dst.len)?;
+            returned(Val::Unit)
+        }
+        CoreCallOp::SliceAsPtr { elem } => {
+            exec_as_ptr(mem, endian, Mutability::Shared, elem, args, dst_ty)
+        }
+        CoreCallOp::SliceAsMutPtr { elem } => {
+            exec_as_ptr(mem, endian, Mutability::Mut, elem, args, dst_ty)
+        }
+        CoreCallOp::RangeInclusiveNew => match (args, dst_ty) {
+            ([(lo_ty, lo), (hi_ty, hi)], Ty::Struct(sty))
+                if lo_ty.is_usize() && hi_ty.is_usize() && is_range_inclusive_state(sty) =>
+            {
+                returned(Val::Tuple(vec![lo.clone(), hi.clone(), Val::Bool(false)]))
+            }
+            _ => Err(signature_mismatch()),
+        },
+        CoreCallOp::RangeRev => match (args, dst_ty) {
+            ([(ty, v)], Ty::Struct(sty))
+                if is_usize_range(ty)
+                    && matches!(sty.fields.as_slice(), [inner] if inner.structural_eq(ty)) =>
+            {
+                returned(Val::Tuple(vec![v.clone()]))
+            }
+            _ => Err(signature_mismatch()),
+        },
+        CoreCallOp::RangeIntoIter => match args {
+            [(ty, v)] if is_usize_range_iter(ty) && ty.structural_eq(dst_ty) => returned(v.clone()),
+            _ => Err(signature_mismatch()),
+        },
+        CoreCallOp::RangeNext => exec_range_next(mem, moved, endian, args, dst_ty),
+        CoreCallOp::SliceNext => exec_slice_next(mem, moved, endian, args, dst_ty),
+        CoreCallOp::SliceIter
+        | CoreCallOp::SliceIntoIter
+        | CoreCallOp::SliceEnumerate
+        | CoreCallOp::SliceZip
+        | CoreCallOp::SliceChunksExact => exec_make_iterator(mem, endian, op, args, dst_ty),
+        _ => Err(signature_mismatch()),
+    }
+}
+
+/// `s[start..end]` on a slice or array reference
+/// (`execSliceSubsliceOutcome`); `end` defaults to the length.
+#[allow(clippy::too_many_arguments)]
+fn exec_subslice(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    req_mut: Mutability,
+    elem: &Ty,
+    args: &[(Ty, Val)],
+    dst_ty: &Ty,
+    idx_ty: &Ty,
+    start: u64,
+    end: Option<u64>,
+) -> OpResult {
+    let s = slice_or_array_arg(&args[0]).ok_or_else(signature_mismatch)?;
+    let (out_mut, out_elem) = slice_ref(dst_ty).ok_or_else(signature_mismatch)?;
+    if !idx_ty.is_usize()
+        || !elem.structural_eq(s.elem)
+        || !elem.structural_eq(out_elem)
+        || req_mut != out_mut
+        || !is_sized_no_ref_v2(elem)
+    {
+        return Err(signature_mismatch());
+    }
+    if s.mutability == Mutability::Shared && req_mut == Mutability::Mut {
+        return Err(FaultDetail::undefined("mutable subslice of a shared slice"));
+    }
+    check_slice(mem, endian, s.mutability, elem, s.ptr, s.len)?;
+    let end = end.unwrap_or(s.len);
+    if start > end || end > s.len {
+        return Ok(CoreCallValue::Panicked("slice range index out of bounds"));
+    }
+    let ptr = ptr_add_in_mem(mem, elem_size(elem)?, s.ptr, start)?;
+    returned(Val::SlicePtr { ptr, len: end - start })
+}
+
+/// `execSliceSplitAtCall`, whose elements may also be integer arrays
+/// (`sliceSplitElemV2`).
+fn exec_split_at(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    req_mut: Mutability,
+    elem: &Ty,
+    args: &[(Ty, Val)],
+    dst_ty: &Ty,
+) -> OpResult {
+    let [arg, (mid_ty, Val::Scalar(mid))] = args else { return Err(signature_mismatch()) };
+    let s = slice_arg(arg).ok_or_else(signature_mismatch)?;
+    let half_ok = |ty: &Ty| {
+        slice_ref(ty).is_some_and(|(m, out_elem)| m == req_mut && out_elem.structural_eq(elem))
+    };
+    let dst_ok = matches!(dst_ty, Ty::Tuple { fields } if fields.len() == 2
+        && fields.iter().all(half_ok));
+    let elem_ok = is_sized_no_ref_v2(elem)
+        || matches!(elem, Ty::Array { elem, .. } if matches!(elem.as_ref(), Ty::Int(_)));
+    if !mid_ty.is_usize() || !dst_ok || !elem_ok || !elem.structural_eq(s.elem) {
+        return Err(signature_mismatch());
+    }
+    if s.mutability == Mutability::Shared && req_mut == Mutability::Mut {
+        return Err(FaultDetail::undefined("mutable split of a shared slice"));
+    }
+    check_slice(mem, endian, s.mutability, elem, s.ptr, s.len)?;
+    let mid = mid.truncated_bits() as u64;
+    let Some(rest_len) = s.len.checked_sub(mid) else {
+        return Ok(CoreCallValue::Panicked("split_at index out of bounds"));
+    };
+    let rest = ptr_add_in_mem(mem, elem_size(elem)?, s.ptr, mid)?;
+    returned(Val::Tuple(vec![
+        Val::SlicePtr { ptr: s.ptr, len: mid },
+        Val::SlicePtr { ptr: rest, len: rest_len },
+    ]))
+}
+
+/// `sliceChunkPrecheckV2`: the size of one element, once the slice and the
+/// chunk type are known to be valid.
+fn chunk_precheck(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    elem: &Ty,
+    chunk_len: u64,
+    s: &SliceArg<'_>,
+) -> Result<u64, FaultDetail> {
+    if !is_sized_no_ref_v2(elem) {
+        return Err(signature_mismatch());
+    }
+    let size = elem_size(elem)?;
+    if u128::from(size) * u128::from(chunk_len) >= u128::from(ISIZE_MAX_BYTES) {
+        return Err(FaultDetail::unsupported("slice chunk type is larger than isize::MAX"));
+    }
+    check_slice(mem, endian, Mutability::Shared, elem, s.ptr, s.len)?;
+    Ok(size)
+}
+
+/// Check `&[T] -> Option<&[T; N]>`.
+fn chunk_ref_signature<'a>(
+    elem: &Ty,
+    chunk_len: u64,
+    args: &'a [(Ty, Val)],
+    dst_ty: &Ty,
+) -> Result<SliceArg<'a>, FaultDetail> {
+    let s = shared_slice_arg(args).ok_or_else(signature_mismatch)?;
+    let dst_ok = matches!(dst_ty, Ty::Option { elem: r } if matches!(r.as_ref(),
+        Ty::Ref { mutability: Mutability::Shared, pointee }
+            if is_array_of(pointee, elem, chunk_len)));
+    if !elem.structural_eq(s.elem) || !dst_ok {
+        return Err(signature_mismatch());
+    }
+    Ok(s)
+}
+
+fn is_array_of(ty: &Ty, elem: &Ty, len: u64) -> bool {
+    matches!(ty, Ty::Array { elem: e, len: n } if *n == len && e.structural_eq(elem))
+}
+
+fn exec_as_chunks(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    mutability: Mutability,
+    elem: &Ty,
+    chunk_len: u64,
+    s: &SliceArg<'_>,
+    dst_ty: &Ty,
+) -> OpResult {
+    let dst_ok = matches!(dst_ty, Ty::Tuple { fields } if matches!(fields.as_slice(),
+        [chunks, rest]
+            if slice_ref(chunks).is_some_and(|(m, e)| {
+                m == mutability && is_array_of(e, elem, chunk_len)
+            }) && slice_ref(rest).is_some_and(|(m, e)| m == mutability && e.structural_eq(elem))));
+    if !elem.structural_eq(s.elem) || !dst_ok {
+        return Err(signature_mismatch());
+    }
+    let size = chunk_precheck(mem, endian, elem, chunk_len, s)?;
+    if chunk_len == 0 {
+        return Ok(CoreCallValue::Panicked("as_chunks chunk length is zero"));
+    }
+    let chunks = s.len / chunk_len;
+    let rounded = chunks * chunk_len;
+    let rest = ptr_add_in_mem(mem, size, s.ptr, rounded)?;
+    returned(Val::Tuple(vec![
+        Val::SlicePtr { ptr: s.ptr, len: chunks },
+        Val::SlicePtr { ptr: rest, len: s.len - rounded },
+    ]))
+}
+
+/// `<[T; N]>::try_from(&[T])` (`execSliceToArrayCall`'s `.arrayTryFromSlice`).
+fn exec_array_try_from_slice(
+    mem: &MemoryState,
+    moved: &MoveTracker<'_>,
+    endian: TargetEndian,
+    elem: &Ty,
+    len: u64,
+    args: &[(Ty, Val)],
+    dst_ty: &Ty,
+) -> OpResult {
+    let s = shared_slice_arg(args).ok_or_else(signature_mismatch)?;
+    let array_ty = Ty::Array { elem: Box::new(elem.clone()), len };
+    // `Result<[T; N], TryFromSliceError>`, where the error is `struct(())`.
+    let dst_ok = matches!(dst_ty, Ty::AdtEnum(aty) if matches!(aty.variants.as_slice(),
+        [Ty::Struct(ok), Ty::Struct(err)]
+            if matches!(ok.fields.as_slice(), [t] if is_array_of(t, elem, len))
+                && matches!(err.fields.as_slice(),
+                    [Ty::Struct(e)] if e.fields.as_slice() == [Ty::Unit])));
+    if !elem.structural_eq(s.elem) || !dst_ok || !is_data_ty_v2(&array_ty) {
+        return Err(signature_mismatch());
+    }
+    chunk_precheck(mem, endian, elem, len, &s)?;
+    if s.len != len {
+        let err = Val::Tuple(vec![Val::Tuple(vec![Val::Unit])]);
+        return returned(Val::AdtVal { variant: 1, payload: Box::new(err) });
+    }
+    let (loaded, class) = match s.ptr.alloc_id {
+        None => (decode_val(endian, &array_ty, &[], true)?, UbClass::UninitMemoryRead),
+        Some(alloc_id) => {
+            let place = MemPlace { alloc_id, offset: s.ptr.offset_bytes };
+            let size = layout_of_ty(&array_ty, true).map_or(0, |lay| lay.size);
+            (
+                load_indirect(mem, endian, &array_ty, place, true)?,
+                moved.as_view().uninit_deref(place, size),
+            )
+        }
+    };
+    let array = loaded.ok_or_else(|| {
+        FaultDetail::undefined_classified(class, "array conversion reads uninitialized bytes")
+    })?;
+    returned(Val::AdtVal { variant: 0, payload: Box::new(Val::Tuple(vec![array])) })
+}
+
+fn exec_as_ptr(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    mutability: Mutability,
+    elem: &Ty,
+    args: &[(Ty, Val)],
+    dst_ty: &Ty,
+) -> OpResult {
+    let [arg] = args else { return Err(signature_mismatch()) };
+    let s = slice_arg(arg).ok_or_else(signature_mismatch)?;
+    let dst_ok = matches!(dst_ty, Ty::RawPtr { mutability: m, pointee }
+        if *m == mutability && pointee.structural_eq(elem));
+    if s.mutability != mutability
+        || !elem.structural_eq(s.elem)
+        || !dst_ok
+        || !(is_sized_no_ref_v2(elem) || is_data_ty_v2(elem))
+        || s.ptr.width != IntWidth::Isize
+    {
+        return Err(signature_mismatch());
+    }
+    check_slice(mem, endian, mutability, elem, s.ptr, s.len)?;
+    returned(Val::Ptr(s.ptr))
+}
+
+/// Fields of `RangeInclusive<usize>`: start, end, and the exhausted flag.
+fn is_range_inclusive_state(sty: &StructTy) -> bool {
+    matches!(sty.fields.as_slice(), [lo, hi, Ty::Bool] if lo.is_usize() && hi.is_usize())
+}
+
+fn is_usize_range(ty: &Ty) -> bool {
+    match ty {
+        Ty::Range { elem } => elem.is_usize(),
+        Ty::Struct(sty) => is_range_inclusive_state(sty),
+        _ => false,
+    }
+}
+
+/// A range, or the `Rev` of one.
+fn is_usize_range_iter(ty: &Ty) -> bool {
+    is_usize_range(ty)
+        || matches!(ty, Ty::Struct(sty)
+            if matches!(sty.fields.as_slice(), [inner] if is_usize_range(inner)))
+}
+
+/// The iterator behind an `Iterator::next` receiver `&mut ty`
+/// (`execIteratorNext`): its place and value.
+fn load_receiver(
+    mem: &MemoryState,
+    moved: &MoveTracker<'_>,
+    endian: TargetEndian,
+    ty: &Ty,
+    ptr: &Val,
+) -> Result<(MemPlace, Val), FaultDetail> {
+    ref_valid_in_mem(mem, endian, Mutability::Mut, ty, ptr)?;
+    let (Some(lay), Val::Ptr(PtrVal { alloc_id: Some(alloc_id), offset_bytes, .. })) =
+        (layout_of_ty(ty, true), ptr)
+    else {
+        return Err(signature_mismatch());
+    };
+    let place = MemPlace { alloc_id: *alloc_id, offset: *offset_bytes };
+    let val = load_indirect(mem, endian, ty, place, true)?.ok_or_else(|| {
+        FaultDetail::undefined_classified(
+            moved.as_view().uninit_deref(place, lay.size),
+            "Iterator::next on an uninitialized iterator",
+        )
+    })?;
+    Ok((place, val))
+}
+
+fn exec_range_next(
+    mem: &mut MemoryState,
+    moved: &mut MoveTracker<'_>,
+    endian: TargetEndian,
+    args: &[(Ty, Val)],
+    dst_ty: &Ty,
+) -> OpResult {
+    let [(Ty::Ref { mutability: Mutability::Mut, pointee: ty }, ptr)] = args else {
+        return Err(signature_mismatch());
+    };
+    if !is_usize_range_iter(ty) || !matches!(dst_ty, Ty::Option { elem } if elem.is_usize()) {
+        return Err(signature_mismatch());
+    }
+    let (place, val) = load_receiver(mem, moved, endian, ty, ptr)?;
+    // `Rev` holds the range in its only field.
+    let (range_ty, range_off, range, reverse) = match (ty.as_ref(), &val) {
+        (Ty::Struct(sty), Val::Tuple(vs)) if sty.fields.len() == 1 && vs.len() == 1 => {
+            let off = sty.layout.field_offsets.first().copied().ok_or_else(signature_mismatch)?;
+            (&sty.fields[0], off as u64, &vs[0], true)
+        }
+        _ => (ty.as_ref(), 0, &val, false),
+    };
+    let (lo, hi, inclusive, exhausted, offsets) = match (range_ty, range) {
+        (Ty::Range { .. }, Val::Range { start, end }) => (*start, *end, false, false, [0, 8, 0]),
+        (Ty::Struct(sty), Val::Tuple(vs)) => {
+            match (vs.as_slice(), sty.layout.field_offsets.as_slice()) {
+                ([Val::Scalar(lo), Val::Scalar(hi), Val::Bool(done)], [a, b, flag]) => (
+                    lo.truncated_bits() as u64,
+                    hi.truncated_bits() as u64,
+                    true,
+                    *done,
+                    [*a as u64, *b as u64, *flag as u64],
+                ),
+                _ => return Err(signature_mismatch()),
+            }
+        }
+        _ => return Err(signature_mismatch()),
+    };
+    // `rangeIteratorStep`: the item, and the one field that `next` writes.
+    let (item, field, new) = if exhausted {
+        return returned(Val::OptionVal(None));
+    } else if lo < hi {
+        if reverse {
+            (if inclusive { hi } else { hi - 1 }, 1, Val::usize_val(hi - 1))
+        } else {
+            (lo, 0, Val::usize_val(lo + 1))
+        }
+    } else if inclusive && lo == hi {
+        (lo, 2, Val::Bool(true))
+    } else {
+        return returned(Val::OptionVal(None));
+    };
+    let field_ty = match field {
+        2 => Ty::Bool,
+        _ => Ty::Int(IntTy { width: IntWidth::Isize, signed: false }),
+    };
+    let field_place =
+        MemPlace { alloc_id: place.alloc_id, offset: place.offset + range_off + offsets[field] };
+    store_indirect_tracked(mem, moved, endian, &field_ty, field_place, &new, true)?;
+    returned(some(Val::usize_val(item)))
+}
+
+/// `sliceIteratorItem`: the type that `next` yields for each iterator state.
+fn slice_iterator_item(sty: &StructTy) -> Option<Ty> {
+    let elem_ref = |f: &Ty| {
+        let (mutability, elem) = slice_ref(f)?;
+        Some(Ty::Ref { mutability, pointee: Box::new(elem.clone()) })
+    };
+    let pair = |x: Ty, y: Ty| Ty::Tuple { fields: vec![x, y] };
+    match sty.fields.as_slice() {
+        [s] => elem_ref(s),
+        [s, n] if n.is_usize() => Some(pair(n.clone(), elem_ref(s)?)),
+        [s, t] => Some(pair(elem_ref(s)?, elem_ref(t)?)),
+        [s, w, Ty::Unit] if w.is_usize() => {
+            slice_ref(s).filter(|(m, _)| *m == Mutability::Shared).map(|_| s.clone())
+        }
+        [s, t, u] => Some(pair(pair(elem_ref(s)?, elem_ref(t)?), elem_ref(u)?)),
+        _ => None,
+    }
+}
+
+/// Split `width` elements off the front of a cursor (`sliceIteratorTake`):
+/// the pointer to them, and the remaining cursor. `None` means that the
+/// cursor holds fewer.
+fn take_front(
+    mem: &MemoryState,
+    cursor_ty: &Ty,
+    cursor: &Val,
+    width: u64,
+) -> Result<Option<(PtrVal, Val)>, FaultDetail> {
+    let (Some((_, elem)), Val::SlicePtr { ptr, len }) = (slice_ref(cursor_ty), cursor) else {
+        return Err(signature_mismatch());
+    };
+    let size = elem_size(elem)?;
+    if width == 0 || width > *len {
+        return Ok(None);
+    }
+    let tail = ptr_add_in_mem(mem, size, *ptr, width)?;
+    Ok(Some((*ptr, Val::SlicePtr { ptr: tail, len: len - width })))
+}
+
+fn exec_slice_next(
+    mem: &mut MemoryState,
+    moved: &mut MoveTracker<'_>,
+    endian: TargetEndian,
+    args: &[(Ty, Val)],
+    dst_ty: &Ty,
+) -> OpResult {
+    let [(recv_ty @ Ty::Ref { mutability: Mutability::Mut, pointee: ty }, ptr)] = args else {
+        return Err(signature_mismatch());
+    };
+    let Ty::Struct(sty) = ty.as_ref() else { return Err(signature_mismatch()) };
+    let item_ty = slice_iterator_item(sty).filter(|_| is_slice_iterator_state(ty));
+    let dst_ok = matches!((dst_ty, &item_ty), (Ty::Option { elem }, Some(item))
+        if elem.structural_eq(item));
+    if !dst_ok {
+        return Err(signature_mismatch());
+    }
+    let (place, val) = load_receiver(mem, moved, endian, ty, ptr)?;
+    refs_valid_in_mem(mem, endian, ty, &val)?;
+    let spans =
+        ref_access_spans_list(&[recv_ty.clone(), ty.as_ref().clone()], &[ptr.clone(), val.clone()]);
+    if !spans_pairwise_disjoint(&spans) {
+        return Err(FaultDetail::undefined(
+            "Iterator::next on a slice iterator whose references overlap",
+        ));
+    }
+    let Val::Tuple(vals) = &val else { return Err(signature_mismatch()) };
+    let mut next = vals.clone();
+    let item = match (sty.fields.as_slice(), vals.as_slice()) {
+        // `chunks_exact` yields a slice of `w` elements.
+        ([s_ty, w_ty, Ty::Unit], [s, Val::Scalar(w), Val::Unit]) if w_ty.is_usize() => {
+            let width = w.truncated_bits() as u64;
+            match take_front(mem, s_ty, s, width)? {
+                Some((head, tail)) => {
+                    next[0] = tail;
+                    Val::SlicePtr { ptr: head, len: width }
+                }
+                None => return returned(Val::OptionVal(None)),
+            }
+        }
+        (field_tys, _) => {
+            // One element of each cursor. All are read before any of them
+            // decides that the iterator is finished, as in Lean.
+            let mut heads: Vec<Option<Val>> = Vec::new();
+            for (i, (field_ty, field)) in field_tys.iter().zip(vals).enumerate() {
+                if field_ty.is_usize() {
+                    continue;
+                }
+                heads.push(match take_front(mem, field_ty, field, 1)? {
+                    Some((head, tail)) => {
+                        next[i] = tail;
+                        Some(Val::Ptr(head))
+                    }
+                    None => None,
+                });
+            }
+            let Some(heads) = heads.into_iter().collect::<Option<Vec<Val>>>() else {
+                return returned(Val::OptionVal(None));
+            };
+            let mut heads = heads.into_iter();
+            match (heads.next(), heads.next(), heads.next()) {
+                (Some(x), None, None) => match vals.as_slice() {
+                    [_] => x,
+                    [_, n @ Val::Scalar(count)] => {
+                        let count = count.truncated_bits() as u64;
+                        next[1] = Val::usize_val(count.checked_add(1).ok_or_else(|| {
+                            FaultDetail::unsupported("enumerate count exceeds usize")
+                        })?);
+                        Val::Tuple(vec![n.clone(), x])
+                    }
+                    _ => return Err(signature_mismatch()),
+                },
+                (Some(x), Some(y), None) => Val::Tuple(vec![x, y]),
+                (Some(x), Some(y), Some(z)) => Val::Tuple(vec![Val::Tuple(vec![x, y]), z]),
+                _ => return Err(signature_mismatch()),
+            }
+        }
+    };
+    store_indirect_tracked(mem, moved, endian, ty, place, &Val::Tuple(next), true)?;
+    returned(some(item))
+}
+
+/// `execSliceIterator`'s constructors and adaptors.
+fn exec_make_iterator(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    op: &CoreCallOp,
+    args: &[(Ty, Val)],
+    dst_ty: &Ty,
+) -> OpResult {
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    // The cursors of an iterator argument with exactly `n` fields.
+    let state = |(ty, val): &(Ty, Val), n: usize| match (ty, val) {
+        (Ty::Struct(sty), Val::Tuple(vs))
+            if sty.fields.len() == n && vs.len() == n && is_slice_iterator_state(ty) =>
+        {
+            Some((sty.fields.clone(), vs.clone()))
+        }
+        _ => None,
+    };
+    let (mut fields, mut vals): (Vec<Ty>, Vec<Val>);
+    match (op, args) {
+        (CoreCallOp::SliceIter, [(ty, s)]) => {
+            (fields, vals) = (vec![ty.clone()], vec![s.clone()]);
+        }
+        (CoreCallOp::SliceChunksExact, [(ty, s), (w_ty, w @ Val::Scalar(_))])
+            if w_ty.is_usize() =>
+        {
+            fields = vec![ty.clone(), usize_ty, Ty::Unit];
+            vals = vec![s.clone(), w.clone(), Val::Unit];
+        }
+        (CoreCallOp::SliceIntoIter, [(ty, val)]) => {
+            if !is_slice_iterator_state(ty) || !ty.structural_eq(dst_ty) {
+                return Err(signature_mismatch());
+            }
+            check_payload_valid(mem, endian, ty, val)?;
+            return returned(val.clone());
+        }
+        (CoreCallOp::SliceEnumerate, [iter]) => {
+            (fields, vals) = state(iter, 1).ok_or_else(signature_mismatch)?;
+            fields.push(usize_ty);
+            vals.push(Val::usize_val(0));
+        }
+        (CoreCallOp::SliceZip, [left, right]) => {
+            // `(iter, iter)` is also a two-cursor state, so the left side
+            // must not be an `enumerate` or `chunks_exact` state.
+            (fields, vals) =
+                state(left, 1).or_else(|| state(left, 2)).ok_or_else(signature_mismatch)?;
+            if !fields.iter().all(|f| slice_ref(f).is_some()) {
+                return Err(signature_mismatch());
+            }
+            match state(right, 1) {
+                Some((right_fields, right_vals)) => {
+                    fields.extend(right_fields);
+                    vals.extend(right_vals);
+                }
+                None if slice_ref(&right.0).is_some() => {
+                    fields.push(right.0.clone());
+                    vals.push(right.1.clone());
+                }
+                None => return Err(signature_mismatch()),
+            }
+        }
+        _ => return Err(signature_mismatch()),
+    }
+    // `makeSliceIterator`.
+    let dst_ok = matches!(dst_ty, Ty::Struct(sty) if sty.fields.len() == fields.len()
+        && sty.fields.iter().zip(&fields).all(|(a, b)| a.structural_eq(b)));
+    if !dst_ok || !is_slice_iterator_state(dst_ty) {
+        return Err(signature_mismatch());
+    }
+    let zero_width = matches!(op, CoreCallOp::SliceChunksExact)
+        && matches!(vals[1], Val::Scalar(w) if w.truncated_bits() == 0);
+    let val = Val::Tuple(vals);
+    if !check_val(&val, dst_ty, true) {
+        return Err(FaultDetail::undefined("slice iterator state disagrees with its type"));
+    }
+    check_payload_valid(mem, endian, dst_ty, &val)?;
+    if zero_width {
+        return Ok(CoreCallValue::Panicked("chunks_exact chunk size is zero"));
+    }
+    returned(val)
+}
+
+/// `tryPayloadValidV2`.
+fn check_payload_valid(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    ty: &Ty,
+    val: &Val,
+) -> Result<(), FaultDetail> {
+    refs_valid_in_mem(mem, endian, ty, val)?;
+    if !spans_pairwise_disjoint(&ref_access_spans(ty, val)) {
+        return Err(FaultDetail::undefined("slice iterator references overlap"));
+    }
+    Ok(())
+}

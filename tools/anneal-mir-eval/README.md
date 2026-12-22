@@ -24,58 +24,70 @@ CI ergonomics:
    on boundary and deterministic pseudorandom inputs before running full Lean
    theorem proving.
 2. **Concrete execution trace inspection**: Inspect step-by-step control flow,
-   arithmetic/overflow/shift/division UB faults, Profile v1 intra-crate and
-   pinned `core::num` calls, and Profile v2 pointer/reference/slice operations
-   without spawning a solver or Lean process.
+   arithmetic/overflow/shift/division UB faults, intra-crate and pinned
+   `core::num` calls, and Profile v2 pointer, reference, slice, iterator and
+   vector operations without spawning a solver or Lean process.
 3. **1:1 `Trusted.MirSemantics` alignment and witness classification**:
    - Profile v1 matches `Trusted.MirSemantics.{State,Step,Boundary}` including
      multi-frame intra-crate `Call` (refusing `unsafe fn` callees), pinned
      `SysrootCall`, and unchecked arithmetic.
-   - Profile v2 matches `Trusted.MirSemantics.{Layout,Memory,Bytes,Step}`
-     including `CallerMemory`, thin and wide slice pointers, `PtrMetadata`,
-     `BinOp::Offset`, `CastKind::{PtrToPtr,IntToPtr}`, `Rvalue::{UseRetag,Ref,
-     AddressOf,AggregateRangeTo,AggregateRangeFrom}`, `CoreCallOp`, `Assert`
-     (`MisalignedPtrDeref`/`NullPtrDeref` -> `Unsupported`; safe panicking
-     asserts (`BoundsCheck`, `DivByZero`, `RemByZero`, `Overflow(Div|Rem)`,
-     plus `Overflow(Add|Sub|Mul|Shl|Shr)` and `OverflowNeg` when
-     `overflow_checks` is enabled) match `evalAssertFailure` and end in
-     `Outcome::Aborted` under `-Cpanic=abort` without a crate-local
-     `#[panic_handler]` on a non-cleanup unwind action, and `Unsupported`
-     otherwise), chained `Deref` + `Index`/`ConstantIndex`/`Field` place
-     projections (reads, writes, `Ref`, `AddressOf`, and copy-hazard spans),
-     single-level `PartialTuple` moves, and allocation-checked zero-sized
-     memory reads/writes.
-   - Shared `&str` (`Ty::Str`) matches `refValidInMem`, `PtrMetadata`, and the
-     `&str` arm of `evalRodataRefConstV2`; initialized non-UTF-8 bytes fail
-     closed with `Unsupported`, checked with `core::str::from_utf8`. Diverging
-     `CoreCallOp::PanicAbort` (`core::panicking::{panic, panic_nounwind}`)
-     matches `validatePanicAbortArgs` and `evalCorePanicAbort`: it ends in
-     `Outcome::Aborted` under `-Cpanic=abort` without a crate-local
-     `#[panic_handler]` on a non-cleanup unwind action, and is `Unsupported`
-     otherwise.
-   - `Option<T>` locals (`T` one of `()`, `bool`, a reference, an integer,
-     or a raw pointer, per `isOptionPayloadSupportedV2`) match
-     `Rvalue::AggregateOption`, `Discriminant` (an `isize` variant index),
-     the `.downcast 1` then `.field 0` payload copy (`Undefined` on `None`),
-     and the `NumChecked{Add,Sub,Mul}` and `OptionUnwrap` core calls. On
-     `None`, `OptionUnwrap` checks destination liveness first (`Undefined` on
-     a dead destination) and otherwise matches `evalCorePanicAbort`
-     (`Outcome::Aborted` under `-Cpanic=abort` without a crate-local
-     `#[panic_handler]` on a non-cleanup unwind action; `Unsupported`
-     otherwise). `Option` values stay immediate: the evaluator gives them no
-     memory layout, so taking a reference to one, and
-     `OptionIsSome`/`OptionIsNone`/`OptionTake` through a reference, fail
-     closed with `Unsupported`.
-   - Captured constructs that the evaluator does not model yet (array
-     aggregates and repeats, `Range` values and `AggregateRange`, non-`Deref`
-     `Index`/`ConstantIndex` projections, `Unsize` casts, read-only data
-     constants other than `&str`, and the `IntToLeBytes`, `ArrayEq`,
-     `SliceIndexRange`, `SliceIndexRangeFrom`, `SliceIsEmpty`, `SliceSplitAt`,
-     `NumIsMultipleOf`, `NumSaturatingAdd`, `NumWrappingShl`,
-     `NumWrappingShr`, `NumLeadingZeros`, `NumOverflowing{Add,Sub}`,
-     `Cmp{Min,Max}`, `MemReplace`, `OptionIsSome`, `OptionIsNone`, and
-     `OptionTake` core calls) still parse, and evaluating them fails closed
-     with `Unsupported`.
+   - Profile v2 matches
+     `Trusted.MirSemantics.{Layout,Memory,Bytes,Step,CoreContracts}`:
+     - *Calls*: intra-crate `Call` with one frame per callee, pinned
+       `SysrootCall`, references passed to and returned from callees, and
+       unwinding through every caller. An escaping stack reference is
+       `Undefined`.
+     - *Panics*: a failing safe `Assert` (`BoundsCheck`, `DivByZero`,
+       `RemByZero`, `Overflow(Div|Rem)`, plus `Overflow(Add|Sub|Mul|Shl|Shr)`
+       and `OverflowNeg` when `overflow_checks` is enabled), a panicking core
+       call, and `CoreCallOp::PanicAbort` match `evalUnwindPanicV2`. They end
+       in `Unwound` under `-Cpanic=unwind` and in `Outcome::Aborted` under
+       `-Cpanic=abort`. A crate-local `#[panic_handler]` makes them
+       `Unsupported`, as are the `MisalignedPtrDeref` and `NullPtrDeref`
+       asserts.
+     - *Data*: `CallerMemory`, references, thin and wide raw pointers, `&str`,
+       arrays, structs, payload enums, `Option<T>`, `Range*`, integer vectors,
+       and read-only data constants. Initialized non-UTF-8 bytes behind a
+       `&str` fail closed with `Unsupported`. Reading the payload of an
+       inactive variant is `Undefined`.
+     - *Places*: chained `Deref`, `Index`, `ConstantIndex`, `Subslice` and
+       `Field` projections (reads, writes, `Ref`, `AddressOf`, and copy-hazard
+       spans), partial moves, and allocation-checked zero-sized memory reads
+       and writes. `Downcast` projections are read and borrowed. As in Lean,
+       these are `Unsupported`: a write through a `Downcast`, a `&mut` through
+       which a store could change the variant, and a `&raw mut` into a variant
+       of anything but an `Option`.
+     - *Core calls*: subslicing, `first_chunk`, `last_chunk`, `as_chunks`,
+       `split_at`, `copy_from_slice`, slice iterators with `zip`, `enumerate`
+       and `chunks_exact`, `usize` ranges with `rev`, integer byte
+       conversions, `From` and `TryFrom`, `Option::unwrap` and
+       `Result::unwrap`, checked arithmetic, pointer arithmetic, casts,
+       unaligned accesses and copies.
+     - *x86-64*: lane-wise vector `+`, `-`, `*`, `&`, `|` and `^`, and the AVX2
+       and AVX-512F intrinsics of the capture schema, computed lane by lane and
+       never by an instruction of the host. `is_x86_feature_detected!` answers
+       from `EvalConfig` (`--x86-feature` on the command line). A call of a
+       body with target features must be guarded by the matching detector or
+       come from a body that has them, or the run is `Unsupported`.
+   - All constructs of the capture schema parse, so `list` works on any
+     capture. A run that needs one without an evaluation rule is `Unsupported`:
+     heap types (`Vec`, `Box`), recursive types, `NonZero`, floats, unions,
+     function pointers, trait objects, `UnsafeCell` and atomics; `Transmute`
+     casts; the terminators `Drop`, `CallNe`, `CallVia`, `CallIndirect`,
+     `VtableCall` and `OsSync`; `SetDiscriminant`; and the remaining
+     `CoreCallOp`s, among them `SliceGet`, `ArrayEq`, `MemReplace`, `PtrRead`,
+     the queries of `Option` through a reference, and vector division, shifts,
+     comparisons and splats.
+   - In a few places the evaluator is narrower than Lean, and also answers
+     `Unsupported`: a reference to an `Option` *local*, an `Option` behind a
+     pointer whose payload is not an integer, `&mut str`, `&&mut str`, raw `str`
+     pointers, `&mut Formatter`, an under-aligned field of a packed struct, a
+     move out of the payload of an enum and a discriminant read after one,
+     `is_aligned` on a pointer to anything but a scalar, and the `get_unchecked`
+     ranges `..n` and `n..` of slices of anything but `u8`. Slice iterators are
+     recognized by their fields, because the capture does not mark them. A
+     `&mut` to a struct with those fields is refused unless an iterator
+     operation of the body uses the same struct.
    - Every `Undefined` counterexample is explicitly classified as either
      `replayable_miri_ub` (concrete Rust/Miri UB) or `model_only_unreplayed`
      (documented conservative `Trusted.MirSemantics` over-approximation or
@@ -101,13 +113,15 @@ cargo run --manifest-path tools/anneal-mir-eval/Cargo.toml -- \
 cargo run --manifest-path tools/anneal-mir-eval/Cargo.toml -- \
   eval path/to/capture.json --body 0 --arg "[10,20,30,40]" --arg 2 \
   [--endian big|little] [--strict-v1 | --profile-v2] \
-  [--panic abort|unwind] [--overflow-checks] [--trace]
+  [--panic abort|unwind] [--overflow-checks] \
+  [--x86-feature avx2|avx512f]... [--trace]
 
 # Probe bodies for concrete undefined behavior counterexamples
 cargo run --manifest-path tools/anneal-mir-eval/Cargo.toml -- \
   probe path/to/capture.json --all --cases 256 \
   [--endian big|little] [--strict-v1 | --profile-v2] \
   [--panic abort|unwind] [--overflow-checks] \
+  [--x86-feature avx2|avx512f]... \
   [--find-panic] [--include-unsafe] [--json]
 
 # Shorthand for panic-counterexample synthesis (`probe --find-panic`)
@@ -116,10 +130,27 @@ cargo run --manifest-path tools/anneal-mir-eval/Cargo.toml -- \
   [--panic abort|unwind] [--overflow-checks] [--json]
 ```
 
+`--x86-feature` sets the answer of one runtime feature detector and may be
+repeated. Without it both detectors answer no, so a dispatching function takes
+its portable path. The two answers are independent. The CPU that runs the
+evaluator never matters. The trace that `eval --json` prints lists the features
+in `x86_features`.
+
 All `probe` runs (with or without `--find-panic`) use length-stratified
-byte-slice sampling (`0..=128` bytes with protocol-boundary weights at
-`0, 1, 19, 20, 24, 40, 60`, boundary candidates at lengths
-`19, 20, 24, 40, 60, 64`, and `0..72` bounds for `RangeTo`/`RangeFrom`).
+byte-slice sampling (mostly `0..=128` bytes, with protocol-boundary weights at
+`0, 1, 19, 20, 24, 40, 60`, and one freshly drawn length in twenty at
+`129..=1264` bytes; boundary candidates at lengths `19, 20, 24, 40, 60, 64`, and
+`0..72` bounds for `RangeTo`/`RangeFrom`). A function with several parameters
+takes most of its arguments from the boundary candidates, so few of its cases
+have more than 128 bytes. Raise `--cases` to run the code for long inputs more
+often. Array references and by-value arrays, structs and vectors are sampled
+field by field. A parameter with more than 4096 values, counting every element
+and field at all depths, is an unsupported parameter shape.
+
+`--fuel` (default 100000) limits the steps of each `probe` case with up to 128
+bytes of caller memory. A case with more bytes gets proportionally more steps,
+up to ten times the limit, so that a loop over a long slice does not run out.
+
 Passing `--find-panic` (either on `probe` or via the top-level shorthand)
 additionally minimizes any discovered `.aborted` witness and emits a Rust
 `#[test]` reproducer snippet. With `--json`, `--find-panic` serializes
@@ -127,9 +158,13 @@ additionally minimizes any discovered `.aborted` witness and emits a Rust
 `panic_counterexample` (`PanicCounterexample`) with `body_id`, `identity`,
 `counterexample`, and `reproducer_rust`).
 
-For `Option<T>` parameters, non-byte-slice references, raw pointers, or
-explicit caller memory (where `--arg` is unsupported), pass `--query
-<query.json>` (control the step budget on the CLI via `--fuel <n>`). The file
+`--arg` takes integers, `bool`, `char`, field-less enums, `Ordering`, ranges
+(`2..5`), and lists such as `[1,2,3]` for arrays and for references to integer
+slices and arrays, which it places in fresh caller memory.
+
+For `Option<T>` parameters, structs, vectors, raw pointers, or explicit caller
+memory (where `--arg` is unsupported), pass `--query <query.json>` (control the
+step budget on the CLI via `--fuel <n>`). The file
 deserializes `Query` (`args`: tagged `Val` array; optional `caller_mem`:
 `CallerMemory` with `allocations` whose `bytes` entries are
 `{ "kind": "init", "byte": <u8>, "prov": <u64|null> }` or
@@ -199,12 +234,22 @@ Exit codes for `eval` and `probe`:
 - `3`: `eval` or `probe` hit `FaultKind::Unsupported`, `Outcome::OutOfFuel`, or
   an unsupported parameter shape.
 - `4`: `eval` hit `Outcome::Aborted` (from `CoreCallOp::PanicAbort`, a failing
-  safe `Terminator::Assert`, or `CoreCallOp::OptionUnwrap(None)` under
-  `-Cpanic=abort` without a crate-local `#[panic_handler]`), or
+  safe `Terminator::Assert`, or a panicking core call such as `Option::unwrap`
+  on `None`, under `-Cpanic=abort` without a crate-local `#[panic_handler]`), or
   `probe --find-panic` / `--find-panic` discovered a panic counterexample
   (precedence in `--find-panic` mode: `2` UB > `4` panic counterexample > `3`
   incomplete > `0`). Plain `probe` (without `--find-panic`) counts aborts
   (`aborted=`) without changing its exit code.
+
+## Captured XXH3 Regression Tests
+
+`tests/xxh3_profile_v2.rs` runs a capture of the
+[`xxh3`](https://github.com/cberner/xxh3) crate: `hash64_with_seed` and
+`hash128_with_seed` against known answers for short and long inputs under each
+detector setting, the vector loads and stores, and the static check of target
+features. The program is stored packed in
+`tests/fixtures/xxh3_profile_v2_packed.json`. The header of the test says how
+to regenerate it.
 
 ## Miri Witness-Replay Gate
 

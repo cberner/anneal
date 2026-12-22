@@ -189,28 +189,20 @@ fn slice_to_array_dst_admitted(op: &CoreCallOp, elem: &Ty, len: usize, dst: &Ty)
     {
         return false;
     }
-    let shared = |pointee: Ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+    let ref_to = |mutability, pointee| Ty::Ref { mutability, pointee: Box::new(pointee) };
+    let shared = |pointee| ref_to(Mutability::Shared, pointee);
     match op {
         CoreCallOp::SliceFirstChunk { .. } | CoreCallOp::SliceLastChunk { .. } => {
             *dst == Ty::Option { elem: Box::new(shared(chunk)) }
         }
-        CoreCallOp::SliceAsChunks { .. } => {
-            *dst == Ty::Tuple {
-                fields: vec![
-                    shared(Ty::Slice { elem: Box::new(chunk) }),
-                    shared(Ty::Slice { elem: Box::new(elem.clone()) }),
-                ],
-            }
-        }
-        CoreCallOp::SliceAsChunksMut { .. } => {
-            let mutable =
-                |pointee: Ty| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) };
-            *dst == Ty::Tuple {
-                fields: vec![
-                    mutable(Ty::Slice { elem: Box::new(chunk) }),
-                    mutable(Ty::Slice { elem: Box::new(elem.clone()) }),
-                ],
-            }
+        CoreCallOp::SliceAsChunks { .. } | CoreCallOp::SliceAsChunksMut { .. } => {
+            let mutability = if matches!(op, CoreCallOp::SliceAsChunksMut { .. }) {
+                Mutability::Mut
+            } else {
+                Mutability::Shared
+            };
+            let slice_of = |elem| ref_to(mutability, Ty::Slice { elem: Box::new(elem) });
+            *dst == Ty::Tuple { fields: vec![slice_of(chunk), slice_of(elem.clone())] }
         }
         CoreCallOp::ArrayRefTryFromSlice { .. } => dst
             .adt_result_payloads()

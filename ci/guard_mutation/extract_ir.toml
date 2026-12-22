@@ -1040,13 +1040,22 @@ unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
 guard_id = "extract_ir_slice_as_chunks_dst"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"
-description = "as_chunks requires a pair of shared chunk and element slices as destination"
+description = "as_chunks and as_chunks_mut require a pair of chunk and element slices as destination"
 anchor = """
-        CoreCallOp::SliceAsChunks { .. } => {
-            *dst == Ty::Tuple {"""
+            *dst == Ty::Tuple { fields: vec![slice_of(chunk), slice_of(elem.clone())] }"""
 replacement = """
-        CoreCallOp::SliceAsChunks { .. } => {
-            true || *dst == Ty::Tuple {"""
+            true || *dst == Ty::Tuple { fields: vec![slice_of(chunk), slice_of(elem.clone())] }"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_as_chunks_mut_dst"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "as_chunks_mut requires mutable slices as destination"
+anchor = """
+            let mutability = if matches!(op, CoreCallOp::SliceAsChunksMut { .. }) {"""
+replacement = """
+            let mutability = if false {"""
 unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
 
 [[guards]]

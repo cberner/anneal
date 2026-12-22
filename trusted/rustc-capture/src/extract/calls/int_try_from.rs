@@ -10,19 +10,17 @@
 //! of the `TryInto` blanket impl that forwards to them, against the sysroot
 //! MIR.
 
-use rustc_abi::ExternAbi;
 use rustc_middle::mir;
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::DefId;
 
+use crate::extract::Result;
 use crate::extract::rvalues::{decode_scalar_bits, eval_mir_const, operand};
 use crate::extract::types::{int_ty, ty};
-use crate::extract::{Result, codegen_attrs_for_def};
 use crate::ir::{self, IntTy};
 
-use super::{
-    core_def_path, is_arg1_operand, sysroot_core_crate, verify_sysroot_blanket_forwarding,
-};
+use super::conversions::{ConversionCall, ConversionKind};
+use super::{core_def_path, is_arg_local_operand};
 
 /// `IntErrorKind::PosOverflow` and `IntErrorKind::NegOverflow`, by variant
 /// index (`library/core/src/num/error.rs:91-129`, `rust-lang/rust`
@@ -77,7 +75,7 @@ const NEG_OVERFLOW: u8 = 3;
 /// A `TryFrom` call must resolve to an `impl_try_from_*!` impl
 /// ([`verify_sysroot_int_try_from_impl`]). A `TryInto` call must resolve to
 /// the blanket impl, whose body must forward to that same `TryFrom` impl
-/// ([`verify_sysroot_blanket_forwarding`]):
+/// ([`ConversionCall::resolve_impl`]):
 ///
 /// `library/core/src/convert/mod.rs:808-821`, same commit:
 ///
@@ -105,69 +103,17 @@ pub(in crate::extract) fn try_verify_sysroot_int_try_from_call<'tcx>(
     def_id: DefId,
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<Option<ir::CoreCallOp>> {
-    let Some(core_crate) = sysroot_core_crate(tcx) else {
+    let Some(call) = ConversionCall::recognize(tcx, ConversionKind::Checked, def_id, fn_args)
+    else {
         return Ok(None);
     };
-    let Some(try_from_trait) = tcx.get_diagnostic_item(rustc_span::sym::TryFrom) else {
+    let (Ok(src), Ok(dst)) = (int_ty(call.src), int_ty(call.dst)) else {
         return Ok(None);
-    };
-    let Some(try_into_trait) = tcx.get_diagnostic_item(rustc_span::sym::TryInto) else {
-        return Ok(None);
-    };
-    if try_from_trait.is_local()
-        || try_from_trait.krate != core_crate
-        || try_into_trait.is_local()
-        || try_into_trait.krate != core_crate
-    {
-        return Ok(None);
-    }
-    let via_try_into = match tcx.trait_of_assoc(def_id) {
-        Some(trait_did) if trait_did == try_from_trait => false,
-        Some(trait_did) if trait_did == try_into_trait => true,
-        _ => return Ok(None),
-    };
-    // Both trait methods take `[Self, T]` and no other generic argument.
-    let [self_arg, param_arg] = fn_args.as_slice() else {
-        return Ok(None);
-    };
-    let (Some(self_ty), Some(param_ty)) = (self_arg.as_type(), param_arg.as_type()) else {
-        return Ok(None);
-    };
-    let (Ok(self_int), Ok(param_int)) = (int_ty(self_ty), int_ty(param_ty)) else {
-        return Ok(None);
-    };
-    // `<$target as TryFrom<$source>>::try_from` and
-    // `<$source as TryInto<$target>>::try_into`.
-    let (src, dst, src_ty, dst_ty) = if via_try_into {
-        (self_int, param_int, self_ty, param_ty)
-    } else {
-        (param_int, self_int, param_ty, self_ty)
     };
     if !src.checked_try_from_admitted(dst) {
         return Ok(None);
     }
-    let try_from_args = tcx.mk_args(&[dst_ty.into(), src_ty.into()]);
-    let try_from_method = if via_try_into {
-        verify_sysroot_blanket_forwarding(
-            tcx,
-            typing_env,
-            "core::convert::TryInto::try_into",
-            false,
-            (def_id, fn_args, try_into_trait),
-            (try_from_trait, try_from_args),
-        )?
-    } else {
-        def_id
-    };
-    verify_sysroot_int_try_from_impl(
-        tcx,
-        typing_env,
-        try_from_method,
-        try_from_args,
-        try_from_trait,
-        src,
-        dst,
-    )?;
+    verify_sysroot_int_try_from_impl(tcx, typing_env, &call, src, dst)?;
     Ok(Some(ir::CoreCallOp::IntTryFrom { src, dst }))
 }
 
@@ -279,77 +225,22 @@ fn expected_try_from_shape(src: IntTy, dst: IntTy) -> TryFromShape {
     }
 }
 
-/// Verify that `<dst as TryFrom<src>>::try_from` (`try_from_method` with
-/// `try_from_args`) resolves to a non-generic sysroot `core` impl of
-/// `try_from_trait` that returns `Result<dst, core::num::TryFromIntError>`
-/// and whose `instance_mir` computes [`expected_try_from_shape`], the function
-/// that `Trusted.MirSemantics.execIntTryFrom` models for
-/// `CoreCallOp.intTryFrom`.
+/// Verify that `call` runs a non-generic sysroot `core` impl
+/// `<dst as TryFrom<src>>::try_from` that returns
+/// `Result<dst, core::num::TryFromIntError>` and whose `instance_mir` computes
+/// [`expected_try_from_shape`], the function that
+/// `Trusted.MirSemantics.execIntTryFrom` models for `CoreCallOp.intTryFrom`.
 fn verify_sysroot_int_try_from_impl<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
-    try_from_method: DefId,
-    try_from_args: ty::GenericArgsRef<'tcx>,
-    try_from_trait: DefId,
+    call: &ConversionCall<'tcx>,
     src: IntTy,
     dst: IntTy,
 ) -> Result<()> {
-    let context = "core::convert::TryFrom::try_from";
-    if tcx.trait_of_assoc(try_from_method) != Some(try_from_trait) {
-        return Err(format!(
-            "{context}: `{}` is not a method of core::convert::TryFrom",
-            tcx.def_path_str(try_from_method)
-        ));
-    }
-    let inst = ty::Instance::try_resolve(tcx, typing_env, try_from_method, try_from_args)
-        .map_err(|err| format!("{context}: failed to resolve TryFrom impl: {err:?}"))?
-        .ok_or_else(|| format!("{context}: unresolvable TryFrom impl"))?;
-    let ty::InstanceKind::Item(impl_method_did) = inst.def else {
-        return Err(format!("{context}: unexpected non-item TryFrom instance {:?}", inst.def));
-    };
-    if impl_method_did.is_local() || Some(impl_method_did.krate) != sysroot_core_crate(tcx) {
-        return Err(format!(
-            "{context}: non-core TryFrom impl `{}` is unsupported",
-            tcx.def_path_str(impl_method_did)
-        ));
-    }
-    let impl_did = tcx
-        .impl_of_assoc(impl_method_did)
-        .ok_or_else(|| format!("{context}: resolved TryFrom method lacks parent impl"))?;
-    if tcx.associated_item(impl_method_did).trait_item_def_id() != Some(try_from_method)
-        || tcx.impl_trait_header(impl_did).trait_ref.skip_binder().def_id != try_from_trait
-    {
-        return Err(format!(
-            "{context}: resolved method does not implement core::convert::TryFrom"
-        ));
-    }
-    if tcx.intrinsic(impl_method_did).is_some()
-        || tcx.generics_of(impl_method_did).count() != 0
-        || !tcx.predicates_of(impl_method_did).predicates.is_empty()
-        || !inst.args.is_empty()
-    {
-        return Err(format!(
-            "{context}: generic or intrinsic TryFrom impl `{}` is unsupported",
-            tcx.def_path_str(impl_method_did)
-        ));
-    }
-    codegen_attrs_for_def(tcx, impl_method_did, false)?;
-    let sig = tcx.fn_sig(impl_method_did).instantiate_identity().skip_binder();
-    if sig.abi() != ExternAbi::Rust
-        || sig.c_variadic()
-        || sig.inputs().len() != 1
-        || int_ty(sig.inputs()[0]) != Ok(src)
-    {
-        return Err(format!(
-            "{context}: signature of `{}` disagrees with ({src:?}) -> Result<{dst:?}, _>",
-            tcx.def_path_str(impl_method_did)
-        ));
-    }
+    let context = call.context();
+    let (body, result_ty) = call.resolve_int_impl(tcx, typing_env, src)?;
     // The impl's `type Error`, which the signature names through
     // `Result<Self, Self::Error>`, must be `core::num::TryFromIntError`.
-    let result_ty = tcx
-        .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(sig.output()))
-        .map_err(|_| format!("{context}: unnormalizable return type {:?}", sig.output()))?;
     let result_ir = ty(tcx, result_ty)?;
     let err_is_try_from_int_error = match result_ty.kind() {
         ty::Adt(_, args) if args.len() == 2 => args[1].as_type().is_some_and(|err| {
@@ -366,32 +257,14 @@ fn verify_sysroot_int_try_from_impl<'tcx>(
         })
     {
         return Err(format!(
-            "{context}: `{}` does not return Result<{dst:?}, core::num::TryFromIntError>",
-            tcx.def_path_str(impl_method_did)
-        ));
-    }
-    let body = tcx.instance_mir(ty::InstanceKind::Item(impl_method_did));
-    if body.arg_count != 1
-        || body.tainted_by_errors.is_some()
-        || body.coroutine.is_some()
-        || body.spread_arg.is_some()
-        || body.local_decls.len() < 2
-        || body.local_decls[mir::RETURN_PLACE].ty != result_ty
-        || int_ty(body.local_decls[mir::Local::from_usize(1)].ty) != Ok(src)
-    {
-        return Err(format!(
-            "{context}: sysroot MIR of `{}` disagrees with ({src:?}) -> Result<{dst:?}, _>",
-            tcx.def_path_str(impl_method_did)
+            "{context}: `{result_ty:?}` is not Result<{dst:?}, core::num::TryFromIntError>"
         ));
     }
     let walk = ShapeWalk { tcx, typing_env, context, body, src, dst, result_ty, result_ir };
     let found = walk.block(mir::START_BLOCK, PathState::default(), body.basic_blocks.len())?;
     let expected = expected_try_from_shape(src, dst);
     if found != expected {
-        return Err(format!(
-            "{context}: sysroot MIR of `{}` computes {found:?}, expected {expected:?}",
-            tcx.def_path_str(impl_method_did)
-        ));
+        return Err(format!("{context}: sysroot MIR computes {found:?}, expected {expected:?}"));
     }
     Ok(())
 }
@@ -496,7 +369,7 @@ impl<'tcx> ShapeWalk<'_, 'tcx> {
             mir::Rvalue::BinaryOp(
                 op @ (mir::BinOp::Lt | mir::BinOp::Le | mir::BinOp::Gt | mir::BinOp::Ge),
                 operands,
-            ) if is_temp && decl_ty.is_bool() && is_arg1_operand(&operands.0) => {
+            ) if is_temp && decl_ty.is_bool() && is_arg_local_operand(&operands.0, 1) => {
                 let mir::Operand::Constant(konst) = &operands.1 else {
                     return Err(format!(
                         "{context}: comparison with a non-constant in sysroot MIR"
@@ -520,7 +393,7 @@ impl<'tcx> ShapeWalk<'_, 'tcx> {
             // `_t = copy _1 as $target (IntToInt)`.
             mir::Rvalue::Cast(mir::CastKind::IntToInt, operand, cast_ty)
                 if is_temp
-                    && is_arg1_operand(operand)
+                    && is_arg_local_operand(operand, 1)
                     && int_ty(*cast_ty) == Ok(self.dst)
                     && int_ty(decl_ty) == Ok(self.dst) =>
             {

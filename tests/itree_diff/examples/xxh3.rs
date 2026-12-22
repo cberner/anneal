@@ -1,0 +1,205 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Replay the x86 stripe proofs against a fresh whole-crate capture.
+//!
+//! Use an offline checkout of https://github.com/cberner/xxh3 at
+//! 9a1ebc79489fdd846c5bf73cee808c26bb9219ed. From the Anneal root, run
+//! `cargo run --locked -p anneal-itree-diff --example xxh3 -- /path/to/xxh3`
+//! with the pinned Rust and Lean toolchains on x86_64 Linux.
+//!
+//! Only the two pinned Rust files are staged. The capture uses the std
+//! feature and one module so body indices remain stable. Check the entire
+//! generated Lean file before running any proofs. No external build scripts,
+//! prebuilt proofs or object files from xxh3 are used.
+
+use std::{env, fs, path::Path};
+
+use anneal_itree_diff::{
+    lean_trace_runner::{
+        LeanTraceSession, build_capture_invocation_with_env, build_lean_invocation_with_env,
+        expected_base_olean_rel_paths,
+    },
+    resolve_default_cache_root,
+    rustc_runner::run_supervised_with_prefix,
+    workspace_anneal_root,
+};
+use anneal_testkit::{Invocation, Termination};
+use sha2::{Digest, Sha256};
+
+fn pinned(path: &Path, expected: &str) -> Vec<u8> {
+    let bytes = fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), expected, "{}", path.display());
+    bytes
+}
+
+fn run(inv: &Invocation, dir: &Path) {
+    let out = run_supervised_with_prefix("anneal-xxh3-", inv, Some(dir), 300).unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        matches!(out.termination, Termination::Exited(s) if s.success()),
+        "{}\n{stdout}{stderr}",
+        out.termination.describe()
+    );
+    print!("{stdout}");
+    eprint!("{stderr}");
+}
+
+fn main() {
+    let mut args = env::args_os().skip(1);
+    let checkout = args.next().expect("supply the pinned xxh3 checkout");
+    assert!(args.next().is_none(), "expected one path");
+    let src = Path::new(&checkout).join("src");
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let lib = dir.join("lib.rs");
+    let module = dir.join("xxh3.rs");
+    fs::write(
+        &lib,
+        pinned(
+            &src.join("lib.rs"),
+            "097f81b368a72f5d4f4b30692daa3a3ac7c999b33122f72a8fe9344561735607",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &module,
+        pinned(
+            &src.join("xxh3.rs"),
+            "277bafe5c0f9eb1c4008161d2e60a2d018b8ad012e6d3bf2d7122c6f523cbdee",
+        ),
+    )
+    .unwrap();
+    let root = workspace_anneal_root().unwrap();
+    let cache = resolve_default_cache_root(&root);
+    let session = LeanTraceSession::prepare(&root, &cache).unwrap();
+    let capture = dir.join("capture");
+    let inv = build_capture_invocation_with_env(
+        &session.capture_bin,
+        &lib,
+        "xxh3",
+        "x86_64-unknown-linux-gnu",
+        &capture,
+        &session.rust_sysroot,
+        &session.dylib_search_path,
+        &session.child_path,
+        &[],
+        Some(&dir),
+        |k| env::var_os(k),
+    )
+    .arg("--source-file")
+    .arg(module)
+    .arg("--scope")
+    .arg("crate")
+    .arg("--cfg")
+    .arg("feature=\"std\"")
+    .arg("--shard-min-bodies")
+    .arg("52");
+    run(&inv, &dir);
+    fs::write(
+        dir.join("Captured.lean"),
+        pinned(
+            &capture.join("Captured.lean"),
+            "2008db9358d4bab259b8e37a9b076aaba0073658cdf2f8fa60af47240a6aeeae",
+        ),
+    )
+    .unwrap();
+
+    // Lean resolves a whole top-level namespace from its first matching
+    // directory. Put the trace session's base and our additional modules
+    // under one root, without writing into the shared cache.
+    for rel in expected_base_olean_rel_paths() {
+        let base = session.olean_paths.iter().find(|p| p.join(&rel).is_file()).unwrap();
+        let obj = dir.join(&rel);
+        fs::create_dir_all(obj.parent().unwrap()).unwrap();
+        for ext in ["olean", "olean.server", "olean.private", "ir", "ir.sig"] {
+            let part = base.join(&rel).with_extension(ext);
+            if ext == "olean" || part.exists() {
+                fs::copy(part, obj.with_extension(ext)).unwrap();
+            }
+        }
+    }
+    let path = session.lean_path_with(Some(&dir)).unwrap();
+    let compile = |base: &Path, name: &str| {
+        eprintln!("Checking {name}");
+        let rel = name.replace('.', "/");
+        let obj = dir.join(format!("{rel}.olean"));
+        fs::create_dir_all(obj.parent().unwrap()).unwrap();
+        let args = [
+            "-R".into(),
+            base.as_os_str().to_owned(),
+            "-o".into(),
+            obj.into_os_string(),
+            base.join(format!("{rel}.lean")).into_os_string(),
+        ];
+        let inv =
+            build_lean_invocation_with_env(&session.lean_bin, &path, &args, Some(&dir), |k| {
+                env::var_os(k)
+            });
+        run(&inv, &dir);
+    };
+    compile(&dir, "Captured");
+    // Extra imports beyond the standard trace session, in dependency order.
+    for name in [
+        "Trusted.Framework",
+        "Trusted.Framework.Link",
+        "Anneal.SafeTwin.V2",
+        "Anneal.MirWp.Equivalence",
+        "Anneal.MirWp.V2Memory.Unaligned",
+        "Anneal.MirWp.CallSafety",
+        "Anneal.MirWp.ProofErgonomics",
+        "Anneal.MirWp.V2ReturnMem",
+        "Anneal.MirWp.V2Memory.UnalignedTransfer",
+        "Anneal.XXH3",
+        "Anneal.BitVec",
+        "Anneal.BitVecArith",
+        "Anneal.XXH3.Backend",
+        "Anneal.XXH3.Secret",
+        "Anneal.XXH3.Large",
+        "Anneal.ListChunks",
+        "Anneal.Core.BitValidity",
+        "Anneal.Core.BitVecMirBridge",
+        "Anneal.Simd.Layout",
+        "Anneal.Simd.X86",
+        "Anneal.Simd.X86Exact",
+        "Anneal.XXH3.Register",
+        "Anneal.XXH3.AVX2",
+        "Anneal.XXH3.AVX512",
+    ] {
+        let source = if name.starts_with("Trusted.") { "trusted/lean" } else { "theory" };
+        compile(&root.join(source), name);
+    }
+    for name in [
+        "StripeInputs",
+        "WideMemory",
+        "WideEntry",
+        "WideOps",
+        "StripeTransfer",
+        "StripeCall",
+        "WideKernels",
+        "StripeBranch",
+        "ScrambleBase",
+        "StripeWindow",
+        "ScrambleChunks",
+        "ScrambleSetup",
+        "ScrambleZip",
+        "ScramblePoll",
+        "ScrambleBody",
+        "Scramble",
+        "StripeIterator",
+        "StripeAcc",
+        "StripeCoverage",
+        "StripeKernels",
+    ] {
+        let templates = root.join("tests/itree_diff/tests/xxh3");
+        fs::copy(templates.join(format!("{name}.lean.in")), dir.join(format!("{name}.lean")))
+            .unwrap();
+        compile(&dir, name);
+    }
+}

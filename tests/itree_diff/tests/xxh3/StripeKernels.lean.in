@@ -1,0 +1,70 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import StripeAcc
+import Scramble
+import WideKernels
+import StripeCoverage
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned
+
+namespace StripeProof
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+/-- The static entry requirement is a promise from the caller. Runtime
+detector bits are independent of that promise. Bind each proof to the
+symbol of the captured Rust function and its feature annotation. -/
+def Entry (p : Program) (id : DefId) (b : Body) (name : String)
+    (feature : X86Requirement) : Prop :=
+  Trusted.MirSemantics.getElem? p.bodies id = some b ∧
+  b.identity = name ∧ b.targetFeature = feature ∧ BodyStaticAdmittedV2 p b = true
+
+def Accumulates (p : Program) (id : DefId) (b : Body) : Prop :=
+  ∀ a x k, ValidEntryArgsV2 b (query a x k) ∧
+    ReturnsExactlyV2 (entryProgForBody p id) (query a x k) (output a x k)
+
+def Scrambles (p : Program) (id : DefId) (b : Body) : Prop :=
+  ∀ a k, ValidEntryArgsV2 b (scrambleQuery a k) ∧
+    ReturnsExactlyV2 (entryProgForBody p id) (scrambleQuery a k) (scrambled a k)
+
+def Kernels (p : Program) : Prop :=
+  Entry p 16 Captured.body_16 "rust-path-v1::xxh3::scramble_accumulators_avx2" .avx2 ∧
+  Entry p 17 Captured.body_17 "rust-path-v1::xxh3::scramble_accumulators_avx512" .avx512f ∧
+  Entry p 27 Captured.body_27 "rust-path-v1::xxh3::accumulate_stripe_avx2" .avx2 ∧
+  Entry p 28 Captured.body_28 "rust-path-v1::xxh3::accumulate_stripe_avx512" .avx512f ∧
+  Scrambles p 16 Captured.body_16 ∧ Scrambles p 17 Captured.body_17 ∧
+  Accumulates p 27 Captured.body_27 ∧ Accumulates p 28 Captured.body_28
+
+theorem detectors (u v : Bool) : Kernels (machine u v) :=
+  ⟨⟨rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl⟩,
+   ⟨rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl⟩,
+   fun a k => ⟨valid_scramble a k rfl, Scramble.all u v a k⟩,
+   fun a k => ⟨valid_scramble a k rfl, Wide.scramble u v a k⟩,
+   fun a x k => ⟨valid_query a x k rfl, Acc.all u v a x k⟩,
+   fun a x k => ⟨valid_query a x k rfl, Wide.accumulate u v a x k⟩⟩
+
+theorem defaults : machine false false = Captured.program := rfl
+
+/-- Both stripe operations return normally with their exact specified
+memory for all input values under the fixed caller layout. -/
+theorem x86_kernels : everyX86Machine Captured.program Kernels :=
+  ⟨defaults ▸ detectors false false, detectors⟩
+
+/-- info: 'StripeProof.coversBytes' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms coversBytes
+/-- info: 'StripeProof.x86_kernels' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms x86_kernels
+
+end
+end StripeProof

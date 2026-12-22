@@ -1,0 +1,270 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import WideEntry
+import WideOps
+import StripeCall
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+namespace StripeProof.Wide
+noncomputable section
+
+open Anneal.Simd
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2500000
+
+/-!
+The AVX-512F bodies process one entire stripe per register. Execute the
+captured load and store callees, including the two frame transitions at
+each call. The loop-free arithmetic between the calls is covered by the
+eight-lane x86 equalities. Keep the output stripe abstract in the runs so
+that checking a write never has to reduce the scalar hash calculation.
+-/
+
+macro "wide_live " : tactic => `(tactic| (
+  refine RunsToV2.step (evalStepV2_storageLive rfl rfl rfl rfl rfl rfl rfl) ?_ ))
+
+macro "wide_dead " : tactic => `(tactic| (
+  refine RunsToV2.step (evalStepV2_storageDead rfl rfl rfl rfl rfl rfl rfl) ?_ ))
+
+private abbrev lanes (s : Stripe) := Unaligned.vector (words s)
+
+private theorem vec (s : Stripe) : X86.Vector true (lanes s) :=
+  ⟨words s, rfl, rfl⟩
+
+private theorem viaRun {p : Program} {q : Query} {start finish : State} {out : Out}
+    (h0 : initStateV2 p q = .ok start) (steps : RunsToV2 p start finish)
+    (hd : evalStepV2 p finish = .done (.returned out)) :
+    ReturnsExactlyV2 p q out := by
+  obtain ⟨_, h⟩ := execProgV2_of_runsV2 (post := fun t => t = .returned out) h0
+    (runsToV2_runsV2 steps (runsV2_done hd rfl))
+  exact .of_exec h
+
+private abbrev accLocals := [reg .unit, reg (arg 1), reg (arg 2), reg (arg 3)] ++
+  List.replicate 25 LocalSlot.dead
+
+private theorem accReg (a x k : Stripe) :
+    X86.accumulate true (lanes a) (lanes x) (lanes k) =
+      .ok (lanes (accumulateStripe a x k)) := by
+  change X86.accumulate true (AVX512.pack a) (AVX512.pack x) (AVX512.pack k) =
+    .ok (AVX512.pack (accumulateStripe a x k))
+  unfold AVX512.pack
+  rw [X86.accumulate8]
+  simp only [Register.step_eq]
+  rfl
+
+private theorem accRun (b c : Bool) (a x k res : Stripe)
+    (hr : X86.accumulate true (lanes a) (lanes x) (lanes k) = .ok (lanes res)) :
+    let cm := mem a x k
+    let m := entryMemoryWithCaller cm
+    RunsToV2 (prog 28 b c)
+      (stateV2 (frameV2 28 0 0 accLocals) cm m)
+      (stateV2 (frameV2 28 10 13 accLocals) cm (entryMemoryWithCaller (mem res x k))) := by
+  intro cm m
+  obtain ⟨z, lo, product, shuffled, sum, hz, hl, hp, hs, hu, ez, el, ep, es, eu, eout⟩ :=
+    accumulate_ops (vec a) (vec x) (vec k) hr
+  have ha := ref_acc (m := m) (s := a) rfl
+  have hx := ref_bytes (m := m) (id := 2) (s := x) rfl
+  have hk := ref_bytes (m := m) (id := 3) (s := k) rfl
+  iterate 2 wide_live
+  wide_ref hx
+  load_simd 8 hx (words x)
+  wide_dead
+  iterate 2 wide_live
+  wide_ref hk
+  load_simd 8 hk (words k)
+  wide_dead
+  iterate 2 wide_live
+  wide_copy (vec x)
+  wide_live
+  wide_copy (vec k)
+  wide_op (lift_xor ez) hz
+  iterate 2 wide_dead
+  iterate 2 wide_live
+  wide_copy hz
+  wide_op (lift_shuffle el) hl
+  wide_dead
+  iterate 2 wide_live
+  wide_copy hz
+  wide_live
+  wide_copy hl
+  wide_op (lift_mul ep) hp
+  iterate 2 wide_dead
+  iterate 2 wide_live
+  wide_copy (vec x)
+  wide_op (lift_shuffle es) hs
+  wide_dead
+  iterate 2 wide_live
+  wide_ref (refValid_shared_of_mut ha)
+  load_simd 8 (refValid_shared_of_mut ha) (words a)
+  wide_dead
+  iterate 2 wide_live
+  wide_copy (vec a)
+  wide_live
+  wide_copy hs
+  wide_op (lift_add eu) hu
+  iterate 2 wide_dead
+  iterate 2 wide_live
+  wide_copy hu
+  wide_live
+  wide_copy hp
+  wide_op (lift_add eout) (vec res)
+  iterate 2 wide_dead
+  iterate 2 wide_live
+  wide_ref ha
+  wide_live
+  wide_copy (vec res)
+  store_simd 8 ha (words res)
+  iterate 3 wide_dead
+  refine RunsToV2.step rfl ?_
+  iterate 9 wide_dead
+  exact .refl _
+
+private theorem accumulateInit (avx2 avx512f : Bool) (a x k : Stripe) :
+    initStateV2 (prog 28 avx2 avx512f) (query a x k) =
+      .ok (stateV2 (frameV2 28 0 0 accLocals) (mem a x k)
+        (entryMemoryWithCaller (mem a x k))) := by
+  obtain ⟨hcm, hargs, hval, hdisj, _⟩ :=
+    valid_query (body := Captured.body_28) a x k rfl
+  exact initStateV2_ok_of (p := prog 28 avx2 avx512f)
+    (q := query a x k) (body := Captured.body_28)
+    rfl rfl hcm rfl rfl rfl rfl rfl rfl rfl rfl hargs hval hdisj
+
+private theorem accumulateReturn (avx2 avx512f : Bool) (a x k : Stripe) :
+    evalStepV2 (prog 28 avx2 avx512f)
+      (stateV2 (frameV2 28 10 13 accLocals) (mem a x k)
+        (entryMemoryWithCaller (output a x k).callerMem)) = .done (.returned (output a x k)) :=
+  rfl
+
+/-- With one disjoint allocation per input, accumulation returns unit,
+updates the eight accumulator lanes and preserves data and secret. -/
+theorem accumulate (avx2 avx512f : Bool) (a x k : Stripe) :
+    ReturnsExactlyV2 (prog 28 avx2 avx512f) (query a x k) (output a x k) :=
+  viaRun (accumulateInit avx2 avx512f a x k)
+    (accRun avx2 avx512f a x k _ (accReg a x k))
+    (accumulateReturn avx2 avx512f a x k)
+
+private abbrev mixLocals :=
+  [reg .unit, reg (arg 1), reg (arg 2)] ++ List.replicate 5 LocalSlot.dead ++
+  [.immediate none] ++ List.replicate 28 LocalSlot.dead
+
+private theorem mixReg (a k : Stripe) :
+    X86.scramble true (lanes a) (lanes k) =
+      .ok (lanes (scrambleStripe a k)) := by
+  change X86.scramble true (AVX512.pack a) (AVX512.pack k) =
+    .ok (AVX512.pack (scrambleStripe a k))
+  unfold AVX512.pack
+  rw [X86.scramble8]
+  simp only [Register.scramble_eq]
+  rfl
+
+private theorem mixRun (b c : Bool) (a k res : Stripe)
+    (hr : X86.scramble true (lanes a) (lanes k) = .ok (lanes res)) :
+    let cm := twin a k
+    let m := entryMemoryWithCaller cm
+    RunsToV2 (prog 17 b c)
+      (stateV2 (frameV2 17 0 0 mixLocals) cm m)
+      (stateV2 (frameV2 17 13 15 mixLocals) cm (entryMemoryWithCaller (twin res k))) := by
+  intro cm m
+  obtain ⟨p, shifted, x, y, hi, low, high, top, hp, hs, hx, hy, hi', hl, hh, ht,
+    ep, es, ex, ey, ei, el, eh, et, eout⟩ :=
+    scramble_ops (vec a) (vec k) hr
+  have ha := ref_acc (m := m) (s := a) rfl
+  have hk := ref_bytes (m := m) (id := 2) (s := k) rfl
+  -- The prefix checks the array bounds, loads PRIME32[0] from the
+  -- captured constants and converts the word to the signed splat input.
+  iterate 12 refine RunsToV2.step rfl ?_
+  wide_op (lift_prime ep) hp
+  iterate 3 wide_dead
+  iterate 2 wide_live
+  wide_ref (refValid_shared_of_mut ha)
+  load_simd 8 (refValid_shared_of_mut ha) (words a)
+  wide_dead
+  iterate 2 wide_live
+  wide_copy (vec a)
+  wide_op (lift_shr es) hs
+  wide_dead
+  iterate 2 wide_live
+  wide_copy (vec a)
+  wide_live
+  wide_copy hs
+  wide_op (lift_xor ex) hx
+  iterate 2 wide_dead
+  iterate 2 wide_live
+  wide_ref hk
+  load_simd 8 hk (words k)
+  wide_dead
+  iterate 2 wide_live
+  wide_copy hx
+  wide_live
+  wide_copy (vec k)
+  wide_op (lift_xor ey) hy
+  iterate 2 wide_dead
+  iterate 2 wide_live
+  wide_copy hy
+  wide_op (lift_shuffle ei) hi'
+  wide_dead
+  iterate 2 wide_live
+  wide_copy hy
+  wide_live
+  wide_copy hp
+  wide_op (lift_mul el) hl
+  iterate 2 wide_dead
+  iterate 2 wide_live
+  wide_copy hi'
+  wide_live
+  wide_copy hp
+  wide_op (lift_mul eh) hh
+  iterate 2 wide_dead
+  iterate 2 wide_live
+  wide_copy hh
+  wide_op (lift_shl et) ht
+  wide_dead
+  iterate 2 wide_live
+  wide_copy hl
+  wide_live
+  wide_copy ht
+  wide_op (lift_add eout) (vec res)
+  iterate 2 wide_dead
+  iterate 2 wide_live
+  wide_ref ha
+  wide_live
+  wide_copy (vec res)
+  store_simd 8 ha (words res)
+  iterate 3 wide_dead
+  refine RunsToV2.step rfl ?_
+  iterate 11 wide_dead
+  exact .refl _
+
+private theorem scrambleInit (avx2 avx512f : Bool) (a k : Stripe) :
+    initStateV2 (prog 17 avx2 avx512f) (scrambleQuery a k) =
+      .ok (stateV2 (frameV2 17 0 0 mixLocals) (twin a k)
+        (entryMemoryWithCaller (twin a k))) := by
+  obtain ⟨hcm, hargs, hval, hdisj, _⟩ :=
+    valid_scramble (body := Captured.body_17) a k rfl
+  exact initStateV2_ok_of (p := prog 17 avx2 avx512f)
+    (q := scrambleQuery a k) (body := Captured.body_17)
+    rfl rfl hcm rfl rfl rfl rfl rfl rfl rfl rfl hargs hval hdisj
+
+private theorem scrambleReturn (avx2 avx512f : Bool) (a k : Stripe) :
+    evalStepV2 (prog 17 avx2 avx512f)
+      (stateV2 (frameV2 17 13 15 mixLocals) (twin a k)
+        (entryMemoryWithCaller (scrambled a k).callerMem)) = .done (.returned (scrambled a k)) :=
+  rfl
+
+/-- The captured scramble returns unit, updates the eight accumulator
+lanes and preserves the secret in its separate allocation. -/
+theorem scramble (avx2 avx512f : Bool) (a k : Stripe) :
+    ReturnsExactlyV2 (prog 17 avx2 avx512f) (scrambleQuery a k) (scrambled a k) :=
+  viaRun (scrambleInit avx2 avx512f a k)
+    (mixRun avx2 avx512f a k _ (mixReg a k))
+    (scrambleReturn avx2 avx512f a k)
+
+end
+end StripeProof.Wide

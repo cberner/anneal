@@ -1,0 +1,59 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Anneal.MirWp.Equivalence
+import Anneal.MirWp.V2Memory.UnalignedTransfer
+import Anneal.XXH3.AVX2
+import Anneal.XXH3.AVX512
+import Captured
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+
+namespace StripeProof
+
+noncomputable section
+
+/-!
+An input represents the Rust array values at offset zero in separate
+allocations. The accumulator is mutable and aligned to eight bytes.
+The data and secret are shared and byte-aligned. All 64 bytes in each
+array are initialized with no pointer provenance. This is a value-level
+contract. Profile v2 also admits caller layouts and provenance tags
+outside this representation.
+-/
+def words (s : Stripe) := [s.w0, s.w1, s.w2, s.w3, s.w4, s.w5, s.w6, s.w7]
+
+def bytes (s : Stripe) := Unaligned.plain (Unaligned.pack (words s))
+
+def buffer (id : Nat) (s : Stripe) : Allocation :=
+  { allocId := id, alignLog2 := if id == 1 then 3 else 0,
+    mutability := if id == 1 then .mut else .shared, bytes := bytes s }
+
+def arg (id : Nat) : Val := .ptr ⟨some id, 0, .isize⟩
+
+def mem (a x k : Stripe) : CallerMemory := ⟨[buffer 1 a, buffer 2 x, buffer 3 k]⟩
+def query (a x k : Stripe) : Query := ⟨[arg 1, arg 2, arg 3], mem a x k⟩
+def output (a x k : Stripe) : Out := ⟨.unit, mem (accumulateStripe a x k) x k⟩
+
+def twin (a k : Stripe) : CallerMemory := ⟨[buffer 1 a, buffer 2 k]⟩
+def scrambleQuery (a k : Stripe) : Query := ⟨[arg 1, arg 2], twin a k⟩
+def scrambled (a k : Stripe) : Out := ⟨.unit, twin (scrambleStripe a k) k⟩
+
+abbrev machine (avx2 avx512f : Bool) := onX86Machine Captured.program avx2 avx512f
+abbrev prog (id : DefId) (avx2 avx512f : Bool) :=
+  entryProgForBody (machine avx2 avx512f) id
+
+theorem fromRun {p : Program} {q : Query} {s : State} {out : Out}
+    (start : initStateV2 p q = .ok s)
+    (trace : RunsV2 p (fun t => t = .returned out) s) :
+    ReturnsExactlyV2 p q out := by
+  obtain ⟨fuel, h⟩ := execProgV2_of_runsV2 start trace
+  exact ReturnsExactlyV2.of_exec h
+
+end
+end StripeProof

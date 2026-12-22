@@ -85,8 +85,10 @@ preserve [`META_PRINCIPLES.md`](META_PRINCIPLES.md),
     `./ci/check_todo.sh`, policy drift checks in
     [`docs/review-policy-design.md`](docs/review-policy-design.md#drift-checks)
     when editing policy files, and applicable builds, tests, and audits (e.g.
-    `python3 -B -m unittest discover -s ci -p 'test_*.py'`; authors may run
-    normal local tests on their own worktree, whereas reviewers and
+    `python3 -I -B ci/run_py_tests.py -s ci`, which runs the `ci/` tests in
+    parallel; run Cargo tests and audits as
+    `cargo --config ci/test-profile.toml ...`, which speeds up hashing; authors
+    may run normal local tests on their own worktree, whereas reviewers and
     coordinators must run third-party, delegated-worker, or untrusted reviewed
     candidate code only inside an OS sandbox).
 

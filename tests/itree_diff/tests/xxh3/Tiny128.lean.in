@@ -1,0 +1,74 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinyUpper
+import Tiny64
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+namespace High
+open Anneal.NatBitwise
+
+theorem subNat (x y : W) :
+    (subtract x y).toNat = Anneal.XXH3.sub x.toNat y.toNat := by
+  unfold Anneal.XXH3.sub
+  rw [Nat.add_sub_assoc (Nat.le_of_lt y.isLt)]
+  rfl
+
+theorem exchange (a b : W) : (xorWord a b).toNat = Nat.xor b.toNat a.toNat :=
+  xor_comm _ _
+
+theorem lowEq (x : Bytes) (s : W) :
+    (lowWord x s).toNat = small64 x.raw.length (littleEndian x.raw) s.toNat := by
+  have e (a b : W) : finish (xorWord a b) = finish (xorWord b a) :=
+    congrArg finish (BitVec.eq_of_toNat_eq (exchange a b))
+  exact (congrArg BitVec.toNat (e (widen (packed x)) (lowerKey + s))).trans (smallSpec x s)
+
+theorem highEq (x : Bytes) (s : W) :
+    (highWord x s).toNat = avalanche64 (Nat.xor (Anneal.XXH3.sub (flip32 8) s.toNat)
+      (low32 (Nat.shiftLeft (swap 4 (combine x.raw.length (littleEndian x.raw))) 13) +
+       Nat.shiftRight (swap 4 (combine x.raw.length (littleEndian x.raw))) 19)) := by
+  have k : upperKey.toNat = flip32 8 := rfl
+  rw [highWord, finishSpec, highMix, exchange, subNat, k, widened, twist, rotSpec, flipSpec, packValue]
+
+theorem spec (x : Bytes) (s : W) :
+    digest x s = XXH3_128bits_withSeed x.raw s := by
+  unfold XXH3_128bits_withSeed digest128
+  rw [ite_eq_left (show Nat.ble x.raw.length 16 = true from by cases x <;> rfl)]
+  unfold small128 digest Wide.both
+  rw [ite_eq_right (show ¬Nat.beq x.raw.length 0 = true from by cases x <;> intro h <;> cases h),
+    ite_eq_left (show Nat.ble x.raw.length 3 = true from by cases x <;> rfl),
+    lowEq, highEq]
+
+end High
+
+/-- The captured hash128_1to3, including all four get_u32 calls and both
+avalanches, preserves memory and returns the specified 128-bit digest. -/
+theorem hash128_1to3 (u v : Bool) (s : W) (x : Bytes) :
+    ReturnsExactlyV2 (prog 42 u v) (query x s)
+      ⟨Wide.V (XXH3_128bits_withSeed x.raw s), cm x.raw⟩ := by
+  rw [← High.spec]
+  refine fromRun (init42 u v s x) ?_
+  refine runsToV2_runsV2 (read42 u v s x) ?_
+  refine runsToV2_runsV2 (pack42 u v s x) ?_
+  refine runsToV2_runsV2 (High.spinSteps u v s x) ?_
+  refine runsToV2_runsV2 (High.keySteps u v s x) ?_
+  refine runsToV2_runsV2 (High.upper u v s x) ?_
+  refine runsToV2_runsV2 (High.lower u v s x) ?_
+  exact runsV2_done (out := .returned ⟨Wide.V (High.digest x s), cm x.raw⟩)
+    (by cases x <;> rfl) rfl
+
+/-- info: 'Tiny.hash128_1to3' depends on axioms: [propext] -/
+#guard_msgs in #print axioms hash128_1to3
+
+end
+end Tiny

@@ -1,0 +1,412 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScalarWords
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar
+
+namespace EmptyInput
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+-- Check the complete constant in both public callers against the
+-- reference bytes used for our slice, including the two words we read.
+def promotedSecret : StatementKind :=
+  .assign ⟨26, []⟩ (.useRetag (.constant ⟨.ref .shared (.array B 192),
+    .rodataRef ((encodeUInt .little 192 secret).map RodataByte.init) 0 0 none⟩))
+
+theorem defaultSecret :
+    Captured.body_1.basicBlocks[2].statements[6] = promotedSecret ∧
+    Captured.body_2.basicBlocks[2].statements[6] = promotedSecret := ⟨rfl, rfl⟩
+
+theorem identities :
+    Captured.body_30.identity = "rust-path-v1::xxh3::hash64_0" ∧
+    Captured.body_4.identity = "rust-path-v1::xxh3::get_u64" ∧
+    Captured.body_5.identity = "rust-path-v1::xxh3::xxh64_avalanche" :=
+  ⟨rfl, rfl, rfl⟩
+
+-- Keep the intermediate state in 64-bit words. Each operation on
+-- these words is justified separately against the MIR below.
+abbrev k7 : W := 0x4C263A81E69035E0
+abbrev k8 : W := 0xCB00C391BB52283C
+abbrev c2 : W := 0xC2B2AE3D27D4EB4F
+abbrev c3 : W := 0x165667B19E3779F9
+
+def mix (x : W) (n : Nat) := xorWord x (x >>> n)
+
+def finish (x : W) := mix (mix (mix x 33 * c2) 29 * c3) 32
+
+theorem spec (seed : W) :
+    finish (xorWord (xorWord seed k7) k8) = XXH3_64bits_withSeed [] seed := by
+  have step (x : W) (n : Nat) : (mix x n).toNat = xorShift x.toNat n := rfl
+  have scale (x : W) (n : Nat) (c : W) :
+      (mix x n * c).toNat = Anneal.XXH3.mul (xorShift x.toNat n) c.toNat := by
+    rw [BitVec.toNat_mul, step]
+    rfl
+  have key : (xorWord (xorWord seed k7) k8).toNat =
+      Nat.xor seed.toNat (Nat.xor k7.toNat k8.toNat) :=
+    Anneal.NatBitwise.xor_assoc _ _ _
+  have h : (finish (xorWord (xorWord seed k7) k8)).toNat =
+      avalanche64 (Nat.xor seed.toNat (Nat.xor k7.toNat k8.toNat)) := by
+    rw [finish, step, scale, scale, key]
+    rfl
+  have restore (x : W) : BitVec.ofNat 64 x.toNat = x :=
+    BitVec.eq_of_toNat_eq (Nat.mod_eq_of_lt x.isLt)
+  exact (restore _).symm.trans
+    ((congrArg (BitVec.ofNat 64) h).trans (empty64 seed).symm)
+
+theorem mulWord (x y : W) :
+    evalBinOp .mul (word x) (word y) = .ok (word (x * y)) := by
+  have h := evalBinOp_mul_unsigned_eq .i64 (fits x) (fits y)
+  rw [bvZeroExtend_128_toNat, bvZeroExtend_128_toNat] at h
+  exact h
+
+theorem shift (x : W) (n : Nat) (hn : n < 64) :
+    evalBinOp .shr (word x) (.scalar ⟨.i32, true, BitVec.ofNat 128 n⟩) =
+      .ok (word (x >>> n)) := by
+  have e : (BitVec.ofNat 128 n).toNat = n :=
+    Nat.mod_eq_of_lt (Nat.lt_trans hn (by decide))
+  have h := evalBinOp_shr_unsigned_signed_rhs_eq .i64 .i32
+    (b₂ := BitVec.ofNat 128 n) (fits x) (by
+      rw [e]
+      exact Nat.lt_trans hn (by decide))
+  rw [bvZeroExtend_128_toNat, e, show Nat.mod n IntWidth.i64.bitWidth = n
+    from Nat.mod_eq_of_lt hn] at h
+  exact h
+
+abbrev L := List LocalSlot
+abbrev cp (i : Nat) := Operand.copy ⟨i, []⟩
+abbrev lit (n : Nat) := Operand.constant ⟨.int .i32 true, .scalar (BitVec.ofNat 128 n)⟩
+
+def result (k : Except FaultKind Val) (l : L) (m : MemoryState) :
+    Except FaultKind (Val × L × MemoryState) :=
+  match k with
+  | .error e => .error e
+  | .ok v => .ok (v, l, m)
+
+-- Separate the symbolic word calculation from the place, type and
+-- overlap checks. Both functions use this rule, even with a suspended caller.
+theorem assign {p : Program} {f : FrameState} {rest : List FrameState}
+    {cm : CallerMemory} {m : MemoryState} {out : L}
+    (body : Body) (bb : BasicBlock) (dst : Nat) (l : L)
+    (old : Option Val) (rv : Rvalue) {e : Except FaultKind Val} {z : W}
+    (he : e = .ok (word z))
+    (hb : activeFrameBody p f = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks f.blockIdx = some bb)
+    (hs : Trusted.MirSemantics.getElem? bb.statements f.stmtIdx =
+      some (.assign ⟨dst, []⟩ rv))
+    (ht : placeStaticTyV2 body.locals ⟨dst, []⟩ = some U)
+    (hr : evalRvalueV2 body.locals f.locals m U rv body.vtables = result e l m)
+    (hd : Trusted.MirSemantics.getElem? l dst = some (.immediate old))
+    (hw : Trusted.MirSemantics.setElem? l dst (slot z) = some out)
+    (haz : checkAssignCopyHazardV2 body.locals f.locals m (.local dst) U rv =
+      .ok () := by rfl) :
+    evalStepV2 p (stackStateV2 (f :: rest) cm m) =
+      .step (stackStateV2
+        ({ f with stmtIdx := f.stmtIdx + 1, locals := out } :: rest) cm m) := by
+  rw [he] at hr
+  exact evalStepV2_assign_local_callers hb hbb hs ht hr
+    (writePlaceDestV2_immediate_ok (checked z) hd hw) haz
+
+abbrev hash := Captured.body_30
+abbrev av := Captured.body_5
+abbrev program := prog 30
+
+-- The caller supplies the whole default secret as an initialized byte slice.
+def memory : CallerMemory :=
+  ⟨[{ allocId := 2, alignLog2 := 0, mutability := .shared,
+      bytes := Unaligned.plain (encodeUInt .little 192 secret) }]⟩
+
+abbrev sec := view 2 0 192
+abbrev input (seed : W) : Query := ⟨[sec, word seed], memory⟩
+abbrev mem0 := entryMemoryWithCaller memory
+abbrev locals (seed : W) (a b c e : LocalSlot) :=
+  [un, iv sec, slot seed, a, b, d, c, d, e]
+-- The same trace applies with an enclosing caller and with the key
+-- installed as read-only data by the public entry.
+structure Context where
+  entry : Nat
+  cm : CallerMemory
+  rest : List FrameState
+  dst : Option Place
+  target : Option BasicBlockId
+
+abbrev own : Context := ⟨30, memory, [], none, none⟩
+abbrev here (c : Context) (b j : Nat) (l : L) :=
+  callFrameV2 30 b j l c.dst c.target
+abbrev root (c : Context) (b j : Nat) (l : L) :=
+  stackStateV2 (here c b j l :: c.rest) c.cm mem0
+
+variable (u v : Bool)
+
+theorem valid (seed : W) : ValidEntryArgsV2 hash (input seed) := by
+  have h : checkArgsMatchV2 [sec, word seed] [sliceTy, U] = true := by
+    simp only [checkArgsMatchV2, checked]
+    rfl
+  exact ⟨rfl, h, rfl, rfl, rfl⟩
+
+theorem startHash (seed : W) : initStateV2 (program u v) (input seed) =
+    .ok (root own 0 0 (locals seed d d d d)) := by
+  have h : checkArgsMatchV2 [sec, word seed] [sliceTy, U] = true :=
+    (valid seed).2.1
+  change (if !checkArgsMatchV2 [sec, word seed] [sliceTy, U] then
+    Except.error FaultKind.unsupported else
+    Except.ok (root own 0 0 (locals seed d d d d))) = _
+  rw [h]
+  rfl
+
+
+variable (c : Context)
+
+-- Both runs include a call, all 41 steps of get_u64 and the storage
+-- statements up to the next XOR in hash64_0.
+theorem readSecret (seed : W) :
+    RunsToV2 (prog c.entry u v) (root c 0 0 (locals seed d d d d))
+      (root c 2 4 (locals seed (slot (xorWord (xorWord seed k7) k8)) d d un)) := by
+  let l := locals seed
+  let x := xorWord seed k7
+  refine .step (s' := root c 0 1 (l un d d d)) (by rcases c with ⟨_, _, _ | _, _, _⟩ <;> rfl) ?_
+  refine .step (s' := root c 0 2 (l (slot seed) d d d))
+    (assign hash hash.basicBlocks[0] 3 (l un d d d) none (.use (cp 2))
+      (z := seed) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := root c 1 1 (l (slot seed) (slot k7) d d))
+    (advance_runs (n := 46) (by rcases c with ⟨_, _, _ | _, _, _⟩ <;> rfl)) ?_
+  refine .step (s' := root c 1 2 (l (slot x) un d d))
+    (assign hash hash.basicBlocks[1] 3 (l (slot seed) un d d)
+      (some (word seed)) (.binaryOp .bitXor (cp 3) (mv 4))
+      (Scalar.xor seed k7) rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := root c 2 1 (l (slot x) d (slot k8) d))
+    (advance_runs (n := 47) (by rcases c with ⟨_, _, _ | _, _, _⟩ <;> rfl)) ?_
+  refine .step (s' := root c 2 2 (l (slot (xorWord x k8)) d un d))
+    (assign hash hash.basicBlocks[2] 3 (l (slot x) d un d)
+      (some (word x)) (.binaryOp .bitXor (cp 3) (mv 6))
+      (Scalar.xor x k8) rfl rfl rfl rfl rfl rfl rfl) ?_
+  exact advance_runs (n := 2) (by rcases c with ⟨_, _, _ | _, _, _⟩ <;> rfl)
+
+abbrev suspended (c : Context) (seed x : W) := here c 2 5 (locals seed (slot x) d d un)
+-- The same avalanche also returns into nonzero local slots, with
+-- additional caller allocations, in the nonempty short branches.
+abbrev avFrame (dst target b j : Nat) (l : L) :=
+  callFrameV2 5 b j l (some ⟨dst, []⟩) (some target)
+abbrev avState (c : Context) (f : FrameState) (m : MemoryState) (dst target b j : Nat) (l : L) :=
+  stackStateV2 (avFrame dst target b j l :: f :: c.rest) c.cm m
+abbrev frame := avFrame 0 3
+abbrev active (c : Context) (f : FrameState) := avState c f mem0 0 3
+
+-- Entries 9 and 17 are the MIR bounds-check flags. Their slots stay
+-- live even when the surrounding temporary storage is dead.
+abbrev unused := [d, d, d, d, d, d, d, un]
+abbrev first (x : W) (a b : LocalSlot) :=
+  [un, slot x, a, b, d, d, d, d, d, un] ++ unused ++ [d, d]
+abbrev second (x : W) (a b : LocalSlot) :=
+  [un, slot x] ++ unused ++ [a, b, d, d, d, d, d, un, d, d]
+abbrev third (x : W) (a b : LocalSlot) :=
+  [un, slot x] ++ unused ++ unused ++ [a, b]
+
+theorem enter (seed x : W) :
+    RunsToV2 (prog c.entry u v) (root c 2 4 (locals seed (slot x) d d un))
+      (active c (suspended c seed x) 0 0 (first x d d)) := by
+  let l := locals seed (slot x) d d
+  refine .step (s' := root c 2 5 (l (slot x)))
+    (assign hash hash.basicBlocks[2] 8 (l un) none (.use (cp 3))
+      (z := x) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  have h : checkArgsMatchV2 [word x] [U] = true := by
+    simp only [checkArgsMatchV2, checked]
+    rfl
+  exact .step (evalStepV2_call_ok_imm (body := hash) (calleeBody := av)
+    (bb := hash.basicBlocks[2]) (frame := here c 2 5 (l (slot x)))
+    (args := [mv 8]) (dst := ⟨0, []⟩) (u := .continue_)
+    (dstTy := U) (retTy := U) (typedArgs := [(U, word x)])
+    (locals1 := l un) (v := none) (vals := [word x])
+    (callee := 5) (calleeLocals := first x d d) (t := 3) (mem1 := mem0)
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl h rfl rfl rfl rfl rfl rfl)
+    (.refl _)
+
+abbrev primes := iv (.array [word 0x9E3779B185EBCA87, word c2, word c3,
+  word 0x85EBCA77C2B2AE63, word 0x27D4EB2F165667C5])
+abbrev mult1 (x : W) (a b c : LocalSlot) :=
+  [un, slot x, d, d, a, b, c, primes, us 1, un] ++ unused ++ [d, d]
+abbrev mult2 (x : W) (a b c : LocalSlot) :=
+  [un, slot x] ++ unused ++ [d, d, a, b, c, primes, us 2, un, d, d]
+
+abbrev wrap := SysrootNumOp.mk .wrappingMul .i64 false
+
+section Avalanche
+variable (m : MemoryState) (dest nextBlock : Nat)
+
+-- The sysroot call executes in the avalanche frame. Keep the suspended
+-- hash64_0 caller on the stack through the wrapping multiplication.
+theorem multiply (f : FrameState) (b dst : Nat) (l l1 l2 : L) (x y : W)
+    (bb : BasicBlock) (args : List Operand)
+    (hbb : Trusted.MirSemantics.getElem? av.basicBlocks b = some bb)
+    (hend : Trusted.MirSemantics.getElem? bb.statements 1 = none)
+    (hlen : Nat.beq 1 bb.statements.length = true)
+    (ht : bb.terminator = .sysrootCall wrap args ⟨dst, []⟩ (some (b + 1)) .continue_)
+    (ha : sysrootCallTargetAdmittedV2 av (sysrootNumBody wrap) args ⟨dst, []⟩
+      (some (b + 1)) .continue_ .unwind = true)
+    (hargs : evalArgOperandsV2 av.locals l m args =
+      .ok ([(U, word x), (U, word y)], l1, m))
+    (hd : Trusted.MirSemantics.getElem? l1 dst = some un)
+    (hw : Trusted.MirSemantics.setElem? l1 dst (slot (x * y)) = some l2) :
+    evalStepV2 (prog c.entry u v) (avState c f m dest nextBlock b 1 l) =
+      .step (avState c f m dest nextBlock (b + 1) 0 l2) := by
+  have hb : activeFrameBody (prog c.entry u v) (avFrame dest nextBlock b 1 l) = some av := rfl
+  unfold evalStepV2
+  dsimp only [avState, stackStateV2]
+  rw [hb]
+  dsimp only
+  rw [hbb]
+  dsimp only
+  rw [hend]
+  dsimp only
+  rw [ite_bool_true hlen, ht]
+  dsimp only
+  unfold evalTerminatorV2
+  rw [ht]
+  dsimp only
+  rw [ite_bool_false (show (!sysrootCallTargetAdmittedV2 av (sysrootNumBody wrap)
+    args ⟨dst, []⟩ (some (b + 1)) .continue_ (prog c.entry u v).panicStrategy) = false
+      from congrArg Bool.not ha)]
+  rw [hargs]
+  dsimp only
+  rw [show sysrootNumBinOp wrap.kind = BinOp.mul from rfl, mulWord]
+  dsimp only
+  rw [writePlaceV2_immediate_ok (checked (x * y)) hd hw]
+  rfl
+
+-- Replay the three XOR-shifts. The pair of MIR temporaries changes
+-- between blocks, while the operation always updates local 1 in place.
+macro "mixSteps " b:term:max j:term:max i:term:max n:term:max
+    x:term:max layout:term:max state:term:max : tactic =>
+  `(tactic|
+    (refine .step (s' := $state $b ($j + 1) ($layout $x un (slot $x)))
+       (assign av av.basicBlocks[$b] ($i + 1) ($layout $x un un)
+         none (.use (cp 1)) (z := $x) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+     refine .step (s' := $state $b ($j + 2) ($layout $x (slot ($x >>> ($n : Nat))) un))
+       (assign av av.basicBlocks[$b] $i ($layout $x un un) none
+         (.binaryOp .shr (mv ($i + 1)) (lit $n))
+         (shift $x $n (by decide)) rfl rfl rfl rfl rfl rfl rfl) ?_
+     refine .step (s' := $state $b ($j + 3) ($layout $x (slot ($x >>> ($n : Nat))) d))
+       rfl ?_
+     refine .step (s' := $state $b ($j + 4) ($layout (mix $x $n) un d))
+       (assign av av.basicBlocks[$b] 1 ($layout $x un d)
+         (some (word $x)) (.binaryOp .bitXor (cp 1) (mv $i))
+         (Scalar.xor $x ($x >>> ($n : Nat))) rfl rfl rfl rfl rfl rfl rfl) ?_))
+
+variable (f : FrameState) (x : W)
+
+theorem round1 :
+    RunsToV2 (prog c.entry u v) (avState c f m dest nextBlock 0 0 (first x d d))
+      (avState c f m dest nextBlock 2 8 (second (mix x 33 * c2) un un)) := by
+  let S := avState c f m dest nextBlock
+  let z := mix x 33
+  let y := z * c2
+  refine runsToV2_trans (s2 := S 0 2 (first x un un)) (advance_runs (n := 2) rfl) ?_
+  mixSteps 0 2 2 33 x first S
+  let before (t : LocalSlot) :=
+    [un, slot z, d, d, un, t, d, d, d, un] ++ unused ++ [d, d]
+  refine runsToV2_trans (s2 := S 0 9 (before un)) (advance_runs (n := 3) rfl) ?_
+  refine .step (s' := S 0 10 (before (slot z)))
+    (assign av av.basicBlocks[0] 5 (before un) none (.use (cp 1))
+      (z := z) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := S 1 1 (mult1 z un (slot z) (slot c2)))
+    (advance_runs (n := 8) rfl) ?_
+  refine .step (multiply u v c m dest nextBlock f 1 4 _ (mult1 z un un un)
+    (mult1 z (slot y) un un) z c2 av.basicBlocks[1] [mv 5, mv 6]
+    rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := S 2 2 (mult1 z (slot y) d d))
+    (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := S 2 3 (mult1 y un d d))
+    (assign av av.basicBlocks[2] 1 (mult1 z un d d) (some (word z))
+      (.use (mv 4)) (z := y) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  exact advance_runs (n := 5) rfl
+
+theorem round2 :
+    RunsToV2 (prog c.entry u v) (avState c f m dest nextBlock 2 8 (second x un un))
+      (avState c f m dest nextBlock 4 8 (third (mix x 29 * c3) un un)) := by
+  let S := avState c f m dest nextBlock
+  let z := mix x 29
+  let y := z * c3
+  mixSteps 2 8 10 29 x second S
+  let before (t : LocalSlot) :=
+    [un, slot z] ++ unused ++ [d, d, un, t, d, d, d, un, d, d]
+  refine runsToV2_trans (s2 := S 2 15 (before un)) (advance_runs (n := 3) rfl) ?_
+  refine .step (s' := S 2 16 (before (slot z)))
+    (assign av av.basicBlocks[2] 13 (before un) none (.use (cp 1))
+      (z := z) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := S 3 1 (mult2 z un (slot z) (slot c3)))
+    (advance_runs (n := 8) rfl) ?_
+  refine .step (multiply u v c m dest nextBlock f 3 12 _ (mult2 z un un un)
+    (mult2 z (slot y) un un) z c3 av.basicBlocks[3] [mv 13, mv 14]
+    rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := S 4 2 (mult2 z (slot y) d d))
+    (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := S 4 3 (mult2 y un d d))
+    (assign av av.basicBlocks[4] 1 (mult2 z un d d) (some (word z))
+      (.use (mv 12)) (z := y) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  exact advance_runs (n := 5) rfl
+
+abbrev done (z : W) := [slot z, slot z] ++ unused ++ unused ++ [d, d]
+
+theorem round3 :
+    RunsToV2 (prog c.entry u v) (avState c f m dest nextBlock 4 8 (third x un un))
+      (avState c f m dest nextBlock 4 14 (done (mix x 32))) := by
+  let S := avState c f m dest nextBlock
+  let z := mix x 32
+  mixSteps 4 8 18 32 x third S
+  refine .step (s' := S 4 13 (third z d d)) rfl ?_
+  exact .step (assign av av.basicBlocks[4] 0 (third z d d) none
+    (.use (cp 1)) (z := z) rfl rfl rfl rfl rfl rfl rfl rfl) (.refl _)
+
+end Avalanche
+
+variable (x : W)
+
+theorem resume (seed z : W) :
+    RunsToV2 (prog c.entry u v) (active c (suspended c seed x) 4 14 (done z))
+      (root c 3 2 [slot z, iv sec, slot seed, d, d, d, d, d, d]) := by
+  let result := [slot z, iv sec, slot seed, slot x, d, d, d, d, un]
+  refine runsToV2_trans (s2 := root c 3 0 result) ?_ ?_
+  · exact .step (evalStepV2_return_call_ok
+      (body := av) (callerBody := hash) (bb := av.basicBlocks[4])
+      (callerBb := hash.basicBlocks[2]) (f := frame 4 14 (done z))
+      (caller := suspended c seed x) (retTy := U) (retVal := word z) (m1 := mem0)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok (checked z) rfl rfl)) (.refl _)
+  exact advance_runs (n := 2) (by rcases c with ⟨_, _, _ | _, _, _⟩ <;> rfl)
+
+theorem execute (seed : W) :
+    RunsToV2 (prog c.entry u v) (root c 0 0 (locals seed d d d d))
+      (root c 3 2 [slot (XXH3_64bits_withSeed [] seed), iv sec, slot seed, d, d, d, d, d, d]) := by
+  rw [← spec]
+  let a := xorWord (xorWord seed k7) k8
+  let caller := suspended c seed a
+  refine runsToV2_trans (readSecret u v c seed) ?_
+  refine runsToV2_trans (enter u v c seed a) ?_
+  refine runsToV2_trans (round1 u v c mem0 0 3 caller a) ?_
+  refine runsToV2_trans (round2 u v c mem0 0 3 caller _) ?_
+  refine runsToV2_trans (round3 u v c mem0 0 3 caller _) ?_
+  exact resume u v c a seed (finish a)
+
+/-- Execute the captured hash64_0, including both get_u64 calls and
+xxh64_avalanche, with the default secret and an arbitrary seed. -/
+theorem hash64_0 (seed : W) :
+    ReturnsExactlyV2 (prog 30 u v) (input seed)
+      ⟨word (XXH3_64bits_withSeed [] seed), memory⟩ := by
+  refine fromRun (startHash u v seed) ?_
+  refine runsToV2_runsV2 (execute u v own seed) ?_
+  exact runsV2_done (out := .returned ⟨word (XXH3_64bits_withSeed [] seed), memory⟩) rfl rfl
+
+/-- info: 'EmptyInput.hash64_0' depends on axioms: [propext] -/
+#guard_msgs in #print axioms hash64_0
+
+end
+end EmptyInput

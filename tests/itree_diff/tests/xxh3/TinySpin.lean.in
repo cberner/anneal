@@ -1,0 +1,37 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinyRot
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+abbrev swapOp := CoreCallOp.numSwapBytes .i32 false
+abbrev rotOp := CoreCallOp.numRotateLeft .i32 false
+
+theorem swapCall (m : MemoryState) (x : A) :
+    execCoreCallOpWithMemOutcome m swapOp [(D, part x)] D = .ok (part (rev x)) m := by
+  change CoreCallOutcome.ok
+    (.scalar ⟨.i32,false,truncateBits .i32 (BitVec.ofNat 128
+      (swapBytesBits .i32 (truncateBits .i32 (ext x)).toNat))⟩) m = _
+  rw [truncateBits_of_toNat_lt (fits32 x), ex, trunc]
+
+theorem rotateCall (m : MemoryState) (x : A) :
+    execCoreCallOpWithMemOutcome m rotOp [(D, part x), (D, part 13)] D =
+      .ok (part (rot x)) m := by
+  change CoreCallOutcome.ok
+    (.scalar ⟨.i32,false,truncateBits .i32 (BitVec.ofNat 128
+      (Nat.lor (Nat.shiftLeft (truncateBits .i32 (ext x)).toNat 13)
+        (Nat.shiftRight (truncateBits .i32 (ext x)).toNat 19)))⟩) m = _
+  rw [truncateBits_of_toNat_lt (fits32 x), ex, trunc]
+
+end
+end Tiny

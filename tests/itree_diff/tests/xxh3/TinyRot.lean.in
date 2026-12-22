@@ -1,0 +1,90 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinyMath
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 60000
+
+open Anneal.InitLemmas Anneal.NatBitwise
+open Anneal.MirWp.LeBytesBridge
+
+abbrev rev (x : A) := BitVec.ofNat 32 (swapBytesBits .i32 x.toNat)
+abbrev rot (x : A) :=
+  BitVec.ofNat 32 (Nat.lor (Nat.shiftLeft x.toNat 13) (Nat.shiftRight x.toNat 19))
+
+theorem swapSpec (a b c d : UInt8) :
+    swap 4 (littleEndian [a,b,c,d]) = decodeUInt .big [a,b,c,d] := by
+  let z := littleEndian [a,b,c,d]
+  have e0 : Anneal.XXH3.byte z 0 = a.toNat := byte0 _ _
+  have e1 : Anneal.XXH3.byte z 1 = b.toNat :=
+    (byteNext a [b,c,d] 0).trans (byte0 _ _)
+  have e2 : Anneal.XXH3.byte z 2 = c.toNat :=
+    (byteNext a [b,c,d] 1).trans ((byteNext b [c,d] 0).trans (byte0 _ _))
+  have e3 : Anneal.XXH3.byte z 3 = d.toNat :=
+    (byteNext a [b,c,d] 2).trans ((byteNext b [c,d] 1).trans ((byteNext c [d] 0).trans (byte0 _ _)))
+  change 256 * (256 * (256 * (256 * 0 + Anneal.XXH3.byte z 0) + Anneal.XXH3.byte z 1)
+    + Anneal.XXH3.byte z 2) + Anneal.XXH3.byte z 3 =
+    d.toNat + 256 * (c.toNat + 256 * (b.toNat + 256 * (a.toNat + 256 * 0)))
+  rw [e0, e1, e2, e3, Nat.add_comm _ d.toNat, Nat.add_comm _ c.toNat,
+    Nat.add_comm _ b.toNat, Nat.add_comm _ a.toNat]
+
+theorem flipSpec (x : A) : (rev x).toNat = swap 4 x.toNat := by
+  have h : (encodeUInt .little 4 x.toNat).length = 4 := encodeUInt_length _ _ _
+  have bound := decodeUInt_lt .big (encodeUInt .little 4 x.toNat)
+  rw [h] at bound
+  have decode := decodeUInt_encodeUInt .little 4 x.toNat
+  rw [nat_mod_eq_of_lt (show x.toNat < Nat.pow 2 (8*4) from x.isLt)] at decode
+  have z : (rev x).toNat = decodeUInt .big (encodeUInt .little 4 x.toNat) :=
+    Nat.mod_eq_of_lt bound
+  rw [z]
+  generalize e : encodeUInt .little 4 x.toNat = bs at *
+  rw [← decode]
+  match bs with
+  | [a,b,c,d] => exact (swapSpec a b c d).symm
+  | [] | [_] | [_,_] | [_,_,_] | _ :: _ :: _ :: _ :: _ :: _ => cases h
+
+theorem rotSpec (x : A) :
+    (rot x).toNat = low32 (Nat.shiftLeft x.toNat 13) + Nat.shiftRight x.toNat 19 := by
+  let a := Nat.shiftLeft x.toNat 13
+  let b := Nat.shiftRight x.toNat 19
+  have hb : b < 2 ^ 13 := by
+    have h : b = Nat.div x.toNat (2 ^ 19) := Nat.shiftRight_eq_div_pow _ _
+    rw [h]
+    exact nat_div_lt_of_lt_mul x.isLt
+  have hsum : low32 a + b < Nat.pow 2 32 := by
+    let y := Nat.mod x.toNat (Nat.pow 2 19)
+    have hy : y < Nat.pow 2 19 := Nat.mod_lt _ (by decide)
+    have e : low32 a = y * Nat.pow 2 13 := by
+      unfold low32 a y
+      rw [shiftMul, show Nat.pow 2 32 = Nat.pow 2 19 * Nat.pow 2 13 from rfl]
+      exact Nat.mul_mod_mul_right _ _ _
+    rw [e, Nat.add_comm]
+    refine Nat.lt_of_lt_of_le (Nat.add_lt_add_right hb _) ?_
+    change Nat.pow 2 13 + y * Nat.pow 2 13 ≤ _
+    rw [Nat.add_comm, ← Nat.succ_mul]
+    exact Nat.mul_le_mul_right _ hy
+  change Nat.mod (Nat.lor a b) (Nat.pow 2 32) = low32 a + b
+  have e : Nat.lor a b = a + b := by
+    rw [lor_comm, separate b x.toNat 13 hb, Nat.add_comm]
+  rw [e, ← nat_mod_add_mod]
+  exact nat_mod_eq_of_lt hsum
+
+theorem trunc (n : Nat) :
+    truncateBits .i32 (BitVec.ofNat 128 n) = ext (BitVec.ofNat 32 n) := by
+  apply BitVec.eq_of_toNat_eq
+  rw [toNat_truncateBits, ex]
+  change Nat.mod (Nat.mod n (Nat.pow 2 128)) (Nat.pow 2 32) = _
+  rw [show Nat.pow 2 128 = Nat.pow 2 32 * Nat.pow 2 96 from rfl]
+  exact nat_mod_mod_mul_left _ _ _
+
+end
+end Tiny

@@ -1,0 +1,136 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Empty
+import EmptyMath
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar
+
+namespace EmptyInput.Halves
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+
+-- The high half starts 24 bytes into the secret, the low half 8.
+-- hash64_0 then reads the two words at relative offsets 56 and 64.
+def start (high : Bool) := if high then 24 else 8
+def slice (high : Bool) := view 2 (start high) (192 - start high)
+def left (high : Bool) : W := if high then 0x4ef90da297486471 else k8
+def right (high : Bool) : W := if high then 0xd8acdea946ef1938 else 0xa32e531b8b65d088
+def half (high : Bool) (s : W) := finish (xorWord (xorWord s (left high)) (right high))
+
+theorem half_value (high : Bool) (seed : W) :
+    (half high seed).toNat =
+      avalanche64 (Nat.xor seed.toNat (flip (if high then 80 else 64))) := by
+  have step (x : W) (n : Nat) : (mix x n).toNat = xorShift x.toNat n := rfl
+  have scale (x : W) (n : Nat) (c : W) :
+      (mix x n * c).toNat = Anneal.XXH3.mul (xorShift x.toNat n) c.toNat := by
+    rw [BitVec.toNat_mul, step]
+    rfl
+  have key : (xorWord (xorWord seed (left high)) (right high)).toNat =
+      Nat.xor seed.toNat (Nat.xor (left high).toNat (right high).toNat) :=
+    Anneal.NatBitwise.xor_assoc _ _ _
+  have h : (finish (xorWord (xorWord seed (left high)) (right high))).toNat =
+      avalanche64 (Nat.xor seed.toNat (Nat.xor (left high).toNat (right high).toNat)) := by
+    rw [finish, step, scale, scale, key]
+    rfl
+  exact h.trans (by cases high <;> rfl)
+
+theorem digest (seed : W) :
+    Wide.both (half false seed) (half true seed) = XXH3_128bits_withSeed [] seed := by
+  unfold XXH3_128bits_withSeed digest128
+  rw [ite_eq_left (show Nat.ble ([] : List UInt8).length 16 = true from rfl)]
+  unfold small128 Wide.both
+  rw [ite_eq_left (show Nat.beq ([] : List UInt8).length 0 = true from rfl),
+    half_value, half_value]
+  rfl
+
+-- Frame 41 calls the same function twice, writing into two distinct
+-- result slots. Only the offset, destination and continuation vary.
+abbrev context (high : Bool) (f : FrameState) (fs : List FrameState) : Context :=
+  ⟨2, ⟨[]⟩, f :: fs, some ⟨if high then 5 else 14, []⟩, some (if high then 2 else 5)⟩
+
+abbrev layout (high : Bool) (seed : W) (a b c e : LocalSlot) :=
+  [un, iv (slice high), slot seed, a, b, d, c, d, e]
+
+variable (u v high : Bool) (f : FrameState) (fs : List FrameState)
+local notation "C" => context high f fs
+theorem readSecret (seed : W) :
+    RunsToV2 (prog 2 u v) (root C 0 0 (layout high seed d d d d))
+      (root C 2 4 (layout high seed (slot (xorWord (xorWord seed (left high)) (right high))) d d un)) := by
+  let l := layout high seed
+  let x := xorWord seed (left high)
+  refine .step (s' := root C 0 1 (l un d d d)) (by cases high <;> rfl) ?_
+  refine .step (s' := root C 0 2 (l (slot seed) d d d))
+    (assign hash hash.basicBlocks[0] 3 (l un d d d) none (.use (cp 2))
+      (z := seed) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := root C 1 1 (l (slot seed) (slot (left high)) d d))
+    (advance_runs (n := 46) (by cases high <;> rfl)) ?_
+  refine .step (s' := root C 1 2 (l (slot x) un d d))
+    (assign hash hash.basicBlocks[1] 3 (l (slot seed) un d d)
+      (some (word seed)) (.binaryOp .bitXor (cp 3) (mv 4))
+      (Scalar.xor seed (left high)) rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := root C 2 1 (l (slot x) d (slot (right high)) d))
+    (advance_runs (n := 47) (by cases high <;> rfl)) ?_
+  refine .step (s' := root C 2 2 (l (slot (xorWord x (right high))) d un d))
+    (assign hash hash.basicBlocks[2] 3 (l (slot x) d un d)
+      (some (word x)) (.binaryOp .bitXor (cp 3) (mv 6))
+      (Scalar.xor x (right high)) rfl rfl rfl rfl rfl rfl rfl) ?_
+  exact advance_runs (n := 2) (by cases high <;> rfl)
+
+abbrev paused (high : Bool) (c : Context) (seed x : W) := here c 2 5 (layout high seed (slot x) d d un)
+theorem enter (seed x : W) :
+    RunsToV2 (prog 2 u v) (root C 2 4 (layout high seed (slot x) d d un))
+      (active C (paused high C seed x) 0 0 (first x d d)) := by
+  let l := layout high seed (slot x) d d
+  refine .step (s' := root C 2 5 (l (slot x)))
+    (assign hash hash.basicBlocks[2] 8 (l un) none (.use (cp 3))
+      (z := x) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  have h : checkArgsMatchV2 [word x] [U] = true := by
+    simp only [checkArgsMatchV2, checked]
+    rfl
+  exact .step (evalStepV2_call_ok_imm (body := hash) (calleeBody := av)
+    (bb := hash.basicBlocks[2]) (frame := here C 2 5 (l (slot x)))
+    (args := [mv 8]) (dst := ⟨0, []⟩) (u := .continue_)
+    (dstTy := U) (retTy := U) (typedArgs := [(U, word x)])
+    (locals1 := l un) (v := none) (vals := [word x])
+    (callee := 5) (calleeLocals := first x d d) (t := 3) (mem1 := mem0)
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl h rfl rfl rfl rfl rfl rfl)
+    (.refl _)
+
+theorem resume (x seed z : W) :
+    RunsToV2 (prog 2 u v) (active C (paused high C seed x) 4 14 (done z))
+      (root C 3 2 [slot z, iv (slice high), slot seed, d, d, d, d, d, d]) := by
+  let result := [slot z, iv (slice high), slot seed, slot x, d, d, d, d, un]
+  refine runsToV2_trans (s2 := root C 3 0 result) ?_ ?_
+  · exact .step (evalStepV2_return_call_ok
+      (body := av) (callerBody := hash) (bb := av.basicBlocks[4])
+      (callerBb := hash.basicBlocks[2]) (f := frame 4 14 (done z))
+      (caller := paused high C seed x) (retTy := U) (retVal := word z) (m1 := mem0)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok (checked z) rfl rfl)) (.refl _)
+  exact advance_runs (n := 2) (by cases high <;> rfl)
+
+theorem execute (seed : W) :
+    RunsToV2 (prog 2 u v) (root C 0 0 (layout high seed d d d d))
+      (root C 3 2 [slot (half high seed), iv (slice high), slot seed, d, d, d, d, d, d]) := by
+  unfold half
+  let a := xorWord (xorWord seed (left high)) (right high)
+  let caller := paused high C seed a
+  refine runsToV2_trans (readSecret u v high f fs seed) ?_
+  refine runsToV2_trans (enter u v high f fs seed a) ?_
+  refine runsToV2_trans (round1 u v C mem0 0 3 caller a) ?_
+  refine runsToV2_trans (round2 u v C mem0 0 3 caller _) ?_
+  refine runsToV2_trans (round3 u v C mem0 0 3 caller _) ?_
+  exact resume u v high f fs a seed (finish a)
+
+end
+end EmptyInput.Halves

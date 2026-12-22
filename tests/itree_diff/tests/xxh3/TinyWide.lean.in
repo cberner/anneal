@@ -1,0 +1,103 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinySpin
+import TinyLow
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+namespace High
+
+abbrev body := Captured.body_42
+abbrev st (x : Bytes) := state 42 x.raw
+abbrev upperKey := BitVec.ofNat 64 (flip32 8)
+abbrev twist (x : Bytes) := rot (rev (packed x))
+abbrev head (x : Bytes) (s : W) := inputs x s ++ [sl (packed x)] ++ List.replicate 9 d
+abbrev spin (x : Bytes) (s : W) (a b c t : LocalSlot) :=
+  head x s ++ [a,b,c,t] ++ List.replicate 30 d
+abbrev prefixK (x : Bytes) (s : W) :=
+  head x s ++ [slot (widen (twist x)),d,d,d]
+abbrev keys (x : Bytes) (s : W) (a b c : LocalSlot) :=
+  prefixK x s ++ [a,b,d,d,d,d,d,c] ++ List.replicate 22 d
+abbrev prefixH (x : Bytes) (s : W) :=
+  prefixK x s ++ [slot (lowerKey + s)] ++ List.replicate 7 d
+abbrev other (x : Bytes) (s : W) (a b c : LocalSlot) :=
+  prefixH x s ++ [a,b,d,d,d,d,d,c] ++ List.replicate 14 d
+
+variable (u v : Bool) (s : W) (x : Bytes)
+
+-- Swap and rotate the combined 32-bit word before converting to u64.
+theorem spinSteps :
+    RunsToV2 (prog 42 u v) (st x 9 32 (packedL x s 0 43))
+      (st x 12 0 (spin x s (slot (widen (twist x))) un d d)) := by
+  let S := st x
+  let l := spin x s
+  let m := mem x.raw
+  let p := packed x
+  let q := rev p
+  let r := twist x
+  refine runsToV2_trans (s2 := S 9 36 (l un un un un)) (advance_runs (n := 4) rfl) ?_
+  refine .step (s' := S 9 37 (l un un un (sl p)))
+    (assign32 body body.basicBlocks[9] 37 (l un un un un) none
+      (.use (cp 24)) (z := p) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := S 10 0 (l un un (sl q) un))
+    (evalStepV2_coreCall_ok (body := body) (bb := body.basicBlocks[9])
+      (op := swapOp) (args := [mv 37]) (dst := ⟨36, []⟩) (target := 10)
+      (dstTy := D) (uw := .continue_) (typedArgs := [(D, part p)])
+      (m1 := m) (m2 := m) (locals1 := l un un un un)
+      rfl rfl rfl rfl rfl rfl rfl rfl (swapCall _ _)
+      (writePlaceV2_immediate_ok (ok32 _) rfl rfl)) ?_
+  refine .step (s' := S 10 1 (l un un (sl q) d)) rfl ?_
+  refine .step (s' := S 11 0 (l un (sl r) un d))
+    (evalStepV2_coreCall_ok (body := body) (bb := body.basicBlocks[10])
+      (op := rotOp) (args := [mv 36, .constant ⟨D,.scalar 13⟩]) (dst := ⟨35, []⟩) (target := 11)
+      (dstTy := D) (uw := .continue_) (typedArgs := [(D, part q), (D, part 13)])
+      (m1 := m) (m2 := m) (locals1 := l un un un d)
+      rfl rfl rfl rfl rfl rfl rfl rfl (rotateCall _ _)
+      (writePlaceV2_immediate_ok (ok32 _) rfl rfl)) ?_
+  refine .step (s' := S 11 1 (l un (sl r) d d)) rfl ?_
+  exact .step (evalStepV2_coreCall_ok (body := body) (bb := body.basicBlocks[11])
+    (op := up32) (args := [mv 35]) (dst := ⟨34, []⟩) (target := 12)
+    (dstTy := U) (uw := .continue_) (typedArgs := [(D, part r)])
+    (m1 := m) (m2 := m) (locals1 := l un un d d)
+    rfl rfl rfl rfl rfl rfl rfl rfl (cast32 _ _)
+    (writePlaceV2_immediate_ok (checked _) rfl rfl)) (.refl _)
+
+-- Neither key pair overlaps the data. Execute four independent reads
+-- of the default secret at 32-bit indices 0, 1, 2, 3.
+theorem keySteps :
+    RunsToV2 (prog 42 u v) (st x 12 0 (spin x s (slot (widen (twist x))) un d d))
+      (st x 20 0 (other x s (slot (subtract upperKey s)) un un)) := by
+  let S := st x
+  let l := keys x s
+  let h := other x s
+  refine runsToV2_trans (s2 := S 15 2 (l un (slot lowerKey) un))
+    (advance_runs (n := 102) rfl) ?_
+  refine .step (s' := S 15 3 (l un (slot lowerKey) (slot s)))
+    (assign body body.basicBlocks[15] 45 (l un (slot lowerKey) un) none
+      (.use (cp 3)) (z := s) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := S 16 0 (l (slot (lowerKey + s)) un un))
+    (wrapping u v x 42 body 15 3 38 _ (l un un un) _ plus rfl lowerKey s _
+      (Scalar.add _ _) body.basicBlocks[15] [mv 39,mv 45]
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := S 19 2 (h un (slot upperKey) un))
+    (advance_runs (n := 103) rfl) ?_
+  refine .step (s' := S 19 3 (h un (slot upperKey) (slot s)))
+    (assign body body.basicBlocks[19] 53 (h un (slot upperKey) un) none
+      (.use (cp 3)) (z := s) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  exact .step (wrapping u v x 42 body 19 3 46 _ (h un un un) _ minus rfl upperKey s _
+    (difference _ _) body.basicBlocks[19] [mv 47,mv 53]
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl) (.refl _)
+
+end High
+end
+end Tiny

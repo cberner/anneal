@@ -1,0 +1,55 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinyBytes
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+def query (x : Bytes) (s : W) : Query :=
+  ⟨[x.slice, sec, word s], cm x.raw⟩
+
+theorem args (s : W) (x : Bytes) :
+    checkArgsMatchV2 [x.slice, sec, word s] [sliceTy, sliceTy, U] = true := by
+  simp only [checkArgsMatchV2, checked]
+  cases x <;> rfl
+
+macro "initShort " i:term:max n:term:max s:term:max x:term:max : tactic =>
+  `(tactic|
+    (change (if !checkArgsMatchV2 [($x).slice, sec, word $s] [sliceTy, sliceTy, U] then
+       Except.error FaultKind.unsupported else
+       Except.ok (state $i ($x).raw 0 0 (startL $x $s $n))) = _
+     rw [args]
+     rfl))
+
+variable (u v : Bool) (s : W) (x : Bytes)
+theorem valid31 : ValidEntryArgsV2 Captured.body_31 (query x s) := by
+  refine ⟨?_, args s x, ?_, ?_, ?_⟩ <;> cases x <;> rfl
+
+theorem valid42 : ValidEntryArgsV2 Captured.body_42 (query x s) := by
+  refine ⟨?_, args s x, ?_, ?_, ?_⟩ <;> cases x <;> rfl
+
+theorem init31 : initStateV2 (prog 31 u v) (query x s) =
+    .ok (state 31 x.raw 0 0 (startL x s 30)) := by
+  cases x with
+  | one a => initShort 31 30 s (Bytes.one a)
+  | two a b => initShort 31 30 s (Bytes.two a b)
+  | three a b c => initShort 31 30 s (Bytes.three a b c)
+
+theorem init42 : initStateV2 (prog 42 u v) (query x s) =
+    .ok (state 42 x.raw 0 0 (startL x s 52)) := by
+  cases x with
+  | one a => initShort 42 52 s (Bytes.one a)
+  | two a b => initShort 42 52 s (Bytes.two a b)
+  | three a b c => initShort 42 52 s (Bytes.three a b c)
+
+end
+end Tiny

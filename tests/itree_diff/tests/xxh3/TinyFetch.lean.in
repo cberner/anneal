@@ -1,0 +1,95 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinyLast
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+-- The two helpers use identical places and instructions up to the
+-- unsigned length conversion in block 9.
+macro "readInputs " body:term:max i:term:max n:term:max
+    x:term:max s:term:max : tactic =>
+  `(tactic|
+    (let S := state $i ($x).raw
+     let a := firstL $x $s $n
+     let b := secondL $x $s $n
+     let c := thirdL $x $s $n
+     refine runsToV2_trans (s2 := S 1 0 (a un un))
+       (advance_runs (n := 7) (by cases ($x) <;> rfl)) ?_
+     refine .step (s' := S 1 1 (a un (iv (Scalar.byte ($x).first))))
+       (evalStepV2_assign_local (body := $body) (bb := ($body).basicBlocks[1])
+         (lid := 5) (ty := B) (rv := .use (.copy ⟨1, [.deref, .index 6]⟩))
+         (l1 := a un un) (m1 := mem ($x).raw) (v := Scalar.byte ($x).first)
+         rfl rfl rfl rfl (fetch ($x).first (by cases ($x) <;> rfl))
+         (writePlaceDestV2_immediate_ok (readByte ($x).first).2 rfl rfl)) ?_
+     refine .step (s' := S 2 0 (a (sl (unit32 ($x).first)) un))
+       (evalStepV2_coreCall_ok (body := $body) (bb := ($body).basicBlocks[1])
+         (op := up8) (args := [mv 5]) (dst := ⟨4, []⟩) (target := 2)
+         (dstTy := D) (uw := .continue_) (typedArgs := [(B, Scalar.byte ($x).first)])
+         (m1 := mem ($x).raw) (m2 := mem ($x).raw) (locals1 := a un un)
+         rfl rfl rfl rfl rfl rfl rfl rfl (cast8 _ _)
+         (writePlaceV2_immediate_ok (ok32 _) rfl rfl)) ?_
+     refine runsToV2_trans (s2 := S 4 0 (b un un))
+       (advance_runs (n := 15) (by cases ($x) <;> rfl)) ?_
+     refine .step (s' := S 4 1 (b un (iv (Scalar.byte ($x).middle))))
+       (evalStepV2_assign_local (body := $body) (bb := ($body).basicBlocks[4])
+         (lid := 10) (ty := B) (rv := .use (.copy ⟨1, [.deref, .index 11]⟩))
+         (l1 := b un un) (m1 := mem ($x).raw) (v := Scalar.byte ($x).middle)
+         rfl rfl rfl rfl (fetch ($x).middle (by cases ($x) <;> rfl))
+         (writePlaceDestV2_immediate_ok (readByte ($x).middle).2 rfl rfl)) ?_
+     refine .step (s' := S 5 0 (b (sl (unit32 ($x).middle)) un))
+       (evalStepV2_coreCall_ok (body := $body) (bb := ($body).basicBlocks[4])
+         (op := up8) (args := [mv 10]) (dst := ⟨9, []⟩) (target := 5)
+         (dstTy := D) (uw := .continue_) (typedArgs := [(B, Scalar.byte ($x).middle)])
+         (m1 := mem ($x).raw) (m2 := mem ($x).raw) (locals1 := b un un)
+         rfl rfl rfl rfl rfl rfl rfl rfl (cast8 _ _)
+         (writePlaceV2_immediate_ok (ok32 _) rfl rfl)) ?_
+     let o := fun (a b : LocalSlot) =>
+       prefixL $x $s ++ [un,un,a,b] ++ List.replicate ($n - 4) d
+     refine runsToV2_trans (s2 := S 6 1 (o un (iv (someRef $x))))
+       (advance_runs (n := 10) (by cases ($x) <;> rfl)) ?_
+     refine .step (s' := S 7 0 (o (iv (val $x)) un))
+       (evalStepV2_coreCall_ok (body := $body) (bb := ($body).basicBlocks[6])
+         (op := unwrap) (args := [mv 19]) (dst := ⟨18, []⟩) (target := 7)
+         (dstTy := refB) (uw := .continue_) (typedArgs := [(opt, someRef $x)])
+         (m1 := mem ($x).raw) (m2 := mem ($x).raw) (locals1 := o un un)
+         rfl rfl rfl rfl rfl rfl rfl rfl (unwrapLast $x) (by cases ($x) <;> rfl)) ?_
+     refine .step (s' := S 7 1 (c un un)) (by cases ($x) <;> rfl) ?_
+     refine .step (s' := S 7 2 (c un (iv (Scalar.byte ($x).last))))
+       (evalStepV2_assign_local (body := $body) (bb := ($body).basicBlocks[7])
+         (lid := 17) (ty := B) (rv := .use (.copy ⟨18, [.deref]⟩))
+         (l1 := c un un) (m1 := mem ($x).raw) (v := Scalar.byte ($x).last)
+         rfl rfl rfl rfl (fetch ($x).last (by cases ($x) <;> rfl))
+         (writePlaceDestV2_immediate_ok (readByte ($x).last).2 rfl rfl)) ?_
+     refine .step (s' := S 8 0 (c (sl (unit32 ($x).last)) un))
+       (evalStepV2_coreCall_ok (body := $body) (bb := ($body).basicBlocks[7])
+         (op := up8) (args := [mv 17]) (dst := ⟨16, []⟩) (target := 8)
+         (dstTy := D) (uw := .continue_) (typedArgs := [(B, Scalar.byte ($x).last)])
+         (m1 := mem ($x).raw) (m2 := mem ($x).raw) (locals1 := c un un)
+         rfl rfl rfl rfl rfl rfl rfl rfl (cast8 _ _)
+         (writePlaceV2_immediate_ok (ok32 _) rfl rfl)) ?_
+     exact advance_runs (n := 10) (by cases ($x) <;> rfl)))
+
+variable (u v : Bool) (s : W) (x : Bytes)
+
+theorem read31 :
+    RunsToV2 (prog 31 u v) (state 31 x.raw 0 0 (startL x s 30))
+      (state 31 x.raw 9 3 (inputs x s ++ List.replicate 22 d)) := by
+  readInputs Captured.body_31 31 30 x s
+
+theorem read42 :
+    RunsToV2 (prog 42 u v) (state 42 x.raw 0 0 (startL x s 52))
+      (state 42 x.raw 9 3 (inputs x s ++ List.replicate 44 d)) := by
+  readInputs Captured.body_42 42 52 x s
+
+end
+end Tiny

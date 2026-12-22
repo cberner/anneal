@@ -1,0 +1,108 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinyBytes
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+
+
+-- Each caller supplies the feature bits and the secret allocation.
+variable (u v : Bool) (x : Bytes)
+
+abbrev plus := SysrootNumOp.mk .wrappingAdd .i64 false
+abbrev minus := SysrootNumOp.mk .wrappingSub .i64 false
+abbrev subtract (x y : W) :=
+  BitVec.ofNat 64 (x.toNat + (2^64 - y.toNat))
+
+theorem difference (x y : W) :
+    evalBinOp .sub (word x) (word y) = .ok (word (subtract x y)) := by
+  have h := evalBinOp_sub_unsigned_eq .i64 (fits x) (fits y)
+  rw [bvZeroExtend_128_toNat, bvZeroExtend_128_toNat] at h
+  exact h
+
+theorem wrapping (i : Nat) (body : Body) (b j dst : Nat) (l l1 l2 : L)
+    (op : SysrootNumOp) (hop : MirTy.int op.width op.signed = U) (a y z : W)
+    (he : evalBinOp (sysrootNumBinOp op.kind) (word a) (word y) = .ok (word z))
+    (bb : BasicBlock) (args : List Operand)
+    (hb : activeFrameBody (prog i u v) (frameV2 i b j l) = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks b = some bb)
+    (hend : Trusted.MirSemantics.getElem? bb.statements j = none)
+    (hlen : Nat.beq j bb.statements.length = true)
+    (ht : bb.terminator = .sysrootCall op args ⟨dst, []⟩ (some (b + 1)) .continue_)
+    (ha : sysrootCallTargetAdmittedV2 body (sysrootNumBody op) args ⟨dst, []⟩
+      (some (b + 1)) .continue_ .unwind = true)
+    (hargs : evalArgOperandsV2 body.locals l (mem x.raw) args =
+      .ok ([(U, word a), (U, word y)], l1, mem x.raw))
+    (hd : Trusted.MirSemantics.getElem? l1 dst = some un)
+    (hw : Trusted.MirSemantics.setElem? l1 dst (slot z) = some l2) :
+    evalStepV2 (prog i u v) (state i x.raw b j l) =
+      .step (state i x.raw (b + 1) 0 l2) := by
+  unfold evalStepV2
+  dsimp only [state, stackStateV2]
+  rw [hb]
+  dsimp only
+  rw [hbb]
+  dsimp only
+  rw [hend]
+  dsimp only
+  rw [ite_bool_true hlen, ht]
+  dsimp only
+  unfold evalTerminatorV2
+  rw [ht]
+  dsimp only
+  rw [ite_bool_false (show (!sysrootCallTargetAdmittedV2 body (sysrootNumBody op)
+    args ⟨dst, []⟩ (some (b + 1)) .continue_ (prog i u v).panicStrategy) = false
+      from congrArg Bool.not ha)]
+  rw [hargs]
+  dsimp only
+  rw [he]
+  dsimp only
+  rw [hop, writePlaceV2_immediate_ok (checked z) hd hw]
+  rfl
+
+
+abbrev ctx (i : Nat) (x : Bytes) : Context := ⟨i, cm x.raw, [], none, none⟩
+
+-- Evaluate all three rounds with the short hash frame suspended, including
+-- both sysroot wrapping multiplies, and resume at the captured target.
+macro "avalancheSteps " i:term:max body:term:max b:term:max j:term:max
+    src:term:max dst:term:max x:term:max u:term:max v:term:max
+    a:term:max saved:term:max after:term:max : tactic =>
+  `(tactic|
+    (let c := ctx $i $x
+     let f := frameV2 $i $b $j $saved
+     let m := mem ($x).raw
+     let z := finish $a
+     have h : checkArgsMatchV2 [word $a] [U] = true := by
+       simp only [checkArgsMatchV2, checked]
+       rfl
+     refine .step (s' := avState c f m $dst ($b + 1) 0 0 (first $a d d))
+       (evalStepV2_call_ok_imm (body := $body) (calleeBody := av)
+         (bb := ($body).basicBlocks[$b]) (args := [mv $src]) (dst := ⟨$dst, []⟩)
+         (u := .continue_) (dstTy := U) (retTy := U) (typedArgs := [(U, word $a)])
+         (locals1 := $saved) (v := none) (vals := [word $a])
+         (callee := 5) (calleeLocals := first $a d d) (t := $b + 1) (mem1 := m)
+         rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl h rfl rfl rfl rfl rfl rfl) ?_
+     refine runsToV2_trans (round1 $u $v c m $dst ($b + 1) f $a) ?_
+     refine runsToV2_trans (round2 $u $v c m $dst ($b + 1) f _) ?_
+     refine runsToV2_trans (round3 $u $v c m $dst ($b + 1) f _) ?_
+     refine .step (s' := state $i ($x).raw ($b + 1) 0 $after)
+       (evalStepV2_return_call_ok
+         (body := av) (callerBody := $body) (bb := av.basicBlocks[4])
+         (callerBb := ($body).basicBlocks[$b]) (f := avFrame $dst ($b + 1) 4 14 (done z))
+         (caller := f) (retTy := U) (retVal := word z) (m1 := m)
+         rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+         (writePlaceV2_immediate_ok (checked z) rfl rfl)) ?_))
+
+end
+end Tiny

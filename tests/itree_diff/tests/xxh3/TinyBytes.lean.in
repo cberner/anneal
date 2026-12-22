@@ -1,0 +1,87 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinyOps
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+def loaded (l : L) (m : MemoryState) (z : Except FaultKind (Option Val)) :
+    Except FaultKind (MirTy × Option Val × L × MemoryState) :=
+  match z with
+  | .error k => .error k
+  | .ok y => .ok (B, y, l, m)
+
+inductive Bytes where
+  | one (a : UInt8)
+  | two (a b : UInt8)
+  | three (a b c : UInt8)
+
+def Bytes.raw : Bytes → List UInt8
+  | .one a => [a]
+  | .two a b => [a, b]
+  | .three a b c => [a, b, c]
+
+def Bytes.first : Bytes → UInt8
+  | .one a | .two a _ | .three a _ _ => a
+
+def Bytes.middle : Bytes → UInt8
+  | .one a => a
+  | .two _ b | .three _ b _ => b
+
+def Bytes.last : Bytes → UInt8
+  | .one a => a
+  | .two _ b => b
+  | .three _ _ c => c
+
+def Bytes.n : Bytes → Nat
+  | .one _ => 1
+  | .two _ _ => 2
+  | .three _ _ _ => 3
+
+theorem fetch {ts : List MirTy} {l : L} {m : MemoryState} {p : Place}
+    (x : UInt8) (h : readPlaceV2 ts l m false p =
+      loaded l m (decodeValV2 .little B [.init x none])) :
+    evalRvalueV2 ts l m B (.use (.copy p)) [] = .ok (Scalar.byte x, l, m) := by
+  rw [(readByte x).1] at h
+  dsimp only [evalRvalueV2, evalOperandToSlotV2]
+  rw [h]
+  rfl
+def Bytes.slice : Bytes → Val
+  | .one _ => view 3 0 1
+  | .two _ _ => view 3 0 2
+  | .three _ _ _ => view 3 0 3
+
+abbrev headL (x : Bytes) (s : W) := [un, iv x.slice, iv sec, slot s]
+abbrev startL (x : Bytes) (s : W) (n : Nat) :=
+  headL x s ++ [d,d,d,un,un,d,d,d,d,d,un,un] ++ List.replicate n d
+abbrev firstL (x : Bytes) (s : W) (n : Nat) (a b : LocalSlot) :=
+  headL x s ++ [a,b,us 0,us x.n,un,d,d,d,d,d,un,un] ++ List.replicate n d
+def Bytes.midIndex : Bytes → LocalSlot
+  | .one _ => us 0
+  | .two _ _ | .three _ _ _ => us 1
+
+def Bytes.lastRef : Bytes → LocalSlot
+  | .one _ => iv (.ptr (ptr 3 0))
+  | .two _ _ => iv (.ptr (ptr 3 1))
+  | .three _ _ _ => iv (.ptr (ptr 3 2))
+
+abbrev secondL (x : Bytes) (s : W) (n : Nat) (a b : LocalSlot) :=
+  headL x s ++ [sl (unit32 x.first),d,d,us x.n,un,a,b,x.midIndex,d,d,us x.n,un]
+    ++ List.replicate n d
+abbrev prefixL (x : Bytes) (s : W) :=
+  headL x s ++ [sl (unit32 x.first),d,d,us x.n,un,sl (unit32 x.middle),d,d,d,d,us x.n,un]
+abbrev thirdL (x : Bytes) (s : W) (n : Nat) (a b : LocalSlot) :=
+  prefixL x s ++ [a,b,x.lastRef] ++ List.replicate (n - 3) d
+abbrev inputs (x : Bytes) (s : W) :=
+  prefixL x s ++ [sl (unit32 x.last),d,d,d,d,sl (BitVec.ofNat 32 x.n),d,d]
+
+end
+end Tiny

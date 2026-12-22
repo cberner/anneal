@@ -1,0 +1,59 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinyBytes
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+open V2Memory.Internal
+
+def lastPtr : Bytes → PtrVal
+  | .one _ => ptr 3 0
+  | .two _ _ => ptr 3 1
+  | .three _ _ _ => ptr 3 2
+
+abbrev refB := MirTy.ref .shared B
+abbrev opt := MirTy.option refB
+abbrev val (x : Bytes) := Val.ptr (lastPtr x)
+abbrev someRef (x : Bytes) := Val.optionVal (some (val x))
+abbrev unwrap := CoreCallOp.optionUnwrap refB
+
+theorem byteRef {m : MemoryState} {p : PtrVal} {a : Allocation} (b : UInt8)
+    (hp : p.allocId = some 3) (found : findAllocation 3 m.allocations = some a)
+    (live : a.live = true) (inBounds : isInBounds a p.offsetBytes.toNat 1 = true)
+    (aligned : isAligned a p.offsetBytes.toNat 0 = true)
+    (bs : (a.bytes.drop p.offsetBytes.toNat).take 1 = [.init b none]) :
+    refValidInMem m .shared B (.ptr p) = .ok () := by
+  rw [refValidInMem_ptr_eq m .shared B p rfl]
+  dsimp only [refPtrBody]
+  rw [show layoutOfTyV2 B = some ⟨1,0⟩ from rfl, hp]
+  dsimp only
+  rw [found]
+  dsimp only
+  rw [live, inBounds, aligned, bs, profileV2TargetEndian, (readByte b).1]
+  rfl
+
+theorem lastValid (x : Bytes) :
+    refValidInMem (mem x.raw) .shared B (val x) = .ok () := by
+  exact byteRef (a := { allocId := 3, alignLog2 := 0, mutability := .shared, bytes := Unaligned.plain x.raw }) x.last
+    (by cases x <;> rfl) rfl rfl (by cases x <;> rfl)
+    (isAligned_zero _ _) (by cases x <;> rfl)
+
+theorem unwrapLast (x : Bytes) :
+    execCoreCallOpWithMemOutcome (mem x.raw) unwrap [(opt, someRef x)] refB =
+      .ok (val x) (mem x.raw) := by
+  change (if !refsValidInMem (mem x.raw) refB (val x) then
+    CoreCallOutcome.fault .undefined else .ok (val x) (mem x.raw)) = _
+  rw [refsValidInMem_of_refValid (lastValid x)]
+  rfl
+
+end
+end Tiny

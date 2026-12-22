@@ -1,0 +1,168 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import EmptyKey
+import Empty
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar
+
+namespace EmptyInput.Public
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+abbrev data := Val.slicePtr ⟨none, 1, .isize⟩ 0
+abbrev cm : CallerMemory := ⟨[]⟩
+abbrev query (s : W) : Query := ⟨[data, word s], cm⟩
+abbrev key := iv (.ptr ⟨some 2, 0, .isize⟩)
+abbrev init (s : W) : L :=
+  [un, iv data, slot s, d, d, d, d, d, d, d, un, d, d, d, d, d, un, d, d, d, d, un, d, d, d, d, un]
+abbrev before (s : W) (a b c : LocalSlot) : L :=
+  [un, iv data, slot s, un, d, d, a, b, d, key, un, c, d, d, d, d, un, d, d, d, d, un, d, d, d, d, key]
+
+abbrev driver (u v : Bool) := (prog 1 u v).bodies[1]'(show 1 < 52 from by decide)
+
+theorem entryIdentity : Captured.body_1.identity =
+    "rust-path-v1::xxh3::hash64_with_seed" := rfl
+
+variable (u v : Bool) (s : W)
+theorem valid : ValidEntryArgsV2 Captured.body_1 (query s) := by
+  have h : checkArgsMatchV2 [data, word s] [sliceTy, U] = true := by
+    simp only [checkArgsMatchV2, checked]
+    rfl
+  exact ⟨rfl, h, rfl, rfl, rfl⟩
+
+abbrev start (s : W) := stackStateV2 [frameV2 1 0 0 (init s)] cm entryMemory
+
+theorem initial : initStateV2 (prog 1 u v) (query s) = .ok (start s) := by
+  change (if !checkArgsMatchV2 [data, word s] [sliceTy, U] then
+    Except.error FaultKind.unsupported else Except.ok (start s)) = _
+  rw [(show checkArgsMatchV2 [data, word s] [sliceTy, U] = true from (valid s).2.1)]
+  rfl
+
+theorem load :
+    RunsToV2 (prog 1 u v) (start s)
+      (stackStateV2 [frameV2 1 2 12 (before s (iv data) (iv sec) un)] cm mem0) := by
+  let a (x y z t : LocalSlot) : L :=
+    [un, iv data, slot s, un, d, d, iv data, x, y, z, un, d, d, d, d, d, un, d, d, d, d, un, d, d, d, d, t]
+  let step (i : Nat) (l : L) (m : MemoryState) := stackStateV2 [frameV2 1 2 i l] cm m
+  refine runsToV2_trans (s2 := step 6 (a un un un un) entryMemory) (advance_runs (n := 14) rfl) ?_
+  refine .step (s' := step 7 (a un un un key) mem0)
+    (evalStepV2_assign_local (body := driver u v) (bb := Captured.body_1.basicBlocks[2])
+      (lid := 26) (ty := refTy) (rv := .useRetag secretOp)
+      rfl rfl rfl rfl (installed _ _ _) rfl) ?_
+  refine runsToV2_trans (s2 := step 9 (a un key key key) mem0) (advance_runs (n := 2) rfl) ?_
+  exact advance_runs (n := 3) rfl
+
+abbrev outer (s : W) := frameV2 1 2 13 (before s un un un)
+abbrev nested (id b i : Nat) (l : L) := callFrameV2 id b i l (some ⟨0, []⟩) (some 3)
+abbrev common (s : W) := [un, iv data, iv sec, slot s]
+abbrev middle (s : W) (x y z : LocalSlot) :=
+  common s ++ [un, d, d, x, y, z] ++ List.replicate 9 d
+abbrev inner (s : W) (x y : LocalSlot) :=
+  common s ++ [un, d, x, y] ++ List.replicate 15 d
+abbrev mcaller (s : W) := nested 37 2 7 (middle s un un un)
+abbrev icaller (s : W) := nested 34 2 5 (inner s un un)
+abbrev ctx (s : W) : Context :=
+  ⟨1, cm, [icaller s, mcaller s, outer s], some ⟨0, []⟩, some 3⟩
+
+theorem args : checkArgsMatchV2 [data, sec, word s] [sliceTy, sliceTy, U] = true := by
+  simp only [checkArgsMatchV2, checked]
+  rfl
+
+theorem descend :
+    RunsToV2 (prog 1 u v) (start s) (root (ctx s) 0 0 (locals s d d d d)) := by
+  let P := fun fs => stackStateV2 fs cm mem0
+  let a := before s (iv data) (iv sec)
+  let b := middle s (iv data) (iv sec)
+  let c := inner s (iv sec)
+  refine runsToV2_trans (load u v s) ?_
+  refine .step (s' := P [frameV2 1 2 13 (a (slot s))])
+    (assign (driver u v) Captured.body_1.basicBlocks[2] 11 (a un)
+      none (.use (cp 2)) (z := s) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := P [nested 37 0 0 (common s ++ List.replicate 15 d), outer s])
+    (evalStepV2_call_ok_imm (body := driver u v) (calleeBody := Captured.body_37)
+      (bb := Captured.body_1.basicBlocks[2]) (frame := frameV2 1 2 13 (a (slot s)))
+      (args := [mv 6, mv 7, mv 11]) (dst := ⟨0, []⟩) (u := .continue_)
+      (dstTy := U) (retTy := U) (typedArgs := [(sliceTy, data), (sliceTy, sec), (U, word s)])
+      (locals1 := before s un un un) (v := none) (vals := [data, sec, word s])
+      (callee := 37) (calleeLocals := common s ++ List.replicate 15 d) (t := 3) (mem1 := mem0)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl (args s) rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := P [nested 37 2 6 (b un), outer s])
+    (advance_runs (n := 14) rfl) ?_
+  refine .step (s' := P [nested 37 2 7 (b (slot s)), outer s])
+    (assign Captured.body_37 Captured.body_37.basicBlocks[2] 9 (b un)
+      none (.use (cp 3)) (z := s) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := P [nested 34 0 0 (common s ++ List.replicate 19 d), mcaller s, outer s])
+    (evalStepV2_call_ok_imm (body := Captured.body_37) (calleeBody := Captured.body_34)
+      (bb := Captured.body_37.basicBlocks[2]) (frame := nested 37 2 7 (b (slot s)))
+      (args := [mv 7, mv 8, mv 9]) (dst := ⟨0, []⟩) (u := .continue_)
+      (dstTy := U) (retTy := U) (typedArgs := [(sliceTy, data), (sliceTy, sec), (U, word s)])
+      (locals1 := middle s un un un) (v := none) (vals := [data, sec, word s])
+      (callee := 34) (calleeLocals := common s ++ List.replicate 19 d) (t := 3) (mem1 := mem0)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl (args s) rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := P [nested 34 2 4 (c un), mcaller s, outer s])
+    (advance_runs (n := 9) rfl) ?_
+  refine .step (s' := P [nested 34 2 5 (c (slot s)), mcaller s, outer s])
+    (assign Captured.body_34 Captured.body_34.basicBlocks[2] 7 (c un)
+      none (.use (cp 3)) (z := s) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  exact .step (evalStepV2_call_ok_imm (body := Captured.body_34) (calleeBody := hash)
+    (bb := Captured.body_34.basicBlocks[2]) (frame := nested 34 2 5 (c (slot s)))
+    (args := [mv 6, mv 7]) (dst := ⟨0, []⟩) (u := .continue_)
+    (dstTy := U) (retTy := U) (typedArgs := [(sliceTy, sec), (U, word s)])
+    (locals1 := inner s un un) (v := none) (vals := [sec, word s])
+    (callee := 30) (calleeLocals := locals s d d d d) (t := 3) (mem1 := mem0)
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl (EmptyInput.valid s).2.1 rfl rfl rfl rfl rfl rfl)
+    (.refl _)
+
+-- The three return places are all the enclosing function's result
+-- slot. Moving a result through these slots preserves the caller memory.
+macro "passResult " fn:term:max index:term:max caller:term:max body:term:max z:term:max : tactic =>
+  `(tactic|
+    refine runsV2_step (evalStepV2_return_call_ok
+      (body := $fn) (callerBody := $body) (bb := ($fn).basicBlocks[$index])
+      (callerBb := ($caller).basicBlocks[2]) (retTy := U) (retVal := word $z)
+      (m1 := mem0) (m2 := mem0)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok (checked $z) rfl rfl)) ?_)
+
+abbrev finished (s z : W) (n : Nat) :=
+  [slot z, iv data, iv sec, slot s] ++ List.replicate n d
+
+theorem ascend (z : W) :
+    RunsV2 (prog 1 u v) (fun t => t = .returned ⟨word z, cm⟩)
+      (root (ctx s) 3 2 [slot z, iv sec, slot s, d, d, d, d, d, d]) := by
+  let P := fun fs => stackStateV2 fs cm mem0
+  passResult hash 3 Captured.body_34 Captured.body_34 z
+  refine runsToV2_runsV2 (s2 := P [nested 34 16 1 (finished s z 19), mcaller s, outer s])
+    (advance_runs (n := 4) rfl) ?_
+  passResult Captured.body_34 16 Captured.body_37 Captured.body_37 z
+  refine runsToV2_runsV2 (s2 := P [nested 37 11 1 (finished s z 15), outer s])
+    (advance_runs (n := 5) rfl) ?_
+  passResult Captured.body_37 11 Captured.body_1 (driver u v) z
+  refine runsToV2_runsV2 (s2 := P [frameV2 1 20 0 ((init s).set 0 (slot z) |>.set 26 key)])
+    (advance_runs (n := 7) rfl) ?_
+  exact runsV2_done (out := .returned ⟨word z, cm⟩) rfl rfl
+
+/-- The public 64-bit entry, including the three layers of scalar
+dispatch, reads the promoted key and returns the specified empty digest. -/
+theorem hash64_with_seed :
+    ReturnsExactlyV2 (prog 1 u v) (query s)
+      ⟨word (XXH3_64bits_withSeed [] s), cm⟩ := by
+  refine fromRun (initial u v s) ?_
+  refine runsToV2_runsV2 (descend u v s) ?_
+  refine runsToV2_runsV2 (execute u v (ctx s) s) ?_
+  exact ascend u v s _
+
+/-- info: 'EmptyInput.Public.hash64_with_seed' depends on axioms: [propext] -/
+#guard_msgs in #print axioms hash64_with_seed
+
+end
+end EmptyInput.Public

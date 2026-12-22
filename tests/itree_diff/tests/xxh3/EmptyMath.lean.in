@@ -1,0 +1,77 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScalarWords
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar
+open Anneal.NatBitwise Anneal.InitLemmas
+
+namespace EmptyInput.Wide
+noncomputable section
+
+abbrev T := MirTy.int .i128 false
+abbrev V (x : BitVec 128) := Val.scalar ⟨.i128, false, x⟩
+abbrev widen (x : W) := BitVec.ofNat 128 x.toNat
+abbrev highBits (x : W) := BitVec.ofNat 128 (Nat.shiftLeft x.toNat 64)
+abbrev both (x y : W) := BitVec.ofNat 128 (Anneal.XXH3.join x.toNat y.toNat)
+
+theorem ok (x : BitVec 128) : checkValV2 (V x) T = true :=
+  checkVal_scalar_of_toNat_lt (w := .i128) (s := false) x.isLt
+
+theorem widen_eq (x : W) :
+    execIntFrom .i64 false .i128 false [(U, word x)] T = .ok (V (widen x)) := by
+  change evalIntToIntCast (word x) T = _
+  have h := evalIntToIntCast_unsigned .i64 .i128 false (widen x)
+  have b : (widen x).toNat = x.toNat :=
+    Nat.mod_eq_of_lt (Nat.lt_trans x.isLt (by decide))
+  rw [b, nat_mod_eq_of_lt (show x.toNat < intWidthModulus .i64 from x.isLt),
+    nat_mod_eq_of_lt (show x.toNat < intWidthModulus .i128 from Nat.lt_trans x.isLt (by decide))] at h
+  exact h
+
+private theorem shifted (x : W) : Nat.shiftLeft x.toNat 64 < 2 ^ 128 := by
+  have e (n i : Nat) : Nat.shiftLeft n i = n * Nat.pow 2 i := by
+    induction i generalizing n with
+    | zero => exact (Nat.mul_one n).symm
+    | succ i h => rw [Nat.shiftLeft, h, Nat.mul_comm 2 n, Nat.mul_assoc, Nat.mul_comm 2]; rfl
+  rw [e]
+  exact Nat.mul_lt_mul_of_pos_right x.isLt (by decide : 0 < Nat.pow 2 64)
+
+theorem shift_eq (x : W) :
+    evalBinOp .shl (V (widen x)) (.scalar ⟨.i32, true, 64⟩) = .ok (V (highBits x)) := by
+  have h := evalBinOp_shl_unsigned_signed_rhs_eq .i128 .i32
+    (b₁ := widen x) (b₂ := 64) (widen x).isLt (by decide)
+  have b : (widen x).toNat = x.toNat :=
+    Nat.mod_eq_of_lt (Nat.lt_trans x.isLt (by decide))
+  rw [b, show Nat.mod (64 : BitVec 128).toNat IntWidth.i128.bitWidth = 64 from rfl,
+    nat_mod_eq_of_lt (show Nat.shiftLeft x.toNat 64 < intWidthModulus .i128 from shifted x)] at h
+  exact h
+
+theorem combine (x y : W) :
+    evalBinOp .bitOr (V (highBits y)) (V (widen x)) = .ok (V (both x y)) := by
+  have sep : Nat.land x.toNat (Nat.shiftLeft y.toNat 64) = 0 := by
+    apply eq_of_testBit_eq
+    intro i
+    rw [testBit_land, testBit_shiftLeft, zero_testBit]
+    cases Nat.lt_or_ge i 64 with
+    | inl h =>
+      rw [decide_eq_false (Nat.not_le_of_gt h)]
+      cases x.toNat.testBit i <;> rfl
+    | inr h =>
+      rw [testBit_eq_false_of_lt (Nat.lt_of_lt_of_le x.isLt (nat_two_pow_le_of_le h))]
+      rfl
+  have e := lor_add_land x.toNat (Nat.shiftLeft y.toNat 64)
+  rw [sep, Nat.add_zero] at e
+  have h := evalBinOp_bitOr_eq .i128 false (highBits y) (widen x) (highBits y).isLt (widen x).isLt
+  rw [show (highBits y).toNat = Nat.shiftLeft y.toNat 64 from Nat.mod_eq_of_lt (shifted y),
+    show (widen x).toNat = x.toNat from Nat.mod_eq_of_lt (Nat.lt_trans x.isLt (by decide)),
+    lor_comm, e, truncateBits_of_toNat_lt (w := .i128) (BitVec.ofNat 128 (x.toNat + Nat.shiftLeft y.toNat 64)).isLt] at h
+  exact h
+
+end
+end EmptyInput.Wide

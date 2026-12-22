@@ -1,0 +1,72 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinyLow
+import TinyFetch
+import TinyMath
+import TinyEntry
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+theorem identities :
+    Captured.body_3.identity = "rust-path-v1::xxh3::get_u32" ∧
+    Captured.body_31.identity = "rust-path-v1::xxh3::hash64_1to3" ∧
+    Captured.body_42.identity = "rust-path-v1::xxh3::hash128_1to3" :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem finishSpec (x : W) : (finish x).toNat = avalanche64 x.toNat := by
+  have step (x : W) (n : Nat) : (mix x n).toNat = xorShift x.toNat n := rfl
+  have scale (x : W) (n : Nat) (c : W) :
+      (mix x n * c).toNat = Anneal.XXH3.mul (xorShift x.toNat n) c.toNat := by
+    rw [BitVec.toNat_mul, step]
+    rfl
+  rw [finish, step, scale, scale]
+  rfl
+
+theorem smallSpec (x : Bytes) (s : W) :
+    (short64 x s).toNat = small64 x.raw.length (littleEndian x.raw) s.toNat := by
+  have h : lowerKey.toNat = flip32 0 := rfl
+  have e (a b : W) : (xorWord a b).toNat = Nat.xor a.toNat b.toNat := rfl
+  rw [short64, finishSpec, lowerMix, e, widened, packValue, BitVec.toNat_add, h]
+  unfold small64
+  rw [ite_eq_right (show ¬Nat.beq x.raw.length 0 = true from by cases x <;> intro h <;> cases h),
+    ite_eq_left (show Nat.ble x.raw.length 3 = true from by cases x <;> rfl)]
+  rfl
+
+theorem lowSpec (x : Bytes) (s : W) : short64 x s = XXH3_64bits_withSeed x.raw s := by
+  unfold XXH3_64bits_withSeed digest64
+  rw [ite_eq_left (show Nat.ble x.raw.length 16 = true from by cases x <;> rfl), ← smallSpec]
+  have restore (a : W) : a = BitVec.ofNat 64 a.toNat :=
+    BitVec.eq_of_toNat_eq (Nat.mod_eq_of_lt a.isLt).symm
+  exact restore _
+
+/-- With the default secret and the input allocation in `query`, the
+captured hash64_1to3 helper returns the reference digest and preserves
+caller memory for all one to three input bytes and every seed. -/
+theorem hash64_1to3 (u v : Bool) (s : W) (x : Bytes) :
+    ReturnsExactlyV2 (prog 31 u v) (query x s)
+      ⟨word (XXH3_64bits_withSeed x.raw s), cm x.raw⟩ := by
+  rw [← lowSpec]
+  refine fromRun (init31 u v s x) ?_
+  refine runsToV2_runsV2 (read31 u v s x) ?_
+  refine runsToV2_runsV2 (pack31 u v s x) ?_
+  refine runsToV2_runsV2 (Low.key u v s x) ?_
+  refine runsToV2_runsV2 (Low.seed u v s x) ?_
+  refine runsToV2_runsV2 (Low.avalanche u v s x) ?_
+  exact runsV2_done (out := .returned ⟨word (short64 x s), cm x.raw⟩)
+    (by cases x <;> rfl) rfl
+
+/-- info: 'Tiny.hash64_1to3' depends on axioms: [propext] -/
+#guard_msgs in #print axioms hash64_1to3
+
+end
+end Tiny

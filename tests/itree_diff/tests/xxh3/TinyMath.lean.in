@@ -1,0 +1,137 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinyPack
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 60000
+
+open Anneal.InitLemmas Anneal.NatBitwise
+
+theorem byte0 (x : UInt8) (xs : List UInt8) :
+    Anneal.XXH3.byte (littleEndian (x :: xs)) 0 = x.toNat := by
+  change Nat.mod (x.toNat + 256 * littleEndian xs) 256 = _
+  rw [nat_add_mul_mod_self_left, nat_mod_eq_of_lt (show x.toNat < 256 from x.toBitVec.isLt)]
+
+theorem byteNext (x : UInt8) (xs : List UInt8) (i : Nat) :
+    Anneal.XXH3.byte (littleEndian (x :: xs)) (i+1) = Anneal.XXH3.byte (littleEndian xs) i := by
+  have p : 2 ^ (8 * (i + 1)) = 256 * 2 ^ (8 * i) := by
+    rw [Nat.mul_succ, Nat.pow_add, Nat.mul_comm]
+  unfold Anneal.XXH3.byte
+  have sr (m k : Nat) : Nat.shiftRight m k = m / 2 ^ k := Nat.shiftRight_eq_div_pow m k
+  rw [sr, sr, p, ← Nat.div_div_eq_div_mul]
+  change Nat.mod (Nat.div (Nat.div (x.toNat + 256 * littleEndian xs) 256) _) 256 = _
+  rw [nat_add_mul_div_left _ _ (by decide : 0 < 256),
+    nat_div_eq_of_lt (show x.toNat < 256 from x.toBitVec.isLt), Nat.zero_add]
+  rfl
+
+theorem shiftMul (x i : Nat) : Nat.shiftLeft x i = x * Nat.pow 2 i := by
+  induction i generalizing x with
+  | zero => exact (Nat.mul_one x).symm
+  | succ i h => rw [Nat.shiftLeft, h, Nat.mul_comm 2 x, Nat.mul_assoc, Nat.mul_comm 2]; rfl
+
+theorem separate (x y k : Nat) (h : x < 2 ^ k) :
+    Nat.lor x (Nat.shiftLeft y k) = x + Nat.shiftLeft y k := by
+  have e : Nat.land x (Nat.shiftLeft y k) = 0 := by
+    apply eq_of_testBit_eq
+    intro i
+    rw [testBit_land, testBit_shiftLeft, zero_testBit]
+    cases Nat.lt_or_ge i k with
+    | inl h =>
+      rw [decide_eq_false (Nat.not_le_of_gt h)]
+      cases x.testBit i <;> rfl
+    | inr g =>
+      rw [testBit_eq_false_of_lt (Nat.lt_of_lt_of_le h (nat_two_pow_le_of_le g))]
+      rfl
+  have he := lor_add_land x (Nat.shiftLeft y k)
+  rw [e, Nat.add_zero] at he
+  exact he
+
+theorem bound {x y k : Nat} (a : x < 2 ^ k) (b : y < 256) :
+    x + Nat.shiftLeft y k < 256 * 2 ^ k := by
+  rw [shiftMul]
+  refine Nat.lt_of_lt_of_le (Nat.add_lt_add_right a _) ?_
+  change Nat.pow 2 k + y * Nat.pow 2 k ≤ _
+  rw [Nat.add_comm, ← Nat.succ_mul y (Nat.pow 2 k)]
+  exact Nat.mul_le_mul_right _ b
+
+theorem merged (a b c n : Nat) (ha : a < 256) (hc : c < 256) (hn : n < 256) :
+    Nat.lor (Nat.lor (Nat.lor (Nat.shiftLeft a 16) (Nat.shiftLeft b 24)) c)
+      (Nat.shiftLeft n 8) = c + 256 * n + Nat.shiftLeft a 16 + Nat.shiftLeft b 24 := by
+  have low : c + Nat.shiftLeft n 8 < 2 ^ 16 := bound (k := 8) hc hn
+  have mid : c + Nat.shiftLeft n 8 + Nat.shiftLeft a 16 < 2 ^ 24 := bound (k := 16) low ha
+  rw [lor_assoc _ c _, lor_comm, ← lor_assoc, separate c n 8 hc,
+    separate _ a 16 low, separate _ b 24 mid, shiftMul n 8, Nat.mul_comm n]
+
+theorem unitShift (x k : Nat) (h : x < 256) (le : 256 * 2 ^ k ≤ 2 ^ 32) :
+    (BitVec.ofNat 32 x <<< k).toNat = Nat.shiftLeft x k := by
+  have small : (BitVec.ofNat 32 x).toNat = x :=
+    Nat.mod_eq_of_lt (Nat.lt_trans h (by decide))
+  change Nat.mod (Nat.shiftLeft (BitVec.ofNat 32 x).toNat k) (Nat.pow 2 32) = _
+  rw [small, shiftMul]
+  exact Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right h
+    (Nat.pow_pos (by decide))) le)
+
+theorem firstByte (x : Bytes) : Anneal.XXH3.byte (littleEndian x.raw) 0 = x.first.toNat := by
+    cases x <;> exact byte0 _ _
+
+
+theorem middleByte (x : Bytes) : Anneal.XXH3.byte (littleEndian x.raw) (Nat.div x.n 2) = x.middle.toNat := by
+    cases x <;> dsimp only [Bytes.raw, Bytes.n, Bytes.middle, Bytes.last]
+    · rw [show Nat.div 1 2 = 0 from rfl, byte0]
+    · rw [show Nat.div 2 2 = 1 from rfl, byteNext _ _ 0, byte0]
+    · rw [show Nat.div 3 2 = 1 from rfl, byteNext _ _ 0, byte0]
+
+
+theorem lastByte (x : Bytes) : Anneal.XXH3.byte (littleEndian x.raw) (x.n - 1) = x.last.toNat := by
+    cases x <;> dsimp only [Bytes.raw, Bytes.n, Bytes.middle, Bytes.last]
+    · rw [show 1 - 1 = (0 : Nat) from rfl, byte0]
+    · rw [show 2 - 1 = (1 : Nat) from rfl, byteNext _ _ 0, byte0]
+    · rw [show 3 - 1 = (2 : Nat) from rfl, byteNext _ _ 1, byteNext _ _ 0, byte0]
+
+
+theorem rawExpr (x : Bytes) : combine x.raw.length (littleEndian x.raw) = x.last.toNat + 256 * x.n +
+    Nat.shiftLeft x.first.toNat 16 + Nat.shiftLeft x.middle.toNat 24 := by
+  have n : x.raw.length = x.n := by cases x <;> rfl
+  have changeLen := congrArg (fun k => combine k (littleEndian x.raw)) n
+  have sum {a b c d : Nat} (e : a = b) (f : c = d) : a + c = b + d := by
+    cases e
+    cases f
+    rfl
+  exact changeLen.trans (sum
+    (sum (sum (lastByte x) (rfl : 256 * x.n = 256 * x.n))
+      (congrArg (fun k => Nat.shiftLeft k 16) (firstByte x)))
+    (congrArg (fun k => Nat.shiftLeft k 24) (middleByte x)))
+
+theorem packValue (x : Bytes) :
+    (packed x).toNat = combine x.raw.length (littleEndian x.raw) := by
+  have h : x.n < 256 := by cases x <;> dsimp only [Bytes.n] <;> decide
+  have z := (merged x.first.toNat x.middle.toNat x.last.toNat x.n
+    x.first.toBitVec.isLt x.last.toBitVec.isLt h).trans (rawExpr x).symm
+  have link (p q : A) {m n : Nat} (hp : p.toNat = m) (hq : q.toNat = n) :
+      (union32 p q).toNat = Nat.lor m n := by
+    cases hp
+    cases hq
+    rfl
+  let first := unit32 x.first <<< (16 : Nat)
+  let mid := unit32 x.middle <<< (24 : Nat)
+  let last := unit32 x.last
+  let len := BitVec.ofNat 32 x.n <<< (8 : Nat)
+  exact (link (union32 (union32 first mid) last) len
+    (link (union32 first mid) last
+      (link first mid
+        (unitShift x.first.toNat 16 x.first.toBitVec.isLt (by decide))
+        (unitShift x.middle.toNat 24 x.middle.toBitVec.isLt (by decide)))
+      (byteNat x.last))
+    (unitShift x.n 8 h (by decide))).trans z
+
+end
+end Tiny

@@ -1,0 +1,91 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import EmptyCombine
+import EmptyHalves
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar
+
+namespace EmptyInput.Wide
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+open Halves (slice half layout context)
+
+theorem args (high : Bool) (s : W) :
+    checkArgsMatchV2 [slice high, word s] [sliceTy, U] = true := by
+  simp only [checkArgsMatchV2, checked]
+  cases high <;> rfl
+
+abbrev start (s : W) := base s ++ List.replicate 20 d
+abbrev firstCall (s : W) (a b : LocalSlot) :=
+  (firstLocals s un un un a).set 12 b
+abbrev secondCall (s hi : W) (a b : LocalSlot) :=
+  (nextLocals s hi un un a).set 20 b
+
+variable (u v : Bool) (f : FrameState) (fs : List FrameState) (s : W)
+
+/-- Run both calls to hash64_0 and the operations joining the halves,
+stopping on the return terminator of hash128_0. -/
+theorem pair :
+    RunsToV2 (prog 2 u v) (state f fs 0 0 (start s))
+      (state f fs 6 12 (complete s (XXH3_128bits_withSeed [] s))) := by
+  rw [← Halves.digest]
+  let S := state f fs
+  let hi := half true s
+  let lo := half false s
+  let a := firstCall s
+  let b := secondCall s hi
+  let A := caller 1 6 (a un un)
+  let B := caller 4 6 (b un un)
+  refine runsToV2_trans (s2 := S 1 5 (a top un)) (advance_runs (n := 19) rfl) ?_
+  refine .step (s' := S 1 6 (a top (slot s)))
+    (assign body body.basicBlocks[1] 12 (a top un) none
+      (.use (cp 2)) (z := s) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := root (context true A (f :: fs)) 0 0 (layout true s d d d d))
+    (evalStepV2_call_ok_imm (body := body) (calleeBody := hash)
+      (bb := body.basicBlocks[1]) (frame := caller 1 6 (a top (slot s)))
+      (args := [mv 6, mv 12]) (dst := ⟨5, []⟩) (u := .continue_)
+      (dstTy := U) (retTy := U) (typedArgs := [(sliceTy, slice true), (U, word s)])
+      (locals1 := a un un) (v := none) (vals := [slice true, word s])
+      (callee := 30) (calleeLocals := layout true s d d d d) (t := 2) (mem1 := mem0)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl (args true s) rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (Halves.execute u v true A (f :: fs) s) ?_
+  refine .step (s' := S 2 0 ((a un un).set 5 (slot hi)))
+    (evalStepV2_return_call_ok (body := hash) (callerBody := body) (bb := hash.basicBlocks[3])
+      (callerBb := body.basicBlocks[1]) (caller := A) (retTy := U) (retVal := word hi) (m1 := mem0)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok (checked hi) rfl rfl)) ?_
+  refine runsToV2_trans (upper u v f fs s hi) ?_
+  refine .step (s' := S 4 6 (b bottom (slot s)))
+    (assign body body.basicBlocks[4] 20 (b bottom un) none
+      (.use (cp 2)) (z := s) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := root (context false B (f :: fs)) 0 0 (layout false s d d d d))
+    (evalStepV2_call_ok_imm (body := body) (calleeBody := hash)
+      (bb := body.basicBlocks[4]) (frame := caller 4 6 (b bottom (slot s)))
+      (args := [mv 15, mv 20]) (dst := ⟨14, []⟩) (u := .continue_)
+      (dstTy := U) (retTy := U) (typedArgs := [(sliceTy, slice false), (U, word s)])
+      (locals1 := b un un) (v := none) (vals := [slice false, word s])
+      (callee := 30) (calleeLocals := layout false s d d d d) (t := 5) (mem1 := mem0)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl (args false s) rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (Halves.execute u v false B (f :: fs) s) ?_
+  refine .step (s' := S 5 0 ((b un un).set 14 (slot lo)))
+    (evalStepV2_return_call_ok (body := hash) (callerBody := body) (bb := hash.basicBlocks[3])
+      (callerBb := body.basicBlocks[4]) (caller := B) (retTy := U) (retVal := word lo) (m1 := mem0)
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok (checked lo) rfl rfl)) ?_
+  exact lower u v f fs s hi lo
+
+/-- info: 'EmptyInput.Wide.pair' depends on axioms: [propext] -/
+#guard_msgs in #print axioms pair
+
+end
+end EmptyInput.Wide

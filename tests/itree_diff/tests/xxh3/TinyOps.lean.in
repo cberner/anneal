@@ -1,0 +1,98 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import EmptyCombine
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar
+
+open EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+abbrev A := BitVec 32
+abbrev D := MirTy.int .i32 false
+abbrev part (x : A) := Val.scalar ⟨.i32, false, BitVec.ofNat 128 x.toNat⟩
+abbrev unit32 (x : UInt8) := BitVec.ofNat 32 x.toNat
+abbrev sl (x : A) := iv (part x)
+def cm (xs : List UInt8) : CallerMemory :=
+  ⟨memory.allocations ++ [{ allocId := 3, alignLog2 := 0, mutability := .shared, bytes := Unaligned.plain xs }]⟩
+abbrev mem (xs : List UInt8) := entryMemoryWithCaller (cm xs)
+abbrev state (i : Nat) (xs : List UInt8) (b j : Nat) (l : L) :=
+  stackStateV2 [frameV2 i b j l] (cm xs) (mem xs)
+
+open Anneal.NatBitwise Anneal.InitLemmas
+abbrev widen (x : A) := BitVec.ofNat 64 x.toNat
+abbrev ext (x : A) := BitVec.ofNat 128 x.toNat
+
+theorem ex (x : A) : (ext x).toNat = x.toNat :=
+  Nat.mod_eq_of_lt (Nat.lt_trans x.isLt (by decide))
+
+theorem fits32 (x : A) : (ext x).toNat < intWidthModulus .i32 := by
+  rw [ex]
+  exact x.isLt
+
+theorem ok32 (x : A) : checkValV2 (part x) D = true :=
+  checkVal_scalar_of_toNat_lt (w := .i32) (s := false) (fits32 x)
+
+theorem shl (x : A) (n : Nat) (h : n < 32) :
+    evalBinOp .shl (part x) (.scalar ⟨.i32, true, BitVec.ofNat 128 n⟩) =
+      .ok (part (x <<< n)) := by
+  have e : (BitVec.ofNat 128 n).toNat = n :=
+    Nat.mod_eq_of_lt (Nat.lt_trans h (by decide))
+  have p := evalBinOp_shl_unsigned_signed_rhs_eq .i32 .i32
+    (b₂ := BitVec.ofNat 128 n) (fits32 x) (by rw [e]; exact Nat.lt_trans h (by decide))
+  rw [ex, e, show Nat.mod n IntWidth.i32.bitWidth = n from Nat.mod_eq_of_lt h] at p
+  exact p
+
+-- Supply the bit bound directly so the proof uses no quotient axioms.
+abbrev union32 (x y : A) : A :=
+  ⟨⟨Nat.lor x.toNat y.toNat, lor_lt_two_pow x.isLt y.isLt⟩⟩
+
+theorem merge32 (x y : A) :
+    evalBinOp .bitOr (part x) (part y) = .ok (part (union32 x y)) := by
+  have h := evalBinOp_bitOr_eq .i32 false _ _ (fits32 x) (fits32 y)
+  rw [ex, ex, truncateBits_ofNat_of_lt .i32 (lor_lt_two_pow x.isLt y.isLt)] at h
+  exact h
+
+abbrev up8 := CoreCallOp.intFrom .i8 false .i32 false
+abbrev up32 := CoreCallOp.intFrom .i32 false .i64 false
+
+theorem byteNat (x : UInt8) : (unit32 x).toNat = x.toNat :=
+  Nat.mod_eq_of_lt (Nat.lt_trans x.toBitVec.isLt (by decide))
+
+theorem widened (x : A) : (widen x).toNat = x.toNat :=
+  Nat.mod_eq_of_lt (Nat.lt_trans x.isLt (by decide))
+
+theorem cast8 (m : MemoryState) (x : UInt8) :
+    execCoreCallOpWithMemOutcome m up8 [(B, Scalar.byte x)] D =
+      .ok (part (unit32 x)) m := by
+  have h := evalIntToIntCast_unsigned .i8 .i32 false (BitVec.ofNat 128 x.toNat)
+  rw [show (BitVec.ofNat 128 x.toNat).toNat = x.toNat from
+        Nat.mod_eq_of_lt (Nat.lt_trans x.toBitVec.isLt (by decide)),
+    nat_mod_eq_of_lt (show x.toNat < intWidthModulus .i8 from x.toBitVec.isLt),
+    nat_mod_eq_of_lt (show x.toNat < intWidthModulus .i32 from Nat.lt_trans x.toBitVec.isLt (by decide))] at h
+  change (match evalIntToIntCast (Scalar.byte x) D with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => .fault k) = _
+  rw [h, part, byteNat]
+
+theorem cast32 (m : MemoryState) (x : A) :
+    execCoreCallOpWithMemOutcome m up32 [(D, part x)] U = .ok (word (widen x)) m := by
+  have h := evalIntToIntCast_unsigned .i32 .i64 false (ext x)
+  rw [ex, nat_mod_eq_of_lt (show x.toNat < intWidthModulus .i32 from x.isLt),
+    nat_mod_eq_of_lt (show x.toNat < intWidthModulus .i64 from Nat.lt_trans x.isLt (by decide))] at h
+  change (match evalIntToIntCast (part x) U with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => .fault k) = _
+  rw [h, word, widened]
+
+end
+end Tiny

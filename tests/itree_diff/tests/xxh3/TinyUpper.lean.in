@@ -1,0 +1,147 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinyWide
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 400000
+
+namespace High
+
+abbrev highMix (x : Bytes) (s : W) := xorWord (widen (twist x)) (subtract upperKey s)
+abbrev highWord (x : Bytes) (s : W) := finish (highMix x s)
+-- Keep this 54-slot prefix flat so that checking accesses to the final
+-- temporaries does not repeatedly normalize nested list appends.
+abbrev hashInputs (x : Bytes) (s : W) :=
+  [un, iv x.slice, iv sec, slot s, sl (unit32 x.first), d, d, us x.n, un,
+   sl (unit32 x.middle), d, d, d, d, us x.n, un, sl (unit32 x.last), d, d, d, d,
+   sl (BitVec.ofNat 32 x.n), d, d, sl (packed x), d, d, d, d, d, d, d, d, d,
+   slot (widen (twist x)), d, d, d, slot (lowerKey + s), d, d, d, d, d, d, d,
+   slot (subtract upperKey s), d, d, d, d, d, d, d]
+abbrev up (x : Bytes) (s : W) (ts : L) :=
+  hashInputs x s ++ (ts ++ List.replicate 8 d)
+
+theorem widenCall (m : MemoryState) (x : W) :
+    execCoreCallOpWithMemOutcome m Wide.conv [(U, word x)] Wide.T =
+      .ok (Wide.V (Wide.widen x)) m := by
+  change (match execIntFrom .i64 false .i128 false [(U, word x)] Wide.T with
+    | .ok v => CoreCallOutcome.ok v m
+    | .error k => .fault k) = _
+  rw [Wide.widen_eq]
+
+abbrev high (x : Bytes) (s : W) := Wide.two (Wide.highBits (highWord x s))
+
+-- Form and hash the high input before the low input. The complete
+-- 128-bit assembly uses exactly the captured order of the two calls.
+theorem upper (u v : Bool) (s : W) (x : Bytes) :
+    RunsToV2 (prog 42 u v) (st x 20 0 (other x s (slot (subtract upperKey s)) un un))
+      (st x 22 2 (up x s [high x s,un,d,d,d,d])) := by
+  let S := st x
+  let l := up x s
+  let m := mem x.raw
+  let a := widen (twist x)
+  let b := subtract upperKey s
+  let z := highMix x s
+  let y := highWord x s
+  let w := Wide.two (Wide.widen y)
+  refine runsToV2_trans (s2 := S 20 7 (l [un,un,un,un,un,d])) (advance_runs (n := 7) rfl) ?_
+  refine .step (s' := S 20 8 (l [un,un,un,un,slot a,d]))
+    (assign body body.basicBlocks[20] 58 (l [un,un,un,un,un,d]) none
+      (.use (cp 34)) (z := a) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := S 20 9 (l [un,un,un,un,slot a,un])) rfl ?_
+  refine .step (s' := S 20 10 (l [un,un,un,un,slot a,slot b]))
+    (assign body body.basicBlocks[20] 59 (l [un,un,un,un,slot a,un]) none
+      (.use (cp 46)) (z := b) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := S 20 11 (l [un,un,un,slot z,un,un]))
+    (assign body body.basicBlocks[20] 57 (l [un,un,un,un,un,un]) none
+      (.binaryOp .bitXor (mv 58) (mv 59)) (Scalar.xor a b) rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := S 20 13 (l [un,un,un,slot z,d,d])) (advance_runs (n := 2) rfl) ?_
+  avalancheSteps 42 body 20 13 57 56 x u v z (l [un,un,un,un,d,d]) (l [un,un,slot y,un,d,d])
+  refine .step (s' := S 21 1 (l [un,un,slot y,d,d,d])) rfl ?_
+  refine .step (s' := S 22 0 (l [un,w,un,d,d,d]))
+    (evalStepV2_coreCall_ok (body := body) (bb := body.basicBlocks[21])
+      (op := Wide.conv) (args := [mv 56]) (dst := ⟨55, []⟩) (target := 22)
+      (dstTy := Wide.T) (uw := .continue_) (typedArgs := [(U, word y)])
+      (m1 := m) (m2 := m) (locals1 := l [un,un,un,d,d,d])
+      rfl rfl rfl rfl rfl rfl rfl rfl (widenCall _ _)
+      (writePlaceV2_immediate_ok (Wide.ok _) rfl rfl)) ?_
+  refine .step (s' := S 22 1 (l [un,w,d,d,d,d])) rfl ?_
+  exact .step (Wide.writeWide body body.basicBlocks[22] 54 (l [un,un,d,d,d,d]) none
+    (.binaryOp .shl (mv 55) (lit 64)) (Wide.shift_eq y) rfl rfl rfl rfl rfl rfl rfl) (.refl _)
+
+abbrev lowInput (x : Bytes) (s : W) := xorWord (widen (packed x)) (lowerKey + s)
+abbrev lowWord (x : Bytes) (s : W) := finish (lowInput x s)
+abbrev low (x : Bytes) (s : W) (ts : L) :=
+  hashInputs x s ++ ([high x s,d,d,d,d,d] ++ ts)
+abbrev digest (x : Bytes) (s : W) := Wide.both (lowWord x s) (highWord x s)
+abbrev endL (x : Bytes) (s : W) :=
+  [Wide.two (digest x s), iv x.slice, iv sec, slot s,d,d,d,us x.n,un,d,d,d,d,d,us x.n,un]
+    ++ List.replicate 52 d
+
+theorem lower (u v : Bool) (s : W) (x : Bytes) :
+    RunsToV2 (prog 42 u v) (st x 22 2 (up x s [high x s,un,d,d,d,d]))
+      (st x 25 18 (endL x s)) := by
+  let S := st x
+  let l := low x s
+  let m := mem x.raw
+  let a := packed x
+  let b := lowerKey + s
+  let z := lowInput x s
+  let y := lowWord x s
+  let w := Wide.two (Wide.widen y)
+  let t := slot (widen a)
+  let h := high x s
+  refine runsToV2_trans (s2 := S 22 8 (l [un,un,un,un,un,d,d,d])) (advance_runs (n := 6) rfl) ?_
+  refine .step (s' := S 22 9 (l [un,un,un,un,sl a,d,d,d]))
+    (assign32 body body.basicBlocks[22] 64 (l [un,un,un,un,un,d,d,d]) none
+      (.use (cp 24)) (z := a) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := S 23 0 (l [un,un,un,t,un,d,d,d]))
+    (evalStepV2_coreCall_ok (body := body) (bb := body.basicBlocks[22])
+      (op := up32) (args := [mv 64]) (dst := ⟨63, []⟩) (target := 23)
+      (dstTy := U) (uw := .continue_) (typedArgs := [(D, part a)])
+      (m1 := m) (m2 := m) (locals1 := l [un,un,un,un,un,d,d,d])
+      rfl rfl rfl rfl rfl rfl rfl rfl (cast32 _ _)
+      (writePlaceV2_immediate_ok (checked _) rfl rfl)) ?_
+  refine runsToV2_trans (s2 := S 23 2 (l [un,un,un,t,d,un,d,d])) (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := S 23 3 (l [un,un,un,t,d,slot b,d,d]))
+    (assign body body.basicBlocks[23] 65 (l [un,un,un,t,d,un,d,d]) none
+      (.use (cp 38)) (z := b) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := S 23 4 (l [un,un,slot z,un,d,un,d,d]))
+    (assign body body.basicBlocks[23] 62 (l [un,un,un,un,d,un,d,d]) none
+      (.binaryOp .bitXor (mv 63) (mv 65)) (Scalar.xor (widen a) b) rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := S 23 6 (l [un,un,slot z,d,d,d,d,d])) (advance_runs (n := 2) rfl) ?_
+  avalancheSteps 42 body 23 6 62 61 x u v z
+    (l [un,un,un,d,d,d,d,d]) (l [un,slot y,un,d,d,d,d,d])
+  refine .step (s' := S 24 1 (l [un,slot y,d,d,d,d,d,d])) rfl ?_
+  refine .step (s' := S 25 0 (l [w,un,d,d,d,d,d,d]))
+    (evalStepV2_coreCall_ok (body := body) (bb := body.basicBlocks[24])
+      (op := Wide.conv) (args := [mv 61]) (dst := ⟨60, []⟩) (target := 25)
+      (dstTy := Wide.T) (uw := .continue_) (typedArgs := [(U, word y)])
+      (m1 := m) (m2 := m) (locals1 := l [un,un,d,d,d,d,d,d])
+      rfl rfl rfl rfl rfl rfl rfl rfl (widenCall _ _)
+      (writePlaceV2_immediate_ok (Wide.ok _) rfl rfl)) ?_
+  refine runsToV2_trans (s2 := S 25 2 (l [w,d,d,d,d,d,un,d])) (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := S 25 3 (l [w,d,d,d,d,d,h,d]))
+    (Wide.writeWide body body.basicBlocks[25] 66 (l [w,d,d,d,d,d,un,d]) none
+      (.use (cp 54)) (z := Wide.highBits (highWord x s)) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := S 25 4 (l [w,d,d,d,d,d,h,un])) rfl ?_
+  refine .step (s' := S 25 5 (l [w,d,d,d,d,d,h,w]))
+    (Wide.writeWide body body.basicBlocks[25] 67 (l [w,d,d,d,d,d,h,un]) none
+      (.use (cp 60)) (z := Wide.widen y) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := S 25 6 ((l [w,d,d,d,d,d,un,un]).set 0 (Wide.two (digest x s))))
+    (Wide.writeWide body body.basicBlocks[25] 0 (l [w,d,d,d,d,d,un,un]) none
+      (.binaryOp .bitOr (mv 66) (mv 67)) (Wide.combine y (highWord x s))
+      rfl rfl rfl rfl rfl rfl rfl) ?_
+  exact advance_runs (n := 12) rfl
+
+end High
+end
+end Tiny

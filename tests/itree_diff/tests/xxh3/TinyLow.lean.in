@@ -1,0 +1,93 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import TinyPack
+import TinyFinish
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open StripeProof StripeProof.Scalar EmptyInput
+namespace Tiny
+noncomputable section
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+abbrev lowerKey : W := BitVec.ofNat 64 (flip32 0)
+abbrev lowerMix (x : Bytes) (s : W) := xorWord (lowerKey + s) (widen (packed x))
+abbrev short64 (x : Bytes) (s : W) := finish (lowerMix x s)
+
+namespace Low
+abbrev body := Captured.body_31
+abbrev st (x : Bytes) := state 31 x.raw
+abbrev tmp (x : Bytes) (s : W) (a : LocalSlot) (ts : L) :=
+  inputs x s ++ [slot (widen (packed x))] ++ List.replicate 10 d ++
+    [a] ++ List.replicate 5 d ++ ts
+abbrev call (x : Bytes) (s : W) (arg : LocalSlot) :=
+  tmp x s (slot (lowerMix x s)) [d,d,d,d,arg]
+abbrev out (x : Bytes) (s : W) := slot (short64 x s)
+abbrev endL (x : Bytes) (s : W) :=
+  [out x s, iv x.slice, iv sec, slot s,d,d,d,us x.n,un,d,d,d,d,d,us x.n,un]
+    ++ List.replicate 30 d
+
+variable (u v : Bool) (s : W) (x : Bytes)
+
+-- Widen the packed word, then follow both get_u32 calls through their
+-- byte reads, little-endian conversion, XOR and unsigned extension.
+theorem key :
+    RunsToV2 (prog 31 u v) (st x 9 33 (packedL x s 1 20))
+      (st x 13 5 (tmp x s (slot lowerKey) [un,slot lowerKey,un,d,d])) := by
+  let l := inputs x s
+  let m := mem x.raw
+  refine .step (s' := st x 10 0 (l ++ [slot (widen (packed x)),un] ++ List.replicate 20 d))
+    (evalStepV2_coreCall_ok (body := body) (bb := body.basicBlocks[9])
+      (op := up32) (args := [mv 25]) (dst := ⟨24, []⟩) (target := 10)
+      (dstTy := U) (uw := .continue_) (typedArgs := [(D, part (packed x))])
+      (m1 := m) (m2 := m) (locals1 := l ++ [un,un] ++ List.replicate 20 d)
+      rfl rfl rfl rfl rfl rfl rfl rfl (cast32 _ _)
+      (writePlaceV2_immediate_ok (checked _) rfl rfl)) ?_
+  exact advance_runs (n := 104) rfl
+
+theorem seed :
+    RunsToV2 (prog 31 u v)
+      (st x 13 5 (tmp x s (slot lowerKey) [un,slot lowerKey,un,d,d]))
+      (st x 14 10 (call x s (slot (lowerMix x s)))) := by
+  let S := st x
+  let l := tmp x s (slot lowerKey)
+  let a := lowerKey + s
+  let b := widen (packed x)
+  let k := tmp x s (slot a)
+  refine .step (s' := S 13 6 (l [un,slot lowerKey,slot s,d,d]))
+    (assign body body.basicBlocks[13] 43 (l [un,slot lowerKey,un,d,d]) none
+      (.use (cp 3)) (z := s) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := S 14 0 (l [slot a,un,un,d,d]))
+    (wrapping u v x 31 body 13 6 41 _ (l [un,un,un,d,d]) _ plus rfl lowerKey s a
+      (Scalar.add _ _) body.basicBlocks[13] [mv 42,mv 43]
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := S 14 2 (l [slot a,d,d,d,d])) (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := S 14 3 (k [un,d,d,d,d]))
+    (assign body body.basicBlocks[14] 35 (l [un,d,d,d,d]) (some (word lowerKey))
+      (.use (mv 41)) (z := a) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := S 14 5 (k [d,d,d,un,d])) (advance_runs (n := 2) rfl) ?_
+  refine .step (s' := S 14 6 (k [d,d,d,slot b,d]))
+    (assign body body.basicBlocks[14] 44 (k [d,d,d,un,d]) none
+      (.use (cp 24)) (z := b) rfl rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := S 14 7 (tmp x s (slot (lowerMix x s)) [d,d,d,un,d]))
+    (assign body body.basicBlocks[14] 35 (k [d,d,d,un,d]) (some (word a))
+      (.binaryOp .bitXor (cp 35) (mv 44)) (Scalar.xor a b) rfl rfl rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (s2 := S 14 9 (call x s un)) (advance_runs (n := 2) rfl) ?_
+  exact .step (assign body body.basicBlocks[14] 45 (call x s un) none
+    (.use (cp 35)) (z := lowerMix x s) rfl rfl rfl rfl rfl rfl rfl rfl) (.refl _)
+
+theorem avalanche :
+    RunsToV2 (prog 31 u v) (st x 14 10 (call x s (slot (lowerMix x s))))
+      (st x 15 7 (endL x s)) := by
+  avalancheSteps 31 body 14 10 45 0 x u v (lowerMix x s) (call x s un)
+    ((call x s un).set 0 (out x s))
+  exact advance_runs (n := 7) rfl
+
+end Low
+end
+end Tiny

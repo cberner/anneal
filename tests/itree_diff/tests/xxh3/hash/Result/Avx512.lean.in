@@ -1,0 +1,89 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.EveryPair
+import Avx512.Stripe
+import Avx512.Long64
+import Avx512.Long128
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The AVX-512 functions equal the scalar ones.
+
+`EquivalentBodiesV2` says that both functions are admitted for a caller with
+AVX-512, that the domain is not empty, and that every valid query of the domain
+returns the same value and leaves the same memory of the caller, without a
+panic, fault or divergence in either function. It holds on every processor,
+because the bodies do not ask for features. -/
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+theorem Avx512.scramble_accumulators : EquivalentBodiesV2 Captured.program .avx512f
+    (fn% scramble_accumulators_avx512)
+    (fn% scramble_accumulators_generic) OwnAccumulators :=
+  every_pair fun a b => pair (w := std a b) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
+      (sample_scramble _) ⟨1, 3, _, rfl, rfl⟩ <| by
+    rintro q h1 h2 ⟨c, al, A, ha⟩
+    exact ⟨_, scramble_avx512_query _ h1 ha, scramble_generic_query _ h2 ha⟩
+
+theorem Avx512.accumulate_stripe : EquivalentBodiesV2 Captured.program .avx512f
+    (fn% accumulate_stripe_avx512)
+    (fn% accumulate_stripe_generic) OwnAccumulators :=
+  every_pair fun a b => pair (w := std a b) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
+      (sample_accumulate _) ⟨1, 3, _, rfl, rfl⟩ <| by
+    rintro q h1 h2 ⟨c, al, A, ha⟩
+    exact ⟨_, accumulate_avx512_query _ h1 ha, accumulate_generic_query _ h2 ha⟩
+
+theorem Avx512.secret_generator : EquivalentBodiesV2 Captured.program .avx512f
+    (fn% gen_secret_avx512) (fn% gen_secret_generic) :=
+  every_pair fun a b => pair (w := std a b) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
+      (sample_secret _) trivial fun _ h1 h2 _ =>
+    ⟨_, secret_query h1 rfl rfl (by constructor <;> rfl) rfl (gen_secret_avx512 _),
+      secret_query h2 rfl rfl (by constructor <;> rfl) rfl (gen_secret _)⟩
+
+theorem Avx512.hash64_large : EquivalentBodiesV2 Captured.program .avx512f (fn% hash64_large_avx512)
+    (fn% hash64_large_generic) Striped :=
+  every_pair fun a b => pair (w := std a b) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
+      (sample_large64 _) sample_striped fun _ h1 h2 h =>
+    ⟨_, (striped64 rfl rfl (by constructor <;> rfl) rfl (hash64_large_avx512 _) h1 h).2,
+      (striped64 rfl rfl (by constructor <;> rfl) rfl (hash64_large_generic _) h2 h).2⟩
+
+theorem Avx512.hash128_large : EquivalentBodiesV2 Captured.program .avx512f
+    (fn% hash128_large_avx512) (fn% hash128_large_generic) Striped :=
+  every_pair fun a b => pair (w := std a b) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
+      (sample_large128 _) sample_striped fun _ h1 h2 h =>
+    ⟨_, (striped128 rfl rfl (by constructor <;> rfl) rfl (hash128_large_avx512 _) h1 h).2,
+      (striped128 rfl rfl (by constructor <;> rfl) rfl (hash128_large_generic _) h2 h).2⟩
+
+/-- info: 'Xxh.Avx512.scramble_accumulators' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Avx512.scramble_accumulators
+
+/-- info: 'Xxh.Avx512.accumulate_stripe' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Avx512.accumulate_stripe
+
+/-- info: 'Xxh.Avx512.secret_generator' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Avx512.secret_generator
+
+/-- info: 'Xxh.Avx512.hash64_large' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Avx512.hash64_large
+
+/-- info: 'Xxh.Avx512.hash128_large' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Avx512.hash128_large
+
+end Xxh

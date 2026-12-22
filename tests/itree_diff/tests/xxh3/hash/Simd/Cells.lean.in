@@ -1,0 +1,36 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Simd.Memory
+
+/-! The words of a cell that vectors read and write. -/
+namespace Xxh
+
+noncomputable section
+theorem wds_pack {n j w A} (h : j + w ≤ n) : vec w (wds (pack n A) (8 * j)) = vec w fun i => A
+    (j + i) :=
+  vec_congr fun i hi => by unfold wds; rw [← Nat.mul_add]; exact pack_get (by omega)
+
+/-- A with its first n words replaced by those of B. -/
+def upto (A B : Nat → BitVec 64) (n : Nat) : Nat → BitVec 64 := fun i => if i < n then B i else A i
+theorem upto_in {A B n i} (h : i < n) : upto A B n i = B i := ite_eq_left h
+theorem upto_out {A B n i} (h : n ≤ i) : upto A B n i = A i := ite_eq_right (by omega)
+
+/-- Storing the next w words of B. -/
+theorem wv_upto {n A B V j j' j'' w} (h1 : j' = j) (h2 : j'' = j + w)
+    (h : ∀ i < w, V i = B (j + i)) :
+    wv n (put (upto A B j) j' w V) = wv n (upto A B j'') := wv_congr fun i _ => by
+  subst h1 h2
+  by_cases c1 : i < j'
+  · rw [put_out (.inl c1), upto_in c1, upto_in (by omega)]
+  by_cases c2 : i < j' + w
+  · rw [put_in (by omega) c2, upto_in c2, h _ (by omega)]; congr 1; omega
+  · rw [put_out (.inr (by omega)), upto_out (by omega), upto_out (by omega)]
+end
+
+end Xxh

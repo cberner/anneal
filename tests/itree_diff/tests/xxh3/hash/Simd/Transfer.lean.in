@@ -1,0 +1,116 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Load
+import Simd.Memory
+import Simd.Cells
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The vector load and store helpers. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+
+/-- Load 32 bytes at any offset. -/
+@[mir_spec] theorem load_bytes_avx2 (w : Build) {m p off D} (h : Buf m p off 32 D) :
+    Ret (P w) (fn% load_bytes_avx2) [.ptr (ptr (some p) off)] m (vec 4 (wds D 0)) := by
+  mir_enter; mir_run; mir_end; rfl
+
+/-- Load 64 bytes at any offset. -/
+@[mir_spec] theorem load_bytes_avx512 (w : Build) {m p off D} (h : Buf m p off 64 D) :
+    Ret (P w) (fn% load_bytes_avx512) [.ptr (ptr (some p) off)] m (vec 8 (wds D 0)) := by
+  mir_enter; mir_run; mir_end; rfl
+
+/-- Load 4 words of a cell. -/
+@[mir_spec] theorem load_u64s_avx2 (w : Build) {m c al n A o} (h : Cell m c al (wv n A))
+    (hal : 3 ≤ al) (ho : o % 8 = 0)
+    (h1 : o + 32 ≤ 8 * n) (hn : n < 1152921504606846976) :
+    Ret (P w) (fn% load_u64s_avx2) [.ptr ⟨some c, .ofNat o, .isize⟩] m
+        (vec 4 fun i => A (o / 8 + i)) := by
+  obtain ⟨j, rfl⟩ : ∃ j, o = 8 * j := ⟨o / 8, by omega⟩
+  rw [Nat.mul_div_cancel_left j (by decide), ← wds_pack (n := n) (by omega)]
+  mir_enter; mir_run; mir_end; rfl
+
+/-- Load 8 words of a cell. -/
+@[mir_spec] theorem load_u64s_avx512 (w : Build) {m c al n A o} (h : Cell m c al (wv n A))
+    (hal : 3 ≤ al) (ho : o % 8 = 0)
+    (h1 : o + 64 ≤ 8 * n) (hn : n < 1152921504606846976) :
+    Ret (P w) (fn% load_u64s_avx512) [.ptr ⟨some c, .ofNat o, .isize⟩] m
+        (vec 8 fun i => A (o / 8 + i)) := by
+  obtain ⟨j, rfl⟩ : ∃ j, o = 8 * j := ⟨o / 8, by omega⟩
+  rw [Nat.mul_div_cancel_left j (by decide), ← wds_pack (n := n) (by omega)]
+  mir_enter; mir_run; mir_end; rfl
+
+/-- Store 4 words into a cell. -/
+@[mir_spec] theorem store_u64s_avx2 (w : Build) {m c al n A o B} (hf : Fresh m)
+    (h : Cell m c al (wv n A)) (hal : 3 ≤ al) (ho : o % 8 = 0)
+    (h1 : o + 32 ≤ 8 * n) (hn : n < 1152921504606846976) :
+    Wr (P w) (fn% store_u64s_avx2) [.ptr ⟨some c, .ofNat o, .isize⟩, vec 4 B] m .unit
+        [c] fun m' => Cell m' c al (wv n (put A (o / 8) 4 B)) := by
+  obtain ⟨j, rfl⟩ : ∃ j, o = 8 * j := ⟨o / 8, by omega⟩
+  rw [Nat.mul_div_cancel_left j (by decide)]
+  mir_enter; mir_auto; mir_done
+  refine ⟨rfl, by mir_frame, ?_⟩
+  mir_cell; rfl
+
+/-- Store 8 words into a cell. -/
+@[mir_spec] theorem store_u64s_avx512 (w : Build) {m c al n A o B} (hf : Fresh m)
+    (h : Cell m c al (wv n A)) (hal : 3 ≤ al) (ho : o % 8 = 0)
+    (h1 : o + 64 ≤ 8 * n) (hn : n < 1152921504606846976) :
+    Wr (P w) (fn% store_u64s_avx512) [.ptr ⟨some c, .ofNat o, .isize⟩, vec 8 B] m .unit
+        [c] fun m' => Cell m' c al (wv n (put A (o / 8) 8 B)) := by
+  obtain ⟨j, rfl⟩ : ∃ j, o = 8 * j := ⟨o / 8, by omega⟩
+  rw [Nat.mul_div_cancel_left j (by decide)]
+  mir_enter; mir_auto; mir_done
+  refine ⟨rfl, by mir_frame, ?_⟩
+  mir_cell; rfl
+
+/-- Store 32 bytes at any offset of an initialized cell. -/
+@[mir_spec] theorem store_bytes_avx2 (w : Build) {m c al o B r} {l : List AllocByte} (hf : Fresh m)
+    (h : Cell m c al l) (hi : initBytes? l = some r)
+    (h1 : o + 32 ≤ l.length) (hl : l.length < 9223372036854775808) :
+    Wr (P w) (fn% store_bytes_avx2) [.ptr ⟨some c, .ofNat o, .isize⟩, vec 4 B] m .unit
+        [c] fun m' => Cell m' c al (l.take o ++ wv 4 B ++ l.drop (o + 32)) := by
+  mir_enter; mir_auto; mir_done
+  refine ⟨rfl, by mir_frame, ?_⟩
+  mir_cell; rfl
+
+/-- Store 64 bytes at any offset of an initialized cell. -/
+@[mir_spec] theorem store_bytes_avx512 (w : Build) {m c al o B r} {l : List AllocByte}
+    (hf : Fresh m) (h : Cell m c al l) (hi : initBytes? l = some r)
+    (h1 : o + 64 ≤ l.length) (hl : l.length < 9223372036854775808) :
+    Wr (P w) (fn% store_bytes_avx512) [.ptr ⟨some c, .ofNat o, .isize⟩, vec 8 B] m .unit
+        [c] fun m' => Cell m' c al (l.take o ++ wv 8 B ++ l.drop (o + 64)) := by
+  mir_enter; mir_auto; mir_done
+  refine ⟨rfl, by mir_frame, ?_⟩
+  mir_cell; rfl
+
+/-- Store 32 bytes at a word of a cell. -/
+@[mir_spec] theorem store_words_avx2 (w : Build) {m c al n A o B} (hf : Fresh m)
+    (h : Cell m c al (wv n A)) (ho : o % 8 = 0)
+    (h1 : o + 32 ≤ 8 * n) (hn : n < 1152921504606846976) :
+    Wr (P w) (fn% store_bytes_avx2) [.ptr ⟨some c, .ofNat o, .isize⟩, vec 4 B] m .unit
+        [c] fun m' => Cell m' c al (wv n (put A (o / 8) 4 B)) := by
+  obtain ⟨j, rfl⟩ : ∃ j, o = 8 * j := ⟨o / 8, by omega⟩
+  rw [Nat.mul_div_cancel_left j (by decide), ← wv_put (by omega)]
+  exact store_bytes_avx2 w hf h (wv_init n A) (by rw [wv_len]; exact h1) (by rw [wv_len]; omega)
+
+/-- Store 64 bytes at a word of a cell. -/
+@[mir_spec] theorem store_words_avx512 (w : Build) {m c al n A o B} (hf : Fresh m)
+    (h : Cell m c al (wv n A)) (ho : o % 8 = 0)
+    (h1 : o + 64 ≤ 8 * n) (hn : n < 1152921504606846976) :
+    Wr (P w) (fn% store_bytes_avx512) [.ptr ⟨some c, .ofNat o, .isize⟩, vec 8 B] m .unit
+        [c] fun m' => Cell m' c al (wv n (put A (o / 8) 8 B)) := by
+  obtain ⟨j, rfl⟩ : ∃ j, o = 8 * j := ⟨o / 8, by omega⟩
+  rw [Nat.mul_div_cancel_left j (by decide), ← wv_put (by omega)]
+  exact store_bytes_avx512 w hf h (wv_init n A) (by rw [wv_len]; exact h1) (by rw [wv_len]; omega)
+end
+
+end Xxh

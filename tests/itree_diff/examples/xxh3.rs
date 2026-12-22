@@ -83,7 +83,7 @@ enum Mode {
 }
 
 /// The modules under `tests/xxh3/hash` that state results.
-const HASH_PROOFS: &[&str] = &["Result.ScalarTotal", "Result.Reference"];
+const HASH_PROOFS: &[&str] = &["Result.ScalarTotal", "Result.Reference", "Result.Windows"];
 
 /// A Lean module that a proof needs, with its source under `base`.
 struct Module {

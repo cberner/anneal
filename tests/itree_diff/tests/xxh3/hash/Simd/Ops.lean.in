@@ -1,0 +1,325 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Simd.Lanes
+import Anneal.Core.BitVecMirBridge
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Lane-wise results of the vector operations. -/
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+
+/-! The operations on lanes, given as functions of the lane index. -/
+def vxor (A B : Nat → BitVec 64) : Nat → BitVec 64 := fun i => A i ^^^ B i
+def vadd (A B : Nat → BitVec 64) : Nat → BitVec 64 := fun i => A i + B i
+
+/-- The low half of a word. -/
+def low (x : BitVec 64) : BitVec 64 := x &&& 4294967295#64
+
+/-- Products of the low halves. -/
+def vmul (A B : Nat → BitVec 64) : Nat → BitVec 64 := fun i => low (A i) * low (B i)
+def vshr (A : Nat → BitVec 64) (k : Nat) : Nat → BitVec 64 := fun i => A i >>> k
+def vshl (A : Nat → BitVec 64) (k : Nat) : Nat → BitVec 64 := fun i => A i <<< k
+
+/-- The shuffle that moves the high half of every lane to its low half. -/
+def vhi (A : Nat → BitVec 64) : Nat → BitVec 64 := fun i => (A i >>> 32) ||| (A (i / 2 * 2) <<< 32)
+
+/-- The shuffle that exchanges neighbouring lanes. -/
+def vsw (A : Nat → BitVec 64) : Nat → BitVec 64 := fun i => A (i ^^^ 1)
+
+/-- The multiplier of the scramble step in both halves of every lane. -/
+def vprime : Nat → BitVec 64 := fun _ => 11400714785482308017
+
+/-- Even lanes hold x, odd lanes hold y. -/
+def valt (x y : BitVec 64) : Nat → BitVec 64 := fun i => if i % 2 = 0 then x else y
+
+/-- The outcome of an operation that leaves memory m unchanged. -/
+def keepMem (m : MemoryState) : Except FaultKind Val → CoreCallOutcome
+  | .ok v => .ok v m
+  | .error k => .fault k
+
+theorem ln {n : Nat} {x : BitVec 64} (h : n % 2 ^ 64 = x.toNat) : x86Lane n = lane x := by
+  unfold x86Lane lane; rw [show Nat.mod n (Nat.pow 2 64) = x.toNat from h]
+
+theorem zip_lanes (f : Val → Val → Except FaultKind Val) (g : BitVec 64 → BitVec 64 → BitVec 64)
+    (hf : ∀ x y, f (lane x) (lane y) = .ok (lane (g x y))) :
+    ∀ n A B, simdZipLanesV2 f (lanes n A) (lanes n B) = .ok (lanes n fun i => g (A i) (B i))
+  | 0, _, _ => rfl
+  | n + 1, A, B => by rw [lanes_succ, lanes_succ, simdZipLanesV2, hf, zip_lanes f g hf n,
+      lanes_succ n fun i => g (A i) (B i)]
+
+theorem lane_xor (x y : BitVec 64) : simdLaneBinOpV2 .bitXor .i64 true (lane x) (lane y) = .ok
+    (lane (x ^^^ y)) := by
+  have h : (x.toNat.xor y.toNat) = (x ^^^ y).toNat := (BitVec.toNat_xor ..).symm
+  have e := evalBinOp_bitXor_eq .i64 true (.ofNat 128 x.toNat) (.ofNat 128 y.toNat)
+      (canon_lt (w := .i64) x.isLt) (canon_lt (w := .i64) y.isLt)
+  rw [lane_bits, lane_bits, h, truncateBits_ofNat_of_lt .i64 (x ^^^ y).isLt] at e
+  unfold simdLaneBinOpV2; rw [e]; rfl
+
+theorem lane_add (x y : BitVec 64) : simdLaneBinOpV2 .add .i64 true (lane x) (lane y) = .ok
+    (lane (x + y)) := by
+  have e : evalBinOp .add (lane x) (lane y) = .ok (lane (x + y)) :=
+      Anneal.Core.evalBinOp_add_eq_add .i64 true x y
+  unfold simdLaneBinOpV2; rw [e]; rfl
+
+/-- The four double words of two lanes. -/
+theorem dwords {x y : Nat} (hx : x < 2 ^ 64) (hy : y < 2 ^ 64) :
+    Nat.land (Nat.shiftRight (Nat.lor x (Nat.shiftLeft y 64)) 0) 4294967295 = x % 2 ^ 32 ∧
+    Nat.land (Nat.shiftRight (Nat.lor x (Nat.shiftLeft y 64)) 32) 4294967295 = x >>> 32 ∧
+    Nat.land (Nat.shiftRight (Nat.lor x (Nat.shiftLeft y 64)) 64) 4294967295 = y % 2 ^ 32 ∧
+    Nat.land (Nat.shiftRight (Nat.lor x (Nat.shiftLeft y 64)) 96) 4294967295 = y >>> 32 := by
+  have e : Nat.lor x (Nat.shiftLeft y 64) = y * 2 ^ 64 + x := by
+    rw [← Nat.shiftLeft_eq, Nat.shiftLeft_add_eq_or_of_lt hx]; exact Nat.or_comm ..
+  have f (z : Nat) (i : Nat) : Nat.land (Nat.shiftRight z i) 4294967295 = z / 2 ^ i % 2 ^ 32 := by
+    rw [← Nat.shiftRight_eq_div_pow]; exact Nat.and_two_pow_sub_one_eq_mod _ 32
+  rw [e, f, f, f, f, Nat.shiftRight_eq_div_pow, Nat.shiftRight_eq_div_pow]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> omega
+
+theorem high_lane (x z : BitVec 64) :
+    x86Lane (Nat.lor (x.toNat >>> 32) (Nat.shiftLeft (z.toNat % 2 ^ 32) 32)) = lane
+        ((x >>> 32) ||| (z <<< 32)) := by
+  have e : (Nat.lor (x.toNat >>> 32) (Nat.shiftLeft (z.toNat % 2 ^ 32) 32)) =
+      ((x >>> 32) ||| (z <<< 32)).toNat := by
+    rw [BitVec.toNat_or, BitVec.toNat_ushiftRight, BitVec.toNat_shiftLeft]
+    refine congrArg (x.toNat >>> 32 ||| ·) ?_
+    change (z.toNat % 2 ^ 32) <<< 32 = _
+    rw [Nat.shiftLeft_eq, Nat.shiftLeft_eq]; omega
+  rw [e]; exact ln (Nat.mod_eq_of_lt (BitVec.isLt _))
+
+theorem whole_lane (x : BitVec 64) :
+    x86Lane (Nat.lor (x.toNat % 2 ^ 32) (Nat.shiftLeft (x.toNat >>> 32) 32)) = lane x := by
+  have e : Nat.lor (x.toNat % 2 ^ 32) (Nat.shiftLeft (x.toNat >>> 32) 32) = x.toNat := by
+    refine Eq.trans (b := (x.toNat >>> 32) <<< 32 + x.toNat % 2 ^ 32) ?_ ?_
+    · rw [Nat.shiftLeft_add_eq_or_of_lt (Nat.mod_lt _ (by decide))]; exact Nat.or_comm ..
+    · rw [Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow]; omega
+  rw [e]; exact ln (Nat.mod_eq_of_lt x.isLt)
+
+theorem shuffle_hi (x y : BitVec 64) {l r} (h : x86Shuffle 49 l = .ok r) :
+    x86Shuffle 49 (lane x :: lane y :: l) = .ok (lane ((x >>> 32) ||| (x <<< 32)) :: lane
+        ((y >>> 32) ||| (x <<< 32)) :: r) := by
+  obtain ⟨h0, h1, h2, h3⟩ := dwords x.isLt y.isLt
+  rw [← high_lane, ← high_lane, x86Shuffle, h, ← h0, ← h1, ← h3]
+  dsimp only
+  rw [lane_bits, lane_bits]; rfl
+
+theorem shuffle_swap (x y : BitVec 64) {l r} (h : x86Shuffle 78 l = .ok r) :
+    x86Shuffle 78 (lane x :: lane y :: l) = .ok (lane y :: lane x :: r) := by
+  obtain ⟨h0, h1, h2, h3⟩ := dwords x.isLt y.isLt
+  refine Eq.trans ?_ (congrArg Except.ok (congr (congrArg List.cons (whole_lane y))
+      (congrArg (· :: r) (whole_lane x))))
+  rw [x86Shuffle, h, ← h0, ← h1, ← h2, ← h3]
+  dsimp only
+  rw [lane_bits, lane_bits]; rfl
+section
+variable {n k : Nat} {A B : Nat → BitVec 64} (m : MemoryState) (h : shape n k = true)
+include h
+theorem lanewise (op : BinOp) (g : BitVec 64 → BitVec 64 → BitVec 64)
+    (hc : simdBinOpIsComparison op = false)
+    (hf : ∀ x y, simdLaneBinOpV2 op .i64 true (lane x) (lane y) = .ok (lane (g x y))) :
+    execSimdLanewiseV2 op (Sv n k) [(Sv n k, vec n A), (Sv n k, vec n B)] (Sv n k) = .ok
+        (vec n fun i => g (A i) (B i)) := by
+  have e : MirTy.beq (Sv n k) (Sv n k) = true := by
+    rcases shape_cases h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
+  rw [vec_def, vec_def, vec_def]
+  unfold execSimdLanewiseV2
+  dsimp only
+  rw [hc, e, shape_ok h, lanes_check h, lanes_check h]
+  change (match simdZipLanesV2 (simdLaneBinOpV2 op .i64 true) (lanes n A) (lanes n B) with
+    | .error k => .error k | .ok vs => .ok (.array vs) : Except FaultKind Val) = _
+  rw [zip_lanes _ g hf]
+
+@[mir_rule] theorem run_xor : execCoreCallOpWithMemOutcome m (.simdXor (Sv n k)) [(Sv n k, vec n A),
+    (Sv n k, vec n B)] (Sv n k) = .ok (vec n (vxor A B)) m :=
+  congrArg (keepMem m) (lanewise h .bitXor _ rfl lane_xor)
+
+@[mir_rule] theorem run_add : execCoreCallOpWithMemOutcome m (.simdAdd (Sv n k)) [(Sv n k, vec n A),
+    (Sv n k, vec n B)] (Sv n k) = .ok (vec n (vadd A B)) m :=
+  congrArg (keepMem m) (lanewise h .add _ rfl lane_add)
+
+/-- The checks shared by the x86 operations. -/
+theorem one_ok : ([(Sv n k, vec n A)].all fun a => checkValV2 a.2 a.1) = true := by
+  change (checkValV2 (vec n A) (Sv n k) && true) = true
+  rw [vec_check h]; rfl
+
+theorem two_ok : ([(Sv n k, vec n A), (Sv n k, vec n B)].all fun a => checkValV2 a.2 a.1) =
+    true := by
+  change (checkValV2 (vec n A) (Sv n k) && (checkValV2 (vec n B) (Sv n k) && true)) = true
+  rw [vec_check h, vec_check h]; rfl
+
+theorem same_ty : MirTy.beq (Sv n k) (Sv n k) = true := by
+  rcases shape_cases h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
+omit h in
+theorem lane_mul (x y : BitVec 64) :
+    Nat.land (BitVec.ofNat 128 x.toNat).toNat 4294967295 * Nat.land
+        (BitVec.ofNat 128 y.toNat).toNat 4294967295 % 2 ^ 64 = (low x * low y).toNat := by
+  rw [lane_bits, lane_bits, BitVec.toNat_mul]; unfold low; rw [BitVec.toNat_and, BitVec.toNat_and];
+      rfl
+
+theorem x86_mul : execX86V2 (.x86MulEpu32 (Sv n k)) [(Sv n k, vec n A), (Sv n k, vec n B)]
+    (Sv n k) = .ok (vec n (vmul A B)) := by
+  unfold execX86V2
+  dsimp only
+  rw [two_ok h, show (Nat.beq n 4 && Nat.beq k 5 || Nat.beq n 8 && Nat.beq k 6) = true from h,
+    ite_eq_right (show ¬ (!true || !true) = true from Bool.false_ne_true), vec_def, vec_def,
+        vec_def]
+  dsimp only
+  rw [same_ty h]
+  change (match simdZipLanesV2 _ (lanes n A) (lanes n B) with
+    | .ok vs => .ok (.array vs) | .error k => .error k : Except FaultKind Val) = _
+  rw [zip_lanes _ (fun x y => low x * low y) fun x y => congrArg Except.ok (ln (lane_mul x y))]; rfl
+
+@[mir_rule] theorem run_mul : execCoreCallOpWithMemOutcome m (.x86MulEpu32 (Sv n k))
+    [(Sv n k, vec n A), (Sv n k, vec n B)] (Sv n k) = .ok (vec n (vmul A B)) m :=
+  congrArg (keepMem m) (x86_mul h)
+omit h in
+theorem lane_shr (x : BitVec 64) (i : Nat) (hi : i < 64) :
+    x86Lane (if Nat.ble 64 i then 0 else if false = true then Nat.shiftLeft
+        (BitVec.ofNat 128 x.toNat).toNat i else Nat.shiftRight (BitVec.ofNat 128 x.toNat).toNat i) =
+        lane (x >>> i) := by
+  rw [show Nat.ble 64 i = false from ble_false hi, lane_bits]
+  refine ln ((Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.shiftRight_le ..) x.isLt)).trans ?_)
+  rw [BitVec.toNat_ushiftRight]
+omit h in
+theorem lane_shl (x : BitVec 64) (i : Nat) (hi : i < 64) :
+    x86Lane (if Nat.ble 64 i then 0 else if true = true then Nat.shiftLeft
+        (BitVec.ofNat 128 x.toNat).toNat i else Nat.shiftRight (BitVec.ofNat 128 x.toNat).toNat i) =
+        lane (x <<< i) := by
+  rw [show Nat.ble 64 i = false from ble_false hi, lane_bits]
+  refine ln ?_
+  rw [BitVec.toNat_shiftLeft]; rfl
+omit h in
+theorem shift_right (i : Nat) (hi : i < 64) : ∀ n A, x86Shift false i (lanes n A) = .ok
+    (lanes n (vshr A i))
+  | 0, _ => rfl
+  | n + 1, A => by
+    rw [lanes_succ, x86Shift, shift_right i hi n]; dsimp only
+    rw [lane_shr _ i hi, lanes_succ n (vshr A i)]; rfl
+omit h in
+theorem shift_left (i : Nat) (hi : i < 64) : ∀ n A, x86Shift true i (lanes n A) = .ok
+    (lanes n (vshl A i))
+  | 0, _ => rfl
+  | n + 1, A => by
+    rw [lanes_succ, x86Shift, shift_left i hi n]; dsimp only
+    rw [lane_shl _ i hi, lanes_succ n (vshl A i)]; rfl
+
+theorem x86_shr {i : Nat} (hi : i < 64) : execX86V2 (.x86SrliEpi64 (Sv n k) i) [(Sv n k, vec n A)]
+    (Sv n k) = .ok (vec n (vshr A i)) := by
+  unfold execX86V2
+  dsimp only
+  rw [one_ok h, show (Nat.beq n 4 && Nat.beq k 5 || Nat.beq n 8 && Nat.beq k 6) = true from h,
+    ite_eq_right (show ¬ (!true || !true) = true from Bool.false_ne_true), vec_def, vec_def]
+  dsimp only
+  rw [same_ty h, show Nat.blt i 256 = true from blt_true (by omega), shift_right i hi]; rfl
+
+@[mir_rule] theorem run_shr {i : Nat} (hi : i < 64) :
+    execCoreCallOpWithMemOutcome m (.x86SrliEpi64 (Sv n k) i) [(Sv n k, vec n A)] (Sv n k) = .ok
+        (vec n (vshr A i)) m :=
+  congrArg (keepMem m) (x86_shr h hi)
+
+theorem x86_shl {i : Nat} (hi : i < 64) : execX86V2 (.x86SlliEpi64 (Sv n k) i) [(Sv n k, vec n A)]
+    (Sv n k) = .ok (vec n (vshl A i)) := by
+  unfold execX86V2
+  dsimp only
+  rw [one_ok h, show (Nat.beq n 4 && Nat.beq k 5 || Nat.beq n 8 && Nat.beq k 6) = true from h,
+    ite_eq_right (show ¬ (!true || !true) = true from Bool.false_ne_true), vec_def, vec_def]
+  dsimp only
+  rw [same_ty h, show Nat.blt i 256 = true from blt_true (by omega), shift_left i hi]; rfl
+
+@[mir_rule] theorem run_shl {i : Nat} (hi : i < 64) :
+    execCoreCallOpWithMemOutcome m (.x86SlliEpi64 (Sv n k) i) [(Sv n k, vec n A)] (Sv n k) = .ok
+        (vec n (vshl A i)) m :=
+  congrArg (keepMem m) (x86_shl h hi)
+
+theorem shuffle49 : x86Shuffle 49 (lanes n A) = .ok (lanes n (vhi A)) := by
+  rcases shape_cases h with ⟨rfl, _⟩ | ⟨rfl, _⟩
+  · exact shuffle_hi (A 0) (A 1) (shuffle_hi (A 2) (A 3) rfl)
+  · exact shuffle_hi (A 0) (A 1)
+      (shuffle_hi (A 2) (A 3) (shuffle_hi (A 4) (A 5) (shuffle_hi (A 6) (A 7) rfl)))
+
+theorem shuffle78 : x86Shuffle 78 (lanes n A) = .ok (lanes n (vsw A)) := by
+  rcases shape_cases h with ⟨rfl, _⟩ | ⟨rfl, _⟩
+  · exact shuffle_swap (A 0) (A 1) (shuffle_swap (A 2) (A 3) rfl)
+  · exact shuffle_swap (A 0) (A 1)
+      (shuffle_swap (A 2) (A 3) (shuffle_swap (A 4) (A 5) (shuffle_swap (A 6) (A 7) rfl)))
+
+theorem x86_shuffle {i B} (hi : Nat.blt i 256 = true)
+    (hs : x86Shuffle i (lanes n A) = .ok (lanes n B)) :
+    execX86V2 (.x86ShuffleEpi32 (Sv n k) i) [(Sv n k, vec n A)] (Sv n k) = .ok (vec n B) := by
+  unfold execX86V2
+  dsimp only
+  rw [one_ok h, show (Nat.beq n 4 && Nat.beq k 5 || Nat.beq n 8 && Nat.beq k 6) = true from h,
+    ite_eq_right (show ¬ (!true || !true) = true from Bool.false_ne_true), vec_def, vec_def]
+  dsimp only
+  rw [same_ty h, hi, hs]; rfl
+
+@[mir_rule] theorem run_hi : execCoreCallOpWithMemOutcome m (.x86ShuffleEpi32 (Sv n k) 49)
+    [(Sv n k, vec n A)] (Sv n k) = .ok (vec n (vhi A)) m :=
+  congrArg (keepMem m) (x86_shuffle h rfl (shuffle49 h))
+
+@[mir_rule] theorem run_swap : execCoreCallOpWithMemOutcome m (.x86ShuffleEpi32 (Sv n k) 78)
+    [(Sv n k, vec n A)] (Sv n k) = .ok (vec n (vsw A)) m :=
+  congrArg (keepMem m) (x86_shuffle h rfl (shuffle78 h))
+end
+@[mir_rule] theorem cast_u64_i64 (x : BitVec 64) : evalIntToIntCast (u64 x) I64 = .ok (i64 x) := by
+  have e := evalIntToIntCast_unsigned .i64 .i64 true (.ofNat 128 x.toNat)
+  rw [u64_def, i64_def, e, lane_bits, show Nat.mod (Nat.mod x.toNat (intWidthModulus .i64))
+      (intWidthModulus .i64) = x.toNat from by
+    rw [show Nat.mod x.toNat (intWidthModulus .i64) = x.toNat from Nat.mod_eq_of_lt x.isLt];
+        exact Nat.mod_eq_of_lt x.isLt]
+
+@[mir_rule] theorem cast_u64_i32 (x : BitVec 64) : evalIntToIntCast (u64 x) I32 = .ok
+    (i32 (x.setWidth 32)) := by
+  have e := evalIntToIntCast_unsigned .i64 .i32 true (.ofNat 128 x.toNat)
+  rw [u64_def, i32_def, e, lane_bits, show Nat.mod x.toNat (intWidthModulus .i64) =
+      x.toNat from Nat.mod_eq_of_lt x.isLt, BitVec.toNat_setWidth]; rfl
+
+theorem x86_set4 (x y : BitVec 64) : execX86V2 (.x86SetEpi64 (Sv 4 5)) [(I64, i64 y), (I64, i64 x),
+    (I64, i64 y), (I64, i64 x)] (Sv 4 5) = .ok (vec 4 (valt x y)) := by
+  have hx := i64_check x
+  have hy := i64_check y
+  rw [vec_def]
+  have e : ([(I64, i64 y), (I64, i64 x), (I64, i64 y), (I64, i64 x)].all fun a => checkValV2 a.2
+      a.1) = true := by
+    simp only [List.all_cons, hx, hy]; rfl
+  unfold execX86V2
+  dsimp only
+  rw [e]
+  change Except.ok (Val.array [i64 x, i64 y, i64 x, i64 y]) = _
+  rw [i64_def, i64_def]; rfl
+
+@[mir_rule] theorem run_set4 (m : MemoryState) (x y : BitVec 64) :
+    execCoreCallOpWithMemOutcome m (.x86SetEpi64 (Sv 4 5)) [(I64, i64 y), (I64, i64 x),
+        (I64, i64 y), (I64, i64 x)] (Sv 4 5) = .ok (vec 4 (valt x y)) m :=
+  congrArg (keepMem m) (x86_set4 x y)
+
+theorem x86_set8 (x y : BitVec 64) : execX86V2 (.x86SetEpi64 (Sv 8 6)) [(I64, i64 y), (I64, i64 x),
+    (I64, i64 y), (I64, i64 x),
+      (I64, i64 y), (I64, i64 x), (I64, i64 y), (I64, i64 x)] (Sv 8 6) = .ok
+          (vec 8 (valt x y)) := by
+  have hx := i64_check x
+  have hy := i64_check y
+  rw [vec_def]
+  have e : ([(I64, i64 y), (I64, i64 x), (I64, i64 y), (I64, i64 x), (I64, i64 y), (I64, i64 x),
+      (I64, i64 y), (I64, i64 x)].all
+      fun a => checkValV2 a.2 a.1) = true := by simp only [List.all_cons, hx, hy]; rfl
+  unfold execX86V2
+  dsimp only
+  rw [e]
+  change Except.ok (Val.array [i64 x, i64 y, i64 x, i64 y, i64 x, i64 y, i64 x, i64 y]) = _
+  rw [i64_def, i64_def]; rfl
+
+@[mir_rule] theorem run_set8 (m : MemoryState) (x y : BitVec 64) :
+    execCoreCallOpWithMemOutcome m (.x86SetEpi64 (Sv 8 6)) [(I64, i64 y), (I64, i64 x),
+        (I64, i64 y), (I64, i64 x),
+      (I64, i64 y), (I64, i64 x), (I64, i64 y), (I64, i64 x)] (Sv 8 6) = .ok (vec 8 (valt x y)) m :=
+  congrArg (keepMem m) (x86_set8 x y)
+end
+
+end Xxh

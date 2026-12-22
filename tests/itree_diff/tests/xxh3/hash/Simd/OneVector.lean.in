@@ -1,0 +1,52 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Simd.Transfer
+import Simd.Words
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The kernels with one vector of eight lanes. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+
+/-- Accumulate one stripe with one vector. -/
+@[mir_spec] theorem accumulate_avx512 (w : Build) {m c al A p o n D q off n' E} (hf : Fresh m)
+    (h : Cell m c al (wv 8 A)) (hal : 3 ≤ al)
+    (h' : Buf m p o n D) (h1 : 64 ≤ n) (hp : p ≠ c) (h'' : Buf m q off n' E) (h2 : 64 ≤ n')
+        (hq : q ≠ c) :
+    Wr (P w) (fn% accumulate_stripe_avx512) [.ptr ⟨some c, .ofNat 0, .isize⟩,
+        (.ptr (ptr (some p) o)), (.ptr (ptr (some q) off))] m .unit [c]
+      fun m' => Cell m' c al (wv 8 (acc A D E)) := by
+  mir_enter; mir_auto; mir_done
+  refine ⟨rfl, by mir_frame, ?_⟩
+  mir_cell
+  refine wv_congr fun i hi => ?_
+  rw [put_in (Nat.zero_le _) (by omega), acc_lane, wds_at, Nat.zero_add]; unfold vxor;
+      rw [wds_at, wds_at, Nat.zero_add]; rfl
+
+/-- Scramble the accumulators with one vector. -/
+@[mir_spec] theorem scramble_avx512 (w : Build) {m c al A q off n E} (hf : Fresh m)
+    (h : Cell m c al (wv 8 A)) (hal : 3 ≤ al)
+    (h' : Buf m q off n E) (h1 : 64 ≤ n) (hq : q ≠ c) :
+    Wr (P w) (fn% scramble_accumulators_avx512) [.ptr ⟨some c, .ofNat 0, .isize⟩,
+        .ptr (ptr (some q) off)] m .unit [c]
+      fun m' => Cell m' c al (wv 8 fun i => scr (A i) (w64 E (8 * i))) := by
+  mir_enter
+  mir_to 2 0
+  mir_slot 3 := vec 8 vprime using vec_def 8 vprime
+  mir_auto; mir_done
+  refine ⟨rfl, by mir_frame, ?_⟩
+  mir_cell
+  refine wv_congr fun i hi => ?_
+  rw [put_in (Nat.zero_le _) (by omega), scr_lane, wds_at, Nat.zero_add]; rfl
+end
+
+end Xxh

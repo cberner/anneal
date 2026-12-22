@@ -1,0 +1,48 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Captured
+import Anneal.WordProof
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.Word Anneal.WordProof
+
+namespace Mul128
+
+-- Bind the proof to the selected helper and the panic configuration
+-- emitted by the pinned Rust compiler.
+theorem capture :
+    Captured.body_0.identity = "rust-path-v1::xxh3::mul128_and_xor" ∧
+    Captured.program.bodies = [Captured.body_0] ∧
+    Captured.program.entryDefId = 0 ∧
+    Captured.program.panicStrategy = .unwind ∧
+    Captured.program.hasLocalPanicHandler = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+theorem distinct : Captured.program ≠ program Captured.body_0 := by
+  intro h
+  exact Bool.false_ne_true (congrArg Program.hasLocalPanicHandler h)
+
+theorem mul128_and_xor (x y : U64) (cm : CallerMemory)
+    (hc : validCallerMemory cm = true) :
+    ReturnsIn Captured.program [x, y] cm
+      (xor (low (mulWide x y)) (high (mulWide x y))) :=
+  proveIn 40 rfl (binaryArgs Captured.body_0 x y cm hc rfl) rfl rfl rfl rfl
+
+-- Expose the full postcondition independently of the checker definition.
+example (x y : U64) (cm : CallerMemory) (hc : validCallerMemory cm = true) :
+    let q := query [x, y] cm
+    let out := output cm (xor (low (mulWide x y)) (high (mulWide x y)))
+    WellFormedV2 Captured.program q ∧ BehaviorV2 Captured.program q out ∧
+      SatisfiesPostV2 Captured.program q (fun o => o = out) :=
+  mul128_and_xor x y cm hc
+
+/-- info: 'Mul128.mul128_and_xor' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms mul128_and_xor
+
+end Mul128

@@ -535,6 +535,37 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_core_call_ptr_read_unaligned_array_body"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "ptrReadUnaligned reads marked bytes as integers only in a singleArrayAccessV2 body"
+anchor = """
+                | some b, .shared, .int _ _
+                | some b, .shared, .simd (.int _ _) _ _ => singleArrayAccessV2 b"""
+replacement = """
+                | some _, .shared, .int _ _
+                | some _, .shared, .simd (.int _ _) _ _ => true"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_read_unaligned_array_body"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_read_unaligned_integer_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "ptrReadUnaligned in a singleArrayAccessV2 body reads marked bytes only as integers"
+anchor = """
+                | some b, .shared, .int _ _
+                | some b, .shared, .simd (.int _ _) _ _ => singleArrayAccessV2 b"""
+replacement = """
+                | some b, .shared, _ => singleArrayAccessV2 b"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_read_unaligned_integer_only"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_core_call_non_null_new_unchecked_null_ub"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

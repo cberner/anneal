@@ -370,6 +370,68 @@ theorem refute_step_v2_ptr_read_unaligned_no_prov :
       .error .unsupported :=
   ⟨rfl, rfl⟩
 
+/-- Guard `step_v2_core_call_ptr_read_unaligned_array_body`: executing in some
+body is not enough to read marked bytes. A body with no array reference
+refuses both the integer and the integer vector, exactly as the raw call
+does. -/
+theorem refute_step_v2_ptr_read_unaligned_array_body :
+    let u64Ty : MirTy := .int .i64 false
+    let vecTy : MirTy := .simd (.int .i64 true) 1 3
+    let body : Body :=
+      { argumentCount := 1, identity := "raw"
+        locals := [u64Ty, .rawPtr .shared u64Ty], basicBlocks := [] }
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 3, mutability := .mut,
+              bytes := List.replicate 8 (.init 0 (some 7)), live := true } ],
+        nextAllocId := 2 }
+    execCoreCallOp mem (.ptrReadUnaligned .shared u64Ty)
+      [(.rawPtr .shared u64Ty, .ptr ⟨some 1, 0, .isize⟩)] u64Ty (some body) =
+      .error .unsupported ∧
+    execCoreCallOp mem (.ptrReadUnaligned .shared vecTy)
+      [(.rawPtr .shared vecTy, .ptr ⟨some 1, 0, .isize⟩)] vecTy (some body) =
+      .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_core_call_ptr_read_unaligned_integer_only`: a checked
+array body reads marked bytes as an integer, but not as the function pointer
+that the same bytes encode. -/
+theorem refute_step_v2_ptr_read_unaligned_integer_only :
+    let u8Ty : MirTy := .int .i8 false
+    let u64Ty : MirTy := .int .i64 false
+    let fnTy : MirTy := .fnPtr 1
+    let arrRef : MirTy := .ref .shared (.array u8Ty 8)
+    let sliceRef : MirTy := .ref .shared (.slice u8Ty)
+    let body : Body :=
+      { argumentCount := 1, identity := "load"
+        locals := [u64Ty, arrRef, .rawPtr .shared u64Ty, .rawPtr .shared u8Ty,
+          sliceRef, arrRef]
+        basicBlocks := [
+          { statements := [
+              .assign ⟨5, []⟩ (.ref .shared ⟨1, [.deref]⟩),
+              .assign ⟨4, []⟩ (.cast .unsize (.move ⟨5, []⟩) sliceRef)]
+            terminator := .coreCall (.sliceAsPtr u8Ty) [.move ⟨4, []⟩]
+              ⟨3, []⟩ (some 1) .continue_ },
+          { statements := []
+            terminator := .coreCall (.ptrCast .shared) [.move ⟨3, []⟩]
+              ⟨2, []⟩ (some 2) .continue_ },
+          { statements := []
+            terminator := .coreCall (.ptrReadUnaligned .shared u64Ty)
+              [.move ⟨2, []⟩] ⟨0, []⟩ (some 3) .continue_ },
+          { statements := [], terminator := .return_ }] }
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 0, mutability := .mut,
+              bytes := List.replicate 8 (.init 1 (some 1)), live := true } ],
+        nextAllocId := 2 }
+    execCoreCallOp mem (.ptrReadUnaligned .shared u64Ty)
+      [(.rawPtr .shared u64Ty, .ptr ⟨some 1, 0, .isize⟩)] u64Ty (some body) =
+      .ok (.scalar ⟨.i64, false, 0x0101010101010101⟩) ∧
+    execCoreCallOp mem (.ptrReadUnaligned .shared fnTy)
+      [(.rawPtr .shared fnTy, .ptr ⟨some 1, 0, .isize⟩)] fnTy (some body) =
+      .error .unsupported :=
+  ⟨rfl, rfl⟩
+
 /-- Guards `step_v2_core_call_non_null_new_unchecked_null_ub`,
 `step_v2_core_call_non_null_null_offset`, and
 `step_v2_core_call_non_null_oob_bounds`: `nonNullNewUnchecked` faults

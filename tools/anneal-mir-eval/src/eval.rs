@@ -6307,12 +6307,12 @@ fn exec_core_call_op(
                     mem.read_bytes(MemPlace { alloc_id: aid, offset: p.offset_bytes }, lay.size, 0)?
                 }
             };
-            // The one provenance strip that Lean admits: an integer-lane vector
-            // read in a body that accesses a single array (`ptrReadUnaligned`'s
-            // `integerArrayRead`).
+            // The one provenance strip that Lean admits: a read of an integer
+            // or of integer lanes in a body that accesses a single array
+            // (`ptrReadUnaligned`'s `integerArrayRead`).
             let strips_provenance = || {
                 *mutability == Mutability::Shared
-                    && simd_int_elem(ty).is_some()
+                    && (matches!(ty, Ty::Int(_)) || simd_int_elem(ty).is_some())
                     && single_array_access_v2(body)
             };
             if bytes.iter().any(|b| matches!(b, AllocByte::Init { prov: Some(_), .. }))

@@ -19,14 +19,26 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas
 open LeBytesBridge
 
 /-!
-# Unaligned integer vectors
+# Unaligned integers and integer vectors
 
-The x86-64 helpers transfer a packed vector of signed 64-bit lanes.
-The byte model stores the bit pattern of each lane in little-endian
-order. In a checked integer-array load, only the initialized byte
-values determine the result. A raw load without that typed source
-still requires provenance-free bytes. A store overwrites the span.
+`BitsTy` covers the values that the checked integer-array access can
+transfer, namely one integer or a packed vector of integer lanes. Every
+such load and store has the same memory behavior. In a checked load, only
+the initialized byte values determine the result. Without that typed
+source, `ptrReadUnaligned` still requires provenance-free bytes. A store
+overwrites the span.
+
+The x86-64 helpers transfer signed 64-bit lanes, so their exact values are
+stated on `List (BitVec 64)`. The byte model stores the bit pattern of each
+lane in little-endian order.
 -/
+
+/-- A transferable value type and its size in bytes. -/
+inductive BitsTy : MirTy → Nat → Prop where
+  | int (w : IntWidth) (s : Bool) : BitsTy (.int w s) (intLayout w).size
+  | simd {w : IntWidth} {s : Bool} {n a : Nat}
+      (h : simdAdmitted (.int w s) n a = true) :
+      BitsTy (.simd (.int w s) n a) (n * w.byteSize)
 
 /-- Initialized bytes with no provenance, as produced by integer stores. -/
 @[expose] def plain (bs : List UInt8) : List AllocByte :=
@@ -39,6 +51,11 @@ still requires provenance-free bytes. A store overwrites the span.
 /-- A packed vector, in increasing lane order. -/
 @[expose] noncomputable def vector (xs : List (BitVec 64)) : Val :=
   .array (xs.map lane)
+
+/-- The integer stored in little-endian order in `bs`. -/
+@[expose] noncomputable def integer (w : IntWidth) (s : Bool)
+    (bs : List UInt8) : Val :=
+  .scalar ⟨w, s, BitVec.ofNat 128 (decodeUInt .little bs)⟩
 
 /-- Split a full span into little-endian lanes, starting at the low address. -/
 @[expose] noncomputable def unpack : Nat → List UInt8 → List (BitVec 64)
@@ -95,14 +112,14 @@ private theorem drop_length :
     change (bs.drop n).length = (bs.length + 1) - (n + 1)
     rw [Nat.succ_sub_succ, drop_length]
 
-private theorem split_length {bs : List UInt8} {n : Nat}
-    (h : bs.length = (n + 1) * 8) :
-    (bs.take 8).length = 8 ∧ (bs.drop 8).length = n * 8 := by
+private theorem split_length {size n : Nat} {bs : List UInt8}
+    (h : bs.length = (n + 1) * size) :
+    (bs.take size).length = size ∧ (bs.drop size).length = n * size := by
   rw [Nat.succ_mul] at h
-  have h8 : 0 + 8 ≤ bs.length := by
-    rw [h]
+  have hs : 0 + size ≤ bs.length := by
+    rw [h, Nat.zero_add]
     exact Nat.le_add_left _ _
-  exact ⟨list_drop_take_len 0 8 bs h8,
+  exact ⟨list_drop_take_len 0 size bs hs,
     by rw [drop_length, h, Nat.add_sub_cancel]⟩
 
 theorem unpack_length :
@@ -110,25 +127,98 @@ theorem unpack_length :
   | 0, _ => rfl
   | n + 1, bs => congrArg Nat.succ (unpack_length n (bs.drop 8))
 
-private theorem decoded_lane {bytes : List AllocByte} {bs : List UInt8}
-    (hi : initBytes? bytes = some bs) (h : bs.length = 8) :
-    decodeSimdLaneV2 .little (.int .i64 true) bytes =
-      .ok (some (lane (BitVec.ofNat 64 (decodeUInt .little bs)))) := by
+private theorem integer_valid {w : IntWidth} {bs : List UInt8} (s : Bool)
+    (h : bs.length = w.byteSize) :
+    let x := BitVec.ofNat 128 (decodeUInt .little bs)
+    x.toNat < intWidthModulus w ∧
+      checkValV2 (integer w s bs) (.int w s) = true := by
   have hLt := decodeUInt_lt .little bs
-  rw [h] at hLt
+  rw [h, two_pow_eight_mul_byteSize] at hLt
+  have hx : (BitVec.ofNat 128 (decodeUInt .little bs)).toNat <
+      intWidthModulus w := by
+    rw [show (BitVec.ofNat 128 (decodeUInt .little bs)).toNat = _ from
+      Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hLt (intWidthModulus_le_128 w))]
+    exact hLt
+  exact ⟨hx, checkVal_scalar_of_toNat_lt hx⟩
+
+private theorem decoded_int_lane {w : IntWidth} {bytes : List AllocByte}
+    {bs : List UInt8} (s : Bool) (hi : initBytes? bytes = some bs)
+    (h : bs.length = w.byteSize) :
+    decodeSimdLaneV2 .little (.int w s) bytes =
+      .ok (some (integer w s bs)) := by
   unfold decodeSimdLaneV2
   rw [← initBytes?_length hi, h,
-    show (!Nat.beq 8 (SimdElemTy.int .i64 true).byteSize) = false from rfl, hi]
-  change (match evalConstLit (.int .i64 true)
+    show (SimdElemTy.int w s).byteSize = w.byteSize from rfl,
+    ite_bool_false (by rw [nat_beq_refl]; rfl), hi]
+  change (match evalConstLit (.int w s)
       (.scalar (BitVec.ofNat 128 (decodeUInt .little bs))) with
     | .ok v => Except.ok (some v)
     | .error k => Except.error k) = _
   dsimp only [evalConstLit]
-  rw [truncateBits_i64_ofNat_lt hLt,
+  rw [truncateBits_of_toNat_lt (integer_valid s h).1,
     ite_bool_false (bv128_bne_self_eq_false _)]
-  unfold lane
-  rw [← truncateBits_i64_ofNat,
-    truncateBits_i64_ofNat_lt hLt]
+  rfl
+
+private theorem integer_lane {bs : List UInt8} (h : bs.length = 8) :
+    integer .i64 true bs = lane (BitVec.ofNat 64 (decodeUInt .little bs)) := by
+  have hLt := decodeUInt_lt .little bs
+  rw [h] at hLt
+  unfold integer lane
+  rw [← truncateBits_i64_ofNat, truncateBits_i64_ofNat_lt hLt]
+
+private theorem decoded_lane {bytes : List AllocByte} {bs : List UInt8}
+    (hi : initBytes? bytes = some bs) (h : bs.length = 8) :
+    decodeSimdLaneV2 .little (.int .i64 true) bytes =
+      .ok (some (lane (BitVec.ofNat 64 (decodeUInt .little bs)))) :=
+  (decoded_int_lane (w := .i64) true hi h).trans
+    (congrArg (fun v => Except.ok (some v)) (integer_lane h))
+
+private theorem decode_lanes {w : IntWidth} (s : Bool) :
+    ∀ (n : Nat) {bytes : List AllocByte} {bs : List UInt8},
+      initBytes? bytes = some bs → bs.length = n * w.byteSize →
+      ∃ vs, decodeFixedChunks w.byteSize (decodeSimdLaneV2 .little (.int w s))
+          n bytes = .ok (some vs) ∧ vs.length = n ∧
+        checkValUniformV2 (checkSimdLaneVal (.int w s)) vs = true
+  | 0, [], _, _, _ => ⟨[], rfl, rfl, rfl⟩
+  | 0, _ :: _, _, hi, h => by
+    rw [initBytes?_length hi, Nat.zero_mul] at h
+    cases h
+  | n + 1, _, bs, hi, h => by
+    let ⟨ht, hd⟩ := split_length h
+    let ⟨hit, hid⟩ := init_split w.byteSize hi
+    let ⟨vs, hvs, hn, hv⟩ := decode_lanes s n hid hd
+    refine ⟨integer w s (bs.take w.byteSize) :: vs, ?_,
+      congrArg Nat.succ hn, ?_⟩
+    · unfold decodeFixedChunks
+      rw [decoded_int_lane s hit ht, hvs]
+    · unfold checkValUniformV2
+      rw [show checkSimdLaneVal (.int w s) (integer w s _) = true from
+        (integer_valid s ht).2, hv]
+      rfl
+
+private theorem encode_int_lanes {w : IntWidth} {s : Bool} :
+    ∀ vs : List Val,
+      checkValUniformV2 (checkSimdLaneVal (.int w s)) vs = true →
+      ∃ bytes, encodeValListWith (encodeSimdLaneV2 .little (.int w s)) vs =
+        .ok bytes ∧ bytes.length = vs.length * w.byteSize
+  | [], _ => ⟨[], rfl, (Nat.zero_mul _).symm⟩
+  | v :: vs, h => by
+    unfold checkValUniformV2 at h
+    have hv := bool_and_left h
+    let ⟨bytes, he, hl⟩ := encode_int_lanes vs (bool_and_right h)
+    cases v with
+    | scalar sv =>
+      refine ⟨plain (encodeUInt .little w.byteSize sv.bits.toNat) ++ bytes,
+        ?_, ?_⟩
+      · unfold encodeValListWith
+        rw [he]
+        dsimp only [encodeSimdLaneV2]
+        rw [ite_bool_true hv]
+        rfl
+      · rw [List.length_append, plain_length, encodeUInt_length, hl,
+          Nat.add_comm]
+        exact (Nat.succ_mul _ _).symm
+    | _ => cases hv
 
 private theorem decode_chunks :
     ∀ (n : Nat) {bytes : List AllocByte} {bs : List UInt8},
@@ -246,33 +336,137 @@ theorem pack_unpack :
     unfold unpack pack
     rw [hBits, hInv, pack_unpack n _ hd, take_drop]
 
-private theorem nonempty {n a : Nat}
-    (h : simdAdmitted (.int .i64 true) n a = true) :
-    Nat.beq (n * 8) 0 = false := by
-  cases n with
-  | zero => cases h
-  | succ n => rw [Nat.succ_mul]; rfl
+/-! ## Transfers of any integer or integer vector -/
 
-private theorem supported {n a : Nat}
-    (h : simdAdmitted (.int .i64 true) n a = true) :
-    isSupportedV2PointeeTy (.simd (.int .i64 true) n a) = true := by
-  change (simdAdmitted (.int .i64 true) n a ||
-    simdAdmitted (.int .i64 true) n a) = true
-  rw [h]
+/-- Initialized bytes decode to the little-endian integer they hold. -/
+theorem decode_int {w : IntWidth} {bytes : List AllocByte} {bs : List UInt8}
+    (s : Bool) (hi : initBytes? bytes = some bs)
+    (hLen : bs.length = (intLayout w).size) :
+    decodeValV2 .little (.int w s) bytes = .ok (some (integer w s bs)) ∧
+      checkValV2 (integer w s bs) (.int w s) = true :=
+  decodeVal_int_of_initBytes? .little w s
+    ((initBytes?_length hi).symm.trans
+      (hLen.trans (intLayout_size_eq_byteSize w))) hi
+
+/-- A valid integer encodes to its little-endian bytes, without marks. -/
+theorem encode_int {w : IntWidth} {s : Bool} {x : BitVec 128}
+    (hv : checkValV2 (.scalar ⟨w, s, x⟩) (.int w s) = true) :
+    encodeValV2 .little (.int w s) (.scalar ⟨w, s, x⟩) =
+      .ok (plain (encodeUInt .little w.byteSize x.toNat)) := by
+  change (if !checkValV2 (.scalar ⟨w, s, x⟩) (.int w s) then
+      Except.error FaultKind.unsupported
+    else encodeVal .little (.int w s) (.scalar ⟨w, s, x⟩)) = _
+  rw [ite_bool_false (by rw [hv]; rfl)]
+  unfold encodeVal
+  rw [ite_bool_false (by
+    rw [show checkVal (.scalar ⟨w, s, x⟩) (.int w s) = true from hv]; rfl)]
   rfl
 
-private theorem layout_vector {n a : Nat}
-    (h : simdAdmitted (.int .i64 true) n a = true) :
-    layoutOfTyV2 (.simd (.int .i64 true) n a) = some ⟨n * 8, a⟩ := by
-  change (if simdAdmitted (.int .i64 true) n a then
-    some (LayoutData.mk (n * 8) a) else none) = _
-  rw [ite_bool_true h]
+namespace BitsTy
 
-private theorem read_bytes (body : Option Body) {n a : Nat} {m : MemoryState} {aid : Nat}
-    {off : UInt64} {bytes : List AllocByte}
-    (h : simdAdmitted (.int .i64 true) n a = true)
-    (hRead : readBytes m ⟨aid, off.toNat⟩ (n * 8) 0 = .ok bytes) :
-    let ty := MirTy.simd (.int .i64 true) n a
+variable {ty : MirTy} {size : Nat}
+
+theorem sized (h : BitsTy ty size) : isUnsizedTy ty = false := by
+  cases h <;> rfl
+
+theorem pointee (h : BitsTy ty size) : isSupportedV2PointeeTy ty = true := by
+  cases h with
+  | int => rfl
+  | @simd w s n a h =>
+    change (simdAdmitted (.int w s) n a || simdAdmitted (.int w s) n a) = true
+    rw [h]
+    rfl
+
+theorem layout (h : BitsTy ty size) :
+    ∃ a, layoutOfTyV2 ty = some ⟨size, a⟩ := by
+  cases h with
+  | int w => exact ⟨(intLayout w).alignLog2, rfl⟩
+  | @simd w s n a h =>
+    refine ⟨a, ?_⟩
+    change (if simdAdmitted (.int w s) n a then
+      some (LayoutData.mk (n * w.byteSize) a) else none) = _
+    rw [ite_bool_true h]
+
+/-- A transfer is never empty and never exceeds the size limit. -/
+theorem bounds (h : BitsTy ty size) :
+    0 < size ∧ Nat.blt size isizeMaxBytes = true := by
+  cases h with
+  | int w => cases w <;> exact ⟨by decide, rfl⟩
+  | @simd w s n a h =>
+    unfold simdAdmitted at h
+    have hr := V2Memory.Internal.bool_and_left
+      (V2Memory.Internal.bool_and_left (V2Memory.Internal.bool_and_left h))
+    have hSize : n * w.byteSize < Nat.pow 2 61 :=
+      lt_of_blt_true (V2Memory.Internal.bool_and_right hr)
+    exact ⟨Nat.mul_pos
+      (lt_of_blt_true (V2Memory.Internal.bool_and_left
+        (V2Memory.Internal.bool_and_left hr)))
+      (by cases w <;> decide),
+      blt_true_of_lt (Nat.lt_trans hSize (by decide))⟩
+
+theorem nonempty (h : BitsTy ty size) : Nat.beq size 0 = false := by
+  have hs := h.bounds.1
+  cases size with
+  | zero => cases hs
+  | succ _ => rfl
+
+/-- Initialized bytes always decode to a valid value. No bit pattern is
+refused, and provenance marks do not matter. -/
+theorem decode (h : BitsTy ty size) {bytes : List AllocByte}
+    {bs : List UInt8} (hi : initBytes? bytes = some bs)
+    (hLen : bs.length = size) :
+    ∃ v, decodeValV2 .little ty bytes = .ok (some v) ∧
+      checkValV2 v ty = true := by
+  cases h with
+  | int w s => exact ⟨integer w s bs, decode_int s hi hLen⟩
+  | @simd w s n a h =>
+    let ⟨vs, hvs, hn, hv⟩ := decode_lanes s n hi hLen
+    refine ⟨.array vs, ?_, ?_⟩
+    · dsimp only [decodeValV2]
+      rw [← initBytes?_length hi, hLen, h, ite_bool_false (by
+        change (!true || !Nat.beq (n * w.byteSize) (n * w.byteSize)) = false
+        rw [nat_beq_refl]
+        rfl), show (SimdElemTy.int w s).byteSize = w.byteSize from rfl, hvs]
+    · dsimp only [checkValV2]
+      rw [h, hn, nat_beq_refl, hv]
+      rfl
+
+/-- Every valid value encodes to exactly its layout size. -/
+theorem encode (h : BitsTy ty size) {v : Val} (hv : checkValV2 v ty = true) :
+    ∃ bytes, encodeValV2 .little ty v = .ok bytes ∧ bytes.length = size := by
+  cases h with
+  | int w s =>
+    let ⟨x, hx, _⟩ := checkValV2_int_iff.mp hv
+    subst hx
+    exact ⟨_, encode_int hv,
+      by rw [plain_length, encodeUInt_length, intLayout_size_eq_byteSize]⟩
+  | @simd w s n a h =>
+    cases v with
+    | array vs =>
+      have hvs := hv
+      dsimp only [checkValV2] at hvs
+      let ⟨bytes, he, hl⟩ :=
+        encode_int_lanes vs (V2Memory.Internal.bool_and_right hvs)
+      have hn := Nat.eq_of_beq_eq_true (V2Memory.Internal.bool_and_right
+        (V2Memory.Internal.bool_and_left hvs))
+      refine ⟨bytes, ?_, hl.trans (by rw [hn])⟩
+      change (if !checkValV2 (.array vs) (.simd (.int w s) n a) then
+        Except.error FaultKind.unsupported
+      else if !simdAdmitted (.int w s) n a || !Nat.beq vs.length n then
+        .error .unsupported
+      else encodeValListWith (encodeSimdLaneV2 .little (.int w s)) vs) = _
+      rw [hv, h, hn, nat_beq_refl]
+      exact he
+    | optionVal o => cases o <;> cases hv
+    | boxPtr _ l => cases l <;> cases hv
+    | _ => cases hv
+
+end BitsTy
+
+private theorem read_bytes (body : Option Body) {ty : MirTy} {size : Nat}
+    {m : MemoryState} {aid : Nat} {off : UInt64} {bytes : List AllocByte}
+    (h : BitsTy ty size)
+    (hRead : readBytes m ⟨aid, off.toNat⟩ size 0 = .ok bytes) :
     execCoreCallOp m (.ptrReadUnaligned .shared ty)
       [(.rawPtr .shared ty, .ptr ⟨some aid, off, .isize⟩)] ty body =
       (if anyByteHasProv bytes && !(match body with
@@ -282,71 +476,98 @@ private theorem read_bytes (body : Option Body) {n a : Nat} {m : MemoryState} {a
        | .ok (some v) => .ok v
        | .ok none => .error .undefined
        | .error k => .error k) := by
+  let ⟨_, hLay⟩ := h.layout
   dsimp only [execCoreCallOp]
-  rw [mirTy_beq_refl, supported h, layout_vector h]
+  rw [mirTy_beq_refl, h.sized, h.pointee, hLay]
   dsimp only
-  rw [nonempty h]
+  rw [h.nonempty]
   rw [hRead]
   dsimp only [profileV2TargetEndian]
-  cases body <;> rfl
+  cases h <;> cases body <;> rfl
 
 /-- With only a raw pointer, a marked byte still prevents the load. -/
-theorem load_unsupported {n a : Nat} {m : MemoryState} {aid : Nat}
-    {off : UInt64} {alloc : Allocation}
-    (h : simdAdmitted (.int .i64 true) n a = true)
+theorem load_unsupported {ty : MirTy} {size : Nat} {m : MemoryState}
+    {aid : Nat} {off : UInt64} {alloc : Allocation}
+    (h : BitsTy ty size)
     (hFind : findAllocation aid m.allocations = some alloc)
     (hLive : alloc.live = true)
-    (hBounds : isInBounds alloc off.toNat (n * 8) = true)
-    (hProv : anyByteHasProv ((alloc.bytes.drop off.toNat).take (n * 8)) =
+    (hBounds : isInBounds alloc off.toNat size = true)
+    (hProv : anyByteHasProv ((alloc.bytes.drop off.toNat).take size) =
       true) :
-    let ty := MirTy.simd (.int .i64 true) n a
     execCoreCallOpWithMemOutcome m (.ptrReadUnaligned .shared ty)
       [(.rawPtr .shared ty, .ptr ⟨some aid, off, .isize⟩)] ty =
       .fault .unsupported := by
-  have hRead := readBytes_ok_of_alloc (m := m) (place := ⟨aid, off.toNat⟩)
-    hFind hLive hBounds (isAligned_zero alloc _)
-  have hOp := read_bytes (off := off) none h hRead
-  dsimp only at hOp
+  have hOp := read_bytes (off := off) none h
+    (readBytes_ok_of_alloc (m := m) (place := ⟨aid, off.toNat⟩)
+      hFind hLive hBounds (isAligned_zero alloc _))
   rw [hProv] at hOp
   dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
     execCoreCallWithMemOutcome]
   rw [hOp]
   rfl
 
-theorem read_vector {n a : Nat} {m : MemoryState} {aid : Nat}
-    {off : UInt64} {bs : List UInt8}
-    (h : simdAdmitted (.int .i64 true) n a = true)
-    (hLen : bs.length = n * 8)
-    (hRead : readBytes m ⟨aid, off.toNat⟩ (n * 8) 0 = .ok (plain bs)) :
-    let ty := MirTy.simd (.int .i64 true) n a
-    execCoreCallOp m (.ptrReadUnaligned .shared ty)
-      [(.rawPtr .shared ty, .ptr ⟨some aid, off, .isize⟩)] ty =
-      .ok (vector (unpack n bs)) := by
-  have hOp := read_bytes (off := off) none h hRead
+/-- An array-derived load returns the decoded span, whatever provenance the
+bytes carry, and leaves all bytes and their marks unchanged. -/
+theorem load_bits {body : Body} {ty : MirTy} {size : Nat} {m : MemoryState}
+    {aid : Nat} {off : UInt64} {bytes : List AllocByte} {v : Val}
+    (h : BitsTy ty size)
+    (hAccess : singleArrayAccessV2 body = true)
+    (hRead : readBytes m ⟨aid, off.toNat⟩ size 0 = .ok bytes)
+    (hDec : decodeValV2 .little ty bytes = .ok (some v)) :
+    execCoreCallOpInBodyOutcome body m (.ptrReadUnaligned .shared ty)
+      [(.rawPtr .shared ty, .ptr ⟨some aid, off, .isize⟩)] ty = .ok v m := by
+  have hOp := read_bytes (off := off) (some body) h hRead
   dsimp only at hOp
-  dsimp only
+  rw [ite_bool_false (by
+    rw [hAccess]
+    cases anyByteHasProv bytes <;> rfl), hDec] at hOp
+  dsimp only [execCoreCallOpInBodyOutcome]
   rw [hOp]
-  rw [plain_no_prov, decode_vector h hLen]
-  rfl
 
-theorem write_vector {n a : Nat} {m out : MemoryState} {aid : Nat}
-    {off : UInt64} {xs : List (BitVec 64)}
-    (h : simdAdmitted (.int .i64 true) n a = true)
-    (hLen : xs.length = n)
-    (hWrite : writeBytes m ⟨aid, off.toNat⟩ 0 (plain (pack xs)) = .ok out) :
-    let ty := MirTy.simd (.int .i64 true) n a
-    execCoreContractOpInfallible m (.ptrWriteUnaligned ty)
-      [(.rawPtr .mut ty, .ptr ⟨some aid, off, .isize⟩), (ty, vector xs)]
-      .unit = .ok (.unit, out) := by
-  dsimp only [execCoreContractOpInfallible]
-  rw [mirTy_beq_refl, supported h, layout_vector h, valid_vector h hLen]
+/-- An unaligned store writes the encoded value to exactly the designated
+span. The overwritten contents can be arbitrary. -/
+theorem store_bits {ty : MirTy} {size : Nat} {m out : MemoryState}
+    {aid : Nat} {off : UInt64} {bytes : List AllocByte} {v : Val}
+    (h : BitsTy ty size) (hv : checkValV2 v ty = true)
+    (hEnc : encodeValV2 .little ty v = .ok bytes)
+    (hWrite : writeBytes m ⟨aid, off.toNat⟩ 0 bytes = .ok out) :
+    execCoreCallOpWithMemOutcome m (.ptrWriteUnaligned ty)
+      [(.rawPtr .mut ty, .ptr ⟨some aid, off, .isize⟩), (ty, v)]
+      .unit = .ok .unit out := by
+  let ⟨_, hLay⟩ := h.layout
+  dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
+    execCoreCallWithMemOutcome, execCoreContractOpOutcome,
+    execCoreContractOpInfallible]
+  rw [mirTy_beq_refl, h.sized, h.pointee, hLay, hv]
   dsimp only
-  rw [nonempty h]
+  rw [h.nonempty]
   unfold profileV2TargetEndian
-  rw [encode_vector h hLen]
+  rw [hEnc]
   dsimp only
   rw [hWrite]
   rfl
+
+/-- Only the span changes. Both the prefix and the suffix are preserved. -/
+@[expose] noncomputable def overwrite (m : MemoryState) (alloc : Allocation)
+    (off : Nat) (bytes : List AllocByte) : MemoryState :=
+  let bytes := alloc.bytes.take off ++ bytes ++
+    alloc.bytes.drop (off + bytes.length)
+  { m with allocations :=
+      replaceAllocation { alloc with bytes := bytes } m.allocations }
+
+theorem write_span {size : Nat} {m : MemoryState} {aid off : Nat}
+    {alloc : Allocation} {bytes : List AllocByte}
+    (hPos : Nat.beq size 0 = false) (hLen : bytes.length = size)
+    (hFind : findAllocation aid m.allocations = some alloc)
+    (hLive : alloc.live = true)
+    (hMut : alloc.mutability = .mut)
+    (hBounds : isInBounds alloc off size = true) :
+    writeBytes m ⟨aid, off⟩ 0 bytes = .ok (overwrite m alloc off bytes) :=
+  writeBytes_nonempty_ok_of_alloc (m := m) (place := ⟨aid, off⟩)
+    (by rw [hLen]; exact hPos) hFind hLive hMut
+    (by rw [hLen]; exact hBounds) (isAligned_zero alloc _)
+
+/-! ## Transfers of signed 64-bit lanes -/
 
 theorem packed_length :
     ∀ xs : List (BitVec 64), (plain (pack xs)).length = xs.length * 8
@@ -380,13 +601,13 @@ theorem load {n a : Nat} {m : MemoryState} {aid : Nat}
       .ok (vector (unpack n bs)) m := by
   have hLen : bs.length = n * 8 := by
     rw [← plain_length bs, ← hBytes]
-    apply list_drop_take_len
-    exact (nat_ble_iff _ _).mp hBounds
+    exact list_drop_take_len _ _ _ (Nat.le_of_ble_eq_true hBounds)
   have hRead := readBytes_ok_of_alloc (m := m) (place := ⟨aid, off.toNat⟩)
     hFind hLive hBounds (isAligned_zero alloc _)
   rw [hBytes] at hRead
-  have hOp := read_vector (off := off) h hLen hRead
+  have hOp := read_bytes (off := off) none (.simd h) hRead
   dsimp only at hOp
+  rw [plain_no_prov, decode_vector h hLen] at hOp
   dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
     execCoreCallWithMemOutcome]
   rw [hOp]
@@ -406,19 +627,18 @@ theorem load_array {body : Body} {n a : Nat} {m : MemoryState} {aid : Nat}
     let ty := MirTy.simd (.int .i64 true) n a
     execCoreCallOpInBodyOutcome body m (.ptrReadUnaligned .shared ty)
       [(.rawPtr .shared ty, .ptr ⟨some aid, off, .isize⟩)] ty =
-      .ok (vector (unpack n bs)) m := by
-  have hLen : bs.length = n * 8 := (initBytes?_length hBytes).trans
-    (list_drop_take_len _ _ _ (Nat.le_of_ble_eq_true hBounds))
-  have hRead := readBytes_ok_of_alloc (m := m) (place := ⟨aid, off.toNat⟩)
-    hFind hLive hBounds (isAligned_zero alloc _)
-  have hOp := read_bytes (off := off) (some body) h hRead
-  dsimp only at hOp
-  rw [ite_bool_false (by
-    rw [hAccess]
-    cases anyByteHasProv ((alloc.bytes.drop off.toNat).take (n * 8)) <;> rfl),
-    decode_initialized h hBytes hLen] at hOp
-  dsimp only [execCoreCallOpInBodyOutcome]
-  rw [hOp]
+      .ok (vector (unpack n bs)) m :=
+  load_bits (.simd h) hAccess
+    (readBytes_ok_of_alloc (m := m) (place := ⟨aid, off.toNat⟩)
+      hFind hLive hBounds (isAligned_zero alloc _))
+    (decode_initialized h hBytes ((initBytes?_length hBytes).trans
+      (list_drop_take_len _ _ _ (Nat.le_of_ble_eq_true hBounds))))
+
+theorem overwrite_vector (m : MemoryState) (alloc : Allocation) (off : Nat)
+    (xs : List (BitVec 64)) :
+    overwrite m alloc off (plain (pack xs)) = written m alloc off xs := by
+  unfold overwrite written
+  rw [packed_length]
 
 /-- An unaligned store writes the little-endian lane bytes to exactly
 the designated span. The overwritten contents can be arbitrary. -/
@@ -434,20 +654,11 @@ theorem store {n a : Nat} {m : MemoryState} {aid : Nat}
     execCoreCallOpWithMemOutcome m (.ptrWriteUnaligned ty)
       [(.rawPtr .mut ty, .ptr ⟨some aid, off, .isize⟩), (ty, vector xs)]
       .unit = .ok .unit (written m alloc off.toNat xs) := by
-  have hBytes := packed_length xs
-  rw [hLen] at hBytes
-  have hWrite := writeBytes_nonempty_ok_of_alloc (m := m)
-    (place := ⟨aid, off.toNat⟩) (bytes := plain (pack xs))
-    (by rw [hBytes]; exact nonempty h) hFind hLive hMut
-    (by rw [hBytes]; exact hBounds) (isAligned_zero alloc _)
-  have hOp := write_vector (off := off) h hLen hWrite
-  dsimp only at hOp
-  dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
-    execCoreCallWithMemOutcome, execCoreContractOpOutcome]
-  rw [hOp]
-  unfold written
-  rw [hLen, hBytes]
-  rfl
+  dsimp only
+  rw [← overwrite_vector]
+  exact store_bits (.simd h) (valid_vector h hLen) (encode_vector h hLen)
+    (write_span (BitsTy.simd h).nonempty (by rw [packed_length, hLen]; rfl)
+      hFind hLive hMut hBounds)
 
 /-! ## Inverting the checked arguments -/
 
@@ -582,28 +793,27 @@ theorem plain_of_init :
     let ⟨bs, h⟩ := plain_of_init bytes hi hp
     exact ⟨b :: bs, congrArg (List.cons (AllocByte.init b none)) h⟩
 
-/-- A checked array argument remains valid when the helper unsizes it
-to a slice. The layout is that of the array element throughout. -/
-theorem array_span {m : MemoryState} {req : Mutability}
-    {w : IntWidth} {k n a : Nat} {p : PtrVal}
-    (h : simdAdmitted (.int .i64 true) n a = true)
+/-- A checked array argument gives access to every byte of its span, and
+remains valid when the helper unsizes it to a slice. Only the alignment of
+the array element is ever required. -/
+theorem array_span_of_bits {m : MemoryState} {req : Mutability}
+    {ty : MirTy} {w : IntWidth} {k size : Nat} {p : PtrVal}
+    (h : BitsTy ty size)
     (hLen : Nat.blt k (Nat.pow 2 64) = true)
-    (hSize : k * (intLayout w).size = n * 8)
+    (hSize : k * (intLayout w).size = size)
     (hRef : refValidInMem m req (.array (.int w false) k) (.ptr p) = .ok ()) :
     ∃ aid alloc, p.allocId = some aid ∧
       findAllocation aid m.allocations = some alloc ∧ alloc.live = true ∧
-      isInBounds alloc p.offsetBytes.toNat (n * 8) = true ∧
+      isInBounds alloc p.offsetBytes.toNat size = true ∧
       (req = .mut → alloc.mutability = .mut) ∧
-      isSliceAllInit ((alloc.bytes.drop p.offsetBytes.toNat).take (n * 8)) =
+      isSliceAllInit ((alloc.bytes.drop p.offsetBytes.toNat).take size) =
         true ∧
       refValidInMem m req (.slice (.int w false))
         (.slicePtr p (UInt64.ofNat k)) = .ok () := by
-  have hPos : Nat.blt 0 (n * 8) = true := by
-    cases n with
-    | zero => cases h
-    | succ n => rw [Nat.succ_mul]; rfl
+  let ⟨hNonempty, hSmall⟩ := h.bounds
+  have hPos : Nat.blt 0 size = true := blt_true_of_lt hNonempty
   have hLay : layoutOfTyV2 (.array (.int w false) k) =
-      some ⟨n * 8, (intLayout w).alignLog2⟩ := by
+      some ⟨size, (intLayout w).alignLog2⟩ := by
     rw [← hSize]
     rfl
   rw [refValidInMem_ptr_eq m req _ p rfl] at hRef
@@ -634,16 +844,16 @@ theorem array_span {m : MemoryState} {req : Mutability}
     cases he : alloc.live with
     | true => rfl
     | false => rw [he] at hBounds; cases hBounds
-  have hIn : isInBounds alloc p.offsetBytes.toNat (n * 8) = true := by
-    cases he : isInBounds alloc p.offsetBytes.toNat (n * 8) with
+  have hIn : isInBounds alloc p.offsetBytes.toNat size = true := by
+    cases he : isInBounds alloc p.offsetBytes.toNat size with
     | true => rfl
     | false => rw [hLive, he] at hBounds; cases hBounds
   have hInit : isSliceAllInit
-      ((alloc.bytes.drop p.offsetBytes.toNat).take (n * 8)) = true := by
+      ((alloc.bytes.drop p.offsetBytes.toNat).take size) = true := by
     rw [ite_bool_false (show tyContainsUnsafeCellOrAtomic
       (.array (.int w false) k) = false from rfl)] at hDec
     cases hd : decodeValV2 profileV2TargetEndian (.array (.int w false) k)
-        ((alloc.bytes.drop p.offsetBytes.toNat).take (n * 8)) with
+        ((alloc.bytes.drop p.offsetBytes.toNat).take size) with
     | error _ => rw [hd] at hDec; cases hDec
     | ok v =>
       cases v with
@@ -654,15 +864,7 @@ theorem array_span {m : MemoryState} {req : Mutability}
     cases he : alloc.mutability with
     | «mut» => rfl
     | shared => rw [hReq, he, hPos] at hMut; cases hMut
-  · have hSmall : Nat.blt (n * 8) isizeMaxBytes = true := by
-      unfold simdAdmitted at h
-      dsimp only at h
-      have hSmall' : n * 8 < Nat.pow 2 61 :=
-        lt_of_blt_true (V2Memory.Internal.bool_and_right
-          (V2Memory.Internal.bool_and_left (V2Memory.Internal.bool_and_left
-            (V2Memory.Internal.bool_and_left h))))
-      exact blt_true_of_lt (Nat.lt_trans hSmall' (by decide))
-    rw [refValidInMem_slice_int_eq]
+  · rw [refValidInMem_slice_int_eq]
     dsimp only [sliceFromRawPartsCheck, sliceRefRawCheck]
     rw [show layoutOfTyV2 (.int w false) = some (intLayout w) from rfl]
     dsimp only
@@ -675,6 +877,23 @@ theorem array_span {m : MemoryState} {req : Mutability}
     dsimp only
     rw [hInit]
     rfl
+
+/-- `array_span_of_bits` for a vector of signed 64-bit lanes. -/
+theorem array_span {m : MemoryState} {req : Mutability}
+    {w : IntWidth} {k n a : Nat} {p : PtrVal}
+    (h : simdAdmitted (.int .i64 true) n a = true)
+    (hLen : Nat.blt k (Nat.pow 2 64) = true)
+    (hSize : k * (intLayout w).size = n * 8)
+    (hRef : refValidInMem m req (.array (.int w false) k) (.ptr p) = .ok ()) :
+    ∃ aid alloc, p.allocId = some aid ∧
+      findAllocation aid m.allocations = some alloc ∧ alloc.live = true ∧
+      isInBounds alloc p.offsetBytes.toNat (n * 8) = true ∧
+      (req = .mut → alloc.mutability = .mut) ∧
+      isSliceAllInit ((alloc.bytes.drop p.offsetBytes.toNat).take (n * 8)) =
+        true ∧
+      refValidInMem m req (.slice (.int w false))
+        (.slicePtr p (UInt64.ofNat k)) = .ok () :=
+  array_span_of_bits (.simd h) hLen hSize hRef
 
 end Anneal.MirWp.Unaligned
 

@@ -15,7 +15,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirWp.Unaligned
 set_option maxRecDepth 8192
 set_option maxHeartbeats 2000000
 
-/-- Verify the four safe helpers in the pinned 52-body capture,
+/-- Verify the four safe load helpers in the pinned 52-body capture,
 including their identities, features and complete bodies. -/
 theorem verified (specs : SpecsV2) :
     BodyVerifiedWithCallSafetyV2 Captured.program 8 Captured.body_8 specs ∧
@@ -32,6 +32,25 @@ theorem verified (specs : SpecsV2) :
       (feature := .avx512f) (w := .i8) (k := 64) (n := 8) (a := 6)
       specs rfl rfl rfl rfl rfl,
    load_verified (name := "rust-path-v1::xxh3::load_u64s_avx512")
+      (feature := .avx512f) (w := .i64) (k := 8) (n := 8) (a := 6)
+      specs rfl rfl rfl rfl rfl⟩
+
+/-- Verify the four safe store helpers in the same capture. -/
+theorem stores_verified (specs : SpecsV2) :
+    BodyVerifiedWithCallSafetyV2 Captured.program 9 Captured.body_9 specs ∧
+    BodyVerifiedWithCallSafetyV2 Captured.program 11 Captured.body_11 specs ∧
+    BodyVerifiedWithCallSafetyV2 Captured.program 13 Captured.body_13 specs ∧
+    BodyVerifiedWithCallSafetyV2 Captured.program 15 Captured.body_15 specs :=
+  ⟨store_verified (name := "rust-path-v1::xxh3::store_bytes_avx2")
+      (feature := .avx2) (w := .i8) (k := 32) (n := 4) (a := 5)
+      specs rfl rfl rfl rfl rfl,
+   store_verified (name := "rust-path-v1::xxh3::store_u64s_avx2")
+      (feature := .avx2) (w := .i64) (k := 4) (n := 4) (a := 5)
+      specs rfl rfl rfl rfl rfl,
+   store_verified (name := "rust-path-v1::xxh3::store_bytes_avx512")
+      (feature := .avx512f) (w := .i8) (k := 64) (n := 8) (a := 6)
+      specs rfl rfl rfl rfl rfl,
+   store_verified (name := "rust-path-v1::xxh3::store_u64s_avx512")
       (feature := .avx512f) (w := .i64) (k := 8) (n := 8) (a := 6)
       specs rfl rfl rfl rfl rfl⟩
 
@@ -56,5 +75,8 @@ theorem last_byte :
 
 /-- info: 'ArrayLoads.verified' depends on axioms: [propext] -/
 #guard_msgs in #print axioms verified
+
+/-- info: 'ArrayLoads.stores_verified' depends on axioms: [propext] -/
+#guard_msgs in #print axioms stores_verified
 
 end ArrayLoads

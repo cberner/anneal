@@ -115,25 +115,24 @@ fn uninitialized_input_is_undefined_for_both_widths() {
     }
 }
 
-/// The one body shape that may read marked bytes as integer lanes is narrow. A
-/// body of the same shape that returns an integer may not.
+/// The one body shape that may read marked bytes as integer lanes may also read
+/// them as one integer.
 #[test]
-fn marked_bytes_are_unsupported_outside_the_vector_loads() {
+fn marked_bytes_are_read_as_one_integer_in_an_array_load() {
     let u64_ty = json!({ "kind": "int", "signed": false, "width": "i64" });
     let program = edited("load_bytes_avx2", |body| {
         let vector_ty = body["local_tys"][0].clone();
         replace(body, &vector_ty, &u64_ty);
         replace(body, &json!(32), &json!(8));
     });
-    let load = |mark| {
+    for mark in [None, Some(1)] {
         let mut bytes = init(&[0; 7]);
         bytes.push(AllocByte::Init { byte: 7, prov: mark });
         let input =
             Allocation { alloc_id: 1, align_log2: 0, mutability: SHARED, bytes, live: true };
-        run_in(&program, "load_bytes_avx2", SCALAR, &[thin(1)], vec![input])
-    };
-    assert_eq!(returned(load(None)).0, Val::u64(0x0700_0000_0000_0000));
-    assert_unsupported(load(Some(1)), "a marked byte read as a u64");
+        let outcome = run_in(&program, "load_bytes_avx2", SCALAR, &[thin(1)], vec![input]);
+        assert_eq!(returned(outcome).0, Val::u64(0x0700_0000_0000_0000));
+    }
 }
 
 /// References and raw pointers mix only in the closed load and store bodies.

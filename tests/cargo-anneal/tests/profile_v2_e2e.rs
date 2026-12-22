@@ -10,11 +10,12 @@
 //!
 //! Exercises real `cargo-anneal verify` with `anneal-rustc-capture` and the
 //! pinned Lean toolchain across verbatim `zerocopy` byte-slice operations, raw
-//! pointer loads and stores, `-Coverflow-checks=yes` arithmetic, fixed-size
-//! arrays and slice/vec indexing, mutable slice patterns and `.rodata` ZST
-//! references, structs, enums, traits, `Vec`/`Box` heap allocation contracts,
-//! `core` library contracts and scalar trap twins, `--panic abort` semantics,
-//! and fail-closed negative rejections.
+//! pointer loads and stores, unaligned array accesses through raw pointers,
+//! `-Coverflow-checks=yes` arithmetic, fixed-size arrays and slice/vec
+//! indexing, mutable slice patterns and `.rodata` ZST references, structs,
+//! enums, traits, `Vec`/`Box` heap allocation contracts, `core` library
+//! contracts and scalar trap twins, `--panic abort` semantics, and fail-closed
+//! negative rejections.
 //!
 //! Implementations live in domain submodules under `tests/profile_v2_e2e/`,
 //! sharing harness helpers in `profile_v2_e2e/common.rs`. Thin `#[test]`
@@ -24,6 +25,8 @@
 
 #[path = "profile_v2_e2e/alloc_and_heap.rs"]
 mod alloc_and_heap;
+#[path = "profile_v2_e2e/array_access.rs"]
+mod array_access;
 #[path = "profile_v2_e2e/arrays_and_indexing.rs"]
 mod arrays_and_indexing;
 #[path = "profile_v2_e2e/common.rs"]
@@ -248,6 +251,21 @@ fn refuses_dangling_stack_ref_mixing_refs_and_raw_ptrs() {
 #[test]
 fn refuses_const_to_mut_raw_ptr_cast() {
     raw_ptr::refuses_const_to_mut_raw_ptr_cast();
+}
+
+#[test]
+fn verifies_unaligned_array_loads_and_stores() {
+    array_access::verifies_unaligned_array_loads_and_stores();
+}
+
+#[test]
+fn rejects_big_endian_array_load() {
+    array_access::rejects_big_endian_array_load();
+}
+
+#[test]
+fn refuses_access_longer_than_the_array() {
+    array_access::refuses_access_longer_than_the_array();
 }
 
 #[test]

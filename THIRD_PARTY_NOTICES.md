@@ -85,7 +85,11 @@ unvendored build and toolchain dependencies fetched at build time.
   at your option
 - **Contents:** The MIR of the crate's 52 function bodies as
   `anneal-rustc-capture` wrote it, packed without loss into a smaller JSON
-  form. No upstream source file is included.
+  form. That file includes no upstream source.
+- **Copied functions:**
+  `tests/cargo-anneal/tests/fixtures/profile_v2_array_access/lib.rs` contains
+  copies of the eight x86-64 vector load and store helpers, without their `cfg`
+  attributes.
 
 ## Unvendored Package & Toolchain Dependencies
 

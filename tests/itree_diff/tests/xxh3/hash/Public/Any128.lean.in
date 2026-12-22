@@ -1,0 +1,45 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Public.Short128
+import Public.Scalar128
+import Avx2.Long128
+import Avx512.Long128
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The public 128-bit function on every processor. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+theorem hash128_vector (avx512f : Bool) {m p off n D} (s) (hf : Fresh m) (h : Buf m p off n D)
+    (h1 : 240 < n) :
+    Rtn (P (std true avx512f)) (fn% hash128_with_seed) [slc (some p) off n, u64 s] m
+        (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D s.toNat))) := by
+  cases avx512f <;> mir_long long128
+
+/-- A processor with AVX-512 but without AVX2 does not exist, but the program
+could ask one. -/
+theorem hash128_wide {m p off n D} (s) (hf : Fresh m) (h : Buf m p off n D) (h1 : 240 < n) :
+    Rtn (P (std false true)) (fn% hash128_with_seed) [slc (some p) off n, u64 s] m
+        (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D s.toNat))) := by
+  mir_long long128
+
+theorem hash128_any (avx2 avx512f : Bool) {m p off n D} (s) (hf : Fresh m) (h : In m p off n D) :
+    Rtn (P (std avx2 avx512f)) (fn% hash128_with_seed) [slc p off n, u64 s] m
+        (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D s.toNat))) := by
+  by_cases h1 : n ≤ 240
+  · exact hash128_short _ _ s hf h h1
+  · obtain ⟨_, rfl, hb⟩ := h.buf (by omega)
+    have h1 : 240 < n := by omega
+    match avx2, avx512f with
+    | true, _ => exact hash128_vector _ s hf hb h1
+    | false, true => exact hash128_wide s hf hb h1
+    | false, false => exact hash128_scalar s hf hb h1
+
+end Xxh

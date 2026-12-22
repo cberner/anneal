@@ -606,12 +606,26 @@ theorem array_span {m : MemoryState} {req : Mutability}
       some ⟨n * 8, (intLayout w).alignLog2⟩ := by
     rw [← hSize]
     rfl
-  let ⟨aid, alloc, ha, hf, _⟩ := array_unaligned_access hLay hPos hRef
   rw [refValidInMem_ptr_eq m req _ p rfl] at hRef
   unfold refPtrBody at hRef
   let ⟨_, hRef'⟩ := ite_err_eq_ok hRef
-  rw [hLay, ha] at hRef'
+  rw [hLay] at hRef'
   dsimp only at hRef'
+  let ⟨aid, ha⟩ : ∃ aid, p.allocId = some aid := by
+    cases hAid : p.allocId with
+    | some aid => exact ⟨aid, rfl⟩
+    | none =>
+      rw [hAid] at hRef'
+      dsimp only at hRef'
+      let ⟨hBad, _⟩ := ite_err_eq_ok hRef'
+      rw [hPos] at hBad
+      cases he : Nat.beq p.offsetBytes.toNat 0 <;> rw [he] at hBad <;> cases hBad
+  rw [ha] at hRef'
+  dsimp only at hRef'
+  let ⟨alloc, hf⟩ : ∃ alloc, findAllocation aid m.allocations = some alloc := by
+    cases hFind : findAllocation aid m.allocations with
+    | some alloc => exact ⟨alloc, rfl⟩
+    | none => rw [hFind] at hRef'; cases hRef'
   rw [hf] at hRef'
   dsimp only at hRef'
   let ⟨hBounds, hRef''⟩ := ite_err_eq_ok hRef'

@@ -2867,42 +2867,7 @@ theorem arrayIndexRangeFrom_aborts_of_gt (muta : Mutability) (elem : MirTy)
     rfl rfl rfl hPan
     (tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem) rfl
 
-/-! ## Slice iterator progress -/
-
-/-- A successful element or full-chunk step decreases the number of
-remaining elements, including for zero-sized elements. For Zip either
-successful component suffices. Enumerate preserves the same measure. -/
-theorem sliceIteratorStep_decreases {len width remaining : Nat}
-    (step : sliceIteratorStep len width = some remaining) : remaining < len := by
-  cases h : Nat.blt 0 width && Nat.ble width len with
-  | false => simp [sliceIteratorStep, h] at step
-  | true =>
-    simp [sliceIteratorStep, h] at step
-    subst remaining
-    rw [bool_and_iff, nat_blt_iff, nat_ble_iff] at h
-    exact Nat.sub_lt (Nat.lt_of_lt_of_le h.1 h.2) h.1
-
-/-- Induction over the exact iterator step. An empty or incomplete tail
-takes the exit branch, regardless of the element layout or original length. -/
-theorem sliceIteratorLoop (width : Nat) (P : Nat → Prop)
-    (exit : ∀ len, sliceIteratorStep len width = none → P len)
-    (body : ∀ len tail, sliceIteratorStep len width = some tail → P tail → P len)
-    (len : Nat) : P len := by
-  have go : ∀ fuel n, n < fuel → P n := by
-    intro fuel
-    induction fuel with
-    | zero =>
-      intro n h
-      exact False.elim (Nat.not_lt_zero _ h)
-    | succ f ih =>
-      intro n h
-      cases step : sliceIteratorStep n width with
-      | none => exact exit n step
-      | some tail =>
-        exact body n tail step
-          (ih tail (Nat.lt_of_lt_of_le (sliceIteratorStep_decreases step)
-            (Nat.le_of_lt_succ h)))
-  exact go _ len (Nat.lt_succ_self _)
+/-! ## Checked slice iterator steps -/
 
 theorem sliceIterator_partial_chunk : sliceIteratorStep 7 8 = none := rfl
 theorem sliceIterator_full_chunk : sliceIteratorStep 8 8 = some 0 := rfl

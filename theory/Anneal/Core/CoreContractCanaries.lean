@@ -2941,18 +2941,11 @@ theorem tb_v3_protector_released_on_unwind_resume_canary :
 /-! ## Slice-to-array conversions
 
 `first_chunk`, `last_chunk`, `as_chunks`, and the slice-to-array `TryFrom`
-conversions on the four-byte slice `[10, 20, 30, 40]`, and the theorems that
-a proof about a caller such as
-
-```rust
-fn get_u64(data: &[u8], i: usize) -> u64 {
-    u64::from_le_bytes(data[i * 8..(i + 1) * 8].try_into().unwrap())
-}
-```
-
-needs: on a valid slice of exactly eight bytes, `.arrayTryFromSlice` returns
-`Ok` of the eight bytes, and `.resultUnwrap` of that `Ok` returns them
-without panicking. -/
+conversions on the four-byte slice `[10, 20, 30, 40]`, then
+`.arrayTryFromSlice`, `.sliceFirstChunk`, and `.resultUnwrap` on every valid
+byte slice: on exactly eight bytes, `.arrayTryFromSlice` returns `Ok` of the
+eight bytes, and `.resultUnwrap` of that `Ok` returns them without panicking.
+`Anneal.MirSymExec.V2.Canaries.GetU64` proves a caller that composes them. -/
 
 /-- `core::array::TryFromSliceError` as capture lowers it: a zero-sized
 struct of one `()`. -/

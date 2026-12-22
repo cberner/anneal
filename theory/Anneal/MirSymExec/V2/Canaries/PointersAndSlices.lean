@@ -612,9 +612,10 @@ theorem canary_neg_aliasing_obligation_false (q : Query) (p : PtrVal)
 
 /-! ## Slice chunks and fallible conversions
 
-Check the returned symbolic term and its side condition separately. In
-particular, `None` and `Err` are values, whereas `as_chunks::<0>` on a
-valid input panics and cannot discharge the side condition. -/
+For every argument, the symbolic term and its side condition agree with the
+trusted call: a returned value (`None` and `Err` included) satisfies the side
+condition, and a panic or fault does not.
+`Anneal.Core.CoreContractCanaries` checks which inputs give each outcome. -/
 
 @[expose] def sliceCallAgrees (m : MemoryState) (op : CoreCallOp)
     (src dst : MirTy) (v : Val) (out : CoreCallOutcome) : Prop :=

@@ -8,7 +8,7 @@
 
 import StripeAcc
 import Scramble
-import WideKernels
+import StripeWide
 import StripeCoverage
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
@@ -58,6 +58,98 @@ theorem defaults : machine false false = Captured.program := rfl
 memory for all input values under the fixed caller layout. -/
 theorem x86_kernels : everyX86Machine Captured.program Kernels :=
   ⟨defaults ▸ detectors false false, detectors⟩
+
+/-- At a stripe call, all shared bytes survive, including those outside
+the two windows. The returned lanes use the model's little-endian reads
+at the caller's actual offsets. -/
+def WindowAccumulation (u v : Bool) (a : Stripe) (x k : SharedWindow) : Prop :=
+  let q := windowQuery a x k
+  let result := accumulateStripe a (readStripe (natOfLeBytes x.data) x.start)
+    (readStripe (natOfLeBytes k.data) k.start)
+  let out : Out := ⟨.unit, windowMem result x k⟩
+  ValidEntryArgsV2 Captured.body_27 q ∧ ValidEntryArgsV2 Captured.body_28 q ∧
+  ValidEntryArgsV2 Captured.body_29 q ∧
+  ReturnsExactlyV2 (prog 27 u v) q out ∧ ReturnsExactlyV2 (prog 28 u v) q out
+
+def WindowScramble (u v : Bool) (a : Stripe) (k : SharedWindow) : Prop :=
+  let q := scrambleWindowQuery a k
+  let result := scrambleStripe a (readStripe (natOfLeBytes k.data) k.start)
+  let out : Out := ⟨.unit, scrambleMem result k⟩
+  ValidEntryArgsV2 Captured.body_16 q ∧ ValidEntryArgsV2 Captured.body_17 q ∧
+  ReturnsExactlyV2 (prog 16 u v) q out ∧ ReturnsExactlyV2 (prog 17 u v) q out
+
+theorem accumulateWindow (u v : Bool) (a : Stripe) (x k : SharedWindow) :
+    WindowAccumulation u v a x k :=
+  ⟨validWindowQuery a x k rfl, validWindowQuery a x k rfl, validWindowQuery a x k rfl,
+    Acc.window u v a _ _ x.model k.model,
+    Wide.Window.accumulate u v a _ _ x.model k.model⟩
+
+theorem scrambleWindow (u v : Bool) (a : Stripe) (k : SharedWindow) :
+    WindowScramble u v a k :=
+  ⟨validScrambleWindowQuery a k rfl, validScrambleWindowQuery a k rfl,
+    Scramble.window u v a _ k.model, Wide.Window.scramble u v a _ k.model⟩
+
+/-- A call in hash_large_helper! at two byte offsets. Both bounds are
+conclusions so a caller need only supply its loop indices. -/
+def StripeAt (u v : Bool) (data key : List UInt8) (pos offset : Nat) : Prop :=
+  ∃ (dx : data.length < isizeMaxBytes) (dk : key.length < isizeMaxBytes)
+    (hx : pos + 64 ≤ data.length) (hk : offset + 64 ≤ key.length),
+    ∀ a, WindowAccumulation u v a ⟨data, pos, dx, hx⟩ ⟨key, offset, dk, hk⟩
+
+def ScrambleAt (u v : Bool) (key : List UInt8) (offset : Nat) : Prop :=
+  ∃ (dk : key.length < isizeMaxBytes) (hk : offset + 64 ≤ key.length),
+    ∀ a, WindowScramble u v a ⟨key, offset, dk, hk⟩
+
+/-- Both hash widths use the same block schedule. The full blocks
+restart the key index and scramble against its last chunk. The partial
+block omits that scramble. The last call may overlap the preceding one. -/
+theorem longHashCalls (u v : Bool) (data key : List UInt8)
+    (large : 240 < data.length) (size : data.length < isizeMaxBytes)
+    (secret : key.length = 192) :
+    let perBlock := (key.length - 64) / 8
+    let blocks := (data.length - 1) / (64 * perBlock)
+    let stripes := (data.length - 1) / 64
+    let split := blocks * perBlock
+    split ≤ stripes ∧
+    (∀ b < blocks, ∀ i < perBlock,
+      StripeAt u v data key ((b * perBlock + i) * 64) (i * 8)) ∧
+    ScrambleAt u v key (key.length - 64) ∧
+    (∀ i < stripes - split, StripeAt u v data key ((split + i) * 64) (i * 8)) ∧
+    StripeAt u v data key (data.length - 64) (key.length - 64 - 7) := by
+  have small : key.length < isizeMaxBytes := by rw [secret]; decide
+  have call (pos offset : Nat) (h : pos + 64 ≤ data.length - 1 ∧ offset + 64 ≤ 192) :
+      StripeAt u v data key pos offset :=
+    ⟨size, small, Nat.le_trans h.1 (Nat.sub_le _ _), secret.symm ▸ h.2,
+      fun a => accumulateWindow u v a _ _⟩
+  obtain ⟨split, full, tail, scramble, last, lastKey⟩ := longHashBounds data.length large
+  rw [secret]
+  refine ⟨split, fun b hb i hi => call _ _ (full b hb i hi), ?_,
+    fun i hi => call _ _ (tail i hi), ?_⟩
+  · exact ⟨small, Nat.le_of_eq (scramble.trans secret.symm), fun a => scrambleWindow u v a _⟩
+  · exact ⟨size, small, Nat.le_of_eq last, by rw [secret, lastKey]; decide,
+      fun a => accumulateWindow u v a _ _⟩
+
+-- The shortest large input uses a second stripe at (64, 8) and a
+-- final stripe that overlaps the third by 15 bytes.
+example (u v : Bool) (data key : List UInt8)
+    (hd : data.length = 241) (hk : key.length = 192) :
+    StripeAt u v data key 64 8 ∧ StripeAt u v data key 177 121 := by
+  have calls := longHashCalls u v data key (by rw [hd]; decide) (by rw [hd]; decide) hk
+  rw [hd, hk] at calls
+  exact ⟨calls.2.2.2.1 1 (by decide), calls.2.2.2.2⟩
+
+-- One full block, a scramble and the final stripe with no partial block.
+example (u v : Bool) (data key : List UInt8)
+    (hd : data.length = 1025) (hk : key.length = 192) :
+    StripeAt u v data key 960 120 ∧ ScrambleAt u v key 128 ∧
+    StripeAt u v data key 961 121 := by
+  have calls := longHashCalls u v data key (by rw [hd]; decide) (by rw [hd]; decide) hk
+  rw [hd, hk] at calls
+  exact ⟨calls.2.1 0 (by decide) 15 (by decide), calls.2.2.1, calls.2.2.2.2⟩
+
+/-- info: 'StripeProof.longHashCalls' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms longHashCalls
 
 /-- info: 'StripeProof.coversBytes' depends on axioms: [propext] -/
 #guard_msgs in

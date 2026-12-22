@@ -1,0 +1,155 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import WideEntry
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned
+
+namespace StripeProof
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+/-- Every 64-byte array is represented. Each lane is encoded
+little-endian without provenance. -/
+theorem coversBytes (bs : List UInt8) (h : bs.length = 64) :
+    ∃ s : Stripe, pack (words s) = bs := by
+  have inv := pack_unpack 8 bs h
+  simp only [unpack] at inv
+  exact ⟨⟨_, _, _, _, _, _, _, _⟩, inv⟩
+
+open Anneal.InitLemmas
+
+/-- A stripe in a shared caller allocation. Keep the entire byte list
+so successive calls can select overlapping windows of the same buffer. -/
+structure SharedWindow where
+  data : List UInt8
+  start : Nat
+  small : data.length < isizeMaxBytes
+  fits : start + 64 ≤ data.length
+
+namespace SharedWindow
+
+def alloc (w : SharedWindow) (id : Nat) : Allocation :=
+  { allocId := id, alignLog2 := 0, mutability := .shared, bytes := plain w.data }
+
+def ptr (w : SharedWindow) (id : Nat) : Val :=
+  .ptr ⟨some id, UInt64.ofNat w.start, .isize⟩
+
+theorem exactOffset (w : SharedWindow) {i : Nat}
+    (h : i ≤ 64) : (UInt64.ofNat (w.start + i)).toNat = w.start + i := by
+  apply UInt64.toNat_ofNat_of_lt'
+  have limit : isizeMaxBytes < UInt64.size := by decide
+  exact Nat.lt_trans (Nat.lt_of_le_of_lt
+    (Nat.le_trans (Nat.add_le_add_left h _) w.fits) w.small) limit
+
+theorem offset (w : SharedWindow) : (UInt64.ofNat w.start).toNat = w.start :=
+  w.exactOffset (i := 0) (by decide)
+
+theorem bounds (w : SharedWindow) (id : Nat) :
+    isInBounds (w.alloc id) (UInt64.ofNat w.start).toNat 64 = true := by
+  apply (nat_ble_iff _ _).mpr
+  simpa only [alloc, plain, List.length_map, offset] using w.fits
+
+theorem contents (w : SharedWindow) (id : Nat) :
+    ∃ s : Stripe,
+      (((w.alloc id).bytes.drop (UInt64.ofNat w.start).toNat).take 64) = bytes s := by
+  obtain ⟨s, hs⟩ := coversBytes ((w.data.drop w.start).take 64) (by
+    rw [List.length_take, List.length_drop]
+    exact Nat.min_eq_left (Nat.le_sub_of_add_le' w.fits))
+  exact ⟨s, by simp only [alloc, offset, bytes, hs, plain, List.map_take, List.map_drop]⟩
+
+theorem valid {m : MemoryState} (w : SharedWindow) (id : Nat)
+    (h : findAllocation id m.allocations = some (w.alloc id)) :
+    refValidInMem m .shared (.array (.int .i8 false) 64) (w.ptr id) = .ok () := by
+  obtain ⟨s, hs⟩ := w.contents id
+  exact ref_array (bs := pack (words s)) h rfl (w.bounds id)
+    (isAligned_zero _ _) (by intro he; cases he) hs
+
+abbrev pos (w : SharedWindow) (off : UInt64) :=
+  UInt64.ofNat (w.start + off.toNat)
+
+/-- Relate the value used in the arithmetic proof to its bytes in the
+full allocation. Neither prefix nor suffix is discarded from memory. -/
+def Holds (w : SharedWindow) (s : Stripe) : Prop :=
+  ((plain w.data).drop (UInt64.ofNat w.start).toNat).take 64 = bytes s
+
+def whole (s : Stripe) : SharedWindow :=
+  let len : (pack (words s)).length = 64 := by
+    have h := bytes_length s
+    unfold bytes plain at h
+    rwa [List.length_map] at h
+  ⟨pack (words s), 0, by rw [len]; decide, Nat.le_of_eq len.symm⟩
+
+theorem whole_holds (s : Stripe) : (whole s).Holds s := rfl
+
+theorem within (w : SharedWindow) (id : Nat) {off : UInt64} {n : Nat}
+    (h : off.toNat + n ≤ 64) :
+    isInBounds (w.alloc id) (w.pos off).toNat n = true := by
+  apply (nat_ble_iff _ _).mpr
+  rw [pos, w.exactOffset (Nat.le_trans (Nat.le_add_right _ _) h), Nat.add_assoc]
+  simp only [alloc, plain, List.length_map]
+  exact Nat.le_trans (Nat.add_le_add_left h _) w.fits
+
+end SharedWindow
+
+abbrev windowMem (a : Stripe) (x k : SharedWindow) : CallerMemory :=
+  ⟨[buffer 1 a, x.alloc 2, k.alloc 3]⟩
+
+abbrev scrambleMem (a : Stripe) (k : SharedWindow) : CallerMemory :=
+  ⟨[buffer 1 a, k.alloc 2]⟩
+
+def windowQuery (a : Stripe) (x k : SharedWindow) : Query :=
+  ⟨[arg 1, x.ptr 2, k.ptr 3], windowMem a x k⟩
+
+theorem validWindowQuery (a : Stripe) (x k : SharedWindow) {body : Body}
+    (h : (body.locals.drop 1).take body.argumentCount = [refMutAcc, refData, refData]) :
+    ValidEntryArgsV2 body (windowQuery a x k) := by
+  unfold ValidEntryArgsV2
+  rw [h]
+  dsimp only [windowQuery, windowMem]
+  refine ⟨?_, rfl, ?_, rfl, ?_⟩
+  · dsimp only [validCallerMemory, allocIdsValid, buffer, SharedWindow.alloc]
+    rw [bytes_length, plain, plain, List.length_map, List.length_map,
+      (nat_blt_iff _ _).mpr x.small, (nat_blt_iff _ _).mpr k.small]
+    rfl
+  · let m := entryMemoryWithCaller ⟨[buffer 1 a, x.alloc 2, k.alloc 3]⟩
+    have ha := ref_acc (m := m) (s := a) rfl
+    have hx := x.valid (m := m) 2 rfl
+    have hk := k.valid (m := m) 3 rfl
+    dsimp only [refsValidInMemList, refMutAcc, refData]
+    rw [refsValidInMem_of_refValid ha, refsValidInMem_of_refValid hx,
+      refsValidInMem_of_refValid hk]
+    rfl
+  · rfl
+
+def scrambleWindowQuery (a : Stripe) (k : SharedWindow) : Query :=
+  ⟨[arg 1, k.ptr 2], scrambleMem a k⟩
+
+theorem validScrambleWindowQuery (a : Stripe) (k : SharedWindow) {body : Body}
+    (h : (body.locals.drop 1).take body.argumentCount = [refMutAcc, refData]) :
+    ValidEntryArgsV2 body (scrambleWindowQuery a k) := by
+  unfold ValidEntryArgsV2
+  rw [h]
+  dsimp only [scrambleWindowQuery, scrambleMem]
+  refine ⟨?_, rfl, ?_, rfl, ?_⟩
+  · dsimp only [validCallerMemory, allocIdsValid, buffer, SharedWindow.alloc]
+    rw [bytes_length, plain, List.length_map, (nat_blt_iff _ _).mpr k.small]
+    rfl
+  · let m := entryMemoryWithCaller ⟨[buffer 1 a, k.alloc 2]⟩
+    have ha := ref_acc (m := m) (s := a) rfl
+    have hk := k.valid (m := m) 2 rfl
+    dsimp only [refsValidInMemList, refMutAcc, refData]
+    rw [refsValidInMem_of_refValid ha, refsValidInMem_of_refValid hk]
+    rfl
+  · rfl
+
+end
+end StripeProof

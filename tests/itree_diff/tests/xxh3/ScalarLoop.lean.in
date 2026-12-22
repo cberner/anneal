@@ -39,7 +39,7 @@ def resultOf (k : Except FaultKind Val) (l : Locals) (m : MemoryState) :
 
 abbrev atWord (j : Nat) := ProjectionElem.constantIndex j (j + 1) false
 
-theorem access {a x k : Stripe} {i idx j : Nat} {l : Locals} {s : Stripe}
+theorem access {a : Stripe} {x k : Input} {i idx j : Nat} {l : Locals} {s : Stripe}
     (h1 : Trusted.MirSemantics.getElem? l 1 = some (iv (arg 1)))
     (hidx : resolveIndexProjsV2 tys l (live a x k i) [.index idx] = .ok [atWord j])
     (hlay : projectMemoryLayoutV2 (.array U 8) [atWord j] = .ok (U, j * 8))
@@ -121,7 +121,7 @@ theorem encoded (x : W) :
   rw [checked, show checkVal (word x) U = true from checked x, bvZeroExtend_128_toNat]
   rfl
 
-theorem storeWord {off : Nat} {a x k : Stripe} {i : Nat} {z : W}
+theorem storeWord {off : Nat} {a : Stripe} {x k : Input} {i : Nat} {z : W}
     (h : writeBytes (live a x k i) ⟨1, 0 + off⟩ 3 (Unaligned.plain (raw z)) = .ok m') :
     writePlaceDestV2 l (live a x k i) (projected off) U (word z) = .ok (l, m') := by
   have hs : storeIndirectV2 (live a x k i) U ⟨1, 0 + off⟩ (word z) = .ok m' := by
@@ -138,7 +138,7 @@ theorem storeWord {off : Nat} {a x k : Stripe} {i : Nat} {z : W}
 -- Model the full assignment, including destination resolution before
 -- moving the operand and the aligned write to the accumulator.
 theorem storeAcc (bb : BasicBlock) (idx src : Nat)
-    {off : Nat} {a x k : Stripe} {i : Nat} {z : W}
+    {off : Nat} {a : Stripe} {x k : Input} {i : Nat} {z : W}
     (hr : resolvePlaceDestV2 tys l (live a x k i) (accAt idx) U = .ok (projected off))
     (hw : writeBytes (live a x k i) ⟨1, 0 + off⟩ 3 (Unaligned.plain (raw z)) = .ok m')
     (hbb : Trusted.MirSemantics.getElem? Captured.body_29.basicBlocks b = some bb)
@@ -204,39 +204,44 @@ def updated (a x k : Stripe) (i : Nat) :=
 abbrev keyed (x k : Stripe) (i : Nat) := xorWord (x.get i) (k.get i)
 abbrev delta (x k : Stripe) (i : Nat) := mulResult (x.get i) (k.get i)
 
-abbrev inputSlots (x k : Stripe) (i : Nat) :=
-  base i ++ [slot (x.get i), d, d, d, slot (keyed x k i), d, d, d, d, d]
+abbrev inputSlots (x k : Input) (i : Nat) :=
+  base x k i ++ [slot (x.get i), d, d, d, slot (keyed x.value k.value i), d, d, d, d, d]
 
-abbrev otherSlots (x k : Stripe) (i : Nat) (s28 s29 s33 s34 : LocalSlot) :=
+abbrev otherSlots (x k : Input) (i : Nat) (s28 s29 s33 s34 : LocalSlot) :=
   inputSlots x k i ++ [s28, s29, paired i, d, un, s33, s34, d, un,
     d, d, d, d, d, d, d, d, un, d, d, un]
 
-abbrev mulSlots (x k : Stripe) (i : Nat) (s37 s38 s39 s40 s41 : LocalSlot) :=
+abbrev mulSlots (x k : Input) (i : Nat) (s37 s38 s39 s40 s41 : LocalSlot) :=
   inputSlots x k i ++ [d, d, d, d, un, d, d, d, un,
     s37, s38, s39, s40, s41, d, d, d, un, d, d, un]
 
-abbrev sameSlots (x k : Stripe) (i : Nat) (s42 s43 s46 s47 : LocalSlot) :=
+abbrev sameSlots (x k : Input) (i : Nat) (s42 s43 s46 s47 : LocalSlot) :=
   inputSlots x k i ++ [d, d, d, d, un, d, d, d, un,
-    slot (delta x k i), d, d, d, d, s42, s43, us i, un, s46, s47, un]
+    slot (delta x.value k.value i), d, d, d, d, s42, s43, us i, un, s46, s47, un]
 
-abbrev afterXor (x k : Stripe) (i : Nat) :=
-  base i ++ [slot (x.get i), d, d, d, slot (keyed x k i), un, un, d, d, d] ++ after27
+abbrev afterXor (x k : Input) (i : Nat) :=
+  base x k i ++ [slot (x.get i), d, d, d, slot (keyed x.value k.value i),
+    un, un, d, d, d] ++ after27
 
-abbrev afterMul (x k : Stripe) (i : Nat) := mulSlots x k i (slot (delta x k i)) un d un d
+abbrev afterMul (x k : Input) (i : Nat) :=
+  mulSlots x k i (slot (delta x.value k.value i)) un d un d
 
 -- Range::next has already incremented the index in allocation 4.
-abbrev beforeStores (a x k : Stripe) (i : Nat) := live a x k (i + 1)
-abbrev afterOther (a x k : Stripe) (i : Nat) := live (adjacent a x i) x k (i + 1)
-abbrev afterBoth (a x k : Stripe) (i : Nat) := live (updated a x k i) x k (i + 1)
+abbrev beforeStores (a : Stripe) (x k : Input) (i : Nat) :=
+  live a x k (i + 1)
+abbrev afterOther (a : Stripe) (x k : Input) (i : Nat) :=
+  live (adjacent a x.value i) x k (i + 1)
+abbrev afterBoth (a : Stripe) (x k : Input) (i : Nat) :=
+  live (updated a x.value k.value i) x k (i + 1)
 
 variable (u v : Bool) (cm : CallerMemory) (m : MemoryState)
-    (a x k : Stripe) (i : Nat)
+    (a : Stripe) (x k : Input) (i : Nat)
 
 theorem mix :
     RunsToV2 (p u v) (atXor cm a x k i)
       (st cm (beforeStores a x k i) 9 3 (afterXor x k i)) := by
   let L (s23 s24 : LocalSlot) :=
-    base i ++ [slot (x.get i), d, d, d, un, s23, s24, d, d, d] ++ after27
+    base x k i ++ [slot (x.get i), d, d, d, un, s23, s24, d, d, d] ++ after27
   refine runsToV2_trans (s2 := st cm (beforeStores a x k i) 9 2
       (L (slot (x.get i)) (slot (k.get i))))
     (advance_runs (n := 2) rfl) ?_
@@ -249,7 +254,7 @@ abbrev shiftLit := Operand.constant ⟨.int .i32 true, .scalar (BitVec.ofNat 128
 theorem multiply :
     RunsToV2 (p u v) (st cm m 12 7 (mulSlots x k i un un un d d))
       (st cm m 12 16 (afterMul x k i)) := by
-  let y := keyed x k i
+  let y := keyed x.value k.value i
   let S := st cm m 12
   let L := mulSlots x k i un
   let low := slot (lo y)
@@ -293,25 +298,26 @@ structure Index (i : Nat) : Prop where
 
 -- Resolve the read and write projections separately and check the
 -- exact bytes stored in the neighboring lane.
-structure Other (a x k : Stripe) (i : Nat) : Prop where
+structure Other (a : Stripe) (x k : Input) (i : Nat) : Prop where
   read : readPlaceV2 tys (otherSlots x k i un un d d) (beforeStores a x k i) false (accAt 30) =
     .ok (U, some (word (a.get (neighbor i))), otherSlots x k i un un d d, beforeStores a x k i)
-  address : resolvePlaceDestV2 tys (otherSlots x k i (slot (otherSum a x i)) d d (paired i))
+  address : resolvePlaceDestV2 tys (otherSlots x k i (slot (otherSum a x.value i)) d d (paired i))
       (beforeStores a x k i) (accAt 34) U = .ok (projected (neighbor i * 8))
   write : writeBytes (beforeStores a x k i) ⟨1, 0 + neighbor i * 8⟩ 3
-      (Unaligned.plain (raw (otherSum a x i))) = .ok (afterOther a x k i)
+      (Unaligned.plain (raw (otherSum a x.value i))) = .ok (afterOther a x k i)
 
 -- Read lane i from the state after the neighbor store. Each concrete
 -- read must still yield the old value of lane i.
-structure Same (a x k : Stripe) (i : Nat) : Prop where
+structure Same (a : Stripe) (x k : Input) (i : Nat) : Prop where
   read : readPlaceV2 tys (sameSlots x k i un un d d) (afterOther a x k i) false (accAt 44) =
     .ok (U, some (word (a.get i)), sameSlots x k i un un d d, afterOther a x k i)
-  address : resolvePlaceDestV2 tys (sameSlots x k i (slot (sameSum a x k i)) d d (us i))
+  address : resolvePlaceDestV2 tys
+      (sameSlots x k i (slot (sameSum a x.value k.value i)) d d (us i))
       (afterOther a x k i) (accAt 47) U = .ok (projected (i * 8))
   write : writeBytes (afterOther a x k i) ⟨1, 0 + i * 8⟩ 3
-      (Unaligned.plain (raw (sameSum a x k i))) = .ok (afterBoth a x k i)
+      (Unaligned.plain (raw (sameSum a x.value k.value i))) = .ok (afterBoth a x k i)
 
-variable (u v : Bool) (cm : CallerMemory) (a x k : Stripe) (i : Nat)
+variable (u v : Bool) (cm : CallerMemory) (a : Stripe) (x k : Input) (i : Nat)
 
 theorem addOther (hi : Index i) (h : Other a x k i) :
     RunsToV2 (p u v) (st cm (beforeStores a x k i) 9 3 (afterXor x k i))
@@ -340,11 +346,11 @@ theorem addOther (hi : Index i) (h : Other a x k i) :
   refine .step (s' := S 10 2 (L un (slot n) un d)) rfl ?_
   refine .step (s' := S 10 3 (L un (slot n) (slot (x.get i)) d))
     (copyScalar u v cm bb 18 33 (checked (x.get i)) rfl rfl rfl rfl rfl rfl) ?_
-  refine .step (s' := S 11 0 (L (slot (otherSum a x i)) un un d))
+  refine .step (s' := S 11 0 (L (slot (otherSum a x.value i)) un un d))
     (wrapping bb 29 33 28 (L un un un d) n (x.get i)
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) ?_
   let recheck (s34 s35 s36 : LocalSlot) :=
-    inputSlots x k i ++ [slot (otherSum a x i), d, paired i, d, un, d, s34, s35, s36,
+    inputSlots x k i ++ [slot (otherSum a x.value i), d, paired i, d, un, d, s34, s35, s36,
       d, d, d, d, d, d, d, d, un, d, d, un]
   let after := Captured.body_29.basicBlocks[11]
   refine runsToV2_trans (s2 := S 11 4 (recheck un un un)) (advance_runs (n := 4) rfl) ?_
@@ -357,7 +363,7 @@ theorem addOther (hi : Index i) (h : Other a x k i) :
   refine .step (s' := S 11 8 (recheck (paired i) d yes))
     (bin after 36 (recheck (paired i) d un) (copy 34) (literal 8) hi.other
       (ty := .bool) rfl rfl rfl rfl rfl rfl rfl) ?_
-  refine .step (s' := S 12 0 (L (slot (otherSum a x i)) d d (paired i))) rfl ?_
+  refine .step (s' := S 12 0 (L (slot (otherSum a x.value i)) d d (paired i))) rfl ?_
   refine .step (s' := st cm (afterOther a x k i) 12 1 (L un d d (paired i)))
     (storeAcc Captured.body_29.basicBlocks[12] 34 28 h.address h.write rfl rfl rfl rfl) ?_
   exact advance_runs (n := 6) rfl
@@ -371,7 +377,7 @@ theorem addSame (hi : Index i) (h : Same a x k i) :
   let bb := Captured.body_29.basicBlocks[13]
   let check (s44 s45 : LocalSlot) :=
     inputSlots x k i ++ [d, d, d, d, un, d, d, d, un,
-      slot (delta x k i), d, d, d, d, un, un, s44, s45, d, d, un]
+      slot (delta x.value k.value i), d, d, d, d, un, un, s44, s45, d, d, un]
   let before := Captured.body_29.basicBlocks[12]
   refine runsToV2_trans (s2 := S 12 21 (check un un)) (advance_runs (n := 5) rfl) ?_
   refine .step (s' := S 12 22 (check (us i) un))
@@ -383,14 +389,15 @@ theorem addSame (hi : Index i) (h : Same a x k i) :
   refine .step (s' := S 13 1 (L un (slot n) d d))
     (loadAcc bb 44 43 n h.read rfl rfl rfl rfl rfl) ?_
   refine .step (s' := S 13 2 (L un (slot n) un d)) rfl ?_
-  refine .step (s' := S 13 3 (L un (slot n) (slot (delta x k i)) d))
-    (copyScalar u v cm bb 37 46 (checked (delta x k i)) rfl rfl rfl rfl rfl rfl) ?_
-  refine .step (s' := S 14 0 (L (slot (sameSum a x k i)) un un d))
-    (wrapping bb 43 46 42 (L un un un d) n (delta x k i)
+  refine .step (s' := S 13 3 (L un (slot n) (slot (delta x.value k.value i)) d))
+    (copyScalar u v cm bb 37 46 (checked (delta x.value k.value i)) rfl rfl rfl rfl rfl rfl) ?_
+  refine .step (s' := S 14 0 (L (slot (sameSum a x.value k.value i)) un un d))
+    (wrapping bb 43 46 42 (L un un un d) n (delta x.value k.value i)
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) ?_
   let recheck (s47 s48 : LocalSlot) :=
     inputSlots x k i ++ [d, d, d, d, un, d, d, d, un,
-      slot (delta x k i), d, d, d, d, slot (sameSum a x k i), d, us i, un, d, s47, s48]
+      slot (delta x.value k.value i), d, d, d, d, slot (sameSum a x.value k.value i),
+      d, us i, un, d, s47, s48]
   let after := Captured.body_29.basicBlocks[14]
   refine runsToV2_trans (s2 := S 14 3 (recheck un un)) (advance_runs (n := 3) rfl) ?_
   refine .step (s' := S 14 4 (recheck (us i) un))
@@ -398,7 +405,7 @@ theorem addSame (hi : Index i) (h : Same a x k i) :
   refine .step (s' := S 14 5 (recheck (us i) yes))
     (bin after 48 (recheck (us i) un) (copy 47) (literal 8) hi.same
       (ty := .bool) rfl rfl rfl rfl rfl rfl rfl) ?_
-  refine .step (s' := S 15 0 (L (slot (sameSum a x k i)) d d (us i))) rfl ?_
+  refine .step (s' := S 15 0 (L (slot (sameSum a x.value k.value i)) d d (us i))) rfl ?_
   exact .step (storeAcc Captured.body_29.basicBlocks[15] 47 42
     h.address h.write rfl rfl rfl rfl) (.refl _)
 
@@ -406,43 +413,25 @@ end Sums
 
 section Iteration
 
-variable (u v : Bool) (cm : CallerMemory) (a x k : Stripe) (i : Nat)
+variable (u v : Bool) (cm : CallerMemory) (a : Stripe) (x k : Input) (i : Nat)
 
-abbrev restart := top un d d d d cur d d d d
+abbrev restart (x k : Input) := top x k un d d d d cur d d d d
 
 theorem restartLoop :
     RunsToV2 (p u v) (st cm (afterBoth a x k i) 15 1 (sameSlots x k i un d d (us i)))
-      (head cm (updated a x k i) x k (i + 1)) := by
-  refine runsToV2_trans (s2 := st cm (afterBoth a x k i) 3 0 restart)
+      (head cm (updated a x.value k.value i) x k (i + 1)) := by
+  refine runsToV2_trans (s2 := st cm (afterBoth a x k i) 3 0 (restart x k))
     (advance_runs (n := 13) rfl) ?_
   refine runsToV2_trans (s2 := st cm (afterBoth a x k i) 3 4
-      (top un d d d d cur unit un un un))
+      (top x k un d d d d cur unit un un un))
     (advance_runs (n := 4) rfl) ?_
   exact advance_runs (n := 2) rfl
 
 -- The default arguments compute only the index-dependent obligations.
 -- Each use at a literal lane must prove them for arbitrary inputs.
 theorem round
-    (off : Offsets u v i := by
-      intro _ _ _ _ _ _
-      rfl)
+    (lt : i < 8 := by decide)
     (h : Ready u v cm a x k i := by constructor <;> rfl)
-    (hx : Load u v (beforeStores a x k i) 2 i (x.get i) := by
-      constructor
-      · intro _ _ _ _
-        rfl
-      · intro _ _ _ _
-        rfl
-      · rfl
-      · rfl)
-    (hk : Load u v (beforeStores a x k i) 3 i (k.get i) := by
-      constructor
-      · intro _ _ _ _
-        rfl
-      · intro _ _ _ _
-        rfl
-      · rfl
-      · rfl)
     (hi : Index i := by constructor <;> rfl)
     (hl : Other a x k i := by
       constructor
@@ -454,8 +443,8 @@ theorem round
       · apply access <;> rfl
       · rfl
       · rfl) :
-    RunsToV2 (p u v) (head cm a x k i) (head cm (updated a x k i) x k (i + 1)) := by
-  refine runsToV2_trans (reads u v a x k cm i off h hx hk) ?_
+    RunsToV2 (p u v) (head cm a x k i) (head cm (updated a x.value k.value i) x k (i + 1)) := by
+  refine runsToV2_trans (reads u v a x k cm i lt h hi.valid) ?_
   refine runsToV2_trans (mix u v cm a x k i) ?_
   refine runsToV2_trans (addOther u v cm a x k i hi hl) ?_
   refine runsToV2_trans (multiply u v cm (afterOther a x k i) x k i) ?_
@@ -464,19 +453,19 @@ theorem round
 -- Check each lane independently so the accumulator remains symbolic
 -- during the index checks. Only allLanes composes the updates.
 theorem lane0 :
-    RunsToV2 (p u v) (head cm a x k 0) (head cm (updated a x k 0) x k 1) :=
+    RunsToV2 (p u v) (head cm a x k 0) (head cm (updated a x.value k.value 0) x k 1) :=
   round u v cm a x k 0
 
 theorem lane1 :
-    RunsToV2 (p u v) (head cm a x k 1) (head cm (updated a x k 1) x k 2) :=
+    RunsToV2 (p u v) (head cm a x k 1) (head cm (updated a x.value k.value 1) x k 2) :=
   round u v cm a x k 1
 
 theorem lane2 :
-    RunsToV2 (p u v) (head cm a x k 2) (head cm (updated a x k 2) x k 3) :=
+    RunsToV2 (p u v) (head cm a x k 2) (head cm (updated a x.value k.value 2) x k 3) :=
   round u v cm a x k 2
 
 theorem lane3 :
-    RunsToV2 (p u v) (head cm a x k 3) (head cm (updated a x k 3) x k 4) :=
+    RunsToV2 (p u v) (head cm a x k 3) (head cm (updated a x.value k.value 3) x k 4) :=
   round u v cm a x k 3
 
 end Iteration

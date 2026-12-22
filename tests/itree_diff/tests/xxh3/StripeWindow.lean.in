@@ -38,10 +38,44 @@ theorem secondWindow (s : Stripe) : Window s 32 (high s) := ⟨rfl, rfl, rfl, rf
 theorem Window.vec {s : Stripe} {off : UInt64} {xs : Lanes} (h : Window s off xs) :
     X86.Vector false (vector xs) := ⟨xs, h.length, rfl⟩
 
-theorem Window.data {s : Stripe} {off : UInt64} {xs : Lanes} (h : Window s off xs)
-    {m : MemoryState} {id : Nat} (hs : findAllocation id m.allocations = some (buffer id s)) :
-    refValidInMem m .shared key (ptr id off) = .ok () :=
-  ref_array hs rfl h.bounds (isAligned_zero _ _) (by intro he; cases he) h.read
+-- Keep the load proof independent of choice in List.drop_take.
+theorem slice {α : Type} (xs : List α) (i n k : Nat) (h : i + n ≤ k) :
+    ((xs.take k).drop i).take n = (xs.drop i).take n := by
+  induction i generalizing xs k with
+  | zero =>
+    rw [Nat.zero_add] at h
+    rw [List.drop_zero, List.drop_zero, List.take_take, Nat.min_eq_left h]
+  | succ i ih =>
+    rw [Nat.succ_add] at h
+    cases k with
+    | zero => exact False.elim (Nat.not_succ_le_zero _ h)
+    | succ k =>
+      cases xs with
+      | nil => rfl
+      | cons x xs => exact ih xs k (Nat.le_of_succ_le_succ h)
+
+/-- A zip item indexes the caller allocation relative to its entry
+pointer. Its half-stripe has the same contents as the value-level half. -/
+theorem Window.shared {s : Stripe} {off : UInt64} {xs : Lanes}
+    (h : Window s off xs) {w : SharedWindow} (hs : w.Holds s) (id : Nat) :
+    isInBounds (w.alloc id) (w.pos off).toNat 32 = true ∧
+    ((w.alloc id).bytes.drop (w.pos off).toNat).take 32 = plain (pack xs) := by
+  have ho := (Anneal.InitLemmas.nat_ble_iff _ _).mp h.bounds
+  rw [bytes_length] at ho
+  refine ⟨w.within id ho, ?_⟩
+  unfold SharedWindow.Holds at hs
+  rw [w.offset] at hs
+  rw [SharedWindow.pos, w.exactOffset (Nat.le_trans (Nat.le_add_right _ _) ho),
+    ← List.drop_drop, ← h.read, ← hs, slice _ _ _ _ ho]
+  rfl
+
+theorem Window.data {s : Stripe} {off : UInt64} {xs : Lanes}
+    (h : Window s off xs) {w : SharedWindow} (hs : w.Holds s)
+    {m : MemoryState} {id : Nat}
+    (find : findAllocation id m.allocations = some (w.alloc id)) :
+    refValidInMem m .shared key (ptr id (w.pos off)) = .ok () :=
+  ref_array find rfl (h.shared hs id).1 (isAligned_zero _ _)
+    (by intro he; cases he) (h.shared hs id).2
 
 theorem Window.accum {s : Stripe} {off : UInt64} {xs : Lanes} (h : Window s off xs)
     {m : MemoryState} (hs : findAllocation 1 m.allocations = some (buffer 1 s)) :

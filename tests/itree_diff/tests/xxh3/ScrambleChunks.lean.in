@@ -18,41 +18,46 @@ noncomputable section
 set_option maxRecDepth 8192
 set_option maxHeartbeats 600000
 
-theorem initial (a k : Stripe) : entryMemoryWithCaller (twin a k) = start a k := rfl
+theorem noProv (bs : List UInt8) : maxByteProvAllocId (plain bs) = 0 := by
+  induction bs with
+  | nil => rfl
+  | cons _ _ h => exact h
+
+theorem initial (a : Stripe) (k : SharedWindow) : entryMemoryWithCaller (scrambleMem a k) = start a k := by
+  dsimp only [entryMemoryWithCaller, scrambleMem, maxAllocAndProvId,
+    maxAllocBytesProvId, SharedWindow.alloc]
+  rw [noProv]
+  rfl
 
 -- Both [u64; 4] and [u8; 32] chunks occupy exactly 32 initialized bytes.
 -- Decode each array independently of the values of those bytes.
-private theorem validate (w : IntWidth) (len : Nat) (s : Stripe)
+private theorem validate (w : IntWidth) (len : Nat) (bs : List UInt8)
     (size : 32 = len * (intLayout w).size) (off n : Nat)
-    (bounds : off + n * 32 ≤ 64) :
-    validateSliceElemsV2 (.array (.int w false) len) (bytes s) 32 off n = .ok () := by
+    (bounds : off + n * 32 ≤ bs.length) :
+    validateSliceElemsV2 (.array (.int w false) len) (plain bs) 32 off n = .ok () := by
   induction n generalizing off with
   | zero => rfl
   | succ n ih =>
     rw [Nat.succ_mul] at bounds
-    have step : off + 32 + n * 32 ≤ 64 := by
+    have step : off + 32 + n * 32 ≤ bs.length := by
       rw [Nat.add_assoc, Nat.add_comm 32]
       exact bounds
-    have avail : 32 ≤ 64 - off :=
+    have avail : 32 ≤ bs.length - off :=
       Nat.le_sub_of_add_le' (Nat.le_trans (Nat.le_add_right _ _) step)
-    have width : (pack (words s)).length = 64 := by
-      have h := bytes_length s
-      unfold bytes plain at h
-      rwa [List.length_map] at h
-    obtain ⟨v, _, hv⟩ := decode_array w len (((pack (words s)).drop off).take 32)
-      (by rw [List.length_take, List.length_drop, width, Nat.min_eq_left avail, size])
+    obtain ⟨v, _, hv⟩ := decode_array w len ((bs.drop off).take 32)
+      (by rw [List.length_take, List.length_drop, Nat.min_eq_left avail, size])
     have read : decodeValV2 profileV2TargetEndian (.array (.int w false) len)
-        (((bytes s).drop off).take 32) = .ok (some (.array v)) := by
-      unfold bytes plain
+        (((plain bs).drop off).take 32) = .ok (some (.array v)) := by
+      unfold plain
       rw [← List.map_drop, ← List.map_take]
       exact hv
     dsimp only [validateSliceElemsV2]
     rw [read]
     exact ih (off + 32) step
 
-def Suffixes (m : MemoryState) (off n : UInt64) : Prop :=
+def Suffixes (k : SharedWindow) (m : MemoryState) (off n : UInt64) : Prop :=
   refValidInMem m .mut (.slice acc) (view 1 off n) = .ok () ∧
-  refValidInMem m .shared (.slice key) (view 2 off n) = .ok ()
+  refValidInMem m .shared (.slice key) (view 2 (k.pos off) n) = .ok ()
 
 theorem refChunks {m : MemoryState} {mu : Mutability} {w : IntWidth}
     {id n : Nat} {off count : UInt64} {s : Stripe}
@@ -62,7 +67,11 @@ theorem refChunks {m : MemoryState} {mu : Mutability} {w : IntWidth}
         (addr id off) count = .ok (some (buffer id s))) :
     refValidInMem m mu (.slice (.array (.int w false) n)) (view id off count) =
       .ok () := by
-  have good := validate w n s size off.toNat count.toNat bounds
+  have good := validate w n (pack (words s)) size off.toNat count.toNat (by
+    have len := bytes_length s
+    unfold bytes plain at len
+    rw [List.length_map] at len
+    rwa [len])
   dsimp only [view, refValidInMem]
   rw [show layoutOfTyV2 (.array (.int w false) n) =
     some ⟨32, (intLayout w).alignLog2⟩ from by rw [size]; rfl]
@@ -71,22 +80,49 @@ theorem refChunks {m : MemoryState} {mu : Mutability} {w : IntWidth}
     dsimp only [isInhabitedV2Ty]
     exact Bool.or_true _
   rw [raw, inh, Bool.not_true, Bool.and_false]
-  dsimp only [buffer]
+  dsimp only [buffer, bytes]
   rw [good]
   cases Nat.beq count.toNat 0 <;> rfl
 
-theorem suffixes0 (a k : Stripe) (rest : List Allocation) :
-    Suffixes (buffers a k rest) 0 2 := by
-  exact ⟨refChunks (s := a) rfl (by decide) rfl,
-         refChunks (s := k) rfl (by decide) rfl⟩
+theorem sharedChunks {m : MemoryState} {id : Nat} (k : SharedWindow)
+    {off n : UInt64} (find : findAllocation id m.allocations = some (k.alloc id))
+    (bounds : off.toNat + n.toNat * 32 ≤ 64) :
+    refValidInMem m .shared (.slice key) (view id (k.pos off) n) = .ok () := by
+  have b := k.within id bounds
+  have len := (nat_ble_iff _ _).mp b
+  simp only [SharedWindow.alloc, plain, List.length_map] at len
+  have good := validate .i8 32 k.data rfl _ _ len
+  have small : Nat.blt (n.toNat * 32) isizeMaxBytes = true :=
+    (nat_blt_iff _ _).mpr
+      (Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_left _ _) bounds) (by decide))
+  have raw : sliceRefRawCheck m false 32 0 (addr id (k.pos off)) n =
+      .ok (some (k.alloc id)) := by
+    dsimp only [sliceRefRawCheck, addr]
+    rw [small, find]
+    dsimp only
+    rw [b, isAligned_zero]
+    rfl
+  dsimp only [view, key, refValidInMem]
+  rw [show layoutOfTyV2 (.array (.int .i8 false) 32) = some ⟨32, 0⟩ from rfl]
+  dsimp only
+  rw [show Mutability.beq .shared .mut = false from rfl, raw]
+  dsimp only [SharedWindow.alloc]
+  rw [good, show isInhabitedV2Ty (.array (.int .i8 false) 32) = true from rfl,
+    Bool.not_true, Bool.and_false]
+  cases Nat.beq n.toNat 0 <;> rfl
 
-theorem suffixes32 (a k : Stripe) (rest : List Allocation) :
-    Suffixes (buffers a k rest) 32 1 := by
+theorem suffixes0 (a : Stripe) (k : SharedWindow) (rest : List Allocation) :
+    Suffixes k (windowBuffers a k rest) 0 2 := by
   exact ⟨refChunks (s := a) rfl (by decide) rfl,
-         refChunks (s := k) rfl (by decide) rfl⟩
+         sharedChunks k rfl (by decide)⟩
 
-theorem suffixes64 (a k : Stripe) (rest : List Allocation) :
-    Suffixes (buffers a k rest) 64 0 := ⟨rfl, rfl⟩
+theorem suffixes32 (a : Stripe) (k : SharedWindow) (rest : List Allocation) :
+    Suffixes k (windowBuffers a k rest) 32 1 := by
+  exact ⟨refChunks (s := a) rfl (by decide) rfl,
+         sharedChunks k rfl (by decide)⟩
+
+theorem suffixes64 (a : Stripe) (k : SharedWindow) (rest : List Allocation) :
+    Suffixes k (windowBuffers a k rest) 64 0 := ⟨rfl, sharedChunks k rfl (by decide)⟩
 
 -- Borrow the iterator local. Its first borrow promotes it to stack
 -- memory. Subsequent borrows retain that indirect storage.

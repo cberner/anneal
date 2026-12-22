@@ -7,6 +7,7 @@
 -- those terms.
 
 import WideEntry
+import StripeWindow
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
 open Anneal.MirWp.Unaligned
@@ -16,14 +17,6 @@ noncomputable section
 
 set_option maxRecDepth 8192
 set_option maxHeartbeats 2000000
-
-/-- Every 64-byte array is represented. Each lane is encoded
-little-endian without provenance. -/
-theorem coversBytes (bs : List UInt8) (h : bs.length = 64) :
-    ∃ s : Stripe, pack (words s) = bs := by
-  have inv := pack_unpack 8 bs h
-  simp only [unpack] at inv
-  exact ⟨⟨_, _, _, _, _, _, _, _⟩, inv⟩
 
 /-- The caller owns three distinct buffers. Offsets, alignment,
 permissions and allocation IDs are fixed. Only the contents vary. -/
@@ -48,5 +41,152 @@ theorem validDomain {body : Body}
   obtain ⟨a, x, k, rfl⟩ := hq
   exact valid_query a x k h
 
+open Anneal.InitLemmas
+
+/-- Offsets selected by hash_large_helper! for the 192-byte generated
+secret in both hash widths. The prefix excludes the final byte. Each
+full block consumes 16 stripes and restarts the secret index at zero. -/
+theorem longHashBounds (n : Nat) (large : 240 < n) :
+    let perBlock := (192 - 64) / 8
+    let blocks := (n - 1) / (64 * perBlock)
+    let stripes := (n - 1) / 64
+    let split := blocks * perBlock
+    split ≤ stripes ∧
+    (∀ b < blocks, ∀ i < perBlock,
+      (b * perBlock + i) * 64 + 64 ≤ n - 1 ∧ i * 8 + 64 ≤ 192) ∧
+    (∀ i < stripes - split,
+      (split + i) * 64 + 64 ≤ n - 1 ∧ i * 8 + 64 ≤ 192) ∧
+    (192 - 64) + 64 = 192 ∧
+    (n - 64) + 64 = n ∧ (192 - 64 - 7) + 64 = 192 - 7 := by
+  let stripes := (n - 1) / 64
+  have split := Nat.div_mul_le_self stripes 16
+  have tail := Nat.mod_lt stripes (by decide : 0 < 16)
+  rw [Nat.mod_eq_sub_div_mul] at tail
+  have input (i : Nat) (hi : i < stripes) : i * 64 + 64 ≤ n - 1 := by
+    rw [← Nat.succ_mul]
+    exact (Nat.le_div_iff_mul_le (by decide)).mp hi
+  have secret (i : Nat) (hi : i < 16) : i * 8 + 64 ≤ 192 :=
+    Nat.add_le_add_right (Nat.mul_le_mul_right 8 (Nat.le_of_lt hi)) 64
+  dsimp only
+  rw [← Nat.div_div_eq_div_mul]
+  refine ⟨split, ?_, ?_, rfl, Nat.sub_add_cancel
+    (Nat.le_trans (by decide : 64 ≤ 241) large), rfl⟩
+  · intro b hb i hi
+    refine ⟨input _ (Nat.lt_of_lt_of_le ?_ split), secret i hi⟩
+    apply Nat.lt_of_lt_of_le (Nat.add_lt_add_left hi (b * 16))
+    rw [← Nat.succ_mul]
+    exact Nat.mul_le_mul_right 16 hb
+  · intro i hi
+    refine ⟨input _ ?_, secret i (Nat.lt_trans hi tail)⟩
+    exact Nat.lt_of_lt_of_eq (Nat.add_lt_add_left hi _) (Nat.add_sub_of_le split)
+
+namespace SharedWindow
+
+/-- Little-endian decoding splits at any byte offset, including an
+offset that is not a multiple of the word size. -/
+private theorem splitAtByte (bs : List UInt8) (i : Nat) :
+    natOfLeBytes bs = natOfLeBytes (bs.take i) + 2 ^ (8 * i) * natOfLeBytes (bs.drop i) := by
+  induction i generalizing bs with
+  | zero => simp only [List.take_zero, List.drop_zero, natOfLeBytes, Nat.mul_zero,
+      Nat.pow_zero, Nat.one_mul, Nat.zero_add]
+  | succ i ih =>
+    cases bs with
+    | nil => simp only [List.take_nil, List.drop_nil, natOfLeBytes, Nat.mul_zero]
+    | cons b bs =>
+      simp only [List.take_succ_cons, List.drop_succ_cons, natOfLeBytes]
+      rw [ih bs, Nat.mul_add, Nat.mul_succ, Nat.pow_add, Nat.mul_comm _ (2 ^ 8),
+        Nat.mul_assoc, Nat.add_assoc]
+
+private theorem wordAt (bs : List UInt8) (i : Nat) (bound : i + 8 ≤ bs.length) :
+    decodeUInt .little ((bs.drop i).take 8) = read64 (natOfLeBytes bs) i := by
+  have small (xs : List UInt8) (j : Nat) (hj : j ≤ xs.length) :
+      natOfLeBytes (xs.take j) < 2 ^ (8 * j) := by
+    have h := LeBytesBridge.decodeUInt_lt .little (xs.take j)
+    rw [List.length_take, Nat.min_eq_left hj] at h
+    exact h
+  change natOfLeBytes _ = (natOfLeBytes bs >>> (8 * i)) % 2 ^ 64
+  rw [Nat.shiftRight_eq_div_pow, splitAtByte bs i,
+    Nat.add_mul_div_left _ _ (Nat.two_pow_pos _),
+    Nat.div_eq_of_lt (small _ _ (Nat.le_trans (Nat.le_add_right _ _) bound)),
+    Nat.zero_add, splitAtByte (bs.drop i) 8]
+  have h := small (bs.drop i) 8 (by rw [List.length_drop]; exact Nat.le_sub_of_add_le' bound)
+  exact (Nat.add_mul_mod_self_left _ _ _).trans (Nat.mod_eq_of_lt h) |>.symm
+
+/-- The actual bytes at the pointer encode the words in the large-hash
+model. This connects the memory proofs to Backend.round and Backend.run. -/
+theorem model (w : SharedWindow) :
+    w.Holds (readStripe (natOfLeBytes w.data) w.start) := by
+  let bs := (w.data.drop w.start).take 64
+  have len : bs.length = 64 := by
+    rw [List.length_take, List.length_drop]
+    exact Nat.min_eq_left (Nat.le_sub_of_add_le' w.fits)
+  have lane (i : Nat) (h : i + 8 ≤ 64) :
+      decodeUInt .little ((bs.drop i).take 8) =
+        read64 (natOfLeBytes w.data) (w.start + i) := by
+    unfold bs
+    rw [Acc.slice _ _ _ _ h, List.drop_drop, wordAt]
+    rw [Nat.add_assoc]
+    exact Nat.le_trans (Nat.add_le_add_left h _) w.fits
+  have first := lane 0 (by decide)
+  rw [List.drop_zero] at first
+  have lanes : unpack 8 bs = words (readStripe (natOfLeBytes w.data) w.start) := by
+    simp only [unpack, List.drop_drop]
+    erw [first, lane 8 (by decide), lane 16 (by decide), lane 24 (by decide),
+      lane 32 (by decide), lane 40 (by decide), lane 48 (by decide), lane 56 (by decide)]
+    rfl
+  unfold Holds bytes
+  rw [w.offset, ← lanes, pack_unpack 8 bs len]
+  simp only [bs, plain, List.map_take, List.map_drop]
+
+/-- Execute the captured unaligned load in place. The memory state
+includes all other caller allocations and is unchanged on return
+from the intrinsic. -/
+def Reads (m : MemoryState) (id : Nat) (body : Body) (start : Nat)
+    (xs : Acc.Lanes) : Prop :=
+  let ty := MirTy.simd (.int .i64 true) xs.length (simdAlign xs.length)
+  execCoreCallOpInBodyOutcome body m (.ptrReadUnaligned .shared ty)
+    [(.rawPtr .shared ty, .ptr (addr id (UInt64.ofNat start)))] ty =
+      .ok (vector xs) m
+
+private theorem half {w : SharedWindow} {id : Nat} {m : MemoryState}
+    (h : findAllocation id m.allocations = some (w.alloc id))
+    {s : Stripe}
+    (hs : ((w.alloc id).bytes.drop (UInt64.ofNat w.start).toNat).take 64 = bytes s)
+    {off : UInt64} {xs : Acc.Lanes} (hw : Acc.Window s off xs) :
+    Reads m id Captured.body_8 (w.start + off.toNat) xs := by
+  have half := hw.shared (w := w) hs id
+  unfold Reads
+  rw [hw.length]
+  exact packed_load (body := Captured.body_8) (n := 4) (a := 5)
+    (off := w.pos off) rfl rfl hw.length h rfl half.1 half.2
+
+/-- Both SIMD widths read the same eight words from a caller window. -/
+theorem loads {w : SharedWindow} {id : Nat} {m : MemoryState}
+    (h : findAllocation id m.allocations = some (w.alloc id)) :
+    ∃ s : Stripe,
+      ((w.alloc id).bytes.drop w.start).take 64 = bytes s ∧
+      Reads m id Captured.body_12 w.start (words s) ∧
+      Reads m id Captured.body_8 w.start (Acc.low s) ∧
+      Reads m id Captured.body_8 (w.start + 32) (Acc.high s) := by
+  obtain ⟨s, hs⟩ := w.contents id
+  refine ⟨s, by rw [offset] at hs; exact hs, ?_, ?_, ?_⟩
+  · exact packed_load (body := Captured.body_12) (n := 8) (a := 6)
+      (off := UInt64.ofNat w.start) (xs := words s) rfl rfl rfl h rfl
+      (w.bounds id) hs
+  · have h0 := half h hs (Acc.firstWindow s)
+    rw [show (0 : UInt64).toNat = 0 from rfl, Nat.add_zero] at h0
+    exact h0
+  · have h32 := half h hs (Acc.secondWindow s)
+    rw [show (32 : UInt64).toNat = 32 from rfl] at h32
+    exact h32
+
+end SharedWindow
 end
 end StripeProof
+
+/-- info: 'StripeProof.SharedWindow.loads' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms StripeProof.SharedWindow.loads
+/-- info: 'StripeProof.longHashBounds' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms StripeProof.longHashBounds

@@ -22,16 +22,17 @@ set_option maxHeartbeats 3500000
 /-- Execute one four-lane scramble, including both load helpers, the
 store helper and the back edge. The offset names the selected chunk.
 The iterator has already moved to the following chunk. -/
-theorem body (v w : Bool) (cm : CallerMemory) (a k : Stripe)
+theorem body (v w : Bool) (cm : CallerMemory) (a k : Stripe) {keyBuf : SharedWindow}
+    (holds : keyBuf.Holds k)
     (off next count : UInt64) (as ks out : Lanes)
     (ha : Window a off as) (hk : Window k off ks)
     (hlen : out.length = 4)
     (hr : X86.scramble false (vector as) (vector ks) = .ok (vector out)) :
-    RunsToV2 (p v w) (st cm (active a k next count) 11 0 (selected off))
-      (st cm (written (active a k next count) (buffer 1 a) off.toNat out)
-        8 0 headLocals) := by
-  have h1 := ha.accum (m := active a k next count) rfl
-  have h2 := hk.data (m := active a k next count) (id := 2) rfl
+    RunsToV2 (p v w) (st cm (active a keyBuf next count) 11 0 (selected keyBuf off))
+      (st cm (written (active a keyBuf next count) (buffer 1 a) off.toNat out)
+        8 0 (headLocals keyBuf)) := by
+  have h1 := ha.accum (m := active a keyBuf next count) rfl
+  have h2 := hk.data holds (m := active a keyBuf next count) (id := 2) rfl
   obtain ⟨c, shifted, x, y, hi, lo, high, top, hp, hs, hx, hy, hi', hl, hh, ht,
     ep, es, ex, ey, ei, el, eh, et, eout⟩ := scramble_ops ha.vec hk.vec hr
   have hc : c = prime := Except.ok.inj (ep.symm.trans (X86.primePacked false))
@@ -59,7 +60,7 @@ theorem body (v w : Bool) (cm : CallerMemory) (a k : Stripe)
 
   iterate 4 refine .step rfl ?_
   wide_ref h2
-  load_window h2 ks hk
+  read_lanes 4 h2 ks hk.length (hk.shared holds 2).1 (hk.shared holds 2).2
   iterate 3 refine .step rfl ?_
   wide_copy hx
   refine .step rfl ?_

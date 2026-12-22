@@ -8,6 +8,7 @@
 
 import StripeKernels
 import ScalarProof
+import SecretWindow
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
 open Anneal.MirWp.Unaligned
@@ -28,6 +29,53 @@ theorem admittedPair (u v : Bool) :
 theorem reference :
     Captured.body_29.identity = "rust-path-v1::xxh3::accumulate_stripe_generic" ∧
     Captured.body_29.targetFeature = .baseline := ⟨rfl, rfl⟩
+
+/-- Preserve both complete backing arrays in the common input. The two
+starts are independent and need no alignment beyond that of a byte. -/
+def windowDomain (q : Query) : Prop :=
+  ∃ (a : Stripe) (x k : SharedWindow), q = windowQuery a x k
+
+theorem windowDomain.ofDedicated {q : Query} (h : stripeDomain q) : windowDomain q := by
+  obtain ⟨a, x, k, rfl⟩ := h
+  exact ⟨a, .whole x, .whole k, rfl⟩
+
+private theorem windowWitness :
+    ∃ q, ValidEntryArgsV2 Captured.body_29 q ∧ windowDomain q := by
+  let zero := Stripe.ofFn fun _ => 0
+  exact ⟨query zero zero zero, valid_query zero zero zero rfl,
+    windowDomain.ofDedicated ⟨zero, zero, zero, rfl⟩⟩
+
+/-- The three bodies receive the same arguments and initial memory.
+Both comparisons include every byte visible to the caller on return. -/
+def Comparisons (u v : Bool) (q : Query) : Prop :=
+  ValidEntryArgsV2 Captured.body_27 q ∧ ValidEntryArgsV2 Captured.body_28 q ∧
+  ValidEntryArgsV2 Captured.body_29 q ∧
+  EquivalentAtV2 (prog 27 u v) (prog 29 u v) q ∧
+  EquivalentAtV2 (prog 28 u v) (prog 29 u v) q
+
+theorem WindowAccumulation.compare {u v : Bool} {a : Stripe} {x k : SharedWindow}
+    (h : WindowAccumulation u v a x k) : Comparisons u v (windowQuery a x k) := by
+  obtain ⟨h27, h28, h29, avx2, avx512⟩ := h
+  have scalar := scalar_window u v a x k
+  exact ⟨h27, h28, h29, ⟨_, avx2, scalar⟩, ⟨_, avx512, scalar⟩⟩
+
+theorem compareWindow (u v : Bool) (a : Stripe) (x k : SharedWindow) :
+    Comparisons u v (windowQuery a x k) :=
+  (accumulateWindow u v a x k).compare
+
+theorem compareWindowsOn (u v : Bool) :
+    EquivalentOnV2 (machine u v) .avx2 27 29 windowDomain := by
+  refine ⟨_, _, admittedPair u v, windowWitness, ?_⟩
+  rintro q _ ⟨a, x, k, rfl⟩
+  exact (compareWindow u v a x k).2.2.2.1
+
+theorem accumulate_windows :
+    EquivalentBodiesV2 Captured.program .avx2 27 29 windowDomain :=
+  ⟨defaults ▸ compareWindowsOn false false, compareWindowsOn⟩
+
+/-- info: 'StripeProof.accumulate_windows' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms accumulate_windows
 
 /-- Changing the feature requirement to baseline invalidates the comparison,
 even for these same arguments and the same captured program. -/
@@ -80,6 +128,20 @@ private theorem pair (u v : Bool) :
     AdmittedPairV2 (machine u v) .avx512f 28 29 Captured.body_28 Captured.body_29 :=
   ⟨rfl, rfl, by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+theorem compareWindowsOn (u v : Bool) :
+    EquivalentOnV2 (machine u v) .avx512f 28 29 windowDomain := by
+  refine ⟨_, _, pair u v, windowWitness, ?_⟩
+  rintro q _ ⟨a, x, k, rfl⟩
+  exact (compareWindow u v a x k).2.2.2.2
+
+theorem accumulate_windows :
+    EquivalentBodiesV2 Captured.program .avx512f 28 29 windowDomain :=
+  ⟨defaults ▸ compareWindowsOn false false, compareWindowsOn⟩
+
+/-- info: 'StripeProof.Wide.accumulate_windows' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms accumulate_windows
+
 /-- Even AVX2 availability does not admit the full-width entry. -/
 theorem needsAVX512F :
     ¬ EquivalentBodiesV2 Captured.program .avx2 28 29 stripeDomain := by
@@ -121,5 +183,118 @@ theorem allBytes (u v : Bool) (a : Stripe) (x k : List UInt8)
 #print axioms allBytes
 
 end Wide
+
+/-- A concrete caller offset, with bounds supplied by the loop proof.
+The accumulator may contain the result of any preceding iteration. -/
+def ComparedAt (u v : Bool) (data key : List UInt8) (pos offset : Nat) : Prop :=
+  ∃ (dx : data.length < isizeMaxBytes) (dk : key.length < isizeMaxBytes)
+    (hx : pos + 64 ≤ data.length) (hk : offset + 64 ≤ key.length),
+    ∀ a, Comparisons u v (windowQuery a ⟨data, pos, dx, hx⟩ ⟨key, offset, dk, hk⟩)
+
+theorem StripeAt.compare {u v : Bool} {data key : List UInt8} {pos offset : Nat}
+    (h : StripeAt u v data key pos offset) : ComparedAt u v data key pos offset := by
+  obtain ⟨dx, dk, hx, hk, runs⟩ := h
+  exact ⟨dx, dk, hx, hk, fun a => (runs a).compare⟩
+
+/-- Apply both comparisons at every call of accumulate_block! and the
+separate, potentially overlapping final stripe in hash_large_helper!. -/
+theorem longHashComparisons (u v : Bool) (data key : List UInt8)
+    (large : 240 < data.length) (size : data.length < isizeMaxBytes)
+    (secret : key.length = 192) :
+    let perBlock := (key.length - 64) / 8
+    let blocks := (data.length - 1) / (64 * perBlock)
+    let stripes := (data.length - 1) / 64
+    let split := blocks * perBlock
+    (∀ b < blocks, ∀ i < perBlock,
+      ComparedAt u v data key ((b * perBlock + i) * 64) (i * 8)) ∧
+    (∀ i < stripes - split, ComparedAt u v data key ((split + i) * 64) (i * 8)) ∧
+    ComparedAt u v data key (data.length - 64) (key.length - 64 - 7) := by
+  obtain ⟨_, full, _, tail, last⟩ := longHashCalls u v data key large size secret
+  exact ⟨fun b hb i hi => (full b hb i hi).compare,
+    fun i hi => (tail i hi).compare, last.compare⟩
+
+/-- The key pointer in the stripe comparison is the exact value written
+to the caller's destination by the captured secret_window call. -/
+def CheckedCall (u v : Bool) (data key : List UInt8) (pos offset : Nat)
+    (site : SecretWindow.Site) : Prop :=
+  ComparedAt u v data key pos offset ∧
+    ∀ (wide : Bool) (backend : SecretWindow.Backend) (c : SecretWindow.Context)
+      (entry : DefId) (id : Nat) (stack : List FrameState)
+      (cm : CallerMemory) (m : MemoryState) (perm : Mutability) (align : Nat),
+      findAllocation id m.allocations = some (SecretWindow.backing key id perm align) →
+      let root := SecretWindow.rootId wide backend
+      RunsToV2 (prog entry u v)
+        (stackStateV2 (c.enter root site id offset :: stack) cm m)
+        (stackStateV2 (c.leave root site id offset :: stack) cm m)
+
+private theorem checkedCall {u v : Bool} {data key : List UInt8} {pos offset : Nat}
+    (site : SecretWindow.Site) (h : ComparedAt u v data key pos offset)
+    (size : key.length = 192) : CheckedCall u v data key pos offset site := by
+  refine ⟨h, ?_⟩
+  obtain ⟨_, dk, _, hk, _⟩ := h
+  intro wide backend c entry id stack cm m perm align find
+  exact SecretWindow.invoke ⟨key, offset, dk, hk⟩ size find c site wide backend
+
+/-- Discharge the range and unwrap checks for each full-block and partial
+iteration and the overlapping final stripe in both widths. -/
+theorem longHashSites (u v : Bool) (data key : List UInt8)
+    (large : 240 < data.length) (size : data.length < isizeMaxBytes)
+    (secret : key.length = 192) :
+    let perBlock := (key.length - 64) / 8
+    let blocks := (data.length - 1) / (64 * perBlock)
+    let stripes := (data.length - 1) / 64
+    let split := blocks * perBlock
+    (∀ b < blocks, ∀ i < perBlock,
+      CheckedCall u v data key ((b * perBlock + i) * 64) (i * 8) .block) ∧
+    (∀ i < stripes - split,
+      CheckedCall u v data key ((split + i) * 64) (i * 8) .tail) ∧
+    CheckedCall u v data key (data.length - 64) (key.length - 64 - 7) .last := by
+  obtain ⟨full, tail, last⟩ := longHashComparisons u v data key large size secret
+  exact ⟨fun b hb i hi => checkedCall _ (full b hb i hi) secret,
+    fun i hi => checkedCall _ (tail i hi) secret, checkedCall _ last secret⟩
+
+/-- info: 'StripeProof.longHashSites' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms longHashSites
+
+-- The second and last calls on a 241-byte input have nonzero offsets.
+-- The final offsets are not multiples of the word size.
+example (u v : Bool) (data key : List UInt8)
+    (hd : data.length = 241) (hk : key.length = 192) :
+    ComparedAt u v data key 64 8 ∧ ComparedAt u v data key 177 121 := by
+  have calls := longHashComparisons u v data key (by rw [hd]; decide) (by rw [hd]; decide) hk
+  rw [hd, hk] at calls
+  exact ⟨calls.2.1 1 (by decide), calls.2.2⟩
+
+-- After the first full block, the secret index starts over. The lone
+-- partial-block stripe overlaps the final stripe by 63 bytes.
+example (u v : Bool) (data key : List UInt8)
+    (hd : data.length = 1089) (hk : key.length = 192) :
+    ComparedAt u v data key 960 120 ∧ ComparedAt u v data key 1024 0 ∧
+    ComparedAt u v data key 1025 121 := by
+  have calls := longHashComparisons u v data key (by rw [hd]; decide) (by rw [hd]; decide) hk
+  rw [hd, hk] at calls
+  exact ⟨calls.1 0 (by decide) 15 (by decide), calls.2.1 0 (by decide), calls.2.2⟩
+
+-- Check the second call against a concrete query without relying on
+-- windowQuery to specify the pointers, alignments or allocation sizes.
+example (u v : Bool) (a : Stripe) :
+    Comparisons u v
+      ⟨[arg 1, .ptr ⟨some 2, 64, .isize⟩, .ptr ⟨some 3, 8, .isize⟩],
+       ⟨[buffer 1 a,
+         { allocId := 2, alignLog2 := 0, mutability := .shared,
+           bytes := plain (List.replicate 241 0) },
+         { allocId := 3, alignLog2 := 0, mutability := .shared,
+           bytes := plain (List.replicate 192 0) }]⟩⟩ := by
+  let data : SharedWindow := ⟨List.replicate 241 0, 64,
+    by rw [List.length_replicate]; decide, by rw [List.length_replicate]; decide⟩
+  let key : SharedWindow := ⟨List.replicate 192 0, 8,
+    by rw [List.length_replicate]; decide, by rw [List.length_replicate]; decide⟩
+  exact compareWindow u v a data key
+
+/-- info: 'StripeProof.longHashComparisons' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms longHashComparisons
+
 end
 end StripeProof

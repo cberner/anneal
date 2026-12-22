@@ -6,7 +6,8 @@
 -- This file may not be copied, modified, or distributed except according to
 -- those terms.
 
-import WideEntry
+import StripeWindow
+import ScrambleSetup
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
 open Anneal.MirWp.LeBytesBridge
@@ -225,14 +226,23 @@ abbrev us (i : Nat) := iv (num i)
 abbrev ptr (id : Nat) (off : Nat := 0) : PtrVal :=
   ⟨some id, UInt64.ofNat off, .isize⟩
 abbrev view (id off len : Nat) := Val.slicePtr (ptr id off) (UInt64.ofNat len)
-abbrev full (id : Nat) := view id 0 64
-abbrev sub (id i : Nat) := view id (8 * i) 8
+abbrev full (w : SharedWindow) (id : Nat) := view id w.start 64
+abbrev sub (w : SharedWindow) (id i : Nat) := view id (w.start + 8 * i) 8
 abbrev sliceTy := MirTy.ref .shared (.slice B)
 abbrev rt := Captured.ty_6
 abbrev ok (x : W) := Val.adtVal 0 (.tuple [arr x])
 
-abbrev startMem (a x k : Stripe) : MemoryState :=
-  { nextAllocId := 4, allocations := [buffer 1 a, buffer 2 x, buffer 3 k] }
+-- Keep the words symbolic while executing the two stores in each lane.
+-- The bytes of each shared allocation determine those words.
+structure Input where
+  window : SharedWindow
+  value : Stripe
+  holds : window.Holds value
+
+abbrev Input.get (x : Input) (i : Nat) := x.value.get i
+
+abbrev startMem (a : Stripe) (x k : Input) : MemoryState :=
+  { nextAllocId := 4, allocations := [buffer 1 a, x.window.alloc 2, k.window.alloc 3] }
 
 -- Borrowing the iterator promotes local 9 to allocation 4. The current
 -- and exclusive end indices occupy successive little-endian words.
@@ -240,8 +250,8 @@ abbrev range (i : Nat) : Allocation :=
   { allocId := 4, alignLog2 := 3, mutability := .mut,
     bytes := Unaligned.plain (encodeUInt .little 8 i ++ encodeUInt .little 8 8) }
 
-abbrev live (a x k : Stripe) (i : Nat) : MemoryState :=
-  { nextAllocId := 5, allocations := [buffer 1 a, buffer 2 x, buffer 3 k, range i] }
+abbrev live (a : Stripe) (x k : Input) (i : Nat) : MemoryState :=
+  { nextAllocId := 5, allocations := [buffer 1 a, x.window.alloc 2, k.window.alloc 3, range i] }
 
 -- Body 4 is get_u64. Preserve the suspended caller, return destination
 -- and target through the two calls in each iteration of body 29.
@@ -249,29 +259,29 @@ abbrev loader (dst target : Nat) (caller : FrameState) (cm : CallerMemory)
     (m : MemoryState) (b j : Nat) (locals : List LocalSlot) :=
   stackStateV2 [callFrameV2 4 b j locals (some ⟨dst, []⟩) (some target), caller] cm m
 
-abbrev loadStart (id i : Nat) : List LocalSlot :=
-  [un, iv (full id), us i, d, d, d, d, d, d, d, d, d, d, d, d, d]
+abbrev loadStart (w : SharedWindow) (id i : Nat) : List LocalSlot :=
+  [un, iv (full w id), us i, d, d, d, d, d, d, d, d, d, d, d, d, d]
 
-abbrev loadSlots (id i : Nat) (s0 s3 s4 s5 s6 : LocalSlot) : List LocalSlot :=
-  [s0, iv (full id), us i, s3, s4, s5, s6, d, d, d, d, d, d, d, d, d]
+abbrev loadSlots (w : SharedWindow) (id i : Nat) (s0 s3 s4 s5 s6 : LocalSlot) : List LocalSlot :=
+  [s0, iv (full w id), us i, s3, s4, s5, s6, d, d, d, d, d, d, d, d, d]
 
-abbrev atArray (id i : Nat) :=
-  loadSlots id i un un un (iv (sub id i)) (iv (sub id i))
+abbrev atArray (w : SharedWindow) (id i : Nat) :=
+  loadSlots w id i un un un (iv (sub w id i)) (iv (sub w id i))
 
-abbrev loadResult (id i : Nat) (x : W) :=
-  loadSlots id i (slot x) d d d d
+abbrev loadResult (w : SharedWindow) (id i : Nat) (x : W) :=
+  loadSlots w id i (slot x) d d d d
 
 end Frames
 
 section GetWord
 
-theorem tryArray (m : MemoryState) (id i : Nat) (x : W)
-    (href : refValidInMem m .shared (.slice B) (sub id i) = .ok ())
-    (hbytes : readBytes m ⟨id, (ptr id (8 * i)).offsetBytes.toNat⟩ 8 0 =
+theorem tryArray (m : MemoryState) (w : SharedWindow) (id i : Nat) (x : W)
+    (href : refValidInMem m .shared (.slice B) (sub w id i) = .ok ())
+    (hbytes : readBytes m ⟨id, (ptr id (w.start + 8 * i)).offsetBytes.toNat⟩ 8 0 =
       .ok (Unaligned.plain (raw x))) :
     execCoreCallOpWithMemOutcome m (.arrayTryFromSlice B 8)
-      [(sliceTy, sub id i)] rt = .ok (ok x) m := by
-  let p := ptr id (8 * i)
+      [(sliceTy, sub w id i)] rt = .ok (ok x) m := by
+  let p := ptr id (w.start + 8 * i)
   have pre : sliceChunkPrecheckV2 m B 8 p 8 = .ok 1 := by
     unfold sliceChunkPrecheckV2
     change refValidInMem m .shared (.slice B) (.slicePtr p 8) = .ok () at href
@@ -315,8 +325,8 @@ theorem checkOk (x : W) : checkValV2 (ok x) rt = true := by
 
 abbrev mv (src : Nat) := Operand.move ⟨src, []⟩
 
-variable {u v : Bool} {dst target : Nat} {f : FrameState} {cm : CallerMemory}
-    {m : MemoryState} {id i : Nat} {x : W}
+variable {w : SharedWindow} {u v : Bool} {entryId : DefId} {dst target : Nat}
+    {f : FrameState} {cm : CallerMemory} {m : MemoryState} {id i : Nat} {x : W}
 
 theorem loadCall (b j src out : Nat) (bb : BasicBlock)
     (op : CoreCallOp) (ty : MirTy) (val : Val)
@@ -335,7 +345,7 @@ theorem loadCall (b j src out : Nat) (bb : BasicBlock)
     (hadm : coreCallOperandsAdmittedV2 l op [mv src] ⟨out, []⟩ = true)
     (hDispatch : execCoreCallOpInBodyOutcome Captured.body_4 m op
       [(ty, val)] outTy = execCoreCallOpWithMemOutcome m op [(ty, val)] outTy) :
-    evalStepV2 (p u v) (loader dst target f cm m b j l) =
+    evalStepV2 (prog entryId u v) (loader dst target f cm m b j l) =
       .step (loader dst target f cm m (b + 1) 0 l') := by
   exact evalStepV2_coreCall_ok (body := Captured.body_4)
     (f := callFrameV2 4 b j l (some ⟨dst, []⟩) (some target))
@@ -345,19 +355,19 @@ theorem loadCall (b j src out : Nat) (bb : BasicBlock)
 -- The slice checks leave the callee at block 3. Execute try_into,
 -- Result::unwrap and u64::from_le_bytes in order.
 theorem loadTail
-    (href : refValidInMem m .shared (.slice B) (sub id i) = .ok ())
-    (hbytes : readBytes m ⟨id, (ptr id (8 * i)).offsetBytes.toNat⟩ 8 0 =
+    (href : refValidInMem m .shared (.slice B) (sub w id i) = .ok ())
+    (hbytes : readBytes m ⟨id, (ptr id (w.start + 8 * i)).offsetBytes.toNat⟩ 8 0 =
       .ok (Unaligned.plain (raw x))) :
-    RunsToV2 (p u v) (loader dst target f cm m 3 3 (atArray id i))
-      (loader dst target f cm m 6 2 (loadResult id i x)) := by
-  let sl := iv (sub id i)
+    RunsToV2 (prog entryId u v) (loader dst target f cm m 3 3 (atArray w id i))
+      (loader dst target f cm m 6 2 (loadResult w id i x)) := by
+  let sl := iv (sub w id i)
   let haveOk := iv (ok x)
   let haveArr := iv (arr x)
-  let L := loadSlots id i
+  let L := loadSlots w id i
   let S := loader dst target f cm m
   refine .step (s' := S 4 0 (L un un haveOk un sl)) ?_ ?_
   · exact loadCall 3 3 5 4 Captured.body_4.basicBlocks[3] _ _ _
-      (L un un un un sl) (tryArray m id i x href hbytes) (checkOk x)
+      (L un un un un sl) (tryArray m w id i x href hbytes) (checkOk x)
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   refine .step (s' := S 4 1 (L un un haveOk d sl)) rfl ?_
   refine .step (s' := S 5 0 (L un haveArr un d sl)) ?_ ?_
@@ -373,6 +383,104 @@ theorem loadTail
 
 end GetWord
 
+section Slices
+
+open Anneal.InitLemmas Anneal.MirWp.Unaligned
+
+variable {m : MemoryState} {id : Nat}
+
+theorem fullValid (w : SharedWindow) (find : findAllocation id m.allocations = some (w.alloc id)) :
+    refValidInMem m .shared (.slice B) (full w id) = .ok () := by
+  obtain ⟨_, _, _, _, _, _, _, _, h⟩ :=
+    array_span (n := 8) (a := 6) rfl rfl rfl (w.valid id find)
+  exact h
+
+private theorem laneBound {i : Nat} (hi : i < 8) : 8 * i + 8 ≤ 64 := by
+  rw [← Nat.mul_succ]
+  exact Nat.mul_le_mul_left 8 hi
+
+private theorem laneBytes (s : Stripe) (i : Nat) (hi : i < 8) :
+    ((bytes s).drop (8 * i)).take 8 = plain (raw (s.get i)) := by
+  match i with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => rfl
+  | n + 8 => exact False.elim (Nat.not_lt_of_ge (Nat.le_add_left 8 n) hi)
+
+-- The eight bytes read by get_u64 are relative to the caller's base.
+-- Restrict the contents equation to that word before decoding it.
+theorem Input.read (x : Input) (i : Nat)
+    (find : findAllocation id m.allocations = some (x.window.alloc id))
+    (hi : i < 8) :
+    refValidInMem m .shared (.slice B) (sub x.window id i) = .ok () ∧
+    readBytes m ⟨id, (ptr id (x.window.start + 8 * i)).offsetBytes.toNat⟩ 8 0 =
+      .ok (plain (raw (x.get i))) := by
+  have bound := laneBound hi
+  have off := x.window.exactOffset (Nat.le_trans (Nat.le_add_right _ _) bound)
+  have inside : isInBounds (x.window.alloc id) (UInt64.ofNat (x.window.start + 8 * i)).toNat 8 =
+      true := by
+    rw [off, isInBounds, Nat.add_assoc]
+    apply (nat_ble_iff _ _).mpr
+    simp only [SharedWindow.alloc, plain, List.length_map]
+    exact Nat.le_trans (Nat.add_le_add_left bound _) x.window.fits
+  have span : (((x.window.alloc id).bytes.drop
+      (UInt64.ofNat (x.window.start + 8 * i)).toNat).take 8) = plain (raw (x.get i)) := by
+    have h := x.holds
+    unfold SharedWindow.Holds at h
+    rw [x.window.offset] at h
+    rw [off, ← List.drop_drop, ← laneBytes x.value i hi, ← h, Acc.slice _ _ _ _ bound]
+    rfl
+  constructor
+  · have check : sliceFromRawPartsCheck m false 1 0
+        (ptr id (x.window.start + 8 * i)) 8 = .ok (sub x.window id i) := by
+      dsimp only [sliceFromRawPartsCheck, sliceRefRawCheck, ptr]
+      rw [find]
+      dsimp only
+      erw [inside, isAligned_zero]
+      change (if !isSliceAllInit (((x.window.alloc id).bytes.drop
+        (UInt64.ofNat (x.window.start + 8 * i)).toNat).take 8) then
+        Except.error FaultKind.undefined else Except.ok (sub x.window id i)) = _
+      rw [span]
+      rfl
+    change (match sliceFromRawPartsCheck m false 1 0 (ptr id (x.window.start + 8 * i)) 8 with
+      | .error e => Except.error e
+      | .ok _ => Except.ok ()) = _
+    rw [check]
+  · rw [readBytes_ok_of_alloc (a := x.window.alloc id) find rfl inside (isAligned_zero _ _)]
+    exact congrArg Except.ok span
+
+abbrev indices (i : Nat) :=
+  Val.range (UInt64.ofNat (8 * i)) (UInt64.ofNat (8 * (i + 1)))
+
+-- SliceIndexRange checks both endpoints before adding the first offset
+-- to the actual pointer. The resulting slice retains its allocation ID.
+theorem indexRange (w : SharedWindow) (i : Nat)
+    (find : findAllocation id m.allocations = some (w.alloc id)) (hi : i < 8) :
+    execCoreCallOpWithMemOutcome m (.sliceIndexRange .shared B)
+      [(sliceTy, full w id), (.range (.int .isize false), indices i)] sliceTy =
+      .ok (sub w id i) m := by
+  have bound := laneBound hi
+  have lo := Nat.le_trans (Nat.le_add_right _ _) bound
+  have small : 64 < UInt64.size := by decide
+  have len : (UInt64.ofNat 64).toNat = 64 := rfl
+  have next := Scramble.advance w find 0 1 (8 * i) (by
+    rw [Nat.mul_one, show (0 : UInt64).toNat = 0 from rfl, Nat.zero_add]
+    exact lo)
+  rw [Nat.mul_one, show (0 : UInt64).toNat = 0 from rfl, Nat.zero_add] at next
+  change execSliceSubsliceOutcome m .shared .shared B (ptr id w.start) (UInt64.ofNat 64)
+    (UInt64.ofNat (8 * i)).toNat (UInt64.ofNat (8 * (i + 1))).toNat = _
+  unfold execSliceSubsliceOutcome
+  rw [Nat.mul_succ, UInt64.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt lo small),
+    UInt64.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt bound small), len,
+    (nat_ble_iff _ _).mpr (Nat.le_add_right _ 8), (nat_ble_iff _ _).mpr bound,
+    Nat.add_sub_cancel_left]
+  erw [fullValid w find]
+  change (match ptrAddInMem m 1 (ptr id w.start) (8 * i) with
+    | .error e => CoreCallOutcome.fault e
+    | .ok p => CoreCallOutcome.ok (.slicePtr p 8) m) = _
+  erw [next]
+  rfl
+
+end Slices
+
 section Entry
 
 -- Preserve the caller snapshot cm as the live memory m changes.
@@ -383,33 +491,40 @@ abbrev tail : List LocalSlot :=
   [d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, un,
    d, d, d, un, d, d, d, d, d, d, d, d, un, d, d, un]
 
-abbrev top (s4 s5 s6 s7 s8 s9 s11 s12 s13 s14 : LocalSlot) :=
-  [unit, iv (arg 1), iv (arg 2), iv (arg 3), s4, s5, s6, s7, s8, s9,
+abbrev top (x k : Input) (s4 s5 s6 s7 s8 s9 s11 s12 s13 s14 : LocalSlot) :=
+  [unit, iv (arg 1), iv (x.window.ptr 2), iv (k.window.ptr 3), s4, s5, s6, s7, s8, s9,
     unit, s11, s12, s13, s14, un, un] ++ tail
 
-abbrev start := top d d d d d d d d d d
+abbrev start (x k : Input) := top x k d d d d d d d d d d
 
 abbrev cur := LocalSlot.indirect ⟨4, 0⟩
 abbrev rp := iv (arg 4)
 
-abbrev loopTop := top un d d d d cur unit un rp rp
+abbrev loopTop (x k : Input) := top x k un d d d d cur unit un rp rp
 
 -- Every iteration begins just before Range::next at block 3.
-abbrev head (cm : CallerMemory) (a x k : Stripe) (i : Nat) :=
-  st cm (live a x k i) 3 6 loopTop
+abbrev head (cm : CallerMemory) (a : Stripe) (x k : Input) (i : Nat) :=
+  st cm (live a x k i) 3 6 (loopTop x k)
 
-variable (u v : Bool) (a x k : Stripe) (cm : CallerMemory)
+variable (u v : Bool) (a : Stripe) (x k : Input) (cm : CallerMemory)
 
 theorem localsStart :
-    initLocalsLoop Captured.body_29 [arg 1, arg 2, arg 3] 0 Captured.body_29.locals = start := by
+    initLocalsLoop Captured.body_29 [arg 1, x.window.ptr 2, k.window.ptr 3] 0
+      Captured.body_29.locals = start x k := rfl
+
+theorem entry :
+    entryMemoryWithCaller (windowMem a x.window k.window) = startMem a x k := by
+  dsimp only [entryMemoryWithCaller, windowMem, maxAllocAndProvId,
+    maxAllocBytesProvId, SharedWindow.alloc]
+  rw [Scramble.noProv, Scramble.noProv]
   rfl
 
 theorem init :
-    initStateV2 (p u v) (query a x k) =
-      .ok (st (mem a x k) (startMem a x k) 0 0 start) := by
-  let ⟨hc, ha, hr, hd, _⟩ := valid_query a x k (body := Captured.body_29) rfl
-  rw [← localsStart]
-  exact initStateV2_ok_of (p := prog 29 u v) (q := query a x k)
+    initStateV2 (p u v) (windowQuery a x.window k.window) =
+      .ok (st (windowMem a x.window k.window) (startMem a x k) 0 0 (start x k)) := by
+  let ⟨hc, ha, hr, hd, _⟩ := validWindowQuery a x.window k.window (body := Captured.body_29) rfl
+  rw [← entry, ← localsStart]
+  exact initStateV2_ok_of (p := prog 29 u v) (q := windowQuery a x.window k.window)
     (body := Captured.body_29) rfl rfl hc rfl rfl rfl rfl rfl rfl rfl rfl ha hr hd
 
 -- Specialize the private unsize proof in UnalignedTransfer to shared
@@ -437,9 +552,9 @@ theorem unsize {locals : List MirTy} {l l' : List LocalSlot}
 variable {u v : Bool} {cm : CallerMemory} {m : MemoryState}
 
 theorem borrow (b j src tmp out : Nat) (bb : BasicBlock) (srcMut : Mutability)
-    (w : IntWidth) (n id : Nat) (l1 l2 : List LocalSlot) {l : List LocalSlot}
-    (hArr : refValidInMem m .shared (.array (.int w false) n) (arg id) = .ok ())
-    (hSlice : refValidInMem m .shared (.slice (.int w false)) (view id 0 n) = .ok ())
+    (w : IntWidth) (n id off : Nat) (l1 l2 : List LocalSlot) {l : List LocalSlot}
+    (hArr : refValidInMem m .shared (.array (.int w false) n) (.ptr (ptr id off)) = .ok ())
+    (hSlice : refValidInMem m .shared (.slice (.int w false)) (view id off n) = .ok ())
     (hbb : Trusted.MirSemantics.getElem? Captured.body_29.basicBlocks b = some bb)
     (hRef : Trusted.MirSemantics.getElem? bb.statements j =
       some (.assign ⟨tmp, []⟩ (.ref .shared ⟨src, [.deref]⟩)))
@@ -447,17 +562,17 @@ theorem borrow (b j src tmp out : Nat) (bb : BasicBlock) (srcMut : Mutability)
       some (.assign ⟨out, []⟩ (.cast .unsize (mv tmp) (.ref .shared (.slice (.int w false))))))
     (hSrc : Trusted.MirSemantics.getElem? Captured.body_29.locals src =
       some (.ref srcMut (.array (.int w false) n)))
-    (hSlot : Trusted.MirSemantics.getElem? l src = some (iv (arg id)))
+    (hSlot : Trusted.MirSemantics.getElem? l src = some (iv (.ptr (ptr id off))))
     (hTmp : placeStaticTyV2 Captured.body_29.locals ⟨tmp, []⟩ =
       some (.ref .shared (.array (.int w false) n)))
     (hOut : placeStaticTyV2 Captured.body_29.locals ⟨out, []⟩ =
       some (.ref .shared (.slice (.int w false))))
     (hW : writePlaceDestV2 l m (.local tmp) (.ref .shared (.array (.int w false) n))
-      (arg id) = .ok (l1, m))
+      (.ptr (ptr id off)) = .ok (l1, m))
     (hOp : evalOperandToSlotV2 Captured.body_29.locals l1 m (mv tmp) =
-      .ok (.ref .shared (.array (.int w false) n), some (arg id), l, m))
+      .ok (.ref .shared (.array (.int w false) n), some (.ptr (ptr id off)), l, m))
     (hW' : writePlaceDestV2 l m (.local out) (.ref .shared (.slice (.int w false)))
-      (view id 0 n) = .ok (l2, m))
+      (view id off n) = .ok (l2, m))
     (hLen : Nat.blt n (Nat.pow 2 64) = true) :
     RunsToV2 (p u v) (st cm m b j l) (st cm m b (j + 2) l2) := by
   have hMut : (Mutability.beq srcMut .shared && Mutability.beq .shared .mut) = false := by
@@ -466,21 +581,21 @@ theorem borrow (b j src tmp out : Nat) (bb : BasicBlock) (srcMut : Mutability)
   · exact evalStepV2_assign_local (body := Captured.body_29) rfl hbb hRef hTmp
       (evalRvalueV2_ref_deref_ok hSrc hSlot hMut hArr) hW
   · exact evalStepV2_assign_local (body := Captured.body_29) rfl hbb hCast hOut
-      (unsize (p := ptr id) hLen hArr hSlice hOp) hW'
+      (unsize (p := ptr id off) hLen hArr hSlice hOp) hW'
 
 theorem reach (u v : Bool) (cm : CallerMemory) :
-    RunsToV2 (p u v) (st cm (startMem a x k) 0 0 start) (head cm a x k 0) := by
+    RunsToV2 (p u v) (st cm (startMem a x k) 0 0 (start x k)) (head cm a x k 0) := by
   let S := st cm (startMem a x k)
-  let L (s7 s8 : LocalSlot) := top un un un s7 s8 d d d d d
+  let L (s7 s8 : LocalSlot) := top x k un un un s7 s8 d d d d d
   let R := iv (.range 0 8)
   refine runsToV2_trans (s2 := S 0 5 (L un un)) (advance_runs (n := 5) rfl) ?_
   refine runsToV2_trans (s2 := S 0 7 (L (iv (view 1 0 8)) un)) ?_ ?_
-  · exact borrow 0 5 1 8 7 Captured.body_29.basicBlocks[0] .mut .i64 8 1
+  · exact borrow 0 5 1 8 7 Captured.body_29.basicBlocks[0] .mut .i64 8 1 0
       (L un (iv (arg 1))) _ (refValid_shared_of_mut (ref_acc (s := a) rfl))
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
-  refine runsToV2_trans (s2 := S 2 0 (top R un d d d d d d d d)) (advance_runs (n := 6) rfl) ?_
-  refine runsToV2_trans (s2 := S 3 0 (top un d d d d R d d d d)) (advance_runs (n := 5) rfl) ?_
-  refine runsToV2_trans (s2 := S 3 4 (top un d d d d R unit un un un))
+  refine runsToV2_trans (s2 := S 2 0 (top x k R un d d d d d d d d)) (advance_runs (n := 6) rfl) ?_
+  refine runsToV2_trans (s2 := S 3 0 (top x k un d d d d R d d d d)) (advance_runs (n := 5) rfl) ?_
+  refine runsToV2_trans (s2 := S 3 4 (top x k un d d d d R unit un un un))
     (advance_runs (n := 4) rfl) ?_
   exact advance_runs (n := 2) rfl
 
@@ -489,8 +604,8 @@ end Entry
 section ReadInputs
 
 abbrev cursor (i : Nat) := iv (.optionVal (some (num i)))
-abbrev base (i : Nat) :=
-  [unit, iv (arg 1), iv (arg 2), iv (arg 3), un, d, d, d, d, cur, unit,
+abbrev base (x k : Input) (i : Nat) :=
+  [unit, iv (arg 1), iv (x.window.ptr 2), iv (k.window.ptr 3), un, d, d, d, d, cur, unit,
     unit, cursor i, d, rp, un, un, us i]
 
 abbrev after27 : List LocalSlot :=
@@ -498,96 +613,101 @@ abbrev after27 : List LocalSlot :=
 
 -- The first call returns data to local 18. Local 23 keeps a copy for
 -- the xor while the second call returns the secret to local 24.
-abbrev xSlots (i : Nat) (s18 s19 s20 s21 : LocalSlot) :=
-  base i ++ [s18, s19, s20, s21, d, d, d, d, d, d] ++ after27
+abbrev xSlots (x k : Input) (i : Nat) (s18 s19 s20 s21 : LocalSlot) :=
+  base x k i ++ [s18, s19, s20, s21, d, d, d, d, d, d] ++ after27
 
-abbrev kSlots (i : Nat) (x : W) (s24 s25 s26 s27 : LocalSlot) :=
-  base i ++ [slot x, d, d, d, un, slot x, s24, s25, s26, s27] ++ after27
+abbrev kSlots (x k : Input) (i : Nat) (z : W) (s24 s25 s26 s27 : LocalSlot) :=
+  base x k i ++ [slot z, d, d, d, un, slot z, s24, s25, s26, s27] ++ after27
 
-abbrev loadX (cm : CallerMemory) (m : MemoryState) (i b j : Nat) (l : List LocalSlot) :=
-  loader 18 8 (frameV2 29 6 10 (xSlots i un un d un)) cm m b j l
-
-abbrev loadK (cm : CallerMemory) (m : MemoryState) (i : Nat) (x : W) (b j : Nat)
+abbrev loadX (x k : Input) (cm : CallerMemory) (m : MemoryState) (i b j : Nat)
     (l : List LocalSlot) :=
-  loader 24 9 (frameV2 29 8 13 (kSlots i x un un d un)) cm m b j l
+  loader 18 8 (frameV2 29 6 10 (xSlots x k i un un d un)) cm m b j l
 
-variable (u v : Bool) (a x k : Stripe) (cm : CallerMemory)
+abbrev loadK (x k : Input) (cm : CallerMemory) (m : MemoryState) (i : Nat) (z : W) (b j : Nat)
+    (l : List LocalSlot) :=
+  loader 24 9 (frameV2 29 8 13 (kSlots x k i z un un d un)) cm m b j l
+
+variable (u v : Bool) (a : Stripe) (x k : Input) (cm : CallerMemory)
 
 theorem returnX (m : MemoryState) (i : Nat) (z : W) :
-    evalStepV2 (p u v) (loadX cm m i 6 2 (loadResult 2 i z)) =
-      .step (st cm m 8 0 (xSlots i (slot z) un d un)) := by
+    evalStepV2 (p u v) (loadX x k cm m i 6 2 (loadResult x.window 2 i z)) =
+      .step (st cm m 8 0 (xSlots x k i (slot z) un d un)) := by
   exact evalStepV2_return_call_ok
     (body := Captured.body_4) (callerBody := Captured.body_29)
     (bb := Captured.body_4.basicBlocks[6])
     (callerBb := Captured.body_29.basicBlocks[6])
-    (f := callFrameV2 4 6 2 (loadResult 2 i z) (some ⟨18, []⟩) (some 8))
-    (caller := frameV2 29 6 10 (xSlots i un un d un))
+    (f := callFrameV2 4 6 2 (loadResult x.window 2 i z) (some ⟨18, []⟩) (some 8))
+    (caller := frameV2 29 6 10 (xSlots x k i un un d un))
     (retTy := U) (retVal := word z) (m1 := m)
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (writePlaceV2_immediate_ok (checked z) rfl rfl)
 
 theorem returnK (m : MemoryState) (i : Nat) (z y : W) :
-    evalStepV2 (p u v) (loadK cm m i z 6 2 (loadResult 3 i y)) =
-      .step (st cm m 9 0 (kSlots i z (slot y) un d un)) := by
+    evalStepV2 (p u v) (loadK x k cm m i z 6 2 (loadResult k.window 3 i y)) =
+      .step (st cm m 9 0 (kSlots x k i z (slot y) un d un)) := by
   exact evalStepV2_return_call_ok
     (body := Captured.body_4) (callerBody := Captured.body_29)
     (bb := Captured.body_4.basicBlocks[6])
     (callerBb := Captured.body_29.basicBlocks[8])
-    (f := callFrameV2 4 6 2 (loadResult 3 i y) (some ⟨24, []⟩) (some 9))
-    (caller := frameV2 29 8 13 (kSlots i z un un d un))
+    (f := callFrameV2 4 6 2 (loadResult k.window 3 i y) (some ⟨24, []⟩) (some 9))
+    (caller := frameV2 29 8 13 (kSlots x k i z un un d un))
     (retTy := U) (retVal := word y) (m1 := m)
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (writePlaceV2_immediate_ok (checked y) rfl rfl)
 
-abbrev loadInput (id i : Nat) :=
-  [un, iv (full id), us i, un, un, un, un, iv (full id), d, d, d, d, d, d, d, d]
+abbrev loadInput (w : SharedWindow) (id i : Nat) :=
+  [un, iv (full w id), us i, un, un, un, un, iv (full w id), d, d, d, d, d, d, d, d]
 
-abbrev loadRange (id i : Nat) :=
-  [un, iv (full id), us i, un, un, un, un, iv (full id),
-   iv (.range (UInt64.ofNat (8 * i)) (UInt64.ofNat (8 * (i + 1)))), d, d, d, d, d, d, d]
+abbrev loadRange (w : SharedWindow) (id i : Nat) :=
+  [un, iv (full w id), us i, un, un, un, un, iv (full w id),
+   iv (indices i), d, d, d, d, d, d, d]
 
 -- Computing the two offsets is independent of the slice. Share the
 -- calculation between data and secret for each index.
-def Offsets (u v : Bool) (i : Nat) : Prop :=
-  ∀ (id dst target : Nat) (f : FrameState) (cm : CallerMemory) (m : MemoryState),
-    advance (p u v) 23 (loader dst target f cm m 0 6 (loadInput id i)) =
-      some (loader dst target f cm m 2 6 (loadRange id i))
+private theorem offsets (entryId : DefId) {i : Nat} (hi : i < 8) (w : SharedWindow)
+    (id dst target : Nat) (f : FrameState) (cm : CallerMemory) (m : MemoryState) :
+    advance (prog entryId u v) 23 (loader dst target f cm m 0 6 (loadInput w id i)) =
+      some (loader dst target f cm m 2 6 (loadRange w id i)) := by
+  match i with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => rfl
+  | n + 8 => exact False.elim (Nat.not_lt_of_ge (Nat.le_add_left 8 n) hi)
 
 -- The iterator and the two calls use concrete indices 0 through 7.
 -- Keep their calculations separate from the proof about arbitrary word
 -- values. Each use of round must prove these fields at its index.
-structure Ready (u v : Bool) (cm : CallerMemory) (a x k : Stripe) (i : Nat) : Prop where
+structure Ready (u v : Bool) (cm : CallerMemory) (a : Stripe) (x k : Input) (i : Nat) : Prop where
   poll : advance (p u v) 10 (head cm a x k i) =
-    some (st cm (live a x k (i + 1)) 6 5 (xSlots i un un un d))
-  callX : advance (p u v) 4
-      (st cm (live a x k (i + 1)) 6 7 (xSlots i un (iv (full 2)) un d)) =
-    some (loadX cm (live a x k (i + 1)) i 0 0 (loadStart 2 i))
-  callK : advance (p u v) 4
-      (st cm (live a x k (i + 1)) 8 10 (kSlots i (x.get i) un (iv (full 3)) un d)) =
-    some (loadK cm (live a x k (i + 1)) i (x.get i) 0 0 (loadStart 3 i))
+    some (st cm (live a x k (i + 1)) 6 5 (xSlots x k i un un un d))
+  callX : advance (p u v) 3
+      (st cm (live a x k (i + 1)) 6 7 (xSlots x k i un (iv (full x.window 2)) un d)) =
+    some (st cm (live a x k (i + 1)) 6 10 (xSlots x k i un (iv (full x.window 2)) d (us i)))
+  callK : advance (p u v) 3
+      (st cm (live a x k (i + 1)) 8 10 (kSlots x k i (x.get i) un (iv (full k.window 3)) un d)) =
+    some (st cm (live a x k (i + 1)) 8 13
+      (kSlots x k i (x.get i) un (iv (full k.window 3)) d (us i)))
 
--- The slice operations check the computed window against the array.
--- Require both a valid reference and the exact bytes read through it.
-structure Load (u v : Bool) (m : MemoryState) (id i : Nat) (value : W) : Prop where
-  borrow : ∀ (dst target : Nat) (f : FrameState) (cm : CallerMemory),
-    advance (p u v) 6 (loader dst target f cm m 0 0 (loadStart id i)) =
-      some (loader dst target f cm m 0 6 (loadInput id i))
-  window : ∀ (dst target : Nat) (f : FrameState) (cm : CallerMemory),
-    advance (p u v) 4 (loader dst target f cm m 2 6 (loadRange id i)) =
-      some (loader dst target f cm m 3 3 (atArray id i))
-  valid : refValidInMem m .shared (.slice B) (sub id i) = .ok ()
-  read : readBytes m ⟨id, (ptr id (8 * i)).offsetBytes.toNat⟩ 8 0 =
-      .ok (Unaligned.plain (raw value))
-
-theorem Load.runs {u v : Bool} {m : MemoryState} {id i : Nat} {value : W}
-    (h : Load u v m id i value) (off : Offsets u v i)
+/-- Execute get_u64 with its caller suspended. Both reborrows, the
+subslice operation and the array conversion check references in this
+memory. The caller determines the entry ID and the return destination. -/
+theorem getWord {entryId : DefId} {m : MemoryState} {id i : Nat} (src : Input)
+    (find : findAllocation id m.allocations = some (src.window.alloc id))
+    (hi : i < 8)
     {dst target : Nat} {caller : FrameState} {cm : CallerMemory} :
-    RunsToV2 (p u v) (loader dst target caller cm m 0 0 (loadStart id i))
-      (loader dst target caller cm m 6 2 (loadResult id i value)) :=
-  runsToV2_trans (advance_runs (h.borrow dst target caller cm))
-    (runsToV2_trans (advance_runs (off id dst target caller cm m))
-      (runsToV2_trans (advance_runs (h.window dst target caller cm))
-        (loadTail h.valid h.read)))
+    RunsToV2 (prog entryId u v) (loader dst target caller cm m 0 0 (loadStart src.window id i))
+      (loader dst target caller cm m 6 2 (loadResult src.window id i (src.get i))) := by
+  have whole := fullValid src.window find
+  obtain ⟨valid, read⟩ := src.read i find hi
+  iterate 5 refine .step (evalStepV2_stmt_callers (body := Captured.body_4) rfl rfl rfl rfl) ?_
+  refine .step (evalStepV2_assign_local_callers (body := Captured.body_4) rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl whole) rfl) ?_
+  refine runsToV2_trans
+    (advance_runs (offsets u v entryId hi src.window id dst target caller cm m)) ?_
+  refine .step (evalStepV2_coreCall_ok (body := Captured.body_4) rfl rfl rfl rfl rfl rfl rfl
+    rfl (indexRange src.window i find hi) rfl) ?_
+  refine .step (evalStepV2_assign_local_callers (body := Captured.body_4) rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl valid) rfl) ?_
+  iterate 2 refine .step (evalStepV2_stmt_callers (body := Captured.body_4) rfl rfl rfl rfl) ?_
+  exact loadTail (w := src.window) valid read
 
 theorem copyScalar {m : MemoryState} {b j : Nat}
     {l l' : List LocalSlot} (bb : BasicBlock) (src dst : Nat) {ty : MirTy} {z : Val}
@@ -607,39 +727,45 @@ theorem copyScalar {m : MemoryState} {b j : Nat}
     (writePlaceDestV2_immediate_ok hc hd hw) haz
 
 theorem saveX (m : MemoryState) (i : Nat) (z : W) :
-    RunsToV2 (p u v) (st cm m 8 0 (xSlots i (slot z) un d un))
-      (st cm m 8 8 (kSlots i z un un un d)) := by
+    RunsToV2 (p u v) (st cm m 8 0 (xSlots x k i (slot z) un d un))
+      (st cm m 8 8 (kSlots x k i z un un un d)) := by
   let L (s23 : LocalSlot) :=
-    base i ++ [slot z, d, d, d, un, s23, d, d, d, d] ++ after27
+    base x k i ++ [slot z, d, d, d, un, s23, d, d, d, d] ++ after27
   refine runsToV2_trans (s2 := st cm m 8 4 (L un)) (advance_runs (n := 4) rfl) ?_
   exact .step (s' := st cm m 8 5 (L (slot z)))
     (copyScalar u v cm Captured.body_29.basicBlocks[8] 18 23 (checked z) rfl rfl rfl rfl rfl rfl)
     (advance_runs (n := 3) rfl)
 
-abbrev atXor (cm : CallerMemory) (a x k : Stripe) (i : Nat) :=
-  st cm (live a x k (i + 1)) 9 0 (kSlots i (x.get i) (slot (k.get i)) un d un)
+abbrev atXor (cm : CallerMemory) (a : Stripe) (x k : Input) (i : Nat) :=
+  st cm (live a x k (i + 1)) 9 0 (kSlots x k i (x.get i) (slot (k.get i)) un d un)
 
-theorem reads (i : Nat) (off : Offsets u v i) (h : Ready u v cm a x k i)
-    (hx : Load u v (live a x k (i + 1)) 2 i (x.get i))
-    (hk : Load u v (live a x k (i + 1)) 3 i (k.get i)) :
+theorem reads (i : Nat) (hi : i < 8) (h : Ready u v cm a x k i)
+    (check : checkValV2 (num i) (.int .isize false) = true) :
     RunsToV2 (p u v) (head cm a x k i) (atXor cm a x k i) := by
   let m := live a x k (i + 1)
   let z := x.get i
+  have fx := fullValid x.window (m := m) (id := 2) rfl
+  have fk := fullValid k.window (m := m) (id := 3) rfl
   refine runsToV2_trans (advance_runs h.poll) ?_
-  refine runsToV2_trans (s2 := st cm m 6 7 (xSlots i un (iv (full 2)) un d)) ?_ ?_
-  · exact borrow 6 5 2 20 19 Captured.body_29.basicBlocks[6] .shared .i8 64 2
-      (xSlots i un un (iv (arg 2)) d) _ (ref_bytes (s := x) rfl)
-      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  refine runsToV2_trans (s2 := st cm m 6 7 (xSlots x k i un (iv (full x.window 2)) un d)) ?_ ?_
+  · exact borrow 6 5 2 20 19 Captured.body_29.basicBlocks[6] .shared .i8 64 2 x.window.start
+      (xSlots x k i un un (iv (x.window.ptr 2)) d) _ (x.window.valid 2 rfl)
+      fx rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   refine runsToV2_trans (advance_runs h.callX) ?_
-  refine runsToV2_trans (hx.runs off) ?_
-  refine .step (returnX u v cm m i z) ?_
-  refine runsToV2_trans (saveX u v cm m i z) ?_
-  refine runsToV2_trans (s2 := st cm m 8 10 (kSlots i z un (iv (full 3)) un d)) ?_ ?_
-  · exact borrow 8 8 3 26 25 Captured.body_29.basicBlocks[8] .shared .i8 64 3
-      (kSlots i z un un (iv (arg 3)) d) _ (ref_bytes (s := k) rfl)
-      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  refine .step (evalStepV2_call_ok_imm rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl (args_pair rfl check) (refs_head fx rfl) rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (getWord u v (entryId := 29) (id := 2) x rfl hi) ?_
+  refine .step (returnX u v x k cm m i z) ?_
+  refine runsToV2_trans (saveX u v x k cm m i z) ?_
+  refine runsToV2_trans (s2 := st cm m 8 10 (kSlots x k i z un (iv (full k.window 3)) un d)) ?_ ?_
+  · exact borrow 8 8 3 26 25 Captured.body_29.basicBlocks[8] .shared .i8 64 3 k.window.start
+      (kSlots x k i z un un (iv (k.window.ptr 3)) d) _ (k.window.valid 3 rfl)
+      fk rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   refine runsToV2_trans (advance_runs h.callK) ?_
-  exact runsToV2_trans (hk.runs off) (.step (returnK u v cm m i z (k.get i)) (.refl _))
+  refine .step (evalStepV2_call_ok_imm rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl (args_pair rfl check) (refs_head fk rfl) rfl rfl rfl rfl rfl) ?_
+  exact runsToV2_trans (getWord u v (entryId := 29) (id := 3) k rfl hi)
+    (.step (returnK u v x k cm m i z (k.get i)) (.refl _))
 
 end ReadInputs
 

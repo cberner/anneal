@@ -7,7 +7,7 @@
 -- those terms.
 
 import StripeCall
-import ScrambleZip
+import ScramblePoll
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
 open Anneal.MirWp.Unaligned Anneal.InitLemmas
@@ -28,60 +28,68 @@ abbrev p := prog 27
 abbrev d := LocalSlot.dead
 abbrev u := LocalSlot.immediate none
 abbrev unit := reg .unit
-abbrev base := [unit, reg (arg 1), reg (arg 2), reg (arg 3)]
+abbrev base (x k : SharedWindow) := [unit, reg (arg 1), reg (x.ptr 2), reg (k.ptr 3)]
 abbrev tail := [unit, d, d, d, d, u, u] ++ List.replicate 28 d
-abbrev initial := base ++ List.replicate 20 d ++ tail
+abbrev initial (x k : SharedWindow) := base x k ++ List.replicate 20 d ++ tail
 abbrev st (cm : CallerMemory) (m : MemoryState) (b i : Nat) (l : List LocalSlot) :=
   stateV2 (frameV2 27 b i l) cm m
-abbrev start (a x k : Stripe) := entryMemoryWithCaller (mem a x k)
+abbrev start (a : Stripe) (x k : SharedWindow) : MemoryState :=
+  { nextAllocId := 4, allocations := (windowMem a x k).allocations }
+
+theorem entry (a : Stripe) (x k : SharedWindow) :
+    entryMemoryWithCaller (windowMem a x k) = start a x k := by
+  dsimp only [entryMemoryWithCaller, windowMem, maxAllocAndProvId,
+    maxAllocBytesProvId, SharedWindow.alloc]
+  rw [Scramble.noProv, Scramble.noProv]
+  rfl
 
 abbrev view := Scramble.view
 abbrev acc := Scramble.acc
 abbrev key := Scramble.key
 abbrev ptr := Scramble.ptr
-abbrev slot (off n : UInt64) : Allocation :=
+abbrev slot (x k : SharedWindow) (off n : UInt64) : Allocation :=
   { allocId := 4, alignLog2 := 3, mutability := .mut,
-    bytes := Scramble.slotBytes 1 off n ++ Scramble.slotBytes 2 off n ++
-      Scramble.slotBytes 3 off n ++ List.replicate 32 .uninit }
-abbrev active (a x k : Stripe) (off n : UInt64) : MemoryState :=
-  { nextAllocId := 5, allocations := [buffer 1 a, buffer 2 x, buffer 3 k, slot off n] }
+    bytes := Scramble.slotBytes 1 off n ++ Scramble.slotBytes 2 (x.pos off) n ++
+      Scramble.slotBytes 3 (k.pos off) n ++ List.replicate 32 .uninit }
+abbrev active (a : Stripe) (x k : SharedWindow) (off n : UInt64) : MemoryState :=
+  { nextAllocId := 5, allocations := [buffer 1 a, x.alloc 2, k.alloc 3, slot x k off n] }
 
-abbrev accSlices := base ++ [reg (view 1 0 2), d, d, d]
-abbrev bothSlices := accSlices ++ [reg (view 2 0 2), d, d, d]
-abbrev slices := bothSlices ++ [reg (view 3 0 2), d, d, d]
-abbrev prefixSlots := slices ++ [u] ++ List.replicate 6 d
+abbrev accSlices (x k : SharedWindow) := base x k ++ [reg (view 1 0 2), d, d, d]
+abbrev bothSlices (x k : SharedWindow) := accSlices x k ++ [reg (view 2 (x.pos 0) 2), d, d, d]
+abbrev slices (x k : SharedWindow) := bothSlices x k ++ [reg (view 3 (k.pos 0) 2), d, d, d]
+abbrev prefixSlots (x k : SharedWindow) := slices x k ++ [u] ++ List.replicate 6 d
 abbrev cursor := LocalSlot.indirect ⟨4, 0⟩
 abbrev rp := reg (ptr 4 0)
 abbrev z := Captured.ty_16
-abbrev triple (off n : UInt64) :=
-  Val.tuple [view 1 off n, view 2 off n, view 3 off n]
-abbrev item (off : UInt64) :=
-  Val.optionVal (some (.tuple [.tuple [ptr 1 off, ptr 2 off], ptr 3 off]))
-abbrev header := prefixSlots ++ [cursor] ++ tail
-abbrev nextSlots (v : Val) :=
-  prefixSlots ++ [cursor, unit, unit, reg v, u, rp, u, u] ++ List.replicate 28 d
-abbrev enter := slices ++ List.replicate 8 d ++ tail
+abbrev triple (x k : SharedWindow) (off n : UInt64) :=
+  Val.tuple [view 1 off n, view 2 (x.pos off) n, view 3 (k.pos off) n]
+abbrev item (x k : SharedWindow) (off : UInt64) :=
+  Val.optionVal (some (.tuple [.tuple [ptr 1 off, ptr 2 (x.pos off)], ptr 3 (k.pos off)]))
+abbrev header (x k : SharedWindow) := prefixSlots x k ++ [cursor] ++ tail
+abbrev nextSlots (x k : SharedWindow) (v : Val) :=
+  prefixSlots x k ++ [cursor, unit, unit, reg v, u, rp, u, u] ++ List.replicate 28 d
+abbrev enter (x k : SharedWindow) := slices x k ++ List.replicate 8 d ++ tail
 
-theorem init_eq :
-    initLocalsLoop Captured.body_27 [arg 1, arg 2, arg 3] 0 Captured.body_27.locals =
-      initial := rfl
+theorem init_eq (x k : SharedWindow) :
+    initLocalsLoop Captured.body_27 [arg 1, x.ptr 2, k.ptr 3] 0 Captured.body_27.locals =
+      (initial x k) := rfl
 
 macro "borrow_array " h:term:max : tactic => `(tactic| (
   refine RunsToV2.step (evalStepV2_assign_local rfl rfl rfl rfl
     (evalRvalueV2_ref_deref_ok rfl rfl rfl $h) rfl) ?_ ))
 
-def ValidSlices (m : MemoryState) (off n : UInt64) : Prop :=
+def ValidSlices (x k : SharedWindow) (m : MemoryState) (off n : UInt64) : Prop :=
   refValidInMem m .mut (.slice acc) (view 1 off n) = .ok () ∧
-  refValidInMem m .shared (.slice key) (view 2 off n) = .ok () ∧
-  refValidInMem m .shared (.slice key) (view 3 off n) = .ok ()
+  refValidInMem m .shared (.slice key) (view 2 (x.pos off) n) = .ok () ∧
+  refValidInMem m .shared (.slice key) (view 3 (k.pos off) n) = .ok ()
 
-theorem first (a x k : Stripe) : ValidSlices (start a x k) 0 2 :=
+theorem first (a : Stripe) (x k : SharedWindow) : ValidSlices x k (start a x k) 0 2 :=
   ⟨Scramble.refChunks (s := a) rfl (by decide) rfl,
-   Scramble.refChunks (s := x) rfl (by decide) rfl,
-   Scramble.refChunks (s := k) rfl (by decide) rfl⟩
+   Scramble.sharedChunks x rfl (by decide),
+   Scramble.sharedChunks k rfl (by decide)⟩
 
-theorem ValidSlices.refs {m : MemoryState} {off n : UInt64} (h : ValidSlices m off n) :
-    refsValidInMem m z (triple off n) = true :=
+theorem ValidSlices.refs {x k : SharedWindow} {m : MemoryState} {off n : UInt64} (h : ValidSlices x k m off n) :
+    refsValidInMem m z (triple x k off n) = true :=
   (bool_and_iff _ _).mpr ⟨refsValidInMem_of_refValid h.1,
     (bool_and_iff _ _).mpr ⟨refsValidInMem_of_refValid h.2.1,
       (bool_and_iff _ _).mpr ⟨refsValidInMem_of_refValid h.2.2, rfl⟩⟩⟩
@@ -90,49 +98,86 @@ macro "retag_valid " h:term:max : tactic => `(tactic| (
   refine RunsToV2.step (evalStepV2_assign_local (body := Captured.body_27)
     rfl rfl rfl rfl (Scramble.retag $h rfl) rfl) ?_ ))
 
-macro "make_chunks " h:term:max hs:term:max : tactic => `(tactic| (
-  borrow_array $h
-  refine RunsToV2.step (evalStepV2_assign_local (body := Captured.body_27)
-    rfl rfl rfl rfl (unsize rfl $h rfl rfl) rfl) ?_
-  iterate 5 refine RunsToV2.step rfl ?_
-  retag_valid (refsValidInMem_of_refValid $hs) ))
+abbrev afterAcc (x k : SharedWindow) :=
+  accSlices x k ++ List.replicate 16 d ++ tail
+abbrev afterData (x k : SharedWindow) :=
+  bothSlices x k ++ List.replicate 12 d ++ tail
 
-theorem splitInputs (v w : Bool) (cm : CallerMemory) (a x k : Stripe) :
-    RunsToV2 (p v w) (st cm (start a x k) 0 0 initial)
-      (st cm (start a x k) 3 5 enter) := by
+private theorem splitAcc (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : SharedWindow) :
+    RunsToV2 (p v w) (st cm (start a x k) 0 0 (initial x k))
+      (st cm (start a x k) 1 5 (afterAcc x k)) := by
   have ha := ref_acc (m := start a x k) (s := a) rfl
-  have hx := ref_bytes (id := 2) (m := start a x k) (s := x) rfl
-  have hk := ref_bytes (id := 3) (m := start a x k) (s := k) rfl
   have hs := first a x k
   iterate 3 refine .step rfl ?_
-  make_chunks ha hs.1
-  iterate 4 refine .step rfl ?_
-  make_chunks hx hs.2.1
-  iterate 4 refine .step rfl ?_
-  make_chunks hk hs.2.2
+  borrow_array ha
+  refine .step (evalStepV2_assign_local (body := Captured.body_27)
+    rfl rfl rfl rfl (unsize rfl ha rfl rfl) rfl) ?_
+  iterate 5 refine .step rfl ?_
+  retag_valid (refsValidInMem_of_refValid hs.1)
+  exact .step rfl (.refl _)
+
+private theorem splitData (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : SharedWindow) :
+    RunsToV2 (p v w) (st cm (start a x k) 1 5 (afterAcc x k))
+      (st cm (start a x k) 2 5 (afterData x k)) := by
+  have h := x.valid (m := start a x k) 2 rfl
+  have hs := first a x k
+  obtain ⟨_, _, _, _, _, _, _, _, h'⟩ :=
+    array_span (n := 8) (a := 6) rfl rfl rfl h
+  iterate 3 refine .step rfl ?_
+  borrow_array h
+  refine .step (evalStepV2_assign_local (body := Captured.body_27)
+    rfl rfl rfl rfl (unsize rfl h h' rfl) rfl) ?_
   refine .step rfl ?_
-  exact .refl _
+  refine .step (evalStepV2_coreCall_ok (body := Captured.body_27)
+    rfl rfl rfl rfl rfl rfl rfl rfl (Scramble.chunkCall (id := 2) x rfl h') rfl) ?_
+  iterate 3 refine .step rfl ?_
+  retag_valid (refsValidInMem_of_refValid hs.2.1)
+  exact .step rfl (.refl _)
 
-abbrev fresh := prefixSlots ++ [reg (triple 0 2)] ++ tail
+private theorem splitSecret (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : SharedWindow) :
+    RunsToV2 (p v w) (st cm (start a x k) 2 5 (afterData x k))
+      (st cm (start a x k) 3 5 (enter x k)) := by
+  have h := k.valid (m := start a x k) 3 rfl
+  have hs := first a x k
+  obtain ⟨_, _, _, _, _, _, _, _, h'⟩ :=
+    array_span (n := 8) (a := 6) rfl rfl rfl h
+  iterate 3 refine .step rfl ?_
+  borrow_array h
+  refine .step (evalStepV2_assign_local (body := Captured.body_27)
+    rfl rfl rfl rfl (unsize rfl h h' rfl) rfl) ?_
+  refine .step rfl ?_
+  refine .step (evalStepV2_coreCall_ok (body := Captured.body_27)
+    rfl rfl rfl rfl rfl rfl rfl rfl (Scramble.chunkCall (id := 3) k rfl h') rfl) ?_
+  iterate 3 refine .step rfl ?_
+  retag_valid (refsValidInMem_of_refValid hs.2.2)
+  exact .step rfl (.refl _)
 
-private theorem tripleZip {m : MemoryState} (h : ValidSlices m 0 2) :
+theorem splitInputs (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : SharedWindow) :
+    RunsToV2 (p v w) (st cm (start a x k) 0 0 (initial x k))
+      (st cm (start a x k) 3 5 (enter x k)) :=
+  runsToV2_trans (splitAcc v w cm a x k)
+    (runsToV2_trans (splitData v w cm a x k) (splitSecret v w cm a x k))
+
+abbrev fresh (x k : SharedWindow) := prefixSlots x k ++ [reg (triple x k 0 2)] ++ tail
+
+private theorem tripleZip {x k : SharedWindow} {m : MemoryState} (h : ValidSlices x k m 0 2) :
     execCoreCallOpWithMemOutcome m .sliceZip
-      [(Scramble.z, Scramble.pair 0 2), (.ref .shared (.slice key), view 3 0 2)] z =
-        .ok (triple 0 2) m := by
-  have ok : tryPayloadValidV2 m z (triple 0 2) = true :=
+      [(Scramble.z, Scramble.pair x 0 2), (.ref .shared (.slice key), view 3 (k.pos 0) 2)] z =
+        .ok (triple x k 0 2) m := by
+  have ok : tryPayloadValidV2 m z (triple x k 0 2) = true :=
     (bool_and_iff _ _).mpr ⟨h.refs, rfl⟩
-  change (if !checkValV2 (triple 0 2) z || !tryPayloadValidV2 m z (triple 0 2)
-    then CoreCallOutcome.fault .undefined else .ok (triple 0 2) m) = _
+  change (if !checkValV2 (triple x k 0 2) z || !tryPayloadValidV2 m z (triple x k 0 2)
+    then CoreCallOutcome.fault .undefined else .ok (triple x k 0 2) m) = _
   rw [ok]
   rfl
 
-private theorem intoIter {m : MemoryState} (h : ValidSlices m 0 2) :
-    execCoreCallOpWithMemOutcome m .sliceIntoIter [(z, triple 0 2)] z =
-      .ok (triple 0 2) m := by
-  have ok : tryPayloadValidV2 m z (triple 0 2) = true :=
+private theorem intoIter {x k : SharedWindow} {m : MemoryState} (h : ValidSlices x k m 0 2) :
+    execCoreCallOpWithMemOutcome m .sliceIntoIter [(z, triple x k 0 2)] z =
+      .ok (triple x k 0 2) m := by
+  have ok : tryPayloadValidV2 m z (triple x k 0 2) = true :=
     (bool_and_iff _ _).mpr ⟨h.refs, rfl⟩
-  change (if !tryPayloadValidV2 m z (triple 0 2)
-    then CoreCallOutcome.fault .undefined else .ok (triple 0 2) m) = _
+  change (if !tryPayloadValidV2 m z (triple x k 0 2)
+    then CoreCallOutcome.fault .undefined else .ok (triple x k 0 2) m) = _
   rw [ok]
   rfl
 
@@ -140,11 +185,11 @@ macro "iterator_op " h:term:max : tactic => `(tactic| (
   refine RunsToV2.step (evalStepV2_coreCall_ok (body := Captured.body_27)
     rfl rfl rfl rfl rfl rfl rfl rfl $h rfl) ?_ ))
 
-theorem prepare (v w : Bool) (cm : CallerMemory) (a x k : Stripe) :
-    RunsToV2 (p v w) (st cm (start a x k) 3 5 enter)
-      (st cm (start a x k) 8 0 fresh) := by
+theorem prepare (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : SharedWindow) :
+    RunsToV2 (p v w) (st cm (start a x k) 3 5 (enter x k))
+      (st cm (start a x k) 8 0 (fresh x k)) := by
   have hs := first a x k
-  have h2 : Scramble.Suffixes (start a x k) 0 2 := ⟨hs.1, hs.2.1⟩
+  have h2 : Scramble.Suffixes x (start a x k) 0 2 := ⟨hs.1, hs.2.1⟩
   iterate 5 refine .step rfl ?_
   borrow_array hs.1
   iterator_op (Scramble.setupIter h2)
@@ -163,33 +208,46 @@ theorem prepare (v w : Bool) (cm : CallerMemory) (a x k : Stripe) :
 open Anneal.LoopInvV2.Slice
 
 abbrev dst := MirTy.option (.tuple [.tuple [.ref .mut acc, .ref .shared key], .ref .shared key])
-abbrev usable (a x k : Stripe) (off n : UInt64) :=
-  Receiver z (active a x k off n) (addr 4 0) ⟨4, 0⟩ (triple off n)
-abbrev poll :=
-  prefixSlots ++ [cursor, unit, unit, u, rp, rp, u, u] ++ List.replicate 28 d
+abbrev usable (a : Stripe) (x k : SharedWindow) (off n : UInt64) :=
+  Receiver z (active a x k off n) (addr 4 0) ⟨4, 0⟩ (triple x k off n)
+abbrev poll (x k : SharedWindow) :=
+  prefixSlots x k ++ [cursor, unit, unit, u, rp, rp, u, u] ++ List.replicate 28 d
 
 theorem typed : Typed z dst := ⟨_, rfl, rfl, rfl⟩
 
-theorem ready0 (a x k : Stripe) : usable a x k 0 2 := by
-  have hs : ValidSlices (active a x k 0 2) 0 2 :=
+private theorem ready (a : Stripe) (x k : SharedWindow) (off n : UInt64)
+    (hs : ValidSlices x k (active a x k off n) off n)
+    (apart : spansPairwiseDisjoint (valueAccessSpansList (active a x k off n)
+      [.ref .mut z, z] [.ptr (addr 4 0), triple x k off n]) = true := by rfl) :
+    usable a x k off n := by
+  refine ⟨rfl, ⟨_, rfl, ?_⟩, hs.refs, apart⟩
+  let decoded := fun o : UInt64 =>
+    UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 o.toNat))
+  change Except.ok (ε := FaultKind) (some (MemPlace.mk 4 0), Val.tuple [
+    view 1 (decoded off) (decoded n), view 2 (decoded (x.pos off)) (decoded n),
+    view 3 (decoded (k.pos off)) (decoded n)]) = _
+  dsimp only [decoded]
+  rw [Scramble.decodeOffset, Scramble.decodeOffset,
+    Scramble.decodeOffset, Scramble.decodeOffset]
+
+theorem ready0 (a : Stripe) (x k : SharedWindow) : usable a x k 0 2 :=
+  ready a x k 0 2
     ⟨Scramble.refChunks (s := a) rfl (by decide) rfl,
-     Scramble.refChunks (s := x) rfl (by decide) rfl,
-     Scramble.refChunks (s := k) rfl (by decide) rfl⟩
-  exact ⟨rfl, ⟨_, rfl, rfl⟩, hs.refs, rfl⟩
+     Scramble.sharedChunks x rfl (by decide), Scramble.sharedChunks k rfl (by decide)⟩
 
-theorem ready32 (a x k : Stripe) : usable a x k 32 1 := by
-  have hs : ValidSlices (active a x k 32 1) 32 1 :=
+theorem ready32 (a : Stripe) (x k : SharedWindow) : usable a x k 32 1 :=
+  ready a x k 32 1
     ⟨Scramble.refChunks (s := a) rfl (by decide) rfl,
-     Scramble.refChunks (s := x) rfl (by decide) rfl,
-     Scramble.refChunks (s := k) rfl (by decide) rfl⟩
-  exact ⟨rfl, ⟨_, rfl, rfl⟩, hs.refs, rfl⟩
+     Scramble.sharedChunks x rfl (by decide), Scramble.sharedChunks k rfl (by decide)⟩
 
-theorem ready64 (a x k : Stripe) : usable a x k 64 0 :=
-  ⟨rfl, ⟨_, rfl, rfl⟩, rfl, rfl⟩
+theorem ready64 (a : Stripe) (x k : SharedWindow) : usable a x k 64 0 :=
+  ready a x k 64 0
+    ⟨Scramble.refChunks (s := a) rfl (by decide) rfl,
+     Scramble.sharedChunks x rfl (by decide), Scramble.sharedChunks k rfl (by decide)⟩
 
-theorem promote (v w : Bool) (cm : CallerMemory) (a x k : Stripe) :
-    RunsToV2 (p v w) (st cm (start a x k) 8 0 fresh)
-      (st cm (active a x k 0 2) 8 6 poll) := by
+theorem promote (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : SharedWindow) :
+    RunsToV2 (p v w) (st cm (start a x k) 8 0 (fresh x k))
+      (st cm (active a x k 0 2) 8 6 (poll x k)) := by
   have h := (ready0 a x k).valid
   iterate 4 refine .step rfl ?_
   refine .step (evalStepV2_assign_local (body := Captured.body_27) rfl rfl rfl rfl
@@ -197,46 +255,52 @@ theorem promote (v w : Bool) (cm : CallerMemory) (a x k : Stripe) :
   borrow_array h
   exact .refl _
 
-theorem reborrow (v w : Bool) (cm : CallerMemory) (a x k : Stripe) (off n : UInt64)
+theorem reborrow (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : SharedWindow) (off n : UInt64)
     (h : usable a x k off n) :
-    RunsToV2 (p v w) (st cm (active a x k off n) 8 0 header)
-      (st cm (active a x k off n) 8 6 poll) := by
+    RunsToV2 (p v w) (st cm (active a x k off n) 8 0 (header x k))
+      (st cm (active a x k off n) 8 6 (poll x k)) := by
   iterate 4 refine .step rfl ?_
   refine .step (evalStepV2_assign_local (body := Captured.body_27) rfl rfl rfl rfl
     (Scramble.borrow 4 h.valid) rfl) ?_
   borrow_array h.valid
   exact .refl _
 
-theorem poll0 (v w : Bool) (cm : CallerMemory) (a x k : Stripe) :
-    RunsToV2 (p v w) (st cm (active a x k 0 2) 8 6 poll)
-      (st cm (active a x k 32 1) 9 0 (nextSlots (item 0))) := by
+theorem poll0 (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : SharedWindow) :
+    RunsToV2 (p v w) (st cm (active a x k 0 2) 8 6 (poll x k))
+      (st cm (active a x k 32 1) 9 0 (nextSlots x k (item x k 0))) := by
   have h := ready0 a x k
-  have hn : sliceNextValue (active a x k 0 2) z (addr 4 0) (triple 0 2) =
-      .ok (item 0, triple 32 1) := by
+  have hn : sliceNextValue (active a x k 0 2) z (addr 4 0) (triple x k 0 2) =
+      .ok (item x k 0, triple x k 32 1) := by
     unfold sliceNextValue
     rw [h.refs, h.apart]
+    dsimp only [z, Captured.ty_16, triple]
+    erw [Scramble.takeKey x (id := 2) rfl 0 2 (by decide) (by decide),
+      Scramble.takeKey k (id := 3) rfl 0 2 (by decide) (by decide)]
     rfl
   iterator_op (h.yielded (m' := active a x k 32 1) typed hn rfl)
   exact .refl _
 
-theorem poll32 (v w : Bool) (cm : CallerMemory) (a x k : Stripe) :
-    RunsToV2 (p v w) (st cm (active a x k 32 1) 8 6 poll)
-      (st cm (active a x k 64 0) 9 0 (nextSlots (item 32))) := by
+theorem poll32 (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : SharedWindow) :
+    RunsToV2 (p v w) (st cm (active a x k 32 1) 8 6 (poll x k))
+      (st cm (active a x k 64 0) 9 0 (nextSlots x k (item x k 32))) := by
   have h := ready32 a x k
-  have hn : sliceNextValue (active a x k 32 1) z (addr 4 0) (triple 32 1) =
-      .ok (item 32, triple 64 0) := by
+  have hn : sliceNextValue (active a x k 32 1) z (addr 4 0) (triple x k 32 1) =
+      .ok (item x k 32, triple x k 64 0) := by
     unfold sliceNextValue
     rw [h.refs, h.apart]
+    dsimp only [z, Captured.ty_16, triple]
+    erw [Scramble.takeKey x (id := 2) rfl 32 1 (by decide) (by decide),
+      Scramble.takeKey k (id := 3) rfl 32 1 (by decide) (by decide)]
     rfl
   iterator_op (h.yielded (m' := active a x k 64 0) typed hn rfl)
   exact .refl _
 
-theorem poll64 (v w : Bool) (cm : CallerMemory) (a x k : Stripe) :
-    RunsToV2 (p v w) (st cm (active a x k 64 0) 8 6 poll)
-      (st cm (active a x k 64 0) 9 0 (nextSlots (.optionVal none))) := by
+theorem poll64 (v w : Bool) (cm : CallerMemory) (a : Stripe) (x k : SharedWindow) :
+    RunsToV2 (p v w) (st cm (active a x k 64 0) 8 6 (poll x k))
+      (st cm (active a x k 64 0) 9 0 (nextSlots x k (.optionVal none))) := by
   have h := ready64 a x k
-  have hn : sliceNextValue (active a x k 64 0) z (addr 4 0) (triple 64 0) =
-      .ok (.optionVal none, triple 64 0) := by
+  have hn : sliceNextValue (active a x k 64 0) z (addr 4 0) (triple x k 64 0) =
+      .ok (.optionVal none, triple x k 64 0) := by
     unfold sliceNextValue
     rw [h.refs, h.apart]
     rfl

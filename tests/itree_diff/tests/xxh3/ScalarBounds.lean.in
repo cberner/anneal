@@ -1,0 +1,94 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Init
+
+/-!
+Arithmetic obligations for the scalar callers in the pinned XXH3 example.
+Lengths and offsets count bytes unless explicitly indexed by lane or stripe.
+These lemmas establish window sizes and loop limits. Applying them to the
+MIR requires a separate proof that each caller supplies these arguments.
+-/
+
+namespace ScalarBounds
+
+/-- The exact range used by get_u32 and get_u64. The end bound also
+bounds both multiplications and the index increment for a Rust slice. -/
+theorem word {len width i : Nat} (hw : width = 4 ∨ width = 8)
+    (hi : i < len / width) :
+    i + 1 ≤ len ∧ (i + 1) * width ≤ len ∧
+    (i + 1) * width - i * width = width := by
+  rcases hw with rfl | rfl <;> omega
+
+/-- A checked range produces exactly enough bytes for try_into. -/
+theorem wordBytes {xs : List UInt8} {width i : Nat} (hw : width = 4 ∨ width = 8)
+    (hi : i < xs.length / width) :
+    ((xs.drop (i * width)).take width).length = width := by
+  obtain ⟨_, bound, size⟩ := word hw hi
+  rw [List.length_take, List.length_drop, Nat.min_eq_left]
+  omega
+
+/-- Includes the high half of hash128_0, which calls hash64_0 at byte 24
+and therefore reaches word 11 of the default secret. -/
+theorem short (n : Nat) :
+    (0 < n → n / 2 < n ∧ n - 1 < n) ∧
+    (4 ≤ n → n - 4 + 4 = n) ∧ (9 ≤ n → n - 8 + 8 = n) ∧
+    (∀ off ≤ 24, ∀ i ≤ 8, (i + 1) * 8 ≤ 192 - off) ∧
+    (∀ i ≤ 3, (i + 1) * 4 ≤ 192) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> intros <;> omega
+
+/-- The descending 64-bit loop and the unrolled 128-bit branches read
+one 16-byte window from each end and two consecutive secret windows. -/
+theorem medium {n i : Nat} (lo : 17 ≤ n) (hi : n ≤ 128)
+    (step : i ≤ (n - 1) / 32) :
+    16 * i + 16 ≤ n ∧ 16 * (i + 1) ≤ n ∧
+    n - 16 * (i + 1) + 16 ≤ n ∧ 32 * i + 32 ≤ 192 := by
+  omega
+
+/-- Initial and post-avalanche loops use different secret offsets.
+The final pair for the 128-bit result starts at n - 16 and n - 32. -/
+theorem midsize {n : Nat} (lo : 129 ≤ n) (hi : n ≤ 240) :
+    (∀ i < 8, 16 * i + 16 ≤ n ∧ 16 * i + 16 ≤ 192) ∧
+    (∀ i < 4, 32 * i + 32 ≤ n ∧ 32 * i + 32 ≤ 192) ∧
+    (∀ i < n / 16, 16 * i + 16 ≤ n ∧ 16 * (i - 8) + 3 + 16 ≤ 192) ∧
+    (∀ i < n / 32, 32 * i + 32 ≤ n ∧ 3 + 32 * (i - 4) + 32 ≤ 192) ∧
+    (n - 16 + 16 = n ∧ 136 - 17 + 16 ≤ 192) ∧
+    (n - 32 + 32 = n ∧ 136 - 33 + 32 ≤ 192) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;> omega
+
+theorem generate {i : Nat} (hi : i < 192 / 16) :
+    2 * i + 1 < 192 / 8 ∧ 16 * (i + 1) ≤ 192 ∧
+    16 * i + 8 - 16 * i = 8 ∧ 16 * (i + 1) - (16 * i + 8) = 8 := by
+  omega
+
+/-- split_at leaves fewer than 16 stripes. The quotient identifies the
+number of complete chunks_exact iterations, even at a block boundary. -/
+theorem splitBlocks {n : Nat} (lo : 240 < n) :
+    let blocks := (n - 1) / 1024
+    let stripes := (n - 1) / 64
+    blocks * 16 ≤ stripes ∧ stripes - blocks * 16 < 16 ∧
+    blocks * 16 / 16 = blocks ∧ n - 64 + 64 = n := by
+  dsimp
+  omega
+
+/-- A complete block or the residual block consumes only bytes before
+the final byte. The final stripe may overlap the last ordinary stripe. -/
+theorem stripe {n block i : Nat} (lo : 240 < n)
+    (step : (block < (n - 1) / 1024 ∧ i < 16) ∨
+      (block = (n - 1) / 1024 ∧ i < (n - 1) / 64 - block * 16)) :
+    64 * (block * 16 + i) + 64 < n ∧
+    8 * i + 64 ≤ 192 ∧ (block * 16 + i) % 16 = i := by
+  omega
+
+theorem finalWindows {i : Nat} (hi : i < 4) :
+    128 + 64 ≤ 192 ∧ 192 - 64 - 7 + 64 ≤ 192 ∧
+    2 * i + 1 < 8 ∧ 11 + 16 * i + 16 ≤ 192 ∧
+    (192 - 64 - 11) + 16 * i + 16 ≤ 192 := by
+  omega
+
+end ScalarBounds

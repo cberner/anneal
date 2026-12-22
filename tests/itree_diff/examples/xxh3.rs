@@ -313,6 +313,7 @@ fn main() {
         "StripeAcc",
         "StripeCoverage",
         "StripeKernels",
+        "ScalarBounds",
         "ScalarWords",
         "ScalarLoop",
         "ScalarProof",

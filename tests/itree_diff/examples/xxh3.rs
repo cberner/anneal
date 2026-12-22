@@ -21,7 +21,9 @@
 //! aarch64-unknown-linux-gnu. Reference correctness is a separate theorem.
 //!
 //! Use `--neon` with that same target library to verify both captured
-//! NEON kernels, including the helper calls and the complete loop.
+//! NEON kernels, including the helper calls and the complete loop, and
+//! both public dispatch paths. Use `--neon-no-std` to check the compiled
+//! AArch64 dispatch without the standard library.
 //!
 //! Use `--no-std baseline`, `--no-std +avx2` or `--no-std +avx512f` to
 //! check compile-time dispatch for both widths at the 240-byte boundary.
@@ -95,7 +97,8 @@ fn main() {
     let checkout = args.next().expect("supply the pinned xxh3 checkout");
     let mut profile = None;
     let mode = args.next();
-    let neon = mode.as_deref().is_some_and(|s| s == "--neon");
+    let neon_no_std = mode.as_deref().is_some_and(|s| s == "--neon-no-std");
+    let neon = neon_no_std || mode.as_deref().is_some_and(|s| s == "--neon");
     let (word, cross) = match mode {
         None => (false, false),
         Some(_) if neon => (false, false),
@@ -129,7 +132,7 @@ fn main() {
             });
             (false, false)
         }
-        Some(_) => panic!("expected --word, --cross-scalar, --neon or --no-std"),
+        Some(_) => panic!("expected --word, --cross-scalar, --neon, --neon-no-std or --no-std"),
     };
     assert!(args.next().is_none(), "unexpected extra arguments");
     let src = Path::new(&checkout).join("src");
@@ -175,6 +178,7 @@ fn main() {
         .arg(&module);
         match profile {
             Some((flag, ..)) => inv.arg(format!("--target-feature={flag}")),
+            None if neon_no_std => inv,
             None => inv.arg("--cfg").arg("feature=\"std\""),
         }
     };
@@ -220,7 +224,9 @@ fn main() {
         } else {
             (
                 inv.arg("--scope").arg("crate").arg("--shard-min-bodies").arg("52"),
-                if neon {
+                if neon_no_std {
+                    "61e596b140315e58eeafd60cef8c05f8ec032a63c963ee131afd21d36e8d1b17"
+                } else if neon {
                     "549536dde62e9169271952db6532dd7d1be00dc14976b41d3932ca21a526c1d6"
                 } else {
                     profile.map(|p| p.4).unwrap_or(
@@ -285,12 +291,14 @@ fn main() {
         for name in ["Anneal.MirWp.V2ReturnMem", "Anneal.XXH3"] {
             compile(&root.join("theory"), name);
         }
-        fs::write(
-            dir.join("DispatchCore.lean"),
-            include_str!("../tests/xxh3/DispatchCore.lean.in"),
-        )
-        .unwrap();
-        compile(&dir, "DispatchCore");
+        for name in ["DispatchInputs", "DispatchCore"] {
+            fs::copy(
+                root.join(format!("tests/itree_diff/tests/xxh3/{name}.lean.in")),
+                dir.join(format!("{name}.lean")),
+            )
+            .unwrap();
+            compile(&dir, name);
+        }
         let proof = include_str!("../tests/xxh3/BuildDispatch.lean.in")
             .replace("@REQ@", requirement)
             .replace("@NAME@", backend)
@@ -326,6 +334,7 @@ fn main() {
         "Anneal.XXH3.AVX2",
         "Anneal.XXH3.AVX512",
         "Anneal.XXH3.Neon",
+        "Anneal.XXH3.Dispatch",
     ];
     let word_imports = [
         "Anneal.BitVec",
@@ -395,6 +404,9 @@ fn main() {
         "ScalarBounds",
         "ScalarWords",
         "SecretWindow",
+        "DispatchInputs",
+        "DispatchCore",
+        "DispatchRun",
         "ScalarLoop",
         "GenSecretBase",
         "GenSecretSetup",
@@ -416,6 +428,8 @@ fn main() {
         "StripeEquivalent",
     ];
     let neon_proofs = [
+        "DispatchInputs",
+        "ArmDispatch",
         "NeonPair",
         "StripeInputs",
         "WideMemory",
@@ -446,12 +460,14 @@ fn main() {
     let templates = root.join("tests/itree_diff/tests/xxh3");
     let proofs: &[&str] = if word {
         &["Mul128"]
+    } else if neon_no_std {
+        &["DispatchInputs", "ArmDispatch"]
     } else if neon {
         &neon_proofs
     } else {
         &stripe_proofs
     };
-    if !word {
+    if !word && !neon_no_std {
         let (stripe, scramble, shift) = if neon { ("20", "12", "13") } else { ("29", "18", "19") };
         let bindings = include_str!("../tests/xxh3/ScalarBindings.lean.in")
             .replace("@STRIPE@", stripe)

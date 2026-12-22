@@ -1,0 +1,363 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Captured
+import Anneal.InitLemmas
+import Anneal.LeBytes
+import Anneal.MirWp.Scalars
+import Anneal.MirWp.V2ReturnMem
+import Anneal.MirWp.V2StepShield
+import Anneal.XXH3
+
+namespace DispatchCore
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+noncomputable section
+
+abbrev bytes := MirTy.slice (.int .i8 false)
+abbrev slice := MirTy.ref .shared bytes
+abbrev U := MirTy.int .i64 false
+abbrev Z := MirTy.int .isize false
+abbrev num (i : Nat) := Val.scalar ⟨.isize, false, BitVec.ofNat 128 i⟩
+abbrev word (x : BitVec 64) :=
+  Val.scalar ⟨.i64, false, BitVec.ofNat 128 x.toNat⟩
+abbrev iv (v : Val) := LocalSlot.immediate (some v)
+abbrev un := LocalSlot.immediate none
+abbrev d := LocalSlot.dead
+
+-- Keep all caller allocations and the original pointer, including offsets
+-- into larger buffers and the provenance-free case for empty slices.
+structure Input where
+  cm : CallerMemory
+  aid : Option AllocId
+  off : UInt64
+  len : UInt64
+  seed : BitVec 64
+
+namespace Input
+variable (x : Input)
+abbrev data := Val.slicePtr ⟨x.aid, x.off, .isize⟩ x.len
+abbrev seedVal := word x.seed
+abbrev mem := entryMemoryWithCaller x.cm
+abbrev query : Query := ⟨[x.data, x.seedVal], x.cm⟩
+-- Both signatures have the same parameter types. The initialization
+-- proof below checks this against the selected body on each machine.
+abbrev Valid := ValidEntryArgsV2 Captured.body_1 x.query
+
+theorem refOk (h : x.Valid) :
+    refValidInMem x.mem .shared bytes x.data = .ok () := by
+  have hs : refsValidInMemList x.mem [slice, U] [x.data, x.seedVal] = true :=
+    h.2.2.1
+  dsimp only [refsValidInMemList, refsValidInMem, slice] at hs
+  cases hv : refValidInMem x.mem .shared bytes x.data with
+  | ok u => cases u; rfl
+  | error k => rw [hv] at hs; cases hs
+
+theorem wordOk (seed : BitVec 64) : checkValV2 (word seed) U = true := by
+  change checkVal (word seed) U = true
+  apply checkVal_scalar_of_toNat_lt
+  change seed.toNat % (2 ^ 128) < 2 ^ 64
+  rw [Nat.mod_eq_of_lt (Nat.lt_trans seed.isLt
+    (by decide : (2 : Nat)^64 < 2 ^ 128))]
+  exact seed.isLt
+
+theorem seedOk : checkValV2 x.seedVal U = true := wordOk x.seed
+
+theorem lenFits : x.len.toNat < 2 ^ 128 :=
+  Nat.lt_trans x.len.toBitVec.isLt (by decide : (2 : Nat)^64 < 2 ^ 128)
+
+theorem lengthOk : checkValV2 (num x.len.toNat) Z = true := by
+  change checkVal (num x.len.toNat) Z = true
+  apply checkVal_scalar_of_toNat_lt
+  change x.len.toNat % (2 ^ 128) < 2 ^ 64
+  rw [Nat.mod_eq_of_lt x.lenFits]
+  exact x.len.toBitVec.isLt
+
+theorem lengthCall (h : x.Valid) :
+    execCoreCallOpWithMemOutcome x.mem .sliceLen [(slice, x.data)] Z =
+      .ok (num x.len.toNat) x.mem := by
+  have hc : execCoreCallOp x.mem .sliceLen [(slice, x.data)] Z =
+      .ok (num x.len.toNat) := by
+    change (match refValidInMem x.mem .shared bytes x.data with
+      | .error k => Except.error k
+      | .ok () => Except.ok (Val.scalar ⟨.isize, false,
+        truncateBits .isize (BitVec.ofNat 128 x.len.toNat)⟩)) = _
+    rw [x.refOk h,
+      truncateBits_ofNat_of_lt .isize (n := x.len.toNat) x.len.toBitVec.isLt]
+
+  dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
+    execCoreCallWithMemOutcome]
+  rw [hc]
+  rfl
+
+theorem compareLength :
+    evalBinOp .le (num x.len.toNat) (num 240) =
+      .ok (.bool (decide (x.len.toNat ≤ 240))) := by
+  have hn : (BitVec.ofNat 128 x.len.toNat).toNat = x.len.toNat :=
+    Nat.mod_eq_of_lt x.lenFits
+  change Except.ok (Val.bool (decide (decodeScalar
+    ⟨.isize, false, BitVec.ofNat 128 x.len.toNat⟩ ≤ Int.ofNat 240))) = _
+  rw [decodeScalar_unsigned_of_lt (by rw [hn]; exact x.len.toBitVec.isLt), hn]
+  have he : (Int.ofNat x.len.toNat ≤ Int.ofNat 240) ↔ x.len.toNat ≤ 240 :=
+    Int.ofNat_le
+  simp only [he]
+
+abbrev locals (tail : List LocalSlot) := [un, iv x.data, iv x.seedVal] ++ tail
+abbrev atPc (id b i : Nat) (tail : List LocalSlot) :=
+  stateV2 (frameV2 id b i (x.locals tail)) x.cm x.mem
+
+-- Unannotated slots start live, including the default secret temporary.
+abbrev tail :=
+  initLocalsLoop Captured.body_1 [] 5 (Captured.body_1.locals.drop 5)
+abbrev start (id : Nat) := x.atPc id 0 0 (d :: d :: tail)
+abbrev branch (id : Nat) (short : Bool) :=
+  x.atPc id (if short then 2 else 4) 0 (un :: un :: tail)
+
+def result (k : Except FaultKind Val) (ls : List LocalSlot) (m : MemoryState) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  match k with
+  | .error e => .error e
+  | .ok v => .ok (v, ls, m)
+
+theorem comparison (ret : MirTy) (vt : List VTableDesc) :
+    let ls := ret :: Captured.body_1.locals.tail
+    let l := x.locals (un :: iv (num x.len.toNat) :: tail)
+    let l' := x.locals (un :: un :: tail)
+    let rv := Rvalue.binaryOp .le (.move ⟨4, []⟩)
+      (.constant ⟨Z, .scalar 240⟩)
+    evalRvalueV2 ls l x.mem .bool rv vt =
+      .ok (.bool (decide (x.len.toNat ≤ 240)), l', x.mem) := by
+  intro ls l l' rv
+  have hr : evalRvalueV2 ls l x.mem .bool rv vt =
+      result (evalBinOp .le (num x.len.toNat) (num 240)) l' x.mem := rfl
+  rw [hr, x.compareLength]
+  rfl
+
+end Input
+
+-- Decoding the 192-byte constant and traversing the captured backend
+-- locals both exceed the default recursion depth.
+set_option maxRecDepth 4096
+set_option maxHeartbeats 2000000
+
+abbrev arrayTy := MirTy.array (.int .i8 false) 192
+
+def secretBytes : List RodataByte :=
+  (Anneal.LeBytes.toLeBytesAux 192 secret).map (fun b => .init (UInt8.ofBitVec b))
+
+namespace Input
+variable (x : Input)
+abbrev extended :=
+  (allocRodataMemory x.mem (secretBytes.map rodataByteToAllocByte) 0).1
+abbrev secretPtr : PtrVal := ⟨some x.mem.nextAllocId, 0, .isize⟩
+abbrev secretView := Val.slicePtr x.secretPtr (UInt64.ofNat 192)
+abbrev alloc : Allocation :=
+  { allocId := x.mem.nextAllocId, bytes := secretBytes.map rodataByteToAllocByte,
+    alignLog2 := 0, mutability := .shared, live := true }
+
+theorem findSecret : findAllocation x.mem.nextAllocId x.extended.allocations =
+    some x.alloc :=
+  findAllocation_cons_eq (x := x.alloc) (Anneal.InitLemmas.nat_beq_refl _)
+
+theorem validSecret :
+    refValidInMem x.extended .shared arrayTy (.ptr x.secretPtr) = .ok () := by
+  unfold refValidInMem
+  dsimp only [secretPtr]
+  rw [x.findSecret]
+  rfl
+
+theorem validView :
+    refValidInMem x.extended .shared bytes x.secretView = .ok () := by
+  apply refValidInMem_of_sliceCheck (v := x.secretView)
+  unfold sliceFromRawPartsCheck sliceRefRawCheck
+  dsimp only [secretPtr]
+  rw [x.findSecret]
+  rfl
+
+theorem extendedRef (h : x.Valid) :
+    refValidInMem x.extended .shared bytes x.data = .ok () := by
+  have hr := sliceCheck_of_refValidInMem (x.refOk h)
+  have hv := sliceFromRawPartsCheck_u8_inv hr
+  apply refValidInMem_of_sliceCheck (v := x.data)
+  unfold sliceFromRawPartsCheck sliceRefRawCheck at hr ⊢
+  dsimp only [data] at hr ⊢
+  cases ha : x.aid with
+  | none => rw [ha] at hr; exact hr
+  | some a =>
+    rw [ha] at hr
+    dsimp only [data] at hr ⊢
+    obtain ⟨b, hf, _⟩ := hv.2.2.2 a ha
+    have hlt : a < x.mem.nextAllocId :=
+      entryMemoryWithCaller_nextAllocId_ge_succ (cm := x.cm) hf
+    have he : findAllocation a x.extended.allocations =
+        findAllocation a x.mem.allocations :=
+      findAllocation_cons_ne (x := x.alloc) (Nat.ne_of_gt hlt)
+    rw [he]
+    exact hr
+
+abbrev secretTy := MirTy.ref .shared arrayTy
+abbrev secretOp := Operand.constant ⟨secretTy, .rodataRef secretBytes 0 0 none⟩
+
+theorem install (tys : List MirTy) (ls : List LocalSlot) (vt : List VTableDesc) :
+    evalRvalueV2 tys ls x.mem secretTy (.useRetag secretOp) vt =
+      .ok (.ptr x.secretPtr, ls, x.extended) := by
+  have ho : evalOperandToSlotV2 tys ls x.mem secretOp =
+      .ok (secretTy, some (.ptr x.secretPtr), ls, x.extended) := by
+    change evalRodataRefConstV2 secretTy secretBytes 0 0 none ls x.mem = _
+    unfold evalRodataRefConstV2
+    rw [show (!Nat.blt secretBytes.length isizeMaxBytes || !Nat.ble 0 29 ||
+        !Nat.blt 0 (Nat.pow 2 64)) = false from rfl]
+    dsimp only [secretTy]
+    rw [show (isUnsizedTy arrayTy ||
+      !rodataPointeeOkV2 arrayTy (secretBytes.map rodataByteToAllocByte) 0) =
+        false from rfl]
+    change (match refValidInMem x.extended .shared arrayTy (.ptr x.secretPtr) with
+      | .error k => Except.error k
+      | .ok () => .ok (secretTy, some (Val.ptr x.secretPtr), ls, x.extended)) = _
+    rw [x.validSecret]
+  dsimp only [evalRvalueV2]
+  rw [ho]
+  dsimp only
+  rw [mirTy_beq_refl, refsValidInMem_of_refValid x.validSecret]
+  rfl
+
+theorem unsize {tys : List MirTy} {ls ls' : List LocalSlot} {vt : List VTableDesc}
+    (hop : evalOperandToSlotV2 tys ls x.extended (.move ⟨8, []⟩) =
+      .ok (secretTy, some (.ptr x.secretPtr), ls', x.extended)) :
+    evalRvalueV2 tys ls x.extended slice (.cast .unsize (.move ⟨8, []⟩) slice) vt =
+      .ok (x.secretView, ls', x.extended) := by
+  dsimp only [evalRvalueV2]
+  rw [mirTy_beq_refl, hop]
+  dsimp only [secretTy, arrayTy]
+  rw [mirTy_beq_refl, show Nat.blt 192 (Nat.pow 2 64) = true from rfl,
+    x.validSecret]
+  dsimp only
+  rw [x.validView]
+  rfl
+
+abbrev shortArgs := [x.data, x.secretView, x.seedVal]
+
+theorem checkArgs :
+    checkArgsMatchV2 x.shortArgs [slice, slice, U] = true := by
+  change (true && (true && (checkValV2 x.seedVal U && true))) = true
+  rw [x.seedOk]
+  rfl
+
+theorem refs (h : x.Valid) :
+    refsValidInMemList x.extended [slice, slice, U] x.shortArgs = true := by
+  unfold shortArgs
+  rw [refsValidInMemList, refsValidInMem_of_refValid (x.extendedRef h),
+    refsValidInMemList, refsValidInMem_of_refValid x.validView]
+  rfl
+
+theorem disjoint :
+    spansPairwiseDisjoint
+      (valueAccessSpansList x.extended [slice, slice, U] x.shortArgs) = true := by
+  exact spansPairwiseDisjoint_slice_u8_pair
+    (ptr := ⟨x.aid, x.off, .isize⟩) (pR := x.secretPtr) (lenL := x.len)
+    (lenR := 192) (.inl ⟨rfl, rfl⟩)
+end Input
+
+-- wide selects the 128-bit public entry point.
+abbrev entry (wide : Bool) := if wide then 2 else 1
+
+abbrev outputTy (wide : Bool) := MirTy.int (if wide then .i128 else .i64) false
+
+def advance (p : Program) : Nat → State → Option State
+  | 0, s => some s
+  | n + 1, s =>
+    match evalStepV2 p s with
+    | .step t => advance p n t
+    | _ => none
+
+theorem advance_runs {p : Program} {s t : State} {n : Nat}
+    (h : advance p n s = some t) : RunsToV2 p s t := by
+  induction n generalizing s with
+  | zero => cases h; exact .refl _
+  | succ n ih =>
+    rw [advance] at h
+    cases hs : evalStepV2 p s with
+    | step next =>
+      rw [hs] at h
+      exact .step hs (ih h)
+    | _ => rw [hs] at h; cases h
+
+abbrev digest (wide : Bool) (n : Nat) :=
+  if wide then Val.scalar ⟨.i128, false, BitVec.ofNat 128 n⟩
+  else word (BitVec.ofNat 64 n)
+
+theorem digestOk (wide : Bool) (n : Nat) :
+    checkValV2 (digest wide n) (outputTy wide) = true := by
+  cases wide
+  · exact Input.wordOk (BitVec.ofNat 64 n)
+  · change checkVal (.scalar ⟨.i128, false, BitVec.ofNat 128 n⟩)
+      (.int .i128 false) = true
+    exact checkVal_scalar_of_toNat_lt (BitVec.ofNat 128 n).isLt
+
+def returned (x : Input) (wide : Bool) (n : Nat) (m : MemoryState) :=
+  TerminalOut.returned ⟨digest wide n, extractReturnMemoryV2 x.cm m []⟩
+
+namespace Input
+
+/-- Decode precisely the bytes of the caller's subslice. -/
+def Reads (x : Input) (xs : List UInt8) : Prop :=
+  xs.length = x.len.toNat ∧
+  match x.aid with
+  | none => xs = []
+  | some a => ∃ alloc, findAllocation a x.cm.allocations = some alloc ∧
+      initBytes? ((alloc.bytes.drop x.off.toNat).take x.len.toNat) = some xs
+
+private theorem initialized (bs : List AllocByte) (h : isSliceAllInit bs = true) :
+    ∃ xs, initBytes? bs = some xs ∧ xs.length = bs.length := by
+  induction bs with
+  | nil => exact ⟨[], rfl, rfl⟩
+  | cons b bs ih =>
+    cases b with
+    | uninit => cases h
+    | init b _ =>
+      obtain ⟨xs, hx, hl⟩ := ih h
+      exact ⟨b :: xs, by rw [initBytes?, hx], congrArg Nat.succ hl⟩
+
+theorem reads (x : Input) (h : x.Valid) : ∃ xs, x.Reads xs := by
+  have hv := sliceFromRawPartsCheck_u8_inv (sliceCheck_of_refValidInMem (x.refOk h))
+  unfold Reads
+  cases ha : x.aid with
+  | none => exact ⟨[], (hv.2.2.1 ha).2.symm, rfl⟩
+  | some a =>
+    obtain ⟨b, hf, _, hb, _, hi⟩ := hv.2.2.2 a ha
+    obtain ⟨xs, hx, hl⟩ := initialized _ hi
+    refine ⟨xs, ?_, b, hf, hx⟩
+    rw [hl, List.length_take, List.length_drop, Nat.min_eq_left]
+    exact Nat.le_sub_of_add_le' hb
+
+end Input
+
+-- Invert the public signature without imposing an allocation shape, a
+-- zero offset or a canonical caller memory on the input.
+theorem Input.ofValid (q : Query) (hv : ValidEntryArgsV2 Captured.body_1 q) :
+    ∃ x : Input, x.query = q ∧ x.Valid := by
+  have ha : checkArgsMatchV2 q.args [slice, U] = true := hv.2.1
+  obtain ⟨v, u, args, hv', hu⟩ := checkArgsMatchV2_pair_inv ha
+  obtain ⟨p, len, rfl, hw⟩ := checkValV2_slice_u8_inv hv'
+  obtain ⟨bits, rfl, hb⟩ := checkValV2_int_iff.mp hu
+  let x : Input := ⟨q.callerMem, p.allocId, p.offsetBytes, len, bvExtractLsb 63 0 bits⟩
+  have he : x.query = q := by
+    have hd : x.data = Val.slicePtr p len := by
+      dsimp only [Input.data, x]
+      rw [← hw]
+    have hs : x.seedVal = Val.scalar ⟨.i64, false, bits⟩ :=
+      congrArg (fun b => Val.scalar ⟨.i64, false, b⟩) hb
+    unfold Input.query
+    rw [hd, hs, ← args]
+  exact ⟨x, he, by unfold Input.Valid; rw [he]; exact hv⟩
+
+def reference (x : Input) (wide : Bool) (xs : List UInt8) :=
+  if wide then (XXH3_128bits_withSeed xs x.seed).toNat
+  else (XXH3_64bits_withSeed xs x.seed).toNat
+
+end
+end DispatchCore

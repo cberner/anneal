@@ -1,0 +1,68 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import DispatchCore
+import Anneal.XXH3.Dispatch
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp DispatchCore
+open Anneal.XXH3.Dispatch
+
+namespace DispatchRun
+noncomputable section
+
+set_option maxRecDepth 4096
+set_option maxHeartbeats 2000000
+
+theorem entries :
+    Captured.body_1.identity = "rust-path-v1::xxh3::hash64_with_seed" ∧
+    Captured.body_2.identity = "rust-path-v1::xxh3::hash128_with_seed" ∧
+    Captured.body_1.locals.length = 27 ∧ Captured.body_2.locals.length = 27 ∧
+    usesX86Detection Captured.program = true ∧
+    onX86Machine Captured.program false false = Captured.program ∧
+    Captured.body_1.targetFeature = .baseline ∧
+    Captured.body_2.targetFeature = .baseline :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem large (wide : Bool) (x : Input) (h : x.Valid) (u v : Bool) :
+    RunsToV2 (program (.runtime u v) wide) (x.branch (entry wide) false)
+      ((Route.large (x86Choice u v)).entered x (.runtime u v) wide) := by
+  cases v
+  · cases u
+    · cases wide <;> enter_large 24 x h
+    · cases wide <;> enter_large 21 x h
+  · cases wide <;> enter_large 11 x h
+
+/-- The detector answers are independent. An AVX-512 detection selects
+that backend for either digest width even when the AVX2 check is false. -/
+theorem publicDispatch (wide : Bool) (x : Input) (h : x.Valid) (u v : Bool) :
+    Selected x (.runtime u v) wide
+      (if x.len.toNat ≤ 240 then .short else .large (x86Choice u v))
+      (if x.len.toNat ≤ 240 then .baseline else x86Choice u v) (detected u v) := by
+  have hd := dispatch x h (.runtime u v) wide (x86Choice u v) (large wide x h u v)
+  by_cases hs : x.len.toNat ≤ 240
+  · simp only [ite_eq_left hs] at hd ⊢
+    cases wide <;> exact ⟨rfl, rfl, rfl, rfl, hd⟩
+  · simp only [ite_eq_right hs] at hd ⊢
+    cases wide <;> cases u <;> cases v <;> exact ⟨rfl, rfl, rfl, rfl, hd⟩
+
+theorem boundary (wide u v : Bool) :
+    Selected (exampleInput 240) (.runtime u v) wide .short .baseline (detected u v) ∧
+    Selected (exampleInput 241) (.runtime u v) wide (.large (x86Choice u v))
+      (x86Choice u v) (detected u v) :=
+  ⟨publicDispatch wide _ validExamples.1 u v,
+    publicDispatch wide _ validExamples.2 u v⟩
+
+/-- info: 'DispatchRun.publicDispatch' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms publicDispatch
+/-- info: 'DispatchRun.boundary' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms boundary
+
+end
+end DispatchRun

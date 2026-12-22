@@ -950,8 +950,11 @@ private theorem liveUninitAbsSlot?_sound {ty : MirTy} {slot : MirAbsSlot}
   | unit =>
     injection h with hEq; subst hEq
     exact ⟨rfl, rfl⟩
+  | never =>
+    injection h with hEq; subst hEq
+    exact ⟨rfl, rfl⟩
   | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
-  | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | never | unsupported
+  | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | unsupported
   | option _
   | range _
   | vec _
@@ -1322,7 +1325,9 @@ theorem bodyVerified_of_autoVerifyAcyclicOrder {p : Program} {defId : DefId}
     (fun _ hArgs _ => autoVerifyAcyclicOrder_sound hVer hArgs) h_nocall
 
 /-- One-liner `BodyVerified` discharge for a function verified by
-`autoVerifyCutpoints` (supporting loops with Bourdoncle cutpoints). -/
+`autoVerifyCutpoints` (supporting loops with Bourdoncle cutpoints). A local of
+type `!` without storage markers has the slot `.never` in each cutpoint. A long
+body may need a higher `maxRecDepth` for the `rfl` proof of `hVer`. -/
 theorem bodyVerified_of_autoVerifyCutpoints {p : Program} {defId : DefId}
     {body : Body} {safetyPre : List Val → Prop}
     {retInv : MirAbsSlot} {cutpoints : List (BasicBlockId × MirAbsEnv)}

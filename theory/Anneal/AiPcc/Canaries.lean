@@ -55,6 +55,7 @@ Exercises the full `Anneal.AiPcc` stack (`BitArith`, `Tnum`, `WrappedInterval`,
    clobbered `RelGuard` branch refinement, invalid/duplicate/incomplete or
    misordered `rpoOrder` schedules, `RelGuard`-carrying return invariants,
    non-inductive loop cutpoints, and `StorageDead` violations.
+5. A `while` loop with a `!` local, and rejected reads and writes of one.
 -/
 
 /-- Constant `u64` MIR `Operand` constructor. -/
@@ -941,6 +942,86 @@ theorem canary_non_monotonic_rpo_auto_verified :
     BodyVerified (bodyProg nonMonotonicRpoBody) 0 nonMonotonicRpoBody
       (fun _ => True) :=
   AutoProve.bodyVerified_of_autoVerifyAcyclic rfl rfl rfl
+
+/-- `fn f(n: u8) -> u8 { let mut i = 0; while i < n { i += 1 }; i }`, with the
+`!` local `_3` that `rustc` leaves without storage markers in such a body.
+`exit` holds the statements of the last block. -/
+@[expose] def neverLocalLoopBody (exit : List StatementKind) : Body :=
+  { identity := "ai_pcc_never_local_loop"
+    argumentCount := 1
+    locals := [.int .i8 false, .int .i8 false, .bool, .never]
+    basicBlocks := [
+      { statements := [.assign (mkPlace 0) (.use (mkU8Const 0))]
+        terminator := .goto 1
+        cleanup := false },
+      -- bb1: loop header
+      { statements := [
+          .storageLive 2,
+          .assign (mkPlace 2) (.binaryOp .lt (mkCopy 0) (mkCopy 1))
+        ]
+        terminator := .switchInt (mkCopy 2)
+          { branches := [(0, 3)], otherwise := 2 }
+        cleanup := false },
+      { statements := [
+          .assign (mkPlace 0) (.binaryOp .add (mkCopy 0) (mkU8Const 1)),
+          .storageDead 2
+        ]
+        terminator := .goto 1
+        cleanup := false },
+      { statements := exit
+        terminator := .return_
+        cleanup := false }
+    ] }
+
+/-- The loop-header invariant of `neverLocalLoopBody`, with `slot` for `_3`. -/
+@[expose] def neverLocalLoopCutpoints (slot : MirAbsSlot) :
+    List (BasicBlockId × MirAbsEnv) :=
+  [(1, [.uint .i8 (AbsVal.topInit 8), .uint .i8 (AbsVal.topInit 8), .dead,
+    slot])]
+
+/-- `buildEntryEnv?` gives a live `!` local the slot `.never`. -/
+theorem canary_never_local_entry_env :
+    AutoProve.buildEntryEnv? (neverLocalLoopBody []) =
+      some [.uint .i8 (AbsVal.uninit 8), .uint .i8 (AbsVal.topInit 8), .dead,
+        .never] :=
+  rfl
+
+/-- A loop with a `!` local verifies from its header invariant alone. -/
+theorem canary_never_local_loop_verified :
+    BodyVerified (bodyProg (neverLocalLoopBody [])) 0 (neverLocalLoopBody [])
+      (fun _ => True) :=
+  AutoProve.bodyVerified_of_autoVerifyCutpoints
+    (retInv := .uint .i8 (AbsVal.topInit 8))
+    (cutpoints := neverLocalLoopCutpoints .never)
+    (rpoOrder := [0, 1, 2, 3])
+    rfl rfl rfl
+
+/-- The slot `.never` matches only itself. A `!` local cannot be read or moved,
+and no operand has the type that an assignment to it needs. The first conjunct
+is the control for those that use `verify`. The last two are a body that only
+returns: it verifies for a `()` result, but not for a `!` result, which is
+uninitialized. -/
+theorem canary_negative_never_local_rejections :
+    let verify := fun exit slot => AutoProve.autoVerifyCutpoints
+      (neverLocalLoopBody exit) (.uint .i8 (AbsVal.topInit 8))
+      (neverLocalLoopCutpoints slot) [0, 1, 2, 3]
+    let verifyReturn := fun ty slot => AutoProve.autoVerifyCutpoints
+      { neverLocalLoopBody [] with
+        locals := [ty], argumentCount := 0
+        basicBlocks := [
+          { statements := [], terminator := .return_, cleanup := false }] }
+      slot [] [0]
+    verify [] .never = true ∧
+    verify [] .dead = false ∧
+    verify [] .unit = false ∧
+    verify [] (.bool .uninit) = false ∧
+    verify [.assign (mkPlace 0) (.use (mkCopy 3))] .never = false ∧
+    verify [.assign (mkPlace 0) (.use (mkMove 3))] .never = false ∧
+    verify [.assign (mkPlace 3) (.use (mkCopy 3))] .never = false ∧
+    verify [.assign (mkPlace 3) (.use (mkU8Const 0))] .never = false ∧
+    verifyReturn .unit .unit = true ∧
+    verifyReturn .never .never = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end Anneal.AiPcc
 

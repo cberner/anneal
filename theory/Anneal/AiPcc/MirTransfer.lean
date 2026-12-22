@@ -214,6 +214,7 @@ private theorem absVal_exactVal?_eq {w c x : Nat} {a : AbsVal}
   | .sint _ a => a.isInit
   | .bool ba => ba.isInit
   | .unit => true
+  | .never => false
 
 private theorem slot_denote_uint_init_elim {locals : List LocalSlot}
     {w : IntWidth} {a : AbsVal} {cs : LocalSlot}
@@ -283,6 +284,7 @@ private theorem slot_denote_init_imm_some {locals : List LocalSlot}
   cases slot with
   | dead => exact False.elim (bool_false_ne_true hInit)
   | unit => exact ⟨.unit, hDen.2⟩
+  | never => exact False.elim (bool_false_ne_true hInit)
   | uint w a =>
     have hTy : ty = .int w false := hDen.1
     subst hTy
@@ -3441,6 +3443,7 @@ private theorem deallocateLocal_nonIndirect (mem : MemoryState)
     cases s with
     | dead => nomatch hDen
     | unit => nomatch hDen.2
+    | never => nomatch hDen.2
     | uint _ _ | sint _ _ => exact False.elim hDen.2
     | bool _ => exact False.elim hDen.2
 
@@ -3454,6 +3457,7 @@ private theorem slot_denote_live_imm {locals : List LocalSlot} {ty : MirTy}
     cases s with
     | dead => exact False.elim (bool_false_ne_true hLive)
     | unit => cases hDen.2
+    | never => cases hDen.2
     | _ => exact False.elim hDen.2
 
 private theorem localUintNat?_of_bool_slot_none {locals : List LocalSlot}
@@ -3549,6 +3553,9 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
               | unit =>
                 injection hU with hEq; subst hEq
                 exact ⟨rfl, rfl⟩
+              | never =>
+                injection hU with hEq; subst hEq
+                exact ⟨rfl, rfl⟩
               | _ => exact False.elim (option_none_ne_some hU)
             have hEnv' := setMirAbsSlot_sound hEnv hTy hStep hSetConc hNewDen
             refine ⟨locals', ?_, hEnv'⟩
@@ -3629,6 +3636,7 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
                     cases newSlot with
                     | dead => exact hR.2.2.1
                     | unit => exact hR.2.2.1
+                    | never => exact hR.2.2.1
                     | uint _ _ => exact hR.2.2.1
                     | sint _ _ => exact hR.2.2.1
                     | bool ba =>

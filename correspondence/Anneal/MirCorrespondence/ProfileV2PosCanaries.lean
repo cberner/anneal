@@ -466,8 +466,10 @@ theorem readImmediate_mem_u8_v2 (types : List MirTy)
         (validRange := refFullWrappingRangeSize (Miri.ABI.Size.ofBytes 1))),
       some lay.ty⟩⟩
   have h_lml : lml = mplaceTy.layout := rfl
+  -- `_`, not `⟨st.machine, none⟩`: the constructor would be elaborated only
+  -- after `h_ga`, whose type would first fail to unify.
   have h_gpl := getPlaceAlloc_sized_of_access_v2' st.machine.memory mem1
-    ⟨st.machine, none⟩ mplaceTy ghost none cfg.globalHooks
+    _ mplaceTy ghost none cfg.globalHooks
     (Miri.Interpreter.PlaceMachine.accessHooks cfg) cfg.dynamicLayout
     ⟨aid, rng, alloc⟩ rfl h_aln h_ga
   rw [h_lml]
@@ -527,8 +529,10 @@ theorem readImmediate_mem_ptr_v2 (tyId : TyId)
         (validRange := refFullWrappingRangeSize (Miri.ABI.Size.ofBytes 8))),
       some lay.ty⟩⟩
   have h_lml : lml = mplaceTy.layout := rfl
+  -- `_`, not `⟨st.machine, none⟩`: the constructor would be elaborated only
+  -- after `h_ga`, whose type would first fail to unify.
   have h_gpl := getPlaceAlloc_sized_of_access_v2' st.machine.memory mem1
-    ⟨st.machine, none⟩ mplaceTy ghost none cfg.globalHooks
+    _ mplaceTy ghost none cfg.globalHooks
     (Miri.Interpreter.PlaceMachine.accessHooks cfg) cfg.dynamicLayout
     ⟨aid, rng, alloc⟩ rfl h_aln h_ga
   rw [h_lml]
@@ -1834,6 +1838,8 @@ theorem c2_step3 :
         rw [show (!c2U8.layout.isSized || !c2U8.layout.isSized) = false from rfl, ite_false_eq,
           show (c2U8.layout.size != c2U8.layout.size) = false from rfl, ite_false_eq]
         simp only [ite_true]
+        -- Unifying while `st1` is still a local definition is much slower.
+        dsimp only [st1, stW]
         exact c2_writeMem_a3
       dsimp only [Miri.Interpreter.copyRuntimePlace, bind, Bind.bind, pure, Pure.pure]
       rw [eStateM_bind_ok h_nv]

@@ -1334,8 +1334,10 @@ theorem readImmediate_mem_u32_v2 (types : List MirTy)
         (validRange := refFullWrappingRangeSize (Miri.ABI.Size.ofBytes 4))),
       some lay.ty⟩⟩
   have h_lml : lml = mplaceTy.layout := rfl
+  -- `_`, not `⟨st.machine, none⟩`: the constructor would be elaborated only
+  -- after `h_ga`, whose type would first fail to unify.
   have h_gpl := getPlaceAlloc_sized_of_access_v2' st.machine.memory mem1
-    ⟨st.machine, none⟩ mplaceTy ghost none cfg.globalHooks
+    _ mplaceTy ghost none cfg.globalHooks
     (Miri.Interpreter.PlaceMachine.accessHooks cfg) cfg.dynamicLayout
     ⟨aid, rng, alloc⟩ rfl h_aln h_ga
   rw [h_lml]
@@ -1566,6 +1568,33 @@ theorem V2_C4a_entryMisalign_lockstep :
       [u32Ty, .ref .shared (.slice u32Ty)] u32Ty mem0 ⟨retMemPlaceV2, u32Lay⟩
       rfl rfl rfl rfl rfl rfl rfl rfl h_icm h_refs
   let ⟨h1, h2, h3, _, _⟩ := ref_ub_of_init_error h_init
+  exact ⟨h1, h3, h2⟩
+
+/-- `ref_ub_of_coreExec` from the equation of a first step that is UB. -/
+private theorem ref_ub_of_step_error {rp : RefProg} {q : Query} {rt : MirTy}
+    {rpl : Miri.Interpreter.MPlaceTy Miri.Memory.Provenance}
+    {m₀ m₁ : RefMiriState} {err : Miri.Interpreter.StepError}
+    (h_init : ∀ ms : Nat, initRefStateV2 rp q ms =
+      .ok { miri := m₀, retTy := rt, retPlace := rpl,
+            stepsExecuted := 0, maxSteps := ms })
+    (h_ub : ∃ msg, err = .undefinedBehavior msg)
+    (h_step : Miri.Interpreter.ExecutionMachine.step
+      (refExecutionConfigV2 rp) refLimitsV2 0 m₀ = (m₁, .error err)) :
+    (∃ ms, RefReachesOutcomeV2 rp q ms .ub) ∧
+    (∀ ms, ¬ RefReachesOutcomeV2 rp q ms .blocked) ∧
+    ¬ RefWellFormedV2 rp q := by
+  -- Callers pass equations: elaborating a term against the type
+  -- `refCoreExecV2 …` of a concrete state runs the interpreter.
+  let ⟨msg, h_msg⟩ := h_ub
+  have h_exec : refCoreExecV2 rp rt rpl (fun _ => False) True False 1 m₀ := by
+    dsimp only [refCoreExecV2]
+    change (match evalRefCoreV2 rp rt rpl m₀ with
+      | .running m' => refCoreExecV2 rp rt rpl (fun _ => False) True False 0 m'
+      | .returned _ => False | .ub => True | .blocked => False)
+    dsimp only [evalRefCoreV2]
+    rw [h_step, h_msg]
+    exact True.intro
+  let ⟨h1, h2, h3, _, _⟩ := ref_ub_of_coreExec h_init h_exec
   exact ⟨h1, h3, h2⟩
 
 /-- `V2_C5` (Read-only caller memory write UB): writing through `*mut u8` into
@@ -1801,11 +1830,6 @@ theorem V2_C5_roWrite_lockstep :
         (@GetElem.getElem _ Nat _ _ _ rbody.basicBlocks 0 (by decide)).statements
         0 (by decide)))
     ⟨1, Array.mk [.Deref]⟩ rv0 err rfl rfl rfl rfl rfl rfl h_ass_err
-  let ⟨msg, h_msg⟩ := h_err_ub
-  rw [h_msg] at h_step0
-  have h_s : Miri.Interpreter.ExecutionMachine.step
-      (refExecutionConfigV2 rp) refLimitsV2 0 (mkM0 a2 rawRet) =
-      (m0, .error (.undefinedBehavior msg)) := h_step0
   let alloc2 :=
     @GetElem.getElem _ Nat _ _ _ callerMemV2_C5.allocations 0 (by decide)
   have h_icm : refInitCallerMemoryV2 rp.types callerMemV2_C5 .unit =
@@ -1835,19 +1859,7 @@ theorem V2_C5_roWrite_lockstep :
       [⟨.live (.immediate .uninit), some unitLay⟩,
        ⟨.live (.immediate ptrImm), some ptrLay⟩]
       rfl rfl rfl rfl rfl rfl rfl rfl h_icm rfl rfl rfl
-  have h_exec : refCoreExecV2 rp .unit ⟨retMemPlaceV2, unitLay⟩ (fun _ => False)
-      True False 1 (mkM0 a2 rawRet) := by
-    dsimp only [refCoreExecV2]
-    change (match evalRefCoreV2 rp .unit ⟨retMemPlaceV2, unitLay⟩
-        (mkM0 a2 rawRet) with
-      | .running miri' => refCoreExecV2 rp .unit ⟨retMemPlaceV2, unitLay⟩
-          (fun _ => False) True False 0 miri'
-      | .returned _ => False | .ub => True | .blocked => False)
-    dsimp only [evalRefCoreV2]
-    rw [h_s]
-    exact True.intro
-  let ⟨h1, h2, h3, _, _⟩ := ref_ub_of_coreExec h_init h_exec
-  exact ⟨h1, h3, h2⟩
+  exact ref_ub_of_step_error h_init h_err_ub h_step0
 
 /-- `V2_C4b` (Raw-pointer dereference misalignment UB): dereferencing an
 unaligned `*const u32` at byte offset `1` faults with `.undefined` in
@@ -2195,20 +2207,7 @@ theorem V2_C4b_derefMisalign_lockstep :
         0 (by decide)))
     ⟨0, Array.empty⟩ (toMiriRvalueV2 rp.types (.use (.copy ⟨1, [.deref]⟩)))
     err rfl rfl rfl rfl rfl rfl h_ass_err
-  let ⟨msg, h_msg⟩ := h_err_ub
-  rw [h_msg] at h_step0
-  have h_exec : refCoreExecV2 rp u32Ty ⟨retMemPlaceV2, u32Lay⟩ (fun _ => False)
-      True False 1 m0 := by
-    dsimp only [refCoreExecV2]
-    change (match evalRefCoreV2 rp u32Ty ⟨retMemPlaceV2, u32Lay⟩ m0 with
-      | .running miri' => refCoreExecV2 rp u32Ty ⟨retMemPlaceV2, u32Lay⟩
-          (fun _ => False) True False 0 miri'
-      | .returned _ => False | .ub => True | .blocked => False)
-    dsimp only [evalRefCoreV2]
-    rw [h_step0]
-    exact True.intro
-  let ⟨h1, h2, h3, _, _⟩ := ref_ub_of_coreExec h_init h_exec
-  exact ⟨h1, h3, h2⟩
+  exact ref_ub_of_step_error h_init h_err_ub h_step0
 
 /-- Anneal-side fault and non-well-formedness for `V2_C6` (`evalStepV2`). -/
 theorem c6_m_anneal :
@@ -2375,59 +2374,64 @@ private theorem visit_ref_u32_v2 (types : List MirTy) (isMem : Bool)
         .ok (.fromPointer refRuntimeLayoutV2.base ptr) := rfl
   rw [Miri.Interpreter.ValidityVisitor.visit.eq_2]
   refine eStateM_apply_bind _ _ (.reference false) st st h_cls ?_
-  cases isMem <;>
-    (first | (have h := h_ref rfl; subst h) | dsimp only) <;> (
-    dsimp only [refInitSessV2, bind, Bind.bind]
-    change (EStateM.bind (EStateM.bind (EStateM.bind
-      ((refValHooksV2 types).readImmediate 0 _ .reference) _) _) _ st) = _
-    rw [eStateM_bind3_ok h_ri]
-    simp only [ite_true]
-    refine eStateM_bind3_apply (s₁ := st) rfl ?_
-    dsimp only [bind, Bind.bind]
-    change (EStateM.bind (EStateM.bind (EStateM.bind
-      ((refValHooksV2 types).ptrToPlace 0 _) _) _) _ st) = _
-    rw [eStateM_bind3_ok h_ptp]
-    dsimp only
-    rw [show u32Lay.layout.isSized = true from rfl]
-    simp only [Bool.not_true, Bool.false_eq_true, ite_false]
-    change (EStateM.bind (EStateM.bind (EStateM.bind
-      ((refValHooksV2 types).sizeAndAlign 0 ⟨a2Mp, u32Lay⟩) _) _) _ st) = _
-    rw [eStateM_bind3_ok h_sa]
-    dsimp only [Option.getD]
-    simp only [ite_true]
-    change (EStateM.bind (EStateM.bind (EStateM.bind
-      ((refValHooksV2 types).checkPointerAccess 0 a2Mp.ptr
-        (Miri.ABI.Size.ofBytes 4)) _) _) _ st) = _
-    rw [eStateM_bind3_ok h_acc]
-    dsimp only
-    change (EStateM.bind (EStateM.bind (EStateM.bind
-      (Miri.Interpreter.ValidityVisitor.retagSafePointer basePath
-        (.reference false) (refValHooksV2 types).retagPointer 0 _ pTy)
-      _) _) _ st) = _
-    rw [eStateM_bind3_ok h_rt]
-    dsimp only
-    refine eStateM_bind3_apply (a := ()) (s₁ := st) rfl ?_
-    rw [h_ptr_eq, h_fmp]
-    refine eStateM_bind3_apply
-      (a := .fromPointer refRuntimeLayoutV2.base ptr) (s₁ := st) rfl ?_
-    change (EStateM.bind (EStateM.bind (EStateM.bind
-      ((refValHooksV2 types).scalarMayBeNull 0
-        (.fromPointer refRuntimeLayoutV2.base ptr)) _) _) _ st) = _
-    rw [eStateM_bind3_ok h_mbn]
-    simp only [Bool.false_eq_true, ite_false]
-    change (EStateM.bind (EStateM.bind (EStateM.bind
-      ((refValHooksV2 types).opsemInhabited 0 u32Lay.ty) _) _) _ st) = _
-    rw [eStateM_bind3_ok h_inh]
-    simp only [ite_true]
-    change (EStateM.bind (EStateM.bind (EStateM.bind
-      (Miri.Interpreter.ValidityVisitor.mapPointerAlignmentOutcome basePath
-        (.reference false)
-        ((refValHooksV2 types).checkPointerAlignResult 0
-          ptr.withOptionalProvenance ⟨2⟩)) _) _) _ st) = _
-    rw [eStateM_bind3_ok h_ma]
-    dsimp only [pure, Pure.pure]
-    rw [eStateM_bind_pure_fn, eStateM_bind_pure_fn]
-    rfl)
+  dsimp only [refInitSessV2, bind, Bind.bind]
+  change (EStateM.bind (EStateM.bind (EStateM.bind
+    ((refValHooksV2 types).readImmediate 0 _ .reference) _) _) _ st) = _
+  rw [eStateM_bind3_ok h_ri]
+  simp only [ite_true]
+  -- Only marking the place depends on `isMem`; the rest runs once.
+  refine eStateM_bind3_apply (s₁ := st)
+    (a := { refInitSessV2 isMem with
+      dataBytes := if isMem then some singleDataRange64V2 else none })
+    (by
+      cases isMem with
+      | false => rfl
+      | true => have h := h_ref rfl; subst h; rfl) ?_
+  dsimp only [refInitSessV2, bind, Bind.bind]
+  change (EStateM.bind (EStateM.bind (EStateM.bind
+    ((refValHooksV2 types).ptrToPlace 0 _) _) _) _ st) = _
+  rw [eStateM_bind3_ok h_ptp]
+  dsimp only
+  rw [show u32Lay.layout.isSized = true from rfl]
+  simp only [Bool.not_true, Bool.false_eq_true, ite_false]
+  change (EStateM.bind (EStateM.bind (EStateM.bind
+    ((refValHooksV2 types).sizeAndAlign 0 ⟨a2Mp, u32Lay⟩) _) _) _ st) = _
+  rw [eStateM_bind3_ok h_sa]
+  dsimp only [Option.getD]
+  simp only [ite_true]
+  change (EStateM.bind (EStateM.bind (EStateM.bind
+    ((refValHooksV2 types).checkPointerAccess 0 a2Mp.ptr
+      (Miri.ABI.Size.ofBytes 4)) _) _) _ st) = _
+  rw [eStateM_bind3_ok h_acc]
+  dsimp only
+  change (EStateM.bind (EStateM.bind (EStateM.bind
+    (Miri.Interpreter.ValidityVisitor.retagSafePointer basePath
+      (.reference false) (refValHooksV2 types).retagPointer 0 _ pTy)
+    _) _) _ st) = _
+  rw [eStateM_bind3_ok h_rt]
+  dsimp only
+  refine eStateM_bind3_apply (a := ()) (s₁ := st) rfl ?_
+  rw [h_ptr_eq, h_fmp]
+  refine eStateM_bind3_apply
+    (a := .fromPointer refRuntimeLayoutV2.base ptr) (s₁ := st) rfl ?_
+  change (EStateM.bind (EStateM.bind (EStateM.bind
+    ((refValHooksV2 types).scalarMayBeNull 0
+      (.fromPointer refRuntimeLayoutV2.base ptr)) _) _) _ st) = _
+  rw [eStateM_bind3_ok h_mbn]
+  simp only [Bool.false_eq_true, ite_false]
+  change (EStateM.bind (EStateM.bind (EStateM.bind
+    ((refValHooksV2 types).opsemInhabited 0 u32Lay.ty) _) _) _ st) = _
+  rw [eStateM_bind3_ok h_inh]
+  simp only [ite_true]
+  change (EStateM.bind (EStateM.bind (EStateM.bind
+    (Miri.Interpreter.ValidityVisitor.mapPointerAlignmentOutcome basePath
+      (.reference false)
+      ((refValHooksV2 types).checkPointerAlignResult 0
+        ptr.withOptionalProvenance ⟨2⟩)) _) _) _ st) = _
+  rw [eStateM_bind3_ok h_ma]
+  dsimp only [pure, Pure.pure]
+  rw [eStateM_bind_pure_fn, eStateM_bind_pure_fn]
+  rfl
 
 /-- A 4-aligned pointer at offset `0` of `alloc2` is never misaligned. -/
 private theorem misalignmentWith_alloc2_zero_v2 (types : List MirTy)
@@ -2603,8 +2607,10 @@ private theorem refValHooksV2_readImm_ptr_ret_v2 (types : List MirTy)
     rfl h_find rfl rfl (by rw [h_sz]; decide)
     (Miri.Interpreter.PlaceMachine.resolvePointer_ok acc
       st.machine.memory st.machine retPtrV2 8 _ rfl)
+  -- `_`, not `⟨st.machine, none⟩`: the constructor would be elaborated only
+  -- after `h_ga`, whose type would first fail to unify.
   have h_gpl := getPlaceAlloc_sized_of_access_v2' st.machine.memory
-    st.machine.memory ⟨st.machine, none⟩ mplace true none acc.globalHooks
+    st.machine.memory _ mplace true none acc.globalHooks
     (Miri.Interpreter.PlaceMachine.accessHooks acc) acc.dynamicLayout
     ⟨retAllocIdV2, rng, alloc⟩ rfl rfl h_ga
   have h_raw_m :

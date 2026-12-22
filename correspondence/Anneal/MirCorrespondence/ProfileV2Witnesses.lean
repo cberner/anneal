@@ -662,43 +662,27 @@ theorem refLayoutDataForTyV2_isSized (ty : MirTy)
     dsimp only [refLayoutDataForTyV2, refAsEnumTy?, refEnumLayoutDataV2]
     cases ety.tagRepr <;> rfl
   | tuple fs =>
+    -- Every tuple except `[.int w s, .bool]` has the general tuple equation.
+    have h_gen (h_ne : ∀ w s, fs = [.int w s, .bool] → False) :
+        (refLayoutDataForTyV2 (.tuple fs)).isSized = true := by
+      rw [refLayoutDataForTyV2]
+      · rfl
+      · exact h_ne
     cases fs with
     | nil => rfl
     | cons a as =>
-      cases as with
-      | nil =>
-        cases h_t : refTupleFieldsLayoutV2 0 0 [a] with
-        | mk offs rest =>
-          cases rest with
-          | mk endOff maxPow2 =>
-            cases a <;> simp only [refLayoutDataForTyV2, h_t] <;> rfl
-      | cons b bs =>
-        cases bs with
-        | nil =>
-          cases a with
-          | int w s =>
+      cases a with
+      | int w s =>
+        cases as with
+        | nil => exact h_gen (fun _ _ h => nomatch h)
+        | cons b bs =>
+          cases bs with
+          | nil =>
             cases b with
             | bool => rfl
-            | _ =>
-              unfold refLayoutDataForTyV2
-              dsimp only
-              cases h_t : refTupleFieldsLayoutV2 0 0 [.int w s, _] with
-              | mk offs rest => cases rest with | mk endOff maxPow2 => rfl
-          | _ =>
-            unfold refLayoutDataForTyV2
-            dsimp only
-            cases h_t : refTupleFieldsLayoutV2 0 0 [_, b] with
-            | mk offs rest => cases rest with | mk endOff maxPow2 => rfl
-        | cons c cs =>
-          cases h_t : refTupleFieldsLayoutV2 0 0 (a :: b :: c :: cs) with
-          | mk offs rest =>
-            cases rest with
-            | mk endOff maxPow2 =>
-              cases a with
-              | int w s =>
-                cases b <;> simp only [refLayoutDataForTyV2, h_t] <;> rfl
-              | _ =>
-                simp only [refLayoutDataForTyV2, h_t] <;> rfl
+            | _ => exact h_gen (fun _ _ h => nomatch h)
+          | cons _ _ => exact h_gen (fun _ _ h => nomatch h)
+      | _ => exact h_gen (fun _ _ h => nomatch h)
   | _ => rfl
 
 theorem frame_setLocalOperand_spec_v2
@@ -1007,8 +991,7 @@ theorem rawPtr_validate_v2 (types : List MirTy)
           (refInitSessV2 false) place st =
         .ok (refInitSessV2 false) st := by
     rw [Miri.Interpreter.ValidityVisitor.visit.eq_2]
-    dsimp only [bind, Bind.bind, EStateM.bind]
-    rw [h_cls]
+    refine eStateM_apply_bind _ _ _ _ _ h_cls ?_
     change (EStateM.bind (EStateM.bind
       ((refValHooksV2 types).readImmediate 0 place .rawPointer) _) _ st) = _
     dsimp only [EStateM.bind]
@@ -1817,8 +1800,7 @@ private theorem rawPtr_validate_mem_8_v2 (types : List MirTy)
         .ok { refInitSessV2 true with dataBytes := some singleDataRange64V2 }
           st := by
     rw [Miri.Interpreter.ValidityVisitor.visit.eq_2]
-    dsimp only [bind, Bind.bind, EStateM.bind]
-    rw [h_cls]
+    refine eStateM_apply_bind _ _ _ _ _ h_cls ?_
     change (EStateM.bind (EStateM.bind
       ((refValHooksV2 types).readImmediate 0 place .rawPointer) _) _ st) = _
     dsimp only [EStateM.bind]
@@ -3089,7 +3071,7 @@ theorem allocateStack_unit_v2 (rp : RefProg) (st : RefMiriState)
   refine ⟨mem1, h_res, ?_⟩
   let ⟨rawZst', h_ok, h_sz, _⟩ := refTryNew_spec_v2 Miri.ABI.Size.ZERO
     Miri.ABI.Align.ONE 1 rfl rfl
-  rw [h_try] at h_ok; injection h_ok with h_eq; subst h_eq
+  have h_eq := Except.ok.inj (h_try.symm.trans h_ok); subst h_eq
   cases st with | mk sk mc => cases mc with | mk m b d t r a u pmd =>
     dsimp only at h_bt h_dr h_res; subst h_bt h_dr
     have h_raw :
@@ -3354,15 +3336,12 @@ theorem refCastHooks_ptrToPtr_v2 (rp : RefProg)
       refLimitsV2).destLayout
         ⟨Miri.Interpreter.RuntimePlaceRef.local 0 localId none
           frame.localsIdentity, dstLay⟩).ty = dstLay.ty from rfl,
-    beq_self_eq_true]
-  simp only [ite_true]
-  rw [eStateM_bind_pure_fn]
+    beq_self_eq_true, ite_true_eq, eStateM_bind_pure_fn]
   rw [show (Miri.Interpreter.ExecutionMachine.castHooks (refExecCfgV2 rp)
       refLimitsV2).destLayout
         ⟨Miri.Interpreter.RuntimePlaceRef.local 0 localId none
-          frame.localsIdentity, dstLay⟩ = dstLay from rfl]
-  simp only [Bool.false_eq_true, ite_false]
-  rw [eStateM_bind_ok h_ev, ite_true_eq, eStateM_bind_ok h_ti_src]
+          frame.localsIdentity, dstLay⟩ = dstLay from rfl,
+    ite_false_eq, eStateM_bind_ok h_ev, ite_true_eq, eStateM_bind_ok h_ti_src]
   dsimp only
   rw [show srcLay.layout.backendRepr = refThinPtrLayoutDataV2.backendRepr
     from congrArg Miri.ABI.LayoutData.backendRepr h_src_d]

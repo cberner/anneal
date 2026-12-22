@@ -23,7 +23,7 @@ use crate::{
         Counterexample, ProbeConfig, ProbeReport, TraceLocation, probe_body_with_policy,
     },
     eval::{EvalConfig, Outcome, StepTrace, eval_body_with_caller_mem, layout_of_array_elem_v2},
-    ir::{IntTy, IntWidth, Mutability, Program, Ty},
+    ir::{IntTy, IntWidth, Mutability, Program, Ty, X86Requirement},
     memory::{CallerMemory, TargetEndian, decode_val, int_layout, layout_of_ty},
     value::{AllocByte, OrderingVal, ScalarVal, Val},
 };
@@ -962,7 +962,11 @@ pub fn format_rust_panic_reproducer(
     let param_tys = body.and_then(|b| b.param_tys()).unwrap_or(&[]);
     // The test function enables no CPU features, so rustc also requires
     // `unsafe` to call a safe `#[target_feature]` function.
-    let is_unsafe = body.is_some_and(|b| b.is_unsafe || b.target_feature.is_some());
+    let cpu_feature = body.and_then(|b| b.target_feature).map(|f| match f {
+        X86Requirement::Avx2 => "avx2",
+        X86Requirement::Avx512f => "avx512f",
+    });
+    let is_unsafe = body.is_some_and(|b| b.is_unsafe) || cpu_feature.is_some();
     let site_kind = classify_abort_site(program, fault_location);
 
     let mut faithful = true;
@@ -1047,6 +1051,15 @@ pub fn format_rust_panic_reproducer(
         }
     }
     lines.push(format!("fn {test_name}() {{"));
+    if let Some(feature) = cpu_feature {
+        // Calling the target on a CPU without the feature is undefined
+        // behavior. Returning makes a `#[should_panic]` test fail, so a
+        // skipped call never counts as a reproduced panic.
+        lines.push(format!("    if !std::is_x86_feature_detected!(\"{feature}\") {{"));
+        lines.push(format!("        eprintln!(\"not reproduced: this CPU lacks {feature}\");"));
+        lines.push("        return;".to_string());
+        lines.push("    }".to_string());
+    }
     lines.extend(arg_lines);
     let call_args: Vec<String> = (0..args.len()).map(|i| format!("arg{i}")).collect();
     if is_unsafe {

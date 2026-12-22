@@ -50,6 +50,7 @@ fn prog(ver: u32, bodies: Vec<Body>) -> Program {
         panic: PanicStrategy::Abort,
         has_local_panic_handler: false,
         mir_profile_version: ver,
+        ..Program::default()
     }
 }
 

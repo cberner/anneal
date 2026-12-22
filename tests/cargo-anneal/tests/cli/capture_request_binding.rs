@@ -386,3 +386,251 @@ fn capture_concurrent_opt_in_forwards_flag_and_authenticates_configuration() {
     );
     assert!(!e.0.path().join("lean.ran").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn capture_target_feature_forwards_flag_and_authenticates_both_records() {
+    let e = Cap::new();
+    let sc = r#"{"kind":"selected_unit","roots":["id"]}"#;
+    let diff = "capture differs from the requested compilation or scope";
+    let ok = (0, r#"{"status":"captured"}"#, "");
+    // `configuration` and `program` members of a stub manifest.
+    let manifest = |profile: u32, cfg: &str, program: &str| {
+        Cap::json(5, true, profile, cfg, sc, "")
+            .replace(r#""mir_profile_version""#, &format!(r#"{program}"mir_profile_version""#))
+    };
+    for (feature, other) in [("avx2", "avx512f"), ("avx512f", "avx2")] {
+        let flags = &["--select", "id", "--target-feature", feature];
+        let in_cfg = |value: &str| format!(r#","target_feature":{value}"#);
+        let in_program = |value: &str| format!(r#""target_feature":{value},"#);
+        let (this, that) = (format!("\"{feature}\""), format!("\"{other}\""));
+
+        // Only the default Profile v2 reads the feature.
+        for v in [0, 1, 3, 4] {
+            e.chk(
+                Route::Direct,
+                flags,
+                &manifest(v, &in_cfg(&this), &in_program(&this)),
+                ok,
+                (2, "tool_failed", &format!("unsupported captured MIR profile version {v}")),
+            );
+        }
+        let forwarded = std::fs::read_to_string(e.0.path().join("args")).unwrap();
+        let args: Vec<_> = forwarded.lines().collect();
+        assert!(args.windows(2).any(|w| w == ["--target-feature", feature]), "{forwarded}");
+
+        // Each record must name the requested feature.
+        for (cfg, program) in [
+            (String::new(), String::new()),
+            (in_cfg(&this), String::new()),
+            (String::new(), in_program(&this)),
+            (in_cfg(&that), in_program(&that)),
+            (in_cfg(&that), in_program(&this)),
+            (in_cfg(&this), in_program(&that)),
+            (in_cfg("null"), in_program(&this)),
+            (in_cfg(&format!("\"+{feature}\"")), in_program(&this)),
+        ] {
+            e.chk(Route::Direct, flags, &manifest(2, &cfg, &program), ok, (2, "tool_failed", diff));
+        }
+
+        // A baseline request never accepts a capture for more hardware.
+        for (cfg, program) in [
+            (in_cfg(&this), in_program(&this)),
+            (in_cfg(&this), String::new()),
+            (String::new(), in_program(&this)),
+        ] {
+            e.chk(
+                Route::Direct,
+                &["--select", "id"],
+                &manifest(2, &cfg, &program),
+                ok,
+                (2, "tool_failed", diff),
+            );
+        }
+        let forwarded = std::fs::read_to_string(e.0.path().join("args")).unwrap();
+        assert!(!forwarded.contains("--target-feature"), "{forwarded}");
+
+        // Matching records pass this check. The stub then has no Lean file.
+        e.chk(
+            Route::Direct,
+            flags,
+            &manifest(2, &in_cfg(&this), &in_program(&this)),
+            ok,
+            (2, "tool_failed", "No such file or directory"),
+        );
+    }
+
+    // No other value, sign or list, and none of the modes whose semantics do
+    // not read the feature, gets as far as running capture.
+    std::fs::remove_file(e.0.path().join("args")).unwrap();
+    for flags in [
+        &["--target-feature", "+avx2"][..],
+        &["--target-feature", "avx2,avx512f"],
+        &["--target-feature", "avx"],
+        &["--target-feature", "baseline"],
+        &["--target-feature", "avx2", "--concurrent"],
+        &["--target-feature", "avx2", "--experimental-tree-borrows"],
+    ] {
+        let output = command(Route::Direct, e.0.path())
+            .args([
+                "verify",
+                "rustc",
+                "lib.rs",
+                "--crate-name",
+                "demo",
+                "--select",
+                "id",
+                "--spec-file",
+                "Spec=Spec.lean",
+                "--proof-file",
+                "Proof=Proof.lean",
+            ])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_result(&output, 2, "", "error:");
+    }
+    assert!(!e.0.path().join("args").exists());
+    assert!(!e.0.path().join("lean.ran").exists());
+}
+
+/// Runs `verify` to a success receipt with a stub capture tool and stub Lean
+/// tools. The stub capture records the `--target-feature` that it is given.
+#[cfg(unix)]
+#[test]
+fn success_receipt_discloses_the_build_target_feature() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    use anneal_testkit::SyntheticNdjsonSysroot;
+    use cargo_anneal::ndjson_comparator::{
+        PINNED_INIT_PRIMITIVES, PINNED_SYSTEM_PLATFORM_DECLS, STANDARD_PERMITTED_AXIOMS,
+    };
+    use serde_json::{Value, json};
+
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(root.join("lib.rs"), b"pub fn id(x: u8) -> u8 { x }\n").unwrap();
+    fs::write(root.join("Spec.lean"), b"prelude\n").unwrap();
+    fs::write(root.join("Proof.lean"), b"prelude\n").unwrap();
+    let sysroot = root.join("rust-sysroot");
+    fs::create_dir_all(&sysroot).unwrap();
+    let harness = SyntheticNdjsonSysroot::new(
+        root,
+        &PINNED_INIT_PRIMITIVES,
+        &STANDARD_PERMITTED_AXIOMS,
+        &PINNED_SYSTEM_PLATFORM_DECLS,
+    )
+    .and_then(SyntheticNdjsonSysroot::with_profile_v2_roots)
+    .unwrap();
+
+    let recorded = r#","opt_level":0,"debug_assertions":false,"mir_preserve_ub":true,"pointer_bits":64,"endian":"little","declared_source_files":["lib.rs"]@CFG@"#;
+    let scope = r#"{"kind":"selected_unit","roots":["id"]}"#;
+    let manifest = Cap::json(5, true, 2, recorded, scope, "")
+        .replace(r#""mir_profile_version""#, r#"@PROGRAM@"mir_profile_version""#);
+    let capture = root.join("fake-capture");
+    fs::write(
+        &capture,
+        format!(
+            r#"#!/bin/sh
+set -eu
+out='' cfg='' program=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --out-dir) shift; out="$1" ;;
+    --target-feature)
+      shift
+      cfg=",\"target_feature\":\"$1\""
+      program="\"target_feature\":\"$1\"," ;;
+  esac
+  shift
+done
+mkdir -p "$out"
+sed -e "s/@CFG@/$cfg/" -e "s/@PROGRAM@/$program/" > "$out/capture.json" <<'JSON'
+{manifest}
+JSON
+printf 'prelude\n' > "$out/Captured.lean"
+printf '{{"status":"captured"}}\n'
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&capture, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let disclosed = |receipt: &Value| -> Vec<String> {
+        let assumptions = receipt["assumptions"].as_array().unwrap();
+        assumptions
+            .iter()
+            .map(|a| a.as_str().unwrap().to_owned())
+            .filter(|a| a.contains("target-feature") || a.contains("CPU support"))
+            .collect()
+    };
+    for feature in [None, Some("avx2")] {
+        let artifacts = root.join(format!("artifacts-{}", feature.unwrap_or("baseline")));
+        let mut verify = command(Route::Direct, root);
+        verify
+            .args(["verify", "--format", "json", "--no-cache", "--allow-unpinned-lean"])
+            .arg("--allow-unsandboxed-elaboration")
+            .arg("--artifacts")
+            .arg(&artifacts)
+            .arg("--capture")
+            .arg(&capture)
+            .arg("--sysroot")
+            .arg(&sysroot)
+            .arg("--lean")
+            .arg(harness.lean_bin())
+            .args(["rustc", "lib.rs", "--crate-name", "demo", "--select", "id"])
+            .args(["--spec-file", "Spec=Spec.lean", "--proof-file", "Proof=Proof.lean"]);
+        if let Some(feature) = feature {
+            verify.args(["--target-feature", feature]);
+        }
+        let output = verify.output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{feature:?}: {output:?}");
+        let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(receipt["status"], "tainted_selected_unit_verified", "{receipt}");
+        assert_eq!(receipt["audit"]["canonicalRoot"], "Trusted.MirSemantics.UnitTheoremV2");
+        assert_eq!(
+            receipt["configuration"].as_object().unwrap().get("target_feature"),
+            feature.map(Value::from).as_ref()
+        );
+        let expected: Vec<_> = feature
+            .map(|f| {
+                format!(
+                    "the crate was captured with -Ctarget-feature=+{f}; running any of its code \
+                     requires CPU support for {f} and its implied features"
+                )
+            })
+            .into_iter()
+            .collect();
+        assert_eq!(disclosed(&receipt), expected);
+
+        // The retained capture still names the feature when a receipt drops
+        // both the member and its assumption, or when it adds them.
+        let inspect = |receipt: &Value| {
+            let path = root.join("receipt.json");
+            fs::write(&path, serde_json::to_vec(receipt).unwrap()).unwrap();
+            command(Route::Direct, root)
+                .args(["inspect", "receipt.json", "--passive", "--verify-artifacts"])
+                .arg(&artifacts)
+                .output()
+                .unwrap()
+        };
+        let output = inspect(&receipt);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let mut forged = receipt.clone();
+        let assumptions = forged["assumptions"].as_array_mut().unwrap();
+        if feature.is_some() {
+            assumptions.retain(|a| !expected.iter().any(|e| a == e));
+            forged["configuration"].as_object_mut().unwrap().remove("target_feature");
+        } else {
+            assumptions.push(json!(
+                "the crate was captured with -Ctarget-feature=+avx2; running any of its code \
+                 requires CPU support for avx2 and its implied features"
+            ));
+            forged["configuration"]["target_feature"] = json!("avx2");
+        }
+        let output = inspect(&forged);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert_ne!(output.status.code(), Some(0), "{text}");
+        assert!(text.contains("`configuration.target_feature` ("), "{text}");
+    }
+}

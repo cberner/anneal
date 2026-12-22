@@ -30,6 +30,7 @@ use rustc_middle::ty::TyCtxt;
 use rustc_middle::util::Providers;
 use rustc_session::EarlyDiagCtxt;
 use rustc_session::config::{CrateType, ExternLocation, Externs, OptLevel, Options};
+use rustc_session::lint::Level;
 use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE, LocalDefId};
 use rustc_span::hygiene::{ExpnData, ExpnKind, LocalExpnId, MacroKind};
 use rustc_span::source_map::{FileLoader, RealFileLoader};
@@ -350,7 +351,10 @@ impl rustc_driver::Callbacks for Callbacks<'_> {
             self.args.overflow_checks,
             FeaturePolicy::of(self.args),
             self.declared_externs,
-        ) {
+        )
+        .and_then(|()| {
+            validate_target_feature_options(&config.opts, self.args.target_feature.map(Into::into))
+        }) {
             if let Ok(mut reads) = self.reads.lock() {
                 reads.tool_errors.push(reason.clone());
             }
@@ -1089,6 +1093,37 @@ pub(super) fn check_no_cfg_miri<'a>(cfgs: impl IntoIterator<Item = &'a str>) -> 
     Ok(())
 }
 
+/// Require rustc to refuse builtin names in this session's `--cfg` arguments.
+///
+/// A cfg such as `target_feature="avx2"` or `target_arch="aarch64"` must
+/// describe this build. For a forged one rustc says "manually setting a
+/// built-in cfg can and does create incoherent behaviors", but only through
+/// the lint `explicit_builtin_cfgs_in_flags`. It denies by default, and the
+/// crate or `--cap-lints` can lower it. `disallow_cfgs` reports it at
+/// `ast::CRATE_NODE_ID`, so the level at the crate root decides. A crate that
+/// lowers the lint is refused with or without such a cfg.
+///
+/// The level query lowers the crate to HIR, which first emits the buffered
+/// lints (`tcx.ensure_done().early_lint_checks(());`). A caller that looks for
+/// compiler errors afterwards therefore sees a forged cfg as one.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_session/src/config/cfg.rs#L95-L163
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_session/src/errors.rs#L681
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/lint.rs#L184-L187
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_ast_lowering/src/lib.rs#L523
+pub(super) fn check_builtin_cfg_lint(tcx: TyCtxt<'_>) -> Result<(), Failure> {
+    let lint = rustc_session::lint::builtin::EXPLICIT_BUILTIN_CFGS_IN_FLAGS;
+    let level = tcx.lint_level_spec_at_node(lint, hir::CRATE_HIR_ID).level();
+    if !matches!(level, Level::Deny | Level::Forbid) {
+        return Err(Failure::unsupported(format!(
+            "lint `{}` is at level `{}`, but capture requires `deny` or `forbid`: a lower level \
+             admits a forged builtin --cfg",
+            lint.name_lower(),
+            level.as_str(),
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn validate_compiler_args(compiler_args: &[String]) -> Result<(), Failure> {
     for arg in compiler_args {
         if arg.starts_with('@') {
@@ -1205,6 +1240,112 @@ pub(super) fn validate_profile_options(opts: &Options, expected_overflow_checks:
         return Err("-Zub-checks=yes is forbidden during capture".into());
     }
     Ok(opt_level)
+}
+
+/// Require exactly the `-Ctarget-feature` text of the requested build, before
+/// `rustc` interprets it, and no `-Ctarget-cpu`. That flag would enable
+/// features that the capture does not record.
+/// [`check_target_feature_sets`] then checks what the text enabled.
+pub(super) fn validate_target_feature_options(
+    opts: &Options,
+    expected: Option<ir::X86Requirement>,
+) -> Result<(), String> {
+    let flag = ir::X86Requirement::flag(expected);
+    if opts.cg.target_feature != flag {
+        return Err(format!(
+            "-Ctarget-feature={flag:?} is required during capture (got {:?})",
+            opts.cg.target_feature
+        ));
+    }
+    if let Some(cpu) = &opts.cg.target_cpu {
+        return Err(format!("-Ctarget-cpu={cpu} is forbidden during capture"));
+    }
+    Ok(())
+}
+
+/// Features of the pinned x86_64 target without any `-Ctarget-feature`.
+///
+/// Its specification says `base.cpu = "x86-64".into();`. The compiler starts
+/// from "which of the known target features are enabled in the 'base' target
+/// machine" for that CPU. With the pinned LLVM those are exactly these four.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_gnu.rs#L7
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/target_features.rs#L237-L238
+pub(super) const X86_64_BASELINE_FEATURES: [&str; 4] = ["fxsr", "sse", "sse2", "x87"];
+
+/// Require the session's target features to be exactly those of the recorded
+/// build.
+///
+/// The accepted flag text is not enough evidence. For a name it does not know
+/// `cfg_target_feature` calls `sess.dcx().emit_warn(unknown_feature);` and the
+/// build continues. It computes the enabled set by expanding each feature
+/// "into all transitively-implied features" and returns two versions of it.
+/// `enabled` is the one "used by rustc internally to determine which target
+/// features are truly available". `exposed` leaves out the features whose
+/// `cfg` the compiler's channel gates. `add_configuration` copies `exposed`
+/// into `cfg(target_feature)`, which decides `cfg!(target_feature = "...")`
+/// in the captured MIR. No other value may be present there. That refuses a
+/// bare `--cfg target_feature` too, which `disallow_cfgs` does not report.
+///
+/// `closure` is the requested root with everything it implies. The enabled
+/// features must be exactly the baseline extended with it. A further feature
+/// would need hardware that the capture does not disclose. Other
+/// architectures have no recorded requirement and admit only their default
+/// features.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/target_features.rs#L230-L377
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_interface/src/util.rs#L45-L56
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_session/src/config/cfg.rs#L138
+pub(super) fn check_target_feature_sets(
+    x86_64: bool,
+    closure: Option<&BTreeSet<&str>>,
+    cfg: &BTreeSet<Option<&str>>,
+    exposed: &BTreeSet<&str>,
+    enabled: &BTreeSet<&str>,
+) -> Result<(), String> {
+    if *cfg != exposed.iter().copied().map(Some).collect() || !exposed.is_subset(enabled) {
+        return Err(format!(
+            "cfg(target_feature) values {cfg:?} disagree with the session features {enabled:?}"
+        ));
+    }
+    if !x86_64 {
+        return match closure {
+            None => Ok(()),
+            Some(_) => Err("--target-feature requires an x86_64 target".into()),
+        };
+    }
+    let mut wanted = BTreeSet::from(X86_64_BASELINE_FEATURES);
+    wanted.extend(closure.into_iter().flatten());
+    if *enabled != wanted {
+        return Err(format!(
+            "session target features {enabled:?} differ from the recorded build's {wanted:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Collect the sets that [`check_target_feature_sets`] compares.
+fn check_session_target_features(
+    tcx: TyCtxt<'_>,
+    expected: Option<ir::X86Requirement>,
+) -> Result<(), Failure> {
+    let sess = tcx.sess;
+    let closure = expected
+        .map(|root| sess.target.implied_target_features(root.as_str()).into_iter().collect());
+    let cfg = sess
+        .config
+        .iter()
+        .filter(|(name, _)| *name == rustc_span::sym::target_feature)
+        .map(|(_, value)| value.as_ref().map(|v| v.as_str()))
+        .collect();
+    let exposed = sess.target_features.iter().map(|f| f.as_str()).collect();
+    let enabled = sess.unstable_target_features.iter().map(|f| f.as_str()).collect();
+    check_target_feature_sets(
+        sess.target.arch == rustc_target::spec::Arch::X86_64,
+        closure.as_ref(),
+        &cfg,
+        &exposed,
+        &enabled,
+    )
+    .map_err(Failure::unsupported)
 }
 
 /// Require the session's `--extern` entries to be exactly the declared ones,
@@ -1758,6 +1899,7 @@ pub(super) fn checked_target_alignments(actual: [u64; 7]) -> Result<(), Failure>
 pub(super) fn verified_profile_config(
     tcx: TyCtxt<'_>,
     expected_overflow_checks: bool,
+    expected_target_feature: Option<ir::X86Requirement>,
 ) -> Result<CheckedProfileConfig, Failure> {
     // `pointer_size` is the compiler's "pointer size in the default data
     // address space". `endian` is the "Endianness of the target, which must
@@ -1783,6 +1925,9 @@ pub(super) fn verified_profile_config(
     ])?;
     let opt_level =
         validate_profile_options(&tcx.sess.opts, expected_overflow_checks).map_err(Failure::tool)?;
+    validate_target_feature_options(&tcx.sess.opts, expected_target_feature)
+        .map_err(Failure::tool)?;
+    check_session_target_features(tcx, expected_target_feature)?;
     let debug_assertions = tcx.sess.opts.debug_assertions;
     let overflow_checks = tcx.sess.overflow_checks();
     if overflow_checks != expected_overflow_checks {
@@ -2324,6 +2469,13 @@ pub(crate) fn run(
         format!("--out-dir={}", compiler_path(&args.out_dir)?),
     ];
     compiler_args.push(format!("--sysroot={}", compiler_path(verified_sysroot)?));
+    // Absent, rustc uses the target's own features. The value set is closed, so
+    // no list, sign or `target-cpu` reaches rustc, which would only warn about
+    // some malformed values. `check_target_feature_sets` checks the result.
+    let target_feature = ir::X86Requirement::flag(args.target_feature.map(Into::into));
+    if !target_feature.is_empty() {
+        compiler_args.push(format!("-Ctarget-feature={target_feature}"));
+    }
     // The pinned driver expands argument files before parsing compiler options:
     // "Replaces any `@file` arguments with the contents of `file`, with each
     // line of `file` as a separate argument." Keep cfg text attached to its

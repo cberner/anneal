@@ -154,6 +154,9 @@ pub struct CapturedForeignCaptureInfo {
     pub allow_foreign_exports: Option<bool>,
     /// `configuration.target` from the retained `capture.json`, when present.
     pub target: Option<String>,
+    /// `configuration.target_feature` from the retained `capture.json`, absent
+    /// for a build at the target's baseline.
+    pub target_feature: Option<String>,
     pub foreign_bodies: Vec<CapturedForeignBody>,
 }
 
@@ -237,7 +240,7 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
             .map_err(|e| format!("malformed retained capture.json: {e}"))?;
     let root: CaptureJsonRoot =
         serde_json::from_value(dom).map_err(|e| format!("malformed retained capture.json: {e}"))?;
-    let (allow_foreign_exports, target) = match root.configuration {
+    let (allow_foreign_exports, target, target_feature) = match root.configuration {
         Some(cfg) => {
             let Some(obj) = cfg.as_object() else {
                 return Err(
@@ -262,23 +265,20 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
                     );
                 }
             };
-            let target = match obj.get("target") {
-                None => None,
-                Some(Value::String(t)) => Some(t.clone()),
-                Some(_) => {
-                    return Err(
-                        "malformed retained capture.json: `configuration.target` must be a string"
-                            .into(),
-                    );
-                }
+            let string = |key: &str| match obj.get(key) {
+                None => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.clone())),
+                Some(_) => Err(format!(
+                    "malformed retained capture.json: `configuration.{key}` must be a string"
+                )),
             };
-            (allow, target)
+            (allow, string("target")?, string("target_feature")?)
         }
         None => {
             if require_foreign_metadata {
                 return Err("malformed retained capture.json: missing field `configuration`".into());
             }
-            (None, None)
+            (None, None, None)
         }
     };
     let Some(program) = root.program else {
@@ -288,6 +288,7 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
         return Ok(CapturedForeignCaptureInfo {
             allow_foreign_exports,
             target,
+            target_feature,
             foreign_bodies: Vec::new(),
         });
     };
@@ -324,7 +325,7 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
             abi,
         });
     }
-    Ok(CapturedForeignCaptureInfo { allow_foreign_exports, target, foreign_bodies })
+    Ok(CapturedForeignCaptureInfo { allow_foreign_exports, target, target_feature, foreign_bodies })
 }
 
 /// Validate an external foreign-ABI stub (`body.is_external == true`).

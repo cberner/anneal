@@ -13,11 +13,11 @@ use std::process::{Command, Output};
 
 use super::*;
 
-/// The checked-in text is what [`regenerate_the_packed_fixture`] writes, so
+/// The checked-in text is what [`regenerate_the_packed_fixtures`] writes, so
 /// packing and unpacking lose nothing.
 #[test]
 fn fixture_is_the_packed_form_of_the_program() {
-    assert!(render_fixture(program_json()) == PACKED, "the fixture is stale");
+    assert!(render_fixture(program_json(), &["std"]) == PACKED, "the fixture is stale");
 }
 
 #[test]
@@ -47,12 +47,12 @@ fn program_parses_and_serializes_without_loss() {
     assert!(again == *program, "the program changes when it is written and read");
 }
 
-/// The program inside a manifest, as the capture tool writes it.
-fn manifest() -> Value {
+/// `program` inside a manifest, as the capture tool writes it.
+pub fn manifest(program: &Value) -> Value {
     let digest = "0".repeat(64);
-    let mut program = program_json().clone();
+    let mut program = program.clone();
     let pointer_bits = program.as_object_mut().unwrap().remove("pointer_width_bits").unwrap();
-    json!({
+    let mut manifest = json!({
         "schema_version": 5,
         "compiler": {
             "commit": "f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1",
@@ -72,7 +72,7 @@ fn manifest() -> Value {
             "panic": program["panic"],
             "edition": "2024",
             "target": "x86_64-unknown-linux-gnu",
-            "cfg": ["feature=\"std\""],
+            "cfg": [],
             "env": {},
             "opt_level": 0,
             "debug_assertions": false,
@@ -87,16 +87,24 @@ fn manifest() -> Value {
         "selected": [],
         "unsupported": [],
         "program": program,
-    })
+    });
+    if let Some(feature) = program.get("target_feature") {
+        manifest["configuration"]["target_feature"] = feature.clone();
+    }
+    manifest
 }
 
 struct CaptureFile(PathBuf);
 
 impl CaptureFile {
     fn new(test: &str) -> Self {
+        Self::of(test, program_json())
+    }
+
+    fn of(test: &str, program: &Value) -> Self {
         let name = format!("anneal-mir-eval-xxh3-{test}-{}.json", std::process::id());
         let path = env::temp_dir().join(name);
-        fs::write(&path, manifest().to_string()).unwrap();
+        fs::write(&path, manifest(program).to_string()).unwrap();
         Self(path)
     }
 
@@ -145,6 +153,18 @@ fn list_names_every_body_with_its_signature() {
     ] {
         assert!(listed.contains(signature), "{signature} not in\n{listed}");
     }
+}
+
+/// No body of a build with AVX2 has to say that it needs the feature, so the
+/// first line does.
+#[test]
+fn list_names_the_build() {
+    let header =
+        |file: &CaptureFile| success(file.command("list", &[])).lines().next().unwrap().to_owned();
+    let default = header(&CaptureFile::new("default-build"));
+    assert!(default.ends_with(", target_feature=none)"), "{default}");
+    let avx2 = header(&CaptureFile::of("avx2-build", variants::NO_STD_AVX2.json()));
+    assert!(avx2.ends_with(", target_feature=avx2)"), "{avx2}");
 }
 
 /// Neither an unmodeled construct nor undefined behavior is reachable from

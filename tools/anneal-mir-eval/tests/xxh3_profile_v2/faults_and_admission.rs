@@ -37,7 +37,7 @@ fn replace(value: &mut Value, from: &Value, to: &Value) {
 }
 
 #[track_caller]
-fn fault(outcome: Outcome) -> FaultDetail {
+pub fn fault(outcome: Outcome) -> FaultDetail {
     match outcome {
         Outcome::Fault(fault) => fault,
         other => panic!("expected a fault, got {other:?}"),

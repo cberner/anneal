@@ -400,6 +400,12 @@ fn covers_x86(available: Option<X86Requirement>, required: Option<X86Requirement
     required <= available
 }
 
+/// `Trusted.MirSemantics.buildCoversX86`: a body has the features of the build
+/// as well as its own.
+fn build_covers_x86(program: &Program, body: &Body, required: Option<X86Requirement>) -> bool {
+    covers_x86(body.target_feature, required) || covers_x86(program.target_feature, required)
+}
+
 /// Whether control can pass from `term` to block `dest`, counting unwind
 /// edges (`Trusted.MirSemantics.edgeToV2`).
 fn edge_to(dest: usize, term: &Terminator) -> bool {
@@ -512,12 +518,13 @@ fn guarded_backend(body: &Body, dest: usize, wide: bool) -> bool {
 }
 
 /// `Trusted.MirSemantics.targetCallsAdmittedV2`: each direct call reaches a
-/// captured body whose target features the caller has or has just detected.
+/// captured body whose target features the build or the caller has or the
+/// caller has just detected.
 fn target_calls_admitted_v2(program: &Program, body: &Body) -> bool {
     body.blocks.iter().enumerate().all(|(idx, bb)| match &bb.terminator {
         Terminator::Call { callee, .. } => {
             program.bodies.get(*callee as usize).is_some_and(|callee| {
-                covers_x86(body.target_feature, callee.target_feature)
+                build_covers_x86(program, body, callee.target_feature)
                     || match callee.target_feature {
                         None => true,
                         Some(X86Requirement::Avx2) => guarded_backend(body, idx, false),
@@ -529,10 +536,10 @@ fn target_calls_admitted_v2(program: &Program, body: &Body) -> bool {
             program
                 .bodies
                 .get(*callee as usize)
-                .is_some_and(|callee| covers_x86(body.target_feature, callee.target_feature))
+                .is_some_and(|callee| build_covers_x86(program, body, callee.target_feature))
         }
         Terminator::CallIndirect { .. } | Terminator::VtableCall { .. } => {
-            program.bodies.iter().all(|b| covers_x86(body.target_feature, b.target_feature))
+            program.bodies.iter().all(|b| build_covers_x86(program, body, b.target_feature))
         }
         _ => true,
     })

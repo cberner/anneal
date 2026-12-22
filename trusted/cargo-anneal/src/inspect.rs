@@ -1099,6 +1099,21 @@ fn verify_retained_artifacts(
                                     s.target
                                 ));
                             }
+                            // The receipt parser only checks the member and
+                            // its assumption against each other, so a receipt
+                            // that drops both is caught here.
+                            if info.target_feature != s.target_feature {
+                                let show = |feature: &Option<String>| {
+                                    feature.clone().unwrap_or_else(|| "<none>".to_owned())
+                                };
+                                failures.push(format!(
+                                    "retained `capture/capture.json` \
+                                     `configuration.target_feature` (`{}`) disagrees with receipt \
+                                     (`{}`)",
+                                    show(&info.target_feature),
+                                    show(&s.target_feature)
+                                ));
+                            }
                             if info.allow_foreign_exports.unwrap_or(false)
                                 != s.allow_foreign_exports
                             {
@@ -2234,47 +2249,109 @@ mod tests {
         );
     }
 
-    #[test]
-    fn verify_retained_artifacts_binds_capture_target_to_receipt_target() {
+    /// Failures of `verify_retained_artifacts` for `receipt` next to a retained
+    /// `capture_doc`. The hashes of both retained files match the receipt.
+    fn retained_capture_failures(
+        mut receipt: serde_json::Value,
+        capture_doc: &serde_json::Value,
+    ) -> Vec<String> {
         use std::fs;
 
-        use serde_json::json;
-
-        use crate::{
-            core::inspect::{parse_and_validate_receipt, schema::tests::sample_envelope_v2_json},
-            sha256_bytes,
-        };
+        use crate::{core::inspect::parse_and_validate_receipt, sha256_bytes};
 
         let dir = tempfile::tempdir().unwrap();
         let art = dir.path();
         fs::create_dir_all(art.join("capture")).unwrap();
         fs::create_dir_all(art.join("authored")).unwrap();
+        let cap_bytes = serde_json::to_vec(capture_doc).unwrap();
+        fs::write(art.join("capture/capture.json"), &cap_bytes).unwrap();
+        let req_bytes = br#"{"schema_version":1}"#;
+        fs::write(art.join("request.json"), req_bytes).unwrap();
 
-        let make_and_verify = |receipt_target: &str, capture_doc: serde_json::Value| {
-            let cap_bytes = serde_json::to_vec(&capture_doc).unwrap();
-            let cap_sha = sha256_bytes(&cap_bytes);
-            fs::write(art.join("capture/capture.json"), &cap_bytes).unwrap();
+        let (cap_sha, req_sha) = (sha256_bytes(&cap_bytes), sha256_bytes(req_bytes));
+        receipt["audit"]["bindings"]["captureSha256"] = serde_json::json!(cap_sha);
+        receipt["audit"]["bindings"]["requestSha256"] = serde_json::json!(req_sha);
+        receipt["capture_sha256"] = serde_json::json!(cap_sha);
+        receipt["request_sha256"] = serde_json::json!(req_sha);
+        let rec_bytes = serde_json::to_vec(&receipt).unwrap();
+        let rec_sha = sha256_bytes(&rec_bytes);
+        let env = parse_and_validate_receipt(&rec_bytes).unwrap();
+        assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+        super::verify_retained_artifacts(
+            art,
+            &env.receipt,
+            &rec_bytes,
+            &rec_sha,
+            false,
+            1024 * 1024,
+        )
+        .unwrap()
+        .failures
+    }
 
-            let req_bytes = br#"{"schema_version":1}"#;
-            let req_sha = sha256_bytes(req_bytes);
-            fs::write(art.join("request.json"), req_bytes).unwrap();
+    #[test]
+    fn verify_retained_artifacts_binds_capture_target_feature_to_receipt() {
+        use serde_json::json;
 
+        use crate::core::inspect::schema::tests::{
+            build_target_feature_receipt_json, sample_envelope_v2_json,
+        };
+
+        let receipt = |feature: Option<&str>| {
+            feature.map_or_else(sample_envelope_v2_json, build_target_feature_receipt_json)
+        };
+        let capture = |feature: Option<&str>| {
+            let mut doc = json!({
+                "configuration": { "target": "x86_64-unknown-linux-gnu" },
+                "program": { "bodies": [] }
+            });
+            if let Some(feature) = feature {
+                doc["configuration"]["target_feature"] = json!(feature);
+            }
+            doc
+        };
+        let relevant = |receipt: serde_json::Value, capture: &serde_json::Value| {
+            let mut failures = retained_capture_failures(receipt, capture);
+            failures.retain(|f| f.contains("target_feature"));
+            failures
+        };
+        // Each of these receipts satisfies every check that reads the receipt
+        // alone, also the one that dropped the feature and its assumption.
+        let features = [None, Some("avx2"), Some("avx512f")];
+        for recorded in features {
+            for captured in features {
+                let failures = relevant(receipt(recorded), &capture(captured));
+                if recorded == captured {
+                    assert!(failures.is_empty(), "{failures:?}");
+                } else {
+                    let show = |feature: Option<&str>| feature.unwrap_or("<none>").to_owned();
+                    let expected = format!(
+                        "`configuration.target_feature` (`{}`) disagrees with receipt (`{}`)",
+                        show(captured),
+                        show(recorded)
+                    );
+                    assert!(failures[0].contains(&expected), "{failures:?}");
+                }
+            }
+        }
+        for malformed in [json!(null), json!(true), json!(["avx2"])] {
+            let mut doc = capture(None);
+            doc["configuration"]["target_feature"] = malformed;
+            let failures = relevant(receipt(None), &doc);
+            assert!(failures[0].contains("`configuration.target_feature` must be a string"));
+        }
+    }
+
+    #[test]
+    fn verify_retained_artifacts_binds_capture_target_to_receipt_target() {
+        use serde_json::json;
+
+        use crate::core::inspect::schema::tests::sample_envelope_v2_json;
+
+        let make_and_verify = |receipt_target: &str, capture_doc: &serde_json::Value| {
             let mut rec = sample_envelope_v2_json();
             rec["configuration"]["target"] = json!(receipt_target);
-            rec["capture_sha256"] = json!(cap_sha);
-            rec["request_sha256"] = json!(req_sha);
-            let rec_bytes = serde_json::to_vec(&rec).unwrap();
-            let rec_sha = sha256_bytes(&rec_bytes);
-            let env = parse_and_validate_receipt(&rec_bytes).unwrap();
-            super::verify_retained_artifacts(
-                art,
-                &env.receipt,
-                &rec_bytes,
-                &rec_sha,
-                false,
-                1024 * 1024,
-            )
-            .unwrap()
+            retained_capture_failures(rec, capture_doc)
         };
 
         // 1. Non-Linux receipt paired with a Linux `capture.json` containing an
@@ -2294,14 +2371,10 @@ mod tests {
             }
         });
         for non_linux in ["x86_64-pc-windows-msvc", "x86_64-apple-darwin"] {
-            let summary = make_and_verify(non_linux, linux_sys_stub.clone());
+            let failures = make_and_verify(non_linux, &linux_sys_stub);
             assert!(
-                summary
-                    .failures
-                    .iter()
-                    .any(|f| f.contains("non-Linux target") && f.contains(non_linux)),
-                "expected non-Linux target rejection for {non_linux}, got {:?}",
-                summary.failures
+                failures.iter().any(|f| f.contains("non-Linux target") && f.contains(non_linux)),
+                "expected non-Linux target rejection for {non_linux}, got {failures:?}"
             );
         }
 
@@ -2320,13 +2393,12 @@ mod tests {
                 }]
             }
         });
-        let mismatch = make_and_verify("x86_64-apple-darwin", linux_rust_only);
+        let failures = make_and_verify("x86_64-apple-darwin", &linux_rust_only);
         assert!(
-            mismatch.failures.iter().any(|f| {
+            failures.iter().any(|f| {
                 f.contains("`configuration.target`") && f.contains("disagrees with receipt target")
             }),
-            "expected configuration.target mismatch failure, got {:?}",
-            mismatch.failures
+            "expected configuration.target mismatch failure, got {failures:?}"
         );
     }
 }

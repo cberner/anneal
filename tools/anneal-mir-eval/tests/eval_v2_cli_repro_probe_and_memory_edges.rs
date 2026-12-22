@@ -138,6 +138,7 @@ fn mk_prog(mir_profile_version: u32, bodies: Vec<Body>) -> Program {
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
         mir_profile_version,
+        ..Program::default()
     }
 }
 

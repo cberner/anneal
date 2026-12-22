@@ -80,6 +80,7 @@ fn v2_prog(body: Body) -> Program {
         panic: PanicStrategy::Abort,
         has_local_panic_handler: false,
         mir_profile_version: 2,
+        ..Program::default()
     }
 }
 fn body1(id: &str, arg: Ty, extra: Vec<Ty>, blocks: Vec<Block>) -> Body {

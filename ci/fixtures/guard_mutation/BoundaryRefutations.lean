@@ -1703,4 +1703,86 @@ theorem refute_boundary_v2_terminator_calls_unsafe_indirect :
     terminatorCallsUnsafeV2 progSafe term = false :=
   ⟨rfl, rfl⟩
 
+/-- A body that needs `feature` on entry. -/
+noncomputable def x86Callee (feature : X86Requirement) : Body := {
+  argumentCount := 0
+  locals := [.unit]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  identity := "guard_mutation::x86_callee"
+  targetFeature := feature
+}
+
+/-- A caller that declares no feature and enters body `0` through `term`. -/
+noncomputable def x86Caller (term : TerminatorKind) : Body := {
+  argumentCount := 0
+  locals := [.unit]
+  basicBlocks := [
+    { statements := [], terminator := term },
+    { statements := [], terminator := .return_ }]
+  identity := "guard_mutation::x86_caller"
+}
+
+/-- A program built with `build` whose only callee needs `feature`. -/
+noncomputable def x86Prog (build feature : X86Requirement)
+    (term : TerminatorKind) : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [x86Callee feature, x86Caller term]
+  targetFeature := build
+}
+
+noncomputable def x86Call : TerminatorKind :=
+  .call 0 [] ⟨0, []⟩ (some 1) .continue_
+
+/-- Guard `boundary_v2_target_calls_admitted`: Profile v2 admission includes
+the hardware requirement of every callee. -/
+theorem refute_boundary_v2_target_calls_admitted :
+    BodyStaticAdmittedV2 (x86Prog .baseline .avx2 x86Call)
+      (x86Caller x86Call) = false :=
+  rfl
+
+/-- Anti-overreach canary: a build with the feature admits the same call. -/
+theorem positive_boundary_v2_target_calls_admitted :
+    BodyStaticAdmittedV2 (x86Prog .avx2 .avx2 x86Call)
+      (x86Caller x86Call) = true :=
+  rfl
+
+/-- Guard `boundary_v2_target_direct_call`: a direct call to an AVX2 body is
+refused without the feature and without a guarding branch. -/
+theorem refute_boundary_v2_target_direct_call :
+    targetCallsAdmittedV2 (x86Prog .baseline .avx2 x86Call)
+      (x86Caller x86Call) = false :=
+  rfl
+
+/-- Guard `boundary_v2_target_via_call`: a call through a function item or a
+derived `ne` needs the feature. -/
+theorem refute_boundary_v2_target_via_call :
+    let term := TerminatorKind.callNe 0 [] ⟨0, []⟩ (some 1) .continue_
+    targetCallsAdmittedV2 (x86Prog .baseline .avx2 term)
+      (x86Caller term) = false :=
+  rfl
+
+/-- Guard `boundary_v2_target_indirect_call`: an indirect call may reach any
+body, so every one of them must be covered. -/
+theorem refute_boundary_v2_target_indirect_call :
+    let term := TerminatorKind.callIndirect .rust (.copy ⟨0, []⟩) [] ⟨0, []⟩
+      (some 1) .continue_
+    targetCallsAdmittedV2 (x86Prog .baseline .avx2 term)
+      (x86Caller term) = false :=
+  rfl
+
+/-- Guard `boundary_v2_build_feature`: a build licenses only what its recorded
+feature covers. -/
+theorem refute_boundary_v2_build_feature :
+    buildCoversX86 (x86Prog .baseline .avx2 x86Call) (x86Caller x86Call)
+      .avx2 = false :=
+  rfl
+
+/-- Guard `boundary_v2_x86_order`: AVX2 does not imply AVX-512F. -/
+theorem refute_boundary_v2_x86_order :
+    targetCallsAdmittedV2 (x86Prog .avx2 .avx512f x86Call)
+      (x86Caller x86Call) = false :=
+  rfl
+
 end GuardMutation

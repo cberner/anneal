@@ -90,6 +90,7 @@ fn abort_v2_program(body: Body, overflow_checks: bool) -> Program {
         panic: PanicStrategy::Abort,
         has_local_panic_handler: false,
         mir_profile_version: 2,
+        ..Program::default()
     }
 }
 
@@ -316,6 +317,7 @@ fn assert_parity_matches_ring0_abort_and_fail_closed_matrix() {
             identity: "test::assert_matrix".into(),
             ..Body::default()
         }],
+        ..Program::default()
     };
 
     // Non-optional safe panics abort under `-Cpanic=abort` with no local panic
@@ -978,6 +980,7 @@ fn cli_find_panic_overflow_and_real_captured_fixtures() {
             build_overflow_add_body("rust-path-v1::math::add_u8"),
             build_slice_index_parser_body("rust-path-v1::packet::safe_hdr", 21, 20),
         ],
+        ..Program::default()
     };
     let prog_path = dir.0.join("overflow_and_safe.json");
     fs::write(&prog_path, serde_json::to_string_pretty(&prog).unwrap()).unwrap();
@@ -1283,7 +1286,7 @@ fn reproducer_states_detector_answers() {
         target: 2,
         unwind: UnwindAction::Continue,
     };
-    let snippet = |expected, config: EvalConfig| {
+    let snippet = |expected, config: EvalConfig, build| {
         let block = |terminator| Block { statements: Vec::new(), terminator, cleanup: false };
         let body = Body {
             local_tys: vec![Ty::Unit, Ty::Bool],
@@ -1291,7 +1294,8 @@ fn reproducer_states_detector_answers() {
             identity: "rust-path-v1::backend::select".into(),
             ..Body::default()
         };
-        let program = abort_v2_program(body, true);
+        let mut program = abort_v2_program(body, true);
+        program.target_feature = build;
         let found = find_panic_body(&program, 0, &ProbeConfig::default(), &config);
         let witness = found.panic_counterexample.unwrap_or_else(|| panic!("{:?}", found.report));
         witness.reproducer_rust
@@ -1304,8 +1308,33 @@ fn reproducer_states_detector_answers() {
     ] {
         let config = EvalConfig::profile_v2(TargetEndian::Little).with_x86_features(avx2, avx512f);
         // The assertion fails for the answer that the machine gives.
-        let got = snippet(!avx512f, config);
+        let got = snippet(!avx512f, config, None);
         let line = format!("// Found with these detected CPU features: {line}.");
+        assert!(got.contains(&line), "{got}");
+    }
+    // The build answers for its own features.
+    let config = EvalConfig::profile_v2(TargetEndian::Little);
+    let avx2 = snippet(true, config, Some(X86Requirement::Avx2));
+    assert!(avx2.contains("// Found with these detected CPU features: avx512f: no."), "{avx2}");
+    let avx512f = snippet(true, config, Some(X86Requirement::Avx512f));
+    assert!(!avx512f.contains("detected CPU features"), "{avx512f}");
+}
+
+/// A reproducer must name the features of the build, which can choose the code
+/// that the captured crate contains.
+#[test]
+fn reproducer_names_the_build_feature() {
+    let snippet = |feature| {
+        let mut program =
+            abort_v2_program(build_overflow_add_body("rust-path-v1::math::add"), true);
+        program.target_feature = feature;
+        let mem = CallerMemory::default();
+        format_rust_panic_reproducer(&program, 0, &[], &mem, None, TargetEndian::Little)
+    };
+    assert!(!snippet(None).contains("-Ctarget-feature"));
+    for feature in [X86Requirement::Avx2, X86Requirement::Avx512f] {
+        let got = snippet(Some(feature));
+        let line = format!("// Captured with -Ctarget-feature=+{};", feature.name());
         assert!(got.contains(&line), "{got}");
     }
 }

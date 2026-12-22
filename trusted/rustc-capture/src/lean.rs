@@ -1927,6 +1927,12 @@ fn render_tb_program_meta_def(bodies: &[ir::Body]) -> String {
     )
 }
 
+/// The last `Program` member. The Lean default is the target baseline, so an
+/// absent feature renders nothing and such captures keep their exact bytes.
+fn target_feature_field(feature: Option<ir::X86Requirement>) -> String {
+    feature.map_or_else(String::new, |f| format!(",\n    targetFeature := .{}", f.as_str()))
+}
+
 pub fn render(program: &ir::Program) -> String {
     let scope = match program.scope() {
         ir::Scope::SelectedUnit { .. } => "unit",
@@ -1965,6 +1971,7 @@ pub fn render(program: &ir::Program) -> String {
     } else {
         format!(",\n    vtables := {vtables_expr}")
     };
+    let target_feature_field = target_feature_field(program.target_feature());
     let tb_meta_def = if profile_version == 3 {
         render_tb_program_meta_def(program.bodies())
     } else {
@@ -1981,7 +1988,8 @@ pub fn render(program: &ir::Program) -> String {
          \x20   bodies := {bodies_expr},\n\
          \x20   overflowChecks := {overflow_checks},\n\
          \x20   panicStrategy := Trusted.MirAst.PanicStrategy.{panic_strategy},\n\
-         \x20   hasLocalPanicHandler := {has_local_panic_handler}{vtables_field}\n\
+         \x20   hasLocalPanicHandler := {has_local_panic_handler}\
+         {vtables_field}{target_feature_field}\n\
          \x20 }}\n{tb_meta_def}\nend Captured\n\nend\n"
     );
     out
@@ -2027,6 +2035,7 @@ pub(crate) fn render_sharded_root(
     overflow_checks: bool,
     panic: ir::PanicStrategy,
     has_local_panic_handler: bool,
+    target_feature: Option<ir::X86Requirement>,
     vtables: &[ir::VTableDesc],
     shards: &[crate::shard::CaptureShardEntry],
     bodies: &[ir::Body],
@@ -2067,6 +2076,7 @@ pub(crate) fn render_sharded_root(
         out.push_str(&tys.render_defs());
         format!(",\n    vtables := {vtables_expr}")
     };
+    let target_feature_field = target_feature_field(target_feature);
     let bodies_expr = join_balanced_slice(&shard_refs, Some(4), &|s, _| s.clone());
     let tb_meta_def = if profile_version == 3 {
         render_tb_program_meta_def(bodies)
@@ -2084,7 +2094,8 @@ pub(crate) fn render_sharded_root(
          \x20   bodies := {bodies_expr},\n\
          \x20   overflowChecks := {overflow_checks},\n\
          \x20   panicStrategy := Trusted.MirAst.PanicStrategy.{panic_strategy},\n\
-         \x20   hasLocalPanicHandler := {has_local_panic_handler}{vtables_field}\n\
+         \x20   hasLocalPanicHandler := {has_local_panic_handler}\
+         {vtables_field}{target_feature_field}\n\
          \x20 }}\n{tb_meta_def}\nend Captured\n\nend\n"
     );
     out

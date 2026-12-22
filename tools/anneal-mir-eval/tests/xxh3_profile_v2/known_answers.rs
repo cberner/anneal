@@ -102,10 +102,10 @@ fn sanity_input(len: usize) -> Vec<u8> {
 
 /// Hash `input` in memory that carries neither alignment nor mutability, and
 /// check that the memory comes back as it was.
-fn hash(name: &str, detected: Detected, input: &[u8], seed: u64) -> Val {
+fn hash(program: &Program, name: &str, detected: Detected, input: &[u8], seed: u64) -> Val {
     let mem = vec![alloc(1, 0, SHARED, input)];
     let args = [slice(1, input.len()), Val::u64(seed)];
-    let (digest, after) = returned(run(name, detected, &args, mem.clone()));
+    let (digest, after) = returned(run_in(program, name, detected, &args, mem.clone()));
     assert_eq!(after, mem, "{name} changed its input of {} bytes", input.len());
     digest
 }
@@ -114,46 +114,48 @@ fn u128_val(value: u128) -> Val {
     Val::Scalar(ScalarVal::new(IntWidth::I128, false, value))
 }
 
-fn check_all(detected: Detected) {
+/// Check every known answer of both public hashes in `program`.
+pub fn check_all(program: &Program, detected: Detected) {
     for &(len, seed, want64, want128) in NATIVE {
         let input = native_input(len);
-        let got = hash("hash64_with_seed", detected, &input, seed);
+        let got = hash(program, "hash64_with_seed", detected, &input, seed);
         assert_eq!(got, Val::u64(want64), "hash64 of {len} bytes, seed {seed:#x}");
-        let got = hash("hash128_with_seed", detected, &input, seed);
+        let got = hash(program, "hash128_with_seed", detected, &input, seed);
         assert_eq!(got, u128_val(want128), "hash128 of {len} bytes, seed {seed:#x}");
     }
     for &(len, seed, want) in SANITY64 {
-        let got = hash("hash64_with_seed", detected, &sanity_input(len), seed);
+        let got = hash(program, "hash64_with_seed", detected, &sanity_input(len), seed);
         assert_eq!(got, Val::u64(want), "sanity hash64 of {len} bytes, seed {seed:#x}");
     }
     for &(len, seed, want) in SANITY128 {
-        let got = hash("hash128_with_seed", detected, &sanity_input(len), seed);
+        let got = hash(program, "hash128_with_seed", detected, &sanity_input(len), seed);
         assert_eq!(got, u128_val(want), "sanity hash128 of {len} bytes, seed {seed:#x}");
     }
 }
 
 #[test]
 fn public_hashes_match_known_answers_without_wide_features() {
-    check_all(SCALAR);
+    check_all(program(), SCALAR);
 }
 
 #[test]
 fn public_hashes_match_known_answers_with_avx2() {
-    check_all(AVX2);
+    check_all(program(), AVX2);
 }
 
 #[test]
 fn public_hashes_match_known_answers_with_avx512f() {
-    check_all(AVX512);
+    check_all(program(), AVX512);
 }
 
-/// Bodies that one public hash of `len` bytes enters.
-fn entered(name: &str, detected: Detected, len: usize) -> BTreeSet<String> {
-    let mut config = config(program(), detected);
+/// Bodies of `program` that one public hash of `len` bytes enters.
+pub fn entered(program: &Program, name: &str, detected: Detected, len: usize) -> BTreeSet<String> {
+    let mut config = config(program, detected);
     config.record_events = true;
     let mem = CallerMemory { allocations: vec![alloc(1, 0, SHARED, &native_input(len))] };
     let args = [slice(1, len), Val::u64(0)];
-    let trace = eval_body_with_caller_mem(program(), body_id(name), &args, mem, 200_000, &config);
+    let id = body_id_in(program, name);
+    let trace = eval_body_with_caller_mem(program, id, &args, mem, 200_000, &config);
     let expected: Vec<X86Requirement> =
         [(detected.0, X86Requirement::Avx2), (detected.1, X86Requirement::Avx512f)]
             .into_iter()
@@ -161,7 +163,7 @@ fn entered(name: &str, detected: Detected, len: usize) -> BTreeSet<String> {
             .collect();
     assert_eq!(trace.x86_features, expected);
     returned(trace.outcome);
-    let bodies = &program().bodies;
+    let bodies = &program.bodies;
     trace.events.iter().map(|event| bodies[event.def_id].identity.clone()).collect()
 }
 
@@ -173,7 +175,7 @@ fn detector_answers_select_the_backend_of_long_inputs() {
         for (detected, backend) in
             [(SCALAR, "generic"), (AVX2, "avx2"), (AVX512, "avx512"), (BOTH, "avx512")]
         {
-            let bodies = entered(&public, detected, 1025);
+            let bodies = entered(program(), &public, detected, 1025);
             for candidate in ["generic", "avx2", "avx512"] {
                 for kernel in [
                     format!("{width}_large_{candidate}"),
@@ -189,6 +191,7 @@ fn detector_answers_select_the_backend_of_long_inputs() {
             }
         }
         // Short inputs never ask the detector.
-        assert_eq!(entered(&public, BOTH, 240), entered(&public, SCALAR, 240));
+        let short = |detected| entered(program(), &public, detected, 240);
+        assert_eq!(short(BOTH), short(SCALAR));
     }
 }

@@ -1313,9 +1313,9 @@ class GuardMutationUnitTests(unittest.TestCase):
             errors,
         )
 
-    def test_run_extract_capture_passes_exclude_traits(self):
-        # `--exclude-trait` guards hand their trait paths to the mutated
-        # capture binary, after the scope-independent flags.
+    def test_run_extract_capture_passes_exclude_traits_and_cfg(self):
+        # `--exclude-trait` and `--cfg` guards hand their arguments to the
+        # mutated capture binary, after the scope-independent flags.
         seen: list[list[str]] = []
 
         def fake_run(cmd, **_kwargs):
@@ -1334,6 +1334,7 @@ class GuardMutationUnitTests(unittest.TestCase):
                 select_root="selected",
                 instantiate_json="",
                 exclude_traits=("core::fmt::Debug", "core::fmt::Display"),
+                cfg="target_feature",
                 work_dir=Path(tmp),
                 tag="neg",
                 sysroot="/sysroot",
@@ -1344,12 +1345,14 @@ class GuardMutationUnitTests(unittest.TestCase):
         self.assertEqual((rc, parsed), (1, {"status": "unsupported"}))
         (cmd,) = seen
         self.assertEqual(
-            cmd[-6:],
+            cmd[-8:],
             [
                 "--exclude-trait",
                 "core::fmt::Debug",
                 "--exclude-trait",
                 "core::fmt::Display",
+                "--cfg",
+                "target_feature",
                 "--scope",
                 "crate",
             ],

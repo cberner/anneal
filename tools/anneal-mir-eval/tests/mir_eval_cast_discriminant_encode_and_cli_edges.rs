@@ -77,6 +77,7 @@ fn prog_with_bodies(bodies: Vec<Body>, mir_profile_version: u32) -> Program {
         overflow_checks: false,
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     }
 }
 

@@ -87,6 +87,7 @@ fn prog_v2(body: Body) -> Program {
         overflow_checks: false,
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: true,
+        ..Program::default()
     }
 }
 fn assert_detail(detail: &FaultDetail, kind: FaultKind, ub: Option<UbClass>, substr: &str) {

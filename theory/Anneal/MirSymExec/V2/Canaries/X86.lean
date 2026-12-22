@@ -91,6 +91,37 @@ theorem unguarded_refused :
 theorem implied_accepted :
     BodyStaticAdmittedV2 identityProgram (caller .avx512f) = true := rfl
 
+/-- `identityProgram` compiled with one feature enabled for every body. -/
+def built (feature : X86Requirement) : Program :=
+  { identityProgram with targetFeature := feature }
+
+/-- The feature of the build supplies what the caller does not declare. -/
+theorem build_accepted :
+    BodyStaticAdmittedV2 (built .avx2) (caller .baseline) = true ∧
+    BodyStaticAdmittedV2 (built .avx512f) (caller .baseline) = true :=
+  ⟨rfl, rfl⟩
+
+/-- An AVX2 build does not license an AVX-512F callee. -/
+theorem narrow_build_refused :
+    BodyStaticAdmittedV2
+      { built .avx2 with
+        bodies := [{ identityBody with targetFeature := .avx512f }] }
+      (caller .baseline) = false := rfl
+
+/-- The callee of an indirect call is unknown, so only the build feature or
+the caller's own can license it. -/
+def indirect : Body :=
+  { caller .baseline with
+    basicBlocks := [
+      { statements := []
+        terminator := .callIndirect .rust (.copy ⟨1, []⟩) [] ⟨0, []⟩
+          (some 1) .continue_ },
+      { statements := [], terminator := .return_ }] }
+
+theorem indirect_calls :
+    targetCallsAdmittedV2 (built .baseline) indirect = false ∧
+    targetCallsAdmittedV2 (built .avx2) indirect = true := ⟨rfl, rfl⟩
+
 end Anneal.MirSymExec.V2.Canaries.X86
 
 namespace Anneal.MirSymExec.V2.Canaries.Detection
@@ -159,6 +190,15 @@ theorem join_forged :
 theorem join_bypass :
     targetCallsAdmittedV2 X86.identityProgram
       (joined 0 [{ statements := [], terminator := .goto 1 }]) = false := rfl
+
+/-- A compile-time `cfg!` leaves the constant true arm. Only a build that
+enables the feature may contain it. -/
+theorem join_built :
+    targetCallsAdmittedV2 (X86.built .avx2) (joined 1) = true := rfl
+
+/-- Detector answers do not change what the build enables. -/
+theorem machine_keeps_build (p : Program) (a b : Bool) :
+    (onX86Machine p a b).targetFeature = p.targetFeature := rfl
 
 def twice (a b : Bool) : Program :=
   { X86.identityProgram with

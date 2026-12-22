@@ -1757,6 +1757,16 @@ fn fails_closed_on_forged_inspect_fields_duplicate_kernels_sidecars_and_symlinks
         "mismatch on `panic`",
     );
     assert_forged_rejected(
+        "target_feature",
+        &|v| v["receipt"]["target_feature"] = json!("avx2"),
+        "mismatch on `target_feature`",
+    );
+    assert_forged_rejected(
+        "target_feature_name",
+        &|v| v["receipt"]["target_feature"] = json!("+avx2"),
+        "unrecognized `target_feature`",
+    );
+    assert_forged_rejected(
         "spec_warnings",
         &|v| {
             v["receipt"]["spec_warnings"] =
@@ -3390,14 +3400,16 @@ fn horizon_stage_qualifiers_overflow_partial_upgrade_and_sorry_scrutiny() {
     .unwrap();
 
     // 1. Bounded horizon + assurance_stage + overflow_checks +
-    //    correspondence_qualifiers are cross-checked, rendered with WARNING
-    //    banner & qualified claim kinds, and diffed accurately.
+    //    target_feature + correspondence_qualifiers are cross-checked,
+    //    rendered with WARNING banner & qualified claim kinds, and diffed
+    //    accurately.
     let mut raw_v: Value = serde_json::from_str(&fs::read_to_string(&fx.receipt).unwrap()).unwrap();
     let mut insp_v: Value =
         serde_json::from_str(&fs::read_to_string(&fx.inspect_json).unwrap()).unwrap();
     raw_v["horizon"] = json!({"kind": "bounded", "k": 12});
     raw_v["assurance_stage"] = json!("stage1_audited");
     raw_v["configuration"]["overflow_checks"] = json!(true);
+    raw_v["configuration"]["target_feature"] = json!("avx2");
     let corr_qual = json!({
         "schema_version": 3,
         "claim_kind": "exact_refines",
@@ -3420,6 +3432,7 @@ fn horizon_stage_qualifiers_overflow_partial_upgrade_and_sorry_scrutiny() {
     insp_v["receipt"]["horizon"] = json!({"kind": "bounded", "k": 12});
     insp_v["receipt"]["assurance_stage"] = json!("stage1_audited");
     insp_v["receipt"]["overflow_checks"] = json!(true);
+    insp_v["receipt"]["target_feature"] = json!("avx2");
     insp_v["receipt"]["correspondence_applicable"] = json!(true);
     insp_v["receipt"]["correspondence_inapplicable_reason"] = Value::Null;
     insp_v["receipt"]["correspondence_claim_kind"] = json!("exact_refines");
@@ -3450,6 +3463,8 @@ fn horizon_stage_qualifiers_overflow_partial_upgrade_and_sorry_scrutiny() {
     assert_eq!(bounded_stmt.claim.horizon, Some(HorizonRecord::Bounded { k: 12 }));
     assert_eq!(bounded_stmt.trusted_base.assurance_stage.as_deref(), Some("stage1_audited"));
     assert!(bounded_stmt.trusted_base.overflow_checks);
+    assert_eq!(bounded_stmt.trusted_base.target_feature.as_deref(), Some("avx2"));
+    assert!(!serde_json::to_string(&base_stmt).unwrap().contains("target_feature"));
     assert_eq!(
         bounded_stmt.claim.kinds,
         vec![
@@ -3466,6 +3481,8 @@ fn horizon_stage_qualifiers_overflow_partial_upgrade_and_sorry_scrutiny() {
     assert!(md.contains("bounded (k=12)"), "{md}");
     assert!(md.contains("qualified:"), "{md}");
     assert!(md.contains("overflow_checks=true"), "{md}");
+    assert!(md.contains("**Compile-time target feature:** `avx2`."), "{md}");
+    assert!(!render_statement_markdown(&base_stmt).contains("target feature"));
     assert!(md.contains("stage1_audited"), "{md}");
 
     // Narrowing None -> bounded(12) and adding qualified provenance regress.
@@ -3485,6 +3502,25 @@ fn horizon_stage_qualifiers_overflow_partial_upgrade_and_sorry_scrutiny() {
             |c| c.field == "trusted_base.overflow_checks" && c.severity == DiffSeverity::Change
         )
     );
+    // Building for more hardware regresses. Building for less is a change.
+    let feature_severity = |base: Option<&str>, head: Option<&str>| {
+        let [mut b, mut h] = [bounded_stmt.clone(), bounded_stmt.clone()];
+        b.trusted_base.target_feature = base.map(str::to_owned);
+        h.trusted_base.target_feature = head.map(str::to_owned);
+        let changes = diff_statements_unverified(&b, &h).changes;
+        let mut found = changes.iter().filter(|c| c.field == "trusted_base.target_feature");
+        let severity = found.next().map(|c| c.severity);
+        assert!(found.next().is_none());
+        severity
+    };
+    for (low, high) in
+        [(None, Some("avx2")), (None, Some("avx512f")), (Some("avx2"), Some("avx512f"))]
+    {
+        assert_eq!(feature_severity(low, high), Some(DiffSeverity::Regression));
+        assert_eq!(feature_severity(high, low), Some(DiffSeverity::Change));
+        assert_eq!(feature_severity(low, low), None);
+        assert_eq!(feature_severity(high, high), None);
+    }
 
     // Stage downgrade (`stage2_hardened -> stage1_audited`), bounded k drop
     // (`k=20 -> k=12`), and qualifier weakening regress; reverse improves.

@@ -1583,7 +1583,7 @@ theorem decodeProg_encodeProg_base : DecodeProgEncodeProgClaim := by
   intro p
   cases p with
   | mk bodies entryDefId pointerWidthBits mirProfileVersion scope
-      overflowChecks panicStrategy hasLocalPanicHandler vtables =>
+      overflowChecks panicStrategy hasLocalPanicHandler vtables targetFeature =>
     dsimp only [encodeProg, decodeProg, collectProgTypes]
     let ⟨_, h_dec₁⟩ := foldl_collect_mapOption_spec collectBody
       encodeBody decodeBody collectBody_spec [] bodies

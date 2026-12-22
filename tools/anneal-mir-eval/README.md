@@ -68,7 +68,7 @@ CI ergonomics:
        never by an instruction of the host. `is_x86_feature_detected!` answers
        from `EvalConfig` (`--x86-feature` on the command line). A call of a
        body with target features must be guarded by the matching detector or
-       come from a body that has them, or the run is `Unsupported`.
+       come from a body or a build that has them, or the run is `Unsupported`.
    - All constructs of the capture schema parse, so `list` works on any
      capture. A run that needs one without an evaluation rule is `Unsupported`:
      heap types (`Vec`, `Box`), recursive types, `NonZero`, floats, unions,

@@ -22,7 +22,7 @@ use rustc_target::spec::PanicStrategy;
 use rustc_trait_selection::infer::{InferCtxtExt as _, TyCtxtInferExt as _};
 
 use crate::{
-    X86Feature, blk, classify, ctfe, has_unmodeled_codegen_attrs, is_unsafe_fn, uop,
+    X86Feature, blk, build_feature, classify, ctfe, has_unmodeled_codegen_attrs, is_unsafe_fn, uop,
     walker::{self, MAX_WALK_DEPTH, is_ordering_enum},
     x86_requirement,
 };
@@ -43,11 +43,12 @@ fn detected_feature(tcx: TyCtxt<'_>, did: DefId) -> Option<X86Feature> {
     }
 }
 
-/// Whether `body` runs with `feature`: its function requires the feature, or
-/// it queries the detector for it. Capture is stricter in two ways that a scan
-/// of one function does not check (`ir/serialize.rs`): the call must be on the
-/// true edge of that query, and a function that calls through a pointer must
-/// itself require every feature that any body in the captured program does.
+/// Whether `body` runs with `feature`: the build enables the feature, its
+/// function requires it, or it queries the detector for it. Capture is
+/// stricter in two ways that a scan of one function does not check
+/// (`ir/serialize.rs`): the call must be on the true edge of that query, and a
+/// function that calls through a pointer must get every feature that any body
+/// in the captured program requires from the build or its own attribute.
 fn feature_available<'tcx>(tcx: TyCtxt<'tcx>, body: &mir::Body<'tcx>, feature: X86Feature) -> bool {
     let caller = body.source.def_id();
     let own = if tcx.def_kind(caller).has_codegen_attrs() {
@@ -55,7 +56,7 @@ fn feature_available<'tcx>(tcx: TyCtxt<'tcx>, body: &mir::Body<'tcx>, feature: X
     } else {
         None
     };
-    own >= Some(feature)
+    own.max(build_feature(tcx)) >= Some(feature)
         || body.basic_blocks.iter().any(|bb| {
             matches!(&bb.terminator().kind, mir::TerminatorKind::Call { func, .. }
                 if matches!(*func.ty(body, tcx).kind(), ty::FnDef(did, _)
@@ -385,8 +386,9 @@ pub(super) fn reifiable_fn_callee_ok<'tcx>(
         || is_unsafe_trait_or_method(tcx, eff_did)
         || tcx.codegen_fn_attrs(eff_did).flags.contains(CodegenFnAttrFlags::TRACK_CALLER)
         || has_unmodeled_codegen_attrs(tcx, eff_did)
-        // An indirect call cannot show that its caller has the feature.
-        || x86_requirement(tcx, eff_did) != Ok(None)
+        // An indirect call cannot show that its caller has a feature that the
+        // build does not give to every function.
+        || !x86_requirement(tcx, eff_did).is_ok_and(|feature| feature <= build_feature(tcx))
     {
         return None;
     }

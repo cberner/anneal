@@ -639,6 +639,8 @@ pub struct SyntheticNdjsonSysroot {
     lean_bin: PathBuf,
     case_spec: PathBuf,
     kernel_log: PathBuf,
+    /// Appended to the audit root names: `V2` for a Profile v2 claim.
+    root_suffix: &'static str,
 }
 
 #[cfg(unix)]
@@ -678,6 +680,8 @@ impl SyntheticNdjsonSysroot {
             r#"#!/usr/bin/env python3
 import json, pathlib, sys
 cfg = json.loads(pathlib.Path({cfg:?}).read_text())
+case = json.loads(pathlib.Path(cfg["case"]).read_text())
+v = case["suffix"]
 prog, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
 if prog == "lean":
     if args == ["--version"]:
@@ -690,7 +694,7 @@ if prog == "lean":
         m = req["mode"]
         edge = lambda d: {{"module": d, "isMeta": False, "importAll": False, "isExported": True}}
         fnd = ("Init.Prelude", "Init.Coe", "Init.Notation", "Init.SizeOf", "Init.Tactics")
-        lst = {{"Trusted.MirSemantics": ["Trusted.MirSemantics.Crate.mk", "Trusted.MirSemantics.UnitTheorem"],
+        lst = {{"Trusted.MirSemantics": ["Trusted.MirSemantics.Crate" + v + ".mk", "Trusted.MirSemantics.UnitTheorem" + v],
                "Captured": ["Captured.program"], "Spec": ["Spec.specs"], "Expected": ["Expected.claim"]}}
         res = ({{"headers": [{{"module": k, "imports": [], "isModule": False}} for k, _ in req["sources"]]}} if m == "headers" else
                {{"graph": {{**{{k: ([edge("Init.Prelude")] if k != "Init.Prelude" else []) for k in fnd}}, "Init.Core": [edge(k) for k in fnd]}}}} if m == "resolve-imports" else
@@ -728,13 +732,12 @@ else:
         sys.stdout.write("\n".join(lines) + "\n")
     else:
         exp = [meta] + [jd({{"in": k, "str": {{"pre": pre, "str": s}}}}) for k, pre, s in (
-            (10, 0, "Trusted"), (11, 10, "MirSemantics"), (12, 11, "UnitTheorem"), (13, 11, "Crate"), (14, 13, "mk"),
+            (10, 0, "Trusted"), (11, 10, "MirSemantics"), (12, 11, "UnitTheorem" + v), (13, 11, "Crate" + v), (14, 13, "mk"),
             (15, 0, "Captured"), (16, 15, "program"), (17, 0, "Spec"), (18, 17, "specs"), (19, 0, "Expected"), (20, 19, "claim"))]
         exp += ['{{"ie":10,"sort":0}}'] + [jd({{"ie": e, "const": {{"name": n, "us": []}}}}) for e, n in ((11, 12), (12, 14), (13, 16), (14, 18))]
         exp += ['{{"ie":15,"app":{{"arg":13,"fn":12}}}}', '{{"ie":16,"app":{{"arg":14,"fn":15}}}}', '{{"ie":17,"app":{{"arg":16,"fn":11}}}}']
         exp += [jd({{"def": {{"all": [i], "hints": "abbrev", "levelParams": [], "name": i, "safety": "safe", "type": 10, "value": 17 if i == 20 else 10}}}}) for i in (12, 14, 16, 18, 20)]
         if "Proof.verify" in args:
-            case = json.loads(pathlib.Path(cfg["case"]).read_text())
             exp += ['{{"in":21,"str":{{"pre":0,"str":"Proof"}}}}', '{{"in":22,"str":{{"pre":21,"str":"verify"}}}}',
                     '{{"ie":20,"const":{{"name":20,"us":[]}}}}', '{{"thm":{{"all":[22],"levelParams":[],"name":22,"type":20,"value":10}}}}']
             exp += [jd({{"in": 1000 + k, "str": {{"pre": 0 if k == 0 else 999 + k, "str": case["seg"]}}}}) for k in range(case["depth"])]
@@ -755,9 +758,17 @@ else:
             crate::toolchain::write_executable_file(&bin_dir.join(tool), body.as_bytes())?;
         }
 
-        let this = Self { lean_bin: bin_dir.join("lean"), case_spec, kernel_log };
+        let this = Self { lean_bin: bin_dir.join("lean"), case_spec, kernel_log, root_suffix: "" };
         this.set_name_chain(0, "")?;
         Ok(this)
+    }
+
+    /// State the exported claim with the Profile v2 roots `CrateV2` and
+    /// `UnitTheoremV2`.
+    pub fn with_profile_v2_roots(mut self) -> TestResult<Self> {
+        self.root_suffix = "V2";
+        self.set_name_chain(0, "")?;
+        Ok(self)
     }
 
     /// Path to the synthetic `lean` executable.
@@ -769,8 +780,8 @@ else:
     /// on the next `leanexport` invocation and clear the kernel invocation log.
     pub fn set_name_chain(&self, depth: usize, seg: &str) -> TestResult {
         let _ = fs::remove_file(&self.kernel_log);
-        let bytes = serde_json::to_vec(&serde_json::json!({"depth": depth, "seg": seg}))
-            .map_err(|e| e.to_string())?;
+        let case = serde_json::json!({"depth": depth, "seg": seg, "suffix": self.root_suffix});
+        let bytes = serde_json::to_vec(&case).map_err(|e| e.to_string())?;
         fs::write(&self.case_spec, bytes).map_err(|e| e.to_string())
     }
 

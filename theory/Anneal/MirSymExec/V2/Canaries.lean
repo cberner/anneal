@@ -51,6 +51,7 @@ preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
    `.zeroSized` constant evaluation (Canaries 14–15).
 8. `Anneal.MirSymExec.V2.Canaries.IntegerConversions` — xxh3 widenings,
    checked narrowing, and `Result::unwrap`.
-9. `Anneal.MirSymExec.V2.Canaries.X86` — x86 CPU requirements on calls and
-   runtime feature detection, checked against the executable semantics.
+9. `Anneal.MirSymExec.V2.Canaries.X86` — x86 CPU requirements on calls,
+   build features, and runtime feature detection, checked against the
+   executable semantics.
 -/

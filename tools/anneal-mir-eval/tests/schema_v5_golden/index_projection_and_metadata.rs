@@ -27,6 +27,7 @@ fn single_body_v2_program(body: Body) -> Program {
         panic: PanicStrategy::Unwind,
         has_local_panic_handler: false,
         mir_profile_version: 2,
+        ..Program::default()
     }
 }
 

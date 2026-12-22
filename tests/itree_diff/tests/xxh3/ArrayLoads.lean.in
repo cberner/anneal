@@ -35,6 +35,26 @@ theorem verified (specs : SpecsV2) :
       (feature := .avx512f) (w := .i64) (k := 8) (n := 8) (a := 6)
       specs rfl rfl rfl rfl rfl⟩
 
+/-- Verify the four mutable helpers in the pinned 52-body capture,
+including their identities, features and complete bodies. -/
+theorem storesVerified (specs : SpecsV2) :
+    BodyVerifiedWithCallSafetyV2 Captured.program 9 Captured.body_9 specs ∧
+    BodyVerifiedWithCallSafetyV2 Captured.program 11 Captured.body_11 specs ∧
+    BodyVerifiedWithCallSafetyV2 Captured.program 13 Captured.body_13 specs ∧
+    BodyVerifiedWithCallSafetyV2 Captured.program 15 Captured.body_15 specs :=
+  ⟨store_verified (name := "rust-path-v1::xxh3::store_bytes_avx2")
+      (feature := .avx2) (w := .i8) (k := 32) (n := 4) (a := 5)
+      specs rfl rfl rfl rfl rfl,
+   store_verified (name := "rust-path-v1::xxh3::store_u64s_avx2")
+      (feature := .avx2) (w := .i64) (k := 4) (n := 4) (a := 5)
+      specs rfl rfl rfl rfl rfl,
+   store_verified (name := "rust-path-v1::xxh3::store_bytes_avx512")
+      (feature := .avx512f) (w := .i8) (k := 64) (n := 8) (a := 6)
+      specs rfl rfl rfl rfl rfl,
+   store_verified (name := "rust-path-v1::xxh3::store_u64s_avx512")
+      (feature := .avx512f) (w := .i64) (k := 8) (n := 8) (a := 6)
+      specs rfl rfl rfl rfl rfl⟩
+
 private def input (size : Nat) (mark : Option Nat) : Query :=
   ⟨[.ptr ⟨some 1, 0, .isize⟩], ⟨[{
     allocId := 1, alignLog2 := 0, mutability := .mut
@@ -56,5 +76,8 @@ theorem last_byte :
 
 /-- info: 'ArrayLoads.verified' depends on axioms: [propext] -/
 #guard_msgs in #print axioms verified
+
+/-- info: 'ArrayLoads.storesVerified' depends on axioms: [propext] -/
+#guard_msgs in #print axioms storesVerified
 
 end ArrayLoads

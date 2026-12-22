@@ -1,0 +1,55 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+module
+prelude
+public import Captured
+public import NeonSpec
+import NeonTransfer
+
+namespace Proof
+open NeonTransfer
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp.Unaligned
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 4000000
+
+/-- Verification root for the three NEON array transfers. -/
+public theorem verify : UnitTheoremV2 ⟨Captured.program, Spec.specs⟩ := by
+  refine ⟨rfl, ?_⟩
+  change ProgramVerifiedV2 Captured.program Spec.specs
+  refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ⟨rfl, rfl⟩⟩
+  intro i b h
+  cases i
+  · have eq : Captured.body_0 = b := Option.some.inj h
+    subst b
+    change BodyVerifiedV2 Captured.program 0 Captured.body_0 _
+    refine ⟨rfl, bytes_admitted, fun q valid _ => ?_⟩
+    let ⟨_, _, _, _, _, _, _, _, result⟩ := read_bytes q valid
+    exact result.wellFormed
+  rename_i i
+  cases i
+  · have eq : Captured.body_1 = b := Option.some.inj h
+    subst b
+    change BodyVerifiedV2 Captured.program 1 Captured.body_1 _
+    refine ⟨rfl, words_admitted, fun q valid _ => ?_⟩
+    let ⟨_, _, _, _, _, _, _, _, result⟩ := read_words q valid
+    exact result.wellFormed
+  rename_i i
+  cases i
+  · have eq : Captured.body_2 = b := Option.some.inj h
+    subst b
+    change BodyVerifiedV2 Captured.program 2 Captured.body_2 _
+    refine ⟨rfl, store_admitted, fun q valid _ => ?_⟩
+    let ⟨_, _, _, _, _, _, _, result⟩ := write_words q valid
+    exact result.wellFormed
+  rename_i i
+  change none = some b at h
+  cases h
+
+end Proof

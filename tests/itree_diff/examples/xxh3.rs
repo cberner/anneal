@@ -24,6 +24,13 @@
 //! boundary on baseline, AVX2 and AVX-512F builds without CPU probes.
 //!
 //! Append `--neon` to check the five AArch64 transfer and stripe helpers.
+//! Use `--neon-transfers` for the three-body unit with `NeonSpec:Spec.specs`
+//! and `NeonProof:Proof.verify`, including `NeonTransfer` as a proof module.
+//!
+//! Append `--transfers` to select just the eight x86 array transfers
+//! and check the complete Profile v2 verification unit. The two Lean
+//! templates provide the `TransferSpec:Spec.specs` specification and the
+//! `TransferProof:Proof.verify` theorem for `cargo anneal verify rustc`.
 //!
 //! Only the two pinned Rust files are staged. The capture uses the std
 //! feature and one module so body indices remain stable. Check the entire
@@ -155,8 +162,13 @@ fn main() {
     let word = flag.as_deref() == Some(std::ffi::OsStr::new("--word"));
     let scalar_targets = flag.as_deref() == Some(std::ffi::OsStr::new("--scalar-targets"));
     let no_std = flag.as_deref() == Some(std::ffi::OsStr::new("--no-std"));
+    let transfers = flag.as_deref() == Some(std::ffi::OsStr::new("--transfers"));
+    let neon_transfers = flag.as_deref() == Some(std::ffi::OsStr::new("--neon-transfers"));
     let neon = flag.as_deref() == Some(std::ffi::OsStr::new("--neon"));
-    assert!(flag.is_none() || word || scalar_targets || no_std || neon, "unknown mode");
+    assert!(
+        flag.is_none() || word || scalar_targets || no_std || transfers || neon || neon_transfers,
+        "unknown mode"
+    );
     assert!(args.next().is_none(), "unexpected extra arguments");
     let src = Path::new(&checkout).join("src");
     let tmp = tempfile::tempdir().unwrap();
@@ -348,7 +360,7 @@ fn main() {
     let invoke =
         |target: &str, output: &Path| invoke(target, output).arg("--cfg").arg("feature=\"std\"");
     const ARM_STD: &str = "507a4439b2995cee7e09dd4aa3fbb82040374c925e5897a9635afc499f7f24e4";
-    if neon {
+    if neon || neon_transfers {
         let target = "aarch64-unknown-linux-gnu";
         check_std(&session.rust_sysroot, target, ARM_STD);
         let mut request = invoke(target, &capture);
@@ -364,13 +376,22 @@ fn main() {
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(capture.join("capture.json")).unwrap()).unwrap();
         assert_eq!(manifest["configuration"]["target"], target);
-        let fingerprint = "b1944a33b48ce2ca37c39d74231c46ee0d350b254e4660e2bc31aae086ef0eb4";
+        let fingerprint = if neon {
+            "b1944a33b48ce2ca37c39d74231c46ee0d350b254e4660e2bc31aae086ef0eb4"
+        } else {
+            "f9e4f32da12528ada86d109cc87b46f7289b80c5a50bd839d91278375cec329a"
+        };
         fs::write(dir.join("Captured.lean"), pinned(&capture.join("Captured.lean"), fingerprint))
             .unwrap();
         compile(&dir, "Captured");
         compile_imports();
         proof("NeonTransfer");
-        proof("NeonAdmission");
+        if neon {
+            proof("NeonAdmission");
+        } else {
+            proof("NeonSpec");
+            proof("NeonProof");
+        }
         return;
     }
     if scalar_targets {
@@ -410,7 +431,15 @@ fn main() {
         return;
     }
     let inv = invoke("x86_64-unknown-linux-gnu", &capture);
-    let (inv, fingerprint) = if word {
+    let (inv, fingerprint) = if transfers {
+        let mut request = inv;
+        for backend in ["avx2", "avx512"] {
+            for op in ["load_bytes", "store_bytes", "load_u64s", "store_u64s"] {
+                request = request.arg("--select").arg(format!("xxh3::{op}_{backend}"));
+            }
+        }
+        (request, "037c96fc6ab19cc5aa588d59a2f23948bed377baaddbc8260d2a3eac24ca1d7b")
+    } else if word {
         (
             inv.arg("--select").arg("xxh3::mul128_and_xor"),
             "0649a03d3b01cfa96b371ae692b35e0d9b63911eeac5996d14022c30943c543d",
@@ -427,6 +456,11 @@ fn main() {
 
     compile(&dir, "Captured");
     compile_imports();
+    if transfers {
+        proof("TransferSpec");
+        proof("TransferProof");
+        return;
+    }
     let stripe_proofs = [
         "CallerBounds",
         "ArrayLoads",

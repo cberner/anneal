@@ -1,0 +1,86 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+module
+prelude
+public import Captured
+public import TransferSpec
+import Anneal.MirWp.V2Memory.UnalignedTransfer
+
+namespace Proof
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp.Unaligned
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 4000000
+
+/-- Verification root for the eight selected array transfers. -/
+public theorem verify : UnitTheoremV2 ⟨Captured.program, Spec.specs⟩ := by
+  refine ⟨rfl, ?_⟩
+  change ProgramVerifiedV2 Captured.program Spec.specs
+  refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ⟨rfl, rfl⟩⟩
+  intro i b h
+  cases i
+  · have eq : Captured.body_0 = b := Option.some.inj h
+    subst b
+    exact load_verified (name := "rust-path-v1::xxh3::load_bytes_avx2")
+      (feature := .avx2) (w := .i8) (k := 32) (n := 4) (a := 5)
+      Spec.specs rfl rfl rfl rfl rfl
+  rename_i i
+  cases i
+  · have eq : Captured.body_1 = b := Option.some.inj h
+    subst b
+    exact store_verified (name := "rust-path-v1::xxh3::store_bytes_avx2")
+      (feature := .avx2) (w := .i8) (k := 32) (n := 4) (a := 5)
+      Spec.specs rfl rfl rfl rfl rfl
+  rename_i i
+  cases i
+  · have eq : Captured.body_2 = b := Option.some.inj h
+    subst b
+    exact load_verified (name := "rust-path-v1::xxh3::load_u64s_avx2")
+      (feature := .avx2) (w := .i64) (k := 4) (n := 4) (a := 5)
+      Spec.specs rfl rfl rfl rfl rfl
+  rename_i i
+  cases i
+  · have eq : Captured.body_3 = b := Option.some.inj h
+    subst b
+    exact store_verified (name := "rust-path-v1::xxh3::store_u64s_avx2")
+      (feature := .avx2) (w := .i64) (k := 4) (n := 4) (a := 5)
+      Spec.specs rfl rfl rfl rfl rfl
+  rename_i i
+  cases i
+  · have eq : Captured.body_4 = b := Option.some.inj h
+    subst b
+    exact load_verified (name := "rust-path-v1::xxh3::load_bytes_avx512")
+      (feature := .avx512f) (w := .i8) (k := 64) (n := 8) (a := 6)
+      Spec.specs rfl rfl rfl rfl rfl
+  rename_i i
+  cases i
+  · have eq : Captured.body_5 = b := Option.some.inj h
+    subst b
+    exact store_verified (name := "rust-path-v1::xxh3::store_bytes_avx512")
+      (feature := .avx512f) (w := .i8) (k := 64) (n := 8) (a := 6)
+      Spec.specs rfl rfl rfl rfl rfl
+  rename_i i
+  cases i
+  · have eq : Captured.body_6 = b := Option.some.inj h
+    subst b
+    exact load_verified (name := "rust-path-v1::xxh3::load_u64s_avx512")
+      (feature := .avx512f) (w := .i64) (k := 8) (n := 8) (a := 6)
+      Spec.specs rfl rfl rfl rfl rfl
+  rename_i i
+  cases i
+  · have eq : Captured.body_7 = b := Option.some.inj h
+    subst b
+    exact store_verified (name := "rust-path-v1::xxh3::store_u64s_avx512")
+      (feature := .avx512f) (w := .i64) (k := 8) (n := 8) (a := 6)
+      Spec.specs rfl rfl rfl rfl rfl
+  rename_i i
+  change none = some b at h
+  cases h
+
+end Proof

@@ -1098,8 +1098,18 @@ noncomputable def evalBitsTransmuteV2 (srcTy : MirTy) (srcVal : Val)
     match encodeValV2 profileV2TargetEndian srcTy srcVal with
     | .error k => .error k
     | .ok bytes =>
-      -- Keep callee indices and relative offsets in their original fields.
-      let retypeFn := tyHasFnPtrV2 srcTy && !MirTy.beq srcTy castTy
+      -- A direct function-pointer cast preserves the entire pointer.
+      -- The indirect call checks the ABI and signature against the callee.
+      -- For the example of casting `fn()` to `fn(i32)`, rust-lang/rust
+      -- `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+      -- `library/core/src/primitive_docs.rs:1843-1844`, says
+      -- "that transmutation is itself a well-defined operation, it's just
+      -- almost certainly UB to later call that function pointer."
+      -- Other casts must keep symbolic offsets in their original fields.
+      let retypeFn :=
+        match srcTy, castTy with
+        | .fnPtr _, .fnPtr _ => false
+        | _, _ => tyHasFnPtrV2 srcTy && !MirTy.beq srcTy castTy
       let plain := !tyHasFnPtrV2 castTy && !tyHasDynV2 castTy
       if (retypeFn && anyByteHasProv bytes) ||
           (plain && anyByteHasZeroProv bytes) then

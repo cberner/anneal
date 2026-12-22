@@ -1,0 +1,151 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Long
+import Entry.Machine
+import Entry.ScalarStripe
+import Hash.Long64
+import Hash.Long128
+import Avx2.Stripe
+import Avx512.Stripe
+import Avx2.Long64
+import Avx2.Long128
+import Avx512.Long64
+import Avx512.Long128
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The scalar, AVX2 and AVX-512 stripe functions on windows of larger
+allocations, and their callers.
+
+The accumulators fill an allocation of their own, as in the long hash functions.
+The 64-byte windows of the input and of the secret start at any offset and
+alignment of any other allocations, or of one shared by both. The result differs
+from the memory of the caller only in the accumulators: `withWords` replaces the
+bytes of that one allocation.
+
+The long hash functions call these kernels for every stripe, including the last
+one, which may overlap the one before. They return for every input of 64 bytes
+or more, so each of their calls meets the bounds. -/
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- Function f scrambles the accumulators with a window of the secret. -/
+def ScramblesWindow (p : Program) (f : Nat) (body : Body) : Prop :=
+  ∀ q c al A, ValidEntryArgsV2 body q → Accumulators q c al A →
+      ReturnsExactlyV2 (entryProgForBody p f) q
+    ⟨.unit, withWords q.callerMem c fun i => scr (A i) (w64 (windowOf q 1) (8 * i))⟩
+
+/-- Function f adds a window of the input, mixed with a window of the secret, to
+the accumulators. -/
+def AccumulatesWindow (p : Program) (f : Nat) (body : Body) : Prop :=
+  ∀ q c al A, ValidEntryArgsV2 body q → Accumulators q c al A →
+      ReturnsExactlyV2 (entryProgForBody p f) q
+    ⟨.unit, withWords q.callerMem c (acc A (windowOf q 1) (windowOf q 2))⟩
+
+theorem scramble_windows : everyX86Machine Captured.program fun p =>
+    ScramblesWindow p (fn% scramble_accumulators_generic) (body% scramble_accumulators_generic) ∧
+    ScramblesWindow p (fn% scramble_accumulators_avx2) (body% scramble_accumulators_avx2) ∧
+    ScramblesWindow p (fn% scramble_accumulators_avx512) (body% scramble_accumulators_avx512) :=
+  every_build fun w => ⟨fun _ _ _ _ h ha => scramble_generic_query w h ha,
+      fun _ _ _ _ h ha => scramble_avx2_query w h ha,
+    fun _ _ _ _ h ha => scramble_avx512_query w h ha⟩
+
+theorem accumulate_windows : everyX86Machine Captured.program fun p =>
+    AccumulatesWindow p (fn% accumulate_stripe_generic) (body% accumulate_stripe_generic) ∧
+    AccumulatesWindow p (fn% accumulate_stripe_avx2) (body% accumulate_stripe_avx2) ∧
+    AccumulatesWindow p (fn% accumulate_stripe_avx512) (body% accumulate_stripe_avx512) :=
+  every_build fun w => ⟨fun _ _ _ _ h ha => accumulate_generic_query w h ha,
+      fun _ _ _ _ h ha => accumulate_avx2_query w h ha,
+    fun _ _ _ _ h ha => accumulate_avx512_query w h ha⟩
+
+theorem kept {c x : AllocId} {A} (h : x ≠ c) : ∀ l : List Allocation,
+    findAllocation x (l.map fun a => if a.allocId = c then { a with bytes := wv 8 A } else a) =
+        findAllocation x l
+  | [] => rfl
+  | a :: l => by
+    rw [List.map_cons]
+    unfold findAllocation
+    by_cases e : a.allocId = c
+    · rw [ite_eq_left e]
+      have n : Nat.beq a.allocId x = false := by
+        cases hb : Nat.beq a.allocId x with
+        | false => rfl
+        | true => exact absurd ((Nat.eq_of_beq_eq_true hb).symm.trans e) h
+      dsimp only; rw [n]; exact kept h l
+    · rw [ite_eq_right e, kept h l]
+
+/-- Every other allocation of the caller keeps its bytes. -/
+theorem others_kept {cm : CallerMemory} {c x : AllocId} {A} (h : x ≠ c) :
+    findAllocation x (withWords cm c A).allocations = findAllocation x cm.allocations := kept h _
+
+/-- The second stripe of an input of 241 bytes and the matching window of the
+secret. -/
+noncomputable def secondStripe : Query :=
+  ⟨[.ptr ⟨some 1, 0, .isize⟩, .ptr ⟨some 2, 64, .isize⟩, .ptr ⟨some 3, 8, .isize⟩],
+    ⟨[⟨1, 3, .mut, wv 8 fun _ => 0, true⟩, ⟨2, 0, .shared, List.replicate 241 (.init 0 none), true⟩,
+      ⟨3, 0, .shared, List.replicate 192 (.init 0 none), true⟩]⟩⟩
+
+theorem second_stripe : Accumulators secondStripe 1 3 (fun _ => 0) ∧
+    ValidEntryArgsV2 (body% accumulate_stripe_generic) secondStripe ∧
+    ValidEntryArgsV2 (body% accumulate_stripe_avx2) secondStripe ∧
+    ValidEntryArgsV2 (body% accumulate_stripe_avx512) secondStripe :=
+  ⟨⟨rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩⟩
+
+/-- Function f returns for every input with a whole stripe and leaves the memory
+of the caller as it was. -/
+def ReturnsOnStripes (p : Program) (f : Nat) (body : Body) : Prop :=
+  ∀ q, ValidEntryArgsV2 body q → Striped q → ∃ x, ReturnsExactlyV2 (entryProgForBody p f) q
+      ⟨x, q.callerMem⟩
+
+theorem long_callers : everyX86Machine Captured.program fun p =>
+    (ReturnsOnStripes p (fn% hash64_large_generic) (body% hash64_large_generic) ∧
+      ReturnsOnStripes p (fn% hash64_large_avx2) (body% hash64_large_avx2) ∧
+      ReturnsOnStripes p (fn% hash64_large_avx512) (body% hash64_large_avx512)) ∧
+    (ReturnsOnStripes p (fn% hash128_large_generic) (body% hash128_large_generic) ∧
+      ReturnsOnStripes p (fn% hash128_large_avx2) (body% hash128_large_avx2) ∧
+      ReturnsOnStripes p (fn% hash128_large_avx512) (body% hash128_large_avx512)) :=
+  every_build fun w =>
+    ⟨⟨fun _ h hs => ⟨_, (striped64 rfl rfl (by constructor <;> rfl) rfl
+        (hash64_large_generic w) h hs).2⟩,
+      fun _ h hs => ⟨_, (striped64 rfl rfl (by constructor <;> rfl) rfl
+          (hash64_large_avx2 w) h hs).2⟩,
+      fun _ h hs => ⟨_, (striped64 rfl rfl (by constructor <;> rfl) rfl
+          (hash64_large_avx512 w) h hs).2⟩⟩,
+      fun _ h hs => ⟨_, (striped128 rfl rfl (by constructor <;> rfl) rfl
+          (hash128_large_generic w) h hs).2⟩,
+      fun _ h hs => ⟨_, (striped128 rfl rfl (by constructor <;> rfl) rfl
+          (hash128_large_avx2 w) h hs).2⟩,
+      fun _ h hs => ⟨_, (striped128 rfl rfl (by constructor <;> rfl) rfl
+          (hash128_large_avx512 w) h hs).2⟩⟩
+
+/-- info: 'Xxh.scramble_windows' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms scramble_windows
+
+/-- info: 'Xxh.accumulate_windows' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms accumulate_windows
+
+/-- info: 'Xxh.long_callers' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms long_callers
+
+/-- info: 'Xxh.others_kept' does not depend on any axioms -/
+#guard_msgs in
+#print axioms others_kept
+
+/-- info: 'Xxh.second_stripe' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms second_stripe
+
+end Xxh

@@ -1,0 +1,160 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.ByteRules
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Vectors of signed 64-bit lanes as values, and their bytes. -/
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+abbrev I64 : MirTy := .int .i64 true
+abbrev I32 : MirTy := .int .i32 true
+
+/-- The type of a vector of n lanes, aligned to 2^k bytes. -/
+abbrev Sv (n k : Nat) : MirTy := .simd (.int .i64 true) n k
+
+/-- The two register shapes in use: 4 lanes for AVX2 and 8 lanes for AVX-512. -/
+def shape (n k : Nat) : Bool := Nat.beq n 4 && Nat.beq k 5 || Nat.beq n 8 && Nat.beq k 6
+theorem shape_cases {n k : Nat} (h : shape n k = true) : n = 4 ∧ k = 5 ∨ n = 8 ∧ k = 6 := by
+  unfold shape at h
+  rcases Bool.or_eq_true_iff.mp h with h | h <;> have ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp h
+  · exact .inl ⟨Nat.eq_of_beq_eq_true h1, Nat.eq_of_beq_eq_true h2⟩
+  · exact .inr ⟨Nat.eq_of_beq_eq_true h1, Nat.eq_of_beq_eq_true h2⟩
+
+theorem shape_ok {n k : Nat} (h : shape n k = true) : simdAdmitted (.int .i64 true) n k = true := by
+  rcases shape_cases h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
+
+/-- One lane. -/
+abbrev lane (x : BitVec 64) : Val := .scalar ⟨.i64, true, .ofNat 128 x.toNat⟩
+theorem lane_bits (x : BitVec 64) : (BitVec.ofNat 128 x.toNat).toNat = x.toNat :=
+  bv128_round (Nat.lt_trans x.isLt (by decide))
+
+opaque i64Impl : {f : BitVec 64 → Val // ∀ x, f x = lane x} := ⟨fun x => lane x, fun _ => rfl⟩
+
+/-- A signed 64-bit integer. -/
+def i64 (x : BitVec 64) : Val := i64Impl.1 x
+theorem i64_def (x : BitVec 64) : i64 x = lane x := i64Impl.2 x
+
+/-- The first n lanes of A. -/
+def lanes (n : Nat) (A : Nat → BitVec 64) : List Val := (List.range n).map fun i => lane (A i)
+opaque vecImpl : {f : Nat → (Nat → BitVec 64) → Val // ∀ n A, f n A = .array (lanes n A)} :=
+    ⟨fun n A => .array (lanes n A), fun _ _ => rfl⟩
+
+/-- The vector with lanes A 0, …, A (n - 1). -/
+def vec (n : Nat) (A : Nat → BitVec 64) : Val := vecImpl.1 n A
+theorem vec_def (n A) : vec n A = .array (lanes n A) := vecImpl.2 n A
+theorem lanes_len (n A) : (lanes n A).length = n := (List.length_map _).trans List.length_range
+theorem lanes_succ (n A) : lanes (n + 1) A = lane (A 0) :: lanes n fun i => A (i + 1) := by
+  unfold lanes; rw [List.range_succ_eq_map, List.map_cons, List.map_map]; rfl
+
+theorem lanes_congr {n A B} (h : ∀ i < n, A i = B i) : lanes n A = lanes n B :=
+  List.map_congr_left fun i hi => by rw [h i (List.mem_range.mp hi)]
+
+theorem vec_congr {n A B} (h : ∀ i < n, A i = B i) : vec n A = vec n B := by
+  rw [vec_def, vec_def, lanes_congr h]
+
+theorem lane_ok (x : BitVec 64) : checkVal (lane x) I64 = true :=
+  (checkVal_scalar_of_toNat_lt (canon_lt (w := .i64) x.isLt) : checkValV2 (lane x) I64 = true)
+
+theorem lanes_ok : ∀ n A, checkValUniformV2 (checkSimdLaneVal (.int .i64 true)) (lanes n A) = true
+  | 0, _ => rfl
+  | n + 1, A => by
+    rw [lanes_succ, checkValUniformV2, lanes_ok n, Bool.and_true]
+    exact lane_ok (A 0)
+
+theorem lanes_check {n k A} (h : shape n k = true) : checkValV2 (.array (lanes n A)) (Sv n k) =
+    true := by
+  change (simdAdmitted (.int .i64 true) n k && Nat.beq (lanes n A).length n && checkValUniformV2 _
+      (lanes n A)) = true
+  rw [shape_ok h, lanes_len, Nat.beq_refl, lanes_ok]; rfl
+
+@[mir_rule] theorem vec_check {n k A} (h : shape n k = true) :
+    checkValV2 (vec n A) (Sv n k) = true := by
+  rw [vec_def]; exact lanes_check h
+
+@[mir_rule] theorem i64_check (x) : checkValV2 (i64 x) I64 = true := by
+  rw [i64_def]; exact lane_ok x
+
+@[mir_rule] theorem simd_refs (m e n k v) : refsValidInMem m (.simd e n k) v = true := by
+  unfold refsValidInMem; cases v <;> rfl
+
+/-! ### Bytes -/
+theorem enc_lane (x : BitVec 64) : encodeSimdLaneV2 profileV2TargetEndian (.int .i64 true)
+    (lane x) = .ok (word x.toNat) := by
+  change (if checkVal (lane x) I64 = true then _ else _) = _
+  rw [ite_eq_left (lane_ok x)]
+  change Except.ok (raw (leBytesOfNat 8 (BitVec.ofNat 128 x.toNat).toNat)) = _
+  rw [lane_bits]; rfl
+
+theorem enc_lanes : ∀ n A, encodeValListWith (encodeSimdLaneV2 profileV2TargetEndian
+    (.int .i64 true)) (lanes n A) = .ok (wv n A)
+  | 0, _ => rfl
+  | n + 1, A => by rw [lanes_succ, wv_cons, encodeValListWith, enc_lane, enc_lanes n]
+
+/-- The words of D from byte j. -/
+def wds (D j : Nat) : Nat → BitVec 64 := fun i => w64 D (j + 8 * i)
+theorem dec_lane {l : List AllocByte} {D : Nat} (hl : l.length = 8)
+    (hi : initBytes? l = some (leBytesOfNat 8 D)) :
+    decodeSimdLaneV2 profileV2TargetEndian (.int .i64 true) l = .ok (some (lane (w64 D 0))) := by
+  have e : natOfLeBytes (leBytesOfNat 8 D) = (w64 D 0).toNat := by
+    unfold w64; rw [natLe, BitVec.toNat_ofNat]; rfl
+  have h : truncateBits .i64 (.ofNat 128 (w64 D 0).toNat) = .ofNat 128 (w64 D 0).toNat :=
+      truncateBits_ofNat_of_lt .i64 (w64 D 0).isLt
+  unfold decodeSimdLaneV2
+  rw [hl, hi]
+  dsimp only
+  rw [show decodeUInt profileV2TargetEndian (leBytesOfNat 8 D) = (w64 D 0).toNat from e]
+  unfold evalConstLitV2 evalConstLit SimdElemTy.toMirTy
+  dsimp only
+  rw [h, bne_self_eq_false]; rfl
+
+theorem dec_lanes : ∀ {n D} {l : List AllocByte}, l.length = 8 * n →
+    initBytes? l = some (leBytesOfNat (8 * n) D) →
+    decodeFixedChunks 8 (decodeSimdLaneV2 profileV2TargetEndian (.int .i64 true)) n l = .ok
+        (some (lanes n (wds D 0)))
+  | 0, D, l, hl, _ => by rw [List.length_eq_zero_iff.mp hl]; rfl
+  | n + 1, D, l, hl, hi => by
+    have h1 : initBytes? (l.take 8) = some (leBytesOfNat 8 D) := by
+      have := leBytes_drop_take 0 8 D (8 * (n + 1)) (by omega)
+      rw [initBytes?_take 8 _ _ hi]; exact congrArg some this
+    have h2 : initBytes? (l.drop 8) = some (leBytesOfNat (8 * n) (D >>> (8 * 8))) := by
+      have := leBytes_drop_take 8 (8 * n) D (8 * (n + 1)) (by omega)
+      rw [List.take_of_length_le (by rw [List.length_drop, leBytes_length]; omega)] at this
+      rw [initBytes?_drop 8 _ _ hi]; exact congrArg some this
+    rw [lanes_succ, decodeFixedChunks, dec_lane (by rw [List.length_take]; omega) h1,
+        dec_lanes (by rw [List.length_drop]; omega) h2]
+    refine congrArg (fun l => Except.ok (some (_ :: l))) (lanes_congr fun i _ => ?_)
+    unfold wds; rw [w64_shift]; exact congrArg (w64 D) (by omega)
+
+theorem lay_vec {n k} (h : shape n k = true) : layoutOfTyV2 (Sv n k) = some ⟨8 * n, k⟩ := by
+  rcases shape_cases h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
+
+theorem enc_vec {n k A} (h : shape n k = true) : encodeValV2 profileV2TargetEndian (Sv n k)
+    (vec n A) = .ok (wv n A) := by
+  rw [vec_def]
+  unfold encodeValV2
+  rw [lanes_check h]
+  change (if (!simdAdmitted (.int .i64 true) n k || !Nat.beq (lanes n A).length n) = true then _
+      else encodeValListWith _ _) = _
+  rw [shape_ok h, lanes_len, Nat.beq_refl]; exact enc_lanes n A
+
+theorem dec_vec {n k D} {l : List AllocByte} (h : shape n k = true) (hl : l.length = 8 * n)
+    (hi : initBytes? l = some (leBytesOfNat (8 * n) D)) :
+    decodeValV2 profileV2TargetEndian (Sv n k) l = .ok (some (vec n (wds D 0))) := by
+  unfold decodeValV2
+  change (if (!simdAdmitted (.int .i64 true) n k || !Nat.beq l.length (n * 8)) = true then _ else
+    match decodeFixedChunks 8 (decodeSimdLaneV2 profileV2TargetEndian (.int .i64 true)) n l with
+      | .error k => .error k
+      | .ok none => .ok none
+      | .ok (some vs) => .ok (some (.array vs)) : Except FaultKind (Option Val)) = _
+  rw [shape_ok h, hl, Nat.mul_comm 8 n, Nat.beq_refl, dec_lanes hl hi, vec_def]; rfl
+end
+
+end Xxh

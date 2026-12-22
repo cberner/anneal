@@ -1,0 +1,40 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Stripe
+import Simd.TwoVectors
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Queries on the AVX2 stripe functions. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+theorem scramble_avx2_query (w : Build) {q : Query} {c al A}
+    (hq : ValidEntryArgsV2 (bodyOf w (fn% scramble_accumulators_avx2)) q)
+        (ha : Accumulators q c al A) :
+    ReturnsExactlyV2 (prog w (fn% scramble_accumulators_avx2)) q
+        ⟨.unit, withWords q.callerMem c (scrambled q A)⟩ := by
+  obtain ⟨hal, p, o, e, hne, hb⟩ := scramble_args ha hq.1 hq.2.1 hq.2.2.1 hq.2.2.2.1
+  have h := scramble_avx2 w (al := al) (A := A) (entry_fresh hq.1) ha.mem hal hb (Nat.le_refl _) hne
+  rw [← e] at h
+  exact h.words ha rfl (by constructor <;> rfl) hq rfl
+
+theorem accumulate_avx2_query (w : Build) {q : Query} {c al A}
+    (hq : ValidEntryArgsV2 (bodyOf w (fn% accumulate_stripe_avx2)) q) (ha : Accumulators q c al A) :
+    ReturnsExactlyV2 (prog w (fn% accumulate_stripe_avx2)) q
+        ⟨.unit, withWords q.callerMem c (accumulated q A)⟩ := by
+  obtain ⟨hal, p, o, p', o', e, hne, hne', hb, hb'⟩ :=
+      accumulate_args ha hq.1 hq.2.1 hq.2.2.1 hq.2.2.2.1
+  have h := accumulate_avx2 w (al := al)
+      (A := A) (entry_fresh hq.1) ha.mem hal hb (Nat.le_refl _) hne hb'
+    (Nat.le_refl _) hne'
+  rw [← e] at h
+  exact h.words ha rfl (by constructor <;> rfl) hq rfl
+
+end Xxh

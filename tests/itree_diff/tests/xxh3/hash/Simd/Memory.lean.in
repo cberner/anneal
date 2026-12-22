@@ -1,0 +1,301 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.ByteRules
+import Simd.Ops
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Unaligned loads and stores of vectors, and byte arrays in initialized cells.
+-/
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+
+/-- A with w words of B from index j. -/
+def put (A : Nat → BitVec 64) (j w : Nat) (B : Nat → BitVec 64) : Nat → BitVec 64 :=
+  fun i => if j ≤ i ∧ i < j + w then B (i - j) else A i
+
+theorem put_in {A j w B i} (h1 : j ≤ i) (h2 : i < j + w) : put A j w B i = B (i - j) :=
+    ite_eq_left ⟨h1, h2⟩
+
+theorem put_out {A j w B i} (h : i < j ∨ j + w ≤ i) : put A j w B i = A i := ite_eq_right (by omega)
+@[mir_rule] theorem wds_skip (D i j : Nat) : wds (skip D i) j = wds D (i + j) := funext fun k => by
+  unfold wds; rw [w64_skip, Nat.add_assoc]
+
+theorem wds_at (D j i : Nat) : wds D j i = w64 D (j + 8 * i) := rfl
+theorem read_found {m p a o n} (e : findAllocation p m.allocations = some a) (hl : a.live = true)
+    (hb : o + n ≤ a.bytes.length) (hn : 0 < n) :
+    readBytes m ⟨p, o⟩ n 0 = .ok ((a.bytes.drop o).take n) := by
+  unfold readBytes
+  dsimp only
+  rw [e]; dsimp only
+  rw [show Nat.beq n 0 = false from beq_false (by omega), hl,
+      show isInBounds a o n = true from Nat.ble_eq_true_of_le hb, isAligned_zero]; rfl
+
+theorem shape_pos {n k} (h : shape n k = true) : 0 < n := by
+  rcases shape_cases h with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> decide
+
+theorem simd_ptr {n k} (h : shape n k = true) : isSupportedV2PointeeTy (Sv n k) = true := by
+  rcases shape_cases h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
+
+/-- A vector load from readable bytes. The offset need not be aligned. -/
+theorem Buf.loadVec {m p off n D w k b} (h : Buf m p off n D) (o j : Nat) (hj : off + j = o)
+    (h2 : o + 8 * w ≤ off + n)
+    (hs : shape w k = true) (hb : singleArrayAccessV2 b = true) :
+    execCoreCallOpInBodyOutcome b m (.ptrReadUnaligned .shared (Sv w k))
+      [(.rawPtr .shared (Sv w k), .ptr ⟨some p, .ofNat o, .isize⟩)] (Sv w k) = .ok
+          (vec w (wds D j)) m := by
+  subst hj
+  have hv := h.sub j (8 * w) (by omega)
+  obtain ⟨a, e, hl, hn, hi⟩ := hv.alloc
+  have hw := shape_pos hs
+  have d := dec_vec hs (list_drop_take_len _ _ a.bytes hn) hi
+  have r := read_found e hl hn (by omega)
+  have hd : wds (D >>> (8 * j)) 0 = wds D j := funext fun i => by
+    unfold wds; rw [w64_shift, Nat.zero_add]
+  rw [hd] at d
+  refine congrArg (keepMem m) (a₁ := execCoreCallOp m _ _ _ (some b)) (a₂ := .ok _) ?_
+  unfold execCoreCallOp
+  dsimp only
+  rw [same_ty hs, simd_ptr hs, lay_vec hs, un hv.off_lt]
+  dsimp only
+  rw [r]
+  dsimp only
+  have hc : ∀ x : Bool, (x && !singleArrayAccessV2 b) ≠ true :=
+      fun x => by rw [hb]; cases x <;> decide
+  rw [show Nat.beq (8 * w) 0 = false from beq_false (by omega), ite_eq_right (hc _), d]; rfl
+
+/-- The effect of a vector store at any offset. -/
+theorem cell_put {m c al w k B} {b : List AllocByte}
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩) (o : Nat)
+    (hs : shape w k = true) (h : o + 8 * w ≤ b.length) (hb : b.length < 9223372036854775808) :
+    execCoreCallOpWithMemOutcome m (.ptrWriteUnaligned (Sv w k))
+      [(.rawPtr .mut (Sv w k), .ptr ⟨some c, .ofNat o, .isize⟩), (Sv w k, vec w B)] .unit =
+      .ok .unit { m with allocations := replaceAllocation ⟨c, al, .mut, b.take o ++ wv w B ++ b.drop
+                             (o + 8 * w), true⟩ m.allocations } := by
+  have hw := shape_pos hs
+  have hp : (b.take o).length = o := by rw [List.length_take]; omega
+  have hm : ((b.drop o).take (8 * w)).length = (wv w B).length := by
+    rw [List.length_take, List.length_drop, wv_len]; omega
+  have e' : findAllocation c m.allocations = some ⟨c, al, .mut, b.take o ++ (b.drop o).take
+      (8 * w) ++ b.drop (o + 8 * w), true⟩ := by
+    rw [List.append_assoc, ← List.drop_drop, List.take_append_drop, List.take_append_drop]; exact e
+  have W := write_cell hp hm (by rw [wv_len]; omega) e'
+  dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome, execCoreCallWithMemOutcome,
+      execCoreContractOpOutcome, execCoreContractOpInfallible]
+  rw [same_ty hs, simd_ptr hs, vec_check hs, lay_vec hs, un (n := o) (by omega)]
+  dsimp only
+  rw [show Nat.beq (8 * w) 0 = false from beq_false (by omega), enc_vec hs]
+  dsimp only
+  rw [W]; rfl
+
+theorem wv_put {n j w A B} (h : j + w ≤ n) :
+    (wv n A).take (8 * j) ++ wv w B ++ (wv n A).drop (8 * j + 8 * w) = wv n (put A j w B) := by
+  have h1 : (wv n A).take (8 * j) = wv j (put A j w B) := by
+    rw [wv_mid j w h, List.append_assoc, List.take_left' (wv_len j A)]
+    exact wv_congr fun i hi => (ite_eq_right (by omega)).symm
+  have h2 : (wv n A).drop (8 * j + 8 * w) = wv (n - (j + w)) (from' (put A j w B) (j + w)) := by
+    rw [wv_mid j w h, List.drop_left' (by rw [List.length_append, wv_len, wv_len])]
+    exact wv_congr fun i hi => (ite_eq_right (by omega)).symm
+  rw [h1, h2, wv_mid (A := put A j w B) j w h]
+  refine congrArg (_ ++ · ++ _) (wv_congr fun i hi => ?_)
+  unfold from' put
+  rw [ite_eq_left (by omega), Nat.add_sub_cancel_left]
+
+/-- A vector store into a cell of words. -/
+theorem wv_putAt {m c al n w k A B}
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, wv n A, true⟩) (o j : Nat)
+    (ho : o = 8 * j)
+    (hs : shape w k = true) (h : j + w ≤ n) (hn : n < 1152921504606846976) :
+    execCoreCallOpWithMemOutcome m (.ptrWriteUnaligned (Sv w k))
+      [(.rawPtr .mut (Sv w k), .ptr ⟨some c, .ofNat o, .isize⟩), (Sv w k, vec w B)] .unit =
+      .ok .unit { m with allocations := replaceAllocation ⟨c, al, .mut, wv n (put A j w B),
+                             true⟩ m.allocations } := by
+  subst ho
+  have := cell_put (B := B) e (8 * j) hs (by rw [wv_len]; omega) (by rw [wv_len]; omega)
+  rw [wv_put h] at this; exact this
+
+/-! ### Byte arrays in initialized cells -/
+theorem init_array {m c al mu mu'} {b : List AllocByte} {r}
+    (e : findAllocation c m.allocations = some ⟨c, al, mu, b, true⟩) (hi : initBytes? b = some r)
+    (o k : Nat) (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true)
+        (h2 : o + k ≤ b.length) (h4 : b.length < 9223372036854775808) :
+    refValidInMem m mu' (.array B8 k) (.ptr ⟨some c, .ofNat o, .isize⟩) = .ok () := by
+  have hl : ((b.drop o).take k).length = k := by rw [List.length_take, List.length_drop]; omega
+  have hr : r.length = b.length := LeBytesBridge.initBytes?_length hi
+  have hs : ((r.drop o).take k).length = k := by rw [List.length_take, List.length_drop]; omega
+  have hb : initBytes? ((b.drop o).take k) = some
+      (leBytesOfNat k (natOfLeBytes ((r.drop o).take k))) := by
+    have := LeBytesBridge.leBytesOfNat_natOfLeBytes ((r.drop o).take k)
+    rw [hs] at this
+    rw [initBytes?_take k _ _ (initBytes?_drop o _ _ hi), this]
+  have hd : b = b.take o ++ (b.drop o).take k ++ (b.drop o).drop k := by
+    rw [List.append_assoc, List.take_append_drop, List.take_append_drop]
+  rw [hd] at e
+  have ho : (b.take o).length = o := by rw [List.length_take]; omega
+  exact cell_ref hm (decodeArr hl hb) (by rw [hl]; exact lay_bytes k) ho (by rw [ho, hl]; omega) e
+    (fun _ => V2Memory.Internal.refValidInMem_ptr_eq _ _ _ _ rfl rfl) rfl rfl (owned_bytes ..)
+
+/-- A slice of byte arrays in an initialized cell. -/
+theorem init_chunks {m c al mu mu'} {b : List AllocByte} {r}
+    (e : findAllocation c m.allocations = some ⟨c, al, mu, b, true⟩) (hi : initBytes? b = some r)
+    (o k w : Nat) (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true)
+        (h2 : o + k * w ≤ b.length) (h3 : 0 < w)
+    (h4 : b.length < 9223372036854775808) :
+    refValidInMem m mu' (.slice (.array B8 w)) (.slicePtr ⟨some c, .ofNat o, .isize⟩ (.ofNat k)) =
+        .ok () := by
+  have : k * 1 ≤ k * w := Nat.mul_le_mul_left k h3
+  exact seg_valid (flat_bytes w) e rfl h2
+      (all_init (initBytes?_take _ _ _ (initBytes?_drop _ _ _ hi))) (isAligned_zero ..) (mut_of hm)
+      (by omega) (by omega) (by omega)
+
+theorem raw_ok {m mu p off c a sz k} (e : findAllocation p m.allocations = some a)
+    (hl : a.live = true)
+    (hb : off + c * sz ≤ a.bytes.length) (ha : isAligned a off k = true)
+    (hm : mu = Mutability.mut → a.mutability = .mut) (h1 : off < 18446744073709551616)
+        (h2 : c < 18446744073709551616) (h3 : c * sz < 9223372036854775808) :
+    sliceRefRawCheck m (Mutability.beq mu .mut) sz k ⟨some p, .ofNat off, .isize⟩ (.ofNat c) = .ok
+        (some a) := by
+  unfold sliceRefRawCheck
+  dsimp only
+  rw [un h1, un h2, show Nat.blt (c * sz) isizeMaxBytes = true from Nat.ble_eq_true_of_le h3, e]
+  dsimp only
+  rw [hl, show isInBounds a off (c * sz) = true from Nat.ble_eq_true_of_le hb, ha]
+  cases mu with
+  | shared => rfl
+  | «mut» => rw [hm rfl]; cases Nat.blt 0 (c * sz) <;> rfl
+
+/-- A slice of byte arrays in a readable range. The offset may be any address.
+-/
+theorem Buf.byteChunks {m p off n D} (h : Buf m p off n D) (o c sz : Nat) (h1 : off ≤ o)
+    (h2 : o + c * sz ≤ off + n) (h3 : 0 < sz) :
+    refValidInMem m .shared (.slice (.array B8 sz))
+        (.slicePtr ⟨some p, .ofNat o, .isize⟩ (.ofNat c)) = .ok () := by
+  have hb := h.sub (o - off) (c * sz) (by omega)
+  rw [show off + (o - off) = o by omega] at hb
+  obtain ⟨a, e, hl, hn, hi⟩ := hb.alloc
+  have : c * 1 ≤ c * sz := Nat.mul_le_mul_left c h3
+  have F := flat_bytes sz
+  have ho := hb.off_lt
+  have hc := hb.n_lt
+  have hw := hb.len
+  rw [V2Memory.Internal.refValidInMem_slice_nonint_eq _ _ _ _ _ F.int, F.sized, F.lay]
+  dsimp only
+  unfold V2Memory.Internal.sliceNonIntBody
+  dsimp only
+  rw [F.inh, raw_ok e hl hn (isAligned_zero a o) (fun e => by cases e) ho (by omega) hw]
+  dsimp only
+  rw [F.plain, F.heap, un ho, un (n := c) (by omega), flat_elems F a.bytes c o hn (all_init hi)]
+  cases Nat.blt 0 c <;> cases Nat.beq c 0 || Nat.beq sz 0 <;> rfl
+
+theorem wv_byteChunks {m c al mu mu' n A}
+    (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n A, true⟩)
+    (o k w : Nat) (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true)
+        (h2 : o + k * w ≤ 8 * n) (h3 : 0 < w)
+    (h4 : n < 1152921504606846976) :
+    refValidInMem m mu' (.slice (.array B8 w)) (.slicePtr ⟨some c, .ofNat o, .isize⟩ (.ofNat k)) =
+        .ok () :=
+  init_chunks e (wv_init n A) o k w hm (by rw [wv_len]; exact h2) h3 (by rw [wv_len]; omega)
+
+@[mir_rule] theorem simd_spans (e n k v) : refAccessSpans (.simd e n k) v = [] := by
+  unfold refAccessSpans; cases v <;> rfl
+
+/-- Integers and arrays of integers hold no references. -/
+theorem int_spans (w s v) : refAccessSpans (.int w s) v = [] := by
+  unfold refAccessSpans; cases v <;> rfl
+
+@[mir_rule] theorem array_spans (w s n v) : refAccessSpans (.array (.int w s) n) v = [] := by
+  have h : ∀ vs, refAccessSpansArray (.int w s) vs = [] := fun vs => by
+    induction vs with
+    | nil => rfl
+    | cons v vs ih => unfold refAccessSpansArray; rw [int_spans, ih]; rfl
+  unfold refAccessSpans
+  cases v <;> first | exact h _ | rfl
+
+/-- Taking one element from a slice yields a plain pointer. -/
+@[mir_rule] theorem take_elem (m e p l w) : sliceIteratorTake m e (.slicePtr p l) w false =
+    match layoutOfTyV2 e with
+    | some lay =>
+      match sliceIteratorStep l.toNat w with
+      | none => .ok none
+      | some r =>
+        match ptrAddInMem m lay.size p w with
+        | .error k => .error k
+        | .ok t => .ok (some (.ptr p, .slicePtr t (.ofNat r)))
+    | none => .error .unsupported := by
+  unfold sliceIteratorTake; cases layoutOfTyV2 e <;> rfl
+end
+open Lean Meta
+
+/-- Vector accesses, and references into cells whose bytes are initialized by
+hypothesis. -/
+def vecRule (t : Expr) : MetaM (Option Res) := do
+  let cell (m c : Expr) : MetaM (Option (Expr × Expr)) := do
+    let l := mkApp (mkConst ``MemoryState.allocations) m
+    let some (a, e) ← lookup c (← tidyAllocs l) | return none
+    let_expr Allocation.mk _ _ _ b _ := a | return none
+    return some (b, ← mkExpectedTypeHint e (← mkEq (← mkAppM ``findAllocation #[c, l])
+        (← mkAppM ``Option.some #[a])))
+  let first (args : Expr) : MetaM (Option (Expr × Expr × Option Expr)) := do
+    let some (_, x :: _) := (← instantiateMVars args).listLit? | return none
+    let_expr Prod.mk _ _ _ x := x | return none
+    ptrOf x
+  match t.getAppFnArgs with
+  | (``execCoreCallOpInBodyOutcome, #[_, m, op, args, _]) =>
+    unless op.isAppOf ``CoreCallOp.ptrReadUnaligned do return none
+    let some (p, o, _) ← first args | return none
+    findRange m p true fun h off _ => do closeBy ``Buf.loadVec #[h, o, ← relOffset o off] t
+  | (``execCoreCallOpWithMemOutcome, #[m, op, args, _]) =>
+    unless op.isAppOf ``CoreCallOp.ptrWriteUnaligned do return none
+    let some (c, o, _) ← first args | return none
+    let some (b, e) ← cell m c | return none
+    if b.isAppOf ``wv then
+      if let some j ← divIdx o 8 then
+        if let some r ← closeBy ``wv_putAt #[e, o, j] t then return some r
+    closeBy ``cell_put #[e, o] t
+  | (``refValidInMem, #[m, _, ty, v]) =>
+    let some (c, o, n) ← ptrOf v | return none
+    let some (b, e) ← cell m c | return none
+    let init (k : Expr → MetaM (Option Res)) : MetaM (Option Res) := do
+      for d in ← getLCtx do
+        let some (_, l, _) := (← instantiateMVars d.type).eq? | continue
+        let_expr initBytes? b' := l | continue
+        if ← withReducible (isDefEq b b') then return ← k d.toExpr
+      return none
+    match n, (← whnfR ty).getAppFnArgs with
+    | some n, (``MirTy.slice, #[x]) =>
+      match (← whnfR x).getAppFnArgs with
+      | (``MirTy.array, #[y, w]) =>
+        unless ← isDefEq y (mkConst ``B8) do return none
+        if b.isAppOf ``wv then closeBy ``wv_byteChunks #[e, o, n, w] t
+        else
+          if let some r ← init fun hi => closeBy ``init_chunks #[e, hi, o, n, w] t then
+            return some r
+          findRange m c true fun h _ _ => do closeBy ``Buf.byteChunks #[h, o, n, w] t
+      | _ =>
+        unless ← isDefEq x (mkConst ``B8) do return none
+        init fun hi => closeBy ``cell_slice #[e, hi, o, n] t
+    | none, (``MirTy.array, #[x, n]) =>
+      unless ← isDefEq x (mkConst ``B8) do return none
+      init fun hi => closeBy ``init_array #[e, hi, o, n] t
+    | _, _ => return none
+  | _ => return none
+
+initialize
+  for n in [``vec, ``i64, ``lanes, ``put, ``wds, ``singleArrayAccessV2, ``vxor, ``vadd, ``vmul,
+      ``vshr, ``vshl, ``vhi, ``vsw, ``valt, ``vprime] do
+    blockedRef.modify (·.insert n)
+  softRef.modify fun s => [``execCoreCallOpInBodyOutcome, ``sliceIteratorTake].foldl (·.insert ·) s
+  atomRef.set none
+  let old ← memRuleRef.get
+  memRuleRef.set fun t => do
+    if let some r ← vecRule t then return some r
+    old t
+
+end Xxh

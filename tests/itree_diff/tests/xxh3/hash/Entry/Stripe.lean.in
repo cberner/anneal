@@ -1,0 +1,111 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.StripeArgs
+import Entry.Plain
+import Hash.Scramble
+import Hash.Accumulate
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! What valid queries to the stripe functions provide. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- A contract that writes only the accumulators. -/
+theorem Wr.words {w : Build} {f : Nat} {q : Query} {body : Body} {c al A B}
+    (h : Wr (P w) f q.args (entryMemoryWithCaller q.callerMem) .unit [c] fun m' => Cell m' c al
+        (wv 8 B))
+    (ha : Accumulators q c al A)
+    (hb : Trusted.MirSemantics.getElem? (P w).bodies f = some body) (hi : Enters (prog w f) body)
+    (hq : ValidEntryArgsV2 body q) (hr : Trusted.MirSemantics.getElem? body.locals 0 = some .unit) :
+    ReturnsExactlyV2 (prog w f) q ⟨.unit, withWords q.callerMem c B⟩ :=
+  h.exact hb hi hq hr plain_unit
+    (fun t ht => by
+      rw [List.mem_singleton.mp ht]
+      exact elem_ids (find_mem ha.mem) (findAllocation_id ha.mem))
+    fun m' he hs => own_store hq.1 ha he hs
+
+theorem spans_mem {s} : ∀ {l : List (Bool × AllocId × Nat × Nat)} {x}, spanDisjointWith s l = true →
+    x ∈ l → spanDisjoint s x = true
+  | y :: l, x, h, hx => by
+    unfold spanDisjointWith at h; rw [Bool.and_eq_true] at h
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact h.1
+    · exact spans_mem h.2 hx
+
+/-- What a valid scramble query provides. -/
+theorem scramble_args {q : Query} {c al A} (ha : Accumulators q c al A)
+    (h1 : validCallerMemory q.callerMem = true) (h2 : checkArgsMatchV2 q.args [Acc64, Arr64] = true)
+    (h3 : refsValidInMemList (entryMemoryWithCaller q.callerMem) [Acc64, Arr64] q.args = true)
+    (h4 : spansPairwiseDisjoint (valueAccessSpansList (entryMemoryWithCaller q.callerMem) [Acc64,
+        Arr64] q.args) = true) :
+    3 ≤ al ∧ ∃ p o, q.args = [.ptr ⟨some c, .ofNat 0, .isize⟩, .ptr (ptr (some p) o)] ∧ p ≠ c ∧
+      Buf (entryMemoryWithCaller q.callerMem) p o 64 (windowOf q 1) := by
+  obtain ⟨e, hc0, hc1⟩ := two_args h2
+  rw [e] at h3 h4
+  unfold refsValidInMemList at h3; rw [Bool.and_eq_true] at h3
+  obtain ⟨hr0, h3⟩ := h3
+  unfold refsValidInMemList at h3; rw [Bool.and_eq_true] at h3
+  refine ⟨own_ptr ha hr0, ?_⟩
+  have hs : refAccessSpans Acc64 (arg q 0) = [(true, c, 0, 64)] := by
+    rw [ha.arg]; unfold refAccessSpans; rfl
+  have hd : ∀ s ∈ refAccessSpans Arr64 (arg q 1), spanDisjoint (true, c, 0, 64) s = true := by
+    unfold valueAccessSpansList at h4
+    rw [show tyListHasNestedHeapHandleV2 [Acc64, Arr64] = false from rfl] at h4
+    simp only [Bool.not_false, ite_true, refAccessSpansList, hs, List.append_nil, List.cons_append,
+        List.nil_append] at h4
+    unfold spansPairwiseDisjoint at h4; rw [Bool.and_eq_true] at h4
+    exact fun s hs => spans_mem h4.1 hs
+  obtain ⟨p, o, e1, hne, hb⟩ := window_in h1 ha hc1 h3.1 hd
+  refine ⟨p, o, ?_, hne, hb⟩
+  rw [e, ha.arg, e1]; rfl
+
+/-- What a valid accumulate query provides. -/
+theorem accumulate_args {q : Query} {c al A} (ha : Accumulators q c al A)
+    (h1 : validCallerMemory q.callerMem = true)
+        (h2 : checkArgsMatchV2 q.args [Acc64, Arr64, Arr64] = true)
+    (h3 : refsValidInMemList (entryMemoryWithCaller q.callerMem) [Acc64, Arr64,
+        Arr64] q.args = true)
+    (h4 : spansPairwiseDisjoint (valueAccessSpansList (entryMemoryWithCaller q.callerMem) [Acc64,
+        Arr64, Arr64] q.args) = true) :
+    3 ≤ al ∧ ∃ p o p' o', q.args = [.ptr ⟨some c, .ofNat 0, .isize⟩, .ptr (ptr (some p) o),
+        .ptr (ptr (some p') o')] ∧ p ≠ c ∧ p' ≠ c ∧
+      Buf (entryMemoryWithCaller q.callerMem) p o 64 (windowOf q 1) ∧
+          Buf (entryMemoryWithCaller q.callerMem) p' o' 64 (windowOf q 2) := by
+  obtain ⟨e, hc0, hc1, hc2⟩ := three_args h2
+  rw [e] at h3 h4
+  unfold refsValidInMemList at h3; rw [Bool.and_eq_true] at h3
+  obtain ⟨hr0, h3⟩ := h3
+  unfold refsValidInMemList at h3; rw [Bool.and_eq_true] at h3
+  obtain ⟨hr1, h3⟩ := h3
+  unfold refsValidInMemList at h3; rw [Bool.and_eq_true] at h3
+  refine ⟨own_ptr ha hr0, ?_⟩
+  have hs : refAccessSpans Acc64 (arg q 0) = [(true, c, 0, 64)] := by
+    rw [ha.arg]; unfold refAccessSpans; rfl
+  have hd : ∀ s ∈ refAccessSpans Arr64 (arg q 1) ++ refAccessSpans Arr64 (arg q 2), spanDisjoint
+      (true, c, 0, 64) s = true := by
+    unfold valueAccessSpansList at h4
+    rw [show tyListHasNestedHeapHandleV2 [Acc64, Arr64, Arr64] = false from rfl] at h4
+    simp only [Bool.not_false, ite_true, refAccessSpansList, hs, List.append_nil, List.cons_append,
+        List.nil_append] at h4
+    unfold spansPairwiseDisjoint at h4; rw [Bool.and_eq_true] at h4
+    exact fun s hs => spans_mem h4.1 hs
+  obtain ⟨p, o, e1, hne, hb⟩ := window_in h1 ha hc1 hr1 fun s hs => hd s (List.mem_append_left _ hs)
+  obtain ⟨p', o', e2, hne', hb'⟩ :=
+      window_in h1 ha hc2 h3.1 fun s hs => hd s (List.mem_append_right _ hs)
+  refine ⟨p, o, p', o', ?_, hne, hne', hb, hb'⟩
+  rw [e, ha.arg, e1, e2]; rfl
+
+noncomputable def scrambled (q : Query) (A : Nat → BitVec 64) (i : Nat) : BitVec 64 :=
+    scr (A i) (w64 (windowOf q 1) (8 * i))
+
+noncomputable def accumulated (q : Query) (A : Nat → BitVec 64) : Nat → BitVec 64 :=
+    acc A (windowOf q 1) (windowOf q 2)
+
+end Xxh

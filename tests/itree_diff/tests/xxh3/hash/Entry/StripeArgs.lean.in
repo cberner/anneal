@@ -1,0 +1,136 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Window
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The stripe functions, for every window of the input and the secret. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- The first argument of the query is the only reference to an allocation that
+holds eight plain words A, whose bytes carry no pointer provenance. The other
+references may point anywhere: the query's validity already demands readable
+bytes without overlap. -/
+structure Accumulators (q : Query) (c al : Nat) (A : Nat → BitVec 64) : Prop where
+  arg : arg q 0 = .ptr ⟨some c, 0, .isize⟩
+  mem : findAllocation c q.callerMem.allocations = some ⟨c, al, .mut, wv 8 A, true⟩
+
+/-- The 64 bytes that argument i of the query refers to, first byte lowest. -/
+noncomputable def windowOf (q : Query) (i : Nat) : Nat :=
+  match arg q i with
+  | .ptr p => Anneal.XXH3.littleEndian (bytesAt q.callerMem p 64)
+  | _ => 0
+
+/-- The caller's memory with the words A in allocation c. Everything else is as
+before. -/
+noncomputable def withWords (cm : CallerMemory) (c : Nat) (A : Nat → BitVec 64) : CallerMemory :=
+  ⟨cm.allocations.map fun a => if a.allocId = c then { a with bytes := wv 8 A } else a⟩
+
+abbrev Arr64 : MirTy := .ref .shared (.array B8 64)
+abbrev Acc64 : MirTy := .ref .mut (.array U64' 8)
+theorem two_args {q : Query} {s t} (h : checkArgsMatchV2 q.args [s, t] = true) :
+    q.args = [arg q 0, arg q 1] ∧ checkValV2 (arg q 0) s = true ∧
+    checkValV2 (arg q 1) t = true := by
+  obtain ⟨args, cm⟩ := q
+  match args, h with
+  | [], h => cases h
+  | [_], h => unfold checkArgsMatchV2 at h; rw [Bool.and_eq_true] at h; cases h.2
+  | [v, w], h =>
+    unfold checkArgsMatchV2 at h; rw [Bool.and_eq_true] at h
+    obtain ⟨h1, h⟩ := h
+    unfold checkArgsMatchV2 at h; rw [Bool.and_eq_true] at h
+    exact ⟨rfl, h1, h.1⟩
+  | _ :: _ :: _ :: _, h =>
+    unfold checkArgsMatchV2 at h; rw [Bool.and_eq_true] at h; have h := h.2
+    unfold checkArgsMatchV2 at h; rw [Bool.and_eq_true] at h; cases h.2
+
+theorem three_args {q : Query} {s t u} (h : checkArgsMatchV2 q.args [s, t, u] = true) :
+    q.args = [arg q 0, arg q 1, arg q 2] ∧ checkValV2 (arg q 0) s = true ∧
+        checkValV2 (arg q 1) t = true ∧ checkValV2 (arg q 2) u = true := by
+  obtain ⟨args, cm⟩ := q
+  cases args with
+  | nil => cases h
+  | cons v l =>
+    unfold checkArgsMatchV2 at h; rw [Bool.and_eq_true] at h
+    obtain ⟨h1, h2, h3⟩ := two_args (q := ⟨l, cm⟩) h.2
+    exact ⟨congrArg (v :: ·) h1, h.1, h2, h3⟩
+
+theorem apart {c p o : Nat} (h : spanDisjoint (true, c, 0, 64) (false, p, o, 64) = true)
+    (hb : p = c → o + 64 ≤ 64) : p ≠ c := by
+  intro e; subst e
+  have := hb rfl
+  obtain rfl : o = 0 := by omega
+  unfold spanDisjoint at h
+  dsimp only at h
+  rw [Nat.beq_refl] at h; cases h
+
+/-- A valid window, seen from the accumulators. -/
+theorem window_in {q : Query} {c al A i} (hv : validCallerMemory q.callerMem = true)
+    (ha : Accumulators q c al A)
+    (hc : checkValV2 (arg q i) Arr64 = true)
+        (hr : refsValidInMem (entryMemoryWithCaller q.callerMem) Arr64 (arg q i) = true)
+    (hd : ∀ s ∈ refAccessSpans Arr64 (arg q i), spanDisjoint (true, c, 0, 64) s = true) :
+    ∃ p o, arg q i = .ptr (ptr (some p) o) ∧ p ≠ c ∧ Buf (entryMemoryWithCaller q.callerMem) p o 64
+        (windowOf q i) := by
+  unfold windowOf
+  generalize arg q i = v at hc hr hd
+  unfold refsValidInMem at hr
+  split at hr
+  · rename_i e
+    cases v with
+    | ptr p =>
+      have hw : p.width = .isize := by
+        revert hc; unfold checkValV2; cases p.width <;> intro h <;> first | rfl | cases h
+      obtain ⟨aid, hp, hb⟩ := arr_in hv hw (by decide) e
+      refine ⟨aid, p.offsetBytes.toNat, congrArg Val.ptr hp, ?_, hb⟩
+      have hs : refAccessSpans Arr64 (.ptr p) = [(false, aid, p.offsetBytes.toNat, 64)] := by
+        rw [hp]; unfold refAccessSpans ptr; rw [lay_bytes, UInt64.ofNat_toNat]; rfl
+      refine apart (hd _ (hs ▸ List.mem_singleton.mpr rfl)) fun e => ?_
+      subst e
+      obtain ⟨a, h1, _, h2⟩ := hb.toSlc.found
+      cases (show findAllocation aid (entryMemoryWithCaller q.callerMem).allocations =
+          _ from ha.mem).symm.trans h1
+      rwa [wv_len] at h2
+    | _ => first | cases hc | cases e
+  · cases hr
+
+theorem own_store {q : Query} {c al A B} {m' : MemoryState}
+    (hv : validCallerMemory q.callerMem = true) (ha : Accumulators q c al A)
+    (hc : Cell m' c al (wv 8 B)) (hs : Step [c] (entryMemoryWithCaller q.callerMem) m') :
+    ∀ a ∈ q.callerMem.allocations, findAllocation a.allocId m'.allocations =
+      some (if a.allocId = c then { a with bytes := wv 8 B } else a) := by
+  intro a h
+  have hf := entry_fresh hv
+  have e : findAllocation a.allocId q.callerMem.allocations = some a := nodup_mem hf.nodup h
+  by_cases hac : a.allocId = c
+  · rw [ite_eq_left hac, hac, show findAllocation c m'.allocations = _ from hc]
+    rw [hac, ha.mem] at e; cases e; rfl
+  · rw [ite_eq_right hac, hs.frame.same _ (hf.lt a h) fun h => hac (List.mem_singleton.mp h)];
+      exact e
+
+theorem own_ptr {q : Query} {c al A} (ha : Accumulators q c al A)
+    (hr : refsValidInMem (entryMemoryWithCaller q.callerMem) Acc64 (arg q 0) = true) : 3 ≤ al := by
+  rw [ha.arg] at hr
+  unfold refsValidInMem at hr
+  split at hr
+  · rename_i e
+    rw [V2Memory.Internal.refValidInMem_ptr_eq _ .mut (.array U64' 8) _ rfl rfl] at e
+    unfold V2Memory.Internal.refPtrBody at e
+    rw [show layoutOfTyV2 (.array U64' 8) = some ⟨64, 3⟩ from rfl] at e
+    dsimp only at e
+    rw [show findAllocation c (entryMemoryWithCaller q.callerMem).allocations = _ from ha.mem] at e
+    dsimp only at e
+    cases h : isAligned ⟨c, al, .mut, wv 8 A, true⟩ (UInt64.toNat 0) 3 with
+    | false => rw [h, Bool.not_false, Bool.or_true] at e; cases e
+    | true =>
+      exact Nat.le_of_ble_eq_true (by unfold isAligned at h; rw [Bool.and_eq_true] at h; exact h.1)
+  · cases hr
+
+end Xxh

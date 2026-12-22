@@ -1,0 +1,107 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.PollRef
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The range hi, …, 1, 0. -/
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+theorem rev_valid {m c al i j lo hi d} (h1 : lo < 18446744073709551616)
+    (h2 : hi < 18446744073709551616) (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, rev lo hi d, true⟩) :
+    refValidInMem m .mut (Rev i j) (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
+  (rev_codec h1 h2).valid hal e rfl rfl rfl (by unfold revVal; rw [usz_def, usz_def]; rfl)
+
+/-- k steps of f from x. -/
+def iter {α : Type} (x : α) (f : Nat → α → α) : Nat → α
+  | 0 => x
+  | k + 1 => f k (iter x f k)
+
+/-- The reversed range from h to zero after k polls. -/
+def down (h k : Nat) : List AllocByte := rev 0 (h - k) (decide (h < k))
+theorem down_codec {i j h k : Nat} (hh : h < 18446744073709551616) :
+    Codec (Rev i j) (revVal 0 (h - k) (decide (h < k))) (down h k) :=
+        rev_codec (by decide) (by omega)
+
+theorem down_len (h k) : (down h k).length = 24 := by unfold down; cases decide (h < k) <;> rfl
+theorem down_valid {m c al i j h k} (hh : h < 18446744073709551616) (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, down h k, true⟩) :
+    refValidInMem m .mut (Rev i j) (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
+        rev_valid (by decide) (by omega) hal e
+
+theorem down_next {m c al i j h k} (hk : k ≤ h) (hh : h < 18446744073709551616) (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, down h k, true⟩) :
+    execIteratorNext m (Rev i j) ⟨some c, 0, .isize⟩ rangeIteratorNextValue
+        (storeRangeProgress m (Rev i j)) =
+      .ok (.optionVal (some (usz (h - k))),
+        { m with allocations := replaceAllocation ⟨c, al, .mut, down h (k + 1),
+                     true⟩ m.allocations }) := by
+  have hd : decide (h < k) = false := decide_eq_false (by omega)
+  have hv := down_valid (i := i) (j := j) hh hal e
+  have hc := down_codec (i := i) (j := j) (k := k) hh
+  have b0 : (BitVec.ofNat 128 0).toNat = 0 := rfl
+  have b1 : (BitVec.ofNat 128 (h - k)).toNat = h - k := Nat.mod_eq_of_lt (by omega)
+  by_cases hz : k = h
+  · subst hz
+    refine hc.next (v' := .tuple [.tuple [iteratorUsize 0, iteratorUsize 0, .bool true]]) hal e hv
+        ?_ ?_
+    · rw [hd, revVal, usz_def, usz_def]
+      unfold rangeIteratorNextValue rangeNextValue
+      dsimp only
+      rw [b1, Nat.sub_self]; rfl
+    · change storeIndirectV2 m .bool ⟨c, 16⟩ (.bool true) = _
+      have ec : down k k = (word 0 ++ word 0) ++ [.init 0 none] ++ List.replicate 7 .uninit := by
+        unfold down; rw [show decide (k < k) = false from hd, Nat.sub_self]; rfl
+      rw [ec] at e
+      rw [store_at (o := 16) (old := [.init 0 none]) (k := 0) (Nat.zero_le _) (enc_bool true) rfl
+          (Nat.zero_lt_succ _) rfl rfl rfl e]
+      unfold down
+      rw [show decide (k < k + 1) = true from decide_eq_true (by omega),
+          show k - (k + 1) = 0 by omega]; rfl
+  · refine hc.next (v' := .tuple [.tuple [iteratorUsize 0, iteratorUsize (h - k - 1), .bool false]])
+      hal e hv ?_ ?_
+    · rw [hd, revVal, usz_def, usz_def]
+      unfold rangeIteratorNextValue rangeNextValue
+      dsimp only
+      rw [b1, b0]
+      unfold rangeIteratorStep
+      rw [show Nat.blt 0 (h - k) = true from Nat.ble_eq_true_of_le (by omega)]; rfl
+    · change storeIndirectV2 m Usz ⟨c, 8⟩ (iteratorUsize (h - k - 1)) = _
+      have ec : down h k = word 0 ++ word (h - k) ++ flag false := by
+        unfold down; rw [hd]; exact (List.append_assoc ..).symm
+      rw [ec] at e
+      rw [store_at (o := 8) (old := word (h - k)) hal (usz_codec (n := h - k - 1) (by omega)) rfl
+          (Nat.zero_lt_succ _) rfl rfl rfl e]
+      unfold down
+      rw [show decide (h < k + 1) = false from decide_eq_false (by omega),
+          show h - (k + 1) = h - k - 1 by omega]
+      unfold rev; rw [List.append_assoc]
+
+theorem down_stop {m c al i j h k} (hk : h < k) (hh : h < 18446744073709551616) (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, down h k, true⟩) :
+    execIteratorNext m (Rev i j) ⟨some c, 0, .isize⟩ rangeIteratorNextValue
+        (storeRangeProgress m (Rev i j)) =
+      .ok (.optionVal none, m) := by
+  refine (down_codec hh).stop hal e (down_valid hh hal e)
+    (v' := .tuple [.tuple [iteratorUsize 0, iteratorUsize (h - k), .bool true]]) ?_
+  rw [show decide (h < k) = true from decide_eq_true hk, revVal, usz_def, usz_def]; rfl
+
+@[mir_rule] theorem rev_len (lo hi d) : (rev lo hi d).length = 24 := by cases d <;> rfl
+attribute [mir_rule] down_len
+end
+open Lean in
+
+initialize
+  for n in [``down, ``rev, ``flag] do blockedRef.modify (·.insert n)
+  codecRef.modify (fun l => ``down_codec :: ``rev_codec :: l)
+  heapRef.modify (fun l => ``down_next :: ``down_stop :: ``down_valid :: ``rev_valid :: l)
+
+end Xxh

@@ -1,0 +1,481 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Call
+open Lean Meta Elab Tactic
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 4000
+
+partial def items (e : Expr) : MetaM (List Expr) := do
+  let e ← whnfR (← instantiateMVars e)
+  match e.getAppFnArgs with
+  | (``List.cons, #[_, a, l]) => return a :: (← items l)
+  | (``List.nil, _) => return []
+  | _ => throwError "not a list{indentExpr e}"
+
+/-- Block of the only frame, when the state is at statement st. -/
+def headBlock (g : MVarId) (st : Nat) : MetaM (Option Nat) := g.withContext do
+  let_expr Reach _ s _ := ← whnfR (← g.getType) | return none
+  let_expr Trusted.MirSemantics.State.mk fs _ _ := s | return none
+  let [f] ← items fs | return none
+  let_expr Trusted.MirSemantics.FrameState.mk _ b i _ _ _ _ := f | return none
+  unless (← natLit? i) == some st do return none
+  natLit? b
+
+/-- Run until statement st of block b, applying contracts. -/
+def toBlock (b : Option Nat) (st : Nat) (verbose : Bool) : TacticM Unit := do
+  let mut go := true
+  let mut first := true
+  while go do
+    let g ← getMainGoal
+    if b.isSome && !first && (← headBlock g st) == b then go := false
+    else if ← atCall g then
+      let (g', _) ← callGoal (← nameWords g)
+      replaceMainGoal [g']
+    else
+      first := false
+      let saved ← saveState
+      try replaceMainGoal [← stepGoal g]
+      catch e =>
+        saved.restore
+        if verbose then logInfo e.toMessageData
+        go := false
+        if b.isSome then throwError "block {b.get!} is not reached: {e.toMessageData}"
+
+elab "mir_to " b:num i:(ppSpace num)? :
+    tactic => toBlock (some b.getNat) ((i.map (·.getNat)).getD 0) false
+
+/-- Show memory and the locals in use. -/
+elab "mir_show" : tactic => do
+  let g ← getMainGoal
+  g.withContext do
+    let_expr Reach _ s _ := ← whnfR (← g.getType) | throwError "not a Reach goal"
+    let_expr Trusted.MirSemantics.State.mk fs _ m := s | throwError "not a state"
+    let mut msg := m!"memory{indentExpr m}"
+    for f in ← items fs do
+      let_expr Trusted.MirSemantics.FrameState.mk d b i l _ _ _ := f | continue
+      msg := msg ++ m!"\nbody {d} block {b} statement {i}"
+      for (x, i) in (← items l).zipIdx do
+        if x.isConstOf ``LocalSlot.dead then continue
+        msg := msg ++ m!"\n_{i}: {x}"
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      if ← isProp d.type then msg := msg ++ m!"\n{d.userName} : {d.type}"
+    logInfo msg
+
+theorem Frame.close {T T' m N l} (h : Frame T m N l)
+    (hT : ∀ t ∈ T, t ∈ T' ∨ (nx m ≤ t ∧ ∃ a, findAllocation t l = some a ∧ a.live = false)) :
+        Frame T' m N l := by
+  refine ⟨fun p hp hp' => h.same p hp fun ht => ?_, fun p b hp hp' e' hl => ?_, h.next, h.below⟩
+  · rcases hT p ht with h1 | ⟨h1, _⟩
+    · exact hp' h1
+    · omega
+  · by_cases ht : p ∈ T
+    · rcases hT p ht with h1 | ⟨_, a, h2, h3⟩
+      · exact absurd h1 hp'
+      · rw [h2] at e'; cases e'; rw [h3] at hl; cases hl
+    · exact h.tidy p b hp ht e' hl
+
+theorem Step.of {T m m'} (h : Frame T m (nx m') m'.allocations)
+    (e : m'.exposedAllocs = m.exposedAllocs) : Step T m m' := ⟨h, e⟩
+
+theorem isDead {m : MemoryState} {t : Nat} {T' : List Nat} {l a} (h1 : nx m ≤ t)
+    (h2 : findAllocation t l = some a) (h3 : a.live = false) :
+    t ∈ T' ∨ (nx m ≤ t ∧ ∃ a, findAllocation t l = some a ∧ a.live = false) := .inr ⟨h1, a, h2, h3⟩
+
+theorem isKept {m : MemoryState} {t : Nat} {T' : List Nat} {l} (h : t ∈ T') :
+    t ∈ T' ∨ (nx m ≤ t ∧ ∃ a, findAllocation t l = some a ∧ a.live = false) := .inl h
+
+theorem mem_skip {t a : Nat} {l} (h : t ∈ l) : t ∈ a :: l := List.mem_cons_of_mem _ h
+theorem mem_here {t a : Nat} {l} (h : t = a) : t ∈ a :: l := h ▸ List.mem_cons_self
+theorem add_mem {T m N l} (t : Nat) (h : Frame T m N l) : Frame (t :: T) m N l :=
+    h.weaken fun _ => mem_skip
+
+def natType := mkConst ``Nat
+def sameNat (a b : Expr) : MetaM Bool := return (← plain a) == (← plain b)
+
+def memProof (t T : Expr) : MetaM (Option Expr) := do
+  let some ts ← idsOf T | return none
+  let rec go : List Expr → MetaM (Option Expr)
+    | [] => return none
+    | a :: l => do
+      let L ← mkListLit natType l
+      if ← sameNat t a then
+        return some (← mkAppOptM ``mem_here #[some t, some a, some L,
+            some (← mkExpectedTypeHint (← mkEqRefl a) (← mkEq t a))])
+      let some h ← go l | return none
+      return some (← mkAppOptM ``mem_skip #[some t, some a, some L, some h])
+  go ts
+
+def stepTo (m : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let (``Step, #[T, m0, m']) := (← instantiateMVars d.type).getAppFnArgs | continue
+    if ← withReducible (isDefEq m m') then return some (T, m0, mkFVar d.fvarId)
+  return none
+
+/-- A frame from the entry memory, with the list of exceptions. -/
+partial def frameOf (N l : Expr) : MetaM (Expr × Expr × Expr) := do
+  let some v ← allocView l | throwError "allocations{indentExpr l}"
+  let as (m T h : Expr) : MetaM (Expr × Expr × Expr) := do
+    let ty ← mkAppM ``Frame #[T, m, N, l]
+    return (m, T, ← mkExpectedTypeHint h ty)
+  match v with
+  | .base mb =>
+    if let some (T1, M0, h) ← stepTo mb then
+      let (m, T0, f0) ← frameOf (mkApp (mkConst ``nx) M0)
+          (← tidyAllocs (mkApp (mkConst ``MemoryState.allocations) M0))
+      let some t0 ← idsOf T0 | throwError "ids"
+      let some t1 ← idsOf T1 | throwError "ids"
+      let f1 ← mkAppM ``Step.frame #[h]
+      let f0 ← mkExpectedTypeHint f0 (← mkAppM ``Frame #[T0, m, mkApp (mkConst ``nx) M0,
+          mkApp (mkConst ``MemoryState.allocations) M0])
+      as m (← mkListLit natType (t0 ++ t1)) (← mkAppM ``Frame.trans #[f0, f1])
+    else
+      let some h ← freshOf mb | throwError "no freshness for {mb}"
+      as mb (← mkListLit natType []) (← mkAppM ``Frame.refl #[h])
+  | .push l a =>
+    let i ← idOf' a
+    let (m, T, f) ← frameOf i l
+    let q ← mkExpectedTypeHint (← mkEqRefl i) (← mkEq (idExpr a) i)
+    as m (← mkAppM ``List.cons #[i, T]) (← mkAppM ``Frame.push #[f, q])
+  | .cons a l =>
+    let i ← idOf' a
+    let (m, T, f) ← frameOf i l
+    let q ← mkExpectedTypeHint (← mkEqRefl i) (← mkEq (idExpr a) i)
+    let sh := mkConst ``Mutability.shared
+    let s ← mkExpectedTypeHint (← mkEqRefl sh)
+        (← mkEq (mkApp (mkConst ``Allocation.mutability) a) sh)
+    as m T (← mkAppM ``Frame.rodata #[f, q, s])
+  | .set a l =>
+    let i ← idOf' a
+    let (m, T, f) ← frameOf N l
+    let (T, f) ← if (← memProof i T).isSome then pure (T, f) else
+      pure (← mkAppM ``List.cons #[i, T], ← mkAppM ``add_mem #[i, f])
+    let some hm ← memProof i T | throwError "membership"
+    let some hn ← arith (nLt (idExpr a) N) | throwError "id bound {idExpr a} < {N}"
+    let hm ← mkExpectedTypeHint hm (← mkAppM ``Membership.mem #[T, idExpr a])
+    as m T (← mkAppM ``Frame.set #[f, hm, hn])
+where
+  idOf' (a : Expr) : MetaM Expr := do
+    if a.isAppOfArity ``Allocation.mk 5 then return a.getArg! 0
+    tidyNat (mkApp (mkConst ``Allocation.allocId) a)
+
+partial def exposedOf (M : Expr) : MetaM Expr := do
+  let e ← wh (mkApp (mkConst ``MemoryState.exposedAllocs) M)
+  let .proj _ _ mb := e | throwError "exposed ids{indentExpr e}"
+  if let some (_, M0, h) ← stepTo mb then
+    mkEqTrans (← mkAppM ``Step.exposed #[h]) (← exposedOf M0)
+  else mkEqRefl (mkApp (mkConst ``MemoryState.exposedAllocs) mb)
+
+/-- Prove Step T m M. -/
+def proveStep (T M : Expr) : MetaM Expr := do
+  let n := mkApp (mkConst ``nx) M
+  let ls := mkApp (mkConst ``MemoryState.allocations) M
+  let l ← tidyAllocs ls
+  let (m, T0, f) ← frameOf (← tidyNat (mkApp (mkConst ``MemoryState.nextAllocId) M)) l
+  let some ts ← idsOf T0 | throwError "ids"
+  let P ← withLocalDeclD `t natType fun t => do
+    let dead ← withLocalDeclD `a (mkConst ``Allocation) fun a => do
+      mkLambdaFVars #[a] (mkAnd (← mkEq (← mkAppM ``findAllocation #[t, l])
+          (← mkAppM ``Option.some #[a]))
+        (← mkEq (mkApp (mkConst ``Allocation.live) a) (mkConst ``false)))
+    let dead ← mkAppM ``Exists #[dead]
+    mkLambdaFVars #[t] (mkOr (← mkAppM ``Membership.mem #[T, t])
+        (mkAnd (nLe (mkApp (mkConst ``nx) m) t) dead))
+  let mut h ← mkAppOptM ``all_nil #[some P]
+  let mut L ← mkListLit natType []
+  for t in ts.reverse do
+    let ht ← if let some hm ← memProof t T then
+        mkAppOptM ``isKept #[some m, some t, some T, some l, some hm]
+      else do
+        let some hn ← arith (nLe (mkApp (mkConst ``nx) m) t)
+            | throwError "the function writes allocation {t}"
+        let some (a, e) ← lookup t l | throwError "allocation {t}"
+        let lv ← wh (mkApp (mkConst ``Allocation.live) a)
+        unless lv.isConstOf ``false do throwError "allocation {t} is live"
+        let hl ← mkExpectedTypeHint (← mkEqRefl lv) (← mkEq (mkApp (mkConst ``Allocation.live) a)
+            (mkConst ``false))
+        mkAppOptM ``isDead #[some m, some t, some T, some l, some a, some hn, some e, some hl]
+    let ht ← mkExpectedTypeHint ht (P.beta #[t])
+    h ← mkAppOptM ``all_cons #[some P, some t, some L, some ht, some h]
+    L ← mkAppM ``List.cons #[t, L]
+  let f ← mkAppM ``Frame.close #[f, h]
+  let f ← mkExpectedTypeHint f (← mkAppM ``Frame #[T, m, n, ls])
+  let e ← mkExpectedTypeHint (← exposedOf M)
+    (← mkEq (mkApp (mkConst ``MemoryState.exposedAllocs) M)
+        (mkApp (mkConst ``MemoryState.exposedAllocs) m))
+  mkAppM ``Step.of #[f, e]
+
+elab "mir_frame" : tactic => do
+  let g ← getMainGoal
+  g.withContext do
+    let ty ← instantiateMVars (← whnfR (← g.getType))
+    let_expr Step T _ M := ty | throwError "not a Step goal"
+    g.assign (← mkExpectedTypeHint (← proveStep T M) ty)
+  replaceMainGoal []
+
+/-! ### Loops -/
+
+theorem up {G : Nat → Prop} (lo hi : Nat) (h : lo ≤ hi) (step : ∀ k, lo ≤ k → k < hi → G (k + 1) →
+    G k)
+    (exit : G hi) : G lo := by
+  obtain ⟨d, rfl⟩ := Nat.le.dest h
+  clear h
+  induction d generalizing lo with
+  | zero => exact exit
+  | succ d ih =>
+    refine step lo (Nat.le_refl _) (by omega) ?_
+    refine ih (lo + 1) (fun k h1 h2 => step k (by omega) (by omega)) ?_
+    rwa [show lo + 1 + d = lo + (d + 1) by omega]
+
+theorem content {m c al b b'} (h : findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩)
+    (e : b = b') : Cell m c al b' := e ▸ h
+
+/-- A bounded attempt. -/
+def quick (k : MetaM Bool) : MetaM Bool := do
+  let saved ← saveState
+  let n ← IO.getNumHeartbeats
+  let r ← tryCatchRuntimeEx
+      (withTheReader Core.Context (fun c => { c with maxHeartbeats := 20000 * 1000,
+                                                     initHeartbeats := n }) k) fun _ => return false
+  unless r do saved.restore
+  return r
+
+/-- Use an invariant h for the current state. Premises that need the user become
+goals. -/
+def feed (g : MVarId) (h : Expr) : MetaM (List MVarId) := g.withContext do
+  let mut h := h
+  let mut out := []
+  -- memory and slot values come from the state
+  let mut ms := #[]
+  let mut ty ← whnfR (← instantiateMVars (← inferType h))
+  while ty.isForall do
+    let x ← mkFreshExprMVar ty.bindingDomain!
+    ms := ms.push x
+    ty ← whnfR (← instantiateMVars (ty.bindingBody!.instantiate1 x))
+  unless ← isDefEq ty (← g.getType) do
+    let locals (ty : Expr) : MetaM (List Expr) := do
+      let_expr Reach _ s _ := ty | return []
+      let_expr Trusted.MirSemantics.State.mk fs _ _ := s | return []
+      let [fr] ← items fs | return []
+      items (fr.getArg! 3)
+    let mut msg := m!"the state does not match the invariant"
+    let mut i : Nat := 0
+    for (x, y) in (← locals ty).zip (← locals (← whnfR (← g.getType))) do
+      unless ← isDefEq x y do msg := msg ++ m!"\n_{i}: {x}\n  state {y}"
+      i := i + 1
+    throwError msg
+  h := mkAppN h ms
+  for x in ms do
+    if ← x.mvarId!.isAssigned then continue
+    let t ← instantiateMVars (← inferType x)
+    unless ← isProp t do throwError "undetermined value of type {t}"
+    match t.getAppFnArgs with
+    | (``Step, #[T, _, M]) => x.mvarId!.assign (← mkExpectedTypeHint (← proveStep T M) t)
+    | (``Cell, #[M, c, al, b]) =>
+      let some (a, e) ← lookup c (← tidyAllocs (mkApp (mkConst ``MemoryState.allocations) M))
+          | throwError "cell {c}"
+      let a ← wh a
+      unless a.isAppOfArity ``Allocation.mk 5 && (← isDefEq (a.getArg! 1) al) do
+        throwError "cell {a}"
+      let b0 := a.getArg! 3
+      let q ← mkEq b0 b
+      let hq ← if ← quick (isDefEq b0 b) then mkEqRefl b0 else do
+        let y ← mkFreshExprSyntheticOpaqueMVar q
+        out := out ++ [y.mvarId!]; pure y
+      let ety ← mkEq (← mkAppM ``findAllocation #[c, mkApp (mkConst ``MemoryState.allocations) M])
+        (← mkAppM ``Option.some #[mkApp5 (mkConst ``Allocation.mk) c al
+            (mkConst ``Mutability.mut) b0 (mkConst ``true)])
+      x.mvarId!.assign (← mkAppM ``content #[← mkExpectedTypeHint e ety, hq])
+    | (``True, _) => x.mvarId!.assign (mkConst ``True.intro)
+    | _ =>
+      let y ← mkFreshExprSyntheticOpaqueMVar t
+      x.mvarId!.assign y
+      let g' ← unname y.mvarId!
+      if t.isEq then
+        if ← quick (do g'.refl; return true) then continue
+      out := out ++ [g']
+  g.assign (← instantiateMVars h)
+  return out
+
+elab "mir_next " h:term : tactic => do
+  let g ← getMainGoal
+  let gs ← g.withContext do feed g (← elabTerm h none)
+  replaceMainGoal gs
+
+/-- Read a cell of the final memory. The contents remain to be compared. -/
+elab "mir_cell" : tactic => do
+  let g ← getMainGoal
+  g.withContext do
+    let t := (← instantiateMVars (← g.getType)).headBeta
+    unless t.isAppOf ``Cell do throwError "not a cell"
+    let #[M, c, al, b] := t.getAppArgs | throwError "not a cell"
+    let some (a, e) ← lookup c (← tidyAllocs (mkApp (mkConst ``MemoryState.allocations) M))
+        | throwError "cell {c}"
+    let a ← wh a
+    unless a.isAppOfArity ``Allocation.mk 5 && (← isDefEq (a.getArg! 1) al) do throwError "cell {a}"
+    let b0 := a.getArg! 3
+    let y ← mkFreshExprSyntheticOpaqueMVar (← mkEq b0 b)
+    let ety ← mkEq (← mkAppM ``findAllocation #[c, mkApp (mkConst ``MemoryState.allocations) M])
+      (← mkAppM ``Option.some #[mkApp5 (mkConst ``Allocation.mk) c al (mkConst ``Mutability.mut) b0
+          (mkConst ``true)])
+    g.assign (← mkAppM ``content #[← mkExpectedTypeHint e ety, y])
+    replaceMainGoal [y.mvarId!]
+
+syntax loopItem := num " := " term
+
+/-- Introduce an invariant at a loop head: k runs from lo to hi, the listed
+locals and cells hold the listed values, and the listed allocations of the
+caller are written. The goals are the unproved entry conditions, the loop body
+and the exit. The locals listed after any may hold anything. -/
+syntax (name := mirLoop) "mir_loop " ident " from " term " to " term (" writes " "[" term,* "]")?
+    (" slots " loopItem,+)?
+    (" cells " loopItem,+)? (" any " "[" num,* "]")? (" keep " ident " => " term)? : tactic
+
+elab_rules : tactic
+  | `(tactic| mir_loop $k:ident from $lo to $hi $[writes [$ws,*]]? $[slots $sl,*]? $[cells $ce,*]?
+      $[any [$us,*]]? $[keep $km => $ke]?) => do
+  let g ← getMainGoal
+  g.withContext do
+    let lo ← elabTermEnsuringType lo natType
+    let hi ← elabTermEnsuringType hi natType
+    let ws ← match ws with
+      | some w => w.getElems.mapM fun t => elabTermEnsuringType t natType
+      | none => pure #[]
+    let parts (s : Option (Syntax.TSepArray ``loopItem ",")) : List (Nat × Syntax) := match s with
+      | some s => s.getElems.toList.map fun i => (i.raw[0].isNatLit?.getD 0, i.raw[2])
+      | none => []
+    let slotVals := parts sl
+    let free : List Nat := match us with
+      | some us => us.getElems.toList.map (·.getNat)
+      | none => []
+    let cellVals := parts ce
+    let_expr Reach p s q := ← whnfR (← g.getType) | throwError "not a Reach goal"
+    let_expr Trusted.MirSemantics.State.mk fs cm M := s | throwError "not a state"
+    let [fr] ← items fs | throwError "several frames"
+    let ls ← items (fr.getArg! 3)
+    let l ← tidyAllocs (mkApp (mkConst ``MemoryState.allocations) M)
+    let (m0, T0, _) ← frameOf (← tidyNat (mkApp (mkConst ``MemoryState.nextAllocId) M)) l
+    -- private cells that are still live
+    let mut own : List (Expr × Expr × Expr) := []
+    let mut slotOf : List (Nat × Expr) := []
+    for (x, i) in ls.zipIdx do
+      if x.isAppOfArity ``LocalSlot.indirect 1 then
+        let c ← tidyNat (mkApp (mkConst ``MemPlace.allocId) x.appArg!)
+        slotOf := (i, c) :: slotOf
+    for t in (← idsOf T0).getD [] do
+      if (← arith (nLe (mkApp (mkConst ``nx) m0) t)).isNone then continue
+      if ← own.anyM (fun (c, _, _) => sameNat c t) then continue
+      let some (a, _) ← lookup t l | throwError "allocation {t}"
+      let a ← wh a
+      if (← wh (mkApp (mkConst ``Allocation.live) a)).isConstOf ``true then
+        own := own ++ [(t, a.getArg! 1, a.getArg! 3)]
+    -- listed cells that are older than the last loop or call
+    for (i, _) in cellVals do
+      let some c := slotOf.lookup i | throwError "local {i} is not in memory"
+      if ← own.anyM (fun (c', _, _) => sameNat c c') then continue
+      let some (a, _) ← lookup c l | throwError "allocation {c}"
+      let a ← wh a
+      own := own ++ [(c, a.getArg! 1, a.getArg! 3)]
+    let T ← mkListLit natType (own.map (·.1) ++ ws.toList)
+    -- the state with unknown slots
+    let mut binders : Array (Name × Expr) := #[]
+    let mut shape : List (Sum Expr (Nat × Bool)) := []
+    for (x, i) in ls.zipIdx do
+      if x.isAppOfArity ``LocalSlot.immediate 1 then
+        if slotVals.any (·.1 == i) then
+          shape := shape ++ [.inr (binders.size, true)]
+          binders := binders.push (`x, mkConst ``Val)
+        else if (← whnfR x.appArg!).isAppOf ``Option.none || x.appArg!.isFVar || free.contains i
+            then
+          shape := shape ++ [.inr (binders.size, false)]
+          binders := binders.push (`y, ← mkAppM ``Option #[mkConst ``Val])
+        else shape := shape ++ [.inl x]
+      else shape := shape ++ [.inl x]
+    let G ← withLocalDeclD k.getId natType fun kv => do
+      withLocalDeclD `m1 (mkConst ``MemoryState) fun mv => do
+      withLocalDeclsD (binders.map fun (n, t) => (n, fun _ => pure t)) fun xs => do
+        let ls' := shape.map fun
+          | .inl x => x
+          | .inr (j, true) =>
+            mkApp (mkConst ``LocalSlot.immediate) (mkApp2 (mkConst ``Option.some [.zero])
+                (mkConst ``Val) xs[j]!)
+          | .inr (j, false) => mkApp (mkConst ``LocalSlot.immediate) xs[j]!
+        let fr' := mkAppN fr.getAppFn (fr.getAppArgs.set! 3 (← mkListLit (mkConst ``LocalSlot) ls'))
+        let s' := mkApp3 s.getAppFn (← mkListLit (mkConst ``FrameState) [fr']) cm mv
+        let mut concl := mkApp3 (mkConst ``Reach) p s' q
+        let mut prem : Array (Name × Expr) := #[(`hm, ← mkAppM ``Step #[T, m0, mv])]
+        for (c, al, b) in own do
+          let i ← slotOf.findM? fun (_, c') => sameNat c c'
+          let b ← match i.bind fun (i, _) => cellVals.lookup i with
+            | some t => do
+              let e ← elabTermEnsuringType t (← inferType b)
+              Term.synthesizeSyntheticMVarsNoPostponing
+              instantiateMVars e
+            | none => pure b
+          prem := prem.push (`hc, ← mkAppM ``Cell #[mv, c, al, b])
+        for (x, i) in shape.zipIdx do
+          if let .inr (j, true) := x then
+            let e ← elabTermEnsuringType ((slotVals.lookup i).get!) (mkConst ``Val)
+            Term.synthesizeSyntheticMVarsNoPostponing
+            prem := prem.push (`hv, ← mkEq xs[j]! (← instantiateMVars e))
+        if let some ke := ke then
+          let P ← withLocalDeclD (km.map (·.getId) |>.getD `m) (mkConst ``MemoryState) fun mm => do
+            let P ← elabTermEnsuringType ke (mkSort .zero)
+            Term.synthesizeSyntheticMVarsNoPostponing
+            mkLambdaFVars #[mm] (← instantiateMVars P)
+          prem := prem.push (`hk, P.beta #[mv])
+        for (n, t) in prem.reverse do concl := .forallE n t concl .default
+        mkLambdaFVars #[kv] (← mkForallFVars (#[mv] ++ xs) concl)
+    let hle := nLe lo hi
+    let (hleP, extra) ← match ← arith hle with
+      | some h => pure (h, [])
+      | none => do let y ← mkFreshExprSyntheticOpaqueMVar hle; pure (y, [y.mvarId!])
+    let stepTy ← withLocalDeclD k.getId natType fun kv => do
+      let t ← mkArrow (G.beta #[← mkAppM ``HAdd.hAdd #[kv, mkNatLit 1]]) (G.beta #[kv])
+      let t ← mkArrow (← mkAppM ``LT.lt #[kv, hi]) t
+      mkForallFVars #[kv] (← mkArrow (← mkAppM ``LE.le #[lo, kv]) t)
+    let stepM ← mkFreshExprSyntheticOpaqueMVar stepTy
+    let exitM ← mkFreshExprSyntheticOpaqueMVar (G.beta #[hi])
+    let stepH ← mkExpectedTypeHint stepM (← withLocalDeclD k.getId natType fun kv => do
+      let t ← mkArrow (.app G (← mkAppM ``HAdd.hAdd #[kv, mkNatLit 1])) (.app G kv)
+      let t ← mkArrow (← mkAppM ``LT.lt #[kv, hi]) t
+      mkForallFVars #[kv] (← mkArrow (← mkAppM ``LE.le #[lo, kv]) t))
+    let h ← mkAppOptM ``up #[some G, some lo, some hi, some hleP, some stepH,
+        some (← mkExpectedTypeHint exitM (.app G hi))]
+    let h ← mkExpectedTypeHint h (G.beta #[lo])
+    let entry ← feed g h
+    let n := binders.size
+    let tidyIntro (g : MVarId) (names : List Name) (count : Nat) : MetaM MVarId := do
+      let (_, g) ← g.introN count names
+      let mut g := g
+      let mut go := true
+      while go do
+        go := false
+        let next ← g.withContext do
+          for d in ← getLCtx do
+            if d.isImplementationDetail then continue
+            if let some (ty, a, _) := (← instantiateMVars d.type).eq? then
+              if a.isFVar && ty.isConstOf ``Val then return some (← subst g d.fvarId)
+          return none
+        if let some g' := next then g := g'; go := true
+      return g
+    let np := 1 + own.length + slotVals.length + (if ke.isSome then 1 else 0)
+    let hs := [`hm] ++ own.map (fun _ => `hc) ++ slotVals.map (fun _ => `hv) ++ [`hk]
+    let xsN := binders.toList.map (·.1)
+    let g1 ← tidyIntro stepM.mvarId! ([k.getId, `h1, `h2, `ih, `m1] ++ xsN ++ hs) (5 + n + np)
+    let g2 ← tidyIntro exitM.mvarId! ([`m1] ++ xsN ++ hs) (1 + n + np)
+    replaceMainGoal (entry ++ extra ++ [g1, g2])
+
+/-- Finish a function. The value and the established facts remain. -/
+macro "mir_finish" :
+    tactic => `(tactic| (mir_done; refine ⟨?_, ?_, ?_⟩; rotate_left; mir_frame; rotate_right))
+
+end Xxh

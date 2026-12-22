@@ -1,0 +1,405 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Iter
+open Lean Meta Elab Tactic
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Evaluation in the presence of private cells. -/
+namespace Xxh
+set_option maxRecDepth 4000
+
+/-- A live private cell. -/
+def Cell (m : MemoryState) (c al : Nat) (b : List AllocByte) : Prop :=
+  findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩
+
+theorem Cell.lt {m c al b} (h : Cell m c al b) (hf : Fresh m) : c < nx m := Below.find hf h
+
+theorem nm_nil {p : Nat} : p ∉ ([] : List Nat) := List.not_mem_nil
+theorem nm_cons {p a : Nat} {l} (h : p ≠ a) (h' : p ∉ l) : p ∉ a :: l :=
+    fun e => (List.mem_cons.mp e).elim h h'
+
+theorem all_nil {P : Nat → Prop} : ∀ t ∈ ([] : List Nat), P t :=
+    fun _ h => absurd h List.not_mem_nil
+
+theorem all_cons {P : Nat → Prop} {a : Nat} {l} (h : P a) (h' : ∀ t ∈ l, P t) : ∀ t ∈ a :: l, P t :=
+    fun t ht =>
+  (List.mem_cons.mp ht).elim (fun e => e ▸ h) (h' t)
+
+def natLit? (e : Expr) : MetaM (Option Nat) := do
+  let e ← whnf (← instantiateMVars e)
+  if let some n := e.rawNatLit? then return some n
+  getNatValue? e
+
+/-- Show nx and idOf as fields, so that arithmetic sees one form. -/
+def plain (e : Expr) : MetaM Expr := do
+  let e := (← instantiateMVars e).replace fun e =>
+    if e.isConstOf ``AllocId then some (mkConst ``Nat)
+    else none
+  let e ← Core.transform e (post := fun e => do
+    match e.getAppFnArgs with
+    | (``nx, #[m]) => return .done (← fld m ``MemoryState.nextAllocId)
+    | (``idOf, #[a]) => return .done (← fld a ``Allocation.allocId)
+    | (``MemoryState.nextAllocId, #[m]) => return .done (← fld m ``MemoryState.nextAllocId)
+    | (``Allocation.allocId, #[a]) => return .done (← fld a ``Allocation.allocId)
+    | _ => return .done e)
+  return e
+where
+  fld (x : Expr) (f : Name) : MetaM Expr := do
+    let r ← whnfCore (← unfoldProj (mkApp (mkConst f) x))
+    match r with
+    | .proj _ _ y => return mkApp (mkConst f) y
+    | _ => return r
+  unfoldProj (e : Expr) : MetaM Expr := do return (← unfoldDefinition? e).getD e
+
+def nNe (a b : Expr) : Expr := mkApp3 (mkConst ``Ne [.succ .zero]) (mkConst ``Nat) a b
+def nEq (a b : Expr) : Expr := mkApp3 (mkConst ``Eq [.succ .zero]) (mkConst ``Nat) a b
+def nLt (a b : Expr) : Expr :=
+    mkApp4 (mkConst ``LT.lt [.zero]) (mkConst ``Nat) (mkConst ``instLTNat) a b
+
+def nLe (a b : Expr) : Expr :=
+    mkApp4 (mkConst ``LE.le [.zero]) (mkConst ``Nat) (mkConst ``instLENat) a b
+
+def arith (prop : Expr) : MetaM (Option Expr) := do
+  let some h ← omegaClose (← plain prop) | return none
+  return some (← mkExpectedTypeHint h prop)
+
+/-- Freshness of a memory variable. -/
+def freshOf (M : Expr) : MetaM (Option Expr) := do
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    match (← instantiateMVars d.type).getAppFnArgs with
+    | (``Fresh, #[m]) => if ← withReducible (isDefEq m M) then return some (mkFVar d.fvarId)
+    | (``Step, #[_, _, m]) =>
+      if ← withReducible (isDefEq m M) then return some (← mkAppM ``Step.fresh #[mkFVar d.fvarId])
+    | _ => continue
+  return none
+
+inductive Alloc where
+  | set (a l : Expr) | push (l a : Expr) | cons (a l : Expr) | base (m : Expr)
+
+def allocView (l : Expr) : MetaM (Option Alloc) := do
+  let l ← instantiateMVars l
+  match l.getAppFnArgs with
+  | (``replaceAllocation, #[a, l]) => return some (.set a l)
+  | (``HAppend.hAppend, #[_, _, _, _, l, x]) => tail l x
+  | (``List.append, #[_, l, x]) => tail l x
+  | (``Append.append, #[_, _, l, x]) => tail l x
+  | (``List.cons, #[_, a, l]) => return some (.cons a l)
+  | _ =>
+    let some m ← memOf? l | return none
+    let l' ← whnfCore ((← unfoldDefinition? l).getD l)
+    match l' with
+    | .proj _ _ m => return some (.base m)
+    | _ => if l' == l then return some (.base m) else allocView' l'
+where
+  tail (l x : Expr) : MetaM (Option Alloc) := do
+    let some (_, [a]) := (← instantiateMVars x).listLit? | return none
+    return some (.push l a)
+  allocView' (l : Expr) : MetaM (Option Alloc) := do
+    match l.getAppFnArgs with
+    | (``replaceAllocation, #[a, l]) => return some (.set a l)
+    | (``HAppend.hAppend, #[_, _, _, _, l, x]) => tail l x
+    | (``List.append, #[_, l, x]) => tail l x
+    | (``Append.append, #[_, _, l, x]) => tail l x
+    | (``List.cons, #[_, a, l]) => return some (.cons a l)
+    | _ => return (← memOf? l).map .base
+
+/-- Memory as next id, allocation list and exposed ids, with evaluated fields.
+-/
+partial def tidyMem (e : Expr) : MetaM Expr := do
+  let .app (.app (.app c n) l) x := e | return e
+  unless c.isConstOf ``MemoryState.mk do return e
+  return mkApp3 c (← tidyNat n) (← allocs l) (← field x)
+where
+  field (e : Expr) : MetaM Expr := do
+    match ← wh e with
+    | .proj s i x =>
+      let some f := (getStructureFields (← getEnv) s)[i]? | return e
+      return .app (.const (s ++ f) []) x
+    | _ => return e
+  alloc (a : Expr) : MetaM Expr := do
+    let a ← wh a
+    unless a.isAppOfArity ``Allocation.mk 5 do return a
+    let as := a.getAppArgs
+    return mkAppN a.getAppFn #[← tidyNat as[0]!, ← tidyNat as[1]!, ← wh as[2]!, as[3]!, ← wh as[4]!]
+  allocs (l : Expr) : MetaM Expr := do
+    let some v ← allocView l | return l
+    match v with
+    | .base m => return mkApp (mkConst ``MemoryState.allocations) m
+    | .set a l => return mkApp2 (mkConst ``replaceAllocation) (← alloc a) (← allocs l)
+    | .push l a =>
+      mkAppM ``HAppend.hAppend #[← allocs l, ← mkListLit (mkConst ``Allocation) [← alloc a]]
+    | .cons a l => mkAppM ``List.cons #[← alloc a, ← allocs l]
+
+def tidyAllocs (l : Expr) : MetaM Expr := tidyMem.allocs l
+
+def idExpr (a : Expr) : Expr := mkApp (mkConst ``idOf) a
+
+/-- A bound on the ids in l. -/
+partial def belowOf (l : Expr) : MetaM (Option Expr) := do
+  let some v ← allocView l | return none
+  match v with
+  | .base m => freshOf m
+  | .set a l =>
+    let some h ← belowOf l | return none
+    side ``Below.set h a
+  | .push l a =>
+    let some h ← belowOf l | return none
+    side ``Below.push h a
+  | .cons a l =>
+    let some h ← belowOf l | return none
+    side ``Below.cons h a
+where
+  side (n : Name) (h a : Expr) : MetaM (Option Expr) := do
+    let ty ← whnfD (← inferType h)
+    let c ← mkConstWithFreshMVarLevels n
+    let (ms, _, _) ← forallMetaTelescope (← inferType c)
+    let some (N, l) ← boundOf h | throwError "no bound {ty}"
+    unless ← isDefEq ms[0]! N <&&> isDefEq ms[1]! l <&&> isDefEq ms[2]! a do return none
+    ms[3]!.mvarId!.assign h
+    let some q ← arith (← instantiateMVars (← inferType ms[4]!)) | return none
+    return ← instantiateMVars (mkAppN c (ms.set! 4 q))
+  boundOf (h : Expr) : MetaM (Option (Expr × Expr)) := do
+    match (← instantiateMVars (← inferType h)).getAppFnArgs with
+    | (``Below, #[N, l]) => return some (N, l)
+    | (``Fresh, #[m]) =>
+      return some (mkApp (mkConst ``MemoryState.nextAllocId) m,
+          mkApp (mkConst ``MemoryState.allocations) m)
+    | _ => return none
+
+/-- The elements of a list of ids. -/
+def idsOf (T : Expr) : MetaM (Option (List Expr)) :=
+    do return (← instantiateMVars T).listLit?.map (·.2)
+
+def notMem (p T : Expr) : MetaM (Option Expr) := do
+  let some ts ← idsOf T | return none
+  let mut h ← mkAppOptM ``nm_nil #[some p]
+  let mut l ← mkListLit (mkConst ``Nat) []
+  for t in ts.reverse do
+    let some q ← arith (nNe p t) | return none
+    h ← mkAppOptM ``nm_cons #[some p, some t, some l, some q, some h]
+    l ← mkAppM ``List.cons #[t, l]
+  return some h
+
+initialize lookupRef : IO.Ref (PersistentHashMap (Expr × Expr) (Expr × Expr)) ← IO.mkRef {}
+
+mutual
+
+/-- The allocation with id p in l, with a proof. -/
+partial def lookup (p l : Expr) : MetaM (Option (Expr × Expr)) := do
+  let p ← instantiateMVars p
+  let l ← instantiateMVars l
+  let lctx ← getLCtx
+  if let some (a, e) := (← lookupRef.get).find? (p, l) then
+    if !e.hasAnyFVar fun f => !lctx.contains f then return some (a, e)
+  let r ← lookupCore p l
+  if let some (a, e) := r then
+    let e ← instantiateMVars e
+    unless e.hasMVar || p.hasMVar || l.hasMVar do lookupRef.modify (·.insert (p, l) (a, e))
+  return r
+
+partial def lookupCore (p l : Expr) : MetaM (Option (Expr × Expr)) := do
+  let some v ← allocView l | return none
+  match v with
+  | .base m => base m
+  | .set a l =>
+    if let some h ← same a p then
+      let some (_, e) ← lookup p l | return none
+      return some (a, ← mkAppM ``find_replace_eq #[h, e])
+    let some h ← other a p | return none
+    let some (b, e) ← lookup p l | return none
+    return some (b, ← mkEqTrans (← mkAppM ``find_replace_ne #[h, l]) e)
+  | .cons a l =>
+    if let some h ← same a p then
+      return some (a, ← mkAppOptM ``find_eq #[some p, some a, some l, some h])
+    let some h ← other a p | return none
+    let some (b, e) ← lookup p l | return none
+    return some (b, ← mkEqTrans (← mkAppOptM ``find_ne #[some p, some a, some l, some h]) e)
+  | .push l a =>
+    if let some h ← same a p then
+      let some hb ← belowOf l | return none
+      let c ← mkConstWithFreshMVarLevels ``find_append_eq
+      let (ms, _, ty) ← forallMetaTelescope (← inferType c)
+      -- N p a h hp l hb
+      unless ← isDefEq ms[1]! p <&&> isDefEq ms[2]! a <&&> isDefEq ms[5]! l do return none
+      unless ← isDefEq (← inferType ms[6]!) (← whnfBelow (← inferType hb)) do return none
+      ms[3]!.mvarId!.assign h
+      ms[6]!.mvarId!.assign hb
+      let some q ← arith (← instantiateMVars (← inferType ms[4]!)) | return none
+      ms[4]!.mvarId!.assign q
+      let _ := ty
+      return some (a, ← instantiateMVars (mkAppN c ms))
+    let some h ← other a p | return none
+    let some (b, e) ← lookup p l | return none
+    return some (b, ← mkEqTrans (← mkAppM ``find_append_ne #[h, l]) e)
+where
+  whnfBelow (t : Expr) : MetaM Expr := do
+    match t.getAppFnArgs with
+    | (``Fresh, #[_]) => return (← unfoldDefinition? t).getD t
+    | _ => return t
+  same (a p : Expr) : MetaM (Option Expr) := do
+    let ty := nEq (idExpr a) p
+    if (← plain (idExpr a)) == (← plain p) then return some (← mkExpectedTypeHint (← mkEqRefl p) ty)
+    arith ty
+  other (a p : Expr) : MetaM (Option Expr) := do arith (nNe (idExpr a) p)
+  base (m : Expr) : MetaM (Option (Expr × Expr)) := do
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      let ty ← instantiateMVars d.type
+      let h := mkFVar d.fvarId
+      match ty.getAppFnArgs with
+      | (``Cell, #[m', c, al, b]) =>
+        unless ← withReducible (isDefEq m m' <&&> isDefEq p c) do continue
+        let a := mkApp5 (mkConst ``Allocation.mk) c al (mkConst ``Mutability.mut) b (mkConst ``true)
+        return some (a, ← hint h m a)
+      | (``Buf, #[m', q, _, _, _]) =>
+        unless ← withReducible (isDefEq m m' <&&> isDefEq p q) do continue
+        let e ← mkAppM ``Slc.find #[← mkAppM ``Buf.toSlc #[h]]
+        return some ((← rhs e), e)
+      | (``Slc, #[m', q, _, _]) =>
+        unless ← withReducible (isDefEq m m' <&&> isDefEq (← mkAppM ``Option.some #[p]) q) do
+          continue
+        let e ← mkAppM ``Slc.find #[h]
+        return some ((← rhs e), e)
+      | (``Step, #[T, m0, m']) =>
+        unless ← withReducible (isDefEq m m') do continue
+        let some hn ← notMem p T | continue
+        let some hp ← arith (nLt p (mkApp (mkConst ``nx) m0)) | continue
+        let some (b, e) ← lookup p (mkApp (mkConst ``MemoryState.allocations) m0) | continue
+        let f ← mkAppM ``Step.frame #[h]
+        let s ← mkAppM ``Frame.same #[f, p, hp, hn]
+        return some (b, ← mkEqTrans s e)
+      | _ => continue
+    return none
+  rhs (e : Expr) : MetaM Expr := do
+    let some (_, _, r) := (← instantiateMVars (← inferType e)).eq? | throwError "not an equation"
+    let_expr Option.some _ a := r | throwError "not found"
+    return a
+  hint (h m a : Expr) : MetaM Expr := do
+    mkExpectedTypeHint h
+        (← mkEq (← mkAppM ``findAllocation #[p, mkApp (mkConst ``MemoryState.allocations) m])
+        (← mkAppM ``Option.some #[a]))
+
+end
+
+/-- Facts about ids. -/
+def heapFacts (h ty : Expr) : MetaM (List Expr) := do
+  let base ← bufFacts h ty
+  match ty.getAppFnArgs with
+  | (``Buf, #[m, _, _, _, _]) =>
+    let some f ← freshOf m | return base
+    return (← tidy (← mkAppM ``Buf.id_lt #[h, f])) :: base
+  | (``Cell, #[m, _, _, _]) =>
+    let some f ← freshOf m | return base
+    return (← tidy (← mkAppM ``Cell.lt #[h, f])) :: base
+  | (``Step, _) => return (← tidy (← mkAppM ``Frame.next #[← mkAppM ``Step.frame #[h]])) :: base
+  | _ => return base
+where
+  tidy (h : Expr) : MetaM Expr := do mkExpectedTypeHint h (← plain (← inferType h))
+
+/-- Carry a range between memories that agree on its allocation. -/
+def moveRange (h m' m : Expr) : MetaM (Option Expr) := do
+  let ty ← instantiateMVars (← inferType h)
+  let (n, p) ← match ty.getAppFnArgs with
+    | (``Buf, #[_, p, _, _, _]) => pure (``Buf.move, p)
+    | (``Slc, #[_, p, _, _]) =>
+      let_expr Option.some _ p := p | return none
+      pure (``Slc.move, p)
+    | _ => return none
+  let e ← mkAppM ``Slc.find #[← if n == ``Buf.move then mkAppM ``Buf.toSlc #[h] else pure h]
+  let some (a, e') ← lookup p (mkApp (mkConst ``MemoryState.allocations) m) | return none
+  let _ := m'
+  let some (_, _, r) := (← instantiateMVars (← inferType e)).eq? | return none
+  unless ← isDefEq r (← mkAppM ``Option.some #[a]) do return none
+  let l ← mkEq (← mkAppM ``findAllocation #[p, mkApp (mkConst ``MemoryState.allocations) m]) r
+  return some (← mkAppM n #[h, e, ← mkExpectedTypeHint e' l])
+
+/-- Contents of typed cells. -/
+initialize codecRef : IO.Ref (List Name) ← IO.mkRef [``rng_codec]
+
+/-- Rewriting rules whose premises are found in memory. -/
+initialize heapRef : IO.Ref (List Name) ← IO.mkRef [``rng_next, ``rng_stop, ``rng_valid,
+    ``Codec.store, ``Codec.load]
+
+theorem rng_len (lo hi) : (rng lo hi).length = 16 := by
+  unfold rng; rw [List.length_append, word_len, word_len]
+attribute [mir_rule] rng_len List.length_replicate
+
+mutual
+
+/-- Prove the premises, in the order in which their unknowns get values. -/
+partial def premises (ms : Array Expr) : MetaM Bool := do
+  let mut todo ← ms.filterM fun x => do isProp (← inferType x)
+  while !todo.isEmpty do
+    let rest ← todo.filterM fun x => return !(← premise x)
+    if rest.size == todo.size then return false
+    todo := rest
+  return true
+
+partial def premise (x : Expr) : MetaM Bool := do
+  if ← x.mvarId!.isAssigned then return true
+  let ty ← instantiateMVars (← inferType x)
+  if let some (_, l, r) := ty.eq? then
+    if let (``findAllocation, #[p, l]) := l.getAppFnArgs then
+      let some (a, e) ← lookup p l | return false
+      unless ← isDefEq r (← mkAppM ``Option.some #[a]) do return false
+      return ← isDefEq x e
+  if ty.isAppOf ``Codec then
+    for n in ← codecRef.get do
+      let saved ← saveState
+      let c ← mkConstWithFreshMVarLevels n
+      let (ms, _, ty') ← forallMetaTelescope (← inferType c)
+      if ← withReducible (isDefEq ty ty') then
+        if ← premises ms then
+          return ← isDefEq x (mkAppN c ms)
+      saved.restore
+    return false
+  if ty.hasExprMVar then return false
+  if let some (t, _, r) := ty.eq? then
+    if t.isConstOf ``Bool && !ty.hasFVar then
+      let h ← mkEqRefl r
+      if ← withTransparency .all (isDefEq (← inferType h) ty) then
+        return ← isDefEq x (← mkExpectedTypeHint h ty)
+  if let some h ← arith ty then return ← isDefEq x h
+  let ctx ← simpCtx
+  let (r, _) ← simp ty ctx (simprocs := #[← ({} : Simprocs).add ``closedNat false])
+  if r.expr.isTrue then return ← isDefEq x (← mkOfEqTrue (← r.getProof))
+  let some h ← arith r.expr | return false
+  isDefEq x (← mkEqMPR (← r.getProof) h)
+end
+
+def heapRule (t : Expr) : MetaM (Option Res) := do
+  if let (``findAllocation, #[p, l]) := t.getAppFnArgs then
+    let some (a, e) ← lookup p l | return none
+    let r ← mkAppM ``Option.some #[a]
+    return some { expr := r, proof? := ← mkExpectedTypeHint e (← mkEq t r) }
+  if let some r ← bufRule t then return some r
+  let .const f _ := t.getAppFn | return none
+  for n in ← heapRef.get do
+    let saved ← saveState
+    let c ← mkConstWithFreshMVarLevels n
+    let (ms, _, ty) ← forallMetaTelescope (← inferType c)
+    let some (_, lhs, rhs) := ty.eq? | continue
+    unless lhs.getAppFn.isConstOf f do saved.restore; continue
+    unless ← sameApp lhs t do saved.restore; continue
+    if ← premises ms then
+      let rhs ← instantiateMVars rhs
+      return some { expr := rhs, proof? := ← mkExpectedTypeHint (← instantiateMVars (mkAppN c ms))
+                        (← mkEq t rhs) }
+    saved.restore
+  return none
+
+initialize
+  for n in [``rng, ``word, ``execIteratorNext, ``idOf, ``nx] do blockedRef.modify (·.insert n)
+  factsRef.set heapFacts
+  memRuleRef.set heapRule
+  memNormRef.set tidyMem
+  moveRef.set moveRange
+
+end Xxh

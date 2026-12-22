@@ -1,0 +1,155 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Valid
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! From a contract to the complete execution of a query. -/
+namespace Xxh
+set_option maxRecDepth 100000
+
+theorem dealloc_find {N p : Nat} : ∀ {l : List LocalSlot}
+    {m m' : MemoryState}, deallocateFrameLocalsV2 m l = .ok m' →
+    (Own N l ∧ p < N ∨ natNotElem p (frameLocalAllocIds l) = true) →
+    findAllocation p m'.allocations = findAllocation p m.allocations
+  | [], m, m', h, _ => by cases h; rfl
+  | .indirect c :: l, m, m', h, ho => by
+    unfold deallocateFrameLocalsV2 deallocateLocal at h
+    dsimp only at h
+    have hne : (c.allocId : Nat) ≠ p := by
+      rcases ho with ⟨h1, h2⟩ | h1
+      · exact fun e => Nat.not_le_of_gt h2 (e ▸ h1.1)
+      · exact (elem_ne List.mem_cons_self h1).symm
+    have ho' : Own N l ∧ p < N ∨ natNotElem p (frameLocalAllocIds l) = true := by
+      rcases ho with ⟨h1, h2⟩ | h1
+      · exact .inl ⟨h1.2, h2⟩
+      · refine .inr ?_
+        change natNotElem p (c.allocId :: frameLocalAllocIds l) = true at h1
+        unfold natNotElem at h1
+        rw [Bool.and_eq_true] at h1; exact h1.2
+    cases hd : deallocateStack m c with
+    | error k => rw [hd] at h; cases h
+    | ok m1 =>
+      rw [hd] at h
+      rw [dealloc_find h ho']
+      unfold deallocateStack at hd
+      split at hd
+      · cases hd
+      · split at hd
+        · cases hd
+        · rename_i a ha
+          split at hd
+          · cases hd
+          · split at hd
+            · cases hd
+            · cases hd
+              exact find_replace_ne (a := { a with live := false })
+                  (fun e => hne ((findAllocation_id ha).symm.trans e)) _
+  | .dead :: l, m, m', h, ho => dealloc_find (l := l) h ho
+  | .immediate _ :: l, m, m', h, ho => dealloc_find (l := l) h ho
+  | .partialTuple _ :: l, m, m', h, ho => dealloc_find (l := l) h ho
+  | .movedEnumDiscr _ :: l, m, m', h, ho => dealloc_find (l := l) h ho
+
+theorem dealloc_ids : ∀ {l : List LocalSlot} {m m' : MemoryState}, deallocateFrameLocalsV2 m l =
+    .ok m' →
+    m'.allocations.map idOf = m.allocations.map idOf
+  | [], m, m', h => by cases h; rfl
+  | .indirect c :: l, m, m', h => by
+    unfold deallocateFrameLocalsV2 deallocateLocal at h
+    dsimp only at h
+    cases hd : deallocateStack m c with
+    | error k => rw [hd] at h; cases h
+    | ok m1 =>
+      rw [hd] at h
+      rw [dealloc_ids h]
+      unfold deallocateStack at hd
+      split at hd
+      · cases hd
+      · split at hd
+        · cases hd
+        · split at hd
+          · cases hd
+          · split at hd
+            · cases hd
+            · cases hd; exact replace_ids _ _
+  | .dead :: l, m, m', h => dealloc_ids (l := l) h
+  | .immediate _ :: l, m, m', h => dealloc_ids (l := l) h
+  | .partialTuple _ :: l, m, m', h => dealloc_ids (l := l) h
+  | .movedEnumDiscr _ :: l, m, m', h => dealloc_ids (l := l) h
+
+theorem nodup_mem {a : Allocation} : ∀ {l}, (l.map idOf).Nodup → a ∈ l →
+    findAllocation (idOf a) l = some a
+  | x :: l, h, ha => by
+    rcases List.mem_cons.mp ha with rfl | ha
+    · exact find_eq rfl
+    · rw [find_ne fun e => (List.nodup_cons.mp h).1 (e ▸ List.mem_map_of_mem ha)]
+      exact nodup_mem (List.nodup_cons.mp h).2 ha
+
+theorem live_nil {ci fi} : ∀ {l : List Allocation},
+    (∀ a ∈ l, a.live = true → a.mutability = .mut → natNotElem a.allocId ci = true →
+        natNotElem a.allocId fi = true → False) →
+    calleeLiveAllocations ci fi l = []
+  | [], _ => rfl
+  | a :: l, h => by
+    unfold calleeLiveAllocations
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true] at hc
+      obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hc
+      refine (h a List.mem_cons_self h1 ?_ h3 h4).elim
+      cases hm : a.mutability with
+      | «mut» => rfl
+      | shared => rw [hm] at h2; cases h2
+    · exact live_nil fun x hx => h x (List.mem_cons_of_mem _ hx)
+
+theorem extract_map {m : MemoryState} {u : Allocation → Allocation} : ∀ {l : List Allocation},
+    (∀ a ∈ l, findAllocation a.allocId m.allocations = some (u a)) →
+        extractCallerAllocations m l = l.map u
+  | [], _ => rfl
+  | a :: l, h => by
+    unfold extractCallerAllocations
+    rw [h a List.mem_cons_self, extract_map fun x hx => h x (List.mem_cons_of_mem _ hx)]; rfl
+
+theorem mem_ids {p : Nat} : ∀ {l : List Allocation}, p ∈ allocIdsOf l → p ∈ l.map idOf
+  | a :: l, h => by
+    rcases List.mem_cons.mp h with rfl | h
+    · exact List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (mem_ids h)
+
+theorem elem_ids {p : Nat} {l : List Allocation} {a} (h : a ∈ l) (e : idOf a = p) :
+    p ∈ allocIdsOf l := by
+  induction h with
+  | head _ => exact e ▸ List.mem_cons_self
+  | tail _ _ ih => exact List.mem_cons_of_mem _ ih
+
+/-- The caller's allocations after the return: u gives the new contents of each
+one. -/
+theorem extract_step {T : List Nat} {cm : CallerMemory} {mem m' : MemoryState} {l : List LocalSlot}
+    {u : Allocation → Allocation}
+    (hv : validCallerMemory cm = true)
+    (hd : deallocateFrameLocalsV2 mem l = .ok m')
+        (ho : Own (entryMemoryWithCaller cm).nextAllocId l)
+    (hs : Step T (entryMemoryWithCaller cm) m') (hT : ∀ t ∈ T, t ∈ allocIdsOf cm.allocations)
+    (hu : ∀ a ∈ cm.allocations, findAllocation a.allocId m'.allocations = some (u a)) :
+    extractReturnMemoryV2 cm mem l = ⟨cm.allocations.map u⟩ := by
+  have hf := entry_fresh hv
+  unfold extractReturnMemoryV2 extractCallerMemory
+  rw [extract_map (u := u) (l := cm.allocations) fun a ha =>
+      (dealloc_find hd (.inl ⟨ho, hf.lt a ha⟩)).symm.trans (hu a ha), live_nil, List.append_nil]
+  intro a ha h1 h2 h3 h4
+  have hn : (mem.allocations.map idOf).Nodup := dealloc_ids hd ▸ hs.frame.below.nodup
+  have e : findAllocation (idOf a) m'.allocations = some a :=
+      (dealloc_find (N := 0) hd (.inr h4)).trans (nodup_mem hn ha)
+  have hnT : idOf a ∉ T := fun ht => elem_ne (hT _ ht) h3 rfl
+  by_cases hlt : idOf a < nx (entryMemoryWithCaller cm)
+  · rw [hs.frame.same _ hlt hnT] at e
+    exact elem_ne (elem_ids (find_mem e) rfl) h3 rfl
+  · have := hs.frame.tidy _ a (Nat.le_of_not_lt hlt) hnT e h1
+    rw [h2] at this; cases this
+
+end Xxh

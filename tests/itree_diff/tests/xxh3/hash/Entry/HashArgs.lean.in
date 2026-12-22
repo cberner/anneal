@@ -1,0 +1,63 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Exact
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The arguments of a hash function. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+noncomputable def arg (q : Query) (i : Nat) : Val := (q.args[i]?).getD .unit
+
+/-- The bytes that the first argument of a query refers to. -/
+noncomputable def inputOf (q : Query) : List UInt8 :=
+    sliceBytes (entryMemoryWithCaller q.callerMem) (arg q 0)
+
+/-- The seed that the second argument of a query holds. -/
+noncomputable def seedOf (q : Query) : BitVec 64 := wordOf (arg q 1)
+
+/-- What the public functions return: the reference value for the bytes and the
+seed of the query. -/
+noncomputable def hash64Of (q : Query) : Val :=
+    u64 (Anneal.XXH3.XXH3_64bits_withSeed (inputOf q) (seedOf q))
+
+noncomputable def hash128Of (q : Query) : Val :=
+    u128 (Anneal.XXH3.XXH3_128bits_withSeed (inputOf q) (seedOf q))
+
+theorem hash_args {q : Query} (h1 : validCallerMemory q.callerMem = true)
+    (h2 : checkArgsMatchV2 q.args [bytesTy, U64'] = true)
+    (h3 : refsValidInMemList (entryMemoryWithCaller q.callerMem) [bytesTy, U64'] q.args = true) :
+    ∃ p off, q.args = [slc p off (inputOf q).length, u64 (seedOf q)] ∧
+      In (entryMemoryWithCaller q.callerMem) p off (inputOf q).length
+          (Anneal.XXH3.littleEndian (inputOf q)) := by
+  obtain ⟨args, cm⟩ := q
+  match args, h2, h3 with
+  | [], h2, _ => cases h2
+  | [_], h2, _ => unfold checkArgsMatchV2 at h2; rw [Bool.and_eq_true] at h2; cases h2.2
+  | _ :: _ :: _ :: _, h2, _ =>
+    unfold checkArgsMatchV2 at h2; rw [Bool.and_eq_true] at h2; have h2 := h2.2
+    unfold checkArgsMatchV2 at h2; rw [Bool.and_eq_true] at h2; cases h2.2
+  | [v, w], h2, h3 =>
+    unfold checkArgsMatchV2 at h2; rw [Bool.and_eq_true] at h2
+    obtain ⟨hv, h2⟩ := h2
+    unfold checkArgsMatchV2 at h2; rw [Bool.and_eq_true] at h2
+    have hr : refValidInMem (entryMemoryWithCaller cm) .shared (.slice B8) v = .ok () := by
+      unfold refsValidInMemList at h3; rw [Bool.and_eq_true] at h3
+      have h4 := h3.1
+      unfold refsValidInMem at h4
+      dsimp only at h4
+      split at h4
+      · rename_i e; exact e
+      · cases h4
+    obtain ⟨p, off, e, hi⟩ := slice_in h1 hv hr
+    refine ⟨p, off, ?_, hi⟩
+    exact (congrArg (fun a => [a, w]) e).trans (congrArg (fun b => [_, b]) (check_word h2.1))
+
+end Xxh

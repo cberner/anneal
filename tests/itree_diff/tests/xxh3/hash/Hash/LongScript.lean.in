@@ -1,0 +1,115 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Blocks
+import Exec.Chunk
+import Hash.Len0to240
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The proof scripts shared by the functions that hash long inputs. Their
+bodies differ only in the functions they call. They return for 64 bytes or more.
+The public functions call them for more than 240. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+theorem ini_arr : arr 8 ini = .array [u64 3266489917#64, u64 11400714785074694791#64,
+    u64 14029467366897019727#64,
+    u64 1609587929392839161#64, u64 9650029242287828579#64, u64 2246822519#64,
+        u64 2870177450012600261#64, u64 2654435761#64] := rfl
+
+set_option hygiene false in
+
+/-- Run a long hash on 64 bytes, which are the last stripe. -/
+macro "mir_long_stripe" : tactic => `(tactic| (
+  mir_enter
+  mir_to 12 0
+  mir_slot 10 := arr 8 ini using ini_arr
+  generalize sec dD s = E
+  mir_auto
+  mir_done
+  refine ⟨?_, by mir_frame, trivial⟩
+  mir_unname
+  first | unfold hl fin | unfold join128 pl hl fin
+  rfl))
+
+set_option hygiene false in
+
+/-- Run a long hash with no full block before the last one. -/
+macro "mir_long_one" : tactic => `(tactic| (
+  mir_enter
+  mir_to 12 0
+  mir_slot 10 := arr 8 ini using ini_arr
+  generalize sec dD s = E
+  mir_to 32 6
+  mir_to 32 6
+  mir_loop k from 1 to (n - 1) / 64
+    cells 10 := wv 8 (strs D E 0 ini k), 89 := enumS p (off + 64 * k) ((n - 1) / 64 - k) k
+  · mir_to 32 6
+    mir_next ih
+    rw [strs, Nat.zero_add, Nat.sub_zero, Nat.mul_comm k 8]
+  generalize hA : strs D E 0 ini ((n - 1) / 64) = A at *
+  mir_auto
+  mir_done
+  refine ⟨?_, by mir_frame, trivial⟩
+  mir_unname
+  subst hA
+  first | unfold hl fin | unfold join128 pl hl fin
+  rw [hb]
+  rfl))
+
+set_option hygiene false in
+
+/-- Run a long hash with full blocks before the last one. -/
+macro "mir_long_many" : tactic => `(tactic| (
+  mir_enter
+  mir_to 12 0
+  mir_slot 10 := arr 8 ini using ini_arr
+  generalize sec dD s = E
+  mir_to 20 6
+  mir_to 20 6
+  mir_loop k from 1 to 16
+    cells 10 := wv 8 (strs D E 0 ini k), 59 := enumS p (off + 64 * k) (16 - k) k
+  · mir_to 20 6
+    mir_next ih
+    rw [strs, Nat.zero_add, Nat.sub_zero, Nat.mul_comm k 8]
+  mir_to 12 6
+  mir_loop i from 1 to (n - 1) / 1024
+    cells 10 := wv 8 (blks D E i), 45 := chunkS p (off + 1024 * i) ((n - 1) / 1024 * 16 - 16 * i) 16
+  · mir_to 20 6
+    mir_loop k from 0 to 16
+      cells 10 := wv 8 (strs D E (1024 * i) (blks D E i) k), 59 :=
+          enumS p (off + 1024 * i + 64 * k) (16 - k) k
+    · mir_to 20 6
+      mir_next ih
+      rw [strs, Nat.sub_zero, Nat.mul_comm k 8]
+    mir_to 12 6
+    mir_next ih
+  mir_to 32 6
+  mir_loop k from 0 to (n - 1) / 64 - (n - 1) / 1024 * 16
+    cells 10 := wv 8 (strs D E (1024 * ((n - 1) / 1024)) (blks D E ((n - 1) / 1024)) k),
+      89 := enumS p (off + (n - 1) / 1024 * 16 * 64 + 64 * k)
+          ((n - 1) / 64 - (n - 1) / 1024 * 16 - k) k
+  · mir_to 32 6
+    mir_next ih
+    rw [strs, Nat.sub_zero, Nat.mul_comm k 8, show (n - 1) / 1024 * 16 * 64 = 1024 *
+        ((n - 1) / 1024) by omega]
+  generalize hA : strs D E (1024 * ((n - 1) / 1024)) (blks D E ((n - 1) / 1024))
+      ((n - 1) / 64 - (n - 1) / 1024 * 16) = A at *
+  mir_auto
+  mir_done
+  refine ⟨?_, by mir_frame, trivial⟩
+  mir_unname
+  subst hA
+  first | unfold hl fin | unfold join128 pl hl fin
+  rw [show (n - 1 - 1024 * ((n - 1) / 1024)) / 64 = (n - 1) / 64 - (n - 1) / 1024 * 16 by omega]
+  rfl))
+end
+
+end Xxh

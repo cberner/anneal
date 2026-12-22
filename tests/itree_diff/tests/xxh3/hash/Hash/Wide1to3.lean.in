@@ -1,0 +1,33 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Len1to3
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 100000
+
+/-- The 128-bit result with the given low and high words. -/
+def wideOf (lo hi : BitVec 64) : BitVec 128 := hi.setWidth 128 <<< 64 ||| lo.setWidth 128
+noncomputable def l1to3 (D n E : Nat) (s : BitVec 64) : BitVec 64 :=
+  xav ((word1to3 D n).setWidth 64 ^^^ (w32 E 0 ^^^ w32 E 4).setWidth 64 + s)
+
+noncomputable def u1to3 (D n E : Nat) (s : BitVec 64) : BitVec 64 :=
+  xav ((rol32 (swap32 (word1to3 D n)) 13).setWidth 64 ^^^ (w32 E 8 ^^^ w32 E 12).setWidth 64 - s)
+
+@[mir_spec] theorem hash128_0 (w : Build) {m p off n E} (s) (h : Buf m p off n E) (hn : 192 ≤ n) :
+    Ret (P w) (fn% hash128_0) [slc (some p) off n, u64 s] m
+        (u128 (wideOf (h0 (E >>> 64) s) (h0 (E >>> 192) s))) := by
+  mir_enter; mir_auto; mir_end; rfl
+
+@[mir_spec] theorem hash128_1to3 (w : Build) {m p off n D q off' n' E} (s) (h : Buf m p off n D)
+    (h' : Buf m q off' n' E) (h1 : 1 ≤ n) (h2 : n ≤ 3) (h3 : 192 ≤ n') :
+    Ret (P w) (fn% hash128_1to3) [slc (some p) off n, slc (some q) off' n', u64 s] m
+      (u128 (wideOf (l1to3 D n E s) (u1to3 D n E s))) := by
+  mir_enter; mir_auto; mir_end; rfl
+
+end Xxh

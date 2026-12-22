@@ -1,0 +1,97 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Spec.Medium
+import Hash.Secret
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The final statements for at most 240 bytes, and the derived secret. -/
+namespace Xxh
+set_option maxRecDepth 100000
+open Anneal.XXH3 (add sub join rounds read64 secret deriveSecret digest64 digest128 small64 small128
+    medium64 medium128)
+
+attribute [local irreducible] secret read64 w64 small64 small128 medium64 medium128
+
+/-- For at most 240 bytes the 64-bit value is the reference digest. -/
+theorem short64 (D n : Nat) (s : BitVec 64) (h : n ≤ 240) :
+    h0to240 D n Anneal.XXH3.secret s = BitVec.ofNat 64 (Anneal.XXH3.digest64 n D s.toNat) := by
+  apply of_nat
+  unfold h0to240 digest64
+  by_cases h16 : n ≤ 16
+  · rw [ite_eq_left h16, ite_eq_left (isLe h16)]
+    unfold h0to16
+    by_cases h0 : n = 0
+    · subst h0; rw [ite_eq_left rfl, small64_zero]; exact spec_h0 s
+    rw [ite_eq_right h0]
+    by_cases h4 : n < 4
+    · rw [ite_eq_left h4]; exact spec_h1to3 D n s (by omega) (by omega)
+    rw [ite_eq_right h4]
+    by_cases h8 : n ≤ 8
+    · rw [ite_eq_left h8]; exact spec_h4to8 D n s (by omega) h8
+    · rw [ite_eq_right h8]; exact spec_h9to16 D n s (by omega) h16
+  rw [ite_eq_right h16, ite_eq_right (notLe (by omega)), ite_eq_left (isLe h)]
+  by_cases h128 : n ≤ 128
+  · rw [ite_eq_left h128]; exact spec_h17to128 D n s (by omega) h128
+  · rw [ite_eq_right h128]; exact spec_h129to240 D n s (by omega)
+
+/-- For at most 240 bytes the 128-bit value is the reference digest. -/
+theorem short128 (D n : Nat) (s : BitVec 64) (h : n ≤ 240) :
+    join128 (p0to240 D n Anneal.XXH3.secret s) = BitVec.ofNat 128
+        (Anneal.XXH3.digest128 n D s.toNat) := by
+  apply of_nat
+  unfold p0to240 digest128
+  by_cases h16 : n ≤ 16
+  · rw [ite_eq_left h16, ite_eq_left (isLe h16)]
+    unfold p0to16
+    by_cases h0 : n = 0
+    · subst h0; rw [ite_eq_left rfl]; exact spec_p0 D s
+    rw [ite_eq_right h0]
+    by_cases h4 : n < 4
+    · rw [ite_eq_left h4]; exact spec_p1to3 D n s (by omega) (by omega)
+    rw [ite_eq_right h4]
+    by_cases h8 : n ≤ 8
+    · rw [ite_eq_left h8]; exact spec_p4to8 D n s (by omega) h8
+    · rw [ite_eq_right h8]; exact spec_p9to16 D n s (by omega) h16
+  rw [ite_eq_right h16, ite_eq_right (notLe (by omega)), ite_eq_left (isLe h)]
+  by_cases h128 : n ≤ 128
+  · rw [ite_eq_left h128]; exact spec_p17to128 D n s (by omega) h128
+  · rw [ite_eq_right h128]; exact spec_p129to240 D n s (by omega) h
+
+theorem rounds_succ {α : Type} (k : Nat) (x : α) (f : Nat → α → α) :
+    rounds (k + 1) x f = f k (rounds k x f) := rfl
+
+theorem pair_shift (x y k : Nat) :
+    x * 2 ^ (64 * (2 * k)) + y * 2 ^ (64 * (2 * k + 1)) = Nat.shiftLeft (join x y) (128 * k) := by
+  have h : Nat.shiftLeft (join x y) (128 * k) = (x + y * 2 ^ 64) * 2 ^ (128 * k) := by
+    unfold join; exact (Nat.shiftLeft_eq ..).trans (congrArg (fun z => (x + z) * 2 ^ (128 * k))
+        (Nat.shiftLeft_eq ..))
+  rw [h, Nat.add_mul, Nat.mul_assoc, ← Nat.pow_add, show 64 * (2 * k) = 128 * k by omega,
+    show 64 * (2 * k + 1) = 64 + 128 * k by omega]
+
+theorem pack_pairs (E : Nat) (s : BitVec 64) : ∀ k, pack (2 * k) (gen E s) =
+    rounds k 0 fun i acc => acc + Nat.shiftLeft (join (add (read64 E (16 * i)) s.toNat)
+      (sub (read64 E (16 * i + 8)) s.toNat)) (128 * i)
+  | 0 => pack_zero _
+  | k + 1 => by
+    have e0 : (gen E s (2 * k)).toNat = add (read64 E (16 * k)) s.toNat := by
+      unfold gen; rw [ite_eq_left (show 2 * k % 2 = 0 by omega), n_add, n_w64,
+          show 8 * (2 * k) = 16 * k by omega]
+    have e1 : (gen E s (2 * k + 1)).toNat = sub (read64 E (16 * k + 8)) s.toNat := by
+      unfold gen
+      rw [ite_eq_right (show ¬ (2 * k + 1) % 2 = 0 by omega), n_sub, n_w64,
+          show 8 * (2 * k + 1) = 16 * k + 8 by omega]
+    rw [rounds_succ, ← pack_pairs E s k,
+        show 2 * (k + 1) = 2 * k + 1 + 1 by omega, pack_succ, pack_succ, e0, e1, Nat.add_assoc,
+      pair_shift]
+
+/-- The derived secret is that of the reference. -/
+theorem sec_eq (s : BitVec 64) : sec Anneal.XXH3.secret s = Anneal.XXH3.deriveSecret s.toNat :=
+    pack_pairs secret s 12
+
+end Xxh

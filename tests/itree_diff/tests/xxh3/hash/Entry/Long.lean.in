@@ -1,0 +1,129 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Plain
+import Spec.Long
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! What valid queries to the secret generators and to the hashes of long inputs
+provide. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+theorem one_arg {q : Query} {s} (h : checkArgsMatchV2 q.args [s] = true) : q.args = [arg q 0] ∧
+    checkValV2 (arg q 0) s = true := by
+  obtain ⟨args, cm⟩ := q
+  match args, h with
+  | [], h => cases h
+  | [v], h => unfold checkArgsMatchV2 at h; rw [Bool.and_eq_true] at h; exact ⟨rfl, h.1⟩
+  | _ :: _ :: _, h => unfold checkArgsMatchV2 at h; rw [Bool.and_eq_true] at h; cases h.2
+
+theorem valid_at {body : Body} {q : Query} {tys} (hp : paramsOf body = tys)
+    (hq : ValidEntryArgsV2 body q) :
+    checkArgsMatchV2 q.args tys = true ∧
+        refsValidInMemList (entryMemoryWithCaller q.callerMem) tys q.args = true := by
+  subst hp; exact ⟨hq.2.1, hq.2.2.1⟩
+
+/-- The 192 bytes that the reference derives from a seed. -/
+noncomputable def secretFor (s : BitVec 64) : Val := bv (sec Anneal.XXH3.secret s) 192
+theorem secret_query {f : Nat} {w : Build} {q : Query} (hq : ValidEntryArgsV2 (bodyOf w f) q)
+    (hp : paramsOf (bodyOf w f) = [U64'])
+        (hb : Trusted.MirSemantics.getElem? (P w).bodies f = some (bodyOf w f))
+    (hi : Enters (prog w f) (bodyOf w f))
+        (hr : Trusted.MirSemantics.getElem? (bodyOf w f).locals 0 = some (.array B8 192))
+    (h : ∀ {m D s}, Fresh m → Dflt D → Rtn (P w) f [u64 s] m (bv (sec D s) 192)) :
+    ReturnsExactlyV2 (prog w f) q ⟨secretFor (wordOf (arg q 0)), q.callerMem⟩ := by
+  obtain ⟨e, hc⟩ := one_arg (valid_at hp hq).1
+  have h := h (s := wordOf (arg q 0)) (entry_fresh hq.1) ⟨secret_eq.symm⟩
+  rw [← check_word hc, ← e] at h
+  exact h.exact hb hi hq hr (plain_bytes ..)
+
+/-- The input has the 64 bytes that the long functions need for their last
+stripe. They panic on less. -/
+def Striped (q : Query) : Prop := 64 ≤ (inputOf q).length
+
+/-- The input is one that the public functions pass to the long functions. -/
+def Long (q : Query) : Prop := 240 < (inputOf q).length
+theorem Long.striped {q : Query} (h : Long q) : Striped q := by
+  unfold Long at h; unfold Striped; omega
+
+theorem large_query {f : Nat} {w : Build} {q : Query} {ty} {out : BitVec 64 → List UInt8 → Val}
+    (hq : ValidEntryArgsV2 (bodyOf w f) q) (hl : Striped q)
+    (hp : paramsOf (bodyOf w f) = [bytesTy, U64'])
+        (hb : Trusted.MirSemantics.getElem? (P w).bodies f = some (bodyOf w f))
+    (hi : Enters (prog w f) (bodyOf w f))
+        (hr : Trusted.MirSemantics.getElem? (bodyOf w f).locals 0 = some ty)
+    (ho : ∀ s i, Plain ty (out s i))
+    (h : ∀ {m p off s} (i : List UInt8), Fresh m →
+        Buf m p off i.length (Anneal.XXH3.littleEndian i) → 64 ≤ i.length →
+      Rtn (P w) f [slc (some p) off i.length, u64 s] m (out s i)) :
+    (inputOf q).length < 2 ^ 63 ∧ ReturnsExactlyV2 (prog w f) q ⟨out (seedOf q) (inputOf q),
+        q.callerMem⟩ := by
+  obtain ⟨p, off, e, hi'⟩ := hash_args hq.1 (valid_at hp hq).1 (valid_at hp hq).2
+  have hl' : 64 ≤ (inputOf q).length := hl
+  obtain ⟨aid, rfl, hbuf⟩ := hi'.buf (by omega)
+  have h := h (s := seedOf q) _ (entry_fresh hq.1) hbuf hl'
+  rw [← e] at h
+  exact ⟨hi'.len, h.exact hb hi hq hr (ho ..)⟩
+
+/-- What the long functions compute from the bytes and the seed. -/
+noncomputable def longHash64 (q : Query) : BitVec 64 :=
+  hl (Anneal.XXH3.littleEndian (inputOf q)) (inputOf q).length (sec Anneal.XXH3.secret (seedOf q))
+
+noncomputable def longHash128 (q : Query) : BitVec 128 :=
+  join128 (pl (Anneal.XXH3.littleEndian (inputOf q)) (inputOf q).length (sec Anneal.XXH3.secret
+      (seedOf q)))
+section
+variable {f : Nat} {w : Build} (hp : paramsOf (bodyOf w f) = [bytesTy, U64'])
+  (hb : Trusted.MirSemantics.getElem? (P w).bodies f = some (bodyOf w f))
+      (hi : Enters (prog w f) (bodyOf w f))
+include hp hb hi
+theorem striped64 (hr : Trusted.MirSemantics.getElem? (bodyOf w f).locals 0 = some U64')
+    (h : ∀ {m p off n D dD} (s), Fresh m → Buf m p off n D → Dflt dD → 64 ≤ n →
+        Rtn (P w) f [slc (some p) off n, u64 s] m (u64 (hl D n (sec dD s))))
+    {q : Query} (hq : ValidEntryArgsV2 (bodyOf w f) q) (hs : Striped q) :
+    (inputOf q).length < 2 ^ 63 ∧ ReturnsExactlyV2 (prog w f) q ⟨u64 (longHash64 q), q.callerMem⟩ :=
+  large_query (out := fun s i => u64 (hl (Anneal.XXH3.littleEndian i) i.length
+      (sec Anneal.XXH3.secret s))) hq hs hp hb hi hr
+    (fun _ _ => plain_u64 _) fun _ hf hb h1 => h _ hf hb ⟨secret_eq.symm⟩ h1
+
+theorem striped128 (hr : Trusted.MirSemantics.getElem? (bodyOf w f).locals 0 = some
+    (.int .i128 false))
+    (h : ∀ {m p off n D dD} (s), Fresh m → Buf m p off n D → Dflt dD → 64 ≤ n →
+        Rtn (P w) f [slc (some p) off n, u64 s] m (u128 (join128 (pl D n (sec dD s)))))
+    {q : Query} (hq : ValidEntryArgsV2 (bodyOf w f) q) (hs : Striped q) :
+    (inputOf q).length < 2 ^ 63 ∧
+        ReturnsExactlyV2 (prog w f) q ⟨u128 (longHash128 q), q.callerMem⟩ :=
+  large_query (out := fun s i => u128 (join128 (pl (Anneal.XXH3.littleEndian i) i.length
+      (sec Anneal.XXH3.secret s)))) hq hs hp hb hi hr
+    (fun _ _ => plain_u128 _) fun _ hf hb h1 => h _ hf hb ⟨secret_eq.symm⟩ h1
+
+/-- On the inputs that the public functions pass, the result is the reference
+value. -/
+theorem large64 (hr : Trusted.MirSemantics.getElem? (bodyOf w f).locals 0 = some U64')
+    (h : ∀ {m p off n D dD} (s), Fresh m → Buf m p off n D → Dflt dD → 64 ≤ n →
+        Rtn (P w) f [slc (some p) off n, u64 s] m (u64 (hl D n (sec dD s))))
+    {q : Query} (hq : ValidEntryArgsV2 (bodyOf w f) q) (hl : Long q) :
+    ReturnsExactlyV2 (prog w f) q ⟨u64 (Anneal.XXH3.XXH3_64bits_withSeed (inputOf q) (seedOf q)),
+        q.callerMem⟩ := by
+  obtain ⟨hn, h⟩ := striped64 hp hb hi hr h hq hl.striped
+  rwa [longHash64, long64 _ _ _ hl hn] at h
+
+theorem large128 (hr : Trusted.MirSemantics.getElem? (bodyOf w f).locals 0 = some
+    (.int .i128 false))
+    (h : ∀ {m p off n D dD} (s), Fresh m → Buf m p off n D → Dflt dD → 64 ≤ n →
+        Rtn (P w) f [slc (some p) off n, u64 s] m (u128 (join128 (pl D n (sec dD s)))))
+    {q : Query} (hq : ValidEntryArgsV2 (bodyOf w f) q) (hl : Long q) :
+    ReturnsExactlyV2 (prog w f) q ⟨u128 (Anneal.XXH3.XXH3_128bits_withSeed (inputOf q) (seedOf q)),
+        q.callerMem⟩ := by
+  obtain ⟨hn, h⟩ := striped128 hp hb hi hr h hq hl.striped
+  rwa [longHash128, long128 _ _ _ hl hn] at h
+end
+
+end Xxh

@@ -1,0 +1,29 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Multiply
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 100000
+
+def mix (D i E j : Nat) (s : BitVec 64) : BitVec 64 :=
+  fold (w64 D i ^^^ (w64 E j + s)) (w64 D (i + 8) ^^^ (w64 E (j + 8) - s))
+
+@[mir_spec] theorem mix16 (w : Build) {m p off n D q off' n' E} (s) (h : Buf m p off n D)
+    (h' : Buf m q off' n' E)
+    (hn : 16 ≤ n) (hn' : 16 ≤ n') :
+    Ret (P w) (fn% mix16) [slc (some p) off n, slc (some q) off' n', u64 s] m
+        (u64 (mix D 0 E 0 s)) := by
+  mir_enter; mir_auto; mir_end; rfl
+
+def h0 (E : Nat) (s : BitVec 64) : BitVec 64 := xav (s ^^^ w64 E 56 ^^^ w64 E 64)
+@[mir_spec] theorem hash64_0 (w : Build) {m p off n E} (s) (h : Buf m p off n E) (hn : 72 ≤ n) :
+    Ret (P w) (fn% hash64_0) [slc (some p) off n, u64 s] m (u64 (h0 E s)) := by
+  mir_enter; mir_auto; mir_end; rfl
+
+end Xxh

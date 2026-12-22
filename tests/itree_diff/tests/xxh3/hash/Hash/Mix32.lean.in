@@ -1,0 +1,44 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Len129to240
+import Hash.Len0to16
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Mixing 32 bytes. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- Mix 16 bytes of each input with 32 secret bytes into a pair of words. -/
+noncomputable def mix2 (p : BitVec 64 × BitVec 64) (D i D' j E k : Nat) (s : BitVec 64) :
+    BitVec 64 × BitVec 64 :=
+  (p.1 + mix D i E k s ^^^ w64 D' j + w64 D' (j + 8),
+      p.2 + mix D' j E (k + 16) s ^^^ w64 D i + w64 D (i + 8))
+
+@[mir_rule] theorem mix2_a (p D i D' j E k a s) : mix2 p (skip D a) i D' j E k s = mix2 p D
+    (a + i) D' j E k s := by
+  unfold mix2; rw [mix_shift, w64_skip, w64_skip, Nat.add_assoc]
+
+@[mir_rule] theorem mix2_b (p D i D' j E k a s) : mix2 p D i (skip D' a) j E k s = mix2 p D i D'
+    (a + j) E k s := by
+  unfold mix2; rw [mix_shift, w64_skip, w64_skip, Nat.add_assoc]
+
+@[mir_rule] theorem mix2_c (p D i D' j E k a s) : mix2 p D i D' j (skip E a) k s = mix2 p D i D' j E
+    (a + k) s := by
+  unfold mix2; rw [mix_shift', mix_shift', Nat.add_assoc]
+
+@[mir_spec] theorem mix32 (w : Build) {m p off n D p' off' n' D' q o k E} (x y s)
+    (h : Buf m p off n D)
+    (h' : Buf m p' off' n' D') (hq : Buf m q o k E) (h1 : 16 ≤ n) (h2 : 16 ≤ n') (h3 : 32 ≤ k) :
+    Ret (P w) (fn% mix32) [.tuple [u64 x, u64 y], slc (some p) off n, slc (some p') off' n',
+        slc (some q) o k, u64 s] m
+      (.tuple [u64 (mix2 (x, y) D 0 D' 0 E 0 s).1, u64 (mix2 (x, y) D 0 D' 0 E 0 s).2]) := by
+  mir_enter; mir_auto; mir_end; rfl
+
+end Xxh

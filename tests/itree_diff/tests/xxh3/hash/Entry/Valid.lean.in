@@ -1,0 +1,217 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Chunk
+import Hash.Len0to16
+import Anneal.XXH3
+import Anneal.MirWp.Equivalence
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Contracts as statements about whole executions from a valid query. -/
+namespace Xxh
+set_option maxRecDepth 100000
+
+theorem littleEndian_eq : ∀ l : List UInt8, Anneal.XXH3.littleEndian l = natOfLeBytes l
+  | [] => rfl
+  | b :: l => by
+    change b.toNat + 256 * Anneal.XXH3.littleEndian l = _
+    rw [littleEndian_eq l]; rfl
+
+theorem bytes_eq (l : List UInt8) : leBytesOfNat l.length (Anneal.XXH3.littleEndian l) = l := by
+  rw [littleEndian_eq]; exact LeBytesBridge.leBytesOfNat_natOfLeBytes l
+
+/-- The bytes that a shared byte slice names in m. -/
+noncomputable def sliceBytes (m : MemoryState) : Val → List UInt8
+  | .slicePtr q n =>
+    match q.allocId with
+    | none => []
+    | some p =>
+      match findAllocation p m.allocations with
+      | none => []
+      | some a => (initBytes? ((a.bytes.drop q.offsetBytes.toNat).take n.toNat)).getD []
+  | _ => []
+
+noncomputable def wordOf : Val → BitVec 64
+  | .scalar s => s.bits.setWidth 64
+  | _ => 0
+
+theorem elem_ne {x y : Nat} : ∀ {l}, y ∈ l → natNotElem x l = true → x ≠ y
+  | z :: l, h, e => by
+    unfold natNotElem at e
+    intro hx; subst hx
+    rcases List.mem_cons.mp h with rfl | h
+    · rw [Nat.beq_refl] at e; cases e
+    · cases hz : Nat.beq x z with
+      | true => rw [hz] at e; cases e
+      | false => rw [hz] at e; exact elem_ne h e rfl
+
+theorem ids_nodup : ∀ {l seen}, allocIdsValid seen l = true → (l.map idOf).Nodup ∧
+    ∀ x ∈ l, ∀ y ∈ seen, idOf x ≠ y
+  | [], _, _ => ⟨List.nodup_nil, fun _ h => absurd h List.not_mem_nil⟩
+  | a :: l, seen, h => by
+    unfold allocIdsValid at h
+    simp only [Bool.and_eq_true] at h
+    obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := h
+    have ih := ids_nodup h5
+    refine ⟨List.nodup_cons.mpr ⟨fun e => ?_, ih.1⟩, fun x hx y hy => ?_⟩
+    · obtain ⟨x, hx, e⟩ := List.mem_map.mp e
+      exact ih.2 x hx _ List.mem_cons_self e
+    · rcases List.mem_cons.mp hx with rfl | hx
+      · exact elem_ne hy h2
+      · exact ih.2 x hx y (List.mem_cons_of_mem _ hy)
+
+theorem size_lt : ∀ {l seen}, allocIdsValid seen l = true →
+    ∀ x ∈ l, x.bytes.length < 9223372036854775808
+  | [], _, _ => fun _ h => absurd h List.not_mem_nil
+  | a :: l, seen, h => by
+    unfold allocIdsValid at h
+    simp only [Bool.and_eq_true] at h
+    obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := h
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact Nat.le_of_ble_eq_true h3
+    · exact size_lt h5 x hx
+
+theorem init_length : ∀ {l r}, initBytes? l = some r → r.length = l.length
+  | [], r, h => by cases h; rfl
+  | .uninit :: _, _, h => by cases h
+  | .init b _ :: l, r, h => by
+    unfold initBytes? at h
+    cases e : initBytes? l with
+    | none => rw [e] at h; cases h
+    | some r' => rw [e] at h; cases h; exact congrArg Nat.succ (init_length e)
+
+theorem max_id {a : Allocation} : ∀ {l}, a ∈ l → a.allocId ≤ maxAllocId l
+  | x :: l, h => by
+    change _ ≤ Nat.max x.allocId (maxAllocId l)
+    rcases List.mem_cons.mp h with rfl | h
+    · exact Nat.le_max_left ..
+    · exact Nat.le_trans (max_id h) (Nat.le_max_right ..)
+
+/-- The memory of a valid caller at entry. -/
+theorem entry_fresh {cm : CallerMemory} (h : validCallerMemory cm = true) :
+    Fresh (entryMemoryWithCaller cm) := by
+  refine ⟨fun a ha => ?_, (ids_nodup h).1⟩
+  have h1 : a.allocId ≤ maxAllocId cm.allocations := max_id ha
+  change a.allocId < Nat.max _ (Nat.max _ _ + 1)
+  have h2 := Nat.le_max_left (maxAllocId cm.allocations) (maxAllocBytesProvId cm.allocations)
+  have h3 := Nat.le_max_right entryMemory.nextAllocId
+      (Nat.max (maxAllocId cm.allocations) (maxAllocBytesProvId cm.allocations) + 1)
+  exact Nat.lt_of_lt_of_le (Nat.lt_succ_of_le (Nat.le_trans h1 h2)) h3
+
+abbrev bytesTy : MirTy := .ref .shared (.slice B8)
+abbrev U64' : MirTy := .int .i64 false
+
+theorem check_word {v : Val} (h : checkValV2 v U64' = true) : v = u64 (wordOf v) := by
+  cases v with
+  | scalar sv =>
+    obtain ⟨w, s, b⟩ := sv
+    unfold checkValV2 at h
+    change (match (if ScalarVal.wf ⟨w, s, b⟩ then some (MirTy.int w s) else none) with
+      | some t => MirTy.beq t U64' | none => false) = true at h
+    cases hw : ScalarVal.wf ⟨w, s, b⟩ with
+    | false => rw [hw] at h; cases h
+    | true =>
+      rw [hw] at h
+      have ht : MirTy.int w s = U64' := MirTy.beq_iff.mp h
+      cases ht
+      have hb : truncateBits .i64 b = b := of_decide_eq_true hw
+      have hl : b.toNat < 2 ^ 64 := by
+        have := trunc64 b.toNat
+        rw [BitVec.ofNat_toNat, BitVec.setWidth_eq, hb] at this; rw [this];
+            exact Nat.mod_lt _ (Nat.two_pow_pos 64)
+      rw [u64_def]
+      change Val.scalar _ = Val.scalar ⟨.i64, false, .ofNat 128 (b.setWidth 64).toNat⟩
+      rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt hl, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+  | boxPtr p l => cases l <;> cases h
+  | optionVal v => cases v <;> cases h
+  | _ => cases h
+
+theorem slice_shape {m v} (hc : checkValV2 v bytesTy = true)
+    (hr : refValidInMem m .shared (.slice B8) v = .ok ()) :
+    ∃ q n, v = .slicePtr q n ∧ q.width = .isize := by
+  cases v with
+  | slicePtr q n =>
+    refine ⟨q, n, rfl, ?_⟩
+    revert hc; unfold checkValV2
+    cases q.width <;> intro h <;> first | rfl | cases h
+  | _ => first | cases hc | cases hr
+
+/-- A valid slice argument, as the contracts describe it. -/
+theorem slice_in {cm : CallerMemory} {v} (hv : validCallerMemory cm = true)
+    (hc : checkValV2 v bytesTy = true)
+    (hr : refValidInMem (entryMemoryWithCaller cm) .shared (.slice B8) v = .ok ()) :
+    ∃ p off, v = slc p off (sliceBytes (entryMemoryWithCaller cm) v).length ∧
+      In (entryMemoryWithCaller cm) p off (sliceBytes (entryMemoryWithCaller cm) v).length
+        (Anneal.XXH3.littleEndian (sliceBytes (entryMemoryWithCaller cm) v)) := by
+  obtain ⟨⟨p, o, w⟩, n, rfl, hw⟩ := slice_shape hc hr
+  cases hw
+  have hs := sliceCheck_of_refValidInMem hr
+  have he : Val.slicePtr ⟨p, o, .isize⟩ n = slc p o.toNat n.toNat := by
+    unfold slc ptr; rw [UInt64.ofNat_toNat, UInt64.ofNat_toNat]
+  have ho := o.toNat_lt; have hn := n.toNat_lt
+  unfold sliceFromRawPartsCheck sliceRefRawCheck at hs
+  dsimp only at hs
+  cases hl : Nat.blt (n.toNat * 1) isizeMaxBytes with
+  | false => rw [hl] at hs; cases hs
+  | true =>
+    have hl' : n.toNat < 9223372036854775808 := by
+      have := Nat.le_of_ble_eq_true hl; rwa [Nat.mul_one] at this
+    rw [hl] at hs
+    cases p with
+    | none =>
+      have hz : n.toNat = 0 := by
+        dsimp only at hs
+        cases h0 : Nat.blt 0 (n.toNat * 1) with
+        | true => rw [h0, Bool.or_true] at hs; cases hs
+        | false =>
+          have : ¬ 0 < n.toNat * 1 := by
+            intro h
+            rw [show Nat.blt 0 (n.toNat * 1) = true from Nat.ble_eq_true_of_le h] at h0; cases h0
+          omega
+      refine ⟨none, o.toNat, ?_, ⟨?_, ?_, ?_⟩, ?_⟩
+      · rw [he, hz]; rfl
+      · rw [he, hz] at hr; exact hr
+      · exact ho
+      · exact (by decide : 0 < 9223372036854775808)
+      · intro h; cases h
+    | some p =>
+      dsimp only at hs
+      cases ha : findAllocation p (entryMemoryWithCaller cm).allocations with
+      | none => rw [ha] at hs; cases hs
+      | some a =>
+        rw [ha] at hs
+        have hsz : a.bytes.length < 9223372036854775808 := size_lt hv a (find_mem ha)
+        dsimp only at hs
+        cases hx : (!a.live || !isInBounds a o.toNat (n.toNat * 1) || !isAligned a o.toNat 0) with
+        | true => rw [hx] at hs; cases hs
+        | false =>
+          rw [hx] at hs
+          simp only [Bool.false_eq_true, ↓reduceIte, Bool.not_true,
+              show Mutability.beq .shared .mut = false from rfl, Bool.false_and] at hs
+          cases hi : isSliceAllInit ((a.bytes.drop o.toNat).take (n.toNat * 1)) with
+          | false => rw [hi] at hs; cases hs
+          | true =>
+            simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at hx
+            have hb : o.toNat + n.toNat ≤ a.bytes.length := by
+              have := Nat.le_of_ble_eq_true hx.1.2; rwa [Nat.mul_one] at this
+            rw [Nat.mul_one] at hi
+            obtain ⟨r, hr'⟩ := init_ex hi
+            have hl : r.length = n.toNat := by
+              rw [init_length hr', List.length_take, List.length_drop]; omega
+            have hv : sliceBytes (entryMemoryWithCaller cm) (.slicePtr ⟨some p, o, .isize⟩ n) =
+                r := by
+              unfold sliceBytes; dsimp only; rw [ha]; dsimp only; rw [hr']; rfl
+            rw [hv, hl, he]
+            have hs : Slc (entryMemoryWithCaller cm) (some p) o.toNat n.toNat :=
+                ⟨by rw [← he]; exact hr, by omega, hl'⟩
+            refine ⟨some p, o.toNat, rfl, hs, fun _ => ⟨p, rfl, hs, fun a' e => ?_⟩⟩
+            rw [ha] at e; cases e
+            rw [hr', ← hl, bytes_eq]
+
+end Xxh

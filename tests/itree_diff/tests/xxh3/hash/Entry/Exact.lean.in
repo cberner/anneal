@@ -1,0 +1,106 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Return
+import Exec.Call
+import Anneal.MirWp.Equivalence
+import Anneal.MirWp.CallSafety
+import Anneal.MirWp.V2Memory.InitPlaces
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Contracts give the unique terminal behavior of a query. -/
+namespace Xxh
+set_option maxRecDepth 100000
+
+/-- The program whose entry is body f, on a machine with the given detector
+answers. -/
+noncomputable abbrev prog (w : Build) (f : Nat) : Program := entryProgForBody (P w) f
+theorem step_entry (p : Program) (f : Nat) (s : State) : evalStepV2 (entryProgForBody p f) s =
+    evalStepV2 p s :=
+  evalStepV2_entryProgForBody p f s
+
+theorem runs_entry {p : Program} {f : Nat} {s t} (h : RunsToV2 p s t) :
+    RunsToV2 (entryProgForBody p f) s t := by
+  induction h with
+  | refl s => exact .refl s
+  | step h _ ih => exact .step ((step_entry p f _).trans h) ih
+
+abbrev paramsOf (body : Body) : List MirTy := (body.locals.drop 1).take body.argumentCount
+
+/-- What the entry checks require of a body, apart from its arguments. -/
+structure Enters (p : Program) (body : Body) : Prop where
+  bits : Nat.beq p.pointerWidthBits 64 = true
+  profile : Nat.beq p.mirProfileVersion 2 = true
+  blocks : body.basicBlocks.isEmpty = false
+  count : Nat.blt body.argumentCount body.locals.length = true
+  storage : storageAnnotationsInBounds body = true
+  discr : discriminantTypesValidV2 body = true
+  casts : castTypesValid body = true
+  conds : assertConditionTypesValid body = true
+  tys : body.locals.all isSupportedV2LocalTy = true
+  extern : body.isExternal = false
+  dyn : tyListHasDynV2 (paramsOf body) = false
+  raw : tyListHasRawPtrV2 (paramsOf body) = false
+  tables : ((p.vtables.isEmpty && body.vtables.isEmpty) || vtableDescListBeq body.vtables
+      p.vtables) = true
+
+theorem Enters.init {p : Program} {body : Body} {q : Query} (h : Enters p body)
+    (hb : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body)
+        (hq : ValidEntryArgsV2 body q) :
+    initStateV2 p q = .ok ⟨[⟨p.entryDefId, 0, 0, initLocalsLoop body q.args 0 body.locals, none,
+        none, none⟩], q.callerMem,
+      entryMemoryWithCaller q.callerMem⟩ := by
+  obtain ⟨h1, h2, h3, h4, _⟩ := hq
+  rw [initStateV2_ok_of h.bits h.profile h1 hb h.blocks h.count h.storage h.discr h.casts h.conds
+      h.tys h2 h3 h4 h.extern h.dyn h.tables]
+  unfold entryMemoryForArgsV2; rw [h.raw]; rfl
+
+/-- A result that holds no pointer. -/
+structure Plain (ty : MirTy) (v : Val) : Prop where
+  rodata : ∀ cm m, hasEscapingRodataPtr cm m ty v = false
+  stay : ∀ cm, refsStayInCallerMem cm ty v = true
+  valid : ∀ m, refsValidInMem m ty v = true
+  spans : ∀ m, valueAccessSpans m ty v = []
+  dyn : tyHasDynV2 ty = false
+
+/-- A contract that holds in the memory of a valid caller describes the only
+behavior of the query. -/
+theorem Wr.exact {w : Build} {f : Nat} {q : Query} {v T E} {body : Body} {ty}
+    {u : Allocation → Allocation}
+    (h : Wr (P w) f q.args (entryMemoryWithCaller q.callerMem) v T E)
+    (hb : Trusted.MirSemantics.getElem? (P w).bodies f = some body) (hi : Enters (prog w f) body)
+    (hq : ValidEntryArgsV2 body q) (hr : Trusted.MirSemantics.getElem? body.locals 0 = some ty)
+        (hp : Plain ty v)
+    (hT : ∀ t ∈ T, t ∈ allocIdsOf q.callerMem.allocations)
+    (hu : ∀ m', E m' → Step T (entryMemoryWithCaller q.callerMem) m' →
+      ∀ a ∈ q.callerMem.allocations, findAllocation a.allocId m'.allocations = some (u a)) :
+    ReturnsExactlyV2 (prog w f) q ⟨v, ⟨q.callerMem.allocations.map u⟩⟩ := by
+  have hi' := hi.init (q := q) hb hq
+  obtain ⟨t, r, ⟨bl, l, m, r', m', bb, rfl, h1, h2, h3, h4, h5, h6, rfl, h7, h8⟩⟩ :=
+      h none none q.callerMem
+  have hbf : bodyAt (P w) f = body := by unfold bodyAt; rw [hb]; rfl
+  have hx := extract_step hq.1 h6 h5 h7 hT (hu m' h8 h7)
+  have hd : evalStepV2 (prog w f) ⟨[{ defId := f, blockIdx := bl, stmtIdx := bb.statements.length,
+                                      locals := l, retDst? := none, retTarget? := none }],
+      q.callerMem, m⟩ = .done (.returned ⟨r', ⟨q.callerMem.allocations.map u⟩⟩) := by
+    rw [step_entry]
+    rw [hbf] at h1
+    unfold evalStepV2
+    simp only [activeFrameBody, hb, h1, getElem?_length, Nat.beq_refl, h2, ite_true]
+    unfold evalTerminatorV2
+    simp only [h2, h3, hr, h4, hp.rodata, hp.stay, hp.valid, hp.spans, hp.dyn, Bool.false_eq_true,
+        ite_false, Bool.not_false,
+      Bool.not_true, ite_true, spansPairwiseDisjoint, Bool.or_false, hx]
+  have hr' : RunsV2 (prog w f) (fun t => t = .returned ⟨r', ⟨q.callerMem.allocations.map u⟩⟩)
+      ⟨[entry (P w) f q.args none none], q.callerMem, entryMemoryWithCaller q.callerMem⟩ :=
+    runsToV2_runsV2 (runs_entry r) (runsV2_done hd rfl)
+  unfold entry at hr'; rw [hbf] at hr'
+  obtain ⟨fuel, e⟩ := execProgV2_of_runsV2 hi' hr'
+  exact .of_exec e
+
+end Xxh

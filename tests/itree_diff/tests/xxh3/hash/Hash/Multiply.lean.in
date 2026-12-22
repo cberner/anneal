@@ -1,0 +1,43 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Avalanche
+import Hash.Load
+import Exec.Call
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 100000
+
+def xav (x : BitVec 64) : BitVec 64 :=
+  let y := (x ^^^ x >>> 33) * 14029467366897019727#64
+  let z := (y ^^^ y >>> 29) * 1609587929392839161#64
+  z ^^^ z >>> 32
+
+@[mir_spec] theorem xxh64_avalanche (w : Build) (x : BitVec 64) (m) :
+    Ret (P w) (fn% xxh64_avalanche) [u64 x] m (u64 (xav x)) := by
+  mir_enter; mir_run; mir_end; rfl
+
+def rrm (x n : BitVec 64) : BitVec 64 :=
+  let y := (x ^^^ (rol64 x 49 ^^^ rol64 x 24)) * 11507291218515648293#64
+  let z := (y ^^^ (y >>> 35 + n)) * 11507291218515648293#64
+  z ^^^ z >>> 28
+
+@[mir_spec] theorem rrmxmx (w : Build) (x n : BitVec 64) (m) :
+    Ret (P w) (fn% rrmxmx) [u64 x, u64 n] m (u64 (rrm x n)) := by
+  mir_enter; mir_run
+  mir_ret xorshift w _ _ _
+  mir_end; rfl
+
+/-- The 128-bit product of two words. -/
+def wide (x y : BitVec 64) : BitVec 128 := x.setWidth 128 * y.setWidth 128
+def fold (x y : BitVec 64) : BitVec 64 := (wide x y).setWidth 64 ^^^ (wide x y >>> 64).setWidth 64
+@[mir_spec] theorem mul128_and_xor (w : Build) (x y : BitVec 64) (m) :
+    Ret (P w) (fn% mul128_and_xor) [u64 x, u64 y] m (u64 (fold x y)) := by
+  mir_enter; mir_run; mir_end; rfl
+
+end Xxh

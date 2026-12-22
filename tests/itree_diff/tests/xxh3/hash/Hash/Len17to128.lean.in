@@ -1,0 +1,45 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Countdown
+import Hash.Len129to240
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The 64-bit path for 17 to 128 bytes. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+def r3 (D n E : Nat) (s : BitVec 64) (k : Nat) : BitVec 64 :=
+  iter (11400714785074694791#64 * BitVec.ofNat 64 n)
+    (fun i r => r + mix D (16 * ((n - 1) / 32 - i)) E (32 * ((n - 1) / 32 - i)) s +
+      mix D (n - 16 * ((n - 1) / 32 - i + 1)) E (32 * ((n - 1) / 32 - i) + 16) s) k
+
+def h17to128 (D n E : Nat) (s : BitVec 64) : BitVec 64 := av (r3 D n E s ((n - 1) / 32 + 1))
+@[mir_spec] theorem hash64_17to128 (w : Build) {m p off n D q off' n' E} (s) (hf : Fresh m)
+    (h : Buf m p off n D)
+    (h' : Buf m q off' n' E) (h1 : 17 ≤ n) (h2 : n ≤ 128) (h3 : 192 ≤ n') :
+    Rtn (P w) (fn% hash64_17to128) [slc (some p) off n, slc (some q) off' n', u64 s] m
+        (u64 (h17to128 D n E s)) := by
+  mir_enter
+  mir_to 9 6
+  mir_loop k from 0 to (n - 1) / 32 + 1
+    slots 4 := u64 (r3 D n E s k)
+    cells 22 := down ((n - 1) / 32) k
+  · mir_to 9 6
+    mir_next ih
+  mir_auto
+  mir_done
+  refine ⟨?_, ?_, ?_⟩
+  · mir_unname; rfl
+  mir_frame
+  trivial
+end
+
+end Xxh

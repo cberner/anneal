@@ -1,0 +1,67 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Short
+import Entry.Long
+import Hash.Long64
+import Hash.Long128
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The scalar hash paths return normally, whichever functions select them.
+
+`ReturnsExactlyV2` says that a run ends in the given result, that no run ends in
+another way, and that no run diverges. A normal return therefore excludes
+panics, faults and unsupported operations in every callee. -/
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- Every valid call through the domains that the public functions establish
+returns and leaves the caller's memory as it was. The secret of the short paths
+is arbitrary. The long paths derive theirs from the seed. The public functions
+call them for more than 240 bytes, but 64 are enough. -/
+def ScalarPathsReturn (p : Program) : Prop :=
+  (∀ q, ValidEntryArgsV2 (body% hash64_0to240) q → Short q →
+    ReturnsExactlyV2 (entryProgForBody p (fn% hash64_0to240)) q ⟨u64 (shortHash64 q),
+        q.callerMem⟩) ∧
+  (∀ q, ValidEntryArgsV2 (body% hash128_0to240) q → Short q →
+    ReturnsExactlyV2 (entryProgForBody p (fn% hash128_0to240)) q ⟨u128 (shortHash128 q),
+        q.callerMem⟩) ∧
+  (∀ q, ValidEntryArgsV2 (body% hash64_large_generic) q → Striped q →
+    ReturnsExactlyV2 (entryProgForBody p (fn% hash64_large_generic)) q ⟨u64 (longHash64 q),
+        q.callerMem⟩) ∧
+  (∀ q, ValidEntryArgsV2 (body% hash128_large_generic) q → Striped q →
+    ReturnsExactlyV2 (entryProgForBody p (fn% hash128_large_generic)) q ⟨u128 (longHash128 q),
+        q.callerMem⟩)
+
+theorem scalar_paths_return (w : Build) : ScalarPathsReturn (P w) :=
+  ⟨fun _ h hs => short64_query w h hs, fun _ h hs => short128_query w h hs,
+    fun _ h hs => (striped64 rfl rfl (by constructor <;> rfl) rfl (hash64_large_generic w) h hs).2,
+    fun _ h hs => (striped128 rfl rfl (by constructor <;> rfl) rfl
+        (hash128_large_generic w) h hs).2⟩
+
+/-- 240 bytes of input and 200 bytes of secret, at odd offsets of one
+allocation. -/
+noncomputable def shortSample : Query :=
+  ⟨[.slicePtr ⟨some 2, 1, .isize⟩ 240, .slicePtr ⟨some 2, 3, .isize⟩ 200, .scalar ⟨.i64, false, 9⟩],
+    ⟨[⟨2, 0, .shared, List.replicate 250 (.init 5 none), true⟩]⟩⟩
+
+theorem short_sample : ValidEntryArgsV2 (body% hash64_0to240) shortSample ∧
+    ValidEntryArgsV2 (body% hash128_0to240) shortSample ∧ Short shortSample :=
+  ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩, by
+    unfold Short
+    rw [show (inputOf shortSample).length = 240 from rfl,
+        show (secretOf shortSample).length = 200 from rfl]
+    decide⟩
+
+/-- info: 'Xxh.short_sample' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms short_sample
+
+end Xxh

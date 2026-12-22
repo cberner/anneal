@@ -1,0 +1,295 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.SliceIter
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Rules for polls and for cells that hold words. -/
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+
+/-- The rest of a poll once the state is loaded. -/
+def pollR (m : MemoryState) (c : AllocId) (store : MemPlace → Val → Except FaultKind MemoryState) :
+    Except FaultKind (Val × Val) → Except FaultKind (Val × MemoryState)
+  | .error k => .error k
+  | .ok (.optionVal none, _) => .ok (.optionVal none, m)
+  | .ok (item, updated) =>
+    match store ⟨c, 0⟩ updated with
+    | .error k => .error k
+    | .ok m1 => .ok (item, m1)
+
+theorem Codec.poll {m ty v b c al step store} (C : Codec ty v b) (hal : 3 ≤ al)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩)
+    (hv : refValidInMem m .mut ty (.ptr ⟨some c, 0, .isize⟩) = .ok ()) :
+    execIteratorNext m ty ⟨some c, 0, .isize⟩ step store = pollR m c store (step v) := by
+  obtain ⟨k, hl, hk⟩ := C.lay
+  unfold execIteratorNext
+  rw [hv, hl]
+  dsimp only
+  rw [C.take hal e hl]
+  rfl
+
+theorem iter_admitted {l fs} (h : isSliceIteratorState (.struct_ l fs) = true) :
+    (!isSupportedV2PointeeTy (.struct_ l fs) && !(isIteratorReceiverV2
+        (.struct_ l fs) || isOwnedDataTyV2 (.struct_ l fs))) = false := by
+  have : isIteratorReceiverV2 (.struct_ l fs) = true := by
+    unfold isIteratorReceiverV2; split
+    · rfl
+    · rfl
+    · exact h
+  rw [this, Bool.true_or, Bool.not_true, Bool.and_false]
+section
+variable {m : MemoryState} {c : AllocId} {al i : Nat} {mu mu' mu'' : Mutability} {e e' e'' : MirTy}
+    {p p' p'' : AllocId} {o o' o'' n n' n'' k : Nat}
+
+theorem enum_valid (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
+    (h3 : k < 18446744073709551616) (hal : 3 ≤ al)
+    (h : findAllocation c m.allocations = some ⟨c, al, .mut, enumS p o n k, true⟩)
+    (hs : isSliceIteratorState (EnumT i mu e) = true)
+        (hp : tyContainsUnsafeCellOrAtomic (EnumT i mu e) = false) :
+    refValidInMem m .mut (EnumT i mu e) (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
+  (enum_codec h1 h2 h3).valid hal h rfl (iter_admitted hs) hp (by rw [usz_def]; rfl)
+
+theorem enum_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
+    (h3 : k < 18446744073709551616) (hal : 3 ≤ al)
+    (h : findAllocation c m.allocations = some ⟨c, al, .mut, enumS p o n k, true⟩)
+    (hs : isSliceIteratorState (EnumT i mu e) = true)
+        (hp : tyContainsUnsafeCellOrAtomic (EnumT i mu e) = false) :
+    execIteratorNext m (EnumT i mu e) ⟨some c, 0, .isize⟩ step store = pollR m c store
+        (step (.tuple [sp p o n, usz k])) :=
+  (enum_codec h1 h2 h3).poll hal h (enum_valid h1 h2 h3 hal h hs hp)
+
+theorem zip_valid (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
+    (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616) (hal : 3 ≤ al)
+    (h : findAllocation c m.allocations = some ⟨c, al, .mut, zipS p o n p' o' n', true⟩)
+    (hs : isSliceIteratorState (ZipT i mu e mu' e') = true)
+        (hp : tyContainsUnsafeCellOrAtomic (ZipT i mu e mu' e') = false) :
+    refValidInMem m .mut (ZipT i mu e mu' e') (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
+  (zip_codec h1 h2 h3 h4).valid hal h rfl (iter_admitted hs) hp rfl
+
+theorem zip_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
+    (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616) (hal : 3 ≤ al)
+    (h : findAllocation c m.allocations = some ⟨c, al, .mut, zipS p o n p' o' n', true⟩)
+    (hs : isSliceIteratorState (ZipT i mu e mu' e') = true)
+        (hp : tyContainsUnsafeCellOrAtomic (ZipT i mu e mu' e') = false) :
+    execIteratorNext m (ZipT i mu e mu' e') ⟨some c, 0, .isize⟩ step store = pollR m c store
+        (step (.tuple [sp p o n, sp p' o' n'])) :=
+  (zip_codec h1 h2 h3 h4).poll hal h (zip_valid h1 h2 h3 h4 hal h hs hp)
+
+theorem zip3_valid (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
+    (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616)
+    (h5 : o'' < 18446744073709551616) (h6 : n'' < 18446744073709551616) (hal : 3 ≤ al)
+    (h : findAllocation c m.allocations = some ⟨c, al, .mut, zip3S p o n p' o' n' p'' o'' n'',
+        true⟩)
+    (hs : isSliceIteratorState (Zip3T i mu e mu' e' mu'' e'') = true)
+        (hp : tyContainsUnsafeCellOrAtomic (Zip3T i mu e mu' e' mu'' e'') = false) :
+    refValidInMem m .mut (Zip3T i mu e mu' e' mu'' e'') (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
+  (zip3_codec h1 h2 h3 h4 h5 h6).valid hal h rfl (iter_admitted hs) hp rfl
+
+theorem zip3_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
+    (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616)
+    (h5 : o'' < 18446744073709551616) (h6 : n'' < 18446744073709551616) (hal : 3 ≤ al)
+    (h : findAllocation c m.allocations = some ⟨c, al, .mut, zip3S p o n p' o' n' p'' o'' n'',
+        true⟩)
+    (hs : isSliceIteratorState (Zip3T i mu e mu' e' mu'' e'') = true)
+        (hp : tyContainsUnsafeCellOrAtomic (Zip3T i mu e mu' e' mu'' e'') = false) :
+    execIteratorNext m (Zip3T i mu e mu' e' mu'' e'') ⟨some c, 0, .isize⟩ step store =
+        pollR m c store (step (.tuple [sp p o n, sp p' o' n', sp p'' o'' n''])) :=
+  (zip3_codec h1 h2 h3 h4 h5 h6).poll hal h (zip3_valid h1 h2 h3 h4 h5 h6 hal h hs hp)
+
+theorem chunk_valid (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
+    (h3 : k < 18446744073709551616) (hal : 3 ≤ al)
+    (h : findAllocation c m.allocations = some ⟨c, al, .mut, chunkS p o n k, true⟩)
+    (hs : isSliceIteratorState (ChunkT i mu e) = true)
+        (hp : tyContainsUnsafeCellOrAtomic (ChunkT i mu e) = false) :
+    refValidInMem m .mut (ChunkT i mu e) (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
+  (chunk_codec h1 h2 h3).valid hal h rfl (iter_admitted hs) hp (by rw [usz_def]; rfl)
+
+theorem chunk_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
+    (h3 : k < 18446744073709551616) (hal : 3 ≤ al)
+    (h : findAllocation c m.allocations = some ⟨c, al, .mut, chunkS p o n k, true⟩)
+    (hs : isSliceIteratorState (ChunkT i mu e) = true)
+        (hp : tyContainsUnsafeCellOrAtomic (ChunkT i mu e) = false) :
+    execIteratorNext m (ChunkT i mu e) ⟨some c, 0, .isize⟩ step store = pollR m c store
+        (step (.tuple [sp p o n, usz k, .unit])) :=
+  (chunk_codec h1 h2 h3).poll hal h (chunk_valid h1 h2 h3 hal h hs hp)
+end
+end
+attribute [mir_rule] wv_len
+theorem zeros8 {f o : Nat} (h : o % 8 = 0) : 3 ≤ trailingZerosLog2Aux (f + 3) o := by
+  have h1 : Nat.beq (Nat.mod o 2) 0 = true := beq_true (show o % 2 = 0 by omega)
+  have h2 : Nat.beq (Nat.mod (Nat.div o 2) 2) 0 = true := beq_true (show o / 2 % 2 = 0 by omega)
+  have h3 : Nat.beq (Nat.mod (Nat.div (Nat.div o 2) 2) 2) 0 = true :=
+      beq_true (show o / 2 / 2 % 2 = 0 by omega)
+  unfold trailingZerosLog2Aux; rw [ite_eq_left h1]
+  unfold trailingZerosLog2Aux; rw [ite_eq_left h2]
+  unfold trailingZerosLog2Aux; rw [ite_eq_left h3]
+  omega
+
+@[mir_rule] theorem restrict3 {o : Nat} (h : o % 8 = 0) : restrictAlignForOffsetV2 3 o = 3 := by
+  unfold restrictAlignForOffsetV2 trailingZerosLog2
+  cases e : Nat.beq o 0 with
+  | true => rfl
+  | false =>
+    rw [ite_eq_right Bool.false_ne_true,
+        ite_eq_right (show ¬ Nat.beq 3 0 = true from Bool.false_ne_true),
+        ite_eq_right Bool.false_ne_true]
+    exact Nat.min_eq_left (zeros8 (f := 61) h)
+
+@[mir_rule] theorem aligned3 {c al mu b lv o} (h : 3 ≤ al) (h2 : o % 8 = 0) :
+    isAligned ⟨c, al, mu, b, lv⟩ o 3 = true := by
+  obtain ⟨j, rfl⟩ : ∃ j, o = 8 * j := ⟨o / 8, by omega⟩
+  exact wv_aligned j h
+
+@[mir_rule] theorem usz_xor {a b : Nat} (h : a ^^^ b < 18446744073709551616)
+    (ha : a < 18446744073709551616) (hb : b < 18446744073709551616) :
+    evalBinOp .bitXor (usz a) (usz b) = .ok (usz (a ^^^ b)) := by
+  rw [usz_sc, usz_sc, usz_sc]; exact sc_xor (w := .isize) ha hb h
+
+open Lean Meta
+
+/-- The quotient of an offset by a literal size. -/
+partial def divIdx (o : Expr) (s : Nat) : MetaM (Option Expr) := do
+  let o ← instantiateMVars o
+  if let some n ← getNatValue? o then return if n % s == 0 then some (mkNatLit (n / s)) else none
+  match o.getAppFnArgs with
+  | (``HAdd.hAdd, #[_, _, _, _, a, b]) =>
+    let some a ← divIdx a s | return none
+    let some b ← divIdx b s | return none
+    if (← getNatValue? a) == some 0 then return some b
+    if (← getNatValue? b) == some 0 then return some a
+    if let (some a, some b) := (← getNatValue? a, ← getNatValue? b) then
+      return some (mkNatLit (a + b))
+    return some (← mkAdd a b)
+  | (``HMul.hMul, #[_, _, _, _, a, b]) =>
+    for (x, y) in [(a, b), (b, a)] do
+      if let some n ← getNatValue? y then
+        if n % s == 0 then return some (← if n / s == 1 then pure x else mkMul x (mkNatLit (n / s)))
+    if let some a ← divIdx a s then return some (← mkMul a b)
+    if let some b ← divIdx b s then return some (← mkMul a b)
+    return none
+  | _ => return none
+
+/-- Facts that evaluation settles, and arithmetic. -/
+def closeFact (ty : Expr) : MetaM (Option Expr) := do
+  if let some (t, _, r) := ty.eq? then
+    if t.isConstOf ``Bool then
+      let h ← mkEqRefl r
+      unless ← withTransparency .all (isDefEq (← inferType h) ty) do return none
+      return some (← mkExpectedTypeHint h ty)
+  if let some h ← arith ty then return some h
+  let ctx ← simpCtx
+  let (r, _) ← simp ty ctx (simprocs := #[← ({} : Simprocs).add ``closedNat false])
+  if r.expr.isTrue then return some (← mkOfEqTrue (← r.getProof))
+  let some h ← arith r.expr | return none
+  return some (← mkEqMPR (← r.getProof) h)
+
+/-- Apply a rule to its first explicit arguments and prove the remaining
+premises. -/
+def closeBy (n : Name) (args : Array Expr) (t : Expr) : MetaM (Option Res) := do
+  let c ← mkConstWithFreshMVarLevels n
+  let (ms, bs, ty) ← forallMetaTelescope (← inferType c)
+  let some (_, lhs, _) := ty.eq? | return none
+  let mut i := 0
+  for x in ms, b in bs do
+    if b.isExplicit then
+      if h : i < args.size then
+        unless ← isDefEq x args[i] do return none
+        i := i + 1
+  unless ← sameApp lhs t do return none
+  for x in ms do
+    if ← x.mvarId!.isAssigned then continue
+    let some q ← closeFact (← instantiateMVars (← inferType x)) | return none
+    x.mvarId!.assign q
+  let some (_, _, rhs) := (← instantiateMVars ty).eq? | return none
+  return some { expr := rhs, proof? := ← mkExpectedTypeHint (← instantiateMVars (mkAppN c ms))
+                    (← mkEq t rhs) }
+
+def ptrOf (v : Expr) : MetaM (Option (Expr × Expr × Option Expr)) := do
+  match (← whnfR v).getAppFnArgs with
+  | (``Val.ptr, #[q]) => go q none
+  | (``Val.slicePtr, #[q, n]) => go q (some (← natOfU64 n))
+  | _ => return none
+where go (q : Expr) (n : Option Expr) : MetaM (Option (Expr × Expr × Option Expr)) := do
+  let some (p, o) ← ptrParts q | return none
+  let_expr Option.some _ p := ← whnfR p | return none
+  return some (p, o, n)
+
+/-- Accesses to a cell that holds words. -/
+def wordRule (t : Expr) : MetaM (Option Res) := do
+  let cell (m c : Expr) : MetaM (Option Expr) := do
+    let l := mkApp (mkConst ``MemoryState.allocations) m
+    let some (a, e) ← lookup c (← tidyAllocs l) | return none
+    let_expr Allocation.mk _ _ _ b _ := a | return none
+    unless b.isAppOf ``wv do return none
+    return some (← mkExpectedTypeHint e (← mkEq (← mkAppM ``findAllocation #[c, l])
+        (← mkAppM ``Option.some #[a])))
+  match t.getAppFnArgs with
+  | (``refValidInMem, #[m, _, ty, v]) =>
+    let some (c, o, n) ← ptrOf v | return none
+    let some e ← cell m c | return none
+    match n, (← whnfR ty).getAppFnArgs with
+    | none, (``MirTy.int, _) => closeBy ``wv_ref #[e, o] t
+    | none, (``MirTy.array, #[_, w]) => closeBy ``wv_refArr #[e, o, w] t
+    | some n, (``MirTy.slice, #[x]) =>
+      match (← whnfR x).getAppFnArgs with
+      | (``MirTy.int, _) => closeBy ``wv_slice #[e, o, n] t
+      | (``MirTy.array, #[_, w]) => closeBy ``wv_chunks #[e, o, n, w] t
+      | _ => return none
+    | _, _ => return none
+  | (``ptrAddInMem, #[m, s, q, k]) =>
+    let some (c, o, _) ← ptrOf (← mkAppM ``Val.ptr #[q]) | return none
+    let some e ← cell m c | return none
+    closeBy ``wv_addPtr #[e, o, k, s] t
+  | (``loadIndirectV2, #[m, ty, pl]) =>
+    let .app (.app _ c) o ← whnfR pl | return none
+    let some e ← cell m c | return none
+    let some j ← divIdx o 8 | return none
+    match (← whnfR ty).getAppFnArgs with
+    | (``MirTy.int, _) => closeBy ``wv_loadAt #[e, o, j] t
+    | (``MirTy.array, #[_, w]) => closeBy ``wv_loadArrAt #[e, o, j, w] t
+    | _ => return none
+  | (``storeIndirectV2, #[m, _, pl, v]) =>
+    let .app (.app _ c) o ← whnfR pl | return none
+    let some e ← cell m c | return none
+    let some j ← divIdx o 8 | return none
+    let_expr u64 x := v | return none
+    closeBy ``wv_storeAt #[e, o, j, x] t
+  | _ => return none
+
+/-- Slices of byte arrays inside a readable range. -/
+def chunkRule (t : Expr) : MetaM (Option Res) := do
+  match t.getAppFnArgs with
+  | (``refValidInMem, #[m, _, ty, v]) =>
+    let some (c, o, some n) ← ptrOf v | return none
+    let (``MirTy.slice, #[x]) := (← whnfR ty).getAppFnArgs | return none
+    let (``MirTy.array, #[b, w]) := (← whnfR x).getAppFnArgs | return none
+    unless ← isDefEq b (mkConst ``B8) do return none
+    findRange m c true fun h _ _ => do closeBy ``Buf.chunks #[h, o, n, w] t
+  | (``ptrAddInMem, #[m, s, q, k]) =>
+    if (← getNatValue? s) == some 1 then return none
+    let some (p, o) ← ptrParts q | return none
+    findRange m p false fun h _ _ => do closeBy ``Slc.addPtrs #[h, o, k, s] t
+  | _ => return none
+
+initialize
+  for n in [``restrictAlignForOffsetV2, ``wv, ``vals, ``enumS, ``zipS, ``zip3S, ``chunkS, ``view,
+      ``pack] do
+    blockedRef.modify (·.insert n)
+  codecRef.modify (fun l => [``enum_codec, ``zip_codec, ``zip3_codec, ``chunk_codec] ++ l)
+  heapRef.modify (fun l => l ++ [``enum_valid, ``enum_poll, ``zip_valid, ``zip_poll, ``zip3_valid,
+      ``zip3_poll, ``chunk_valid, ``chunk_poll])
+  let old ← memRuleRef.get
+  memRuleRef.set fun t => do
+    if let some r ← wordRule t then return some r
+    if let some r ← chunkRule t then return some r
+    old t
+
+end Xxh

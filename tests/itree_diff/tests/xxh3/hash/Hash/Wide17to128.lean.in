@@ -1,0 +1,55 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Mix32
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The 128-bit paths for 17 to 240 bytes. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+abbrev W2 := BitVec 64 × BitVec 64
+def finish2 (p : W2) (n : Nat) (s : BitVec 64) : W2 :=
+  (av (p.1 + p.2), 0 - av (p.1 * 11400714785074694791 + p.2 * 9650029242287828579 +
+      (BitVec.ofNat 64 n - s) * 14029467366897019727))
+
+def start2 (n : Nat) : W2 := (11400714785074694791 * BitVec.ofNat 64 n, 0)
+def s96 (D n E : Nat) (s : BitVec 64) : W2 :=
+  if 96 < n then mix2 (start2 n) D 48 D (n - 64) E 96 s
+  else start2 n
+
+def s64 (D n E : Nat) (s : BitVec 64) : W2 :=
+  if 64 < n then mix2 (s96 D n E s) D 32 D (n - 48) E 64 s
+  else s96 D n E s
+
+def s32 (D n E : Nat) (s : BitVec 64) : W2 :=
+  if 32 < n then mix2 (s64 D n E s) D 16 D (n - 32) E 32 s
+  else s64 D n E s
+
+def p17to128 (D n E : Nat) (s : BitVec 64) : W2 :=
+    finish2 (mix2 (s32 D n E s) D 0 D (n - 16) E 0 s) n s
+
+@[mir_spec] theorem hash128_17to128 (w : Build) {m p off n D q off' n' E} (s) (h : Buf m p off n D)
+    (h' : Buf m q off' n' E) (h1 : 17 ≤ n) (h2 : n ≤ 128) (h3 : 192 ≤ n') :
+    Ret (P w) (fn% hash128_17to128) [slc (some p) off n, slc (some q) off' n', u64 s] m
+        (u128 (join128 (p17to128 D n E s))) := by
+  unfold p17to128 s32 s64 s96
+  by_cases h32 : 32 < n
+  · by_cases h64 : 64 < n
+    · by_cases h96 : 96 < n
+      · rw [ite_eq_left h32, ite_eq_left h64, ite_eq_left h96]; mir_enter; mir_auto; mir_end; rfl
+      · rw [ite_eq_left h32, ite_eq_left h64, ite_eq_right h96]; mir_enter; mir_auto; mir_end; rfl
+    · rw [ite_eq_left h32, ite_eq_right h64, ite_eq_right (by omega)]; mir_enter; mir_auto; mir_end;
+        rfl
+  · rw [ite_eq_right h32, ite_eq_right (by omega), ite_eq_right (by omega)]; mir_enter; mir_auto;
+      mir_end; rfl
+end
+
+end Xxh

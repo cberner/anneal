@@ -1,0 +1,20 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Len1to3
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 100000
+
+@[mir_spec] theorem hash64_9to16 (w : Build) {m p off n D q off' n' E} (s) (h : Buf m p off n D)
+    (h' : Buf m q off' n' E) (h1 : 9 ≤ n) (h2 : n ≤ 16) (h3 : 192 ≤ n') :
+    Ret (P w) (fn% hash64_9to16) [slc (some p) off n, slc (some q) off' n', u64 s] m
+        (u64 (h9to16 D n E s)) := by
+  mir_enter; mir_auto; mir_end; rfl
+
+end Xxh

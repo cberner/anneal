@@ -1,0 +1,320 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Bytes
+import Anneal.MirWp.V2Memory.RefValidCore
+open Lean Meta Elab Tactic
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+noncomputable section
+namespace Xxh
+set_option maxRecDepth 4000
+
+/-! ### Words of packed data -/
+def w64 (D j : Nat) : BitVec 64 := .ofNat 64 (D >>> (8 * j))
+def w32 (D j : Nat) : BitVec 32 := .ofNat 32 (D >>> (8 * j))
+def w8 (D j : Nat) : BitVec 8 := .ofNat 8 (D >>> (8 * j))
+
+/-- The k bytes at offset j. -/
+def bytes (D j k : Nat) : Val := bv (D >>> (8 * j)) k
+
+theorem w64_shift (D i j : Nat) : w64 (D >>> (8 * i)) j = w64 D (i + j) := by
+  unfold w64; rw [← Nat.shiftRight_add, Nat.mul_add]
+
+theorem w32_shift (D i j : Nat) : w32 (D >>> (8 * i)) j = w32 D (i + j) := by
+  unfold w32; rw [← Nat.shiftRight_add, Nat.mul_add]
+
+theorem w8_shift (D i j : Nat) : w8 (D >>> (8 * i)) j = w8 D (i + j) := by
+  unfold w8; rw [← Nat.shiftRight_add, Nat.mul_add]
+
+@[mir_rule] theorem bytes_check (D j k : Nat) : checkValV2 (bytes D j k) (.array B8 k) = true :=
+    bv_check _ _
+
+@[mir_rule] theorem bytes_refs (m D j k) : refsValidInMem m (.array B8 k) (bytes D j k) = true :=
+    bv_refs _ _ _
+
+@[mir_rule] theorem bytes64 (D j : Nat) :
+    execIntFromBytes .little .i64 false [(.array B8 8, bytes D j 8)] (.int .i64 false) =
+      .ok (u64 (w64 D j)) := fromLe64 _
+
+@[mir_rule] theorem bytes32 (D j : Nat) :
+    execIntFromBytes .little .i32 false [(.array B8 4, bytes D j 4)] (.int .i32 false) =
+      .ok (u32 (w32 D j)) := fromLe32 _
+
+/-! ### Facts by location -/
+theorem Slc.valid {m p off n} (h : Slc m p off n) (o k : Nat) (h1 : off ≤ o)
+    (h2 : o + k ≤ off + n) :
+    refValidInMem m .shared (.slice B8) (.slicePtr ⟨p, .ofNat o, .isize⟩ (.ofNat k)) = .ok () := by
+  have := (h.sub (o - off) k (by omega)).ok
+  rwa [show off + (o - off) = o by omega] at this
+
+theorem Slc.addPtr {m p off n} (h : Slc m p off n) (o k : Nat) (h1 : off ≤ o)
+    (h2 : o + k ≤ off + n) :
+    ptrAddInMem m 1 ⟨p, .ofNat o, .isize⟩ k = .ok ⟨p, .ofNat (o + k), .isize⟩ := by
+  have := (h.sub (o - off) k (by omega)).add k (Nat.le_refl _)
+  rwa [show off + (o - off) = o by omega] at this
+
+theorem Buf.loadAt {m aid off n D} (h : Buf m aid off n D) (o j k : Nat) (h1 : off + j = o)
+    (h2 : o + k ≤ off + n) : loadIndirectV2 m (.array B8 k) ⟨aid, o⟩ = .ok
+        (some (bytes D j k)) := by
+  subst h1; exact (h.sub j k (by omega)).load
+
+theorem Buf.byteAt {m aid off n D} (h : Buf m aid off n D) (o j : Nat) (h1 : off + j = o)
+    (h2 : j < n) : loadIndirectV2 m B8 ⟨aid, o⟩ = .ok (some (u8 (w8 D j))) := by
+  subst h1; exact h.byte j h2
+
+/-! ### The allocation behind a slice -/
+opaque cellsImpl : {f : MemoryState → AllocId → Allocation //
+    ∀ m p, f m p = (findAllocation p m.allocations).getD ⟨p, 0, .shared, [], false⟩} :=
+  ⟨fun m p => (findAllocation p m.allocations).getD ⟨p, 0, .shared, [], false⟩, fun _ _ => rfl⟩
+
+/-- The contents and attributes of allocation p. -/
+def cells (m : MemoryState) (p : AllocId) : List AllocByte := (cellsImpl.1 m p).bytes
+def cellAlign (m : MemoryState) (p : AllocId) : Nat := (cellsImpl.1 m p).alignLog2
+def cellMut (m : MemoryState) (p : AllocId) : Mutability := (cellsImpl.1 m p).mutability
+
+theorem findAllocation_id {id a} : ∀ {l : List Allocation}, findAllocation id l = some a →
+    a.allocId = id
+  | [], h => by cases h
+  | x :: l, h => by
+    unfold findAllocation at h
+    cases e : Nat.beq x.allocId id with
+    | true => rw [e] at h; cases h; exact Nat.eq_of_beq_eq_true e
+    | false => rw [e] at h; exact findAllocation_id h
+
+theorem Slc.found {m p off n} (h : Slc m (some p) off n) :
+    ∃ a, findAllocation p m.allocations = some a ∧ a.live = true ∧ off + n ≤ a.bytes.length := by
+  obtain ⟨_, _, _, hSome⟩ := sliceFromRawPartsCheck_u8_inv (sliceCheck_of_refValidInMem h.ok)
+  obtain ⟨a, h1, h2, h3, _, _⟩ := hSome p rfl
+  dsimp only [ptr] at h3
+  rw [un h.off_lt, un h.n_lt] at h3
+  exact ⟨a, h1, h2, h3⟩
+
+theorem Slc.find {m p off n} (h : Slc m (some p) off n) :
+    findAllocation p m.allocations = some ⟨p, cellAlign m p, cellMut m p, cells m p, true⟩ := by
+  obtain ⟨a, h1, h2, h3⟩ := h.found
+  unfold cells cellAlign cellMut
+  rw [cellsImpl.2, h1, ← h2, ← findAllocation_id h1]; rfl
+
+theorem Slc.room {m p off n} (h : Slc m (some p) off n) : off + n ≤ (cells m p).length := by
+  obtain ⟨a, h1, h2, h3⟩ := h.found
+  unfold cells; rw [cellsImpl.2, h1]; exact h3
+attribute [mir_rule] isAligned_zero
+
+theorem Buf.refByte {m p off n D} (h : Buf m p off n D) (o : Nat) (h1 : off ≤ o)
+    (h2 : o < off + n) :
+    refValidInMem m .shared B8 (.ptr ⟨some p, .ofNat o, .isize⟩) = .ok () := by
+  have hb := h.sub (o - off) 1 (by omega)
+  rw [show off + (o - off) = o by omega] at hb
+  obtain ⟨a, h1, h2, h3, h4⟩ := hb.alloc
+  rw [V2Memory.Internal.refValidInMem_ptr_eq m .shared B8 _ rfl rfl]
+  unfold V2Memory.Internal.refPtrBody
+  rw [show layoutOfTyV2 B8 = some ⟨1, 0⟩ from rfl]
+  dsimp only
+  rw [un hb.off_lt, h1]
+  dsimp only
+  rw [h2, show isInBounds a o 1 = true from Nat.ble_eq_true_of_le h3, isAligned_zero]
+  generalize (a.bytes.drop o).take 1 = l at h4
+  match l, h4 with
+  | [.init b q], h4 => rw [decodeByte]; rfl
+  | [], h4 => cases h4
+  | .uninit :: _, h4 => cases h4
+  | .init _ _ :: .uninit :: _, h4 => cases h4
+  | .init _ _ :: .init _ _ :: l, h4 =>
+    unfold initBytes? initBytes? at h4
+    cases e : initBytes? l <;> rw [e] at h4 <;> cases h4
+
+theorem decodeArr {k D : Nat} {l : List AllocByte} (hl : l.length = k)
+    (h : initBytes? l = some (leBytesOfNat k D)) :
+    decodeValV2 profileV2TargetEndian (.array B8 k) l = .ok (some (bv D k)) := by
+  have d := decodeBytes _ _ h
+  rw [hl] at d
+  unfold decodeValV2
+  rw [show layoutOfTyV2 B8 = some ⟨1, 0⟩ from rfl]
+  dsimp only
+  rw [hl, Nat.mul_one, d, Nat.beq_refl]
+  rfl
+
+theorem ownedBytes (m) (vis : List AllocId) : ∀ l : List UInt8,
+    recAllValsV2 (fun vis' v => recOwnedWalkV2 m false (recOwnedValidAtV2 m false
+        (m.allocations.length + 1)) none vis' B8 v)
+      vis (l.map fun b => .scalar ⟨.i8, false, .ofNat 128 b.toNat⟩) = .ok vis
+  | [] => rfl
+  | _ :: l => ownedBytes m vis l
+
+theorem Buf.refArr {m p off n D} (h : Buf m p off n D) (o k : Nat) (h1 : off ≤ o)
+    (h2 : o + k ≤ off + n) :
+    refValidInMem m .shared (.array B8 k) (.ptr ⟨some p, .ofNat o, .isize⟩) = .ok () := by
+  have hb := h.sub (o - off) k (by omega)
+  rw [show off + (o - off) = o by omega] at hb
+  obtain ⟨a, h1, h2, h3, h4⟩ := hb.alloc
+  rw [V2Memory.Internal.refValidInMem_ptr_eq m .shared (.array B8 k) _ rfl rfl]
+  unfold V2Memory.Internal.refPtrBody
+  have hl : layoutOfTyV2 (.array B8 k) = some ⟨k, 0⟩ := by
+    have : layoutOfTyV2 (.array B8 k) = some ⟨k * 1, 0⟩ := rfl
+    rw [this, Nat.mul_one]
+  rw [hl]
+  dsimp only
+  rw [un hb.off_lt, h1]
+  dsimp only
+  rw [h2, show isInBounds a o k = true from Nat.ble_eq_true_of_le h3, isAligned_zero,
+    decodeArr (list_drop_take_len o k a.bytes h3) h4]
+  change (match (if !Nat.beq (List.length _) k then _ else recAllValsV2 _ _ _) with
+    | .ok _ => Except.ok () | .error k => .error k) = _
+  rw [List.length_map, leBytes_length, Nat.beq_refl]
+  exact congrArg (fun r : Except FaultKind (List AllocId) => match r with
+    | .ok _ => Except.ok () | .error k => .error k) (ownedBytes m [p] _)
+
+def bufFacts (h ty : Expr) : MetaM (List Expr) := do
+  match ty.getAppFn.constName? with
+  | some ``Slc =>
+    let room ←
+      if (← whnfR (ty.getArg! 1)).isAppOf ``Option.some then pure [← mkAppM ``Slc.room #[h]]
+      else pure []
+    return [← mkAppM ``Slc.fits #[h], ← mkAppM ``Slc.len #[h]] ++ room
+  | some ``Buf =>
+    let h ← mkAppM ``Buf.toSlc #[h]
+    return [← mkAppM ``Slc.fits #[h], ← mkAppM ``Slc.len #[h], ← mkAppM ``Slc.room #[h]]
+  | _ => return []
+
+/-- Carries a range from memory m₀ to memory m. The hook is set with the frame
+rules. -/
+initialize moveRef : IO.Ref (Expr → Expr → Expr →
+    MetaM (Option Expr)) ← IO.mkRef fun _ _ _ => return none
+
+/-- The range held by an allocation of the state itself. The hook is set with
+the cell rules. -/
+initialize cellRef : IO.Ref (Expr → Expr → MetaM (Option Expr)) ← IO.mkRef fun _ _ => return none
+
+/-- Search the hypotheses for a range in memory m at allocation p. -/
+def findRange (m p : Expr) (bufOnly : Bool) (k : Expr → Expr → Expr → MetaM (Option Res)) :
+    MetaM (Option Res) := do
+  for direct in [true, false] do
+   for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let ty ← instantiateMVars d.type
+    let (h, off, n) ← match ty.getAppFnArgs with
+      | (``Slc, #[m', p', off, n]) =>
+        if bufOnly then continue
+        unless ← isDefEq p p' do continue
+        let some h ← move direct m' (mkFVar d.fvarId) | continue
+        pure (h, off, n)
+      | (``Buf, #[m', p', off, n, _]) =>
+        let p' ← if bufOnly then pure p' else mkAppM ``Option.some #[p']
+        unless ← isDefEq p p' do continue
+        let some h ← move direct m' (mkFVar d.fvarId) | continue
+        pure (← if bufOnly then pure h else mkAppM ``Buf.toSlc #[h], off, n)
+      | _ => continue
+    if let some r ← k h off n then return some r
+  let p ← instantiateMVars p
+  let some q ← (do if bufOnly then return some p else
+      let_expr Option.some _ q := ← whnfR p | return none
+      return some q) | return none
+  let some h ← (← cellRef.get) m q | return none
+  let #[_, _, off, n, _] := (← instantiateMVars (← inferType h)).getAppArgs | return none
+  k (← if bufOnly then pure h else mkAppM ``Buf.toSlc #[h]) off n
+where
+  move (direct : Bool) (m' h : Expr) : MetaM (Option Expr) := do
+    if ← withReducible (isDefEq m m') then return if direct then some h else none
+    if direct then return none
+    (← moveRef.get) h m' m
+
+/-- The index j with o = off + j. -/
+partial def relOffset (o off : Expr) : MetaM Expr := do
+  if ← isDefEq o off then return mkNatLit 0
+  match o.getAppFnArgs with
+  | (``HAdd.hAdd, #[_, _, _, _, a, b]) =>
+    if ← isDefEq a off then return b
+    let a' ← relOffset a off
+    if a'.isAppOf ``HSub.hSub then return ← mkSub o off
+    if a'.rawNatLit?.isSome || (← getNatValue? a') == some 0 then return b
+    mkAdd a' b
+  | _ => mkSub o off
+
+def natOfU64 (e : Expr) : MetaM Expr := do
+  match e.getAppFnArgs with
+  | (``UInt64.ofNat, #[n]) => return n
+  | _ => mkAppM ``UInt64.toNat #[e]
+
+def ptrParts (v : Expr) : MetaM (Option (Expr × Expr)) := do
+  match (← whnfR v).getAppFnArgs with
+  | (``PtrVal.mk, #[p, o, _]) => return some (p, ← natOfU64 o)
+  | _ => return none
+
+/-- Compare two applications argument by argument. The function itself is not
+unfolded. -/
+def sameApp (a b : Expr) : MetaM Bool := do
+  let a ← instantiateMVars a
+  let b ← instantiateMVars b
+  unless a.getAppFn == b.getAppFn && a.getAppNumArgs == b.getAppNumArgs do return ← isDefEq a b
+  for x in a.getAppArgs, y in b.getAppArgs do
+    unless ← isDefEq x y do return false
+  return true
+
+def closeAll (e : Expr) (t : Expr) : MetaM (Option Res) := do
+  let (ms, _, ty) ← forallMetaTelescope (← inferType e)
+  let some (_, lhs₀, _) := (← instantiateMVars ty).eq? | return none
+  unless ← sameApp lhs₀ t do return none
+  for x in ms do
+    let some h ← omegaClose (← instantiateMVars (← inferType x)) | return none
+    x.mvarId!.assign h
+  let some (_, _, rhs) := (← instantiateMVars ty).eq? | return none
+  return some { expr := rhs, proof? := ← mkExpectedTypeHint (← instantiateMVars (mkAppN e ms))
+                    (← mkEq t rhs) }
+
+/-- The memory whose allocations are listed. -/
+def memOf? (e : Expr) : MetaM (Option Expr) := do
+  match e with
+  | .proj ``MemoryState _ m => return some m
+  | _ => match e.getAppFnArgs with
+    | (``MemoryState.allocations, #[m]) => return some m
+    | _ => return none
+
+def bufRule (t : Expr) : MetaM (Option Res) := do
+  match t.getAppFnArgs with
+  | (``findAllocation, #[p, l]) =>
+    let some m ← memOf? l | return none
+    let p' ← mkAppM ``Option.some #[p]
+    findRange m p' false fun h _ _ => do closeAll (← mkAppM ``Slc.find #[h]) t
+  | (``refValidInMem, #[m, _, ty, v]) =>
+    match (← whnfR v).getAppFnArgs with
+    | (``Val.ptr, #[q]) =>
+      let some (p, o) ← ptrParts q | return none
+      let_expr Option.some _ p := p | return none
+      match (← whnfR ty).getAppFnArgs with
+      | (``MirTy.array, #[_, k]) =>
+        findRange m p true fun h _ _ => do closeAll (← mkAppM ``Buf.refArr #[h, o, k]) t
+      | _ => findRange m p true fun h _ _ => do closeAll (← mkAppM ``Buf.refByte #[h, o]) t
+    | (``Val.slicePtr, #[q, len]) =>
+      let some (p, o) ← ptrParts q | return none
+      let k ← natOfU64 len
+      findRange m p false fun h _ _ => do closeAll (← mkAppM ``Slc.valid #[h, o, k]) t
+    | _ => return none
+  | (``ptrAddInMem, #[m, _, q, k]) =>
+    let some (p, o) ← ptrParts q | return none
+    findRange m p false fun h _ _ => do closeAll (← mkAppM ``Slc.addPtr #[h, o, k]) t
+  | (``loadIndirectV2, #[m, ty, pl]) =>
+    let .app (.app _ aid) o ← whnfR pl | return none
+    match (← whnfR ty).getAppFnArgs with
+    | (``MirTy.array, #[_, k]) =>
+      findRange m aid true fun h off _ => do
+        closeAll (← mkAppM ``Buf.loadAt #[h, o, ← relOffset o off, k]) t
+    | (``MirTy.int, _) =>
+      findRange m aid true fun h off _ =>
+          do closeAll (← mkAppM ``Buf.byteAt #[h, o, ← relOffset o off]) t
+    | _ => return none
+  | _ => return none
+
+initialize
+  for n in [``cells, ``cellAlign, ``cellMut, ``isAligned, ``execIntFromBytes, ``bytes, ``w64, ``w32,
+      ``w8, ``bv] do
+    blockedRef.modify (·.insert n)
+  factsRef.set bufFacts
+  memRuleRef.set bufRule
+
+end Xxh

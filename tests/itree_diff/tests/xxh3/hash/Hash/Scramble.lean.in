@@ -1,0 +1,66 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.IterRules
+import Hash.Avalanche
+import Hash.Load
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Scramble the accumulators. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+
+/-- One scrambled word. -/
+def scr (a k : BitVec 64) : BitVec 64 := ((a ^^^ (a >>> 47)) ^^^ k) * 2654435761#64
+def scrs (A : Nat → BitVec 64) (E : Nat) : Nat → Nat → BitVec 64
+  | 0 => A
+  | k + 1 =>
+    let B := scrs A E k
+    let B1 := upd B k (B k ^^^ (B k >>> 47))
+    let B2 := upd B1 k (B1 k ^^^ w64 E (k * 8))
+    upd B2 k (B2 k * 2654435761#64)
+
+theorem scrs_eq (A E) : ∀ k i, scrs A E k i = if i < k then scr (A i) (w64 E (8 * i)) else A i
+  | 0, i => by rw [ite_eq_right (by omega)]; rfl
+  | k + 1, i => by
+    show upd _ k _ i = _
+    by_cases h : i = k
+    · subst h
+      rw [upd_self, upd_self, upd_self, scrs_eq A E i i, ite_eq_right (by omega),
+          ite_eq_left (by omega), Nat.mul_comm i 8]; rfl
+    · rw [upd_ne h, upd_ne h, upd_ne h, scrs_eq A E k i]
+      by_cases h2 : i < k
+      · rw [ite_eq_left h2, ite_eq_left (by omega)]
+      · rw [ite_eq_right h2, ite_eq_right (by omega)]
+
+@[mir_spec] theorem scramble_generic (w : Build) {m c al A q off n E} (hf : Fresh m)
+    (h : Cell m c al (wv 8 A)) (hal : 3 ≤ al)
+    (h' : Buf m q off n E) (h1 : 64 ≤ n) (hq : q ≠ c) :
+    Wr (P w) (fn% scramble_accumulators_generic) [.ptr ⟨some c, .ofNat 0, .isize⟩,
+        .ptr (ptr (some q) off)] m .unit [c] fun m' => Cell m' c al
+        (wv 8 fun i => scr (A i) (w64 E (8 * i))) := by
+  mir_enter
+  mir_to 4 6
+  mir_loop k from 0 to 8
+    writes [c]
+    cells 8 := enumS c (8 * k) (8 - k) k
+    keep m' => Cell m' c al (wv 8 (scrs A E k))
+  · mir_to 4 6
+    mir_next ih
+    mir_unname; rfl
+  mir_auto
+  mir_done
+  refine ⟨rfl, by mir_frame, ?_⟩
+  mir_cell
+  exact wv_congr fun i hi => (scrs_eq A E 8 i).trans (ite_eq_left hi)
+end
+
+end Xxh

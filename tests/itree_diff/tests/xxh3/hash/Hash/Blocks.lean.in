@@ -1,0 +1,52 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Scramble
+import Hash.Accumulate
+import Hash.Secret
+import Hash.Mix32
+
+/-! The values computed for inputs above 240 bytes. -/
+namespace Xxh
+
+noncomputable section
+
+/-- The initial accumulators. -/
+def ini : Nat → BitVec 64
+  | 0 => 0xC2B2AE3D | 1 => 0x9E3779B185EBCA87 | 2 => 0xC2B2AE3D27D4EB4F | 3 => 0x165667B19E3779F9
+  | 4 => 0x85EBCA77C2B2AE63 | 5 => 0x85EBCA77 | 6 => 0x27D4EB2F165667C5 | _ => 0x9E3779B1
+
+/-- The accumulators A after k stripes of the data from position pos, with keys
+from the start of E. -/
+def strs (D E pos : Nat) (A : Nat → BitVec 64) : Nat → Nat → BitVec 64
+  | 0 => A
+  | k + 1 => acc (strs D E pos A k) (skip D (pos + 64 * k)) (skip E (8 * k))
+
+/-- The accumulators after k blocks of 16 stripes, each followed by a scramble.
+-/
+def blks (D E : Nat) : Nat → Nat → BitVec 64
+  | 0 => ini
+  | k + 1 => fun i => scr (strs D E (1024 * k) (blks D E k) 16 i) (w64 (skip E 128) (8 * i))
+
+/-- The accumulators after all n bytes, whose last stripe may overlap the one
+before. -/
+def fin (D n E : Nat) : Nat → BitVec 64 :=
+  acc (strs D E (1024 * ((n - 1) / 1024)) (blks D E ((n - 1) / 1024))
+      ((n - 1 - 1024 * ((n - 1) / 1024)) / 64))
+    (skip D (n - 64)) (skip E 121)
+
+/-- The 64-bit hash of n bytes, with E the derived secret. -/
+def hl (D n E : Nat) : BitVec 64 :=
+    av (mrgs (fin D n E) (skip E 11) 0 (11400714785074694791 * BitVec.ofNat 64 n) 4)
+
+/-- The 128-bit hash, low word first. -/
+def pl (D n E : Nat) : BitVec 64 × BitVec 64 :=
+  (hl D n E, av (mrgs (fin D n E) (skip E 117) 0 (~~~(14029467366897019727 * BitVec.ofNat 64 n)) 4))
+end
+
+end Xxh

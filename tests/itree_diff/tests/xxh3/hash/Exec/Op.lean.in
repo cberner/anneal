@@ -1,0 +1,119 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Buffer
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+noncomputable section
+namespace Xxh
+set_option maxRecDepth 4000
+
+def rol64 (x : BitVec 64) (k : Nat) : BitVec 64 :=
+    .ofNat 64 (Nat.lor (x.toNat.shiftLeft k) (x.toNat.shiftRight (64 - k)))
+
+def rol32 (x : BitVec 32) (k : Nat) : BitVec 32 :=
+    .ofNat 32 (Nat.lor (x.toNat.shiftLeft k) (x.toNat.shiftRight (32 - k)))
+
+def swap64 (x : BitVec 64) : BitVec 64 := .ofNat 64 (swapBytesBits .i64 x.toNat)
+def swap32 (x : BitVec 32) : BitVec 32 := .ofNat 32 (swapBytesBits .i32 x.toNat)
+
+theorem trunc_u64 (n : Nat) : Val.scalar ⟨.i64, false, truncateBits .i64 (.ofNat 128 n)⟩ = u64
+    (.ofNat 64 n) := by
+  rw [u64_def]; congr 2
+  apply bitVec_eq_of_toNat_eq
+  rw [toNat_truncateBits, BitVec.toNat_ofNat, BitVec.toNat_ofNat, BitVec.toNat_ofNat]
+  change n % 2 ^ 128 % 2 ^ 64 = n % 2 ^ 64 % 2 ^ 128
+  omega
+
+theorem trunc_u32 (n : Nat) : Val.scalar ⟨.i32, false, truncateBits .i32 (.ofNat 128 n)⟩ = u32
+    (.ofNat 32 n) := by
+  rw [u32_def]; congr 2
+  apply bitVec_eq_of_toNat_eq
+  rw [toNat_truncateBits, BitVec.toNat_ofNat, BitVec.toNat_ofNat, BitVec.toNat_ofNat]
+  change n % 2 ^ 128 % 2 ^ 32 = n % 2 ^ 32 % 2 ^ 128
+  omega
+
+theorem bits64 (x : BitVec 64) : (truncateBits .i64 (.ofNat 128 x.toNat)).toNat = x.toNat := by
+  rw [truncateBits_ofNat_of_lt .i64 x.isLt]; exact ofNat_toNat (w := .i64) x.isLt
+
+theorem bits32 (x : BitVec 32) : (truncateBits .i32 (.ofNat 128 x.toNat)).toNat = x.toNat := by
+  rw [truncateBits_ofNat_of_lt .i32 x.isLt]; exact ofNat_toNat (w := .i32) x.isLt
+
+@[mir_rule] theorem trunc_len {n : Nat} (h : n < 18446744073709551616) :
+    (truncateBits .isize (.ofNat 128 n)).toNat = n := by
+  rw [truncateBits_ofNat_of_lt .isize h]; exact ofNat_toNat (w := .isize) h
+
+@[mir_rule] theorem trunc_len' {n : Nat} (h : n < 18446744073709551616) :
+    truncateBits .isize (.ofNat 128 n) = .ofNat 128 n := truncateBits_ofNat_of_lt .isize h
+
+@[mir_rule] theorem usz_shr_i32 {n : Nat} {k : BitVec 32} (h : k.toNat < 2147483648)
+    (hn : n < 18446744073709551616) :
+    evalBinOp .shr (usz n) (i32 k) = .ok (usz (n >>> (k.toNat % 64))) := by
+  rw [usz_sc, i32_def]
+  exact (sc_shr (w := .isize) hn (dec_i32 h) (Nat.lt_trans k.isLt (by decide))).trans
+    (congrArg Except.ok (usz_def _).symm)
+
+@[mir_rule] theorem usz_shl_i32 {n : Nat} {k : BitVec 32} (h : k.toNat < 2147483648)
+    (hn : n < 18446744073709551616)
+    (hk : n * 2 ^ (k.toNat % 64) < 18446744073709551616) :
+    evalBinOp .shl (usz n) (i32 k) = .ok (usz (n * 2 ^ (k.toNat % 64))) := by
+  rw [usz_sc, i32_def]
+  refine (sc_shl (w := .isize) hn (dec_i32 h) (Nat.lt_trans k.isLt (by decide))).trans
+    ((congrArg Except.ok ?_).trans (congrArg Except.ok (usz_def _).symm))
+  change sc .isize (n <<< (k.toNat % 64) % 18446744073709551616) = _
+  rw [Nat.shiftLeft_eq, Nat.mod_eq_of_lt hk]
+
+@[mir_rule] theorem rotate64 (m) (x : BitVec 64) (k : BitVec 32) (h0 : 0 < k.toNat)
+    (h : k.toNat < 64) :
+    execCoreCallOpWithMemOutcome m (.numRotateLeft .i64 false)
+      [(.int .i64 false, u64 x), (.int .i32 false, u32 k)] (.int .i64 false) = .ok
+          (u64 (rol64 x k.toNat)) m := by
+  rw [rol64, ← trunc_u64, u64_def, u32_def]
+  change CoreCallOutcome.ok (.scalar ⟨.i64, false, truncateBits .i64 (.ofNat 128 (
+    if Nat.beq (Nat.mod (truncateBits .i32 (.ofNat 128 k.toNat)).toNat 64) 0 then _ else _))⟩) m = _
+  have e : Nat.mod k.toNat IntWidth.i64.bitWidth = k.toNat := Nat.mod_eq_of_lt h
+  rw [bits32, bits64, ite_eq_right
+      (by rw [show Nat.mod k.toNat 64 = k.toNat from e]; exact by cases h' : Nat.beq k.toNat 0 with
+    | false => decide
+    | true => have := Nat.eq_of_beq_eq_true h'; omega), e]
+  rfl
+
+@[mir_rule] theorem rotate32 (m) (x : BitVec 32) (k : BitVec 32) (h0 : 0 < k.toNat)
+    (h : k.toNat < 32) :
+    execCoreCallOpWithMemOutcome m (.numRotateLeft .i32 false)
+      [(.int .i32 false, u32 x), (.int .i32 false, u32 k)] (.int .i32 false) = .ok
+          (u32 (rol32 x k.toNat)) m := by
+  rw [rol32, ← trunc_u32, u32_def, u32_def]
+  change CoreCallOutcome.ok (.scalar ⟨.i32, false, truncateBits .i32 (.ofNat 128 (
+    if Nat.beq (Nat.mod (truncateBits .i32 (.ofNat 128 k.toNat)).toNat 32) 0 then _ else _))⟩) m = _
+  have e : Nat.mod k.toNat IntWidth.i32.bitWidth = k.toNat := Nat.mod_eq_of_lt h
+  rw [bits32, bits32, ite_eq_right
+      (by rw [show Nat.mod k.toNat 32 = k.toNat from e]; exact by cases h' : Nat.beq k.toNat 0 with
+    | false => decide
+    | true => have := Nat.eq_of_beq_eq_true h'; omega), e]
+  rfl
+
+@[mir_rule] theorem swapB64 (m) (x : BitVec 64) :
+    execCoreCallOpWithMemOutcome m (.numSwapBytes .i64 false) [(.int .i64 false, u64 x)]
+        (.int .i64 false) =
+      .ok (u64 (swap64 x)) m := by
+  rw [swap64, ← trunc_u64, u64_def]
+  change CoreCallOutcome.ok
+      (.scalar ⟨.i64, false, truncateBits .i64 (.ofNat 128 (swapBytesBits .i64 _))⟩) m = _
+  rw [bits64]
+
+@[mir_rule] theorem swapB32 (m) (x : BitVec 32) :
+    execCoreCallOpWithMemOutcome m (.numSwapBytes .i32 false) [(.int .i32 false, u32 x)]
+        (.int .i32 false) =
+      .ok (u32 (swap32 x)) m := by
+  rw [swap32, ← trunc_u32, u32_def]
+  change CoreCallOutcome.ok
+      (.scalar ⟨.i32, false, truncateBits .i32 (.ofNat 128 (swapBytesBits .i32 _))⟩) m = _
+  rw [bits32]
+
+end Xxh

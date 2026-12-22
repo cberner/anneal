@@ -103,6 +103,7 @@ fn taxonomy_and_unsafe_classifier_constants_stay_in_lockstep() {
     // Bidirectional exhaustive check across all taxonomy IDs x 6 classes.
     let expected_modeled: BTreeSet<(UnsafeOpClass, &str)> = BTreeSet::from([
         (UnsafeOpClass::RawPtrDeref, "ty_raw_ptr_single_level"),
+        (UnsafeOpClass::RawPtrDeref, "ty_simd_packed_v2"),
         (UnsafeOpClass::RawPtrDeref, "rvalue_raw_ptr_address_of_and_fake_meta"),
         (UnsafeOpClass::RawPtrDeref, "binop_offset"),
         (UnsafeOpClass::RawPtrDeref, "term_call_core_slice_ops"),

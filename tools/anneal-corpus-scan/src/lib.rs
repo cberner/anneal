@@ -297,6 +297,7 @@ pub fn classify_unsafe_site(
             (
                 UnsafeOpClass::RawPtrDeref,
                 "ty_raw_ptr_single_level"
+                | "ty_simd_packed_v2"
                 | "rvalue_raw_ptr_address_of_and_fake_meta"
                 | "binop_offset"
                 | "term_call_core_slice_ops"

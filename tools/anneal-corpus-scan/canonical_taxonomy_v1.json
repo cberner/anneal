@@ -1879,7 +1879,7 @@
     {
       "id": "ty_simd_packed_v2",
       "mir_family": "TyKind",
-      "variant": "Adt(packed fixed-width #[repr(simd)] vectors with zero trailing padding, core::arch::* / core::simd::Simd<T, N>, plus simd_splat / Simd::{splat, from_array, to_array} and integer-lane core::intrinsics::simd::simd_{add, sub, mul, div, rem, shl, shr, and, or, xor, eq, ne, lt, le, gt, ge})",
+      "variant": "Adt(packed fixed-width #[repr(simd)] vectors with zero trailing padding, core::arch::* / core::simd::Simd<T, N>, plus simd_splat / Simd::{splat, from_array, to_array} and integer-lane core::intrinsics::simd::simd_{add, sub, mul, div, rem, shl, shr, and, or, xor, eq, ne, lt, le, gt, ge}, and the modeled core::arch::x86_64 AVX2 / AVX-512F integer operations)",
       "primary_category": "enums_unions_layout",
       "secondary_categories": [
         "scalars_control_flow"
@@ -2537,7 +2537,7 @@
     {
       "id": "crate_gate_codegen_attrs",
       "mir_family": "Abi_Attr_Macro",
-      "variant": "#[target_feature] / #[naked] / #[sanitize] / #[inline(always|never)] vs Force / #[cold] / #[optimize]",
+      "variant": "#[target_feature] other than avx2 / avx512f on a non-generic x86_64 fn / #[naked] / #[sanitize] / #[inline(always|never)] vs Force / #[cold] / #[optimize]",
       "primary_category": "unsafe_ops",
       "secondary_categories": [],
       "status": "FAIL_CLOSED_REFUSED",
@@ -2622,7 +2622,7 @@
     {
       "id": "std_simd_intrinsics_and_portable_simd",
       "mir_family": "CoreIntrinsic_StdApi",
-      "variant": "core::arch::{x86_64, aarch64} intrinsics / #[repr(simd)] / std::simd",
+      "variant": "core::arch::{x86_64, aarch64} intrinsics outside the modeled AVX2 / AVX-512F set / #[repr(simd)] / std::simd",
       "primary_category": "unsafe_ops",
       "secondary_categories": [
         "enums_unions_layout"
@@ -2977,11 +2977,11 @@
       "ir:Rvalue::Binary": "Dispatcher container wrapping gated ir:BinOp enum (all 26 BinOp variants individually mapped).",
       "ir:Rvalue::Unary": "Dispatcher container wrapping gated ir:UnOp enum (all 3 UnOp variants individually mapped).",
       "ir:Rvalue::Cast": "Dispatcher container wrapping gated ir:CastKind enum (all 9 CastKind variants individually mapped).",
-      "ir:Terminator::CoreCall": "Dispatcher container wrapping gated ir:CoreCallOp enum (all 171 CoreCallOp variants individually mapped).",
+      "ir:Terminator::CoreCall": "Dispatcher container wrapping gated ir:CoreCallOp enum (all 217 CoreCallOp variants individually mapped).",
       "lean:Rvalue::binaryOp": "Dispatcher container wrapping gated lean:BinOp inductive (all 26 BinOp constructors individually mapped).",
       "lean:Rvalue::unaryOp": "Dispatcher container wrapping gated lean:UnOp inductive (all 3 UnOp constructors individually mapped).",
       "lean:Rvalue::cast": "Dispatcher container wrapping gated lean:CastKind inductive (all 9 CastKind constructors individually mapped).",
-      "lean:TerminatorKind::coreCall": "Dispatcher container wrapping gated lean:CoreCallOp inductive (all 210 CoreCallOp constructors individually mapped).",
+      "lean:TerminatorKind::coreCall": "Dispatcher container wrapping gated lean:CoreCallOp inductive (all 217 CoreCallOp constructors individually mapped).",
       "lean:CastKind::unsupported": "Lean-only fail-closed sentinel constructor never emitted by rustc-capture; faults .unsupported if ever constructed.",
       "lean:Rvalue::unsupported": "Lean-only fail-closed sentinel constructor never emitted by rustc-capture; faults .unsupported if ever constructed.",
       "lean:StatementKind::unsupported": "Lean-only fail-closed sentinel constructor never emitted by rustc-capture; faults .unsupported if ever constructed.",

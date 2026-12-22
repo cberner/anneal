@@ -713,13 +713,22 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 && !self.promoted.contains(&p.local)
                 && matches!(proj, [PE::Downcast(_, v), PE::Field(f, _)] if v.as_usize() == 1 && f.as_usize() == 0);
             // Moving a mutable item out of Some((index, item)) or a
-            // zipped pair leaves the sibling field initialized.
+            // zipped pair leaves the sibling field initialized. A nested zip
+            // yields Some(((a, b), c)), whose inner pair adds a projection.
             let iterator_move = !self.promoted.contains(&p.local)
-                && matches!(proj, [PE::Downcast(_, v), PE::Field(f, _), PE::Field(item, _)]
-                    if f.as_usize() == 0 && item.as_usize() < 2
-                        && self.opt_downcast_inner(cur, v.as_usize()).is_some_and(|inner|
-                            matches!(*inner.kind(), ty::Tuple(ts)
-                                if crate::calls::iterator_item(self.tcx, ts))));
+                && matches!(proj, [PE::Downcast(_, v), PE::Field(f, _), item @ ..]
+                if f.as_usize() == 0
+                    && self.opt_downcast_inner(cur, v.as_usize()).is_some_and(|inner|
+                        matches!(*inner.kind(), ty::Tuple(ts)
+                            if crate::calls::iterator_item(self.tcx, ts)
+                                && match item {
+                                    [PE::Field(..)] => true,
+                                    [PE::Field(pair, _), PE::Field(..)] => {
+                                        pair.as_usize() == 0
+                                            && matches!(ts[0].kind(), ty::Tuple(_))
+                                    }
+                                    _ => false,
+                                })));
             let adt_enum_move = !self.promoted.contains(&p.local)
                 && matches!(proj, [PE::Downcast(_, v), PE::Field(f, _)]
                     if f.as_usize() == 0

@@ -12,7 +12,7 @@ use std::{
     process::Command,
 };
 
-use anneal_corpus_scan::{CrateScanReport as Rep, MacroOrigin, SCAN_SCHEMA};
+use anneal_corpus_scan::{CrateScanReport as Rep, MacroOrigin, SCAN_SCHEMA, UnsafeSupportKind};
 
 const DRV: &str = env!("CARGO_BIN_EXE_anneal-corpus-scan-driver");
 const AMB: &str = "crate_gate_ambient_builtin_macros_and_exported_macros";
@@ -2005,14 +2005,87 @@ pub fn shared(d: &[u64]) -> u64 { let mut s = 0; for x in d { s ^= *x; } s }
 pub fn mutable(d: &mut [u64]) { for x in d.iter_mut() { *x ^= 1; } }
 pub fn numbered(d: &mut [u64]) { for (i, x) in d.iter_mut().enumerate() { *x ^= i as u64; } }
 pub fn zipped(a: &mut [u64], b: &[u64]) { for (x, y) in a.iter_mut().zip(b) { *x ^= *y; } }
+pub fn nested(a: &mut [u64], b: &[u64], c: &[u64]) {
+    for ((x, y), z) in a.iter_mut().zip(b).zip(c) { *x ^= *y ^ *z; }
+}
 pub fn chunks(d: &[u8]) -> usize { let mut n = 0; for c in d.chunks_exact(8) { n ^= c.len(); } n }
 pub fn escaping(d: &[u8]) -> core::slice::Iter<'_, u8> { d.iter() }
 "#,
         &["-Cpanic=abort"],
     );
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in ["shared", "mutable", "numbered", "zipped", "chunks"] {
+    for n in ["shared", "mutable", "numbered", "zipped", "nested", "chunks"] {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     assert!(!get("escaping").direct_blockers.is_empty());
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn x86_feature_contracts() {
+    let x = Ctx::new("x86_features");
+    let rep = x.lib(
+        r#"
+use core::arch::x86_64::*;
+#[target_feature(enable = "avx2")]
+pub fn mul(a: __m256i, b: __m256i) -> __m256i { _mm256_mul_epu32(a, _mm256_slli_epi64::<32>(b)) }
+#[target_feature(enable = "avx2")]
+pub unsafe fn all256(p: *const __m256i, q: *mut __m256i) {
+    let a = unsafe { _mm256_loadu_si256(p) };
+    let b = _mm256_add_epi64(_mm256_srli_epi64::<47>(a), _mm256_shuffle_epi32::<49>(a));
+    let c = _mm256_xor_si256(_mm256_set1_epi32(7), _mm256_set_epi64x(1, 2, 3, 4));
+    unsafe { _mm256_storeu_si256(q, _mm256_xor_si256(b, c)) }
+}
+#[target_feature(enable = "avx512f")]
+pub unsafe fn all512(p: *const __m512i, q: *mut __m512i) {
+    let a = unsafe { _mm512_loadu_si512(p) };
+    let b = _mm512_add_epi64(_mm512_srli_epi64::<47>(a), _mm512_shuffle_epi32::<49>(a));
+    let c = _mm512_xor_si512(_mm512_set1_epi32(7), _mm512_set_epi64(1, 2, 3, 4, 5, 6, 7, 8));
+    let d = _mm512_mul_epu32(b, _mm512_slli_epi64::<32>(c));
+    unsafe { _mm512_storeu_si512(q, d) }
+}
+#[target_feature(enable = "avx2")]
+fn backend(v: u64) -> u64 { v }
+#[target_feature(enable = "avx2")]
+pub fn covered(v: u64) -> u64 { backend(v) }
+pub fn dispatch(v: u64) -> u64 {
+    if std::is_x86_feature_detected!("avx2") { unsafe { backend(v) } } else { v }
+}
+pub fn unguarded(v: u64) -> u64 { unsafe { backend(v) } }
+pub fn mismatched(v: u64) -> u64 {
+    if std::is_x86_feature_detected!("avx512f") { unsafe { backend(v) } } else { v }
+}
+#[target_feature(enable = "avx2")]
+pub fn unlisted(a: __m256i, b: __m256i) -> __m256i { _mm256_sub_epi64(a, b) }
+#[target_feature(enable = "aes")]
+pub fn unknown(v: u64) -> u64 { v }
+pub fn other_detector() -> bool { std::is_x86_feature_detected!("aes") }
+"#,
+        &["-Cpanic=abort"],
+    );
+    let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
+    for n in ["mul", "all256", "all512", "backend", "covered", "dispatch"] {
+        assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
+    }
+    let sites = |n: &str| &get(n).unsafe_ops;
+    for n in ["mul", "covered", "dispatch"] {
+        assert!(!get(n).is_unsafe_fn && sites(n).is_empty(), "{n}: {:?}", sites(n));
+    }
+    for n in ["all256", "all512"] {
+        assert!(get(n).is_unsafe_fn, "{n}: {:?}", get(n).transitive_blockers);
+        assert!(
+            get(n).transitive_blockers.is_empty(),
+            "{n}: {:?} {:?}",
+            get(n).transitive_blockers,
+            rep.unit_level_blockers
+        );
+        let simd = sites(n).iter().filter(|s| s.construct_id == "ty_simd_packed_v2");
+        let support: Vec<_> = simd.map(|s| s.modeled_or_assumed).collect();
+        assert_eq!(support, [UnsafeSupportKind::Modeled; 2], "{n}: a load and a store");
+    }
+    for n in ["unguarded", "mismatched", "unknown"] {
+        assert!(has(&get(n).direct_blockers, "crate_gate_codegen_attrs"), "{n}");
+    }
+    assert!(has(&get("unlisted").direct_blockers, "std_simd_intrinsics_and_portable_simd"));
+    assert!(!get("other_detector").direct_blockers.is_empty());
 }

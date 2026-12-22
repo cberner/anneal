@@ -1102,8 +1102,9 @@ const EXCLUDE_ALL: [&str; 4] = [
     "--exclude-trait=core::error::Error",
 ];
 
-/// Panics that format only values of `core` and `alloc` types cannot run a
-/// local impl, so excluding the traits removes the impls and nothing else.
+/// Panics that format only integers, booleans, and `core` errors built from
+/// them cannot run a local impl, so excluding the traits removes the impls and
+/// nothing else.
 #[test]
 fn exclude_trait_keeps_panics_that_format_sysroot_types() {
     let source = b"#[derive(Debug)]\n\

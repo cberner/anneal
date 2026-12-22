@@ -997,10 +997,10 @@ theorem canary_never_local_loop_verified :
     rfl rfl rfl
 
 /-- The slot `.never` matches only itself. A `!` local cannot be read or moved,
-and no operand has the type that an assignment to it needs. The first conjunct
-is the control for those that use `verify`. The last two are a body that only
-returns: it verifies for a `()` result, but not for a `!` result, which is
-uninitialized. -/
+and an operand that can be evaluated has another type, so nothing can be
+assigned to it. The first conjunct is the control for those that use `verify`.
+The last two are a body that only returns: it verifies for a `()` result, but
+not for a `!` result, which is uninitialized. -/
 theorem canary_negative_never_local_rejections :
     let verify := fun exit slot => AutoProve.autoVerifyCutpoints
       (neverLocalLoopBody exit) (.uint .i8 (AbsVal.topInit 8))

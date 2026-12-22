@@ -1,0 +1,155 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import StripeInputs
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+namespace StripeProof
+noncomputable section
+
+open V2Memory.Internal Anneal.InitLemmas LeBytesBridge Unaligned
+
+/-!
+Loads need the exact lane values. Reference validation only needs a
+successful decode of the right length. Prove these facts separately so
+that validation of a byte array can keep its contents abstract.
+-/
+
+theorem unpack_pack (xs : List (BitVec 64)) :
+    unpack xs.length (pack xs) = xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.length_cons, unpack, pack]
+    have ht : (encodeUInt .little 8 x.toNat ++ pack xs).take 8 =
+        encodeUInt .little 8 x.toNat := by
+      have h := List.take_left (l₁ := encodeUInt .little 8 x.toNat) (l₂ := pack xs)
+      rw [encodeUInt_length] at h
+      exact h
+    have hd : (encodeUInt .little 8 x.toNat ++ pack xs).drop 8 = pack xs := by
+      have h := List.drop_left (l₁ := encodeUInt .little 8 x.toNat) (l₂ := pack xs)
+      rw [encodeUInt_length] at h
+      exact h
+    rw [ht, hd, ih, decodeUInt_encodeUInt, show Nat.mod x.toNat (Nat.pow 2 (8 * 8))
+      = x.toNat from Nat.mod_eq_of_lt x.isLt, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+
+private theorem decInt (w : IntWidth) (bs : List UInt8)
+    (hlen : bs.length = (intLayout w).size) :
+    ∃ v, decodeVal .little (.int w false) (plain bs) = .ok (some v) := by
+  have hlt : decodeUInt .little bs < intWidthModulus w := by
+    have h := decodeUInt_lt .little bs
+    rw [hlen] at h
+    cases w <;> exact h
+  have hz : Nat.beq (intLayout w).size 0 = false := by cases w <;> rfl
+  dsimp only [decodeVal, layoutOfTy, plain]
+  rw [List.length_map, hlen, nat_beq_refl, hz, initBytes?_map_init]
+  dsimp only [evalConstLit]
+  rw [truncateBits_ofNat_of_lt w hlt, ite_bool_false (bv128_bne_self_eq_false _)]
+  exact ⟨_, rfl⟩
+
+private theorem decChunks (w : IntWidth) (k : Nat) (bs : List UInt8)
+    (hlen : bs.length = k * (intLayout w).size) :
+    ∃ vs, List.length vs = k ∧
+      decodeFixedChunks (intLayout w).size (decodeVal .little (.int w false))
+        k (plain bs) = .ok (some vs) := by
+  induction k generalizing bs with
+  | zero =>
+    rw [Nat.zero_mul] at hlen
+    rw [List.length_eq_zero_iff.mp hlen]
+    exact ⟨[], rfl, rfl⟩
+  | succ k ih =>
+    rw [Nat.succ_mul] at hlen
+    let ⟨x, hx⟩ := decInt w (bs.take (intLayout w).size) (by
+      rw [List.length_take, hlen, Nat.min_eq_left (Nat.le_add_left _ _)])
+    let ⟨xs, hl, hxs⟩ := ih (bs.drop (intLayout w).size) (by
+      rw [List.length_drop, hlen, Nat.add_sub_cancel])
+    refine ⟨x :: xs, congrArg Nat.succ hl, ?_⟩
+    unfold decodeFixedChunks
+    unfold plain at *
+    rw [← List.map_take, ← List.map_drop, hx, hxs]
+
+theorem decode_array (w : IntWidth) (k : Nat) (bs : List UInt8)
+    (hlen : bs.length = k * (intLayout w).size) :
+    ∃ vs, List.length vs = k ∧
+      decodeValV2 .little (.array (.int w false) k) (plain bs) = .ok (some (.array vs)) := by
+  let ⟨xs, hl, h⟩ := decChunks w k bs hlen
+  refine ⟨xs, hl, ?_⟩
+  dsimp only [decodeValV2]
+  rw [show layoutOfTyV2 (.int w false) = some (intLayout w) from rfl]
+  dsimp only
+  rw [show (plain bs).length = bs.length from List.length_map _, hlen, nat_beq_refl, h]
+  rfl
+
+private theorem recInts (ids : List AllocId) (vs : List Val) :
+    recAllValsV2 (fun vis _ => .ok vis) ids vs = .ok ids := by
+  induction vs with
+  | nil => rfl
+  | cons _ _ ih => exact ih
+
+theorem ref_array {m : MemoryState} {req : Mutability}
+    {w : IntWidth} {k aid : Nat} {off : UInt64}
+    {a : Allocation} {bs : List UInt8}
+    (hFind : findAllocation aid m.allocations = some a)
+    (hLive : a.live = true)
+    (hBounds : isInBounds a off.toNat (k * (intLayout w).size) = true)
+    (hAlign : isAligned a off.toNat (intLayout w).alignLog2 = true)
+    (hMut : req = .mut → a.mutability = .mut)
+    (hBytes : (a.bytes.drop off.toNat).take (k * (intLayout w).size) = plain bs) :
+    refValidInMem m req (.array (.int w false) k)
+      (.ptr ⟨some aid, off, .isize⟩) = .ok () := by
+  have hLen : bs.length = k * (intLayout w).size := by
+    rw [← show (plain bs).length = bs.length from List.length_map _, ← hBytes]
+    exact list_drop_take_len _ _ _ ((nat_ble_iff _ _).mp hBounds)
+  let ⟨vs, nvs, hv⟩ := decode_array w k bs hLen
+  have hm : (Mutability.beq req .mut && Nat.blt 0 (k * (intLayout w).size) &&
+      !Mutability.beq a.mutability .mut) = false := by
+    cases req with
+    | shared => rfl
+    | «mut» => rw [hMut rfl]; exact Bool.and_false _
+  rw [refValidInMem_ptr_eq m req _ _ rfl]
+  dsimp only [refPtrBody]
+  rw [show layoutOfTyV2 (.array (.int w false) k) =
+    some ⟨k * (intLayout w).size, (intLayout w).alignLog2⟩ from rfl]
+  dsimp only
+  rw [hFind]
+  dsimp only
+  rw [hLive, hBounds, hAlign, hm, hBytes, profileV2TargetEndian, hv]
+  have hs : isSupportedV2PointeeTy (.array (.int w false) k) = true := rfl
+  rw [hs, show tyContainsUnsafeCellOrAtomic (.array (.int w false) k) = false from rfl]
+  dsimp only [recOwnedValidFromV2, recOwnedValidAtV2, recOwnedWalkV2, recResolveV2]
+  rw [nvs, nat_beq_refl, recInts]
+  rfl
+
+theorem bytes_length (s : Stripe) : (bytes s).length = 64 :=
+  packed_length (words s)
+
+theorem ref_bytes {id : Nat} {m : MemoryState} {s : Stripe}
+    (h : findAllocation id m.allocations = some (buffer id s)) :
+    refValidInMem m .shared (.array (.int .i8 false) 64) (arg id) = .ok () := by
+  refine ref_array (bs := pack (words s)) h rfl ?_ ?_ (by intro he; cases he) ?_
+  · change Nat.ble 64 (bytes s).length = true
+    rw [bytes_length]
+    rfl
+  · unfold isAligned
+    dsimp only [buffer]
+    split <;> rfl
+  · change List.take 64 (bytes s) = bytes s
+    rw [List.take_of_length_le (Nat.le_of_eq (bytes_length s))]
+
+theorem ref_acc {m : MemoryState} {s : Stripe}
+    (h : findAllocation 1 m.allocations = some (buffer 1 s)) :
+    refValidInMem m .mut (.array (.int .i64 false) 8) (arg 1) = .ok () := by
+  refine ref_array (bs := pack (words s)) h rfl ?_ rfl (fun _ => rfl) ?_
+  · change Nat.ble 64 (bytes s).length = true
+    rw [bytes_length]
+    rfl
+  · change List.take 64 (bytes s) = bytes s
+    rw [List.take_of_length_le (Nat.le_of_eq (bytes_length s))]
+
+end
+end StripeProof

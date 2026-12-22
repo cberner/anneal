@@ -1,0 +1,52 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import WideEntry
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned
+
+namespace StripeProof
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+/-- Every 64-byte array is represented. Each lane is encoded
+little-endian without provenance. -/
+theorem coversBytes (bs : List UInt8) (h : bs.length = 64) :
+    ∃ s : Stripe, pack (words s) = bs := by
+  have inv := pack_unpack 8 bs h
+  simp only [unpack] at inv
+  exact ⟨⟨_, _, _, _, _, _, _, _⟩, inv⟩
+
+/-- The caller owns three distinct buffers. Offsets, alignment,
+permissions and allocation IDs are fixed. Only the contents vary. -/
+def stripeDomain (q : Query) : Prop :=
+  ∃ a x k : Stripe, q = query a x k
+
+def byteQuery (a : Stripe) (x k : List UInt8) : Query :=
+  ⟨[arg 1, arg 2, arg 3], ⟨[buffer 1 a,
+    { allocId := 2, alignLog2 := 0, mutability := .shared, bytes := plain x },
+    { allocId := 3, alignLog2 := 0, mutability := .shared, bytes := plain k }]⟩⟩
+
+theorem coversQuery (a : Stripe) (x k : List UInt8)
+    (hx : x.length = 64) (hk : k.length = 64) :
+    stripeDomain (byteQuery a x k) := by
+  obtain ⟨xs, rfl⟩ := coversBytes x hx
+  obtain ⟨ks, rfl⟩ := coversBytes k hk
+  exact ⟨a, xs, ks, rfl⟩
+
+theorem validDomain {body : Body}
+    (h : (body.locals.drop 1).take body.argumentCount = [refMutAcc, refData, refData])
+    {q : Query} (hq : stripeDomain q) : ValidEntryArgsV2 body q := by
+  obtain ⟨a, x, k, rfl⟩ := hq
+  exact valid_query a x k h
+
+end
+end StripeProof

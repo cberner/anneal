@@ -1,0 +1,138 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import StripeInputs
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+namespace StripeProof
+noncomputable section
+
+open Anneal.Simd Anneal.Simd.X86
+
+theorem checkVector {b : Bool} {v : Val}
+    (h : X86.Vector b v) : checkValV2 v (vectorTy b) = true := by
+  obtain ⟨xs, hl, rfl⟩ := h
+  exact packValid hl
+
+/-- The arithmetic contracts evaluate with empty memory. Their MIR calls
+produce the same results in the caller's memory and preserve it. -/
+private def keepMemory (m : MemoryState) (res : Except FaultKind Val) : CoreCallOutcome :=
+  match res with
+  | .ok v => .ok v m
+  | .error k => .fault k
+
+theorem lift_xor {b : Bool} {x y z : Val}
+    (h : binary b (.simdXor (vectorTy b)) x y = .ok z) (m : MemoryState) :
+    let t := vectorTy b
+    execCoreCallOpWithMemOutcome m (.simdXor t) [(t, x), (t, y)] t = .ok z m :=
+  congrArg (keepMemory m) h
+
+theorem lift_add {b : Bool} {x y z : Val}
+    (h : binary b (.simdAdd (vectorTy b)) x y = .ok z) (m : MemoryState) :
+    let t := vectorTy b
+    execCoreCallOpWithMemOutcome m (.simdAdd t) [(t, x), (t, y)] t = .ok z m :=
+  congrArg (keepMemory m) h
+
+theorem lift_mul {b : Bool} {x y z : Val}
+    (h : binary b (.x86MulEpu32 (vectorTy b)) x y = .ok z) (m : MemoryState) :
+    let t := vectorTy b
+    execCoreCallOpWithMemOutcome m (.x86MulEpu32 t) [(t, x), (t, y)] t = .ok z m :=
+  congrArg (keepMemory m) h
+
+theorem lift_shuffle {b : Bool} {x z : Val} {imm : Nat}
+    (h : unary b .shuffle imm x = .ok z) (m : MemoryState) :
+    let t := vectorTy b
+    execCoreCallOpWithMemOutcome m (.x86ShuffleEpi32 t imm) [(t, x)] t = .ok z m :=
+  congrArg (keepMemory m) h
+
+theorem lift_shr {b : Bool} {x z : Val} {imm : Nat}
+    (h : unary b .right imm x = .ok z) (m : MemoryState) :
+    let t := vectorTy b
+    execCoreCallOpWithMemOutcome m (.x86SrliEpi64 t imm) [(t, x)] t = .ok z m :=
+  congrArg (keepMemory m) h
+
+theorem lift_shl {b : Bool} {x z : Val} {imm : Nat}
+    (h : unary b .left imm x = .ok z) (m : MemoryState) :
+    let t := vectorTy b
+    execCoreCallOpWithMemOutcome m (.x86SlliEpi64 t imm) [(t, x)] t = .ok z m :=
+  congrArg (keepMemory m) h
+
+theorem lift_prime {b : Bool} {z : Val}
+    (h : prime b = .ok z) (m : MemoryState) :
+    let t := vectorTy b
+    execCoreCallOpWithMemOutcome m (.x86Set1Epi32 t)
+      [(.int .i32 true, .scalar (Anneal.Core.bvToScalar .i32 true (BitVec.ofNat 32 0x9E3779B1)))]
+      t = .ok z m :=
+  congrArg (keepMemory m) h
+
+-- Each core call writes its own intermediate result into a MIR local.
+-- Expose the result and its vector shape so those writes can be checked
+-- without evaluating arithmetic on symbolic lanes.
+theorem accumulate_ops {b : Bool} {a x k r : Val}
+    (ha : X86.Vector b a) (hx : X86.Vector b x) (hk : X86.Vector b k)
+    (hr : X86.accumulate b a x k = .ok r) :
+    ∃ z lo product shuffled sum,
+      X86.Vector b z ∧ X86.Vector b lo ∧ X86.Vector b product ∧
+      X86.Vector b shuffled ∧ X86.Vector b sum ∧
+      binary b (.simdXor (vectorTy b)) x k = .ok z ∧
+      unary b .shuffle 49 z = .ok lo ∧
+      binary b (.x86MulEpu32 (vectorTy b)) z lo = .ok product ∧
+      unary b .shuffle 78 x = .ok shuffled ∧
+      binary b (.simdAdd (vectorTy b)) a shuffled = .ok sum ∧
+      binary b (.simdAdd (vectorTy b)) sum product = .ok r := by
+  obtain ⟨z, ez, hz⟩ := X86.xor hx hk
+  obtain ⟨lo, el, hl⟩ := immediate .shuffle 49 rfl hz
+  obtain ⟨product, ep, hp⟩ := mul hz hl
+  obtain ⟨shuffled, es, hs⟩ := immediate .shuffle 78 rfl hx
+  obtain ⟨sum, eu, hu⟩ := add ha hs
+  refine ⟨z, lo, product, shuffled, sum, hz, hl, hp, hs, hu, ez, el, ep, es, eu, ?_⟩
+  simpa only [X86.accumulate, ez, el, ep, es, eu, Except.bind] using hr
+
+theorem scramble_ops {b : Bool} {a k r : Val}
+    (ha : X86.Vector b a) (hk : X86.Vector b k) (hr : X86.scramble b a k = .ok r) :
+    ∃ p shifted x y hi low high top,
+      X86.Vector b p ∧ X86.Vector b shifted ∧ X86.Vector b x ∧ X86.Vector b y ∧
+      X86.Vector b hi ∧ X86.Vector b low ∧ X86.Vector b high ∧ X86.Vector b top ∧
+      prime b = .ok p ∧
+      unary b .right 47 a = .ok shifted ∧
+      binary b (.simdXor (vectorTy b)) a shifted = .ok x ∧
+      binary b (.simdXor (vectorTy b)) x k = .ok y ∧
+      unary b .shuffle 49 y = .ok hi ∧
+      binary b (.x86MulEpu32 (vectorTy b)) y p = .ok low ∧
+      binary b (.x86MulEpu32 (vectorTy b)) hi p = .ok high ∧
+      unary b .left 32 high = .ok top ∧
+      binary b (.simdAdd (vectorTy b)) low top = .ok r := by
+  obtain ⟨p, ep, hp⟩ := prime_ok b
+  obtain ⟨shifted, es, hs⟩ := immediate .right 47 rfl ha
+  obtain ⟨x, ex, hx⟩ := X86.xor ha hs
+  obtain ⟨y, ey, hy⟩ := X86.xor hx hk
+  obtain ⟨hi, ei, hi'⟩ := immediate .shuffle 49 rfl hy
+  obtain ⟨low, el, hl⟩ := mul hy hp
+  obtain ⟨high, eh, hh⟩ := mul hi' hp
+  obtain ⟨top, et, ht⟩ := immediate .left 32 rfl hh
+  refine ⟨p, shifted, x, y, hi, low, high, top, hp, hs, hx, hy, hi', hl, hh, ht,
+    ep, es, ex, ey, ei, el, eh, et, ?_⟩
+  simpa only [X86.scramble, ep, es, ex, ey, ei, el, eh, et, Except.bind] using hr
+
+-- Each step uses the actual operands and destination of the captured
+-- instruction. Supply proofs for the checks that depend on the values.
+macro "wide_ref " h:term:max : tactic => `(tactic| (
+  refine RunsToV2.step (evalStepV2_assign_local rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl $h) rfl) ?_ ))
+
+macro "wide_copy " h:term:max : tactic => `(tactic| (
+  refine RunsToV2.step (evalStepV2_assign_local rfl rfl rfl rfl
+    (evalRvalueV2_use_copy_ok rfl rfl rfl)
+    (writePlaceDestV2_immediate_ok (checkVector $h) rfl rfl)) ?_ ))
+
+macro "wide_op " h:term:max valid:term:max : tactic => `(tactic| (
+  refine RunsToV2.step (evalStepV2_coreCall_ok rfl rfl rfl rfl rfl rfl rfl rfl
+    ($h _) (writePlaceV2_immediate_ok (checkVector $valid) rfl rfl)) ?_ ))
+
+end
+end StripeProof

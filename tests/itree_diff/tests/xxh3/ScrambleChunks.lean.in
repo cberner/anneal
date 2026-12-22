@@ -1,0 +1,111 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScrambleBase
+import WideMemory
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned Anneal.InitLemmas
+
+namespace StripeProof.Scramble
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 600000
+
+theorem initial (a k : Stripe) : entryMemoryWithCaller (twin a k) = start a k := rfl
+
+-- Both [u64; 4] and [u8; 32] chunks occupy exactly 32 initialized bytes.
+-- Decode each array independently of the values of those bytes.
+private theorem validate (w : IntWidth) (len : Nat) (s : Stripe)
+    (size : 32 = len * (intLayout w).size) (off n : Nat)
+    (bounds : off + n * 32 ≤ 64) :
+    validateSliceElemsV2 (.array (.int w false) len) (bytes s) 32 off n = .ok () := by
+  induction n generalizing off with
+  | zero => rfl
+  | succ n ih =>
+    rw [Nat.succ_mul] at bounds
+    have step : off + 32 + n * 32 ≤ 64 := by
+      rw [Nat.add_assoc, Nat.add_comm 32]
+      exact bounds
+    have avail : 32 ≤ 64 - off :=
+      Nat.le_sub_of_add_le' (Nat.le_trans (Nat.le_add_right _ _) step)
+    have width : (pack (words s)).length = 64 := by
+      have h := bytes_length s
+      unfold bytes plain at h
+      rwa [List.length_map] at h
+    obtain ⟨v, _, hv⟩ := decode_array w len (((pack (words s)).drop off).take 32)
+      (by rw [List.length_take, List.length_drop, width, Nat.min_eq_left avail, size])
+    have read : decodeValV2 profileV2TargetEndian (.array (.int w false) len)
+        (((bytes s).drop off).take 32) = .ok (some (.array v)) := by
+      unfold bytes plain
+      rw [← List.map_drop, ← List.map_take]
+      exact hv
+    dsimp only [validateSliceElemsV2]
+    rw [read]
+    exact ih (off + 32) step
+
+def Suffixes (m : MemoryState) (off n : UInt64) : Prop :=
+  refValidInMem m .mut (.slice acc) (view 1 off n) = .ok () ∧
+  refValidInMem m .shared (.slice key) (view 2 off n) = .ok ()
+
+theorem refChunks {m : MemoryState} {mu : Mutability} {w : IntWidth}
+    {id n : Nat} {off count : UInt64} {s : Stripe}
+    (size : 32 = n * (intLayout w).size)
+    (bounds : off.toNat + count.toNat * 32 ≤ 64)
+    (raw : sliceRefRawCheck m (Mutability.beq mu .mut) 32 (intLayout w).alignLog2
+        (addr id off) count = .ok (some (buffer id s))) :
+    refValidInMem m mu (.slice (.array (.int w false) n)) (view id off count) =
+      .ok () := by
+  have good := validate w n s size off.toNat count.toNat bounds
+  dsimp only [view, refValidInMem]
+  rw [show layoutOfTyV2 (.array (.int w false) n) =
+    some ⟨32, (intLayout w).alignLog2⟩ from by rw [size]; rfl]
+  dsimp only
+  have inh : isInhabitedV2Ty (.array (.int w false) n) = true := by
+    dsimp only [isInhabitedV2Ty]
+    exact Bool.or_true _
+  rw [raw, inh, Bool.not_true, Bool.and_false]
+  dsimp only [buffer]
+  rw [good]
+  cases Nat.beq count.toNat 0 <;> rfl
+
+theorem suffixes0 (a k : Stripe) (rest : List Allocation) :
+    Suffixes (buffers a k rest) 0 2 := by
+  exact ⟨refChunks (s := a) rfl (by decide) rfl,
+         refChunks (s := k) rfl (by decide) rfl⟩
+
+theorem suffixes32 (a k : Stripe) (rest : List Allocation) :
+    Suffixes (buffers a k rest) 32 1 := by
+  exact ⟨refChunks (s := a) rfl (by decide) rfl,
+         refChunks (s := k) rfl (by decide) rfl⟩
+
+theorem suffixes64 (a k : Stripe) (rest : List Allocation) :
+    Suffixes (buffers a k rest) 64 0 := ⟨rfl, rfl⟩
+
+-- Borrow the iterator local. Its first borrow promotes it to stack
+-- memory. Subsequent borrows retain that indirect storage.
+theorem borrow (id : Nat) {tys : List MirTy} {l l' : List LocalSlot} {m m' : MemoryState}
+    {vts : List VTableDesc} {ty : MirTy} {lid : LocalId}
+    (ref : refValidInMem m' .mut ty (.ptr ⟨some id, 0, .isize⟩) = .ok ())
+    (promote : promoteLocalToMemory tys l m lid = .ok (ty, ⟨id, 0⟩, l', m') := by rfl)
+    (eq : MirTy.beq (.ref .mut ty) (.ref .mut ty) = true := by rfl) :
+    evalRvalueV2 tys l m (.ref .mut ty) (.ref .mut ⟨lid, []⟩) vts =
+      .ok (.ptr ⟨some id, 0, .isize⟩, l', m') := by
+  change evalRefRvalueV2 tys l m (.ref .mut ty) .mut ⟨lid, []⟩ vts = _
+  unfold evalRefRvalueV2
+  dsimp only
+  rw [promote]
+  dsimp only
+  rw [eq, ite_bool_false (rfl : (!true) = false)]
+  exact (show (match refValidInMem m' .mut ty (.ptr ⟨some id, 0, .isize⟩) with
+    | .error k => Except.error k
+    | .ok () => Except.ok (Val.ptr ⟨some id, 0, .isize⟩, l', m')) = _ by rw [ref])
+
+end
+end StripeProof.Scramble

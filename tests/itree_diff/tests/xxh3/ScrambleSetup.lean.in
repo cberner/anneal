@@ -1,0 +1,76 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScrambleChunks
+import WideEntry
+import Anneal.LoopInvV2.Slice
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned Anneal.InitLemmas Anneal.LoopInvV2.Slice
+
+namespace StripeProof.Scramble
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 1800000
+
+theorem retag {ty : MirTy} {tys : List MirTy} {v : Val} {vts : List VTableDesc}
+    {m : MemoryState} {op : Operand} {l l' : List LocalSlot}
+    (h : refsValidInMem m ty v = true)
+    (rd : evalOperandToSlotV2 tys l m op = .ok (ty, some v, l', m))
+    (noDyn : tyHasDynV2 ty = false := by rfl) :
+    evalRvalueV2 tys l m ty (.useRetag op) vts = .ok (v, l', m) := by
+  dsimp only [evalRvalueV2]
+  rw [rd]
+  dsimp only
+  rw [mirTy_beq_refl, noDyn, h]
+  rfl
+
+theorem init (v w : Bool) (a k : Stripe) :
+    initStateV2 (p v w) (scrambleQuery a k) =
+      .ok (st (twin a k) (start a k) 0 0 initSlots) := by
+  obtain ⟨hcm, hargs, hval, hdisj, _⟩ :=
+    valid_scramble (body := Captured.body_16) a k rfl
+  rw [← initial, ← initLocals]
+  exact initStateV2_ok_of (q := scrambleQuery a k) (body := Captured.body_16)
+    rfl rfl hcm rfl rfl rfl rfl rfl rfl rfl rfl hargs hval hdisj
+
+abbrev beforeIter :=
+  prologue ++ [reg (view 1 0 2), d, d, d, reg (view 2 0 2), d, d, d, u, u, u, u, d, d] ++ tail
+
+/-- Make two equal-length slices of 32-byte chunks from the entry arrays. -/
+theorem setupSlices (v w : Bool) (cm : CallerMemory) (a k : Stripe) :
+    RunsToV2 (p v w) (st cm (start a k) 2 6 ready)
+      (st cm (start a k) 4 9 beforeIter) := by
+  have ha := ref_acc (m := start a k) (s := a) rfl
+  have hk := ref_bytes (id := 2) (m := start a k) (s := k) rfl
+  have hc := suffixes0 a k []
+  obtain ⟨_, _, _, _, _, _, _, _, ha'⟩ :=
+    array_span (n := 8) (a := 6) rfl rfl rfl ha
+  obtain ⟨_, _, _, _, _, _, _, _, hk'⟩ :=
+    array_span (n := 8) (a := 6) rfl rfl rfl hk
+  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl ha) rfl) ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+    (unsize rfl ha ha' rfl) rfl) ?_
+  iterate 5 refine .step rfl ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+    (retag (refsValidInMem_of_refValid hc.1) rfl) rfl) ?_
+  iterate 4 refine .step rfl ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl hk) rfl) ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+    (unsize rfl hk hk' rfl) rfl) ?_
+  iterate 5 refine .step rfl ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+    (retag (refsValidInMem_of_refValid hc.2) rfl) rfl) ?_
+  iterate 5 refine .step rfl ?_
+  exact .refl _
+
+end
+end StripeProof.Scramble

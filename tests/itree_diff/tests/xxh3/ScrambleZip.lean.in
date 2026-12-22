@@ -1,0 +1,84 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScrambleSetup
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned Anneal.InitLemmas Anneal.LoopInvV2.Slice
+
+namespace StripeProof.Scramble
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 1400000
+
+abbrev iter := Captured.ty_8
+abbrev left := Val.tuple [view 1 0 2]
+
+theorem Suffixes.refs {m : MemoryState} {off n : UInt64} (h : Suffixes m off n) :
+    refsValidInMem m z (pair off n) = true :=
+  (bool_and_iff _ _).mpr ⟨refsValidInMem_of_refValid h.1,
+    (bool_and_iff _ _).mpr ⟨refsValidInMem_of_refValid h.2, rfl⟩⟩
+
+theorem setupIter {m : MemoryState} (h : Suffixes m 0 2) :
+    execCoreCallOpWithMemOutcome m .sliceIter
+      [(.ref .mut (.slice acc), view 1 0 2)] iter = .ok left m := by
+  have ok : tryPayloadValidV2 m iter left = true :=
+    (bool_and_iff _ _).mpr ⟨(bool_and_iff _ _).mpr ⟨refsValidInMem_of_refValid h.1, rfl⟩, rfl⟩
+  change (if !checkValV2 left iter || !tryPayloadValidV2 m iter left
+    then CoreCallOutcome.fault .undefined else .ok left m) = _
+  rw [ok]
+  rfl
+
+theorem setupZip {m : MemoryState} (h : Suffixes m 0 2) :
+    execCoreCallOpWithMemOutcome m .sliceZip
+      [(iter, left), (.ref .shared (.slice key), view 2 0 2)] z = .ok (pair 0 2) m := by
+  have ok : tryPayloadValidV2 m z (pair 0 2) = true :=
+    (bool_and_iff _ _).mpr ⟨h.refs, rfl⟩
+  change (if !checkValV2 (pair 0 2) z || !tryPayloadValidV2 m z (pair 0 2)
+    then CoreCallOutcome.fault .undefined else .ok (pair 0 2) m) = _
+  rw [ok]
+  rfl
+
+theorem intoZip {m : MemoryState} (h : Suffixes m 0 2) :
+    execCoreCallOpWithMemOutcome m .sliceIntoIter
+      [(z, pair 0 2)] z = .ok (pair 0 2) m := by
+  have ok : tryPayloadValidV2 m z (pair 0 2) = true :=
+    (bool_and_iff _ _).mpr ⟨h.refs, rfl⟩
+  change (if !tryPayloadValidV2 m z (pair 0 2)
+    then CoreCallOutcome.fault .undefined else .ok (pair 0 2) m) = _
+  rw [ok]
+  rfl
+
+abbrev freshLocals :=
+  chunkLocals ++ [reg (pair 0 2)] ++ tail
+
+/-- Construct the mutable chunks iterator and zip it with the key chunks. -/
+theorem prepare (v w : Bool) (cm : CallerMemory) (a k : Stripe) :
+    RunsToV2 (p v w) (st cm (start a k) 4 9 beforeIter)
+      (st cm (start a k) 8 0 freshLocals) := by
+  have hc := suffixes0 a k []
+  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl hc.1) rfl) ?_
+  refine .step (evalStepV2_coreCall_ok (body := Captured.body_16)
+    rfl rfl rfl rfl rfl rfl rfl rfl (setupIter hc) rfl) ?_
+  iterate 2 refine .step rfl ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+    (retag (refsValidInMem_of_refValid hc.2) rfl) rfl) ?_
+  refine .step (evalStepV2_coreCall_ok (body := Captured.body_16)
+    rfl rfl rfl rfl rfl rfl rfl rfl (setupZip hc) rfl) ?_
+  iterate 2 refine .step rfl ?_
+  refine .step (evalStepV2_coreCall_ok (body := Captured.body_16)
+    rfl rfl rfl rfl rfl rfl rfl rfl (intoZip hc) rfl) ?_
+  iterate 3 refine .step rfl ?_
+  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+    (retag hc.refs rfl) rfl) ?_
+  exact .step rfl (.refl _)
+
+end
+end StripeProof.Scramble

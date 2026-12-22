@@ -1,0 +1,58 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScrambleBase
+import StripeCall
+import WideOps
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned
+
+namespace StripeProof.Acc
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+open Anneal.Simd StripeProof.Scramble
+
+abbrev Lanes := List (BitVec 64)
+abbrev low (s : Stripe) := [s.w0, s.w1, s.w2, s.w3]
+abbrev high (s : Stripe) := [s.w4, s.w5, s.w6, s.w7]
+
+/-- One initialized 32-byte span for one trip through the zip. -/
+structure Window (s : Stripe) (off : UInt64) (xs : Lanes) : Prop where
+  length : xs.length = 4
+  bounds : Nat.ble (off.toNat + 32) (bytes s).length = true
+  aligned : isAligned (buffer 1 s) off.toNat 3 = true
+  read : ((bytes s).drop off.toNat).take 32 = plain (pack xs)
+
+theorem firstWindow (s : Stripe) : Window s 0 (low s) := ⟨rfl, rfl, rfl, rfl⟩
+theorem secondWindow (s : Stripe) : Window s 32 (high s) := ⟨rfl, rfl, rfl, rfl⟩
+
+theorem Window.vec {s : Stripe} {off : UInt64} {xs : Lanes} (h : Window s off xs) :
+    X86.Vector false (vector xs) := ⟨xs, h.length, rfl⟩
+
+theorem Window.data {s : Stripe} {off : UInt64} {xs : Lanes} (h : Window s off xs)
+    {m : MemoryState} {id : Nat} (hs : findAllocation id m.allocations = some (buffer id s)) :
+    refValidInMem m .shared key (ptr id off) = .ok () :=
+  ref_array hs rfl h.bounds (isAligned_zero _ _) (by intro he; cases he) h.read
+
+theorem Window.accum {s : Stripe} {off : UInt64} {xs : Lanes} (h : Window s off xs)
+    {m : MemoryState} (hs : findAllocation 1 m.allocations = some (buffer 1 s)) :
+    refValidInMem m .mut acc (ptr 1 off) = .ok () :=
+  ref_array hs rfl h.bounds h.aligned (fun _ => rfl) h.read
+
+macro "load_window " h:term:max xs:term:max win:term:max : tactic =>
+  `(tactic| read_lanes 4 $h $xs ($win).length ($win).bounds ($win).read)
+
+macro "store_window " h:term:max xs:term:max len:term:max win:term:max : tactic =>
+  `(tactic| write_lanes 4 $h $xs $len ($win).bounds)
+
+end
+end StripeProof.Acc

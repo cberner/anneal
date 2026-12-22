@@ -1,0 +1,187 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import StripeInputs
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.InitLemmas
+open Anneal.MirWp.Unaligned
+
+namespace StripeProof
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+/-!
+Adapt the four-block transfer derivation in UnalignedTransfer to
+arbitrary live caller frames and stack memory. The call itself and the
+write to the caller's destination are checked in StripeCall.
+-/
+theorem unsize {locals : List MirTy} {l l' : List LocalSlot}
+    {m : MemoryState} {req : Mutability} {w : IntWidth} {k : Nat}
+    {p : PtrVal} {op : Operand} {vt : List VTableDesc}
+    (hLen : Nat.blt k (Nat.pow 2 64) = true)
+    (hArray : refValidInMem m req (.array (.int w false) k) (.ptr p) = .ok ())
+    (hSlice : refValidInMem m req (.slice (.int w false))
+      (.slicePtr p (UInt64.ofNat k)) = .ok ())
+    (hOp : evalOperandToSlotV2 locals l m op =
+      .ok (.ref req (.array (.int w false) k), some (.ptr p), l', m)) :
+    let slice := MirTy.ref req (.slice (.int w false))
+    evalRvalueV2 locals l m slice (.cast .unsize op slice) vt =
+      .ok (.slicePtr p (UInt64.ofNat k), l', m) := by
+  dsimp only [evalRvalueV2]
+  rw [mirTy_beq_refl, hOp]
+  dsimp only
+  rw [mirTy_beq_refl, hLen, hArray]
+  dsimp only
+  rw [hSlice]
+  cases req <;> rfl
+
+private theorem slice_ptr {m : MemoryState} {w : IntWidth} {p : PtrVal}
+    {req : Mutability} {len : UInt64} (hWidth : p.width = .isize)
+    (hSlice : refValidInMem m req (.slice (.int w false))
+      (.slicePtr p len) = .ok ()) :
+    let elem := MirTy.int w false
+    let op := match req with
+      | .shared => CoreCallOp.sliceAsPtr elem
+      | .mut => CoreCallOp.sliceAsMutPtr elem
+    execCoreCallOpWithMemOutcome m op
+      [(.ref req (.slice elem), .slicePtr p len)] (.rawPtr req elem) =
+      .ok (.ptr p) m := by
+  cases req <;>
+    dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
+      execCoreCallWithMemOutcome, execCoreCallOp] <;>
+    rw [mirTy_beq_refl, mirTy_beq_refl, hWidth, hSlice] <;> rfl
+
+private theorem move_arg {locals : List MirTy} {l l' l'' : List LocalSlot}
+    {m : MemoryState} {op : Operand} {ty : MirTy} {x : Val}
+    {args : List Operand} {typed : List (MirTy × Val)}
+    (hOp : evalOperandToSlotV2 locals l m op = .ok (ty, some x, l', m))
+    (hArgs : evalArgOperandsV2 locals l' m args = .ok (typed, l'', m)) :
+    evalArgOperandsV2 locals l m (op :: args) =
+      .ok ((ty, x) :: typed, l'', m) := by
+  unfold evalArgOperandsV2
+  rw [hOp]
+  dsimp only
+  rw [hArgs]
+
+private theorem raw_local {n a : Nat} (req : Mutability)
+    (h : simdAdmitted (.int .i64 true) n a = true) :
+    isSupportedV2LocalTy (.rawPtr req (.simd (.int .i64 true) n a)) =
+      true := by
+  change (simdAdmitted (.int .i64 true) n a ||
+    simdAdmitted (.int .i64 true) n a) = true
+  rw [h]
+  rfl
+
+abbrev reg (v : Val) := LocalSlot.immediate (some v)
+
+abbrev addr (aid : Nat) (off : UInt64) := PtrVal.mk (some aid) off .isize
+
+/-- Execute a captured load inside any stack, preserving the iterator allocation. -/
+theorem load_steps {p : Program} {cm : CallerMemory} {m : MemoryState}
+    {id : DefId} {dst : Place} {t : BasicBlockId} {cs : List FrameState}
+    {name : String} {feature : X86Requirement} {w : IntWidth}
+    {k n a aid : Nat} {off : UInt64} {xs : List (BitVec 64)}
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (transfer name feature .shared w k (.simd (.int .i64 true) n a)))
+    (h : simdAdmitted (.int .i64 true) n a = true)
+    (hLen : Nat.blt k (Nat.pow 2 64) = true)
+    (hSize : k * (intLayout w).size = n * 8)
+    (hRef : refValidInMem m .shared (.array (.int w false) k)
+      (.ptr (addr aid off)) = .ok ())
+    (hXs : xs.length = n)
+    (hCall :
+      let ty := MirTy.simd (.int .i64 true) n a
+      execCoreCallOpWithMemOutcome m (.ptrReadUnaligned .shared ty)
+        [(.rawPtr .shared ty, .ptr (addr aid off))] ty = .ok (vector xs) m) :
+    RunsToV2 p
+      (stackStateV2 (callFrameV2 id 0 0
+        [.immediate none, reg (.ptr (addr aid off)), .dead, .dead, .dead, .dead]
+        (some dst) (some t) :: cs) cm m)
+      (stackStateV2 (callFrameV2 id 3 1
+        [reg (vector xs), reg (.ptr (addr aid off)), .dead, .dead, .dead, .dead]
+        (some dst) (some t) :: cs) cm m) := by
+  obtain ⟨_, _, _, _, _, _, _, _, hSlice⟩ := array_span h hLen hSize hRef
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_assign_local_callers hBody rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl hRef) rfl) ?_
+  refine .step (evalStepV2_assign_local_callers hBody rfl rfl rfl
+    (unsize hLen hRef hSlice rfl) rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+    rfl (slice_ptr rfl hSlice) rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+    (move_arg (evalOperandToSlotV2_move_local_immediate_none
+      rfl rfl (raw_local .shared h) rfl) rfl)
+    hCall (writePlaceV2_immediate_ok (valid_vector h hXs) rfl rfl)) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  exact .refl _
+
+/-- Execute the store helper and resume at its return terminator. -/
+theorem store_steps {p : Program} {cm : CallerMemory} {m m' : MemoryState}
+    {id : DefId} {dst : Place} {t : BasicBlockId} {cs : List FrameState}
+    {name : String} {feature : X86Requirement} {aid : Nat}
+    {off : UInt64} {xs : List (BitVec 64)} {n a : Nat}
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (transfer name feature .mut .i64 n (.simd (.int .i64 true) n a)))
+    (h : simdAdmitted (.int .i64 true) n a = true)
+    (hLen : Nat.blt n (Nat.pow 2 64) = true)
+    (hRef : refValidInMem m .mut (.array (.int .i64 false) n)
+      (.ptr (addr aid off)) = .ok ())
+    (hXs : xs.length = n)
+    (hCall :
+      let ty := MirTy.simd (.int .i64 true) n a
+      execCoreCallOpWithMemOutcome m (.ptrWriteUnaligned ty)
+        [(.rawPtr .mut ty, .ptr (addr aid off)), (ty, vector xs)]
+        .unit = .ok .unit m') :
+    RunsToV2 p
+      (stackStateV2 (callFrameV2 id 0 0
+        [reg .unit, reg (.ptr (addr aid off)), reg (vector xs), .dead,
+          .dead, .dead, .dead, .dead] (some dst) (some t) :: cs) cm m)
+      (stackStateV2 (callFrameV2 id 3 2
+        [reg .unit, reg (.ptr (addr aid off)), reg (vector xs), .dead,
+          .dead, .dead, .dead, .dead] (some dst) (some t) :: cs) cm m') := by
+  obtain ⟨_, _, _, _, _, _, _, _, hSlice⟩ := array_span h hLen rfl hRef
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_assign_local_callers hBody rfl rfl rfl
+    (evalRvalueV2_ref_deref_ok rfl rfl rfl hRef) rfl) ?_
+  refine .step (evalStepV2_assign_local_callers hBody rfl rfl rfl
+    (unsize hLen hRef hSlice rfl) rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+    rfl (slice_ptr rfl hSlice) rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_assign_local_callers hBody rfl rfl rfl
+    (evalRvalueV2_use_copy_ok rfl rfl h)
+    (writePlaceDestV2_immediate_ok (valid_vector h hXs) rfl rfl)) ?_
+  refine .step (evalStepV2_coreCall_ok hBody rfl rfl rfl rfl rfl rfl
+    (move_arg (evalOperandToSlotV2_move_local_immediate_none
+      rfl rfl (raw_local .mut h) rfl)
+      (move_arg (evalOperandToSlotV2_move_local_immediate_none
+        rfl rfl h rfl) rfl)) hCall rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  refine .step (evalStepV2_stmt_callers hBody rfl rfl rfl) ?_
+  exact .refl _
+
+end
+end StripeProof

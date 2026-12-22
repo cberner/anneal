@@ -1,0 +1,135 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import StripeTransfer
+import WideMemory
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirWp.Unaligned
+
+namespace StripeProof
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 2000000
+
+abbrev simdAlign (n : Nat) := if n == 4 then 5 else 6
+
+theorem packed_load {n a : Nat} {m : MemoryState} {aid : Nat}
+    {off : UInt64} {alloc : Allocation} {xs : List (BitVec 64)}
+    (h : simdAdmitted (.int .i64 true) n a = true)
+    (hXs : xs.length = n)
+    (hFind : findAllocation aid m.allocations = some alloc)
+    (hLive : alloc.live = true)
+    (hBounds : isInBounds alloc off.toNat (n * 8) = true)
+    (hBytes : (alloc.bytes.drop off.toNat).take (n * 8) = plain (pack xs)) :
+    let ty := MirTy.simd (.int .i64 true) n a
+    execCoreCallOpWithMemOutcome m (.ptrReadUnaligned .shared ty)
+      [(.rawPtr .shared ty, .ptr (addr aid off))] ty = .ok (vector xs) m := by
+  have hEq := unpack_pack xs
+  rw [hXs] at hEq
+  have hLoad := load (off := off) h hFind hLive hBounds hBytes
+  rw [hEq] at hLoad
+  exact hLoad
+
+theorem refs_head {m : MemoryState} {req : Mutability} {ty : MirTy} {v : Val}
+    {vs : List Val} {ts : List MirTy}
+    (h : refValidInMem m req ty v = .ok ())
+    (hs : refsValidInMemList m ts vs = true) :
+    refsValidInMemList m (.ref req ty :: ts) (v :: vs) = true := by
+  rw [refsValidInMemList, refsValidInMem_of_refValid h, hs]
+  rfl
+
+theorem args_pair {ty ty' : MirTy} {v v' : Val}
+    (h : checkValV2 v ty = true) (h' : checkValV2 v' ty' = true) :
+    checkArgsMatchV2 [v, v'] [ty, ty'] = true := by
+  rw [checkArgsMatchV2, checkArgsMatchV2, h, h']
+  rfl
+
+abbrev callee (id : DefId) : Body :=
+  (Captured.program.bodies[id]?).getD Captured.body_8
+
+theorem read_call {p : Program} {cm : CallerMemory} {m : MemoryState}
+    {id : DefId} {dst : Place} {t : BasicBlockId} {cs : List FrameState}
+    {w : IntWidth} {k aid : Nat} {off : UInt64} {alloc : Allocation}
+    (n : Nat) (xs : List (BitVec 64)) (hXs : xs.length = n)
+    (hRef : refValidInMem m .shared (.array (.int w false) k)
+      (.ptr (addr aid off)) = .ok ())
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (transfer (callee id).identity (callee id).targetFeature .shared w k
+        (.simd (.int .i64 true) n (simdAlign n))))
+    (h : simdAdmitted (.int .i64 true) n (simdAlign n) = true)
+    (hLen : Nat.blt k (Nat.pow 2 64) = true)
+    (hSize : k * (intLayout w).size = n * 8)
+    (hFind : findAllocation aid m.allocations = some alloc)
+    (hLive : alloc.live = true)
+    (hBounds : isInBounds alloc off.toNat (n * 8) = true)
+    (hBytes : (alloc.bytes.drop off.toNat).take (n * 8) = plain (pack xs)) :
+    RunsToV2 p
+      (stackStateV2 (callFrameV2 id 0 0
+        [.immediate none, reg (.ptr (addr aid off)), .dead, .dead, .dead, .dead]
+        (some dst) (some t) :: cs) cm m)
+      (stackStateV2 (callFrameV2 id 3 1
+        [reg (vector xs), reg (.ptr (addr aid off)), .dead, .dead, .dead, .dead]
+        (some dst) (some t) :: cs) cm m) :=
+  load_steps hBody h hLen hSize hRef hXs
+    (packed_load h hXs hFind hLive hBounds hBytes)
+
+theorem write_call {p : Program} {cm : CallerMemory} {m : MemoryState}
+    {id : DefId} {dst : Place} {t : BasicBlockId} {cs : List FrameState}
+    {aid : Nat} {off : UInt64} {alloc : Allocation}
+    (n : Nat) (xs : List (BitVec 64)) (hXs : xs.length = n)
+    (hRef : refValidInMem m .mut (.array (.int .i64 false) n)
+      (.ptr (addr aid off)) = .ok ())
+    (hBody : Trusted.MirSemantics.getElem? p.bodies id = some
+      (transfer (callee id).identity (callee id).targetFeature .mut .i64 n
+        (.simd (.int .i64 true) n (simdAlign n))))
+    (h : simdAdmitted (.int .i64 true) n (simdAlign n) = true)
+    (hLen : Nat.blt n (Nat.pow 2 64) = true)
+    (hFind : findAllocation aid m.allocations = some alloc)
+    (hLive : alloc.live = true)
+    (hMut : alloc.mutability = .mut)
+    (hBounds : isInBounds alloc off.toNat (n * 8) = true) :
+    RunsToV2 p
+      (stackStateV2 (callFrameV2 id 0 0
+        [reg .unit, reg (.ptr (addr aid off)), reg (vector xs), .dead,
+          .dead, .dead, .dead, .dead] (some dst) (some t) :: cs) cm m)
+      (stackStateV2 (callFrameV2 id 3 2
+        [reg .unit, reg (.ptr (addr aid off)), reg (vector xs), .dead,
+          .dead, .dead, .dead, .dead] (some dst) (some t) :: cs) cm
+          (written m alloc off.toNat xs)) :=
+  store_steps hBody h hLen hRef hXs (store h hXs hFind hLive hMut hBounds)
+
+/-- The call, the helper execution and the return all use the same stack. -/
+macro "read_lanes " n:num h:term:max xs:term:max len:term:max
+    bound:term:max contents:term:max : tactic => `(tactic| (
+  refine RunsToV2.step (evalStepV2_call_ok_imm rfl rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl rfl rfl rfl rfl (refs_head $h rfl) rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (read_call $n $xs $len $h rfl rfl rfl rfl
+    rfl rfl $bound $contents) ?_
+  refine RunsToV2.step (evalStepV2_return_call_ok rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    (writePlaceV2_immediate_ok (valid_vector rfl $len) rfl rfl)) ?_ ))
+
+macro "write_lanes " n:num h:term:max xs:term:max len:term:max
+    bound:term:max : tactic => `(tactic| (
+  refine RunsToV2.step (evalStepV2_call_ok_imm rfl rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl rfl rfl rfl (args_pair rfl (valid_vector rfl $len))
+    (refs_head $h rfl) rfl rfl rfl rfl rfl) ?_
+  refine runsToV2_trans (write_call $n $xs $len $h rfl rfl rfl rfl rfl rfl $bound) ?_
+  refine RunsToV2.step (evalStepV2_return_call_ok rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) ?_ ))
+
+-- The wide instructions transfer the entire 64-byte array.
+macro "load_simd " n:num h:term:max xs:term:max : tactic =>
+  `(tactic| read_lanes $n $h $xs rfl rfl rfl)
+
+macro "store_simd " n:num h:term:max xs:term:max : tactic =>
+  `(tactic| write_lanes $n $h $xs rfl rfl)
+
+end
+end StripeProof

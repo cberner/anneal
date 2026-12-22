@@ -1,0 +1,72 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import ScrambleBody
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.XXH3
+open Anneal.MirWp.Unaligned Anneal.Simd
+open StripeProof.Acc (low high firstWindow secondWindow)
+
+namespace StripeProof.Scramble
+noncomputable section
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 1800000
+
+private theorem lower (a k : Stripe) :
+    X86.scramble false (vector (low a)) (vector (low k)) =
+      .ok (vector (low (scrambleStripe a k))) := by
+  change X86.scramble false (AVX2.lo a) (AVX2.lo k) =
+    .ok (AVX2.lo (scrambleStripe a k))
+  unfold AVX2.lo
+  rw [X86.scramble4]
+  simp only [Register.scramble_eq]
+  rfl
+
+private theorem upper (a k : Stripe) :
+    X86.scramble false (vector (high a)) (vector (high k)) =
+      .ok (vector (high (scrambleStripe a k))) := by
+  change X86.scramble false (AVX2.hi a) (AVX2.hi k) =
+    .ok (AVX2.hi (scrambleStripe a k))
+  unfold AVX2.hi
+  rw [X86.scramble4]
+  simp only [Register.scramble_eq]
+  rfl
+
+-- Keep the result symbolic while checking the two memory updates. The
+-- register equalities determine its low and high lanes independently.
+private theorem run (v w : Bool) (a k out : Stripe)
+    (lo : X86.scramble false (vector (low a)) (vector (low k)) = .ok (vector (low out)))
+    (hi : X86.scramble false (vector (high a)) (vector (high k)) = .ok (vector (high out))) :
+    RunsV2 (p v w) (fun t => t = .returned ⟨.unit, twin out k⟩)
+      (st (twin a k) (start a k) 0 0 initSlots) := by
+  let cm := twin a k
+  let mid := halfway a out
+  refine runsToV2_runsV2 (setupPrime v w cm (start a k)) ?_
+  refine runsToV2_runsV2 (setupSlices v w cm a k) ?_
+  refine runsToV2_runsV2 (prepare v w cm a k) ?_
+  refine runsToV2_runsV2 (promote v w cm a k) ?_
+  refine runsToV2_runsV2 (next0 v w cm a k) ?_
+  refine runsToV2_runsV2 (body v w cm a k 0 32 1 (low a) (low k) (low out)
+    (firstWindow a) (firstWindow k) rfl lo) ?_
+  refine runsToV2_runsV2 (reborrow v w cm mid k 32 1 (ready32 mid k)) ?_
+  refine runsToV2_runsV2 (next32 v w cm mid k) ?_
+  refine runsToV2_runsV2 (body v w cm mid k 32 64 0 (high a) (high k) (high out)
+    (secondWindow mid) (secondWindow k) rfl hi) ?_
+  refine runsToV2_runsV2 (reborrow v w cm out k 64 0 (ready64 out k)) ?_
+  exact exit v w a out k
+
+/-- The captured AVX2 scramble finishes both iterations, returns unit,
+writes all eight scrambled lanes and preserves the secret bytes. -/
+theorem all (avx2 avx512f : Bool) (a k : Stripe) :
+    ReturnsExactlyV2 (prog 16 avx2 avx512f) (scrambleQuery a k) (scrambled a k) :=
+  fromRun (init avx2 avx512f a k)
+    (run avx2 avx512f a k (scrambleStripe a k) (lower a k) (upper a k))
+
+end
+end StripeProof.Scramble

@@ -84,7 +84,14 @@ fn pv(alloc_id: Option<u64>, offset_bytes: u64) -> Val {
 }
 fn b1(id: &str, args: usize, tys: &[Ty], stmts: Vec<Statement>) -> Body {
     let blocks = vec![Block { statements: stmts, terminator: Terminator::Ret, cleanup: false }];
-    Body { arg_count: args, is_unsafe: false, local_tys: tys.to_vec(), blocks, identity: id.into() }
+    Body {
+        arg_count: args,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys: tys.to_vec(),
+        blocks,
+        identity: id.into(),
+    }
 }
 fn prog(version: u32, bodies: Vec<Body>) -> Program {
     Program {
@@ -156,7 +163,14 @@ fn term_body(id: &str, term: Terminator) -> Body {
         Block { statements: vec![], terminator: term, cleanup: false },
         Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
     ];
-    Body { arg_count: 0, is_unsafe: false, local_tys: vec![T_U32], blocks: b, identity: id.into() }
+    Body {
+        arg_count: 0,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys: vec![T_U32],
+        blocks: b,
+        identity: id.into(),
+    }
 }
 fn assert_ret_sc(tr: &StepTrace, want: Val, sc: usize) {
     assert!(

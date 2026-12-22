@@ -64,6 +64,7 @@ fn body_with_rv(local_tys: Vec<Ty>, value: Rvalue) -> Body {
     Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys,
         blocks: vec![block],
         identity: "entry".into(),
@@ -96,6 +97,7 @@ fn seed_u8_dummy() -> Body {
     Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U8_TY, U8_TY],
         blocks: vec![block],
         identity: "entry".into(),

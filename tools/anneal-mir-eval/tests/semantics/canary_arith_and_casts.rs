@@ -60,6 +60,7 @@ pub(super) fn canary_arithmetic_overflow_div_rem_and_shift_ub() {
     let div_zero = single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U32_TY, U32_TY],
         blocks: vec![Block {
             statements: vec![Statement::Assign {
@@ -134,6 +135,7 @@ pub(super) fn canary_unop_casts_cmp_and_chars() {
     let cast_prog = single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U32_TY, I8_TY],
         blocks: vec![Block {
             statements: vec![Statement::Assign {
@@ -156,6 +158,7 @@ pub(super) fn canary_unop_casts_cmp_and_chars() {
     let u8_to_char = single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Char, U8_TY],
         blocks: vec![Block {
             statements: vec![Statement::Assign {
@@ -177,6 +180,7 @@ pub(super) fn canary_unop_casts_cmp_and_chars() {
     let u16_to_char = single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Char, U16_TY],
         blocks: vec![Block {
             statements: vec![Statement::Assign {
@@ -199,6 +203,7 @@ pub(super) fn canary_unop_casts_cmp_and_chars() {
     let cmp_prog = single_unit_program(vec![Body {
         arg_count: 2,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![I8_TY, U32_TY, U32_TY, Ty::Ordering],
         blocks: vec![Block {
             statements: vec![
@@ -230,6 +235,7 @@ pub(super) fn canary_unop_casts_cmp_and_chars() {
     let invalid_char_const = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Char],
         blocks: vec![Block {
             statements: vec![Statement::Assign {

@@ -49,7 +49,14 @@ fn abort_prog(bodies: Vec<Body>) -> Program {
 }
 
 fn mk_body(id: &str, arg_count: usize, local_tys: Vec<Ty>, blocks: Vec<Block>) -> Body {
-    Body { arg_count, is_unsafe: false, local_tys, blocks, identity: id.to_owned() }
+    Body {
+        arg_count,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys,
+        blocks,
+        identity: id.to_owned(),
+    }
 }
 
 fn blk(statements: Vec<Statement>, terminator: Terminator) -> Block {

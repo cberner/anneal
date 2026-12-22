@@ -77,6 +77,7 @@ fn id_body(identity: &str, ty: Ty) -> Body {
     Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![ty.clone(), ty],
         blocks: vec![Block {
             statements: vec![Statement::Assign {
@@ -169,6 +170,7 @@ fn panic_reproducer_terminator_gate_and_overflow_expected_messages() {
         let body = Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![Ty::Unit, U32_TY],
             blocks: vec![
                 Block {
@@ -243,6 +245,7 @@ fn cli_list_eval_typed_prefixes_option_val_and_ambiguous_body_edges() {
         Body {
             arg_count: 0,
             is_unsafe: false,
+            target_feature: None,
             local_tys: vec![Ty::Option { elem: Box::new(U8_TY) }],
             blocks: vec![Block {
                 statements: vec![Statement::Assign {
@@ -314,6 +317,7 @@ fn cli_probe_invalid_cases_extra_pos_and_find_panic_unsupported_exit_3() {
     let prog = v2_prog(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit, arr_ty],
         blocks: vec![Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false }],
         identity: "rust-path-v1::demo::arr_param".into(),

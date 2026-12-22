@@ -85,7 +85,14 @@ fn v2_prog(body: Body) -> Program {
 fn body1(id: &str, arg: Ty, extra: Vec<Ty>, blocks: Vec<Block>) -> Body {
     let mut local_tys = vec![Ty::Unit, arg];
     local_tys.extend(extra);
-    Body { arg_count: 1, is_unsafe: false, local_tys, blocks, identity: id.into() }
+    Body {
+        arg_count: 1,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys,
+        blocks,
+        identity: id.into(),
+    }
 }
 fn alloc(alloc_id: u64, align_log2: u32, mutability: Mutability, bytes: &[u8]) -> Allocation {
     let bytes = bytes.iter().map(|&byte| AllocByte::Init { byte, prov: None }).collect();
@@ -281,6 +288,7 @@ fn format_reproducer_scalar_min_bytes_raw_ptr_mut_refs_ident_and_div_by_zero() {
         v2_prog(Body {
             arg_count: arg_tys.len(),
             is_unsafe,
+            target_feature: None,
             local_tys,
             blocks,
             identity: id.into(),
@@ -360,7 +368,14 @@ fn cli_find_panic_ub_and_incomplete_exit_codes() {
     }
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
     let run_fp = |id: &str, local_tys: Vec<Ty>, blocks: Vec<Block>| -> Option<i32> {
-        let body = Body { arg_count: 0, is_unsafe: false, local_tys, blocks, identity: id.into() };
+        let body = Body {
+            arg_count: 0,
+            is_unsafe: false,
+            target_feature: None,
+            local_tys,
+            blocks,
+            identity: id.into(),
+        };
         let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let p = std::env::temp_dir()
             .join(format!("anneal-mir-eval-fp-{}-{seq}.json", std::process::id()));

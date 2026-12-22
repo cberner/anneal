@@ -62,7 +62,14 @@ fn blk(statements: Vec<Statement>, terminator: Terminator) -> Block {
     Block { statements, terminator, cleanup: false }
 }
 fn body(arg_count: usize, local_tys: Vec<Ty>, blocks: Vec<Block>) -> Body {
-    Body { arg_count, is_unsafe: false, local_tys, blocks, identity: "test::entry".into() }
+    Body {
+        arg_count,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys,
+        blocks,
+        identity: "test::entry".into(),
+    }
 }
 
 fn cpf(l: u32, fs: &[(u32, Ty)]) -> Operand {

@@ -255,6 +255,7 @@ pub fn sysroot_num_body(op: SysrootNumOp) -> Body {
     Body {
         arg_count: 2,
         is_unsafe,
+        target_feature: None,
         local_tys: vec![ty.clone(), ty.clone(), ty],
         blocks: vec![Block {
             statements: vec![Statement::Assign {
@@ -1070,6 +1071,11 @@ impl MachineState {
                 if callee_body.is_unsafe {
                     return StepOutcome::Fault(FaultDetail::unsupported(
                         "Profile v1 refuses intra-crate calls to unsafe fn callees",
+                    ));
+                }
+                if callee_body.target_feature > body.target_feature {
+                    return StepOutcome::Fault(FaultDetail::unsupported(
+                        "callee requires CPU features that its caller does not",
                     ));
                 }
                 self.eval_call_terminator_v1(
@@ -2616,6 +2622,7 @@ fn calls_admitted(program: &Program, body: &Body) -> bool {
                 return false;
             };
             !callee_body.is_unsafe
+                && callee_body.target_feature <= body.target_feature
                 && call_target_admitted(
                     body,
                     bb,

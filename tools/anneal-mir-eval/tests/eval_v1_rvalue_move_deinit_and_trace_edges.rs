@@ -92,6 +92,7 @@ fn body1(args: usize, tys: Vec<Ty>, stmts: Vec<Statement>, term: Terminator) -> 
     Body {
         arg_count: args,
         is_unsafe: false,
+        target_feature: None,
         local_tys: tys,
         blocks: vec![Block { statements: stmts, terminator: term, cleanup: false }],
         identity: String::from("test::fn_body"),

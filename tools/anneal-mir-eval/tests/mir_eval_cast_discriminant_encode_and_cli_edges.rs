@@ -56,7 +56,14 @@ fn single_block_body(
     statements: Vec<Statement>,
 ) -> Body {
     let block = Block { statements, terminator: Terminator::Ret, cleanup: false };
-    Body { arg_count, is_unsafe: false, local_tys, blocks: vec![block], identity: identity.into() }
+    Body {
+        arg_count,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys,
+        blocks: vec![block],
+        identity: identity.into(),
+    }
 }
 
 fn prog_with_bodies(bodies: Vec<Body>, mir_profile_version: u32) -> Program {

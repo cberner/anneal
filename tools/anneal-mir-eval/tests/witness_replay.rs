@@ -421,6 +421,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
         bodies: vec![Body {
             arg_count: 2,
             is_unsafe: true,
+            target_feature: None,
             identity: "rust-path-v1::replay::unchecked_add_u8".into(),
             local_tys: vec![U8_TY, U8_TY, U8_TY],
             blocks: vec![
@@ -475,6 +476,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "rust-path-v1::replay::ptr_add_oob".into(),
             local_tys: vec![const_u32_ptr.clone(), USIZE_TY, U32_TY, const_u32_ptr.clone()],
             blocks: vec![
@@ -542,6 +544,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "rust-path-v1::replay::deref_raw_u32".into(),
             local_tys: vec![U32_TY, const_u32_ptr.clone()],
             blocks: vec![Block {
@@ -586,6 +589,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: true,
+            target_feature: None,
             identity: "rust-path-v1::replay::zero_offset_dead".into(),
             local_tys: vec![const_u32_ptr.clone(), const_u32_ptr],
             blocks: vec![
@@ -861,6 +865,7 @@ fn miri_witness_replay_confirms_probe_ub_and_contrasts_model_only() {
         bodies: vec![Body {
             arg_count: 1,
             is_unsafe: false,
+            target_feature: None,
             identity: "rust-path-v1::replay::overlap_assign_tup3".into(),
             local_tys: vec![Ty::Unit, tup3_ty],
             blocks: vec![Block {

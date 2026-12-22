@@ -58,6 +58,7 @@ fn v2_program(arg_count: usize, local_tys: Vec<Ty>, blocks: Vec<Block>) -> Progr
         bodies: vec![Body {
             arg_count,
             is_unsafe: false,
+            target_feature: None,
             local_tys,
             blocks,
             identity: "test::entry".into(),

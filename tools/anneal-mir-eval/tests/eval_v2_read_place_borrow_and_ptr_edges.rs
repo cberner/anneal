@@ -66,7 +66,14 @@ fn use_op(operand: Operand) -> Rvalue {
 }
 fn body_of(arg_count: usize, local_tys: Vec<Ty>, statements: Vec<Statement>) -> Body {
     let block = Block { statements, terminator: Terminator::Ret, cleanup: false };
-    Body { arg_count, is_unsafe: false, local_tys, blocks: vec![block], identity: "entry".into() }
+    Body {
+        arg_count,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys,
+        blocks: vec![block],
+        identity: "entry".into(),
+    }
 }
 fn prog_v2(body: Body) -> Program {
     let mut roots = BTreeSet::new();

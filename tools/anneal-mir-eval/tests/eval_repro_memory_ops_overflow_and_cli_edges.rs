@@ -93,7 +93,14 @@ fn ab_t(target: u32) -> Terminator {
     Terminator::Assert { cond: ci(Ty::Bool, 0), expected: true, msg, target, unwind: Continue }
 }
 fn body_n(id: &str, arg_count: usize, local_tys: Vec<Ty>, blocks: Vec<Block>) -> Body {
-    Body { arg_count, is_unsafe: false, local_tys, blocks, identity: id.into() }
+    Body {
+        arg_count,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys,
+        blocks,
+        identity: id.into(),
+    }
 }
 fn ret_b(id: &str, arg_count: usize, local_tys: Vec<Ty>, stmts: Vec<Statement>) -> Body {
     body_n(id, arg_count, local_tys, vec![blk(stmts, Ret)])

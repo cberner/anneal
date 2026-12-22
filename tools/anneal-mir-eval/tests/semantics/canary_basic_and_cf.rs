@@ -17,6 +17,7 @@ pub(super) fn canary_d1_d2_basic_and_unit() {
     let empty_unit = single_unit_program(vec![Body {
         arg_count: 0,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![Ty::Unit],
         blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         identity: "test::empty_unit".into(),
@@ -28,6 +29,7 @@ pub(super) fn canary_stmts_and_control_flow() {
     let prog = single_unit_program(vec![Body {
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![U32_TY, U32_TY, U32_TY],
         blocks: vec![
             Block {

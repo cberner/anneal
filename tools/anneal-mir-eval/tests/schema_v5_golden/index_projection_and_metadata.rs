@@ -37,6 +37,7 @@ pub(super) fn index_projection_single_element_fails_closed_as_unsupported() {
         identity: "test::single_index_proj".into(),
         arg_count: 2,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![u8_ty.clone(), u8_ty, usize_ty],
         blocks: vec![Block {
             statements: vec![Statement::Assign {
@@ -109,6 +110,7 @@ fn baseline_fake_ptr_metadata_body(extra_block: Option<Block>) -> Body {
         identity: "test::fake_ptr_meta_index".into(),
         arg_count: 1,
         is_unsafe: false,
+        target_feature: None,
         local_tys: vec![
             usize_ty,
             Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(slice_ty.clone()) },

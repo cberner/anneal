@@ -62,7 +62,14 @@ fn prog_with(ver: u32, bodies: Vec<Body>) -> Program {
 }
 
 fn body(name: &str, args: usize, locals: Vec<Ty>, blocks: Vec<Block>) -> Body {
-    Body { arg_count: args, is_unsafe: false, local_tys: locals, blocks, identity: name.into() }
+    Body {
+        arg_count: args,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys: locals,
+        blocks,
+        identity: name.into(),
+    }
 }
 
 fn ret_blk(statements: Vec<Statement>) -> Block {

@@ -1276,3 +1276,33 @@ fn target_feature_reproducer_checks_cpu_before_unsafe_call() {
     assert!(!baseline.contains("is_x86_feature_detected"), "{baseline}");
     assert!(baseline.contains("let _ = math::add(arg0, arg1);"), "{baseline}");
 }
+
+#[test]
+fn register_and_struct_arguments_are_not_standalone_rust_values() {
+    use anneal_mir_eval::{SimdElemTy, StructLayout, StructTy};
+    let simd = Ty::Simd {
+        elem: SimdElemTy::Int(IntTy { width: IntWidth::I64, signed: true }),
+        lanes: 4,
+        align_log2: 5,
+    };
+    let pair = Ty::Struct(StructTy {
+        layout: StructLayout { id: 1, size: 2, align_log2: 0, field_offsets: vec![0, 1] },
+        fields: vec![U8_TY, U8_TY],
+    });
+    for (ty, arg) in
+        [(simd, Val::Array(vec![Val::i64(1); 4])), (pair, Val::Tuple(vec![Val::u8(1), Val::u8(2)]))]
+    {
+        let mut body = build_overflow_add_body("rust-path-v1::math::add");
+        body.local_tys[1] = ty;
+        let text = format_rust_panic_reproducer(
+            &abort_v2_program(body, true),
+            0,
+            &[arg, Val::u8(3)],
+            &CallerMemory::default(),
+            None,
+            TargetEndian::Little,
+        );
+        assert!(text.contains("#[ignore = \"unrenderable argument\"]"), "{text}");
+        assert!(!text.contains("#[should_panic"), "{text}");
+    }
+}

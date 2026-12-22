@@ -288,7 +288,11 @@ fn x86_requirement_round_trips_and_gates_calls() {
         let mut p = prog_of(serde_json::from_value(body).unwrap(), 1);
         p.bodies.push(serde_json::from_value(wire(callee)).unwrap());
         let outcome = eval_body(&p, 0, &[], 16).outcome;
-        assert_eq!(matches!(outcome, Outcome::Returned(_)), ok, "{caller:?} -> {callee:?}: {outcome:?}");
+        assert_eq!(
+            matches!(outcome, Outcome::Returned(_)),
+            ok,
+            "{caller:?} -> {callee:?}: {outcome:?}"
+        );
         if !ok {
             assert!(matches!(outcome, Outcome::Fault(ref f) if f.kind == FaultKind::Unsupported));
         }

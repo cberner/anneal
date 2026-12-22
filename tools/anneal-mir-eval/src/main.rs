@@ -126,6 +126,7 @@ fn format_val(val: &Val) -> String {
         Val::Tuple(xs) => format!("({})", xs.iter().map(format_val).collect::<Vec<_>>().join(", ")),
         Val::Array(xs) => format!("[{}]", xs.iter().map(format_val).collect::<Vec<_>>().join(", ")),
         Val::RangeTo(end) => format!("..{end}"),
+        Val::Range { start, end } => format!("{start}..{end}"),
         Val::RangeFrom(start) => format!("{start}.."),
         Val::OptionVal(None) => "None".into(),
         Val::OptionVal(Some(inner)) => format!("Some({})", format_val(inner)),

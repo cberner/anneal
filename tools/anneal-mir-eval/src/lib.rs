@@ -14,9 +14,9 @@
 //! - Profile v1 executes scalar, enum, and overflow-pair bodies with
 //!   multi-frame intra-crate `Call` (refusing `unsafe fn` callees) and pinned
 //!   `core::num` `SysrootCall` frames.
-//! - Profile v2 executes single-frame pointer, reference, slice, `RangeTo`/
-//!   `RangeFrom`, `CoreCall`, `Assert`, and single-level `PartialTuple` bodies
-//!   over explicit `CallerMemory`.
+//! - Profile v2 executes direct calls with explicit `CallerMemory`,
+//!   references, raw pointers, slices, integer arrays, ranges, iteration,
+//!   packed integer vectors, `CoreCall`, `Assert`, and partial tuple moves.
 //! - Byte-level memory reads and writes (`MemoryState::{read_bytes,
 //!   write_bytes, write_uninit}`) always resolve `alloc_id` first and check
 //!   alignment even at size 0, matching `Trusted.MirSemantics.Memory`.
@@ -48,7 +48,7 @@ pub use eval::{
 pub use ir::{
     AdtEnumLayout, AdtEnumTy, AdtTagEncoding, AggregateKind, AssertKind, BinOp, Block, Body,
     CAPTURE_SCHEMA_VERSION, CallVia, CaptureInput, CastKind, ConstLit, CoreCallOp, EnumTagRepr,
-    EnumTy, FloatWidth, Instantiation, IntTy, IntWidth, Manifest, Mutability, Operand,
+    EnumTy, FloatWidth, Instantiation, IntTy, IntWidth, Manifest, Mutability, NeonOp, Operand,
     PanicStrategy, Place, Program, ProjectionElem, RodataByte, Rvalue, Scope, SimdElemTy,
     Statement, StdlibCrate, StructLayout, StructTy, SysrootNumKind, SysrootNumOp, Terminator, Ty,
     UnOp, UnwindAction,

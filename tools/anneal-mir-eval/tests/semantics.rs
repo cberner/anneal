@@ -1270,11 +1270,12 @@ fn strict_profile_v1_rejections_and_semantic_edge_precedence() {
 }
 
 #[test]
-fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
+fn profile_v2_direct_calls_and_asserts_respect_panic_and_feature_guards() {
+    use anneal_mir_eval::ir::X86Requirement;
     let v2_cfg = EvalConfig::profile_v2(TargetEndian::Little);
 
-    // 1. Profile v2 refuses `Terminator::Call` (`Unsupported`).
-    let prog_call = Program {
+    // Local panic handlers cannot be modeled across calls.
+    let mut prog_call = Program {
         scope: Scope::Crate,
         entry_def_id: 0,
         pointer_width_bits: 64,
@@ -1321,8 +1322,22 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
     };
     assert_fault(&eval_body_with_config(&prog_call, 0, &[], 32, &v2_cfg), FaultKind::Unsupported);
 
-    // 2. Profile v2 refuses `Terminator::SysrootCall` (`Unsupported`).
-    let prog_sysroot = Program {
+    prog_call.has_local_panic_handler = false;
+    let call = |p: &Program| eval_body_with_config(p, 0, &[], 32, &v2_cfg);
+    assert_returned(&call(&prog_call), Val::Unit);
+    prog_call.bodies[1].target_feature = Some(X86Requirement::Avx2);
+    assert_fault(&call(&prog_call), FaultKind::Unsupported);
+    prog_call.bodies[0].target_feature = Some(X86Requirement::Avx2);
+    assert_returned(&call(&prog_call), Val::Unit);
+    prog_call.bodies[0].target_feature = Some(X86Requirement::Avx512f);
+    assert_returned(&call(&prog_call), Val::Unit);
+    if let Terminator::Call { dst_projection, .. } = &mut prog_call.bodies[0].blocks[0].terminator {
+        dst_projection.push(ProjectionElem::Deref);
+    }
+    assert_fault(&call(&prog_call), FaultKind::Unsupported);
+
+    // The local handler restriction applies to sysroot calls too.
+    let mut prog_sysroot = Program {
         scope: Scope::Crate,
         entry_def_id: 0,
         pointer_width_bits: 64,
@@ -1364,7 +1379,10 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
         FaultKind::Unsupported,
     );
 
-    // 3. Profile v2 `Assert`: passing advances to `target`; failed asserts
+    prog_sysroot.has_local_panic_handler = false;
+    assert_returned(&eval_body_with_config(&prog_sysroot, 0, &[], 32, &v2_cfg), Val::u8(3));
+
+    // Profile v2 `Assert`: passing advances to `target`; failed asserts
     //    (including `NullPtrDeref`/`MisalignedPtrDeref`, `BoundsCheck`, and
     //    `Overflow`) fail closed as `Unsupported` (never `Undefined`).
     let mk_assert_prog = |cond: u128, msg: AssertKind| Program {
@@ -4949,19 +4967,20 @@ fn real_capture_schema5_rvalue_drift_fixture_parses_and_evaluates() {
         assert_returned(&trace, Val::Scalar(ScalarVal::new(IntWidth::I32, true, expected)));
     }
 
-    // The other bodies have array or array-reference locals, which are
-    // outside the Profile v2 local fragment, so they fail closed at entry
-    // validation before any step runs; the new shapes in them are never
-    // evaluated here. `unmodeled_schema5_shapes_fail_closed_during_evaluation`
-    // reaches each new arm directly.
-    for (body_id, body) in bodies.iter().enumerate().skip(1) {
-        let err = validate_body_entry(body, &cfg).unwrap_err();
-        assert_eq!(err.kind, FaultKind::Unsupported, "body {body_id}");
-        assert_eq!(err.reason, "body contains unsupported local variable type", "body {body_id}");
+    for body in &bodies[1..] {
+        validate_body_entry(body, &cfg).unwrap();
     }
-    let trace = eval_body_with_config(program, 2, &[Val::u8(7)], 64, &cfg);
-    assert_eq!(trace.steps_executed, 0);
-    assert_fault(&trace, FaultKind::Unsupported);
+    let eval = |id, args: &[Val]| eval_body_with_config(program, id, args, 64, &cfg);
+    let pair = Val::Array(vec![Val::u8(7), Val::u8(9)]);
+    assert_returned(&eval(1, &[Val::u8(7), Val::u8(9)]), pair.clone());
+    assert_returned(&eval(2, &[Val::u8(7)]), Val::Array(vec![Val::u8(7); 4]));
+    let bytes = Val::Array(vec![Val::u8(1), Val::u8(2), Val::u8(3), Val::u8(4)]);
+    assert_returned(&eval(3, core::slice::from_ref(&bytes)), Val::u8(1));
+    assert_returned(&eval(5, &[Val::u32(0x04030201)]), bytes);
+    // Array equality and returning a reference into callee rodata remain
+    // unsupported, even though their locals are now admitted.
+    assert_fault(&eval(6, &[pair.clone(), pair]), FaultKind::Unsupported);
+    assert_fault(&eval(7, &[]), FaultKind::Unsupported);
 }
 
 /// One-block body `fn(u8) -> ret_ty` (local 1 is the `u8` argument) running
@@ -4988,11 +5007,10 @@ fn unmodeled_shape_program(
 }
 
 #[test]
-fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
-    // Every local is in the Profile v2 local fragment (and, except for the
-    // `RodataRef` case's `&[u8]`, the v1 fragment), so entry validation
-    // passes and each fault below comes from evaluating the shape, not from
-    // `validate_body_entry`.
+fn unsupported_schema5_shapes_and_invalid_signatures_fail_during_evaluation() {
+    // These cases include implemented operations with deliberately invalid
+    // operand types or signatures. Keep the locals admissible so each fault
+    // identifies the operation that rejected the input.
     const ENTRY_REASON: &str = "body contains unsupported local variable type";
     const V2_RVALUE: &str = "unmodeled Profile v2 MIR rvalue";
     const V1_RVALUE: &str = "unmodeled Profile v1 MIR rvalue";
@@ -5298,7 +5316,7 @@ fn unmodeled_schema5_shapes_fail_closed_during_evaluation() {
                 Ty::Array { elem: Box::new(U8_TY), len: 3 },
                 ConstLit::RodataBytes { bytes: rodata.clone() },
             ),
-            CONST_LIT,
+            "Use operand type disagrees with destination type",
             Some(CONST_LIT),
         ),
         (
@@ -8131,4 +8149,89 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         Outcome::Fault(f) => assert_eq!(f.kind, FaultKind::Unsupported, "{f:?}"),
         other => panic!("expected Unsupported on signature &&[u8], got {other:?}"),
     }
+}
+
+#[test]
+fn profile_v2_scalar_and_pointer_call_wire_shapes() {
+    let cfg = EvalConfig::profile_v2(TargetEndian::Little);
+    let input = 0x8102_03f4u32;
+    let run = |json: &str, shift: Option<u32>| {
+        let mut args = vec![Operand::Copy { local: 1, projection: Vec::new() }];
+        if let Some(count) = shift {
+            args.push(Operand::Constant {
+                ty: U32_TY,
+                lit: ConstLit::Scalar { bits: count.into() },
+            });
+        }
+        let call = Terminator::CoreCall {
+            op: serde_json::from_str(json).unwrap(),
+            args,
+            dst: Place::local(0),
+            target: Some(1),
+            unwind: UnwindAction::Continue,
+        };
+        let mut p = unmodeled_shape_program(2, U32_TY, Vec::new(), call);
+        p.bodies[0].local_tys[1] = U32_TY;
+        eval_body_with_config(&p, 0, &[Val::u32(input)], 8, &cfg)
+    };
+    let rotate = r#"{"kind":"num_rotate_left","width":"i32","signed":false}"#;
+    for n in [0, 1, 31, 32, u32::MAX] {
+        assert_returned(&run(rotate, Some(n)), Val::u32(input.rotate_left(n)));
+    }
+    assert_fault(&run(rotate, None), FaultKind::Unsupported);
+    assert_returned(
+        &run(r#"{"kind":"num_swap_bytes","width":"i32","signed":false}"#, None),
+        Val::u32(input.swap_bytes()),
+    );
+
+    for (kind, op) in [
+        ("slice_as_ptr", CoreCallOp::SliceAsPtr { elem: U8_TY }),
+        ("slice_as_mut_ptr", CoreCallOp::SliceAsMutPtr { elem: U8_TY }),
+    ] {
+        let json =
+            serde_json::json!({"kind":kind,"elem":{"kind":"int","width":"i8","signed":false}});
+        assert_eq!(serde_json::from_value::<CoreCallOp>(json).unwrap(), op);
+    }
+}
+
+#[test]
+fn profile_v2_array_pointer_limits_never_report_guest_ub() {
+    let cfg = EvalConfig::profile_v2(TargetEndian::Little);
+    let array = |len| Box::new(Ty::Array { elem: Box::new(U8_TY), len });
+    let mut program = single_unit_program(vec![Body {
+        identity: "test::entry".into(),
+        arg_count: 1,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys: vec![Ty::Unit, Ty::Unit],
+        blocks: vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
+    }]);
+    program.mir_profile_version = 2;
+    for len in [256, 257, u64::MAX] {
+        program.bodies[0].local_tys[1] =
+            Ty::RawPtr { mutability: Mutability::Shared, pointee: array(len) };
+        let report = probe_body(&program, 0, &ProbeConfig::default(), &cfg);
+        assert_eq!(report.unsupported_param_shape, len > 256, "{report:?}");
+        assert_eq!(report.cases_run == 0, len > 256);
+    }
+
+    // The array node itself consumes one unit in addition to its elements.
+    let len = memory::MAX_HOST_DECODE_NODES;
+    program.bodies[0].local_tys[1] =
+        Ty::Ref { mutability: Mutability::Shared, pointee: array(len) };
+    let ptr = Val::Ptr(PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize });
+    let mem = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: 1,
+            align_log2: 0,
+            mutability: Mutability::Shared,
+            live: true,
+            bytes: vec![AllocByte::Init { byte: 0, prov: None }; len as usize],
+        }],
+    };
+    let trace = eval_body_with_caller_mem(&program, 0, &[ptr], mem, 32, &cfg);
+    let Outcome::Fault(err) = trace.outcome else { panic!("expected decode budget refusal") };
+    assert_eq!(err.kind, FaultKind::Unsupported);
+    assert_eq!(err.ub_class, None);
+    assert!(err.reason.contains("host node limit"), "{err:?}");
 }

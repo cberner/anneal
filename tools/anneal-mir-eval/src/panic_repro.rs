@@ -587,10 +587,16 @@ fn format_val_expr_rust(
         Val::Ordering(OrderingVal::Greater) => "core::cmp::Ordering::Greater".into(),
         Val::Unit => "()".into(),
         Val::RangeTo(end) => format!("..{end}usize"),
+        Val::Range { start, end } => format!("{start}usize..{end}usize"),
         Val::RangeFrom(start) => format!("{start}usize.."),
         Val::Array(elems) => {
             let elem_ty = match ty {
                 Some(Ty::Array { elem, .. }) => Some(elem.as_ref()),
+                Some(Ty::Simd { .. }) => {
+                    // Array syntax does not construct a SIMD register.
+                    *faithful = false;
+                    None
+                }
                 _ => None,
             };
             let parts: Vec<String> = elems
@@ -629,6 +635,11 @@ fn format_val_expr_rust(
         Val::Tuple(fields) => {
             let field_tys: Option<&[Ty]> = match ty {
                 Some(Ty::Tuple { fields: ts }) => Some(ts.as_slice()),
+                Some(Ty::Struct(s)) => {
+                    // Field values alone do not identify the Rust constructor.
+                    *faithful = false;
+                    Some(s.fields.as_slice())
+                }
                 _ => None,
             };
             let parts: Vec<String> = fields

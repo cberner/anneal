@@ -137,6 +137,10 @@ pub enum Val {
     Tuple(Vec<Val>),
     Array(Vec<Val>),
     RangeTo(u64),
+    Range {
+        start: u64,
+        end: u64,
+    },
     RangeFrom(u64),
     /// `Option<T>` value (`Trusted.MirSemantics.Val.optionVal`).
     OptionVal(Option<Box<Val>>),

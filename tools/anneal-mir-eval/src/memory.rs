@@ -157,6 +157,13 @@ pub fn layout_of_ty(ty: &Ty, enable_profile_v2: bool) -> Option<LayoutData> {
                 Some(LayoutData { size: 8, align_log2: 3 })
             }
         }
+        Ty::Simd { lanes, align_log2, .. } if let Some(int) = crate::value::vector_lane(ty) => {
+            Some(LayoutData {
+                size: (*lanes as u64) * int.width.byte_size() as u64,
+                align_log2: *align_log2,
+            })
+        }
+        Ty::Range { elem } if elem.is_usize() => Some(LayoutData { size: 16, align_log2: 3 }),
         Ty::RangeTo { elem } | Ty::RangeFrom { elem } if elem.is_usize() => {
             Some(LayoutData { size: 8, align_log2: 3 })
         }
@@ -297,6 +304,7 @@ fn max_val_ptr_alloc_id(v: &Val) -> u64 {
         | Val::Unit
         | Val::EnumVal { .. }
         | Val::RangeTo(_)
+        | Val::Range { .. }
         | Val::RangeFrom(_) => 0,
     }
 }
@@ -1067,6 +1075,12 @@ pub fn read_ptr_prov(bytes: &[AllocByte]) -> Option<Option<u64>> {
     Some(cur)
 }
 
+// Packed integer vectors and arrays have identical bytes. The vector still
+// carries the stronger alignment in layout_of_ty.
+fn lane_array(int: crate::ir::IntTy, lanes: usize) -> Ty {
+    Ty::Array { elem: alloc::boxed::Box::new(Ty::Int(int)), len: lanes as u64 }
+}
+
 /// Encode runtime value `val` of type `ty` into bytes matching
 /// `Trusted.MirSemantics`'s `encodeVal` (v1) and `encodeValV2` (v2).
 pub fn encode_val(
@@ -1100,6 +1114,14 @@ pub fn encode_val(
                 );
                 out.extend(init_alloc_bytes(encode_uint(endian, 8, u128::from(*len)), None));
                 return Ok(out);
+            }
+            (Ty::Simd { lanes, .. }, _) if let Some(int) = crate::value::vector_lane(ty) => {
+                return encode_val(endian, &lane_array(int, *lanes), val, true);
+            }
+            (Ty::Range { elem }, Val::Range { start, end }) if elem.is_usize() => {
+                let mut bytes = encode_uint(endian, 8, u128::from(*start));
+                bytes.extend(encode_uint(endian, 8, u128::from(*end)));
+                return Ok(init_alloc_bytes(bytes, None));
             }
             (Ty::RangeTo { elem }, Val::RangeTo(bound))
             | (Ty::RangeFrom { elem }, Val::RangeFrom(bound))
@@ -1210,6 +1232,24 @@ pub(super) fn decode_val_with_budget(
                     }))),
                     _ => Ok(None),
                 };
+            }
+            Ty::Simd { lanes, .. } if let Some(int) = crate::value::vector_lane(ty) => {
+                return decode_val_with_budget(
+                    endian,
+                    &lane_array(int, *lanes),
+                    bytes,
+                    true,
+                    budget,
+                );
+            }
+            Ty::Range { elem } if elem.is_usize() => {
+                if bytes.len() != 16 {
+                    return Err(FaultDetail::unsupported("Range byte length mismatch"));
+                }
+                return Ok(init_bytes(bytes).map(|raw| Val::Range {
+                    start: decode_uint(endian, &raw[..8]) as u64,
+                    end: decode_uint(endian, &raw[8..]) as u64,
+                }));
             }
             Ty::RangeTo { elem } if elem.is_usize() => {
                 if bytes.len() != 8 {
@@ -1363,12 +1403,11 @@ pub fn ref_valid_in_mem(
             Err(FaultDetail::unsupported("`&str` reference requires a SlicePtr runtime value"))
         }
         (Ty::Slice { elem }, Val::SlicePtr { ptr, len }) => {
-            let Ty::Int(ity) = elem.as_ref() else {
-                return Err(FaultDetail::unsupported(
-                    "only integer slice references are supported in Profile v2",
-                ));
-            };
-            let lay = int_layout(ity.width);
+            if !crate::value::slice_element(elem) {
+                return Err(FaultDetail::unsupported("unsupported slice element"));
+            }
+            let lay = layout_of_ty(elem, true)
+                .ok_or_else(|| FaultDetail::unsupported("invalid slice element layout"))?;
             slice_from_raw_parts_check(
                 mem,
                 req_mut == Mutability::Mut,
@@ -1542,8 +1581,8 @@ pub fn ref_valid_in_mem(
 /// Validate all references inside `(ty, val)` against `mem`, matching
 /// `Trusted.MirSemantics.refsValidInMem`.
 ///
-/// Always returns `FaultKind::Undefined` on failure (mirroring `refsValidInMem`
-/// returning `false` whenever `refValidInMem` returns any error).
+/// Model errors imply invalid references. Evaluator resource limits leave
+/// validity unknown and must not be reported as guest undefined behavior.
 pub fn refs_valid_in_mem(
     mem: &MemoryState,
     endian: TargetEndian,
@@ -1553,16 +1592,22 @@ pub fn refs_valid_in_mem(
     match (ty, val) {
         (Ty::Ref { mutability, pointee }, v) => {
             ref_valid_in_mem(mem, endian, *mutability, pointee, v).map_err(|err| {
-                if err.kind == FaultKind::Undefined {
+                if err.kind == FaultKind::Undefined
+                    || matches!(
+                        err.reason.as_str(),
+                        HOST_DECODE_NODE_LIMIT_MSG | HOST_ZST_ARRAY_LIMIT_MSG
+                    )
+                {
                     err
                 } else {
                     FaultDetail::undefined(err.reason)
                 }
             })
         }
-        (Ty::Tuple { fields }, Val::Tuple(vals)) => {
-            refs_valid_in_mem_list(mem, endian, fields, vals)
-        }
+        (
+            Ty::Tuple { fields } | Ty::Struct(crate::ir::StructTy { fields, .. }),
+            Val::Tuple(vals),
+        ) => refs_valid_in_mem_list(mem, endian, fields, vals),
         (Ty::Option { elem }, Val::OptionVal(Some(inner))) => {
             refs_valid_in_mem(mem, endian, elem, inner)
         }
@@ -1629,10 +1674,9 @@ fn collect_ref_access_spans(ty: &Ty, val: &Val, out: &mut Vec<RefAccessSpan>) {
         }
         (Ty::Ref { mutability, pointee }, Val::SlicePtr { ptr, len }) => {
             if let Ty::Slice { elem } = pointee.as_ref()
-                && let Ty::Int(ity) = elem.as_ref()
+                && let Some(lay) = layout_of_ty(elem, true)
                 && let Some(alloc_id) = ptr.alloc_id
             {
-                let lay = int_layout(ity.width);
                 out.push(RefAccessSpan {
                     is_mut: *mutability == Mutability::Mut,
                     alloc_id,
@@ -1651,7 +1695,10 @@ fn collect_ref_access_spans(ty: &Ty, val: &Val, out: &mut Vec<RefAccessSpan>) {
                 });
             }
         }
-        (Ty::Tuple { fields }, Val::Tuple(vals)) => {
+        (
+            Ty::Tuple { fields } | Ty::Struct(crate::ir::StructTy { fields, .. }),
+            Val::Tuple(vals),
+        ) => {
             for (t, v) in fields.iter().zip(vals.iter()) {
                 collect_ref_access_spans(t, v, out);
             }
@@ -1702,7 +1749,10 @@ fn collect_ptr_or_ref_alloc_ids(ty: &Ty, val: &Val, out: &mut Vec<u64>) {
             out.extend(ptr.alloc_id);
         }
         (Ty::Ref { .. } | Ty::RawPtr { .. }, Val::Ptr(p)) => out.extend(p.alloc_id),
-        (Ty::Tuple { fields }, Val::Tuple(vals)) if fields.len() == vals.len() => {
+        (
+            Ty::Tuple { fields } | Ty::Struct(crate::ir::StructTy { fields, .. }),
+            Val::Tuple(vals),
+        ) if fields.len() == vals.len() => {
             for (t, v) in fields.iter().zip(vals.iter()) {
                 collect_ptr_or_ref_alloc_ids(t, v, out);
             }
@@ -1757,7 +1807,10 @@ pub fn refs_stay_in_caller_mem(cm: &CallerMemory, ty: &Ty, val: &Val) -> Result<
             }
             Ok(())
         }
-        (Ty::Tuple { fields }, Val::Tuple(vals)) => {
+        (
+            Ty::Tuple { fields } | Ty::Struct(crate::ir::StructTy { fields, .. }),
+            Val::Tuple(vals),
+        ) => {
             for (t, v) in fields.iter().zip(vals.iter()) {
                 refs_stay_in_caller_mem(cm, t, v)?;
             }

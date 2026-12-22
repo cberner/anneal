@@ -32,6 +32,8 @@ use crate::{
     },
 };
 
+const MAX_PROBE_ARRAY_LEN: u64 = 256;
+
 /// Configuration for deterministic bounded pre-proof probing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeConfig {
@@ -614,7 +616,15 @@ fn boundary_candidates_for_raw_ptr(
             Some(out)
         }
         other => {
+            // Even dead pointer samples reserve the entire pointee. Reject
+            // oversized arrays before constructing any fallback allocations.
+            if matches!(other, Ty::Array { len, .. } if *len > MAX_PROBE_ARRAY_LEN) {
+                return None;
+            }
             let lay = layout_of_ty(other, true)?;
+            if lay.size > crate::memory::MAX_HOST_ALLOC_BYTES / 2 {
+                return None;
+            }
             let mut out = Vec::new();
             // 1. Valid live mutable aligned allocation (for inhabited pointee).
             if let Some(pointee_cands) = boundary_candidates_for_ty(other, true, endian)
@@ -776,6 +786,32 @@ fn boundary_candidates_for_ty(
         Ty::Int(ity) => {
             Some(boundary_values_for_int(*ity).into_iter().map(ArgCandidate::pure).collect())
         }
+        // Keep generated aggregate samples small even for untrusted lengths.
+        Ty::Array { elem, len } if enable_profile_v2 && *len <= MAX_PROBE_ARRAY_LEN => {
+            let Ty::Int(int) = elem.as_ref() else { return None };
+            Some(
+                [0, int.width.mask()]
+                    .into_iter()
+                    .map(|bits| {
+                        let item = Val::Scalar(ScalarVal::new(int.width, int.signed, bits));
+                        ArgCandidate::pure(Val::Array(vec![item; *len as usize]))
+                    })
+                    .collect(),
+            )
+        }
+        Ty::Simd { lanes, .. }
+            if enable_profile_v2 && let Some(int) = crate::value::vector_lane(ty) =>
+        {
+            Some(
+                [0, u128::MAX]
+                    .into_iter()
+                    .map(|bits| {
+                        let lane = Val::Scalar(ScalarVal::new(int.width, int.signed, bits));
+                        ArgCandidate::pure(Val::Array(vec![lane; *lanes]))
+                    })
+                    .collect(),
+            )
+        }
         Ty::Enum(ety) => {
             if !enum_admitted(ety) {
                 return None;
@@ -805,7 +841,11 @@ fn boundary_candidates_for_ty(
         Ty::RawPtr { mutability, pointee } if enable_profile_v2 && is_supported_v2_local_ty(ty) => {
             boundary_candidates_for_raw_ptr(*mutability, pointee, endian)
         }
-        Ty::Tuple { fields } if enable_profile_v2 => {
+        Ty::Tuple { fields } | Ty::Struct(crate::ir::StructTy { fields, .. })
+            if enable_profile_v2
+                && (matches!(ty, Ty::Tuple { .. })
+                    || matches!(fields.as_slice(), [Ty::Int(_), Ty::Int(_)])) =>
+        {
             if fields.is_empty() {
                 return Some(vec![ArgCandidate::pure(Val::Tuple(Vec::new()))]);
             }
@@ -985,10 +1025,17 @@ fn random_candidate_for_ty(
             (!boundary_pool.is_empty())
                 .then(|| boundary_pool[rng.choose_index(boundary_pool.len())].clone())
         }
-        Ty::RawPtr { .. } if enable_profile_v2 && is_supported_v2_local_ty(ty) => (!boundary_pool
-            .is_empty())
-        .then(|| boundary_pool[rng.choose_index(boundary_pool.len())].clone()),
-        Ty::Tuple { fields } if enable_profile_v2 => {
+        Ty::Array { .. } | Ty::Simd { .. } | Ty::RawPtr { .. }
+            if enable_profile_v2 && is_supported_v2_local_ty(ty) =>
+        {
+            (!boundary_pool.is_empty())
+                .then(|| boundary_pool[rng.choose_index(boundary_pool.len())].clone())
+        }
+        Ty::Tuple { fields } | Ty::Struct(crate::ir::StructTy { fields, .. })
+            if enable_profile_v2
+                && (matches!(ty, Ty::Tuple { .. })
+                    || matches!(fields.as_slice(), [Ty::Int(_), Ty::Int(_)])) =>
+        {
             let mut field_cands = Vec::with_capacity(fields.len());
             for f in fields {
                 let pool = boundary_candidates_for_ty(f, true, endian)?;

@@ -338,7 +338,7 @@ pub enum Ty {
     RangeFrom {
         elem: Box<Ty>,
     },
-    /// `core::ops::Range<T>`; captured, but not yet evaluated.
+    /// `core::ops::Range<T>`.
     Range {
         elem: Box<Ty>,
     },
@@ -363,7 +363,7 @@ pub enum Ty {
     Float {
         width: FloatWidth,
     },
-    /// Packed fixed-width `#[repr(simd)]` vector; captured, not yet evaluated.
+    /// Packed fixed-width `#[repr(simd)]` vector.
     Simd {
         elem: SimdElemTy,
         lanes: usize,
@@ -610,7 +610,7 @@ pub enum ProjectionElem {
         field_idx: u32,
         ty: Ty,
     },
-    /// `ProjectionElem::ConstantIndex`; captured, but not yet evaluated.
+    /// `ProjectionElem::ConstantIndex` for fixed-size arrays.
     ConstantIndex {
         offset: u64,
         min_length: u64,
@@ -627,8 +627,7 @@ pub enum ProjectionElem {
     Downcast {
         variant_idx: u64,
     },
-    /// `ProjectionElem::Index` (`PlaceElem::Index`); captured, but not yet
-    /// evaluated.
+    /// `ProjectionElem::Index` (`PlaceElem::Index`).
     Index {
         local: u32,
     },
@@ -671,11 +670,11 @@ pub enum ConstLit {
         )]
         bits: u128,
     },
-    /// By-value read-only data constant; captured, but not yet evaluated.
+    /// By-value read-only data constant.
     RodataBytes {
         bytes: Vec<RodataByte>,
     },
-    /// Reference to read-only data; captured, but not yet evaluated.
+    /// Reference to read-only data.
     RodataRef {
         bytes: Vec<RodataByte>,
         align_log2: u32,
@@ -746,7 +745,7 @@ pub enum CastKind {
     PtrToPtr,
     IntToPtr,
     PtrToInt,
-    /// `PointerCoercion::Unsize`; captured, but not yet evaluated.
+    /// `PointerCoercion::Unsize`.
     Unsize,
     BoxAsRawPtr,
     BoxAsRef,
@@ -851,7 +850,7 @@ pub enum Rvalue {
     AggregateTuple {
         fields: Vec<Operand>,
     },
-    /// `AggregateKind::Array`; captured, but not yet evaluated.
+    /// `AggregateKind::Array`.
     AggregateArray {
         elem_ty: Ty,
         elems: Vec<Operand>,
@@ -860,7 +859,7 @@ pub enum Rvalue {
         ty: Ty,
         fields: Vec<Operand>,
     },
-    /// `Rvalue::Repeat`; captured, but not yet evaluated.
+    /// `Rvalue::Repeat`.
     Repeat {
         operand: Operand,
         elem_ty: Ty,
@@ -874,8 +873,7 @@ pub enum Rvalue {
         elem_ty: Ty,
         start: Operand,
     },
-    /// `AggregateKind::Adt` for `core::ops::Range`; captured, but not yet
-    /// evaluated.
+    /// `AggregateKind::Adt` for `core::ops::Range`.
     AggregateRange {
         elem_ty: Ty,
         start: Operand,
@@ -1127,26 +1125,52 @@ pub enum AssertKind {
     Unsupported,
 }
 
+/// Little-endian AArch64 operations without a generic SIMD contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NeonOp {
+    LoadBytes,
+    LoadWords,
+    StoreWords,
+    Reinterpret,
+    Narrow,
+    Extract { n: usize },
+    ShiftLeft { n: usize },
+    ShiftRight { n: usize },
+    ShiftNarrow { n: usize },
+    MulLong,
+    MulAddLong,
+}
+
 /// Closed table of `core` primitive calls executed in Profile v2,
 /// matching `Trusted.MirAst.CoreCallOp`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CoreCallOp {
-    /// The evaluator has no machine input and leaves this unsupported.
+    Neon {
+        op: NeonOp,
+    },
+    /// The evaluator uses the emitted baseline detector answer (false).
     X86Detect {
         avx512f: bool,
+    },
+    SliceAsPtr {
+        elem: Ty,
+    },
+    SliceAsMutPtr {
+        elem: Ty,
     },
     SliceLen,
     SliceGetUncheckedRangeTo,
     SliceGetUncheckedRangeFrom,
     SliceGetUncheckedRange,
     SliceGetUncheckedIndex,
-    /// `<[T]>::index(Range)`; captured, but not yet evaluated.
+    /// `<[T]>::index(Range)`.
     SliceIndexRange {
         mutability: Mutability,
         elem: Ty,
     },
-    /// `<[T]>::index(RangeFrom)`; captured, but not yet evaluated.
+    /// `<[T]>::index(RangeFrom)`.
     SliceIndexRangeFrom {
         mutability: Mutability,
         elem: Ty,
@@ -1168,11 +1192,11 @@ pub enum CoreCallOp {
         elem: Ty,
         len: u64,
     },
-    /// `<[T]>::is_empty`; captured, but not yet evaluated.
+    /// `<[T]>::is_empty`.
     SliceIsEmpty {
         elem: Ty,
     },
-    /// `<[T]>::split_at{,_mut}`; captured, but not yet evaluated.
+    /// `<[T]>::split_at{,_mut}`.
     SliceSplitAt {
         mutability: Mutability,
         elem: Ty,
@@ -1193,6 +1217,8 @@ pub enum CoreCallOp {
     NumWrappingShr(IntTy),
     /// `{integer}::leading_zeros`; captured, but not yet evaluated.
     NumLeadingZeros(IntTy),
+    NumRotateLeft(IntTy),
+    NumSwapBytes(IntTy),
     NumCountOnes(IntTy),
     NumTrailingZeros(IntTy),
     NumNextPowerOfTwo(IntTy),
@@ -1224,7 +1250,7 @@ pub enum CoreCallOp {
     MemZeroed {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_splat` / `Simd::splat`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_splat` / `Simd::splat`.
     SimdSplat {
         ty: Ty,
     },
@@ -1263,7 +1289,7 @@ pub enum CoreCallOp {
         ty: Ty,
         imm: usize,
     },
-    /// `core::intrinsics::simd::simd_add`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_add`.
     SimdAdd {
         ty: Ty,
     },
@@ -1299,7 +1325,7 @@ pub enum CoreCallOp {
     SimdOr {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_xor`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_xor`.
     SimdXor {
         ty: Ty,
     },
@@ -1333,7 +1359,7 @@ pub enum CoreCallOp {
     },
     /// `str::as_bytes`; captured, but not yet evaluated.
     StrAsBytes,
-    /// `core::ptr::cast`; captured, but not yet evaluated.
+    /// `core::ptr::cast`.
     PtrCast {
         mutability: Mutability,
     },
@@ -1427,7 +1453,7 @@ pub enum CoreCallOp {
     RangeRev,
     RangeIntoIter,
     RangeNext,
-    /// `{integer}::to_le_bytes`; captured, but not yet evaluated.
+    /// `{integer}::to_le_bytes`.
     IntToLeBytes {
         int_ty: IntTy,
     },
@@ -1450,29 +1476,28 @@ pub enum CoreCallOp {
     IntFromNeBytes {
         int_ty: IntTy,
     },
-    /// Lossless `<$large as From<$small>>::from` and the forwarding
-    /// `<$small as Into<$large>>::into`; captured, but not yet evaluated.
+    /// Lossless integer widening through `From` and `Into`.
     IntFrom {
         src: IntTy,
         dst: IntTy,
     },
     /// Checked `<$dst as TryFrom<$src>>::try_from` and the forwarding
-    /// `<$src as TryInto<$dst>>::try_into`; captured, but not yet evaluated.
+    /// `<$src as TryInto<$dst>>::try_into`.
     IntTryFrom {
         src: IntTy,
         dst: IntTy,
     },
-    /// `<[T]>::first_chunk::<N>`; captured, but not yet evaluated.
+    /// `<[T]>::first_chunk::<N>`.
     SliceFirstChunk {
         elem: Ty,
         len: u64,
     },
-    /// `<[T]>::last_chunk::<N>`; captured, but not yet evaluated.
+    /// `<[T]>::last_chunk::<N>`.
     SliceLastChunk {
         elem: Ty,
         len: u64,
     },
-    /// `<[T]>::as_chunks::<N>`; captured, but not yet evaluated.
+    /// `<[T]>::as_chunks::<N>`.
     SliceAsChunks {
         elem: Ty,
         len: u64,
@@ -1484,13 +1509,13 @@ pub enum CoreCallOp {
         len: u64,
     },
     /// `<[T; N] as TryFrom<&[T]>>::try_from` and the forwarding
-    /// `TryInto::try_into`; captured, but not yet evaluated.
+    /// `TryInto::try_into`.
     ArrayTryFromSlice {
         elem: Ty,
         len: u64,
     },
     /// `Result::<T, E>::unwrap` for `E` one of `TryFromIntError` and
-    /// `TryFromSliceError`; captured, but not yet evaluated.
+    /// `TryFromSliceError`.
     ResultUnwrap {
         ok_ty: Ty,
         err_ty: Ty,

@@ -88,6 +88,26 @@ pub fn val_ty(val: &Val) -> Option<Ty> {
     }
 }
 
+/// The packed signed i64 lane shapes of x86 __m256i and __m512i.
+pub(crate) fn is_x86_vector(ty: &Ty) -> bool {
+    matches!(ty, Ty::Simd { elem: crate::ir::SimdElemTy::Int(IntTy { width: IntWidth::I64, signed: true }), lanes, align_log2 }
+        if matches!((*lanes, *align_log2), (4, 5) | (8, 6)))
+}
+
+/// Packed integer shapes used by the two supported SIMD backends.
+pub(crate) fn vector_lane(ty: &Ty) -> Option<IntTy> {
+    let Ty::Simd { elem: crate::ir::SimdElemTy::Int(int), lanes, align_log2 } = ty else {
+        return None;
+    };
+    (is_x86_vector(ty)
+        || (!int.signed
+            && matches!(
+                (int.width, *lanes, *align_log2),
+                (IntWidth::I8, 16, 4) | (IntWidth::I32, 2, 3) | (IntWidth::I64, 2, 4)
+            )))
+    .then_some(*int)
+}
+
 /// Check that runtime value `val` is a well-formed instance of `ty`,
 /// matching `Trusted.MirSemantics.checkVal` (Profile v1) and `checkValV2`
 /// (Profile v2).
@@ -126,8 +146,12 @@ pub fn check_val(val: &Val, ty: &Ty, enable_profile_v2: bool) -> bool {
         (Val::BoxPtr { ptr, len: Some(_) }, Ty::Box { pointee }) => {
             matches!(pointee.as_ref(), Ty::Slice { .. }) && ptr.width == IntWidth::Isize
         }
+        (Val::Range { .. }, Ty::Range { elem }) => elem.is_usize(),
         (Val::RangeTo(_), Ty::RangeTo { elem }) | (Val::RangeFrom(_), Ty::RangeFrom { elem }) => {
             elem.is_usize()
+        }
+        (Val::Array(vals), Ty::Simd { lanes, .. }) if let Some(int) = vector_lane(ty) => {
+            vals.len() == *lanes && vals.iter().all(|v| check_val(v, &Ty::Int(int), true))
         }
         (Val::Array(vals), Ty::Array { elem, len }) => {
             (vals.len() as u64) == *len && vals.iter().all(|v| check_val(v, elem, true))
@@ -181,6 +205,87 @@ pub fn is_supported_nested_ref_v2(inner_mut: Mutability, inner_pt: &Ty) -> bool 
     }
 }
 
+// Result<T, TryFrom...Error> has one field in each payload. The slice
+// error wraps unit, and the integer error wraps IntErrorKind.
+pub(crate) fn conversion_result(ty: &Ty) -> Option<(&Ty, &Ty)> {
+    let Ty::AdtEnum(adt) = ty else { return None };
+    let [Ty::Struct(ok), Ty::Struct(err)] = adt.variants.as_slice() else { return None };
+    let ([value], [error @ Ty::Struct(inner)]) = (ok.fields.as_slice(), err.fields.as_slice())
+    else {
+        return None;
+    };
+    match (value, inner.fields.as_slice()) {
+        (Ty::Array { elem, .. }, [Ty::Unit]) if matches!(elem.as_ref(), Ty::Int(_)) => {
+            Some((value, error))
+        }
+        (Ty::Int(_), [Ty::Enum(e)])
+            if enum_admitted(e) && e.discriminants == [0, 1, 2, 3, 4, 5] =>
+        {
+            Some((value, error))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn inclusive(ty: &Ty) -> bool {
+    matches!(ty, Ty::Struct(s) if matches!(s.fields.as_slice(), [lo, hi, Ty::Bool] if lo.is_usize() && hi.is_usize()))
+}
+
+pub(crate) fn reversed_inclusive(ty: &Ty) -> bool {
+    matches!(ty, Ty::Struct(s) if matches!(s.fields.as_slice(), [inner] if inclusive(inner)))
+}
+
+pub(crate) fn slice_element(ty: &Ty) -> bool {
+    matches!(ty, Ty::Int(_))
+        || matches!(ty, Ty::Array { elem, len } if *len != 0 && matches!(elem.as_ref(), Ty::Int(_)))
+}
+
+// The JSON wire type lacks the synthetic bit that Lean adds to the layout
+// id. Recognize only the supported state shapes and keep them out of APIs.
+pub(crate) fn slice_iterator(ty: &Ty) -> bool {
+    let Ty::Struct(s) = ty else { return false };
+    let [Ty::Ref { mutability, pointee }, rest @ ..] = s.fields.as_slice() else { return false };
+    if !matches!(pointee.as_ref(), Ty::Slice { elem } if slice_element(elem)) {
+        return false;
+    }
+    match rest {
+        [] => true,
+        [n] if n.is_usize() => true,
+        [Ty::Ref { .. }] | [Ty::Ref { .. }, Ty::Ref { .. }] =>
+            rest.iter().all(|t| matches!(t, Ty::Ref { pointee, .. } if matches!(pointee.as_ref(), Ty::Slice { elem } if slice_element(elem)))),
+        [n, Ty::Unit] => n.is_usize() && *mutability == Mutability::Shared,
+        _ => false,
+    }
+}
+
+pub(crate) fn contains_iterator(ty: &Ty) -> bool {
+    match ty {
+        Ty::Tuple { fields } => fields.iter().any(contains_iterator),
+        Ty::Struct(s) => slice_iterator(ty) || s.fields.iter().any(contains_iterator),
+        Ty::AdtEnum(adt) => adt.variants.iter().any(contains_iterator),
+        Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } | Ty::Box { pointee } => {
+            contains_iterator(pointee)
+        }
+        Ty::Option { elem }
+        | Ty::Slice { elem }
+        | Ty::Vec { elem }
+        | Ty::Array { elem, .. }
+        | Ty::RangeTo { elem }
+        | Ty::RangeFrom { elem }
+        | Ty::Range { elem }
+        | Ty::RecAdt { defn: elem, .. } => contains_iterator(elem),
+        _ => false,
+    }
+}
+
+fn iterator_item(ty: &Ty) -> bool {
+    let Ty::Tuple { fields } = ty else { return false };
+    let [left, Ty::Ref { .. }] = fields.as_slice() else { return false };
+    left.is_usize()
+        || matches!(left, Ty::Ref { .. })
+        || matches!(left, Ty::Tuple { fields } if matches!(fields.as_slice(), [Ty::Ref { .. }, Ty::Ref { .. }]))
+}
+
 /// Whether `ty` belongs to the Profile v2 local type fragment, matching
 /// `Trusted.MirSemantics.isSupportedV2LocalTy`.
 pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
@@ -200,13 +305,32 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
                 _ => unreachable!(),
             }
         }
+        Ty::Simd { .. } => vector_lane(ty).is_some(),
+        Ty::RawPtr { pointee, .. } if vector_lane(pointee).is_some() => true,
+        Ty::Ref { mutability: Mutability::Mut, pointee }
+            if reversed_inclusive(pointee)
+                || slice_iterator(pointee)
+                || matches!(pointee.as_ref(), Ty::Range { elem } if elem.is_usize()) =>
+        {
+            true
+        }
+        Ty::Struct(s) => {
+            inclusive(ty)
+                || reversed_inclusive(ty)
+                || slice_iterator(ty)
+                || matches!(s.fields.as_slice(), [Ty::Int(_), Ty::Int(_)])
+        }
         Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } => match pointee.as_ref() {
-            Ty::Slice { elem } => matches!(elem.as_ref(), Ty::Int(_)),
+            Ty::Slice { elem } => slice_element(elem),
+            Ty::Array { elem, .. } => matches!(elem.as_ref(), Ty::Int(_)),
             other => other.as_overflow_pair().is_none() && is_supported_v1_local_ty(other),
         },
-        Ty::RangeTo { elem } | Ty::RangeFrom { elem } => elem.is_usize(),
+        Ty::Range { elem } | Ty::RangeTo { elem } | Ty::RangeFrom { elem } => elem.is_usize(),
+        Ty::Array { elem, .. } => matches!(elem.as_ref(), Ty::Int(_)),
+        Ty::AdtEnum(_) => conversion_result(ty).is_some(),
         Ty::Option { elem } => {
-            is_supported_v2_local_ty(elem) && is_option_payload_supported_v2(elem)
+            is_supported_v2_local_ty(elem)
+                && (is_option_payload_supported_v2(elem) || iterator_item(elem))
         }
         _ => false,
     }

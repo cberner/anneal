@@ -166,7 +166,7 @@ fn read_place_v2_deref_tuple_and_downcast_edges() {
     let pair_ty = Ty::Tuple { fields: pair(&U8_TY, &U8_TY) };
     let pair_val = Val::Tuple(vec![Val::u8(3), Val::u8(4)]);
     let opt_u8 = Ty::Option { elem: Box::new(U8_TY) };
-    let arr_ty = Ty::Array { elem: Box::new(U8_TY), len: 1 };
+    let arr_ty = Ty::Array { elem: Box::new(Ty::Bool), len: 1 };
     let seed_u8 = body_of(1, pair(&U8_TY, &U8_TY), Vec::new());
     let one = [Val::u8(1)];
 

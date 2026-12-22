@@ -13,8 +13,10 @@
 //! in this single `typed_capture` integration test binary so Cargo discovery
 //! and CI sharding need no manifest edits.
 
-// The packaged compiler has only its native standard library. The typed
-// capture profile requires the x86-64 Linux standard library.
+// These tests capture for `x86_64-unknown-linux-gnu`, whose standard library
+// every x86-64 Linux toolchain has. `ops/targets.rs` also captures for
+// `aarch64-unknown-linux-gnu`. It fails, and does not skip, on a toolchain
+// without that standard library.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 #[path = "typed_capture/common.rs"]
@@ -58,6 +60,8 @@ mod slices_and_arrays;
 mod structs_and_tuples;
 #[path = "ops/sysroot_and_externs.rs"]
 mod sysroot_and_externs;
+#[path = "ops/targets.rs"]
+mod targets;
 #[path = "ops/traits_and_exclude_trait.rs"]
 mod traits_and_exclude_trait;
 

@@ -17,11 +17,11 @@
 use std::{collections::BTreeSet, fs, path::PathBuf, process::Command};
 
 use anneal_mir_eval::{
-    AllocByte, Allocation, AssertKind, BinOp, Block, Body, CallerMemory, CaptureInput, ConstLit,
-    CoreCallOp, EvalConfig, FaultKind, FindPanicReport, IntTy, IntWidth, Mutability, Operand,
-    Outcome, PanicStrategy, Place, ProbeConfig, Program, ProjectionElem, PtrVal, Rvalue, ScalarVal,
-    Scope, Statement, TargetEndian, TerminalOut, Terminator, Ty, UbClass, UnwindAction, Val,
-    eval_body_with_caller_mem, eval_body_with_config, find_panic_body,
+    AllocByte, Allocation, AssertKind, BinOp, Block, Body, CallerMemory, CaptureInput,
+    CaptureTarget, ConstLit, CoreCallOp, EvalConfig, FaultKind, FindPanicReport, IntTy, IntWidth,
+    Mutability, Operand, Outcome, PanicStrategy, Place, ProbeConfig, Program, ProjectionElem,
+    PtrVal, Rvalue, ScalarVal, Scope, Statement, TargetEndian, TerminalOut, Terminator, Ty,
+    UbClass, UnwindAction, Val, eval_body_with_caller_mem, eval_body_with_config, find_panic_body,
     format_rust_panic_reproducer, ir::X86Requirement, probe_body,
 };
 
@@ -1320,20 +1320,24 @@ fn reproducer_states_detector_answers() {
     assert!(!avx512f.contains("detected CPU features"), "{avx512f}");
 }
 
-/// A reproducer must name the features of the build, which can choose the code
-/// that the captured crate contains.
+/// A reproducer must name the target and the features of the build, which can
+/// choose the code that the captured crate contains.
 #[test]
-fn reproducer_names_the_build_feature() {
-    let snippet = |feature| {
+fn reproducer_names_the_build() {
+    let snippet = |target, feature| {
         let mut program =
             abort_v2_program(build_overflow_add_body("rust-path-v1::math::add"), true);
+        program.target = target;
         program.target_feature = feature;
         let mem = CallerMemory::default();
         format_rust_panic_reproducer(&program, 0, &[], &mem, None, TargetEndian::Little)
     };
-    assert!(!snippet(None).contains("-Ctarget-feature"));
+    let x86_64 = CaptureTarget::X86_64UnknownLinuxGnu;
+    assert!(!snippet(x86_64, None).contains("Captured"));
+    let aarch64 = snippet(CaptureTarget::Aarch64UnknownLinuxGnu, None);
+    assert!(aarch64.contains("// Captured for aarch64-unknown-linux-gnu;"), "{aarch64}");
     for feature in [X86Requirement::Avx2, X86Requirement::Avx512f] {
-        let got = snippet(Some(feature));
+        let got = snippet(x86_64, Some(feature));
         let line = format!("// Captured with -Ctarget-feature=+{};", feature.name());
         assert!(got.contains(&line), "{got}");
     }

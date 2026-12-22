@@ -11,9 +11,9 @@
 //!
 //! > **Alpha software:** `cargo-anneal` is under active development and has
 //! > not yet undergone an independent security audit. Today's default profile
-//! > verifies a pointer-free scalar subset of Rust on x86-64 Linux; an
-//! > experimental second profile adds borrowed slices and raw pointers without
-//! > a pointer aliasing model.
+//! > verifies a pointer-free scalar subset of Rust on x86-64 and AArch64 Linux;
+//! > an experimental second profile adds borrowed slices and raw pointers
+//! > without a pointer aliasing model.
 //!
 //! # Using `cargo-anneal`
 //!

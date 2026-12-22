@@ -21,15 +21,24 @@
 //!   functions of the whole crate on every valid query. `HASH_PROOFS` lists
 //!   the ones that state results. It also captures the three builds of
 //!   `--no-std` and proves their results.
+//! - `--scalar` selects the 32 functions that use no vector registers and
+//!   checks the modules of `SCALAR_PROOFS`, from the same directory.
 //! - `--no-std` and one of `baseline`, `avx2` and `avx512f` captures the crate
 //!   without the std feature, built with that x86 target feature. There the
 //!   choice of the backend is made at compile time. The proof runs the two
 //!   seeded hash functions up to the call that the build selects, for all
 //!   inputs, and checks that the recorded feature covers it.
 //!
-//! The proofs of `--hash` take about half an hour of processor time, on up
-//! to three cores, and up to 4 GB of memory for one module. The limits of this
-//! mode are therefore higher than those of the others.
+//! `--target=aarch64-unknown-linux-gnu` captures `--word` or `--scalar` for
+//! that target. It needs the target's standard library in the pinned Rust
+//! toolchain. The captures of one selection for the two targets differ only in
+//! the `target` field of the program, which each run checks, and both replay
+//! the same proofs.
+//!
+//! The proofs of `--hash` and `--scalar` take about half an hour of
+//! processor time, on up to three cores, and up to 4 GB of memory for one
+//! module. The limits of these modes are therefore higher than those of the
+//! others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
 //! `--no-std` lack the std feature. Every capture has one module so body
@@ -59,6 +68,44 @@ use anneal_testkit::{Invocation, Termination};
 use sha2::{Digest, Sha256};
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
+const AARCH64: &str = "aarch64-unknown-linux-gnu";
+
+/// The scalar hash paths and the helpers they call, in source order. None of
+/// them detects a CPU feature or uses a vector intrinsic.
+const SCALAR: [&str; 32] = [
+    "secret_window",
+    "get_u32",
+    "get_u64",
+    "xxh64_avalanche",
+    "xxh3_avalanche",
+    "merge_accumulators",
+    "scramble_accumulators_generic",
+    "xorshift",
+    "rrmxmx",
+    "mul128_and_xor",
+    "mix16",
+    "mix32",
+    "gen_secret_generic",
+    "accumulate_stripe_generic",
+    "hash64_0",
+    "hash64_1to3",
+    "hash64_4to8",
+    "hash64_9to16",
+    "hash64_0to16",
+    "hash64_17to128",
+    "hash64_129to240",
+    "hash64_0to240",
+    "hash64_large_generic",
+    "hash128_0",
+    "hash128_1to3",
+    "hash128_4to8",
+    "hash128_9to16",
+    "hash128_0to16",
+    "hash128_17to128",
+    "hash128_129to240",
+    "hash128_0to240",
+    "hash128_large_generic",
+];
 
 /// The modules under `tests/xxh3/hash` that state results of `--hash`.
 const HASH_PROOFS: &[&str] = &[
@@ -70,10 +117,14 @@ const HASH_PROOFS: &[&str] = &[
     "Result.NoStd",
 ];
 
+/// Those that need only the functions in `SCALAR`.
+const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
+
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Stripes,
     Word,
+    Scalar,
     Hash,
     NoStd(Build),
 }
@@ -110,13 +161,33 @@ impl Build {
 }
 
 /// The SHA-256 of the whole generated `Captured.lean`.
-fn fingerprint(mode: Mode, build: Build) -> &'static str {
-    match (mode, build) {
-        (Mode::Word, _) => "0649a03d3b01cfa96b371ae692b35e0d9b63911eeac5996d14022c30943c543d",
-        (_, Build::Std) => "2008db9358d4bab259b8e37a9b076aaba0073658cdf2f8fa60af47240a6aeeae",
-        (_, Build::Baseline) => "fbf996c8ec6d4cfb3403b9f0b8ba867458fb5dc22ee55a241f10d03f0c0735ff",
-        (_, Build::Avx2) => "b751fc85dc13dfa5406496ecf98cb2ada969b5eb7a3c5a4a4007cf3f389164fd",
-        (_, Build::Avx512f) => "84ba5d2d4adf8c8c3fa0b31a38b1b423a3113af7eb117eacaa999919de294b92",
+fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
+    match (mode, build, target) {
+        (Mode::Word, _, X86_64) => {
+            "5b89ab9ab46978795b8cd9dfc931a854087d152fccfaa38a3291850fce89b26f"
+        }
+        (Mode::Word, _, AARCH64) => {
+            "cd8f924f2d059a0bf0e4271829037add58bb3cacf04f4f397be7cd23392cc982"
+        }
+        (Mode::Scalar, _, X86_64) => {
+            "890e65f83111969082490910e0b9defb96e1663527ffb2e455826f2257c1bab7"
+        }
+        (Mode::Scalar, _, AARCH64) => {
+            "6b6a6b3828415248bce1a68e2d41016bc8752783a717ba3098a52336e11b08a5"
+        }
+        (_, Build::Std, X86_64) => {
+            "832e2566515c723e6666fb25e1b3966ee98c07e4129f53d85e7070061e901379"
+        }
+        (_, Build::Baseline, X86_64) => {
+            "88141cfd2cb507148cabaddba1d39e7c04d5ded1b3795ac2db0d5ff094090e70"
+        }
+        (_, Build::Avx2, X86_64) => {
+            "1c45ef338f636de396232dc6ee1005063e003a0e30ca435df0d867fddcacd160"
+        }
+        (_, Build::Avx512f, X86_64) => {
+            "f08096a999424ae6c41df3143caf1b13a81e9d7b8fc544d2eed67cd4067215ff"
+        }
+        _ => panic!("{target} needs --word or --scalar: NEON is not modeled"),
     }
 }
 
@@ -147,14 +218,31 @@ fn run(inv: &Invocation, dir: &Path) {
     execute(inv, dir, 300).unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// Check that the capture for the other target is the same file except for
+/// the target it names. With `execution_ignores_target` in
+/// `theory/Anneal/MirSymExec/V2/Canaries/X86.lean`, the captured functions
+/// then have the same results on both.
+fn check_only_target_differs(mode: Mode, target: &str, captured: &str) {
+    let mut constructors = [(X86_64, "x86_64UnknownLinuxGnu"), (AARCH64, "aarch64UnknownLinuxGnu")];
+    if target != X86_64 {
+        constructors.reverse();
+    }
+    let [(_, own), (other_target, other)] = constructors;
+    assert_eq!(captured.matches(own).count(), 1);
+    assert_eq!(
+        format!("{:x}", Sha256::digest(captured.replace(own, other))),
+        fingerprint(mode, Build::Std, other_target)
+    );
+}
+
 /// Capture the crate at `lib` and write the result as a module of `dir`.
-fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build) {
+fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, target: &str) {
     let out = dir.join(format!("capture-{}", build.module()));
     let mut inv = build_capture_invocation_with_env(
         &session.capture_bin,
         &dir.join("lib.rs"),
         "xxh3",
-        X86_64,
+        target,
         &out,
         &session.rust_sysroot,
         &session.dylib_search_path,
@@ -171,11 +259,17 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build) {
     if let Some(feature) = build.target_feature() {
         inv = inv.arg("--target-feature").arg(feature);
     }
-    let inv = if mode == Mode::Word {
-        inv.arg("--select").arg("xxh3::mul128_and_xor")
-    } else {
-        inv.arg("--scope").arg("crate")
+    let selected: &[&str] = match mode {
+        Mode::Word => &["mul128_and_xor"],
+        Mode::Scalar => &SCALAR,
+        Mode::Stripes | Mode::Hash | Mode::NoStd(_) => &[],
     };
+    for name in selected {
+        inv = inv.arg("--select").arg(format!("xxh3::{name}"));
+    }
+    if selected.is_empty() {
+        inv = inv.arg("--scope").arg("crate");
+    }
     run(&inv.arg("--shard-min-bodies").arg("52"), dir);
 
     let record = fs::read(out.join("capture.json")).unwrap();
@@ -183,8 +277,11 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build) {
     for part in ["configuration", "program"] {
         assert_eq!(record[part]["target_feature"].as_str(), build.target_feature(), "{part}");
     }
-    let lean = pinned(&out.join("Captured.lean"), fingerprint(mode, build));
+    let lean = pinned(&out.join("Captured.lean"), fingerprint(mode, build, target));
     let mut lean = String::from_utf8(lean).unwrap();
+    if matches!(mode, Mode::Word | Mode::Scalar) {
+        check_only_target_differs(mode, target, &lean);
+    }
     let mut module = "Captured";
     if mode == Mode::Hash {
         // Several captures share one Lean session. Each has its own namespace.
@@ -285,13 +382,14 @@ fn compile_all(modules: &[Module], compile: impl Fn(&Module) -> Result<(), Strin
     }
 }
 
-fn arguments() -> (PathBuf, Mode) {
+fn arguments() -> (PathBuf, Mode, &'static str) {
     let mut args = env::args_os().skip(1);
     let checkout = args.next().expect("supply the pinned xxh3 checkout");
-    let mut mode = Mode::Stripes;
+    let (mut mode, mut target) = (Mode::Stripes, X86_64);
     while let Some(flag) = args.next() {
         let new = match flag.to_str() {
             Some("--word") => Mode::Word,
+            Some("--scalar") => Mode::Scalar,
             Some("--hash") => Mode::Hash,
             Some("--no-std") => {
                 Mode::NoStd(match args.next().as_deref().and_then(|b| b.to_str()) {
@@ -301,16 +399,24 @@ fn arguments() -> (PathBuf, Mode) {
                     _ => panic!("expected baseline, avx2 or avx512f after --no-std"),
                 })
             }
+            Some("--target=x86_64-unknown-linux-gnu") => {
+                target = X86_64;
+                continue;
+            }
+            Some("--target=aarch64-unknown-linux-gnu") => {
+                target = AARCH64;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
         mode = new;
     }
-    (checkout.into(), mode)
+    (checkout.into(), mode, target)
 }
 
 fn main() {
-    let (checkout, mode) = arguments();
+    let (checkout, mode, target) = arguments();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     for (name, expected) in [
@@ -328,7 +434,7 @@ fn main() {
         _ => vec![Build::Std],
     };
     for build in builds {
-        capture(&session, &dir, mode, build);
+        capture(&session, &dir, mode, build, target);
     }
 
     // Lean resolves a whole top-level namespace from its first matching
@@ -363,9 +469,14 @@ fn main() {
         let inv = build_lean_invocation_with_env(&session.lean_bin, &path, &args, Some(&dir), get);
         execute(&inv, &dir, seconds)
     };
-    if mode == Mode::Hash {
+    let results = match mode {
+        Mode::Hash => HASH_PROOFS,
+        Mode::Scalar => SCALAR_PROOFS,
+        _ => &[],
+    };
+    if !results.is_empty() {
         let mut modules = Vec::new();
-        for name in HASH_PROOFS {
+        for name in results {
             collect(&root, &dir, name, &mut modules);
             assert!(modules.iter().any(|m| m.name == *name), "no module {name}");
         }

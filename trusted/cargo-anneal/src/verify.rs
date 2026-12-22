@@ -137,6 +137,7 @@ fn build_batch_unit_args(
         batch_jobs: None,
         manifest_path: None,
         proof_dir: None,
+        target: None,
         panic: None,
         overflow_checks: false,
         experimental_tree_borrows: false,
@@ -1290,6 +1291,7 @@ pub struct VerifyArgs {
             "batch",
             "manifest_path",
             "proof_dir",
+            "target",
             "panic",
             "overflow_checks",
             "experimental_tree_borrows",
@@ -1316,6 +1318,7 @@ pub struct VerifyArgs {
             "request",
             "manifest_path",
             "proof_dir",
+            "target",
             "panic",
             "overflow_checks",
             "experimental_tree_borrows",
@@ -1346,13 +1349,17 @@ pub struct VerifyArgs {
     )]
     batch_jobs: Option<u64>,
     /// A library or binary crate with no required normal or build dependencies
-    /// (dev-dependencies and inactive optional dependencies are ignored) for
-    /// the `x86_64-unknown-linux-gnu` scalar profile.
+    /// (dev-dependencies and inactive optional dependencies are ignored).
     #[arg(long, conflicts_with = "request", requires = "proof_dir")]
     manifest_path: Option<PathBuf>,
     /// Directory containing Spec.lean and Proof.lean, for the Cargo shortcut.
     #[arg(long, requires = "manifest_path", conflicts_with = "request")]
     proof_dir: Option<PathBuf>,
+    /// Target triple of the verified machine for the Cargo shortcut
+    /// (default: `x86_64-unknown-linux-gnu`). Capture refuses every triple
+    /// but this one and `aarch64-unknown-linux-gnu`.
+    #[arg(long, value_name = "TRIPLE", requires = "manifest_path", conflicts_with = "request")]
+    target: Option<String>,
     /// Panic strategy (`unwind` or `abort`) for the Cargo shortcut.
     #[arg(long, value_enum, requires = "manifest_path", conflicts_with = "request")]
     panic: Option<PanicStrategy>,
@@ -1366,7 +1373,8 @@ pub struct VerifyArgs {
     experimental_tree_borrows: bool,
     /// Opt into concurrent weak-memory verification: capture with
     /// `--concurrent` (`mir_profile_version = 2`) and require the
-    /// `Trusted.Concurrency.ConcurrentClientClaim` root.
+    /// `Trusted.Concurrency.ConcurrentClientClaim` root. Capture refuses it
+    /// for every target but `x86_64-unknown-linux-gnu`.
     #[arg(
         long,
         requires = "manifest_path",
@@ -1677,7 +1685,8 @@ struct RustcArgs {
         value_parser = ["2015", "2018", "2021", "2024"]
     )]
     edition: String,
-    /// Target triple for the verification profile.
+    /// Target triple of the verified machine. Capture refuses every triple but
+    /// `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`.
     #[arg(long, default_value = "x86_64-unknown-linux-gnu")]
     target: String,
     /// Conditional compilation `cfg` flag passed to capture.
@@ -1762,6 +1771,7 @@ pub struct ShardPlanArgs {
         long,
         conflicts_with_all = [
             "manifest_path",
+            "target",
             "panic",
             "overflow_checks",
             "experimental_tree_borrows",
@@ -1778,6 +1788,10 @@ pub struct ShardPlanArgs {
     /// Package manifest for Cargo discovery (without needing proof modules).
     #[arg(long, conflicts_with = "request")]
     manifest_path: Option<PathBuf>,
+    /// Target triple of the verified machine for Cargo discovery
+    /// (default: `x86_64-unknown-linux-gnu`).
+    #[arg(long, value_name = "TRIPLE", requires = "manifest_path")]
+    target: Option<String>,
     /// Panic strategy for Cargo discovery (`unwind` or `abort`).
     #[arg(long, value_enum, requires = "manifest_path")]
     panic: Option<PanicStrategy>,
@@ -2078,6 +2092,7 @@ impl VerifyArgs {
                 || self.batch_jobs.is_some()
                 || self.manifest_path.is_some()
                 || self.proof_dir.is_some()
+                || self.target.is_some()
                 || self.panic.is_some()
                 || self.overflow_checks
                 || self.experimental_tree_borrows
@@ -2094,8 +2109,9 @@ impl VerifyArgs {
                 return Err(cmd.error(
                     ErrorKind::ArgumentConflict,
                     "--request, --batch, --batch-jobs, --manifest-path, --proof-dir, parent \
-                     --panic, parent --overflow-checks, parent --experimental-tree-borrows, \
-                     parent --concurrent, parent --target-feature, \
+                     --target, parent --panic, parent --overflow-checks, \
+                     parent --experimental-tree-borrows, parent --concurrent, \
+                     parent --target-feature, \
                      parent --select, parent --instantiate, parent --exclude-trait, \
                      parent --assume-stub, --features, --all-features, \
                      and --no-default-features cannot be used with the `rustc` subcommand",
@@ -2347,10 +2363,14 @@ fn edition() -> String {
     "2024".to_owned()
 }
 
-// This target belongs to the verification profile. Archive variants select
-// executables for the host running Anneal; adding a host must not expand the
-// semantic domain. Capture admits only this triple before compiler setup in
-// `trusted/rustc-capture/src/main.rs` (`run`).
+// The target is the machine whose semantics the claim is about, never the host
+// running Anneal: archive variants select host executables, and adding a host
+// must not expand the semantic domain. A request that names no target means
+// this one. Capture alone decides which triples it admits, before compiler
+// setup in `trusted/rustc-capture/src/lib.rs` (`Args::resolved_target`). It
+// records its target in `configuration.target`, which `run_capture_process`
+// compares with the request, and in the `target` field of the Lean
+// `Captured.program`.
 // A compatible custom sysroot can provide this target's libraries on another
 // host. Keep library availability under the compiler's authority so neither a
 // host ban nor a guessed standard-library inventory rejects that configuration.
@@ -3455,6 +3475,7 @@ fn cargo_target_paths(manifest_path: &Path) -> Result<Vec<PathBuf>> {
 #[allow(clippy::too_many_arguments)]
 fn cargo_compilation(
     manifest_path: &Path,
+    target_triple: Option<&str>,
     panic: Option<PanicStrategy>,
     overflow_checks: bool,
     experimental_tree_borrows: bool,
@@ -3642,7 +3663,7 @@ fn cargo_compilation(
             concurrent,
             target_feature,
             edition: target_meta["edition"].as_str().unwrap_or("2024").to_owned(),
-            target: target(),
+            target: target_triple.map_or_else(target, str::to_owned),
             cfg,
             env: BTreeMap::new(),
             source_files,
@@ -3663,6 +3684,7 @@ fn cargo_request(args: &VerifyArgs, manifest: &Path) -> Result<(Request, PathBuf
         .and_then(|destination| fs::canonicalize(destination).ok());
     let (compilation, scope, base) = cargo_compilation(
         manifest,
+        args.target.as_deref(),
         args.panic,
         args.overflow_checks,
         args.experimental_tree_borrows,
@@ -9713,6 +9735,7 @@ fn run_shard_plan(args: &ShardPlanArgs, work: &Path) -> Result<ShardPlan> {
     } else {
         let (compilation, scope, base) = cargo_compilation(
             args.manifest_path.as_ref().unwrap(),
+            args.target.as_deref(),
             args.panic,
             args.overflow_checks,
             args.experimental_tree_borrows,
@@ -11497,6 +11520,7 @@ mod tests {
             batch_jobs: None,
             manifest_path: None,
             proof_dir: None,
+            target: None,
             panic: None,
             overflow_checks: false,
             experimental_tree_borrows: false,
@@ -11563,6 +11587,7 @@ mod tests {
                             batch_jobs: None,
                             manifest_path: None,
                             proof_dir: None,
+                            target: None,
                             panic: None,
                             overflow_checks: false,
                             experimental_tree_borrows: false,
@@ -12305,6 +12330,7 @@ mod tests {
             batch_jobs: None,
             manifest_path: None,
             proof_dir: None,
+            target: None,
             panic: None,
             overflow_checks: false,
             experimental_tree_borrows: false,
@@ -12372,6 +12398,7 @@ mod tests {
                 batch_jobs: None,
                 manifest_path: None,
                 proof_dir: None,
+                target: None,
                 panic: None,
                 overflow_checks: false,
                 experimental_tree_borrows: false,
@@ -14332,6 +14359,7 @@ mod tests {
             batch_jobs: None,
             manifest_path: None,
             proof_dir: None,
+            target: None,
             panic: None,
             overflow_checks: false,
             experimental_tree_borrows: false,

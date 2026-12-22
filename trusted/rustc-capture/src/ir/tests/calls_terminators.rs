@@ -256,12 +256,16 @@ fn build_target_feature_covers_callees_and_selects_default_profile_v2() {
         assert_eq!(program.target_feature(), build);
         assert_eq!(program.mir_profile_version(), if build.is_some() { 2 } else { 1 });
         let field = match build {
-            None => "\n  }\n",
-            Some(Avx2) => ",\n    targetFeature := .avx2\n  }\n",
-            Some(Avx512f) => ",\n    targetFeature := .avx512f\n  }\n",
+            None => "",
+            Some(Avx2) => ",\n    targetFeature := .avx2",
+            Some(Avx512f) => ",\n    targetFeature := .avx512f",
         };
         let rendered = crate::lean::render(&program);
-        let tail = format!("    hasLocalPanicHandler := false{field}\nend Captured\n\nend\n");
+        let tail = format!(
+            "    hasLocalPanicHandler := false{field},\n    \
+             target := Trusted.MirAst.CaptureTarget.x86_64UnknownLinuxGnu\n  }}\n\n\
+             end Captured\n\nend\n"
+        );
         assert!(rendered.ends_with(&tail), "{rendered}");
         let json = serde_json::to_value(&program).unwrap();
         assert_eq!(

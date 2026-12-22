@@ -51,7 +51,9 @@ fn program_parses_and_serializes_without_loss() {
 pub fn manifest(program: &Value) -> Value {
     let digest = "0".repeat(64);
     let mut program = program.clone();
-    let pointer_bits = program.as_object_mut().unwrap().remove("pointer_width_bits").unwrap();
+    let fields = program.as_object_mut().unwrap();
+    let pointer_bits = fields.remove("pointer_width_bits").unwrap();
+    let target = fields.remove("target").unwrap_or(json!("x86_64-unknown-linux-gnu"));
     let mut manifest = json!({
         "schema_version": 5,
         "compiler": {
@@ -71,7 +73,7 @@ pub fn manifest(program: &Value) -> Value {
             "crate_type": "lib",
             "panic": program["panic"],
             "edition": "2024",
-            "target": "x86_64-unknown-linux-gnu",
+            "target": target,
             "cfg": [],
             "env": {},
             "opt_level": 0,
@@ -156,15 +158,20 @@ fn list_names_every_body_with_its_signature() {
 }
 
 /// No body of a build with AVX2 has to say that it needs the feature, so the
-/// first line does.
+/// first line does. It also names the target.
 #[test]
 fn list_names_the_build() {
     let header =
         |file: &CaptureFile| success(file.command("list", &[])).lines().next().unwrap().to_owned();
     let default = header(&CaptureFile::new("default-build"));
-    assert!(default.ends_with(", target_feature=none)"), "{default}");
+    assert!(
+        default.ends_with(", target=x86_64-unknown-linux-gnu, target_feature=none)"),
+        "{default}"
+    );
     let avx2 = header(&CaptureFile::of("avx2-build", variants::NO_STD_AVX2.json()));
     assert!(avx2.ends_with(", target_feature=avx2)"), "{avx2}");
+    let aarch64 = header(&CaptureFile::of("aarch64-build", variants::AARCH64.json()));
+    assert!(aarch64.contains(", target=aarch64-unknown-linux-gnu, "), "{aarch64}");
 }
 
 /// Neither an unmodeled construct nor undefined behavior is reachable from

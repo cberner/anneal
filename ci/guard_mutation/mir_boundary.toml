@@ -237,6 +237,61 @@ theorem_name = "refute_boundary_v2_rec_tys_admitted"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "boundary_v2_target_machine_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyStaticAdmittedV2 checks each body against Program.target"
+anchor = "  targetMachineAdmittedV2 p body && body.basicBlocks.zipIdx.all (fun e =>"
+replacement = "  body.basicBlocks.zipIdx.all (fun e =>"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_admitted"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_x86_feature"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An aarch64 program has no body with an x86 entry feature"
+anchor = "      coversX86 .baseline body.targetFeature &&"
+replacement = "      true &&"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_x86_feature"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_x86_build_feature"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An aarch64 program was not compiled with an x86 feature"
+anchor = "    coversX86 .baseline p.targetFeature &&"
+replacement = "    true &&"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_x86_build_feature"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_x86_detector"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An aarch64 program has no x86 CPU feature detector"
+anchor = "  | .x86Detect _ _ | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _"
+replacement = "  | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_x86_detector"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_x86_intrinsics"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An aarch64 program calls no x86 intrinsic"
+anchor = "  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _ => true"
+replacement = "  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ => true"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_x86_intrinsics"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_satisfies_post_requires_wf"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"

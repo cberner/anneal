@@ -1047,6 +1047,103 @@ theorem positive_boundary_v2_rec_tys_admitted :
         (kRecBodyV2 (kRecTy [16, 0, 8]) (kRecTy [16, 0, 8])) = true :=
   rfl
 
+/-- A Profile v2 body that requires `feature` on entry and then runs the core
+call `op`, if any, and returns. -/
+noncomputable def machineBodyV2 (feature : X86Requirement)
+    (op : Option CoreCallOp) : Body := {
+  argumentCount := 0
+  locals := [.unit, .bool]
+  basicBlocks := [
+    { statements := []
+      terminator := match op with
+        | some op => .coreCall op [] ⟨1, []⟩ (some 1) .continue_
+        | none => .goto 1 },
+    { statements := [], terminator := .return_ }]
+  identity := "guard_mutation::machine_v2"
+  targetFeature := feature
+}
+
+/-- The Profile v2 program for `target` that wraps `machineBodyV2`. -/
+noncomputable def machineProgV2 (target : CaptureTarget)
+    (feature : X86Requirement) (op : Option CoreCallOp) : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [machineBodyV2 feature op]
+  target := target
+}
+
+/-- The AVX2 detector on a CPU that has AVX2. -/
+def detectAvx2 : CoreCallOp := .x86Detect false true
+
+/-- Every x86 vector intrinsic of `CoreCallOp`. -/
+def x86Intrinsics : List CoreCallOp :=
+  let ty := .simd (.int .i64 true) 4 5
+  [.x86MulEpu32 ty, .x86Set1Epi32 ty, .x86SetEpi64 ty, .x86SrliEpi64 ty 1,
+    .x86SlliEpi64 ty 1, .x86ShuffleEpi32 ty 1]
+
+/-- Guard `boundary_v2_target_machine_admitted`: an `aarch64` program that
+queries an x86 CPU refutes `BodyVerifiedV2`. -/
+theorem refute_boundary_v2_target_machine_admitted :
+    ¬ BodyVerifiedV2
+        (machineProgV2 .aarch64UnknownLinuxGnu .avx2 (some detectAvx2)) 0
+        (machineBodyV2 .avx2 (some detectAvx2)) (fun _ => True) :=
+  fun hVer => Bool.noConfusion hVer.2.1
+
+/-- Guard `boundary_v2_target_machine_x86_feature`: an `aarch64` body that
+requires an x86 feature on entry refutes `BodyVerifiedV2`. -/
+theorem refute_boundary_v2_target_machine_x86_feature :
+    ¬ BodyVerifiedV2 (machineProgV2 .aarch64UnknownLinuxGnu .avx2 none) 0
+        (machineBodyV2 .avx2 none) (fun _ => True) :=
+  fun hVer => Bool.noConfusion hVer.2.1
+
+/-- Guard `boundary_v2_target_machine_x86_build_feature`: an `aarch64` program
+that records an x86 build feature refutes `BodyVerifiedV2`. -/
+theorem refute_boundary_v2_target_machine_x86_build_feature :
+    ¬ BodyVerifiedV2
+        { machineProgV2 .aarch64UnknownLinuxGnu .baseline none with
+          targetFeature := .avx2 } 0
+        (machineBodyV2 .baseline none) (fun _ => True) :=
+  fun hVer => Bool.noConfusion hVer.2.1
+
+/-- Guard `boundary_v2_target_machine_x86_detector`: a baseline `aarch64` body
+that calls the x86 detector refutes `BodyVerifiedV2`. -/
+theorem refute_boundary_v2_target_machine_x86_detector :
+    ¬ BodyVerifiedV2
+        (machineProgV2 .aarch64UnknownLinuxGnu .baseline (some detectAvx2)) 0
+        (machineBodyV2 .baseline (some detectAvx2)) (fun _ => True) :=
+  fun hVer => Bool.noConfusion hVer.2.1
+
+/-- Guard `boundary_v2_target_machine_x86_intrinsics`: no baseline `aarch64`
+body that calls an x86 intrinsic passes the static admission that
+`BodyVerifiedV2` requires. -/
+theorem refute_boundary_v2_target_machine_x86_intrinsics :
+    x86Intrinsics.any (fun op =>
+      BodyStaticAdmittedV2
+        (machineProgV2 .aarch64UnknownLinuxGnu .baseline (some op))
+        (machineBodyV2 .baseline (some op))) = false :=
+  rfl
+
+/-- Anti-overreach canary: the `aarch64` program without x86 parts and every
+one of these `x86_64` programs are admitted. -/
+theorem positive_boundary_v2_target_machine_admitted :
+    BodyStaticAdmittedV2 (machineProgV2 .aarch64UnknownLinuxGnu .baseline none)
+        (machineBodyV2 .baseline none) = true ∧
+      BodyStaticAdmittedV2 (machineProgV2 .x86_64UnknownLinuxGnu .avx2 none)
+        (machineBodyV2 .avx2 none) = true ∧
+      (detectAvx2 :: x86Intrinsics).all (fun op =>
+        BodyStaticAdmittedV2
+            (machineProgV2 .x86_64UnknownLinuxGnu .avx2 (some op))
+            (machineBodyV2 .avx2 (some op)) &&
+          BodyStaticAdmittedV2
+            (machineProgV2 .x86_64UnknownLinuxGnu .baseline (some op))
+            (machineBodyV2 .baseline (some op))) = true ∧
+      BodyStaticAdmittedV2
+        { machineProgV2 .x86_64UnknownLinuxGnu .baseline none with
+          targetFeature := .avx2 }
+        (machineBodyV2 .baseline none) = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 /-- A Profile v1 body marked `isExternal := true` (even with non-empty blocks)
 must fail `singleBodyStaticAdmitted` and `BodyVerified`. -/
 noncomputable def extBodyV1 : Body := {

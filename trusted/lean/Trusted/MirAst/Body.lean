@@ -400,11 +400,70 @@ inductive PanicStrategy where
   | unwind
   | abort
 
+/-- The Rust compilation target of a capture. Each constructor names one
+`rustc` target triple. `anneal-rustc-capture` admits exactly these triples and
+checks the compiler session against the one it records, so code behind
+`#[cfg(target_arch = "...")]` belongs to the named target only.
+
+**Data layout.** The two target specifications
+(`compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_gnu.rs` and
+`compiler/rustc_target/src/spec/targets/aarch64_unknown_linux_gnu.rs`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) both say
+"pointer_width: 64," and give these data layouts:
+
+> "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+> (`x86_64`)
+>
+> "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+> (`aarch64`)
+
+`rustc` reads them with `TargetDataLayout::parse_from_llvm_datalayout_string`
+(`compiler/rustc_abi/src/lib.rs`, same commit):
+
+> "["e"] => dl.endian = Endian::Little,"
+>
+> "Parse an alignment sequence, possibly in the form
+> `<align>[:<preferred_alignment>]`, ignoring the secondary alignment
+> specifications."
+>
+> "_ => {} // Ignore everything else."
+
+So the `aarch64` entries `i8:8:32` and `i16:16:32` give the natural alignments
+1 and 2, their second numbers are ignored, and so are `n32:64`, `S128`, and
+`Fn32`. Neither string has an aggregate (`a`), 32-bit integer, vector (`v`), or
+default pointer (`p:`) entry, so both targets take those from
+`TargetDataLayout::default`. Byte order, pointer width, integer, pointer,
+aggregate, and vector alignment therefore agree, and one layout model
+(`Trusted.MirSemantics.layoutOfTyV2`) serves both. Capture still reads every
+modeled alignment from the session (`checked_target_alignments` in
+`trusted/rustc-capture/src/capture/driver.rs`).
+
+**ABI.** Calls between captured bodies pass MIR values, so no register or stack
+convention is modeled. `Body.abi` records only the source-level `ExternAbi`.
+The signedness of `core::ffi::c_char` does differ (unsigned on `aarch64`);
+capture reads it from the session's `core`.
+
+**Atomics.** The specifications set "base.max_atomic_width = Some(64);"
+(`x86_64`) and "max_atomic_width: Some(128)," (`aarch64`), so `AtomicU128`
+exists only on `aarch64`. Only the concurrent machine models atomics, and it
+admits only `x86_64`, for the reason given at
+`Trusted.Concurrency.concurrentTargetAdmittedV2`. Capture refuses `--concurrent`
+for `aarch64` and refuses every atomic without that flag.
+
+**Target features.** `X86Requirement` and `CoreCallOp.x86Detect` describe `x86`
+hardware. `Trusted.MirSemantics.targetMachineAdmittedV2` rejects both on
+`aarch64`. The `aarch64` baseline includes `neon`, but no constructor models an
+`aarch64` feature, detector, or intrinsic, and capture refuses all three. -/
+inductive CaptureTarget where
+  | x86_64UnknownLinuxGnu
+  | aarch64UnknownLinuxGnu
+
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,
 the MIR semantic profile version `mirProfileVersion`, the capture scope
 `scope`, whether the program was compiled with runtime overflow checks
-`overflowChecks`, and the x86 feature of that compilation `targetFeature`.
+`overflowChecks`, the x86 feature of that compilation `targetFeature`, and the
+compilation target `target`.
 
 1. **Target pointer width (`pointerWidthBits`):**
    `pointerWidthBits` records the target layout that `rustc` used when it
@@ -454,6 +513,12 @@ the MIR semantic profile version `mirProfileVersion`, the capture scope
    processor. Neither this field nor a theorem about the program states that a
    machine has the feature. The verification receipt states that assumption.
 
+5. **Compilation target (`target`):**
+   `target` names the Rust target triple (`CaptureTarget`) that `rustc`
+   compiled for. Captures of one crate for two targets can otherwise be equal
+   terms, so every claim about a `Program` states through this field which
+   build it is about.
+
 **Producer obligations:** `Program.pointerWidthBits`,
 `Program.mirProfileVersion`, and `Program.scope` carry no defaults so every
 `Program` literal (both hand-written canaries and serialized captures) must
@@ -470,8 +535,12 @@ are explicitly supplied) and default omitted Tree Borrows locals to strictest
 mutation through shared references and `UnsafeCell`/`Cell` core ops unless
 explicit unfrozen facts are supplied),
 `Program.entryDefId := 0` selects body `0` as the entry point,
-`Program.overflowChecks := false` matches the default capture configuration,
-and `Program.targetFeature := .baseline` licenses no x86 callee by itself.
+`Program.targetFeature := .baseline` licenses no x86 callee by itself, and
+`Program.overflowChecks := false` and
+`Program.target := .x86_64UnknownLinuxGnu` match the default capture
+configuration. The `target` default does not fail closed: a producer that
+omitted the field would label any capture `x86_64`, so the capture driver
+writes it in every program.
 The remaining defaults fail closed: `Body.isUnsafe := false` withholds
 caller safety preconditions, `Body.identity := ""` is rejected by
 `BodyStaticAdmitted`, `Body.isExternal := false` prevents accidental stub
@@ -484,8 +553,9 @@ producer (such as `anneal-rustc-capture`) MUST explicitly populate all of these
 fields—`pointerWidthBits` (from the compiled target's data layout),
 `mirProfileVersion` (from the capture profile contract), `scope`, `entryDefId`,
 `overflowChecks` (from the compiler session), `panicStrategy`,
-`hasLocalPanicHandler`, `targetFeature` and `Body.targetFeature` (when above
-baseline), `Body.isUnsafe`, `Body.identity`, `Body.isExternal`,
+`hasLocalPanicHandler`, `target` (checked against the compiler session),
+`targetFeature` and `Body.targetFeature` (when above baseline),
+`Body.isUnsafe`, `Body.identity`, `Body.isExternal`,
 `Body.abi`, `Body.tbMeta` (under Profile v3 when any local or struct field is
 `!Freeze`), `BasicBlock.cleanup` (from `BasicBlockData::is_cleanup`), and
 `Place.projection` (from `Place::projection`). Likewise, when `scope = .crate`,
@@ -505,6 +575,7 @@ structure Program where
   vtables : List VTableDesc := []
   /-- Hardware that the session's build assumes, on top of each body's own. -/
   targetFeature : X86Requirement := .baseline
+  target : CaptureTarget := .x86_64UnknownLinuxGnu
 
 end Trusted.MirAst
 

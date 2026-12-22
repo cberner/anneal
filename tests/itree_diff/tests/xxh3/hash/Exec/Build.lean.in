@@ -27,23 +27,25 @@ partial def charsOf (e : Expr) (out : String) : String :=
 
 /-- The number of a function in the capture with namespace `capture`, found by
 the last part of its Rust path. -/
-def functionNumber (capture : Name) (n : Ident) : TermElabM Nat := do
+def functionNumber (capture : Name) (n : Name) : TermElabM Nat := do
   let some field := (getStructureFields (← getEnv) ``Body).idxOf? `identity
       | throwError "bodies have no name"
   let mut i := 0
   while true do
-    let some (.defnInfo d) := (← getEnv).find? (capture ++ Name.mkSimple s!"body_{i}")
-        | throwErrorAt n "no captured function {n.getId}"
-    if (charsOf (d.value.getAppArgs[field]!) "").endsWith s!"::{n.getId}" then return i
+    let some (.defnInfo d) := (← getEnv).find? (capture ++ Name.mkSimple s!"body_{i}") | return i
+    if (charsOf (d.value.getAppArgs[field]!) "").endsWith s!"::{n}" then return i
     i := i + 1
   unreachable!
 
-/-- The number of a captured function. It is the same in every capture. -/
-elab "fn% " n:ident : term => return mkNatLit (← functionNumber `Captured n)
+/-- The number of a captured function. A capture of selected functions may lack
+it. The result is then a number that no body has. -/
+elab "fn% " n:ident : term => return mkNatLit (← functionNumber `Captured n.getId)
 
 /-- The body of a function in a capture. -/
-def functionBody (capture : Name) (n : Ident) : TermElabM Expr :=
-  return mkConst (capture ++ Name.mkSimple s!"body_{← functionNumber capture n}")
+def functionBody (capture : Name) (n : Ident) : TermElabM Expr := do
+  let body := capture ++ Name.mkSimple s!"body_{← functionNumber capture n.getId}"
+  unless (← getEnv).contains body do throwErrorAt n "no captured function {n.getId}"
+  return mkConst body
 
 /-- A captured function. -/
 elab "body% " n:ident : term => functionBody `Captured n

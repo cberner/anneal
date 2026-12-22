@@ -20,10 +20,11 @@ use super::{
 };
 use crate::{
     ir::{
-        AbiKind, Block, Body, CastKind, ConstLit, CoreCallOp, Mutability, Operand, Place, Program,
-        ProjectionElem, Rvalue, Statement, StructTy, Terminator, Ty, UnwindAction, X86Requirement,
+        AbiKind, Block, Body, CaptureTarget, CastKind, ConstLit, CoreCallOp, Mutability, Operand,
+        Place, Program, ProjectionElem, Rvalue, Statement, StructTy, Terminator, Ty, UnwindAction,
+        X86Requirement,
     },
-    value::{is_slice_iterator_state, is_supported_v2_local_ty, simd_int_elem},
+    value::{FaultDetail, is_slice_iterator_state, is_supported_v2_local_ty, simd_int_elem},
 };
 
 /// Whether every `Assert` condition with a statically known type is `bool`,
@@ -391,7 +392,7 @@ pub fn single_array_access_v2(body: &Body) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Target features
+// Target machine and target features
 // ---------------------------------------------------------------------------
 
 /// `Trusted.MirSemantics.coversX86`: AVX-512F implies AVX2, and every caller
@@ -404,6 +405,38 @@ fn covers_x86(available: Option<X86Requirement>, required: Option<X86Requirement
 /// as well as its own.
 fn build_covers_x86(program: &Program, body: &Body, required: Option<X86Requirement>) -> bool {
     covers_x86(body.target_feature, required) || covers_x86(program.target_feature, required)
+}
+
+/// `Trusted.MirSemantics.isX86CoreCall`: operations that no other CPU has.
+/// List every new x86 operation of [`CoreCallOp`] here. The last arm treats
+/// an unlisted one as portable.
+fn is_x86_core_call(op: &CoreCallOp) -> bool {
+    matches!(
+        op,
+        CoreCallOp::X86Detect { .. }
+            | CoreCallOp::X86MulEpu32 { .. }
+            | CoreCallOp::X86Set1Epi32 { .. }
+            | CoreCallOp::X86SetEpi64 { .. }
+            | CoreCallOp::X86SrliEpi64 { .. }
+            | CoreCallOp::X86SlliEpi64 { .. }
+            | CoreCallOp::X86ShuffleEpi32 { .. }
+    )
+}
+
+/// `Trusted.MirSemantics.targetMachineAdmittedV2`: a body uses only the CPU
+/// that `Program::target` names. No body is admitted for another target.
+fn target_machine_admitted_v2(program: &Program, body: &Body) -> bool {
+    match program.target {
+        CaptureTarget::X86_64UnknownLinuxGnu => true,
+        CaptureTarget::Aarch64UnknownLinuxGnu => {
+            covers_x86(None, program.target_feature)
+                && covers_x86(None, body.target_feature)
+                && !body.blocks.iter().any(|bb| {
+                    matches!(&bb.terminator, Terminator::CoreCall { op, .. } if is_x86_core_call(op))
+                })
+        }
+        CaptureTarget::Other => false,
+    }
 }
 
 /// Whether control can pass from `term` to block `dest`, counting unwind
@@ -517,9 +550,9 @@ fn guarded_backend(body: &Body, dest: usize, wide: bool) -> bool {
         })
 }
 
-/// `Trusted.MirSemantics.targetCallsAdmittedV2`: each direct call reaches a
-/// captured body whose target features the build or the caller has or the
-/// caller has just detected.
+/// `Trusted.MirSemantics.targetCallsAdmittedV2` without its check of the
+/// target machine: each direct call reaches a captured body whose target
+/// features the build or the caller has or the caller has just detected.
 fn target_calls_admitted_v2(program: &Program, body: &Body) -> bool {
     body.blocks.iter().enumerate().all(|(idx, bb)| match &bb.terminator {
         Terminator::Call { callee, .. } => {
@@ -545,17 +578,28 @@ fn target_calls_admitted_v2(program: &Program, body: &Body) -> bool {
     })
 }
 
-/// Whether `root` and every body it reaches by direct calls pass
-/// `Trusted.MirSemantics.targetCallsAdmittedV2`.
+/// Check `Trusted.MirSemantics.targetCallsAdmittedV2` for `root` and every
+/// body it reaches by direct calls.
 ///
 /// Lean requires this of every body of a verified program. The evaluator runs
 /// one root at a time and checks the bodies that the root can reach.
-pub(super) fn reachable_target_calls_admitted_v2(program: &Program, root: &Body) -> bool {
+pub(super) fn check_reachable_targets_v2(
+    program: &Program,
+    root: &Body,
+) -> Result<(), FaultDetail> {
     let mut seen = BTreeSet::new();
     let mut pending = vec![root];
     while let Some(body) = pending.pop() {
+        if !target_machine_admitted_v2(program, body) {
+            return Err(FaultDetail::unsupported(
+                "a reachable body needs a CPU other than the one that the program targets",
+            ));
+        }
         if !target_calls_admitted_v2(program, body) {
-            return false;
+            return Err(FaultDetail::unsupported(
+                "a reachable call has no captured callee, or its callee needs target features \
+                 that the caller has not detected",
+            ));
         }
         for bb in &body.blocks {
             if let Terminator::Call { callee, .. } = &bb.terminator
@@ -566,5 +610,5 @@ pub(super) fn reachable_target_calls_admitted_v2(program: &Program, root: &Body)
             }
         }
     }
-    true
+    Ok(())
 }

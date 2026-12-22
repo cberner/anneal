@@ -191,7 +191,7 @@ RUN mkdir -p /opt/anneal-nix/lean-toolchain /opt/anneal-nix/rust-toolchain \
       /opt/anneal-nix/rust-toolchain/bin/rust-lldb \
       /opt/anneal-nix/rust-toolchain/lib/rustlib/rustc-src \
       /opt/anneal-nix/rust-toolchain/lib/rustlib/etc \
-      /opt/anneal-nix/rust-toolchain/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustc-*_rt.*.a \
+      /opt/anneal-nix/rust-toolchain/lib/rustlib/*/lib/librustc-*_rt.*.a \
       /opt/anneal-nix/rust-toolchain/lib/rustlib/x86_64-unknown-linux-gnu/bin/llc \
       /opt/anneal-nix/rust-toolchain/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-* \
       /opt/anneal-nix/rust-toolchain/lib/rustlib/x86_64-unknown-linux-gnu/bin/opt \

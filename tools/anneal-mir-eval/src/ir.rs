@@ -2011,6 +2011,40 @@ pub enum FutexEff {
     FutexWake,
 }
 
+/// Rust target that a program was captured for, matching
+/// `Trusted.MirAst.CaptureTarget`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CaptureTarget {
+    #[default]
+    #[serde(rename = "x86_64-unknown-linux-gnu")]
+    X86_64UnknownLinuxGnu,
+    #[serde(rename = "aarch64-unknown-linux-gnu")]
+    Aarch64UnknownLinuxGnu,
+    /// A target that capture and Lean do not support. Profile v2 refuses it.
+    /// Profile v1 has no operation that depends on the target.
+    #[serde(rename = "other")]
+    Other,
+}
+
+impl CaptureTarget {
+    fn from_triple(triple: &str) -> Self {
+        match triple {
+            "x86_64-unknown-linux-gnu" => Self::X86_64UnknownLinuxGnu,
+            "aarch64-unknown-linux-gnu" => Self::Aarch64UnknownLinuxGnu,
+            _ => Self::Other,
+        }
+    }
+
+    /// The target triple, or `other`, as in the serialized program.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::X86_64UnknownLinuxGnu => "x86_64-unknown-linux-gnu",
+            Self::Aarch64UnknownLinuxGnu => "aarch64-unknown-linux-gnu",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// Function calling-convention ABI tag matching `Trusted.MirAst.AbiKind`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -2033,6 +2067,10 @@ impl AbiKind {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_default_target(target: &CaptureTarget) -> bool {
+    *target == CaptureTarget::default()
 }
 
 /// Basic block containing sequential statements and one terminator.
@@ -2147,6 +2185,10 @@ pub struct Program {
     /// (`Trusted.MirAst.Program.targetFeature`); `None` is the baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_feature: Option<X86Requirement>,
+    /// The captured Rust target (`Trusted.MirAst.Program.target`). A capture
+    /// manifest states it in its configuration only.
+    #[serde(default, skip_serializing_if = "is_default_target")]
+    pub target: CaptureTarget,
 }
 
 impl Default for Program {
@@ -2162,6 +2204,7 @@ impl Default for Program {
             has_local_panic_handler: default_has_local_panic_handler(),
             mir_profile_version: default_mir_profile_version(),
             target_feature: None,
+            target: CaptureTarget::default(),
         }
     }
 }
@@ -2292,7 +2335,7 @@ pub struct Manifest {
 
 impl Manifest {
     /// Extract an evaluation-ready `Program` carrying the manifest's configured
-    /// `pointer_bits`, `overflow_checks`, `panic` strategy, and
+    /// `pointer_bits`, `overflow_checks`, `panic` strategy, `target` and
     /// `target_feature`.
     pub fn into_program(mut self) -> Program {
         self.configure_program();
@@ -2310,6 +2353,7 @@ impl Manifest {
         self.program.pointer_width_bits = configuration.pointer_bits;
         self.program.overflow_checks = configuration.overflow_checks;
         self.program.panic = configuration.panic;
+        self.program.target = CaptureTarget::from_triple(&configuration.target);
         self.program.target_feature = configuration.target_feature;
     }
 }
@@ -2349,6 +2393,7 @@ impl CaptureInput {
                 .and_then(|p| p.get("overflow_checks"))
                 .and_then(serde_json::Value::as_bool);
             let explicit_prog_panic = raw.get("program").and_then(|p| p.get("panic")).cloned();
+            let has_prog_target = raw.get("program").is_some_and(|p| p.get("target").is_some());
             let mut manifest: Manifest = serde_json::from_value(raw)
                 .map_err(|err| format!("invalid capture manifest: {err}"))?;
             if let Some(explicit) = explicit_prog_ptr_bits
@@ -2382,6 +2427,13 @@ impl CaptureInput {
                 return Err(format!(
                     "manifest target feature mismatch: configuration.target_feature={:?} != program.target_feature={:?}",
                     manifest.configuration.target_feature, manifest.program.target_feature
+                ));
+            }
+            let target = CaptureTarget::from_triple(&manifest.configuration.target);
+            if has_prog_target && manifest.program.target != target {
+                return Err(format!(
+                    "manifest target mismatch: configuration.target={:?} != program.target={:?}",
+                    manifest.configuration.target, manifest.program.target
                 ));
             }
             manifest.configure_program();

@@ -54,6 +54,28 @@ fn stdlib_capability_is_opt_in_and_scoped_to_a_self_contained_named_crate() {
     assert_eq!(captured["configuration"]["stdlib_crate"], "core");
     assert_eq!(captured["selected"][0]["path"], "selected");
 
+    // It does so for both targets. Each capture takes the body of its own
+    // target.
+    let mut per_target = Fixture::new(&format!(
+        "{NO_CORE}\
+         #[cfg(target_arch = \"x86_64\")]\n\
+         pub fn arch() -> u8 {{ 201 }}\n\
+         #[cfg(target_arch = \"aarch64\")]\n\
+         pub fn arch() -> u8 {{ 202 }}\n"
+    ));
+    let extra = ["--select=arch", "--stdlib-crate=core"];
+    for (target, value) in
+        [("x86_64-unknown-linux-gnu", "201"), ("aarch64-unknown-linux-gnu", "202")]
+    {
+        let (output, dir) = per_target.capture_for(target, "core", &extra);
+        assert!(output.status.success(), "{output:?}");
+        let captured = manifest(&dir);
+        assert_eq!(captured["configuration"]["target"], target);
+        assert_eq!(captured["configuration"]["stdlib_crate"], "core");
+        let bodies = captured["program"]["bodies"].to_string();
+        assert!(bodies.contains(value), "{bodies}");
+    }
+
     // Even under `--stdlib-crate=core`, features outside the version-pinned
     // `core` allowlist (such as `ergonomic_clones` and `custom_mir`) stay
     // refused fail-closed.

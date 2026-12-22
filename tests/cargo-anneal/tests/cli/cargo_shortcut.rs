@@ -233,6 +233,15 @@ fn cargo_shortcut_nested_sources_flags_and_fail_closed_packages() {
             {"role": "proof", "module": "Sub.Lemma", "path": "Sub/Lemma.lean"},
         ])
     );
+    // The Cargo shortcut asks for the default target or for the one named.
+    assert_eq!(c["target"], "x86_64-unknown-linux-gnu");
+    let ev = r.join("ev-target");
+    let aarch64 = "aarch64-unknown-linux-gnu";
+    let (_, rec) = run_cargo_shortcut_probe(r, &ok, &ev, &["--target", aarch64]);
+    assert_eq!(rec["phase"], "capture-tool", "{rec}");
+    let req: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(ev.join("request.json")).unwrap()).unwrap();
+    assert_eq!(req["compilation"]["target"], aarch64);
     let _m = mk(r, "ws/m", "", &[("src/lib.rs", b"")]);
     let ws = r.join("ws");
     std::fs::write(ws.join("Cargo.toml"), "[workspace]\nmembers=[\"m\"]\n").unwrap();

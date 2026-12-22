@@ -101,7 +101,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=lean-extract /opt/anneal-lean /opt/anneal-lean
 COPY ci/pins/rust-stable.toml /tmp/rust-stable.toml
 
-# 1) Install SHA-256-verified rustup & capture nightly (rustc-dev, miri, rust-src, llvm-tools),
+# 1) Install SHA-256-verified rustup & capture nightly (rustc-dev, miri, rust-src, llvm-tools,
+#    and the standard library of the aarch64-unknown-linux-gnu capture target),
 #    verify commit hash, symlink-dedup libLLVM/librustc_driver, and populate /opt/anneal-nix/.
 # 2) Install explicit stable 1.100.0 into isolated /opt/anneal-rust-stable/bin with
 #    RUSTUP_HOME=/opt/anneal-rust-stable-rustup so audit-pass1/pass2 avoid nightly shadowing.
@@ -114,6 +115,7 @@ RUN set -eux; \
     chmod 0755 /tmp/rustup-init; \
     /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${CAPTURE_NIGHTLY}"; \
     rustup component add --toolchain "${CAPTURE_NIGHTLY}" rustc-dev miri rust-src llvm-tools; \
+    rustup target add --toolchain "${CAPTURE_NIGHTLY}" aarch64-unknown-linux-gnu; \
     rustc --version --verbose | grep -F "commit-hash: ${CAPTURE_RUSTC_COMMIT}"; \
     NIGHTLY_ROOT="$(rustc --print sysroot)"; \
     HOST_LIB="${NIGHTLY_ROOT}/lib"; \

@@ -11,6 +11,8 @@ and auditing them."""
 
 from __future__ import annotations
 
+import re
+
 from .support import (
     audit_mir_ast_sources,
     MIR_AST_DIR,
@@ -48,3 +50,27 @@ class LiveSourcesCases:
         self.assertIsNone(VARIABLE_DECL_RE.search("in " * 200 + "xxxxx"))
         errors = audit_mir_ast_sources(self._load_live_sources())
         self.assertEqual(errors, [])
+
+    def test_every_x86_core_call_is_refused_on_other_targets(self) -> None:
+        """`isX86CoreCall` ends in a wildcard, so Lean would accept a new x86
+        operation that it does not list, and `aarch64` programs could run it."""
+        terminators = (MIR_AST_DIR / "Terminators.lean").read_text(
+            encoding="utf-8"
+        )
+        boundary = (
+            MIR_AST_DIR.parent / "MirSemantics" / "Boundary.lean"
+        ).read_text(encoding="utf-8")
+        operations = re.findall(
+            r"(?m)^  \| (x86\w+)\b", strip_lean_comments(terminators)
+        )
+        self.assertIn("x86Detect", operations)
+        listed = re.search(
+            r"def isX86CoreCall : CoreCallOp → Bool\n(.*?) => true\n"
+            r"  \| _ => false\n",
+            strip_lean_comments(boundary),
+            re.DOTALL,
+        )
+        self.assertIsNotNone(listed)
+        self.assertEqual(
+            sorted(re.findall(r"\.(\w+)", listed.group(1))), sorted(operations)
+        )

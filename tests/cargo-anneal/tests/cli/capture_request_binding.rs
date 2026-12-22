@@ -634,3 +634,39 @@ printf '{{"status":"captured"}}\n'
         assert!(text.contains("`configuration.target_feature` ("), "{text}");
     }
 }
+
+/// A capture answers a request only for the target the request names. The
+/// refusal of an AArch64 capture for an x86-64 request is one of the cases of
+/// `capture_manifest_schema_config_and_source_binding_rejections`.
+#[cfg(unix)]
+#[test]
+fn capture_target_is_forwarded_and_never_substituted() {
+    let e = Cap::new();
+    let sc = r#"{"kind":"selected_unit","roots":["id"]}"#;
+    let diff = "capture differs from the requested compilation or scope";
+    let ok = (0, r#"{"status":"captured"}"#, "");
+    let (x86, aarch64) = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu");
+    let forwarded = || -> Vec<String> {
+        let argv = std::fs::read_to_string(e.0.path().join("args")).unwrap();
+        let argv: Vec<_> = argv.lines().map(str::to_owned).collect();
+        argv.windows(2).filter(|w| w[0] == "--target").map(|w| w[1].clone()).collect()
+    };
+    let default = Cap::json(5, true, 1, "", sc, "");
+    let arm = default.replace(x86, aarch64);
+    assert_ne!(default, arm);
+
+    // A request that names no target means x86-64.
+    e.chk(Route::Direct, &["--select", "id"], &arm, ok, (2, "tool_failed", diff));
+    assert_eq!(forwarded(), [x86]);
+
+    // An x86-64 capture does not answer an AArch64 request.
+    let flags = &["--select", "id", "--target", aarch64];
+    e.chk(Route::Cargo, flags, &default, ok, (2, "tool_failed", diff));
+    assert_eq!(forwarded(), [aarch64]);
+
+    // The matching capture passes this gate. It then fails on the missing
+    // `Captured.lean`, because the stub capture emits no Lean files.
+    let absent = "No such file or directory";
+    e.chk(Route::Direct, flags, &arm, ok, (2, "tool_failed", absent));
+    assert!(!e.0.path().join("lean.ran").exists());
+}

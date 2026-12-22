@@ -147,6 +147,8 @@ pub struct Args {
     target_feature: Option<CliTargetFeature>,
     #[arg(long, default_value = "2024", value_parser = ["2015", "2018", "2021", "2024"])]
     edition: String,
+    /// Rust target to compile for: `x86_64-unknown-linux-gnu` or
+    /// `aarch64-unknown-linux-gnu`. The sysroot must hold its standard library.
     #[arg(long)]
     target: String,
     /// Report all refused MIR sites per function and counts by reason in
@@ -302,6 +304,7 @@ pub struct Args {
     /// Opt-in concurrent weak-memory MIR capture (`mirProfileVersion := 2`),
     /// admitting `UnsafeCell<T>`, `Atomic<T>`, `core::sync::atomic::Ordering`,
     /// atomic operations, and confined raw pointers derived from `UnsafeCell`.
+    /// Only `--target x86_64-unknown-linux-gnu` supports it.
     #[arg(long, conflicts_with_all = ["stdlib_crate", "experimental_tree_borrows"])]
     concurrent: bool,
 }
@@ -401,6 +404,28 @@ pub(crate) struct DeclaredExtern {
 }
 
 impl Args {
+    /// Resolve `--target` to a modeled target, or refuse it.
+    ///
+    /// `Trusted.Concurrency.concurrentTargetAdmittedV2` says why concurrent
+    /// capture admits only `x86_64`.
+    pub(crate) fn resolved_target(&self) -> Result<ir::CaptureTarget, Failure> {
+        let target = ir::CaptureTarget::parse(&self.target).ok_or_else(|| {
+            Failure::unsupported(format!(
+                "unsupported target {:?}: capture admits only {}",
+                self.target,
+                ir::CaptureTarget::ALL.map(ir::CaptureTarget::as_str).join(" and "),
+            ))
+        })?;
+        if self.concurrent && target != ir::CaptureTarget::X86_64UnknownLinuxGnu {
+            return Err(Failure::unsupported(format!(
+                "--concurrent does not support {}: its hardware can reorder a relaxed load with \
+                 a later store, and the weak-memory model excludes that",
+                target.as_str(),
+            )));
+        }
+        Ok(target)
+    }
+
     pub(crate) fn resolved_scope(&self) -> Result<ir::Scope, Failure> {
         if self.scope.is_some() {
             let mut excluded_traits = BTreeSet::new();
@@ -758,11 +783,7 @@ fn resolve_verify_shard_plan(
 }
 
 fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
-    if args.target != "x86_64-unknown-linux-gnu" {
-        return Err(Failure::unsupported(
-            "the initial adapter supports only x86_64-unknown-linux-gnu",
-        ));
-    }
+    let target = args.resolved_target()?;
     // Declarations, selectors, and cfgs are sets. A declared alias selects its
     // canonical filename; it does not expose other ambient aliases to rustc.
     // The recording loader uses those names and their ancestor directories as
@@ -804,7 +825,7 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
     };
     let sysroot = identity::normalize_logical_sysroot(&raw_sysroot)?;
     args.sysroot = Some(sysroot.clone());
-    let verified = identity::verify_compiler(&sysroot, &args.target)?;
+    let verified = identity::verify_compiler(&sysroot, target.as_str())?;
     // Keep compiler side effects outside the public artifact pair. The
     // publication owner cleans up staging on every error and unwind; only its
     // completed directory rename permits a captured status below.
@@ -851,7 +872,7 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
     let ffi_export_count = ffi_exports.as_ref().map_or(0, |m| m.exports.len());
     let (destination, shard_count) = match prepared_shards {
         None => {
-            let lean = lean::render(&manifest.program);
+            let lean = lean::render_for_target(&manifest.program, manifest.configuration.target);
             let destination = publication
                 .publish_with_options(&json, lean.as_bytes(), None, ffi_exports_bytes.as_deref())
                 .map_err(Failure::io)?;
@@ -1229,6 +1250,54 @@ mod tests {
         let same = manifest_path(root, Some(root)).unwrap_err();
         assert_eq!(same.status, "unsupported");
         assert!(same.diagnostics[0].contains("must be a file inside --source-root"), "{same:?}");
+    }
+
+    #[test]
+    fn resolved_target_admits_a_closed_set_of_triples() {
+        let resolve_with = |triple: &str, extra: &[&str]| {
+            let target = format!("--target={triple}");
+            let base = [
+                "anneal-rustc-capture capture",
+                "--crate-root=lib.rs",
+                "--crate-name=demo",
+                &target,
+                "--out-dir=out",
+                "--source-file=lib.rs",
+                "--scope=crate",
+            ];
+            Args::try_parse_from(base.iter().chain(extra)).unwrap().resolved_target()
+        };
+        let resolve = |triple: &str| resolve_with(triple, &[]);
+        for target in ir::CaptureTarget::ALL {
+            assert_eq!(resolve(target.as_str()).unwrap(), target);
+            assert_eq!(serde_json::to_value(target).unwrap(), target.as_str());
+        }
+        for bad in [
+            "",
+            "x86_64",
+            "aarch64",
+            "x86_64-unknown-linux-musl",
+            "aarch64-unknown-linux-musl",
+            "aarch64-apple-darwin",
+            "aarch64_be-unknown-linux-gnu",
+            "AARCH64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu ",
+            "aarch64-unknown-linux-gnu.json",
+        ] {
+            let err = resolve(bad).unwrap_err();
+            assert_eq!(err.status, "unsupported", "{bad:?}");
+            assert!(
+                err.diagnostics[0]
+                    .contains("only x86_64-unknown-linux-gnu and aarch64-unknown-linux-gnu"),
+                "{err:?}"
+            );
+        }
+        // The weak-memory model covers only x86-64 hardware.
+        let [x86, arm] = ir::CaptureTarget::ALL;
+        assert_eq!(resolve_with(x86.as_str(), &["--concurrent"]).unwrap(), x86);
+        let err = resolve_with(arm.as_str(), &["--concurrent"]).unwrap_err();
+        assert_eq!(err.status, "unsupported");
+        assert!(err.diagnostics[0].contains("--concurrent does not support aarch64"), "{err:?}");
     }
 
     #[test]

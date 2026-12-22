@@ -940,10 +940,42 @@ noncomputable def buildCoversX86 (p : Program) (body : Body)
     (required : X86Requirement) : Bool :=
   coversX86 body.targetFeature required || coversX86 p.targetFeature required
 
+/-- Core calls that model an x86 instruction or CPU query. Upstream compiles
+the intrinsics under
+"#[cfg(any(target_arch = \"x86\", target_arch = \"x86_64\", doc))]" and the
+detector under "@CFG: any(target_arch = \"x86\", target_arch = \"x86_64\");",
+so no other target can call them. Every new x86 operation of `CoreCallOp` must
+be listed here: the last arm treats an unlisted one as portable.
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/stdarch/crates/core_arch/src/mod.rs#L338-L340
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L18-L21 -/
+noncomputable def isX86CoreCall : CoreCallOp → Bool
+  | .x86Detect _ _ | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
+  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _ => true
+  | _ => false
+
+/-- A body may use only the machine that `Program.target` names. An `aarch64`
+CPU has no `x86` feature that the build could enable or that a body could
+require on entry, detect, or execute. This fails closed on a capture whose
+target field and contents disagree.
+
+Static admission in Profiles v2 and v3 and of concurrent thread entries reaches
+this check. Profile v1 does not: `BodyStaticAdmitted` ignores `Program.target`
+and `Body.targetFeature`, and its machine runs no core call. -/
+noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
+  match p.target with
+  | .x86_64UnknownLinuxGnu => true
+  | .aarch64UnknownLinuxGnu =>
+    coversX86 .baseline p.targetFeature &&
+      coversX86 .baseline body.targetFeature &&
+      body.basicBlocks.all (fun bb =>
+        match bb.terminator with
+        | .coreCall op _ _ _ _ => !isX86CoreCall op
+        | _ => true)
+
 /-- For indirect calls the runtime callee is unknown. Conservatively check
 all possible bodies, including those reached through vtables. -/
 noncomputable def targetCallsAdmittedV2 (p : Program) (body : Body) : Bool :=
-  body.basicBlocks.zipIdx.all (fun e =>
+  targetMachineAdmittedV2 p body && body.basicBlocks.zipIdx.all (fun e =>
     match e.1.terminator with
     | .call id _ _ _ _ =>
       match getElem? p.bodies id with

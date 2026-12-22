@@ -21,7 +21,7 @@ fn edited(name: &str, edit: impl FnOnce(&mut Value)) -> Program {
 }
 
 /// Replace every occurrence of `from` in `value`, and require at least one.
-fn replace(value: &mut Value, from: &Value, to: &Value) {
+pub fn replace(value: &mut Value, from: &Value, to: &Value) {
     fn go(value: &mut Value, from: &Value, to: &Value) -> usize {
         if value == from {
             *value = to.clone();

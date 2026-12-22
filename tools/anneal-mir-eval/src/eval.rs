@@ -32,7 +32,7 @@ pub use self::admission_v2::single_array_access_v2;
 use self::{
     admission_v2::{
         assert_condition_types_valid, body_has_nested_ref_signature_v2,
-        body_iterator_uses_valid_v2, reachable_target_calls_admitted_v2,
+        body_iterator_uses_valid_v2, check_reachable_targets_v2,
     },
     copy_hazard_v2::check_assign_copy_hazard_v2,
     downcast_v2::{
@@ -2198,11 +2198,8 @@ pub fn validate_body_in_program(
                 "calling program fails transitive Profile v1 body static admission",
             ));
         }
-    } else if !reachable_target_calls_admitted_v2(program, body) {
-        return Err(FaultDetail::unsupported(
-            "a reachable call has no captured callee, or its callee needs target features that \
-             the caller has not detected",
-        ));
+    } else {
+        check_reachable_targets_v2(program, body)?;
     }
     Ok(())
 }

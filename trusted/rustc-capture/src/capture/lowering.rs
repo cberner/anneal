@@ -27,8 +27,9 @@ use super::{
         Callbacks, CaptureArtifacts, FeaturePolicy, OBSERVED_HOOK, check_allowed_features,
         check_builtin_cfg_lint, check_current_inputs, check_env_depinfo, check_extern_capabilities,
         check_no_ambient_builtin_macros, check_no_cfg_miri, check_no_custom_allocator,
-        check_stdlib_capability, manifest_source_files, validate_allow_features_option,
-        verified_profile_config, verify_session_sysroot, verify_sysroot_only_crates,
+        check_session_target, check_stdlib_capability, manifest_source_files,
+        validate_allow_features_option, verified_profile_config, verify_session_sysroot,
+        verify_sysroot_only_crates,
     },
     scope::{
         CallableCollisionIndex, ExclusionIndex, MAX_CALLED_INSTANCES, MAX_INSTANTIATION_DEPTH,
@@ -43,7 +44,7 @@ pub(super) struct CrateAdmissionConfig<'a> {
     pub(super) expected_target_feature: Option<ir::X86Requirement>,
     pub(super) verified_sysroot: &'a Path,
     pub(super) verified_sysroot_id: identity::DevIno,
-    pub(super) target: &'a str,
+    pub(super) target: ir::CaptureTarget,
     pub(super) requested_crate_type: ir::CrateType,
     pub(super) requested_panic: ir::PanicStrategy,
     pub(super) stdlib_crate: Option<ir::StdlibCrate>,
@@ -79,6 +80,7 @@ pub(super) fn verify_crate_admission(
     if tcx.dcx().has_errors().is_some() {
         return Err(Failure::compiler("compiler diagnostics prohibit capture"));
     }
+    check_session_target(tcx, cfg.target)?;
     let profile =
         verified_profile_config(tcx, cfg.expected_overflow_checks, cfg.expected_target_feature)?;
     let sysroot = verify_session_sysroot(
@@ -100,7 +102,7 @@ pub(super) fn verify_crate_admission(
     let extern_cnums = verify_sysroot_only_crates(
         tcx,
         cfg.verified_sysroot,
-        cfg.target,
+        cfg.target.as_str(),
         cfg.requested_crate_type,
         cfg.declared_externs,
     )?;
@@ -227,12 +229,16 @@ pub(crate) fn verify_session_crate_admission(
         .explicit
         .as_deref()
         .ok_or_else(|| "explicit --sysroot is required during capture".to_owned())?;
+    // Family capture states its layouts under
+    // `Anneal.Generics.x86_64Profile`, so it admits only that target.
     let target = match &opts.target_triple {
-        rustc_target::spec::TargetTuple::TargetTuple(t) if t == "x86_64-unknown-linux-gnu" => {
-            t.as_str()
+        rustc_target::spec::TargetTuple::TargetTuple(t)
+            if t == ir::CaptureTarget::X86_64UnknownLinuxGnu.as_str() =>
+        {
+            ir::CaptureTarget::X86_64UnknownLinuxGnu
         }
         other => {
-            return Err(format!("unsupported target `{other:?}` during capture"));
+            return Err(format!("unsupported target `{other:?}` during family capture"));
         }
     };
     let verified_sysroot =
@@ -276,15 +282,16 @@ pub(crate) fn verify_session_crate_admission(
     // sessions, and `verify_crate_admission` still re-verifies sysroot inode
     // identity on every entry.
     let verified_sysroot_id =
-        match ctfe::session_verified_sysroot_id(tcx, &verified_sysroot, target) {
+        match ctfe::session_verified_sysroot_id(tcx, &verified_sysroot, target.as_str()) {
             Some(id) => id,
             None => {
-                let verified_compiler = identity::verify_compiler(&verified_sysroot, target)
-                    .map_err(|err| format!("{err:?}"))?;
+                let verified_compiler =
+                    identity::verify_compiler(&verified_sysroot, target.as_str())
+                        .map_err(|err| format!("{err:?}"))?;
                 ctfe::record_session_verified_sysroot(
                     tcx,
                     verified_sysroot.clone(),
-                    target.to_owned(),
+                    target.as_str().to_owned(),
                     verified_compiler.sysroot_id,
                 );
                 verified_compiler.sysroot_id
@@ -373,6 +380,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
         args, declared_env, declared_externs, verified_sysroot, verified_compiler, ..
     } = *ctx;
     let (scope, reads) = (ctx.scope, &ctx.reads);
+    let target = args.resolved_target()?;
     let requested_crate_type: ir::CrateType = args.crate_type.into();
     let requested_panic: ir::PanicStrategy = args.panic.into();
     let stdlib_crate = args.stdlib_crate.map(ir::StdlibCrate::from);
@@ -390,7 +398,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
             expected_target_feature: args.target_feature.map(Into::into),
             verified_sysroot,
             verified_sysroot_id: verified_compiler.sysroot_id,
-            target: &args.target,
+            target,
             requested_crate_type,
             requested_panic,
             stdlib_crate,
@@ -2147,7 +2155,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
     }
     let ffi_exports = crate::ffi_exports::assemble_manifest(
         tcx,
-        &args.target,
+        target.as_str(),
         profile.pointer_bits,
         extracted_ffi_exports,
     )
@@ -2168,7 +2176,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
                 crate_type: requested_crate_type,
                 panic: requested_panic,
                 edition: args.edition.clone(),
-                target: args.target.clone(),
+                target,
                 cfg: args.cfg.clone(),
                 env: declared_env.clone(),
                 opt_level: profile.opt_level,

@@ -3044,8 +3044,10 @@ class GuardMutationUnitTests(unittest.TestCase):
             # little-endian non-`x86_64` or musl Linux profiles (`aarch64`,
             # `musl`, `riscv64gc`, `powerpc64le`), macOS, Windows, Android,
             # 32-bit, or big-endian — must be treated as unavailable because
-            # `anneal-rustc-capture` only supports `x86_64-unknown-linux-gnu`;
-            # `--suite all` must auto-skip rather than crashing in sanity.
+            # `anneal-rustc-capture` runs only on an
+            # `x86_64-unknown-linux-gnu` host, whichever target it captures
+            # for; `--suite all` must auto-skip rather than crashing in
+            # sanity.
             unsupported_profiles = (
                 ("aarch64-unknown-linux-gnu", "aarch64", "linux", "64", "little", 0),
                 ("x86_64-unknown-linux-musl", "x86_64", "linux", "64", "little", 0),

@@ -19,9 +19,10 @@ use std::{collections::BTreeSet, fs, path::PathBuf, process::Command};
 use anneal_mir_eval::{
     AllocByte, Allocation, AssertKind, BinOp, Block, Body, CallerMemory, CaptureInput, ConstLit,
     CoreCallOp, EvalConfig, FaultKind, FindPanicReport, IntTy, IntWidth, Mutability, Operand,
-    Outcome, PanicStrategy, Place, ProbeConfig, Program, ProjectionElem, PtrVal, Rvalue, Scope,
-    Statement, TargetEndian, TerminalOut, Terminator, Ty, UbClass, UnwindAction, Val,
-    eval_body_with_caller_mem, eval_body_with_config, find_panic_body, probe_body,
+    Outcome, PanicStrategy, Place, ProbeConfig, Program, ProjectionElem, PtrVal, Rvalue, ScalarVal,
+    Scope, Statement, TargetEndian, TerminalOut, Terminator, Ty, UbClass, UnwindAction, Val,
+    eval_body_with_caller_mem, eval_body_with_config, find_panic_body,
+    format_rust_panic_reproducer, ir::X86Requirement, probe_body,
 };
 
 const U8_TY: Ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
@@ -1248,4 +1249,30 @@ fn cli_find_panic_overflow_and_real_captured_fixtures() {
         "expected non-standalone call path ignore attribute:\n{}",
         ti_cex.reproducer_rust
     );
+}
+
+/// A `#[target_feature]` reproducer must check the CPU before its unsafe
+/// call, and a baseline reproducer needs neither the check nor `unsafe`.
+#[test]
+fn target_feature_reproducer_checks_cpu_before_unsafe_call() {
+    let reproducer = |feature| {
+        let mut body = build_overflow_add_body("rust-path-v1::math::add");
+        body.target_feature = feature;
+        let args = [0xff, 1].map(|n| Val::Scalar(ScalarVal::new(IntWidth::I8, false, n)));
+        let mem = CallerMemory::default();
+        let program = abort_v2_program(body, true);
+        format_rust_panic_reproducer(&program, 0, &args, &mem, None, TargetEndian::Little)
+    };
+    for (feature, name) in [(X86Requirement::Avx2, "avx2"), (X86Requirement::Avx512f, "avx512f")] {
+        let snippet = reproducer(Some(feature));
+        let check = snippet
+            .find(&format!("if !std::is_x86_feature_detected!(\"{name}\") {{"))
+            .unwrap_or_else(|| panic!("missing {name} check:\n{snippet}"));
+        let skip = snippet.find("return;").expect("early return");
+        let call = snippet.find("unsafe { math::add(arg0, arg1) }").expect("unsafe call");
+        assert!(check < skip && skip < call, "{snippet}");
+    }
+    let baseline = reproducer(None);
+    assert!(!baseline.contains("is_x86_feature_detected"), "{baseline}");
+    assert!(baseline.contains("let _ = math::add(arg0, arg1);"), "{baseline}");
 }

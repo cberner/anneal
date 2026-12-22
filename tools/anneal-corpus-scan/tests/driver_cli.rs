@@ -2090,8 +2090,8 @@ pub fn other_detector() -> bool { std::is_x86_feature_detected!("aes") }
     assert!(!get("other_detector").direct_blockers.is_empty());
 }
 
-/// Code built with `-Ctarget-feature` may call functions that need what the
-/// build enables. An intrinsic still needs the attribute on its own caller.
+/// Code built with `-Ctarget-feature` may call the functions and the
+/// intrinsics that need what the build enables.
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn build_feature_covers_calls() {
@@ -2107,7 +2107,8 @@ pub fn calls_narrow(v: u64) -> u64 { unsafe { narrow(v) } }
 pub fn calls_wide(v: u64) -> u64 { unsafe { wide(v) } }
 pub fn points_narrow(v: u64) -> u64 { let f: unsafe fn(u64) -> u64 = narrow; unsafe { f(v) } }
 pub fn points_wide(v: u64) -> u64 { let f: unsafe fn(u64) -> u64 = wide; unsafe { f(v) } }
-pub fn direct(a: __m256i, b: __m256i) -> __m256i { unsafe { _mm256_add_epi64(a, b) } }
+pub fn adds_narrow(a: __m256i, b: __m256i) -> __m256i { unsafe { _mm256_add_epi64(a, b) } }
+pub fn adds_wide(a: __m512i, b: __m512i) -> __m512i { unsafe { _mm512_add_epi64(a, b) } }
 "#;
     for (flag, covered) in [
         (None, [false, false]),
@@ -2120,14 +2121,15 @@ pub fn direct(a: __m256i, b: __m256i) -> __m256i { unsafe { _mm256_add_epi64(a, 
         let rep = x.lib(source, &flags);
         let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
         for (callee, covered) in ["narrow", "wide"].into_iter().zip(covered) {
-            for (caller, blocker) in
-                [("calls", "crate_gate_codegen_attrs"), ("points", "cast_fnptr_and_coercions")]
-            {
+            for (caller, blocker) in [
+                ("calls", "crate_gate_codegen_attrs"),
+                ("points", "cast_fnptr_and_coercions"),
+                ("adds", "std_simd_intrinsics_and_portable_simd"),
+            ] {
                 let found = &get(&format!("{caller}_{callee}")).direct_blockers;
                 assert_eq!(has(found, blocker), !covered, "{flag:?} {caller}_{callee}: {found:?}");
             }
         }
-        assert!(has(&get("direct").direct_blockers, "std_simd_intrinsics_and_portable_simd"));
     }
 }
 

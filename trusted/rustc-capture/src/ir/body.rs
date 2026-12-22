@@ -52,6 +52,12 @@ impl X86Requirement {
         }
     }
 
+    /// The build whose whole `-Ctarget-feature` value is `flag`, the inverse of
+    /// [`Self::flag`].
+    pub(crate) fn from_flag(flag: &str) -> Option<Self> {
+        [Self::Avx2, Self::Avx512f].into_iter().find(|build| Self::flag(Some(*build)) == flag)
+    }
+
     pub(crate) fn covered_by(self, caller: Option<Self>) -> bool {
         caller == Some(self) || caller == Some(Self::Avx512f)
     }

@@ -981,7 +981,7 @@ pub(super) fn ty_in<'tcx>(
                 && args.len() == 1
                 && args[0]
                     .as_type()
-                    .is_some_and(|inner| super::calls::is_usize_range(tcx, inner)) =>
+                    .is_some_and(|inner| super::calls::is_int_range(tcx, inner)) =>
         {
             struct_ty_with_args(
                 tcx,

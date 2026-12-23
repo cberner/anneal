@@ -29,8 +29,8 @@ use crate::{
     },
     target::TargetLayout,
     value::{
-        FaultDetail, PtrVal, UbClass, Val, check_val, has_interior_mutability_v2, is_data_ty_v2,
-        is_sized_no_ref_v2, is_slice_iterator_state,
+        FaultDetail, PtrVal, ScalarVal, UbClass, Val, check_val, has_interior_mutability_v2,
+        is_data_ty_v2, is_sized_no_ref_v2, is_slice_iterator_state,
     },
 };
 
@@ -233,7 +233,9 @@ pub(super) fn exec_slice_op_v2(
         }
         CoreCallOp::RangeInclusiveNew => match (args, dst_ty) {
             ([(lo_ty, lo), (hi_ty, hi)], Ty::Struct(sty))
-                if lo_ty.is_usize() && hi_ty.is_usize() && is_range_inclusive_state(sty) =>
+                if range_index(dst_ty).is_some()
+                    && matches!(sty.fields.as_slice(), [a, b, Ty::Bool]
+                        if a.structural_eq(lo_ty) && b.structural_eq(hi_ty)) =>
             {
                 returned(Val::Tuple(vec![lo.clone(), hi.clone(), Val::Bool(false)]))
             }
@@ -241,7 +243,7 @@ pub(super) fn exec_slice_op_v2(
         },
         CoreCallOp::RangeRev => match (args, dst_ty) {
             ([(ty, v)], Ty::Struct(sty))
-                if is_usize_range(ty)
+                if range_index(ty).is_some()
                     && matches!(sty.fields.as_slice(), [inner] if inner.structural_eq(ty)) =>
             {
                 returned(Val::Tuple(vec![v.clone()]))
@@ -249,7 +251,9 @@ pub(super) fn exec_slice_op_v2(
             _ => Err(signature_mismatch()),
         },
         CoreCallOp::RangeIntoIter => match args {
-            [(ty, v)] if is_usize_range_iter(ty) && ty.structural_eq(dst_ty) => returned(v.clone()),
+            [(ty, v)] if range_iter_index(ty).is_some() && ty.structural_eq(dst_ty) => {
+                returned(v.clone())
+            }
             _ => Err(signature_mismatch()),
         },
         CoreCallOp::RangeNext => exec_range_next(mem, moved, endian, args, dst_ty),
@@ -572,24 +576,43 @@ fn exec_as_ptr(
     returned(Val::Ptr(s.ptr))
 }
 
-/// Fields of `RangeInclusive<usize>`: start, end, and the exhausted flag.
-fn is_range_inclusive_state(sty: &StructTy) -> bool {
-    matches!(sty.fields.as_slice(), [lo, hi, Ty::Bool] if lo.is_usize() && hi.is_usize())
-}
-
-fn is_usize_range(ty: &Ty) -> bool {
+/// The index type of `Range<T>` or `RangeInclusive<T>` over an integer `T`
+/// (`rangeIndexTy?`). The fields are start, end and, for an inclusive range,
+/// the exhausted flag.
+fn range_index(ty: &Ty) -> Option<IntTy> {
     match ty {
-        Ty::Range { elem } => elem.is_usize(),
-        Ty::Struct(sty) => is_range_inclusive_state(sty),
-        _ => false,
+        Ty::Range { elem } if elem.is_usize() => {
+            Some(IntTy { width: IntWidth::Isize, signed: false })
+        }
+        Ty::Struct(sty) => match sty.fields.as_slice() {
+            [Ty::Int(lo), Ty::Int(hi)] | [Ty::Int(lo), Ty::Int(hi), Ty::Bool] if lo == hi => {
+                Some(*lo)
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
 
-/// A range, or the `Rev` of one.
-fn is_usize_range_iter(ty: &Ty) -> bool {
-    is_usize_range(ty)
-        || matches!(ty, Ty::Struct(sty)
-            if matches!(sty.fields.as_slice(), [inner] if is_usize_range(inner)))
+/// The index type of a range, or of the `Rev` of one (`rangeIterIndexTy?`).
+fn range_iter_index(ty: &Ty) -> Option<IntTy> {
+    match ty {
+        Ty::Struct(sty) if sty.fields.len() == 1 => range_index(&sty.fields[0]),
+        _ => range_index(ty),
+    }
+}
+
+/// `rangeRank`: the number of values of the index type below `v`. Flipping the
+/// sign bit of a signed integer keeps the order and makes `MIN` rank 0.
+fn range_rank(v: ScalarVal) -> u128 {
+    let sign = if v.signed { 1 << (v.width.bits() - 1) } else { 0 };
+    v.truncated_bits() ^ sign
+}
+
+/// `rangeIndexAt`: the value of the index type with the given rank.
+fn range_index_at(IntTy { width, signed }: IntTy, rank: u128) -> Val {
+    let sign = if signed { 1 << (width.bits() - 1) } else { 0 };
+    Val::Scalar(ScalarVal::new(width, signed, rank ^ sign))
 }
 
 /// The iterator behind an `Iterator::next` receiver `&mut ty`
@@ -627,9 +650,9 @@ fn exec_range_next(
     let [(Ty::Ref { mutability: Mutability::Mut, pointee: ty }, ptr)] = args else {
         return Err(signature_mismatch());
     };
-    if !is_usize_range_iter(ty) || !matches!(dst_ty, Ty::Option { elem } if elem.is_usize()) {
-        return Err(signature_mismatch());
-    }
+    let index = range_iter_index(ty)
+        .filter(|i| matches!(dst_ty, Ty::Option { elem } if **elem == Ty::Int(*i)))
+        .ok_or_else(signature_mismatch)?;
     let (place, val) = load_receiver(mem, moved, endian, ty, ptr)?;
     // `Rev` holds the range in its only field.
     let (range_ty, range_off, range, reverse) = match (ty.as_ref(), &val) {
@@ -640,14 +663,21 @@ fn exec_range_next(
         _ => (ty.as_ref(), 0, &val, false),
     };
     let (lo, hi, inclusive, exhausted, offsets) = match (range_ty, range) {
-        (Ty::Range { .. }, Val::Range { start, end }) => {
-            (*start, *end, false, false, [0, TargetLayout::current().words(1).size, 0])
-        }
+        (Ty::Range { .. }, Val::Range { start, end }) => (
+            u128::from(*start),
+            u128::from(*end),
+            false,
+            false,
+            [0, TargetLayout::current().words(1).size, 0],
+        ),
         (Ty::Struct(sty), Val::Tuple(vs)) => {
             match (vs.as_slice(), sty.layout.field_offsets.as_slice()) {
+                ([Val::Scalar(lo), Val::Scalar(hi)], [a, b]) => {
+                    (range_rank(*lo), range_rank(*hi), false, false, [*a as u64, *b as u64, 0])
+                }
                 ([Val::Scalar(lo), Val::Scalar(hi), Val::Bool(done)], [a, b, flag]) => (
-                    lo.truncated_bits() as u64,
-                    hi.truncated_bits() as u64,
+                    range_rank(*lo),
+                    range_rank(*hi),
                     true,
                     *done,
                     [*a as u64, *b as u64, *flag as u64],
@@ -662,9 +692,9 @@ fn exec_range_next(
         return returned(Val::OptionVal(None));
     } else if lo < hi {
         if reverse {
-            (if inclusive { hi } else { hi - 1 }, 1, Val::usize_val(hi - 1))
+            (if inclusive { hi } else { hi - 1 }, 1, range_index_at(index, hi - 1))
         } else {
-            (lo, 0, Val::usize_val(lo + 1))
+            (lo, 0, range_index_at(index, lo + 1))
         }
     } else if inclusive && lo == hi {
         (lo, 2, Val::Bool(true))
@@ -673,12 +703,12 @@ fn exec_range_next(
     };
     let field_ty = match field {
         2 => Ty::Bool,
-        _ => Ty::Int(IntTy { width: IntWidth::Isize, signed: false }),
+        _ => Ty::Int(index),
     };
     let field_place =
         MemPlace { alloc_id: place.alloc_id, offset: place.offset + range_off + offsets[field] };
     store_indirect_tracked(mem, moved, endian, &field_ty, field_place, &new, true)?;
-    returned(some(Val::usize_val(item)))
+    returned(some(range_index_at(index, item)))
 }
 
 /// `sliceIteratorItem`: the type that `next` yields for each iterator state.

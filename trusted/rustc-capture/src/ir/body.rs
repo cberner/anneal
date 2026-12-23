@@ -3169,20 +3169,19 @@ impl Body {
                             args,
                         ) if slice_iterator_signature(op, args, &dst_ty) => {}
                         (CoreCallOp::RangeInclusiveNew, [start, end])
-                            if *start == usize_ty
-                                && *end == usize_ty
-                                && dst_ty.is_usize_inclusive() => {}
+                            if start == end && dst_ty.inclusive_range_index() == Some(start) => {}
                         (CoreCallOp::RangeRev, [range])
-                            if range.is_usize_range()
+                            if range.range_index().is_some()
                                 && matches!(&dst_ty, Ty::Struct(s) if s.is_synthetic() && s.fields() == [range.clone()]) =>
                             {}
                         (CoreCallOp::RangeIntoIter, [iter])
-                            if *iter == dst_ty && iter.is_range_iterator() => {}
+                            if *iter == dst_ty && iter.range_iterator_index().is_some() => {}
                         (
                             CoreCallOp::RangeNext,
                             [Ty::Ref { mutability: Mutability::Mut, pointee }],
-                        ) if pointee.is_range_iterator()
-                            && dst_ty == Ty::Option { elem: Box::new(usize_ty.clone()) } => {}
+                        ) if pointee.range_iterator_index().is_some_and(
+                            |index| matches!(&dst_ty, Ty::Option { elem } if **elem == *index),
+                        ) => {}
                         (CoreCallOp::IntFrom { src, dst }, [arg_ty])
                             if src.lossless_from_admitted(*dst)
                                 && *arg_ty == Ty::Int(*src)

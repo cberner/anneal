@@ -18,10 +18,13 @@ use super::{Result, current_aliasing_mode};
 use crate::ir::{self, AliasingMode, CoreCallOp, Mutability, Ty};
 use crate::mir_shared::{CoreRange, core_def_path, core_range};
 
-pub(in crate::extract) fn is_usize_range<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
+/// `Range<T>` or `RangeInclusive<T>` over a primitive integer `T`. `Step` is
+/// also implemented for `char`, which skips the surrogates, and for the IP
+/// address types. Neither has the modeled order and successor.
+pub(in crate::extract) fn is_int_range<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
     matches!(*t.kind(), ty::Adt(adt, args)
         if matches!(core_range(tcx, adt.did()), Some(CoreRange::Range | CoreRange::Inclusive))
-        && args.len() == 1 && args[0].as_type() == Some(tcx.types.usize))
+        && args.len() == 1 && args[0].as_type().is_some_and(|idx| idx.is_integral()))
 }
 
 /// Restrict the Iterator blanket impl ("impl<I: Iterator> IntoIterator for I")
@@ -46,12 +49,12 @@ pub(in crate::extract) fn iterator_call<'tcx>(
         return Ok(None);
     }
 
-    let range = is_usize_range(tcx, t);
+    let range = is_int_range(tcx, t);
     let rev = matches!(*t.kind(), ty::Adt(adt, params)
         if core_def_path(tcx, adt.did()).as_deref() == Some("core::iter::adapters::rev::Rev")
-        && params.len() == 1 && params[0].as_type().is_some_and(|x| is_usize_range(tcx, x)));
+        && params.len() == 1 && params[0].as_type().is_some_and(|x| is_int_range(tcx, x)));
     let op = match path.as_str() {
-        "core::ops::range::RangeInclusive::<Idx>::new" if t == tcx.types.usize => {
+        "core::ops::range::RangeInclusive::<Idx>::new" if t.is_integral() => {
             CoreCallOp::RangeInclusiveNew
         }
         "core::iter::traits::iterator::Iterator::rev" if range => CoreCallOp::RangeRev,

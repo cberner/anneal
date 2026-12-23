@@ -769,7 +769,8 @@ impl StructTy {
         // Only the authenticated Rev wrapper may contain a Range<usize>
         // without making Range a general data type.
         let sty = if key.starts_with("anneal:rev:") && fields.len() == 1 {
-            Self::try_new_with(id, size, align_log2, field_offsets, fields, Ty::is_usize_range)?
+            let is_range = |ty: &Ty| ty.range_index().is_some();
+            Self::try_new_with(id, size, align_log2, field_offsets, fields, is_range)?
         } else {
             Self::try_new(id, size, align_log2, field_offsets, fields)?
         };
@@ -831,6 +832,18 @@ impl StructTy {
     /// monomorphized sysroot struct lowered to `MirTy.struct_`).
     pub fn is_synthetic(&self) -> bool {
         self.synthetic.is_some()
+    }
+
+    /// Whether capture lowered this struct from the sysroot type
+    /// `core::ops::range::{name}<_>`. The key holds the type's path
+    /// (`std_adt_key`), so no crate-local or tuple struct with the same fields
+    /// passes.
+    fn is_core_range(&self, name: &str) -> bool {
+        self.synthetic
+            .as_deref()
+            .and_then(|key| key.strip_prefix("anneal:adt:v1:core::ops::range::"))
+            .and_then(|path| path.strip_prefix(name))
+            .is_some_and(|args| args.starts_with('<'))
     }
 
     pub fn layout(&self) -> &StructLayout {
@@ -1886,21 +1899,48 @@ impl Ty {
                 if pointee.slice_iterator_fields().is_some())
     }
 
-    pub(super) fn is_usize_inclusive(&self) -> bool {
-        let u = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
-        matches!(self, Self::Struct(s) if s.is_synthetic() && s.fields() == [u.clone(), u, Self::Bool])
+    /// The index type of `RangeInclusive<T>` over a primitive integer `T`.
+    pub(super) fn inclusive_range_index(&self) -> Option<&Self> {
+        match self {
+            Self::Struct(s) if s.is_core_range("RangeInclusive") => match s.fields() {
+                [lo @ Self::Int(_), hi, Self::Bool] if lo == hi => Some(lo),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
-    pub(super) fn is_usize_range(&self) -> bool {
-        matches!(self, Self::Range { elem } if **elem == Self::Int(IntTy { width: IntWidth::Isize, signed: false }))
-            || self.is_usize_inclusive()
+    /// The index type of `Range<T>` or `RangeInclusive<T>` over a primitive
+    /// integer `T` (`Trusted.MirSemantics.rangeIndexTy?`).
+    pub(super) fn range_index(&self) -> Option<&Self> {
+        match self {
+            Self::Range { elem }
+                if **elem == Self::Int(IntTy { width: IntWidth::Isize, signed: false }) =>
+            {
+                Some(&**elem)
+            }
+            Self::Struct(s) if s.is_core_range("Range") => match s.fields() {
+                [lo @ Self::Int(_), hi] if lo == hi => Some(lo),
+                _ => None,
+            },
+            _ => self.inclusive_range_index(),
+        }
     }
 
-    pub(super) fn is_range_iterator(&self) -> bool {
-        self.is_usize_range()
-            || matches!(self, Self::Struct(s)
-            if s.synthetic.as_deref().is_some_and(|k| k.starts_with("anneal:rev:"))
-                && matches!(s.fields(), [f] if f.is_usize_range()))
+    /// The index type of a range or of `Rev` over one
+    /// (`Trusted.MirSemantics.rangeIterIndexTy?`).
+    pub(super) fn range_iterator_index(&self) -> Option<&Self> {
+        match self {
+            Self::Struct(s)
+                if s.synthetic.as_deref().is_some_and(|k| k.starts_with("anneal:rev:")) =>
+            {
+                match s.fields() {
+                    [inner] => inner.range_index(),
+                    _ => None,
+                }
+            }
+            _ => self.range_index(),
+        }
     }
 
     /// Whether this type belongs to the Profile v2 fixed-size data fragment
@@ -2463,7 +2503,9 @@ impl Ty {
                     || elem.is_ptr_or_ref_struct_v2()
             }
             Self::Struct(_) => {
-                self.is_owned_data() || self.is_ptr_or_ref_struct_v2() || self.is_range_iterator()
+                self.is_owned_data()
+                    || self.is_ptr_or_ref_struct_v2()
+                    || self.range_iterator_index().is_some()
             }
             Self::Union(_) => self.is_supported_v2_data(),
             Self::Tuple { fields } => fields.iter().all(Self::is_supported_v2_local),
@@ -2481,7 +2523,7 @@ impl Ty {
                 Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
                 Self::Str => true,
                 Self::DynTrait { .. } => true,
-                ty if *mutability == Mutability::Mut && ty.is_range_iterator() => true,
+                ty if *mutability == Mutability::Mut && ty.range_iterator_index().is_some() => true,
                 Self::Struct(_)
                     if *mutability == Mutability::Mut
                         && pointee.slice_iterator_fields().is_some() =>
@@ -2509,7 +2551,7 @@ impl Ty {
                             | Self::RawPtr { .. }
                             | Self::DynTrait { .. }
                             | Self::FmtFormatter
-                    ) && (!inner_pt.is_range_iterator() || inner_pt.is_owned_data())
+                    ) && (inner_pt.range_iterator_index().is_none() || inner_pt.is_owned_data())
                         && inner_pt.slice_iterator_fields().is_none()
                         && pointee.is_supported_v2_local()
                 }

@@ -341,7 +341,7 @@ Placing `Trusted.Correspondence*`, `Anneal.MirCorrespondence.*`, and
      `.sysrootFoundation` modules from the pinned sysroot, and **replays all
      non-`isPartial` safe `.vendorMiri` constants across all 183 vendored
      closure modules from scratch in the standalone Lean kernel
-     (`baseEnv.toKernelEnv.replay`)**—omitting the 75 compiler-generated
+     (`Kernel.Environment.replay`)**—omitting the compiler-generated
      `isPartial` (`*._unsafe_rec`) codegen helpers so replay fails with
      `unknown constant` if any safe constant references a skipped `unsafe` or
      `partial` constant—while rejecting `isUnsafe`, `axiom`, `sorryAx`,

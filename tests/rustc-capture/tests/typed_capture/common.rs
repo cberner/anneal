@@ -259,6 +259,33 @@ pub(crate) fn assert_refused(name: &str, fixture: &Capture, output: &Output, exp
     fixture.assert_no_capture_artifacts();
 }
 
+/// Capture the crate `source` and return its manifest and Lean source.
+pub(crate) fn captured(source: &str, args: &[&str]) -> (Value, String) {
+    let fixture = Capture::new(source.as_bytes());
+    let out = fixture.command().arg("--scope=crate").args(args).output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+    (fixture.manifest(), fixture.lean_source())
+}
+
+/// Require that the crate `source` is not captured and return the reasons.
+pub(crate) fn refused(source: &str, args: &[&str]) -> String {
+    let fixture = Capture::new(source.as_bytes());
+    let out = fixture.command().arg("--scope=crate").args(args).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{source}: {out:?}");
+    let result = status(&out);
+    assert_eq!(result["status"], "unsupported", "{source}: {result}");
+    fixture.assert_no_capture_artifacts();
+    result.to_string()
+}
+
+/// The body of the function `name` in a manifest.
+pub(crate) fn body<'a>(manifest: &'a Value, name: &str) -> &'a Value {
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let is = |b: &&Value| b["identity"] == format!("rust-path-v1::{name}");
+    bodies.iter().find(is).unwrap_or_else(|| panic!("no body {name}"))
+}
+
 pub(crate) fn body_terminator_kinds(manifest: &Value, identity: &str) -> Vec<String> {
     let body = manifest["program"]["bodies"]
         .as_array()

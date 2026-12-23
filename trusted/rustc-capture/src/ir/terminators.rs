@@ -16,6 +16,7 @@ use super::{
     rvalues::{BinOp, Operand, Place},
     serialize::serialize_switch_targets_decimal,
     types::{IntTy, IntWidth, Mutability, Ty, is_unicode_scalar},
+    x86::X86Feature,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -344,7 +345,7 @@ pub enum CoreCallOp {
     /// panic/abort) after validating `&mut Formatter` and `&str`.
     FmtWriteStr,
     /// Machine-wide std_detect result. See everyX86Machine in Lean.
-    X86Detect { avx512f: bool },
+    X86Detect { feature: X86Feature },
     /// `core::intrinsics::simd::simd_splat` or
     /// `core::simd::Simd::<T, N>::splat`.
     SimdSplat {

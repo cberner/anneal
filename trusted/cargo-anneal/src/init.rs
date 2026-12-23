@@ -184,22 +184,21 @@ public theorem verify : Expected.claim := by
   --    `&mut Option<&T>`: every call to such a function must leave its caller
   --    no dangling reference.
   -- 2. The program detects x86 features at run time: `everyX86Machine` requires
-  --    the claim for every pair of detector answers.
+  --    the claim for all answers of the detectors.
   first
   | exact captured
   | refine ⟨captured, ?_⟩
     change LeavesCallersSafeV2 Captured.program Spec.specs.safety
-  | refine ⟨captured, fun avx2 avx512f => ?_⟩
-    change ProgramVerifiedV2
-      (onX86Machine Captured.program avx2 avx512f) Spec.specs
+  | refine ⟨captured, fun has => ?_⟩
+    change ProgramVerifiedV2 (onX86Machine Captured.program has) Spec.specs
     refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩
   | refine ⟨⟨captured,
         (?_ : LeavesCallersSafeV2 Captured.program Spec.specs.safety)⟩,
-      fun avx2 avx512f =>
+      fun has =>
         ⟨(⟨rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩ : ProgramVerifiedV2
-            (onX86Machine Captured.program avx2 avx512f) Spec.specs),
+            (onX86Machine Captured.program has) Spec.specs),
           (?_ : LeavesCallersSafeV2
-            (onX86Machine Captured.program avx2 avx512f) Spec.specs.safety)⟩⟩
+            (onX86Machine Captured.program has) Spec.specs.safety)⟩⟩
 
 end Proof
 "

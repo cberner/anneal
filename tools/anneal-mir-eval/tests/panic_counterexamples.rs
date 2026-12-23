@@ -22,7 +22,7 @@ use anneal_mir_eval::{
     Mutability, Operand, Outcome, PanicStrategy, Place, ProbeConfig, Program, ProjectionElem,
     PtrVal, Rvalue, ScalarVal, Scope, Statement, TargetEndian, TerminalOut, Terminator, Ty,
     UbClass, UnwindAction, Val, eval_body_with_caller_mem, eval_body_with_config, find_panic_body,
-    format_rust_panic_reproducer, ir::X86Requirement, probe_body,
+    format_rust_panic_reproducer, ir::X86Feature, probe_body,
 };
 
 const U8_TY: Ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
@@ -1272,8 +1272,9 @@ fn cli_find_panic_overflow_and_real_captured_fixtures() {
 /// A witness that depends on a feature detector must state its answers.
 #[test]
 fn reproducer_states_detector_answers() {
+    let feature = |name| X86Feature::named(name).unwrap();
     let detect = Terminator::CoreCall {
-        op: CoreCallOp::X86Detect { avx512f: true },
+        op: CoreCallOp::X86Detect { feature: feature("avx512f") },
         args: Vec::new(),
         dst: Place::local(1),
         target: Some(1),
@@ -1300,23 +1301,20 @@ fn reproducer_states_detector_answers() {
         let witness = found.panic_counterexample.unwrap_or_else(|| panic!("{:?}", found.report));
         witness.reproducer_rust
     };
-    for (avx2, avx512f, line) in [
-        (false, false, "avx2: no, avx512f: no"),
-        (true, false, "avx2: yes, avx512f: no"),
-        (false, true, "avx2: no, avx512f: yes"),
-        (true, true, "avx2: yes, avx512f: yes"),
-    ] {
-        let config = EvalConfig::profile_v2(TargetEndian::Little).with_x86_features(avx2, avx512f);
+    // Only the one feature that the program asks for matters.
+    for (reported, answer) in [(&[][..], "no"), (&["avx2"], "no"), (&["avx2", "avx512f"], "yes")] {
+        let reported = reported.iter().copied().map(feature).collect();
+        let config = EvalConfig::profile_v2(TargetEndian::Little).with_x86_features(reported);
         // The assertion fails for the answer that the machine gives.
-        let got = snippet(!avx512f, config, None);
-        let line = format!("// Found with these detected CPU features: {line}.");
+        let got = snippet(answer == "no", config, None);
+        let line = format!("// Found with these detected CPU features: avx512f: {answer}.");
         assert!(got.contains(&line), "{got}");
     }
     // The build answers for its own features.
     let config = EvalConfig::profile_v2(TargetEndian::Little);
-    let avx2 = snippet(true, config, Some(X86Requirement::Avx2));
+    let avx2 = snippet(true, config, Some(feature("avx2")));
     assert!(avx2.contains("// Found with these detected CPU features: avx512f: no."), "{avx2}");
-    let avx512f = snippet(true, config, Some(X86Requirement::Avx512f));
+    let avx512f = snippet(true, config, Some(feature("avx512f")));
     assert!(!avx512f.contains("detected CPU features"), "{avx512f}");
 }
 
@@ -1358,9 +1356,9 @@ fn reproducer_names_the_build() {
     assert!(i686.contains("// Captured for i686-unknown-linux-gnu;"), "{i686}");
     let x32 = snippet(CaptureTarget::X86_64UnknownLinuxGnux32, None);
     assert!(x32.contains("// Captured for x86_64-unknown-linux-gnux32;"), "{x32}");
-    for feature in [X86Requirement::Avx2, X86Requirement::Avx512f] {
-        let got = snippet(x86_64, Some(feature));
-        let line = format!("// Captured with -Ctarget-feature=+{};", feature.name());
+    for feature in ["avx2", "avx512f"] {
+        let got = snippet(x86_64, X86Feature::named(feature));
+        let line = format!("// Captured with -Ctarget-feature=+{feature};");
         assert!(got.contains(&line), "{got}");
     }
 }
@@ -1369,24 +1367,36 @@ fn reproducer_names_the_build() {
 /// call, and a baseline reproducer needs neither the check nor `unsafe`.
 #[test]
 fn target_feature_reproducer_checks_cpu_before_unsafe_call() {
-    let reproducer = |feature| {
+    let reproducer = |features: &[&str]| {
         let mut body = build_overflow_add_body("rust-path-v1::math::add");
-        body.target_feature = feature;
+        let features = features.iter().map(|name| X86Feature::named(name).unwrap()).collect();
+        body.target_feature = Some(features);
         let args = [0xff, 1].map(|n| Val::Scalar(ScalarVal::new(IntWidth::I8, false, n)));
         let mem = CallerMemory::default();
         let program = abort_v2_program(body, true);
         format_rust_panic_reproducer(&program, 0, &args, &mem, None, TargetEndian::Little)
     };
-    for (feature, name) in [(X86Requirement::Avx2, "avx2"), (X86Requirement::Avx512f, "avx512f")] {
-        let snippet = reproducer(Some(feature));
-        let check = snippet
-            .find(&format!("if !std::is_x86_feature_detected!(\"{name}\") {{"))
-            .unwrap_or_else(|| panic!("missing {name} check:\n{snippet}"));
-        let skip = snippet.find("return;").expect("early return");
+    for names in [&["avx2"][..], &["ssse3"], &["avx512bw", "avx512f", "gfni"]] {
+        let snippet = reproducer(names);
         let call = snippet.find("unsafe { math::add(arg0, arg1) }").expect("unsafe call");
-        assert!(check < skip && skip < call, "{snippet}");
+        for name in names {
+            let check = snippet
+                .find(&format!("if !std::is_x86_feature_detected!(\"{name}\") {{"))
+                .unwrap_or_else(|| panic!("missing {name} check:\n{snippet}"));
+            let skip = check + snippet[check..].find("return;").expect("early return");
+            assert!(skip < call, "{snippet}");
+        }
     }
-    let baseline = reproducer(None);
+    // The detector of `vaes` does not check AVX2. That of `avx2` checks AVX.
+    let vaes = reproducer(&["vaes"]);
+    assert!(vaes.contains("is_x86_feature_detected!(\"avx2\")"), "{vaes}");
+    assert!(!vaes.contains("is_x86_feature_detected!(\"avx\")"), "{vaes}");
+    // `fma4` and `x87` have no detector, and every CPU has `x87`.
+    let fma4 = reproducer(&["fma4", "x87"]);
+    let note = "// The CPU must also have fma4, which no detector reports.";
+    assert!(fma4.contains(note) && fma4.contains("(\"avx\")"), "{fma4}");
+    assert!(!fma4.contains("(\"fma4\")") && !fma4.contains("x87"), "{fma4}");
+    let baseline = reproducer(&[]);
     assert!(!baseline.contains("is_x86_feature_detected"), "{baseline}");
     assert!(baseline.contains("let _ = math::add(arg0, arg1);"), "{baseline}");
 }

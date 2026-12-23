@@ -1920,6 +1920,7 @@ with narrow pointers adds. -/
 theorem argsFitTargetV2_rest [tp : TargetLayoutProfile] {args : List Val}
     {rest : Prop} : argsFitTargetV2 args rest → rest :=
   match tp with
+  | { ptrWidth := .p16, .. } => And.right
   | { ptrWidth := .p32, .. } => And.right
   | { ptrWidth := .p64, .. } => id
 

@@ -143,7 +143,8 @@
 //! 32-bit pointers, with the target's standard library (`rustup target add`).
 //! It replays the same results as for x86_64, changed as for armv7, on the
 //! build with the std feature and on the three without it, and those of
-//! `target_proofs`.
+//! `target_proofs`. `--target=x86_64-unknown-linux-gnux32 --hash` does the same
+//! for x32, which has the architecture of x86_64 and 32-bit pointers.
 //!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
@@ -197,6 +198,7 @@ const THUMBV6M: &str = "thumbv6m-none-eabi";
 const WASM32: &str = "wasm32-unknown-unknown";
 const MSP430: &str = "msp430-none-elf";
 const I686: &str = "i686-unknown-linux-gnu";
+const X32: &str = "x86_64-unknown-linux-gnux32";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -288,6 +290,7 @@ fn target_proofs(target: &str) -> &'static [&'static str] {
         WASM32 => &["Result.LinearMemory"],
         MSP430 => &["Result.SmallProducts"],
         I686 => &["Result.Ptr32Domain", "Result.Transfers", "Result.I686"],
+        X32 => &["Result.Ptr32Domain", "Result.Transfers", "Result.X32"],
         _ => &[],
     }
 }
@@ -521,6 +524,18 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (Mode::Hash, Build::Avx512f, I686) => {
             "af049dc23973c8bc8831d51f298d9d531178586374450515548f626413634268"
         }
+        (Mode::Hash, Build::Std, X32) => {
+            "22086d3b284cc59715c803831c1e9176afe19442696c4826f01f11f6ae2c834b"
+        }
+        (Mode::Hash, Build::Baseline, X32) => {
+            "d60c888294dc17ec96172004cf0fb400bc20d14aa0242ac083d6de16cd569171"
+        }
+        (Mode::Hash, Build::Avx2, X32) => {
+            "73c55859fc1f975f9c3c004d6ad382495c7f3714fb43fa8d9c8f6eb28d1488a6"
+        }
+        (Mode::Hash, Build::Avx512f, X32) => {
+            "282b359856f62e11c72d23d37630a98b08527cfbcea0ac1fc83ff3d5d7d43102"
+        }
         _ => panic!("no such capture for {target}"),
     }
 }
@@ -556,7 +571,7 @@ fn run(inv: &Invocation, dir: &Path) {
 /// `--hash` then replays [`HASH_PROOFS`], which cover every answer and the
 /// builds of `--no-std`.
 fn detects_x86_features(target: &str) -> bool {
-    matches!(target, X86_64 | X86_64_MUSL | X86_64_MSVC | X86_64_DARWIN | I686)
+    matches!(target, X86_64 | X86_64_MUSL | X86_64_MSVC | X86_64_DARWIN | I686 | X32)
 }
 
 /// The constructor of `Trusted.MirAst.CaptureTarget` that a capture names.
@@ -580,6 +595,7 @@ fn constructor(target: &str) -> &'static str {
         WASM32 => "wasm32UnknownUnknown",
         MSP430 => "msp430NoneElf",
         I686 => "i686UnknownLinuxGnu",
+        X32 => "x86_64UnknownLinuxGnux32",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -593,6 +609,7 @@ fn pointer_bits(target: &str) -> u32 {
         WASM32 => 32,
         MSP430 => 16,
         I686 => 32,
+        X32 => 32,
         _ => 64,
     }
 }
@@ -611,6 +628,7 @@ fn instances(target: &str) -> &'static [&'static str] {
         WASM32 => &["Trusted.MirAst.ilp32Layout"],
         MSP430 => &["Trusted.MirAst.msp430Layout"],
         I686 => &["Trusted.MirAst.i686Layout"],
+        X32 => &["Trusted.MirAst.ilp32Layout"],
         _ => &[],
     }
 }
@@ -1061,6 +1079,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
             }
             Some("--target=i686-unknown-linux-gnu") => {
                 target = I686;
+                continue;
+            }
+            Some("--target=x86_64-unknown-linux-gnux32") => {
+                target = X32;
                 continue;
             }
             _ => panic!("unexpected argument {flag:?}"),

@@ -2476,6 +2476,7 @@ noncomputable def concurrentTargetAdmittedV2 : CaptureTarget → Bool
   | .wasm32UnknownUnknown => false
   | .msp430NoneElf => false
   | .i686UnknownLinuxGnu => false
+  | .x86_64UnknownLinuxGnux32 => false
 
 /-- Static admission of a thread entry body for the concurrent machine: the
 checks of `Trusted.MirSemantics.BodyStaticAdmittedV2`, with its refusal of

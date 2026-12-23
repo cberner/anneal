@@ -8,8 +8,9 @@
 
 //! Captures of the same crate for another build and for other targets.
 //!
-//! Most of their bodies equal those of [`program_json`]. A fixture stores such
-//! a body as its index there and the other bodies in full.
+//! Most of their bodies equal those of [`program_json`] or of another variant.
+//! A fixture stores such a body as its index there and the other bodies in
+//! full.
 
 use anneal_mir_eval::{CaptureTarget, FaultKind};
 
@@ -20,10 +21,12 @@ use super::{
     *,
 };
 
-/// A capture that is stored as its difference from [`program_json`].
+/// A capture that is stored as its difference from another one.
 pub struct Variant {
     /// Directory of the capture, as for [`X86_64_STD`].
     name: &'static str,
+    /// The other capture, or `None` for [`program_json`].
+    base: Option<&'static Variant>,
     file: &'static str,
     packed: &'static str,
     features: &'static [&'static str],
@@ -35,6 +38,7 @@ pub struct Variant {
 /// chosen at compile time, so nothing asks a detector.
 pub static NO_STD_AVX2: Variant = Variant {
     name: "x86_64-no-std-avx2",
+    base: None,
     file: "xxh3_no_std_avx2_packed.json",
     packed: include_str!("../fixtures/xxh3_no_std_avx2_packed.json"),
     features: &[],
@@ -45,6 +49,7 @@ pub static NO_STD_AVX2: Variant = Variant {
 /// The whole crate for aarch64. Its public hashes use NEON for long inputs.
 pub static AARCH64: Variant = Variant {
     name: "aarch64-std",
+    base: None,
     file: "xxh3_aarch64_packed.json",
     packed: include_str!("../fixtures/xxh3_aarch64_packed.json"),
     features: &["std"],
@@ -55,6 +60,7 @@ pub static AARCH64: Variant = Variant {
 /// The whole crate for riscv64, for which it has no vector code.
 pub static RISCV64: Variant = Variant {
     name: "riscv64gc-std",
+    base: None,
     file: "xxh3_riscv64gc_packed.json",
     packed: include_str!("../fixtures/xxh3_riscv64gc_packed.json"),
     features: &["std"],
@@ -65,6 +71,7 @@ pub static RISCV64: Variant = Variant {
 /// The whole crate for aarch64_be. It has only the generic functions.
 pub static AARCH64_BE: Variant = Variant {
     name: "aarch64_be-std",
+    base: None,
     file: "xxh3_aarch64_be_packed.json",
     packed: include_str!("../fixtures/xxh3_aarch64_be_packed.json"),
     features: &["std"],
@@ -79,6 +86,7 @@ pub static AARCH64_BE: Variant = Variant {
 /// replaced by `target_arch = "aarch64"`, which changes eleven lines.
 pub static AARCH64_BE_NEON: Variant = Variant {
     name: "aarch64_be-std-neon",
+    base: None,
     file: "xxh3_aarch64_be_neon_packed.json",
     packed: include_str!("../fixtures/xxh3_aarch64_be_neon_packed.json"),
     features: &["std"],
@@ -91,6 +99,7 @@ pub static AARCH64_BE_NEON: Variant = Variant {
 /// functions that the public ones name are stubs.
 pub static AARCH64_SOFTFLOAT: Variant = Variant {
     name: "aarch64-softfloat-no-std",
+    base: None,
     file: "xxh3_aarch64_softfloat_packed.json",
     packed: include_str!("../fixtures/xxh3_aarch64_softfloat_packed.json"),
     features: &[],
@@ -103,6 +112,7 @@ pub static AARCH64_SOFTFLOAT: Variant = Variant {
 /// same.
 pub static ARMV7: Variant = Variant {
     name: "armv7-std",
+    base: None,
     file: "xxh3_armv7_packed.json",
     packed: include_str!("../fixtures/xxh3_armv7_packed.json"),
     features: &["std"],
@@ -114,6 +124,7 @@ pub static ARMV7: Variant = Variant {
 /// The capture without `std` is the same.
 pub static POWERPC: Variant = Variant {
     name: "powerpc-std",
+    base: None,
     file: "xxh3_powerpc_packed.json",
     packed: include_str!("../fixtures/xxh3_powerpc_packed.json"),
     features: &["std"],
@@ -127,6 +138,7 @@ pub static POWERPC: Variant = Variant {
 /// captures.
 pub static MSP430: Variant = Variant {
     name: "msp430-no-std",
+    base: None,
     file: "xxh3_msp430_packed.json",
     packed: include_str!("../fixtures/xxh3_msp430_packed.json"),
     features: &[],
@@ -137,6 +149,7 @@ pub static MSP430: Variant = Variant {
 /// The whole crate for i686, with 32-bit pointers and the x86 backends.
 pub static I686: Variant = Variant {
     name: "i686-std",
+    base: None,
     file: "xxh3_i686_packed.json",
     packed: include_str!("../fixtures/xxh3_i686_packed.json"),
     features: &["std"],
@@ -144,7 +157,19 @@ pub static I686: Variant = Variant {
     program: OnceLock::new(),
 };
 
-pub const ALL: [&Variant; 10] = [
+/// The whole crate for x32, which differs from [`I686`] only where the
+/// alignment of `u64` shows.
+pub static X32: Variant = Variant {
+    name: "x32-std",
+    base: Some(&I686),
+    file: "xxh3_x32_packed.json",
+    packed: include_str!("../fixtures/xxh3_x32_packed.json"),
+    features: &["std"],
+    json: OnceLock::new(),
+    program: OnceLock::new(),
+};
+
+pub const ALL: [&Variant; 11] = [
     &NO_STD_AVX2,
     &AARCH64,
     &RISCV64,
@@ -155,6 +180,7 @@ pub const ALL: [&Variant; 10] = [
     &POWERPC,
     &MSP430,
     &I686,
+    &X32,
 ];
 
 /// The aarch64 capture, the only one with the NEON bodies.
@@ -215,8 +241,12 @@ impl Variant {
     pub fn json(&self) -> &Value {
         self.json.get_or_init(|| {
             let difference = packed_json::unpack(&serde_json::from_str(self.packed).unwrap());
-            restore(&difference, program_json())
+            restore(&difference, self.base())
         })
+    }
+
+    fn base(&self) -> &'static Value {
+        self.base.map_or_else(program_json, Variant::json)
     }
 
     pub fn program(&self) -> &Program {
@@ -228,10 +258,11 @@ impl Variant {
         (self.name == AARCH64_BE_NEON.name).then_some("NEON is not limited to little-endian")
     }
 
-    pub fn regenerate(&self, base: &Value) {
+    pub fn regenerate(&self) {
         let program = captured_program(self.name);
-        let difference = difference(&program, base);
-        assert_eq!(restore(&difference, base), program);
+        let base = captured_program(self.base.map_or(X86_64_STD, |base| base.name));
+        let difference = difference(&program, &base);
+        assert_eq!(restore(&difference, &base), program);
         write_fixture(self.file, &render_fixture(&difference, self.features, self.change()));
     }
 }
@@ -243,7 +274,7 @@ fn parse(program: &Value) -> Program {
 #[test]
 fn fixtures_are_the_packed_differences() {
     for variant in ALL {
-        let difference = difference(variant.json(), program_json());
+        let difference = difference(variant.json(), variant.base());
         let rendered = render_fixture(&difference, variant.features, variant.change());
         assert!(rendered == variant.packed, "{} is stale", variant.file);
     }
@@ -271,6 +302,7 @@ fn manifests_configure_the_target_and_its_feature() {
         (&POWERPC, 34, powerpc, None),
         (&MSP430, 34, msp430, None),
         (&I686, 52, CaptureTarget::I686UnknownLinuxGnu, None),
+        (&X32, 52, CaptureTarget::X86_64UnknownLinuxGnux32, None),
     ] {
         let program = variant.program();
         let got = (program.bodies.len(), program.target, program.target_feature);

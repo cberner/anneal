@@ -227,6 +227,76 @@ replacement = """
 unit_test_name = "extract::tests::rodata_global_alloc_reader_enforces_immutability_init_bounds_endian_and_no_provenance"
 
 [[guards]]
+guard_id = "extract_rodata_reject_pointers"
+target_file = "trusted/rustc-capture/src/mir_shared.rs"
+mode = "capture"
+description = "read_rodata_bytes_from_alloc rejects memory that holds a pointer"
+anchor = """
+    let range = AllocRange { start: offset, size: Size::from_bytes(len) };
+    if !alloc.provenance().range_empty(range, cx) {"""
+replacement = """
+    let range = AllocRange { start: offset, size: Size::from_bytes(len) };
+    if false && !alloc.provenance().range_empty(range, cx) {"""
+negative_source = """
+pub static NAME: &str = "name";
+pub fn ok() -> u8 { 0 }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "static `NAME` is unsupported: provenance-bearing"
+
+[[guards]]
+guard_id = "extract_static_reject_foreign"
+target_file = "trusted/rustc-capture/src/mir_shared.rs"
+mode = "capture"
+description = "read_rodata_static rejects foreign statics, which have no initializer to read"
+anchor = """
+        return Err(format!(
+            "foreign static `{path}` is unsupported: its initializer is unknown"
+        ));"""
+replacement = """
+        return Ok((vec![ir::RodataByte::Init { byte: 0 }; 4], 2));"""
+negative_source = """
+unsafe extern "C" { static ENVIRON: u32; }
+pub fn selected() -> u32 { unsafe { ENVIRON } }
+"""
+expected_baseline_diagnostic = "references to static `ENVIRON`"
+
+[[guards]]
+guard_id = "extract_static_reject_symbol_attributes"
+target_file = "trusted/rustc-capture/src/mir_shared.rs"
+mode = "capture"
+description = "read_rodata_static rejects statics with codegen or symbol attributes"
+anchor = """
+    let attrs = tcx.codegen_fn_attrs(did);
+    if !attrs.flags.is_empty()
+        || attrs.symbol_name.is_some()"""
+replacement = """
+    let attrs = tcx.codegen_fn_attrs(did);
+    if attrs.symbol_name.is_some()"""
+negative_source = """
+#[used]
+static KEPT: u32 = 7;
+pub fn selected() -> u32 { KEPT }
+"""
+expected_baseline_diagnostic = "references to static `KEPT`"
+
+[[guards]]
+guard_id = "extract_static_reject_interior_mutability"
+target_file = "trusted/rustc-capture/src/mir_shared.rs"
+mode = "capture"
+description = "read_rodata_static rejects interior-mutable statics ahead of their mutable allocation"
+anchor = "    if !static_ty.is_freeze(tcx, typing_env) {"
+replacement = "    if false {"
+negative_source = """
+pub static HITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub fn ok() -> u8 { 0 }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "interior-mutable static `HITS` is unsupported"
+expected_fallback_diagnostic = "mutable global allocations are unsupported"
+allow_downstream_fallback = true
+
+[[guards]]
 guard_id = "extract_preserve_shl_unchecked_binop"
 target_file = "trusted/rustc-capture/src/mir_shared.rs"
 mode = "unit"

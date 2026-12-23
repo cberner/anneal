@@ -59,6 +59,8 @@ mod neon_targets;
 mod primitives_and_arith;
 #[path = "ops/slices_and_arrays.rs"]
 mod slices_and_arrays;
+#[path = "ops/statics.rs"]
+mod statics;
 #[path = "ops/structs_and_tuples.rs"]
 mod structs_and_tuples;
 #[path = "ops/sysroot_and_externs.rs"]

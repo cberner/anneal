@@ -1,0 +1,160 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Runs the `audit-pass1` and `audit-pass2` checks from `ci/checks.toml` in
+# forks, where `ci-pr.yml` and `ci-trusted.yml` are skipped because the
+# `anneal-ci` engine release, GHCR registry and signing identity exist only in
+# `google/anneal`.
+#
+# Each job builds the `anneal-verify` image from its Dockerfile, vendors the
+# locked crates, and runs `ci/checks/audit.py` in a container with the mounts
+# and isolation flags of the engine's OCI backend
+# (`ci/engine/crates/sandbox/src/backends.rs`). The `Run audit` step explains
+# where the container differs from that backend. Nothing is cached, signed or
+# published, so a pass here is not an `anneal-ci` receipt.
+
+name: Fork Audit
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    # This fork's trunk; `main` mirrors upstream.
+    branches: [my_fork]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Let each trunk commit's audit finish, so a failure names its commit.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  audit:
+    name: ${{ matrix.name }}
+    if: github.repository != 'google/anneal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: audit-pass1 (1/4)
+            pass: '1'
+            shard: 1/4
+          - name: audit-pass1 (2/4)
+            pass: '1'
+            shard: 2/4
+          - name: audit-pass1 (3/4)
+            pass: '1'
+            shard: 3/4
+          - name: audit-pass1 (4/4)
+            pass: '1'
+            shard: 4/4
+          - name: audit-pass2
+            pass: '2'
+            shard: ''
+    # Strip workflow runtime credentials so `ci/` scripts cannot touch caches
+    # or artifacts.
+    env:
+      ACTIONS_CACHE_URL: ''
+      ACTIONS_RESULTS_URL: ''
+      ACTIONS_RUNTIME_TOKEN: ''
+      ACTIONS_RUNTIME_URL: ''
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build anneal-verify image
+        run: |
+          set -euo pipefail
+          docker build \
+            --file ci/docker/anneal-verify.Dockerfile \
+            --tag anneal-verify:fork \
+            .
+          docker image ls anneal-verify:fork
+
+      - name: Vendor locked crates
+        # The only step that needs the network after the image build. The
+        # script strips Cargo configuration and credentials from the tree it
+        # packs.
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/blob" "${RUNNER_TEMP}/vendor"
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work:ro" \
+            -v "${RUNNER_TEMP}/blob:/out:rw" \
+            -w /work \
+            anneal-verify:fork \
+            python3 -I -B /work/ci/docker/vendor_crates_blob.py \
+              --output /out/vendor-crates.tar.zst
+          tar --zstd -xf "${RUNNER_TEMP}/blob/vendor-crates.tar.zst" \
+            -C "${RUNNER_TEMP}/vendor"
+          sudo rm -rf "${RUNNER_TEMP}/blob"
+          du -sh "${RUNNER_TEMP}/vendor"
+
+      - name: Run audit
+        env:
+          AUDIT_PASS: ${{ matrix.pass }}
+          AUDIT_SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          # The image's `ENV` supplies `PATH` and the nightly toolchain paths,
+          # as it does under the engine's `bwrap` backend, which CI uses in
+          # `google/anneal`.
+          mkdir -p "${RUNNER_TEMP}/scratch/home"
+          shard_env=()
+          if [ -n "${AUDIT_SHARD}" ]; then
+            shard_env=(-e "ANNEAL_CI_SHARD=${AUDIT_SHARD}")
+          fi
+          # Pass 2 requires `anneal-audit` to contain Lean in its own `bwrap`
+          # sandbox, which needs an unprivileged user namespace, `mount` and
+          # a fresh `/proc`. The runner's AppArmor policy and Docker's default
+          # seccomp profile, AppArmor profile and `/proc` masks each deny one
+          # of these, so lift them for Pass 2 only. The engine's `bwrap`
+          # backend runs checks without them too.
+          nested_sandbox_opts=()
+          if [ "${AUDIT_PASS}" = 2 ]; then
+            userns_knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+            if [ -e "${userns_knob}" ]; then
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            fi
+            nested_sandbox_opts=(
+              --security-opt=seccomp=unconfined
+              --security-opt=apparmor=unconfined
+              --security-opt=systempaths=unconfined
+            )
+          fi
+          # Without capabilities, root in the container cannot write to the
+          # runner's scratch directory, so run as the runner's user.
+          runner_uid="$(id -u)"
+          runner_gid="$(id -g)"
+          docker run --rm \
+            --user "${runner_uid}:${runner_gid}" \
+            --network=none \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges:true \
+            "${nested_sandbox_opts[@]}" \
+            --tmpfs /tmp:rw,nosuid,nodev \
+            -v "${GITHUB_WORKSPACE}:/work:ro" \
+            -v "${RUNNER_TEMP}/scratch:/scratch:rw" \
+            -v "${RUNNER_TEMP}/vendor:/opt/anneal-cargo-vendor:ro" \
+            -w /work \
+            -e HOME=/scratch/home \
+            -e TMPDIR=/tmp \
+            -e ANNEAL_RUST_STABLE_BIN=/opt/anneal-rust-stable/bin \
+            -e RUSTUP_HOME=/opt/anneal-rust-stable-rustup \
+            "${shard_env[@]}" \
+            anneal-verify:fork \
+            python3 -I -B /work/ci/checks/audit.py --pass "${AUDIT_PASS}"

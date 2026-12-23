@@ -469,12 +469,20 @@ string only in the name mangling, `m:o`:
 
 > "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 
+`wasm32_unknown_unknown.rs` says "pointer_width: 32," and gives the data layout
+
+> "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
+
+So a pointer is a 32-bit offset into the linear memory of the module, and `u64`
+and `u128` have natural alignment (`ilp32Layout`). The address spaces 1, 10 and
+20 are for tables and reference types. No type that capture admits is in them.
+
 **ABI.** Calls between captured bodies pass MIR values, so no register or stack
 convention is modeled. `Body.abi` records only the source-level `ExternAbi`.
-Types of `core::ffi` do differ: `c_char` is signed on the `x86_64`, Apple and
-Windows targets and unsigned on the others, and `c_long` has 32 bits on Windows
-and where pointers have at most 32 bits. Capture reads them from the session's
-`core`. It admits `extern "system"` only on Linux.
+Types of `core::ffi` do differ: `c_char` is signed on `wasm32` and the `x86_64`,
+Apple and Windows targets and unsigned on the others, and `c_long` has 32 bits
+on Windows and where pointers have at most 32 bits. Capture reads them from the
+session's `core`. It admits `extern "system"` only on Linux.
 
 **Atomics.** The specifications set "base.max_atomic_width = Some(64);"
 (`x86_64` Linux) and "max_atomic_width: Some(128)," (`aarch64` and macOS) or
@@ -500,7 +508,8 @@ the target lacks, and the program records no requirement for it. Capture checks
 that the session has `neon` and refuses every other `aarch64` feature. The
 `armv7` target does not enable NEON ("+v7,+vfp3d16,+thumb2,-neon"), and capture
 refuses every feature, detector, and intrinsic there. `thumbv6m` has no vector
-unit, and the same holds for it.
+unit, and the same holds for it. It also holds for `wasm32`, whose `simd128`
+instructions are not modeled.
 
 Nor does an `x86_64` program record the features that its target has on every
 processor, such as SSE2. The Windows target has more of them than the GNU one:
@@ -667,6 +676,7 @@ inductive CaptureTarget where
   | s390xUnknownLinuxGnu
   | powerpcUnknownLinuxGnu
   | thumbv6mNoneEabi
+  | wasm32UnknownUnknown
 
 /-- The data layout of 32-bit Arm targets and of `powerpc`. The specification of
 `armv7-unknown-linux-gnueabihf`
@@ -731,6 +741,21 @@ where its type needs less. -/
   vecLayout := { capWordIdx := 0, ptrWordIdx := 1, lenWordIdx := 2 }
   maxAlignLog2 := 29
 
+/-- The layout of 32-bit little-endian targets whose integers have natural
+alignment (`p:32:32`, `i64:64-i128:128`). -/
+@[reducible] def ilp32Layout : TargetLayoutProfile where
+  ptrWidth := .p32
+  aligns := {
+    i8AlignLog2 := 0
+    i16AlignLog2 := 1
+    i32AlignLog2 := 2
+    i64AlignLog2 := 3
+    i128AlignLog2 := 4
+    ptrAlignLog2 := 2
+    aggregateAlignLog2 := 0 }
+  vecLayout := { capWordIdx := 0, ptrWordIdx := 1, lenWordIdx := 2 }
+  maxAlignLog2 := 29
+
 /-- The data layout of a target. `Trusted.MirSemantics.CrateTheoremV2` runs a
 program with the layout of `Program.target`, and
 `Trusted.MirSemantics.initStateV2` checks `Program.pointerWidthBits` against
@@ -754,6 +779,7 @@ it. Capture compares the same values with the compiler session
   | .s390xUnknownLinuxGnu => s390xLayout
   | .powerpcUnknownLinuxGnu => arm32Layout
   | .thumbv6mNoneEabi => arm32Layout
+  | .wasm32UnknownUnknown => ilp32Layout
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

@@ -81,17 +81,26 @@
 //! `ANNEAL_SYSROOT` to that sysroot. For `aarch64-unknown-linux-gnu`, a library
 //! built like this gives the same three captures as the one that Rust ships.
 //!
+//! `--target=aarch64-unknown-none-softfloat` captures `--hash` for that
+//! bare-metal target, without the std feature and with the target's `core`
+//! (`rustup target add`). Its ABI excludes NEON, but the crate still compiles
+//! its NEON functions, and capture refuses to translate them. The capture
+//! therefore selects the functions in `SCALAR` and the two public ones. It
+//! records the two NEON functions that these name behind
+//! `cfg!(target_feature = "neon")` as stubs, without a body. The proofs also
+//! show that no run of a public function calls one.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
 //! others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
-//! `--no-std` and the second one of `--hash` for riscv64 or an aarch64 target,
-//! big-endian or not, lack the std feature. Every capture has one module so
-//! body indices remain stable. Check the entire generated Lean file before
-//! running any proofs. No external build scripts, prebuilt proofs or object
-//! files from xxh3 are used.
+//! `--no-std`, the second one of `--hash` for riscv64 or an aarch64 target,
+//! big-endian or not, and the one for the soft-float target lack the std
+//! feature. Every capture has one module so body indices remain stable. Check
+//! the entire generated Lean file before running any proofs. No external build
+//! scripts, prebuilt proofs or object files from xxh3 are used.
 
 use std::{
     collections::HashSet,
@@ -124,6 +133,7 @@ const ANDROID: &str = "aarch64-linux-android";
 const APPLE_ARM64: &str = "aarch64-apple-darwin";
 const WINDOWS_ARM64: &str = "aarch64-pc-windows-msvc";
 const AARCH64_BE: &str = "aarch64_be-unknown-linux-gnu";
+const AARCH64_SOFTFLOAT: &str = "aarch64-unknown-none-softfloat";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -161,6 +171,11 @@ const SCALAR: [&str; 32] = [
     "hash128_0to240",
     "hash128_large_generic",
 ];
+
+/// The public functions, and the NEON functions that they call where the build
+/// enables NEON.
+const PUBLIC: [&str; 2] = ["hash64_with_seed", "hash128_with_seed"];
+const PUBLIC_NEON: [&str; 2] = ["hash64_large_neon", "hash128_large_neon"];
 
 /// The modules under `tests/xxh3/hash` that state results of `--hash` for the
 /// x86_64 targets.
@@ -202,6 +217,9 @@ const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
 /// Those for big-endian `aarch64`, which has NEON. The crate does not use it.
 const BIG_ENDIAN_PROOFS: &[&str] =
     &["Result.GenericPublic", "Result.GenericDispatch", "Result.NoVectors"];
+
+/// Those for soft-float `aarch64`, where the NEON functions are stubs.
+const SOFTFLOAT_PROOFS: &[&str] = &["Result.Softfloat", "Result.GenericDispatch"];
 
 /// The directories of `tests/xxh3/hash` that hold the modules for `target`. The
 /// first one with a module provides it. The others read and write memory in
@@ -374,6 +392,10 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "dfaab176556e87a22fcbdfa0c6bee98e982f8ff7a1e47a41d066f333549b56b5"
         }
         (_, _, AARCH64_BE) => panic!("{AARCH64_BE} needs --hash"),
+        (Mode::Hash, Build::Baseline, AARCH64_SOFTFLOAT) => {
+            "4d07084354ad8d407e732277eaac7c78be0245453bc352cb7be868c59e3ec7a0"
+        }
+        (_, _, AARCH64_SOFTFLOAT) => panic!("{AARCH64_SOFTFLOAT} needs --hash"),
         _ => panic!("{target} needs --word, --scalar or --hash"),
     }
 }
@@ -425,6 +447,7 @@ fn constructor(target: &str) -> &'static str {
         APPLE_ARM64 => "aarch64AppleDarwin",
         WINDOWS_ARM64 => "aarch64PcWindowsMsvc",
         AARCH64_BE => "aarch64BeUnknownLinuxGnu",
+        AARCH64_SOFTFLOAT => "aarch64UnknownNoneSoftfloat",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -492,12 +515,22 @@ fn check_only_target_differs(mode: Mode, build: Build, target: &str, other: &str
     );
 }
 
+/// The module for a capture of `--hash` or `--scalar`. The proofs are about
+/// `Captured`. That is the build with the std feature, except for a target that
+/// has only the one without it.
+fn proof_module(build: Build, target: &str) -> &'static str {
+    match target {
+        AARCH64_SOFTFLOAT => "Captured",
+        _ => build.module(),
+    }
+}
+
 /// A Lean module which checks that the captures of `--hash` or `--scalar` are
 /// for `target`, a 64-bit one, and that a module which imports them and the
 /// proofs speaks about the machine of that target. The results that this replay
 /// states are about those captures.
 fn target_check(builds: &[Build], target: &str) -> String {
-    let modules = || builds.iter().map(|build| build.module());
+    let modules = || builds.iter().map(|&build| proof_module(build, target));
     // The module that declares the byte order which the proofs see.
     let own = !instances(target).is_empty();
     let layout = if own { TARGET_LAYOUT } else { "Trusted.MirSemantics.Boundary" };
@@ -541,13 +574,21 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
     if let Some(feature) = build.target_feature() {
         inv = inv.arg("--target-feature").arg(feature);
     }
-    let selected: &[&str] = match mode {
-        Mode::Word => &["mul128_and_xor"],
-        Mode::Scalar => &SCALAR,
-        Mode::Stripes | Mode::Hash | Mode::NoStd(_) => &[],
+    let selected = match mode {
+        Mode::Word => vec!["mul128_and_xor"],
+        Mode::Scalar => SCALAR.to_vec(),
+        Mode::Hash if target == AARCH64_SOFTFLOAT => [&SCALAR[..], &PUBLIC].concat(),
+        Mode::Stripes | Mode::Hash | Mode::NoStd(_) => vec![],
     };
-    for name in selected {
+    for name in &selected {
         inv = inv.arg("--select").arg(format!("xxh3::{name}"));
+    }
+    if target == AARCH64_SOFTFLOAT {
+        // `panic = "abort"` is the default of this target.
+        inv = inv.arg("--panic").arg("abort");
+        for name in PUBLIC_NEON {
+            inv = inv.arg("--assume-stub").arg(format!("xxh3::{name}"));
+        }
     }
     if selected.is_empty() {
         inv = inv.arg("--scope").arg("crate");
@@ -567,7 +608,7 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
     let mut module = "Captured";
     if mode == Mode::Hash {
         // Several captures share one Lean session. Each has its own namespace.
-        module = build.module();
+        module = proof_module(build, target);
         lean = lean.replace("Captured", module);
     }
     fs::write(dir.join(format!("{module}.lean")), lean).unwrap();
@@ -733,6 +774,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = AARCH64_BE;
                 continue;
             }
+            Some("--target=aarch64-unknown-none-softfloat") => {
+                target = AARCH64_SOFTFLOAT;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -764,6 +809,7 @@ fn main() {
         Mode::Hash if target == APPLE_ARM64 => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == WINDOWS_ARM64 => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == AARCH64_BE => vec![Build::Std, Build::Baseline],
+        Mode::Hash if target == AARCH64_SOFTFLOAT => vec![Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {
@@ -817,6 +863,7 @@ fn main() {
         Mode::Hash if target == APPLE_ARM64 => APPLE_ARM64_PROOFS,
         Mode::Hash if target == WINDOWS_ARM64 => WINDOWS_ARM64_PROOFS,
         Mode::Hash if target == AARCH64_BE => BIG_ENDIAN_PROOFS,
+        Mode::Hash if target == AARCH64_SOFTFLOAT => SOFTFLOAT_PROOFS,
         Mode::Hash => NEON_PROOFS,
         Mode::Scalar => SCALAR_PROOFS,
         _ => &[],

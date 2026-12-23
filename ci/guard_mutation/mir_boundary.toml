@@ -944,3 +944,25 @@ replacement = "  | .aarch64BeUnknownLinuxGnu => machineAdmittedV2 true true p bo
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_machine_be_x86"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_softfloat_x86"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A soft-float aarch64 program has no x86 feature and calls no x86 operation"
+anchor = "  | .aarch64UnknownNoneSoftfloat => machineAdmittedV2 false false p body"
+replacement = "  | .aarch64UnknownNoneSoftfloat => machineAdmittedV2 true false p body"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_plain"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_softfloat_neon"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A soft-float aarch64 program calls no NEON operation"
+anchor = "  | .aarch64UnknownNoneSoftfloat => machineAdmittedV2 false false p body"
+replacement = "  | .aarch64UnknownNoneSoftfloat => machineAdmittedV2 false true p body"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_plain"
+needs_wf_helper = false

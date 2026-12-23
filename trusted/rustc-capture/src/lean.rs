@@ -2370,6 +2370,7 @@ mod tests {
             "aarch64UnknownLinuxGnu",
             "x86_64UnknownLinuxMusl",
             "x86_64PcWindowsMsvc",
+            "riscv64gcUnknownLinuxGnu",
         ];
         let field = |ctor| format!("    target := Trusted.MirAst.CaptureTarget.{ctor}\n  }}");
         let first = render_for_target(&program, CaptureTarget::ALL[0]);

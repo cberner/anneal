@@ -17,6 +17,7 @@ use super::common::*;
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
 const AARCH64: &str = "aarch64-unknown-linux-gnu";
+const RISCV64: &str = "riscv64gc-unknown-linux-gnu";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
 const OTHER_X86_64: &[(&str, &str, &str)] = &[
@@ -174,6 +175,65 @@ fn x86_64_targets_capture_the_same_program_except_for_their_cfgs() {
         let gnu = captured_for(X86_64, &detects);
         assert!(gnu.lean_source().contains("CoreCallOp.x86Detect true"), "{target}");
         assert_same_program(gnu, captured_for(target, &detects));
+    }
+}
+
+/// RISC-V code is captured like that of x86_64. No CPU feature, detector or
+/// intrinsic of the architecture is modeled.
+#[test]
+fn riscv64_captures_portable_code_only() {
+    let source = r#"
+        #[cfg(target_arch = "riscv64")]
+        pub fn native() -> u64 { 6400 }
+        #[cfg(not(target_arch = "riscv64"))]
+        pub fn native() -> u64 { 8600 }
+        #[repr(C)]
+        pub struct Mixed { small: u8, wide: u128, word: usize }
+        pub fn swap(x: &Mixed) -> Mixed {
+            Mixed { small: x.small, wide: x.word as u128, word: x.wide as usize }
+        }
+        pub fn load(bytes: &[u8; 8]) -> u64 { u64::from_le_bytes(*bytes) ^ native() }
+    "#;
+    let (x86, riscv) = (captured_for(X86_64, source), captured_for(RISCV64, source));
+    assert_eq!(
+        x86.lean_source()
+            .replace("x86_64UnknownLinuxGnu", "riscv64gcUnknownLinuxGnu")
+            .replace("(BitVec.ofNat 128 8600)", "(BitVec.ofNat 128 6400)"),
+        riscv.lean_source(),
+    );
+    compile_captured_lean_if_trusted_sources_present(&riscv.output.join("Captured.lean"));
+
+    for (source, extra, expected) in [
+        (
+            r#"#[target_feature(enable = "zba")] pub fn selected(x: u64) -> u64 { x }"#,
+            &[][..],
+            "target-feature entry obligations are unsupported",
+        ),
+        (
+            r#"pub fn selected() -> bool { std::arch::is_riscv_feature_detected!("zba") }"#,
+            &[],
+            "unsupported CPU feature detector",
+        ),
+        (
+            "#![feature(riscv_ext_intrinsics)]\n\
+             pub fn selected() { core::arch::riscv64::pause() }",
+            &["--allow-unstable-feature", "riscv_ext_intrinsics"],
+            "unsupported core/alloc call",
+        ),
+        (
+            "pub fn selected() {}",
+            &["--target-feature", "avx2"],
+            "--target-feature requires an x86_64 target",
+        ),
+        (
+            "pub fn selected() {}",
+            &["--concurrent"],
+            "--concurrent does not support riscv64gc-unknown-linux-gnu",
+        ),
+    ] {
+        let (fixture, output) = capture_for(RISCV64, source, extra);
+        assert_refused(source, &fixture, &output, expected);
+        assert_eq!(status(&output)["status"], "unsupported", "{source}: {}", status(&output));
     }
 }
 

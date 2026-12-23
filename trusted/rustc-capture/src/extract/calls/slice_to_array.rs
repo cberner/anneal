@@ -54,26 +54,28 @@ const ARRAY_REF_TRY_FROM_SLICE: &str =
 /// `library/core/src/array/mod.rs:252-262,304-311`, `rust-lang/rust`
 /// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
 ///
-/// > impl<T, const N: usize> const TryFrom<&[T]> for [T; N]
-/// > where
-/// >     T: Copy,
-/// > {
-/// >     type Error = TryFromSliceError;
-/// >
-/// >     #[inline]
-/// >     fn try_from(slice: &[T]) -> Result<[T; N], TryFromSliceError> {
-/// >         <&Self>::try_from(slice).copied()
-/// >     }
-/// > }
-/// > ...
-/// > impl<'a, T, const N: usize> const TryFrom<&'a [T]> for &'a [T; N] {
-/// >     type Error = TryFromSliceError;
-/// >
-/// >     #[inline]
-/// >     fn try_from(slice: &'a [T]) -> Result<&'a [T; N], TryFromSliceError> {
-/// >         slice.as_array().ok_or(TryFromSliceError(()))
-/// >     }
-/// > }
+/// ```text
+/// impl<T, const N: usize> const TryFrom<&[T]> for [T; N]
+/// where
+///     T: Copy,
+/// {
+///     type Error = TryFromSliceError;
+///
+///     #[inline]
+///     fn try_from(slice: &[T]) -> Result<[T; N], TryFromSliceError> {
+///         <&Self>::try_from(slice).copied()
+///     }
+/// }
+/// ...
+/// impl<'a, T, const N: usize> const TryFrom<&'a [T]> for &'a [T; N] {
+///     type Error = TryFromSliceError;
+///
+///     #[inline]
+///     fn try_from(slice: &'a [T]) -> Result<&'a [T; N], TryFromSliceError> {
+///         slice.as_array().ok_or(TryFromSliceError(()))
+///     }
+/// }
+/// ```
 ///
 /// Both impls are generic over `T` and `N` in sysroot `core`, so no
 /// crate-local impl can overlap them, and the op keeps the `--exclude-trait`

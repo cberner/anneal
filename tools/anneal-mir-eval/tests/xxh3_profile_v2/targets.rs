@@ -26,7 +26,7 @@ const X86_64_TARGETS: &[(&str, CaptureTarget)] = &[
     ("x86_64-apple-darwin", CaptureTarget::X86_64AppleDarwin),
 ];
 
-fn for_target(program: &Value, triple: &str) -> Program {
+pub(crate) fn for_target(program: &Value, triple: &str) -> Program {
     let mut json = program.clone();
     json["target"] = json!(triple);
     CaptureInput::from_json_str(&json.to_string()).unwrap().into_program()

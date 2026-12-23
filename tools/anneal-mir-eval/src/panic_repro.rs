@@ -28,6 +28,7 @@ use crate::{
         X86Requirement,
     },
     memory::{CallerMemory, TargetEndian, decode_val, int_layout, layout_of_ty},
+    target::with_target_layout,
     value::{AllocByte, OrderingVal, ScalarVal, Val},
 };
 
@@ -330,6 +331,20 @@ pub fn minimize_panic_counterexample(
     fuel: usize,
     config: &EvalConfig,
 ) -> (Vec<Val>, CallerMemory, StepTrace) {
+    with_target_layout(program.target.layout(), || {
+        minimize_for_target(program, body_id, args, caller_mem, initial_trace, fuel, config)
+    })
+}
+
+fn minimize_for_target(
+    program: &Program,
+    body_id: usize,
+    args: Vec<Val>,
+    caller_mem: CallerMemory,
+    initial_trace: StepTrace,
+    fuel: usize,
+    config: &EvalConfig,
+) -> (Vec<Val>, CallerMemory, StepTrace) {
     let mut best_args = args;
     let mut best_mem = caller_mem;
     let mut best_trace = initial_trace;
@@ -534,13 +549,7 @@ fn format_scalar_rust(sv: ScalarVal) -> String {
     let suffix = sv.width.rust_name(sv.signed);
     if sv.signed {
         let val = sv.to_signed_i128();
-        let min_val = match sv.width {
-            IntWidth::I8 => i128::from(i8::MIN),
-            IntWidth::I16 => i128::from(i16::MIN),
-            IntWidth::I32 => i128::from(i32::MIN),
-            IntWidth::I64 | IntWidth::Isize => i128::from(i64::MIN),
-            IntWidth::I128 => i128::MIN,
-        };
+        let min_val = i128::MIN >> (128 - sv.width.bits());
         if val == min_val { format!("{suffix}::MIN") } else { format!("{val}{suffix}") }
     } else {
         format!("{}{suffix}", sv.truncated_bits())
@@ -973,7 +982,9 @@ pub fn format_rust_panic_reproducer(
     fault_location: Option<&TraceLocation>,
     endian: TargetEndian,
 ) -> String {
-    format_reproducer(program, body_id, args, caller_mem, fault_location, endian, None)
+    with_target_layout(program.target.layout(), || {
+        format_reproducer(program, body_id, args, caller_mem, fault_location, endian, None)
+    })
 }
 
 /// [`format_rust_panic_reproducer`], with a note on the x86 features that the
@@ -1143,6 +1154,18 @@ fn format_reproducer(
 /// shrink it into a minimal [`PanicCounterexample`] with a standalone Rust
 /// `#[test]` reproducer snippet.
 pub fn find_panic_body_with_policy(
+    program: &Program,
+    body_id: usize,
+    probe: &ProbeConfig,
+    config: &EvalConfig,
+    skip_unsafe: bool,
+) -> FindPanicReport {
+    with_target_layout(program.target.layout(), || {
+        find_panic_for_target(program, body_id, probe, config, skip_unsafe)
+    })
+}
+
+fn find_panic_for_target(
     program: &Program,
     body_id: usize,
     probe: &ProbeConfig,

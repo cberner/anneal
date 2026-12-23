@@ -1,0 +1,95 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Plain
+import Entry.Window
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! What the valid queries of the public functions cover with 32-bit pointers:
+every string of at most `isize::MAX` bytes, at every offset where it still ends
+within that many bytes, and every seed. An odd offset is one of them, so the
+input needs no alignment. -/
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- A query with the input `l` and the seed `s`. The input is the end of an
+allocation and starts `off` bytes into it. The bytes before it are not
+initialized. -/
+noncomputable def queryAt (off : Nat) (l : List UInt8) (s : BitVec 64) : Query :=
+  ⟨[slc (some 1) off l.length, u64 s],
+    ⟨[⟨1, 0, .shared, List.replicate off .uninit ++ raw l, true⟩]⟩⟩
+
+theorem words_fit {off n : Nat} {s} (h1 : off < 4294967296) (h2 : n < 4294967296) :
+    valListWordsBelowV2 32 [slc (some 1) off n, u64 s] = true := by
+  rw [u64_def]
+  change ((Nat.blt (UInt64.ofNat off).toNat 4294967296 &&
+    Nat.blt (UInt64.ofNat n).toNat 4294967296) && true) = true
+  rw [un h1, un h2, show Nat.blt off 4294967296 = true from Nat.ble_eq_true_of_le h1,
+    show Nat.blt n 4294967296 = true from Nat.ble_eq_true_of_le h2]
+  rfl
+
+theorem wordOf_u64 (s : BitVec 64) : wordOf (u64 s) = s := by
+  rw [u64_def]
+  change (BitVec.ofNat 128 s.toNat).setWidth 64 = s
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat]
+  have := s.isLt
+  omega
+
+/-- Each of these queries is valid for both functions, and its input and seed
+are the given ones. -/
+theorem query_at {off : Nat} {l : List UInt8} (s : BitVec 64)
+    (h : off + l.length < 2147483648) :
+    ValidEntryArgsV2 (body% hash64_with_seed) (queryAt off l s) ∧
+    ValidEntryArgsV2 (body% hash128_with_seed) (queryAt off l s) ∧
+    inputOf (queryAt off l s) = l ∧ seedOf (queryAt off l s) = s := by
+  have hb : (List.replicate off AllocByte.uninit ++ raw l).length = off + l.length := by
+    rw [List.length_append, List.length_replicate, raw_len]
+  have hd : ((List.replicate off AllocByte.uninit ++ raw l).drop off).take l.length = raw l := by
+    rw [List.drop_left' List.length_replicate, List.take_of_length_le (Nat.le_of_eq (raw_len l))]
+  have hw : Buf (entryMemoryWithCaller (queryAt off l s).callerMem) 1 off l.length
+      (Anneal.XXH3.littleEndian l) :=
+    win_buf (al := 0) (mu := .shared) (b := List.replicate off .uninit ++ raw l) rfl
+      (by rw [hb]; exact Nat.le_refl _) (by rw [hb]; exact h) (by rw [hd]; exact init_raw l)
+  have h1 : validCallerMemory (queryAt off l s).callerMem = true := by
+    change (Nat.blt (List.replicate off AllocByte.uninit ++ raw l).length 2147483648 &&
+      true && true) = true
+    rw [hb, show Nat.blt (off + l.length) 2147483648 = true from Nat.ble_eq_true_of_le h]
+    rfl
+  have h2 : checkArgsMatchV2 (queryAt off l s).args [bytesTy, U64'] = true := by
+    change (checkValV2 (u64 s) U64' && true) = true
+    rw [Bool.and_true]
+    exact check_u64 s
+  have h3 : refsValidInMemList (entryMemoryWithCaller (queryAt off l s).callerMem)
+      [bytesTy, U64'] (queryAt off l s).args = true := by
+    change (refsValidInMem (entryMemoryWithCaller (queryAt off l s).callerMem) bytesTy
+      (slc (some 1) off l.length) && (refsValidInMem _ U64' (u64 s) && true)) = true
+    rw [(plain_u64 s).valid, Bool.and_true, Bool.and_true]
+    unfold refsValidInMem
+    rw [hw.ok]
+  have h4 : spansPairwiseDisjoint (valueAccessSpansList
+      (entryMemoryWithCaller (queryAt off l s).callerMem) [bytesTy, U64'] (queryAt off l s).args) =
+        true ∧
+      valListWordsBelowV2 32 (queryAt off l s).args = true ∧
+      ownedTreeOkV2 (entryMemoryWithCaller (queryAt off l s).callerMem) [bytesTy, U64']
+        (queryAt off l s).args = true := by
+    refine ⟨?_, words_fit (by omega) (by omega), ?_⟩ <;>
+      (unfold queryAt; rw [u64_def]; rfl)
+  refine ⟨⟨h1, h2, h3, h4⟩, ⟨h1, h2, h3, h4⟩, ?_, wordOf_u64 s⟩
+  change (initBytes? (((List.replicate off AllocByte.uninit ++ raw l).drop
+    (UInt64.ofNat off).toNat).take (UInt64.ofNat l.length).toNat)).getD [] = l
+  rw [un (n := off) (by omega), un (n := l.length) (by omega), hd, init_raw]
+  rfl
+
+/-- info: 'Xxh.query_at' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms query_at
+
+end Xxh

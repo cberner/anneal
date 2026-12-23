@@ -19,6 +19,7 @@ public import Init.Data.BitVec.BasicAux
 public import Init.Control.Except
 public import Trusted.MirAst
 public import Trusted.MirModel
+public import Trusted.MirSemantics.Boundary
 public import Trusted.MirSemantics.Ops
 public import Anneal.InitLemmas
 
@@ -520,9 +521,11 @@ theorem truncateBits_ofNat_lt_width (w : IntWidth) {n : Nat}
   cases w <;>
     (apply bv128_eq_of_toNat
      dsimp only [truncateBits, bvZeroExtend, bvExtractLsb, bvExtractLsb',
-       IntWidth.bitWidth, IntWidth.byteSize] at hLt
+       IntWidth.bitWidth, IntWidth.byteSize, TargetLayoutProfile.ptrBytes,
+       TargetLayoutProfile.ptrWidth, PtrWidth.bytes] at hLt
      dsimp only [truncateBits, bvZeroExtend, bvExtractLsb, bvExtractLsb',
-       IntWidth.bitWidth, IntWidth.byteSize]
+       IntWidth.bitWidth, IntWidth.byteSize, TargetLayoutProfile.ptrBytes,
+       TargetLayoutProfile.ptrWidth, PtrWidth.bytes]
      rw [hShift0]
      repeat rw [bv_toNat_ofNat_of_lt hLt])
 

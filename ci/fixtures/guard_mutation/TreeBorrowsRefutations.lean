@@ -30,6 +30,8 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+attribute [instance] lp64Layout
+
 /-- Guard `tb_child_write_frozen_ub`: writing through a `.frozen` tag must
 produce `.undefinedBehavior`. -/
 theorem refute_tb_child_write_frozen_ub :

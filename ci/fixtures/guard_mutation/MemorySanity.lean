@@ -27,6 +27,8 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+attribute [instance] lp64Layout
+
 theorem positive_sanity_memory_roundtrip :
     (let (m1, p) := allocateStack MemoryState.empty ⟨4, 2⟩
      let bs : List AllocByte :=

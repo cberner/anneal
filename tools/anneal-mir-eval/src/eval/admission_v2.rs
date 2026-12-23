@@ -492,6 +492,9 @@ fn target_machine_admitted_v2(program: &Program, body: &Body) -> bool {
         CaptureTarget::Aarch64UnknownNoneSoftfloat => {
             machine_admitted_v2(false, false, program, body)
         }
+        CaptureTarget::Armv7UnknownLinuxGnueabihf => {
+            machine_admitted_v2(false, false, program, body)
+        }
         CaptureTarget::Other => false,
     }
 }

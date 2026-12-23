@@ -1929,6 +1929,7 @@ import Trusted.MirAst
 import Trusted.MirModel
 import Trusted.MirSemantics.Memory
 import Trusted.MirSemantics.Bytes
+import Trusted.MirSemantics.Boundary
 
 open Trusted.MirAst Trusted.MirSemantics
 

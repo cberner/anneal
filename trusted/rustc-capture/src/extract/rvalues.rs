@@ -362,12 +362,13 @@ fn decode_indirect_rodata_slice_lit<'tcx>(
     };
     let pair = pair_alloc.inner();
     let ptr_size = tcx.data_layout.pointer_size();
-    if ptr_size.bits() != 64 {
-        return Err("indirect slice constants require 64-bit pointers".into());
+    let len_width = ir::IntWidth::Isize.bits();
+    if ptr_size.bits() != u64::from(len_width) {
+        return Err("indirect slice constants require the modeled pointer width".into());
     }
     // The length is read first: it rejects a mutable or out-of-bounds pair
     // allocation before the data pointer is read.
-    let len_bits = read_rodata_scalar_from_alloc(&tcx, pair, offset + ptr_size, 64)?;
+    let len_bits = read_rodata_scalar_from_alloc(&tcx, pair, offset + ptr_size, len_width)?;
     let slice_len = usize::try_from(len_bits)
         .map_err(|_| format!("rodata slice length {len_bits} overflows usize"))?;
     let data = pair

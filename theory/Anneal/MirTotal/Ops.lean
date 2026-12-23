@@ -1471,8 +1471,7 @@ theorem intLayoutComp_eq (w : IntWidth) : intLayoutComp w = intLayout w := by
 /-- Agreement between `overflowPairLayoutComp` and `overflowPairLayout`. -/
 theorem overflowPairLayoutComp_eq (w : IntWidth) :
     overflowPairLayoutComp w = overflowPairLayout w := by
-  unfold overflowPairLayoutComp overflowPairLayout
-  rw [intLayoutComp_eq]
+  cases w <;> rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.layoutOfTy`. -/
 @[expose] def layoutOfTyComp (ty : MirTy) : Option LayoutData :=

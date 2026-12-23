@@ -1262,7 +1262,7 @@ theorem positive_boundary_v2_target_machine_other_x86_64 :
 def plainTargets : List CaptureTarget :=
   [.riscv64gcUnknownLinuxGnu, .aarch64UnknownNoneSoftfloat,
    .armv7UnknownLinuxGnueabihf, .s390xUnknownLinuxGnu, .powerpcUnknownLinuxGnu,
-   .thumbv6mNoneEabi]
+   .thumbv6mNoneEabi, .wasm32UnknownUnknown]
 
 /-- Static admission on the machine of the program's target, with the pointer
 width of that target. -/
@@ -1278,8 +1278,10 @@ noncomputable def ownMachineAdmits (p : Program) (body : Body) : Bool :=
 `boundary_v2_target_machine_s390x_x86`, `boundary_v2_target_machine_s390x_neon`,
 `boundary_v2_target_machine_powerpc_x86`,
 `boundary_v2_target_machine_powerpc_neon`,
-`boundary_v2_target_machine_thumbv6m_x86` and
-`boundary_v2_target_machine_thumbv6m_neon`: none of these targets passes the
+`boundary_v2_target_machine_thumbv6m_x86`,
+`boundary_v2_target_machine_thumbv6m_neon`,
+`boundary_v2_target_machine_wasm32_x86` and
+`boundary_v2_target_machine_wasm32_neon`: none of these targets passes the
 static admission that `BodyVerifiedV2` requires with an x86 entry feature, an
 x86 build feature, or a call of an x86 or NEON operation. -/
 theorem refute_boundary_v2_target_machine_plain :

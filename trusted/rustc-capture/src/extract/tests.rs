@@ -14,7 +14,10 @@ use rustc_middle::mir;
 use rustc_middle::mir::interpret::{AllocRange, Allocation};
 
 use crate::ir::{self, ConstLit, IntTy, IntWidth};
-use crate::mir_shared::{check_neon_target, enables_only_neon, read_rodata_scalar_from_alloc};
+use crate::mir_shared::{
+    check_neon_target, enables_only_neon, read_rodata_bytes_from_alloc,
+    read_rodata_scalar_from_alloc,
+};
 
 use super::calls::*;
 use super::drops::*;
@@ -23,17 +26,11 @@ use super::rvalues::*;
 /// The command line cannot disable `neon`, so only this test covers a session
 /// without it.
 #[test]
-fn neon_needs_a_little_endian_aarch64_session_that_enables_it() {
-    use rustc_abi::Endian;
+fn neon_needs_an_aarch64_session_that_enables_it() {
     use rustc_target::spec::Arch;
-    check_neon_target(&Arch::AArch64, Endian::Little, true).unwrap();
-    for (arch, endian, neon) in [
-        (Arch::AArch64, Endian::Little, false),
-        (Arch::AArch64, Endian::Big, true),
-        (Arch::Arm64EC, Endian::Little, true),
-        (Arch::X86_64, Endian::Little, true),
-    ] {
-        let err = check_neon_target(&arch, endian, neon).unwrap_err();
+    check_neon_target(&Arch::AArch64, true).unwrap();
+    for (arch, neon) in [(Arch::AArch64, false), (Arch::Arm64EC, true), (Arch::X86_64, true)] {
+        let err = check_neon_target(&arch, neon).unwrap_err();
         assert!(err.to_string().contains("NEON requires"), "{err}");
     }
 }
@@ -598,6 +595,23 @@ fn call_source_use_fails_closed_while_other_call_sources_pass_guard() {
     }
 }
 
+/// A by-value constant that `rustc` holds as a scalar becomes the bytes that
+/// the target stores for it.
+#[test]
+fn scalar_memory_image_follows_the_byte_order_of_the_target() {
+    use rustc_abi::Endian::{Big, Little};
+    for (bits, size, little, big) in [
+        (0x01u128, 1, &[1u8][..], &[1u8][..]),
+        (1, 2, &[1, 0], &[0, 1]),
+        (0x0102_0304, 4, &[4, 3, 2, 1], &[1, 2, 3, 4]),
+        (0x0102_0304_0506_0708, 8, &[8, 7, 6, 5, 4, 3, 2, 1], &[1, 2, 3, 4, 5, 6, 7, 8]),
+    ] {
+        assert_eq!(scalar_memory_image(bits, size, Little), little);
+        assert_eq!(scalar_memory_image(bits, size, Big), big);
+    }
+    assert_eq!(scalar_memory_image(u128::MAX - 1, 16, Big)[15], 0xfe);
+}
+
 #[test]
 fn rodata_global_alloc_reader_enforces_immutability_init_bounds_endian_and_no_provenance() {
     use rustc_abi::{AddressSpace, Align, TargetDataLayout};
@@ -632,12 +646,24 @@ fn rodata_global_alloc_reader_enforces_immutability_init_bounds_endian_and_no_pr
         1
     );
 
-    // 2. Reject big-endian layouts, mutable allocations, and out-of-bounds
-    // ranges.
-    let be_err =
-        read_rodata_scalar_from_alloc(&be_dl, &ro_alloc, Size::ZERO, 8).unwrap_err();
-    assert!(be_err.contains("non-little-endian"), "{be_err}");
+    // The same bytes give the reversed number on a big-endian target, while a
+    // byte image keeps their order on both.
+    assert_eq!(
+        read_rodata_scalar_from_alloc(&be_dl, &ro_alloc, Size::from_bytes(3), 64).unwrap(),
+        0x0002_0304_0506_0708
+    );
+    assert_eq!(
+        read_rodata_scalar_from_alloc(&be_dl, &ro_alloc, Size::from_bytes(2), 8).unwrap(),
+        1
+    );
+    let image = |dl: &TargetDataLayout| {
+        read_rodata_bytes_from_alloc(dl, &ro_alloc, Size::from_bytes(3), 8).unwrap()
+    };
+    assert_eq!(image(&be_dl), image(&le_dl));
+    let expected = bytes[3..].iter().map(|&byte| ir::RodataByte::Init { byte }).collect::<Vec<_>>();
+    assert_eq!(image(&be_dl).0, expected);
 
+    // 2. Reject mutable allocations and out-of-bounds ranges.
     let mut_alloc: Allocation<CtfeProvenance> =
         Allocation::from_bytes(bytes.as_slice(), Align::EIGHT, Mutability::Mut, ());
     let mut_err =

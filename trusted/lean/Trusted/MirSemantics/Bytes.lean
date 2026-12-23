@@ -26,6 +26,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [ByteOrder]
+
 /-!
 # Value Representations (`Trusted.MirSemantics.Bytes`)
 

@@ -15,7 +15,7 @@ use super::serialize::{
     serialize_boxed_ty, serialize_ty_slice, serialize_u128_decimal, serialize_u128_slice_decimal,
 };
 
-/// Admitted integer widths in the 64-bit little-endian capture profile,
+/// Admitted integer widths in the 64-bit capture profile,
 /// corresponding 1-to-1 to `Trusted.MirAst.IntWidth`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -3886,7 +3886,8 @@ pub fn check_rec_tys<'a>(tys: impl IntoIterator<Item = &'a Ty>) -> Result<(), St
 /// `ty` is an owned payload enum (`Ty::AdtEnum` or `Ty::RecAdt` wrapping
 /// `Ty::AdtEnum`) whose active variant decoded from provenance-free `bytes`
 /// is heap-free owned data (zero heap handles and zero `RecSelf`, admitting
-/// heap-free `Option` and nested payload-enum fields).
+/// heap-free `Option` and nested payload-enum fields). The tag has the byte
+/// order of the target.
 pub(super) fn rodata_adt_variant_is_heap_free_owned(ty: &Ty, bytes: &[RodataByte]) -> bool {
     if !ty.is_owned_data() {
         return false;
@@ -3912,13 +3913,14 @@ pub(super) fn rodata_adt_variant_is_heap_free_owned(ty: &Ty, bytes: &[RodataByte
                 Some(e) if e <= bytes.len() => e,
                 _ => return false,
             };
-            let mut tag: u128 = 0;
-            for (idx, b) in bytes[layout.tag_offset()..end].iter().enumerate() {
+            let mut tag_bytes = Vec::with_capacity(tag_size);
+            for b in &bytes[layout.tag_offset()..end] {
                 let RodataByte::Init { byte } = b else {
                     return false;
                 };
-                tag |= (*byte as u128) << (idx * 8);
+                tag_bytes.push(*byte);
             }
+            let tag = super::TargetEndian::current().decode_uint(&tag_bytes);
             let (start_v, end_v) = layout.tag_valid_range();
             let in_range = if start_v <= end_v {
                 tag >= start_v && tag <= end_v

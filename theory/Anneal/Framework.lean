@@ -674,7 +674,8 @@ theorem unitEnvelopeTheorem_iff_unitTheorem (c : Crate) :
       (fun _ h => List.Mem.tail _ (List.Mem.tail _ h))
       (List.Mem.tail _ (List.Mem.head _))).mpr hProg
 
-theorem programVerifiedV2_iff_legacyEnvelope (p : Program) (specs : SpecsV2)
+theorem programVerifiedV2_iff_legacyEnvelope [ByteOrder] (p : Program)
+    (specs : SpecsV2)
     (gaps : List DisclosedGap)
     (hScope : mirProgramIsPartialScope p = true → .selectedUnitScope ∈ gaps)
     (hUnbridged : DisclosedGap.unbridgedSemantics "mir_profile_v2" ∈ gaps)
@@ -883,26 +884,28 @@ theorem profileV2_bodyGaps_mem (p : Program) (defId : Nat) (body : Body)
           exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))
 
 private theorem everyMachineIff {p : Program} {lhs rhs : Program → Prop}
-    (h : ∀ r, r.scope = p.scope → (lhs r ↔ rhs r)) :
+    (h : ∀ r, r.scope = p.scope → r.target = p.target → (lhs r ↔ rhs r)) :
     everyX86Machine p lhs ↔ everyX86Machine p rhs := by
   unfold everyX86Machine
   cases usesX86Detection p with
-  | false => exact h p rfl
+  | false => exact h p rfl rfl
   | true =>
-    exact ⟨fun a => ⟨(h p rfl).mp a.1,
-      fun x y => (h (onX86Machine p x y) rfl).mp (a.2 x y)⟩,
-      fun a => ⟨(h p rfl).mpr a.1,
-      fun x y => (h (onX86Machine p x y) rfl).mpr (a.2 x y)⟩⟩
+    exact ⟨fun a => ⟨(h p rfl rfl).mp a.1,
+      fun x y => (h (onX86Machine p x y) rfl rfl).mp (a.2 x y)⟩,
+      fun a => ⟨(h p rfl rfl).mpr a.1,
+      fun x y => (h (onX86Machine p x y) rfl rfl).mpr (a.2 x y)⟩⟩
 
 /-- Bidirectional equivalence between `CrateEnvelopeTheoremV2` and
 `CrateTheoremV2`. -/
 theorem crateEnvelopeTheoremV2_iff_crateTheoremV2 (c : CrateV2) :
     CrateEnvelopeTheoremV2 c ↔ CrateTheoremV2 c := by
-  have aux (hs : c.program.scope = .crate) (p : Program) (hp : p.scope = c.program.scope) :
+  have aux (hs : c.program.scope = .crate) (p : Program) (hp : p.scope = c.program.scope)
+      (ht : p.target = c.program.target) :
       EnvelopeTheorem (legacyCrateEnvelopeV2 { c with program := p }) ↔
-        ProgramVerifiedV2 p c.specs := by
+        @ProgramVerifiedV2 (targetByteOrder c.program.target) p c.specs := by
     have hScope := hp.trans hs
-    exact (programVerifiedV2_iff_legacyEnvelope p c.specs
+    rw [← ht]
+    exact (@programVerifiedV2_iff_legacyEnvelope (targetByteOrder p.target) p c.specs
       (legacyCrateGapsV2 p)
       (fun hPart => by
         unfold mirProgramIsPartialScope at hPart
@@ -921,10 +924,12 @@ theorem crateEnvelopeTheoremV2_iff_crateTheoremV2 (c : CrateV2) :
 `UnitTheoremV2`. -/
 theorem unitEnvelopeTheoremV2_iff_unitTheoremV2 (c : CrateV2) :
     UnitEnvelopeTheoremV2 c ↔ UnitTheoremV2 c := by
-  have aux (_hs : c.program.scope = .unit) (p : Program) (_hp : p.scope = c.program.scope) :
+  have aux (_hs : c.program.scope = .unit) (p : Program) (_hp : p.scope = c.program.scope)
+      (ht : p.target = c.program.target) :
       EnvelopeTheorem (legacyUnitEnvelopeV2 { c with program := p }) ↔
-        ProgramVerifiedV2 p c.specs := by
-    exact (programVerifiedV2_iff_legacyEnvelope p c.specs
+        @ProgramVerifiedV2 (targetByteOrder c.program.target) p c.specs := by
+    rw [← ht]
+    exact (@programVerifiedV2_iff_legacyEnvelope (targetByteOrder p.target) p c.specs
       (legacyUnitGapsV2 p)
       (fun _ => mem_append_right _ _ (List.Mem.head _))
       (mem_append_left _ _ (profileV2_unbridged_mem p))

@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rustc_abi::ExternAbi;
+use rustc_abi::{Endian, ExternAbi};
 use rustc_hir as hir;
 use rustc_hir::{LangItem, def::DefKind};
 use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
@@ -379,7 +379,19 @@ pub(crate) fn finalize_session_ctfe_audit(tcx: TyCtxt<'_>) -> Result<(), String>
     Ok(())
 }
 
+/// Capture the crate, reading constants in the byte order of the session.
 pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<CaptureArtifacts, Failure> {
+    let endian = match tcx.data_layout.endian {
+        Endian::Little => ir::TargetEndian::Little,
+        Endian::Big => ir::TargetEndian::Big,
+    };
+    ir::with_target_endian(endian, || collect_crate(tcx, ctx))
+}
+
+fn collect_crate<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    ctx: &Callbacks<'_>,
+) -> Result<CaptureArtifacts, Failure> {
     let Callbacks {
         args, declared_env, declared_externs, verified_sysroot, verified_compiler, ..
     } = *ctx;

@@ -11,3 +11,13 @@ open Lean Meta
 
 /-- Rewrite rules for the operations that symbolic execution treats as atoms. -/
 register_simp_attr mir_rule
+
+/-- The function and the explicit arguments of `e`. The semantics takes the
+layout of the machine as leading instances, which no rule inspects. -/
+def Xxh.fnArgs (e : Expr) : CoreM (Name × Array Expr) := do
+  let (f, args) := e.getAppFnArgs
+  let some c := (← getEnv).find? f | return (f, args)
+  return (f, args.extract (instances c.type) args.size)
+where instances : Expr → Nat
+  | .forallE _ _ b .instImplicit => instances b + 1
+  | _ => 0

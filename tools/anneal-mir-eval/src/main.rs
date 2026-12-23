@@ -315,6 +315,7 @@ fn parse_ref_arg(
     pointee: &Ty,
     allocations: &mut Vec<Allocation>,
     next_alloc_id: &mut u64,
+    endian: TargetEndian,
 ) -> Result<Val, String> {
     let (elem, array_len) = match pointee {
         Ty::Slice { elem } => (elem, None),
@@ -334,8 +335,7 @@ fn parse_ref_arg(
         .ok_or_else(|| format!("element type {} has no layout", format_ty(elem)))?;
     let mut bytes = Vec::new();
     for val in &elems {
-        // Only Profile v2 has references, and it is little-endian.
-        let encoded = encode_val(TargetEndian::Little, elem, val, true).map_err(|e| e.reason)?;
+        let encoded = encode_val(endian, elem, val, true).map_err(|e| e.reason)?;
         bytes.extend(encoded);
     }
     let aid = *next_alloc_id;
@@ -359,6 +359,7 @@ fn parse_arg_spec(
     expected_ty: Option<&Ty>,
     allocations: &mut Vec<Allocation>,
     next_alloc_id: &mut u64,
+    endian: TargetEndian,
 ) -> Result<Val, String> {
     if let Some((prefix, rest)) = raw.split_once(':') {
         let typed = match prefix {
@@ -381,7 +382,7 @@ fn parse_arg_spec(
             _ => None,
         };
         if let Some(ty) = typed {
-            return parse_arg_for_ty(rest, &ty, allocations, next_alloc_id);
+            return parse_arg_for_ty(rest, &ty, allocations, next_alloc_id, endian);
         }
     }
     let Some(ty) = expected_ty else {
@@ -390,7 +391,7 @@ fn parse_arg_spec(
         }
         return Err(format!("cannot infer type for argument '{raw}'; add a prefix like u32:{raw}"));
     };
-    parse_arg_for_ty(raw, ty, allocations, next_alloc_id)
+    parse_arg_for_ty(raw, ty, allocations, next_alloc_id, endian)
 }
 
 fn parse_arg_for_ty(
@@ -398,6 +399,7 @@ fn parse_arg_for_ty(
     ty: &Ty,
     allocations: &mut Vec<Allocation>,
     next_alloc_id: &mut u64,
+    endian: TargetEndian,
 ) -> Result<Val, String> {
     match ty {
         Ty::Unit => {
@@ -457,7 +459,7 @@ fn parse_arg_for_ty(
             Ok(Val::Array(elems))
         }
         Ty::Ref { mutability, pointee } => {
-            parse_ref_arg(raw, *mutability, pointee, allocations, next_alloc_id)
+            parse_ref_arg(raw, *mutability, pointee, allocations, next_alloc_id, endian)
         }
         other => Err(format!(
             "CLI --arg parsing unsupported for parameter type {} (pass --query <query.json>)",
@@ -472,30 +474,14 @@ fn build_config(
     manifest_endian: Option<TargetEndian>,
     profile_override: ProfileOverride,
 ) -> Result<EvalConfig, anneal_mir_eval::FaultDetail> {
+    let v2_endian = endian_override.or(manifest_endian);
     let mut cfg = match profile_override {
-        ProfileOverride::Auto => {
-            let effective_v2_endian = endian_override.or(manifest_endian);
-            EvalConfig::for_program(program, effective_v2_endian)?
-        }
+        ProfileOverride::Auto => EvalConfig::for_program(program, v2_endian)?,
         ProfileOverride::StrictV1 => EvalConfig::profile_v1(),
-        ProfileOverride::ProfileV2 => {
-            let endian = endian_override.or(manifest_endian).unwrap_or(TargetEndian::Little);
-            if endian != TargetEndian::Little {
-                return Err(anneal_mir_eval::FaultDetail::unsupported(
-                    "Profile v2 only supports little-endian targets \
-                     (Trusted.MirSemantics.profileV2TargetEndian)",
-                ));
-            }
-            EvalConfig::profile_v2(TargetEndian::Little)
-        }
+        ProfileOverride::ProfileV2 => EvalConfig::profile_v2_for(program, v2_endian)?,
     };
+    // The override already applies to Profile v2.
     if let Some(endian) = endian_override {
-        if cfg.enable_profile_v2() && endian != TargetEndian::Little {
-            return Err(anneal_mir_eval::FaultDetail::unsupported(
-                "Profile v2 only supports little-endian targets \
-                 (Trusted.MirSemantics.profileV2TargetEndian)",
-            ));
-        }
         cfg.endian = endian;
     }
     Ok(cfg)
@@ -654,6 +640,14 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
     let body_id = resolve_body_id(&program, from_manifest, body_sel.as_deref())?;
     let body = &program.bodies[body_id];
     let param_tys = body.param_tys().unwrap_or(&[]);
+    // Referenced arguments are encoded in the byte order of the machine.
+    let config = match build_config(&program, endian_override, manifest_endian, profile_override) {
+        Ok(cfg) => with_x86_features(cfg, &x86_features),
+        Err(fault) => {
+            eprintln!("unsupported program: {}", fault.reason);
+            return Ok(ExitCode::from(3));
+        }
+    };
 
     let (parsed_args, caller_mem) = if let Some(qpath) = query_path {
         let raw_q = fs::read_to_string(&qpath)
@@ -671,18 +665,12 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
                 param_tys.get(idx),
                 &mut allocations,
                 &mut next_alloc_id,
+                config.endian,
             )?);
         }
         (parsed_args, CallerMemory { allocations })
     };
 
-    let config = match build_config(&program, endian_override, manifest_endian, profile_override) {
-        Ok(cfg) => with_x86_features(cfg, &x86_features),
-        Err(fault) => {
-            eprintln!("unsupported program: {}", fault.reason);
-            return Ok(ExitCode::from(3));
-        }
-    };
     let trace =
         eval_body_with_caller_mem(&program, body_id, &parsed_args, caller_mem, fuel, &config);
 
@@ -1028,7 +1016,8 @@ mod tests {
         };
         let v2_prog = Program { mir_profile_version: 2, ..v1_prog.clone() };
 
-        // Profile v2 fails closed on big-endian manifests or overrides.
+        // Profile v2 fails closed on a manifest or an override whose byte order
+        // is not that of the target.
         assert!(
             build_config(&v2_prog, None, Some(TargetEndian::Big), ProfileOverride::Auto).is_err()
         );
@@ -1056,6 +1045,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg_override.endian, TargetEndian::Little);
+
+        let big_prog = Program {
+            target: anneal_mir_eval::CaptureTarget::Aarch64BeUnknownLinuxGnu,
+            ..v2_prog.clone()
+        };
+        for (endian_override, manifest_endian, accepted) in [
+            (None, None, true),
+            (None, Some(TargetEndian::Big), true),
+            (Some(TargetEndian::Big), None, true),
+            (None, Some(TargetEndian::Little), false),
+            (Some(TargetEndian::Little), Some(TargetEndian::Big), false),
+        ] {
+            for profile in [ProfileOverride::Auto, ProfileOverride::ProfileV2] {
+                let got = build_config(&big_prog, endian_override, manifest_endian, profile);
+                match got {
+                    Ok(config) => assert!(accepted && config.endian == TargetEndian::Big),
+                    Err(fault) => {
+                        assert!(!accepted && fault.reason.contains("big-endian memory"), "{fault}");
+                    }
+                }
+            }
+        }
 
         let cfg_v1 =
             build_config(&v1_prog, None, Some(TargetEndian::Little), ProfileOverride::Auto)

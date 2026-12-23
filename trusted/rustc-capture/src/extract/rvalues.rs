@@ -365,8 +365,8 @@ fn decode_indirect_rodata_slice_lit<'tcx>(
     if ptr_size.bits() != 64 {
         return Err("indirect slice constants require 64-bit pointers".into());
     }
-    // The length is read first: it rejects a mutable, big-endian, or
-    // out-of-bounds pair allocation before the data pointer is read.
+    // The length is read first: it rejects a mutable or out-of-bounds pair
+    // allocation before the data pointer is read.
     let len_bits = read_rodata_scalar_from_alloc(&tcx, pair, offset + ptr_size, 64)?;
     let slice_len = usize::try_from(len_bits)
         .map_err(|_| format!("rodata slice length {len_bits} overflows usize"))?;
@@ -382,6 +382,18 @@ fn decode_indirect_rodata_slice_lit<'tcx>(
             Ok(ConstLit::RodataRef { bytes, align_log2, offset_bytes, slice_len: Some(slice_len) })
         }
         other => Err(format!("unexpected slice constant data pointer literal {other:?}")),
+    }
+}
+
+/// The bytes of a `size`-byte scalar in the order in which a target of byte
+/// order `endian` stores them, as `write_target_uint` writes them:
+/// "Endian::Little => target.write(&data.to_le_bytes())?," and
+/// "Endian::Big => target.write(&data.to_be_bytes()[16 - target.len()..])?,".
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/interpret/mod.rs#L569-L582
+pub(super) fn scalar_memory_image(bits: u128, size: usize, endian: Endian) -> Vec<u8> {
+    match endian {
+        Endian::Little => bits.to_le_bytes()[..size].to_vec(),
+        Endian::Big => bits.to_be_bytes()[16 - size..].to_vec(),
     }
 }
 
@@ -409,15 +421,15 @@ pub(super) fn decode_rodata_bytes_lit<'tcx>(
             Ok(ConstLit::RodataBytes { bytes: Vec::new() })
         }
         mir::ConstValue::Scalar(mir::interpret::Scalar::Int(si)) => {
-            if tcx.data_layout().endian != Endian::Little {
-                return Err("non-little-endian array constants are unsupported".into());
-            }
             if si.size().bytes() as usize != expected_size {
                 return Err("scalar constant width disagrees with its type".into());
             }
-            let le = si.to_bits_unchecked().to_le_bytes();
-            let bytes =
-                le[..expected_size].iter().map(|&byte| ir::RodataByte::Init { byte }).collect();
+            let image = scalar_memory_image(
+                si.to_bits_unchecked(),
+                expected_size,
+                tcx.data_layout().endian,
+            );
+            let bytes = image.into_iter().map(|byte| ir::RodataByte::Init { byte }).collect();
             Ok(ConstLit::RodataBytes { bytes })
         }
         mir::ConstValue::Indirect { alloc_id, offset } => {

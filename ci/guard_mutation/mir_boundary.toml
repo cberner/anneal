@@ -905,3 +905,42 @@ replacement = "  | .riscv64gcUnknownLinuxGnu => machineAdmittedV2 false true p b
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_machine_plain"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_byte_order"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A program runs only on a machine of the byte order of its target"
+anchor = '''
+  byteOrderAdmittedV2 p.target &&'''
+replacement = '''
+  true &&'''
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_byte_order"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_byte_order_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "byteOrderAdmittedV2 refuses two different byte orders"
+anchor = '''
+  | .big, .big => true
+  | _, _ => false'''
+replacement = '''
+  | .big, .big => true
+  | _, _ => true'''
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_byte_order"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_be_x86"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An aarch64_be program has no x86 feature, detector, or intrinsic"
+anchor = "  | .aarch64BeUnknownLinuxGnu => machineAdmittedV2 false true p body"
+replacement = "  | .aarch64BeUnknownLinuxGnu => machineAdmittedV2 true true p body"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_be_x86"
+needs_wf_helper = false

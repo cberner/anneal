@@ -1836,3 +1836,16 @@ replacement = """
         asking = next;
         break;"""
 unit_test_name = "ir::tests::detection::a_call_makes_the_avx512f_queries_of_its_callee"
+
+[[guards]]
+guard_id = "extract_ir_constant_byte_order"
+target_file = "trusted/rustc-capture/src/ir/byte_order.rs"
+mode = "unit"
+description = "validate_constant reads the tag of a payload enum constant high byte first on big-endian targets"
+anchor = """
+                buf[16 - bytes.len()..].copy_from_slice(bytes);
+                u128::from_be_bytes(buf)"""
+replacement = """
+                buf[..bytes.len()].copy_from_slice(bytes);
+                u128::from_le_bytes(buf)"""
+unit_test_name = "ir::tests::types_layout::validate_constant_reads_enum_tags_in_the_byte_order_of_the_target"

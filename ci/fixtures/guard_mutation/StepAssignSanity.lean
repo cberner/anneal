@@ -24,6 +24,9 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+-- The machine on which these guards are checked.
+attribute [instance] littleEndian
+
 /-- Empty `MemoryState` alias for leaf fixtures. -/
 noncomputable def emptyMemory : MemoryState := MemoryState.empty
 

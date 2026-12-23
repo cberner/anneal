@@ -1,0 +1,179 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Range
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Iterator states that hold slices. -/
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+
+/-- A slice reference in memory. -/
+def view (p : AllocId) (o n : Nat) : List AllocByte :=
+    (encodeUInt profileV2TargetEndian 8 o).map (.init · (some p)) ++ word n
+
+theorem view_len (p o n) : (view p o n).length = 16 := by
+  unfold view; rw [List.length_append, word_len, List.length_map, LeBytesBridge.encodeUInt_length]
+
+/-- Bytes of one pointer are initialized, whatever their provenance. -/
+theorem init_prov (p : Option AllocId) : ∀ l : List UInt8, initBytes? (l.map (.init · p)) = some l
+  | [] => rfl
+  | b :: l => by change (match initBytes? (l.map (.init · p)) with
+      | some bs => some (b :: bs)
+      | none => none) = _; rw [init_prov p l]
+
+/-- They carry the provenance of that pointer. -/
+theorem read_prov {p : AllocId} (l : List UInt8) (h : 0 < l.length) :
+    readPtrProv? (l.map (.init · (some p))) = some (some p) := by
+  have all : ∀ l : List UInt8, provMatch (some p) (l.map (.init · (some p))) = some (some p) := by
+    intro l; induction l with
+    | nil => rfl
+    | cons b l ih =>
+      rw [List.map_cons, provMatch, Nat.beq_refl, ite_eq_left rfl]; exact ih
+  cases l with
+  | nil => cases h
+  | cons b l => exact all l
+
+abbrev sp (p : AllocId) (o n : Nat) : Val := .slicePtr ⟨some p, .ofNat o, .isize⟩ (.ofNat n)
+section
+variable {p o n : Nat} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
+include h1 h2
+theorem enc_view (mu e) : encodeValV2 profileV2TargetEndian (.ref mu (.slice e)) (sp p o n) = .ok
+    (view p o n) := by
+  change Except.ok ((encodeUInt profileV2TargetEndian 8 (UInt64.ofNat o).toNat).map _ ++
+      (encodeUInt profileV2TargetEndian 8 (UInt64.ofNat n).toNat).map _) = _
+  rw [un h1, un h2]; rfl
+
+theorem dec_view (mu e) : decodeValV2 profileV2TargetEndian (.ref mu (.slice e)) (view p o n) = .ok
+    (some (sp p o n)) := by
+  have hd : decodeValV2 profileV2TargetEndian (.ref mu (.slice e)) (view p o n) =
+      decodePtrLikeV2 profileV2TargetEndian (.slice e) (view p o n) := by
+    cases mu <;> rfl
+  rw [hd]
+  unfold decodePtrLikeV2
+  rw [show isUnsizedTy (.slice e) = true from rfl, view_len]
+  change (match initBytes? ((view p o n).take 8), readPtrProv? ((view p o n).take 8),
+      initBytes? ((view p o n).drop 8) with
+    | some a, some q, some b =>
+      .ok (some (.slicePtr ⟨q, .ofNat (decodeUInt profileV2TargetEndian a), .isize⟩
+          (.ofNat (decodeUInt profileV2TargetEndian b))))
+    | _, _, _ => .ok none : Except FaultKind (Option Val)) = _
+  have hl : ((encodeUInt profileV2TargetEndian 8 o).map (AllocByte.init · (some p))).length = 8 := by
+    rw [List.length_map, LeBytesBridge.encodeUInt_length]
+  unfold view
+  rw [List.take_left' hl, List.drop_left' hl, show initBytes? (word n) = some
+      (encodeUInt profileV2TargetEndian 8 n) from init_raw _, init_prov, read_prov _
+      (by rw [LeBytesBridge.encodeUInt_length]; decide)]
+  dsimp only
+  rw [nat_word h1, nat_word h2]
+end
+theorem usz_enc {k : Nat} (h : k < 18446744073709551616) : encodeValV2 profileV2TargetEndian Usz
+    (usz k) = .ok (word k) := by
+  rw [usz_def]; exact usz_codec h
+
+theorem struct_codec {l fs vs b} (hc : checkValV2 (.tuple vs) (.struct_ l fs) = true)
+    (hl : layoutOfTyV2 (.struct_ l fs) = some ⟨b.length, 3⟩)
+    (ha : l.alignLog2 = 3) (hp : 0 < b.length)
+    (he : encodeStructFieldsV2 profileV2TargetEndian (List.replicate l.size .uninit) l.fieldOffsets
+        fs vs = .ok b)
+    (hd : decodeStructFieldsV2 profileV2TargetEndian b l.fieldOffsets fs = .ok (some vs)) :
+    Codec (.struct_ l fs) (.tuple vs) b :=
+  ⟨enc_struct hc hl he, dec_struct (by rw [ha]; exact hl) hd, ⟨3, hl, Nat.le_refl _⟩, hp⟩
+section
+variable {i : Nat} {mu mu' mu'' : Mutability} {e e' e'' : MirTy} {p p' p'' : AllocId}
+    {o o' o'' n n' n'' : Nat}
+
+abbrev EnumT (i : Nat) (mu : Mutability) (e : MirTy) : MirTy :=
+    .struct_ ⟨i, 24, 3, [0, 16]⟩ [.ref mu (.slice e), Usz]
+
+abbrev ZipT (i : Nat) (mu : Mutability) (e : MirTy) (mu' : Mutability) (e' : MirTy) : MirTy :=
+    .struct_ ⟨i, 48, 3, [0, 16]⟩ [.ref mu (.slice e), .ref mu' (.slice e')]
+
+abbrev Zip3T (i : Nat) (mu : Mutability) (e : MirTy) (mu' : Mutability) (e' : MirTy)
+    (mu'' : Mutability) (e'' : MirTy) : MirTy :=
+  .struct_ ⟨i, 80, 3, [0, 16, 32]⟩ [.ref mu (.slice e), .ref mu' (.slice e'),
+      .ref mu'' (.slice e'')]
+
+abbrev ChunkT (i : Nat) (mu : Mutability) (e : MirTy) : MirTy :=
+    .struct_ ⟨i, 40, 3, [0, 16, 24]⟩ [.ref mu (.slice e), Usz, .unit]
+
+def enumS (p : AllocId) (o n k : Nat) : List AllocByte := view p o n ++ word k
+def zipS (p : AllocId) (o n : Nat) (p' : AllocId) (o' n' : Nat) : List AllocByte :=
+    view p o n ++ (view p' o' n' ++ List.replicate 16 .uninit)
+
+def zip3S (p : AllocId) (o n : Nat) (p' : AllocId) (o' n' : Nat) (p'' : AllocId) (o'' n'' : Nat) :
+    List AllocByte :=
+  view p o n ++ (view p' o' n' ++ (view p'' o'' n'' ++ List.replicate 32 .uninit))
+
+def chunkS (p : AllocId) (o n w : Nat) : List AllocByte :=
+    view p o n ++ (word w ++ List.replicate 16 .uninit)
+
+@[mir_rule] theorem enumS_len (p o n k) : (enumS p o n k).length = 24 := by
+  unfold enumS; rw [List.length_append, view_len, word_len]
+
+@[mir_rule] theorem zipS_len (p o n p' o' n') : (zipS p o n p' o' n').length = 48 := by
+  unfold zipS; rw [List.length_append, List.length_append, view_len, view_len]; rfl
+
+@[mir_rule] theorem zip3S_len (p o n p' o' n' p'' o'' n'') :
+    (zip3S p o n p' o' n' p'' o'' n'').length = 80 := by
+  unfold zip3S; rw [List.length_append, List.length_append, List.length_append, view_len, view_len,
+      view_len]; rfl
+
+@[mir_rule] theorem chunkS_len (p o n w) : (chunkS p o n w).length = 40 := by
+  unfold chunkS; rw [List.length_append, List.length_append, view_len, word_len]; rfl
+
+theorem enum_codec {k} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
+    (h3 : k < 18446744073709551616) :
+    Codec (EnumT i mu e) (.tuple [sp p o n, usz k]) (enumS p o n k) := by
+  have ek := usz_enc h3
+  refine struct_codec (check_and (check_usz h3) rfl) (by rw [enumS_len]; with_unfolding_all rfl) rfl
+      (by rw [enumS_len]; decide) ?_ ?_
+  · exact (enc_step (enc_view h1 h2 mu e) rfl).trans ((enc_step ek rfl).trans rfl)
+  · exact dec_step (lay := ⟨16, 3⟩) rfl (dec_view h1 h2 mu e)
+      (dec_step (lay := ⟨8, 3⟩) rfl (dec_int64 h3) rfl)
+
+theorem zip_codec (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
+    (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616) :
+    Codec (ZipT i mu e mu' e') (.tuple [sp p o n, sp p' o' n']) (zipS p o n p' o' n') := by
+  refine struct_codec rfl (by rw [zipS_len]; with_unfolding_all rfl) rfl
+      (by rw [zipS_len]; decide) ?_ ?_
+  · exact (enc_step (enc_view h1 h2 mu e) rfl).trans
+      ((enc_step (enc_view h3 h4 mu' e') rfl).trans rfl)
+  · exact dec_step (lay := ⟨16, 3⟩) rfl (dec_view h1 h2 mu e)
+      (dec_step (lay := ⟨16, 3⟩) rfl (dec_view h3 h4 mu' e') rfl)
+
+theorem zip3_codec (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
+    (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616)
+    (h5 : o'' < 18446744073709551616) (h6 : n'' < 18446744073709551616) :
+    Codec (Zip3T i mu e mu' e' mu'' e'') (.tuple [sp p o n, sp p' o' n', sp p'' o'' n''])
+        (zip3S p o n p' o' n' p'' o'' n'') := by
+  refine struct_codec rfl (by rw [zip3S_len]; with_unfolding_all rfl) rfl
+      (by rw [zip3S_len]; decide) ?_ ?_
+  · exact (enc_step (enc_view h1 h2 mu e) rfl).trans ((enc_step (enc_view h3 h4 mu' e') rfl).trans
+      ((enc_step (enc_view h5 h6 mu'' e'') rfl).trans rfl))
+  · exact dec_step (lay := ⟨16, 3⟩) rfl (dec_view h1 h2 mu e)
+      (dec_step (lay := ⟨16, 3⟩) rfl (dec_view h3 h4 mu' e')
+      (dec_step (lay := ⟨16, 3⟩) rfl (dec_view h5 h6 mu'' e'') rfl))
+
+theorem chunk_codec {w} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
+    (h3 : w < 18446744073709551616) :
+    Codec (ChunkT i mu e) (.tuple [sp p o n, usz w, .unit]) (chunkS p o n w) := by
+  have ek := usz_enc h3
+  refine struct_codec (check_and (check_usz h3) rfl)
+      (by rw [chunkS_len]; with_unfolding_all rfl) rfl (by rw [chunkS_len]; decide) ?_ ?_
+  · exact (enc_step (enc_view h1 h2 mu e) rfl).trans
+      ((enc_step ek rfl).trans ((enc_step (b := []) rfl rfl).trans rfl))
+  · exact dec_step (lay := ⟨16, 3⟩) rfl (dec_view h1 h2 mu e)
+      (dec_step (lay := ⟨8, 3⟩) rfl (dec_int64 h3) (dec_step (lay := ⟨0, 0⟩) rfl
+      (v := .unit) rfl rfl))
+end
+end
+
+end Xxh

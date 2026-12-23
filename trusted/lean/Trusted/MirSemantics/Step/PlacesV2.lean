@@ -27,6 +27,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [ByteOrder]
+
 /-!
 # Small-Step Execution Cluster: `PlacesV2` (`Trusted.MirSemantics.Step.PlacesV2`)
 

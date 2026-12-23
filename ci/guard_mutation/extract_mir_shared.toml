@@ -181,23 +181,6 @@ expected_baseline_diagnostic = "patchable function entries are unsupported"
 allow_unstable_features = ["patchable_function_entry"]
 
 [[guards]]
-guard_id = "extract_rodata_reject_big_endian"
-target_file = "trusted/rustc-capture/src/mir_shared.rs"
-mode = "unit"
-description = "read_rodata_scalar_from_alloc rejects non-little-endian layouts"
-anchor = """
-    width: u32,
-) -> Result<u128> {
-    if cx.data_layout().endian != Endian::Little {
-        return Err("non-little-endian global allocation constants are unsupported".into());
-    }"""
-replacement = """
-    width: u32,
-) -> Result<u128> {
-    let _ = cx.data_layout().endian;"""
-unit_test_name = "extract::tests::rodata_global_alloc_reader_enforces_immutability_init_bounds_endian_and_no_provenance"
-
-[[guards]]
 guard_id = "extract_rodata_reject_mutable_alloc"
 target_file = "trusted/rustc-capture/src/mir_shared.rs"
 mode = "unit"
@@ -335,31 +318,18 @@ guard_id = "extract_neon_session_arch"
 target_file = "trusted/rustc-capture/src/mir_shared.rs"
 mode = "unit"
 description = "check_neon_target requires an aarch64 target"
-anchor = """
-    if *arch != rustc_target::spec::Arch::AArch64 || endian != Endian::Little || !neon {"""
-replacement = "    if endian != Endian::Little || !neon {"
-unit_test_name = "extract::tests::neon_needs_a_little_endian_aarch64_session_that_enables_it"
-
-[[guards]]
-guard_id = "extract_neon_session_endian"
-target_file = "trusted/rustc-capture/src/mir_shared.rs"
-mode = "unit"
-description = "check_neon_target requires a little-endian target"
-anchor = """
-    if *arch != rustc_target::spec::Arch::AArch64 || endian != Endian::Little || !neon {"""
-replacement = "    if *arch != rustc_target::spec::Arch::AArch64 || !neon {"
-unit_test_name = "extract::tests::neon_needs_a_little_endian_aarch64_session_that_enables_it"
+anchor = "    if *arch != rustc_target::spec::Arch::AArch64 || !neon {"
+replacement = "    if !neon {"
+unit_test_name = "extract::tests::neon_needs_an_aarch64_session_that_enables_it"
 
 [[guards]]
 guard_id = "extract_neon_session_feature"
 target_file = "trusted/rustc-capture/src/mir_shared.rs"
 mode = "unit"
 description = "check_neon_target requires a session that enables neon"
-anchor = """
-    if *arch != rustc_target::spec::Arch::AArch64 || endian != Endian::Little || !neon {"""
-replacement = """
-    if *arch != rustc_target::spec::Arch::AArch64 || endian != Endian::Little {"""
-unit_test_name = "extract::tests::neon_needs_a_little_endian_aarch64_session_that_enables_it"
+anchor = "    if *arch != rustc_target::spec::Arch::AArch64 || !neon {"
+replacement = "    if *arch != rustc_target::spec::Arch::AArch64 {"
+unit_test_name = "extract::tests::neon_needs_an_aarch64_session_that_enables_it"
 
 [[guards]]
 guard_id = "extract_neon_features_none"

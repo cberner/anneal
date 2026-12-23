@@ -15,8 +15,8 @@
 
 use anneal_mir_eval::{
     AllocByte, Allocation, CallerMemory, CaptureInput, EvalConfig, FaultKind, IntTy, IntWidth,
-    Mutability, Outcome, PtrVal, ScalarVal, SimdElemTy, TargetEndian, TerminalOut, Ty, UbClass,
-    Val, eval_body_with_caller_mem,
+    Mutability, Outcome, PtrVal, ScalarVal, SimdElemTy, TerminalOut, Ty, UbClass, Val,
+    eval_body_with_caller_mem,
 };
 use serde_json::{Value, json};
 
@@ -29,6 +29,8 @@ mod references_and_admission;
 
 const SHARED: Mutability = Mutability::Shared;
 const MUT: Mutability = Mutability::Mut;
+const X86_64: &str = "x86_64-unknown-linux-gnu";
+const BIG_ENDIAN: &str = "aarch64_be-unknown-linux-gnu";
 
 /// What a run did, without the fault text.
 #[derive(Clone, Debug, PartialEq)]
@@ -196,6 +198,13 @@ fn program(bodies: &[Value]) -> Value {
     })
 }
 
+/// The program for `target` that consists of `body`.
+fn program_for(target: &str, body: Value) -> Value {
+    let mut program = program(&[body]);
+    program["target"] = json!(target);
+    program
+}
+
 /// Run `body`, whose locals 1.. are `args`, and return the caller memory too.
 fn run(body: Value, args: &[Val], mem: &[Allocation]) -> (Got, Vec<Allocation>) {
     run_program(&program(&[body]), args, mem)
@@ -204,7 +213,8 @@ fn run(body: Value, args: &[Val], mem: &[Allocation]) -> (Got, Vec<Allocation>) 
 /// Run the first body of `program`.
 fn run_program(program: &Value, args: &[Val], mem: &[Allocation]) -> (Got, Vec<Allocation>) {
     let program = CaptureInput::from_json_str(&program.to_string()).unwrap().into_program();
-    let config = EvalConfig::profile_v2(TargetEndian::Little);
+    // The memory has the byte order of the program's target.
+    let config = EvalConfig::for_program(&program, None).unwrap();
     let caller = CallerMemory { allocations: mem.to_vec() };
     match eval_body_with_caller_mem(&program, 0, args, caller, 1_000, &config).outcome {
         Outcome::Returned(TerminalOut::Returned { ret, caller_mem }) => {
@@ -223,12 +233,25 @@ fn run_program(program: &Value, args: &[Val], mem: &[Allocation]) -> (Got, Vec<A
 /// Run one core call that returns a `ret` in the memory `mem`.
 #[track_caller]
 fn call_in(mem: &[Allocation], op: Value, args: &[(Ty, Val)], ret: &Ty) -> (Got, Vec<Allocation>) {
+    call_for(X86_64, mem, &op, args, ret)
+}
+
+/// Run one core call in a program for `target`.
+#[track_caller]
+fn call_for(
+    target: &str,
+    mem: &[Allocation],
+    op: &Value,
+    args: &[(Ty, Val)],
+    ret: &Ty,
+) -> (Got, Vec<Allocation>) {
     let mut local_tys = vec![ret.clone()];
     local_tys.extend(args.iter().map(|(ty, _)| ty.clone()));
     let operands: Vec<Value> = (1..=args.len()).map(mv).collect();
-    let blocks = [block(&[], core_call(op, &operands, 0, 1)), block(&[], json!({ "kind": "ret" }))];
+    let call = core_call(op.clone(), &operands, 0, 1);
+    let blocks = [block(&[], call), block(&[], json!({ "kind": "ret" }))];
     let vals: Vec<Val> = args.iter().map(|(_, val)| val.clone()).collect();
-    run(body(args.len(), &local_tys, &blocks), &vals, mem)
+    run_program(&program_for(target, body(args.len(), &local_tys, &blocks)), &vals, mem)
 }
 
 #[track_caller]
@@ -251,12 +274,16 @@ fn integer_byte_conversions_follow_the_named_order() {
     let word = Val::u32(0x0102_0304);
     let (le, be) = (u8s(&[4, 3, 2, 1]), u8s(&[1, 2, 3, 4]));
     let bytes = array(U8, 4);
-    // Native order is that of the target, which is little-endian.
-    for (order, want) in [("le", &le), ("be", &be), ("ne", &le)] {
-        let op = int_op(&format!("int_to_{order}_bytes"), &U32);
-        assert_eq!(call(op, &[(U32, word.clone())], &bytes), Returned(want.clone()));
-        let op = int_op(&format!("int_from_{order}_bytes"), &U32);
-        assert_eq!(call(op, &[(bytes.clone(), want.clone())], &U32), Returned(word.clone()));
+    // Native order is that of the target.
+    for (target, native) in [(X86_64, &le), (BIG_ENDIAN, &be)] {
+        for (order, want) in [("le", &le), ("be", &be), ("ne", native)] {
+            let op = int_op(&format!("int_to_{order}_bytes"), &U32);
+            let got = call_for(target, &[], &op, &[(U32, word.clone())], &bytes).0;
+            assert_eq!(got, Returned(want.clone()), "{op} for {target}");
+            let op = int_op(&format!("int_from_{order}_bytes"), &U32);
+            let got = call_for(target, &[], &op, &[(bytes.clone(), want.clone())], &U32).0;
+            assert_eq!(got, Returned(word.clone()), "{op} for {target}");
+        }
     }
     let short = [(array(U8, 3), u8s(&[1, 2, 3]))];
     assert_eq!(call(int_op("int_from_le_bytes", &U32), &short, &U32), Unsupported);
@@ -709,6 +736,18 @@ fn items(
     make: &[(&str, &[usize], Ty)],
     mem: &[Allocation],
 ) -> Vec<Val> {
+    items_for(X86_64, next, item, args, make, mem)
+}
+
+/// [`items`] in a program for `target`.
+fn items_for(
+    target: &str,
+    next: &str,
+    item: &Ty,
+    args: &[(Ty, Val)],
+    make: &[(&str, &[usize], Ty)],
+    mem: &[Allocation],
+) -> Vec<Val> {
     let mut tys = vec![option(item.clone())];
     tys.extend(args.iter().map(|(ty, _)| ty.clone()));
     let mut blocks = Vec::new();
@@ -735,7 +774,7 @@ fn items(
             blocks.push(block(std::slice::from_ref(&borrow), call));
         }
         blocks.push(block(&[], json!({ "kind": "ret" })));
-        match run(body(args.len(), &tys, &blocks), &vals, mem).0 {
+        match run_program(&program_for(target, body(args.len(), &tys, &blocks)), &vals, mem).0 {
             Returned(Val::OptionVal(Some(val))) => out.push(*val),
             Returned(Val::OptionVal(None)) => return out,
             other => panic!("{make:?}: {other:?} after {out:?}"),
@@ -831,6 +870,40 @@ fn slice_iterators_yield_references_in_order() {
     let make_only = body(2, &[Ty::Unit, bytes.clone(), USIZE, chunks], &blocks);
     let [(_, all), _] = args(0);
     assert_eq!(run(make_only, &[all, Val::usize_val(0)], &mem).0, Unwound);
+}
+
+/// A slice of pairs of `usize`, split with `as_chunks::<2>()` and read in a
+/// loop over `chunks_exact(2).enumerate()`. The cursor of the loop lies in the
+/// memory of the machine between two steps.
+#[test]
+fn chunks_of_arrays_follow_the_machine() {
+    for (target, word) in [(X86_64, 8u64), (BIG_ENDIAN, 8)] {
+        let array_ty = array(USIZE, 2);
+        let pairs = reference(SHARED, slice(array_ty.clone()));
+        let mem = [alloc(1, SHARED, &vec![0; 5 * 2 * word as usize])];
+        // `len` pairs, starting with pair `i`.
+        let at = |i, len| slice_at(1, i * 2 * word, len);
+
+        let op = json!({ "kind": "slice_as_chunks", "elem": array_ty, "len": 2 });
+        let chunks = reference(SHARED, slice(array(array_ty, 2)));
+        let args = [(pairs.clone(), at(0, 5))];
+        let got = call_for(target, &mem, &op, &args, &tuple(&[chunks, pairs.clone()])).0;
+        assert_eq!(got, Returned(pair(at(0, 2), at(4, 1))), "{target}");
+
+        let cursor = |id, words, last| {
+            let fields = [(0, pairs.clone()), (2 * word, USIZE), (3 * word, last)];
+            strukt(id, words * word, word.ilog2(), &fields)
+        };
+        let make = [
+            ("slice_chunks_exact", &[1, 2][..], cursor(76, 5, Ty::Unit)),
+            ("slice_enumerate", &[3], cursor(77, 6, USIZE)),
+        ];
+        let args = [args[0].clone(), (USIZE, Val::usize_val(2))];
+        let item = tuple(&[USIZE, pairs.clone()]);
+        let got = items_for(target, "slice_next", &item, &args, &make, &mem);
+        let numbered = |i| pair(Val::usize_val(i), at(2 * i, 2));
+        assert_eq!(got, [numbered(0), numbered(1)], "{target}");
+    }
 }
 
 /// Mutable items reach the caller's memory.

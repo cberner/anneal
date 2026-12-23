@@ -10,6 +10,7 @@
 //! Rust names and paths never become executable Lean source.
 
 mod body;
+mod byte_order;
 mod detection;
 mod rvalues;
 mod serialize;
@@ -24,6 +25,7 @@ pub(crate) use body::{
     dead_local_ty, validate_local_tb_fragment, validate_local_ty_fragment,
     validate_local_tys_for_mode,
 };
+pub use byte_order::{TargetEndian, with_target_endian};
 pub(crate) use detection::asks_avx512f_twice;
 pub use rvalues::{
     AliasingMode, BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp,

@@ -21,6 +21,8 @@ namespace Trusted.Framework
 
 open Trusted.MirAst Trusted.MirSemantics
 
+variable [ByteOrder]
+
 /-!
 # Oracle Certificate Interface & `@[reducible]` Compatibility Bridges
 (`Trusted.Framework.Bridge`)
@@ -140,11 +142,11 @@ verification. -/
     (.selectedUnitScope :: .rawLegacySpec :: mirProfileV2ModelGaps)
 
 /-- Wrap a Profile v2 whole-crate `CrateV2` into a
-`MirVerificationEnvelope`. -/
+`MirVerificationEnvelope`, on the machine of the program's target. -/
 @[reducible] noncomputable def legacyCrateEnvelopeV2 (c : CrateV2) :
     MirVerificationEnvelope :=
   mkLegacyEnvelope
-    MirProfileV2
+    (@MirProfileV2 (targetByteOrder c.program.target))
     c.program
     c.specs.safety
     c.specs.property
@@ -152,11 +154,11 @@ verification. -/
     (legacyCrateGapsV2 c.program)
 
 /-- Wrap a Profile v2 selected-unit `CrateV2` into a
-`MirVerificationEnvelope`. -/
+`MirVerificationEnvelope`, on the machine of the program's target. -/
 @[reducible] noncomputable def legacyUnitEnvelopeV2 (c : CrateV2) :
     MirVerificationEnvelope :=
   mkLegacyEnvelope
-    MirProfileV2
+    (@MirProfileV2 (targetByteOrder c.program.target))
     c.program
     c.specs.safety
     c.specs.property
@@ -190,8 +192,9 @@ nor proof modules can substitute a synthetic `ExecutionModel`. -/
       claimShapes gaps)
 
 /-- Model-pinned structured Profile v2 Pass-1 root obligation, fixing
-`ExecutionModel` to `MirProfileV2` inside `Trusted.*` so neither specification
-nor proof modules can substitute a synthetic `ExecutionModel`. -/
+`ExecutionModel` to `MirProfileV2` on the machine of `program.target` inside
+`Trusted.*` so neither specification nor proof modules can substitute a
+synthetic `ExecutionModel`. -/
 @[reducible] def MirEnvelopeTheoremV2
     (program : Program)
     (entries : List MirVerifiedEntry)
@@ -200,8 +203,8 @@ nor proof modules can substitute a synthetic `ExecutionModel`. -/
     (claimShapes : List ClaimShape)
     (gaps : List DisclosedGap) : Prop :=
   everyX86Machine program (fun p =>
-    EnvelopeTheorem (mkEnvelope MirProfileV2 p entries stubs refutations
-      claimShapes gaps))
+    EnvelopeTheorem (mkEnvelope (@MirProfileV2 (targetByteOrder program.target))
+      p entries stubs refutations claimShapes gaps))
 
 /-- Noncomputable conjunction of specification obligations (`0` `._unsafe_rec`).
 -/
@@ -242,15 +245,16 @@ semantics), `MirProfileV3Tb` for experimental Profile v3 Tree Borrows captures
 
 /-- Scope-pinned envelope predicate over `mirEnvelopeModel c.program`
 (`.selectedUnitScope` is defense-in-depth alongside `EnvelopeCommonValid` +
-`mirProgramIsPartialScope`). -/
+`mirProgramIsPartialScope`), on the machine of the program's target. -/
 @[reducible] def MirEnvelopeHolds
     (scope : VerificationScope) (c : MirEnvelope) : Prop :=
   c.program.scope = scope ∧
   (scope = .unit → .selectedUnitScope ∈ c.specs.gaps) ∧
   everyX86Machine c.program (fun p =>
     EnvelopeTheorem
-      (mkEnvelope (mirEnvelopeModel p) p c.specs.entries
-        c.specs.stubs c.specs.refutations c.specs.claimShapes c.specs.gaps) ∧
+      (mkEnvelope (@mirEnvelopeModel (targetByteOrder c.program.target) p) p
+        c.specs.entries c.specs.stubs c.specs.refutations c.specs.claimShapes
+        c.specs.gaps) ∧
     AllSpecLaws c.specs.laws ∧
     AllSpecLaws (c.specs.stepBounds p))
 

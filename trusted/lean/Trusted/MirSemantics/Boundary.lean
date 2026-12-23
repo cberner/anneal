@@ -22,6 +22,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [ByteOrder]
+
 /-!
 # Outer Theorem-Stating Boundary (`Trusted.MirSemantics.Boundary`)
 
@@ -983,17 +985,30 @@ noncomputable def machineAdmittedV2 (x86 neon : Bool) (p : Program)
         (x86 || !isX86CoreCall op) && (neon || !isNeonCoreCall op)
       | _ => true)
 
+/-- Whether the machine of the semantics (`ByteOrder`) stores integers in the
+byte order of `target` (`targetByteOrder`). -/
+noncomputable def byteOrderAdmittedV2 (target : CaptureTarget) : Bool :=
+  match profileV2TargetEndian, (targetByteOrder target).endian with
+  | .little, .little => true
+  | .big, .big => true
+  | _, _ => false
+
 /-- A body may use only the machine that `Program.target` names. An `aarch64`
 CPU has no `x86` feature that the build could enable or that a body could
 require on entry, detect, or execute, and an `x86_64` CPU has no NEON. The
 `aarch64` targets enable NEON for the whole program, so NEON calls there need
-no further requirement. This fails closed on a capture whose target field and
-contents disagree. A `riscv64` CPU has neither `x86` features nor NEON.
+no further requirement. The same holds for `aarch64_be`. A `riscv64` CPU has
+neither `x86` features nor NEON. This fails closed on a capture whose target
+field and contents disagree.
+
+The semantics runs on a machine of one byte order, and a program for a target
+of the other one is refused (`byteOrderAdmittedV2`).
 
 Static admission in Profiles v2 and v3 and of concurrent thread entries reaches
 this check. Profile v1 does not: `BodyStaticAdmitted` ignores `Program.target`
 and `Body.targetFeature`, and its machine runs no core call. -/
 noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
+  byteOrderAdmittedV2 p.target &&
   match p.target with
   | .x86_64UnknownLinuxGnu => machineAdmittedV2 true false p body
   | .aarch64UnknownLinuxGnu => machineAdmittedV2 false true p body
@@ -1004,6 +1019,7 @@ noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   | .aarch64LinuxAndroid => machineAdmittedV2 false true p body
   | .aarch64AppleDarwin => machineAdmittedV2 false true p body
   | .aarch64PcWindowsMsvc => machineAdmittedV2 false true p body
+  | .aarch64BeUnknownLinuxGnu => machineAdmittedV2 false true p body
 
 /-- For indirect calls the runtime callee is unknown. Conservatively check
 all possible bodies, including those reached through vtables. -/
@@ -1146,7 +1162,13 @@ noncomputable def BodyVerifiedV2 (p : Program) (defId : DefId) (body : Body)
     WellFormedV2 (entryProgForBody p defId) q
 
 /-- Profile v2 specification bundle pairing query-level `safety` (receiving both
-arguments and `callerMem`) with program-wide `property`. -/
+arguments and `callerMem`) with program-wide `property`.
+
+Both speak about the machine whose instances are in scope where they are
+written, for example in `BehaviorV2` and `ValidEntryArgsV2`. `CrateTheoremV2`
+runs the program on the machine of its target, which must be the same one. The
+auditor rejects a specification that uses another instance (`verifySpecMachine`
+in `trusted/audit/TrustedBoundary/SpecLint.lean`). -/
 structure SpecsV2 where
   safety : String → Query → Prop := fun _ _ => True
   property : Program → Prop := fun _ => True
@@ -1329,16 +1351,22 @@ same answers as the execution. Without detection the claim is unchanged. -/
 
 /-- Profile v2 top-level one-argument verification obligation for a whole-crate
 capture (`c.program.scope = .crate`). Completeness of `c.program.bodies` is the
-same external producer obligation as for `CrateTheorem`. -/
+same external producer obligation as for `CrateTheorem`.
+
+The program runs with the byte order of the target that it names, so no proof
+or specification chooses it. -/
 noncomputable def CrateTheoremV2 (c : CrateV2) : Prop :=
   c.program.scope = .crate ∧
-    everyX86Machine c.program (fun p => ProgramVerifiedV2 p c.specs)
+    everyX86Machine c.program (fun p =>
+      @ProgramVerifiedV2 (targetByteOrder c.program.target) p c.specs)
 
 /-- Profile v2 top-level one-argument verification obligation for a selected
-proof-unit (`Trusted.MirSemantics.UnitTheoremV2`). -/
+proof-unit (`Trusted.MirSemantics.UnitTheoremV2`), with the byte order of
+`c.program.target` as in `CrateTheoremV2`. -/
 noncomputable def UnitTheoremV2 (c : CrateV2) : Prop :=
   c.program.scope = .unit ∧
-    everyX86Machine c.program (fun p => ProgramVerifiedV2 p c.specs)
+    everyX86Machine c.program (fun p =>
+      @ProgramVerifiedV2 (targetByteOrder c.program.target) p c.specs)
 
 /-- Allowed terminal-effect mask for Profile v2 postcondition contracts
 (fail-closed by default: unwinding and aborting paths are forbidden unless
@@ -1546,6 +1574,15 @@ noncomputable def CallSiteSafetyTbWith (p : Program) (progMeta : TbProgramMeta)
           safetyFn calleeBody.identity
             { args := argVals, callerMem := ⟨s'.mem.allocations⟩ }
         | none => False
+
+-- The machine that specifications and proofs speak about unless they declare
+-- another instance. It follows every definition of the semantics, so none of
+-- them can use it by accident. The captured module of a program for a
+-- big-endian target declares `bigEndian`, which reaches every module that
+-- imports it. A specification cannot import a captured module and declares
+-- `attribute [instance] bigEndian` itself. The theorems of `theory/` are about
+-- the default machine.
+attribute [instance] littleEndian
 
 end Trusted.MirSemantics
 

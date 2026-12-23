@@ -15,6 +15,7 @@ public import Init.SimpLemmas
 public import Trusted.MirAst
 public import Trusted.MirModel
 public import Trusted.MirSemantics.Bytes
+public import Trusted.MirSemantics.Boundary
 
 public section
 

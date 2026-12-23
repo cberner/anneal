@@ -2127,10 +2127,10 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "The first lane of an extraction is 0 or 1"
 anchor = '''
-      | 1 => .ok (.array [a1, b0])
+        | .big => .ok (.array [b1, a0])
       | _ => .error .unsupported'''
 replacement = '''
-      | 1 => .ok (.array [a1, b0])
+        | .big => .ok (.array [b1, a0])
       | _ => .ok (.array [a1, b0])'''
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_neon_immediate"
@@ -2225,5 +2225,19 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _'''
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_neon_tb_memory"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_ext_big_endian"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Lane extraction reverses the lanes on a big-endian machine"
+anchor = '''
+        | .big => .ok (.array [b1, a0])'''
+replacement = '''
+        | .big => .ok (.array [a1, b0])'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_ext_byte_order"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false

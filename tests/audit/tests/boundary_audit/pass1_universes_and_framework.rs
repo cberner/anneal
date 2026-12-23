@@ -1119,12 +1119,14 @@ def main : IO Unit := do
 /// rejecting unlisted/versioned/spoofed envelope roots
 /// (`UnitMirEnvelopeTheoremV1`, `CrateMirEnvelopeTheoremV2`,
 /// `SpoofMirEnvelopeTheorem`, `CrateEnvelopeTheorem`), wrong-arity
-/// `UnitMirEnvelopeTheorem`, and `Crate.mk` bundle substitution with exit code
-/// `1` in phase `"target-audit"`.
+/// `UnitMirEnvelopeTheorem`, `Crate.mk` bundle substitution, and envelope
+/// models that skip call-site safety with exit code `1` in phase
+/// `"target-audit"`.
 #[test]
 fn rejects_unlisted_and_wrong_arity_envelope_canonical_roots() {
     use anneal_audit::{
-        Checker, TargetAuditRequest, TargetBindings, TargetModule, TargetRole, sha256_bytes,
+        Checker, InspectorRequest, TargetAuditRequest, TargetBindings, TargetModule, TargetRole,
+        sha256_bytes,
     };
     use anneal_testkit::{LeanAuditFixture, OleanCachePolicy};
 
@@ -1253,7 +1255,10 @@ fn rejects_unlisted_and_wrong_arity_envelope_canonical_roots() {
         if let Some(pb) = anneal_testkit::default_prebuilt_dir() {
             checker.set_prebuilt_olean_dir(Some(pb));
         }
-        checker.run_target(&req)
+        // Without the pinned toolchain, `run_target` may use the comparator
+        // alone, which does not check call-site safety.
+        checker.run_target(&req)?;
+        checker.inspect(InspectorRequest::TargetAudit { request: req })
     };
 
     // Positive control: `UnitMirEnvelopeTheorem` over `MirEnvelope.mk`.
@@ -1350,6 +1355,46 @@ fn rejects_unlisted_and_wrong_arity_envelope_canonical_roots() {
     .unwrap_err();
     assert_eq!(err_ctor.code, 2, "{err_ctor}");
     assert!(err_ctor.message.contains("canonical root type check"), "{err_ctor}");
+
+    // 5. An execution model that `mirEnvelopeModel` selects must not deny every
+    //    call to an `unsafe fn`, unless it is Profile v1. This also holds for a
+    //    model that takes the byte order of the machine as an instance.
+    let unsafe_call_case = |instances: &str, answer: &str| {
+        let model = "ExecutionModel Trusted.MirAst.Program Nat Nat Nat Nat Nat";
+        run_case(
+            "Trusted.Framework.UnitMirEnvelopeTheorem",
+            &format!(
+                "class ByteOrder where big : Bool\n\
+                 instance littleEndian : ByteOrder := ⟨false⟩\n\
+                 structure ExecutionModel (P Q M O C S : Type) where\n  \
+                   hasUnsafeCall : P → Bool\n\
+                 def MirProfileV1 : {model} := ⟨fun _ => false⟩\n\
+                 def MirProfileV2 {instances}: {model} := ⟨fun {answer}⟩\n\
+                 def mirEnvelopeModel (p : Trusted.MirAst.Program) : {model} :=\n  \
+                   cond (Nat.beq p.mirProfileVersion 1) MirProfileV1 MirProfileV2\n\
+                 def UnitMirEnvelopeTheorem (c : MirEnvelope) : Prop :=\n  \
+                   touchEnvelopeRefs c.program c.specs = 0 ∧\n    \
+                     (mirEnvelopeModel c.program).hasUnsafeCall c.program = false"
+            ),
+            "Trusted.Framework.UnitMirEnvelopeTheorem \
+             (Trusted.Framework.MirEnvelope.mk Captured.program Spec.specs)",
+            "And.intro rfl rfl",
+        )
+    };
+    for instances in ["", "[ByteOrder] "] {
+        unsafe_call_case(instances, "p => p.hasLocalPanicHandler")
+            .expect("a model that can report an unsafe call should pass");
+        let err_model = unsafe_call_case(instances, "_ => false").unwrap_err();
+        assert_eq!(err_model.code, 1, "{instances}: {err_model}");
+        assert_eq!(err_model.phase, "target-audit", "{instances}: {err_model}");
+        assert!(
+            err_model.message.contains(
+                "ExecutionModel Trusted.Framework.MirProfileV2 answers hasUnsafeCall with \
+                 constant false"
+            ),
+            "{instances}: {err_model}"
+        );
+    }
 }
 
 /// Verifies that bundled `Anneal.Auto`, `Anneal.Auto.LinCert`, updated

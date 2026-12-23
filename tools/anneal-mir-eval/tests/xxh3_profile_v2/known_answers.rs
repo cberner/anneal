@@ -50,6 +50,22 @@ const NATIVE: &[(usize, u64, u64, u128)] = &[
     (2113, PRIME64, 0x439c28622f468a89, 0x7a6eadd57b488f4b_439c28622f468a89),
 ];
 
+/// Digests that commit `73c81b90a5d42c6e48c1c26b75ac4bdf1fe1113f`, the parent
+/// of the fix, computes on a big-endian machine, where it selected its NEON
+/// functions: `(length, seed, hash64_with_seed, hash128_with_seed)` over the
+/// bytes of [`native_input`]. Miri ran them for `aarch64_be-unknown-linux-gnu`.
+/// Only the inputs of at most 240 bytes agree with [`NATIVE`].
+const BIG_ENDIAN_NEON: &[(usize, u64, u64, u128)] = &[
+    (240, 0, 0x5eb2467c8c9e3969, 0x640a6149838a7599_b2e6947c477a4ab0),
+    (240, PRIME64, 0xee3c616df5bb8fe1, 0xc30d2b0f4065734e_752ff291dc4021c1),
+    (241, 0, 0x6c1d9af5379dd434, 0xd8face0138a9d176_6c1d9af5379dd434),
+    (241, PRIME64, 0x08dee9ec83a9776e, 0x9c53ae5b3584916d_08dee9ec83a9776e),
+    (1024, 0, 0x4eee2787bb7e0109, 0xad6dc4a0b79c96d3_4eee2787bb7e0109),
+    (1024, PRIME64, 0x7856e83bc38eb077, 0x46544fc300fdb07e_7856e83bc38eb077),
+    (1025, 0, 0x313560d233dfab88, 0x151e88f62999d7ae_313560d233dfab88),
+    (1025, PRIME64, 0x17c938ebee8300ec, 0x7cf1cd28f1b74396_17c938ebee8300ec),
+];
+
 /// Seeds of the xxHash sanity test.
 const SANITY_PRIME32: u64 = 2_654_435_761;
 const SANITY_PRIME64: u64 = 11_400_714_785_074_694_797;
@@ -130,6 +146,23 @@ pub fn check_all(program: &Program, detected: Detected) {
     for &(len, seed, want) in SANITY128 {
         let got = hash(program, "hash128_with_seed", detected, &sanity_input(len), seed);
         assert_eq!(got, u128_val(want), "sanity hash128 of {len} bytes, seed {seed:#x}");
+    }
+}
+
+/// Check that `program` computes the digests of [`BIG_ENDIAN_NEON`], and that
+/// those are wrong exactly for the inputs of more than 240 bytes.
+pub fn check_big_endian_neon(program: &Program) {
+    for &(len, seed, digest64, digest128) in BIG_ENDIAN_NEON {
+        let input = native_input(len);
+        let got = hash(program, "hash64_with_seed", SCALAR, &input, seed);
+        assert_eq!(got, Val::u64(digest64), "hash64 of {len} bytes, seed {seed:#x}");
+        let got = hash(program, "hash128_with_seed", SCALAR, &input, seed);
+        assert_eq!(got, u128_val(digest128), "hash128 of {len} bytes, seed {seed:#x}");
+
+        let want = NATIVE.iter().find(|row| (row.0, row.1) == (len, seed)).unwrap();
+        let (want64, want128) = (want.2, want.3);
+        assert_eq!(digest64 == want64, len <= 240, "hash64 of {len} bytes, seed {seed:#x}");
+        assert_eq!(digest128 == want128, len <= 240, "hash128 of {len} bytes, seed {seed:#x}");
     }
 }
 

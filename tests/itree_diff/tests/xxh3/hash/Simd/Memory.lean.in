@@ -246,7 +246,7 @@ def vecRule (t : Expr) : MetaM (Option Res) := do
     let some (_, x :: _) := (← instantiateMVars args).listLit? | return none
     let_expr Prod.mk _ _ _ x := x | return none
     ptrOf x
-  match t.getAppFnArgs with
+  match ← fnArgs t with
   | (``execCoreCallOpInBodyOutcome, #[_, m, op, args, _]) =>
     unless op.isAppOf ``CoreCallOp.ptrReadUnaligned do return none
     let some (p, o, _) ← first args | return none

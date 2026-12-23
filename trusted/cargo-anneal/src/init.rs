@@ -142,7 +142,8 @@ open Trusted.MirAst Trusted.MirSemantics
 `safety identity q` constrains each `Query` (arguments and `callerMem`)
 passed to the `unsafe` function with canonical path `identity`. Replace
 `property` (and any `unsafe` caller preconditions in `safety`) with the
-behavior your crate must satisfy. -/
+behavior your crate must satisfy. For a big-endian target, write
+`attribute [instance] bigEndian` before this definition. -/
 def specs : SpecsV2 where
   safety := fun _ _ => True
   property := fun _ => True

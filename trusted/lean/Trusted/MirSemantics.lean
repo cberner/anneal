@@ -290,7 +290,8 @@ execution predicate `Anneal.MirWp.execProgV2`, the Profile v2 counterpart of
 `WpSoundnessClaim` over `initStateV2` and `StepV2`.
 
 Requires partial correctness (`SatisfiesPostV2`), all-path termination
-(`¬ DivergesV2`), and at least one terminating execution satisfying `post`.
+(`¬ DivergesV2`), and at least one terminating execution satisfying `post`, on
+the default machine of `Trusted.MirSemantics.Boundary`.
 `SpecsV2.property` statements describe Profile v2 results with `BehaviorV2`
 (and may use `DivergesV2` or `SatisfiesPostV2`), so `TrustedBoundary.lean`
 requires this claim to name all three and requires `Anneal.MirWp` to prove it

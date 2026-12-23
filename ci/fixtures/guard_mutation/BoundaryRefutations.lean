@@ -1144,6 +1144,37 @@ theorem positive_boundary_v2_target_machine_admitted :
         (machineBodyV2 .baseline none) = true :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Guards `boundary_v2_target_machine_byte_order` and
+`boundary_v2_byte_order_admitted`: a program for a target of the other byte
+order than the machine refutes `BodyVerifiedV2`, whichever of the two is
+big-endian. -/
+theorem refute_boundary_v2_target_machine_byte_order :
+    let prog := fun target => machineProgV2 target .baseline none
+    let body := machineBodyV2 .baseline none
+    let verified := fun order target =>
+      @BodyVerifiedV2 order (prog target) 0 body (fun _ => True)
+    ¬ verified ⟨.little⟩ .aarch64BeUnknownLinuxGnu ∧
+      ¬ verified ⟨.big⟩ .aarch64UnknownLinuxGnu ∧
+      ¬ verified ⟨.big⟩ .x86_64UnknownLinuxGnu ∧
+      @BodyStaticAdmittedV2 ⟨.big⟩ (prog .aarch64BeUnknownLinuxGnu) body =
+        true :=
+  ⟨fun h => Bool.noConfusion h.2.1, fun h => Bool.noConfusion h.2.1,
+    fun h => Bool.noConfusion h.2.1, rfl⟩
+
+/-- Guard `boundary_v2_target_machine_be_x86`: an `aarch64_be` program has no
+x86 part either. -/
+theorem refute_boundary_v2_target_machine_be_x86 :
+    let target := CaptureTarget.aarch64BeUnknownLinuxGnu
+    let admitted := @BodyStaticAdmittedV2 ⟨.big⟩
+    admitted (machineProgV2 target .avx2 none) (machineBodyV2 .avx2 none) =
+        false ∧
+      admitted { machineProgV2 target .baseline none with
+          targetFeature := .avx2 } (machineBodyV2 .baseline none) = false ∧
+      (detectAvx2 :: x86Intrinsics).any (fun op =>
+        admitted (machineProgV2 target .baseline (some op))
+          (machineBodyV2 .baseline (some op))) = false :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- Guard `boundary_v2_target_machine_neon`: a body with a NEON call refutes
 `BodyVerifiedV2` in an `x86_64` program. The same body is admitted in an
 `aarch64` one. -/

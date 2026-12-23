@@ -23,11 +23,16 @@ Exercises every alignment and admission guard in
 - `intLayout`, `layoutOfTy .char`, and `overflowPairLayout`: natural alignment
   requirements cause misaligned indirect loads at byte offset `1` to fault with
   `.undefined`.
+- `targetByteOrder` and `profileV2TargetEndian`: Profile v2 memory has the byte
+  order of the target.
 -/
 
 namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
+
+-- The machine on which these guards are checked.
+attribute [instance] littleEndian
 
 /-- Live mutable 32-byte, 16-byte-aligned (`alignLog2 = 4`) zero-initialized
 memory containing allocation id `1`, so offset `1` stays strictly in bounds for
@@ -292,5 +297,28 @@ theorem refute_layout_adt_niche_untagged_inhabited :
         [.struct_ ⟨751, 1, 0, [0]⟩ [.never],
          .struct_ ⟨752, 1, 0, []⟩ []]) = none :=
   rfl
+
+/-- The byte order that each target's data layout string starts with. A target
+without a line here does not compile. -/
+def dataLayoutByteOrder : CaptureTarget → TargetEndian
+  | .x86_64UnknownLinuxGnu => .little
+  | .aarch64UnknownLinuxGnu => .little
+  | .x86_64UnknownLinuxMusl => .little
+  | .x86_64PcWindowsMsvc => .little
+  | .riscv64gcUnknownLinuxGnu => .little
+  | .x86_64AppleDarwin => .little
+  | .aarch64LinuxAndroid => .little
+  | .aarch64AppleDarwin => .little
+  | .aarch64PcWindowsMsvc => .little
+  | .aarch64BeUnknownLinuxGnu => .big
+
+/-- Guards `layout_v2_byte_order_aarch64_be`, `layout_v2_big_endian` and
+`layout_v2_byte_order_of_machine`: each target has the byte order of its data
+layout, and Profile v2 memory has that of the machine. -/
+theorem refute_layout_v2_byte_order :
+    (∀ target, (targetByteOrder target).endian = dataLayoutByteOrder target) ∧
+      @profileV2TargetEndian ⟨.little⟩ = .little ∧
+      @profileV2TargetEndian ⟨.big⟩ = .big :=
+  ⟨fun target => by cases target <;> rfl, rfl, rfl⟩
 
 end GuardMutation

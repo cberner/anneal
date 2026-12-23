@@ -56,6 +56,7 @@ private def isZeroBody (b : Body) : Bool :=
         terminator := .return_
         cleanup := false }]
     , isUnsafe := false
+    , targetFeature := .baseline
     , identity := _
     , isExternal := false
     , abi := .rust, vtables := []

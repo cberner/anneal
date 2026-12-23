@@ -1701,7 +1701,7 @@ private theorem ref_mut_isize_store_ok (cm : CallerMemory) (pv : PtrVal) (a : Na
   unfold refValidInMem at hRef
   dsimp only at hRef
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.int .isize false) &&
-      !isOwnedDataTyV2 (.int .isize false)) rfl,
+      !(isIteratorReceiverV2 (.int .isize false) || isOwnedDataTyV2 (.int .isize false))) rfl,
     show layoutOfTyV2 (.int .isize false) = some ⟨8, 3⟩ from rfl] at hRef
   dsimp only at hRef
   cases hAid : pv.allocId with

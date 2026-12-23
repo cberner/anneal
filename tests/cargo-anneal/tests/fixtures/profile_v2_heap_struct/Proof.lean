@@ -1398,7 +1398,7 @@ private theorem refValid_struct_inv {m : MemoryState} {l : StructLayout}
       recOwnedValidFromV2 m false [aid] (.struct_ l fs) w = .ok () := by
   unfold refValidInMem at hRef
   try dsimp only at hRef
-  rw [ib_false _ (by rw [hAdm, Bool.not_true, Bool.and_false])] at hRef
+  rw [ib_false _ (by rw [hAdm, Bool.or_true, Bool.not_true, Bool.and_false])] at hRef
   rw [hLay] at hRef
   try dsimp only at hRef
   cases hAid : pv.allocId with
@@ -1816,7 +1816,8 @@ private theorem verifier_facts {cm : CallerMemory} {pv : PtrVal}
       (.ptr ⟨some aid, pv.offsetBytes, .isize⟩) = .ok () := by
     unfold refValidInMem
     try dsimp only
-    rw [ib_false (!isSupportedV2PointeeTy boxT && !isOwnedDataTyV2 boxT) rfl]
+    rw [ib_false (!isSupportedV2PointeeTy boxT &&
+        !(isIteratorReceiverV2 boxT || isOwnedDataTyV2 boxT)) rfl]
     rw [layoutOfTyV2_box]
     try dsimp only
     rw [hFind]

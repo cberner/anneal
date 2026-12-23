@@ -773,7 +773,7 @@ private theorem refValid_rec_inv {m : MemoryState} {id : Nat} {defn : MirTy}
         ((a.bytes.drop pv.offsetBytes.toNat).take lay.size) = .ok (some w) := by
   unfold refValidInMem at hRef
   try dsimp only at hRef
-  rw [ib_false _ (by rw [hAdm, Bool.not_true, Bool.and_false])] at hRef
+  rw [ib_false _ (by rw [hAdm, Bool.or_true, Bool.not_true, Bool.and_false])] at hRef
   rw [hLay] at hRef
   try dsimp only at hRef
   cases hAid : pv.allocId with

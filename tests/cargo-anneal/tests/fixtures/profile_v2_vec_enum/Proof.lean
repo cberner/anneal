@@ -700,7 +700,8 @@ private theorem vec_facts {m : MemoryState} {pv : PtrVal}
       ownedHeapBufValidInMem m false eT bp cap len = .ok () := by
   unfold refValidInMem at hRef
   rw [layoutOfTyV2_vecE] at hRef; dsimp only at hRef
-  rw [ib_false (!isSupportedV2PointeeTy (.vec eT) && !isOwnedDataTyV2 (.vec eT))
+  rw [ib_false (!isSupportedV2PointeeTy (.vec eT) &&
+      !(isIteratorReceiverV2 (.vec eT) || isOwnedDataTyV2 (.vec eT)))
     (by decide)] at hRef
   cases hP : pv.allocId with
   | none =>

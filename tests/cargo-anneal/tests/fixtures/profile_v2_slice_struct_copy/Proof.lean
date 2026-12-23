@@ -1122,7 +1122,8 @@ private theorem ptr_ref_insn_facts {m : MemoryState} {pv : PtrVal}
         .ok (some (.tuple [.scalar s0, .scalar s1, .scalar s2, .scalar s3])) ∧
       checkValV2 (.tuple [.scalar s0, .scalar s1, .scalar s2, .scalar s3]) insnT = true := by
   unfold refValidInMem at hRef; dsimp only at hRef
-  rw [ib_false (!isSupportedV2PointeeTy insnT && !isOwnedDataTyV2 insnT) rfl,
+  rw [ib_false (!isSupportedV2PointeeTy insnT &&
+      !(isIteratorReceiverV2 insnT || isOwnedDataTyV2 insnT)) rfl,
     layoutOfTyV2_insn] at hRef
   dsimp only at hRef
   cases hAid : pv.allocId with

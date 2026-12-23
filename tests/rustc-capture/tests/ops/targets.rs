@@ -280,7 +280,7 @@ fn a_macos_run_detects_avx512f_at_most_once() {
 fn unmodeled_targets_are_refused_before_the_compiler_runs() {
     for target in [
         "aarch64-unknown-linux-musl",
-        "aarch64-apple-darwin",
+        "aarch64-apple-ios",
         "aarch64_be-unknown-linux-gnu",
         "i686-unknown-linux-gnu",
         "",

@@ -428,8 +428,8 @@ fn narrow_targets_have_no_tree_borrows_or_concurrent_capture() {
 }
 
 /// thumbv6m has the layout of armv7. A crate without std is the same program on
-/// both, apart from its cfgs and the target. A crate with std does not compile
-/// there.
+/// both, apart from its cfgs and the target. A crate that needs std, which the
+/// target does not have, is a compile error and leaves no output.
 #[test]
 fn thumbv6m_captures_a_crate_without_std() {
     let source = r#"#![no_std]

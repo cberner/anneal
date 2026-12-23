@@ -35,6 +35,8 @@ use serde_json::{Value, json};
 mod faults_and_admission;
 #[path = "xxh3_profile_v2/helper_bodies.rs"]
 mod helper_bodies;
+#[path = "xxh3_profile_v2/ilp32.rs"]
+mod ilp32;
 #[path = "xxh3_profile_v2/known_answers.rs"]
 mod known_answers;
 #[path = "xxh3_profile_v2/narrow_x86.rs"]

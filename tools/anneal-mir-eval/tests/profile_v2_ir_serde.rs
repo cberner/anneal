@@ -465,6 +465,14 @@ fn every_core_call_op_round_trips() {
         ("vec", "from_slice", json!({ "elem": ty, "copies": false })),
         ("vec", "mem_take", json!({ "ty": ty })),
         ("btree_set", "new len contains insert", json!({ "elem": ty })),
+        ("x86", "set1_epi8 shuffle_epi8", json!({ "vector": "m128i" })),
+        (
+            "x86",
+            "mm256_andnot_si256 mm256_cmpeq_epi8 mm512_broadcast_i32x4 mm512_maskz_mov_epi8 \
+             mm512_maskz_loadu_epi8 mm512_mask_storeu_epi8 bextr2_u32",
+            json!({}),
+        ),
+        ("x86", "mm512_gf2p8affine_epi64_epi8", json!({ "imm": 1 })),
     ];
     for (family, kinds, fields) in families {
         for kind in kinds.split_whitespace() {
@@ -474,7 +482,7 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{family}::{kind} is not distinct");
         }
     }
-    assert_eq!(seen.len(), 319);
+    assert_eq!(seen.len(), 329);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

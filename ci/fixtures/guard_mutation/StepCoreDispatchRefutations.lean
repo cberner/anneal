@@ -1350,6 +1350,58 @@ theorem refute_step_v2_x86_immediate :
       [(ty, v)] ty = .error .unsupported :=
   rfl
 
+noncomputable def xmmTy : MirTy := .simd (.int .i64 true) 2 4
+
+/-- `_mm_srli_epi64::<imm>` of `n` lanes `0x10`. -/
+noncomputable def xmmShift (imm : Nat := 4) (ty argTy dstTy : MirTy := xmmTy)
+    (n : Nat := 2) : Except FaultKind Val :=
+  execCoreCallOp MemoryState.empty (.x86SrliEpi64 ty imm)
+    [(argTy, .array (List.replicate n (.scalar ⟨.i64, true, 16⟩)))] dstTy
+
+/-- Guard `step_v2_x86_m128_shift`: the shift goes to the right. -/
+theorem refute_step_v2_x86_m128_shift :
+    xmmShift =
+      .ok (.array (List.replicate 2 (.scalar ⟨.i64, true, 1⟩))) :=
+  rfl
+
+/-- Guard `step_v2_x86_m128_op`: only the right shift has a version for
+`__m128i`. -/
+theorem refute_step_v2_x86_m128_op :
+    let v := Val.array (List.replicate 2 (.scalar ⟨.i64, true, 0⟩))
+    execCoreCallOp MemoryState.empty (.x86SlliEpi64 xmmTy 1)
+      [(xmmTy, v)] xmmTy = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.x86MulEpu32 xmmTy)
+      [(xmmTy, v), (xmmTy, v)] xmmTy = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_x86_m128_type`: a vector of one lane is no `__m128i`. -/
+theorem refute_step_v2_x86_m128_type :
+    let ty := MirTy.simd (.int .i64 true) 1 3
+    xmmShift (ty := ty) (argTy := ty) (dstTy := ty) (n := 1) =
+      .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_x86_m128_result`: the result is a `__m128i`. -/
+theorem refute_step_v2_x86_m128_result :
+    xmmShift (dstTy := .simd (.int .i64 true) 4 4) = .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_x86_m128_argument`: an array of the lanes is not a
+vector. -/
+theorem refute_step_v2_x86_m128_argument :
+    xmmShift (argTy := .array (.int .i64 true) 2) = .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_x86_m128_value`: a `__m128i` has two lanes. -/
+theorem refute_step_v2_x86_m128_value :
+    xmmShift (n := 3) = .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_x86_m128_immediate`: the immediate has 8 bits. -/
+theorem refute_step_v2_x86_m128_immediate :
+    xmmShift (imm := 256) = .error .unsupported :=
+  rfl
+
 noncomputable def neonU64x2Ty : MirTy := .simd (.int .i64 false) 2 4
 noncomputable def neonU32x2Ty : MirTy := .simd (.int .i32 false) 2 3
 
@@ -1460,6 +1512,13 @@ theorem refute_step_v2_neon_ld1_array_body :
     let lane : BitVec 128 := 0x0101010101010101
     run { body with basicBlocks := [] } = .fault .unsupported ∧
       run body = .ok (neonPair .i64 lane lane) mem :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_x86_tb_memory`: Tree Borrows execution has no rule for the
+masked x86 loads and stores, so they are not pure operations. -/
+theorem refute_step_v2_x86_tb_memory :
+    isPureValueCoreCallOpTb (.x86 .mm512MaskzLoaduEpi8) = false ∧
+      isPureValueCoreCallOpTb (.x86 .mm512MaskStoreuEpi8) = false :=
   ⟨rfl, rfl⟩
 
 /-- Guard `step_v2_neon_tb_memory`: Tree Borrows execution has no rule for the

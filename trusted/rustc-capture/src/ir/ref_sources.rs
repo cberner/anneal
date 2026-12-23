@@ -259,6 +259,7 @@ impl CoreCallOp {
             | Self::X86SrliEpi64 { .. }
             | Self::X86SlliEpi64 { .. }
             | Self::X86ShuffleEpi32 { .. }
+            | Self::X86 { .. }
             | Self::NeonDetect
             | Self::NeonLd1 { .. }
             | Self::NeonSt1 { .. }

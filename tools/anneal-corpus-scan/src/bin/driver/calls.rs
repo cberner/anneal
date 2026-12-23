@@ -99,16 +99,31 @@ fn x86_intrinsic_supported<'tcx>(
     let Some(path) = ctfe::core_or_alloc_def_path(tcx, did) else { return false };
     let Some(name) = path.strip_prefix("core::core_arch::x86::") else { return false };
     let immediate = match name {
-        "avx2::_mm256_srli_epi64"
+        "sse2::_mm_srli_epi64"
+        | "avx2::_mm256_srli_epi64"
         | "avx2::_mm256_slli_epi64"
         | "avx2::_mm256_shuffle_epi32"
         | "avx512f::_mm512_srli_epi64"
         | "avx512f::_mm512_slli_epi64"
-        | "avx512f::_mm512_shuffle_epi32" => true,
-        "avx2::_mm256_add_epi64"
+        | "avx512f::_mm512_shuffle_epi32"
+        | "gfni::_mm512_gf2p8affine_epi64_epi8" => true,
+        "sse2::_mm_and_si128"
+        | "sse2::_mm_loadu_si128"
+        | "sse2::_mm_set1_epi8"
+        | "sse2::_mm_storeu_si128"
+        | "sse2::_mm_xor_si128"
+        | "ssse3::_mm_shuffle_epi8"
+        | "bmi1::_bextr2_u32"
+        | "avx2::_mm256_add_epi64"
+        | "avx2::_mm256_and_si256"
+        | "avx2::_mm256_andnot_si256"
+        | "avx2::_mm256_cmpeq_epi8"
+        | "avx2::_mm256_shuffle_epi8"
         | "avx2::_mm256_xor_si256"
         | "avx2::_mm256_mul_epu32"
+        | "avx::_mm256_set1_epi8"
         | "avx::_mm256_set1_epi32"
+        | "avx::_mm256_set1_epi64x"
         | "avx::_mm256_set_epi64x"
         | "avx::_mm256_setzero_si256"
         | "avx::_mm256_loadu_si256"
@@ -116,11 +131,19 @@ fn x86_intrinsic_supported<'tcx>(
         | "avx512f::_mm512_add_epi64"
         | "avx512f::_mm512_xor_si512"
         | "avx512f::_mm512_mul_epu32"
+        | "avx512f::_mm512_and_si512"
+        | "avx512f::_mm512_broadcast_i32x4"
+        | "avx512f::_mm512_set1_epi8"
         | "avx512f::_mm512_set1_epi32"
+        | "avx512f::_mm512_set1_epi64"
         | "avx512f::_mm512_set_epi64"
         | "avx512f::_mm512_setzero_si512"
         | "avx512f::_mm512_loadu_si512"
-        | "avx512f::_mm512_storeu_si512" => false,
+        | "avx512f::_mm512_storeu_si512"
+        | "avx512bw::_mm512_mask_storeu_epi8"
+        | "avx512bw::_mm512_maskz_loadu_epi8"
+        | "avx512bw::_mm512_maskz_mov_epi8"
+        | "avx512bw::_mm512_shuffle_epi8" => false,
         _ => return false,
     };
     // An intrinsic states what it needs in its own attribute.

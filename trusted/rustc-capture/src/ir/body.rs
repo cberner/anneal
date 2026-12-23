@@ -626,6 +626,9 @@ fn slice_iterator_signature(mode: AliasingMode, op: &CoreCallOp, args: &[Ty], ds
 
 /// Match the vector layouts and immediate bounds cited in `x86_call`.
 fn x86_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
+    if let CoreCallOp::X86 { op } = op {
+        return op.admits(args, dst);
+    }
     let Ty::Simd {
         elem: super::SimdElemTy::Int(IntTy { width: IntWidth::I64, signed: true }),
         lanes,
@@ -633,8 +636,10 @@ fn x86_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
     } = dst else {
         return false;
     };
-    if !matches!((*lanes, *align_log2), (4, 5) | (8, 6)) {
-        return false;
+    // `Trusted.MirSemantics.execX86V2` and `execX86M128V2`.
+    match (*lanes, *align_log2, op) {
+        (4, 5, _) | (8, 6, _) | (2, 4, CoreCallOp::X86SrliEpi64 { .. }) => {}
+        _ => return false,
     }
     let signed = |width| Ty::Int(IntTy { width, signed: true });
     match op {
@@ -6163,6 +6168,11 @@ impl Body {
                                 ));
                             }
                         }
+                        CoreCallOp::X86 { op } => {
+                            if op.accesses_memory() {
+                                check_move_definitely_disjoint(args, dst.local)?;
+                            }
+                        }
                         CoreCallOp::PtrIsNull { .. }
                         | CoreCallOp::PtrNull { .. }
                         | CoreCallOp::PtrSliceFromRawParts { .. }
@@ -7448,6 +7458,7 @@ impl Body {
                         | CoreCallOp::IntTryFrom { .. }
                         | CoreCallOp::StrAsBytes
                         | CoreCallOp::X86Detect { .. }
+                        | CoreCallOp::X86 { .. }
                         | CoreCallOp::NeonDetect
                         | CoreCallOp::NeonReinterpretU64U8
                         | CoreCallOp::NeonReinterpretU32U8

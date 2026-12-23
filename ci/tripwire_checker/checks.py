@@ -150,10 +150,162 @@ def _strip_shell_comments(body: str) -> str:
     return re.sub(r"\\\n\s*", " ", "\n".join(cleaned_lines))
 
 
-def _check_ci_wiring(
-    view: RepoView, *, kind: str, crate_member: str | None = None
+_DRIVER_PREFIX = ["python3", "-I", "-B"]
+_WS_TEST_DRIVER_REL = "ci/checks/ws_test.py"
+_WS_BUILD_DRIVER_REL = "ci/checks/ws_build.py"
+_LINT_DRIVER_REL = "ci/checks/lint_and_tools.py"
+_LINT_HELPERS_REL = "ci/checks/_lint_helpers.py"
+_NEXTEST_ARCHIVE = "anneal-ws-nextest-archive-v1"
+_PY_SKIP_NAME = "legacy_v1_skip"
+
+
+def _table_covers_path(job: dict[str, object], target_dir: str) -> bool:
+    """Return True if `job.input_paths` has a glob covering `target_dir`.
+
+    Keyed `[checks.<name>]` tables list plain globs and have no excludes.
+    """
+    prefix = target_dir.rstrip("/")
+    top = prefix.split("/", 1)[0]
+    paths = job.get("input_paths", [])
+    return isinstance(paths, list) and any(g in paths for g in ("**", f"{top}/**", f"{prefix}/**"))
+
+
+def _py_argv_literals(tree: ast.AST) -> list[list[object]]:
+    """Return the constant elements of every list or tuple literal in `tree`.
+
+    A non-constant element becomes `None`. Comments and docstrings never
+    appear, so a command that is only mentioned in prose does not count.
+    """
+    return [
+        [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.List, ast.Tuple))
+    ]
+
+
+def _read_driver(view: RepoView, rel: str) -> tuple[ast.Module | None, str | None]:
+    ok, err = view.is_regular_file(rel)
+    if not ok:
+        return None, err or f"missing regular file {rel}"
+    if (text := view.read_text(rel)) is None:
+        return None, f"unable to read {rel}"
+    try:
+        return ast.parse(text), None
+    except (SyntaxError, ValueError) as exc:
+        return None, f"{rel}: invalid Python: {exc}"
+
+
+def _check_table_ci_wiring(
+    view: RepoView,
+    checks: dict[str, object],
+    *,
+    kind: str,
+    crate_member: str | None,
+    py_test_rel: str | None,
 ) -> str | None:
-    """When CI config exists in `view`, verify the target test suite runs."""
+    """Verify the target test suite runs when checks are keyed by name.
+
+    The engine runs `command` for each `[checks.<name>]` table, and the command
+    is a Python driver under `ci/checks/`. This follows a Rust test through
+    `ws-test`, which runs the nextest archive that `ws_build.py` builds from the
+    whole workspace, and a Python test through `lint-and-tools`, which runs every
+    `ci/test_*.py` module that `_lint_helpers.py` does not skip. It does not
+    model nextest filter expressions.
+    """
+    ci_toml_rel = "ci/checks.toml"
+    if kind == "rust":
+        job = checks.get("ws-test")
+        if not isinstance(job, dict) or job.get("command") != [*_DRIVER_PREFIX, f"/work/{_WS_TEST_DRIVER_REL}"]:
+            return f"{ci_toml_rel}: ws-test missing {_WS_TEST_DRIVER_REL} command"
+        if job.get("required") is not True:
+            return f"{ci_toml_rel}: ws-test is not a required check"
+        crate_dir = crate_member if crate_member else "tests"
+        if not _table_covers_path(job, crate_dir):
+            return f"{ci_toml_rel}: ws-test inputs omit {crate_dir}"
+        needs = job.get("needs_sub_sandboxes", [])
+        if not isinstance(needs, list) or _NEXTEST_ARCHIVE not in needs:
+            return f"{ci_toml_rel}: ws-test does not consume {_NEXTEST_ARCHIVE}"
+        run_tree, run_err = _read_driver(view, _WS_TEST_DRIVER_REL)
+        if run_tree is None:
+            return run_err
+        if not any(argv[:3] == ["cargo", "nextest", "run"] for argv in _py_argv_literals(run_tree)):
+            return f"{_WS_TEST_DRIVER_REL}: ws-test does not run `cargo nextest run`"
+        build_tree, build_err = _read_driver(view, _WS_BUILD_DRIVER_REL)
+        if build_tree is None:
+            return build_err
+        if not any(
+            argv[:4] == ["cargo", "nextest", "archive", "--workspace"]
+            for argv in _py_argv_literals(build_tree)
+        ):
+            return f"{_WS_BUILD_DRIVER_REL}: does not run `cargo nextest archive --workspace`"
+        return None
+
+    job = checks.get("lint-and-tools")
+    command = job.get("command") if isinstance(job, dict) else None
+    lint_cmd = [*_DRIVER_PREFIX, f"/work/{_LINT_DRIVER_REL}"]
+    jobs_ok = isinstance(command, list) and (
+        command == lint_cmd
+        or (
+            len(command) == len(lint_cmd) + 2
+            and command[: len(lint_cmd)] == lint_cmd
+            and command[-2] == "--jobs"
+            and isinstance(command[-1], str)
+            and command[-1].isascii()
+            and command[-1].isdigit()
+        )
+    )
+    if not isinstance(job, dict) or not jobs_ok:
+        return f"{ci_toml_rel}: lint-and-tools missing {_LINT_DRIVER_REL} command"
+    if job.get("required") is not True:
+        return f"{ci_toml_rel}: lint-and-tools is not a required check"
+    if not _table_covers_path(job, "ci"):
+        return f"{ci_toml_rel}: lint-and-tools inputs omit ci"
+    lint_tree, lint_err = _read_driver(view, _LINT_DRIVER_REL)
+    if lint_tree is None:
+        return lint_err
+    if not any(
+        isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "build_shell_and_workflow_steps"
+        for n in ast.walk(lint_tree)
+    ):
+        return f"{_LINT_DRIVER_REL}: lint-and-tools does not run the `ci/` test suites"
+    helper_tree, helper_err = _read_driver(view, _LINT_HELPERS_REL)
+    if helper_tree is None:
+        return helper_err
+    runs_suites = any(
+        argv[i : i + 2] == ["--check", "py-tests"]
+        for argv in _py_argv_literals(helper_tree)
+        for i in range(len(argv))
+    )
+    if not runs_suites:
+        return f"{_LINT_HELPERS_REL}: lint-and-tools does not run the `ci/` test suites"
+    skips = [
+        n.value
+        for n in ast.walk(helper_tree)
+        if isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == _PY_SKIP_NAME for t in n.targets)
+    ]
+    if len(skips) != 1 or not isinstance(skips[0], ast.Constant) or not isinstance(skips[0].value, str):
+        return f"{_LINT_HELPERS_REL}: expected one constant `{_PY_SKIP_NAME}` list"
+    module = posixpath.basename(py_test_rel or "")
+    if py_test_rel != f"ci/{module}" or not module.startswith("test_") or not module.endswith(".py"):
+        return f"{py_test_rel}: lint-and-tools runs only `ci/test_*.py` modules"
+    if module.removesuffix(".py") in {name.strip() for name in skips[0].value.split(",")}:
+        return f"{_LINT_HELPERS_REL}: lint-and-tools skips {module.removesuffix('.py')}"
+    return None
+
+
+def _check_ci_wiring(
+    view: RepoView, *, kind: str, crate_member: str | None = None, py_test_rel: str | None = None
+) -> str | None:
+    """When CI config exists in `view`, verify the target test suite runs.
+
+    `ci/checks.toml` has had two layouts. Checks keyed by name
+    (`[checks.<name>]`) run Python drivers under `ci/checks/`; see
+    `_check_table_ci_wiring`. The older list of checks (`[[checks]]`) runs
+    modes of `ci/run_anneal_check.sh`.
+    """
     ci_toml_rel, run_sh_rel = "ci/checks.toml", "ci/run_anneal_check.sh"
     ok_toml, err_toml = view.is_regular_file(ci_toml_rel)
     ok_sh, err_sh = view.is_regular_file(run_sh_rel)
@@ -162,20 +314,25 @@ def _check_ci_wiring(
             return err_f
     if not ok_toml and not ok_sh:
         return None
-    if not ok_toml or not ok_sh:
-        return err_toml if not ok_toml else err_sh
-    ci_text = view.read_text(ci_toml_rel)
-    sh_text = view.read_text(run_sh_rel)
-    if ci_text is None or sh_text is None:
-        return f"unable to read {ci_toml_rel} or {run_sh_rel}"
+    if not ok_toml:
+        return err_toml
+    if (ci_text := view.read_text(ci_toml_rel)) is None:
+        return f"unable to read {ci_toml_rel}"
     try:
-        checks = {
-            c.get("id"): c
-            for c in tomllib.loads(ci_text).get("checks", [])
-            if isinstance(c, dict)
-        }
+        raw_checks = tomllib.loads(ci_text).get("checks", [])
     except tomllib.TOMLDecodeError as exc:
         return f"{ci_toml_rel}: invalid TOML: {exc}"
+    if isinstance(raw_checks, dict):
+        return _check_table_ci_wiring(
+            view, raw_checks, kind=kind, crate_member=crate_member, py_test_rel=py_test_rel
+        )
+    if not isinstance(raw_checks, list):
+        return f"{ci_toml_rel}: `checks` is neither a table nor a list"
+    if not ok_sh:
+        return err_sh
+    if (sh_text := view.read_text(run_sh_rel)) is None:
+        return f"unable to read {run_sh_rel}"
+    checks = {c.get("id"): c for c in raw_checks if isinstance(c, dict)}
 
     if kind == "rust":
         job = checks.get("anneal-ws-test")
@@ -521,7 +678,7 @@ def _validate_regression_test(view: RepoView, entry: TripwireEntry, *, phase: st
     fn_node: ast.FunctionDef | None = None
     rs_code_ns: str | None = None
     if is_py:
-        if ci_err := _check_ci_wiring(view, kind="python"):
+        if ci_err := _check_ci_wiring(view, kind="python", py_test_rel=rel_path):
             return [f"{entry.regression_test}: {ci_err}"]
         fn_node, body_text, py_err = _extract_python_test_fn(text, rel_path, fn_name)
         if py_err or fn_node is None or body_text is None:

@@ -11,13 +11,16 @@
 
 ARG UBUNTU_24_04_DIGEST=sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
-FROM ubuntu:24.04@${UBUNTU_24_04_DIGEST} AS lean-extract
+# The stages that download the toolchains run in parallel and share these tools.
+FROM ubuntu:24.04@${UBUNTU_24_04_DIGEST} AS download-tools
 
 ARG DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl python3 tar zstd \
     && rm -rf /var/lib/apt/lists/*
+
+FROM download-tools AS lean-extract
 
 COPY trusted/lean/lean-toolchain /tmp/lean-toolchain
 COPY trusted/lean/foundation-lock.json /tmp/foundation-lock.json
@@ -60,15 +63,61 @@ rm -rf /opt/anneal-lean/share/doc /tmp/lean.tar.zst /tmp/lean-toolchain /tmp/fou
 chmod -R a+rX /opt/anneal-lean
 EOF
 
-FROM ubuntu:24.04@${UBUNTU_24_04_DIGEST}
+FROM download-tools AS rust-install
 
-ARG DEBIAN_FRONTEND=noninteractive
 ARG RUSTUP_VERSION=1.28.2
 ARG RUSTUP_INIT_SHA256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c
 ARG CAPTURE_NIGHTLY=nightly-2026-05-31
 ARG CAPTURE_RUSTC_COMMIT=f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1
 ARG NEXTEST_VERSION=0.9.152
 ARG NEXTEST_SHA256=d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH="/opt/cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+COPY ci/pins/rust-stable.toml /tmp/rust-stable.toml
+
+# 1) Install SHA-256-verified rustup & capture nightly (rustc-dev, miri, rust-src, llvm-tools,
+#    and the standard library of the aarch64-unknown-linux-gnu capture target),
+#    verify commit hash, and symlink-dedup libLLVM/librustc_driver.
+# 2) Install explicit stable 1.100.0 into isolated /opt/anneal-rust-stable/bin with
+#    RUSTUP_HOME=/opt/anneal-rust-stable-rustup so audit-pass1/pass2 avoid nightly shadowing.
+# 3) Install SHA-256-verified cargo-nextest 0.9.152.
+RUN set -eux; \
+    RUST_STABLE="$(python3 -I -B -c 'import tomllib; print(tomllib.load(open("/tmp/rust-stable.toml", "rb"))["stable"])')"; \
+    curl -fsSL "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
+      -o /tmp/rustup-init; \
+    printf '%s  %s\n' "${RUSTUP_INIT_SHA256}" /tmp/rustup-init | sha256sum -c -; \
+    chmod 0755 /tmp/rustup-init; \
+    /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${CAPTURE_NIGHTLY}"; \
+    rustup component add --toolchain "${CAPTURE_NIGHTLY}" rustc-dev miri rust-src llvm-tools; \
+    rustup target add --toolchain "${CAPTURE_NIGHTLY}" aarch64-unknown-linux-gnu; \
+    rustc --version --verbose | grep -F "commit-hash: ${CAPTURE_RUSTC_COMMIT}"; \
+    NIGHTLY_ROOT="$(rustc --print sysroot)"; \
+    HOST_LIB="${NIGHTLY_ROOT}/lib"; \
+    TARGET_LIB="${NIGHTLY_ROOT}/lib/rustlib/x86_64-unknown-linux-gnu/lib"; \
+    for lib in "${TARGET_LIB}"/libLLVM*.so* "${TARGET_LIB}"/librustc_driver*.so*; do \
+      [ -e "${lib}" ] || continue; \
+      base="$(basename "${lib}")"; \
+      if [ -f "${HOST_LIB}/${base}" ] && cmp -s "${lib}" "${HOST_LIB}/${base}"; then \
+        ln -sf "../../../${base}" "${lib}"; \
+      fi; \
+    done; \
+    RUSTUP_HOME=/opt/anneal-rust-stable-rustup CARGO_HOME=/opt/anneal-rust-stable \
+      /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_STABLE}"; \
+    RUSTUP_HOME=/opt/anneal-rust-stable-rustup /opt/anneal-rust-stable/bin/rustc --version | grep -F "${RUST_STABLE}"; \
+    curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+      -o /tmp/nextest.tar.gz; \
+    printf '%s  %s\n' "${NEXTEST_SHA256}" /tmp/nextest.tar.gz | sha256sum -c -; \
+    tar -xzf /tmp/nextest.tar.gz -C /usr/local/bin cargo-nextest; \
+    chmod 0755 /usr/local/bin/cargo-nextest; \
+    chmod -R a+rX /opt/rustup /opt/cargo /opt/anneal-rust-stable /opt/anneal-rust-stable-rustup; \
+    rm -rf /opt/cargo/registry /opt/cargo/git /opt/anneal-rust-stable/registry /opt/anneal-rust-stable/git
+
+FROM ubuntu:24.04@${UBUNTU_24_04_DIGEST}
+
+ARG DEBIAN_FRONTEND=noninteractive
 
 ENV RUSTUP_HOME=/opt/rustup \
     CARGO_HOME=/opt/cargo \
@@ -99,52 +148,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=lean-extract /opt/anneal-lean /opt/anneal-lean
-COPY ci/pins/rust-stable.toml /tmp/rust-stable.toml
+COPY --from=rust-install /opt /opt
+COPY --from=rust-install /usr/local/bin/cargo-nextest /usr/local/bin/cargo-nextest
 
-# 1) Install SHA-256-verified rustup & capture nightly (rustc-dev, miri, rust-src, llvm-tools,
-#    and the standard library of the aarch64-unknown-linux-gnu capture target),
-#    verify commit hash, symlink-dedup libLLVM/librustc_driver, and populate /opt/anneal-nix/.
-# 2) Install explicit stable 1.100.0 into isolated /opt/anneal-rust-stable/bin with
-#    RUSTUP_HOME=/opt/anneal-rust-stable-rustup so audit-pass1/pass2 avoid nightly shadowing.
-# 3) Install SHA-256-verified cargo-nextest 0.9.152.
+# Collect the runtime libraries and link the capture nightly in /opt/anneal-nix.
 RUN set -eux; \
-    RUST_STABLE="$(python3 -I -B -c 'import tomllib; print(tomllib.load(open("/tmp/rust-stable.toml", "rb"))["stable"])')"; \
-    curl -fsSL "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
-      -o /tmp/rustup-init; \
-    printf '%s  %s\n' "${RUSTUP_INIT_SHA256}" /tmp/rustup-init | sha256sum -c -; \
-    chmod 0755 /tmp/rustup-init; \
-    /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${CAPTURE_NIGHTLY}"; \
-    rustup component add --toolchain "${CAPTURE_NIGHTLY}" rustc-dev miri rust-src llvm-tools; \
-    rustup target add --toolchain "${CAPTURE_NIGHTLY}" aarch64-unknown-linux-gnu; \
-    rustc --version --verbose | grep -F "commit-hash: ${CAPTURE_RUSTC_COMMIT}"; \
-    NIGHTLY_ROOT="$(rustc --print sysroot)"; \
-    HOST_LIB="${NIGHTLY_ROOT}/lib"; \
-    TARGET_LIB="${NIGHTLY_ROOT}/lib/rustlib/x86_64-unknown-linux-gnu/lib"; \
-    for lib in "${TARGET_LIB}"/libLLVM*.so* "${TARGET_LIB}"/librustc_driver*.so*; do \
-      [ -e "${lib}" ] || continue; \
-      base="$(basename "${lib}")"; \
-      if [ -f "${HOST_LIB}/${base}" ] && cmp -s "${lib}" "${HOST_LIB}/${base}"; then \
-        ln -sf "../../../${base}" "${lib}"; \
-      fi; \
-    done; \
     mkdir -p /opt/anneal-nix/runtime-libs; \
-    ln -sfn "${NIGHTLY_ROOT}" /opt/anneal-nix/build-rustc; \
+    ln -sfn "$(rustc --print sysroot)" /opt/anneal-nix/build-rustc; \
     for rt in /lib/x86_64-linux-gnu/libz.so.1 /usr/lib/x86_64-linux-gnu/libstdc++.so.6 /lib/x86_64-linux-gnu/libgcc_s.so.1; do \
       if [ -e "${rt}" ]; then cp -L "${rt}" /opt/anneal-nix/runtime-libs/; fi; \
     done; \
     test -f /opt/anneal-nix/runtime-libs/libz.so.1; \
-    RUSTUP_HOME=/opt/anneal-rust-stable-rustup CARGO_HOME=/opt/anneal-rust-stable \
-      /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_STABLE}"; \
-    RUSTUP_HOME=/opt/anneal-rust-stable-rustup /opt/anneal-rust-stable/bin/rustc --version | grep -F "${RUST_STABLE}"; \
-    curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
-      -o /tmp/nextest.tar.gz; \
-    printf '%s  %s\n' "${NEXTEST_SHA256}" /tmp/nextest.tar.gz | sha256sum -c -; \
-    tar -xzf /tmp/nextest.tar.gz -C /usr/local/bin cargo-nextest; \
-    chmod 0755 /usr/local/bin/cargo-nextest; \
-    chmod -R a+rX /opt/anneal-lean /opt/rustup /opt/cargo /opt/anneal-rust-stable /opt/anneal-rust-stable-rustup /opt/anneal-nix; \
-    rm -rf /tmp/rustup-init /tmp/nextest.tar.gz /tmp/rust-stable.toml \
-      /opt/cargo/registry /opt/cargo/git /opt/anneal-rust-stable/registry /opt/anneal-rust-stable/git /nix; \
-    jq --version && cargo-nextest --version && patchelf --version && bwrap --version && python3 -I -B -c "import yaml"; \
+    chmod -R a+rX /opt/anneal-nix; \
+    jq --version; cargo-nextest --version; patchelf --version; bwrap --version; python3 -I -B -c "import yaml"; \
     test ! -e /nix; \
     test ! -e /opt/anneal-cargo-vendor; \
     test ! -e /opt/zerocopy-dogfood; \

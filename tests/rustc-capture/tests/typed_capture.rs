@@ -91,6 +91,9 @@ mod targets;
 mod traits_and_exclude_trait;
 #[path = "ops/vec_ops.rs"]
 mod vec_ops;
+#[path = "ops/x86_features.rs"]
+#[cfg(target_arch = "x86_64")]
+mod x86_features;
 
 // Keep the five `ci/contracts/assume_stub.toml` capture-property entrypoints
 // directly in `typed_capture.rs` so contract lockstep checks stay satisfied

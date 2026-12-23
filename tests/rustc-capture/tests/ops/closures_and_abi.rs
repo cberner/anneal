@@ -80,12 +80,6 @@ fn entry_conditions_outside_the_scalar_model_are_refused() {
               pub unsafe extern \"C\" fn selected(value: i32, mut args: ...) -> i32 { value }\n",
             "#![feature(c_variadic)] is unsupported during capture",
         ),
-        (
-            "target_feature",
-            b"#[target_feature(enable = \"aes\")]\n\
-              pub fn selected(value: u64) -> u64 { value }\n",
-            "target-feature entry obligations are unsupported",
-        ),
     ];
     for (name, source, expected) in refused_cases {
         let fixture = Capture::new(source);
@@ -1532,7 +1526,7 @@ fn x86_entry_features_are_separate_from_unsafe_contracts() {
     for (name, feature, safety) in [("selected", "avx2", false), ("wider", "avx512f", true)] {
         let body = bodies.iter().find(|b|
             b["identity"].as_str().unwrap().ends_with(name)).unwrap();
-        assert_eq!(body["target_feature"], feature);
+        assert_eq!(body["target_feature"], serde_json::json!([feature]));
         assert_eq!(body["is_unsafe"], safety);
     }
     let lean = ok.lean_source();
@@ -1577,8 +1571,8 @@ fn dispatch_requires_the_correct_detector_on_every_path() {
     let output = good.command().arg("--scope=crate").output().unwrap();
     assert!(output.status.success(), "{} {}", stdout(&output), stderr(&output));
     let lean = good.lean_source();
-    assert!(lean.contains("x86Detect true false"));
-    assert!(lean.contains("x86Detect false false"));
+    assert!(lean.contains("x86Detect .avx512f false"));
+    assert!(lean.contains("x86Detect .avx2 false"));
 
     for bad in [
         source.replace("narrow(x)", "wide(x)"),
@@ -1718,11 +1712,11 @@ fn build_target_feature_covers_intrinsics_up_to_its_own() {
         )
     };
     for (build, bits, attribute, missing) in [
-        (None, 256, "", Some("Avx2")),
+        (None, 256, "", Some("avx2")),
         (None, 256, r#"#[target_feature(enable = "avx2")]"#, None),
         (Some("avx2"), 256, "", None),
-        (Some("avx2"), 512, "", Some("Avx512f")),
-        (Some("avx2"), 512, r#"#[target_feature(enable = "avx2")]"#, Some("Avx512f")),
+        (Some("avx2"), 512, "", Some("avx512f")),
+        (Some("avx2"), 512, r#"#[target_feature(enable = "avx2")]"#, Some("avx512f")),
         (Some("avx2"), 512, r#"#[target_feature(enable = "avx512f")]"#, None),
         (Some("avx512f"), 256, "", None),
         (Some("avx512f"), 512, "", None),

@@ -142,8 +142,8 @@ The same query, including its initial memory, goes to both entries. -/
     ∀ q, ValidEntryArgsV2 r q → domain q →
       EquivalentAtV2 (entryProgForBody p left) (entryProgForBody p right) q
 
-/-- Require the comparison on every setting of the two runtime detectors,
-as the Profile v2 claim does. The direct entry requirement
+/-- Require the comparison for all answers of the runtime detectors, as the
+Profile v2 claim does. The direct entry requirement
 `available` is independent of the answers to detectors in the bodies. -/
 @[expose] def EquivalentBodiesV2 (p : Program) (available : X86Requirement)
     (left right : DefId) (domain : Query → Prop := fun _ => True) : Prop :=

@@ -56,7 +56,7 @@ use rustc_middle::{
 };
 use rustc_session::config::{CrateType, ExternEntry, ExternLocation};
 use rustc_span::{
-    DUMMY_SP, FileName, Span,
+    DUMMY_SP, FileName, Span, Symbol,
     def_id::{LOCAL_CRATE, LocalDefId},
     hygiene::*,
     sym,
@@ -203,46 +203,31 @@ fn is_ffi_fn(tcx: TyCtxt<'_>, did: DefId, s: FnSig<'_>) -> bool {
     !matches!(s.abi(), ExternAbi::Rust) || s.c_variadic() || sym_attr
 }
 
-/// CPU features that capture records as an entry requirement of a function
-/// (`mir_shared.rs#x86_requirement`). AVX-512F implies AVX2, so the variants
-/// are ordered by what they cover.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum X86Feature {
-    Avx2,
-    Avx512f,
-}
-
-/// The recorded CPU requirement of `did`, or `Err` when it has target
-/// features that capture refuses. `neon` on aarch64 records none, because
-/// every function of the target has it.
-fn x86_requirement(tcx: TyCtxt<'_>, did: DefId) -> Result<Option<X86Feature>, ()> {
+/// The CPU features that a function requires on entry, with everything that
+/// they imply, or `Err` when it has target features that capture refuses
+/// (`mir_shared.rs#x86_requirement`). `neon` on aarch64 requires nothing,
+/// because every function of the target has it.
+fn x86_requirement(tcx: TyCtxt<'_>, did: DefId) -> Result<Vec<Symbol>, ()> {
     let a = tcx.codegen_fn_attrs(did);
     if a.target_features.is_empty() && !a.safe_target_features {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let mut root = None;
-    let mut neon = false;
-    for f in a.target_features.iter().filter(|f| f.kind != TargetFeatureKind::Implied) {
-        root = root.max(match (f.kind, f.name.as_str()) {
-            (TargetFeatureKind::Enabled, "avx2") => Some(X86Feature::Avx2),
-            (TargetFeatureKind::Enabled, "avx512f") => Some(X86Feature::Avx512f),
-            (TargetFeatureKind::Enabled, "neon") => {
-                neon = true;
-                None
-            }
-            _ => return Err(()),
-        });
-    }
-    let known = match tcx.sess.target.arch {
-        rustc_target::spec::Arch::X86 | rustc_target::spec::Arch::X86_64 => root.is_some() && !neon,
-        rustc_target::spec::Arch::AArch64 => root.is_none() && neon && neon_session(tcx),
-        _ => false,
-    };
+    let arch = &tcx.sess.target.arch;
+    let x86 = matches!(arch, rustc_target::spec::Arch::X86 | rustc_target::spec::Arch::X86_64);
+    let known = a.target_features.iter().all(|f| match f.kind {
+        TargetFeatureKind::Enabled => x86 || f.name.as_str() == "neon",
+        TargetFeatureKind::Implied => true,
+        TargetFeatureKind::Forced => false,
+    });
     let admitted = known
+        && (x86 || neon_session(tcx))
         && tcx.def_kind(did) == DefKind::Fn
         && tcx.generics_of(did).count() == 0
         && tcx.fn_sig(did).skip_binder().skip_binder().abi() == ExternAbi::Rust;
-    if admitted { Ok(root) } else { Err(()) }
+    if !admitted {
+        return Err(());
+    }
+    Ok(if x86 { a.target_features.iter().map(|f| f.name).collect() } else { Vec::new() })
 }
 
 /// Whether every function of this session may use the NEON operations that
@@ -253,15 +238,15 @@ fn neon_session(tcx: TyCtxt<'_>) -> bool {
         && tcx.sess.unstable_target_features.iter().any(|f| f.as_str() == "neon")
 }
 
-/// The feature that the session's `-Ctarget-feature` gives every function, in
+/// Whether every function of the session has the x86 `feature`: every CPU of
+/// the target has it, or the session's `-Ctarget-feature` enables it in one of
 /// the only two forms that capture accepts
 /// (`capture/driver.rs#validate_target_feature_options`).
-fn build_feature(tcx: TyCtxt<'_>) -> Option<X86Feature> {
-    match tcx.sess.opts.cg.target_feature.as_str() {
-        "+avx2" => Some(X86Feature::Avx2),
-        "+avx512f" => Some(X86Feature::Avx512f),
-        _ => None,
-    }
+fn build_has(tcx: TyCtxt<'_>, feature: &str) -> bool {
+    let cg = &tcx.sess.opts.cg;
+    cg.target_cpu.is_none()
+        && matches!(cg.target_feature.as_str(), "" | "+avx2" | "+avx512f")
+        && tcx.sess.unstable_target_features.iter().any(|f| f.as_str() == feature)
 }
 
 /// Whether `did` is declared `unsafe`. The type of a safe `#[target_feature]`

@@ -1105,7 +1105,7 @@ noncomputable def machineProgV2 (target : CaptureTarget)
 }
 
 /-- The AVX2 detector on a CPU that has AVX2. -/
-def detectAvx2 : CoreCallOp := .x86Detect false true
+def detectAvx2 : CoreCallOp := .x86Detect .avx2 true
 
 /-- Every x86 vector intrinsic of `CoreCallOp`. -/
 def x86Intrinsics : List CoreCallOp :=
@@ -2144,14 +2144,8 @@ theorem refute_boundary_v2_target_indirect_call :
 /-- Guard `boundary_v2_build_feature`: a build licenses only what its recorded
 feature covers. -/
 theorem refute_boundary_v2_build_feature :
-    buildCoversX86 (x86Prog .baseline .avx2 x86Call) (x86Caller x86Call)
-      .avx2 = false :=
-  rfl
-
-/-- Guard `boundary_v2_x86_order`: AVX2 does not imply AVX-512F. -/
-theorem refute_boundary_v2_x86_order :
-    targetCallsAdmittedV2 (x86Prog .avx2 .avx512f x86Call)
-      (x86Caller x86Call) = false :=
+    buildCoversX86 (x86Prog [] [.avx2] x86Call) (x86Caller x86Call)
+      [.avx2] = false :=
   rfl
 
 end GuardMutation

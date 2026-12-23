@@ -252,8 +252,8 @@ fn backend_calls_need_a_detected_or_declared_feature() {
     assert!(hash64_admitted(public, |_| ()));
 
     // The answers of the detectors are swapped.
-    let wide = json!({ "kind": "x86_detect", "avx512f": true });
-    let narrow = json!({ "kind": "x86_detect", "avx512f": false });
+    let wide = json!({ "kind": "x86_detect", "feature": "avx512f" });
+    let narrow = json!({ "kind": "x86_detect", "feature": "avx2" });
     assert!(!hash64_admitted(public, |body| replace(body, &wide, &narrow)));
     assert!(!hash64_admitted(public, |body| replace(body, &narrow, &wide)));
 
@@ -277,19 +277,19 @@ fn backend_calls_need_a_detected_or_declared_feature() {
 
     // A caller with the feature needs no detector.
     assert!(hash64_admitted(public, |body| {
-        body["target_feature"] = json!("avx512f");
+        body["target_feature"] = json!(["avx512f"]);
         replace(body, &wide, &narrow);
     }));
 
     // The AVX2 detector does not vouch for AVX-512F.
     let set = |feature: Value| move |body: &mut Value| body["target_feature"] = feature;
-    assert!(!hash64_admitted("hash64_large_avx2", set(json!("avx512f"))));
+    assert!(!hash64_admitted("hash64_large_avx2", set(json!(["avx512f"]))));
 
     // A backend must itself declare what its kernels need, and AVX-512F
     // implies AVX2.
-    assert!(!hash64_admitted("hash64_large_avx512", set(json!("avx2"))));
+    assert!(!hash64_admitted("hash64_large_avx512", set(json!(["avx2"]))));
     assert!(!hash64_admitted("hash64_large_avx2", set(Value::Null)));
-    assert!(hash64_admitted("load_bytes_avx512", set(json!("avx2"))));
+    assert!(hash64_admitted("load_bytes_avx512", set(json!(["avx2"]))));
     assert!(!hash64_admitted("hash64_large_generic", |body| {
         let generic = json!(body_id("accumulate_stripe_generic"));
         replace(body, &generic, &json!(body_id("accumulate_stripe_avx2")));

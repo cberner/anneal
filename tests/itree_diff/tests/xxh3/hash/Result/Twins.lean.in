@@ -41,6 +41,6 @@ theorem every_machine_retarget {p : Program} {q : Query}
   rw [hd]
   cases he : usesX86Detection p <;> rw [he] at h
   · exact FourHashes.retarget h t layout order
-  · exact ⟨h.1.retarget t layout order, fun a b => (h.2 a b).retarget t layout order⟩
+  · exact ⟨h.1.retarget t layout order, fun has => (h.2 has).retarget t layout order⟩
 
 end Xxh

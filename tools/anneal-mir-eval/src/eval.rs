@@ -35,6 +35,7 @@ mod step_v2;
 mod unions_v2;
 mod values_v2;
 mod vec_ops_v2;
+mod x86_dispatch_v2;
 
 use alloc::{
     borrow::Cow, boxed::Box, collections::BTreeSet, format, string::String, sync::Arc, vec,
@@ -61,13 +62,14 @@ use self::{
     enums_v2::{mem_discriminant_v2, variant_discriminant_v2},
     iterators_v2::{body_iterator_uses_valid_v2, contains_iterator},
     unions_v2::{read_union_part_v2, union_discriminant_v2},
+    x86_dispatch_v2::build_covers_x86,
 };
 use crate::{
     ir::{
         AggregateKind, BTreeSetOp, BinOp, Block, Body, CastKind, ConstLit, CoreCallOp, IntTy,
         IntWidth, Mutability, Operand, Place, Program, ProjectionElem, RodataByte, Rvalue,
         Statement, SysrootNumKind, SysrootNumOp, Terminator, Ty, UnOp, UnwindAction, VecOp,
-        X86Requirement,
+        X86Features,
     },
     memory::{
         CallerMemory, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, decode_variant,
@@ -188,12 +190,11 @@ pub struct EvalConfig {
     pub endian: TargetEndian,
     /// Record per-step execution events inside [`StepTrace`].
     pub record_events: bool,
-    /// Answer of the AVX2 detector (`CoreCallOp::X86Detect`) on the modeled
-    /// machine. The evaluator never asks the host CPU.
-    pub x86_avx2: bool,
-    /// Answer of the AVX-512F detector on the modeled machine, independent of
-    /// [`Self::x86_avx2`] as in `Trusted.MirSemantics.onX86Machine`.
-    pub x86_avx512f: bool,
+    /// The features that the detectors (`CoreCallOp::X86Detect`) report on the
+    /// modeled machine, each independent of the others as in
+    /// `Trusted.MirSemantics.onX86Machine`. The evaluator never asks the host
+    /// CPU.
+    pub x86_features: X86Features,
 }
 
 impl Default for EvalConfig {
@@ -210,36 +211,26 @@ impl EvalConfig {
             profile: EvalProfile::StrictV1,
             endian: TargetEndian::Big,
             record_events: true,
-            x86_avx2: false,
-            x86_avx512f: false,
+            x86_features: X86Features::EMPTY,
         }
     }
 
     /// Profile v2 configuration matching
-    /// `Trusted.MirSemantics.profileV2TargetEndian`, on a machine without AVX2
-    /// or AVX-512F.
+    /// `Trusted.MirSemantics.profileV2TargetEndian`, on a machine whose x86
+    /// feature detectors all answer `false`.
     pub const fn profile_v2(endian: TargetEndian) -> Self {
         Self {
             profile: EvalProfile::ProfileV2,
             endian,
             record_events: true,
-            x86_avx2: false,
-            x86_avx512f: false,
+            x86_features: X86Features::EMPTY,
         }
     }
 
-    /// Set the answers of the two x86 feature detectors.
-    pub const fn with_x86_features(mut self, avx2: bool, avx512f: bool) -> Self {
-        self.x86_avx2 = avx2;
-        self.x86_avx512f = avx512f;
+    /// Set the features that the x86 feature detectors report.
+    pub const fn with_x86_features(mut self, features: X86Features) -> Self {
+        self.x86_features = features;
         self
-    }
-
-    /// The x86 features that the modeled machine reports.
-    pub fn x86_features(&self) -> Vec<X86Requirement> {
-        let avx2 = self.x86_avx2.then_some(X86Requirement::Avx2);
-        let avx512f = self.x86_avx512f.then_some(X86Requirement::Avx512f);
-        avx2.into_iter().chain(avx512f).collect()
     }
 
     /// Profile v2 in the byte order `endian`, or in that of the program's
@@ -303,8 +294,8 @@ pub struct StepTrace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_state: Option<MachineState>,
     /// x86 features that the modeled machine reported to feature detection.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub x86_features: Vec<X86Requirement>,
+    #[serde(default, skip_serializing_if = "X86Features::is_empty")]
+    pub x86_features: X86Features,
 }
 
 /// Single-step result before fuel accounting (`StepResult`).
@@ -1242,7 +1233,7 @@ impl MachineState {
                         "Profile v1 refuses intra-crate calls to unsafe fn callees",
                     ));
                 }
-                if callee_body.target_feature > body.target_feature {
+                if !build_covers_x86(program, body, callee_body.target_feature) {
                     return StepOutcome::Fault(FaultDetail::unsupported(
                         "callee requires CPU features that its caller does not",
                     ));
@@ -1457,7 +1448,7 @@ pub fn eval_body_auto(program: &Program, body_id: usize, args: &[Val], fuel: usi
             outcome: Outcome::Fault(err),
             events: Vec::new(),
             final_state: None,
-            x86_features: Vec::new(),
+            x86_features: X86Features::EMPTY,
         },
     }
 }
@@ -1520,7 +1511,7 @@ pub fn eval_body_with_caller_mem(
                     outcome: Outcome::Fault(err),
                     events: Vec::new(),
                     final_state: None,
-                    x86_features: config.x86_features(),
+                    x86_features: config.x86_features,
                 };
             }
         };
@@ -1578,7 +1569,7 @@ pub fn eval_body_with_caller_mem(
                     outcome: Outcome::Returned(out),
                     events,
                     final_state: Some(state),
-                    x86_features: config.x86_features(),
+                    x86_features: config.x86_features,
                 };
             }
             StepOutcome::Aborted { caller_mem } => {
@@ -1600,7 +1591,7 @@ pub fn eval_body_with_caller_mem(
                     outcome: Outcome::Aborted { caller_mem },
                     events,
                     final_state: Some(state),
-                    x86_features: config.x86_features(),
+                    x86_features: config.x86_features,
                 };
             }
             StepOutcome::Fault(err) => {
@@ -1622,7 +1613,7 @@ pub fn eval_body_with_caller_mem(
                     outcome: Outcome::Fault(err),
                     events,
                     final_state: Some(state),
-                    x86_features: config.x86_features(),
+                    x86_features: config.x86_features,
                 };
             }
         }
@@ -1635,7 +1626,7 @@ pub fn eval_body_with_caller_mem(
         outcome: Outcome::OutOfFuel,
         events,
         final_state: Some(state),
-        x86_features: config.x86_features(),
+        x86_features: config.x86_features,
     }
 }
 
@@ -2282,7 +2273,7 @@ fn calls_admitted(program: &Program, body: &Body) -> bool {
                 return false;
             };
             !callee_body.is_unsafe
-                && callee_body.target_feature <= body.target_feature
+                && build_covers_x86(program, body, callee_body.target_feature)
                 && call_target_admitted(
                     body,
                     bb,
@@ -6673,12 +6664,11 @@ fn exec_core_call_op(
 ) -> Result<CoreCallValue, FaultDetail> {
     let endian = config.endian;
     match (op, args) {
-        (CoreCallOp::X86Detect { avx512f }, []) => {
+        (CoreCallOp::X86Detect { feature }, []) => {
             if *dst_ty != Ty::Bool {
                 return Err(FaultDetail::unsupported("feature detection destination must be bool"));
             }
-            let detected = if *avx512f { config.x86_avx512f } else { config.x86_avx2 };
-            Ok(CoreCallValue::Returned(Val::Bool(detected)))
+            Ok(CoreCallValue::Returned(Val::Bool(config.x86_features.contains(*feature))))
         }
         (CoreCallOp::SliceIter, [(Ty::Ref { mutability: Mutability::Shared, pointee }, _)])
             if matches!(pointee.as_ref(), Ty::Struct(_)) =>

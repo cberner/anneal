@@ -330,7 +330,7 @@ fn a_constant_false_guard_is_a_plain_use() {
             block(&[], ret()),
         ];
         let mut callee = body(1, &[U64, U64], &[block(&[assign(0, usage(cp(1)))], ret())]);
-        callee["target_feature"] = json!("avx2");
+        callee["target_feature"] = json!(["avx2"]);
         let bodies = [body(1, &[U64, U64, Ty::Bool], &blocks), callee];
         run_program(&program(&bodies), &[Val::u64(5)], &[]).0
     };
@@ -360,7 +360,7 @@ fn child_chain_checks_the_inserted_mapper_and_its_callees() {
             leaf,
         ];
         if let Some(id) = restricted {
-            bodies[id]["target_feature"] = json!("avx2");
+            bodies[id]["target_feature"] = json!(["avx2"]);
         }
         run_program(&program(&bodies), &[], &[]).0
     };

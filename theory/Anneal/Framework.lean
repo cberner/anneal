@@ -891,9 +891,9 @@ private theorem everyMachineIff {p : Program} {lhs rhs : Program → Prop}
   | false => exact h p rfl rfl
   | true =>
     exact ⟨fun a => ⟨(h p rfl rfl).mp a.1,
-      fun x y => (h (onX86Machine p x y) rfl rfl).mp (a.2 x y)⟩,
+      fun has => (h (onX86Machine p has) rfl rfl).mp (a.2 has)⟩,
       fun a => ⟨(h p rfl rfl).mpr a.1,
-      fun x y => (h (onX86Machine p x y) rfl rfl).mpr (a.2 x y)⟩⟩
+      fun has => (h (onX86Machine p has) rfl rfl).mpr (a.2 has)⟩⟩
 
 private theorem withCallersSafeIff {p : Program} {exits lhs rhs : Prop}
     (h : lhs ↔ rhs) :

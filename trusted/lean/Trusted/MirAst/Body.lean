@@ -14,6 +14,7 @@ public import Init.Data.ByteArray.Bootstrap
 public import Init.Data.List.Basic
 public import Trusted.MirAst.Types
 public import Trusted.MirAst.Statements
+public import Trusted.MirAst.X86
 public import Trusted.MirAst.Terminators
 
 @[expose] public section
@@ -136,15 +137,6 @@ structure TbTypeMeta where
   structFieldFacts : List ((Nat × Nat) × MiriTypeFacts) := []
   implicitWrites : Bool := true
   retagSafeUse : Bool := true
-
-/-- Each constructor denotes the full closure of the corresponding feature.
-The pinned x86 table includes `("avx2", Stable, &["avx"])` and
-`("avx512f", Stable, &["avx2", "fma", "f16c"])`.
-https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/target_features.rs#L420-L451 -/
-inductive X86Requirement where
-  | baseline
-  | avx2
-  | avx512f
 
 /-- A MIR function body (`rustc_middle::mir::Body` in
 `compiler/rustc_middle/src/mir/mod.rs`, `rust-lang/rust`
@@ -951,7 +943,7 @@ compilation target `target`.
    state which compilation it describes.
 
 4. **Build target feature (`targetFeature`):**
-   `targetFeature` records the x86 closure that `-Ctarget-feature` enabled for
+   `targetFeature` records the x86 features that `-Ctarget-feature` enabled for
    every function that the capturing session compiled, or `.baseline` for the
    target's default. The session has already evaluated the crate's own
    `cfg!(target_feature = "...")` from it, so the results are constants in the

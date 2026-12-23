@@ -56,7 +56,7 @@ theorem compareOn (u v : Bool) :
 result and all caller-visible bytes under every detector assignment. -/
 theorem accumulate_stripe :
     EquivalentBodiesV2 Captured.program .avx2 27 31 stripeDomain :=
-  ⟨defaults ▸ compareOn false false, compareOn⟩
+  every_machine (F := fun m => EquivalentOnV2 m [.avx2] 27 31 stripeDomain) compareOn
 
 /-- Explicit value-level statement for arbitrary 64-byte inputs. There
 is no hypothesis on behavior, fuel, or progress. This does not quantify

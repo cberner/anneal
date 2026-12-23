@@ -443,3 +443,15 @@ fixture_module = "LayoutRefutations"
 theorem_name = "refute_layout_v2_byte_order"
 sanity_module = "LayoutSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_byte_order_powerpc"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "powerpc stores integers high byte first"
+anchor = "  | .powerpcUnknownLinuxGnu => bigEndian"
+replacement = "  | .powerpcUnknownLinuxGnu => littleEndian"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_byte_order"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false

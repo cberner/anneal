@@ -412,13 +412,18 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
         (Aarch64AppleDarwin, X86_64UnknownLinuxGnu),
         (Aarch64PcWindowsMsvc, X86_64UnknownLinuxGnu),
         (Aarch64BeUnknownLinuxGnu, X86_64UnknownLinuxGnu),
+        (Aarch64UnknownNoneSoftfloat, X86_64UnknownLinuxGnu),
     ] {
-        let good = [target.arch(), target.os(), target.env(), target.data_layout()];
-        checked_target_spec(target, good[0], good[1], good[2], good[3]).unwrap();
+        let check = |spec: [&str; 5]| {
+            checked_target_spec(target, spec[0], spec[1], spec[2], spec[3], spec[4])
+        };
+        let good = [target.arch(), target.os(), target.env(), target.abi(), target.data_layout()];
+        check(good).unwrap();
         for (i, (field, wrong)) in [
             ("arch", other.arch()),
             ("os", "freebsd"),
             ("env", "uclibc"),
+            ("abi", "macabi"),
             ("data_layout", other.data_layout()),
         ]
         .into_iter()
@@ -426,7 +431,7 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
         {
             let mut got = good;
             got[i] = wrong;
-            let err = checked_target_spec(target, got[0], got[1], got[2], got[3]).unwrap_err();
+            let err = check(got).unwrap_err();
             assert_eq!(err.status, "unsupported");
             assert!(err.diagnostics[0].contains(field), "{field}: {err:?}");
         }

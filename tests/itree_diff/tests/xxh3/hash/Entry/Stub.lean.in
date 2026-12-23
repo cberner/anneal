@@ -1,0 +1,82 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Trusted.MirSemantics
+import Anneal.MirWp
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Calls of functions that capture recorded as stubs, with a signature and
+without a body. The semantics refuses such a call, so a run without faults has
+none. -/
+namespace Xxh
+
+/-- The function that the next step of `s` calls directly. -/
+noncomputable def nextCall (p : Program) (s : State) : Option DefId :=
+  match s.frames with
+  | [] => none
+  | f :: _ =>
+    match activeFrameBody p f with
+    | none => none
+    | some body =>
+      match Trusted.MirSemantics.getElem? body.basicBlocks f.blockIdx with
+      | none => none
+      | some bb =>
+        match Trusted.MirSemantics.getElem? bb.statements f.stmtIdx, bb.terminator with
+        | none, .call callee _ _ _ _ => some callee
+        | _, _ => none
+
+/-- Whether function `id` is a stub. -/
+def Stub (p : Program) (id : DefId) : Prop :=
+  ∃ b, Trusted.MirSemantics.getElem? p.bodies id = some b ∧ b.isExternal = true
+
+theorem call_stub_faults {p : Program} {s : State} {id} (h : nextCall p s = some id)
+    (hs : Stub p id) : ∃ k, evalStepV2 p s = .fault k := by
+  obtain ⟨b, hb, he⟩ := hs
+  have ha : bodyCallAdmittedWithProgramV2 p b = false := by
+    unfold bodyCallAdmittedWithProgramV2 bodyCallAdmittedV2; rw [he]; rfl
+  unfold nextCall at h
+  unfold evalStepV2
+  split at h
+  · cases h
+  next f fs hf =>
+  rw [hf]; dsimp only
+  split at h
+  · cases h
+  next body hbody =>
+  rw [hbody]; dsimp only
+  split at h
+  · cases h
+  next bb hbb =>
+  rw [hbb]; dsimp only
+  split at h
+  · next hst ht =>
+    cases h
+    rw [hst, ht]; dsimp only
+    split
+    · unfold evalCallV2
+      rw [hb]
+      repeat' split
+      all_goals first
+        | exact ⟨_, rfl⟩
+        | (rename_i h _ _ _ _; simp_all)
+        | simp_all
+    · exact ⟨_, rfl⟩
+  · cases h
+
+/-- A run without faults calls no stub. -/
+theorem no_stub_call {p : Program} {q : Query} (hn : programHasNoFmtWriteStr p = true)
+    (h : WellFormedV2 p q) {s₀ s : State} {id} (hi : initStateV2 p q = .ok s₀)
+    (r : ReachesV2 p s₀ s) (hc : nextCall p s = some id) : ¬ Stub p id := by
+  intro hs
+  obtain ⟨k, hk⟩ := call_stub_faults hc hs
+  refine h.2 k ?_
+  unfold ReachesResultV2
+  rw [hi]
+  exact ⟨s, r, 0, validChoiceV2_zero p s, (evalStepV2Choice_eq_of_noFmt hn 0 s).trans hk⟩
+
+end Xxh

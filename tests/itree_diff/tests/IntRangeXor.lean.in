@@ -1,0 +1,221 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+/-!
+Included by the `captured_*_range_loops_terminate` tests once for each integer
+type `T != usize`, for the captured function
+
+    pub fn f(n: T) -> T { let mut s = 0; for i in 0..n { s ^= i; } s }
+
+The harness replaces the `@...@` markers with a name, the width, whether `T` is
+signed, and the body id. `allArgs` covers every argument of type `T`. The
+states follow rustc's block and local numbers, as in `RangeXor.lean.in`.
+-/
+
+namespace @NAME@
+open Anneal.LoopInvV2.IntRange
+open Anneal.LoopInvV2.Range (callAndBranchAny point ptr)
+
+-- Notations, not definitions: the captured MIR names the width itself, and
+-- comparing an alias with it would unfold the sign bit in unary.
+local notation "W" => IntWidth.@WIDTH@
+local notation "S" => @SIGNED@
+abbrev zeroV : Val := .scalar ⟨W, S, BitVec.ofNat 128 0⟩
+noncomputable abbrev prog := entryProgForBody Captured.program @BODY@
+abbrev fn := Captured.body_@BODY@
+abbrev T := MirTy.int W S
+noncomputable abbrev sid : Nat :=
+  match Trusted.MirSemantics.getElem? fn.locals 7 with
+  | some (.struct_ l _) => l.id
+  | _ => 0
+noncomputable abbrev R := halfOpen sid W S
+noncomputable abbrev val (n : Nat) := num W S n
+
+abbrev un := LocalSlot.immediate none
+abbrev iv (v : Val) := LocalSlot.immediate (some v)
+abbrev unit := iv .unit
+abbrev rp := iv (.ptr ptr)
+noncomputable abbrev st (b j : Nat) (l : List LocalSlot) (m : MemoryState) :=
+  stateV2 (frameV2 prog.entryDefId b j l) ⟨[]⟩ m
+noncomputable abbrev query (n : Nat) : Query := { args := [val n] }
+noncomputable abbrev start (n : Nat) := st 0 0
+  [un, iv (val n), .dead, .dead, .dead, .dead, .dead, .dead,
+   unit, .dead, .dead, .dead, .dead, un, un, .dead, .dead] entryMemory
+noncomputable abbrev slots (n : Nat) (acc : Val) (s9 s10 s11 s12 s15 s16 : LocalSlot) :=
+  [un, iv (val n), iv acc, unit, un, .dead, .dead, .indirect point, unit,
+   s9, s10, s11, s12, un, un, s15, s16]
+noncomputable abbrev head (i n : Nat) (acc : Val) :=
+  st 2 6 (slots n acc unit un rp rp .dead .dead) (mem W S i n)
+noncomputable abbrev entry (n b j : Nat) (s2 s3 s4 s5 s6 s7 : LocalSlot) :=
+  st b j [un, iv (val n), s2, s3, s4, s5, s6, s7,
+    unit, .dead, .dead, .dead, .dead, un, un, .dead, .dead] entryMemory
+noncomputable abbrev range (n : Nat) := Val.tuple [zeroV, val n]
+
+theorem zero : fits W (zeroRank W S) := fits_zero W S
+
+theorem init {n : Nat} (hn : fits W n) : initStateV2 prog (query n) = .ok (start n) := by
+  have args : checkArgsMatchV2 [val n] [T] = true := by
+    change (checkValV2 (val n) T && true) = true
+    rw [checked hn]; rfl
+  exact BodyCtx.initStateV2_ok_frameV2 ⟨prog, prog.entryDefId, fn⟩ rfl
+    (by decide +kernel) ⟨rfl, args, rfl, rfl, by rfl⟩
+
+/-- Build the range, move it into the iterator local and borrow it twice. -/
+theorem reach {n : Nat} (hn : fits W n) :
+    RunsToV2 prog (start n) (head (zeroRank W S) n zeroV) := by
+  have ok : checkValV2 (range n) R = true := halfOpen_checked W S zero hn (num_zero W S)
+  refine .step (s' := entry n 0 1 un .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := entry n 0 2 (iv zeroV) .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := entry n 0 3 (iv zeroV) unit .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := entry n 0 4 (iv zeroV) unit un .dead .dead .dead) rfl ?_
+  refine .step (s' := entry n 0 5 (iv zeroV) unit un un .dead .dead) rfl ?_
+  refine .step (s' := entry n 0 6 (iv zeroV) unit un un un .dead) rfl ?_
+  refine .step (s' := entry n 0 7 (iv zeroV) unit un un (iv (val n)) .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := fn) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok (checked hn) rfl rfl)
+  refine .step (s' := entry n 0 8 (iv zeroV) unit un (iv (range n)) un .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := fn) rfl rfl rfl rfl
+      (halfOpen_new (id := sid) W S zero hn (num_zero W S))
+      (writePlaceDestV2_immediate_ok ok rfl rfl)
+  refine .step (s' := entry n 0 9 (iv zeroV) unit un (iv (range n)) .dead .dead) rfl ?_
+  refine .step (s' := entry n 1 0 (iv zeroV) unit (iv (range n)) un .dead .dead) ?_ ?_
+  · exact evalStepV2_coreCall_contract_ok (body := fn) rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (writePlaceV2_immediate_ok ok rfl rfl)
+  refine .step (s' := entry n 1 1 (iv zeroV) unit (iv (range n)) .dead .dead .dead) rfl ?_
+  refine .step (s' := entry n 1 2 (iv zeroV) unit (iv (range n)) .dead .dead .dead) rfl ?_
+  refine .step (s' := entry n 1 3 (iv zeroV) unit (iv (range n)) .dead .dead un) rfl ?_
+  refine .step (s' := entry n 1 4 (iv zeroV) unit un .dead .dead (iv (range n))) ?_ ?_
+  · exact evalStepV2_assign_local (body := fn) (v := range n) (m1 := entryMemory)
+      (l1 := [un, iv (val n), iv (zeroV), unit, un, .dead, .dead, un,
+        unit, .dead, .dead, .dead, .dead, un, un, .dead, .dead])
+      rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok ok rfl rfl)
+  refine .step (s' := entry n 2 0 (iv zeroV) unit un .dead .dead (iv (range n))) rfl ?_
+  let mid (j : Nat) (s9 s10 s11 s12 : LocalSlot) :=
+    st 2 j [un, iv (val n), iv (zeroV), unit, un, .dead, .dead, iv (range n), unit,
+      s9, s10, s11, s12, un, un, .dead, .dead] entryMemory
+  refine .step (s' := mid 1 unit .dead .dead .dead) rfl ?_
+  refine .step (s' := mid 2 unit un .dead .dead) rfl ?_
+  refine .step (s' := mid 3 unit un un .dead) rfl ?_
+  refine .step (s' := mid 4 unit un un un) rfl ?_
+  refine .step (s' := st 2 5 (slots n (zeroV) unit un un rp .dead .dead)
+    (mem W S (zeroRank W S) n)) ?_ ?_
+  · exact evalStepV2_assign_local (body := fn) rfl rfl rfl rfl
+      (halfOpen_borrow (id := sid) W S zero hn (num_zero W S)) rfl
+  refine .step ?_ (.refl _)
+  exact evalStepV2_assign_local (body := fn) rfl rfl rfl rfl
+    (halfOpen_reborrow (id := sid) W S zero hn) rfl
+
+noncomputable abbrev after (i n : Nat) (acc : Val) (v : Option Val) :=
+  st (if v.isSome then 5 else 6) 0
+    (slots n acc unit (iv (.optionVal v)) .dead rp .dead .dead) (mem W S i n)
+
+theorem site {i j n : Nat} (acc : Val) (v : Option Val)
+    (h : execCoreCallWithMemOutcome (mem W S i n) .rangeNext
+      [(.ref .mut R, .ptr ptr)] (.option T) = .ok (.optionVal v) (mem W S j n))
+    (hv : checkValV2 (.optionVal v) (.option T) = true) :
+    RunsToV2 prog (head i n acc) (after j n acc v) :=
+  callAndBranchAny (p := prog) fn fn.basicBlocks[2]
+    (b := 2) (j := 6) (target := 3) (src := 11) (dst := 10) (d := 13)
+    (empty := 6) (more := 5) (bad := 4) h hv
+
+noncomputable abbrev scalar (a : BitVec 128) : Val := .scalar ⟨W, S, truncateBits W a⟩
+noncomputable abbrev update (a : BitVec 128) (i : Nat) :=
+  bvXor (truncateBits W (truncateBits W a)) (truncateBits W (BitVec.ofNat 128 (code W S i)))
+theorem checkAcc (a : BitVec 128) : checkValV2 (scalar a) T = true :=
+  checkVal_scalar_truncateBits W S a
+
+/-- XOR the item into the accumulator, retire the temporaries and reborrow the
+same cursor for the next call. -/
+theorem body {i n : Nat} (hi : i < n) (hn : fits W n) (a : BitVec 128) :
+    RunsToV2 prog (after (i + 1) n (scalar a) (some (val i)))
+      (head (i + 1) n (scalar (update a i))) := by
+  let m := mem W S (i + 1) n
+  let item := iv (.optionVal (some (val i)))
+  let step (j : Nat) (x y : LocalSlot) :=
+    st 5 j (slots n (scalar a) unit item .dead rp x y) m
+  have hj : fits W (i + 1) := Nat.lt_of_le_of_lt hi hn
+  have ok : checkValV2 (val i) T = true := checked (Nat.lt_trans hi hn)
+  refine .step (s' := step 1 un .dead) rfl ?_
+  refine .step (s' := step 2 (iv (val i)) .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := fn) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok ok rfl rfl)
+  refine .step (s' := step 3 (iv (val i)) un) rfl ?_
+  refine .step (s' := step 4 (iv (val i)) (iv (val i))) ?_ ?_
+  · exact evalStepV2_assign_local (body := fn) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok ok rfl rfl)
+  let loop (b j : Nat) (s9 s10 s11 s12 s15 s16 : LocalSlot) :=
+    st b j (slots n (scalar (update a i)) s9 s10 s11 s12 s15 s16) m
+  refine .step (s' := loop 5 5 unit item .dead rp (iv (val i)) un) ?_ ?_
+  · exact evalStepV2_assign_local (body := fn) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok (checkAcc (update a i)) rfl rfl)
+  refine .step (s' := loop 5 6 unit item .dead rp (iv (val i)) .dead) rfl ?_
+  refine .step (s' := loop 5 7 unit item .dead rp (iv (val i)) .dead) rfl ?_
+  refine .step (s' := loop 5 8 unit item .dead rp .dead .dead) rfl ?_
+  refine .step (s' := loop 5 9 unit item .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := loop 5 10 unit .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := loop 5 11 .dead .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := loop 5 12 .dead .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := loop 2 0 .dead .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := loop 2 1 unit .dead .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := loop 2 2 unit un .dead .dead .dead .dead) rfl ?_
+  refine .step (s' := loop 2 3 unit un un .dead .dead .dead) rfl ?_
+  refine .step (s' := loop 2 4 unit un un un .dead .dead) rfl ?_
+  refine .step (s' := loop 2 5 unit un un rp .dead .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := fn) rfl rfl rfl rfl
+      (halfOpen_borrow_again (id := sid) W S hj hn) rfl
+  refine .step ?_ (.refl _)
+  exact evalStepV2_assign_local (body := fn) rfl rfl rfl rfl
+    (halfOpen_reborrow (id := sid) W S hj hn) rfl
+
+def returned (out : TerminalOut) : Prop :=
+  ∃ a : BitVec 128, out = .returned ⟨scalar a, ⟨[]⟩⟩
+
+noncomputable abbrev freed (i n : Nat) : MemoryState :=
+  { mem W S i n with
+    allocations := (mem W S i n).allocations.map (fun a => {a with live := false}) }
+
+/-- `StorageDead(iter)` frees the cursor before the accumulator is returned. -/
+theorem exit (i n : Nat) (a : BitVec 128) :
+    RunsV2 prog returned (after i n (scalar a) none) := by
+  let ret := iv (scalar a)
+  let early (j : Nat) (s9 s10 s12 : LocalSlot) :=
+    st 6 j (slots n (scalar a) s9 s10 .dead s12 .dead .dead) (mem W S i n)
+  let empty := iv (.optionVal none)
+  refine runsV2_step (s' := early 1 unit empty rp) rfl ?_
+  refine runsV2_step (s' := early 2 unit empty .dead) rfl ?_
+  refine runsV2_step (s' := early 3 unit .dead .dead) rfl ?_
+  refine runsV2_step (s' := early 4 .dead .dead .dead) rfl ?_
+  let late (j : Nat) (s0 s2 s3 s4 : LocalSlot) :=
+    st 6 j [s0, iv (val n), s2, s3, s4, .dead, .dead, .dead, unit,
+      .dead, .dead, .dead, .dead, un, un, .dead, .dead] (freed i n)
+  refine runsV2_step (s' := late 5 un ret unit un) rfl ?_
+  refine runsV2_step (s' := late 6 un ret unit .dead) rfl ?_
+  refine runsV2_step (s' := late 7 un ret .dead .dead) rfl ?_
+  refine runsV2_step (s' := late 8 ret ret .dead .dead) ?_ ?_
+  · exact evalStepV2_assign_local (body := fn) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok (checkAcc a) rfl rfl)
+  refine runsV2_step (s' := late 9 ret .dead .dead .dead) rfl ?_
+  exact runsV2_done (out := .returned ⟨scalar a, ⟨[]⟩⟩) rfl ⟨a, rfl⟩
+
+theorem loop {n : Nat} (hn : fits W n) :
+    RunsV2 prog returned (head (zeroRank W S) n (scalar (BitVec.ofNat 128 0))) :=
+  runs (p := prog) (post := returned) (id := sid) hn
+      (fun i x => head i n (scalar x)) (fun i x v => after i n (scalar x) v)
+      (fun _ _ x v h hv => site (n := n) (scalar x) v h hv)
+      (fun i _ x => exit i n x)
+      (fun i hi x => ⟨update x i, body hi hn x⟩) (zeroRank W S) zero (BitVec.ofNat 128 0)
+
+/-- For every well-formed argument the captured function returns a value of its
+type without faulting, panicking or diverging. -/
+theorem allArgs {v : Val} (hv : checkValV2 v T = true) :
+    SatisfiesPostV2 prog { args := [v] } returned ∧ ¬ DivergesV2 prog { args := [v] } ∧
+      ∃ out, BehaviorV2 prog { args := [v] } out ∧ returned out := by
+  obtain ⟨n, hn, rfl⟩ := exists_rank hv
+  exact terminates (init hn) (runsToV2_runsV2 (reach hn) (loop hn))
+
+end @NAME@

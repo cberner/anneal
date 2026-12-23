@@ -155,6 +155,9 @@
       "path": "theory/Anneal/LoopInvV2.lean"
     },
     {
+      "path": "theory/Anneal/LoopInvV2/IntRange.lean"
+    },
+    {
       "path": "theory/Anneal/LoopInvV2/Range.lean"
     },
     {

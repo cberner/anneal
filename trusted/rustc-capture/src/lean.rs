@@ -2402,6 +2402,7 @@ mod tests {
             "msp430NoneElf",
             "i686UnknownLinuxGnu",
             "x86_64UnknownLinuxGnux32",
+            "aarch64UnknownLinuxGnuIlp32",
         ];
         let field = |ctor| format!("    target := Trusted.MirAst.CaptureTarget.{ctor}\n  }}");
         let first = render_for_target(&program, CaptureTarget::ALL[0]);

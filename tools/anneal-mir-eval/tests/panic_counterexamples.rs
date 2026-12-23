@@ -1334,11 +1334,13 @@ fn reproducer_names_the_build() {
     };
     let x86_64 = CaptureTarget::X86_64UnknownLinuxGnu;
     assert!(!snippet(x86_64, None).contains("Captured"));
-    let aarch64 = snippet(CaptureTarget::Aarch64UnknownLinuxGnu, None);
-    assert!(aarch64.contains("// Captured for aarch64-unknown-linux-gnu;"), "{aarch64}");
-    // rustc requires `unsafe` for a function that enables `neon`.
-    let call = "    #[allow(unused_unsafe)]\n    let _ = unsafe { math::add() };";
-    assert!(aarch64.contains(call), "{aarch64}");
+    for target in [CaptureTarget::Aarch64UnknownLinuxGnu, CaptureTarget::Aarch64LinuxAndroid] {
+        let aarch64 = snippet(target, None);
+        assert!(aarch64.contains(&format!("// Captured for {};", target.name())), "{aarch64}");
+        // rustc requires `unsafe` for a function that enables `neon`.
+        let call = "    #[allow(unused_unsafe)]\n    let _ = unsafe { math::add() };";
+        assert!(aarch64.contains(call), "{aarch64}");
+    }
     let musl = snippet(CaptureTarget::X86_64UnknownLinuxMusl, None);
     assert!(musl.contains("// Captured for x86_64-unknown-linux-musl;"), "{musl}");
     assert!(!musl.contains("unsafe"), "{musl}");

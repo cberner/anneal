@@ -1,0 +1,101 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Anneal.MirWp.CallSafety
+import Anneal.MirWp.Equivalence
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Runs that return do not ask the processor for NEON.
+
+`is_aarch64_feature_detected!` tests at compile time whether the target enables
+the feature, and calls the detector only if it does not. A capture keeps that
+call, in a block that no run enters. The semantics gives the call no answer. It
+faults, so a query that returns shows that its run does not get there. -/
+namespace Xxh
+
+/-- The next step of s asks the processor whether it has NEON. -/
+def AsksNeon (p : Program) (s : State) : Prop :=
+  ∃ frame callers body bb args dst next unwind, s.frames = frame :: callers ∧
+    activeFrameBody p frame = some body ∧
+    Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx = some bb ∧
+    frame.stmtIdx = bb.statements.length ∧
+    bb.terminator = .coreCall .neonDetect args dst next unwind
+
+/-- No run of the query asks the processor whether it has NEON. -/
+def NeverAsksNeon (p : Program) (q : Query) : Prop :=
+  ∀ s₀ s, initStateV2 p q = .ok s₀ → ReachesV2 p s₀ s → ¬ AsksNeon p s
+
+theorem after_statements {α} (l : List α) : Trusted.MirSemantics.getElem? l l.length = none := by
+  induction l with
+  | nil => rfl
+  | cons _ l ih => exact ih
+
+/-- The detector faults in the outermost frame. -/
+theorem detector_faults (body : Body) (bb : BasicBlock) (frame : FrameState) (m : MemoryState)
+    (cm : CallerMemory) (ps : PanicStrategy) (h o : Bool) {args dst next unwind}
+    (e : bb.terminator = .coreCall .neonDetect args dst next unwind) :
+    ∃ k, evalTerminatorV2 body bb frame m cm ps h o = .fault k := by
+  unfold evalTerminatorV2
+  simp only [e]
+  cases next with
+  | none => exact ⟨_, rfl⟩
+  | some next =>
+    dsimp only
+    iterate 3 (split; · exact ⟨_, rfl⟩)
+    split <;> exact ⟨_, rfl⟩
+
+/-- It faults in every frame. -/
+theorem AsksNeon.eval {p : Program} {s : State} (h : AsksNeon p s) :
+    ∃ k, evalStepV2 p s = .fault k := by
+  obtain ⟨frame, callers, body, bb, args, dst, next, unwind, h1, h2, h3, h4, h5⟩ := h
+  obtain ⟨k, hk⟩ := detector_faults body bb frame s.mem s.callerMem p.panicStrategy
+      p.hasLocalPanicHandler p.overflowChecks h5
+  unfold evalStepV2
+  simp only [h1, h2, h3, h4, after_statements, Nat.beq_refl, h5, ite_true]
+  cases callers with
+  | nil => exact ⟨k, hk⟩
+  | cons c cs =>
+    have hk : attachCallers (c :: cs) (evalTerminatorV2 body bb frame s.mem s.callerMem
+        p.panicStrategy p.hasLocalPanicHandler p.overflowChecks) = .fault k := by rw [hk]; rfl
+    dsimp only
+    split
+    · next e _ => cases e
+    · unfold evalUnwindableTermWithCallersV2
+      split
+      · exact ⟨_, hk⟩
+      simp only [h5]
+      cases next with
+      | none => exact ⟨_, hk⟩
+      | some next =>
+        dsimp only
+        iterate 3 (split; · exact ⟨_, rfl⟩)
+        split <;> exact ⟨_, rfl⟩
+    · exact ⟨_, hk⟩
+
+theorem AsksNeon.step {p : Program} {s : State} (h : AsksNeon p s) :
+    ∃ k, StepV2 p s (.fault k) := by
+  obtain ⟨k, hk⟩ := h.eval
+  obtain ⟨frame, callers, body, bb, args, dst, next, unwind, h1, h2, h3, h4, h5⟩ := h
+  refine ⟨k, 0, ?_, ?_⟩
+  · unfold ValidChoiceV2; split
+    · exact .inl rfl
+    · rfl
+  · unfold evalStepV2Choice
+    rw [hk]
+    cases k <;> first | rfl | (simp only [h1, h2, h3, h4, Nat.beq_refl, ite_true, h5]; rfl)
+
+theorem never_asks_neon {p : Program} {q : Query} {out : Out} (h : ReturnsExactlyV2 p q out) :
+    NeverAsksNeon p q := by
+  intro s₀ s hi hr ha
+  obtain ⟨k, hk⟩ := ha.step
+  refine h.1.1.2 k ?_
+  unfold ReachesResultV2
+  rw [hi]
+  exact ⟨s, hr, hk⟩
+
+end Xxh

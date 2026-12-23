@@ -2397,6 +2397,7 @@ mod tests {
             "armv7UnknownLinuxGnueabihf",
             "s390xUnknownLinuxGnu",
             "powerpcUnknownLinuxGnu",
+            "thumbv6mNoneEabi",
         ];
         let field = |ctor| format!("    target := Trusted.MirAst.CaptureTarget.{ctor}\n  }}");
         let first = render_for_target(&program, CaptureTarget::ALL[0]);

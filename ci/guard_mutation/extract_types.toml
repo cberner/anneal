@@ -127,3 +127,19 @@ pub fn selected(x: DropEmpty) -> u8 {
 }
 """
 expected_baseline_diagnostic = "enums with a Drop impl are unsupported"
+
+[[guards]]
+guard_id = "extract_enum_tag_alignment"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "enum_tag_repr compares the alignment of an enum with the alignment of its tag, not with the size, which is larger for a u64 on i686"
+anchor = "layout.align.abi.bytes() != tag_align"
+replacement = "layout.align.abi.bytes() != tag_bytes"
+target = "i686-unknown-linux-gnu"
+negative_source = """
+#[derive(Clone, Copy)]
+#[repr(u64, align(8))]
+pub enum Raised { A = 1, B = 2 }
+pub fn selected(x: &Raised) -> Raised { *x }
+"""
+mutant_lean_needle = "Trusted.MirAst.EnumTagRepr.scalar"

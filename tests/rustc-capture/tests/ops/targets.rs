@@ -28,6 +28,7 @@ const POWERPC: &str = "powerpc-unknown-linux-gnu";
 const THUMBV6M: &str = "thumbv6m-none-eabi";
 const WASM32: &str = "wasm32-unknown-unknown";
 const MSP430: &str = "msp430-none-elf";
+const I686: &str = "i686-unknown-linux-gnu";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
 const OTHER_X86_64: &[(&str, &str, &str)] = &[
@@ -291,7 +292,7 @@ fn riscv64_captures_portable_code_only() {
         (
             "pub fn selected() {}",
             &["--target-feature", "avx2"],
-            "--target-feature requires an x86_64 target",
+            "--target-feature requires an x86 target",
         ),
         (
             "pub fn selected() {}",
@@ -579,7 +580,7 @@ fn unmodeled_targets_are_refused_before_the_compiler_runs() {
         "aarch64-unknown-linux-musl",
         "aarch64-apple-ios",
         "aarch64_be-unknown-linux-musl",
-        "i686-unknown-linux-gnu",
+        "i586-unknown-linux-gnu",
         "arm64ec-pc-windows-msvc",
         "aarch64-pc-windows-gnullvm",
         "",
@@ -1074,4 +1075,144 @@ fn a_target_without_a_standard_library_in_the_sysroot_is_named() {
         &output,
         "no standard library for target aarch64-unknown-linux-gnu",
     );
+}
+
+/// Vector code for an x86 target. `core::arch` names its module after the
+/// architecture, so the same intrinsics have another path on 32-bit x86.
+fn x86_vector_code(target: &str) -> String {
+    let module = if target == I686 { "x86" } else { "x86_64" };
+    format!(
+        r#"use core::arch::{module}::*;
+
+        #[target_feature(enable = "avx2")]
+        pub fn load_bytes(src: &[u8; 32]) -> __m256i {{
+            unsafe {{ _mm256_loadu_si256(src.as_ptr().cast()) }}
+        }}
+        #[target_feature(enable = "avx2")]
+        pub fn load_words(src: &[u64; 4]) -> __m256i {{
+            unsafe {{ _mm256_loadu_si256(src.as_ptr().cast()) }}
+        }}
+        #[target_feature(enable = "avx512f")]
+        pub fn store_words(dst: &mut [u64; 8], value: __m512i) {{
+            unsafe {{ _mm512_storeu_si512(dst.as_mut_ptr().cast(), value) }}
+        }}
+        #[target_feature(enable = "avx2")]
+        pub fn narrow(x: __m256i, k: i32) -> __m256i {{
+            let y = _mm256_xor_si256(x, _mm256_srli_epi64::<47>(x));
+            let product = _mm256_mul_epu32(_mm256_shuffle_epi32::<49>(y), _mm256_set1_epi32(k));
+            _mm256_add_epi64(_mm256_slli_epi64::<32>(product), _mm256_set_epi64x(1, 2, 3, 4))
+        }}
+        #[target_feature(enable = "avx512f")]
+        pub fn wide(x: __m512i, k: i32) -> __m512i {{
+            let y = _mm512_xor_si512(x, _mm512_srli_epi64::<63>(x));
+            let product = _mm512_mul_epu32(_mm512_shuffle_epi32::<78>(y), _mm512_set1_epi32(k));
+            let seeds = _mm512_set_epi64(1, 2, 3, 4, 5, 6, 7, 8);
+            _mm512_add_epi64(_mm512_slli_epi64::<64>(product), seeds)
+        }}
+
+        #[target_feature(enable = "avx2")]
+        fn bits_256() -> u32 {{ 256 }}
+        #[target_feature(enable = "avx512f")]
+        fn bits_512() -> u32 {{ 512 }}
+        pub fn widest() -> u32 {{
+            if std::is_x86_feature_detected!("avx512f") {{
+                return unsafe {{ bits_512() }};
+            }}
+            if std::is_x86_feature_detected!("avx2") {{
+                return unsafe {{ bits_256() }};
+            }}
+            64
+        }}
+        "#
+    )
+}
+
+/// The x86 targets with 32-bit pointers, and their layouts in Lean.
+const NARROW_X86: &[(&str, &str)] = &[(I686, "i686Layout")];
+
+/// The width of a pointer changes no body of this code. It changes the target
+/// and the layout that the program names.
+#[test]
+fn x86_vector_code_does_not_depend_on_the_pointer_width() {
+    for feature in [&[][..], &["--target-feature=avx2"], &["--target-feature=avx512f"]] {
+        let capture = |target| {
+            let (fixture, output) = capture_for(target, &x86_vector_code(target), feature);
+            assert!(output.status.success(), "{target}: {} {}", stdout(&output), stderr(&output));
+            fixture
+        };
+        let wide = capture(X86_64).manifest();
+        for &(target, layout) in NARROW_X86 {
+            let fixture = capture(target);
+            let instance = format!("\nattribute [instance] Trusted.MirAst.{layout}\n");
+            assert!(fixture.lean_source().contains(&instance), "{target}");
+            let narrow = fixture.manifest();
+            assert_eq!(narrow["configuration"]["target"], target);
+            assert_eq!(narrow["configuration"]["pointer_bits"], 32);
+            assert_eq!(narrow["program"], wide["program"], "{target} {feature:?}");
+            compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+        }
+    }
+}
+
+/// `u64` has the alignment of `u32` on i686.
+#[test]
+fn i686_aligns_u64_to_four_bytes() {
+    let source = r#"
+        #[repr(C)]
+        pub struct Pair { a: u32, b: u64 }
+        pub fn selected(pair: &Pair) -> u64 { pair.b }
+    "#;
+    for (target, size, align_log2, offsets) in [(X86_64, 16, 3, [0, 8]), (I686, 12, 2, [0, 4])] {
+        let manifest = captured_for(target, source).manifest();
+        let layout = &manifest["program"]["bodies"][0]["local_tys"][1]["pointee"]["layout"];
+        assert_eq!(layout["size"], size, "{target}: {manifest}");
+        assert_eq!(layout["align_log2"], align_log2, "{target}: {manifest}");
+        assert_eq!(layout["field_offsets"], json!(offsets), "{target}: {manifest}");
+    }
+}
+
+/// A fieldless enum has the layout of its tag, so with `repr(u64)` it is also
+/// aligned to 4 bytes. `align(8)` raises that, although the tag has 8 bytes.
+#[test]
+fn i686_aligns_an_enum_like_its_tag() {
+    let source = r#"
+        #[derive(Clone, Copy)]
+        #[repr(u64)]
+        pub enum Plain { A = 1, B = 2 }
+        #[derive(Clone, Copy)]
+        #[repr(u64, align(8))]
+        pub enum Raised { A = 1, B = 2 }
+        pub fn selected(plain: &Plain, raised: &Raised) -> (Plain, Raised) { (*plain, *raised) }
+    "#;
+    let types = |target| {
+        let manifest = captured_for(target, source).manifest();
+        let locals = &manifest["program"]["bodies"][0]["local_tys"];
+        [&locals[1]["pointee"], &locals[2]["pointee"]].map(Clone::clone)
+    };
+    let [plain, raised] = types(I686);
+    assert_eq!((&plain["kind"], &plain["tag_repr"]["width"]), (&json!("enum"), &json!("i64")));
+    assert_eq!(raised["kind"], "adt_enum", "{raised}");
+    let layout = &raised["layout"];
+    assert_eq!((&layout["size"], &layout["align_log2"]), (&json!(8), &json!(3)), "{raised}");
+    assert_eq!(types(X86_64).map(|ty| ty["kind"].clone()), ["enum", "enum"]);
+}
+
+/// A function with a foreign ABI returns a float in an x87 register, which
+/// changes the bits of a signaling NaN.
+#[test]
+fn i686_refuses_foreign_abis() {
+    for source in [
+        r#"pub extern "C" fn selected(x: f64) -> f64 { x }"#,
+        r#"pub extern "C" fn selected(x: u32) -> u32 { x }"#,
+        r#"pub extern "system" fn selected(x: u32) -> u32 { x }"#,
+        r#"pub fn selected(f: extern "C" fn(u32) -> u32, x: u32) -> u32 { f(x) }"#,
+    ] {
+        let allow = ["--allow-foreign-exports"];
+        let (_, output) = capture_for(X86_64, source, &allow);
+        assert!(output.status.success(), "{source}: {} {}", stdout(&output), stderr(&output));
+        let (fixture, output) = capture_for(I686, source, &allow);
+        assert_refused(source, &fixture, &output, "is unsupported on 32-bit x86");
+        assert_eq!(status(&output)["status"], "unsupported");
+    }
+    captured_for(I686, "pub fn selected(x: f64) -> f64 { x }");
 }

@@ -98,7 +98,8 @@ RUN set -eux; \
       riscv64gc-unknown-linux-gnu \
       x86_64-apple-darwin \
       aarch64-unknown-none-softfloat \
-      armv7-unknown-linux-gnueabihf; \
+      armv7-unknown-linux-gnueabihf \
+      i686-unknown-linux-gnu; \
     rustc --version --verbose | grep -F "commit-hash: ${CAPTURE_RUSTC_COMMIT}"; \
     NIGHTLY_ROOT="$(rustc --print sysroot)"; \
     HOST_LIB="${NIGHTLY_ROOT}/lib"; \

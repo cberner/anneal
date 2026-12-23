@@ -1,0 +1,260 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Long
+import Entry.Stripe
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Queries on functions that move one vector between a register and memory, for
+targets with 32-bit pointers. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- A function that changes no memory leaves the memory of its caller alone. -/
+theorem Ret.rtn {p f args m v} (hf : Fresh m) (h : Ret p f args m v) : Rtn p f args m v :=
+  fun rd rt cm => (h rd rt cm).mono fun _ => by
+    rintro ⟨b, l, m1, r, m', bb, h1, h2, h3, h4, h5, h6, h7, rfl, rfl⟩
+    exact ⟨b, l, m1, _, _, bb, h1, h2, h3, h4, h5, h6, h7, rfl, ⟨Frame.refl hf, rfl⟩, trivial⟩
+
+/-- The first argument of the query refers to the w words from word j on of a
+mutable allocation that holds the n plain words A. -/
+structure WordsAt (q : Query) (c al n j w : Nat) (A : Nat → BitVec 64) : Prop where
+  arg : arg q 0 = .ptr ⟨some c, .ofNat (8 * j), .isize⟩
+  mem : findAllocation c q.callerMem.allocations = some ⟨c, al, .mut, wv n A, true⟩
+  fits : j + w ≤ n
+
+/-- The first argument of the query refers to the k bytes from byte o on of a
+mutable allocation that holds the initialized bytes b. -/
+structure BytesAt (q : Query) (c al o k : Nat) (b : List AllocByte) : Prop where
+  arg : arg q 0 = .ptr ⟨some c, .ofNat o, .isize⟩
+  mem : findAllocation c q.callerMem.allocations = some ⟨c, al, .mut, b, true⟩
+  init : (initBytes? b).isSome = true
+  fits : o + k ≤ b.length
+
+/-- The caller's memory with the bytes b in allocation c. Everything else is as
+before. -/
+noncomputable def withBytes (cm : CallerMemory) (c : Nat) (b : List AllocByte) : CallerMemory :=
+  ⟨cm.allocations.map fun a => if a.allocId = c then { a with bytes := b } else a⟩
+
+/-- Function f returns the k bytes that its argument refers to, as the vector V
+of their little-endian number. The reference may have any address. No memory
+changes. -/
+def LoadsBytes (p : Program) (f : Nat) (body : Body) (k : Nat) (V : Nat → Val) : Prop :=
+  ∀ q, ValidEntryArgsV2 body q → ∃ s, arg q 0 = .ptr s ∧
+    ReturnsExactlyV2 (entryProgForBody p f) q
+      ⟨V (Anneal.XXH3.littleEndian (bytesAt q.callerMem s k)), q.callerMem⟩
+
+/-- Function f returns the w words that its argument refers to, as a vector V.
+No memory changes. -/
+def LoadsWords (p : Program) (f : Nat) (body : Body) (w : Nat) (V : (Nat → BitVec 64) → Val) :
+    Prop :=
+  ∀ q c al n j A, ValidEntryArgsV2 body q → WordsAt q c al n j w A →
+    ReturnsExactlyV2 (entryProgForBody p f) q ⟨V fun i => A (j + i), q.callerMem⟩
+
+/-- Function f writes the lanes of its second argument over the w words that the
+first one refers to. No other byte changes. -/
+def StoresWords (p : Program) (f : Nat) (body : Body) (w : Nat) (V : (Nat → BitVec 64) → Val) :
+    Prop :=
+  ∀ q c al n j A, ValidEntryArgsV2 body q → WordsAt q c al n j w A → ∃ B, arg q 1 = V B ∧
+    ReturnsExactlyV2 (entryProgForBody p f) q
+      ⟨.unit, withBytes q.callerMem c (wv n fun i => if j ≤ i ∧ i < j + w then B (i - j) else A i)⟩
+
+/-- Function f writes the lanes of its second argument over the 8 * w bytes that
+the first one refers to. The reference may have any address. No other byte
+changes. -/
+def StoresBytes (p : Program) (f : Nat) (body : Body) (w : Nat) (V : (Nat → BitVec 64) → Val) :
+    Prop :=
+  ∀ q c al o b, ValidEntryArgsV2 body q → BytesAt q c al o (8 * w) b → ∃ B, arg q 1 = V B ∧
+    ReturnsExactlyV2 (entryProgForBody p f) q
+      ⟨.unit, withBytes q.callerMem c (b.take o ++ wv w B ++ b.drop (o + 8 * w))⟩
+
+theorem size_at {cm : CallerMemory} {c a} (hv : validCallerMemory cm = true)
+    (e : findAllocation c cm.allocations = some a) : a.bytes.length < 2147483648 :=
+  size_lt hv a (find_mem e)
+
+theorem own_bytes {q : Query} {c al b b'} {m' : MemoryState}
+    (hv : validCallerMemory q.callerMem = true)
+    (e : findAllocation c q.callerMem.allocations = some ⟨c, al, .mut, b, true⟩)
+    (hc : Cell m' c al b') (hs : Step [c] (entryMemoryWithCaller q.callerMem) m') :
+    ∀ a ∈ q.callerMem.allocations, findAllocation a.allocId m'.allocations =
+      some (if a.allocId = c then { a with bytes := b' } else a) := by
+  intro a h
+  have hf := entry_fresh hv
+  have e' : findAllocation a.allocId q.callerMem.allocations = some a := nodup_mem hf.nodup h
+  by_cases hac : a.allocId = c
+  · rw [ite_eq_left hac, hac, show findAllocation c m'.allocations = _ from hc]
+    rw [hac, e] at e'; cases e'; rfl
+  · rw [ite_eq_right hac, hs.frame.same _ (hf.lt a h) fun h => hac (List.mem_singleton.mp h)]
+    exact e'
+
+/-- A contract that writes only allocation c. -/
+theorem Wr.bytes {w : Build} {f : Nat} {q : Query} {body : Body} {c al b b'}
+    (h : Wr (P w) f q.args (entryMemoryWithCaller q.callerMem) .unit [c] fun m' => Cell m' c al b')
+    (e : findAllocation c q.callerMem.allocations = some ⟨c, al, .mut, b, true⟩)
+    (hb : Trusted.MirSemantics.getElem? (P w).bodies f = some body) (hi : Enters (prog w f) body)
+    (hq : ValidEntryArgsV2 body q) (hr : Trusted.MirSemantics.getElem? body.locals 0 = some .unit) :
+    ReturnsExactlyV2 (prog w f) q ⟨.unit, withBytes q.callerMem c b'⟩ :=
+  h.exact hb hi hq hr plain_unit
+    (fun t ht => by
+      rw [List.mem_singleton.mp ht]
+      exact elem_ids (find_mem e) (findAllocation_id e))
+    fun _ he hs => own_bytes hq.1 e he hs
+
+/-- A reference to words is valid only if the allocation is aligned like them.
+-/
+theorem words_align {cm : CallerMemory} {c al n j w mu A}
+    (e : findAllocation c cm.allocations = some ⟨c, al, .mut, wv n A, true⟩)
+    (hr : refsValidInMem (entryMemoryWithCaller cm) (.ref mu (.array U64' w))
+      (.ptr ⟨some c, .ofNat (8 * j), .isize⟩) = true) : wordAlign ≤ al := by
+  unfold refsValidInMem at hr
+  split at hr
+  · rename_i e'
+    rw [V2Memory.Internal.refValidInMem_ptr_eq _ mu (.array U64' w) _ rfl rfl] at e'
+    unfold V2Memory.Internal.refPtrBody at e'
+    rw [show layoutOfTyV2 (.array U64' w) = _ from lay_arr w] at e'
+    dsimp only at e'
+    rw [show findAllocation c (entryMemoryWithCaller cm).allocations = _ from e] at e'
+    dsimp only at e'
+    -- The type is supported, and the reference is in bounds and aligned.
+    split at e'
+    · cases e'
+    split at e'
+    · cases e'
+    · rename_i h
+      simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at h
+      have h := h.2
+      unfold isAligned at h; rw [Bool.and_eq_true] at h
+      exact Nat.le_of_ble_eq_true h.1
+  · cases hr
+
+/-- A valid reference to words, as the contracts describe it. -/
+theorem words_in {q : Query} {c al n j w A mu} (hq : validCallerMemory q.callerMem = true)
+    (h : WordsAt q c al n j w A)
+    (hv : refsValidInMem (entryMemoryWithCaller q.callerMem) (.ref mu (.array U64' w)) (arg q 0) =
+      true) :
+    wordAlign ≤ al ∧ n < 268435456 ∧ 8 * j + 8 * w ≤ 8 * n := by
+  have hn := size_at hq h.mem
+  dsimp only at hn; rw [wv_len] at hn
+  rw [h.arg] at hv
+  have := h.fits
+  exact ⟨words_align h.mem hv, by omega, by omega⟩
+
+section
+variable {b : Build} {f k w : Nat} {ty : MirTy}
+
+theorem loads_bytes {V : Nat → Val} (hk : 0 < k) (hV : ∀ D, Plain ty (V D))
+    (hp : paramsOf (bodyOf b f) = [.ref .shared (.array B8 k)])
+    (hb : Trusted.MirSemantics.getElem? (P b).bodies f = some (bodyOf b f))
+    (hi : Enters (prog b f) (bodyOf b f))
+    (hr : Trusted.MirSemantics.getElem? (bodyOf b f).locals 0 = some ty)
+    (h : ∀ {m p off D}, Buf m p off k D → Ret (P b) f [.ptr (ptr (some p) off)] m (V D)) :
+    LoadsBytes (P b) f (bodyOf b f) k V := by
+  intro q hq
+  obtain ⟨hc, hv⟩ := valid_at hp hq
+  obtain ⟨e, hc⟩ := one_arg hc
+  rw [e] at hv
+  unfold refsValidInMemList at hv; rw [Bool.and_eq_true] at hv
+  have hv := hv.1
+  generalize ha : arg q 0 = v at hc hv e
+  unfold refsValidInMem at hv
+  split at hv
+  · rename_i e'
+    cases v with
+    | ptr s =>
+      have hs : s.width = .isize := by
+        revert hc; unfold checkValV2; cases s.width <;> intro h <;> first | rfl | cases h
+      obtain ⟨p, he, hb'⟩ := arr_in hq.1 hs hk e'
+      refine ⟨s, rfl, ?_⟩
+      have := (h hb').rtn (entry_fresh hq.1)
+      rw [← he, ← e] at this
+      exact this.exact hb hi hq hr (hV _)
+    | _ => first | cases hc | cases e'
+  · cases hv
+
+theorem loads_words {V : (Nat → BitVec 64) → Val} (hV : ∀ A, Plain ty (V A))
+    (hp : paramsOf (bodyOf b f) = [.ref .shared (.array U64' w)])
+    (hb : Trusted.MirSemantics.getElem? (P b).bodies f = some (bodyOf b f))
+    (hi : Enters (prog b f) (bodyOf b f))
+    (hr : Trusted.MirSemantics.getElem? (bodyOf b f).locals 0 = some ty)
+    (h : ∀ {m c al n A o}, Cell m c al (wv n A) → wordAlign ≤ al → o % 8 = 0 → o + 8 * w ≤ 8 * n →
+      n < 268435456 →
+      Ret (P b) f [.ptr ⟨some c, .ofNat o, .isize⟩] m (V fun i => A (o / 8 + i))) :
+    LoadsWords (P b) f (bodyOf b f) w V := by
+  intro q c al n j A hq ha
+  obtain ⟨hc, hv⟩ := valid_at hp hq
+  obtain ⟨e, hc⟩ := one_arg hc
+  rw [e] at hv
+  unfold refsValidInMemList at hv; rw [Bool.and_eq_true] at hv
+  obtain ⟨h1, h2, h3⟩ := words_in hq.1 ha hv.1
+  have := (h (m := entryMemoryWithCaller q.callerMem) ha.mem h1 (Nat.mul_mod_right 8 j) h3 h2).rtn
+    (entry_fresh hq.1)
+  rw [Nat.mul_div_cancel_left j (by decide), ← ha.arg, ← e] at this
+  exact this.exact hb hi hq hr (hV _)
+
+theorem stores_words {V : (Nat → BitVec 64) → Val}
+    (hV : ∀ {v}, checkValV2 v ty = true → ∃ B, v = V B)
+    (hp : paramsOf (bodyOf b f) = [.ref .mut (.array U64' w), ty])
+    (hb : Trusted.MirSemantics.getElem? (P b).bodies f = some (bodyOf b f))
+    (hi : Enters (prog b f) (bodyOf b f))
+    (hr : Trusted.MirSemantics.getElem? (bodyOf b f).locals 0 = some .unit)
+    (h : ∀ {m c al n A o B}, Fresh m → Cell m c al (wv n A) → wordAlign ≤ al → o % 8 = 0 →
+      o + 8 * w ≤ 8 * n → n < 268435456 →
+      Wr (P b) f [.ptr ⟨some c, .ofNat o, .isize⟩, V B] m .unit [c] fun m' => Cell m' c al
+        (wv n fun i => if o / 8 ≤ i ∧ i < o / 8 + w then B (i - o / 8) else A i)) :
+    StoresWords (P b) f (bodyOf b f) w V := by
+  intro q c al n j A hq ha
+  obtain ⟨hc, hv⟩ := valid_at hp hq
+  obtain ⟨e, _, hc⟩ := two_args hc
+  rw [e] at hv
+  unfold refsValidInMemList at hv; rw [Bool.and_eq_true] at hv
+  obtain ⟨h1, h2, h3⟩ := words_in hq.1 ha hv.1
+  obtain ⟨B, hB⟩ := hV hc
+  refine ⟨B, hB, ?_⟩
+  have := h (m := entryMemoryWithCaller q.callerMem) (B := B) (entry_fresh hq.1) ha.mem h1
+    (Nat.mul_mod_right 8 j) h3 h2
+  rw [Nat.mul_div_cancel_left j (by decide), ← ha.arg, ← hB, ← e] at this
+  exact this.bytes ha.mem hb hi hq hr
+
+theorem stores_bytes {V : (Nat → BitVec 64) → Val}
+    (hV : ∀ {v}, checkValV2 v ty = true → ∃ B, v = V B)
+    (hp : paramsOf (bodyOf b f) = [.ref .mut (.array B8 (8 * w)), ty])
+    (hb : Trusted.MirSemantics.getElem? (P b).bodies f = some (bodyOf b f))
+    (hi : Enters (prog b f) (bodyOf b f))
+    (hr : Trusted.MirSemantics.getElem? (bodyOf b f).locals 0 = some .unit)
+    (h : ∀ {m c al o B r l}, Fresh m → Cell m c al l → initBytes? l = some r →
+      o + 8 * w ≤ l.length → l.length < 2147483648 →
+      Wr (P b) f [.ptr ⟨some c, .ofNat o, .isize⟩, V B] m .unit [c] fun m' =>
+        Cell m' c al (l.take o ++ wv w B ++ l.drop (o + 8 * w))) :
+    StoresBytes (P b) f (bodyOf b f) w V := by
+  intro q c al o l hq ha
+  obtain ⟨e, _, hc⟩ := two_args (valid_at hp hq).1
+  obtain ⟨B, hB⟩ := hV hc
+  obtain ⟨r, hr'⟩ := Option.isSome_iff_exists.mp ha.init
+  refine ⟨B, hB, ?_⟩
+  have := h (m := entryMemoryWithCaller q.callerMem) (B := B) (entry_fresh hq.1) ha.mem hr'
+    ha.fits (size_at hq.1 ha.mem)
+  rw [← ha.arg, ← hB, ← e] at this
+  exact this.bytes ha.mem hb hi hq hr
+end
+
+/-- An allocation of twelve words, with no more alignment than a word has, and
+one of 81 bytes. -/
+noncomputable def moveMemory : CallerMemory :=
+  ⟨[⟨1, wordAlign, .mut, wv 12 fun i => .ofNat 64 i, true⟩,
+    ⟨2, 0, .mut, List.replicate 81 (.init 5 none), true⟩]⟩
+
+/-- A reference to the words from word 3 on. -/
+noncomputable def wordsQuery (rest : List Val) : Query :=
+  ⟨.ptr ⟨some 1, .ofNat 24, .isize⟩ :: rest, moveMemory⟩
+
+/-- A reference to the bytes from byte 17 on. -/
+noncomputable def bytesQuery (rest : List Val) : Query :=
+  ⟨.ptr ⟨some 2, .ofNat 17, .isize⟩ :: rest, moveMemory⟩
+
+end Xxh

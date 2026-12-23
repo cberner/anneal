@@ -1002,7 +1002,7 @@ noncomputable def byteOrderAdmittedV2 (target : CaptureTarget) : Bool :=
 
 /-- A body may use only the machine that `Program.target` names. An `aarch64`
 CPU has no `x86` feature that the build could enable or that a body could
-require on entry, detect, or execute, and an `x86_64` CPU has no NEON. The
+require on entry, detect, or execute, and an `x86` CPU has no NEON. The
 hard-float `aarch64` targets enable NEON for the whole program, so NEON calls
 there need no further requirement. The same holds for `aarch64_be`. The
 soft-float `aarch64` target excludes NEON, and a `riscv64` CPU has neither `x86`
@@ -1039,6 +1039,7 @@ noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   | .thumbv6mNoneEabi => machineAdmittedV2 false false p body
   | .wasm32UnknownUnknown => machineAdmittedV2 false false p body
   | .msp430NoneElf => machineAdmittedV2 false false p body
+  | .i686UnknownLinuxGnu => machineAdmittedV2 true false p body
 
 /-- Whether `tp` has the pointer width and the alignments of the target that
 `p` names. `ProgramVerifiedV2` and the envelopes of `Trusted.Framework` speak

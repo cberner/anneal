@@ -21,7 +21,8 @@
 //!   functions of the whole crate on every valid query. `HASH_PROOFS`,
 //!   `NEON_PROOFS` and `GENERIC_PROOFS` list the ones that state results for
 //!   each target. For x86_64 it also captures the three builds of `--no-std`
-//!   and proves their results.
+//!   and proves their results. For aarch64 it does the same for the build
+//!   without the std feature.
 //! - `--scalar` selects the 32 functions that use no vector registers and
 //!   checks the modules of `SCALAR_PROOFS`, from the same directory.
 //! - `--no-std` and one of `baseline`, `avx2` and `avx512f` captures the crate
@@ -59,10 +60,10 @@
 //! others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
-//! `--no-std` and the second one of `--hash` for riscv64 lack the std feature.
-//! Every capture has one module so body indices remain stable. Check the entire
-//! generated Lean file before running any proofs. No external build scripts,
-//! prebuilt proofs or object files from xxh3 are used.
+//! `--no-std` and the second one of `--hash` for riscv64 and aarch64 lack the
+//! std feature. Every capture has one module so body indices remain stable.
+//! Check the entire generated Lean file before running any proofs. No external
+//! build scripts, prebuilt proofs or object files from xxh3 are used.
 
 use std::{
     collections::HashSet,
@@ -143,8 +144,13 @@ const HASH_PROOFS: &[&str] = &[
 ];
 
 /// Those for aarch64.
-const NEON_PROOFS: &[&str] =
-    &["Result.NeonWindows", "Result.Neon", "Result.NeonPublic", "Result.NeonDispatch"];
+const NEON_PROOFS: &[&str] = &[
+    "Result.NeonWindows",
+    "Result.Neon",
+    "Result.NeonPublic",
+    "Result.NeonDispatch",
+    "Result.NeonNoStd",
+];
 
 /// Those for a target without vector code in the crate.
 const GENERIC_PROOFS: &[&str] = &["Result.GenericPublic", "Result.GenericDispatch"];
@@ -221,6 +227,9 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         }
         (Mode::Hash, Build::Std, AARCH64) => {
             "c7ae609d1455f9d8c80f286f1cf1528f157baadf5910ebc238a6193631f1665d"
+        }
+        (Mode::Hash, Build::Baseline, AARCH64) => {
+            "c2db6df5d98fcebe2d2c248f0bf2d2d0d0e7fe259dc071637a52695f3ec5fb61"
         }
         (Mode::Word, _, X86_64_MUSL) => {
             "6706251df8df5ad30fd4df466a772fba536d21254b1a3808bdeb80935bce185c"
@@ -593,6 +602,8 @@ fn main() {
         Mode::NoStd(build) => vec![build],
         Mode::Hash if detects_x86_features(target) => [&[Build::Std][..], &Build::NO_STD].concat(),
         Mode::Hash if target == RISCV64 => vec![Build::Std, Build::Baseline],
+        // The target enables NEON, so its one build without std selects it too.
+        Mode::Hash if target == AARCH64 => vec![Build::Std, Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {

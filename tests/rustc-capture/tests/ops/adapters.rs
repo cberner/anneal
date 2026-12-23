@@ -158,7 +158,7 @@ fn adapters_run_the_methods_of_the_library() {
         ),
         (
             "extend",
-            "pub fn f(v: &mut Vec<u8>, w: &[u8]) { v.extend(w.iter().rev().cloned()); v.extend(w); }",
+            "pub fn f(v: &mut Vec<u8>, w: &[u8]) { v.extend(w.iter().rev().cloned()); v.extend(w.iter()); }",
             vec![next(1), ("sliceNextBack", 1), ("sizeHint", 2)],
         ),
         (

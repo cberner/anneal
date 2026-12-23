@@ -400,7 +400,23 @@ fn every_core_call_op_round_trips() {
         let wire = json!({ "kind": "iterator", "op": { "kind": op } });
         assert!(seen.insert(rt::<CoreCallOp>(wire)), "{op} parses like another operation");
     }
-    assert_eq!(seen.len(), 239);
+    // Operations that share one kind, by the operation that they carry.
+    let families = [
+        ("structural", "clone", json!({ "ty": ty })),
+        ("vec", "is_empty clear truncate pop insert remove swap_remove extend_vec", json!({})),
+        ("vec", "index_range", json!({ "mutability": "mut" })),
+        ("vec", "from_elem from_slice", json!({ "elem": ty })),
+        ("vec", "mem_take", json!({ "ty": ty })),
+    ];
+    for (family, kinds, fields) in families {
+        for kind in kinds.split_whitespace() {
+            let mut op = fields.clone();
+            op["kind"] = json!(kind);
+            let wire = json!({ "kind": family, "op": op });
+            assert!(seen.insert(rt::<CoreCallOp>(wire)), "{family}::{kind} is not distinct");
+        }
+    }
+    assert_eq!(seen.len(), 252);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

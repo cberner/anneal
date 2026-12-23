@@ -127,6 +127,14 @@ inductive AssertKind where
   | nullPtrDeref
   | unsupported
 
+/-! ## Families of `CoreCallOp`
+
+Lean rejects an inductive type if a constructor that has fields comes after the
+first 244 (`Lean.maxCtorTag`), and `CoreCallOp` is close to that size. New
+operations therefore go into a family, which takes one constructor of
+`CoreCallOp`. In this section, every `library/` citation is `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`. -/
+
 /-- Operations on the iterators whose state is private to their contracts, other
 than those that `CoreCallOp` lists (`Trusted.MirSemantics.execIteratorOp`):
 - `.sizeHint` is `Iterator::size_hint` of any of them.
@@ -150,6 +158,52 @@ inductive IteratorOp where
   | vecDrain
   | drainNext
   | drainDrop
+
+/-- Trait methods whose impl for `ty` is structural: it handles a value part by
+part and calls no hand-written impl of the captured crate. Capture checks this
+through every part before it emits one of these
+(`Trusted.MirSemantics.StructuralContracts`).
+- `.clone ty` is `<ty as Clone>::clone`. -/
+inductive StructuralOp where
+  | clone (ty : MirTy)
+
+/-- The types that a `StructuralOp` names. -/
+noncomputable def StructuralOp.types : StructuralOp → List MirTy
+  | .clone ty => [ty]
+
+/-- Operations that clone, move, or drop the elements of a `Vec`
+(`Trusted.MirSemantics.VecContracts`).
+- `.isEmpty`, `.clear`, `.truncate`, `.pop`, `.insert`, `.remove`, and
+  `.swapRemove` are the methods of the same names of `Vec<T>`
+  (`library/alloc/src/vec/mod.rs`). `T` is read from the receiver argument.
+- `.extendVec` is `<Vec<T> as Extend<&T>>::extend::<&Vec<T>>`.
+- `.indexRange mutability` indexes a `Vec<T>` by a range, whose kind is read
+  from the index argument.
+- `.fromElem elem` is `alloc::vec::from_elem::<elem>`, which `vec![x; n]`
+  expands to.
+- `.fromSlice elem` is `<[elem]>::to_vec`, and also
+  `<Vec<elem> as From<&[elem]>>::from`, which calls it.
+- `.memTake ty` is `core::mem::take::<ty>`
+  (`library/core/src/mem/mod.rs:849-851`). -/
+inductive VecOp where
+  | isEmpty
+  | clear
+  | truncate
+  | pop
+  | insert
+  | remove
+  | swapRemove
+  | extendVec
+  | indexRange (mutability : Mutability)
+  | fromElem (elem : MirTy)
+  | fromSlice (elem : MirTy)
+  | memTake (ty : MirTy)
+
+/-- The types that a `VecOp` names. -/
+noncomputable def VecOp.types : VecOp → List MirTy
+  | .fromElem ty | .fromSlice ty | .memTake ty => [ty]
+  | .isEmpty | .clear | .truncate | .pop | .insert | .remove | .swapRemove
+  | .extendVec | .indexRange _ => []
 
 /-- Closed set of modeled `core` library calls in Profile v2
 (`TerminatorKind.coreCall`). Capture (`core_call_op` for returning calls and
@@ -492,6 +546,8 @@ Every other external `Call` remains `.unsupported`.
 
   > "pub const fn panic(expr: &'static str) -> !"
   > "pub const fn panic_nounwind(expr: &'static str) -> !"
+- A constructor with a parameter `op`, such as `.vec op`, stands for the
+  operations of a family: the inductive type of `op`, which see.
 - `.unsafeCellNew`, `.unsafeCellGet`, `.unsafeCellRawGet`, `.unsafeCellGetMut`,
   and `.unsafeCellIntoInner` model `core::cell::UnsafeCell::<T>::{new, get,
   raw_get, get_mut, into_inner}` (`library/core/src/cell.rs`, same pin) under
@@ -673,6 +729,8 @@ inductive CoreCallOp where
   | vecDeref
   | vecDerefMut
   | vecReserve
+  | vec (op : VecOp)
+  | structural (op : StructuralOp)
   | boxFromVec
   | boxDeref
   | boxDerefMut

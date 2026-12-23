@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+#
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Runs `ci/checks.toml` check commands in forks, which cannot run the
+# `anneal-ci` engine. Each subcommand is one step of a `fork-ci.yml` job:
+#
+#   fork_container.sh image <env>...
+#     Build `ci/docker/<env>.Dockerfile` as the local image `<env>:fork`.
+#
+#   fork_container.sh blobs [zerocopy]
+#     Vendor the locked crates with the `anneal-verify:fork` image and, when
+#     asked, fetch the pinned zerocopy tree. After the image build, only this
+#     step uses the network.
+#
+#   fork_container.sh run <env> [option]... -- <command>...
+#     Run a check command in `<env>:fork` with the mounts and isolation flags
+#     of the engine's OCI backend
+#     (`ci/engine/crates/sandbox/src/backends.rs`). `run_check` explains where
+#     the container differs from that backend. Options:
+#       --nested-sandbox    Let the command create sandboxes of its own, such
+#                           as `bwrap`, in new user namespaces.
+#       --mask-lean         Hide `lean` and `lake` and drop their directories
+#                           from `PATH`, as the engine does for a sub-sandbox
+#                           with `disable_lean_elab = true`.
+#       --zerocopy          Mount the zerocopy tree that `blobs` fetched.
+#       --env NAME=VALUE    Set one more environment variable.
+
+set -euo pipefail
+# Let a failing command substitution stop the script.
+shopt -s inherit_errexit
+
+die() {
+  echo "fork_container.sh: $*" >&2
+  exit 2
+}
+
+: "${GITHUB_WORKSPACE:?}"
+: "${RUNNER_TEMP:?}"
+
+VENDOR_DIR="${RUNNER_TEMP}/vendor"
+ZEROCOPY_DIR="${RUNNER_TEMP}/zerocopy"
+
+require_env_name() {
+  if [[ ! "$1" =~ ^anneal-[a-z0-9-]+$ ]]; then
+    die "invalid environment name: $1"
+  fi
+}
+
+build_images() {
+  if [ "$#" -eq 0 ]; then
+    die "image: expected at least one environment name"
+  fi
+  local env_name
+  for env_name in "$@"; do
+    require_env_name "${env_name}"
+    docker build \
+      --file "${GITHUB_WORKSPACE}/ci/docker/${env_name}.Dockerfile" \
+      --tag "${env_name}:fork" \
+      "${GITHUB_WORKSPACE}"
+    docker image ls "${env_name}:fork"
+  done
+}
+
+vendor_crates() {
+  local blob_dir="${RUNNER_TEMP}/blob"
+  mkdir -p "${blob_dir}" "${VENDOR_DIR}"
+  # The script strips Cargo configuration and credentials from the tree it
+  # packs.
+  docker run --rm \
+    -v "${GITHUB_WORKSPACE}:/work:ro" \
+    -v "${blob_dir}:/out:rw" \
+    -w /work \
+    anneal-verify:fork \
+    python3 -I -B /work/ci/docker/vendor_crates_blob.py \
+      --output /out/vendor-crates.tar.zst
+  tar --zstd -xf "${blob_dir}/vendor-crates.tar.zst" -C "${VENDOR_DIR}"
+  # The container wrote the archive as root.
+  sudo rm -rf "${blob_dir}"
+  du -sh "${VENDOR_DIR}"
+}
+
+# Fetches the whole tree at the pinned commit, as the engine does for its
+# `zerocopy` data blob.
+fetch_zerocopy() {
+  local pin="${GITHUB_WORKSPACE}/ci/pins/zerocopy-dogfood.json"
+  local repository revision
+  repository="$(jq -er .repository "${pin}")"
+  revision="$(jq -er .revision "${pin}")"
+  if [[ ! "${repository}" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$ ]]; then
+    die "invalid zerocopy repository in ${pin}"
+  fi
+  if [[ ! "${revision}" =~ ^[0-9a-f]{40}$ ]]; then
+    die "invalid zerocopy revision in ${pin}"
+  fi
+  local git_dir="${RUNNER_TEMP}/zerocopy.git"
+  git init --quiet --bare "${git_dir}"
+  git -C "${git_dir}" fetch --quiet --depth 1 \
+    "https://github.com/${repository}.git" "${revision}"
+  mkdir -p "${ZEROCOPY_DIR}"
+  git -C "${git_dir}" archive --format=tar "${revision}" \
+    | tar -x -C "${ZEROCOPY_DIR}"
+  rm -rf "${git_dir}"
+  du -sh "${ZEROCOPY_DIR}"
+}
+
+fetch_blobs() {
+  local want_zerocopy=0
+  local blob
+  for blob in "$@"; do
+    case "${blob}" in
+      zerocopy) want_zerocopy=1 ;;
+      *) die "blobs: unknown data blob: ${blob}" ;;
+    esac
+  done
+  vendor_crates
+  if [ "${want_zerocopy}" -eq 1 ]; then
+    fetch_zerocopy
+  fi
+}
+
+# Prints the image's `PATH` without the directories whose names mention Lean
+# or elan.
+path_without_lean() {
+  local image_env image_path dir
+  local -a dirs kept=()
+  image_env="$(docker image inspect \
+    --format '{{range .Config.Env}}{{println .}}{{end}}' "$1")"
+  image_path="$(sed -n 's/^PATH=//p' <<< "${image_env}")"
+  if [ -z "${image_path}" ]; then
+    die "run: image $1 sets no PATH"
+  fi
+  IFS=: read -r -a dirs <<< "${image_path}"
+  for dir in "${dirs[@]}"; do
+    case "${dir,,}" in
+      *lean* | *elan*) ;;
+      *) kept+=("${dir}") ;;
+    esac
+  done
+  local IFS=:
+  echo "${kept[*]}"
+}
+
+run_check() {
+  if [ "$#" -eq 0 ]; then
+    die "run: expected an environment name"
+  fi
+  local env_name="$1"
+  shift
+  require_env_name "${env_name}"
+
+  local nested_sandbox=0 mask_lean=0
+  local -a opts=()
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --nested-sandbox)
+        nested_sandbox=1
+        shift
+        ;;
+      --mask-lean)
+        opts+=(
+          -v /dev/null:/opt/anneal-lean/bin/lean:ro
+          -v /dev/null:/opt/anneal-lean/bin/lake:ro
+        )
+        mask_lean=1
+        shift
+        ;;
+      --zerocopy)
+        if [ ! -d "${ZEROCOPY_DIR}/zerocopy" ]; then
+          die "run: no zerocopy tree; run \`blobs zerocopy\` first"
+        fi
+        opts+=(
+          -v "${ZEROCOPY_DIR}:/opt/zerocopy-dogfood:ro"
+          -e ANNEAL_ZEROCOPY_ROOT=/opt/zerocopy-dogfood/zerocopy
+        )
+        shift
+        ;;
+      --env)
+        if [ "$#" -lt 2 ]; then
+          die "run: --env needs NAME=VALUE"
+        fi
+        opts+=(-e "$2")
+        shift 2
+        ;;
+      --)
+        shift
+        break
+        ;;
+      *)
+        die "run: unknown option: $1"
+        ;;
+    esac
+  done
+  if [ "$#" -eq 0 ]; then
+    die "run: expected a command after \`--\`"
+  fi
+  if [ ! -d "${VENDOR_DIR}" ]; then
+    die "run: no vendored crates; run \`blobs\` first"
+  fi
+  if [ "${mask_lean}" -eq 1 ]; then
+    local lean_free_path
+    lean_free_path="$(path_without_lean "${env_name}:fork")"
+    opts+=(-e "PATH=${lean_free_path}")
+  fi
+
+  # A check that contains Lean, a target crate or another child in a sandbox
+  # of its own needs an unprivileged user namespace, `mount` and a fresh
+  # `/proc`. The runner's AppArmor policy and Docker's default seccomp
+  # profile, AppArmor profile and `/proc` masks each deny one of these, so
+  # lift them only for such a check. The engine's `bwrap` backend runs checks
+  # without them too.
+  if [ "${nested_sandbox}" -eq 1 ]; then
+    local userns_knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+    if [ -e "${userns_knob}" ]; then
+      sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+    fi
+    opts+=(
+      --security-opt=seccomp=unconfined
+      --security-opt=apparmor=unconfined
+      --security-opt=systempaths=unconfined
+    )
+  fi
+
+  # `/tmp` is a runner directory, not the backend's `tmpfs`: builds and tests
+  # run programs from it, and a `tmpfs` would take its space from the
+  # runner's memory.
+  mkdir -p "${RUNNER_TEMP}/scratch/home" "${RUNNER_TEMP}/tmp"
+  # Without capabilities, root in the container cannot write to the runner's
+  # scratch directory, so run as the runner's user.
+  local runner_uid runner_gid
+  runner_uid="$(id -u)"
+  runner_gid="$(id -g)"
+  # The image's `ENV` supplies `PATH` and the nightly toolchain paths, as it
+  # does under the engine's `bwrap` backend, which CI uses in `google/anneal`.
+  # `--init` reaps orphaned processes, as `bwrap` does in its PID namespace;
+  # some tests check that a killed grandchild is gone.
+  docker run --rm \
+    --init \
+    --user "${runner_uid}:${runner_gid}" \
+    --network=none \
+    --read-only \
+    --cap-drop=ALL \
+    --security-opt=no-new-privileges:true \
+    -v "${GITHUB_WORKSPACE}:/work:ro" \
+    -v "${RUNNER_TEMP}/scratch:/scratch:rw" \
+    -v "${RUNNER_TEMP}/tmp:/tmp:rw" \
+    -v "${VENDOR_DIR}:/opt/anneal-cargo-vendor:ro" \
+    -w /work \
+    -e HOME=/scratch/home \
+    -e TMPDIR=/tmp \
+    "${opts[@]}" \
+    "${env_name}:fork" \
+    "$@"
+}
+
+if [ "$#" -eq 0 ]; then
+  die "expected a subcommand: image, blobs or run"
+fi
+subcommand="$1"
+shift
+case "${subcommand}" in
+  image) build_images "$@" ;;
+  blobs) fetch_blobs "$@" ;;
+  run) run_check "$@" ;;
+  *) die "unknown subcommand: ${subcommand}" ;;
+esac

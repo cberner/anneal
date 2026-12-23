@@ -1,0 +1,286 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Runs the `audit-pass1`, `audit-pass2`, `lint-and-tools` and `ws-test` checks
+# from `ci/checks.toml` in forks, where `ci-pr.yml` and `ci-trusted.yml` are
+# skipped because the `anneal-ci` engine release, GHCR registry and signing
+# identity exist only in `google/anneal`.
+#
+# Each job builds its image from the check's Dockerfile, vendors the locked
+# crates, and runs the check's command through `ci/scripts/fork_container.sh`,
+# which explains how its container compares with the engine's sandbox. The
+# `ws-bundle` jobs stand in for the engine's `build-workspace` stage and hand
+# their outputs to `ws-test` as artifacts kept for one day. Nothing is cached,
+# signed or published, so a pass here is not an `anneal-ci` receipt.
+
+name: Fork CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    # This fork's trunk; `main` mirrors upstream.
+    branches: [my_fork]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Let each trunk commit's run finish, so a failure names its commit.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  audit:
+    name: ${{ matrix.name }}
+    if: github.repository != 'google/anneal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: audit-pass1 (1/4)
+            pass: '1'
+            shard: 1/4
+          - name: audit-pass1 (2/4)
+            pass: '1'
+            shard: 2/4
+          - name: audit-pass1 (3/4)
+            pass: '1'
+            shard: 3/4
+          - name: audit-pass1 (4/4)
+            pass: '1'
+            shard: 4/4
+          - name: audit-pass2
+            pass: '2'
+            shard: ''
+    # Strip workflow runtime credentials so `ci/` scripts cannot touch caches
+    # or artifacts.
+    env:
+      ACTIONS_CACHE_URL: ''
+      ACTIONS_RESULTS_URL: ''
+      ACTIONS_RUNTIME_TOKEN: ''
+      ACTIONS_RUNTIME_URL: ''
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build anneal-verify image
+        run: ci/scripts/fork_container.sh image anneal-verify
+
+      - name: Vendor locked crates
+        run: ci/scripts/fork_container.sh blobs
+
+      - name: Run audit
+        env:
+          AUDIT_PASS: ${{ matrix.pass }}
+          AUDIT_SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          opts=()
+          if [ -n "${AUDIT_SHARD}" ]; then
+            opts+=(--env "ANNEAL_CI_SHARD=${AUDIT_SHARD}")
+          fi
+          # Pass 2 requires `anneal-audit` to contain Lean in its own `bwrap`
+          # sandbox.
+          if [ "${AUDIT_PASS}" = 2 ]; then
+            opts+=(--nested-sandbox)
+          fi
+          ci/scripts/fork_container.sh run anneal-verify \
+            --env ANNEAL_RUST_STABLE_BIN=/opt/anneal-rust-stable/bin \
+            --env RUSTUP_HOME=/opt/anneal-rust-stable-rustup \
+            "${opts[@]}" \
+            -- python3 -I -B /work/ci/checks/audit.py --pass "${AUDIT_PASS}"
+
+  lint-and-tools:
+    name: lint-and-tools
+    if: github.repository != 'google/anneal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    # Strip workflow runtime credentials so `ci/` scripts cannot touch caches
+    # or artifacts.
+    env:
+      ACTIONS_CACHE_URL: ''
+      ACTIONS_RESULTS_URL: ''
+      ACTIONS_RUNTIME_TOKEN: ''
+      ACTIONS_RUNTIME_URL: ''
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build anneal-base and anneal-verify images
+        # The check runs in `anneal-base`; `anneal-verify` vendors the crates.
+        run: ci/scripts/fork_container.sh image anneal-base anneal-verify
+
+      - name: Vendor locked crates and fetch zerocopy
+        run: ci/scripts/fork_container.sh blobs zerocopy
+
+      - name: Run lint-and-tools
+        run: |
+          set -euo pipefail
+          # The Python suites test the Miri oracle, which confines its
+          # children in user namespaces of their own.
+          ci/scripts/fork_container.sh run anneal-base \
+            --nested-sandbox --zerocopy \
+            -- python3 -I -B /work/ci/checks/lint_and_tools.py --jobs 16
+
+  ws-bundle:
+    name: ws-bundle (${{ matrix.name }})
+    if: github.repository != 'google/anneal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: rustc-capture
+            sub-sandbox: anneal-rustc-capture-v1
+            mask-lean: false
+          - name: nextest-archive
+            sub-sandbox: anneal-ws-nextest-archive-v1
+            # `disable_lean_elab = true` in `ci/checks.toml`.
+            mask-lean: true
+          - name: bundled-oleans
+            sub-sandbox: anneal-bundled-oleans-v1
+            mask-lean: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build anneal-verify image
+        # This job uploads an artifact, so strip the workflow runtime
+        # credentials from each step that runs `ci/` scripts instead of from
+        # the whole job.
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        run: ci/scripts/fork_container.sh image anneal-verify
+
+      - name: Vendor locked crates
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        run: ci/scripts/fork_container.sh blobs
+
+      - name: Build sub-sandbox
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          SUB_SANDBOX: ${{ matrix.sub-sandbox }}
+          MASK_LEAN: ${{ matrix.mask-lean }}
+        run: |
+          set -euo pipefail
+          opts=()
+          if [ "${MASK_LEAN}" = true ]; then
+            opts+=(--mask-lean)
+          fi
+          ci/scripts/fork_container.sh run anneal-verify "${opts[@]}" \
+            -- python3 -I -B /work/ci/checks/ws_build.py \
+              --sub-sandbox "${SUB_SANDBOX}"
+          # An artifact upload drops file modes, so pack the outputs.
+          tar -cf "${RUNNER_TEMP}/${SUB_SANDBOX}.tar" \
+            -C "${RUNNER_TEMP}/scratch/out" "${SUB_SANDBOX}"
+          ls -l "${RUNNER_TEMP}/${SUB_SANDBOX}.tar"
+
+      - name: Upload sub-sandbox outputs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ws-bundle-${{ matrix.sub-sandbox }}
+          path: ${{ runner.temp }}/${{ matrix.sub-sandbox }}.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  ws-test:
+    name: ws-test (${{ matrix.shard }})
+    needs: ws-bundle
+    if: github.repository != 'google/anneal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/8, 2/8, 3/8, 4/8, 5/8, 6/8, 7/8, 8/8]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build anneal-verify image
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        run: ci/scripts/fork_container.sh image anneal-verify
+
+      - name: Vendor locked crates and fetch zerocopy
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        run: ci/scripts/fork_container.sh blobs zerocopy
+
+      - name: Download workspace bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ws-bundle-*
+          path: ${{ runner.temp }}/ws-bundle-artifacts
+          merge-multiple: true
+
+      - name: Run ws-test shard
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          bundle_dir="${RUNNER_TEMP}/scratch/ws-bundle"
+          mkdir -p "${bundle_dir}"
+          for sub_sandbox in \
+            anneal-rustc-capture-v1 \
+            anneal-ws-nextest-archive-v1 \
+            anneal-bundled-oleans-v1; do
+            tar -xf "${RUNNER_TEMP}/ws-bundle-artifacts/${sub_sandbox}.tar" \
+              -C "${bundle_dir}"
+          done
+          rm -rf "${RUNNER_TEMP}/ws-bundle-artifacts"
+          # The tests run `cargo anneal`, which contains Lean and target
+          # crates in its own `bwrap` sandbox.
+          ci/scripts/fork_container.sh run anneal-verify \
+            --nested-sandbox --zerocopy \
+            --env "ANNEAL_CI_SHARD=${SHARD}" \
+            -- python3 -I -B /work/ci/checks/ws_test.py

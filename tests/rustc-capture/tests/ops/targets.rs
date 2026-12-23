@@ -27,6 +27,7 @@ const S390X: &str = "s390x-unknown-linux-gnu";
 const POWERPC: &str = "powerpc-unknown-linux-gnu";
 const THUMBV6M: &str = "thumbv6m-none-eabi";
 const WASM32: &str = "wasm32-unknown-unknown";
+const MSP430: &str = "msp430-none-elf";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
 const OTHER_X86_64: &[(&str, &str, &str)] = &[
@@ -427,10 +428,10 @@ fn fieldless_enums_are_captured_with_the_alignment_of_the_target() {
     }
 }
 
-/// The profiles that model 64-bit pointers only refuse the 32-bit targets.
+/// The profiles that model 64-bit pointers only refuse the narrower targets.
 #[test]
 fn narrow_targets_have_no_tree_borrows_or_concurrent_capture() {
-    for target in [ARMV7, THUMBV6M, WASM32] {
+    for target in [ARMV7, THUMBV6M, WASM32, MSP430] {
         for flag in ["--experimental-tree-borrows", "--concurrent"] {
             let (fixture, output) = capture_for(target, "pub fn selected() {}", &[flag]);
             assert_refused(flag, &fixture, &output, &format!("{flag} does not support {target}"));
@@ -511,6 +512,65 @@ fn wasm32_captures_its_own_alignment_of_u128() {
         );
         compile_captured_lean_if_trusted_sources_present(&wasm.output.join("Captured.lean"));
     }
+}
+
+/// The pinned toolchain has no library for msp430, not even `core`. Capture
+/// admits the target and says what is missing. The header of the replay runner
+/// `tests/itree_diff/examples/xxh3.rs` tells how to build `core`.
+#[test]
+fn msp430_needs_a_core_that_the_toolchain_does_not_have() {
+    let (fixture, output) =
+        capture_for(MSP430, "#![no_std] pub fn selected() {}", &["--panic", "abort"]);
+    let missing = "no standard library for target msp430-none-elf";
+    assert_refused(MSP430, &fixture, &output, missing);
+}
+
+/// With 16-bit pointers, a reference to a slice has 4 bytes. msp430 aligns no
+/// scalar type to more than 2 bytes.
+#[test]
+fn msp430_captures_the_layouts_of_16_bit_pointers() {
+    let source = r#"#![no_std]
+        pub struct Mixed { pub small: u8, pub wide: u128, pub word: usize, pub long: u64 }
+        pub fn swap(x: &Mixed) -> Mixed {
+            Mixed { small: x.small, wide: x.long as u128, word: x.word, long: x.wide as u64 }
+        }
+        const WIDTHS: usize = 1000 * size_of::<&[u8]>() + usize::BITS as usize;
+        pub fn widths() -> usize { WIDTHS }
+        pub fn sum(a: &[u64], b: &[u64]) -> u64 {
+            let mut out = 0u64;
+            for (i, x) in a.iter().enumerate() { out ^= *x ^ i as u64; }
+            for (x, y) in a.iter().zip(b.iter()) { out ^= *x ^ *y; }
+            for (i, x) in a.chunks_exact(4).enumerate() { out ^= x[0] ^ i as u64; }
+            for i in (0..=3usize).rev() { out ^= i as u64; }
+            out
+        }
+        pub fn groups(d: &[[usize; 2]]) -> usize {
+            let (groups, rest) = d.as_chunks::<3>();
+            groups.len() ^ rest.len()
+        }
+    "#;
+    let fixture = captured_with_core(MSP430, source, &["--panic", "abort"]);
+    let lean = fixture.lean_source();
+    for part in [
+        "\nattribute [instance] Trusted.MirAst.msp430Layout\n",
+        "    pointerWidthBits := 16,\n",
+        "    target := Trusted.MirAst.CaptureTarget.msp430NoneElf\n  }",
+        // Size, alignment as a power of two, and field offsets.
+        " 28 1 [26, 0, 24, 16])",
+        // `Enumerate` and `Zip` of slices, `Enumerate` of `ChunksExact`, and
+        // the reversed `RangeInclusive`.
+        " 6 1 [0, 4])",
+        " 12 1 [0, 4])",
+        " 12 1 [0, 4, 6])",
+        " 6 1 [0, 2, 4])",
+        "Trusted.MirAst.CoreCallOp.sliceAsChunks ",
+        // The size of a wide pointer and the bits of a `usize`, as one number
+        // that occurs nowhere else.
+        "Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 4016)",
+    ] {
+        assert_eq!(lean.matches(part).count(), 1, "{part}: {lean}");
+    }
+    compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
 }
 
 #[test]

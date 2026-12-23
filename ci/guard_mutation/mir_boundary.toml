@@ -1122,3 +1122,25 @@ replacement = "  | .wasm32UnknownUnknown => machineAdmittedV2 false true p body"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_machine_plain"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_msp430_x86"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An msp430 program has no x86 feature and calls no x86 operation"
+anchor = "  | .msp430NoneElf => machineAdmittedV2 false false p body"
+replacement = "  | .msp430NoneElf => machineAdmittedV2 true false p body"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_plain"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_msp430_neon"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An msp430 program calls no NEON operation"
+anchor = "  | .msp430NoneElf => machineAdmittedV2 false false p body"
+replacement = "  | .msp430NoneElf => machineAdmittedV2 false true p body"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_plain"
+needs_wf_helper = false

@@ -1036,6 +1036,42 @@ sanity_module = "MemorySanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "mem_v2_wrap_addr_16_bit"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "wrapAddrV2 wraps at 2^16 on a target with 16-bit pointers"
+anchor = "  | { ptrWidth := .p16, .. } => UInt64.ofNat (Nat.mod n (Nat.pow 2 16))"
+replacement = "  | { ptrWidth := .p16, .. } => UInt64.ofNat n"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_wrap_addr_16_bit"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_no_synthetic_addrs_16_bit"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "No allocation has a synthetic address on a target with 16-bit pointers"
+anchor = "  | { ptrWidth := .p16, .. } => false"
+replacement = "  | { ptrWidth := .p16, .. } => true"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_no_synthetic_addrs_16_bit"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_dangling_addr_16_bit"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "With 16-bit pointers no pointer to a freed allocation has an address"
+anchor = "  | { ptrWidth := .p16, .. } => true"
+replacement = "  | { ptrWidth := .p16, .. } => false"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_dangling_addr_16_bit"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "mem_v2_ptr_wrapping_sub_modular"
 target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
 target_module = "Trusted/MirSemantics/Memory"

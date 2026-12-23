@@ -2404,11 +2404,11 @@ fn check_target_feature_request(compilation: &Compilation) -> Result<()> {
              and stdlib_crate",
         ));
     }
-    if !compilation.target.starts_with("x86_64-") {
+    if !crate::core::inspect::schema::is_x86_target(&compilation.target) {
         return Err(error(
             "unsupported",
             "request",
-            "compilation.target_feature requires an x86_64 target",
+            "compilation.target_feature requires an x86 target",
         ));
     }
     Ok(())
@@ -13953,6 +13953,9 @@ mod tests {
             }
 
             assert!(check_target_feature_request(&built.compilation).is_ok());
+            let mut i686 = built.compilation.clone();
+            i686.target = "i686-unknown-linux-gnu".to_owned();
+            assert!(check_target_feature_request(&i686).is_ok());
             let refused: [fn(&mut Compilation); 4] = [
                 |c| c.experimental_tree_borrows = true,
                 |c| c.concurrent = true,

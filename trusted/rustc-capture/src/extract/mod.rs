@@ -355,6 +355,27 @@ fn resolve_callee_ref(
     }
 }
 
+/// Refuse every foreign ABI on 32-bit x86. A function with one returns a float
+/// in an x87 register, which changes a signaling NaN, while the model keeps
+/// every bit:
+///
+/// > "Avoid returning floats in x87 registers on x86 as loading and storing
+/// > from x87 registers will quiet signalling NaNs."
+///
+/// `rustc` does that in `compute_rust_abi_info`, for the Rust ABI alone. The
+/// refusal does not look at the types, so it also covers functions that return
+/// no float.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/callconv/x86.rs#L203-L210
+fn check_foreign_abi(tcx: TyCtxt<'_>, abi: ExternAbi) -> Result<()> {
+    if abi != ExternAbi::Rust && tcx.sess.target.arch == rustc_target::spec::Arch::X86 {
+        return Err(format!(
+            "ABI {abi:?} is unsupported on 32-bit x86: it returns floats in x87 registers, which \
+             change signaling NaNs"
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn admitted_abi_kind<'tcx>(
     tcx: TyCtxt<'tcx>,
     signature: ty::FnSig<'tcx>,
@@ -367,6 +388,7 @@ pub(crate) fn admitted_abi_kind<'tcx>(
     } else if signature.c_variadic() {
         return Err("C-variadic functions are unsupported".into());
     }
+    check_foreign_abi(tcx, signature.abi())?;
     match signature.abi() {
         ExternAbi::Rust => Ok(ir::AbiKind::Rust),
         ExternAbi::C { unwind: false } => Ok(ir::AbiKind::C { unwind: false }),
@@ -397,6 +419,7 @@ pub(crate) fn admitted_fn_ptr_abi<'tcx>(
     if c_variadic {
         return Err("C-variadic function pointers are unsupported".into());
     }
+    check_foreign_abi(tcx, abi)?;
     match abi {
         ExternAbi::Rust => Ok(ir::AbiKind::Rust),
         ExternAbi::C { unwind: false } => Ok(ir::AbiKind::C { unwind: false }),

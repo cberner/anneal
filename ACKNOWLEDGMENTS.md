@@ -165,7 +165,8 @@ exhaustive.
   vector load and store helpers in two end-to-end verification fixtures.
 - Christopher Berner's [`raptorq`][raptorq] supplied the GF(256) multiplication
   with two `while` loops that an end-to-end regression test verifies from its
-  loop-header invariants.
+  loop-header invariants, and the table lookups without bounds checks that
+  another one proves to be in bounds.
 - The [`google/zerocopy`][zerocopy] contributors incubated Anneal and provide
   its primary first-customer verification targets and dogfood corpus.
 - The [Fuchsia] and [Starnix eBPF][starnix-ebpf] contributors' production Rust

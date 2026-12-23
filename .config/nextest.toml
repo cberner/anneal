@@ -70,8 +70,8 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = 'test(/target::unpinned_admission_tests::tool_admission_rejects_(missing_tampered_or_symlinked_comparator_binary|tampered_or_injected_lean_runtime_shared_lib|tampered_real_lean_sysroot_before_inspector_runs)|stage::process_tests::unpinned_bazel_runfiles_admission_and_fail_closed_symlink_guards_end_to_end/)'
 test-group = "sysroot-copy"
 
-# End-to-end bundled `Anneal.AiPcc` tests compile `AiPcc` plus capture
-# `zerocopy/src/` inside `cargo-anneal verify`.
+# End-to-end bundled `Anneal.AiPcc` tests capture `zerocopy/src/` inside
+# `cargo-anneal verify`. Without a prebuilt bundle, they also compile `AiPcc`.
 [[profile.default.overrides]]
 filter = 'binary(aipcc_e2e)'
 threads-required = 2

@@ -47,6 +47,7 @@ struct Tools {
     capture: PathBuf,
     lean: PathBuf,
     sysroot: PathBuf,
+    prebuilt_dir: Option<PathBuf>,
 }
 
 impl Tools {
@@ -95,7 +96,8 @@ impl Tools {
             sysroot.display()
         );
         let sysroot = fs::canonicalize(sysroot).expect("resolve test sysroot path");
-        Self { cli, capture, lean, sysroot }
+        let prebuilt_dir = anneal_testkit::default_prebuilt_dir_for_lean(&lean);
+        Self { cli, capture, lean, sysroot, prebuilt_dir }
     }
 
     fn verify_command(&self) -> Command {
@@ -109,6 +111,9 @@ impl Tools {
             .arg(&self.lean)
             .arg("--sysroot")
             .arg(&self.sysroot);
+        if let Some(pb) = &self.prebuilt_dir {
+            command.arg("--prebuilt-dir").arg(pb);
+        }
         command
     }
 }

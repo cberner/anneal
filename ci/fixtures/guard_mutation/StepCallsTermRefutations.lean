@@ -2759,6 +2759,21 @@ theorem refute_step_v2_ptr_cast_operand_guards :
       (.ptrCast .mut) [.copy ⟨1, []⟩] ⟨0, []⟩ = false :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `step_v2_core_call_x86_operands`: the masked x86 load and store refuse
+aliased move/dst locals, in-place moved indirect arguments, and indirect
+destinations, like the raw-pointer core calls. -/
+theorem refute_step_v2_x86_operand_guards :
+    let refused := fun op =>
+      coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨0, []⟩] ⟨0, []⟩ =
+          false ∧
+        coreCallOperandsAdmittedV2 [.immediate none, .indirect ⟨1, 0⟩] op
+          [.move ⟨1, []⟩] ⟨0, []⟩ = false ∧
+        coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩, .immediate none] op
+          [.copy ⟨1, []⟩] ⟨0, []⟩ = false
+    refused (.x86 .mm512MaskzLoaduEpi8) ∧
+      refused (.x86 .mm512MaskStoreuEpi8) :=
+  ⟨⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩⟩
+
 /-- Guard `step_v2_core_call_neon_operands`: the NEON load and store refuse
 aliased move/dst locals, in-place moved indirect arguments, and indirect
 destinations, like the raw-pointer core calls. -/

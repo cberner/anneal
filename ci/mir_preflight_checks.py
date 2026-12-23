@@ -207,6 +207,12 @@ _CORE_CALL_OWN_EXECUTORS: tuple[tuple[str, str, str, str | None], ...] = (
         "execBTreeSetOpOutcome",
         "BTreeSetOp",
     ),
+    (
+        "x86",
+        "trusted/lean/Trusted/MirSemantics/X86Ops.lean",
+        "execX86OpV2",
+        "X86Op",
+    ),
 )
 
 _LEAN_DECL_RE = re.compile(

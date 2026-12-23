@@ -2038,6 +2038,21 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_x86_layout"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Only the right shift has a version for __m128i"
+anchor = '''
+     | .x86SrliEpi64 _ _ => Nat.beq lanes 2 && Nat.beq align 4
+     | _ => false)'''
+replacement = '''
+     | _ => Nat.beq lanes 2 && Nat.beq align 4)'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_x86_layout"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_neon_result_type"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
@@ -2222,6 +2237,18 @@ replacement = '''
                 | some _, .shared, .simd (.int _ _) _ _ => true'''
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_neon_ld1_array_body"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_x86_tb_memory"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Tree Borrows does not treat masked x86 loads and stores as pure"
+anchor = "  | .x86 op => !x86OpAccessesMemory op"
+replacement = "  | .x86 _ => true"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_x86_tb_memory"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 

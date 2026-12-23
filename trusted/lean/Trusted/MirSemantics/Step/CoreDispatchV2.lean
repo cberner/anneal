@@ -28,6 +28,7 @@ public import Trusted.MirSemantics.StructuralContracts
 public import Trusted.MirSemantics.VecContracts
 public import Trusted.MirSemantics.SliceContracts
 public import Trusted.MirSemantics.CollectionContracts
+public import Trusted.MirSemantics.X86Ops
 
 @[expose] public section
 
@@ -721,15 +722,6 @@ noncomputable def execSimdLanewiseV2 (op : BinOp) (ty : MirTy)
         | .ok vs => .ok (.array vs)
   | _, _ => .error .unsupported
 
-/-- The x86 vector storage types use signed i64 lanes. Each lane stores
-the low 64 bits, even for logical shifts and unsigned products.
-rust-lang/rust `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
-`library/stdarch/crates/core_arch/src/x86/mod.rs:192,309`:
-> "pub struct __m256i(4 x i64);"
-> "pub struct __m512i(8 x i64);" -/
-noncomputable def x86Lane (n : Nat) : Val :=
-  .scalar ⟨.i64, true, BitVec.ofNat 128 (Nat.mod n (Nat.pow 2 64))⟩
-
 /-- Shuffle four dwords in each 128-bit block independently. The two
 adjacent i64 lanes form one little-endian block. For output dword `i`,
 the corresponding two bits of `imm` select its input within this block.
@@ -756,11 +748,13 @@ noncomputable def x86Shuffle (imm : Nat) :
 
 /-- Logical shifts operate on bits and zero counts of 64 or more.
 rust-lang/rust `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, under
-`library/stdarch/crates/core_arch/src/x86/`, `avx2.rs:2865-2874,3284-3293`
-and `avx512f.rs:20341-20350,20499-20508`:
+`library/stdarch/crates/core_arch/src/x86/`, `sse2.rs:830-838`,
+`avx2.rs:2865-2874,3284-3293`, and `avx512f.rs:20341-20350,20499-20508`:
 > "if IMM8 >= 64 {"
+> "_mm_setzero_si128()"
 > "_mm256_setzero_si256()"
 > "_mm512_setzero_si512()"
+> "transmute(simd_shr(a.as_u64x2(), u64x2::splat(IMM8 as u64)))"
 > "transmute(simd_shr(a.as_u64x4(), u64x4::splat(IMM8 as u64)))"
 > "transmute(simd_shl(a.as_u64x8(), u64x8::splat(IMM8 as u64)))" -/
 noncomputable def x86Shift (left : Bool) (imm : Nat) :
@@ -774,6 +768,16 @@ noncomputable def x86Shift (left : Bool) (imm : Nat) :
     | .ok tail => .ok (x86Lane n :: tail)
     | .error k => .error k
   | _ => .error .unsupported
+
+/-- Whether `execX86V2` models `op` for vectors of this layout. All its
+operations have versions for `__m256i` and `__m512i`. The one for `__m128i` is
+`_mm_srli_epi64`. -/
+noncomputable def x86LayoutAdmitted (op : CoreCallOp) (lanes align : Nat) :
+    Bool :=
+  Nat.beq lanes 4 && Nat.beq align 5 || Nat.beq lanes 8 && Nat.beq align 6 ||
+    (match op with
+     | .x86SrliEpi64 _ _ => Nat.beq lanes 2 && Nat.beq align 4
+     | _ => false)
 
 /-- Integer x86 stdarch operations. Reject any mismatch in input and
 result types, layout, lane validity, arity or 8-bit immediate. The caller
@@ -795,8 +799,8 @@ noncomputable def execX86V2 (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : Except FaultKind Val :=
   match dstTy with
   | .simd (.int .i64 true) lanes align =>
-    if !(Nat.beq lanes 4 && Nat.beq align 5 || Nat.beq lanes 8 && Nat.beq align 6)
-        || !args.all (fun a => checkValV2 a.2 a.1) then
+    if !x86LayoutAdmitted op lanes align ||
+        !args.all (fun a => checkValV2 a.2 a.1) then
       .error .unsupported
     else
       match op, args with
@@ -2139,6 +2143,10 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .vec op => execVecOpOutcome m op args dstTy
   | .btreeSet op => execBTreeSetOpOutcome m op args dstTy
   | .structural op => execStructuralOpOutcome m op args dstTy
+  | .x86 op =>
+    match execX86OpV2 m op args dstTy with
+    | .ok (v, m') => .ok v m'
+    | .error k => .fault k
   | .neonLd1 ty =>
     match execNeonLd1V2 m ty args dstTy with
     | .ok v => .ok v m
@@ -2418,6 +2426,7 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _
   | .tryBranchResult _ _ | .tryBranchOption _
   | .fromResidualResult _ _ | .fromResidualOption _ | .panicAbort => true
+  | .x86 op => !x86OpAccessesMemory op
   | _ => false
 
 /-- Execute `CoreCallOp.ptrCopyNonoverlapping` / `ptrCopyFromNonoverlapping`

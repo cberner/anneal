@@ -82,17 +82,16 @@ the operands are evaluated:
     would give each buffer two owners.
 - For raw-pointer core calls (`.ptrIsNull`, `.ptrNull`,
   `.ptrSliceFromRawParts`, `.ptrIsAligned`, `.ptrReadUnaligned`,
-  `.ptrWriteUnaligned`, `.neonLd1`, `.neonSt1`, `.ptrCopyNonoverlapping`,
-  `.ptrCopyFromNonoverlapping`, `.ptrRead`, `.ptrWrite`, `.ptrCopy`,
-  `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`, `.ptrCast`), and the
-  reference-taking `MaybeUninit` calls (`.maybeUninitAsPtr`,
-  `.maybeUninitAsMutPtr`, `.maybeUninitAssumeInitRead`,
-  `.maybeUninitAssumeInitRef`, `.maybeUninitAssumeInitMut`), which are
-  regular Rust functions
-  (`InstanceKind::Item`) where upstream Miri unconditionally writes uninit
-  and installs a `Mutable` protector on an `.indirect` destination in
-  `init_stack_frame` and passes moved `.indirect` arguments in place
-  (`FnArg::InPlace` with `protectArgument`):
+  `.ptrWriteUnaligned`, `.neonLd1`, `.neonSt1`, `.x86 op` if `op` accesses
+  memory, `.ptrCopyNonoverlapping`, `.ptrCopyFromNonoverlapping`, `.ptrRead`,
+  `.ptrWrite`, `.ptrCopy`, `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`,
+  `.ptrCast`), and the reference-taking `MaybeUninit` calls
+  (`.maybeUninitAsPtr`, `.maybeUninitAsMutPtr`, `.maybeUninitAssumeInitRead`,
+  `.maybeUninitAssumeInitRef`, `.maybeUninitAssumeInitMut`), which are regular
+  Rust functions (`InstanceKind::Item`) where upstream Miri unconditionally
+  writes uninit and installs a `Mutable` protector on an `.indirect`
+  destination in `init_stack_frame` and passes moved `.indirect` arguments in
+  place (`FnArg::InPlace` with `protectArgument`):
   - Require `moveDefinitelyDisjoint args dst`, `!callInPlaceArgsV2 locals args`,
     and `!localIsIndirectV2 locals dst.localId` (mirroring `evalCallV2`),
     failing closed with `.unsupported` on self-aliasing or in-place calls such
@@ -130,6 +129,11 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId
+  | .x86 op =>
+    !x86OpAccessesMemory op ||
+      (moveDefinitelyDisjoint args dst &&
+        !callInPlaceArgsV2 locals args &&
+        !localIsIndirectV2 locals dst.localId)
   | .maybeUninitAsPtr _ | .maybeUninitAsMutPtr _
   | .maybeUninitAssumeInitRead _ | .maybeUninitAssumeInitRef _
   | .maybeUninitAssumeInitMut _ =>

@@ -1064,6 +1064,17 @@ theorem refute_step_v2_x86_immediate :
       [(ty, v)] ty = .error .unsupported :=
   rfl
 
+/-- Guard `step_v2_x86_layout`: only the right shift has a version for
+`__m128i`. -/
+theorem refute_step_v2_x86_layout :
+    let ty := MirTy.simd (.int .i64 true) 2 4
+    let v := Val.array (List.replicate 2 (.scalar ⟨.i64, true, 0⟩))
+    execCoreCallOp MemoryState.empty (.x86SlliEpi64 ty 1)
+      [(ty, v)] ty = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.x86MulEpu32 ty)
+      [(ty, v), (ty, v)] ty = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
 noncomputable def neonU64x2Ty : MirTy := .simd (.int .i64 false) 2 4
 noncomputable def neonU32x2Ty : MirTy := .simd (.int .i32 false) 2 3
 
@@ -1174,6 +1185,13 @@ theorem refute_step_v2_neon_ld1_array_body :
     let lane : BitVec 128 := 0x0101010101010101
     run { body with basicBlocks := [] } = .fault .unsupported ∧
       run body = .ok (neonPair .i64 lane lane) mem :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_x86_tb_memory`: Tree Borrows execution has no rule for the
+masked x86 loads and stores, so they are not pure operations. -/
+theorem refute_step_v2_x86_tb_memory :
+    isPureValueCoreCallOpTb (.x86 .mm512MaskzLoaduEpi8) = false ∧
+      isPureValueCoreCallOpTb (.x86 .mm512MaskStoreuEpi8) = false :=
   ⟨rfl, rfl⟩
 
 /-- Guard `step_v2_neon_tb_memory`: Tree Borrows execution has no rule for the

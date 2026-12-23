@@ -426,6 +426,7 @@ rust_style = "struct"
 taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
 rust_paths = [
   "core::ptr::read_unaligned",
+  "core::core_arch::x86::sse2::_mm_loadu_si128",
   "core::core_arch::x86::avx::_mm256_loadu_si256",
   "core::core_arch::x86::avx512f::_mm512_loadu_si512",
   "core::ptr::const_ptr::<impl *const T>::read_unaligned",
@@ -451,6 +452,7 @@ rust_style = "struct"
 taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
 rust_paths = [
   "core::ptr::write_unaligned",
+  "core::core_arch::x86::sse2::_mm_storeu_si128",
   "core::core_arch::x86::avx::_mm256_storeu_si256",
   "core::core_arch::x86::avx512f::_mm512_storeu_si512",
   "core::ptr::mut_ptr::<impl *mut T>::write_unaligned",
@@ -703,6 +705,8 @@ rust_paths = [
   "core::intrinsics::simd::simd_splat",
   "core::core_simd::vector::Simd::<T, N>::splat",
   "core::simd::Simd::<T, N>::splat",
+  "core::core_arch::x86::avx::_mm256_set1_epi64x",
+  "core::core_arch::x86::avx512f::_mm512_set1_epi64",
   "core::core_arch::arm_shared::neon::generated::vdup_n_u32",
 ]
 can_panic = false
@@ -828,6 +832,7 @@ rust_variant = "X86SrliEpi64"
 rust_style = "struct"
 taxonomy_construct = "ty_simd_packed_v2"
 rust_paths = [
+  "core::core_arch::x86::sse2::_mm_srli_epi64",
   "core::core_arch::x86::avx2::_mm256_srli_epi64",
   "core::core_arch::x86::avx512f::_mm512_srli_epi64",
 ]
@@ -1199,7 +1204,12 @@ lean_ctor = "simdAnd"
 rust_variant = "SimdAnd"
 rust_style = "struct"
 taxonomy_construct = "ty_simd_packed_v2"
-rust_paths = ["core::intrinsics::simd::simd_and"]
+rust_paths = [
+  "core::intrinsics::simd::simd_and",
+  "core::core_arch::x86::sse2::_mm_and_si128",
+  "core::core_arch::x86::avx2::_mm256_and_si256",
+  "core::core_arch::x86::avx512f::_mm512_and_si512",
+]
 can_panic = false
 diverges = false
 requires_unsafe = true
@@ -1237,6 +1247,7 @@ rust_style = "struct"
 taxonomy_construct = "ty_simd_packed_v2"
 rust_paths = [
   "core::intrinsics::simd::simd_xor",
+  "core::core_arch::x86::sse2::_mm_xor_si128",
   "core::core_arch::x86::avx2::_mm256_xor_si256",
   "core::core_arch::x86::avx512f::_mm512_xor_si512",
   "core::core_arch::arm_shared::neon::generated::veorq_u8",
@@ -2956,6 +2967,25 @@ lean_ctor = "x86Detect"
 rust_variant = "X86Detect"
 reason = "existing_tier2_unmigrated"
 note = "Authenticated std_detect calls have no core/alloc path. The verification root quantifies over the result bits."
+
+[[excluded]]
+lean_ctor = "x86"
+rust_variant = "X86"
+reason = "operation_family"
+note = "Other x86 stdarch intrinsics."
+family = "X86Op"
+ops = [
+  "set1Epi8",
+  "shuffleEpi8",
+  "mm256AndnotSi256",
+  "mm256CmpeqEpi8",
+  "mm512BroadcastI32x4",
+  "mm512MaskzMovEpi8",
+  "mm512Gf2p8affineEpi64Epi8",
+  "mm512MaskzLoaduEpi8",
+  "mm512MaskStoreuEpi8",
+  "bextr2U32",
+]
 
 [[excluded]]
 lean_ctor = "neonDetect"

@@ -138,13 +138,20 @@ New operations therefore go into a family, which takes one constructor of
 part and calls no hand-written impl of the captured crate. Capture checks this
 through every part before it emits one of these
 (`Trusted.MirSemantics.StructuralContracts`).
-- `.clone ty` is `<ty as Clone>::clone`. -/
+- `.clone ty` is `<ty as Clone>::clone`.
+- `.eq ty isNe` is `<ty as PartialEq>::eq`, or `ne` if `isNe`.
+- `.cmp ty` is `<ty as Ord>::cmp`.
+
+The arguments of the last two are `&ty`, or `&&ty` if the impl for `&ty`
+forwards to the one for `ty`. -/
 inductive StructuralOp where
   | clone (ty : MirTy)
+  | eq (ty : MirTy) (isNe : Bool)
+  | cmp (ty : MirTy)
 
 /-- The types that a `StructuralOp` names. -/
 noncomputable def StructuralOp.types : StructuralOp → List MirTy
-  | .clone ty => [ty]
+  | .clone ty | .eq ty _ | .cmp ty => [ty]
 
 /-- Operations on the elements of a slice
 (`Trusted.MirSemantics.SliceContracts`).

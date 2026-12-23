@@ -69,6 +69,8 @@ mod slices_and_arrays;
 mod statics;
 #[path = "ops/structs_and_tuples.rs"]
 mod structs_and_tuples;
+#[path = "ops/structural.rs"]
+mod structural;
 #[path = "ops/sysroot_and_externs.rs"]
 mod sysroot_and_externs;
 #[path = "ops/targets.rs"]

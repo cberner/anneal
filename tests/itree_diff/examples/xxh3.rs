@@ -101,17 +101,24 @@
 //! the same reason the build without the std feature is the same program, which
 //! `--hash` captures too and compares.
 //!
+//! `--target=s390x-unknown-linux-gnu` captures `--hash` for a big-endian
+//! target with 64-bit pointers and 8-byte alignment of `u128`, with the
+//! target's standard library (`rustup target add`). This capture differs from
+//! the one for aarch64_be only in the machine that it names, and gets the same
+//! proofs. The theory and the proofs are compiled again with the byte order and
+//! the alignments of the target.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
 //! others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
-//! `--no-std`, the second one of `--hash` for riscv64, armv7 or an aarch64
-//! target, big-endian or not, and the one for the soft-float target lack the
-//! std feature. Every capture has one module so body indices remain stable.
-//! Check the entire generated Lean file before running any proofs. No external
-//! build scripts, prebuilt proofs or object files from xxh3 are used.
+//! `--no-std`, the second one of `--hash` for riscv64, armv7, s390x or an
+//! aarch64 target, big-endian or not, and the one for the soft-float target
+//! lack the std feature. Every capture has one module so body indices remain
+//! stable. Check the entire generated Lean file before running any proofs. No
+//! external build scripts, prebuilt proofs or object files from xxh3 are used.
 
 use std::{
     collections::HashSet,
@@ -146,6 +153,7 @@ const WINDOWS_ARM64: &str = "aarch64-pc-windows-msvc";
 const AARCH64_BE: &str = "aarch64_be-unknown-linux-gnu";
 const AARCH64_SOFTFLOAT: &str = "aarch64-unknown-none-softfloat";
 const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
+const S390X: &str = "s390x-unknown-linux-gnu";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -230,9 +238,9 @@ const PTR32_PROOFS: &[&str] =
 /// Those that need only the functions in `SCALAR`, for every target.
 const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
 
-/// Those for big-endian `aarch64`, which has NEON. The crate does not use it.
+/// Those for a big-endian target, where the crate has only its generic code.
 const BIG_ENDIAN_PROOFS: &[&str] =
-    &["Result.GenericPublic", "Result.GenericDispatch", "Result.NoVectors"];
+    &["Result.GenericPublic", "Result.GenericDispatch", "Result.NoVectors", "Result.Helpers"];
 
 /// Those for soft-float `aarch64`, where the NEON functions are stubs.
 const SOFTFLOAT_PROOFS: &[&str] = &["Result.Softfloat", "Result.GenericDispatch"];
@@ -243,6 +251,7 @@ const SOFTFLOAT_PROOFS: &[&str] = &["Result.Softfloat", "Result.GenericDispatch"
 fn template_dirs(target: &str) -> &'static [&'static str] {
     match target {
         AARCH64_BE => &["AnyEndian", ""],
+        S390X => &["AnyEndian", ""],
         _ => &[""],
     }
 }
@@ -418,6 +427,9 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (Mode::Hash, Build::Std | Build::Baseline, ARMV7) => {
             "6f3941a4e23cfa50b7bd2b206d50cda7f3c1111f0b297ba208cb064a18ee1c64"
         }
+        (Mode::Hash, Build::Std | Build::Baseline, S390X) => {
+            "f14073c97bd496dfa1037c3be9ba89e74080be86827c6770573052432fc6c9b9"
+        }
         _ => panic!("no such capture for {target}"),
     }
 }
@@ -471,6 +483,7 @@ fn constructor(target: &str) -> &'static str {
         AARCH64_BE => "aarch64BeUnknownLinuxGnu",
         AARCH64_SOFTFLOAT => "aarch64UnknownNoneSoftfloat",
         ARMV7 => "armv7UnknownLinuxGnueabihf",
+        S390X => "s390xUnknownLinuxGnu",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -491,6 +504,7 @@ fn instances(target: &str) -> &'static [&'static str] {
     match target {
         AARCH64_BE => &["Trusted.MirSemantics.bigEndian"],
         ARMV7 => &["Trusted.MirAst.arm32Layout"],
+        S390X => &["Trusted.MirSemantics.bigEndian", "Trusted.MirAst.s390xLayout"],
         _ => &[],
     }
 }
@@ -558,7 +572,7 @@ fn with_import(text: &str, module: &str) -> String {
     format!("{}\n{keyword} {module}\n{}\n", head.join("\n"), tail.join("\n"))
 }
 
-/// Another target whose capture must differ only in the target it names.
+/// Another target whose capture must differ only in the machine it names.
 fn twin(mode: Mode, target: &str) -> Option<&'static str> {
     match (mode, target) {
         (Mode::Word | Mode::Scalar, X86_64) => Some(AARCH64),
@@ -570,21 +584,27 @@ fn twin(mode: Mode, target: &str) -> Option<&'static str> {
         (Mode::Hash, ANDROID) => Some(AARCH64),
         (Mode::Hash, APPLE_ARM64) => Some(AARCH64),
         (Mode::Hash, WINDOWS_ARM64) => Some(AARCH64),
+        (_, S390X) => Some(AARCH64_BE),
         _ => None,
     }
 }
 
 /// Check that the capture for the other target is the same file except for
-/// the target it names. With `execution_ignores_target` in
-/// `theory/Anneal/MirSymExec/V2/Canaries/X86.lean`, the captured functions
-/// then have the same results on both.
+/// the target it names and the [`instances`] that only it declares. If there
+/// are none, the captured functions have the same results on both, by
+/// `execution_ignores_target` in
+/// `theory/Anneal/MirSymExec/V2/Canaries/X86.lean`.
 fn check_only_target_differs(mode: Mode, build: Build, target: &str, other: &str, captured: &str) {
-    let own = constructor(target);
-    assert_eq!(captured.matches(own).count(), 1);
-    assert_eq!(
-        format!("{:x}", Sha256::digest(captured.replace(own, constructor(other)))),
-        fingerprint(mode, build, other)
-    );
+    let mut captured = captured.to_owned();
+    let only_here = |i: &&&str| !instances(other).contains(i);
+    let declared = instances(target).iter().filter(only_here);
+    let declared = declared.map(|i| (format!("attribute [instance] {i}\n"), ""));
+    let named = (constructor(target).to_owned(), constructor(other));
+    for (own, others) in declared.chain([named]) {
+        assert_eq!(captured.matches(&own).count(), 1, "{own}");
+        captured = captured.replace(&own, others);
+    }
+    assert_eq!(format!("{:x}", Sha256::digest(captured)), fingerprint(mode, build, other));
 }
 
 /// The module for a capture of `--hash` or `--scalar`. The proofs are about
@@ -865,6 +885,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = ARMV7;
                 continue;
             }
+            Some("--target=s390x-unknown-linux-gnu") => {
+                target = S390X;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -898,6 +922,7 @@ fn main() {
         Mode::Hash if target == AARCH64_BE => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == AARCH64_SOFTFLOAT => vec![Build::Baseline],
         Mode::Hash if target == ARMV7 => vec![Build::Std, Build::Baseline],
+        Mode::Hash if target == S390X => vec![Build::Std, Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {
@@ -951,6 +976,7 @@ fn main() {
         Mode::Hash if target == APPLE_ARM64 => APPLE_ARM64_PROOFS,
         Mode::Hash if target == WINDOWS_ARM64 => WINDOWS_ARM64_PROOFS,
         Mode::Hash if target == AARCH64_BE => BIG_ENDIAN_PROOFS,
+        Mode::Hash if target == S390X => BIG_ENDIAN_PROOFS,
         Mode::Hash if target == AARCH64_SOFTFLOAT => SOFTFLOAT_PROOFS,
         Mode::Hash if pointer_bits(target) == 32 => PTR32_PROOFS,
         Mode::Hash => NEON_PROOFS,

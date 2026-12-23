@@ -23,6 +23,7 @@ pub(crate) const AARCH64: &str = "aarch64-unknown-linux-gnu";
 const RISCV64: &str = "riscv64gc-unknown-linux-gnu";
 const SOFTFLOAT: &str = "aarch64-unknown-none-softfloat";
 const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
+const S390X: &str = "s390x-unknown-linux-gnu";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
 const OTHER_X86_64: &[(&str, &str, &str)] = &[
@@ -604,6 +605,43 @@ fn softfloat_sessions_have_no_neon() {
         let body = bodies.iter().find(|b| b["identity"].as_str().unwrap().ends_with(name));
         assert_eq!(body.unwrap()["is_external"] == true, external, "{name}");
     }
+}
+
+/// s390x aligns `u128` like `u64`, which makes types with one smaller than on
+/// x86_64. The captured module declares this layout and the byte order.
+#[test]
+fn s390x_captures_the_alignment_of_u128() {
+    let source = r#"#![no_std]
+        pub struct Mixed { pub small: u8, pub wide: u128 }
+        pub fn halve(x: &Mixed) -> Mixed { Mixed { small: x.small, wide: x.wide / 2 } }
+        pub fn double(x: u128) -> (u128, bool) { x.overflowing_mul(2) }
+        const SIZE: usize = size_of::<Mixed>();
+        pub fn size() -> usize { SIZE }
+        const ALIGN: usize = align_of::<u128>();
+        pub fn align() -> usize { ALIGN }
+        pub fn native(x: u32) -> [u8; 4] { x.to_ne_bytes() }
+        pub fn little(x: u32) -> [u8; 4] { x.to_le_bytes() }
+        pub fn big_endian() -> bool { cfg!(target_endian = "big") }
+    "#;
+    let capture = captured_with_core(S390X, source, &[]);
+    let lean = capture.lean_source();
+    for part in [
+        "public import Trusted.MirSemantics.Boundary\n",
+        "\nattribute [instance] Trusted.MirSemantics.bigEndian\n",
+        "\nattribute [instance] Trusted.MirAst.s390xLayout\n",
+        "    pointerWidthBits := 64,\n",
+        "    target := Trusted.MirAst.CaptureTarget.s390xUnknownLinuxGnu\n  }",
+        // Size, alignment as a power of two, and field offsets of `Mixed`.
+        " 24 3 [16, 0])",
+        "Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 24)",
+        "Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 8)",
+    ] {
+        assert_eq!(lean.matches(part).count(), 1, "{part}: {lean}");
+    }
+    compile_captured_lean_if_trusted_sources_present(&capture.output.join("Captured.lean"));
+
+    let x86 = captured_for(X86_64, source).lean_source();
+    assert!(x86.contains(" 32 4 [16, 0])") && !x86.contains("attribute [instance]"), "{x86}");
 }
 
 const NEON_IMPORT: &str = "#![allow(unused)]\nuse core::arch::aarch64::*;\n";

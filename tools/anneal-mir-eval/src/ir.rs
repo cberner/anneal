@@ -2056,6 +2056,8 @@ pub enum CaptureTarget {
     X86_64UnknownLinuxGnu,
     #[serde(rename = "aarch64-unknown-linux-gnu")]
     Aarch64UnknownLinuxGnu,
+    #[serde(rename = "x86_64-unknown-linux-musl")]
+    X86_64UnknownLinuxMusl,
     /// A target that capture and Lean do not support. Profile v2 refuses it.
     /// Profile v1 has no operation that depends on the target.
     #[serde(rename = "other")]
@@ -2067,6 +2069,7 @@ impl CaptureTarget {
         match triple {
             "x86_64-unknown-linux-gnu" => Self::X86_64UnknownLinuxGnu,
             "aarch64-unknown-linux-gnu" => Self::Aarch64UnknownLinuxGnu,
+            "x86_64-unknown-linux-musl" => Self::X86_64UnknownLinuxMusl,
             _ => Self::Other,
         }
     }
@@ -2076,6 +2079,7 @@ impl CaptureTarget {
         match self {
             Self::X86_64UnknownLinuxGnu => "x86_64-unknown-linux-gnu",
             Self::Aarch64UnknownLinuxGnu => "aarch64-unknown-linux-gnu",
+            Self::X86_64UnknownLinuxMusl => "x86_64-unknown-linux-musl",
             Self::Other => "other",
         }
     }

@@ -1,0 +1,60 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! The x86_64 targets other than `x86_64-unknown-linux-gnu`.
+//!
+//! The captures of the crate for them equal [`program_json`] except for the
+//! target, as `tests/itree_diff/examples/xxh3.rs` checks.
+
+use anneal_mir_eval::{CaptureTarget, FaultKind};
+
+use super::{
+    faults_and_admission::fault,
+    known_answers::{check_all, entered},
+    variants::AARCH64,
+    *,
+};
+
+const X86_64_TARGETS: &[(&str, CaptureTarget)] =
+    &[("x86_64-unknown-linux-musl", CaptureTarget::X86_64UnknownLinuxMusl)];
+
+fn for_target(program: &Value, triple: &str) -> Program {
+    let mut json = program.clone();
+    json["target"] = json!(triple);
+    CaptureInput::from_json_str(&json.to_string()).unwrap().into_program()
+}
+
+#[test]
+fn every_x86_64_target_dispatches_on_the_detected_features() {
+    for &(triple, target) in X86_64_TARGETS {
+        let program = for_target(program_json(), triple);
+        assert_eq!((program.target, program.target.name()), (target, triple));
+        for (detected, backend) in
+            [(SCALAR, "generic"), (AVX2, "avx2"), (AVX512, "avx512"), (BOTH, "avx512")]
+        {
+            check_all(&program, detected);
+            for width in ["hash64", "hash128"] {
+                let entered = entered(&program, &format!("{width}_with_seed"), detected, 241);
+                let backend = format!("rust-path-v1::xxh3::{width}_large_{backend}");
+                assert!(entered.contains(&backend), "{triple} {detected:?}: {entered:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn no_x86_64_target_runs_neon() {
+    for &(triple, _) in X86_64_TARGETS {
+        let program = for_target(AARCH64.json(), triple);
+        let args = [slice(1, 241), Val::u64(0)];
+        let mem = vec![alloc(1, 0, SHARED, &[1; 241])];
+        let fault = fault(run_in(&program, "hash64_large_neon", BOTH, &args, mem));
+        assert_eq!(fault.kind, FaultKind::Unsupported, "{triple}");
+        assert!(fault.reason.contains("needs a CPU"), "{triple}: {}", fault.reason);
+    }
+}

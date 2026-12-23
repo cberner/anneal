@@ -438,6 +438,13 @@ aggregate, and vector alignment therefore agree, and one layout model
 modeled alignment from the session (`checked_target_alignments` in
 `trusted/rustc-capture/src/capture/driver.rs`).
 
+`x86_64_unknown_linux_musl.rs` in the same directory has the pointer width and
+the data layout of the `x86_64` GNU target, and its CPU:
+"base.cpu = "x86-64".into();". What differs is the C library, how it is linked,
+and which sanitizers a build can request. "base.crt_static_default = true;"
+links the library statically, for which `rustc` also sets
+`cfg(target_feature = "crt-static")`.
+
 **ABI.** Calls between captured bodies pass MIR values, so no register or stack
 convention is modeled. `Body.abi` records only the source-level `ExternAbi`.
 The signedness of `core::ffi::c_char` does differ (unsigned on `aarch64`);
@@ -446,9 +453,9 @@ capture reads it from the session's `core`.
 **Atomics.** The specifications set "base.max_atomic_width = Some(64);"
 (`x86_64`) and "max_atomic_width: Some(128)," (`aarch64`), so `AtomicU128`
 exists only on `aarch64`. Only the concurrent machine models atomics, and it
-admits only `x86_64`, for the reason given at
+admits only `x86_64-unknown-linux-gnu`, for the reasons given at
 `Trusted.Concurrency.concurrentTargetAdmittedV2`. Capture refuses `--concurrent`
-for `aarch64` and refuses every atomic without that flag.
+for every other target and refuses every atomic without that flag.
 
 **Target features.** `X86Requirement` and `CoreCallOp.x86Detect` describe `x86`
 hardware. `Trusted.MirSemantics.targetMachineAdmittedV2` rejects both on
@@ -467,6 +474,7 @@ that the session has `neon` and refuses every other `aarch64` feature. -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu
+  | x86_64UnknownLinuxMusl
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

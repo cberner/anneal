@@ -148,6 +148,13 @@ filter = 'binary(mir_wp_stability_api)'
 threads-required = 2
 slow-timeout = { period = "90s", terminate-after = 4 }
 
+# The `typed_capture` tests for targets without a standard library in CI compile
+# `core` from source, each in its own process. On four cores the slowest took
+# 150s alone and 342s next to another heavy suite, so they get 600s.
+[[profile.default.overrides]]
+filter = 'binary(typed_capture) & test(/^(neon_)?targets::/)'
+slow-timeout = { period = "120s", terminate-after = 5 }
+
 [profile.ci]
 retries = 0
 slow-timeout = { period = "30s", terminate-after = 8 }

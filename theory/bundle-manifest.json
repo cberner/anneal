@@ -443,6 +443,9 @@
       "path": "theory/Anneal/Simd/X86Exact.lean"
     },
     {
+      "path": "theory/Anneal/Simd/X86Ops.lean"
+    },
+    {
       "path": "theory/Anneal/SpineForce.lean"
     },
     {

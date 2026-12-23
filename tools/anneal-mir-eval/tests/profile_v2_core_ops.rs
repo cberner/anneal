@@ -11,7 +11,7 @@
 //! `xxh3_profile_v2.rs` runs the same operations in captured bodies, mostly on
 //! inputs that succeed.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use anneal_mir_eval::{
     AllocByte, Allocation, CallerMemory, CaptureInput, CaptureTarget, EvalConfig, FaultKind, IntTy,
@@ -38,6 +38,12 @@ mod schema_walk;
 mod targets;
 #[path = "profile_v2_core_ops/x86_dispatch.rs"]
 mod x86_dispatch;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[path = "profile_v2_core_ops/x86_hardware.rs"]
+mod x86_hardware;
+#[path = "profile_v2_core_ops/x86_ops.rs"]
+mod x86_ops;
 
 const SHARED: Mutability = Mutability::Shared;
 const MUT: Mutability = Mutability::Mut;

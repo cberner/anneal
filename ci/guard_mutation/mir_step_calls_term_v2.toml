@@ -1799,6 +1799,22 @@ theorem_name = "refute_cursor_boundary_callee"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_core_call_x86_operands"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "coreCallOperandsAdmittedV2 checks the operands of masked x86 loads and stores"
+anchor = '''
+  | .x86 op =>
+    !x86OpAccessesMemory op ||'''
+replacement = '''
+  | .x86 _ =>
+    true ||'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_x86_operand_guards"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_core_call_neon_operands"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"

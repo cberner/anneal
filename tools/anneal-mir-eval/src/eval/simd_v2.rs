@@ -26,7 +26,7 @@ use crate::{
 
 type OpResult = Result<CoreCallValue, FaultDetail>;
 
-fn signature_mismatch() -> FaultDetail {
+pub(super) fn signature_mismatch() -> FaultDetail {
     FaultDetail::unsupported("vector core call signature is outside the Profile v2 model")
 }
 
@@ -71,7 +71,7 @@ pub(super) fn exec_simd_op_v2(
 }
 
 /// The lanes of an argument whose type is exactly `ty`.
-fn lanes_of<'a>(arg: &'a (Ty, Val), ty: &Ty) -> Result<&'a [Val], FaultDetail> {
+pub(super) fn lanes_of<'a>(arg: &'a (Ty, Val), ty: &Ty) -> Result<&'a [Val], FaultDetail> {
     match arg {
         (arg_ty, val @ Val::Array(lanes))
             if arg_ty.structural_eq(ty) && check_val(val, ty, true) =>
@@ -258,24 +258,29 @@ fn exec_neon(
     Ok(lanes.into_iter().map(lane).collect())
 }
 
-fn lane(bits: u64) -> Val {
+pub(super) fn lane(bits: u64) -> Val {
     Val::Scalar(ScalarVal::new(IntWidth::I64, true, u128::from(bits)))
 }
 
-fn lane_bits(val: &Val) -> Result<u64, FaultDetail> {
+pub(super) fn lane_bits(val: &Val) -> Result<u64, FaultDetail> {
     match val {
         Val::Scalar(sv) if sv.width == IntWidth::I64 => Ok(sv.truncated_bits() as u64),
         _ => Err(signature_mismatch()),
     }
 }
 
-/// An AVX2 or AVX-512F intrinsic on `__m256i` or `__m512i`, whose lanes are
-/// signed 64-bit integers.
+/// An intrinsic on `__m256i` or `__m512i`, whose lanes are signed 64-bit
+/// integers, or `_mm_srli_epi64` on `__m128i`.
 fn exec_x86(op: &CoreCallOp, args: &[(Ty, Val)], dst_ty: &Ty) -> Result<Vec<Val>, FaultDetail> {
     let i64_ty = IntTy { width: IntWidth::I64, signed: true };
     let lane_count = match dst_ty {
         Ty::Simd { elem: SimdElemTy::Int(elem), lanes: 4, align_log2: 5 } if *elem == i64_ty => 4,
         Ty::Simd { elem: SimdElemTy::Int(elem), lanes: 8, align_log2: 6 } if *elem == i64_ty => 8,
+        Ty::Simd { elem: SimdElemTy::Int(elem), lanes: 2, align_log2: 4 }
+            if *elem == i64_ty && matches!(op, CoreCallOp::X86SrliEpi64 { .. }) =>
+        {
+            2
+        }
         _ => return Err(signature_mismatch()),
     };
     let (CoreCallOp::X86Set1Epi32 { ty }

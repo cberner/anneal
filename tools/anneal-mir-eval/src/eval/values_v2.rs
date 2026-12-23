@@ -17,10 +17,11 @@ use super::CoreCallValue;
 use crate::{
     ir::{CastKind, CoreCallOp, IntTy, IntWidth, Mutability, Ty},
     memory::{
-        ISIZE_MAX_BYTES, MemoryState, TargetEndian, decode_uint, encode_uint, int_layout,
-        layout_of_ty, ref_access_spans, refs_valid_in_mem, spans_pairwise_disjoint,
+        MemoryState, TargetEndian, decode_uint, encode_uint, int_layout, layout_of_ty,
+        ref_access_spans, refs_valid_in_mem, spans_pairwise_disjoint,
     },
     ops::eval_int_to_int_cast,
+    target::TargetLayout,
     value::{
         FaultDetail, ScalarVal, Val, check_val, enum_admitted, is_data_ty_v2, is_sized_no_ref_v2,
         is_supported_v2_local_ty,
@@ -98,7 +99,7 @@ pub(super) fn exec_value_op_v2(
                 && !ty.is_unsized()
                 && is_supported_v2_local_ty(ty);
             match layout_of_ty(ty, true) {
-                Some(lay) if admitted && lay.size < ISIZE_MAX_BYTES => {
+                Some(lay) if admitted && lay.size < TargetLayout::current().isize_max_bytes() => {
                     returned(Val::usize_val(lay.size))
                 }
                 _ => Err(FaultDetail::unsupported("size_of a type without a Profile v2 layout")),

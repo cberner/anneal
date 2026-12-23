@@ -92,7 +92,8 @@ unvendored build and toolchain dependencies fetched at build time.
   `xxh3_aarch64_be_neon_packed.json` is for big-endian aarch64 too, but of a
   modified crate whose NEON functions are not limited to little-endian targets.
   `xxh3_aarch64_softfloat_packed.json` is for soft-float aarch64 without the
-  `std` feature. These files include no upstream source.
+  `std` feature, and `xxh3_armv7_packed.json` for armv7. These files include no
+  upstream source.
 - **Copied functions:**
   `tests/cargo-anneal/tests/fixtures/profile_v2_array_access/lib.rs` contains
   copies of the eight x86-64 vector load and store helpers, and

@@ -26,6 +26,8 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+attribute [instance] lp64Layout
+
 theorem positive_sanity_tb_valid_transitions :
     miriChildReadPerm .unique = .transition .unique ∧
     miriChildWritePerm .unique false = .transition .unique ∧

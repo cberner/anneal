@@ -371,40 +371,42 @@ fn prebuilt_transitive_import_sha_and_validation_edges() {
     let name = "prebuilt_transitive_import_sha_and_validation_edges";
     let fx = Fixture::new(false);
     let pb_dir = fx.prebuilt_dir();
+    let profile_src = fx.anneal_root.join("trusted/lean/Trusted/MirAst/TargetProfile.lean");
     let types_src = fx.anneal_root.join("trusted/lean/Trusted/MirAst/Types.lean");
-    let places_src = fx.anneal_root.join("trusted/lean/Trusted/MirAst/Places.lean");
 
-    let (types_parts, types_shas) = write_standard_parts(&pb_dir, "Trusted/MirAst/Types");
-    let (places_parts, _) = write_standard_parts(&pb_dir, "Trusted/MirAst/Places");
-    let types_trans = compute_transitive_sha(&types_shas, &[]);
-    let types_entry = fx.entry("Trusted.MirAst.Types", &types_src, vec![], types_parts);
+    let (profile_parts, profile_shas) =
+        write_standard_parts(&pb_dir, "Trusted/MirAst/TargetProfile");
+    let (types_parts, _) = write_standard_parts(&pb_dir, "Trusted/MirAst/Types");
+    let profile_trans = compute_transitive_sha(&profile_shas, &[]);
+    let profile_entry =
+        fx.entry("Trusted.MirAst.TargetProfile", &profile_src, vec![], profile_parts);
 
     let valid_imp = json!({
-        "module": "Trusted.MirAst.Types",
+        "module": "Trusted.MirAst.TargetProfile",
         "is_exported": false,
         "import_all": false,
         "is_meta": false,
-        "part_sha256s": types_shas,
-        "transitive_sha256": types_trans,
+        "part_sha256s": profile_shas,
+        "transitive_sha256": profile_trans,
     });
     write_manifest(
         &pb_dir,
         vec![
-            types_entry.clone(),
+            profile_entry.clone(),
             fx.entry(
-                "Trusted.MirAst.Places",
-                &places_src,
+                "Trusted.MirAst.Types",
+                &types_src,
                 vec![valid_imp.clone()],
-                places_parts.clone(),
+                types_parts.clone(),
             ),
         ],
     );
     assert!(fx.prepare_in_child(name).unwrap().starts_with("staged:2/"));
 
     let mut bad_len = valid_imp.clone();
-    bad_len["part_sha256s"] = json!([types_shas[0]]);
+    bad_len["part_sha256s"] = json!([profile_shas[0]]);
     let mut wrong_part = valid_imp.clone();
-    wrong_part["part_sha256s"] = json!(["a".repeat(64), types_shas[1], types_shas[2]]);
+    wrong_part["part_sha256s"] = json!(["a".repeat(64), profile_shas[1], profile_shas[2]]);
     let mut wrong_trans = valid_imp;
     wrong_trans["transitive_sha256"] = json!("b".repeat(64));
 
@@ -412,8 +414,8 @@ fn prebuilt_transitive_import_sha_and_validation_edges() {
         write_manifest(
             &pb_dir,
             vec![
-                types_entry.clone(),
-                fx.entry("Trusted.MirAst.Places", &places_src, vec![bad_imp], places_parts.clone()),
+                profile_entry.clone(),
+                fx.entry("Trusted.MirAst.Types", &types_src, vec![bad_imp], types_parts.clone()),
             ],
         );
         assert!(fx.prepare_in_child(name).unwrap().starts_with("staged:1/"));

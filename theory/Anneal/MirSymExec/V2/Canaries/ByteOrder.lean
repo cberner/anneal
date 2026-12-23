@@ -71,18 +71,19 @@ theorem bytes_follow_machine (target : CaptureTarget) :
 /-- Only the machine with the byte order of its target admits a program. -/
 theorem admitted_on_own_machine :
     BodyStaticAdmittedV2 (program .aarch64UnknownLinuxGnu) body = true ∧
-      @BodyStaticAdmittedV2 bigEndian (program .aarch64BeUnknownLinuxGnu)
-        body = true ∧
+      @BodyStaticAdmittedV2 bigEndian lp64Layout
+        (program .aarch64BeUnknownLinuxGnu) body = true ∧
       BodyStaticAdmittedV2 (program .aarch64BeUnknownLinuxGnu) body = false ∧
-      @BodyStaticAdmittedV2 bigEndian (program .aarch64UnknownLinuxGnu)
-        body = false :=
+      @BodyStaticAdmittedV2 bigEndian lp64Layout
+        (program .aarch64UnknownLinuxGnu) body = false :=
   ⟨rfl, rfl, rfl, rfl⟩
 
 /-- On the other machine a program is not verified, for any specification. This
 is what a proof would show that forgets to declare the machine. -/
 theorem other_machine_verifies_nothing (specs : SpecsV2) :
     ¬ ProgramVerifiedV2 (program .aarch64BeUnknownLinuxGnu) specs ∧
-      ¬ @ProgramVerifiedV2 bigEndian (program .aarch64UnknownLinuxGnu) specs :=
+      ¬ @ProgramVerifiedV2 bigEndian lp64Layout
+        (program .aarch64UnknownLinuxGnu) specs :=
   ⟨fun h => Bool.noConfusion (h.2.2.2.2.2.1 0 body rfl).2.1,
     fun h => Bool.noConfusion (h.2.2.2.2.2.1 0 body rfl).2.1⟩
 
@@ -90,8 +91,8 @@ theorem other_machine_verifies_nothing (specs : SpecsV2) :
 instance in scope here is the little-endian one. -/
 theorem crate_claim_runs_on_target (specs : SpecsV2) :
     (CrateTheoremV2 { program := program .aarch64BeUnknownLinuxGnu, specs } ↔
-        @ProgramVerifiedV2 bigEndian (program .aarch64BeUnknownLinuxGnu)
-          specs) ∧
+        @ProgramVerifiedV2 bigEndian lp64Layout
+          (program .aarch64BeUnknownLinuxGnu) specs) ∧
       (CrateTheoremV2 { program := program .aarch64UnknownLinuxGnu, specs } ↔
         ProgramVerifiedV2 (program .aarch64UnknownLinuxGnu) specs) :=
   ⟨⟨fun h => h.2, fun h => ⟨rfl, h⟩⟩, ⟨fun h => h.2, fun h => ⟨rfl, h⟩⟩⟩
@@ -100,7 +101,8 @@ theorem crate_claim_runs_on_target (specs : SpecsV2) :
 theorem envelope_claim_runs_on_target (specs : SpecsV2) :
     Trusted.Framework.CrateEnvelopeTheoremV2
         { program := program .aarch64BeUnknownLinuxGnu, specs } ↔
-      @ProgramVerifiedV2 bigEndian (program .aarch64BeUnknownLinuxGnu) specs :=
+      @ProgramVerifiedV2 bigEndian lp64Layout
+        (program .aarch64BeUnknownLinuxGnu) specs :=
   (Anneal.Framework.crateEnvelopeTheoremV2_iff_crateTheoremV2 _).trans
     (crate_claim_runs_on_target specs).1
 
@@ -170,30 +172,33 @@ Between two steps of a loop over `bytes.chunks_exact(2).enumerate()`, its cursor
 lies in memory: the rest of the slice, the width of a chunk, and the count.
 -/
 
-/-- A pointer-sized word that holds `n`, which is below 256. The bytes of an
-address have the provenance `prov`. -/
-def word (order : ByteOrder) (n : Nat) (prov : Option AllocId := none) :
+/-- A pointer-sized word of `w` bytes that holds `n`, which is below 256. The
+bytes of an address have the provenance `prov`. -/
+def word (order : ByteOrder) (w n : Nat) (prov : Option AllocId := none) :
     List AllocByte :=
-  let zeros := List.replicate 7 (.init 0 prov)
+  let zeros := List.replicate (w - 1) (.init 0 prov)
   match order.endian with
   | .little => .init (.ofNat n) prov :: zeros
   | .big => zeros ++ [.init (.ofNat n) prov]
 
-/-- Five bytes, and the cursor of such a loop after `count` chunks of them. The
-cursor has two more words, which the model leaves uninitialized. -/
-def chunkLoop (order : ByteOrder) (count : Nat) : MemoryState where
+/-- Five bytes, and the cursor of such a loop after `count` chunks of them, in
+words of `w` bytes. The cursor has two more words, which the model leaves
+uninitialized. -/
+def chunkLoop (order : ByteOrder) (w count : Nat) : MemoryState where
   nextAllocId := 3
   allocations := [
     ⟨1, 0, .shared, List.replicate 5 (.init 7 none), true⟩,
-    ⟨2, 3, .mut, word order (2 * count) (some 1) ++
-      word order (5 - 2 * count) ++ word order 2 ++ word order count ++
-      List.replicate 16 .uninit, true⟩]
+    ⟨2, 3, .mut, word order w (2 * count) (some 1) ++
+      word order w (5 - 2 * count) ++ word order w 2 ++ word order w count ++
+      List.replicate (2 * w) .uninit, true⟩]
 
 /-- The call of `next` on that cursor, on the machine in scope. -/
-noncomputable def nextChunk [ByteOrder] (m : MemoryState) : CoreCallOutcome :=
+noncomputable def nextChunk [ByteOrder] [tp : TargetLayoutProfile] (w : Nat)
+    (m : MemoryState) : CoreCallOutcome :=
   let usize := MirTy.int .isize false
   let bytes := MirTy.ref .shared (.slice (.int .i8 false))
-  let cursor := MirTy.struct_ ⟨4294967296, 48, 3, [0, 16, 24]⟩
+  let cursor := MirTy.struct_
+    ⟨4294967296, 6 * w, tp.aligns.ptrAlignLog2, [0, 2 * w, 3 * w]⟩
     [bytes, usize, usize]
   execCoreContractOpOutcome m .sliceNext
     [(.ref .mut cursor, .ptr ⟨some 2, 0, .isize⟩)]
@@ -206,15 +211,17 @@ def numberedChunk (i : Nat) : Val :=
 
 /-- The loop numbers the two whole chunks and then ends. Each step leaves the
 next cursor in memory. -/
-def LoopRuns [order : ByteOrder] : Prop :=
-  nextChunk (chunkLoop order 0) = .ok (numberedChunk 0) (chunkLoop order 1) ∧
-    nextChunk (chunkLoop order 1) =
-      .ok (numberedChunk 1) (chunkLoop order 2) ∧
-    nextChunk (chunkLoop order 2) = .ok (.optionVal none) (chunkLoop order 2)
+def LoopRuns [order : ByteOrder] [TargetLayoutProfile] (w : Nat) : Prop :=
+  nextChunk w (chunkLoop order w 0) =
+      .ok (numberedChunk 0) (chunkLoop order w 1) ∧
+    nextChunk w (chunkLoop order w 1) =
+      .ok (numberedChunk 1) (chunkLoop order w 2) ∧
+    nextChunk w (chunkLoop order w 2) =
+      .ok (.optionVal none) (chunkLoop order w 2)
 
 /-- It does on machines of either byte order. -/
 theorem chunk_loop_follows_machine :
-    @LoopRuns littleEndian ∧ @LoopRuns bigEndian :=
+    @LoopRuns littleEndian lp64Layout 8 ∧ @LoopRuns bigEndian lp64Layout 8 :=
   ⟨⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩⟩
 
 end Anneal.MirSymExec.V2.Canaries.ByteOrder

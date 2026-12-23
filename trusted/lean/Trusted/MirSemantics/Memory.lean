@@ -22,6 +22,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [tp : TargetLayoutProfile]
+
 /-!
 # Byte-Level Memory (`Trusted.MirSemantics.Memory`)
 
@@ -308,12 +310,20 @@ noncomputable def writeUninit (m : MemoryState) (place : MemPlace)
 
 /-! ## Profile v2 Caller Memory and Pointer/Slice Checks -/
 
-/-- Upper bound `isize::MAX + 1` on a 64-bit target (`2^63` bytes). -/
+/-- Upper bound `isize::MAX + 1` in bytes (`2^63` on a 64-bit target and `2^31`
+on a 32-bit one). -/
 noncomputable def isizeMaxBytes : Nat :=
-  Nat.pow 2 63
+  tp.isizeBound
+
+/-- The address `n mod 2^tp.ptrBits`. `PtrVal.offsetBytes` is a `UInt64` on
+every target, and `UInt64.ofNat` already reduces modulo `2^64`. -/
+@[reducible] noncomputable def wrapAddrV2 (n : Nat) : UInt64 :=
+  match tp with
+  | { ptrWidth := .p32, .. } => UInt64.ofNat (Nat.mod n (Nat.pow 2 32))
+  | { ptrWidth := .p64, .. } => UInt64.ofNat n
 
 /-- Validate that all allocations in `cm` carry non-zero, pairwise-distinct
-`allocId`s, fit within 64-bit `isize::MAX`, and stay within Rust's maximum
+`allocId`s, fit within `isize::MAX`, and stay within Rust's maximum
 alignment (`2^29`).
 
 The size bound is the Reference's allocation limit
@@ -326,7 +336,7 @@ The size bound is the Reference's allocation limit
 
 The alignment bound is `Align::MAX` (`compiler/rustc_abi/src/lib.rs:1057-1058`,
 `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), which
-`Align::max_for_target` also yields on 64-bit targets:
+`Align::max_for_target` also yields on 32-bit and 64-bit targets:
 
 > "// LLVM has a maximal supported alignment of 2^29, we inherit that.
 > pub const MAX: Align = Align { pow2: 29 };" -/
@@ -653,7 +663,8 @@ noncomputable def ptrSubInMem (m : MemoryState) (elemSize : Nat) (p : PtrVal)
           .ok { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat - byteDelta) }
 
 /-- Wrapping modular pointer addition preserving provenance (`p.allocId`) and
-width (`p.width`): computes `(p.offsetBytes + countBits * elemSize) mod 2^64`.
+width (`p.width`): computes `(p.offsetBytes + countBits * elemSize)` modulo
+`2^tp.ptrBits` (`wrapAddrV2`).
 
 Models `<*const T>::wrapping_offset`, `<*const T>::wrapping_add`,
 `<*mut T>::wrapping_offset`, `<*mut T>::wrapping_add`, and their `byte_*`
@@ -661,16 +672,16 @@ variants (`elemSize = 1`), matching `intrinsics::arith_offset`
 (`library/core/src/ptr/const_ptr.rs:463-487,1053-1075`,
 `mut_ptr.rs:465-489,1148-1170`, `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Because two's-complement `isize`
-bit patterns are congruent modulo `2^64` to their signed integer values, this
+bit patterns are congruent modulo `2^tp.ptrBits` to their signed values, this
 handles both signed `wrapping_offset` and unsigned `wrapping_add` without UB
 even when out of bounds, null, dangling, or overflowing. -/
 noncomputable def ptrWrappingAdd (elemSize : Nat) (p : PtrVal)
     (countBits : Nat) : PtrVal :=
-  { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat + countBits * elemSize) }
+  { p with offsetBytes := wrapAddrV2 (p.offsetBytes.toNat + countBits * elemSize) }
 
 /-- Wrapping modular pointer subtraction preserving provenance (`p.allocId`)
 and width (`p.width`): computes
-`(p.offsetBytes - countBits * elemSize) mod 2^64`.
+`(p.offsetBytes - countBits * elemSize)` modulo `2^tp.ptrBits`.
 
 Models `<*const T>::wrapping_sub`, `<*mut T>::wrapping_sub`, and their
 `wrapping_byte_sub` variants (`elemSize = 1`), matching
@@ -680,9 +691,9 @@ Models `<*const T>::wrapping_sub`, `<*mut T>::wrapping_sub`, and their
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). -/
 noncomputable def ptrWrappingSub (elemSize : Nat) (p : PtrVal)
     (countBits : Nat) : PtrVal :=
-  let modulus := Nat.pow 2 64
+  let modulus := Nat.pow 2 tp.ptrBits
   let deltaMod := Nat.mod (countBits * elemSize) modulus
-  { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat + (modulus - deltaMod)) }
+  { p with offsetBytes := wrapAddrV2 (p.offsetBytes.toNat + (modulus - deltaMod)) }
 
 /-- Validate the raw pointer, bounds, alignment, `isize::MAX` byte-size limit,
 and mutability invariants for `&[T]` / `&mut [T]` in `m`, without requiring
@@ -722,7 +733,7 @@ noncomputable def sliceRefRawCheck (m : MemoryState) (isMut : Bool)
 /-- Validate the slice-reference invariants for `&[uN]` / `&mut [uN]` in `m`.
 `refValidInMem` uses this for integer slice elements, while non-integer slice
 elements use `sliceRefRawCheck` plus `validateSliceElemsV2`:
-- `len * elemSize < 2^63` (`isize::MAX` bound);
+- `len * elemSize < isizeMaxBytes` (`isize::MAX` bound);
 - non-null and aligned even when `len == 0`. A pointer with no provenance is
   accepted only when `len * elemSize == 0`;
 - for a provenance-bearing pointer: live allocation, in-bounds
@@ -868,7 +879,7 @@ mutual
       tbStampValFromRoots roots v :: tbStampValListFromRoots roots vs
 end
 
-/-- Clear stored 8-byte pointer tags whose span
+/-- Clear stored 8-byte pointer tags (Profile v3 has 64-bit pointers) whose span
 `[m.byteOffset, m.byteOffset + 8)` overlaps `[off, off + size)` of
 allocation `aid`. -/
 noncomputable def tbClearMemTagsRange (aid off size : Nat)
@@ -894,11 +905,27 @@ noncomputable def allocBaseAddr (aid : AllocId) : Nat :=
   aid * allocBaseAddrStride
 
 /-- Return `true` when allocation `a` fits within its disjoint 4 GiB address
-window below `2^64`. -/
+window below `2^64`.
+
+Every base address exceeds `2^32`, so narrower pointers cannot hold one. On a
+target that has them, a pointer with provenance has no address, and a cast that
+would expose one is refused (`evalPtrToIntCastV2`). -/
 noncomputable def allocAddrRepresentable (a : Allocation) : Bool :=
-  !Nat.beq a.allocId 0 &&
-    Nat.blt a.allocId allocBaseAddrStride &&
-    Nat.blt a.bytes.length allocBaseAddrStride
+  match tp with
+  | { ptrWidth := .p32, .. } => false
+  | { ptrWidth := .p64, .. } =>
+    !Nat.beq a.allocId 0 &&
+      Nat.blt a.allocId allocBaseAddrStride &&
+      Nat.blt a.bytes.length allocBaseAddrStride
+
+/-- Whether a pointer to the allocation `aid`, which `mem` no longer has, has no
+address either: `aid` has no window, or the target has narrow pointers
+(`allocAddrRepresentable`). -/
+@[reducible] noncomputable def danglingAddrRefusedV2 (aid : AllocId) : Bool :=
+  match tp with
+  | { ptrWidth := .p32, .. } => true
+  | { ptrWidth := .p64, .. } =>
+    Nat.beq aid 0 || !Nat.blt aid allocBaseAddrStride
 
 /-- Record that `aid` was exposed by `CastKind.ptrToInt` with pointer
 mutability `m` (`.mut` dominates `.shared` so exposing `*const` then `*mut`

@@ -445,14 +445,24 @@ and which sanitizers a build can request. "base.crt_static_default = true;"
 links the library statically, for which `rustc` also sets
 `cfg(target_feature = "crt-static")`.
 
+`x86_64_pc_windows_msvc.rs` has "pointer_width: 64," and this data layout:
+
+> "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+
+It differs from the first string only in `m:w`, the name mangling of object
+files, which the parser ignores like `m:e`. So the layout is that of the
+`x86_64` GNU target.
+
 **ABI.** Calls between captured bodies pass MIR values, so no register or stack
 convention is modeled. `Body.abi` records only the source-level `ExternAbi`.
-The signedness of `core::ffi::c_char` does differ (unsigned on `aarch64`);
-capture reads it from the session's `core`.
+Types of `core::ffi` do differ: `c_char` is unsigned on `aarch64`, and `c_long`
+has 32 bits on Windows. Capture reads them from the session's `core`. It admits
+`extern "system"` only on Linux.
 
 **Atomics.** The specifications set "base.max_atomic_width = Some(64);"
-(`x86_64`) and "max_atomic_width: Some(128)," (`aarch64`), so `AtomicU128`
-exists only on `aarch64`. Only the concurrent machine models atomics, and it
+(`x86_64` Linux) and "max_atomic_width: Some(128)," (`aarch64`) or
+"base.max_atomic_width = Some(128);" (Windows), so `AtomicU128` does not exist
+on `x86_64` Linux. Only the concurrent machine models atomics, and it
 admits only `x86_64-unknown-linux-gnu`, for the reasons given at
 `Trusted.Concurrency.concurrentTargetAdmittedV2`. Capture refuses `--concurrent`
 for every other target and refuses every atomic without that flag.
@@ -470,11 +480,19 @@ ABI of the `aarch64` target requires NEON
 
 So a function with `#[target_feature(enable = "neon")]` asks for nothing that
 the target lacks, and the program records no requirement for it. Capture checks
-that the session has `neon` and refuses every other `aarch64` feature. -/
+that the session has `neon` and refuses every other `aarch64` feature.
+
+Nor does an `x86_64` program record the features that its target has on every
+processor, such as SSE2. The Windows target has more of them than the GNU one:
+"base.features = "+cmpxchg16b,+sse3,+lahfsahf".into();". Capture requires the
+session to have exactly the features of the target
+(`CaptureTarget::x86_baseline` in `trusted/rustc-capture/src/ir/serialize.rs`)
+and those that the program records. -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu
   | x86_64UnknownLinuxMusl
+  | x86_64PcWindowsMsvc
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

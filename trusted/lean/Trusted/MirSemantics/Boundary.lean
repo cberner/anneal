@@ -998,6 +998,7 @@ noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   | .x86_64UnknownLinuxGnu => machineAdmittedV2 true false p body
   | .aarch64UnknownLinuxGnu => machineAdmittedV2 false true p body
   | .x86_64UnknownLinuxMusl => machineAdmittedV2 true false p body
+  | .x86_64PcWindowsMsvc => machineAdmittedV2 true false p body
 
 /-- For indirect calls the runtime callee is unknown. Conservatively check
 all possible bodies, including those reached through vtables. -/
@@ -1272,7 +1273,15 @@ noncomputable def ProgramVerifiedV2 (p : Program) (specs : SpecsV2) : Prop :=
 and stores them in a global `AtomicUsize` variable." The target toolchain
 may also replace an enabled check with a constant. Those constants stay in
 the MIR as captured.
-https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L12-L26 -/
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L12-L26
+
+That a positive answer is right is an assumption about the machine. It is the
+same one for every `x86_64` target, because "x86 run-time feature detection is
+OS independent." The detector reads CPUID and XCR0. It reports AVX2 or AVX-512F
+only if the processor lists the feature and "The OS must have signaled the CPU
+that it supports saving and restoring" the registers that the feature uses.
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/os/x86.rs#L1
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/os/x86.rs#L184-L281 -/
 noncomputable def onX86Machine (p : Program) (avx2 avx512f : Bool) : Program :=
   { p with bodies := p.bodies.map (fun b =>
     { b with basicBlocks := b.basicBlocks.map (fun bb =>

@@ -1266,7 +1266,7 @@ fn probe_for_target(
                     outcome: Outcome::Fault(fault),
                     events: Vec::new(),
                     final_state: None,
-                    x86_features: config.x86_features(),
+                    x86_features: config.x86_features,
                 },
             ));
         }

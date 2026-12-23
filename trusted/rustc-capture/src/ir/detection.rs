@@ -6,10 +6,10 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! How often one run can ask whether the CPU has AVX-512F.
+//! How often one run can ask whether the CPU has a feature such as AVX-512F.
 //!
-//! A claim in Lean gives the detector one answer. The standard library does not
-//! promise that, and on macOS two answers can differ. The thread that asks
+//! A claim in Lean gives each detector one answer. The standard library does
+//! not promise that, and on macOS two answers can differ. The thread that asks
 //! first computes the answer and stores it for the program, and a second thread
 //! that asks at the same time replaces it with its own:
 //! "self.0.store(value | Cache::INITIALIZED_BIT, Ordering::Relaxed);".
@@ -20,10 +20,20 @@ use super::{
     body::Body,
     serialize::reaches,
     terminators::{CoreCallOp, Terminator},
+    x86::X86Feature,
 };
 
-/// Return a body whose run can ask the AVX-512F detector twice, if there is
-/// one.
+/// Return a body whose run can ask twice for a feature whose detector can
+/// change its answer ([`X86Feature::depends_on_thread`]), if there is one.
+/// Different features do not matter to each other, because a claim holds for
+/// every combination of answers.
+pub(crate) fn asks_twice(bodies: &[Body]) -> Option<(&Body, X86Feature)> {
+    let mut features = X86Feature::ALL.iter().copied().filter(|f| f.depends_on_thread());
+    features.find_map(|feature| Some((asks_for_twice(bodies, feature)?, feature)))
+}
+
+/// Return a body whose run can ask the detector for `feature` twice, if there
+/// is one.
 ///
 /// A block can ask if it ends in a call of the detector or of a body with a
 /// block that can ask. A call through a pointer or a vtable counts as a call
@@ -33,12 +43,12 @@ use super::{
 /// other, or one that can execute again. If there is none, a run asks at most
 /// once, by induction on the depth of its calls. The outermost body executes at
 /// most one block that can ask, and that block asks itself or makes one call.
-pub(crate) fn asks_avx512f_twice(bodies: &[Body]) -> Option<&Body> {
+fn asks_for_twice(bodies: &[Body], feature: X86Feature) -> Option<&Body> {
     // Whether each body can ask. The search starts from `false` everywhere, and
     // each round only adds bodies, so it ends.
     let mut asking = vec![false; bodies.len()];
     let can_ask = |term: &Terminator, asking: &[bool]| match term {
-        Terminator::CoreCall { op, .. } => *op == CoreCallOp::X86Detect { avx512f: true },
+        Terminator::CoreCall { op, .. } => *op == CoreCallOp::X86Detect { feature },
         Terminator::Call { callee, .. }
         | Terminator::CallNe { eq_callee: callee, .. }
         | Terminator::CallVia { callee, .. } => asking.get(*callee) != Some(&false),

@@ -24,10 +24,11 @@ use anneal_mir_eval::{
     MachineState, Mutability, Operand, OrderingVal, Outcome, PanicStrategy, Place, ProbeConfig,
     Program, ProjectionElem, PtrVal, RodataByte, Rvalue, ScalarVal, Scope, Statement, StdlibCrate,
     StepOutcome, StepTrace, SysrootNumKind, SysrootNumOp, TargetEndian, TerminalOut, Terminator,
-    Ty, UbClass, UnOp, UnwindAction, Val, WitnessClass, check_val, decode_val, encode_val,
-    eval_body, eval_body_auto, eval_body_by_identity, eval_body_with_caller_mem,
-    eval_body_with_config, layout_of_ty, load_indirect, memory, probe_body, probe_body_with_policy,
-    store_indirect, validate_body_entry, validate_program_config,
+    Ty, UbClass, UnOp, UnwindAction, Val, WitnessClass, X86Feature, X86Features, check_val,
+    decode_val, encode_val, eval_body, eval_body_auto, eval_body_by_identity,
+    eval_body_with_caller_mem, eval_body_with_config, layout_of_ty, load_indirect, memory,
+    probe_body, probe_body_with_policy, store_indirect, validate_body_entry,
+    validate_program_config,
 };
 
 const U8_TY: Ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
@@ -1011,7 +1012,7 @@ fn counterexample_prober_finds_ub_and_validates_safe_fn() {
             outcome,
             events: Vec::new(),
             final_state: None,
-            x86_features: Vec::new(),
+            x86_features: X86Features::EMPTY,
         };
         let encoded = serde_json::to_string(&trace).unwrap();
         let decoded: StepTrace = serde_json::from_str(&encoded).unwrap();
@@ -5185,7 +5186,7 @@ fn ill_typed_schema5_shapes_fail_closed_during_evaluation() {
     const SLICE_CALL: &str = "core slice call signature is outside the Profile v2 model";
     const VECTOR_CALL: &str = "vector core call signature is outside the Profile v2 model";
     const DETECT_CALL: &str =
-        "no rule for X86Detect { avx512f: false } with these argument and result types";
+        "no rule for X86Detect { feature: avx2 } with these argument and result types";
     const CONST_LIT: &str = "unsupported constant type/literal combination";
     const V1_PROJECTION: &str = "projected operand unsupported in Profile v1";
     const V1_TERMINATOR: &str = "unmodeled Profile v1 MIR terminator";
@@ -5415,7 +5416,7 @@ fn ill_typed_schema5_shapes_fail_closed_during_evaluation() {
         ),
         (
             "CoreCallOp::X86Detect",
-            core_call(CoreCallOp::X86Detect { avx512f: false }),
+            core_call(CoreCallOp::X86Detect { feature: X86Feature::named("avx2").unwrap() }),
             DETECT_CALL,
             Some(V1_TERMINATOR),
         ),

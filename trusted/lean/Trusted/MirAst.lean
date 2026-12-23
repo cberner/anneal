@@ -13,6 +13,7 @@ public import Trusted.MirAst.Types
 public import Trusted.MirAst.Places
 public import Trusted.MirAst.Rvalues
 public import Trusted.MirAst.Statements
+public import Trusted.MirAst.X86
 public import Trusted.MirAst.Terminators
 public import Trusted.MirAst.Body
 
@@ -20,8 +21,8 @@ public import Trusted.MirAst.Body
 # Anneal MIR Abstract Syntax (`Trusted.MirAst`)
 
 Re-exports the modular captured `Runtime(PostCleanup)` MIR AST submodules under
-`Trusted.MirAst.*` (`Types`, `Places`, `Rvalues`, `Statements`, `Terminators`,
-and `Body`).
+`Trusted.MirAst.*` (`Types`, `Places`, `Rvalues`, `Statements`, `X86`,
+`Terminators`, and `Body`).
 
 ## Human-Comprehension Priority
 

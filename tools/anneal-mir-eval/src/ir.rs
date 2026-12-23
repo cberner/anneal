@@ -37,7 +37,7 @@ pub use self::{
     call_via::CallVia,
     library_ops::{BTreeSetOp, SliceOp, StructuralOp, VecOp},
     vtable::{VtableDesc, VtableMethod},
-    x86::{X86Feature, X86Features},
+    x86::{X86Feature, X86Features, X86Op, X86Vector},
 };
 
 /// Capture JSON schema version produced by `anneal-rustc-capture`.
@@ -1495,6 +1495,10 @@ pub enum CoreCallOp {
     X86ShuffleEpi32 {
         ty: Ty,
         imm: usize,
+    },
+    /// Another x86 intrinsic.
+    X86 {
+        op: X86Op,
     },
     /// `vld1q_u8` or `vld1q_u64`: load a vector through a pointer to a lane.
     NeonLd1 {

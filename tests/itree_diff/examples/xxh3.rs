@@ -37,6 +37,13 @@
 //! replay the same proofs. So do those of `--scalar`. The whole crate selects
 //! its NEON functions instead of the x86 ones.
 //!
+//! `--target=x86_64-unknown-linux-musl` works in every mode, with the target's
+//! standard library in the pinned Rust toolchain (`rustup target add`). Each
+//! capture for it is the one for `x86_64-unknown-linux-gnu` except for the
+//! `target` field, which each run checks. So the CPU feature detection, the
+//! recorded target features and the panic strategy are the same, and all proofs
+//! for the GNU target replay on it unchanged.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
@@ -71,6 +78,7 @@ use sha2::{Digest, Sha256};
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
 const AARCH64: &str = "aarch64-unknown-linux-gnu";
+const X86_64_MUSL: &str = "x86_64-unknown-linux-musl";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -109,8 +117,8 @@ const SCALAR: [&str; 32] = [
     "hash128_large_generic",
 ];
 
-/// The modules under `tests/xxh3/hash` that state results of `--hash` for
-/// x86_64.
+/// The modules under `tests/xxh3/hash` that state results of `--hash` for the
+/// x86_64 targets.
 const HASH_PROOFS: &[&str] = &[
     "Result.ScalarTotal",
     "Result.Reference",
@@ -126,7 +134,7 @@ const HASH_PROOFS: &[&str] = &[
 const NEON_PROOFS: &[&str] =
     &["Result.NeonWindows", "Result.Neon", "Result.NeonPublic", "Result.NeonDispatch"];
 
-/// Those that need only the functions in `SCALAR`, for either target.
+/// Those that need only the functions in `SCALAR`, for every target.
 const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -199,6 +207,24 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (Mode::Hash, Build::Std, AARCH64) => {
             "c7ae609d1455f9d8c80f286f1cf1528f157baadf5910ebc238a6193631f1665d"
         }
+        (Mode::Word, _, X86_64_MUSL) => {
+            "6706251df8df5ad30fd4df466a772fba536d21254b1a3808bdeb80935bce185c"
+        }
+        (Mode::Scalar, _, X86_64_MUSL) => {
+            "65ae9f4076735f5af1b9234fc9e8f4c6c25705139776a2d4f1f31978c43a54b7"
+        }
+        (_, Build::Std, X86_64_MUSL) => {
+            "4de80d0a3b3ef9bc49287db72415fe9e56bfc64f72c5dedc7585a9611b3cd3cb"
+        }
+        (_, Build::Baseline, X86_64_MUSL) => {
+            "22e239f49342cc5addc8f3b516fec100d528b557053e149266402fbb22e14de6"
+        }
+        (_, Build::Avx2, X86_64_MUSL) => {
+            "32d818e046a41766449ed89348cf6959ac57fa156ef1a20340e41c99a46925f6"
+        }
+        (_, Build::Avx512f, X86_64_MUSL) => {
+            "408b386c5b322a7953783d3bc874f6c3fecf147c064c03de008bc6bc59896743"
+        }
         _ => panic!("{target} needs --word, --scalar or --hash"),
     }
 }
@@ -230,21 +256,62 @@ fn run(inv: &Invocation, dir: &Path) {
     execute(inv, dir, 300).unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// Whether the crate asks the processor for AVX2 and AVX-512F on this target.
+/// `--hash` then replays [`HASH_PROOFS`], which cover every answer and the
+/// builds of `--no-std`.
+fn detects_x86_features(target: &str) -> bool {
+    matches!(target, X86_64 | X86_64_MUSL)
+}
+
+/// The constructor of `Trusted.MirAst.CaptureTarget` that a capture names.
+fn constructor(target: &str) -> &'static str {
+    match target {
+        X86_64 => "x86_64UnknownLinuxGnu",
+        AARCH64 => "aarch64UnknownLinuxGnu",
+        X86_64_MUSL => "x86_64UnknownLinuxMusl",
+        _ => panic!("unexpected target {target}"),
+    }
+}
+
+/// Another target whose capture must differ only in the target it names.
+fn twin(mode: Mode, target: &str) -> Option<&'static str> {
+    match (mode, target) {
+        (Mode::Word | Mode::Scalar, X86_64) => Some(AARCH64),
+        (Mode::Word | Mode::Scalar, AARCH64) => Some(X86_64),
+        (_, X86_64_MUSL) => Some(X86_64),
+        _ => None,
+    }
+}
+
 /// Check that the capture for the other target is the same file except for
 /// the target it names. With `execution_ignores_target` in
 /// `theory/Anneal/MirSymExec/V2/Canaries/X86.lean`, the captured functions
 /// then have the same results on both.
-fn check_only_target_differs(mode: Mode, target: &str, captured: &str) {
-    let mut constructors = [(X86_64, "x86_64UnknownLinuxGnu"), (AARCH64, "aarch64UnknownLinuxGnu")];
-    if target != X86_64 {
-        constructors.reverse();
-    }
-    let [(_, own), (other_target, other)] = constructors;
+fn check_only_target_differs(mode: Mode, build: Build, target: &str, other: &str, captured: &str) {
+    let own = constructor(target);
     assert_eq!(captured.matches(own).count(), 1);
     assert_eq!(
-        format!("{:x}", Sha256::digest(captured.replace(own, other))),
-        fingerprint(mode, Build::Std, other_target)
+        format!("{:x}", Sha256::digest(captured.replace(own, constructor(other)))),
+        fingerprint(mode, build, other)
     );
+}
+
+/// A Lean module which checks that the captures of `--hash` or `--scalar` are
+/// for `target`, a 64-bit one. The results that this replay states are about
+/// those captures.
+fn target_check(builds: &[Build], target: &str) -> String {
+    let modules = || builds.iter().map(|build| build.module());
+    let imports: String = modules().map(|module| format!("import {module}\n")).collect();
+    let checks: String = modules()
+        .map(|module| {
+            let target = constructor(target);
+            format!(
+                "example : {module}.program.target = .{target} ∧ \
+                 {module}.program.pointerWidthBits = 64 := ⟨rfl, rfl⟩\n"
+            )
+        })
+        .collect();
+    imports + &checks
 }
 
 /// Capture the crate at `lib` and write the result as a module of `dir`.
@@ -291,8 +358,8 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
     }
     let lean = pinned(&out.join("Captured.lean"), fingerprint(mode, build, target));
     let mut lean = String::from_utf8(lean).unwrap();
-    if matches!(mode, Mode::Word | Mode::Scalar) {
-        check_only_target_differs(mode, target, &lean);
+    if let Some(other) = twin(mode, target) {
+        check_only_target_differs(mode, build, target, other, &lean);
     }
     let mut module = "Captured";
     if mode == Mode::Hash {
@@ -419,6 +486,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = AARCH64;
                 continue;
             }
+            Some("--target=x86_64-unknown-linux-musl") => {
+                target = X86_64_MUSL;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -442,10 +513,10 @@ fn main() {
     let session = LeanTraceSession::prepare(&root, &cache).unwrap();
     let builds = match mode {
         Mode::NoStd(build) => vec![build],
-        Mode::Hash if target == X86_64 => [&[Build::Std][..], &Build::NO_STD].concat(),
+        Mode::Hash if detects_x86_features(target) => [&[Build::Std][..], &Build::NO_STD].concat(),
         _ => vec![Build::Std],
     };
-    for build in builds {
+    for &build in &builds {
         capture(&session, &dir, mode, build, target);
     }
 
@@ -482,7 +553,7 @@ fn main() {
         execute(&inv, &dir, seconds)
     };
     let results = match mode {
-        Mode::Hash if target == X86_64 => HASH_PROOFS,
+        Mode::Hash if detects_x86_features(target) => HASH_PROOFS,
         Mode::Hash => NEON_PROOFS,
         Mode::Scalar => SCALAR_PROOFS,
         _ => &[],
@@ -495,6 +566,9 @@ fn main() {
         }
         // Lean uses the last of several memory limits.
         compile_all(&modules, |m| lean(&m.base, &m.name, &["-M6144"], 900));
+        // Name the target that the proofs read from the captures.
+        fs::write(dir.join("Target.lean"), target_check(&builds, target)).unwrap();
+        lean(&dir, "Target", &[], 300).unwrap_or_else(|e| panic!("{e}"));
         return;
     }
 

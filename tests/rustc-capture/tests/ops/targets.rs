@@ -16,6 +16,13 @@ use super::common::*;
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
 const AARCH64: &str = "aarch64-unknown-linux-gnu";
+/// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
+/// there.
+const OTHER_X86_64: &[(&str, &str, &str)] = &[(
+    "x86_64-unknown-linux-musl",
+    "x86_64UnknownLinuxMusl",
+    r#"all(target_env = "musl", target_feature = "crt-static")"#,
+)];
 
 /// Capture `source` in crate scope for `target` and return the result.
 fn capture_for(target: &str, source: &str, extra: &[&str]) -> (Capture, Output) {
@@ -80,10 +87,60 @@ fn each_target_captures_its_own_cfg_and_names_itself_in_lean() {
     }
 }
 
+/// The x86_64 targets differ in their platform cfgs but not in their layout, in
+/// how they detect CPU features, or in what a feature requires.
+#[test]
+fn x86_64_targets_capture_the_same_program_except_for_their_cfgs() {
+    for &(target, ctor, cfg) in OTHER_X86_64 {
+        let source = format!(
+            r#"
+            #[cfg({cfg})]
+            pub fn native() -> u64 {{ 7001 }}
+            #[cfg(not({cfg}))]
+            pub fn native() -> u64 {{ 7000 }}
+            #[repr(C)]
+            pub struct Mixed {{ small: u8, wide: u128, word: usize }}
+            pub fn swap(x: &Mixed) -> Mixed {{
+                Mixed {{ small: x.small, wide: x.word as u128, word: x.wide as usize }}
+            }}
+            #[target_feature(enable = "avx2")]
+            fn wide(x: u64) -> u64 {{ x ^ native() }}
+            pub fn dispatch(x: u64) -> u64 {{
+                if std::is_x86_feature_detected!("avx512f") {{
+                    0
+                }} else if std::is_x86_feature_detected!("avx2") {{
+                    unsafe {{ wide(x) }}
+                }} else {{
+                    x
+                }}
+            }}
+            "#
+        );
+        let gnu = captured_for(X86_64, &source);
+        let other = captured_for(target, &source);
+        assert!(gnu.lean_source().contains("CoreCallOp.x86Detect true"), "{target}");
+        assert_eq!(
+            gnu.lean_source()
+                .replace("x86_64UnknownLinuxGnu", ctor)
+                .replace("(BitVec.ofNat 128 7000)", "(BitVec.ofNat 128 7001)"),
+            other.lean_source(),
+        );
+        compile_captured_lean_if_trusted_sources_present(&other.output.join("Captured.lean"));
+
+        // A further feature is recorded in the same way.
+        let avx2 = |target| {
+            let (fixture, output) =
+                capture_for(target, "pub fn selected() {}", &["--target-feature", "avx2"]);
+            assert!(output.status.success(), "{target}: {} {}", stdout(&output), stderr(&output));
+            fixture.lean_source()
+        };
+        assert_eq!(avx2(X86_64).replace("x86_64UnknownLinuxGnu", ctor), avx2(target));
+    }
+}
+
 #[test]
 fn unmodeled_targets_are_refused_before_the_compiler_runs() {
     for target in [
-        "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl",
         "aarch64-apple-darwin",
         "aarch64_be-unknown-linux-gnu",
@@ -99,7 +156,7 @@ fn unmodeled_targets_are_refused_before_the_compiler_runs() {
 
 /// Builtin cfgs. rustc denies each on the command line for every target, even
 /// where it sets the same cfg itself.
-const FORGED: [&str; 14] = [
+const FORGED: [&str; 15] = [
     r#"target_arch="aarch64""#,
     r#"target_arch="x86_64""#,
     r#"target_os="none""#,
@@ -112,6 +169,7 @@ const FORGED: [&str; 14] = [
     r#"target_has_atomic="128""#,
     r#"target_feature="avx512f""#,
     r#"target_feature="neon""#,
+    r#"target_feature="crt-static""#,
     "target_has_reliable_f128_math",
     "windows",
 ];
@@ -193,6 +251,12 @@ fn atomics_are_captured_only_for_x86_64() {
         let (fixture, output) = capture_for(AARCH64, source, &concurrent);
         let expected = "--concurrent does not support aarch64-unknown-linux-gnu";
         assert_refused(source, &fixture, &output, expected);
+        assert_eq!(status(&output)["status"], "unsupported");
+    }
+    for &(target, ..) in OTHER_X86_64 {
+        let (fixture, output) = capture_for(target, narrow, &concurrent);
+        let expected = format!("--concurrent does not support {target}");
+        assert_refused(target, &fixture, &output, &expected);
         assert_eq!(status(&output)["status"], "unsupported");
     }
     for source in [wide, narrow] {

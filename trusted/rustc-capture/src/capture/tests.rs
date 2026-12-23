@@ -317,14 +317,15 @@ fn target_feature_options_gate_admits_only_the_requested_flag() {
 
 #[test]
 fn session_target_features_must_be_the_recorded_closure() {
-    let baseline = BTreeSet::from(X86_64_BASELINE_FEATURES);
+    let features = ir::CaptureTarget::X86_64UnknownLinuxGnu.x86_baseline();
+    let baseline: BTreeSet<_> = features.unwrap().iter().copied().collect();
     let avx2 = BTreeSet::from(["avx", "avx2", "sse", "sse2", "sse3", "sse4.1", "sse4.2", "ssse3"]);
     let with = |more: &BTreeSet<&'static str>| -> BTreeSet<&'static str> { &baseline | more };
     let cfg = |features: &BTreeSet<&'static str>| -> BTreeSet<Option<&'static str>> {
         features.iter().copied().map(Some).collect()
     };
     let check = |closure: Option<&BTreeSet<&str>>, session: &BTreeSet<&'static str>| {
-        check_target_feature_sets(true, closure, &cfg(session), session, session)
+        check_target_feature_sets(features, closure, &cfg(session), session, session)
     };
     assert_eq!(check(None, &baseline), Ok(()));
     assert_eq!(check(Some(&avx2), &with(&avx2)), Ok(()));
@@ -349,24 +350,41 @@ fn session_target_features_must_be_the_recorded_closure() {
         (&with(&avx2), &baseline, false),
         (&BTreeSet::from(["fxsr", "sse", "sse2"]), &baseline, true),
     ] {
-        let checked = check_target_feature_sets(true, None, &cfg(exposed), exposed, enabled);
+        let checked = check_target_feature_sets(features, None, &cfg(exposed), exposed, enabled);
         assert_eq!(checked.is_ok(), ok, "{checked:?}");
     }
     // A cfg value that no session feature backs, including the bare name.
     for forged in [Some("avx2"), None] {
         let mut cfg = cfg(&baseline);
         cfg.insert(forged);
-        let err = check_target_feature_sets(true, None, &cfg, &baseline, &baseline).unwrap_err();
+        let err =
+            check_target_feature_sets(features, None, &cfg, &baseline, &baseline).unwrap_err();
         assert!(err.contains("cfg(target_feature) values"), "{err}");
     }
-    let err =
-        check_target_feature_sets(true, None, &BTreeSet::new(), &baseline, &baseline).unwrap_err();
+    let err = check_target_feature_sets(features, None, &BTreeSet::new(), &baseline, &baseline)
+        .unwrap_err();
     assert!(err.contains("cfg(target_feature) values"), "{err}");
     // Other architectures have a default feature set but no recorded root.
+    let features = ir::CaptureTarget::Aarch64UnknownLinuxGnu.x86_baseline();
     let neon = BTreeSet::from(["neon"]);
-    let other = |closure| check_target_feature_sets(false, closure, &cfg(&neon), &neon, &neon);
+    let other = |closure| check_target_feature_sets(features, closure, &cfg(&neon), &neon, &neon);
     assert_eq!(other(None), Ok(()));
     assert!(other(Some(&avx2)).unwrap_err().contains("requires an x86_64 target"));
+}
+
+#[test]
+fn crt_static_cfg_must_be_the_linking_mode_of_the_session() {
+    let without = BTreeSet::from([Some("sse2")]);
+    let with = BTreeSet::from([Some("crt-static"), Some("sse2")]);
+    assert_eq!(without_crt_static(with.clone(), true).unwrap(), without);
+    assert_eq!(without_crt_static(without.clone(), false).unwrap(), without);
+    let err = without_crt_static(without, true).unwrap_err();
+    assert!(err.contains("lacks the session's crt-static"), "{err}");
+    // A session that does not link statically backs no such value.
+    let forged = without_crt_static(with, false).unwrap();
+    let session = BTreeSet::from(["sse2"]);
+    let err = check_target_feature_sets(None, None, &forged, &session, &session).unwrap_err();
+    assert!(err.contains("cfg(target_feature) values"), "{err}");
 }
 
 #[test]
@@ -384,17 +402,18 @@ fn target_profile_gate_requires_64_bit_little_endian() {
 
 #[test]
 fn target_specification_gate_requires_the_named_platform_and_data_layout() {
-    use ir::CaptureTarget::{Aarch64UnknownLinuxGnu, X86_64UnknownLinuxGnu};
+    use ir::CaptureTarget::*;
     for (target, other) in [
         (X86_64UnknownLinuxGnu, Aarch64UnknownLinuxGnu),
         (Aarch64UnknownLinuxGnu, X86_64UnknownLinuxGnu),
+        (X86_64UnknownLinuxMusl, Aarch64UnknownLinuxGnu),
     ] {
-        let good = [target.arch(), "linux", "gnu", target.data_layout()];
+        let good = [target.arch(), target.os(), target.env(), target.data_layout()];
         checked_target_spec(target, good[0], good[1], good[2], good[3]).unwrap();
         for (i, (field, wrong)) in [
             ("arch", other.arch()),
             ("os", "freebsd"),
-            ("env", "musl"),
+            ("env", "uclibc"),
             ("data_layout", other.data_layout()),
         ]
         .into_iter()

@@ -1164,6 +1164,26 @@ theorem refute_boundary_v2_target_machine_neon :
       BodyStaticAdmittedV2 (prog .aarch64UnknownLinuxGnu) body = true :=
   ⟨fun hVer => Bool.noConfusion hVer.2.1, rfl⟩
 
+/-- The other `x86_64` targets. -/
+def otherX8664Targets : List CaptureTarget := [.x86_64UnknownLinuxMusl]
+
+/-- Anti-overreach canary: each of them admits what the GNU target admits, an
+entry feature, a build feature, the detector and every intrinsic, and rejects
+a NEON call. -/
+theorem positive_boundary_v2_target_machine_other_x86_64 :
+    otherX8664Targets.all (fun target =>
+      BodyStaticAdmittedV2 (machineProgV2 target .avx2 none)
+          (machineBodyV2 .avx2 none) &&
+        BodyStaticAdmittedV2
+          { machineProgV2 target .baseline none with targetFeature := .avx2 }
+          (machineBodyV2 .baseline none) &&
+        (detectAvx2 :: x86Intrinsics).all (fun op =>
+          BodyStaticAdmittedV2 (machineProgV2 target .baseline (some op))
+            (machineBodyV2 .baseline (some op))) &&
+        !BodyStaticAdmittedV2 (machineProgV2 target .baseline (some .neonDetect))
+          (machineBodyV2 .baseline (some .neonDetect))) = true :=
+  rfl
+
 /-- Guards `boundary_v2_neon_detector_listed`,
 `boundary_v2_neon_memory_listed`, and `boundary_v2_neon_registers_listed`:
 `isNeonCoreCall` lists every NEON operation. -/

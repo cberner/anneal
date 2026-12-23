@@ -784,6 +784,17 @@ impl MachineState {
         local_id: u32,
         config: &EvalConfig,
     ) -> Result<MemPlace, FaultDetail> {
+        with_target_layout(program.target.layout(), || {
+            self.force_allocation_for_target(program, local_id, config)
+        })
+    }
+
+    fn force_allocation_for_target(
+        &mut self,
+        program: &Program,
+        local_id: u32,
+        config: &EvalConfig,
+    ) -> Result<MemPlace, FaultDetail> {
         let Some(frame_idx) = self.frames.len().checked_sub(1) else {
             return Err(FaultDetail::unsupported("empty call stack"));
         };

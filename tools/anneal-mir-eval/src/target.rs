@@ -11,7 +11,8 @@
 //!
 //! The functions that take a [`Program`](crate::ir::Program) evaluate it with
 //! the layout of its target. The ones that take only types and values use the
-//! layout in effect on the thread, which [`with_target_layout`] sets.
+//! layout in effect on the thread, which [`with_target_layout`] sets. A caller
+//! that builds the arguments of a program or formats its results needs it too.
 
 extern crate std;
 

@@ -581,6 +581,16 @@
 @@ -19,1 +19,1 @@
 -  have hp : (p >>> 64).toNat < 4294967296 := by
 +  have hp : (p >>> 64).toNat < 18446744073709551616 := by
+--- a/Result/NeonWindows.lean.in
++++ b/Result/NeonWindows.lean.in
+@@ -47,2 +47,2 @@
+   ⟨rfl, rfl, ⟨⟨[.ptr ⟨some 1, 0, .isize⟩, windowAt 1], windowSample⟩, 1, 3, _,
+-      ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl⟩⟩,
++      ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl⟩⟩,
+@@ -58,2 +58,2 @@
+   ⟨rfl, rfl, ⟨⟨[.ptr ⟨some 1, 0, .isize⟩, windowAt 1, windowAt 67], windowSample⟩, 1, 3, _,
+-      ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl⟩⟩,
++      ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl⟩⟩,
 --- a/Result/ScalarPaths.lean.in
 +++ b/Result/ScalarPaths.lean.in
 @@ -57,1 +57,1 @@

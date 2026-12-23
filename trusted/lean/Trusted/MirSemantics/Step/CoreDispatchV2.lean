@@ -26,6 +26,7 @@ public import Trusted.MirSemantics.StructuralContracts
 public import Trusted.MirSemantics.VecContracts
 public import Trusted.MirSemantics.SliceContracts
 public import Trusted.MirSemantics.CollectionContracts
+public import Trusted.MirSemantics.X86Ops
 public import Trusted.MirSemantics.Step.PlacesV2
 public import Trusted.MirSemantics.Step.RvaluesV2
 public import Trusted.MirSemantics.SliceSort
@@ -723,15 +724,6 @@ noncomputable def execSimdLanewiseV2 (op : BinOp) (ty : MirTy)
         | .ok vs => .ok (.array vs)
   | _, _ => .error .unsupported
 
-/-- The x86 vector storage types use signed i64 lanes. Each lane stores
-the low 64 bits, even for logical shifts and unsigned products.
-rust-lang/rust `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
-`library/stdarch/crates/core_arch/src/x86/mod.rs:192,309`:
-> "pub struct __m256i(4 x i64);"
-> "pub struct __m512i(8 x i64);" -/
-noncomputable def x86Lane (n : Nat) : Val :=
-  .scalar ⟨.i64, true, BitVec.ofNat 128 (Nat.mod n (Nat.pow 2 64))⟩
-
 /-- Shuffle four dwords in each 128-bit block independently. The two
 adjacent i64 lanes form one little-endian block. For output dword `i`,
 the corresponding two bits of `imm` select its input within this block.
@@ -758,11 +750,13 @@ noncomputable def x86Shuffle (imm : Nat) :
 
 /-- Logical shifts operate on bits and zero counts of 64 or more.
 rust-lang/rust `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, under
-`library/stdarch/crates/core_arch/src/x86/`, `avx2.rs:2865-2874,3284-3293`
-and `avx512f.rs:20341-20350,20499-20508`:
+`library/stdarch/crates/core_arch/src/x86/`, `sse2.rs:830-838`,
+`avx2.rs:2865-2874,3284-3293`, and `avx512f.rs:20341-20350,20499-20508`:
 > "if IMM8 >= 64 {"
+> "_mm_setzero_si128()"
 > "_mm256_setzero_si256()"
 > "_mm512_setzero_si512()"
+> "transmute(simd_shr(a.as_u64x2(), u64x2::splat(IMM8 as u64)))"
 > "transmute(simd_shr(a.as_u64x4(), u64x4::splat(IMM8 as u64)))"
 > "transmute(simd_shl(a.as_u64x8(), u64x8::splat(IMM8 as u64)))" -/
 noncomputable def x86Shift (left : Bool) (imm : Nat) :
@@ -776,6 +770,22 @@ noncomputable def x86Shift (left : Bool) (imm : Nat) :
     | .ok tail => .ok (x86Lane n :: tail)
     | .error k => .error k
   | _ => .error .unsupported
+
+/-- `_mm_srli_epi64`, the one operation of `execX86V2` that has a version for
+`__m128i`. This makes the same checks as `execX86V2` for the wider vectors. -/
+noncomputable def execX86M128V2 (op : CoreCallOp)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : Except FaultKind Val :=
+  match op, args with
+  | .x86SrliEpi64 ty imm, [(t, .array vs)] =>
+    if !MirTy.beq ty (.simd (.int .i64 true) 2 4) ||
+        !MirTy.beq dstTy ty || !MirTy.beq t ty ||
+        !checkValV2 (.array vs) ty || !Nat.blt imm 256 then
+      .error .unsupported
+    else
+      match x86Shift false imm vs with
+      | .ok xs => .ok (.array xs)
+      | .error k => .error k
+  | _, _ => .error .unsupported
 
 /-- Integer x86 stdarch operations. Reject any mismatch in input and
 result types, layout, lane validity, arity or 8-bit immediate. The caller
@@ -799,7 +809,7 @@ noncomputable def execX86V2 (op : CoreCallOp)
   | .simd (.int .i64 true) lanes align =>
     if !(Nat.beq lanes 4 && Nat.beq align 5 || Nat.beq lanes 8 && Nat.beq align 6)
         || !args.all (fun a => checkValV2 a.2 a.1) then
-      .error .unsupported
+      execX86M128V2 op args dstTy
     else
       match op, args with
       | .x86Set1Epi32 ty, [(.int .i32 true, .scalar v)] =>
@@ -2361,6 +2371,10 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
           .fault .undefined
         else .ok v m
     | _, _ => .fault .unsupported
+  | .x86 op =>
+    match execX86OpV2 m op args dstTy with
+    | .ok (v, m') => .ok v m'
+    | .error k => .fault k
   | .neonLd1 ty =>
     match execNeonLd1V2 m ty args dstTy with
     | .ok v => .ok v m
@@ -2644,6 +2658,7 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _
   | .tryBranchResult _ _ | .tryBranchOption _
   | .fromResidualResult _ _ | .fromResidualOption _ | .panicAbort => true
+  | .x86 op => !x86OpAccessesMemory op
   | _ => false
 
 /-- Commit a validated byte copy only after the source read and destination

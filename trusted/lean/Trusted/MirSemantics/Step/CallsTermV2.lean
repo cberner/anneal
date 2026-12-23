@@ -83,9 +83,10 @@ the operands are evaluated:
     would give each buffer two owners.
 - For raw-pointer core calls (`.ptrIsNull`, `.ptrNull`,
   `.ptrSliceFromRawParts`, `.ptrIsAligned`, `.ptrReadUnaligned`,
-  `.ptrWriteUnaligned`, `.neonLd1`, `.neonSt1`, `.ptrCopyNonoverlapping`,
-  `.ptrCopyFromNonoverlapping`, `.ptrRead`, `.ptrWrite`, `.ptrCopy`,
-  `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`, `.ptrCast`),
+  `.ptrWriteUnaligned`, `.neonLd1`, `.neonSt1`, `.x86 op` if `op` accesses
+  memory, `.ptrCopyNonoverlapping`, `.ptrCopyFromNonoverlapping`, `.ptrRead`,
+  `.ptrWrite`, `.ptrCopy`, `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`,
+  `.ptrCast`),
   Option calls with explicit fallback, expect or borrow, and the
   reference-taking `MaybeUninit` calls (`.maybeUninitAsPtr`,
   `.maybeUninitAsMutPtr`, `.maybeUninitAssumeInitRead`,
@@ -178,6 +179,11 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId
+  | .x86 op =>
+    !x86OpAccessesMemory op ||
+      (moveDefinitelyDisjoint args dst &&
+        !callInPlaceArgsV2 locals args &&
+        !localIsIndirectV2 locals dst.localId)
   | .optionExpect inner =>
     moveDefinitelyDisjoint args dst && !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId &&

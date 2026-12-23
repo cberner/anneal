@@ -287,8 +287,11 @@ guard_id = "boundary_v2_target_machine_x86_intrinsics"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "An aarch64 program calls no x86 intrinsic"
-anchor = "  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _ => true"
-replacement = "  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ => true"
+anchor = """
+  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
+  | .x86 _ => true"""
+replacement = """
+  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _ => true"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_machine_x86_intrinsics"
 needs_wf_helper = false

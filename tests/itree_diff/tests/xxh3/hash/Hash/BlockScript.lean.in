@@ -1,0 +1,77 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.LongScript
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The proof scripts shared by the functions that hash long inputs and pass
+whole blocks of stripes to one function. Their bodies differ only in the
+functions they call. They return for 64 bytes or more. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+
+/-- Stripes of data that starts at a position. -/
+theorem strs_skip (D E pos A) : ∀ k, strs (skip D pos) (skip E 0) 0 A k = strs D E pos A k
+  | 0 => rfl
+  | k + 1 => by
+    change acc (strs (skip D pos) (skip E 0) 0 A k) (skip (skip D pos) (0 + 64 * k))
+        (skip (skip E 0) (8 * k)) = acc (strs D E pos A k) (skip D (pos + 64 * k)) (skip E (8 * k))
+    rw [strs_skip D E pos A k, skip_skip, skip_skip, Nat.zero_add, Nat.zero_add]
+
+/-- The last stripe after the stripes that follow the last full block. -/
+theorem fin_eq (D E n : Nat) {a c : Nat} (ha : a = 1024 * ((n - 1) / 1024))
+    (hc : c = (n - 1 - 1024 * ((n - 1) / 1024)) / 64) (A) (hA : A = blks D E ((n - 1) / 1024)) :
+    acc (strs (skip D a) (skip E 0) 0 A c) (skip D (n - 64)) (skip E 121) = fin D n E := by
+  subst ha hc hA
+  rw [strs_skip]; rfl
+
+set_option hygiene false in
+
+/-- Finish a long hash after its last block. There may be no stripe left. -/
+macro "mir_blocks_end" : tactic => `(tactic| (
+  mir_auto
+  mir_done
+  refine ⟨?_, by mir_frame, trivial⟩
+  mir_unname
+  first | unfold hl | unfold join128 pl hl
+  rw [fin_eq D E n ?_ ?_ _ ?_]
+  all_goals first | omega | rfl | (rw [hb]; rfl)))
+
+set_option hygiene false in
+
+/-- Run a long hash with no full block before the last one. -/
+macro "mir_blocks_one" : tactic => `(tactic| (
+  mir_enter
+  mir_to 12 0
+  mir_slot 10 := arr 8 ini using ini_arr
+  generalize sec dD s = E
+  by_cases hr : (n - 1) / 64 = 0
+  all_goals mir_blocks_end))
+
+set_option hygiene false in
+
+/-- Run a long hash with full blocks before the last one. -/
+macro "mir_blocks_many" : tactic => `(tactic| (
+  mir_enter
+  mir_to 12 0
+  mir_slot 10 := arr 8 ini using ini_arr
+  generalize sec dD s = E
+  mir_to 12 6
+  mir_to 12 6
+  mir_loop i from 1 to (n - 1) / 1024
+    cells 10 := wv 8 (blks D E i), 45 := chunkS p (off + 1024 * i) ((n - 1) / 1024 * 16 - 16 * i) 16
+  · mir_to 12 6
+    mir_next ih
+  by_cases hr : (n - 1) / 64 = (n - 1) / 1024 * 16
+  all_goals mir_blocks_end))
+end
+
+end Xxh

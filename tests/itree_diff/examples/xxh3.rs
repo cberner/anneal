@@ -9,7 +9,7 @@
 //! Replay proofs about captures of XXH3.
 //!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
-//! 9a1ebc79489fdd846c5bf73cee808c26bb9219ed. From the Anneal root, run
+//! 673e605d8104278e44117598d8754113f8156aa4. From the Anneal root, run
 //! `cargo run --locked -p anneal-itree-diff --example xxh3 -- /path/to/xxh3`
 //! with the pinned Rust and Lean toolchains on x86_64 Linux. This replays x86
 //! array loads, array stores and stripes on the whole crate. After the
@@ -185,16 +185,16 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "6b6a6b3828415248bce1a68e2d41016bc8752783a717ba3098a52336e11b08a5"
         }
         (_, Build::Std, X86_64) => {
-            "832e2566515c723e6666fb25e1b3966ee98c07e4129f53d85e7070061e901379"
+            "cc23850a83816a17907b1da12ef80dd877643363caa822758ad7880bfaf382f9"
         }
         (_, Build::Baseline, X86_64) => {
-            "88141cfd2cb507148cabaddba1d39e7c04d5ded1b3795ac2db0d5ff094090e70"
+            "dd6f0bab4052c08aa923b2b20a98613622d5c567f50bdb2fbdd40bd7d15f0ed8"
         }
         (_, Build::Avx2, X86_64) => {
-            "1c45ef338f636de396232dc6ee1005063e003a0e30ca435df0d867fddcacd160"
+            "135464c005b86b5e8b16e726a74778ba59ab4683cbba1a16b22fd18e78e5cb71"
         }
         (_, Build::Avx512f, X86_64) => {
-            "f08096a999424ae6c41df3143caf1b13a81e9d7b8fc544d2eed67cd4067215ff"
+            "e49517f40afc8622e3b5dd62f152d4c576e8b95ec2b2bbe811b8bf32d2471556"
         }
         (Mode::Hash, Build::Std, AARCH64) => {
             "c7ae609d1455f9d8c80f286f1cf1528f157baadf5910ebc238a6193631f1665d"
@@ -282,7 +282,7 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
     if selected.is_empty() {
         inv = inv.arg("--scope").arg("crate");
     }
-    run(&inv.arg("--shard-min-bodies").arg("52"), dir);
+    run(&inv.arg("--shard-min-bodies").arg("54"), dir);
 
     let record = fs::read(out.join("capture.json")).unwrap();
     let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
@@ -433,7 +433,7 @@ fn main() {
     let dir = tmp.path().canonicalize().unwrap();
     for (name, expected) in [
         ("lib.rs", "097f81b368a72f5d4f4b30692daa3a3ac7c999b33122f72a8fe9344561735607"),
-        ("xxh3.rs", "277bafe5c0f9eb1c4008161d2e60a2d018b8ad012e6d3bf2d7122c6f523cbdee"),
+        ("xxh3.rs", "ce766f2ab57e3dd50b830a7da2863fa20140d3ee1dd230eca5868c43537af55b"),
     ] {
         fs::write(dir.join(name), pinned(&checkout.join("src").join(name), expected)).unwrap();
     }

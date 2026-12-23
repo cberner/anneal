@@ -25,8 +25,8 @@ section Places
 -- In an indexed place idx names a local holding the lane number.
 -- Resolve that local before projecting the word at byte offset j * 8.
 abbrev Locals := List LocalSlot
-abbrev tys := Captured.body_29.locals
-abbrev vt := Captured.body_29.vtables
+abbrev tys := Captured.body_31.locals
+abbrev vt := Captured.body_31.vtables
 abbrev accAt (idx : Nat) : Place := ⟨1, [.deref, .index idx]⟩
 abbrev projected (off : Nat) :=
   PlaceDestV2.derefProjected (.array U 8) ⟨64, 3⟩ U off (ptr 1)
@@ -80,7 +80,7 @@ variable {u v : Bool} {cm : CallerMemory} {m m' : MemoryState}
 theorem bin (bb : BasicBlock) (dst : Nat) (l1 : Locals)
     {op : BinOp} (lhs rhs : Operand) {x y z : Val} {ty : MirTy}
     (he : evalBinOp op x y = .ok z) (hc : checkValV2 z ty = true)
-    (hbb : Trusted.MirSemantics.getElem? Captured.body_29.basicBlocks b = some bb)
+    (hbb : Trusted.MirSemantics.getElem? Captured.body_31.basicBlocks b = some bb)
     (hs : Trusted.MirSemantics.getElem? bb.statements j =
       some (.assign ⟨dst, []⟩ (.binaryOp op lhs rhs)))
     (ht : placeStaticTyV2 tys ⟨dst, []⟩ = some ty)
@@ -88,16 +88,16 @@ theorem bin (bb : BasicBlock) (dst : Nat) (l1 : Locals)
       resultOf (evalBinOp op x y) l1 m)
     (hd : Trusted.MirSemantics.getElem? l1 dst = some un)
     (hw : Trusted.MirSemantics.setElem? l1 dst (iv z) = some l')
-    (haz : checkAssignCopyHazardV2 Captured.body_29.locals l m (.local dst) ty
+    (haz : checkAssignCopyHazardV2 Captured.body_31.locals l m (.local dst) ty
       (.binaryOp op lhs rhs) = .ok () := by rfl) :
     evalStepV2 (p u v) (st cm m b j l) = .step (st cm m b (j + 1) l') := by
   rw [he] at hr
-  exact evalStepV2_assign_local (body := Captured.body_29) rfl hbb hs ht hr
+  exact evalStepV2_assign_local (body := Captured.body_31) rfl hbb hs ht hr
     (writePlaceDestV2_immediate_ok hc hd hw) haz
 
 theorem loadAcc (bb : BasicBlock) (idx dst : Nat) (z : W)
     (hr : readPlaceV2 tys l m false (accAt idx) = .ok (U, some (word z), l, m))
-    (hbb : Trusted.MirSemantics.getElem? Captured.body_29.basicBlocks b = some bb)
+    (hbb : Trusted.MirSemantics.getElem? Captured.body_31.basicBlocks b = some bb)
     (hs : Trusted.MirSemantics.getElem? bb.statements j =
       some (.assign ⟨dst, []⟩ (.use (.copy (accAt idx)))))
     (ht : placeStaticTyV2 tys ⟨dst, []⟩ = some U)
@@ -109,7 +109,7 @@ theorem loadAcc (bb : BasicBlock) (idx dst : Nat) (z : W)
     dsimp only [evalRvalueV2, evalOperandToSlotV2]
     rw [hr]
     rfl
-  exact evalStepV2_assign_local (body := Captured.body_29) rfl hbb hs ht hv
+  exact evalStepV2_assign_local (body := Captured.body_31) rfl hbb hs ht hv
     (writePlaceDestV2_immediate_ok (checked z) hd hw)
 
 theorem encoded (x : W) :
@@ -141,7 +141,7 @@ theorem storeAcc (bb : BasicBlock) (idx src : Nat)
     {off : Nat} {a x k : Stripe} {i : Nat} {z : W}
     (hr : resolvePlaceDestV2 tys l (live a x k i) (accAt idx) U = .ok (projected off))
     (hw : writeBytes (live a x k i) ⟨1, 0 + off⟩ 3 (Unaligned.plain (raw z)) = .ok m')
-    (hbb : Trusted.MirSemantics.getElem? Captured.body_29.basicBlocks b = some bb)
+    (hbb : Trusted.MirSemantics.getElem? Captured.body_31.basicBlocks b = some bb)
     (hs : Trusted.MirSemantics.getElem? bb.statements j =
       some (.assign (accAt idx) (.use (mv src))))
     (ht : placeStaticTyV2 tys (accAt idx) = some U)
@@ -149,7 +149,7 @@ theorem storeAcc (bb : BasicBlock) (idx src : Nat)
       .ok (word z, l', live a x k i)) :
     evalStepV2 (p u v) (st cm (live a x k i) b j l) =
       .step (st cm m' b (j + 1) l') := by
-  rw [evalStepV2_stmt (body := Captured.body_29) rfl hbb hs]
+  rw [evalStepV2_stmt (body := Captured.body_31) rfl hbb hs]
   dsimp only [evalStatementV2, frameV2]
   rw [ht]
   dsimp only
@@ -164,7 +164,7 @@ abbrev wrap := SysrootNumOp.mk .wrappingAdd .i64 false
 
 theorem wrapping (bb : BasicBlock) (src1 src2 dst : Nat) (l1 : Locals)
     (x y : W)
-    (hbb : Trusted.MirSemantics.getElem? Captured.body_29.basicBlocks b = some bb)
+    (hbb : Trusted.MirSemantics.getElem? Captured.body_31.basicBlocks b = some bb)
     (hend : Trusted.MirSemantics.getElem? bb.statements j = none)
     (hlen : Nat.beq j bb.statements.length = true)
     (ht : bb.terminator = .sysrootCall wrap [mv src1, mv src2]
@@ -174,12 +174,12 @@ theorem wrapping (bb : BasicBlock) (src1 src2 dst : Nat) (l1 : Locals)
     (hd : Trusted.MirSemantics.getElem? l1 dst = some un)
     (hw : Trusted.MirSemantics.setElem? l1 dst (slot (x + y)) = some l')
     (hClean : bb.cleanup = false)
-    (hTgt : Nat.blt (b + 1) Captured.body_29.basicBlocks.length = true)
+    (hTgt : Nat.blt (b + 1) Captured.body_31.basicBlocks.length = true)
     (hMv : moveDefinitelyDisjoint [mv src1, mv src2] ⟨dst, []⟩ = true)
     (hDst : Trusted.MirSemantics.getElem? tys dst = some U)
     (hMatch : callArgsMatchBody tys [mv src1, mv src2] [U, U] = true) :
     evalStepV2 (p u v) (st cm m b j l) = .step (st cm m (b + 1) 0 l') := by
-  exact evalStepV2_sysrootNum_ok (body := Captured.body_29) rfl hbb hend hlen ht
+  exact evalStepV2_sysrootNum_ok (body := Captured.body_31) rfl hbb hend hlen ht
     hargs (add x y) (writePlaceV2_immediate_ok (checked (x + y)) hd hw)
     hClean rfl hTgt rfl hMv hDst hMatch
 
@@ -240,7 +240,7 @@ theorem mix :
   refine runsToV2_trans (s2 := st cm (beforeStores a x k i) 9 2
       (L (slot (x.get i)) (slot (k.get i))))
     (advance_runs (n := 2) rfl) ?_
-  exact .step (bin Captured.body_29.basicBlocks[9] 22 (L un un) (mv 23) (mv 24)
+  exact .step (bin Captured.body_31.basicBlocks[9] 22 (L un un) (mv 23) (mv 24)
     (xor (x.get i) (k.get i)) (checked _) rfl rfl rfl rfl rfl rfl) (.refl _)
 
 abbrev maskLit := Operand.constant ⟨U, .scalar (BitVec.ofNat 128 4294967295)⟩
@@ -254,7 +254,7 @@ theorem multiply :
   let L := mulSlots x k i un
   let low := slot (lo y)
   let high := slot (hi y)
-  let bb := Captured.body_29.basicBlocks[12]
+  let bb := Captured.body_31.basicBlocks[12]
   refine .step (s' := S 8 (L un (slot y) d d))
     (copyScalar u v cm bb 22 39 (checked y) rfl rfl rfl rfl rfl rfl) ?_
   refine .step (s' := S 9 (L low un d d))
@@ -319,11 +319,11 @@ theorem addOther (hi : Index i) (h : Other a x k i) :
   let L := otherSlots x k i
   let S := st cm (beforeStores a x k i)
   let n := a.get (neighbor i)
-  let bb := Captured.body_29.basicBlocks[10]
+  let bb := Captured.body_31.basicBlocks[10]
   let check (s30 s31 s32 : LocalSlot) :=
     inputSlots x k i ++ [un, un, s30, s31, s32, d, d, d, un,
       d, d, d, d, d, d, d, d, un, d, d, un]
-  let before := Captured.body_29.basicBlocks[9]
+  let before := Captured.body_31.basicBlocks[9]
   refine runsToV2_trans (s2 := S 9 9 (check un un un)) (advance_runs (n := 6) rfl) ?_
   refine .step (s' := S 9 10 (check un (us i) un))
     (copyScalar u v cm before 17 31 hi.valid rfl rfl rfl rfl rfl rfl) ?_
@@ -346,7 +346,7 @@ theorem addOther (hi : Index i) (h : Other a x k i) :
   let recheck (s34 s35 s36 : LocalSlot) :=
     inputSlots x k i ++ [slot (otherSum a x i), d, paired i, d, un, d, s34, s35, s36,
       d, d, d, d, d, d, d, d, un, d, d, un]
-  let after := Captured.body_29.basicBlocks[11]
+  let after := Captured.body_31.basicBlocks[11]
   refine runsToV2_trans (s2 := S 11 4 (recheck un un un)) (advance_runs (n := 4) rfl) ?_
   refine .step (s' := S 11 5 (recheck un (us i) un))
     (copyScalar u v cm after 17 35 hi.valid rfl rfl rfl rfl rfl rfl) ?_
@@ -359,7 +359,7 @@ theorem addOther (hi : Index i) (h : Other a x k i) :
       (ty := .bool) rfl rfl rfl rfl rfl rfl rfl) ?_
   refine .step (s' := S 12 0 (L (slot (otherSum a x i)) d d (paired i))) rfl ?_
   refine .step (s' := st cm (afterOther a x k i) 12 1 (L un d d (paired i)))
-    (storeAcc Captured.body_29.basicBlocks[12] 34 28 h.address h.write rfl rfl rfl rfl) ?_
+    (storeAcc Captured.body_31.basicBlocks[12] 34 28 h.address h.write rfl rfl rfl rfl) ?_
   exact advance_runs (n := 6) rfl
 
 theorem addSame (hi : Index i) (h : Same a x k i) :
@@ -368,11 +368,11 @@ theorem addSame (hi : Index i) (h : Same a x k i) :
   let L := sameSlots x k i
   let S := st cm (afterOther a x k i)
   let n := a.get i
-  let bb := Captured.body_29.basicBlocks[13]
+  let bb := Captured.body_31.basicBlocks[13]
   let check (s44 s45 : LocalSlot) :=
     inputSlots x k i ++ [d, d, d, d, un, d, d, d, un,
       slot (delta x k i), d, d, d, d, un, un, s44, s45, d, d, un]
-  let before := Captured.body_29.basicBlocks[12]
+  let before := Captured.body_31.basicBlocks[12]
   refine runsToV2_trans (s2 := S 12 21 (check un un)) (advance_runs (n := 5) rfl) ?_
   refine .step (s' := S 12 22 (check (us i) un))
     (copyScalar u v cm before 17 44 hi.valid rfl rfl rfl rfl rfl rfl) ?_
@@ -391,7 +391,7 @@ theorem addSame (hi : Index i) (h : Same a x k i) :
   let recheck (s47 s48 : LocalSlot) :=
     inputSlots x k i ++ [d, d, d, d, un, d, d, d, un,
       slot (delta x k i), d, d, d, d, slot (sameSum a x k i), d, us i, un, d, s47, s48]
-  let after := Captured.body_29.basicBlocks[14]
+  let after := Captured.body_31.basicBlocks[14]
   refine runsToV2_trans (s2 := S 14 3 (recheck un un)) (advance_runs (n := 3) rfl) ?_
   refine .step (s' := S 14 4 (recheck (us i) un))
     (copyScalar u v cm after 17 47 hi.valid rfl rfl rfl rfl rfl rfl) ?_
@@ -399,7 +399,7 @@ theorem addSame (hi : Index i) (h : Same a x k i) :
     (bin after 48 (recheck (us i) un) (copy 47) (literal 8) hi.same
       (ty := .bool) rfl rfl rfl rfl rfl rfl rfl) ?_
   refine .step (s' := S 15 0 (L (slot (sameSum a x k i)) d d (us i))) rfl ?_
-  exact .step (storeAcc Captured.body_29.basicBlocks[15] 47 42
+  exact .step (storeAcc Captured.body_31.basicBlocks[15] 47 42
     h.address h.write rfl rfl rfl rfl) (.refl _)
 
 end Sums

@@ -1305,6 +1305,25 @@ theorem positive_boundary_v2_target_machine_plain :
         (machineBodyV2 .baseline none)) = true :=
   rfl
 
+/-- Whether static admission accepts `machineBodyV2 feature op` in a program for
+`target` with 32-bit pointers and the layout `tp`. -/
+noncomputable def machineAdmitted32 (tp : TargetLayoutProfile)
+    (target : CaptureTarget) (feature : X86Requirement)
+    (op : Option CoreCallOp) : Bool :=
+  @BodyStaticAdmittedV2 littleEndian tp
+    { machineProgV2 target feature op with pointerWidthBits := 32 }
+    (machineBodyV2 feature op)
+
+/-- Guard `boundary_v2_target_machine_i686`: an `i686` program may have an entry
+feature, the detector and every intrinsic of x86, and no NEON call. -/
+theorem refute_boundary_v2_target_machine_i686 :
+    let admitted := machineAdmitted32 i686Layout .i686UnknownLinuxGnu
+    admitted .avx2 none = true ∧
+      (detectAvx2 :: x86Intrinsics).all
+        (fun op => admitted .baseline (some op)) = true ∧
+      admitted .baseline (some .neonDetect) = false :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- Guards `boundary_v2_neon_detector_listed`,
 `boundary_v2_neon_memory_listed`, and `boundary_v2_neon_registers_listed`:
 `isNeonCoreCall` lists every NEON operation. -/

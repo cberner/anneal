@@ -105,7 +105,7 @@ guard_id = "extract_target_feature_x86_64_only"
 target_file = "trusted/rustc-capture/src/capture/driver.rs"
 mode = "unit"
 description = "check_target_feature_sets refuses a build feature on other architectures"
-anchor = '            Some(_) => Err("--target-feature requires an x86_64 target".into()),'
+anchor = '            Some(_) => Err("--target-feature requires an x86 target".into()),'
 replacement = "            Some(_) => Ok(()),"
 unit_test_name = "capture::tests::session_target_features_must_be_the_recorded_closure"
 

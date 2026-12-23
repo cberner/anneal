@@ -171,26 +171,27 @@ pub(super) fn is_admitted_packed_simd_ty<'tcx>(
     if lanes == 0 || lanes > 32_768 {
         return false;
     }
-    let (elem_bytes, elem_align_log2): (u64, u32) = match *elem_raw.kind() {
-        ty::Int(ty::IntTy::I8) | ty::Uint(ty::UintTy::U8) => (1, 0),
-        ty::Int(ty::IntTy::I16) | ty::Uint(ty::UintTy::U16) => (2, 1),
-        ty::Int(ty::IntTy::I32) | ty::Uint(ty::UintTy::U32) => (4, 2),
-        ty::Int(ty::IntTy::I64 | ty::IntTy::Isize)
-        | ty::Uint(ty::UintTy::U64 | ty::UintTy::Usize) => (8, 3),
-        ty::Int(ty::IntTy::I128) | ty::Uint(ty::UintTy::U128) => (16, 4),
-        ty::Float(ty::FloatTy::F32) => (4, 2),
-        ty::Float(ty::FloatTy::F64) => (8, 3),
+    let elem_bytes: u64 = match *elem_raw.kind() {
+        ty::Int(ty::IntTy::I8) | ty::Uint(ty::UintTy::U8) => 1,
+        ty::Int(ty::IntTy::I16) | ty::Uint(ty::UintTy::U16) => 2,
+        ty::Int(ty::IntTy::I32) | ty::Uint(ty::UintTy::U32) => 4,
+        ty::Int(ty::IntTy::I64) | ty::Uint(ty::UintTy::U64) => 8,
+        ty::Int(ty::IntTy::Isize) | ty::Uint(ty::UintTy::Usize) => {
+            tcx.data_layout.pointer_size().bytes()
+        }
+        ty::Int(ty::IntTy::I128) | ty::Uint(ty::UintTy::U128) => 16,
+        ty::Float(ty::FloatTy::F32) => 4,
+        ty::Float(ty::FloatTy::F64) => 8,
         _ => return false,
     };
     let Ok(elem_layout) = tcx.layout_of(mono.as_query_input(elem_raw)) else {
         return false;
     };
-    if elem_layout.size.bytes() != elem_bytes
-        || elem_layout.align.abi.bytes() != (1u64 << elem_align_log2)
-        || stride_bytes != elem_bytes
-    {
+    if elem_layout.size.bytes() != elem_bytes || stride_bytes != elem_bytes {
         return false;
     }
+    // The target decides it: `i64` is aligned to 4 bytes on i686.
+    let elem_align_log2 = elem_layout.align.abi.bytes().trailing_zeros();
     let Some(expected_size) = count.checked_mul(elem_bytes) else {
         return false;
     };
@@ -642,7 +643,7 @@ pub(super) fn enum_layout_ok<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, variants_len:
                 tag.primitive(),
                 Primitive::Int(i, _)
                     if layout.size.bytes() == i.size().bytes()
-                        && layout.align.abi.bytes() == layout.size.bytes()
+                        && layout.align.abi == i.align(&tcx).abi
             )
         }
         _ => false,

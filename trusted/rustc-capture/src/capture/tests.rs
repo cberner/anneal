@@ -409,6 +409,7 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
         (X86_64UnknownLinuxMusl, Aarch64UnknownLinuxGnu),
         (X86_64PcWindowsMsvc, Aarch64UnknownLinuxGnu),
         (Riscv64gcUnknownLinuxGnu, X86_64UnknownLinuxGnu),
+        (X86_64AppleDarwin, Aarch64UnknownLinuxGnu),
     ] {
         let good = [target.arch(), target.os(), target.env(), target.data_layout()];
         checked_target_spec(target, good[0], good[1], good[2], good[3]).unwrap();

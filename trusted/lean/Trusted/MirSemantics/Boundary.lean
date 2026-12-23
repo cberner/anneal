@@ -1000,6 +1000,7 @@ noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   | .x86_64UnknownLinuxMusl => machineAdmittedV2 true false p body
   | .x86_64PcWindowsMsvc => machineAdmittedV2 true false p body
   | .riscv64gcUnknownLinuxGnu => machineAdmittedV2 false false p body
+  | .x86_64AppleDarwin => machineAdmittedV2 true false p body
 
 /-- For indirect calls the runtime callee is unknown. Conservatively check
 all possible bodies, including those reached through vtables. -/
@@ -1282,7 +1283,21 @@ OS independent." The detector reads CPUID and XCR0. It reports AVX2 or AVX-512F
 only if the processor lists the feature and "The OS must have signaled the CPU
 that it supports saving and restoring" the registers that the feature uses.
 https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/os/x86.rs#L1
-https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/os/x86.rs#L184-L281 -/
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/os/x86.rs#L184-L281
+
+On macOS the answer for AVX-512F depends on the thread that detects. "On
+machines with AVX512 support, by default, threads are created with AVX512 masked
+off in XCR0", and the first such instruction of a thread turns it on. So a
+positive answer is right on every thread. But if two threads are the first to
+detect, each stores its own answer, and one run can see both. Capture therefore
+refuses a macOS program in which a run can ask twice (`asks_avx512f_twice` in
+`trusted/rustc-capture/src/ir/detection.rs`). A claim that compares two runs
+still assumes that both get the same answer. The kernels of macOS 10.15.6 to
+12.1 do not meet the assumption about the machine: they "have a bug that can
+cause corruption of the AVX512 mask registers (K0-K7) upon signal return".
+https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/i386/fpu.c#L214-L238
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/cache.rs#L95-L101
+https://github.com/golang/sys/blob/15129aafc3056028aa2694528ac20373f8cd34e4/cpu/cpu_darwin_x86.go#L22-L26 -/
 noncomputable def onX86Machine (p : Program) (avx2 avx512f : Bool) : Program :=
   { p with bodies := p.bodies.map (fun b =>
     { b with basicBlocks := b.basicBlocks.map (fun bb =>

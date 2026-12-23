@@ -2140,6 +2140,18 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
         vtables,
     )
     .map_err(Failure::unsupported)?;
+    // RUSTC-WORKAROUND(#113): std_detect can change its answer on macOS.
+    // A claim in Lean gives the AVX-512F detector one answer. Two answers in a
+    // run can differ there, for the reason given at
+    // `Trusted.MirSemantics.onX86Machine`.
+    if target.os() == "macos"
+        && let Some(body) = ir::asks_avx512f_twice(program.bodies())
+    {
+        return Err(Failure::unsupported(format!(
+            "a run of `{}` can detect AVX-512F twice, and on macOS the answers can differ",
+            body.identity()
+        )));
+    }
     // Profile v2 admits `Assert` and `CoreCall` terminators, and Profile v1
     // admits primitive `Assert` terminators. Under `--stdlib-crate` the
     // captured crate defines the language items (the `panic_*` family among

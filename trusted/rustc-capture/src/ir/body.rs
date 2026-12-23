@@ -123,6 +123,14 @@ fn tb_slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
     }
 }
 
+/// The index type of a range operation. Only the default profile steps a
+/// range over an integer type other than `usize`.
+fn range_op_index(mode: AliasingMode, iter: &Ty) -> Option<&Ty> {
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    iter.range_iterator_index()
+        .filter(|index| mode == AliasingMode::NoAliasingV2 || **index == usize_ty)
+}
+
 /// Match the logical fields checked in execSliceIterator. The issuer of
 /// each operation also authenticates the concrete iterator type.
 fn slice_iterator_signature(mode: AliasingMode, op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
@@ -3265,25 +3273,26 @@ impl Body {
                                 _ => dst_ty == **pointee,
                             } => {}
                         (CoreCallOp::RangeInclusiveNew, [start, end])
-                            if *start == usize_ty
-                                && *end == usize_ty
-                                && dst_ty.is_usize_inclusive() => {}
+                            if start == end
+                                && range_op_index(mode, &dst_ty) == Some(start)
+                                && dst_ty.inclusive_range_index().is_some() => {}
                         (CoreCallOp::RangeRev, [range])
-                            if range.is_usize_range()
+                            if range_op_index(mode, range).is_some()
+                                && range.range_index().is_some()
                                 && matches!(&dst_ty, Ty::Struct(s) if s.is_synthetic() && s.fields() == [range.clone()]) =>
                             {}
                         (CoreCallOp::RangeIntoIter, [iter])
                             if *iter == dst_ty
-                                && iter.is_range_iterator()
+                                && range_op_index(mode, iter).is_some()
                                 && (mode != AliasingMode::TreeBorrowsV3
                                     || matches!(iter, Ty::Range { .. })) => {}
                         (
                             CoreCallOp::RangeNext,
                             [Ty::Ref { mutability: Mutability::Mut, pointee }],
-                        ) if pointee.is_range_iterator()
-                            && (mode != AliasingMode::TreeBorrowsV3
-                                || matches!(&**pointee, Ty::Range { .. }))
-                            && dst_ty == Ty::Option { elem: Box::new(usize_ty.clone()) } => {}
+                        ) if range_op_index(mode, pointee).is_some_and(
+                            |index| matches!(&dst_ty, Ty::Option { elem } if **elem == *index),
+                        ) && (mode != AliasingMode::TreeBorrowsV3
+                            || matches!(&**pointee, Ty::Range { .. })) => {}
                         (CoreCallOp::IntFrom { src, dst }, [arg_ty])
                             if src.lossless_from_admitted(*dst)
                                 && *arg_ty == Ty::Int(*src)

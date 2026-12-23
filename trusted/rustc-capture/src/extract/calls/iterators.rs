@@ -30,6 +30,19 @@ pub(in crate::extract) fn is_usize_range<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx
         && args.len() == 1 && args[0].as_type() == Some(tcx.types.usize))
 }
 
+/// `Range<T>` or `RangeInclusive<T>` over a primitive integer `T`, which has to
+/// be `usize` outside the default profile. `Step` is also implemented for
+/// `char`, which skips the surrogates, and for the IP address types. Neither
+/// has the modeled order and successor.
+pub(in crate::extract) fn is_int_range<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
+    if current_aliasing_mode() != AliasingMode::NoAliasingV2 {
+        return is_usize_range(tcx, t);
+    }
+    matches!(*t.kind(), ty::Adt(adt, args)
+        if matches!(core_range(tcx, adt.did()), Some(CoreRange::Range | CoreRange::Inclusive))
+        && args.len() == 1 && args[0].as_type().is_some_and(|idx| idx.is_integral()))
+}
+
 /// IntoIter over pairs of shared byte slices is a private owner. The
 /// elements are Copy and have no drop glue. The global allocation is
 /// released on drop even if the cursor was only partly consumed.
@@ -156,7 +169,7 @@ pub(in crate::extract) fn iterator_call<'tcx>(
         return Ok(None);
     }
 
-    let range = is_usize_range(tcx, t);
+    let range = is_int_range(tcx, t);
     // Under Tree Borrows, start with the concrete half-open iterator. The
     // blanket IntoIterator impl returns "self". The specialized next reads
     // both fields and only updates start if "self.start < self.end".
@@ -171,9 +184,9 @@ pub(in crate::extract) fn iterator_call<'tcx>(
     }
     let rev = matches!(*t.kind(), ty::Adt(adt, params)
         if core_def_path(tcx, adt.did()).as_deref() == Some("core::iter::adapters::rev::Rev")
-        && params.len() == 1 && params[0].as_type().is_some_and(|x| is_usize_range(tcx, x)));
+        && params.len() == 1 && params[0].as_type().is_some_and(|x| is_int_range(tcx, x)));
     let op = match path.as_str() {
-        "core::ops::range::RangeInclusive::<Idx>::new" if t == tcx.types.usize => {
+        "core::ops::range::RangeInclusive::<Idx>::new" if t.is_integral() => {
             CoreCallOp::RangeInclusiveNew
         }
         "core::iter::traits::iterator::Iterator::rev" if range => CoreCallOp::RangeRev,

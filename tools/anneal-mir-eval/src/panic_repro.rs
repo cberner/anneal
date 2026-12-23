@@ -1022,7 +1022,7 @@ fn format_reproducer(
     if let Some(loc) = fault_location {
         lines.push(format!("// Abort site: {}", loc.format_site(Some(body_id))));
     }
-    if program.target == CaptureTarget::Aarch64UnknownLinuxGnu {
+    if !matches!(program.target, CaptureTarget::X86_64UnknownLinuxGnu | CaptureTarget::Other) {
         lines.push(format!("// Captured for {}; run the test there.", program.target.name()));
     }
     if let Some(feature) = program.target_feature {

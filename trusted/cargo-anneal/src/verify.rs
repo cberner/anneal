@@ -1356,8 +1356,9 @@ pub struct VerifyArgs {
     #[arg(long, requires = "manifest_path", conflicts_with = "request")]
     proof_dir: Option<PathBuf>,
     /// Target triple of the verified machine for the Cargo shortcut
-    /// (default: `x86_64-unknown-linux-gnu`). Capture refuses every triple
-    /// but this one and `aarch64-unknown-linux-gnu`.
+    /// (default: `x86_64-unknown-linux-gnu`). Capture refuses a triple that it
+    /// does not model, and needs the standard library of the target in the
+    /// Rust sysroot.
     #[arg(long, value_name = "TRIPLE", requires = "manifest_path", conflicts_with = "request")]
     target: Option<String>,
     /// Panic strategy (`unwind` or `abort`) for the Cargo shortcut.
@@ -1685,8 +1686,9 @@ struct RustcArgs {
         value_parser = ["2015", "2018", "2021", "2024"]
     )]
     edition: String,
-    /// Target triple of the verified machine. Capture refuses every triple but
-    /// `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`.
+    /// Target triple of the verified machine. Capture refuses a triple that it
+    /// does not model, and needs the standard library of the target in the
+    /// Rust sysroot.
     #[arg(long, default_value = "x86_64-unknown-linux-gnu")]
     target: String,
     /// Conditional compilation `cfg` flag passed to capture.

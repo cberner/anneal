@@ -41,6 +41,8 @@ mod known_answers;
 mod packed_json;
 #[path = "xxh3_profile_v2/parsing_and_cli.rs"]
 mod parsing_and_cli;
+#[path = "xxh3_profile_v2/targets.rs"]
+mod targets;
 #[path = "xxh3_profile_v2/variants.rs"]
 mod variants;
 

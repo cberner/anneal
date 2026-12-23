@@ -1355,6 +1355,8 @@ fn reproducer_names_the_build() {
     assert!(!armv7.contains("unsafe"), "{armv7}");
     let i686 = snippet(CaptureTarget::I686UnknownLinuxGnu, None);
     assert!(i686.contains("// Captured for i686-unknown-linux-gnu;"), "{i686}");
+    let x32 = snippet(CaptureTarget::X86_64UnknownLinuxGnux32, None);
+    assert!(x32.contains("// Captured for x86_64-unknown-linux-gnux32;"), "{x32}");
     for feature in [X86Requirement::Avx2, X86Requirement::Avx512f] {
         let got = snippet(x86_64, Some(feature));
         let line = format!("// Captured with -Ctarget-feature=+{};", feature.name());

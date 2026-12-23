@@ -136,9 +136,9 @@ structure VerifiedFor (t : CaptureTarget) (p : Program) (hash64 hash128 : Body)
     NeverAsksNeon (entryProgForBody p (fn% hash128_with_seed)) q
   /-- The NEON functions agree with the generic ones on 64 bytes or more, at any
   offset and alignment. -/
-  generic64 : EquivalentBodiesV2 p .baseline (fn% hash64_large_neon) (fn% hash64_large_generic)
+  generic64 : EquivalentBodiesV2 p [] (fn% hash64_large_neon) (fn% hash64_large_generic)
     Striped
-  generic128 : EquivalentBodiesV2 p .baseline (fn% hash128_large_neon) (fn% hash128_large_generic)
+  generic128 : EquivalentBodiesV2 p [] (fn% hash128_large_neon) (fn% hash128_large_generic)
     Striped
   /-- The inputs that all these results cover include long slices at each of the
   16 offsets in a vector. -/
@@ -168,14 +168,14 @@ theorem std_verified_for {t : CaptureTarget} (h : Captured.program.target = t) :
   generic128 := Neon.hash128_large
   unaligned _ h := sliceAt_valid rfl h
 
-theorem no_std_generic64 : EquivalentBodiesV2 NoStdBaseline.program .baseline
+theorem no_std_generic64 : EquivalentBodiesV2 NoStdBaseline.program []
     (fn% hash64_large_neon) (fn% hash64_large_generic) Striped :=
   pair (w := armNoStd) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _ (sample_large64 _)
       sample_striped fun _ h1 h2 h =>
     ⟨_, (striped64 rfl rfl (by constructor <;> rfl) rfl (hash64_large_neon _) h1 h).2,
       (striped64 rfl rfl (by constructor <;> rfl) rfl (hash64_large_generic _) h2 h).2⟩
 
-theorem no_std_generic128 : EquivalentBodiesV2 NoStdBaseline.program .baseline
+theorem no_std_generic128 : EquivalentBodiesV2 NoStdBaseline.program []
     (fn% hash128_large_neon) (fn% hash128_large_generic) Striped :=
   pair (w := armNoStd) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _ (sample_large128 _)
       sample_striped fun _ h1 h2 h =>

@@ -87,14 +87,14 @@ impl From<CliPanicStrategy> for ir::PanicStrategy {
 }
 
 /// Closed `--target-feature` values. Each means the feature and everything it
-/// implies. See [`ir::X86Requirement`].
+/// implies. See [`ir::X86Feature`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum CliTargetFeature {
     Avx2,
     Avx512f,
 }
 
-impl From<CliTargetFeature> for ir::X86Requirement {
+impl From<CliTargetFeature> for ir::X86Feature {
     fn from(value: CliTargetFeature) -> Self {
         match value {
             CliTargetFeature::Avx2 => Self::Avx2,

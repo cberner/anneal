@@ -22,8 +22,10 @@ use super::{
     *,
 };
 
-const TARGETS: [(&str, CaptureTarget); 1] =
-    [("aarch64-linux-android", CaptureTarget::Aarch64LinuxAndroid)];
+const TARGETS: [(&str, CaptureTarget); 2] = [
+    ("aarch64-linux-android", CaptureTarget::Aarch64LinuxAndroid),
+    ("aarch64-apple-darwin", CaptureTarget::Aarch64AppleDarwin),
+];
 
 #[test]
 fn each_target_hashes_with_neon() {

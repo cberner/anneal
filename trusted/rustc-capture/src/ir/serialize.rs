@@ -201,24 +201,31 @@ impl PanicStrategy {
 /// Closed set of Rust targets that capture admits.
 ///
 /// Each variant maps to one `Trusted.MirAst.CaptureTarget` constructor, whose
-/// documentation compares the data layout, ABI, and target features of the two
+/// documentation compares the data layout, ABI, and target features of the
 /// targets. `capture::driver::check_session_target` checks the compiler
-/// session against [`Self::arch`] and [`Self::data_layout`], so this name
-/// always describes the code that was captured.
+/// session against [`Self::arch`], [`Self::os`], [`Self::env`] and
+/// [`Self::data_layout`], so this name always describes the code that was
+/// captured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureTarget {
     X86_64UnknownLinuxGnu,
     Aarch64UnknownLinuxGnu,
+    X86_64UnknownLinuxMusl,
 }
 
 impl CaptureTarget {
-    pub const ALL: [Self; 2] = [Self::X86_64UnknownLinuxGnu, Self::Aarch64UnknownLinuxGnu];
+    pub const ALL: [Self; 3] = [
+        Self::X86_64UnknownLinuxGnu,
+        Self::Aarch64UnknownLinuxGnu,
+        Self::X86_64UnknownLinuxMusl,
+    ];
 
     /// The `rustc` target triple.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => "x86_64-unknown-linux-gnu",
             Self::Aarch64UnknownLinuxGnu => "aarch64-unknown-linux-gnu",
+            Self::X86_64UnknownLinuxMusl => "x86_64-unknown-linux-musl",
         }
     }
 
@@ -232,6 +239,7 @@ impl CaptureTarget {
         match self {
             Self::X86_64UnknownLinuxGnu => "x86_64UnknownLinuxGnu",
             Self::Aarch64UnknownLinuxGnu => "aarch64UnknownLinuxGnu",
+            Self::X86_64UnknownLinuxMusl => "x86_64UnknownLinuxMusl",
         }
     }
 
@@ -240,6 +248,46 @@ impl CaptureTarget {
         match self {
             Self::X86_64UnknownLinuxGnu => "x86_64",
             Self::Aarch64UnknownLinuxGnu => "aarch64",
+            Self::X86_64UnknownLinuxMusl => "x86_64",
+        }
+    }
+
+    /// The value of `cfg(target_os)`.
+    pub const fn os(self) -> &'static str {
+        match self {
+            Self::X86_64UnknownLinuxGnu => "linux",
+            Self::Aarch64UnknownLinuxGnu => "linux",
+            Self::X86_64UnknownLinuxMusl => "linux",
+        }
+    }
+
+    /// The value of `cfg(target_env)`, or `""` when the target sets none.
+    pub const fn env(self) -> &'static str {
+        match self {
+            Self::X86_64UnknownLinuxGnu => "gnu",
+            Self::Aarch64UnknownLinuxGnu => "gnu",
+            Self::X86_64UnknownLinuxMusl => "musl",
+        }
+    }
+
+    /// The CPU features of an x86 target without any `-Ctarget-feature`, or
+    /// `None` for another architecture.
+    ///
+    /// The compiler starts from "which of the known target features are enabled
+    /// in the 'base' target machine". The specification describes that machine
+    /// with `cpu` and `features`, and with the pinned LLVM those are exactly
+    /// the ones listed here. The target requires them of every processor, so
+    /// no capture for it records them.
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/target_features.rs#L237-L238
+    pub const fn x86_baseline(self) -> Option<&'static [&'static str]> {
+        match self {
+            // `base.cpu = "x86-64".into();`
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_gnu.rs#L7
+            Self::X86_64UnknownLinuxGnu => Some(&["fxsr", "sse", "sse2", "x87"]),
+            Self::Aarch64UnknownLinuxGnu => None,
+            // `base.cpu = "x86-64".into();`
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_musl.rs#L7
+            Self::X86_64UnknownLinuxMusl => Some(&["fxsr", "sse", "sse2", "x87"]),
         }
     }
 
@@ -247,6 +295,7 @@ impl CaptureTarget {
     /// was compared with these exact strings.
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_gnu.rs#L33-L34
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_unknown_linux_gnu.rs#L15
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_musl.rs#L31-L32
     pub const fn data_layout(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => {
@@ -254,6 +303,9 @@ impl CaptureTarget {
             }
             Self::Aarch64UnknownLinuxGnu => {
                 "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+            }
+            Self::X86_64UnknownLinuxMusl => {
+                "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
             }
         }
     }

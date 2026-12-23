@@ -2062,6 +2062,8 @@ pub enum CaptureTarget {
     X86_64UnknownLinuxMusl,
     #[serde(rename = "armv7-unknown-linux-gnueabihf")]
     Armv7UnknownLinuxGnueabihf,
+    #[serde(rename = "thumbv6m-none-eabi")]
+    Thumbv6mNoneEabi,
     /// A target that capture and Lean do not support. Profile v2 refuses it.
     /// Profile v1 has no operation that depends on the target.
     #[serde(rename = "other")]
@@ -2075,6 +2077,7 @@ impl CaptureTarget {
             "aarch64-unknown-linux-gnu" => Self::Aarch64UnknownLinuxGnu,
             "x86_64-unknown-linux-musl" => Self::X86_64UnknownLinuxMusl,
             "armv7-unknown-linux-gnueabihf" => Self::Armv7UnknownLinuxGnueabihf,
+            "thumbv6m-none-eabi" => Self::Thumbv6mNoneEabi,
             _ => Self::Other,
         }
     }
@@ -2086,6 +2089,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownLinuxGnu => "aarch64-unknown-linux-gnu",
             Self::X86_64UnknownLinuxMusl => "x86_64-unknown-linux-musl",
             Self::Armv7UnknownLinuxGnueabihf => "armv7-unknown-linux-gnueabihf",
+            Self::Thumbv6mNoneEabi => "thumbv6m-none-eabi",
             Self::Other => "other",
         }
     }
@@ -2099,6 +2103,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownLinuxGnu => TargetLayout::LP64,
             Self::X86_64UnknownLinuxMusl => TargetLayout::LP64,
             Self::Armv7UnknownLinuxGnueabihf => TargetLayout::ARM32,
+            Self::Thumbv6mNoneEabi => TargetLayout::ARM32,
             Self::Other => TargetLayout::LP64,
         }
     }

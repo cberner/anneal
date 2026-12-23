@@ -1,0 +1,114 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Result.Ptr32Public
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Alignment, for a processor without unaligned loads and stores.
+
+`thumbv6m-none-eabi` has the feature `+strict-align`. The compiler may use a
+4-byte load there only for a type that is aligned to 4 bytes, and it relies on
+the program to give such a type an aligned address. The semantics has the same
+rule on every target: a typed access at an address that is not aligned for its
+type is undefined behavior. A run that returns has no such access. -/
+
+namespace Xxh
+set_option maxRecDepth 100000
+
+/-- The address `pl` is aligned for the type `ty`: the allocation is, and the
+offset is a multiple of the alignment. -/
+def AlignedFor (m : MemoryState) (ty : MirTy) (pl : MemPlace) : Prop :=
+  ∃ a lay, findAllocation pl.allocId m.allocations = some a ∧ layoutOfTyV2 ty = some lay ∧
+    lay.alignLog2 ≤ a.alignLog2 ∧ pl.offset % 2 ^ lay.alignLog2 = 0
+
+theorem aligned_of {a : Allocation} {o k : Nat} (h : (!isAligned a o k) = false) :
+    k ≤ a.alignLog2 ∧ o % 2 ^ k = 0 := by
+  unfold isAligned at h
+  rw [Bool.not_eq_false', Bool.and_eq_true] at h
+  exact ⟨Nat.le_of_ble_eq_true h.1, Nat.eq_of_beq_eq_true h.2⟩
+
+/-- A load through a reference or a pointer succeeds only at an address that is
+aligned for the type. -/
+theorem load_aligned {m : MemoryState} {ty : MirTy} {pl : MemPlace} {v}
+    (h : loadIndirectV2 m ty pl = .ok v) : AlignedFor m ty pl := by
+  unfold loadIndirectV2 at h
+  cases hl : layoutOfTyV2 ty with
+  | none => rw [hl] at h; cases h
+  | some lay =>
+    rw [hl] at h
+    dsimp only at h
+    unfold readBytes at h
+    cases ha : findAllocation pl.allocId m.allocations with
+    | none => rw [ha] at h; cases h
+    | some a =>
+      rw [ha] at h
+      refine ⟨a, lay, ha, hl, ?_⟩
+      cases hx : !isAligned a pl.offset lay.alignLog2 with
+      | false => exact aligned_of hx
+      | true =>
+        dsimp only at h
+        rw [hx, Bool.or_true] at h
+        cases hz : Nat.beq lay.size 0 <;> rw [hz] at h <;> cases h
+
+/-- So does a store. -/
+theorem store_aligned {m m' : MemoryState} {ty : MirTy} {pl : MemPlace} {v}
+    (h : storeIndirectV2 m ty pl v = .ok m') : AlignedFor m ty pl := by
+  unfold storeIndirectV2 at h
+  cases hl : layoutOfTyV2 ty with
+  | none => rw [hl] at h; cases h
+  | some lay =>
+    rw [hl] at h
+    dsimp only at h
+    cases he : encodeValV2 profileV2TargetEndian ty v with
+    | error k => rw [he] at h; cases h
+    | ok b =>
+      rw [he] at h
+      dsimp only at h
+      unfold writeBytes at h
+      cases ha : findAllocation pl.allocId m.allocations with
+      | none => rw [ha] at h; cases h
+      | some a =>
+        rw [ha] at h
+        refine ⟨a, lay, ha, hl, ?_⟩
+        cases hx : !isAligned a pl.offset lay.alignLog2 with
+        | false => exact aligned_of hx
+        | true =>
+          dsimp only at h
+          rw [hx, Bool.or_true] at h
+          cases hz : Nat.beq b.length 0 <;> rw [hz] at h <;> cases h
+
+/-- One byte into an allocation there is no `u16`, `u32` or `u64` to load. -/
+theorem no_word_at_one {m : MemoryState} {p : AllocId} {w : IntWidth} {v}
+    (hw : w = .i16 ∨ w = .i32 ∨ w = .i64) :
+    loadIndirectV2 m (.int w false) ⟨p, 1⟩ ≠ .ok v := by
+  intro h
+  obtain ⟨a, lay, _, hl, _, ho⟩ := load_aligned h
+  rcases hw with rfl | rfl | rfl <;> cases hl <;> cases ho
+
+/-- An input that starts there needs none: both functions return its hash. -/
+theorem one_byte_in {l : List UInt8} (s : BitVec 64) (h : l.length < 2147483647) :
+    HashesAt 1 l s := public_hashes_at s (by omega)
+
+/-- info: 'Xxh.load_aligned' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms load_aligned
+
+/-- info: 'Xxh.store_aligned' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms store_aligned
+
+/-- info: 'Xxh.no_word_at_one' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms no_word_at_one
+
+/-- info: 'Xxh.one_byte_in' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms one_byte_in
+
+end Xxh

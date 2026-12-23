@@ -127,6 +127,14 @@ theorem pointer_arithmetic_wraps :
         4294967296 :=
   ⟨rfl, rfl, rfl⟩
 
+/-- `thumbv6m` has the layout of `armv7`, and only that layout admits its
+programs. -/
+theorem thumbv6m_layout :
+    @BodyStaticAdmittedV2 arm32Layout (program .thumbv6mNoneEabi 32) body =
+        true ∧
+      BodyStaticAdmittedV2 (program .thumbv6mNoneEabi 32) body = false :=
+  ⟨rfl, rfl⟩
+
 end Anneal.MirSymExec.V2.Canaries.TargetLayout
 
 end

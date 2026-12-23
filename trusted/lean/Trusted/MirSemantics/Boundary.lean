@@ -997,8 +997,8 @@ require on entry, detect, or execute, and an `x86_64` CPU has no NEON. The
 `aarch64` target enables NEON for the whole program, so NEON calls there need
 no further requirement. The `armv7` target enables no vector extension, and its
 NEON intrinsics are other functions than the modeled `aarch64` ones, so it
-admits neither. This fails closed on a capture whose target field and contents
-disagree.
+admits neither. Nor does `thumbv6m`, which has no vector unit. This fails closed
+on a capture whose target field and contents disagree.
 
 Static admission in Profiles v2 and v3 and of concurrent thread entries reaches
 this check. Profile v1 does not: `BodyStaticAdmitted` ignores `Program.target`
@@ -1009,6 +1009,7 @@ noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   | .aarch64UnknownLinuxGnu => machineAdmittedV2 false true p body
   | .x86_64UnknownLinuxMusl => machineAdmittedV2 true false p body
   | .armv7UnknownLinuxGnueabihf => machineAdmittedV2 false false p body
+  | .thumbv6mNoneEabi => machineAdmittedV2 false false p body
 
 /-- Whether `tp` has the pointer width and the alignments of the target that
 `p` names. `ProgramVerifiedV2` and the envelopes of `Trusted.Framework` speak

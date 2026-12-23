@@ -17,6 +17,7 @@ use super::common::*;
 const X86_64: &str = "x86_64-unknown-linux-gnu";
 const AARCH64: &str = "aarch64-unknown-linux-gnu";
 const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
+const THUMBV6M: &str = "thumbv6m-none-eabi";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
 const OTHER_X86_64: &[(&str, &str, &str)] = &[(
@@ -220,14 +221,52 @@ fn fieldless_enums_are_captured_with_the_alignment_of_the_target() {
     }
 }
 
-/// The profiles that model 64-bit pointers only refuse the target.
+/// The profiles that model 64-bit pointers only refuse the 32-bit targets.
 #[test]
-fn armv7_has_no_tree_borrows_or_concurrent_capture() {
-    for flag in ["--experimental-tree-borrows", "--concurrent"] {
-        let (fixture, output) = capture_for(ARMV7, "pub fn selected() {}", &[flag]);
-        assert_refused(flag, &fixture, &output, &format!("{flag} does not support {ARMV7}"));
-        assert_eq!(status(&output)["status"], "unsupported");
+fn narrow_targets_have_no_tree_borrows_or_concurrent_capture() {
+    for target in [ARMV7, THUMBV6M] {
+        for flag in ["--experimental-tree-borrows", "--concurrent"] {
+            let (fixture, output) = capture_for(target, "pub fn selected() {}", &[flag]);
+            assert_refused(flag, &fixture, &output, &format!("{flag} does not support {target}"));
+            assert_eq!(status(&output)["status"], "unsupported");
+        }
     }
+}
+
+/// thumbv6m has the layout of armv7. A crate without std is the same program on
+/// both, apart from its cfgs and the target. A crate with std does not compile
+/// there.
+#[test]
+fn thumbv6m_captures_a_crate_without_std() {
+    let source = r#"#![no_std]
+        #[cfg(target_os = "none")]
+        pub fn native() -> u64 { 6000 }
+        #[cfg(not(target_os = "none"))]
+        pub fn native() -> u64 { 7000 }
+        pub fn word(bytes: &[u8], at: usize) -> u64 {
+            u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) ^ native()
+        }
+        pub fn store(words: &mut [u64; 8], at: usize, x: u64) { words[at] ^= x; }
+    "#;
+    let captured = |target| {
+        let (fixture, output) = capture_for(target, source, &["--panic", "abort"]);
+        assert!(output.status.success(), "{target}: {} {}", stdout(&output), stderr(&output));
+        fixture
+    };
+    let (thumb, arm) = (captured(THUMBV6M), captured(ARMV7));
+    assert_eq!(
+        thumb
+            .lean_source()
+            .replace("thumbv6mNoneEabi", "armv7UnknownLinuxGnueabihf")
+            .replace("(BitVec.ofNat 128 6000)", "(BitVec.ofNat 128 7000)"),
+        arm.lean_source(),
+    );
+    compile_captured_lean_if_trusted_sources_present(&thumb.output.join("Captured.lean"));
+
+    let (fixture, output) = capture_for(THUMBV6M, "pub fn selected() {}", &[]);
+    assert_eq!(status(&output)["status"], "compiler_failed", "{output:?}");
+    assert!(stderr(&output).contains("can't find crate for `std`"), "{}", stderr(&output));
+    fixture.assert_no_capture_artifacts();
 }
 
 #[test]

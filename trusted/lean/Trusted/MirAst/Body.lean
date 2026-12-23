@@ -447,8 +447,8 @@ links the library statically, for which `rustc` also sets
 
 **ABI.** Calls between captured bodies pass MIR values, so no register or stack
 convention is modeled. `Body.abi` records only the source-level `ExternAbi`.
-The signedness of `core::ffi::c_char` does differ (unsigned on `aarch64` and on
-`armv7`); capture reads it from the session's `core`.
+The signedness of `core::ffi::c_char` does differ (unsigned on `aarch64`,
+`armv7` and `thumbv6m`); capture reads it from the session's `core`.
 
 **Atomics.** The specifications set "base.max_atomic_width = Some(64);"
 (`x86_64`) and "max_atomic_width: Some(128)," (`aarch64`), so `AtomicU128`
@@ -472,12 +472,21 @@ So a function with `#[target_feature(enable = "neon")]` asks for nothing that
 the target lacks, and the program records no requirement for it. Capture checks
 that the session has `neon` and refuses every other `aarch64` feature. The
 `armv7` target does not enable NEON ("+v7,+vfp3d16,+thumb2,-neon"), and capture
-refuses every feature, detector, and intrinsic there. -/
+refuses every feature, detector, and intrinsic there. `thumbv6m` has no vector
+unit, and the same holds for it.
+
+**Strict alignment.** `thumbv6m_none_eabi.rs` sets
+"features: "+strict-align,+atomics-32".into(),", because "The ARMv6-M
+architecture doesn't support unaligned loads/stores". The semantics needs no
+rule for this. On every target it refuses a typed access at an address that is
+not aligned for the type (`Trusted.MirSemantics.isAligned`), and an unaligned
+read in Rust is a read of bytes. -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu
   | x86_64UnknownLinuxMusl
   | armv7UnknownLinuxGnueabihf
+  | thumbv6mNoneEabi
 
 /-- The data layout of 32-bit Arm targets. The specification of
 `armv7-unknown-linux-gnueabihf`
@@ -499,7 +508,10 @@ So `u128` is 8-byte aligned too. `a:0:32` gives aggregates alignment 1, because
 
 > "// Treat an alignment of 0 bytes like 1-byte alignment."
 
-The other integers have the natural alignment of `TargetDataLayout::default`. -/
+The other integers have the natural alignment of `TargetDataLayout::default`.
+
+`thumbv6m_none_eabi.rs` in the same directory has the same pointer width and the
+same data layout. -/
 @[reducible] def arm32Layout : TargetLayoutProfile where
   ptrWidth := .p32
   endian := .little
@@ -526,6 +538,7 @@ it. Capture compares the same values with the compiler session
   | .aarch64UnknownLinuxGnu => lp64Layout
   | .x86_64UnknownLinuxMusl => lp64Layout
   | .armv7UnknownLinuxGnueabihf => arm32Layout
+  | .thumbv6mNoneEabi => arm32Layout
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

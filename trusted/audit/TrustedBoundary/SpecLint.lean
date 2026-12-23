@@ -3328,6 +3328,21 @@ def findOtherIn? (m : MachineClass) (authored : List Name) :
 
 end MachineClass
 
+/-- The `noConfusion` functions that Lean generates for the inductive types of
+the modules `mods`. For a type that is generic over the machine, it compares
+values of two machines, so it binds an instance. The author did not write it,
+and its arguments are checked where a declaration uses it. -/
+def noConfusionsOf (arts : NameMap ImportArtifacts) (mods : NameSet) :
+    IO NameSet := do
+  let mut names : NameSet := {}
+  for m in mods do
+    let (olean, _) ← readImportedModuleParts arts m
+    for (data, _) in olean do
+      for (n, _) in
+          partExtEntries Lean.noConfusionExt.toPersistentEnvExtension data do
+        names := names.insert n
+  return names
+
 /-- Reject a specification that describes another machine than the one on which
 the claim runs the program `subjectName`.
 

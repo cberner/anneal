@@ -318,6 +318,19 @@ fn rejects_an_instance_that_can_be_of_another_machine() {
             "Spec.specs",
             "Trusted.MirSemantics.loads is not applied to its",
         ),
+        // Lean generates no such function for a proposition, so its name does
+        // not exempt this one (`noConfusionsOf`).
+        (
+            format!(
+                "inductive Spec.P : Prop where\n  | intro : Spec.P\n\
+                 def Spec.P.noConfusion (p : Program) : Prop :=\n  \
+                 let e : TargetEndian := .little; @loads ⟨e⟩ p.id p.id\n{}",
+                specs("Spec.P.noConfusion p"),
+            ),
+            "rfl",
+            "Spec.P.noConfusion",
+            built,
+        ),
         // Lean cannot compute which one it is.
         (
             specs("@loads (Classical.choice ⟨bigEndian⟩) p.id p.id → p.id = p.id"),
@@ -340,6 +353,11 @@ fn rejects_an_instance_that_can_be_of_another_machine() {
 fn accepts_the_machine_of_the_target_in_every_form() {
     let spec = "\
 open Trusted.MirAst Trusted.MirSemantics
+structure Spec.Pair [ByteOrder] where
+  first : BitVec 8
+  second : BitVec 8
+def Spec.Pair.equal [ByteOrder] (pair : Spec.Pair) : Prop :=
+  loads pair.first pair.second
 def Spec.all [ByteOrder] (x : BitVec 8) : Nat → Prop
   | 0 => loads x x
   | n + 1 => loads x x ∧ Spec.all x n

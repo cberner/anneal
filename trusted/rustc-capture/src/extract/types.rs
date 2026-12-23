@@ -847,6 +847,10 @@ pub(super) fn ty_in<'tcx>(
             check_vec_layout(tcx, t)?;
             Ok(ir::Ty::Vec { elem: Box::new(elem) })
         }
+        ty::Adt(..) if let Some(elem_ty) = super::collections::btree_set_elem(tcx, t) => {
+            let elem = handle_pointee_ty(tcx, elem_ty, visiting)?;
+            super::collections::btree_set_ty(tcx, t, elem)
+        }
         ty::Adt(adt, args)
             if args.is_empty()
                 && tcx.is_lang_item(adt.did(), rustc_hir::LangItem::OrderingEnum) =>

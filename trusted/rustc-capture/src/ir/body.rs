@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use super::{
-    library_ops::VecOp,
+    library_ops::{BTreeSetOp, VecOp},
     rvalues::{
         AliasingMode, BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp,
         check_binary_types, check_cast_types_for_mode, check_unary_types,
@@ -4115,6 +4115,7 @@ impl Body {
                         (CoreCallOp::Slice { op }, tys) if op.types_match(tys, &dst_ty) => {}
                         (CoreCallOp::Vec { op }, tys) if op.types_match(tys, &dst_ty) => {}
                         (CoreCallOp::Structural { op }, tys) if op.types_match(tys, &dst_ty) => {}
+                        (CoreCallOp::BtreeSet { op }, tys) if op.types_match(tys, &dst_ty) => {}
                         (CoreCallOp::BoxFromVec, [Ty::Vec { elem }])
                             if matches!(
                                 &dst_ty,
@@ -4303,7 +4304,8 @@ impl Body {
                                 | VecOp::Pop
                                 | VecOp::Remove
                                 | VecOp::SwapRemove,
-                        } => {
+                        }
+                        | CoreCallOp::BtreeSet { op: BTreeSetOp::Insert { .. } } => {
                             check_move_definitely_disjoint(args, dst.local)?;
                         }
                         CoreCallOp::ManuallyDropNew { ty }
@@ -5462,6 +5464,7 @@ impl Body {
                         CoreCallOp::Slice { op } => op.types().into_iter().for_each(&mut *f),
                         CoreCallOp::Vec { op } => op.types().into_iter().for_each(&mut *f),
                         CoreCallOp::Structural { op } => op.types().into_iter().for_each(&mut *f),
+                        CoreCallOp::BtreeSet { op } => op.types().into_iter().for_each(&mut *f),
                     }
                     for a in args {
                         a.for_each_ty(f);

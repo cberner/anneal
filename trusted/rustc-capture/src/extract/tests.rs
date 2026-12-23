@@ -1637,6 +1637,33 @@ pub fn selected(y: u32) -> u32 {
     });
 }
 
+/// The model does not represent a set as it is in memory, which raw pointers
+/// can reach under Tree Borrows and in a concurrent program.
+#[test]
+fn btree_sets_lower_only_for_sequential_profile_v2() {
+    let src = r#"
+extern crate alloc;
+pub struct Seen { pub ids: alloc::collections::BTreeSet<u8>, pub n: u8 }
+"#;
+    crate::family::lower::tests::run_unit_tcx("btree_set_modes", src, |tcx| {
+        let seen = tcx
+            .hir_crate_items(())
+            .definitions()
+            .find(|d| tcx.def_path_str(d.to_def_id()) == "Seen")
+            .expect("find Seen");
+        let seen = tcx.type_of(seen).instantiate_identity().skip_norm_wip();
+        let lower = |mode| super::types::with_aliasing_mode(mode, || super::ty(tcx, seen));
+        lower(ir::AliasingMode::NoAliasingV2).expect("a set lowers in a sequential program");
+        for (mode, place) in [
+            (ir::AliasingMode::TreeBorrowsV3, "is unsupported under Tree Borrows"),
+            (ir::AliasingMode::ConcurrentV2, "is unsupported in a concurrent program"),
+        ] {
+            let err = lower(mode).expect_err("raw pointers can reach the set");
+            assert!(err.contains(place), "unexpected error: {err}");
+        }
+    });
+}
+
 #[test]
 fn tree_borrows_admits_nested_freeze_raw_ptr_structs_behind_pointers() {
     // Shapes modeled on the zlib-rs inflate state (`BitReader`, `Window`,

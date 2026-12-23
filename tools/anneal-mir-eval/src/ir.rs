@@ -34,7 +34,7 @@ mod vtable;
 pub use self::{
     adt::{AdtEnumLayout, AdtEnumTy, AdtTagEncoding, StructLayout, StructTy, UnionTy},
     call_via::CallVia,
-    library_ops::{SliceOp, StructuralOp, VecOp},
+    library_ops::{BTreeSetOp, SliceOp, StructuralOp, VecOp},
     vtable::{VtableDesc, VtableMethod},
 };
 
@@ -1853,6 +1853,9 @@ pub enum CoreCallOp {
     VecReserve,
     Vec {
         op: VecOp,
+    },
+    BtreeSet {
+        op: BTreeSetOp,
     },
     BoxFromVec,
     BoxDeref,

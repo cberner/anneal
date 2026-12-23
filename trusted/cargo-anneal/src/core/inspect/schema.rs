@@ -85,6 +85,24 @@ pub const PRUNED_NATIVE_LIBRARIES_ASSUMPTION: &str = "crate-local or --extern #[
     functions only through --assume-stub targets or unreachable diverging calls, and the \
     libraries' link-time and load-time effects (such as .init_array constructors or .globl \
     symbol interposition) are not verified";
+/// Values of `configuration.modeled_library_types`, in ascending order.
+pub const MODELED_LIBRARY_TYPES: &[&str] = &["alloc::collections::BTreeSet"];
+/// Prefix of the assumption that [`modeled_library_types_assumption`] builds.
+const MODELED_LIBRARY_TYPES_ASSUMPTION_PREFIX: &str =
+    "these library types are modeled by their documentation instead of their code: ";
+/// Assumption `cargo anneal verify` records when
+/// `configuration.modeled_library_types` is present.
+pub fn modeled_library_types_assumption(types: &[String]) -> String {
+    format!(
+        "{MODELED_LIBRARY_TYPES_ASSUMPTION_PREFIX}{}; a trusted contract states what the \
+         documentation of each operation promises, over a representation that safe code cannot \
+         tell from the real one, and neither is checked against the code of the library; the \
+         elements of each such value are assumed to take at most isize::MAX / 2 bytes; a \
+         contract assumed for a function without a verified body must describe the elements of \
+         such a value, not its bytes",
+        types.join(", ")
+    )
+}
 /// Values of `configuration.target_feature`, in ascending order: each implies
 /// the ones before it.
 pub const BUILD_TARGET_FEATURES: &[&str] = &["avx2", "avx512f"];
@@ -1528,6 +1546,22 @@ fn parse_success_receipt(
         "/configuration/assumed_stubs",
         violations,
     )?;
+    let modeled_library_types = match cfg.opt_array("modeled_library_types")? {
+        None => Vec::new(),
+        Some(arr) => {
+            let list = parse_str_list(arr, "/configuration/modeled_library_types")?;
+            if list.is_empty()
+                || !list.iter().all(|t| MODELED_LIBRARY_TYPES.contains(&t.as_str()))
+                || !list.is_sorted_by(|a, b| a < b)
+            {
+                violations.push(format!(
+                    "`/configuration/modeled_library_types` must be omitted or a strictly \
+                     ascending list of {MODELED_LIBRARY_TYPES:?}"
+                ));
+            }
+            list
+        }
+    };
     let allow_foreign_exports = match cfg.get("allow_foreign_exports") {
         None => false,
         Some(Value::Bool(true)) => true,
@@ -1702,6 +1736,20 @@ fn parse_success_receipt(
         if usize::from(present) != assumptions.iter().filter(|a| *a == assumption).count() {
             violations.push(format!("`{field}` must match exactly one disclosing assumption"));
         }
+    }
+    let disclosed_library_types: Vec<&str> = assumptions
+        .iter()
+        .map(String::as_str)
+        .filter(|a| a.starts_with(MODELED_LIBRARY_TYPES_ASSUMPTION_PREFIX))
+        .collect();
+    let expected_library_types = (!modeled_library_types.is_empty())
+        .then(|| modeled_library_types_assumption(&modeled_library_types));
+    if disclosed_library_types != expected_library_types.as_deref().into_iter().collect::<Vec<_>>()
+    {
+        violations.push(
+            "configuration.modeled_library_types must match exactly one disclosing assumption"
+                .into(),
+        );
     }
     let disclosed_target_features: Vec<&str> = assumptions
         .iter()
@@ -5024,6 +5072,50 @@ pub(crate) mod tests {
             "{:?}",
             bad_env.invariant_violations
         );
+    }
+
+    #[test]
+    fn modeled_library_types_are_closed_and_must_be_disclosed() {
+        let types: Vec<String> = MODELED_LIBRARY_TYPES.iter().map(|t| (*t).to_owned()).collect();
+        let mut ok = sample_envelope_v2_json();
+        ok["configuration"]["modeled_library_types"] = json!(types);
+        ok["assumptions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(modeled_library_types_assumption(&types)));
+        let env = parse_json(&ok);
+        assert!(env.unrecognized_fields.is_empty(), "{:?}", env.unrecognized_fields);
+        assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+
+        type Case = (&'static str, fn(&mut Value));
+        let undisclosed = "must match exactly one disclosing assumption";
+        let malformed = "must be omitted or a strictly ascending list";
+        let cases: [Case; 6] = [
+            (undisclosed, |r| {
+                r["assumptions"].as_array_mut().unwrap().pop();
+            }),
+            (undisclosed, |r| {
+                let last = r["assumptions"].as_array().unwrap().last().unwrap().clone();
+                r["assumptions"].as_array_mut().unwrap().push(last);
+            }),
+            (undisclosed, |r| {
+                r["configuration"].as_object_mut().unwrap().remove("modeled_library_types");
+            }),
+            (malformed, |r| r["configuration"]["modeled_library_types"] = json!([])),
+            (malformed, |r| {
+                r["configuration"]["modeled_library_types"] = json!(["alloc::vec::Vec"]);
+            }),
+            (malformed, |r| {
+                let first = r["configuration"]["modeled_library_types"][0].clone();
+                r["configuration"]["modeled_library_types"].as_array_mut().unwrap().push(first);
+            }),
+        ];
+        for (i, (expected, edit)) in cases.into_iter().enumerate() {
+            let mut receipt = ok.clone();
+            edit(&mut receipt);
+            let violations = parse_json(&receipt).invariant_violations;
+            assert!(violations.iter().any(|v| v.contains(expected)), "case {i}: {violations:?}");
+        }
     }
 
     /// A default Profile v2 receipt captured with `feature`.

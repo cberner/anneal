@@ -20,6 +20,7 @@ use super::calls::{
 #[cfg(test)]
 use super::calls::{core_or_alloc_def_path, is_global_allocator};
 use super::closures::ClosureTemps;
+use super::collections::btree_set_elem;
 use super::generics::{LocalCallTarget, instance_slot};
 use super::types::{current_aliasing_mode, ty};
 use super::{RawTerminator, Result};
@@ -389,7 +390,7 @@ pub(super) fn model_needs_drop_ignoring_manually_drop<'tcx>(
                 let _ = ty(tcx, t)?;
                 return Ok(false);
             }
-            if visiting.contains(&t) {
+            if visiting.contains(&t) || btree_set_elem(tcx, t).is_some() {
                 return Ok(true);
             }
             let model = ty(tcx, t)?;
@@ -1765,9 +1766,11 @@ pub(super) fn mentions_user_dtor<'tcx>(
 /// reaches:
 ///
 /// - `Vec<T>`, `Box<P>`, and `vec::IntoIter<T>` (with the `Global` allocator)
-///   are the only `Drop` impls the model runs
+///   have the only `Drop` impls whose code the model runs
 ///   (`Trusted.MirSemantics.dropVecV2`, `dropBoxV2`, and `dropGlueItemsV2`);
 ///   their elements, pointee, or items are walked in turn.
+/// - `BTreeSet<T>` drops as the `Vec<T>` that represents it
+///   (`Trusted.MirSemantics.CollectionContracts`), so its elements are walked.
 /// - Any other ADT with a `Drop` impl (`has_dtor`) reached here, among them
 ///   `vec::Drain` ([`elaborate_drain_drop`]), and `ManuallyDrop` around a
 ///   payload with drop glue, are refused. (A struct
@@ -1852,6 +1855,10 @@ pub(super) fn check_drop_glue_tree<'tcx>(
                 return Ok(());
             }
             let model = ty(tcx, t)?;
+            // The model drops a `BTreeSet` as the `Vec` of its elements.
+            if let Some(elem) = btree_set_elem(tcx, t) {
+                return check_drop_glue_tree(tcx, typing_env, elem, visiting);
+            }
             match model {
                 ir::Ty::Vec { .. } | ir::Ty::Box { .. } => {
                     let Some(inner) = args.first().and_then(|arg| arg.as_type()) else {

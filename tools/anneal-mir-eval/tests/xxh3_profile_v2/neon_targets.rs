@@ -22,9 +22,10 @@ use super::{
     *,
 };
 
-const TARGETS: [(&str, CaptureTarget); 2] = [
+const TARGETS: [(&str, CaptureTarget); 3] = [
     ("aarch64-linux-android", CaptureTarget::Aarch64LinuxAndroid),
     ("aarch64-apple-darwin", CaptureTarget::Aarch64AppleDarwin),
+    ("aarch64-pc-windows-msvc", CaptureTarget::Aarch64PcWindowsMsvc),
 ];
 
 #[test]

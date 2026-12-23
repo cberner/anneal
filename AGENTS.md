@@ -296,7 +296,10 @@ never proves defect absence or substitutes for CI or merge gates.
     - Preserve `.olean` audit-mode loading (`trustLevel := 0`, `plugins := #[]`,
       `extensions := false` / `loadExts := false`, restricting `extensions :=
       true` to locked `"preflight"`/`"correspondence-preflight"` parsing),
-      fresh kernel replay (`base.toKernelEnv.replay`), synchronous flags
+      fresh kernel replay (`Kernel.Environment.replay` through
+      `replayKernelEnv`, onto only the foundation, plus `.sysrootFoundation` in
+      `"correspondence-audit"`, and declarations it accepted earlier in the same
+      process), synchronous flags
       (`-DElab.async=false`, and `-Ddebug.skipKernelTC=false` everywhere except
       authored non-bundled `TargetRole::Proof` target modules on pinned runs
       where stage `[6/6]` completeness replay executes and `--export-lean-lib`

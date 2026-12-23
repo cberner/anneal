@@ -31,7 +31,7 @@ use clap::{
     builder::{OsStringValueParser, TypedValueParser as _},
     error::ErrorKind,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 #[cfg(feature = "setup")]
@@ -1085,8 +1085,9 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     about calls that pass references to uninitialized, invalid, or \
     dangling memory, or aliased owners. For x86 detection, std_detect \
     answers are assumed stable throughout execution and a positive \
-    result assumes CPU and OS support for the feature, including its \
-    implied features and required extended state";
+    result assumes CPU and OS support for the feature, including \
+    required extended state and its implied features except those listed \
+    in Trusted.MirSemantics.x86Unchecked";
 
 /// What Profile v2 and v3 receipts say about panics under `--panic unwind`.
 /// `evalTerminatorV2` also panics on failed optional overflow checks if the
@@ -1243,8 +1244,7 @@ impl StdlibCrate {
 /// Compile-time x86 feature of a request: capture passes it to `rustc` as
 /// `-Ctarget-feature=+<name>`, so it and the features it implies hold for
 /// every function of the captured crate. The list is closed; absent means the
-/// target's baseline. Capture records the same names per function for
-/// `#[target_feature]` entry requirements.
+/// target's baseline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 enum TargetFeature {
@@ -1259,6 +1259,36 @@ impl TargetFeature {
             Self::Avx512f => "avx512f",
         }
     }
+}
+
+/// The features that a captured function can require of its caller, in the
+/// order of `Trusted.MirAst.X86Feature` and by their names in `rustc`.
+#[rustfmt::skip]
+const X86_FEATURES: [&str; 81] = [
+    "adx", "aes", "amx-avx512", "amx-bf16", "amx-complex", "amx-fp8", "amx-fp16", "amx-int8",
+    "amx-movrs", "amx-tf32", "amx-tile", "apxf", "avx", "avx2", "avx10.1", "avx10.2", "avx512bf16",
+    "avx512bitalg", "avx512bw", "avx512cd", "avx512dq", "avx512f", "avx512fp16", "avx512ifma",
+    "avx512vbmi", "avx512vbmi2", "avx512vl", "avx512vnni", "avx512vp2intersect", "avx512vpopcntdq",
+    "avxifma", "avxneconvert", "avxvnni", "avxvnniint8", "avxvnniint16", "bmi1", "bmi2",
+    "clflushopt", "cmpxchg16b", "ermsb", "f16c", "fma", "fma4", "fxsr", "gfni", "kl", "lahfsahf",
+    "lzcnt", "movbe", "movrs", "pclmulqdq", "popcnt", "prfchw", "rdrand", "rdseed", "rtm", "sha",
+    "sha512", "sm3", "sm4", "sse", "sse2", "sse3", "sse4.1", "sse4.2", "sse4a", "ssse3", "tbm",
+    "vaes", "vpclmulqdq", "widekl", "x87", "xop", "xsave", "xsavec", "xsaveopt", "xsaves",
+    "avx512er", "avx512pf", "mmx", "tsc",
+];
+
+/// The names that capture records for the `#[target_feature]` attributes of a
+/// function: at least one, each of them known and once, in the order of
+/// [`X86_FEATURES`].
+fn x86_requirement<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    let features = Vec::<String>::deserialize(deserializer)?;
+    let mut known = X86_FEATURES.iter();
+    if features.is_empty() || !features.iter().all(|f| known.any(|name| name == f)) {
+        return Err(serde::de::Error::custom("unexpected target_feature list"));
+    }
+    Ok(features)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
@@ -2667,7 +2697,8 @@ struct CaptureProgram {
 
 #[derive(Deserialize)]
 struct CapturedBodyMeta {
-    target_feature: Option<TargetFeature>,
+    #[serde(default, deserialize_with = "x86_requirement")]
+    target_feature: Vec<String>,
     arg_count: usize,
     identity: String,
     is_unsafe: bool,
@@ -2679,10 +2710,15 @@ struct CapturedBodyMeta {
 
 impl CapturedBodyMeta {
     fn hardware_assumption(&self) -> Option<String> {
-        let feature = self.target_feature?.as_str();
+        let its = match self.target_feature.len() {
+            0 => return None,
+            1 => "its",
+            _ => "their",
+        };
         Some(format!(
-            "entry to {} requires CPU support for {feature} and its implied features",
-            self.identity
+            "entry to {} requires CPU support for {} and {its} implied features",
+            self.identity,
+            self.target_feature.join(", ")
         ))
     }
 }
@@ -11556,14 +11592,34 @@ mod tests {
         let plain = parse_capture_receipt(schema5_u128).unwrap();
         assert!(plain.program.bodies[0].hardware_assumption().is_none());
         let mut feature: Value = serde_json::from_slice(schema5_u128).unwrap();
-        for name in ["avx2", "avx512f"] {
-            feature["program"]["bodies"][0]["target_feature"] = json!(name);
+        for (names, features) in [
+            (json!(["avx2"]), "avx2 and its"),
+            (json!(["ssse3"]), "ssse3 and its"),
+            (json!(["avx512bw", "avx512f", "gfni"]), "avx512bw, avx512f, gfni and their"),
+        ] {
+            feature["program"]["bodies"][0]["target_feature"] = names;
             let parsed = parse_capture_receipt(&serde_json::to_vec(&feature).unwrap()).unwrap();
-            let msg = parsed.program.bodies[0].hardware_assumption().unwrap();
-            assert!(msg.contains("demo::u128_const") && msg.contains(name));
+            assert_eq!(
+                parsed.program.bodies[0].hardware_assumption().unwrap(),
+                format!(
+                    "entry to demo::u128_const requires CPU support for {features} implied \
+                     features"
+                )
+            );
         }
-        feature["program"]["bodies"][0]["target_feature"] = json!("unknown");
-        assert!(parse_capture_receipt(&serde_json::to_vec(&feature).unwrap()).is_err());
+        for bad in [
+            json!([]),
+            json!("avx2"),
+            json!(null),
+            json!(["unknown"]),
+            json!(["avx2", "unknown"]),
+            json!(["avx2", "avx2"]),
+            json!(["avx512f", "avx2"]),
+        ] {
+            feature["program"]["bodies"][0]["target_feature"] = bad.clone();
+            let parsed = parse_capture_receipt(&serde_json::to_vec(&feature).unwrap());
+            assert!(parsed.is_err(), "{bad}");
+        }
 
         for missing_field in ["arg_count", "is_unsafe", "identity"] {
             let mut value: Value = serde_json::from_slice(schema5_u128).unwrap();
@@ -11574,6 +11630,18 @@ mod tests {
                 "omitted `{missing_field}` in capture program body must fail closed"
             );
         }
+    }
+
+    #[test]
+    fn x86_features_are_the_constructors_in_lean() {
+        let (_, lean) = crate::bundle::EMBEDDED_BUNDLE_SOURCES
+            .iter()
+            .find(|(path, _)| *path == "trusted/lean/Trusted/MirAst/X86.lean")
+            .unwrap();
+        let (_, ctors) = lean.split_once("inductive X86Feature where\n").unwrap();
+        let (ctors, _) = ctors.split_once("\n\n").unwrap();
+        let ctors: Vec<_> = ctors.split(['|', ' ', '\n']).filter(|w| !w.is_empty()).collect();
+        assert_eq!(ctors, X86_FEATURES.map(|name| name.replace(['.', '-'], "_")));
     }
 
     #[test]

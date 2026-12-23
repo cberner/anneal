@@ -313,7 +313,7 @@ fn a_constant_false_guard_is_a_plain_use() {
             block(&[], ret()),
         ];
         let mut callee = body(1, &[U64, U64], &[block(&[assign(0, usage(cp(1)))], ret())]);
-        callee["target_feature"] = json!("avx2");
+        callee["target_feature"] = json!(["avx2"]);
         let bodies = [body(1, &[U64, U64, Ty::Bool], &blocks), callee];
         run_program(&program(&bodies), &[Val::u64(5)], &[]).0
     };

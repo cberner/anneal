@@ -399,7 +399,7 @@ fn target_profile_gate_requires_64_bit_pointers() {
     }
 }
 
-/// A 32-bit target needs its own width, so a capture that never entered the
+/// A narrow target needs its own width, so a capture that never entered the
 /// layout of its target, and so has the 64-bit one in effect, is refused.
 #[test]
 fn target_profile_gate_requires_the_width_of_a_narrow_target() {
@@ -407,10 +407,12 @@ fn target_profile_gate_requires_the_width_of_a_narrow_target() {
     let gate = checked_target_profile;
     assert_eq!(gate(TargetLayout::ARM32, 32, Endian::Little).unwrap(), (32, "little"));
     assert_eq!(gate(TargetLayout::ARM32, 32, Endian::Big).unwrap(), (32, "big"));
+    assert_eq!(gate(TargetLayout::MSP430, 16, Endian::Little).unwrap(), (16, "little"));
     for (layout, bits, endian) in [
         (TargetLayout::ARM32, 64, Endian::Little),
         (TargetLayout::ARM32, 16, Endian::Little),
         (TargetLayout::ARM32, 64, Endian::Big),
+        (TargetLayout::MSP430, 32, Endian::Little),
         (TargetLayout::LP64, 32, Endian::Little),
     ] {
         let err = gate(layout, bits, endian).unwrap_err();
@@ -438,6 +440,7 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
         (PowerpcUnknownLinuxGnu, X86_64UnknownLinuxGnu),
         (Thumbv6mNoneEabi, X86_64UnknownLinuxGnu),
         (Wasm32UnknownUnknown, X86_64UnknownLinuxGnu),
+        (Msp430NoneElf, X86_64UnknownLinuxGnu),
     ] {
         let check = |spec: [&str; 5]| {
             checked_target_spec(target, spec[0], spec[1], spec[2], spec[3], spec[4])
@@ -513,6 +516,7 @@ fn lean_gives_each_target_the_layout_that_capture_requires() {
             (TargetLayout::ARM32, "arm32Layout"),
             (TargetLayout::S390X, "s390xLayout"),
             (TargetLayout::ILP32, "ilp32Layout"),
+            (TargetLayout::MSP430, "msp430Layout"),
         ]
         .into_iter()
         .find_map(|(known, name)| (known == layout).then_some(name))
@@ -597,6 +601,7 @@ fn target_alignment_gate_requires_exactly_the_modeled_alignments() {
         (TargetLayout::ARM32, [1, 2, 4, 8, 8, 4, 1]),
         (TargetLayout::S390X, [1, 2, 4, 8, 8, 8, 1]),
         (TargetLayout::ILP32, [1, 2, 4, 8, 16, 4, 1]),
+        (TargetLayout::MSP430, [1, 2, 2, 2, 2, 2, 1]),
     ] {
         let modeled = modeled_target_alignments(layout).map(|(_, align)| align);
         assert_eq!(modeled, expected);

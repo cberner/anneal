@@ -1008,10 +1008,10 @@ there need no further requirement. The same holds for `aarch64_be`. The
 soft-float `aarch64` target excludes NEON, and a `riscv64` CPU has neither `x86`
 features nor NEON, so programs for these two use neither. The `armv7` target
 enables no vector extension, and its NEON intrinsics are other functions than
-the modeled `aarch64` ones, so it admits neither. Nor does `thumbv6m`, which has
-no vector unit, or `wasm32`, whose vector instructions are not modeled. An
-`s390x` or `powerpc` CPU has neither. This fails closed on a capture whose
-target field and contents disagree.
+the modeled `aarch64` ones, so it admits neither. Nor do `thumbv6m` and
+`msp430`, which have no vector unit, or `wasm32`, whose vector instructions are
+not modeled. An `s390x` or `powerpc` CPU has neither. This fails closed on a
+capture whose target field and contents disagree.
 
 The semantics runs on a machine of one byte order, and a program for a target
 of the other one is refused (`byteOrderAdmittedV2`).
@@ -1038,6 +1038,7 @@ noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   | .powerpcUnknownLinuxGnu => machineAdmittedV2 false false p body
   | .thumbv6mNoneEabi => machineAdmittedV2 false false p body
   | .wasm32UnknownUnknown => machineAdmittedV2 false false p body
+  | .msp430NoneElf => machineAdmittedV2 false false p body
 
 /-- Whether `tp` has the pointer width and the alignments of the target that
 `p` names. `ProgramVerifiedV2` and the envelopes of `Trusted.Framework` speak

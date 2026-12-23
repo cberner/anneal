@@ -318,6 +318,7 @@ def dataLayoutByteOrder : CaptureTarget → TargetEndian
   | .powerpcUnknownLinuxGnu => .big
   | .thumbv6mNoneEabi => .little
   | .wasm32UnknownUnknown => .little
+  | .msp430NoneElf => .little
 
 /-- Guards `layout_v2_byte_order_aarch64_be`, `layout_v2_byte_order_s390x`,
 `layout_v2_byte_order_powerpc`, `layout_v2_big_endian` and

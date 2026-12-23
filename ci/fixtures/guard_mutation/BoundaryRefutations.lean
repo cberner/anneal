@@ -1096,7 +1096,7 @@ def detectAvx2 : CoreCallOp := .x86Detect .avx2 true
 def x86Intrinsics : List CoreCallOp :=
   let ty := .simd (.int .i64 true) 4 5
   [.x86MulEpu32 ty, .x86Set1Epi32 ty, .x86SetEpi64 ty, .x86SrliEpi64 ty 1,
-    .x86SlliEpi64 ty 1, .x86ShuffleEpi32 ty 1]
+    .x86SlliEpi64 ty 1, .x86ShuffleEpi32 ty 1, .x86 .bextr2U32]
 
 /-- Guard `boundary_v2_target_machine_admitted`: an `aarch64` program that
 queries an x86 CPU refutes `BodyVerifiedV2`. -/

@@ -245,6 +245,33 @@ noncomputable def VecOp.types : VecOp → List MirTy
   | .isEmpty | .clear | .truncate | .pop | .insert | .remove | .swapRemove
   | .extendVec | .indexRange _ => []
 
+/-- The integer vector types `__m128i`, `__m256i`, and `__m512i`. -/
+inductive X86Vector where
+  | m128i
+  | m256i
+  | m512i
+
+/-- An intrinsic of `core::arch::x86_64` with the semantics
+`Trusted.MirSemantics.execX86OpV2`, which quotes its definition. The name of the
+constructor is that of the intrinsic. The first two stand for the `_mm`,
+`_mm256`, and `_mm512` intrinsics on a vector type `v`. `imm` is the
+monomorphized `const B: i32`.
+
+Intrinsics that do the same as another `CoreCallOp` have no constructor here.
+For example, `_mm256_and_si256` is `.simdAnd`, `_mm_loadu_si128` is
+`.ptrReadUnaligned`, and `_mm256_setzero_si256` is `.memZeroed`. -/
+inductive X86Op where
+  | set1Epi8 (v : X86Vector)
+  | shuffleEpi8 (v : X86Vector)
+  | mm256AndnotSi256
+  | mm256CmpeqEpi8
+  | mm512BroadcastI32x4
+  | mm512MaskzMovEpi8
+  | mm512Gf2p8affineEpi64Epi8 (imm : Nat)
+  | mm512MaskzLoaduEpi8
+  | mm512MaskStoreuEpi8
+  | bextr2U32
+
 /-- Closed set of modeled sysroot calls shared by Profile v2 and Tree
 Borrows (`TerminatorKind.coreCall`). Each profile admits its own subset.
 Capture checks the direct `FnDef` against the pinned `core` or `alloc`
@@ -397,7 +424,8 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `static_assert_uimm_bits!(IMM8, 8);` in `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
   `library/stdarch/crates/core_arch/src/x86/avx2.rs:2867`. The dispatch
-  rules cite the corresponding implementations of both vector widths.
+  rules cite the corresponding implementations of the vector widths.
+- `.x86 op` is one of the other `core::arch::x86_64` intrinsics (`X86Op`).
 - `.neonReinterpretU64U8`, `.neonMovnU64`, `.neonShrnU64 imm`,
   `.neonExtU64 imm`, `.neonShrU64 imm`, `.neonShlU64 imm`, `.neonMullU32`, and
   `.neonMlalU32` are the `core::arch::aarch64` functions
@@ -781,6 +809,7 @@ inductive CoreCallOp where
   | x86SrliEpi64 (ty : MirTy) (imm : Nat)
   | x86SlliEpi64 (ty : MirTy) (imm : Nat)
   | x86ShuffleEpi32 (ty : MirTy) (imm : Nat)
+  | x86 (op : X86Op)
   | neonLd1 (ty : MirTy)
   | neonSt1 (ty : MirTy)
   | neonShrnU64 (imm : Nat)

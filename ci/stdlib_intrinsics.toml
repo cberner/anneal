@@ -676,7 +676,11 @@ lean_ctor = "memZeroed"
 rust_variant = "MemZeroed"
 rust_style = "struct"
 taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
-rust_paths = ["core::mem::zeroed"]
+rust_paths = [
+  "core::mem::zeroed",
+  "core::core_arch::x86::avx::_mm256_setzero_si256",
+  "core::core_arch::x86::avx512f::_mm512_setzero_si512",
+]
 can_panic = false
 diverges = false
 requires_unsafe = true

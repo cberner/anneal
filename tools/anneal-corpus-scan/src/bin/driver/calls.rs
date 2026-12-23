@@ -107,6 +107,7 @@ fn x86_intrinsic_supported<'tcx>(
         | "avx2::_mm256_mul_epu32"
         | "avx::_mm256_set1_epi32"
         | "avx::_mm256_set_epi64x"
+        | "avx::_mm256_setzero_si256"
         | "avx::_mm256_loadu_si256"
         | "avx::_mm256_storeu_si256"
         | "avx512f::_mm512_add_epi64"
@@ -114,6 +115,7 @@ fn x86_intrinsic_supported<'tcx>(
         | "avx512f::_mm512_mul_epu32"
         | "avx512f::_mm512_set1_epi32"
         | "avx512f::_mm512_set_epi64"
+        | "avx512f::_mm512_setzero_si512"
         | "avx512f::_mm512_loadu_si512"
         | "avx512f::_mm512_storeu_si512" => false,
         _ => return false,

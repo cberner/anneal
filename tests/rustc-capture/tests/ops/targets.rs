@@ -30,6 +30,7 @@ const WASM32: &str = "wasm32-unknown-unknown";
 const MSP430: &str = "msp430-none-elf";
 const I686: &str = "i686-unknown-linux-gnu";
 const X32: &str = "x86_64-unknown-linux-gnux32";
+const ILP32: &str = "aarch64-unknown-linux-gnu_ilp32";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
 const OTHER_X86_64: &[(&str, &str, &str)] = &[
@@ -1058,24 +1059,24 @@ fn a_target_without_a_standard_library_in_the_sysroot_is_named() {
     let partial = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(partial.path().join("lib/rustlib").join(X86_64).join("lib")).unwrap();
     std::os::unix::fs::symlink(real.join("bin"), partial.path().join("bin")).unwrap();
-    let fixture = Capture::new(b"pub fn selected() {}");
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_anneal-rustc-capture-test-bin"))
-        .args(["capture", "--crate-name=session", "--scope=crate", "--crate-root"])
-        .arg(&fixture.source)
-        .arg("--source-file")
-        .arg(&fixture.source)
-        .args(["--target", AARCH64, "--out-dir"])
-        .arg(&fixture.output)
-        .arg("--sysroot")
-        .arg(partial.path())
-        .output()
-        .unwrap();
-    assert_refused(
-        "missing standard library",
-        &fixture,
-        &output,
-        "no standard library for target aarch64-unknown-linux-gnu",
-    );
+    // No toolchain holds the library of the ILP32 target, which is tier 3.
+    for target in [AARCH64, ILP32] {
+        let fixture = Capture::new(b"pub fn selected() {}");
+        let bin = env!("CARGO_BIN_EXE_anneal-rustc-capture-test-bin");
+        let output = std::process::Command::new(bin)
+            .args(["capture", "--crate-name=session", "--scope=crate", "--crate-root"])
+            .arg(&fixture.source)
+            .arg("--source-file")
+            .arg(&fixture.source)
+            .args(["--target", target, "--out-dir"])
+            .arg(&fixture.output)
+            .arg("--sysroot")
+            .arg(partial.path())
+            .output()
+            .unwrap();
+        let expected = format!("no standard library for target {target}");
+        assert_refused(target, &fixture, &output, &expected);
+    }
 }
 
 /// Vector code for an x86 target. `core::arch` names its module after the
@@ -1251,4 +1252,38 @@ fn x32_is_x86_64_with_narrow_pointers() {
     body("::selected");
     let layout = body("::second")["local_tys"][1]["pointee"]["layout"].clone();
     assert_eq!((&layout["size"], &layout["align_log2"]), (&json!(16), &json!(3)), "{layout}");
+}
+
+/// ILP32 is aarch64 with 32-bit pointers. NEON code is the same program on
+/// both. Two `usize` have the size of a `u64`, which keeps its alignment.
+#[test]
+fn ilp32_is_aarch64_with_narrow_pointers() {
+    let neon = format!(
+        r#"#![no_std]
+        {NEON_IMPORT}
+        #[target_feature(enable = "neon")]
+        pub fn load_words(src: &[u64; 2]) -> uint64x2_t {{ unsafe {{ vld1q_u64(src.as_ptr()) }} }}
+        #[target_feature(enable = "neon")]
+        pub fn halves(a: uint64x2_t) -> uint64x2_t {{
+            vmull_u32(vmovn_u64(a), vshrn_n_u64::<32>(a))
+        }}
+        "#
+    );
+    let wide = captured_for(AARCH64, &neon).manifest();
+    let fixture = captured_with_core(ILP32, &neon, &[]);
+    let instance = "\nattribute [instance] Trusted.MirAst.ilp32Layout\n";
+    assert_eq!(fixture.lean_source().matches(instance).count(), 1, "{}", fixture.lean_source());
+    let narrow = fixture.manifest();
+    assert_eq!(narrow["configuration"]["pointer_bits"], 32);
+    assert_eq!(narrow["program"], wide["program"]);
+    compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+
+    let source = r#"#![no_std]
+        #[cfg(all(target_arch = "aarch64", target_pointer_width = "32", target_abi = "ilp32"))]
+        pub struct Span { start: usize, len: usize, key: u64 }
+        pub fn end(x: &Span) -> usize { x.start ^ x.len }
+    "#;
+    let manifest = captured_with_core(ILP32, source, &[]).manifest();
+    let layout = &manifest["program"]["bodies"][0]["local_tys"][1]["pointee"]["layout"];
+    assert_eq!((&layout["size"], &layout["align_log2"]), (&json!(16), &json!(3)), "{manifest}");
 }

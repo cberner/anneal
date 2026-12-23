@@ -146,6 +146,21 @@
 //! `target_proofs`. `--target=x86_64-unknown-linux-gnux32 --hash` does the same
 //! for x32, which has the architecture of x86_64 and 32-bit pointers.
 //!
+//! `--target=aarch64-unknown-linux-gnu_ilp32 --hash` captures the NEON backend
+//! with 32-bit pointers, in the builds with and without the std feature, and
+//! replays `NEON_PROOFS`, changed in the same way. The target is tier 3, so
+//! `rustup` has no standard library for it. Build one in any library crate,
+//! with the pinned toolchain and its `rust-src` component:
+//!
+//! ```sh
+//! cargo build --release -Zbuild-std=std,panic_abort \
+//!     --target aarch64-unknown-linux-gnu_ilp32
+//! ```
+//!
+//! Copy the `*.rlib` and `*.rmeta` files from the directory `deps` of that
+//! build to `lib/rustlib/aarch64-unknown-linux-gnu_ilp32/lib` in a copy of the
+//! toolchain, and name that copy with `ANNEAL_SYSROOT`.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
@@ -199,6 +214,7 @@ const WASM32: &str = "wasm32-unknown-unknown";
 const MSP430: &str = "msp430-none-elf";
 const I686: &str = "i686-unknown-linux-gnu";
 const X32: &str = "x86_64-unknown-linux-gnux32";
+const ILP32: &str = "aarch64-unknown-linux-gnu_ilp32";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -291,6 +307,7 @@ fn target_proofs(target: &str) -> &'static [&'static str] {
         MSP430 => &["Result.SmallProducts"],
         I686 => &["Result.Ptr32Domain", "Result.Transfers", "Result.I686"],
         X32 => &["Result.Ptr32Domain", "Result.Transfers", "Result.X32"],
+        ILP32 => &["Result.Ptr32Domain", "Result.NeonTransfers", "Result.Ilp32"],
         _ => &[],
     }
 }
@@ -536,6 +553,12 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (Mode::Hash, Build::Avx512f, X32) => {
             "282b359856f62e11c72d23d37630a98b08527cfbcea0ac1fc83ff3d5d7d43102"
         }
+        (Mode::Hash, Build::Std, ILP32) => {
+            "1e3afae0aced5195935319b56f59e9b594a074bd42da2402fb433de81b5819a0"
+        }
+        (Mode::Hash, Build::Baseline, ILP32) => {
+            "b043a7ca61ee9d3b4e2580ef41bb517abf4b63c1ada59efd87e8fdc9a5cb7eca"
+        }
         _ => panic!("no such capture for {target}"),
     }
 }
@@ -596,6 +619,7 @@ fn constructor(target: &str) -> &'static str {
         MSP430 => "msp430NoneElf",
         I686 => "i686UnknownLinuxGnu",
         X32 => "x86_64UnknownLinuxGnux32",
+        ILP32 => "aarch64UnknownLinuxGnuIlp32",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -610,6 +634,7 @@ fn pointer_bits(target: &str) -> u32 {
         MSP430 => 16,
         I686 => 32,
         X32 => 32,
+        ILP32 => 32,
         _ => 64,
     }
 }
@@ -629,6 +654,7 @@ fn instances(target: &str) -> &'static [&'static str] {
         MSP430 => &["Trusted.MirAst.msp430Layout"],
         I686 => &["Trusted.MirAst.i686Layout"],
         X32 => &["Trusted.MirAst.ilp32Layout"],
+        ILP32 => &["Trusted.MirAst.ilp32Layout"],
         _ => &[],
     }
 }
@@ -1085,6 +1111,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = X32;
                 continue;
             }
+            Some("--target=aarch64-unknown-linux-gnu_ilp32") => {
+                target = ILP32;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -1123,6 +1153,7 @@ fn main() {
         Mode::Hash if target == THUMBV6M => vec![Build::Baseline],
         Mode::Hash if target == WASM32 => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == MSP430 => vec![Build::Baseline],
+        Mode::Hash if target == ILP32 => vec![Build::Std, Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {
@@ -1186,6 +1217,7 @@ fn main() {
         Mode::Hash if target == S390X => BIG_ENDIAN_PROOFS,
         Mode::Hash if target == POWERPC => BIG_ENDIAN_PTR32_PROOFS,
         Mode::Hash if target == AARCH64_SOFTFLOAT => SOFTFLOAT_PROOFS,
+        Mode::Hash if target == ILP32 => NEON_PROOFS,
         Mode::Hash if pointer_bits(target) < 64 => PTR32_PROOFS,
         Mode::Hash => NEON_PROOFS,
         Mode::Scalar => SCALAR_PROOFS,

@@ -149,6 +149,28 @@ pub fn check_all(program: &Program, detected: Detected) {
     }
 }
 
+/// Check the known answers for inputs that start at an odd offset in an aligned
+/// allocation, between other bytes. The offsets 1, 3, 5 and 7 take turns, and
+/// each length has the same one with and without a seed.
+pub fn check_unaligned(program: &Program, detected: Detected) {
+    for (i, &(len, seed, want64, want128)) in NATIVE.iter().enumerate() {
+        let offset = 1 + i / 2 % 4 * 2;
+        let bytes = [&vec![0xa5; offset], &native_input(len)[..], &[0x5a; 9]].concat();
+        let mem = vec![alloc(1, 4, SHARED, &bytes)];
+        let mut input = slice(1, len);
+        let Val::SlicePtr { ptr, .. } = &mut input else { unreachable!() };
+        ptr.offset_bytes = offset as u64;
+        let args = [input, Val::u64(seed)];
+        for (name, want) in
+            [("hash64_with_seed", Val::u64(want64)), ("hash128_with_seed", u128_val(want128))]
+        {
+            let (digest, after) = returned(run_in(program, name, detected, &args, mem.clone()));
+            assert_eq!(digest, want, "{name} of {len} bytes at {offset}, seed {seed:#x}");
+            assert_eq!(after, mem, "{name} changed its input of {len} bytes");
+        }
+    }
+}
+
 /// Check that `program` computes the digests of [`BIG_ENDIAN_NEON`], and that
 /// those are wrong exactly for the inputs of more than 240 bytes.
 pub fn check_big_endian_neon(program: &Program) {

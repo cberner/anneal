@@ -54,16 +54,22 @@
 //! For the same reason the build without the std feature is the same program,
 //! which `--hash` captures too and compares.
 //!
+//! `--target=aarch64-linux-android` works with `--hash`. Install the standard
+//! library of the target with `rustup target add`. Its two captures are those
+//! for `aarch64-unknown-linux-gnu` except for the `target` field, which each
+//! run checks. The proofs of `NEON_PROOFS` replay on them unchanged, and the
+//! modules of `ANDROID_PROOFS` state the results for the target.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
 //! others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
-//! `--no-std` and the second one of `--hash` for riscv64 and aarch64 lack the
-//! std feature. Every capture has one module so body indices remain stable.
-//! Check the entire generated Lean file before running any proofs. No external
-//! build scripts, prebuilt proofs or object files from xxh3 are used.
+//! `--no-std` and the second one of `--hash` for riscv64 or an aarch64 target
+//! lack the std feature. Every capture has one module so body indices remain
+//! stable. Check the entire generated Lean file before running any proofs. No
+//! external build scripts, prebuilt proofs or object files from xxh3 are used.
 
 use std::{
     collections::HashSet,
@@ -92,6 +98,7 @@ const X86_64_MUSL: &str = "x86_64-unknown-linux-musl";
 const X86_64_MSVC: &str = "x86_64-pc-windows-msvc";
 const RISCV64: &str = "riscv64gc-unknown-linux-gnu";
 const X86_64_DARWIN: &str = "x86_64-apple-darwin";
+const ANDROID: &str = "aarch64-linux-android";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -154,6 +161,9 @@ const NEON_PROOFS: &[&str] = &[
 
 /// Those for a target without vector code in the crate.
 const GENERIC_PROOFS: &[&str] = &["Result.GenericPublic", "Result.GenericDispatch"];
+
+/// Those for aarch64-linux-android. They import all of `NEON_PROOFS`.
+const ANDROID_PROOFS: &[&str] = &["Result.Android"];
 
 /// Those that need only the functions in `SCALAR`, for every target.
 const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
@@ -294,6 +304,13 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (_, Build::Avx512f, X86_64_DARWIN) => {
             "b0ca6a37bd4d9e571e9d3df86f34e20a41d8cd55311e89c5a1ebf765aa0d3cef"
         }
+        (Mode::Hash, Build::Std, ANDROID) => {
+            "ac745d34a840bbb42db02600a091ea450440fe99e2882ff8105a746bbb53a4a3"
+        }
+        (Mode::Hash, Build::Baseline, ANDROID) => {
+            "33a1265ecf0b8c535f2e855b14a666c89a3a9ab11ab9776b9a2816162a8d9f70"
+        }
+        (_, _, ANDROID) => panic!("{target} needs --hash"),
         _ => panic!("{target} needs --word, --scalar or --hash"),
     }
 }
@@ -341,6 +358,7 @@ fn constructor(target: &str) -> &'static str {
         X86_64_MSVC => "x86_64PcWindowsMsvc",
         RISCV64 => "riscv64gcUnknownLinuxGnu",
         X86_64_DARWIN => "x86_64AppleDarwin",
+        ANDROID => "aarch64LinuxAndroid",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -354,6 +372,7 @@ fn twin(mode: Mode, target: &str) -> Option<&'static str> {
         (_, X86_64_MSVC) => Some(X86_64),
         (Mode::Word | Mode::Scalar, RISCV64) => Some(X86_64),
         (_, X86_64_DARWIN) => Some(X86_64),
+        (Mode::Hash, ANDROID) => Some(AARCH64),
         _ => None,
     }
 }
@@ -577,6 +596,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = X86_64_DARWIN;
                 continue;
             }
+            Some("--target=aarch64-linux-android") => {
+                target = ANDROID;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -604,6 +627,7 @@ fn main() {
         Mode::Hash if target == RISCV64 => vec![Build::Std, Build::Baseline],
         // The target enables NEON, so its one build without std selects it too.
         Mode::Hash if target == AARCH64 => vec![Build::Std, Build::Baseline],
+        Mode::Hash if target == ANDROID => vec![Build::Std, Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {
@@ -645,6 +669,7 @@ fn main() {
     let results = match mode {
         Mode::Hash if detects_x86_features(target) => HASH_PROOFS,
         Mode::Hash if target == RISCV64 => GENERIC_PROOFS,
+        Mode::Hash if target == ANDROID => ANDROID_PROOFS,
         Mode::Hash => NEON_PROOFS,
         Mode::Scalar => SCALAR_PROOFS,
         _ => &[],

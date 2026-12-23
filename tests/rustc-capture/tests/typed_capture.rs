@@ -14,10 +14,10 @@
 //! and CI sharding need no manifest edits.
 
 // These tests capture for `x86_64-unknown-linux-gnu`, whose standard library
-// every x86-64 Linux toolchain has. `ops/targets.rs` also captures for other
-// targets. It fails, and does not skip, on a toolchain without the standard
-// library of a target in `anneal_testkit::CI_TARGETS`. For the rest it compiles
-// `core` from source, and skips only what needs `std`.
+// every x86-64 Linux toolchain has. `ops/targets.rs` and `ops/neon_targets.rs`
+// also capture for other targets. They fail, and do not skip, on a toolchain
+// without the standard library of a target in `anneal_testkit::CI_TARGETS`. For
+// the rest they compile `core` from source, and skip only what needs `std`.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 #[path = "typed_capture/common.rs"]
@@ -53,6 +53,8 @@ mod enums;
 mod generics_and_mono;
 #[path = "ops/iterators.rs"]
 mod iterators;
+#[path = "ops/neon_targets.rs"]
+mod neon_targets;
 #[path = "ops/primitives_and_arith.rs"]
 mod primitives_and_arith;
 #[path = "ops/slices_and_arrays.rs"]

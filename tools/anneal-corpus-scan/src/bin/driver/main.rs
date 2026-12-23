@@ -229,7 +229,7 @@ fn x86_requirement(tcx: TyCtxt<'_>, did: DefId) -> Result<Option<X86Feature>, ()
         });
     }
     let known = match tcx.sess.target.arch {
-        rustc_target::spec::Arch::X86_64 => root.is_some() && !neon,
+        rustc_target::spec::Arch::X86 | rustc_target::spec::Arch::X86_64 => root.is_some() && !neon,
         rustc_target::spec::Arch::AArch64 => root.is_none() && neon && neon_session(tcx),
         _ => false,
     };

@@ -2088,6 +2088,8 @@ pub enum CaptureTarget {
     Wasm32UnknownUnknown,
     #[serde(rename = "msp430-none-elf")]
     Msp430NoneElf,
+    #[serde(rename = "i686-unknown-linux-gnu")]
+    I686UnknownLinuxGnu,
     /// A target that capture and Lean do not support. Profile v2 refuses it.
     /// Profile v1 has no operation that depends on the target.
     #[serde(rename = "other")]
@@ -2114,6 +2116,7 @@ impl CaptureTarget {
             "thumbv6m-none-eabi" => Self::Thumbv6mNoneEabi,
             "wasm32-unknown-unknown" => Self::Wasm32UnknownUnknown,
             "msp430-none-elf" => Self::Msp430NoneElf,
+            "i686-unknown-linux-gnu" => Self::I686UnknownLinuxGnu,
             _ => Self::Other,
         }
     }
@@ -2138,6 +2141,7 @@ impl CaptureTarget {
             Self::Thumbv6mNoneEabi => "thumbv6m-none-eabi",
             Self::Wasm32UnknownUnknown => "wasm32-unknown-unknown",
             Self::Msp430NoneElf => "msp430-none-elf",
+            Self::I686UnknownLinuxGnu => "i686-unknown-linux-gnu",
             Self::Other => "other",
         }
     }
@@ -2163,6 +2167,7 @@ impl CaptureTarget {
             Self::Thumbv6mNoneEabi => Some(TargetEndian::Little),
             Self::Wasm32UnknownUnknown => Some(TargetEndian::Little),
             Self::Msp430NoneElf => Some(TargetEndian::Little),
+            Self::I686UnknownLinuxGnu => Some(TargetEndian::Little),
             Self::Other => None,
         }
     }
@@ -2189,6 +2194,7 @@ impl CaptureTarget {
             Self::Thumbv6mNoneEabi => TargetLayout::ARM32,
             Self::Wasm32UnknownUnknown => TargetLayout::ILP32,
             Self::Msp430NoneElf => TargetLayout::MSP430,
+            Self::I686UnknownLinuxGnu => TargetLayout::I686,
             Self::Other => TargetLayout::LP64,
         }
     }

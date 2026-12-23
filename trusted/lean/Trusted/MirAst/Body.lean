@@ -486,11 +486,24 @@ So `usize` has 16 bits, and no scalar type has an alignment above 2 bytes
 
 **ABI.** Calls between captured bodies pass MIR values, so no register or stack
 convention is modeled. `Body.abi` records only the source-level `ExternAbi`.
-Types of `core::ffi` do differ: `c_char` is signed on `wasm32` and the `x86_64`,
+Types of `core::ffi` do differ: `c_char` is signed on `wasm32` and the `x86`,
 Apple and Windows targets and unsigned on the others, `c_int` has 16 bits on
 `msp430`, and `c_long` has 32 bits on Windows and where pointers have at most 32
 bits. Capture reads them from the session's `core`. It admits `extern "system"`
 only on Linux.
+
+One convention can change a value. On `i686` a function with a foreign ABI
+returns a float in an x87 register, which changes the bits of a signaling NaN
+(`compiler/rustc_target/src/callconv/x86.rs`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "Avoid returning floats in x87 registers on x86 as loading and storing from
+> x87 registers will quiet signalling NaNs."
+
+`rustc` avoids them for the Rust ABI alone, so capture refuses every other ABI
+there (`check_foreign_abi` in `trusted/rustc-capture/src/extract/mod.rs`). The
+target requires SSE2 ("base.rustc_abi = Some(RustcAbi::X86Sse2);"), whose
+registers keep every bit of a float.
 
 **Atomics.** The specifications set "base.max_atomic_width = Some(64);"
 (`x86_64` Linux) and "max_atomic_width: Some(128)," (`aarch64` and macOS) or
@@ -498,11 +511,15 @@ only on Linux.
 on `x86_64` Linux. Only the concurrent machine models atomics, and it
 admits only `x86_64-unknown-linux-gnu`, for the reasons given at
 `Trusted.Concurrency.concurrentTargetAdmittedV2`. Capture refuses `--concurrent`
-for every other target and refuses every atomic without that flag.
+for every other target. Without that flag it admits an atomic only behind a raw
+pointer, as bytes with the size and the alignment that `rustc` computes
+(`trusted/rustc-capture/src/extract/atomic.rs`). So an `AtomicU64` keeps the
+alignment 8 on `i686`, where a `u64` has the alignment 4.
 
 **Target features.** `X86Requirement` and `CoreCallOp.x86Detect` describe `x86`
-hardware. `Trusted.MirSemantics.targetMachineAdmittedV2` rejects both on
-`aarch64`, and the NEON operations of `CoreCallOp` on `x86_64`. The hard-float
+hardware, with pointers of 32 or 64 bits.
+`Trusted.MirSemantics.targetMachineAdmittedV2` rejects both on `aarch64`, and
+the NEON operations of `CoreCallOp` on every `x86` target. The hard-float
 ABI of the `aarch64` target requires NEON
 (`compiler/rustc_target/src/target_features.rs:1229-1231`, `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
@@ -686,6 +703,7 @@ inductive CaptureTarget where
   | thumbv6mNoneEabi
   | wasm32UnknownUnknown
   | msp430NoneElf
+  | i686UnknownLinuxGnu
 
 /-- The data layout of 32-bit Arm targets and of `powerpc`. The specification of
 `armv7-unknown-linux-gnueabihf`
@@ -785,6 +803,36 @@ larger than `isize::MAX` bytes". -/
   vecLayout := { capWordIdx := 0, ptrWordIdx := 1, lenWordIdx := 2 }
   maxAlignLog2 := 14
 
+/-- The data layout of `i686-unknown-linux-gnu`. Its specification
+(`compiler/rustc_target/src/spec/targets/i686_unknown_linux_gnu.rs`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) says
+"pointer_width: 32," and gives the data layout
+
+> "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64:32:64-f80:32-n8:16:32-S128"
+
+The string has no `i64` entry, so `u64` keeps the alignment of
+`TargetDataLayout::default` (`compiler/rustc_abi/src/lib.rs`, same commit),
+which is 4 bytes:
+
+> "i64_align: align(32),"
+
+`f64:32:64` gives `f64` that alignment too, `i128:128` gives `u128` its natural
+one, and `p:32:32` gives pointers theirs. The smaller integers keep their
+default alignment, which is natural, and so do aggregates, for which it is 1
+byte. -/
+@[reducible] def i686Layout : TargetLayoutProfile where
+  ptrWidth := .p32
+  aligns := {
+    i8AlignLog2 := 0
+    i16AlignLog2 := 1
+    i32AlignLog2 := 2
+    i64AlignLog2 := 2
+    i128AlignLog2 := 4
+    ptrAlignLog2 := 2
+    aggregateAlignLog2 := 0 }
+  vecLayout := { capWordIdx := 0, ptrWordIdx := 1, lenWordIdx := 2 }
+  maxAlignLog2 := 29
+
 /-- The data layout of a target. `Trusted.MirSemantics.CrateTheoremV2` runs a
 program with the layout of `Program.target`, and
 `Trusted.MirSemantics.initStateV2` checks `Program.pointerWidthBits` against
@@ -810,6 +858,7 @@ it. Capture compares the same values with the compiler session
   | .thumbv6mNoneEabi => arm32Layout
   | .wasm32UnknownUnknown => ilp32Layout
   | .msp430NoneElf => msp430Layout
+  | .i686UnknownLinuxGnu => i686Layout
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

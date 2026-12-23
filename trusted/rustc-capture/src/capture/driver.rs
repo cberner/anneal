@@ -1308,7 +1308,7 @@ pub(super) fn check_target_feature_sets(
     let Some(baseline) = baseline else {
         return match closure {
             None => Ok(()),
-            Some(_) => Err("--target-feature requires an x86_64 target".into()),
+            Some(_) => Err("--target-feature requires an x86 target".into()),
         };
     };
     let mut wanted: BTreeSet<&str> = baseline.iter().copied().collect();

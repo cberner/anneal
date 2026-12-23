@@ -1,0 +1,111 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Transfer
+import Neon.Selection
+import Neon.Transfer
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The 16 bytes that each NEON load and store helper reads or writes.
+
+A byte load accepts every valid query. The two words of a load or store may
+start at any word of a mutable allocation of words, so they are any subarray of
+the accumulators, which are all that the crate gives to these helpers. No
+reference needs more than the alignment of its elements. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+theorem plain_v8 (D) : Plain V8 (v8 D) := by
+  rw [v8_def]
+  constructor
+  · intro cm m; unfold hasEscapingRodataPtr ptrOrRefAllocIds; rfl
+  · intro cm; unfold refsStayInCallerMem refAllocIds; rfl
+  · intro m; exact simd_refs ..
+  · intro m; unfold valueAccessSpans; rw [simd_spans]; rfl
+  · rfl
+
+theorem plain_v64 (A) : Plain V64 (v64 A) := by
+  rw [v64_def]
+  constructor
+  · intro cm m; unfold hasEscapingRodataPtr ptrOrRefAllocIds; rfl
+  · intro cm; unfold refsStayInCallerMem refAllocIds; rfl
+  · intro m; exact simd_refs ..
+  · intro m; unfold valueAccessSpans; rw [simd_spans]; rfl
+  · rfl
+
+theorem word_lane {v : Val} (h : checkSimdLaneVal (.int .i64 false) v = true) :
+    v = u64 (wordOf v) := by
+  cases v with
+  | scalar sv => exact check_word h
+  | _ => cases h
+
+/-- Every value of the vector type has the form that the results use. -/
+theorem v64_shape {v : Val} (h : checkValV2 v V64 = true) : ∃ B, v = v64 B := by
+  cases v with
+  | array l =>
+    change (simdAdmitted (.int .i64 false) 2 4 && Nat.beq l.length 2 && checkValUniformV2 _ l) =
+        true at h
+    rw [Bool.and_eq_true, Bool.and_eq_true] at h
+    match l, h with
+    | [a, b], h =>
+      have h := h.2
+      rw [checkValUniformV2, checkValUniformV2, Bool.and_eq_true, Bool.and_eq_true] at h
+      refine ⟨fun i => if i = 0 then wordOf a else wordOf b, ?_⟩
+      rw [v64_def]
+      change Val.array [a, b] = Val.array [u64 (wordOf a), u64 (wordOf b)]
+      rw [← word_lane h.1, ← word_lane h.2.1]
+    | [], h => cases h.1.2
+    | [_], h => cases h.1.2
+    | _ :: _ :: _ :: _, h => cases h.1.2
+  | boxPtr p l => cases l <;> cases h
+  | optionVal v => cases v <;> cases h
+  | _ => cases h
+
+theorem neon_byte_load :
+    LoadsBytes Captured.program (fn% load_bytes_neon) (body% load_bytes_neon) 16 v8 :=
+  loads_bytes (b := arm) (by decide) plain_v8 rfl rfl (by constructor <;> rfl) rfl
+    (load_bytes_neon arm)
+
+theorem neon_word_load :
+    LoadsWords Captured.program (fn% load_u64s_neon) (body% load_u64s_neon) 2 v64 :=
+  loads_words (b := arm) plain_v64 rfl rfl (by constructor <;> rfl) rfl (load_u64s_neon arm)
+
+theorem neon_word_store :
+    StoresWords Captured.program (fn% store_u64s_neon) (body% store_u64s_neon) 2 v64 :=
+  stores_words (b := arm) v64_shape rfl rfl (by constructor <;> rfl) rfl (store_u64s_neon arm)
+
+noncomputable def twoSevens : Val := .array (List.replicate 2 (.scalar ⟨.i64, false, 7⟩))
+
+/-- Each domain has a query whose offset is no multiple of a vector's size, in
+an allocation that is aligned like the elements and no more. -/
+theorem neon_moves_exist :
+    ValidEntryArgsV2 (body% load_bytes_neon) (bytesQuery []) ∧
+    ValidEntryArgsV2 (body% load_u64s_neon) (wordsQuery []) ∧
+    WordsAt (wordsQuery []) 1 wordAlign 12 3 2 (fun i => .ofNat 64 i) ∧
+    ValidEntryArgsV2 (body% store_u64s_neon) (wordsQuery [twoSevens]) ∧
+    WordsAt (wordsQuery [twoSevens]) 1 wordAlign 12 3 2 (fun i => .ofNat 64 i) :=
+  ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, by decide⟩,
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, by decide⟩⟩
+
+/-- info: 'Xxh.neon_byte_load' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms neon_byte_load
+
+/-- info: 'Xxh.neon_word_load' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms neon_word_load
+
+/-- info: 'Xxh.neon_word_store' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms neon_word_store
+
+end Xxh

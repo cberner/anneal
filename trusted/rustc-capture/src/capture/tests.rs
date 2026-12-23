@@ -443,6 +443,7 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
         (Msp430NoneElf, X86_64UnknownLinuxGnu),
         (I686UnknownLinuxGnu, X86_64UnknownLinuxGnu),
         (X86_64UnknownLinuxGnux32, I686UnknownLinuxGnu),
+        (Aarch64UnknownLinuxGnuIlp32, X86_64UnknownLinuxGnux32),
     ] {
         let check = |spec: [&str; 5]| {
             checked_target_spec(target, spec[0], spec[1], spec[2], spec[3], spec[4])

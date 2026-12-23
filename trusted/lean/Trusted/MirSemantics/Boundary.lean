@@ -988,7 +988,7 @@ CPU has no `x86` feature that the build could enable or that a body could
 require on entry, detect, or execute, and an `x86_64` CPU has no NEON. The
 `aarch64` target enables NEON for the whole program, so NEON calls there need
 no further requirement. This fails closed on a capture whose target field and
-contents disagree.
+contents disagree. A `riscv64` CPU has neither `x86` features nor NEON.
 
 Static admission in Profiles v2 and v3 and of concurrent thread entries reaches
 this check. Profile v1 does not: `BodyStaticAdmitted` ignores `Program.target`
@@ -999,6 +999,7 @@ noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   | .aarch64UnknownLinuxGnu => machineAdmittedV2 false true p body
   | .x86_64UnknownLinuxMusl => machineAdmittedV2 true false p body
   | .x86_64PcWindowsMsvc => machineAdmittedV2 true false p body
+  | .riscv64gcUnknownLinuxGnu => machineAdmittedV2 false false p body
 
 /-- For indirect calls the runtime callee is unknown. Conservatively check
 all possible bodies, including those reached through vtables. -/

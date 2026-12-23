@@ -96,7 +96,8 @@ RUN set -eux; \
     rustup target add --toolchain "${CAPTURE_NIGHTLY}" \
       aarch64-unknown-linux-gnu \
       riscv64gc-unknown-linux-gnu \
-      x86_64-apple-darwin; \
+      x86_64-apple-darwin \
+      aarch64-unknown-none-softfloat; \
     rustc --version --verbose | grep -F "commit-hash: ${CAPTURE_RUSTC_COMMIT}"; \
     NIGHTLY_ROOT="$(rustc --print sysroot)"; \
     HOST_LIB="${NIGHTLY_ROOT}/lib"; \

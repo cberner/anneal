@@ -14,7 +14,7 @@
 //! feature. `packed_json` restores the JSON value of the program without loss.
 //! The one addition is `pointer_width_bits`, copied from the configuration in
 //! the capture manifest. The fixtures of `variants` hold captures for another
-//! build and another target in the same way. To recreate the fixtures, capture
+//! build and other targets in the same way. To recreate the fixtures, capture
 //! the crate as `tests/itree_diff/examples/xxh3.rs` does, write the output of
 //! each capture to the directory that [`X86_64_STD`] or `variants` names for
 //! it, set `XXH3_CAPTURES` to the absolute path of their parent, and run the

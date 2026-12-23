@@ -18,10 +18,10 @@
 //! - `--word` selects only `xxh3::mul128_and_xor` and proves the result
 //!   against its emitted program with WordProof.
 //! - `--hash` checks the modules under `tests/xxh3/hash` that run the hash
-//!   functions of the whole crate on every valid query. `HASH_PROOFS` and
-//!   `NEON_PROOFS` list the ones that state results for each target. For
-//!   x86_64 it also captures the three builds of `--no-std` and proves their
-//!   results.
+//!   functions of the whole crate on every valid query. `HASH_PROOFS`,
+//!   `NEON_PROOFS` and `GENERIC_PROOFS` list the ones that state results for
+//!   each target. For x86_64 it also captures the three builds of `--no-std`
+//!   and proves their results.
 //! - `--scalar` selects the 32 functions that use no vector registers and
 //!   checks the modules of `SCALAR_PROOFS`, from the same directory.
 //! - `--no-std` and one of `baseline`, `avx2` and `avx512f` captures the crate
@@ -45,16 +45,24 @@
 //! panic strategy are the same, and all proofs for the GNU target replay on it
 //! unchanged.
 //!
+//! `--target=riscv64gc-unknown-linux-gnu` captures `--word`, `--scalar` or
+//! `--hash` with the target's standard library. The captures of `--word` and
+//! `--scalar` are again the ones for `x86_64-unknown-linux-gnu` except for the
+//! `target` field. The crate has no vector code for this target, so its public
+//! functions detect no CPU feature and call the generic code for long inputs.
+//! For the same reason the build without the std feature is the same program,
+//! which `--hash` captures too and compares.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
 //! others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
-//! `--no-std` lack the std feature. Every capture has one module so body
-//! indices remain stable. Check the entire generated Lean file before running
-//! any proofs. No external build scripts, prebuilt proofs or object files from
-//! xxh3 are used.
+//! `--no-std` and the second one of `--hash` for riscv64 lack the std feature.
+//! Every capture has one module so body indices remain stable. Check the entire
+//! generated Lean file before running any proofs. No external build scripts,
+//! prebuilt proofs or object files from xxh3 are used.
 
 use std::{
     collections::HashSet,
@@ -81,6 +89,7 @@ const X86_64: &str = "x86_64-unknown-linux-gnu";
 const AARCH64: &str = "aarch64-unknown-linux-gnu";
 const X86_64_MUSL: &str = "x86_64-unknown-linux-musl";
 const X86_64_MSVC: &str = "x86_64-pc-windows-msvc";
+const RISCV64: &str = "riscv64gc-unknown-linux-gnu";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -135,6 +144,9 @@ const HASH_PROOFS: &[&str] = &[
 /// Those for aarch64.
 const NEON_PROOFS: &[&str] =
     &["Result.NeonWindows", "Result.Neon", "Result.NeonPublic", "Result.NeonDispatch"];
+
+/// Those for a target without vector code in the crate.
+const GENERIC_PROOFS: &[&str] = &["Result.GenericPublic", "Result.GenericDispatch"];
 
 /// Those that need only the functions in `SCALAR`, for every target.
 const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
@@ -245,6 +257,15 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (_, Build::Avx512f, X86_64_MSVC) => {
             "dccd1ed7c6262ef91af5bb3ab9e28f33dc0d4dfb90135c596ff63358a32e5231"
         }
+        (Mode::Word, _, RISCV64) => {
+            "63be941d6d01652d9bbef74da1eb929ba1106aaae7c5c5c5396c20999ac21c28"
+        }
+        (Mode::Scalar, _, RISCV64) => {
+            "21af6e9d0acea78c05014dd97e402d44b3a6275e8ded1925e627f52b764639bd"
+        }
+        (Mode::Hash, Build::Std | Build::Baseline, RISCV64) => {
+            "e2da39650b2ebd619a841c6ac941fe3519f1b9602b56d26e1f198f4cb2f842f0"
+        }
         _ => panic!("{target} needs --word, --scalar or --hash"),
     }
 }
@@ -290,6 +311,7 @@ fn constructor(target: &str) -> &'static str {
         AARCH64 => "aarch64UnknownLinuxGnu",
         X86_64_MUSL => "x86_64UnknownLinuxMusl",
         X86_64_MSVC => "x86_64PcWindowsMsvc",
+        RISCV64 => "riscv64gcUnknownLinuxGnu",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -301,6 +323,7 @@ fn twin(mode: Mode, target: &str) -> Option<&'static str> {
         (Mode::Word | Mode::Scalar, AARCH64) => Some(X86_64),
         (_, X86_64_MUSL) => Some(X86_64),
         (_, X86_64_MSVC) => Some(X86_64),
+        (Mode::Word | Mode::Scalar, RISCV64) => Some(X86_64),
         _ => None,
     }
 }
@@ -516,6 +539,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = X86_64_MSVC;
                 continue;
             }
+            Some("--target=riscv64gc-unknown-linux-gnu") => {
+                target = RISCV64;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -540,6 +567,7 @@ fn main() {
     let builds = match mode {
         Mode::NoStd(build) => vec![build],
         Mode::Hash if detects_x86_features(target) => [&[Build::Std][..], &Build::NO_STD].concat(),
+        Mode::Hash if target == RISCV64 => vec![Build::Std, Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {
@@ -580,6 +608,7 @@ fn main() {
     };
     let results = match mode {
         Mode::Hash if detects_x86_features(target) => HASH_PROOFS,
+        Mode::Hash if target == RISCV64 => GENERIC_PROOFS,
         Mode::Hash => NEON_PROOFS,
         Mode::Scalar => SCALAR_PROOFS,
         _ => &[],

@@ -1185,6 +1185,32 @@ theorem positive_boundary_v2_target_machine_other_x86_64 :
           (machineBodyV2 .baseline (some .neonDetect))) = true :=
   rfl
 
+/-- The targets whose CPU has neither the instructions of x86 nor NEON. -/
+def plainTargets : List CaptureTarget := [.riscv64gcUnknownLinuxGnu]
+
+/-- Guards `boundary_v2_target_machine_riscv64_x86` and
+`boundary_v2_target_machine_riscv64_neon`: none of these targets passes the
+static admission that `BodyVerifiedV2` requires with an x86 entry feature, an
+x86 build feature, or a call of an x86 or NEON operation. -/
+theorem refute_boundary_v2_target_machine_plain :
+    plainTargets.any (fun target =>
+      BodyStaticAdmittedV2 (machineProgV2 target .avx2 none)
+          (machineBodyV2 .avx2 none) ||
+        BodyStaticAdmittedV2
+          { machineProgV2 target .baseline none with targetFeature := .avx2 }
+          (machineBodyV2 .baseline none) ||
+        (.neonDetect :: detectAvx2 :: x86Intrinsics).any (fun op =>
+          BodyStaticAdmittedV2 (machineProgV2 target .baseline (some op))
+            (machineBodyV2 .baseline (some op)))) = false :=
+  rfl
+
+/-- Anti-overreach canary: each of them admits a body without any of these. -/
+theorem positive_boundary_v2_target_machine_plain :
+    plainTargets.all (fun target =>
+      BodyStaticAdmittedV2 (machineProgV2 target .baseline none)
+        (machineBodyV2 .baseline none)) = true :=
+  rfl
+
 /-- Guards `boundary_v2_neon_detector_listed`,
 `boundary_v2_neon_memory_listed`, and `boundary_v2_neon_registers_listed`:
 `isNeonCoreCall` lists every NEON operation. -/

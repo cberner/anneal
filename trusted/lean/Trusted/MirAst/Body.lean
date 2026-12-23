@@ -484,6 +484,17 @@ and `u128` have natural alignment (`ilp32Layout`). The address spaces 1, 10 and
 So `usize` has 16 bits, and no scalar type has an alignment above 2 bytes
 (`msp430Layout`).
 
+The architecture does not decide the width of a pointer.
+`x86_64_unknown_linux_gnux32.rs`, the x32 ABI, says "arch: Arch::X86_64," like
+the `x86_64` GNU target and has its CPU, but "pointer_width: 32,". Its data
+layout is that target's with an entry for pointers, `p:32:32`, so `ilp32Layout`
+describes it:
+
+> "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+
+Foreign ABIs return floats in SSE registers there, as on `x86_64`, so capture
+admits them.
+
 **ABI.** Calls between captured bodies pass MIR values, so no register or stack
 convention is modeled. `Body.abi` records only the source-level `ExternAbi`.
 Types of `core::ffi` do differ: `c_char` is signed on `wasm32` and the `x86`,
@@ -704,6 +715,7 @@ inductive CaptureTarget where
   | wasm32UnknownUnknown
   | msp430NoneElf
   | i686UnknownLinuxGnu
+  | x86_64UnknownLinuxGnux32
 
 /-- The data layout of 32-bit Arm targets and of `powerpc`. The specification of
 `armv7-unknown-linux-gnueabihf`
@@ -859,6 +871,7 @@ it. Capture compares the same values with the compiler session
   | .wasm32UnknownUnknown => ilp32Layout
   | .msp430NoneElf => msp430Layout
   | .i686UnknownLinuxGnu => i686Layout
+  | .x86_64UnknownLinuxGnux32 => ilp32Layout
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

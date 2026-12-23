@@ -46,6 +46,8 @@ mod slice_sort;
 mod targets;
 #[path = "profile_v2_core_ops/vec_ops.rs"]
 mod vec_ops;
+#[path = "profile_v2_core_ops/x86_dispatch.rs"]
+mod x86_dispatch;
 
 const SHARED: Mutability = Mutability::Shared;
 const MUT: Mutability = Mutability::Mut;

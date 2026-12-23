@@ -143,7 +143,7 @@ pub(crate) enum RawTerminator {
 pub(crate) struct ExtractedBody<'tcx> {
     arg_count: usize,
     is_unsafe: bool,
-    target_feature: Option<ir::X86Requirement>,
+    target_feature: ir::X86Requirement,
     local_tys: Vec<ir::Ty>,
     blocks: Vec<(Vec<ir::Statement>, RawTerminator, bool)>,
     /// See [`Self::faulting_blocks`].
@@ -577,7 +577,7 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
     let extracted = ExtractedBody {
         arg_count,
         is_unsafe: signature.safety().is_unsafe(),
-        target_feature: None,
+        target_feature: ir::X86Requirement::new(),
         local_tys,
         blocks: Vec::new(),
         faulting_blocks: Vec::new(),

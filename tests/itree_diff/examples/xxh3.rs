@@ -399,16 +399,16 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "6b6a6b3828415248bce1a68e2d41016bc8752783a717ba3098a52336e11b08a5"
         }
         (_, Build::Std, X86_64) => {
-            "cc23850a83816a17907b1da12ef80dd877643363caa822758ad7880bfaf382f9"
+            "40ac315ed9f198cbe1aa2a6b423bf9f55cfa1f11654dce1489fbeea2f525b67e"
         }
         (_, Build::Baseline, X86_64) => {
-            "dd6f0bab4052c08aa923b2b20a98613622d5c567f50bdb2fbdd40bd7d15f0ed8"
+            "3a9454acb8c84d406de97d0f52373ccdfafc59228f440a8de9082cdc528fbeb2"
         }
         (_, Build::Avx2, X86_64) => {
-            "135464c005b86b5e8b16e726a74778ba59ab4683cbba1a16b22fd18e78e5cb71"
+            "d7c68605e9d12f9e87732b33d6370a3fadd17fe159165f59e5bd482c54185efa"
         }
         (_, Build::Avx512f, X86_64) => {
-            "e49517f40afc8622e3b5dd62f152d4c576e8b95ec2b2bbe811b8bf32d2471556"
+            "bf7f62830e0b9b8ab5327dddd2f414cc674153f48b26ce8397491c411cc3a7d9"
         }
         (Mode::Hash, Build::Std, AARCH64) => {
             "c7ae609d1455f9d8c80f286f1cf1528f157baadf5910ebc238a6193631f1665d"
@@ -423,16 +423,16 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "65ae9f4076735f5af1b9234fc9e8f4c6c25705139776a2d4f1f31978c43a54b7"
         }
         (_, Build::Std, X86_64_MUSL) => {
-            "ba92637a2968fd41582dc33fb6786f6683b0c45417ee3ad5cee4f21383e6674d"
+            "eb4e533d4d101d5964c60d712a23ec6f85eb7a54689af0c81216947fc2073abd"
         }
         (_, Build::Baseline, X86_64_MUSL) => {
-            "131a4a0e8a853063150b885fca5925db56415c13f0d033e7a2b0e25a56b459fc"
+            "49aed9139a8e0ca021d16fee53aec984a9617a0e3ea6184626932f2f74e1f37d"
         }
         (_, Build::Avx2, X86_64_MUSL) => {
-            "da0ec49282bf05a773dd81ada5586c9c2e460f816f3c7ef999cd65dbca215999"
+            "588f02a2dadd2be320c108a76b11cfe8f3bd0e412ea7556e449dcf12ddabf891"
         }
         (_, Build::Avx512f, X86_64_MUSL) => {
-            "ce616a55e2d23d279a2e970bd677f05d3cbb0cd4a0c2dc276a92866f6b45a110"
+            "a3a6af27deaf1d218ae680c4676224a341d096acfa4424f9fb5ffb68c288e9a9"
         }
         (Mode::Word, _, X86_64_MSVC) => {
             "b6ac6ba32da1cf9760868288863a243bbbe1da8671845024a8db480e37ca5d5e"
@@ -441,16 +441,16 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "9b74f3c62d89234b02ff80a94db211691a27325fd42e97a817ea3cc92aa28bb6"
         }
         (_, Build::Std, X86_64_MSVC) => {
-            "7d0a86a98f7f3bd88bcc9ff0c9d2abdb357bfa74c00a1d585c71223be3e3cfc7"
+            "f43974b65b648fa18df5cd64c128a4432fe067900f30f64b00e687424a0cbebe"
         }
         (_, Build::Baseline, X86_64_MSVC) => {
-            "0e5a4f2ffef70930e45b348a8099c19ff8e1bda9003879348aaef21432ade0c3"
+            "0b5d81fb1573b70f9f87cce750fd91005811328fcf8be410c466e503bc3e1dce"
         }
         (_, Build::Avx2, X86_64_MSVC) => {
-            "5af03c838b4358238b0fb0bc014bf7bfaebf6113ca80c470f8e438293199de86"
+            "21ba0a09ac573fc4cb61a760d12743a87ad775defebc4d8bc59aa126089dd794"
         }
         (_, Build::Avx512f, X86_64_MSVC) => {
-            "dccd1ed7c6262ef91af5bb3ab9e28f33dc0d4dfb90135c596ff63358a32e5231"
+            "ac612db781f4e8199158e35533197c253cfbba724d6f6cf378f791b9eda9b274"
         }
         (Mode::Word, _, RISCV64) => {
             "63be941d6d01652d9bbef74da1eb929ba1106aaae7c5c5c5396c20999ac21c28"
@@ -468,16 +468,16 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "c39f159882589ffa1b93996c075402c628aa4838bf043e64acda588477a5c43c"
         }
         (_, Build::Std, X86_64_DARWIN) => {
-            "133be08f03cc2fbc0ebae27d103223a4d37f9cc5580bf6b1cfd54fe99796c9c8"
+            "7647d7039902fa80a51928f6b00b12eccd304a7c27963c3e856a02a15bfb0cf9"
         }
         (_, Build::Baseline, X86_64_DARWIN) => {
-            "56347792c4c9886c3b6d1fbc19b8399a363316cda3afeec5f8b220505dab0d16"
+            "334d4fc8eb66923958865522093197d962a17d6dd169a1fe6c89af76bb5bbbd4"
         }
         (_, Build::Avx2, X86_64_DARWIN) => {
-            "1943d2ab9cbe215ec0f4f8af9f25fb4ee48bf850a10cbd828cd634c4ca37ee28"
+            "2475e7aa9a38963ef99fd51602384042ea3b6001337ad8f032eab42eb10482a3"
         }
         (_, Build::Avx512f, X86_64_DARWIN) => {
-            "b0ca6a37bd4d9e571e9d3df86f34e20a41d8cd55311e89c5a1ebf765aa0d3cef"
+            "44ddc8d2f07f0142729c9cabf4bd064dd2336b1f51a8ea62dc5867a4e8413865"
         }
         (Mode::Hash, Build::Std, ANDROID) => {
             "ac745d34a840bbb42db02600a091ea450440fe99e2882ff8105a746bbb53a4a3"
@@ -530,28 +530,28 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "a8344f6c160d8068070c2c33e5bc5c70f92e4c9163260ad4ff5bab3c03010996"
         }
         (Mode::Hash, Build::Std, I686) => {
-            "dcf1f8b733a8108fa8b18a019ec74154c879a5a79bbeb57f22eb573249d289d1"
+            "c793f8bfd9766a2e4628551ae6c8be78f1d9fb0220fe60fc8ba55d02ee0df5db"
         }
         (Mode::Hash, Build::Baseline, I686) => {
-            "3c32d14558e54ecec0e42e22b051a9903969ded6dc66525e21dec2452165171b"
+            "1a0abccd639613f790928c531e24417e45a32d64e0eb6a3600e8204c53608a21"
         }
         (Mode::Hash, Build::Avx2, I686) => {
-            "13b7a326849a9b65ef01526e6937d632b5c188a3afdb2da8a1f871236dfb87c6"
+            "1996bec66a897d826bc62541da6163cdec56c46d7c9dc9c60c13ffc4cf281f0f"
         }
         (Mode::Hash, Build::Avx512f, I686) => {
-            "af049dc23973c8bc8831d51f298d9d531178586374450515548f626413634268"
+            "e119479edd133b848d2e37ff32b9b286eb2735c9b4d0bd39943d4751d732c705"
         }
         (Mode::Hash, Build::Std, X32) => {
-            "22086d3b284cc59715c803831c1e9176afe19442696c4826f01f11f6ae2c834b"
+            "6db8a66961c721827778658ee3eb83554b27fd1d11440aa871d774a2f165ab00"
         }
         (Mode::Hash, Build::Baseline, X32) => {
-            "d60c888294dc17ec96172004cf0fb400bc20d14aa0242ac083d6de16cd569171"
+            "d8b2802062a866b2dfd386e07dd8176541bac8bef5ec24611378c67f623c027b"
         }
         (Mode::Hash, Build::Avx2, X32) => {
-            "73c55859fc1f975f9c3c004d6ad382495c7f3714fb43fa8d9c8f6eb28d1488a6"
+            "e31c3f2a36caeacb0739a02a81a10b3c31d4a53c91db2d3d674bb41f828a8fe9"
         }
         (Mode::Hash, Build::Avx512f, X32) => {
-            "282b359856f62e11c72d23d37630a98b08527cfbcea0ac1fc83ff3d5d7d43102"
+            "7fe09d93749e8540c8f84f42d7e694d6748d7ba8672f00f6dd7cebce87582305"
         }
         (Mode::Hash, Build::Std, ILP32) => {
             "1e3afae0aced5195935319b56f59e9b594a074bd42da2402fb433de81b5819a0"
@@ -1353,11 +1353,11 @@ fn main() {
     }
     if let Mode::NoStd(build) = mode {
         // Name the feature that Dispatch read from the capture.
-        let recorded = build.target_feature().unwrap_or("baseline");
+        let recorded = build.target_feature().map_or_else(String::new, |f| format!(".{f}"));
         fs::write(
             dir.join("Recorded.lean"),
             format!(
-                "import Dispatch\nexample : Captured.program.targetFeature = .{recorded} := rfl\n"
+                "import Dispatch\nexample : Captured.program.targetFeature = [{recorded}] := rfl\n"
             ),
         )
         .unwrap();

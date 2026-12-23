@@ -1100,3 +1100,25 @@ replacement = "  | .thumbv6mNoneEabi => machineAdmittedV2 false true p body"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_machine_plain"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_wasm32_x86"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A wasm32 program has no x86 feature and calls no x86 operation"
+anchor = "  | .wasm32UnknownUnknown => machineAdmittedV2 false false p body"
+replacement = "  | .wasm32UnknownUnknown => machineAdmittedV2 true false p body"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_plain"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_wasm32_neon"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A wasm32 program calls no NEON operation"
+anchor = "  | .wasm32UnknownUnknown => machineAdmittedV2 false false p body"
+replacement = "  | .wasm32UnknownUnknown => machineAdmittedV2 false true p body"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_plain"
+needs_wf_helper = false

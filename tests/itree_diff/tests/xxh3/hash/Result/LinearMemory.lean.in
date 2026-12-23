@@ -1,0 +1,125 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Result.Ptr32Public
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Valid slices as ranges of the linear memory of a WebAssembly module.
+
+The semantics names a byte by its allocation and its offset there. A module
+places every allocation somewhere in one linear memory, and compiled code
+computes an address as an `i32` sum, which wraps at `2 ^ 32`. No such sum wraps
+for a byte of a valid slice, whatever the placement, so the address of the byte
+is the start of the allocation plus the offset. -/
+
+namespace Xxh
+set_option maxRecDepth 100000
+
+/-- Where a module has the live allocations of `m`. Its memory has at most 65536
+pages of 64 KiB. The address 0 is the null pointer, so no allocation is
+there. -/
+structure Placement (m : MemoryState) where
+  size : Nat
+  pages : size ≤ 65536 * 65536
+  base : AllocId → Nat
+  inside : ∀ {p a}, findAllocation p m.allocations = some a → a.live = true →
+    0 < base p ∧ base p + a.bytes.length ≤ size
+  apart : ∀ {p a q b}, findAllocation p m.allocations = some a → a.live = true →
+    findAllocation q m.allocations = some b → b.live = true → p ≠ q →
+    base p + a.bytes.length ≤ base q ∨ base q + b.bytes.length ≤ base p
+
+/-- The `i32` sum of the start of an allocation and an offset. -/
+def Placement.address {m : MemoryState} (P : Placement m) (p : AllocId) (o : Nat) : Nat :=
+  (P.base p + o) % 2 ^ 32
+
+/-- A read of `r` bytes, `k` bytes into a valid slice, neither wraps nor leaves
+the memory. -/
+theorem read_in_memory {m : MemoryState} (P : Placement m) {p off n k r : Nat}
+    (h : Slc m (some p) off n) (hr : 0 < r) (hk : k + r ≤ n) :
+    P.address p (off + k) = P.base p + (off + k) ∧ P.address p (off + k) + r ≤ P.size := by
+  obtain ⟨a, h1, h2, h3⟩ := h.found
+  have hi := P.inside h1 h2
+  have hs := P.pages
+  have e : P.address p (off + k) = P.base p + (off + k) := Nat.mod_eq_of_lt (by omega)
+  exact ⟨e, by rw [e]; omega⟩
+
+/-- Two bytes of valid slices have the same address only if they are the same
+byte. -/
+theorem address_inj {m : MemoryState} (P : Placement m) {p q off off' n n' k k' : Nat}
+    (h : Slc m (some p) off n) (h' : Slc m (some q) off' n') (hk : k < n) (hk' : k' < n')
+    (e : P.address p (off + k) = P.address q (off' + k')) : p = q ∧ off + k = off' + k' := by
+  rw [(read_in_memory P h Nat.one_pos hk).1, (read_in_memory P h' Nat.one_pos hk').1] at e
+  obtain ⟨a, h1, h2, h3⟩ := h.found
+  obtain ⟨b, h4, h5, h6⟩ := h'.found
+  by_cases hpq : p = q
+  · subst hpq; exact ⟨rfl, by omega⟩
+  · rcases P.apart h1 h2 h4 h5 hpq with h7 | h7 <;> omega
+
+/-- The input of every valid query is one range of the memory. This holds for
+the whole input and for each part of it, such as the last 64 bytes. -/
+theorem input_in_memory {q : Query} (hq : ValidEntryArgsV2 (body% hash64_with_seed) q)
+    (P : Placement (entryMemoryWithCaller q.callerMem)) (hn : 0 < (inputOf q).length) :
+    ∃ p off, q.args = [slc (some p) off (inputOf q).length, u64 (seedOf q)] ∧
+      ∀ k r, 0 < r → k + r ≤ (inputOf q).length →
+        P.address p (off + k) = P.base p + (off + k) ∧ P.address p (off + k) + r ≤ P.size := by
+  obtain ⟨p, off, e, hi⟩ := hash_args hq.1 hq.2.1 hq.2.2.1
+  obtain ⟨p, rfl, hb⟩ := hi.buf hn
+  exact ⟨p, off, e, fun k r hr hk => read_in_memory P hb.toSlc hr hk⟩
+
+/-- The ranges that the loops over a long input of `n` bytes read. There are
+`(n - 1) / 64` whole stripes before the last byte, 16 of them in each of the
+`(n - 1) / 1024` full blocks and the others in the last, partial block. The
+final stripe is the last 64 bytes. All ranges end within the input, and no
+product or sum of these numbers reaches `2 ^ 32`. -/
+theorem long_ranges {n : Nat} (h1 : 240 < n) (h2 : n < 2147483648) :
+    16 * ((n - 1) / 1024) ≤ (n - 1) / 64 ∧
+    (n - 1) / 64 - 16 * ((n - 1) / 1024) ≤ 16 ∧
+    (∀ t, t < (n - 1) / 64 → 64 * t + 64 < n) ∧
+    n - 64 + 64 = n ∧ n < 2 ^ 32 := by
+  refine ⟨by omega, by omega, fun t ht => by omega, by omega, by omega⟩
+
+/-- The memory of `queryAt` has one allocation, which ends with the input. -/
+theorem found_at {off : Nat} {l : List UInt8} {s : BitVec 64} {p : AllocId} {a : Allocation}
+    (e : findAllocation p (entryMemoryWithCaller (queryAt off l s).callerMem).allocations =
+      some a) : p = 1 ∧ a.bytes.length = off + l.length := by
+  change findAllocation p [⟨1, 0, .shared, List.replicate off .uninit ++ raw l, true⟩] = _ at e
+  unfold findAllocation at e
+  cases h : Nat.beq 1 p with
+  | true =>
+    rw [h] at e; cases e
+    refine ⟨(Nat.eq_of_beq_eq_true h).symm, ?_⟩
+    rw [List.length_append, List.length_replicate, raw_len]
+  | false => rw [h] at e; cases e
+
+/-- A module has room for the longest slices: it may put an allocation of
+`isize::MAX` bytes at the address 1024. -/
+def placeAt {off : Nat} {l : List UInt8} (s : BitVec 64) (h : off + l.length < 2147483648) :
+    Placement (entryMemoryWithCaller (queryAt off l s).callerMem) where
+  size := 65536 * 65536
+  pages := Nat.le_refl _
+  base := fun _ => 1024
+  inside := fun e _ => ⟨by decide, by have := (found_at e).2; omega⟩
+  apart := fun e _ e' _ hne => absurd ((found_at e).1.trans (found_at e').1.symm) hne
+
+/-- info: 'Xxh.input_in_memory' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms input_in_memory
+
+/-- info: 'Xxh.address_inj' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms address_inj
+
+/-- info: 'Xxh.long_ranges' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms long_ranges
+
+/-- info: 'Xxh.placeAt' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms placeAt
+
+end Xxh

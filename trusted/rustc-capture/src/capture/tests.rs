@@ -437,6 +437,7 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
         (S390xUnknownLinuxGnu, X86_64UnknownLinuxGnu),
         (PowerpcUnknownLinuxGnu, X86_64UnknownLinuxGnu),
         (Thumbv6mNoneEabi, X86_64UnknownLinuxGnu),
+        (Wasm32UnknownUnknown, X86_64UnknownLinuxGnu),
     ] {
         let check = |spec: [&str; 5]| {
             checked_target_spec(target, spec[0], spec[1], spec[2], spec[3], spec[4])
@@ -511,6 +512,7 @@ fn lean_gives_each_target_the_layout_that_capture_requires() {
             (TargetLayout::LP64, "lp64Layout"),
             (TargetLayout::ARM32, "arm32Layout"),
             (TargetLayout::S390X, "s390xLayout"),
+            (TargetLayout::ILP32, "ilp32Layout"),
         ]
         .into_iter()
         .find_map(|(known, name)| (known == layout).then_some(name))
@@ -594,6 +596,7 @@ fn target_alignment_gate_requires_exactly_the_modeled_alignments() {
         (TargetLayout::LP64, [1, 2, 4, 8, 16, 8, 1]),
         (TargetLayout::ARM32, [1, 2, 4, 8, 8, 4, 1]),
         (TargetLayout::S390X, [1, 2, 4, 8, 8, 8, 1]),
+        (TargetLayout::ILP32, [1, 2, 4, 8, 16, 4, 1]),
     ] {
         let modeled = modeled_target_alignments(layout).map(|(_, align)| align);
         assert_eq!(modeled, expected);

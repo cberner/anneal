@@ -1474,6 +1474,12 @@ theorem seq_not_admitted_on_aarch64 :
       { seqProg with target := .aarch64UnknownLinuxGnu } seqEntries =
         false := rfl
 
+/-- It admits one target only. -/
+theorem only_x86_64_gnu_admitted (t : CaptureTarget)
+    (h : concurrentTargetAdmittedV2 t = true) :
+    t = .x86_64UnknownLinuxGnu := by
+  cases t <;> first | rfl | cases h
+
 theorem seq_valid_entry :
     ValidConcurrentEntryArgsV2 seqProg
       (pinnedHarness (fun tid => tid) (syncCm 0) syncArgss) (syncCm 0)

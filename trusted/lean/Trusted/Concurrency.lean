@@ -2452,11 +2452,14 @@ Two threads that each load one location and then store the other can therefore
 both read the other's store, which the machine excludes. An `x86_64` CPU keeps
 a store after the loads that precede it. A claim about an `aarch64` program
 would leave out behaviors of its hardware, so `ConcurrentClientClaim` admits
-none. `ConcurrentLibClaim` has no static admission. It speaks only about the
+none. Capture supports `--concurrent` only for `x86_64-unknown-linux-gnu`, so no
+claim about any other target is admitted, whatever its hardware.
+`ConcurrentLibClaim` has no static admission. It speaks only about the
 steps of the machine. -/
 noncomputable def concurrentTargetAdmittedV2 : CaptureTarget → Bool
   | .x86_64UnknownLinuxGnu => true
   | .aarch64UnknownLinuxGnu => false
+  | .x86_64UnknownLinuxMusl => false
 
 /-- Static admission of a thread entry body for the concurrent machine: the
 checks of `Trusted.MirSemantics.BodyStaticAdmittedV2`, with its refusal of

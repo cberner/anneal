@@ -44,7 +44,10 @@ trusted specification stays free of proof-only arithmetic helpers. -/
   | .i8 => Nat.pow 2 8
   | .i16 => Nat.pow 2 16
   | .i32 => Nat.pow 2 32
-  | .i64 | .isize => Nat.pow 2 64
+  | .i64 => Nat.pow 2 64
+  | .isize => match TargetLayoutProfile.ptrWidth with
+    | .p32 => Nat.pow 2 32
+    | .p64 => Nat.pow 2 64
   | .i128 => Nat.pow 2 128
 
 /-- Every `IntWidth` has a strictly positive unsigned modulus $2^{\text{bits}}$.
@@ -66,8 +69,10 @@ theorem toNat_truncateBits (w : IntWidth) (x : BitVec 128) :
   · exact Nat.mod_eq_of_lt
       (Nat.lt_of_lt_of_le (bvExtractLsb 63 0 x).isLt (by decide))
   · exact Nat.mod_eq_of_lt (bvExtractLsb 127 0 x).isLt
-  · exact Nat.mod_eq_of_lt
-      (Nat.lt_of_lt_of_le (bvExtractLsb 63 0 x).isLt (by decide))
+  · have h : Nat.pow 2 (IntWidth.isize.bitWidth - 1 - 0 + 1) ≤ Nat.pow 2 128 := by
+      decide
+    exact Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le
+      (bvExtractLsb (IntWidth.isize.bitWidth - 1) 0 x).isLt h)
 
 /-- Width-parametric idempotence of `truncateBits` across all `IntWidth`s. -/
 theorem truncateBits_idem (w : IntWidth) (x : BitVec 128) :
@@ -449,7 +454,10 @@ theorem u64Shr_sem_eq (x : BitVec 64) (k : Nat) :
   | .i8 => Nat.pow 2 7
   | .i16 => Nat.pow 2 15
   | .i32 => Nat.pow 2 31
-  | .i64 | .isize => Nat.pow 2 63
+  | .i64 => Nat.pow 2 63
+  | .isize => match TargetLayoutProfile.ptrWidth with
+    | .p32 => Nat.pow 2 31
+    | .p64 => Nat.pow 2 63
   | .i128 => Nat.pow 2 127
 
 /-- Every `IntWidth` has a strictly positive half-modulus `2^(bits-1)`. -/
@@ -824,7 +832,7 @@ theorem signExtendBits_eq_of_lt_half (w : IntWidth) (b : BitVec 128)
   | i32 => exact hStep 32 rfl rfl rfl (by decide)
   | i64 => exact hStep 64 rfl rfl rfl (by decide)
   | i128 => exact hStep 128 rfl rfl rfl (by decide)
-  | isize => exact hStep 64 rfl rfl rfl (by decide)
+  | isize => exact hStep IntWidth.isize.bitWidth rfl rfl rfl (by decide)
 
 /-- Signed decoding (`signExtendBits`) when the low `w.bitWidth` bits lie in
 `[2^(w-1), 2^w)`, avoiding structural `2^128` unfolding. -/
@@ -878,7 +886,7 @@ theorem signExtendBits_eq_of_ge_half (w : IntWidth) (b : BitVec 128)
   | i32 => exact hStep 32 rfl rfl rfl (by decide)
   | i64 => exact hStep 64 rfl rfl rfl (by decide)
   | i128 => exact hStep 128 rfl rfl rfl (by decide)
-  | isize => exact hStep 64 rfl rfl rfl (by decide)
+  | isize => exact hStep IntWidth.isize.bitWidth rfl rfl rfl (by decide)
 
 /-- Width-parametric `decodeScalar` for unsigned scalars. -/
 theorem decodeScalar_unsigned (w : IntWidth) (b : BitVec 128) :

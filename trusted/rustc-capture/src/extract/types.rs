@@ -73,8 +73,9 @@ pub(crate) fn with_aliasing_mode<R>(
 }
 
 /// Decode a `TyKind::Int` or `TyKind::Uint` into [`IntTy`], preserving pointer-
-/// sized `isize`/`usize` (`bit_width() == None`) as [`IntWidth::Isize`] on the
-/// separately checked 64-bit target and mapping 8..=128-bit integers 1-to-1.
+/// sized `isize`/`usize` (`bit_width() == None`) as [`IntWidth::Isize`], whose
+/// width is that of the target ([`ir::TargetLayout`]), and mapping 8..=128-bit
+/// integers 1-to-1.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_ast_ir/src/lib.rs#L58-L67
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_ast_ir/src/lib.rs#L134-L143
 pub(super) fn int_ty(t: ty::Ty<'_>) -> Result<IntTy> {
@@ -112,11 +113,14 @@ fn float_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
     let layout = tcx
         .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
         .map_err(|err| format!("failed to compute float layout for {t:?}: {err}"))?;
+    // `Trusted.MirSemantics.layoutOfTyV2` gives a float the layout of the
+    // integer with its width.
     let bytes = u64::from(width.bits_width().bits() / 8);
-    if layout.size.bytes() != bytes || layout.align.abi.bytes() != bytes {
+    let align = 1 << ir::TargetLayout::current().int_align_log2(width.bits_width());
+    if layout.size.bytes() != bytes || layout.align.abi.bytes() != align {
         return Err(format!(
-            "float layout (size {}, align {}) disagrees with modeled size and \
-             alignment {bytes}: {t:?}",
+            "float layout (size {}, align {}) disagrees with modeled size {bytes} and \
+             alignment {align}: {t:?}",
             layout.size.bytes(),
             layout.align.abi.bytes(),
         ));
@@ -195,9 +199,15 @@ fn fn_def_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
     })
 }
 
-/// Decode a concrete non-null 64-bit function pointer (`ty::FnPtr`) into
+/// Size and alignment in bytes of a pointer on the modeled target.
+fn pointer_layout() -> (u64, u64) {
+    let target = ir::TargetLayout::current();
+    (target.pointer_bytes() as u64, 1 << target.pointer_align_log2)
+}
+
+/// Decode a concrete non-null function pointer (`ty::FnPtr`) into
 /// [`ir::Ty::FnPtr`], cross-checking `rustc`'s layout and scalar validity
-/// range (`1..=u64::MAX`) against the Profile v2 model.
+/// range (`1..=usize::MAX` of the target) against the Profile v2 model.
 fn fn_ptr_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
     let typing_env = TypingEnv::fully_monomorphized();
     let norm = tcx
@@ -218,22 +228,22 @@ fn fn_ptr_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
         .layout_of(typing_env.as_query_input(norm))
         .map_err(|err| format!("failed to compute fn pointer layout for {t:?}: {err}"))?;
     let dl = tcx.data_layout();
-    let non_null_u64 = matches!(
+    let pointer = pointer_layout();
+    let non_null_scalar = matches!(
         layout.backend_repr,
         BackendRepr::Scalar(scalar)
-            if scalar.size(dl).bytes() == 8
+            if scalar.size(dl).bytes() == pointer.0
                 && scalar.valid_range(dl).start == 1
-                && scalar.valid_range(dl).end == u128::from(u64::MAX)
+                && scalar.valid_range(dl).end == IntWidth::Isize.mask()
     );
     if layout.is_unsized()
         || layout.is_uninhabited()
-        || layout.size.bytes() != 8
-        || layout.align.abi.bytes() != 8
-        || !non_null_u64
+        || (layout.size.bytes(), layout.align.abi.bytes()) != pointer
+        || !non_null_scalar
     {
         return Err(format!(
             "fn pointer layout (size {}, align {}, repr {:?}) disagrees with modeled \
-             non-null 64-bit scalar: {t:?}",
+             non-null pointer-sized scalar: {t:?}",
             layout.size.bytes(),
             layout.align.abi.bytes(),
             layout.backend_repr,
@@ -417,13 +427,14 @@ fn empty_enum_ty<'tcx>(
 ///
 /// The tag representation alone fixes the layout that
 /// `Trusted.MirSemantics.layoutOfTy` assigns the enum: `ZeroSized` is size 0
-/// with alignment 1, and `Scalar(w)` is `intLayout w`, whose size and
-/// alignment both equal `w`'s byte width. `#[repr(align(N))]` can raise the
-/// enum's own `LayoutData` size and alignment above its tag's ("pub align:
-/// AbiAlign, pub size: Size,"), which would change pointer stride and access
-/// alignment under Profile v2. So the computed `layout.size` and
-/// `layout.align.abi` must equal those values exactly; any other layout is
-/// refused rather than modeled with the tag's layout.
+/// with alignment 1, and `Scalar(w)` is `intLayout w`, which has the byte width
+/// of `w` and the alignment that the target gives it, 8 for a `u128` tag on
+/// `armv7`. `#[repr(align(N))]` can raise the enum's own `LayoutData` size and
+/// alignment above its tag's ("pub align: AbiAlign, pub size: Size,"), which
+/// would change pointer stride and access alignment under Profile v2. So the
+/// computed `layout.size` and `layout.align.abi` must equal those values
+/// exactly; any other layout is refused rather than modeled with the tag's
+/// layout.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L2133-L2134
 pub(super) fn enum_tag_repr<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -464,7 +475,8 @@ pub(super) fn enum_tag_repr<'tcx>(
                         Integer::I128 => IntWidth::I128,
                     };
                     let tag_bytes = integer.size().bytes();
-                    if layout.size.bytes() != tag_bytes || layout.align.abi.bytes() != tag_bytes {
+                    let tag_align = 1 << ir::TargetLayout::current().int_align_log2(width);
+                    if layout.size.bytes() != tag_bytes || layout.align.abi.bytes() != tag_align {
                         return Err(format!(
                             "enum layout (size {}, align {}) differs from its {tag_bytes}-byte \
                          tag; over-aligned enum representations are unsupported: {t:?}",
@@ -1037,9 +1049,10 @@ pub(super) fn ty_in<'tcx>(
                         let FieldsShape::Arbitrary { offsets, .. } = &layout.fields else {
                             return Err(format!("unexpected range layout: {t:?}"));
                         };
-                        if layout.size.bytes() != 16
-                            || layout.align.abi.bytes() != 8
-                            || offsets.iter().map(|o| o.bytes()).ne([0, 8])
+                        let (word, align) = pointer_layout();
+                        if layout.size.bytes() != 2 * word
+                            || layout.align.abi.bytes() != align
+                            || offsets.iter().map(|o| o.bytes()).ne([0, word])
                         {
                             return Err(format!("unsupported range layout: {t:?}"));
                         }
@@ -1325,7 +1338,7 @@ pub(super) fn ty_in<'tcx>(
         }
         // `core::ptr::metadata::DynMetadata<dyn Trait>`
         // (`#[lang = "dyn_metadata"]`), modeled by symbolic vtable token
-        // `MirTy.dynMetadata trait_id` with verified 8-byte / 8-aligned layout.
+        // `MirTy.dynMetadata trait_id` with the verified layout of a pointer.
         ty::Adt(adt, args)
             if args.len() == 1
                 && tcx.is_lang_item(adt.did(), rustc_hir::LangItem::DynMetadata)
@@ -1344,7 +1357,7 @@ pub(super) fn ty_in<'tcx>(
                 let layout = tcx
                     .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
                     .map_err(|err| format!("failed to compute DynMetadata layout for {t:?}: {err}"))?;
-                if layout.size.bytes() != 8 || layout.align.abi.bytes() != 8 {
+                if (layout.size.bytes(), layout.align.abi.bytes()) != pointer_layout() {
                     return Err(format!("unexpected DynMetadata layout for {t:?}"));
                 }
             }

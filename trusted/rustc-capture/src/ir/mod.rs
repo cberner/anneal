@@ -14,6 +14,7 @@ mod byte_order;
 mod detection;
 mod rvalues;
 mod serialize;
+mod target_layout;
 mod terminators;
 mod types;
 
@@ -36,6 +37,7 @@ pub use serialize::{
     ExcludedTrait, Instantiation, Manifest, PanicStrategy, Program, Scope, SelectedBody,
     SourceFile, StdlibCrate, Unsupported,
 };
+pub use target_layout::{TargetLayout, with_target_layout};
 pub use terminators::{
     AbiKind, AssertKind, CallVia, CoreCallOp, FutexEff, SysrootNumKind, SysrootNumOp, Terminator,
     UnwindAction, UnwindTerminateReason, VTableDesc, VTableMethodEntry,

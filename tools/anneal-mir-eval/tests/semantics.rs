@@ -1842,6 +1842,34 @@ fn partial_tuple_force_allocation_rejects_partial_and_avoids_leak_on_error() {
     );
 }
 
+/// A caller that moves a local to memory between two steps gets the layout of
+/// the program's target, as the steps do.
+#[test]
+fn force_allocation_uses_the_layout_of_the_target() {
+    let mut prog = single_unit_program(vec![Body {
+        arg_count: 1,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys: vec![Ty::Unit, USIZE_TY],
+        blocks: vec![Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false }],
+        identity: "test::usize_arg".into(),
+        ..Body::default()
+    }]);
+    prog.mir_profile_version = 2;
+    for (target, size, align_log2) in [
+        (CaptureTarget::X86_64UnknownLinuxGnu, 8, 3),
+        (CaptureTarget::Armv7UnknownLinuxGnueabihf, 4, 2),
+    ] {
+        prog.target = target;
+        prog.pointer_width_bits = 8 * size as u64;
+        let cfg = EvalConfig::for_program(&prog, None).unwrap();
+        let mut state = MachineState::init(&prog, 0, &[Val::usize_val(7)], &cfg).unwrap();
+        let place = state.force_allocation(&prog, 1, &cfg).unwrap();
+        let alloc = state.mem.allocations.iter().find(|a| a.alloc_id == place.alloc_id).unwrap();
+        assert_eq!((alloc.bytes.len(), alloc.align_log2), (size, align_log2), "{}", target.name());
+    }
+}
+
 #[test]
 fn pointer_and_ref_layout_and_encoding_match_profile_v1_vs_v2() {
     let ref_ty = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(U32_TY) };

@@ -190,7 +190,7 @@ fn neon_call<'tcx>(
 }
 
 /// Verify that `rustc`'s computed layout for `raw_ty` is sized and agrees in
-/// byte size with `ir_ty`'s modeled Profile v2 layout.
+/// size and alignment with `ir_ty`'s modeled Profile v2 layout.
 fn verify_v2_layout_matches<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -199,18 +199,22 @@ fn verify_v2_layout_matches<'tcx>(
     ir_ty: &ir::Ty,
     kind: &str,
 ) -> Result<()> {
-    let Some((expected_size, _)) = ir_ty.v2_layout() else {
+    let Some((expected_size, expected_align_log2)) = ir_ty.v2_layout() else {
         return Err(format!("unsupported {path} {kind} {ir_ty:?} lacks v2 layout"));
     };
     let layout = tcx
         .layout_of(typing_env.as_query_input(raw_ty))
         .map_err(|err| format!("failed to compute layout for {raw_ty:?}: {err}"))?;
-    if layout.is_unsized() || layout.size.bytes() as usize != expected_size {
+    if layout.is_unsized()
+        || layout.size.bytes() as usize != expected_size
+        || layout.align.abi.bytes().trailing_zeros() != expected_align_log2
+    {
         return Err(format!(
-            "{path} {kind} layout (unsized={}, size={}) disagrees with \
-             modeled size {expected_size} for {ir_ty:?}",
+            "{path} {kind} layout (unsized={}, size={}, align_log2={}) disagrees with \
+             modeled ({expected_size}, {expected_align_log2}) for {ir_ty:?}",
             layout.is_unsized(),
             layout.size.bytes(),
+            layout.align.abi.bytes().trailing_zeros(),
         ));
     }
     Ok(())

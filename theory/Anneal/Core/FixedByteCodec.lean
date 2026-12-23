@@ -2120,8 +2120,7 @@ padding for `w = .i8`, `w.byteSize - 1 > 0` padding bytes otherwise. -/
 
 theorem overflowPairCodec_size_eq (w : IntWidth) :
     fbcByteSize w + 1 + (fbcByteSize w - 1) = (overflowPairLayout w).size := by
-  rw [fbcByteSize_eq w]
-  exact overflowPair_size_pos w
+  cases w <;> rfl
 
 theorem encodeVal_overflowPair_eq (endian : TargetEndian) (w : IntWidth)
     (s : Bool) (x : BitVec (fbcBitWidth w)) (b : Bool) :
@@ -2147,10 +2146,12 @@ theorem encodeVal_overflowPair_eq (endian : TargetEndian) (w : IntWidth)
       Nat.pow_le_pow_right (by decide : 0 < 2) (fbcBitWidth_le_128 w)
     rw [fbc_bv_toNat_ofNat]
     exact Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt hPowLe)
+  have hPad : Nat.pow 2 (intLayout w).alignLog2 - 1 = w.byteSize - 1 := by
+    cases w <;> rfl
   unfold encodeVal
   rw [hChk, fbc_if_not_true]
   dsimp only
-  rw [hMod]
+  rw [hMod, hPad]
   unfold overflowPairCodec
   rw [FixedByteCodec.padRight_encode_eq, FixedByteCodec.prod_encode_eq,
       ← fbcByteSize_eq w]

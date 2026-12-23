@@ -71,7 +71,7 @@ impl PtrWidth {
     }
 }
 
-/// Byte order mirroring `Trusted.MirAst.TargetEndian`.
+/// Byte order mirroring `Trusted.MirSemantics.TargetEndian`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetEndian {
     Little,
@@ -213,8 +213,9 @@ impl VecHandleLayout {
     }
 }
 
-/// Target data-layout profile mirroring `Trusted.MirAst.TargetLayoutProfile`
-/// and `rustc_abi::TargetDataLayout` (`compiler/rustc_abi/src/lib.rs`,
+/// Target data-layout profile mirroring `Trusted.MirAst.TargetLayoutProfile`,
+/// which has no `endian` (`Trusted.MirSemantics.ByteOrder` holds it), and
+/// `rustc_abi::TargetDataLayout` (`compiler/rustc_abi/src/lib.rs`,
 /// `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, identical at
 /// `8144389c895da997dbdecaa635e41d6a50be6ffd`):
 ///

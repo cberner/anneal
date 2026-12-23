@@ -3177,7 +3177,9 @@ def findCtorFieldIdx? (fieldName : Name) (numParams : Nat) :
 comes with the function that gives the instance for a `CaptureTarget`. The
 claims run a program with the instances of its target. -/
 def machineInstances : List (Name × Name) :=
-  [(`Trusted.MirSemantics.ByteOrder, `Trusted.MirSemantics.targetByteOrder)]
+  [(`Trusted.MirSemantics.ByteOrder, `Trusted.MirSemantics.targetByteOrder),
+    (`Trusted.MirAst.TargetLayoutProfile,
+      `Trusted.MirAst.CaptureTarget.layoutProfile)]
 
 /-- Whether `e` is a closed application whose type is the constant `cls`. -/
 def isClosedTermOf (env : Environment) (cls : Name) (e : Expr) : Bool :=

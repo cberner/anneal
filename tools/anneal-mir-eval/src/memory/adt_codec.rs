@@ -15,27 +15,28 @@
 use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
 
 use super::{
-    HOST_ZST_ARRAY_LIMIT_MSG, ISIZE_MAX_BYTES, LayoutData, MAX_HOST_ALLOC_BYTES,
-    MAX_HOST_ZST_ARRAY_ELEMS, TargetEndian, charge_decode_nodes, decode_uint,
-    decode_val_with_budget, encode_uint, encode_val, init_alloc_bytes, init_bytes, int_layout,
-    layout_of_ty, offset_is_aligned, read_ptr_prov,
+    HOST_ZST_ARRAY_LIMIT_MSG, LayoutData, MAX_HOST_ALLOC_BYTES, MAX_HOST_ZST_ARRAY_ELEMS,
+    TargetEndian, charge_decode_nodes, decode_uint, decode_val_with_budget, encode_uint,
+    encode_val, init_alloc_bytes, init_bytes, int_layout, layout_of_ty, offset_is_aligned,
+    read_ptr_prov,
 };
 use crate::{
     ir::{AdtEnumLayout, AdtTagEncoding, IntWidth, StructTy, Ty},
+    target::TargetLayout,
     value::{
         AllocByte, FaultDetail, PtrVal, Val, find_discr_variant, is_uninhabited_v2, simd_int_elem,
         tag_bits_to_discr_bits,
     },
 };
 
-/// Upper size bound for well-formed structs and payload enums (`2^61` bytes).
-pub const STRUCT_SIZE_BOUND: u64 = 1u64 << 61;
-/// Byte offsets and `Option<Vec<T>>::None` niche for a Profile v2 `Vec` handle.
+/// Byte offset of the capacity word of a Profile v2 `Vec` handle. The pointer
+/// and the length are the next two words.
 pub const VEC_CAP_OFFSET_V2: usize = 0;
-pub const VEC_PTR_OFFSET_V2: usize = 8;
-pub const VEC_LEN_OFFSET_V2: usize = 16;
-pub const VEC_NONE_NICHE_V2: u64 = u64::MAX;
 
+/// Size of a pointer on the target.
+fn word() -> usize {
+    TargetLayout::current().pointer_bytes()
+}
 fn unsup(m: &'static str) -> FaultDetail {
     FaultDetail::unsupported(m)
 }
@@ -45,19 +46,20 @@ fn req(ok: bool, m: &'static str) -> Result<(), FaultDetail> {
 fn opt_some(v: Option<Val>) -> Option<Val> {
     v.map(|x| Val::OptionVal(Some(Box::new(x))))
 }
-fn enc_u64(e: TargetEndian, v: u64, prov: Option<u64>) -> Vec<AllocByte> {
-    init_alloc_bytes(encode_uint(e, 8, u128::from(v)), prov)
+fn enc_word(e: TargetEndian, v: u64, prov: Option<u64>) -> Vec<AllocByte> {
+    init_alloc_bytes(encode_uint(e, word(), u128::from(v)), prov)
 }
-fn enc_pad(e: TargetEndian, w: u64, total: usize) -> Vec<AllocByte> {
-    let mut b = enc_u64(e, w, None);
-    b.resize(total, AllocByte::Uninit);
+/// `v` in the first of `words` words, with the others uninitialized.
+fn enc_pad(e: TargetEndian, v: u64, words: usize) -> Vec<AllocByte> {
+    let mut b = enc_word(e, v, None);
+    b.resize(words * word(), AllocByte::Uninit);
     b
 }
-fn dec_u64(e: TargetEndian, bs: &[AllocByte]) -> Option<u64> {
+fn dec_word(e: TargetEndian, bs: &[AllocByte]) -> Option<u64> {
     init_bytes(bs).map(|r| decode_uint(e, &r) as u64)
 }
 fn dec_ptr(e: TargetEndian, bs: &[AllocByte]) -> Option<PtrVal> {
-    let (alloc_id, offset_bytes) = (read_ptr_prov(bs)?, dec_u64(e, bs)?);
+    let (alloc_id, offset_bytes) = (read_ptr_prov(bs)?, dec_word(e, bs)?);
     Some(PtrVal { alloc_id, offset_bytes, width: IntWidth::Isize })
 }
 fn is_null(p: &PtrVal) -> bool {
@@ -79,7 +81,7 @@ fn adt_head_wf(l: &AdtEnumLayout, n: usize) -> bool {
     let (sz, mut seen, tm) = (l.size as u64, BTreeSet::new(), l.tag.width.mask());
     let base = (n > 0 || matches!(l.encoding, AdtTagEncoding::Empty))
         && l.discriminants.len() == n
-        && sz < STRUCT_SIZE_BOUND
+        && sz < TargetLayout::current().obj_size_bound()
         && l.align_log2 <= 29
         && offset_is_aligned(sz, l.align_log2)
         && l.discriminants.iter().all(|&d| d <= l.discr.width.mask() && seen.insert(d));
@@ -160,7 +162,8 @@ fn adt_variant_wf(l: &AdtEnumLayout, i: usize, v: &Ty) -> bool {
 }
 
 pub(super) fn layout_of_ty_v2(ty: &Ty) -> Option<LayoutData> {
-    let pl = |pt: &Ty| LayoutData { size: if pt.is_unsized() { 16 } else { 8 }, align_log2: 3 };
+    let target = TargetLayout::current();
+    let pl = |pt: &Ty| target.words(if pt.is_unsized() { 2 } else { 1 });
     match ty {
         Ty::Array { elem, len } => {
             let el = layout_of_ty(elem, true)?;
@@ -168,19 +171,19 @@ pub(super) fn layout_of_ty_v2(ty: &Ty) -> Option<LayoutData> {
         }
         Ty::Struct(s) => {
             let (sz, al) = (s.layout.size as u64, s.layout.align_log2);
-            let ok = sz < STRUCT_SIZE_BOUND && al <= 29 && offset_is_aligned(sz, al);
+            let ok = sz < target.obj_size_bound() && al <= 29 && offset_is_aligned(sz, al);
             (ok && spans_disj(&struct_spans(s)?)).then_some(LayoutData { size: sz, align_log2: al })
         }
-        Ty::Range { elem } if elem.is_usize() => Some(LayoutData { size: 16, align_log2: 3 }),
+        Ty::Range { elem } if elem.is_usize() => Some(target.words(2)),
         Ty::Simd { lanes, align_log2, .. } => {
             let elem = int_layout(simd_int_elem(ty)?.width);
             Some(LayoutData { size: *lanes as u64 * elem.size, align_log2: *align_log2 })
         }
         Ty::Box { pointee } => Some(pl(pointee)),
-        Ty::Vec { .. } => Some(LayoutData { size: 24, align_log2: 3 }),
+        Ty::Vec { .. } => Some(target.words(3)),
         Ty::Option { elem } => match &**elem {
             Ty::Box { pointee } => Some(pl(pointee)),
-            Ty::Vec { .. } => Some(LayoutData { size: 24, align_log2: 3 }),
+            Ty::Vec { .. } => Some(target.words(3)),
             Ty::Bool | Ty::Unit => Some(LayoutData { size: 1, align_log2: 0 }),
             Ty::Int(ity) => {
                 let l = int_layout(ity.width);
@@ -251,7 +254,7 @@ pub(super) fn encode_val_v2(
 ) -> Result<Option<Vec<AllocByte>>, FaultDetail> {
     let out = match (ty, val) {
         (Ty::Range { .. }, Val::Range { start, end }) => {
-            [enc_u64(e, *start, None), enc_u64(e, *end, None)].concat()
+            [enc_word(e, *start, None), enc_word(e, *end, None)].concat()
         }
         // Lanes occupy increasing addresses in every byte order, each stored
         // as its integer type (`Trusted.MirSemantics.encodeValV2`).
@@ -265,17 +268,17 @@ pub(super) fn encode_val_v2(
         }
         (Ty::Box { pointee }, Val::BoxPtr { ptr, len: None }) => {
             req(!pointee.is_unsized(), "thin Box for unsized pointee")?;
-            enc_u64(e, ptr.offset_bytes, ptr.alloc_id)
+            enc_word(e, ptr.offset_bytes, ptr.alloc_id)
         }
         (Ty::Box { pointee }, Val::BoxPtr { ptr, len: Some(len) })
             if matches!(**pointee, Ty::Slice { .. }) =>
         {
-            [enc_u64(e, ptr.offset_bytes, ptr.alloc_id), enc_u64(e, *len, None)].concat()
+            [enc_word(e, ptr.offset_bytes, ptr.alloc_id), enc_word(e, *len, None)].concat()
         }
         (Ty::Vec { .. }, Val::Vec { ptr, cap, len }) => {
-            req(*cap < ISIZE_MAX_BYTES, "Vec cap exceeds isize::MAX")?;
-            let (c, p) = (enc_u64(e, *cap, None), enc_u64(e, ptr.offset_bytes, ptr.alloc_id));
-            [c, p, enc_u64(e, *len, None)].concat()
+            req(*cap < TargetLayout::current().isize_max_bytes(), "Vec cap exceeds isize::MAX")?;
+            let (c, p) = (enc_word(e, *cap, None), enc_word(e, ptr.offset_bytes, ptr.alloc_id));
+            [c, p, enc_word(e, *len, None)].concat()
         }
         (Ty::Array { elem, len }, Val::Array(vs)) => {
             let el = layout_of_ty(elem, true).ok_or_else(|| unsup("array codec"))?;
@@ -294,13 +297,13 @@ pub(super) fn encode_val_v2(
             b
         }
         (Ty::Option { elem }, Val::OptionVal(opt)) => match (&**elem, opt.as_deref()) {
-            (Ty::Box { pointee }, None) => enc_pad(e, 0, if pointee.is_unsized() { 16 } else { 8 }),
+            (Ty::Box { pointee }, None) => enc_pad(e, 0, if pointee.is_unsized() { 2 } else { 1 }),
             (Ty::Box { .. }, Some(Val::BoxPtr { ptr, .. })) if is_null(ptr) => {
                 return Err(unsup("Option<Box>::Some null"));
             }
             (Ty::Box { .. }, Some(v @ Val::BoxPtr { .. }))
             | (Ty::Vec { .. }, Some(v @ Val::Vec { .. })) => encode_val(e, elem, v, true)?,
-            (Ty::Vec { .. }, None) => enc_pad(e, VEC_NONE_NICHE_V2, 24),
+            (Ty::Vec { .. }, None) => enc_pad(e, TargetLayout::current().usize_max(), 3),
             (Ty::Bool, ov) => {
                 let byte = ov.map_or(2, |v| u8::from(matches!(v, Val::Bool(true))));
                 vec![AllocByte::Init { byte, prov: None }]
@@ -382,10 +385,11 @@ pub(super) fn decode_val_v2(
     bs: &[AllocByte],
     budget: &mut u64,
 ) -> Result<Option<Option<Val>>, FaultDetail> {
+    let w = word();
     let dec = match ty {
         Ty::Range { elem } if elem.is_usize() => {
-            req(bs.len() == 16, "Range byte len")?;
-            let (start, end) = (dec_u64(e, &bs[..8]), dec_u64(e, &bs[8..]));
+            req(bs.len() == 2 * w, "Range byte len")?;
+            let (start, end) = (dec_word(e, &bs[..w]), dec_word(e, &bs[w..]));
             start.zip(end).map(|(start, end)| Val::Range { start, end })
         }
         Ty::Simd { .. } => {
@@ -396,24 +400,25 @@ pub(super) fn decode_val_v2(
             dec_all(e, bs.chunks(size).map(|lane| (&elem, lane)), budget)?.map(Val::Array)
         }
         Ty::Box { pointee } if pointee.is_unsized() => {
-            req(matches!(**pointee, Ty::Slice { .. }) && bs.len() == 16, "wide Box codec")?;
-            let (p, l) = (dec_ptr(e, &bs[..8]), dec_u64(e, &bs[8..]));
+            req(matches!(**pointee, Ty::Slice { .. }) && bs.len() == 2 * w, "wide Box codec")?;
+            let (p, l) = (dec_ptr(e, &bs[..w]), dec_word(e, &bs[w..]));
             p.zip(l).map(|(ptr, len)| Val::BoxPtr { ptr, len: Some(len) })
         }
         Ty::Box { .. } => {
-            req(bs.len() == 8, "thin Box codec")?;
+            req(bs.len() == w, "thin Box codec")?;
             dec_ptr(e, bs).map(|ptr| Val::BoxPtr { ptr, len: None })
         }
         Ty::Vec { .. } => {
-            req(bs.len() == 24, "Vec byte len")?;
-            let (c, p, l) = (dec_u64(e, &bs[..8]), dec_ptr(e, &bs[8..16]), dec_u64(e, &bs[16..24]));
-            c.filter(|&cap| cap < ISIZE_MAX_BYTES)
+            req(bs.len() == 3 * w, "Vec byte len")?;
+            let (c, p) = (dec_word(e, &bs[..w]), dec_ptr(e, &bs[w..2 * w]));
+            let l = dec_word(e, &bs[2 * w..]);
+            c.filter(|&cap| cap < TargetLayout::current().isize_max_bytes())
                 .and_then(|cap| Some(Val::Vec { ptr: p?, cap, len: l? }))
         }
         Ty::Option { elem } => match &**elem {
             Ty::Box { pointee } => {
-                req(bs.len() == if pointee.is_unsized() { 16 } else { 8 }, "Option<Box> len")?;
-                if bs[..8].iter().all(|b| matches!(b, AllocByte::Init { byte: 0, prov: None })) {
+                req(bs.len() == if pointee.is_unsized() { 2 * w } else { w }, "Option<Box> len")?;
+                if bs[..w].iter().all(|b| matches!(b, AllocByte::Init { byte: 0, prov: None })) {
                     return Ok(Some(Some(Val::OptionVal(None))));
                 }
                 match decode_val_with_budget(e, elem, bs, true, budget)? {
@@ -422,10 +427,12 @@ pub(super) fn decode_val_v2(
                 }
             }
             Ty::Vec { .. } => {
-                req(bs.len() == 24, "Option<Vec> len")?;
-                match dec_u64(e, &bs[..8]) {
+                req(bs.len() == 3 * w, "Option<Vec> len")?;
+                match dec_word(e, &bs[..w]) {
                     None => None,
-                    Some(VEC_NONE_NICHE_V2) => Some(Val::OptionVal(None)),
+                    Some(cap) if cap == TargetLayout::current().usize_max() => {
+                        Some(Val::OptionVal(None))
+                    }
                     Some(_) => opt_some(decode_val_with_budget(e, elem, bs, true, budget)?),
                 }
             }

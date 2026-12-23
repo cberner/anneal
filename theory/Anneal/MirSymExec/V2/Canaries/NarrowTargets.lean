@@ -40,6 +40,13 @@ theorem i686_sizes :
         some ⟨4, 2⟩, some ⟨8, 2⟩] :=
   rfl
 
+/-- On x32 every integer has its natural alignment. -/
+theorem x32_sizes :
+    sizes .x86_64UnknownLinuxGnux32 =
+      [some ⟨1, 0⟩, some ⟨2, 1⟩, some ⟨4, 2⟩, some ⟨8, 3⟩, some ⟨16, 4⟩,
+        some ⟨4, 2⟩, some ⟨8, 2⟩] :=
+  rfl
+
 end Anneal.MirSymExec.V2.Canaries.NarrowTargets
 
 end

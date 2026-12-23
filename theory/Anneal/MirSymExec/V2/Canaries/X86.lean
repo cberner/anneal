@@ -300,9 +300,10 @@ private theorem reaches_ignores_target (p : Program) (t : CaptureTarget)
     (a b : State) : ReachesV2 { p with target := t } a b ↔ ReachesV2 p a b :=
   ⟨reaches_on_target p.target, reaches_on_target t⟩
 
-/-- No step, no final result, and no fault depends on the target. If both
-targets compile a crate to the same bodies, every query therefore has the same
-results on both, and it is well-formed on both or on neither. -/
+/-- On one machine, no step, no final result, and no fault depends on the
+target. If two targets of the same byte order compile a crate to the same
+bodies, every query therefore has the same results on both, and it is
+well-formed on both or on neither. -/
 theorem execution_ignores_target (p : Program) (t : CaptureTarget) :
     StepV2 { p with target := t } = StepV2 p ∧
     (∀ q r, ReachesResultV2 { p with target := t } q r ↔

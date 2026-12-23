@@ -24,6 +24,8 @@ namespace Trusted.Framework
 
 open Trusted.MirAst Trusted.MirSemantics
 
+variable [ByteOrder]
+
 /-!
 # MIR ExecutionModel Instances (`Trusted.Framework.Instances`)
 

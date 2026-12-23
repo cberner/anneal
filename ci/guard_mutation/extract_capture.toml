@@ -172,41 +172,43 @@ target_file = "trusted/rustc-capture/src/capture/driver.rs"
 mode = "unit"
 description = "checked_target_profile requires 64-bit pointer width"
 anchor = """
-    match endian {
-        Endian::Little if pointer_bits == 64 => Ok((pointer_bits, "little")),
-        Endian::Little | Endian::Big => {
-            Err(Failure::unsupported("only 64-bit little-endian targets are modeled"))
-        }
-    }"""
+        Endian::Little if pointer_bits == 64 => Ok((pointer_bits, "little")),"""
 replacement = """
-    match endian {
-        Endian::Little => Ok((pointer_bits, "little")),
-        Endian::Big => {
-            Err(Failure::unsupported("only 64-bit little-endian targets are modeled"))
-        }
-    }"""
-unit_test_name = "capture::tests::target_profile_gate_requires_64_bit_little_endian"
+        Endian::Little => Ok((pointer_bits, "little")),"""
+unit_test_name = "capture::tests::target_profile_gate_requires_64_bit_pointers"
 
 [[guards]]
-guard_id = "extract_profile_require_little_endian"
+guard_id = "extract_profile_require_64bit_pointers_big_endian"
 target_file = "trusted/rustc-capture/src/capture/driver.rs"
 mode = "unit"
-description = "checked_target_profile requires little-endian target"
+description = "checked_target_profile requires 64-bit pointers on big-endian targets"
 anchor = """
-    match endian {
-        Endian::Little if pointer_bits == 64 => Ok((pointer_bits, "little")),
-        Endian::Little | Endian::Big => {
-            Err(Failure::unsupported("only 64-bit little-endian targets are modeled"))
-        }
-    }"""
+        Endian::Big if pointer_bits == 64 => Ok((pointer_bits, "big")),"""
 replacement = """
-    match endian {
-        Endian::Little | Endian::Big if pointer_bits == 64 => Ok((pointer_bits, "little")),
-        Endian::Little | Endian::Big => {
-            Err(Failure::unsupported("only 64-bit little-endian targets are modeled"))
-        }
-    }"""
-unit_test_name = "capture::tests::target_profile_gate_requires_64_bit_little_endian"
+        Endian::Big => Ok((pointer_bits, "big")),"""
+unit_test_name = "capture::tests::target_profile_gate_requires_64_bit_pointers"
+
+[[guards]]
+guard_id = "extract_profile_records_big_endian"
+target_file = "trusted/rustc-capture/src/capture/driver.rs"
+mode = "unit"
+description = "checked_target_profile records a big-endian target as one"
+anchor = """
+        Endian::Big if pointer_bits == 64 => Ok((pointer_bits, "big")),"""
+replacement = """
+        Endian::Big if pointer_bits == 64 => Ok((pointer_bits, "little")),"""
+unit_test_name = "capture::tests::target_profile_gate_requires_64_bit_pointers"
+
+[[guards]]
+guard_id = "extract_declares_big_endian"
+target_file = "trusted/rustc-capture/src/ir/serialize.rs"
+mode = "unit"
+description = "The captured module of a big-endian target declares that machine"
+anchor = """
+            Self::Aarch64BeUnknownLinuxGnu => &["Trusted.MirSemantics.bigEndian"],"""
+replacement = """
+            Self::Aarch64BeUnknownLinuxGnu => &[],"""
+unit_test_name = "capture::tests::captured_module_declares_a_big_endian_target"
 
 [[guards]]
 guard_id = "extract_reject_enum_id_collision"

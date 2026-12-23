@@ -747,6 +747,9 @@ VALID_TARGET_BOUNDARY_FIXTURE_IDS: frozenset[str] = frozenset(
         "target_spec_alias_axiom",
         "target_spec_autoparam_ref",
         "target_spec_alias_forbidden",
+        "target_spec_other_machine",
+        "target_spec_any_machine",
+        "target_spec_default_machine",
         "target_cap_alias_trusted_root",
         "target_cap_alias_reserved_root",
         "target_cap_alias_anneal_root",
@@ -2235,6 +2238,78 @@ def _build_boundary_fixtures(
             proof_o=proof_al_o,
             graph_override=spec_ov_graph,
             libraries=["Std.TestOverrideLib"],
+        )
+
+    # Cases for `verifySpecMachine`: the program is for a big-endian target, and
+    # the specification is about the default little-endian machine, about any
+    # one, or uses a definition that is fixed to the default one.
+    model_order_o, order_odir = compile_target_mod(
+        "Model",
+        "prelude\nimport Init.Core\n"
+        "namespace Trusted.MirAst\n"
+        "inductive CaptureTarget where\n  | little\n  | big\n"
+        "structure Program where\n  id : Nat\n  target : CaptureTarget\n"
+        "end Trusted.MirAst\n"
+        "namespace Trusted.MirSemantics\n"
+        "open Trusted.MirAst\n"
+        "class ByteOrder where\n  isLittle : Bool\n"
+        "def littleEndian : ByteOrder := ⟨true⟩\n"
+        "def bigEndian : ByteOrder := ⟨false⟩\n"
+        "def targetByteOrder : CaptureTarget → ByteOrder\n"
+        "  | .little => littleEndian\n  | .big => bigEndian\n"
+        "def runs [ByteOrder] (p : Program) : Prop := p.id = 7\n"
+        "structure Crate where\n  program : Program\n  specs : Program → Prop\n"
+        "def UnitTheorem (c : Crate) : Prop :=\n"
+        "  @runs (targetByteOrder c.program.target) c.program ∧ c.specs c.program\n"
+        "attribute [instance] littleEndian\n"
+        "def runsOnDefaultMachine (p : Program) : Prop := runs p\n"
+        "end Trusted.MirSemantics\n",
+        "spec_machine",
+    )
+    cap_order_o, _ = compile_target_mod(
+        "Captured",
+        "prelude\nimport Model\n"
+        "def Captured.program : Trusted.MirAst.Program := ⟨7, .big⟩\n",
+        "spec_machine",
+    )
+    for machine_case, spec_body, spec_proof in [
+        ("target_spec_other_machine", "runs p", "rfl"),
+        (
+            "target_spec_any_machine",
+            "Exists fun order => @runs order p",
+            "⟨Trusted.MirSemantics.littleEndian, rfl⟩",
+        ),
+        ("target_spec_default_machine", "runsOnDefaultMachine p", "rfl"),
+    ]:
+        spec_order_o, spec_order_odir = compile_target_mod(
+            "Spec",
+            "prelude\nimport Model\nopen Trusted.MirAst Trusted.MirSemantics\n"
+            f"def Spec.specs (p : Program) : Prop := {spec_body}\n",
+            machine_case,
+            deps_olean_dirs=[order_odir],
+        )
+        exp_order_o, exp_order_odir = compile_target_mod(
+            "Expected",
+            exp_ok_src,
+            machine_case,
+            deps_olean_dirs=[order_odir, spec_order_odir],
+        )
+        proof_order_o, _ = compile_target_mod(
+            "Proof",
+            "prelude\nimport Expected\n"
+            f"theorem Proof.verify : Expected.claim := And.intro rfl {spec_proof}\n",
+            machine_case,
+            deps_olean_dirs=[exp_order_odir, order_odir, spec_order_odir],
+        )
+        target_reqs[machine_case] = make_ta_case(
+            machine_case,
+            mod_oleans={
+                "Model": model_order_o,
+                "Captured": cap_order_o,
+                "Spec": spec_order_o,
+                "Expected": exp_order_o,
+            },
+            proof_o=proof_order_o,
         )
 
     # Inject clean `MySpec.*` alias names targeting `partialFn._unsafe_rec` and

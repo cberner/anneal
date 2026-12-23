@@ -1,0 +1,114 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Words
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+abbrev U64 : MirTy := .int .i64 false
+
+/-- The first n words as values. -/
+def vals (n : Nat) (A : Nat → BitVec 64) : List Val := (List.range n).map fun i => u64 (A i)
+def arr (n : Nat) (A : Nat → BitVec 64) : Val := .array (vals n A)
+theorem vals_len (n A) : (vals n A).length = n := (List.length_map _).trans List.length_range
+theorem vals_get {n j A} (h : j < n) : (vals n A)[j]? = some (u64 (A j)) := by
+  unfold vals; rw [List.getElem?_map, List.getElem?_range h]; rfl
+
+theorem vals_succ (n A) : vals (n + 1) A = u64 (A 0) :: vals n fun i => A (i + 1) := by
+  unfold vals; rw [List.range_succ_eq_map, List.map_cons, List.map_map]; rfl
+
+theorem vals_congr {n A B} (h : ∀ i < n, A i = B i) : vals n A = vals n B :=
+  List.map_congr_left fun i hi => by rw [h i (List.mem_range.mp hi)]
+
+theorem vals_upd {n j A x} (h : j < n) : (vals n A).set j (u64 x) = vals n (upd A j x) := by
+  apply List.ext_getElem?
+  intro i
+  by_cases hi : i < n
+  · rw [vals_get hi, List.getElem?_set, vals_len, vals_get hi]
+    by_cases e : j = i
+    · subst e; rw [ite_eq_left rfl, ite_eq_left h, upd_self]
+    · rw [ite_eq_right e, upd_ne (Ne.symm e)]
+  · rw [List.getElem?_eq_none (by rw [List.length_set, vals_len]; omega),
+      List.getElem?_eq_none (by rw [vals_len]; omega)]
+
+theorem wv_cons (n A) : wv (n + 1) A = word (A 0).toNat ++ wv n fun i => A (i + 1) := by
+  rw [Nat.add_comm, wv_add 1 A n]
+  exact congrArg _ (wv_congr fun i _ => by rw [Nat.add_comm])
+
+/-- Every value is an integer of the element type. -/
+theorem vals_mem {n A v} (h : v ∈ vals n A) : ∃ x, v = u64 x := by
+  obtain ⟨i, _, e⟩ := List.mem_map.mp h; exact ⟨_, e.symm⟩
+
+theorem enc_u64 (x : BitVec 64) : encodeValV2 profileV2TargetEndian U64 (u64 x) = .ok
+    (word x.toNat) := by
+  have h := check_u64 x
+  rw [u64_def] at h ⊢
+  refine (enc_int h).trans ?_
+  change Except.ok (raw (encodeUInt profileV2TargetEndian 8 (BitVec.ofNat 128 x.toNat).toNat)) = _
+  rw [bv128_round (Nat.lt_trans x.isLt (by decide))]; rfl
+
+theorem dec_u64 (x : BitVec 64) : decodeValV2 profileV2TargetEndian U64 (word x.toNat) = .ok
+    (some (u64 x)) := by
+  have e := (LeBytesBridge.decodeVal_int_of_initBytes? profileV2TargetEndian .i64 false
+      (word_len x.toNat) (init_raw _)).1
+  rw [nat_word x.isLt] at e
+  rw [u64_def]; exact e
+
+theorem u64_codec (x : BitVec 64) : Codec U64 (u64 x) (word x.toNat) :=
+  ⟨enc_u64 x, dec_u64 x, ⟨3, by rw [word_len]; rfl, Nat.le_refl _⟩, by rw [word_len]; decide⟩
+
+theorem enc_vals : ∀ n A, encodeValListWith (encodeValV2 profileV2TargetEndian U64) (vals n A) = .ok
+    (wv n A)
+  | 0, _ => rfl
+  | n + 1, A => by rw [vals_succ, wv_cons, encodeValListWith, enc_u64, enc_vals n]
+
+theorem dec_vals : ∀ n A, decodeFixedChunks 8 (decodeValV2 profileV2TargetEndian U64) n (wv n A) =
+    .ok (some (vals n A))
+  | 0, _ => rfl
+  | n + 1, A => by
+    rw [vals_succ, wv_cons, decodeFixedChunks, List.take_left' (word_len _),
+        List.drop_left' (word_len _), dec_u64, dec_vals n]
+
+theorem check_vals : ∀ n A, checkValUniformV2 (fun v => checkValV2 v U64) (vals n A) = true
+  | 0, _ => rfl
+  | n + 1, A => by rw [vals_succ, checkValUniformV2, check_vals n, check_u64]; rfl
+
+theorem lay_arr (n : Nat) : layoutOfTyV2 (.array U64 n) = some ⟨8 * n, 3⟩ := by
+  rw [Nat.mul_comm]; rfl
+
+@[mir_rule] theorem arr_check (n A) : checkValV2 (arr n A) (.array U64 n) = true := by
+  unfold arr checkValV2; rw [vals_len, Nat.beq_refl, check_vals]; rfl
+
+theorem arr_codec {n A} (h : 0 < n) : Codec (.array U64 n) (arr n A) (wv n A) := by
+  refine ⟨?_, ?_, ⟨3, ?_, Nat.le_refl _⟩, by rw [wv_len]; omega⟩
+  · unfold encodeValV2
+    rw [arr_check]
+    change (if !Nat.beq (vals n A).length n then _ else encodeValListWith _ _) = _
+    rw [vals_len, Nat.beq_refl]; exact enc_vals n A
+  · unfold decodeValV2
+    rw [show layoutOfTyV2 U64 = some ⟨8, 3⟩ from rfl]
+    dsimp only
+    rw [wv_len, Nat.mul_comm, Nat.beq_refl]
+    change (match decodeFixedChunks 8 _ n (wv n A) with
+        | .error k => .error k
+        | .ok none => .ok none
+        | .ok (some vs) => .ok (some (.array vs)) : Except FaultKind (Option Val)) = _
+    rw [dec_vals]; rfl
+  · rw [wv_len]; exact lay_arr n
+
+theorem refs_vals (m) : ∀ n A, refsValidInMemArray m U64 (vals n A) = true
+  | 0, _ => rfl
+  | n + 1, A => by rw [vals_succ, refsValidInMemArray, refs_vals m n, int_refs]; rfl
+
+@[mir_rule] theorem arr_refs (m n A) : refsValidInMem m (.array U64 n) (arr n A) = true :=
+    refs_vals m n A
+end
+
+end Xxh

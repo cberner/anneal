@@ -563,7 +563,25 @@ of `TargetDataLayout::default`, which also gives those of `i8` and `i16`:
 
 Every type therefore has the same layout. The specification sets no `rustc_abi`,
 so the hard-float ABI applies. The specification enables the feature that this
-ABI requires: "base.features = \"+v8a,+neon\".into();" -/
+ABI requires: "base.features = \"+v8a,+neon\".into();"
+
+**`aarch64_be-unknown-linux-gnu`.** This is `aarch64-unknown-linux-gnu` in the
+other byte order
+(`compiler/rustc_target/src/spec/targets/aarch64_be_unknown_linux_gnu.rs`, same
+commit):
+
+> "pointer_width: 64,"
+> "data_layout: \"E-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32\".into(),"
+> "arch: Arch::AArch64,"
+> "features: \"+v8a,+outline-atomics\".into(),"
+> "max_atomic_width: Some(128),"
+> "endian: Endian::Big,"
+
+Its data layout is the string of `aarch64` with "E" as the first component, so
+every size and alignment is the same and only the order of the bytes in memory
+differs (`Trusted.MirSemantics.targetByteOrder`). It has the hard-float ABI and
+NEON too, so everything above about the ABI, the atomics and the features of
+`aarch64` applies to it. -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu
@@ -574,6 +592,7 @@ inductive CaptureTarget where
   | aarch64LinuxAndroid
   | aarch64AppleDarwin
   | aarch64PcWindowsMsvc
+  | aarch64BeUnknownLinuxGnu
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

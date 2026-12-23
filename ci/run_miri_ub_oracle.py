@@ -3258,10 +3258,10 @@ def classify_eval_result(
     """Cross-check `anneal-mir-eval --json` exit code and structured outcome.
 
     Recognizes the documented pre-evaluation refusal path where `cmd_eval`
-    rejects a program during configuration (e.g., Profile v2 with a big-endian
-    target) by exiting with status 3, empty stdout, and a single
-    `unsupported program: <reason>` stderr line. Any other non-JSON output or
-    exit-code/JSON mismatch fails closed as `tool_error`.
+    rejects a program during configuration (e.g., Profile v2 with a byte order
+    that the target does not have) by exiting with status 3, empty stdout, and a
+    single `unsupported program: <reason>` stderr line. Any other non-JSON
+    output or exit-code/JSON mismatch fails closed as `tool_error`.
     """
     if not isinstance(rc, int):
         return "tool_error", str(rc), (stderr or stdout)[-300:] or None

@@ -231,7 +231,7 @@ def wordRule (t : Expr) : MetaM (Option Res) := do
     unless b.isAppOf ``wv do return none
     return some (← mkExpectedTypeHint e (← mkEq (← mkAppM ``findAllocation #[c, l])
         (← mkAppM ``Option.some #[a])))
-  match t.getAppFnArgs with
+  match ← fnArgs t with
   | (``refValidInMem, #[m, _, ty, v]) =>
     let some (c, o, n) ← ptrOf v | return none
     let some e ← cell m c | return none
@@ -266,7 +266,7 @@ def wordRule (t : Expr) : MetaM (Option Res) := do
 
 /-- Slices of byte arrays inside a readable range. -/
 def chunkRule (t : Expr) : MetaM (Option Res) := do
-  match t.getAppFnArgs with
+  match ← fnArgs t with
   | (``refValidInMem, #[m, _, ty, v]) =>
     let some (c, o, some n) ← ptrOf v | return none
     let (``MirTy.slice, #[x]) := (← whnfR ty).getAppFnArgs | return none

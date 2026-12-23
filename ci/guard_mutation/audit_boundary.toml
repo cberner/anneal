@@ -431,6 +431,36 @@ replacement = "        if isLeanSyntaxConst dep || isPanicSpecConst dep then"
 fixture_id = "target_spec_autoparam_ref"
 
 [[guards]]
+guard_id = "target_audit_reject_spec_other_machine"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
+mode = "target-audit"
+description = "verifySpecMachine rejects a Spec about another machine than the program's target"
+anchor = """
+    if let some (n, reason) := m.findOtherIn? specConsts then
+      reject "declaration" n reason"""
+replacement = "    pure ()"
+fixture_id = "target_spec_other_machine"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_any_machine"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
+mode = "target-audit"
+description = "verifySpecMachine admits a variable instance only as a parameter of the declaration"
+anchor = "    | .fvar id => (lctx.find? id).any (·.index < numParams)"
+replacement = "    | .fvar _ => true"
+fixture_id = "target_spec_any_machine"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_default_machine"
+target_file = "trusted/audit/TrustedBoundary/SpecLint.lean"
+mode = "target-audit"
+description = "verifySpecMachine rejects a Spec that uses a Trusted definition fixed to another machine"
+anchor = """
+          reject "dependency" n s!"{inst} is not its {cls}\""""
+replacement = "          pure ()"
+fixture_id = "target_spec_default_machine"
+
+[[guards]]
 guard_id = "target_audit_reject_spec_alias_forbidden"
 target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"

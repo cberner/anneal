@@ -19,6 +19,7 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use super::CoreCallValue;
 use crate::{
     ir::{BinOp, CoreCallOp, IntTy, IntWidth, Mutability, SimdElemTy, Ty},
+    memory::TargetEndian,
     ops::eval_bin_op,
     value::{FaultDetail, ScalarVal, Val, check_val, simd_int_elem},
 };
@@ -29,8 +30,13 @@ fn signature_mismatch() -> FaultDetail {
     FaultDetail::unsupported("vector core call signature is outside the Profile v2 model")
 }
 
-/// Evaluate one of the vector operations.
-pub(super) fn exec_simd_op_v2(op: &CoreCallOp, args: &[(Ty, Val)], dst_ty: &Ty) -> OpResult {
+/// Evaluate one of the vector operations on a machine of byte order `endian`.
+pub(super) fn exec_simd_op_v2(
+    op: &CoreCallOp,
+    args: &[(Ty, Val)],
+    dst_ty: &Ty,
+    endian: TargetEndian,
+) -> OpResult {
     let lanes = match op {
         CoreCallOp::SimdAdd { ty } => exec_lanewise(BinOp::Add, ty, args, dst_ty),
         CoreCallOp::SimdSub { ty } => exec_lanewise(BinOp::Sub, ty, args, dst_ty),
@@ -46,7 +52,7 @@ pub(super) fn exec_simd_op_v2(op: &CoreCallOp, args: &[(Ty, Val)], dst_ty: &Ty) 
         | CoreCallOp::NeonShrU64 { .. }
         | CoreCallOp::NeonShlU64 { .. }
         | CoreCallOp::NeonMullU32
-        | CoreCallOp::NeonMlalU32 => exec_neon(op, args, dst_ty),
+        | CoreCallOp::NeonMlalU32 => exec_neon(op, args, dst_ty, endian),
         _ => exec_x86(op, args, dst_ty),
     }?;
     Ok(CoreCallValue::Returned(Val::Array(lanes)))
@@ -133,7 +139,12 @@ pub(super) fn neon_ptr_cast(
 }
 
 /// A NEON intrinsic on registers. Each one has a single signature.
-fn exec_neon(op: &CoreCallOp, args: &[(Ty, Val)], dst_ty: &Ty) -> Result<Vec<Val>, FaultDetail> {
+fn exec_neon(
+    op: &CoreCallOp,
+    args: &[(Ty, Val)],
+    dst_ty: &Ty,
+    endian: TargetEndian,
+) -> Result<Vec<Val>, FaultDetail> {
     let bits = |arg, ty: &Ty| -> Result<Vec<u64>, FaultDetail> {
         lanes_of(arg, ty)?
             .iter()
@@ -153,7 +164,11 @@ fn exec_neon(op: &CoreCallOp, args: &[(Ty, Val)], dst_ty: &Ty) -> Result<Vec<Val
     let (result_ty, lanes) = match (op, args) {
         (CoreCallOp::NeonReinterpretU64U8, [arg]) => {
             let bytes: Vec<u8> = bits(arg, &U8X16)?.into_iter().map(|byte| byte as u8).collect();
-            (U64X2, bytes.as_chunks().0.iter().copied().map(u64::from_le_bytes).collect())
+            let read = match endian {
+                TargetEndian::Little => u64::from_le_bytes,
+                TargetEndian::Big => u64::from_be_bytes,
+            };
+            (U64X2, bytes.as_chunks().0.iter().copied().map(read).collect())
         }
         (CoreCallOp::NeonMovnU64, [arg]) => (U32X2, map(arg, &|bits| bits)?),
         (CoreCallOp::NeonShrnU64 { imm: imm @ 1..=32 }, [arg]) => {
@@ -166,9 +181,15 @@ fn exec_neon(op: &CoreCallOp, args: &[(Ty, Val)], dst_ty: &Ty) -> Result<Vec<Val
             (U64X2, map(arg, &|bits| bits << imm)?)
         }
         (CoreCallOp::NeonExtU64 { imm: imm @ 0..=1 }, [low, high]) => {
-            let mut lanes = bits(low, &U64X2)?;
-            lanes.extend(bits(high, &U64X2)?);
-            (U64X2, lanes[*imm..*imm + 2].to_vec())
+            let (low, high) = (bits(low, &U64X2)?, bits(high, &U64X2)?);
+            let lanes = match (*imm, endian) {
+                (0, _) => low,
+                (_, TargetEndian::Little) => vec![low[1], high[0]],
+                // The big-endian body reverses the lanes of both arguments and
+                // of the result.
+                (_, TargetEndian::Big) => vec![high[1], low[0]],
+            };
+            (U64X2, lanes)
         }
         (CoreCallOp::NeonMullU32, [lhs, rhs]) => (U64X2, product(lhs, rhs)?),
         (CoreCallOp::NeonMlalU32, [acc, lhs, rhs]) => {

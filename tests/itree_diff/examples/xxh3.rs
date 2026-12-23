@@ -113,6 +113,13 @@
 //! (`rustup target add`). It gets the big-endian proofs with the changes for
 //! 32-bit pointers.
 //!
+//! `--target=thumbv6m-none-eabi` captures `--hash` only. This bare-metal target
+//! has no std, so there is one build, without the std feature. It is compiled
+//! with `panic=abort`, the default of the target. Each run checks that the
+//! capture is the recorded one for armv7 except for the name of the target, the
+//! panic strategy, and calls that say they do not unwind. All proofs for armv7
+//! replay on it.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
@@ -120,10 +127,11 @@
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
 //! `--no-std`, the second one of `--hash` for riscv64, armv7, s390x, powerpc or
-//! an aarch64 target, big-endian or not, and the one for the soft-float target
-//! lack the std feature. Every capture has one module so body indices remain
-//! stable. Check the entire generated Lean file before running any proofs. No
-//! external build scripts, prebuilt proofs or object files from xxh3 are used.
+//! an aarch64 target, big-endian or not, and those for the soft-float target
+//! and thumbv6m lack the std feature. Every capture has one module so body
+//! indices remain stable. Check the entire generated Lean file before running
+//! any proofs. No external build scripts, prebuilt proofs or object files from
+//! xxh3 are used.
 
 use std::{
     collections::HashSet,
@@ -160,6 +168,7 @@ const AARCH64_SOFTFLOAT: &str = "aarch64-unknown-none-softfloat";
 const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
 const S390X: &str = "s390x-unknown-linux-gnu";
 const POWERPC: &str = "powerpc-unknown-linux-gnu";
+const THUMBV6M: &str = "thumbv6m-none-eabi";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -240,6 +249,14 @@ const WINDOWS_ARM64_PROOFS: &[&str] = &["Result.WindowsArm64"];
 /// Those for a target with 32-bit pointers and no vector code in the crate.
 const PTR32_PROOFS: &[&str] =
     &["Result.GenericPublic", "Result.GenericDispatch", "Result.Ptr32Public"];
+
+/// Further ones for a single target.
+fn target_proofs(target: &str) -> &'static [&'static str] {
+    match target {
+        THUMBV6M => &["Result.Aligned"],
+        _ => &[],
+    }
+}
 
 /// Those that need only the functions in `SCALAR`, for every target.
 const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
@@ -449,6 +466,9 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (Mode::Hash, Build::Std | Build::Baseline, POWERPC) => {
             "85f32d5bf8dc857bb9a6d5817a662b3543afdc290b537dbf029981d88b1e91b6"
         }
+        (Mode::Hash, Build::Baseline, THUMBV6M) => {
+            "0361790c04497ec7210a7dd145b790aadf6ce75c8c0eaed5372b73268cc6c113"
+        }
         _ => panic!("no such capture for {target}"),
     }
 }
@@ -504,6 +524,7 @@ fn constructor(target: &str) -> &'static str {
         ARMV7 => "armv7UnknownLinuxGnueabihf",
         S390X => "s390xUnknownLinuxGnu",
         POWERPC => "powerpcUnknownLinuxGnu",
+        THUMBV6M => "thumbv6mNoneEabi",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -513,6 +534,7 @@ fn pointer_bits(target: &str) -> u32 {
     match target {
         ARMV7 => 32,
         POWERPC => 32,
+        THUMBV6M => 32,
         _ => 64,
     }
 }
@@ -527,6 +549,7 @@ fn instances(target: &str) -> &'static [&'static str] {
         ARMV7 => &["Trusted.MirAst.arm32Layout"],
         S390X => &["Trusted.MirSemantics.bigEndian", "Trusted.MirAst.s390xLayout"],
         POWERPC => &["Trusted.MirSemantics.bigEndian", "Trusted.MirAst.arm32Layout"],
+        THUMBV6M => &["Trusted.MirAst.arm32Layout"],
         _ => &[],
     }
 }
@@ -595,7 +618,14 @@ fn with_import(text: &str, module: &str) -> String {
     format!("{}\n{keyword} {module}\n{}\n", head.join("\n"), tail.join("\n"))
 }
 
-/// Another target whose capture must differ only in the machine it names.
+/// Whether a panic aborts on the target by default. Cargo changes this only for
+/// a profile that asks for it.
+fn panic_aborts(target: &str) -> bool {
+    matches!(target, AARCH64_SOFTFLOAT | THUMBV6M)
+}
+
+/// Another target whose capture must differ only in the machine it names and in
+/// what follows from its panic strategy.
 fn twin(mode: Mode, target: &str) -> Option<&'static str> {
     match (mode, target) {
         (Mode::Word | Mode::Scalar, X86_64) => Some(AARCH64),
@@ -608,6 +638,7 @@ fn twin(mode: Mode, target: &str) -> Option<&'static str> {
         (Mode::Hash, APPLE_ARM64) => Some(AARCH64),
         (Mode::Hash, WINDOWS_ARM64) => Some(AARCH64),
         (_, S390X) => Some(AARCH64_BE),
+        (_, THUMBV6M) => Some(ARMV7),
         _ => None,
     }
 }
@@ -617,6 +648,9 @@ fn twin(mode: Mode, target: &str) -> Option<&'static str> {
 /// are none, the captured functions have the same results on both, by
 /// `execution_ignores_target` in
 /// `theory/Anneal/MirSymExec/V2/Canaries/X86.lean`.
+///
+/// Where a panic aborts, a capture also names that strategy, and its calls say
+/// that they do not unwind. A run that returns from every call is the same.
 fn check_only_target_differs(mode: Mode, build: Build, target: &str, other: &str, captured: &str) {
     let mut captured = captured.to_owned();
     let only_here = |i: &&&str| !instances(other).contains(i);
@@ -627,6 +661,12 @@ fn check_only_target_differs(mode: Mode, build: Build, target: &str, other: &str
         assert_eq!(captured.matches(&own).count(), 1, "{own}");
         captured = captured.replace(&own, others);
     }
+    if panic_aborts(target) && !panic_aborts(other) {
+        assert!(!captured.contains("UnwindAction.continue_"));
+        captured = captured
+            .replace("PanicStrategy.abort", "PanicStrategy.unwind")
+            .replace("UnwindAction.unreachable", "UnwindAction.continue_");
+    }
     assert_eq!(format!("{:x}", Sha256::digest(captured)), fingerprint(mode, build, other));
 }
 
@@ -636,6 +676,7 @@ fn check_only_target_differs(mode: Mode, build: Build, target: &str, other: &str
 fn proof_module(build: Build, target: &str) -> &'static str {
     match target {
         AARCH64_SOFTFLOAT => "Captured",
+        THUMBV6M => "Captured",
         _ => build.module(),
     }
 }
@@ -692,6 +733,9 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
     if let Some(feature) = build.target_feature() {
         inv = inv.arg("--target-feature").arg(feature);
     }
+    if panic_aborts(target) {
+        inv = inv.arg("--panic").arg("abort");
+    }
     let selected = match mode {
         Mode::Word => vec!["mul128_and_xor"],
         Mode::Scalar => SCALAR.to_vec(),
@@ -702,8 +746,6 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
         inv = inv.arg("--select").arg(format!("xxh3::{name}"));
     }
     if target == AARCH64_SOFTFLOAT {
-        // `panic = "abort"` is the default of this target.
-        inv = inv.arg("--panic").arg("abort");
         for name in PUBLIC_NEON {
             inv = inv.arg("--assume-stub").arg(format!("xxh3::{name}"));
         }
@@ -914,6 +956,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = POWERPC;
                 continue;
             }
+            Some("--target=thumbv6m-none-eabi") => {
+                target = THUMBV6M;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -949,10 +995,18 @@ fn main() {
         Mode::Hash if target == ARMV7 => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == S390X => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == POWERPC => vec![Build::Std, Build::Baseline],
+        Mode::Hash if target == THUMBV6M => vec![Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {
         capture(&session, &dir, mode, build, target);
+    }
+    if mode == Mode::Hash && !builds.contains(&Build::Std) {
+        // The one build is `Captured`. Proofs that compare it with the build
+        // without std need it under that name too.
+        let module = builds[0].module();
+        let lean = fs::read_to_string(dir.join("Captured.lean")).unwrap();
+        fs::write(dir.join(format!("{module}.lean")), lean.replace("Captured", module)).unwrap();
     }
     let own_layout = !instances(target).is_empty();
     if own_layout {
@@ -1012,7 +1066,7 @@ fn main() {
     };
     if !results.is_empty() {
         let mut modules = Vec::new();
-        for name in results {
+        for name in results.iter().chain(target_proofs(target)) {
             collect(&root, &dir, name, target, &mut modules);
             assert!(modules.iter().any(|m| m.name == *name), "no module {name}");
         }

@@ -436,6 +436,7 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
         (Armv7UnknownLinuxGnueabihf, X86_64UnknownLinuxGnu),
         (S390xUnknownLinuxGnu, X86_64UnknownLinuxGnu),
         (PowerpcUnknownLinuxGnu, X86_64UnknownLinuxGnu),
+        (Thumbv6mNoneEabi, X86_64UnknownLinuxGnu),
     ] {
         let check = |spec: [&str; 5]| {
             checked_target_spec(target, spec[0], spec[1], spec[2], spec[3], spec[4])

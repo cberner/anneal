@@ -62,6 +62,30 @@ def PublicCalls (p : Program) (hash64 hash128 : Body) (f g : DefId) (q : Query) 
   (ValidEntryArgsV2 hash64 q → Dispatches (entryProgForBody p (fn% hash64_with_seed)) q f) ∧
   (ValidEntryArgsV2 hash128 q → Dispatches (entryProgForBody p (fn% hash128_with_seed)) q g)
 
+/-- A query on 241 bytes that start off bytes after a multiple of 16. -/
+noncomputable def sliceAt (off : Nat) : Query :=
+  ⟨[.slicePtr ⟨some 2, .ofNat off, .isize⟩ 241, .scalar ⟨.i64, false, 9⟩],
+    ⟨[⟨2, 4, .shared, List.replicate 256 (.init 5 none), true⟩]⟩⟩
+
+/-- Every function of a byte slice and a seed accepts it. -/
+theorem sliceAt_valid {bs : List Body} (hp : bs.map paramsOf = .replicate bs.length [bytesTy, U64'])
+    {off : Nat} (h : off < 16) :
+    Long (sliceAt off) ∧ ∀ b ∈ bs, ValidEntryArgsV2 b (sliceAt off) := by
+  refine ⟨?_, fun b hb => ?_⟩
+  · unfold Long
+    iterate 16
+      rcases off with _ | off
+      · rw [show (inputOf (sliceAt _)).length = 241 from rfl]; decide
+    omega
+  · have hb := List.mem_map_of_mem (f := paramsOf) hb
+    rw [hp] at hb
+    unfold ValidEntryArgsV2
+    rw [show (b.locals.drop 1).take b.argumentCount = _ from List.eq_of_mem_replicate hb]
+    iterate 16
+      rcases off with _ | off
+      · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+    omega
+
 /-- p is a program for the target t whose public functions are correct. Those
 functions contain the calls in `detector` that ask the processor for NEON. -/
 structure VerifiedFor (t : CaptureTarget) (p : Program) (hash64 hash128 : Body)
@@ -99,6 +123,12 @@ structure VerifiedFor (t : CaptureTarget) (p : Program) (hash64 hash128 : Body)
     Striped
   generic128 : EquivalentBodiesV2 p .baseline (fn% hash128_large_neon) (fn% hash128_large_generic)
     Striped
+  /-- The inputs that all these results cover include long slices at each of the
+  16 offsets in a vector. -/
+  unaligned : ∀ off < 16, Long (sliceAt off) ∧ ∀ b ∈ [hash64, hash128,
+    bodyAt p (fn% hash64_large_neon), bodyAt p (fn% hash64_large_generic),
+    bodyAt p (fn% hash128_large_neon), bodyAt p (fn% hash128_large_generic)],
+      ValidEntryArgsV2 b (sliceAt off)
 
 /-- With the standard library, the detector remains. -/
 theorem std_verified_for {t : CaptureTarget} (h : Captured.program.target = t) :
@@ -118,6 +148,7 @@ theorem std_verified_for {t : CaptureTarget} (h : Captured.program.target = t) :
   detector128 q hq := never_asks_neon (neon_public_hashes.2 q hq)
   generic64 := Neon.hash64_large
   generic128 := Neon.hash128_large
+  unaligned _ h := sliceAt_valid rfl h
 
 theorem no_std_generic64 : EquivalentBodiesV2 NoStdBaseline.program .baseline
     (fn% hash64_large_neon) (fn% hash64_large_generic) Striped :=
@@ -151,5 +182,6 @@ theorem no_std_verified_for {t : CaptureTarget} (h : NoStdBaseline.program.targe
   detector128 q hq := never_asks_neon (neon_no_std.2 q hq)
   generic64 := no_std_generic64
   generic128 := no_std_generic128
+  unaligned _ h := sliceAt_valid rfl h
 
 end Xxh

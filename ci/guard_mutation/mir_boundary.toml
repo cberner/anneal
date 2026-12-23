@@ -893,6 +893,17 @@ theorem_name = "refute_boundary_v2_target_machine_i686"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "boundary_v2_target_machine_x32"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An x32 program has no NEON call"
+anchor = "  | .x86_64UnknownLinuxGnux32 => machineAdmittedV2 true false p body"
+replacement = "  | .x86_64UnknownLinuxGnux32 => machineAdmittedV2 true true p body"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_x32"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_v2_neon_detector_listed"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"

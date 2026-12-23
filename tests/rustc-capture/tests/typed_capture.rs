@@ -35,6 +35,8 @@ mod casts_and_pointers;
 mod cli_and_namespace;
 #[path = "ops/closures_and_abi.rs"]
 mod closures_and_abi;
+#[path = "ops/collections.rs"]
+mod collections;
 #[path = "ops/control_flow_and_drops.rs"]
 mod control_flow_and_drops;
 #[path = "ops/core_calls.rs"]

@@ -425,6 +425,9 @@
       "path": "theory/Anneal/SccSharding/InterprocCallModel.lean"
     },
     {
+      "path": "theory/Anneal/SetOpsV2.lean"
+    },
+    {
       "path": "theory/Anneal/SetterExecV2.lean"
     },
     {

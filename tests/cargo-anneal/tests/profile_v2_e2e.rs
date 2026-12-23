@@ -29,6 +29,8 @@ mod alloc_and_heap;
 mod array_access;
 #[path = "profile_v2_e2e/arrays_and_indexing.rs"]
 mod arrays_and_indexing;
+#[path = "profile_v2_e2e/btree_set.rs"]
+mod btree_set;
 #[path = "profile_v2_e2e/byte_order.rs"]
 mod byte_order;
 #[path = "profile_v2_e2e/common.rs"]
@@ -92,6 +94,11 @@ fn verifies_profile_v2_box_clone_and_rejects_wrong_bytes() {
 #[test]
 fn verifies_vec_operations_and_rejects_a_changed_body() {
     vec_ops::verifies_vec_operations_and_rejects_a_changed_body();
+}
+
+#[test]
+fn verifies_btree_set_and_discloses_its_model() {
+    btree_set::verifies_btree_set_and_discloses_its_model();
 }
 
 #[test]

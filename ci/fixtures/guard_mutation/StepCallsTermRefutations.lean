@@ -2322,6 +2322,12 @@ theorem refute_core_writing_vec_op_dst :
       writingOpOperandsV2 (.vec .swapRemove) = (false, false, true) :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Guard `core_writing_btree_set_op_dst`: `BTreeSet::insert`, which writes
+through its receiver, refuses an aliased or in-memory destination local. -/
+theorem refute_core_writing_btree_set_op_dst :
+    writingOpOperandsV2 (.btreeSet (.insert u8Ty)) = (false, false, true) :=
+  rfl
+
 /-- `Option<Ordering>` as `rustc` lays it out: a payload enum whose `None` is
 the niche value 2 of `Ordering`'s `i8` tag. -/
 noncomputable def poOptOrdTy : MirTy :=

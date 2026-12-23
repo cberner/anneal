@@ -716,6 +716,17 @@ theorem_name = "refute_boundary_v2_structural_op_dyn_trait_ids"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "boundary_v2_btree_set_op_dyn_trait_ids"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "coreCallOpDynTraitIdsAdmittedV2 checks the types that a CoreCallOp.btreeSet names"
+anchor = "  | .btreeSet op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)"
+replacement = "  | .btreeSet _ => true"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_btree_set_op_dyn_trait_ids"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_v2_slice_op_dyn_trait_ids"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"

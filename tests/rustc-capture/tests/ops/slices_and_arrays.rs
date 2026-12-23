@@ -127,7 +127,7 @@ fn profile_v2_refuses_unsupported_array_and_rodata_shapes() {
             "#[repr(u8)] pub enum Tag { A = 0, B = 1 }\n\
              impl PartialEq for Tag { fn eq(&self, _: &Self) -> bool { true } }\n\
              pub fn selected(a: &[Tag; 2], b: &[Tag; 2]) -> bool { *a == *b }\n",
-            "unsupported PartialEq::eq types",
+            "the `PartialEq` impl of `Tag` is not derived",
         ),
         (
             "wrapper-unsize",
@@ -567,7 +567,8 @@ fn captures_byte_key_calls_in_both_profiles() {
         assert_eq!(lean.matches("CoreCallOp.arrayAsSlice").count(), 2);
 
         let bad = Capture::new(
-            b"pub fn selected(a: &[i8], b: &[i8]) -> core::cmp::Ordering { a.cmp(b) }",
+            b"use core::cmp::Ordering;
+              pub fn selected(a: &[Ordering], b: &[Ordering]) -> Ordering { a.cmp(b) }",
         );
         let out = bad
             .command()

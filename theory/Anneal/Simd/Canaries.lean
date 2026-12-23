@@ -252,7 +252,8 @@ theorem canary_simd_lanewise_ub_and_fail_closed :
 @[expose] def packed (lanes : List Nat) : Val := .array (lanes.map i64Val)
 
 /-- The 64-bit constructors put the last argument in lane zero. Dword
-broadcast repeats all 32 bits twice, even with the sign bit set. -/
+broadcast repeats all 32 bits twice, even with the sign bit set. Capture
+lowers the `setzero` intrinsics to `memZeroed`, which is zero in every lane. -/
 theorem x86_constructors :
     execCoreCallOp MemoryState.empty (.x86SetEpi64 m256iTy)
       ([1, 2, 3, 4].map (fun n => (.int .i64 true, i64Val n)))
@@ -262,8 +263,12 @@ theorem x86_constructors :
       m512iTy = .ok (packed [8, 7, 6, 5, 4, 3, 2, 1]) ∧
     execCoreCallOp MemoryState.empty (.x86Set1Epi32 m256iTy)
       [(.int .i32 true, i32Val 0x9E3779B1)] m256iTy =
-      .ok (packed (List.replicate 4 0x9E3779B19E3779B1)) :=
-  ⟨rfl, rfl, rfl⟩
+      .ok (packed (List.replicate 4 0x9E3779B19E3779B1)) ∧
+    execCoreCallOp MemoryState.empty (.memZeroed m256iTy) [] m256iTy =
+      .ok (packed (List.replicate 4 0)) ∧
+    execCoreCallOp MemoryState.empty (.memZeroed m512iTy) [] m512iTy =
+      .ok (packed (List.replicate 8 0)) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- High halves are discarded before unsigned multiplication. The logical
 shift does not sign extend. A shift of 64 zeros every lane. -/

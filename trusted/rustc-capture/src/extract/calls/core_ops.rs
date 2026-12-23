@@ -62,6 +62,12 @@ fn immediate<'tcx>(
 ///   "static_assert_uimm_bits!(MASK, 8);" or
 ///   "static_assert_uimm_bits!(IMM8, 8);". Reject unresolved constants
 ///   and out-of-range values, including negative signed immediates.
+/// - avx.rs:2424-2426 and avx512f.rs:16684-16687: `_mm256_setzero_si256` is
+///   "const { unsafe { mem::zeroed() } }" and `_mm512_setzero_si512` is
+///   "unsafe { const { mem::zeroed() } }", with the comment
+///   "All-0 is a properly initialized __m512i". Each has the contract of
+///   `core::mem::zeroed` at its vector type, which has no heap handle and
+///   no niche. MIR validation checks that type against the destination.
 ///
 /// See `execX86V2` for the other lane operations and their citations.
 fn x86_call<'tcx>(
@@ -99,6 +105,7 @@ fn x86_call<'tcx>(
         ("avx2", "_mm256_mul_epu32") | ("avx512f", "_mm512_mul_epu32") => ir::CoreCallOp::X86MulEpu32 { ty },
         ("avx", "_mm256_set1_epi32") | ("avx512f", "_mm512_set1_epi32") => ir::CoreCallOp::X86Set1Epi32 { ty },
         ("avx", "_mm256_set_epi64x") | ("avx512f", "_mm512_set_epi64") => ir::CoreCallOp::X86SetEpi64 { ty },
+        ("avx", "_mm256_setzero_si256") | ("avx512f", "_mm512_setzero_si512") => ir::CoreCallOp::MemZeroed { ty },
         ("avx", "_mm256_loadu_si256") | ("avx512f", "_mm512_loadu_si512") => {
             ir::CoreCallOp::PtrReadUnaligned { mutability: ir::Mutability::Shared, ty }
         }

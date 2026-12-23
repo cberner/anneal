@@ -371,6 +371,11 @@ fn rejects_profile_v2_specification_of_the_other_byte_order() {
 }
 
 #[test]
+fn verifies_profile_v2_crate_for_s390x_and_rejects_default_machine() {
+    byte_order::verifies_profile_v2_crate_for_s390x_and_rejects_default_machine();
+}
+
+#[test]
 fn verifies_verbatim_zerocopy_split_at_unchecked() {
     zerocopy::verifies_verbatim_zerocopy_split_at_unchecked();
 }

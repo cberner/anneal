@@ -221,10 +221,11 @@ pub enum CaptureTarget {
     Aarch64BeUnknownLinuxGnu,
     Aarch64UnknownNoneSoftfloat,
     Armv7UnknownLinuxGnueabihf,
+    S390xUnknownLinuxGnu,
 }
 
 impl CaptureTarget {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::X86_64UnknownLinuxGnu,
         Self::Aarch64UnknownLinuxGnu,
         Self::X86_64UnknownLinuxMusl,
@@ -237,6 +238,7 @@ impl CaptureTarget {
         Self::Aarch64BeUnknownLinuxGnu,
         Self::Aarch64UnknownNoneSoftfloat,
         Self::Armv7UnknownLinuxGnueabihf,
+        Self::S390xUnknownLinuxGnu,
     ];
 
     /// The `rustc` target triple.
@@ -254,6 +256,7 @@ impl CaptureTarget {
             Self::Aarch64BeUnknownLinuxGnu => "aarch64_be-unknown-linux-gnu",
             Self::Aarch64UnknownNoneSoftfloat => "aarch64-unknown-none-softfloat",
             Self::Armv7UnknownLinuxGnueabihf => "armv7-unknown-linux-gnueabihf",
+            Self::S390xUnknownLinuxGnu => "s390x-unknown-linux-gnu",
         }
     }
 
@@ -277,6 +280,7 @@ impl CaptureTarget {
             Self::Aarch64BeUnknownLinuxGnu => "aarch64BeUnknownLinuxGnu",
             Self::Aarch64UnknownNoneSoftfloat => "aarch64UnknownNoneSoftfloat",
             Self::Armv7UnknownLinuxGnueabihf => "armv7UnknownLinuxGnueabihf",
+            Self::S390xUnknownLinuxGnu => "s390xUnknownLinuxGnu",
         }
     }
 
@@ -296,6 +300,9 @@ impl CaptureTarget {
             Self::Aarch64BeUnknownLinuxGnu => &["Trusted.MirSemantics.bigEndian"],
             Self::Aarch64UnknownNoneSoftfloat => &[],
             Self::Armv7UnknownLinuxGnueabihf => &["Trusted.MirAst.arm32Layout"],
+            Self::S390xUnknownLinuxGnu => {
+                &["Trusted.MirSemantics.bigEndian", "Trusted.MirAst.s390xLayout"]
+            }
         }
     }
 
@@ -314,6 +321,7 @@ impl CaptureTarget {
             Self::Aarch64BeUnknownLinuxGnu => "aarch64",
             Self::Aarch64UnknownNoneSoftfloat => "aarch64",
             Self::Armv7UnknownLinuxGnueabihf => "arm",
+            Self::S390xUnknownLinuxGnu => "s390x",
         }
     }
 
@@ -332,6 +340,7 @@ impl CaptureTarget {
             Self::Aarch64BeUnknownLinuxGnu => "linux",
             Self::Aarch64UnknownNoneSoftfloat => "none",
             Self::Armv7UnknownLinuxGnueabihf => "linux",
+            Self::S390xUnknownLinuxGnu => "linux",
         }
     }
 
@@ -350,6 +359,7 @@ impl CaptureTarget {
             Self::Aarch64BeUnknownLinuxGnu => "gnu",
             Self::Aarch64UnknownNoneSoftfloat => "",
             Self::Armv7UnknownLinuxGnueabihf => "gnu",
+            Self::S390xUnknownLinuxGnu => "gnu",
         }
     }
 
@@ -368,6 +378,7 @@ impl CaptureTarget {
             Self::Aarch64BeUnknownLinuxGnu => "",
             Self::Aarch64UnknownNoneSoftfloat => "softfloat",
             Self::Armv7UnknownLinuxGnueabihf => "eabihf",
+            Self::S390xUnknownLinuxGnu => "",
         }
     }
 
@@ -415,6 +426,7 @@ impl CaptureTarget {
             Self::Aarch64BeUnknownLinuxGnu => None,
             Self::Aarch64UnknownNoneSoftfloat => None,
             Self::Armv7UnknownLinuxGnueabihf => None,
+            Self::S390xUnknownLinuxGnu => None,
         }
     }
 
@@ -434,6 +446,7 @@ impl CaptureTarget {
             Self::Aarch64BeUnknownLinuxGnu => TargetLayout::LP64,
             Self::Aarch64UnknownNoneSoftfloat => TargetLayout::LP64,
             Self::Armv7UnknownLinuxGnueabihf => TargetLayout::ARM32,
+            Self::S390xUnknownLinuxGnu => TargetLayout::S390X,
         }
     }
 
@@ -451,6 +464,7 @@ impl CaptureTarget {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_be_unknown_linux_gnu.rs#L17
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_unknown_none_softfloat.rs#L42
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/armv7_unknown_linux_gnueabihf.rs#L18
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/s390x_unknown_linux_gnu.rs#L25
     pub const fn data_layout(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => {
@@ -486,6 +500,9 @@ impl CaptureTarget {
             }
             Self::Armv7UnknownLinuxGnueabihf => {
                 "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
+            }
+            Self::S390xUnknownLinuxGnu => {
+                "E-S64-m:e-i1:8:16-i8:8:16-i64:64-f128:64-v128:64-a:8:16-n32:64"
             }
         }
     }
@@ -1032,13 +1049,13 @@ impl Program {
                 )
             })
         });
-        // Profiles v1 and v3 and the concurrent machine model 64-bit pointers
-        // only (`Trusted.MirSemantics.initState`).
-        let narrow = TargetLayout::current().pointer_bits != 64;
-        if narrow && aliasing_mode != AliasingMode::NoAliasingV2 {
-            return Err("this aliasing mode supports only 64-bit targets".into());
+        // Profiles v1 and v3 and the concurrent machine model the layout of
+        // x86_64 only (`Trusted.MirSemantics.CrateTheorem`).
+        let own_layout = TargetLayout::current() != TargetLayout::LP64;
+        if own_layout && aliasing_mode != AliasingMode::NoAliasingV2 {
+            return Err("this aliasing mode supports only the data layout of x86_64".into());
         }
-        let uses_profile_v2 = narrow
+        let uses_profile_v2 = own_layout
             || !vtables.is_empty()
             || calls_unsafe_callee
             || target_feature.is_some()

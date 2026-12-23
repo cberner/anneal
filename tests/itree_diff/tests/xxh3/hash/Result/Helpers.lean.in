@@ -1,0 +1,220 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Long
+import Entry.Short
+import Generic.Selection
+import Hash.Merge
+import Hash.Secret
+import Spec.Long
+import Spec.UpTo240
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+open Anneal.XXH3 (add deriveSecret foldProduct lane littleEndian read32 read64 rounds)
+
+/-! What the helpers that read and write words in memory compute.
+
+The reference stores every word with its lowest byte first. The captured module
+declares the machine of its target, so for a big-endian one these theorems are
+about a memory that holds words with their highest byte first. Each covers every
+valid query in bounds: the data may start at any address, and the seed is any
+word. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- The index that the second argument of the query holds. -/
+noncomputable def indexOf (q : Query) : Nat :=
+  match arg q 1 with
+  | .scalar s => s.bits.toNat
+  | _ => 0
+
+/-- Word i of the array in the first argument of the query. -/
+noncomputable def wordsOf (q : Query) (i : Nat) : BitVec 64 :=
+  match arg q 0 with
+  | .array l => wordOf ((l[i]?).getD .unit)
+  | _ => 0
+
+/-- What the reference makes of eight lanes: a start value and the folded
+products of pairs of lanes, each keyed with a word of the secret. -/
+def mergeLanes (lanes : Nat → Nat) (key start : Nat) : Nat :=
+  Anneal.XXH3.avalanche (rounds 4 start fun j acc =>
+    add acc (foldProduct (Nat.xor (lanes (2 * j)) (read64 key (16 * j)))
+      (Nat.xor (lanes (2 * j + 1)) (read64 key (16 * j + 8)))))
+
+/-- The final merge of the reference is this one. -/
+theorem merge_reference (n D E s o : Nat) : Anneal.XXH3.merge n D E s o =
+    mergeLanes (lane n D E) (E >>> (8 * o)) s := by
+  have key : ∀ i, read64 (E >>> (8 * o)) i = read64 E (o + i) := fun i => by
+    rw [← n_w64, ← n_w64, w64_shift]
+  unfold Anneal.XXH3.merge mergeLanes
+  refine congrArg Anneal.XXH3.avalanche
+    (congrArg (rounds 4 s) (funext fun j => funext fun acc => ?_))
+  dsimp only
+  rw [key, key, show o + 8 * (2 * j) = o + 16 * j by omega,
+    show o + 8 * (2 * j + 1) = o + (16 * j + 8) by omega]
+
+theorem merge_nat (A : Nat → BitVec 64) (E : Nat) (s : BitVec 64) :
+    (av (mrgs A E 0 s 4)).toNat = mergeLanes (fun i => (A i).toNat) E s.toNat := by
+  unfold mrgs mergeLanes
+  rw [n_av]
+  refine congrArg _ (n_iter BitVec.toNat rfl (fun j acc => ?_) 4)
+  unfold mrg
+  rw [n_add, n_fold, n_xor, n_xor, n_w64, n_w64]; rfl
+
+theorem check_index {q : Query} (h : checkValV2 (arg q 1) (.int .isize false) = true) :
+    arg q 1 = usz (indexOf q) := by
+  unfold indexOf
+  generalize arg q 1 = v at h
+  cases v with
+  | scalar sv =>
+    obtain ⟨w, s, b⟩ := sv
+    unfold checkValV2 at h
+    change (match (if ScalarVal.wf ⟨w, s, b⟩ then some (MirTy.int w s) else none) with
+      | some t => MirTy.beq t (.int .isize false) | none => false) = true at h
+    cases hw : ScalarVal.wf ⟨w, s, b⟩ with
+    | false => rw [hw] at h; cases h
+    | true =>
+      rw [hw] at h
+      cases (MirTy.beq_iff.mp h : MirTy.int w s = .int .isize false)
+      rw [usz_def, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+  | boxPtr p l => cases l <;> cases h
+  | optionVal v => cases v <;> cases h
+  | _ => cases h
+
+theorem all_checked {f : Val → Bool} : ∀ {l : List Val}, checkValUniformV2 f l = true →
+    ∀ v ∈ l, f v = true
+  | [], _ => fun _ h => absurd h List.not_mem_nil
+  | _ :: _, h => by
+    unfold checkValUniformV2 at h; rw [Bool.and_eq_true] at h
+    intro v hv
+    rcases List.mem_cons.mp hv with rfl | hv
+    · exact h.1
+    · exact all_checked h.2 v hv
+
+theorem check_array {q : Query} (h : checkValV2 (arg q 0) (.array U64' 8) = true) :
+    arg q 0 = arr 8 (wordsOf q) := by
+  unfold wordsOf arr
+  generalize arg q 0 = v at h
+  cases v with
+  | array l =>
+    unfold checkValV2 at h; rw [Bool.and_eq_true] at h
+    have hl : l.length = 8 := Nat.eq_of_beq_eq_true h.1
+    refine congrArg Val.array (List.ext_getElem? fun i => ?_)
+    by_cases hi : i < 8
+    · have hi' : i < l.length := by omega
+      rw [vals_get hi]
+      dsimp only
+      rw [List.getElem?_eq_getElem hi']
+      exact congrArg some (check_word (all_checked h.2 l[i] (List.getElem_mem hi')))
+    · rw [List.getElem?_eq_none (by omega), List.getElem?_eq_none (by rw [vals_len]; omega)]
+  | boxPtr p l => cases l <;> cases h
+  | optionVal v => cases v <;> cases h
+  | _ => cases h
+
+theorem Ret.rtn {p f args m v} (hf : Fresh m) (h : Ret p f args m v) : Rtn p f args m v := by
+  refine fun rd rt cm => (h rd rt cm).mono fun _ ⟨b, l, m1, r, m', bb, h⟩ => ?_
+  obtain ⟨e, h1, h2, h3, h4, h5, h6, h7, rfl⟩ := h
+  exact ⟨b, l, m1, r, _, bb, e, h1, h2, h3, h4, h5, h6, h7, ⟨Frame.refl hf, rfl⟩, trivial⟩
+
+theorem plain_u32 (x : BitVec 32) : Plain (.int .i32 false) (u32 x) := by
+  rw [u32_def]; exact plain_int ..
+
+/-- A slice of bytes with a word of it to read, as the contracts describe
+them. -/
+theorem read_args {q : Query} {size : Nat} (h1 : validCallerMemory q.callerMem = true)
+    (h2 : checkArgsMatchV2 q.args [bytesTy, .int .isize false] = true)
+    (h3 : refsValidInMemList (entryMemoryWithCaller q.callerMem) [bytesTy, .int .isize false]
+      q.args = true)
+    (hi : (indexOf q + 1) * size ≤ (inputOf q).length) (hs : 0 < size) :
+    ∃ p off, q.args = [slc (some p) off (inputOf q).length, usz (indexOf q)] ∧
+      Buf (entryMemoryWithCaller q.callerMem) p off (inputOf q).length
+        (littleEndian (inputOf q)) := by
+  obtain ⟨e, hc0, hc1⟩ := two_args h2
+  rw [e] at h3
+  unfold refsValidInMemList at h3; rw [Bool.and_eq_true] at h3
+  obtain ⟨p, off, e0, hin⟩ := slice_in h1 hc0 (ref_ok h3.1)
+  have : 0 < (inputOf q).length :=
+    Nat.lt_of_lt_of_le (Nat.mul_pos (Nat.succ_pos _) hs) hi
+  obtain ⟨aid, rfl, hb⟩ := hin.buf this
+  refine ⟨aid, off, ?_, hb⟩
+  rw [e]
+  exact (congrArg (fun a => [a, _]) e0).trans (congrArg (fun a => [_, a]) (check_index hc1))
+
+/-- `get_u64(data, i)` is word i of the data, lowest byte first. -/
+theorem get_u64_reads {q : Query} (hq : ValidEntryArgsV2 (body% get_u64) q)
+    (hi : (indexOf q + 1) * 8 ≤ (inputOf q).length) :
+    ReturnsExactlyV2 (prog generic (fn% get_u64)) q
+      ⟨u64 (.ofNat 64 (read64 (littleEndian (inputOf q)) (8 * indexOf q))), q.callerMem⟩ := by
+  obtain ⟨p, off, e, hb⟩ := read_args hq.1 hq.2.1 hq.2.2.1 hi (by decide)
+  have h := (get_u64 generic (indexOf q) hb (by omega)).rtn (entry_fresh hq.1)
+  rw [← e, Nat.mul_comm] at h
+  rw [show BitVec.ofNat 64 (read64 (littleEndian (inputOf q)) (8 * indexOf q)) =
+    w64 (littleEndian (inputOf q)) (8 * indexOf q) by
+      rw [← n_w64, BitVec.ofNat_toNat, BitVec.setWidth_eq]]
+  exact h.exact rfl (by constructor <;> rfl) hq rfl (plain_u64 _)
+
+/-- `get_u32(data, i)` is half word i of the data, lowest byte first. -/
+theorem get_u32_reads {q : Query} (hq : ValidEntryArgsV2 (body% get_u32) q)
+    (hi : (indexOf q + 1) * 4 ≤ (inputOf q).length) :
+    ReturnsExactlyV2 (prog generic (fn% get_u32)) q
+      ⟨u32 (.ofNat 32 (read32 (littleEndian (inputOf q)) (4 * indexOf q))), q.callerMem⟩ := by
+  obtain ⟨p, off, e, hb⟩ := read_args hq.1 hq.2.1 hq.2.2.1 hi (by decide)
+  have h := (get_u32 generic (indexOf q) hb (by omega)).rtn (entry_fresh hq.1)
+  rw [← e, Nat.mul_comm] at h
+  rw [show BitVec.ofNat 32 (read32 (littleEndian (inputOf q)) (4 * indexOf q)) =
+    w32 (littleEndian (inputOf q)) (4 * indexOf q) by
+      rw [← n_w32, BitVec.ofNat_toNat, BitVec.setWidth_eq]]
+  exact h.exact rfl (by constructor <;> rfl) hq rfl (plain_u32 _)
+
+/-- `gen_secret_generic(seed)` is the secret that the reference derives, as its
+192 bytes, lowest first. -/
+theorem secret_derived {q : Query} (hq : ValidEntryArgsV2 (body% gen_secret_generic) q) :
+    ReturnsExactlyV2 (prog generic (fn% gen_secret_generic)) q
+      ⟨bv (deriveSecret (wordOf (arg q 0)).toNat) 192, q.callerMem⟩ := by
+  rw [← sec_eq]
+  exact secret_query (w := generic) hq rfl rfl (by constructor <;> rfl) rfl (gen_secret _)
+
+/-- `merge_accumulators(lanes, secret, start)` is the final merge of the
+reference, which reads its keys from the secret lowest byte first. -/
+theorem lanes_merged {q : Query} (hq : ValidEntryArgsV2 (body% merge_accumulators) q)
+    (hs : 64 ≤ (secretOf q).length) :
+    ReturnsExactlyV2 (prog generic (fn% merge_accumulators)) q
+      ⟨u64 (.ofNat 64 (mergeLanes (fun i => (wordsOf q i).toNat) (littleEndian (secretOf q))
+        (wordOf (arg q 2)).toNat)), q.callerMem⟩ := by
+  obtain ⟨hc, hr⟩ := valid_at (tys := [.array U64' 8, bytesTy, U64']) rfl hq
+  obtain ⟨e, hc0, hc1, hc2⟩ := three_args hc
+  rw [e] at hr
+  unfold refsValidInMemList at hr; rw [Bool.and_eq_true] at hr
+  have hr := hr.2
+  unfold refsValidInMemList at hr; rw [Bool.and_eq_true] at hr
+  obtain ⟨p, off, e1, hin⟩ := slice_in hq.1 hc1 (ref_ok hr.1)
+  obtain ⟨aid, rfl, hb⟩ := hin.buf (Nat.lt_of_lt_of_le (by decide) hs)
+  have h := merge generic (A := wordsOf q) (s := wordOf (arg q 2)) (entry_fresh hq.1) hb hs
+  rw [← check_word hc2, ← check_array hc0] at h
+  change Rtn _ _ [arg q 0, slc (some aid) off (secretOf q).length, arg q 2] _ _ at h
+  rw [show slc (some aid) off (secretOf q).length = arg q 1 from e1.symm, ← e] at h
+  rw [← merge_nat, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+  exact h.exact rfl (by constructor <;> rfl) hq rfl (plain_u64 _)
+
+/-- info: 'Xxh.get_u64_reads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms get_u64_reads
+
+/-- info: 'Xxh.get_u32_reads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms get_u32_reads
+
+/-- info: 'Xxh.secret_derived' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms secret_derived
+
+/-- info: 'Xxh.lanes_merged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms lanes_merged
+
+end Xxh

@@ -434,6 +434,7 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
         (Aarch64BeUnknownLinuxGnu, X86_64UnknownLinuxGnu),
         (Aarch64UnknownNoneSoftfloat, X86_64UnknownLinuxGnu),
         (Armv7UnknownLinuxGnueabihf, X86_64UnknownLinuxGnu),
+        (S390xUnknownLinuxGnu, X86_64UnknownLinuxGnu),
     ] {
         let check = |spec: [&str; 5]| {
             checked_target_spec(target, spec[0], spec[1], spec[2], spec[3], spec[4])
@@ -492,6 +493,53 @@ fn lean_gives_each_target_the_byte_order_of_its_data_layout() {
     }
 }
 
+/// `Trusted.MirAst.CaptureTarget.layoutProfile` gives each target the pointer
+/// width and the alignments that capture requires of the session
+/// ([`ir::CaptureTarget::layout`]).
+#[test]
+fn lean_gives_each_target_the_layout_that_capture_requires() {
+    let dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let read = |file: &str| {
+        std::fs::read_to_string(dir.join("../lean/Trusted/MirAst").join(file)).unwrap()
+    };
+    let lean = read("TargetProfile.lean") + &read("Body.lean");
+    for target in ir::CaptureTarget::ALL {
+        let layout = target.layout();
+        let name = [
+            (TargetLayout::LP64, "lp64Layout"),
+            (TargetLayout::ARM32, "arm32Layout"),
+            (TargetLayout::S390X, "s390xLayout"),
+        ]
+        .into_iter()
+        .find_map(|(known, name)| (known == layout).then_some(name))
+        .unwrap();
+        let arm = format!("  | .{} => {name}\n", target.lean_ctor());
+        assert!(lean.contains(&arm), "{arm}");
+        let definition = format!(
+            "def {name} : TargetLayoutProfile where
+  ptrWidth := .p{}
+  aligns := {{
+    i8AlignLog2 := {}
+    i16AlignLog2 := {}
+    i32AlignLog2 := {}
+    i64AlignLog2 := {}
+    i128AlignLog2 := {}
+    ptrAlignLog2 := {}
+    aggregateAlignLog2 := {} }}
+",
+            layout.pointer_bits,
+            layout.i8_align_log2,
+            layout.i16_align_log2,
+            layout.i32_align_log2,
+            layout.i64_align_log2,
+            layout.i128_align_log2,
+            layout.pointer_align_log2,
+            layout.aggregate_align_log2,
+        );
+        assert!(lean.contains(&definition), "{definition}");
+    }
+}
+
 #[test]
 fn target_cfg_gate_requires_exactly_the_platform_cfgs_of_the_specification() {
     let target = ir::CaptureTarget::X86_64UnknownLinuxGnu;
@@ -540,9 +588,11 @@ fn target_cfg_gate_requires_exactly_the_platform_cfgs_of_the_specification() {
 
 #[test]
 fn target_alignment_gate_requires_exactly_the_modeled_alignments() {
-    for (layout, expected) in
-        [(TargetLayout::LP64, [1, 2, 4, 8, 16, 8, 1]), (TargetLayout::ARM32, [1, 2, 4, 8, 8, 4, 1])]
-    {
+    for (layout, expected) in [
+        (TargetLayout::LP64, [1, 2, 4, 8, 16, 8, 1]),
+        (TargetLayout::ARM32, [1, 2, 4, 8, 8, 4, 1]),
+        (TargetLayout::S390X, [1, 2, 4, 8, 8, 8, 1]),
+    ] {
         let modeled = modeled_target_alignments(layout).map(|(_, align)| align);
         assert_eq!(modeled, expected);
         checked_target_alignments(layout, modeled).unwrap();

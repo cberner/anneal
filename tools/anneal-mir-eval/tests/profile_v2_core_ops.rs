@@ -817,6 +817,15 @@ fn slice_iterators_yield_references_in_order() {
     let make = [("slice_chunks_exact", &[1, 2][..], chunks.clone())];
     let got = items("slice_next", &bytes, &args(2), &make, &mem);
     assert_eq!(got, [slice_at(1, 0, 2), slice_at(1, 2, 2)]);
+
+    // `enumerate` counts the chunks, not their elements.
+    let counted = strukt(75, 32, 3, &[(0, bytes.clone()), (16, USIZE), (24, USIZE)]);
+    let make = [make[0].clone(), ("slice_enumerate", &[3], counted)];
+    let item = tuple(&[USIZE, bytes.clone()]);
+    let got = items("slice_next", &item, &args(2), &make, &mem);
+    let numbered = |i| pair(Val::usize_val(i), slice_at(1, 2 * i, 2));
+    assert_eq!(got, [numbered(0), numbered(1)]);
+    assert_eq!(items("slice_next", &item, &args(6), &make, &mem), []);
     let call = core_call(json!({ "kind": "slice_chunks_exact" }), &[mv(1), mv(2)], 3, 1);
     let blocks = [block(&[], call), block(&[], json!({ "kind": "ret" }))];
     let make_only = body(2, &[Ty::Unit, bytes.clone(), USIZE, chunks], &blocks);

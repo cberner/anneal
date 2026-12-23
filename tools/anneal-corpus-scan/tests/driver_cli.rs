@@ -2016,15 +2016,20 @@ pub fn nested(a: &mut [u64], b: &[u64], c: &[u64]) {
     for ((x, y), z) in a.iter_mut().zip(b).zip(c) { *x ^= *y ^ *z; }
 }
 pub fn chunks(d: &[u8]) -> usize { let mut n = 0; for c in d.chunks_exact(8) { n ^= c.len(); } n }
+pub fn chunk_pairs(d: &[u8]) -> usize { let mut n = 0; for (i, c) in d.chunks_exact(4).enumerate() { n ^= i ^ c.len(); } n }
 pub fn escaping(d: &[u8]) -> core::slice::Iter<'_, u8> { d.iter() }
+pub fn iter_twice(d: &[u8]) { for _ in d.iter().enumerate().enumerate() {} }
+pub fn chunks_exclusive(d: &mut [u8]) { for (i, c) in d.chunks_exact_mut(4).enumerate() { c[0] = i as u8; } }
 "#,
         &["-Cpanic=abort"],
     );
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in ["shared", "mutable", "numbered", "zipped", "nested", "chunks"] {
+    for n in ["shared", "mutable", "numbered", "zipped", "nested", "chunks", "chunk_pairs"] {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
-    assert!(!get("escaping").direct_blockers.is_empty());
+    for n in ["escaping", "iter_twice", "chunks_exclusive"] {
+        assert!(!get(n).direct_blockers.is_empty(), "{n}");
+    }
 }
 
 #[test]

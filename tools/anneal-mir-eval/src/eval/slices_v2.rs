@@ -589,6 +589,9 @@ fn slice_iterator_item(sty: &StructTy) -> Option<Ty> {
         [s, w, Ty::Unit] if w.is_usize() => {
             slice_ref(s).filter(|(m, _)| *m == Mutability::Shared).map(|_| s.clone())
         }
+        [s, w, n] if w.is_usize() && n.is_usize() => slice_ref(s)
+            .filter(|(m, _)| *m == Mutability::Shared)
+            .map(|_| pair(n.clone(), s.clone())),
         [s, t, u] => Some(pair(pair(elem_ref(s)?, elem_ref(t)?), elem_ref(u)?)),
         _ => None,
     }
@@ -642,16 +645,30 @@ fn exec_slice_next(
     }
     let Val::Tuple(vals) = &val else { return Err(signature_mismatch()) };
     let mut next = vals.clone();
+    let incremented = |count: &Val| {
+        let Val::Scalar(count) = count else { return Err(signature_mismatch()) };
+        (count.truncated_bits() as u64)
+            .checked_add(1)
+            .map(Val::usize_val)
+            .ok_or_else(|| FaultDetail::unsupported("enumerate count exceeds usize"))
+    };
     let item = match (sty.fields.as_slice(), vals.as_slice()) {
-        // `chunks_exact` yields a slice of `w` elements.
-        ([s_ty, w_ty, Ty::Unit], [s, Val::Scalar(w), Val::Unit]) if w_ty.is_usize() => {
+        // `chunks_exact` yields a slice of `w` elements, and its `enumerate`
+        // pairs that slice with the count.
+        ([s_ty, w_ty, last_ty], [s, Val::Scalar(w), last])
+            if w_ty.is_usize() && (*last_ty == Ty::Unit || last_ty.is_usize()) =>
+        {
             let width = w.truncated_bits() as u64;
-            match take_front(mem, s_ty, s, width)? {
-                Some((head, tail)) => {
-                    next[0] = tail;
-                    Val::SlicePtr { ptr: head, len: width }
-                }
-                None => return returned(Val::OptionVal(None)),
+            let Some((head, tail)) = take_front(mem, s_ty, s, width)? else {
+                return returned(Val::OptionVal(None));
+            };
+            next[0] = tail;
+            let chunk = Val::SlicePtr { ptr: head, len: width };
+            if last_ty.is_usize() {
+                next[2] = incremented(last)?;
+                Val::Tuple(vec![last.clone(), chunk])
+            } else {
+                chunk
             }
         }
         (field_tys, _) => {
@@ -677,11 +694,8 @@ fn exec_slice_next(
             match (heads.next(), heads.next(), heads.next()) {
                 (Some(x), None, None) => match vals.as_slice() {
                     [_] => x,
-                    [_, n @ Val::Scalar(count)] => {
-                        let count = count.truncated_bits() as u64;
-                        next[1] = Val::usize_val(count.checked_add(1).ok_or_else(|| {
-                            FaultDetail::unsupported("enumerate count exceeds usize")
-                        })?);
+                    [_, n] => {
+                        next[1] = incremented(n)?;
                         Val::Tuple(vec![n.clone(), x])
                     }
                     _ => return Err(signature_mismatch()),
@@ -733,7 +747,17 @@ fn exec_make_iterator(
             return returned(val.clone());
         }
         (CoreCallOp::SliceEnumerate, [iter]) => {
-            (fields, vals) = state(iter, 1).ok_or_else(signature_mismatch)?;
+            // The count replaces the `()` of a `chunks_exact` state.
+            let chunks = || {
+                state(iter, 3).filter(|(fields, _)| fields[2] == Ty::Unit).map(
+                    |(mut fields, mut vals)| {
+                        fields.pop();
+                        vals.pop();
+                        (fields, vals)
+                    },
+                )
+            };
+            (fields, vals) = state(iter, 1).or_else(chunks).ok_or_else(signature_mismatch)?;
             fields.push(usize_ty);
             vals.push(Val::usize_val(0));
         }

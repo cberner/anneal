@@ -3148,6 +3148,17 @@ fn only_element_references_are_iterator_option_pairs() {
     let r = shared(u.clone());
     assert!(pair(u.clone(), r.clone()));
     assert!(pair(r.clone(), r.clone()));
+    // Only an enumerated `ChunksExact` yields a slice, always a shared one
+    // after the count.
+    let slice = |elem: Ty| Ty::Slice { elem: Box::new(elem) };
+    let chunk = shared(slice(u.clone()));
+    let chunk_mut = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(slice(u.clone())) };
+    assert!(pair(u.clone(), chunk.clone()));
+    assert!(!pair(u.clone(), chunk_mut));
+    assert!(!pair(u.clone(), shared(slice(r.clone()))));
+    assert!(!pair(r.clone(), chunk.clone()));
+    assert!(!pair(chunk.clone(), r.clone()));
+    assert!(!pair(chunk, u.clone()));
     assert!(!pair(u, shared(r.clone())));
     assert!(!pair(shared(r.clone()), r.clone()));
     assert!(!pair(r.clone(), shared(r.clone())));

@@ -903,8 +903,23 @@ theorem refute_cursor_option_element_only :
     isOptionPayloadSupportedV2 (.tuple [r, rr]) = false ∧
     isOptionPayloadSupportedV2 (.tuple [rr, r]) = false ∧
     isOptionPayloadSupportedV2 (.tuple [r, .ref .mut .fmtFormatter]) = false ∧
+    isOptionPayloadSupportedV2 (.tuple [u, .ref .shared (.slice r)]) = false ∧
+    isOptionPayloadSupportedV2 (.tuple [u, .ref .mut (.slice u)]) = false ∧
+    isOptionPayloadSupportedV2 (.tuple [u, .ref .shared (.slice u)]) = true ∧
     isOptionPayloadSupportedV2 (.tuple [u, r]) = true ∧
     isOptionPayloadSupportedV2 (.tuple [r, r]) = true :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `cursor_enumerate_chunks_shared`: the state of an enumerated
+`ChunksExact` holds a shared slice, and an ordinary struct with the same
+fields is no iterator. -/
+theorem refute_enumerate_chunks_state :
+    let u := MirTy.int .isize false
+    let state (id : Nat) (mu : Mutability) :=
+      MirTy.struct_ ⟨id, 48, 3, [0, 16, 24]⟩ [.ref mu (.slice u), u, u]
+    isSliceIteratorState (state 4294967296 .mut) = false ∧
+    isSliceIteratorState (state 4294967295 .shared) = false ∧
+    isSliceIteratorState (state 4294967296 .shared) = true :=
+  ⟨rfl, rfl, rfl⟩
 
 end GuardMutation

@@ -190,6 +190,14 @@ fn simple_slice_iter<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
             && args.types().next().is_some_and(|e| is_array_eq_elem(tcx, e, 0)))
 }
 
+/// A `ChunksExact` over a supported element type, which `enumerate` may wrap.
+fn chunks_exact<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(*t.kind(), ty::Adt(adt, args)
+        if ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref()
+            == Some("core::slice::iter::ChunksExact")
+            && args.types().next().is_some_and(|e| is_array_eq_elem(tcx, e, 0)))
+}
+
 /// A `Zip` of two plain slice iterators, which a further `zip` may extend.
 fn zip_pair<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(*t.kind(), ty::Adt(adt, args)
@@ -203,8 +211,10 @@ pub(super) fn slice_iterator<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     let mut types = args.types();
     let Some(first) = types.next() else { return false };
     match ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref() {
-        Some("core::slice::iter::ChunksExact") => is_array_eq_elem(tcx, first, 0),
-        Some("core::iter::adapters::enumerate::Enumerate") => simple_slice_iter(tcx, first),
+        Some("core::slice::iter::ChunksExact") => chunks_exact(tcx, t),
+        Some("core::iter::adapters::enumerate::Enumerate") => {
+            simple_slice_iter(tcx, first) || chunks_exact(tcx, first)
+        }
         Some("core::iter::adapters::zip::Zip") => {
             (simple_slice_iter(tcx, first) || zip_pair(tcx, first))
                 && types.next().is_some_and(|t| simple_slice_iter(tcx, t))
@@ -217,7 +227,13 @@ pub(super) fn iterator_item<'tcx>(tcx: TyCtxt<'tcx>, ts: &'tcx ty::List<Ty<'tcx>
     let elem = |t: Ty<'tcx>| matches!(*t.kind(), ty::Ref(_, e, _) if is_array_eq_elem(tcx, e, 0));
     let pair =
         |t: Ty<'tcx>| matches!(*t.kind(), ty::Tuple(ts) if ts.len() == 2 && ts.iter().all(elem));
-    ts.len() == 2 && (ts[0] == tcx.types.usize || elem(ts[0]) || pair(ts[0])) && elem(ts[1])
+    let chunk = |t: Ty<'tcx>| {
+        matches!(*t.kind(), ty::Ref(_, s, Mutability::Not)
+            if matches!(*s.kind(), ty::Slice(e) if is_array_eq_elem(tcx, e, 0)))
+    };
+    ts.len() == 2
+        && ((ts[0] == tcx.types.usize || elem(ts[0]) || pair(ts[0])) && elem(ts[1])
+            || ts[0] == tcx.types.usize && chunk(ts[1]))
 }
 
 fn is_range_usize(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
@@ -937,7 +953,9 @@ fn core_non_ptr_call_supported<'tcx>(
         "core::iter::traits::iterator::Iterator::next" if slice_iterator(tcx, ta(0)?) => {
             core_impl().then_some((SL, false))
         }
-        "core::iter::traits::iterator::Iterator::enumerate" if simple_slice_iter(tcx, ta(0)?) => {
+        "core::iter::traits::iterator::Iterator::enumerate"
+            if simple_slice_iter(tcx, ta(0)?) || chunks_exact(tcx, ta(0)?) =>
+        {
             core_impl().then_some((SL, false))
         }
         "core::iter::traits::iterator::Iterator::zip"

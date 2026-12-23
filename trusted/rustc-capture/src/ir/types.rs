@@ -2255,10 +2255,16 @@ impl Ty {
                 !matches!(&**pointee, Self::Ref { .. } | Self::FmtFormatter)
             }
             // Only the non-addressable pairs yielded by enumerate and
-            // zip. Their element types cannot contain references.
+            // zip. Their element types cannot contain references. An
+            // enumerated `ChunksExact` yields whole chunks, `(usize, &[T])`.
             Self::Tuple { fields } => match fields.as_slice() {
                 [Self::Int(IntTy { width: IntWidth::Isize, signed: false }),
-                 Self::Ref { pointee, .. }] => pointee.is_array_eq_elem_supported(),
+                 Self::Ref { mutability, pointee }] => match &**pointee {
+                    Self::Slice { elem } => {
+                        *mutability == Mutability::Shared && elem.is_array_eq_elem_supported()
+                    }
+                    elem => elem.is_array_eq_elem_supported(),
+                },
                 [Self::Ref { pointee: a, .. }, Self::Ref { pointee: b, .. }] => {
                     a.is_array_eq_elem_supported() && b.is_array_eq_elem_supported()
                 }

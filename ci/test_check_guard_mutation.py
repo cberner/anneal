@@ -17,7 +17,9 @@ verify the `ci-core` check wiring in `ci/checks.toml` and
 """
 
 from dataclasses import asdict
+import fnmatch
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -895,55 +897,81 @@ class GuardMutationUnitTests(unittest.TestCase):
         self.assertEqual(report["errors"], 0)
 
     def test_checks_toml_wires_guard_mutation(self):
-        checks_cfg = tomllib.loads(
+        checks = tomllib.loads(
             (ANNEAL_ROOT / "ci/checks.toml").read_text(encoding="utf-8")
+        )["checks"]
+        driver_rel = "ci/checks/guard_mutation.py"
+        spec = importlib.util.spec_from_file_location(
+            "guard_mutation_driver", ANNEAL_ROOT / driver_rel
         )
-        checks_by_id = {c["id"]: c for c in checks_cfg["checks"]}
-        self.assertIn("anneal-guard-mutation", checks_by_id)
-        gm_chk = checks_by_id["anneal-guard-mutation"]
-        self.assertEqual(gm_chk.get("image"), "anneal-lean-lite")
-        self.assertEqual(gm_chk.get("sandbox"), "nested_bwrap")
-        self.assertNotIn("workdir", gm_chk)
-        self.assertEqual(gm_chk.get("events"), ["merge_group", "push"])
-        self.assertEqual(
-            gm_chk.get("command"),
-            ["./ci/run_anneal_check.sh", "guard-mutation"],
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+        catalogs = sorted(
+            p.name for p in (CI_DIR / "guard_mutation").glob("*.toml")
         )
-        gm_includes = {
-            pat
-            for sel in gm_chk.get("inputs", [])
-            for pat in sel.get("include", [])
+        suites = {
+            "guard-mutation-lean": (
+                ["--lean-only"],
+                [n for n in catalogs if not n.startswith("extract_")],
+                (
+                    "ci/fixtures/guard_mutation/**",
+                    "trusted/lean/**",
+                    "trusted/audit/**",
+                ),
+            ),
+            "guard-mutation-extract": (
+                ["--suite", "extract_guards"],
+                [n for n in catalogs if n.startswith("extract_")],
+                ("trusted/rustc-capture/**",),
+            ),
         }
-        for required_pat in (
-            "ci/check_guard_mutation.py",
-            "ci/guard_mutation/**",
-            "ci/fixtures/guard_mutation/**",
-            "trusted/lean/**",
-            "trusted/audit/TrustedBoundary.lean",
-        ):
-            self.assertIn(required_pat, gm_includes)
-        for ci_chk_id in ("anneal-ci-tests", "anneal-structure-lint"):
-            self.assertIn(ci_chk_id, checks_by_id)
-            ci_includes = {
-                pat
-                for sel in checks_by_id[ci_chk_id].get("inputs", [])
-                for pat in sel.get("include", [])
-            }
-            self.assertTrue(
-                "ci/**" in ci_includes
-                or "ci/guard_mutation/**" in ci_includes,
-                f"{ci_chk_id} must cover ci/guard_mutation/** inputs",
-            )
-
-        runner_src = (CI_DIR / "run_anneal_check.sh").read_text(encoding="utf-8")
-        gm_match = re.search(
-            r"(?ms)^\s*guard-mutation\)\n(.*?)\n\s*;;$", runner_src
-        )
-        self.assertIsNotNone(gm_match)
-        gm_body = gm_match.group(1)
-        self.assertIn("/usr/bin/python3 -I -B ci/check_guard_mutation.py", gm_body)
-        self.assertIn("--lean /opt/anneal-nix/lean-toolchain/bin/lean", gm_body)
-        self.assertIn("guard-mutation.json", gm_body)
+        for check_name, (mode, suite_catalogs, sources) in suites.items():
+            with self.subTest(check=check_name):
+                self.assertIn(check_name, checks)
+                gm_chk = checks[check_name]
+                self.assertIs(gm_chk.get("required"), True)
+                command = gm_chk.get("command")
+                self.assertEqual(
+                    command[:4], ["python3", "-I", "-B", f"/work/{driver_rel}"]
+                )
+                driver_args = command[4:]
+                self.assertEqual(driver_args[: len(mode)], mode)
+                self.assertNotIn("--dry-run", driver_args)
+                inputs = gm_chk.get("input_paths", [])
+                for required_pat in (
+                    "ci/check_guard_mutation.py",
+                    driver_rel,
+                    *sources,
+                ):
+                    self.assertIn(required_pat, inputs)
+                self.assertTrue(suite_catalogs)
+                for catalog in suite_catalogs:
+                    self.assertTrue(
+                        any(
+                            fnmatch.fnmatchcase(f"ci/guard_mutation/{catalog}", pat)
+                            for pat in inputs
+                        ),
+                        f"{check_name} inputs omit ci/guard_mutation/{catalog}",
+                    )
+                # The check's own arguments make the driver run the mutation
+                # runner in the same mode.
+                parsed = driver.parse_args(driver_args)
+                self.assertFalse(parsed.dry_run)
+                runner_argv = driver.build_steps(parsed)[-1][1]
+                self.assertEqual(
+                    runner_argv[:4],
+                    [
+                        "python3",
+                        "-I",
+                        "-B",
+                        str(parsed.work_dir / "ci/check_guard_mutation.py"),
+                    ],
+                )
+                self.assertEqual(runner_argv[4 : 4 + len(mode)], mode)
+                self.assertIn("--lean", runner_argv)
+        # `lint-and-tools` runs the `ci/` test suites, so it must see the
+        # catalogs and fixtures that this module reads.
+        self.assertIn("ci/**", checks["lint-and-tools"].get("input_paths", []))
 
     def test_runner_preserves_module_olean_companion_parts(self):
         # Fake `lean` emits `.olean*` and `.ir*` artifacts like Lean 4 `module`

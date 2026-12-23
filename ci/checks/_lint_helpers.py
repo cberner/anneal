@@ -93,7 +93,7 @@ def build_shell_and_workflow_steps(work: pathlib.Path, jobs: str) -> list[Step]:
     elif (work / "checks/tests").is_dir():
         steps.append(("python-checks-tests", ["python3", "-I", "-B", "-m", "unittest", "discover", "-s", "checks/tests", "-v"], work, {"ANNEAL_JOBS": jobs}))
     if (work / "ci").is_dir():
-        legacy_v1_skip = "test_build_site,test_check_fork_approval,test_check_guard_mutation,test_check_minirust_pin,test_check_pass2_canaries,test_check_phase0_tripwires,test_check_unstable_registry,test_ci_workflow,test_codex_review,test_codex_review_properties,test_lean_template_hygiene,test_perf_workflow,test_release_workflow,test_run_anneal_check,test_workflow_yaml"
+        legacy_v1_skip = "test_build_site,test_check_fork_approval,test_check_minirust_pin,test_check_pass2_canaries,test_check_unstable_registry,test_ci_workflow,test_codex_review,test_codex_review_properties,test_lean_template_hygiene,test_perf_workflow,test_release_workflow,test_run_anneal_check,test_workflow_yaml"
         steps.append(("python-ci-test-suites", ["python3", "-I", "-B", helper, "--check", "py-tests", "--work-dir", str(work), "--jobs", jobs, "--skip", legacy_v1_skip], work, {"ANNEAL_JOBS": jobs}))
     return steps
 

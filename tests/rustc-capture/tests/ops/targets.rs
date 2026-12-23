@@ -24,6 +24,7 @@ const RISCV64: &str = "riscv64gc-unknown-linux-gnu";
 const SOFTFLOAT: &str = "aarch64-unknown-none-softfloat";
 const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
 const S390X: &str = "s390x-unknown-linux-gnu";
+const POWERPC: &str = "powerpc-unknown-linux-gnu";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
 const OTHER_X86_64: &[(&str, &str, &str)] = &[
@@ -642,6 +643,37 @@ fn s390x_captures_the_alignment_of_u128() {
 
     let x86 = captured_for(X86_64, source).lean_source();
     assert!(x86.contains(" 32 4 [16, 0])") && !x86.contains("attribute [instance]"), "{x86}");
+}
+
+/// powerpc is big-endian and has the pointer width and the alignments of 32-bit
+/// Arm. The captured module declares both, and is otherwise that of armv7.
+#[test]
+fn powerpc_captures_the_layout_of_32_bit_arm() {
+    let source = r#"#![no_std]
+        pub struct Mixed { pub small: u8, pub wide: u128, pub word: usize }
+        pub fn swap(x: &Mixed) -> Mixed {
+            Mixed { small: x.small, wide: x.word as u128, word: x.wide as usize }
+        }
+        pub fn first(x: &[u64]) -> usize { x.len() ^ x[0] as usize }
+        pub fn native(x: usize) -> [u8; 4] { x.to_ne_bytes() }
+    "#;
+    let capture = captured_with_core(POWERPC, source, &[]);
+    let lean = capture.lean_source();
+    for part in [
+        "\nattribute [instance] Trusted.MirSemantics.bigEndian\n\
+         attribute [instance] Trusted.MirAst.arm32Layout\n",
+        "    pointerWidthBits := 32,\n",
+        // Size, alignment as a power of two, and field offsets of `Mixed`.
+        " 24 3 [20, 0, 16])",
+    ] {
+        assert_eq!(lean.matches(part).count(), 1, "{part}: {lean}");
+    }
+    compile_captured_lean_if_trusted_sources_present(&capture.output.join("Captured.lean"));
+
+    let on_arm = lean
+        .replace("attribute [instance] Trusted.MirSemantics.bigEndian\n", "")
+        .replace("powerpcUnknownLinuxGnu", "armv7UnknownLinuxGnueabihf");
+    assert_eq!(on_arm, captured_for(ARMV7, source).lean_source());
 }
 
 const NEON_IMPORT: &str = "#![allow(unused)]\nuse core::arch::aarch64::*;\n";

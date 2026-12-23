@@ -20,6 +20,7 @@ use anneal_mir_eval::{
     ProbeReport, Program, PtrVal, Query, ScalarVal, TargetEndian, TerminalOut, Ty, Val,
     X86Requirement, encode_val, eval_body_with_caller_mem, find_panic_body_with_policy,
     layout_of_ty, probe_body_with_policy, trace_location, validate_program_config,
+    with_target_layout,
 };
 
 fn usage() -> &'static str {
@@ -103,6 +104,8 @@ fn format_ty(ty: &Ty) -> String {
     }
 }
 
+/// Format a value with the layout in effect on the thread, which gives `isize`
+/// its width.
 fn format_val(val: &Val) -> String {
     let fp = |p: &anneal_mir_eval::PtrVal| match p.alloc_id {
         Some(aid) => format!("alloc#{aid}+{}", p.offset_bytes),
@@ -468,6 +471,31 @@ fn parse_arg_for_ty(
     }
 }
 
+/// Parse the `--arg` values of a call with the layout of the program's target,
+/// and allocate what they refer to.
+fn parse_args(
+    program: &Program,
+    raw_args: &[String],
+    param_tys: &[Ty],
+    endian: TargetEndian,
+) -> Result<(Vec<Val>, CallerMemory), String> {
+    with_target_layout(program.target.layout(), || {
+        let mut args = Vec::with_capacity(raw_args.len());
+        let mut allocations = Vec::new();
+        let mut next_alloc_id = 2u64;
+        for (idx, spec) in raw_args.iter().enumerate() {
+            args.push(parse_arg_spec(
+                spec,
+                param_tys.get(idx),
+                &mut allocations,
+                &mut next_alloc_id,
+                endian,
+            )?);
+        }
+        Ok((args, CallerMemory { allocations }))
+    })
+}
+
 fn build_config(
     program: &Program,
     endian_override: Option<TargetEndian>,
@@ -656,19 +684,7 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
             .map_err(|e| format!("invalid query JSON '{qpath}': {e}"))?;
         (query.args, query.caller_mem)
     } else {
-        let mut parsed_args = Vec::with_capacity(raw_args.len());
-        let mut allocations = Vec::new();
-        let mut next_alloc_id = 2u64;
-        for (idx, spec) in raw_args.iter().enumerate() {
-            parsed_args.push(parse_arg_spec(
-                spec,
-                param_tys.get(idx),
-                &mut allocations,
-                &mut next_alloc_id,
-                config.endian,
-            )?);
-        }
-        (parsed_args, CallerMemory { allocations })
+        parse_args(&program, &raw_args, param_tys, config.endian)?
     };
 
     let trace =
@@ -690,7 +706,8 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
             .unwrap_or_default();
         match &trace.outcome {
             Outcome::Returned(TerminalOut::Returned { ret, .. }) => {
-                println!("  RETURNED {}", format_val(ret));
+                let ret = with_target_layout(program.target.layout(), || format_val(ret));
+                println!("  RETURNED {ret}");
             }
             Outcome::Returned(TerminalOut::Unwound { .. }) => {
                 println!("  UNWOUND (panic){site_tag}");
@@ -734,8 +751,9 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
     })
 }
 
-fn print_probe_site(label: &str, cex: &Counterexample, suffix: &str) {
-    let args: Vec<String> = cex.args.iter().map(format_val).collect();
+fn print_probe_site(program: &Program, label: &str, cex: &Counterexample, suffix: &str) {
+    let args: Vec<String> =
+        with_target_layout(program.target.layout(), || cex.args.iter().map(format_val).collect());
     let n = cex.caller_mem.allocations.len();
     let mem = if n == 0 { String::new() } else { format!(" caller_allocs={n}") };
     let site = cex
@@ -745,7 +763,7 @@ fn print_probe_site(label: &str, cex: &Counterexample, suffix: &str) {
     println!("  {label} args=({}){mem}{site}{suffix}", args.join(", "));
 }
 
-fn print_probe_report_text(r: &ProbeReport) {
+fn print_probe_report_text(program: &Program, r: &ProbeReport) {
     if r.skipped_unsafe {
         println!(
             "[{}] {}: skipped_unsafe=true (pass --include-unsafe to probe preconditions manually)",
@@ -785,6 +803,7 @@ fn print_probe_report_text(r: &ProbeReport) {
             .map(|c| c.to_string())
             .unwrap_or_else(|| "model_only_unreplayed".into());
         print_probe_site(
+            program,
             &format!("COUNTEREXAMPLE [class={class}{ub_tag}]"),
             cex,
             &format!(" -> {reason}"),
@@ -804,7 +823,7 @@ fn print_probe_report_text(r: &ProbeReport) {
                 (Outcome::Fault(f), "UNSUPPORTED") => format!(" -> {}", f.reason),
                 _ => String::new(),
             };
-            print_probe_site(lbl, cex, &sfx);
+            print_probe_site(program, lbl, cex, &sfx);
         }
     }
 }
@@ -926,9 +945,14 @@ fn cmd_probe(args: &[String], default_find_panic: bool) -> Result<ExitCode, Stri
             );
         } else {
             for fp in &reports {
-                print_probe_report_text(&fp.report);
+                print_probe_report_text(&program, &fp.report);
                 if let Some(pcex) = &fp.panic_counterexample {
-                    print_probe_site("PANIC_COUNTEREXAMPLE (minimized)", &pcex.counterexample, "");
+                    print_probe_site(
+                        &program,
+                        "PANIC_COUNTEREXAMPLE (minimized)",
+                        &pcex.counterexample,
+                        "",
+                    );
                     println!("{}", pcex.reproducer_rust);
                 }
             }
@@ -962,7 +986,7 @@ fn cmd_probe(args: &[String], default_find_panic: bool) -> Result<ExitCode, Stri
         );
     } else {
         for r in &reports {
-            print_probe_report_text(r);
+            print_probe_report_text(&program, r);
         }
     }
 

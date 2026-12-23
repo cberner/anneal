@@ -1000,18 +1000,54 @@ sanity_module = "MemorySanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "mem_v2_wrap_addr_narrow"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "wrapAddrV2 wraps at 2^32 on a target with 32-bit pointers"
+anchor = "  | { ptrWidth := .p32, .. } => UInt64.ofNat (Nat.mod n (Nat.pow 2 32))"
+replacement = "  | { ptrWidth := .p32, .. } => UInt64.ofNat n"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_wrap_addr_narrow"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_no_synthetic_addrs_narrow"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "No allocation has a synthetic address on a target with 32-bit pointers"
+anchor = "  | { ptrWidth := .p32, .. } => false"
+replacement = "  | { ptrWidth := .p32, .. } => true"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_no_synthetic_addrs_narrow"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_dangling_addr_narrow"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "A pointer to an allocation that is gone has no address on a target with 32-bit pointers"
+anchor = "  | { ptrWidth := .p32, .. } => true"
+replacement = "  | { ptrWidth := .p32, .. } => false"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_dangling_addr_narrow"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "mem_v2_ptr_wrapping_sub_modular"
 target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
 target_module = "Trusted/MirSemantics/Memory"
 description = "ptrWrappingSub performs modular 64-bit subtraction instead of saturating Nat subtraction"
 anchor = """
-  let modulus := Nat.pow 2 64
+  let modulus := Nat.pow 2 tp.ptrBits
   let deltaMod := Nat.mod (countBits * elemSize) modulus
-  { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat + (modulus - deltaMod)) }"""
+  { p with offsetBytes := wrapAddrV2 (p.offsetBytes.toNat + (modulus - deltaMod)) }"""
 replacement = """
-  let modulus := Nat.pow 2 64
+  let modulus := Nat.pow 2 tp.ptrBits
   let deltaMod := Nat.mod (countBits * elemSize) modulus
-  { p with offsetBytes := UInt64.ofNat (p.offsetBytes.toNat - deltaMod) }"""
+  { p with offsetBytes := wrapAddrV2 (p.offsetBytes.toNat - deltaMod) }"""
 fixture_module = "MemoryRefutations"
 theorem_name = "refute_mem_v2_ptr_wrapping_sub_modular"
 sanity_module = "MemorySanity"

@@ -43,6 +43,8 @@ mod ebpf_assert;
 mod enums_and_traits;
 #[path = "profile_v2_e2e/mut_slices_and_rodata.rs"]
 mod mut_slices_and_rodata;
+#[path = "profile_v2_e2e/narrow_targets.rs"]
+mod narrow_targets;
 #[path = "profile_v2_e2e/neon_targets.rs"]
 mod neon_targets;
 #[path = "profile_v2_e2e/overflow.rs"]
@@ -340,6 +342,11 @@ fn verifies_profile_v2_unit_aggregate() {
 #[test]
 fn verifies_profile_v2_unit_aggregate_for_aarch64() {
     structs_and_aggregates::verifies_profile_v2_unit_aggregate_for_aarch64();
+}
+
+#[test]
+fn verifies_profile_v2_crate_for_armv7_and_rejects_64_bit_value() {
+    narrow_targets::verifies_profile_v2_crate_for_armv7_and_rejects_64_bit_value();
 }
 
 #[test]

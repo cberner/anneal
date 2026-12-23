@@ -61,7 +61,7 @@ impl DecodedInt {
 
 /// Truncate signed `value : i128` to `(w, true)` and report whether the value
 /// wrapped outside `w`'s signed range.
-const fn truncate_signed(w: IntWidth, value: i128) -> (ScalarVal, bool) {
+fn truncate_signed(w: IntWidth, value: i128) -> (ScalarVal, bool) {
     let raw = (value as u128) & w.mask();
     let sv = ScalarVal { width: w, signed: true, bits: raw };
     let decoded = sv.to_signed_i128();
@@ -70,13 +70,13 @@ const fn truncate_signed(w: IntWidth, value: i128) -> (ScalarVal, bool) {
 
 /// Truncate unsigned `value : u128` to `(w, false)` and report whether the
 /// value exceeded `w`'s unsigned range.
-const fn truncate_unsigned(w: IntWidth, value: u128) -> (ScalarVal, bool) {
+fn truncate_unsigned(w: IntWidth, value: u128) -> (ScalarVal, bool) {
     let raw = value & w.mask();
     let sv = ScalarVal { width: w, signed: false, bits: raw };
     (sv, raw != value)
 }
 
-const fn signed_min_i128(w: IntWidth) -> i128 {
+fn signed_min_i128(w: IntWidth) -> i128 {
     let bits = w.bits();
     if bits == 128 { i128::MIN } else { -(1i128 << (bits - 1)) }
 }

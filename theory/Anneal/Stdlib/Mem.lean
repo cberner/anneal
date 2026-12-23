@@ -211,7 +211,10 @@ theorem layoutOfTy_aligned :
             cases rest2 with
             | nil =>
               injection h with hEq; subst hEq
-              unfold overflowPairLayout specAlignOf
+              rw [show overflowPairLayout w =
+                  ⟨2 * specSizeOf (intLayout w), (intLayout w).alignLog2⟩ from
+                by cases w <;> rfl]
+              unfold specAlignOf
               dsimp only
               change Nat.mod (2 * specSizeOf (intLayout w))
                 (Nat.pow 2 (intLayout w).alignLog2) = 0

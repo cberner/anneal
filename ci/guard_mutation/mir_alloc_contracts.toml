@@ -160,11 +160,11 @@ description = "ensureVecCapacityOutcome allows ZST Vec growth up to 2^64 - 1 wit
 anchor = '''
   else if Nat.beq lay.size 0 then
     -- Upstream `RawVecInner::capacity(0)` is `usize::MAX`: ZST buffers never
-    -- allocate or mutate `self.cap`, overflowing only at `2^64`.
-    if !Nat.blt minCap (Nat.pow 2 64) then'''
+    -- allocate or mutate `self.cap`, overflowing only at `2^tp.ptrBits`.
+    if !Nat.blt minCap (Nat.pow 2 tp.ptrBits) then'''
 replacement = '''
   else if false then
-    if !Nat.blt minCap (Nat.pow 2 64) then'''
+    if !Nat.blt minCap (Nat.pow 2 tp.ptrBits) then'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_ensure_vec_cap_zst_unbounded"
 sanity_module = "AllocContractsSanity"
@@ -199,11 +199,11 @@ target_module = "Trusted/MirSemantics/AllocContracts"
 description = "vecGrowCap fails when the amortized doubled capacity exceeds isize::MAX bytes (isizeMaxBytes)"
 anchor = '''
     if Nat.blt (doubled * elemSize) isizeMaxBytes &&
-        Nat.blt doubled u64Bound then
+        Nat.blt doubled usizeBound then
       some doubled'''
 replacement = '''
     if true &&
-        Nat.blt doubled u64Bound then
+        Nat.blt doubled usizeBound then
       some doubled'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_grow_cap_doubled_overflow"
@@ -298,10 +298,10 @@ target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalVecReserveOutcome reports an overflowing len + additional as a panic, not a fault"
 anchor = '''
-    if !Nat.blt minCap (Nat.pow 2 64) then
+    if !Nat.blt minCap (Nat.pow 2 tp.ptrBits) then
       .panicked'''
 replacement = '''
-    if !Nat.blt minCap (Nat.pow 2 64) then
+    if !Nat.blt minCap (Nat.pow 2 tp.ptrBits) then
       .fault .unsupported'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_reserve_len_overflow_panics"
@@ -314,10 +314,10 @@ target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalVecExtendFromSliceOutcome reports an overflowing len + srcLen as a panic, not a fault"
 anchor = '''
-      if !Nat.blt newLen (Nat.pow 2 64) then
+      if !Nat.blt newLen (Nat.pow 2 tp.ptrBits) then
         .panicked'''
 replacement = '''
-      if !Nat.blt newLen (Nat.pow 2 64) then
+      if !Nat.blt newLen (Nat.pow 2 tp.ptrBits) then
         .fault .unsupported'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_extend_len_overflow_panics"

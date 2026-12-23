@@ -26,6 +26,7 @@ open Trusted.MirAst Trusted.MirSemantics
 
 -- The machine on which these guards are checked.
 attribute [instance] littleEndian
+attribute [instance] lp64Layout
 
 /-- Empty `MemoryState` alias for leaf fixtures. -/
 noncomputable def emptyMemory : MemoryState := MemoryState.empty

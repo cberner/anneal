@@ -450,8 +450,18 @@ fn prebuilt_ir_synth_and_partial_overlay_edges() {
             build_prebuilt_entry(&pb_dir, &lean_sha, &sysroot_sha, &src_of(rel), module, exts, deps)
         };
     let (e_trusted, _, _) = mk_entry("Trusted.lean", "Trusted", &["olean"], &[]);
-    let (e_types, t_parts, t_trans) =
-        mk_entry("Trusted/MirAst/Types.lean", "Trusted.MirAst.Types", &["olean", "ir"], &[]);
+    let (e_profile, p_parts, p_trans) = mk_entry(
+        "Trusted/MirAst/TargetProfile.lean",
+        "Trusted.MirAst.TargetProfile",
+        &["olean", "ir", "ir.sig"],
+        &[],
+    );
+    let (e_types, t_parts, t_trans) = mk_entry(
+        "Trusted/MirAst/Types.lean",
+        "Trusted.MirAst.Types",
+        &["olean", "ir"],
+        &[("Trusted.MirAst.TargetProfile", p_parts, p_trans)],
+    );
     let (e_places, _, _) = mk_entry(
         "Trusted/MirAst/Places.lean",
         "Trusted.MirAst.Places",
@@ -460,10 +470,11 @@ fn prebuilt_ir_synth_and_partial_overlay_edges() {
     );
 
     let entries = if role == "partial_overlay" {
-        // Only `Trusted.MirAst.Types` (`deps = []`) is valid; omit `Places`.
-        vec![e_types]
+        // Only `Trusted.MirAst.TargetProfile` (`deps = []`) and
+        // `Trusted.MirAst.Types` are valid; omit `Places`.
+        vec![e_profile, e_types]
     } else {
-        vec![e_trusted, e_types, e_places]
+        vec![e_trusted, e_profile, e_types, e_places]
     };
     let manifest = serde_json::json!({ "schema_version": 2, "entries": entries });
     fs::write(pb_dir.join("manifest.json"), serde_json::to_vec_pretty(&manifest).unwrap())
@@ -473,7 +484,7 @@ fn prebuilt_ir_synth_and_partial_overlay_edges() {
         "synth_ok" => {
             fs::write(h.base.join("forbid_trusted_synth"), "").expect("arm forbid_trusted_synth");
             let s = h.prepare().expect("synth_ok prepare");
-            assert!(s.prebuilt_overlay.starts_with("staged:3/"), "{}", s.prebuilt_overlay);
+            assert!(s.prebuilt_overlay.starts_with("staged:4/"), "{}", s.prebuilt_overlay);
             assert!(s.olean_paths[0].join("Trusted/MirAst/Types.ir.sig").is_file());
             assert!(s.olean_paths[0].join("Trusted/MirAst/Places.ir").is_file());
         }
@@ -492,7 +503,7 @@ fn prebuilt_ir_synth_and_partial_overlay_edges() {
         }
         "partial_overlay" => {
             let s = h.prepare().expect("partial_overlay prepare");
-            assert!(s.prebuilt_overlay.starts_with("staged:1/"), "{}", s.prebuilt_overlay);
+            assert!(s.prebuilt_overlay.starts_with("staged:2/"), "{}", s.prebuilt_overlay);
         }
         other => panic!("unexpected child role `{other}`"),
     }

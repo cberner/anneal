@@ -1901,12 +1901,6 @@ fn write_body_def(out: &mut String, tys: &TyDefs, name: &str, body: &ir::Body) {
     let _ = writeln!(out, "def {name} : Trusted.MirAst.Body :=\n  {record}\n");
 }
 
-/// Target pointer width pinned by capture (`capture.rs` refuses any target
-/// that is not 64-bit, matching `Trusted.MirAst.Program`). The MIR semantic
-/// profile version is not pinned: [`render_for_target`] emits
-/// `ir::Program::mir_profile_version`, computed from the captured bodies.
-const POINTER_WIDTH_BITS: u32 = 64;
-
 /// Entry body index of every captured program. `Trusted.MirAst.Program` gives
 /// `entryDefId` a default only for hand-written canaries ("`Program.entryDefId
 /// := 0` selects body `0` as the entry point"), and its producer obligations
@@ -2009,6 +2003,7 @@ pub fn render_for_target(program: &ir::Program, target: ir::CaptureTarget) -> St
     let overflow_checks = program.overflow_checks();
     let panic_strategy = program.panic().as_str();
     let has_local_panic_handler = program.has_local_panic_handler();
+    let pointer_width_bits = target.layout().pointer_bits;
     let target = target.lean_ctor();
     let vtables_field = if vtables_expr.is_empty() {
         String::new()
@@ -2025,7 +2020,7 @@ pub fn render_for_target(program: &ir::Program, target: ir::CaptureTarget) -> St
         out,
         "def program : Trusted.MirAst.Program :=\n\
          \x20 {{\n\
-         \x20   pointerWidthBits := {POINTER_WIDTH_BITS},\n\
+         \x20   pointerWidthBits := {pointer_width_bits},\n\
          \x20   mirProfileVersion := {profile_version},\n\
          \x20   scope := Trusted.MirAst.VerificationScope.{scope},\n\
          \x20   entryDefId := {ENTRY_DEF_ID},\n\
@@ -2098,6 +2093,7 @@ pub(crate) fn render_sharded_root(
     };
     let panic_strategy = panic.as_str();
     let (instance_import, instance_commands) = target_instance_lines(target);
+    let pointer_width_bits = target.layout().pointer_bits;
     let target = target.lean_ctor();
     let mut out = String::from(LICENSE_PREAMBLE);
     out.push_str("module\nprelude\npublic import Trusted.MirAst\n");
@@ -2142,7 +2138,7 @@ pub(crate) fn render_sharded_root(
         out,
         "def program : Trusted.MirAst.Program :=\n\
          \x20 {{\n\
-         \x20   pointerWidthBits := {POINTER_WIDTH_BITS},\n\
+         \x20   pointerWidthBits := {pointer_width_bits},\n\
          \x20   mirProfileVersion := {profile_version},\n\
          \x20   scope := Trusted.MirAst.VerificationScope.{scope_name},\n\
          \x20   entryDefId := {ENTRY_DEF_ID},\n\
@@ -2398,6 +2394,7 @@ mod tests {
             "aarch64PcWindowsMsvc",
             "aarch64BeUnknownLinuxGnu",
             "aarch64UnknownNoneSoftfloat",
+            "armv7UnknownLinuxGnueabihf",
         ];
         let field = |ctor| format!("    target := Trusted.MirAst.CaptureTarget.{ctor}\n  }}");
         let first = render_for_target(&program, CaptureTarget::ALL[0]);
@@ -2406,16 +2403,29 @@ mod tests {
             let other = render_for_target(&program, target);
             assert_ne!(first, other);
             let mut expected = first.replace(&field(ctors[0]), &field(ctor));
-            // A target with another machine than the default one also declares
-            // it, after the module with the default.
-            if let [instance] = target.lean_instances() {
-                let command = format!("\nattribute [instance] {instance}\n\nnamespace Captured\n");
+            // A target with another machine than the default one declares it
+            // after the module with the default. A narrow one also sets the
+            // pointer width.
+            let instances: String = target
+                .lean_instances()
+                .iter()
+                .map(|i| format!("attribute [instance] {i}\n"))
+                .collect();
+            if !instances.is_empty() {
                 expected = expected
                     .replace(
-                        "public import Trusted.MirAst\n",
-                        "public import Trusted.MirAst\npublic import Trusted.MirSemantics.Boundary\n",
+                        "pointerWidthBits := 64",
+                        &format!("pointerWidthBits := {}", target.layout().pointer_bits),
                     )
-                    .replace("\nnamespace Captured\n", &command);
+                    .replace(
+                        "public import Trusted.MirAst\n",
+                        "public import Trusted.MirAst\n\
+                         public import Trusted.MirSemantics.Boundary\n",
+                    )
+                    .replace(
+                        "\nnamespace Captured\n",
+                        &format!("\n{instances}\nnamespace Captured\n"),
+                    );
             }
             assert_eq!(expected, other);
         }

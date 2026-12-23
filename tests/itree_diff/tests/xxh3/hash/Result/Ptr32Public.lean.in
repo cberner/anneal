@@ -1,0 +1,71 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Result.GenericPublic
+import Result.Ptr32Domain
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The public hashes with 32-bit pointers, for a target on which the crate has
+no vector code.
+
+`generic_public_hashes` is about every valid slice of the captured target. The
+runner compiles it, and the theory that it uses, with the data layout of that
+target. This module checks the layout and names the inputs that a 32-bit
+address space leaves, up to the longest slices. -/
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+/-- Every statement of these proofs that names no layout is about the layout of
+the captured target. -/
+theorem layout_of_target : (inferInstance : TargetLayoutProfile) =
+    Captured.program.target.layoutProfile := rfl
+
+/-- The static checks hold for every function. One of them compares the layout
+of these proofs with that of the target. Another refuses every vector
+instruction and every detector of the target's processor. -/
+theorem every_body_admitted : Captured.program.bodies.all
+    (BodyStaticAdmittedV2 Captured.program) = true := by
+  decide +kernel
+
+/-- Both public functions return the reference hash of the string `l`, which
+starts `off` bytes into an allocation, and do not change that allocation. -/
+def HashesAt (off : Nat) (l : List UInt8) (s : BitVec 64) : Prop :=
+  ReturnsExactlyV2 (entryProgForBody Captured.program (fn% hash64_with_seed)) (queryAt off l s)
+      ⟨u64 (Anneal.XXH3.XXH3_64bits_withSeed l s), (queryAt off l s).callerMem⟩ ∧
+    ReturnsExactlyV2 (entryProgForBody Captured.program (fn% hash128_with_seed)) (queryAt off l s)
+      ⟨u128 (Anneal.XXH3.XXH3_128bits_withSeed l s), (queryAt off l s).callerMem⟩
+
+/-- The queries of `generic_public_hashes` include every string of at most
+`isize::MAX` bytes, at every even or odd offset where it ends within that many
+bytes. -/
+theorem public_hashes_at {off : Nat} {l : List UInt8} (s : BitVec 64)
+    (h : off + l.length < 2147483648) : HashesAt off l s := by
+  obtain ⟨h1, h2, hi, hs⟩ := query_at s h
+  have h1 := generic_public_hashes.1 _ h1
+  have h2 := generic_public_hashes.2 _ h2
+  rw [hi, hs] at h1 h2
+  exact ⟨h1, h2⟩
+
+/-- The longest slices: `isize::MAX` bytes, and one byte less at an odd
+offset. -/
+theorem longest_slices {l : List UInt8} (s : BitVec 64) :
+    (l.length = 2147483647 → HashesAt 0 l s) ∧ (l.length = 2147483646 → HashesAt 1 l s) :=
+  ⟨fun h => public_hashes_at s (by omega), fun h => public_hashes_at s (by omega)⟩
+
+/-- info: 'Xxh.longest_slices' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms longest_slices
+
+/-- info: 'Xxh.every_body_admitted' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms every_body_admitted
+
+end Xxh

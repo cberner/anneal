@@ -30,6 +30,7 @@ namespace Trusted.MirSemantics
 open Trusted.MirAst
 
 variable [ByteOrder]
+variable [tp : TargetLayoutProfile]
 
 /-!
 # Small-Step Execution Cluster: `CoreDispatchV2` (`Trusted.MirSemantics.Step.CoreDispatchV2`)
@@ -45,10 +46,11 @@ Models `<*const T>::offset`, `<*mut T>::offset`, `<*const T>::byte_offset`,
 and `<*mut T>::byte_offset` (`elemSize = 1`;
 `library/core/src/ptr/const_ptr.rs:349-405`, `mut_ptr.rs:352-410`,
 `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Because every
-live allocation has length strictly below `isizeMaxBytes` (`2^63`), a negative
-byte delta `>= 2^63` can never remain in bounds of an allocation (and is
-non-zero, so it is also UB without provenance); for ZSTs (`elemSize = 0`),
-`delta = 0 < isizeMaxBytes` succeeds even for `count = isize::MIN`. -/
+live allocation has length strictly below `isizeMaxBytes`, a negative byte
+delta of at least that magnitude can never remain in bounds of an allocation
+(and is non-zero, so it is also UB without provenance); for ZSTs
+(`elemSize = 0`), `delta = 0 < isizeMaxBytes` succeeds even for
+`count = isize::MIN`. -/
 noncomputable def ptrOffsetInMem (m : MemoryState) (elemSize : Nat)
     (p : PtrVal) (countSv : ScalarVal) : Except FaultKind PtrVal :=
   if !IntWidth.beq countSv.width .isize || !countSv.signed then
@@ -364,10 +366,12 @@ The `impl_try_from_*!` invocations of
 `library/core/src/convert/num.rs:393-425,474-497` (`rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, the second range under
 `#[cfg(target_pointer_width = "64")]`) cover exactly these 97 ordered pairs
-of the 12 integer types. For the other 35 distinct pairs and the 12 reflexive
-ones, `try_from` is instead the blanket impl over `Into`, whose error type is
-`Infallible` (`library/core/src/convert/mod.rs:823-837`, same commit), and
-which this op does not model:
+of the 12 integer types. Lines 427-472 list the same pairs for 16-bit and
+32-bit pointers, some with another of the four macros. For the other 35
+distinct pairs and the 12 reflexive ones, `try_from` is instead the blanket
+impl over `Into`, whose error type is `Infallible`
+(`library/core/src/convert/mod.rs:823-837`, same commit), and which this op
+does not model:
 
 > "impl<T, U> const TryFrom<U> for T
 > where

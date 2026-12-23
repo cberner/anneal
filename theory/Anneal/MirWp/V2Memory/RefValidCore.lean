@@ -277,6 +277,8 @@ theorem eq_shared_str_ref_of_isSharedStrRef {rm : Mutability}
     | str => intro _; exact ⟨rfl, rfl⟩
     | _ => exact Function.comp False.elim bool_false_ne_true
 
+variable [tp : TargetLayoutProfile]
+
 @[expose] noncomputable def sliceNonIntBody (m : MemoryState) (isMut : Bool)
     (elem : MirTy) (lay : LayoutData) (p : PtrVal) (len : UInt64) :
     Except FaultKind Unit :=
@@ -371,11 +373,11 @@ theorem eq_shared_str_ref_of_isSharedStrRef {rm : Mutability}
       match findAllocation aid m.allocations with
       | none => .error .undefined
       | some a =>
-        if !a.live || !isInBounds a p.offsetBytes.toNat 8 ||
-            !isAligned a p.offsetBytes.toNat 3 then
+        if !a.live || !isInBounds a p.offsetBytes.toNat tp.ptrBytes ||
+            !isAligned a p.offsetBytes.toNat tp.ptrAlignLog2 then
           .error .undefined
         else
-          let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 8
+          let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take tp.ptrBytes
           match decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
               sliceBytes with
           | .ok (some (.ptr innerP)) =>
@@ -468,11 +470,12 @@ private theorem refNestedRefBody_eq (m : MemoryState)
           match findAllocation aid m.allocations with
           | none => .error .undefined
           | some a =>
-            if !a.live || !isInBounds a p.offsetBytes.toNat 8 ||
-                !isAligned a p.offsetBytes.toNat 3 then
+            if !a.live || !isInBounds a p.offsetBytes.toNat tp.ptrBytes ||
+                !isAligned a p.offsetBytes.toNat tp.ptrAlignLog2 then
               .error .undefined
             else
-              let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 8
+              let sliceBytes :=
+                (a.bytes.drop p.offsetBytes.toNat).take tp.ptrBytes
               match decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
                   sliceBytes with
               | .ok (some (.ptr innerP)) =>
@@ -491,7 +494,7 @@ private theorem refNestedRefBody_eq (m : MemoryState)
     | some a =>
       dsimp only
       cases decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
-          ((a.bytes.drop p.offsetBytes.toNat).take 8) with
+          ((a.bytes.drop p.offsetBytes.toNat).take tp.ptrBytes) with
       | error k => rfl
       | ok o =>
         cases o with

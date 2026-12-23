@@ -69,7 +69,7 @@ five zones.
 | **Integration test suites** | [`tests/`](../tests) | Hosts shared test scaffolding (`tests/testkit/`), workspace integration test suites and fixtures for `anneal-audit`, `cargo-anneal`, `anneal-rustc-capture`, and `anneal-differential-tests` (`tests/audit/`, `tests/cargo-anneal/`, `tests/rustc-capture/`, `tests/differential/`, `tests/corpora/differential/`), and the multi-call observable-trace differential fuzzer (`tests/itree_diff/`). | **Outside the production TCB.** Enforced as `publish = false` crates under the monotonic lattice (`trusted/` = zone 0 < `tests/` = zone 1 < `tools/` = zone 2: `tests/` may depend on `trusted/` or shared `tests/` helpers such as `tests/testkit/`, while `trusted/` may never depend on `tests/` or `tools/`) with no `build.rs` or proc-macros. |
 | **Developer tools** | [`tools/`](../tools) | Hosts untrusted standalone developer tools such as [`tools/anneal-spec/`](../tools/anneal-spec) that lower Rust-syntax surface contracts into reviewable `Spec.lean` modules and [`tools/anneal-stage-elab/`](../tools/anneal-stage-elab) that stages canonical `captured.ndjson` into sharded Lean 4 modules. | **Outside the TCB.** Enforced as `publish = false`, `build.rs`-free crates in zone 2 (`proc-macro` targets allowed here only; neither `trusted/` nor `tests/` may depend on `tools/`). |
 | **Proof theory & correspondence** | `theory/`, `correspondence/` | Defines the normalized `StableAst`, proves lowering passes (`Abstracts`), provides WP calculi (`theory/Anneal/MirWp.lean`), separation logic, and proof tactics (`theory/`), and proves the MIR correspondence theorems and canaries (`correspondence/Anneal/MirCorrespondence*`, discharging locked `Trusted.Correspondence` claims alongside the `8` unlocked Profile v2 modules `correspondence/Anneal/MirCorrespondence/ProfileV2*.lean` + `MirCorrespondenceProof.lean`, and the `10` unlocked MiniRust witness modules `correspondence/Anneal/MiniRust/*` + `MiniRustProof.lean`). | **Outside the TCB.** Treated as potentially adversarial; audited mechanically in Anneal's CI and checked by the Lean 4 kernel (`correspondence/` is checked by the `anneal-audit` correspondence stage in CI only, hashed into correspondence provenance, and excluded from the user toolchain archive; unlocked MiniRust claim statements in `correspondence/` have theorem-name, hygiene, and `SpecAnchor` checks in `ci/check_minirust_pin.py`, and both unlocked MiniRust claims and unlocked Profile v2 claim definitions, domain predicates, reference machine, and theorem exports rely on `CODEOWNERS`-gated per-PR human review of statement bodies). |
-| **Vendored reference models** | `vendor/lean-miri/`, `vendor/minirust/` | `vendor/lean-miri/` is a verbatim pinned snapshot of `proofs-rs/lean-miri` (`0` local consumer patches; all prior `deinitMovedPlace` and memory-specification deltas were upstreamed; [`docs/trust/mir-correspondence-design.md`](trust/mir-correspondence-design.md)); `vendor/minirust/` pins `30` upstream files (`27` `spec/**/*.md` specification files, `LICENSE-APACHE`, `LICENSE-MIT`, and `README.md`) at `minirust/minirust@d821c6e3a3d3`, linked by `58` `SpecAnchor` records in `correspondence/Anneal/MiniRust/Anchors.lean` (`ci/check_minirust_pin.py`). Never shipped in the user toolchain archive. | **In the correspondence TCB (`vendor/lean-miri/`) / pinned spec anchor (`vendor/minirust/`).** `vendor/lean-miri/UPSTREAM_PIN.json` is locked by `LOCKED_UPSTREAM_PIN_SHA256` and `LOCKED_PATCHED_MIRI_FILES` (`&[]`) in `trusted/audit/`; its 183-module `Miri.Interpreter.ExecutionMachine` slice is compiled inside `bwrap`, verified by `.olean` SHA-256, and replayed from scratch through the standalone Lean 4 kernel (`toKernelEnv.replay`) onto the authenticated sysroot base, followed by replaying `Trusted.Correspondence*`, `Anneal.MirCorrespondence*`, and `Anneal.MiniRust*` (`Anneal.MiniRustProof`; `anneal-audit` permits `Classical.choice`, while local/manual `ci/check_minirust_pin.py --check-axioms` verifies `{propext, Quot.sound}` purity). |
+| **Vendored reference models** | `vendor/lean-miri/`, `vendor/minirust/` | `vendor/lean-miri/` is a verbatim pinned snapshot of `proofs-rs/lean-miri` (`0` local consumer patches; all prior `deinitMovedPlace` and memory-specification deltas were upstreamed; [`docs/trust/mir-correspondence-design.md`](trust/mir-correspondence-design.md)); `vendor/minirust/` pins `30` upstream files (`27` `spec/**/*.md` specification files, `LICENSE-APACHE`, `LICENSE-MIT`, and `README.md`) at `minirust/minirust@d821c6e3a3d3`, linked by `58` `SpecAnchor` records in `correspondence/Anneal/MiniRust/Anchors.lean` (`ci/check_minirust_pin.py`). Never shipped in the user toolchain archive. | **In the correspondence TCB (`vendor/lean-miri/`) / pinned spec anchor (`vendor/minirust/`).** `vendor/lean-miri/UPSTREAM_PIN.json` is locked by `LOCKED_UPSTREAM_PIN_SHA256` and `LOCKED_PATCHED_MIRI_FILES` (`&[]`) in `trusted/audit/`; its 183-module `Miri.Interpreter.ExecutionMachine` slice is compiled inside `bwrap`, verified by `.olean` SHA-256, and replayed from scratch through the standalone Lean 4 kernel (`Kernel.Environment.replay`) onto the authenticated sysroot base, followed by replaying `Trusted.Correspondence*`, `Anneal.MirCorrespondence*`, and `Anneal.MiniRust*` (`Anneal.MiniRustProof`; `anneal-audit` permits `Classical.choice`, while local/manual `ci/check_minirust_pin.py --check-axioms` verifies `{propext, Quot.sound}` purity). |
 
 ### How CI auditing and user-machine verification fit together
 
@@ -1336,8 +1336,9 @@ kernel-level audit:
    non-`Trusted` modules from declaring constants in the `Trusted` root
    namespace (`(privateToUserName ci.name).getRoot == `Trusted`) or `opaque`
    definitions; rejects any `unsafe`, `partial`, `axiom`, or quotient primitive
-   (`.quotInfo`) across repository declarations; and checks that the transitive
-   dependency closure reaches only the locked foundation axiom allowlist
+   (`.quotInfo`) across repository declarations, except the compiler-generated
+   helpers in item 4; and checks that the transitive dependency closure reaches
+   only the locked foundation axiom allowlist
    (`{Classical.choice, Quot.sound, propext}`).
 2. **Origin and trust-tier separation (`checkDeclarationEdges`):** Traverses
    every kernel dependency edge (`declarationEdges`) across repository
@@ -1366,12 +1367,26 @@ kernel-level audit:
    (kernel `ReducibilityHints.abbrev`) directly aliasing
    `Trusted.MirSemantics.{Crate, CrateTheorem, UnitTheorem, CrateV2,
    CrateTheoremV2, UnitTheoremV2}`.
-4. **Fresh kernel replay (`replayOntoBase`):** Constructs a clean kernel
-   environment containing only the pinned `Init.*` foundation (`base`),
+4. **Fresh kernel replay (`replayGroupsInParallel`):** Constructs a clean
+   kernel environment containing only the pinned `Init.*` foundation (`base`),
    replays every non-foundation constant (`Trusted.*` and `theory/`) through
-   the standalone Lean 4 kernel typechecker (`base.toKernelEnv.replay`) from
-   scratch, and checks any alternate foundation theorem proofs under fresh
-   names.
+   the standalone Lean 4 kernel typechecker (`Kernel.Environment.replay`) from
+   scratch, and, where modules store different proofs of one theorem, checks
+   each proof under a fresh name (`checkAlternateProofs`). Compiler-generated
+   helpers (`*._unsafe_rec` and `*.ctorIdx._impl`), the only `partial` or
+   `unsafe` repository constants that the audit admits, are not replayed, and
+   no replayed constant may refer to one.
+
+   Each module is replayed in its own task, which starts once the kernel has
+   accepted every module it refers to. The task's environment contains only
+   `base` and accepted modules, so the kernel never relies on a repository
+   constant that it has not accepted. The constants of an accepted module then
+   join one shared environment, from which later tasks start; the audit fails
+   if any of their names is already taken there. Inductive families join it
+   through a second replay, and the other constants may join it without a
+   second kernel check. Finally, the audit fails unless the shared environment
+   contains every constant selected for replay, with the kind, type, and body
+   that its module declares.
 
 ### Pass 2: MIR correspondence and `lean-miri` cone audit
 
@@ -1499,13 +1514,14 @@ or `vendor/lean-miri/` are present), `anneal-audit` executes Pass 2
    modules (including `.opaqueInfo` declarations and omitting
    compiler-generated `isPartial` `*._unsafe_rec` helpers so any reference to
    them fails replay with `unknown constant`) from scratch through the
-   standalone Lean 4 kernel (`baseEnv.toKernelEnv.replay`) on every run—cold
+   standalone Lean 4 kernel (`Kernel.Environment.replay`) on every run—cold
    build and warm cache hit alike—followed directly by replaying all Pass 2
    repository declarations (`Trusted.*`, the Pass 1 `theory/` transitive import
    closure of `correspondence/`, `Trusted.Correspondence*`,
    `Anneal.MirCorrespondence.*`, `Anneal.MirCorrespondenceProof`,
    `Anneal.MiniRust.*`, and `Anneal.MiniRustProof`) onto
-   that replayed vendor kernel environment. Before that repository replay, it
+   that replayed vendor kernel environment. Both replays run one task per
+   module, as in Pass 1. Before the repository replay, the audit
    rejects any repository constant whose name already exists in the replayed
    vendor or sysroot environment, so replay never skips a repository
    declaration as a duplicate theorem. The report counts the correspondence

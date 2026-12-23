@@ -2653,7 +2653,7 @@ rust_variant = "Structural"
 reason = "operation_family"
 note = "Trait methods that handle an owned value part by part."
 family = "StructuralOp"
-ops = ["clone"]
+ops = ["clone", "eq", "cmp"]
 
 [[excluded]]
 lean_ctor = "boxFromVec"

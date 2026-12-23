@@ -489,6 +489,9 @@ fn target_machine_admitted_v2(program: &Program, body: &Body) -> bool {
         CaptureTarget::Aarch64AppleDarwin => machine_admitted_v2(false, true, program, body),
         CaptureTarget::Aarch64PcWindowsMsvc => machine_admitted_v2(false, true, program, body),
         CaptureTarget::Aarch64BeUnknownLinuxGnu => machine_admitted_v2(false, true, program, body),
+        CaptureTarget::Aarch64UnknownNoneSoftfloat => {
+            machine_admitted_v2(false, false, program, body)
+        }
         CaptureTarget::Other => false,
     }
 }

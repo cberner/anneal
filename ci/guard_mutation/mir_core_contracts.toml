@@ -2104,13 +2104,87 @@ target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "slice-to-array operations require a sized ref-free element type"
 anchor = """
-    (n : Nat) (p : PtrVal) (len : UInt64) : Except FaultKind Nat :=
-  if !isSizedNoRefV2Ty elem then"""
+    (elemOk : MirTy → Bool := isSizedNoRefV2Ty) : Except FaultKind Nat :=
+  if !elemOk elem then"""
 replacement = """
-    (n : Nat) (p : PtrVal) (len : UInt64) : Except FaultKind Nat :=
+    (elemOk : MirTy → Bool := isSizedNoRefV2Ty) : Except FaultKind Nat :=
   if false then"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_slice_chunk_fail_closed"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_as_chunks_elem_nonempty"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "as_chunks refuses arrays that occupy no memory"
+anchor = """
+      Nat.blt 0 lay.size && isSupportedV2DataTy elem &&"""
+replacement = """
+      true && isSupportedV2DataTy elem &&"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_as_chunks_array_elem"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_as_chunks_elem_data"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "as_chunks refuses arrays that are not plain data"
+anchor = """
+      Nat.blt 0 lay.size && isSupportedV2DataTy elem &&"""
+replacement = """
+      Nat.blt 0 lay.size && true &&"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_as_chunks_array_elem"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_as_chunks_elem_freeze"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "as_chunks refuses arrays with interior mutability"
+anchor = """
+        !tyContainsUnsafeCellOrAtomic elem
+    | _, _ => false"""
+replacement = """
+        true
+    | _, _ => false"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_as_chunks_array_elem"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_as_chunks_elem_kind"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "as_chunks extends sized ref-free elements by arrays only"
+anchor = """
+    | .array _ _, some lay =>
+      Nat.blt 0 lay.size && isSupportedV2DataTy elem &&"""
+replacement = """
+    | _, some lay =>
+      Nat.blt 0 lay.size && isSupportedV2DataTy elem &&"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_as_chunks_array_elem"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_slice_chunk_elem_default"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "slice-to-array operations other than as_chunks refuse array elements"
+anchor = """
+    (elemOk : MirTy → Bool := isSizedNoRefV2Ty) : Except FaultKind Nat :="""
+replacement = """
+    (elemOk : MirTy → Bool := sliceAsChunksElemV2) : Except FaultKind Nat :="""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_slice_as_chunks_array_elem"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 

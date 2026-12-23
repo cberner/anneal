@@ -636,6 +636,24 @@ fn slice_queries_and_splits() {
     assert_eq!(chunks(2), Returned(pair(slice_at(1, 0, 2), slice_at(1, 4, 1))));
     assert_eq!(chunks(0), Unwound);
 
+    // `as_chunks` also splits a slice of arrays. `first_chunk` does not.
+    let mem = [alloc(1, SHARED, &[0; 10])];
+    let on_arrays = |kind: &str, elem: Ty, len, ret: &Ty| {
+        let args = [(reference(SHARED, slice(elem.clone())), slice_at(1, 0, len))];
+        call_in(&mem, json!({ "kind": kind, "elem": elem, "len": 2 }), &args, ret).0
+    };
+    let split = |elem: Ty, len| {
+        let chunk = reference(SHARED, slice(array(elem.clone(), 2)));
+        let ret = tuple(&[chunk, reference(SHARED, slice(elem.clone()))]);
+        on_arrays("slice_as_chunks", elem, len, &ret)
+    };
+    let two = array(U8, 2);
+    assert_eq!(split(two.clone(), 5), Returned(pair(slice_at(1, 0, 2), slice_at(1, 8, 1))));
+    assert_eq!(split(array(U8, 0), 5), Unsupported);
+    let chunk = option(reference(SHARED, array(two.clone(), 2)));
+    assert_eq!(on_arrays("slice_first_chunk", two, 5, &chunk), Unsupported);
+    let mem = [alloc(1, SHARED, &[1, 2, 3, 4, 5])];
+
     let split = |mid| {
         let op = json!({ "kind": "slice_split_at", "mutability": "shared", "elem": U8 });
         let args = [(bytes.clone(), slice_at(1, 0, 5)), (USIZE, Val::usize_val(mid))];

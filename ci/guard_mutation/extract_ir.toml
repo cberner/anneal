@@ -1015,6 +1015,81 @@ replacement = """
 unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
 
 [[guards]]
+guard_id = "extract_ir_slice_as_chunks_elem"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "as_chunks and as_chunks_mut require an admitted element type"
+anchor = """
+                            CoreCallOp::SliceAsChunksMut { elem, len },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if slice_as_chunks_elem_admitted(elem)
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}"""
+replacement = """
+                            CoreCallOp::SliceAsChunksMut { elem, len },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if true
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_as_chunks_slice_elem"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "as_chunks and as_chunks_mut require the argument to be a slice of the op element type"
+anchor = """
+                            CoreCallOp::SliceAsChunksMut { elem, len },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if slice_as_chunks_elem_admitted(elem)
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}"""
+replacement = """
+                            CoreCallOp::SliceAsChunksMut { elem, len },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if slice_as_chunks_elem_admitted(elem)
+                            && { let _ = pointee; true }
+                            && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_as_chunks_shared_arg"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "as_chunks requires a shared slice argument"
+anchor = """
+                            CoreCallOp::SliceAsChunks { elem, len },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],"""
+replacement = """
+                            CoreCallOp::SliceAsChunks { elem, len },
+                            [Ty::Ref { pointee, .. }],"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_as_chunks_elem_nonempty"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "as_chunks refuses arrays that occupy no memory"
+anchor = """
+            && elem.v2_layout().is_some_and(|(size, _)| size > 0)"""
+replacement = """
+            && elem.v2_layout().is_some()"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_slice_as_chunks_elem_freeze"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "as_chunks refuses arrays with interior mutability"
+anchor = """
+            && !elem.contains_unsafe_cell_or_atomic()
+}"""
+replacement = """
+            && true
+}"""
+unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
+
+[[guards]]
 guard_id = "extract_ir_slice_to_array_chunk_bound"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"

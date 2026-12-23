@@ -7,9 +7,11 @@
 // those terms.
 
 //! Live Miri + Lean `decide +kernel` differential probes for the
-//! slice-to-array operations `<[T]>::{first_chunk, last_chunk, as_chunks}`
-//! (`CoreCallOp::{SliceFirstChunk, SliceLastChunk, SliceAsChunks}`), the
-//! conversions `<[T; N] as TryFrom<&[T]>>::try_from` and
+//! slice-to-array operations
+//! `<[T]>::{first_chunk, last_chunk, as_chunks, as_chunks_mut}`
+//! (`CoreCallOp::{SliceFirstChunk, SliceLastChunk, SliceAsChunks,
+//! SliceAsChunksMut}`), the conversions
+//! `<[T; N] as TryFrom<&[T]>>::try_from` and
 //! `<&[T; N] as TryFrom<&[T]>>::try_from`
 //! (`CoreCallOp::{ArrayTryFromSlice, ArrayRefTryFromSlice}`, also reached
 //! through `TryInto::try_into`), and `Result::unwrap` on their result
@@ -26,6 +28,9 @@
 //!    so does `as_chunks::<0>`.
 //! 3. The xxh3 `get_u64` read, `u64::from_le_bytes` of an eight-byte
 //!    subslice converted with `try_into().unwrap()`.
+//! 4. `as_chunks` and `as_chunks_mut` on slices of arrays, as xxh3 takes the
+//!    64-byte stripes of a block in groups of four. The results read the last
+//!    chunk and the remainder, so a wrong element size changes them.
 
 #![forbid(unsafe_code)]
 
@@ -131,6 +136,47 @@ probe_defs! {
         let buf: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
         u64::from_le_bytes(buf[i * 8..(i + 1) * 8].try_into().unwrap())
     }
+
+    pub fn arrays2(n: usize) -> u32 {
+        let buf = [[1u8, 2], [3, 4], [5, 6], [7, 8], [9, 10]];
+        let (c, r) = buf.split_at(n).0.as_chunks::<2>();
+        let mut code = (c.len() as u32) << 16 | (r.len() as u32) << 8;
+        if c.len() > 0 {
+            code |= c[c.len() - 1][1][0] as u32;
+        }
+        if r.len() > 0 {
+            code += (r[0][1] as u32) << 24;
+        }
+        code
+    }
+
+    pub fn arrays2_mut(n: usize) -> u64 {
+        let mut buf = [[1u16, 2], [3, 4], [5, 6], [7, 8], [9, 10]];
+        let (c, r) = buf.split_at_mut(n).0.as_chunks_mut::<2>();
+        if c.len() > 0 {
+            c[c.len() - 1][1][0] = 0x55;
+        }
+        if r.len() > 0 {
+            r[0][1] = 0x66;
+        }
+        let odd = buf[0][1] as u64 | (buf[2][1] as u64) << 16 | (buf[4][1] as u64) << 32;
+        odd | (buf[1][0] as u64) << 40 | (buf[3][0] as u64) << 48
+    }
+
+    pub fn arrays0(n: usize) -> usize {
+        let buf = [[1u8, 2], [3, 4]];
+        buf.split_at(n).0.as_chunks::<0>().1.len()
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct Lane(pub u32, pub u8);
+
+    pub fn lanes2(n: usize) -> u32 {
+        let x = Lane(n as u32, 7);
+        let buf = [[Lane(1, 2), x], [x, Lane(3, 4)], [Lane(5, 6), x]];
+        let (c, r) = buf.as_chunks::<2>();
+        (c[0][1][1].1 as u32) << 8 | r[0][1].0
+    }
 }
 
 /// A primitive integer return type as the Lean and Miri legs name it.
@@ -149,10 +195,11 @@ const USIZE: Int = Int { rust: "usize", width: LeanIntWidth::Isize, kind: IntKin
 
 /// The core calls that [`Func::ops`] lists; the probe functions' other core
 /// calls (slice indexing, `len`, `from_le_bytes`) are not checked.
-const CHECKED_OPS: [&str; 7] = [
+const CHECKED_OPS: [&str; 8] = [
     "slice_first_chunk",
     "slice_last_chunk",
     "slice_as_chunks",
+    "slice_as_chunks_mut",
     "array_try_from_slice",
     "array_ref_try_from_slice",
     "result_unwrap",
@@ -161,30 +208,71 @@ const CHECKED_OPS: [&str; 7] = [
 
 /// One function of [`SLICE_TO_ARRAY_DEFS`], returning a `ret`, whose core
 /// calls of the [`CHECKED_OPS`] kinds are `ops`, in this order. `ops[0]`
-/// operates on `[u8; len]` chunks.
+/// operates on `[elem; len]` chunks.
 struct Func {
     name: &'static str,
     ret: Int,
     ops: &'static [&'static str],
+    elem: Elem,
     len: usize,
 }
 
-const FUNCS: [Func; 10] = [
-    Func { name: "first2", ret: U16, ops: &["slice_first_chunk"], len: 2 },
-    Func { name: "last2", ret: U16, ops: &["slice_last_chunk"], len: 2 },
-    Func { name: "chunks3", ret: U32, ops: &["slice_as_chunks"], len: 3 },
-    Func { name: "chunks0", ret: USIZE, ops: &["slice_as_chunks"], len: 0 },
-    Func { name: "try_val2", ret: U16, ops: &["array_try_from_slice"], len: 2 },
-    Func { name: "try_ref2", ret: U16, ops: &["array_ref_try_from_slice"], len: 2 },
-    Func { name: "unwrap_val4", ret: U32, ops: &["array_try_from_slice", "result_unwrap"], len: 4 },
-    Func {
-        name: "unwrap_ref2",
-        ret: U16,
-        ops: &["array_ref_try_from_slice", "result_unwrap"],
-        len: 2,
-    },
-    Func { name: "first3_unwrap", ret: U8, ops: &["slice_first_chunk", "option_unwrap"], len: 3 },
-    Func { name: "get_u64", ret: U64, ops: &["array_try_from_slice", "result_unwrap"], len: 8 },
+/// The element type of the slice that a [`Func`] splits or converts.
+#[derive(Clone, Copy)]
+enum Elem {
+    U8,
+    /// `[u8; 2]`.
+    Bytes2,
+    /// `[u16; 2]`.
+    Words2,
+    /// `[Lane; 2]`, an array of a struct.
+    Lanes2,
+}
+
+impl Elem {
+    /// Whether `ty` is the capture of this type.
+    fn matches(self, ty: &Value) -> bool {
+        let int = |width: &str| json!({ "kind": "int", "width": width, "signed": false });
+        let pair = |elem: Value| json!({ "kind": "array", "elem": elem, "len": 2 });
+        match self {
+            Self::U8 => *ty == int("i8"),
+            Self::Bytes2 => *ty == pair(int("i8")),
+            Self::Words2 => *ty == pair(int("i16")),
+            Self::Lanes2 => {
+                ty["kind"] == "array"
+                    && ty["len"] == 2
+                    && ty["elem"]["kind"] == "struct"
+                    && ty["elem"]["fields"] == json!([int("i32"), int("i8")])
+            }
+        }
+    }
+}
+
+const fn func(
+    name: &'static str,
+    ret: Int,
+    ops: &'static [&'static str],
+    elem: Elem,
+    len: usize,
+) -> Func {
+    Func { name, ret, ops, elem, len }
+}
+
+const FUNCS: [Func; 14] = [
+    func("first2", U16, &["slice_first_chunk"], Elem::U8, 2),
+    func("last2", U16, &["slice_last_chunk"], Elem::U8, 2),
+    func("chunks3", U32, &["slice_as_chunks"], Elem::U8, 3),
+    func("chunks0", USIZE, &["slice_as_chunks"], Elem::U8, 0),
+    func("try_val2", U16, &["array_try_from_slice"], Elem::U8, 2),
+    func("try_ref2", U16, &["array_ref_try_from_slice"], Elem::U8, 2),
+    func("unwrap_val4", U32, &["array_try_from_slice", "result_unwrap"], Elem::U8, 4),
+    func("unwrap_ref2", U16, &["array_ref_try_from_slice", "result_unwrap"], Elem::U8, 2),
+    func("first3_unwrap", U8, &["slice_first_chunk", "option_unwrap"], Elem::U8, 3),
+    func("get_u64", U64, &["array_try_from_slice", "result_unwrap"], Elem::U8, 8),
+    func("arrays2", U32, &["slice_as_chunks"], Elem::Bytes2, 2),
+    func("arrays2_mut", U64, &["slice_as_chunks_mut"], Elem::Words2, 2),
+    func("arrays0", USIZE, &["slice_as_chunks"], Elem::Bytes2, 0),
+    func("lanes2", U32, &["slice_as_chunks"], Elem::Lanes2, 2),
 ];
 
 /// What a probe's function does on its argument.
@@ -214,7 +302,6 @@ fn probes() -> Vec<Probe> {
     let mut push = |func: &'static str, arg: usize, outcome: Outcome| {
         probes.push(Probe { id: format!("{func}_{arg}"), func, arg, outcome });
     };
-    let usize_fn = |x: usize| host::chunks0(x) as u64;
     for n in 0..=4 {
         push("first2", n, host_outcome(host::first2, n));
         push("last2", n, host_outcome(host::last2, n));
@@ -227,7 +314,14 @@ fn probes() -> Vec<Probe> {
     for n in 2..=4 {
         push("unwrap_ref2", n, host_outcome(host::unwrap_ref2, n));
     }
-    push("chunks0", 4, host_outcome(usize_fn, 4));
+    push("chunks0", 4, host_outcome(|n| host::chunks0(n) as u64, 4));
+    // One past the five arrays panics in `split_at`.
+    for n in 0..=6 {
+        push("arrays2", n, host_outcome(host::arrays2, n));
+        push("arrays2_mut", n, host_outcome(host::arrays2_mut, n));
+    }
+    push("arrays0", 2, host_outcome(|n| host::arrays0(n) as u64, 2));
+    push("lanes2", 9, host_outcome(host::lanes2, 9));
     for i in 0..=2 {
         push("get_u64", i, host_outcome(host::get_u64, i));
     }
@@ -240,7 +334,7 @@ fn slice_to_array_differential_probes_pass_live() {
     // The probes must exercise both outcomes of every check: `None` and
     // `Err` (sentinels) as well as panics.
     let panics = probes.iter().filter(|p| matches!(p.outcome, Outcome::Panics)).count();
-    assert_eq!(panics, 11, "panicking probes");
+    assert_eq!(panics, 14, "panicking probes");
     for (id, expected) in [
         ("first2_1", Outcome::Returns(0xffff)),
         ("first2_3", Outcome::Returns(0x0a14)),
@@ -253,6 +347,14 @@ fn slice_to_array_differential_probes_pass_live() {
         ("get_u64_1", Outcome::Returns(0x100f_0e0d_0c0b_0a09)),
         ("get_u64_2", Outcome::Panics),
         ("chunks0_4", Outcome::Panics),
+        ("arrays2_1", Outcome::Returns(0x0200_0100)),
+        ("arrays2_4", Outcome::Returns(0x0002_0007)),
+        ("arrays2_5", Outcome::Returns(0x0a02_0107)),
+        ("arrays2_6", Outcome::Panics),
+        ("arrays2_mut_3", Outcome::Returns(0x0007_550a_0066_0002)),
+        ("arrays2_mut_5", Outcome::Returns(0x0055_0366_0006_0002)),
+        ("arrays0_2", Outcome::Panics),
+        ("lanes2_9", Outcome::Returns(0x0409)),
     ] {
         let probe = probes.iter().find(|p| p.id == id).expect("probe exists");
         assert_eq!(format!("{:?}", probe.outcome), format!("{expected:?}"), "host outcome of {id}");
@@ -272,13 +374,12 @@ fn slice_to_array_differential_probes_pass_live() {
     let selected: Vec<&str> = FUNCS.iter().map(|f| f.name).collect();
     let compiled = env.capture_and_compile_v2(&cap_dir, "slice_to_array_v2", &src_path, &selected);
 
-    // Every body holds its function's slice-to-array op on `[u8; len]`
+    // Every body holds its function's slice-to-array op on `[elem; len]`
     // chunks, followed by the `unwrap` it calls, if any.
     let cap_doc: Value =
         serde_json::from_slice(&fs::read(&compiled.capture_json).expect("read capture.json"))
             .expect("parse capture.json");
     let bodies = cap_doc["program"]["bodies"].as_array().expect("bodies array");
-    let u8_json = json!({ "kind": "int", "width": "i8", "signed": false });
     for func in &FUNCS {
         let body = bodies
             .iter()
@@ -294,12 +395,8 @@ fn slice_to_array_differential_probes_pass_live() {
             .collect();
         let kinds: Vec<&str> = ops.iter().map(|op| op["kind"].as_str().unwrap_or("")).collect();
         assert_eq!(kinds, func.ops, "{}: slice-to-array core calls", func.name);
-        assert_eq!(
-            *ops[0],
-            json!({ "kind": func.ops[0], "elem": u8_json, "len": func.len }),
-            "{}: chunk type",
-            func.name
-        );
+        assert!(func.elem.matches(&ops[0]["elem"]), "{}: element type {}", func.name, ops[0]);
+        assert_eq!(ops[0]["len"], func.len, "{}: chunk length", func.name);
     }
 
     let func_of = |name: &str| {

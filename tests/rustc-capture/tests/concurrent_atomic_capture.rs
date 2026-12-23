@@ -272,3 +272,21 @@ fn refuses_futex_calls_outside_concurrent_and_unauthenticated_declarations() {
     let out = unauthenticated.run(&["--concurrent", "--select=wake"]);
     assert!(!out.status.success(), "expected unauthenticated futex path refusal");
 }
+
+/// `as_chunks` splits a slice of byte arrays, but not of atomic arrays: the
+/// model refuses array elements with interior mutability.
+#[test]
+fn refuses_as_chunks_on_atomic_arrays() {
+    let split = |elem: &str| {
+        let capture = Capture::new(&format!(
+            "pub fn selected(d: &[[{elem}; 2]]) -> usize {{ d.as_chunks::<4>().1.len() }}\n"
+        ));
+        let out = capture.run(&["--concurrent", "--select=selected"]);
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let (captured, stdout) = split("u8");
+    assert!(captured, "{stdout}");
+    let (captured, stdout) = split("core::sync::atomic::AtomicU8");
+    assert!(!captured, "{stdout}");
+    assert!(stdout.contains("invalid CoreCall SliceAsChunks"), "{stdout}");
+}

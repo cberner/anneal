@@ -1002,7 +1002,9 @@ fn format_reproducer(
     let maybe_neon = !is_unsafe
         && matches!(
             program.target,
-            CaptureTarget::Aarch64UnknownLinuxGnu | CaptureTarget::Aarch64LinuxAndroid
+            CaptureTarget::Aarch64UnknownLinuxGnu
+                | CaptureTarget::Aarch64LinuxAndroid
+                | CaptureTarget::Aarch64AppleDarwin
         );
     let site_kind = classify_abort_site(program, fault_location);
 

@@ -605,6 +605,8 @@ fn an_armv7_program_needs_its_own_layout() {
     returned(run(&|_| ()));
     // thumbv6m has the same layout and the same functions.
     returned(run(&|json| json["target"] = json!("thumbv6m-none-eabi")));
+    // So does wasm32, except that it aligns `u128` to 16 bytes.
+    returned(run(&|json| json["target"] = json!("wasm32-unknown-unknown")));
     for edit in [
         &(|json: &mut Value| json["target"] = json!("x86_64-unknown-linux-gnu"))
             as &dyn Fn(&mut Value),

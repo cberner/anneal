@@ -26,6 +26,7 @@ const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
 const S390X: &str = "s390x-unknown-linux-gnu";
 const POWERPC: &str = "powerpc-unknown-linux-gnu";
 const THUMBV6M: &str = "thumbv6m-none-eabi";
+const WASM32: &str = "wasm32-unknown-unknown";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
 const OTHER_X86_64: &[(&str, &str, &str)] = &[
@@ -429,7 +430,7 @@ fn fieldless_enums_are_captured_with_the_alignment_of_the_target() {
 /// The profiles that model 64-bit pointers only refuse the 32-bit targets.
 #[test]
 fn narrow_targets_have_no_tree_borrows_or_concurrent_capture() {
-    for target in [ARMV7, THUMBV6M] {
+    for target in [ARMV7, THUMBV6M, WASM32] {
         for flag in ["--experimental-tree-borrows", "--concurrent"] {
             let (fixture, output) = capture_for(target, "pub fn selected() {}", &[flag]);
             assert_refused(flag, &fixture, &output, &format!("{flag} does not support {target}"));
@@ -468,6 +469,48 @@ fn thumbv6m_captures_a_crate_without_std() {
     assert_eq!(status(&output)["status"], "compiler_failed", "{output:?}");
     assert!(stderr(&output).contains("can't find crate for `std`"), "{}", stderr(&output));
     fixture.assert_no_capture_artifacts();
+}
+
+/// wasm32 aligns `u128` to 16 bytes and armv7 to 8. Otherwise their layouts
+/// agree. The target has std, and capture works with and without it. The crate
+/// with std is skipped where the library of the target is not installed.
+#[test]
+fn wasm32_captures_its_own_alignment_of_u128() {
+    let source = r#"
+        #[repr(C)]
+        pub struct Pair { pub first: u64, pub second: u128 }
+        pub fn flip(x: &Pair) -> Pair {
+            Pair { first: x.second as u64, second: x.first as u128 }
+        }
+        pub fn word(bytes: &[u8], at: usize) -> u64 {
+            u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+        }
+        pub fn width() -> usize { size_of::<&[u8]>() + usize::BITS as usize }
+    "#;
+    for std in [false, true] {
+        if std && skips_without_std(&sysroot(), WASM32, "the crate with std") {
+            continue;
+        }
+        let source = if std { source.to_owned() } else { format!("#![no_std]{source}") };
+        let captured = |target, layout: &str| {
+            let capture = if std { capture_for } else { capture_with_core };
+            let fixture = succeeded(target, capture(target, &source, &["--panic", "abort"]));
+            let lean = fixture.lean_source();
+            for part in ["    pointerWidthBits := 32,\n", layout] {
+                assert_eq!(lean.matches(part).count(), 1, "{target}: {part}: {lean}");
+            }
+            (fixture, lean.replace(layout, ""))
+        };
+        // Size, alignment as a power of two, and field offsets.
+        let (wasm, lean) = captured(WASM32, " 32 4 [0, 16])");
+        let (_arm, other) = captured(ARMV7, " 24 3 [0, 8])");
+        assert_eq!(
+            lean.replace("wasm32UnknownUnknown", "armv7UnknownLinuxGnueabihf")
+                .replace("ilp32Layout", "arm32Layout"),
+            other
+        );
+        compile_captured_lean_if_trusted_sources_present(&wasm.output.join("Captured.lean"));
+    }
 }
 
 #[test]

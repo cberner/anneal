@@ -378,7 +378,10 @@ pub(super) fn admitted_fn_ptr_abi(
     abi: ExternAbi,
     c_variadic: bool,
 ) -> Option<ExternAbi> {
-    if c_variadic {
+    // Capture refuses foreign ABIs on 32-bit x86, where they return floats in
+    // x87 registers (`extract/mod.rs#check_foreign_abi`).
+    let x87 = tcx.sess.target.arch == rustc_target::spec::Arch::X86;
+    if c_variadic || (x87 && abi != ExternAbi::Rust) {
         return None;
     }
     match abi {

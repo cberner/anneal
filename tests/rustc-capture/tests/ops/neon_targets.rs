@@ -135,7 +135,7 @@ fn each_target_refuses_what_is_not_modeled_for_it() {
         }
         for (extra, reason) in [
             (&["--concurrent"][..], "--concurrent does not support aarch64"),
-            (&["--target-feature", "avx2"], "--target-feature requires an x86_64 target"),
+            (&["--target-feature", "avx2"], "--target-feature requires an x86 target"),
         ] {
             let source = "#![no_std] pub fn selected() {}";
             let (fixture, output) = capture_with_core(target, source, extra);

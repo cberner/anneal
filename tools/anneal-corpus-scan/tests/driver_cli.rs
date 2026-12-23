@@ -2090,6 +2090,61 @@ pub fn other_detector() -> bool { std::is_x86_feature_detected!("aes") }
     assert!(!get("other_detector").direct_blockers.is_empty());
 }
 
+/// 32-bit x86 has the vector code and the detectors of x86_64. `core::arch`
+/// only gives it another module name. Unlike there, capture refuses foreign
+/// ABIs.
+#[test]
+fn i686_feature_contracts() {
+    let x = Ctx::new("i686_features");
+    let source = r#"
+use core::arch::x86::*;
+#[target_feature(enable = "avx2")]
+pub unsafe fn square(p: *const __m256i, q: *mut __m256i) {
+    let a = unsafe { _mm256_loadu_si256(p) };
+    unsafe { _mm256_storeu_si256(q, _mm256_mul_epu32(a, a)) }
+}
+#[target_feature(enable = "avx2")]
+fn backend(v: u64) -> u64 { v }
+pub fn dispatch(v: u64) -> u64 {
+    if std::is_x86_feature_detected!("avx2") { unsafe { backend(v) } } else { v }
+}
+pub fn unguarded(v: u64) -> u64 { unsafe { backend(v) } }
+pub fn rust_pointer(f: fn(u64) -> u64, v: u64) -> u64 { f(v) }
+pub fn c_pointer(f: extern "C" fn(u64) -> u64, v: u64) -> u64 { f(v) }
+"#;
+    let rep = x.lib(source, &["-Cpanic=abort", "--target=i686-unknown-linux-gnu"]);
+    let blockers =
+        |n: &str| &rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap().direct_blockers;
+    for n in ["square", "backend", "dispatch", "rust_pointer"] {
+        assert!(blockers(n).is_empty(), "{n}: {:?}", blockers(n));
+    }
+    assert!(has(blockers("unguarded"), "crate_gate_codegen_attrs"));
+    assert!(has(blockers("c_pointer"), "term_call_closure_or_fnptr"));
+}
+
+/// A `u64` tag is aligned to 4 bytes on i686, and so is an enum that has it.
+/// With a raised alignment capture models an enum by its own layout, which
+/// `copy_from_slice` does not take.
+#[test]
+fn i686_enum_alignment() {
+    let x = Ctx::new("i686_enums");
+    let source = r#"
+#[derive(Clone, Copy)]
+#[repr(u64)]
+pub enum Plain { A = 1, B = 2 }
+pub fn copy_plain(x: &mut [Plain], y: &[Plain]) { x.copy_from_slice(y) }
+#[derive(Clone, Copy)]
+#[repr(u64, align(8))]
+pub enum Raised { A = 1, B = 2 }
+pub fn copy_raised(x: &mut [Raised], y: &[Raised]) { x.copy_from_slice(y) }
+"#;
+    let rep = x.lib(source, &["-Cpanic=abort", "--target=i686-unknown-linux-gnu"]);
+    let blockers =
+        |n: &str| &rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap().direct_blockers;
+    assert!(blockers("copy_plain").is_empty(), "{:?}", blockers("copy_plain"));
+    assert!(has(blockers("copy_raised"), "term_call_external_crate"));
+}
+
 /// Code built with `-Ctarget-feature` may call the functions and the
 /// intrinsics that need what the build enables.
 #[test]

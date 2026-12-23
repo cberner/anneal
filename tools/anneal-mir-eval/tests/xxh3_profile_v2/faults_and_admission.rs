@@ -51,7 +51,7 @@ fn assert_unsupported(outcome: Outcome, context: &str) {
 }
 
 #[track_caller]
-fn assert_undefined(outcome: Outcome, class: UbClass, context: &str) {
+pub fn assert_undefined(outcome: Outcome, class: UbClass, context: &str) {
     let fault = fault(outcome);
     let got = (fault.kind, fault.ub_class);
     assert_eq!(got, (FaultKind::Undefined, Some(class)), "{context}: {}", fault.reason);

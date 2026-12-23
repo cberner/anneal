@@ -1,0 +1,153 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Machine
+import Entry.Transfer
+import Simd.Transfer
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The bytes that the AVX2 and AVX-512F load and store helpers read and write:
+32 for a helper with 4 words and 64 for one with 8.
+
+A byte load accepts every valid query. The words of a load or store may start at
+any word of a mutable allocation of words, such as the accumulators, which are
+all that the crate gives to these helpers. The bytes of a store may start at any
+byte of an initialized allocation. No reference needs more than the alignment of
+its elements. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+theorem plain_vec (n k A) : Plain (Sv n k) (vec n A) := by
+  rw [vec_def]
+  constructor
+  · intro cm m; unfold hasEscapingRodataPtr ptrOrRefAllocIds; rfl
+  · intro cm; unfold refsStayInCallerMem refAllocIds; rfl
+  · intro m; exact simd_refs ..
+  · intro m; unfold valueAccessSpans; rw [simd_spans]; rfl
+  · rfl
+
+theorem lane_shape {v : Val} (h : checkSimdLaneVal (.int .i64 true) v = true) :
+    ∃ x, v = lane x := by
+  cases v with
+  | scalar sv =>
+    obtain ⟨w, s, b⟩ := sv
+    change (match (if ScalarVal.wf ⟨w, s, b⟩ then some (MirTy.int w s) else none) with
+      | some t => MirTy.beq t I64 | none => false) = true at h
+    cases hw : ScalarVal.wf ⟨w, s, b⟩ with
+    | false => rw [hw] at h; cases h
+    | true =>
+      rw [hw] at h
+      have ht : MirTy.int w s = I64 := MirTy.beq_iff.mp h
+      cases ht
+      have hb : truncateBits .i64 b = b := of_decide_eq_true hw
+      have hl : b.toNat < 2 ^ 64 := by
+        have := trunc64 b.toNat
+        rw [BitVec.ofNat_toNat, BitVec.setWidth_eq, hb] at this; rw [this]
+        exact Nat.mod_lt _ (Nat.two_pow_pos 64)
+      refine ⟨b.setWidth 64, ?_⟩
+      change Val.scalar _ = Val.scalar ⟨.i64, true, .ofNat 128 (b.setWidth 64).toNat⟩
+      rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt hl, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+  | _ => cases h
+
+theorem lanes_shape : ∀ {l : List Val},
+    checkValUniformV2 (checkSimdLaneVal (.int .i64 true)) l = true → ∃ B, l = lanes l.length B
+  | [], _ => ⟨fun _ => 0, rfl⟩
+  | v :: l, h => by
+    rw [checkValUniformV2, Bool.and_eq_true] at h
+    obtain ⟨x, rfl⟩ := lane_shape h.1
+    obtain ⟨B, hB⟩ := lanes_shape h.2
+    refine ⟨fun i => if i = 0 then x else B (i - 1), ?_⟩
+    rw [List.length_cons, lanes_succ]
+    exact congrArg (lane x :: ·) hB
+
+/-- Every value of a vector type has the form that the results use. -/
+theorem vec_shape {v : Val} {w k : Nat} (h : checkValV2 v (Sv w k) = true) : ∃ B, v = vec w B := by
+  cases v with
+  | array l =>
+    change (simdAdmitted (.int .i64 true) w k && Nat.beq l.length w && checkValUniformV2 _ l) =
+        true at h
+    rw [Bool.and_eq_true, Bool.and_eq_true] at h
+    obtain ⟨B, hB⟩ := lanes_shape h.2
+    refine ⟨B, ?_⟩
+    rw [vec_def, ← Nat.eq_of_beq_eq_true h.1.2, ← hB]
+  | boxPtr p l => cases l <;> cases h
+  | optionVal v => cases v <;> cases h
+  | _ => cases h
+
+theorem byte_loads : everyX86Machine Captured.program fun p =>
+    LoadsBytes p (fn% load_bytes_avx2) (body% load_bytes_avx2) 32 (fun D => vec 4 (wds D 0)) ∧
+    LoadsBytes p (fn% load_bytes_avx512) (body% load_bytes_avx512) 64
+      (fun D => vec 8 (wds D 0)) :=
+  every_build fun w =>
+    ⟨loads_bytes (b := w) (by decide) (fun _ => plain_vec 4 5 _) rfl rfl (by constructor <;> rfl)
+      rfl (load_bytes_avx2 w),
+    loads_bytes (b := w) (by decide) (fun _ => plain_vec 8 6 _) rfl rfl (by constructor <;> rfl)
+      rfl (load_bytes_avx512 w)⟩
+
+theorem word_loads : everyX86Machine Captured.program fun p =>
+    LoadsWords p (fn% load_u64s_avx2) (body% load_u64s_avx2) 4 (vec 4) ∧
+    LoadsWords p (fn% load_u64s_avx512) (body% load_u64s_avx512) 8 (vec 8) :=
+  every_build fun w =>
+    ⟨loads_words (b := w) (plain_vec 4 5) rfl rfl (by constructor <;> rfl) rfl (load_u64s_avx2 w),
+    loads_words (b := w) (plain_vec 8 6) rfl rfl (by constructor <;> rfl) rfl
+      (load_u64s_avx512 w)⟩
+
+theorem word_stores : everyX86Machine Captured.program fun p =>
+    StoresWords p (fn% store_u64s_avx2) (body% store_u64s_avx2) 4 (vec 4) ∧
+    StoresWords p (fn% store_u64s_avx512) (body% store_u64s_avx512) 8 (vec 8) :=
+  every_build fun w =>
+    ⟨stores_words (b := w) (vec_shape (k := 5)) rfl rfl (by constructor <;> rfl) rfl
+      (store_u64s_avx2 w),
+    stores_words (b := w) (vec_shape (k := 6)) rfl rfl (by constructor <;> rfl) rfl
+      (store_u64s_avx512 w)⟩
+
+theorem byte_stores : everyX86Machine Captured.program fun p =>
+    StoresBytes p (fn% store_bytes_avx2) (body% store_bytes_avx2) 4 (vec 4) ∧
+    StoresBytes p (fn% store_bytes_avx512) (body% store_bytes_avx512) 8 (vec 8) :=
+  every_build fun w =>
+    ⟨stores_bytes (b := w) (vec_shape (k := 5)) rfl rfl (by constructor <;> rfl) rfl
+      (store_bytes_avx2 w),
+    stores_bytes (b := w) (vec_shape (k := 6)) rfl rfl (by constructor <;> rfl) rfl
+      (store_bytes_avx512 w)⟩
+
+/-- Each domain has a query whose offset is no multiple of a vector's size, in
+an allocation that is aligned like the elements and no more. -/
+theorem moves_exist :
+    ValidEntryArgsV2 (body% load_bytes_avx512) (bytesQuery []) ∧
+    ValidEntryArgsV2 (body% load_u64s_avx512) (wordsQuery []) ∧
+    WordsAt (wordsQuery []) 1 wordAlign 12 3 8 (fun i => .ofNat 64 i) ∧
+    ValidEntryArgsV2 (body% store_u64s_avx512) (wordsQuery [.array (lanes 8 fun _ => 7)]) ∧
+    WordsAt (wordsQuery [.array (lanes 8 fun _ => 7)]) 1 wordAlign 12 3 8 (fun i => .ofNat 64 i) ∧
+    ValidEntryArgsV2 (body% store_bytes_avx512) (bytesQuery [.array (lanes 8 fun _ => 7)]) ∧
+    BytesAt (bytesQuery [.array (lanes 8 fun _ => 7)]) 2 0 17 (8 * 8)
+      (List.replicate 81 (.init 5 none)) :=
+  ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, by decide⟩,
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, by decide⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, by decide⟩⟩
+
+/-- info: 'Xxh.byte_loads' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms byte_loads
+
+/-- info: 'Xxh.word_loads' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms word_loads
+
+/-- info: 'Xxh.word_stores' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms word_stores
+
+/-- info: 'Xxh.byte_stores' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms byte_stores
+
+end Xxh

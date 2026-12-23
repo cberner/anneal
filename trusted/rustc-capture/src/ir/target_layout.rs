@@ -90,6 +90,18 @@ impl TargetLayout {
         aggregate_align_log2: 0,
     };
 
+    /// `Trusted.MirAst.i686Layout`.
+    pub const I686: Self = Self {
+        pointer_bits: 32,
+        i8_align_log2: 0,
+        i16_align_log2: 1,
+        i32_align_log2: 2,
+        i64_align_log2: 2,
+        i128_align_log2: 4,
+        pointer_align_log2: 2,
+        aggregate_align_log2: 0,
+    };
+
     /// The layout in effect on this thread, [`Self::LP64`] outside
     /// [`with_target_layout`]. `capture::driver::verified_profile_config`
     /// refuses a compiler session whose data layout is not the one in effect,

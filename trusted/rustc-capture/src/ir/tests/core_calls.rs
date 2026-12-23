@@ -3789,8 +3789,76 @@ fn slice_to_array_core_calls_validate() {
         Ty::Tuple { fields: vec![mutable(slice(arr2.clone())), mutable(slice(u8_ty.clone()))] };
     let mut_slice_u8 = mutable(slice(u8_ty.clone()));
     assert!(mk(chunks_mut_dst.clone(), vec![mut_slice_u8.clone()], chunks_mut.clone()).is_ok());
+    // `as_chunks` and `as_chunks_mut` also split a slice of nonempty
+    // plain-data arrays without interior mutability. The other operations
+    // refuse array elements.
+    let arrays = array(u8_ty.clone(), 64);
+    let nested = array(array(unit_struct(u8_ty.clone(), 1), 2), 3);
+    let atomic = Ty::Atomic { inner: Box::new(u8_ty.clone()) };
+    let cell = Ty::UnsafeCell { inner: Box::new(u8_ty.clone()) };
+    for (admitted, elem) in [
+        (true, arrays.clone()),
+        (true, nested),
+        (false, array(u8_ty.clone(), 0)),
+        (false, array(Ty::Unit, 3)),
+        (false, array(atomic, 2)),
+        (false, array(cell, 2)),
+        (false, array(option(Ty::Bool), 2)),
+        (false, array(shared(u8_ty.clone()), 2)),
+        (false, unit_struct(u8_ty.clone(), 1)),
+    ] {
+        for len in [0, 4] {
+            let split = mk(
+                chunks_dst(elem.clone(), len),
+                vec![shared(slice(elem.clone()))],
+                chunks(elem.clone(), len),
+            );
+            assert_eq!(split.is_ok(), admitted, "as_chunks::<{len}> of {elem:?}");
+            let dst = Ty::Tuple {
+                fields: vec![
+                    mutable(slice(array(elem.clone(), len))),
+                    mutable(slice(elem.clone())),
+                ],
+            };
+            let op = CoreCallOp::SliceAsChunksMut { elem: elem.clone(), len };
+            let split = mk(dst, vec![mutable(slice(elem.clone()))], op);
+            assert_eq!(split.is_ok(), admitted, "as_chunks_mut::<{len}> of {elem:?}");
+        }
+    }
+    let arrays2 = array(arrays.clone(), 2);
+    let slice_arrays = shared(slice(arrays.clone()));
     let huge = (isize::MAX as usize) / 2 + 1;
     for (label, dst, args, op) in [
+        (
+            "chunks_huge_array_chunk",
+            chunks_dst(arrays.clone(), huge),
+            vec![slice_arrays.clone()],
+            chunks(arrays.clone(), huge),
+        ),
+        (
+            "first_array_elem",
+            option(shared(arrays2.clone())),
+            vec![slice_arrays.clone()],
+            first(arrays.clone(), 2),
+        ),
+        (
+            "last_array_elem",
+            option(shared(arrays2.clone())),
+            vec![slice_arrays.clone()],
+            last(arrays.clone(), 2),
+        ),
+        (
+            "ref_try_array_elem",
+            res_ref(shared(arrays2.clone()), try_from_slice_error.clone()),
+            vec![slice_arrays.clone()],
+            ref_try(arrays.clone(), 2),
+        ),
+        (
+            "val_try_array_elem",
+            result_of((arrays2.clone(), 1), (try_from_slice_error.clone(), 1), 129, 1),
+            vec![slice_arrays.clone()],
+            val_try(arrays.clone(), 2),
+        ),
         (
             "chunks_mut_shared_dst",
             chunks_dst(u8_ty.clone(), 2),
@@ -3831,6 +3899,13 @@ fn slice_to_array_core_calls_validate() {
         ),
         ("last_len_mismatch", opt_ref2.clone(), vec![slice_u8.clone()], last(u8_ty.clone(), 3)),
         ("last_tuple_dst", chunks_dst(u8_ty.clone(), 2), vec![slice_u8.clone()], last(u8_ty.clone(), 2)),
+        ("chunks_mut_arg", chunks_dst(u8_ty.clone(), 2), vec![mut_slice_u8.clone()], chunks(u8_ty.clone(), 2)),
+        (
+            "chunks_elem_mismatch",
+            chunks_dst(u8_ty.clone(), 2),
+            vec![shared(slice(Ty::Bool))],
+            chunks(u8_ty.clone(), 2),
+        ),
         ("chunks_option_dst", opt_ref2.clone(), vec![slice_u8.clone()], chunks(u8_ty.clone(), 2)),
         ("chunks_len_mismatch", chunks_dst(u8_ty.clone(), 3), vec![slice_u8.clone()], chunks(u8_ty.clone(), 2)),
         (

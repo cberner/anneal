@@ -1230,6 +1230,9 @@ pub fn bad_int_try_from_lossless(a: u8) -> bool { u16::try_from(a).is_ok() } pub
 pub fn bad_int_try_into_lossless(a: u8) -> bool { let r: Result<u16, _> = a.try_into(); r.is_ok() } pub fn bad_result_unwrap_other(a: Result<u8, u8>) -> u8 { a.unwrap() }
 pub fn ok_slice_try_into_array(d: &[u8]) -> [u8; 2] { d.try_into().unwrap() } pub fn ok_slice_try_from_array_ref(d: &[u8]) -> &[u8; 2] { <&[u8; 2]>::try_from(d).unwrap() }
 pub fn ok_slice_chunks(d: &[u8]) -> (u8, u8, usize) { (d.first_chunk::<2>().unwrap()[0], d.last_chunk::<2>().unwrap()[1], d.as_chunks::<2>().1.len()) }
+pub fn ok_slice_chunks_arrays(d: &[[u8; 64]], m: &mut [[u8; 64]]) -> usize { d.as_chunks::<4>().1.len() + m.as_chunks_mut::<4>().1.len() }
+pub fn bad_slice_chunks_empty_array(d: &[[u8; 0]]) -> usize { d.as_chunks::<4>().1.len() } pub fn bad_slice_chunks_atomic_array(d: &[[core::sync::atomic::AtomicU8; 2]]) -> usize { d.as_chunks::<4>().1.len() }
+pub fn bad_slice_first_chunk_array(d: &[[u8; 64]]) -> bool { d.first_chunk::<4>().is_some() }
 pub fn ok_slice_checked(dst: &mut [u8], src: &[u8], n: usize) -> usize {
     dst.copy_from_slice(&src[..n]);
     let (c, r) = dst.as_chunks_mut::<8>();
@@ -1278,7 +1281,7 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_size_of_range ok_ptr_cast ok_ptr_cast_str ok_raw_slice_len ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_from_into ok_int_try_from_into ok_slice_try_into_array ok_slice_try_from_array_ref ok_slice_chunks ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_maybe_uninit_as_ptr ok_maybe_uninit_ops ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call ok_replace_uninhabited_enum ok_replace_uninhabited_res bad_unsafe_call bad_fnptr_call".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_size_of_range ok_ptr_cast ok_ptr_cast_str ok_raw_slice_len ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_from_into ok_int_try_from_into ok_slice_try_into_array ok_slice_try_from_array_ref ok_slice_chunks ok_slice_chunks_arrays ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_maybe_uninit_as_ptr ok_maybe_uninit_ops ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call ok_replace_uninhabited_enum ok_replace_uninhabited_res bad_unsafe_call bad_fnptr_call".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     assert!(get("ok_slice_checked").direct_blockers.is_empty(), "{:?}", get("ok_slice_checked"));
@@ -1443,6 +1446,10 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
         ),
         (eb, "bad_slice_first_chunk_mut bad_slice_try_into_mut"),
         (eb, "bad_slice_chunks_opt_elem bad_slice_try_into_opt_elem"),
+        (
+            eb,
+            "bad_slice_chunks_empty_array bad_slice_chunks_atomic_array bad_slice_first_chunk_array",
+        ),
         (eb, "bad_empty_opt_is_none bad_replace_uninhabited_range"),
     ] {
         assert!(ns.split_whitespace().all(|n| has(&get(n).direct_blockers, b)), "{b}");

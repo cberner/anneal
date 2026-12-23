@@ -296,6 +296,18 @@ fn is_chunk_elem<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         && !matches!(*t.kind(), ty::Adt(adt, _) if classify::is_core_opt(tcx, adt.did()))
 }
 
+/// Whether capture admits a slice of `t` as the receiver of `as_chunks` and
+/// `as_chunks_mut`: a chunk element, or an array of plain data that occupies
+/// at least one byte.
+fn is_as_chunks_elem<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    is_chunk_elem(tcx, t)
+        || matches!(t.kind(), ty::Array(..))
+            && walker::is_const_plain_data(tcx, t, &mut Vec::new(), 0)
+            && tcx
+                .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+                .is_ok_and(|l| l.size.bytes() > 0)
+}
+
 fn has_trivial_clone<'tcx>(tcx: TyCtxt<'tcx>, args: ty::GenericArgsRef<'tcx>) -> bool {
     let Some(elem) = args.first().and_then(|a| a.as_type()) else { return false };
     let Some(tc) = tcx.lang_items().get(LangItem::TrivialClone) else { return false };
@@ -962,11 +974,11 @@ fn core_non_ptr_call_supported<'tcx>(
                     if matches!(inner.kind(), ty::Int(_) | ty::Uint(_))))
             .then_some((SL, false))
         }
-        "core::slice::<impl [T]>::first_chunk"
-        | "core::slice::<impl [T]>::last_chunk"
-        | "core::slice::<impl [T]>::as_chunks"
-        | "core::slice::<impl [T]>::as_chunks_mut" => {
+        "core::slice::<impl [T]>::first_chunk" | "core::slice::<impl [T]>::last_chunk" => {
             is_chunk_elem(tcx, ta(0)?).then_some((SL, false))
+        }
+        "core::slice::<impl [T]>::as_chunks" | "core::slice::<impl [T]>::as_chunks_mut" => {
+            is_as_chunks_elem(tcx, ta(0)?).then_some((SL, false))
         }
         "core::slice::<impl [T]>::as_ptr" | "core::slice::<impl [T]>::as_mut_ptr" => {
             let elem = ta(0)?;

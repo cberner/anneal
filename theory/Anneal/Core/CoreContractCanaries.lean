@@ -3014,6 +3014,54 @@ theorem canary_asChunksMut :
       arg (canaryAsChunksTy 2) = .fault .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- `as_chunks` and `as_chunks_mut` on a slice of arrays count whole arrays:
+five two-byte arrays split into two pairs and a remainder eight bytes in. The
+split of zero arrays and the panic of a zero chunk length do not depend on the
+element type. -/
+theorem canary_asChunksArrays :
+    let m := mkCanarySliceMem [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+    let p (k : UInt64) : PtrVal := ⟨some 2, k, .isize⟩
+    let elem := MirTy.array canaryU8Ty 2
+    let arg (mu : Mutability) (n : UInt64) :=
+      [(MirTy.ref mu (.slice elem), Val.slicePtr (p 0) n)]
+    let dst (mu : Mutability) (n : Nat) := MirTy.tuple [
+      .ref mu (.slice (.array elem n)), .ref mu (.slice elem)]
+    execCoreContractOpOutcome m (.sliceAsChunks elem 2) (arg .shared 5)
+      (dst .shared 2) = .ok (.tuple [.slicePtr (p 0) 2, .slicePtr (p 8) 1]) m ∧
+    execCoreContractOpOutcome m (.sliceAsChunksMut elem 2) (arg .mut 5)
+      (dst .mut 2) = .ok (.tuple [.slicePtr (p 0) 2, .slicePtr (p 8) 1]) m ∧
+    execCoreContractOpOutcome m (.sliceAsChunks elem 2) (arg .shared 0)
+      (dst .shared 2) = .ok (.tuple [.slicePtr (p 0) 0, .slicePtr (p 0) 0]) m ∧
+    execCoreContractOpOutcome m (.sliceAsChunks elem 0) (arg .shared 5)
+      (dst .shared 0) = .panicked ∧
+    execCoreContractOpOutcome m (.sliceAsChunks elem 2) (arg .shared 6)
+      (dst .shared 2) = .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Of the slice-to-array operations, only `as_chunks` and `as_chunks_mut`
+take array elements, and only arrays that occupy memory and hold plain data
+without interior mutability. -/
+theorem canary_asChunksArrays_fail_closed :
+    let m := mkCanarySliceMem [10, 20, 30, 40]
+    let p : PtrVal := ⟨some 2, 0, .isize⟩
+    let arg (elem : MirTy) := [(MirTy.ref .shared (.slice elem), Val.slicePtr p 1)]
+    let split (elem : MirTy) :=
+      execCoreContractOpOutcome m (.sliceAsChunks elem 2) (arg elem)
+        (.tuple [.ref .shared (.slice (.array elem 2)), .ref .shared (.slice elem)])
+    let bytes := MirTy.array canaryU8Ty 2
+    split (.array canaryU8Ty 0) = .fault .unsupported ∧
+    split (.array .unit 3) = .fault .unsupported ∧
+    split (.array (.atomic canaryU8Ty) 2) = .fault .unsupported ∧
+    split (.array (.option .bool) 2) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceFirstChunk bytes 1) (arg bytes)
+      (.option (.ref .shared (.array bytes 1))) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceLastChunk bytes 1) (arg bytes)
+      (.option (.ref .shared (.array bytes 1))) = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.arrayRefTryFromSlice bytes 1) (arg bytes)
+      (canarySliceResultTy 16 3 8 (.ref .shared (.array bytes 1))
+        canaryTryFromSliceErrorTy) = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- `split_at` on a slice of arrays counts whole arrays. -/
 theorem canary_splitAtArrays :
     let m := mkCanarySliceMem [10, 20, 30, 40]

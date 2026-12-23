@@ -153,12 +153,12 @@ pub(super) fn exec_slice_op_v2(
         }
         CoreCallOp::SliceFirstChunk { elem, len } => {
             let s = chunk_ref_signature(elem, *len, args, dst_ty)?;
-            chunk_precheck(mem, endian, elem, *len, &s)?;
+            chunk_precheck(mem, endian, elem, is_sized_no_ref_v2, *len, &s)?;
             returned(Val::OptionVal((s.len >= *len).then(|| Box::new(Val::Ptr(s.ptr)))))
         }
         CoreCallOp::SliceLastChunk { elem, len } => {
             let s = chunk_ref_signature(elem, *len, args, dst_ty)?;
-            let size = chunk_precheck(mem, endian, elem, *len, &s)?;
+            let size = chunk_precheck(mem, endian, elem, is_sized_no_ref_v2, *len, &s)?;
             let Some(start) = s.len.checked_sub(*len) else {
                 return returned(Val::OptionVal(None));
             };
@@ -318,16 +318,28 @@ fn exec_split_at(
     ]))
 }
 
+/// `sliceAsChunksElemV2`: the element types of `as_chunks` and
+/// `as_chunks_mut`, which include arrays of plain data that occupy at least
+/// one byte. `is_data_ty_v2` already refuses interior mutability.
+fn is_as_chunks_elem(elem: &Ty) -> bool {
+    is_sized_no_ref_v2(elem)
+        || matches!(elem, Ty::Array { .. })
+            && is_data_ty_v2(elem)
+            && layout_of_ty(elem, true).is_some_and(|lay| lay.size > 0)
+}
+
 /// `sliceChunkPrecheckV2`: the size of one element, once the slice and the
-/// chunk type are known to be valid.
+/// chunk type are known to be valid. `elem_ok` holds the element types that
+/// the operation admits.
 fn chunk_precheck(
     mem: &MemoryState,
     endian: TargetEndian,
     elem: &Ty,
+    elem_ok: fn(&Ty) -> bool,
     chunk_len: u64,
     s: &SliceArg<'_>,
 ) -> Result<u64, FaultDetail> {
-    if !is_sized_no_ref_v2(elem) {
+    if !elem_ok(elem) {
         return Err(signature_mismatch());
     }
     let size = elem_size(elem)?;
@@ -376,7 +388,7 @@ fn exec_as_chunks(
     if !elem.structural_eq(s.elem) || !dst_ok {
         return Err(signature_mismatch());
     }
-    let size = chunk_precheck(mem, endian, elem, chunk_len, s)?;
+    let size = chunk_precheck(mem, endian, elem, is_as_chunks_elem, chunk_len, s)?;
     if chunk_len == 0 {
         return Ok(CoreCallValue::Panicked("as_chunks chunk length is zero"));
     }
@@ -410,7 +422,7 @@ fn exec_array_try_from_slice(
     if !elem.structural_eq(s.elem) || !dst_ok || !is_data_ty_v2(&array_ty) {
         return Err(signature_mismatch());
     }
-    chunk_precheck(mem, endian, elem, len, &s)?;
+    chunk_precheck(mem, endian, elem, is_sized_no_ref_v2, len, &s)?;
     if s.len != len {
         let err = Val::Tuple(vec![Val::Tuple(vec![Val::Unit])]);
         return returned(Val::AdtVal { variant: 1, payload: Box::new(err) });

@@ -1581,6 +1581,32 @@ theorem refute_core_slice_chunk_fail_closed :
       .fault .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Guards `core_slice_as_chunks_elem_nonempty`,
+`core_slice_as_chunks_elem_data`, `core_slice_as_chunks_elem_freeze`,
+`core_slice_as_chunks_elem_kind`, and `core_slice_chunk_elem_default`:
+`as_chunks` splits a slice of two-byte arrays and refuses arrays of no bytes,
+arrays that are not plain data, arrays with interior mutability, and structs.
+`first_chunk` refuses the two-byte arrays that `as_chunks` splits. -/
+theorem refute_core_slice_as_chunks_array_elem :
+    let u8 : MirTy := .int .i8 false
+    let m := sliceInitMem
+    let p (k : UInt64) : PtrVal := ⟨some 2, k, .isize⟩
+    let arg (elem : MirTy) (len : UInt64) : List (MirTy × Val) :=
+      [(.ref .shared (.slice elem), .slicePtr (p 0) len)]
+    let split (elem : MirTy) (len : UInt64) :=
+      execCoreContractOpOutcome m (.sliceAsChunks elem 1) (arg elem len)
+        (.tuple [.ref .shared (.slice (.array elem 1)),
+          .ref .shared (.slice elem)])
+    let u8x2 : MirTy := .array u8 2
+    split u8x2 2 = .ok (.tuple [.slicePtr (p 0) 2, .slicePtr (p 4) 0]) m ∧
+    split (.array u8 0) 2 = .fault .unsupported ∧
+    split (.array (.option .bool) 2) 1 = .fault .unsupported ∧
+    split (.array (.atomic u8) 2) 2 = .fault .unsupported ∧
+    split (.struct_ ⟨5, 1, 0, [0]⟩ [u8]) 4 = .fault .unsupported ∧
+    execCoreContractOpOutcome m (.sliceFirstChunk u8x2 1) (arg u8x2 2)
+      (.option (.ref .shared (.array u8x2 1))) = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guards `core_array_ref_try_from_slice_err_ty`,
 `core_array_ref_try_from_slice_len_check`, `core_try_from_slice_error_shape`,
 `core_array_try_from_slice_data`, and `core_array_try_from_slice_len_check`:

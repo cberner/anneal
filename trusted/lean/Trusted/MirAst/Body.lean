@@ -521,7 +521,27 @@ has the pointer width, the data layout string and the atomic width of
 ABI requires:
 
 > "// the neon (ASIMD) and FP must exist on all android aarch64 targets.
-> features: \"+v8a,+neon\".into()," -/
+> features: \"+v8a,+neon\".into(),"
+
+**`aarch64-apple-darwin`.** What is said above about `aarch64` holds for this
+target too, except that `core::ffi::c_char` is signed. Its specification
+(`compiler/rustc_target/src/spec/targets/aarch64_apple_darwin.rs`, same commit)
+says "pointer_width: 64," and "max_atomic_width: Some(128)," and gives this data
+layout:
+
+> "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
+
+The parser ignores `m:o` as it does `m:e`. The string has no `i8` or `i16`
+entry, so their alignments are those of `TargetDataLayout::default`, which are
+the natural ones too:
+
+> "i8_align: align(8),
+> i16_align: align(16),"
+
+Every type therefore has the same layout. The specification sets no `rustc_abi`,
+so the hard-float ABI applies and requires NEON. The processor that it assumes,
+"cpu: \"apple-m1\".into(),", has more features. Capture refuses a function that
+asks for one of them, as on the other `aarch64` targets. -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu
@@ -530,6 +550,7 @@ inductive CaptureTarget where
   | riscv64gcUnknownLinuxGnu
   | x86_64AppleDarwin
   | aarch64LinuxAndroid
+  | aarch64AppleDarwin
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

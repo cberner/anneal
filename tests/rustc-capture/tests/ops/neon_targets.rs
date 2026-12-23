@@ -21,8 +21,10 @@ use super::{
 
 /// Each triple with its `Trusted.MirAst.CaptureTarget` constructor and the
 /// value of `cfg(target_os)`.
-const TARGETS: [(&str, &str, &str); 1] =
-    [("aarch64-linux-android", "aarch64LinuxAndroid", "android")];
+const TARGETS: [(&str, &str, &str); 2] = [
+    ("aarch64-linux-android", "aarch64LinuxAndroid", "android"),
+    ("aarch64-apple-darwin", "aarch64AppleDarwin", "macos"),
+];
 
 /// The load and store helpers of `xxh3`, an intrinsic on registers, and both
 /// forms of the test for NEON. The compiler evaluates the assertions about

@@ -10,6 +10,7 @@ mod collisions;
 mod consts;
 mod exclusion;
 mod exclusion_body;
+mod statics;
 mod stubs;
 
 use rustc_hir as hir;
@@ -21,7 +22,7 @@ use rustc_hir::{
 use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::{def_id::LocalDefId, sym};
 
-pub(super) use self::{collisions::*, consts::*, exclusion::*, stubs::*};
+pub(super) use self::{collisions::*, consts::*, exclusion::*, statics::*, stubs::*};
 use crate::{extract, tripwires};
 
 pub(super) fn callable(kind: DefKind) -> bool {
@@ -109,6 +110,10 @@ pub(super) fn required(tcx: TyCtxt<'_>, def: LocalDefId, kind: DefKind, has_body
 //   declarations (plus their bodyless safe Rust-ABI `AssocFn` and
 //   `AssocConst` items), and safe `Impl` blocks whose child items are
 //   checked separately are admitted fail-closed below with no fabricated body.
+// - `Static` items are admitted by `admit_static_item` if bodies read them as
+//   their initializer's bytes. Statics that can change at run time
+//   (`static mut` or interior mutability), hold a pointer, or are foreign,
+//   nested, or given a symbol attribute stay refused.
 // - Required `Macro` items stay refused: no scan of an exported
 //   `macro_rules!` definition bounds its downstream expansions. Macro and
 //   item names in the definition (`inner!`, `crate::g!`) resolve at the
@@ -127,9 +132,8 @@ pub(super) fn required(tcx: TyCtxt<'_>, def: LocalDefId, kind: DefKind, has_body
 //   structs without `Drop`, unsafe fields, interior mutability, unmodeled
 //   representations, or fields outside the Profile v2 data fragment), and
 //   their function-like constructors, are admitted with no fabricated body.
-// - `InlineConst`, `Static`, `Union`, `ForeignMod`, `ForeignTy`,
-//   `GlobalAsm`, and bodyless free `Fn` items remain explicit refusals in
-//   whole-crate scope.
+// - `InlineConst`, `Union`, `ForeignMod`, `ForeignTy`, `GlobalAsm`, and
+//   bodyless free `Fn` items remain explicit refusals in whole-crate scope.
 // - Callables with bodies are only candidates here: `collect` publishes one
 //   only if `extract::body` translates it, refusing intrinsics, generics,
 //   unsupported entry conditions, and unmodeled codegen attributes.
@@ -412,6 +416,7 @@ pub(super) fn whole_crate_item(
         DefKind::AssocConst { is_type_const } => {
             admit_const_item(tcx, def, true, is_type_const, has_body, exclusion_index, crate_facts)
         }
+        DefKind::Static { .. } => admit_static_item(tcx, def, exclusion_index, crate_facts),
         DefKind::AnonConst => admit_anon_const(tcx, def, has_body, exclusion_index, crate_facts),
         // `instantiate_identity` "Makes the identity replacement
         // `T0 => T0, ..., TN => TN`", so a generic enum keeps its own

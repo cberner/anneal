@@ -31,6 +31,8 @@ mod manifest_v5;
 mod probe_exit_codes;
 #[path = "cli/profile_v2.rs"]
 mod profile_v2;
+#[path = "cli/target_layout.rs"]
+mod target_layout;
 #[path = "cli/zerocopy_captures.rs"]
 mod zerocopy_captures;
 

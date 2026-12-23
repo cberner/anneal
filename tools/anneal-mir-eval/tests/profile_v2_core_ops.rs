@@ -14,8 +14,8 @@
 #![forbid(unsafe_code)]
 
 use anneal_mir_eval::{
-    AllocByte, Allocation, CallerMemory, CaptureInput, EvalConfig, FaultKind, IntTy, IntWidth,
-    Mutability, Outcome, PtrVal, ScalarVal, SimdElemTy, TerminalOut, Ty, UbClass, Val,
+    AllocByte, Allocation, CallerMemory, CaptureInput, CaptureTarget, EvalConfig, FaultKind, IntTy,
+    IntWidth, Mutability, Outcome, PtrVal, ScalarVal, SimdElemTy, TerminalOut, Ty, UbClass, Val,
     eval_body_with_caller_mem,
 };
 use serde_json::{Value, json};
@@ -31,6 +31,7 @@ const SHARED: Mutability = Mutability::Shared;
 const MUT: Mutability = Mutability::Mut;
 const X86_64: &str = "x86_64-unknown-linux-gnu";
 const BIG_ENDIAN: &str = "aarch64_be-unknown-linux-gnu";
+const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
 
 /// What a run did, without the fault text.
 #[derive(Clone, Debug, PartialEq)]
@@ -202,6 +203,8 @@ fn program(bodies: &[Value]) -> Value {
 fn program_for(target: &str, body: Value) -> Value {
     let mut program = program(&[body]);
     program["target"] = json!(target);
+    let target: CaptureTarget = serde_json::from_value(json!(target)).unwrap();
+    program["pointer_width_bits"] = json!(target.layout().pointer_bits);
     program
 }
 
@@ -873,11 +876,11 @@ fn slice_iterators_yield_references_in_order() {
 }
 
 /// A slice of pairs of `usize`, split with `as_chunks::<2>()` and read in a
-/// loop over `chunks_exact(2).enumerate()`. The cursor of the loop lies in the
-/// memory of the machine between two steps.
+/// loop over `chunks_exact(2).enumerate()`. The machine gives the pairs their
+/// size, and the cursor of the loop lies in its memory between two steps.
 #[test]
 fn chunks_of_arrays_follow_the_machine() {
-    for (target, word) in [(X86_64, 8u64), (BIG_ENDIAN, 8)] {
+    for (target, word) in [(X86_64, 8u64), (BIG_ENDIAN, 8), (ARMV7, 4)] {
         let array_ty = array(USIZE, 2);
         let pairs = reference(SHARED, slice(array_ty.clone()));
         let mem = [alloc(1, SHARED, &vec![0; 5 * 2 * word as usize])];

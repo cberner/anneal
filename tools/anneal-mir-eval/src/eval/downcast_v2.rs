@@ -16,6 +16,7 @@ use super::{MoveView, project_memory_layout_v2, project_place_v2, step_projected
 use crate::{
     ir::{AdtEnumLayout, AdtTagEncoding, IntWidth, ProjectionElem, StructTy, Ty},
     memory::{MemPlace, MemoryState, TargetEndian, int_layout, layout_of_ty, load_indirect},
+    target::TargetLayout,
     value::{FaultDetail, UbClass, Val},
 };
 
@@ -234,8 +235,9 @@ fn field_keeps_variant(
                 return false;
             }
             // A valid reference is never null, and null is the one niche.
+            let word = TargetLayout::current().words(1).size;
             let null_niche_ref = matches!(f_ty, Ty::Ref { pointee, .. } if !pointee.is_unsized())
-                && (off, lay.size, tag_size) == (tag_off, 8, 8)
+                && (off, lay.size, tag_size) == (tag_off, word, word)
                 && l.tag.width == IntWidth::Isize
                 && start == 0
                 && first == last;

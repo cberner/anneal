@@ -225,12 +225,14 @@ description = "BodyStaticAdmittedV2 rejects incoherent recursive struct types"
 anchor = """
 noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) :
     Bool :=
-  targetCallsAdmittedV2 p body && programRecTysAdmittedV2 p &&
+  targetLayoutAdmittedV2 p &&
+    targetCallsAdmittedV2 p body && programRecTysAdmittedV2 p &&
     programVTablesAdmittedV2 p body"""
 replacement = """
 noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) :
     Bool :=
-  targetCallsAdmittedV2 p body && true &&
+  targetLayoutAdmittedV2 p &&
+    targetCallsAdmittedV2 p body && true &&
     programVTablesAdmittedV2 p body"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_rec_tys_admitted"
@@ -455,8 +457,8 @@ guard_id = "boundary_crate_theorem_requires_crate_scope"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "CrateTheorem enforces c.program.scope = .crate"
-anchor = "  c.program.scope = .crate ∧ ProgramVerified c.program c.specs"
-replacement = "  True ∧ ProgramVerified c.program c.specs"
+anchor = "  c.program.scope = .crate ∧ @ProgramVerified lp64Layout c.program c.specs"
+replacement = "  True ∧ @ProgramVerified lp64Layout c.program c.specs"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_crate_theorem_requires_crate_scope"
 needs_wf_helper = false
@@ -466,8 +468,8 @@ guard_id = "boundary_unit_theorem_requires_unit_scope"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "UnitTheorem enforces c.program.scope = .unit"
-anchor = "  c.program.scope = .unit ∧ ProgramVerified c.program c.specs"
-replacement = "  True ∧ ProgramVerified c.program c.specs"
+anchor = "  c.program.scope = .unit ∧ @ProgramVerified lp64Layout c.program c.specs"
+replacement = "  True ∧ @ProgramVerified lp64Layout c.program c.specs"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_unit_theorem_requires_unit_scope"
 needs_wf_helper = false
@@ -478,11 +480,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "ValidEntryArgsV2 requires the owned buffers of the arguments to form a forest"
 anchor = """
-    ownedTreeOkV2 entryMem paramTys q.args = true
-  else"""
+      ownedTreeOkV2 entryMem paramTys q.args = true
+    else"""
 replacement = """
-    True
-  else"""
+      True
+    else"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_entry_owned_tree"
 sanity_module = "PositiveSanity"
@@ -630,10 +632,10 @@ target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "programVTablesAdmittedV2 requires pairwise-distinct (traitId, concreteTy) keys across p.vtables"
 anchor = """
-    Nat.blt p.vtables.length (Nat.pow 2 64) &&
+    Nat.blt p.vtables.length (Nat.pow 2 tp.ptrBits) &&
     vtableKeysDistinct [] p.vtables &&"""
 replacement = """
-    Nat.blt p.vtables.length (Nat.pow 2 64) &&
+    Nat.blt p.vtables.length (Nat.pow 2 tp.ptrBits) &&
     true &&"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_vtable_keys_distinct"
@@ -759,6 +761,50 @@ anchor = "  targetCallsAdmittedV2 p body && programRecTysAdmittedV2 p &&"
 replacement = "  true && programRecTysAdmittedV2 p &&"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_calls_admitted"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_layout_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyStaticAdmittedV2 refuses the layout of another target"
+anchor = "  targetLayoutAdmittedV2 p &&"
+replacement = "  true &&"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_layout_admitted"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_layout_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "targetLayoutAdmittedV2 compares the pointer width"
+anchor = "  PtrWidth.beq tp.ptrWidth p.target.layoutProfile.ptrWidth &&"
+replacement = "  true &&"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_layout_width"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_layout_alignments"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "targetLayoutAdmittedV2 compares the alignments"
+anchor = "    AbiAlignTable.beq tp.aligns p.target.layoutProfile.aligns"
+replacement = "    true"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_layout_alignments"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_args_fit_target"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "ValidEntryArgsV2 refuses an address that no pointer of the target holds"
+anchor = "  argsFitTargetV2 q.args ("
+replacement = "  ("
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_args_fit_target"
 needs_wf_helper = false
 
 [[guards]]
@@ -963,6 +1009,28 @@ target_module = "Trusted/MirSemantics/Boundary"
 description = "A soft-float aarch64 program calls no NEON operation"
 anchor = "  | .aarch64UnknownNoneSoftfloat => machineAdmittedV2 false false p body"
 replacement = "  | .aarch64UnknownNoneSoftfloat => machineAdmittedV2 false true p body"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_plain"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_armv7_x86"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An armv7 program has no x86 feature and calls no x86 operation"
+anchor = "  | .armv7UnknownLinuxGnueabihf => machineAdmittedV2 false false p body"
+replacement = "  | .armv7UnknownLinuxGnueabihf => machineAdmittedV2 true false p body"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_plain"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_armv7_neon"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An armv7 program calls no NEON operation"
+anchor = "  | .armv7UnknownLinuxGnueabihf => machineAdmittedV2 false false p body"
+replacement = "  | .armv7UnknownLinuxGnueabihf => machineAdmittedV2 false true p body"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_machine_plain"
 needs_wf_helper = false

@@ -25,6 +25,8 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+attribute [instance] lp64Layout
+
 theorem alloc_zst_pin_sanity_capacity :
     vecGrowCap 1 0 1 = some 8 ∧
     vecGrowCap 1 (Nat.pow 2 61) (Nat.pow 2 62 + 2) =

@@ -28,7 +28,7 @@ pub struct ScalarVal {
 
 impl ScalarVal {
     /// Construct a scalar value truncating `bits` to `width`.
-    pub const fn new(width: IntWidth, signed: bool, bits: u128) -> Self {
+    pub fn new(width: IntWidth, signed: bool, bits: u128) -> Self {
         Self { width, signed, bits: bits & width.mask() }
     }
 
@@ -39,17 +39,17 @@ impl ScalarVal {
     }
 
     /// Whether `bits` fits inside `width` bits (`ScalarVal.wf`).
-    pub const fn wf(self) -> bool {
+    pub fn wf(self) -> bool {
         (self.bits & self.width.mask()) == self.bits
     }
 
     /// Mask raw bits to `self.width`.
-    pub const fn truncated_bits(self) -> u128 {
+    pub fn truncated_bits(self) -> u128 {
         self.bits & self.width.mask()
     }
 
     /// Sign-extended `i128` interpretation when `self.signed == true`.
-    pub const fn to_signed_i128(self) -> i128 {
+    pub fn to_signed_i128(self) -> i128 {
         let masked = self.truncated_bits();
         let shift = 128 - self.width.bits();
         ((masked << shift) as i128) >> shift
@@ -151,56 +151,56 @@ pub enum Val {
 }
 
 impl Val {
-    pub const fn u8(v: u8) -> Self {
+    pub fn u8(v: u8) -> Self {
         Self::Scalar(ScalarVal::new(IntWidth::I8, false, v as u128))
     }
 
-    pub const fn u16(v: u16) -> Self {
+    pub fn u16(v: u16) -> Self {
         Self::Scalar(ScalarVal::new(IntWidth::I16, false, v as u128))
     }
 
-    pub const fn u32(v: u32) -> Self {
+    pub fn u32(v: u32) -> Self {
         Self::Scalar(ScalarVal::new(IntWidth::I32, false, v as u128))
     }
 
-    pub const fn u64(v: u64) -> Self {
+    pub fn u64(v: u64) -> Self {
         Self::Scalar(ScalarVal::new(IntWidth::I64, false, v as u128))
     }
 
-    pub const fn u128(v: u128) -> Self {
+    pub fn u128(v: u128) -> Self {
         Self::Scalar(ScalarVal::new(IntWidth::I128, false, v))
     }
 
-    pub const fn usize_val(v: u64) -> Self {
+    pub fn usize_val(v: u64) -> Self {
         Self::Scalar(ScalarVal::new(IntWidth::Isize, false, v as u128))
     }
 
-    pub const fn i8(v: i8) -> Self {
+    pub fn i8(v: i8) -> Self {
         Self::Scalar(ScalarVal::new(IntWidth::I8, true, (v as i128) as u128))
     }
 
-    pub const fn i16(v: i16) -> Self {
+    pub fn i16(v: i16) -> Self {
         Self::Scalar(ScalarVal::new(IntWidth::I16, true, (v as i128) as u128))
     }
 
-    pub const fn i32(v: i32) -> Self {
+    pub fn i32(v: i32) -> Self {
         Self::Scalar(ScalarVal::new(IntWidth::I32, true, (v as i128) as u128))
     }
 
-    pub const fn i64(v: i64) -> Self {
+    pub fn i64(v: i64) -> Self {
         Self::Scalar(ScalarVal::new(IntWidth::I64, true, (v as i128) as u128))
     }
 
-    pub const fn i128(v: i128) -> Self {
+    pub fn i128(v: i128) -> Self {
         Self::Scalar(ScalarVal::new(IntWidth::I128, true, v as u128))
     }
 
-    pub const fn isize_val(v: i64) -> Self {
+    pub fn isize_val(v: i64) -> Self {
         Self::Scalar(ScalarVal::new(IntWidth::Isize, true, (v as i128) as u128))
     }
 
     /// Construct a wide slice pointer `(ptr, len)` value.
-    pub const fn slice_ptr(ptr: PtrVal, len: u64) -> Self {
+    pub fn slice_ptr(ptr: PtrVal, len: u64) -> Self {
         Self::SlicePtr { ptr, len }
     }
 

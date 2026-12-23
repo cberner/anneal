@@ -10,15 +10,16 @@
 
 use alloc::collections::BTreeSet;
 
-use super::Val;
+use super::{PtrVal, Val};
 use crate::{
     ir::{EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability, SimdElemTy, StructTy, Ty},
     memory::{int_layout, offset_is_aligned},
+    target::TargetLayout,
 };
 
 /// Recover discriminant bits from raw tag bits following `rustc`'s
 /// `TagEncoding::Direct` sign/zero-extension rule.
-pub const fn tag_bits_to_discr_bits(tag: IntTy, discr_width: IntWidth, raw_tag: u128) -> u128 {
+pub fn tag_bits_to_discr_bits(tag: IntTy, discr_width: IntWidth, raw_tag: u128) -> u128 {
     let masked_tag = raw_tag & tag.width.mask();
     let extended = if tag.signed {
         let shift = 128 - tag.width.bits();
@@ -121,7 +122,7 @@ pub fn check_val(val: &Val, ty: &Ty, enable_profile_v2: bool) -> bool {
             matches!(pointee.as_ref(), Ty::Slice { .. }) && ptr.width == IntWidth::Isize
         }
         (Val::Vec { ptr, cap, .. }, Ty::Vec { .. }) => {
-            ptr.width == IntWidth::Isize && *cap < crate::memory::ISIZE_MAX_BYTES
+            ptr.width == IntWidth::Isize && *cap < TargetLayout::current().isize_max_bytes()
         }
         (Val::BoxPtr { ptr, len: None }, Ty::Box { pointee }) => {
             !pointee.is_unsized() && ptr.width == IntWidth::Isize
@@ -160,6 +161,32 @@ pub fn check_val(val: &Val, ty: &Ty, enable_profile_v2: bool) -> bool {
 pub fn check_args_match(args: &[Val], param_tys: &[Ty], enable_profile_v2: bool) -> bool {
     args.len() == param_tys.len()
         && args.iter().zip(param_tys.iter()).all(|(v, ty)| check_val(v, ty, enable_profile_v2))
+}
+
+/// Whether the target's pointers can hold every address, length, capacity, and
+/// range bound in `val`, matching `Trusted.MirSemantics.valWordsBelowV2` at the
+/// target's pointer width.
+pub fn val_words_fit_target(val: &Val) -> bool {
+    let fits = |word: u64| word <= TargetLayout::current().usize_max();
+    let ptr_fits = |ptr: &PtrVal| fits(ptr.offset_bytes);
+    match val {
+        Val::Ptr(ptr) => ptr_fits(ptr),
+        Val::SlicePtr { ptr, len } => ptr_fits(ptr) && fits(*len),
+        Val::Vec { ptr, cap, len } => ptr_fits(ptr) && fits(*cap) && fits(*len),
+        Val::BoxPtr { ptr, len } => ptr_fits(ptr) && len.is_none_or(fits),
+        Val::RangeTo(bound) | Val::RangeFrom(bound) => fits(*bound),
+        Val::Range { start, end } => fits(*start) && fits(*end),
+        Val::OptionVal(opt) => opt.as_deref().is_none_or(val_words_fit_target),
+        Val::AdtVal { payload, .. } => val_words_fit_target(payload),
+        Val::Tuple(vs) | Val::Array(vs) => vs.iter().all(val_words_fit_target),
+        Val::Scalar(_)
+        | Val::Bool(_)
+        | Val::Char(_)
+        | Val::Ordering(_)
+        | Val::Unit
+        | Val::EnumVal { .. }
+        | Val::Bytes(_) => true,
+    }
 }
 
 /// Whether `ty` belongs to the Profile v1 local type fragment, matching

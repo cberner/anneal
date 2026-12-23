@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::ir::{TargetLayout, with_target_layout};
 
 #[test]
 fn core_panic_ops_validate_diverging_signatures() {
@@ -3827,6 +3828,16 @@ fn slice_to_array_core_calls_validate() {
     }
     let arrays2 = array(arrays.clone(), 2);
     let slice_arrays = shared(slice(arrays.clone()));
+    // A chunk type has at most `isize::MAX` bytes on the target.
+    for (layout, too_long) in [(TargetLayout::LP64, 1 << 57), (TargetLayout::ARM32, 1 << 25)] {
+        let split = |len| {
+            let dst = chunks_dst(arrays.clone(), len);
+            mk(dst, vec![slice_arrays.clone()], chunks(arrays.clone(), len)).is_ok()
+        };
+        with_target_layout(layout, || {
+            assert!(split(too_long - 1) && !split(too_long), "{layout:?}");
+        });
+    }
     let huge = (isize::MAX as usize) / 2 + 1;
     for (label, dst, args, op) in [
         (

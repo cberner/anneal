@@ -24,6 +24,8 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+attribute [instance] lp64Layout
+
 /-- Live mutable 32-byte, 16-byte-aligned (`alignLog2 = 4`) zero-initialized
 memory containing allocation id `1`. -/
 noncomputable def layoutSanityMem : MemoryState :=

@@ -19,7 +19,7 @@ public import Init.Data.List.Basic
 
 Temporary theory-side copy of `Trusted.Layout` (M2). When M2 lands, these
 become `abbrev`s of `Trusted.Layout.*` (with `TargetEndian` aliased to
-`Trusted.MirAst.TargetEndian`) and are deleted.
+`Trusted.MirSemantics.TargetEndian`) and are deleted.
 
 1. **Declarative divisibility and alignment rounding (`IsDvd`, `IsRoundUp`):**
    Algorithm-neutral relational contracts paired with computable `alignUp`
@@ -53,7 +53,7 @@ structure IsRoundUp (n a r : Nat) : Prop where
   minimal  : ∀ m : Nat, IsDvd a m → n ≤ m → r ≤ m
 
 /-- Byte order of multi-byte integers in memory (temporary copy of M2
-`Trusted.MirAst.TargetEndian`). -/
+`Trusted.MirSemantics.TargetEndian`). -/
 inductive TargetEndian where
   | little
   | big

@@ -1095,8 +1095,8 @@ mutual
       | .error k => .error k
     | .tuple [.int w s, .bool] =>
       match refReadScalarIntFromAllocV2 alloc baseOff (toMiriSize w),
-          refReadScalarIntFromAllocV2 alloc (baseOff + w.byteSize)
-            (Size.ofBytes 1) with
+          refReadScalarIntFromAllocV2 alloc
+            (baseOff + w.byteSize (tp := lp64Layout)) (Size.ofBytes 1) with
       | .ok intSci, .ok boolSci =>
         match boolSci.tryToBool with
         | .ok b => .ok (.tuple [.scalar ⟨w, s, intSci.data⟩, .bool b])
@@ -1212,8 +1212,9 @@ mutual
           (allocRange offSz (toMiriSize w)) intSc with
       | .error _ _ => .error .unsupported
       | .ok () alloc1 =>
-        let br := allocRange
-          (Size.ofBytes (UInt64.ofNat (baseOff + w.byteSize))) (Size.ofBytes 1)
+        let br := allocRange (Size.ofBytes
+          (UInt64.ofNat (baseOff + w.byteSize (tp := lp64Layout))))
+          (Size.ofBytes 1)
         match alloc1.writeScalar refRuntimeLayoutV2.base br boolSc with
         | .ok () alloc2 => .ok alloc2 | .error _ _ => .error .unsupported
     | .tuple fs, .tuple vs =>

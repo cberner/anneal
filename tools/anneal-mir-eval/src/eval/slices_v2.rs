@@ -20,10 +20,11 @@ use super::{CoreCallValue, MoveTracker, exec_ptr_copy_nonoverlapping, store_indi
 use crate::{
     ir::{CoreCallOp, IntTy, IntWidth, Mutability, StructTy, Ty},
     memory::{
-        ISIZE_MAX_BYTES, MemPlace, MemoryState, TargetEndian, decode_val, layout_of_ty,
-        load_indirect, ptr_add_in_mem, ref_access_spans, ref_access_spans_list, ref_valid_in_mem,
+        MemPlace, MemoryState, TargetEndian, decode_val, layout_of_ty, load_indirect,
+        ptr_add_in_mem, ref_access_spans, ref_access_spans_list, ref_valid_in_mem,
         refs_valid_in_mem, spans_pairwise_disjoint,
     },
+    target::TargetLayout,
     value::{
         FaultDetail, PtrVal, UbClass, Val, check_val, is_data_ty_v2, is_sized_no_ref_v2,
         is_slice_iterator_state,
@@ -343,7 +344,9 @@ fn chunk_precheck(
         return Err(signature_mismatch());
     }
     let size = elem_size(elem)?;
-    if u128::from(size) * u128::from(chunk_len) >= u128::from(ISIZE_MAX_BYTES) {
+    if u128::from(size) * u128::from(chunk_len)
+        >= u128::from(TargetLayout::current().isize_max_bytes())
+    {
         return Err(FaultDetail::unsupported("slice chunk type is larger than isize::MAX"));
     }
     check_slice(mem, endian, Mutability::Shared, elem, s.ptr, s.len)?;
@@ -536,7 +539,9 @@ fn exec_range_next(
         _ => (ty.as_ref(), 0, &val, false),
     };
     let (lo, hi, inclusive, exhausted, offsets) = match (range_ty, range) {
-        (Ty::Range { .. }, Val::Range { start, end }) => (*start, *end, false, false, [0, 8, 0]),
+        (Ty::Range { .. }, Val::Range { start, end }) => {
+            (*start, *end, false, false, [0, TargetLayout::current().words(1).size, 0])
+        }
         (Ty::Struct(sty), Val::Tuple(vs)) => {
             match (vs.as_slice(), sty.layout.field_offsets.as_slice()) {
                 ([Val::Scalar(lo), Val::Scalar(hi), Val::Bool(done)], [a, b, flag]) => (
@@ -649,6 +654,7 @@ fn exec_slice_next(
         let Val::Scalar(count) = count else { return Err(signature_mismatch()) };
         (count.truncated_bits() as u64)
             .checked_add(1)
+            .filter(|next| *next <= TargetLayout::current().usize_max())
             .map(Val::usize_val)
             .ok_or_else(|| FaultDetail::unsupported("enumerate count exceeds usize"))
     };

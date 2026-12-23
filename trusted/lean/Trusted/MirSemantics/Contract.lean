@@ -24,6 +24,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [tp : TargetLayoutProfile]
+
 /-!
 # Function Contracts (`Trusted.MirSemantics.Contract`)
 

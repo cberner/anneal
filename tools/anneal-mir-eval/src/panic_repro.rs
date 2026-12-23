@@ -25,7 +25,7 @@ use crate::{
     eval::{EvalConfig, Outcome, StepTrace, eval_body_with_caller_mem, layout_of_array_elem_v2},
     ir::{
         CaptureTarget, CoreCallOp, IntTy, IntWidth, Mutability, Program, Terminator, Ty,
-        X86Requirement,
+        X86Feature, X86Features,
     },
     iterators::with_program,
     memory::{CallerMemory, TargetEndian, decode_val, int_layout, layout_of_ty},
@@ -1037,6 +1037,19 @@ fn is_simple_call_path(path: &str) -> bool {
     })
 }
 
+/// The features that a test for `target` asks `is_x86_feature_detected!` about
+/// before it calls a function that needs `required`, and the ones that nothing
+/// reports. Some detectors do not check all that their feature implies
+/// ([`X86Feature::reports`]), so the test also asks for the rest.
+fn detectors_for(target: CaptureTarget, required: X86Features) -> (X86Features, X86Features) {
+    let baseline = target.x86_baseline().closure();
+    let needed = required.closure().iter().filter(|f| !baseline.contains(*f));
+    let (known, unreported): (Vec<_>, Vec<_>) = needed.partition(|f| f.has_detector());
+    let reported = |f: X86Feature| known.iter().any(|d| *d != f && d.reports(f));
+    let asked = known.iter().copied().filter(|f| required.contains(*f) || !reported(*f));
+    (asked.collect(), unreported.into_iter().collect())
+}
+
 /// Format a standalone Rust `#[test]` reproducer snippet for a concrete
 /// `.aborted` panic witness.
 ///
@@ -1073,7 +1086,7 @@ fn format_reproducer(
     caller_mem: &CallerMemory,
     fault_location: Option<&TraceLocation>,
     endian: TargetEndian,
-    detected: Option<&[X86Requirement]>,
+    detected: Option<X86Features>,
 ) -> String {
     let body = program.bodies.get(body_id);
     let identity = body.map_or("", |b| b.identity.as_str());
@@ -1084,8 +1097,8 @@ fn format_reproducer(
     let param_tys = body.and_then(|b| b.param_tys()).unwrap_or(&[]);
     // The test function enables no CPU features, so rustc also requires
     // `unsafe` to call a safe `#[target_feature]` function.
-    let cpu_feature = body.and_then(|b| b.target_feature).map(X86Requirement::name);
-    let is_unsafe = body.is_some_and(|b| b.is_unsafe) || cpu_feature.is_some();
+    let cpu_features = body.and_then(|b| b.target_feature).unwrap_or_default();
+    let is_unsafe = body.is_some_and(|b| b.is_unsafe) || !cpu_features.is_empty();
     // The same holds for `neon`, which a capture does not record.
     let maybe_neon = !is_unsafe
         && matches!(
@@ -1127,19 +1140,28 @@ fn format_reproducer(
             .push(format!("// Captured with -Ctarget-feature=+{}; build the test", feature.name()));
         lines.push("// with it too, for a CPU that has the feature.".to_string());
     }
-    // `is_x86_feature_detected!` asks no detector for a feature of the build.
-    let asked = |feature: &X86Requirement| Some(*feature) > program.target_feature;
-    if let Some(detected) = detected
-        && asked(&X86Requirement::Avx512f)
-    {
-        let features = [X86Requirement::Avx2, X86Requirement::Avx512f].into_iter().filter(asked);
-        let answers: Vec<String> = features
-            .map(|feature| {
-                let answer = if detected.contains(&feature) { "yes" } else { "no" };
-                format!("{}: {answer}", feature.name())
+    if let Some(detected) = detected {
+        // `is_x86_feature_detected!` asks no detector for a feature of the
+        // build.
+        let build = program.target_feature.into_iter().collect::<X86Features>().closure();
+        let asked: X86Features = program
+            .bodies
+            .iter()
+            .flat_map(|body| &body.blocks)
+            .filter_map(|bb| match bb.terminator {
+                Terminator::CoreCall { op: CoreCallOp::X86Detect { feature }, .. } => Some(feature),
+                _ => None,
             })
+            .filter(|feature| !build.contains(*feature))
             .collect();
-        lines.push(format!("// Found with these detected CPU features: {}.", answers.join(", ")));
+        let answer = |feature: X86Feature| {
+            format!("{}: {}", feature.name(), if detected.contains(feature) { "yes" } else { "no" })
+        };
+        let answers: Vec<String> = asked.iter().map(answer).collect();
+        if !answers.is_empty() {
+            let answers = answers.join(", ");
+            lines.push(format!("// Found with these detected CPU features: {answers}."));
+        }
     }
     if !faithful {
         lines.push(
@@ -1203,10 +1225,15 @@ fn format_reproducer(
         }
     }
     lines.push(format!("fn {test_name}() {{"));
-    if let Some(feature) = cpu_feature {
-        // Calling the target on a CPU without the feature is undefined
-        // behavior. Returning makes a `#[should_panic]` test fail, so a
-        // skipped call never counts as a reproduced panic.
+    // Calling the target on a CPU without the features is undefined behavior.
+    // Returning makes a `#[should_panic]` test fail, so a skipped call never
+    // counts as a reproduced panic.
+    let (asked, unreported) = detectors_for(program.target, cpu_features);
+    if !unreported.is_empty() {
+        let names = unreported.names();
+        lines.push(format!("    // The CPU must also have {names}, which no detector reports."));
+    }
+    for feature in asked.iter().map(X86Feature::name) {
         lines.push(format!("    if !std::is_x86_feature_detected!(\"{feature}\") {{"));
         lines.push(format!("        eprintln!(\"not reproduced: this CPU lacks {feature}\");"));
         lines.push("        return;".to_string());
@@ -1261,13 +1288,6 @@ fn find_panic_for_target(
         );
         let counterexample =
             Counterexample::from_trace_in_program(program, min_args, min_mem, min_trace);
-        let detected = config.x86_features();
-        let queries_detector = program.bodies.iter().flat_map(|body| &body.blocks).any(|block| {
-            matches!(
-                block.terminator,
-                Terminator::CoreCall { op: CoreCallOp::X86Detect { .. }, .. }
-            )
-        });
         let reproducer_rust = format_reproducer(
             program,
             body_id,
@@ -1275,7 +1295,7 @@ fn find_panic_for_target(
             &counterexample.caller_mem,
             counterexample.fault_location.as_ref(),
             config.endian,
-            queries_detector.then_some(&detected),
+            Some(config.x86_features),
         );
         PanicCounterexample {
             body_id,

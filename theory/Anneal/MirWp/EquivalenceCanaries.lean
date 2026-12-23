@@ -113,7 +113,7 @@ theorem toArray_ok (m : MemoryState) (x : BitVec 64) :
 
 def fast : Body where
   identity := "broadcast_xor"
-  targetFeature := .avx2
+  targetFeature := [.avx2]
   argumentCount := 2
   locals := [arr, word, word, vec, vec, vec]
   basicBlocks := [
@@ -147,7 +147,7 @@ def program : Program where
   mirProfileVersion := 2
   scope := .unit
 
-theorem pair : AdmittedPairV2 program .avx2 0 1 fast scalar :=
+theorem pair : AdmittedPairV2 program [.avx2] 0 1 fast scalar :=
   ⟨rfl, rfl, by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 def slot (val : Val) : LocalSlot := .immediate (some val)
@@ -228,8 +228,8 @@ theorem scalar_runs (x y : BitVec 64) (cm : CallerMemory)
 /-- Broadcasting before XOR agrees with repeating a scalar XOR for every
 pair of signed 64-bit inputs and every valid caller memory. Both return a
 four-lane array and preserve caller memory. -/
-theorem all_inputs : EquivalentBodiesV2 program .avx2 0 1 := by
-  change EquivalentOnV2 program .avx2 0 1 (fun _ => True)
+theorem all_inputs : EquivalentBodiesV2 program [.avx2] 0 1 := by
+  change EquivalentOnV2 program [.avx2] 0 1 (fun _ => True)
   refine ⟨fast, scalar, pair, ⟨{ args := [lane 1, lane 2] },
     ⟨rfl, rfl, rfl, rfl, rfl⟩, trivial⟩, ?_⟩
   intro q hv _
@@ -255,7 +255,7 @@ end Simd
 
 def xorBody : Body where
   identity := "xor"
-  targetFeature := .avx2
+  targetFeature := [.avx2]
   argumentCount := 2
   locals := [.bool, .bool, .bool]
   basicBlocks := [{
@@ -280,13 +280,13 @@ def program : Program where
   mirProfileVersion := 2
   scope := .unit
 
-theorem pair : AdmittedPairV2 program .avx2 0 1 xorBody branchBody :=
+theorem pair : AdmittedPairV2 program [.avx2] 0 1 xorBody branchBody :=
   ⟨rfl, rfl, by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A direct XOR and a branch implementing the same Boolean function agree
 for all arguments and every valid initial caller memory. -/
-theorem all_inputs : EquivalentBodiesV2 program .avx2 0 1 := by
-  change EquivalentOnV2 program .avx2 0 1 (fun _ => True)
+theorem all_inputs : EquivalentBodiesV2 program [.avx2] 0 1 := by
+  change EquivalentOnV2 program [.avx2] 0 1 (fun _ => True)
   refine ⟨xorBody, branchBody, pair, ⟨{ args := [.bool true, .bool false] },
     ⟨rfl, rfl, rfl, rfl, rfl⟩, trivial⟩, ?_⟩
   intro q hv _
@@ -312,14 +312,14 @@ theorem all_inputs : EquivalentBodiesV2 program .avx2 0 1 := by
   rw [hl, hr]
   cases a <;> cases b <;> exact ⟨_, h, h⟩
 
-theorem missing_target : ¬ EquivalentBodiesV2 program .baseline 0 1 := by
+theorem missing_target : ¬ EquivalentBodiesV2 program [] 0 1 := by
   intro h
   let ⟨_, _, bad, _, _⟩ := h.base
   cases Option.some.inj (pair.leftBody.symm.trans bad.leftBody)
   cases bad.leftTarget
 
 theorem empty_domain :
-    ¬ EquivalentBodiesV2 program .avx2 0 1 (fun _ => False) := by
+    ¬ EquivalentBodiesV2 program [.avx2] 0 1 (fun _ => False) := by
   intro h
   let ⟨_, _, _, ⟨_, _, impossible⟩, _⟩ := h.base
   exact impossible
@@ -355,7 +355,7 @@ def query : Query := ⟨[.ptr ⟨some 1, 0, .isize⟩], mem 0⟩
 
 /-- Both bodies terminate normally with unit. A single differing output
 byte refutes equivalence. -/
-theorem different_writes : ¬ EquivalentBodiesV2 stores .baseline 0 1 := by
+theorem different_writes : ¬ EquivalentBodiesV2 stores [] 0 1 := by
   intro h
   have hv : ValidEntryArgsV2 (store "two" 2) query :=
     ⟨rfl, rfl, rfl, rfl, rfl⟩

@@ -25,7 +25,7 @@ fn synthetic_ce(witness_class: Option<WitnessClass>, witness_note: Option<&str>)
             outcome: Outcome::Fault(FaultDetail::undefined("synthetic")),
             events: Vec::new(),
             final_state: None,
-            x86_features: Vec::new(),
+            x86_features: X86Features::EMPTY,
         },
     }
 }

@@ -2571,7 +2571,7 @@
     {
       "id": "crate_gate_codegen_attrs",
       "mir_family": "Abi_Attr_Macro",
-      "variant": "#[target_feature] other than avx2 / avx512f on a non-generic x86_64 fn or neon on a non-generic aarch64 fn / #[naked] / #[sanitize] / #[inline(always|never)] vs Force / #[cold] / #[optimize]",
+      "variant": "#[target_feature] on an associated, generic or foreign-ABI fn or, on aarch64, other than neon / #[force_target_feature] / #[naked] / #[sanitize] / #[inline(always|never)] vs Force / #[cold] / #[optimize]",
       "primary_category": "unsafe_ops",
       "secondary_categories": [],
       "status": "FAIL_CLOSED_REFUSED",

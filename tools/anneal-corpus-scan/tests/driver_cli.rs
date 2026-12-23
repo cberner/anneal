@@ -2089,24 +2089,61 @@ pub fn covered(v: u64) -> u64 { backend(v) }
 pub fn dispatch(v: u64) -> u64 {
     if std::is_x86_feature_detected!("avx2") { unsafe { backend(v) } } else { v }
 }
+pub fn dispatch_wider(v: u64) -> u64 {
+    if std::is_x86_feature_detected!("avx512f") { unsafe { backend(v) } } else { v }
+}
+#[target_feature(enable = "gfni", enable = "avx512f", enable = "avx512bw")]
+fn several(v: u64) -> u64 { v }
+pub fn dispatch_several(v: u64) -> u64 {
+    if std::is_x86_feature_detected!("avx512bw") && std::is_x86_feature_detected!("gfni") {
+        return unsafe { several(v) };
+    }
+    v
+}
+#[target_feature(enable = "avx")]
+pub fn only_avx(a: __m256i) -> __m256i { _mm256_set_epi64x(1, 2, 3, 4) }
+#[target_feature(enable = "sse2")]
+fn baseline(v: u64) -> u64 { v }
+pub fn calls_baseline(v: u64) -> u64 { unsafe { baseline(v) } }
 pub fn unguarded(v: u64) -> u64 { unsafe { backend(v) } }
 pub fn mismatched(v: u64) -> u64 {
-    if std::is_x86_feature_detected!("avx512f") { unsafe { backend(v) } } else { v }
+    if std::is_x86_feature_detected!("ssse3") { unsafe { backend(v) } } else { v }
+}
+pub fn a_part(v: u64) -> u64 {
+    if std::is_x86_feature_detected!("avx512bw") { unsafe { several(v) } } else { v }
 }
 #[target_feature(enable = "avx2")]
 pub fn unlisted(a: __m256i, b: __m256i) -> __m256i { _mm256_sub_epi64(a, b) }
-#[target_feature(enable = "aes")]
-pub fn unknown(v: u64) -> u64 { v }
-pub fn other_detector() -> bool { std::is_x86_feature_detected!("aes") }
+#[target_feature(enable = "avx")]
+pub fn too_little(a: __m256i, b: __m256i) -> __m256i { unsafe { _mm256_add_epi64(a, b) } }
+pub struct S;
+impl S {
+    #[target_feature(enable = "aes")]
+    pub fn method(v: u64) -> u64 { v }
+}
+pub fn other_detector() -> bool { std::is_x86_feature_detected!("tsc") }
 "#,
         &["-Cpanic=abort"],
     );
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in ["mul", "all256", "all512", "backend", "covered", "dispatch"] {
+    for n in [
+        "mul",
+        "all256",
+        "all512",
+        "backend",
+        "covered",
+        "dispatch",
+        "dispatch_wider",
+        "several",
+        "dispatch_several",
+        "only_avx",
+        "calls_baseline",
+        "other_detector",
+    ] {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     let sites = |n: &str| &get(n).unsafe_ops;
-    for n in ["mul", "covered", "dispatch"] {
+    for n in ["mul", "covered", "dispatch", "dispatch_several"] {
         assert!(!get(n).is_unsafe_fn && sites(n).is_empty(), "{n}: {:?}", sites(n));
     }
     for n in ["all256", "all512"] {
@@ -2121,11 +2158,22 @@ pub fn other_detector() -> bool { std::is_x86_feature_detected!("aes") }
         let support: Vec<_> = simd.map(|s| s.modeled_or_assumed).collect();
         assert_eq!(support, [UnsafeSupportKind::Modeled; 2], "{n}: a load and a store");
     }
-    for n in ["unguarded", "mismatched", "unknown"] {
+    for n in ["unguarded", "mismatched", "a_part", "method"] {
         assert!(has(&get(n).direct_blockers, "crate_gate_codegen_attrs"), "{n}");
     }
-    assert!(has(&get("unlisted").direct_blockers, "std_simd_intrinsics_and_portable_simd"));
-    assert!(!get("other_detector").direct_blockers.is_empty());
+    for n in ["unlisted", "too_little"] {
+        assert!(has(&get(n).direct_blockers, "std_simd_intrinsics_and_portable_simd"), "{n}");
+    }
+
+    let rep = x.lib(
+        r#"
+#![feature(effective_target_features)]
+#[unsafe(force_target_feature(enable = "aes"))]
+pub fn forced(v: u64) -> u64 { v }
+"#,
+        &["-Cpanic=abort"],
+    );
+    assert!(has(&rep.functions[0].direct_blockers, "crate_gate_codegen_attrs"));
 }
 
 /// 32-bit x86 has the vector code and the detectors of x86_64. `core::arch`

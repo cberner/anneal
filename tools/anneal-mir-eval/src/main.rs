@@ -17,9 +17,9 @@ use std::{env, fs, process::ExitCode};
 use anneal_mir_eval::{
     Allocation, CallerMemory, CaptureInput, Counterexample, EnumTy, EvalConfig, FaultKind,
     FindPanicReport, IntTy, IntWidth, Mutability, OrderingVal, Outcome, PanicStrategy, ProbeConfig,
-    ProbeReport, Program, PtrVal, Query, ScalarVal, TargetEndian, TerminalOut, Ty, Val,
-    X86Requirement, encode_val, eval_body_with_caller_mem, find_panic_body_with_policy,
-    layout_of_ty, probe_body_with_policy, trace_location, validate_program_config, with_program,
+    ProbeReport, Program, PtrVal, Query, ScalarVal, TargetEndian, TerminalOut, Ty, Val, X86Feature,
+    X86Features, encode_val, eval_body_with_caller_mem, find_panic_body_with_policy, layout_of_ty,
+    probe_body_with_policy, trace_location, validate_program_config, with_program,
     with_target_layout,
 };
 
@@ -31,12 +31,12 @@ fn usage() -> &'static str {
                        [--fuel <n>] [--endian big|little]
                        [--strict-v1 | --profile-v2]
                        [--panic abort|unwind] [--overflow-checks]
-                       [--x86-feature avx2|avx512f]... [--trace] [--json]
+                       [--x86-feature <name>]... [--trace] [--json]
   anneal-mir-eval probe <capture.json> [--body <idx|identity> | --all]
                         [--cases <n>] [--fuel <n>] [--seed <n>]
                         [--endian big|little] [--strict-v1 | --profile-v2]
                         [--panic abort|unwind] [--overflow-checks]
-                        [--x86-feature avx2|avx512f]... [--find-panic]
+                        [--x86-feature <name>]... [--find-panic]
                         [--include-unsafe] [--json]
   anneal-mir-eval --find-panic <capture.json> [probe flags...]"
 }
@@ -547,7 +547,7 @@ fn cmd_list(args: &[String]) -> Result<ExitCode, String> {
         program.mir_profile_version,
         program.overflow_checks,
         program.target.name(),
-        program.target_feature.map_or("none", X86Requirement::name)
+        program.target_feature.map_or("none", X86Feature::name)
     );
     for (idx, body) in program.bodies.iter().enumerate() {
         let params: Vec<String> = body.param_tys().unwrap_or(&[]).iter().map(format_ty).collect();
@@ -558,7 +558,7 @@ fn cmd_list(args: &[String]) -> Result<ExitCode, String> {
             params.join(", "),
             ret,
             body.is_unsafe,
-            body.target_feature.map_or("none", X86Requirement::name),
+            body.target_feature.map_or_else(|| "none".into(), X86Features::names),
             body.blocks.len()
         );
     }
@@ -577,19 +577,10 @@ fn parse_endian(raw: &str) -> Result<TargetEndian, String> {
 
 /// A feature that `is_x86_feature_detected!` reports on the modeled machine.
 /// Without the flag it reports none; the host CPU is never asked.
-fn parse_x86_feature(raw: &str) -> Result<X86Requirement, String> {
-    match raw {
-        "avx2" => Ok(X86Requirement::Avx2),
-        "avx512f" => Ok(X86Requirement::Avx512f),
-        _ => Err(format!("expected 'avx2' or 'avx512f' for --x86-feature, got '{raw}'")),
-    }
-}
-
-fn with_x86_features(cfg: EvalConfig, features: &[X86Requirement]) -> EvalConfig {
-    cfg.with_x86_features(
-        features.contains(&X86Requirement::Avx2),
-        features.contains(&X86Requirement::Avx512f),
-    )
+fn parse_x86_feature(raw: &str) -> Result<X86Feature, String> {
+    X86Feature::named(raw).ok_or_else(|| {
+        format!("expected an x86 feature such as 'avx2' for --x86-feature, got '{raw}'")
+    })
 }
 
 fn parse_panic_strategy(raw: &str) -> Result<PanicStrategy, String> {
@@ -610,7 +601,7 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
     let mut profile_override = ProfileOverride::Auto;
     let mut panic_override: Option<PanicStrategy> = None;
     let mut overflow_checks_override = false;
-    let mut x86_features: Vec<X86Requirement> = Vec::new();
+    let mut x86_features: Vec<X86Feature> = Vec::new();
     let mut show_trace = false;
     let mut json_out = false;
 
@@ -672,7 +663,7 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
     let param_tys = body.param_tys().unwrap_or(&[]);
     // Referenced arguments are encoded in the byte order of the machine.
     let config = match build_config(&program, endian_override, manifest_endian, profile_override) {
-        Ok(cfg) => with_x86_features(cfg, &x86_features),
+        Ok(cfg) => cfg.with_x86_features(x86_features.into_iter().collect()),
         Err(fault) => {
             eprintln!("unsupported program: {}", fault.reason);
             return Ok(ExitCode::from(3));
@@ -839,7 +830,7 @@ fn cmd_probe(args: &[String], default_find_panic: bool) -> Result<ExitCode, Stri
     let mut profile_override = ProfileOverride::Auto;
     let mut panic_override: Option<PanicStrategy> = None;
     let mut overflow_checks_override = false;
-    let mut x86_features: Vec<X86Requirement> = Vec::new();
+    let mut x86_features: Vec<X86Feature> = Vec::new();
     let mut find_panic = default_find_panic;
     let mut include_unsafe = false;
     let mut json_out = false;
@@ -909,7 +900,7 @@ fn cmd_probe(args: &[String], default_find_panic: bool) -> Result<ExitCode, Stri
         program.overflow_checks = true;
     }
     let config = match build_config(&program, endian_override, manifest_endian, profile_override) {
-        Ok(cfg) => with_x86_features(cfg, &x86_features),
+        Ok(cfg) => cfg.with_x86_features(x86_features.into_iter().collect()),
         Err(fault) => {
             eprintln!("unsupported program: {}", fault.reason);
             return Ok(ExitCode::from(3));

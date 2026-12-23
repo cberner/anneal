@@ -14,6 +14,7 @@ public import Init.Data.BitVec.BasicAux
 public import Trusted.MirAst.Types
 public import Trusted.MirAst.Places
 public import Trusted.MirAst.Rvalues
+public import Trusted.MirAst.X86
 
 @[expose] public section
 
@@ -689,8 +690,9 @@ inductive CoreCallOp where
   | memAlignOfVal (pointee : MirTy)
   | strAsBytes
   | fmtWriteStr
-  /-- The second bit is instantiated uniformly by everyX86Machine. -/
-  | x86Detect (avx512f : Bool) (detected : Bool)
+  /-- The detector for `feature`. Its answer `detected` is instantiated
+  uniformly by `Trusted.MirSemantics.everyX86Machine`. -/
+  | x86Detect (feature : X86Feature) (detected : Bool)
   | neonDetect
   | ptrCast (mutability : Mutability)
   | optionIsSome (inner : MirTy)

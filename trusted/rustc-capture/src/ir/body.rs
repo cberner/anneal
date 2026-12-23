@@ -27,44 +27,8 @@ use super::{
         check_place_mention, check_use_retag, niche_field_only_sequential, niche_field_untagged,
         validate_constant,
     },
+    x86::X86Requirement,
 };
-
-/// See `Trusted.MirAst.X86Requirement`. Absence means the target baseline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum X86Requirement {
-    Avx2,
-    Avx512f,
-}
-
-impl X86Requirement {
-    /// The `rustc` feature name, also the constructor name in Lean.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Avx2 => "avx2",
-            Self::Avx512f => "avx512f",
-        }
-    }
-
-    /// The whole `-Ctarget-feature` value of a build. Empty is the default.
-    pub(crate) const fn flag(build: Option<Self>) -> &'static str {
-        match build {
-            None => "",
-            Some(Self::Avx2) => "+avx2",
-            Some(Self::Avx512f) => "+avx512f",
-        }
-    }
-
-    /// The build whose whole `-Ctarget-feature` value is `flag`, the inverse of
-    /// [`Self::flag`].
-    pub(crate) fn from_flag(flag: &str) -> Option<Self> {
-        [Self::Avx2, Self::Avx512f].into_iter().find(|build| Self::flag(Some(*build)) == flag)
-    }
-
-    pub(crate) fn covered_by(self, caller: Option<Self>) -> bool {
-        caller == Some(self) || caller == Some(Self::Avx512f)
-    }
-}
 
 /// Match the logical fields checked in execSliceIterator. The issuer of
 /// each operation also authenticates the concrete iterator type.
@@ -233,7 +197,7 @@ fn is_dead_detector(blocks: &[Block], block: &Block) -> bool {
     blocks
         .iter()
         .position(|bb| std::ptr::eq(bb, block))
-        .is_some_and(|arm| super::serialize::dead_cfg_arm(blocks, arm, true))
+        .is_some_and(|arm| super::serialize::dead_cfg_arm(blocks, arm))
 }
 
 /// Whether `mu` is the pointer-free lowering of `core::mem::MaybeUninit<inner>`
@@ -1085,8 +1049,8 @@ pub(crate) fn validate_local_tys(local_tys: &[Ty]) -> Result<(), String> {
 pub struct Body {
     pub(super) arg_count: usize,
     pub(super) is_unsafe: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) target_feature: Option<X86Requirement>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) target_feature: X86Requirement,
     pub(super) local_tys: Vec<Ty>,
     pub(super) blocks: Vec<Block>,
     /// Source contract key, attached to the same body produced for its DefId.
@@ -1293,7 +1257,7 @@ impl Body {
             ));
         }
         Ok(Self {
-            target_feature: None,
+            target_feature: X86Requirement::new(),
             arg_count,
             is_unsafe,
             local_tys,
@@ -1462,7 +1426,7 @@ impl Body {
         }
         Self::check_operations(&local_tys, &blocks, mode, &fake_meta_locals, None)?;
         Ok(Self {
-            target_feature: None,
+            target_feature: X86Requirement::new(),
             arg_count,
             is_unsafe,
             local_tys,
@@ -4919,7 +4883,7 @@ impl Body {
     /// construct when it refuses a Profile v1 call, so users can find which
     /// body selected Profile v2.
     pub fn profile_v2_trigger(&self) -> Option<String> {
-        if self.target_feature.is_some() {
+        if !self.target_feature.is_empty() {
             return Some("target-feature entry obligation".into());
         }
         if self.is_external {

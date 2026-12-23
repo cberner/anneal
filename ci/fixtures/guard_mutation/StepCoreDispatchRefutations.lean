@@ -1026,7 +1026,7 @@ theorem refute_step_v2_int_try_from_guards :
 
 /-- Require a boolean destination for CPU detection. -/
 theorem refute_step_v2_x86_detect :
-    execCoreCallOp MemoryState.empty (.x86Detect false true) [] .unit =
+    execCoreCallOp MemoryState.empty (.x86Detect .avx2 true) [] .unit =
       .error .unsupported :=
   rfl
 

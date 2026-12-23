@@ -44,7 +44,14 @@ def twin (a k : Stripe) : CallerMemory := ⟨[buffer 1 a, buffer 2 k]⟩
 def scrambleQuery (a k : Stripe) : Query := ⟨[arg 1, arg 2], twin a k⟩
 def scrambled (a k : Stripe) : Out := ⟨.unit, twin (scrambleStripe a k) k⟩
 
-abbrev machine (avx2 avx512f : Bool) := onX86Machine Captured.program avx2 avx512f
+/-- A CPU with the given answers. The capture asks for no other feature. -/
+abbrev cpu (avx2 avx512f : Bool) : X86Feature → Bool
+  | .avx2 => avx2
+  | .avx512f => avx512f
+  | _ => false
+
+abbrev machine (avx2 avx512f : Bool) :=
+  onX86Machine Captured.program (cpu avx2 avx512f)
 abbrev prog (id : DefId) (avx2 avx512f : Bool) :=
   entryProgForBody (machine avx2 avx512f) id
 

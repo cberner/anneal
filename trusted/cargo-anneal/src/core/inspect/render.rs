@@ -469,6 +469,9 @@ fn assurance_qualification_tags(receipt: &ParsedReceipt) -> Vec<String> {
         if !s.scope_excluded_traits.is_empty() {
             tags.push("scope=excluded_traits".to_owned());
         }
+        if !s.unverified_generic_items.is_empty() {
+            tags.push("scope=unverified_generic_items".to_owned());
+        }
         if !s.foreign_entry_contracts.is_empty() {
             tags.push("foreign_entry=residual_obligations".to_owned());
             if s.foreign_entry_contracts.iter().any(|c| !c.warnings.is_empty()) {
@@ -723,18 +726,26 @@ fn render_human(
                 census_items,
                 excluded_traits,
                 excluded_items,
+                unverified_generic_items,
             } => {
-                if excluded_traits.is_empty() && *excluded_items == 0 {
-                    format!(
-                        "crate ({selected_bodies} selected body(s), {census_items} census item(s))"
-                    )
-                } else {
-                    format!(
-                        "crate ({selected_bodies} selected body(s), {census_items} census item(s), \
-                         excluded_traits=[{}], {excluded_items} excluded item(s))",
+                let mut scope = format!(
+                    "crate ({selected_bodies} selected body(s), {census_items} census item(s)"
+                );
+                if !excluded_traits.is_empty() || *excluded_items != 0 {
+                    let _ = write!(
+                        scope,
+                        ", excluded_traits=[{}], {excluded_items} excluded item(s)",
                         sanitize_inline_string(&excluded_traits.join(", "))
-                    )
+                    );
                 }
+                if *unverified_generic_items != 0 {
+                    let _ = write!(
+                        scope,
+                        ", {unverified_generic_items} generic item(s) not verified for every \
+                         instance"
+                    );
+                }
+                scope + ")"
             }
             ScopeAxis::SelectedUnits { roots, instantiations, selected_bodies, census_items } => {
                 format!(
@@ -1108,6 +1119,13 @@ fn render_ledger(
                     s.excluded_items.as_ref().map_or(0, Vec::len)
                 );
             }
+            if !s.unverified_generic_items.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "counts.unverified_generic_items={}",
+                    s.unverified_generic_items.len()
+                );
+            }
             let _ =
                 writeln!(out, "elaboration_sandbox={}", SanitizedInline(&s.elaboration_sandbox));
             let _ = writeln!(out, "audit.theorem={}", SanitizedInline(&s.theorem));
@@ -1298,6 +1316,15 @@ fn render_markdown(
                 "| Excluded Traits | {} ({} excluded item(s)) |",
                 format_gfm_code_cell(&s.scope_excluded_traits.join(", ")),
                 s.excluded_items.as_ref().map_or(0, Vec::len)
+            );
+        }
+        if !s.unverified_generic_items.is_empty() {
+            let paths: Vec<&str> =
+                s.unverified_generic_items.iter().map(|item| item.path.as_str()).collect();
+            let _ = writeln!(
+                out,
+                "| Generic Items Not Verified For Every Instance | {} |",
+                format_gfm_code_cell(&paths.join(", "))
             );
         }
         let _ = writeln!(out, "| Containment | {} |", format_gfm_code_cell(&s.elaboration_sandbox));

@@ -837,13 +837,16 @@ private theorem layoutOfTyV2_u64 :
 
 private theorem ptrGuard_u8 :
     (!isSupportedV2PointeeTy (.int .i8 false) &&
-      !isOwnedDataTyV2 (.int .i8 false)) = false := by decide
+      !(isIteratorReceiverV2 (.int .i8 false) ||
+          isOwnedDataTyV2 (.int .i8 false))) = false := by decide
 private theorem ptrGuard_u64 :
     (!isSupportedV2PointeeTy (.int .i64 false) &&
-      !isOwnedDataTyV2 (.int .i64 false)) = false := by decide
+      !(isIteratorReceiverV2 (.int .i64 false) ||
+          isOwnedDataTyV2 (.int .i64 false))) = false := by decide
 private theorem ptrGuard_boxSlice :
     (!isSupportedV2PointeeTy (.box (.slice (.int .i8 false))) &&
-      !isOwnedDataTyV2 (.box (.slice (.int .i8 false)))) = false := by decide
+      !(isIteratorReceiverV2 (.box (.slice (.int .i8 false))) ||
+          isOwnedDataTyV2 (.box (.slice (.int .i8 false))))) = false := by decide
 private theorem sliceGuard_u8 :
     (!isSizedNoRefV2Ty (.int .i8 false) &&
       !isOwnedDataTyV2 (.int .i8 false)) = false := by decide
@@ -869,7 +872,8 @@ private theorem nat_beq_false_of_lt {a b : Nat} (h : a < b) :
 
 private theorem ptrGuard_vecU8 :
     (!isSupportedV2PointeeTy (.vec (.int .i8 false)) &&
-      !isOwnedDataTyV2 (.vec (.int .i8 false))) = false := by decide
+      !(isIteratorReceiverV2 (.vec (.int .i8 false)) ||
+          isOwnedDataTyV2 (.vec (.int .i8 false)))) = false := by decide
 
 private theorem allocIdListContains_nil (x : AllocId) :
     allocIdListContains x [] = false := rfl

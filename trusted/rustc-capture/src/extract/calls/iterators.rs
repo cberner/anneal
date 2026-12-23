@@ -30,6 +30,20 @@ pub(in crate::extract) fn is_usize_range<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx
         && args.len() == 1 && args[0].as_type() == Some(tcx.types.usize))
 }
 
+/// `Range<T>` or `RangeInclusive<T>` over a primitive integer `T`, which has to
+/// be `usize` outside the default profile. `Step` is also implemented for
+/// `NonZero`, `char`, `AsciiChar`, `Ipv4Addr`, and `Ipv6Addr`. The model steps
+/// integers only, so ranges over these are none here.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/range.rs#L509-L741
+pub(in crate::extract) fn is_int_range<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
+    if current_aliasing_mode() != AliasingMode::NoAliasingV2 {
+        return is_usize_range(tcx, t);
+    }
+    matches!(*t.kind(), ty::Adt(adt, args)
+        if matches!(core_range(tcx, adt.did()), Some(CoreRange::Range | CoreRange::Inclusive))
+        && args.len() == 1 && args[0].as_type().is_some_and(|idx| idx.is_integral()))
+}
+
 /// IntoIter over pairs of shared byte slices is a private owner. The
 /// elements are Copy and have no drop glue. The global allocation is
 /// released on drop even if the cursor was only partly consumed.
@@ -134,12 +148,12 @@ fn tb_iterator_op<'tcx>(
     Ok(Some(op))
 }
 
-/// Restrict the Iterator blanket impl ("impl<I: Iterator> IntoIterator for I")
-/// to closed sysroot types with primitive Step and no local dispatch. The
-/// implicit next_back in Rev ("self.iter.next_back()") is covered by the
-/// same test on the inner type.
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/collect.rs#L319-L332
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/adapters/rev.rs#L34-L44
+/// Restrict the Iterator blanket impl ("impl<I: [const] Iterator> const
+/// IntoIterator for I") to closed sysroot types with primitive Step and no
+/// local dispatch. The implicit next_back in Rev ("self.iter.next_back()") is
+/// covered by the same test on the inner type.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/collect.rs#L317-L325
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/adapters/rev.rs#L51-L54
 pub(in crate::extract) fn iterator_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     env: TypingEnv<'tcx>,
@@ -156,7 +170,7 @@ pub(in crate::extract) fn iterator_call<'tcx>(
         return Ok(None);
     }
 
-    let range = is_usize_range(tcx, t);
+    let range = is_int_range(tcx, t);
     // Under Tree Borrows, start with the concrete half-open iterator. The
     // blanket IntoIterator impl returns "self". The specialized next reads
     // both fields and only updates start if "self.start < self.end".
@@ -171,9 +185,9 @@ pub(in crate::extract) fn iterator_call<'tcx>(
     }
     let rev = matches!(*t.kind(), ty::Adt(adt, params)
         if core_def_path(tcx, adt.did()).as_deref() == Some("core::iter::adapters::rev::Rev")
-        && params.len() == 1 && params[0].as_type().is_some_and(|x| is_usize_range(tcx, x)));
+        && params.len() == 1 && params[0].as_type().is_some_and(|x| is_int_range(tcx, x)));
     let op = match path.as_str() {
-        "core::ops::range::RangeInclusive::<Idx>::new" if t == tcx.types.usize => {
+        "core::ops::range::RangeInclusive::<Idx>::new" if t.is_integral() => {
             CoreCallOp::RangeInclusiveNew
         }
         "core::iter::traits::iterator::Iterator::rev" if range => CoreCallOp::RangeRev,

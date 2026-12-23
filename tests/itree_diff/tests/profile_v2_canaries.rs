@@ -218,6 +218,7 @@ fn check_iterator_termination(
     let CaptureAttempt::Captured(arts) = capture else { panic!("capture: {capture:?}") };
     let mut proof = String::from(
         r#"import Anneal.MirWp.Core
+import Anneal.LoopInvV2.IntRange
 import Anneal.LoopInvV2.Range
 import Anneal.LoopInvV2.Slice
 import Captured
@@ -350,6 +351,94 @@ fn captured_range_loops_terminate() {
         },
         &[],
     );
+}
+
+/// `Range<T>` and `RangeInclusive<T>` loops over the given integer types
+/// (`T`, its width in Lean, and whether it is signed).
+///
+/// Run all four loop shapes on `2`, and prove that the two forward loops
+/// return for every argument. `Range<usize>` has its own proof in
+/// `captured_range_loops_terminate`. Pass at most five types: this harness
+/// compiles only unsharded captures, and each type adds four bodies.
+fn check_integer_range_loops(types: &[(&str, &str, bool)]) {
+    let mut src = String::new();
+    let mut cases = Vec::new();
+    let mut queries = String::new();
+    for (ty, width, signed) in types {
+        src.push_str(&format!(
+            "pub fn up_{ty}(n: {ty}) -> {ty} {{ let mut s = 0; for i in 0..n {{ s ^= i; }} s }}
+             pub fn upto_{ty}(n: {ty}) -> {ty} {{ let mut s = 0; for i in 0..=n {{ s ^= i; }} s }}
+             pub fn down_{ty}(n: {ty}) -> {ty} {{ let mut s = 9; for i in (0..n).rev() {{ s = i; }} s }}
+             pub fn downto_{ty}(n: {ty}) -> {ty} {{
+                 let mut s = 9; for i in (0..=n).rev() {{ s = i; }} s
+             }}\n"
+        ));
+        queries.push_str(&format!(
+            "def q_{ty} : Query := {{ args := [.scalar ⟨.{width}, {signed}, BitVec.ofNat 128 2⟩] }}\n"
+        ));
+        for (name, post) in
+            [("up", "result 1"), ("upto", "result 3"), ("down", "result 0"), ("downto", "result 0")]
+        {
+            cases.push((format!("{name}_{ty}"), format!("q_{ty}"), post));
+        }
+    }
+    let cases: Vec<_> = cases.iter().map(|(n, q, p)| (n.as_str(), q.as_str(), *p)).collect();
+    check_iterator_termination(
+        &src,
+        &cases,
+        &queries,
+        |ids| {
+            let mut proofs = String::new();
+            for (ty, width, signed) in types {
+                for (name, template) in [
+                    ("up", include_str!("IntRangeXor.lean.in")),
+                    ("upto", include_str!("IntRangeInclusiveXor.lean.in")),
+                ] {
+                    if (name, *ty) == ("up", "usize") {
+                        continue;
+                    }
+                    proofs.push('\n');
+                    proofs.push_str(
+                        &template
+                            .replace("@NAME@", &format!("{name}_{ty}"))
+                            .replace("@WIDTH@", width)
+                            .replace("@SIGNED@", &signed.to_string())
+                            .replace("@BODY@", &ids[&format!("{name}_{ty}")].to_string()),
+                    );
+                }
+            }
+            proofs
+        },
+        &[],
+    );
+}
+
+#[test]
+fn captured_narrow_unsigned_range_loops_terminate() {
+    check_integer_range_loops(&[("u8", "i8", false), ("u16", "i16", false), ("u32", "i32", false)]);
+}
+
+#[test]
+fn captured_wide_unsigned_range_loops_terminate() {
+    check_integer_range_loops(&[
+        ("u64", "i64", false),
+        ("u128", "i128", false),
+        ("usize", "isize", false),
+    ]);
+}
+
+#[test]
+fn captured_narrow_signed_range_loops_terminate() {
+    check_integer_range_loops(&[("i8", "i8", true), ("i16", "i16", true), ("i32", "i32", true)]);
+}
+
+#[test]
+fn captured_wide_signed_range_loops_terminate() {
+    check_integer_range_loops(&[
+        ("i64", "i64", true),
+        ("i128", "i128", true),
+        ("isize", "isize", true),
+    ]);
 }
 
 #[test]

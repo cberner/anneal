@@ -4136,3 +4136,86 @@ fn enumerated_chunks_exact_core_calls_validate() {
     assert!(!next(item(u.clone(), reference(Mutability::Shared, u8_ty.clone()))));
     assert!(!next(item(reference(Mutability::Shared, u8_ty.clone()), reference(Mutability::Shared, u8_ty))));
 }
+
+/// A range operation takes a range of `core`, which capture identifies by its
+/// path, and outside the default profile only one over `usize`. The rule in
+/// Lean sees the fields alone and would also step a struct of the crate or a
+/// tuple with the same fields.
+#[test]
+fn range_core_calls_need_a_range_of_core_and_its_profile() {
+    let accepts = |mode, op: CoreCallOp, args: Vec<Ty>, dst: Ty| {
+        let call = Terminator::CoreCall {
+            op,
+            args: (1..=args.len()).map(|local| Operand::Move { local: local as u32 }).collect(),
+            dst: place(0, vec![]),
+            target: Some(1),
+            unwind: UnwindAction::Unreachable,
+        };
+        let block = |terminator| Block { statements: vec![], terminator, cleanup: false };
+        let body = Body::try_new_with_mode(
+            args.len(),
+            false,
+            [vec![dst], args].concat(),
+            vec![block(call), block(Terminator::Ret)],
+            "test::range_core_call".into(),
+            BTreeSet::new(),
+            AbiKind::Rust,
+            mode,
+        );
+        if let Err(error) = &body {
+            assert!(error.starts_with("invalid CoreCall Range"), "{error}");
+        }
+        body.is_ok()
+    };
+    // Which of `next`, `into_iter`, `rev`, and `RangeInclusive::new` accept
+    // `range`, whose index type is `index`.
+    let ops = |mode, size, range: &Ty, index: &Ty| {
+        let receiver = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(range.clone()) };
+        let key = "anneal:rev:test".to_owned();
+        let rev = StructTy::try_new_synthetic(key, size, 2, vec![0], vec![range.clone()]);
+        let bounds = vec![index.clone(), index.clone()];
+        [
+            accepts(
+                mode,
+                CoreCallOp::RangeNext,
+                vec![receiver],
+                Ty::Option { elem: Box::new(index.clone()) },
+            ),
+            accepts(mode, CoreCallOp::RangeIntoIter, vec![range.clone()], range.clone()),
+            // No `Rev` holds a struct that is no range.
+            rev.is_ok_and(|rev| {
+                accepts(mode, CoreCallOp::RangeRev, vec![range.clone()], Ty::Struct(rev))
+            }),
+            accepts(mode, CoreCallOp::RangeInclusiveNew, bounds, range.clone()),
+        ]
+    };
+
+    let half_open = (8, vec![0, 4], vec![u32_ty(), u32_ty()]);
+    let inclusive = (12, vec![0, 4, 8], vec![u32_ty(), u32_ty(), Ty::Bool]);
+    for (name, (size, offsets, fields), expected) in [
+        ("Range<u32>", half_open, [true, true, true, false]),
+        ("RangeInclusive<u32>", inclusive, [true; 4]),
+    ] {
+        let key = format!("anneal:adt:v1:core::ops::range::{name}");
+        let core = StructTy::try_new_synthetic(key, size, 2, offsets.clone(), fields.clone());
+        let core = Ty::Struct(core.unwrap());
+        assert_eq!(ops(AliasingMode::NoAliasingV2, size, &core, &u32_ty()), expected, "{name}");
+        for mode in [AliasingMode::TreeBorrowsV3, AliasingMode::ConcurrentV2] {
+            assert_eq!(ops(mode, size, &core, &u32_ty()), [false; 4], "{name}");
+        }
+        for other in [
+            StructTy::try_new(77, size, 2, offsets.clone(), fields.clone()),
+            StructTy::try_new_tuple(size, 2, offsets, fields),
+        ] {
+            let other = Ty::Struct(other.unwrap());
+            let accepted = ops(AliasingMode::NoAliasingV2, size, &other, &u32_ty());
+            assert_eq!(accepted, [false; 4], "{name}");
+        }
+    }
+    let usize_range = Ty::Range { elem: Box::new(usize_ty()) };
+    for mode in
+        [AliasingMode::NoAliasingV2, AliasingMode::TreeBorrowsV3, AliasingMode::ConcurrentV2]
+    {
+        assert_eq!(ops(mode, 16, &usize_range, &usize_ty())[..2], [true, true]);
+    }
+}

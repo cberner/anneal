@@ -43,6 +43,7 @@
     "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean",
     "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean",
     "trusted/lean/Trusted/MirSemantics/VecContracts.lean",
-    "trusted/lean/Trusted/MirSemantics/X86Dispatch.lean"
+    "trusted/lean/Trusted/MirSemantics/X86Dispatch.lean",
+    "trusted/lean/Trusted/MirSemantics/X86Ops.lean"
   ]
 }

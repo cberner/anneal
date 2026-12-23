@@ -55,7 +55,7 @@ pub use ir::{
     IteratorOp, Manifest, Mutability, Operand, PanicStrategy, Place, Program, ProjectionElem,
     RodataByte, Rvalue, Scope, SimdElemTy, Statement, StdlibCrate, StructLayout, StructTy,
     SysrootNumKind, SysrootNumOp, Terminator, Ty, UnOp, UnionTy, UnwindAction, VtableDesc,
-    VtableMethod, X86Feature, X86Features,
+    VtableMethod, X86Feature, X86Features, X86Op, X86Vector,
 };
 pub use memory::{
     Allocation, CallerMemory, LayoutData, MAX_HOST_ALLOC_BYTES, MAX_HOST_DECODE_NODES,

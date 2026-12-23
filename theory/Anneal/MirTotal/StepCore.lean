@@ -294,7 +294,8 @@ theorem checkValBy_eq (tyEq : MirTy → MirTy → Bool)
       .ok ((encodeUIntComp endian (byteSizeComp w) sv.bits.toNat).map
           (fun byte => AllocByte.init byte none) ++
         [AllocByte.init (if b then 1 else 0) none] ++
-        List.replicate (byteSizeComp w - 1) AllocByte.uninit)
+        List.replicate (Nat.pow 2 (intLayoutComp w).alignLog2 - 1)
+          AllocByte.uninit)
     | _, _ => .error .unsupported
 
 /-- Agreement between `encodeValBy` and `encodeVal` when `tyEq` agrees with
@@ -373,7 +374,9 @@ theorem encodeValBy_eq (tyEq : MirTy → MirTy → Bool)
                         cases v2 with
                         | bool _ =>
                           cases vr2 with
-                          | nil => dsimp only; rw [byteSizeComp_eq, encodeUIntComp_eq]
+                          | nil =>
+                            dsimp only
+                            rw [byteSizeComp_eq, encodeUIntComp_eq, intLayoutComp_eq]
                           | cons _ _ => rfl
                         | scalar _ | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _
                         | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _

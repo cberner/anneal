@@ -36,6 +36,8 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+attribute [instance] lp64Layout
+
 private noncomputable def emptyTbState : StateTb :=
   { frames := []
     nextFrameId := 1

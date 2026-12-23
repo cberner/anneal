@@ -795,7 +795,7 @@ anchor = '''
 noncomputable def execArraySubsliceOutcome (m : MemoryState)
     (reqMut inMut : Mutability) (elem : MirTy) (len : Nat) (p : PtrVal)
     (startOff endOff : Nat) : CoreCallOutcome :=
-  if !Nat.blt len (Nat.pow 2 64) then'''
+  if !Nat.blt len (Nat.pow 2 tp.ptrBits) then'''
 replacement = '''
 noncomputable def execArraySubsliceOutcome (m : MemoryState)
     (reqMut inMut : Mutability) (elem : MirTy) (len : Nat) (p : PtrVal)

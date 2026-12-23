@@ -424,6 +424,13 @@ impl Args {
                 ir::CaptureTarget::X86_64UnknownLinuxGnu.as_str(),
             )));
         }
+        if self.experimental_tree_borrows && target.layout().pointer_bits != 64 {
+            return Err(Failure::unsupported(format!(
+                "--experimental-tree-borrows does not support {}: Profile v3 models only 64-bit \
+                 pointers",
+                target.as_str(),
+            )));
+        }
         Ok(target)
     }
 
@@ -783,8 +790,12 @@ fn resolve_verify_shard_plan(
     }
 }
 
-fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
+fn run(args: Args) -> Result<serde_json::Value, Failure> {
     let target = args.resolved_target()?;
+    ir::with_target_layout(target.layout(), || run_for_target(args, target))
+}
+
+fn run_for_target(mut args: Args, target: ir::CaptureTarget) -> Result<serde_json::Value, Failure> {
     // Declarations, selectors, and cfgs are sets. A declared alias selects its
     // canonical filename; it does not expose other ambient aliases to rustc.
     // The recording loader uses those names and their ancestor directories as
@@ -1299,6 +1310,19 @@ mod tests {
             let err = resolve_with(other.as_str(), &["--concurrent"]).unwrap_err();
             assert_eq!(err.status, "unsupported");
             let expected = format!("--concurrent does not support {}", other.as_str());
+            assert!(err.diagnostics[0].contains(&expected), "{err:?}");
+        }
+        // Profile v3 has 64-bit pointers.
+        for target in ir::CaptureTarget::ALL {
+            let result = resolve_with(target.as_str(), &["--experimental-tree-borrows"]);
+            if target.layout().pointer_bits == 64 {
+                assert_eq!(result.unwrap(), target);
+                continue;
+            }
+            let err = result.unwrap_err();
+            assert_eq!(err.status, "unsupported");
+            let expected =
+                format!("--experimental-tree-borrows does not support {}", target.as_str());
             assert!(err.diagnostics[0].contains(&expected), "{err:?}");
         }
     }

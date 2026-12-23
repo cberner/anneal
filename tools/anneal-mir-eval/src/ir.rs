@@ -24,7 +24,7 @@ use serde::{
     ser::{SerializeMap, SerializeSeq},
 };
 
-use crate::value::is_slice_iterator_state;
+use crate::{target::TargetLayout, value::is_slice_iterator_state};
 
 mod adt;
 mod call_via;
@@ -175,24 +175,26 @@ pub enum IntWidth {
 }
 
 impl IntWidth {
-    /// Width in bytes (`1`, `2`, `4`, `8`, or `16`).
-    pub const fn byte_size(self) -> usize {
+    /// Width in bytes (`1`, `2`, `4`, `8`, or `16`). `Isize` has the pointer
+    /// width of the target ([`TargetLayout::current`]).
+    pub fn byte_size(self) -> usize {
         match self {
             Self::I8 => 1,
             Self::I16 => 2,
             Self::I32 => 4,
-            Self::I64 | Self::Isize => 8,
+            Self::I64 => 8,
             Self::I128 => 16,
+            Self::Isize => TargetLayout::current().pointer_bytes(),
         }
     }
 
     /// Width in bits (`8`, `16`, `32`, `64`, or `128`).
-    pub const fn bits(self) -> u32 {
+    pub fn bits(self) -> u32 {
         (self.byte_size() as u32) * 8
     }
 
     /// Low `self.bits()` mask inside `u128`.
-    pub const fn mask(self) -> u128 {
+    pub fn mask(self) -> u128 {
         let bits = self.bits();
         if bits == 128 { u128::MAX } else { (1u128 << bits) - 1 }
     }
@@ -2058,6 +2060,8 @@ pub enum CaptureTarget {
     Aarch64UnknownLinuxGnu,
     #[serde(rename = "x86_64-unknown-linux-musl")]
     X86_64UnknownLinuxMusl,
+    #[serde(rename = "armv7-unknown-linux-gnueabihf")]
+    Armv7UnknownLinuxGnueabihf,
     /// A target that capture and Lean do not support. Profile v2 refuses it.
     /// Profile v1 has no operation that depends on the target.
     #[serde(rename = "other")]
@@ -2070,6 +2074,7 @@ impl CaptureTarget {
             "x86_64-unknown-linux-gnu" => Self::X86_64UnknownLinuxGnu,
             "aarch64-unknown-linux-gnu" => Self::Aarch64UnknownLinuxGnu,
             "x86_64-unknown-linux-musl" => Self::X86_64UnknownLinuxMusl,
+            "armv7-unknown-linux-gnueabihf" => Self::Armv7UnknownLinuxGnueabihf,
             _ => Self::Other,
         }
     }
@@ -2080,7 +2085,21 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxGnu => "x86_64-unknown-linux-gnu",
             Self::Aarch64UnknownLinuxGnu => "aarch64-unknown-linux-gnu",
             Self::X86_64UnknownLinuxMusl => "x86_64-unknown-linux-musl",
+            Self::Armv7UnknownLinuxGnueabihf => "armv7-unknown-linux-gnueabihf",
             Self::Other => "other",
+        }
+    }
+
+    /// The data layout of the target, matching
+    /// `Trusted.MirAst.CaptureTarget.layoutProfile`. Profile v1 reads it for
+    /// [`Self::Other`] too, and admits only 64-bit pointers there.
+    pub const fn layout(self) -> TargetLayout {
+        match self {
+            Self::X86_64UnknownLinuxGnu => TargetLayout::LP64,
+            Self::Aarch64UnknownLinuxGnu => TargetLayout::LP64,
+            Self::X86_64UnknownLinuxMusl => TargetLayout::LP64,
+            Self::Armv7UnknownLinuxGnueabihf => TargetLayout::ARM32,
+            Self::Other => TargetLayout::LP64,
         }
     }
 }

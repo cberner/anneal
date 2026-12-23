@@ -1144,6 +1144,48 @@ theorem positive_boundary_v2_target_machine_admitted :
         (machineBodyV2 .baseline none) = true :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Guard `boundary_v2_target_layout_admitted`: at the default layout, which has
+64-bit pointers, an `armv7` program refutes `BodyVerifiedV2` even if it states
+64-bit pointers. The program that states its own width is admitted at the layout
+of its target. -/
+theorem refute_boundary_v2_target_layout_admitted :
+    ¬ BodyVerifiedV2 (machineProgV2 .armv7UnknownLinuxGnueabihf .baseline none) 0
+        (machineBodyV2 .baseline none) (fun _ => True) ∧
+      @BodyStaticAdmittedV2 arm32Layout
+        { machineProgV2 .armv7UnknownLinuxGnueabihf .baseline none with
+          pointerWidthBits := 32 }
+        (machineBodyV2 .baseline none) = true :=
+  ⟨fun hVer => Bool.noConfusion hVer.2.1, rfl⟩
+
+/-- Guard `boundary_v2_target_layout_width`: a layout with 64-bit pointers and
+the alignments of `armv7` does not admit an `armv7` program. -/
+theorem refute_boundary_v2_target_layout_width :
+    @BodyStaticAdmittedV2 { arm32Layout with ptrWidth := .p64 }
+        (machineProgV2 .armv7UnknownLinuxGnueabihf .baseline none)
+        (machineBodyV2 .baseline none) = false :=
+  rfl
+
+/-- Guard `boundary_v2_target_layout_alignments`: a layout with 32-bit pointers
+and the alignments of `x86_64` does not admit an `armv7` program. -/
+theorem refute_boundary_v2_target_layout_alignments :
+    @BodyStaticAdmittedV2 { arm32Layout with aligns := lp64Layout.aligns }
+        { machineProgV2 .armv7UnknownLinuxGnueabihf .baseline none with
+          pointerWidthBits := 32 }
+        (machineBodyV2 .baseline none) = false :=
+  rfl
+
+/-- Guard `boundary_v2_args_fit_target`: an empty slice at address `2^32` is no
+argument on a target with 32-bit pointers. The address below it is one. -/
+theorem refute_boundary_v2_args_fit_target :
+    let body : Body :=
+      { machineBodyV2 .baseline none with
+        argumentCount := 1
+        locals := [.unit, .ref .shared (.slice (.int .i8 false))] }
+    let query := fun a => (⟨[.slicePtr ⟨none, a, .isize⟩ 0], ⟨[]⟩⟩ : Query)
+    ¬ @ValidEntryArgsV2 arm32Layout body (query 4294967296) ∧
+      @ValidEntryArgsV2 arm32Layout body (query 4294967295) :=
+  ⟨fun h => Bool.noConfusion h.2.2.2.2.1, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+
 /-- Guard `boundary_v2_target_machine_neon`: a body with a NEON call refutes
 `BodyVerifiedV2` in an `x86_64` program. The same body is admitted in an
 `aarch64` one. -/

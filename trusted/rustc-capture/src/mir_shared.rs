@@ -1516,7 +1516,7 @@ pub(crate) fn decode_rodata_ref_lit<'tcx>(
             Ok(ConstLit::RodataRef { bytes, align_log2, offset_bytes, slice_len: None })
         }
         mir::ConstValue::Scalar(mir::interpret::Scalar::Int(si)) => {
-            if si.size().bytes() != 8 {
+            if si.size().bytes() != ir::TargetLayout::current().pointer_bytes() as u64 {
                 return Err(format!(
                     "unexpected scalar width {} for rodata ref constant {ty_ir:?}",
                     si.size().bytes()

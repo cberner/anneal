@@ -16,6 +16,7 @@ use super::common::*;
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
 const AARCH64: &str = "aarch64-unknown-linux-gnu";
+const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
 const OTHER_X86_64: &[(&str, &str, &str)] = &[(
@@ -135,6 +136,97 @@ fn x86_64_targets_capture_the_same_program_except_for_their_cfgs() {
             fixture.lean_source()
         };
         assert_eq!(avx2(X86_64).replace("x86_64UnknownLinuxGnu", ctor), avx2(target));
+    }
+}
+
+/// With 32-bit pointers, `usize`, references and everything that holds them
+/// shrink. `u64` keeps its alignment on Arm, and `u128` has that of `u64`.
+#[test]
+fn armv7_captures_the_layouts_of_32_bit_pointers() {
+    let source = r#"
+        pub struct Mixed { pub small: u8, pub wide: u128, pub word: usize, pub long: u64 }
+        pub fn swap(x: &Mixed) -> Mixed {
+            Mixed { small: x.small, wide: x.long as u128, word: x.word, long: x.wide as u64 }
+        }
+        pub struct Held { pub v: Option<Vec<u32>>, pub b: Option<Box<[u8]>>, pub n: u8 }
+        pub fn lens(h: &Held) -> usize {
+            let v = match &h.v { Some(v) => v.len(), None => 0 };
+            let b = match &h.b { Some(b) => b.len(), None => 0 };
+            v ^ b ^ h.n as usize
+        }
+        pub fn width() -> usize { size_of::<&[u8]>() + usize::BITS as usize }
+        pub fn sum(a: &[u64], b: &[u64], c: &[u8]) -> u64 {
+            let mut out = 0u64;
+            for (i, x) in a.iter().enumerate() { out ^= *x ^ i as u64; }
+            for (x, y) in a.iter().zip(b.iter()) { out ^= *x ^ *y; }
+            for x in c.chunks_exact(8) { out ^= x[0] as u64; }
+            for i in (0..=3usize).rev() { out ^= i as u64; }
+            out
+        }
+    "#;
+    let arm = captured_for(ARMV7, source);
+    let lean = arm.lean_source();
+    for part in [
+        "public import Trusted.MirSemantics.Boundary\n",
+        "\nattribute [instance] Trusted.MirAst.arm32Layout\n",
+        "    pointerWidthBits := 32,\n",
+        "    target := Trusted.MirAst.CaptureTarget.armv7UnknownLinuxGnueabihf\n  }",
+        // Size, alignment as a power of two, and field offsets.
+        " 32 3 [28, 0, 24, 16])",
+        // Three words for a `Vec` and two for a boxed slice. Capture compares
+        // their order and the value of `None` with those of rustc.
+        " 24 2 [0, 12, 20])",
+        // `Enumerate`, `Zip` and `ChunksExact` of slices, and the reversed
+        // `RangeInclusive`.
+        " 12 2 [0, 8])",
+        " 24 2 [0, 8])",
+        " 20 2 [0, 8, 12])",
+        " 12 2 [0, 4, 8])",
+        // The size of a wide pointer plus the bits of a `usize`.
+        "Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 8)",
+        "Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 32)",
+    ] {
+        assert!(lean.contains(part), "{part}: {lean}");
+    }
+    compile_captured_lean_if_trusted_sources_present(&arm.output.join("Captured.lean"));
+
+    let x86 = captured_for(X86_64, source).lean_source();
+    assert!(!x86.contains("arm32Layout") && !x86.contains("MirSemantics"), "{x86}");
+    assert!(x86.contains("    pointerWidthBits := 64,\n"), "{x86}");
+}
+
+/// A fieldless enum has the alignment that the target gives its tag, and
+/// `repr(align)` can raise it. armv7 aligns `u128` to 8 bytes and x86_64 to 16.
+#[test]
+fn fieldless_enums_are_captured_with_the_alignment_of_the_target() {
+    let tag = "(Trusted.MirAst.MirTy.enum {";
+    let raised = "    size := 16,\n    alignLog2 := 4,\n";
+    for (target, repr, part) in [
+        (ARMV7, "u128", tag),
+        (ARMV7, "u128, align(16)", raised),
+        (X86_64, "u128", tag),
+        // `u128` already has this alignment.
+        (X86_64, "u128, align(16)", tag),
+    ] {
+        let source = format!(
+            "#[repr({repr})] pub enum E {{ A = 1, B = 2 }}\n\
+             pub fn align(x: &E) -> usize {{ align_of_val(x) }}"
+        );
+        let fixture = captured_for(target, &source);
+        let lean = fixture.lean_source();
+        assert!(lean.contains(part), "{target}, {repr}: {lean}");
+        assert_eq!(lean.contains(tag), part == tag, "{target}, {repr}: {lean}");
+        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+    }
+}
+
+/// The profiles that model 64-bit pointers only refuse the target.
+#[test]
+fn armv7_has_no_tree_borrows_or_concurrent_capture() {
+    for flag in ["--experimental-tree-borrows", "--concurrent"] {
+        let (fixture, output) = capture_for(ARMV7, "pub fn selected() {}", &[flag]);
+        assert_refused(flag, &fixture, &output, &format!("{flag} does not support {ARMV7}"));
+        assert_eq!(status(&output)["status"], "unsupported");
     }
 }
 

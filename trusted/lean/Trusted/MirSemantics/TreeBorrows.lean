@@ -25,6 +25,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [tp : TargetLayoutProfile]
+
 /-!
 # Ring-0 Miri Tree Borrows Model (`Trusted.MirSemantics.TreeBorrows`)
 

@@ -11,12 +11,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::serialize::{
-    serialize_boxed_ty, serialize_ty_slice, serialize_u128_decimal, serialize_u128_slice_decimal,
+use super::{
+    serialize::{
+        serialize_boxed_ty, serialize_ty_slice, serialize_u128_decimal,
+        serialize_u128_slice_decimal,
+    },
+    target_layout::TargetLayout,
 };
 
-/// Admitted integer widths in the 64-bit little-endian capture profile,
-/// corresponding 1-to-1 to `Trusted.MirAst.IntWidth`.
+/// Admitted integer widths, corresponding 1-to-1 to
+/// `Trusted.MirAst.IntWidth`. `Isize` has the pointer width of the capture
+/// target ([`TargetLayout::current`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IntWidth {
@@ -29,17 +34,18 @@ pub enum IntWidth {
 }
 
 impl IntWidth {
-    pub const fn bits(self) -> u32 {
+    pub fn bits(self) -> u32 {
         match self {
             Self::I8 => 8,
             Self::I16 => 16,
             Self::I32 => 32,
-            Self::I64 | Self::Isize => 64,
+            Self::I64 => 64,
+            Self::Isize => TargetLayout::current().pointer_bits,
             Self::I128 => 128,
         }
     }
 
-    pub const fn mask(self) -> u128 {
+    pub fn mask(self) -> u128 {
         let bits = self.bits();
         if bits == 128 { u128::MAX } else { (1u128 << bits) - 1 }
     }
@@ -97,27 +103,20 @@ pub enum SimdElemTy {
 pub const MAX_SIMD_LANES: usize = 32_768;
 
 impl SimdElemTy {
-    pub const fn byte_size(self) -> usize {
+    /// The integer width with the size and alignment of the lane.
+    const fn bits_width(self) -> IntWidth {
         match self {
-            Self::Int(ity) => (ity.width.bits() / 8) as usize,
-            Self::Float { width } => (width.bits_width().bits() / 8) as usize,
+            Self::Int(ity) => ity.width,
+            Self::Float { width } => width.bits_width(),
         }
     }
 
-    pub const fn align_log2(self) -> u32 {
-        match self {
-            Self::Int(ity) => match ity.width {
-                IntWidth::I8 => 0,
-                IntWidth::I16 => 1,
-                IntWidth::I32 => 2,
-                IntWidth::I64 | IntWidth::Isize => 3,
-                IntWidth::I128 => 4,
-            },
-            Self::Float { width } => match width {
-                FloatWidth::F32 => 2,
-                FloatWidth::F64 => 3,
-            },
-        }
+    pub fn byte_size(self) -> usize {
+        (self.bits_width().bits() / 8) as usize
+    }
+
+    pub fn align_log2(self) -> u32 {
+        TargetLayout::current().int_align_log2(self.bits_width())
     }
 
     pub fn to_ty(self) -> Ty {
@@ -144,16 +143,17 @@ impl SimdElemTy {
 
 /// Whether `Ty::Simd { elem, lanes, align_log2 }` satisfies
 /// `Trusted.MirSemantics.simdAdmitted`: `1 <= lanes <= 32768`, byte size
-/// strictly below `2^61`, `elem.align_log2() <= align_log2 <= 29`, and
-/// byte size divisible by `2^align_log2` (zero trailing padding).
-pub const fn simd_admitted(elem: SimdElemTy, lanes: usize, align_log2: u32) -> bool {
+/// strictly below the target's object size bound,
+/// `elem.align_log2() <= align_log2 <= 29`, and byte size divisible by
+/// `2^align_log2` (zero trailing padding).
+pub fn simd_admitted(elem: SimdElemTy, lanes: usize, align_log2: u32) -> bool {
     if lanes == 0 || lanes > MAX_SIMD_LANES {
         return false;
     }
     let Some(size) = lanes.checked_mul(elem.byte_size()) else {
         return false;
     };
-    if (size as u64) >= (1u64 << 61) {
+    if (size as u64) >= TargetLayout::current().obj_size_bound() {
         return false;
     }
     if align_log2 < elem.align_log2() || align_log2 > 29 {
@@ -253,7 +253,8 @@ impl IntTy {
     /// invocations of `library/core/src/convert/num.rs:393-425,474-497`
     /// (`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, the
     /// second range under `#[cfg(target_pointer_width = "64")]`) cover exactly
-    /// these 97 ordered pairs. For every other pair `try_from` is the blanket
+    /// these 97 ordered pairs. Lines 427-472 list the same pairs for 16-bit
+    /// and 32-bit pointers. For every other pair `try_from` is the blanket
     /// impl over `Into`, whose error type is `Infallible`.
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/convert/num.rs#L393-L497
     pub(crate) fn checked_try_from_admitted(self, dst: IntTy) -> bool {
@@ -457,8 +458,8 @@ impl StructLayout {
 /// (mirroring `layoutOfArrayV2` and `structFieldSpansV2`): one offset per
 /// field, every field placed aligned to `min(field_align, struct_align)` and
 /// in bounds, nonzero-size fields pairwise disjoint, and a size that is a
-/// multiple of the alignment and below `2^61`. Field-type admission depends on
-/// the constructor:
+/// multiple of the alignment and below the target's object size bound.
+/// Field-type admission depends on the constructor:
 /// [`StructTy::try_new`], [`StructTy::try_new_synthetic`], and
 /// [`StructTy::try_new_tuple`] restrict every field to owned Profile v2 data
 /// ([`Ty::is_owned_data`]); [`StructTy::try_new_variant`] additionally admits
@@ -556,8 +557,9 @@ impl StructTy {
             ));
         }
         let size_u64 = u64::try_from(size).map_err(|_| "struct size overflows u64")?;
-        if size_u64 >= (1u64 << 61) {
-            return Err(format!("struct size {size} is not below 2^61"));
+        let size_bound = TargetLayout::current().obj_size_bound();
+        if size_u64 >= size_bound {
+            return Err(format!("struct size {size} is not below 2^{}", size_bound.ilog2()));
         }
         let Some(align) = (align_log2 <= 29).then(|| 1u64 << align_log2) else {
             return Err(format!("struct alignment 2^{align_log2} is unsupported"));
@@ -703,14 +705,12 @@ impl StructTy {
             ));
         }
         let size_u64 = u64::try_from(size).map_err(|_| "struct size overflows u64")?;
-        // `obj_size_bound` "Returns **exclusive** upper bound on object size
-        // in bytes", which is `64 => 1 << 61` on the admitted 64-bit targets;
         // `Trusted.MirSemantics.structSizeBound` is the same bound.
-        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L597-L615
-        if size_u64 >= (1u64 << 61) {
-            return Err(format!("struct size {size} is not below 2^61"));
+        let size_bound = TargetLayout::current().obj_size_bound();
+        if size_u64 >= size_bound {
+            return Err(format!("struct size {size} is not below 2^{}", size_bound.ilog2()));
         }
-        let Some(align) = 1u64.checked_shl(align_log2).filter(|a| *a < (1u64 << 61)) else {
+        let Some(align) = 1u64.checked_shl(align_log2).filter(|a| *a < size_bound) else {
             return Err(format!("struct alignment 2^{align_log2} is unsupported"));
         };
         if !size_u64.is_multiple_of(align) {
@@ -897,7 +897,7 @@ impl TbLocalFacts {
 /// one field, every field in the pointer-free Profile v2 data fragment
 /// ([`Ty::is_supported_v2_data`]), all field offsets `0`, every field's size
 /// and alignment within the union's, alignment at most `2^29`, and size a
-/// multiple of alignment below `2^61`.
+/// multiple of alignment below the target's object size bound.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct UnionTy {
     pub(super) layout: StructLayout,
@@ -915,13 +915,14 @@ impl UnionTy {
             return Err("zero-field union is unsupported".into());
         }
         let size_u64 = u64::try_from(size).map_err(|_| "union size overflows u64")?;
-        if size_u64 >= (1u64 << 61) {
-            return Err(format!("union size {size} is not below 2^61"));
+        let size_bound = TargetLayout::current().obj_size_bound();
+        if size_u64 >= size_bound {
+            return Err(format!("union size {size} is not below 2^{}", size_bound.ilog2()));
         }
         if align_log2 > 29 {
             return Err(format!("union alignment 2^{align_log2} exceeds Align::MAX (2^29)"));
         }
-        let Some(align) = 1u64.checked_shl(align_log2).filter(|a| *a < (1u64 << 61)) else {
+        let Some(align) = 1u64.checked_shl(align_log2).filter(|a| *a < size_bound) else {
             return Err(format!("union alignment 2^{align_log2} is unsupported"));
         };
         if !size_u64.is_multiple_of(align) {
@@ -1305,8 +1306,9 @@ impl AdtEnumTy {
             return Err("duplicate payload enum discriminants are unsupported".into());
         }
         let size_u64 = u64::try_from(size).map_err(|_| "payload enum size overflows u64")?;
-        if size_u64 >= (1u64 << 61) {
-            return Err(format!("payload enum size {size} is not below 2^61"));
+        let size_bound = TargetLayout::current().obj_size_bound();
+        if size_u64 >= size_bound {
+            return Err(format!("payload enum size {size} is not below 2^{}", size_bound.ilog2()));
         }
         let Some(align) = (align_log2 <= 29).then(|| 1u64 << align_log2) else {
             return Err(format!("payload enum alignment 2^{align_log2} is unsupported"));
@@ -1482,26 +1484,17 @@ impl Mutability {
     }
 }
 
-/// Size of the model's `Vec<T>` handle (`Trusted.MirSemantics.layoutOfTyV2`).
-pub const VEC_SIZE: usize = 24;
-/// Alignment (log2) of the model's `Vec<T>` handle.
-pub const VEC_ALIGN_LOG2: u32 = 3;
 /// Byte offset of a `Vec` handle's capacity word
 /// (`Trusted.MirSemantics.vecCapOffsetV2`).
 pub const VEC_CAP_OFFSET: u64 = 0;
-/// Byte offset of a `Vec` handle's buffer pointer word
-/// (`Trusted.MirSemantics.vecPtrOffsetV2`).
-pub const VEC_PTR_OFFSET: u64 = 8;
-/// Byte offset of a `Vec` handle's length word
-/// (`Trusted.MirSemantics.vecLenOffsetV2`).
-pub const VEC_LEN_OFFSET: u64 = 16;
 
-/// Check `rustc`'s layout of a `Vec<T>` against the model's handle: size,
+/// Check `rustc`'s layout of a `Vec<T>` against the model's handle, which is
+/// three pointer-sized words (`Trusted.MirSemantics.layoutOfTyV2`): size,
 /// alignment, and the offsets of the capacity, buffer pointer, and length
-/// words (`Trusted.MirSemantics.encodeVecHandleV2`), each of which must be
-/// one 8-byte word (`word_sizes`, in the order capacity, pointer, length).
-/// Rust leaves the field order unspecified, so a compiler that reorders them
-/// is refused here rather than modeled with the wrong order.
+/// words (`vecCapOffsetV2`, `vecPtrOffsetV2`, and `vecLenOffsetV2`), each of
+/// which must be one word (`word_sizes`, in the order capacity, pointer,
+/// length). Rust leaves the field order unspecified, so a compiler that
+/// reorders them is refused here rather than modeled with the wrong order.
 pub fn check_vec_layout(
     size: u64,
     align_log2: u32,
@@ -1510,9 +1503,10 @@ pub fn check_vec_layout(
     len: u64,
     word_sizes: [u64; 3],
 ) -> Result<(), String> {
-    let expected =
-        (VEC_SIZE as u64, VEC_ALIGN_LOG2, VEC_CAP_OFFSET, VEC_PTR_OFFSET, VEC_LEN_OFFSET);
-    if (size, align_log2, cap, ptr, len) != expected || word_sizes != [8; 3] {
+    let target = TargetLayout::current();
+    let word = target.pointer_bytes() as u64;
+    let expected = (3 * word, target.pointer_align_log2, VEC_CAP_OFFSET, word, 2 * word);
+    if (size, align_log2, cap, ptr, len) != expected || word_sizes != [word; 3] {
         return Err(format!(
             "rustc's Vec layout (size {size}, align 2^{align_log2}, cap@{cap}, ptr@{ptr}, \
              len@{len}, word sizes {word_sizes:?}) disagrees with the model's {expected:?}"
@@ -1523,8 +1517,10 @@ pub fn check_vec_layout(
 
 /// `rustc`'s niche value for `Option<Vec<T>>::None` in `RawVecInner.cap`
 /// (`UsizeNoHighBit`, valid range `0..=isize::MAX`; `Niche::reserve` assigns
-/// `u64::MAX = 2^64 - 1`, matching `Trusted.MirSemantics.vecNoneNicheV2`).
-pub const VEC_NONE_NICHE: u128 = u64::MAX as u128;
+/// the target's `usize::MAX`, matching `Trusted.MirSemantics.vecNoneNicheV2`).
+pub fn vec_none_niche() -> u128 {
+    IntWidth::Isize.mask()
+}
 
 /// Kind of owned heap handle whose `Option<H>` uses a niche layout in Profile
 /// v2 (`Trusted.MirSemantics.{Layout,Bytes,Step}`).
@@ -1534,7 +1530,7 @@ pub enum OptionHandleNicheKind {
     /// (`niche_start == 0`) at byte offset `0`.
     Box,
     /// `Option<Vec<T>>`: `RawVecInner.cap : UsizeNoHighBit` niche
-    /// (`niche_start == VEC_NONE_NICHE`) at `VEC_CAP_OFFSET` (`0`).
+    /// (`niche_start == vec_none_niche()`) at `VEC_CAP_OFFSET` (`0`).
     Vec,
 }
 
@@ -1542,9 +1538,10 @@ pub enum OptionHandleNicheKind {
 /// layout against the Profile v2 model
 /// (`Trusted.MirSemantics.{Layout,Bytes,Step}`): `Some` (`variant 1`) is
 /// untagged, `None` (`variant 0`) is the sole niche variant, the niche tag is
-/// 8 bytes at byte offset `0` (`VEC_CAP_OFFSET` for `Vec`) with
-/// `niche_start == 0` for `Box` and `niche_start == VEC_NONE_NICHE` for `Vec`,
-/// and the `Some` payload starts at byte offset `0` (`optionSomeOffsetV2`).
+/// one pointer-sized word at byte offset `0` (`VEC_CAP_OFFSET` for `Vec`) with
+/// `niche_start == 0` for `Box` and `niche_start == vec_none_niche()` for
+/// `Vec`, and the `Some` payload starts at byte offset `0`
+/// (`optionSomeOffsetV2`).
 #[allow(clippy::too_many_arguments)]
 pub fn check_niche_option_handle_layout(
     kind: OptionHandleNicheKind,
@@ -1565,15 +1562,16 @@ pub fn check_niche_option_handle_layout(
              niche={niche_variants:?}) disagree with modeled (None=0 niche, Some=1 untagged)"
         ));
     }
-    if tag_bytes != 8 || tag_offset != expected_tag_offset {
+    let word = TargetLayout::current().pointer_bytes() as u64;
+    if tag_bytes != word || tag_offset != expected_tag_offset {
         return Err(format!(
             "Option<{kind:?}> niche tag (size={tag_bytes}, offset={tag_offset}) \
-             disagrees with modeled (size=8, offset={expected_tag_offset})"
+             disagrees with modeled (size={word}, offset={expected_tag_offset})"
         ));
     }
     let niche_ok = match kind {
         OptionHandleNicheKind::Box => niche_start == 0,
-        OptionHandleNicheKind::Vec => niche_start == VEC_NONE_NICHE,
+        OptionHandleNicheKind::Vec => niche_start == vec_none_niche(),
     };
     if !niche_ok {
         return Err(format!(
@@ -1690,8 +1688,8 @@ pub enum Ty {
     /// Zero-sized function item type (`Trusted.MirAst.MirTy.fnDef`): a nominal
     /// 1-aligned ZST keyed by its canonical instantiated definition path.
     FnDef { id: u32 },
-    /// Non-null 64-bit function pointer type (`Trusted.MirAst.MirTy.fnPtr`):
-    /// an opaque non-zero 64-bit scalar keyed by its canonical signature,
+    /// Non-null function pointer type (`Trusted.MirAst.MirTy.fnPtr`): an
+    /// opaque non-zero pointer-sized scalar keyed by its canonical signature,
     /// safety, ABI, and variadic flag. Indirect calls and function-pointer
     /// coercions stay refused.
     FnPtr { id: u32 },
@@ -2009,20 +2007,20 @@ impl Ty {
     /// Layout `(size_bytes, align_log2)` matching
     /// `Trusted.MirSemantics.layoutOfTyV2`.
     pub fn v2_layout(&self) -> Option<(usize, u32)> {
+        let target = TargetLayout::current();
+        // A thin pointer, a wide pointer, and a `Vec` handle are one, two, and
+        // three words.
+        let words = |n: usize| (n * target.pointer_bytes(), target.pointer_align_log2);
         match self {
             Self::Bool | Self::Ordering => Some((1, 0)),
-            Self::Int(ity) | Self::NonZero(ity) => Some(match ity.width {
-                IntWidth::I8 => (1, 0),
-                IntWidth::I16 => (2, 1),
-                IntWidth::I32 => (4, 2),
-                IntWidth::I64 | IntWidth::Isize => (8, 3),
-                IntWidth::I128 => (16, 4),
-            }),
+            Self::Int(ity) | Self::NonZero(ity) => {
+                Some(((ity.width.bits() / 8) as usize, target.int_align_log2(ity.width)))
+            }
             Self::Float { width } => {
                 Self::Int(IntTy { width: width.bits_width(), signed: false }).v2_layout()
             }
             Self::FnDef { .. } => Some((0, 0)),
-            Self::FnPtr { .. } => Some((8, 3)),
+            Self::FnPtr { .. } => Some(words(1)),
             Self::Simd { elem, lanes, align_log2 } => {
                 if simd_admitted(*elem, *lanes, *align_log2) {
                     Some((lanes * elem.byte_size(), *align_log2))
@@ -2030,15 +2028,17 @@ impl Ty {
                     None
                 }
             }
-            Self::Char => Some((4, 2)),
+            Self::Char => Some((4, target.i32_align_log2)),
             Self::Unit | Self::Never => Some((0, 0)),
             Self::Enum(ety) => match ety.tag_repr() {
                 EnumTagRepr::ZeroSized => Some((0, 0)),
                 EnumTagRepr::Scalar(tag) => Self::Int(tag).v2_layout(),
             },
             Self::OverflowPair(ity) => {
+                // The flag follows the integer, and padding fills the rest of
+                // one alignment unit.
                 let (w_bytes, align_log2) = Self::Int(*ity).v2_layout()?;
-                Some((2 * w_bytes, align_log2))
+                Some((w_bytes + (1 << align_log2), align_log2))
             }
             Self::Array { elem, len } => {
                 let (elem_size, align_log2) = elem.v2_layout()?;
@@ -2056,24 +2056,24 @@ impl Ty {
             Self::RecSelf { .. } => None,
             Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => {
                 Some(if matches!(&**pointee, Self::Slice { .. } | Self::Str | Self::DynTrait { .. }) {
-                    (16, 3)
+                    words(2)
                 } else {
-                    (8, 3)
+                    words(1)
                 })
             }
-            Self::DynMetadata { .. } => Some((8, 3)),
+            Self::DynMetadata { .. } => Some(words(1)),
             Self::Box { pointee } => Some(
                 if matches!(&**pointee, Self::Slice { .. } | Self::Str | Self::DynTrait { .. }) {
-                    (16, 3)
+                    words(2)
                 } else {
-                    (8, 3)
+                    words(1)
                 },
             ),
-            Self::Vec { .. } => Some((VEC_SIZE, VEC_ALIGN_LOG2)),
+            Self::Vec { .. } => Some(words(3)),
             Self::Range { elem }
                 if **elem == Self::Int(IntTy { width: IntWidth::Isize, signed: false }) =>
             {
-                Some((16, 3))
+                Some(words(2))
             }
             Self::RangeTo { elem } | Self::RangeFrom { elem }
                 if matches!(
@@ -2081,7 +2081,7 @@ impl Ty {
                     Self::Int(IntTy { width: IntWidth::Isize, signed: false })
                 ) =>
             {
-                Some((8, 3))
+                Some(words(1))
             }
             Self::Option { elem } => match &**elem {
                 // `Option<Box<T>>` and `Option<Vec<T>>` are niche-encoded
@@ -2090,12 +2090,12 @@ impl Ty {
                 Self::Box { pointee } => Some(
                     if matches!(&**pointee, Self::Slice { .. } | Self::Str | Self::DynTrait { .. })
                     {
-                        (16, 3)
+                        words(2)
                     } else {
-                        (8, 3)
+                        words(1)
                     },
                 ),
-                Self::Vec { .. } => Some((24, 3)),
+                Self::Vec { .. } => Some(words(3)),
                 Self::Bool | Self::Unit => Some((1, 0)),
                 inner => {
                     if !inner.is_sized_no_ref() || !inner.is_option_payload_supported_v2() {
@@ -3740,14 +3740,21 @@ pub(super) fn niche_walk_size(ty: &Ty) -> Option<usize> {
         Ty::Int(ity) => Some(ity.width.bits() as usize / 8),
         Ty::Struct(sty) => Some(sty.layout().size()),
         Ty::AdtEnum(aty) => Some(aty.layout().size()),
-        Ty::Vec { .. } => Some(24),
-        // A niche-free `Option<int>`: a tag as wide as the integer, then it.
+        Ty::Vec { .. } => Some(3 * TargetLayout::current().pointer_bytes()),
+        // A niche-free `Option<int>`: a tag as wide as the alignment of the
+        // integer, then the integer.
         Ty::Option { elem } => match &**elem {
-            Ty::Int(ity) => Some(2 * (ity.width.bits() as usize / 8)),
+            Ty::Int(ity) => Some(option_int_tag_size(*ity) + ity.width.bits() as usize / 8),
             _ => None,
         },
         _ => None,
     }
+}
+
+/// The byte size of the tag of a niche-free `Option<int>`
+/// (`Trusted.MirSemantics.optionTagBytesV2`).
+fn option_int_tag_size(ity: IntTy) -> usize {
+    1 << TargetLayout::current().int_align_log2(ity.width)
 }
 
 /// The values the `w` bytes at offset `off` of any valid value of `ty` can
@@ -3760,10 +3767,11 @@ pub(super) fn niche_scalar_ranges(ty: &Ty, off: usize, w: usize) -> Option<Vec<(
     match ty {
         Ty::Bool => (off == 0 && w == 1).then(|| vec![(0, 1)]),
         Ty::Option { elem } if matches!(&**elem, Ty::Int(_)) => {
-            let tag = niche_walk_size(elem)?;
-            (off == 0 && w == tag).then(|| vec![(0, 1)])
+            let Ty::Int(ity) = &**elem else { return None };
+            (off == 0 && w == option_int_tag_size(*ity)).then(|| vec![(0, 1)])
         }
-        Ty::Vec { .. } => (off == 0 && w == 8).then(|| vec![(0, (1u128 << 63) - 1)]),
+        Ty::Vec { .. } => (off == 0 && w == TargetLayout::current().pointer_bytes())
+            .then(|| vec![(0, IntWidth::Isize.mask() >> 1)]),
         Ty::Struct(sty) => {
             for (&o, field) in sty.layout().field_offsets().iter().zip(sty.fields()) {
                 let size = niche_walk_size(field)?;
@@ -3838,7 +3846,7 @@ pub(super) fn niche_field_untagged(aty: &AdtEnumTy, vi: usize, fi: usize, field_
     }
     if let Ty::Ref { pointee, .. } = field_ty
         && pointee.is_sized()
-        && layout.tag_span() == (off, 8)
+        && layout.tag_span() == (off, TargetLayout::current().pointer_bytes())
         && layout.tag.width == IntWidth::Isize
         && start == 0
         && first == last
@@ -4087,15 +4095,16 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
         // (`ConstValue::ZeroSized`).
         (Ty::FnDef { .. }, ConstLit::ZeroSized) => Ok(()),
         (Ty::FnDef { .. }, _) => Err("fn item constant must use ZeroSized literal".into()),
-        // A `FnPtr` constant is an opaque non-null 64-bit scalar; null (`0`) is
-        // invalid under Rust's function-pointer validity invariant.
+        // A `FnPtr` constant is an opaque non-null pointer-sized scalar; null
+        // (`0`) is invalid under Rust's function-pointer validity invariant.
         (Ty::FnPtr { .. }, ConstLit::Scalar { bits }) => {
             if *bits == 0 {
                 return Err("null fn pointer constant is invalid".into());
             }
             if *bits > IntWidth::Isize.mask() {
                 return Err(format!(
-                    "scalar constant {bits:#x} exceeds 64-bit fn pointer width"
+                    "scalar constant {bits:#x} exceeds {}-bit fn pointer width",
+                    IntWidth::Isize.bits()
                 ));
             }
             Ok(())
@@ -4281,8 +4290,8 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
             (Ty::Str, Some(len))
                 if matches!(ty, Ty::Ref { mutability: Mutability::Shared, .. }) =>
             {
-                let max_bytes = 1usize << 63;
-                if bytes.len() >= max_bytes || *align_log2 > 29 || *len >= max_bytes {
+                let too_long = |n: usize| n as u64 > TargetLayout::current().isize_max();
+                if too_long(bytes.len()) || *align_log2 > 29 || too_long(*len) {
                     return Err(
                         "rodata str allocation or length exceeds size or alignment limit".into()
                     );

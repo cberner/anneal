@@ -31,6 +31,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [tp : TargetLayoutProfile]
+
 /-!
 # Small-Step Execution Cluster: `EvalStep` (`Trusted.MirSemantics.Step.EvalStep`)
 

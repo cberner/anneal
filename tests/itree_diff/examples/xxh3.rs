@@ -44,16 +44,27 @@
 //! recorded target features and the panic strategy are the same, and all proofs
 //! for the GNU target replay on it unchanged.
 //!
+//! `--target=armv7-unknown-linux-gnueabihf` captures `--scalar` or `--hash`
+//! for a target with 32-bit pointers, with the target's standard library
+//! (`rustup target add`). The trusted Lean files are the same as for every
+//! other target. The theory and the proofs are compiled again with the data
+//! layout of the target, and the proofs first get the changes that
+//! `PTR32_WORDS` and `hash/Ptr32.patch` describe. The crate has no vector code
+//! for 32-bit Arm, so its public functions detect no CPU feature and call the
+//! generic code for long inputs on every processor, with or without NEON. For
+//! the same reason the build without the std feature is the same program, which
+//! `--hash` captures too and compares.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
 //! others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
-//! `--no-std` lack the std feature. Every capture has one module so body
-//! indices remain stable. Check the entire generated Lean file before running
-//! any proofs. No external build scripts, prebuilt proofs or object files from
-//! xxh3 are used.
+//! `--no-std` and the second one of `--hash` for armv7 lack the std feature.
+//! Every capture has one module so body indices remain stable. Check the entire
+//! generated Lean file before running any proofs. No external build scripts,
+//! prebuilt proofs or object files from xxh3 are used.
 
 use std::{
     collections::HashSet,
@@ -79,6 +90,7 @@ use sha2::{Digest, Sha256};
 const X86_64: &str = "x86_64-unknown-linux-gnu";
 const AARCH64: &str = "aarch64-unknown-linux-gnu";
 const X86_64_MUSL: &str = "x86_64-unknown-linux-musl";
+const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -133,6 +145,10 @@ const HASH_PROOFS: &[&str] = &[
 /// Those for aarch64.
 const NEON_PROOFS: &[&str] =
     &["Result.NeonWindows", "Result.Neon", "Result.NeonPublic", "Result.NeonDispatch"];
+
+/// Those for a target with 32-bit pointers and no vector code in the crate.
+const PTR32_PROOFS: &[&str] =
+    &["Result.GenericPublic", "Result.GenericDispatch", "Result.Ptr32Public"];
 
 /// Those that need only the functions in `SCALAR`, for every target.
 const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
@@ -225,7 +241,13 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (_, Build::Avx512f, X86_64_MUSL) => {
             "408b386c5b322a7953783d3bc874f6c3fecf147c064c03de008bc6bc59896743"
         }
-        _ => panic!("{target} needs --word, --scalar or --hash"),
+        (Mode::Scalar, _, ARMV7) => {
+            "93b4933e31873cebfb09fb0fc437eace915b40c7df379316fc139b04b11de2fb"
+        }
+        (Mode::Hash, Build::Std | Build::Baseline, ARMV7) => {
+            "6f3941a4e23cfa50b7bd2b206d50cda7f3c1111f0b297ba208cb064a18ee1c64"
+        }
+        _ => panic!("no such capture for {target}"),
     }
 }
 
@@ -269,8 +291,91 @@ fn constructor(target: &str) -> &'static str {
         X86_64 => "x86_64UnknownLinuxGnu",
         AARCH64 => "aarch64UnknownLinuxGnu",
         X86_64_MUSL => "x86_64UnknownLinuxMusl",
+        ARMV7 => "armv7UnknownLinuxGnueabihf",
         _ => panic!("unexpected target {target}"),
     }
+}
+
+/// The width of a pointer on the target.
+fn pointer_bits(target: &str) -> u32 {
+    match target {
+        ARMV7 => 32,
+        _ => 64,
+    }
+}
+
+/// The instances that describe a target for which the default instances at the
+/// end of `Trusted.MirSemantics.Boundary` are wrong. [`collect`] then compiles
+/// the theory and the proofs with these instead. It compiles `trusted/lean`
+/// once, from the same text for every target.
+fn instances(target: &str) -> &'static [&'static str] {
+    match target {
+        ARMV7 => &["Trusted.MirAst.arm32Layout"],
+        _ => &[],
+    }
+}
+
+/// The module that declares [`instances`]. Lean tries the later of two
+/// instances first, and this module comes after the one with the default.
+const TARGET_LAYOUT: &str = "TargetLayout";
+
+fn target_layout(target: &str) -> String {
+    let instances: String =
+        instances(target).iter().map(|i| format!("attribute [instance] {i}\n")).collect();
+    format!(
+        "module\nprelude\npublic import Trusted.MirSemantics.Boundary\n\
+         @[expose] public section\n{instances}end\n"
+    )
+}
+
+/// What 32-bit pointers change throughout the proofs: `usize` and lengths stay
+/// below `2 ^ 32` and `2 ^ 31`, and `u64` has the alignment that
+/// `Exec/WordAlign` reads from the layout.
+const PTR32_WORDS: [(&str, &str); 6] = [
+    ("18446744073709551616", "4294967296"),
+    ("9223372036854775808", "2147483648"),
+    ("1152921504606846976", "268435456"),
+    ("2 ^ 63", "2 ^ 31"),
+    ("pointerWidthBits 64", "pointerWidthBits 32"),
+    ("3 ≤ al", "wordAlign ≤ al"),
+];
+
+/// Rewrite the proof `file` for 32-bit pointers with [`PTR32_WORDS`] and then
+/// with its part of `patch`, a unified diff. Every hunk must find its old lines
+/// exactly once. This changes proofs only: Lean checks the result, and the
+/// statements about a capture are those of its `Result` module.
+fn with_32_bit_pointers(file: &str, mut text: String, patch: &str) -> String {
+    for (old, new) in PTR32_WORDS {
+        text = text.replace(old, new);
+    }
+    let Some((_, rest)) = patch.split_once(&format!("\n+++ b/{file}\n")) else { return text };
+    let part = rest.split_once("\n--- a/").map_or(rest, |(part, _)| part);
+    for hunk in part.trim_end_matches('\n').split("@@\n").skip(1) {
+        let (mut old, mut new) = (String::from("\n"), String::from("\n"));
+        for line in hunk.lines().filter(|l| !l.starts_with("@@ ")) {
+            let (kind, line) = line.split_at_checked(1).unwrap_or((" ", ""));
+            assert!(["-", "+", " "].contains(&kind), "{file}: {kind}{line}");
+            if kind != "+" {
+                old.extend([line, "\n"]);
+            }
+            if kind != "-" {
+                new.extend([line, "\n"]);
+            }
+        }
+        assert_eq!(text.matches(&old).count(), 1, "{file} has other lines than{old}");
+        text = text.replace(&old, &new);
+    }
+    text
+}
+
+/// Add an import of `module` after the last one of `text`.
+fn with_import(text: &str, module: &str) -> String {
+    let lines: Vec<_> = text.lines().collect();
+    let public = |line: &&str| line.starts_with("public import ");
+    let last = lines.iter().rposition(|l| public(l) || l.starts_with("import ")).unwrap();
+    let keyword = if public(&lines[last]) { "public import" } else { "import" };
+    let (head, tail) = lines.split_at(last + 1);
+    format!("{}\n{keyword} {module}\n{}\n", head.join("\n"), tail.join("\n"))
 }
 
 /// Another target whose capture must differ only in the target it names.
@@ -297,17 +402,24 @@ fn check_only_target_differs(mode: Mode, build: Build, target: &str, other: &str
 }
 
 /// A Lean module which checks that the captures of `--hash` or `--scalar` are
-/// for `target`, a 64-bit one. The results that this replay states are about
-/// those captures.
+/// for `target`, and that the proofs were compiled with its data layout. The
+/// results that this replay states are about those captures.
 fn target_check(builds: &[Build], target: &str) -> String {
     let modules = || builds.iter().map(|build| build.module());
-    let imports: String = modules().map(|module| format!("import {module}\n")).collect();
+    // The module that declares the layout which the proofs see.
+    let own = !instances(target).is_empty();
+    let layout = if own { TARGET_LAYOUT } else { "Trusted.MirSemantics.Boundary" };
+    let imports: String =
+        modules().chain([layout]).map(|module| format!("import {module}\n")).collect();
+    let bits = pointer_bits(target);
     let checks: String = modules()
         .map(|module| {
             let target = constructor(target);
             format!(
                 "example : {module}.program.target = .{target} ∧ \
-                 {module}.program.pointerWidthBits = 64 := ⟨rfl, rfl⟩\n"
+                 {module}.program.pointerWidthBits = {bits} := ⟨rfl, rfl⟩\n\
+                 example : (inferInstance : Trusted.MirAst.TargetLayoutProfile) = \
+                 {module}.program.target.layoutProfile := rfl\n"
             )
         })
         .collect();
@@ -380,8 +492,9 @@ struct Module {
 /// Collect the modules that `name` needs and that `dir` has no object file for,
 /// imports first. A proof is copied from its template to `dir`, where captured
 /// modules already are. Other modules come from the repository. Imports found
-/// in none of these belong to Lean.
-fn collect(root: &Path, dir: &Path, name: &str, modules: &mut Vec<Module>) {
+/// in none of these belong to Lean. For a target with [`instances`] the theory
+/// is copied too, and it and the proofs import [`TARGET_LAYOUT`].
+fn collect(root: &Path, dir: &Path, name: &str, target: &str, modules: &mut Vec<Module>) {
     let rel = name.replace('.', "/");
     if modules.iter().any(|m| m.name == name) || dir.join(format!("{rel}.olean")).is_file() {
         return;
@@ -391,7 +504,7 @@ fn collect(root: &Path, dir: &Path, name: &str, modules: &mut Vec<Module>) {
     if template.is_file() {
         let copy = dir.join(&file);
         fs::create_dir_all(copy.parent().unwrap()).unwrap();
-        fs::copy(template, copy).unwrap();
+        fs::copy(&template, copy).unwrap();
     }
     let base = if name.starts_with("Trusted.") {
         root.join("trusted/lean")
@@ -400,19 +513,34 @@ fn collect(root: &Path, dir: &Path, name: &str, modules: &mut Vec<Module>) {
     } else {
         dir.to_owned()
     };
-    let source = base.join(file);
+    let source = base.join(&file);
     if !source.is_file() {
         assert!(base == dir, "no module {name}");
         return;
     }
-    let text = fs::read_to_string(&source).unwrap();
+    let mut text = fs::read_to_string(&source).unwrap();
+    let mut base = base;
+    if !instances(target).is_empty() && (template.is_file() || name.starts_with("Anneal.")) {
+        if template.is_file() && pointer_bits(target) == 32 {
+            let patch = root.join("tests/itree_diff/tests/xxh3/hash/Ptr32.patch");
+            text = with_32_bit_pointers(
+                &format!("{file}.in"),
+                text,
+                &fs::read_to_string(patch).unwrap(),
+            );
+        }
+        text = with_import(&text, TARGET_LAYOUT);
+        base = dir.to_owned();
+        fs::create_dir_all(dir.join(&file).parent().unwrap()).unwrap();
+        fs::write(dir.join(&file), &text).unwrap();
+    }
     let imports: Vec<_> = text
         .lines()
         .filter_map(|l| l.strip_prefix("public ").unwrap_or(l).strip_prefix("import "))
         .map(str::to_owned)
         .collect();
     for import in &imports {
-        collect(root, dir, import, modules);
+        collect(root, dir, import, target, modules);
     }
     modules.push(Module { name: name.to_owned(), base, imports });
 }
@@ -490,6 +618,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = X86_64_MUSL;
                 continue;
             }
+            Some("--target=armv7-unknown-linux-gnueabihf") => {
+                target = ARMV7;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -514,16 +646,25 @@ fn main() {
     let builds = match mode {
         Mode::NoStd(build) => vec![build],
         Mode::Hash if detects_x86_features(target) => [&[Build::Std][..], &Build::NO_STD].concat(),
+        Mode::Hash if target == ARMV7 => vec![Build::Std, Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {
         capture(&session, &dir, mode, build, target);
     }
+    let own_layout = !instances(target).is_empty();
+    if own_layout {
+        fs::write(dir.join(format!("{TARGET_LAYOUT}.lean")), target_layout(target)).unwrap();
+    }
 
     // Lean resolves a whole top-level namespace from its first matching
     // directory. Put the trace session's base and our additional modules
-    // under one root, without writing into the shared cache.
+    // under one root, without writing into the shared cache. The theory in the
+    // cache is compiled for the default data layout.
     for rel in expected_base_olean_rel_paths() {
+        if own_layout && rel.starts_with("Anneal") {
+            continue;
+        }
         let base = session.olean_paths.iter().find(|p| p.join(&rel).is_file()).unwrap();
         let obj = dir.join(&rel);
         fs::create_dir_all(obj.parent().unwrap()).unwrap();
@@ -554,6 +695,7 @@ fn main() {
     };
     let results = match mode {
         Mode::Hash if detects_x86_features(target) => HASH_PROOFS,
+        Mode::Hash if pointer_bits(target) == 32 => PTR32_PROOFS,
         Mode::Hash => NEON_PROOFS,
         Mode::Scalar => SCALAR_PROOFS,
         _ => &[],
@@ -561,7 +703,7 @@ fn main() {
     if !results.is_empty() {
         let mut modules = Vec::new();
         for name in results {
-            collect(&root, &dir, name, &mut modules);
+            collect(&root, &dir, name, target, &mut modules);
             assert!(modules.iter().any(|m| m.name == *name), "no module {name}");
         }
         // Lean uses the last of several memory limits.

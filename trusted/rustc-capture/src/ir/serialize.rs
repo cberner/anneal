@@ -15,6 +15,7 @@ use serde::{Serialize, Serializer};
 use super::body::{Block, Body, X86Requirement};
 use super::terminators::{CoreCallOp, UnwindAction};
 use super::rvalues::{AliasingMode, Operand};
+use super::target_layout::TargetLayout;
 use super::terminators::{Terminator, VTableDesc, check_call_via_callee};
 use super::types::{Mutability, Ty, check_rec_tys};
 
@@ -211,13 +212,15 @@ pub enum CaptureTarget {
     X86_64UnknownLinuxGnu,
     Aarch64UnknownLinuxGnu,
     X86_64UnknownLinuxMusl,
+    Armv7UnknownLinuxGnueabihf,
 }
 
 impl CaptureTarget {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::X86_64UnknownLinuxGnu,
         Self::Aarch64UnknownLinuxGnu,
         Self::X86_64UnknownLinuxMusl,
+        Self::Armv7UnknownLinuxGnueabihf,
     ];
 
     /// The `rustc` target triple.
@@ -226,6 +229,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxGnu => "x86_64-unknown-linux-gnu",
             Self::Aarch64UnknownLinuxGnu => "aarch64-unknown-linux-gnu",
             Self::X86_64UnknownLinuxMusl => "x86_64-unknown-linux-musl",
+            Self::Armv7UnknownLinuxGnueabihf => "armv7-unknown-linux-gnueabihf",
         }
     }
 
@@ -240,6 +244,18 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxGnu => "x86_64UnknownLinuxGnu",
             Self::Aarch64UnknownLinuxGnu => "aarch64UnknownLinuxGnu",
             Self::X86_64UnknownLinuxMusl => "x86_64UnknownLinuxMusl",
+            Self::Armv7UnknownLinuxGnueabihf => "armv7UnknownLinuxGnueabihf",
+        }
+    }
+
+    /// The instances that describe the machine of this target where the default
+    /// ones at the end of `Trusted.MirSemantics.Boundary` do not.
+    pub const fn lean_instances(self) -> &'static [&'static str] {
+        match self {
+            Self::X86_64UnknownLinuxGnu => &[],
+            Self::Aarch64UnknownLinuxGnu => &[],
+            Self::X86_64UnknownLinuxMusl => &[],
+            Self::Armv7UnknownLinuxGnueabihf => &["Trusted.MirAst.arm32Layout"],
         }
     }
 
@@ -249,6 +265,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxGnu => "x86_64",
             Self::Aarch64UnknownLinuxGnu => "aarch64",
             Self::X86_64UnknownLinuxMusl => "x86_64",
+            Self::Armv7UnknownLinuxGnueabihf => "arm",
         }
     }
 
@@ -258,6 +275,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxGnu => "linux",
             Self::Aarch64UnknownLinuxGnu => "linux",
             Self::X86_64UnknownLinuxMusl => "linux",
+            Self::Armv7UnknownLinuxGnueabihf => "linux",
         }
     }
 
@@ -267,6 +285,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxGnu => "gnu",
             Self::Aarch64UnknownLinuxGnu => "gnu",
             Self::X86_64UnknownLinuxMusl => "musl",
+            Self::Armv7UnknownLinuxGnueabihf => "gnu",
         }
     }
 
@@ -288,6 +307,18 @@ impl CaptureTarget {
             // `base.cpu = "x86-64".into();`
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_musl.rs#L7
             Self::X86_64UnknownLinuxMusl => Some(&["fxsr", "sse", "sse2", "x87"]),
+            Self::Armv7UnknownLinuxGnueabihf => None,
+        }
+    }
+
+    /// Pointer width and alignments, as in
+    /// `Trusted.MirAst.CaptureTarget.layoutProfile`.
+    pub const fn layout(self) -> TargetLayout {
+        match self {
+            Self::X86_64UnknownLinuxGnu => TargetLayout::LP64,
+            Self::Aarch64UnknownLinuxGnu => TargetLayout::LP64,
+            Self::X86_64UnknownLinuxMusl => TargetLayout::LP64,
+            Self::Armv7UnknownLinuxGnueabihf => TargetLayout::ARM32,
         }
     }
 
@@ -296,6 +327,7 @@ impl CaptureTarget {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_gnu.rs#L33-L34
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_unknown_linux_gnu.rs#L15
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_musl.rs#L31-L32
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/armv7_unknown_linux_gnueabihf.rs#L18
     pub const fn data_layout(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => {
@@ -306,6 +338,9 @@ impl CaptureTarget {
             }
             Self::X86_64UnknownLinuxMusl => {
                 "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+            }
+            Self::Armv7UnknownLinuxGnueabihf => {
+                "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
             }
         }
     }
@@ -852,7 +887,14 @@ impl Program {
                 )
             })
         });
-        let uses_profile_v2 = !vtables.is_empty()
+        // Profiles v1 and v3 and the concurrent machine model 64-bit pointers
+        // only (`Trusted.MirSemantics.initState`).
+        let narrow = TargetLayout::current().pointer_bits != 64;
+        if narrow && aliasing_mode != AliasingMode::NoAliasingV2 {
+            return Err("this aliasing mode supports only 64-bit targets".into());
+        }
+        let uses_profile_v2 = narrow
+            || !vtables.is_empty()
             || calls_unsafe_callee
             || target_feature.is_some()
             || bodies.iter().any(|body| body.profile_v2_trigger().is_some());

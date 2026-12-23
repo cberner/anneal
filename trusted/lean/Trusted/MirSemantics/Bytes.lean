@@ -26,6 +26,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [tp : TargetLayoutProfile]
+
 /-!
 # Value Representations (`Trusted.MirSemantics.Bytes`)
 
@@ -239,8 +241,8 @@ noncomputable def initBytes? : List AllocByte → Option (List UInt8)
   discriminant (a `TagEncoding::Direct` tag stores the discriminant truncated
   to the tag width).
 - Overflow pairs `.tuple [.int w _, .bool]`: the integer's `w.byteSize` bytes,
-  the `bool`'s byte, and `w.byteSize - 1` uninitialized padding bytes
-  (`overflowPairLayout`), matching `write_immediate_to_mplace_no_validate`'s
+  the `bool`'s byte, and uninitialized padding bytes up to the size in
+  `overflowPairLayout`, matching `write_immediate_to_mplace_no_validate`'s
   `Immediate::ScalarPair` case
   (`compiler/rustc_const_eval/src/interpret/place.rs`, `rust-lang/rust`
   `8144389c895da997dbdecaa635e41d6a50be6ffd`):
@@ -293,7 +295,7 @@ noncomputable def encodeVal (endian : TargetEndian) (ty : MirTy) (v : Val) :
       .ok ((encodeUInt endian w.byteSize sv.bits.toNat).map
           (fun byte => AllocByte.init byte none) ++
         [AllocByte.init (if b then 1 else 0) none] ++
-        List.replicate (w.byteSize - 1) AllocByte.uninit)
+        List.replicate (Nat.pow 2 (intLayout w).alignLog2 - 1) AllocByte.uninit)
     | _, _ => .error .unsupported
 
 /-- Decode the bytes `bytes` of a value of type `ty` in byte order `endian`:
@@ -420,7 +422,7 @@ noncomputable def evalConstLitV2 (ty : MirTy) (lit : ConstLit) :
       .ok (.scalar ⟨w.bitsWidth, false, truncateBits w.bitsWidth bits⟩)
   | .fnDef _, .zeroSized => .ok .unit
   | .fnPtr _, .fnPtr callee =>
-    if Nat.blt (callee + 1) (Nat.pow 2 64) then
+    if Nat.blt (callee + 1) (Nat.pow 2 tp.ptrBits) then
       .ok (.ptr ⟨some 0, UInt64.ofNat (callee + 1), .isize⟩)
     else
       .error .unsupported
@@ -499,7 +501,7 @@ noncomputable def overwriteBytesAt (buf : List AllocByte) (off : Nat)
 
 /-! ### The `Vec<T>` handle
 
-Every byte position of the model's 24-byte `Vec<T>` handle is defined here
+Every byte position of the model's three-word `Vec<T>` handle is defined here
 and nowhere else. Rust leaves the field order unspecified
 (`library/alloc/src/vec/mod.rs:312-314`, `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
@@ -508,9 +510,9 @@ and nowhere else. Rust leaves the field order unspecified
 > length) triplet. No more, no less. The order of these fields is
 > completely unspecified"
 
-The model uses `rustc`'s order at the pinned compiler, capacity at 0, buffer
-pointer at 8, and length at 16. Capture reads the offsets of
-`buf.inner.cap`, `buf.inner.ptr`, and `len` from `rustc`'s layout of every
+The model uses `rustc`'s order at the pinned compiler: the capacity, the buffer
+pointer, and the length, each one pointer-sized word. Capture reads the offsets
+of `buf.inner.cap`, `buf.inner.ptr`, and `len` from `rustc`'s layout of every
 `Vec` it admits and refuses the `Vec` unless they are these. Only an enum
 whose niche is the capacity (`Result<Vec<T>, E>`) observes the order. -/
 
@@ -518,42 +520,42 @@ whose niche is the capacity (`Result<Vec<T>, E>`) observes the order. -/
 noncomputable def vecCapOffsetV2 : Nat := 0
 
 /-- Byte offset of a `Vec` handle's buffer pointer word. -/
-noncomputable def vecPtrOffsetV2 : Nat := 8
+noncomputable def vecPtrOffsetV2 : Nat := tp.ptrBytes
 
 /-- Byte offset of a `Vec` handle's length word. -/
-noncomputable def vecLenOffsetV2 : Nat := 16
+noncomputable def vecLenOffsetV2 : Nat := tp.twoPtrBytes
 
-/-- The 8-byte word at `off` of a `Vec` handle's bytes. -/
+/-- The pointer-sized word at `off` of a `Vec` handle's bytes. -/
 noncomputable def vecWordV2 (bytes : List AllocByte) (off : Nat) :
     List AllocByte :=
-  (bytes.drop off).take 8
+  (bytes.drop off).take tp.ptrBytes
 
 /-- Encode a `Vec` handle: the capacity, pointer, and length words at
 `vecCapOffsetV2`, `vecPtrOffsetV2`, and `vecLenOffsetV2`. The pointer word
 carries the buffer's provenance; the others carry none. -/
 noncomputable def encodeVecHandleV2 (endian : TargetEndian) (p : PtrVal)
     (cap len : UInt64) : List AllocByte :=
-  (encodeUInt endian 8 cap.toNat).map (fun b => AllocByte.init b none) ++
-    (encodeUInt endian 8 p.offsetBytes.toNat).map
+  (encodeUInt endian tp.ptrBytes cap.toNat).map (fun b => AllocByte.init b none) ++
+    (encodeUInt endian tp.ptrBytes p.offsetBytes.toNat).map
       (fun b => AllocByte.init b p.allocId) ++
-    (encodeUInt endian 8 len.toNat).map (fun b => AllocByte.init b none)
+    (encodeUInt endian tp.ptrBytes len.toNat).map (fun b => AllocByte.init b none)
 
 /-- `rustc`'s niche value for `Option<Vec<T>>::None` in `RawVecInner.cap`
 (`UsizeNoHighBit` valid range `0..=isize::MAX`; `Niche::reserve` assigns
-`u64::MAX = 2^64 - 1`, cross-checked against `tcx.layout_of` by
+`usize::MAX`, cross-checked against `tcx.layout_of` by
 `ir::check_niche_option_handle_layout`). -/
-noncomputable def vecNoneNicheV2 : Nat := Nat.pow 2 64 - 1
+noncomputable def vecNoneNicheV2 : Nat := Nat.pow 2 tp.ptrBits - 1
 
 /-- Encode `rustc`'s `None` of `Option<Vec<T>>`: capacity `vecNoneNicheV2`
-(`u64::MAX = 2^64 - 1`, above `isize::MAX`, so no `Vec` has it) at
+(`usize::MAX`, above `isize::MAX`, so no `Vec` has it) at
 `vecCapOffsetV2`, and uninitialized pointer and length words. -/
 noncomputable def encodeVecNoneV2 (endian : TargetEndian) : List AllocByte :=
-  (encodeUInt endian 8 vecNoneNicheV2).map (fun b => AllocByte.init b none) ++
-    List.replicate 16 .uninit
+  (encodeUInt endian tp.ptrBytes vecNoneNicheV2).map (fun b => AllocByte.init b none) ++
+    List.replicate tp.twoPtrBytes .uninit
 
 /-- Decode a `Vec` handle encoded by `encodeVecHandleV2`, or `none` when a
 word is uninitialized or the capacity word violates `RawVecInner.cap`'s
-`UsizeNoHighBit` validity range (`0..=isize::MAX`, i.e., `< 2^63`;
+`UsizeNoHighBit` validity range (`0..=isize::MAX`, `isizeMaxBytes`;
 `library/alloc/src/raw_vec/mod.rs:39,85-94`, `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). The pointer has the provenance its
 bytes agree on (`readPtrProv?`). -/
@@ -761,10 +763,10 @@ mutual
   Profile v1 scalar, enum, and overflow-pair types to `encodeVal`.
 
   A wide slice pointer is laid out as the `(ptr, meta)` scalar pair that
-  `layoutOfTyV2` documents: 8 data-pointer bytes, then 8 bytes of `usize`
-  length, in `profileV2TargetEndian` order. The pointer bytes store the offset
-  relative to the allocation and carry its `allocId` as provenance. That is the
-  CTFE representation
+  `layoutOfTyV2` documents: `tp.ptrBytes` data-pointer bytes, then as many bytes
+  of `usize` length, in `profileV2TargetEndian` order. The pointer bytes store
+  the offset relative to the allocation and carry its `allocId` as provenance.
+  That is the CTFE representation
   (`compiler/rustc_middle/src/mir/interpret/pointer.rs:166-169`,
   `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 
@@ -823,36 +825,36 @@ mutual
         if isUnsizedTy pt then
           .error .unsupported
         else
-          .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
+          .ok ((encodeUInt endian tp.ptrBytes p.offsetBytes.toNat).map
             (fun b => AllocByte.init b p.allocId))
       | .rawPtr _ (.dynTrait _), .dynPtr p vtId
       | .ref _ (.dynTrait _), .dynPtr p vtId =>
-        if !Nat.blt vtId (Nat.pow 2 64) then
+        if !Nat.blt vtId (Nat.pow 2 tp.ptrBits) then
           .error .unsupported
         else
-          .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
+          .ok ((encodeUInt endian tp.ptrBytes p.offsetBytes.toNat).map
               (fun b => AllocByte.init b p.allocId) ++
-            (encodeUInt endian 8 vtId).map
+            (encodeUInt endian tp.ptrBytes vtId).map
               (fun b => AllocByte.init b (some 0)))
       | .dynMetadata _, .dynMeta vtId =>
-        if !Nat.blt vtId (Nat.pow 2 64) then
+        if !Nat.blt vtId (Nat.pow 2 tp.ptrBits) then
           .error .unsupported
         else
-          .ok ((encodeUInt endian 8 vtId).map
+          .ok ((encodeUInt endian tp.ptrBytes vtId).map
             (fun b => AllocByte.init b (some 0)))
       | .rawPtr _ (.slice _), .slicePtr p len
       | .rawPtr _ .str, .slicePtr p len
       | .ref _ (.slice _), .slicePtr p len
       | .ref _ .str, .slicePtr p len =>
-        .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
+        .ok ((encodeUInt endian tp.ptrBytes p.offsetBytes.toNat).map
             (fun b => AllocByte.init b p.allocId) ++
-          (encodeUInt endian 8 len.toNat).map
+          (encodeUInt endian tp.ptrBytes len.toNat).map
             (fun b => AllocByte.init b none))
       -- A `Vec` handle has `rustc`'s word order (`encodeVecHandleV2`).
       -- Profile v2 admits no raw pointer to a `Vec` or `Box`
       -- (`isSupportedV2LocalTy`), so no program reads these bytes at
-      -- another type. Capacities `>= 2^63` are already refused above by
-      -- `checkValV2`, matching `RawVecInner.cap : UsizeNoHighBit` and
+      -- another type. Capacities above `isize::MAX` are already refused above
+      -- by `checkValV2`, matching `RawVecInner.cap : UsizeNoHighBit` and
       -- `decodeVecHandleV2`.
       | .vec _, .vec p cap len =>
         .ok (encodeVecHandleV2 endian p cap len)
@@ -860,20 +862,20 @@ mutual
         if isUnsizedTy pt then
           .error .unsupported
         else
-          .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
+          .ok ((encodeUInt endian tp.ptrBytes p.offsetBytes.toNat).map
             (fun b => AllocByte.init b p.allocId))
       | .box (.slice _), .boxPtr p (some len) =>
-        .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
+        .ok ((encodeUInt endian tp.ptrBytes p.offsetBytes.toNat).map
             (fun b => AllocByte.init b p.allocId) ++
-          (encodeUInt endian 8 len.toNat).map
+          (encodeUInt endian tp.ptrBytes len.toNat).map
             (fun b => AllocByte.init b none))
       | .range (.int .isize false), .range s e =>
-        .ok ((encodeUInt endian 8 s.toNat ++ encodeUInt endian 8 e.toNat).map
+        .ok ((encodeUInt endian tp.ptrBytes s.toNat ++ encodeUInt endian tp.ptrBytes e.toNat).map
           (fun b => AllocByte.init b none))
       | .rangeTo (.int .isize false), .rangeTo e =>
-        .ok ((encodeUInt endian 8 e.toNat).map (fun b => AllocByte.init b none))
+        .ok ((encodeUInt endian tp.ptrBytes e.toNat).map (fun b => AllocByte.init b none))
       | .rangeFrom (.int .isize false), .rangeFrom s =>
-        .ok ((encodeUInt endian 8 s.toNat).map (fun b => AllocByte.init b none))
+        .ok ((encodeUInt endian tp.ptrBytes s.toNat).map (fun b => AllocByte.init b none))
       | .array elem len, .array vs =>
         if !(layoutOfTyV2 elem).isSome || !Nat.beq vs.length len then
           .error .unsupported
@@ -881,19 +883,19 @@ mutual
           encodeValListWith (encodeValV2 endian elem) vs
       -- `Option<Box<T>>` uses the null niche of the box pointer, as
       -- `Option<&T>` does above, and `Option<Vec<T>>` uses `rustc`'s
-      -- `UsizeNoHighBit` niche (`vecNoneNicheV2 = u64::MAX`, cross-checked
+      -- `UsizeNoHighBit` niche (`vecNoneNicheV2 = usize::MAX`, cross-checked
       -- against `tcx.layout_of` at capture time): a `Some` handle with a
-      -- null box pointer or a capacity `>= 2^63` (checked in the `.vec` arm)
+      -- null box pointer or a capacity above `isize::MAX` (`.vec` arm)
       -- is refused. (The `Vec` contracts never produce that capacity; see
       -- `ensureVecCapacity` and `vecGrowCap`.)
       | .option (.box pt), .optionVal optV =>
         match optV with
         | none =>
           if isUnsizedTy pt then
-            .ok (List.replicate 8 (AllocByte.init 0 none) ++
-              List.replicate 8 .uninit)
+            .ok (List.replicate tp.ptrBytes (AllocByte.init 0 none) ++
+              List.replicate tp.ptrBytes .uninit)
           else
-            .ok (List.replicate 8 (AllocByte.init 0 none))
+            .ok (List.replicate tp.ptrBytes (AllocByte.init 0 none))
         | some (.boxPtr p optLen) =>
           if p.allocId.isNone && Nat.beq p.offsetBytes.toNat 0 then
             .error .unsupported
@@ -968,10 +970,10 @@ mutual
           encodeValListWith (encodeSimdLaneV2 endian elem) vs
       | .fnDef _, .unit => .ok []
       | .fnPtr _, .scalar sv =>
-        .ok ((encodeUInt endian 8 sv.bits.toNat).map
+        .ok ((encodeUInt endian tp.ptrBytes sv.bits.toNat).map
           (fun b => AllocByte.init b none))
       | .fnPtr _, .ptr p =>
-        .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
+        .ok ((encodeUInt endian tp.ptrBytes p.offsetBytes.toNat).map
           (fun b => AllocByte.init b p.allocId))
       -- A payload enum encodes its variant's payload struct, then its tag
       -- (`adtFinishEncodeV2`).
@@ -1017,11 +1019,11 @@ noncomputable def decodePtrLikeV2 (endian : TargetEndian) (pt : MirTy)
   if isUnsizedTy pt then
     match pt with
     | .slice _ | .str =>
-      if !Nat.beq bytes.length 16 then
+      if !Nat.beq bytes.length tp.twoPtrBytes then
         .error .unsupported
       else
-        let pBytes := bytes.take 8
-        let lBytes := bytes.drop 8
+        let pBytes := bytes.take tp.ptrBytes
+        let lBytes := bytes.drop tp.ptrBytes
         match initBytes? pBytes, readPtrProv? pBytes, initBytes? lBytes with
         | some pRaw, some prov, some lRaw =>
           let p : PtrVal := ⟨prov, UInt64.ofNat (decodeUInt endian pRaw), .isize⟩
@@ -1029,11 +1031,11 @@ noncomputable def decodePtrLikeV2 (endian : TargetEndian) (pt : MirTy)
           .ok (some (.slicePtr p len))
         | _, _, _ => .ok none
     | .dynTrait _ =>
-      if !Nat.beq bytes.length 16 then
+      if !Nat.beq bytes.length tp.twoPtrBytes then
         .error .unsupported
       else
-        let pBytes := bytes.take 8
-        let mBytes := bytes.drop 8
+        let pBytes := bytes.take tp.ptrBytes
+        let mBytes := bytes.drop tp.ptrBytes
         match initBytes? pBytes, readPtrProv? pBytes,
             initBytes? mBytes, readPtrProv? mBytes with
         | some pRaw, some prov, some mRaw, some (some 0) =>
@@ -1042,7 +1044,7 @@ noncomputable def decodePtrLikeV2 (endian : TargetEndian) (pt : MirTy)
         | _, _, _, _ => .ok none
     | _ => .error .unsupported
   else
-    if !Nat.beq bytes.length 8 then
+    if !Nat.beq bytes.length tp.ptrBytes then
       .error .unsupported
     else
       match initBytes? bytes, readPtrProv? bytes with
@@ -1066,7 +1068,7 @@ mutual
   This inverts `encodeValV2`. Any uninitialized byte in an active field yields
   `.ok none`, and the caller faults with `.undefined`: raw pointers and integers
   "must not be obtained from uninitialized memory" (`refsValidInMem` quotes the
-  rule). If the 8 pointer bytes do not all carry the same `allocId`, the decoded
+  rule). If the pointer bytes do not all carry the same `allocId`, the decoded
   pointer has no provenance and can be used only for zero-sized accesses. That
   choice is conservative. Length and range bytes ignore provenance, as integer
   loads do at runtime.
@@ -1092,16 +1094,16 @@ mutual
     | .rawPtr _ pt, bytes => decodePtrLikeV2 endian pt bytes
     | .ref _ pt, bytes => decodePtrLikeV2 endian pt bytes
     | .range (.int .isize false), bytes =>
-      if !Nat.beq bytes.length 16 then
+      if !Nat.beq bytes.length tp.twoPtrBytes then
         .error .unsupported
       else
         match initBytes? bytes with
         | none => .ok none
         | some raw =>
-          .ok (some (.range (UInt64.ofNat (decodeUInt endian (raw.take 8)))
-            (UInt64.ofNat (decodeUInt endian (raw.drop 8)))))
+          .ok (some (.range (UInt64.ofNat (decodeUInt endian (raw.take tp.ptrBytes)))
+            (UInt64.ofNat (decodeUInt endian (raw.drop tp.ptrBytes)))))
     | .rangeTo (.int .isize false), bytes =>
-      if !Nat.beq bytes.length 8 then
+      if !Nat.beq bytes.length tp.ptrBytes then
         .error .unsupported
       else
         match initBytes? bytes with
@@ -1109,7 +1111,7 @@ mutual
         | some raw =>
           .ok (some (.rangeTo (UInt64.ofNat (decodeUInt endian raw))))
     | .rangeFrom (.int .isize false), bytes =>
-      if !Nat.beq bytes.length 8 then
+      if !Nat.beq bytes.length tp.ptrBytes then
         .error .unsupported
       else
         match initBytes? bytes with
@@ -1117,9 +1119,10 @@ mutual
         | some raw =>
           .ok (some (.rangeFrom (UInt64.ofNat (decodeUInt endian raw))))
     | .option (.box pt), bytes =>
-      if !Nat.beq bytes.length (if isUnsizedTy pt then 16 else 8) then
+      if !Nat.beq bytes.length
+          (if isUnsizedTy pt then tp.twoPtrBytes else tp.ptrBytes) then
         .error .unsupported
-      else if isAllZeroNoProv (bytes.take 8) then
+      else if isAllZeroNoProv (bytes.take tp.ptrBytes) then
         .ok (some (.optionVal none))
       else
         match decodeValV2 endian (.box pt) bytes with
@@ -1137,7 +1140,7 @@ mutual
         | .ok none => .ok none
         | .error k => .error k
     | .option (.vec e), bytes =>
-      if !Nat.beq bytes.length 24 then
+      if !Nat.beq bytes.length tp.threePtrBytes then
         .error .unsupported
       else
         match initBytes? (vecWordV2 bytes vecCapOffsetV2) with
@@ -1151,7 +1154,7 @@ mutual
             | .ok none => .ok none
             | .error k => .error k
     | .vec _, bytes =>
-      if !Nat.beq bytes.length 24 then
+      if !Nat.beq bytes.length tp.threePtrBytes then
         .error .unsupported
       else
         .ok (decodeVecHandleV2 endian bytes)
@@ -1159,11 +1162,11 @@ mutual
       if isUnsizedTy pt then
         match pt with
         | .slice _ =>
-          if !Nat.beq bytes.length 16 then
+          if !Nat.beq bytes.length tp.twoPtrBytes then
             .error .unsupported
           else
-            let pBytes := bytes.take 8
-            let lBytes := bytes.drop 8
+            let pBytes := bytes.take tp.ptrBytes
+            let lBytes := bytes.drop tp.ptrBytes
             match initBytes? pBytes with
             | none => .ok none
             | some pRaw =>
@@ -1179,7 +1182,7 @@ mutual
                   .ok (some (.boxPtr p (some len)))
         | _ => .error .unsupported
       else
-        if !Nat.beq bytes.length 8 then
+        if !Nat.beq bytes.length tp.ptrBytes then
           .error .unsupported
         else
           match initBytes? bytes with
@@ -1311,7 +1314,7 @@ mutual
       else
         .ok (some .unit)
     | .fnPtr id, bytes =>
-      if !Nat.beq bytes.length 8 then
+      if !Nat.beq bytes.length tp.ptrBytes then
         .error .unsupported
       else
         match initBytes? bytes, readPtrProv? bytes with
@@ -1350,7 +1353,7 @@ mutual
             | .ok none => .ok none
             | .ok (some p) => .ok (some (.adtVal i p))
     | .dynMetadata _, bytes =>
-      if !Nat.beq bytes.length 8 then
+      if !Nat.beq bytes.length tp.ptrBytes then
         .error .unsupported
       else
         match initBytes? bytes, readPtrProv? bytes with
@@ -2403,11 +2406,11 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
         match findAllocation aid m.allocations with
         | none => .error .undefined
         | some a =>
-          if !a.live || !isInBounds a p.offsetBytes.toNat 8 ||
-              !isAligned a p.offsetBytes.toNat 3 then
+          if !a.live || !isInBounds a p.offsetBytes.toNat tp.ptrBytes ||
+              !isAligned a p.offsetBytes.toNat tp.ptrAlignLog2 then
             .error .undefined
           else
-            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 8
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take tp.ptrBytes
             match decodeValV2 profileV2TargetEndian
                 (.ref .shared (.int w s)) sliceBytes with
             | .ok (some (.ptr innerP)) =>
@@ -2416,7 +2419,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .ok none => .error .undefined
             | .error k => .error k
   -- An intra-body `&&str` or `& &mut str`: the outer shared thin reference
-  -- points at a live, aligned, 16-byte slot holding a wide `str` reference
+  -- points at a live, aligned, two-word slot holding a wide `str` reference
   -- that is valid at its own mutability (`sliceFromRawPartsCheck`).
   | .ref innerMut .str, .ptr p =>
     if !Mutability.beq reqMut .shared then
@@ -2428,11 +2431,11 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
         match findAllocation aid m.allocations with
         | none => .error .undefined
         | some a =>
-          if !a.live || !isInBounds a p.offsetBytes.toNat 16 ||
-              !isAligned a p.offsetBytes.toNat 3 then
+          if !a.live || !isInBounds a p.offsetBytes.toNat tp.twoPtrBytes ||
+              !isAligned a p.offsetBytes.toNat tp.ptrAlignLog2 then
             .error .undefined
           else
-            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 16
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take tp.twoPtrBytes
             match decodeValV2 profileV2TargetEndian (.ref innerMut .str)
                 sliceBytes with
             | .ok (some (.slicePtr innerP len)) =>
@@ -2443,7 +2446,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .ok none => .error .undefined
             | .error k => .error k
   -- An intra-body `&&[T]` or `& &mut [T]`: the outer shared thin reference
-  -- points at a live, aligned, 16-byte slot holding a wide slice reference
+  -- points at a live, aligned, two-word slot holding a wide slice reference
   -- that is valid at its own mutability (`sliceValidInMemFromV2`).
   | .ref innerMut (.slice elem), .ptr p =>
     if !Mutability.beq reqMut .shared ||
@@ -2456,11 +2459,11 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
         match findAllocation aid m.allocations with
         | none => .error .undefined
         | some a =>
-          if !a.live || !isInBounds a p.offsetBytes.toNat 16 ||
-              !isAligned a p.offsetBytes.toNat 3 then
+          if !a.live || !isInBounds a p.offsetBytes.toNat tp.twoPtrBytes ||
+              !isAligned a p.offsetBytes.toNat tp.ptrAlignLog2 then
             .error .undefined
           else
-            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 16
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take tp.twoPtrBytes
             match decodeValV2 profileV2TargetEndian (.ref innerMut (.slice elem))
                 sliceBytes with
             | .ok (some (.slicePtr innerP len)) =>
@@ -2483,11 +2486,11 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
         match findAllocation aid m.allocations with
         | none => .error .undefined
         | some a =>
-          if !a.live || !isInBounds a p.offsetBytes.toNat 8 ||
-              !isAligned a p.offsetBytes.toNat 3 then
+          if !a.live || !isInBounds a p.offsetBytes.toNat tp.ptrBytes ||
+              !isAligned a p.offsetBytes.toNat tp.ptrAlignLog2 then
             .error .undefined
           else
-            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 8
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take tp.ptrBytes
             match decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
                 sliceBytes with
             | .ok (some (.ptr innerP)) =>

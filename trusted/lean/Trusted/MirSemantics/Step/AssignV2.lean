@@ -32,6 +32,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [tp : TargetLayoutProfile]
+
 /-!
 # Small-Step Execution Cluster: `AssignV2` (`Trusted.MirSemantics.Step.AssignV2`)
 
@@ -696,9 +698,9 @@ mutual
     | .bool | .ordering => .scalar 0
     | .int w _ | .nonZero w _ => .scalar (intLayout w).alignLog2
     | .float w => .scalar (intLayout w.bitsWidth).alignLog2
-    | .fnPtr _ => .scalar 3
+    | .fnPtr _ => .scalar tp.ptrAlignLog2
     | .unsafeCell inner | .atomic inner => copyReprOfTyV2 inner
-    | .char => .scalar 2
+    | .char => .scalar tp.i32AlignLog2
     | .enum ety =>
       if !enumAdmitted ety then
         .memoryCopy
@@ -707,12 +709,13 @@ mutual
         | .zeroSized => .zst 0
         | .scalar tagW _ => .scalar (intLayout tagW).alignLog2
     | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false)
-    | .dynMetadata _ => .scalar 3
-    | .range (.int .isize false) => .scalarPair 3
+    | .dynMetadata _ => .scalar tp.ptrAlignLog2
+    | .range (.int .isize false) => .scalarPair tp.ptrAlignLog2
     -- A `Box<T>` handle is a pointer (`Unique<T>`), so `rustc` gives it the
     -- reference's `Scalar`/`ScalarPair` representation.
     | .ref _ pt | .rawPtr _ pt | .box pt =>
-      if isUnsizedTy pt then .scalarPair 3 else .scalar 3
+      if isUnsizedTy pt then .scalarPair tp.ptrAlignLog2
+      else .scalar tp.ptrAlignLog2
     | .array elem len =>
       match copyReprOfTyV2 elem with
       | .zst a => .zst a
@@ -1458,7 +1461,8 @@ noncomputable def planSetDiscriminantV2 (endian : TargetEndian) (dstTy : MirTy)
         .ok (.writeTag 0 0 [AllocByte.init (UInt8.ofNat variantIdx) none])
       | .box _ =>
         if Nat.beq variantIdx 0 then
-          .ok (.writeTag 0 3 (List.replicate 8 (AllocByte.init 0 none)))
+          .ok (.writeTag 0 tp.ptrAlignLog2
+            (List.replicate tp.ptrBytes (AllocByte.init 0 none)))
         else
           .ok .checkUntaggedOptionBox
       | .vec e =>
@@ -1468,8 +1472,8 @@ noncomputable def planSetDiscriminantV2 (endian : TargetEndian) (dstTy : MirTy)
           if Nat.beq eLay.size 0 then
             .error .unsupported
           else if Nat.beq variantIdx 0 then
-            .ok (.writeTag vecCapOffsetV2 3
-              ((encodeUInt endian 8 vecNoneNicheV2).map
+            .ok (.writeTag vecCapOffsetV2 tp.ptrAlignLog2
+              ((encodeUInt endian tp.ptrBytes vecNoneNicheV2).map
                 (fun b => AllocByte.init b none)))
           else
             .ok .checkUntaggedOptionVec
@@ -1580,7 +1584,8 @@ noncomputable def execSetDiscrMemV2 (mem : MemoryState)
       if !a.live || !isAligned a baseOff placeAlignLog2 then
         .error .undefined
       else
-        match readBytes mem ⟨aid, baseOff⟩ 8 (Nat.min placeAlignLog2 3) with
+        match readBytes mem ⟨aid, baseOff⟩ tp.ptrBytes
+            (Nat.min placeAlignLog2 tp.ptrAlignLog2) with
         | .error k => .error k
         | .ok tagBytes =>
           if isAllZeroNoProv tagBytes then
@@ -1602,8 +1607,10 @@ noncomputable def execSetDiscrMemV2 (mem : MemoryState)
         .error .undefined
       else
         let effTagAlign :=
-          Nat.min (restrictAlignForOffsetV2 placeAlignLog2 vecCapOffsetV2) 3
-        match readBytes mem ⟨aid, baseOff + vecCapOffsetV2⟩ 8 effTagAlign with
+          Nat.min (restrictAlignForOffsetV2 placeAlignLog2 vecCapOffsetV2)
+            tp.ptrAlignLog2
+        match readBytes mem ⟨aid, baseOff + vecCapOffsetV2⟩ tp.ptrBytes
+            effTagAlign with
         | .error k => .error k
         | .ok tagBytes =>
           if anyByteHasProv tagBytes then

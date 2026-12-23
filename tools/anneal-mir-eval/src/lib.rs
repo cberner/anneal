@@ -34,6 +34,7 @@ pub mod ir;
 pub mod memory;
 pub mod ops;
 pub mod panic_repro;
+pub mod target;
 pub mod value;
 
 pub use counterexample::{
@@ -56,10 +57,9 @@ pub use ir::{
     Terminator, Ty, UnOp, UnionTy, UnwindAction, X86Requirement,
 };
 pub use memory::{
-    Allocation, CallerMemory, ISIZE_MAX_BYTES, LayoutData, MAX_HOST_ALLOC_BYTES,
-    MAX_HOST_DECODE_NODES, MAX_HOST_ZST_ARRAY_ELEMS, MemPlace, MemoryState, RefAccessSpan,
-    STRUCT_SIZE_BOUND, TargetEndian, VEC_CAP_OFFSET_V2, VEC_LEN_OFFSET_V2, VEC_NONE_NICHE_V2,
-    VEC_PTR_OFFSET_V2, decode_val, deinit_indirect, encode_val, eval_const_lit,
+    Allocation, CallerMemory, LayoutData, MAX_HOST_ALLOC_BYTES, MAX_HOST_DECODE_NODES,
+    MAX_HOST_ZST_ARRAY_ELEMS, MemPlace, MemoryState, RefAccessSpan, TargetEndian,
+    VEC_CAP_OFFSET_V2, decode_val, deinit_indirect, encode_val, eval_const_lit,
     has_escaping_rodata_ptr, int_layout, is_slice_all_init, layout_of_ty, load_indirect,
     offset_is_aligned, overflow_pair_layout, ptr_add_in_mem, read_ptr_prov, ref_access_spans,
     ref_access_spans_list, ref_valid_in_mem, refs_stay_in_caller_mem, refs_valid_in_mem,
@@ -71,6 +71,7 @@ pub use panic_repro::{
     FindPanicReport, PanicCounterexample, find_panic_body, find_panic_body_with_policy,
     format_rust_panic_reproducer, minimize_panic_counterexample,
 };
+pub use target::{TargetLayout, with_target_layout};
 pub use value::{
     AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val, WitnessClass,
     check_args_match, check_val, enum_admitted, is_data_ty_v2, is_int_like_ty,

@@ -28,6 +28,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [tp : TargetLayoutProfile]
+
 /-!
 # Heap Allocation Contracts (`Trusted.MirSemantics.AllocContracts`)
 
@@ -99,7 +101,8 @@ noncomputable def VecModel.toVal (v : VecModel) : Val :=
   .vec v.ptr v.cap v.len
 
 /-- Decidable check that `v : VecModel` satisfies `Vec` invariants in `m`,
-including `RawVecInner.cap : UsizeNoHighBit` (`cap < 2^63`) even for ZSTs. -/
+including `RawVecInner.cap : UsizeNoHighBit` (`cap < isizeMaxBytes`) even for
+ZSTs. -/
 noncomputable def vecValidInMem (m : MemoryState) (isMut : Bool)
     (v : VecModel) : Except FaultKind Unit :=
   if !isOwnedDataTyV2 v.elem then
@@ -185,11 +188,11 @@ Zero-sized elements never grow upstream: the `capacity()` of a ZST buffer is
 `usize::MAX` (`:617-620`), so `ensureVecCapacityOutcome` handles `elemSize == 0`
 directly up to `usize::MAX` without calling `vecGrowCap` or mutating
 `self.cap`. If `vecGrowCap` is called directly with `elemSize == 0`, it caps
-the result below `2^63` (`isize::MAX`) to respect `UsizeNoHighBit`'s valid
+the result at `isize::MAX` to respect `UsizeNoHighBit`'s valid
 `Cap` range. -/
 noncomputable def vecGrowCap (elemSize curCap minCap : Nat) : Option Nat :=
-  let u64Bound := Nat.pow 2 64
-  if !Nat.blt minCap u64Bound then
+  let usizeBound := Nat.pow 2 tp.ptrBits
+  if !Nat.blt minCap usizeBound then
     none
   else if Nat.beq elemSize 0 then
     if Nat.blt minCap isizeMaxBytes then some (isizeMaxBytes - 1) else none
@@ -202,7 +205,7 @@ noncomputable def vecGrowCap (elemSize curCap minCap : Nat) : Option Nat :=
       else 1
     let doubled := Nat.max (curCap * 2) (Nat.max minCap minNonZero)
     if Nat.blt (doubled * elemSize) isizeMaxBytes &&
-        Nat.blt doubled u64Bound then
+        Nat.blt doubled usizeBound then
       some doubled
     else
       none
@@ -226,8 +229,8 @@ noncomputable def ensureVecCapacityOutcome (m : MemoryState)
     some (.error .undefined)
   else if Nat.beq lay.size 0 then
     -- Upstream `RawVecInner::capacity(0)` is `usize::MAX`: ZST buffers never
-    -- allocate or mutate `self.cap`, overflowing only at `2^64`.
-    if !Nat.blt minCap (Nat.pow 2 64) then
+    -- allocate or mutate `self.cap`, overflowing only at `2^tp.ptrBits`.
+    if !Nat.blt minCap (Nat.pow 2 tp.ptrBits) then
       none
     else
       some (.ok (m, v))
@@ -480,7 +483,7 @@ noncomputable def evalVecReserveOutcome (m : MemoryState) (elem : MirTy)
   | _, none => .fault .unsupported
   | .ok v, some lay =>
     let minCap := v.len.toNat + additional.toNat
-    if !Nat.blt minCap (Nat.pow 2 64) then
+    if !Nat.blt minCap (Nat.pow 2 tp.ptrBits) then
       .panicked
     else
       match ensureVecCapacityOutcome m lay v minCap with
@@ -572,7 +575,7 @@ noncomputable def evalVecExtendFromSliceOutcome (m : MemoryState)
     | _, _, none => .fault .unsupported
     | .ok v, .ok (), some lay =>
       let newLen := v.len.toNat + srcLen.toNat
-      if !Nat.blt newLen (Nat.pow 2 64) then
+      if !Nat.blt newLen (Nat.pow 2 tp.ptrBits) then
         .panicked
       else
         match ensureVecCapacityOutcome m lay v newLen with

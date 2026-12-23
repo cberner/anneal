@@ -52,7 +52,19 @@ pub static AARCH64: Variant = Variant {
     program: OnceLock::new(),
 };
 
-pub const ALL: [&Variant; 2] = [&NO_STD_AVX2, &AARCH64];
+/// The whole crate for armv7, which has 32-bit pointers. The crate has no
+/// vector code there and asks no detector. The capture without `std` is the
+/// same.
+pub static ARMV7: Variant = Variant {
+    name: "armv7-std",
+    file: "xxh3_armv7_packed.json",
+    packed: include_str!("../fixtures/xxh3_armv7_packed.json"),
+    features: &["std"],
+    json: OnceLock::new(),
+    program: OnceLock::new(),
+};
+
+pub const ALL: [&Variant; 3] = [&NO_STD_AVX2, &AARCH64, &ARMV7];
 
 /// The aarch64 capture, the only one with the NEON bodies.
 pub fn aarch64() -> &'static Program {
@@ -146,9 +158,12 @@ fn fixtures_are_the_packed_differences() {
 #[test]
 fn manifests_configure_the_target_and_its_feature() {
     let (x86, arm) = (CaptureTarget::X86_64UnknownLinuxGnu, CaptureTarget::Aarch64UnknownLinuxGnu);
-    for (variant, bodies, target, feature) in
-        [(&NO_STD_AVX2, 52, x86, Some(X86Requirement::Avx2)), (&AARCH64, 41, arm, None)]
-    {
+    let armv7 = CaptureTarget::Armv7UnknownLinuxGnueabihf;
+    for (variant, bodies, target, feature) in [
+        (&NO_STD_AVX2, 52, x86, Some(X86Requirement::Avx2)),
+        (&AARCH64, 41, arm, None),
+        (&ARMV7, 34, armv7, None),
+    ] {
         let program = variant.program();
         let got = (program.bodies.len(), program.target, program.target_feature);
         assert_eq!(got, (bodies, target, feature), "{}", variant.name);
@@ -367,4 +382,39 @@ fn an_aarch64_program_has_no_x86_parts() {
     });
     refused(&undeclared, "gen_secret_avx2", &[Val::u64(0)], vec![]);
     refused(&undeclared, "hash64_17to128", &[slice(1, 17), slice(1, 17), Val::u64(0)], bytes(17));
+}
+
+/// No body of the armv7 capture asks for a CPU feature, so the answers of the
+/// detectors do not matter.
+#[test]
+fn the_armv7_capture_hashes_with_the_generic_functions() {
+    let program = ARMV7.program();
+    check_all(program, SCALAR);
+    for width in ["hash64", "hash128"] {
+        let bodies = entered(program, &format!("{width}_with_seed"), BOTH, 1025);
+        for kernel in [&format!("{width}_large"), "accumulate_stripe", "scramble_accumulators"] {
+            let generic = format!("rust-path-v1::xxh3::{kernel}_generic");
+            assert!(bodies.contains(&generic), "{kernel}: {bodies:?}");
+        }
+    }
+}
+
+/// An armv7 program runs with the layout of its target only. The same bodies
+/// for a 64-bit target, or with another pointer width, have no result.
+#[test]
+fn an_armv7_program_needs_its_own_layout() {
+    let run = |edit: &dyn Fn(&mut Value)| {
+        let mut json = ARMV7.json().clone();
+        edit(&mut json);
+        let mem = vec![alloc(1, 0, SHARED, &[1; 241])];
+        run_in(&parse(&json), "hash64_with_seed", SCALAR, &[slice(1, 241), Val::u64(0)], mem)
+    };
+    returned(run(&|_| ()));
+    for edit in [
+        &(|json: &mut Value| json["target"] = json!("x86_64-unknown-linux-gnu"))
+            as &dyn Fn(&mut Value),
+        &|json| json["pointer_width_bits"] = json!(64),
+    ] {
+        assert_eq!(fault(run(edit)).kind, FaultKind::Unsupported);
+    }
 }

@@ -735,7 +735,8 @@ private theorem refNestedRefBody_allocations_eq {m1 m2 : MemoryState}
     | some a =>
       dsimp only
       cases decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
-          ((a.bytes.drop p.offsetBytes.toNat).take 8) with
+          ((a.bytes.drop p.offsetBytes.toNat).take
+            (TargetLayoutProfile.ptrBytes inferInstance)) with
       | error k => rfl
       | ok o =>
         cases o with
@@ -820,7 +821,8 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
                   | some a =>
                     dsimp only
                     cases decodeValV2 profileV2TargetEndian (.ref _ .str)
-                        ((a.bytes.drop p.offsetBytes.toNat).take 16) with
+                        ((a.bytes.drop p.offsetBytes.toNat).take
+                          (TargetLayoutProfile.twoPtrBytes inferInstance)) with
                     | error k => rfl
                     | ok o =>
                       cases o with
@@ -849,7 +851,8 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
                     | some a =>
                       dsimp only
                       cases decodeValV2 profileV2TargetEndian (.ref _ (.slice elem))
-                          ((a.bytes.drop p.offsetBytes.toNat).take 16) with
+                          ((a.bytes.drop p.offsetBytes.toNat).take
+                            (TargetLayoutProfile.twoPtrBytes inferInstance)) with
                       | error k => rfl
                       | ok o =>
                         cases o with
@@ -1912,9 +1915,18 @@ theorem valueAccessSpansListWithVTables_allocations_eq {m1 m2 : MemoryState}
     nestedOwnedAccessSpansList_allocations_eq hEq,
     nestedOwnedRefDynSpansListV2_allocations_eq hEq]
 
+/-- The last part of `ValidEntryArgsV2`, without the range check that a target
+with narrow pointers adds. -/
+theorem argsFitTargetV2_rest [tp : TargetLayoutProfile] {args : List Val}
+    {rest : Prop} : argsFitTargetV2 args rest → rest :=
+  match tp with
+  | { ptrWidth := .p32, .. } => And.right
+  | { ptrWidth := .p64, .. } => id
+
 /-- Reduce `initStateV2 p q` directly to `.ok` from its component checks. -/
 theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
-    (hPW : Nat.beq p.pointerWidthBits 64 = true)
+    (hPW : Nat.beq p.pointerWidthBits
+      (TargetLayoutProfile.ptrBits inferInstance) = true)
     (hPV : Nat.beq p.mirProfileVersion 2 = true)
     (hCM : validCallerMemory q.callerMem = true)
     (hEntry : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body)
@@ -1989,7 +2001,8 @@ theorem initStateV2_ok_of_admitted {p : Program} {q : Query} {body : Body}
       entryMemoryForArgsV2 q.callerMem
         ((body.locals.drop 1).take body.argumentCount) q.args⟩ := by
   unfold BodyStaticAdmittedV2 at hAdm
-  let ⟨hCM, hArgs, hRefs, hDisj, hRest⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, hFit⟩ := hValid
+  have hRest := argsFitTargetV2_rest hFit
   -- `&&` is left-associative in `BodyStaticAdmittedV2`.
   have hRecVt := bool_and_right hAdm
   unfold programRecTysAndVTablesAdmittedV2 at hRecVt

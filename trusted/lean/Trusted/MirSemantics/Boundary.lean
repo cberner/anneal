@@ -22,6 +22,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [tp : TargetLayoutProfile]
+
 /-!
 # Outer Theorem-Stating Boundary (`Trusted.MirSemantics.Boundary`)
 
@@ -294,14 +296,17 @@ to the compiled Rust crate (including every executable body and reachable
 callee, apart from the `--exclude-trait` impls described on
 `Trusted.MirAst.VerificationScope`) is an external obligation of the capture
 producer (such as a future `anneal-rustc-capture` emitter), not checked by this
-predicate alone. -/
+predicate alone.
+
+Profile v1 admits only programs for 64-bit targets, so the obligation is
+stated for their layout, `lp64Layout`. -/
 noncomputable def CrateTheorem (c : Crate) : Prop :=
-  c.program.scope = .crate ∧ ProgramVerified c.program c.specs
+  c.program.scope = .crate ∧ @ProgramVerified lp64Layout c.program c.specs
 
 /-- Top-level one-argument verification obligation for a selected proof-unit
 capture (`c.program.scope = .unit`). -/
 noncomputable def UnitTheorem (c : Crate) : Prop :=
-  c.program.scope = .unit ∧ ProgramVerified c.program c.specs
+  c.program.scope = .unit ∧ @ProgramVerified lp64Layout c.program c.specs
 
 /-!
 ## Profile v2 Memory- and Pointer-Aware Verification Judgments
@@ -377,7 +382,9 @@ noncomputable def SatisfiesPostV2 (p : Program) (q : Query)
    functions must explicitly discharge raw pointer safety in `SpecsV2.safety`);
 4. the heap buffers owned by the arguments, by value or through references,
    form a forest disjoint from every uniquely held argument's storage
-   (`ownedTreeOkV2`).
+   (`ownedTreeOkV2`);
+5. on a target with pointers narrower than 64 bits, these can hold every
+   address, length, capacity, and range bound in `q.args` (`argsFitTargetV2`).
 
 Items 3 and 4 are hypotheses of `BodyVerifiedV2`, not runtime checks, so
 anything they require beyond Rust's actual contract narrows the quantified
@@ -452,13 +459,14 @@ noncomputable def ValidEntryArgsV2 (body : Body) (q : Query) : Prop :=
   checkArgsMatchV2 q.args paramTys = true ∧
   refsValidInMemList entryMem paramTys q.args = true ∧
   spansPairwiseDisjoint (valueAccessSpansList entryMem paramTys q.args) = true ∧
-  if !tyListHasDynV2 paramTys then
-    ownedTreeOkV2 entryMem paramTys q.args = true
-  else
-    refsValidInMemListWithVTables body.vtables entryMem paramTys q.args = true ∧
-    spansPairwiseDisjoint
-      (valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) = true ∧
-    ownedTreeOkWithVTablesV2 body.vtables entryMem paramTys q.args = true
+  argsFitTargetV2 q.args (
+    if !tyListHasDynV2 paramTys then
+      ownedTreeOkV2 entryMem paramTys q.args = true
+    else
+      refsValidInMemListWithVTables body.vtables entryMem paramTys q.args = true ∧
+      spansPairwiseDisjoint
+        (valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) = true ∧
+      ownedTreeOkWithVTablesV2 body.vtables entryMem paramTys q.args = true)
 
 /-- Check that all vtable method slot indices are pairwise distinct. -/
 noncomputable def vtableMethodSlotsDistinct :
@@ -835,7 +843,7 @@ references no `dynTrait`/`dynMetadata`/`vtableCall`). -/
 noncomputable def programVTablesAdmittedV2 (p : Program) (body : Body) : Bool :=
   ((p.vtables.isEmpty && body.vtables.isEmpty) ||
       vtableDescListBeq body.vtables p.vtables) &&
-    Nat.blt p.vtables.length (Nat.pow 2 64) &&
+    Nat.blt p.vtables.length (Nat.pow 2 tp.ptrBits) &&
     vtableKeysDistinct [] p.vtables &&
     p.vtables.all (vtableDescAdmittedV2 p) &&
     bodyDynTraitIdsAdmittedV2 p.vtables body
@@ -987,8 +995,10 @@ noncomputable def machineAdmittedV2 (x86 neon : Bool) (p : Program)
 CPU has no `x86` feature that the build could enable or that a body could
 require on entry, detect, or execute, and an `x86_64` CPU has no NEON. The
 `aarch64` target enables NEON for the whole program, so NEON calls there need
-no further requirement. This fails closed on a capture whose target field and
-contents disagree.
+no further requirement. The `armv7` target enables no vector extension, and its
+NEON intrinsics are other functions than the modeled `aarch64` ones, so it
+admits neither. This fails closed on a capture whose target field and contents
+disagree.
 
 Static admission in Profiles v2 and v3 and of concurrent thread entries reaches
 this check. Profile v1 does not: `BodyStaticAdmitted` ignores `Program.target`
@@ -998,6 +1008,15 @@ noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   | .x86_64UnknownLinuxGnu => machineAdmittedV2 true false p body
   | .aarch64UnknownLinuxGnu => machineAdmittedV2 false true p body
   | .x86_64UnknownLinuxMusl => machineAdmittedV2 true false p body
+  | .armv7UnknownLinuxGnueabihf => machineAdmittedV2 false false p body
+
+/-- Whether `tp` has the pointer width and the alignments of the target that
+`p` names. `ProgramVerifiedV2` and the envelopes of `Trusted.Framework` speak
+about `p` with the layout `tp`, whatever it is, so without this check they could
+hold for a run with the layout of another target. -/
+noncomputable def targetLayoutAdmittedV2 (p : Program) : Bool :=
+  PtrWidth.beq tp.ptrWidth p.target.layoutProfile.ptrWidth &&
+    AbiAlignTable.beq tp.aligns p.target.layoutProfile.aligns
 
 /-- For indirect calls the runtime callee is unknown. Conservatively check
 all possible bodies, including those reached through vtables. -/
@@ -1020,11 +1039,12 @@ noncomputable def targetCallsAdmittedV2 (p : Program) (body : Body) : Bool :=
       p.bodies.all (fun b => buildCoversX86 p body b.targetFeature)
     | _ => true)
 
-/-- Check hardware, self-recursive types and vtables together to preserve
-`BodyStaticAdmittedV2`'s 14-conjunct boolean shape. -/
+/-- Check hardware, self-recursive types, vtables and the data layout together
+to preserve `BodyStaticAdmittedV2`'s 14-conjunct boolean shape. -/
 noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) :
     Bool :=
-  targetCallsAdmittedV2 p body && programRecTysAdmittedV2 p &&
+  targetLayoutAdmittedV2 p &&
+    targetCallsAdmittedV2 p body && programRecTysAdmittedV2 p &&
     programVTablesAdmittedV2 p body
 
 /-- Unconditional static admission predicate for executable (non-external)
@@ -1037,7 +1057,7 @@ belong to a program whose self-recursive struct types are ill-formed or
 incoherent (`programRecTysAdmittedV2`), or carry incoherent vtable descriptors
 (`programVTablesAdmittedV2`). -/
 noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
-  Nat.beq p.pointerWidthBits 64 &&
+  Nat.beq p.pointerWidthBits tp.ptrBits &&
     Nat.beq p.mirProfileVersion 2 &&
     !stringIsEmpty body.identity &&
     !(body.isExternal || body.basicBlocks.isEmpty) &&
@@ -1054,14 +1074,14 @@ noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     programRecTysAndVTablesAdmittedV2 p body
 
 /-- Static admission predicate for an external stub body
-(`body.isExternal = true`) under Profile v2: requires 64-bit target layout,
-Profile v2, non-empty `identity`, empty `basicBlocks` (no executable body),
-exact signature-only `locals` (`locals.length = argumentCount + 1`), no
-reference/raw-pointer mixing or nested `&&int` signature types, all signature
-types in `isSupportedV2LocalTy`, and coherent self-recursive struct types and
-vtable descriptors in `p`. -/
+(`body.isExternal = true`) under Profile v2: requires the pointer width of the
+target layout, Profile v2, non-empty `identity`, empty `basicBlocks` (no
+executable body), exact signature-only `locals`
+(`locals.length = argumentCount + 1`), no reference/raw-pointer mixing or nested
+`&&int` signature types, all signature types in `isSupportedV2LocalTy`, and
+coherent self-recursive struct types and vtable descriptors in `p`. -/
 noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
-  Nat.beq p.pointerWidthBits 64 &&
+  Nat.beq p.pointerWidthBits tp.ptrBits &&
     Nat.beq p.mirProfileVersion 2 &&
     !stringIsEmpty body.identity &&
     body.isExternal &&
@@ -1257,7 +1277,7 @@ no calls to `unsafe fn` callees (where `CallSiteSafetyV2` holds vacuously). -/
 must additionally discharge the callee's `specs.safety` precondition at every
 reachable call site (`CallSiteSafetyV2`). -/
 noncomputable def ProgramVerifiedV2 (p : Program) (specs : SpecsV2) : Prop :=
-  Nat.beq p.pointerWidthBits 64 = true ∧
+  Nat.beq p.pointerWidthBits tp.ptrBits = true ∧
   Nat.beq p.mirProfileVersion 2 = true ∧
   !p.bodies.isEmpty = true ∧
   Nat.blt p.entryDefId p.bodies.length = true ∧
@@ -1301,16 +1321,22 @@ same answers as the execution. Without detection the claim is unchanged. -/
 
 /-- Profile v2 top-level one-argument verification obligation for a whole-crate
 capture (`c.program.scope = .crate`). Completeness of `c.program.bodies` is the
-same external producer obligation as for `CrateTheorem`. -/
+same external producer obligation as for `CrateTheorem`.
+
+The program runs with the data layout of the target that it names, so no proof
+or specification chooses the layout. -/
 noncomputable def CrateTheoremV2 (c : CrateV2) : Prop :=
   c.program.scope = .crate ∧
-    everyX86Machine c.program (fun p => ProgramVerifiedV2 p c.specs)
+    everyX86Machine c.program
+      (fun p => @ProgramVerifiedV2 c.program.target.layoutProfile p c.specs)
 
 /-- Profile v2 top-level one-argument verification obligation for a selected
-proof-unit (`Trusted.MirSemantics.UnitTheoremV2`). -/
+proof-unit (`Trusted.MirSemantics.UnitTheoremV2`), with the data layout of
+`c.program.target` as in `CrateTheoremV2`. -/
 noncomputable def UnitTheoremV2 (c : CrateV2) : Prop :=
   c.program.scope = .unit ∧
-    everyX86Machine c.program (fun p => ProgramVerifiedV2 p c.specs)
+    everyX86Machine c.program
+      (fun p => @ProgramVerifiedV2 c.program.target.layoutProfile p c.specs)
 
 /-- Allowed terminal-effect mask for Profile v2 postcondition contracts
 (fail-closed by default: unwinding and aborting paths are forbidden unless
@@ -1518,6 +1544,12 @@ noncomputable def CallSiteSafetyTbWith (p : Program) (progMeta : TbProgramMeta)
           safetyFn calleeBody.identity
             { args := argVals, callerMem := ⟨s'.mem.allocations⟩ }
         | none => False
+
+-- The default data layout. No definition of the semantics above has an instance
+-- in scope, so one that depends on the layout and omits the parameter does not
+-- compile. Where this module is imported, a statement that names no layout is
+-- about 64-bit targets.
+attribute [instance] Trusted.MirAst.lp64Layout
 
 end Trusted.MirSemantics
 

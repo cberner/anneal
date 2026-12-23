@@ -332,7 +332,7 @@ theorem canary_copyOkV2_negatives :
 
 /-- Sample 64-bit little-endian `TargetLayoutProfile` for `reprCLayout`
 checks. -/
-def x86_64Profile : TargetLayoutProfile := {
+@[reducible] def x86_64Profile : TargetLayoutProfile := {
   ptrWidth := .p64
   endian := .little
   aligns := {

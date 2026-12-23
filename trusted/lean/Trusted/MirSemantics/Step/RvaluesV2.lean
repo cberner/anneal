@@ -31,6 +31,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [tp : TargetLayoutProfile]
+
 /-!
 # Small-Step Execution Cluster: `RvaluesV2` (`Trusted.MirSemantics.Step.RvaluesV2`)
 
@@ -328,8 +330,8 @@ mutual
         else none
       | none => none
     | .vec _, off, w =>
-      if Nat.beq off vecCapOffsetV2 && Nat.beq w 8 then
-        some [(0, Nat.pow 2 63 - 1)]
+      if Nat.beq off vecCapOffsetV2 && Nat.beq w tp.ptrBytes then
+        some [(0, tp.isizeBound - 1)]
       else none
     | .struct_ l fs, off, w => nicheFieldRangesV2 l.fieldOffsets fs off w
     | _, _, _ => none
@@ -402,8 +404,8 @@ noncomputable def adtNicheFieldUntaggedV2 (ty : MirTy) (vi fi : Nat)
           let nullNicheRef :=
             match fTy with
             | .ref _ pt =>
-              !isUnsizedTy pt && Nat.beq lay.size 8 && Nat.beq off tag.1 &&
-                Nat.beq tag.2 8 && IntWidth.beq l.tagWidth .isize &&
+              !isUnsizedTy pt && Nat.beq lay.size tp.ptrBytes &&
+                Nat.beq off tag.1 && Nat.beq tag.2 tp.ptrBytes && IntWidth.beq l.tagWidth .isize &&
                 Nat.beq start 0 && Nat.beq first last
             | _ => false
           if natSpanDisjointWith (off, lay.size) [tag] then
@@ -1171,12 +1173,13 @@ thin raw pointer `srcVal : srcTy` targeting integer type `castTy`:
     mark `(aid, srcMut)` exposed in `mem.exposedAllocs`, and compute
     `rawAddr = allocBaseAddr aid + p.offsetBytes.toNat`.
   - If `aid` refers to a dead allocation or is missing from `mem` (dangling
-    provenance), do not expose any allocation; require `0 < aid < 2^32` (and
-    `allocAddrRepresentable a` when present) and compute
+    provenance), do not expose any allocation; require `0 < aid < 2^32` on a
+    target with 64-bit pointers, and refuse any other (`danglingAddrRefusedV2`,
+    and `allocAddrRepresentable a` when present), and compute
     `rawAddr = allocBaseAddr aid + p.offsetBytes.toNat`.
 - When `p.allocId = none` (provenance-less integer pointer), do not expose any
   allocation and use `rawAddr = p.offsetBytes.toNat`.
-The 64-bit unsigned pointer address is truncated to `(w, s)`, matching
+The unsigned pointer address is truncated to `(w, s)`, matching
 `cast_from_int_like` (`ty::RawPtr => scalar.to_uint(ptr_size)` then
 `size.truncate(v)`). -/
 noncomputable def evalPtrToIntCastV2 (mem : MemoryState) (srcTy : MirTy)
@@ -1209,7 +1212,7 @@ noncomputable def evalPtrToIntCastV2 (mem : MemoryState) (srcTy : MirTy)
                 mem
             .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 addr64)⟩, mem')
         | none =>
-          if Nat.beq aid 0 || !Nat.blt aid allocBaseAddrStride then
+          if danglingAddrRefusedV2 aid then
             .error .unsupported
           else
             let rawAddr := allocBaseAddr aid + p.offsetBytes.toNat
@@ -1462,7 +1465,8 @@ noncomputable def readMemDiscriminantV2 (mem : MemoryState)
                 | .error k => .error k
                 | .ok (v, _, _) => .ok v
           | .box _ =>
-            match readBytes mem ⟨aid, baseOff⟩ 8 (Nat.min placeAlignLog2 3) with
+            match readBytes mem ⟨aid, baseOff⟩ tp.ptrBytes
+                (Nat.min placeAlignLog2 tp.ptrAlignLog2) with
             | .error k => .error k
             | .ok tagBytes =>
               if isAllZeroNoProv tagBytes then
@@ -1478,8 +1482,10 @@ noncomputable def readMemDiscriminantV2 (mem : MemoryState)
                 | _, _ => .error .undefined
           | .vec _ =>
             let effAlign :=
-              Nat.min (restrictAlignForOffsetV2 placeAlignLog2 vecCapOffsetV2) 3
-            match readBytes mem ⟨aid, baseOff + vecCapOffsetV2⟩ 8 effAlign with
+              Nat.min (restrictAlignForOffsetV2 placeAlignLog2 vecCapOffsetV2)
+                tp.ptrAlignLog2
+            match readBytes mem ⟨aid, baseOff + vecCapOffsetV2⟩ tp.ptrBytes
+                effAlign with
             | .error k => .error k
             | .ok tagBytes =>
               match initBytes? tagBytes with
@@ -1626,7 +1632,7 @@ noncomputable def readProjMemDiscriminantV2 (bodyLocals : List MirTy)
                       (isRef && (!rest.isEmpty || Nat.blt 0 ptLay.size) &&
                         (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
                       (!isRef && Nat.blt 0 leafLay.size && !a.live) ||
-                      !Nat.blt off (Nat.pow 2 64) ||
+                      !Nat.blt off (Nat.pow 2 tp.ptrBits) ||
                       (!isRef && Nat.blt pv.offsetBytes.toNat off &&
                         (!a.live || !isInBounds a off leafLay.size))
                     if bad then
@@ -1975,7 +1981,7 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
       | .ok (srcTy, some v, locals1, mem1) =>
         match srcTy, castTy, v with
         | .ref srcMut (.array srcElem len), .ref dstMut (.slice dstElem), .ptr p =>
-          if !MirTy.beq srcElem dstElem || !Nat.blt len (Nat.pow 2 64) then
+          if !MirTy.beq srcElem dstElem || !Nat.blt len (Nat.pow 2 tp.ptrBits) then
             .error .unsupported
           else if Mutability.beq srcMut .shared &&
               Mutability.beq dstMut .mut then
@@ -1990,7 +1996,7 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
               | .ok () => .ok (sv, locals1, mem1)
         | .rawPtr srcMut (.array srcElem len),
           .rawPtr dstMut (.slice dstElem), .ptr p =>
-          if !MirTy.beq srcElem dstElem || !Nat.blt len (Nat.pow 2 64) then
+          if !MirTy.beq srcElem dstElem || !Nat.blt len (Nat.pow 2 tp.ptrBits) then
             .error .unsupported
           else if Mutability.beq srcMut .shared &&
               Mutability.beq dstMut .mut then
@@ -2102,7 +2108,8 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
   | .reifyFnPtr callee opnd castTy =>
     match castTy with
     | .fnPtr _ =>
-      if !MirTy.beq dstTy castTy || !Nat.blt (callee + 1) (Nat.pow 2 64) then
+      if !MirTy.beq dstTy castTy ||
+          !Nat.blt (callee + 1) (Nat.pow 2 tp.ptrBits) then
         .error .unsupported
       else
         match evalOperandToSlotV2 bodyLocals locals mem opnd with

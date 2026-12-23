@@ -27,6 +27,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [tp : TargetLayoutProfile]
+
 /-!
 # Small-Step Execution Cluster: `PlacesV2` (`Trusted.MirSemantics.Step.PlacesV2`)
 
@@ -199,22 +201,22 @@ noncomputable def constantIndexOffset (len off minLen : Nat)
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 
 - When `fromEnd = true`, `toIdx` counts elements from the end: requires
-  `fromIdx + toIdx < 2^64` and `fromIdx + toIdx <= len`, yielding
+  `fromIdx + toIdx < 2^tp.ptrBits` and `fromIdx + toIdx <= len`, yielding
   `(fromIdx, len - (fromIdx + toIdx))`.
-- When `fromEnd = false`, `[fromIdx .. toIdx)` requires `toIdx < 2^64` and
-  `fromIdx <= toIdx <= len`, yielding `(fromIdx, toIdx - fromIdx)`.
+- When `fromEnd = false`, `[fromIdx .. toIdx)` requires `toIdx < 2^tp.ptrBits`
+  and `fromIdx <= toIdx <= len`, yielding `(fromIdx, toIdx - fromIdx)`.
 
 Returns `.error .undefined` when out of bounds or underflowing. -/
 noncomputable def subsliceRange (len fromIdx toIdx : Nat) (fromEnd : Bool) :
     Except FaultKind (Nat × Nat) :=
   if fromEnd then
     let sum := fromIdx + toIdx
-    if !Nat.blt sum (Nat.pow 2 64) || !Nat.ble sum len then
+    if !Nat.blt sum (Nat.pow 2 tp.ptrBits) || !Nat.ble sum len then
       .error .undefined
     else
       .ok (fromIdx, len - sum)
   else
-    if !Nat.blt toIdx (Nat.pow 2 64) || !Nat.ble fromIdx toIdx ||
+    if !Nat.blt toIdx (Nat.pow 2 tp.ptrBits) || !Nat.ble fromIdx toIdx ||
         !Nat.ble toIdx len then
       .error .undefined
     else
@@ -471,13 +473,13 @@ noncomputable def projectMemoryLayoutV2 :
       match projectMemoryLayoutV2 .bool rest with
       | .error k => .error k
       | .ok (leafTy, subOff) => .ok (leafTy, (intLayout w).size + subOff)
-  -- The captured layout of Range<usize> has offsets [0, 8].
+  -- The captured layout of Range<usize> is two adjacent words.
   | .range (.int .isize false), .field 1 fTy :: rest =>
     if !MirTy.beq (.int .isize false) fTy then .error .unsupported
     else
       match projectMemoryLayoutV2 (.int .isize false) rest with
       | .error k => .error k
-      | .ok (leafTy, subOff) => .ok (leafTy, 8 + subOff)
+      | .ok (leafTy, subOff) => .ok (leafTy, tp.ptrBytes + subOff)
   | .range (.int .isize false), .field 0 fTy :: rest
   | .rangeTo (.int .isize false), .field 0 fTy :: rest
   | .rangeFrom (.int .isize false), .field 0 fTy :: rest =>
@@ -633,7 +635,8 @@ noncomputable def placeAlignAlongProjsV2 :
   | .range (.int .isize false), curAlign, .field 1 fTy :: rest =>
     if !MirTy.beq (.int .isize false) fTy then none
     else
-      let nextAlign := Nat.min (restrictAlignForOffsetV2 curAlign 8) 3
+      let nextAlign := Nat.min
+        (restrictAlignForOffsetV2 curAlign tp.ptrBytes) tp.ptrAlignLog2
       placeAlignAlongProjsV2 (.int .isize false) nextAlign rest
   | .range (.int .isize false), curAlign, .field 0 fTy :: rest
   | .rangeTo (.int .isize false), curAlign, .field 0 fTy :: rest
@@ -641,7 +644,7 @@ noncomputable def placeAlignAlongProjsV2 :
     if !MirTy.beq (.int .isize false) fTy then
       none
     else
-      let nextAlign := Nat.min curAlign 3
+      let nextAlign := Nat.min curAlign tp.ptrAlignLog2
       placeAlignAlongProjsV2 (.int .isize false) nextAlign rest
   | .option inner, curAlign, .downcast vi :: .field fi fTy :: rest =>
     if !Nat.beq vi 1 || !Nat.beq fi 0 || !MirTy.beq inner fTy then
@@ -1161,7 +1164,7 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
                     (isRef && (!a.live ||
                       !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
                     (!isRef && Nat.blt 0 leafLay.size && !a.live) ||
-                    !Nat.blt off (Nat.pow 2 64) then
+                    !Nat.blt off (Nat.pow 2 tp.ptrBits) then
                   .error .undefined
                 else
                   -- References already checked whole-pointee liveness and
@@ -1199,7 +1202,7 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
                 isRef && (Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 ptLay.size)
               let badProjOffset := Nat.blt 0 subOff
               let badLeaf :=
-                !Nat.blt addr (Nat.pow 2 64) || Nat.beq addr 0 || Nat.blt 0 leafLay.size
+                !Nat.blt addr (Nat.pow 2 tp.ptrBits) || Nat.beq addr 0 || Nat.blt 0 leafLay.size
               if badBaseAlign || badRefBase || badProjOffset || badLeaf then
                 .error .undefined
               else
@@ -1213,7 +1216,7 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
                 if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
                     (isRef && (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
                     (!isRef && Nat.blt 0 leafLay.size && !a.live) ||
-                    !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64) then
+                    !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 tp.ptrBits) then
                   .error .undefined
                 else
                   -- References already checked whole-pointee liveness and
@@ -1802,7 +1805,7 @@ noncomputable def evalRodataRefConstV2 (ty : MirTy) (bytes : List RodataByte)
     (locals : List LocalSlot) (mem : MemoryState) :
     Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState) :=
   if !Nat.blt bytes.length isizeMaxBytes || !Nat.ble alignLog2 29 ||
-      !Nat.blt offsetBytes (Nat.pow 2 64) then
+      !Nat.blt offsetBytes (Nat.pow 2 tp.ptrBits) then
     .error .unsupported
   else
     let allocBytes := bytes.map rodataByteToAllocByte
@@ -1823,7 +1826,7 @@ noncomputable def evalRodataRefConstV2 (ty : MirTy) (bytes : List RodataByte)
         | .error k => .error k
         | .ok () => .ok (ty, some v, locals, mem1)
     | .ref reqMut (.slice elem), some len =>
-      if !Nat.blt len (Nat.pow 2 64) then
+      if !Nat.blt len (Nat.pow 2 tp.ptrBits) then
         .error .unsupported
       else if Mutability.beq reqMut .mut then
         .error .unsupported
@@ -1833,7 +1836,7 @@ noncomputable def evalRodataRefConstV2 (ty : MirTy) (bytes : List RodataByte)
         | .error k => .error k
         | .ok () => .ok (ty, some v, locals, mem1)
     | .ref reqMut .str, some len =>
-      if !Nat.blt len (Nat.pow 2 64) then
+      if !Nat.blt len (Nat.pow 2 tp.ptrBits) then
         .error .unsupported
       else if Mutability.beq reqMut .mut then
         .error .unsupported
@@ -1847,7 +1850,7 @@ noncomputable def evalRodataRefConstV2 (ty : MirTy) (bytes : List RodataByte)
           else
             .ok (ty, some v, locals, mem1)
     | .rawPtr reqMut (.slice _), some len =>
-      if !Nat.blt len (Nat.pow 2 64) then
+      if !Nat.blt len (Nat.pow 2 tp.ptrBits) then
         .error .unsupported
       else if Mutability.beq reqMut .mut then
         .error .unsupported

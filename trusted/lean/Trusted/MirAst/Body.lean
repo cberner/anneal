@@ -405,7 +405,8 @@ inductive PanicStrategy where
 checks the compiler session against the one it records, so code behind
 `#[cfg(target_arch = "...")]` belongs to the named target only.
 
-**Data layout.** The two target specifications
+**Data layout.** `CaptureTarget.layoutProfile` gives the layout of each target.
+`x86_64` and `aarch64` share one. Their target specifications
 (`compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_gnu.rs` and
 `compiler/rustc_target/src/spec/targets/aarch64_unknown_linux_gnu.rs`,
 `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) both say
@@ -433,10 +434,9 @@ So the `aarch64` entries `i8:8:32` and `i16:16:32` give the natural alignments
 `Fn32`. Neither string has an aggregate (`a`), 32-bit integer, vector (`v`), or
 default pointer (`p:`) entry, so both targets take those from
 `TargetDataLayout::default`. Byte order, pointer width, integer, pointer,
-aggregate, and vector alignment therefore agree, and one layout model
-(`Trusted.MirSemantics.layoutOfTyV2`) serves both. Capture still reads every
-modeled alignment from the session (`checked_target_alignments` in
-`trusted/rustc-capture/src/capture/driver.rs`).
+aggregate, and vector alignment therefore agree, and one profile (`lp64Layout`)
+serves both. Capture still reads every modeled alignment from the session
+(`checked_target_alignments` in `trusted/rustc-capture/src/capture/driver.rs`).
 
 `x86_64_unknown_linux_musl.rs` in the same directory has the pointer width and
 the data layout of the `x86_64` GNU target, and its CPU:
@@ -447,8 +447,8 @@ links the library statically, for which `rustc` also sets
 
 **ABI.** Calls between captured bodies pass MIR values, so no register or stack
 convention is modeled. `Body.abi` records only the source-level `ExternAbi`.
-The signedness of `core::ffi::c_char` does differ (unsigned on `aarch64`);
-capture reads it from the session's `core`.
+The signedness of `core::ffi::c_char` does differ (unsigned on `aarch64` and on
+`armv7`); capture reads it from the session's `core`.
 
 **Atomics.** The specifications set "base.max_atomic_width = Some(64);"
 (`x86_64`) and "max_atomic_width: Some(128)," (`aarch64`), so `AtomicU128`
@@ -470,11 +470,62 @@ ABI of the `aarch64` target requires NEON
 
 So a function with `#[target_feature(enable = "neon")]` asks for nothing that
 the target lacks, and the program records no requirement for it. Capture checks
-that the session has `neon` and refuses every other `aarch64` feature. -/
+that the session has `neon` and refuses every other `aarch64` feature. The
+`armv7` target does not enable NEON ("+v7,+vfp3d16,+thumb2,-neon"), and capture
+refuses every feature, detector, and intrinsic there. -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu
   | x86_64UnknownLinuxMusl
+  | armv7UnknownLinuxGnueabihf
+
+/-- The data layout of 32-bit Arm targets. The specification of
+`armv7-unknown-linux-gnueabihf`
+(`compiler/rustc_target/src/spec/targets/armv7_unknown_linux_gnueabihf.rs`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) says
+"pointer_width: 32," and gives the data layout
+
+> "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
+
+`u64` is 8-byte aligned (`i64:64`). The string has no `i128` entry, and
+`TargetDataLayout::parse_from_llvm_datalayout_string` then takes the alignment
+of the largest smaller integer (`compiler/rustc_abi/src/lib.rs`, same commit):
+
+> "// Default alignment for i128 is decided by taking the alignment of
+> // largest-sized i{64..=128}."
+
+So `u128` is 8-byte aligned too. `a:0:32` gives aggregates alignment 1, because
+`Align::from_bytes` reads 0 as 1:
+
+> "// Treat an alignment of 0 bytes like 1-byte alignment."
+
+The other integers have the natural alignment of `TargetDataLayout::default`. -/
+@[reducible] def arm32Layout : TargetLayoutProfile where
+  ptrWidth := .p32
+  endian := .little
+  aligns := {
+    i8AlignLog2 := 0
+    i16AlignLog2 := 1
+    i32AlignLog2 := 2
+    i64AlignLog2 := 3
+    i128AlignLog2 := 3
+    ptrAlignLog2 := 2
+    aggregateAlignLog2 := 0 }
+  vecLayout := { capWordIdx := 0, ptrWordIdx := 1, lenWordIdx := 2 }
+  maxAlignLog2 := 29
+
+/-- The data layout of a target. `Trusted.MirSemantics.CrateTheoremV2` runs a
+program with the layout of `Program.target`, and
+`Trusted.MirSemantics.initStateV2` checks `Program.pointerWidthBits` against
+it. Capture compares the same values with the compiler session
+(`checked_target_alignments` in `trusted/rustc-capture/src/capture/driver.rs`).
+-/
+@[reducible] noncomputable def CaptureTarget.layoutProfile :
+    CaptureTarget → TargetLayoutProfile
+  | .x86_64UnknownLinuxGnu => lp64Layout
+  | .aarch64UnknownLinuxGnu => lp64Layout
+  | .x86_64UnknownLinuxMusl => lp64Layout
+  | .armv7UnknownLinuxGnueabihf => arm32Layout
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,
@@ -496,10 +547,12 @@ compilation target `target`.
    > "match self.pointer_offset().bits() { 16 => I16, 32 => I32, 64 => I64, ..."
    > (`TargetDataLayout::ptr_sized_integer`)
 
-   `IntWidth.byteSize` fixes `isize`/`usize` at 8 bytes, so the semantics models
-   only 64-bit targets. `Trusted.MirSemantics.initState` and
-   `Trusted.Correspondence.initRefState` reject any program whose
-   `pointerWidthBits` is not `64` with `FaultKind.unsupported` (`.blocked`).
+   `IntWidth.byteSize` takes the size of `isize`/`usize` from the target's
+   `TargetLayoutProfile`. `Trusted.MirSemantics.initStateV2` rejects any program
+   whose `pointerWidthBits` is not the pointer width of the profile that it runs
+   with, and `Trusted.MirSemantics.initState` and
+   `Trusted.Correspondence.initRefState` any whose `pointerWidthBits` is not
+   `64`, with `FaultKind.unsupported` (`.blocked`).
 
 2. **MIR semantic profile version (`mirProfileVersion`):**
    `mirProfileVersion` pins the contract version of the post-cleanup runtime MIR

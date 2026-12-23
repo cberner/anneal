@@ -22,7 +22,7 @@ use rustc_span::source_map::FileLoader;
 use rustc_span::{DUMMY_SP, FileName, Symbol, sym};
 use rustc_target::spec::PanicStrategy as RustcPanicStrategy;
 
-use crate::{identity, ir, tripwires};
+use crate::{identity, ir, ir::TargetLayout, tripwires};
 
 use super::driver::*;
 use super::scope::*;
@@ -389,14 +389,33 @@ fn crt_static_cfg_must_be_the_linking_mode_of_the_session() {
 
 #[test]
 fn target_profile_gate_requires_64_bit_little_endian() {
-    assert_eq!(checked_target_profile(64, Endian::Little).unwrap(), (64, "little"));
+    let gate = checked_target_profile;
+    assert_eq!(gate(TargetLayout::LP64, 64, Endian::Little).unwrap(), (64, "little"));
     for (bits, endian) in [(32, Endian::Little), (64, Endian::Big), (32, Endian::Big)] {
-        let err = checked_target_profile(bits, endian).unwrap_err();
+        let err = gate(TargetLayout::LP64, bits, endian).unwrap_err();
         assert_eq!(err.status, "unsupported");
         assert!(
             err.diagnostics[0].contains("64-bit little-endian"),
             "{bits}, {endian:?}: {err:?}"
         );
+    }
+}
+
+/// A 32-bit target needs its own width, so a capture that never entered the
+/// layout of its target, and so has the 64-bit one in effect, is refused.
+#[test]
+fn target_profile_gate_requires_the_width_of_a_narrow_target() {
+    assert_eq!(TargetLayout::current(), TargetLayout::LP64);
+    let gate = checked_target_profile;
+    assert_eq!(gate(TargetLayout::ARM32, 32, Endian::Little).unwrap(), (32, "little"));
+    for (layout, bits, endian) in [
+        (TargetLayout::ARM32, 64, Endian::Little),
+        (TargetLayout::ARM32, 16, Endian::Little),
+        (TargetLayout::ARM32, 32, Endian::Big),
+        (TargetLayout::LP64, 32, Endian::Little),
+    ] {
+        let err = gate(layout, bits, endian).unwrap_err();
+        assert_eq!(err.status, "unsupported", "{layout:?}, {bits}, {endian:?}");
     }
 }
 
@@ -407,6 +426,7 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
         (X86_64UnknownLinuxGnu, Aarch64UnknownLinuxGnu),
         (Aarch64UnknownLinuxGnu, X86_64UnknownLinuxGnu),
         (X86_64UnknownLinuxMusl, Aarch64UnknownLinuxGnu),
+        (Armv7UnknownLinuxGnueabihf, X86_64UnknownLinuxGnu),
     ] {
         let good = [target.arch(), target.os(), target.env(), target.data_layout()];
         checked_target_spec(target, good[0], good[1], good[2], good[3]).unwrap();
@@ -476,20 +496,24 @@ fn target_cfg_gate_requires_exactly_the_platform_cfgs_of_the_specification() {
 
 #[test]
 fn target_alignment_gate_requires_exactly_the_modeled_alignments() {
-    let modeled = MODELED_TARGET_ALIGNMENTS.map(|(_, align)| align);
-    assert_eq!(modeled, [1, 2, 4, 8, 16, 8, 1]);
-    checked_target_alignments(modeled).unwrap();
-    for i in 0..modeled.len() {
-        for wrong in [modeled[i] / 2, modeled[i] * 2] {
-            if wrong == 0 {
-                continue;
+    for (layout, expected) in
+        [(TargetLayout::LP64, [1, 2, 4, 8, 16, 8, 1]), (TargetLayout::ARM32, [1, 2, 4, 8, 8, 4, 1])]
+    {
+        let modeled = modeled_target_alignments(layout).map(|(_, align)| align);
+        assert_eq!(modeled, expected);
+        checked_target_alignments(layout, modeled).unwrap();
+        for i in 0..modeled.len() {
+            for wrong in [modeled[i] / 2, modeled[i] * 2] {
+                if wrong == 0 {
+                    continue;
+                }
+                let mut actual = modeled;
+                actual[i] = wrong;
+                let err = checked_target_alignments(layout, actual).unwrap_err();
+                assert_eq!(err.status, "unsupported");
+                let field = modeled_target_alignments(layout)[i].0;
+                assert!(err.diagnostics[0].contains(field), "{field}: {err:?}");
             }
-            let mut actual = modeled;
-            actual[i] = wrong;
-            let err = checked_target_alignments(actual).unwrap_err();
-            assert_eq!(err.status, "unsupported");
-            let field = MODELED_TARGET_ALIGNMENTS[i].0;
-            assert!(err.diagnostics[0].contains(field), "{field}: {err:?}");
         }
     }
 }

@@ -20,6 +20,7 @@ public import Anneal.MirSymExec.V2.Canaries.PointersAndSlices
 public import Anneal.MirSymExec.V2.Canaries.GetU64
 public import Anneal.MirSymExec.V2.Canaries.LoopsAndCuts
 public import Anneal.MirSymExec.V2.Canaries.X86
+public import Anneal.MirSymExec.V2.Canaries.TargetLayout
 
 /-!
 # Canaries for `Anneal.MirSymExec.V2`
@@ -54,4 +55,6 @@ preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
 9. `Anneal.MirSymExec.V2.Canaries.X86` — x86 CPU requirements on calls,
    build features, the target of a program, and runtime feature detection,
    checked against the executable semantics.
+10. `Anneal.MirSymExec.V2.Canaries.TargetLayout` — claims about a 32-bit
+    program at another data layout than that of its target.
 -/

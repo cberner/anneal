@@ -271,9 +271,14 @@ theorem not_diverges_of_wpFaultProg {p : Program} {fuel : Nat} {q : Query}
 
 /-- Soundness, all-path termination, and productivity of `wpProg`: proving
 `wpProg p fuel q post` establishes `SatisfiesPost p q post`, `¬ Diverges p q`,
-and the existence of a terminating execution `Behavior p q out ∧ post out`. -/
-theorem wellFormed_and_spec_of_wp_base : WpSoundnessClaim wpProg := by
-  intro p q fuel post h_wp_orig
+and the existence of a terminating execution `Behavior p q out ∧ post out`.
+
+This is the body of `WpSoundnessClaim wpProg`. That trusted claim is about the
+default data layout, and this module is also compiled for others. -/
+theorem wellFormed_and_spec_of_wp_base (p : Program) (q : Query) (fuel : Nat)
+    (post : TerminalOut → Prop) (h_wp_orig : wpProg p fuel q post) :
+    SatisfiesPost p q post ∧ ¬ Diverges p q ∧
+      ∃ out, Behavior p q out ∧ post out := by
   have h_ndiv : ¬ Diverges p q := not_diverges_of_wpProg h_wp_orig
   have h_wp := h_wp_orig
   unfold wpProg at h_wp
@@ -326,10 +331,15 @@ theorem wellFormed_and_spec_of_wp_base : WpSoundnessClaim wpProg := by
 `wpFaultProg p fuel q expected` establishes
 `ReachesResult p q (.fault expected)`, rules out any other fault kind
 `k ≠ expected`, any normal terminal outcome `.done out`, and divergence
-`Diverges p q`, and refutes `WellFormed p q`. -/
-theorem reaches_fault_and_exclusive_of_wpFault_base :
-    WpFaultSoundnessClaim wpFaultProg := by
-  intro p q fuel expected h_wp_orig
+`Diverges p q`, and refutes `WellFormed p q`. This is the body of
+`WpFaultSoundnessClaim wpFaultProg`. -/
+theorem reaches_fault_and_exclusive_of_wpFault_base (p : Program) (q : Query)
+    (fuel : Nat) (expected : FaultKind)
+    (h_wp_orig : wpFaultProg p fuel q expected) :
+    ReachesResult p q (.fault expected) ∧
+      (∀ k : FaultKind, k ≠ expected → ¬ ReachesResult p q (.fault k)) ∧
+      (∀ out : TerminalOut, ¬ ReachesResult p q (.done out)) ∧
+      ¬ Diverges p q ∧ ¬ WellFormed p q := by
   have h_wp := h_wp_orig
   unfold wpFaultProg at h_wp
   cases h_init : initState p q with
@@ -407,11 +417,13 @@ theorem spec_and_behavior_of_wp_eq {p : Program} {q : Query} {fuel : Nat}
   rw [h_sat.2 o h_o]
   exact h_post
 
-/-- Establish `PositiveCanaryClaim p q expectedRet` from a `wpProg` proof. -/
+/-- Establish `PositiveCanaryClaim p q expectedRet` from a `wpProg` proof. This
+and the next three theorems state the body of the canary claim, which is about
+the default data layout. -/
 theorem positiveCanary_of_wp {p : Program} {q : Query} {fuel : Nat}
     {expectedRet : Val}
     (h_wp : wpProg p fuel q (fun out => out = .returned ⟨expectedRet, ⟨[]⟩⟩)) :
-    PositiveCanaryClaim p q expectedRet :=
+    WellFormed p q ∧ Behavior p q (.returned ⟨expectedRet, ⟨[]⟩⟩) :=
   let h := spec_and_behavior_of_wp_eq h_wp
   ⟨h.1, h.2.1⟩
 
@@ -421,7 +433,7 @@ theorem positiveCanary_of_exec {p : Program} {q : Query} {fuel : Nat}
     {expectedRet : Val}
     (h_exec :
       execProg p fuel q (fun out => out = .returned ⟨expectedRet, ⟨[]⟩⟩)) :
-    PositiveCanaryClaim p q expectedRet :=
+    WellFormed p q ∧ Behavior p q (.returned ⟨expectedRet, ⟨[]⟩⟩) :=
   positiveCanary_of_wp (wpProg_of_execProg h_exec)
 
 /-- Establish `NegativeCanaryClaim p q expectedFault otherFault` from a
@@ -430,7 +442,8 @@ theorem negativeCanary_of_wpFault {p : Program} {q : Query} {fuel : Nat}
     {expectedFault otherFault : FaultKind}
     (h_ne : otherFault ≠ expectedFault)
     (h_wp : wpFaultProg p fuel q expectedFault) :
-    NegativeCanaryClaim p q expectedFault otherFault := by
+    ReachesResult p q (.fault expectedFault) ∧
+      ¬ ReachesResult p q (.fault otherFault) ∧ ¬ WellFormed p q := by
   let ⟨h_f, h_excl, _, _, h_nwf⟩ :=
     reaches_fault_and_exclusive_of_wpFault_base p q fuel expectedFault h_wp
   exact ⟨h_f, h_excl otherFault h_ne, h_nwf⟩
@@ -441,7 +454,8 @@ theorem negativeCanary_of_execFault {p : Program} {q : Query} {fuel : Nat}
     {expectedFault otherFault : FaultKind}
     (h_ne : otherFault ≠ expectedFault)
     (h_exec : execFaultProg p fuel q expectedFault) :
-    NegativeCanaryClaim p q expectedFault otherFault :=
+    ReachesResult p q (.fault expectedFault) ∧
+      ¬ ReachesResult p q (.fault otherFault) ∧ ¬ WellFormed p q :=
   negativeCanary_of_wpFault h_ne (wpFaultProg_of_execFaultProg h_exec)
 
 /-! ## Part II: Profile v2 Fuel-Bounded Execution & Adequacy -/
@@ -883,9 +897,11 @@ theorem spec_and_behaviorV2_of_exec_eq {p : Program} {q : Query} {fuel : Nat}
       exact h_post
 
 /-- Profile v2 adequacy theorem for `execProgV2` with an arbitrary
-postcondition, discharging the trusted `ExecSoundnessClaimV2`. -/
-theorem wellFormed_and_spec_of_execV2_base : ExecSoundnessClaimV2 execProgV2 := by
-  intro p q fuel post h_exec
+postcondition: the body of the trusted `ExecSoundnessClaimV2 execProgV2`. -/
+theorem wellFormed_and_spec_of_execV2_base (p : Program) (q : Query) (fuel : Nat)
+    (post : TerminalOut → Prop) (h_exec : execProgV2 p fuel q post) :
+    SatisfiesPostV2 p q post ∧ ¬ DivergesV2 p q ∧
+      ∃ out, BehaviorV2 p q out ∧ post out := by
   have h_ndiv : ¬ DivergesV2 p q := by
     intro h_div
     let ⟨s₀, h_init, trace, h_tr0, h_steps⟩ := h_div
@@ -945,33 +961,6 @@ theorem wellFormed_and_spec_of_execV2_base : ExecSoundnessClaimV2 execProgV2 := 
         unfold BehaviorV2 ReachesResultV2
         rw [h_init]
         exact ⟨s_end, h_reach, h_term⟩
-
-/-- Profile v2 contract-soundness theorem tying `SafeContractV2` and
-`EffectMaskV2` to `execProgV2`, discharging the trusted
-`SafeContractSoundnessClaimV2`. -/
-theorem safeContract_soundness_of_execV2_base :
-    SafeContractSoundnessClaimV2 execProgV2 := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
-  · intro p q fuel contract hExec hPre
-    exact (wellFormed_and_spec_of_execV2_base p q fuel (contract.post q)
-      (hExec hPre)).1
-  · intro p defId body contract hBody hAdm hAll
-    refine ⟨hBody, hAdm, fun q hValid hPre => ?_⟩
-    let ⟨fuel, hExec⟩ := hAll q hValid hPre
-    exact (wellFormed_and_spec_of_execV2_base (entryProgForBody p defId) q fuel
-      (contract.post q) hExec).1
-  · intro mask pre postRet postUnw postAb q cm hMask hPost
-    have h1 := hPost.1
-    rw [hMask] at h1
-    cases h1
-  · intro mask pre postRet postUnw postAb q cm hMask hPost
-    have h1 := hPost.1
-    rw [hMask] at h1
-    cases h1
-  · intro pre postRet postUnw postAb q cm
-    refine ⟨?_, ?_⟩
-    · intro hPost; cases hPost.1
-    · intro hPost; cases hPost.1
 
 end Anneal.MirWp
 

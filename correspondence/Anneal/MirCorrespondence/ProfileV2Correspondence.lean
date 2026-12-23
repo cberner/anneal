@@ -399,7 +399,8 @@ theorem everyX86Machine_of_forall {p : Program} {a : Program → Prop}
   | true => exact ⟨h p, fun _ _ => h _⟩
 
 /-- Domain-relativized `CrateTheoremV2` transfer under `SafetyRefinementV2On`,
-on every x86 machine that `CrateTheoremV2` covers. -/
+on every x86 machine that `CrateTheoremV2` covers. The reference machine has
+64-bit pointers, so the target must have the 64-bit layout. -/
 theorem SafetyRefinementV2On.crateTheoremV2_transfer
     {D : Program → Query → Prop} {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2On D encode) (c : MirSemantics.CrateV2)
@@ -410,6 +411,7 @@ theorem SafetyRefinementV2On.crateTheoremV2_transfer
           ValidEntryArgsV2 body q →
           (body.isUnsafe = true → c.specs.safety body.identity q) →
           D (entryProgForBody p defId) q))
+    (h_lay : c.program.target.layoutProfile = lp64Layout)
     (h_ct : MirSemantics.CrateTheoremV2 c) :
     c.program.scope = VerificationScope.crate ∧
     MirSemantics.everyX86Machine c.program (fun p =>
@@ -419,14 +421,16 @@ theorem SafetyRefinementV2On.crateTheoremV2_transfer
           ValidEntryArgsV2 body q →
           (body.isUnsafe = true → c.specs.safety body.identity q) →
           RefWellFormedV2 (encode (entryProgForBody p defId)) q) ∧
-      c.specs.property p) :=
-  ⟨h_ct.1, everyX86Machine_map₂
+      c.specs.property p) := by
+  unfold MirSemantics.CrateTheoremV2 at h_ct
+  rw [h_lay] at h_ct
+  exact ⟨h_ct.1, everyX86Machine_map₂
     (fun p h_d h_pv =>
       (h_ref.programVerifiedV2_transfer p c.specs h_d h_pv).2.2.2.2.2)
     h_dom h_ct.2⟩
 
 /-- Domain-relativized `UnitTheoremV2` transfer under `SafetyRefinementV2On`,
-on every x86 machine that `UnitTheoremV2` covers. -/
+on every x86 machine that `UnitTheoremV2` covers, for the same targets. -/
 theorem SafetyRefinementV2On.unitTheoremV2_transfer
     {D : Program → Query → Prop} {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2On D encode) (c : MirSemantics.CrateV2)
@@ -437,6 +441,7 @@ theorem SafetyRefinementV2On.unitTheoremV2_transfer
           ValidEntryArgsV2 body q →
           (body.isUnsafe = true → c.specs.safety body.identity q) →
           D (entryProgForBody p defId) q))
+    (h_lay : c.program.target.layoutProfile = lp64Layout)
     (h_ut : MirSemantics.UnitTheoremV2 c) :
     c.program.scope = VerificationScope.unit ∧
     MirSemantics.everyX86Machine c.program (fun p =>
@@ -446,8 +451,10 @@ theorem SafetyRefinementV2On.unitTheoremV2_transfer
           ValidEntryArgsV2 body q →
           (body.isUnsafe = true → c.specs.safety body.identity q) →
           RefWellFormedV2 (encode (entryProgForBody p defId)) q) ∧
-      c.specs.property p) :=
-  ⟨h_ut.1, everyX86Machine_map₂
+      c.specs.property p) := by
+  unfold MirSemantics.UnitTheoremV2 at h_ut
+  rw [h_lay] at h_ut
+  exact ⟨h_ut.1, everyX86Machine_map₂
     (fun p h_d h_pv =>
       (h_ref.programVerifiedV2_transfer p c.specs h_d h_pv).2.2.2.2.2)
     h_dom h_ut.2⟩
@@ -534,6 +541,7 @@ theorem SafetyRefinementV2Bundle.programVerifiedV2_transfer
 theorem SafetyRefinementV2Bundle.crateTheoremV2_transfer
     {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2Bundle encode) (c : MirSemantics.CrateV2)
+    (h_lay : c.program.target.layoutProfile = lp64Layout)
     (h_ct : MirSemantics.CrateTheoremV2 c) :
     c.program.scope = VerificationScope.crate ∧
     MirSemantics.everyX86Machine c.program (fun p =>
@@ -545,12 +553,13 @@ theorem SafetyRefinementV2Bundle.crateTheoremV2_transfer
           RefWellFormedV2 (encode (entryProgForBody p defId)) q) ∧
       c.specs.property p) :=
   (h_ref.toOn (fun _ _ => True)).crateTheoremV2_transfer c
-    (everyX86Machine_of_forall (fun _ _ _ _ _ _ _ => trivial)) h_ct
+    (everyX86Machine_of_forall (fun _ _ _ _ _ _ _ => trivial)) h_lay h_ct
 
 /-- Top-level `UnitTheoremV2` transfer under `SafetyRefinementV2Bundle`. -/
 theorem SafetyRefinementV2Bundle.unitTheoremV2_transfer
     {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2Bundle encode) (c : MirSemantics.CrateV2)
+    (h_lay : c.program.target.layoutProfile = lp64Layout)
     (h_ut : MirSemantics.UnitTheoremV2 c) :
     c.program.scope = VerificationScope.unit ∧
     MirSemantics.everyX86Machine c.program (fun p =>
@@ -562,7 +571,7 @@ theorem SafetyRefinementV2Bundle.unitTheoremV2_transfer
           RefWellFormedV2 (encode (entryProgForBody p defId)) q) ∧
       c.specs.property p) :=
   (h_ref.toOn (fun _ _ => True)).unitTheoremV2_transfer c
-    (everyX86Machine_of_forall (fun _ _ _ _ _ _ _ => trivial)) h_ut
+    (everyX86Machine_of_forall (fun _ _ _ _ _ _ _ => trivial)) h_lay h_ut
 
 /-- Unified `FaultKind`-indexed equivalence from `BiFaultEquivV2On`. -/
 theorem BiFaultEquivV2On.fault_iff {D : Program → Query → Prop}
@@ -1151,6 +1160,9 @@ theorem refAllocIdFitsU64V2_of_lt {aid : Trusted.MirAst.AllocId}
   rw [h_nbeq, h_u64, Nat.beq_refl]
   rfl
 
+/-- The size bound of an allocation with 64-bit pointers. -/
+theorem isizeMaxBytes_lp64 : isizeMaxBytes = Nat.pow 2 63 := rfl
+
 /-- `refAllocIdsValidV2` implies `Trusted.MirSemantics.allocIdsValid`. -/
 theorem refAllocIdsValidV2_implies_allocIdsValid :
     ∀ (seen : List Trusted.MirAst.AllocId)
@@ -1163,9 +1175,9 @@ theorem refAllocIdsValidV2_implies_allocIdsValid :
     simp only [Bool.and_eq_true] at h
     have h_r := refAllocIdsValidV2_implies_allocIdsValid (a.allocId :: seen)
       rest h.2
-    dsimp only [allocIdsValid, isizeMaxBytes]
-    rw [h.1.1.1.1.1, ← refNatNotElem_eq_natNotElem a.allocId seen, h.1.1.1.2,
-      h.1.1.2, h.1.2, h_r]
+    rw [allocIdsValid, isizeMaxBytes_lp64, h.1.1.1.1.1,
+      ← refNatNotElem_eq_natNotElem a.allocId seen, h.1.1.1.2, h.1.1.2, h.1.2,
+      h_r]
     rfl
 
 /-- `refValidCallerMemoryV2` implies `Trusted.MirSemantics.validCallerMemory`.
@@ -1190,9 +1202,8 @@ theorem allocIdsValid_eq_refAllocIdsValidV2_of_fit :
       u64_ofNat_toNat_of_lt h_a_lt
     have h_round : Nat.beq (UInt64.ofNat a.allocId).toNat a.allocId = true := by
       rw [h_u64, Nat.beq_refl]
-    dsimp only [refAllocIdsValidV2, refAllocIdFitsU64V2, allocIdsValid,
-      isizeMaxBytes]
-    rw [h_round, Bool.and_true, refNatNotElem_eq_natNotElem a.allocId seen,
+    dsimp only [refAllocIdsValidV2, refAllocIdFitsU64V2, allocIdsValid]
+    rw [isizeMaxBytes_lp64, h_round, Bool.and_true, refNatNotElem_eq_natNotElem a.allocId seen,
       allocIdsValid_eq_refAllocIdsValidV2_of_fit (a.allocId :: seen) rest
         (fun x hx => h_fit x (List.Mem.tail a hx))]
 

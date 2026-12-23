@@ -64,7 +64,12 @@ struct LeanDagSpec {
 
 const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
     LeanDagSpec { module: "Trusted", rel_tree: "trusted/lean", deps: &[] },
-    LeanDagSpec { module: "Trusted.MirAst.Types", rel_tree: "trusted/lean", deps: &[] },
+    LeanDagSpec { module: "Trusted.MirAst.TargetProfile", rel_tree: "trusted/lean", deps: &[] },
+    LeanDagSpec {
+        module: "Trusted.MirAst.Types",
+        rel_tree: "trusted/lean",
+        deps: &["Trusted.MirAst.TargetProfile"],
+    },
     LeanDagSpec {
         module: "Trusted.MirAst.Places",
         rel_tree: "trusted/lean",
@@ -116,7 +121,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
     LeanDagSpec {
         module: "Trusted.MirSemantics.Layout",
         rel_tree: "trusted/lean",
-        deps: &["Trusted.MirAst", "Trusted.MirSemantics.Enum"],
+        deps: &["Trusted.MirAst", "Trusted.MirAst.TargetProfile", "Trusted.MirSemantics.Enum"],
     },
     LeanDagSpec {
         module: "Trusted.MirSemantics.Memory",

@@ -47,11 +47,19 @@ layouts:
 `default_address_space_pointer_spec`.)
 
 This module stays strictly within the pure AST layer (no operational layout or
-byte-encoding rules, and no proof-convenience presets) so it remains safe under
-the `Trusted.MirAst.*` reference-evaluator boundary. Every structure carries
-zero field defaults so no producer can silently inherit 64-bit little-endian
-assumptions, and every value definition carries `noncomputable` so Lean 4 emits
-zero `._unsafe_rec` or `partial` auxiliaries.
+byte-encoding rules) so it remains safe under the `Trusted.MirAst.*`
+reference-evaluator boundary. Every structure carries zero field defaults so no
+producer can silently inherit 64-bit little-endian assumptions, and every
+function carries `noncomputable` so Lean 4 emits zero `._unsafe_rec` or
+`partial` auxiliaries.
+
+`TargetLayoutProfile` is a class, and each module of `Trusted.MirSemantics`
+declares `variable [tp : TargetLayoutProfile]`. A definition there that depends
+on the target's layout therefore takes the profile as a parameter, and one that
+omits it does not compile, because no instance is in scope in those modules.
+The last line of `Trusted.MirSemantics.Boundary` declares the default instance,
+`lp64Layout`. The root claims of Profile v2 (`CrateTheoremV2`, `UnitTheoremV2`)
+do not depend on it. They take the layout from the target of the program.
 -/
 
 /-- Pointer width (and `usize`/`isize` width) of a modeled target:
@@ -96,8 +104,14 @@ structure VecHandleLayout where
   ptrWordIdx : Nat
   lenWordIdx : Nat
 
-/-- Complete target data-layout profile carried by a captured program. -/
-structure TargetLayoutProfile where
+/-- Complete target data-layout profile of a compilation target
+(`Trusted.MirAst.CaptureTarget.layoutProfile`), and the class through which the
+definitions of `Trusted.MirSemantics` receive it.
+
+The semantics reads `ptrWidth` and `aligns`. It does not read the other fields:
+`profileV2TargetEndian` fixes the byte order, the `Vec` handle has one modeled
+word order, and capture refuses a target that differs from either. -/
+class TargetLayoutProfile where
   ptrWidth     : PtrWidth
   endian       : TargetEndian
   aligns       : AbiAlignTable
@@ -147,23 +161,124 @@ noncomputable def TargetLayoutProfile.beq
   | .p64 => 8
 
 /-- Pointer width in bits (`32` on `.p32`, `64` on `.p64`). -/
-@[reducible] noncomputable def PtrWidth.bits (w : PtrWidth) : Nat :=
-  w.bytes * 8
+@[reducible] noncomputable def PtrWidth.bits : PtrWidth → Nat
+  | .p32 => 32
+  | .p64 => 64
 
 /-- Maximum natural pointer alignment log2 (`2` on `.p32`, `3` on `.p64`). -/
 @[reducible] noncomputable def PtrWidth.maxAlignLog2 : PtrWidth → Nat
   | .p32 => 2
   | .p64 => 3
 
+/-! The functions of a profile that the semantics uses match on `tp`. On a
+known profile, `rw` and `simp` then see the number that the match gives. They
+would not evaluate a projection from the class, a product, or a difference. So
+a proof about a 64-bit target meets `8`, `16`, `24` and `2 ^ 63` as if they
+stood in the semantics. -/
+
 /-- Pointer size in bytes for `tp`. -/
 @[reducible] noncomputable def TargetLayoutProfile.ptrBytes
     (tp : TargetLayoutProfile) : Nat :=
-  tp.ptrWidth.bytes
+  match tp with
+  | { ptrWidth := w, .. } => w.bytes
+
+/-- Size in bytes of two pointers. -/
+@[reducible] noncomputable def TargetLayoutProfile.twoPtrBytes
+    (tp : TargetLayoutProfile) : Nat :=
+  match tp with
+  | { ptrWidth := .p32, .. } => 8
+  | { ptrWidth := .p64, .. } => 16
+
+/-- Size in bytes of three pointers. -/
+@[reducible] noncomputable def TargetLayoutProfile.threePtrBytes
+    (tp : TargetLayoutProfile) : Nat :=
+  match tp with
+  | { ptrWidth := .p32, .. } => 12
+  | { ptrWidth := .p64, .. } => 24
 
 /-- Pointer size in bits for `tp`. -/
 @[reducible] noncomputable def TargetLayoutProfile.ptrBits
     (tp : TargetLayoutProfile) : Nat :=
-  tp.ptrWidth.bits
+  match tp with
+  | { ptrWidth := w, .. } => w.bits
+
+/-- `isize::MAX + 1` on `tp`. -/
+@[reducible] noncomputable def TargetLayoutProfile.isizeBound
+    (tp : TargetLayoutProfile) : Nat :=
+  match tp with
+  | { ptrWidth := .p32, .. } => Nat.pow 2 31
+  | { ptrWidth := .p64, .. } => Nat.pow 2 63
+
+/-- `log2` of the alignment of `i8` on `tp`. -/
+@[reducible] noncomputable def TargetLayoutProfile.i8AlignLog2
+    (tp : TargetLayoutProfile) : Nat :=
+  match tp with
+  | { aligns := { i8AlignLog2 := a, .. }, .. } => a
+
+/-- `log2` of the alignment of `i16` on `tp`. -/
+@[reducible] noncomputable def TargetLayoutProfile.i16AlignLog2
+    (tp : TargetLayoutProfile) : Nat :=
+  match tp with
+  | { aligns := { i16AlignLog2 := a, .. }, .. } => a
+
+/-- `log2` of the alignment of `i32` on `tp`. -/
+@[reducible] noncomputable def TargetLayoutProfile.i32AlignLog2
+    (tp : TargetLayoutProfile) : Nat :=
+  match tp with
+  | { aligns := { i32AlignLog2 := a, .. }, .. } => a
+
+/-- `log2` of the alignment of `i64` on `tp`. -/
+@[reducible] noncomputable def TargetLayoutProfile.i64AlignLog2
+    (tp : TargetLayoutProfile) : Nat :=
+  match tp with
+  | { aligns := { i64AlignLog2 := a, .. }, .. } => a
+
+/-- `log2` of the alignment of `i128` on `tp`. -/
+@[reducible] noncomputable def TargetLayoutProfile.i128AlignLog2
+    (tp : TargetLayoutProfile) : Nat :=
+  match tp with
+  | { aligns := { i128AlignLog2 := a, .. }, .. } => a
+
+/-- `log2` of the alignment of a pointer on `tp`. -/
+@[reducible] noncomputable def TargetLayoutProfile.ptrAlignLog2
+    (tp : TargetLayoutProfile) : Nat :=
+  match tp with
+  | { aligns := { ptrAlignLog2 := a, .. }, .. } => a
+
+/-- Exclusive upper bound on the size in bytes of a type on `tp`, matching
+`TargetDataLayout::obj_size_bound` (`compiler/rustc_abi/src/lib.rs`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "/// Returns **exclusive** upper bound on object size in bytes, in the
+> /// default data address space.
+> ...
+> pub fn obj_size_bound(&self) -> u64 {
+>     match self.pointer_size().bits() {
+>         16 => 1 << 15,
+>         32 => 1 << 31,
+>         64 => 1 << 61," -/
+@[reducible] noncomputable def TargetLayoutProfile.objSizeBound
+    (tp : TargetLayoutProfile) : Nat :=
+  match tp with
+  | { ptrWidth := .p32, .. } => Nat.pow 2 31
+  | { ptrWidth := .p64, .. } => Nat.pow 2 61
+
+/-- The layout of 64-bit little-endian targets whose integers have natural
+alignment, such as `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`
+(`i64:64-i128:128`). -/
+@[reducible] def lp64Layout : TargetLayoutProfile where
+  ptrWidth := .p64
+  endian := .little
+  aligns := {
+    i8AlignLog2 := 0
+    i16AlignLog2 := 1
+    i32AlignLog2 := 2
+    i64AlignLog2 := 3
+    i128AlignLog2 := 4
+    ptrAlignLog2 := 3
+    aggregateAlignLog2 := 0 }
+  vecLayout := { capWordIdx := 0, ptrWordIdx := 1, lenWordIdx := 2 }
+  maxAlignLog2 := 29
 
 /-- Well-formedness check for `AbiAlignTable` under pointer width `pw` and
 maximum alignment exponent `maxAlignLog2`: alignments are bounded by natural

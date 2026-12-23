@@ -16,6 +16,8 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+attribute [instance] lp64Layout
+
 theorem refute_range_iterator_guards :
     let m := MemoryState.empty
     let u : MirTy := .int .isize false

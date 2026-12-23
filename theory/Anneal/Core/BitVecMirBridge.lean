@@ -29,7 +29,10 @@ public import Anneal.BitVec
 public import Anneal.BitVecArith
 public import Anneal.LeBytes
 public import Anneal.ListChunks
-public import Anneal.MirWp
+public import Anneal.MirWp.Core
+public import Anneal.MirWp.Scalars
+public import Anneal.MirWp.Reflection
+public import Anneal.MirWp.Execution
 public import Anneal.Core.BitValidity
 
 public section

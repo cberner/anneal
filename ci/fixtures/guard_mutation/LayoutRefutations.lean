@@ -29,6 +29,8 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+attribute [instance] lp64Layout
+
 /-- Live mutable 32-byte, 16-byte-aligned (`alignLog2 = 4`) zero-initialized
 memory containing allocation id `1`, so offset `1` stays strictly in bounds for
 every 16-byte or smaller type while violating any alignment > 1. -/

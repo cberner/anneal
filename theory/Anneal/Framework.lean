@@ -727,7 +727,7 @@ theorem programVerifiedV2_iff_legacyEnvelope (p : Program) (specs : SpecsV2)
       rw [hU] at hB
       exact ⟨⟨hGet, hBodyAdm, hB.1⟩, hB.2⟩
   · intro hProg
-    have hPtr := hProg.1
+    have hPtr : Nat.beq p.pointerWidthBits 64 = true := hProg.1
     have hProf := hProg.2.1
     have hNonEmptyBool : (!p.bodies.isEmpty) = true :=
       (bodies_nonEmpty_compat p.bodies).mpr hProg.2.2.1
@@ -895,8 +895,10 @@ private theorem everyMachineIff {p : Program} {lhs rhs : Program → Prop}
       fun x y => (h (onX86Machine p x y) rfl).mpr (a.2 x y)⟩⟩
 
 /-- Bidirectional equivalence between `CrateEnvelopeTheoremV2` and
-`CrateTheoremV2`. -/
-theorem crateEnvelopeTheoremV2_iff_crateTheoremV2 (c : CrateV2) :
+`CrateTheoremV2` for targets with the 64-bit layout. `MirProfileV2` models no
+other layout, so the envelope of a program for a narrower target is false. -/
+theorem crateEnvelopeTheoremV2_iff_crateTheoremV2 (c : CrateV2)
+    (hLayout : c.program.target.layoutProfile = lp64Layout := by rfl) :
     CrateEnvelopeTheoremV2 c ↔ CrateTheoremV2 c := by
   have aux (hs : c.program.scope = .crate) (p : Program) (hp : p.scope = c.program.scope) :
       EnvelopeTheorem (legacyCrateEnvelopeV2 { c with program := p }) ↔
@@ -914,12 +916,15 @@ theorem crateEnvelopeTheoremV2_iff_crateTheoremV2 (c : CrateV2) :
         mem_append_left _ _
           (profileV2_bodyGaps_mem p defId body hGet hNotExt g hg))
       (mem_append_right _ _ (List.Mem.head _)))
+  unfold CrateTheoremV2
+  rw [hLayout]
   exact ⟨fun h => ⟨h.1, (everyMachineIff (aux h.1)).mp h.2⟩,
     fun h => ⟨h.1, (everyMachineIff (aux h.1)).mpr h.2⟩⟩
 
 /-- Bidirectional equivalence between `UnitEnvelopeTheoremV2` and
-`UnitTheoremV2`. -/
-theorem unitEnvelopeTheoremV2_iff_unitTheoremV2 (c : CrateV2) :
+`UnitTheoremV2`, for the same targets. -/
+theorem unitEnvelopeTheoremV2_iff_unitTheoremV2 (c : CrateV2)
+    (hLayout : c.program.target.layoutProfile = lp64Layout := by rfl) :
     UnitEnvelopeTheoremV2 c ↔ UnitTheoremV2 c := by
   have aux (_hs : c.program.scope = .unit) (p : Program) (_hp : p.scope = c.program.scope) :
       EnvelopeTheorem (legacyUnitEnvelopeV2 { c with program := p }) ↔
@@ -933,6 +938,8 @@ theorem unitEnvelopeTheoremV2_iff_unitTheoremV2 (c : CrateV2) :
         mem_append_left _ _
           (profileV2_bodyGaps_mem p defId body hGet hNotExt g hg))
       (mem_append_right _ _ (List.Mem.tail _ (List.Mem.head _))))
+  unfold UnitTheoremV2
+  rw [hLayout]
   exact ⟨fun h => ⟨h.1, (everyMachineIff (aux h.1)).mp h.2⟩,
     fun h => ⟨h.1, (everyMachineIff (aux h.1)).mpr h.2⟩⟩
 

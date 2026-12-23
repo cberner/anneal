@@ -996,10 +996,11 @@ noncomputable def byteOrderAdmittedV2 (target : CaptureTarget) : Bool :=
 /-- A body may use only the machine that `Program.target` names. An `aarch64`
 CPU has no `x86` feature that the build could enable or that a body could
 require on entry, detect, or execute, and an `x86_64` CPU has no NEON. The
-`aarch64` targets enable NEON for the whole program, so NEON calls there need
-no further requirement. The same holds for `aarch64_be`. A `riscv64` CPU has
-neither `x86` features nor NEON. This fails closed on a capture whose target
-field and contents disagree.
+hard-float `aarch64` targets enable NEON for the whole program, so NEON calls
+there need no further requirement. The same holds for `aarch64_be`. The
+soft-float `aarch64` target excludes NEON, and a `riscv64` CPU has neither `x86`
+features nor NEON, so programs for these two use neither. This fails closed on a
+capture whose target field and contents disagree.
 
 The semantics runs on a machine of one byte order, and a program for a target
 of the other one is refused (`byteOrderAdmittedV2`).
@@ -1020,6 +1021,7 @@ noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   | .aarch64AppleDarwin => machineAdmittedV2 false true p body
   | .aarch64PcWindowsMsvc => machineAdmittedV2 false true p body
   | .aarch64BeUnknownLinuxGnu => machineAdmittedV2 false true p body
+  | .aarch64UnknownNoneSoftfloat => machineAdmittedV2 false false p body
 
 /-- For indirect calls the runtime callee is unknown. Conservatively check
 all possible bodies, including those reached through vtables. -/

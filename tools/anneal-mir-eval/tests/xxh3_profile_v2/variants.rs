@@ -86,7 +86,20 @@ pub static AARCH64_BE_NEON: Variant = Variant {
     program: OnceLock::new(),
 };
 
-pub const ALL: [&Variant; 5] = [&NO_STD_AVX2, &AARCH64, &RISCV64, &AARCH64_BE, &AARCH64_BE_NEON];
+/// The crate without `std` for aarch64-unknown-none-softfloat, which excludes
+/// NEON. It has the generic functions and the public ones. The two NEON
+/// functions that the public ones name are stubs.
+pub static AARCH64_SOFTFLOAT: Variant = Variant {
+    name: "aarch64-softfloat-no-std",
+    file: "xxh3_aarch64_softfloat_packed.json",
+    packed: include_str!("../fixtures/xxh3_aarch64_softfloat_packed.json"),
+    features: &[],
+    json: OnceLock::new(),
+    program: OnceLock::new(),
+};
+
+pub const ALL: [&Variant; 6] =
+    [&NO_STD_AVX2, &AARCH64, &RISCV64, &AARCH64_BE, &AARCH64_BE_NEON, &AARCH64_SOFTFLOAT];
 
 /// The aarch64 capture, the only one with the NEON bodies.
 pub fn aarch64() -> &'static Program {
@@ -187,12 +200,14 @@ fn manifests_configure_the_target_and_its_feature() {
     let (x86, arm) = (CaptureTarget::X86_64UnknownLinuxGnu, CaptureTarget::Aarch64UnknownLinuxGnu);
     let riscv = CaptureTarget::Riscv64gcUnknownLinuxGnu;
     let arm_be = CaptureTarget::Aarch64BeUnknownLinuxGnu;
+    let arm_soft = CaptureTarget::Aarch64UnknownNoneSoftfloat;
     for (variant, bodies, target, feature) in [
         (&NO_STD_AVX2, 52, x86, Some(X86Requirement::Avx2)),
         (&AARCH64, 41, arm, None),
         (&RISCV64, 34, riscv, None),
         (&AARCH64_BE, 34, arm_be, None),
         (&AARCH64_BE_NEON, 41, arm_be, None),
+        (&AARCH64_SOFTFLOAT, 36, arm_soft, None),
     ] {
         let program = variant.program();
         let got = (program.bodies.len(), program.target, program.target_feature);
@@ -367,6 +382,46 @@ fn neon_changes_long_digests_on_big_endian() {
             assert_eq!(bodies.contains(&neon), long, "{width} of {len} bytes: {bodies:?}");
         }
     }
+}
+
+/// Without NEON in the build, the literal of `cfg!(target_feature = "neon")`
+/// sends long inputs to the generic functions. A run that called a NEON stub
+/// would have no result.
+#[test]
+fn the_softfloat_capture_does_not_call_its_neon_stubs() {
+    let program = AARCH64_SOFTFLOAT.program();
+    let stubs: BTreeSet<&str> =
+        program.bodies.iter().filter(|b| b.is_external).map(|b| b.identity.as_str()).collect();
+    let neon =
+        ["hash64_large_neon", "hash128_large_neon"].map(|f| format!("rust-path-v1::xxh3::{f}"));
+    assert_eq!(stubs, neon.iter().map(String::as_str).collect());
+    check_all(program, SCALAR);
+    for width in ["hash64", "hash128"] {
+        for (len, long) in [(240, false), (241, true), (1025, true)] {
+            let bodies = entered(program, &format!("{width}_with_seed"), SCALAR, len);
+            let generic = format!("rust-path-v1::xxh3::{width}_large_generic");
+            assert_eq!(bodies.contains(&generic), long, "{width} of {len} bytes: {bodies:?}");
+        }
+    }
+
+    let mut json = AARCH64_SOFTFLOAT.json().clone();
+    let stub = json!(body_id_in(program, "hash64_large_neon"));
+    let body = &mut json["bodies"][body_id_in(program, "hash64_with_seed")];
+    let blocks = body["blocks"].as_array_mut().unwrap();
+    let call = blocks.iter().position(|b| b["terminator"]["callee"] == stub).unwrap();
+    let guards: Vec<&mut Value> =
+        (blocks.iter_mut()).filter(|b| b["terminator"]["otherwise"] == json!(call)).collect();
+    let [guard] = guards.try_into().unwrap();
+    let last = guard["statements"].as_array_mut().unwrap().last_mut().unwrap();
+    replace(last, &json!("0"), &json!("1"));
+    let program = parse(&json);
+    let hash = |len: usize| {
+        let mem = vec![alloc(1, 0, SHARED, &vec![1; len])];
+        run_in(&program, "hash64_with_seed", SCALAR, &[slice(1, len), Val::u64(0)], mem)
+    };
+    returned(hash(240));
+    let fault = fault(hash(241));
+    assert_eq!(fault.kind, FaultKind::Unsupported, "{}", fault.reason);
 }
 
 /// The public hashes hold a detector call that the literal of

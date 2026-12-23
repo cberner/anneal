@@ -1981,6 +1981,7 @@
         "ir:CoreCallOp::X86SrliEpi64",
         "ir:CoreCallOp::X86SlliEpi64",
         "ir:CoreCallOp::X86ShuffleEpi32",
+        "ir:CoreCallOp::X86",
         "ir:CoreCallOp::NeonLd1",
         "ir:CoreCallOp::NeonSt1",
         "ir:CoreCallOp::NeonReinterpretU64U8",
@@ -2017,6 +2018,7 @@
         "lean:CoreCallOp::x86SrliEpi64",
         "lean:CoreCallOp::x86SlliEpi64",
         "lean:CoreCallOp::x86ShuffleEpi32",
+        "lean:CoreCallOp::x86",
         "lean:CoreCallOp::neonLd1",
         "lean:CoreCallOp::neonSt1",
         "lean:CoreCallOp::neonReinterpretU64U8",
@@ -2746,7 +2748,7 @@
     {
       "id": "std_simd_intrinsics_and_portable_simd",
       "mir_family": "CoreIntrinsic_StdApi",
-      "variant": "core::arch::{x86_64, aarch64} intrinsics outside the modeled AVX2 / AVX-512F / NEON set / #[repr(simd)] / std::simd",
+      "variant": "core::arch::{x86_64, aarch64} intrinsics outside the modeled SSE2 / SSSE3 / AVX2 / AVX-512 / GFNI / BMI1 / NEON set / #[repr(simd)] / std::simd",
       "primary_category": "unsafe_ops",
       "secondary_categories": [
         "enums_unions_layout"
@@ -3114,7 +3116,7 @@
     "enum_counts": {
       "ir:BinOp": 26,
       "ir:CastKind": 9,
-      "ir:CoreCallOp": 258,
+      "ir:CoreCallOp": 259,
       "ir:Rvalue": 22,
       "ir:Statement": 10,
       "ir:SysrootNumKind": 6,
@@ -3123,7 +3125,7 @@
       "ir:UnOp": 3,
       "lean:BinOp": 26,
       "lean:CastKind": 9,
-      "lean:CoreCallOp": 258,
+      "lean:CoreCallOp": 259,
       "lean:MirTy": 38,
       "lean:Rvalue": 23,
       "lean:StatementKind": 9,
@@ -3131,8 +3133,8 @@
       "lean:TerminatorKind": 16,
       "lean:UnOp": 3
     },
-    "gated_variant_count": 776,
-    "mapped_to_construct_count": 764,
+    "gated_variant_count": 778,
+    "mapped_to_construct_count": 766,
     "intentionally_exempt_meta_count": 12
   },
   "variant_to_construct_map": {
@@ -3320,6 +3322,7 @@
     "ir:CoreCallOp::X86SrliEpi64": "ty_simd_packed_v2",
     "ir:CoreCallOp::X86SlliEpi64": "ty_simd_packed_v2",
     "ir:CoreCallOp::X86ShuffleEpi32": "ty_simd_packed_v2",
+    "ir:CoreCallOp::X86": "ty_simd_packed_v2",
     "ir:CoreCallOp::NeonLd1": "ty_simd_packed_v2",
     "ir:CoreCallOp::NeonSt1": "ty_simd_packed_v2",
     "ir:CoreCallOp::NeonReinterpretU64U8": "ty_simd_packed_v2",
@@ -3677,6 +3680,7 @@
     "lean:CoreCallOp::x86SrliEpi64": "ty_simd_packed_v2",
     "lean:CoreCallOp::x86SlliEpi64": "ty_simd_packed_v2",
     "lean:CoreCallOp::x86ShuffleEpi32": "ty_simd_packed_v2",
+    "lean:CoreCallOp::x86": "ty_simd_packed_v2",
     "lean:CoreCallOp::neonLd1": "ty_simd_packed_v2",
     "lean:CoreCallOp::neonSt1": "ty_simd_packed_v2",
     "lean:CoreCallOp::neonReinterpretU64U8": "ty_simd_packed_v2",

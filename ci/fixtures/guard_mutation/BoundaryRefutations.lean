@@ -1165,7 +1165,8 @@ theorem refute_boundary_v2_target_machine_neon :
   ⟨fun hVer => Bool.noConfusion hVer.2.1, rfl⟩
 
 /-- The other `x86_64` targets. -/
-def otherX8664Targets : List CaptureTarget := [.x86_64UnknownLinuxMusl]
+def otherX8664Targets : List CaptureTarget :=
+  [.x86_64UnknownLinuxMusl, .x86_64PcWindowsMsvc]
 
 /-- Anti-overreach canary: each of them admits what the GNU target admits, an
 entry feature, a build feature, the detector and every intrinsic, and rejects

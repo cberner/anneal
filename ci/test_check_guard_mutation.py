@@ -996,7 +996,7 @@ class GuardMutationUnitTests(unittest.TestCase):
                 out_stem = out_path.with_suffix("")
                 src = args[-1]
                 artifacts = (".olean", ".olean.server", ".olean.private", ".ir", ".ir.sig")
-                if is_mutant and src.endswith("Ops.lean"):
+                if is_mutant and src.endswith("/Ops.lean"):
                     for suffix in artifacts:
                         if not (lean_path / f"Trusted/MirAst{{suffix}}").is_file():
                             print(f"missing Trusted/MirAst{{suffix}}", file=sys.stderr)

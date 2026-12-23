@@ -53,7 +53,7 @@ pub use types::{
     synthetic_struct_id,
     validate_constant,
 };
-pub use x86::{X86Feature, X86Requirement};
+pub use x86::{X86Feature, X86Op, X86Requirement, X86Vector};
 pub(crate) use x86::{x86_closure, x86_missing};
 
 // Version 4 widens integer widths to include `i128` (`IntWidth::I128`), encodes

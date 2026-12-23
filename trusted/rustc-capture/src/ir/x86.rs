@@ -6,10 +6,11 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! x86 CPU features, the sets of them that functions require, and the ones
-//! that a body has where it makes a call. Mirrors `Trusted.MirAst.X86` and
-//! `Trusted.MirSemantics.X86Dispatch`, which explain the rules. The checks here
-//! give the user an error at capture time. Lean decides.
+//! x86 CPU features, the sets of them that functions require, the ones that a
+//! body has where it makes a call, and the signatures of intrinsics. Mirrors
+//! `Trusted.MirAst.X86`, `Trusted.MirSemantics.X86Dispatch`, and
+//! `Trusted.MirSemantics.X86Ops`, which explain the rules. The checks here give
+//! the user an error at capture time. Lean decides.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +21,7 @@ use super::{
     rvalues::{Operand, Place, Rvalue, Statement},
     serialize::CaptureTarget,
     terminators::{CoreCallOp, Terminator, UnwindAction},
-    types::{ConstLit, Ty},
+    types::{ConstLit, IntTy, IntWidth, Mutability, SimdElemTy, Ty},
 };
 
 macro_rules! x86_features {
@@ -449,4 +450,104 @@ fn reach_without(detectors: &X86Requirement, body: &Body) -> BTreeSet<u32> {
         pending.extend(edges_without(detectors, known, &bb.terminator));
     }
     seen.into_keys().collect()
+}
+
+/// `Trusted.MirAst.X86Vector`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum X86Vector {
+    M128i,
+    M256i,
+    M512i,
+}
+
+impl X86Vector {
+    /// `Trusted.MirSemantics.x86VectorTy`.
+    pub(crate) const fn ty(self) -> Ty {
+        let (lanes, align_log2) = match self {
+            Self::M128i => (2, 4),
+            Self::M256i => (4, 5),
+            Self::M512i => (8, 6),
+        };
+        let elem = SimdElemTy::Int(IntTy { width: IntWidth::I64, signed: true });
+        Ty::Simd { elem, lanes, align_log2 }
+    }
+
+    const fn lean(self) -> &'static str {
+        match self {
+            Self::M128i => ".m128i",
+            Self::M256i => ".m256i",
+            Self::M512i => ".m512i",
+        }
+    }
+}
+
+/// `Trusted.MirAst.X86Op`. The serialized kind is the name of the intrinsic,
+/// but the versions of one for several vector types share a kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum X86Op {
+    Set1Epi8 { vector: X86Vector },
+    ShuffleEpi8 { vector: X86Vector },
+    Mm256AndnotSi256,
+    Mm256CmpeqEpi8,
+    Mm512BroadcastI32x4,
+    Mm512MaskzMovEpi8,
+    Mm512Gf2p8affineEpi64Epi8 { imm: usize },
+    Mm512MaskzLoaduEpi8,
+    Mm512MaskStoreuEpi8,
+    Bextr2U32,
+}
+
+impl X86Op {
+    /// The term of `Trusted.MirAst.X86Op`.
+    pub(crate) fn lean(&self) -> String {
+        match self {
+            Self::Set1Epi8 { vector } => format!("(.set1Epi8 {})", vector.lean()),
+            Self::ShuffleEpi8 { vector } => format!("(.shuffleEpi8 {})", vector.lean()),
+            Self::Mm256AndnotSi256 => ".mm256AndnotSi256".into(),
+            Self::Mm256CmpeqEpi8 => ".mm256CmpeqEpi8".into(),
+            Self::Mm512BroadcastI32x4 => ".mm512BroadcastI32x4".into(),
+            Self::Mm512MaskzMovEpi8 => ".mm512MaskzMovEpi8".into(),
+            Self::Mm512Gf2p8affineEpi64Epi8 { imm } => {
+                format!("(.mm512Gf2p8affineEpi64Epi8 {imm})")
+            }
+            Self::Mm512MaskzLoaduEpi8 => ".mm512MaskzLoaduEpi8".into(),
+            Self::Mm512MaskStoreuEpi8 => ".mm512MaskStoreuEpi8".into(),
+            Self::Bextr2U32 => ".bextr2U32".into(),
+        }
+    }
+
+    /// `Trusted.MirSemantics.x86Signature`.
+    fn signature(&self) -> (Vec<Ty>, Ty) {
+        let int = |width, signed| Ty::Int(IntTy { width, signed });
+        let byte_ptr =
+            |mutability| Ty::RawPtr { mutability, pointee: Box::new(int(IntWidth::I8, true)) };
+        let mask = int(IntWidth::I64, false);
+        let u32_ty = int(IntWidth::I32, false);
+        let (xmm, ymm, zmm) = (X86Vector::M128i.ty(), X86Vector::M256i.ty(), X86Vector::M512i.ty());
+        match self {
+            Self::Set1Epi8 { vector } => (vec![int(IntWidth::I8, true)], vector.ty()),
+            Self::ShuffleEpi8 { vector } => (vec![vector.ty(), vector.ty()], vector.ty()),
+            Self::Mm256AndnotSi256 | Self::Mm256CmpeqEpi8 => (vec![ymm.clone(), ymm.clone()], ymm),
+            Self::Mm512BroadcastI32x4 => (vec![xmm], zmm),
+            Self::Mm512MaskzMovEpi8 => (vec![mask, zmm.clone()], zmm),
+            Self::Mm512Gf2p8affineEpi64Epi8 { .. } => (vec![zmm.clone(), zmm.clone()], zmm),
+            Self::Mm512MaskzLoaduEpi8 => (vec![mask, byte_ptr(Mutability::Shared)], zmm),
+            Self::Mm512MaskStoreuEpi8 => (vec![byte_ptr(Mutability::Mut), mask, zmm], Ty::Unit),
+            Self::Bextr2U32 => (vec![u32_ty.clone(), u32_ty.clone()], u32_ty),
+        }
+    }
+
+    /// The static part of `Trusted.MirSemantics.x86OpAdmitted`.
+    pub(super) fn admits(&self, args: &[Ty], dst: &Ty) -> bool {
+        let (arg_tys, dst_ty) = self.signature();
+        let imm_ok = !matches!(self, Self::Mm512Gf2p8affineEpi64Epi8 { imm } if *imm >= 256);
+        args == arg_tys && *dst == dst_ty && imm_ok
+    }
+
+    /// `Trusted.MirSemantics.x86OpAccessesMemory`.
+    pub(crate) const fn accesses_memory(&self) -> bool {
+        matches!(self, Self::Mm512MaskzLoaduEpi8 | Self::Mm512MaskStoreuEpi8)
+    }
 }

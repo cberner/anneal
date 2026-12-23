@@ -2086,6 +2086,29 @@ pub fn mismatched(v: u64) -> u64 {
 pub fn a_part(v: u64) -> u64 {
     if std::is_x86_feature_detected!("avx512bw") { unsafe { several(v) } } else { v }
 }
+#[target_feature(enable = "ssse3")]
+pub unsafe fn bytes128(p: *const __m128i, q: *mut __m128i) {
+    let a = unsafe { _mm_loadu_si128(p) };
+    let low = _mm_and_si128(_mm_srli_epi64::<4>(a), _mm_set1_epi8(15));
+    unsafe { _mm_storeu_si128(q, _mm_xor_si128(_mm_shuffle_epi8(a, low), low)) }
+}
+#[target_feature(enable = "avx2,bmi1")]
+pub fn bytes256(a: __m256i, n: u32) -> __m256i {
+    let b = _mm256_set1_epi8(_bextr2_u32(n, 0x0804) as i8);
+    let c = _mm256_shuffle_epi8(a, _mm256_and_si256(b, _mm256_set1_epi64x(1)));
+    _mm256_andnot_si256(_mm256_cmpeq_epi8(c, _mm256_setzero_si256()), a)
+}
+#[target_feature(enable = "avx512bw,gfni")]
+pub unsafe fn bytes512(k: u64, p: *const i8, q: *mut i8, table: __m128i) {
+    let a = unsafe { _mm512_maskz_loadu_epi8(k, p) };
+    let b = _mm512_and_si512(a, _mm512_set1_epi8(15));
+    let c = _mm512_shuffle_epi8(_mm512_broadcast_i32x4(table), b);
+    let d = _mm512_maskz_mov_epi8(k, c);
+    let e = _mm512_gf2p8affine_epi64_epi8::<0>(d, _mm512_set1_epi64(1));
+    unsafe { _mm512_mask_storeu_epi8(q, k, e) }
+}
+#[target_feature(enable = "avx2")]
+pub fn no_bmi1(n: u32) -> u32 { unsafe { _bextr2_u32(n, 0x0804) } }
 #[target_feature(enable = "avx2")]
 pub fn unlisted(a: __m256i, b: __m256i) -> __m256i { _mm256_sub_epi64(a, b) }
 #[target_feature(enable = "avx")]
@@ -2111,6 +2134,9 @@ pub fn other_detector() -> bool { std::is_x86_feature_detected!("tsc") }
         "several",
         "dispatch_several",
         "only_avx",
+        "bytes128",
+        "bytes256",
+        "bytes512",
         "calls_baseline",
         "other_detector",
     ] {
@@ -2135,7 +2161,7 @@ pub fn other_detector() -> bool { std::is_x86_feature_detected!("tsc") }
     for n in ["unguarded", "mismatched", "a_part", "method"] {
         assert!(has(&get(n).direct_blockers, "crate_gate_codegen_attrs"), "{n}");
     }
-    for n in ["unlisted", "too_little"] {
+    for n in ["unlisted", "too_little", "no_bmi1"] {
         assert!(has(&get(n).direct_blockers, "std_simd_intrinsics_and_portable_simd"), "{n}");
     }
 

@@ -100,7 +100,7 @@ fn guarded_backend(body: &Body, target: usize, feature: X86Requirement) -> bool 
     })
 }
 
-fn reaches(term: &Terminator, dest: u32) -> bool {
+pub(super) fn reaches(term: &Terminator, dest: u32) -> bool {
     let cleanup = |u: &UnwindAction| matches!(u, UnwindAction::Cleanup { block } if *block == dest);
     match term {
         Terminator::Goto { block } => *block == dest,
@@ -213,15 +213,17 @@ pub enum CaptureTarget {
     X86_64UnknownLinuxMusl,
     X86_64PcWindowsMsvc,
     Riscv64gcUnknownLinuxGnu,
+    X86_64AppleDarwin,
 }
 
 impl CaptureTarget {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::X86_64UnknownLinuxGnu,
         Self::Aarch64UnknownLinuxGnu,
         Self::X86_64UnknownLinuxMusl,
         Self::X86_64PcWindowsMsvc,
         Self::Riscv64gcUnknownLinuxGnu,
+        Self::X86_64AppleDarwin,
     ];
 
     /// The `rustc` target triple.
@@ -232,6 +234,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => "x86_64-unknown-linux-musl",
             Self::X86_64PcWindowsMsvc => "x86_64-pc-windows-msvc",
             Self::Riscv64gcUnknownLinuxGnu => "riscv64gc-unknown-linux-gnu",
+            Self::X86_64AppleDarwin => "x86_64-apple-darwin",
         }
     }
 
@@ -248,6 +251,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => "x86_64UnknownLinuxMusl",
             Self::X86_64PcWindowsMsvc => "x86_64PcWindowsMsvc",
             Self::Riscv64gcUnknownLinuxGnu => "riscv64gcUnknownLinuxGnu",
+            Self::X86_64AppleDarwin => "x86_64AppleDarwin",
         }
     }
 
@@ -259,6 +263,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => "x86_64",
             Self::X86_64PcWindowsMsvc => "x86_64",
             Self::Riscv64gcUnknownLinuxGnu => "riscv64",
+            Self::X86_64AppleDarwin => "x86_64",
         }
     }
 
@@ -270,6 +275,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => "linux",
             Self::X86_64PcWindowsMsvc => "windows",
             Self::Riscv64gcUnknownLinuxGnu => "linux",
+            Self::X86_64AppleDarwin => "macos",
         }
     }
 
@@ -281,6 +287,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => "musl",
             Self::X86_64PcWindowsMsvc => "msvc",
             Self::Riscv64gcUnknownLinuxGnu => "gnu",
+            Self::X86_64AppleDarwin => "",
         }
     }
 
@@ -309,6 +316,19 @@ impl CaptureTarget {
                 Some(&["cmpxchg16b", "fxsr", "lahfsahf", "sse", "sse2", "sse3", "x87"])
             }
             Self::Riscv64gcUnknownLinuxGnu => None,
+            // `Self::X86_64 => "penryn",`
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/base/apple/mod.rs#L63-L67
+            Self::X86_64AppleDarwin => Some(&[
+                "cmpxchg16b",
+                "fxsr",
+                "lahfsahf",
+                "sse",
+                "sse2",
+                "sse3",
+                "sse4.1",
+                "ssse3",
+                "x87",
+            ]),
         }
     }
 
@@ -319,6 +339,7 @@ impl CaptureTarget {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_musl.rs#L31-L32
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_pc_windows_msvc.rs#L20-L21
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/riscv64gc_unknown_linux_gnu.rs#L17
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_apple_darwin.rs#L15-L16
     pub const fn data_layout(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => {
@@ -334,6 +355,9 @@ impl CaptureTarget {
                 "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
             }
             Self::Riscv64gcUnknownLinuxGnu => "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128",
+            Self::X86_64AppleDarwin => {
+                "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+            }
         }
     }
 }

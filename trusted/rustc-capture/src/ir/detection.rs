@@ -1,0 +1,84 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! How often one run can ask whether the CPU has AVX-512F.
+//!
+//! A claim in Lean gives the detector one answer. The standard library does not
+//! promise that, and on macOS two answers can differ. The thread that asks
+//! first computes the answer and stores it for the program, and a second thread
+//! that asks at the same time replaces it with its own:
+//! "self.0.store(value | Cache::INITIALIZED_BIT, Ordering::Relaxed);".
+//! `Trusted.MirSemantics.onX86Machine` says why the two threads can disagree.
+//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/cache.rs#L95-L101
+
+use super::{
+    body::Body,
+    serialize::reaches,
+    terminators::{CoreCallOp, Terminator},
+};
+
+/// Return a body whose run can ask the AVX-512F detector twice, if there is
+/// one.
+///
+/// A block can ask if it ends in a call of the detector or of a body with a
+/// block that can ask. A call through a pointer or a vtable counts as a call
+/// of every body. No other terminator runs a body of the program.
+///
+/// The body returned has two such blocks where one can execute after the
+/// other, or one that can execute again. If there is none, a run asks at most
+/// once, by induction on the depth of its calls. The outermost body executes at
+/// most one block that can ask, and that block asks itself or makes one call.
+pub(crate) fn asks_avx512f_twice(bodies: &[Body]) -> Option<&Body> {
+    // Whether each body can ask. The search starts from `false` everywhere, and
+    // each round only adds bodies, so it ends.
+    let mut asking = vec![false; bodies.len()];
+    let can_ask = |term: &Terminator, asking: &[bool]| match term {
+        Terminator::CoreCall { op, .. } => *op == CoreCallOp::X86Detect { avx512f: true },
+        Terminator::Call { callee, .. }
+        | Terminator::CallNe { eq_callee: callee, .. }
+        | Terminator::CallVia { callee, .. } => asking.get(*callee) != Some(&false),
+        Terminator::VtableCall { .. } | Terminator::CallIndirect { .. } => asking.contains(&true),
+        Terminator::Goto { .. }
+        | Terminator::SwitchInt { .. }
+        | Terminator::Assert { .. }
+        | Terminator::SysrootCall { .. }
+        | Terminator::OsSync { .. }
+        | Terminator::Drop { .. }
+        | Terminator::Ret
+        | Terminator::Unreachable
+        | Terminator::UnwindResume
+        | Terminator::Unsupported => false,
+    };
+    loop {
+        let next: Vec<bool> = bodies
+            .iter()
+            .map(|body| body.blocks.iter().any(|block| can_ask(&block.terminator, &asking)))
+            .collect();
+        if next == asking {
+            break;
+        }
+        asking = next;
+    }
+    bodies.iter().find(|body| {
+        let asks = |block: &usize| can_ask(&body.blocks[*block].terminator, &asking);
+        (0..body.blocks.len()).filter(asks).any(|first| {
+            let mut later = vec![false; body.blocks.len()];
+            let mut pending = vec![first];
+            while let Some(from) = pending.pop() {
+                for (to, seen) in later.iter_mut().enumerate() {
+                    let edge = |to| reaches(&body.blocks[from].terminator, to);
+                    if !*seen && u32::try_from(to).is_ok_and(edge) {
+                        *seen = true;
+                        pending.push(to);
+                    }
+                }
+            }
+            (0..later.len()).any(|block| later[block] && asks(&block))
+        })
+    })
+}

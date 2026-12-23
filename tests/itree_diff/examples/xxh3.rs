@@ -20,7 +20,7 @@
 //! - `--hash` checks the modules under `tests/xxh3/hash` that run the hash
 //!   functions of the whole crate on every valid query. Constants such as
 //!   `HASH_PROOFS` and `NEON_PROOFS` list the ones that state results for each
-//!   target. For x86_64 it also captures the three builds of `--no-std` and
+//!   target. For x86 it also captures the three builds of `--no-std` and
 //!   proves their results. For aarch64 it does the same for the build without
 //!   the std feature.
 //! - `--scalar` selects the 32 functions that use no vector registers and
@@ -139,6 +139,12 @@
 //! `lib/rustlib/msp430-none-elf/lib` of the copy, and set `ANNEAL_SYSROOT` to
 //! the copy.
 //!
+//! `--target=i686-unknown-linux-gnu --hash` captures the x86 backends with
+//! 32-bit pointers, with the target's standard library (`rustup target add`).
+//! It replays the same results as for x86_64, changed as for armv7, on the
+//! build with the std feature and on the three without it, and those of
+//! `target_proofs`.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
@@ -190,6 +196,7 @@ const POWERPC: &str = "powerpc-unknown-linux-gnu";
 const THUMBV6M: &str = "thumbv6m-none-eabi";
 const WASM32: &str = "wasm32-unknown-unknown";
 const MSP430: &str = "msp430-none-elf";
+const I686: &str = "i686-unknown-linux-gnu";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -234,7 +241,7 @@ const PUBLIC: [&str; 2] = ["hash64_with_seed", "hash128_with_seed"];
 const PUBLIC_NEON: [&str; 2] = ["hash64_large_neon", "hash128_large_neon"];
 
 /// The modules under `tests/xxh3/hash` that state results of `--hash` for the
-/// x86_64 targets.
+/// x86 targets.
 const HASH_PROOFS: &[&str] = &[
     "Result.ScalarTotal",
     "Result.Reference",
@@ -272,12 +279,15 @@ const WINDOWS_ARM64_PROOFS: &[&str] = &["Result.WindowsArm64"];
 const PTR32_PROOFS: &[&str] =
     &["Result.GenericPublic", "Result.GenericDispatch", "Result.Ptr32Public"];
 
-/// Further ones for a single target.
+/// Further ones of `--hash` for a single target. For i686 they state which
+/// inputs are valid with 32-bit pointers, which bytes each vector load and
+/// store moves, and the target with its layout.
 fn target_proofs(target: &str) -> &'static [&'static str] {
     match target {
         THUMBV6M => &["Result.Aligned"],
         WASM32 => &["Result.LinearMemory"],
         MSP430 => &["Result.SmallProducts"],
+        I686 => &["Result.Ptr32Domain", "Result.Transfers", "Result.I686"],
         _ => &[],
     }
 }
@@ -499,6 +509,18 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (Mode::Hash, Build::Baseline, MSP430) => {
             "a8344f6c160d8068070c2c33e5bc5c70f92e4c9163260ad4ff5bab3c03010996"
         }
+        (Mode::Hash, Build::Std, I686) => {
+            "dcf1f8b733a8108fa8b18a019ec74154c879a5a79bbeb57f22eb573249d289d1"
+        }
+        (Mode::Hash, Build::Baseline, I686) => {
+            "3c32d14558e54ecec0e42e22b051a9903969ded6dc66525e21dec2452165171b"
+        }
+        (Mode::Hash, Build::Avx2, I686) => {
+            "13b7a326849a9b65ef01526e6937d632b5c188a3afdb2da8a1f871236dfb87c6"
+        }
+        (Mode::Hash, Build::Avx512f, I686) => {
+            "af049dc23973c8bc8831d51f298d9d531178586374450515548f626413634268"
+        }
         _ => panic!("no such capture for {target}"),
     }
 }
@@ -534,7 +556,7 @@ fn run(inv: &Invocation, dir: &Path) {
 /// `--hash` then replays [`HASH_PROOFS`], which cover every answer and the
 /// builds of `--no-std`.
 fn detects_x86_features(target: &str) -> bool {
-    matches!(target, X86_64 | X86_64_MUSL | X86_64_MSVC | X86_64_DARWIN)
+    matches!(target, X86_64 | X86_64_MUSL | X86_64_MSVC | X86_64_DARWIN | I686)
 }
 
 /// The constructor of `Trusted.MirAst.CaptureTarget` that a capture names.
@@ -557,6 +579,7 @@ fn constructor(target: &str) -> &'static str {
         THUMBV6M => "thumbv6mNoneEabi",
         WASM32 => "wasm32UnknownUnknown",
         MSP430 => "msp430NoneElf",
+        I686 => "i686UnknownLinuxGnu",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -569,6 +592,7 @@ fn pointer_bits(target: &str) -> u32 {
         THUMBV6M => 32,
         WASM32 => 32,
         MSP430 => 16,
+        I686 => 32,
         _ => 64,
     }
 }
@@ -586,6 +610,7 @@ fn instances(target: &str) -> &'static [&'static str] {
         THUMBV6M => &["Trusted.MirAst.arm32Layout"],
         WASM32 => &["Trusted.MirAst.ilp32Layout"],
         MSP430 => &["Trusted.MirAst.msp430Layout"],
+        I686 => &["Trusted.MirAst.i686Layout"],
         _ => &[],
     }
 }
@@ -1034,6 +1059,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = MSP430;
                 continue;
             }
+            Some("--target=i686-unknown-linux-gnu") => {
+                target = I686;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -1142,7 +1171,8 @@ fn main() {
     };
     if !results.is_empty() {
         let mut modules = Vec::new();
-        for name in results.iter().chain(target_proofs(target)) {
+        let own = if mode == Mode::Hash { target_proofs(target) } else { &[] };
+        for name in results.iter().chain(own) {
             collect(&root, &dir, name, target, &mut modules);
             assert!(modules.iter().any(|m| m.name == *name), "no module {name}");
         }

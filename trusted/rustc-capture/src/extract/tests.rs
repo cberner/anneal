@@ -15,7 +15,7 @@ use rustc_middle::mir::interpret::{AllocRange, Allocation};
 
 use crate::ir::{self, ConstLit, IntTy, IntWidth};
 use crate::mir_shared::{
-    check_neon_target, enables_only_neon, read_rodata_bytes_from_alloc,
+    check_neon_target, enables_only_neon, is_x86, read_rodata_bytes_from_alloc,
     read_rodata_scalar_from_alloc,
 };
 
@@ -51,6 +51,16 @@ fn aarch64_functions_may_enable_only_neon() {
         &[(Enabled, "neon"), (Forced, "sha3")],
     ] {
         assert!(!only_neon(features), "{features:?}");
+    }
+}
+
+/// The width of a pointer does not decide whether a processor has AVX2.
+#[test]
+fn x86_features_belong_to_both_x86_architectures() {
+    use rustc_target::spec::Arch;
+    assert!(is_x86(&Arch::X86) && is_x86(&Arch::X86_64));
+    for arch in [Arch::AArch64, Arch::Arm, Arch::Arm64EC, Arch::PowerPC, Arch::Wasm32] {
+        assert!(!is_x86(&arch), "{arch:?}");
     }
 }
 

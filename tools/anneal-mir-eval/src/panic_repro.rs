@@ -999,7 +999,11 @@ fn format_reproducer(
     let cpu_feature = body.and_then(|b| b.target_feature).map(X86Requirement::name);
     let is_unsafe = body.is_some_and(|b| b.is_unsafe) || cpu_feature.is_some();
     // The same holds for `neon`, which a capture does not record.
-    let maybe_neon = !is_unsafe && program.target == CaptureTarget::Aarch64UnknownLinuxGnu;
+    let maybe_neon = !is_unsafe
+        && matches!(
+            program.target,
+            CaptureTarget::Aarch64UnknownLinuxGnu | CaptureTarget::Aarch64LinuxAndroid
+        );
     let site_kind = classify_abort_site(program, fault_location);
 
     let mut faithful = true;

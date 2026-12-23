@@ -986,7 +986,7 @@ noncomputable def machineAdmittedV2 (x86 neon : Bool) (p : Program)
 /-- A body may use only the machine that `Program.target` names. An `aarch64`
 CPU has no `x86` feature that the build could enable or that a body could
 require on entry, detect, or execute, and an `x86_64` CPU has no NEON. The
-`aarch64` target enables NEON for the whole program, so NEON calls there need
+`aarch64` targets enable NEON for the whole program, so NEON calls there need
 no further requirement. This fails closed on a capture whose target field and
 contents disagree.
 
@@ -998,6 +998,7 @@ noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   | .x86_64UnknownLinuxGnu => machineAdmittedV2 true false p body
   | .aarch64UnknownLinuxGnu => machineAdmittedV2 false true p body
   | .x86_64UnknownLinuxMusl => machineAdmittedV2 true false p body
+  | .aarch64LinuxAndroid => machineAdmittedV2 false true p body
 
 /-- For indirect calls the runtime callee is unknown. Conservatively check
 all possible bodies, including those reached through vtables. -/

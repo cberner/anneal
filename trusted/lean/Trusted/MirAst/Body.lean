@@ -470,11 +470,23 @@ ABI of the `aarch64` target requires NEON
 
 So a function with `#[target_feature(enable = "neon")]` asks for nothing that
 the target lacks, and the program records no requirement for it. Capture checks
-that the session has `neon` and refuses every other `aarch64` feature. -/
+that the session has `neon` and refuses every other `aarch64` feature.
+
+**`aarch64-linux-android`.** What is said above about `aarch64` holds for this
+target too. Its specification
+(`compiler/rustc_target/src/spec/targets/aarch64_linux_android.rs`, same commit)
+has the pointer width, the data layout string and the atomic width of
+`aarch64-unknown-linux-gnu`, so every type has the same layout. It sets no
+`rustc_abi`, so the hard-float ABI applies, and it names the feature that this
+ABI requires:
+
+> "// the neon (ASIMD) and FP must exist on all android aarch64 targets.
+> features: \"+v8a,+neon\".into()," -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu
   | x86_64UnknownLinuxMusl
+  | aarch64LinuxAndroid
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

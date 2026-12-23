@@ -2369,6 +2369,7 @@ mod tests {
             "x86_64UnknownLinuxGnu",
             "aarch64UnknownLinuxGnu",
             "x86_64UnknownLinuxMusl",
+            "aarch64LinuxAndroid",
         ];
         let field = |ctor| format!("    target := Trusted.MirAst.CaptureTarget.{ctor}\n  }}");
         let first = render_for_target(&program, CaptureTarget::ALL[0]);

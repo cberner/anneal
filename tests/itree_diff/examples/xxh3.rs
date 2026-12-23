@@ -45,16 +45,22 @@
 //! recorded target features and the panic strategy are the same, and all proofs
 //! for the GNU target replay on it unchanged.
 //!
+//! `--target=aarch64-linux-android` works with `--hash`. Install the standard
+//! library of the target with `rustup target add`. Its two captures are those
+//! for `aarch64-unknown-linux-gnu` except for the `target` field, which each
+//! run checks. The proofs of `NEON_PROOFS` replay on them unchanged, and the
+//! modules of `ANDROID_PROOFS` state the results for the target.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
 //! others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
-//! `--no-std` and the second one of `--hash` for aarch64 lack the std feature.
-//! Every capture has one module so body indices remain stable. Check the entire
-//! generated Lean file before running any proofs. No external build scripts,
-//! prebuilt proofs or object files from xxh3 are used.
+//! `--no-std` and the second one of `--hash` for an aarch64 target lack the std
+//! feature. Every capture has one module so body indices remain stable. Check
+//! the entire generated Lean file before running any proofs. No external build
+//! scripts, prebuilt proofs or object files from xxh3 are used.
 
 use std::{
     collections::HashSet,
@@ -80,6 +86,7 @@ use sha2::{Digest, Sha256};
 const X86_64: &str = "x86_64-unknown-linux-gnu";
 const AARCH64: &str = "aarch64-unknown-linux-gnu";
 const X86_64_MUSL: &str = "x86_64-unknown-linux-musl";
+const ANDROID: &str = "aarch64-linux-android";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -139,6 +146,9 @@ const NEON_PROOFS: &[&str] = &[
     "Result.NeonDispatch",
     "Result.NeonNoStd",
 ];
+
+/// Those for aarch64-linux-android. They import all of `NEON_PROOFS`.
+const ANDROID_PROOFS: &[&str] = &["Result.Android"];
 
 /// Those that need only the functions in `SCALAR`, for every target.
 const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
@@ -234,6 +244,13 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (_, Build::Avx512f, X86_64_MUSL) => {
             "408b386c5b322a7953783d3bc874f6c3fecf147c064c03de008bc6bc59896743"
         }
+        (Mode::Hash, Build::Std, ANDROID) => {
+            "ac745d34a840bbb42db02600a091ea450440fe99e2882ff8105a746bbb53a4a3"
+        }
+        (Mode::Hash, Build::Baseline, ANDROID) => {
+            "33a1265ecf0b8c535f2e855b14a666c89a3a9ab11ab9776b9a2816162a8d9f70"
+        }
+        (_, _, ANDROID) => panic!("{target} needs --hash"),
         _ => panic!("{target} needs --word, --scalar or --hash"),
     }
 }
@@ -278,6 +295,7 @@ fn constructor(target: &str) -> &'static str {
         X86_64 => "x86_64UnknownLinuxGnu",
         AARCH64 => "aarch64UnknownLinuxGnu",
         X86_64_MUSL => "x86_64UnknownLinuxMusl",
+        ANDROID => "aarch64LinuxAndroid",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -288,6 +306,7 @@ fn twin(mode: Mode, target: &str) -> Option<&'static str> {
         (Mode::Word | Mode::Scalar, X86_64) => Some(AARCH64),
         (Mode::Word | Mode::Scalar, AARCH64) => Some(X86_64),
         (_, X86_64_MUSL) => Some(X86_64),
+        (Mode::Hash, ANDROID) => Some(AARCH64),
         _ => None,
     }
 }
@@ -499,6 +518,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = X86_64_MUSL;
                 continue;
             }
+            Some("--target=aarch64-linux-android") => {
+                target = ANDROID;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -525,6 +548,7 @@ fn main() {
         Mode::Hash if detects_x86_features(target) => [&[Build::Std][..], &Build::NO_STD].concat(),
         // The target enables NEON, so its one build without std selects it too.
         Mode::Hash if target == AARCH64 => vec![Build::Std, Build::Baseline],
+        Mode::Hash if target == ANDROID => vec![Build::Std, Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {
@@ -565,6 +589,7 @@ fn main() {
     };
     let results = match mode {
         Mode::Hash if detects_x86_features(target) => HASH_PROOFS,
+        Mode::Hash if target == ANDROID => ANDROID_PROOFS,
         Mode::Hash => NEON_PROOFS,
         Mode::Scalar => SCALAR_PROOFS,
         _ => &[],

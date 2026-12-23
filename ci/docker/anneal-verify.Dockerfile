@@ -117,7 +117,8 @@ RUN set -eux; \
     rustup component add --toolchain "${CAPTURE_NIGHTLY}" rustc-dev miri rust-src llvm-tools; \
     rustup target add --toolchain "${CAPTURE_NIGHTLY}" \
       aarch64-unknown-linux-gnu \
-      x86_64-unknown-linux-musl; \
+      x86_64-unknown-linux-musl \
+      aarch64-linux-android; \
     rustc --version --verbose | grep -F "commit-hash: ${CAPTURE_RUSTC_COMMIT}"; \
     NIGHTLY_ROOT="$(rustc --print sysroot)"; \
     HOST_LIB="${NIGHTLY_ROOT}/lib"; \

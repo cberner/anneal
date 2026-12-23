@@ -15,7 +15,7 @@ use serde_json::json;
 use super::common::*;
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
-const AARCH64: &str = "aarch64-unknown-linux-gnu";
+pub(crate) const AARCH64: &str = "aarch64-unknown-linux-gnu";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
 const OTHER_X86_64: &[(&str, &str, &str)] = &[(
@@ -25,7 +25,7 @@ const OTHER_X86_64: &[(&str, &str, &str)] = &[(
 )];
 
 /// Capture `source` in crate scope for `target` and return the result.
-fn capture_for(target: &str, source: &str, extra: &[&str]) -> (Capture, Output) {
+pub(crate) fn capture_for(target: &str, source: &str, extra: &[&str]) -> (Capture, Output) {
     let fixture = Capture::new(source.as_bytes());
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_anneal-rustc-capture-test-bin"))
         .current_dir(fixture.directory.path())
@@ -45,7 +45,7 @@ fn capture_for(target: &str, source: &str, extra: &[&str]) -> (Capture, Output) 
     (fixture, output)
 }
 
-fn captured_for(target: &str, source: &str) -> Capture {
+pub(crate) fn captured_for(target: &str, source: &str) -> Capture {
     let (fixture, output) = capture_for(target, source, &[]);
     assert!(output.status.success(), "{target}: {} {}", stdout(&output), stderr(&output));
     assert_eq!(fixture.manifest()["configuration"]["target"], target);

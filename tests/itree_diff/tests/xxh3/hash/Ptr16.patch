@@ -1,0 +1,365 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# What 16-bit pointers change in the proofs for 32-bit pointers. The replay
+# runner `tests/itree_diff/examples/xxh3.rs` first makes those, with the words in
+# `PTR16_WORDS` in place of the 32-bit ones, and then applies these hunks.
+#
+# A `usize` has two bytes. It, a reference to a slice and an iterator over slices
+# are aligned to two bytes and have half the size that they have with 32-bit
+# pointers. `Ptr32.patch` explains the other differences.
+--- a/Exec/ByteRules.lean.in
++++ b/Exec/ByteRules.lean.in
+@@ -55,1 +55,1 @@
+-  rw [ite_eq_right (show ¬ (!true || !true || !Nat.blt 0 (Nat.pow 2 32)) =
++  rw [ite_eq_right (show ¬ (!true || !true || !Nat.blt 0 (Nat.pow 2 16)) =
+--- a/Exec/Cell.lean.in
++++ b/Exec/Cell.lean.in
+@@ -330,1 +330,1 @@
+-theorem rng_len (lo hi) : (rng lo hi).length = 8 := by
++theorem rng_len (lo hi) : (rng lo hi).length = 4 := by
+--- a/Exec/Countdown.lean.in
++++ b/Exec/Countdown.lean.in
+@@ -18,1 +18,1 @@
+-    (h2 : hi < 65536) (hal : 2 ≤ al)
++    (h2 : hi < 65536) (hal : 1 ≤ al)
+@@ -31,1 +31,1 @@
+-    Codec (Rev i j) (revVal 0 (h - k) (decide (h < k))) (down h k) 2 :=
++    Codec (Rev i j) (revVal 0 (h - k) (decide (h < k))) (down h k) 1 :=
+@@ -34,2 +34,2 @@
+-theorem down_len (h k) : (down h k).length = 12 := by unfold down; cases decide (h < k) <;> rfl
+-theorem down_valid {m c al i j h k} (hh : h < 65536) (hal : 2 ≤ al)
++theorem down_len (h k) : (down h k).length = 6 := by unfold down; cases decide (h < k) <;> rfl
++theorem down_valid {m c al i j h k} (hh : h < 65536) (hal : 1 ≤ al)
+@@ -40,1 +40,1 @@
+-theorem down_next {m c al i j h k} (hk : k ≤ h) (hh : h < 65536) (hal : 2 ≤ al)
++theorem down_next {m c al i j h k} (hk : k ≤ h) (hh : h < 65536) (hal : 1 ≤ al)
+@@ -60,2 +60,2 @@
+-    · change storeIndirectV2 m .bool ⟨c, 8⟩ (.bool true) = _
+-      have ec : down k k = (uword 0 ++ uword 0) ++ [.init 0 none] ++ List.replicate 3 .uninit := by
++    · change storeIndirectV2 m .bool ⟨c, 4⟩ (.bool true) = _
++      have ec : down k k = (uword 0 ++ uword 0) ++ [.init 0 none] ++ List.replicate 1 .uninit := by
+@@ -64,1 +64,1 @@
+-      rw [store_at (o := 8) (old := [.init 0 none]) (k := 0) (Nat.zero_le _) (enc_bool true) rfl
++      rw [store_at (o := 4) (old := [.init 0 none]) (k := 0) (Nat.zero_le _) (enc_bool true) rfl
+@@ -77,1 +77,1 @@
+-    · change storeIndirectV2 m Usz ⟨c, 4⟩ (iteratorUsize (h - k - 1)) = _
++    · change storeIndirectV2 m Usz ⟨c, 2⟩ (iteratorUsize (h - k - 1)) = _
+@@ -81,1 +81,1 @@
+-      rw [store_at (o := 4) (old := uword (h - k)) hal (usz_codec (n := h - k - 1) (by omega)) rfl
++      rw [store_at (o := 2) (old := uword (h - k)) hal (usz_codec (n := h - k - 1) (by omega)) rfl
+@@ -88,1 +88,1 @@
+-theorem down_stop {m c al i j h k} (hk : h < k) (hh : h < 65536) (hal : 2 ≤ al)
++theorem down_stop {m c al i j h k} (hk : h < k) (hh : h < 65536) (hal : 1 ≤ al)
+@@ -97,1 +97,1 @@
+-@[mir_rule] theorem rev_len (lo hi d) : (rev lo hi d).length = 12 := by cases d <;> rfl
++@[mir_rule] theorem rev_len (lo hi d) : (rev lo hi d).length = 6 := by cases d <;> rfl
+--- a/Exec/Iter.lean.in
++++ b/Exec/Iter.lean.in
+@@ -26,2 +26,2 @@
+-def uword (n : Nat) : List AllocByte := raw (leBytesOfNat 4 n)
+-theorem uword_len (n) : (uword n).length = 4 := (raw_len _).trans (leBytes_length _ _)
++def uword (n : Nat) : List AllocByte := raw (leBytesOfNat 2 n)
++theorem uword_len (n) : (uword n).length = 2 := (raw_len _).trans (leBytes_length _ _)
+@@ -61,2 +61,2 @@
+-theorem nat_uword {n : Nat} (h : n < 65536) : natOfLeBytes (leBytesOfNat 4 n) = n :=
+-  (LeBytesBridge.natOfLeBytes_leBytesOfNat 4 n).trans (Nat.mod_eq_of_lt h)
++theorem nat_uword {n : Nat} (h : n < 65536) : natOfLeBytes (leBytesOfNat 2 n) = n :=
++  (LeBytesBridge.natOfLeBytes_leBytesOfNat 2 n).trans (Nat.mod_eq_of_lt h)
+@@ -65,2 +65,2 @@
+-    Codec Rng (.range (.ofNat lo) (.ofNat hi)) (rng lo hi) 2 := by
+-  have hl : (rng lo hi).length = 8 := by unfold rng; rw [List.length_append, uword_len, uword_len]
++    Codec Rng (.range (.ofNat lo) (.ofNat hi)) (rng lo hi) 1 := by
++  have hl : (rng lo hi).length = 4 := by unfold rng; rw [List.length_append, uword_len, uword_len]
+@@ -68,1 +68,1 @@
+-  · change Except.ok ((leBytesOfNat 4 (UInt64.ofNat lo).toNat ++ leBytesOfNat 4
++  · change Except.ok ((leBytesOfNat 2 (UInt64.ofNat lo).toNat ++ leBytesOfNat 2
+@@ -72,1 +72,1 @@
+-    rw [hl, show rng lo hi = raw (leBytesOfNat 4 lo ++ leBytesOfNat 4 hi)
++    rw [hl, show rng lo hi = raw (leBytesOfNat 2 lo ++ leBytesOfNat 2 hi)
+@@ -74,2 +74,2 @@
+-    change Except.ok (some (Val.range (.ofNat (natOfLeBytes (List.take 4 _)))
+-        (.ofNat (natOfLeBytes (List.drop 4 _))))) = _
++    change Except.ok (some (Val.range (.ofNat (natOfLeBytes (List.take 2 _)))
++        (.ofNat (natOfLeBytes (List.drop 2 _))))) = _
+@@ -95,1 +95,1 @@
+-  change Except.ok (raw (leBytesOfNat 4 (BitVec.ofNat 128 n).toNat)) = _
++  change Except.ok (raw (leBytesOfNat 2 (BitVec.ofNat 128 n).toNat)) = _
+@@ -98,2 +98,2 @@
+ theorem rng_valid {m c al lo hi} (h1 : lo < 65536) (h2 : hi < 65536)
+-    (hal : 2 ≤ al)
++    (hal : 1 ≤ al)
+@@ -101,2 +101,2 @@
+     refValidInMem m .mut Rng (.ptr ⟨some c, 0, .isize⟩) = .ok () := by
+-  have hl : (rng lo hi).length = 8 := by unfold rng; rw [List.length_append, uword_len, uword_len]
++  have hl : (rng lo hi).length = 4 := by unfold rng; rw [List.length_append, uword_len, uword_len]
+@@ -105,1 +105,1 @@
+-  rw [show layoutOfTyV2 Rng = some ⟨8, 2⟩ from rfl]
++  rw [show layoutOfTyV2 Rng = some ⟨4, 1⟩ from rfl]
+@@ -109,1 +109,1 @@
+-  rw [show isInBounds ⟨c, al, .mut, rng lo hi, true⟩ (0 : UInt64).toNat 8 =
++  rw [show isInBounds ⟨c, al, .mut, rng lo hi, true⟩ (0 : UInt64).toNat 4 =
+@@ -111,3 +111,3 @@
+-    show isAligned ⟨c, al, .mut, rng lo hi, true⟩ (0 : UInt64).toNat 2 = true from by
+-      unfold isAligned; rw [show Nat.ble 2 al = true from Nat.ble_eq_true_of_le hal]; rfl]
+-  change (match decodeValV2 profileV2TargetEndian Rng (((rng lo hi).drop 0).take 8) with
++    show isAligned ⟨c, al, .mut, rng lo hi, true⟩ (0 : UInt64).toNat 1 = true from by
++      unfold isAligned; rw [show Nat.ble 1 al = true from Nat.ble_eq_true_of_le hal]; rfl]
++  change (match decodeValV2 profileV2TargetEndian Rng (((rng lo hi).drop 0).take 4) with
+@@ -120,2 +120,2 @@
+ theorem rng_load {m c al lo hi} (h1 : lo < 65536) (h2 : hi < 65536)
+-    (hal : 2 ≤ al)
++    (hal : 1 ≤ al)
+@@ -123,1 +123,1 @@
+-    loadMutSwapEndpointV2 m Rng ⟨8, 2⟩ ⟨some c, 0, .isize⟩ = .ok
++    loadMutSwapEndpointV2 m Rng ⟨4, 1⟩ ⟨some c, 0, .isize⟩ = .ok
+@@ -148,1 +148,1 @@
+-theorem rng_next {m c al lo hi} (h1 : lo < hi) (h2 : hi < 65536) (hal : 2 ≤ al)
++theorem rng_next {m c al lo hi} (h1 : lo < hi) (h2 : hi < 65536) (hal : 1 ≤ al)
+@@ -157,1 +157,1 @@
+-  rw [rng_valid h0 h2 hal e, show layoutOfTyV2 Rng = some ⟨8, 2⟩ from rfl]
++  rw [rng_valid h0 h2 hal e, show layoutOfTyV2 Rng = some ⟨4, 1⟩ from rfl]
+@@ -166,1 +166,1 @@
+-    (show layoutOfTyV2 Usz = some ⟨(uword (lo + 1)).length, 2⟩ by rw [uword_len]; rfl)
++    (show layoutOfTyV2 Usz = some ⟨(uword (lo + 1)).length, 1⟩ by rw [uword_len]; rfl)
+@@ -171,1 +171,1 @@
+-theorem rng_stop {m c al lo hi} (h1 : hi ≤ lo) (h2 : lo < 65536) (hal : 2 ≤ al)
++theorem rng_stop {m c al lo hi} (h1 : hi ≤ lo) (h2 : lo < 65536) (hal : 1 ≤ al)
+@@ -177,1 +177,1 @@
+-  rw [rng_valid h2 h0 hal e, show layoutOfTyV2 Rng = some ⟨8, 2⟩ from rfl]
++  rw [rng_valid h2 h0 hal e, show layoutOfTyV2 Rng = some ⟨4, 1⟩ from rfl]
+--- a/Exec/IterRules.lean.in
++++ b/Exec/IterRules.lean.in
+@@ -52,2 +52,2 @@
+ theorem enum_valid (h1 : o < 65536) (h2 : n < 65536)
+-    (h3 : k < 65536) (hal : 2 ≤ al)
++    (h3 : k < 65536) (hal : 1 ≤ al)
+@@ -60,2 +60,2 @@
+ theorem enum_poll {step store} (h1 : o < 65536) (h2 : n < 65536)
+-    (h3 : k < 65536) (hal : 2 ≤ al)
++    (h3 : k < 65536) (hal : 1 ≤ al)
+@@ -69,2 +69,2 @@
+ theorem zip_valid (h1 : o < 65536) (h2 : n < 65536)
+-    (h3 : o' < 65536) (h4 : n' < 65536) (hal : 2 ≤ al)
++    (h3 : o' < 65536) (h4 : n' < 65536) (hal : 1 ≤ al)
+@@ -77,2 +77,2 @@
+ theorem zip_poll {step store} (h1 : o < 65536) (h2 : n < 65536)
+-    (h3 : o' < 65536) (h4 : n' < 65536) (hal : 2 ≤ al)
++    (h3 : o' < 65536) (h4 : n' < 65536) (hal : 1 ≤ al)
+@@ -86,4 +86,4 @@
+ theorem zip3_valid (h1 : o < 65536) (h2 : n < 65536)
+     (h3 : o' < 65536) (h4 : n' < 65536)
+-    (h5 : o'' < 65536) (h6 : n'' < 65536) (hal : 2 ≤ al)
++    (h5 : o'' < 65536) (h6 : n'' < 65536) (hal : 1 ≤ al)
+     (h : findAllocation c m.allocations = some ⟨c, al, .mut, zip3S p o n p' o' n' p'' o'' n'',
+@@ -96,4 +96,4 @@
+ theorem zip3_poll {step store} (h1 : o < 65536) (h2 : n < 65536)
+     (h3 : o' < 65536) (h4 : n' < 65536)
+-    (h5 : o'' < 65536) (h6 : n'' < 65536) (hal : 2 ≤ al)
++    (h5 : o'' < 65536) (h6 : n'' < 65536) (hal : 1 ≤ al)
+     (h : findAllocation c m.allocations = some ⟨c, al, .mut, zip3S p o n p' o' n' p'' o'' n'',
+@@ -107,2 +107,2 @@
+ theorem chunk_valid (h1 : o < 65536) (h2 : n < 65536)
+-    (h3 : k < 65536) (hal : 2 ≤ al)
++    (h3 : k < 65536) (hal : 1 ≤ al)
+@@ -115,2 +115,2 @@
+ theorem chunk_poll {step store} (h1 : o < 65536) (h2 : n < 65536)
+-    (h3 : k < 65536) (hal : 2 ≤ al)
++    (h3 : k < 65536) (hal : 1 ≤ al)
+--- a/Exec/Op.lean.in
++++ b/Exec/Op.lean.in
+@@ -56,1 +56,1 @@
+-    evalBinOp .shr (usz n) (i32 k) = .ok (usz (n >>> (k.toNat % 32))) := by
++    evalBinOp .shr (usz n) (i32 k) = .ok (usz (n >>> (k.toNat % 16))) := by
+@@ -63,2 +63,2 @@
+-    (hk : n * 2 ^ (k.toNat % 32) < 65536) :
+-    evalBinOp .shl (usz n) (i32 k) = .ok (usz (n * 2 ^ (k.toNat % 32))) := by
++    (hk : n * 2 ^ (k.toNat % 16) < 65536) :
++    evalBinOp .shl (usz n) (i32 k) = .ok (usz (n * 2 ^ (k.toNat % 16))) := by
+@@ -68,1 +68,1 @@
+-  change sc .isize (n <<< (k.toNat % 32) % 65536) = _
++  change sc .isize (n <<< (k.toNat % 16) % 65536) = _
+--- a/Exec/Poll.lean.in
++++ b/Exec/Poll.lean.in
+@@ -93,2 +93,2 @@
+-abbrev RngI (j : Nat) : MirTy := .struct_ ⟨j, 12, 2, [0, 4, 8]⟩ [Usz, Usz, .bool]
+-abbrev Rev (i j : Nat) : MirTy := .struct_ ⟨i, 12, 2, [0]⟩ [RngI j]
++abbrev RngI (j : Nat) : MirTy := .struct_ ⟨j, 6, 1, [0, 2, 4]⟩ [Usz, Usz, .bool]
++abbrev Rev (i j : Nat) : MirTy := .struct_ ⟨i, 6, 1, [0]⟩ [RngI j]
+@@ -96,1 +96,1 @@
+-def flag (d : Bool) : List AllocByte := .init (if d then 1 else 0) none :: List.replicate 3 .uninit
++def flag (d : Bool) : List AllocByte := .init (if d then 1 else 0) none :: List.replicate 1 .uninit
+--- a/Exec/PollRef.lean.in
++++ b/Exec/PollRef.lean.in
+@@ -19,1 +19,1 @@
+-  rw [show decodeUInt .little (leBytesOfNat 4 n) = n from nat_uword h] at e
++  rw [show decodeUInt .little (leBytesOfNat 2 n) = n from nat_uword h] at e
+@@ -22,2 +22,2 @@
+-theorem lay_revI (j) : layoutOfTyV2 (RngI j) = some ⟨12, 2⟩ := by with_unfolding_all rfl
+-theorem lay_rev (i j) : layoutOfTyV2 (Rev i j) = some ⟨12, 2⟩ := by with_unfolding_all rfl
++theorem lay_revI (j) : layoutOfTyV2 (RngI j) = some ⟨6, 1⟩ := by with_unfolding_all rfl
++theorem lay_rev (i j) : layoutOfTyV2 (Rev i j) = some ⟨6, 1⟩ := by with_unfolding_all rfl
+@@ -67,1 +67,1 @@
+-    Codec (Rev i j) (revVal lo hi d) (rev lo hi d) 2 := by
++    Codec (Rev i j) (revVal lo hi d) (rev lo hi d) 1 := by
+@@ -78,1 +78,1 @@
+-      (lay := ⟨12, 2⟩) (lay_revI j) ?_ rfl)
++      (lay := ⟨6, 1⟩) (lay_revI j) ?_ rfl)
+@@ -80,1 +80,1 @@
+-    exact dec_step (lay := ⟨4, 2⟩) rfl (dec_int64 h1) (dec_step (lay := ⟨4, 2⟩) rfl (dec_int64 h2)
++    exact dec_step (lay := ⟨2, 1⟩) rfl (dec_int64 h1) (dec_step (lay := ⟨2, 1⟩) rfl (dec_int64 h2)
+--- a/Exec/SliceIter.lean.in
++++ b/Exec/SliceIter.lean.in
+@@ -20,1 +20,1 @@
+-    (leBytesOfNat 4 o).map (.init · (some p)) ++ uword n
++    (leBytesOfNat 2 o).map (.init · (some p)) ++ uword n
+@@ -22,1 +22,1 @@
+-theorem view_len (p o n) : (view p o n).length = 8 := by
++theorem view_len (p o n) : (view p o n).length = 4 := by
+@@ -31,2 +31,2 @@
+-  change Except.ok ((leBytesOfNat 4 (UInt64.ofNat o).toNat).map _ ++
+-      (leBytesOfNat 4 (UInt64.ofNat n).toNat).map _) = _
++  change Except.ok ((leBytesOfNat 2 (UInt64.ofNat o).toNat).map _ ++
++      (leBytesOfNat 2 (UInt64.ofNat n).toNat).map _) = _
+@@ -43,2 +43,2 @@
+-  change (match initBytes? ((view p o n).take 4), readPtrProv? ((view p o n).take 4),
+-      initBytes? ((view p o n).drop 4) with
++  change (match initBytes? ((view p o n).take 2), readPtrProv? ((view p o n).take 2),
++      initBytes? ((view p o n).drop 2) with
+@@ -48,1 +48,1 @@
+-  have hl : ((leBytesOfNat 4 o).map (AllocByte.init · (some p))).length = 4 := by
++  have hl : ((leBytesOfNat 2 o).map (AllocByte.init · (some p))).length = 2 := by
+@@ -52,4 +52,4 @@
+-      (leBytesOfNat 4 n) from init_raw _,
+-    show initBytes? ((leBytesOfNat 4 o).map (AllocByte.init · (some p))) = some
+-        (leBytesOfNat 4 o) from rfl,
+-    show readPtrProv? ((leBytesOfNat 4 o).map (AllocByte.init · (some p))) = some (some p) from by
++      (leBytesOfNat 2 n) from init_raw _,
++    show initBytes? ((leBytesOfNat 2 o).map (AllocByte.init · (some p))) = some
++        (leBytesOfNat 2 o) from rfl,
++    show readPtrProv? ((leBytesOfNat 2 o).map (AllocByte.init · (some p))) = some (some p) from by
+@@ -66,2 +66,2 @@
+-    (hl : layoutOfTyV2 (.struct_ l fs) = some ⟨b.length, 2⟩)
+-    (ha : l.alignLog2 = 2) (hp : 0 < b.length)
++    (hl : layoutOfTyV2 (.struct_ l fs) = some ⟨b.length, 1⟩)
++    (ha : l.alignLog2 = 1) (hp : 0 < b.length)
+@@ -71,1 +71,1 @@
+-    Codec (.struct_ l fs) (.tuple vs) b 2 :=
++    Codec (.struct_ l fs) (.tuple vs) b 1 :=
+@@ -78,1 +78,1 @@
+-    .struct_ ⟨i, 12, 2, [0, 8]⟩ [.ref mu (.slice e), Usz]
++    .struct_ ⟨i, 6, 1, [0, 4]⟩ [.ref mu (.slice e), Usz]
+@@ -81,1 +81,1 @@
+-    .struct_ ⟨i, 24, 2, [0, 8]⟩ [.ref mu (.slice e), .ref mu' (.slice e')]
++    .struct_ ⟨i, 12, 1, [0, 4]⟩ [.ref mu (.slice e), .ref mu' (.slice e')]
+@@ -85,1 +85,1 @@
+-  .struct_ ⟨i, 40, 2, [0, 8, 16]⟩ [.ref mu (.slice e), .ref mu' (.slice e'),
++  .struct_ ⟨i, 20, 1, [0, 4, 8]⟩ [.ref mu (.slice e), .ref mu' (.slice e'),
+@@ -89,1 +89,1 @@
+-    .struct_ ⟨i, 20, 2, [0, 8, 12]⟩ [.ref mu (.slice e), Usz, .unit]
++    .struct_ ⟨i, 10, 1, [0, 4, 6]⟩ [.ref mu (.slice e), Usz, .unit]
+@@ -93,1 +93,1 @@
+-    view p o n ++ (view p' o' n' ++ List.replicate 8 .uninit)
++    view p o n ++ (view p' o' n' ++ List.replicate 4 .uninit)
+@@ -97,1 +97,1 @@
+-  view p o n ++ (view p' o' n' ++ (view p'' o'' n'' ++ List.replicate 16 .uninit))
++  view p o n ++ (view p' o' n' ++ (view p'' o'' n'' ++ List.replicate 8 .uninit))
+@@ -100,1 +100,1 @@
+-    view p o n ++ (uword w ++ List.replicate 8 .uninit)
++    view p o n ++ (uword w ++ List.replicate 4 .uninit)
+@@ -102,1 +102,1 @@
+-@[mir_rule] theorem enumS_len (p o n k) : (enumS p o n k).length = 12 := by
++@[mir_rule] theorem enumS_len (p o n k) : (enumS p o n k).length = 6 := by
+@@ -105,1 +105,1 @@
+-@[mir_rule] theorem zipS_len (p o n p' o' n') : (zipS p o n p' o' n').length = 24 := by
++@[mir_rule] theorem zipS_len (p o n p' o' n') : (zipS p o n p' o' n').length = 12 := by
+@@ -109,1 +109,1 @@
+-    (zip3S p o n p' o' n' p'' o'' n'').length = 40 := by
++    (zip3S p o n p' o' n' p'' o'' n'').length = 20 := by
+@@ -113,1 +113,1 @@
+-@[mir_rule] theorem chunkS_len (p o n w) : (chunkS p o n w).length = 20 := by
++@[mir_rule] theorem chunkS_len (p o n w) : (chunkS p o n w).length = 10 := by
+@@ -118,1 +118,1 @@
+-    Codec (EnumT i mu e) (.tuple [sp p o n, usz k]) (enumS p o n k) 2 := by
++    Codec (EnumT i mu e) (.tuple [sp p o n, usz k]) (enumS p o n k) 1 := by
+@@ -123,2 +123,2 @@
+-  · exact dec_step (lay := ⟨8, 2⟩) rfl (dec_view h1 h2 mu e)
+-      (dec_step (lay := ⟨4, 2⟩) rfl (dec_int64 h3) rfl)
++  · exact dec_step (lay := ⟨4, 1⟩) rfl (dec_view h1 h2 mu e)
++      (dec_step (lay := ⟨2, 1⟩) rfl (dec_int64 h3) rfl)
+@@ -128,1 +128,1 @@
+-    Codec (ZipT i mu e mu' e') (.tuple [sp p o n, sp p' o' n']) (zipS p o n p' o' n') 2 := by
++    Codec (ZipT i mu e mu' e') (.tuple [sp p o n, sp p' o' n']) (zipS p o n p' o' n') 1 := by
+@@ -133,2 +133,2 @@
+-  · exact dec_step (lay := ⟨8, 2⟩) rfl (dec_view h1 h2 mu e)
+-      (dec_step (lay := ⟨8, 2⟩) rfl (dec_view h3 h4 mu' e') rfl)
++  · exact dec_step (lay := ⟨4, 1⟩) rfl (dec_view h1 h2 mu e)
++      (dec_step (lay := ⟨4, 1⟩) rfl (dec_view h3 h4 mu' e') rfl)
+@@ -140,1 +140,1 @@
+-        (zip3S p o n p' o' n' p'' o'' n'') 2 := by
++        (zip3S p o n p' o' n' p'' o'' n'') 1 := by
+@@ -145,3 +145,3 @@
+-  · exact dec_step (lay := ⟨8, 2⟩) rfl (dec_view h1 h2 mu e)
+-      (dec_step (lay := ⟨8, 2⟩) rfl (dec_view h3 h4 mu' e')
+-      (dec_step (lay := ⟨8, 2⟩) rfl (dec_view h5 h6 mu'' e'') rfl))
++  · exact dec_step (lay := ⟨4, 1⟩) rfl (dec_view h1 h2 mu e)
++      (dec_step (lay := ⟨4, 1⟩) rfl (dec_view h3 h4 mu' e')
++      (dec_step (lay := ⟨4, 1⟩) rfl (dec_view h5 h6 mu'' e'') rfl))
+@@ -151,1 +151,1 @@
+-    Codec (ChunkT i mu e) (.tuple [sp p o n, usz w, .unit]) (chunkS p o n w) 2 := by
++    Codec (ChunkT i mu e) (.tuple [sp p o n, usz w, .unit]) (chunkS p o n w) 1 := by
+@@ -157,2 +157,2 @@
+-  · exact dec_step (lay := ⟨8, 2⟩) rfl (dec_view h1 h2 mu e)
+-      (dec_step (lay := ⟨4, 2⟩) rfl (dec_int64 h3) (dec_step (lay := ⟨0, 0⟩) rfl
++  · exact dec_step (lay := ⟨4, 1⟩) rfl (dec_view h1 h2 mu e)
++      (dec_step (lay := ⟨2, 1⟩) rfl (dec_int64 h3) (dec_step (lay := ⟨0, 0⟩) rfl
+--- a/Result/Ptr32Domain.lean.in
++++ b/Result/Ptr32Domain.lean.in
+@@ -13,1 +13,1 @@
+-/-! What the valid queries of the public functions cover with 32-bit pointers:
++/-! What the valid queries of the public functions cover with 16-bit pointers:
+@@ -29,2 +29,2 @@
+-theorem words_fit {off n : Nat} {s} (h1 : off < 4294967296) (h2 : n < 4294967296) :
+-    valListWordsBelowV2 32 [slc (some 1) off n, u64 s] = true := by
++theorem words_fit {off n : Nat} {s} (h1 : off < 65536) (h2 : n < 65536) :
++    valListWordsBelowV2 16 [slc (some 1) off n, u64 s] = true := by
+@@ -32,4 +32,4 @@
+-  change ((Nat.blt (UInt64.ofNat off).toNat 4294967296 &&
+-    Nat.blt (UInt64.ofNat n).toNat 4294967296) && true) = true
+-  rw [un h1, un h2, show Nat.blt off 4294967296 = true from Nat.ble_eq_true_of_le h1,
+-    show Nat.blt n 4294967296 = true from Nat.ble_eq_true_of_le h2]
++  change ((Nat.blt (UInt64.ofNat off).toNat 65536 &&
++    Nat.blt (UInt64.ofNat n).toNat 65536) && true) = true
++  rw [un h1, un h2, show Nat.blt off 65536 = true from Nat.ble_eq_true_of_le h1,
++    show Nat.blt n 65536 = true from Nat.ble_eq_true_of_le h2]
+@@ -49,1 +49,1 @@
+-    (h : off + l.length < 2147483648) :
++    (h : off + l.length < 32768) :
+@@ -62,1 +62,1 @@
+-    change (Nat.blt (List.replicate off AllocByte.uninit ++ raw l).length 2147483648 &&
++    change (Nat.blt (List.replicate off AllocByte.uninit ++ raw l).length 32768 &&
+@@ -64,1 +64,1 @@
+-    rw [hb, show Nat.blt (off + l.length) 2147483648 = true from Nat.ble_eq_true_of_le h]
++    rw [hb, show Nat.blt (off + l.length) 32768 = true from Nat.ble_eq_true_of_le h]
+@@ -80,1 +80,1 @@
+-      valListWordsBelowV2 32 (queryAt off l s).args = true ∧
++      valListWordsBelowV2 16 (queryAt off l s).args = true ∧
+--- a/Result/Ptr32Public.lean.in
++++ b/Result/Ptr32Public.lean.in
+@@ -13,1 +13,1 @@
+-/-! The public hashes with 32-bit pointers, for a target on which the crate has
++/-! The public hashes with 16-bit pointers, for a target on which the crate has
+@@ -18,1 +18,1 @@
+-target. This module checks the layout and names the inputs that a 32-bit
++target. This module checks the layout and names the inputs that a 16-bit
+@@ -49,1 +49,1 @@
+-    (h : off + l.length < 2147483648) : HashesAt off l s := by
++    (h : off + l.length < 32768) : HashesAt off l s := by
+@@ -59,1 +59,1 @@
+-    (l.length = 2147483647 → HashesAt 0 l s) ∧ (l.length = 2147483646 → HashesAt 1 l s) :=
++    (l.length = 32767 → HashesAt 0 l s) ∧ (l.length = 32766 → HashesAt 1 l s) :=

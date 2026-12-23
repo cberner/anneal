@@ -104,11 +104,12 @@ theorem sizes_follow_layout :
 
 open Anneal.MirSymExec.V2.Canaries.ByteOrder (LoopRuns) in
 /-- A loop over `chunks_exact(2).enumerate()` runs with a cursor of 32-bit
-words, whatever their byte order. -/
+words, whatever their byte order, and with one of 16-bit words. -/
 theorem chunk_loop_follows_layout :
     @LoopRuns littleEndian arm32Layout 4 ∧
-      @LoopRuns bigEndian arm32Layout 4 :=
-  ⟨⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩⟩
+      @LoopRuns bigEndian arm32Layout 4 ∧
+      @LoopRuns littleEndian msp430Layout 2 :=
+  ⟨⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩⟩
 
 /-- The item of that loop in an `Option` has no layout on any target, so no
 pointer can reach its bytes. -/
@@ -139,17 +140,20 @@ def splitAt (chunks start rest : UInt64) : CoreCallOutcome :=
 theorem as_chunks_stride_follows_layout :
     let pair := MirTy.array (.int .isize false) 2
     @asChunks arm32Layout pair 3 2 = splitAt 1 16 1 ∧
+      @asChunks msp430Layout pair 3 2 = splitAt 1 8 1 ∧
       asChunks pair 3 2 = splitAt 1 32 1 :=
-  ⟨rfl, rfl⟩
+  ⟨rfl, rfl, rfl⟩
 
 /-- A chunk has at most `isize::MAX` bytes. With 32-bit pointers, a chunk of
-`2^25` arrays of 64 bytes is too large. -/
+`2^25` arrays of 64 bytes is too large, and with 16-bit pointers one of 512. -/
 theorem as_chunks_bound_follows_layout :
     let stripe := MirTy.array (.int .i8 false) 64
     @asChunks arm32Layout stripe 1 33554431 = splitAt 0 0 1 ∧
       @asChunks arm32Layout stripe 1 33554432 = .fault .unsupported ∧
+      @asChunks msp430Layout stripe 1 511 = splitAt 0 0 1 ∧
+      @asChunks msp430Layout stripe 1 512 = .fault .unsupported ∧
       asChunks stripe 1 33554432 = splitAt 0 0 1 :=
-  ⟨rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A body that takes a byte slice. -/
 def sliceBody : Body :=
@@ -197,6 +201,24 @@ theorem wasm32_layout :
         body = false ∧
       @layoutOfTyV2 ilp32Layout (.int .i128 false) = some ⟨16, 4⟩ :=
   ⟨rfl, rfl, rfl⟩
+
+/-- With 16-bit pointers `usize` has two bytes, no integer is aligned to more
+than two bytes, and the last address is `65535`. -/
+theorem msp430_layout :
+    @BodyStaticAdmittedV2 littleEndian msp430Layout (program .msp430NoneElf 16) body =
+        true ∧
+      @BodyStaticAdmittedV2 littleEndian msp430Layout (program .msp430NoneElf 32) body =
+        false ∧
+      @layoutOfTyV2 msp430Layout (.int .isize false) = some ⟨2, 1⟩ ∧
+      @layoutOfTyV2 msp430Layout (.int .i64 false) = some ⟨8, 1⟩ ∧
+      @layoutOfTyV2 msp430Layout (.ref .shared (.slice (.int .i8 false))) =
+        some ⟨4, 1⟩ ∧
+      ¬ @ValidEntryArgsV2 littleEndian msp430Layout sliceBody (emptyAt 65536) ∧
+      @ValidEntryArgsV2 littleEndian msp430Layout sliceBody (emptyAt 65535) ∧
+      (@ptrWrappingAdd msp430Layout 1 ⟨some 1, 65535, .isize⟩ 1).offsetBytes =
+        0 :=
+  ⟨rfl, rfl, rfl, rfl, rfl, fun h => Bool.noConfusion h.2.2.2.2.1,
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
 
 end Anneal.MirSymExec.V2.Canaries.TargetLayout
 

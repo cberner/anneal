@@ -225,10 +225,11 @@ pub enum CaptureTarget {
     PowerpcUnknownLinuxGnu,
     Thumbv6mNoneEabi,
     Wasm32UnknownUnknown,
+    Msp430NoneElf,
 }
 
 impl CaptureTarget {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::X86_64UnknownLinuxGnu,
         Self::Aarch64UnknownLinuxGnu,
         Self::X86_64UnknownLinuxMusl,
@@ -245,6 +246,7 @@ impl CaptureTarget {
         Self::PowerpcUnknownLinuxGnu,
         Self::Thumbv6mNoneEabi,
         Self::Wasm32UnknownUnknown,
+        Self::Msp430NoneElf,
     ];
 
     /// The `rustc` target triple.
@@ -266,6 +268,7 @@ impl CaptureTarget {
             Self::PowerpcUnknownLinuxGnu => "powerpc-unknown-linux-gnu",
             Self::Thumbv6mNoneEabi => "thumbv6m-none-eabi",
             Self::Wasm32UnknownUnknown => "wasm32-unknown-unknown",
+            Self::Msp430NoneElf => "msp430-none-elf",
         }
     }
 
@@ -293,6 +296,7 @@ impl CaptureTarget {
             Self::PowerpcUnknownLinuxGnu => "powerpcUnknownLinuxGnu",
             Self::Thumbv6mNoneEabi => "thumbv6mNoneEabi",
             Self::Wasm32UnknownUnknown => "wasm32UnknownUnknown",
+            Self::Msp430NoneElf => "msp430NoneElf",
         }
     }
 
@@ -320,6 +324,7 @@ impl CaptureTarget {
             }
             Self::Thumbv6mNoneEabi => &["Trusted.MirAst.arm32Layout"],
             Self::Wasm32UnknownUnknown => &["Trusted.MirAst.ilp32Layout"],
+            Self::Msp430NoneElf => &["Trusted.MirAst.msp430Layout"],
         }
     }
 
@@ -342,6 +347,7 @@ impl CaptureTarget {
             Self::PowerpcUnknownLinuxGnu => "powerpc",
             Self::Thumbv6mNoneEabi => "arm",
             Self::Wasm32UnknownUnknown => "wasm32",
+            Self::Msp430NoneElf => "msp430",
         }
     }
 
@@ -364,6 +370,7 @@ impl CaptureTarget {
             Self::PowerpcUnknownLinuxGnu => "linux",
             Self::Thumbv6mNoneEabi => "none",
             Self::Wasm32UnknownUnknown => "unknown",
+            Self::Msp430NoneElf => "none",
         }
     }
 
@@ -386,6 +393,7 @@ impl CaptureTarget {
             Self::PowerpcUnknownLinuxGnu => "gnu",
             Self::Thumbv6mNoneEabi => "",
             Self::Wasm32UnknownUnknown => "",
+            Self::Msp430NoneElf => "",
         }
     }
 
@@ -408,6 +416,7 @@ impl CaptureTarget {
             Self::PowerpcUnknownLinuxGnu => "",
             Self::Thumbv6mNoneEabi => "eabi",
             Self::Wasm32UnknownUnknown => "",
+            Self::Msp430NoneElf => "",
         }
     }
 
@@ -459,6 +468,7 @@ impl CaptureTarget {
             Self::PowerpcUnknownLinuxGnu => None,
             Self::Thumbv6mNoneEabi => None,
             Self::Wasm32UnknownUnknown => None,
+            Self::Msp430NoneElf => None,
         }
     }
 
@@ -482,6 +492,7 @@ impl CaptureTarget {
             Self::PowerpcUnknownLinuxGnu => TargetLayout::ARM32,
             Self::Thumbv6mNoneEabi => TargetLayout::ARM32,
             Self::Wasm32UnknownUnknown => TargetLayout::ILP32,
+            Self::Msp430NoneElf => TargetLayout::MSP430,
         }
     }
 
@@ -503,6 +514,7 @@ impl CaptureTarget {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/powerpc_unknown_linux_gnu.rs#L22
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/thumbv6m_none_eabi.rs#L15
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/wasm32_unknown_unknown.rs#L46
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/msp430_none_elf.rs#L15
     pub const fn data_layout(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => {
@@ -547,6 +559,7 @@ impl CaptureTarget {
             Self::Wasm32UnknownUnknown => {
                 "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
             }
+            Self::Msp430NoneElf => "e-m:e-p:16:16-i32:16-i64:16-f32:16-f64:16-a:8-n8:16-S16",
         }
     }
 }

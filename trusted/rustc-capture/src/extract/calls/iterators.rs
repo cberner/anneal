@@ -199,9 +199,10 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
     let key = format!("anneal:iterator:{}", std_adt_key(inner));
     // Each logical slice occupies two pointer-sized words. ChunksExact
     // ends in a usize and a zero-sized marker instead of two more slices.
+    let word = ir::TargetLayout::current().pointer_bytes();
     let offsets = match fields.as_slice() {
-        [_, _, Ty::Ref { .. }] => vec![0, 16, 32],
-        _ => [0, 16, 24][..fields.len()].to_vec(),
+        [_, _, Ty::Ref { .. }] => vec![0, 2 * word, 4 * word],
+        _ => [0, 2 * word, 3 * word][..fields.len()].to_vec(),
     };
     let ty = Ty::Struct(ir::StructTy::try_new_synthetic_ptr_or_ref(
         key,

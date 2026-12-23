@@ -47,6 +47,7 @@ fn balances_large_captured_lists_through_lean_and_target_audit() {
 
     let mut base_modules = Vec::new();
     for (module, rel) in [
+        ("Trusted.MirAst.TargetProfile", "trusted/lean/Trusted/MirAst/TargetProfile.lean"),
         ("Trusted.MirAst.Types", "trusted/lean/Trusted/MirAst/Types.lean"),
         ("Trusted.MirAst.Places", "trusted/lean/Trusted/MirAst/Places.lean"),
         ("Trusted.MirAst.Rvalues", "trusted/lean/Trusted/MirAst/Rvalues.lean"),

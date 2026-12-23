@@ -1100,7 +1100,7 @@ theorem refute_step_v2_neon_immediate :
 big-endian target, where it reverses its arguments and its result. -/
 theorem refute_step_v2_neon_ext_byte_order :
     let ext := fun order imm =>
-      @execCoreCallOp order MemoryState.empty (.neonExtU64 imm)
+      @execCoreCallOp order lp64Layout MemoryState.empty (.neonExtU64 imm)
         [(neonU64x2Ty, neonPair .i64 1 2), (neonU64x2Ty, neonPair .i64 3 4)]
         neonU64x2Ty
     ext ⟨.little⟩ 1 = .ok (neonPair .i64 2 3) ∧

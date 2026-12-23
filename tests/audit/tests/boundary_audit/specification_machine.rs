@@ -26,9 +26,18 @@ inductive TargetEndian where
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64BeUnknownLinuxGnu
+  | armv7UnknownLinuxGnueabihf
 structure Program where
   id : BitVec 8
   target : CaptureTarget
+class TargetLayoutProfile where
+  ptrBytes : Nat
+def lp64Layout : TargetLayoutProfile := ⟨8⟩
+def arm32Layout : TargetLayoutProfile := ⟨4⟩
+def CaptureTarget.layoutProfile : CaptureTarget → TargetLayoutProfile
+  | .x86_64UnknownLinuxGnu => lp64Layout
+  | .aarch64BeUnknownLinuxGnu => lp64Layout
+  | .armv7UnknownLinuxGnueabihf => arm32Layout
 end Trusted.MirAst
 namespace Trusted.MirSemantics
 open Trusted.MirAst
@@ -39,10 +48,14 @@ def bigEndian : ByteOrder := ⟨.big⟩
 def targetByteOrder : CaptureTarget → ByteOrder
   | .x86_64UnknownLinuxGnu => littleEndian
   | .aarch64BeUnknownLinuxGnu => bigEndian
+  | .armv7UnknownLinuxGnueabihf => littleEndian
 def loads [order : ByteOrder] (p q : BitVec 8) : Prop :=
   match order.endian with
   | .little => p = q
   | .big => q = p
+def fits [tp : TargetLayoutProfile] (x : BitVec 8) : Prop :=
+  match tp with
+  | ⟨bytes⟩ => Nat.ble x.toNat (8 * bytes) = true
 structure SpecsV2 where
   property : Program → Prop
 structure CrateV2 where
@@ -51,8 +64,10 @@ structure CrateV2 where
 def UnitTheoremV2 (c : CrateV2) : Prop :=
   c.program.id.toNat = 7 ∧
     @loads (targetByteOrder c.program.target) c.program.id c.program.id ∧
+    @fits c.program.target.layoutProfile c.program.id ∧
     c.specs.property c.program
 attribute [instance] littleEndian
+attribute [instance] lp64Layout
 def loadsOnDefaultMachine (p : Program) : Prop := loads p.id p.id
 end Trusted.MirSemantics
 ";
@@ -88,7 +103,8 @@ fn audit(target: &str, spec: &str) -> Result<Json, Failure> {
             "Proof",
             TargetRole::Proof,
             "prelude\nimport Expected\n\
-             theorem Proof.verify : Expected.claim := And.intro rfl (And.intro rfl rfl)\n",
+             theorem Proof.verify : Expected.claim :=\n  \
+             And.intro rfl (And.intro rfl (And.intro rfl rfl))\n",
         ),
     ]
     .map(|(name, role, source)| {
@@ -127,7 +143,8 @@ fn audit(target: &str, spec: &str) -> Result<Json, Failure> {
 /// Lean inserts the machine in scope wherever a specification uses the
 /// semantics. One for a big-endian target that does not declare it first would
 /// describe the default little-endian machine, although the claim runs the
-/// program on the other one.
+/// program on the other one. In the same way, one for `armv7` would describe
+/// 64-bit pointers.
 #[test]
 fn rejects_a_specification_of_another_machine() {
     let helper = "def Spec.helper (p : Trusted.MirAst.Program) : Prop :=\n  \
@@ -144,13 +161,20 @@ fn rejects_a_specification_of_another_machine() {
     );
     let of_default = specs.replace("Spec.helper", "Trusted.MirSemantics.loadsOnDefaultMachine");
 
+    let narrow = "attribute [instance] Trusted.MirAst.arm32Layout\n";
+    let fits = "def Spec.specs : Trusted.MirSemantics.SpecsV2 :=\n  \
+                { property := fun p => Trusted.MirSemantics.fits p.id }\n";
+
     let (x86, be) = ("x86_64UnknownLinuxGnu", "aarch64BeUnknownLinuxGnu");
+    let armv7 = "armv7UnknownLinuxGnueabihf";
     for (target, spec) in [
         (x86, format!("{helper}{specs}")),
         (be, format!("{declare}{helper}{specs}")),
         (be, format!("{for_any_machine}{declare}{specs}")),
         (be, of_target),
         (x86, of_default.clone()),
+        (x86, fits.to_owned()),
+        (armv7, format!("{narrow}{fits}")),
     ] {
         let report = audit(target, &spec).unwrap();
         assert_eq!(report["replay"], true, "{target}: {spec}: {report}");
@@ -159,6 +183,9 @@ fn rejects_a_specification_of_another_machine() {
     let order = "Trusted.MirSemantics.ByteOrder";
     let little = "Trusted.MirSemantics.littleEndian";
     let big = "Trusted.MirSemantics.bigEndian";
+    let layout = "Trusted.MirAst.TargetLayoutProfile";
+    let lp64 = "Trusted.MirAst.lp64Layout";
+    let arm32 = "Trusted.MirAst.arm32Layout";
     let (in_helper, in_specs) = ("declaration Spec.helper", "declaration Spec.specs");
     let in_model = "dependency Trusted.MirSemantics.loadsOnDefaultMachine";
     for (target, spec, place, instance, class) in [
@@ -167,6 +194,8 @@ fn rejects_a_specification_of_another_machine() {
         (be, format!("{for_any_machine}{specs}"), in_specs, little, order),
         (x86, format!("{declare}{helper}{specs}"), in_helper, big, order),
         (be, format!("{declare}{of_default}"), in_model, little, order),
+        (armv7, fits.to_owned(), in_specs, lp64, layout),
+        (x86, format!("{narrow}{fits}"), in_specs, arm32, layout),
     ] {
         let err = audit(target, &spec).unwrap_err();
         assert_eq!(err.code, 1, "{spec}: {err}");

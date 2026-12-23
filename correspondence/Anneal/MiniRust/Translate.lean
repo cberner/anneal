@@ -20,6 +20,7 @@ import Trusted.MirModel
 import Trusted.MirSemantics.Ops
 import Trusted.MirSemantics.Enum
 import Trusted.MirSemantics.State
+import Trusted.MirSemantics.Boundary
 import Anneal.MiniRust.Syntax
 import Anneal.MiniRust.Memory
 import Anneal.MiniRust.Machine

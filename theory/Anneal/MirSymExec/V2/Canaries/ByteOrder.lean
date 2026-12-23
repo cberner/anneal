@@ -71,18 +71,19 @@ theorem bytes_follow_machine (target : CaptureTarget) :
 /-- Only the machine with the byte order of its target admits a program. -/
 theorem admitted_on_own_machine :
     BodyStaticAdmittedV2 (program .aarch64UnknownLinuxGnu) body = true ∧
-      @BodyStaticAdmittedV2 bigEndian (program .aarch64BeUnknownLinuxGnu)
-        body = true ∧
+      @BodyStaticAdmittedV2 bigEndian lp64Layout
+        (program .aarch64BeUnknownLinuxGnu) body = true ∧
       BodyStaticAdmittedV2 (program .aarch64BeUnknownLinuxGnu) body = false ∧
-      @BodyStaticAdmittedV2 bigEndian (program .aarch64UnknownLinuxGnu)
-        body = false :=
+      @BodyStaticAdmittedV2 bigEndian lp64Layout
+        (program .aarch64UnknownLinuxGnu) body = false :=
   ⟨rfl, rfl, rfl, rfl⟩
 
 /-- On the other machine a program is not verified, for any specification. This
 is what a proof would show that forgets to declare the machine. -/
 theorem other_machine_verifies_nothing (specs : SpecsV2) :
     ¬ ProgramVerifiedV2 (program .aarch64BeUnknownLinuxGnu) specs ∧
-      ¬ @ProgramVerifiedV2 bigEndian (program .aarch64UnknownLinuxGnu) specs :=
+      ¬ @ProgramVerifiedV2 bigEndian lp64Layout
+        (program .aarch64UnknownLinuxGnu) specs :=
   ⟨fun h => Bool.noConfusion (h.2.2.2.2.2.1 0 body rfl).2.1,
     fun h => Bool.noConfusion (h.2.2.2.2.2.1 0 body rfl).2.1⟩
 
@@ -90,8 +91,8 @@ theorem other_machine_verifies_nothing (specs : SpecsV2) :
 instance in scope here is the little-endian one. -/
 theorem crate_claim_runs_on_target (specs : SpecsV2) :
     (CrateTheoremV2 { program := program .aarch64BeUnknownLinuxGnu, specs } ↔
-        @ProgramVerifiedV2 bigEndian (program .aarch64BeUnknownLinuxGnu)
-          specs) ∧
+        @ProgramVerifiedV2 bigEndian lp64Layout
+          (program .aarch64BeUnknownLinuxGnu) specs) ∧
       (CrateTheoremV2 { program := program .aarch64UnknownLinuxGnu, specs } ↔
         ProgramVerifiedV2 (program .aarch64UnknownLinuxGnu) specs) :=
   ⟨⟨fun h => h.2, fun h => ⟨rfl, h⟩⟩, ⟨fun h => h.2, fun h => ⟨rfl, h⟩⟩⟩
@@ -100,7 +101,8 @@ theorem crate_claim_runs_on_target (specs : SpecsV2) :
 theorem envelope_claim_runs_on_target (specs : SpecsV2) :
     Trusted.Framework.CrateEnvelopeTheoremV2
         { program := program .aarch64BeUnknownLinuxGnu, specs } ↔
-      @ProgramVerifiedV2 bigEndian (program .aarch64BeUnknownLinuxGnu) specs :=
+      @ProgramVerifiedV2 bigEndian lp64Layout
+        (program .aarch64BeUnknownLinuxGnu) specs :=
   (Anneal.Framework.crateEnvelopeTheoremV2_iff_crateTheoremV2 _).trans
     (crate_claim_runs_on_target specs).1
 

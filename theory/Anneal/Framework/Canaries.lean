@@ -603,8 +603,10 @@ under `ValidMirReturnValV2`) / unlicensed refutations & forward-sim termination
       True True ∧
   (∀ c : Crate, CrateEnvelopeTheorem c ↔ CrateTheorem c) ∧
   (∀ c : Crate, UnitEnvelopeTheorem c ↔ UnitTheorem c) ∧
-  (∀ c : CrateV2, CrateEnvelopeTheoremV2 c ↔ CrateTheoremV2 c) ∧
-  (∀ c : CrateV2, UnitEnvelopeTheoremV2 c ↔ UnitTheoremV2 c)
+  (∀ c : CrateV2, c.program.target.layoutProfile = lp64Layout →
+    (CrateEnvelopeTheoremV2 c ↔ CrateTheoremV2 c)) ∧
+  (∀ c : CrateV2, c.program.target.layoutProfile = lp64Layout →
+    (UnitEnvelopeTheoremV2 c ↔ UnitTheoremV2 c))
 
 /-- Shared positive `EnvelopeTheorem` helper for single-argument Profile v2
 bodies returning `.unit`. -/
@@ -962,8 +964,8 @@ theorem framework_canary : FrameworkCanaryClaim := by
           ?_,
           crateEnvelopeTheorem_iff_crateTheorem,
           unitEnvelopeTheorem_iff_unitTheorem,
-          crateEnvelopeTheoremV2_iff_crateTheoremV2,
-          unitEnvelopeTheoremV2_iff_unitTheoremV2⟩
+          fun c h => crateEnvelopeTheoremV2_iff_crateTheoremV2 c h,
+          fun c h => unitEnvelopeTheoremV2_iff_unitTheoremV2 c h⟩
   · let prog3 : Program := {
       scope := .crate
       pointerWidthBits := 64

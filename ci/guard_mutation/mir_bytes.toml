@@ -195,17 +195,17 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem checks liveness, 16-byte bounds, and 8-byte alignment of the outer `&&str`/`& &mut str` slot"
 anchor = '''
-          if !a.live || !isInBounds a p.offsetBytes.toNat 16 ||
-              !isAligned a p.offsetBytes.toNat 3 then
+          if !a.live || !isInBounds a p.offsetBytes.toNat tp.twoPtrBytes ||
+              !isAligned a p.offsetBytes.toNat tp.ptrAlignLog2 then
             .error .undefined
           else
-            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 16
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take tp.twoPtrBytes
             match decodeValV2 profileV2TargetEndian (.ref innerMut .str)'''
 replacement = '''
           if false then
             .error .undefined
           else
-            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 16
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take tp.twoPtrBytes
             match decodeValV2 profileV2TargetEndian (.ref innerMut .str)'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_str"
@@ -260,17 +260,17 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem checks liveness, 16-byte bounds, and 8-byte alignment of the outer `&&[T]`/`& &mut [T]` slot"
 anchor = '''
-          if !a.live || !isInBounds a p.offsetBytes.toNat 16 ||
-              !isAligned a p.offsetBytes.toNat 3 then
+          if !a.live || !isInBounds a p.offsetBytes.toNat tp.twoPtrBytes ||
+              !isAligned a p.offsetBytes.toNat tp.ptrAlignLog2 then
             .error .undefined
           else
-            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 16
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take tp.twoPtrBytes
             match decodeValV2 profileV2TargetEndian (.ref innerMut (.slice elem))'''
 replacement = '''
           if false then
             .error .undefined
           else
-            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 16
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take tp.twoPtrBytes
             match decodeValV2 profileV2TargetEndian (.ref innerMut (.slice elem))'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_slice"
@@ -615,8 +615,8 @@ guard_id = "bytes_encode_overflow_pair_padding_uninit"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "encodeVal writes uninit padding bytes for overflow pairs"
-anchor = "        List.replicate (w.byteSize - 1) AllocByte.uninit)"
-replacement = "        List.replicate (w.byteSize - 1) (AllocByte.init 0 none))"
+anchor = "        List.replicate (Nat.pow 2 (intLayout w).alignLog2 - 1) AllocByte.uninit)"
+replacement = "        List.replicate (Nat.pow 2 (intLayout w).alignLog2 - 1) (AllocByte.init 0 none))"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_encode_overflow_pair_padding_uninit"
 
@@ -902,8 +902,8 @@ guard_id = "bytes_option_vec_none_niche_u64_max"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "Option<Vec<T>>::None encodes and decodes rustc's u64::MAX (2^64 - 1) niche value (vecNoneNicheV2)"
-anchor = "noncomputable def vecNoneNicheV2 : Nat := Nat.pow 2 64 - 1"
-replacement = "noncomputable def vecNoneNicheV2 : Nat := Nat.pow 2 63"
+anchor = "noncomputable def vecNoneNicheV2 : Nat := Nat.pow 2 tp.ptrBits - 1"
+replacement = "noncomputable def vecNoneNicheV2 : Nat := Nat.pow 2 (tp.ptrBits - 1)"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_option_vec_none_niche_u64_max"
 
@@ -936,7 +936,7 @@ guard_id = "bytes_vec_ptr_offset"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "A Vec handle's pointer word is at rustc's offset 8"
-anchor = "noncomputable def vecPtrOffsetV2 : Nat := 8"
+anchor = "noncomputable def vecPtrOffsetV2 : Nat := tp.ptrBytes"
 replacement = "noncomputable def vecPtrOffsetV2 : Nat := 0"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_vec_word_order"
@@ -946,8 +946,8 @@ guard_id = "bytes_vec_len_offset"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "A Vec handle's length word is at rustc's offset 16"
-anchor = "noncomputable def vecLenOffsetV2 : Nat := 16"
-replacement = "noncomputable def vecLenOffsetV2 : Nat := 8"
+anchor = "noncomputable def vecLenOffsetV2 : Nat := tp.twoPtrBytes"
+replacement = "noncomputable def vecLenOffsetV2 : Nat := tp.ptrBytes"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_vec_word_order"
 
@@ -957,13 +957,13 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "encodeVecHandleV2 writes the capacity word first"
 anchor = '''
-  (encodeUInt endian 8 cap.toNat).map (fun b => AllocByte.init b none) ++
-    (encodeUInt endian 8 p.offsetBytes.toNat).map
+  (encodeUInt endian tp.ptrBytes cap.toNat).map (fun b => AllocByte.init b none) ++
+    (encodeUInt endian tp.ptrBytes p.offsetBytes.toNat).map
       (fun b => AllocByte.init b p.allocId) ++'''
 replacement = '''
-  (encodeUInt endian 8 p.offsetBytes.toNat).map
+  (encodeUInt endian tp.ptrBytes p.offsetBytes.toNat).map
       (fun b => AllocByte.init b p.allocId) ++
-    (encodeUInt endian 8 cap.toNat).map (fun b => AllocByte.init b none) ++'''
+    (encodeUInt endian tp.ptrBytes cap.toNat).map (fun b => AllocByte.init b none) ++'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_vec_word_order"
 
@@ -2142,7 +2142,7 @@ target_module = "Trusted/MirSemantics/Bytes"
 description = "evalConstLitV2 rejects ConstLit.fnPtr callee indices whose 1-based offset overflows 64 bits"
 anchor = """
   | .fnPtr _, .fnPtr callee =>
-    if Nat.blt (callee + 1) (Nat.pow 2 64) then
+    if Nat.blt (callee + 1) (Nat.pow 2 tp.ptrBits) then
       .ok (.ptr ⟨some 0, UInt64.ofNat (callee + 1), .isize⟩)
     else
       .error .unsupported"""

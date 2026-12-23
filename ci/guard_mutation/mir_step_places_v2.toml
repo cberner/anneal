@@ -284,13 +284,13 @@ target_module = "Trusted/MirSemantics/Step/PlacesV2"
 description = "evalRodataRefConstV2 rejects mutable &mut [T] slice reference over .rodata as unsupported"
 anchor = '''
     | .ref reqMut (.slice elem), some len =>
-      if !Nat.blt len (Nat.pow 2 64) then
+      if !Nat.blt len (Nat.pow 2 tp.ptrBits) then
         .error .unsupported
       else if Mutability.beq reqMut .mut then
         .error .unsupported'''
 replacement = '''
     | .ref reqMut (.slice elem), some len =>
-      if !Nat.blt len (Nat.pow 2 64) then
+      if !Nat.blt len (Nat.pow 2 tp.ptrBits) then
         .error .unsupported
       else if false then
         .error .unsupported'''
@@ -346,13 +346,13 @@ target_module = "Trusted/MirSemantics/Step/PlacesV2"
 description = "evalRodataRefConstV2 rejects mutable *mut [T] raw slice over .rodata as unsupported"
 anchor = '''
     | .rawPtr reqMut (.slice _), some len =>
-      if !Nat.blt len (Nat.pow 2 64) then
+      if !Nat.blt len (Nat.pow 2 tp.ptrBits) then
         .error .unsupported
       else if Mutability.beq reqMut .mut then
         .error .unsupported'''
 replacement = '''
     | .rawPtr reqMut (.slice _), some len =>
-      if !Nat.blt len (Nat.pow 2 64) then
+      if !Nat.blt len (Nat.pow 2 tp.ptrBits) then
         .error .unsupported
       else if false then
         .error .unsupported'''

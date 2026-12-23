@@ -26,6 +26,7 @@ use crate::{
     },
     ir::{IntTy, IntWidth, Mutability, Program, StructTy, Ty},
     memory::{Allocation, CallerMemory, TargetEndian, encode_val, int_layout, layout_of_ty},
+    target::{TargetLayout, with_target_layout},
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, Val, WitnessClass,
         enum_admitted, is_supported_v2_local_ty, simd_int_elem,
@@ -831,6 +832,7 @@ fn boundary_candidates_for_ty(
     enable_profile_v2: bool,
     endian: TargetEndian,
 ) -> Option<Vec<ArgCandidate>> {
+    let usize_max = TargetLayout::current().usize_max();
     if let Some(ity) = ty.as_overflow_pair() {
         let mut out = Vec::new();
         for int_val in boundary_values_for_int(ity) {
@@ -873,13 +875,13 @@ fn boundary_candidates_for_ty(
             )
         }
         Ty::RangeTo { elem } if enable_profile_v2 && elem.is_usize() => Some(
-            [0u64, 1, 2, 4, u64::MAX / 2, u64::MAX]
+            [0, 1, 2, 4, usize_max / 2, usize_max]
                 .into_iter()
                 .map(|end| ArgCandidate::pure(Val::RangeTo(end)))
                 .collect(),
         ),
         Ty::RangeFrom { elem } if enable_profile_v2 && elem.is_usize() => Some(
-            [0u64, 1, 2, 4, u64::MAX / 2, u64::MAX]
+            [0, 1, 2, 4, usize_max / 2, usize_max]
                 .into_iter()
                 .map(|start| ArgCandidate::pure(Val::RangeFrom(start)))
                 .collect(),
@@ -891,7 +893,7 @@ fn boundary_candidates_for_ty(
             boundary_candidates_for_raw_ptr(*mutability, pointee, endian)
         }
         Ty::Range { elem } if enable_profile_v2 && elem.is_usize() => Some(
-            [(0u64, 0u64), (0, 1), (0, 4), (1, 3), (4, 2), (0, u64::MAX), (u64::MAX, u64::MAX)]
+            [(0, 0), (0, 1), (0, 4), (1, 3), (4, 2), (0, usize_max), (usize_max, usize_max)]
                 .into_iter()
                 .map(|(start, end)| ArgCandidate::pure(Val::Range { start, end }))
                 .collect(),
@@ -1213,6 +1215,18 @@ pub fn probe_body(
 /// return [`ProbeReport::skipped_unsafe_body`] before input generation; invalid
 /// `unsafe` bodies still report `unsupported_count = 1`.
 pub fn probe_body_with_policy(
+    program: &Program,
+    body_id: usize,
+    probe: &ProbeConfig,
+    config: &EvalConfig,
+    skip_unsafe: bool,
+) -> ProbeReport {
+    with_target_layout(program.target.layout(), || {
+        probe_for_target(program, body_id, probe, config, skip_unsafe)
+    })
+}
+
+fn probe_for_target(
     program: &Program,
     body_id: usize,
     probe: &ProbeConfig,

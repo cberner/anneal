@@ -794,7 +794,7 @@ theorem alloc_writeInt_spec_v2 {E : Type}
       a'.getBytesUnchecked rng =
         .ok (Array.ofFn (fun i : Fin rng.size.bytes.toNat =>
           UInt8.ofNat (Nat.mod (Nat.div
-            (@truncateBits w bits).toNat (Nat.pow 2 (8 * i.1))) 256))) ∧
+            (truncateBits w bits).toNat (Nat.pow 2 (8 * i.1))) 256))) ∧
       (∀ (qRange : Miri.Memory.AllocRange) (qFin : Miri.ABI.Size),
         qRange.endExclusive = .ok qFin →
         qRange.start.bytes.toNat ≤ qFin.bytes.toNat →
@@ -804,7 +804,7 @@ theorem alloc_writeInt_spec_v2 {E : Type}
           qFin.bytes.toNat ≤ rng.start.bytes.toNat) →
         a'.getBytesUnchecked qRange = a.getBytesUnchecked qRange) := by
   intro rng sc
-  let tb : BitVec 128 := @truncateBits w bits
+  let tb : BitVec 128 := truncateBits w bits
   have h_wnz : rng.size.bytes ≠ 0 := by
     dsimp only [rng, Miri.Memory.allocRange]; cases w <;> decide
   have h_w16 : rng.size.bytes.toNat ≤ 16 := by
@@ -3002,16 +3002,16 @@ theorem V2_C6_danglingLocalRef_lockstep :
   let m1G : RefMiriState := { m1F with stack := ⟨Array.mk [frame1B]⟩ }
   let pRef0 : Miri.Interpreter.RuntimePlaceRef Miri.Memory.Provenance :=
     .local 0 0 none frame1.localsIdentity
-  have h_fu : (Miri.Memory.Scalar.fromUInt (@truncateBits .i32 42)
+  have h_fu : (Miri.Memory.Scalar.fromUInt (truncateBits .i32 42)
       (Miri.ABI.Size.ofBytes 4) : Except Miri.Memory.ScalarError
         (Miri.Memory.Scalar Miri.Memory.Provenance)).mapError
       Miri.Memory.AllocError.scalar =
       .ok (.fromScalarInt (miriScalar .i32 42)) := rfl
   have h_4le : (4 : Nat) ≤ 16 := by decide
-  have h_42lt : (@truncateBits .i32 42).toNat < Nat.pow 2 (8 * 4) := by decide
+  have h_42lt : (truncateBits .i32 42).toNat < Nat.pow 2 (8 * 4) := by decide
   have h_rd42 : a2w.readScalar refRuntimeLayoutV2.base rng4 false = .ok sc42 :=
     (Miri.Memory.Allocation.readScalar_int_roundtrip a2w
-      refRuntimeLayoutV2.base rng4 (@truncateBits .i32 42) h_winit
+      refRuntimeLayoutV2.base rng4 (truncateBits .i32 42) h_winit
       h_4le h_42lt (Or.inl rfl) h_wgb).trans h_fu
   have h_f_mem3_a2 : mem3.live[alloc2IdV2]? = some ⟨.stack, a2w⟩ := by
     dsimp only [mem3]; simp

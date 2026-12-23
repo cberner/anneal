@@ -424,10 +424,10 @@ impl Args {
                 ir::CaptureTarget::X86_64UnknownLinuxGnu.as_str(),
             )));
         }
-        if self.experimental_tree_borrows && target.layout().pointer_bits != 64 {
+        if self.experimental_tree_borrows && target.layout() != ir::TargetLayout::LP64 {
             return Err(Failure::unsupported(format!(
-                "--experimental-tree-borrows does not support {}: Profile v3 models only 64-bit \
-                 pointers",
+                "--experimental-tree-borrows does not support {}: Profile v3 models only the data \
+                 layout of x86_64",
                 target.as_str(),
             )));
         }
@@ -1314,10 +1314,10 @@ mod tests {
             let expected = format!("--concurrent does not support {}", other.as_str());
             assert!(err.diagnostics[0].contains(&expected), "{err:?}");
         }
-        // Profile v3 has 64-bit pointers.
+        // Profile v3 has the data layout of x86_64.
         for target in ir::CaptureTarget::ALL {
             let result = resolve_with(target.as_str(), &["--experimental-tree-borrows"]);
-            if target.layout().pointer_bits == 64 {
+            if target.layout() == ir::TargetLayout::LP64 {
                 assert_eq!(result.unwrap(), target);
                 continue;
             }

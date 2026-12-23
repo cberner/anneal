@@ -922,4 +922,11 @@ theorem refute_enumerate_chunks_state :
     isSliceIteratorState (state 4294967296 .shared) = true :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `enum_v2_args_fit_16_bit`: a 16-bit pointer holds the address 65535
+but not the next one. -/
+theorem refute_enum_v2_args_fit_16_bit :
+    ¬ @argsFitTargetV2 msp430Layout [.slicePtr ⟨none, 65536, .isize⟩ 0] True ∧
+      @argsFitTargetV2 msp430Layout [.slicePtr ⟨none, 65535, .isize⟩ 0] True :=
+  ⟨fun h => Bool.noConfusion h.1, rfl, trivial⟩
+
 end GuardMutation

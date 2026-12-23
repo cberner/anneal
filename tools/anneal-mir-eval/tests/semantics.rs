@@ -1859,6 +1859,7 @@ fn force_allocation_uses_the_layout_of_the_target() {
     for (target, size, align_log2) in [
         (CaptureTarget::X86_64UnknownLinuxGnu, 8, 3),
         (CaptureTarget::Armv7UnknownLinuxGnueabihf, 4, 2),
+        (CaptureTarget::Msp430NoneElf, 2, 1),
     ] {
         prog.target = target;
         prog.pointer_width_bits = 8 * size as u64;

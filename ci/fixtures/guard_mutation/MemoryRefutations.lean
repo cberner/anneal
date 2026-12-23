@@ -536,4 +536,22 @@ theorem refute_mem_v2_dangling_addr_narrow :
       danglingAddrRefusedV2 1 = false :=
   ⟨rfl, rfl⟩
 
+/-- Guard `mem_v2_wrap_addr_16_bit`: with 16-bit pointers the last address is
+65535, and the next one wraps to 0. -/
+theorem refute_mem_v2_wrap_addr_16_bit :
+    (@ptrWrappingAdd msp430Layout 1 ⟨some 1, 65535, .isize⟩ 1).offsetBytes = 0 :=
+  rfl
+
+/-- Guard `mem_v2_no_synthetic_addrs_16_bit`: the synthetic addresses do not fit
+in 16 bits either. -/
+theorem refute_mem_v2_no_synthetic_addrs_16_bit :
+    @allocAddrRepresentable msp430Layout ⟨1, 0, .mut, [.uninit], true⟩ = false :=
+  rfl
+
+/-- Guard `mem_v2_dangling_addr_16_bit`: a pointer to an allocation that is gone
+has no address there. -/
+theorem refute_mem_v2_dangling_addr_16_bit :
+    @danglingAddrRefusedV2 msp430Layout 1 = true :=
+  rfl
+
 end GuardMutation

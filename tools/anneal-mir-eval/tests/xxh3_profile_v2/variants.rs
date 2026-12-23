@@ -121,7 +121,20 @@ pub static POWERPC: Variant = Variant {
     program: OnceLock::new(),
 };
 
-pub const ALL: [&Variant; 8] = [
+/// The crate without `std` for msp430, which has 16-bit pointers. Its functions
+/// are those for armv7 with other layouts of iterators. It is captured with
+/// `--panic unwind`, so that fewer bodies differ from those of the other
+/// captures.
+pub static MSP430: Variant = Variant {
+    name: "msp430-no-std",
+    file: "xxh3_msp430_packed.json",
+    packed: include_str!("../fixtures/xxh3_msp430_packed.json"),
+    features: &[],
+    json: OnceLock::new(),
+    program: OnceLock::new(),
+};
+
+pub const ALL: [&Variant; 9] = [
     &NO_STD_AVX2,
     &AARCH64,
     &RISCV64,
@@ -130,6 +143,7 @@ pub const ALL: [&Variant; 8] = [
     &AARCH64_SOFTFLOAT,
     &ARMV7,
     &POWERPC,
+    &MSP430,
 ];
 
 /// The aarch64 capture, the only one with the NEON bodies.
@@ -234,6 +248,7 @@ fn manifests_configure_the_target_and_its_feature() {
     let arm_soft = CaptureTarget::Aarch64UnknownNoneSoftfloat;
     let armv7 = CaptureTarget::Armv7UnknownLinuxGnueabihf;
     let powerpc = CaptureTarget::PowerpcUnknownLinuxGnu;
+    let msp430 = CaptureTarget::Msp430NoneElf;
     for (variant, bodies, target, feature) in [
         (&NO_STD_AVX2, 52, x86, Some(X86Requirement::Avx2)),
         (&AARCH64, 41, arm, None),
@@ -243,6 +258,7 @@ fn manifests_configure_the_target_and_its_feature() {
         (&AARCH64_SOFTFLOAT, 36, arm_soft, None),
         (&ARMV7, 34, armv7, None),
         (&POWERPC, 34, powerpc, None),
+        (&MSP430, 34, msp430, None),
     ] {
         let program = variant.program();
         let got = (program.bodies.len(), program.target, program.target_feature);
@@ -590,6 +606,25 @@ fn the_armv7_capture_hashes_with_the_generic_functions() {
             assert!(bodies.contains(&generic), "{kernel}: {bodies:?}");
         }
     }
+}
+
+/// The same with 16-bit pointers. The capture does not run as an armv7 program,
+/// which has another pointer width.
+#[test]
+fn the_msp430_capture_hashes_with_the_generic_functions() {
+    let program = MSP430.program();
+    check_all(program, SCALAR);
+    let mut json = MSP430.json().clone();
+    json["target"] = json!("armv7-unknown-linux-gnueabihf");
+    let args = [slice(1, 241), Val::u64(0)];
+    let run = run_in(
+        &parse(&json),
+        "hash64_with_seed",
+        SCALAR,
+        &args,
+        vec![alloc(1, 0, SHARED, &[1; 241])],
+    );
+    assert_eq!(fault(run).kind, FaultKind::Unsupported);
 }
 
 /// An armv7 program runs with the layout of its target only. The same bodies

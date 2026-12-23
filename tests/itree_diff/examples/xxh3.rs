@@ -127,6 +127,18 @@
 //! differ only in the alignment of `u128`, so the proofs for armv7 are compiled
 //! again with the layout of wasm32.
 //!
+//! `--target=msp430-none-elf` captures `--hash` only, for a target with 16-bit
+//! pointers. There are no proofs for `--scalar` alone. The build has no std and
+//! `panic=abort`, as for thumbv6m. The proofs for 32-bit pointers get the words
+//! of `PTR16_WORDS` and the changes of `hash/Ptr16.patch`. The pinned toolchain
+//! has no library for this target. To make one, copy the sysroot, build `core`
+//! from the rust-src component with
+//! `cargo build -p xxh3 -Zbuild-std=core --release --no-default-features` and
+//! this target in the xxh3 checkout, copy the `.rlib` and `.rmeta` files of
+//! `core` and `compiler_builtins` from `target/msp430-none-elf/release/deps` to
+//! `lib/rustlib/msp430-none-elf/lib` of the copy, and set `ANNEAL_SYSROOT` to
+//! the copy.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
@@ -135,10 +147,10 @@
 //! Only the two pinned Rust files are staged. Only the three builds of
 //! `--no-std`, the second one of `--hash` for riscv64, armv7, s390x, powerpc,
 //! wasm32 or an aarch64 target, big-endian or not, and those for the soft-float
-//! target and thumbv6m lack the std feature. Every capture has one module so
-//! body indices remain stable. Check the entire generated Lean file before
-//! running any proofs. No external build scripts, prebuilt proofs or object
-//! files from xxh3 are used.
+//! target, thumbv6m and msp430 lack the std feature. Every capture has one
+//! module so body indices remain stable. Check the entire generated Lean file
+//! before running any proofs. No external build scripts, prebuilt proofs or
+//! object files from xxh3 are used.
 
 use std::{
     collections::HashSet,
@@ -177,6 +189,7 @@ const S390X: &str = "s390x-unknown-linux-gnu";
 const POWERPC: &str = "powerpc-unknown-linux-gnu";
 const THUMBV6M: &str = "thumbv6m-none-eabi";
 const WASM32: &str = "wasm32-unknown-unknown";
+const MSP430: &str = "msp430-none-elf";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -254,7 +267,8 @@ const APPLE_ARM64_PROOFS: &[&str] = &["Result.AppleArm64"];
 /// Those for aarch64-pc-windows-msvc. They import all of `NEON_PROOFS`.
 const WINDOWS_ARM64_PROOFS: &[&str] = &["Result.WindowsArm64"];
 
-/// Those for a target with 32-bit pointers and no vector code in the crate.
+/// Those for a target with pointers of 32 or 16 bits and no vector code in the
+/// crate.
 const PTR32_PROOFS: &[&str] =
     &["Result.GenericPublic", "Result.GenericDispatch", "Result.Ptr32Public"];
 
@@ -263,6 +277,7 @@ fn target_proofs(target: &str) -> &'static [&'static str] {
     match target {
         THUMBV6M => &["Result.Aligned"],
         WASM32 => &["Result.LinearMemory"],
+        MSP430 => &["Result.SmallProducts"],
         _ => &[],
     }
 }
@@ -481,6 +496,9 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (Mode::Hash, Build::Std | Build::Baseline, WASM32) => {
             "41dc5c8de1d8a70c80b621f50f9838f2e7ad830dd9f58531b76391eefde41b69"
         }
+        (Mode::Hash, Build::Baseline, MSP430) => {
+            "a8344f6c160d8068070c2c33e5bc5c70f92e4c9163260ad4ff5bab3c03010996"
+        }
         _ => panic!("no such capture for {target}"),
     }
 }
@@ -538,6 +556,7 @@ fn constructor(target: &str) -> &'static str {
         POWERPC => "powerpcUnknownLinuxGnu",
         THUMBV6M => "thumbv6mNoneEabi",
         WASM32 => "wasm32UnknownUnknown",
+        MSP430 => "msp430NoneElf",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -549,6 +568,7 @@ fn pointer_bits(target: &str) -> u32 {
         POWERPC => 32,
         THUMBV6M => 32,
         WASM32 => 32,
+        MSP430 => 16,
         _ => 64,
     }
 }
@@ -565,6 +585,7 @@ fn instances(target: &str) -> &'static [&'static str] {
         POWERPC => &["Trusted.MirSemantics.bigEndian", "Trusted.MirAst.arm32Layout"],
         THUMBV6M => &["Trusted.MirAst.arm32Layout"],
         WASM32 => &["Trusted.MirAst.ilp32Layout"],
+        MSP430 => &["Trusted.MirAst.msp430Layout"],
         _ => &[],
     }
 }
@@ -594,15 +615,39 @@ const PTR32_WORDS: [(&str, &str); 6] = [
     ("3 ≤ al", "wordAlign ≤ al"),
 ];
 
-/// Rewrite the proof `file` for 32-bit pointers with [`PTR32_WORDS`] and then
-/// with its part of `patch`, a unified diff. It is `Ptr32.patch` in the
-/// directory of the template. Every hunk must find its old lines exactly once.
-/// This changes proofs only: Lean checks the result, and the statements about a
-/// capture are those of its `Result` module.
-fn with_32_bit_pointers(file: &str, mut text: String, patch: &str) -> String {
+/// The words of [`PTR32_WORDS`] and `hash/Ptr32.patch` that 16-bit pointers
+/// change again.
+const PTR16_WORDS: [(&str, &str); 6] = [
+    ("4294967296", "65536"),
+    ("2147483648", "32768"),
+    ("268435456", "4096"),
+    ("2 ^ 31", "2 ^ 15"),
+    ("pointerWidthBits 32", "pointerWidthBits 16"),
+    ("BelowV2 32", "BelowV2 16"),
+];
+
+/// Rewrite the proof `file` for pointers of `bits` bits, which is 32 or 16. The
+/// patches are in `templates`, the directory of the template. This changes
+/// proofs only: Lean checks the result, and the statements about a capture are
+/// those of its `Result` module.
+fn with_narrow_pointers(file: &str, mut text: String, bits: u32, templates: &Path) -> String {
+    let words = |mut text: String| {
+        for (old, new) in PTR16_WORDS.iter().filter(|_| bits == 16) {
+            text = text.replace(old, new);
+        }
+        text
+    };
+    let patch = |name| fs::read_to_string(templates.join(name)).unwrap();
     for (old, new) in PTR32_WORDS {
-        text = text.replace(old, new);
+        text = text.replace(old, &words(new.to_owned()));
     }
+    text = patched(file, text, &words(patch("Ptr32.patch")));
+    if bits == 16 { patched(file, text, &patch("Ptr16.patch")) } else { text }
+}
+
+/// Apply the part of `patch` for `file`. It is a unified diff, and every hunk
+/// must find its old lines exactly once.
+fn patched(file: &str, mut text: String, patch: &str) -> String {
     let Some((_, rest)) = patch.split_once(&format!("\n+++ b/{file}\n")) else { return text };
     let part = rest.split_once("\n--- a/").map_or(rest, |(part, _)| part);
     for hunk in part.trim_end_matches('\n').split("@@\n").skip(1) {
@@ -636,7 +681,7 @@ fn with_import(text: &str, module: &str) -> String {
 /// Whether a panic aborts on the target by default. Cargo changes this only for
 /// a profile that asks for it.
 fn panic_aborts(target: &str) -> bool {
-    matches!(target, AARCH64_SOFTFLOAT | THUMBV6M | WASM32)
+    matches!(target, AARCH64_SOFTFLOAT | THUMBV6M | WASM32 | MSP430)
 }
 
 /// Another target whose capture must differ only in the machine it names and in
@@ -697,6 +742,7 @@ fn proof_module(build: Build, target: &str) -> &'static str {
     match target {
         AARCH64_SOFTFLOAT => "Captured",
         THUMBV6M => "Captured",
+        MSP430 => "Captured",
         _ => build.module(),
     }
 }
@@ -838,10 +884,10 @@ fn collect(root: &Path, dir: &Path, name: &str, target: &str, modules: &mut Vec<
     let mut base = base;
     if !instances(target).is_empty() && (templates.is_some() || name.starts_with("Anneal.")) {
         if let Some(templates) = &templates
-            && pointer_bits(target) == 32
+            && pointer_bits(target) < 64
         {
-            let patch = fs::read_to_string(templates.join("Ptr32.patch")).unwrap();
-            text = with_32_bit_pointers(&format!("{file}.in"), text, &patch);
+            let bits = pointer_bits(target);
+            text = with_narrow_pointers(&format!("{file}.in"), text, bits, templates);
         }
         text = with_import(&text, TARGET_LAYOUT);
         base = dir.to_owned();
@@ -984,6 +1030,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = WASM32;
                 continue;
             }
+            Some("--target=msp430-none-elf") => {
+                target = MSP430;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -1021,6 +1071,7 @@ fn main() {
         Mode::Hash if target == POWERPC => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == THUMBV6M => vec![Build::Baseline],
         Mode::Hash if target == WASM32 => vec![Build::Std, Build::Baseline],
+        Mode::Hash if target == MSP430 => vec![Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {
@@ -1084,7 +1135,7 @@ fn main() {
         Mode::Hash if target == S390X => BIG_ENDIAN_PROOFS,
         Mode::Hash if target == POWERPC => BIG_ENDIAN_PTR32_PROOFS,
         Mode::Hash if target == AARCH64_SOFTFLOAT => SOFTFLOAT_PROOFS,
-        Mode::Hash if pointer_bits(target) == 32 => PTR32_PROOFS,
+        Mode::Hash if pointer_bits(target) < 64 => PTR32_PROOFS,
         Mode::Hash => NEON_PROOFS,
         Mode::Scalar => SCALAR_PROOFS,
         _ => &[],

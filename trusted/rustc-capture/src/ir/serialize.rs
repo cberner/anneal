@@ -223,10 +223,11 @@ pub enum CaptureTarget {
     Armv7UnknownLinuxGnueabihf,
     S390xUnknownLinuxGnu,
     PowerpcUnknownLinuxGnu,
+    Thumbv6mNoneEabi,
 }
 
 impl CaptureTarget {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::X86_64UnknownLinuxGnu,
         Self::Aarch64UnknownLinuxGnu,
         Self::X86_64UnknownLinuxMusl,
@@ -241,6 +242,7 @@ impl CaptureTarget {
         Self::Armv7UnknownLinuxGnueabihf,
         Self::S390xUnknownLinuxGnu,
         Self::PowerpcUnknownLinuxGnu,
+        Self::Thumbv6mNoneEabi,
     ];
 
     /// The `rustc` target triple.
@@ -260,6 +262,7 @@ impl CaptureTarget {
             Self::Armv7UnknownLinuxGnueabihf => "armv7-unknown-linux-gnueabihf",
             Self::S390xUnknownLinuxGnu => "s390x-unknown-linux-gnu",
             Self::PowerpcUnknownLinuxGnu => "powerpc-unknown-linux-gnu",
+            Self::Thumbv6mNoneEabi => "thumbv6m-none-eabi",
         }
     }
 
@@ -285,6 +288,7 @@ impl CaptureTarget {
             Self::Armv7UnknownLinuxGnueabihf => "armv7UnknownLinuxGnueabihf",
             Self::S390xUnknownLinuxGnu => "s390xUnknownLinuxGnu",
             Self::PowerpcUnknownLinuxGnu => "powerpcUnknownLinuxGnu",
+            Self::Thumbv6mNoneEabi => "thumbv6mNoneEabi",
         }
     }
 
@@ -310,6 +314,7 @@ impl CaptureTarget {
             Self::PowerpcUnknownLinuxGnu => {
                 &["Trusted.MirSemantics.bigEndian", "Trusted.MirAst.arm32Layout"]
             }
+            Self::Thumbv6mNoneEabi => &["Trusted.MirAst.arm32Layout"],
         }
     }
 
@@ -330,6 +335,7 @@ impl CaptureTarget {
             Self::Armv7UnknownLinuxGnueabihf => "arm",
             Self::S390xUnknownLinuxGnu => "s390x",
             Self::PowerpcUnknownLinuxGnu => "powerpc",
+            Self::Thumbv6mNoneEabi => "arm",
         }
     }
 
@@ -350,6 +356,7 @@ impl CaptureTarget {
             Self::Armv7UnknownLinuxGnueabihf => "linux",
             Self::S390xUnknownLinuxGnu => "linux",
             Self::PowerpcUnknownLinuxGnu => "linux",
+            Self::Thumbv6mNoneEabi => "none",
         }
     }
 
@@ -370,6 +377,7 @@ impl CaptureTarget {
             Self::Armv7UnknownLinuxGnueabihf => "gnu",
             Self::S390xUnknownLinuxGnu => "gnu",
             Self::PowerpcUnknownLinuxGnu => "gnu",
+            Self::Thumbv6mNoneEabi => "",
         }
     }
 
@@ -390,6 +398,7 @@ impl CaptureTarget {
             Self::Armv7UnknownLinuxGnueabihf => "eabihf",
             Self::S390xUnknownLinuxGnu => "",
             Self::PowerpcUnknownLinuxGnu => "",
+            Self::Thumbv6mNoneEabi => "eabi",
         }
     }
 
@@ -439,6 +448,7 @@ impl CaptureTarget {
             Self::Armv7UnknownLinuxGnueabihf => None,
             Self::S390xUnknownLinuxGnu => None,
             Self::PowerpcUnknownLinuxGnu => None,
+            Self::Thumbv6mNoneEabi => None,
         }
     }
 
@@ -460,6 +470,7 @@ impl CaptureTarget {
             Self::Armv7UnknownLinuxGnueabihf => TargetLayout::ARM32,
             Self::S390xUnknownLinuxGnu => TargetLayout::S390X,
             Self::PowerpcUnknownLinuxGnu => TargetLayout::ARM32,
+            Self::Thumbv6mNoneEabi => TargetLayout::ARM32,
         }
     }
 
@@ -479,6 +490,7 @@ impl CaptureTarget {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/armv7_unknown_linux_gnueabihf.rs#L18
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/s390x_unknown_linux_gnu.rs#L25
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/powerpc_unknown_linux_gnu.rs#L22
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/thumbv6m_none_eabi.rs#L15
     pub const fn data_layout(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => {
@@ -519,6 +531,7 @@ impl CaptureTarget {
                 "E-S64-m:e-i1:8:16-i8:8:16-i64:64-f128:64-v128:64-a:8:16-n32:64"
             }
             Self::PowerpcUnknownLinuxGnu => "E-m:e-p:32:32-Fn32-i64:64-n32",
+            Self::Thumbv6mNoneEabi => "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",
         }
     }
 }

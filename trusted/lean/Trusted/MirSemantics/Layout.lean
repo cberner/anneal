@@ -108,6 +108,7 @@ chooses it. Capture requires the compiler session to have that data layout
   | .armv7UnknownLinuxGnueabihf => littleEndian
   | .s390xUnknownLinuxGnu => bigEndian
   | .powerpcUnknownLinuxGnu => bigEndian
+  | .thumbv6mNoneEabi => littleEndian
 
 /-- Byte order of the MIR semantic profile versions 2 and 3
 (`Program.mirProfileVersion`).

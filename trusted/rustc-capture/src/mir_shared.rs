@@ -1438,16 +1438,29 @@ pub(crate) fn read_rodata_bytes_from_alloc<Prov: Provenance>(
 ///
 /// The initializer is evaluated through the `eval_static_initializer` query,
 /// so the CTFE audit in `ctfe.rs` records and checks its body.
+///
+/// Whole-crate scope also calls this function (`admit_static_item` in
+/// `capture/scope/statics.rs`): a `static` item that it admits leaves nothing
+/// to prove, because every read of the static sees these bytes.
 pub(crate) fn read_rodata_static<'tcx>(
     tcx: TyCtxt<'tcx>,
     did: DefId,
 ) -> Result<(Vec<ir::RodataByte>, u32)> {
     let path = tcx.def_path_str(did);
     if !did.is_local() || !matches!(tcx.def_kind(did), DefKind::Static { nested: false, .. }) {
-        return Err(format!("references to non-local or nested static `{path}` are unsupported"));
+        return Err(format!(
+            "static `{path}` is unsupported: it is not a `static` item of the captured crate"
+        ));
     }
-    if tcx.is_foreign_item(did) || tcx.is_mutable_static(did) {
-        return Err(format!("references to foreign or mutable static `{path}` are unsupported"));
+    if tcx.is_foreign_item(did) {
+        return Err(format!(
+            "foreign static `{path}` is unsupported: its initializer is unknown"
+        ));
+    }
+    if tcx.is_mutable_static(did) {
+        return Err(format!(
+            "mutable static `{path}` is unsupported: its value can change at run time"
+        ));
     }
     let attrs = tcx.codegen_fn_attrs(did);
     if !attrs.flags.is_empty()
@@ -1457,19 +1470,24 @@ pub(crate) fn read_rodata_static<'tcx>(
         || attrs.link_section.is_some()
     {
         return Err(format!(
-            "references to static `{path}` with codegen or symbol attributes are unsupported"
+            "static `{path}` with codegen or symbol attributes is unsupported: its memory may \
+             not be its initializer"
         ));
     }
     let typing_env = TypingEnv::fully_monomorphized();
     let static_ty = tcx.type_of(did).instantiate_identity().skip_norm_wip();
     if !static_ty.is_freeze(tcx, typing_env) {
-        return Err(format!("references to interior-mutable static `{path}` are unsupported"));
+        return Err(format!(
+            "interior-mutable static `{path}` is unsupported: its type `{static_ty}` holds an \
+             `UnsafeCell`, so its value can change at run time"
+        ));
     }
     let alloc = tcx
         .eval_static_initializer(did)
         .map_err(|err| format!("static `{path}` initializer failed CTFE: {err:?}"))?;
     let inner = alloc.inner();
     read_rodata_bytes_from_alloc(&tcx, inner, Size::ZERO, inner.len())
+        .map_err(|reason| format!("static `{path}` is unsupported: {reason}"))
 }
 
 /// Decode a constant reference or slice (`ConstValue::Slice`, `Scalar::Ptr`

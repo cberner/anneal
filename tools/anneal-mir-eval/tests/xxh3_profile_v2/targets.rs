@@ -6,17 +6,19 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! The x86_64 targets other than `x86_64-unknown-linux-gnu`.
+//! Targets with the same captured program as another one.
 //!
-//! The captures of the crate for them equal [`program_json`] except for the
-//! target, as `tests/itree_diff/examples/xxh3.rs` checks.
+//! These are the x86_64 targets other than `x86_64-unknown-linux-gnu`, whose
+//! captures of the crate equal [`program_json`] except for the target, and
+//! s390x, whose capture equals the one for big-endian aarch64 except for the
+//! machine that it names. `tests/itree_diff/examples/xxh3.rs` checks this.
 
 use anneal_mir_eval::{CaptureTarget, FaultKind};
 
 use super::{
     faults_and_admission::fault,
-    known_answers::{check_all, entered},
-    variants::AARCH64,
+    known_answers::{check_all, check_unaligned, entered},
+    variants::{AARCH64, AARCH64_BE},
     *,
 };
 
@@ -59,5 +61,25 @@ fn no_x86_64_target_runs_neon() {
         let fault = fault(run_in(&program, "hash64_large_neon", BOTH, &args, mem));
         assert_eq!(fault.kind, FaultKind::Unsupported, "{triple}");
         assert!(fault.reason.contains("needs a CPU"), "{triple}: {}", fault.reason);
+    }
+}
+
+/// The digests on s390x are the reference ones on both sides of the change to
+/// long inputs at 240 bytes, with and without a seed, and wherever the input
+/// starts.
+#[test]
+fn s390x_hashes_inputs_at_any_offset() {
+    let triple = "s390x-unknown-linux-gnu";
+    let program = for_target(AARCH64_BE.json(), triple);
+    let target = CaptureTarget::S390xUnknownLinuxGnu;
+    assert_eq!((program.target, program.target.name()), (target, triple));
+    check_all(&program, SCALAR);
+    check_unaligned(&program, SCALAR);
+    for width in ["hash64", "hash128"] {
+        for (len, long) in [(240, false), (241, true)] {
+            let bodies = entered(&program, &format!("{width}_with_seed"), SCALAR, len);
+            let generic = format!("rust-path-v1::xxh3::{width}_large_generic");
+            assert_eq!(bodies.contains(&generic), long, "{width} of {len} bytes: {bodies:?}");
+        }
     }
 }

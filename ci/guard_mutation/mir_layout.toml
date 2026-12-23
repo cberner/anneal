@@ -431,3 +431,15 @@ fixture_module = "LayoutRefutations"
 theorem_name = "refute_layout_v2_byte_order"
 sanity_module = "LayoutSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_byte_order_s390x"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "s390x stores integers high byte first"
+anchor = "  | .s390xUnknownLinuxGnu => bigEndian"
+replacement = "  | .s390xUnknownLinuxGnu => littleEndian"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_byte_order"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false

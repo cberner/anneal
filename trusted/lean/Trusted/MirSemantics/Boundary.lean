@@ -971,6 +971,18 @@ noncomputable def isNeonCoreCall : CoreCallOp → Bool
   | .neonShlU64 _ | .neonMullU32 | .neonMlalU32 => true
   | _ => false
 
+/-- Whether a program and one of its bodies ask only for instructions that the
+CPU has: those of x86 if `x86` holds, and those of NEON if `neon` holds. -/
+noncomputable def machineAdmittedV2 (x86 neon : Bool) (p : Program)
+    (body : Body) : Bool :=
+  (x86 || coversX86 .baseline p.targetFeature &&
+      coversX86 .baseline body.targetFeature) &&
+    body.basicBlocks.all (fun bb =>
+      match bb.terminator with
+      | .coreCall op _ _ _ _ =>
+        (x86 || !isX86CoreCall op) && (neon || !isNeonCoreCall op)
+      | _ => true)
+
 /-- A body may use only the machine that `Program.target` names. An `aarch64`
 CPU has no `x86` feature that the build could enable or that a body could
 require on entry, detect, or execute, and an `x86_64` CPU has no NEON. The
@@ -983,18 +995,9 @@ this check. Profile v1 does not: `BodyStaticAdmitted` ignores `Program.target`
 and `Body.targetFeature`, and its machine runs no core call. -/
 noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   match p.target with
-  | .x86_64UnknownLinuxGnu =>
-    body.basicBlocks.all (fun bb =>
-      match bb.terminator with
-      | .coreCall op _ _ _ _ => !isNeonCoreCall op
-      | _ => true)
-  | .aarch64UnknownLinuxGnu =>
-    coversX86 .baseline p.targetFeature &&
-      coversX86 .baseline body.targetFeature &&
-      body.basicBlocks.all (fun bb =>
-        match bb.terminator with
-        | .coreCall op _ _ _ _ => !isX86CoreCall op
-        | _ => true)
+  | .x86_64UnknownLinuxGnu => machineAdmittedV2 true false p body
+  | .aarch64UnknownLinuxGnu => machineAdmittedV2 false true p body
+  | .x86_64UnknownLinuxMusl => machineAdmittedV2 true false p body
 
 /-- For indirect calls the runtime callee is unknown. Conservatively check
 all possible bodies, including those reached through vtables. -/

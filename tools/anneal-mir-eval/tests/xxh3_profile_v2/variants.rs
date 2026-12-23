@@ -191,7 +191,7 @@ fn inconsistent_manifests_do_not_load() {
     CaptureInput::from_json_str(&manifest.to_string()).unwrap();
 }
 
-/// Lean has two targets, so there is no program for a third one to agree with.
+/// Lean does not have this target, so there is no program to agree with.
 #[test]
 fn other_targets_load_but_do_not_run() {
     let mut manifest = manifest(program_json());

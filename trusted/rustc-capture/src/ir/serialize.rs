@@ -211,13 +211,15 @@ pub enum CaptureTarget {
     X86_64UnknownLinuxGnu,
     Aarch64UnknownLinuxGnu,
     X86_64UnknownLinuxMusl,
+    X86_64PcWindowsMsvc,
 }
 
 impl CaptureTarget {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::X86_64UnknownLinuxGnu,
         Self::Aarch64UnknownLinuxGnu,
         Self::X86_64UnknownLinuxMusl,
+        Self::X86_64PcWindowsMsvc,
     ];
 
     /// The `rustc` target triple.
@@ -226,6 +228,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxGnu => "x86_64-unknown-linux-gnu",
             Self::Aarch64UnknownLinuxGnu => "aarch64-unknown-linux-gnu",
             Self::X86_64UnknownLinuxMusl => "x86_64-unknown-linux-musl",
+            Self::X86_64PcWindowsMsvc => "x86_64-pc-windows-msvc",
         }
     }
 
@@ -240,6 +243,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxGnu => "x86_64UnknownLinuxGnu",
             Self::Aarch64UnknownLinuxGnu => "aarch64UnknownLinuxGnu",
             Self::X86_64UnknownLinuxMusl => "x86_64UnknownLinuxMusl",
+            Self::X86_64PcWindowsMsvc => "x86_64PcWindowsMsvc",
         }
     }
 
@@ -249,6 +253,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxGnu => "x86_64",
             Self::Aarch64UnknownLinuxGnu => "aarch64",
             Self::X86_64UnknownLinuxMusl => "x86_64",
+            Self::X86_64PcWindowsMsvc => "x86_64",
         }
     }
 
@@ -258,6 +263,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxGnu => "linux",
             Self::Aarch64UnknownLinuxGnu => "linux",
             Self::X86_64UnknownLinuxMusl => "linux",
+            Self::X86_64PcWindowsMsvc => "windows",
         }
     }
 
@@ -267,6 +273,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxGnu => "gnu",
             Self::Aarch64UnknownLinuxGnu => "gnu",
             Self::X86_64UnknownLinuxMusl => "musl",
+            Self::X86_64PcWindowsMsvc => "msvc",
         }
     }
 
@@ -288,6 +295,12 @@ impl CaptureTarget {
             // `base.cpu = "x86-64".into();`
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_musl.rs#L7
             Self::X86_64UnknownLinuxMusl => Some(&["fxsr", "sse", "sse2", "x87"]),
+            // `base.cpu = "x86-64".into();` and
+            // `base.features = "+cmpxchg16b,+sse3,+lahfsahf".into();`
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_pc_windows_msvc.rs#L5-L6
+            Self::X86_64PcWindowsMsvc => {
+                Some(&["cmpxchg16b", "fxsr", "lahfsahf", "sse", "sse2", "sse3", "x87"])
+            }
         }
     }
 
@@ -296,6 +309,7 @@ impl CaptureTarget {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_gnu.rs#L33-L34
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_unknown_linux_gnu.rs#L15
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_musl.rs#L31-L32
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_pc_windows_msvc.rs#L20-L21
     pub const fn data_layout(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => {
@@ -306,6 +320,9 @@ impl CaptureTarget {
             }
             Self::X86_64UnknownLinuxMusl => {
                 "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+            }
+            Self::X86_64PcWindowsMsvc => {
+                "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
             }
         }
     }

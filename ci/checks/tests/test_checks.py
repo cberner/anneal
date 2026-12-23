@@ -21,6 +21,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 CHECKS_DIR = pathlib.Path(__file__).resolve().parents[1]
 PARENT_ROOT = CHECKS_DIR.parent
@@ -293,17 +294,18 @@ class TestDriverWiring(unittest.TestCase):
         old_shard = os.environ.get("ANNEAL_CI_SHARD")
         os.environ["ANNEAL_CI_SHARD"] = "3/4"
         try:
-            wt = ws_test.build_steps(ws_test.parse_args([]))
-            self.assertIn("hash:3/4", wt[0][1])
+            wt_args = ws_test.parse_args([])
+            wt = ws_test.build_steps(wt_args, ["test(=a)", "test(=b)"])
+            self.assertEqual(wt[0][0], "nextest-shard-3/4")
             self.assertIn("/scratch/ws-bundle/anneal-ws-nextest-archive-v1/ws-nextest-archive.tar.zst", wt[0][1])
-            filt = wt[0][1][wt[0][1].index("-E") + 1]
-            for sel in ws_test.HEAVY_SELECTORS:
-                self.assertIn(sel, filt)
+            self.assertEqual([b for a, b in zip(wt[0][1], wt[0][1][1:]) if a == "-E"], ["test(=a)", "test(=b)"])
+            self.assertEqual(wt[0][1][wt[0][1].index("--profile") + 1], ws_test.NEXTEST_PROFILE)
+            self.assertEqual(wt[0][1][wt[0][1].index("--tool-config-file") + 1], f"anneal-ci:{ws_test.priorities_path(wt_args)}")
             for var in REQUIRED_RUNTIME_VARS:
                 self.assertIn(var, wt[0][3], f"missing runtime env var {var} in ws_test")
             # CLI --shard overrides ANNEAL_CI_SHARD
-            wt_cli = ws_test.build_steps(ws_test.parse_args(["--shard", "2/4"]))
-            self.assertIn("hash:2/4", wt_cli[0][1])
+            wt_cli = ws_test.build_steps(ws_test.parse_args(["--shard", "2/4"]), ["all()"])
+            self.assertEqual(wt_cli[0][0], "nextest-shard-2/4")
         finally:
             if old_shard is None:
                 os.environ.pop("ANNEAL_CI_SHARD", None)
@@ -333,6 +335,102 @@ class TestDriverWiring(unittest.TestCase):
         kp = ws_heavy.build_steps(ws_heavy.parse_args(["--mode", "kernel-physics"]))
         self.assertEqual([s[0] for s in kp], ["heavy-kernel-physics"])
         self.assertIn("binary(kernel_physics)", " ".join(kp[0][1]))
+
+    def test_ws_test_shards_run_every_archived_test_once(self) -> None:
+        """The shards split what nextest lists, and a filter that selects anything else fails the shard."""
+        packages = ("pkg", ws_test.ONE_SHARD_PACKAGE)
+        tests = sorted((f"{packages[i % 2]}::bin_{i % 3}", f"module::case_{i}(odd, name)") for i in range(40))
+        shards = ws_test.anneal_ci_lib.partition_ws_tests(
+            tests, num_shards=5, threads_fn=lambda _b, _t: 1, longest_first=True,
+            one_shard_fn=lambda binary, _test: binary.startswith(ws_test.ONE_SHARD_PACKAGE),
+        )
+        self.assertEqual(sorted(test for shard in shards for test in shard), tests)
+        together = [shard for shard in shards if any(b.startswith(ws_test.ONE_SHARD_PACKAGE) for b, _ in shard)]
+        self.assertEqual(len(together), 1)
+        self.assertTrue(all(shard and len(shard) < 40 for shard in shards))
+        calls: list[list[str]] = []
+        listed: list[list[tuple[str, str]]] = []
+
+        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            suites: dict[str, dict[str, object]] = {}
+            for binary, name in listed.pop(0):
+                suite = suites.setdefault(binary, {"binary-id": binary, "testcases": {}})
+                suite["testcases"][name] = {"filter-match": {"status": "matches"}}  # type: ignore[index]
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"rust-suites": suites}))
+
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            mock.patch.object(ws_test.subprocess, "run", fake_run),
+            mock.patch.object(ws_test._common, "detect_rust_sysroot", lambda: "/sysroot"),
+        ):
+            for index, shard in enumerate(shards, start=1):
+                args = ws_test.parse_args(["--shard", f"{index}/5", "--scratch-dir", scratch])
+                calls.clear()
+                listed[:] = [tests, shard]
+                filters = ws_test.prepare_shard(args)
+                self.assertIn("/scratch/ws-bundle/anneal-ws-nextest-archive-v1/ws-nextest-archive.tar.zst", calls[0])
+                # If both applied the default filter, they would still agree.
+                self.assertIn("--ignore-default-filter", calls[0])
+                self.assertNotIn("--ignore-default-filter", calls[1])
+                self.assertEqual(calls[1][calls[1].index("--profile") + 1], ws_test.NEXTEST_PROFILE)
+                for sel in ws_test.HEAVY_SELECTORS:
+                    self.assertIn(f"not ({sel})", calls[0][calls[0].index("-E") + 1])
+                expected = ws_test.filter_args(filters)
+                self.assertEqual(calls[1][calls[1].index("-E"):][:len(expected)], expected)
+                self.assertEqual(ws_test.priorities_path(args).read_text(encoding="utf-8"), ws_test.priority_config(shard))
+                one_more = sorted([*shard, next(test for test in tests if test not in shard)])
+                for wrong in (shard[1:], one_more):
+                    listed[:] = [tests, wrong]
+                    with self.assertRaisesRegex(RuntimeError, f"shard {index}/5"):
+                        ws_test.prepare_shard(args)
+
+    def test_ws_test_main_runs_the_shard_of_the_environment(self) -> None:
+        """CI names the shard only in `ANNEAL_CI_SHARD`."""
+        tests = [("pkg::bin", f"case_{i}") for i in range(12)]
+        shard = ws_test.anneal_ci_lib.partition_ws_tests(tests, num_shards=4, threads_fn=lambda _b, _t: 1, longest_first=True)[2]
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            mock.patch.dict(os.environ, {"ANNEAL_CI_SHARD": "3/4"}),
+            mock.patch.object(ws_test, "list_tests", side_effect=[tests, shard]),
+            mock.patch.object(ws_test._common, "verify_regular_file"),
+            mock.patch.object(ws_test._bundle_stage, "stage_omnibus_install_root"),
+            mock.patch.object(ws_test._common, "run_steps", return_value=7) as run_steps,
+        ):
+            self.assertEqual(ws_test.main(["--scratch-dir", scratch, "--target-dir", f"{scratch}/extracted/target"]), 7)
+        ((_label, cmd, _cwd, _env),) = run_steps.call_args.args[1]
+        self.assertEqual([b for a, b in zip(cmd, cmd[1:]) if a == "-E"], ws_test.anneal_ci_lib.format_nextest_filter_chunks(shard))
+
+    def test_ws_test_starts_the_longest_tests_first(self) -> None:
+        """The priorities follow the durations and stay in the range that nextest accepts."""
+        # JSON can write this letter in a way that TOML does not allow.
+        tests = [("pkg::bin", f"case_\U0001d49c_{i:03}") for i in range(120)]
+        with mock.patch.object(ws_test.anneal_ci_lib, "ws_test_weight", lambda _binary, test: float(test[-3:])):
+            overrides = tomllib.loads(ws_test.priority_config(tests))["profile"][ws_test.NEXTEST_PROFILE]["overrides"]
+        self.assertEqual([o["priority"] for o in overrides], list(range(100, 0, -1)))
+        for override, index in zip(overrides, range(119, 19, -1), strict=True):
+            self.assertIn(f"case_\U0001d49c_{index:03}", override["filter"])
+
+    def test_ws_test_profile_gives_every_test_one_slot(self) -> None:
+        """`prepare_shard` assumes one slot per test, and no test gets less time than in the default profile."""
+        def limit(override: dict[str, dict[str, object]]) -> int:
+            timeout = override["slow-timeout"]
+            return int(str(timeout["period"]).removesuffix("s")) * int(str(timeout["terminate-after"]))
+
+        profiles = tomllib.loads((REPO_ROOT / ".config/nextest.toml").read_text(encoding="utf-8"))["profile"]
+        (override,) = profiles[ws_test.NEXTEST_PROFILE]["overrides"]
+        self.assertEqual((override["filter"], override["threads-required"]), ("all()", 1))
+        default = [profiles["default"], *profiles["default"]["overrides"]]
+        self.assertGreaterEqual(limit(override), max(limit(o) for o in default if "slow-timeout" in o))
+
+    def test_ws_test_log_shows_the_failed_tests(self) -> None:
+        """The driver prints the last 80 lines of a failed run, and nothing if the job is stopped before the run ends."""
+        profile = tomllib.loads((REPO_ROOT / ".config/nextest.toml").read_text(encoding="utf-8"))["profile"][ws_test.NEXTEST_PROFILE]
+        check = tomllib.loads((REPO_ROOT / "ci/checks.toml").read_text(encoding="utf-8"))["checks"]["ws-test"]
+        # The lines of passed tests would hide why another one failed.
+        self.assertEqual(profile["status-level"], "fail")
+        # The driver also needs up to about a minute before the run.
+        self.assertLessEqual(int(profile["global-timeout"].removesuffix("m")) * 60 + 300, check["timeout_secs"])
 
     def test_ring0_guard_dogfood_smoke_arm64_nix_lint_preflight(self) -> None:
         # ws_meta_and_ring0

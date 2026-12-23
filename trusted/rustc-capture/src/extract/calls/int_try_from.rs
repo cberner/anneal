@@ -47,30 +47,32 @@ const NEG_OVERFLOW: u8 = 3;
 /// `library/core/src/convert/mod.rs:612-623,691-703`, `rust-lang/rust`
 /// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
 ///
-/// > #[rustc_diagnostic_item = "TryInto"]
-/// > ...
-/// > pub const trait TryInto<T>: Sized {
-/// >     /// The type returned in the event of a conversion error.
-/// >     #[stable(feature = "try_from", since = "1.34.0")]
-/// >     type Error;
-/// >
-/// >     /// Performs the conversion.
-/// >     #[stable(feature = "try_from", since = "1.34.0")]
-/// >     fn try_into(self) -> Result<T, Self::Error>;
-/// > }
-/// > ...
-/// > #[rustc_diagnostic_item = "TryFrom"]
-/// > ...
-/// > pub const trait TryFrom<T>: Sized {
-/// >     /// The type returned in the event of a conversion error.
-/// >     #[stable(feature = "try_from", since = "1.34.0")]
-/// >     type Error;
-/// >
-/// >     /// Performs the conversion.
-/// >     #[stable(feature = "try_from", since = "1.34.0")]
-/// >     #[rustc_diagnostic_item = "try_from_fn"]
-/// >     fn try_from(value: T) -> Result<Self, Self::Error>;
-/// > }
+/// ```text
+/// #[rustc_diagnostic_item = "TryInto"]
+/// ...
+/// pub const trait TryInto<T>: Sized {
+///     /// The type returned in the event of a conversion error.
+///     #[stable(feature = "try_from", since = "1.34.0")]
+///     type Error;
+///
+///     /// Performs the conversion.
+///     #[stable(feature = "try_from", since = "1.34.0")]
+///     fn try_into(self) -> Result<T, Self::Error>;
+/// }
+/// ...
+/// #[rustc_diagnostic_item = "TryFrom"]
+/// ...
+/// pub const trait TryFrom<T>: Sized {
+///     /// The type returned in the event of a conversion error.
+///     #[stable(feature = "try_from", since = "1.34.0")]
+///     type Error;
+///
+///     /// Performs the conversion.
+///     #[stable(feature = "try_from", since = "1.34.0")]
+///     #[rustc_diagnostic_item = "try_from_fn"]
+///     fn try_from(value: T) -> Result<Self, Self::Error>;
+/// }
+/// ```
 ///
 /// A `TryFrom` call must resolve to an `impl_try_from_*!` impl
 /// ([`verify_sysroot_int_try_from_impl`]). A `TryInto` call must resolve to
@@ -79,20 +81,22 @@ const NEG_OVERFLOW: u8 = 3;
 ///
 /// `library/core/src/convert/mod.rs:808-821`, same commit:
 ///
-/// > // TryFrom implies TryInto
-/// > #[stable(feature = "try_from", since = "1.34.0")]
-/// > #[rustc_const_unstable(feature = "const_convert", issue = "143773")]
-/// > impl<T, U> const TryInto<U> for T
-/// > where
-/// >     U: [const] TryFrom<T>,
-/// > {
-/// >     type Error = U::Error;
-/// >
-/// >     #[inline]
-/// >     fn try_into(self) -> Result<U, U::Error> {
-/// >         U::try_from(self)
-/// >     }
-/// > }
+/// ```text
+/// // TryFrom implies TryInto
+/// #[stable(feature = "try_from", since = "1.34.0")]
+/// #[rustc_const_unstable(feature = "const_convert", issue = "143773")]
+/// impl<T, U> const TryInto<U> for T
+/// where
+///     U: [const] TryFrom<T>,
+/// {
+///     type Error = U::Error;
+///
+///     #[inline]
+///     fn try_into(self) -> Result<U, U::Error> {
+///         U::try_from(self)
+///     }
+/// }
+/// ```
 ///
 /// Neither call can dispatch into a crate-local impl, so the op keeps the
 /// `--exclude-trait` disjointness invariant of [`super::core_call_op`]: every

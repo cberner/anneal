@@ -299,6 +299,16 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         ],
     },
     LeanDagSpec {
+        module: "Trusted.MirSemantics.X86Ops",
+        rel_tree: "trusted/lean",
+        deps: &[
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics.Enum",
+            "Trusted.MirSemantics.Memory",
+        ],
+    },
+    LeanDagSpec {
         module: "Trusted.MirSemantics.Step.V1Core",
         rel_tree: "trusted/lean",
         deps: &[
@@ -342,6 +352,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.AllocContracts",
             "Trusted.MirSemantics.SliceSort",
             "Trusted.MirSemantics.Iterators",
+            "Trusted.MirSemantics.X86Ops",
         ],
     },
     LeanDagSpec {
@@ -485,6 +496,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.SliceSort",
             "Trusted.MirSemantics.Iterators",
             "Trusted.MirSemantics.State",
+            "Trusted.MirSemantics.X86Ops",
             "Trusted.MirSemantics.Step",
             "Trusted.MirSemantics.X86Dispatch",
             "Trusted.MirSemantics.Boundary",
@@ -2453,6 +2465,10 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .simdAdd _ | .simdSub _ | .simdMul _ | .simdAnd _ | .simdOr _
               | .simdXor _ | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _
               | .simdGt _ | .simdGe _ =>
+                "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
+              | .x86 .mm512MaskzLoaduEpi8 | .x86 .mm512MaskStoreuEpi8 =>
+                "pointer or memory access undefined: Trusted.MirSemantics.FaultKind.undefined"
+              | .x86 _ =>
                 "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
               | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex

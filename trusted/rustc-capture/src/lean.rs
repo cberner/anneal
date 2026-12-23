@@ -1214,6 +1214,7 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             "(Trusted.MirAst.CoreCallOp.x86ShuffleEpi32 {} {imm})",
             ty_at(tys, ty, indent)
         ),
+        CoreCallOp::X86 { op } => format!("(Trusted.MirAst.CoreCallOp.x86 {})", op.lean()),
         CoreCallOp::NeonDetect => "Trusted.MirAst.CoreCallOp.neonDetect".into(),
         CoreCallOp::NeonLd1 { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.neonLd1 {})", ty_at(tys, ty, indent))

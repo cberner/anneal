@@ -1,0 +1,85 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Long
+import Entry.Stub
+import Generic.Selection
+import Hash.Len0to240
+import Hash.Long64
+import Hash.Long128
+import Public.Script
+import Spec.Long
+import Spec.UpTo240
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The public functions on a target whose ABI excludes NEON.
+
+The crate compiles its two NEON functions for this target too, and the public
+functions call them in a branch on `cfg!(target_feature = "neon")`. The compiler
+replaces that condition by the constant `false`. Capture cannot translate a
+function with NEON for this target and records the two as stubs. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+theorem soft64 {m p off n D} (s) (hf : Fresh m) (h : In m p off n D) :
+    Rtn (P generic) (fn% hash64_with_seed) [slc p off n, u64 s] m
+        (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D s.toNat))) := by
+  mir_public short64 long64
+
+theorem soft128 {m p off n D} (s) (hf : Fresh m) (h : In m p off n D) :
+    Rtn (P generic) (fn% hash128_with_seed) [slc p off n, u64 s] m
+        (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D s.toNat))) := by
+  mir_public short128 long128
+
+/-- For every valid slice and every seed, both public functions return the
+reference hash and leave the caller's memory as it was. -/
+theorem softfloat_public_hashes : ReferenceHashes Captured.program (body% hash64_with_seed)
+    (body% hash128_with_seed) :=
+  ⟨fun _ hq => query64 generic_selects hq (soft64 _ (entry_fresh hq.1)),
+    fun _ hq => query128 generic_selects hq (soft128 _ (entry_fresh hq.1))⟩
+
+/-- The NEON functions are stubs, and every other function has its body. -/
+theorem softfloat_stubs : Captured.program.bodies.map (·.isExternal) =
+    (List.range Captured.program.bodies.length).map fun id =>
+      id == (fn% hash64_large_neon) || id == (fn% hash128_large_neon) := by
+  decide +kernel
+
+/-- No run of a public function on a valid query calls a NEON function. -/
+theorem softfloat_calls_no_neon {q : Query} {f : DefId}
+    (hq : f = (fn% hash64_with_seed) ∧ ValidEntryArgsV2 (body% hash64_with_seed) q ∨
+      f = (fn% hash128_with_seed) ∧ ValidEntryArgsV2 (body% hash128_with_seed) q)
+    {s₀ s : State} (hi : initStateV2 (entryProgForBody Captured.program f) q = .ok s₀)
+    (r : ReachesV2 (entryProgForBody Captured.program f) s₀ s) :
+    nextCall (entryProgForBody Captured.program f) s ≠ some (fn% hash64_large_neon) ∧
+      nextCall (entryProgForBody Captured.program f) s ≠ some (fn% hash128_large_neon) := by
+  have hn : programHasNoFmtWriteStr (entryProgForBody Captured.program f) = true := by
+    change programHasNoFmtWriteStr Captured.program = true
+    decide +kernel
+  have hw : WellFormedV2 (entryProgForBody Captured.program f) q := by
+    obtain ⟨rfl, h⟩ | ⟨rfl, h⟩ := hq
+    · exact (softfloat_public_hashes.1 q h).1.1
+    · exact (softfloat_public_hashes.2 q h).1.1
+  exact ⟨fun h => no_stub_call hn hw hi r h ⟨_, rfl, rfl⟩,
+    fun h => no_stub_call hn hw hi r h ⟨_, rfl, rfl⟩⟩
+
+/-- info: 'Xxh.softfloat_public_hashes' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms softfloat_public_hashes
+
+/-- info: 'Xxh.softfloat_stubs' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms softfloat_stubs
+
+/-- info: 'Xxh.softfloat_calls_no_neon' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms softfloat_calls_no_neon
+
+end Xxh

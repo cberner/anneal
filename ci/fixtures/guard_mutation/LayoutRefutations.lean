@@ -311,6 +311,7 @@ def dataLayoutByteOrder : CaptureTarget → TargetEndian
   | .aarch64AppleDarwin => .little
   | .aarch64PcWindowsMsvc => .little
   | .aarch64BeUnknownLinuxGnu => .big
+  | .aarch64UnknownNoneSoftfloat => .little
 
 /-- Guards `layout_v2_byte_order_aarch64_be`, `layout_v2_big_endian` and
 `layout_v2_byte_order_of_machine`: each target has the byte order of its data

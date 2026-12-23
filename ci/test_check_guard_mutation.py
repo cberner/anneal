@@ -159,7 +159,7 @@ class GuardMutationUnitTests(unittest.TestCase):
         errors = check_guard_mutation.validate_catalog_invariants(ANNEAL_ROOT)
         self.assertEqual(errors, [], f"catalog invariant errors: {errors}")
         self.assertGreaterEqual(
-            len(check_guard_mutation.MIR_SEMANTICS_GUARDS), 419
+            len(check_guard_mutation.MIR_SEMANTICS_GUARDS), 420
         )
         self.assertGreaterEqual(
             len(check_guard_mutation.AUDIT_HEADER_GUARDS), 12

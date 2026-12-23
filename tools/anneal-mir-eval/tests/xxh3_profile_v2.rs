@@ -215,6 +215,6 @@ fn regenerate_the_packed_fixtures() {
     assert_eq!(packed_json::unpack(&serde_json::from_str(&fixture).unwrap()), program);
     write_fixture("xxh3_profile_v2_packed.json", &fixture);
     for variant in variants::ALL {
-        variant.regenerate(&program);
+        variant.regenerate();
     }
 }

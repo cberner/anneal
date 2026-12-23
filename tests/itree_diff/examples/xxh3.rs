@@ -62,16 +62,24 @@
 //! panic strategy, and calls that say they do not unwind. All proofs for armv7
 //! replay on it.
 //!
+//! `--target=wasm32-unknown-unknown` captures `--hash` only, with the target's
+//! standard library (`rustup target add`). The builds with and without the std
+//! feature are the same program, as for armv7. They too are compiled with
+//! `panic=abort` and compared with the capture for armv7. The data layouts
+//! differ only in the alignment of `u128`, so the proofs for armv7 are compiled
+//! again with the layout of wasm32.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
 //! others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
-//! `--no-std`, the second one of `--hash` for armv7 and the one for thumbv6m
-//! lack the std feature. Every capture has one module so body indices remain
-//! stable. Check the entire generated Lean file before running any proofs. No
-//! external build scripts, prebuilt proofs or object files from xxh3 are used.
+//! `--no-std`, the second one of `--hash` for armv7 and wasm32, and the one for
+//! thumbv6m lack the std feature. Every capture has one module so body indices
+//! remain stable. Check the entire generated Lean file before running any
+//! proofs. No external build scripts, prebuilt proofs or object files from xxh3
+//! are used.
 
 use std::{
     collections::HashSet,
@@ -99,6 +107,7 @@ const AARCH64: &str = "aarch64-unknown-linux-gnu";
 const X86_64_MUSL: &str = "x86_64-unknown-linux-musl";
 const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
 const THUMBV6M: &str = "thumbv6m-none-eabi";
+const WASM32: &str = "wasm32-unknown-unknown";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -162,6 +171,7 @@ const PTR32_PROOFS: &[&str] =
 fn target_proofs(target: &str) -> &'static [&'static str] {
     match target {
         THUMBV6M => &["Result.Aligned"],
+        WASM32 => &["Result.LinearMemory"],
         _ => &[],
     }
 }
@@ -266,6 +276,9 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (Mode::Hash, Build::Baseline, THUMBV6M) => {
             "0361790c04497ec7210a7dd145b790aadf6ce75c8c0eaed5372b73268cc6c113"
         }
+        (Mode::Hash, Build::Std | Build::Baseline, WASM32) => {
+            "41dc5c8de1d8a70c80b621f50f9838f2e7ad830dd9f58531b76391eefde41b69"
+        }
         _ => panic!("no such capture for {target}"),
     }
 }
@@ -312,6 +325,7 @@ fn constructor(target: &str) -> &'static str {
         X86_64_MUSL => "x86_64UnknownLinuxMusl",
         ARMV7 => "armv7UnknownLinuxGnueabihf",
         THUMBV6M => "thumbv6mNoneEabi",
+        WASM32 => "wasm32UnknownUnknown",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -321,6 +335,7 @@ fn pointer_bits(target: &str) -> u32 {
     match target {
         ARMV7 => 32,
         THUMBV6M => 32,
+        WASM32 => 32,
         _ => 64,
     }
 }
@@ -333,6 +348,7 @@ fn instances(target: &str) -> &'static [&'static str] {
     match target {
         ARMV7 => &["Trusted.MirAst.arm32Layout"],
         THUMBV6M => &["Trusted.MirAst.arm32Layout"],
+        WASM32 => &["Trusted.MirAst.ilp32Layout"],
         _ => &[],
     }
 }
@@ -403,7 +419,7 @@ fn with_import(text: &str, module: &str) -> String {
 /// Whether a panic aborts on the target by default. Cargo changes this only for
 /// a profile that asks for it.
 fn panic_aborts(target: &str) -> bool {
-    target == THUMBV6M
+    matches!(target, THUMBV6M | WASM32)
 }
 
 /// Another target whose capture must differ only in the target it names and in
@@ -414,6 +430,7 @@ fn twin(mode: Mode, target: &str) -> Option<&'static str> {
         (Mode::Word | Mode::Scalar, AARCH64) => Some(X86_64),
         (_, X86_64_MUSL) => Some(X86_64),
         (_, THUMBV6M) => Some(ARMV7),
+        (_, WASM32) => Some(ARMV7),
         _ => None,
     }
 }
@@ -429,6 +446,9 @@ fn check_only_target_differs(mode: Mode, build: Build, target: &str, other: &str
     let own = constructor(target);
     assert_eq!(captured.matches(own).count(), 1);
     let mut captured = captured.replace(own, constructor(other));
+    for (own, other) in instances(target).iter().zip(instances(other)) {
+        captured = captured.replace(own, other);
+    }
     if panic_aborts(target) && !panic_aborts(other) {
         assert!(!captured.contains("UnwindAction.continue_"));
         captured = captured
@@ -666,6 +686,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = THUMBV6M;
                 continue;
             }
+            Some("--target=wasm32-unknown-unknown") => {
+                target = WASM32;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -692,6 +716,7 @@ fn main() {
         Mode::Hash if detects_x86_features(target) => [&[Build::Std][..], &Build::NO_STD].concat(),
         Mode::Hash if target == ARMV7 => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == THUMBV6M => vec![Build::Baseline],
+        Mode::Hash if target == WASM32 => vec![Build::Std, Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {

@@ -214,15 +214,17 @@ pub enum CaptureTarget {
     X86_64UnknownLinuxMusl,
     Armv7UnknownLinuxGnueabihf,
     Thumbv6mNoneEabi,
+    Wasm32UnknownUnknown,
 }
 
 impl CaptureTarget {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::X86_64UnknownLinuxGnu,
         Self::Aarch64UnknownLinuxGnu,
         Self::X86_64UnknownLinuxMusl,
         Self::Armv7UnknownLinuxGnueabihf,
         Self::Thumbv6mNoneEabi,
+        Self::Wasm32UnknownUnknown,
     ];
 
     /// The `rustc` target triple.
@@ -233,6 +235,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => "x86_64-unknown-linux-musl",
             Self::Armv7UnknownLinuxGnueabihf => "armv7-unknown-linux-gnueabihf",
             Self::Thumbv6mNoneEabi => "thumbv6m-none-eabi",
+            Self::Wasm32UnknownUnknown => "wasm32-unknown-unknown",
         }
     }
 
@@ -249,6 +252,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => "x86_64UnknownLinuxMusl",
             Self::Armv7UnknownLinuxGnueabihf => "armv7UnknownLinuxGnueabihf",
             Self::Thumbv6mNoneEabi => "thumbv6mNoneEabi",
+            Self::Wasm32UnknownUnknown => "wasm32UnknownUnknown",
         }
     }
 
@@ -261,6 +265,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => &[],
             Self::Armv7UnknownLinuxGnueabihf => &["Trusted.MirAst.arm32Layout"],
             Self::Thumbv6mNoneEabi => &["Trusted.MirAst.arm32Layout"],
+            Self::Wasm32UnknownUnknown => &["Trusted.MirAst.ilp32Layout"],
         }
     }
 
@@ -272,6 +277,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => "x86_64",
             Self::Armv7UnknownLinuxGnueabihf => "arm",
             Self::Thumbv6mNoneEabi => "arm",
+            Self::Wasm32UnknownUnknown => "wasm32",
         }
     }
 
@@ -283,6 +289,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => "linux",
             Self::Armv7UnknownLinuxGnueabihf => "linux",
             Self::Thumbv6mNoneEabi => "none",
+            Self::Wasm32UnknownUnknown => "unknown",
         }
     }
 
@@ -294,6 +301,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => "musl",
             Self::Armv7UnknownLinuxGnueabihf => "gnu",
             Self::Thumbv6mNoneEabi => "",
+            Self::Wasm32UnknownUnknown => "",
         }
     }
 
@@ -317,6 +325,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => Some(&["fxsr", "sse", "sse2", "x87"]),
             Self::Armv7UnknownLinuxGnueabihf => None,
             Self::Thumbv6mNoneEabi => None,
+            Self::Wasm32UnknownUnknown => None,
         }
     }
 
@@ -329,6 +338,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => TargetLayout::LP64,
             Self::Armv7UnknownLinuxGnueabihf => TargetLayout::ARM32,
             Self::Thumbv6mNoneEabi => TargetLayout::ARM32,
+            Self::Wasm32UnknownUnknown => TargetLayout::ILP32,
         }
     }
 
@@ -339,6 +349,7 @@ impl CaptureTarget {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_musl.rs#L31-L32
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/armv7_unknown_linux_gnueabihf.rs#L18
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/thumbv6m_none_eabi.rs#L15
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/wasm32_unknown_unknown.rs#L46
     pub const fn data_layout(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => {
@@ -354,6 +365,9 @@ impl CaptureTarget {
                 "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
             }
             Self::Thumbv6mNoneEabi => "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",
+            Self::Wasm32UnknownUnknown => {
+                "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
+            }
         }
     }
 }

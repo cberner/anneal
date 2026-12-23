@@ -428,6 +428,7 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
         (X86_64UnknownLinuxMusl, Aarch64UnknownLinuxGnu),
         (Armv7UnknownLinuxGnueabihf, X86_64UnknownLinuxGnu),
         (Thumbv6mNoneEabi, X86_64UnknownLinuxGnu),
+        (Wasm32UnknownUnknown, X86_64UnknownLinuxGnu),
     ] {
         let good = [target.arch(), target.os(), target.env(), target.data_layout()];
         checked_target_spec(target, good[0], good[1], good[2], good[3]).unwrap();
@@ -497,9 +498,11 @@ fn target_cfg_gate_requires_exactly_the_platform_cfgs_of_the_specification() {
 
 #[test]
 fn target_alignment_gate_requires_exactly_the_modeled_alignments() {
-    for (layout, expected) in
-        [(TargetLayout::LP64, [1, 2, 4, 8, 16, 8, 1]), (TargetLayout::ARM32, [1, 2, 4, 8, 8, 4, 1])]
-    {
+    for (layout, expected) in [
+        (TargetLayout::LP64, [1, 2, 4, 8, 16, 8, 1]),
+        (TargetLayout::ARM32, [1, 2, 4, 8, 8, 4, 1]),
+        (TargetLayout::ILP32, [1, 2, 4, 8, 16, 4, 1]),
+    ] {
         let modeled = modeled_target_alignments(layout).map(|(_, align)| align);
         assert_eq!(modeled, expected);
         checked_target_alignments(layout, modeled).unwrap();

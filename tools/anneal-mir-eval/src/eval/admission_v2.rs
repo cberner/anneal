@@ -486,6 +486,7 @@ fn target_machine_admitted_v2(program: &Program, body: &Body) -> bool {
             machine_admitted_v2(false, false, program, body)
         }
         CaptureTarget::Thumbv6mNoneEabi => machine_admitted_v2(false, false, program, body),
+        CaptureTarget::Wasm32UnknownUnknown => machine_admitted_v2(false, false, program, body),
         CaptureTarget::Other => false,
     }
 }

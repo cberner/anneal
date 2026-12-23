@@ -135,6 +135,16 @@ theorem thumbv6m_layout :
       BodyStaticAdmittedV2 (program .thumbv6mNoneEabi 32) body = false :=
   ⟨rfl, rfl⟩
 
+/-- `wasm32` aligns `u128` to 16 bytes, so the layout of `armv7` does not admit
+its programs. -/
+theorem wasm32_layout :
+    @BodyStaticAdmittedV2 ilp32Layout (program .wasm32UnknownUnknown 32) body =
+        true ∧
+      @BodyStaticAdmittedV2 arm32Layout (program .wasm32UnknownUnknown 32)
+        body = false ∧
+      @layoutOfTyV2 ilp32Layout (.int .i128 false) = some ⟨16, 4⟩ :=
+  ⟨rfl, rfl, rfl⟩
+
 end Anneal.MirSymExec.V2.Canaries.TargetLayout
 
 end

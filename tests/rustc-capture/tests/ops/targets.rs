@@ -1132,7 +1132,7 @@ fn x86_vector_code_does_not_depend_on_the_pointer_width() {
                 }
                 let fixture = capture(target);
                 let instance = format!("\nattribute [instance] Trusted.MirAst.{layout}\n");
-                assert!(fixture.lean_source().contains(&instance), "{target}");
+                assert_eq!(fixture.lean_source().matches(&instance).count(), 1, "{target}");
                 let narrow = fixture.manifest();
                 assert_eq!(narrow["configuration"]["target"], target);
                 assert_eq!(narrow["configuration"]["pointer_bits"], 32);

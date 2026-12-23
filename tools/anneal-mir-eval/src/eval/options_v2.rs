@@ -37,7 +37,7 @@ pub(super) fn is_result_enum(ty: &Ty, ok: &Ty, err: &Ty) -> bool {
 }
 
 /// Whether `ty` is `Option<inner>` in either form.
-fn is_option(ty: &Ty, inner: &Ty) -> bool {
+pub(super) fn is_option(ty: &Ty, inner: &Ty) -> bool {
     match ty {
         Ty::Option { elem } => elem.structural_eq(inner),
         _ => is_option_enum(ty, inner),

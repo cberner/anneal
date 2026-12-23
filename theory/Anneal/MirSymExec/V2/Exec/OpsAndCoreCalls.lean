@@ -492,7 +492,9 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .usizeUncheckedSub | .arrayEq _ _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
-  | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut
+  | .vecDerefMut | .vecReserve
+  | .vec _ | .structural _
+  | .boxFromVec | .boxDeref | .boxDerefMut
   | .boxClone | .boxNew _ | .partialEqNe _
   | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
   | .nonZeroNewUnchecked _ _
@@ -775,7 +777,9 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
-  | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut
+  | .vecDerefMut | .vecReserve
+  | .vec _ | .structural _
+  | .boxFromVec | .boxDeref | .boxDerefMut
   | .boxClone | .boxNew _ | .partialEqNe _
   | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
   | .nonZeroNewUnchecked _ _

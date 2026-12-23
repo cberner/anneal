@@ -258,6 +258,8 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .vecDeref => false
   | .vecDerefMut => false
   | .vecReserve => false
+  | .vec _ => false
+  | .structural _ => false
   | .boxFromVec => false
   | .boxDeref => false
   | .boxDerefMut => false
@@ -930,7 +932,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | usizeUncheckedSub | arrayEq _ _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
-  | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
+  | vecDerefMut | vecReserve
+  | vec _ | structural _
+  | boxFromVec | boxDeref | boxDerefMut
   | boxClone | boxNew _ | partialEqNe _
   | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
   | nonZeroNewUnchecked _ _
@@ -1151,6 +1155,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .vecDeref => false
   | .vecDerefMut => false
   | .vecReserve => false
+  | .vec _ => false
+  | .structural _ => false
   | .boxFromVec => false
   | .boxDeref => false
   | .boxDerefMut => false
@@ -2195,7 +2201,9 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | intFromBeBytes _ _ | intToNeBytes _ _ | intFromNeBytes _ _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
-  | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
+  | vecDerefMut | vecReserve
+  | vec _ | structural _
+  | boxFromVec | boxDeref | boxDerefMut
   | boxClone | boxNew _ | partialEqNe _
   | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
   | nonZeroNewUnchecked _ _

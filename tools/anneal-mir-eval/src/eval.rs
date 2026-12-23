@@ -23,6 +23,7 @@ mod downcast_v2;
 mod drops_v2;
 mod enums_v2;
 mod heap_v2;
+mod library_ops_v2;
 mod num_v2;
 mod options_v2;
 mod pointers_v2;
@@ -30,6 +31,7 @@ mod simd_v2;
 mod slices_v2;
 mod step_v2;
 mod values_v2;
+mod vec_ops_v2;
 
 use alloc::{
     borrow::Cow, boxed::Box, collections::BTreeSet, format, string::String, sync::Arc, vec,
@@ -59,7 +61,7 @@ use crate::{
     ir::{
         AggregateKind, BinOp, Block, Body, CastKind, ConstLit, CoreCallOp, IntTy, IntWidth,
         Mutability, Operand, Place, Program, ProjectionElem, RodataByte, Rvalue, Statement,
-        SysrootNumKind, SysrootNumOp, Terminator, Ty, UnOp, UnwindAction, X86Requirement,
+        SysrootNumKind, SysrootNumOp, Terminator, Ty, UnOp, UnwindAction, VecOp, X86Requirement,
     },
     memory::{
         CallerMemory, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, decode_variant,
@@ -2080,7 +2082,10 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::StringAsStr
         | CoreCallOp::CowAsBytes
         | CoreCallOp::CowClone
-        | CoreCallOp::CowFromSlice => {
+        | CoreCallOp::CowFromSlice
+        | CoreCallOp::Vec {
+            op: VecOp::MemTake { .. } | VecOp::Pop | VecOp::Remove | VecOp::SwapRemove,
+        } => {
             disjoint() && !matches!(op, CoreCallOp::MemReplace { ty } if !takes_last(ty))
         }
         CoreCallOp::CowFromVec | CoreCallOp::CowIntoOwned => disjoint() && takes_local(),
@@ -6556,6 +6561,12 @@ fn exec_core_call_op(
             | CoreCallOp::SliceNext,
             _,
         ) => slices_v2::exec_slice_op_v2(mem, moved, op, args, dst_ty, endian),
+        (CoreCallOp::Structural { op }, _) => {
+            library_ops_v2::exec_structural(mem, moved, op, args, dst_ty, endian)
+        }
+        (CoreCallOp::Vec { op }, _) => {
+            vec_ops_v2::exec_vec_op(mem, moved, op, args, dst_ty, endian)
+        }
         (
             CoreCallOp::IntToLeBytes { .. }
             | CoreCallOp::IntToBeBytes { .. }

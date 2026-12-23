@@ -26,6 +26,8 @@ mod bytes;
 mod calls;
 #[path = "profile_v2_core_ops/indirect_calls.rs"]
 mod indirect_calls;
+#[path = "profile_v2_core_ops/library_ops.rs"]
+mod library_ops;
 #[path = "profile_v2_core_ops/neon.rs"]
 mod neon;
 #[path = "profile_v2_core_ops/ownership.rs"]
@@ -36,6 +38,8 @@ mod references_and_admission;
 mod schema_walk;
 #[path = "profile_v2_core_ops/targets.rs"]
 mod targets;
+#[path = "profile_v2_core_ops/vec_ops.rs"]
+mod vec_ops;
 
 const SHARED: Mutability = Mutability::Shared;
 const MUT: Mutability = Mutability::Mut;

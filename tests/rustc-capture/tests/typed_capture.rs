@@ -73,6 +73,8 @@ mod sysroot_and_externs;
 mod targets;
 #[path = "ops/traits_and_exclude_trait.rs"]
 mod traits_and_exclude_trait;
+#[path = "ops/vec_ops.rs"]
+mod vec_ops;
 
 // Keep the five `ci/contracts/assume_stub.toml` capture-property entrypoints
 // directly in `typed_capture.rs` so contract lockstep checks stay satisfied

@@ -21,6 +21,8 @@ public import Trusted.MirSemantics.TreeBorrows
 public import Trusted.MirSemantics.Bytes
 public import Trusted.MirSemantics.CoreContracts
 public import Trusted.MirSemantics.AllocContracts
+public import Trusted.MirSemantics.StructuralContracts
+public import Trusted.MirSemantics.VecContracts
 public import Trusted.MirSemantics.State
 public import Trusted.MirSemantics.Step
 public import Trusted.MirSemantics.Boundary

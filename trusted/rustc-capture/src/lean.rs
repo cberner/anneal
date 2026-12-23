@@ -10,6 +10,8 @@
 //! a numeric/Boolean literal. Function identities use numeric Unicode scalar
 //! constructors, so names never enter the emitted command or literal syntax.
 
+mod library_ops;
+
 use std::{cell::RefCell, collections::HashMap, fmt::Write as _};
 
 use crate::ir::{
@@ -1575,6 +1577,8 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::VecDeref => "Trusted.MirAst.CoreCallOp.vecDeref".into(),
         CoreCallOp::VecDerefMut => "Trusted.MirAst.CoreCallOp.vecDerefMut".into(),
         CoreCallOp::VecReserve => "Trusted.MirAst.CoreCallOp.vecReserve".into(),
+        CoreCallOp::Vec { op } => library_ops::vec_op(tys, op, indent),
+        CoreCallOp::Structural { op } => library_ops::structural_op(tys, op, indent),
         CoreCallOp::BoxFromVec => "Trusted.MirAst.CoreCallOp.boxFromVec".into(),
         CoreCallOp::BoxDeref => "Trusted.MirAst.CoreCallOp.boxDeref".into(),
         CoreCallOp::BoxDerefMut => "Trusted.MirAst.CoreCallOp.boxDerefMut".into(),

@@ -800,6 +800,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone
   | .atomicFence | .atomicCompilerFence | .spinLoop => true
+  | .vec op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
+  | .structural op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
 
 /-- Check `tyDynTraitIdsAdmittedV2` on any `MirTy` carried by `CallVia`. -/
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :

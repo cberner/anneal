@@ -527,10 +527,16 @@
       "path": "theory/Anneal/Stdlib/Try.lean"
     },
     {
+      "path": "theory/Anneal/VecBufV2.lean"
+    },
+    {
       "path": "theory/Anneal/VecBytesV2.lean"
     },
     {
       "path": "theory/Anneal/VecFrameV2.lean"
+    },
+    {
+      "path": "theory/Anneal/VecOpsV2.lean"
     },
     {
       "path": "theory/Anneal/WlpInvV2.lean"

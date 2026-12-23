@@ -27,7 +27,7 @@ use super::{
         NEON_TARGETS, TARGETS, Target, X86_TARGETS, machine, on_each_target, on_targets,
         word_struct, words,
     },
-    *,
+    vec_ops, *,
 };
 
 /// The Rust files in `dir`, one after the other.
@@ -828,6 +828,11 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let limit = variant(0, &[ptr(8, words(1))]);
             returned(no_fields(), &[arg], bound(214, 1, reference(SHARED, USIZE)), limit)
         }
+        // Values, part by part.
+        "Structural::Clone" => {
+            let args = [(reference(SHARED, array(U8, 2)), ptr(1, 0))];
+            returned(json!({ "ty": array(U8, 2) }), &args, array(U8, 2), u8s(&[1, 2]))
+        }
         // Iterators, up to their first item.
         "SliceIter" | "SliceNext" => {
             let iter = iterator(word_struct(160, 2, &[(0, bytes())]));
@@ -1243,6 +1248,32 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let m = if name == "VecDeref" { SHARED } else { MUT };
             returned(no_fields(), &[vec_ref(m)], reference(m, slice(U8)), slice_at(4, 0, 3))
         }
+        "Vec::IsEmpty" => returned(no_fields(), &[vec_ref(SHARED)], Ty::Bool, Val::Bool(false)),
+        "Vec::Clear" => returned(no_fields(), &[vec_ref(MUT)], Ty::Unit, Val::Unit),
+        "Vec::Truncate" => returned(no_fields(), &[vec_ref(MUT), len(1)], Ty::Unit, Val::Unit),
+        "Vec::Pop" => returned(no_fields(), &[vec_ref(MUT)], option(U8), some(Val::u8(23))),
+        "Vec::Insert" => {
+            let args = [vec_ref(MUT), len(1), byte(9)];
+            writes(no_fields(), &args, Ty::Unit, Val::Unit, 4, &[21, 9, 22, 23])
+        }
+        "Vec::Remove" | "Vec::SwapRemove" => {
+            returned(no_fields(), &[vec_ref(MUT), len(0)], U8, Val::u8(21))
+        }
+        "Vec::ExtendVec" => Some(vec_ops::extend_vec_witness(on)),
+        "Vec::IndexRange" => {
+            let within = (range(USIZE), Val::range(1, 3));
+            let op = json!({ "mutability": "shared" });
+            returned(op, &[vec_ref(SHARED), within], bytes(), slice_at(4, 1, 2))
+        }
+        "Vec::FromElem" => {
+            let want = Val::Vec { ptr: at(NEW, 0), cap: 2, len: 2 };
+            returned(elem(&[]), &[byte(9), len(2)], vec_of(U8), want)
+        }
+        "Vec::FromSlice" => {
+            let want = Val::Vec { ptr: at(NEW, 0), cap: 5, len: 5 };
+            returned(elem(&[]), &[input()], vec_of(U8), want)
+        }
+        "Vec::MemTake" => returned(json!({ "ty": vec_of(U8) }), &[vec_ref(MUT)], vec_of(U8), VEC),
         "BoxFromVec" => {
             let want = Val::BoxPtr { ptr: at(NEW, 0), len: Some(3) };
             returned(no_fields(), &[(vec_of(U8), VEC)], boxed(slice(U8)), want)

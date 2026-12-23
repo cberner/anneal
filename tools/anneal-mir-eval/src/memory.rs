@@ -28,7 +28,7 @@ pub(crate) use self::{
     adt_codec::{VariantTag, decode_variant, variant_tag},
     heap::{
         buffer_readable, dangling_ptr, drop_value, entry_ownership_ok, free_buffer,
-        owned_buffer_valid, owned_valid, values_disjoint,
+        owned_buffer_valid, owned_valid, read_elems, values_disjoint,
     },
 };
 use crate::{

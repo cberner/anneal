@@ -34,13 +34,13 @@ use crate::{
     },
 };
 
-type OpResult = Result<CoreCallValue, FaultDetail>;
+pub(super) type OpResult = Result<CoreCallValue, FaultDetail>;
 
-fn signature_mismatch() -> FaultDetail {
+pub(super) fn signature_mismatch() -> FaultDetail {
     FaultDetail::unsupported("core slice call signature is outside the Profile v2 model")
 }
 
-fn returned(val: Val) -> OpResult {
+pub(super) fn returned(val: Val) -> OpResult {
     Ok(CoreCallValue::Returned(val))
 }
 

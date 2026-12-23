@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use super::{
     body::Body,
+    library_ops::{self, StructuralOp, VecOp},
     rvalues::{BinOp, Operand, Place},
     serialize::serialize_switch_targets_decimal,
     types::{IntTy, IntWidth, Mutability, Ty, is_unicode_scalar},
@@ -795,6 +796,12 @@ pub enum CoreCallOp {
     VecDeref,
     VecDerefMut,
     VecReserve,
+    Vec {
+        op: VecOp,
+    },
+    Structural {
+        op: StructuralOp,
+    },
     BoxFromVec,
     BoxDeref,
     BoxDerefMut,
@@ -1610,6 +1617,8 @@ impl Terminator {
                     | CoreCallOp::AtomicFence
                     | CoreCallOp::AtomicCompilerFence
                     | CoreCallOp::SpinLoop => 1,
+                    CoreCallOp::Vec { op } => library_ops::ast_nodes(&op.types()),
+                    CoreCallOp::Structural { op } => library_ops::ast_nodes(&op.types()),
                 };
                 1 + op_nodes + args.iter().map(Operand::ast_nodes).sum::<usize>() + dst.ast_nodes()
             }

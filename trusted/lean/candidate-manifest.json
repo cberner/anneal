@@ -35,6 +35,8 @@
     "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean",
     "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean",
     "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean",
-    "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean"
+    "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean",
+    "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean",
+    "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
   ]
 }

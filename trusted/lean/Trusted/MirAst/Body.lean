@@ -495,6 +495,12 @@ describes it:
 Foreign ABIs return floats in SSE registers there, as on `x86_64`, so capture
 admits them.
 
+`aarch64_unknown_linux_gnu_ilp32.rs` says "arch: Arch::AArch64," and
+"pointer_width: 32,". Its data layout is that of the `aarch64` GNU target with
+the entry `p:32:32`, so `ilp32Layout` describes it too:
+
+> "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+
 **ABI.** Calls between captured bodies pass MIR values, so no register or stack
 convention is modeled. `Body.abi` records only the source-level `ExternAbi`.
 Types of `core::ffi` do differ: `c_char` is signed on `wasm32` and the `x86`,
@@ -531,7 +537,7 @@ alignment 8 on `i686`, where a `u64` has the alignment 4.
 hardware, with pointers of 32 or 64 bits.
 `Trusted.MirSemantics.targetMachineAdmittedV2` rejects both on `aarch64`, and
 the NEON operations of `CoreCallOp` on every `x86` target. The hard-float
-ABI of the `aarch64` target requires NEON
+ABI of the `aarch64` targets requires NEON
 (`compiler/rustc_target/src/target_features.rs:1229-1231`, `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 
@@ -716,6 +722,7 @@ inductive CaptureTarget where
   | msp430NoneElf
   | i686UnknownLinuxGnu
   | x86_64UnknownLinuxGnux32
+  | aarch64UnknownLinuxGnuIlp32
 
 /-- The data layout of 32-bit Arm targets and of `powerpc`. The specification of
 `armv7-unknown-linux-gnueabihf`
@@ -872,6 +879,7 @@ it. Capture compares the same values with the compiler session
   | .msp430NoneElf => msp430Layout
   | .i686UnknownLinuxGnu => i686Layout
   | .x86_64UnknownLinuxGnux32 => ilp32Layout
+  | .aarch64UnknownLinuxGnuIlp32 => ilp32Layout
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

@@ -124,7 +124,11 @@ pub(super) fn build_mutant_probe_sources(
          \x20\x20\x20\x20\x20\x20.sysrootCall op args dst target unwind\n\
          \x20\x20| t => t\n\n\
          def moveDeinitProg : Program :=\n\
-         \x20\x20{{ bodies := [Body.mk 1 [.int .i32 false, .int .i32 false] [BasicBlock.mk [.assign ⟨0, []⟩ (.use (.move ⟨1, []⟩)), .assign ⟨0, []⟩ (.use (.copy ⟨1, []⟩))] .return_ false] false \"mutant::move_deinit\" false .rust [] {{ localFacts := [] }}],\n\
+         \x20\x20{{ bodies := [{{\n\
+         \x20\x20\x20\x20\x20\x20argumentCount := 1,\n\
+         \x20\x20\x20\x20\x20\x20locals := [.int .i32 false, .int .i32 false],\n\
+         \x20\x20\x20\x20\x20\x20basicBlocks := [{{ statements := [.assign ⟨0, []⟩ (.use (.move ⟨1, []⟩)), .assign ⟨0, []⟩ (.use (.copy ⟨1, []⟩))], terminator := .return_ }}],\n\
+         \x20\x20\x20\x20\x20\x20identity := \"mutant::move_deinit\" }}],\n\
          \x20\x20\x20\x20entryDefId := 0,\n\
          \x20\x20\x20\x20pointerWidthBits := 64,\n\
          \x20\x20\x20\x20mirProfileVersion := 1,\n\

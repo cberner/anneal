@@ -47,19 +47,20 @@ use crate::{
         SysrootNumKind, SysrootNumOp, Terminator, Ty, UnOp, UnwindAction, X86Requirement,
     },
     memory::{
-        CallerMemory, ISIZE_MAX_BYTES, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val,
-        deinit_indirect, encode_val, eval_const_lit, has_escaping_rodata_ptr, int_layout,
-        layout_of_ty, load_indirect, offset_is_aligned, ptr_add_in_mem, ref_access_spans_list,
-        ref_valid_in_mem, refs_valid_in_mem, refs_valid_in_mem_list, slice_get_unchecked_check,
+        CallerMemory, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, deinit_indirect,
+        encode_val, eval_const_lit, has_escaping_rodata_ptr, int_layout, layout_of_ty,
+        load_indirect, offset_is_aligned, ptr_add_in_mem, ref_access_spans_list, ref_valid_in_mem,
+        refs_valid_in_mem, refs_valid_in_mem_list, slice_get_unchecked_check,
         spans_pairwise_disjoint, store_indirect, str_slice_utf8_in_mem, valid_caller_memory,
     },
     ops::{eval_bin_op, eval_int_to_int_cast, eval_un_op},
+    target::{TargetLayout, with_target_layout},
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val,
         check_args_match, check_val, enum_admitted, is_data_ty_v2, is_int_like_ty,
         is_primitive_readable_ty, is_supported_local_ty, is_supported_pointee_v2,
         is_supported_v1_local_ty, is_supported_v2_local_ty, is_unicode_scalar, is_zst_enum_ty,
-        simd_int_elem,
+        simd_int_elem, val_words_fit_target,
     },
 };
 
@@ -594,8 +595,16 @@ fn check_byte_order_v2(program: &Program, endian: TargetEndian) -> Result<(), Fa
 /// Validate program-level target, MIR profile, and body-table invariants
 /// (`ProgramVerified` / `ProgramVerifiedV2` structural preconditions).
 pub fn validate_program_config(program: &Program, config: &EvalConfig) -> Result<(), FaultDetail> {
-    if program.pointer_width_bits != 64 {
-        return Err(FaultDetail::unsupported("only 64-bit targets are supported"));
+    let target_bits = u64::from(program.target.layout().pointer_bits);
+    if program.pointer_width_bits != target_bits {
+        return Err(FaultDetail::unsupported(format!(
+            "pointer_width_bits is {}, but {} has {target_bits}-bit pointers",
+            program.pointer_width_bits,
+            program.target.name()
+        )));
+    }
+    if config.is_strict_profile_v1() && target_bits != 64 {
+        return Err(FaultDetail::unsupported("Profile v1 supports only 64-bit targets"));
     }
     if config.is_strict_profile_v1() && program.mir_profile_version != 1 {
         return Err(FaultDetail::unsupported(
@@ -653,6 +662,18 @@ impl MachineState {
         caller_mem: CallerMemory,
         config: &EvalConfig,
     ) -> Result<Self, FaultDetail> {
+        with_target_layout(program.target.layout(), || {
+            Self::init_for_target(program, body_id, args, caller_mem, config)
+        })
+    }
+
+    fn init_for_target(
+        program: &Program,
+        body_id: usize,
+        args: &[Val],
+        caller_mem: CallerMemory,
+        config: &EvalConfig,
+    ) -> Result<Self, FaultDetail> {
         validate_program_config(program, config)?;
         let body = program
             .bodies
@@ -671,6 +692,12 @@ impl MachineState {
             if !check_args_match(args, param_tys, true) {
                 return Err(FaultDetail::unsupported(
                     "entry arguments do not match Profile v2 body parameter types",
+                ));
+            }
+            if !args.iter().all(val_words_fit_target) {
+                return Err(FaultDetail::unsupported(
+                    "an entry argument holds an address or a length that the target's pointers \
+                     cannot",
                 ));
             }
             let entry_mem = MemoryState::entry_memory_for_args_v2(&caller_mem, param_tys, args)?;
@@ -811,11 +838,13 @@ impl MachineState {
     /// Execute one small-step transition matching `Trusted.MirSemantics`'s
     /// `evalStep` (Profile v1) or `evalStepV2` (Profile v2).
     pub fn step(&mut self, program: &Program, config: &EvalConfig) -> StepOutcome {
-        if config.enable_profile_v2() {
-            self.step_v2(program, config)
-        } else {
-            self.step_v1(program, config)
-        }
+        with_target_layout(program.target.layout(), || {
+            if config.enable_profile_v2() {
+                self.step_v2(program, config)
+            } else {
+                self.step_v1(program, config)
+            }
+        })
     }
 
     fn step_v1(&mut self, program: &Program, config: &EvalConfig) -> StepOutcome {
@@ -2196,6 +2225,14 @@ pub fn validate_body_in_program(
     body: &Body,
     config: &EvalConfig,
 ) -> Result<(), FaultDetail> {
+    with_target_layout(program.target.layout(), || validate_body_for_target(program, body, config))
+}
+
+fn validate_body_for_target(
+    program: &Program,
+    body: &Body,
+    config: &EvalConfig,
+) -> Result<(), FaultDetail> {
     validate_body_entry(body, config)?;
     if config.is_strict_profile_v1() {
         if !calls_admitted(program, body) {
@@ -2754,7 +2791,7 @@ fn field_offset_v2(ty: &Ty, field_idx: u32, field_ty: &Ty) -> Option<u64> {
                 .then_some(off)
         }
         Ty::RangeTo { .. } | Ty::RangeFrom { .. } | Ty::Range { .. } => {
-            Some(8 * u64::from(field_idx))
+            Some(TargetLayout::current().words(u64::from(field_idx)).size)
         }
         _ => {
             let ity = ty.as_overflow_pair()?;
@@ -3604,7 +3641,7 @@ fn eval_ptr_offset_v2(
     }
     let abs_count = signed_count.unsigned_abs();
     let delta = abs_count * u128::from(elem_size);
-    if delta >= u128::from(ISIZE_MAX_BYTES) {
+    if delta >= u128::from(TargetLayout::current().isize_max_bytes()) {
         return Err(FaultDetail::undefined_classified(
             UbClass::PtrOffsetOverflowOrOob,
             "negative pointer offset delta exceeds isize::MAX",
@@ -4559,7 +4596,7 @@ fn eval_rodata_ref_const_v2(
     offset_bytes: u64,
     slice_len: Option<u64>,
 ) -> Result<Val, FaultDetail> {
-    if bytes.len() as u64 >= ISIZE_MAX_BYTES || align_log2 > 29 {
+    if bytes.len() as u64 >= TargetLayout::current().isize_max_bytes() || align_log2 > 29 {
         return Err(FaultDetail::unsupported("rodata reference constant out of range"));
     }
     let (mutability, pointee, is_ref) = match ty {
@@ -5685,7 +5722,10 @@ fn eval_rvalue_v2(
                             mem.mark_alloc_exposed(aid, src_mut);
                         }
                         crate::memory::alloc_base_addr(aid).wrapping_add(p.offset_bytes)
-                    } else if aid == 0 || aid >= crate::memory::ALLOC_BASE_ADDR_STRIDE {
+                    } else if aid == 0
+                        || aid >= crate::memory::ALLOC_BASE_ADDR_STRIDE
+                        || !TargetLayout::current().has_synthetic_addrs()
+                    {
                         return Err(FaultDetail::unsupported(
                             "PtrToInt dangling alloc_id outside representable range",
                         ));
@@ -6627,7 +6667,7 @@ fn exec_ptr_copy_nonoverlapping(
         ));
     };
     let total_bytes = u128::from(count) * u128::from(lay.size);
-    if total_bytes >= u128::from(ISIZE_MAX_BYTES) {
+    if total_bytes >= u128::from(TargetLayout::current().isize_max_bytes()) {
         return Err(FaultDetail::undefined_classified(
             UbClass::OutOfBoundsMemoryAccess,
             "copy_nonoverlapping byte length exceeds isize::MAX",

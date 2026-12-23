@@ -15,6 +15,7 @@ use serde::{Serialize, Serializer};
 use super::body::{Block, Body, X86Requirement};
 use super::terminators::{CoreCallOp, UnwindAction};
 use super::rvalues::{AliasingMode, Operand};
+use super::target_layout::TargetLayout;
 use super::terminators::{Terminator, VTableDesc, check_call_via_callee};
 use super::types::{Mutability, Ty, check_rec_tys};
 
@@ -219,10 +220,11 @@ pub enum CaptureTarget {
     Aarch64PcWindowsMsvc,
     Aarch64BeUnknownLinuxGnu,
     Aarch64UnknownNoneSoftfloat,
+    Armv7UnknownLinuxGnueabihf,
 }
 
 impl CaptureTarget {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::X86_64UnknownLinuxGnu,
         Self::Aarch64UnknownLinuxGnu,
         Self::X86_64UnknownLinuxMusl,
@@ -234,6 +236,7 @@ impl CaptureTarget {
         Self::Aarch64PcWindowsMsvc,
         Self::Aarch64BeUnknownLinuxGnu,
         Self::Aarch64UnknownNoneSoftfloat,
+        Self::Armv7UnknownLinuxGnueabihf,
     ];
 
     /// The `rustc` target triple.
@@ -250,6 +253,7 @@ impl CaptureTarget {
             Self::Aarch64PcWindowsMsvc => "aarch64-pc-windows-msvc",
             Self::Aarch64BeUnknownLinuxGnu => "aarch64_be-unknown-linux-gnu",
             Self::Aarch64UnknownNoneSoftfloat => "aarch64-unknown-none-softfloat",
+            Self::Armv7UnknownLinuxGnueabihf => "armv7-unknown-linux-gnueabihf",
         }
     }
 
@@ -272,6 +276,7 @@ impl CaptureTarget {
             Self::Aarch64PcWindowsMsvc => "aarch64PcWindowsMsvc",
             Self::Aarch64BeUnknownLinuxGnu => "aarch64BeUnknownLinuxGnu",
             Self::Aarch64UnknownNoneSoftfloat => "aarch64UnknownNoneSoftfloat",
+            Self::Armv7UnknownLinuxGnueabihf => "armv7UnknownLinuxGnueabihf",
         }
     }
 
@@ -290,6 +295,7 @@ impl CaptureTarget {
             Self::Aarch64PcWindowsMsvc => &[],
             Self::Aarch64BeUnknownLinuxGnu => &["Trusted.MirSemantics.bigEndian"],
             Self::Aarch64UnknownNoneSoftfloat => &[],
+            Self::Armv7UnknownLinuxGnueabihf => &["Trusted.MirAst.arm32Layout"],
         }
     }
 
@@ -307,6 +313,7 @@ impl CaptureTarget {
             Self::Aarch64PcWindowsMsvc => "aarch64",
             Self::Aarch64BeUnknownLinuxGnu => "aarch64",
             Self::Aarch64UnknownNoneSoftfloat => "aarch64",
+            Self::Armv7UnknownLinuxGnueabihf => "arm",
         }
     }
 
@@ -324,6 +331,7 @@ impl CaptureTarget {
             Self::Aarch64PcWindowsMsvc => "windows",
             Self::Aarch64BeUnknownLinuxGnu => "linux",
             Self::Aarch64UnknownNoneSoftfloat => "none",
+            Self::Armv7UnknownLinuxGnueabihf => "linux",
         }
     }
 
@@ -341,6 +349,7 @@ impl CaptureTarget {
             Self::Aarch64PcWindowsMsvc => "msvc",
             Self::Aarch64BeUnknownLinuxGnu => "gnu",
             Self::Aarch64UnknownNoneSoftfloat => "",
+            Self::Armv7UnknownLinuxGnueabihf => "gnu",
         }
     }
 
@@ -358,6 +367,7 @@ impl CaptureTarget {
             Self::Aarch64PcWindowsMsvc => "",
             Self::Aarch64BeUnknownLinuxGnu => "",
             Self::Aarch64UnknownNoneSoftfloat => "softfloat",
+            Self::Armv7UnknownLinuxGnueabihf => "eabihf",
         }
     }
 
@@ -404,6 +414,26 @@ impl CaptureTarget {
             Self::Aarch64PcWindowsMsvc => None,
             Self::Aarch64BeUnknownLinuxGnu => None,
             Self::Aarch64UnknownNoneSoftfloat => None,
+            Self::Armv7UnknownLinuxGnueabihf => None,
+        }
+    }
+
+    /// Pointer width and alignments, as in
+    /// `Trusted.MirAst.CaptureTarget.layoutProfile`.
+    pub const fn layout(self) -> TargetLayout {
+        match self {
+            Self::X86_64UnknownLinuxGnu => TargetLayout::LP64,
+            Self::Aarch64UnknownLinuxGnu => TargetLayout::LP64,
+            Self::X86_64UnknownLinuxMusl => TargetLayout::LP64,
+            Self::X86_64PcWindowsMsvc => TargetLayout::LP64,
+            Self::Riscv64gcUnknownLinuxGnu => TargetLayout::LP64,
+            Self::X86_64AppleDarwin => TargetLayout::LP64,
+            Self::Aarch64LinuxAndroid => TargetLayout::LP64,
+            Self::Aarch64AppleDarwin => TargetLayout::LP64,
+            Self::Aarch64PcWindowsMsvc => TargetLayout::LP64,
+            Self::Aarch64BeUnknownLinuxGnu => TargetLayout::LP64,
+            Self::Aarch64UnknownNoneSoftfloat => TargetLayout::LP64,
+            Self::Armv7UnknownLinuxGnueabihf => TargetLayout::ARM32,
         }
     }
 
@@ -420,6 +450,7 @@ impl CaptureTarget {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_pc_windows_msvc.rs#L23-L25
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_be_unknown_linux_gnu.rs#L17
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_unknown_none_softfloat.rs#L42
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/armv7_unknown_linux_gnueabihf.rs#L18
     pub const fn data_layout(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => {
@@ -452,6 +483,9 @@ impl CaptureTarget {
             }
             Self::Aarch64UnknownNoneSoftfloat => {
                 "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+            }
+            Self::Armv7UnknownLinuxGnueabihf => {
+                "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
             }
         }
     }
@@ -998,7 +1032,14 @@ impl Program {
                 )
             })
         });
-        let uses_profile_v2 = !vtables.is_empty()
+        // Profiles v1 and v3 and the concurrent machine model 64-bit pointers
+        // only (`Trusted.MirSemantics.initState`).
+        let narrow = TargetLayout::current().pointer_bits != 64;
+        if narrow && aliasing_mode != AliasingMode::NoAliasingV2 {
+            return Err("this aliasing mode supports only 64-bit targets".into());
+        }
+        let uses_profile_v2 = narrow
+            || !vtables.is_empty()
             || calls_unsafe_callee
             || target_feature.is_some()
             || bodies.iter().any(|body| body.profile_v2_trigger().is_some());

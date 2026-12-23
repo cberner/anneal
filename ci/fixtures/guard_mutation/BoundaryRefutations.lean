@@ -1152,11 +1152,11 @@ theorem refute_boundary_v2_target_machine_byte_order :
     let prog := fun target => machineProgV2 target .baseline none
     let body := machineBodyV2 .baseline none
     let verified := fun order target =>
-      @BodyVerifiedV2 order (prog target) 0 body (fun _ => True)
+      @BodyVerifiedV2 order lp64Layout (prog target) 0 body (fun _ => True)
     ¬ verified ⟨.little⟩ .aarch64BeUnknownLinuxGnu ∧
       ¬ verified ⟨.big⟩ .aarch64UnknownLinuxGnu ∧
       ¬ verified ⟨.big⟩ .x86_64UnknownLinuxGnu ∧
-      @BodyStaticAdmittedV2 ⟨.big⟩ (prog .aarch64BeUnknownLinuxGnu) body =
+      @BodyStaticAdmittedV2 ⟨.big⟩ lp64Layout (prog .aarch64BeUnknownLinuxGnu) body =
         true :=
   ⟨fun h => Bool.noConfusion h.2.1, fun h => Bool.noConfusion h.2.1,
     fun h => Bool.noConfusion h.2.1, rfl⟩
@@ -1165,7 +1165,7 @@ theorem refute_boundary_v2_target_machine_byte_order :
 x86 part either. -/
 theorem refute_boundary_v2_target_machine_be_x86 :
     let target := CaptureTarget.aarch64BeUnknownLinuxGnu
-    let admitted := @BodyStaticAdmittedV2 ⟨.big⟩
+    let admitted := @BodyStaticAdmittedV2 ⟨.big⟩ lp64Layout
     admitted (machineProgV2 target .avx2 none) (machineBodyV2 .avx2 none) =
         false ∧
       admitted { machineProgV2 target .baseline none with
@@ -1174,6 +1174,48 @@ theorem refute_boundary_v2_target_machine_be_x86 :
         admitted (machineProgV2 target .baseline (some op))
           (machineBodyV2 .baseline (some op))) = false :=
   ⟨rfl, rfl, rfl⟩
+
+/-- Guard `boundary_v2_target_layout_admitted`: at the default layout, which has
+64-bit pointers, an `armv7` program refutes `BodyVerifiedV2` even if it states
+64-bit pointers. The program that states its own width is admitted at the layout
+of its target. -/
+theorem refute_boundary_v2_target_layout_admitted :
+    ¬ BodyVerifiedV2 (machineProgV2 .armv7UnknownLinuxGnueabihf .baseline none) 0
+        (machineBodyV2 .baseline none) (fun _ => True) ∧
+      @BodyStaticAdmittedV2 littleEndian arm32Layout
+        { machineProgV2 .armv7UnknownLinuxGnueabihf .baseline none with
+          pointerWidthBits := 32 }
+        (machineBodyV2 .baseline none) = true :=
+  ⟨fun hVer => Bool.noConfusion hVer.2.1, rfl⟩
+
+/-- Guard `boundary_v2_target_layout_width`: a layout with 64-bit pointers and
+the alignments of `armv7` does not admit an `armv7` program. -/
+theorem refute_boundary_v2_target_layout_width :
+    @BodyStaticAdmittedV2 littleEndian { arm32Layout with ptrWidth := .p64 }
+        (machineProgV2 .armv7UnknownLinuxGnueabihf .baseline none)
+        (machineBodyV2 .baseline none) = false :=
+  rfl
+
+/-- Guard `boundary_v2_target_layout_alignments`: a layout with 32-bit pointers
+and the alignments of `x86_64` does not admit an `armv7` program. -/
+theorem refute_boundary_v2_target_layout_alignments :
+    @BodyStaticAdmittedV2 littleEndian { arm32Layout with aligns := lp64Layout.aligns }
+        { machineProgV2 .armv7UnknownLinuxGnueabihf .baseline none with
+          pointerWidthBits := 32 }
+        (machineBodyV2 .baseline none) = false :=
+  rfl
+
+/-- Guard `boundary_v2_args_fit_target`: an empty slice at address `2^32` is no
+argument on a target with 32-bit pointers. The address below it is one. -/
+theorem refute_boundary_v2_args_fit_target :
+    let body : Body :=
+      { machineBodyV2 .baseline none with
+        argumentCount := 1
+        locals := [.unit, .ref .shared (.slice (.int .i8 false))] }
+    let query := fun a => (⟨[.slicePtr ⟨none, a, .isize⟩ 0], ⟨[]⟩⟩ : Query)
+    ¬ @ValidEntryArgsV2 littleEndian arm32Layout body (query 4294967296) ∧
+      @ValidEntryArgsV2 littleEndian arm32Layout body (query 4294967295) :=
+  ⟨fun h => Bool.noConfusion h.2.2.2.2.1, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
 
 /-- Guard `boundary_v2_target_machine_neon`: a body with a NEON call refutes
 `BodyVerifiedV2` in an `x86_64` program. The same body is admitted in an
@@ -1218,30 +1260,39 @@ theorem positive_boundary_v2_target_machine_other_x86_64 :
 
 /-- The targets that admit neither x86 nor NEON operations. -/
 def plainTargets : List CaptureTarget :=
-  [.riscv64gcUnknownLinuxGnu, .aarch64UnknownNoneSoftfloat]
+  [.riscv64gcUnknownLinuxGnu, .aarch64UnknownNoneSoftfloat,
+   .armv7UnknownLinuxGnueabihf]
+
+/-- Static admission on the machine of the program's target, with the pointer
+width of that target. -/
+noncomputable def ownMachineAdmits (p : Program) (body : Body) : Bool :=
+  @BodyStaticAdmittedV2 (targetByteOrder p.target) p.target.layoutProfile
+    { p with pointerWidthBits := p.target.layoutProfile.ptrBits } body
 
 /-- Guards `boundary_v2_target_machine_riscv64_x86`,
 `boundary_v2_target_machine_riscv64_neon`,
-`boundary_v2_target_machine_softfloat_x86` and
-`boundary_v2_target_machine_softfloat_neon`: none of these targets passes the
-static admission that `BodyVerifiedV2` requires with an x86 entry feature, an
-x86 build feature, or a call of an x86 or NEON operation. -/
+`boundary_v2_target_machine_softfloat_x86`,
+`boundary_v2_target_machine_softfloat_neon`,
+`boundary_v2_target_machine_armv7_x86` and
+`boundary_v2_target_machine_armv7_neon`: none of these targets passes the static
+admission that `BodyVerifiedV2` requires with an x86 entry feature, an x86 build
+feature, or a call of an x86 or NEON operation. -/
 theorem refute_boundary_v2_target_machine_plain :
     plainTargets.any (fun target =>
-      BodyStaticAdmittedV2 (machineProgV2 target .avx2 none)
+      ownMachineAdmits (machineProgV2 target .avx2 none)
           (machineBodyV2 .avx2 none) ||
-        BodyStaticAdmittedV2
+        ownMachineAdmits
           { machineProgV2 target .baseline none with targetFeature := .avx2 }
           (machineBodyV2 .baseline none) ||
         (.neonDetect :: detectAvx2 :: x86Intrinsics).any (fun op =>
-          BodyStaticAdmittedV2 (machineProgV2 target .baseline (some op))
+          ownMachineAdmits (machineProgV2 target .baseline (some op))
             (machineBodyV2 .baseline (some op)))) = false :=
   rfl
 
 /-- Anti-overreach canary: each of them admits a body without any of these. -/
 theorem positive_boundary_v2_target_machine_plain :
     plainTargets.all (fun target =>
-      BodyStaticAdmittedV2 (machineProgV2 target .baseline none)
+      ownMachineAdmits (machineProgV2 target .baseline none)
         (machineBodyV2 .baseline none)) = true :=
   rfl
 

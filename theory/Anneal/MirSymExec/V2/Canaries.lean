@@ -21,6 +21,7 @@ public import Anneal.MirSymExec.V2.Canaries.GetU64
 public import Anneal.MirSymExec.V2.Canaries.LoopsAndCuts
 public import Anneal.MirSymExec.V2.Canaries.X86
 public import Anneal.MirSymExec.V2.Canaries.ByteOrder
+public import Anneal.MirSymExec.V2.Canaries.TargetLayout
 
 /-!
 # Canaries for `Anneal.MirSymExec.V2`
@@ -57,4 +58,6 @@ preserve every `Anneal.MirSymExec.V2.Canaries.*` declaration verbatim:
    checked against the executable semantics.
 10. `Anneal.MirSymExec.V2.Canaries.ByteOrder` — claims about a program for a
    big-endian target, on its own machine and on the default one.
+11. `Anneal.MirSymExec.V2.Canaries.TargetLayout` — claims about a 32-bit
+    program at another data layout than that of its target.
 -/

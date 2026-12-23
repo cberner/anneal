@@ -145,7 +145,7 @@ fn recursive_payload_enum_mirrors_lean() {
 
 pub(super) fn check_niche_option_handle_layout_check_enforces_tag_niche_and_payload_offset() {
     // Valid Box<T>/Box<[T]> (null niche at offset 0) and Vec<T>
-    // (exact VEC_NONE_NICHE = u64::MAX).
+    // (exact vec_none_niche() = u64::MAX).
     assert!(
         check_niche_option_handle_layout(
             OptionHandleNicheKind::Box,
@@ -165,7 +165,7 @@ pub(super) fn check_niche_option_handle_layout_check_enforces_tag_niche_and_payl
             0,
             1,
             (0, 0),
-            VEC_NONE_NICHE,
+            vec_none_niche(),
             Some(0),
         )
         .is_ok()
@@ -1498,6 +1498,12 @@ fn niche_field_untagged_mirrors_lean() {
     // A niche other than null is not one a valid reference avoids.
     assert!(!niche_field_untagged(&ref_opt(1), 1, 0, &ref_u64));
     assert!(!niche_field_untagged(&ref_opt(0), 0, 0, &ref_u64));
+    // With 32-bit pointers the reference and the tag have four bytes.
+    crate::ir::with_target_layout(crate::ir::TargetLayout::ARM32, || {
+        let payload = StructTy::try_new_variant_tb(112, 4, 2, vec![0], vec![ref_u64.clone()]);
+        let ref_opt = niche(11, 4, 2, IntWidth::Isize, (0, u32::MAX as u128), 0, payload.unwrap());
+        assert!(niche_field_untagged(&ref_opt, 1, 0, &ref_u64));
+    });
 }
 
 #[test]

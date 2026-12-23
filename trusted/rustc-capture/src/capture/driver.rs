@@ -461,7 +461,12 @@ impl rustc_driver::Callbacks for Callbacks<'_> {
     }
 
     fn after_analysis<'tcx>(&mut self, _: &interface::Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
-        self.result = Some(collect(tcx, self));
+        // rustc calls this on a thread of its own.
+        self.result = Some(
+            self.args
+                .resolved_target()
+                .and_then(|target| ir::with_target_layout(target.layout(), || collect(tcx, self))),
+        );
         // Continue through metadata/object emission and rustc's final check.
         // A candidate manifest is published only after the session returns
         // successfully, so errors after this callback still prohibit capture.
@@ -1840,27 +1845,33 @@ pub(super) struct CheckedProfileConfig {
     pub(super) endian: &'static str,
 }
 
+/// Check the pointer width of the compiler session against `layout`, the one in
+/// effect for this capture, and name its byte order.
 pub(super) fn checked_target_profile(
+    layout: ir::TargetLayout,
     pointer_bits: u64,
     endian: Endian,
 ) -> Result<(u64, &'static str), Failure> {
+    let modeled = u64::from(layout.pointer_bits);
     match endian {
-        Endian::Little if pointer_bits == 64 => Ok((pointer_bits, "little")),
-        Endian::Big if pointer_bits == 64 => Ok((pointer_bits, "big")),
+        Endian::Little if pointer_bits == modeled => Ok((pointer_bits, "little")),
+        Endian::Big if pointer_bits == modeled => Ok((pointer_bits, "big")),
         Endian::Little | Endian::Big => {
-            Err(Failure::unsupported("only 64-bit targets are modeled"))
+            Err(Failure::unsupported(format!("only {modeled}-bit targets are modeled")))
         }
     }
 }
 
 /// The target ABI alignments, in bytes, that `Trusted.MirSemantics.Layout`
-/// hard-codes, as `(data-layout field, required alignment)`.
+/// takes from the target's `Trusted.MirAst.TargetLayoutProfile`, as
+/// `(data-layout field, required alignment)`.
 ///
-/// `intLayout` gives `i8`..`i128` their natural alignments and `isize` the
-/// `i64` alignment (the pointer-sized integer on the checked 64-bit target).
-/// `rustc` takes integer alignment from these fields ("I8 => dl.i8_align, ...
-/// I128 => dl.i128_align,"); `bool` and `char` are `I8` and `I32` scalars.
-/// `layoutOfTyV2` gives thin and wide pointers alignment 8, the
+/// `intLayout` gives `i8`..`i128` the alignments of these fields, as `rustc`
+/// does ("I8 => dl.i8_align, ... I128 => dl.i128_align,"), and `isize` the
+/// alignment of a pointer. `rustc` gives `isize` that of the integer with the
+/// width of a pointer, which is the same on every modeled target: `i64_align`
+/// on a 64-bit one and `i32_align` on a 32-bit one. `bool` and `char` are `I8`
+/// and `I32` scalars. `layoutOfTyV2` gives thin and wide pointers the
 /// `pointer_align()` of the default address space. `overflowPairLayout` and
 /// the `RangeTo<usize>`/`RangeFrom<usize>` layouts assume `aggregate_align`
 /// raises no alignment (univariant layouts start from "let mut align = if
@@ -1875,20 +1886,26 @@ pub(super) fn checked_target_profile(
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1240-L1250
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/layout.rs#L1108
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/layout/simple.rs#L94
-pub(super) const MODELED_TARGET_ALIGNMENTS: [(&str, u64); 7] = [
-    ("i8_align", 1),
-    ("i16_align", 2),
-    ("i32_align", 4),
-    ("i64_align", 8),
-    ("i128_align", 16),
-    ("pointer_align", 8),
-    ("aggregate_align", 1),
-];
+pub(super) fn modeled_target_alignments(layout: ir::TargetLayout) -> [(&'static str, u64); 7] {
+    [
+        ("i8_align", layout.i8_align_log2),
+        ("i16_align", layout.i16_align_log2),
+        ("i32_align", layout.i32_align_log2),
+        ("i64_align", layout.i64_align_log2),
+        ("i128_align", layout.i128_align_log2),
+        ("pointer_align", layout.pointer_align_log2),
+        ("aggregate_align", layout.aggregate_align_log2),
+    ]
+    .map(|(field, align_log2)| (field, 1 << align_log2))
+}
 
-/// Check the target's ABI alignments, in [`MODELED_TARGET_ALIGNMENTS`] order,
-/// against the alignments the semantics hard-codes.
-pub(super) fn checked_target_alignments(actual: [u64; 7]) -> Result<(), Failure> {
-    for ((field, required), got) in MODELED_TARGET_ALIGNMENTS.iter().zip(actual) {
+/// Check the target's ABI alignments, in [`modeled_target_alignments`] order,
+/// against the alignments of `layout`, the one in effect for this capture.
+pub(super) fn checked_target_alignments(
+    layout: ir::TargetLayout,
+    actual: [u64; 7],
+) -> Result<(), Failure> {
+    for ((field, required), got) in modeled_target_alignments(layout).iter().zip(actual) {
         if got != *required {
             return Err(Failure::unsupported(format!(
                 "target data layout {field} is {got} bytes; only {required}-byte \
@@ -2028,18 +2045,22 @@ pub(super) fn verified_profile_config(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L259-L260
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L444
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L752-L756
-    let (pointer_bits, endian) =
-        checked_target_profile(tcx.data_layout.pointer_size().bits(), tcx.data_layout.endian)?;
+    let layout = ir::TargetLayout::current();
     let dl = &tcx.data_layout;
-    checked_target_alignments([
-        dl.i8_align.bytes(),
-        dl.i16_align.bytes(),
-        dl.i32_align.bytes(),
-        dl.i64_align.bytes(),
-        dl.i128_align.bytes(),
-        dl.pointer_align().abi.bytes(),
-        dl.aggregate_align.bytes(),
-    ])?;
+    let (pointer_bits, endian) =
+        checked_target_profile(layout, dl.pointer_size().bits(), dl.endian)?;
+    checked_target_alignments(
+        layout,
+        [
+            dl.i8_align.bytes(),
+            dl.i16_align.bytes(),
+            dl.i32_align.bytes(),
+            dl.i64_align.bytes(),
+            dl.i128_align.bytes(),
+            dl.pointer_align().abi.bytes(),
+            dl.aggregate_align.bytes(),
+        ],
+    )?;
     let opt_level =
         validate_profile_options(&tcx.sess.opts, expected_overflow_checks).map_err(Failure::tool)?;
     validate_target_feature_options(&tcx.sess.opts, expected_target_feature)

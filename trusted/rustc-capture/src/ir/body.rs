@@ -16,6 +16,7 @@ use super::{
         check_binary_types, check_cast_types_for_mode, check_unary_types,
         refuse_overflow_pair_pointee,
     },
+    target_layout::TargetLayout,
     terminators::{
         AbiKind, AssertKind, CallVia, CoreCallOp, Terminator, UnwindAction, VTableDesc,
         check_move_definitely_disjoint, check_move_disjoint, check_switch_targets,
@@ -266,6 +267,12 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// Whether `ty` has a Profile v2 layout of at most the target's `isize::MAX`
+/// bytes.
+fn fits_isize(ty: &Ty) -> bool {
+    ty.v2_layout().is_some_and(|(sz, _)| sz as u64 <= TargetLayout::current().isize_max())
+}
+
 /// Whether `dst` is the destination type of the slice-to-array op `op`
 /// (`SliceFirstChunk`, `SliceLastChunk`, `SliceAsChunks`, `SliceAsChunksMut`,
 /// `ArrayRefTryFromSlice`, or `ArrayTryFromSlice`) with chunk type
@@ -276,9 +283,7 @@ fn is_false(value: &bool) -> bool {
 /// `Trusted.MirSemantics.sliceChunkPrecheckV2` checks.
 fn slice_to_array_dst_admitted(op: &CoreCallOp, elem: &Ty, len: usize, dst: &Ty) -> bool {
     let chunk = Ty::Array { elem: Box::new(elem.clone()), len };
-    if !chunk.is_supported_v2_pointee()
-        || !chunk.v2_layout().is_some_and(|(sz, _)| sz <= isize::MAX as usize)
-    {
+    if !chunk.is_supported_v2_pointee() || !fits_isize(&chunk) {
         return false;
     }
     let ref_to = |mutability, pointee| Ty::Ref { mutability, pointee: Box::new(pointee) };
@@ -3236,9 +3241,7 @@ impl Body {
                                     Ty::Array { elem: e, .. }
                                         if **e == *elem
                                             && pointee.is_supported_v2_pointee()
-                                            && pointee
-                                                .v2_layout()
-                                                .is_some_and(|(sz, _)| sz <= isize::MAX as usize)
+                                            && fits_isize(pointee)
                                 ))
                             && *in_mut == *mutability
                             && dst_ty
@@ -3264,9 +3267,7 @@ impl Body {
                                     Ty::Array { elem: e, .. }
                                         if **e == *elem
                                             && pointee.is_supported_v2_pointee()
-                                            && pointee
-                                                .v2_layout()
-                                                .is_some_and(|(sz, _)| sz <= isize::MAX as usize)
+                                            && fits_isize(pointee)
                                 ))
                             && *in_mut == *mutability
                             && dst_ty

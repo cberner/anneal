@@ -1058,7 +1058,8 @@ theorem checkValV2_bool_iff {v : Val} :
 /-- Exact characterization of `checkValV2` at reference types `&T` / `&mut T`,
 covering thin pointers, fat slice / `&str` / `&mut str` pointers, and
 `&dyn Trait`. -/
-theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
+theorem checkValV2_ref_iff [tp : TargetLayoutProfile] {v : Val}
+    {reqMut : Mutability} {pt : MirTy} :
     checkValV2 v (.ref reqMut pt) = true ↔
       (isUnsizedTy pt = false ∧
         (MirTy.beq pt .fmtFormatter && Mutability.beq reqMut .shared) = false ∧
@@ -1069,7 +1070,7 @@ theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       ((∃ tid, pt = .dynTrait tid) ∧
         ∃ p : PtrVal, ∃ vtId : Nat,
           v = .dynPtr p vtId ∧ p.width = .isize ∧
-            Nat.blt vtId (Nat.pow 2 64) = true) := by
+            Nat.blt vtId (Nat.pow 2 tp.ptrBits) = true) := by
   constructor
   · intro h
     cases v with
@@ -1098,7 +1099,8 @@ theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
     | dynPtr p vtId =>
       cases pt with
       | dynTrait tid =>
-        change (IntWidth.beq p.width .isize && Nat.blt vtId (Nat.pow 2 64)) = true at h
+        change (IntWidth.beq p.width .isize &&
+          Nat.blt vtId (Nat.pow 2 tp.ptrBits)) = true at h
         exact Or.inr (Or.inr ⟨⟨tid, rfl⟩, p, vtId, rfl,
           IntWidth.beq_iff.mp (bool_and_left h), bool_and_right h⟩)
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
@@ -1135,14 +1137,16 @@ theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       | inr hDyn =>
         let ⟨⟨tid, hT⟩, p, vtId, hv, hW, hVt⟩ := hDyn
         subst hT hv
-        change (IntWidth.beq p.width .isize && Nat.blt vtId (Nat.pow 2 64)) = true
+        change (IntWidth.beq p.width .isize &&
+          Nat.blt vtId (Nat.pow 2 tp.ptrBits)) = true
         rw [IntWidth.beq_iff.mpr hW, hVt]
         rfl
 
 /-- Exact characterization of `checkValV2` at raw pointer types `*const T` /
 `*mut T`, covering thin pointers, wide slice pointers, wide `str` pointers, and
 `*const/*mut dyn Trait`. -/
-theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
+theorem checkValV2_rawPtr_iff [tp : TargetLayoutProfile] {v : Val}
+    {reqMut : Mutability} {pt : MirTy} :
     checkValV2 v (.rawPtr reqMut pt) = true ↔
       (isUnsizedTy pt = false ∧
         MirTy.beq pt .fmtFormatter = false ∧
@@ -1153,7 +1157,7 @@ theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       ((∃ tid, pt = .dynTrait tid) ∧
         ∃ p : PtrVal, ∃ vtId : Nat,
           v = .dynPtr p vtId ∧ p.width = .isize ∧
-            Nat.blt vtId (Nat.pow 2 64) = true) := by
+            Nat.blt vtId (Nat.pow 2 tp.ptrBits) = true) := by
   constructor
   · intro h
     cases v with
@@ -1183,7 +1187,8 @@ theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
     | dynPtr p vtId =>
       cases pt with
       | dynTrait tid =>
-        change (IntWidth.beq p.width .isize && Nat.blt vtId (Nat.pow 2 64)) = true at h
+        change (IntWidth.beq p.width .isize &&
+          Nat.blt vtId (Nat.pow 2 tp.ptrBits)) = true at h
         exact Or.inr (Or.inr ⟨⟨tid, rfl⟩, p, vtId, rfl,
           IntWidth.beq_iff.mp (bool_and_left h), bool_and_right h⟩)
       | str | bool | int _ _ | unit | never | char | ordering | enum _
@@ -1220,7 +1225,8 @@ theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       | inr hDyn =>
         let ⟨⟨tid, hT⟩, p, vtId, hv, hW, hVt⟩ := hDyn
         subst hT hv
-        change (IntWidth.beq p.width .isize && Nat.blt vtId (Nat.pow 2 64)) = true
+        change (IntWidth.beq p.width .isize &&
+          Nat.blt vtId (Nat.pow 2 tp.ptrBits)) = true
         rw [IntWidth.beq_iff.mpr hW, hVt]
         rfl
 
@@ -1301,16 +1307,17 @@ theorem checkValV2_slicePtr_iff {v : Val} {reqMut : Mutability}
     exact Or.inr (Or.inl ⟨Or.inl ⟨elem, rfl⟩, hp⟩)
 
 /-- Exact inversion and introduction law for `checkValV2` at `Vec<T>`. -/
-theorem checkValV2_vec_iff {v : Val} {elem : MirTy} :
+theorem checkValV2_vec_iff [tp : TargetLayoutProfile] {v : Val}
+    {elem : MirTy} :
     checkValV2 v (.vec elem) = true ↔
       ∃ p : PtrVal, ∃ cap len : UInt64,
-        v = .vec p cap len ∧ p.width = .isize ∧ cap.toNat < Nat.pow 2 63 := by
+        v = .vec p cap len ∧ p.width = .isize ∧ cap.toNat < tp.isizeBound := by
   constructor
   · intro h
     cases v with
     | vec p cap len =>
       change (IntWidth.beq p.width .isize &&
-        Nat.blt cap.toNat (Nat.pow 2 63)) = true at h
+        Nat.blt cap.toNat tp.isizeBound) = true at h
       exact ⟨p, cap, len, rfl, IntWidth.beq_iff.mp (bool_and_left h),
         lt_of_blt_true (bool_and_right h)⟩
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
@@ -1321,7 +1328,7 @@ theorem checkValV2_vec_iff {v : Val} {elem : MirTy} :
   · intro ⟨p, cap, len, hv, hW, hCap⟩
     subst hv
     change (IntWidth.beq p.width .isize &&
-      Nat.blt cap.toNat (Nat.pow 2 63)) = true
+      Nat.blt cap.toNat tp.isizeBound) = true
     rw [IntWidth.beq_iff.mpr hW, blt_true_of_lt hCap]
     rfl
 

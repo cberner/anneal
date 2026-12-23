@@ -11,6 +11,7 @@ module
 prelude
 public import Init.NotationExtra
 public import Trusted.MirAst
+public import Trusted.MirAst.TargetProfile
 public import Trusted.MirSemantics.Enum
 
 @[expose] public section
@@ -18,6 +19,8 @@ public import Trusted.MirSemantics.Enum
 namespace Trusted.MirSemantics
 
 open Trusted.MirAst
+
+variable [tp : TargetLayoutProfile]
 
 /-!
 # Target Data Layout and Type Layouts (`Trusted.MirSemantics.Layout`)
@@ -100,6 +103,7 @@ chooses it. Capture requires the compiler session to have that data layout
   | .aarch64PcWindowsMsvc => littleEndian
   | .aarch64BeUnknownLinuxGnu => bigEndian
   | .aarch64UnknownNoneSoftfloat => littleEndian
+  | .armv7UnknownLinuxGnueabihf => littleEndian
 
 /-- Byte order of the MIR semantic profile versions 2 and 3
 (`Program.mirProfileVersion`).
@@ -135,8 +139,7 @@ structure LayoutData where
   size : Nat
   alignLog2 : Nat
 
-/-- Layout of an integer of width `w` with natural alignment (alignment equal
-to size).
+/-- Layout of an integer of width `w` on the target `tp`.
 
 `rustc` takes integer alignment from the target data layout
 (`Integer::align` in `compiler/rustc_abi/src/lib.rs`, `rust-lang/rust`
@@ -148,9 +151,11 @@ to size).
 >  I64 => dl.i64_align,
 >  I128 => dl.i128_align,"
 
-Profile version 1 uses natural alignment for every width, as the LLVM data
-layouts of 64-bit `x86_64`, `aarch64`, and `powerpc64` targets specify
-(`i64:64-i128:128`). $M_{\text{ref}}$ makes different choices:
+The alignment of a wide integer may be smaller than its size: `u128` is 8-byte
+aligned on 32-bit Arm, and `u64` 4-byte aligned on `i686`. Every alignment
+divides the size. On `lp64Layout`, the only layout of profile version 1, they
+are equal for every width (natural alignment). $M_{\text{ref}}$ makes
+different choices:
 `lean-miri`'s `RuntimeTargetDataLayout.default` gives `i64` and `i128` 4-byte
 alignment, and `Trusted.Correspondence` gives every local layout alignment 1
 (`Align.ONE`). As with byte order, no profile-version-1 operation can observe
@@ -158,22 +163,23 @@ alignment: every place is the start of a stack allocation created with the
 place's own layout.
 
 Profile v2 does observe alignment (dereferences, `refValidInMem`, and
-`ValidEntryArgsV2`). The capture adapter therefore refuses any target whose
-`i8_align` through `i128_align` differ from these natural alignments
-(`checked_target_alignments` in `trusted/rustc-capture/src/capture.rs`). -/
+`ValidEntryArgsV2`). The capture adapter therefore refuses a compiler session
+whose `i8_align` through `i128_align` or pointer alignment differ from those
+of the target's profile (`checked_target_alignments` in
+`trusted/rustc-capture/src/capture/driver.rs`). -/
 noncomputable def intLayout (w : IntWidth) : LayoutData :=
   match w with
-  | .i8 => ⟨1, 0⟩
-  | .i16 => ⟨2, 1⟩
-  | .i32 => ⟨4, 2⟩
-  | .i64 | .isize => ⟨8, 3⟩
-  | .i128 => ⟨16, 4⟩
+  | .i8 => ⟨1, tp.i8AlignLog2⟩
+  | .i16 => ⟨2, tp.i16AlignLog2⟩
+  | .i32 => ⟨4, tp.i32AlignLog2⟩
+  | .i64 => ⟨8, tp.i64AlignLog2⟩
+  | .isize => ⟨tp.ptrBytes, tp.ptrAlignLog2⟩
+  | .i128 => ⟨16, tp.i128AlignLog2⟩
 
 /-- Layout of the overflow pair `(T, bool)` for an integer `T` of width `w`
 (`.tuple [.int w s, .bool]`): the integer at offset `0`, the `bool` at offset
-`w.byteSize`, and padding up to the integer's alignment, so the size is
-`2 * w.byteSize` (`2`, `4`, `8`, `16`, or `32` bytes) and the alignment is the
-integer's.
+`w.byteSize`, and padding up to the integer's alignment, which is the
+alignment of the pair. With natural alignment the size is `2 * w.byteSize`.
 
 `rustc` lays out the pair as a `BackendRepr::ScalarPair` whose second scalar
 starts at the first scalar's size rounded up to the second scalar's alignment
@@ -186,16 +192,18 @@ starts at the first scalar's size rounded up to the second scalar's alignment
 > let size = (b_offset + b.size(dl)).align_to(align);"
 
 A `bool` has alignment 1, so the `bool` starts at `w.byteSize` and the size
-rounds `w.byteSize + 1` up to the integer's (natural) alignment. -/
+rounds `w.byteSize + 1` up to the integer's alignment `a`. As `a` divides
+`w.byteSize`, that is `w.byteSize + a`. -/
 noncomputable def overflowPairLayout (w : IntWidth) : LayoutData :=
-  ⟨2 * (intLayout w).size, (intLayout w).alignLog2⟩
+  ⟨(intLayout w).size + Nat.pow 2 (intLayout w).alignLog2,
+    (intLayout w).alignLog2⟩
 
 /-- Layout of a Day-1 local type, or `none` for a type outside the Day-1
 fragment.
 
 - `.bool`: one byte with alignment 1.
 - `.int w _`: `intLayout w`.
-- `.char`: four bytes with alignment 4, like `u32`.
+- `.char`: four bytes with the alignment of `u32`.
 - `.ordering`: one byte with alignment 1, like its `#[repr(i8)]` tag.
 - `.unit`, `.never`, and 1-variant `.zeroSized` enums: zero bytes with
   alignment 1 (`()` and `!` are zero-sized with alignment 1, and a
@@ -210,7 +218,7 @@ layout, so every memory access at its type fails closed with `.unsupported`.
 noncomputable def layoutOfTy : MirTy → Option LayoutData
   | .bool => some ⟨1, 0⟩
   | .int w _ => some (intLayout w)
-  | .char => some ⟨4, 2⟩
+  | .char => some ⟨4, tp.i32AlignLog2⟩
   | .ordering => some ⟨1, 0⟩
   | .unit | .never => some ⟨0, 0⟩
   | .enum ety =>
@@ -223,20 +231,34 @@ noncomputable def layoutOfTy : MirTy → Option LayoutData
   | .tuple [.int w _, .bool] => some (overflowPairLayout w)
   | _ => none
 
+/-- Layout of one pointer-sized word, such as a thin pointer. -/
+@[reducible] noncomputable def thinPtrLayout : LayoutData :=
+  ⟨tp.ptrBytes, tp.ptrAlignLog2⟩
+
+/-- Layout of two adjacent pointer-sized words, such as the data pointer and
+the metadata of a wide pointer or the bounds of a `Range<usize>`. -/
+@[reducible] noncomputable def widePtrLayout : LayoutData :=
+  ⟨tp.twoPtrBytes, tp.ptrAlignLog2⟩
+
+/-- Layout of the three pointer-sized words of a `Vec<T>` handle. -/
+@[reducible] noncomputable def vecHandleLayoutV2 : LayoutData :=
+  ⟨tp.threePtrBytes, tp.ptrAlignLog2⟩
+
 /-- Non-array Profile v2 pointer/range layout helper shared by `layoutOfArrayV2`
 and `layoutOfTyV2` via `abbrev` so `layoutOfTyV2` stays non-recursive and
 `unfold layoutOfTyV2 layoutOfTy`-compatible. -/
 noncomputable abbrev layoutOfPtrOrRangeV2 : MirTy → Option LayoutData
   | .rawPtr _ pt | .ref _ pt =>
-    if isUnsizedTy pt then some ⟨16, 3⟩ else some ⟨8, 3⟩
-  | .dynMetadata _ => some ⟨8, 3⟩
+    if isUnsizedTy pt then some widePtrLayout else some thinPtrLayout
+  | .dynMetadata _ => some thinPtrLayout
   -- Capture checks the layout of "pub start: Idx, pub end: Idx" against
   -- rustc before admitting this pair of adjacent usize fields.
   -- https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L77-L89
-  | .range (.int .isize false) => some ⟨16, 3⟩
-  | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => some ⟨8, 3⟩
+  | .range (.int .isize false) => some widePtrLayout
+  | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) =>
+    some thinPtrLayout
   | .nonZero w _ => some (intLayout w)
-  -- `f32` and `f64` have the size and natural alignment of `u32` and `u64`;
+  -- `f32` and `f64` have the size and alignment of `u32` and `u64`;
   -- the capture adapter checks both against `tcx.layout_of` for every float
   -- type it admits.
   | .float w => some (intLayout w.bitsWidth)
@@ -249,24 +271,14 @@ noncomputable abbrev layoutOfPtrOrRangeV2 : MirTy → Option LayoutData
     else
       none
   -- Every function-item type (`TyKind::FnDef`) is a 1-aligned ZST; every
-  -- function-pointer type (`TyKind::FnPtr`) has pointer size and alignment
-  -- (`usize`, `⟨8, 3⟩` on 64-bit targets).
+  -- function-pointer type (`TyKind::FnPtr`) has pointer size and alignment.
   | .fnDef _ => some ⟨0, 0⟩
   | .fnPtr _ => some (intLayout .isize)
   | _ => none
 
-/-- Exclusive upper bound on the size of a Profile v2 struct layout on 64-bit
-targets, matching `TargetDataLayout::obj_size_bound`
-(`compiler/rustc_abi/src/lib.rs`, `rust-lang/rust`
-`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
-
-> "/// Returns **exclusive** upper bound on object size in bytes.
-> ...
-> pub fn obj_size_bound(&self) -> u64 {
->     match self.pointer_size().bits() {
->         ...
->         64 => 1 << 61," -/
-noncomputable def structSizeBound : Nat := Nat.pow 2 61
+/-- Exclusive upper bound on the size of a Profile v2 struct layout, matching
+`TargetDataLayout::obj_size_bound` (`TargetLayoutProfile.objSizeBound`). -/
+noncomputable def structSizeBound : Nat := tp.objSizeBound
 
 /-- Return `true` when the byte spans `(offset, size)` in `spans` are pairwise
 disjoint, ignoring zero-sized spans. -/
@@ -415,8 +427,8 @@ mutual
       else
         none
     | .box pt | .option (.box pt) =>
-      if isUnsizedTy pt then some ⟨16, 3⟩ else some ⟨8, 3⟩
-    | .vec _ | .option (.vec _) => some ⟨24, 3⟩
+      if isUnsizedTy pt then some widePtrLayout else some thinPtrLayout
+    | .vec _ | .option (.vec _) => some vecHandleLayoutV2
     -- `Option` of plain sized data (owned data by `isOwnedDataTyV2`) has its
     -- `layoutOfTyV2` layout here too, so a struct or payload enum field may
     -- hold one.
@@ -535,11 +547,12 @@ mutual
 end
 
 /-- Layout of a Profile v2 local or pointee type (`layoutOfTy` extended with
-fixed-size arrays `[T; N]`, valid structs (`layoutOfArrayV2`), 64-bit thin
-pointers and `Box<T>` `⟨8, 3⟩`, 64-bit wide slice pointers and `Box<[T]>`
-`⟨16, 3⟩`, the `Vec<T>` handle `⟨24, 3⟩` (`encodeVecHandleV2`),
-`RangeTo<usize>` / `RangeFrom<usize>` `⟨8, 3⟩`, layout-checked `Range<usize>`
-`⟨16, 3⟩`, and supported `Option<T>`). Returns `none` for
+fixed-size arrays `[T; N]`, valid structs (`layoutOfArrayV2`), thin pointers
+and `Box<T>` with the layout of `usize`, wide slice pointers and `Box<[T]>`
+(`widePtrLayout`), the `Vec<T>` handle (`vecHandleLayoutV2`,
+`encodeVecHandleV2`), `RangeTo<usize>` / `RangeFrom<usize>` with the layout of
+`usize`, layout-checked `Range<usize>` (`widePtrLayout`), and supported
+`Option<T>`). Returns `none` for
 unsized `.slice` directly, general tuples other than Profile v1
 overflow pairs, and unsupported aggregates.
 
@@ -575,8 +588,7 @@ and only describes the wide-pointer size in a non-binding note:
 > title="Dynamically Sized Types">DSTs</abbr> are currently twice the size of
 > the size of `usize` and have the same alignment."
 
-The capture adapter admits only 64-bit targets, so `usize` is `⟨8, 3⟩`. The
-wide `⟨16, 3⟩` layout is rustc's `(ptr, meta)` scalar pair, with slice
+The wide layout is rustc's `(ptr, meta)` scalar pair, with slice
 metadata a pointer-sized integer
 (`compiler/rustc_ty_utils/src/layout.rs:410-412,473,485-486`,
 `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
@@ -592,8 +604,8 @@ metadata a pointer-sized integer
 
 `RangeTo<usize>` and `RangeFrom<usize>` are `repr(Rust)` structs with one
 `usize` field. The Reference does not guarantee their layout (it requires only
-that the struct alignment be at least that of the field), so `⟨8, 3⟩` is
-rustc's univariant layout of a single-field struct, not a Reference
+that the struct alignment be at least that of the field), so the layout of
+`usize` is rustc's univariant layout of a single-field struct, not a Reference
 guarantee.
 
 For addressable `Option<T>` (where both `isSizedNoRefV2Ty inner` and
@@ -618,11 +630,13 @@ For addressable `Option<T>` (where both `isSizedNoRefV2Ty inner` and
   > ...
   > *i = new_ity_size;"
 
-  On `x86_64`, `Integer::for_align` (`compiler/rustc_abi/src/lib.rs:1306-1312`)
-  matches `[I8, I16, I32, I64, I128]` for aligns `1, 2, 4, 8, 16`, so `tagBytes`
-  equals `2^lay.alignLog2`, total size is `tagBytes + lay.size`, and alignment
-  is `lay.alignLog2`. Non-addressable `Option<&T>` / `Option<*const/*mut T>`
-  locals never enter memory and return `none`. -/
+  `Integer::for_align` (`compiler/rustc_abi/src/lib.rs:1306-1312`) returns the
+  integer whose size and alignment both equal the payload's alignment. The
+  profiles of `CaptureTarget.layoutProfile` have one for the alignment of every
+  integer, so `tagBytes` equals `2^lay.alignLog2`, total size is
+  `tagBytes + lay.size`, and alignment is `lay.alignLog2`. Non-addressable
+  `Option<&T>` / `Option<*const/*mut T>` locals never enter memory and return
+  `none`. -/
 noncomputable def layoutOfTyV2 (ty : MirTy) : Option LayoutData :=
   match layoutOfTy ty with
   | some l => some l
@@ -632,13 +646,14 @@ noncomputable def layoutOfTyV2 (ty : MirTy) : Option LayoutData :=
       match layoutOfArrayV2 elem with
       | none => none
       | some elemLay => some ⟨len * elemLay.size, elemLay.alignLog2⟩
-    | .box pt => if isUnsizedTy pt then some ⟨16, 3⟩ else some ⟨8, 3⟩
-    | .vec _ => some ⟨24, 3⟩
+    | .box pt =>
+      if isUnsizedTy pt then some widePtrLayout else some thinPtrLayout
+    | .vec _ => some vecHandleLayoutV2
     | .option inner =>
       match inner with
       | .box pt =>
-        if isUnsizedTy pt then some ⟨16, 3⟩ else some ⟨8, 3⟩
-      | .vec _ => some ⟨24, 3⟩
+        if isUnsizedTy pt then some widePtrLayout else some thinPtrLayout
+      | .vec _ => some vecHandleLayoutV2
       | .bool | .unit => some ⟨1, 0⟩
       | _ =>
         if !isSizedNoRefV2Ty inner || !isOptionPayloadSupportedV2 inner then

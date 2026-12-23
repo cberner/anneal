@@ -12,13 +12,14 @@
 use anneal_mir_eval::{
     AdtEnumLayout, AdtEnumTy,
     AdtTagEncoding::{self, Direct, Niche, Single},
-    AllocByte, Allocation, CallerMemory, FaultKind, ISIZE_MAX_BYTES, IntTy, IntWidth, LayoutData,
+    AllocByte, Allocation, CallerMemory, FaultKind, IntTy, IntWidth, LayoutData,
     MAX_HOST_ALLOC_BYTES, MAX_HOST_ZST_ARRAY_ELEMS, MemPlace, MemoryState, Mutability, PtrVal,
-    STRUCT_SIZE_BOUND, ScalarVal, StructLayout, StructTy, TargetEndian, Ty, VEC_CAP_OFFSET_V2,
-    VEC_LEN_OFFSET_V2, VEC_NONE_NICHE_V2, VEC_PTR_OFFSET_V2, Val, check_val, decode_val,
-    encode_val, layout_of_ty,
+    ScalarVal, StructLayout, StructTy, TargetEndian, TargetLayout, Ty, VEC_CAP_OFFSET_V2, Val,
+    check_val, decode_val, encode_val, layout_of_ty,
 };
 
+const ISIZE_MAX_BYTES: u64 = TargetLayout::LP64.isize_max_bytes();
+const STRUCT_SIZE_BOUND: u64 = TargetLayout::LP64.obj_size_bound();
 const LE: TargetEndian = TargetEndian::Little;
 const U8: IntTy = IntTy { width: IntWidth::I8, signed: false };
 const I8: IntTy = IntTy { width: IntWidth::I8, signed: true };
@@ -147,8 +148,8 @@ fn vec_box_rec_adt_option_and_serde_parity() {
     let vv = Val::Vec { ptr: ptr(Some(4), 16), cap: 32, len: 5 };
     let mut vb = rt(&vec_u8, &vv);
     assert_eq!(&vb[VEC_CAP_OFFSET_V2..8], &init_b(&32u64.to_le_bytes(), None));
-    assert_eq!(&vb[VEC_PTR_OFFSET_V2..16], &init_b(&16u64.to_le_bytes(), Some(4)));
-    assert_eq!(&vb[VEC_LEN_OFFSET_V2..24], &init_b(&5u64.to_le_bytes(), None));
+    assert_eq!(&vb[8..16], &init_b(&16u64.to_le_bytes(), Some(4)));
+    assert_eq!(&vb[16..24], &init_b(&5u64.to_le_bytes(), None));
     let hi = Val::Vec { ptr: ptr(Some(4), 0), cap: ISIZE_MAX_BYTES, len: 0 };
     assert_eq!(encode_val(LE, &vec_u8, &hi, true).unwrap_err().kind, FaultKind::Unsupported);
     vb[0..8].copy_from_slice(&init_b(&ISIZE_MAX_BYTES.to_le_bytes(), None));
@@ -157,7 +158,7 @@ fn vec_box_rec_adt_option_and_serde_parity() {
     // Option<Vec<u8>>, Option<Box<[u8]>>, Box<str>, Option<bool|()|u32>.
     let none = Val::OptionVal(None);
     let ov_none = rt(&opt(vec_u8), &none);
-    assert_eq!(&ov_none[0..8], &init_b(&VEC_NONE_NICHE_V2.to_le_bytes(), None));
+    assert_eq!(&ov_none[0..8], &init_b(&u64::MAX.to_le_bytes(), None));
     assert_eq!(&ov_none[8..24], &[AllocByte::Uninit; 16]);
     let opt_box = opt(bx(Ty::Slice { elem: Box::new(Ty::Int(U8)) }));
     let mut ob = rt(&opt_box, &none);

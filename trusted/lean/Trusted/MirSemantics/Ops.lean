@@ -26,6 +26,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [tp : TargetLayoutProfile]
+
 /-!
 # Scalar Arithmetic and Operator Semantics (`Trusted.MirSemantics.Ops`)
 

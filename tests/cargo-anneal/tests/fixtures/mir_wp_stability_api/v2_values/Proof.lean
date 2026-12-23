@@ -128,7 +128,8 @@ private theorem refValid_u32_inv {m : MemoryState} {p : PtrVal}
         .ok (some (.scalar sr)) ∧
       sr.width = .i32 ∧ sr.signed = false ∧
       truncateBits .i32 sr.bits = sr.bits := by
-  have hSup : (!isSupportedV2PointeeTy u32Ty && !isOwnedDataTyV2 u32Ty) = false := rfl
+  have hSup : (!isSupportedV2PointeeTy u32Ty &&
+      !(isIteratorReceiverV2 u32Ty || isOwnedDataTyV2 u32Ty)) = false := rfl
   have hLay : layoutOfTyV2 u32Ty = some ⟨4, 2⟩ := rfl
   unfold refValidInMem at h
   dsimp only at h

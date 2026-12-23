@@ -656,7 +656,8 @@ private theorem ownedBuf_int_ok {m : MemoryState} {isMut : Bool}
 
 private theorem ptrGuard_vecU8 :
     (!isSupportedV2PointeeTy (.vec (.int .i8 false)) &&
-      !isOwnedDataTyV2 (.vec (.int .i8 false))) = false := by decide
+      !(isIteratorReceiverV2 (.vec (.int .i8 false)) ||
+          isOwnedDataTyV2 (.vec (.int .i8 false)))) = false := by decide
 
 private theorem allocIdListContains_nil (x : AllocId) :
     allocIdListContains x [] = false := rfl

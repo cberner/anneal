@@ -153,6 +153,17 @@ impl VerifyOutcome {
 }
 
 pub(crate) fn run_request(dir: &Path, name: &str, request: &Value) -> VerifyOutcome {
+    run_request_with_args(dir, name, request, &[])
+}
+
+/// Like [`run_request`], but appends `extra_args` to the `cargo-anneal verify`
+/// command line.
+pub(crate) fn run_request_with_args(
+    dir: &Path,
+    name: &str,
+    request: &Value,
+    extra_args: &[&str],
+) -> VerifyOutcome {
     let tools = tools();
     let cache = shared_cache();
     let cli = tools.cli.as_deref().expect("resolved cargo-anneal binary");
@@ -182,6 +193,7 @@ pub(crate) fn run_request(dir: &Path, name: &str, request: &Value) -> VerifyOutc
     if let Some(pb) = &tools.prebuilt_dir {
         cmd.arg("--prebuilt-dir").arg(pb);
     }
+    cmd.args(extra_args);
     let output = cmd.output().unwrap_or_else(|e| panic!("failed to run {name}: {e}"));
     let receipt = VerifyReceipt::from_json_slice(&output.stdout).unwrap_or_else(|e| {
         panic!(

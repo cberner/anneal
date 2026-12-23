@@ -898,7 +898,8 @@ private theorem refsValidInMem_refU32 (cm : CallerMemory) (b0 : UInt8) :
   rw [hFind]
   dsimp only [aBoxU32]
   have hLay : layoutOfTyV2 u32T = some ⟨4, 2⟩ := rfl
-  have hGuard : (!isSupportedV2PointeeTy u32T && !isOwnedDataTyV2 u32T) = false := rfl
+  have hGuard : (!isSupportedV2PointeeTy u32T &&
+      !(isIteratorReceiverV2 u32T || isOwnedDataTyV2 u32T)) = false := rfl
   rw [ite_bool_false _ hGuard, hLay]
   dsimp only
   have hBnd : (!true ||

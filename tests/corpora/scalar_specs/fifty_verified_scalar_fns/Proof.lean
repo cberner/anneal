@@ -37,7 +37,7 @@ private theorem verified_id {idx : DefId} (b : Body)
     BodyVerified Captured.program idx b (fun _ => True) := by
   refine bodyVerified_of_safe hGet hAdm (fun args valid _ => ?_)
   cases b with
-  | mk ac locs bbs iu ident isExt abi vts tbm =>
+  | mk ac locs bbs iu tf ident isExt abi vts tbm =>
     dsimp only at hArgs hLocs hBbs
     subst hArgs; subst hLocs; subst hBbs
     unfold ValidEntryArgs at valid
@@ -50,7 +50,7 @@ private theorem verified_id {idx : DefId} (b : Body)
     let ⟨bits, hvEq, hT⟩ := hv
     subst hvEq
     let b' : Body :=
-      { argumentCount := 1, isUnsafe := iu,
+      { argumentCount := 1, isUnsafe := iu, targetFeature := tf,
         locals := [.int .isize false, .int .isize false],
         basicBlocks := idBlocks, identity := ident, isExternal := isExt, abi := abi, vtables := vts,
         tbMeta := tbm }
@@ -95,7 +95,7 @@ private theorem verified_move {idx : DefId} (b : Body)
     BodyVerified Captured.program idx b (fun _ => True) := by
   refine bodyVerified_of_safe hGet hAdm (fun args valid _ => ?_)
   cases b with
-  | mk ac locs bbs iu ident isExt abi vts tbm =>
+  | mk ac locs bbs iu tf ident isExt abi vts tbm =>
     dsimp only at hArgs hLocs hBbs
     subst hArgs; subst hLocs; subst hBbs
     unfold ValidEntryArgs at valid
@@ -109,7 +109,7 @@ private theorem verified_move {idx : DefId} (b : Body)
     subst hvEq
     let sv : Val := .scalar ⟨.isize, false, bits⟩
     let b' : Body :=
-      { argumentCount := 1, isUnsafe := iu,
+      { argumentCount := 1, isUnsafe := iu, targetFeature := tf,
         locals := [.int .isize false, .int .isize false, .int .isize false],
         basicBlocks := moveBlocks, identity := ident, isExternal := isExt, abi := abi, vtables := vts,
         tbMeta := tbm }

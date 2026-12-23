@@ -2894,7 +2894,7 @@ private theorem execMemReplace_u64_ok (m : MemoryState) (p : PtrVal)
   unfold refValidInMem at hValid
   dsimp only at hValid
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.int .i64 false) &&
-      !isOwnedDataTyV2 (.int .i64 false)) rfl] at hValid
+      !(isIteratorReceiverV2 (.int .i64 false) || isOwnedDataTyV2 (.int .i64 false))) rfl] at hValid
   cases hAid : p.allocId with
   | none =>
     rw [hAid] at hValid
@@ -3246,7 +3246,8 @@ private theorem option_ops_of_valid (m : MemoryState) (p : PtrVal)
   unfold refValidInMem at hValid
   dsimp only at hValid
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.option (.int .i64 false)) &&
-      !isOwnedDataTyV2 (.option (.int .i64 false))) rfl]
+      !(isIteratorReceiverV2 (.option (.int .i64 false)) ||
+          isOwnedDataTyV2 (.option (.int .i64 false)))) rfl]
     at hValid
   cases hAid : p.allocId with
   | none =>
@@ -3289,7 +3290,8 @@ private theorem option_ops_of_valid (m : MemoryState) (p : PtrVal)
                 dsimp only
                 rw [ite_bool_false
                   (b := !isSupportedV2PointeeTy (.option (.int .i64 false)) &&
-      !isOwnedDataTyV2 (.option (.int .i64 false))) rfl]
+      !(isIteratorReceiverV2 (.option (.int .i64 false)) ||
+          isOwnedDataTyV2 (.option (.int .i64 false)))) rfl]
                 rw [hAid]; dsimp only
                 rw [hFind, layoutOfTyV2_opt_u64]; dsimp only
                 rw [ite_bool_false hBad, ite_bool_false (by rfl)]

@@ -329,3 +329,44 @@ pub fn selected(f: extern "C-unwind" fn(u32) -> u32) -> unsafe extern "C-unwind"
 }
 """
 expected_baseline_diagnostic = "unsupported UnsafeFnPointer coercion"
+
+[[guards]]
+guard_id = "extract_x86_32_foreign_abi"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "check_foreign_abi refuses every ABI but Rust's on 32-bit x86, where a foreign ABI returns floats in x87 registers"
+anchor = "    if abi != ExternAbi::Rust && tcx.sess.target.arch == rustc_target::spec::Arch::X86 {"
+replacement = "    if false && abi != ExternAbi::Rust && tcx.sess.target.arch == rustc_target::spec::Arch::X86 {"
+target = "i686-unknown-linux-gnu"
+allow_foreign_exports = true
+negative_source = """
+pub extern "C" fn selected(x: f64) -> f64 { x }
+"""
+expected_baseline_diagnostic = "is unsupported on 32-bit x86"
+
+[[guards]]
+guard_id = "extract_x86_32_foreign_abi_fn"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "admitted_abi_kind applies check_foreign_abi to the ABI of a function"
+anchor = "    check_foreign_abi(tcx, signature.abi())?;"
+replacement = "    let _ = check_foreign_abi(tcx, signature.abi());"
+target = "i686-unknown-linux-gnu"
+allow_foreign_exports = true
+negative_source = """
+pub extern "C" fn selected(x: f64) -> f64 { x }
+"""
+expected_baseline_diagnostic = "is unsupported on 32-bit x86"
+
+[[guards]]
+guard_id = "extract_x86_32_foreign_abi_fn_ptr"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "admitted_fn_ptr_abi applies check_foreign_abi to the ABI of a function pointer"
+anchor = "    check_foreign_abi(tcx, abi)?;"
+replacement = "    let _ = check_foreign_abi(tcx, abi);"
+target = "i686-unknown-linux-gnu"
+negative_source = """
+pub fn selected(f: extern "C" fn(f64) -> f64, x: f64) -> f64 { f(x) }
+"""
+expected_baseline_diagnostic = "is unsupported on 32-bit x86"

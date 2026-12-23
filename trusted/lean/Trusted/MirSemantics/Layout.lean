@@ -101,6 +101,7 @@ chooses it. Capture requires the compiler session to have that data layout
   | .aarch64AppleDarwin => littleEndian
   | .aarch64PcWindowsMsvc => littleEndian
   | .aarch64BeUnknownLinuxGnu => bigEndian
+  | .aarch64UnknownNoneSoftfloat => littleEndian
 
 /-- Byte order of the MIR semantic profile versions 2 and 3
 (`Program.mirProfileVersion`).

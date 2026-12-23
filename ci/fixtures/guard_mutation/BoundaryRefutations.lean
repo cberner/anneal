@@ -1216,11 +1216,14 @@ theorem positive_boundary_v2_target_machine_other_x86_64 :
           (machineBodyV2 .baseline (some .neonDetect))) = true :=
   rfl
 
-/-- The targets whose CPU has neither the instructions of x86 nor NEON. -/
-def plainTargets : List CaptureTarget := [.riscv64gcUnknownLinuxGnu]
+/-- The targets that admit neither x86 nor NEON operations. -/
+def plainTargets : List CaptureTarget :=
+  [.riscv64gcUnknownLinuxGnu, .aarch64UnknownNoneSoftfloat]
 
-/-- Guards `boundary_v2_target_machine_riscv64_x86` and
-`boundary_v2_target_machine_riscv64_neon`: none of these targets passes the
+/-- Guards `boundary_v2_target_machine_riscv64_x86`,
+`boundary_v2_target_machine_riscv64_neon`,
+`boundary_v2_target_machine_softfloat_x86` and
+`boundary_v2_target_machine_softfloat_neon`: none of these targets passes the
 static admission that `BodyVerifiedV2` requires with an x86 entry feature, an
 x86 build feature, or a call of an x86 or NEON operation. -/
 theorem refute_boundary_v2_target_machine_plain :

@@ -8,7 +8,10 @@
 
 //! Capture for each admitted target, on an x86-64 host.
 
-use std::{path::Path, process::Output};
+use std::{
+    path::Path,
+    process::{Command, Output},
+};
 
 use anneal_testkit::{no_std_sysroot, skips_without_std};
 use serde_json::json;
@@ -18,6 +21,7 @@ use super::common::*;
 const X86_64: &str = "x86_64-unknown-linux-gnu";
 pub(crate) const AARCH64: &str = "aarch64-unknown-linux-gnu";
 const RISCV64: &str = "riscv64gc-unknown-linux-gnu";
+const SOFTFLOAT: &str = "aarch64-unknown-none-softfloat";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
 const OTHER_X86_64: &[(&str, &str, &str)] = &[
@@ -115,6 +119,13 @@ fn each_target_captures_its_own_cfg_and_names_itself_in_lean() {
         assert_ne!(x86_lean, arm_lean);
         if attrs.is_empty() {
             compile_captured_lean_if_trusted_sources_present(&arm.output.join("Captured.lean"));
+        } else {
+            let soft = captured_for(SOFTFLOAT, &source).lean_source();
+            assert!(soft.contains(&field("aarch64UnknownNoneSoftfloat")), "{soft}");
+            assert_eq!(
+                arm_lean.replace("aarch64UnknownLinuxGnu", "aarch64UnknownNoneSoftfloat"),
+                soft
+            );
         }
     }
 }
@@ -454,6 +465,61 @@ fn atomics_are_captured_only_for_x86_64() {
     let (fixture, output) = capture_for(X86_64, wide, &concurrent);
     assert_eq!(status(&output)["status"], "compiler_failed", "{output:?}");
     fixture.assert_no_capture_artifacts();
+}
+
+/// The session of the bare-metal target has the soft-float ABI, no operating
+/// system and no NEON, which the crate sees in its cfgs.
+#[test]
+fn softfloat_sessions_have_no_neon() {
+    let print = Command::new(sysroot().join("bin/rustc"))
+        .args(["--print", "cfg", "--target", SOFTFLOAT])
+        .output()
+        .unwrap();
+    let cfg = String::from_utf8(print.stdout).unwrap();
+    assert!(cfg.contains("target_abi=\"softfloat\"\n"), "{cfg}");
+    assert!(!cfg.contains("target_feature"), "{cfg}");
+
+    let facts = captured_for(
+        SOFTFLOAT,
+        r#"#![no_std]
+        pub fn neon() -> bool { cfg!(target_feature = "neon") }
+        pub fn softfloat() -> bool { cfg!(target_abi = "softfloat") }
+        pub fn bare() -> bool { cfg!(target_os = "none") }
+        "#,
+    );
+    let literals = captured_for(
+        SOFTFLOAT,
+        r#"#![no_std]
+        pub fn neon() -> bool { false }
+        pub fn softfloat() -> bool { true }
+        pub fn bare() -> bool { true }
+        "#,
+    );
+    assert_eq!(facts.lean_source(), literals.lean_source());
+
+    // A function that asks for NEON compiles, but only a stub of it is
+    // captured.
+    let source = r#"#![no_std]
+        #[target_feature(enable = "neon")]
+        pub fn vector(x: u64) -> u64 { x }
+        pub fn selected(x: u64) -> u64 {
+            if cfg!(target_feature = "neon") {
+                return unsafe { vector(x) };
+            }
+            x
+        }
+    "#;
+    let (fixture, output) = capture_for(SOFTFLOAT, source, &[]);
+    let expected = "NEON requires an aarch64 target that enables it";
+    assert_refused("vector", &fixture, &output, expected);
+    let (stubbed, output) = capture_for(SOFTFLOAT, source, &["--assume-stub", "vector"]);
+    assert!(output.status.success(), "{} {}", stdout(&output), stderr(&output));
+    let manifest = stubbed.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    for (name, external) in [("vector", true), ("selected", false)] {
+        let body = bodies.iter().find(|b| b["identity"].as_str().unwrap().ends_with(name));
+        assert_eq!(body.unwrap()["is_external"] == true, external, "{name}");
+    }
 }
 
 const NEON_IMPORT: &str = "#![allow(unused)]\nuse core::arch::aarch64::*;\n";

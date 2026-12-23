@@ -581,7 +581,36 @@ Its data layout is the string of `aarch64` with "E" as the first component, so
 every size and alignment is the same and only the order of the bytes in memory
 differs (`Trusted.MirSemantics.targetByteOrder`). It has the hard-float ABI and
 NEON too, so everything above about the ABI, the atomics and the features of
-`aarch64` applies to it. -/
+`aarch64` applies to it.
+
+**`aarch64-unknown-none-softfloat`.** This bare-metal target has the data layout
+of `aarch64-unknown-linux-gnu`, but neither an operating system nor `std`
+(`compiler/rustc_target/src/spec/targets/aarch64_unknown_none_softfloat.rs`,
+same commit):
+
+> "cfg_abi: CfgAbi::SoftFloat,"
+> "rustc_abi: Some(RustcAbi::Softfloat),"
+> "features: \"+v8a,+strict-align,-neon\".into(),"
+> "max_atomic_width: Some(128),"
+> "std: Some(false),"
+
+Its soft-float ABI excludes NEON
+(`compiler/rustc_target/src/target_features.rs:1220-1225`, same commit):
+
+> "The only way to ensure a consistent softfloat ABI
+> on aarch64 is to never enable `fp-armv8`, so we enforce that.
+> In Rust we tie `neon` and `fp-armv8` together, therefore `neon` is the
+> feature we have to mark as incompatible."
+> "FeatureConstraints { required: &[], incompatible: &[\"neon\"] }"
+
+No `cfg(target_feature)` is set by default, and capture admits no other feature.
+A program for this target therefore has no NEON operation
+(`Trusted.MirSemantics.targetMachineAdmittedV2`). A function with
+`#[target_feature(enable = "neon")]` still compiles, with the lint
+`aarch64_softfloat_neon`: "enabling the `neon` target feature on the current
+target is unsound due to ABI issues". Capture refuses to translate its body. It
+can only be an external stub (`Body.isExternal`), and no execution that calls
+one has a result. -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu
@@ -593,6 +622,7 @@ inductive CaptureTarget where
   | aarch64AppleDarwin
   | aarch64PcWindowsMsvc
   | aarch64BeUnknownLinuxGnu
+  | aarch64UnknownNoneSoftfloat
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

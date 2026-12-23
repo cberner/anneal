@@ -1930,6 +1930,7 @@ pub(super) fn check_session_target(
         spec.arch.desc(),
         spec.os.desc(),
         spec.env.desc(),
+        spec.cfg_abi.desc(),
         &spec.data_layout,
     )?;
     let entries = |cfg: &Cfg| -> Vec<(String, Option<String>)> {
@@ -1950,12 +1951,14 @@ pub(super) fn checked_target_spec(
     arch: &str,
     os: &str,
     env: &str,
+    abi: &str,
     data_layout: &str,
 ) -> Result<(), Failure> {
     for (field, got, required) in [
         ("arch", arch, target.arch()),
         ("os", os, target.os()),
         ("env", env, target.env()),
+        ("abi", abi, target.abi()),
         ("data_layout", data_layout, target.data_layout()),
     ] {
         if got != required {

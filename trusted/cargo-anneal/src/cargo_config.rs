@@ -368,14 +368,16 @@ fn scan_array<'a>(mut s: &'a str, expect_element: &mut bool) -> Result<ArrayScan
 }
 
 /// Check `Cargo.toml` manifest `text` for unsupported compilation-affecting
-/// sections and keys (profile overrides, `[patch.*]`, `[replace]`, `[lints]`,
-/// `[workspace.lints]`, `cargo-features`, `package.forced-target`, and
-/// `package.default-target`) using a fail-closed TOML parser.
+/// sections and keys (MIR-affecting profile settings, `[patch.*]`, `[replace]`,
+/// `[lints]`, `[workspace.lints]`, `cargo-features`, `package.forced-target`,
+/// and `package.default-target`) using a fail-closed TOML parser.
 pub fn check_cargo_manifest_text(text: &str) -> Result<(), String> {
     if text.starts_with('\u{feff}') {
         return Err("byte-order mark".to_owned());
     }
-    ManifestParser::new(text).parse_document()
+    let mut parser = ManifestParser::new(text);
+    parser.parse_document()?;
+    check_profile_settings(&parser.profile_settings)
 }
 
 fn forbidden_manifest_section(path: &[String]) -> Option<&'static str> {
@@ -399,42 +401,133 @@ fn forbidden_manifest_section(path: &[String]) -> Option<&'static str> {
     }
 }
 
-/// The shortcut captures a library or binary, never a test or benchmark.
-/// Cargo inherits *from* dev/release into test/bench, not vice versa.
-/// For build profiles, allow only debug artifact settings. In particular
-/// `debug-assertions` affects cfg and is distinct from `debug`. Check the
-/// complete decoded key at the leaf so inline and dotted overrides cannot
-/// hide a setting in a package or build override.
-fn check_profile_setting(path: &[String]) -> Result<(), String> {
-    if path.first().map(String::as_str) != Some("profile") {
-        return Ok(());
+/// One value that a manifest assigns under `[profile]`, in any TOML spelling.
+struct ProfileSetting {
+    /// The complete decoded key, such as `profile.release.package.*.debug`.
+    path: Vec<String>,
+    /// The value, if it is a single-line string.
+    string: Option<String>,
+}
+
+impl ProfileSetting {
+    /// Return the profile that this setting configures.
+    fn profile(&self) -> Option<&str> {
+        self.path.get(1).map(String::as_str)
     }
-    if let [_, profile, rest @ ..] = path {
-        if matches!(profile.as_str(), "test" | "bench") {
-            return Ok(());
-        }
-        let setting = match rest {
-            [key] => Some(key),
-            [section, key] if section == "build-override" => Some(key),
-            [section, _, key] if section == "package" => Some(key),
-            _ => None,
-        };
-        if matches!(setting.map(String::as_str), Some("debug" | "split-debuginfo" | "strip")) {
-            return Ok(());
-        }
+
+    /// Return whether this is `profile.<name>.inherits`.
+    fn is_inherits(&self) -> bool {
+        matches!(self.path.as_slice(), [_, _, key] if key == "inherits")
     }
-    Err(format!("table [profile]: unsupported setting {}", path.join(".").escape_debug()))
+}
+
+/// Check the profile settings of a manifest.
+///
+/// The shortcut applies no Cargo profile. Capture always passes its own
+/// `-Copt-level`, `-Cdebug-assertions`, `-Coverflow-checks`, and `-Cpanic`, so
+/// a setting is admitted only if no value of it changes the
+/// `Runtime(PostCleanup)` MIR of a build with that profile.
+///
+/// The shortcut captures a library or binary, never a test or benchmark, so
+/// the settings of `test` and `bench` matter only if another profile inherits
+/// them. Cargo merges the settings of the whole `inherits` chain
+/// (`rust-lang/cargo@fbb61be30e5f9ac3a6ad58e56a5c0f5db2d2b3ef`,
+/// `src/cargo/core/profiles.rs`, `Profiles::process_chain`):
+///
+/// ```text
+/// Some(parent) => self.process_chain(inherits_name, parent, set, profiles)?,
+/// ```
+fn check_profile_settings(settings: &[ProfileSetting]) -> Result<(), String> {
+    let mut built: BTreeSet<&str> = settings
+        .iter()
+        .filter_map(ProfileSetting::profile)
+        .filter(|name| !matches!(*name, "test" | "bench"))
+        .collect();
+    loop {
+        let inherited: Vec<&str> = settings
+            .iter()
+            .filter(|s| s.is_inherits() && s.profile().is_some_and(|name| built.contains(name)))
+            .filter_map(|s| s.string.as_deref())
+            .filter(|parent| !built.contains(parent))
+            .collect();
+        if inherited.is_empty() {
+            break;
+        }
+        built.extend(inherited);
+    }
+    settings
+        .iter()
+        .filter(|s| s.profile().is_none_or(|name| built.contains(name)))
+        .try_for_each(check_profile_setting)
+}
+
+/// Check one setting of a profile that can build the library or binary.
+///
+/// Matching the complete decoded key keeps inline, dotted, and quoted
+/// spellings from hiding a setting in a package or build override.
+fn check_profile_setting(setting: &ProfileSetting) -> Result<(), String> {
+    let key = match setting.path.as_slice() {
+        [_, _, key] => Some(key.as_str()),
+        [_, _, section, key] if section == "build-override" => Some(key.as_str()),
+        [_, _, section, _, key] if section == "package" => Some(key.as_str()),
+        _ => None,
+    };
+    let reason = match key {
+        // These settings select debug information.
+        Some("debug" | "split-debuginfo" | "strip") => return Ok(()),
+        // These settings select how `rustc` optimizes, partitions, and links
+        // the captured MIR. Before `Runtime(PostCleanup)`, `rustc` reads
+        // `-Copt-level` only for the default of `-Cdebug-assertions`
+        // (`rust-lang/rust@f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+        // `compiler/rustc_session/src/config.rs`):
+        //
+        //     cg.debug_assertions.unwrap_or(opt_level == OptLevel::No)
+        //
+        // Cargo passes `-Cdebug-assertions` wherever that default differs from
+        // the profile's own `debug-assertions`, which `opt-level` leaves alone
+        // (`build_base_args` in `src/cargo/core/compiler/mod.rs`).
+        Some("opt-level" | "lto" | "codegen-units") => return Ok(()),
+        // Inheriting copies settings that are checked where they are written.
+        // Any other spelling than a single-line string hides the parent.
+        Some("inherits") if setting.is_inherits() => {
+            if setting.string.is_some() {
+                return Ok(());
+            }
+            ", whose value is not a single-line string"
+        }
+        // These settings change the captured MIR, so name what selects them.
+        Some("panic") => {
+            ", which changes the verified MIR; \
+             `--panic unwind|abort` selects the panic strategy to verify"
+        }
+        Some("overflow-checks") => {
+            ", which changes the verified MIR; \
+             `--overflow-checks` verifies a build that checks overflow"
+        }
+        Some("debug-assertions") => {
+            ", which changes the verified MIR; \
+             verification always turns debug assertions off"
+        }
+        _ => "",
+    };
+    Err(format!(
+        "table [profile]: unsupported setting {}{reason}",
+        setting.path.join(".").escape_debug()
+    ))
 }
 
 struct ManifestParser<'a> {
     src: &'a str,
     pos: usize,
     line: usize,
+    /// Every value under `[profile]`, including arrays and their elements, in
+    /// document order.
+    profile_settings: Vec<ProfileSetting>,
 }
 
 impl<'a> ManifestParser<'a> {
     const fn new(src: &'a str) -> Self {
-        Self { src, pos: 0, line: 1 }
+        Self { src, pos: 0, line: 1, profile_settings: Vec::new() }
     }
 
     fn rest(&self) -> &'a str {
@@ -782,26 +875,27 @@ impl<'a> ManifestParser<'a> {
         if depth > MAX_MANIFEST_DEPTH {
             return Err(self.err("nesting depth exceeded"));
         }
-        if self.peek() != Some('{') {
-            check_profile_setting(key_path)?;
+        if self.peek() == Some('{') {
+            return self.parse_inline_table(key_path, depth + 1);
         }
+        let mut string = None;
         if self.starts_with("\"\"\"") {
-            self.parse_multiline_basic_string()
+            self.parse_multiline_basic_string()?;
         } else if self.peek() == Some('"') {
-            let _ = self.parse_basic_string()?;
-            Ok(())
+            string = Some(self.parse_basic_string()?);
         } else if self.starts_with("'''") {
-            self.parse_multiline_literal_string()
+            self.parse_multiline_literal_string()?;
         } else if self.peek() == Some('\'') {
-            let _ = self.parse_literal_string()?;
-            Ok(())
+            string = Some(self.parse_literal_string()?);
         } else if self.peek() == Some('[') {
-            self.parse_array(key_path, depth + 1)
-        } else if self.peek() == Some('{') {
-            self.parse_inline_table(key_path, depth + 1)
+            self.parse_array(key_path, depth + 1)?;
         } else {
-            self.parse_bare_scalar()
+            self.parse_bare_scalar()?;
         }
+        if key_path.first().map(String::as_str) == Some("profile") {
+            self.profile_settings.push(ProfileSetting { path: key_path.to_vec(), string });
+        }
+        Ok(())
     }
 
     fn parse_array(&mut self, key_path: &[String], depth: usize) -> Result<(), String> {
@@ -1241,29 +1335,79 @@ mod tests {
     }
 
     #[test]
-    fn manifest_profiles_distinguish_debug_info_from_mir_settings() {
+    fn manifest_profiles_distinguish_codegen_from_mir_settings() {
         for text in [
             "[profile.bench]\ndebug = true\n",
             "[profile.test]\noverflow-checks = false\n",
             "[profile.release]\ndebug = 1\nstrip = \"symbols\"\n",
             "profile.dev.package.'*'.split-debuginfo = 'off'\n",
             "profile = { dev = { debug = false } }\n",
+            "[profile.dev]\nopt-level = 3\n",
+            "[profile.release]\ndebug = true\nlto = false\ncodegen-units = 1\n\n\
+             [profile.perf]\ninherits = \"release\"\nlto = \"fat\"\ncodegen-units = 1\n\
+             opt-level = 3\ndebug = false\nstrip = \"symbols\"\n",
+            "[profile.release.package.dep]\nopt-level = 's'\n\
+             [profile.release.build-override]\ncodegen-units = 256\n",
+            "[profile.fast]\ninherits = 'perf'\n[profile.perf]\ninherits = 'dev'\n",
+            "[profile.perf]\ninherits = \"bench\"\n[profile.bench]\nlto = true\n",
+            "[profile.test]\ninherits = \"bench\"\n[profile.bench]\npanic = \"abort\"\n",
         ] {
             assert_eq!(check_cargo_manifest_text(text), Ok(()), "{text}");
         }
         for (text, setting) in [
-            ("[profile.dev]\ndebug-assertions = false\n", "profile.dev.debug-assertions"),
-            ("profile.release.opt-level = 2\n", "profile.release.opt-level"),
-            ("profile = { dev = { panic = 'abort' } }\n", "profile.dev.panic"),
+            (
+                "[profile.dev]\ndebug-assertions = false\n",
+                "profile.dev.debug-assertions, which changes the verified MIR; \
+                 verification always turns debug assertions off",
+            ),
+            (
+                "profile = { dev = { panic = 'abort' } }\n",
+                "profile.dev.panic, which changes the verified MIR; `--panic unwind|abort`",
+            ),
             (
                 "[profile.release.package.'*']\n\"overflow-\\u0063hecks\" = true\n",
-                "profile.release.package.*.overflow-checks",
+                "profile.release.package.*.overflow-checks, which changes the verified MIR; \
+                 `--overflow-checks`",
             ),
             ("profile.dev.build-override.foo = 1\n", "profile.dev.build-override.foo"),
+            ("profile.release.rustflags = ['--cfg=x']\n", "profile.release.rustflags"),
+            ("profile.release.opt_level = 2\n", "profile.release.opt_level"),
+            ("profile.release.package.dep.inherits = 'dev'\n", "package.dep.inherits"),
+            ("profile.release = 3\n", "profile.release"),
+            ("profile = 3\n", "unsupported setting profile"),
             (
                 "[profile.bench]\ndebug = true\n[profile.dev]\npanic = 'abort'\n",
                 "profile.dev.panic",
             ),
+        ] {
+            let err = check_cargo_manifest_text(text).expect_err(text);
+            assert!(err.contains(setting), "{text}: {err}");
+        }
+    }
+
+    // Cargo builds the library with the settings that a custom profile
+    // inherits, so `test` and `bench` settings stop being irrelevant to it.
+    #[test]
+    fn manifest_profiles_check_inherited_test_and_bench_settings() {
+        for (text, setting) in [
+            (
+                "[profile.perf]\ninherits = \"bench\"\n[profile.bench]\npanic = \"abort\"\n",
+                "profile.bench.panic",
+            ),
+            (
+                "[profile.test]\noverflow-checks = false\n[profile.ci]\ninherits = 'test'\n",
+                "profile.test.overflow-checks",
+            ),
+            (
+                "profile = { a = { inherits = 'b' }, b = { inherits = 'test' }, \
+                 test = { \"\\u0069nherits\" = 'bench' }, bench = { debug-assertions = true } }\n",
+                "profile.bench.debug-assertions",
+            ),
+            (
+                "[profile.perf]\ninherits = \"\"\"bench\"\"\"\n[profile.bench]\npanic = \"abort\"\n",
+                "profile.perf.inherits, whose value is not a single-line string",
+            ),
+            ("[profile.perf]\ninherits = []\n", "profile.perf.inherits, whose value"),
         ] {
             let err = check_cargo_manifest_text(text).expect_err(text);
             assert!(err.contains(setting), "{text}: {err}");

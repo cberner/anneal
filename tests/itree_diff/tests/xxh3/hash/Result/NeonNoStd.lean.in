@@ -1,0 +1,146 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Constant
+import Entry.Long
+import Entry.NextCall
+import Hash.Len0to240
+import Hash.Long64
+import Hash.Long128
+import Neon.Long64
+import Neon.Long128
+import NoStdBaseline
+import Public.Script
+import Spec.UpTo240
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The build for aarch64 without the standard library returns the reference
+hash.
+
+Such a build cannot ask the processor. It uses NEON if the target enables it at
+compile time, as `aarch64-unknown-linux-gnu` does. By `P_armNoStd`, its capture
+differs from the one with the standard library only in the two selecting
+functions. The contracts of all other functions therefore apply to it. -/
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable abbrev armNoStd : Build where
+  hash64 := body%[NoStdBaseline] hash64_with_seed
+  hash128 := body%[NoStdBaseline] hash128_with_seed
+
+theorem P_armNoStd : P armNoStd = NoStdBaseline.program := by rfl
+theorem armNoStd_selects : Selects armNoStd :=
+  ⟨by constructor <;> rfl, by constructor <;> rfl, id, id, rfl, rfl⟩
+
+theorem armNoStd64 {m p off n D} (s) (hf : Fresh m) (h : In m p off n D) :
+    Rtn (P armNoStd) (fn% hash64_with_seed) [slc p off n, u64 s] m
+        (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D s.toNat))) := by
+  mir_public short64 long64
+
+theorem armNoStd128 {m p off n D} (s) (hf : Fresh m) (h : In m p off n D) :
+    Rtn (P armNoStd) (fn% hash128_with_seed) [slc p off n, u64 s] m
+        (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D s.toNat))) := by
+  mir_public short128 long128
+
+theorem neon_no_std : ReferenceHashes NoStdBaseline.program (body%[NoStdBaseline] hash64_with_seed)
+    (body%[NoStdBaseline] hash128_with_seed) :=
+  ⟨fun _ hq => query64 armNoStd_selects hq (armNoStd64 _ (entry_fresh hq.1)),
+    fun _ hq => query128 armNoStd_selects hq (armNoStd128 _ (entry_fresh hq.1))⟩
+
+/-- Every function of the crate passes the static checks of the profile. -/
+theorem neon_no_std_admitted :
+    NoStdBaseline.program.bodies.all (BodyStaticAdmittedV2 NoStdBaseline.program) = true := by
+  decide +kernel
+
+set_option hygiene false in
+
+/-- Run a selecting function on at most 240 bytes to its first call. -/
+macro "mir_short_call" : tactic => `(tactic| (
+  obtain ⟨p, off, e, hi⟩ := hash_args hq.1 hq.2.1 hq.2.2.1
+  rw [e]
+  have hs := hi.toSlc
+  have hf := entry_fresh hq.1
+  generalize entryMemoryWithCaller q.callerMem = m at *
+  generalize (inputOf q).length = n at *
+  generalize Anneal.XXH3.littleEndian (inputOf q) = D at *
+  generalize seedOf q = s at *
+  have hD : Dflt dflt := ⟨rfl⟩
+  generalize dflt = dD at hD
+  have hf' : Fresh (withSecret m dD) := (secret_step dD hf).frame.below
+  have hs' := (hi.old dD hf).toSlc
+  have hb' := secret_buf m dD
+  cases p <;> (mir_enter; mir_to 2 13; mir_run; exact .now rfl)))
+
+set_option hygiene false in
+
+/-- Run a selecting function on more than 240 bytes to its first call. -/
+macro "mir_long_call" : tactic => `(tactic| (
+  obtain ⟨p, off, e, hi⟩ := hash_args hq.1 hq.2.1 hq.2.2.1
+  obtain ⟨_, rfl, h⟩ := hi.buf (Nat.zero_lt_of_lt hl)
+  rw [e]
+  have hs := h.toSlc
+  have hf := entry_fresh hq.1
+  unfold Long at hl
+  generalize entryMemoryWithCaller q.callerMem = m at *
+  generalize (inputOf q).length = n at *
+  generalize Anneal.XXH3.littleEndian (inputOf q) = D at *
+  generalize seedOf q = s at *
+  mir_enter; mir_run; exact .now rfl))
+
+/-- For at most 240 bytes, the public functions call the scalar function. -/
+theorem neon_no_std_short_dispatch (q : Query) (hl : (inputOf q).length ≤ 240) :
+    (ValidEntryArgsV2 (body%[NoStdBaseline] hash64_with_seed) q →
+      Dispatches (entryProgForBody NoStdBaseline.program (fn% hash64_with_seed)) q
+          (fn% hash64_0to240)) ∧
+    (ValidEntryArgsV2 (body%[NoStdBaseline] hash128_with_seed) q →
+      Dispatches (entryProgForBody NoStdBaseline.program (fn% hash128_with_seed)) q
+          (fn% hash128_0to240)) := by
+  have w := armNoStd_selects
+  constructor <;> intro hq
+  · refine dispatches (w := armNoStd) rfl w.enter64 (w.valid64 hq) ?_
+    mir_short_call
+  · refine dispatches (w := armNoStd) rfl w.enter128 (w.valid128 hq) ?_
+    mir_short_call
+
+/-- For more than 240 bytes, they call the NEON function. -/
+theorem neon_no_std_long_dispatch (q : Query) (hl : Long q) :
+    (ValidEntryArgsV2 (body%[NoStdBaseline] hash64_with_seed) q →
+      Dispatches (entryProgForBody NoStdBaseline.program (fn% hash64_with_seed)) q
+          (fn% hash64_large_neon)) ∧
+    (ValidEntryArgsV2 (body%[NoStdBaseline] hash128_with_seed) q →
+      Dispatches (entryProgForBody NoStdBaseline.program (fn% hash128_with_seed)) q
+          (fn% hash128_large_neon)) := by
+  have w := armNoStd_selects
+  constructor <;> intro hq
+  · refine dispatches (w := armNoStd) rfl w.enter64 (w.valid64 hq) ?_
+    mir_long_call
+  · refine dispatches (w := armNoStd) rfl w.enter128 (w.valid128 hq) ?_
+    mir_long_call
+
+/-- info: 'Xxh.neon_no_std' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms neon_no_std
+
+/-- info: 'Xxh.neon_no_std_admitted' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms neon_no_std_admitted
+
+/-- info: 'Xxh.neon_no_std_short_dispatch' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms neon_no_std_short_dispatch
+
+/-- info: 'Xxh.neon_no_std_long_dispatch' depends on axioms: [propext,
+Quot.sound] -/
+#guard_msgs in
+#print axioms neon_no_std_long_dispatch
+
+end Xxh

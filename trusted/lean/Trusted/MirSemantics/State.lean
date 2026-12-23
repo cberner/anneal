@@ -1091,10 +1091,24 @@ noncomputable def isFakePtrMetadataLocalV2 (body : Body)
             !terminatorMentionsLocalV2 lid bb.terminator)
     | _ => false
 
+/-- Loop over `locals` starting at index `idx`, returning `true` if every local
+that contains a raw pointer to a slice of owned data (`tyHasOwnedSlicePtrV2`)
+is a metadata-only `FakeForPtrMetadata` temporary
+(`isFakePtrMetadataLocalV2`). Such a pointer is never dereferenced or cast, so
+no body reads the model's encoding of a `Vec` or `Box` handle through it. -/
+noncomputable def ownedSlicePtrsFakeLoopV2 (body : Body) :
+    Nat → List MirTy → Bool
+  | _, [] => true
+  | idx, ty :: rest =>
+    (!tyHasOwnedSlicePtrV2 ty || isFakePtrMetadataLocalV2 body idx) &&
+      ownedSlicePtrsFakeLoopV2 body (idx + 1) rest
+
 /-- Check that every `.fakeAddressOf` rvalue in `body` assigns into an
 unprojected local satisfying `isFakePtrMetadataLocalV2 body dst.localId` (even
-in bodies without reference locals). -/
+in bodies without reference locals), and that raw pointers to slices of owned
+data occur only in such locals (`ownedSlicePtrsFakeLoopV2`). -/
 noncomputable def bodyFakeAddressOfValidV2 (body : Body) : Bool :=
+  ownedSlicePtrsFakeLoopV2 body 0 body.locals &&
   body.basicBlocks.all (fun bb =>
     bb.statements.all (fun stmt =>
       match stmt with
@@ -1419,7 +1433,8 @@ every use and return references rather than raw pointers. A body owning a
 `Vec` or `Box` therefore has no raw-pointer locals through which to read the
 model-internal handle bytes, and raw pointers to `Vec` or `Box` handles are
 not admitted local types (`isSupportedV2LocalTy`), so no body can derive an
-alias of a heap buffer from raw pointers.
+alias of a heap buffer from raw pointers. A `*const` slice of such handles is
+admitted only to read its length (`ownedSlicePtrsFakeLoopV2`).
 
 This does not cover the aliasing permission of raw-pointer arguments: a
 raw-pointer-only body that writes through a `*mut` argument the caller derived

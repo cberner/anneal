@@ -2210,8 +2210,9 @@ noncomputable def rawPtrsConfinedToUnsafeCellV2 (body : Body) : Bool :=
 permits `unsafe fn` callees (discharged jointly in closed-world traces),
 replaces `!bodyMixesRefsAndRawPtrsV2` with `rawPtrsConfinedToUnsafeCellV2`,
 rejects references to places that hold references (`tyNeedsRefHolderV2`),
-whose pointees the access lists do not follow (`refValAccesses`), and admits
-`.osSync` terminators only when well typed (`osSyncTerminatorsWellTypedV2`). -/
+whose pointees the access lists do not follow (`refValAccesses`), refuses the
+bounds-check temporaries of `tyHasOwnedSlicePtrV2`, and admits `.osSync`
+terminators only when well typed (`osSyncTerminatorsWellTypedV2`). -/
 noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
   !callee.basicBlocks.isEmpty &&
     Nat.blt callee.argumentCount callee.locals.length &&
@@ -2221,6 +2222,7 @@ noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
     assertConditionTypesValid callee &&
     callee.locals.all isSupportedV2LocalTy &&
     !tyListNeedsRefHolderV2 callee.locals &&
+    !callee.locals.any tyHasOwnedSlicePtrV2 &&
     rawPtrsConfinedToUnsafeCellV2 callee &&
     osSyncTerminatorsWellTypedV2 callee &&
     !bodyHasTwoLevelRefSignatureV2 callee &&

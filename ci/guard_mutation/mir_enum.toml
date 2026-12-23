@@ -375,11 +375,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "isSupportedV2LocalTy rejects reference slices of overflow pairs"
 anchor = """
-    | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
-    | .rawPtr _ (.slice elem) => isSupportedV2PointeeTy elem"""
+    | .box pt => isOwnedDataTyV2 pt
+    | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem"""
 replacement = """
-    | .ref _ (.slice elem) => true
-    | .rawPtr _ (.slice elem) => isSupportedV2PointeeTy elem"""
+    | .box pt => isOwnedDataTyV2 pt
+    | .ref _ (.slice elem) => true"""
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_overflow_pair_slice_elem"
 
@@ -388,10 +388,43 @@ guard_id = "enum_v2_overflow_pair_raw_slice_elem"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "isSupportedV2LocalTy rejects raw-pointer slices of overflow pairs"
-anchor = "    | .rawPtr _ (.slice elem) => isSupportedV2PointeeTy elem"
-replacement = "    | .rawPtr _ (.slice elem) => true"
+anchor = '''
+    | .rawPtr m (.slice elem) =>
+      isSupportedV2PointeeTy elem ||
+        (Mutability.beq m .shared && isOwnedDataTyV2 elem)'''
+replacement = "    | .rawPtr _ (.slice _) => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_overflow_pair_slice_elem"
+
+[[guards]]
+guard_id = "enum_v2_owned_slice_ptr_shared"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSupportedV2LocalTy admits no *mut pointer to a slice of owned data"
+anchor = "        (Mutability.beq m .shared && isOwnedDataTyV2 elem)"
+replacement = "        isOwnedDataTyV2 elem"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_owned_slice_ptr_shared"
+
+[[guards]]
+guard_id = "enum_v2_owned_slice_ptr_found"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyHasOwnedSlicePtrV2 finds raw pointers to slices of owned data"
+anchor = "    | .rawPtr _ (.slice elem) => !isSupportedV2PointeeTy elem"
+replacement = "    | .rawPtr _ (.slice _) => false"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_owned_slice_ptr_found"
+
+[[guards]]
+guard_id = "enum_v2_owned_slice_ptr_nested"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyHasOwnedSlicePtrV2 looks inside tuples"
+anchor = "    | .tuple fs => tyListHasOwnedSlicePtrV2 fs"
+replacement = "    | .tuple _ => false"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_owned_slice_ptr_nested"
 
 [[guards]]
 guard_id = "enum_v2_owned_struct_fields"

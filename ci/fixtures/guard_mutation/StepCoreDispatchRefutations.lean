@@ -229,6 +229,16 @@ theorem refute_step_v2_get_unchecked_index_elem_stride :
       .ok (.ptr ⟨some 1, 2, .isize⟩) :=
   rfl
 
+/-- Guard `step_v2_get_unchecked_index_out_elem`: `get_unchecked(0)` on `&[u8]`
+returns no `&i8`. -/
+theorem refute_step_v2_get_unchecked_index_out_elem :
+    execCoreCallOp sharedInit2Mem .sliceGetUncheckedIndex
+      [(.ref .shared (.slice (.int .i8 false)),
+        .slicePtr ⟨some 1, 0, .isize⟩ 2),
+       (.int .isize false, .scalar ⟨.isize, false, 0⟩)]
+      (.ref .shared (.int .i8 true)) = .error .unsupported :=
+  rfl
+
 /-- Guard `step_v2_usize_unchecked_sub_underflow`: `usize::unchecked_sub(0, 1)`
 faults with `.undefined` instead of silently saturating `0 - 1 = 0`. -/
 theorem refute_step_v2_usize_unchecked_sub_underflow :

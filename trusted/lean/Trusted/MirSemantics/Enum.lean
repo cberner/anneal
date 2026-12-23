@@ -1336,7 +1336,8 @@ mutual
   (`isOwnedDataTyV2`) containing them, are admitted but raw pointers to them
   are not: Rust leaves the layout of `Vec` unspecified, so the model's byte
   encoding of a handle (`encodeValV2`) must not be observable by
-  reinterpreting its bytes.
+  reinterpreting its bytes. The one exception is a `*const [T]` that serves
+  only to read the length of a slice (`bodyFakeAddressOfValidV2`).
 
   Overflow-pair pointees and array elements (`&(T, bool)`, `*const (T, bool)`,
   `[(T, bool); N]`, and `Vec`, `Box`, and slice elements) are rejected too.
@@ -1366,7 +1367,12 @@ mutual
     | .box (.slice elem) => isOwnedDataTyV2 elem
     | .box pt => isOwnedDataTyV2 pt
     | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
-    | .rawPtr _ (.slice elem) => isSupportedV2PointeeTy elem
+    -- `rustc` reads the length of a slice for a bounds check through a
+    -- `*const [T]` temporary. If no raw pointer may point to `T` itself,
+    -- `bodyFakeAddressOfValidV2` admits such a local for nothing else.
+    | .rawPtr m (.slice elem) =>
+      isSupportedV2PointeeTy elem ||
+        (Mutability.beq m .shared && isOwnedDataTyV2 elem)
     | .ref _ .str => true
     | .ref _ (.dynTrait _) => true
     | .rawPtr _ (.dynTrait _) => true
@@ -1414,6 +1420,22 @@ mutual
   noncomputable def isSupportedV2LocalTyList : List MirTy → Bool
     | [] => true
     | t :: ts => isSupportedV2LocalTy t && isSupportedV2LocalTyList ts
+end
+
+mutual
+  /-- Return `true` when `ty` contains a raw pointer to a slice of elements
+  that no raw pointer may point to (`isSupportedV2PointeeTy`), such as
+  `*const [Vec<u8>]`. `isSupportedV2LocalTy` admits it only for the bounds-check
+  temporaries that `bodyFakeAddressOfValidV2` confines. -/
+  noncomputable def tyHasOwnedSlicePtrV2 : MirTy → Bool
+    | .rawPtr _ (.slice elem) => !isSupportedV2PointeeTy elem
+    | .tuple fs => tyListHasOwnedSlicePtrV2 fs
+    | .option inner | .unsafeCell inner => tyHasOwnedSlicePtrV2 inner
+    | _ => false
+
+  noncomputable def tyListHasOwnedSlicePtrV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasOwnedSlicePtrV2 t || tyListHasOwnedSlicePtrV2 ts
 end
 
 mutual

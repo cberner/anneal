@@ -69,6 +69,8 @@ mod panic_args;
 mod primitives_and_arith;
 #[path = "ops/ref_holders.rs"]
 mod ref_holders;
+#[path = "ops/slice_ops.rs"]
+mod slice_ops;
 #[path = "ops/slices_and_arrays.rs"]
 mod slices_and_arrays;
 #[path = "ops/statics.rs"]

@@ -26,6 +26,7 @@ public import Trusted.MirSemantics.SliceSort
 public import Trusted.MirSemantics.Iterators
 public import Trusted.MirSemantics.StructuralContracts
 public import Trusted.MirSemantics.VecContracts
+public import Trusted.MirSemantics.SliceContracts
 
 @[expose] public section
 
@@ -1031,8 +1032,9 @@ signature, and any mismatch is `.unsupported`.
   validated at its own mutability `inMut`. Capture produces these only for
   `get_unchecked(&self)` on `[Int]`, as `&[Int] -> &[Int]`, so the
   `&[Int] -> &mut [Int]` arm (`.undefined`) is unreachable.
-- `.sliceGetUncheckedIndex`: `<[T]>::get_unchecked(idx: usize) -> &T` for
-  sized ref-free elements (`library/core/src/slice/index.rs:237-255`,
+- `.sliceGetUncheckedIndex`: `<[T]>::get_unchecked(idx: usize) -> &T` and
+  `<[T]>::get_unchecked_mut(idx: usize) -> &mut T` for sized ref-free elements
+  and owned data (`library/core/src/slice/index.rs:237-268`,
   `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), UB when
   `idx >= len`.
 - `.ptrAdd`: see `ptrAddInMem`.
@@ -1346,7 +1348,8 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
        (.int .isize false, .scalar idxSv)] =>
     match dstTy with
     | .ref outMut outElem =>
-      if !isSizedNoRefV2Ty elem || !MirTy.beq elem outElem then
+      if !(isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem) ||
+          !MirTy.beq elem outElem then
         .error .unsupported
       else if Mutability.beq inMut .shared && Mutability.beq outMut .mut then
         .error .undefined
@@ -2131,6 +2134,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
     execCoreContractOpOutcome m op args dstTy
   | .sliceSortByKey path => execSliceSortByKey m path args dstTy
   | .iterator it => execIteratorOp m it args dstTy
+  | .slice op => execSliceOpOutcome m op args dstTy
   | .vec op => execVecOpOutcome m op args dstTy
   | .structural op => execStructuralOpOutcome m op args dstTy
   | .neonLd1 ty =>
@@ -2240,9 +2244,9 @@ Heap-allocating contracts go through `execAllocCoreCallOutcome` and every other
 op through `execCoreCallWithMemOutcome`, which hands each family of operations
 to its own executor. Safe unconditional panics (`Vec` indexing, insertion, and
 removal out of bounds, `Vec` capacity overflow, out-of-bounds slice and array
-ranges, `split_at` past length, `Option::unwrap` on `None`, and
-`Result::unwrap` on `Err`) return `.panicked` for `evalTerminatorV2` to
-dispatch via `evalSingleFrameUnwindPanicV2`. -/
+ranges, slice swaps out of bounds, `split_at` past length, `Option::unwrap` on
+`None`, and `Result::unwrap` on `Err`) return `.panicked` for
+`evalTerminatorV2` to dispatch via `evalSingleFrameUnwindPanicV2`. -/
 noncomputable def execCoreCallOpWithMemOutcome (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     CoreCallOutcome :=

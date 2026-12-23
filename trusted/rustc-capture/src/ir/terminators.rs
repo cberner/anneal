@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use super::{
     body::Body,
-    library_ops::{self, StructuralOp, VecOp},
+    library_ops::{self, SliceOp, StructuralOp, VecOp},
     rvalues::{BinOp, Operand, Place},
     serialize::serialize_switch_targets_decimal,
     types::{IntTy, IntWidth, Mutability, Ty, is_unicode_scalar},
@@ -223,6 +223,9 @@ pub enum CoreCallOp {
     SliceSplitAt {
         mutability: Mutability,
         elem: Ty,
+    },
+    Slice {
+        op: SliceOp,
     },
     NumIsMultipleOf(IntTy),
     NumNextMultipleOf(IntTy),
@@ -1491,6 +1494,7 @@ impl Terminator {
                     | CoreCallOp::AtomicFence
                     | CoreCallOp::AtomicCompilerFence
                     | CoreCallOp::SpinLoop => 1,
+                    CoreCallOp::Slice { op } => library_ops::ast_nodes(&op.types()),
                     CoreCallOp::Vec { op } => library_ops::ast_nodes(&op.types()),
                     CoreCallOp::Structural { op } => library_ops::ast_nodes(&op.types()),
                 };

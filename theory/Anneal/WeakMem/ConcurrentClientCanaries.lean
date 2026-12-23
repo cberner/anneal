@@ -59,6 +59,8 @@ a model of it.
      shared `&Atomic` and `&UnsafeCell` references to one allocation.
    - `racyClient_refuted`: two threads writing one `UnsafeCell<u8>` without
      synchronization reach `FaultKind.undefined`, which refutes the claim.
+   - `boundsCheckCallee_admission`: a callee may have the raw pointer of a
+     bounds check only for a slice of plain data.
 2. **Mutants of synchronization primitives** (models of
    `tests/corpora/weakmem/*_mutant.rs`). Each mutant is statically admitted
    and has a valid entry, and a replayed trace reaches `FaultKind.undefined`
@@ -660,6 +662,24 @@ though the program, gap ledger, and license are those of `retClient`. -/
 theorem retClientVacuous_rejected :
     ¬ ConcurrentClientClaim retClientVacuous :=
   concurrentClientClaim_rejects_vacuous_pre _ (fun _ _ _ _ h => h)
+
+/-- A callee with the locals of a bounds check on a `&mut [elem]`, for which
+`rustc` reads the length through a `*const [elem]`. -/
+@[expose] noncomputable def boundsCheckCallee (elem : MirTy) : Body := {
+  argumentCount := 1
+  locals := [.unit, .ref .mut (.slice elem), .rawPtr .shared (.slice elem)]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  identity := "canary::bounds_check"
+}
+
+/-- Concurrent code may index a slice of `u8`, but not a slice of `Vec<u8>`:
+nothing there confines the raw pointer to the length, as
+`bodyFakeAddressOfValidV2` does elsewhere. -/
+theorem boundsCheckCallee_admission :
+    bodyCallConcurrentAdmittedV2 (boundsCheckCallee (.int .i8 false)) = true ∧
+      bodyCallConcurrentAdmittedV2
+        (boundsCheckCallee (.vec (.int .i8 false))) = false :=
+  ⟨rfl, rfl⟩
 
 /-! ## 4. Shared Fixtures for Memory-Sharing Clients -/
 

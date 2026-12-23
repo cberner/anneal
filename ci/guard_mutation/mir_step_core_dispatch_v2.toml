@@ -213,6 +213,20 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_get_unchecked_index_out_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .sliceGetUncheckedIndex returns a reference to the element type"
+anchor = '''
+      if !(isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem) ||
+          !MirTy.beq elem outElem then'''
+replacement = "      if !(isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem) then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_get_unchecked_index_out_elem"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_array_eq_dangling_ref"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

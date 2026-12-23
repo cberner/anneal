@@ -34,7 +34,7 @@ mod vtable;
 pub use self::{
     adt::{AdtEnumLayout, AdtEnumTy, AdtTagEncoding, StructLayout, StructTy, UnionTy},
     call_via::CallVia,
-    library_ops::{StructuralOp, VecOp},
+    library_ops::{SliceOp, StructuralOp, VecOp},
     vtable::{VtableDesc, VtableMethod},
 };
 
@@ -1327,6 +1327,9 @@ pub enum CoreCallOp {
     SliceSplitAt {
         mutability: Mutability,
         elem: Ty,
+    },
+    Slice {
+        op: SliceOp,
     },
     /// `{integer}::is_multiple_of`; captured, but not yet evaluated.
     NumIsMultipleOf(IntTy),

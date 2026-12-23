@@ -2240,6 +2240,14 @@ reason = "existing_tier2_unmigrated"
 note = "Legacy slice split contract pending full registry migration."
 
 [[excluded]]
+lean_ctor = "slice"
+rust_variant = "Slice"
+reason = "operation_family"
+note = "Operations on the elements of a slice."
+family = "SliceOp"
+ops = ["swap", "reverse", "binarySearch"]
+
+[[excluded]]
 lean_ctor = "numIsMultipleOf"
 rust_variant = "NumIsMultipleOf"
 reason = "tier1_candidate"

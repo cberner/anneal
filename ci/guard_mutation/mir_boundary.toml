@@ -371,6 +371,19 @@ theorem_name = "refute_stub_boundary_v2_rejects_extra_locals"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "stub_boundary_v2_rejects_owned_slice_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "StubBodyStaticAdmittedV2 rejects raw pointers to slices of owned data"
+anchor = '''
+    !body.locals.any tyHasOwnedSlicePtrV2 &&
+    body.locals.all isSupportedV2LocalTy &&'''
+replacement = "    body.locals.all isSupportedV2LocalTy &&"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_stub_boundary_v2_rejects_owned_slice_ptr"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_body_verified_binds_body"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
@@ -574,19 +587,32 @@ target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "StubBodyStaticAdmittedTb rejects mixing Vec/Box heap handles with raw pointers"
 anchor = """
-    Nat.beq body.locals.length (body.argumentCount + 1) &&
+    !body.locals.any tyHasOwnedSlicePtrV2 &&
     body.locals.all isSupportedTbLocalTy &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body"""
 replacement = """
-    Nat.beq body.locals.length (body.argumentCount + 1) &&
+    !body.locals.any tyHasOwnedSlicePtrV2 &&
     body.locals.all isSupportedTbLocalTy &&
     true &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_stub_boundary_tb_rejects_heap_handle_raw_ptr_mix"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "stub_boundary_tb_rejects_owned_slice_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "StubBodyStaticAdmittedTb rejects raw pointers to slices of owned data"
+anchor = """
+    !body.locals.any tyHasOwnedSlicePtrV2 &&
+    body.locals.all isSupportedTbLocalTy &&"""
+replacement = "    body.locals.all isSupportedTbLocalTy &&"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_stub_boundary_tb_rejects_owned_slice_ptr"
 needs_wf_helper = false
 
 [[guards]]
@@ -683,6 +709,17 @@ anchor = "  | .structural op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)"
 replacement = "  | .structural _ => true"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_structural_op_dyn_trait_ids"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_slice_op_dyn_trait_ids"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "coreCallOpDynTraitIdsAdmittedV2 checks the types that a CoreCallOp.slice names"
+anchor = "  | .slice op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)"
+replacement = "  | .slice _ => true"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_slice_op_dyn_trait_ids"
 needs_wf_helper = false
 
 [[guards]]

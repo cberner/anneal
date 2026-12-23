@@ -2438,7 +2438,7 @@
     {
       "id": "item_statics_and_static_mut",
       "mir_family": "UnsafeOp",
-      "variant": "static / static mut / #[thread_local] / GlobalAlloc::Static",
+      "variant": "static mut / #[thread_local] / interior-mutable, pointer-bearing, foreign, or symbol-attributed static / GlobalAlloc::Static",
       "primary_category": "unsafe_ops",
       "secondary_categories": [],
       "status": "FAIL_CLOSED_REFUSED",
@@ -2447,7 +2447,7 @@
       "unsafe_class": "static_mut_thread_local",
       "oracle_coverage": "RUSTC_AND_MIRI",
       "correspondence_tier": "NOT_APPLICABLE",
-      "rustc_capture_ref": "trusted/rustc-capture/src/ctfe.rs#finalize_and_check; trusted/rustc-capture/src/extract/rvalues.rs#eval_mir_const; docs/alpha.md",
+      "rustc_capture_ref": "trusted/rustc-capture/src/capture/scope/statics.rs#admit_static_item; trusted/rustc-capture/src/mir_shared.rs#read_rodata_static; trusted/rustc-capture/src/ctfe.rs#finalize_and_check; trusted/rustc-capture/src/extract/rvalues.rs#eval_mir_const; docs/alpha.md",
       "lean_semantics_ref": "none",
       "atomic_subcodes": [],
       "source_variants": []

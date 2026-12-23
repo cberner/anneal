@@ -15,12 +15,12 @@ namespace StripeProof.Scalar
 noncomputable section
 
 /-
-Follow the captured accumulate_stripe_generic (body 29) through the loop
+Follow the captured accumulate_stripe_generic (body 31) through the loop
 entry and both get_u64 calls. The two feature flags u and v stay arbitrary
 because the scalar path uses no feature tests.
 -/
 
-abbrev p := prog 29
+abbrev p := prog 31
 
 section Values
 
@@ -244,7 +244,7 @@ abbrev live (a x k : Stripe) (i : Nat) : MemoryState :=
   { nextAllocId := 5, allocations := [buffer 1 a, buffer 2 x, buffer 3 k, range i] }
 
 -- Body 4 is get_u64. Preserve the suspended caller, return destination
--- and target through the two calls in each iteration of body 29.
+-- and target through the two calls in each iteration of body 31.
 abbrev loader (dst target : Nat) (caller : FrameState) (cm : CallerMemory)
     (m : MemoryState) (b j : Nat) (locals : List LocalSlot) :=
   stackStateV2 [callFrameV2 4 b j locals (some ⟨dst, []⟩) (some target), caller] cm m
@@ -377,7 +377,7 @@ section Entry
 
 -- Preserve the caller snapshot cm as the live memory m changes.
 abbrev st (cm : CallerMemory) (m : MemoryState) (b j : Nat) (l : List LocalSlot) :=
-  stateV2 (frameV2 29 b j l) cm m
+  stateV2 (frameV2 31 b j l) cm m
 
 abbrev tail : List LocalSlot :=
   [d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, un,
@@ -401,16 +401,16 @@ abbrev head (cm : CallerMemory) (a x k : Stripe) (i : Nat) :=
 variable (u v : Bool) (a x k : Stripe) (cm : CallerMemory)
 
 theorem localsStart :
-    initLocalsLoop Captured.body_29 [arg 1, arg 2, arg 3] 0 Captured.body_29.locals = start := by
+    initLocalsLoop Captured.body_31 [arg 1, arg 2, arg 3] 0 Captured.body_31.locals = start := by
   rfl
 
 theorem init :
     initStateV2 (p u v) (query a x k) =
       .ok (st (mem a x k) (startMem a x k) 0 0 start) := by
-  let ⟨hc, ha, hr, hd, _⟩ := valid_query a x k (body := Captured.body_29) rfl
+  let ⟨hc, ha, hr, hd, _⟩ := valid_query a x k (body := Captured.body_31) rfl
   rw [← localsStart]
-  exact initStateV2_ok_of (p := prog 29 u v) (q := query a x k)
-    (body := Captured.body_29) rfl rfl hc rfl rfl rfl rfl rfl rfl rfl rfl ha hr hd
+  exact initStateV2_ok_of (p := prog 31 u v) (q := query a x k)
+    (body := Captured.body_31) rfl rfl hc rfl rfl rfl rfl rfl rfl rfl rfl ha hr hd
 
 -- Specialize the private unsize proof in UnalignedTransfer to shared
 -- references. Only the source of the initial borrow may be mutable.
@@ -440,21 +440,21 @@ theorem borrow (b j src tmp out : Nat) (bb : BasicBlock) (srcMut : Mutability)
     (w : IntWidth) (n id : Nat) (l1 l2 : List LocalSlot) {l : List LocalSlot}
     (hArr : refValidInMem m .shared (.array (.int w false) n) (arg id) = .ok ())
     (hSlice : refValidInMem m .shared (.slice (.int w false)) (view id 0 n) = .ok ())
-    (hbb : Trusted.MirSemantics.getElem? Captured.body_29.basicBlocks b = some bb)
+    (hbb : Trusted.MirSemantics.getElem? Captured.body_31.basicBlocks b = some bb)
     (hRef : Trusted.MirSemantics.getElem? bb.statements j =
       some (.assign ⟨tmp, []⟩ (.ref .shared ⟨src, [.deref]⟩)))
     (hCast : Trusted.MirSemantics.getElem? bb.statements (j + 1) =
       some (.assign ⟨out, []⟩ (.cast .unsize (mv tmp) (.ref .shared (.slice (.int w false))))))
-    (hSrc : Trusted.MirSemantics.getElem? Captured.body_29.locals src =
+    (hSrc : Trusted.MirSemantics.getElem? Captured.body_31.locals src =
       some (.ref srcMut (.array (.int w false) n)))
     (hSlot : Trusted.MirSemantics.getElem? l src = some (iv (arg id)))
-    (hTmp : placeStaticTyV2 Captured.body_29.locals ⟨tmp, []⟩ =
+    (hTmp : placeStaticTyV2 Captured.body_31.locals ⟨tmp, []⟩ =
       some (.ref .shared (.array (.int w false) n)))
-    (hOut : placeStaticTyV2 Captured.body_29.locals ⟨out, []⟩ =
+    (hOut : placeStaticTyV2 Captured.body_31.locals ⟨out, []⟩ =
       some (.ref .shared (.slice (.int w false))))
     (hW : writePlaceDestV2 l m (.local tmp) (.ref .shared (.array (.int w false) n))
       (arg id) = .ok (l1, m))
-    (hOp : evalOperandToSlotV2 Captured.body_29.locals l1 m (mv tmp) =
+    (hOp : evalOperandToSlotV2 Captured.body_31.locals l1 m (mv tmp) =
       .ok (.ref .shared (.array (.int w false) n), some (arg id), l, m))
     (hW' : writePlaceDestV2 l m (.local out) (.ref .shared (.slice (.int w false)))
       (view id 0 n) = .ok (l2, m))
@@ -463,9 +463,9 @@ theorem borrow (b j src tmp out : Nat) (bb : BasicBlock) (srcMut : Mutability)
   have hMut : (Mutability.beq srcMut .shared && Mutability.beq .shared .mut) = false := by
     cases srcMut <;> rfl
   refine .step (s' := st cm m b (j + 1) l1) ?_ (.step ?_ (.refl _))
-  · exact evalStepV2_assign_local (body := Captured.body_29) rfl hbb hRef hTmp
+  · exact evalStepV2_assign_local (body := Captured.body_31) rfl hbb hRef hTmp
       (evalRvalueV2_ref_deref_ok hSrc hSlot hMut hArr) hW
-  · exact evalStepV2_assign_local (body := Captured.body_29) rfl hbb hCast hOut
+  · exact evalStepV2_assign_local (body := Captured.body_31) rfl hbb hCast hOut
       (unsize (p := ptr id) hLen hArr hSlice hOp) hW'
 
 theorem reach (u v : Bool) (cm : CallerMemory) :
@@ -475,7 +475,7 @@ theorem reach (u v : Bool) (cm : CallerMemory) :
   let R := iv (.range 0 8)
   refine runsToV2_trans (s2 := S 0 5 (L un un)) (advance_runs (n := 5) rfl) ?_
   refine runsToV2_trans (s2 := S 0 7 (L (iv (view 1 0 8)) un)) ?_ ?_
-  · exact borrow 0 5 1 8 7 Captured.body_29.basicBlocks[0] .mut .i64 8 1
+  · exact borrow 0 5 1 8 7 Captured.body_31.basicBlocks[0] .mut .i64 8 1
       (L un (iv (arg 1))) _ (refValid_shared_of_mut (ref_acc (s := a) rfl))
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   refine runsToV2_trans (s2 := S 2 0 (top R un d d d d d d d d)) (advance_runs (n := 6) rfl) ?_
@@ -505,11 +505,11 @@ abbrev kSlots (i : Nat) (x : W) (s24 s25 s26 s27 : LocalSlot) :=
   base i ++ [slot x, d, d, d, un, slot x, s24, s25, s26, s27] ++ after27
 
 abbrev loadX (cm : CallerMemory) (m : MemoryState) (i b j : Nat) (l : List LocalSlot) :=
-  loader 18 8 (frameV2 29 6 10 (xSlots i un un d un)) cm m b j l
+  loader 18 8 (frameV2 31 6 10 (xSlots i un un d un)) cm m b j l
 
 abbrev loadK (cm : CallerMemory) (m : MemoryState) (i : Nat) (x : W) (b j : Nat)
     (l : List LocalSlot) :=
-  loader 24 9 (frameV2 29 8 13 (kSlots i x un un d un)) cm m b j l
+  loader 24 9 (frameV2 31 8 13 (kSlots i x un un d un)) cm m b j l
 
 variable (u v : Bool) (a x k : Stripe) (cm : CallerMemory)
 
@@ -517,11 +517,11 @@ theorem returnX (m : MemoryState) (i : Nat) (z : W) :
     evalStepV2 (p u v) (loadX cm m i 6 2 (loadResult 2 i z)) =
       .step (st cm m 8 0 (xSlots i (slot z) un d un)) := by
   exact evalStepV2_return_call_ok
-    (body := Captured.body_4) (callerBody := Captured.body_29)
+    (body := Captured.body_4) (callerBody := Captured.body_31)
     (bb := Captured.body_4.basicBlocks[6])
-    (callerBb := Captured.body_29.basicBlocks[6])
+    (callerBb := Captured.body_31.basicBlocks[6])
     (f := callFrameV2 4 6 2 (loadResult 2 i z) (some ⟨18, []⟩) (some 8))
-    (caller := frameV2 29 6 10 (xSlots i un un d un))
+    (caller := frameV2 31 6 10 (xSlots i un un d un))
     (retTy := U) (retVal := word z) (m1 := m)
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (writePlaceV2_immediate_ok (checked z) rfl rfl)
@@ -530,11 +530,11 @@ theorem returnK (m : MemoryState) (i : Nat) (z y : W) :
     evalStepV2 (p u v) (loadK cm m i z 6 2 (loadResult 3 i y)) =
       .step (st cm m 9 0 (kSlots i z (slot y) un d un)) := by
   exact evalStepV2_return_call_ok
-    (body := Captured.body_4) (callerBody := Captured.body_29)
+    (body := Captured.body_4) (callerBody := Captured.body_31)
     (bb := Captured.body_4.basicBlocks[6])
-    (callerBb := Captured.body_29.basicBlocks[8])
+    (callerBb := Captured.body_31.basicBlocks[8])
     (f := callFrameV2 4 6 2 (loadResult 3 i y) (some ⟨24, []⟩) (some 9))
-    (caller := frameV2 29 8 13 (kSlots i z un un d un))
+    (caller := frameV2 31 8 13 (kSlots i z un un d un))
     (retTy := U) (retVal := word y) (m1 := m)
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (writePlaceV2_immediate_ok (checked y) rfl rfl)
@@ -592,18 +592,18 @@ theorem Load.runs {u v : Bool} {m : MemoryState} {id i : Nat} {value : W}
 theorem copyScalar {m : MemoryState} {b j : Nat}
     {l l' : List LocalSlot} (bb : BasicBlock) (src dst : Nat) {ty : MirTy} {z : Val}
     (hc : checkValV2 z ty = true)
-    (hbb : Trusted.MirSemantics.getElem? Captured.body_29.basicBlocks b = some bb)
+    (hbb : Trusted.MirSemantics.getElem? Captured.body_31.basicBlocks b = some bb)
     (hs : Trusted.MirSemantics.getElem? bb.statements j =
       some (.assign ⟨dst, []⟩ (.use (.copy ⟨src, []⟩))))
-    (ht : placeStaticTyV2 Captured.body_29.locals ⟨dst, []⟩ = some ty)
-    (hr : evalRvalueV2 Captured.body_29.locals l m ty (.use (.copy ⟨src, []⟩))
-      Captured.body_29.vtables = .ok (z, l, m))
+    (ht : placeStaticTyV2 Captured.body_31.locals ⟨dst, []⟩ = some ty)
+    (hr : evalRvalueV2 Captured.body_31.locals l m ty (.use (.copy ⟨src, []⟩))
+      Captured.body_31.vtables = .ok (z, l, m))
     (hd : Trusted.MirSemantics.getElem? l dst = some un)
     (hw : Trusted.MirSemantics.setElem? l dst (iv z) = some l')
-    (haz : checkAssignCopyHazardV2 Captured.body_29.locals l m (.local dst) ty
+    (haz : checkAssignCopyHazardV2 Captured.body_31.locals l m (.local dst) ty
       (.use (.copy ⟨src, []⟩)) = .ok () := by rfl) :
     evalStepV2 (p u v) (st cm m b j l) = .step (st cm m b (j + 1) l') := by
-  exact evalStepV2_assign_local (body := Captured.body_29) rfl hbb hs ht hr
+  exact evalStepV2_assign_local (body := Captured.body_31) rfl hbb hs ht hr
     (writePlaceDestV2_immediate_ok hc hd hw) haz
 
 theorem saveX (m : MemoryState) (i : Nat) (z : W) :
@@ -613,7 +613,7 @@ theorem saveX (m : MemoryState) (i : Nat) (z : W) :
     base i ++ [slot z, d, d, d, un, s23, d, d, d, d] ++ after27
   refine runsToV2_trans (s2 := st cm m 8 4 (L un)) (advance_runs (n := 4) rfl) ?_
   exact .step (s' := st cm m 8 5 (L (slot z)))
-    (copyScalar u v cm Captured.body_29.basicBlocks[8] 18 23 (checked z) rfl rfl rfl rfl rfl rfl)
+    (copyScalar u v cm Captured.body_31.basicBlocks[8] 18 23 (checked z) rfl rfl rfl rfl rfl rfl)
     (advance_runs (n := 3) rfl)
 
 abbrev atXor (cm : CallerMemory) (a x k : Stripe) (i : Nat) :=
@@ -627,7 +627,7 @@ theorem reads (i : Nat) (off : Offsets u v i) (h : Ready u v cm a x k i)
   let z := x.get i
   refine runsToV2_trans (advance_runs h.poll) ?_
   refine runsToV2_trans (s2 := st cm m 6 7 (xSlots i un (iv (full 2)) un d)) ?_ ?_
-  · exact borrow 6 5 2 20 19 Captured.body_29.basicBlocks[6] .shared .i8 64 2
+  · exact borrow 6 5 2 20 19 Captured.body_31.basicBlocks[6] .shared .i8 64 2
       (xSlots i un un (iv (arg 2)) d) _ (ref_bytes (s := x) rfl)
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   refine runsToV2_trans (advance_runs h.callX) ?_
@@ -635,7 +635,7 @@ theorem reads (i : Nat) (off : Offsets u v i) (h : Ready u v cm a x k i)
   refine .step (returnX u v cm m i z) ?_
   refine runsToV2_trans (saveX u v cm m i z) ?_
   refine runsToV2_trans (s2 := st cm m 8 10 (kSlots i z un (iv (full 3)) un d)) ?_ ?_
-  · exact borrow 8 8 3 26 25 Captured.body_29.basicBlocks[8] .shared .i8 64 3
+  · exact borrow 8 8 3 26 25 Captured.body_31.basicBlocks[8] .shared .i8 64 3
       (kSlots i z un un (iv (arg 3)) d) _ (ref_bytes (s := k) rfl)
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   refine runsToV2_trans (advance_runs h.callK) ?_

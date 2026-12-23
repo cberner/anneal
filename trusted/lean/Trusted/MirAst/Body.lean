@@ -477,12 +477,20 @@ So a pointer is a 32-bit offset into the linear memory of the module, and `u64`
 and `u128` have natural alignment (`ilp32Layout`). The address spaces 1, 10 and
 20 are for tables and reference types. No type that capture admits is in them.
 
+`msp430_none_elf.rs` says "pointer_width: 16," and gives the data layout
+
+> "e-m:e-p:16:16-i32:16-i64:16-f32:16-f64:16-a:8-n8:16-S16"
+
+So `usize` has 16 bits, and no scalar type has an alignment above 2 bytes
+(`msp430Layout`).
+
 **ABI.** Calls between captured bodies pass MIR values, so no register or stack
 convention is modeled. `Body.abi` records only the source-level `ExternAbi`.
 Types of `core::ffi` do differ: `c_char` is signed on `wasm32` and the `x86_64`,
-Apple and Windows targets and unsigned on the others, and `c_long` has 32 bits
-on Windows and where pointers have at most 32 bits. Capture reads them from the
-session's `core`. It admits `extern "system"` only on Linux.
+Apple and Windows targets and unsigned on the others, `c_int` has 16 bits on
+`msp430`, and `c_long` has 32 bits on Windows and where pointers have at most 32
+bits. Capture reads them from the session's `core`. It admits `extern "system"`
+only on Linux.
 
 **Atomics.** The specifications set "base.max_atomic_width = Some(64);"
 (`x86_64` Linux) and "max_atomic_width: Some(128)," (`aarch64` and macOS) or
@@ -508,8 +516,8 @@ the target lacks, and the program records no requirement for it. Capture checks
 that the session has `neon` and refuses every other `aarch64` feature. The
 `armv7` target does not enable NEON ("+v7,+vfp3d16,+thumb2,-neon"), and capture
 refuses every feature, detector, and intrinsic there. `thumbv6m` has no vector
-unit, and the same holds for it. It also holds for `wasm32`, whose `simd128`
-instructions are not modeled.
+unit, and the same holds for it and for `msp430`. It also holds for `wasm32`,
+whose `simd128` instructions are not modeled.
 
 Nor does an `x86_64` program record the features that its target has on every
 processor, such as SSE2. The Windows target has more of them than the GNU one:
@@ -677,6 +685,7 @@ inductive CaptureTarget where
   | powerpcUnknownLinuxGnu
   | thumbv6mNoneEabi
   | wasm32UnknownUnknown
+  | msp430NoneElf
 
 /-- The data layout of 32-bit Arm targets and of `powerpc`. The specification of
 `armv7-unknown-linux-gnueabihf`
@@ -756,6 +765,26 @@ alignment (`p:32:32`, `i64:64-i128:128`). -/
   vecLayout := { capWordIdx := 0, ptrWordIdx := 1, lenWordIdx := 2 }
   maxAlignLog2 := 29
 
+/-- The layout of `msp430-none-elf` (`p:16:16-i32:16-i64:16`). The string has no
+entry for `i128`, and `parse_from_llvm_datalayout_string` then takes the
+alignment of `i64`: "Default alignment for i128 is decided by taking the
+alignment of largest-sized i{64..=128}." `i16` keeps the default of 2 bytes. No
+type is aligned to more than `2^14` bytes, because `parse_alignment`
+(`compiler/rustc_attr_parsing/src/attributes/repr.rs`) refuses an "alignment
+larger than `isize::MAX` bytes". -/
+@[reducible] def msp430Layout : TargetLayoutProfile where
+  ptrWidth := .p16
+  aligns := {
+    i8AlignLog2 := 0
+    i16AlignLog2 := 1
+    i32AlignLog2 := 1
+    i64AlignLog2 := 1
+    i128AlignLog2 := 1
+    ptrAlignLog2 := 1
+    aggregateAlignLog2 := 0 }
+  vecLayout := { capWordIdx := 0, ptrWordIdx := 1, lenWordIdx := 2 }
+  maxAlignLog2 := 14
+
 /-- The data layout of a target. `Trusted.MirSemantics.CrateTheoremV2` runs a
 program with the layout of `Program.target`, and
 `Trusted.MirSemantics.initStateV2` checks `Program.pointerWidthBits` against
@@ -780,6 +809,7 @@ it. Capture compares the same values with the compiler session
   | .powerpcUnknownLinuxGnu => arm32Layout
   | .thumbv6mNoneEabi => arm32Layout
   | .wasm32UnknownUnknown => ilp32Layout
+  | .msp430NoneElf => msp430Layout
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

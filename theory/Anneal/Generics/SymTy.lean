@@ -144,6 +144,7 @@ noncomputable def reprCLayoutGo (packedCapLog2? : Option Nat)
 /-- Exclusive object-size bound by target pointer width (`2^31` on 32-bit
 targets, `structSizeBound = 2^61` on 64-bit targets). -/
 noncomputable def targetObjSizeBound : PtrWidth → Nat
+  | .p16 => Nat.pow 2 15
   | .p32 => Nat.pow 2 31
   | .p64 => structSizeBound
 

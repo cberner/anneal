@@ -482,6 +482,9 @@
       "path": "theory/Anneal/Stdlib/Try.lean"
     },
     {
+      "path": "theory/Anneal/StructOpsV2.lean"
+    },
+    {
       "path": "theory/Anneal/VecBufV2.lean"
     },
     {

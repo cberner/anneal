@@ -19,7 +19,8 @@ use crate::mir_shared::check_neon_session;
 
 use super::{
     core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_int_try_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call, try_verify_sysroot_slice_to_array_call,
-    slice_core_call_op, structural_clone_op, vec_core_call_op,
+    slice_core_call_op, structural_clone_op, structural_compare_op, unsupported_callee,
+    vec_core_call_op,
 };
 
 /// The single const argument of a stdarch intrinsic. Only values that fit in
@@ -729,6 +730,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     if let Some(op) = try_verify_sysroot_slice_to_array_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
+    if let Some(op) = structural_compare_op(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
     if let Some(op) = try_verify_sysroot_partial_eq_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
@@ -774,10 +778,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         (def_id, fn_args)
     };
     let Some(path) = core_or_alloc_def_path(tcx, def_id) else {
-        return Err(format!(
-            "external call to non-core/non-alloc def `{}` is unsupported",
-            tcx.def_path_str(def_id)
-        ));
+        return Err(unsupported_callee(tcx, def_id));
     };
     if let Some(x86) = path.strip_prefix("core::core_arch::x86::") {
         return x86_call(tcx, typing_env, x86, fn_args);

@@ -844,8 +844,8 @@ fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_orderin
             "unsupported Default type Char",
         ),
         (
-            "ref_bool_partial_eq",
-            b"pub fn selected(a: &bool, b: &bool) -> bool { a == b }\n",
+            "mut_ref_bool_partial_eq",
+            b"pub fn selected(a: &mut bool, b: &mut bool) -> bool { a == b }\n",
             "unsupported PartialEq::eq types",
         ),
         (
@@ -1013,20 +1013,6 @@ fn profile_v2_captures_ref_int_ord_cmp_and_derived_order() {
 fn profile_v2_refuses_non_int_sysroot_ord_cmp() {
     let refused_cases: &[(&str, &[u8], &str)] = &[
         (
-            "char_ord_cmp",
-            b"pub fn selected(a: &char, b: &char) -> core::cmp::Ordering {\n\
-                  core::cmp::Ord::cmp(a, b)\n\
-              }\n",
-            "unsupported Ord::cmp types",
-        ),
-        (
-            "bool_ord_cmp",
-            b"pub fn selected(a: &bool, b: &bool) -> core::cmp::Ordering {\n\
-                  core::cmp::Ord::cmp(a, b)\n\
-              }\n",
-            "unsupported Ord::cmp types",
-        ),
-        (
             "unit_ord_cmp",
             b"pub fn selected(a: &(), b: &()) -> core::cmp::Ordering {\n\
                   core::cmp::Ord::cmp(a, b)\n\
@@ -1034,8 +1020,8 @@ fn profile_v2_refuses_non_int_sysroot_ord_cmp() {
             "unsupported Ord::cmp types",
         ),
         (
-            "ref_ref_i32_ord_cmp",
-            b"pub fn selected(a: &i32, b: &i32) -> core::cmp::Ordering {\n\
+            "ref_mut_ref_i32_ord_cmp",
+            b"pub fn selected(a: &mut i32, b: &mut i32) -> core::cmp::Ordering {\n\
                   core::cmp::Ord::cmp(&a, &b)\n\
               }\n",
             "generic or intrinsic Ord::cmp impl",

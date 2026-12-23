@@ -196,7 +196,9 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   lemmas, which Stdlib.Slice generates.
 /// - `811 -> 813`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
 ///   a wildcard.
-const MAX_SPARSE_CASES_ON: usize = 813;
+/// - `813 -> 816`: `cmp_int` and `cmpVals_int` in StructOpsV2 match on the
+///   result of a comparison with wildcards.
+const MAX_SPARSE_CASES_ON: usize = 816;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

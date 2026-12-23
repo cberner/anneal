@@ -1,0 +1,155 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Neon.Detector
+import Result.Neon
+import Result.NeonDispatch
+import Result.NeonNoStd
+import Result.NeonPublic
+import Result.NeonWindows
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! What the proofs for NEON say about a program for a given target.
+
+They are checked against the captures for that target. `VerifiedFor` collects
+the results and names the target. A module for one target states it for both
+builds. -/
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- The parameter types and the return type of a captured function. -/
+noncomputable def signature (p : Program) (f : Nat) : List MirTy × Option MirTy :=
+  (paramsOf (bodyAt p f), Trusted.MirSemantics.getElem? (bodyAt p f).locals 0)
+
+/-- The functions that load and store a vector take a reference to an array of
+its lanes. Such a reference promises 16 bytes at the alignment of one lane, 1
+or 8, and not at that of the vector, 16. A layout consists of the size and the
+binary logarithm of the alignment. The alignments of the vector types are those
+that the compiler reported for the target. -/
+structure LaneArrays (p : Program) : Prop where
+  loadBytes : signature p (fn% load_bytes_neon) = ([.ref .shared (.array B8 16)], some V8)
+  loadWords : signature p (fn% load_u64s_neon) = ([.ref .shared (.array U64' 2)], some V64)
+  storeWords : signature p (fn% store_u64s_neon) = ([.ref .mut (.array U64' 2), V64], some .unit)
+  bytes : layoutOfTyV2 (.array B8 16) = some ⟨16, 0⟩
+  words : layoutOfTyV2 (.array U64' 2) = some ⟨16, 3⟩
+  byteVector : layoutOfTyV2 V8 = some ⟨16, 4⟩
+  wordVector : layoutOfTyV2 V64 = some ⟨16, 4⟩
+
+/-- What a block calls at its end. `other` stands for every end that is not a
+jump, a switch, a return or a call of the first two kinds. -/
+inductive Callee where
+  | crate (f : DefId)
+  | core (op : CoreCallOp)
+  | other
+
+/-- The calls of a body, in the order of its blocks. -/
+def callees (b : Body) : List Callee :=
+  b.basicBlocks.filterMap fun bb => match bb.terminator with
+    | .goto _ | .switchInt _ _ | .return_ => none
+    | .call f _ _ _ _ => some (.crate f)
+    | .coreCall op _ _ _ _ => some (.core op)
+    | _ => some .other
+
+/-- On q, the public functions call f for 64 bits and g for 128. -/
+def PublicCalls (p : Program) (hash64 hash128 : Body) (f g : DefId) (q : Query) : Prop :=
+  (ValidEntryArgsV2 hash64 q → Dispatches (entryProgForBody p (fn% hash64_with_seed)) q f) ∧
+  (ValidEntryArgsV2 hash128 q → Dispatches (entryProgForBody p (fn% hash128_with_seed)) q g)
+
+/-- p is a program for the target t whose public functions are correct. Those
+functions contain the calls in `detector` that ask the processor for NEON. -/
+structure VerifiedFor (t : CaptureTarget) (p : Program) (hash64 hash128 : Body)
+    (detector : List Callee) : Prop where
+  target : p.target = t
+  width : p.pointerWidthBits = 64
+  /-- The static checks of the profile admit every function for this target. -/
+  admitted : p.bodies.all (BodyStaticAdmittedV2 p) = true
+  lanes : LaneArrays p
+  /-- Every function has the ABI of Rust. MIR passes values, so the proofs
+  assume no calling convention of the platform. -/
+  abi : p.bodies.all (fun b => b.abi.beq .rust) = true
+  /-- After it expanded the test for NEON, the compiler left these calls. -/
+  calls64 : callees hash64 = .core .sliceLen :: .crate (fn% hash64_0to240) :: detector ++
+    [.crate (fn% hash64_large_neon), .crate (fn% hash64_large_generic)]
+  calls128 : callees hash128 = .core .sliceLen :: .crate (fn% hash128_0to240) :: detector ++
+    [.crate (fn% hash128_large_neon), .crate (fn% hash128_large_generic)]
+  /-- For every valid slice and seed, both functions return the reference hash,
+  without a panic or a fault, and leave the memory of the caller as it was. -/
+  hashes : ReferenceHashes p hash64 hash128
+  /-- For at most 240 bytes they call the scalar function. -/
+  short : ∀ q, (inputOf q).length ≤ 240 →
+    PublicCalls p hash64 hash128 (fn% hash64_0to240) (fn% hash128_0to240) q
+  /-- For more they call the NEON one. -/
+  long : ∀ q, 240 < (inputOf q).length →
+    PublicCalls p hash64 hash128 (fn% hash64_large_neon) (fn% hash128_large_neon) q
+  /-- No run asks the processor for NEON, whatever `detector` is. -/
+  detector64 : ∀ q, ValidEntryArgsV2 hash64 q →
+    NeverAsksNeon (entryProgForBody p (fn% hash64_with_seed)) q
+  detector128 : ∀ q, ValidEntryArgsV2 hash128 q →
+    NeverAsksNeon (entryProgForBody p (fn% hash128_with_seed)) q
+  /-- The NEON functions agree with the generic ones on 64 bytes or more, at any
+  offset and alignment. -/
+  generic64 : EquivalentBodiesV2 p .baseline (fn% hash64_large_neon) (fn% hash64_large_generic)
+    Striped
+  generic128 : EquivalentBodiesV2 p .baseline (fn% hash128_large_neon) (fn% hash128_large_generic)
+    Striped
+
+/-- With the standard library, the detector remains. -/
+theorem std_verified_for {t : CaptureTarget} (h : Captured.program.target = t) :
+    VerifiedFor t Captured.program (body% hash64_with_seed) (body% hash128_with_seed)
+        [.core .neonDetect] where
+  target := h
+  width := rfl
+  admitted := by decide +kernel
+  lanes := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  abi := by decide +kernel
+  calls64 := rfl
+  calls128 := rfl
+  hashes := neon_public_hashes
+  short := neon_short_dispatch
+  long := neon_long_dispatch
+  detector64 q hq := never_asks_neon (neon_public_hashes.1 q hq)
+  detector128 q hq := never_asks_neon (neon_public_hashes.2 q hq)
+  generic64 := Neon.hash64_large
+  generic128 := Neon.hash128_large
+
+theorem no_std_generic64 : EquivalentBodiesV2 NoStdBaseline.program .baseline
+    (fn% hash64_large_neon) (fn% hash64_large_generic) Striped :=
+  pair (w := armNoStd) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _ (sample_large64 _)
+      sample_striped fun _ h1 h2 h =>
+    ⟨_, (striped64 rfl rfl (by constructor <;> rfl) rfl (hash64_large_neon _) h1 h).2,
+      (striped64 rfl rfl (by constructor <;> rfl) rfl (hash64_large_generic _) h2 h).2⟩
+
+theorem no_std_generic128 : EquivalentBodiesV2 NoStdBaseline.program .baseline
+    (fn% hash128_large_neon) (fn% hash128_large_generic) Striped :=
+  pair (w := armNoStd) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _ (sample_large128 _)
+      sample_striped fun _ h1 h2 h =>
+    ⟨_, (striped128 rfl rfl (by constructor <;> rfl) rfl (hash128_large_neon _) h1 h).2,
+      (striped128 rfl rfl (by constructor <;> rfl) rfl (hash128_large_generic _) h2 h).2⟩
+
+/-- Without the standard library, there is no detector. -/
+theorem no_std_verified_for {t : CaptureTarget} (h : NoStdBaseline.program.target = t) :
+    VerifiedFor t NoStdBaseline.program (body%[NoStdBaseline] hash64_with_seed)
+        (body%[NoStdBaseline] hash128_with_seed) [] where
+  target := h
+  width := rfl
+  admitted := neon_no_std_admitted
+  lanes := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  abi := by decide +kernel
+  calls64 := rfl
+  calls128 := rfl
+  hashes := neon_no_std
+  short := neon_no_std_short_dispatch
+  long := neon_no_std_long_dispatch
+  detector64 q hq := never_asks_neon (neon_no_std.1 q hq)
+  detector128 q hq := never_asks_neon (neon_no_std.2 q hq)
+  generic64 := no_std_generic64
+  generic128 := no_std_generic128
+
+end Xxh

@@ -41,6 +41,8 @@ mod ebpf_assert;
 mod enums_and_traits;
 #[path = "profile_v2_e2e/mut_slices_and_rodata.rs"]
 mod mut_slices_and_rodata;
+#[path = "profile_v2_e2e/neon_targets.rs"]
+mod neon_targets;
 #[path = "profile_v2_e2e/overflow.rs"]
 mod overflow;
 #[path = "profile_v2_e2e/panic_abort.rs"]
@@ -281,6 +283,11 @@ fn rejects_swapped_neon_lanes() {
 #[test]
 fn refuses_neon_access_longer_than_the_array() {
     array_access::refuses_neon_access_longer_than_the_array();
+}
+
+#[test]
+fn verifies_neon_array_accesses_for_android() {
+    neon_targets::verifies_neon_array_accesses_for_android();
 }
 
 #[test]

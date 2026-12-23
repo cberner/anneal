@@ -18,7 +18,7 @@ use std::{
 
 use anneal_testkit::{
     SharedOleanCache, ToolchainEnv, ToolchainMode, VerifyReceipt, assert_rejected,
-    assert_verified_untainted,
+    assert_verified_untainted, no_std_sysroot,
 };
 use serde_json::{Value, json};
 
@@ -158,6 +158,9 @@ pub(crate) fn run_request(dir: &Path, name: &str, request: &Value) -> VerifyOutc
 
 /// Like [`run_request`], but appends `extra_args` to the `cargo-anneal verify`
 /// command line.
+///
+/// If CI installs no library for the target of the request, the crate must be
+/// `no_std` and gets a `core` that is compiled from source.
 pub(crate) fn run_request_with_args(
     dir: &Path,
     name: &str,
@@ -165,6 +168,9 @@ pub(crate) fn run_request_with_args(
     extra_args: &[&str],
 ) -> VerifyOutcome {
     let tools = tools();
+    // A request without a target is for the host.
+    let target = request["compilation"]["target"].as_str().unwrap_or("x86_64-unknown-linux-gnu");
+    let sysroot = no_std_sysroot(&tools.sysroot, target);
     let cache = shared_cache();
     let cli = tools.cli.as_deref().expect("resolved cargo-anneal binary");
     let capture = tools
@@ -185,7 +191,7 @@ pub(crate) fn run_request_with_args(
         .arg("--lean")
         .arg(&tools.lean)
         .arg("--sysroot")
-        .arg(&tools.sysroot)
+        .arg(&sysroot)
         .arg("--request")
         .arg(&req_path)
         .arg("--artifacts")

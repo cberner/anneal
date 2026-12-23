@@ -19,9 +19,11 @@ use crate::common::{MIXED_REFS_AND_RAW_PTRS, run_request, structs_request};
 const LIB: &str = include_str!("../fixtures/profile_v2_array_access/lib.rs");
 const SPEC: &str = include_str!("../fixtures/profile_v2_array_access/Spec.lean");
 const PROOF: &str = include_str!("../fixtures/profile_v2_array_access/Proof.lean");
-const NEON_LIB: &str = include_str!("../fixtures/profile_v2_neon_array_access/lib.rs");
-const NEON_SPEC: &str = include_str!("../fixtures/profile_v2_neon_array_access/Spec.lean");
-const NEON_PROOF: &str = include_str!("../fixtures/profile_v2_neon_array_access/Proof.lean");
+pub(crate) const NEON_LIB: &str = include_str!("../fixtures/profile_v2_neon_array_access/lib.rs");
+pub(crate) const NEON_SPEC: &str =
+    include_str!("../fixtures/profile_v2_neon_array_access/Spec.lean");
+pub(crate) const NEON_PROOF: &str =
+    include_str!("../fixtures/profile_v2_neon_array_access/Proof.lean");
 
 fn stage(lib_src: &str, spec: &str) -> (TempDir, Value) {
     stage_for("x86_64-unknown-linux-gnu", lib_src, spec, PROOF)
@@ -31,7 +33,7 @@ fn stage_neon(lib_src: &str, spec: &str) -> (TempDir, Value) {
     stage_for("aarch64-unknown-linux-gnu", lib_src, spec, NEON_PROOF)
 }
 
-fn stage_for(target: &str, lib_src: &str, spec: &str, proof: &str) -> (TempDir, Value) {
+pub(crate) fn stage_for(target: &str, lib_src: &str, spec: &str, proof: &str) -> (TempDir, Value) {
     let dir = TempDir::new().unwrap();
     let rust_dir = dir.path().join("rust");
     let lean_dir = dir.path().join("lean");

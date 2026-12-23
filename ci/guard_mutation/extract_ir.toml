@@ -1019,10 +1019,8 @@ guard_id = "extract_ir_slice_to_array_chunk_bound"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"
 description = "the slice-to-array CoreCallOps require a chunk type of at most isize::MAX bytes"
-anchor = """
-        || !chunk.v2_layout().is_some_and(|(sz, _)| sz <= isize::MAX as usize)"""
-replacement = """
-        || !chunk.v2_layout().is_some()"""
+anchor = "    if !chunk.is_supported_v2_pointee() || !fits_isize(&chunk) {"
+replacement = "    if !chunk.is_supported_v2_pointee() || !chunk.v2_layout().is_some() {"
 unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
 
 [[guards]]

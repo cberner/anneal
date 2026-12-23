@@ -22,6 +22,7 @@ public import Trusted.MirAst
 public import Trusted.MirModel
 public import Trusted.MirSemantics.Layout
 public import Trusted.MirSemantics.Bytes
+public import Trusted.MirSemantics.Boundary
 public import Anneal.InitLemmas
 
 public section
@@ -1796,7 +1797,8 @@ results below (`overflowPair_localSlot_*`,
 representation. -/
 
 theorem overflowPair_size_pos (w : IntWidth) :
-    w.byteSize + 1 + (w.byteSize - 1) = (overflowPairLayout w).size := by
+    w.byteSize + 1 + (Nat.pow 2 (intLayout w).alignLog2 - 1) =
+      (overflowPairLayout w).size := by
   cases w <;> rfl
 
 /-- Not every initialized local-slot byte sequence decodes: a `bool` byte `0x02`
@@ -1809,7 +1811,8 @@ theorem overflowPair_localSlot_not_allInitDecode (endian : TargetEndian)
         ∃ v, decodeVal endian (.tuple [.int w s, .bool]) bs = .ok (some v) := by
   intro hDec
   let badBs : List AllocByte :=
-    zeroInitBytes w.byteSize ++ [.init 2 none] ++ zeroInitBytes (w.byteSize - 1)
+    zeroInitBytes w.byteSize ++ [.init 2 none] ++
+      zeroInitBytes (Nat.pow 2 (intLayout w).alignLog2 - 1)
   have hBadLen : badBs.length = (overflowPairLayout w).size := by
     dsimp [badBs]
     rw [List.length_append, List.length_append, length_zeroInitBytes,
@@ -1824,11 +1827,13 @@ theorem overflowPair_localSlot_not_allInitDecode (endian : TargetEndian)
       (badBs.drop w.byteSize).take 1 = [AllocByte.init 2 none] := by
     have hAssoc :
         badBs = zeroInitBytes w.byteSize ++
-          ([AllocByte.init 2 none] ++ zeroInitBytes (w.byteSize - 1)) :=
+          ([AllocByte.init 2 none] ++
+            zeroInitBytes (Nat.pow 2 (intLayout w).alignLog2 - 1)) :=
       List.append_assoc _ _ _
     rw [hAssoc]
     have hDrop := list_drop_append_left (zeroInitBytes w.byteSize)
-      ([AllocByte.init 2 none] ++ zeroInitBytes (w.byteSize - 1))
+      ([AllocByte.init 2 none] ++
+        zeroInitBytes (Nat.pow 2 (intLayout w).alignLog2 - 1))
     rw [length_zeroInitBytes] at hDrop
     rw [hDrop]
     rfl
@@ -1998,7 +2003,7 @@ private theorem overflowPair_encodeVal_uninit_of_ne_i8 (endian : TargetEndian)
   let wbs : List AllocByte :=
     (encodeUInt endian w.byteSize 0).map (fun byte => AllocByte.init byte none) ++
       [AllocByte.init 0 none] ++
-      List.replicate (w.byteSize - 1) AllocByte.uninit
+      List.replicate (Nat.pow 2 (intLayout w).alignLog2 - 1) AllocByte.uninit
   have hChk :
       checkVal (Val.tuple [Val.scalar ⟨w, s, BitVec.ofNat 128 0⟩, Val.bool false])
           (MirTy.tuple [MirTy.int w s, MirTy.bool]) = true := by

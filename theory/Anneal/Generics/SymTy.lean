@@ -330,11 +330,9 @@ theorem canary_copyOkV2_negatives :
     copyOkV2 (.rangeTo (.box (.int .i8 false))) = false :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Sample 64-bit little-endian `TargetLayoutProfile` for `reprCLayout`
-checks. -/
-def x86_64Profile : TargetLayoutProfile := {
+/-- Sample 64-bit `TargetLayoutProfile` for `reprCLayout` checks. -/
+@[reducible] def x86_64Profile : TargetLayoutProfile := {
   ptrWidth := .p64
-  endian := .little
   aligns := {
     i8AlignLog2 := 0
     i16AlignLog2 := 1

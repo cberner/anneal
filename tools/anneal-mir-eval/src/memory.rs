@@ -20,11 +20,10 @@ use serde::{Deserialize, Serialize};
 
 mod adt_codec;
 
-pub use self::adt_codec::{
-    STRUCT_SIZE_BOUND, VEC_CAP_OFFSET_V2, VEC_LEN_OFFSET_V2, VEC_NONE_NICHE_V2, VEC_PTR_OFFSET_V2,
-};
+pub use self::adt_codec::VEC_CAP_OFFSET_V2;
 use crate::{
     ir::{ConstLit, EnumTagRepr, IntWidth, Mutability, StructTy, Ty},
+    target::TargetLayout,
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val, check_val,
         enum_admitted, find_discr_variant, is_iterator_receiver_v2, is_owned_data_ty_v2,
@@ -32,10 +31,6 @@ use crate::{
         is_zst_enum_ty, simd_int_elem, tag_bits_to_discr_bits,
     },
 };
-
-/// Upper bound `isize::MAX + 1` on a 64-bit target (`2^63` bytes), matching
-/// `Trusted.MirSemantics.isizeMaxBytes`.
-pub const ISIZE_MAX_BYTES: u64 = 1u64 << 63;
 
 /// Maximum single allocation or encoded buffer size (16 MiB) permitted by the
 /// evaluator host.
@@ -126,21 +121,17 @@ pub struct LayoutData {
     pub align_log2: u32,
 }
 
-/// Natural integer layout matching `Trusted.MirSemantics.intLayout`.
-pub const fn int_layout(w: IntWidth) -> LayoutData {
-    match w {
-        IntWidth::I8 => LayoutData { size: 1, align_log2: 0 },
-        IntWidth::I16 => LayoutData { size: 2, align_log2: 1 },
-        IntWidth::I32 => LayoutData { size: 4, align_log2: 2 },
-        IntWidth::I64 | IntWidth::Isize => LayoutData { size: 8, align_log2: 3 },
-        IntWidth::I128 => LayoutData { size: 16, align_log2: 4 },
-    }
+/// Integer layout matching `Trusted.MirSemantics.intLayout`.
+pub fn int_layout(w: IntWidth) -> LayoutData {
+    let align_log2 = TargetLayout::current().int_align_log2(w);
+    LayoutData { size: w.byte_size() as u64, align_log2 }
 }
 
-/// Layout of `(T, bool)` overflow pairs matching `overflowPairLayout`.
-pub const fn overflow_pair_layout(w: IntWidth) -> LayoutData {
+/// Layout of `(T, bool)` overflow pairs matching `overflowPairLayout`: the flag
+/// follows the integer, and padding fills the rest of one alignment unit.
+pub fn overflow_pair_layout(w: IntWidth) -> LayoutData {
     let base = int_layout(w);
-    LayoutData { size: 2 * base.size, align_log2: base.align_log2 }
+    LayoutData { size: base.size + (1 << base.align_log2), align_log2: base.align_log2 }
 }
 
 /// Compute type layout matching `Trusted.MirSemantics.layoutOfTy` (Profile v1)
@@ -152,7 +143,7 @@ pub fn layout_of_ty(ty: &Ty, enable_profile_v2: bool) -> Option<LayoutData> {
     let v1 = match ty {
         Ty::Bool | Ty::Ordering => Some(LayoutData { size: 1, align_log2: 0 }),
         Ty::Int(ity) => Some(int_layout(ity.width)),
-        Ty::Char => Some(LayoutData { size: 4, align_log2: 2 }),
+        Ty::Char => Some(int_layout(IntWidth::I32)),
         Ty::Unit | Ty::Never => Some(LayoutData { size: 0, align_log2: 0 }),
         Ty::Enum(ety) => {
             if !enum_admitted(ety) {
@@ -171,14 +162,10 @@ pub fn layout_of_ty(ty: &Ty, enable_profile_v2: bool) -> Option<LayoutData> {
     }
     match ty {
         Ty::RawPtr { pointee, .. } | Ty::Ref { pointee, .. } => {
-            if pointee.is_unsized() {
-                Some(LayoutData { size: 16, align_log2: 3 })
-            } else {
-                Some(LayoutData { size: 8, align_log2: 3 })
-            }
+            Some(TargetLayout::current().words(if pointee.is_unsized() { 2 } else { 1 }))
         }
         Ty::RangeTo { elem } | Ty::RangeFrom { elem } if elem.is_usize() => {
-            Some(LayoutData { size: 8, align_log2: 3 })
+            Some(TargetLayout::current().words(1))
         }
         _ => adt_codec::layout_of_ty_v2(ty),
     }
@@ -229,7 +216,7 @@ pub fn valid_caller_memory(cm: &CallerMemory) -> bool {
         if alloc.alloc_id == 0
             || alloc.alloc_id == u64::MAX
             || !seen.insert(alloc.alloc_id)
-            || (alloc.bytes.len() as u64) >= ISIZE_MAX_BYTES
+            || (alloc.bytes.len() as u64) >= TargetLayout::current().isize_max_bytes()
             || alloc.align_log2 > 29
         {
             return false;
@@ -289,9 +276,11 @@ pub const fn alloc_base_addr(alloc_id: u64) -> u64 {
     alloc_id.wrapping_mul(ALLOC_BASE_ADDR_STRIDE)
 }
 
-/// Return `true` when `a` fits within its disjoint 4 GiB address window.
-pub const fn alloc_addr_representable(a: &Allocation) -> bool {
-    a.alloc_id != 0
+/// Return `true` when `a` fits within its disjoint 4 GiB address window, which
+/// only a 64-bit address space has.
+pub fn alloc_addr_representable(a: &Allocation) -> bool {
+    TargetLayout::current().has_synthetic_addrs()
+        && a.alloc_id != 0
         && a.alloc_id < ALLOC_BASE_ADDR_STRIDE
         && (a.bytes.len() as u64) < ALLOC_BASE_ADDR_STRIDE
 }
@@ -845,7 +834,7 @@ pub fn ptr_add_in_mem(
     count: u64,
 ) -> Result<PtrVal, FaultDetail> {
     let delta = u128::from(count) * u128::from(elem_size);
-    if delta >= u128::from(ISIZE_MAX_BYTES) {
+    if delta >= u128::from(TargetLayout::current().isize_max_bytes()) {
         return Err(FaultDetail::undefined_classified(
             UbClass::PtrOffsetOverflowOrOob,
             "pointer offset delta exceeds isize::MAX",
@@ -958,7 +947,7 @@ fn slice_ref_raw_check(
     len: u64,
 ) -> Result<&[AllocByte], FaultDetail> {
     let total_bytes = u128::from(len) * u128::from(elem_size);
-    if total_bytes >= u128::from(ISIZE_MAX_BYTES) {
+    if total_bytes >= u128::from(TargetLayout::current().isize_max_bytes()) {
         return Err(FaultDetail::undefined_classified(
             UbClass::InvalidReferenceProduced,
             "slice byte length exceeds isize::MAX",
@@ -1217,6 +1206,7 @@ pub fn encode_val(
         return Err(FaultDetail::unsupported("value does not match declared storage type"));
     }
     if enable_profile_v2 {
+        let word = TargetLayout::current().pointer_bytes();
         match (ty, val) {
             (Ty::RawPtr { pointee, .. } | Ty::Ref { pointee, .. }, Val::Ptr(p)) => {
                 if pointee.is_unsized() {
@@ -1225,7 +1215,7 @@ pub fn encode_val(
                     ));
                 }
                 return Ok(init_alloc_bytes(
-                    encode_uint(endian, 8, u128::from(p.offset_bytes)),
+                    encode_uint(endian, word, u128::from(p.offset_bytes)),
                     p.alloc_id,
                 ));
             }
@@ -1233,17 +1223,17 @@ pub fn encode_val(
                 if matches!(pointee.as_ref(), Ty::Slice { .. }) || is_shared_str_ref(ty) =>
             {
                 let mut out = init_alloc_bytes(
-                    encode_uint(endian, 8, u128::from(ptr.offset_bytes)),
+                    encode_uint(endian, word, u128::from(ptr.offset_bytes)),
                     ptr.alloc_id,
                 );
-                out.extend(init_alloc_bytes(encode_uint(endian, 8, u128::from(*len)), None));
+                out.extend(init_alloc_bytes(encode_uint(endian, word, u128::from(*len)), None));
                 return Ok(out);
             }
             (Ty::RangeTo { elem }, Val::RangeTo(bound))
             | (Ty::RangeFrom { elem }, Val::RangeFrom(bound))
                 if elem.is_usize() =>
             {
-                return Ok(init_alloc_bytes(encode_uint(endian, 8, u128::from(*bound)), None));
+                return Ok(init_alloc_bytes(encode_uint(endian, word, u128::from(*bound)), None));
             }
             _ => {
                 if let Some(bytes) = adt_codec::encode_val_v2(endian, ty, val)? {
@@ -1259,7 +1249,7 @@ pub fn encode_val(
         let width_bytes = ity.width.byte_size();
         let mut out = init_alloc_bytes(encode_uint(endian, width_bytes, sv.bits), None);
         out.push(AllocByte::Init { byte: u8::from(*overflowed), prov: None });
-        out.resize(out.len() + width_bytes - 1, AllocByte::Uninit);
+        out.resize(overflow_pair_layout(ity.width).size as usize, AllocByte::Uninit);
         return Ok(out);
     }
     match (ty, val) {
@@ -1309,6 +1299,7 @@ pub(super) fn decode_val_with_budget(
 ) -> Result<Option<Val>, FaultDetail> {
     charge_decode_nodes(budget, 1)?;
     if enable_profile_v2 {
+        let word = TargetLayout::current().pointer_bytes();
         match ty {
             Ty::RawPtr { pointee, .. } | Ty::Ref { pointee, .. } => {
                 if pointee.is_unsized() {
@@ -1317,12 +1308,12 @@ pub(super) fn decode_val_with_budget(
                             "unsupported unsized pointer pointee",
                         ));
                     }
-                    if bytes.len() != 16 {
+                    if bytes.len() != 2 * word {
                         return Err(FaultDetail::unsupported(
                             "wide slice pointer byte length mismatch",
                         ));
                     }
-                    let (p_bytes, l_bytes) = bytes.split_at(8);
+                    let (p_bytes, l_bytes) = bytes.split_at(word);
                     return match (init_bytes(p_bytes), read_ptr_prov(p_bytes), init_bytes(l_bytes))
                     {
                         (Some(p_raw), Some(prov), Some(l_raw)) => {
@@ -1337,7 +1328,7 @@ pub(super) fn decode_val_with_budget(
                         _ => Ok(None),
                     };
                 }
-                if bytes.len() != 8 {
+                if bytes.len() != word {
                     return Err(FaultDetail::unsupported("thin pointer byte length mismatch"));
                 }
                 return match (init_bytes(bytes), read_ptr_prov(bytes)) {
@@ -1350,7 +1341,7 @@ pub(super) fn decode_val_with_budget(
                 };
             }
             Ty::RangeTo { elem } if elem.is_usize() => {
-                if bytes.len() != 8 {
+                if bytes.len() != word {
                     return Err(FaultDetail::unsupported("RangeTo byte length mismatch"));
                 }
                 return Ok(
@@ -1358,7 +1349,7 @@ pub(super) fn decode_val_with_budget(
                 );
             }
             Ty::RangeFrom { elem } if elem.is_usize() => {
-                if bytes.len() != 8 {
+                if bytes.len() != word {
                     return Err(FaultDetail::unsupported("RangeFrom byte length mismatch"));
                 }
                 return Ok(

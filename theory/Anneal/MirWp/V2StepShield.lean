@@ -1318,8 +1318,10 @@ theorem evalStepV2_coreCall_panicAbort_rodata_entry_ok {p : Program} {body : Bod
       | .cleanup _ => false
       | .continue_ | .unreachable | .terminate => true) uw = true)
     (hHdr : (!Nat.blt bytes.length isizeMaxBytes || !Nat.ble align 29 ||
-      !Nat.blt off (Nat.pow 2 64)) = false := by rfl)
-    (hLenLt : Nat.blt len (Nat.pow 2 64) = true := by rfl)
+      !Nat.blt off (Nat.pow 2 (TargetLayoutProfile.ptrBits inferInstance))) =
+      false := by rfl)
+    (hLenLt : Nat.blt len
+      (Nat.pow 2 (TargetLayoutProfile.ptrBits inferInstance)) = true := by rfl)
     (hTot : Nat.blt ((UInt64.ofNat len).toNat * 1) isizeMaxBytes = true :=
       by rfl)
     (hInB : Nat.ble ((UInt64.ofNat off).toNat + (UInt64.ofNat len).toNat * 1)

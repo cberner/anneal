@@ -10,6 +10,7 @@
 module
 prelude
 public import Init.NotationExtra
+public import Trusted.MirAst.TargetProfile
 public import Init.Data.BitVec.BasicAux
 public import Init.Data.Int.Basic
 
@@ -90,22 +91,26 @@ inductive IntWidth where
 
 namespace IntWidth
 
-/-- Size in bytes on 64-bit targets (`usize`/`isize` = 8 bytes), matching
-`rustc_abi::Integer::size` (`compiler/rustc_abi/src/lib.rs`, `rust-lang/rust`
+/-- Size in bytes, matching `rustc_abi::Integer::size`
+(`compiler/rustc_abi/src/lib.rs`, `rust-lang/rust`
 `8144389c895da997dbdecaa635e41d6a50be6ffd`):
 
 > "I8 => Size::from_bytes(1), I16 => Size::from_bytes(2),
 > I32 => Size::from_bytes(4), I64 => Size::from_bytes(8),
-> I128 => Size::from_bytes(16)" -/
-noncomputable def byteSize : IntWidth → Nat
+> I128 => Size::from_bytes(16)"
+
+`usize` and `isize` have the size of a pointer on the target `tp`. -/
+noncomputable def byteSize [tp : TargetLayoutProfile] : IntWidth → Nat
   | .i8 => 1
   | .i16 => 2
   | .i32 => 4
-  | .i64 | .isize => 8
+  | .i64 => 8
+  | .isize => tp.ptrBytes
   | .i128 => 16
 
 /-- Width in bits (`8`, `16`, `32`, `64`, or `128`). -/
-noncomputable def bitWidth (w : IntWidth) : Nat := w.byteSize * 8
+noncomputable def bitWidth [TargetLayoutProfile] (w : IntWidth) : Nat :=
+  w.byteSize * 8
 
 end IntWidth
 
@@ -153,20 +158,22 @@ inductive SimdElemTy where
 
 namespace SimdElemTy
 
-/-- Size of a single SIMD lane in bytes on 64-bit targets. -/
-noncomputable def byteSize : SimdElemTy → Nat
+/-- Size of a single SIMD lane in bytes. -/
+noncomputable def byteSize [TargetLayoutProfile] : SimdElemTy → Nat
   | .int w _ => w.byteSize
   | .float w => w.bitsWidth.byteSize
 
-/-- Base-2 logarithm of the lane's natural ABI alignment in bytes. -/
-noncomputable def alignLog2 : SimdElemTy → Nat
-  | .int .i8 _ => 0
-  | .int .i16 _ => 1
-  | .int .i32 _ => 2
-  | .int .i64 _ | .int .isize _ => 3
-  | .int .i128 _ => 4
-  | .float .f32 => 2
-  | .float .f64 => 3
+/-- Base-2 logarithm of the lane's ABI alignment in bytes. `f32` and `f64` are
+aligned like `u32` and `u64` (`FloatWidth.bitsWidth`). -/
+noncomputable def alignLog2 [tp : TargetLayoutProfile] : SimdElemTy → Nat
+  | .int .i8 _ => tp.i8AlignLog2
+  | .int .i16 _ => tp.i16AlignLog2
+  | .int .i32 _ => tp.i32AlignLog2
+  | .int .i64 _ => tp.i64AlignLog2
+  | .int .isize _ => tp.ptrAlignLog2
+  | .int .i128 _ => tp.i128AlignLog2
+  | .float .f32 => tp.i32AlignLog2
+  | .float .f64 => tp.i64AlignLog2
 
 end SimdElemTy
 

@@ -90,17 +90,28 @@
 //! `cfg!(target_feature = "neon")` as stubs, without a body. The proofs also
 //! show that no run of a public function calls one.
 //!
+//! `--target=armv7-unknown-linux-gnueabihf` captures `--scalar` or `--hash`
+//! for a target with 32-bit pointers, with the target's standard library
+//! (`rustup target add`). The trusted Lean files are the same as for every
+//! other target. The theory and the proofs are compiled again with the data
+//! layout of the target, and the proofs first get the changes that
+//! `PTR32_WORDS` and `hash/Ptr32.patch` describe. The crate has no vector code
+//! for 32-bit Arm, so its public functions detect no CPU feature and call the
+//! generic code for long inputs on every processor, with or without NEON. For
+//! the same reason the build without the std feature is the same program, which
+//! `--hash` captures too and compares.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
 //! others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
-//! `--no-std`, the second one of `--hash` for riscv64 or an aarch64 target,
-//! big-endian or not, and the one for the soft-float target lack the std
-//! feature. Every capture has one module so body indices remain stable. Check
-//! the entire generated Lean file before running any proofs. No external build
-//! scripts, prebuilt proofs or object files from xxh3 are used.
+//! `--no-std`, the second one of `--hash` for riscv64, armv7 or an aarch64
+//! target, big-endian or not, and the one for the soft-float target lack the
+//! std feature. Every capture has one module so body indices remain stable.
+//! Check the entire generated Lean file before running any proofs. No external
+//! build scripts, prebuilt proofs or object files from xxh3 are used.
 
 use std::{
     collections::HashSet,
@@ -134,6 +145,7 @@ const APPLE_ARM64: &str = "aarch64-apple-darwin";
 const WINDOWS_ARM64: &str = "aarch64-pc-windows-msvc";
 const AARCH64_BE: &str = "aarch64_be-unknown-linux-gnu";
 const AARCH64_SOFTFLOAT: &str = "aarch64-unknown-none-softfloat";
+const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -210,6 +222,10 @@ const APPLE_ARM64_PROOFS: &[&str] = &["Result.AppleArm64"];
 
 /// Those for aarch64-pc-windows-msvc. They import all of `NEON_PROOFS`.
 const WINDOWS_ARM64_PROOFS: &[&str] = &["Result.WindowsArm64"];
+
+/// Those for a target with 32-bit pointers and no vector code in the crate.
+const PTR32_PROOFS: &[&str] =
+    &["Result.GenericPublic", "Result.GenericDispatch", "Result.Ptr32Public"];
 
 /// Those that need only the functions in `SCALAR`, for every target.
 const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
@@ -396,7 +412,13 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "4d07084354ad8d407e732277eaac7c78be0245453bc352cb7be868c59e3ec7a0"
         }
         (_, _, AARCH64_SOFTFLOAT) => panic!("{AARCH64_SOFTFLOAT} needs --hash"),
-        _ => panic!("{target} needs --word, --scalar or --hash"),
+        (Mode::Scalar, _, ARMV7) => {
+            "93b4933e31873cebfb09fb0fc437eace915b40c7df379316fc139b04b11de2fb"
+        }
+        (Mode::Hash, Build::Std | Build::Baseline, ARMV7) => {
+            "6f3941a4e23cfa50b7bd2b206d50cda7f3c1111f0b297ba208cb064a18ee1c64"
+        }
+        _ => panic!("no such capture for {target}"),
     }
 }
 
@@ -448,17 +470,27 @@ fn constructor(target: &str) -> &'static str {
         WINDOWS_ARM64 => "aarch64PcWindowsMsvc",
         AARCH64_BE => "aarch64BeUnknownLinuxGnu",
         AARCH64_SOFTFLOAT => "aarch64UnknownNoneSoftfloat",
+        ARMV7 => "armv7UnknownLinuxGnueabihf",
         _ => panic!("unexpected target {target}"),
     }
 }
 
-/// The instances that describe a target for which the default instance at the
-/// end of `Trusted.MirSemantics.Boundary` is wrong. [`collect`] then compiles
+/// The width of a pointer on the target.
+fn pointer_bits(target: &str) -> u32 {
+    match target {
+        ARMV7 => 32,
+        _ => 64,
+    }
+}
+
+/// The instances that describe a target for which the default instances at the
+/// end of `Trusted.MirSemantics.Boundary` are wrong. [`collect`] then compiles
 /// the theory and the proofs with these instead. It compiles `trusted/lean`
 /// once, from the same text for every target.
 fn instances(target: &str) -> &'static [&'static str] {
     match target {
         AARCH64_BE => &["Trusted.MirSemantics.bigEndian"],
+        ARMV7 => &["Trusted.MirAst.arm32Layout"],
         _ => &[],
     }
 }
@@ -474,6 +506,46 @@ fn target_layout(target: &str) -> String {
         "module\nprelude\npublic import Trusted.MirSemantics.Boundary\n\
          @[expose] public section\n{instances}end\n"
     )
+}
+
+/// What 32-bit pointers change throughout the proofs: `usize` and lengths stay
+/// below `2 ^ 32` and `2 ^ 31`, and `u64` has the alignment that
+/// `Exec/WordAlign` reads from the layout.
+const PTR32_WORDS: [(&str, &str); 6] = [
+    ("18446744073709551616", "4294967296"),
+    ("9223372036854775808", "2147483648"),
+    ("1152921504606846976", "268435456"),
+    ("2 ^ 63", "2 ^ 31"),
+    ("pointerWidthBits 64", "pointerWidthBits 32"),
+    ("3 ≤ al", "wordAlign ≤ al"),
+];
+
+/// Rewrite the proof `file` for 32-bit pointers with [`PTR32_WORDS`] and then
+/// with its part of `patch`, a unified diff. Every hunk must find its old lines
+/// exactly once. This changes proofs only: Lean checks the result, and the
+/// statements about a capture are those of its `Result` module.
+fn with_32_bit_pointers(file: &str, mut text: String, patch: &str) -> String {
+    for (old, new) in PTR32_WORDS {
+        text = text.replace(old, new);
+    }
+    let Some((_, rest)) = patch.split_once(&format!("\n+++ b/{file}\n")) else { return text };
+    let part = rest.split_once("\n--- a/").map_or(rest, |(part, _)| part);
+    for hunk in part.trim_end_matches('\n').split("@@\n").skip(1) {
+        let (mut old, mut new) = (String::from("\n"), String::from("\n"));
+        for line in hunk.lines().filter(|l| !l.starts_with("@@ ")) {
+            let (kind, line) = line.split_at_checked(1).unwrap_or((" ", ""));
+            assert!(["-", "+", " "].contains(&kind), "{file}: {kind}{line}");
+            if kind != "+" {
+                old.extend([line, "\n"]);
+            }
+            if kind != "-" {
+                new.extend([line, "\n"]);
+            }
+        }
+        assert_eq!(text.matches(&old).count(), 1, "{file} has other lines than{old}");
+        text = text.replace(&old, &new);
+    }
+    text
 }
 
 /// Add an import of `module` after the last one of `text`.
@@ -526,24 +598,27 @@ fn proof_module(build: Build, target: &str) -> &'static str {
 }
 
 /// A Lean module which checks that the captures of `--hash` or `--scalar` are
-/// for `target`, a 64-bit one, and that a module which imports them and the
-/// proofs speaks about the machine of that target. The results that this replay
-/// states are about those captures.
+/// for `target`, and that a module which imports them and the proofs speaks
+/// about the machine of that target: its byte order and its data layout. The
+/// results that this replay states are about those captures.
 fn target_check(builds: &[Build], target: &str) -> String {
     let modules = || builds.iter().map(|&build| proof_module(build, target));
-    // The module that declares the byte order which the proofs see.
+    // The module that declares the layout which the proofs see.
     let own = !instances(target).is_empty();
     let layout = if own { TARGET_LAYOUT } else { "Trusted.MirSemantics.Boundary" };
     let imports: String =
         modules().chain([layout]).map(|module| format!("import {module}\n")).collect();
+    let bits = pointer_bits(target);
     let checks: String = modules()
         .map(|module| {
             let target = constructor(target);
             format!(
                 "example : {module}.program.target = .{target} ∧ \
-                 {module}.program.pointerWidthBits = 64 := ⟨rfl, rfl⟩\n\
+                 {module}.program.pointerWidthBits = {bits} := ⟨rfl, rfl⟩\n\
                  example : (inferInstance : Trusted.MirSemantics.ByteOrder) = \
-                 Trusted.MirSemantics.targetByteOrder {module}.program.target := rfl\n"
+                 Trusted.MirSemantics.targetByteOrder {module}.program.target := rfl\n\
+                 example : (inferInstance : Trusted.MirAst.TargetLayoutProfile) = \
+                 {module}.program.target.layoutProfile := rfl\n"
             )
         })
         .collect();
@@ -657,6 +732,14 @@ fn collect(root: &Path, dir: &Path, name: &str, target: &str, modules: &mut Vec<
     let mut text = fs::read_to_string(&source).unwrap();
     let mut base = base;
     if !instances(target).is_empty() && (template.is_some() || name.starts_with("Anneal.")) {
+        if template.is_some() && pointer_bits(target) == 32 {
+            let patch = root.join("tests/itree_diff/tests/xxh3/hash/Ptr32.patch");
+            text = with_32_bit_pointers(
+                &format!("{file}.in"),
+                text,
+                &fs::read_to_string(patch).unwrap(),
+            );
+        }
         text = with_import(&text, TARGET_LAYOUT);
         base = dir.to_owned();
         fs::create_dir_all(dir.join(&file).parent().unwrap()).unwrap();
@@ -778,6 +861,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = AARCH64_SOFTFLOAT;
                 continue;
             }
+            Some("--target=armv7-unknown-linux-gnueabihf") => {
+                target = ARMV7;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -810,6 +897,7 @@ fn main() {
         Mode::Hash if target == WINDOWS_ARM64 => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == AARCH64_BE => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == AARCH64_SOFTFLOAT => vec![Build::Baseline],
+        Mode::Hash if target == ARMV7 => vec![Build::Std, Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {
@@ -823,7 +911,7 @@ fn main() {
     // Lean resolves a whole top-level namespace from its first matching
     // directory. Put the trace session's base and our additional modules
     // under one root, without writing into the shared cache. The theory in the
-    // cache is compiled for the default byte order.
+    // cache is compiled for the default data layout.
     for rel in expected_base_olean_rel_paths() {
         if own_layout && rel.starts_with("Anneal") {
             continue;
@@ -864,6 +952,7 @@ fn main() {
         Mode::Hash if target == WINDOWS_ARM64 => WINDOWS_ARM64_PROOFS,
         Mode::Hash if target == AARCH64_BE => BIG_ENDIAN_PROOFS,
         Mode::Hash if target == AARCH64_SOFTFLOAT => SOFTFLOAT_PROOFS,
+        Mode::Hash if pointer_bits(target) == 32 => PTR32_PROOFS,
         Mode::Hash => NEON_PROOFS,
         Mode::Scalar => SCALAR_PROOFS,
         _ => &[],

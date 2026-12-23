@@ -61,6 +61,8 @@ mod neon_targets;
 mod panic_args;
 #[path = "ops/primitives_and_arith.rs"]
 mod primitives_and_arith;
+#[path = "ops/slice_ops.rs"]
+mod slice_ops;
 #[path = "ops/slices_and_arrays.rs"]
 mod slices_and_arrays;
 #[path = "ops/statics.rs"]

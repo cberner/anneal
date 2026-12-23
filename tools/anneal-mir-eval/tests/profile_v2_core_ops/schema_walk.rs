@@ -22,7 +22,7 @@ use anneal_mir_eval::{
 };
 
 use super::{
-    neon,
+    library_ops, neon,
     targets::{
         NEON_TARGETS, TARGETS, Target, X86_TARGETS, machine, on_each_target, on_targets,
         word_struct, words,
@@ -74,7 +74,7 @@ fn variants<'a>(source: &'a str, name: &str) -> Vec<(&'a str, Vec<&'a str>)> {
 
 /// The types of the parameters of core operations. A field of any other type
 /// must be an enum that has operations of its own.
-const PARAMETERS: &[&str] = &["Ty", "IntTy", "Mutability", "Ordering", "BinOp"];
+const PARAMETERS: &[&str] = &["Ty", "IntTy", "IntWidth", "Mutability", "Ordering", "BinOp"];
 
 /// The enum of operations in the fields of an operation, if there is one.
 fn nested<'a>(types: &[&'a str]) -> Option<&'a str> {
@@ -827,6 +827,19 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let arg = (reference(SHARED, bound(210, 1, USIZE)), ptr(8, 0));
             let limit = variant(0, &[ptr(8, words(1))]);
             returned(no_fields(), &[arg], bound(214, 1, reference(SHARED, USIZE)), limit)
+        }
+        "Slice::Swap" => {
+            let args = [(bytes_mut(), slice_at(1, 0, 5)), len(0), len(4)];
+            writes(elem(&[]), &args, Ty::Unit, Val::Unit, 1, &[5, 2, 3, 4, 1, 6, 7, 8])
+        }
+        "Slice::Reverse" => {
+            let args = [(bytes_mut(), slice_at(1, 0, 5))];
+            writes(elem(&[]), &args, Ty::Unit, Val::Unit, 1, &[5, 4, 3, 2, 1, 6, 7, 8])
+        }
+        "Slice::BinarySearch" => {
+            let op = json!({ "width": "i8", "signed": false });
+            let args = [input(), (u8_ref(), ptr(1, 2))];
+            returned(op, &args, library_ops::search_result(), variant(0, &[Val::usize_val(2)]))
         }
         // Values, part by part.
         "Structural::Clone" => {

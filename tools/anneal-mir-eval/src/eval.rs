@@ -74,11 +74,11 @@ use crate::{
     target::{TargetLayout, with_target_layout},
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val,
-        check_args_match, check_val, enum_admitted, has_heap_handle_v2, has_provenance,
-        is_data_ty_v2, is_int_like_ty, is_owned_data_ty_v2, is_primitive_readable_ty,
-        is_rec_ty_well_formed, is_supported_local_ty, is_supported_pointee_v2,
-        is_supported_v1_local_ty, is_supported_v2_local_ty, is_unicode_scalar, is_zst_enum_ty,
-        simd_int_elem, unfolded, val_words_fit_target,
+        check_args_match, check_val, enum_admitted, has_heap_handle_v2, has_owned_slice_ptr_v2,
+        has_provenance, is_data_ty_v2, is_int_like_ty, is_owned_data_ty_v2,
+        is_primitive_readable_ty, is_rec_ty_well_formed, is_supported_local_ty,
+        is_supported_pointee_v2, is_supported_v1_local_ty, is_supported_v2_local_ty,
+        is_unicode_scalar, is_zst_enum_ty, simd_int_elem, unfolded, val_words_fit_target,
     },
 };
 
@@ -571,17 +571,22 @@ pub fn is_fake_ptr_metadata_local_v2(body: &Body, lid: usize) -> bool {
 }
 
 /// Return `true` when every `Rvalue::FakeAddressOf` in `body` writes to an
-/// unprojected local satisfying [`is_fake_ptr_metadata_local_v2`], matching
-/// `Trusted.MirSemantics.bodyFakeAddressOfValidV2`.
+/// unprojected local satisfying [`is_fake_ptr_metadata_local_v2`], and only
+/// such locals point to slices of owned data ([`has_owned_slice_ptr_v2`]),
+/// matching `Trusted.MirSemantics.bodyFakeAddressOfValidV2`.
 pub fn body_fake_address_of_valid_v2(body: &Body) -> bool {
-    body.blocks.iter().all(|bb| {
-        bb.statements.iter().all(|stmt| match stmt.as_assign() {
-            Some((dst_local, dst_proj, Rvalue::FakeAddressOf { .. })) => {
-                dst_proj.is_empty() && is_fake_ptr_metadata_local_v2(body, dst_local as usize)
-            }
-            _ => true,
+    body.local_tys
+        .iter()
+        .enumerate()
+        .all(|(lid, ty)| !has_owned_slice_ptr_v2(ty) || is_fake_ptr_metadata_local_v2(body, lid))
+        && body.blocks.iter().all(|bb| {
+            bb.statements.iter().all(|stmt| match stmt.as_assign() {
+                Some((dst_local, dst_proj, Rvalue::FakeAddressOf { .. })) => {
+                    dst_proj.is_empty() && is_fake_ptr_metadata_local_v2(body, dst_local as usize)
+                }
+                _ => true,
+            })
         })
-    })
 }
 
 /// Return `true` when `body` declares any non-`FakeForPtrMetadata` raw-pointer
@@ -6535,7 +6540,6 @@ fn exec_core_call_op(
             | CoreCallOp::SliceGetUncheckedRangeTo
             | CoreCallOp::SliceGetUncheckedRangeFrom
             | CoreCallOp::SliceGetUncheckedRange
-            | CoreCallOp::SliceGetUncheckedIndex
             | CoreCallOp::SliceIsEmpty { .. }
             | CoreCallOp::SliceLast { .. }
             | CoreCallOp::SliceGet { .. }
@@ -6561,6 +6565,12 @@ fn exec_core_call_op(
             | CoreCallOp::SliceNext,
             _,
         ) => slices_v2::exec_slice_op_v2(mem, moved, op, args, dst_ty, endian),
+        (CoreCallOp::SliceGetUncheckedIndex, _) => {
+            library_ops_v2::exec_get_unchecked_index(mem, args, dst_ty, endian)
+        }
+        (CoreCallOp::Slice { op }, _) => {
+            library_ops_v2::exec_slice(mem, moved, op, args, dst_ty, endian)
+        }
         (CoreCallOp::Structural { op }, _) => {
             library_ops_v2::exec_structural(mem, moved, op, args, dst_ty, endian)
         }

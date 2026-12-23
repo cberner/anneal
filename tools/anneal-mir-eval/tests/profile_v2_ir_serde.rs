@@ -395,6 +395,8 @@ fn every_core_call_op_round_trips() {
     }
     // Operations that share one kind, by the operation that they carry.
     let families = [
+        ("slice", "swap reverse", json!({ "elem": ty })),
+        ("slice", "binary_search", int.clone()),
         ("structural", "clone", json!({ "ty": ty })),
         ("vec", "is_empty clear truncate pop insert remove swap_remove extend_vec", json!({})),
         ("vec", "index_range", json!({ "mutability": "mut" })),
@@ -409,7 +411,7 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{family}::{kind} is not distinct");
         }
     }
-    assert_eq!(seen.len(), 241);
+    assert_eq!(seen.len(), 244);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

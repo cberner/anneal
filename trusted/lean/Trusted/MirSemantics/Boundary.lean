@@ -800,6 +800,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone
   | .atomicFence | .atomicCompilerFence | .spinLoop => true
+  | .slice op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
   | .vec op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
   | .structural op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
 
@@ -1131,7 +1132,8 @@ noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
 target layout, Profile v2, non-empty `identity`, empty `basicBlocks` (no
 executable body), exact signature-only `locals`
 (`locals.length = argumentCount + 1`), no reference/raw-pointer mixing or nested
-`&&int` signature types, all signature types in `isSupportedV2LocalTy`, and
+`&&int` signature types, all signature types in `isSupportedV2LocalTy` and none
+that only a bounds-check temporary may have (`tyHasOwnedSlicePtrV2`), and
 coherent self-recursive struct types and vtable descriptors in `p`. -/
 noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits tp.ptrBits &&
@@ -1143,6 +1145,7 @@ noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     Nat.beq body.locals.length (body.argumentCount + 1) &&
     !bodyMixesRefsAndRawPtrsV2 body &&
     !bodyHasNestedRefSignatureV2 body &&
+    !body.locals.any tyHasOwnedSlicePtrV2 &&
     body.locals.all isSupportedV2LocalTy &&
     programRecTysAndVTablesAdmittedV2 p body
 
@@ -1524,13 +1527,16 @@ noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body
 
-/-- Static admission for external stub bodies under `mirProfileVersion = 3`. -/
+/-- Static admission for external stub bodies under `mirProfileVersion = 3`. As
+in `StubBodyStaticAdmittedV2`, no signature type is one that only a bounds-check
+temporary may have (`tyHasOwnedSlicePtrV2`). -/
 noncomputable def StubBodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 3 &&
     !stringIsEmpty body.identity &&
     body.isExternal && body.basicBlocks.isEmpty &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&
+    !body.locals.any tyHasOwnedSlicePtrV2 &&
     body.locals.all isSupportedTbLocalTy &&
     bodyIteratorUsesValidV2 body &&
     !bodyMixesHeapHandleAndRawPtrTb body &&

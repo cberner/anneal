@@ -30,7 +30,7 @@ use crate::{
     target::TargetLayout,
     value::{
         FaultDetail, PtrVal, UbClass, Val, check_val, has_interior_mutability_v2, is_data_ty_v2,
-        is_sized_no_ref_v2, is_slice_iterator_state,
+        is_owned_data_ty_v2, is_sized_no_ref_v2, is_slice_iterator_state,
     },
 };
 
@@ -56,14 +56,14 @@ fn slice_ref(ty: &Ty) -> Option<(Mutability, &Ty)> {
 }
 
 /// A slice reference argument together with its element type.
-struct SliceArg<'a> {
-    mutability: Mutability,
-    elem: &'a Ty,
-    ptr: PtrVal,
-    len: u64,
+pub(super) struct SliceArg<'a> {
+    pub(super) mutability: Mutability,
+    pub(super) elem: &'a Ty,
+    pub(super) ptr: PtrVal,
+    pub(super) len: u64,
 }
 
-fn slice_arg<'a>(arg: &'a (Ty, Val)) -> Option<SliceArg<'a>> {
+pub(super) fn slice_arg<'a>(arg: &'a (Ty, Val)) -> Option<SliceArg<'a>> {
     let (mutability, elem) = slice_ref(&arg.0)?;
     let Val::SlicePtr { ptr, len } = arg.1 else { return None };
     Some(SliceArg { mutability, elem, ptr, len })
@@ -84,13 +84,13 @@ fn shared_slice_arg<'a>(args: &'a [(Ty, Val)]) -> Option<SliceArg<'a>> {
     slice_arg(arg).filter(|s| s.mutability == Mutability::Shared)
 }
 
-fn elem_size(elem: &Ty) -> Result<u64, FaultDetail> {
+pub(super) fn elem_size(elem: &Ty) -> Result<u64, FaultDetail> {
     layout_of_ty(elem, true)
         .map(|lay| lay.size)
         .ok_or_else(|| FaultDetail::unsupported("slice element has no Profile v2 layout"))
 }
 
-fn check_slice(
+pub(super) fn check_slice(
     mem: &MemoryState,
     endian: TargetEndian,
     mutability: Mutability,
@@ -372,7 +372,7 @@ fn exec_subslice(
     returned(Val::SlicePtr { ptr, len: end - start })
 }
 
-/// `execSliceSplitAtCall`, whose elements may also be integer arrays
+/// `execSliceSplitAtCall`, whose elements may also be owned data
 /// (`sliceSplitElemV2`).
 fn exec_split_at(
     mem: &MemoryState,
@@ -389,8 +389,7 @@ fn exec_split_at(
     };
     let dst_ok = matches!(dst_ty, Ty::Tuple { fields } if fields.len() == 2
         && fields.iter().all(half_ok));
-    let elem_ok = is_sized_no_ref_v2(elem)
-        || matches!(elem, Ty::Array { elem, .. } if matches!(elem.as_ref(), Ty::Int(_)));
+    let elem_ok = is_sized_no_ref_v2(elem) || is_owned_data_ty_v2(elem);
     if !mid_ty.is_usize() || !dst_ok || !elem_ok || !elem.structural_eq(s.elem) {
         return Err(signature_mismatch());
     }

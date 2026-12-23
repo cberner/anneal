@@ -1286,11 +1286,6 @@ fn refuses_unsupported_core_scalar_ops() {
             "unsupported get_unchecked index type",
         ),
         (
-            "get-unchecked-mut-index",
-            "pub unsafe fn selected(s: &mut [u16], idx: usize) -> u16 { unsafe { *s.get_unchecked_mut(idx) } }\n",
-            "unsupported core/alloc call",
-        ),
-        (
             "get-unchecked-enum-slice",
             "#[repr(u8)] pub enum Tag { A = 0, B = 1 }\n\
              pub unsafe fn selected<'a>(s: &'a [Tag], start: usize, end: usize) -> &'a [Tag] {\n\
@@ -1303,7 +1298,7 @@ fn refuses_unsupported_core_scalar_ops() {
             "pub unsafe fn selected<'a>(s: &'a mut [u16], start: usize, end: usize) -> &'a mut [u16] {\n\
                  unsafe { s.get_unchecked_mut(start..end) }\n\
              }\n",
-            "unsupported core/alloc call",
+            "index type `std::ops::Range<usize>` in",
         ),
     ] {
         let fixture = Capture::new(source.as_bytes());

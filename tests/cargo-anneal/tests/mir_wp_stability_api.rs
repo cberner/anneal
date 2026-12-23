@@ -179,8 +179,8 @@ fn run_request(dir: &Path, name: &str, request: &Value) -> VerifyOutcome {
     let req_path = dir.join(format!("{name}.json"));
     fs::write(&req_path, serde_json::to_vec_pretty(request).unwrap()).unwrap();
     let artifacts = dir.join(format!("artifacts-{name}"));
-    let output = Command::new(cli)
-        .current_dir(dir)
+    let mut cmd = Command::new(cli);
+    cmd.current_dir(dir)
         .env("HOME", cache.home_dir())
         .env("XDG_CACHE_HOME", cache.xdg_cache_home())
         .args(["verify", "--format", "json"])
@@ -193,9 +193,11 @@ fn run_request(dir: &Path, name: &str, request: &Value) -> VerifyOutcome {
         .arg("--request")
         .arg(&req_path)
         .arg("--artifacts")
-        .arg(&artifacts)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run {name}: {e}"));
+        .arg(&artifacts);
+    if let Some(pb) = &tools.prebuilt_dir {
+        cmd.arg("--prebuilt-dir").arg(pb);
+    }
+    let output = cmd.output().unwrap_or_else(|e| panic!("failed to run {name}: {e}"));
     let receipt = VerifyReceipt::from_json_slice(&output.stdout).unwrap_or_else(|e| {
         panic!(
             "{name} did not emit valid Schema v3 JSON receipt: {e}\nstdout:\n{}\nstderr:\n{}",

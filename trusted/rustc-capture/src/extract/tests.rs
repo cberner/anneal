@@ -15,8 +15,8 @@ use rustc_middle::mir::interpret::{AllocRange, Allocation};
 
 use crate::ir::{self, ConstLit, IntTy, IntWidth};
 use crate::mir_shared::{
-    check_neon_target, enables_only_neon, is_x86, read_rodata_bytes_from_alloc,
-    read_rodata_scalar_from_alloc,
+    check_neon_target, enabled_x86_features, enables_only_neon, is_x86,
+    read_rodata_bytes_from_alloc, read_rodata_scalar_from_alloc,
 };
 
 use super::calls::*;
@@ -61,6 +61,35 @@ fn x86_features_belong_to_both_x86_architectures() {
     assert!(is_x86(&Arch::X86) && is_x86(&Arch::X86_64));
     for arch in [Arch::AArch64, Arch::Arm, Arch::Arm64EC, Arch::PowerPC, Arch::Wasm32] {
         assert!(!is_x86(&arch), "{arch:?}");
+    }
+}
+
+/// `x86_requirement` records the explicit features of an x86 function. It
+/// refuses a list that is not their closure in the table that Lean uses.
+#[test]
+fn x86_functions_record_their_explicit_features() {
+    use ir::X86Feature::{Bmi1, Gfni, Sse};
+    use rustc_middle::middle::codegen_fn_attrs::TargetFeatureKind::{Enabled, Forced, Implied};
+    let enabled = |features: &[_]| enabled_x86_features(features.iter().copied());
+    let gfni = [(Enabled, "gfni"), (Implied, "sse2"), (Implied, "sse")];
+    assert_eq!(enabled(&gfni), Some([Gfni].into()));
+    assert_eq!(enabled(&[&gfni[..], &[(Enabled, "bmi1")]].concat()), Some([Bmi1, Gfni].into()));
+    assert_eq!(enabled(&[(Enabled, "sse")]), Some([Sse].into()));
+    for features in [
+        &[][..],
+        &[(Implied, "sse")],
+        &[(Forced, "sse")],
+        &[(Enabled, "bmi1"), (Forced, "sse")],
+        &[(Enabled, "gfni"), (Implied, "sse2"), (Forced, "sse")],
+        &[(Enabled, "nosuch")],
+        &[(Enabled, "bmi1"), (Implied, "nosuch")],
+        &[(Enabled, "soft-float")],
+        // Something that the table says is implied is missing.
+        &gfni[..2],
+        // Something is listed that the table does not relate to the rest.
+        &[(Enabled, "sse"), (Implied, "sse2")],
+    ] {
+        assert_eq!(enabled(features), None, "{features:?}");
     }
 }
 

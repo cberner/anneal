@@ -15,6 +15,7 @@ public import Trusted.MirModel
 public import Trusted.MirSemantics.Enum
 public import Trusted.MirSemantics.State
 public import Trusted.MirSemantics.Step
+public import Trusted.MirSemantics.X86Dispatch
 
 @[expose] public section
 
@@ -868,108 +869,19 @@ noncomputable def programVTablesAdmittedV2 (p : Program) (body : Body) : Bool :=
     p.vtables.all (vtableDescAdmittedV2 p) &&
     bodyDynTraitIdsAdmittedV2 p.vtables body
 
-/-- A direct call must establish the callee's hardware requirement. The
-pinned compiler checks "Target features enabled in callee's `#[target_feature]`
-but missing in caller's `#[target_feature]`." An unsafe block can satisfy the
-compiler's syntax check but cannot establish feature availability.
-https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_build/src/check_unsafety.rs#L417-L457
-https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_build/src/check_unsafety.rs#L658-L659 -/
-noncomputable def coversX86 (available required : X86Requirement) : Bool :=
-  match required, available with
-  | .baseline, _ | .avx2, .avx2 | _, .avx512f => true
-  | _, _ => false
-
-/-- Include unwind edges. In particular a normal return edge from a detector
-does not justify any assumption on its cleanup path.
-https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1030-L1044
-"Cleanup(BasicBlock)" -/
-noncomputable def edgeToV2 (dest : Nat) (t : TerminatorKind) : Bool :=
-  let cleanup := fun u => match u with
-    | UnwindAction.cleanup b => Nat.beq b dest
-    | _ => false
-  match t with
-  | .goto b => Nat.beq b dest
-  | .switchInt _ ts => Nat.beq ts.otherwise dest ||
-      ts.branches.any (fun e => Nat.beq e.2 dest)
-  | .assert _ _ _ b u | .drop _ b u => Nat.beq b dest || cleanup u
-  | .call _ _ _ b u | .callNe _ _ _ b u | .coreCall _ _ _ b u
-  | .sysrootCall _ _ _ b u | .osSync _ _ _ b u
-  | .callVia _ _ _ _ b u | .callIndirect _ _ _ _ b u
-  | .vtableCall _ _ _ _ b u =>
-    cleanup u || (match b with
-      | some n => Nat.beq dest n
-      | none => false)
-  | .return_ | .unreachable | .unwindResume => false
-  | .unsupported => true
-
-noncomputable def endsInFalse (stmts : List StatementKind) (localId : Nat) : Bool :=
-  match stmts.reverse with
-  | .assign dst (.use (.constant ⟨.bool, .scalar bits⟩)) :: _ =>
-    dst.projection.isEmpty && Nat.beq dst.localId localId && Nat.beq bits.toNat 0
-  | _ => false
-
-/-- The block-expression expansion of the macro joins the detector with
-a constant-true arm. Ignore that arm only if it is unreachable. Every
-predecessor must switch on a freshly assigned false and take the true edge.
-Block zero can also be entered without traversing any switch. -/
-noncomputable def unreachableCfgArm (body : Body) (idx : Nat) : Bool :=
-  !Nat.beq idx 0 && body.basicBlocks.any (fun b => edgeToV2 idx b.terminator) &&
-  body.basicBlocks.all (fun pred =>
-    !edgeToV2 idx pred.terminator ||
-    match pred.terminator with
-    | .switchInt (.copy p) ⟨[(k, no)], yes⟩
-    | .switchInt (.move p) ⟨[(k, no)], yes⟩ =>
-      Nat.beq yes idx && !Nat.beq no idx && Nat.beq k.toNat 0 &&
-        p.projection.isEmpty && endsInFalse pred.statements p.localId
-    | _ => false)
-
-/-- Check every way into the switch. Except for retiring other locals,
-the switch must consume the detector's return immediately. -/
-noncomputable def x86SwitchSource (body : Body) (idx localId : Nat)
-    (stmts : List StatementKind) (wide : Bool) : Bool :=
-  endsInFalse stmts localId ||
-  (!Nat.beq idx 0 && stmts.all (fun stmt =>
-    match stmt with
-    | .storageDead dead => !Nat.beq dead localId
-    | _ => false) &&
-    body.basicBlocks.zipIdx.all (fun e =>
-      !edgeToV2 idx e.1.terminator ||
-      match e.1.terminator with
-      | .goto _ => unreachableCfgArm body e.2
-      | .coreCall (.x86Detect isWide _) [] dst (some next) u =>
-        Nat.beq idx next && (isWide == wide) &&
-          dst.projection.isEmpty && Nat.beq dst.localId localId &&
-          (match u with
-           | .cleanup _ => false
-           | _ => true)
-      | _ => false))
-
-/-- The backend call block has no incoming edge except a true branch.
-Block zero also has an implicit function entry edge. -/
-noncomputable def guardedBackend (body : Body) (dest : Nat) (wide : Bool) : Bool :=
-  !Nat.beq dest 0 && body.basicBlocks.zipIdx.all (fun e =>
-    !edgeToV2 dest e.1.terminator ||
-    match e.1.terminator with
-    | .switchInt (.copy p) ⟨[(k, no)], yes⟩
-    | .switchInt (.move p) ⟨[(k, no)], yes⟩ =>
-      Nat.beq yes dest && !Nat.beq no dest && Nat.beq k.toNat 0 &&
-        p.projection.isEmpty && x86SwitchSource body e.2 p.localId e.1.statements wide
-    | _ => false)
-
 /-- A function that the capturing session compiles has the features of that
 build as well as its own. The pinned compiler gives LLVM both sets for every
 function:
 `let target_features =
 global_features.chain(function_features).intersperse(",").collect::<String>();`
-The closures are totally ordered, so one of the two covers any requirement
-that their union covers. This compares recorded features. That the machine
-has the build's feature is an assumption of the receipt. A body from an
-`--extern` crate may have been compiled without it, and then only that
-assumption lets the body enter such a callee.
+This compares recorded features. That the machine has the features of the build
+is an assumption of the receipt. A body from an `--extern` crate may have been
+compiled without them, and then only that assumption lets the body enter a
+callee that needs them.
 https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_llvm/src/attributes.rs#L356-L367 -/
 noncomputable def buildCoversX86 (p : Program) (body : Body)
     (required : X86Requirement) : Bool :=
-  coversX86 body.targetFeature required || coversX86 p.targetFeature required
+  coversX86 (x86Available p body) required
 
 /-- Core calls that model an x86 instruction or CPU query. Upstream compiles
 the intrinsics under
@@ -1003,8 +915,7 @@ noncomputable def isNeonCoreCall : CoreCallOp → Bool
 CPU has: those of x86 if `x86` holds, and those of NEON if `neon` holds. -/
 noncomputable def machineAdmittedV2 (x86 neon : Bool) (p : Program)
     (body : Body) : Bool :=
-  (x86 || coversX86 .baseline p.targetFeature &&
-      coversX86 .baseline body.targetFeature) &&
+  (x86 || p.targetFeature.isEmpty && body.targetFeature.isEmpty) &&
     body.basicBlocks.all (fun bb =>
       match bb.terminator with
       | .coreCall op _ _ _ _ =>
@@ -1070,19 +981,23 @@ noncomputable def targetLayoutAdmittedV2 (p : Program) : Bool :=
   PtrWidth.beq tp.ptrWidth p.target.layoutProfile.ptrWidth &&
     AbiAlignTable.beq tp.aligns p.target.layoutProfile.aligns
 
-/-- For indirect calls the runtime callee is unknown. Conservatively check
-all possible bodies, including those reached through vtables. -/
+/-- A call must establish the callee's hardware requirement. The pinned compiler
+checks "Target features enabled in callee's `#[target_feature]` but missing in
+caller's `#[target_feature]`." An unsafe block can satisfy the compiler's syntax
+check but cannot establish feature availability. A direct call can also rely on
+the detectors that guard its block. For indirect calls the runtime callee is
+unknown. Conservatively check all possible bodies, including those reached
+through vtables.
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_build/src/check_unsafety.rs#L417-L457
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_build/src/check_unsafety.rs#L658-L659 -/
 noncomputable def targetCallsAdmittedV2 (p : Program) (body : Body) : Bool :=
   targetMachineAdmittedV2 p body && body.basicBlocks.zipIdx.all (fun e =>
     match e.1.terminator with
     | .call id _ _ _ _ =>
       match getElem? p.bodies id with
       | none => false
-      | some b => buildCoversX86 p body b.targetFeature ||
-        match b.targetFeature with
-        | .baseline => true
-        | .avx2 => guardedBackend body e.2 false
-        | .avx512f => guardedBackend body e.2 true
+      | some b =>
+        x86CallCovered (x86Available p body) b.targetFeature body e.2
     | .callNe id _ _ _ _ | .callVia _ id _ _ _ _ =>
       match getElem? p.bodies id with
       | none => false
@@ -1360,34 +1275,37 @@ the MIR as captured.
 https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L12-L26
 
 That a positive answer is right is an assumption about the machine. It is the
-same one for every `x86_64` target, because "x86 run-time feature detection is
-OS independent." The detector reads CPUID and XCR0. It reports AVX2 or AVX-512F
-only if the processor lists the feature and "The OS must have signaled the CPU
-that it supports saving and restoring" the registers that the feature uses.
+same one for every x86 target, because "x86 run-time feature detection is OS
+independent." The detector reads CPUID and XCR0. It reports a feature only if
+the processor lists it. For a feature that is read "if os_avx_support" or under
+a further such condition, "The OS must have signaled the CPU that it supports
+saving and restoring" the registers that the feature uses. `x86Unchecked` lists
+the features for which the detector does not check that.
 https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/os/x86.rs#L1
-https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/os/x86.rs#L184-L281
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/os/x86.rs#L184-L308
 
-On macOS the answer for AVX-512F depends on the thread that detects. "On
-machines with AVX512 support, by default, threads are created with AVX512 masked
-off in XCR0", and the first such instruction of a thread turns it on. So a
-positive answer is right on every thread. But if two threads are the first to
-detect, each stores its own answer, and one run can see both. Capture therefore
-refuses a macOS program in which a run can ask twice (`asks_avx512f_twice` in
-`trusted/rustc-capture/src/ir/detection.rs`). A claim that compares two runs
-still assumes that both get the same answer. The kernels of macOS 10.15.6 to
-12.1 do not meet the assumption about the machine: they "have a bug that can
-cause corruption of the AVX512 mask registers (K0-K7) upon signal return".
+On macOS the answers for the features of AVX-512 depend on the thread that
+detects. "On machines with AVX512 support, by default, threads are created with
+AVX512 masked off in XCR0", and the first such instruction of a thread turns it
+on. So a positive answer is right on every thread. But if two threads are the
+first to detect, each stores its own answers, and one run can see both. Capture
+therefore refuses a macOS program in which a run can ask for one of these
+features twice (`asks_twice` in `trusted/rustc-capture/src/ir/detection.rs`). A
+claim that compares two runs still assumes that both get the same answers. The
+kernels of macOS 10.15.6 to 12.1 do not meet the assumption about the machine:
+they "have a bug that can cause corruption of the AVX512 mask registers (K0-K7)
+upon signal return".
 https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/i386/fpu.c#L214-L238
 https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/cache.rs#L95-L101
 https://github.com/golang/sys/blob/15129aafc3056028aa2694528ac20373f8cd34e4/cpu/cpu_darwin_x86.go#L22-L26 -/
-noncomputable def onX86Machine (p : Program) (avx2 avx512f : Bool) : Program :=
+noncomputable def onX86Machine (p : Program) (has : X86Feature → Bool) :
+    Program :=
   { p with bodies := p.bodies.map (fun b =>
     { b with basicBlocks := b.basicBlocks.map (fun bb =>
       match bb.terminator with
-      | .coreCall (.x86Detect wide _) args dst target unwind =>
-        let answer := if wide then avx512f else avx2
+      | .coreCall (.x86Detect f _) args dst target unwind =>
         { bb with
-          terminator := .coreCall (.x86Detect wide answer) args dst target unwind }
+          terminator := .coreCall (.x86Detect f (has f)) args dst target unwind }
       | _ => bb) }) }
 
 noncomputable def usesX86Detection (p : Program) : Bool :=
@@ -1396,15 +1314,16 @@ noncomputable def usesX86Detection (p : Program) : Bool :=
     | .coreCall (.x86Detect _ _) _ _ _ _ => true
     | _ => false))
 
-/-- Capture emits false for both detector bits. Check that instance and
-quantify over the two independent bits in the trusted claim. This also
-checks the specification, call-site obligations and step bounds with the
-same answers as the execution. Without detection the claim is unchanged. -/
+/-- Capture emits `false` for every detector. Check that instance and quantify
+in the trusted claim over the machines, given by one independent answer for each
+feature. This also checks the specification, call-site obligations and step
+bounds with the same answers as the execution. Without detection the claim is
+unchanged. -/
 @[reducible] noncomputable def everyX86Machine (p : Program)
     (claim : Program → Prop) : Prop :=
   match usesX86Detection p with
   | false => claim p
-  | true => claim p ∧ ∀ a b : Bool, claim (onX86Machine p a b)
+  | true => claim p ∧ ∀ has : X86Feature → Bool, claim (onX86Machine p has)
 
 /-- Profile v2 top-level one-argument verification obligation for a whole-crate
 capture (`c.program.scope = .crate`). Completeness of `c.program.bodies` is the

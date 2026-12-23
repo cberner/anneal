@@ -220,7 +220,7 @@ fn loads_and_stores_go_through_an_unaligned_lane_pointer() {
 fn neon_needs_an_aarch64_program_and_the_detector_has_no_answer() {
     let detect = json!({ "kind": "neon_detect" });
     assert_eq!(neon(&detect, &[], &Ty::Bool), Unsupported);
-    let x86 = json!({ "kind": "x86_detect", "avx512f": true });
+    let x86 = json!({ "kind": "x86_detect", "feature": "avx512f" });
     assert_eq!(neon(&x86, &[], &Ty::Bool), Unsupported);
 
     let mem = [alloc(1, SHARED, &[0; 16])];

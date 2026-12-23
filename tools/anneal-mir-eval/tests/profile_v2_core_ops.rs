@@ -26,6 +26,8 @@ mod calls;
 mod neon;
 #[path = "profile_v2_core_ops/references_and_admission.rs"]
 mod references_and_admission;
+#[path = "profile_v2_core_ops/x86_dispatch.rs"]
+mod x86_dispatch;
 
 const SHARED: Mutability = Mutability::Shared;
 const MUT: Mutability = Mutability::Mut;

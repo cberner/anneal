@@ -179,12 +179,12 @@ public theorem verify : Expected.claim := by
     exact ?_
 
   -- Only programs with runtime x86 detection reach the second hole.
-  -- `everyX86Machine` requires a proof for every pair of detector answers.
+  -- `everyX86Machine` requires a proof for all answers of the detectors.
   first
   | exact captured
-  | refine ⟨captured, fun avx2 avx512f => ?_⟩
+  | refine ⟨captured, fun has => ?_⟩
     change ProgramVerifiedV2
-      (onX86Machine Captured.program avx2 avx512f) Spec.specs
+      (onX86Machine Captured.program has) Spec.specs
     refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩
     exact ?_
 

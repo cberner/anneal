@@ -20,6 +20,7 @@ mod fake_address_of;
 mod neon;
 mod profile_v2;
 mod types_layout;
+mod x86;
 
 fn u8_ty() -> Ty {
     Ty::Int(IntTy { width: IntWidth::I8, signed: false })

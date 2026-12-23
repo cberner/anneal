@@ -136,26 +136,153 @@ expected_baseline_diagnostic = "admits a forged builtin --cfg"
 
 [[guards]]
 guard_id = "extract_target_feature_callee_covered"
-target_file = "trusted/rustc-capture/src/ir/serialize.rs"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
 mode = "unit"
 description = "Program construction refuses a call whose requirement the build does not cover"
-anchor = "                        && !required.covered_by(target_feature)"
-replacement = "                        && false"
+anchor = "            if self.available.contains(&feature) {"
+replacement = "            if true {"
 unit_test_name = "ir::tests::calls_terminators::build_target_feature_covers_callees_and_selects_default_profile_v2"
+
+[[guards]]
+guard_id = "extract_x86_dispatch_indirect"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "Only a direct call can rely on a detector"
+anchor = "            return x86_missing(&self.available, required);"
+replacement = "            return None;"
+unit_test_name = "ir::tests::x86::only_direct_calls_rely_on_detectors"
+
+[[guards]]
+guard_id = "extract_x86_dispatch_direct"
+target_file = "trusted/rustc-capture/src/ir/serialize.rs"
+mode = "unit"
+description = "A call through a function item does not count as direct"
+anchor = "                let direct = matches!(block.terminator, Terminator::Call { .. }).then_some(idx);"
+replacement = "                let direct = Some(idx);"
+unit_test_name = "ir::tests::x86::only_direct_calls_rely_on_detectors"
+
+[[guards]]
+guard_id = "extract_x86_dispatch_report"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "A detector reports only its own feature and what that implies"
+anchor = "            let detectors = needed.iter().copied().filter(|d| d.reports(feature)).collect();"
+replacement = "            let detectors = needed.iter().copied().collect();"
+unit_test_name = "ir::tests::x86::a_report_covers_what_the_feature_implies"
+
+[[guards]]
+guard_id = "extract_x86_dispatch_detectors"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "Only the detectors for features that the callee needs count"
+anchor = "            let detectors = needed.iter().copied().filter(|d| d.reports(feature)).collect();"
+replacement = """
+            let all = needed.iter().chain(X86Feature::ALL);
+            let detectors = all.copied().filter(|d| d.reports(feature)).collect();"""
+unit_test_name = "ir::tests::x86::wrong_feature"
+
+[[guards]]
+guard_id = "extract_x86_dispatch_unchecked"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "The F16C and VPCLMULQDQ detectors do not report AVX"
+anchor = "            Self::F16c | Self::Vpclmulqdq => &[Self::Avx],"
+replacement = "            Self::F16c | Self::Vpclmulqdq => &[],"
+unit_test_name = "ir::tests::x86::unchecked_implications_need_their_own_report"
+
+[[guards]]
+guard_id = "extract_x86_dispatch_borrowed"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "A write through a pointer can change a borrowed local"
+anchor = "        self.locals.retain(|local| !self.borrowed.contains(local));"
+replacement = "        let _ = self.borrowed;"
+unit_test_name = "ir::tests::x86::changed_flag"
+
+[[guards]]
+guard_id = "extract_x86_dispatch_place_write"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "A write to a place that is not a local can go through a pointer"
+anchor = "        if !place.projection.is_empty() {"
+replacement = "        if false {"
+unit_test_name = "ir::tests::x86::changed_flag"
+
+[[guards]]
+guard_id = "extract_x86_dispatch_call_pointer"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "A call can write through a pointer"
+anchor = """
+        known.write(dst, false);
+        known.forget_borrowed();"""
+replacement = "        known.write(dst, false);"
+unit_test_name = "ir::tests::x86::changed_flag"
+
+[[guards]]
+guard_id = "extract_x86_dispatch_borrowed_raw"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "A raw pointer to a local borrows it"
+anchor = """
+            | Rvalue::AddressOf { place, .. }
+            | Rvalue::FakeAddressOf { place } => Some(place.local),"""
+replacement = "            | Rvalue::FakeAddressOf { place } => Some(place.local),"
+unit_test_name = "ir::tests::x86::changed_flag"
+
+[[guards]]
+guard_id = "extract_x86_dispatch_unwind"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "Unwind edges lead to their cleanup blocks"
+anchor = "            edges.push((*block, unwound));"
+replacement = "            let _ = (block, unwound);"
+unit_test_name = "ir::tests::x86::bypass"
+
+[[guards]]
+guard_id = "extract_x86_dispatch_checked_unwind"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "Assertions can unwind"
+anchor = """
+        Terminator::Assert { target, unwind, .. } => {
+            edges(Some(*target), known.clone(), unwind, known)"""
+replacement = """
+        Terminator::Assert { target, unwind, .. } => {
+            edges(Some(*target), known.clone(), &UnwindAction::Continue, known).into_iter().filter(|_| unwind == unwind).collect()"""
+unit_test_name = "ir::tests::x86::bypass"
+
+[[guards]]
+guard_id = "extract_x86_dispatch_switch_targets"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "A switch with several values can go to each of its blocks"
+anchor = "                .map(|(_, block)| *block)"
+replacement = "                .map(|_| *otherwise)"
+unit_test_name = "ir::tests::x86::bypass"
+
+[[guards]]
+guard_id = "extract_x86_dispatch_revisit"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "A block is visited again if less is known on another path"
+anchor = "            if before.is_subset(&known.locals) {"
+replacement = "            if true || before.is_subset(&known.locals) {"
+unit_test_name = "ir::tests::x86::merge"
 
 [[guards]]
 guard_id = "extract_target_feature_intrinsic_covered"
 target_file = "trusted/rustc-capture/src/extract/calls.rs"
 mode = "capture"
 description = "An x86 intrinsic needs a feature that its caller requires or the build enables"
-anchor = "                    if !feature.covered_by(own) && !feature.covered_by(build) {"
-replacement = "                    if false {"
+anchor = "                    if let Some(feature) = ir::x86_missing(&available, &required) {"
+replacement = "                    if let Some(feature) = ir::x86_missing(&available, &required).filter(|_| false) {"
 negative_source = """
 use core::arch::x86_64::*;
 pub fn selected(a: __m256i, b: __m256i) -> __m256i { unsafe { _mm256_add_epi64(a, b) } }
 """
 capture_scope = "crate"
-expected_baseline_diagnostic = "requires target-feature Avx2"
+expected_baseline_diagnostic = "requires target-feature avx2"
 
 [[guards]]
 guard_id = "extract_target_feature_default_mode_only"
@@ -1405,10 +1532,10 @@ mode = "capture"
 description = "collect refuses a macOS program in which a run can detect AVX-512F twice"
 anchor = """
     if target.os() == "macos"
-        && let Some(body) = ir::asks_avx512f_twice(program.bodies())"""
+        && let Some((body, feature)) = ir::asks_twice(program.bodies())"""
 replacement = """
     if target.os() == "none"
-        && let Some(body) = ir::asks_avx512f_twice(program.bodies())"""
+        && let Some((body, feature)) = ir::asks_twice(program.bodies())"""
 target = "x86_64-apple-darwin"
 negative_source = """
 pub fn selected() -> bool {

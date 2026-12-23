@@ -1174,8 +1174,8 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             format!("(Trusted.MirAst.CoreCallOp.memAlignOfVal {})", ty_at(tys, pointee, indent))
         }
         CoreCallOp::StrAsBytes => "Trusted.MirAst.CoreCallOp.strAsBytes".into(),
-        CoreCallOp::X86Detect { avx512f } => {
-            format!("(Trusted.MirAst.CoreCallOp.x86Detect {avx512f} false)")
+        CoreCallOp::X86Detect { feature } => {
+            format!("(Trusted.MirAst.CoreCallOp.x86Detect .{} false)", feature.lean_ctor())
         }
         CoreCallOp::FmtWriteStr => "Trusted.MirAst.CoreCallOp.fmtWriteStr".into(),
         CoreCallOp::SimdSplat { ty } => {
@@ -1885,11 +1885,7 @@ fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str)
             list_pretty(body.vtables(), field_col, |vt, i| vtable_desc_at(tys, vt, i))
         )
     };
-    let feature_field = match body.target_feature {
-        None => String::new(),
-        Some(ir::X86Requirement::Avx2) => format!(",\n{field_pad}targetFeature := .avx2"),
-        Some(ir::X86Requirement::Avx512f) => format!(",\n{field_pad}targetFeature := .avx512f"),
-    };
+    let feature_field = target_feature_field(body.target_feature.iter().copied(), field_col);
     let tb_meta_field =
         if body.tb_local_facts().is_empty() && body.tb_struct_field_facts().is_empty() {
             String::new()
@@ -1993,11 +1989,19 @@ fn render_tb_program_meta_def(bodies: &[ir::Body]) -> String {
     )
 }
 
-/// The `targetFeature` member of `Program`. The Lean default is the target
-/// baseline, so an absent feature renders nothing and such captures keep their
-/// exact bytes.
-fn target_feature_field(feature: Option<ir::X86Requirement>) -> String {
-    feature.map_or_else(String::new, |f| format!(",\n    targetFeature := .{}", f.as_str()))
+/// The `targetFeature` member of `Program` or `Body`. The Lean default is the
+/// target baseline, so an empty set renders nothing and such captures keep
+/// their exact bytes.
+fn target_feature_field(
+    features: impl IntoIterator<Item = ir::X86Feature>,
+    indent: usize,
+) -> String {
+    let features: Vec<_> =
+        features.into_iter().map(|feature| format!(".{}", feature.lean_ctor())).collect();
+    if features.is_empty() {
+        return String::new();
+    }
+    format!(",\n{}targetFeature := [{}]", " ".repeat(indent), features.join(", "))
 }
 
 /// The import and the commands that declare
@@ -2059,7 +2063,7 @@ pub fn render_for_target(program: &ir::Program, target: ir::CaptureTarget) -> St
     } else {
         format!(",\n    vtables := {vtables_expr}")
     };
-    let target_feature_field = target_feature_field(program.target_feature());
+    let target_feature_field = target_feature_field(program.target_feature(), 4);
     let tb_meta_def = if profile_version == 3 {
         render_tb_program_meta_def(program.bodies())
     } else {
@@ -2131,7 +2135,7 @@ pub(crate) fn render_sharded_root(
     overflow_checks: bool,
     panic: ir::PanicStrategy,
     has_local_panic_handler: bool,
-    target_feature: Option<ir::X86Requirement>,
+    target_feature: Option<ir::X86Feature>,
     vtables: &[ir::VTableDesc],
     shards: &[crate::shard::CaptureShardEntry],
     bodies: &[ir::Body],
@@ -2176,7 +2180,7 @@ pub(crate) fn render_sharded_root(
         out.push_str(&tys.render_defs());
         format!(",\n    vtables := {vtables_expr}")
     };
-    let target_feature_field = target_feature_field(target_feature);
+    let target_feature_field = target_feature_field(target_feature, 4);
     let bodies_expr = join_balanced_slice(&shard_refs, Some(4), &|s, _| s.clone());
     let tb_meta_def = if profile_version == 3 {
         render_tb_program_meta_def(bodies)

@@ -22,8 +22,7 @@ use rustc_target::spec::PanicStrategy;
 use rustc_trait_selection::infer::{InferCtxtExt as _, TyCtxtInferExt as _};
 
 use crate::{
-    X86Feature, blk, build_feature, classify, ctfe, has_unmodeled_codegen_attrs, is_unsafe_fn,
-    neon_session, uop,
+    blk, build_has, classify, ctfe, has_unmodeled_codegen_attrs, is_unsafe_fn, neon_session, uop,
     walker::{self, MAX_WALK_DEPTH, is_ordering_enum},
     x86_requirement,
 };
@@ -39,14 +38,11 @@ fn detector_path(tcx: TyCtxt<'_>, did: DefId) -> Option<String> {
     path.strip_prefix("std_detect::detect::arch::").map(str::to_owned)
 }
 
-/// The CPU feature that a sysroot `is_x86_feature_detected!` query tests, if
-/// capture models it.
-fn detected_feature(tcx: TyCtxt<'_>, did: DefId) -> Option<X86Feature> {
-    match detector_path(tcx, did)?.strip_prefix("x86::__is_feature_detected::")? {
-        "avx2" => Some(X86Feature::Avx2),
-        "avx512f" => Some(X86Feature::Avx512f),
-        _ => None,
-    }
+/// The name of the CPU feature that a sysroot `is_x86_feature_detected!` query
+/// tests, with `_` for `.` and `-`.
+fn detected_feature(tcx: TyCtxt<'_>, did: DefId) -> Option<String> {
+    let path = detector_path(tcx, did)?;
+    path.strip_prefix("x86::__is_feature_detected::").map(str::to_owned)
 }
 
 /// Whether capture admits the detector `did`. It also requires that the call
@@ -59,29 +55,36 @@ fn detector_supported(tcx: TyCtxt<'_>, did: DefId) -> bool {
             && detector_path(tcx, did).as_deref() == Some("aarch64::__is_feature_detected::asimd")
 }
 
-/// The x86 feature that every run of the function `caller` has: the greater of
-/// the one it requires and the one the build enables.
-fn static_feature(tcx: TyCtxt<'_>, caller: DefId) -> Option<X86Feature> {
-    let own = if tcx.def_kind(caller).has_codegen_attrs() {
-        x86_requirement(tcx, caller).ok().flatten()
-    } else {
-        None
-    };
-    own.max(build_feature(tcx))
+/// Whether every run of the function `caller` has the x86 `feature`: the build
+/// enables it or the function requires it.
+fn static_has(tcx: TyCtxt<'_>, caller: DefId, feature: &str) -> bool {
+    build_has(tcx, feature)
+        || tcx.def_kind(caller).has_codegen_attrs()
+            && x86_requirement(tcx, caller)
+                .is_ok_and(|required| required.iter().any(|f| f.as_str() == feature))
 }
 
 /// Whether `body` runs with `feature`: the build enables the feature, its
-/// function requires it, or it queries the detector for it. Capture is
-/// stricter in two ways that a scan of one function does not check
-/// (`ir/serialize.rs`): the call must be on the true edge of that query, and a
-/// function that calls through a pointer must get every feature that any body
+/// function requires it, or it queries the detector for a feature that implies
+/// it. Capture is stricter in three ways that a scan of one function does not
+/// check (`ir/x86.rs`): the call must be out of reach unless that query was
+/// positive, a few detectors do not report all that their feature implies, and
+/// a function that calls through a pointer must get every feature that any body
 /// in the captured program requires from the build or its own attribute.
-fn feature_available<'tcx>(tcx: TyCtxt<'tcx>, body: &mir::Body<'tcx>, feature: X86Feature) -> bool {
-    static_feature(tcx, body.source.def_id()) >= Some(feature)
+fn feature_available<'tcx>(tcx: TyCtxt<'tcx>, body: &mir::Body<'tcx>, feature: &str) -> bool {
+    let target = &tcx.sess.target;
+    let implies = |detector: &str| {
+        target
+            .rust_target_features()
+            .iter()
+            .find(|(name, ..)| name.replace(['.', '-'], "_") == detector)
+            .is_some_and(|(name, ..)| target.implied_target_features(name).contains(feature))
+    };
+    static_has(tcx, body.source.def_id(), feature)
         || body.basic_blocks.iter().any(|bb| {
             matches!(&bb.terminator().kind, mir::TerminatorKind::Call { func, .. }
                 if matches!(*func.ty(body, tcx).kind(), ty::FnDef(did, _)
-                    if detected_feature(tcx, did) == Some(feature)))
+                    if detected_feature(tcx, did).is_some_and(|d| implies(&d))))
         })
 }
 
@@ -120,11 +123,11 @@ fn x86_intrinsic_supported<'tcx>(
         | "avx512f::_mm512_storeu_si512" => false,
         _ => return false,
     };
-    let feature =
-        if name.starts_with("avx512f::") { X86Feature::Avx512f } else { X86Feature::Avx2 };
+    // An intrinsic states what it needs in its own attribute.
+    let required = &tcx.codegen_fn_attrs(did).target_features;
     !gargs.has_param()
         && gargs.len() == usize::from(immediate)
-        && static_feature(tcx, body.source.def_id()) >= Some(feature)
+        && required.iter().all(|f| static_has(tcx, body.source.def_id(), f.name.as_str()))
 }
 
 /// Whether capture lowers the stdarch function `did` on aarch64
@@ -476,7 +479,8 @@ pub(super) fn reifiable_fn_callee_ok<'tcx>(
         || has_unmodeled_codegen_attrs(tcx, eff_did)
         // An indirect call cannot show that its caller has a feature that the
         // build does not give to every function.
-        || !x86_requirement(tcx, eff_did).is_ok_and(|feature| feature <= build_feature(tcx))
+        || !x86_requirement(tcx, eff_did)
+            .is_ok_and(|required| required.iter().all(|f| build_has(tcx, f.as_str())))
     {
         return None;
     }
@@ -1581,8 +1585,9 @@ fn record_local_callee<'tcx>(
     }
     if tcx.def_kind(eff).has_codegen_attrs()
         && (has_unmodeled_codegen_attrs(tcx, eff)
-            || matches!(x86_requirement(tcx, eff), Ok(Some(feature))
-                if !feature_available(tcx, body, feature)))
+            || x86_requirement(tcx, eff).is_ok_and(|required| {
+                !required.iter().all(|f| feature_available(tcx, body, f.as_str()))
+            }))
     {
         blk(rec, "crate_gate_codegen_attrs");
     }

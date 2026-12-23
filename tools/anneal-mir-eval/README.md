@@ -118,14 +118,14 @@ cargo run --manifest-path tools/anneal-mir-eval/Cargo.toml -- \
   eval path/to/capture.json --body 0 --arg "[10,20,30,40]" --arg 2 \
   [--endian big|little] [--strict-v1 | --profile-v2] \
   [--panic abort|unwind] [--overflow-checks] \
-  [--x86-feature avx2|avx512f]... [--trace]
+  [--x86-feature <name>]... [--trace]
 
 # Probe bodies for concrete undefined behavior counterexamples
 cargo run --manifest-path tools/anneal-mir-eval/Cargo.toml -- \
   probe path/to/capture.json --all --cases 256 \
   [--endian big|little] [--strict-v1 | --profile-v2] \
   [--panic abort|unwind] [--overflow-checks] \
-  [--x86-feature avx2|avx512f]... \
+  [--x86-feature <name>]... \
   [--find-panic] [--include-unsafe] [--json]
 
 # Shorthand for panic-counterexample synthesis (`probe --find-panic`)

@@ -17,12 +17,12 @@ use super::{
     discriminant_types_valid, layout_of_array_elem_v2, operand_mentions_local_v2,
     place_mentions_local_v2, place_parts_mention_local_v2, rvalue_mentions_local_v2,
     simd_v2::neon_transfer, storage_annotations_in_bounds, terminator_mentions_local_v2,
+    x86_dispatch_v2::{build_covers_x86, call_covered},
 };
 use crate::{
     ir::{
         AbiKind, Block, Body, CaptureTarget, CastKind, ConstLit, CoreCallOp, Mutability, Operand,
         Place, Program, ProjectionElem, Rvalue, Statement, StructTy, Terminator, Ty, UnwindAction,
-        X86Requirement,
     },
     value::{FaultDetail, is_slice_iterator_state, is_supported_v2_local_ty, simd_int_elem},
 };
@@ -414,18 +414,6 @@ pub fn single_array_access_v2(body: &Body) -> bool {
 // Target machine and target features
 // ---------------------------------------------------------------------------
 
-/// `Trusted.MirSemantics.coversX86`: AVX-512F implies AVX2, and every caller
-/// may call a baseline body.
-fn covers_x86(available: Option<X86Requirement>, required: Option<X86Requirement>) -> bool {
-    required <= available
-}
-
-/// `Trusted.MirSemantics.buildCoversX86`: a body has the features of the build
-/// as well as its own.
-fn build_covers_x86(program: &Program, body: &Body, required: Option<X86Requirement>) -> bool {
-    covers_x86(body.target_feature, required) || covers_x86(program.target_feature, required)
-}
-
 /// `Trusted.MirSemantics.isX86CoreCall`: operations that no other CPU has.
 /// List every new x86 operation of [`CoreCallOp`] here. The last arm treats
 /// an unlisted one as portable.
@@ -469,8 +457,8 @@ fn machine_admitted_v2(x86: bool, neon: bool, program: &Program, body: &Body) ->
             .iter()
             .any(|bb| matches!(&bb.terminator, Terminator::CoreCall { op, .. } if listed(op)))
     };
-    (x86 || covers_x86(None, program.target_feature)
-        && covers_x86(None, body.target_feature)
+    (x86 || program.target_feature.is_none()
+        && body.target_feature.unwrap_or_default().is_empty()
         && !calls(is_x86_core_call))
         && (neon || !calls(is_neon_core_call))
 }
@@ -509,132 +497,15 @@ fn target_machine_admitted_v2(program: &Program, body: &Body) -> bool {
     }
 }
 
-/// Whether control can pass from `term` to block `dest`, counting unwind
-/// edges (`Trusted.MirSemantics.edgeToV2`).
-fn edge_to(dest: usize, term: &Terminator) -> bool {
-    let is = |block: u32| block as usize == dest;
-    let cleanup =
-        |unwind: &UnwindAction| matches!(unwind, UnwindAction::Cleanup { block } if is(*block));
-    match term {
-        Terminator::Goto { block } => is(*block),
-        Terminator::SwitchInt { targets, otherwise, .. } => {
-            is(*otherwise) || targets.iter().any(|(_, block)| is(*block))
-        }
-        Terminator::Assert { target, unwind, .. } | Terminator::Drop { target, unwind, .. } => {
-            is(*target) || cleanup(unwind)
-        }
-        Terminator::Call { target, unwind, .. }
-        | Terminator::CallNe { target, unwind, .. }
-        | Terminator::CoreCall { target, unwind, .. }
-        | Terminator::SysrootCall { target, unwind, .. }
-        | Terminator::OsSync { target, unwind, .. }
-        | Terminator::CallVia { target, unwind, .. }
-        | Terminator::CallIndirect { target, unwind, .. }
-        | Terminator::VtableCall { target, unwind, .. } => {
-            cleanup(unwind) || target.is_some_and(is)
-        }
-        Terminator::Ret | Terminator::Unreachable | Terminator::UnwindResume => false,
-        Terminator::Unsupported => true,
-    }
-}
-
-/// The local, false target, and true target of
-/// `switchInt(p) -> [0: no, otherwise: yes]` on an unprojected local.
-fn bool_switch(term: &Terminator) -> Option<(u32, usize, usize)> {
-    let Terminator::SwitchInt { operand, targets, otherwise } = term else { return None };
-    let (local, [], _) = operand.as_place()? else { return None };
-    match targets.as_slice() {
-        [(0, no)] => Some((local, *no as usize, *otherwise as usize)),
-        _ => None,
-    }
-}
-
-/// `Trusted.MirSemantics.endsInFalse`, which matches a plain use only.
-fn ends_in_false(stmts: &[Statement], local: u32) -> bool {
-    let Some((dst, [], Rvalue::Use { operand, .. })) = stmts.last().and_then(Statement::as_assign)
-    else {
-        return false;
-    };
-    dst == local
-        && matches!(
-            operand,
-            Operand::Constant { ty: Ty::Bool, lit: ConstLit::Scalar { bits } } if *bits == 0
-        )
-}
-
-/// `Trusted.MirSemantics.unreachableCfgArm`: every way into block `idx` takes
-/// the true edge of a switch on a freshly assigned `false`.
-fn unreachable_cfg_arm(body: &Body, idx: usize) -> bool {
-    idx != 0
-        && body.blocks.iter().any(|bb| edge_to(idx, &bb.terminator))
-        && body.blocks.iter().all(|pred| {
-            !edge_to(idx, &pred.terminator)
-                || bool_switch(&pred.terminator).is_some_and(|(local, no, yes)| {
-                    yes == idx && no != idx && ends_in_false(&pred.statements, local)
-                })
-        })
-}
-
-/// `Trusted.MirSemantics.x86SwitchSource`: block `idx` switches on the answer
-/// of the detector for `wide`, retiring at most other locals first.
-fn x86_switch_source(body: &Body, idx: usize, local: u32, wide: bool) -> bool {
-    let stmts = &body.blocks[idx].statements;
-    if ends_in_false(stmts, local) {
-        return true;
-    }
-    idx != 0
-        && stmts
-            .iter()
-            .all(|s| matches!(s, Statement::StorageDead { local: dead } if *dead != local))
-        && body.blocks.iter().enumerate().all(|(pred_idx, pred)| {
-            !edge_to(idx, &pred.terminator)
-                || match &pred.terminator {
-                    Terminator::Goto { .. } => unreachable_cfg_arm(body, pred_idx),
-                    Terminator::CoreCall {
-                        op: CoreCallOp::X86Detect { avx512f },
-                        args,
-                        dst,
-                        target: Some(next),
-                        unwind,
-                    } => {
-                        args.is_empty()
-                            && *next as usize == idx
-                            && *avx512f == wide
-                            && is_local(dst, local)
-                            && !matches!(unwind, UnwindAction::Cleanup { .. })
-                    }
-                    _ => false,
-                }
-        })
-}
-
-/// `Trusted.MirSemantics.guardedBackend`: block `dest` is entered only by the
-/// true edge of a switch on the detector for `wide`.
-fn guarded_backend(body: &Body, dest: usize, wide: bool) -> bool {
-    dest != 0
-        && body.blocks.iter().enumerate().all(|(idx, pred)| {
-            !edge_to(dest, &pred.terminator)
-                || bool_switch(&pred.terminator).is_some_and(|(local, no, yes)| {
-                    yes == dest && no != dest && x86_switch_source(body, idx, local, wide)
-                })
-        })
-}
-
 /// `Trusted.MirSemantics.targetCallsAdmittedV2` without its check of the
 /// target machine: each direct call reaches a captured body whose target
 /// features the build or the caller has or the caller has just detected.
 fn target_calls_admitted_v2(program: &Program, body: &Body) -> bool {
     body.blocks.iter().enumerate().all(|(idx, bb)| match &bb.terminator {
-        Terminator::Call { callee, .. } => {
-            program.bodies.get(*callee as usize).is_some_and(|callee| {
-                build_covers_x86(program, body, callee.target_feature)
-                    || match callee.target_feature {
-                        None => true,
-                        Some(X86Requirement::Avx2) => guarded_backend(body, idx, false),
-                        Some(X86Requirement::Avx512f) => guarded_backend(body, idx, true),
-                    }
-            })
-        }
+        Terminator::Call { callee, .. } => program
+            .bodies
+            .get(*callee as usize)
+            .is_some_and(|callee| call_covered(program, body, idx, callee.target_feature)),
         Terminator::CallNe { eq_callee: callee, .. } | Terminator::CallVia { callee, .. } => {
             program
                 .bodies

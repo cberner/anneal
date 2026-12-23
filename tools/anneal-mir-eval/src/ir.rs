@@ -2072,6 +2072,8 @@ pub enum CaptureTarget {
     Aarch64PcWindowsMsvc,
     #[serde(rename = "aarch64_be-unknown-linux-gnu")]
     Aarch64BeUnknownLinuxGnu,
+    #[serde(rename = "aarch64-unknown-none-softfloat")]
+    Aarch64UnknownNoneSoftfloat,
     /// A target that capture and Lean do not support. Profile v2 refuses it.
     /// Profile v1 has no operation that depends on the target.
     #[serde(rename = "other")]
@@ -2091,6 +2093,7 @@ impl CaptureTarget {
             "aarch64-apple-darwin" => Self::Aarch64AppleDarwin,
             "aarch64-pc-windows-msvc" => Self::Aarch64PcWindowsMsvc,
             "aarch64_be-unknown-linux-gnu" => Self::Aarch64BeUnknownLinuxGnu,
+            "aarch64-unknown-none-softfloat" => Self::Aarch64UnknownNoneSoftfloat,
             _ => Self::Other,
         }
     }
@@ -2108,6 +2111,7 @@ impl CaptureTarget {
             Self::Aarch64AppleDarwin => "aarch64-apple-darwin",
             Self::Aarch64PcWindowsMsvc => "aarch64-pc-windows-msvc",
             Self::Aarch64BeUnknownLinuxGnu => "aarch64_be-unknown-linux-gnu",
+            Self::Aarch64UnknownNoneSoftfloat => "aarch64-unknown-none-softfloat",
             Self::Other => "other",
         }
     }
@@ -2126,6 +2130,7 @@ impl CaptureTarget {
             Self::Aarch64AppleDarwin => Some(TargetEndian::Little),
             Self::Aarch64PcWindowsMsvc => Some(TargetEndian::Little),
             Self::Aarch64BeUnknownLinuxGnu => Some(TargetEndian::Big),
+            Self::Aarch64UnknownNoneSoftfloat => Some(TargetEndian::Little),
             Self::Other => None,
         }
     }

@@ -982,6 +982,16 @@ theorem ptrCastThin_constToMut_no_ret (cm : CallerMemory) (srcPt dstPt : MirTy)
       by rw [evalStepV2Choice_eq_of_noFmt hNoFmt, hFault]⟩⟩
   exact hWf.2 .unsupported hReaches
 
+/-- A raw pointer to a slice of sized reference-free elements is an admitted
+local type. -/
+private theorem isSupportedV2LocalTy_rawPtr_slice {m : Mutability}
+    {elem : MirTy} (hElem : isSizedNoRefV2Ty elem = true) :
+    isSupportedV2LocalTy (.rawPtr m (.slice elem)) = true := by
+  change (isSupportedV2PointeeTy elem ||
+    (Mutability.beq m .shared && isOwnedDataTyV2 elem)) = true
+  rw [isSupportedV2PointeeTy_of_sizedNoRef hElem]
+  rfl
+
 /-- Wide-to-thin slice pointer cast (`<*[elem]>::as_ptr` / `as_mut_ptr`)
 succeeds when not escalating `*const` to `*mut` and `dstPt` is sized. -/
 theorem ptrSliceAsPtr_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
@@ -997,8 +1007,8 @@ theorem ptrSliceAsPtr_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
   let b := ptrSliceAsPtrBody srcMut dstMut elem dstPt
   have hLocs : b.locals.all isSupportedV2LocalTy = true := by
     change isSupportedV2LocalTy (.rawPtr dstMut dstPt) &&
-      (isSupportedV2PointeeTy elem && true) = true
-    rw [hDstSupp, isSupportedV2PointeeTy_of_sizedNoRef hElem]
+      (isSupportedV2LocalTy (.rawPtr srcMut (.slice elem)) && true) = true
+    rw [hDstSupp, isSupportedV2LocalTy_rawPtr_slice hElem]
     rfl
   have hArgs : checkArgsMatchV2 [.slicePtr p len]
       ((b.locals.drop 1).take b.argumentCount) = true := by
@@ -1012,8 +1022,7 @@ theorem ptrSliceAsPtr_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
   have hDstNot : (!MirTy.beq (.rawPtr dstMut dstPt) (.rawPtr dstMut dstPt)) = false := by
     rw [mirTy_beq_refl (.rawPtr dstMut dstPt)]; rfl
   have hSrcNot : (!isSupportedV2LocalTy (.rawPtr srcMut (.slice elem))) = false := by
-    change (!isSupportedV2PointeeTy elem) = false
-    rw [isSupportedV2PointeeTy_of_sizedNoRef hElem]
+    rw [isSupportedV2LocalTy_rawPtr_slice hElem]
     rfl
   have hChkOut : checkValV2 (.ptr p) (.rawPtr dstMut dstPt) = true := by
     unfold checkValV2
@@ -1075,8 +1084,9 @@ theorem ptrSliceLen_exec (cm : CallerMemory) (ptrMut : Mutability)
       (.scalar (mkUint .isize len.toNat)) := by
   let b := ptrSliceLenBody ptrMut elem
   have hLocs : b.locals.all isSupportedV2LocalTy = true := by
-    change true && (isSupportedV2PointeeTy elem && true) = true
-    rw [isSupportedV2PointeeTy_of_sizedNoRef hElem]
+    change true &&
+      (isSupportedV2LocalTy (.rawPtr ptrMut (.slice elem)) && true) = true
+    rw [isSupportedV2LocalTy_rawPtr_slice hElem]
     rfl
   have hArgs : checkArgsMatchV2 [.slicePtr p len]
       ((b.locals.drop 1).take b.argumentCount) = true := by
@@ -1088,8 +1098,7 @@ theorem ptrSliceLen_exec (cm : CallerMemory) (ptrMut : Mutability)
     (by change (tyHasDynV2 elem || false) = false
         rw [tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem]; rfl)
   have hSrcNot : (!isSupportedV2LocalTy (.rawPtr ptrMut (.slice elem))) = false := by
-    change (!isSupportedV2PointeeTy elem) = false
-    rw [isSupportedV2PointeeTy_of_sizedNoRef hElem]
+    rw [isSupportedV2LocalTy_rawPtr_slice hElem]
     rfl
   have hRv : evalRvalueV2 b.locals [.immediate none, .immediate (some (.slicePtr p len))]
       (ptrEntryMem cm b [.slicePtr p len]) (.int .isize false)

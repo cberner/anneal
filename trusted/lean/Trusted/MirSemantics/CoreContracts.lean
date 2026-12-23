@@ -404,13 +404,16 @@ noncomputable def execSliceElement (m : MemoryState) (elem inElem : MirTy)
           | .error k => .fault k
           | .ok q => .ok (.optionVal (some (.ptr q))) m
 
-/-- Splitting a slice of integer arrays advances by the layout size of each
-whole array. Retain the previous restrictions on other element types. -/
+/-- The element types of the slices that `split_at` and `split_at_mut` are
+modeled on: sized data without references, arrays of integers, and owned data.
+Each half keeps the elements that it covers, so splitting neither copies nor
+drops an element. -/
 noncomputable def sliceSplitElemV2 (elem : MirTy) : Bool :=
-  isSizedNoRefV2Ty elem ||
+  (isSizedNoRefV2Ty elem ||
     match elem with
     | .array (.int _ _) _ => true
-    | _ => false
+    | _ => false) ||
+    isOwnedDataTyV2 elem
 
 /-- Execute `core::slice::split_at` or `split_at_mut` returning a structured
 `CoreCallOutcome`: validates `elem`, forbids `&[T]` -> `&mut [T]` upgrades,

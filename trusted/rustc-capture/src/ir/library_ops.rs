@@ -42,6 +42,57 @@ impl StructuralOp {
     }
 }
 
+/// `Trusted.MirAst.SliceOp`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SliceOp {
+    Swap { elem: Ty },
+    Reverse { elem: Ty },
+    BinarySearch(IntTy),
+}
+
+impl SliceOp {
+    /// The types that the operation names (`SliceOp.types`).
+    pub fn types(&self) -> Vec<&Ty> {
+        match self {
+            Self::Swap { elem } | Self::Reverse { elem } => vec![elem],
+            Self::BinarySearch(_) => Vec::new(),
+        }
+    }
+
+    /// Whether a call with arguments of types `args` and a destination of type
+    /// `dst` has the types to which `Trusted.MirSemantics` gives a meaning
+    /// (`execSliceOpOutcome`).
+    pub(super) fn types_match(&self, args: &[Ty], dst: &Ty) -> bool {
+        match (self, args) {
+            (Self::Swap { elem }, [Ty::Ref { mutability: Mutability::Mut, pointee }, a, b]) => {
+                (elem.is_sized_no_ref() || elem.is_owned_data())
+                    && is_slice_of(pointee, elem)
+                    && is_usize(a)
+                    && is_usize(b)
+                    && *dst == Ty::Unit
+            }
+            (Self::Reverse { elem }, [Ty::Ref { mutability: Mutability::Mut, pointee }]) => {
+                (elem.is_sized_no_ref() || elem.is_owned_data())
+                    && is_slice_of(pointee, elem)
+                    && *dst == Ty::Unit
+            }
+            (
+                Self::BinarySearch(int),
+                [Ty::Ref { mutability: Mutability::Shared, pointee }, x],
+            ) => {
+                let elem = Ty::Int(*int);
+                is_slice_of(pointee, &elem)
+                    && is_ref_to(x, Mutability::Shared, &elem)
+                    && dst
+                        .adt_result_payloads()
+                        .is_some_and(|(ok, err)| is_usize(ok) && is_usize(err))
+            }
+            _ => false,
+        }
+    }
+}
+
 /// `Trusted.MirAst.VecOp`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

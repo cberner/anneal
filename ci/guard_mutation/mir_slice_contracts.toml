@@ -1,0 +1,280 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/SliceContracts.lean`.
+
+[[guards]]
+guard_id = "slice_swap_first_bound"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "evalSliceSwapOutcome panics when its first index is out of bounds"
+anchor = "    if !Nat.blt a.toNat len.toNat || !Nat.blt b.toNat len.toNat then"
+replacement = "    if !Nat.blt b.toNat len.toNat then"
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_swap_first_bound"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_swap_second_bound"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "evalSliceSwapOutcome panics when its second index is out of bounds"
+anchor = "    if !Nat.blt a.toNat len.toNat || !Nat.blt b.toNat len.toNat then"
+replacement = "    if !Nat.blt a.toNat len.toNat then"
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_swap_second_bound"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_swap_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "evalSliceSwapOutcome validates its slice"
+anchor = '''
+    (p : PtrVal) (len a b : UInt64) : CoreCallOutcome :=
+  match refValidInMem m .mut (.slice elem) (.slicePtr p len),
+      layoutOfTyV2 elem with'''
+replacement = '''
+    (p : PtrVal) (len a b : UInt64) : CoreCallOutcome :=
+  match (.ok () : Except FaultKind Unit),
+      layoutOfTyV2 elem with'''
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_swap_valid"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_swap_exchanges"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "evalSliceSwapOutcome writes the bytes of each element to the other"
+anchor = "        | .ok m1 => unitOutcomeOfExcept (writeBufBytesV2 m1 lay p b.toNat aBytes)"
+replacement = "        | .ok m1 => .ok .unit m1"
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_swap_exchanges"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_swap_elem_type"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "SliceOp.swap checks the element type of its slice"
+anchor = '''
+  | .swap elem,
+      [(.ref .mut (.slice inElem), .slicePtr p len),
+       (.int .isize false, .scalar aSv), (.int .isize false, .scalar bSv)],
+      .unit =>
+    if !MirTy.beq inElem elem then'''
+replacement = '''
+  | .swap elem,
+      [(.ref .mut (.slice inElem), .slicePtr p len),
+       (.int .isize false, .scalar aSv), (.int .isize false, .scalar bSv)],
+      .unit =>
+    if false then'''
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_swap_elem_type"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_reverse_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "evalSliceReverse validates its slice, even an empty one"
+anchor = '''
+    (p : PtrVal) (len : UInt64) : Except FaultKind MemoryState :=
+  match refValidInMem m .mut (.slice elem) (.slicePtr p len),
+      layoutOfTyV2 elem with'''
+replacement = '''
+    (p : PtrVal) (len : UInt64) : Except FaultKind MemoryState :=
+  match (.ok () : Except FaultKind Unit),
+      layoutOfTyV2 elem with'''
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_reverse_valid"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_reverse_typed_copies"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "reverseLoopV2 swaps elements with the typed copies of mem::swap"
+anchor = '''
+      match execMemSwap m elem pa pb with
+      | .error k => .error k
+      | .ok (_, m1) =>'''
+replacement = '''
+      match readBufBytesV2 m ⟨size, 0⟩ p a 1, readBufBytesV2 m ⟨size, 0⟩ p b 1 with
+      | .error k, _ => .error k
+      | _, .error k => .error k
+      | .ok x, .ok y =>
+      match writeBufBytesV2 m ⟨size, 0⟩ p a y with
+      | .error k => .error k
+      | .ok m0 =>
+      match writeBufBytesV2 m0 ⟨size, 0⟩ p b x with
+      | .error k => .error k
+      | .ok m1 =>'''
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_reverse_typed_copies"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_reverse_swaps_ends"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "evalSliceReverse swaps the first element with the last one"
+anchor = "    reverseLoopV2 elem lay.size p (Nat.div len.toNat 2) 0 (len.toNat - 1) m"
+replacement = "    reverseLoopV2 elem lay.size p 0 0 (len.toNat - 1) m"
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_reverse_swaps_ends"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_reverse_moves_inward"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "reverseLoopV2 swaps the next pair of elements in each round"
+anchor = "reverseLoopV2 elem size p count (a + 1) (b - 1) m1"
+replacement = "reverseLoopV2 elem size p count (a + 1) b m1"
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_reverse_moves_inward"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_reverse_elem_type"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "SliceOp.reverse checks the element type of its slice"
+anchor = '''
+  | .reverse elem, [(.ref .mut (.slice inElem), .slicePtr p len)], .unit =>
+    if !MirTy.beq inElem elem then'''
+replacement = '''
+  | .reverse elem, [(.ref .mut (.slice inElem), .slicePtr p len)], .unit =>
+    if false then'''
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_reverse_elem_type"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_binary_search_empty"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "evalSliceBinarySearch compares no element of an empty slice"
+anchor = "    if Nat.beq len.toNat 0 then"
+replacement = "    if false then"
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_binary_search_empty"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_binary_search_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "evalSliceBinarySearch validates its slice"
+anchor = "  match refValidInMem m .shared (.slice (.int w s)) (.slicePtr p len),"
+replacement = "  match (.ok () : Except FaultKind Unit),"
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_binary_search_valid"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_binary_search_oob"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "searchCmpV2 refuses an element past the end"
+anchor = '''
+  | none => .error .undefined
+  | some v =>'''
+replacement = '''
+  | none => .ok .less
+  | some v =>'''
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_binary_search_oob"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_binary_search_fuel"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "searchLoopV2 does not stop early when it runs out of fuel"
+anchor = "  | 0, size, base => if Nat.ble size 1 then .ok base else .error .unsupported"
+replacement = "  | 0, _, base => .ok base"
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_binary_search_fuel"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_binary_search_upper_half"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "searchLoopV2 moves up when the middle element is not greater"
+anchor = "      | .ok _ => searchLoopV2 elems x fuel (size - half) (base + half)"
+replacement = "      | .ok _ => searchLoopV2 elems x fuel (size - half) base"
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_binary_search_upper_half"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_binary_search_insert_index"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "evalSliceBinarySearch returns the index after a smaller element"
+anchor = "        | .ok .less => .ok (false, base + 1)"
+replacement = "        | .ok .less => .ok (false, base)"
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_binary_search_insert_index"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_binary_search_elem_type"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "SliceOp.binarySearch checks the element type of its slice"
+anchor = "    if !MirTy.beq inElem (.int w s) || !MirTy.beq xTy (.int w s) ||"
+replacement = "    if !MirTy.beq xTy (.int w s) ||"
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_binary_search_elem_type"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_binary_search_value_type"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "SliceOp.binarySearch checks the type of the value it looks for"
+anchor = "    if !MirTy.beq inElem (.int w s) || !MirTy.beq xTy (.int w s) ||"
+replacement = "    if !MirTy.beq inElem (.int w s) ||"
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_binary_search_value_type"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_binary_search_dest_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceContracts.lean"
+target_module = "Trusted/MirSemantics/SliceContracts"
+description = "SliceOp.binarySearch writes only a Result<usize, usize>"
+anchor = "        !adtResultShapeV2 (.int .isize false) (.int .isize false) vs then"
+replacement = "        false then"
+fixture_module = "SliceRefutations"
+theorem_name = "refute_slice_binary_search_dest_shape"
+sanity_module = "SliceContractsSanity"
+needs_wf_helper = false

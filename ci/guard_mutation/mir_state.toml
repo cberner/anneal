@@ -502,6 +502,17 @@ theorem_name = "refute_boundary_v2_fake_ptr_metadata_requires_fake_assign"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "boundary_v2_owned_slice_ptr_fake_only"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "bodyFakeAddressOfValidV2 confines raw pointers to slices of owned data to bounds checks"
+anchor = "  ownedSlicePtrsFakeLoopV2 body 0 body.locals &&"
+replacement = "  true &&"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_owned_slice_ptr_fake_only"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_v2_fake_ptr_metadata_forbids_non_metadata_use"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"

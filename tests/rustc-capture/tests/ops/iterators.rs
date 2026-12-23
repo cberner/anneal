@@ -6,7 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-use crate::common::*;
+use crate::{common::*, targets::captured_with_core};
 
 #[test]
 fn captures_usize_range_iterators() {
@@ -332,14 +332,103 @@ fn builder_adapters_are_private_and_only_fold_the_supported_chain() {
     }
 }
 
+/// `Range<T>` for `T != usize` and `RangeInclusive<T>` are structs at the
+/// offsets of `rustc`'s layout, which for the inclusive range of a one-byte
+/// index does not follow the declaration.
 #[test]
-fn refuses_non_usize_range_iterator_protocol() {
+fn captures_integer_range_iterators() {
+    let ints =
+        ["u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize"];
+    let src: String = ints
+        .iter()
+        .map(|t| {
+            format!(
+                "pub fn a_{t}(m: {t}, n: {t}) -> {t} {{ let mut s = 0; for i in m..n {{ s ^= i; }} s }}
+                 pub fn b_{t}(m: {t}, n: {t}) -> {t} {{ let mut s = 0; for i in m..=n {{ s ^= i; }} s }}
+                 pub fn c_{t}(m: {t}, n: {t}) -> {t} {{ let mut s = 0; for i in (m..n).rev() {{ s = i; }} s }}
+                 pub fn d_{t}(m: {t}, n: {t}) -> {t} {{ let mut s = 0; for i in (m..=n).rev() {{ s = i; }} s }}\n"
+            )
+        })
+        .collect();
+    let fixture = Capture::new(src.as_bytes());
+    let out = fixture.command().args(["--scope=crate", "--shard-min-bodies=100"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = fixture.lean_source();
+    for (op, per_type) in
+        [("rangeNext", 4), ("rangeIntoIter", 4), ("rangeRev", 2), ("rangeInclusiveNew", 2)]
+    {
+        let count = lean.matches(&format!("CoreCallOp.{op}")).count();
+        assert_eq!(count, per_type * ints.len(), "{op}");
+    }
+}
+
+/// The bounds have the size and the alignment that the target gives the index
+/// type, and the flag of an inclusive range of `isize` follows them.
+#[test]
+fn integer_ranges_have_the_layout_of_the_target() {
+    let source = "#![no_std]\n\
+        pub fn a(n: i64) -> i64 { let mut s = 0; for i in -1..n { s ^= i; } s }\n\
+        pub fn b(n: isize) -> isize { let mut s = 0; for i in (-1..=n).rev() { s ^= i; } s }\n";
+    for (target, wide, word) in [
+        ("x86_64-unknown-linux-gnu", "16 3 [0, 8]", "24 3 [0, 8, 16]"),
+        ("s390x-unknown-linux-gnu", "16 3 [0, 8]", "24 3 [0, 8, 16]"),
+        ("armv7-unknown-linux-gnueabihf", "16 3 [0, 8]", "12 2 [0, 4, 8]"),
+        ("i686-unknown-linux-gnu", "16 2 [0, 8]", "12 2 [0, 4, 8]"),
+        ("msp430-none-elf", "16 1 [0, 8]", "6 1 [0, 2, 4]"),
+    ] {
+        let capture = captured_with_core(target, source, &[]);
+        let lean = capture.lean_source();
+        for layout in [wide, word] {
+            assert!(lean.contains(&format!(" {layout})")), "{target} {layout}: {lean}");
+        }
+        assert_eq!(lean.matches("CoreCallOp.rangeNext").count(), 2, "{target}: {lean}");
+        compile_captured_lean_if_trusted_sources_present(&capture.output.join("Captured.lean"));
+    }
+}
+
+/// The other profiles step a range over `usize` alone, so `Rev` of any other
+/// range has no operation there and its type stays refused.
+#[test]
+fn refuses_other_reversed_integer_ranges_outside_the_default_profile() {
+    let source = b"
+        use std::iter::Rev;
+        use std::ops::{Range, RangeInclusive};
+        pub fn usize_half_open(_: Rev<Range<usize>>) {}
+        pub fn half_open(_: Rev<Range<u32>>) {}
+        pub fn inclusive(_: Rev<RangeInclusive<i16>>) {}
+    ";
+    let fixture = Capture::new(source);
+    for mode in ["--experimental-tree-borrows", "--concurrent"] {
+        let out = fixture.command().args(["--scope=crate", mode]).output().unwrap();
+        let result = status(&out);
+        assert_eq!(result["status"], "unsupported", "{mode}: {out:?}");
+        let errors = result["unsupported"].as_array().unwrap();
+        for (name, refused) in [("usize_half_open", false), ("half_open", true), ("inclusive", true)] {
+            assert_eq!(
+                errors.iter().any(|error| error["path"].as_str().unwrap().contains(name)),
+                refused,
+                "{mode} {name}: {errors:?}"
+            );
+        }
+    }
+}
+
+/// `char` implements `Step` but skips the surrogates, a `RangeFrom` never
+/// ends, and a struct with the fields of a range is not one.
+#[test]
+fn refuses_other_range_iterator_protocols() {
     let fixture = Capture::new(
         br#"
-        pub fn a() { for _ in 0u32..4 {} }
-        pub fn b() { for _ in 0i64..=4 {} }
-        pub fn c() { for _ in (0u16..4).rev() {} }
-        pub fn d() { for _ in 0usize.. {} }
+        pub fn a() { for _ in 'a'..'z' {} }
+        pub fn b() { for _ in 'a'..='z' {} }
+        pub fn c() { for _ in ('a'..'z').rev() {} }
+        pub fn d() { for _ in 0u32.. {} }
+        pub struct Pair { pub start: u32, pub end: u32 }
+        impl Iterator for Pair {
+            type Item = u32;
+            fn next(&mut self) -> Option<u32> { None }
+        }
+        pub fn e(p: Pair) { for _ in p {} }
         "#,
     );
     let out = fixture.command().arg("--scope=crate").output().unwrap();
@@ -350,11 +439,15 @@ fn refuses_non_usize_range_iterator_protocol() {
         ("a", "IntoIterator"),
         ("b", "RangeInclusive"),
         ("c", "std::iter::Rev"),
-        ("d", "RangeFrom"),
+        ("d", "IntoIterator"),
+        ("e", "IntoIterator"),
     ] {
-        assert!(errors.iter().any(|item| {
-            item["path"] == name && item["reason"].as_str().unwrap().contains(needle)
-        }), "{result}");
+        assert!(
+            errors.iter().any(|item| {
+                item["path"] == name && item["reason"].as_str().unwrap().contains(needle)
+            }),
+            "{name}: {result}"
+        );
     }
     fixture.assert_no_capture_artifacts();
 }

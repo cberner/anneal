@@ -37,12 +37,13 @@
 //! replay the same proofs. So do those of `--scalar`. The whole crate selects
 //! its NEON functions instead of the x86 ones.
 //!
-//! `--target=x86_64-unknown-linux-musl` works in every mode, with the target's
-//! standard library in the pinned Rust toolchain (`rustup target add`). Each
-//! capture for it is the one for `x86_64-unknown-linux-gnu` except for the
-//! `target` field, which each run checks. So the CPU feature detection, the
-//! recorded target features and the panic strategy are the same, and all proofs
-//! for the GNU target replay on it unchanged.
+//! `--target=x86_64-unknown-linux-musl` and `--target=x86_64-pc-windows-msvc`
+//! work in every mode, with the target's standard library in the pinned Rust
+//! toolchain (`rustup target add`). Each capture for one of them is the one for
+//! `x86_64-unknown-linux-gnu` except for the `target` field, which each run
+//! checks. So the CPU feature detection, the recorded target features and the
+//! panic strategy are the same, and all proofs for the GNU target replay on it
+//! unchanged.
 //!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
@@ -79,6 +80,7 @@ use sha2::{Digest, Sha256};
 const X86_64: &str = "x86_64-unknown-linux-gnu";
 const AARCH64: &str = "aarch64-unknown-linux-gnu";
 const X86_64_MUSL: &str = "x86_64-unknown-linux-musl";
+const X86_64_MSVC: &str = "x86_64-pc-windows-msvc";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -225,6 +227,24 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (_, Build::Avx512f, X86_64_MUSL) => {
             "ce616a55e2d23d279a2e970bd677f05d3cbb0cd4a0c2dc276a92866f6b45a110"
         }
+        (Mode::Word, _, X86_64_MSVC) => {
+            "b6ac6ba32da1cf9760868288863a243bbbe1da8671845024a8db480e37ca5d5e"
+        }
+        (Mode::Scalar, _, X86_64_MSVC) => {
+            "9b74f3c62d89234b02ff80a94db211691a27325fd42e97a817ea3cc92aa28bb6"
+        }
+        (_, Build::Std, X86_64_MSVC) => {
+            "7d0a86a98f7f3bd88bcc9ff0c9d2abdb357bfa74c00a1d585c71223be3e3cfc7"
+        }
+        (_, Build::Baseline, X86_64_MSVC) => {
+            "0e5a4f2ffef70930e45b348a8099c19ff8e1bda9003879348aaef21432ade0c3"
+        }
+        (_, Build::Avx2, X86_64_MSVC) => {
+            "5af03c838b4358238b0fb0bc014bf7bfaebf6113ca80c470f8e438293199de86"
+        }
+        (_, Build::Avx512f, X86_64_MSVC) => {
+            "dccd1ed7c6262ef91af5bb3ab9e28f33dc0d4dfb90135c596ff63358a32e5231"
+        }
         _ => panic!("{target} needs --word, --scalar or --hash"),
     }
 }
@@ -260,7 +280,7 @@ fn run(inv: &Invocation, dir: &Path) {
 /// `--hash` then replays [`HASH_PROOFS`], which cover every answer and the
 /// builds of `--no-std`.
 fn detects_x86_features(target: &str) -> bool {
-    matches!(target, X86_64 | X86_64_MUSL)
+    matches!(target, X86_64 | X86_64_MUSL | X86_64_MSVC)
 }
 
 /// The constructor of `Trusted.MirAst.CaptureTarget` that a capture names.
@@ -269,6 +289,7 @@ fn constructor(target: &str) -> &'static str {
         X86_64 => "x86_64UnknownLinuxGnu",
         AARCH64 => "aarch64UnknownLinuxGnu",
         X86_64_MUSL => "x86_64UnknownLinuxMusl",
+        X86_64_MSVC => "x86_64PcWindowsMsvc",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -279,6 +300,7 @@ fn twin(mode: Mode, target: &str) -> Option<&'static str> {
         (Mode::Word | Mode::Scalar, X86_64) => Some(AARCH64),
         (Mode::Word | Mode::Scalar, AARCH64) => Some(X86_64),
         (_, X86_64_MUSL) => Some(X86_64),
+        (_, X86_64_MSVC) => Some(X86_64),
         _ => None,
     }
 }
@@ -488,6 +510,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
             }
             Some("--target=x86_64-unknown-linux-musl") => {
                 target = X86_64_MUSL;
+                continue;
+            }
+            Some("--target=x86_64-pc-windows-msvc") => {
+                target = X86_64_MSVC;
                 continue;
             }
             _ => panic!("unexpected argument {flag:?}"),

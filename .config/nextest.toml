@@ -153,3 +153,21 @@ retries = 0
 slow-timeout = { period = "30s", terminate-after = 8 }
 status-level = "pass"
 final-status-level = "slow"
+
+# Profile of `ci/checks/ws_test.py`. The default profile reserves two slots for
+# most tests that start Lean, but such a test keeps only about one CPU busy, so
+# a third of a 4-vCPU runner stays idle. This profile gives every test one slot.
+# On a busier runner each test takes longer, up to 500 seconds on the slowest
+# ones, so all tests get twice the largest time limit of the default profile.
+# The tests that need a whole runner are not part of that check.
+# When tests fail, the driver prints only the last 80 lines, so the profile does
+# not list the tests that passed. If the CI job reaches its time limit (at least
+# 60 minutes), the driver prints nothing, so the profile ends the run before it.
+[profile.ws-test]
+status-level = "fail"
+global-timeout = "50m"
+
+[[profile.ws-test.overrides]]
+filter = 'all()'
+threads-required = 1
+slow-timeout = { period = "60s", terminate-after = 20 }

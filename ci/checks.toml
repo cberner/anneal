@@ -369,6 +369,7 @@ timeout_secs = 1200
 input_paths = [
   "Cargo.toml",
   "Cargo.lock",
+  ".config/nextest.toml",
   "*.md",
   "site/**",
   "docs/**",

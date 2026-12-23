@@ -14,14 +14,16 @@ use anneal_mir_eval::{CaptureTarget, FaultKind, UbClass};
 use super::{
     faults_and_admission::{assert_undefined, fault},
     known_answers::{check_all, entered},
-    variants::{AARCH64, I686, Variant},
+    variants::{AARCH64, I686, Variant, X32},
     *,
 };
 
 /// The capture for each of them, and the base-2 logarithm of the alignment that
 /// the target gives `u64`.
-const TARGETS: &[(&Variant, CaptureTarget, u32)] =
-    &[(&I686, CaptureTarget::I686UnknownLinuxGnu, 2)];
+const TARGETS: &[(&Variant, CaptureTarget, u32)] = &[
+    (&I686, CaptureTarget::I686UnknownLinuxGnu, 2),
+    (&X32, CaptureTarget::X86_64UnknownLinuxGnux32, 3),
+];
 
 #[test]
 fn every_narrow_x86_target_dispatches_on_the_detected_features() {

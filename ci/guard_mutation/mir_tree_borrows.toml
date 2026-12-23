@@ -492,6 +492,30 @@ theorem_name = "refute_tb_vtable_call_protects_self"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "tb_get_unchecked_index_heap_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallTb refuses get_unchecked(_mut) of an element that owns a heap buffer"
+anchor = "      if tyHasHeapHandleV2 outPt then (.fault .unsupported, .none, st)"
+replacement = "      if false then (.fault .unsupported, .none, st)"
+fixture_module = "StepCoreDispatchRefutations"
+sanity_module = "StepCoreDispatchSanity"
+theorem_name = "refute_tb_get_unchecked_index_heap_elem"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_slice_split_at_heap_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallTb refuses split_at(_mut) of a slice whose elements own heap buffers"
+anchor = "    if !MirTy.beq elem inElem || tyHasHeapHandleV2 elem then"
+replacement = "    if !MirTy.beq elem inElem then"
+fixture_module = "StepCoreDispatchRefutations"
+sanity_module = "StepCoreDispatchSanity"
+theorem_name = "refute_tb_slice_split_at_heap_elem"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "tb_cell_call_requires_unfrozen_recv"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

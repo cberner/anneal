@@ -1552,15 +1552,22 @@ fn struct_ty_try_new_mirrors_struct_layout_valid() {
         }
         .is_supported_v2_local()
     );
-    assert!(
-        !Ty::RawPtr {
-            mutability: Mutability::Shared,
-            pointee: Box::new(Ty::Slice {
-                elem: Box::new(Ty::Vec { elem: Box::new(u8_ty()) }),
-            }),
-        }
-        .is_supported_v2_local()
-    );
+    // Only a bounds check may hold a raw pointer to a slice of `Vec`s, and
+    // that is a `*const` one.
+    let vec_slice_ptr = |mutability| Ty::RawPtr {
+        mutability,
+        pointee: Box::new(Ty::Slice { elem: Box::new(Ty::Vec { elem: Box::new(u8_ty()) }) }),
+    };
+    assert!(vec_slice_ptr(Mutability::Shared).is_supported_v2_local());
+    assert!(!vec_slice_ptr(Mutability::Mut).is_supported_v2_local());
+    for holder in [
+        vec_slice_ptr(Mutability::Shared),
+        Ty::Tuple { fields: vec![u8_ty(), vec_slice_ptr(Mutability::Shared)] },
+        Ty::Option { elem: Box::new(vec_slice_ptr(Mutability::Shared)) },
+        Ty::UnsafeCell { inner: Box::new(vec_slice_ptr(Mutability::Shared)) },
+    ] {
+        assert!(holder.has_owned_slice_ptr_v2(), "{holder:?}");
+    }
     assert!(
         !Ty::RawPtr {
             mutability: Mutability::Shared,

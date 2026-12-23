@@ -419,6 +419,22 @@ theorem refute_boundary_v2_fake_ptr_metadata_requires_fake_assign :
       unusedRawLocalWithRefBodyV2 (fun _ => False) :=
   fun hVer => Bool.noConfusion hVer.2.1
 
+/-- Profile v2 body without references whose local `_1 : *const [Vec<u8>]` is
+not the result of a `.fakeAddressOf`. -/
+noncomputable def ownedSlicePtrLocalBodyV2 : Body := {
+  argumentCount := 0
+  locals := [.unit, .rawPtr .shared (.slice (.vec (.int .i8 false)))]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  isUnsafe := false
+  identity := "guard_mutation::owned_slice_ptr_local_v2"
+}
+
+/-- Guard `boundary_v2_owned_slice_ptr_fake_only`: only a bounds check may hold
+a raw pointer to a slice of `Vec`s. -/
+theorem refute_boundary_v2_owned_slice_ptr_fake_only :
+    bodyFakeAddressOfValidV2 ownedSlicePtrLocalBodyV2 = false :=
+  rfl
+
 /-- Profile v2 body that assigns `.fakeAddressOf` to `_2` and then dereferences
 `*_2` instead of passing `_2` exclusively to `.unaryOp .ptrMetadata`. -/
 noncomputable def derefFakeMetaBodyV2 : Body := {
@@ -1462,6 +1478,30 @@ theorem refute_stub_boundary_v2_rejects_extra_locals :
     StubBodyStaticAdmittedV2 extExtraLocalProgV2 extExtraLocalBodyV2 = false :=
   rfl
 
+/-- External stub that takes a `*const [Vec<u8>]`, which only a bounds-check
+temporary may have (`tyHasOwnedSlicePtrV2`). -/
+noncomputable def extOwnedSlicePtrBody : Body := {
+  argumentCount := 1
+  locals := [.unit, .rawPtr .shared (.slice (.vec (.int .i8 false)))]
+  basicBlocks := []
+  identity := "guard_mutation::ext_owned_slice_ptr"
+  isUnsafe := true
+  isExternal := true
+}
+
+noncomputable def extOwnedSlicePtrProg : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [extOwnedSlicePtrBody]
+}
+
+/-- Guard `stub_boundary_v2_rejects_owned_slice_ptr`: a raw pointer to a slice
+of `Vec`s never crosses a Profile v2 function boundary. -/
+theorem refute_stub_boundary_v2_rejects_owned_slice_ptr :
+    StubBodyStaticAdmittedV2 extOwnedSlicePtrProg extOwnedSlicePtrBody = false :=
+  rfl
+
 /-- Well-formed signature-only external stub body for positive Profile v2
 admission and fail-closed operational execution checks. -/
 noncomputable def validExtStubBodyV2 : Body := {
@@ -1621,6 +1661,34 @@ theorem refute_stub_boundary_tb_rejects_heap_handle_raw_ptr_mix :
     StubBodyStaticAdmittedTb tbStubHeapRawMixProg tbStubHeapRawMixBody = false :=
   rfl
 
+/-- Profile v3 stub that takes a `*const [S]` for a struct `S` with an
+`Option<u8>` field. No raw pointer may point to such an `S`. -/
+private def tbStubOwnedSlicePtrBody : Body :=
+  { argumentCount := 1
+    isUnsafe := true
+    isExternal := true
+    identity := "guard::tb_stub_owned_slice_ptr"
+    locals :=
+      [.unit, .rawPtr .shared (.slice
+        (.struct_ { id := 9106, size := 2, alignLog2 := 0, fieldOffsets := [0] }
+          [.option (.int .i8 false)]))]
+    basicBlocks := [] }
+
+private def tbStubOwnedSlicePtrProg : Program :=
+  { scope := .unit
+    bodies := [tbStubOwnedSlicePtrBody]
+    entryDefId := 0
+    pointerWidthBits := 64
+    mirProfileVersion := 3 }
+
+/-- Guard `stub_boundary_tb_rejects_owned_slice_ptr`: a raw pointer to a slice
+that only a bounds check may use never crosses a Profile v3 function
+boundary. -/
+theorem refute_stub_boundary_tb_rejects_owned_slice_ptr :
+    StubBodyStaticAdmittedTb tbStubOwnedSlicePtrProg tbStubOwnedSlicePtrBody =
+      false :=
+  rfl
+
 /-- Guard `boundary_tb_entry_owned_tree`: `ValidEntryArgsTb` refuses two
 zero-capacity `Vec<u64>` arguments that share provenance for allocation `1`. -/
 theorem refute_boundary_tb_entry_owned_tree :
@@ -1729,6 +1797,13 @@ on a trait object needs the vtables of its trait. -/
 theorem refute_boundary_v2_structural_op_dyn_trait_ids :
     coreCallOpDynTraitIdsAdmittedV2 []
         (.structural (.clone (.box (.dynTrait 0)))) = false :=
+  rfl
+
+/-- Guard `boundary_v2_slice_op_dyn_trait_ids`: a `CoreCallOp.slice` on a
+trait object needs the vtables of its trait. -/
+theorem refute_boundary_v2_slice_op_dyn_trait_ids :
+    coreCallOpDynTraitIdsAdmittedV2 []
+        (.slice (.swap (.box (.dynTrait 0)))) = false :=
   rfl
 
 /-- Guard `boundary_v2_body_dyn_trait_ids_admitted`: `BodyStaticAdmittedV2` and

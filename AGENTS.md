@@ -25,6 +25,18 @@ preserve [`META_PRINCIPLES.md`](META_PRINCIPLES.md),
 
 ## Standing rules
 
+- **Decisions and questions:** Authors and coordinators decide technical
+  matters themselves, within these rules: design, implementation, tests, CI
+  detail, commit and PR structure, review depth, and how to resolve a
+  finding. Act on your own recommendation, record the choice and its reason
+  in the commit body or Review Receipt, and continue. Ask the user only
+  about a task's goals, scope, or priorities, or for a step these rules
+  reserve for a human, such as merging, PR approval, or spec weakening. A
+  task that asks for a change authorizes committing it and publishing it per
+  [`source-control`](skills/source-control/SKILL.md#publish-branches-and-stacked-pull-requests).
+  List out-of-scope ideas once as optional follow-ups, never as a question.
+  Reviewers only report; delegated workers return commits and questions to
+  their coordinator.
 - **Documentation:**
   <!-- docs-author -->
   **Temporary alpha blanket exception (MIR coverage expansion):** Keep inline

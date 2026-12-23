@@ -18,11 +18,14 @@ Compose this skill with
 and [`clear-writing`](https://github.com/google/zerocopy/blob/main/skills/clear-writing/SKILL.md). This skill
 grants no authority to rewrite published history, push branches, open, update,
 merge, or close pull requests, or waive merge gates; act only when authorized.
+A task authorizes the steps listed under
+[publication](#publish-branches-and-stacked-pull-requests); never ask the user
+to confirm those.
 
 ## Structure and size commits for review
 
-Inspect the current branch before changing history (whether to work on it or
-create a separate branch is a case-by-case decision), preserve prior review
+Inspect the current branch before changing history (decide case by case
+whether to work on it or create a separate branch), preserve prior review
 history, and size commits so each unit is coherent and independently
 reviewable:
 
@@ -340,14 +343,22 @@ elaboration on untrusted worker code, and route the integrated result into
 Push branches (`git push`, passing `--set-upstream origin <branch>` when no
 upstream is configured) or open, update, merge, or close pull requests (`gh pr`
 or `gh stack`; see `gh pr --help` and `gh stack --help`) **only when
-authorized**.
+authorized**. A task that asks for a change authorizes its author or
+coordinator to push the task's branch, open and update its draft pull request,
+mark that pull request ready once the readiness conditions below hold, and
+rewrite the task's own unmerged commits on that branch with
+`--force-with-lease`. A delegated worker pushes only the branch its assignment
+names, and its commits enter the coordinator's branch only through
+[the quarantine](#integrate-delegated-worker-commits). The user merges: merge
+a pull request only when the user explicitly says to merge it. Closing and
+rewriting any other published history each need their own authorization.
 
 - **Stack organization:** For multi-part changes on same-repository branches,
   consider organizing pull requests as a stack with
   [`gh stack`](https://gh.io/stacks) (see the
   [`gh-stack` skill](https://github.com/github/gh-stack/tree/main/skills/gh-stack))
-  when it aids review, or use a single pull request when simpler—leave the
-  choice to the developer.
+  when it aids review, or use a single pull request when simpler; the author
+  decides.
 - **PR descriptions:** Reuse commit prose verbatim rather than authoring a
   second summary or review report:
   - *Single-commit PRs:* Use the commit subject as the PR title and copy the

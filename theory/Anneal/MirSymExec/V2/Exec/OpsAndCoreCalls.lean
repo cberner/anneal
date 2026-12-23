@@ -478,7 +478,9 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .vecDerefMut | .vecReserve
   | .vec _ | .structural _
   | .boxFromVec | .boxDeref | .boxDerefMut
-  | .boxClone | .boxNew _ | .partialEqNe _
+  | .boxClone | .boxNew _
+  | .btreeSet _
+  | .partialEqNe _
   | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
   | .nonZeroNewUnchecked _ _
   | .unsafeCellNew _ | .unsafeCellGet _ | .unsafeCellRawGet _
@@ -746,7 +748,9 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .vecDerefMut | .vecReserve
   | .vec _ | .structural _
   | .boxFromVec | .boxDeref | .boxDerefMut
-  | .boxClone | .boxNew _ | .partialEqNe _
+  | .boxClone | .boxNew _
+  | .btreeSet _
+  | .partialEqNe _
   | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
   | .nonZeroNewUnchecked _ _
   | .unsafeCellNew _ | .unsafeCellGet _ | .unsafeCellRawGet _

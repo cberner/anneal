@@ -7873,6 +7873,11 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             }
         }
     }
+    if let Some(types) = manifest.configuration.get("modeled_library_types") {
+        let types: Vec<String> = serde_json::from_value(types.clone())
+            .map_err(|e| error("tool_failed", "capture", e))?;
+        assumptions.push(crate::core::inspect::schema::modeled_library_types_assumption(&types));
+    }
     let captured_stubs: BTreeSet<&str> = manifest
         .configuration
         .get("assumed_stubs")

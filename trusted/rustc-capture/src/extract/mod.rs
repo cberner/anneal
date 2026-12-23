@@ -19,6 +19,7 @@ mod adapters;
 mod atomic;
 mod calls;
 mod closures;
+mod collections;
 mod drops;
 mod expand;
 mod faulting;
@@ -59,6 +60,7 @@ pub(crate) use generics::{
     untrimmed_visible_def_path,
 };
 pub(crate) use calls::{PanicSequence, PanicStep, compute_panic_format_erasure};
+pub(crate) use collections::btree_set_elem;
 pub(crate) use drops::{UnwindMode, validate_dead_cleanup_blocks};
 pub(crate) use types::{ty_nested, with_aliasing_mode};
 pub use types::ty;

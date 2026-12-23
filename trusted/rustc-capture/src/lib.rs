@@ -147,8 +147,9 @@ pub struct Args {
     target_feature: Option<CliTargetFeature>,
     #[arg(long, default_value = "2024", value_parser = ["2015", "2018", "2021", "2024"])]
     edition: String,
-    /// Rust target to compile for: `x86_64-unknown-linux-gnu` or
-    /// `aarch64-unknown-linux-gnu`. The sysroot must hold its standard library.
+    /// Rust target to compile for, such as `x86_64-unknown-linux-gnu`. Capture
+    /// refuses a target that it does not model and names the ones that it
+    /// does. The sysroot must hold the standard library of the target.
     #[arg(long)]
     target: String,
     /// Report all refused MIR sites per function and counts by reason in
@@ -407,7 +408,7 @@ impl Args {
     /// Resolve `--target` to a modeled target, or refuse it.
     ///
     /// `Trusted.Concurrency.concurrentTargetAdmittedV2` says why concurrent
-    /// capture admits only `x86_64`.
+    /// capture admits only `x86_64-unknown-linux-gnu`.
     pub(crate) fn resolved_target(&self) -> Result<ir::CaptureTarget, Failure> {
         let target = ir::CaptureTarget::parse(&self.target).ok_or_else(|| {
             Failure::unsupported(format!(
@@ -418,9 +419,9 @@ impl Args {
         })?;
         if self.concurrent && target != ir::CaptureTarget::X86_64UnknownLinuxGnu {
             return Err(Failure::unsupported(format!(
-                "--concurrent does not support {}: its hardware can reorder a relaxed load with \
-                 a later store, and the weak-memory model excludes that",
+                "--concurrent does not support {}: the weak-memory model is claimed only for {}",
                 target.as_str(),
+                ir::CaptureTarget::X86_64UnknownLinuxGnu.as_str(),
             )));
         }
         Ok(target)
@@ -1276,7 +1277,6 @@ mod tests {
             "",
             "x86_64",
             "aarch64",
-            "x86_64-unknown-linux-musl",
             "aarch64-unknown-linux-musl",
             "aarch64-apple-darwin",
             "aarch64_be-unknown-linux-gnu",
@@ -1292,12 +1292,15 @@ mod tests {
                 "{err:?}"
             );
         }
-        // The weak-memory model covers only x86-64 hardware.
-        let [x86, arm] = ir::CaptureTarget::ALL;
+        // The weak-memory model is claimed only for the first target.
+        let [x86, others @ ..] = ir::CaptureTarget::ALL;
         assert_eq!(resolve_with(x86.as_str(), &["--concurrent"]).unwrap(), x86);
-        let err = resolve_with(arm.as_str(), &["--concurrent"]).unwrap_err();
-        assert_eq!(err.status, "unsupported");
-        assert!(err.diagnostics[0].contains("--concurrent does not support aarch64"), "{err:?}");
+        for other in others {
+            let err = resolve_with(other.as_str(), &["--concurrent"]).unwrap_err();
+            assert_eq!(err.status, "unsupported");
+            let expected = format!("--concurrent does not support {}", other.as_str());
+            assert!(err.diagnostics[0].contains(&expected), "{err:?}");
+        }
     }
 
     #[test]

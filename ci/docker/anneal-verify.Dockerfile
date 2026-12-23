@@ -102,7 +102,8 @@ COPY --from=lean-extract /opt/anneal-lean /opt/anneal-lean
 COPY ci/pins/rust-stable.toml /tmp/rust-stable.toml
 
 # 1) Install SHA-256-verified rustup & capture nightly (rustc-dev, miri, rust-src, llvm-tools,
-#    and the standard library of the aarch64-unknown-linux-gnu capture target),
+#    and the standard libraries of the capture targets in `CI_TARGETS` of
+#    `tests/testkit/src/target_library.rs`),
 #    verify commit hash, symlink-dedup libLLVM/librustc_driver, and populate /opt/anneal-nix/.
 # 2) Install explicit stable 1.100.0 into isolated /opt/anneal-rust-stable/bin with
 #    RUSTUP_HOME=/opt/anneal-rust-stable-rustup so audit-pass1/pass2 avoid nightly shadowing.

@@ -2365,11 +2365,19 @@ mod tests {
 
         // Every program names its target, the x86_64 default included, and
         // two targets never render the same program.
-        let [x86, arm] = CaptureTarget::ALL.map(|target| render_for_target(&program, target));
+        let ctors: [&str; CaptureTarget::ALL.len()] = [
+            "x86_64UnknownLinuxGnu",
+            "aarch64UnknownLinuxGnu",
+            "x86_64UnknownLinuxMusl",
+        ];
         let field = |ctor| format!("    target := Trusted.MirAst.CaptureTarget.{ctor}\n  }}");
-        assert!(x86.contains(&field("x86_64UnknownLinuxGnu")), "{x86}");
-        assert!(arm.contains(&field("aarch64UnknownLinuxGnu")), "{arm}");
-        assert_eq!(x86.replace("x86_64Unknown", "aarch64Unknown"), arm);
+        let first = render_for_target(&program, CaptureTarget::ALL[0]);
+        assert!(first.contains(&field(ctors[0])), "{first}");
+        for (target, ctor) in CaptureTarget::ALL.into_iter().zip(ctors).skip(1) {
+            let other = render_for_target(&program, target);
+            assert_ne!(first, other);
+            assert_eq!(first.replace(&field(ctors[0]), &field(ctor)), other);
+        }
 
         let selected = Program::try_new(
             Scope::SelectedUnit {

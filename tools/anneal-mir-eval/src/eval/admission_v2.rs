@@ -460,21 +460,28 @@ fn is_neon_core_call(op: &CoreCallOp) -> bool {
     )
 }
 
-/// `Trusted.MirSemantics.targetMachineAdmittedV2`: a body uses only the CPU
-/// that `Program::target` names. No body is admitted for another target.
-fn target_machine_admitted_v2(program: &Program, body: &Body) -> bool {
+/// `Trusted.MirSemantics.machineAdmittedV2`: a program and one of its bodies
+/// ask for x86 instructions only if `x86` holds, and for NEON only if `neon`
+/// holds.
+fn machine_admitted_v2(x86: bool, neon: bool, program: &Program, body: &Body) -> bool {
     let calls = |listed: fn(&CoreCallOp) -> bool| {
         body.blocks
             .iter()
             .any(|bb| matches!(&bb.terminator, Terminator::CoreCall { op, .. } if listed(op)))
     };
+    (x86 || covers_x86(None, program.target_feature)
+        && covers_x86(None, body.target_feature)
+        && !calls(is_x86_core_call))
+        && (neon || !calls(is_neon_core_call))
+}
+
+/// `Trusted.MirSemantics.targetMachineAdmittedV2`: a body uses only the CPU
+/// that `Program::target` names. No body is admitted for another target.
+fn target_machine_admitted_v2(program: &Program, body: &Body) -> bool {
     match program.target {
-        CaptureTarget::X86_64UnknownLinuxGnu => !calls(is_neon_core_call),
-        CaptureTarget::Aarch64UnknownLinuxGnu => {
-            covers_x86(None, program.target_feature)
-                && covers_x86(None, body.target_feature)
-                && !calls(is_x86_core_call)
-        }
+        CaptureTarget::X86_64UnknownLinuxGnu => machine_admitted_v2(true, false, program, body),
+        CaptureTarget::Aarch64UnknownLinuxGnu => machine_admitted_v2(false, true, program, body),
+        CaptureTarget::X86_64UnknownLinuxMusl => machine_admitted_v2(true, false, program, body),
         CaptureTarget::Other => false,
     }
 }

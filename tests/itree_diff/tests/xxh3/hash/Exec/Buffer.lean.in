@@ -276,7 +276,7 @@ def memOf? (e : Expr) : MetaM (Option Expr) := do
     | _ => return none
 
 def bufRule (t : Expr) : MetaM (Option Res) := do
-  match t.getAppFnArgs with
+  match ← fnArgs t with
   | (``findAllocation, #[p, l]) =>
     let some m ← memOf? l | return none
     let p' ← mkAppM ``Option.some #[p]

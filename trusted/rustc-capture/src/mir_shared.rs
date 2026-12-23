@@ -24,7 +24,7 @@ use std::{
     ops::ControlFlow,
 };
 
-use rustc_abi::{BackendRepr, Endian, HasDataLayout, Scalar, Size};
+use rustc_abi::{BackendRepr, HasDataLayout, Scalar, Size};
 use rustc_ast::Mutability;
 use rustc_hir::{
     attrs::{InlineAttr, OptimizeAttr},
@@ -861,9 +861,11 @@ pub(crate) fn enables_only_neon<'a>(
     roots.peek().is_some() && roots.all(|root| root == (TargetFeatureKind::Enabled, "neon"))
 }
 
-/// Require a little-endian aarch64 session in which every function may use
-/// NEON. `aarch64-unknown-linux-gnu` is one: "Everything else is assumed to
-/// use a hardfloat ABI. neon and fp-armv8 must be enabled."
+/// Require an aarch64 session in which every function may use NEON.
+/// `aarch64-unknown-linux-gnu` and `aarch64_be-unknown-linux-gnu` are such
+/// targets: "Everything else is assumed to use a hardfloat ABI. neon and
+/// fp-armv8 must be enabled." `Trusted.MirSemantics.execNeonV2` states the
+/// admitted intrinsics for both byte orders.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/target_features.rs#L1228-L1232
 /// `unstable_target_features` is the set "used by rustc internally to
 /// determine which target features are truly available".
@@ -871,18 +873,14 @@ pub(crate) fn enables_only_neon<'a>(
 pub(crate) fn check_neon_session(tcx: TyCtxt<'_>) -> Result<()> {
     let sess = tcx.sess;
     let neon = sess.unstable_target_features.iter().any(|f| f.as_str() == "neon");
-    check_neon_target(&sess.target.arch, sess.target.endian, neon)
+    check_neon_target(&sess.target.arch, neon)
 }
 
 /// The condition of [`check_neon_session`]. `neon` says whether the session
 /// enables the feature.
-pub(crate) fn check_neon_target(
-    arch: &rustc_target::spec::Arch,
-    endian: Endian,
-    neon: bool,
-) -> Result<()> {
-    if *arch != rustc_target::spec::Arch::AArch64 || endian != Endian::Little || !neon {
-        return Err("NEON requires a little-endian aarch64 target that enables it".into());
+pub(crate) fn check_neon_target(arch: &rustc_target::spec::Arch, neon: bool) -> Result<()> {
+    if *arch != rustc_target::spec::Arch::AArch64 || !neon {
+        return Err("NEON requires an aarch64 target that enables it".into());
     }
     Ok(())
 }
@@ -1358,16 +1356,14 @@ pub(crate) fn decode_scalar_bits<'tcx>(
 
 /// Extract a slice of [`ir::RodataByte`] out of an immutable, provenance-free
 /// `GlobalAlloc::Memory` allocation (`Mutability::Not`), preserving initialized
-/// vs. uninitialized bytes via `InitMask`.
+/// vs. uninitialized bytes via `InitMask`. The bytes keep the order in which
+/// they lie in the memory of the target, whichever byte order it has.
 pub(crate) fn read_rodata_bytes_from_alloc<Prov: Provenance>(
     cx: &impl HasDataLayout,
     alloc: &Allocation<Prov>,
     offset: Size,
     len: usize,
 ) -> Result<(Vec<ir::RodataByte>, u32)> {
-    if cx.data_layout().endian != Endian::Little {
-        return Err("non-little-endian global allocation constants are unsupported".into());
-    }
     if alloc.mutability != Mutability::Not {
         return Err("mutable global allocations are unsupported in constants".into());
     }
@@ -1556,13 +1552,15 @@ pub(crate) fn decode_rodata_ref_lit<'tcx>(
     }
 }
 
-/// Read an initialized, provenance-free little-endian scalar out of an
-/// immutable (`.rodata`, `Mutability::Not`) `GlobalAlloc::Memory` allocation.
+/// Read an initialized, provenance-free scalar, in the byte order of the
+/// target, out of an immutable (`.rodata`, `Mutability::Not`)
+/// `GlobalAlloc::Memory` allocation.
 ///
-/// Fails closed on mutable allocations, non-little-endian targets,
-/// out-of-bounds or overflowing ranges, uninitialized bytes (`InitMask`), and
-/// overlapping pointer provenance (`ProvenanceMap`), matching
-/// `Allocation::read_scalar` (`read_provenance = false`):
+/// Fails closed on mutable allocations, out-of-bounds or overflowing ranges,
+/// uninitialized bytes (`InitMask`), and overlapping pointer provenance
+/// (`ProvenanceMap`), matching `Allocation::read_scalar`
+/// (`read_provenance = false`), which reads the bytes with
+/// "read_target_uint(cx.data_layout().endian, bytes).unwrap()":
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/interpret/allocation.rs#L698-L737
 pub(crate) fn read_rodata_scalar_from_alloc<Prov: Provenance>(
     cx: &impl HasDataLayout,
@@ -1570,9 +1568,6 @@ pub(crate) fn read_rodata_scalar_from_alloc<Prov: Provenance>(
     offset: Size,
     width: u32,
 ) -> Result<u128> {
-    if cx.data_layout().endian != Endian::Little {
-        return Err("non-little-endian global allocation constants are unsupported".into());
-    }
     if width == 0 || !width.is_multiple_of(8) || width > 128 {
         return Err(format!("unsupported scalar width {width} for global allocation constant"));
     }

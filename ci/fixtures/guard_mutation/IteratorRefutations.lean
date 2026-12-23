@@ -16,6 +16,9 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+-- The machine on which these guards are checked.
+attribute [instance] littleEndian
+
 theorem refute_range_iterator_guards :
     let m := MemoryState.empty
     let u : MirTy := .int .isize false

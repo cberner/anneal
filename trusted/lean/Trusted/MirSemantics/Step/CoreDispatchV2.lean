@@ -29,6 +29,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [ByteOrder]
+
 /-!
 # Small-Step Execution Cluster: `CoreDispatchV2` (`Trusted.MirSemantics.Step.CoreDispatchV2`)
 
@@ -852,17 +854,25 @@ types, lane validity, arity or immediate range. rust-lang/rust
 The bodies are in `arm_shared/neon/generated.rs`:
 
 * 46362-46364, `vreinterpretq_u64_u8`, keeps the 16 bytes. This goes through
-  the modeled little-endian encoding, as `transmute` does for other types:
+  the modeled encoding, as `transmute` does for other types. The first byte is
+  therefore the lowest one of a lane on a little-endian machine and the highest
+  one on a big-endian machine:
   > "unsafe { transmute(a) }"
 * 32103-32105, `vmovn_u64`, keeps the low half of each lane:
   > "unsafe { simd_cast(a) }"
 * 56712-56715, `vshrn_n_u64`, keeps the low half of each shifted lane:
   > "static_assert!(N >= 1 && N <= 32);"
   > "unsafe { simd_cast(simd_shr(a, vdupq_n_u64(N as _))) }"
-* 14554-14557, `vextq_u64`, the `target_endian = "little"` definition. The
-  other one, for big-endian targets, has no modeled target:
+* 14554-14557, `vextq_u64`, the `target_endian = "little"` definition:
   > "static_assert_uimm_bits!(N, 1);"
   > "unsafe { simd_shuffle!(a, b, [N as u32, N as u32 + 1]) }"
+* 14578-14586, the `target_endian = "big"` definition, which reverses the lanes
+  of both arguments and of the result. A count of 1 therefore selects `b[1]`
+  and `a[0]`:
+  > "let a: uint64x2_t = simd_shuffle!(a, a, [1, 0]);
+  > let b: uint64x2_t = simd_shuffle!(b, b, [1, 0]);
+  > let ret_val: uint64x2_t = simd_shuffle!(a, b, [N as u32, N as u32 + 1]);
+  > simd_shuffle!(ret_val, ret_val, [1, 0])"
 * 56569-56577, `vshrq_n_u64`. A count of 64 clears both lanes, which is also
   what shifting a 64-bit number by 64 gives:
   > "static_assert!(N >= 1 && N <= 64);"
@@ -918,12 +928,15 @@ noncomputable def execNeonV2 (op : CoreCallOp)
     if !typed u64x2 || !Nat.ble imm 63 then .error .unsupported
     else neonMapV2 .i64 (fun n => Nat.shiftLeft n imm) vs
   | .neonExtU64 imm, [(.simd (.int .i64 false) 2 4, .array [a0, a1]),
-      (.simd (.int .i64 false) 2 4, .array [b0, _])] =>
+      (.simd (.int .i64 false) 2 4, .array [b0, b1])] =>
     if !typed u64x2 then .error .unsupported
     else
       match imm with
       | 0 => .ok (.array [a0, a1])
-      | 1 => .ok (.array [a1, b0])
+      | 1 =>
+        match profileV2TargetEndian with
+        | .little => .ok (.array [a1, b0])
+        | .big => .ok (.array [b1, a0])
       | _ => .error .unsupported
   | .neonMullU32, [(.simd (.int .i32 false) 2 3, .array [.scalar a, .scalar b]),
       (.simd (.int .i32 false) 2 3, .array [.scalar c, .scalar d])] =>

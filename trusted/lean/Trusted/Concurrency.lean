@@ -2455,7 +2455,8 @@ would leave out behaviors of its hardware, so `ConcurrentClientClaim` admits
 none. Capture supports `--concurrent` only for `x86_64-unknown-linux-gnu`, so no
 claim about any other target is admitted, whatever its hardware.
 `ConcurrentLibClaim` has no static admission. It speaks only about the
-steps of the machine. -/
+steps of the machine, which is little-endian
+(`Trusted.MirSemantics.littleEndian`). -/
 noncomputable def concurrentTargetAdmittedV2 : CaptureTarget → Bool
   | .x86_64UnknownLinuxGnu => true
   | .aarch64UnknownLinuxGnu => false
@@ -2466,6 +2467,7 @@ noncomputable def concurrentTargetAdmittedV2 : CaptureTarget → Bool
   | .aarch64LinuxAndroid => false
   | .aarch64AppleDarwin => false
   | .aarch64PcWindowsMsvc => false
+  | .aarch64BeUnknownLinuxGnu => false
 
 /-- Static admission of a thread entry body for the concurrent machine: the
 checks of `Trusted.MirSemantics.BodyStaticAdmittedV2`, with its refusal of

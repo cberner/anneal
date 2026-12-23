@@ -183,6 +183,43 @@ fn x86_64_targets_capture_the_same_program_except_for_their_cfgs() {
     }
 }
 
+/// Big-endian aarch64 captures the program of little-endian aarch64, with
+/// constants in its own byte order. Lean learns the byte order of the machine
+/// from an instance.
+#[test]
+fn aarch64_be_captures_its_byte_order() {
+    let source = r#"#![no_std]
+        const RAW: [u8; 4] = 0x0102_0304_u32.to_ne_bytes();
+        pub fn raw() -> [u8; 4] { RAW }
+        pub fn words() -> &'static [u16; 2] { &[0x0102, 0x0304] }
+        pub fn native(x: u32) -> [u8; 4] { x.to_ne_bytes() }
+        pub fn little(x: u32) -> [u8; 4] { x.to_le_bytes() }
+        pub fn narrow(x: u64) -> bool { u16::try_from(x).is_ok() }
+        pub fn big_endian() -> bool { cfg!(target_endian = "big") }
+    "#;
+    let bytes = |b: [u8; 4]| b.map(|b| format!("(Trusted.MirAst.RodataByte.init {b})")).join(", ");
+    let flag = |b| format!("MirTy.bool (Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 {b}))");
+    let mut expected = captured_for(AARCH64, source).lean_source();
+    let mut replace = |little: &str, big: &str| {
+        assert_eq!(expected.matches(little).count(), 1, "{little}: {expected}");
+        expected = expected.replace(little, big);
+    };
+    replace("aarch64UnknownLinuxGnu", "aarch64BeUnknownLinuxGnu");
+    replace(
+        "public import Trusted.MirAst\n",
+        "public import Trusted.MirAst\npublic import Trusted.MirSemantics.Boundary\n",
+    );
+    replace(
+        "\nnamespace Captured\n",
+        "\nattribute [instance] Trusted.MirSemantics.bigEndian\n\nnamespace Captured\n",
+    );
+    replace(&bytes([4, 3, 2, 1]), &bytes([1, 2, 3, 4]));
+    replace(&bytes([2, 1, 4, 3]), &bytes([1, 2, 3, 4]));
+    replace(&flag(0), &flag(1));
+    let big = captured_with_core("aarch64_be-unknown-linux-gnu", source, &[]);
+    assert_eq!(big.lean_source(), expected);
+}
+
 /// RISC-V code is captured like that of x86_64. No CPU feature, detector or
 /// intrinsic of the architecture is modeled.
 #[test]
@@ -281,7 +318,7 @@ fn unmodeled_targets_are_refused_before_the_compiler_runs() {
     for target in [
         "aarch64-unknown-linux-musl",
         "aarch64-apple-ios",
-        "aarch64_be-unknown-linux-gnu",
+        "aarch64_be-unknown-linux-musl",
         "i686-unknown-linux-gnu",
         "arm64ec-pc-windows-msvc",
         "aarch64-pc-windows-gnullvm",

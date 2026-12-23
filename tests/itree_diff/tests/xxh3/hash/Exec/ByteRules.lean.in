@@ -127,7 +127,7 @@ partial def litBytes (e : Expr) : MetaM (Array Nat) := do
 
 /-- The reference to a constant byte array. -/
 def rodataRule (t : Expr) : MetaM (Option Res) := do
-  let (``evalRodataRefConstV2, #[_, bs, al, _, _, l, m]) := t.getAppFnArgs | return none
+  let (``evalRodataRefConstV2, #[_, bs, al, _, _, l, m]) := ← fnArgs t | return none
   let v ← litBytes bs
   let D := v.foldr (fun b n => b + 256 * n) 0
   let some d := (← getUnfoldableConst? ``dflt).bind (·.value?) | return none
@@ -160,7 +160,7 @@ def byteRule (t : Expr) : MetaM (Option Res) := do
     let_expr Allocation.mk _ _ _ b _ := a | return none
     return some (b, ← mkExpectedTypeHint e (← mkEq (← mkAppM ``findAllocation #[c, l])
         (← mkAppM ``Option.some #[a])))
-  match t.getAppFnArgs with
+  match ← fnArgs t with
   | (``refValidInMem, #[m, _, ty, v]) =>
     let some (c, o, n) ← ptrOf v | return none
     let some (b, e) ← cell m c | return none

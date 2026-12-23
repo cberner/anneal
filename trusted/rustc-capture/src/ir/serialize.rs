@@ -217,10 +217,11 @@ pub enum CaptureTarget {
     Aarch64LinuxAndroid,
     Aarch64AppleDarwin,
     Aarch64PcWindowsMsvc,
+    Aarch64BeUnknownLinuxGnu,
 }
 
 impl CaptureTarget {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::X86_64UnknownLinuxGnu,
         Self::Aarch64UnknownLinuxGnu,
         Self::X86_64UnknownLinuxMusl,
@@ -230,6 +231,7 @@ impl CaptureTarget {
         Self::Aarch64LinuxAndroid,
         Self::Aarch64AppleDarwin,
         Self::Aarch64PcWindowsMsvc,
+        Self::Aarch64BeUnknownLinuxGnu,
     ];
 
     /// The `rustc` target triple.
@@ -244,6 +246,7 @@ impl CaptureTarget {
             Self::Aarch64LinuxAndroid => "aarch64-linux-android",
             Self::Aarch64AppleDarwin => "aarch64-apple-darwin",
             Self::Aarch64PcWindowsMsvc => "aarch64-pc-windows-msvc",
+            Self::Aarch64BeUnknownLinuxGnu => "aarch64_be-unknown-linux-gnu",
         }
     }
 
@@ -264,6 +267,24 @@ impl CaptureTarget {
             Self::Aarch64LinuxAndroid => "aarch64LinuxAndroid",
             Self::Aarch64AppleDarwin => "aarch64AppleDarwin",
             Self::Aarch64PcWindowsMsvc => "aarch64PcWindowsMsvc",
+            Self::Aarch64BeUnknownLinuxGnu => "aarch64BeUnknownLinuxGnu",
+        }
+    }
+
+    /// The instances that describe the machine of this target where the default
+    /// ones at the end of `Trusted.MirSemantics.Boundary` do not.
+    pub const fn lean_instances(self) -> &'static [&'static str] {
+        match self {
+            Self::X86_64UnknownLinuxGnu => &[],
+            Self::Aarch64UnknownLinuxGnu => &[],
+            Self::X86_64UnknownLinuxMusl => &[],
+            Self::X86_64PcWindowsMsvc => &[],
+            Self::Riscv64gcUnknownLinuxGnu => &[],
+            Self::X86_64AppleDarwin => &[],
+            Self::Aarch64LinuxAndroid => &[],
+            Self::Aarch64AppleDarwin => &[],
+            Self::Aarch64PcWindowsMsvc => &[],
+            Self::Aarch64BeUnknownLinuxGnu => &["Trusted.MirSemantics.bigEndian"],
         }
     }
 
@@ -279,6 +300,7 @@ impl CaptureTarget {
             Self::Aarch64LinuxAndroid => "aarch64",
             Self::Aarch64AppleDarwin => "aarch64",
             Self::Aarch64PcWindowsMsvc => "aarch64",
+            Self::Aarch64BeUnknownLinuxGnu => "aarch64",
         }
     }
 
@@ -294,6 +316,7 @@ impl CaptureTarget {
             Self::Aarch64LinuxAndroid => "android",
             Self::Aarch64AppleDarwin => "macos",
             Self::Aarch64PcWindowsMsvc => "windows",
+            Self::Aarch64BeUnknownLinuxGnu => "linux",
         }
     }
 
@@ -309,6 +332,7 @@ impl CaptureTarget {
             Self::Aarch64LinuxAndroid => "",
             Self::Aarch64AppleDarwin => "",
             Self::Aarch64PcWindowsMsvc => "msvc",
+            Self::Aarch64BeUnknownLinuxGnu => "gnu",
         }
     }
 
@@ -353,6 +377,7 @@ impl CaptureTarget {
             Self::Aarch64LinuxAndroid => None,
             Self::Aarch64AppleDarwin => None,
             Self::Aarch64PcWindowsMsvc => None,
+            Self::Aarch64BeUnknownLinuxGnu => None,
         }
     }
 
@@ -367,6 +392,7 @@ impl CaptureTarget {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_linux_android.rs#L18
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_apple_darwin.rs#L15-L16
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_pc_windows_msvc.rs#L23-L25
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_be_unknown_linux_gnu.rs#L17
     pub const fn data_layout(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => {
@@ -393,6 +419,9 @@ impl CaptureTarget {
             }
             Self::Aarch64PcWindowsMsvc => {
                 "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32"
+            }
+            Self::Aarch64BeUnknownLinuxGnu => {
+                "E-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
             }
         }
     }

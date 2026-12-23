@@ -25,6 +25,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [ByteOrder]
+
 /-!
 # Machine State and Entry Initialization (`Trusted.MirSemantics.State`)
 

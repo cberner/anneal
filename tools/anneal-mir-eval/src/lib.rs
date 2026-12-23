@@ -49,9 +49,9 @@ pub use eval::{
     sysroot_num_body, validate_body_entry, validate_body_in_program, validate_program_config,
 };
 pub use ir::{
-    AdtEnumLayout, AdtEnumTy, AdtTagEncoding, AggregateKind, AssertKind, BinOp, Block, Body,
-    CAPTURE_SCHEMA_VERSION, CallVia, CaptureInput, CaptureTarget, CastKind, ConstLit, CoreCallOp,
-    EnumTagRepr, EnumTy, FloatWidth, FutexEff, Instantiation, IntTy, IntWidth, Manifest,
+    AdtEnumLayout, AdtEnumTy, AdtTagEncoding, AggregateKind, AssertKind, BTreeSetOp, BinOp, Block,
+    Body, CAPTURE_SCHEMA_VERSION, CallVia, CaptureInput, CaptureTarget, CastKind, ConstLit,
+    CoreCallOp, EnumTagRepr, EnumTy, FloatWidth, FutexEff, Instantiation, IntTy, IntWidth, Manifest,
     Mutability, Operand, PanicStrategy, Place, Program, ProjectionElem, RodataByte, Rvalue, Scope,
     SimdElemTy, Statement, StdlibCrate, StructLayout, StructTy, SysrootNumKind, SysrootNumOp,
     Terminator, Ty, UnOp, UnionTy, UnwindAction, VtableDesc, VtableMethod, X86Requirement,

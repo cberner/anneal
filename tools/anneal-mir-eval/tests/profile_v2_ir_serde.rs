@@ -403,6 +403,7 @@ fn every_core_call_op_round_trips() {
         ("vec", "index_range", json!({ "mutability": "mut" })),
         ("vec", "from_elem from_slice", json!({ "elem": ty })),
         ("vec", "mem_take", json!({ "ty": ty })),
+        ("btree_set", "new len contains insert", json!({ "elem": ty })),
     ];
     for (family, kinds, fields) in families {
         for kind in kinds.split_whitespace() {
@@ -412,7 +413,7 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{family}::{kind} is not distinct");
         }
     }
-    assert_eq!(seen.len(), 246);
+    assert_eq!(seen.len(), 250);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

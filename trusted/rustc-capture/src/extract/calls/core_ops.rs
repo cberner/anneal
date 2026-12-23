@@ -945,6 +945,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     if let Some(op) = vec_core_call_op(tcx, typing_env, &path, fn_args)? {
         return Ok(op);
     }
+    if let Some(op) = crate::extract::collections::btree_set_op(tcx, typing_env, &path, fn_args)? {
+        return Ok(op);
+    }
     match path.as_str() {
         "core::slice::<impl [T]>::len"
         | "core::ptr::const_ptr::<impl *const [T]>::len"

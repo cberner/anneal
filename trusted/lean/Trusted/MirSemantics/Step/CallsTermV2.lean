@@ -70,7 +70,7 @@ the operands are evaluated:
   (`.rangeNext`, `.sliceNext`, `.memReplace`, `.memSwap`, `.optionTake`,
   `.sliceCopyFromSlice`, `.sliceCopyWithin`, `.maybeUninitWrite`,
   `VecOp.memTake`, `VecOp.pop`, `VecOp.remove`, `VecOp.swapRemove`,
-  `execMemReplace`, `execMemSwap`, `execMaybeUninitWrite`):
+  `BTreeSetOp.insert`, `execMemReplace`, `execMemSwap`, `execMaybeUninitWrite`):
   - The moved operands and the destination must be pairwise distinct
     unprojected locals (`moveDefinitelyDisjoint`), as for `evalCallV2`.
   - The destination local must not live in memory (`localIsIndirectV2`). Only
@@ -136,7 +136,8 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
   | .strToString | .stringAsStr
   | .cowAsBytes | .cowClone | .cowFromSlice | .vecIntoIterNext
   | .memSwap _ | .optionTake _ | .maybeUninitWrite _
-  | .vec (.memTake _) | .vec .pop | .vec .remove | .vec .swapRemove =>
+  | .vec (.memTake _) | .vec .pop | .vec .remove | .vec .swapRemove
+  | .btreeSet (.insert _) =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
   | .manuallyDropNew ty | .manuallyDropIntoInner ty =>
     match args with

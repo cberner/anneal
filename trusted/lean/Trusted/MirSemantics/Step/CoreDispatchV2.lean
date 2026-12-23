@@ -25,6 +25,7 @@ public import Trusted.MirSemantics.AllocContracts
 public import Trusted.MirSemantics.StructuralContracts
 public import Trusted.MirSemantics.VecContracts
 public import Trusted.MirSemantics.SliceContracts
+public import Trusted.MirSemantics.CollectionContracts
 public import Trusted.MirSemantics.Step.PlacesV2
 
 @[expose] public section
@@ -2153,6 +2154,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
     execCoreContractOpOutcome m op args dstTy
   | .slice op => execSliceOpOutcome m op args dstTy
   | .vec op => execVecOpOutcome m op args dstTy
+  | .btreeSet op => execBTreeSetOpOutcome m op args dstTy
   | .structural op => execStructuralOpOutcome m op args dstTy
   | .neonLd1 ty =>
     match execNeonLd1V2 m ty args dstTy with

@@ -1580,6 +1580,7 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::Slice { op } => library_ops::slice_op(tys, op, indent),
         CoreCallOp::Vec { op } => library_ops::vec_op(tys, op, indent),
         CoreCallOp::Structural { op } => library_ops::structural_op(tys, op, indent),
+        CoreCallOp::BtreeSet { op } => library_ops::btree_set_op(tys, op, indent),
         CoreCallOp::BoxFromVec => "Trusted.MirAst.CoreCallOp.boxFromVec".into(),
         CoreCallOp::BoxDeref => "Trusted.MirAst.CoreCallOp.boxDeref".into(),
         CoreCallOp::BoxDerefMut => "Trusted.MirAst.CoreCallOp.boxDerefMut".into(),

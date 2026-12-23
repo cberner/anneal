@@ -81,8 +81,12 @@ pub(super) fn verify_crate_admission(
         return Err(Failure::compiler("compiler diagnostics prohibit capture"));
     }
     check_session_target(tcx, cfg.target)?;
-    let profile =
-        verified_profile_config(tcx, cfg.expected_overflow_checks, cfg.expected_target_feature)?;
+    let profile = verified_profile_config(
+        tcx,
+        cfg.target,
+        cfg.expected_overflow_checks,
+        cfg.expected_target_feature,
+    )?;
     let sysroot = verify_session_sysroot(
         tcx.sess.opts.sysroot.path(),
         cfg.verified_sysroot,

@@ -21,12 +21,16 @@ pub mod at_exit;
 pub mod audit_fixture;
 pub mod captured_lean;
 pub mod case_runner;
+#[cfg(unix)]
+pub mod core_sysroot;
 pub mod corpora;
 pub mod digest;
 pub mod mir_wp_fixture;
 pub mod oracle_core;
 pub mod process;
 pub mod store_sim;
+#[cfg(unix)]
+pub mod target_library;
 pub mod toolchain;
 pub mod workspace;
 
@@ -67,6 +71,8 @@ pub use store_sim::{
     Elf64Info, ElfStoreBuilder, ElfStoreCell, FiveCellElfLayout,
     SimulatedStoreConfig, inspect_elf64, run_in_simulated_nix_store,
 };
+#[cfg(unix)]
+pub use target_library::{CI_TARGETS, no_std_sysroot, skips_without_std};
 pub use toolchain::{
     ToolchainEnv, ToolchainMode, cargo_subcommand_invocation,
     default_lean_path, default_prebuilt_dir, default_prebuilt_dir_for_lean,

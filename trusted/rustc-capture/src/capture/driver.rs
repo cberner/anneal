@@ -1265,15 +1265,6 @@ pub(super) fn validate_target_feature_options(
     Ok(())
 }
 
-/// Features of the pinned x86_64 target without any `-Ctarget-feature`.
-///
-/// Its specification says `base.cpu = "x86-64".into();`. The compiler starts
-/// from "which of the known target features are enabled in the 'base' target
-/// machine" for that CPU. With the pinned LLVM those are exactly these four.
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_gnu.rs#L7
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/target_features.rs#L237-L238
-pub(super) const X86_64_BASELINE_FEATURES: [&str; 4] = ["fxsr", "sse", "sse2", "x87"];
-
 /// Require the session's target features to be exactly those of the recorded
 /// build.
 ///
@@ -1288,8 +1279,9 @@ pub(super) const X86_64_BASELINE_FEATURES: [&str; 4] = ["fxsr", "sse", "sse2", "
 /// in the captured MIR. No other value may be present there. That refuses a
 /// bare `--cfg target_feature` too, which `disallow_cfgs` does not report.
 ///
-/// `closure` is the requested root with everything it implies. The enabled
-/// features must be exactly the baseline extended with it. A further feature
+/// `closure` is the requested root with everything it implies. On x86 the
+/// enabled features must be exactly `baseline`, the features of the target
+/// ([`ir::CaptureTarget::x86_baseline`]), extended with it. A further feature
 /// would need hardware that the capture does not disclose. Other
 /// architectures have no recorded requirement and admit only their default
 /// features.
@@ -1297,7 +1289,7 @@ pub(super) const X86_64_BASELINE_FEATURES: [&str; 4] = ["fxsr", "sse", "sse2", "
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_interface/src/util.rs#L45-L56
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_session/src/config/cfg.rs#L138
 pub(super) fn check_target_feature_sets(
-    x86_64: bool,
+    baseline: Option<&[&str]>,
     closure: Option<&BTreeSet<&str>>,
     cfg: &BTreeSet<Option<&str>>,
     exposed: &BTreeSet<&str>,
@@ -1308,13 +1300,13 @@ pub(super) fn check_target_feature_sets(
             "cfg(target_feature) values {cfg:?} disagree with the session features {enabled:?}"
         ));
     }
-    if !x86_64 {
+    let Some(baseline) = baseline else {
         return match closure {
             None => Ok(()),
             Some(_) => Err("--target-feature requires an x86_64 target".into()),
         };
-    }
-    let mut wanted = BTreeSet::from(X86_64_BASELINE_FEATURES);
+    };
+    let mut wanted: BTreeSet<&str> = baseline.iter().copied().collect();
     wanted.extend(closure.into_iter().flatten());
     if *enabled != wanted {
         return Err(format!(
@@ -1324,9 +1316,30 @@ pub(super) fn check_target_feature_sets(
     Ok(())
 }
 
+/// Take `crt-static` out of the values of `cfg(target_feature)`.
+///
+/// `add_configuration` inserts it "if sess.crt_static(None)". It names a
+/// linking mode, not a CPU feature, so neither set of the session has it. A
+/// session that links statically must have the value. In any other it stays,
+/// and [`check_target_feature_sets`] refuses it.
+/// `validate_target_feature_options` admits no text that selects the mode, so
+/// it is the default of the target.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_interface/src/util.rs#L71-L73
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_session/src/session.rs#L379-L404
+pub(super) fn without_crt_static(
+    mut cfg: BTreeSet<Option<&str>>,
+    crt_static: bool,
+) -> Result<BTreeSet<Option<&str>>, String> {
+    if crt_static && !cfg.remove(&Some("crt-static")) {
+        return Err("cfg(target_feature) lacks the session's crt-static".into());
+    }
+    Ok(cfg)
+}
+
 /// Collect the sets that [`check_target_feature_sets`] compares.
 fn check_session_target_features(
     tcx: TyCtxt<'_>,
+    target: ir::CaptureTarget,
     expected: Option<ir::X86Requirement>,
 ) -> Result<(), Failure> {
     let sess = tcx.sess;
@@ -1338,16 +1351,11 @@ fn check_session_target_features(
         .filter(|(name, _)| *name == rustc_span::sym::target_feature)
         .map(|(_, value)| value.as_ref().map(|v| v.as_str()))
         .collect();
+    let cfg = without_crt_static(cfg, sess.crt_static(None)).map_err(Failure::unsupported)?;
     let exposed = sess.target_features.iter().map(|f| f.as_str()).collect();
     let enabled = sess.unstable_target_features.iter().map(|f| f.as_str()).collect();
-    check_target_feature_sets(
-        sess.target.arch == rustc_target::spec::Arch::X86_64,
-        closure.as_ref(),
-        &cfg,
-        &exposed,
-        &enabled,
-    )
-    .map_err(Failure::unsupported)
+    check_target_feature_sets(target.x86_baseline(), closure.as_ref(), &cfg, &exposed, &enabled)
+        .map_err(Failure::unsupported)
 }
 
 /// Require the session's `--extern` entries to be exactly the declared ones,
@@ -1945,8 +1953,8 @@ pub(super) fn checked_target_spec(
 ) -> Result<(), Failure> {
     for (field, got, required) in [
         ("arch", arch, target.arch()),
-        ("os", os, "linux"),
-        ("env", env, "gnu"),
+        ("os", os, target.os()),
+        ("env", env, target.env()),
         ("data_layout", data_layout, target.data_layout()),
     ] {
         if got != required {
@@ -2000,6 +2008,7 @@ pub(super) fn checked_target_cfgs(
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_session/src/config/cfg.rs#L194-L214
 pub(super) fn verified_profile_config(
     tcx: TyCtxt<'_>,
+    target: ir::CaptureTarget,
     expected_overflow_checks: bool,
     expected_target_feature: Option<ir::X86Requirement>,
 ) -> Result<CheckedProfileConfig, Failure> {
@@ -2029,7 +2038,7 @@ pub(super) fn verified_profile_config(
         validate_profile_options(&tcx.sess.opts, expected_overflow_checks).map_err(Failure::tool)?;
     validate_target_feature_options(&tcx.sess.opts, expected_target_feature)
         .map_err(Failure::tool)?;
-    check_session_target_features(tcx, expected_target_feature)?;
+    check_session_target_features(tcx, target, expected_target_feature)?;
     let debug_assertions = tcx.sess.opts.debug_assertions;
     let overflow_checks = tcx.sess.overflow_checks();
     if overflow_checks != expected_overflow_checks {

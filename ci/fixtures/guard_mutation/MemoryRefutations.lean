@@ -35,6 +35,8 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+attribute [instance] lp64Layout
+
 /-- Live mutable 4-byte, 4-byte-aligned (`alignLog2 = 2`) allocation with id
 `1`. -/
 noncomputable def liveMut4Alloc : Allocation := {
@@ -511,5 +513,27 @@ theorem refute_mem_v2_ptr_wrapping_sub_modular :
     p1.offsetBytes = UInt64.ofNat (Nat.pow 2 64 - 4) ∧
     (ptrWrappingAdd 4 p1 1).offsetBytes = 0 :=
   ⟨rfl, rfl, rfl⟩
+
+/-- Guard `mem_v2_wrap_addr_narrow`: with 32-bit pointers, one byte past the
+address `2^32 - 1` is the address `0`. -/
+theorem refute_mem_v2_wrap_addr_narrow :
+    (@ptrWrappingAdd arm32Layout 1 ⟨some 1, 4294967295, .isize⟩ 1).offsetBytes =
+      0 :=
+  rfl
+
+/-- Guard `mem_v2_no_synthetic_addrs_narrow`: the synthetic addresses of
+allocations do not fit in 32 bits, so none is representable there. On a target
+with 64-bit pointers this one is. -/
+theorem refute_mem_v2_no_synthetic_addrs_narrow :
+    @allocAddrRepresentable arm32Layout ⟨1, 0, .mut, [.uninit], true⟩ = false ∧
+      allocAddrRepresentable ⟨1, 0, .mut, [.uninit], true⟩ = true :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `mem_v2_dangling_addr_narrow`: nor has a pointer to an allocation that
+is gone an address there. -/
+theorem refute_mem_v2_dangling_addr_narrow :
+    @danglingAddrRefusedV2 arm32Layout 1 = true ∧
+      danglingAddrRefusedV2 1 = false :=
+  ⟨rfl, rfl⟩
 
 end GuardMutation

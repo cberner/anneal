@@ -26,6 +26,7 @@ namespace Trusted.MirSemantics
 open Trusted.MirAst
 
 variable [ByteOrder]
+variable [tp : TargetLayoutProfile]
 
 /-!
 # Machine State and Entry Initialization (`Trusted.MirSemantics.State`)
@@ -672,8 +673,8 @@ noncomputable def initState (p : Program) (q : Query) :
           }
 
 /-- Profile v2 entry initialization (`initStateV2 p q`):
-Validates `p.pointerWidthBits = 64`, `p.mirProfileVersion = 2`, caller memory
-allocation invariants (`validCallerMemory q.callerMem`), Profile v2 local
+Validates `p.pointerWidthBits = tp.ptrBits`, `p.mirProfileVersion = 2`, caller
+memory allocation invariants (`validCallerMemory q.callerMem`), Profile v2 local
 types (`isSupportedV2LocalTy`), well-typed arguments (`checkArgsMatchV2`), and
 reference validity + mutable-borrow disjointness (`refsValidInMemList`,
 `spansPairwiseDisjoint`).
@@ -684,7 +685,7 @@ raw-pointer locals (`bodyMixesRefsAndRawPtrsV2`, defined later here).
 before it says anything about executions. -/
 noncomputable def initStateV2 (p : Program) (q : Query) :
     Except FaultKind State :=
-  if !Nat.beq p.pointerWidthBits 64 || !Nat.beq p.mirProfileVersion 2 then
+  if !Nat.beq p.pointerWidthBits tp.ptrBits || !Nat.beq p.mirProfileVersion 2 then
     .error .unsupported
   else if !validCallerMemory q.callerMem then
     .error .unsupported

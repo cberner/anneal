@@ -20,6 +20,7 @@ public import Trusted.MirSemantics.Ops
 public import Trusted.MirSemantics.Enum
 public import Trusted.MirSemantics.Layout
 public import Trusted.MirSemantics.Bytes
+public import Trusted.MirSemantics.Boundary
 public import Anneal.Generic.Syntax
 
 @[expose] public section

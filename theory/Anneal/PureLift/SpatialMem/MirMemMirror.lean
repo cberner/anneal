@@ -955,8 +955,7 @@ theorem execIntLayout_eq (w : IntWidth) : execIntLayout w = intLayout w := by
 /-- Agreement between `execOverflowPairLayout` and `overflowPairLayout`. -/
 theorem execOverflowPairLayout_eq (w : IntWidth) :
     execOverflowPairLayout w = overflowPairLayout w := by
-  dsimp only [execOverflowPairLayout, overflowPairLayout]
-  rw [execIntLayout_eq w]
+  cases w <;> rfl
 
 /-- Unconditional agreement between `execLayoutOfTy` and `layoutOfTy`. -/
 theorem execLayoutOfTy_eq (ty : MirTy) : execLayoutOfTy ty = layoutOfTy ty := by
@@ -1150,8 +1149,12 @@ theorem execEncodeVal_eq (endian : TargetEndian) (ty : MirTy) (v : Val) :
                         | bool b =>
                           cases vr' with
                           | nil =>
+                            have hPad :
+                                Nat.pow 2 (intLayout w).alignLog2 - 1 = w.byteSize - 1 := by
+                              cases w <;> rfl
                             dsimp only
-                            rw [execByteSize_eq w, execEncodeUInt_eq endian w.byteSize sv.bits.toNat]
+                            rw [execByteSize_eq w,
+                              execEncodeUInt_eq endian w.byteSize sv.bits.toNat, hPad]
                           | cons _ _ => rfl
                         | scalar _ | ptr _ | char _ | ordering _ | unit | enumVal _ _
                         | tuple _ | array _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _

@@ -106,6 +106,7 @@ import tomllib
 # their precompiled `.olean` artifacts via left-to-right `LEAN_PATH`.
 BASE_TRUSTED_MODULES: tuple[str, ...] = (
     "Trusted",
+    "Trusted/MirAst/TargetProfile",
     "Trusted/MirAst/Types",
     "Trusted/MirAst/Places",
     "Trusted/MirAst/Rvalues",
@@ -5816,7 +5817,6 @@ DIFF_CONE_KNOWN_NON_MIR_LEAN_PREFIXES: tuple[str, ...] = (
 DIFF_CONE_KNOWN_NON_MIR_LEAN_MODULES: frozenset[str] = frozenset(
     {
         "Trusted/Framework",
-        "Trusted/MirAst/TargetProfile",
         "Trusted/MirSemantics/CanaryFixtures",
         "Trusted/MirSemantics",
     }

@@ -267,6 +267,7 @@ import Trusted.MirModel
 import Trusted.MirSemantics.CoreContracts
 import Trusted.MirSemantics.Step.CoreDispatchV2
 import Trusted.MirSemantics.Step.RvaluesV2
+import Trusted.MirSemantics.Boundary
 
 open Trusted.MirAst Trusted.MirSemantics
 

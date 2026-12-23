@@ -150,9 +150,15 @@ pub(crate) fn compile_captured_lean_if_trusted_sources_present(
     let lean_src_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../trusted/lean");
     let captured_src = std::fs::read_to_string(captured_lean).expect("read Captured.lean");
     let needs_mir_semantics = captured_src.contains("import Trusted.MirSemantics.State");
+    // A capture for a target with another data layout than the default one
+    // imports the module that declares the default.
+    let needs_boundary = captured_src.contains("import Trusted.MirSemantics.Boundary");
     let mut modules = vec!["Trusted/MirAst"];
     if needs_mir_semantics {
         modules.push("Trusted/MirSemantics/State");
+    }
+    if needs_boundary {
+        modules.push("Trusted/MirSemantics/Boundary");
     }
     if !modules.iter().all(|rel| lean_src_root.join(format!("{rel}.lean")).is_file()) {
         return false;

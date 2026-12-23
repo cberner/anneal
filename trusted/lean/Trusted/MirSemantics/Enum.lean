@@ -22,6 +22,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [tp : TargetLayoutProfile]
+
 /-!
 # Enum Admission and Value Validation (`Trusted.MirSemantics.Enum`)
 
@@ -502,8 +504,8 @@ noncomputable def isIntLikeTy : MirTy → Bool
 
 /-- Return `true` when `MirTy.simd elem lanes alignLog2` has a valid packed
 fixed-width SIMD layout with zero trailing padding: `1 ≤ lanes ≤ 32768`
-(`rustc` `MAX_SIMD_LANES`), byte size below `2^61`
-(`TargetDataLayout::obj_size_bound`), alignment at least the lane's natural
+(`rustc` `MAX_SIMD_LANES`), byte size below `tp.objSizeBound`
+(`TargetDataLayout::obj_size_bound`), alignment at least the lane's
 alignment and at most `2^29` (`rustc_abi::Align::MAX`), and byte size a
 multiple of alignment. -/
 noncomputable def simdAdmitted (elem : SimdElemTy)
@@ -511,7 +513,7 @@ noncomputable def simdAdmitted (elem : SimdElemTy)
   let size := lanes * elem.byteSize
   Nat.blt 0 lanes &&
     Nat.ble lanes 32768 &&
-    Nat.blt size (Nat.pow 2 61) &&
+    Nat.blt size tp.objSizeBound &&
     Nat.ble elem.alignLog2 alignLog2 &&
     Nat.ble alignLog2 29 &&
     Nat.beq (Nat.mod size (Nat.pow 2 alignLog2)) 0
@@ -1482,12 +1484,12 @@ mutual
     -- `library/core/src/num/niche_types.rs:113,128`, `rust-lang/rust`
     -- `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
     | .vec p cap _, .vec _ =>
-      IntWidth.beq p.width .isize && Nat.blt cap.toNat (Nat.pow 2 63)
+      IntWidth.beq p.width .isize && Nat.blt cap.toNat tp.isizeBound
     | .dynPtr p vtId, .rawPtr _ (.dynTrait _) =>
-      IntWidth.beq p.width .isize && Nat.blt vtId (Nat.pow 2 64)
+      IntWidth.beq p.width .isize && Nat.blt vtId (Nat.pow 2 tp.ptrBits)
     | .dynPtr p vtId, .ref _ (.dynTrait _) =>
-      IntWidth.beq p.width .isize && Nat.blt vtId (Nat.pow 2 64)
-    | .dynMeta vtId, .dynMetadata _ => Nat.blt vtId (Nat.pow 2 64)
+      IntWidth.beq p.width .isize && Nat.blt vtId (Nat.pow 2 tp.ptrBits)
+    | .dynMeta vtId, .dynMetadata _ => Nat.blt vtId (Nat.pow 2 tp.ptrBits)
     | .boxPtr p none, .box pt => !isUnsizedTy pt && IntWidth.beq p.width .isize
     | .boxPtr p (some _), .box (.slice _) => IntWidth.beq p.width .isize
     | .rangeTo _, .rangeTo (.int .isize false) => true
@@ -1524,6 +1526,50 @@ mutual
     | 0, t :: _ => checkValV2 p t
     | i + 1, _ :: ts => checkValV2Nth p i ts
 end
+
+mutual
+  /-- Whether every address, length, capacity, and range bound in `v` is below
+  `2^bits`. `Val` stores each as a `UInt64` on every target. -/
+  noncomputable def valWordsBelowV2 (bits : Nat) : Val → Bool
+    | .ptr p | .dynPtr p _ => Nat.blt p.offsetBytes.toNat (Nat.pow 2 bits)
+    | .slicePtr p len =>
+      Nat.blt p.offsetBytes.toNat (Nat.pow 2 bits) &&
+        Nat.blt len.toNat (Nat.pow 2 bits)
+    | .vec p cap len =>
+      Nat.blt p.offsetBytes.toNat (Nat.pow 2 bits) &&
+        Nat.blt cap.toNat (Nat.pow 2 bits) &&
+        Nat.blt len.toNat (Nat.pow 2 bits)
+    | .boxPtr p len =>
+      Nat.blt p.offsetBytes.toNat (Nat.pow 2 bits) &&
+        match len with
+        | none => true
+        | some n => Nat.blt n.toNat (Nat.pow 2 bits)
+    | .rangeTo e => Nat.blt e.toNat (Nat.pow 2 bits)
+    | .rangeFrom s => Nat.blt s.toNat (Nat.pow 2 bits)
+    | .range s e =>
+      Nat.blt s.toNat (Nat.pow 2 bits) && Nat.blt e.toNat (Nat.pow 2 bits)
+    | .optionVal (some v) => valWordsBelowV2 bits v
+    | .adtVal _ payload => valWordsBelowV2 bits payload
+    | .tuple vs | .array vs => valListWordsBelowV2 bits vs
+    | .scalar _ | .dynMeta _ | .optionVal none | .bool _ | .char _
+    | .ordering _ | .unit | .enumVal _ _ | .bytes _ => true
+
+  noncomputable def valListWordsBelowV2 (bits : Nat) : List Val → Bool
+    | [] => true
+    | v :: vs => valWordsBelowV2 bits v && valListWordsBelowV2 bits vs
+end
+
+/-- `rest`, and on a target with narrow pointers also that these can hold every
+address, length, capacity, and range bound in `args`. A 32-bit target has no
+slice at address `2^40`, although `Val` can express one. On a 64-bit target
+every `UInt64` fits, and this is `rest` itself. Inside a run no check is
+needed: pointer arithmetic stays in an allocation or wraps (`wrapAddrV2`), and
+constants, casts, and loads give values of the target's width. -/
+@[reducible] noncomputable def argsFitTargetV2 (args : List Val)
+    (rest : Prop) : Prop :=
+  match tp with
+  | { ptrWidth := .p32, .. } => valListWordsBelowV2 32 args = true ∧ rest
+  | { ptrWidth := .p64, .. } => rest
 
 /-- Check that Profile v2 argument list `vs` matches parameter type list `tys`
 in length and well-formed runtime value representation. -/

@@ -30,6 +30,7 @@ namespace Trusted.MirSemantics
 open Trusted.MirAst
 
 variable [ByteOrder]
+variable [tp : TargetLayoutProfile]
 
 /-!
 # Core Library Contract Semantics (`Trusted.MirSemantics.CoreContracts`)
@@ -366,7 +367,7 @@ panic behavior), returning `CoreCallOutcome` so out-of-bounds ranges return
 noncomputable def execArraySubsliceOutcome (m : MemoryState)
     (reqMut inMut : Mutability) (elem : MirTy) (len : Nat) (p : PtrVal)
     (startOff endOff : Nat) : CoreCallOutcome :=
-  if !Nat.blt len (Nat.pow 2 64) then
+  if !Nat.blt len (Nat.pow 2 tp.ptrBits) then
     .fault .unsupported
   else
     execSliceSubsliceOutcome m reqMut inMut elem p (UInt64.ofNat len)
@@ -1375,7 +1376,8 @@ noncomputable def storeRangeStep (m : MemoryState) (reverse : Bool)
   let atOff (n : Nat) : MemPlace := ⟨place.allocId, place.offset + n⟩
   match ty, updated with
   | .range (.int .isize false), .range lo hi =>
-    if reverse then storeIndirectV2 m (.int .isize false) (atOff 8) (iteratorUsize hi.toNat)
+    if reverse then
+      storeIndirectV2 m (.int .isize false) (atOff tp.ptrBytes) (iteratorUsize hi.toNat)
     else storeIndirectV2 m (.int .isize false) place (iteratorUsize lo.toNat)
   | .struct_ l [.int .isize false, .int .isize false, .bool], .tuple [lo, hi, .bool done] =>
     match l.fieldOffsets with

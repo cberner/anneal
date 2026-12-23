@@ -29,6 +29,8 @@ mod alloc_and_heap;
 mod array_access;
 #[path = "profile_v2_e2e/arrays_and_indexing.rs"]
 mod arrays_and_indexing;
+#[path = "profile_v2_e2e/byte_order.rs"]
+mod byte_order;
 #[path = "profile_v2_e2e/common.rs"]
 mod common;
 #[path = "profile_v2_e2e/core_contracts.rs"]
@@ -349,6 +351,16 @@ fn verifies_profile_v2_recursive_memory_id_and_rejects_wrong_field() {
 fn verifies_profile_v2_recursive_struct_aggregate_and_rejects_wrong_field() {
     structs_and_aggregates::verifies_profile_v2_recursive_struct_aggregate_and_rejects_wrong_field(
     );
+}
+
+#[test]
+fn verifies_profile_v2_crate_for_aarch64_be_and_rejects_default_machine() {
+    byte_order::verifies_profile_v2_crate_for_aarch64_be_and_rejects_default_machine();
+}
+
+#[test]
+fn rejects_profile_v2_specification_of_the_other_byte_order() {
+    byte_order::rejects_profile_v2_specification_of_the_other_byte_order();
 }
 
 #[test]

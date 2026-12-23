@@ -1279,7 +1279,7 @@ mod tests {
             "aarch64",
             "aarch64-unknown-linux-musl",
             "aarch64-apple-ios",
-            "aarch64_be-unknown-linux-gnu",
+            "aarch64_be-unknown-none-softfloat",
             "AARCH64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu ",
             "aarch64-unknown-linux-gnu.json",

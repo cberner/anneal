@@ -399,7 +399,9 @@ theorem everyX86Machine_of_forall {p : Program} {a : Program → Prop}
   | true => exact ⟨h p, fun _ _ => h _⟩
 
 /-- Domain-relativized `CrateTheoremV2` transfer under `SafetyRefinementV2On`,
-on every x86 machine that `CrateTheoremV2` covers. -/
+on every x86 machine that `CrateTheoremV2` covers. $M_{\text{ref}}$ runs a
+little-endian target (`refRuntimeLayoutV2`), so the claim must be about the
+little-endian machine. -/
 theorem SafetyRefinementV2On.crateTheoremV2_transfer
     {D : Program → Query → Prop} {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2On D encode) (c : MirSemantics.CrateV2)
@@ -410,6 +412,8 @@ theorem SafetyRefinementV2On.crateTheoremV2_transfer
           ValidEntryArgsV2 body q →
           (body.isUnsafe = true → c.specs.safety body.identity q) →
           D (entryProgForBody p defId) q))
+    (h_order : MirSemantics.targetByteOrder c.program.target =
+      MirSemantics.littleEndian)
     (h_ct : MirSemantics.CrateTheoremV2 c) :
     c.program.scope = VerificationScope.crate ∧
     MirSemantics.everyX86Machine c.program (fun p =>
@@ -419,14 +423,17 @@ theorem SafetyRefinementV2On.crateTheoremV2_transfer
           ValidEntryArgsV2 body q →
           (body.isUnsafe = true → c.specs.safety body.identity q) →
           RefWellFormedV2 (encode (entryProgForBody p defId)) q) ∧
-      c.specs.property p) :=
-  ⟨h_ct.1, everyX86Machine_map₂
+      c.specs.property p) := by
+  unfold MirSemantics.CrateTheoremV2 at h_ct
+  rw [h_order] at h_ct
+  exact ⟨h_ct.1, everyX86Machine_map₂
     (fun p h_d h_pv =>
       (h_ref.programVerifiedV2_transfer p c.specs h_d h_pv).2.2.2.2.2)
     h_dom h_ct.2⟩
 
 /-- Domain-relativized `UnitTheoremV2` transfer under `SafetyRefinementV2On`,
-on every x86 machine that `UnitTheoremV2` covers. -/
+on every x86 machine that `UnitTheoremV2` covers, for claims about the
+little-endian machine. -/
 theorem SafetyRefinementV2On.unitTheoremV2_transfer
     {D : Program → Query → Prop} {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2On D encode) (c : MirSemantics.CrateV2)
@@ -437,6 +444,8 @@ theorem SafetyRefinementV2On.unitTheoremV2_transfer
           ValidEntryArgsV2 body q →
           (body.isUnsafe = true → c.specs.safety body.identity q) →
           D (entryProgForBody p defId) q))
+    (h_order : MirSemantics.targetByteOrder c.program.target =
+      MirSemantics.littleEndian)
     (h_ut : MirSemantics.UnitTheoremV2 c) :
     c.program.scope = VerificationScope.unit ∧
     MirSemantics.everyX86Machine c.program (fun p =>
@@ -446,8 +455,10 @@ theorem SafetyRefinementV2On.unitTheoremV2_transfer
           ValidEntryArgsV2 body q →
           (body.isUnsafe = true → c.specs.safety body.identity q) →
           RefWellFormedV2 (encode (entryProgForBody p defId)) q) ∧
-      c.specs.property p) :=
-  ⟨h_ut.1, everyX86Machine_map₂
+      c.specs.property p) := by
+  unfold MirSemantics.UnitTheoremV2 at h_ut
+  rw [h_order] at h_ut
+  exact ⟨h_ut.1, everyX86Machine_map₂
     (fun p h_d h_pv =>
       (h_ref.programVerifiedV2_transfer p c.specs h_d h_pv).2.2.2.2.2)
     h_dom h_ut.2⟩
@@ -530,10 +541,13 @@ theorem SafetyRefinementV2Bundle.programVerifiedV2_transfer
   (h_ref.toOn (fun _ _ => True)).programVerifiedV2_transfer p specs
     (fun _ _ _ _ _ _ => trivial) h_pv
 
-/-- Top-level `CrateTheoremV2` transfer under `SafetyRefinementV2Bundle`. -/
+/-- Top-level `CrateTheoremV2` transfer under `SafetyRefinementV2Bundle`, for
+claims about the little-endian machine. -/
 theorem SafetyRefinementV2Bundle.crateTheoremV2_transfer
     {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2Bundle encode) (c : MirSemantics.CrateV2)
+    (h_order : MirSemantics.targetByteOrder c.program.target =
+      MirSemantics.littleEndian)
     (h_ct : MirSemantics.CrateTheoremV2 c) :
     c.program.scope = VerificationScope.crate ∧
     MirSemantics.everyX86Machine c.program (fun p =>
@@ -545,12 +559,15 @@ theorem SafetyRefinementV2Bundle.crateTheoremV2_transfer
           RefWellFormedV2 (encode (entryProgForBody p defId)) q) ∧
       c.specs.property p) :=
   (h_ref.toOn (fun _ _ => True)).crateTheoremV2_transfer c
-    (everyX86Machine_of_forall (fun _ _ _ _ _ _ _ => trivial)) h_ct
+    (everyX86Machine_of_forall (fun _ _ _ _ _ _ _ => trivial)) h_order h_ct
 
-/-- Top-level `UnitTheoremV2` transfer under `SafetyRefinementV2Bundle`. -/
+/-- Top-level `UnitTheoremV2` transfer under `SafetyRefinementV2Bundle`, for
+claims about the little-endian machine. -/
 theorem SafetyRefinementV2Bundle.unitTheoremV2_transfer
     {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2Bundle encode) (c : MirSemantics.CrateV2)
+    (h_order : MirSemantics.targetByteOrder c.program.target =
+      MirSemantics.littleEndian)
     (h_ut : MirSemantics.UnitTheoremV2 c) :
     c.program.scope = VerificationScope.unit ∧
     MirSemantics.everyX86Machine c.program (fun p =>
@@ -562,7 +579,7 @@ theorem SafetyRefinementV2Bundle.unitTheoremV2_transfer
           RefWellFormedV2 (encode (entryProgForBody p defId)) q) ∧
       c.specs.property p) :=
   (h_ref.toOn (fun _ _ => True)).unitTheoremV2_transfer c
-    (everyX86Machine_of_forall (fun _ _ _ _ _ _ _ => trivial)) h_ut
+    (everyX86Machine_of_forall (fun _ _ _ _ _ _ _ => trivial)) h_order h_ut
 
 /-- Unified `FaultKind`-indexed equivalence from `BiFaultEquivV2On`. -/
 theorem BiFaultEquivV2On.fault_iff {D : Program → Query → Prop}

@@ -118,9 +118,9 @@ fn x86_call<'tcx>(
 
 /// Map the closed set of authenticated NEON stdarch paths to their contracts.
 /// Every caller may use them, because the session enables NEON everywhere.
-/// `check_neon_session` also requires a little-endian target: `vextq_u64` has
-/// another body on big-endian ones. MIR validation checks the operands and
-/// the result.
+/// Of these functions only `vextq_u64` has another body on big-endian targets,
+/// which `execNeonV2` states. MIR validation checks the operands and the
+/// result.
 ///
 /// rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, under
 /// library/stdarch/crates/core_arch/src/:

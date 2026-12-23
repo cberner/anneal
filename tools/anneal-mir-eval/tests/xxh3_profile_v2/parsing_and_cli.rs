@@ -17,7 +17,7 @@ use super::*;
 /// packing and unpacking lose nothing.
 #[test]
 fn fixture_is_the_packed_form_of_the_program() {
-    assert!(render_fixture(program_json(), &["std"]) == PACKED, "the fixture is stale");
+    assert!(render_fixture(program_json(), &["std"], None) == PACKED, "the fixture is stale");
 }
 
 #[test]
@@ -54,6 +54,7 @@ pub fn manifest(program: &Value) -> Value {
     let fields = program.as_object_mut().unwrap();
     let pointer_bits = fields.remove("pointer_width_bits").unwrap();
     let target = fields.remove("target").unwrap_or(json!("x86_64-unknown-linux-gnu"));
+    let big = target == "aarch64_be-unknown-linux-gnu";
     let mut manifest = json!({
         "schema_version": 5,
         "compiler": {
@@ -81,7 +82,7 @@ pub fn manifest(program: &Value) -> Value {
             "overflow_checks": program["overflow_checks"],
             "mir_preserve_ub": true,
             "pointer_bits": pointer_bits,
-            "endian": "little",
+            "endian": if big { "big" } else { "little" },
             "declared_source_files": ["src/lib.rs"],
         },
         "source_files": [],

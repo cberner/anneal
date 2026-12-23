@@ -7,7 +7,8 @@
 // those terms.
 
 //! NEON operations (`execNeonV2`, `neonLd1`, `neonSt1`, and `neonDetect` of
-//! `Trusted.MirSemantics.Step.CoreDispatchV2`) in a program for aarch64.
+//! `Trusted.MirSemantics.Step.CoreDispatchV2`) in a program for aarch64, of
+//! either byte order.
 
 use super::*;
 
@@ -26,27 +27,8 @@ fn u32x2(lanes: [u32; 2]) -> (Ty, Val) {
     (U32X2, Val::Array(lanes.map(Val::u32).to_vec()))
 }
 
-/// Run one core call in a program for `target`.
-fn run_for(
-    target: &str,
-    mem: &[Allocation],
-    op: &Value,
-    args: &[(Ty, Val)],
-    ret: &Ty,
-) -> (Got, Vec<Allocation>) {
-    let mut local_tys = vec![ret.clone()];
-    local_tys.extend(args.iter().map(|(ty, _)| ty.clone()));
-    let operands: Vec<Value> = (1..=args.len()).map(mv).collect();
-    let call = core_call(op.clone(), &operands, 0, 1);
-    let blocks = [block(&[], call), block(&[], json!({ "kind": "ret" }))];
-    let mut program = program(&[body(args.len(), &local_tys, &blocks)]);
-    program["target"] = json!(target);
-    let vals: Vec<Val> = args.iter().map(|(_, val)| val.clone()).collect();
-    run_program(&program, &vals, mem)
-}
-
 fn neon_in(mem: &[Allocation], op: &Value, args: &[(Ty, Val)], ret: &Ty) -> (Got, Vec<Allocation>) {
-    run_for("aarch64-unknown-linux-gnu", mem, op, args, ret)
+    call_for("aarch64-unknown-linux-gnu", mem, op, args, ret)
 }
 
 fn neon(op: &Value, args: &[(Ty, Val)], ret: &Ty) -> Got {
@@ -101,6 +83,49 @@ fn register_operations_compute_the_named_lanes() {
     for (op, args, (ret_ty, ret)) in cases() {
         assert_eq!(neon(&op, &args, &ret_ty), Returned(ret), "{op}");
     }
+}
+
+/// On a big-endian machine a reinterpretation reads the first byte of a lane
+/// as its highest one, and the big-endian `vextq_u64` reverses the lanes. The
+/// other operations do not depend on the byte order.
+#[test]
+fn big_endian_registers_differ_only_in_reinterpretation_and_extraction() {
+    let mut differences = Vec::new();
+    for (op, args, (ret_ty, little)) in cases() {
+        let (got, _) = call_for(BIG_ENDIAN, &[], &op, &args, &ret_ty);
+        if got != Returned(little) {
+            differences.push((op, got));
+        }
+    }
+    let reinterpreted = u64x2([0x0102_0304_0506_0708, 0x090a_0b0c_0d0e_0f10]).1;
+    let extracted = u64x2([B[1], A[0]]).1;
+    assert_eq!(
+        differences,
+        [
+            (json!({ "kind": "neon_reinterpret_u64_u8" }), Returned(reinterpreted)),
+            (json!({ "kind": "neon_ext_u64", "imm": 1 }), Returned(extracted)),
+        ]
+    );
+}
+
+/// `vld1q_u8` keeps the bytes in the order of memory, and `vld1q_u64` and
+/// `vst1q_u64` transfer lanes in the byte order of the machine.
+#[test]
+fn big_endian_transfers_use_the_byte_order_of_the_machine() {
+    let bytes: Vec<u8> = (0..17).collect();
+    let mem = [alloc(1, SHARED, &bytes)];
+    let load = |ty: &Ty, elem| {
+        let op = json!({ "kind": "neon_ld1", "ty": ty });
+        call_for(BIG_ENDIAN, &mem, &op, &[(raw(SHARED, elem), ptr(1, 1))], ty).0
+    };
+    let words = u64x2([0x0102_0304_0506_0708, 0x090a_0b0c_0d0e_0f10]);
+    assert_eq!(load(&U8X16, U8), Returned(u8s(&bytes[1..])));
+    assert_eq!(load(&U64X2, U64), Returned(words.1.clone()));
+
+    let op = json!({ "kind": "neon_st1", "ty": U64X2 });
+    let args = [(raw(MUT, U64), ptr(1, 1)), words];
+    let stored = call_for(BIG_ENDIAN, &[alloc(1, MUT, &[0; 17])], &op, &args, &Ty::Unit);
+    assert_eq!(stored, (Returned(Val::Unit), vec![alloc(1, MUT, &bytes)]));
 }
 
 #[test]
@@ -208,6 +233,6 @@ fn neon_needs_an_aarch64_program_and_the_detector_has_no_answer() {
         assert_eq!(neon_in(&mem, &op, &args, &ret_ty).0, Returned(ret.clone()), "{op}");
         let portable = op["kind"].as_str().unwrap().starts_with("simd_");
         let want = if portable { Returned(ret) } else { Unsupported };
-        assert_eq!(run_for("x86_64-unknown-linux-gnu", &mem, &op, &args, &ret_ty).0, want, "{op}");
+        assert_eq!(call_for("x86_64-unknown-linux-gnu", &mem, &op, &args, &ret_ty).0, want, "{op}");
     }
 }

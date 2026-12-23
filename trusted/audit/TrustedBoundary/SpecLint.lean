@@ -2602,6 +2602,23 @@ def findRefOutsideBarrier? (env : Environment) (inScope : Name → Bool)
       s!"reachable from {root}")
   return none
 
+/-- Open the parameters of a declaration of type `ty`: the binders at its head
+that `isParam` selects by their position and kind. Return a local context with
+one variable for each, these variables, and the rest of the type. -/
+def openParams (ty : Expr) (isParam : Nat → BinderInfo → Bool) :
+    LocalContext × Array Expr × Expr := Id.run do
+  let mut lctx : LocalContext := {}
+  let mut params : Array Expr := #[]
+  let mut ty := peelMData ty
+  for i in [0:1024] do
+    let .forallE n dom body kind := ty | break
+    unless isParam i kind do break
+    let fv : FVarId := { name := Name.num n i }
+    lctx := lctx.mkLocalDecl fv n dom kind
+    params := params.push (.fvar fv)
+    ty := peelMData (body.instantiate1 (.fvar fv))
+  return (lctx, params, ty)
+
 /-- Reject a canonical target theorem root that skips callee safety discharge
 at intra-crate calls to `unsafe fn` callees. Profile v2 and envelope models
 admit such calls and run the callee's body without checking its safety
@@ -2639,16 +2656,18 @@ def verifyCallSafetyWiring (env : Environment) (canonicalRoot : Name)
     let progFVar : FVarId := { name := `_anneal_call_safety_prog }
     for m in selVal.getUsedConstants do
       let some mCi := findInScope? env inScope m | continue
-      let ty := peelMData mCi.type
+      -- A Profile v2 model takes the byte order as an instance argument.
+      let (instances, params, ty) :=
+        openParams mCi.type fun _ kind => kind.isInstImplicit
+      let model := mkAppN (mkConst m) params
       unless ty.getAppFn.constName? == some `Trusted.Framework.ExecutionModel &&
           ty.getAppNumArgs == 6 && mCi.levelParams.isEmpty do
         continue
       let tyArgs := ty.getAppArgs
-      let lctx := ({} : LocalContext)
-        |>.mkLocalDecl progFVar `p tyArgs[0]! .default .default
+      let lctx := instances.mkLocalDecl progFVar `p tyArgs[0]! .default .default
       let hasUnsafeCall := mkApp
         (mkAppN (mkConst `Trusted.Framework.ExecutionModel.hasUnsafeCall)
-          (tyArgs.push (mkConst m)))
+          (tyArgs.push model))
         (.fvar progFVar)
       if extractBoolLit? env lctx hasUnsafeCall == some false &&
           !noUnsafeCallModels.contains m then
@@ -3153,6 +3172,240 @@ def findCtorFieldIdx? (fieldName : Name) (numParams : Nat) :
       else
         findCtorFieldIdx? fieldName numParams fuel b (idx + 1)
     | _ => none
+
+/-- The classes whose instances describe the machine of the MIR semantics. Each
+comes with the function that gives the instance for a `CaptureTarget`. The
+claims run a program with the instances of its target. -/
+def machineInstances : List (Name × Name) :=
+  [(`Trusted.MirSemantics.ByteOrder, `Trusted.MirSemantics.targetByteOrder)]
+
+/-- Whether `e` is a closed application whose type is the constant `cls`. -/
+def isClosedTermOf (env : Environment) (cls : Name) (e : Expr) : Bool :=
+  Id.run do
+    let .const f _ := e.getAppFn | return false
+    if e.hasLooseBVars then return false
+    let some ci := env.find? f | return false
+    let mut ty := ci.type
+    for _ in [0:e.getAppNumArgs] do
+      let .forallE _ _ body _ := ty | return false
+      ty := body
+    return ty.isConstOf cls
+
+/-- One class of `machineInstances` in the audit of one program. -/
+structure MachineClass where
+  env : Environment
+  cls : Name
+  /-- The function that gives the instance for a `CaptureTarget`. -/
+  ofTarget : Name
+  /-- The index of the field `target` in `Program`. -/
+  targetIdx : Nat
+  /-- The instance for the target of the program. -/
+  expected : Expr
+
+namespace MachineClass
+
+/-- Whether `e` is the instance for the target of the program. -/
+def isExpected (m : MachineClass) (lctx : LocalContext) (e : Expr) : Bool :=
+  Kernel.isDefEq m.env lctx e m.expected matches .ok true
+
+/-- The positions of the arguments of type `cls` in the type `ty` of a function
+whose first arguments are the variables of `lctx`. -/
+partial def argPositions (m : MachineClass) (ty : Expr)
+    (lctx : LocalContext := {}) : List Nat :=
+  match kernelWhnfSafe m.env lctx ty with
+  | .forallE n dom body _ =>
+    let i := lctx.numIndices
+    let fv : FVarId := { name := Name.num n i }
+    let rest := m.argPositions (body.instantiate1 (.fvar fv))
+      (lctx.mkLocalDecl fv n dom)
+    if (kernelWhnfSafe m.env lctx dom).isConstOf m.cls then i :: rest else rest
+  | _ => []
+
+/-- Whether `e` is a variable, or a field of one. -/
+partial def readsVariable (m : MachineClass) (lctx : LocalContext)
+    (e : Expr) : Bool :=
+  match kernelWhnfSafe m.env lctx e with
+  | .fvar _ => true
+  | .proj _ _ b => m.readsVariable lctx b
+  | _ => false
+
+/-- Whether a declaration of a specification may use the instance `e`. The
+first `numParams` variables of `lctx` are the parameters of the declaration.
+`verifySpecMachine` gives the reason for each case. -/
+def admits (m : MachineClass) (numParams : Nat) (lctx : LocalContext)
+    (e : Expr) : Bool :=
+  let e := peelMData e
+  let isAdmittedForm := match e with
+    | .fvar id => (lctx.find? id).any (·.index < numParams)
+    | .app (.const f _) t =>
+      f == m.ofTarget &&
+        match kernelWhnfSafe m.env lctx t with
+        | .proj `Trusted.MirAst.Program i p =>
+          i == m.targetIdx && m.readsVariable lctx p
+        | _ => false
+    | _ => false
+  isAdmittedForm || m.isExpected lctx e
+
+/-- Find an instance that `e`, applied to `args`, uses although `admits` refuses
+it, and return what is wrong with it. A constant uses its arguments at
+`positions`. In `lctx`, a `let` variable has its value, and so has the variable
+of a function that is applied. -/
+partial def findOther? (m : MachineClass)
+    (positions : Std.HashMap Name (List Nat)) (numParams : Nat)
+    (lctx : LocalContext) (e : Expr) (args : List Expr) : Option String :=
+  let apply := m.findOther? positions numParams
+  let visit := fun lctx e => apply lctx e []
+  let enter (n : Name) (ty body : Expr) (value? : Option Expr) :
+      LocalContext × Expr :=
+    let fv : FVarId := { name := Name.num n lctx.numIndices }
+    let inner := match value? with
+      | some v => lctx.mkLetDecl fv n ty v
+      | none => lctx.mkLocalDecl fv n ty
+    (inner, body.instantiate1 (.fvar fv))
+  let check (inst : Expr) : Option String :=
+    if m.admits numParams lctx inst then none else
+      let shown := inst.replace fun
+        | .fvar id => (lctx.find? id).map (mkConst ·.userName)
+        | _ => none
+      some s!"{shown} is not its {m.cls}"
+  match e with
+  | .app f a => apply lctx f (a :: args)
+  | .mdata _ b => apply lctx b args
+  | .letE n ty v b _ =>
+    let (inner, b) := enter n ty b (some v)
+    visit lctx ty <|> visit lctx v <|> apply inner b args
+  | .lam n ty b _ =>
+    let (inner, b) := enter n ty b args.head?
+    visit lctx ty <|> args.head?.bind (visit lctx) <|> apply inner b args.tail
+  | .forallE n ty b _ =>
+    let (inner, b) := enter n ty b none
+    visit lctx ty <|> visit inner b
+  | .proj s _ b =>
+    (if s == m.cls then check b else none) <|> visit lctx b <|>
+      args.findSome? (visit lctx)
+  | .const c _ =>
+    (positions.getD c []).findSome? (fun i => match args[i]? with
+      | some inst => check inst
+      | none => some s!"{c} is not applied to its {m.cls}") <|>
+      args.findSome? (visit lctx)
+  | _ => args.findSome? (visit lctx)
+
+/-- Find a declaration of a specification (`authored`) that uses an instance
+although `admits` refuses it, and return what is wrong with the instance. -/
+def findOtherIn? (m : MachineClass) (authored : List Name) :
+    Option (Name × String) := Id.run do
+  let isAuthored : NameSet := .ofList authored
+  let mut positions : Std.HashMap Name (List Nat) := {}
+  for n in authored do
+    let some ci := m.env.find? n | continue
+    let used := ci.getUsedConstantsAsSet
+    for c in used do
+      if positions.contains c then continue
+      let some ci := m.env.find? c | continue
+      -- A constructor of the specification only stores its fields. It is a use
+      -- when the specification passes on an instance that it reads from there.
+      let numArgs := match ci with
+        | .ctorInfo v => if isAuthored.contains c then v.numParams else 1024
+        | _ => 1024
+      positions := positions.insert c <|
+        (m.argPositions ci.type).filter (· < numArgs)
+    unless used.contains m.cls ||
+        used.any (fun c => !(positions.getD c []).isEmpty) do
+      continue
+    let (lctx, params, ty) := openParams ci.type fun i _ => match ci with
+      | .ctorInfo v => i < v.numParams
+      | _ => true
+    let value? : Option Expr := match ci with
+      | .thmInfo _ => none
+      | _ => (ci.value? true).map (·.beta params)
+    let paramTys := lctx.decls.toList.filterMap (·.map (·.type))
+    for e in paramTys ++ ty :: value?.toList do
+      if let some reason := m.findOther? positions params.size lctx e [] then
+        return some (n, reason)
+  return none
+
+end MachineClass
+
+/-- The `noConfusion` functions that Lean generates for the inductive types of
+the modules `mods`. For a type that is generic over the machine, it compares
+values of two machines, so it binds an instance. The author did not write it,
+and its arguments are checked where a declaration uses it. -/
+def noConfusionsOf (arts : NameMap ImportArtifacts) (mods : NameSet) :
+    IO NameSet := do
+  let mut names : NameSet := {}
+  for m in mods do
+    let (olean, _) ← readImportedModuleParts arts m
+    for (data, _) in olean do
+      for (n, _) in
+          partExtEntries Lean.noConfusionExt.toPersistentEnvExtension data do
+        names := names.insert n
+  return names
+
+/-- Reject a specification that describes another machine than the one on which
+the claim runs the program `subjectName`.
+
+Lean inserts the instances of `machineInstances` that are in scope where a
+specification uses the semantics, for example in `BehaviorV2`, and the text of
+the specification does not show them. A specification cannot import the captured
+module, which declares those of the program's target. If it does not declare
+them itself, or only after its first definition, it speaks about the default
+machine. Its `property` could then be provable although it says nothing about
+the program.
+
+So wherever an authored declaration (`specConsts`) uses an instance, it must be
+one of these. A use is an argument of a constant or what a projection reads.
+
+- A parameter of the declaration, which is then a definition for every machine.
+  Whatever uses the declaration passes an instance to it, and that is a use too.
+- The instance of the target, up to definitional equality.
+- The instance for `p.target`, where a variable holds the program `p`. The
+  claims run every program on this machine.
+
+Everything else is rejected, for example an instance that is built from a
+variable, read from a structure, or bound by a quantifier. The proof of a
+theorem is exempt, because no meaning depends on it.
+
+The specification also reaches other declarations (`reached`, with the
+dependencies `edges`). Some definitions of `Trusted`, such as those of
+`Trusted.Concurrency`, are fixed to the default machine. So every closed
+instance in them must be the one of the target. A definition that gives an
+instance, such as `targetByteOrder`, is exempt: the instance counts where
+something uses it.
+
+A reviewer still has to judge what the text of the specification does show. It
+can pass a byte order to a function as data, for example to describe a file
+format, and it can speak about another program than the one that it is given.
+
+A claim that does not depend on the machine, such as one of Profile v1, does not
+bring the function of a class into `env`, and then this checks nothing. -/
+def verifySpecMachine (env : Environment) (subjectName : Name)
+    (specConsts : List Name) (reached : NameSet)
+    (edges : Std.HashMap Name NameSet) : IO Unit := do
+  let some (.ctorInfo cv) := env.find? `Trusted.MirAst.Program.mk | return
+  let some idx := findCtorFieldIdx? `target cv.numParams 64 cv.type 0 | return
+  let target := Expr.proj `Trusted.MirAst.Program idx (mkConst subjectName)
+  for (cls, ofTarget) in machineInstances do
+    unless env.contains ofTarget do continue
+    let expected := mkApp (mkConst ofTarget) target
+    unless (Kernel.check env {} expected).isOk do
+      fail s!"unable to determine the {cls} of {subjectName}"
+    let m : MachineClass := { env, cls, ofTarget, targetIdx := idx, expected }
+    let reject {α : Type} (kind : String) (n : Name) (reason : String) : IO α :=
+      fail (s!"specification {kind} {n} describes another machine than the " ++
+        s!"target of {subjectName}: {reason}")
+    if let some (n, reason) := m.findOtherIn? specConsts then
+      reject "declaration" n reason
+    let instances := reached.toList.filter fun n =>
+      (env.find? n).any (·.type.getForallBody.isConstOf cls)
+    for n in reached do
+      if specConsts.contains n || instances.contains n ||
+          !instances.any (edges.getD n {}).contains then
+        continue
+      let some ci := env.find? n | continue
+      for e in ci.type :: (ci.value? true).toList do
+        if let some inst := e.find? fun e =>
+            isClosedTermOf env cls e && !m.isExpected {} e then
+          reject "dependency" n s!"{inst} is not its {cls}"
 
 /-- Extract authenticated `"mirProfileVersion"`, `"specificationUserDecls"`, and
 `"specificationEnvelope"` JSON fields for structured envelope roots. -/

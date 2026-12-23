@@ -1,0 +1,175 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Countdown
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Vectors of 64-bit words, on a machine of either byte order.
+
+An array of words holds them in the order of the machine (`wv`). A byte array
+that a program fills with `to_le_bytes` holds them low byte first on every
+machine (`lv`). -/
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+
+/-- The bytes of the first n words, each stored by w. -/
+def vec (w : Nat → List AllocByte) : Nat → (Nat → BitVec 64) → List AllocByte
+  | 0, _ => []
+  | n + 1, A => vec w n A ++ w (A n).toNat
+
+/-- The bytes of the first n words in the order of the machine. -/
+def wv : Nat → (Nat → BitVec 64) → List AllocByte := vec word
+
+/-- A word, low byte first. -/
+def leWord (n : Nat) : List AllocByte := raw (leBytesOfNat 8 n)
+theorem leWord_len (n) : (leWord n).length = 8 := (raw_len _).trans (leBytes_length _ _)
+
+/-- The bytes of the first n words, each low byte first. -/
+def lv : Nat → (Nat → BitVec 64) → List AllocByte := vec leWord
+
+/-- The first n words as one number, low word first. -/
+def packed : Nat → (Nat → BitVec 64) → Nat
+  | 0, _ => 0
+  | n + 1, A => packed n A + (A n).toNat * 2 ^ (64 * n)
+
+/-- The same function without its definition, so that the kernel does not unfold
+large sums. -/
+opaque packImpl : {f : Nat → (Nat → BitVec 64) → Nat // ∀ n A, f n A = packed n A} :=
+    ⟨packed, fun _ _ => rfl⟩
+
+def pack : Nat → (Nat → BitVec 64) → Nat := packImpl.1
+theorem pack_zero (A) : pack 0 A = 0 := packImpl.2 ..
+theorem pack_succ (n A) : pack (n + 1) A = pack n A + (A n).toNat * 2 ^ (64 * n) := by
+  unfold pack; rw [packImpl.2, packImpl.2]; rfl
+
+def upd (A : Nat → BitVec 64) (j : Nat) (x : BitVec 64) : Nat → BitVec 64 := fun i =>
+  if i = j then x
+  else A i
+
+theorem upd_self {A j x} : upd A j x j = x := ite_eq_left rfl
+theorem upd_ne {A i j x} (h : i ≠ j) : upd A j x i = A i := ite_eq_right h
+section
+variable {w : Nat → List AllocByte}
+theorem vec_len (hw : ∀ x, (w x).length = 8) : ∀ n A, (vec w n A).length = 8 * n
+  | 0, _ => rfl
+  | n + 1, A => by unfold vec; rw [List.length_append, vec_len hw n A, hw]; rfl
+
+theorem vec_congr {A B : Nat → BitVec 64} : ∀ {n}, (∀ i < n, A i = B i) → vec w n A = vec w n B
+  | 0, _ => rfl
+  | n + 1, h => by unfold vec; rw [vec_congr fun i hi => h i (Nat.lt_succ_of_lt hi),
+      h n (Nat.lt_succ_self n)]
+
+theorem vec_add (j : Nat) (A) : ∀ k, vec w (j + k) A = vec w j A ++ vec w k fun i => A (j + i)
+  | 0 => (List.append_nil _).symm
+  | k + 1 => by
+    change vec w (j + k) A ++ w (A (j + k)).toNat = vec w j A ++ (vec w k _ ++ w _)
+    rw [vec_add j A k, List.append_assoc]
+
+/-- The words before, at and after index j. -/
+theorem vec_split {n j : Nat} (A) (h : j < n) :
+    vec w n A = vec w j A ++ w (A j).toNat ++ vec w (n - (j + 1)) fun i => A (j + 1 + i) := by
+  rw [show vec w j A ++ w (A j).toNat = vec w (j + 1) A from rfl, ← vec_add,
+      show j + 1 + (n - (j + 1)) = n by omega]
+
+theorem vec_upd {n j : Nat} (A) (x) (h : j < n) :
+    vec w n (upd A j x) = vec w j A ++ w x.toNat ++ vec w (n - (j + 1)) fun i => A (j + 1 + i) := by
+  rw [vec_split _ h, upd_self, vec_congr (n := j) fun i hi => upd_ne (Nat.ne_of_lt hi),
+    vec_congr (n := n - (j + 1)) fun i _ => upd_ne (A := A) (x := x) (show j + 1 + i ≠ j by omega)]
+end
+
+theorem wv_len (n A) : (wv n A).length = 8 * n := vec_len word_len n A
+theorem wv_congr {A B : Nat → BitVec 64} {n} (h : ∀ i < n, A i = B i) : wv n A = wv n B :=
+  vec_congr h
+theorem wv_add (j : Nat) (A k) : wv (j + k) A = wv j A ++ wv k fun i => A (j + i) := vec_add j A k
+theorem wv_one (A) : wv 1 A = word (A 0).toNat := rfl
+theorem wv_split {n j : Nat} (A) (h : j < n) :
+    wv n A = wv j A ++ word (A j).toNat ++ wv (n - (j + 1)) fun i => A (j + 1 + i) := vec_split A h
+theorem wv_upd {n j : Nat} (A) (x) (h : j < n) :
+    wv n (upd A j x) = wv j A ++ word x.toNat ++ wv (n - (j + 1)) fun i => A (j + 1 + i) :=
+  vec_upd A x h
+theorem lv_len (n A) : (lv n A).length = 8 * n := vec_len leWord_len n A
+theorem lv_split {n j : Nat} (A) (h : j < n) :
+    lv n A = lv j A ++ leWord (A j).toNat ++ lv (n - (j + 1)) fun i => A (j + 1 + i) :=
+  vec_split A h
+theorem lv_upd {n j : Nat} (A) (x) (h : j < n) :
+    lv n (upd A j x) = lv j A ++ leWord x.toNat ++ lv (n - (j + 1)) fun i => A (j + 1 + i) :=
+  vec_upd A x h
+
+theorem pack_lt : ∀ n A, pack n A < 2 ^ (64 * n)
+  | 0, _ => by rw [pack_zero]; exact Nat.one_pos
+  | n + 1, A => by
+    rw [pack_succ]
+    have h1 := pack_lt n A
+    have h2 := (A n).isLt
+    rw [show 64 * (n + 1) = 64 + 64 * n by omega, Nat.pow_add]
+    have := Nat.mul_le_mul_right (2 ^ (64 * n)) (show (A n).toNat + 1 ≤ 2 ^ 64 from h2)
+    rw [Nat.add_mul, Nat.one_mul] at this
+    omega
+
+theorem leBytes_mod (n x) : leBytesOfNat n (x % 2 ^ (8 * n)) = leBytesOfNat n x := by
+  have h := LeBytesBridge.leBytesOfNat_natOfLeBytes (leBytesOfNat n x)
+  rw [leBytes_length, LeBytesBridge.natOfLeBytes_leBytesOfNat] at h
+  exact h
+
+theorem leBytes_add (a b x : Nat) : leBytesOfNat (a + b) x = leBytesOfNat a x ++ leBytesOfNat b
+    (x >>> (8 * a)) := by
+  have h1 := leBytes_drop_take 0 a x (a + b) (by omega)
+  have h2 := leBytes_drop_take a b x (a + b) (by omega)
+  rw [List.drop_zero, Nat.mul_zero, Nat.shiftRight_zero] at h1
+  rw [List.take_of_length_le (by rw [List.length_drop, leBytes_length]; omega)] at h2
+  rw [← h1, ← h2, List.take_append_drop]
+
+theorem raw_append (a b) : raw (a ++ b) = raw a ++ raw b := List.map_append ..
+
+/-- Every byte of an array of words is initialized. -/
+theorem wv_raw : ∀ n A, ∃ l, wv n A = raw l
+  | 0, _ => ⟨[], rfl⟩
+  | n + 1, A => by
+    obtain ⟨l, h⟩ := wv_raw n A
+    exact ⟨l ++ encodeUInt profileV2TargetEndian 8 (A n).toNat, by
+      rw [raw_append, ← h]; rfl⟩
+
+theorem lv_pack : ∀ n A, lv n A = raw (leBytesOfNat (8 * n) (pack n A))
+  | 0, _ => rfl
+  | n + 1, A => by
+    have hp : (0 : Nat) < 2 ^ (64 * n) := Nat.two_pow_pos _
+    have e1 : (pack n A + (A n).toNat * 2 ^ (64 * n)) >>> (8 * (8 * n)) = (A n).toNat := by
+      rw [show 8 * (8 * n) =
+          64 * n by omega, Nat.shiftRight_eq_div_pow, Nat.add_mul_div_right _ _ hp,
+        Nat.div_eq_of_lt (pack_lt n A), Nat.zero_add]
+    have e2 : leBytesOfNat (8 * n) (pack n A + (A n).toNat * 2 ^ (64 * n)) = leBytesOfNat (8 * n)
+        (pack n A) := by
+      rw [← leBytes_mod, ← leBytes_mod _ (pack n A),
+          show 8 * (8 * n) = 64 * n by omega, Nat.add_mul_mod_self_right]
+    change lv n A ++ leWord (A n).toNat = _
+    rw [pack_succ, Nat.mul_add, leBytes_add, raw_append, e1, e2, ← lv_pack n A]; rfl
+
+/-- Word j of the packed number. -/
+theorem pack_get : ∀ {n j A}, j < n → w64 (pack n A) (8 * j) = A j
+  | n + 1, j, A, h => by
+    rw [pack_succ]; unfold w64
+    rw [show 8 * (8 * j) = 64 * j by omega, Nat.shiftRight_eq_div_pow]
+    by_cases hj : j = n
+    · subst hj
+      rw [Nat.add_mul_div_right _ _ (Nat.two_pow_pos _), Nat.div_eq_of_lt (pack_lt j A),
+          Nat.zero_add]
+      exact BitVec.eq_of_toNat_eq ((BitVec.toNat_ofNat ..).trans (Nat.mod_eq_of_lt (A j).isLt))
+    · have ih : w64 (pack n A) (8 * j) = A j := pack_get (by omega)
+      unfold w64 at ih
+      rw [show 8 * (8 * j) = 64 * j by omega, Nat.shiftRight_eq_div_pow] at ih
+      rw [← ih]
+      have e : 2 ^ (64 * n) = 2 ^ (64 * j) * (2 ^ 64 * 2 ^ (64 * (n - j - 1))) := by
+        rw [← Nat.pow_add, ← Nat.pow_add]; congr 1; omega
+      rw [e, Nat.mul_left_comm, Nat.add_mul_div_left _ _ (Nat.two_pow_pos _)]
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mul_left_comm, Nat.add_mul_mod_self_left]
+end
+
+end Xxh

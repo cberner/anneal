@@ -32,6 +32,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [ByteOrder]
+
 /-!
 # Small-Step Execution Cluster: `AssignV2` (`Trusted.MirSemantics.Step.AssignV2`)
 

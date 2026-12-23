@@ -19,10 +19,10 @@ mod canary_basic_and_cf;
 
 use anneal_mir_eval::{
     AggregateKind, AllocByte, Allocation, AssertKind, BinOp, Block, Body, CallReturnTarget,
-    CallerMemory, CaptureInput, CastKind, ConstLit, CoreCallOp, EnumTagRepr, EnumTy, EvalConfig,
-    FaultDetail, FaultKind, FrameState, IntTy, IntWidth, LayoutData, LocalSlot, MachineState,
-    Mutability, Operand, OrderingVal, Outcome, PanicStrategy, Place, ProbeConfig, Program,
-    ProjectionElem, PtrVal, RodataByte, Rvalue, ScalarVal, Scope, Statement, StdlibCrate,
+    CallerMemory, CaptureInput, CaptureTarget, CastKind, ConstLit, CoreCallOp, EnumTagRepr, EnumTy,
+    EvalConfig, FaultDetail, FaultKind, FrameState, IntTy, IntWidth, LayoutData, LocalSlot,
+    MachineState, Mutability, Operand, OrderingVal, Outcome, PanicStrategy, Place, ProbeConfig,
+    Program, ProjectionElem, PtrVal, RodataByte, Rvalue, ScalarVal, Scope, Statement, StdlibCrate,
     StepOutcome, StepTrace, SysrootNumKind, SysrootNumOp, TargetEndian, TerminalOut, Terminator,
     Ty, UbClass, UnOp, UnwindAction, Val, WitnessClass, check_val, decode_val, encode_val,
     eval_body, eval_body_auto, eval_body_by_identity, eval_body_with_caller_mem,
@@ -4927,7 +4927,7 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
 
     // 4. Schema-5 `AggregateTuple { fields: [] }` into `Ty::Unit` gives `()`
     //    (matching `Step/RvaluesV2.lean#evalRvalueV2`), and Profile v2 fails
-    //    closed on `TargetEndian::Big`.
+    //    closed on a byte order that the program's target does not have.
     let agg_unit_prog = Program {
         scope: Scope::Crate,
         entry_def_id: 0,
@@ -4970,6 +4970,11 @@ fn fail_closed_witness_classification_and_profile_v2_aggregate_unit_endian_parit
         &eval_body_with_config(&agg_unit_prog, 0, &[], 16, &big_v2),
         FaultKind::Unsupported,
     );
+    let big_prog =
+        Program { target: CaptureTarget::Aarch64BeUnknownLinuxGnu, ..agg_unit_prog.clone() };
+    assert_eq!(EvalConfig::for_program(&big_prog, None).unwrap(), big_v2);
+    assert_returned(&eval_body_with_config(&big_prog, 0, &[], 16, &big_v2), Val::Unit);
+    assert_fault(&eval_body_with_config(&big_prog, 0, &[], 16, &v2_cfg), FaultKind::Unsupported);
 }
 
 /// Returns whether any statement or terminator of `body` satisfies `pred`.

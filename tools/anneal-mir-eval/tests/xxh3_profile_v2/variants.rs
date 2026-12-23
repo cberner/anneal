@@ -15,7 +15,7 @@ use anneal_mir_eval::{CaptureTarget, FaultKind};
 
 use super::{
     faults_and_admission::{fault, replace},
-    known_answers::{check_all, entered},
+    known_answers::{check_all, check_big_endian_neon, entered},
     parsing_and_cli::manifest,
     *,
 };
@@ -62,7 +62,31 @@ pub static RISCV64: Variant = Variant {
     program: OnceLock::new(),
 };
 
-pub const ALL: [&Variant; 3] = [&NO_STD_AVX2, &AARCH64, &RISCV64];
+/// The whole crate for aarch64_be. It has only the generic functions.
+pub static AARCH64_BE: Variant = Variant {
+    name: "aarch64_be-std",
+    file: "xxh3_aarch64_be_packed.json",
+    packed: include_str!("../fixtures/xxh3_aarch64_be_packed.json"),
+    features: &["std"],
+    json: OnceLock::new(),
+    program: OnceLock::new(),
+};
+
+/// A regression fixture for aarch64_be: the crate without the condition that
+/// commit `9d6fffb0a29132c74ea6aa1eac93ac804db8a118` added to exclude its NEON
+/// functions there. Capture `src` with every
+/// `all(target_arch = "aarch64", target_endian = "little")` in `xxh3.rs`
+/// replaced by `target_arch = "aarch64"`, which changes eleven lines.
+pub static AARCH64_BE_NEON: Variant = Variant {
+    name: "aarch64_be-std-neon",
+    file: "xxh3_aarch64_be_neon_packed.json",
+    packed: include_str!("../fixtures/xxh3_aarch64_be_neon_packed.json"),
+    features: &["std"],
+    json: OnceLock::new(),
+    program: OnceLock::new(),
+};
+
+pub const ALL: [&Variant; 5] = [&NO_STD_AVX2, &AARCH64, &RISCV64, &AARCH64_BE, &AARCH64_BE_NEON];
 
 /// The aarch64 capture, the only one with the NEON bodies.
 pub fn aarch64() -> &'static Program {
@@ -130,11 +154,16 @@ impl Variant {
         self.program.get_or_init(|| parse(self.json()))
     }
 
+    /// How the captured source differs from the commit, if it does.
+    fn change(&self) -> Option<&'static str> {
+        (self.name == AARCH64_BE_NEON.name).then_some("NEON is not limited to little-endian")
+    }
+
     pub fn regenerate(&self, base: &Value) {
         let program = captured_program(self.name);
         let difference = difference(&program, base);
         assert_eq!(restore(&difference, base), program);
-        write_fixture(self.file, &render_fixture(&difference, self.features));
+        write_fixture(self.file, &render_fixture(&difference, self.features, self.change()));
     }
 }
 
@@ -146,7 +175,7 @@ fn parse(program: &Value) -> Program {
 fn fixtures_are_the_packed_differences() {
     for variant in ALL {
         let difference = difference(variant.json(), program_json());
-        let rendered = render_fixture(&difference, variant.features);
+        let rendered = render_fixture(&difference, variant.features, variant.change());
         assert!(rendered == variant.packed, "{} is stale", variant.file);
     }
 }
@@ -157,10 +186,13 @@ fn fixtures_are_the_packed_differences() {
 fn manifests_configure_the_target_and_its_feature() {
     let (x86, arm) = (CaptureTarget::X86_64UnknownLinuxGnu, CaptureTarget::Aarch64UnknownLinuxGnu);
     let riscv = CaptureTarget::Riscv64gcUnknownLinuxGnu;
+    let arm_be = CaptureTarget::Aarch64BeUnknownLinuxGnu;
     for (variant, bodies, target, feature) in [
         (&NO_STD_AVX2, 52, x86, Some(X86Requirement::Avx2)),
         (&AARCH64, 41, arm, None),
         (&RISCV64, 34, riscv, None),
+        (&AARCH64_BE, 34, arm_be, None),
+        (&AARCH64_BE_NEON, 41, arm_be, None),
     ] {
         let program = variant.program();
         let got = (program.bodies.len(), program.target, program.target_feature);
@@ -302,6 +334,39 @@ fn no_riscv64_program_uses_another_cpu() {
     let args = [slice(1, 241), Val::u64(0)];
     let fault = fault(run_in(&parse(&json), "hash64_with_seed", BOTH, &args, mem()));
     assert!(fault.reason.contains("needs a CPU"), "{}", fault.reason);
+}
+
+/// On a big-endian target the crate has no NEON function to select, so long
+/// inputs have the digest of the reference there too.
+#[test]
+fn the_big_endian_capture_hashes_without_neon() {
+    let program = AARCH64_BE.program();
+    let text = AARCH64_BE.json().to_string();
+    assert!(!text.contains("neon") && AARCH64.json().to_string().contains("neon"));
+    check_all(program, SCALAR);
+    for width in ["hash64", "hash128"] {
+        for (len, long) in [(240, false), (241, true), (1025, true)] {
+            let bodies = entered(program, &format!("{width}_with_seed"), SCALAR, len);
+            let generic = format!("rust-path-v1::xxh3::{width}_large_generic");
+            assert_eq!(bodies.contains(&generic), long, "{width} of {len} bytes: {bodies:?}");
+        }
+    }
+}
+
+/// The NEON functions load input and secret bytes in the byte order of the
+/// machine. With them, inputs of more than 240 bytes have other digests on
+/// big-endian aarch64, the same ones that the crate had before the fix.
+#[test]
+fn neon_changes_long_digests_on_big_endian() {
+    let program = AARCH64_BE_NEON.program();
+    check_big_endian_neon(program);
+    for width in ["hash64", "hash128"] {
+        for (len, long) in [(240, false), (241, true)] {
+            let bodies = entered(program, &format!("{width}_with_seed"), SCALAR, len);
+            let neon = format!("rust-path-v1::xxh3::{width}_large_neon");
+            assert_eq!(bodies.contains(&neon), long, "{width} of {len} bytes: {bodies:?}");
+        }
+    }
 }
 
 /// The public hashes hold a detector call that the literal of

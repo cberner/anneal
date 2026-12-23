@@ -35,7 +35,10 @@ integration, publication, and stack locking or rebasing.
   self-approve pull requests, author or simulate human maintainer dispositions,
   launch services, spend paid compute, acquire paid capabilities, or expose
   private context to a new service; scale fan-out strictly within the already
-  authorized environment and budget.
+  authorized environment and budget. The reviews, probes, and repairs Part II
+  requires are part of the task: run them with the subagents and tools the
+  session already has, without asking the user first. The human acceptances
+  this skill names still apply.
 
 ---
 
@@ -425,6 +428,12 @@ in order of authority:
    citations);
 3. Codebase conventions and scoped style.
 
+- **Decide, do not defer:** Adjudication is the author's or coordinator's
+  job. Fix, reject, or defer each finding and optional improvement on the
+  evidence, within the limits below, and record the disposition; never hand
+  the user a list of technical options to choose from. Only the dispositions
+  that this section and the merge gates reserve for a maintainer go to the
+  user.
 - **Confirmed in-scope defects (including substantive lower-severity
   correctness defects):** Repair with regression coverage.
 - **Out-of-scope findings:** Record an explicit disposition (and link a tracked
@@ -485,3 +494,11 @@ bullet per field:
 Before merge, confirm every gate in
 [`docs/codex-review.md`](../../docs/codex-review.md#merge-gates) for the PR's
 current identity, with `merge_base == target_base`.
+
+When a PR waits only on a step the agent may not take (Gate 2 reviewer
+availability, Gate 5 approval, or the merge), say so once in the final handoff,
+in terms a reader who does not know the code can act on: what each
+`Human review surface` item changes, why you judge it sound, what risk remains,
+and what you recommend. Give that explanation once, and again only if that
+surface changes. A short reminder that a PR still waits on the user's merge may
+repeat, at most once an hour.

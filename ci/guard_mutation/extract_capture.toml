@@ -374,6 +374,56 @@ capture_scope = "crate"
 expected_baseline_diagnostic = "unsafe blocks are unsupported in constants"
 
 [[guards]]
+guard_id = "extract_crate_static_value_is_initializer"
+target_file = "trusted/rustc-capture/src/capture/scope/statics.rs"
+mode = "capture"
+description = "admit_static_item admits only a static whose reads see its initializer"
+anchor = """
+    mir_shared::read_rodata_static(tcx, def.to_def_id())
+        .map_err(|reason| format!("{context}: {reason}"))?;"""
+replacement = """
+    let _ = mir_shared::read_rodata_static(tcx, def.to_def_id())
+        .map_err(|reason| format!("{context}: {reason}"));"""
+negative_source = """
+pub static mut COUNT: u32 = 0;
+pub fn ok() -> u8 { 0 }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "mutable static `COUNT` is unsupported"
+
+[[guards]]
+guard_id = "extract_crate_reject_unsafe_static"
+target_file = "trusted/rustc-capture/src/capture/scope/statics.rs"
+mode = "capture"
+description = "admit_static_item rejects unsafe blocks in static initializers"
+anchor = "    check_const_hir_safety(tcx, def, false, context)?;"
+replacement = "    let _ = check_const_hir_safety(tcx, def, false, context);"
+negative_source = """
+pub static X: u8 = unsafe { 1 };
+pub fn ok() -> u8 { X }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "unsafe blocks are unsupported in constants"
+
+[[guards]]
+guard_id = "extract_crate_reject_static_unmodeled_attr"
+target_file = "trusted/rustc-capture/src/capture/scope/statics.rs"
+mode = "capture"
+description = "admit_static_item rejects attributes outside the benign set"
+anchor = "    check_non_callable_attrs(tcx, def, ExtraAttr::None, context)?;"
+replacement = "    let _ = check_non_callable_attrs(tcx, def, ExtraAttr::None, context);"
+negative_source = """
+#![feature(register_tool)]
+#![register_tool(tool)]
+#[tool::unknown]
+pub static X: u8 = 1;
+pub fn ok() -> u8 { X }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "unmodeled attribute `tool::unknown` is unsupported"
+allow_unstable_features = ["register_tool"]
+
+[[guards]]
 guard_id = "capture_exclude_trait_reachability"
 target_file = "trusted/rustc-capture/src/capture/scope/exclusion_body.rs"
 mode = "capture"

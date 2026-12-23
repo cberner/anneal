@@ -30,6 +30,7 @@ pub const CI_TARGETS: &[&str] = &[
     "x86_64-apple-darwin",
     "aarch64-unknown-none-softfloat",
     "armv7-unknown-linux-gnueabihf",
+    "i686-unknown-linux-gnu",
 ];
 
 /// The sysroot for a `no_std` crate that is compiled for `target`.

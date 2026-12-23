@@ -2400,6 +2400,7 @@ mod tests {
             "thumbv6mNoneEabi",
             "wasm32UnknownUnknown",
             "msp430NoneElf",
+            "i686UnknownLinuxGnu",
         ];
         let field = |ctor| format!("    target := Trusted.MirAst.CaptureTarget.{ctor}\n  }}");
         let first = render_for_target(&program, CaptureTarget::ALL[0]);

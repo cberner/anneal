@@ -1,0 +1,66 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import NoStdAvx2
+import NoStdAvx512f
+import NoStdBaseline
+import Entry.Long
+import Entry.Machine
+import Simd.Lanes
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The target of the captures, and the data layout that all results about them
+use. -/
+namespace Xxh
+set_option maxRecDepth 100000
+
+/-- The size of a type in bytes, and its alignment in bytes. -/
+noncomputable def sizeAlign (t : MirTy) : Option (Nat × Nat) :=
+  (layoutOfTyV2 t).map fun l => (l.size, 2 ^ l.alignLog2)
+
+/-- The captured programs, with the standard library and without it. -/
+noncomputable def i686Builds : List Program :=
+  [Captured.program, NoStdBaseline.program, NoStdAvx2.program, NoStdAvx512f.program]
+
+/-- All four builds are for i686 Linux and its 32-bit pointers. A statement that
+names no layout is about the layout of that target. -/
+theorem i686_target :
+    i686Builds.map (·.target) = List.replicate 4 .i686UnknownLinuxGnu ∧
+    i686Builds.map (·.pointerWidthBits) = List.replicate 4 32 ∧
+    i686Builds.map (·.target.layoutProfile) =
+      List.replicate 4 (inferInstance : TargetLayoutProfile) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Pointers and lengths have 4 bytes. A `u64` has 8 bytes but the alignment of
+4, and so has an array of them. The vectors keep the alignment of their size. -/
+theorem i686_layout :
+    sizeAlign (.int .isize false) = some (4, 4) ∧
+    sizeAlign (.ref .shared B8) = some (4, 4) ∧
+    sizeAlign (.ref .shared (.slice B8)) = some (8, 4) ∧
+    sizeAlign (.int .i64 false) = some (8, 4) ∧
+    sizeAlign (.array (.int .i64 false) 8) = some (64, 4) ∧
+    sizeAlign (.int .i128 false) = some (16, 16) ∧
+    sizeAlign (Sv 4 5) = some (32, 32) ∧
+    sizeAlign (Sv 8 6) = some (64, 64) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A valid input has at most `isize::MAX` bytes. The offsets in its allocation
+where it starts and ends fit in 32 bits. -/
+theorem i686_input {q : Query} (hq : ValidEntryArgsV2 (body% hash64_with_seed) q) :
+    ∃ p off, arg q 0 = slc p off (inputOf q).length ∧ (inputOf q).length < 2 ^ 31 ∧
+      off + (inputOf q).length < 2 ^ 32 := by
+  obtain ⟨h2, h3⟩ := valid_at (body := body% hash64_with_seed) rfl hq
+  obtain ⟨p, off, e, h⟩ := hash_args hq.1 h2 h3
+  refine ⟨p, off, ?_, h.len, h.fits⟩
+  unfold arg; rw [e]; rfl
+
+/-- info: 'Xxh.i686_input' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms i686_input
+
+end Xxh

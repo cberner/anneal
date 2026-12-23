@@ -847,10 +847,26 @@ pub(crate) fn x86_requirement(
             _ => return Err("target-feature entry obligations are unsupported".into()),
         }
     }
-    if root.is_none() || tcx.sess.target.arch != rustc_target::spec::Arch::X86_64 {
+    if root.is_none() || !is_x86(&tcx.sess.target.arch) {
         return Err("target-feature entry obligations are unsupported".into());
     }
     Ok(root)
+}
+
+/// Whether the architecture has the instructions that [`ir::X86Requirement`]
+/// and the x86 operations of [`ir::CoreCallOp`] describe. The width of a
+/// pointer does not matter: stdarch declares the module of each intrinsic that
+/// capture models once,
+///
+/// > "#[cfg(any(target_arch = "x86", target_arch = "x86_64", doc))]"
+/// > "mod x86;"
+///
+/// and `core::arch::x86` and `core::arch::x86_64` both contain
+/// "pub use crate::core_arch::x86::*;".
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/stdarch/crates/core_arch/src/mod.rs#L338-L340
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/stdarch/crates/core_arch/src/mod.rs#L38-L54
+pub(crate) fn is_x86(arch: &rustc_target::spec::Arch) -> bool {
+    matches!(arch, rustc_target::spec::Arch::X86 | rustc_target::spec::Arch::X86_64)
 }
 
 /// Whether the explicit features of an aarch64 function are `neon` alone.

@@ -134,7 +134,17 @@ pub static MSP430: Variant = Variant {
     program: OnceLock::new(),
 };
 
-pub const ALL: [&Variant; 9] = [
+/// The whole crate for i686, with 32-bit pointers and the x86 backends.
+pub static I686: Variant = Variant {
+    name: "i686-std",
+    file: "xxh3_i686_packed.json",
+    packed: include_str!("../fixtures/xxh3_i686_packed.json"),
+    features: &["std"],
+    json: OnceLock::new(),
+    program: OnceLock::new(),
+};
+
+pub const ALL: [&Variant; 10] = [
     &NO_STD_AVX2,
     &AARCH64,
     &RISCV64,
@@ -144,6 +154,7 @@ pub const ALL: [&Variant; 9] = [
     &ARMV7,
     &POWERPC,
     &MSP430,
+    &I686,
 ];
 
 /// The aarch64 capture, the only one with the NEON bodies.
@@ -208,7 +219,7 @@ impl Variant {
         })
     }
 
-    fn program(&self) -> &Program {
+    pub fn program(&self) -> &Program {
         self.program.get_or_init(|| parse(self.json()))
     }
 
@@ -259,6 +270,7 @@ fn manifests_configure_the_target_and_its_feature() {
         (&ARMV7, 34, armv7, None),
         (&POWERPC, 34, powerpc, None),
         (&MSP430, 34, msp430, None),
+        (&I686, 52, CaptureTarget::I686UnknownLinuxGnu, None),
     ] {
         let program = variant.program();
         let got = (program.bodies.len(), program.target, program.target_feature);

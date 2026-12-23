@@ -613,7 +613,20 @@ A program for this target therefore has no NEON operation
 `aarch64_softfloat_neon`: "enabling the `neon` target feature on the current
 target is unsound due to ABI issues". Capture refuses to translate its body. It
 can only be an external stub (`Body.isExternal`), and no execution that calls
-one has a result. -/
+one has a result.
+
+**`s390x-unknown-linux-gnu`.** This big-endian target has 64-bit pointers and a
+layout of its own (`s390xLayout`). Its specification
+(`compiler/rustc_target/src/spec/targets/s390x_unknown_linux_gnu.rs`, same
+commit) says:
+
+> "base.endian = Endian::Big;"
+> "// z10 is the oldest CPU supported by LLVM"
+> "base.cpu = \"z10\".into();"
+> "base.max_atomic_width = Some(128);"
+
+It enables no target feature. A program has neither an x86 part nor a NEON
+operation, and capture refuses every feature, detector, and intrinsic. -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu
@@ -627,6 +640,7 @@ inductive CaptureTarget where
   | aarch64BeUnknownLinuxGnu
   | aarch64UnknownNoneSoftfloat
   | armv7UnknownLinuxGnueabihf
+  | s390xUnknownLinuxGnu
 
 /-- The data layout of 32-bit Arm targets. The specification of
 `armv7-unknown-linux-gnueabihf`
@@ -662,6 +676,32 @@ The other integers have the natural alignment of `TargetDataLayout::default`. -/
   vecLayout := { capWordIdx := 0, ptrWordIdx := 1, lenWordIdx := 2 }
   maxAlignLog2 := 29
 
+/-- The data layout of `s390x-unknown-linux-gnu`. Its specification
+(`compiler/rustc_target/src/spec/targets/s390x_unknown_linux_gnu.rs`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) says
+"pointer_width: 64," and gives the data layout
+
+> "E-S64-m:e-i1:8:16-i8:8:16-i64:64-f128:64-v128:64-a:8:16-n32:64"
+
+There is no `i128` entry, so `u128` has the alignment of `u64`, 8 bytes, as for
+`arm32Layout`. The first number after `i8` and `a` is the ABI alignment in bits,
+so `u8` and aggregates have alignment 1. Pointers and the other integers are
+aligned as in `lp64Layout`. The specification also says "base.min_global_align =
+Some(Align::from_bits(16).unwrap());", so a constant can be aligned to 2 bytes
+where its type needs less. -/
+@[reducible] def s390xLayout : TargetLayoutProfile where
+  ptrWidth := .p64
+  aligns := {
+    i8AlignLog2 := 0
+    i16AlignLog2 := 1
+    i32AlignLog2 := 2
+    i64AlignLog2 := 3
+    i128AlignLog2 := 3
+    ptrAlignLog2 := 3
+    aggregateAlignLog2 := 0 }
+  vecLayout := { capWordIdx := 0, ptrWordIdx := 1, lenWordIdx := 2 }
+  maxAlignLog2 := 29
+
 /-- The data layout of a target. `Trusted.MirSemantics.CrateTheoremV2` runs a
 program with the layout of `Program.target`, and
 `Trusted.MirSemantics.initStateV2` checks `Program.pointerWidthBits` against
@@ -682,6 +722,7 @@ it. Capture compares the same values with the compiler session
   | .aarch64BeUnknownLinuxGnu => lp64Layout
   | .aarch64UnknownNoneSoftfloat => lp64Layout
   | .armv7UnknownLinuxGnueabihf => arm32Layout
+  | .s390xUnknownLinuxGnu => s390xLayout
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

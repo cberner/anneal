@@ -106,11 +106,52 @@ theorem envelope_claim_runs_on_target (specs : SpecsV2) :
   (Anneal.Framework.crateEnvelopeTheoremV2_iff_crateTheoremV2 _).trans
     (crate_claim_runs_on_target specs).1
 
+/-- `s390x` is big-endian and aligns `u128` to 8 bytes. A machine with only one
+of these two properties admits no program for it. -/
+theorem s390x_admitted_on_own_machine :
+    @BodyStaticAdmittedV2 bigEndian s390xLayout (program .s390xUnknownLinuxGnu)
+        body = true ∧
+      @BodyStaticAdmittedV2 bigEndian lp64Layout (program .s390xUnknownLinuxGnu)
+        body = false ∧
+      @BodyStaticAdmittedV2 littleEndian s390xLayout
+        (program .s390xUnknownLinuxGnu) body = false :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- The bytes 0 to 23 in an allocation with alignment 8. -/
+def aligned8 : MemoryState where
+  nextAllocId := 2
+  allocations := [⟨1, 3, .shared,
+    (List.range 24).map fun i => .init (.ofNat i) none, true⟩]
+
+/-- On `s390x` a `u128` loads from a multiple of 8, highest byte first. The
+layout of `aarch64_be` refuses the same load, because it needs a multiple of
+16. -/
+theorem u128_loads_at_alignment_8 :
+    @loadIndirectV2 bigEndian s390xLayout aligned8 (.int .i128 false) ⟨1, 8⟩ =
+        .ok (some (.scalar
+          ⟨.i128, false, 0x08090a0b0c0d0e0f1011121314151617⟩)) ∧
+      @loadIndirectV2 bigEndian lp64Layout aligned8 (.int .i128 false) ⟨1, 8⟩ =
+        .error .undefined :=
+  ⟨rfl, rfl⟩
+
+/-- The overflow pair of a `u128` shrinks with its alignment. Pointers and
+`u64` are as on the other 64-bit targets. -/
+theorem s390x_sizes :
+    @layoutOfTyV2 s390xLayout (.tuple [.int .i128 false, .bool]) =
+        some ⟨24, 3⟩ ∧
+      layoutOfTyV2 (.tuple [.int .i128 false, .bool]) = some ⟨32, 4⟩ ∧
+      @layoutOfTyV2 s390xLayout (.ref .shared (.slice (.int .i8 false))) =
+        some ⟨16, 3⟩ ∧
+      @layoutOfTyV2 s390xLayout (.int .i64 false) = some ⟨8, 3⟩ :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 /-- The concurrent machine is little-endian and admits no big-endian target. -/
 theorem no_concurrent_big_endian_target :
     Trusted.Concurrency.concurrentTargetAdmittedV2 .aarch64BeUnknownLinuxGnu =
-      false :=
-  rfl
+        false ∧
+      Trusted.Concurrency.concurrentTargetAdmittedV2 .s390xUnknownLinuxGnu =
+        false :=
+  ⟨rfl, rfl⟩
 
 end Anneal.MirSymExec.V2.Canaries.ByteOrder
 

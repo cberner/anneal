@@ -31,6 +31,11 @@ const OTHER_X86_64: &[(&str, &str, &str)] = &[
         "x86_64PcWindowsMsvc",
         r#"all(windows, target_env = "msvc", target_feature = "sse3")"#,
     ),
+    (
+        "x86_64-apple-darwin",
+        "x86_64AppleDarwin",
+        r#"all(target_os = "macos", target_vendor = "apple", target_feature = "ssse3")"#,
+    ),
 ];
 
 /// Capture `source` in crate scope for `target` and return the result.
@@ -234,6 +239,40 @@ fn riscv64_captures_portable_code_only() {
         let (fixture, output) = capture_for(RISCV64, source, extra);
         assert_refused(source, &fixture, &output, expected);
         assert_eq!(status(&output)["status"], "unsupported", "{source}: {}", status(&output));
+    }
+}
+
+/// Two answers about AVX-512F in one run can differ on macOS, so only a program
+/// that asks at most once has the answers that Lean checks.
+#[test]
+fn a_macos_run_detects_avx512f_at_most_once() {
+    let macos = "x86_64-apple-darwin";
+    let source = |body: &str| {
+        format!(
+            r#"
+            pub fn wide() -> bool {{ std::is_x86_feature_detected!("avx512f") }}
+            pub fn narrow() -> bool {{ std::is_x86_feature_detected!("avx2") }}
+            pub fn selected(x: usize, f: fn() -> bool) -> bool {{ {body} }}
+            "#
+        )
+    };
+    for once in [
+        "if x == 0 { wide() } else { std::is_x86_feature_detected!(\"avx512f\") }",
+        "narrow() & wide() & narrow()",
+        "f()",
+    ] {
+        captured_for(macos, &source(once));
+    }
+    for twice in [
+        "std::is_x86_feature_detected!(\"avx512f\") & std::is_x86_feature_detected!(\"avx512f\")",
+        "wide() & wide()",
+        "let mut i = 0; while i < x { wide(); i += 1; } false",
+        "f() & f()",
+    ] {
+        captured_for(X86_64, &source(twice));
+        let (fixture, output) = capture_for(macos, &source(twice), &[]);
+        assert_refused(twice, &fixture, &output, "selected` can detect AVX-512F twice");
+        assert_eq!(status(&output)["status"], "unsupported");
     }
 }
 

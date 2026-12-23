@@ -2062,6 +2062,8 @@ pub enum CaptureTarget {
     X86_64PcWindowsMsvc,
     #[serde(rename = "riscv64gc-unknown-linux-gnu")]
     Riscv64gcUnknownLinuxGnu,
+    #[serde(rename = "x86_64-apple-darwin")]
+    X86_64AppleDarwin,
     /// A target that capture and Lean do not support. Profile v2 refuses it.
     /// Profile v1 has no operation that depends on the target.
     #[serde(rename = "other")]
@@ -2076,6 +2078,7 @@ impl CaptureTarget {
             "x86_64-unknown-linux-musl" => Self::X86_64UnknownLinuxMusl,
             "x86_64-pc-windows-msvc" => Self::X86_64PcWindowsMsvc,
             "riscv64gc-unknown-linux-gnu" => Self::Riscv64gcUnknownLinuxGnu,
+            "x86_64-apple-darwin" => Self::X86_64AppleDarwin,
             _ => Self::Other,
         }
     }
@@ -2088,6 +2091,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => "x86_64-unknown-linux-musl",
             Self::X86_64PcWindowsMsvc => "x86_64-pc-windows-msvc",
             Self::Riscv64gcUnknownLinuxGnu => "riscv64gc-unknown-linux-gnu",
+            Self::X86_64AppleDarwin => "x86_64-apple-darwin",
             Self::Other => "other",
         }
     }

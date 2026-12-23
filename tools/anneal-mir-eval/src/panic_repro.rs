@@ -1018,6 +1018,7 @@ fn format_reproducer(
                 | CaptureTarget::Aarch64AppleDarwin
                 | CaptureTarget::Aarch64PcWindowsMsvc
                 | CaptureTarget::Aarch64BeUnknownLinuxGnu
+                | CaptureTarget::Aarch64UnknownLinuxGnuIlp32
         );
     let site_kind = classify_abort_site(program, fault_location);
 

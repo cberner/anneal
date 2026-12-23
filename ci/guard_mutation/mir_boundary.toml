@@ -904,6 +904,17 @@ theorem_name = "refute_boundary_v2_target_machine_x32"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "boundary_v2_target_machine_ilp32"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An ILP32 program has no x86 feature, detector, or intrinsic"
+anchor = "  | .aarch64UnknownLinuxGnuIlp32 => machineAdmittedV2 false true p body"
+replacement = "  | .aarch64UnknownLinuxGnuIlp32 => machineAdmittedV2 true true p body"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_ilp32"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_v2_neon_detector_listed"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"

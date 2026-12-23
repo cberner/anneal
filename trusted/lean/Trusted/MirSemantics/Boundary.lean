@@ -1041,6 +1041,7 @@ noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   | .msp430NoneElf => machineAdmittedV2 false false p body
   | .i686UnknownLinuxGnu => machineAdmittedV2 true false p body
   | .x86_64UnknownLinuxGnux32 => machineAdmittedV2 true false p body
+  | .aarch64UnknownLinuxGnuIlp32 => machineAdmittedV2 false true p body
 
 /-- Whether `tp` has the pointer width and the alignments of the target that
 `p` names. `ProgramVerifiedV2` and the envelopes of `Trusted.Framework` speak

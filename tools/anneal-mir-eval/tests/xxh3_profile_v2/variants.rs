@@ -169,7 +169,18 @@ pub static X32: Variant = Variant {
     program: OnceLock::new(),
 };
 
-pub const ALL: [&Variant; 11] = [
+/// The whole crate for aarch64 with 32-bit pointers.
+pub static ILP32: Variant = Variant {
+    name: "ilp32-std",
+    base: Some(&AARCH64),
+    file: "xxh3_ilp32_packed.json",
+    packed: include_str!("../fixtures/xxh3_ilp32_packed.json"),
+    features: &["std"],
+    json: OnceLock::new(),
+    program: OnceLock::new(),
+};
+
+pub const ALL: [&Variant; 12] = [
     &NO_STD_AVX2,
     &AARCH64,
     &RISCV64,
@@ -181,9 +192,10 @@ pub const ALL: [&Variant; 11] = [
     &MSP430,
     &I686,
     &X32,
+    &ILP32,
 ];
 
-/// The aarch64 capture, the only one with the NEON bodies.
+/// The aarch64 capture, with the NEON bodies.
 pub fn aarch64() -> &'static Program {
     AARCH64.program()
 }
@@ -303,6 +315,7 @@ fn manifests_configure_the_target_and_its_feature() {
         (&MSP430, 34, msp430, None),
         (&I686, 52, CaptureTarget::I686UnknownLinuxGnu, None),
         (&X32, 52, CaptureTarget::X86_64UnknownLinuxGnux32, None),
+        (&ILP32, 41, CaptureTarget::Aarch64UnknownLinuxGnuIlp32, None),
     ] {
         let program = variant.program();
         let got = (program.bodies.len(), program.target, program.target_feature);

@@ -1034,3 +1034,25 @@ replacement = "  | .armv7UnknownLinuxGnueabihf => machineAdmittedV2 false true p
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_machine_plain"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_s390x_x86"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An s390x program has no x86 feature and calls no x86 operation"
+anchor = "  | .s390xUnknownLinuxGnu => machineAdmittedV2 false false p body"
+replacement = "  | .s390xUnknownLinuxGnu => machineAdmittedV2 true false p body"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_plain"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_target_machine_s390x_neon"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "An s390x program calls no NEON operation"
+anchor = "  | .s390xUnknownLinuxGnu => machineAdmittedV2 false false p body"
+replacement = "  | .s390xUnknownLinuxGnu => machineAdmittedV2 false true p body"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_target_machine_plain"
+needs_wf_helper = false

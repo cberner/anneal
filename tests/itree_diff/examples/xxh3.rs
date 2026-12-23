@@ -37,13 +37,13 @@
 //! replay the same proofs. So do those of `--scalar`. The whole crate selects
 //! its NEON functions instead of the x86 ones.
 //!
-//! `--target=x86_64-unknown-linux-musl` and `--target=x86_64-pc-windows-msvc`
-//! work in every mode, with the target's standard library in the pinned Rust
-//! toolchain (`rustup target add`). Each capture for one of them is the one for
-//! `x86_64-unknown-linux-gnu` except for the `target` field, which each run
-//! checks. So the CPU feature detection, the recorded target features and the
-//! panic strategy are the same, and all proofs for the GNU target replay on it
-//! unchanged.
+//! `--target=x86_64-unknown-linux-musl`, `--target=x86_64-pc-windows-msvc` and
+//! `--target=x86_64-apple-darwin` work in every mode, with the target's
+//! standard library in the pinned Rust toolchain (`rustup target add`). Each
+//! capture for one of them is the one for `x86_64-unknown-linux-gnu` except for
+//! the `target` field, which each run checks. So the CPU feature detection, the
+//! recorded target features and the panic strategy are the same, and all proofs
+//! for the GNU target replay on it unchanged.
 //!
 //! `--target=riscv64gc-unknown-linux-gnu` captures `--word`, `--scalar` or
 //! `--hash` with the target's standard library. The captures of `--word` and
@@ -90,6 +90,7 @@ const AARCH64: &str = "aarch64-unknown-linux-gnu";
 const X86_64_MUSL: &str = "x86_64-unknown-linux-musl";
 const X86_64_MSVC: &str = "x86_64-pc-windows-msvc";
 const RISCV64: &str = "riscv64gc-unknown-linux-gnu";
+const X86_64_DARWIN: &str = "x86_64-apple-darwin";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -266,6 +267,24 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (Mode::Hash, Build::Std | Build::Baseline, RISCV64) => {
             "e2da39650b2ebd619a841c6ac941fe3519f1b9602b56d26e1f198f4cb2f842f0"
         }
+        (Mode::Word, _, X86_64_DARWIN) => {
+            "f273ac2a604daeca1886173d978d9f89947347d880ebc1e035ad75531b5f8864"
+        }
+        (Mode::Scalar, _, X86_64_DARWIN) => {
+            "c39f159882589ffa1b93996c075402c628aa4838bf043e64acda588477a5c43c"
+        }
+        (_, Build::Std, X86_64_DARWIN) => {
+            "133be08f03cc2fbc0ebae27d103223a4d37f9cc5580bf6b1cfd54fe99796c9c8"
+        }
+        (_, Build::Baseline, X86_64_DARWIN) => {
+            "56347792c4c9886c3b6d1fbc19b8399a363316cda3afeec5f8b220505dab0d16"
+        }
+        (_, Build::Avx2, X86_64_DARWIN) => {
+            "1943d2ab9cbe215ec0f4f8af9f25fb4ee48bf850a10cbd828cd634c4ca37ee28"
+        }
+        (_, Build::Avx512f, X86_64_DARWIN) => {
+            "b0ca6a37bd4d9e571e9d3df86f34e20a41d8cd55311e89c5a1ebf765aa0d3cef"
+        }
         _ => panic!("{target} needs --word, --scalar or --hash"),
     }
 }
@@ -301,7 +320,7 @@ fn run(inv: &Invocation, dir: &Path) {
 /// `--hash` then replays [`HASH_PROOFS`], which cover every answer and the
 /// builds of `--no-std`.
 fn detects_x86_features(target: &str) -> bool {
-    matches!(target, X86_64 | X86_64_MUSL | X86_64_MSVC)
+    matches!(target, X86_64 | X86_64_MUSL | X86_64_MSVC | X86_64_DARWIN)
 }
 
 /// The constructor of `Trusted.MirAst.CaptureTarget` that a capture names.
@@ -312,6 +331,7 @@ fn constructor(target: &str) -> &'static str {
         X86_64_MUSL => "x86_64UnknownLinuxMusl",
         X86_64_MSVC => "x86_64PcWindowsMsvc",
         RISCV64 => "riscv64gcUnknownLinuxGnu",
+        X86_64_DARWIN => "x86_64AppleDarwin",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -324,6 +344,7 @@ fn twin(mode: Mode, target: &str) -> Option<&'static str> {
         (_, X86_64_MUSL) => Some(X86_64),
         (_, X86_64_MSVC) => Some(X86_64),
         (Mode::Word | Mode::Scalar, RISCV64) => Some(X86_64),
+        (_, X86_64_DARWIN) => Some(X86_64),
         _ => None,
     }
 }
@@ -541,6 +562,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
             }
             Some("--target=riscv64gc-unknown-linux-gnu") => {
                 target = RISCV64;
+                continue;
+            }
+            Some("--target=x86_64-apple-darwin") => {
+                target = X86_64_DARWIN;
                 continue;
             }
             _ => panic!("unexpected argument {flag:?}"),

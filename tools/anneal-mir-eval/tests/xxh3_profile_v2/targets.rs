@@ -23,6 +23,7 @@ use super::{
 const X86_64_TARGETS: &[(&str, CaptureTarget)] = &[
     ("x86_64-unknown-linux-musl", CaptureTarget::X86_64UnknownLinuxMusl),
     ("x86_64-pc-windows-msvc", CaptureTarget::X86_64PcWindowsMsvc),
+    ("x86_64-apple-darwin", CaptureTarget::X86_64AppleDarwin),
 ];
 
 fn for_target(program: &Value, triple: &str) -> Program {

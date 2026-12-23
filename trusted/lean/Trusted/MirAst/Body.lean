@@ -464,6 +464,11 @@ the first string, without the entries for other address spaces. So the layout is
 that of the `x86_64` GNU target. `c_char` is unsigned, as on `aarch64`, and with
 "max_atomic_width: Some(64)," there is no `AtomicU128`.
 
+`x86_64_apple_darwin.rs` too has "pointer_width: 64," and differs from the first
+string only in the name mangling, `m:o`:
+
+> "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+
 **ABI.** Calls between captured bodies pass MIR values, so no register or stack
 convention is modeled. `Body.abi` records only the source-level `ExternAbi`.
 Types of `core::ffi` do differ: `c_char` is unsigned on `aarch64`, and `c_long`
@@ -471,7 +476,7 @@ has 32 bits on Windows. Capture reads them from the session's `core`. It admits
 `extern "system"` only on Linux.
 
 **Atomics.** The specifications set "base.max_atomic_width = Some(64);"
-(`x86_64` Linux) and "max_atomic_width: Some(128)," (`aarch64`) or
+(`x86_64` Linux) and "max_atomic_width: Some(128)," (`aarch64` and macOS) or
 "base.max_atomic_width = Some(128);" (Windows), so `AtomicU128` does not exist
 on `x86_64` Linux. Only the concurrent machine models atomics, and it
 admits only `x86_64-unknown-linux-gnu`, for the reasons given at
@@ -495,7 +500,9 @@ that the session has `neon` and refuses every other `aarch64` feature.
 
 Nor does an `x86_64` program record the features that its target has on every
 processor, such as SSE2. The Windows target has more of them than the GNU one:
-"base.features = "+cmpxchg16b,+sse3,+lahfsahf".into();". Capture requires the
+"base.features = "+cmpxchg16b,+sse3,+lahfsahf".into();". So has the macOS one,
+where "all x86_64/x86 CPUs must be running at least penryn"
+(`compiler/rustc_target/src/spec/base/apple/mod.rs`). Capture requires the
 session to have exactly the features of the target
 (`CaptureTarget::x86_baseline` in `trusted/rustc-capture/src/ir/serialize.rs`)
 and those that the program records.
@@ -510,6 +517,7 @@ inductive CaptureTarget where
   | x86_64UnknownLinuxMusl
   | x86_64PcWindowsMsvc
   | riscv64gcUnknownLinuxGnu
+  | x86_64AppleDarwin
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

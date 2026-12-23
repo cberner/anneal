@@ -1683,3 +1683,59 @@ replacement = """
                         | CoreCallOp::NeonLd1 { .. }
 """
 unit_test_name = "ir::tests::neon::neon_memory_calls_enforce_move_definitely_disjoint"
+
+[[guards]]
+guard_id = "extract_ir_avx512f_twice_detector"
+target_file = "trusted/rustc-capture/src/ir/detection.rs"
+mode = "unit"
+description = "asks_avx512f_twice counts a call of the AVX-512F detector"
+anchor = "        Terminator::CoreCall { op, .. } => *op == CoreCallOp::X86Detect { avx512f: true },"
+replacement = "        Terminator::CoreCall { .. } => false,"
+unit_test_name = "ir::tests::detection::two_avx512f_queries_on_one_path_are_found"
+
+[[guards]]
+guard_id = "extract_ir_avx512f_twice_path"
+target_file = "trusted/rustc-capture/src/ir/detection.rs"
+mode = "unit"
+description = "asks_avx512f_twice follows a path of any length to the second query"
+anchor = "                        pending.push(to);"
+replacement = ""
+unit_test_name = "ir::tests::detection::two_avx512f_queries_on_one_path_are_found"
+
+[[guards]]
+guard_id = "extract_ir_avx512f_twice_direct_call"
+target_file = "trusted/rustc-capture/src/ir/detection.rs"
+mode = "unit"
+description = "asks_avx512f_twice counts every call of a body that can ask"
+anchor = """
+        Terminator::Call { callee, .. }
+        | Terminator::CallNe { eq_callee: callee, .. }
+        | Terminator::CallVia { callee, .. } => asking.get(*callee) != Some(&false),"""
+replacement = """
+        Terminator::CallNe { .. } | Terminator::CallVia { .. } => false,
+        Terminator::Call { callee, .. } => asking.get(*callee) != Some(&false),"""
+unit_test_name = "ir::tests::detection::a_call_makes_the_avx512f_queries_of_its_callee"
+
+[[guards]]
+guard_id = "extract_ir_avx512f_twice_indirect_call"
+target_file = "trusted/rustc-capture/src/ir/detection.rs"
+mode = "unit"
+description = "asks_avx512f_twice counts a call through a pointer or a vtable if any body can ask"
+anchor = "        Terminator::VtableCall { .. } | Terminator::CallIndirect { .. } => asking.contains(&true),"
+replacement = "        Terminator::VtableCall { .. } | Terminator::CallIndirect { .. } => false,"
+unit_test_name = "ir::tests::detection::a_call_makes_the_avx512f_queries_of_its_callee"
+
+[[guards]]
+guard_id = "extract_ir_avx512f_twice_nested_call"
+target_file = "trusted/rustc-capture/src/ir/detection.rs"
+mode = "unit"
+description = "asks_avx512f_twice finds a body that asks only through its callees"
+anchor = """
+        if next == asking {
+            break;
+        }
+        asking = next;"""
+replacement = """
+        asking = next;
+        break;"""
+unit_test_name = "ir::tests::detection::a_call_makes_the_avx512f_queries_of_its_callee"

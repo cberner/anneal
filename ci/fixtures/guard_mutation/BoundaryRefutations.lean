@@ -1166,7 +1166,7 @@ theorem refute_boundary_v2_target_machine_neon :
 
 /-- The other `x86_64` targets. -/
 def otherX8664Targets : List CaptureTarget :=
-  [.x86_64UnknownLinuxMusl, .x86_64PcWindowsMsvc]
+  [.x86_64UnknownLinuxMusl, .x86_64PcWindowsMsvc, .x86_64AppleDarwin]
 
 /-- Anti-overreach canary: each of them admits what the GNU target admits, an
 entry feature, a build feature, the detector and every intrinsic, and rejects

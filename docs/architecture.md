@@ -155,7 +155,7 @@ passed through untrusted-`theory/` syntactic preflight (upstream `Miri.Input.*` 
 helpers retain compile-time metaprograms and `partial def`s audited under the
 SHA-256 pin in `trusted/audit/`), Pass 2 **replays every non-`isPartial` safe
 constant across the pinned vendored closure from scratch in the standalone Lean
-kernel (`base.toKernelEnv.replay`, omitting compiler-generated `isPartial`
+kernel (`Kernel.Environment.replay`, omitting compiler-generated `isPartial`
 `*._unsafe_rec` helpers so replay fails if any safe constant references a
 skipped `unsafe` or `partial` constant)** on top of the authenticated
 `Init`/`Std`/`Lean` sysroot base (verified against

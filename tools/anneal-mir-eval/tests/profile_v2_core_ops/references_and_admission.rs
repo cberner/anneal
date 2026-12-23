@@ -70,6 +70,30 @@ fn references_to_packed_structs_are_valid() {
     assert_eq!(got, Returned(Val::u8(8)));
 }
 
+/// s390x aligns `u128` to 8 bytes, half its size, and stores its highest byte
+/// first. Big-endian aarch64 aligns it to 16 bytes, so there the reference is
+/// invalid.
+#[test]
+fn s390x_loads_u128_at_multiples_of_8() {
+    let bytes: Vec<u8> = (0..32).collect();
+    let load = |target: &str, offset: usize| {
+        let wide = int(IntWidth::I128, false);
+        let tys = [wide.clone(), reference(SHARED, wide)];
+        let read = assign(0, usage(copy_place(1, &[deref()])));
+        let mut program = program(&[body(1, &tys, &[block(&[read], ret())])]);
+        program["target"] = json!(target);
+        run_program(&program, &[ptr(1, offset as u64)], &[alloc(1, SHARED, &bytes)]).0
+    };
+    let s390x = "s390x-unknown-linux-gnu";
+    for offset in [0, 8, 16] {
+        let word = u128::from_be_bytes(bytes[offset..offset + 16].try_into().unwrap());
+        assert_eq!(load(s390x, offset), Returned(Val::u128(word)));
+    }
+    let refused = Undefined(Some(UbClass::EntryInvalidRefArg));
+    assert_eq!(load(s390x, 4), refused);
+    assert_eq!(load(BIG_ENDIAN, 8), refused);
+}
+
 /// `enum E { A, B(bool, X) }` with `A` in the niche of the `bool`.
 fn niche_enum(second: &[(u64, Ty)]) -> Ty {
     let mut fields = vec![(0, Ty::Bool)];

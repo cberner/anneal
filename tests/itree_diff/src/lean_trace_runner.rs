@@ -514,6 +514,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
     LeanDagSpec { module: "Anneal.MirWp.V2Memory", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2StepShield", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.LoopInvV2.Range", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.LoopInvV2.IntRange", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.LoopInvV2.Slice", rel_tree: "theory", deps: &[] },
     LeanDagSpec {
         module: "Anneal.MirTotal.Ops",

@@ -342,3 +342,29 @@ description = "Only the authenticated sysroot method can be the bound mapper."
 anchor = 'if !matches!(mapper.as_deref(), Some("alloc::vec::Vec::<T, A>::as_slice"))'
 replacement = 'if mapper.is_some() && !matches!(mapper.as_deref(), Some("alloc::vec::Vec::<T, A>::as_slice"))'
 unit_test_name = "extract::tests::byte_bound_map_checks_the_function_item"
+
+[[guards]]
+guard_id = "extract_int_range_integral"
+target_file = "trusted/rustc-capture/src/extract/calls/iterators.rs"
+mode = "unit"
+description = "is_int_range takes a range only over an integer type"
+anchor = "        && args.len() == 1 && args[0].as_type().is_some_and(|idx| idx.is_integral()))"
+replacement = "        && args.len() == 1 && args[0].as_type().is_some())"
+unit_test_name = "extract::calls::iterators::tests::only_a_range_over_integers_is_one"
+
+[[guards]]
+guard_id = "extract_int_range_mode"
+target_file = "trusted/rustc-capture/src/extract/calls/iterators.rs"
+mode = "unit"
+description = "is_int_range takes only a range over usize outside the default profile"
+anchor = """
+    if current_aliasing_mode() != AliasingMode::NoAliasingV2 {
+        return is_usize_range(tcx, t);
+    }
+    matches!"""
+replacement = """
+    if false {
+        return is_usize_range(tcx, t);
+    }
+    matches!"""
+unit_test_name = "extract::calls::iterators::tests::only_a_range_over_integers_is_one"

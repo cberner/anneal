@@ -47,6 +47,13 @@ theorem x32_sizes :
         some ⟨4, 2⟩, some ⟨8, 2⟩] :=
   rfl
 
+/-- The same holds on `aarch64` with the ILP32 ABI. -/
+theorem ilp32_sizes :
+    sizes .aarch64UnknownLinuxGnuIlp32 =
+      [some ⟨1, 0⟩, some ⟨2, 1⟩, some ⟨4, 2⟩, some ⟨8, 3⟩, some ⟨16, 4⟩,
+        some ⟨4, 2⟩, some ⟨8, 2⟩] :=
+  rfl
+
 end Anneal.MirSymExec.V2.Canaries.NarrowTargets
 
 end

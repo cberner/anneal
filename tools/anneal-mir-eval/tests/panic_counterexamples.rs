@@ -1340,6 +1340,7 @@ fn reproducer_names_the_build() {
         CaptureTarget::Aarch64AppleDarwin,
         CaptureTarget::Aarch64PcWindowsMsvc,
         CaptureTarget::Aarch64BeUnknownLinuxGnu,
+        CaptureTarget::Aarch64UnknownLinuxGnuIlp32,
     ] {
         let aarch64 = snippet(target, None);
         assert!(aarch64.contains(&format!("// Captured for {};", target.name())), "{aarch64}");

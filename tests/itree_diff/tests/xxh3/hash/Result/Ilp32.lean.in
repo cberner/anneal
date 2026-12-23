@@ -1,0 +1,60 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Long
+import Neon.Lanes
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The target of the capture, and the data layout that all results about it
+use. -/
+namespace Xxh
+set_option maxRecDepth 100000
+
+/-- The size of a type in bytes, and its alignment in bytes. -/
+noncomputable def sizeAlign (t : MirTy) : Option (Nat × Nat) :=
+  (layoutOfTyV2 t).map fun l => (l.size, 2 ^ l.alignLog2)
+
+/-- The capture is for the ILP32 ABI: AArch64 with 32-bit pointers. A statement
+that names no layout is about the layout of that target. -/
+theorem ilp32_target :
+    Captured.program.target = .aarch64UnknownLinuxGnuIlp32 ∧
+    Captured.program.pointerWidthBits = 32 ∧
+    Captured.program.target.layoutProfile = (inferInstance : TargetLayoutProfile) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Pointers and lengths have 4 bytes, also those of a slice whose elements are
+64-bit lanes. A `u64`, an array of them and the vectors have the layout of
+AArch64 with 64-bit pointers. -/
+theorem ilp32_layout :
+    sizeAlign (.int .isize false) = some (4, 4) ∧
+    sizeAlign (.ref .shared B8) = some (4, 4) ∧
+    sizeAlign (.ref .shared (.slice B8)) = some (8, 4) ∧
+    sizeAlign (.ref .shared (.slice (.int .i64 false))) = some (8, 4) ∧
+    sizeAlign (.int .i64 false) = some (8, 8) ∧
+    sizeAlign (.array (.int .i64 false) 8) = some (64, 8) ∧
+    sizeAlign (.int .i128 false) = some (16, 16) ∧
+    sizeAlign V8 = some (16, 16) ∧
+    sizeAlign V64 = some (16, 16) ∧
+    sizeAlign V32 = some (8, 8) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A valid input has at most `isize::MAX` bytes. The offsets in its allocation
+where it starts and ends fit in 32 bits. -/
+theorem ilp32_input {q : Query} (hq : ValidEntryArgsV2 (body% hash64_with_seed) q) :
+    ∃ p off, arg q 0 = slc p off (inputOf q).length ∧ (inputOf q).length < 2 ^ 31 ∧
+      off + (inputOf q).length < 2 ^ 32 := by
+  obtain ⟨h2, h3⟩ := valid_at (body := body% hash64_with_seed) rfl hq
+  obtain ⟨p, off, e, h⟩ := hash_args hq.1 h2 h3
+  refine ⟨p, off, ?_, h.len, h.fits⟩
+  unfold arg; rw [e]; rfl
+
+/-- info: 'Xxh.ilp32_input' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms ilp32_input
+
+end Xxh

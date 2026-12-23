@@ -243,13 +243,26 @@ or audit them is permitted).
   `"correspondence-audit"`, restricting `extensions := true` with
   `enableInitializersExecution` strictly to locked-foundation `"preflight"`
   and pinned-vendor `"correspondence-preflight"` parsing),
-  `checkDeclarationEdges`, fresh kernel replay (`base.toKernelEnv.replay`),
+  `checkDeclarationEdges`, fresh kernel replay (`Kernel.Environment.replay`
+  through `replayKernelEnv`, onto only the foundation, plus
+  `.sysrootFoundation` in `"correspondence-audit"`, and declarations it accepted
+  earlier in the same process),
   `check_cargo_boundary`, `scan_lean_tree`, environment stripping (`env_clear`
   and ambient `LEAN_*`/`LAKE_*`/`ELAN_*`/`LD_*`), synchronous kernel flags
   (`-DElab.async=false`, and `-Ddebug.skipKernelTC=false` everywhere except
   authored non-bundled `TargetRole::Proof` target modules on pinned runs where
   stage `[6/6]` completeness replay executes and `--export-lean-lib` is off),
   and manifest checks.
+- **Parallel kernel replay:** Where modules are replayed in parallel
+  (`replayGroupsInParallel`), accepted modules join one shared environment,
+  from which later modules start. Verify that:
+  - the replay leaves out only `partial` and `unsafe` constants, to which no
+    replayed declaration may refer, and alternate theorem proofs, which
+    `checkAlternateProofs` must check;
+  - `addDeclWithoutChecking` adds a declaration to the shared environment only
+    after its module is accepted, and only if its name is free there; and
+  - the audit fails unless every declaration to be replayed ends up unchanged
+    in the shared environment (`sameConstantShape`).
 - **File-local import-closure resolution:** Require any syntactic or preflight
   analyzer to resolve namespaces and imports strictly within the checked file's
   own import closure, never a repo-wide union susceptible to decoy shadowing.

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import stat
 import subprocess
 import sys
@@ -400,6 +401,19 @@ class TestDriverWiring(unittest.TestCase):
             self.assertEqual(ws_test.main(["--scratch-dir", scratch, "--target-dir", f"{scratch}/extracted/target"]), 7)
         ((_label, cmd, _cwd, _env),) = run_steps.call_args.args[1]
         self.assertEqual([b for a, b in zip(cmd, cmd[1:]) if a == "-E"], ws_test.anneal_ci_lib.format_nextest_filter_chunks(shard))
+
+    def test_ws_test_matrices_name_every_shard(self) -> None:
+        """If a matrix left out a shard, its tests would not run, and nothing would fail."""
+        checks = tomllib.loads((REPO_ROOT / "ci/checks.toml").read_text(encoding="utf-8"))["checks"]
+        matrices = [checks["ws-test"]["matrix"]]
+        for path in sorted((REPO_ROOT / ".github/workflows").glob("*.yml")):
+            workflow = path.read_text(encoding="utf-8")
+            if "ci/checks/ws_test.py" in workflow:
+                (job,) = re.findall(r"(?ms)^  ws-test:\n(.*?)^    steps:", workflow)
+                matrices.append(re.findall(r"\d+/\d+", job))
+        for matrix in matrices:
+            self.assertTrue(matrix)
+            self.assertEqual(matrix, [f"{i}/{len(matrix)}" for i in range(1, len(matrix) + 1)])
 
     def test_ws_test_starts_the_longest_tests_first(self) -> None:
         """The priorities follow the durations and stay in the range that nextest accepts."""

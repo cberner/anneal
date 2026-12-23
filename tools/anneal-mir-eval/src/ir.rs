@@ -28,11 +28,13 @@ use crate::{memory::TargetEndian, target::TargetLayout, value::is_slice_iterator
 
 mod adt;
 mod call_via;
+mod library_ops;
 mod vtable;
 
 pub use self::{
     adt::{AdtEnumLayout, AdtEnumTy, AdtTagEncoding, StructLayout, StructTy, UnionTy},
     call_via::CallVia,
+    library_ops::{StructuralOp, VecOp},
     vtable::{VtableDesc, VtableMethod},
 };
 
@@ -1621,6 +1623,9 @@ pub enum CoreCallOp {
     RefIntOrdCmp {
         int_ty: IntTy,
     },
+    Structural {
+        op: StructuralOp,
+    },
     UnitPartialEq {
         is_ne: bool,
     },
@@ -1843,6 +1848,9 @@ pub enum CoreCallOp {
     VecDeref,
     VecDerefMut,
     VecReserve,
+    Vec {
+        op: VecOp,
+    },
     BoxFromVec,
     BoxDeref,
     BoxDerefMut,

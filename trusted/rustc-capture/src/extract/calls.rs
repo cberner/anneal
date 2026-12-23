@@ -21,8 +21,10 @@ mod panic_format;
 mod partial_eq_ord;
 mod slice_sort;
 mod slice_to_array;
+mod structural;
 mod sysroot_num;
 mod sysroot_traits;
+mod vec_ops;
 
 use rustc_abi::ExternAbi;
 use rustc_hir::def::DefKind;
@@ -67,8 +69,10 @@ pub(crate) use self::panic_format::{PanicFormatErasure, compute_panic_format_era
 pub(super) use self::partial_eq_ord::*;
 pub(super) use self::slice_sort::*;
 pub(super) use self::slice_to_array::*;
+pub(super) use self::structural::*;
 pub(super) use self::sysroot_num::*;
 pub(super) use self::sysroot_traits::*;
+pub(super) use self::vec_ops::*;
 
 // RUSTC-WORKAROUND(#4364): codegen rewrites `Use` calls after capture.
 /// Fail closed on `TerminatorKind::Call` with `CallSource::Use` before any

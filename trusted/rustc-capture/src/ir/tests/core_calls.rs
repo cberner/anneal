@@ -3998,3 +3998,63 @@ fn slice_to_array_core_calls_validate() {
         assert!(mk(dst, args, op).is_err(), "ResultUnwrap must reject {label}");
     }
 }
+
+#[test]
+fn enumerated_chunks_exact_core_calls_validate() {
+    let mk = |dst: Ty, arg: Ty, op: CoreCallOp| {
+        Body::try_new(
+            1,
+            false,
+            vec![dst, arg],
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args: vec![Operand::Move { local: 1 }],
+                        dst: Place { local: 0, projection: vec![] },
+                        target: Some(1),
+                        unwind: UnwindAction::Unreachable,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            "test::enumerated_chunks_exact_core_call".into(),
+        )
+        .is_ok()
+    };
+    let u = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let reference = |mutability, pointee| Ty::Ref { mutability, pointee: Box::new(pointee) };
+    let slice = |mutability, elem| reference(mutability, Ty::Slice { elem: Box::new(elem) });
+    let bytes = slice(Mutability::Shared, u8_ty.clone());
+    let state = |name: &str, size, fields: Vec<Ty>| {
+        let offsets = [0, 16, 24][..fields.len()].to_vec();
+        let key = format!("anneal:iterator:{name}");
+        Ty::Struct(StructTy::try_new_synthetic_ptr_or_ref(key, size, 3, offsets, fields).unwrap())
+    };
+    let chunks = state("chunks", 40, vec![bytes.clone(), u.clone(), Ty::Unit]);
+    let counted = state("counted", 48, vec![bytes.clone(), u.clone(), u.clone()]);
+    let item = |a: Ty, b: Ty| Ty::Option { elem: Box::new(Ty::Tuple { fields: vec![a, b] }) };
+
+    let enumerate = |dst: &Ty, arg: &Ty| mk(dst.clone(), arg.clone(), CoreCallOp::SliceEnumerate);
+    assert!(enumerate(&counted, &chunks));
+    // The count needs a local of its own, and the slice must stay the same.
+    assert!(!enumerate(&chunks, &chunks));
+    assert!(!enumerate(&counted, &counted));
+    assert!(!enumerate(&state("short", 24, vec![bytes.clone(), u.clone()]), &chunks));
+    let words = slice(Mutability::Shared, Ty::Int(IntTy { width: IntWidth::I16, signed: false }));
+    let other = state("words", 48, vec![words.clone(), u.clone(), u.clone()]);
+    assert!(!enumerate(&other, &chunks));
+
+    let next = |dst: Ty| {
+        mk(dst, reference(Mutability::Mut, counted.clone()), CoreCallOp::SliceNext)
+    };
+    assert!(next(item(u.clone(), bytes.clone())));
+    // `next` yields the count with a whole chunk of the same slice type.
+    assert!(!next(Ty::Option { elem: Box::new(bytes.clone()) }));
+    assert!(!next(item(u.clone(), words)));
+    assert!(!next(item(u.clone(), reference(Mutability::Shared, u8_ty.clone()))));
+    assert!(!next(item(reference(Mutability::Shared, u8_ty.clone()), reference(Mutability::Shared, u8_ty))));
+}

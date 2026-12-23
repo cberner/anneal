@@ -309,7 +309,7 @@ fn slice_ref_elem(ty: &Ty) -> Option<(Mutability, &Ty)> {
 /// Whether `ty` has the fields of a `core::slice` iterator state
 /// (`Trusted.MirSemantics.isSliceIteratorState`): one to three slice cursors,
 /// one cursor with an `enumerate` count, or a `chunks_exact` cursor with its
-/// width and `()`.
+/// width and either `()` or an `enumerate` count.
 ///
 /// Lean tells an iterator from a crate's own struct with the same fields by a
 /// layout id above `u32::MAX`, which the capture JSON does not carry. This
@@ -321,7 +321,7 @@ pub fn is_slice_iterator_state(ty: &Ty) -> bool {
     match sty.fields.as_slice() {
         [s] => cursor(s),
         [s, second] => cursor(s) && (second.is_usize() || cursor(second)),
-        [s, width, Ty::Unit] if width.is_usize() => {
+        [s, width, last] if width.is_usize() && (*last == Ty::Unit || last.is_usize()) => {
             cursor(s) && slice_ref_elem(s).is_some_and(|(m, _)| m == Mutability::Shared)
         }
         [a, b, c] => cursor(a) && cursor(b) && cursor(c),
@@ -442,6 +442,11 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
 /// options and nested references fail closed.
 pub fn is_option_payload_supported_v2(inner: &Ty) -> bool {
     let elem_ref = |t: &Ty| matches!(t, Ty::Ref { pointee, .. } if is_array_eq_elem_v2(pointee));
+    // An enumerated `chunks_exact` yields `(usize, &[T])`.
+    let chunk = |t: &Ty| {
+        slice_ref_elem(t)
+            .is_some_and(|(m, elem)| m == Mutability::Shared && is_array_eq_elem_v2(elem))
+    };
     match inner {
         Ty::Unit | Ty::Bool | Ty::Int(_) | Ty::RawPtr { .. } => true,
         Ty::Ref { pointee, .. } => !matches!(pointee.as_ref(), Ty::Ref { .. } | Ty::FmtFormatter),
@@ -449,7 +454,7 @@ pub fn is_option_payload_supported_v2(inner: &Ty) -> bool {
             [Ty::Tuple { fields: pair }, z] => {
                 matches!(pair.as_slice(), [x, y] if elem_ref(x) && elem_ref(y)) && elem_ref(z)
             }
-            [x, y] => (x.is_usize() || elem_ref(x)) && elem_ref(y),
+            [x, y] => (x.is_usize() || elem_ref(x)) && elem_ref(y) || x.is_usize() && chunk(y),
             _ => false,
         },
         _ => false,

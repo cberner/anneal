@@ -125,3 +125,75 @@ fixture_module = "IteratorRefutations"
 theorem_name = "refute_slice_iterator_guards"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_iterator_enumerate_chunks_state"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Enumerate of ChunksExact starts from an authenticated ChunksExact cursor"
+anchor = """
+    if !isSliceIteratorState (.struct_ l [t, .int .isize false, .unit]) then
+      .fault .unsupported"""
+replacement = """
+    if false then
+      .fault .unsupported"""
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_enumerate_chunks_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_iterator_enumerate_chunks_zero"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Enumerate of ChunksExact starts counting at zero"
+anchor = "        [s, .scalar w, iteratorUsize 0]"
+replacement = "        [s, .scalar w, iteratorUsize 1]"
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_enumerate_chunks_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_iterator_enumerate_chunks_width"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Enumerate of ChunksExact yields whole chunks"
+anchor = """
+        .tuple [s, .scalar w, .scalar n] =>
+      match sliceIteratorTake m e s w.bits.toNat true with"""
+replacement = """
+        .tuple [s, .scalar w, .scalar n] =>
+      match sliceIteratorTake m e s 1 true with"""
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_enumerate_chunks_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_iterator_enumerate_chunks_item"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Enumerate of ChunksExact yields the count from before the step"
+anchor = """
+        .ok (.optionVal (some (.tuple [.scalar n, x])),
+          .tuple [tail, .scalar w, iteratorUsize (n.bits.toNat + 1)])"""
+replacement = """
+        .ok (.optionVal (some (.tuple [iteratorUsize (n.bits.toNat + 1), x])),
+          .tuple [tail, .scalar w, iteratorUsize (n.bits.toNat + 1)])"""
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_enumerate_chunks_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_iterator_enumerate_chunks_count"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Enumerate of ChunksExact counts one per chunk"
+anchor = "          .tuple [tail, .scalar w, iteratorUsize (n.bits.toNat + 1)])"
+replacement = "          .tuple [tail, .scalar w, .scalar n])"
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_enumerate_chunks_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false

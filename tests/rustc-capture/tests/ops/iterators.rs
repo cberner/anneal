@@ -83,18 +83,30 @@ fn captures_slice_iterators() {
             for c in d.chunks_exact(8) { n ^= c.len(); }
             n
         }
+        pub fn h(d: &[u8]) -> usize {
+            let mut n = 0usize;
+            for (i, c) in d.chunks_exact(4).enumerate() { n = n.wrapping_add(i ^ c[0] as usize); }
+            n
+        }
+        pub fn j(d: &[[u8; 64]]) -> usize {
+            let mut n = 0;
+            for (g, group) in d.chunks_exact(4).enumerate() {
+                for (j, stripe) in group.iter().enumerate() { n ^= (g * 4 + j) ^ stripe.len(); }
+            }
+            n
+        }
     "#,
     );
     let out = fixture.command().arg("--scope=crate").output().unwrap();
     assert!(out.status.success(), "{out:?}");
     let lean = fixture.lean_source();
     for (op, count) in [
-        ("sliceNext", 6),
-        ("sliceIter", 5),
-        ("sliceIntoIter", 5),
-        ("sliceEnumerate", 2),
+        ("sliceNext", 9),
+        ("sliceIter", 6),
+        ("sliceIntoIter", 8),
+        ("sliceEnumerate", 5),
         ("sliceZip", 1),
-        ("sliceChunksExact", 1),
+        ("sliceChunksExact", 3),
     ] {
         assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), count, "{op}: {lean}");
     }
@@ -106,6 +118,16 @@ fn refuses_observable_slice_iterator_layout() {
         br#"
         pub fn escapes(s: &[u8]) -> std::slice::Iter<'_, u8> { s.iter() }
         pub fn transmute(s: &[u8]) -> [usize; 2] { unsafe { std::mem::transmute(s.iter()) } }
+        pub fn count(s: &[u8]) -> usize { s.chunks_exact(4).enumerate().count() }
+        pub fn bytes(s: &[u8]) -> [usize; 6] {
+            unsafe { std::mem::transmute(s.chunks_exact(4).enumerate()) }
+        }
+        pub fn twice(s: &[u8]) { for _ in s.chunks_exact(4).enumerate().enumerate() {} }
+        pub fn zipped(s: &[u8]) { for _ in s.chunks_exact(4).enumerate().zip(s) {} }
+        pub fn exclusive(s: &mut [u8]) {
+            for (i, c) in s.chunks_exact_mut(4).enumerate() { c[0] = i as u8; }
+        }
+        pub fn uneven(s: &[u8]) { for _ in s.chunks(4).enumerate() {} }
         "#,
     );
     let out = fixture.command().arg("--scope=crate").output().unwrap();
@@ -115,6 +137,14 @@ fn refuses_observable_slice_iterator_layout() {
     for (name, needle) in [
         ("escapes", "std::slice::Iter"),
         ("transmute", "unsupported slice iterator use"),
+        // Only `next` and `into_iter` consume an enumerated `ChunksExact`,
+        // and no other chunk iterator or adapter shares its state.
+        ("count", "unsupported slice iterator use"),
+        ("bytes", "unsupported slice iterator use"),
+        ("twice", "std::iter::Enumerate"),
+        ("zipped", "std::iter::Zip"),
+        ("exclusive", "ChunksExactMut"),
+        ("uneven", "std::slice::Chunks"),
     ] {
         assert!(errors.iter().any(|item| {
             item["path"] == name && item["reason"].as_str().unwrap().contains(needle)

@@ -63,4 +63,42 @@ theorem refute_slice_iterator_guards :
     execCoreContractOpOutcome m .sliceNext [(.ref .shared it, .ptr ⟨some 1, 0, .isize⟩)]
       (.option (.ref .shared e)) = .fault .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `core_iterator_enumerate_chunks_state`,
+`core_iterator_enumerate_chunks_zero`, `core_iterator_enumerate_chunks_width`,
+`core_iterator_enumerate_chunks_item`, and
+`core_iterator_enumerate_chunks_count`: over five bytes in chunks of two, an
+enumerated `ChunksExact` yields `(0, [0..2])` and `(1, [2..4])` and stops with
+one byte left. A struct that only looks like a `ChunksExact` has no
+`enumerate`. -/
+theorem refute_enumerate_chunks_guards :
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 1
+          alignLog2 := 0
+          mutability := .shared
+          bytes := [.init 1 none, .init 2 none, .init 3 none, .init 4 none,
+            .init 5 none]
+          live := true
+        }], nextAllocId := 2 }
+    let u : MirTy := .int .isize false
+    let t := MirTy.ref .shared (.slice (.int .i8 false))
+    let s (off len : UInt64) := Val.slicePtr ⟨some 1, off, .isize⟩ len
+    let w := iteratorUsize 2
+    let chunks (id : Nat) := MirTy.struct_ ⟨id, 40, 3, [0, 16, 24]⟩ [t, u, .unit]
+    let counted := MirTy.struct_ ⟨4294967304, 48, 3, [0, 16, 24]⟩ [t, u, u]
+    let next (off len : UInt64) (n : Nat) :=
+      sliceNextValue m counted ⟨some 9, 0, .isize⟩
+        (.tuple [s off len, w, iteratorUsize n])
+    let item (n : Nat) (off : UInt64) :=
+      Val.optionVal (some (.tuple [iteratorUsize n, s off 2]))
+    execCoreContractOpOutcome m .sliceEnumerate
+      [(chunks 4294967303, .tuple [s 0 5, w, .unit])] counted =
+      .ok (.tuple [s 0 5, w, iteratorUsize 0]) m ∧
+    execCoreContractOpOutcome m .sliceEnumerate
+      [(chunks 3, .tuple [s 0 5, w, .unit])] counted = .fault .unsupported ∧
+    next 0 5 0 = .ok (item 0 0, .tuple [s 2 3, w, iteratorUsize 1]) ∧
+    next 2 3 1 = .ok (item 1 2, .tuple [s 4 1, w, iteratorUsize 2]) ∧
+    next 4 1 2 = .ok (.optionVal none, .tuple [s 4 1, w, iteratorUsize 2]) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 end GuardMutation

@@ -615,7 +615,9 @@ noncomputable def isOptionPayloadSupportedV2 (inner : MirTy) : Bool :=
   | .ref _ .fmtFormatter => false
   | .ref _ _ => true
   -- Enumerate and Zip payloads are immediate-only. isSizedNoRefV2Ty
-  -- excludes them from the addressable Option layout.
+  -- excludes them from the addressable Option layout. An enumerated
+  -- ChunksExact yields whole chunks, (usize, &[T]).
+  | .tuple [.int .isize false, .ref .shared (.slice e)]
   | .tuple [.int .isize false, .ref _ e] => isArrayEqElemSupported e
   | .tuple [.ref _ e, .ref _ f] => isArrayEqElemSupported e && isArrayEqElemSupported f
   | .tuple [.tuple [.ref _ e, .ref _ f], .ref _ g] =>
@@ -624,11 +626,15 @@ noncomputable def isOptionPayloadSupportedV2 (inner : MirTy) : Bool :=
 
 /-- Capture uses the next namespace above 32-bit nominal ids for private
 slice iterator cursors. Ordinary structs with identical fields must never
-acquire iterator operations or be subject to cursor restrictions. -/
+acquire iterator operations or be subject to cursor restrictions. The states
+with a usize are, in order, Enumerate of Iter or IterMut (slice, count),
+ChunksExact (slice, width, marker), and Enumerate of ChunksExact (slice,
+width, count). -/
 noncomputable def isSliceIteratorState : MirTy → Bool
   | .struct_ l [.ref _ (.slice e)]
   | .struct_ l [.ref _ (.slice e), .int .isize false]
-  | .struct_ l [.ref .shared (.slice e), .int .isize false, .unit] =>
+  | .struct_ l [.ref .shared (.slice e), .int .isize false, .unit]
+  | .struct_ l [.ref .shared (.slice e), .int .isize false, .int .isize false] =>
     Nat.blt 4294967295 l.id && isArrayEqElemSupported e
   | .struct_ l [.ref _ (.slice e), .ref _ (.slice f)] =>
     Nat.blt 4294967295 l.id && isArrayEqElemSupported e && isArrayEqElemSupported f

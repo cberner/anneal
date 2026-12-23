@@ -291,6 +291,11 @@ fn verifies_neon_array_accesses_for_android() {
 }
 
 #[test]
+fn verifies_neon_array_accesses_for_apple() {
+    neon_targets::verifies_neon_array_accesses_for_apple();
+}
+
+#[test]
 fn verifies_bundled_profile_v2_example() {
     raw_ptr::verifies_bundled_profile_v2_example();
 }

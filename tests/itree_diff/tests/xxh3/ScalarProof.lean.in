@@ -103,7 +103,7 @@ open Scalar
 allocations of query, the captured scalar entry terminates without faults
 and returns exactly output. The two CPU feature flags are arbitrary. -/
 theorem scalar_exact (avx2 avx512f : Bool) (a x k : Stripe) :
-    ReturnsExactlyV2 (prog 29 avx2 avx512f) (query a x k) (output a x k) := by
+    ReturnsExactlyV2 (prog 31 avx2 avx512f) (query a x k) (output a x k) := by
   let done := finish avx2 avx512f a x k (accumulateStripe a x k)
   let ran := runsToV2_runsV2 (allLanes avx2 avx512f a x k (mem a x k)) done
   let total := runsToV2_runsV2 (reach a x k avx2 avx512f (mem a x k)) ran

@@ -358,13 +358,27 @@ def replace (e : Expr) (C : Expr → Expr) (t : Expr) (r : Res) : MetaM Res := d
   for j in [start:args.size] do
     if ← isProof args[j]! then js := js.push j
   if js.isEmpty then
-    -- a default branch mentions the scrutinee in its binder type
-    let at_ (x : Expr) : Expr := Id.run do
+    -- A default branch mentions the scrutinee in its binder type, as the
+    -- argument of `ctorIdx`. Reduction can have changed the scrutinee since,
+    -- so that copy is replaced in the form it has there.
+    let isCtorIdx (s : Expr) : Bool := s.isApp && !s.appArg!.hasLooseBVars &&
+      match s.getAppFn with
+      | .const (.str _ "ctorIdx") _ => true
+      | _ => false
+    let α ← inferType t
+    let lam ← withLocalDeclD `x α fun x => do
       let mut as := args.set! i x
       for j in [start:args.size] do
-        as := as.set! j (args[j]!.replace fun s => if s == t then some x else none)
-      return mkAppN f as
-    return ← Res.congr at_ t r
+        let a := args[j]!
+        let t' := match a.find? isCtorIdx with
+          | some s => s.appArg!
+          | none => t
+        as := as.set! j (a.replace fun s => if s == t || s == t' then some x else none)
+      mkLambdaFVars #[x] (mkAppN f as)
+    let β ← inferType e
+    let u ← getLevel α; let v ← getLevel β
+    return { expr := lam.beta #[r.expr],
+             proof? := some (mkApp6 (mkConst ``congrArg [u, v]) α β t r.expr lam h) }
   unless js.size == 1 do throwError "several dependent arguments"
   let j := js[0]!
   let α ← inferType t

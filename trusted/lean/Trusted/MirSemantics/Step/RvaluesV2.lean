@@ -31,6 +31,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [ByteOrder]
+
 /-!
 # Small-Step Execution Cluster: `RvaluesV2` (`Trusted.MirSemantics.Step.RvaluesV2`)
 

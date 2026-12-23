@@ -109,6 +109,14 @@ impl TargetEndian {
             _ => None,
         }
     }
+
+    /// The name that [`Self::from_manifest_str`] parses.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Little => "little",
+            Self::Big => "big",
+        }
+    }
 }
 
 /// Size (bytes) and log2 ABI alignment of a sized type (`LayoutData`).

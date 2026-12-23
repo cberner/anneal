@@ -388,15 +388,13 @@ fn crt_static_cfg_must_be_the_linking_mode_of_the_session() {
 }
 
 #[test]
-fn target_profile_gate_requires_64_bit_little_endian() {
+fn target_profile_gate_requires_64_bit_pointers() {
     assert_eq!(checked_target_profile(64, Endian::Little).unwrap(), (64, "little"));
-    for (bits, endian) in [(32, Endian::Little), (64, Endian::Big), (32, Endian::Big)] {
+    assert_eq!(checked_target_profile(64, Endian::Big).unwrap(), (64, "big"));
+    for (bits, endian) in [(32, Endian::Little), (32, Endian::Big)] {
         let err = checked_target_profile(bits, endian).unwrap_err();
         assert_eq!(err.status, "unsupported");
-        assert!(
-            err.diagnostics[0].contains("64-bit little-endian"),
-            "{bits}, {endian:?}: {err:?}"
-        );
+        assert!(err.diagnostics[0].contains("only 64-bit"), "{bits}, {endian:?}: {err:?}");
     }
 }
 
@@ -413,6 +411,7 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
         (Aarch64LinuxAndroid, X86_64UnknownLinuxGnu),
         (Aarch64AppleDarwin, X86_64UnknownLinuxGnu),
         (Aarch64PcWindowsMsvc, X86_64UnknownLinuxGnu),
+        (Aarch64BeUnknownLinuxGnu, X86_64UnknownLinuxGnu),
     ] {
         let good = [target.arch(), target.os(), target.env(), target.data_layout()];
         checked_target_spec(target, good[0], good[1], good[2], good[3]).unwrap();
@@ -431,6 +430,39 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
             assert_eq!(err.status, "unsupported");
             assert!(err.diagnostics[0].contains(field), "{field}: {err:?}");
         }
+    }
+}
+
+/// The Lean name of the byte order that begins the data layout of `target`.
+fn lean_byte_order(target: ir::CaptureTarget) -> &'static str {
+    match target.data_layout().split_once('-').unwrap().0 {
+        "e" => "littleEndian",
+        "E" => "bigEndian",
+        other => panic!("{target:?}: {other}"),
+    }
+}
+
+/// A captured module declares the byte order of its target exactly where it is
+/// not the default one.
+#[test]
+fn captured_module_declares_a_big_endian_target() {
+    for target in ir::CaptureTarget::ALL {
+        let declares = target.lean_instances().contains(&"Trusted.MirSemantics.bigEndian");
+        assert_eq!(declares, lean_byte_order(target) == "bigEndian", "{target:?}");
+    }
+}
+
+/// `Trusted.MirSemantics.targetByteOrder` agrees with the data layout that
+/// capture requires of each target. Cargo names the directory at run time. The
+/// mutation checks build these tests without the Lean sources.
+#[test]
+fn lean_gives_each_target_the_byte_order_of_its_data_layout() {
+    let dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let layout = dir.join("../lean/Trusted/MirSemantics/Layout.lean");
+    let layout = std::fs::read_to_string(layout).unwrap();
+    for target in ir::CaptureTarget::ALL {
+        let arm = format!("  | .{} => {}\n", target.lean_ctor(), lean_byte_order(target));
+        assert!(layout.contains(&arm), "{arm}");
     }
 }
 

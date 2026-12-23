@@ -1,0 +1,205 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.Slice
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! References into vectors and byte ranges. -/
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+theorem flat_bytes (n : Nat) : Flat (.array B8 n) n 0 := by
+  have := flat_arr .i8 (.inl rfl) n;
+      rwa [show n * IntWidth.i8.byteSize = n from Nat.mul_one n] at this
+
+theorem flat_words (n : Nat) : Flat (.array U64 n) (n * 8) 3 := flat_arr .i64 (.inr rfl) n
+theorem Buf.chunks {m p off n D} (h : Buf m p off n D) (o c sz : Nat) (h1 : off ≤ o)
+    (h2 : o + c * sz ≤ off + n)
+    (h3 : 0 < sz) :
+    refValidInMem m .shared (.slice (.array B8 sz))
+        (.slicePtr ⟨some p, .ofNat o, .isize⟩ (.ofNat c)) = .ok () := by
+  have hb := h.sub (o - off) (c * sz) (by omega)
+  rw [show off + (o - off) = o by omega] at hb
+  obtain ⟨a, e, hl, hn, hi⟩ := hb.alloc
+  have : c * 1 ≤ c * sz := Nat.mul_le_mul_left c h3
+  have h4 := h.fits; have h5 := h.len
+  exact seg_valid (flat_bytes sz) e hl hn (all_init hi) (isAligned_zero a o) (fun e => by cases e)
+      (by omega) (by omega) (by omega)
+
+theorem ptrAdd_size (m sz p c) : ptrAddInMem m sz p c = ptrAddInMem m 1 p (c * sz) := by
+  unfold ptrAddInMem; rw [Nat.mul_one]
+
+theorem Slc.addPtrs {m p off n} (h : Slc m p off n) (o c sz : Nat) (h1 : off ≤ o)
+    (h2 : o + c * sz ≤ off + n) :
+    ptrAddInMem m sz ⟨p, .ofNat o, .isize⟩ c = .ok ⟨p, .ofNat (o + c * sz), .isize⟩ := by
+  rw [ptrAdd_size]; exact h.addPtr o (c * sz) h1 h2
+
+theorem wv_init (n A) : ∃ r, initBytes? (wv n A) = some r := by
+  obtain ⟨l, h⟩ := wv_raw n A; exact ⟨l, by rw [h]; exact init_raw _⟩
+section
+variable {m : MemoryState} {c al n : Nat} {mu mu' : Mutability} {A : Nat → BitVec 64}
+theorem mut_of (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true) : mu' = .mut →
+    mu = .mut := by
+  intro h; subst h; cases mu with
+  | shared => cases hm
+  | «mut» => rfl
+
+theorem wv_aligned {b lv} (j) (hal : 3 ≤ al) : isAligned ⟨c, al, mu, b, lv⟩ (8 * j) 3 = true := by
+  unfold isAligned; rw [show Nat.ble 3 al = true from Nat.ble_eq_true_of_le hal, mul8]; rfl
+
+theorem wv_all (j k) : isSliceAllInit (((wv n A).drop (8 * j)).take k) = true := by
+  obtain ⟨_, h⟩ := wv_init n A
+  exact all_init (initBytes?_take k _ _ (initBytes?_drop (8 * j) _ _ h))
+
+theorem wv_chunks (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n A, true⟩)
+    (o k w : Nat) (hal : 3 ≤ al)
+    (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true)
+    (h1 : o % 8 = 0) (h2 : o + k * (w * 8) ≤ 8 * n) (h3 : 0 < w) (h4 : n < 1152921504606846976) :
+    refValidInMem m mu' (.slice (.array U64 w)) (.slicePtr ⟨some c, .ofNat o, .isize⟩ (.ofNat k)) =
+        .ok () := by
+  obtain ⟨j, rfl⟩ : ∃ j, o = 8 * j := ⟨o / 8, by omega⟩
+  have : k * 1 ≤ k * (w * 8) := Nat.mul_le_mul_left k (by omega)
+  exact seg_valid (flat_words w) e rfl (by dsimp only; rw [wv_len]; exact h2) (wv_all j _)
+      (wv_aligned j hal) (mut_of hm) (by omega) (by omega) (by omega)
+
+theorem wv_slice (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n A, true⟩) (o k : Nat)
+    (hal : 3 ≤ al) (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true)
+    (h1 : o % 8 = 0) (h2 : o + k * 8 ≤ 8 * n) (h4 : n < 1152921504606846976) :
+    refValidInMem m mu' (.slice U64) (.slicePtr ⟨some c, .ofNat o, .isize⟩ (.ofNat k)) = .ok
+        () := by
+  obtain ⟨j, rfl⟩ : ∃ j, o = 8 * j := ⟨o / 8, by omega⟩
+  rw [V2Memory.Internal.refValidInMem_slice_int_eq, show layoutOfTyV2 (.int .i64 false) = some ⟨8,
+      3⟩ from rfl]
+  dsimp only
+  unfold sliceFromRawPartsCheck
+  rw [seg_raw e rfl (by dsimp only; rw [wv_len]; exact h2) (wv_aligned j hal) (mut_of hm) (by omega)
+      (by omega) (by omega)]
+  dsimp only
+  rw [un (n := 8 * j) (by omega), wv_all]; rfl
+
+theorem wv_addPtr (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n A, true⟩)
+    (o k sz : Nat)
+    (h2 : o + k * sz ≤ 8 * n) (h4 : n < 1152921504606846976) :
+    ptrAddInMem m sz ⟨some c, .ofNat o, .isize⟩ k = .ok ⟨some c, .ofNat (o + k * sz), .isize⟩ := by
+  unfold ptrAddInMem
+  dsimp only
+  rw [e, un (n := o) (by omega),
+      show Nat.blt (k * sz) isizeMaxBytes = true from Nat.ble_eq_true_of_le
+      (by change k * sz < 9223372036854775808; omega)]
+  dsimp only
+  rw [wv_len, show Nat.ble (o + k * sz) (8 * n) = true from Nat.ble_eq_true_of_le h2]; rfl
+
+/-- The words from index j. -/
+def from' (A : Nat → BitVec 64) (j : Nat) : Nat → BitVec 64 := fun i => A (j + i)
+theorem wv_mid (j k) (h : j + k ≤ n) : wv n A = wv j A ++ wv k (from' A j) ++ wv (n - (j + k))
+    (from' A (j + k)) := by
+  rw [show wv j A ++ wv k (from' A j) = wv (j + k) A from (wv_add j A k).symm,
+    show wv (j + k) A ++ wv (n - (j + k)) (from' A (j + k)) = _ from (wv_add (j + k) A _).symm,
+        show j + k + (n - (j + k)) = n by omega]
+
+theorem wv_loadArr (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n A, true⟩) (j w : Nat)
+    (hal : 3 ≤ al)
+    (h2 : j + w ≤ n) (h3 : 0 < w) :
+    loadIndirectV2 m (.array U64 w) ⟨c, 8 * j⟩ = .ok (some (arr w (from' A j))) := by
+  rw [wv_mid j w h2] at e
+  have C := arr_codec (A := from' A j) h3
+  exact load_at hal C.dec (by rw [wv_len]; exact lay_arr w) C.pos (wv_len _ _) (mul8 j) e
+
+theorem vals_ownedAt (m mu vis) : ∀ w A,
+    recAllValsV2 (fun vis' v => recOwnedWalkV2 m mu (recOwnedValidAtV2 m mu
+        (m.allocations.length + 1)) none vis' U64 v) vis (vals w A) = .ok vis
+  | 0, _ => rfl
+  | w + 1, A => by rw [vals_succ, recAllValsV2, u64_def]; exact vals_ownedAt m mu vis w _
+
+theorem arr_owned (m mu vis w A) : recOwnedValidFromV2 m mu vis (.array U64 w) (arr w A) = .ok
+    () := by
+  change (match (if !Nat.beq (vals w A).length w then _ else recAllValsV2 _ _ _) with
+    | .ok _ => Except.ok () | .error k => .error k) = _
+  rw [vals_len, Nat.beq_refl]
+  exact congrArg (fun r : Except FaultKind (List AllocId) => match r with
+    | .ok _ => Except.ok () | .error k => .error k) (vals_ownedAt m mu vis w A)
+
+theorem ref_at {ty v} {pre b post : List AllocByte} {o k : Nat} (hk : k ≤ 3) (hal : 3 ≤ al)
+    (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true)
+    (hd : decodeValV2 profileV2TargetEndian ty b = .ok (some v))
+        (hl : layoutOfTyV2 ty = some ⟨b.length, k⟩) (ho : pre.length = o)
+    (hb : pre.length + b.length < 9223372036854775808) (ha : Nat.mod o (Nat.pow 2 k) = 0)
+    (e : findAllocation c m.allocations = some ⟨c, al, mu, pre ++ b ++ post, true⟩)
+    (h1 : ∀ p, refValidInMem m mu' ty (.ptr p) = V2Memory.Internal.refPtrBody m mu' ty p)
+    (h2 : (!isSupportedV2PointeeTy ty && !(isIteratorReceiverV2 ty || isOwnedDataTyV2 ty)) = false)
+    (h3 : tyContainsUnsafeCellOrAtomic ty = false)
+        (hr : recOwnedValidFromV2 m (Mutability.beq mu' .mut) [c] ty v = .ok ()) :
+    refValidInMem m mu' ty (.ptr ⟨some c, .ofNat o, .isize⟩) = .ok () := by
+  rw [h1]
+  unfold V2Memory.Internal.refPtrBody
+  dsimp only
+  rw [h2, hl]
+  dsimp only
+  rw [e, un (n := o) (by omega)]
+  dsimp only
+  rw [show isInBounds ⟨c, al, mu, pre ++ b ++ post, true⟩ o b.length = true from
+      Nat.ble_eq_true_of_le (by simp only [List.length_append]; omega),
+    show isAligned ⟨c, al, mu, pre ++ b ++ post, true⟩ o k = true from by
+      unfold isAligned; rw [show Nat.ble k al = true from Nat.ble_eq_true_of_le (by omega), ha];
+          rfl,
+    h3, show (Mutability.beq mu' .mut && Nat.blt 0 b.length && !Mutability.beq mu .mut) =
+        false from by
+      cases mu' with
+      | shared => rfl
+      | «mut» => rw [mut_of hm rfl]; cases Nat.blt 0 b.length <;> rfl]
+  change (match decodeValV2 profileV2TargetEndian ty (((pre ++ b ++ post).drop o).take b.length)
+      with
+    | .ok (some v) => recOwnedValidFromV2 m (Mutability.beq mu' .mut) [c] ty v
+    | .ok none => .error .undefined
+    | .error k => .error k) = _
+  rw [List.append_assoc, ← ho, List.drop_left, List.take_left, hd]
+  exact hr
+
+theorem wv_refArr (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n A, true⟩) (o w : Nat)
+    (hal : 3 ≤ al) (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true)
+    (h1 : o % 8 = 0) (h2 : o + 8 * w ≤ 8 * n) (h3 : 0 < w) (h4 : n < 1152921504606846976) :
+    refValidInMem m mu' (.array U64 w) (.ptr ⟨some c, .ofNat o, .isize⟩) = .ok () := by
+  obtain ⟨j, rfl⟩ : ∃ j, o = 8 * j := ⟨o / 8, by omega⟩
+  rw [wv_mid j w (by omega)] at e
+  exact ref_at (Nat.le_refl 3) hal hm (arr_codec (A := from' A j) h3).dec
+      (by rw [wv_len]; exact lay_arr w) (wv_len _ _)
+    (by rw [wv_len, wv_len]; omega) (mul8 j) e
+        (fun _ => V2Memory.Internal.refValidInMem_ptr_eq _ _ _ _ rfl rfl) rfl rfl (arr_owned ..)
+
+theorem wv_ref (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n A, true⟩) (o : Nat)
+    (hal : 3 ≤ al) (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true)
+    (h1 : o % 8 = 0) (h2 : o < 8 * n) (h4 : n < 1152921504606846976) :
+    refValidInMem m mu' U64 (.ptr ⟨some c, .ofNat o, .isize⟩) = .ok () := by
+  obtain ⟨j, rfl⟩ : ∃ j, o = 8 * j := ⟨o / 8, by omega⟩
+  rw [wv_split A (j := j) (by omega)] at e
+  exact ref_at (Nat.le_refl 3) hal hm (dec_u64 _) (by rw [word_len]; rfl) (wv_len _ _)
+    (by rw [wv_len, word_len]; omega) (mul8 j) e
+        (fun _ => V2Memory.Internal.refValidInMem_ptr_eq _ _ _ _ rfl rfl) rfl rfl
+        (by rw [u64_def]; rfl)
+
+theorem wv_loadAt (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n A, true⟩) (o j : Nat)
+    (hal : 3 ≤ al) (h : o = 8 * j) (hj : j < n) :
+    loadIndirectV2 m U64 ⟨c, o⟩ = .ok (some (u64 (A j))) := by subst h; exact wv_load j hj hal e
+
+theorem wv_loadArrAt (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n A, true⟩)
+    (o j w : Nat) (hal : 3 ≤ al) (h : o = 8 * j)
+    (h2 : j + w ≤ n) (h3 : 0 < w) : loadIndirectV2 m (.array U64 w) ⟨c, o⟩ = .ok
+        (some (arr w (from' A j))) := by
+  subst h; exact wv_loadArr e j w hal h2 h3
+
+theorem wv_storeAt (e : findAllocation c m.allocations = some ⟨c, al, .mut, wv n A, true⟩)
+    (o j : Nat) (x) (hal : 3 ≤ al) (h : o = 8 * j) (hj : j < n) :
+    storeIndirectV2 m U64 ⟨c, o⟩ (u64 x) =
+      .ok { m with allocations := replaceAllocation ⟨c, al, .mut, wv n (upd A j x),
+                       true⟩ m.allocations } := by
+  subst h; exact wv_store j x hj hal e
+end
+end
+
+end Xxh

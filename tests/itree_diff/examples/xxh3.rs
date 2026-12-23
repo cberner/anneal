@@ -18,11 +18,11 @@
 //! - `--word` selects only `xxh3::mul128_and_xor` and proves the result
 //!   against its emitted program with WordProof.
 //! - `--hash` checks the modules under `tests/xxh3/hash` that run the hash
-//!   functions of the whole crate on every valid query. `HASH_PROOFS`,
-//!   `NEON_PROOFS` and `GENERIC_PROOFS` list the ones that state results for
-//!   each target. For x86_64 it also captures the three builds of `--no-std`
-//!   and proves their results. For aarch64 it does the same for the build
-//!   without the std feature.
+//!   functions of the whole crate on every valid query. Constants such as
+//!   `HASH_PROOFS` and `NEON_PROOFS` list the ones that state results for each
+//!   target. For x86_64 it also captures the three builds of `--no-std` and
+//!   proves their results. For aarch64 it does the same for the build without
+//!   the std feature.
 //! - `--scalar` selects the 32 functions that use no vector registers and
 //!   checks the modules of `SCALAR_PROOFS`, from the same directory.
 //! - `--no-std` and one of `baseline`, `avx2` and `avx512f` captures the crate
@@ -64,16 +64,34 @@
 //! It also holds for `--target=aarch64-pc-windows-msvc` and
 //! `WINDOWS_ARM64_PROOFS`.
 //!
+//! `--target=aarch64_be-unknown-linux-gnu` captures `--hash` for that
+//! big-endian target, for which the crate compiles only its generic functions.
+//! The trusted Lean files are the same as for every other target. The theory
+//! and the proofs are compiled again with the byte order of the target. The
+//! build without the std feature is the same program, which `--hash` captures
+//! too and compares.
+//!
+//! Rust ships no standard library for `aarch64_be-unknown-linux-gnu`. To build
+//! one, copy the sysroot of the pinned nightly toolchain with its `rust-src`
+//! component. For an empty `no_std` library with `panic = "abort"`, run `cargo
+//! build --release -Zbuild-std=std,panic_abort --target
+//! aarch64_be-unknown-linux-gnu`. Copy the `.rlib` and `.rmeta` files of the
+//! standard library from its `deps` directory to
+//! `lib/rustlib/aarch64_be-unknown-linux-gnu/lib` of the sysroot, and set
+//! `ANNEAL_SYSROOT` to that sysroot. For `aarch64-unknown-linux-gnu`, a library
+//! built like this gives the same three captures as the one that Rust ships.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
 //! others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
-//! `--no-std` and the second one of `--hash` for riscv64 or an aarch64 target
-//! lack the std feature. Every capture has one module so body indices remain
-//! stable. Check the entire generated Lean file before running any proofs. No
-//! external build scripts, prebuilt proofs or object files from xxh3 are used.
+//! `--no-std` and the second one of `--hash` for riscv64 or an aarch64 target,
+//! big-endian or not, lack the std feature. Every capture has one module so
+//! body indices remain stable. Check the entire generated Lean file before
+//! running any proofs. No external build scripts, prebuilt proofs or object
+//! files from xxh3 are used.
 
 use std::{
     collections::HashSet,
@@ -105,6 +123,7 @@ const X86_64_DARWIN: &str = "x86_64-apple-darwin";
 const ANDROID: &str = "aarch64-linux-android";
 const APPLE_ARM64: &str = "aarch64-apple-darwin";
 const WINDOWS_ARM64: &str = "aarch64-pc-windows-msvc";
+const AARCH64_BE: &str = "aarch64_be-unknown-linux-gnu";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -179,6 +198,20 @@ const WINDOWS_ARM64_PROOFS: &[&str] = &["Result.WindowsArm64"];
 
 /// Those that need only the functions in `SCALAR`, for every target.
 const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
+
+/// Those for big-endian `aarch64`, which has NEON. The crate does not use it.
+const BIG_ENDIAN_PROOFS: &[&str] =
+    &["Result.GenericPublic", "Result.GenericDispatch", "Result.NoVectors"];
+
+/// The directories of `tests/xxh3/hash` that hold the modules for `target`. The
+/// first one with a module provides it. The others read and write memory in
+/// little-endian order, and `AnyEndian` has the ones that hold for both.
+fn template_dirs(target: &str) -> &'static [&'static str] {
+    match target {
+        AARCH64_BE => &["AnyEndian", ""],
+        _ => &[""],
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -337,6 +370,10 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "0d16537a5d75b0d6f22aafa4890dcbd5fed8c4b0794ebd0b30fc0f150f6733da"
         }
         (_, _, WINDOWS_ARM64) => panic!("{target} needs --hash"),
+        (Mode::Hash, Build::Std | Build::Baseline, AARCH64_BE) => {
+            "dfaab176556e87a22fcbdfa0c6bee98e982f8ff7a1e47a41d066f333549b56b5"
+        }
+        (_, _, AARCH64_BE) => panic!("{AARCH64_BE} needs --hash"),
         _ => panic!("{target} needs --word, --scalar or --hash"),
     }
 }
@@ -387,8 +424,43 @@ fn constructor(target: &str) -> &'static str {
         ANDROID => "aarch64LinuxAndroid",
         APPLE_ARM64 => "aarch64AppleDarwin",
         WINDOWS_ARM64 => "aarch64PcWindowsMsvc",
+        AARCH64_BE => "aarch64BeUnknownLinuxGnu",
         _ => panic!("unexpected target {target}"),
     }
+}
+
+/// The instances that describe a target for which the default instance at the
+/// end of `Trusted.MirSemantics.Boundary` is wrong. [`collect`] then compiles
+/// the theory and the proofs with these instead. It compiles `trusted/lean`
+/// once, from the same text for every target.
+fn instances(target: &str) -> &'static [&'static str] {
+    match target {
+        AARCH64_BE => &["Trusted.MirSemantics.bigEndian"],
+        _ => &[],
+    }
+}
+
+/// The module that declares [`instances`]. Lean tries the later of two
+/// instances first, and this module comes after the one with the default.
+const TARGET_LAYOUT: &str = "TargetLayout";
+
+fn target_layout(target: &str) -> String {
+    let instances: String =
+        instances(target).iter().map(|i| format!("attribute [instance] {i}\n")).collect();
+    format!(
+        "module\nprelude\npublic import Trusted.MirSemantics.Boundary\n\
+         @[expose] public section\n{instances}end\n"
+    )
+}
+
+/// Add an import of `module` after the last one of `text`.
+fn with_import(text: &str, module: &str) -> String {
+    let lines: Vec<_> = text.lines().collect();
+    let public = |line: &&str| line.starts_with("public import ");
+    let last = lines.iter().rposition(|l| public(l) || l.starts_with("import ")).unwrap();
+    let keyword = if public(&lines[last]) { "public import" } else { "import" };
+    let (head, tail) = lines.split_at(last + 1);
+    format!("{}\n{keyword} {module}\n{}\n", head.join("\n"), tail.join("\n"))
 }
 
 /// Another target whose capture must differ only in the target it names.
@@ -421,17 +493,24 @@ fn check_only_target_differs(mode: Mode, build: Build, target: &str, other: &str
 }
 
 /// A Lean module which checks that the captures of `--hash` or `--scalar` are
-/// for `target`, a 64-bit one. The results that this replay states are about
-/// those captures.
+/// for `target`, a 64-bit one, and that a module which imports them and the
+/// proofs speaks about the machine of that target. The results that this replay
+/// states are about those captures.
 fn target_check(builds: &[Build], target: &str) -> String {
     let modules = || builds.iter().map(|build| build.module());
-    let imports: String = modules().map(|module| format!("import {module}\n")).collect();
+    // The module that declares the byte order which the proofs see.
+    let own = !instances(target).is_empty();
+    let layout = if own { TARGET_LAYOUT } else { "Trusted.MirSemantics.Boundary" };
+    let imports: String =
+        modules().chain([layout]).map(|module| format!("import {module}\n")).collect();
     let checks: String = modules()
         .map(|module| {
             let target = constructor(target);
             format!(
                 "example : {module}.program.target = .{target} ∧ \
-                 {module}.program.pointerWidthBits = 64 := ⟨rfl, rfl⟩\n"
+                 {module}.program.pointerWidthBits = 64 := ⟨rfl, rfl⟩\n\
+                 example : (inferInstance : Trusted.MirSemantics.ByteOrder) = \
+                 Trusted.MirSemantics.targetByteOrder {module}.program.target := rfl\n"
             )
         })
         .collect();
@@ -502,17 +581,22 @@ struct Module {
 }
 
 /// Collect the modules that `name` needs and that `dir` has no object file for,
-/// imports first. A proof is copied from its template to `dir`, where captured
-/// modules already are. Other modules come from the repository. Imports found
-/// in none of these belong to Lean.
-fn collect(root: &Path, dir: &Path, name: &str, modules: &mut Vec<Module>) {
+/// imports first. A proof is copied from its template ([`template_dirs`]) to
+/// `dir`, where captured modules already are. Other modules come from the
+/// repository. Imports found in none of these belong to Lean. For a target with
+/// [`instances`] the theory is copied too, and it and the proofs import
+/// [`TARGET_LAYOUT`].
+fn collect(root: &Path, dir: &Path, name: &str, target: &str, modules: &mut Vec<Module>) {
     let rel = name.replace('.', "/");
     if modules.iter().any(|m| m.name == name) || dir.join(format!("{rel}.olean")).is_file() {
         return;
     }
     let file = format!("{rel}.lean");
-    let template = root.join(format!("tests/itree_diff/tests/xxh3/hash/{file}.in"));
-    if template.is_file() {
+    let template = template_dirs(target)
+        .iter()
+        .map(|t| root.join("tests/itree_diff/tests/xxh3/hash").join(t).join(format!("{file}.in")))
+        .find(|t| t.is_file());
+    if let Some(template) = &template {
         let copy = dir.join(&file);
         fs::create_dir_all(copy.parent().unwrap()).unwrap();
         fs::copy(template, copy).unwrap();
@@ -524,19 +608,26 @@ fn collect(root: &Path, dir: &Path, name: &str, modules: &mut Vec<Module>) {
     } else {
         dir.to_owned()
     };
-    let source = base.join(file);
+    let source = base.join(&file);
     if !source.is_file() {
         assert!(base == dir, "no module {name}");
         return;
     }
-    let text = fs::read_to_string(&source).unwrap();
+    let mut text = fs::read_to_string(&source).unwrap();
+    let mut base = base;
+    if !instances(target).is_empty() && (template.is_some() || name.starts_with("Anneal.")) {
+        text = with_import(&text, TARGET_LAYOUT);
+        base = dir.to_owned();
+        fs::create_dir_all(dir.join(&file).parent().unwrap()).unwrap();
+        fs::write(dir.join(&file), &text).unwrap();
+    }
     let imports: Vec<_> = text
         .lines()
         .filter_map(|l| l.strip_prefix("public ").unwrap_or(l).strip_prefix("import "))
         .map(str::to_owned)
         .collect();
     for import in &imports {
-        collect(root, dir, import, modules);
+        collect(root, dir, import, target, modules);
     }
     modules.push(Module { name: name.to_owned(), base, imports });
 }
@@ -638,6 +729,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = WINDOWS_ARM64;
                 continue;
             }
+            Some("--target=aarch64_be-unknown-linux-gnu") => {
+                target = AARCH64_BE;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -668,16 +763,25 @@ fn main() {
         Mode::Hash if target == ANDROID => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == APPLE_ARM64 => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == WINDOWS_ARM64 => vec![Build::Std, Build::Baseline],
+        Mode::Hash if target == AARCH64_BE => vec![Build::Std, Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {
         capture(&session, &dir, mode, build, target);
     }
+    let own_layout = !instances(target).is_empty();
+    if own_layout {
+        fs::write(dir.join(format!("{TARGET_LAYOUT}.lean")), target_layout(target)).unwrap();
+    }
 
     // Lean resolves a whole top-level namespace from its first matching
     // directory. Put the trace session's base and our additional modules
-    // under one root, without writing into the shared cache.
+    // under one root, without writing into the shared cache. The theory in the
+    // cache is compiled for the default byte order.
     for rel in expected_base_olean_rel_paths() {
+        if own_layout && rel.starts_with("Anneal") {
+            continue;
+        }
         let base = session.olean_paths.iter().find(|p| p.join(&rel).is_file()).unwrap();
         let obj = dir.join(&rel);
         fs::create_dir_all(obj.parent().unwrap()).unwrap();
@@ -712,6 +816,7 @@ fn main() {
         Mode::Hash if target == ANDROID => ANDROID_PROOFS,
         Mode::Hash if target == APPLE_ARM64 => APPLE_ARM64_PROOFS,
         Mode::Hash if target == WINDOWS_ARM64 => WINDOWS_ARM64_PROOFS,
+        Mode::Hash if target == AARCH64_BE => BIG_ENDIAN_PROOFS,
         Mode::Hash => NEON_PROOFS,
         Mode::Scalar => SCALAR_PROOFS,
         _ => &[],
@@ -719,7 +824,7 @@ fn main() {
     if !results.is_empty() {
         let mut modules = Vec::new();
         for name in results {
-            collect(&root, &dir, name, &mut modules);
+            collect(&root, &dir, name, target, &mut modules);
             assert!(modules.iter().any(|m| m.name == *name), "no module {name}");
         }
         // Lean uses the last of several memory limits.

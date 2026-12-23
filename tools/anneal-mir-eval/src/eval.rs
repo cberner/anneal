@@ -147,8 +147,8 @@ pub enum EvalProfile {
 pub struct EvalConfig {
     /// Selected semantic profile (`StrictV1` vs `ProfileV2`).
     pub profile: EvalProfile,
-    /// Target memory byte order (`TargetEndian::Big` for Profile v1,
-    /// `TargetEndian::Little` for Profile v2).
+    /// Target memory byte order (`TargetEndian::Big` for Profile v1, that of
+    /// the program's target for Profile v2).
     pub endian: TargetEndian,
     /// Record per-step execution events inside [`StepTrace`].
     pub record_events: bool,
@@ -206,22 +206,27 @@ impl EvalConfig {
         avx2.into_iter().chain(avx512f).collect()
     }
 
+    /// Profile v2 in the byte order `endian`, or in that of the program's
+    /// target if none is given. Refuse an order that the target does not have.
+    pub fn profile_v2_for(
+        program: &Program,
+        endian: Option<TargetEndian>,
+    ) -> Result<Self, FaultDetail> {
+        let endian = endian.or(program.target.byte_order()).unwrap_or(TargetEndian::Little);
+        check_byte_order_v2(program, endian)?;
+        Ok(Self::profile_v2(endian))
+    }
+
     /// Select the configuration matching `program.mir_profile_version` (`1` ->
-    /// Profile v1, `2` -> Profile v2 little-endian), failing closed on any
-    /// other version or big-endian Profile v2 manifest.
+    /// Profile v1, `2` -> [`Self::profile_v2_for`]), failing closed on any
+    /// other version.
     pub fn for_program(
         program: &Program,
         manifest_endian: Option<TargetEndian>,
     ) -> Result<Self, FaultDetail> {
         match program.mir_profile_version {
             1 => Ok(Self::profile_v1()),
-            2 => match manifest_endian {
-                Some(TargetEndian::Big) => Err(FaultDetail::unsupported(
-                    "Profile v2 only supports little-endian targets \
-                     (Trusted.MirSemantics.profileV2TargetEndian)",
-                )),
-                Some(TargetEndian::Little) | None => Ok(Self::profile_v2(TargetEndian::Little)),
-            },
+            2 => Self::profile_v2_for(program, manifest_endian),
             other => Err(FaultDetail::unsupported(format!(
                 "unsupported mir_profile_version {other} (expected 1 or 2)"
             ))),
@@ -571,6 +576,21 @@ pub fn body_mixes_refs_and_raw_ptrs_v2(body: &Body) -> bool {
         && !single_array_access_v2(body)
 }
 
+/// `Trusted.MirSemantics.byteOrderAdmittedV2`: the machine stores integers in
+/// the byte order of the program's target. A target without a model has none,
+/// and `check_reachable_targets_v2` refuses its bodies.
+fn check_byte_order_v2(program: &Program, endian: TargetEndian) -> Result<(), FaultDetail> {
+    match program.target.byte_order() {
+        Some(order) if order != endian => Err(FaultDetail::unsupported(format!(
+            "Profile v2 runs a program for {} only in {}-endian memory \
+             (Trusted.MirSemantics.byteOrderAdmittedV2)",
+            program.target.name(),
+            order.name(),
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// Validate program-level target, MIR profile, and body-table invariants
 /// (`ProgramVerified` / `ProgramVerifiedV2` structural preconditions).
 pub fn validate_program_config(program: &Program, config: &EvalConfig) -> Result<(), FaultDetail> {
@@ -589,12 +609,7 @@ pub fn validate_program_config(program: &Program, config: &EvalConfig) -> Result
                 program.mir_profile_version
             )));
         }
-        if config.endian != TargetEndian::Little {
-            return Err(FaultDetail::unsupported(
-                "Profile v2 only supports little-endian targets \
-                 (Trusted.MirSemantics.profileV2TargetEndian)",
-            ));
-        }
+        check_byte_order_v2(program, config.endian)?;
     }
     if program.bodies.is_empty() {
         return Err(FaultDetail::unsupported("MIR program has no bodies"));
@@ -6075,7 +6090,7 @@ fn exec_core_call_op(
             | CoreCallOp::X86SrliEpi64 { .. }
             | CoreCallOp::X86SlliEpi64 { .. },
             _,
-        ) => simd_v2::exec_simd_op_v2(op, args, dst_ty),
+        ) => simd_v2::exec_simd_op_v2(op, args, dst_ty, endian),
         (
             CoreCallOp::SliceLen,
             [(Ty::Ref { mutability, pointee }, val @ Val::SlicePtr { len, .. })],

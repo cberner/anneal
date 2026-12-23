@@ -1887,6 +1887,73 @@ fn validate_constant_admits_heap_free_rec_adt_variant_and_refuses_heap_variant()
     );
 }
 
+/// The tag of a payload enum constant has the byte order of the target. Read in
+/// the other order, each tag here gives the opposite answer.
+#[test]
+fn validate_constant_reads_enum_tags_in_the_byte_order_of_the_target() {
+    use crate::ir::{TargetEndian, with_target_endian};
+    let vec = || Ty::Vec { elem: Box::new(u8_ty()) };
+    let variant =
+        |offsets, fields| Ty::Struct(StructTy::try_new(921, 32, 3, offsets, fields).unwrap());
+    let adt = |discrs, tag, range, encoding, variants| {
+        let isize_ty = IntTy { width: IntWidth::Isize, signed: true };
+        let tag = IntTy { width: tag, signed: false };
+        let aty = AdtEnumTy::try_new(
+            920, true, 32, 3, isize_ty, discrs, 0, tag, range, encoding, variants,
+        );
+        Ty::AdtEnum(Box::new(aty.unwrap()))
+    };
+    // `#[repr(u16)] enum { A = 1, B(Vec<u8>) = 256 }`.
+    let direct = adt(
+        vec![1, 256],
+        IntWidth::I16,
+        (1, 256),
+        AdtTagEncoding::Direct,
+        vec![variant(vec![], vec![]), variant(vec![8], vec![vec()])],
+    );
+    // `enum { A(char, Vec<u8>), B, C }`, where the `char` holds the tag.
+    let niche = adt(
+        vec![0, 1, 2],
+        IntWidth::I32,
+        (0, 0x11_0001),
+        AdtTagEncoding::Niche { untagged: 0, first: 1, last: 2, start: 0x11_0000 },
+        vec![
+            variant(vec![0, 8], vec![Ty::Char, vec()]),
+            variant(vec![], vec![]),
+            variant(vec![], vec![]),
+        ],
+    );
+    for (ty, tag_size, tag, heap_free) in [
+        (&direct, 2, 1u32, true),
+        (&direct, 2, 256, false),
+        (&niche, 4, 0x11_0000, true),
+        (&niche, 4, 0x11_0001, true),
+        (&niche, 4, 0x1100, false),
+    ] {
+        let (little, big) = (tag.to_le_bytes(), tag.to_be_bytes());
+        for (endian, tag_bytes) in
+            [(TargetEndian::Little, &little[..tag_size]), (TargetEndian::Big, &big[4 - tag_size..])]
+        {
+            let mut bytes = vec![RodataByte::Uninit; 32];
+            for (slot, &byte) in bytes.iter_mut().zip(tag_bytes) {
+                *slot = RodataByte::Init { byte };
+            }
+            let by_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(ty.clone()) };
+            let target = ConstLit::RodataRef {
+                bytes: bytes.clone(),
+                align_log2: 3,
+                offset_bytes: 0,
+                slice_len: None,
+            };
+            for (ty, lit) in [(ty, ConstLit::RodataBytes { bytes }), (&by_ref, target)] {
+                let result = with_target_endian(endian, || validate_constant(ty, &lit));
+                assert_eq!(result.is_ok(), heap_free, "{tag:#x}, {endian:?}: {result:?}");
+            }
+        }
+    }
+    assert_eq!(TargetEndian::current(), TargetEndian::Little);
+}
+
 #[test]
 fn generic_ptr_or_ref_struct_enforces_no_mix_and_identity() {
     let u8_ty = u8_ty();

@@ -1,0 +1,33 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Captured
+import Trusted.MirSemantics
+open Trusted.MirAst Trusted.MirSemantics
+
+/-! The captured crate has no vector code, whether or not the processor has a
+vector unit. Static admission does not show this on its own: it accepts NEON
+operations in a program for big-endian `aarch64`. -/
+namespace Xxh
+
+/-- Whether a function needs a vector feature on entry, or contains a vector
+operation of x86 or NEON or the detector of either. -/
+noncomputable def usesVectors (b : Body) : Bool :=
+  b.targetFeature matches .avx2 | .avx512f || b.basicBlocks.any fun bb =>
+    match bb.terminator with
+    | .coreCall op _ _ _ _ => isNeonCoreCall op || isX86CoreCall op
+    | _ => false
+
+theorem no_vectors : Captured.program.bodies.any usesVectors = false := by
+  decide +kernel
+
+/-- info: 'Xxh.no_vectors' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms no_vectors
+
+end Xxh

@@ -1,0 +1,267 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.IterRules
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Cells that hold byte arrays, and copies into them. -/
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+
+/-- The first n bytes of a number. -/
+def byt (n D : Nat) : List AllocByte := raw (leBytesOfNat n D)
+@[mir_rule] theorem byt_len (n D) : (byt n D).length = n := (raw_len _).trans (leBytes_length _ _)
+theorem byt_init (n D) : initBytes? (byt n D) = some (leBytesOfNat n D) := init_raw _
+theorem lv_byt (n A) : lv n A = byt (8 * n) (pack n A) := lv_pack n A
+theorem enc_bytes : ∀ l : List UInt8,
+    encodeValListWith (encodeValV2 profileV2TargetEndian B8)
+        (l.map fun b => .scalar ⟨.i8, false, .ofNat 128 b.toNat⟩) = .ok (raw l)
+  | [] => rfl
+  | b :: l => by
+    have h : checkValV2 (.scalar ⟨.i8, false, .ofNat 128 b.toNat⟩) B8 = true := by
+      have := checkBytes [b]
+      rw [List.map_cons, List.map_nil, checkValUniformV2, checkValUniformV2, Bool.and_true] at this;
+          exact this
+    rw [List.map_cons, encodeValListWith, enc_int h, enc_bytes l]
+    change Except.ok (raw (encodeUInt profileV2TargetEndian 1 (BitVec.ofNat 128 b.toNat).toNat) ++
+        raw l) = Except.ok (raw (b :: l))
+    rw [bv128_round (Nat.lt_trans b.toNat_lt (by decide)), LeBytesBridge.encodeUInt_singleton]
+    change Except.ok (.init (UInt8.ofNat (b.toNat % 256)) none :: raw l) = Except.ok
+        (.init b none :: raw l)
+    rw [Nat.mod_eq_of_lt b.toNat_lt, UInt8.ofNat_toNat]
+
+theorem lay_bytes (n : Nat) : layoutOfTyV2 (.array B8 n) = some ⟨n, 0⟩ := by
+  have : layoutOfTyV2 (.array B8 n) = some ⟨n * 1, 0⟩ := rfl
+  rw [this, Nat.mul_one]
+
+theorem byt_codec {n D} (h : 0 < n) : Codec (.array B8 n) (bv D n) (byt n D) := by
+  refine ⟨?_, decodeArr (byt_len n D) (byt_init n D),
+      ⟨0, by rw [byt_len]; exact lay_bytes n, by decide⟩, by rw [byt_len]; exact h⟩
+  unfold encodeValV2
+  rw [bv_check]
+  change (if !Nat.beq (List.length (List.map _ _)) n then _ else encodeValListWith _ _) = _
+  rw [List.length_map, leBytes_length, Nat.beq_refl]; exact enc_bytes _
+section
+variable {m : MemoryState} {c : AllocId} {al : Nat} {mu mu' : Mutability} {n D : Nat}
+    {b : List AllocByte} {r : List UInt8}
+
+/-- Byte slices of an initialized cell. -/
+theorem cell_slice (e : findAllocation c m.allocations = some ⟨c, al, mu, b, true⟩)
+    (hi : initBytes? b = some r) (o k : Nat)
+    (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true) (h2 : o + k ≤ b.length)
+        (h4 : b.length < 9223372036854775808) :
+    refValidInMem m mu' (.slice B8) (.slicePtr ⟨some c, .ofNat o, .isize⟩ (.ofNat k)) = .ok () := by
+  rw [V2Memory.Internal.refValidInMem_slice_int_eq, show layoutOfTyV2 (.int .i8 false) = some ⟨1,
+      0⟩ from rfl]
+  dsimp only
+  unfold sliceFromRawPartsCheck
+  rw [seg_raw e rfl (by dsimp only; omega) (isAligned_zero ..) (mut_of hm) (by omega) (by omega)
+      (by omega)]
+  dsimp only
+  rw [un (n := o) (by omega), un (n := k) (by omega),
+      all_init (initBytes?_take (k * 1) _ _ (initBytes?_drop o _ _ hi))]
+  rfl
+
+theorem byt_buf (hn : n < 9223372036854775808)
+    (e : findAllocation c m.allocations = some ⟨c, al, mu, byt n D, true⟩) : Buf m c 0 n D := by
+  refine ⟨⟨cell_slice e (byt_init n D) 0 n rfl (by rw [byt_len]; omega) (by rw [byt_len]; exact hn),
+      by omega, hn⟩, ?_⟩
+  intro a ha
+  rw [e] at ha; cases ha
+  rw [List.drop_zero, List.take_of_length_le (by rw [byt_len]; exact Nat.le_refl _)];
+      exact byt_init n D
+
+theorem lv_buf {A} (hn : 8 * n < 9223372036854775808)
+    (e : findAllocation c m.allocations = some ⟨c, al, mu, lv n A, true⟩) :
+    Buf m c 0 (8 * n) (pack n A) := by rw [lv_byt] at e; exact byt_buf hn e
+
+/-- References to byte arrays in an initialized cell. -/
+theorem ownedVals (m mu vis) : ∀ l : List UInt8,
+    recAllValsV2 (fun vis' v => recOwnedWalkV2 m mu (recOwnedValidAtV2 m mu
+        (m.allocations.length + 1)) none vis' B8 v)
+      vis (l.map fun b => .scalar ⟨.i8, false, .ofNat 128 b.toNat⟩) = .ok vis
+  | [] => rfl
+  | _ :: l => ownedVals m mu vis l
+
+theorem owned_bytes (m : MemoryState) (mu vis D k) : recOwnedValidFromV2 m mu vis (.array B8 k)
+    (bv D k) = .ok () := by
+  change (match (if !Nat.beq (List.length _) k then _ else recAllValsV2 _ _ _) with
+    | .ok _ => Except.ok () | .error k => .error k) = _
+  rw [List.length_map, leBytes_length, Nat.beq_refl]
+  exact congrArg (fun r : Except FaultKind (List AllocId) => match r with
+    | .ok _ => Except.ok () | .error k => .error k) (ownedVals m mu vis _)
+
+/-- A reference to a value of alignment one. -/
+theorem cell_ref {ty v} {pre b post : List AllocByte} {o : Nat}
+    (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true)
+    (hd : decodeValV2 profileV2TargetEndian ty b = .ok (some v))
+        (hl : layoutOfTyV2 ty = some ⟨b.length, 0⟩) (ho : pre.length = o)
+    (hb : pre.length + b.length < 9223372036854775808)
+    (e : findAllocation c m.allocations = some ⟨c, al, mu, pre ++ b ++ post, true⟩)
+    (h1 : ∀ p, refValidInMem m mu' ty (.ptr p) = V2Memory.Internal.refPtrBody m mu' ty p)
+    (h2 : (!isSupportedV2PointeeTy ty && !(isIteratorReceiverV2 ty || isOwnedDataTyV2 ty)) = false)
+    (h3 : tyContainsUnsafeCellOrAtomic ty = false)
+        (hr : recOwnedValidFromV2 m (Mutability.beq mu' .mut) [c] ty v = .ok ()) :
+    refValidInMem m mu' ty (.ptr ⟨some c, .ofNat o, .isize⟩) = .ok () := by
+  rw [h1]
+  unfold V2Memory.Internal.refPtrBody
+  dsimp only
+  rw [h2, hl]
+  dsimp only
+  rw [e, un (n := o) (by omega)]
+  dsimp only
+  rw [show isInBounds ⟨c, al, mu, pre ++ b ++ post, true⟩ o b.length = true from
+      Nat.ble_eq_true_of_le (by simp only [List.length_append]; omega),
+    isAligned_zero,
+    h3, show (Mutability.beq mu' .mut && Nat.blt 0 b.length && !Mutability.beq mu .mut) =
+        false from by
+      cases mu' with
+      | shared => rfl
+      | «mut» => rw [mut_of hm rfl]; cases Nat.blt 0 b.length <;> rfl]
+  change (match decodeValV2 profileV2TargetEndian ty (((pre ++ b ++ post).drop o).take b.length)
+      with
+    | .ok (some v) => recOwnedValidFromV2 m (Mutability.beq mu' .mut) [c] ty v
+    | .ok none => .error .undefined
+    | .error k => .error k) = _
+  rw [List.append_assoc, ← ho, List.drop_left, List.take_left, hd]
+  exact hr
+
+theorem cell_array (e : findAllocation c m.allocations = some ⟨c, al, mu, byt n D, true⟩)
+    (o k : Nat)
+    (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true) (h2 : o + k ≤ n)
+        (h4 : n < 9223372036854775808) :
+    refValidInMem m mu' (.array B8 k) (.ptr ⟨some c, .ofNat o, .isize⟩) = .ok () := by
+  have hl : (((byt n D).drop o).take k).length = k := by
+    rw [List.length_take, List.length_drop, byt_len]; omega
+  have hi : initBytes? (((byt n D).drop o).take k) = some (leBytesOfNat k (D >>> (8 * o))) := by
+    rw [initBytes?_take k _ _ (initBytes?_drop o _ _ (byt_init n D)), leBytes_drop_take o k D n h2]
+  have hs : byt n D = (byt n D).take o ++ ((byt n D).drop o).take k ++
+      ((byt n D).drop o).drop k := by
+    rw [List.append_assoc, List.take_append_drop, List.take_append_drop]
+  rw [hs] at e
+  have ho : ((byt n D).take o).length = o := by rw [List.length_take, byt_len]; omega
+  exact cell_ref hm (decodeArr hl hi) (by rw [hl]; exact lay_bytes k) ho (by rw [ho, hl]; omega) e
+    (fun _ => V2Memory.Internal.refValidInMem_ptr_eq _ _ _ _ rfl rfl) rfl rfl (owned_bytes ..)
+
+theorem byt_slice8 (e : findAllocation c m.allocations = some ⟨c, al, mu, byt n D, true⟩)
+    (o k : Nat)
+    (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true) (h2 : o + k ≤ n)
+        (h4 : n < 9223372036854775808) :
+    refValidInMem m mu' (.slice B8) (.slicePtr ⟨some c, .ofNat o, .isize⟩ (.ofNat k)) = .ok () :=
+  cell_slice e (byt_init n D) o k hm (by rw [byt_len]; exact h2) (by rw [byt_len]; exact h4)
+
+theorem lv_init (n A) : initBytes? (lv n A) = some (leBytesOfNat (8 * n) (pack n A)) := by
+  rw [lv_byt]; exact byt_init ..
+
+theorem lv_slice8 {A} (e : findAllocation c m.allocations = some ⟨c, al, mu, lv n A, true⟩)
+    (o k : Nat)
+    (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true) (h2 : o + k ≤ 8 * n)
+        (h4 : n < 1152921504606846976) :
+    refValidInMem m mu' (.slice B8) (.slicePtr ⟨some c, .ofNat o, .isize⟩ (.ofNat k)) = .ok () :=
+  cell_slice e (lv_init n A) o k hm (by rw [lv_len]; exact h2) (by rw [lv_len]; omega)
+
+theorem lv_array8 {A} (e : findAllocation c m.allocations = some ⟨c, al, mu, lv n A, true⟩)
+    (o k : Nat)
+    (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true) (h2 : o + k ≤ 8 * n)
+        (h4 : n < 1152921504606846976) :
+    refValidInMem m mu' (.array B8 k) (.ptr ⟨some c, .ofNat o, .isize⟩) = .ok () := by
+  rw [lv_byt] at e; exact cell_array e o k hm h2 (by omega)
+
+theorem read_cell (e : findAllocation c m.allocations = some ⟨c, al, mu, b, true⟩)
+    (h : 0 < b.length) :
+    readBytes m ⟨c, 0⟩ b.length 0 = .ok b := by
+  unfold readBytes
+  dsimp only
+  rw [e]; dsimp only
+  rw [show Nat.beq b.length 0 = false from beq_false (by omega),
+    show isInBounds ⟨c, al, mu, b, true⟩ 0 b.length = true from Nat.ble_eq_true_of_le
+        (by dsimp only; omega), isAligned_zero]
+  change Except.ok ((b.drop 0).take b.length) = _
+  rw [List.drop_zero, List.take_length]
+
+theorem write_cell {pre old post : List AllocByte} {o} (ho : pre.length = o)
+    (hold : old.length = b.length) (hp : 0 < b.length)
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, pre ++ old ++ post, true⟩) :
+    writeBytes m ⟨c, o⟩ 0 b = .ok { m with allocations := replaceAllocation ⟨c, al, .mut,
+                                               pre ++ b ++ post, true⟩ m.allocations } := by
+  unfold writeBytes
+  dsimp only
+  rw [e]; dsimp only
+  rw [show Nat.beq b.length 0 = false from beq_false (by omega),
+    show isInBounds ⟨c, al, .mut, pre ++ old ++ post, true⟩ o b.length =
+        true from Nat.ble_eq_true_of_le (by
+      simp only [List.length_append]; omega), isAligned_zero]
+  change Except.ok { m with allocations := replaceAllocation ⟨c, al, .mut,
+                                (pre ++ old ++ post).take o ++ b ++ (pre ++ old ++ post).drop
+                                (o + b.length), true⟩ m.allocations } = _
+  rw [List.append_assoc pre old post, ← ho, List.take_left, ← List.drop_drop, List.drop_left,
+      ← hold, List.drop_left]
+
+theorem byt_store {old : List AllocByte}
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, old, true⟩) (h : old.length = n)
+    (hn : 0 < n) :
+    storeIndirectV2 m (.array B8 n) ⟨c, 0⟩ (bv D n) =
+      .ok { m with allocations := replaceAllocation ⟨c, al, .mut, byt n D,
+                       true⟩ m.allocations } := by
+  have e' : findAllocation c m.allocations = some ⟨c, al, .mut, [] ++ old ++ [], true⟩ := by
+    rw [List.append_nil]; exact e
+  have w := store_at (k := 0) (o := 0) (Nat.zero_le al) (byt_codec (D := D) hn).enc
+      (by rw [byt_len]; exact lay_bytes n) (byt_codec hn).pos rfl
+    (by rw [byt_len]; exact h) rfl e'
+  rw [List.append_nil] at w; exact w
+
+theorem no_prov : ∀ l : List UInt8, anyByteHasProv (raw l) = false
+  | [] => rfl
+  | _ :: l => no_prov l
+
+/-- Copy one word, low byte first, into a byte array. -/
+theorem copy_word {A c' al' mu' x}
+    (e : findAllocation c m.allocations = some ⟨c, al, .mut, lv n A, true⟩)
+    (e' : findAllocation c' m.allocations = some ⟨c', al', mu', byt 8 (BitVec.toNat x), true⟩)
+        (o j : Nat)
+    (hc : c ≠ c') (h : o = 8 * j) (hj : j < n) (hn : n < 1152921504606846976) (l l' : Nat)
+        (hl : l = 8) (hl' : l' = 8) :
+    execSliceCopyFromSlice m B8
+        [(.ref .mut (.slice B8), .slicePtr ⟨some c, .ofNat o, .isize⟩ (.ofNat l)),
+      (.ref .shared (.slice B8), .slicePtr ⟨some c', .ofNat 0, .isize⟩ (.ofNat l'))] .unit =
+      .ok .unit { m with allocations := replaceAllocation ⟨c, al, .mut, lv n (upd A j x),
+                             true⟩ m.allocations } := by
+  subst h hl hl'
+  unfold execSliceCopyFromSlice
+  dsimp only
+  rw [cell_slice (mu' := .mut) e (lv_init n A) (8 * j) 8 rfl (by rw [lv_len]; omega)
+      (by rw [lv_len]; omega),
+    cell_slice (mu' := .shared) e' (byt_init _ _) 0 8 rfl (by rw [byt_len]; omega)
+        (by rw [byt_len]; omega)]
+  dsimp only
+  unfold execPtrCopyNonoverlapping
+  dsimp only
+  rw [un (n := 8 * j) (by omega), show layoutOfTyV2 B8 = some ⟨1, 0⟩ from rfl]
+  dsimp only
+  rw [show Nat.beq c' c = false from beq_false (Ne.symm hc)]
+  have r := read_cell e' (by rw [byt_len]; decide)
+  rw [byt_len] at r
+  rw [lv_split A hj] at e
+  have w := write_cell (b := byt 8 x.toNat) (lv_len j A) (by rw [leWord_len, byt_len])
+      (by rw [byt_len]; decide) e
+  rw [lv_upd A x hj]
+  change CoreCallOutcome.ofExcept (match readBytes m ⟨c', 0⟩ 8 0 with
+    | .error k => .error k
+    | .ok bytes => if anyByteHasProv bytes then .error .unsupported else
+      match writeBytes m ⟨c, 8 * j⟩ 0 bytes with
+          | .error k => .error k
+          | .ok m' => .ok (.unit, m')) = _
+  rw [r]
+  dsimp only
+  rw [show anyByteHasProv (byt 8 x.toNat) = false from no_prov _, w]; rfl
+end
+end
+
+end Xxh

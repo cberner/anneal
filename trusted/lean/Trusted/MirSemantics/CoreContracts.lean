@@ -29,6 +29,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [ByteOrder]
+
 /-!
 # Core Library Contract Semantics (`Trusted.MirSemantics.CoreContracts`)
 

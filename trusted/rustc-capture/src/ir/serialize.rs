@@ -226,10 +226,11 @@ pub enum CaptureTarget {
     Thumbv6mNoneEabi,
     Wasm32UnknownUnknown,
     Msp430NoneElf,
+    I686UnknownLinuxGnu,
 }
 
 impl CaptureTarget {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::X86_64UnknownLinuxGnu,
         Self::Aarch64UnknownLinuxGnu,
         Self::X86_64UnknownLinuxMusl,
@@ -247,6 +248,7 @@ impl CaptureTarget {
         Self::Thumbv6mNoneEabi,
         Self::Wasm32UnknownUnknown,
         Self::Msp430NoneElf,
+        Self::I686UnknownLinuxGnu,
     ];
 
     /// The `rustc` target triple.
@@ -269,6 +271,7 @@ impl CaptureTarget {
             Self::Thumbv6mNoneEabi => "thumbv6m-none-eabi",
             Self::Wasm32UnknownUnknown => "wasm32-unknown-unknown",
             Self::Msp430NoneElf => "msp430-none-elf",
+            Self::I686UnknownLinuxGnu => "i686-unknown-linux-gnu",
         }
     }
 
@@ -297,6 +300,7 @@ impl CaptureTarget {
             Self::Thumbv6mNoneEabi => "thumbv6mNoneEabi",
             Self::Wasm32UnknownUnknown => "wasm32UnknownUnknown",
             Self::Msp430NoneElf => "msp430NoneElf",
+            Self::I686UnknownLinuxGnu => "i686UnknownLinuxGnu",
         }
     }
 
@@ -325,6 +329,7 @@ impl CaptureTarget {
             Self::Thumbv6mNoneEabi => &["Trusted.MirAst.arm32Layout"],
             Self::Wasm32UnknownUnknown => &["Trusted.MirAst.ilp32Layout"],
             Self::Msp430NoneElf => &["Trusted.MirAst.msp430Layout"],
+            Self::I686UnknownLinuxGnu => &["Trusted.MirAst.i686Layout"],
         }
     }
 
@@ -348,6 +353,7 @@ impl CaptureTarget {
             Self::Thumbv6mNoneEabi => "arm",
             Self::Wasm32UnknownUnknown => "wasm32",
             Self::Msp430NoneElf => "msp430",
+            Self::I686UnknownLinuxGnu => "x86",
         }
     }
 
@@ -371,6 +377,7 @@ impl CaptureTarget {
             Self::Thumbv6mNoneEabi => "none",
             Self::Wasm32UnknownUnknown => "unknown",
             Self::Msp430NoneElf => "none",
+            Self::I686UnknownLinuxGnu => "linux",
         }
     }
 
@@ -394,6 +401,7 @@ impl CaptureTarget {
             Self::Thumbv6mNoneEabi => "",
             Self::Wasm32UnknownUnknown => "",
             Self::Msp430NoneElf => "",
+            Self::I686UnknownLinuxGnu => "gnu",
         }
     }
 
@@ -417,6 +425,7 @@ impl CaptureTarget {
             Self::Thumbv6mNoneEabi => "eabi",
             Self::Wasm32UnknownUnknown => "",
             Self::Msp430NoneElf => "",
+            Self::I686UnknownLinuxGnu => "",
         }
     }
 
@@ -469,6 +478,9 @@ impl CaptureTarget {
             Self::Thumbv6mNoneEabi => None,
             Self::Wasm32UnknownUnknown => None,
             Self::Msp430NoneElf => None,
+            // `base.cpu = "pentium4".into();`
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/i686_unknown_linux_gnu.rs#L20
+            Self::I686UnknownLinuxGnu => Some(&["fxsr", "sse", "sse2", "x87"]),
         }
     }
 
@@ -493,6 +505,7 @@ impl CaptureTarget {
             Self::Thumbv6mNoneEabi => TargetLayout::ARM32,
             Self::Wasm32UnknownUnknown => TargetLayout::ILP32,
             Self::Msp430NoneElf => TargetLayout::MSP430,
+            Self::I686UnknownLinuxGnu => TargetLayout::I686,
         }
     }
 
@@ -515,6 +528,7 @@ impl CaptureTarget {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/thumbv6m_none_eabi.rs#L15
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/wasm32_unknown_unknown.rs#L46
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/msp430_none_elf.rs#L15
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/i686_unknown_linux_gnu.rs#L35-L37
     pub const fn data_layout(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => {
@@ -560,6 +574,9 @@ impl CaptureTarget {
                 "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
             }
             Self::Msp430NoneElf => "e-m:e-p:16:16-i32:16-i64:16-f32:16-f64:16-a:8-n8:16-S16",
+            Self::I686UnknownLinuxGnu => {
+                "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64:32:64-f80:32-n8:16:32-S128"
+            }
         }
     }
 }

@@ -612,3 +612,30 @@
 @@ -195,1 +197,1 @@
 -  obtain ⟨p, off, e1, hin⟩ := slice_in hq.1 hc1 (ref_ok hr.1)
 +  obtain ⟨p, off, e1, hin⟩ := slice_in (fits_cons (fits_cons hf).2).1 hq.1 hc1 (ref_ok hr.1)
+--- a/Entry/Pair.lean.in
++++ b/Entry/Pair.lean.in
+@@ -49,2 +49,2 @@
+     ⟨[.ptr ⟨some 1, 0, .isize⟩, sampleRef 1], sample⟩ :=
+-  ⟨rfl, rfl, rfl, rfl, rfl⟩
++  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+@@ -53,2 +53,2 @@
+     ⟨[.ptr ⟨some 1, 0, .isize⟩, sampleRef 1, sampleRef 67], sample⟩ :=
+-  ⟨rfl, rfl, rfl, rfl, rfl⟩
++  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+@@ -58,1 +58,1 @@
+-  rw [u64_def]; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
++  rw [u64_def]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+@@ -65,1 +65,2 @@
+-    ValidEntryArgsV2 (bodyOf w (fn% hash64_large_generic)) longSample := ⟨rfl, rfl, rfl, rfl, rfl⟩
++    ValidEntryArgsV2 (bodyOf w (fn% hash64_large_generic)) longSample :=
++  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+@@ -68,1 +69,2 @@
+-    ValidEntryArgsV2 (bodyOf w (fn% hash128_large_generic)) longSample := ⟨rfl, rfl, rfl, rfl, rfl⟩
++    ValidEntryArgsV2 (bodyOf w (fn% hash128_large_generic)) longSample :=
++  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+--- a/Result/Windows.lean.in
++++ b/Result/Windows.lean.in
+@@ -99,1 +99,2 @@
+-  ⟨⟨rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩⟩
++  ⟨⟨rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
++    ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩⟩

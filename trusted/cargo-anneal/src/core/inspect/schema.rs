@@ -87,6 +87,11 @@ pub const PRUNED_NATIVE_LIBRARIES_ASSUMPTION: &str = "crate-local or --extern #[
 /// Values of `configuration.target_feature`, in ascending order: each implies
 /// the ones before it.
 pub const BUILD_TARGET_FEATURES: &[&str] = &["avx2", "avx512f"];
+/// Whether the triple names a 32-bit or 64-bit x86 machine, the only ones that
+/// can have [`BUILD_TARGET_FEATURES`]. Capture decides which triples it admits.
+pub fn is_x86_target(target: &str) -> bool {
+    target.starts_with("x86_64-") || target.starts_with("i686-")
+}
 /// Prefix of the assumption that [`build_target_feature_assumption`] builds.
 const BUILD_TARGET_FEATURE_ASSUMPTION_PREFIX: &str =
     "the crate was captured with -Ctarget-feature=";
@@ -1434,8 +1439,8 @@ fn parse_success_receipt(
             if !BUILD_TARGET_FEATURES.contains(&feature.as_str()) {
                 violations.push(format!("unknown configuration.target_feature `{feature}`"));
             }
-            if !target.starts_with("x86_64-") {
-                violations.push("configuration.target_feature requires an x86_64 target".into());
+            if !is_x86_target(&target) {
+                violations.push("configuration.target_feature requires an x86 target".into());
             }
             Some(feature.clone())
         }
@@ -4937,7 +4942,7 @@ pub(crate) mod tests {
             ("unknown configuration.target_feature `aes`", |r| {
                 r["configuration"]["target_feature"] = json!("aes");
             }),
-            ("requires an x86_64 target", |r| {
+            ("requires an x86 target", |r| {
                 r["configuration"]["target"] = json!("aarch64-unknown-linux-gnu");
             }),
             ("target_feature excludes stdlib_crate", |r| {

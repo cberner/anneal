@@ -369,7 +369,7 @@ fn session_target_features_must_be_the_recorded_closure() {
     let neon = BTreeSet::from(["neon"]);
     let other = |closure| check_target_feature_sets(features, closure, &cfg(&neon), &neon, &neon);
     assert_eq!(other(None), Ok(()));
-    assert!(other(Some(&avx2)).unwrap_err().contains("requires an x86_64 target"));
+    assert!(other(Some(&avx2)).unwrap_err().contains("requires an x86 target"));
 }
 
 #[test]
@@ -441,6 +441,7 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
         (Thumbv6mNoneEabi, X86_64UnknownLinuxGnu),
         (Wasm32UnknownUnknown, X86_64UnknownLinuxGnu),
         (Msp430NoneElf, X86_64UnknownLinuxGnu),
+        (I686UnknownLinuxGnu, X86_64UnknownLinuxGnu),
     ] {
         let check = |spec: [&str; 5]| {
             checked_target_spec(target, spec[0], spec[1], spec[2], spec[3], spec[4])
@@ -517,6 +518,7 @@ fn lean_gives_each_target_the_layout_that_capture_requires() {
             (TargetLayout::S390X, "s390xLayout"),
             (TargetLayout::ILP32, "ilp32Layout"),
             (TargetLayout::MSP430, "msp430Layout"),
+            (TargetLayout::I686, "i686Layout"),
         ]
         .into_iter()
         .find_map(|(known, name)| (known == layout).then_some(name))
@@ -602,6 +604,7 @@ fn target_alignment_gate_requires_exactly_the_modeled_alignments() {
         (TargetLayout::S390X, [1, 2, 4, 8, 8, 8, 1]),
         (TargetLayout::ILP32, [1, 2, 4, 8, 16, 4, 1]),
         (TargetLayout::MSP430, [1, 2, 2, 2, 2, 2, 1]),
+        (TargetLayout::I686, [1, 2, 4, 4, 16, 4, 1]),
     ] {
         let modeled = modeled_target_alignments(layout).map(|(_, align)| align);
         assert_eq!(modeled, expected);

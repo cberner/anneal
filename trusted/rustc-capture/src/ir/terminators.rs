@@ -16,7 +16,7 @@ use super::{
     rvalues::{BinOp, Operand, Place},
     serialize::serialize_switch_targets_decimal,
     types::{IntTy, IntWidth, Mutability, Ty, is_unicode_scalar},
-    x86::X86Feature,
+    x86::{X86Feature, X86Op},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -385,6 +385,10 @@ pub enum CoreCallOp {
     X86ShuffleEpi32 {
         ty: Ty,
         imm: usize,
+    },
+    /// Another x86 intrinsic.
+    X86 {
+        op: X86Op,
     },
     /// The std_detect detector for `neon`, in dead code only. See
     /// `is_dead_detector`. Lean gives it no result.
@@ -1599,6 +1603,7 @@ impl Terminator {
                     | CoreCallOp::IntTryFrom { .. }
                     | CoreCallOp::StrAsBytes
                     | CoreCallOp::X86Detect { .. }
+                    | CoreCallOp::X86 { .. }
                     | CoreCallOp::NeonDetect
                     | CoreCallOp::NeonReinterpretU64U8
                     | CoreCallOp::NeonMovnU64

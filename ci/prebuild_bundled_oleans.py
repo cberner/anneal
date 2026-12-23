@@ -1598,6 +1598,25 @@ def _topological_module_order(
     return order
 
 
+def _dependent_chain_bytes(
+    order: list[str],
+    bundled_sources: dict[str, Path],
+    bundled_edges: dict[str, list[dict]],
+) -> dict[str, int]:
+    """Return the source size of each module's longest chain of dependents.
+
+    `order` lists dependencies first. A chain starts with the module itself.
+    """
+    chain = dict.fromkeys(order, 0)
+    for mod in reversed(order):
+        chain[mod] += bundled_sources[mod].stat().st_size
+        for edge in bundled_edges[mod]:
+            dep = edge["module"]
+            if dep in chain:
+                chain[dep] = max(chain[dep], chain[mod])
+    return chain
+
+
 def _try_restore_inspector_from_caches(
     stem: str,
     src_bytes: bytes,
@@ -2330,7 +2349,10 @@ def prebuild(
         full_arts = dict(sysroot_arts)
 
         # Verify acyclic DAG upfront before compiling any module.
-        _topological_module_order(bundled_sources, bundled_edges)
+        order = _topological_module_order(bundled_sources, bundled_edges)
+        # The longest chain of dependents bounds the build time, so its modules
+        # go first. The size of the sources stands in for their compile time.
+        chain_bytes = _dependent_chain_bytes(order, bundled_sources, bundled_edges)
         pending = set(bundled_sources.keys())
         compiled_entries: dict[str, dict] = {}
         transitive_memo: dict[str, str] = {}
@@ -2339,20 +2361,25 @@ def prebuild(
         # Schedule dynamic parallel compilation + early-cutoff cache restoration
         # over the dependency DAG.
         in_flight: dict[object, tuple[str, Path, bytes, bool, list[dict]]] = {}
+        uncached: set[str] = set()
         setup_dir = tmp / "setups"
         setup_dir.mkdir(parents=True)
 
-        with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        max_workers = max(1, jobs)
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
             while pending or in_flight:
                 while True:
                     active_mods = {v[0] for v in in_flight.values()}
                     ready = sorted(
-                        m
-                        for m in pending
-                        if all(
-                            e["module"] not in pending and e["module"] not in active_mods
-                            for e in bundled_edges[m]
-                        )
+                        (
+                            m
+                            for m in pending
+                            if all(
+                                e["module"] not in pending and e["module"] not in active_mods
+                                for e in bundled_edges[m]
+                            )
+                        ),
+                        key=lambda m: (-chain_bytes[m], m),
                     )
                     if not ready:
                         break
@@ -2362,7 +2389,7 @@ def prebuild(
                         src_bytes = src_path.read_bytes()
                         edges = bundled_edges[mod]
                         is_mod = bundled_is_module[mod]
-                        if validated_caches:
+                        if validated_caches and mod not in uncached:
                             restored_entry = _try_restore_module_from_caches(
                                 mod,
                                 src_bytes,
@@ -2393,6 +2420,11 @@ def prebuild(
                                 mod_restored += 1
                                 restored_any = True
                                 continue
+                            uncached.add(mod)
+                        if len(in_flight) >= max_workers:
+                            # Do not queue the module: one with a longer chain
+                            # may become ready before a worker is free.
+                            continue
                         pending.remove(mod)
                         closure = transitive_closure(full_graph, edges)
                         import_arts = {dep: full_arts[dep] for dep in closure}

@@ -1461,6 +1461,36 @@ sys.exit(1)
                 compiled_ins.append(out_name)
         return (compiled_mods, compiled_ins, run_calls)
 
+    def test_longest_chain_of_dependents_compiles_first(self):
+        header = "module\nprelude\npublic import {}\n"
+        padding = "-- padding\n" * 20
+        modules: list[tuple[str, str, list[str]]] = [
+            ("Anneal.Alone", header.format("Init.Core"), ["Init.Core"]),
+            ("Anneal.AlonePadded", header.format("Init.Core") + padding, ["Init.Core"]),
+            ("Trusted.Base", header.format("Init.Core"), ["Init.Core"]),
+            ("Trusted.Middle", header.format("Trusted.Base"), ["Trusted.Base"]),
+            ("Trusted.Top", header.format("Trusted.Middle") + padding * 2, ["Trusted.Middle"]),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            lean_calls = tmp_path / "lean_calls.log"
+            fix = self._build_synthetic_dag_fixture(
+                tmp_path, modules=modules, lean_calls_log=lean_calls
+            )
+            prebuild_bundled_oleans.prebuild(
+                anneal_root=fix["root"],
+                lean_bin=fix["lean_bin"],
+                lean_exec=fix["lean_bin"],
+                lean_prefix=fix["lean_prefix"],
+                output_dir=tmp_path / "out",
+                jobs=1,
+            )
+            mods, _, _ = self._parse_lean_invocations(lean_calls)
+        self.assertEqual(
+            mods,
+            ["Base.olean", "Middle.olean", "Top.olean", "AlonePadded.olean", "Alone.olean"],
+        )
+
     def test_incremental_merkle_dag_leaf_edit_restores_105_of_106(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

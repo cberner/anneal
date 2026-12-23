@@ -82,10 +82,12 @@ fn slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
             fields == Some(std::slice::from_ref(s)) && element(s).is_some()
         }
         (CoreCallOp::SliceIntoIter, [it]) => it == dst && fields.is_some(),
-        (CoreCallOp::SliceEnumerate, [it]) => {
-            matches!((it.slice_iterator_fields(), fields),
-                (Some([s]), Some([a, b])) if s == a && *b == u)
-        }
+        (CoreCallOp::SliceEnumerate, [it]) => match (it.slice_iterator_fields(), fields) {
+            (Some([s]), Some([a, b])) => s == a && *b == u,
+            // `ChunksExact` keeps its width, and the count replaces its marker.
+            (Some([s, w, Ty::Unit]), Some([a, b, c])) => s == a && *w == u && *b == u && *c == u,
+            _ => false,
+        },
         (CoreCallOp::SliceZip, [it, rhs]) => {
             let Some(left) = it.slice_iterator_fields() else { return false };
             let Some((last, prefix)) = fields.and_then(|fs| fs.split_last()) else {
@@ -106,6 +108,10 @@ fn slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
             match pointee.slice_iterator_fields() {
                 Some([s]) => element(s).as_ref() == Some(elem),
                 Some([s, n, Ty::Unit]) => *n == u && s == &**elem,
+                Some([s, w, n]) if *w == u && *n == u => {
+                    let Ty::Tuple { fields: parts } = &**elem else { return false };
+                    matches!(parts.as_slice(), [i, x] if *i == u && x == s)
+                }
                 Some([a, b, c]) => {
                     let Ty::Tuple { fields } = &**elem else { return false };
                     matches!(fields.as_slice(), [Ty::Tuple { fields: pair }, z]

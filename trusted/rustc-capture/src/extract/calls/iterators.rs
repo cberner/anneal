@@ -71,7 +71,9 @@ pub(in crate::extract) fn iterator_call<'tcx>(
         {
             CoreCallOp::SliceIntoIter
         }
-        "core::iter::traits::iterator::Iterator::enumerate" if iter_ref(tcx, t).is_some() => {
+        "core::iter::traits::iterator::Iterator::enumerate"
+            if iter_ref(tcx, t).is_some() || chunks_exact_ref(tcx, t)?.is_some() =>
+        {
             CoreCallOp::SliceEnumerate
         }
         "core::iter::traits::iterator::Iterator::zip"
@@ -117,6 +119,21 @@ fn iter_ref<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Option<Ty> {
     Some(Ty::Ref { mutability, pointee: Box::new(Ty::Slice { elem: Box::new(elem) }) })
 }
 
+/// The remaining slice `&[T]` of a `ChunksExact<'_, T>` with a supported
+/// element type.
+fn chunks_exact_ref<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<Option<Ty>> {
+    let ty::Adt(adt, args) = *t.kind() else { return Ok(None) };
+    if core_def_path(tcx, adt.did()).as_deref() != Some("core::slice::iter::ChunksExact") {
+        return Ok(None);
+    }
+    let Some(elem) = args.types().next() else { return Ok(None) };
+    let elem = lower_ty(tcx, elem)?;
+    Ok(elem.is_array_eq_elem_supported().then(|| Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(elem) }),
+    }))
+}
+
 /// Specialization of `Zip<Zip<A, B>, C>` retains trusted random access
 /// when both inner iterators have it. Admit only concrete slice iterators
 /// in all three positions, never an arbitrary adapter or a user impl.
@@ -136,6 +153,7 @@ fn zip_pair<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Option<(Ty, Ty)> {
 /// represents the remaining slice. Keep that slice with its provenance even
 /// for ZSTs, where the second word is already a length. Adapters retain the
 /// remaining slice(s) and, for Enumerate and ChunksExact, a count or width.
+/// Enumerate of ChunksExact retains the slice, the width, and the count.
 /// These are *logical* fields. Only the local-declaration path uses this
 /// translation. `check_iter_uses` prevents observing these bytes or exporting
 /// a value in this representation.
@@ -160,22 +178,18 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
             vec![s]
         }
         Some("core::slice::iter::ChunksExact") => {
-            let Some(t) = args.types().next() else { return Ok(None) };
-            let elem = lower_ty(tcx, t)?;
-            if !elem.is_array_eq_elem_supported() {
-                return Ok(None);
-            }
-            let s = Ty::Ref {
-                mutability: Mutability::Shared,
-                pointee: Box::new(Ty::Slice { elem: Box::new(elem) }),
-            };
+            let Some(s) = chunks_exact_ref(tcx, inner)? else { return Ok(None) };
             vec![s, u, Ty::Unit]
         }
         Some("core::iter::adapters::enumerate::Enumerate") => {
-            let Some(s) = args.types().next().and_then(|t| iter_ref(tcx, t)) else {
+            let Some(iter) = args.types().next() else { return Ok(None) };
+            if let Some(s) = iter_ref(tcx, iter) {
+                vec![s, u]
+            } else if let Some(s) = chunks_exact_ref(tcx, iter)? {
+                vec![s, u.clone(), u]
+            } else {
                 return Ok(None);
-            };
-            vec![s, u]
+            }
         }
         Some("core::iter::adapters::zip::Zip") => {
             if let Some((a, b)) = zip_pair(tcx, inner) {
@@ -198,7 +212,8 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
         .map_err(|e| format!("cannot determine iterator layout: {e}"))?;
     let key = format!("anneal:iterator:{}", std_adt_key(inner));
     // Each logical slice occupies two pointer-sized words. ChunksExact
-    // ends in a usize and a zero-sized marker instead of two more slices.
+    // ends in a usize and a zero-sized marker instead of two more slices,
+    // and its Enumerate ends in two usizes.
     let offsets = match fields.as_slice() {
         [_, _, Ty::Ref { .. }] => vec![0, 16, 32],
         _ => [0, 16, 24][..fields.len()].to_vec(),

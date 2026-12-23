@@ -981,6 +981,26 @@ theorem_name = "refute_enum_v2_check_val_fnptr_nonnull"
 needs_wf_helper = true
 
 [[guards]]
+guard_id = "cursor_option_chunk_shared"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "An enumerated chunk in Option is a shared slice"
+anchor = "  | .tuple [.int .isize false, .ref .shared (.slice e)]"
+replacement = "  | .tuple [.int .isize false, .ref _ (.slice e)]"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_cursor_option_element_only"
+
+[[guards]]
+guard_id = "cursor_enumerate_chunks_shared"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "The cursor of an enumerated ChunksExact is a shared slice"
+anchor = "  | .struct_ l [.ref .shared (.slice e), .int .isize false, .int .isize false] =>"
+replacement = "  | .struct_ l [.ref _ (.slice e), .int .isize false, .int .isize false] =>"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enumerate_chunks_state"
+
+[[guards]]
 guard_id = "cursor_option_element_only"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"

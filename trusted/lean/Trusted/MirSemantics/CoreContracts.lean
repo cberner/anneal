@@ -1438,7 +1438,8 @@ rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1:
   three have items. On exhaustion no further item can be observed.
 * library/core/src/iter/adapters/enumerate.rs:79-84,
   "let a = self.iter.next()?;"
-  then "self.count += 1;". There are at most usize::MAX elements. -/
+  then "self.count += 1;". There are at most usize::MAX elements, and an
+  enumerated ChunksExact counts chunks of at least one element each. -/
 noncomputable def sliceIteratorStep (len width : Nat) : Option Nat :=
   if Nat.blt 0 width && Nat.ble width len then some (len - width) else none
 
@@ -1469,6 +1470,8 @@ noncomputable def sliceIteratorItem : MirTy → Option MirTy
     some (.tuple [.tuple [.ref mu e, .ref nu f], .ref xi g])
   | .struct_ _ [.ref .shared (.slice e), .int .isize false, .unit] =>
     some (.ref .shared (.slice e))
+  | .struct_ _ [.ref .shared (.slice e), .int .isize false, .int .isize false] =>
+    some (.tuple [.int .isize false, .ref .shared (.slice e)])
   | _ => none
 
 noncomputable def sliceNextValue (m : MemoryState) (ty : MirTy) (p : PtrVal)
@@ -1511,6 +1514,16 @@ noncomputable def sliceNextValue (m : MemoryState) (ty : MirTy) (p : PtrVal)
       | .ok none => .ok (.optionVal none, v)
       | .ok (some (x, tail)) =>
         .ok (.optionVal (some x), .tuple [tail, .scalar w, .unit])
+    -- Enumerate<ChunksExact>: the inner iterator splits off a whole chunk,
+    -- and the counter advances by one per chunk ("Some((i, a))").
+    | .struct_ _ [.ref .shared (.slice e), .int .isize false, .int .isize false],
+        .tuple [s, .scalar w, .scalar n] =>
+      match sliceIteratorTake m e s w.bits.toNat true with
+      | .error k => .error k
+      | .ok none => .ok (.optionVal none, v)
+      | .ok (some (x, tail)) =>
+        .ok (.optionVal (some (.tuple [.scalar n, x])),
+          .tuple [tail, .scalar w, iteratorUsize (n.bits.toNat + 1)])
     | _, _ => .error .unsupported
 
 /-- Validate each logical field at construction. The only admitted protocol
@@ -1546,6 +1559,16 @@ noncomputable def execSliceIterator (m : MemoryState) (op : CoreCallOp)
   | .sliceEnumerate, [(.struct_ l [t], .tuple [s])] =>
     if !isSliceIteratorState (.struct_ l [t]) then .fault .unsupported
     else makeSliceIterator m dstTy [t, .int .isize false] [s, iteratorUsize 0]
+  -- library/core/src/iter/adapters/enumerate.rs:24, rust-lang/rust
+  -- f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1: "Enumerate { iter, count: 0 }".
+  -- The count takes the place of the marker of ChunksExact.
+  | .sliceEnumerate, [(.struct_ l [t, .int .isize false, .unit],
+      .tuple [s, .scalar w, .unit])] =>
+    if !isSliceIteratorState (.struct_ l [t, .int .isize false, .unit]) then
+      .fault .unsupported
+    else
+      makeSliceIterator m dstTy [t, .int .isize false, .int .isize false]
+        [s, .scalar w, iteratorUsize 0]
   | .sliceZip, [(.struct_ l [t], .tuple [s]), (.struct_ rLayout [u], .tuple [r])] =>
     if !isSliceIteratorState (.struct_ l [t]) || !isSliceIteratorState (.struct_ rLayout [u]) then
       .fault .unsupported

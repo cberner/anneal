@@ -1090,6 +1090,28 @@ replacement = """
 unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
 
 [[guards]]
+guard_id = "extract_ir_enumerate_chunks_state"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "enumerate of ChunksExact keeps the slice and adds a usize count"
+anchor = """
+            (Some([s, w, Ty::Unit]), Some([a, b, c])) => s == a && *w == u && *b == u && *c == u,"""
+replacement = """
+            (Some([s, w, Ty::Unit]), Some([_, b, c])) => { let _ = s; *w == u && *b == u && *c == u }"""
+unit_test_name = "ir::tests::core_calls::enumerated_chunks_exact_core_calls_validate"
+
+[[guards]]
+guard_id = "extract_ir_enumerate_chunks_item"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "next on an enumerated ChunksExact yields the count with a chunk of the same slice type"
+anchor = """
+                    matches!(parts.as_slice(), [i, x] if *i == u && x == s)"""
+replacement = """
+                    matches!(parts.as_slice(), [i, _] if *i == u && { let _ = s; true })"""
+unit_test_name = "ir::tests::core_calls::enumerated_chunks_exact_core_calls_validate"
+
+[[guards]]
 guard_id = "extract_ir_slice_to_array_chunk_bound"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"

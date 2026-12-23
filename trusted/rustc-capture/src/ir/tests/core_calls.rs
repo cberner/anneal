@@ -3829,7 +3829,11 @@ fn slice_to_array_core_calls_validate() {
     let arrays2 = array(arrays.clone(), 2);
     let slice_arrays = shared(slice(arrays.clone()));
     // A chunk type has at most `isize::MAX` bytes on the target.
-    for (layout, too_long) in [(TargetLayout::LP64, 1 << 57), (TargetLayout::ARM32, 1 << 25)] {
+    for (layout, too_long) in [
+        (TargetLayout::LP64, 1 << 57),
+        (TargetLayout::ARM32, 1 << 25),
+        (TargetLayout::MSP430, 1 << 9),
+    ] {
         let split = |len| {
             let dst = chunks_dst(arrays.clone(), len);
             mk(dst, vec![slice_arrays.clone()], chunks(arrays.clone(), len)).is_ok()

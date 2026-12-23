@@ -14,8 +14,11 @@ use serde_json::{Value, json};
 use super::*;
 
 /// One target for each pointer width, with the width in bits.
-const TARGETS: &[(&str, u32)] =
-    &[("x86_64-unknown-linux-gnu", 64), ("armv7-unknown-linux-gnueabihf", 32)];
+const TARGETS: &[(&str, u32)] = &[
+    ("x86_64-unknown-linux-gnu", 64),
+    ("armv7-unknown-linux-gnueabihf", 32),
+    ("msp430-none-elf", 16),
+];
 
 fn body(name: &str, local_tys: Value, blocks: Value) -> Value {
     json!({

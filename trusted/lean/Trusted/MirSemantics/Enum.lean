@@ -1568,6 +1568,7 @@ constants, casts, and loads give values of the target's width. -/
 @[reducible] noncomputable def argsFitTargetV2 (args : List Val)
     (rest : Prop) : Prop :=
   match tp with
+  | { ptrWidth := .p16, .. } => valListWordsBelowV2 16 args = true ∧ rest
   | { ptrWidth := .p32, .. } => valListWordsBelowV2 32 args = true ∧ rest
   | { ptrWidth := .p64, .. } => rest
 

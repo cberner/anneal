@@ -310,8 +310,8 @@ noncomputable def writeUninit (m : MemoryState) (place : MemPlace)
 
 /-! ## Profile v2 Caller Memory and Pointer/Slice Checks -/
 
-/-- Upper bound `isize::MAX + 1` in bytes (`2^63` on a 64-bit target and `2^31`
-on a 32-bit one). -/
+/-- Upper bound `isize::MAX + 1` in bytes (`2^63` on a 64-bit target, `2^31` on
+a 32-bit one, and `2^15` on a 16-bit one). -/
 noncomputable def isizeMaxBytes : Nat :=
   tp.isizeBound
 
@@ -319,6 +319,7 @@ noncomputable def isizeMaxBytes : Nat :=
 every target, and `UInt64.ofNat` already reduces modulo `2^64`. -/
 @[reducible] noncomputable def wrapAddrV2 (n : Nat) : UInt64 :=
   match tp with
+  | { ptrWidth := .p16, .. } => UInt64.ofNat (Nat.mod n (Nat.pow 2 16))
   | { ptrWidth := .p32, .. } => UInt64.ofNat (Nat.mod n (Nat.pow 2 32))
   | { ptrWidth := .p64, .. } => UInt64.ofNat n
 
@@ -912,6 +913,7 @@ target that has them, a pointer with provenance has no address, and a cast that
 would expose one is refused (`evalPtrToIntCastV2`). -/
 noncomputable def allocAddrRepresentable (a : Allocation) : Bool :=
   match tp with
+  | { ptrWidth := .p16, .. } => false
   | { ptrWidth := .p32, .. } => false
   | { ptrWidth := .p64, .. } =>
     !Nat.beq a.allocId 0 &&
@@ -923,6 +925,7 @@ address either: `aid` has no window, or the target has narrow pointers
 (`allocAddrRepresentable`). -/
 @[reducible] noncomputable def danglingAddrRefusedV2 (aid : AllocId) : Bool :=
   match tp with
+  | { ptrWidth := .p16, .. } => true
   | { ptrWidth := .p32, .. } => true
   | { ptrWidth := .p64, .. } =>
     Nat.beq aid 0 || !Nat.blt aid allocBaseAddrStride

@@ -6,7 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Captures of the same crate for another build and for another target.
+//! Captures of the same crate for another build and for other targets.
 //!
 //! Most of their bodies equal those of [`program_json`]. A fixture stores such
 //! a body as its index there and the other bodies in full.
@@ -52,7 +52,17 @@ pub static AARCH64: Variant = Variant {
     program: OnceLock::new(),
 };
 
-pub const ALL: [&Variant; 2] = [&NO_STD_AVX2, &AARCH64];
+/// The whole crate for riscv64, for which it has no vector code.
+pub static RISCV64: Variant = Variant {
+    name: "riscv64gc-std",
+    file: "xxh3_riscv64gc_packed.json",
+    packed: include_str!("../fixtures/xxh3_riscv64gc_packed.json"),
+    features: &["std"],
+    json: OnceLock::new(),
+    program: OnceLock::new(),
+};
+
+pub const ALL: [&Variant; 3] = [&NO_STD_AVX2, &AARCH64, &RISCV64];
 
 /// The aarch64 capture, the only one with the NEON bodies.
 pub fn aarch64() -> &'static Program {
@@ -146,9 +156,12 @@ fn fixtures_are_the_packed_differences() {
 #[test]
 fn manifests_configure_the_target_and_its_feature() {
     let (x86, arm) = (CaptureTarget::X86_64UnknownLinuxGnu, CaptureTarget::Aarch64UnknownLinuxGnu);
-    for (variant, bodies, target, feature) in
-        [(&NO_STD_AVX2, 52, x86, Some(X86Requirement::Avx2)), (&AARCH64, 41, arm, None)]
-    {
+    let riscv = CaptureTarget::Riscv64gcUnknownLinuxGnu;
+    for (variant, bodies, target, feature) in [
+        (&NO_STD_AVX2, 52, x86, Some(X86Requirement::Avx2)),
+        (&AARCH64, 41, arm, None),
+        (&RISCV64, 34, riscv, None),
+    ] {
         let program = variant.program();
         let got = (program.bodies.len(), program.target, program.target_feature);
         assert_eq!(got, (bodies, target, feature), "{}", variant.name);
@@ -249,6 +262,46 @@ fn the_aarch64_capture_hashes_with_neon() {
             assert!(entered("neon") && !entered("generic"), "{kernel}: {bodies:?}");
         }
     }
+}
+
+/// The public hashes ask no detector and call only the generic functions.
+#[test]
+fn the_riscv64_capture_hashes_without_vectors() {
+    let program = RISCV64.program();
+    check_all(program, SCALAR);
+    for width in ["hash64", "hash128"] {
+        let bodies = entered(program, &format!("{width}_with_seed"), BOTH, 1025);
+        for kernel in [&format!("{width}_large"), "accumulate_stripe", "scramble_accumulators"] {
+            assert!(bodies.contains(&format!("rust-path-v1::xxh3::{kernel}_generic")), "{kernel}");
+        }
+        assert!(!bodies.iter().any(|b| b.contains("neon") || b.contains("avx")), "{bodies:?}");
+    }
+}
+
+/// `Trusted.MirSemantics.targetMachineAdmittedV2`: a riscv64 CPU has neither
+/// AVX2 nor NEON.
+#[test]
+fn no_riscv64_program_uses_another_cpu() {
+    let mem = || vec![alloc(1, 0, SHARED, &[1; 241])];
+    for (program, name) in [
+        (program_json(), "hash64_with_seed"),
+        (program_json(), "hash64_large_avx2"),
+        (AARCH64.json(), "hash64_with_seed"),
+        (AARCH64.json(), "hash64_large_neon"),
+    ] {
+        let mut json = program.clone();
+        json["target"] = json!("riscv64gc-unknown-linux-gnu");
+        let args = [slice(1, 241), Val::u64(0)];
+        let fault = fault(run_in(&parse(&json), name, BOTH, &args, mem()));
+        assert_eq!(fault.kind, FaultKind::Unsupported, "{name}");
+        assert!(fault.reason.contains("needs a CPU"), "{name}: {}", fault.reason);
+    }
+    // Nor does a build for the target record an x86 feature.
+    let mut json = RISCV64.json().clone();
+    json["target_feature"] = json!("avx2");
+    let args = [slice(1, 241), Val::u64(0)];
+    let fault = fault(run_in(&parse(&json), "hash64_with_seed", BOTH, &args, mem()));
+    assert!(fault.reason.contains("needs a CPU"), "{}", fault.reason);
 }
 
 /// The public hashes hold a detector call that the literal of

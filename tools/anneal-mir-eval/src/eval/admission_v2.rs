@@ -501,6 +501,7 @@ fn target_machine_admitted_v2(program: &Program, body: &Body) -> bool {
         CaptureTarget::Wasm32UnknownUnknown => machine_admitted_v2(false, false, program, body),
         CaptureTarget::Msp430NoneElf => machine_admitted_v2(false, false, program, body),
         CaptureTarget::I686UnknownLinuxGnu => machine_admitted_v2(true, false, program, body),
+        CaptureTarget::X86_64UnknownLinuxGnux32 => machine_admitted_v2(true, false, program, body),
         CaptureTarget::Other => false,
     }
 }

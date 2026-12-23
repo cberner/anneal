@@ -6,12 +6,14 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! x86 CPU features, matching `Trusted.MirAst.X86`.
+//! x86 CPU features and intrinsics, matching `Trusted.MirAst.X86`.
 
 use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+
+use super::{IntTy, IntWidth, SimdElemTy, Ty};
 
 /// Every feature by its name in rustc, with the features that it implies
 /// directly, in the order of `Trusted.MirAst.X86Feature`.
@@ -231,5 +233,51 @@ impl Serialize for X86Features {
 impl<'de> Deserialize<'de> for X86Features {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Ok(Vec::<X86Feature>::deserialize(deserializer)?.into_iter().collect())
+    }
+}
+
+/// `Trusted.MirAst.X86Vector`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum X86Vector {
+    M128i,
+    M256i,
+    M512i,
+}
+
+impl X86Vector {
+    /// `Trusted.MirSemantics.x86VectorTy`.
+    pub const fn ty(self) -> Ty {
+        let (lanes, align_log2) = match self {
+            Self::M128i => (2, 4),
+            Self::M256i => (4, 5),
+            Self::M512i => (8, 6),
+        };
+        let elem = SimdElemTy::Int(IntTy { width: IntWidth::I64, signed: true });
+        Ty::Simd { elem, lanes, align_log2 }
+    }
+}
+
+/// `Trusted.MirAst.X86Op`. The kind in a capture is the name of the intrinsic,
+/// without `_mm` for the ones that carry a `vector`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum X86Op {
+    Set1Epi8 { vector: X86Vector },
+    ShuffleEpi8 { vector: X86Vector },
+    Mm256AndnotSi256,
+    Mm256CmpeqEpi8,
+    Mm512BroadcastI32x4,
+    Mm512MaskzMovEpi8,
+    Mm512Gf2p8affineEpi64Epi8 { imm: usize },
+    Mm512MaskzLoaduEpi8,
+    Mm512MaskStoreuEpi8,
+    Bextr2U32,
+}
+
+impl X86Op {
+    /// `Trusted.MirSemantics.x86OpAccessesMemory`.
+    pub const fn accesses_memory(&self) -> bool {
+        matches!(self, Self::Mm512MaskzLoaduEpi8 | Self::Mm512MaskStoreuEpi8)
     }
 }

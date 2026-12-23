@@ -366,6 +366,7 @@ fn is_x86_core_call(op: &CoreCallOp) -> bool {
             | CoreCallOp::X86SrliEpi64 { .. }
             | CoreCallOp::X86SlliEpi64 { .. }
             | CoreCallOp::X86ShuffleEpi32 { .. }
+            | CoreCallOp::X86 { .. }
     )
 }
 

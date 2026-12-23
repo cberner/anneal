@@ -483,6 +483,7 @@ fn target_machine_admitted_v2(program: &Program, body: &Body) -> bool {
         CaptureTarget::Aarch64UnknownLinuxGnu => machine_admitted_v2(false, true, program, body),
         CaptureTarget::X86_64UnknownLinuxMusl => machine_admitted_v2(true, false, program, body),
         CaptureTarget::Aarch64LinuxAndroid => machine_admitted_v2(false, true, program, body),
+        CaptureTarget::Aarch64AppleDarwin => machine_admitted_v2(false, true, program, body),
         CaptureTarget::Other => false,
     }
 }

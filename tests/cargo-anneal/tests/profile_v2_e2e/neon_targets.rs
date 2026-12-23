@@ -38,3 +38,7 @@ fn verify_for(target: &str, constructor: &str) {
 pub(crate) fn verifies_neon_array_accesses_for_android() {
     verify_for("aarch64-linux-android", "aarch64LinuxAndroid");
 }
+
+pub(crate) fn verifies_neon_array_accesses_for_apple() {
+    verify_for("aarch64-apple-darwin", "aarch64AppleDarwin");
+}

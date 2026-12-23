@@ -142,7 +142,7 @@ fn x86_64_targets_capture_the_same_program_except_for_their_cfgs() {
 fn unmodeled_targets_are_refused_before_the_compiler_runs() {
     for target in [
         "aarch64-unknown-linux-musl",
-        "aarch64-apple-darwin",
+        "aarch64-apple-ios",
         "aarch64_be-unknown-linux-gnu",
         "i686-unknown-linux-gnu",
         "",

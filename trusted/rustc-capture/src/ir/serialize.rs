@@ -212,14 +212,16 @@ pub enum CaptureTarget {
     Aarch64UnknownLinuxGnu,
     X86_64UnknownLinuxMusl,
     Aarch64LinuxAndroid,
+    Aarch64AppleDarwin,
 }
 
 impl CaptureTarget {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::X86_64UnknownLinuxGnu,
         Self::Aarch64UnknownLinuxGnu,
         Self::X86_64UnknownLinuxMusl,
         Self::Aarch64LinuxAndroid,
+        Self::Aarch64AppleDarwin,
     ];
 
     /// The `rustc` target triple.
@@ -229,6 +231,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownLinuxGnu => "aarch64-unknown-linux-gnu",
             Self::X86_64UnknownLinuxMusl => "x86_64-unknown-linux-musl",
             Self::Aarch64LinuxAndroid => "aarch64-linux-android",
+            Self::Aarch64AppleDarwin => "aarch64-apple-darwin",
         }
     }
 
@@ -244,6 +247,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownLinuxGnu => "aarch64UnknownLinuxGnu",
             Self::X86_64UnknownLinuxMusl => "x86_64UnknownLinuxMusl",
             Self::Aarch64LinuxAndroid => "aarch64LinuxAndroid",
+            Self::Aarch64AppleDarwin => "aarch64AppleDarwin",
         }
     }
 
@@ -254,6 +258,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownLinuxGnu => "aarch64",
             Self::X86_64UnknownLinuxMusl => "x86_64",
             Self::Aarch64LinuxAndroid => "aarch64",
+            Self::Aarch64AppleDarwin => "aarch64",
         }
     }
 
@@ -264,6 +269,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownLinuxGnu => "linux",
             Self::X86_64UnknownLinuxMusl => "linux",
             Self::Aarch64LinuxAndroid => "android",
+            Self::Aarch64AppleDarwin => "macos",
         }
     }
 
@@ -274,6 +280,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownLinuxGnu => "gnu",
             Self::X86_64UnknownLinuxMusl => "musl",
             Self::Aarch64LinuxAndroid => "",
+            Self::Aarch64AppleDarwin => "",
         }
     }
 
@@ -296,6 +303,7 @@ impl CaptureTarget {
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_musl.rs#L7
             Self::X86_64UnknownLinuxMusl => Some(&["fxsr", "sse", "sse2", "x87"]),
             Self::Aarch64LinuxAndroid => None,
+            Self::Aarch64AppleDarwin => None,
         }
     }
 
@@ -305,6 +313,7 @@ impl CaptureTarget {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_unknown_linux_gnu.rs#L15
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/x86_64_unknown_linux_musl.rs#L31-L32
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_linux_android.rs#L18
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_apple_darwin.rs#L15-L16
     pub const fn data_layout(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => {
@@ -318,6 +327,9 @@ impl CaptureTarget {
             }
             Self::Aarch64LinuxAndroid => {
                 "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+            }
+            Self::Aarch64AppleDarwin => {
+                "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
             }
         }
     }

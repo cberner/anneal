@@ -195,7 +195,7 @@ fn inconsistent_manifests_do_not_load() {
 #[test]
 fn other_targets_load_but_do_not_run() {
     let mut manifest = manifest(program_json());
-    manifest["configuration"]["target"] = json!("aarch64-apple-darwin");
+    manifest["configuration"]["target"] = json!("aarch64-apple-ios");
     let program = CaptureInput::from_json_str(&manifest.to_string()).unwrap().into_program();
     assert_eq!(program.target, CaptureTarget::Other);
     let again = serde_json::to_value(&program).unwrap();

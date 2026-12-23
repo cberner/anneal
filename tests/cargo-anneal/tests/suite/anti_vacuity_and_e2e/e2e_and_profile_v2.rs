@@ -336,7 +336,7 @@ pub fn detect() -> bool { std::is_x86_feature_detected!("avx2") }
             assert!(matches!(kind, "Elab.synthPlaceholder" | "Tactic.unsolvedGoals"), "{msg}");
             goals.push(msg["data"].as_str().unwrap().to_owned());
         }
-        let machine = "(onX86Machine Captured.program avx2 avx512f)";
+        let machine = "(onX86Machine Captured.program has)";
         for (goal, expected) in [
             ("BodyVerifiedWithCallSafetyV2 Captured.program", true),
             ("LeavesCallersSafeV2 Captured.program", true),

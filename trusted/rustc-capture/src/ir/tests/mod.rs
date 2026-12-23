@@ -25,6 +25,7 @@ mod ref_holders;
 mod ref_sources;
 mod struct_ids;
 mod types_layout;
+mod x86;
 
 fn u8_ty() -> Ty {
     Ty::Int(IntTy { width: IntWidth::I8, signed: false })

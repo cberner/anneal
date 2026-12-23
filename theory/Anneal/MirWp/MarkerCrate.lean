@@ -260,7 +260,7 @@ metadata that `canonicalUnitMarkerBody` carries. -/
   isSingleton isCanonicalUnitMarkerBlock body.basicBlocks &&
   (!body.isExternal) && AbiKind.beq body.abi .rust && body.vtables.isEmpty &&
   isDefaultTbTypeMeta body.tbMeta &&
-    (match body.targetFeature with | .baseline => true | .avx2 => false | .avx512f => false)
+    body.targetFeature.isEmpty
 
 private theorem bool_and_split {a b : Bool} (h : (a && b) = true) :
     a = true ∧ b = true :=
@@ -373,8 +373,10 @@ theorem eq_canonicalUnitMarkerBody_of_check {body : Body} {identity : String}
   cases body with
   | mk argCount locals bbs isUns feature idStr isExt abi vtables tbMeta =>
     dsimp only at hArgc hUns hIdBeq hLoc hBB hNotExt hAbi hVt hTb hFeature
-    have hFeatureEq : feature = .baseline := by
-      cases feature <;> first | rfl | nomatch hFeature
+    have hFeatureEq : feature = [] := by
+      cases feature with
+      | nil => rfl
+      | cons _ _ => nomatch hFeature
     have hAbiEq : abi = .rust := by
       cases abi with
       | rust => rfl
@@ -660,7 +662,7 @@ evaluating `stringBeq` or `stringIsEmpty`. -/
   (!body.isExternal) &&
   (match body.abi with | .rust => true | .c _ => false | .system _ => false) &&
   body.vtables.isEmpty && isDefaultTbTypeMeta body.tbMeta &&
-    (match body.targetFeature with | .baseline => true | .avx2 => false | .avx512f => false)
+    body.targetFeature.isEmpty
 
 /-- Reconstruct `isCanonicalUnitMarkerBody` from a string-free shape check,
 a structural non-emptiness proof, and an identity equality. -/

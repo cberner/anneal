@@ -190,8 +190,7 @@ fn check_matrix(unseeded: bool) {
         let build = path.file_stem().unwrap().to_str().unwrap().strip_prefix(target).unwrap();
         assert!(matches!(program.scope, anneal_mir_eval::Scope::Crate));
         let feature = match build {
-            "-avx2" => Some(X86Requirement::Avx2),
-            "-avx512f" => Some(X86Requirement::Avx512f),
+            "-avx2" | "-avx512f" => X86Feature::named(&build[1..]),
             _ => None,
         };
         assert_eq!(program.target_feature, feature);

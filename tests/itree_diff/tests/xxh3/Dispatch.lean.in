@@ -58,12 +58,12 @@ def Width.short : Width → DefId
 
 /-- The backend for longer inputs in a build with the given feature. -/
 def Width.large : Width → X86Requirement → DefId
-  | .w64, .baseline => 40
-  | .w64, .avx2 => 41
-  | .w64, .avx512f => 42
-  | .w128, .baseline => 51
-  | .w128, .avx2 => 52
-  | .w128, .avx512f => 53
+  | .w64, [.avx512f] => 42
+  | .w64, [.avx2] => 41
+  | .w64, _ => 40
+  | .w128, [.avx512f] => 53
+  | .w128, [.avx2] => 52
+  | .w128, _ => 51
 
 abbrev program (w : Width) : Program :=
   { Captured.program with entryDefId := w.entry }

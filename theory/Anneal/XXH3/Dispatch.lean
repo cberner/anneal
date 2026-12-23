@@ -15,8 +15,6 @@ public import Anneal.XXH3.Neon
 @[expose] public section
 namespace Anneal.XXH3.Dispatch
 
-open Trusted.MirAst
-
 /-!
 # The two seeded digests under runtime dispatch
 
@@ -29,10 +27,16 @@ These are theorems about the algorithm. The connection to the captured
 entry points still requires execution and memory proofs for their MIR.
 -/
 
-def x86Choice (avx2 avx512f : Bool) : X86Requirement :=
+/-- The CPU feature that the selected implementation needs, if any. -/
+inductive X86Choice where
+  | baseline
+  | avx2
+  | avx512f
+
+def x86Choice (avx2 avx512f : Bool) : X86Choice :=
   if avx512f then .avx512f else if avx2 then .avx2 else .baseline
 
-def detected (avx2 avx512f : Bool) : X86Requirement → Bool
+def detected (avx2 avx512f : Bool) : X86Choice → Bool
   | .baseline => true
   | .avx2 => avx2
   | .avx512f => avx512f
@@ -48,7 +52,7 @@ theorem x86_priority (avx2 : Bool) :
       x86Choice false false = .baseline :=
   ⟨rfl, rfl, rfl⟩
 
-noncomputable def x86Backend : X86Requirement → Backend
+noncomputable def x86Backend : X86Choice → Backend
   | .baseline => scalar
   | .avx2 => AVX2.backend
   | .avx512f => AVX512.backend

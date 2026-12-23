@@ -18,7 +18,7 @@ namespace Xxh
 /-- Whether a function needs a vector feature on entry, or contains a vector
 operation of x86 or NEON or the detector of either. -/
 noncomputable def usesVectors (b : Body) : Bool :=
-  b.targetFeature matches .avx2 | .avx512f || b.basicBlocks.any fun bb =>
+  !b.targetFeature.isEmpty || b.basicBlocks.any fun bb =>
     match bb.terminator with
     | .coreCall op _ _ _ _ => isNeonCoreCall op || isX86CoreCall op
     | _ => false

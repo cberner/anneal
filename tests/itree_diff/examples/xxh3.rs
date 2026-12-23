@@ -416,7 +416,7 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "6b6a6b3828415248bce1a68e2d41016bc8752783a717ba3098a52336e11b08a5"
         }
         (_, Build::Std, X86_64) => {
-            "cc23850a83816a17907b1da12ef80dd877643363caa822758ad7880bfaf382f9"
+            "d6ff8f82326fbc36375ae9af4d1fef440e8d3b0df269cac9b1a007de49166b2f"
         }
         (_, Build::Baseline, X86_64) => {
             "dd6f0bab4052c08aa923b2b20a98613622d5c567f50bdb2fbdd40bd7d15f0ed8"
@@ -440,7 +440,7 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "65ae9f4076735f5af1b9234fc9e8f4c6c25705139776a2d4f1f31978c43a54b7"
         }
         (_, Build::Std, X86_64_MUSL) => {
-            "ba92637a2968fd41582dc33fb6786f6683b0c45417ee3ad5cee4f21383e6674d"
+            "4b14af376d58a87f460ddaf39a1975ce96d8d73d94fbfa5ca232b2e5c789351c"
         }
         (_, Build::Baseline, X86_64_MUSL) => {
             "131a4a0e8a853063150b885fca5925db56415c13f0d033e7a2b0e25a56b459fc"
@@ -458,7 +458,7 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "9b74f3c62d89234b02ff80a94db211691a27325fd42e97a817ea3cc92aa28bb6"
         }
         (_, Build::Std, X86_64_MSVC) => {
-            "7d0a86a98f7f3bd88bcc9ff0c9d2abdb357bfa74c00a1d585c71223be3e3cfc7"
+            "764ad01b6377f0994ddd52e80fa8d6693e5e887586615f1967749e210eb13211"
         }
         (_, Build::Baseline, X86_64_MSVC) => {
             "0e5a4f2ffef70930e45b348a8099c19ff8e1bda9003879348aaef21432ade0c3"
@@ -485,7 +485,7 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "c39f159882589ffa1b93996c075402c628aa4838bf043e64acda588477a5c43c"
         }
         (_, Build::Std, X86_64_DARWIN) => {
-            "133be08f03cc2fbc0ebae27d103223a4d37f9cc5580bf6b1cfd54fe99796c9c8"
+            "bd0d2b7b5825b725a8b1a10f40ce41a71f66db8113b05a42c85675113df31c89"
         }
         (_, Build::Baseline, X86_64_DARWIN) => {
             "56347792c4c9886c3b6d1fbc19b8399a363316cda3afeec5f8b220505dab0d16"
@@ -547,7 +547,7 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "a8344f6c160d8068070c2c33e5bc5c70f92e4c9163260ad4ff5bab3c03010996"
         }
         (Mode::Hash, Build::Std, I686) => {
-            "dcf1f8b733a8108fa8b18a019ec74154c879a5a79bbeb57f22eb573249d289d1"
+            "a2785779c4c61a3ec92c24b6320c0e8225b947726d326ff620927a01c15a0e7f"
         }
         (Mode::Hash, Build::Baseline, I686) => {
             "3c32d14558e54ecec0e42e22b051a9903969ded6dc66525e21dec2452165171b"
@@ -559,7 +559,7 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "af049dc23973c8bc8831d51f298d9d531178586374450515548f626413634268"
         }
         (Mode::Hash, Build::Std, X32) => {
-            "22086d3b284cc59715c803831c1e9176afe19442696c4826f01f11f6ae2c834b"
+            "bbb686c7d6646db20c873b5263e70c5e5ac0e24b56b70118165df93d462c37b3"
         }
         (Mode::Hash, Build::Baseline, X32) => {
             "d60c888294dc17ec96172004cf0fb400bc20d14aa0242ac083d6de16cd569171"

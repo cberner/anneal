@@ -12,13 +12,14 @@ use std::path::PathBuf;
 use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
 
-use super::body::{Block, Body, X86Requirement};
+use super::body::{Block, Body};
 use super::ref_sources::check_ref_sources;
 use super::terminators::{CoreCallOp, UnwindAction};
 use super::rvalues::{AliasingMode, Operand};
 use super::target_layout::TargetLayout;
 use super::terminators::{CallVia, Terminator, VTableDesc, check_call_via_callee};
 use super::types::{Mutability, Ty, check_rec_tys};
+use super::x86::{CpuFacts, X86Feature};
 
 /// Every entry reaching a byte Arc must exclude writable peers all
 /// the way down. A raw pointer or mutable reference could alias
@@ -172,54 +173,6 @@ impl Body {
                 && !dead_cfg_arm(&self.blocks, idx, false)
         })
     }
-}
-
-// A backend can be reached only on the true edge of the detector's bool
-// switch. Check *every* incoming edge, including unwind and back edges.
-// The macro also tests cfg!(target_feature) first. In a baseline build
-// rustc emits a literal false before a second switch to the same backend.
-// "When the feature is known to be enabled at compile time"
-// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L25-L26
-fn guarded_backend(body: &Body, target: usize, feature: X86Requirement) -> bool {
-    use super::rvalues::Statement;
-    let Ok(target) = u32::try_from(target) else { return false };
-    if target == 0 {
-        return false;
-    }
-    body.blocks.iter().enumerate().all(|(idx, pred)| {
-        if !reaches(&pred.terminator, target) {
-            return true;
-        }
-        let Terminator::SwitchInt { operand, targets, otherwise } = &pred.terminator else {
-            return false;
-        };
-        let (Operand::Move { local } | Operand::Copy { local }) = operand else {
-            return false;
-        };
-        if *otherwise != target || !matches!(&targets[..], [(0, no)] if *no != target) {
-            return false;
-        }
-        if ends_in_bool(pred, *local, false) {
-            return true;
-        }
-        let Ok(idx) = u32::try_from(idx) else { return false };
-        let unchanged = pred.statements.iter().all(|stmt| {
-            matches!(stmt, Statement::StorageDead { local: dead } if dead != local)
-        });
-        idx != 0 && unchanged && body.blocks.iter().enumerate().all(|(i, source)| {
-            !reaches(&source.terminator, idx)
-            || (matches!(source.terminator, Terminator::Goto { .. })
-                && dead_cfg_arm(&body.blocks, i, false))
-            || matches!(&source.terminator,
-                Terminator::CoreCall {
-                    op: CoreCallOp::X86Detect { avx512f },
-                    args, dst, target: Some(next), unwind
-                } if *next == idx && args.is_empty()
-                    && dst.local == *local && dst.projection.is_empty()
-                    && !matches!(unwind, UnwindAction::Cleanup { .. })
-                    && *avx512f == (feature == X86Requirement::Avx512f))
-        })
-    })
 }
 
 pub(super) fn reaches(term: &Terminator, dest: u32) -> bool {
@@ -820,7 +773,7 @@ pub struct Program {
     /// from them keeps the value of their own build. Omitted at the target
     /// baseline so such captures keep their exact serialized bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) target_feature: Option<X86Requirement>,
+    pub(super) target_feature: Option<X86Feature>,
     pub(super) panic: PanicStrategy,
     pub(super) has_local_panic_handler: bool,
     pub(super) mir_profile_version: u32,
@@ -907,6 +860,7 @@ impl Program {
             overflow_checks,
             panic,
             has_local_panic_handler,
+            CaptureTarget::X86_64UnknownLinuxGnu,
             None,
             AliasingMode::NoAliasingV2,
             bodies,
@@ -928,6 +882,7 @@ impl Program {
             overflow_checks,
             panic,
             has_local_panic_handler,
+            CaptureTarget::X86_64UnknownLinuxGnu,
             None,
             aliasing_mode,
             bodies,
@@ -949,6 +904,7 @@ impl Program {
             overflow_checks,
             panic,
             has_local_panic_handler,
+            CaptureTarget::X86_64UnknownLinuxGnu,
             None,
             AliasingMode::NoAliasingV2,
             bodies,
@@ -962,7 +918,8 @@ impl Program {
         overflow_checks: bool,
         panic: PanicStrategy,
         has_local_panic_handler: bool,
-        target_feature: Option<X86Requirement>,
+        target: CaptureTarget,
+        target_feature: Option<X86Feature>,
         aliasing_mode: AliasingMode,
         bodies: Vec<Body>,
         vtables: Vec<VTableDesc>,
@@ -1115,22 +1072,18 @@ impl Program {
                     ));
                 }
             }
+            let mut cpu = CpuFacts::new(body, target, target_feature);
             for (idx, block) in body.blocks.iter().enumerate() {
-                let check = |callee: &Body| {
-                    // A caller has the features of the session's build as well
-                    // as its own; see `Trusted.MirSemantics.buildCoversX86`.
-                    if let Some(required) = callee.target_feature
-                        && !required.covered_by(body.target_feature)
-                        && !required.covered_by(target_feature)
-                        && !(matches!(block.terminator, Terminator::Call { .. })
-                            && guarded_backend(body, idx, required))
-                    {
-                        return Err(format!(
-                            "{} does not establish target-feature {required:?} for {}",
-                            body.identity, callee.identity
-                        ));
-                    }
-                    Ok(())
+                // Only a direct call can rely on the detectors that guard it.
+                let direct = matches!(block.terminator, Terminator::Call { .. }).then_some(idx);
+                let mut check = |callee: &Body| match cpu.missing(&callee.target_feature, direct) {
+                    Some(feature) => Err(format!(
+                        "{} does not establish target-feature {} for {}",
+                        body.identity,
+                        feature.as_str(),
+                        callee.identity
+                    )),
+                    None => Ok(()),
                 };
                 match &block.terminator {
                     Terminator::CallVia {
@@ -1388,7 +1341,7 @@ impl Program {
         self.overflow_checks
     }
 
-    pub fn target_feature(&self) -> Option<X86Requirement> {
+    pub fn target_feature(&self) -> Option<X86Feature> {
         self.target_feature
     }
 
@@ -1480,7 +1433,7 @@ pub struct Configuration {
     /// about `--extern` artifacts. Omitted at the baseline so default captures
     /// keep their exact manifest bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_feature: Option<X86Requirement>,
+    pub target_feature: Option<X86Feature>,
     pub mir_preserve_ub: bool,
     pub pointer_bits: u64,
     pub endian: &'static str,
@@ -1738,6 +1691,7 @@ impl Manifest {
             self.program.overflow_checks,
             self.program.panic,
             self.program.has_local_panic_handler,
+            self.configuration.target,
             self.program.target_feature,
             aliasing_mode,
             new_bodies,

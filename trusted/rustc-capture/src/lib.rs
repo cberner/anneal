@@ -1283,6 +1283,8 @@ mod tests {
             "AARCH64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu ",
             "aarch64-unknown-linux-gnu.json",
+            "arm64ec-pc-windows-msvc",
+            "aarch64-pc-windows-gnullvm",
         ] {
             let err = resolve(bad).unwrap_err();
             assert_eq!(err.status, "unsupported", "{bad:?}");

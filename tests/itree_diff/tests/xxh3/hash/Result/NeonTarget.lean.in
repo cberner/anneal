@@ -42,6 +42,22 @@ structure LaneArrays (p : Program) : Prop where
   byteVector : layoutOfTyV2 V8 = some ⟨16, 4⟩
   wordVector : layoutOfTyV2 V64 = some ⟨16, 4⟩
 
+/-- What the functions that load and store a vector do for the hash functions.
+Each access covers the 16 bytes of its array and nothing else. -/
+structure Transfers (p : Program) : Prop where
+  /-- The 16 bytes may start at any offset of any buffer that can be read. -/
+  loadBytes : ∀ {m b off D}, Buf m b off 16 D →
+    Ret p (fn% load_bytes_neon) [.ptr (ptr (some b) off)] m (v8 D)
+  /-- Two words are loaded from an array A of n words, aligned to 8 bytes. -/
+  loadWords : ∀ {m c al n A o}, Cell m c al (wv n A) → 3 ≤ al → o % 8 = 0 →
+    o + 16 ≤ 8 * n → n < 2 ^ 60 →
+    Ret p (fn% load_u64s_neon) [.ptr ⟨some c, .ofNat o, .isize⟩] m (v64 fun i => A (o / 8 + i))
+  /-- A store puts two words B into such an array. Only that array changes. -/
+  storeWords : ∀ {m c al n A o B}, Fresh m → Cell m c al (wv n A) → 3 ≤ al → o % 8 = 0 →
+    o + 16 ≤ 8 * n → n < 2 ^ 60 →
+    Wr p (fn% store_u64s_neon) [.ptr ⟨some c, .ofNat o, .isize⟩, v64 B] m .unit [c]
+      fun m' => Cell m' c al (wv n (put A (o / 8) 2 B))
+
 /-- What a block calls at its end. `other` stands for every end that is not a
 jump, a switch, a return or a call of the first two kinds. -/
 inductive Callee where
@@ -95,6 +111,7 @@ structure VerifiedFor (t : CaptureTarget) (p : Program) (hash64 hash128 : Body)
   /-- The static checks of the profile admit every function for this target. -/
   admitted : p.bodies.all (BodyStaticAdmittedV2 p) = true
   lanes : LaneArrays p
+  transfers : Transfers p
   /-- Every function has the ABI of Rust. MIR passes values, so the proofs
   assume no calling convention of the platform. -/
   abi : p.bodies.all (fun b => b.abi.beq .rust) = true
@@ -138,6 +155,7 @@ theorem std_verified_for {t : CaptureTarget} (h : Captured.program.target = t) :
   width := rfl
   admitted := by decide +kernel
   lanes := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  transfers := ⟨load_bytes_neon arm, load_u64s_neon arm, store_u64s_neon arm⟩
   abi := by decide +kernel
   calls64 := rfl
   calls128 := rfl
@@ -172,6 +190,7 @@ theorem no_std_verified_for {t : CaptureTarget} (h : NoStdBaseline.program.targe
   width := rfl
   admitted := neon_no_std_admitted
   lanes := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  transfers := ⟨load_bytes_neon armNoStd, load_u64s_neon armNoStd, store_u64s_neon armNoStd⟩
   abi := by decide +kernel
   calls64 := rfl
   calls128 := rfl

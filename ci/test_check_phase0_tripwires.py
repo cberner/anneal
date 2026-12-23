@@ -410,6 +410,100 @@ class CheckPhase0TripwiresTests(unittest.TestCase):
             ci_toml.unlink()
             run_sh.unlink()
 
+    def test_ci_wiring_follows_checks_keyed_by_name(self) -> None:
+        ws_table = (
+            '[checks.ws-test]\nrequired = true\n'
+            'needs_sub_sandboxes = ["anneal-rustc-capture-v1", "anneal-ws-nextest-archive-v1"]\n'
+            'input_paths = ["Cargo.toml", "tests/**"]\n'
+            'command = ["python3", "-I", "-B", "/work/ci/checks/ws_test.py"]\n'
+        )
+        lint_table = (
+            '\n[checks.lint-and-tools]\nrequired = true\n'
+            'input_paths = ["ci/**"]\n'
+            'command = ["python3", "-I", "-B", "/work/ci/checks/lint_and_tools.py", "--jobs", "16"]\n'
+        )
+        ws_test_py = 'def build_steps(archive):\n    return ["cargo", "nextest", "run", "--archive-file", archive]\n'
+        ws_build_py = 'STEP = ("build", ["cargo", "nextest", "archive", "--workspace", "--locked"])\n'
+        lint_py = 'import _lint_helpers\nSTEPS = _lint_helpers.build_shell_and_workflow_steps(None, "1")\n'
+        helpers_py = (
+            'def build_shell_and_workflow_steps(work, jobs):\n'
+            '    legacy_v1_skip = "test_old_engine, test_older_engine"\n'
+            '    return [["python3", "helper", "--check", "py-tests", "--skip", legacy_v1_skip]]\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); _init_mini_repo(root)
+            ci_toml = _wr(root, "ci/checks.toml", ws_table)
+            ws_test = _wr(root, "ci/checks/ws_test.py", ws_test_py)
+            ws_build = _wr(root, "ci/checks/ws_build.py", ws_build_py)
+            # The keyed layout does not need `ci/run_anneal_check.sh`.
+            self.assertTrue(check_tree(root).ok, check_tree(root).errors)
+            for bad_toml, needle in (
+                (ws_table.replace('ws_test.py"]', 'ws_test.py", "--dry-run"]'), "ws-test missing ci/checks/ws_test.py command"),
+                (ws_table.replace("/work/ci/checks/ws_test.py", "/work/ci/checks/other.py"), "ws-test missing ci/checks/ws_test.py command"),
+                (ws_table.replace("[checks.ws-test]", "[checks.ws-tests]"), "ws-test missing ci/checks/ws_test.py command"),
+                (ws_table.replace("required = true", "required = false"), "ws-test is not a required check"),
+                (ws_table.replace("required = true\n", ""), "ws-test is not a required check"),
+                (ws_table.replace('"tests/**"', '"trusted/**"'), "ws-test inputs omit tests/rustc-capture"),
+                (ws_table.replace(', "anneal-ws-nextest-archive-v1"', ""), "ws-test does not consume anneal-ws-nextest-archive-v1"),
+                ('checks = "none"\n', "neither a table nor a list"),
+            ):
+                with self.subTest(toml_needle=needle, toml=bad_toml):
+                    ci_toml.write_text(bad_toml, encoding="utf-8")
+                    self.assertIn(needle, " ".join(check_tree(root).errors))
+            ci_toml.write_text(ws_table, encoding="utf-8")
+            for driver, bad_src, needle in (
+                (ws_test, '"""Runs `["cargo", "nextest", "run"]`."""\n# ["cargo", "nextest", "run"]\nCMD = ["true"]\n', "ws-test does not run `cargo nextest run`"),
+                (ws_test, 'CMD = ["cargo", "nextest", "list"]\n', "ws-test does not run `cargo nextest run`"),
+                (ws_test, "def broken(:\n", "ci/checks/ws_test.py: invalid Python"),
+                (ws_build, 'STEP = ["cargo", "nextest", "archive", "-p", "one-crate"]\n', "does not run `cargo nextest archive --workspace`"),
+            ):
+                with self.subTest(driver_needle=needle, src=bad_src):
+                    good_src = driver.read_text(encoding="utf-8")
+                    driver.write_text(bad_src, encoding="utf-8")
+                    self.assertIn(needle, " ".join(check_tree(root).errors))
+                    driver.write_text(good_src, encoding="utf-8")
+            ws_build.unlink()
+            self.assertIn("ci/checks/ws_build.py", " ".join(check_tree(root).errors))
+            ws_build.write_text(ws_build_py, encoding="utf-8")
+            self.assertTrue(check_tree(root).ok, check_tree(root).errors)
+
+            # A Python regression test runs in `lint-and-tools`.
+            rt_meta = 'bug_id="RT-AUDIT-abcdef012345", issue="https://github.com/google/zerocopy/issues/4415", owner="sec", added_date="2026-11-28", scope="Guard", rationale="Contain", regression_test="ci/test_phase0_rt.py::test_rt"'
+            _wr(root, "trusted/audit/verify.rs", f"// PHASE0_TRIPWIRE(\n//   {rt_meta})\n")
+            _wr(root, "ci/test_phase0_rt.py", 'import unittest\nclass T(unittest.TestCase):\n    def test_rt(self):\n        self.assertIn("RT-AUDIT-abcdef012345", "unsupported RT-AUDIT-abcdef012345")\n')
+            self.assertIn("lint-and-tools missing ci/checks/lint_and_tools.py command", " ".join(check_tree(root).errors))
+            lint = _wr(root, "ci/checks/lint_and_tools.py", lint_py)
+            helpers = _wr(root, "ci/checks/_lint_helpers.py", helpers_py)
+            for good_lint in (lint_table, lint_table.replace(', "--jobs", "16"', "")):
+                ci_toml.write_text(ws_table + good_lint, encoding="utf-8")
+                self.assertTrue(check_tree(root).ok, check_tree(root).errors)
+            for bad_lint, needle in (
+                (lint_table.replace('"--jobs", "16"', '"--dry-run"'), "lint-and-tools missing ci/checks/lint_and_tools.py command"),
+                (lint_table.replace('"--jobs", "16"', '"--jobs", "16", "--dry-run"'), "lint-and-tools missing ci/checks/lint_and_tools.py command"),
+                (lint_table.replace('"--jobs", "16"', '"--jobs", "--dry-run"'), "lint-and-tools missing ci/checks/lint_and_tools.py command"),
+                (lint_table.replace("required = true", "required = false"), "lint-and-tools is not a required check"),
+                (lint_table.replace('"ci/**"', '"ci/checks/**"'), "lint-and-tools inputs omit ci"),
+            ):
+                with self.subTest(lint_needle=needle, toml=bad_lint):
+                    ci_toml.write_text(ws_table + bad_lint, encoding="utf-8")
+                    self.assertIn(needle, " ".join(check_tree(root).errors))
+            ci_toml.write_text(ws_table + lint_table, encoding="utf-8")
+            for driver, bad_src, needle in (
+                (lint, 'import _lint_helpers\n# _lint_helpers.build_shell_and_workflow_steps(None, "1")\n', "lint_and_tools.py: lint-and-tools does not run the `ci/` test suites"),
+                (helpers, helpers_py.replace('"--check", "py-tests", ', ""), "_lint_helpers.py: lint-and-tools does not run the `ci/` test suites"),
+                (helpers, helpers_py.replace('"py-tests"', '"phase0"'), "_lint_helpers.py: lint-and-tools does not run the `ci/` test suites"),
+                (helpers, helpers_py.replace("test_older_engine", "test_phase0_rt"), "lint-and-tools skips test_phase0_rt"),
+                (helpers, helpers_py.replace('"test_old_engine, test_older_engine"', '",".join(SKIPPED)'), "expected one constant `legacy_v1_skip` list"),
+                (helpers, helpers_py + 'legacy_v1_skip = ""\n', "expected one constant `legacy_v1_skip` list"),
+                (helpers, helpers_py.replace("legacy_v1_skip", "skipped"), "expected one constant `legacy_v1_skip` list"),
+            ):
+                with self.subTest(driver_needle=needle, src=bad_src):
+                    good_src = driver.read_text(encoding="utf-8")
+                    driver.write_text(bad_src, encoding="utf-8")
+                    self.assertIn(needle, " ".join(check_tree(root).errors))
+                    driver.write_text(good_src, encoding="utf-8")
+            self.assertTrue(check_tree(root).ok, check_tree(root).errors)
+
     def test_known_bugs_handles_json_and_single_record_jsonl(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); _init_mini_repo(root)

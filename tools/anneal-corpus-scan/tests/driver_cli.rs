@@ -2034,7 +2034,7 @@ pub unsafe fn all256(p: *const __m256i, q: *mut __m256i) {
     let a = unsafe { _mm256_loadu_si256(p) };
     let b = _mm256_add_epi64(_mm256_srli_epi64::<47>(a), _mm256_shuffle_epi32::<49>(a));
     let c = _mm256_xor_si256(_mm256_set1_epi32(7), _mm256_set_epi64x(1, 2, 3, 4));
-    unsafe { _mm256_storeu_si256(q, _mm256_xor_si256(b, c)) }
+    unsafe { _mm256_storeu_si256(q, _mm256_xor_si256(_mm256_xor_si256(b, c), _mm256_setzero_si256())) }
 }
 #[target_feature(enable = "avx512f")]
 pub unsafe fn all512(p: *const __m512i, q: *mut __m512i) {
@@ -2042,7 +2042,7 @@ pub unsafe fn all512(p: *const __m512i, q: *mut __m512i) {
     let b = _mm512_add_epi64(_mm512_srli_epi64::<47>(a), _mm512_shuffle_epi32::<49>(a));
     let c = _mm512_xor_si512(_mm512_set1_epi32(7), _mm512_set_epi64(1, 2, 3, 4, 5, 6, 7, 8));
     let d = _mm512_mul_epu32(b, _mm512_slli_epi64::<32>(c));
-    unsafe { _mm512_storeu_si512(q, d) }
+    unsafe { _mm512_storeu_si512(q, _mm512_xor_si512(d, _mm512_setzero_si512())) }
 }
 #[target_feature(enable = "avx2")]
 fn backend(v: u64) -> u64 { v }

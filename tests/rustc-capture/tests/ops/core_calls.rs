@@ -2706,7 +2706,7 @@ pub unsafe fn narrow(src: *const __m256i, dst: *mut __m256i, k: i32) {
     let y = _mm256_xor_si256(x, _mm256_srli_epi64::<47>(x));
     let product = _mm256_mul_epu32(_mm256_shuffle_epi32::<49>(y), _mm256_set1_epi32(k));
     let z = _mm256_add_epi64(_mm256_slli_epi64::<32>(product), _mm256_set_epi64x(1, 2, 3, 4));
-    unsafe { _mm256_storeu_si256(dst, z) }
+    unsafe { _mm256_storeu_si256(dst, _mm256_add_epi64(z, _mm256_setzero_si256())) }
 }
 
 #[target_feature(enable = "avx512f")]
@@ -2716,7 +2716,7 @@ pub unsafe fn wide(src: *const __m512i, dst: *mut __m512i, k: i32) {
     let product = _mm512_mul_epu32(_mm512_shuffle_epi32::<78>(y), _mm512_set1_epi32(k));
     let seeds = _mm512_set_epi64(1, 2, 3, 4, 5, 6, 7, 8);
     let z = _mm512_add_epi64(_mm512_slli_epi64::<64>(product), seeds);
-    unsafe { _mm512_storeu_si512(dst, z) }
+    unsafe { _mm512_storeu_si512(dst, _mm512_add_epi64(z, _mm512_setzero_si512())) }
 }
 
 #[target_feature(enable = "avx2")]
@@ -2744,9 +2744,11 @@ pub fn stripe(acc: &mut [u64; 8], data: &[u8; 64], secret: &[u8; 64]) {
         "x86SlliEpi64",
         "ptrReadUnaligned",
         "ptrWriteUnaligned",
+        "memZeroed",
         "sliceZip",
     ] {
-        assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), 2, "{op}");
+        let expected = if op == "simdAdd" { 4 } else { 2 };
+        assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), expected, "{op}");
     }
     let manifest = fixture.manifest();
     let bodies = manifest["program"]["bodies"].as_array().unwrap();
@@ -2783,6 +2785,20 @@ fn x86_integer_intrinsics_reject_missing_features_and_unknown_ops() {
         (
             r#"#[target_feature(enable = "avx2")]
             pub fn selected(a: __m256i) -> __m256i { _mm256_add_epi32(a, a) }"#,
+            "unsupported x86 intrinsic",
+        ),
+        (
+            r#"pub fn selected() -> __m256i { unsafe { _mm256_setzero_si256() } }"#,
+            "requires target-feature",
+        ),
+        (
+            r#"#[target_feature(enable = "avx2")]
+            pub fn selected() -> __m512i { unsafe { _mm512_setzero_si512() } }"#,
+            "requires target-feature",
+        ),
+        (
+            r#"#[target_feature(enable = "avx2")]
+            pub fn selected() -> __m256d { _mm256_setzero_pd() }"#,
             "unsupported x86 intrinsic",
         ),
     ] {

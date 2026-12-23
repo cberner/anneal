@@ -24,6 +24,7 @@ public import Trusted.MirSemantics.Enum
 public import Trusted.MirSemantics.Layout
 public import Trusted.MirSemantics.Memory
 public import Trusted.MirSemantics.Bytes
+public import Trusted.MirSemantics.Boundary
 public import Trusted.MirSemantics.Step
 public import Anneal.InitLemmas
 public import Anneal.LeBytes

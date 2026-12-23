@@ -834,7 +834,7 @@ def normState (e₀ : Expr) (r : Res) : MetaM (Expr × Expr) := do
 def stepGoal (g : MVarId) : MetaM MVarId := g.withContext do
   let ty ← g.getType
   let_expr Reach p s q := ← whnfR (← g.getType) | throwError "not a Reach goal{indentExpr ty}"
-  let e₀ := mkApp2 (mkConst ``evalStepV2) p s
+  let e₀ ← mkAppM ``evalStepV2 #[p, s]
   let e ← delta? e₀
   let e := (← unfoldDefinition? e₀).getD (e.getD e₀)
   let r ← run e

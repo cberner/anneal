@@ -81,6 +81,8 @@ mod pass2_miri_pin;
 mod pass2_module_isolation;
 #[path = "boundary_audit/pass2_syntax_preflight.rs"]
 mod pass2_syntax_preflight;
+#[path = "boundary_audit/specification_machine.rs"]
+mod specification_machine;
 
 fn materialize_mir_wp(spec: &MirWpFixtureSpec) -> TempFixture {
     let fix = TempFixture::new(Some(HEADER));

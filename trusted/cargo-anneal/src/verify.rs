@@ -1015,7 +1015,7 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     experimental Profile v3 MIR semantics: Tree Borrows dynamic intra-body \
     aliasing over caller memory, references (including references stored \
     behind references) and raw pointers, \
-    little-endian byte order, reference validity, Unpin mutable reference \
+    the byte order of the target, reference validity, Unpin mutable reference \
     disjointness, and Vec/Box unique heap-ownership forest checked at entry \
     and return, and root-tagged caller raw pointers (retaining \
     callerRawPtrAliasing until caller-side provenance narrowing is modeled), \
@@ -1027,7 +1027,7 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
 
 const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     experimental Profile v2 MIR semantics: caller memory, single-level \
-    references and raw pointers, little-endian byte order, and no \
+    references and raw pointers, the byte order of the target, and no \
     aliasing model (Stacked or Tree Borrows); bodies mixing reference \
     and non-fake raw-pointer locals are refused except for one \
     unaligned access derived from a single integer array reference \

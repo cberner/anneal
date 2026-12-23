@@ -15,7 +15,7 @@ use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::DefId;
 
 use crate::extract::Result;
-use crate::extract::rvalues::{decode_scalar_bits, eval_mir_const, operand};
+use crate::extract::rvalues::{decode_scalar_bits, eval_mir_const, operand, scalar_memory_image};
 use crate::extract::types::{int_ty, ty};
 use crate::ir::{self, IntTy};
 
@@ -477,10 +477,12 @@ impl<'tcx> ShapeWalk<'_, 'tcx> {
         {
             return Err(bad());
         }
-        // The tag is little-endian (`decode_rodata_bytes_lit` refuses other
-        // targets), so `Err`'s tag is `1` followed by zero bytes.
-        for i in 0..(layout.tag().width.bits() / 8) as usize {
-            if init(layout.tag_offset() + i)? != u8::from(i == 0) {
+        // `Err`'s tag is the number `1`, stored in the byte order of the
+        // target.
+        let tag_size = (layout.tag().width.bits() / 8) as usize;
+        let err_tag = scalar_memory_image(1, tag_size, self.tcx.data_layout.endian);
+        for (i, byte) in err_tag.into_iter().enumerate() {
+            if init(layout.tag_offset() + i)? != byte {
                 return Err(bad());
             }
         }

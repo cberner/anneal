@@ -28,6 +28,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [ByteOrder]
+
 /-!
 # Heap Allocation Contracts (`Trusted.MirSemantics.AllocContracts`)
 

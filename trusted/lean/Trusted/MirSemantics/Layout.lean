@@ -23,8 +23,9 @@ open Trusted.MirAst
 # Target Data Layout and Type Layouts (`Trusted.MirSemantics.Layout`)
 
 Byte order (`TargetEndian`), the profile-v1 target byte order
-(`profileTargetEndian`), the size and alignment of a sized type
-(`LayoutData`), and the layouts of the Day-1 local types (`layoutOfTy`).
+(`profileTargetEndian`), the byte order of a machine (`ByteOrder`), the size and
+alignment of a sized type (`LayoutData`), and the layouts of the Day-1 local
+types (`layoutOfTy`).
 
 $M_{\text{anneal}}$ uses these definitions when it moves a local into memory
 (`forceAllocation`) and when it encodes or decodes a value as bytes
@@ -57,17 +58,61 @@ which matches the data layout that `Trusted.Correspondence` passes to
 observe byte order must take it from the captured target data layout. -/
 noncomputable def profileTargetEndian : TargetEndian := .big
 
-/-- Byte order of the MIR semantic profile version 2
-(`Program.mirProfileVersion = 2`).
+/-- The byte order of the machine that runs a Profile v2 or v3 program.
 
-Profile version 2 can observe byte order: raw pointers load and store
-multi-byte integers from caller-supplied bytes (`loadIndirectV2`,
-`storeIndirectV2`), and pointer and slice metadata occupy memory. The capture
-adapter admits only 64-bit little-endian targets (`checked_target_profile`
-in `trusted/rustc-capture/src/capture.rs` refuses every other data layout),
-so profile version 2 fixes little-endian order to match the captured
-target. -/
-noncomputable def profileV2TargetEndian : TargetEndian := .little
+`rustc` reads it from the data layout of the compilation target, which every
+layout and interpreter context carries (`HasDataLayout` in
+`compiler/rustc_abi/src/lib.rs`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "pub trait HasDataLayout {
+>     fn data_layout(&self) -> &TargetDataLayout;
+> }"
+
+Every definition of the MIR semantics, up to the end of
+`Trusted.MirSemantics.Boundary`, that moves multi-byte values into or out of
+memory takes this class as an instance argument, so one semantics serves both
+byte orders. No instance is in scope there. A definition that forgot the
+argument would therefore not compile, instead of falling back to one byte order.
+The concurrent machine (`Trusted.Concurrency`) is defined later and uses the
+default, `littleEndian`. -/
+class ByteOrder where
+  endian : TargetEndian
+
+/-- A machine that stores the least significant byte of an integer first. -/
+@[reducible] def littleEndian : ByteOrder := ⟨.little⟩
+
+/-- A machine that stores the most significant byte of an integer first. -/
+@[reducible] def bigEndian : ByteOrder := ⟨.big⟩
+
+/-- The byte order of each capture target, which is the first component of its
+data layout ("e" or "E", see `CaptureTarget`). The claims about a program take
+the machine from here (`CrateTheoremV2`), so neither a specification nor a proof
+chooses it. Capture requires the compiler session to have that data layout
+(`checked_target_spec` in `trusted/rustc-capture/src/capture/driver.rs`). -/
+@[reducible] noncomputable def targetByteOrder : CaptureTarget → ByteOrder
+  | .x86_64UnknownLinuxGnu => littleEndian
+  | .aarch64UnknownLinuxGnu => littleEndian
+  | .x86_64UnknownLinuxMusl => littleEndian
+  | .x86_64PcWindowsMsvc => littleEndian
+  | .riscv64gcUnknownLinuxGnu => littleEndian
+  | .x86_64AppleDarwin => littleEndian
+  | .aarch64LinuxAndroid => littleEndian
+  | .aarch64AppleDarwin => littleEndian
+  | .aarch64PcWindowsMsvc => littleEndian
+  | .aarch64BeUnknownLinuxGnu => bigEndian
+
+/-- Byte order of the MIR semantic profile versions 2 and 3
+(`Program.mirProfileVersion`).
+
+These profiles can observe byte order: raw pointers load and store multi-byte
+integers from caller-supplied bytes (`loadIndirectV2`, `storeIndirectV2`),
+transmutes reinterpret bytes, and pointer and slice metadata occupy memory. The
+order is therefore that of the machine (`ByteOrder`). `targetMachineAdmittedV2`
+rejects a program whose target has the other one. -/
+noncomputable def profileV2TargetEndian [order : ByteOrder] : TargetEndian :=
+  match order with
+  | ⟨endian⟩ => endian
 
 /-- Size and alignment of a sized type, corresponding to the `size` and
 `align` fields of `rustc_abi::LayoutData` (`compiler/rustc_abi/src/lib.rs`,

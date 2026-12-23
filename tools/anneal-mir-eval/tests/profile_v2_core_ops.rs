@@ -15,8 +15,8 @@
 
 use anneal_mir_eval::{
     AllocByte, Allocation, CallerMemory, CaptureInput, EvalConfig, FaultKind, IntTy, IntWidth,
-    Mutability, Outcome, PtrVal, ScalarVal, SimdElemTy, TargetEndian, TerminalOut, Ty, UbClass,
-    Val, eval_body_with_caller_mem,
+    Mutability, Outcome, PtrVal, ScalarVal, SimdElemTy, TerminalOut, Ty, UbClass, Val,
+    eval_body_with_caller_mem,
 };
 use serde_json::{Value, json};
 
@@ -29,6 +29,7 @@ mod references_and_admission;
 
 const SHARED: Mutability = Mutability::Shared;
 const MUT: Mutability = Mutability::Mut;
+const BIG_ENDIAN: &str = "aarch64_be-unknown-linux-gnu";
 
 /// What a run did, without the fault text.
 #[derive(Clone, Debug, PartialEq)]
@@ -204,7 +205,8 @@ fn run(body: Value, args: &[Val], mem: &[Allocation]) -> (Got, Vec<Allocation>) 
 /// Run the first body of `program`.
 fn run_program(program: &Value, args: &[Val], mem: &[Allocation]) -> (Got, Vec<Allocation>) {
     let program = CaptureInput::from_json_str(&program.to_string()).unwrap().into_program();
-    let config = EvalConfig::profile_v2(TargetEndian::Little);
+    // The memory has the byte order of the program's target.
+    let config = EvalConfig::for_program(&program, None).unwrap();
     let caller = CallerMemory { allocations: mem.to_vec() };
     match eval_body_with_caller_mem(&program, 0, args, caller, 1_000, &config).outcome {
         Outcome::Returned(TerminalOut::Returned { ret, caller_mem }) => {
@@ -223,12 +225,27 @@ fn run_program(program: &Value, args: &[Val], mem: &[Allocation]) -> (Got, Vec<A
 /// Run one core call that returns a `ret` in the memory `mem`.
 #[track_caller]
 fn call_in(mem: &[Allocation], op: Value, args: &[(Ty, Val)], ret: &Ty) -> (Got, Vec<Allocation>) {
+    call_for("x86_64-unknown-linux-gnu", mem, &op, args, ret)
+}
+
+/// Run one core call in a program for `target`.
+#[track_caller]
+fn call_for(
+    target: &str,
+    mem: &[Allocation],
+    op: &Value,
+    args: &[(Ty, Val)],
+    ret: &Ty,
+) -> (Got, Vec<Allocation>) {
     let mut local_tys = vec![ret.clone()];
     local_tys.extend(args.iter().map(|(ty, _)| ty.clone()));
     let operands: Vec<Value> = (1..=args.len()).map(mv).collect();
-    let blocks = [block(&[], core_call(op, &operands, 0, 1)), block(&[], json!({ "kind": "ret" }))];
+    let call = core_call(op.clone(), &operands, 0, 1);
+    let blocks = [block(&[], call), block(&[], json!({ "kind": "ret" }))];
+    let mut program = program(&[body(args.len(), &local_tys, &blocks)]);
+    program["target"] = json!(target);
     let vals: Vec<Val> = args.iter().map(|(_, val)| val.clone()).collect();
-    run(body(args.len(), &local_tys, &blocks), &vals, mem)
+    run_program(&program, &vals, mem)
 }
 
 #[track_caller]
@@ -251,12 +268,16 @@ fn integer_byte_conversions_follow_the_named_order() {
     let word = Val::u32(0x0102_0304);
     let (le, be) = (u8s(&[4, 3, 2, 1]), u8s(&[1, 2, 3, 4]));
     let bytes = array(U8, 4);
-    // Native order is that of the target, which is little-endian.
-    for (order, want) in [("le", &le), ("be", &be), ("ne", &le)] {
-        let op = int_op(&format!("int_to_{order}_bytes"), &U32);
-        assert_eq!(call(op, &[(U32, word.clone())], &bytes), Returned(want.clone()));
-        let op = int_op(&format!("int_from_{order}_bytes"), &U32);
-        assert_eq!(call(op, &[(bytes.clone(), want.clone())], &U32), Returned(word.clone()));
+    // Native order is that of the target.
+    for (target, native) in [("x86_64-unknown-linux-gnu", &le), (BIG_ENDIAN, &be)] {
+        for (order, want) in [("le", &le), ("be", &be), ("ne", native)] {
+            let op = int_op(&format!("int_to_{order}_bytes"), &U32);
+            let got = call_for(target, &[], &op, &[(U32, word.clone())], &bytes).0;
+            assert_eq!(got, Returned(want.clone()), "{op} for {target}");
+            let op = int_op(&format!("int_from_{order}_bytes"), &U32);
+            let got = call_for(target, &[], &op, &[(bytes.clone(), want.clone())], &U32).0;
+            assert_eq!(got, Returned(word.clone()), "{op} for {target}");
+        }
     }
     let short = [(array(U8, 3), u8s(&[1, 2, 3]))];
     assert_eq!(call(int_op("int_from_le_bytes", &U32), &short, &U32), Unsupported);

@@ -94,8 +94,8 @@ class ClassificationCases:
 
     def test_classify_eval_result_pre_eval_unsupported_rc3(self):
         reason = (
-            "Profile v2 only supports little-endian targets "
-            "(Trusted.MirSemantics.profileV2TargetEndian)"
+            "Profile v2 runs a program for x86_64-unknown-linux-gnu only in "
+            "little-endian memory (Trusted.MirSemantics.byteOrderAdmittedV2)"
         )
         stderr = f"unsupported program: {reason}\n"
         self.assertEqual(

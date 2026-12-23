@@ -883,9 +883,11 @@ theorem spec_and_behaviorV2_of_exec_eq {p : Program} {q : Query} {fuel : Nat}
       exact h_post
 
 /-- Profile v2 adequacy theorem for `execProgV2` with an arbitrary
-postcondition, discharging the trusted `ExecSoundnessClaimV2`. -/
-theorem wellFormed_and_spec_of_execV2_base : ExecSoundnessClaimV2 execProgV2 := by
-  intro p q fuel post h_exec
+postcondition: the body of the trusted `ExecSoundnessClaimV2 execProgV2`. -/
+theorem wellFormed_and_spec_of_execV2_base (p : Program) (q : Query) (fuel : Nat)
+    (post : TerminalOut → Prop) (h_exec : execProgV2 p fuel q post) :
+    SatisfiesPostV2 p q post ∧ ¬ DivergesV2 p q ∧
+      ∃ out, BehaviorV2 p q out ∧ post out := by
   have h_ndiv : ¬ DivergesV2 p q := by
     intro h_div
     let ⟨s₀, h_init, trace, h_tr0, h_steps⟩ := h_div
@@ -945,33 +947,6 @@ theorem wellFormed_and_spec_of_execV2_base : ExecSoundnessClaimV2 execProgV2 := 
         unfold BehaviorV2 ReachesResultV2
         rw [h_init]
         exact ⟨s_end, h_reach, h_term⟩
-
-/-- Profile v2 contract-soundness theorem tying `SafeContractV2` and
-`EffectMaskV2` to `execProgV2`, discharging the trusted
-`SafeContractSoundnessClaimV2`. -/
-theorem safeContract_soundness_of_execV2_base :
-    SafeContractSoundnessClaimV2 execProgV2 := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
-  · intro p q fuel contract hExec hPre
-    exact (wellFormed_and_spec_of_execV2_base p q fuel (contract.post q)
-      (hExec hPre)).1
-  · intro p defId body contract hBody hAdm hAll
-    refine ⟨hBody, hAdm, fun q hValid hPre => ?_⟩
-    let ⟨fuel, hExec⟩ := hAll q hValid hPre
-    exact (wellFormed_and_spec_of_execV2_base (entryProgForBody p defId) q fuel
-      (contract.post q) hExec).1
-  · intro mask pre postRet postUnw postAb q cm hMask hPost
-    have h1 := hPost.1
-    rw [hMask] at h1
-    cases h1
-  · intro mask pre postRet postUnw postAb q cm hMask hPost
-    have h1 := hPost.1
-    rw [hMask] at h1
-    cases h1
-  · intro pre postRet postUnw postAb q cm
-    refine ⟨?_, ?_⟩
-    · intro hPost; cases hPost.1
-    · intro hPost; cases hPost.1
 
 end Anneal.MirWp
 

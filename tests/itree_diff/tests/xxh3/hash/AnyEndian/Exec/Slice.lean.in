@@ -1,0 +1,132 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.WordAccess
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Slices of arrays and of words. -/
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+theorem init_ex {l : List AllocByte} (h : isSliceAllInit l = true) :
+    ∃ r, initBytes? l = some r := by
+  induction l with
+  | nil => exact ⟨[], rfl⟩
+  | cons b l ih =>
+    cases b with
+    | uninit => cases h
+    | init b p =>
+      obtain ⟨r, hr⟩ := ih h
+      exact ⟨b :: r, by unfold initBytes?; rw [hr]⟩
+
+theorem all_init : ∀ {l : List AllocByte} {r}, initBytes? l = some r → isSliceAllInit l = true
+  | [], _, _ => rfl
+  | .uninit :: _, _, h => by cases h
+  | .init b p :: l, r, h => by
+    unfold initBytes? at h
+    cases e : initBytes? l with
+    | none => rw [e] at h; cases h
+    | some r' => exact all_init (l := l) e
+
+/-- An element type whose every initialized byte pattern is a value. -/
+structure Flat (E : MirTy) (sz k : Nat) : Prop where
+  lay : layoutOfTyV2 E = some ⟨sz, k⟩
+  sized : (!isSizedNoRefV2Ty E && !isOwnedDataTyV2 E) = false
+  inh : isInhabitedV2Ty E = true
+  plain : tyContainsUnsafeCellOrAtomic E = false
+  heap : tyHasHeapHandleV2 E = false
+  int : V2Memory.Internal.v2IsIntMirTy E = false
+  dec : ∀ l r, l.length = sz → initBytes? l = some r → ∃ v, decodeValV2 profileV2TargetEndian E l =
+      .ok (some v)
+
+theorem dec_ints (w : IntWidth) : ∀ n l r, l.length = n * w.byteSize → initBytes? l = some r →
+    ∃ vs, decodeFixedChunks w.byteSize (decodeValV2 profileV2TargetEndian (.int w false)) n l = .ok
+        (some vs)
+  | 0, l, r, h, _ => by
+    rw [Nat.zero_mul] at h
+    exact ⟨[], by rw [List.length_eq_zero_iff.mp h]; rfl⟩
+  | n + 1, l, r, h, hr => by
+    rw [Nat.succ_mul] at h
+    obtain ⟨vs, hv⟩ := dec_ints w n (l.drop w.byteSize) _ (by rw [List.length_drop]; omega)
+        (initBytes?_drop _ _ _ hr)
+    have e := (LeBytesBridge.decodeVal_int_of_initBytes? profileV2TargetEndian w false
+      (bs := l.take w.byteSize) (by rw [List.length_take]; omega) (initBytes?_take _ _ _ hr)).1
+    exact ⟨_, by
+      rw [decodeFixedChunks, hv]
+      rw [show decodeValV2 profileV2TargetEndian (.int w false) (l.take w.byteSize) = _ from e]⟩
+
+theorem flat_arr (w : IntWidth) (hw : w = .i8 ∨ w = .i64) (n : Nat) :
+    Flat (.array (.int w false) n) (n * w.byteSize) (intLayout w).alignLog2 := by
+  refine ⟨?_, ?_, ?_, rfl, rfl, rfl, fun l r h hr => ?_⟩
+  · rcases hw with rfl | rfl <;> rfl
+  · unfold isSizedNoRefV2Ty; rcases hw with rfl | rfl <;> rfl
+  · dsimp only [isInhabitedV2Ty]; exact Bool.or_true _
+  · obtain ⟨vs, hv⟩ := dec_ints w n l r h hr
+    refine ⟨.array vs, ?_⟩
+    unfold decodeValV2
+    rw [show layoutOfTyV2 (.int w false) = some ⟨w.byteSize,
+        (intLayout w).alignLog2⟩ from by rcases hw with rfl | rfl <;> rfl]
+    dsimp only
+    rw [h, Nat.beq_refl, hv]; rfl
+
+theorem flat_elems {E sz k} (F : Flat E sz k) (l : List AllocByte) :
+    ∀ c off, off + c * sz ≤ l.length →
+    isSliceAllInit ((l.drop off).take (c * sz)) = true → validateSliceElemsV2 E l sz off c = .ok ()
+  | 0, _, _, _ => rfl
+  | c + 1, off, h, hi => by
+    rw [Nat.succ_mul] at h
+    obtain ⟨r, hr⟩ := init_ex hi
+    have h1 := initBytes?_take sz _ _ hr
+    rw [List.take_take, Nat.min_eq_left (by rw [Nat.succ_mul]; omega)] at h1
+    obtain ⟨v, hv⟩ := F.dec _ _ (list_drop_take_len off sz l (by omega)) h1
+    have h2 := initBytes?_drop sz _ _ hr
+    rw [List.drop_take, List.drop_drop, show (c + 1) * sz - sz = c * sz by rw [Nat.succ_mul]; omega]
+        at h2
+    unfold validateSliceElemsV2
+    dsimp only
+    rw [hv]
+    exact flat_elems F l c (off + sz) (by omega) (all_init h2)
+
+theorem seg_raw {m mu p off c a sz k} (e : findAllocation p m.allocations = some a)
+    (hl : a.live = true)
+    (hb : off + c * sz ≤ a.bytes.length) (ha : isAligned a off k = true)
+    (hm : mu = Mutability.mut → a.mutability = .mut) (h1 : off < 18446744073709551616)
+        (h2 : c < 9223372036854775808) (h3 : c * sz < 9223372036854775808) :
+    sliceRefRawCheck m (Mutability.beq mu .mut) sz k ⟨some p, .ofNat off, .isize⟩ (.ofNat c) = .ok
+        (some a) := by
+  unfold sliceRefRawCheck
+  dsimp only
+  rw [un (n := off) (by omega), un (n := c) (by omega),
+      show Nat.blt (c * sz) isizeMaxBytes = true from Nat.ble_eq_true_of_le h3, e]
+  dsimp only
+  rw [hl, show isInBounds a off (c * sz) = true from Nat.ble_eq_true_of_le hb, ha]
+  cases mu with
+  | shared => rfl
+  | «mut» => rw [hm rfl]; cases Nat.blt 0 (c * sz) <;> rfl
+
+theorem seg_valid {m mu p off c a E sz k} (F : Flat E sz k)
+    (e : findAllocation p m.allocations = some a) (hl : a.live = true)
+    (hb : off + c * sz ≤ a.bytes.length)
+        (hi : isSliceAllInit ((a.bytes.drop off).take (c * sz)) = true)
+        (ha : isAligned a off k = true)
+    (hm : mu = Mutability.mut → a.mutability = .mut) (h1 : off < 18446744073709551616)
+        (h2 : c < 9223372036854775808) (h3 : c * sz < 9223372036854775808) :
+    refValidInMem m mu (.slice E) (.slicePtr ⟨some p, .ofNat off, .isize⟩ (.ofNat c)) = .ok () := by
+  rw [V2Memory.Internal.refValidInMem_slice_nonint_eq _ _ _ _ _ F.int, F.sized, F.lay]
+  dsimp only
+  unfold V2Memory.Internal.sliceNonIntBody
+  dsimp only
+  rw [F.inh, seg_raw e hl hb ha hm h1 h2 h3]
+  dsimp only
+  rw [F.plain, F.heap, un (n := off) (by omega), un (n := c) (by omega),
+      flat_elems F a.bytes c off hb hi]
+  cases Nat.blt 0 c <;> cases Nat.beq c 0 || Nat.beq sz 0 <;> rfl
+end
+
+end Xxh

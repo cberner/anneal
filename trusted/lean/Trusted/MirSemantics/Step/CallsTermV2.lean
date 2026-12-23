@@ -34,6 +34,8 @@ namespace Trusted.MirSemantics
 
 open Trusted.MirAst
 
+variable [ByteOrder]
+
 /-!
 # Small-Step Execution Cluster: `CallsTermV2` (`Trusted.MirSemantics.Step.CallsTermV2`)
 

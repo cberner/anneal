@@ -1,0 +1,225 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Exec.ByteCell
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Constant data, byte conversion and evaluation of byte cells. -/
+namespace Xxh
+set_option maxRecDepth 100000
+
+noncomputable section
+
+/-- The default secret as one number, first byte lowest. -/
+def dflt : Nat :=
+  0x7e404bbbcafbd7af280416958f3acb45ce31d07ad1b8f88ffca1477d58be162b9e68d429265516d349daf0b751dd0d17eb6313faffa081c5c3ebd33483acc5ea647378d9c97e9fc83159b4cd4be0518a1d4f0bc7c7bbdcf93f349ce33f76faa8d8acdea946ef19384ef90da297486471a32e531b8b65d088cb00c391bb52283c4c263a81e69035e08e2443f7744608b82172ffcc7dd05a8278e5c0cc4ee679cb1f67b3b7a4a44072db979083e96dd4de1cad21f72c81017cbe4ba423396cfeb8
+
+/-- The number is the default secret. Proofs keep the variable, so that nothing
+evaluates it. -/
+structure Dflt (D : Nat) : Prop where
+  eq : D = dflt
+
+@[mir_rule] theorem toLe64 (x : BitVec 64) :
+    execIntToBytes .little .i64 false [(.int .i64 false, u64 x)] (.array B8 8) = .ok
+        (bv x.toNat 8) := by
+  have h : ScalarVal.wf ⟨.i64, false, .ofNat 128 x.toNat⟩ = true := by
+    unfold ScalarVal.wf
+    rw [show truncateBits (ScalarVal.mk .i64 false (.ofNat 128 x.toNat)).width
+        (.ofNat 128 x.toNat) = .ofNat 128 x.toNat from truncateBits_of_toNat_lt
+        (canon_lt (w := .i64) x.isLt)]
+    exact decide_eq_true rfl
+  rw [u64_def]
+  change (if (_ || !ScalarVal.wf ⟨.i64, false, .ofNat 128 x.toNat⟩) = true then _ else _) = _
+  rw [h]
+  change Except.ok (Val.array ((leBytesOfNat 8 (BitVec.ofNat 128 x.toNat).toNat).map _)) = _
+  rw [bv128_round (Nat.lt_trans x.isLt (by decide))]; rfl
+
+theorem rodata_ref {bs : List RodataByte} {al n D locals mem}
+    (hb : bs.map rodataByteToAllocByte = byt n D)
+    (hn : Nat.blt n 9223372036854775808 = true) (ha : Nat.ble al 29 = true) (hl : bs.length = n) :
+    evalRodataRefConstV2 (.ref .shared (.array B8 n)) bs al 0 none locals mem =
+      .ok (.ref .shared (.array B8 n), some (.ptr ⟨some (mem.nextAllocId), .ofNat 0, .isize⟩),
+          locals, (allocRodataMemory mem (byt n D) al).1) := by
+  subst hl
+  have hn' : bs.length < 9223372036854775808 := Nat.le_of_ble_eq_true hn
+  have e : findAllocation (mem.nextAllocId)
+      (allocRodataMemory mem (byt bs.length D) al).1.allocations =
+      some ⟨mem.nextAllocId, al, .shared, byt bs.length D, true⟩ := find_eq rfl
+  unfold evalRodataRefConstV2
+  rw [show Nat.blt bs.length isizeMaxBytes = true from hn, ha, hb]
+  rw [ite_eq_right (show ¬ (!true || !true || !Nat.blt 0 (Nat.pow 2 64)) =
+      true from Bool.false_ne_true)]
+  change (if (isUnsizedTy (.array B8 bs.length) || !rodataPointeeOkV2 (.array B8 bs.length)
+      (byt bs.length D) 0) = true then _ else _) = _
+  rw [show rodataPointeeOkV2 (.array B8 bs.length) (byt bs.length D) 0 =
+      true from by unfold rodataPointeeOkV2; rfl,
+    ite_eq_right (show ¬ (isUnsizedTy (.array B8 bs.length) || !true) =
+        true from Bool.false_ne_true)]
+  refine Eq.trans (b := match refValidInMem (allocRodataMemory mem (byt bs.length D) al).1 .shared
+      (.array B8 bs.length) (.ptr ⟨some (mem.nextAllocId), .ofNat 0, .isize⟩) with
+    | .error k => Except.error k
+    | .ok () =>
+      .ok (.ref .shared (.array B8 bs.length), some (.ptr ⟨some (mem.nextAllocId), .ofNat 0,
+          .isize⟩), locals, (allocRodataMemory mem (byt bs.length D) al).1)) rfl ?_
+  rw [cell_array e 0 bs.length rfl (by omega) hn']
+
+@[mir_rule] theorem byt_zero : byt 192 0 = lv 24 fun _ => 0 := by
+  rw [lv_byt]
+  have : ∀ n, pack n (fun _ => 0) = 0 := fun n => by
+    induction n with
+    | zero => exact pack_zero _
+    | succ n ih => rw [pack_succ, ih]; exact (Nat.zero_add _).trans (Nat.zero_mul _)
+  rw [this]
+
+theorem bv_u8 (D k) : bv D k = .array ((leBytesOfNat k D).map fun b => u8 b.toBitVec) :=
+  congrArg Val.array (List.map_congr_left fun b _ => (u8_def b.toBitVec).symm)
+end
+open Lean Meta Elab Tactic
+
+/-- Restate the value of a local. The proof shows that the new value equals one
+that evaluates to the old value. -/
+elab "mir_slot " i:num " := " t:term " using " h:term : tactic => do
+  let g ← getMainGoal
+  g.withContext do
+    let e ← elabTermEnsuringType t (mkConst ``Val)
+    Term.synthesizeSyntheticMVarsNoPostponing
+    let e ← instantiateMVars e
+    let_expr Reach p s q := ← whnfR (← g.getType) | throwError "not a Reach goal"
+    let_expr Trusted.MirSemantics.State.mk fs cm m := s | throwError "not a state"
+    let fr :: rest ← items fs | throwError "no frame"
+    let ls ← items (fr.getArg! 3)
+    let some old := ls[i.getNat]? | throwError "no slot"
+    unless old.isAppOfArity ``LocalSlot.immediate 1 do throwError "slot in memory"
+    let_expr Option.some _ v := old.appArg! | throwError "empty slot"
+    let h ← Term.elabTermAndSynthesize h none
+    let some (_, l, r) := (← instantiateMVars (← inferType h)).eq? | throwError "not an equation"
+    unless ← isDefEq l e do throwError "the equation does not start with the new value"
+    unless ← ofExceptKernelException (Kernel.isDefEq (← getEnv) (← getLCtx) r v) do
+      throwError "other value{indentExpr v}"
+    let M ← withLocalDeclD `v (mkConst ``Val) fun x => do
+      let new := mkApp (mkConst ``LocalSlot.immediate) (← mkAppM ``Option.some #[x])
+      let fr' := mkAppN fr.getAppFn
+          (fr.getAppArgs.set! 3 (← mkListLit (mkConst ``LocalSlot) (ls.set i.getNat new)))
+      let s' := mkApp3 s.getAppFn (← mkListLit (mkConst ``FrameState) (fr' :: rest)) cm m
+      mkLambdaFVars #[x] (mkApp3 (mkConst ``Reach) p s' q)
+    let y ← mkFreshExprSyntheticOpaqueMVar (M.beta #[e]) (← g.getTag)
+    let h ← mkExpectedTypeHint h (← mkEq e v)
+    g.assign (← mkExpectedTypeHint (← mkEqNDRec M y h) (← g.getType))
+    replaceMainGoal [y.mvarId!]
+
+/-- The byte literals of a constant. -/
+partial def litBytes (e : Expr) : MetaM (Array Nat) := do
+  match e.getAppFnArgs with
+  | (``List.append, #[_, a, b]) => return (← litBytes a) ++ (← litBytes b)
+  | (``List.cons, #[_, a, b]) =>
+    let_expr RodataByte.init x := a | throwError "uninitialized constant byte"
+    let some n ← natLit? (← mkAppM ``UInt8.toNat #[x]) | throwError "constant byte"
+    return #[n] ++ (← litBytes b)
+  | (``List.nil, _) => return #[]
+  | _ => match ← unfoldDefinition? e with
+    | some e => litBytes e
+    | none => throwError "constant bytes"
+
+/-- The reference to a constant byte array. -/
+def rodataRule (t : Expr) : MetaM (Option Res) := do
+  let (``evalRodataRefConstV2, #[_, bs, al, _, _, l, m]) := ← fnArgs t | return none
+  let v ← litBytes bs
+  let D := v.foldr (fun b n => b + 256 * n) 0
+  let some d := (← getUnfoldableConst? ``dflt).bind (·.value?) | return none
+  unless (← natLit? d) == some D do throwError "no name for the constant bytes"
+  let n := mkNatLit v.size
+  let bytes ← mkAppM ``List.map #[mkConst ``rodataByteToAllocByte, bs]
+  let hb ← mkExpectedTypeHint (← mkEqRefl (← mkAppM ``byt #[n, mkConst ``dflt]))
+      (← mkEq bytes (← mkAppM ``byt #[n, mkConst ``dflt]))
+  let some (x, h) ← (do
+    for d in ← getLCtx do
+      if let some x := (← instantiateMVars d.type).app1? ``Dflt then return some (x, d.toExpr)
+    return none) | throwError "no variable for the default secret"
+  let D := x
+  let hb ← mkEqTrans hb (← mkCongrArg (← mkAppM ``byt #[n]) (← mkEqSymm (← mkAppM ``Dflt.eq #[h])))
+  let tr := ← mkEqRefl (mkConst ``true)
+  let hl ← mkExpectedTypeHint (← mkEqRefl n) (← mkEq (← mkAppM ``List.length #[bs]) n)
+  let ht (e : Expr) : MetaM Expr := do mkExpectedTypeHint tr (← mkEq e (mkConst ``true))
+  let h ← mkAppOptM ``rodata_ref #[bs, al, n, D, l, m, hb,
+      ← ht (← mkAppM ``Nat.blt #[n, mkNatLit 9223372036854775808]),
+      ← ht (← mkAppM ``Nat.ble #[al, mkNatLit 29]), hl]
+  let some (_, lhs, r) := (← inferType h).eq? | return none
+  unless ← sameApp lhs t do return none
+  return some { expr := r, proof? := h }
+
+/-- Byte accesses to a cell of the state, and copies into it. -/
+def byteRule (t : Expr) : MetaM (Option Res) := do
+  let cell (m c : Expr) : MetaM (Option (Expr × Expr)) := do
+    let l := mkApp (mkConst ``MemoryState.allocations) m
+    let some (a, e) ← lookup c (← tidyAllocs l) | return none
+    let_expr Allocation.mk _ _ _ b _ := a | return none
+    return some (b, ← mkExpectedTypeHint e (← mkEq (← mkAppM ``findAllocation #[c, l])
+        (← mkAppM ``Option.some #[a])))
+  match ← fnArgs t with
+  | (``refValidInMem, #[m, _, ty, v]) =>
+    let some (c, o, n) ← ptrOf v | return none
+    let some (b, e) ← cell m c | return none
+    let wide := b.isAppOf ``lv
+    unless wide || b.isAppOf ``byt do return none
+    match n, (← whnfR ty).getAppFnArgs with
+    | some n, (``MirTy.slice, #[x]) =>
+      unless ← isDefEq x (mkConst ``B8) do return none
+      closeBy (if wide then ``lv_slice8 else ``byt_slice8) #[e, o, n] t
+    | none, (``MirTy.array, #[x, n]) =>
+      unless ← isDefEq x (mkConst ``B8) do return none
+      closeBy (if wide then ``lv_array8 else ``cell_array) #[e, o, n] t
+    | _, _ => return none
+  | (``storeIndirectV2, #[m, ty, pl, v]) =>
+    let .app (.app _ c) _ ← whnfR pl | return none
+    let (``MirTy.array, #[_, _]) := (← whnfR ty).getAppFnArgs | return none
+    unless v.isAppOf ``bv do return none
+    let l := mkApp (mkConst ``MemoryState.allocations) m
+    let some (a, e) ← lookup c (← tidyAllocs l) | return none
+    let e ← mkExpectedTypeHint e (← mkEq (← mkAppM ``findAllocation #[c, l])
+        (← mkAppM ``Option.some #[a]))
+    closeBy ``byt_store #[e] t
+  | (``execSliceCopyFromSlice, #[m, _, args, _]) =>
+    let some (_, [x, y]) := (← instantiateMVars args).listLit? | return none
+    let_expr Prod.mk _ _ _ x := x | return none
+    let_expr Prod.mk _ _ _ y := y | return none
+    let some (c, o, _) ← ptrOf x | return none
+    let some (c', _, _) ← ptrOf y | return none
+    let some (_, e) ← cell m c | return none
+    let some (_, e') ← cell m c' | return none
+    let some j ← divIdx o 8 | return none
+    closeBy ``copy_word #[e, e', o, j] t
+  | _ => return none
+
+/-- A cell of the state as a readable range. -/
+def cellRange (m c : Expr) : MetaM (Option Expr) := do
+  let l := mkApp (mkConst ``MemoryState.allocations) m
+  let some (a, e) ← lookup c (← tidyAllocs l) | return none
+  let_expr Allocation.mk _ _ _ b _ := a | return none
+  let e ← mkExpectedTypeHint e (← mkEq (← mkAppM ``findAllocation #[c, l])
+      (← mkAppM ``Option.some #[a]))
+  let go (n : Name) : MetaM (Option Expr) := do
+    let (ms, _, _) ← forallMetaTelescope (← inferType (← mkConstWithFreshMVarLevels n))
+    unless ← isDefEq ms.back! e do return none
+    let hn := ms[ms.size - 2]!
+    let some q ← closeFact (← instantiateMVars (← inferType hn)) | return none
+    hn.mvarId!.assign q
+    return some (← instantiateMVars (← mkAppOptM n (ms.map some)))
+  if b.isAppOf ``byt then go ``byt_buf else if b.isAppOf ``lv then go ``lv_buf else return none
+
+initialize
+  for n in [``byt, ``dflt, ``evalRodataRefConstV2, ``execSliceCopyFromSlice, ``execIntToBytes] do
+    blockedRef.modify (·.insert n)
+  codecRef.modify (``byt_codec :: ·)
+  cellRef.set cellRange
+  let old ← memRuleRef.get
+  memRuleRef.set fun t => do
+    if let some r ← old t then return some r
+    if let some r ← byteRule t then return some r
+    rodataRule t
+
+end Xxh

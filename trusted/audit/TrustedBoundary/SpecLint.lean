@@ -2602,6 +2602,22 @@ def findRefOutsideBarrier? (env : Environment) (inScope : Name → Bool)
       s!"reachable from {root}")
   return none
 
+/-- Open the leading instance arguments of the constant `n` of type `ty`, such
+as the byte order that a Profile v2 `ExecutionModel` takes. Return a local
+context with one variable for each, the application, and its type. -/
+def openInstanceBinders (n : Name) (ty : Expr) :
+    LocalContext × Expr × Expr := Id.run do
+  let mut lctx : LocalContext := {}
+  let mut app := mkConst n
+  let mut ty := peelMData ty
+  for i in [0:16] do
+    let .forallE binder dom body .instImplicit := ty | break
+    let fv : FVarId := { name := Name.num `_anneal_open_instance i }
+    lctx := lctx.mkLocalDecl fv binder dom .instImplicit
+    app := mkApp app (.fvar fv)
+    ty := peelMData (body.instantiate1 (.fvar fv))
+  return (lctx, app, ty)
+
 /-- Reject a canonical target theorem root that skips callee safety discharge
 at intra-crate calls to `unsafe fn` callees. Profile v2 and envelope models
 admit such calls and run the callee's body without checking its safety
@@ -2639,16 +2655,15 @@ def verifyCallSafetyWiring (env : Environment) (canonicalRoot : Name)
     let progFVar : FVarId := { name := `_anneal_call_safety_prog }
     for m in selVal.getUsedConstants do
       let some mCi := findInScope? env inScope m | continue
-      let ty := peelMData mCi.type
+      let (instances, model, ty) := openInstanceBinders m mCi.type
       unless ty.getAppFn.constName? == some `Trusted.Framework.ExecutionModel &&
           ty.getAppNumArgs == 6 && mCi.levelParams.isEmpty do
         continue
       let tyArgs := ty.getAppArgs
-      let lctx := ({} : LocalContext)
-        |>.mkLocalDecl progFVar `p tyArgs[0]! .default .default
+      let lctx := instances.mkLocalDecl progFVar `p tyArgs[0]! .default .default
       let hasUnsafeCall := mkApp
         (mkAppN (mkConst `Trusted.Framework.ExecutionModel.hasUnsafeCall)
-          (tyArgs.push (mkConst m)))
+          (tyArgs.push model))
         (.fvar progFVar)
       if extractBoolLit? env lctx hasUnsafeCall == some false &&
           !noUnsafeCallModels.contains m then
@@ -3153,6 +3168,70 @@ def findCtorFieldIdx? (fieldName : Name) (numParams : Nat) :
       else
         findCtorFieldIdx? fieldName numParams fuel b (idx + 1)
     | _ => none
+
+/-- The classes whose instances describe the machine of the MIR semantics. Each
+comes with the function that gives the instance for a `CaptureTarget`. The
+claims run a program with the instances of its target. -/
+def machineInstances : List (Name × Name) :=
+  [(`Trusted.MirSemantics.ByteOrder, `Trusted.MirSemantics.targetByteOrder)]
+
+/-- Whether `e` is a closed application whose type is the constant `cls`. -/
+def isClosedTermOf (env : Environment) (cls : Name) (e : Expr) : Bool :=
+  Id.run do
+    let .const f _ := e.getAppFn | return false
+    if e.hasLooseBVars then return false
+    let some ci := env.find? f | return false
+    let mut ty := ci.type
+    for _ in [0:e.getAppNumArgs] do
+      let .forallE _ _ body _ := ty | return false
+      ty := body
+    return ty.isConstOf cls
+
+/-- Reject a specification that describes another machine than the one on which
+the claim runs the program `subjectName`.
+
+Lean inserts the instances of `machineInstances` that are in scope where a
+specification uses the semantics, for example in `BehaviorV2`. A specification
+cannot import the captured module, which declares those of the program's target.
+If it does not declare them itself, or only after its first definition, it
+speaks about the default machine. Its `property` could then be provable although
+it says nothing about the program. So every closed instance in the authored
+declarations `specConsts` must be the one of the target.
+
+The same holds for every other declaration that the specification reaches
+(`reached`, with the dependencies `edges`), because some definitions of
+`Trusted`, such as those of `Trusted.Concurrency`, are fixed to the default
+machine. A definition that gives an instance, such as `targetByteOrder`, is
+exempt: the instance counts where something uses it.
+
+An instance that is a bound variable belongs to a definition for every machine.
+A claim that does not depend on the machine, such as one of Profile v1, does not
+bring the function of a class into `env`, and then this checks nothing. -/
+def verifySpecMachine (env : Environment) (subjectName : Name)
+    (specConsts : List Name) (reached : NameSet)
+    (edges : Std.HashMap Name NameSet) : IO Unit := do
+  let some (.ctorInfo cv) := env.find? `Trusted.MirAst.Program.mk | return
+  let some idx := findCtorFieldIdx? `target cv.numParams 64 cv.type 0 | return
+  let target := Expr.proj `Trusted.MirAst.Program idx (mkConst subjectName)
+  for (cls, ofTarget) in machineInstances do
+    unless env.contains ofTarget do continue
+    let expected := mkApp (mkConst ofTarget) target
+    unless (Kernel.check env {} expected).isOk do
+      fail s!"unable to determine the {cls} of {subjectName}"
+    let isOther (e : Expr) : Bool :=
+      isClosedTermOf env cls e &&
+        !(Kernel.isDefEq env {} e expected matches .ok true)
+    let instances := reached.toList.filter fun n =>
+      (env.find? n).any (·.type.getForallBody.isConstOf cls)
+    let users := reached.toList.filter fun n =>
+      !instances.contains n && instances.any (edges.getD n {}).contains
+    for (kind, names) in [("declaration", specConsts), ("dependency", users)] do
+      for n in names do
+        let some ci := env.find? n | continue
+        for e in ci.type :: (ci.value? true).toList do
+          if let some inst := e.find? isOther then
+            fail (s!"specification {kind} {n} describes another machine " ++
+              s!"than the target of {subjectName}: {inst} is not its {cls}")
 
 /-- Extract authenticated `"mirProfileVersion"`, `"specificationUserDecls"`, and
 `"specificationEnvelope"` JSON fields for structured envelope roots. -/

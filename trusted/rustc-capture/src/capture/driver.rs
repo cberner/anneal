@@ -1846,8 +1846,9 @@ pub(super) fn checked_target_profile(
 ) -> Result<(u64, &'static str), Failure> {
     match endian {
         Endian::Little if pointer_bits == 64 => Ok((pointer_bits, "little")),
+        Endian::Big if pointer_bits == 64 => Ok((pointer_bits, "big")),
         Endian::Little | Endian::Big => {
-            Err(Failure::unsupported("only 64-bit little-endian targets are modeled"))
+            Err(Failure::unsupported("only 64-bit targets are modeled"))
         }
     }
 }
@@ -2015,9 +2016,11 @@ pub(super) fn verified_profile_config(
     // `pointer_size` is the compiler's "pointer size in the default data
     // address space". `endian` is the "Endianness of the target, which must
     // match cfg(target-endian)", set to `Endian::Little` by the data-layout
-    // specification `"e"`. The owned syntax fixes both that width and
-    // endianness; neither a host-width guess nor a target-name heuristic
-    // supplies them.
+    // specification `"e"` and to `Endian::Big` by `"E"`. The owned syntax fixes
+    // that width, and `Trusted.MirSemantics.targetByteOrder` gives the
+    // endianness of each target. `check_session_target` requires the data
+    // layout of the target in the session, so neither a host-width guess nor a
+    // target-name heuristic supplies them.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L674-L678
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L259-L260
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L444

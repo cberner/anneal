@@ -2010,14 +2010,16 @@ fn range_iterator_contracts() {
 pub fn forward(n: usize) -> usize { let mut s = 0; for i in 0..n { s ^= i; } s }
 pub fn reverse(n: usize) -> usize { let mut s = 0; for i in (0..=n).rev() { s ^= i; } s }
 pub fn narrow(n: u16) -> u16 { let mut s = 0; for i in 0..n { s ^= i; } s }
+pub fn signed(n: i64) -> i64 { let mut s = 0; for i in (-n..=n).rev() { s ^= i; } s }
+pub fn letters(n: char) -> u32 { let mut s = 0; for c in 'a'..n { s ^= c as u32; } s }
 "#,
         &["-Cpanic=abort"],
     );
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in ["forward", "reverse"] {
+    for n in ["forward", "reverse", "narrow", "signed"] {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
-    assert!(!get("narrow").direct_blockers.is_empty());
+    assert!(!get("letters").direct_blockers.is_empty());
 }
 
 #[test]

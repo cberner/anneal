@@ -1965,3 +1965,30 @@ description = "The variant must move the page into its active field."
 anchor = 'if matches!(fields.as_slice(), [Operand::Move { local: 4 }])'
 replacement = 'if fields.len() == 1'
 unit_test_name = "extract::tests::inactive_storage_requires_the_checked_move_constructor"
+
+[[guards]]
+guard_id = "extract_ir_range_of_core"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "Ty::range_index takes a struct only if it is the Range of core"
+anchor = "            Self::Struct(s) if s.is_core_range(\"Range\") => match s.fields() {"
+replacement = "            Self::Struct(s) if s.fields().len() == 2 => match s.fields() {"
+unit_test_name = "ir::tests::core_calls::range_core_calls_need_a_range_of_core_and_its_profile"
+
+[[guards]]
+guard_id = "extract_ir_range_inclusive_of_core"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "Ty::inclusive_range_index takes a struct only if it is the RangeInclusive of core"
+anchor = "            Self::Struct(s) if s.is_core_range(\"RangeInclusive\") => match s.fields() {"
+replacement = "            Self::Struct(s) => match s.fields() {"
+unit_test_name = "ir::tests::core_calls::range_core_calls_need_a_range_of_core_and_its_profile"
+
+[[guards]]
+guard_id = "extract_ir_range_index_mode"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "range_op_index admits only ranges over usize outside the default profile"
+anchor = "        .filter(|index| mode == AliasingMode::NoAliasingV2 || **index == usize_ty)"
+replacement = "        .filter(|index| mode == AliasingMode::NoAliasingV2 || **index != usize_ty || true)"
+unit_test_name = "ir::tests::core_calls::range_core_calls_need_a_range_of_core_and_its_profile"

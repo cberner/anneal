@@ -61,6 +61,8 @@ mod panic_abort;
 mod raw_ptr;
 #[path = "profile_v2_e2e/structs_and_aggregates.rs"]
 mod structs_and_aggregates;
+#[path = "profile_v2_e2e/table_lookups.rs"]
+mod table_lookups;
 #[path = "profile_v2_e2e/vec_ops.rs"]
 mod vec_ops;
 #[path = "profile_v2_e2e/zerocopy.rs"]
@@ -139,6 +141,11 @@ fn verifies_slice_and_vec_index_panic_twins() {
 #[test]
 fn verifies_profile_v2_slice_struct_copy_and_rejects_wrong_oob() {
     arrays_and_indexing::verifies_profile_v2_slice_struct_copy_and_rejects_wrong_oob();
+}
+
+#[test]
+fn verifies_table_lookups_and_rejects_a_larger_entry() {
+    table_lookups::verifies_table_lookups_and_rejects_a_larger_entry();
 }
 
 #[cfg(unix)]

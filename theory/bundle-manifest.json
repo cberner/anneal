@@ -56,6 +56,9 @@
       "path": "theory/Anneal/BitVecArith.lean"
     },
     {
+      "path": "theory/Anneal/ByteIterV2.lean"
+    },
+    {
       "path": "theory/Anneal/CallSummaryV2.lean"
     },
     {
@@ -66,6 +69,9 @@
     },
     {
       "path": "theory/Anneal/ConjunctiveWp/Wlp.lean"
+    },
+    {
+      "path": "theory/Anneal/ConstTableV2.lean"
     },
     {
       "path": "theory/Anneal/Core/BitValidity.lean"

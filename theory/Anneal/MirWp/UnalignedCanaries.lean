@@ -23,13 +23,13 @@ theorem transfer_baseline (m : Mutability) (n : Nat) (w : IntWidth)
     (word : MirTy) (extra : List StatementKind) :
     transfer m n w word extra =
       Unaligned.transfer (if Mutability.beq m .mut then "store" else "load")
-        .baseline m w n word extra :=
+        [] m w n word extra :=
   rfl
 
 noncomputable abbrev word := MirTy.simd (.int .i64 true) 4 5
 
 noncomputable abbrev loadBody :=
-  Unaligned.transfer "load" .avx2 .shared .i8 32 word
+  Unaligned.transfer "load" [.avx2] .shared .i8 32 word
 
 @[expose] def source (last : AllocByte) : Allocation :=
   { allocId := 1, alignLog2 := 0, mutability := .mut
@@ -69,7 +69,7 @@ theorem vector_load_invalid :
 cannot reinterpret even a single byte carrying provenance. -/
 theorem vector_load_requires_array :
     let a := source (.init 7 (some 1))
-    let other := Unaligned.transfer "load" .avx2 .shared .i8 32 word
+    let other := Unaligned.transfer "load" [.avx2] .shared .i8 32 word
       [.assign ⟨1, []⟩ (.use (.copy ⟨1, []⟩))]
     singleArrayAccessV2 other = false ∧
     readAt other a ptr = .fault .unsupported ∧
@@ -81,7 +81,7 @@ theorem vector_load_requires_array :
 noncomputable abbrev u64 := MirTy.int .i64 false
 
 noncomputable abbrev intBody :=
-  Unaligned.transfer "load" .baseline .shared .i8 8 u64
+  Unaligned.transfer "load" [] .shared .i8 8 u64
 
 @[expose] def intSource (last : AllocByte) : Allocation :=
   { allocId := 1, alignLog2 := 0, mutability := .mut
@@ -102,7 +102,7 @@ theorem int_load_boundary :
 /-- The store replaces marked bytes by the bytes of its argument, lowest
 first, and keeps the marked byte in front of the array. -/
 theorem int_store_boundary :
-    let b := Unaligned.transfer "store" .baseline .mut .i8 8 u64
+    let b := Unaligned.transfer "store" [] .mut .i8 8 u64
     let p := { (program .mut) with bodies := [b] }
     let q : Query :=
       ⟨[ptr, .scalar ⟨.i64, false, 0x0807060504030201⟩],
@@ -130,7 +130,7 @@ theorem int_load_invalid :
 with a competing access and with no body at all. -/
 theorem int_load_requires_array :
     let a := intSource (.init 7 (some 1))
-    let other := Unaligned.transfer "load" .baseline .shared .i8 8 u64
+    let other := Unaligned.transfer "load" [] .shared .i8 8 u64
       [.assign ⟨1, []⟩ (.use (.copy ⟨1, []⟩))]
     singleArrayAccessV2 intBody = true ∧ singleArrayAccessV2 other = false ∧
     readAt other a ptr u64 = .fault .unsupported ∧
@@ -179,26 +179,26 @@ theorem vector_load_symbolic_source :
 
 /-- Full per-body verification also applies to the wider word-array store. -/
 theorem vector_store_verified (specs : SpecsV2) :
-    let b := Unaligned.transfer "store" .avx512f .mut .i64 8
+    let b := Unaligned.transfer "store" [.avx512f] .mut .i64 8
       (.simd (.int .i64 true) 8 6)
     BodyVerifiedWithCallSafetyV2 { (program .mut) with bodies := [b] }
       0 b specs :=
-  Unaligned.store_verified (name := "store") (feature := .avx512f)
+  Unaligned.store_verified (name := "store") (feature := [.avx512f])
     (w := .i64) (k := 8) (n := 8) (a := 6) specs rfl rfl rfl rfl rfl
 
 /-- The same lemmas verify one integer over a byte array and over an array
 of wider elements. -/
 theorem int_transfers_verified (specs : SpecsV2) :
-    let load := Unaligned.transfer "load" .baseline .shared .i32 2
+    let load := Unaligned.transfer "load" [] .shared .i32 2
       (.int .i64 true)
-    let store := Unaligned.transfer "store" .baseline .mut .i8 8 u64
+    let store := Unaligned.transfer "store" [] .mut .i8 8 u64
     BodyVerifiedWithCallSafetyV2
         { (program .shared) with bodies := [load] } 0 load specs ∧
       BodyVerifiedWithCallSafetyV2
         { (program .mut) with bodies := [store] } 0 store specs :=
-  ⟨Unaligned.load_bits_verified (name := "load") (feature := .baseline)
+  ⟨Unaligned.load_bits_verified (name := "load") (feature := [])
       (w := .i32) (k := 2) specs (.int .i64 true) rfl rfl rfl rfl,
-    Unaligned.store_bits_verified (name := "store") (feature := .baseline)
+    Unaligned.store_bits_verified (name := "store") (feature := [])
       (w := .i8) (k := 8) specs (.int .i64 false) rfl rfl rfl rfl⟩
 
 /-! ## NEON helpers -/

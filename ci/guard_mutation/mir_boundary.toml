@@ -254,8 +254,8 @@ guard_id = "boundary_v2_target_machine_x86_feature"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "An aarch64 program has no body with an x86 entry feature"
-anchor = "      coversX86 .baseline body.targetFeature) &&"
-replacement = "      true) &&"
+anchor = "  (x86 || p.targetFeature.isEmpty && body.targetFeature.isEmpty) &&"
+replacement = "  (x86 || p.targetFeature.isEmpty) &&"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_machine_x86_feature"
 needs_wf_helper = false
@@ -265,8 +265,8 @@ guard_id = "boundary_v2_target_machine_x86_build_feature"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "An aarch64 program was not compiled with an x86 feature"
-anchor = "  (x86 || coversX86 .baseline p.targetFeature &&"
-replacement = "  (x86 || true &&"
+anchor = "  (x86 || p.targetFeature.isEmpty && body.targetFeature.isEmpty) &&"
+replacement = "  (x86 || body.targetFeature.isEmpty) &&"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_machine_x86_build_feature"
 needs_wf_helper = false
@@ -822,9 +822,11 @@ needs_wf_helper = false
 guard_id = "boundary_v2_target_direct_call"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
-description = "targetCallsAdmittedV2 checks the feature or guarding branch of a direct call"
-anchor = "      | some b => buildCoversX86 p body b.targetFeature ||"
-replacement = "      | some b => true ||"
+description = "targetCallsAdmittedV2 checks the features and detectors that a direct call relies on"
+anchor = """
+      | some b =>
+        x86CallCovered (x86Available p body) b.targetFeature body e.2"""
+replacement = "      | some _ => true"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_direct_call"
 needs_wf_helper = false
@@ -863,22 +865,11 @@ needs_wf_helper = false
 guard_id = "boundary_v2_build_feature"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
-description = "buildCoversX86 consults the recorded build feature"
-anchor = "  coversX86 body.targetFeature required || coversX86 p.targetFeature required"
-replacement = "  coversX86 body.targetFeature required || true"
+description = "buildCoversX86 compares the requirement with the build and the body"
+anchor = "  coversX86 (x86Available p body) required"
+replacement = "  true"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_build_feature"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "boundary_v2_x86_order"
-target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
-target_module = "Trusted/MirSemantics/Boundary"
-description = "coversX86 does not let AVX2 cover AVX-512F"
-anchor = "  | .baseline, _ | .avx2, .avx2 | _, .avx512f => true"
-replacement = "  | .baseline, _ | _, .avx2 | _, .avx512f => true"
-fixture_module = "BoundaryRefutations"
-theorem_name = "refute_boundary_v2_x86_order"
 needs_wf_helper = false
 
 [[guards]]

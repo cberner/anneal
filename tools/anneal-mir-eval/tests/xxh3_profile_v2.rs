@@ -26,7 +26,7 @@ use std::{collections::BTreeSet, env, fmt::Write as _, fs, path::PathBuf, sync::
 
 use anneal_mir_eval::{
     AllocByte, Allocation, CallerMemory, CaptureInput, EvalConfig, IntWidth, Mutability, Outcome,
-    PanicStrategy, Program, PtrVal, ScalarVal, TargetEndian, TerminalOut, Val, X86Requirement,
+    PanicStrategy, Program, PtrVal, ScalarVal, TerminalOut, Val, X86Requirement,
     eval_body_with_caller_mem,
 };
 use serde_json::{Value, json};
@@ -75,10 +75,10 @@ fn program() -> &'static Program {
     })
 }
 
+/// The machine of the program's target, with the given detectors.
 fn config(program: &Program, (avx2, avx512f): Detected) -> EvalConfig {
-    let mut config = EvalConfig::for_program(program, Some(TargetEndian::Little))
-        .unwrap()
-        .with_x86_features(avx2, avx512f);
+    let mut config =
+        EvalConfig::for_program(program, None).unwrap().with_x86_features(avx2, avx512f);
     config.record_events = false;
     config
 }
@@ -150,17 +150,21 @@ fn returned(outcome: Outcome) -> (Val, Vec<Allocation>) {
     }
 }
 
-/// Fixture text with one table entry and one body per line.
-fn render_fixture(program: &Value, features: &[&str]) -> String {
+/// Fixture text with one table entry and one body per line. `change` says how
+/// the captured source differs from the commit, if it does.
+fn render_fixture(program: &Value, features: &[&str], change: Option<&str>) -> String {
     let packed = packed_json::pack(program);
     let target = program.get("target").and_then(Value::as_str);
-    let about = json!({
+    let mut about = json!({
         "source": "https://github.com/cberner/xxh3",
         "commit": "9a1ebc79489fdd846c5bf73cee808c26bb9219ed",
         "license": "MIT OR Apache-2.0",
         "features": features,
         "target": target.unwrap_or("x86_64-unknown-linux-gnu"),
     });
+    if let Some(change) = change {
+        about["change"] = json!(change);
+    }
     let mut out = format!("{{\"about\":{about},\n");
     let lines =
         |items: &[Value]| items.iter().map(Value::to_string).collect::<Vec<_>>().join(",\n");
@@ -205,7 +209,7 @@ fn write_fixture(file: &str, text: &str) {
 #[ignore = "needs captures of the xxh3 crate in XXH3_CAPTURES"]
 fn regenerate_the_packed_fixtures() {
     let program = captured_program(X86_64_STD);
-    let fixture = render_fixture(&program, &["std"]);
+    let fixture = render_fixture(&program, &["std"], None);
     assert_eq!(packed_json::unpack(&serde_json::from_str(&fixture).unwrap()), program);
     write_fixture("xxh3_profile_v2_packed.json", &fixture);
     for variant in variants::ALL {

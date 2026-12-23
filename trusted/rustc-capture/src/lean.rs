@@ -1902,8 +1902,8 @@ fn write_body_def(out: &mut String, tys: &TyDefs, name: &str, body: &ir::Body) {
 }
 
 /// Target pointer width pinned by capture (`capture.rs` refuses any target
-/// that is not 64-bit little-endian, matching `Trusted.MirAst.Program`). The
-/// MIR semantic profile version is not pinned: [`render_for_target`] emits
+/// that is not 64-bit, matching `Trusted.MirAst.Program`). The MIR semantic
+/// profile version is not pinned: [`render_for_target`] emits
 /// `ir::Program::mir_profile_version`, computed from the captured bodies.
 const POINTER_WIDTH_BITS: u32 = 64;
 
@@ -1957,13 +1957,32 @@ fn target_feature_field(feature: Option<ir::X86Requirement>) -> String {
     feature.map_or_else(String::new, |f| format!(",\n    targetFeature := .{}", f.as_str()))
 }
 
+/// The import and the commands that declare
+/// [`ir::CaptureTarget::lean_instances`] in a captured module, both empty for a
+/// target that has none. With them, a statement about the program that names no
+/// machine is about the machine of its target. They must follow the defaults in
+/// `Trusted.MirSemantics.Boundary`, because Lean tries the later of two
+/// instances first.
+fn target_instance_lines(target: ir::CaptureTarget) -> (&'static str, String) {
+    let instances = target.lean_instances();
+    if instances.is_empty() {
+        return ("", String::new());
+    }
+    let lines: String =
+        instances.iter().map(|instance| format!("attribute [instance] {instance}\n")).collect();
+    ("public import Trusted.MirSemantics.Boundary\n", lines + "\n")
+}
+
 pub fn render_for_target(program: &ir::Program, target: ir::CaptureTarget) -> String {
     let scope = match program.scope() {
         ir::Scope::SelectedUnit { .. } => "unit",
         ir::Scope::Crate { .. } => "crate",
     };
     let profile_version = program.mir_profile_version();
-    let mut out = String::from(if profile_version == 3 { HEADER_V3 } else { HEADER });
+    let (instance_import, instance_commands) = target_instance_lines(target);
+    let mut out = String::from(if profile_version == 3 { HEADER_V3 } else { HEADER })
+        .replacen("\n\n@[expose]", &format!("\n{instance_import}\n@[expose]"), 1)
+        .replacen("namespace Captured\n", &format!("{instance_commands}namespace Captured\n"), 1);
     let (defs, body_names, vtables_expr) =
         body_defs_with_vtables(program.bodies(), program.vtables());
     out.push_str(&defs);
@@ -2078,18 +2097,20 @@ pub(crate) fn render_sharded_root(
         ir::Scope::Crate { .. } => "crate",
     };
     let panic_strategy = panic.as_str();
+    let (instance_import, instance_commands) = target_instance_lines(target);
     let target = target.lean_ctor();
     let mut out = String::from(LICENSE_PREAMBLE);
     out.push_str("module\nprelude\npublic import Trusted.MirAst\n");
     if profile_version == 3 {
         out.push_str("public import Trusted.MirSemantics.State\n");
     }
+    out.push_str(instance_import);
     let mut shard_refs = Vec::with_capacity(shards.len());
     for shard in shards {
         let _ = writeln!(out, "public import {}", shard.capture_module);
         shard_refs.push(format!("{}.shard_bodies", shard.capture_module));
     }
-    out.push_str("\n@[expose] public section\n\nnamespace Captured\n\n");
+    let _ = write!(out, "\n@[expose] public section\n\n{instance_commands}namespace Captured\n\n");
     for shard in shards {
         let base = shard.global_def_id_range[0];
         for local_idx in 0..shard.num_bodies {
@@ -2375,6 +2396,7 @@ mod tests {
             "aarch64LinuxAndroid",
             "aarch64AppleDarwin",
             "aarch64PcWindowsMsvc",
+            "aarch64BeUnknownLinuxGnu",
         ];
         let field = |ctor| format!("    target := Trusted.MirAst.CaptureTarget.{ctor}\n  }}");
         let first = render_for_target(&program, CaptureTarget::ALL[0]);
@@ -2382,7 +2404,19 @@ mod tests {
         for (target, ctor) in CaptureTarget::ALL.into_iter().zip(ctors).skip(1) {
             let other = render_for_target(&program, target);
             assert_ne!(first, other);
-            assert_eq!(first.replace(&field(ctors[0]), &field(ctor)), other);
+            let mut expected = first.replace(&field(ctors[0]), &field(ctor));
+            // A target with another machine than the default one also declares
+            // it, after the module with the default.
+            if let [instance] = target.lean_instances() {
+                let command = format!("\nattribute [instance] {instance}\n\nnamespace Captured\n");
+                expected = expected
+                    .replace(
+                        "public import Trusted.MirAst\n",
+                        "public import Trusted.MirAst\npublic import Trusted.MirSemantics.Boundary\n",
+                    )
+                    .replace("\nnamespace Captured\n", &command);
+            }
+            assert_eq!(expected, other);
         }
 
         let selected = Program::try_new(

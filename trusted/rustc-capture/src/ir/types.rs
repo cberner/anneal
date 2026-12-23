@@ -15,7 +15,7 @@ use super::serialize::{
     serialize_boxed_ty, serialize_ty_slice, serialize_u128_decimal, serialize_u128_slice_decimal,
 };
 
-/// Admitted integer widths in the 64-bit little-endian capture profile,
+/// Admitted integer widths in the 64-bit capture profile,
 /// corresponding 1-to-1 to `Trusted.MirAst.IntWidth`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]

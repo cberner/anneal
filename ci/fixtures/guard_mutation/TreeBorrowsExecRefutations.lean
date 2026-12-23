@@ -36,6 +36,9 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+-- The machine on which these guards are checked.
+attribute [instance] littleEndian
+
 private noncomputable def emptyTbState : StateTb :=
   { frames := []
     nextFrameId := 1

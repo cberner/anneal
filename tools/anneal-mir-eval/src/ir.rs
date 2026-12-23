@@ -24,7 +24,7 @@ use serde::{
     ser::{SerializeMap, SerializeSeq},
 };
 
-use crate::value::is_slice_iterator_state;
+use crate::{memory::TargetEndian, value::is_slice_iterator_state};
 
 mod adt;
 mod call_via;
@@ -2070,6 +2070,8 @@ pub enum CaptureTarget {
     Aarch64AppleDarwin,
     #[serde(rename = "aarch64-pc-windows-msvc")]
     Aarch64PcWindowsMsvc,
+    #[serde(rename = "aarch64_be-unknown-linux-gnu")]
+    Aarch64BeUnknownLinuxGnu,
     /// A target that capture and Lean do not support. Profile v2 refuses it.
     /// Profile v1 has no operation that depends on the target.
     #[serde(rename = "other")]
@@ -2088,6 +2090,7 @@ impl CaptureTarget {
             "aarch64-linux-android" => Self::Aarch64LinuxAndroid,
             "aarch64-apple-darwin" => Self::Aarch64AppleDarwin,
             "aarch64-pc-windows-msvc" => Self::Aarch64PcWindowsMsvc,
+            "aarch64_be-unknown-linux-gnu" => Self::Aarch64BeUnknownLinuxGnu,
             _ => Self::Other,
         }
     }
@@ -2104,7 +2107,26 @@ impl CaptureTarget {
             Self::Aarch64LinuxAndroid => "aarch64-linux-android",
             Self::Aarch64AppleDarwin => "aarch64-apple-darwin",
             Self::Aarch64PcWindowsMsvc => "aarch64-pc-windows-msvc",
+            Self::Aarch64BeUnknownLinuxGnu => "aarch64_be-unknown-linux-gnu",
             Self::Other => "other",
+        }
+    }
+
+    /// The byte order of the target, matching
+    /// `Trusted.MirSemantics.targetByteOrder`.
+    pub const fn byte_order(self) -> Option<TargetEndian> {
+        match self {
+            Self::X86_64UnknownLinuxGnu => Some(TargetEndian::Little),
+            Self::Aarch64UnknownLinuxGnu => Some(TargetEndian::Little),
+            Self::X86_64UnknownLinuxMusl => Some(TargetEndian::Little),
+            Self::X86_64PcWindowsMsvc => Some(TargetEndian::Little),
+            Self::Riscv64gcUnknownLinuxGnu => Some(TargetEndian::Little),
+            Self::X86_64AppleDarwin => Some(TargetEndian::Little),
+            Self::Aarch64LinuxAndroid => Some(TargetEndian::Little),
+            Self::Aarch64AppleDarwin => Some(TargetEndian::Little),
+            Self::Aarch64PcWindowsMsvc => Some(TargetEndian::Little),
+            Self::Aarch64BeUnknownLinuxGnu => Some(TargetEndian::Big),
+            Self::Other => None,
         }
     }
 }

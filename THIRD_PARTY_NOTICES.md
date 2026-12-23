@@ -87,8 +87,11 @@ unvendored build and toolchain dependencies fetched at build time.
   `anneal-rustc-capture` wrote it, packed without loss into a smaller JSON
   form: `xxh3_profile_v2_packed.json` for x86_64 with the `std` feature,
   `xxh3_no_std_avx2_packed.json` for an AVX2 build without it,
-  `xxh3_aarch64_packed.json` for aarch64, and `xxh3_riscv64gc_packed.json` for
-  riscv64. These files include no upstream source.
+  `xxh3_aarch64_packed.json` for aarch64, `xxh3_riscv64gc_packed.json` for
+  riscv64, and `xxh3_aarch64_be_packed.json` for big-endian aarch64.
+  `xxh3_aarch64_be_neon_packed.json` is for big-endian aarch64 too, but of a
+  modified crate whose NEON functions are not limited to little-endian targets.
+  These files include no upstream source.
 - **Copied functions:**
   `tests/cargo-anneal/tests/fixtures/profile_v2_array_access/lib.rs` contains
   copies of the eight x86-64 vector load and store helpers, and

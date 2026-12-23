@@ -2372,6 +2372,7 @@ mod tests {
             "x86_64PcWindowsMsvc",
             "riscv64gcUnknownLinuxGnu",
             "x86_64AppleDarwin",
+            "aarch64LinuxAndroid",
         ];
         let field = |ctor| format!("    target := Trusted.MirAst.CaptureTarget.{ctor}\n  }}");
         let first = render_for_target(&program, CaptureTarget::ALL[0]);

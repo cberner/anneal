@@ -61,6 +61,8 @@
 //! modules of `ANDROID_PROOFS` state the results for the target.
 //!
 //! The same holds for `--target=aarch64-apple-darwin` and `APPLE_ARM64_PROOFS`.
+//! It also holds for `--target=aarch64-pc-windows-msvc` and
+//! `WINDOWS_ARM64_PROOFS`.
 //!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
@@ -102,6 +104,7 @@ const RISCV64: &str = "riscv64gc-unknown-linux-gnu";
 const X86_64_DARWIN: &str = "x86_64-apple-darwin";
 const ANDROID: &str = "aarch64-linux-android";
 const APPLE_ARM64: &str = "aarch64-apple-darwin";
+const WINDOWS_ARM64: &str = "aarch64-pc-windows-msvc";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -170,6 +173,9 @@ const ANDROID_PROOFS: &[&str] = &["Result.Android"];
 
 /// Those for aarch64-apple-darwin. They import all of `NEON_PROOFS`.
 const APPLE_ARM64_PROOFS: &[&str] = &["Result.AppleArm64"];
+
+/// Those for aarch64-pc-windows-msvc. They import all of `NEON_PROOFS`.
+const WINDOWS_ARM64_PROOFS: &[&str] = &["Result.WindowsArm64"];
 
 /// Those that need only the functions in `SCALAR`, for every target.
 const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
@@ -324,6 +330,13 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "cd57455ff176439bbccdee0d3c6bab5f710884c17852b3da0f426151cbb84842"
         }
         (_, _, APPLE_ARM64) => panic!("{target} needs --hash"),
+        (Mode::Hash, Build::Std, WINDOWS_ARM64) => {
+            "bc88a679962546a1086b83d8ea4cdc0b835735536aa7b5ca68712014db1199f8"
+        }
+        (Mode::Hash, Build::Baseline, WINDOWS_ARM64) => {
+            "0d16537a5d75b0d6f22aafa4890dcbd5fed8c4b0794ebd0b30fc0f150f6733da"
+        }
+        (_, _, WINDOWS_ARM64) => panic!("{target} needs --hash"),
         _ => panic!("{target} needs --word, --scalar or --hash"),
     }
 }
@@ -373,6 +386,7 @@ fn constructor(target: &str) -> &'static str {
         X86_64_DARWIN => "x86_64AppleDarwin",
         ANDROID => "aarch64LinuxAndroid",
         APPLE_ARM64 => "aarch64AppleDarwin",
+        WINDOWS_ARM64 => "aarch64PcWindowsMsvc",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -388,6 +402,7 @@ fn twin(mode: Mode, target: &str) -> Option<&'static str> {
         (_, X86_64_DARWIN) => Some(X86_64),
         (Mode::Hash, ANDROID) => Some(AARCH64),
         (Mode::Hash, APPLE_ARM64) => Some(AARCH64),
+        (Mode::Hash, WINDOWS_ARM64) => Some(AARCH64),
         _ => None,
     }
 }
@@ -619,6 +634,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = APPLE_ARM64;
                 continue;
             }
+            Some("--target=aarch64-pc-windows-msvc") => {
+                target = WINDOWS_ARM64;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -648,6 +667,7 @@ fn main() {
         Mode::Hash if target == AARCH64 => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == ANDROID => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == APPLE_ARM64 => vec![Build::Std, Build::Baseline],
+        Mode::Hash if target == WINDOWS_ARM64 => vec![Build::Std, Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {
@@ -691,6 +711,7 @@ fn main() {
         Mode::Hash if target == RISCV64 => GENERIC_PROOFS,
         Mode::Hash if target == ANDROID => ANDROID_PROOFS,
         Mode::Hash if target == APPLE_ARM64 => APPLE_ARM64_PROOFS,
+        Mode::Hash if target == WINDOWS_ARM64 => WINDOWS_ARM64_PROOFS,
         Mode::Hash => NEON_PROOFS,
         Mode::Scalar => SCALAR_PROOFS,
         _ => &[],

@@ -39,5 +39,10 @@ theorem apple_admission (p : Program) (body : Body) :
       BodyStaticAdmittedV2 { p with target := .aarch64UnknownLinuxGnu } body :=
   rfl
 
+theorem windows_admission (p : Program) (body : Body) :
+    BodyStaticAdmittedV2 { p with target := .aarch64PcWindowsMsvc } body =
+      BodyStaticAdmittedV2 { p with target := .aarch64UnknownLinuxGnu } body :=
+  rfl
+
 end Anneal.Simd.NeonTargets
 end

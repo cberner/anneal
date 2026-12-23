@@ -21,9 +21,10 @@ use super::{
 
 /// Each triple with its `Trusted.MirAst.CaptureTarget` constructor and the
 /// value of `cfg(target_os)`.
-const TARGETS: [(&str, &str, &str); 2] = [
+const TARGETS: [(&str, &str, &str); 3] = [
     ("aarch64-linux-android", "aarch64LinuxAndroid", "android"),
     ("aarch64-apple-darwin", "aarch64AppleDarwin", "macos"),
+    ("aarch64-pc-windows-msvc", "aarch64PcWindowsMsvc", "windows"),
 ];
 
 /// The load and store helpers of `xxh3`, an intrinsic on registers, and both

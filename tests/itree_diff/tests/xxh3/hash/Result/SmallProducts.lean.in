@@ -1,0 +1,91 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Result.Ptr32Public
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The `usize` arithmetic of the hash functions with 16-bit pointers.
+
+The capture has no overflow checks, so a sum or product above 65535 would wrap
+and select other bytes. `public_hashes_at` already says that both results are
+right. This module lists the numbers that the code computes from the length of
+the input, in the notation of the source, and bounds each of them. A valid slice
+has at most 32767 bytes, and none of these numbers is larger. -/
+
+namespace Xxh
+set_option maxRecDepth 100000
+
+/-- The input of a valid query has at most `isize::MAX` bytes. Its start plus
+any index into it, or its length, does not wrap. -/
+theorem offsets_fit {q : Query} (hq : ValidEntryArgsV2 (body% hash64_with_seed) q)
+    (hn : 0 < (inputOf q).length) :
+    ∃ p off, q.args = [slc (some p) off (inputOf q).length, u64 (seedOf q)] ∧
+      (inputOf q).length ≤ 32767 ∧
+      ∀ k, k ≤ (inputOf q).length → (off + k) % 2 ^ 16 = off + k := by
+  obtain ⟨p, off, e, hi⟩ := hash_args hq.1 hq.2.1 hq.2.2.1
+  obtain ⟨p, rfl, hb⟩ := hi.buf hn
+  have h1 := hb.toSlc.fits
+  have h2 := hb.toSlc.len
+  exact ⟨p, off, e, by omega, fun k hk => Nat.mod_eq_of_lt (by omega)⟩
+
+/-- The long path for an input of `n` bytes. The secret has 192 bytes, so a
+block has `stripes_per_block = (192 - 64) / 8` stripes and `block_len` bytes.
+`stripes` is the number of whole stripes in `data[..n - 1]`. -/
+theorem long_products {n stripes_per_block block_len blocks stripes : Nat}
+    (h1 : 240 < n) (h2 : n ≤ 32767)
+    (hs : stripes_per_block = (192 - 64) / 8) (hl : block_len = 64 * stripes_per_block)
+    (hb : blocks = (n - 1) / block_len) (ht : stripes = (n - 1) / 64) :
+    block_len = 1024 ∧ blocks ≤ 31 ∧ stripes ≤ 511 ∧
+    -- `split_at(blocks * stripes_per_block)` stays within the stripes, and the
+    -- last, partial block has at most as many stripes as a full one.
+    blocks * stripes_per_block ≤ stripes ∧
+    stripes - blocks * stripes_per_block ≤ stripes_per_block ∧
+    -- The stripe `s` of the full block `b`, and the stripe `s` of the last
+    -- block, end before the last byte of the input.
+    (∀ b s, b < blocks → s < stripes_per_block → block_len * b + 64 * s + 64 < n) ∧
+    (∀ s, s < stripes - blocks * stripes_per_block → block_len * blocks + 64 * s + 64 < n) ∧
+    -- The final stripe is the last 64 bytes.
+    n - 64 + 64 = n := by
+  subst hs; subst hl; subst hb; subst ht
+  refine ⟨rfl, by omega, by omega, by omega, by omega, fun b s h3 h4 => by omega,
+    fun s h3 => by omega, by omega⟩
+
+/-- The paths for 17 to 240 bytes: the pieces of 16 and 32 bytes from the front,
+the ones up to 64 bytes before the end, and the piece of the secret for each. -/
+theorem short_products {n i : Nat} (h1 : 16 < n) (h2 : n ≤ 240) :
+    (n ≤ 128 → i < (n - 1) / 32 + 1 →
+      16 * i + 16 ≤ n ∧ 16 * (i + 1) ≤ n ∧ 32 * i + 16 + 16 ≤ 136) ∧
+    (128 < n → i < n / 16 → 16 * i + 16 ≤ n ∧ 16 * (i - 8) + 3 + 16 ≤ 136) ∧
+    (128 < n → i < n / 32 → 32 * i + 16 + 16 ≤ n ∧ 3 + 32 * (i - 4) + 32 ≤ 136) ∧
+    (∀ d, d ≤ n → n - d + d = n) := by
+  refine ⟨fun _ _ => by omega, fun _ _ => by omega, fun _ _ => by omega, fun _ _ => by omega⟩
+
+/-- The paths for 1 to 16 bytes: the middle byte, the last 4 and the last 8
+bytes, and `data.len() << 2`. -/
+theorem tiny_products {n : Nat} (h1 : 0 < n) (h2 : n ≤ 16) :
+    n / 2 < n ∧ (4 ≤ n → n - 4 + 4 = n) ∧ (8 ≤ n → n - 8 + 8 = n) ∧ n * 4 ≤ 64 := by
+  refine ⟨by omega, fun _ => by omega, fun _ => by omega, by omega⟩
+
+/-- info: 'Xxh.offsets_fit' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms offsets_fit
+
+/-- info: 'Xxh.long_products' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms long_products
+
+/-- info: 'Xxh.tiny_products' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms tiny_products
+
+/-- info: 'Xxh.short_products' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms short_products
+
+end Xxh

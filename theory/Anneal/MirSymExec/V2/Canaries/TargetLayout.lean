@@ -145,6 +145,24 @@ theorem wasm32_layout :
       @layoutOfTyV2 ilp32Layout (.int .i128 false) = some ⟨16, 4⟩ :=
   ⟨rfl, rfl, rfl⟩
 
+/-- With 16-bit pointers `usize` has two bytes, no integer is aligned to more
+than two bytes, and the last address is `65535`. -/
+theorem msp430_layout :
+    @BodyStaticAdmittedV2 msp430Layout (program .msp430NoneElf 16) body =
+        true ∧
+      @BodyStaticAdmittedV2 msp430Layout (program .msp430NoneElf 32) body =
+        false ∧
+      @layoutOfTyV2 msp430Layout (.int .isize false) = some ⟨2, 1⟩ ∧
+      @layoutOfTyV2 msp430Layout (.int .i64 false) = some ⟨8, 1⟩ ∧
+      @layoutOfTyV2 msp430Layout (.ref .shared (.slice (.int .i8 false))) =
+        some ⟨4, 1⟩ ∧
+      ¬ @ValidEntryArgsV2 msp430Layout sliceBody (emptyAt 65536) ∧
+      @ValidEntryArgsV2 msp430Layout sliceBody (emptyAt 65535) ∧
+      (@ptrWrappingAdd msp430Layout 1 ⟨some 1, 65535, .isize⟩ 1).offsetBytes =
+        0 :=
+  ⟨rfl, rfl, rfl, rfl, rfl, fun h => Bool.noConfusion h.2.2.2.2.1,
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+
 end Anneal.MirSymExec.V2.Canaries.TargetLayout
 
 end

@@ -68,6 +68,17 @@ impl TargetLayout {
         pointer_align_log2: 2,
     };
 
+    /// `Trusted.MirAst.msp430Layout`.
+    pub const MSP430: Self = Self {
+        pointer_bits: 16,
+        i8_align_log2: 0,
+        i16_align_log2: 1,
+        i32_align_log2: 1,
+        i64_align_log2: 1,
+        i128_align_log2: 1,
+        pointer_align_log2: 1,
+    };
+
     /// The layout in effect on this thread, [`Self::LP64`] outside
     /// [`with_target_layout`].
     pub fn current() -> Self {
@@ -112,6 +123,7 @@ impl TargetLayout {
     /// `Trusted.MirAst.TargetLayoutProfile.objSizeBound`.
     pub const fn obj_size_bound(self) -> u64 {
         match self.pointer_bits {
+            16 => 1 << 15,
             32 => 1 << 31,
             _ => 1 << 61,
         }

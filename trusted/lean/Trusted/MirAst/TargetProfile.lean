@@ -63,11 +63,13 @@ do not depend on it. They take the layout from the target of the program.
 -/
 
 /-- Pointer width (and `usize`/`isize` width) of a modeled target:
+- `.p16`: 16-bit pointers (2 bytes; e.g., `msp430`).
 - `.p32`: 32-bit pointers (4 bytes; e.g., `i686`, `wasm32`, `arm`, `thumbv6m`,
   `powerpc`).
 - `.p64`: 64-bit pointers (8 bytes; e.g., `x86_64`, `aarch64`, `riscv64gc`,
   `s390x`, `powerpc64`). -/
 inductive PtrWidth where
+  | p16
   | p32
   | p64
 
@@ -120,6 +122,7 @@ class TargetLayoutProfile where
 
 /-- Structural equality on `PtrWidth`. -/
 noncomputable def PtrWidth.beq : PtrWidth → PtrWidth → Bool
+  | .p16, .p16 => true
   | .p32, .p32 => true
   | .p64, .p64 => true
   | _,    _    => false
@@ -155,18 +158,22 @@ noncomputable def TargetLayoutProfile.beq
     VecHandleLayout.beq a.vecLayout b.vecLayout &&
     Nat.beq a.maxAlignLog2 b.maxAlignLog2
 
-/-- Pointer width in bytes (`4` on `.p32`, `8` on `.p64`). -/
+/-- Pointer width in bytes (`2` on `.p16`, `4` on `.p32`, `8` on `.p64`). -/
 @[reducible] noncomputable def PtrWidth.bytes : PtrWidth → Nat
+  | .p16 => 2
   | .p32 => 4
   | .p64 => 8
 
-/-- Pointer width in bits (`32` on `.p32`, `64` on `.p64`). -/
+/-- Pointer width in bits (`16` on `.p16`, `32` on `.p32`, `64` on `.p64`). -/
 @[reducible] noncomputable def PtrWidth.bits : PtrWidth → Nat
+  | .p16 => 16
   | .p32 => 32
   | .p64 => 64
 
-/-- Maximum natural pointer alignment log2 (`2` on `.p32`, `3` on `.p64`). -/
+/-- Maximum natural pointer alignment log2 (`1` on `.p16`, `2` on `.p32`, `3` on
+`.p64`). -/
 @[reducible] noncomputable def PtrWidth.maxAlignLog2 : PtrWidth → Nat
+  | .p16 => 1
   | .p32 => 2
   | .p64 => 3
 
@@ -186,6 +193,7 @@ stood in the semantics. -/
 @[reducible] noncomputable def TargetLayoutProfile.twoPtrBytes
     (tp : TargetLayoutProfile) : Nat :=
   match tp with
+  | { ptrWidth := .p16, .. } => 4
   | { ptrWidth := .p32, .. } => 8
   | { ptrWidth := .p64, .. } => 16
 
@@ -193,6 +201,7 @@ stood in the semantics. -/
 @[reducible] noncomputable def TargetLayoutProfile.threePtrBytes
     (tp : TargetLayoutProfile) : Nat :=
   match tp with
+  | { ptrWidth := .p16, .. } => 6
   | { ptrWidth := .p32, .. } => 12
   | { ptrWidth := .p64, .. } => 24
 
@@ -206,6 +215,7 @@ stood in the semantics. -/
 @[reducible] noncomputable def TargetLayoutProfile.isizeBound
     (tp : TargetLayoutProfile) : Nat :=
   match tp with
+  | { ptrWidth := .p16, .. } => Nat.pow 2 15
   | { ptrWidth := .p32, .. } => Nat.pow 2 31
   | { ptrWidth := .p64, .. } => Nat.pow 2 63
 
@@ -260,6 +270,7 @@ stood in the semantics. -/
 @[reducible] noncomputable def TargetLayoutProfile.objSizeBound
     (tp : TargetLayoutProfile) : Nat :=
   match tp with
+  | { ptrWidth := .p16, .. } => Nat.pow 2 15
   | { ptrWidth := .p32, .. } => Nat.pow 2 31
   | { ptrWidth := .p64, .. } => Nat.pow 2 61
 

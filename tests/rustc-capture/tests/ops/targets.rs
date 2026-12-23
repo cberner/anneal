@@ -19,6 +19,7 @@ const AARCH64: &str = "aarch64-unknown-linux-gnu";
 const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
 const THUMBV6M: &str = "thumbv6m-none-eabi";
 const WASM32: &str = "wasm32-unknown-unknown";
+const MSP430: &str = "msp430-none-elf";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
 const OTHER_X86_64: &[(&str, &str, &str)] = &[(
@@ -222,10 +223,10 @@ fn fieldless_enums_are_captured_with_the_alignment_of_the_target() {
     }
 }
 
-/// The profiles that model 64-bit pointers only refuse the 32-bit targets.
+/// The profiles that model 64-bit pointers only refuse the narrower targets.
 #[test]
 fn narrow_targets_have_no_tree_borrows_or_concurrent_capture() {
-    for target in [ARMV7, THUMBV6M, WASM32] {
+    for target in [ARMV7, THUMBV6M, WASM32, MSP430] {
         for flag in ["--experimental-tree-borrows", "--concurrent"] {
             let (fixture, output) = capture_for(target, "pub fn selected() {}", &[flag]);
             assert_refused(flag, &fixture, &output, &format!("{flag} does not support {target}"));
@@ -305,6 +306,17 @@ fn wasm32_captures_its_own_alignment_of_u128() {
         );
         compile_captured_lean_if_trusted_sources_present(&wasm.output.join("Captured.lean"));
     }
+}
+
+/// The pinned toolchain has no library for msp430, not even `core`. Capture
+/// admits the target and says what is missing. The header of the replay runner
+/// `tests/itree_diff/examples/xxh3.rs` tells how to build `core`.
+#[test]
+fn msp430_needs_a_core_that_the_toolchain_does_not_have() {
+    let (fixture, output) =
+        capture_for(MSP430, "#![no_std] pub fn selected() {}", &["--panic", "abort"]);
+    let missing = "no standard library for target msp430-none-elf";
+    assert_refused(MSP430, &fixture, &output, missing);
 }
 
 #[test]

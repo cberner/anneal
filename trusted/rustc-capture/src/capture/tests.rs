@@ -401,17 +401,19 @@ fn target_profile_gate_requires_64_bit_little_endian() {
     }
 }
 
-/// A 32-bit target needs its own width, so a capture that never entered the
+/// A narrow target needs its own width, so a capture that never entered the
 /// layout of its target, and so has the 64-bit one in effect, is refused.
 #[test]
 fn target_profile_gate_requires_the_width_of_a_narrow_target() {
     assert_eq!(TargetLayout::current(), TargetLayout::LP64);
     let gate = checked_target_profile;
     assert_eq!(gate(TargetLayout::ARM32, 32, Endian::Little).unwrap(), (32, "little"));
+    assert_eq!(gate(TargetLayout::MSP430, 16, Endian::Little).unwrap(), (16, "little"));
     for (layout, bits, endian) in [
         (TargetLayout::ARM32, 64, Endian::Little),
         (TargetLayout::ARM32, 16, Endian::Little),
         (TargetLayout::ARM32, 32, Endian::Big),
+        (TargetLayout::MSP430, 32, Endian::Little),
         (TargetLayout::LP64, 32, Endian::Little),
     ] {
         let err = gate(layout, bits, endian).unwrap_err();
@@ -429,6 +431,7 @@ fn target_specification_gate_requires_the_named_platform_and_data_layout() {
         (Armv7UnknownLinuxGnueabihf, X86_64UnknownLinuxGnu),
         (Thumbv6mNoneEabi, X86_64UnknownLinuxGnu),
         (Wasm32UnknownUnknown, X86_64UnknownLinuxGnu),
+        (Msp430NoneElf, X86_64UnknownLinuxGnu),
     ] {
         let good = [target.arch(), target.os(), target.env(), target.data_layout()];
         checked_target_spec(target, good[0], good[1], good[2], good[3]).unwrap();
@@ -502,6 +505,7 @@ fn target_alignment_gate_requires_exactly_the_modeled_alignments() {
         (TargetLayout::LP64, [1, 2, 4, 8, 16, 8, 1]),
         (TargetLayout::ARM32, [1, 2, 4, 8, 8, 4, 1]),
         (TargetLayout::ILP32, [1, 2, 4, 8, 16, 4, 1]),
+        (TargetLayout::MSP430, [1, 2, 2, 2, 2, 2, 1]),
     ] {
         let modeled = modeled_target_alignments(layout).map(|(_, align)| align);
         assert_eq!(modeled, expected);

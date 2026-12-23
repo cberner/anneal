@@ -2066,6 +2066,8 @@ pub enum CaptureTarget {
     Thumbv6mNoneEabi,
     #[serde(rename = "wasm32-unknown-unknown")]
     Wasm32UnknownUnknown,
+    #[serde(rename = "msp430-none-elf")]
+    Msp430NoneElf,
     /// A target that capture and Lean do not support. Profile v2 refuses it.
     /// Profile v1 has no operation that depends on the target.
     #[serde(rename = "other")]
@@ -2081,6 +2083,7 @@ impl CaptureTarget {
             "armv7-unknown-linux-gnueabihf" => Self::Armv7UnknownLinuxGnueabihf,
             "thumbv6m-none-eabi" => Self::Thumbv6mNoneEabi,
             "wasm32-unknown-unknown" => Self::Wasm32UnknownUnknown,
+            "msp430-none-elf" => Self::Msp430NoneElf,
             _ => Self::Other,
         }
     }
@@ -2094,6 +2097,7 @@ impl CaptureTarget {
             Self::Armv7UnknownLinuxGnueabihf => "armv7-unknown-linux-gnueabihf",
             Self::Thumbv6mNoneEabi => "thumbv6m-none-eabi",
             Self::Wasm32UnknownUnknown => "wasm32-unknown-unknown",
+            Self::Msp430NoneElf => "msp430-none-elf",
             Self::Other => "other",
         }
     }
@@ -2109,6 +2113,7 @@ impl CaptureTarget {
             Self::Armv7UnknownLinuxGnueabihf => TargetLayout::ARM32,
             Self::Thumbv6mNoneEabi => TargetLayout::ARM32,
             Self::Wasm32UnknownUnknown => TargetLayout::ILP32,
+            Self::Msp430NoneElf => TargetLayout::MSP430,
             Self::Other => TargetLayout::LP64,
         }
     }

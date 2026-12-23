@@ -66,6 +66,18 @@ impl TargetLayout {
         aggregate_align_log2: 0,
     };
 
+    /// `Trusted.MirAst.msp430Layout`.
+    pub const MSP430: Self = Self {
+        pointer_bits: 16,
+        i8_align_log2: 0,
+        i16_align_log2: 1,
+        i32_align_log2: 1,
+        i64_align_log2: 1,
+        i128_align_log2: 1,
+        pointer_align_log2: 1,
+        aggregate_align_log2: 0,
+    };
+
     /// The layout in effect on this thread, [`Self::LP64`] outside
     /// [`with_target_layout`]. `capture::driver::verified_profile_config`
     /// refuses a compiler session whose data layout is not the one in effect,
@@ -104,6 +116,7 @@ impl TargetLayout {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L597-L615
     pub const fn obj_size_bound(self) -> u64 {
         match self.pointer_bits {
+            16 => 1 << 15,
             32 => 1 << 31,
             _ => 1 << 61,
         }

@@ -120,6 +120,13 @@ fn driver_unit_macro_gates_and_post_write_error() {
     ] {
         assert_eq!(cb(&x.lib(src, &[]), "item_statics_and_static_mut"), blocked, "{src}");
     }
+    // The layout of a generic union matters only where a body uses it.
+    for (src, blocked) in [
+        ("pub union B<T:Copy>{pub t:T,pub u:u8}", false),
+        ("#[repr(packed)] pub union B{pub t:u16,pub u:u8}", true),
+    ] {
+        assert_eq!(cb(&x.lib(src, &[]), "ty_union"), blocked, "{src}");
+    }
     assert!(ub(&g, AMB) && g.unsafe_trait_or_impl_decls == 1 && g.transitive_admitted_loc == 0);
     let e = x.lib("macro_rules! w{($e:expr)=>{let _x=$e;}}\n#[macro_export] macro_rules! m{()=>{}}\npub fn g(a:u32)->u32{w!(a+1);a}\n", &[]);
     let f = e.functions.iter().find(|f| f.def_path.ends_with("g")).unwrap();

@@ -43,6 +43,7 @@ use crate::{
     cargo_config,
     core::{
         cartridges::CartridgesLock,
+        generic_items,
         inspect::schema::{
             SpecClosureGolden, SpecEnvelopeSummary, SpecModuleGolden, SpecUserDecl,
             canonical_root_is_envelope, is_fatal_envelope_spec_warning,
@@ -7080,6 +7081,8 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     let capture_ms = capture_outcome.capture_ms;
     let manifest = capture_outcome.manifest;
     let excluded_items = validate_excluded_census(&manifest.census, &request.scope)?;
+    let unverified_generic_items =
+        validate_generic_census(&manifest.census, matches!(request.scope, Scope::Crate { .. }))?;
     let shards_outcome = capture_outcome.shards;
     let ffi_exports_outcome = capture_outcome.ffi_exports;
 
@@ -7812,6 +7815,9 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
              whole-crate claim does not cover excluded trait impls or their nested definitions"
         ));
     }
+    if !unverified_generic_items.is_empty() {
+        assumptions.push(generic_items::assumption(unverified_generic_items.len()));
+    }
     if let Some(census_items) = manifest.census.as_array() {
         for item in census_items {
             if item.get("assumed_stub_reason").is_some_and(|v| !v.is_null())
@@ -7981,6 +7987,12 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             .as_object_mut()
             .unwrap()
             .insert("excluded_items".into(), Value::Array(excluded_items));
+    }
+    if !unverified_generic_items.is_empty() {
+        result.as_object_mut().unwrap().insert(
+            generic_items::UNVERIFIED_GENERIC_ITEMS.into(),
+            Value::Array(unverified_generic_items),
+        );
     }
     if !ndjson_route {
         let spec_warnings = extract_spec_warnings(&audit)
@@ -8481,6 +8493,19 @@ fn validate_excluded_census(census: &Value, scope: &Scope) -> Result<Option<Vec<
         }
     }
     if allowed.is_empty() { Ok(None) } else { Ok(Some(excluded_items)) }
+}
+
+/// Check the `census` entries of generic definitions, which only a whole-crate
+/// capture has, and return those for Receipt v3 `"unverified_generic_items"`.
+fn validate_generic_census(census: &Value, is_crate_scope: bool) -> Result<Vec<Value>> {
+    let items = census.as_array().map(Vec::as_slice).unwrap_or_default();
+    if !is_crate_scope && items.iter().any(|item| item.get("generic").is_some()) {
+        let message = "capture reported generic coverage outside whole-crate scope";
+        return Err(error("tool_failed", "capture", message));
+    }
+    generic_items::unverified(items)
+        .map(|items| items.into_iter().cloned().collect())
+        .map_err(|reason| error("tool_failed", "capture", reason))
 }
 
 /// Extract and validate advisory anti-vacuity warnings from `audit.specWarnings`
@@ -12318,6 +12343,22 @@ mod tests {
             {"def_id": 2, "path": "<E as core::fmt::Debug>::fmt", "kind": "AssocFn", "has_body": true, "selected": true, "required": true, "excluded_by": "core::fmt::Debug"}
         ]);
         assert!(validate_excluded_census(&selected_excluded, &debug_crate).is_err());
+    }
+
+    #[test]
+    fn validate_generic_census_returns_the_residual_of_whole_crate_scope() {
+        let entry = |selected: bool| {
+            json!({
+                "def_id": 1, "path": "id", "kind": "Fn", "has_body": true, "selected": selected,
+                "required": true,
+                "generic": {"instances": ["id::<u8>"], "instantiable_downstream": true}
+            })
+        };
+        let census = json!([entry(false)]);
+        assert_eq!(validate_generic_census(&census, true).unwrap(), [entry(false)]);
+        assert!(validate_generic_census(&census, false).is_err());
+        assert!(validate_generic_census(&json!([entry(true)]), true).is_err());
+        assert!(validate_generic_census(&json!([]), false).unwrap().is_empty());
     }
 
     #[cfg(not(feature = "setup"))]

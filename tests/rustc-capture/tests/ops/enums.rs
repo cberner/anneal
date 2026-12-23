@@ -1459,15 +1459,6 @@ fn profile_v2_admits_lifetime_only_local_enums_and_refuses_unsupported() {
             "!Unpin",
         ),
         (
-            "uninstantiated-generic-enum",
-            "--scope=crate",
-            br#"
-                pub enum Generic<'a, T> { A(&'a T), B }
-                pub fn f() -> u8 { 0 }
-            "# as &[u8],
-            "non-concrete",
-        ),
-        (
             "option-of-ref-lifetime-enum",
             "--select=selected",
             br#"

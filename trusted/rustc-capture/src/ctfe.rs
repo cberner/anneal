@@ -291,6 +291,8 @@ struct CtfeAuditState {
     /// Promoted fragments of `selected_body_defs`, expanded by
     /// [`audit_after_analysis`].
     selected_body_roots: BTreeSet<BodyKey>,
+    /// Roots that only [`evaluate_as_codegen`] has evaluated.
+    codegen_roots: BTreeSet<BodyKey>,
     local_consts_seeded: bool,
     after_analysis_started: bool,
     after_analysis_completed: bool,
@@ -1738,9 +1740,27 @@ pub(crate) fn check_diverging_call_no_location<'tcx>(
     Ok(())
 }
 
+/// Run `collect`, which makes rustc evaluate the constants of the code that it
+/// will compile, and audit them as if codegen evaluated them.
+///
+/// Codegen runs after [`audit_after_analysis`], so [`finalize_and_check`]
+/// checks what its constants run, but nothing follows what they only name. The
+/// standard library has constants that name code they never run, such as the
+/// `ptr_guaranteed_cmp` in a debug check of `mem::zeroed`. A constant that an
+/// extracted body reads is a root of its own, and the audit follows it.
+pub(crate) fn evaluate_as_codegen<R>(collect: impl FnOnce() -> R) -> R {
+    let evaluated = || with_state(|s| &s.eval_roots | &s.static_roots);
+    let before = evaluated();
+    let result = collect();
+    let found = &evaluated() - &before;
+    with_state(|s| s.codegen_roots.extend(found));
+    result
+}
+
 /// Run the whole-crate local constant and promoted MIR closure on normal crates
-/// and force transitive `DefId` summaries for all currently known roots while
-/// `tcx` is alive inside `after_analysis`.
+/// and force transitive `DefId` summaries for all currently known roots, except
+/// those of [`evaluate_as_codegen`], while `tcx` is alive inside
+/// `after_analysis`.
 pub(crate) fn audit_after_analysis(tcx: TyCtxt<'_>, stdlib_crate: Option<ir::StdlibCrate>) {
     with_state(|s| s.after_analysis_started = true);
     let need_seed = stdlib_crate.is_none() && with_state(|s| !s.local_consts_seeded);
@@ -1809,8 +1829,9 @@ pub(crate) fn audit_after_analysis(tcx: TyCtxt<'_>, stdlib_crate: Option<ir::Std
     let mut worklist: VecDeque<BodyKey> = with_state(|s| {
         s.eval_roots
             .iter()
-            .chain(s.local_const_roots.iter())
             .chain(s.static_roots.iter())
+            .filter(|key| !s.codegen_roots.contains(key))
+            .chain(s.local_const_roots.iter())
             .chain(s.selected_const_roots.iter())
             .chain(s.selected_body_roots.iter())
             .copied()

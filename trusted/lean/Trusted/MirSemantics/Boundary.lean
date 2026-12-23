@@ -192,7 +192,7 @@ Explicit semantic scoping notes for human auditors:
    `CrateTheorem` checks `c.program.scope = .crate` and `ProgramVerified` over
    every body in `c.program.bodies`. Guaranteeing that `c.program.bodies`
    actually includes every executable body and reachable callee in the compiled
-   crate (apart from the `--exclude-trait` impls described on
+   crate (apart from the exceptions described on
    `Trusted.MirAst.VerificationScope`) is an external obligation of the capture
    producer (such as a future `anneal-rustc-capture` emitter), not checked by
    `Trusted.MirSemantics` alone. -/
@@ -294,7 +294,7 @@ noncomputable def ProgramVerified (p : Program) (specs : Specs) : Prop :=
 /-- Top-level one-argument verification obligation for a whole-crate capture
 (`c.program.scope = .crate`). Completeness of `c.program.bodies` with respect
 to the compiled Rust crate (including every executable body and reachable
-callee, apart from the `--exclude-trait` impls described on
+callee, apart from the exceptions described on
 `Trusted.MirAst.VerificationScope`) is an external obligation of the capture
 producer (such as a future `anneal-rustc-capture` emitter), not checked by this
 predicate alone.

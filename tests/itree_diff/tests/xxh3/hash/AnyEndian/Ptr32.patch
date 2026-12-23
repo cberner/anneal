@@ -1,0 +1,310 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# What 32-bit pointers change in the proofs of this directory, in the format of
+# `../Ptr32.patch`, which describes the changes. Three hunks of the other file
+# would not fit here: `uword`, the encoding of a `usize`, and its two uses in a
+# range and in a reference to a slice name the byte order of the machine.
+--- a/Exec/ByteCell.lean.in
++++ b/Exec/ByteCell.lean.in
+@@ -44,1 +44,1 @@
+-theorem byt_codec {n D} (h : 0 < n) : Codec (.array B8 n) (bv D n) (byt n D) := by
++theorem byt_codec {n D} (h : 0 < n) : Codec (.array B8 n) (bv D n) (byt n D) 0 := by
+@@ -46,1 +46,1 @@
+-      ⟨0, by rw [byt_len]; exact lay_bytes n, by decide⟩, by rw [byt_len]; exact h⟩
++      by rw [byt_len]; exact lay_bytes n, by rw [byt_len]; exact h⟩
+--- a/Exec/ByteRules.lean.in
++++ b/Exec/ByteRules.lean.in
+@@ -55,1 +55,1 @@
+-  rw [ite_eq_right (show ¬ (!true || !true || !Nat.blt 0 (Nat.pow 2 64)) =
++  rw [ite_eq_right (show ¬ (!true || !true || !Nat.blt 0 (Nat.pow 2 32)) =
+--- a/Exec/Iter.lean.in
++++ b/Exec/Iter.lean.in
+@@ -25,1 +25,4 @@
+ theorem raw_len (l) : (raw l).length = l.length := List.length_map _
++def uword (n : Nat) : List AllocByte := raw (encodeUInt profileV2TargetEndian 4 n)
++theorem uword_len (n) : (uword n).length = 4 :=
++    (raw_len _).trans (LeBytesBridge.encodeUInt_length _ 4 n)
+@@ -28,1 +31,4 @@
+     (raw_len _).trans (LeBytesBridge.encodeUInt_length _ 8 n)
++theorem nat_word {n : Nat} (h : n < 18446744073709551616) :
++    decodeUInt profileV2TargetEndian (encodeUInt profileV2TargetEndian 8 n) = n :=
++  (LeBytesBridge.decodeUInt_encodeUInt _ 8 n).trans (Nat.mod_eq_of_lt h)
+@@ -57,4 +63,4 @@
+-def rng (lo hi : Nat) : List AllocByte := word lo ++ word hi
+-theorem nat_word {n : Nat} (h : n < 4294967296) :
+-    decodeUInt profileV2TargetEndian (encodeUInt profileV2TargetEndian 8 n) = n :=
+-  (LeBytesBridge.decodeUInt_encodeUInt _ 8 n).trans (Nat.mod_eq_of_lt h)
++def rng (lo hi : Nat) : List AllocByte := uword lo ++ uword hi
++theorem nat_uword {n : Nat} (h : n < 4294967296) :
++    decodeUInt profileV2TargetEndian (encodeUInt profileV2TargetEndian 4 n) = n :=
++  (LeBytesBridge.decodeUInt_encodeUInt _ 4 n).trans (Nat.mod_eq_of_lt h)
+@@ -63,5 +69,5 @@
+-    Codec Rng (.range (.ofNat lo) (.ofNat hi)) (rng lo hi) := by
+-  have hl : (rng lo hi).length = 16 := by unfold rng; rw [List.length_append, word_len, word_len]
+-  refine ⟨?_, ?_, ⟨3, ?_, Nat.le_refl _⟩, by omega⟩
+-  · change Except.ok ((encodeUInt profileV2TargetEndian 8 (UInt64.ofNat lo).toNat ++
+-      encodeUInt profileV2TargetEndian 8 (UInt64.ofNat hi).toNat).map _) = _
++    Codec Rng (.range (.ofNat lo) (.ofNat hi)) (rng lo hi) 2 := by
++  have hl : (rng lo hi).length = 8 := by unfold rng; rw [List.length_append, uword_len, uword_len]
++  refine ⟨?_, ?_, ?_, by omega⟩
++  · change Except.ok ((encodeUInt profileV2TargetEndian 4 (UInt64.ofNat lo).toNat ++
++      encodeUInt profileV2TargetEndian 4 (UInt64.ofNat hi).toNat).map _) = _
+@@ -70,6 +76,6 @@
+-    rw [hl, show rng lo hi = raw (encodeUInt profileV2TargetEndian 8 lo ++
+-        encodeUInt profileV2TargetEndian 8 hi) from (List.map_append ..).symm, init_raw]
+-    change Except.ok (some (Val.range (.ofNat (decodeUInt profileV2TargetEndian (List.take 8 _)))
+-        (.ofNat (decodeUInt profileV2TargetEndian (List.drop 8 _))))) = _
+-    rw [List.take_left' (LeBytesBridge.encodeUInt_length _ 8 _),
+-        List.drop_left' (LeBytesBridge.encodeUInt_length _ 8 _), nat_word h1, nat_word h2]
++    rw [hl, show rng lo hi = raw (encodeUInt profileV2TargetEndian 4 lo ++
++        encodeUInt profileV2TargetEndian 4 hi) from (List.map_append ..).symm, init_raw]
++    change Except.ok (some (Val.range (.ofNat (decodeUInt profileV2TargetEndian (List.take 4 _)))
++        (.ofNat (decodeUInt profileV2TargetEndian (List.drop 4 _))))) = _
++    rw [List.take_left' (LeBytesBridge.encodeUInt_length _ 4 _),
++        List.drop_left' (LeBytesBridge.encodeUInt_length _ 4 _), nat_uword h1, nat_uword h2]
+@@ -89,1 +95,1 @@
+-    (iteratorUsize n) = .ok (word n) := by
++    (iteratorUsize n) = .ok (uword n) := by
+@@ -93,1 +99,1 @@
+-  change Except.ok (raw (encodeUInt profileV2TargetEndian 8 (BitVec.ofNat 128 n).toNat)) = _
++  change Except.ok (raw (encodeUInt profileV2TargetEndian 4 (BitVec.ofNat 128 n).toNat)) = _
+@@ -96,2 +102,2 @@
+ theorem rng_valid {m c al lo hi} (h1 : lo < 4294967296) (h2 : hi < 4294967296)
+-    (hal : wordAlign ≤ al)
++    (hal : 2 ≤ al)
+@@ -100,1 +106,1 @@
+-  have hl : (rng lo hi).length = 16 := by unfold rng; rw [List.length_append, word_len, word_len]
++  have hl : (rng lo hi).length = 8 := by unfold rng; rw [List.length_append, uword_len, uword_len]
+@@ -103,1 +109,1 @@
+-  rw [show layoutOfTyV2 Rng = some ⟨16, 3⟩ from rfl]
++  rw [show layoutOfTyV2 Rng = some ⟨8, 2⟩ from rfl]
+@@ -107,1 +113,1 @@
+-  rw [show isInBounds ⟨c, al, .mut, rng lo hi, true⟩ (0 : UInt64).toNat 16 =
++  rw [show isInBounds ⟨c, al, .mut, rng lo hi, true⟩ (0 : UInt64).toNat 8 =
+@@ -109,3 +115,3 @@
+-    show isAligned ⟨c, al, .mut, rng lo hi, true⟩ (0 : UInt64).toNat 3 = true from by
+-      unfold isAligned; rw [show Nat.ble 3 al = true from Nat.ble_eq_true_of_le hal]; rfl]
+-  change (match decodeValV2 profileV2TargetEndian Rng (((rng lo hi).drop 0).take 16) with
++    show isAligned ⟨c, al, .mut, rng lo hi, true⟩ (0 : UInt64).toNat 2 = true from by
++      unfold isAligned; rw [show Nat.ble 2 al = true from Nat.ble_eq_true_of_le hal]; rfl]
++  change (match decodeValV2 profileV2TargetEndian Rng (((rng lo hi).drop 0).take 8) with
+@@ -119,1 +125,1 @@
+-    (hal : wordAlign ≤ al)
++    (hal : 2 ≤ al)
+@@ -121,1 +127,1 @@
+-    loadMutSwapEndpointV2 m Rng ⟨16, 3⟩ ⟨some c, 0, .isize⟩ = .ok
++    loadMutSwapEndpointV2 m Rng ⟨8, 2⟩ ⟨some c, 0, .isize⟩ = .ok
+@@ -146,1 +152,1 @@
+-theorem rng_next {m c al lo hi} (h1 : lo < hi) (h2 : hi < 4294967296) (hal : wordAlign ≤ al)
++theorem rng_next {m c al lo hi} (h1 : lo < hi) (h2 : hi < 4294967296) (hal : 2 ≤ al)
+@@ -155,1 +161,1 @@
+-  rw [rng_valid h0 h2 hal e, show layoutOfTyV2 Rng = some ⟨16, 3⟩ from rfl]
++  rw [rng_valid h0 h2 hal e, show layoutOfTyV2 Rng = some ⟨8, 2⟩ from rfl]
+@@ -163,4 +169,4 @@
+-  rw [un h3, store_at (o := 0) (pre := []) (old := word lo) (post := word hi) hal (usz_codec h3)
+-    (show layoutOfTyV2 Usz = some ⟨(word (lo + 1)).length, 3⟩ by rw [word_len]; rfl)
+-        (by rw [word_len]; decide) rfl
+-    (by rw [word_len, word_len]) rfl e]
++  rw [un h3, store_at (o := 0) (pre := []) (old := uword lo) (post := uword hi) hal (usz_codec h3)
++    (show layoutOfTyV2 Usz = some ⟨(uword (lo + 1)).length, 2⟩ by rw [uword_len]; rfl)
++        (by rw [uword_len]; decide) rfl
++    (by rw [uword_len, uword_len]) rfl e]
+@@ -169,1 +175,1 @@
+-theorem rng_stop {m c al lo hi} (h1 : hi ≤ lo) (h2 : lo < 4294967296) (hal : wordAlign ≤ al)
++theorem rng_stop {m c al lo hi} (h1 : hi ≤ lo) (h2 : lo < 4294967296) (hal : 2 ≤ al)
+@@ -175,1 +181,1 @@
+-  rw [rng_valid h2 h0 hal e, show layoutOfTyV2 Rng = some ⟨16, 3⟩ from rfl]
++  rw [rng_valid h2 h0 hal e, show layoutOfTyV2 Rng = some ⟨8, 2⟩ from rfl]
+--- a/Exec/PollRef.lean.in
++++ b/Exec/PollRef.lean.in
+@@ -16,1 +16,1 @@
+-    (word n) = .ok (some (usz n)) := by
++    (uword n) = .ok (some (usz n)) := by
+@@ -18,2 +18,2 @@
+-      (word_len n) (init_raw _)).1
+-  rw [nat_word h] at e
++      (uword_len n) (init_raw _)).1
++  rw [nat_uword h] at e
+@@ -22,2 +22,2 @@
+-theorem lay_revI (j) : layoutOfTyV2 (RngI j) = some ⟨24, 3⟩ := by with_unfolding_all rfl
+-theorem lay_rev (i j) : layoutOfTyV2 (Rev i j) = some ⟨24, 3⟩ := by with_unfolding_all rfl
++theorem lay_revI (j) : layoutOfTyV2 (RngI j) = some ⟨12, 2⟩ := by with_unfolding_all rfl
++theorem lay_rev (i j) : layoutOfTyV2 (Rev i j) = some ⟨12, 2⟩ := by with_unfolding_all rfl
+@@ -67,1 +67,1 @@
+-    Codec (Rev i j) (revVal lo hi d) (rev lo hi d) := by
++    Codec (Rev i j) (revVal lo hi d) (rev lo hi d) 2 := by
+@@ -72,1 +72,1 @@
+-  refine ⟨?_, ?_, ⟨3, ?_, Nat.le_refl _⟩, ?_⟩
++  refine ⟨?_, ?_, ?_, ?_⟩
+@@ -78,1 +78,1 @@
+-      (lay := ⟨24, 3⟩) (lay_revI j) ?_ rfl)
++      (lay := ⟨12, 2⟩) (lay_revI j) ?_ rfl)
+@@ -80,1 +80,1 @@
+-    exact dec_step (lay := ⟨8, 3⟩) rfl (dec_int64 h1) (dec_step (lay := ⟨8, 3⟩) rfl (dec_int64 h2)
++    exact dec_step (lay := ⟨4, 2⟩) rfl (dec_int64 h1) (dec_step (lay := ⟨4, 2⟩) rfl (dec_int64 h2)
+--- a/Exec/Range.lean.in
++++ b/Exec/Range.lean.in
+@@ -21,1 +21,1 @@
+-theorem flat_words (n : Nat) : Flat (.array U64 n) (n * 8) 3 := flat_arr .i64 (.inr rfl) n
++theorem flat_words (n : Nat) : Flat (.array U64 n) (n * 8) wordAlign := flat_arr .i64 (.inr rfl) n
+@@ -53,2 +53,3 @@
+-theorem wv_aligned {b lv} (j) (hal : wordAlign ≤ al) : isAligned ⟨c, al, mu, b, lv⟩ (8 * j) 3 = true := by
+-  unfold isAligned; rw [show Nat.ble 3 al = true from Nat.ble_eq_true_of_le hal, mul8]; rfl
++theorem wv_aligned {b lv} (j) (hal : wordAlign ≤ al) :
++    isAligned ⟨c, al, mu, b, lv⟩ (8 * j) wordAlign = true := by
++  unfold isAligned; rw [show Nat.ble wordAlign al = true from Nat.ble_eq_true_of_le hal, mul8]; rfl
+@@ -78,1 +79,1 @@
+-      3⟩ from rfl]
++      wordAlign⟩ from rfl]
+@@ -128,1 +129,2 @@
+-theorem ref_at {ty v} {pre b post : List AllocByte} {o k : Nat} (hk : k ≤ 3) (hal : wordAlign ≤ al)
++theorem ref_at {ty v} {pre b post : List AllocByte} {o k : Nat} (hk : k ≤ wordAlign)
++    (hal : wordAlign ≤ al)
+@@ -170,1 +172,1 @@
+-  exact ref_at (Nat.le_refl 3) hal hm (arr_codec (A := from' A j) h3).dec
++  exact ref_at (Nat.le_refl wordAlign) hal hm (arr_codec (A := from' A j) h3).dec
+@@ -181,1 +183,1 @@
+-  exact ref_at (Nat.le_refl 3) hal hm (dec_u64 _) (by rw [word_len]; rfl) (wv_len _ _)
++  exact ref_at (Nat.le_refl wordAlign) hal hm (dec_u64 _) (by rw [word_len]; rfl) (wv_len _ _)
+--- a/Exec/SliceIter.lean.in
++++ b/Exec/SliceIter.lean.in
+@@ -20,1 +20,1 @@
+-    (encodeUInt profileV2TargetEndian 8 o).map (.init · (some p)) ++ word n
++    (encodeUInt profileV2TargetEndian 4 o).map (.init · (some p)) ++ uword n
+@@ -22,2 +22,2 @@
+-theorem view_len (p o n) : (view p o n).length = 16 := by
+-  unfold view; rw [List.length_append, word_len, List.length_map, LeBytesBridge.encodeUInt_length]
++theorem view_len (p o n) : (view p o n).length = 8 := by
++  unfold view; rw [List.length_append, uword_len, List.length_map, LeBytesBridge.encodeUInt_length]
+@@ -50,2 +50,2 @@
+-  change Except.ok ((encodeUInt profileV2TargetEndian 8 (UInt64.ofNat o).toNat).map _ ++
+-      (encodeUInt profileV2TargetEndian 8 (UInt64.ofNat n).toNat).map _) = _
++  change Except.ok ((encodeUInt profileV2TargetEndian 4 (UInt64.ofNat o).toNat).map _ ++
++      (encodeUInt profileV2TargetEndian 4 (UInt64.ofNat n).toNat).map _) = _
+@@ -62,2 +62,2 @@
+-  change (match initBytes? ((view p o n).take 8), readPtrProv? ((view p o n).take 8),
+-      initBytes? ((view p o n).drop 8) with
++  change (match initBytes? ((view p o n).take 4), readPtrProv? ((view p o n).take 4),
++      initBytes? ((view p o n).drop 4) with
+@@ -68,1 +68,1 @@
+-  have hl : ((encodeUInt profileV2TargetEndian 8 o).map (AllocByte.init · (some p))).length = 8 := by
++  have hl : ((encodeUInt profileV2TargetEndian 4 o).map (AllocByte.init · (some p))).length = 4 := by
+@@ -71,2 +71,2 @@
+-  rw [List.take_left' hl, List.drop_left' hl, show initBytes? (word n) = some
+-      (encodeUInt profileV2TargetEndian 8 n) from init_raw _, init_prov, read_prov _
++  rw [List.take_left' hl, List.drop_left' hl, show initBytes? (uword n) = some
++      (encodeUInt profileV2TargetEndian 4 n) from init_raw _, init_prov, read_prov _
+@@ -75,1 +75,1 @@
+-  rw [nat_word h1, nat_word h2]
++  rw [nat_uword h1, nat_uword h2]
+@@ -78,1 +78,1 @@
+-    (usz k) = .ok (word k) := by
++    (usz k) = .ok (uword k) := by
+@@ -82,2 +82,2 @@
+-    (hl : layoutOfTyV2 (.struct_ l fs) = some ⟨b.length, 3⟩)
+-    (ha : l.alignLog2 = 3) (hp : 0 < b.length)
++    (hl : layoutOfTyV2 (.struct_ l fs) = some ⟨b.length, 2⟩)
++    (ha : l.alignLog2 = 2) (hp : 0 < b.length)
+@@ -87,2 +87,2 @@
+-    Codec (.struct_ l fs) (.tuple vs) b :=
+-  ⟨enc_struct hc hl he, dec_struct (by rw [ha]; exact hl) hd, ⟨3, hl, Nat.le_refl _⟩, hp⟩
++    Codec (.struct_ l fs) (.tuple vs) b 2 :=
++  ⟨enc_struct hc hl he, dec_struct (by rw [ha]; exact hl) hd, hl, hp⟩
+@@ -94,1 +94,1 @@
+-    .struct_ ⟨i, 24, 3, [0, 16]⟩ [.ref mu (.slice e), Usz]
++    .struct_ ⟨i, 12, 2, [0, 8]⟩ [.ref mu (.slice e), Usz]
+@@ -97,1 +97,1 @@
+-    .struct_ ⟨i, 48, 3, [0, 16]⟩ [.ref mu (.slice e), .ref mu' (.slice e')]
++    .struct_ ⟨i, 24, 2, [0, 8]⟩ [.ref mu (.slice e), .ref mu' (.slice e')]
+@@ -101,1 +101,1 @@
+-  .struct_ ⟨i, 80, 3, [0, 16, 32]⟩ [.ref mu (.slice e), .ref mu' (.slice e'),
++  .struct_ ⟨i, 40, 2, [0, 8, 16]⟩ [.ref mu (.slice e), .ref mu' (.slice e'),
+@@ -105,1 +105,1 @@
+-    .struct_ ⟨i, 40, 3, [0, 16, 24]⟩ [.ref mu (.slice e), Usz, .unit]
++    .struct_ ⟨i, 20, 2, [0, 8, 12]⟩ [.ref mu (.slice e), Usz, .unit]
+@@ -107,1 +107,1 @@
+-def enumS (p : AllocId) (o n k : Nat) : List AllocByte := view p o n ++ word k
++def enumS (p : AllocId) (o n k : Nat) : List AllocByte := view p o n ++ uword k
+@@ -109,1 +109,1 @@
+-    view p o n ++ (view p' o' n' ++ List.replicate 16 .uninit)
++    view p o n ++ (view p' o' n' ++ List.replicate 8 .uninit)
+@@ -113,1 +113,1 @@
+-  view p o n ++ (view p' o' n' ++ (view p'' o'' n'' ++ List.replicate 32 .uninit))
++  view p o n ++ (view p' o' n' ++ (view p'' o'' n'' ++ List.replicate 16 .uninit))
+@@ -116,1 +116,1 @@
+-    view p o n ++ (word w ++ List.replicate 16 .uninit)
++    view p o n ++ (uword w ++ List.replicate 8 .uninit)
+@@ -118,2 +118,2 @@
+-@[mir_rule] theorem enumS_len (p o n k) : (enumS p o n k).length = 24 := by
+-  unfold enumS; rw [List.length_append, view_len, word_len]
++@[mir_rule] theorem enumS_len (p o n k) : (enumS p o n k).length = 12 := by
++  unfold enumS; rw [List.length_append, view_len, uword_len]
+@@ -121,1 +121,1 @@
+-@[mir_rule] theorem zipS_len (p o n p' o' n') : (zipS p o n p' o' n').length = 48 := by
++@[mir_rule] theorem zipS_len (p o n p' o' n') : (zipS p o n p' o' n').length = 24 := by
+@@ -125,1 +125,1 @@
+-    (zip3S p o n p' o' n' p'' o'' n'').length = 80 := by
++    (zip3S p o n p' o' n' p'' o'' n'').length = 40 := by
+@@ -129,2 +129,2 @@
+-@[mir_rule] theorem chunkS_len (p o n w) : (chunkS p o n w).length = 40 := by
+-  unfold chunkS; rw [List.length_append, List.length_append, view_len, word_len]; rfl
++@[mir_rule] theorem chunkS_len (p o n w) : (chunkS p o n w).length = 20 := by
++  unfold chunkS; rw [List.length_append, List.length_append, view_len, uword_len]; rfl
+@@ -134,1 +134,1 @@
+-    Codec (EnumT i mu e) (.tuple [sp p o n, usz k]) (enumS p o n k) := by
++    Codec (EnumT i mu e) (.tuple [sp p o n, usz k]) (enumS p o n k) 2 := by
+@@ -139,2 +139,2 @@
+-  · exact dec_step (lay := ⟨16, 3⟩) rfl (dec_view h1 h2 mu e)
+-      (dec_step (lay := ⟨8, 3⟩) rfl (dec_int64 h3) rfl)
++  · exact dec_step (lay := ⟨8, 2⟩) rfl (dec_view h1 h2 mu e)
++      (dec_step (lay := ⟨4, 2⟩) rfl (dec_int64 h3) rfl)
+@@ -144,1 +144,1 @@
+-    Codec (ZipT i mu e mu' e') (.tuple [sp p o n, sp p' o' n']) (zipS p o n p' o' n') := by
++    Codec (ZipT i mu e mu' e') (.tuple [sp p o n, sp p' o' n']) (zipS p o n p' o' n') 2 := by
+@@ -149,2 +149,2 @@
+-  · exact dec_step (lay := ⟨16, 3⟩) rfl (dec_view h1 h2 mu e)
+-      (dec_step (lay := ⟨16, 3⟩) rfl (dec_view h3 h4 mu' e') rfl)
++  · exact dec_step (lay := ⟨8, 2⟩) rfl (dec_view h1 h2 mu e)
++      (dec_step (lay := ⟨8, 2⟩) rfl (dec_view h3 h4 mu' e') rfl)
+@@ -156,1 +156,1 @@
+-        (zip3S p o n p' o' n' p'' o'' n'') := by
++        (zip3S p o n p' o' n' p'' o'' n'') 2 := by
+@@ -161,3 +161,3 @@
+-  · exact dec_step (lay := ⟨16, 3⟩) rfl (dec_view h1 h2 mu e)
+-      (dec_step (lay := ⟨16, 3⟩) rfl (dec_view h3 h4 mu' e')
+-      (dec_step (lay := ⟨16, 3⟩) rfl (dec_view h5 h6 mu'' e'') rfl))
++  · exact dec_step (lay := ⟨8, 2⟩) rfl (dec_view h1 h2 mu e)
++      (dec_step (lay := ⟨8, 2⟩) rfl (dec_view h3 h4 mu' e')
++      (dec_step (lay := ⟨8, 2⟩) rfl (dec_view h5 h6 mu'' e'') rfl))
+@@ -167,1 +167,1 @@
+-    Codec (ChunkT i mu e) (.tuple [sp p o n, usz w, .unit]) (chunkS p o n w) := by
++    Codec (ChunkT i mu e) (.tuple [sp p o n, usz w, .unit]) (chunkS p o n w) 2 := by
+@@ -173,2 +173,2 @@
+-  · exact dec_step (lay := ⟨16, 3⟩) rfl (dec_view h1 h2 mu e)
+-      (dec_step (lay := ⟨8, 3⟩) rfl (dec_int64 h3) (dec_step (lay := ⟨0, 0⟩) rfl
++  · exact dec_step (lay := ⟨8, 2⟩) rfl (dec_view h1 h2 mu e)
++      (dec_step (lay := ⟨4, 2⟩) rfl (dec_int64 h3) (dec_step (lay := ⟨0, 0⟩) rfl
+--- a/Exec/WordRules.lean.in
++++ b/Exec/WordRules.lean.in
+@@ -64,2 +64,2 @@
+-theorem u64_codec (x : BitVec 64) : Codec U64 (u64 x) (word x.toNat) :=
+-  ⟨enc_u64 x, dec_u64 x, ⟨3, by rw [word_len]; rfl, Nat.le_refl _⟩, by rw [word_len]; decide⟩
++theorem u64_codec (x : BitVec 64) : Codec U64 (u64 x) (word x.toNat) wordAlign :=
++  ⟨enc_u64 x, dec_u64 x, by rw [word_len]; rfl, by rw [word_len]; decide⟩
+@@ -83,1 +83,1 @@
+-theorem lay_arr (n : Nat) : layoutOfTyV2 (.array U64 n) = some ⟨8 * n, 3⟩ := by
++theorem lay_arr (n : Nat) : layoutOfTyV2 (.array U64 n) = some ⟨8 * n, wordAlign⟩ := by
+@@ -89,2 +89,2 @@
+-theorem arr_codec {n A} (h : 0 < n) : Codec (.array U64 n) (arr n A) (wv n A) := by
+-  refine ⟨?_, ?_, ⟨3, ?_, Nat.le_refl _⟩, by rw [wv_len]; omega⟩
++theorem arr_codec {n A} (h : 0 < n) : Codec (.array U64 n) (arr n A) (wv n A) wordAlign := by
++  refine ⟨?_, ?_, ?_, by rw [wv_len]; omega⟩
+@@ -96,1 +96,1 @@
+-    rw [show layoutOfTyV2 U64 = some ⟨8, 3⟩ from rfl]
++    rw [show layoutOfTyV2 U64 = some ⟨8, wordAlign⟩ from rfl]

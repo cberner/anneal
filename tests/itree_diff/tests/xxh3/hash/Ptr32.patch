@@ -591,3 +591,24 @@
 @@ -71,1 +71,1 @@
 -  ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩, by
 +  ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, by
+--- a/Result/Helpers.lean.in
++++ b/Result/Helpers.lean.in
+@@ -133,1 +133,2 @@
+-    (hi : (indexOf q + 1) * size ≤ (inputOf q).length) (hs : 0 < size) :
++    (hi : (indexOf q + 1) * size ≤ (inputOf q).length) (hs : 0 < size)
++    (hf : valListWordsBelowV2 32 q.args = true := by exact (‹ValidEntryArgsV2 _ q›).2.2.2.2.1) :
+@@ -138,1 +139,1 @@
+-  rw [e] at h3
++  rw [e] at h3 hf
+@@ -140,1 +141,1 @@
+-  obtain ⟨p, off, e0, hin⟩ := slice_in h1 hc0 (ref_ok h3.1)
++  obtain ⟨p, off, e0, hin⟩ := slice_in (fits_cons hf).1 h1 hc0 (ref_ok h3.1)
+@@ -189,1 +190,2 @@
+   obtain ⟨hc, hr⟩ := valid_at (tys := [.array U64' 8, bytesTy, U64']) rfl hq
++  have hf : valListWordsBelowV2 32 q.args = true := hq.2.2.2.2.1
+@@ -191,1 +193,1 @@
+-  rw [e] at hr
++  rw [e] at hr hf
+@@ -195,1 +197,1 @@
+-  obtain ⟨p, off, e1, hin⟩ := slice_in hq.1 hc1 (ref_ok hr.1)
++  obtain ⟨p, off, e1, hin⟩ := slice_in (fits_cons (fits_cons hf).2).1 hq.1 hc1 (ref_ok hr.1)

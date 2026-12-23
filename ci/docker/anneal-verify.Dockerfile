@@ -93,7 +93,9 @@ RUN set -eux; \
     chmod 0755 /tmp/rustup-init; \
     /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${CAPTURE_NIGHTLY}"; \
     rustup component add --toolchain "${CAPTURE_NIGHTLY}" rustc-dev miri rust-src llvm-tools; \
-    rustup target add --toolchain "${CAPTURE_NIGHTLY}" aarch64-unknown-linux-gnu; \
+    rustup target add --toolchain "${CAPTURE_NIGHTLY}" \
+      aarch64-unknown-linux-gnu \
+      riscv64gc-unknown-linux-gnu; \
     rustc --version --verbose | grep -F "commit-hash: ${CAPTURE_RUSTC_COMMIT}"; \
     NIGHTLY_ROOT="$(rustc --print sysroot)"; \
     HOST_LIB="${NIGHTLY_ROOT}/lib"; \

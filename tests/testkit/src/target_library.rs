@@ -26,6 +26,7 @@ use crate::{at_exit::drop_at_exit, core_sysroot::sysroot_with_core};
 /// of them fails without its library.
 pub const CI_TARGETS: &[&str] = &[
     "aarch64-unknown-linux-gnu",
+    "riscv64gc-unknown-linux-gnu",
 ];
 
 /// The sysroot for a `no_std` crate that is compiled for `target`.

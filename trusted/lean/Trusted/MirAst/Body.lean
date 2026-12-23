@@ -453,6 +453,17 @@ It differs from the first string only in `m:w`, the name mangling of object
 files, which the parser ignores like `m:e`. So the layout is that of the
 `x86_64` GNU target.
 
+`riscv64gc_unknown_linux_gnu.rs` has "pointer_width: 64," and this data layout:
+
+> "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128"
+
+`p:64:64` gives pointers the size and alignment that the other targets take from
+`TargetDataLayout::default`: "pointer_size: Size::from_bits(64)," and
+"pointer_align: align(64),". What `rustc` reads of the rest is what it reads of
+the first string, without the entries for other address spaces. So the layout is
+that of the `x86_64` GNU target. `c_char` is unsigned, as on `aarch64`, and with
+"max_atomic_width: Some(64)," there is no `AtomicU128`.
+
 **ABI.** Calls between captured bodies pass MIR values, so no register or stack
 convention is modeled. `Body.abi` records only the source-level `ExternAbi`.
 Types of `core::ffi` do differ: `c_char` is unsigned on `aarch64`, and `c_long`
@@ -487,12 +498,18 @@ processor, such as SSE2. The Windows target has more of them than the GNU one:
 "base.features = "+cmpxchg16b,+sse3,+lahfsahf".into();". Capture requires the
 session to have exactly the features of the target
 (`CaptureTarget::x86_baseline` in `trusted/rustc-capture/src/ir/serialize.rs`)
-and those that the program records. -/
+and those that the program records.
+
+A `riscv64` program names no feature and calls neither an `x86` nor a NEON
+operation. Capture refuses there every body of a function with
+`#[target_feature]`, every CPU feature detector and every intrinsic of the
+architecture. -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu
   | x86_64UnknownLinuxMusl
   | x86_64PcWindowsMsvc
+  | riscv64gcUnknownLinuxGnu
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

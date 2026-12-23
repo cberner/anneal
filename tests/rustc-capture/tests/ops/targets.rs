@@ -29,6 +29,7 @@ const THUMBV6M: &str = "thumbv6m-none-eabi";
 const WASM32: &str = "wasm32-unknown-unknown";
 const MSP430: &str = "msp430-none-elf";
 const I686: &str = "i686-unknown-linux-gnu";
+const X32: &str = "x86_64-unknown-linux-gnux32";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
 const OTHER_X86_64: &[(&str, &str, &str)] = &[
@@ -1078,11 +1079,14 @@ fn a_target_without_a_standard_library_in_the_sysroot_is_named() {
 }
 
 /// Vector code for an x86 target. `core::arch` names its module after the
-/// architecture, so the same intrinsics have another path on 32-bit x86.
-fn x86_vector_code(target: &str) -> String {
+/// architecture, so the same intrinsics have another path on 32-bit x86. With
+/// `std`, `widest` detects the features that select a function.
+fn x86_vector_code(target: &str, std: bool) -> String {
     let module = if target == I686 { "x86" } else { "x86_64" };
+    let (no_std, widest) = if std { ("", WIDEST) } else { ("#![no_std]", "") };
     format!(
-        r#"use core::arch::{module}::*;
+        r#"{no_std}
+        use core::arch::{module}::*;
 
         #[target_feature(enable = "avx2")]
         pub fn load_bytes(src: &[u8; 32]) -> __m256i {{
@@ -1109,47 +1113,56 @@ fn x86_vector_code(target: &str) -> String {
             let seeds = _mm512_set_epi64(1, 2, 3, 4, 5, 6, 7, 8);
             _mm512_add_epi64(_mm512_slli_epi64::<64>(product), seeds)
         }}
-
-        #[target_feature(enable = "avx2")]
-        fn bits_256() -> u32 {{ 256 }}
-        #[target_feature(enable = "avx512f")]
-        fn bits_512() -> u32 {{ 512 }}
-        pub fn widest() -> u32 {{
-            if std::is_x86_feature_detected!("avx512f") {{
-                return unsafe {{ bits_512() }};
-            }}
-            if std::is_x86_feature_detected!("avx2") {{
-                return unsafe {{ bits_256() }};
-            }}
-            64
-        }}
+        {widest}
         "#
     )
 }
 
+const WIDEST: &str = r#"
+        #[target_feature(enable = "avx2")]
+        fn bits_256() -> u32 { 256 }
+        #[target_feature(enable = "avx512f")]
+        fn bits_512() -> u32 { 512 }
+        pub fn widest() -> u32 {
+            if std::is_x86_feature_detected!("avx512f") {
+                return unsafe { bits_512() };
+            }
+            if std::is_x86_feature_detected!("avx2") {
+                return unsafe { bits_256() };
+            }
+            64
+        }
+"#;
+
 /// The x86 targets with 32-bit pointers, and their layouts in Lean.
-const NARROW_X86: &[(&str, &str)] = &[(I686, "i686Layout")];
+const NARROW_X86: &[(&str, &str)] = &[(I686, "i686Layout"), (X32, "ilp32Layout")];
 
 /// The width of a pointer changes no body of this code. It changes the target
-/// and the layout that the program names.
+/// and the layout that the program names. The code with `widest` is skipped for
+/// a target whose standard library is not installed.
 #[test]
 fn x86_vector_code_does_not_depend_on_the_pointer_width() {
-    for feature in [&[][..], &["--target-feature=avx2"], &["--target-feature=avx512f"]] {
-        let capture = |target| {
-            let (fixture, output) = capture_for(target, &x86_vector_code(target), feature);
-            assert!(output.status.success(), "{target}: {} {}", stdout(&output), stderr(&output));
-            fixture
-        };
-        let wide = capture(X86_64).manifest();
-        for &(target, layout) in NARROW_X86 {
-            let fixture = capture(target);
-            let instance = format!("\nattribute [instance] Trusted.MirAst.{layout}\n");
-            assert!(fixture.lean_source().contains(&instance), "{target}");
-            let narrow = fixture.manifest();
-            assert_eq!(narrow["configuration"]["target"], target);
-            assert_eq!(narrow["configuration"]["pointer_bits"], 32);
-            assert_eq!(narrow["program"], wide["program"], "{target} {feature:?}");
-            compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+    for std in [false, true] {
+        for feature in [&[][..], &["--target-feature=avx2"], &["--target-feature=avx512f"]] {
+            let capture = |target| {
+                let capture = if std { capture_for } else { capture_with_core };
+                succeeded(target, capture(target, &x86_vector_code(target, std), feature))
+            };
+            let wide = capture(X86_64).manifest();
+            for &(target, layout) in NARROW_X86 {
+                if std && skips_without_std(&sysroot(), target, "the code with `widest`") {
+                    continue;
+                }
+                let fixture = capture(target);
+                let instance = format!("\nattribute [instance] Trusted.MirAst.{layout}\n");
+                assert_eq!(fixture.lean_source().matches(&instance).count(), 1, "{target}");
+                let narrow = fixture.manifest();
+                assert_eq!(narrow["configuration"]["target"], target);
+                assert_eq!(narrow["configuration"]["pointer_bits"], 32);
+                assert_eq!(narrow["program"], wide["program"], "{target} {feature:?}");
+                let lean = fixture.output.join("Captured.lean");
+                compile_captured_lean_if_trusted_sources_present(&lean);
+            }
         }
     }
 }
@@ -1215,4 +1228,27 @@ fn i686_refuses_foreign_abis() {
         assert_eq!(status(&output)["status"], "unsupported");
     }
     captured_for(I686, "pub fn selected(x: f64) -> f64 { x }");
+}
+
+/// x32 is `x86_64` with 32-bit pointers. It differs from i686 in the alignment
+/// of `u64` and in foreign ABIs, which return floats in SSE registers.
+#[test]
+fn x32_is_x86_64_with_narrow_pointers() {
+    let source = r#"#![no_std]
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "32", target_abi = "x32"))]
+        pub extern "C" fn selected(x: f64) -> f64 { x }
+        #[repr(C)]
+        pub struct Pair { a: u32, b: u64 }
+        pub fn second(pair: &Pair) -> u64 { pair.b }
+    "#;
+    let manifest = captured_with_core(X32, source, &["--allow-foreign-exports"]).manifest();
+    assert_eq!(manifest["configuration"]["pointer_bits"], 32);
+    let body = |name: &str| {
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let found = bodies.iter().find(|b| b["identity"].as_str().unwrap().ends_with(name));
+        found.unwrap_or_else(|| panic!("no {name}: {manifest}")).clone()
+    };
+    body("::selected");
+    let layout = body("::second")["local_tys"][1]["pointee"]["layout"].clone();
+    assert_eq!((&layout["size"], &layout["align_log2"]), (&json!(16), &json!(3)), "{layout}");
 }

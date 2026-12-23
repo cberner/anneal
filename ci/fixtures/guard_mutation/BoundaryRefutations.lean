@@ -1324,6 +1324,16 @@ theorem refute_boundary_v2_target_machine_i686 :
       admitted .baseline (some .neonDetect) = false :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `boundary_v2_target_machine_x32`: the same holds for an x32 program.
+-/
+theorem refute_boundary_v2_target_machine_x32 :
+    let admitted := machineAdmitted32 ilp32Layout .x86_64UnknownLinuxGnux32
+    admitted .avx2 none = true ∧
+      (detectAvx2 :: x86Intrinsics).all
+        (fun op => admitted .baseline (some op)) = true ∧
+      admitted .baseline (some .neonDetect) = false :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- Guards `boundary_v2_neon_detector_listed`,
 `boundary_v2_neon_memory_listed`, and `boundary_v2_neon_registers_listed`:
 `isNeonCoreCall` lists every NEON operation. -/

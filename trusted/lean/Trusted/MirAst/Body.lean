@@ -541,7 +541,29 @@ the natural ones too:
 Every type therefore has the same layout. The specification sets no `rustc_abi`,
 so the hard-float ABI applies and requires NEON. The processor that it assumes,
 "cpu: \"apple-m1\".into(),", has more features. Capture refuses a function that
-asks for one of them, as on the other `aarch64` targets. -/
+asks for one of them, as on the other `aarch64` targets.
+
+**`aarch64-pc-windows-msvc`.** What is said above about `aarch64` holds for this
+target too, except that `core::ffi::c_char` is signed. Its specification
+(`compiler/rustc_target/src/spec/targets/aarch64_pc_windows_msvc.rs`, same
+commit) says "pointer_width: 64," and "base.max_atomic_width = Some(128);" and
+gives this data layout:
+
+> "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32"
+
+The parser ignores `m:w` too. The entries `p:64:64` and `i32:32` repeat values
+of `TargetDataLayout::default`, which also gives those of `i8` and `i16`:
+
+> "i8_align: align(8),
+> i16_align: align(16),
+> i32_align: align(32),"
+>
+> "pointer_size: Size::from_bits(64),
+> pointer_align: align(64),"
+
+Every type therefore has the same layout. The specification sets no `rustc_abi`,
+so the hard-float ABI applies. The specification enables the feature that this
+ABI requires: "base.features = \"+v8a,+neon\".into();" -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu
@@ -551,6 +573,7 @@ inductive CaptureTarget where
   | x86_64AppleDarwin
   | aarch64LinuxAndroid
   | aarch64AppleDarwin
+  | aarch64PcWindowsMsvc
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

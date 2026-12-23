@@ -46,6 +46,7 @@ trusted specification stays free of proof-only arithmetic helpers. -/
   | .i32 => Nat.pow 2 32
   | .i64 => Nat.pow 2 64
   | .isize => match TargetLayoutProfile.ptrWidth with
+    | .p16 => Nat.pow 2 16
     | .p32 => Nat.pow 2 32
     | .p64 => Nat.pow 2 64
   | .i128 => Nat.pow 2 128
@@ -456,6 +457,7 @@ theorem u64Shr_sem_eq (x : BitVec 64) (k : Nat) :
   | .i32 => Nat.pow 2 31
   | .i64 => Nat.pow 2 63
   | .isize => match TargetLayoutProfile.ptrWidth with
+    | .p16 => Nat.pow 2 15
     | .p32 => Nat.pow 2 31
     | .p64 => Nat.pow 2 63
   | .i128 => Nat.pow 2 127

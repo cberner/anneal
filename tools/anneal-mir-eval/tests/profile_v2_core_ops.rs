@@ -32,6 +32,7 @@ const MUT: Mutability = Mutability::Mut;
 const X86_64: &str = "x86_64-unknown-linux-gnu";
 const BIG_ENDIAN: &str = "aarch64_be-unknown-linux-gnu";
 const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
+const MSP430: &str = "msp430-none-elf";
 
 /// What a run did, without the fault text.
 #[derive(Clone, Debug, PartialEq)]
@@ -880,7 +881,7 @@ fn slice_iterators_yield_references_in_order() {
 /// size, and the cursor of the loop lies in its memory between two steps.
 #[test]
 fn chunks_of_arrays_follow_the_machine() {
-    for (target, word) in [(X86_64, 8u64), (BIG_ENDIAN, 8), (ARMV7, 4)] {
+    for (target, word) in [(X86_64, 8u64), (BIG_ENDIAN, 8), (ARMV7, 4), (MSP430, 2)] {
         let array_ty = array(USIZE, 2);
         let pairs = reference(SHARED, slice(array_ty.clone()));
         let mem = [alloc(1, SHARED, &vec![0; 5 * 2 * word as usize])];

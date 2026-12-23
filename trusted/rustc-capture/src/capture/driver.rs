@@ -1870,13 +1870,14 @@ pub(super) fn checked_target_profile(
 /// does ("I8 => dl.i8_align, ... I128 => dl.i128_align,"), and `isize` the
 /// alignment of a pointer. `rustc` gives `isize` that of the integer with the
 /// width of a pointer, which is the same on every modeled target: `i64_align`
-/// on a 64-bit one and `i32_align` on a 32-bit one. `bool` and `char` are `I8`
-/// and `I32` scalars. `layoutOfTyV2` gives thin and wide pointers the
-/// `pointer_align()` of the default address space. `overflowPairLayout` and
-/// the `RangeTo<usize>`/`RangeFrom<usize>` layouts assume `aggregate_align`
-/// raises no alignment (univariant layouts start from "let mut align = if
-/// pack.is_some() { dl.i8_align } else { dl.aggregate_align };", and
-/// `scalar_pair` applies `.max(dl.aggregate_align)`).
+/// on a 64-bit one, `i32_align` on a 32-bit one, and `i16_align` on a 16-bit
+/// one. `bool` and `char` are `I8` and `I32` scalars. `layoutOfTyV2` gives
+/// thin and wide pointers the `pointer_align()` of the default address space.
+/// `overflowPairLayout` and the `RangeTo<usize>`/`RangeFrom<usize>` layouts
+/// assume `aggregate_align` raises no alignment (univariant layouts start from
+/// "let mut align = if pack.is_some() { dl.i8_align } else {
+/// dl.aggregate_align };", and `scalar_pair` applies
+/// `.max(dl.aggregate_align)`).
 ///
 /// Profile v2 observes these alignments: reads and writes check them, and
 /// entry arguments are assumed to satisfy them. So capture refuses any target

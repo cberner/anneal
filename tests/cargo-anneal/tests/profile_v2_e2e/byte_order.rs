@@ -240,17 +240,18 @@ const WITH_ANNEAL: &str = "private theorem bundled {q : Query} {out : TerminalOu
 
 ";
 
-/// On big-endian aarch64 the first byte is the highest one, and a proof with
-/// `Trusted` verifies. Two mistakes are easy to make. A specification that does
-/// not declare the byte order describes a little-endian machine, and the
-/// theorems of `Anneal` about executions are about the default machine. Both
-/// fail with an error that names the two machines.
-pub(crate) fn verifies_profile_v2_crate_for_aarch64_be_and_rejects_default_machine() {
-    let verify = |name, sources| verify(name, "aarch64_be-unknown-linux-gnu", sources);
-    let declare = "attribute [instance] bigEndian";
+/// On big-endian `target` the first byte is the highest one, and a proof with
+/// `Trusted` verifies. Two mistakes are easy to make. A specification that
+/// declares only the `layout` of the target describes a little-endian machine,
+/// and the theorems of `Anneal` about executions are about the default machine.
+/// Both fail with an error that names the two machines.
+fn verifies_for_big_endian_and_rejects_default_machine(target: &str, layout: &str) {
+    let verify = |name, sources| verify(name, target, sources);
+    let declare = &format!("attribute [instance] bigEndian {layout}");
     verify("own", sources("big", declare, "big")).expect_ok("crate_verified");
 
-    let little = verify("little", sources("big", "", "little"));
+    let declare_layout = &format!("attribute [instance] {layout}");
+    let little = verify("little", sources("big", declare_layout, "little"));
     let needle = "specification declaration Spec.specs describes another machine than the target \
                   of Captured.program: Trusted.MirSemantics.littleEndian is not its \
                   Trusted.MirSemantics.ByteOrder";
@@ -261,9 +262,21 @@ pub(crate) fn verifies_profile_v2_crate_for_aarch64_be_and_rejects_default_machi
         .replace("import Expected\n", "import Expected\nimport Anneal.MirWp\n")
         .replace("theorem verify", &format!("{WITH_ANNEAL}theorem verify"));
     let bundled = verify("bundled", (spec, proof));
-    for needle in ["@BehaviorV2 littleEndian", "@BehaviorV2 bigEndian"] {
+    let own = &format!("@BehaviorV2 bigEndian {layout}");
+    for needle in ["@BehaviorV2 littleEndian lp64Layout", own] {
         assert_rejected(&bundled.receipt, "proof_failed", Some("audit"), needle).unwrap();
     }
+}
+
+pub(crate) fn verifies_profile_v2_crate_for_aarch64_be_and_rejects_default_machine() {
+    verifies_for_big_endian_and_rejects_default_machine(
+        "aarch64_be-unknown-linux-gnu",
+        "lp64Layout",
+    );
+}
+
+pub(crate) fn verifies_profile_v2_crate_for_s390x_and_rejects_default_machine() {
+    verifies_for_big_endian_and_rejects_default_machine("s390x-unknown-linux-gnu", "s390xLayout");
 }
 
 /// Lean proves what the program returns on a machine of either byte order. The

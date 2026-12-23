@@ -37,6 +37,8 @@ mod faults_and_admission;
 mod helper_bodies;
 #[path = "xxh3_profile_v2/known_answers.rs"]
 mod known_answers;
+#[path = "xxh3_profile_v2/neon_targets.rs"]
+mod neon_targets;
 #[path = "xxh3_profile_v2/packed_json.rs"]
 mod packed_json;
 #[path = "xxh3_profile_v2/parsing_and_cli.rs"]

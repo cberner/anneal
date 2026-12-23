@@ -510,7 +510,18 @@ and those that the program records.
 A `riscv64` program names no feature and calls neither an `x86` nor a NEON
 operation. Capture refuses there every body of a function with
 `#[target_feature]`, every CPU feature detector and every intrinsic of the
-architecture. -/
+architecture.
+
+**`aarch64-linux-android`.** What is said above about `aarch64` holds for this
+target too. Its specification
+(`compiler/rustc_target/src/spec/targets/aarch64_linux_android.rs`, same commit)
+has the pointer width, the data layout string and the atomic width of
+`aarch64-unknown-linux-gnu`, so every type has the same layout. It sets no
+`rustc_abi`, so the hard-float ABI applies, and it names the feature that this
+ABI requires:
+
+> "// the neon (ASIMD) and FP must exist on all android aarch64 targets.
+> features: \"+v8a,+neon\".into()," -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu
@@ -518,6 +529,7 @@ inductive CaptureTarget where
   | x86_64PcWindowsMsvc
   | riscv64gcUnknownLinuxGnu
   | x86_64AppleDarwin
+  | aarch64LinuxAndroid
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

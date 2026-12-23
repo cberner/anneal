@@ -16,7 +16,7 @@ use serde_json::json;
 use super::common::*;
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
-const AARCH64: &str = "aarch64-unknown-linux-gnu";
+pub(crate) const AARCH64: &str = "aarch64-unknown-linux-gnu";
 const RISCV64: &str = "riscv64gc-unknown-linux-gnu";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
@@ -45,7 +45,7 @@ fn capture_for(target: &str, source: &str, extra: &[&str]) -> (Capture, Output) 
 
 /// [`capture_for`] for a `no_std` crate. If CI installs no library for
 /// `target`, this uses a `core` that is compiled from source.
-fn capture_with_core(target: &str, source: &str, extra: &[&str]) -> (Capture, Output) {
+pub(crate) fn capture_with_core(target: &str, source: &str, extra: &[&str]) -> (Capture, Output) {
     capture_in(&no_std_sysroot(&sysroot(), target), target, source, extra)
 }
 
@@ -69,12 +69,12 @@ fn capture_in(sysroot: &Path, target: &str, source: &str, extra: &[&str]) -> (Ca
     (fixture, output)
 }
 
-fn captured_for(target: &str, source: &str) -> Capture {
+pub(crate) fn captured_for(target: &str, source: &str) -> Capture {
     succeeded(target, capture_for(target, source, &[]))
 }
 
 /// [`captured_for`] with [`capture_with_core`].
-fn captured_with_core(target: &str, source: &str, extra: &[&str]) -> Capture {
+pub(crate) fn captured_with_core(target: &str, source: &str, extra: &[&str]) -> Capture {
     succeeded(target, capture_with_core(target, source, extra))
 }
 

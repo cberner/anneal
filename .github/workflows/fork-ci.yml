@@ -202,7 +202,7 @@ jobs:
           fi
           ci/scripts/fork_container.sh run anneal-verify "${opts[@]}" \
             -- python3 -I -B /work/ci/checks/ws_build.py \
-              --sub-sandbox "${SUB_SANDBOX}"
+              --sub-sandbox "${SUB_SANDBOX}" --no-standalone-binaries
           # An artifact upload drops file modes, so pack the outputs.
           tar -cf "${RUNNER_TEMP}/${SUB_SANDBOX}.tar" \
             -C "${RUNNER_TEMP}/scratch/out" "${SUB_SANDBOX}"

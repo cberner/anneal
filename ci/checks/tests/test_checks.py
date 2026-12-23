@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import pathlib
@@ -235,6 +236,8 @@ class TestDriverWiring(unittest.TestCase):
             self.assertIn("anneal-diff", nxt_steps[2][1])
             self.assertIn("cargo-anneal", nxt_steps[2][1])
             self.assertEqual(nxt_steps[3][0], "export-nextest-binaries")
+            args_nxt = ws_build.parse_args(["--sub-sandbox", "anneal-ws-nextest-archive-v1", "--no-standalone-binaries"])
+            self.assertEqual(ws_build.build_nextest_steps(args_nxt, scratch / "out/nextest"), nxt_steps[:2])
 
             args_ol = ws_build.parse_args(["--sub-sandbox", "anneal-bundled-oleans-v1", "--base-cache-dir", "/scratch/base-ro"])
             ol_steps = ws_build.build_oleans_steps(args_ol, scratch / "out/oleans")
@@ -278,8 +281,14 @@ class TestDriverWiring(unittest.TestCase):
             self.assertFalse(log_file.exists(), "expected 100% Merkle-DAG cache reuse with 0 lean invocations")
 
     def test_local_cargo_settings_match_ci(self) -> None:
-        """The CI builds that optimize the hashing crates use exactly the settings of `ci/test-profile.toml`."""
+        """The CI builds that optimize the hashing crates use the settings of `ci/test-profile.toml`.
+
+        Only the builds of the test archive add settings.
+        """
         local = tomllib.loads((REPO_ROOT / "ci/test-profile.toml").read_text(encoding="utf-8"))
+        archive = copy.deepcopy(local)
+        archive["profile"]["dev"]["debug"] = "line-tables-only"
+        archive["profile"]["dev"]["package"]["cargo-anneal"] = {"opt-level": 1}
         nextest = ws_build.build_nextest_steps(ws_build.parse_args(["--sub-sandbox", "anneal-ws-nextest-archive-v1"]), pathlib.Path("/out"))
         ring0 = ws_meta_and_ring0.build_steps(ws_meta_and_ring0.parse_args([]))
         commands = {"FULL_OPT_ARGS": list(_bundle_stage.FULL_OPT_ARGS), **{step[0]: step[1] for step in (*nextest, *ring0)}}
@@ -287,7 +296,8 @@ class TestDriverWiring(unittest.TestCase):
         for name, cmd in commands.items():
             flags = [value for flag, value in zip(cmd, cmd[1:]) if flag == "--config" and value.startswith("profile.")]
             if flags:
-                self.assertEqual(tomllib.loads("\n".join(flags)), local, name)
+                expected = archive if name in [step[0] for step in nextest] else local
+                self.assertEqual(tomllib.loads("\n".join(flags)), expected, name)
                 checked.add(name)
         self.assertLessEqual({"FULL_OPT_ARGS", "build-nextest-archive", "bundle-freshness-check"}, checked)
 

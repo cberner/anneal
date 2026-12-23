@@ -41,6 +41,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--lean-bin", type=pathlib.Path, default=_common.DEFAULT_LEAN_BIN)
     ap.add_argument("--sysroot", default=None)
     ap.add_argument("--base-cache-dir", type=pathlib.Path, default=None)
+    ap.add_argument("--no-standalone-binaries", action="store_true", help="Do not build `anneal-diff` and `cargo-anneal` beside the nextest archive. `ws_heavy.py`, `dogfood.py` and `installed_smoke.py` need them.")
     ap.add_argument("--meta-out", type=pathlib.Path, default=None)
     ap.add_argument("--dry-run", action="store_true")
     return ap.parse_args(argv)
@@ -123,6 +124,9 @@ def build_nextest_steps(args: argparse.Namespace, out_dir: pathlib.Path) -> list
     opt = [
         "--config", "profile.dev.package.cpufeatures.opt-level=3", "--config", "profile.dev.package.digest.opt-level=3",
         "--config", "profile.dev.package.sha2.opt-level=3", "--config", "profile.dev.package.zstd-sys.opt-level=3",
+        # Many tests run `cargo-anneal`, and unoptimized it needs twice the CPU
+        # time. Line tables keep backtraces useful and halve the archive.
+        "--config", "profile.dev.package.cargo-anneal.opt-level=1", "--config", 'profile.dev.debug="line-tables-only"',
     ]
     target_dir = _common.CANONICAL_TARGET_DIR
     env = {"CARGO_TARGET_DIR": str(target_dir), "CARGO_INCREMENTAL": "0"}
@@ -138,12 +142,13 @@ def build_nextest_steps(args: argparse.Namespace, out_dir: pathlib.Path) -> list
         f'cp -f "{target_dir}/debug/cargo-anneal" "{out_dir}/cargo-anneal" && '
         f'chmod 0755 "{out_dir}/anneal-diff" "{out_dir}/cargo-anneal"'
     )
-    return [
+    steps: list[tuple[str, list[str], pathlib.Path | None, dict[str, str] | None]] = [
         ("verify-lean-disabled", ["bash", "-euo", "pipefail", "-c", verify_mask], args.work_dir, env),
         ("build-nextest-archive", ["cargo", "nextest", "archive", "--workspace", "--locked", "-Z", "checksum-freshness", "--archive-file", str(archive), *opt, *offline], args.work_dir, env),
         ("build-anneal-diff-and-cargo-anneal", ["cargo", "build", "--locked", "-Z", "checksum-freshness", "-p", "anneal-differential-tests", "--bin", "anneal-diff", "-p", "cargo-anneal", "--bin", "cargo-anneal", *opt, *offline], args.work_dir, env),
         ("export-nextest-binaries", ["bash", "-euo", "pipefail", "-c", export_bins], args.work_dir, env),
     ]
+    return steps[:2] if args.no_standalone_binaries else steps
 
 
 def build_oleans_steps(args: argparse.Namespace, out_dir: pathlib.Path) -> list[tuple[str, list[str], pathlib.Path | None, dict[str, str] | None]]:

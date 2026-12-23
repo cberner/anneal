@@ -12,7 +12,8 @@
 #
 # Tests hash the whole Rust and Lean toolchains many times, and an unoptimized
 # build of `sha2` hashes about 12 times slower than an optimized one. CI passes
-# the same settings as `--config` flags. The repository forbids a `.cargo`
+# the same settings as `--config` flags, and `ci/checks/ws_build.py` adds two
+# for the archive of the workspace tests. The repository forbids a `.cargo`
 # directory, and `anneal-audit` rejects a `[profile]` table in the root
 # `Cargo.toml`, so Cargo cannot find these settings by itself.
 

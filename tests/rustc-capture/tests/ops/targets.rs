@@ -19,11 +19,18 @@ const X86_64: &str = "x86_64-unknown-linux-gnu";
 const AARCH64: &str = "aarch64-unknown-linux-gnu";
 /// Each other x86_64 target, its `CaptureTarget`, and a cfg that holds only
 /// there.
-const OTHER_X86_64: &[(&str, &str, &str)] = &[(
-    "x86_64-unknown-linux-musl",
-    "x86_64UnknownLinuxMusl",
-    r#"all(target_env = "musl", target_feature = "crt-static")"#,
-)];
+const OTHER_X86_64: &[(&str, &str, &str)] = &[
+    (
+        "x86_64-unknown-linux-musl",
+        "x86_64UnknownLinuxMusl",
+        r#"all(target_env = "musl", target_feature = "crt-static")"#,
+    ),
+    (
+        "x86_64-pc-windows-msvc",
+        "x86_64PcWindowsMsvc",
+        r#"all(windows, target_env = "msvc", target_feature = "sse3")"#,
+    ),
+];
 
 /// Capture `source` in crate scope for `target` and return the result.
 fn capture_for(target: &str, source: &str, extra: &[&str]) -> (Capture, Output) {
@@ -267,7 +274,7 @@ fn platform_cfgs_that_the_lint_skips_are_refused() {
 
 #[test]
 fn atomics_are_captured_only_for_x86_64() {
-    // `AtomicU128` exists only on `aarch64`.
+    // `AtomicU128` does not exist on `x86_64` Linux.
     let wide = r#"
         #![feature(integer_atomics)]
         use core::sync::atomic::{AtomicU128, Ordering};

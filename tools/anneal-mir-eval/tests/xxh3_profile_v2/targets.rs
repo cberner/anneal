@@ -20,8 +20,10 @@ use super::{
     *,
 };
 
-const X86_64_TARGETS: &[(&str, CaptureTarget)] =
-    &[("x86_64-unknown-linux-musl", CaptureTarget::X86_64UnknownLinuxMusl)];
+const X86_64_TARGETS: &[(&str, CaptureTarget)] = &[
+    ("x86_64-unknown-linux-musl", CaptureTarget::X86_64UnknownLinuxMusl),
+    ("x86_64-pc-windows-msvc", CaptureTarget::X86_64PcWindowsMsvc),
+];
 
 fn for_target(program: &Value, triple: &str) -> Program {
     let mut json = program.clone();

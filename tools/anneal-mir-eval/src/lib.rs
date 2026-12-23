@@ -17,8 +17,8 @@
 //! - Profile v2 executes multi-frame bodies over explicit `CallerMemory`:
 //!   references, raw pointers, slices and their iterators, ranges, structs,
 //!   payload enums, integer vectors, `CoreCall`, and `Assert`. The answers of
-//!   x86 feature detection are inputs ([`EvalConfig::x86_avx2`] and
-//!   [`EvalConfig::x86_avx512f`]), never the host CPU's.
+//!   x86 feature detection are inputs ([`EvalConfig::x86_features`]), never
+//!   the host CPU's.
 //! - Byte-level memory reads and writes (`MemoryState::{read_bytes,
 //!   write_bytes, write_uninit}`) always resolve `alloc_id` first and check
 //!   alignment even at size 0, matching `Trusted.MirSemantics.Memory`.
@@ -54,7 +54,7 @@ pub use ir::{
     EnumTagRepr, EnumTy, FloatWidth, FutexEff, Instantiation, IntTy, IntWidth, Manifest,
     Mutability, Operand, PanicStrategy, Place, Program, ProjectionElem, RodataByte, Rvalue, Scope,
     SimdElemTy, Statement, StdlibCrate, StructLayout, StructTy, SysrootNumKind, SysrootNumOp,
-    Terminator, Ty, UnOp, UnionTy, UnwindAction, VtableDesc, VtableMethod, X86Requirement,
+    Terminator, Ty, UnOp, UnionTy, UnwindAction, VtableDesc, VtableMethod, X86Feature, X86Features,
 };
 pub use memory::{
     Allocation, CallerMemory, LayoutData, MAX_HOST_ALLOC_BYTES, MAX_HOST_DECODE_NODES,

@@ -187,7 +187,7 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
     for k in ["mem_size_of", "mem_zeroed", "default_val", "scalar_clone", "partial_eq_ne"] {
         ops.push(json!({"kind": k, "ty": u8_j}));
     }
-    ops.push(json!({"kind": "x86_detect", "avx512f": true}));
+    ops.push(json!({"kind": "x86_detect", "feature": "avx512f"}));
     for k in ["x86_mul_epu32", "x86_set1_epi32", "x86_set_epi64"] {
         ops.push(json!({"kind": k, "ty": u8_j}));
     }
@@ -267,7 +267,7 @@ fn manifest_extra_v5_metadata_and_external_stub_decode_and_fail_closed() {
 
 #[test]
 fn x86_requirement_round_trips_and_gates_calls() {
-    let wire = |feature: Option<&str>| {
+    let wire = |feature: Option<&[&str]>| {
         let mut body = json!({"arg_count": 0, "is_unsafe": false, "local_tys": [{"kind": "unit"}],
             "blocks": [{"statements": [], "terminator": {"kind": "ret"}}], "identity": "test::f"});
         if let Some(feature) = feature {
@@ -275,17 +275,20 @@ fn x86_requirement_round_trips_and_gates_calls() {
         }
         body
     };
-    for feature in [None, Some("avx2"), Some("avx512f")] {
+    for feature in [None, Some(&["avx2"][..]), Some(&["avx512bw", "avx512f", "sse4.1"])] {
         let _: Body = rt(wire(feature));
     }
-    assert!(serde_json::from_value::<Body>(wire(Some("aes"))).is_err());
+    assert!(serde_json::from_value::<Body>(wire(Some(&["avx2", "unknown"]))).is_err());
 
     for (caller, callee, ok) in [
         (None, None, true),
-        (None, Some("avx2"), false),
-        (Some("avx2"), Some("avx2"), true),
-        (Some("avx512f"), Some("avx2"), true),
-        (Some("avx2"), Some("avx512f"), false),
+        (None, Some(&["sse2"][..]), true),
+        (None, Some(&["avx2"]), false),
+        (Some(&["avx2"][..]), Some(&["avx2"]), true),
+        (Some(&["avx512f"]), Some(&["avx2"]), true),
+        (Some(&["avx2"]), Some(&["avx512f"]), false),
+        (Some(&["avx2"]), Some(&["avx2", "bmi1"]), false),
+        (Some(&["avx512bw", "bmi1"]), Some(&["avx2", "bmi1"]), true),
     ] {
         let mut body = wire(caller);
         body["identity"] = json!("test::caller");
@@ -381,7 +384,7 @@ fn every_core_call_op_round_trips() {
         ("int_from int_try_from", json!({ "src": int, "dst": int })),
         ("ref_int_partial_eq", json!({ "int_ty": int, "is_ne": true })),
         ("unit_partial_eq", json!({ "is_ne": true })),
-        ("x86_detect", json!({ "avx512f": true })),
+        ("x86_detect", json!({ "feature": "sse4.1" })),
         ("neon_shrn_u64 neon_ext_u64 neon_shr_u64 neon_shl_u64", json!({ "imm": 1 })),
         ("ptr_cast", json!({ "mutability": "mut" })),
     ];

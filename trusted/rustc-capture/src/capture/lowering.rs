@@ -43,7 +43,7 @@ use crate::{DeclaredExtern, Failure, ctfe, extract, identity, ir, mono, tripwire
 
 pub(super) struct CrateAdmissionConfig<'a> {
     pub(super) expected_overflow_checks: bool,
-    pub(super) expected_target_feature: Option<ir::X86Requirement>,
+    pub(super) expected_target_feature: Option<ir::X86Feature>,
     pub(super) verified_sysroot: &'a Path,
     pub(super) verified_sysroot_id: identity::DevIno,
     pub(super) target: ir::CaptureTarget,
@@ -2255,6 +2255,7 @@ fn collect_crate<'tcx>(
         profile.overflow_checks,
         requested_panic,
         has_local_panic_handler,
+        target,
         args.target_feature.map(Into::into),
         aliasing_mode,
         bodies,
@@ -2262,14 +2263,15 @@ fn collect_crate<'tcx>(
     )
     .map_err(Failure::unsupported)?;
     // RUSTC-WORKAROUND(#113): std_detect can change its answer on macOS.
-    // A claim in Lean gives the AVX-512F detector one answer. Two answers in a
-    // run can differ there, for the reason given at
+    // A claim in Lean gives each detector one answer. Two answers in a run can
+    // differ there for some detectors, for the reason given at
     // `Trusted.MirSemantics.onX86Machine`.
     if target.os() == "macos"
-        && let Some(body) = ir::asks_avx512f_twice(program.bodies())
+        && let Some((body, feature)) = ir::asks_twice(program.bodies())
     {
+        let feature = feature.as_str().to_uppercase().replace("AVX512", "AVX-512");
         return Err(Failure::unsupported(format!(
-            "a run of `{}` can detect AVX-512F twice, and on macOS the answers can differ",
+            "a run of `{}` can detect {feature} twice, and on macOS the answers can differ",
             body.identity()
         )));
     }

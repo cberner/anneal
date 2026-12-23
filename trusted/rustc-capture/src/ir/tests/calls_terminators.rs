@@ -212,9 +212,9 @@ fn call_sysroot_call_and_unchecked_arith_validation() {
 /// selects that profile and is refused under any other aliasing mode.
 #[test]
 fn build_target_feature_covers_callees_and_selects_default_profile_v2() {
-    use X86Requirement::{Avx2, Avx512f};
+    use crate::ir::X86Feature::{self, Avx2, Avx512f};
 
-    let program = |build, callee, mode| {
+    let program = |build, callee: Option<X86Feature>, mode| {
         let caller = single_block_body(
             0,
             vec![u32_ty()],
@@ -232,12 +232,13 @@ fn build_target_feature_covers_callees_and_selects_default_profile_v2() {
         let mut leaf =
             single_block_body(0, vec![u32_ty()], vec![], Terminator::Ret, "rust-path-v1::leaf")
                 .unwrap();
-        leaf.target_feature = callee;
+        leaf.target_feature = callee.into_iter().collect();
         Program::try_new_with_options_mode_and_vtables(
             Scope::Crate { excluded_traits: BTreeSet::new() },
             false,
             PanicStrategy::Unwind,
             false,
+            CaptureTarget::X86_64UnknownLinuxGnu,
             build,
             mode,
             vec![caller, leaf],
@@ -255,11 +256,9 @@ fn build_target_feature_covers_callees_and_selects_default_profile_v2() {
         let program = program(build, callee, default).unwrap();
         assert_eq!(program.target_feature(), build);
         assert_eq!(program.mir_profile_version(), if build.is_some() { 2 } else { 1 });
-        let field = match build {
-            None => "",
-            Some(Avx2) => ",\n    targetFeature := .avx2",
-            Some(Avx512f) => ",\n    targetFeature := .avx512f",
-        };
+        let field = build.map_or_else(String::new, |f| {
+            format!(",\n    targetFeature := [.{}]", f.as_str())
+        });
         let rendered = crate::lean::render(&program);
         let tail = format!(
             "    hasLocalPanicHandler := false{field},\n    \
@@ -270,7 +269,7 @@ fn build_target_feature_covers_callees_and_selects_default_profile_v2() {
         let json = serde_json::to_value(&program).unwrap();
         assert_eq!(
             json.get("target_feature").and_then(|v| v.as_str()),
-            build.map(X86Requirement::as_str)
+            build.map(X86Feature::as_str)
         );
     }
     for (build, callee) in [(None, Some(Avx2)), (None, Some(Avx512f)), (Some(Avx2), Some(Avx512f))]

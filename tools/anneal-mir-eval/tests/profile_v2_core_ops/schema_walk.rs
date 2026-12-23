@@ -74,7 +74,7 @@ fn variants<'a>(source: &'a str, name: &str) -> Vec<(&'a str, Vec<&'a str>)> {
 
 /// The types of the parameters of core operations. A field of any other type
 /// must be an enum that has operations of its own.
-const PARAMETERS: &[&str] = &["Ty", "IntTy", "Mutability", "Ordering", "BinOp"];
+const PARAMETERS: &[&str] = &["Ty", "IntTy", "Mutability", "Ordering", "BinOp", "X86Feature"];
 
 /// The enum of operations in the fields of an operation, if there is one.
 fn nested<'a>(types: &[&'a str]) -> Option<&'a str> {
@@ -1054,7 +1054,7 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
         }
         "SpinLoop" => returned(no_fields(), &[], Ty::Unit, Val::Unit),
         // Vectors.
-        "X86Detect" => returned(json!({ "avx512f": false }), &[], Ty::Bool, Val::Bool(false)),
+        "X86Detect" => returned(json!({ "feature": "avx512f" }), &[], Ty::Bool, Val::Bool(false)),
         "SimdSplat" => {
             let want = lanes(&[5; 4]);
             returned(json!({ "ty": v }), &[(int(IntWidth::I64, true), lane(5))], v.clone(), want)

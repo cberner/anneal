@@ -388,7 +388,7 @@ theorem everyX86Machine_map₂ {p : Program} {a b c : Program → Prop}
   | false => rw [hd] at ha hb; exact h p ha hb
   | true =>
     rw [hd] at ha hb
-    exact ⟨h p ha.1 hb.1, fun x y => h _ (ha.2 x y) (hb.2 x y)⟩
+    exact ⟨h p ha.1 hb.1, fun has => h _ (ha.2 has) (hb.2 has)⟩
 
 /-- A fact about every program holds on every x86 machine. -/
 theorem everyX86Machine_of_forall {p : Program} {a : Program → Prop}
@@ -396,7 +396,7 @@ theorem everyX86Machine_of_forall {p : Program} {a : Program → Prop}
   unfold MirSemantics.everyX86Machine
   cases MirSemantics.usesX86Detection p with
   | false => exact h p
-  | true => exact ⟨h p, fun _ _ => h _⟩
+  | true => exact ⟨h p, fun _ => h _⟩
 
 /-- Domain-relativized `CrateTheoremV2` transfer under `SafetyRefinementV2On`,
 on every x86 machine that `CrateTheoremV2` covers. $M_{\text{ref}}$ runs a

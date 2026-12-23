@@ -1278,7 +1278,7 @@ mod tests {
             "x86_64",
             "aarch64",
             "aarch64-unknown-linux-musl",
-            "aarch64-apple-darwin",
+            "aarch64-apple-ios",
             "aarch64_be-unknown-linux-gnu",
             "AARCH64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu ",

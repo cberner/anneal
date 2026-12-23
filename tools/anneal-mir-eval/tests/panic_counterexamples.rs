@@ -1334,7 +1334,11 @@ fn reproducer_names_the_build() {
     };
     let x86_64 = CaptureTarget::X86_64UnknownLinuxGnu;
     assert!(!snippet(x86_64, None).contains("Captured"));
-    for target in [CaptureTarget::Aarch64UnknownLinuxGnu, CaptureTarget::Aarch64LinuxAndroid] {
+    for target in [
+        CaptureTarget::Aarch64UnknownLinuxGnu,
+        CaptureTarget::Aarch64LinuxAndroid,
+        CaptureTarget::Aarch64AppleDarwin,
+    ] {
         let aarch64 = snippet(target, None);
         assert!(aarch64.contains(&format!("// Captured for {};", target.name())), "{aarch64}");
         // rustc requires `unsafe` for a function that enables `neon`.

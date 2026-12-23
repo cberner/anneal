@@ -2062,6 +2062,8 @@ pub enum CaptureTarget {
     Aarch64LinuxAndroid,
     #[serde(rename = "aarch64-apple-darwin")]
     Aarch64AppleDarwin,
+    #[serde(rename = "aarch64-pc-windows-msvc")]
+    Aarch64PcWindowsMsvc,
     /// A target that capture and Lean do not support. Profile v2 refuses it.
     /// Profile v1 has no operation that depends on the target.
     #[serde(rename = "other")]
@@ -2076,6 +2078,7 @@ impl CaptureTarget {
             "x86_64-unknown-linux-musl" => Self::X86_64UnknownLinuxMusl,
             "aarch64-linux-android" => Self::Aarch64LinuxAndroid,
             "aarch64-apple-darwin" => Self::Aarch64AppleDarwin,
+            "aarch64-pc-windows-msvc" => Self::Aarch64PcWindowsMsvc,
             _ => Self::Other,
         }
     }
@@ -2088,6 +2091,7 @@ impl CaptureTarget {
             Self::X86_64UnknownLinuxMusl => "x86_64-unknown-linux-musl",
             Self::Aarch64LinuxAndroid => "aarch64-linux-android",
             Self::Aarch64AppleDarwin => "aarch64-apple-darwin",
+            Self::Aarch64PcWindowsMsvc => "aarch64-pc-windows-msvc",
             Self::Other => "other",
         }
     }

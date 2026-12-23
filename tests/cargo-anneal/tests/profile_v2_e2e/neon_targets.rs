@@ -42,3 +42,7 @@ pub(crate) fn verifies_neon_array_accesses_for_android() {
 pub(crate) fn verifies_neon_array_accesses_for_apple() {
     verify_for("aarch64-apple-darwin", "aarch64AppleDarwin");
 }
+
+pub(crate) fn verifies_neon_array_accesses_for_windows() {
+    verify_for("aarch64-pc-windows-msvc", "aarch64PcWindowsMsvc");
+}

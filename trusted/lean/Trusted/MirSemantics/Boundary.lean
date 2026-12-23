@@ -1000,6 +1000,7 @@ noncomputable def targetMachineAdmittedV2 (p : Program) (body : Body) : Bool :=
   | .x86_64UnknownLinuxMusl => machineAdmittedV2 true false p body
   | .aarch64LinuxAndroid => machineAdmittedV2 false true p body
   | .aarch64AppleDarwin => machineAdmittedV2 false true p body
+  | .aarch64PcWindowsMsvc => machineAdmittedV2 false true p body
 
 /-- For indirect calls the runtime callee is unknown. Conservatively check
 all possible bodies, including those reached through vtables. -/

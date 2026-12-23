@@ -145,6 +145,8 @@ fn unmodeled_targets_are_refused_before_the_compiler_runs() {
         "aarch64-apple-ios",
         "aarch64_be-unknown-linux-gnu",
         "i686-unknown-linux-gnu",
+        "arm64ec-pc-windows-msvc",
+        "aarch64-pc-windows-gnullvm",
         "",
     ] {
         // The compiler would report the syntax error.

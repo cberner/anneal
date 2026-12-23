@@ -626,7 +626,23 @@ commit) says:
 > "base.max_atomic_width = Some(128);"
 
 It enables no target feature. A program has neither an x86 part nor a NEON
-operation, and capture refuses every feature, detector, and intrinsic. -/
+operation, and capture refuses every feature, detector, and intrinsic.
+
+**`powerpc-unknown-linux-gnu`.** This target is big-endian and has 32-bit
+pointers. Its specification
+(`compiler/rustc_target/src/spec/targets/powerpc_unknown_linux_gnu.rs`, same
+commit) says:
+
+> "base.max_atomic_width = Some(32);"
+> "pointer_width: 32,"
+> "data_layout: \"E-m:e-p:32:32-Fn32-i64:64-n32\".into(),"
+> "endian: Endian::Big,"
+> "features: \"+secure-plt\".into(),"
+
+`u64` is 8-byte aligned (`i64:64`). There is no `i128` entry, so `u128` is too,
+and no aggregate entry, so aggregates have alignment 1. These are the values of
+32-bit Arm, and `arm32Layout` serves both. `secure-plt` concerns only the calls
+that the linker resolves. The target has neither x86 instructions nor NEON. -/
 inductive CaptureTarget where
   | x86_64UnknownLinuxGnu
   | aarch64UnknownLinuxGnu
@@ -641,8 +657,9 @@ inductive CaptureTarget where
   | aarch64UnknownNoneSoftfloat
   | armv7UnknownLinuxGnueabihf
   | s390xUnknownLinuxGnu
+  | powerpcUnknownLinuxGnu
 
-/-- The data layout of 32-bit Arm targets. The specification of
+/-- The data layout of 32-bit Arm targets and of `powerpc`. The specification of
 `armv7-unknown-linux-gnueabihf`
 (`compiler/rustc_target/src/spec/targets/armv7_unknown_linux_gnueabihf.rs`,
 `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) says
@@ -723,6 +740,7 @@ it. Capture compares the same values with the compiler session
   | .aarch64UnknownNoneSoftfloat => lp64Layout
   | .armv7UnknownLinuxGnueabihf => arm32Layout
   | .s390xUnknownLinuxGnu => s390xLayout
+  | .powerpcUnknownLinuxGnu => arm32Layout
 
 /-- A complete MIR program unit: function bodies indexed by `DefId`, an entry
 function `entryDefId`, the captured target's pointer width `pointerWidthBits`,

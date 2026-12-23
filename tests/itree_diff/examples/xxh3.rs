@@ -108,14 +108,19 @@
 //! proofs. The theory and the proofs are compiled again with the byte order and
 //! the alignments of the target.
 //!
+//! `--target=powerpc-unknown-linux-gnu` captures `--hash` for a big-endian
+//! target with 32-bit pointers, with the target's standard library
+//! (`rustup target add`). It gets the big-endian proofs with the changes for
+//! 32-bit pointers.
+//!
 //! The proofs of `--hash` and `--scalar` take about half an hour of
 //! processor time, on up to three cores, and up to 4 GB of memory for one
 //! module. The limits of these modes are therefore higher than those of the
 //! others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
-//! `--no-std`, the second one of `--hash` for riscv64, armv7, s390x or an
-//! aarch64 target, big-endian or not, and the one for the soft-float target
+//! `--no-std`, the second one of `--hash` for riscv64, armv7, s390x, powerpc or
+//! an aarch64 target, big-endian or not, and the one for the soft-float target
 //! lack the std feature. Every capture has one module so body indices remain
 //! stable. Check the entire generated Lean file before running any proofs. No
 //! external build scripts, prebuilt proofs or object files from xxh3 are used.
@@ -154,6 +159,7 @@ const AARCH64_BE: &str = "aarch64_be-unknown-linux-gnu";
 const AARCH64_SOFTFLOAT: &str = "aarch64-unknown-none-softfloat";
 const ARMV7: &str = "armv7-unknown-linux-gnueabihf";
 const S390X: &str = "s390x-unknown-linux-gnu";
+const POWERPC: &str = "powerpc-unknown-linux-gnu";
 
 /// The scalar hash paths and the helpers they call, in source order. None of
 /// them detects a CPU feature or uses a vector intrinsic.
@@ -242,6 +248,15 @@ const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
 const BIG_ENDIAN_PROOFS: &[&str] =
     &["Result.GenericPublic", "Result.GenericDispatch", "Result.NoVectors", "Result.Helpers"];
 
+/// Those for a big-endian target with 32-bit pointers.
+const BIG_ENDIAN_PTR32_PROOFS: &[&str] = &[
+    "Result.GenericPublic",
+    "Result.GenericDispatch",
+    "Result.Ptr32Public",
+    "Result.NoVectors",
+    "Result.Helpers",
+];
+
 /// Those for soft-float `aarch64`, where the NEON functions are stubs.
 const SOFTFLOAT_PROOFS: &[&str] = &["Result.Softfloat", "Result.GenericDispatch"];
 
@@ -252,6 +267,7 @@ fn template_dirs(target: &str) -> &'static [&'static str] {
     match target {
         AARCH64_BE => &["AnyEndian", ""],
         S390X => &["AnyEndian", ""],
+        POWERPC => &["AnyEndian", ""],
         _ => &[""],
     }
 }
@@ -430,6 +446,9 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
         (Mode::Hash, Build::Std | Build::Baseline, S390X) => {
             "f14073c97bd496dfa1037c3be9ba89e74080be86827c6770573052432fc6c9b9"
         }
+        (Mode::Hash, Build::Std | Build::Baseline, POWERPC) => {
+            "85f32d5bf8dc857bb9a6d5817a662b3543afdc290b537dbf029981d88b1e91b6"
+        }
         _ => panic!("no such capture for {target}"),
     }
 }
@@ -484,6 +503,7 @@ fn constructor(target: &str) -> &'static str {
         AARCH64_SOFTFLOAT => "aarch64UnknownNoneSoftfloat",
         ARMV7 => "armv7UnknownLinuxGnueabihf",
         S390X => "s390xUnknownLinuxGnu",
+        POWERPC => "powerpcUnknownLinuxGnu",
         _ => panic!("unexpected target {target}"),
     }
 }
@@ -492,6 +512,7 @@ fn constructor(target: &str) -> &'static str {
 fn pointer_bits(target: &str) -> u32 {
     match target {
         ARMV7 => 32,
+        POWERPC => 32,
         _ => 64,
     }
 }
@@ -505,6 +526,7 @@ fn instances(target: &str) -> &'static [&'static str] {
         AARCH64_BE => &["Trusted.MirSemantics.bigEndian"],
         ARMV7 => &["Trusted.MirAst.arm32Layout"],
         S390X => &["Trusted.MirSemantics.bigEndian", "Trusted.MirAst.s390xLayout"],
+        POWERPC => &["Trusted.MirSemantics.bigEndian", "Trusted.MirAst.arm32Layout"],
         _ => &[],
     }
 }
@@ -535,9 +557,10 @@ const PTR32_WORDS: [(&str, &str); 6] = [
 ];
 
 /// Rewrite the proof `file` for 32-bit pointers with [`PTR32_WORDS`] and then
-/// with its part of `patch`, a unified diff. Every hunk must find its old lines
-/// exactly once. This changes proofs only: Lean checks the result, and the
-/// statements about a capture are those of its `Result` module.
+/// with its part of `patch`, a unified diff. It is `Ptr32.patch` in the
+/// directory of the template. Every hunk must find its old lines exactly once.
+/// This changes proofs only: Lean checks the result, and the statements about a
+/// capture are those of its `Result` module.
 fn with_32_bit_pointers(file: &str, mut text: String, patch: &str) -> String {
     for (old, new) in PTR32_WORDS {
         text = text.replace(old, new);
@@ -728,14 +751,14 @@ fn collect(root: &Path, dir: &Path, name: &str, target: &str, modules: &mut Vec<
         return;
     }
     let file = format!("{rel}.lean");
-    let template = template_dirs(target)
+    let templates = template_dirs(target)
         .iter()
-        .map(|t| root.join("tests/itree_diff/tests/xxh3/hash").join(t).join(format!("{file}.in")))
-        .find(|t| t.is_file());
-    if let Some(template) = &template {
+        .map(|t| root.join("tests/itree_diff/tests/xxh3/hash").join(t))
+        .find(|t| t.join(format!("{file}.in")).is_file());
+    if let Some(templates) = &templates {
         let copy = dir.join(&file);
         fs::create_dir_all(copy.parent().unwrap()).unwrap();
-        fs::copy(template, copy).unwrap();
+        fs::copy(templates.join(format!("{file}.in")), copy).unwrap();
     }
     let base = if name.starts_with("Trusted.") {
         root.join("trusted/lean")
@@ -751,14 +774,12 @@ fn collect(root: &Path, dir: &Path, name: &str, target: &str, modules: &mut Vec<
     }
     let mut text = fs::read_to_string(&source).unwrap();
     let mut base = base;
-    if !instances(target).is_empty() && (template.is_some() || name.starts_with("Anneal.")) {
-        if template.is_some() && pointer_bits(target) == 32 {
-            let patch = root.join("tests/itree_diff/tests/xxh3/hash/Ptr32.patch");
-            text = with_32_bit_pointers(
-                &format!("{file}.in"),
-                text,
-                &fs::read_to_string(patch).unwrap(),
-            );
+    if !instances(target).is_empty() && (templates.is_some() || name.starts_with("Anneal.")) {
+        if let Some(templates) = &templates
+            && pointer_bits(target) == 32
+        {
+            let patch = fs::read_to_string(templates.join("Ptr32.patch")).unwrap();
+            text = with_32_bit_pointers(&format!("{file}.in"), text, &patch);
         }
         text = with_import(&text, TARGET_LAYOUT);
         base = dir.to_owned();
@@ -889,6 +910,10 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
                 target = S390X;
                 continue;
             }
+            Some("--target=powerpc-unknown-linux-gnu") => {
+                target = POWERPC;
+                continue;
+            }
             _ => panic!("unexpected argument {flag:?}"),
         };
         assert!(mode == Mode::Stripes, "{flag:?} conflicts with an earlier argument");
@@ -923,6 +948,7 @@ fn main() {
         Mode::Hash if target == AARCH64_SOFTFLOAT => vec![Build::Baseline],
         Mode::Hash if target == ARMV7 => vec![Build::Std, Build::Baseline],
         Mode::Hash if target == S390X => vec![Build::Std, Build::Baseline],
+        Mode::Hash if target == POWERPC => vec![Build::Std, Build::Baseline],
         _ => vec![Build::Std],
     };
     for &build in &builds {
@@ -977,6 +1003,7 @@ fn main() {
         Mode::Hash if target == WINDOWS_ARM64 => WINDOWS_ARM64_PROOFS,
         Mode::Hash if target == AARCH64_BE => BIG_ENDIAN_PROOFS,
         Mode::Hash if target == S390X => BIG_ENDIAN_PROOFS,
+        Mode::Hash if target == POWERPC => BIG_ENDIAN_PTR32_PROOFS,
         Mode::Hash if target == AARCH64_SOFTFLOAT => SOFTFLOAT_PROOFS,
         Mode::Hash if pointer_bits(target) == 32 => PTR32_PROOFS,
         Mode::Hash => NEON_PROOFS,

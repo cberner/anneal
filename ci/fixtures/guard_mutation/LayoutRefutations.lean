@@ -315,11 +315,12 @@ def dataLayoutByteOrder : CaptureTarget → TargetEndian
   | .aarch64UnknownNoneSoftfloat => .little
   | .armv7UnknownLinuxGnueabihf => .little
   | .s390xUnknownLinuxGnu => .big
+  | .powerpcUnknownLinuxGnu => .big
 
 /-- Guards `layout_v2_byte_order_aarch64_be`, `layout_v2_byte_order_s390x`,
-`layout_v2_big_endian` and `layout_v2_byte_order_of_machine`: each target has
-the byte order of its data layout, and Profile v2 memory has that of the
-machine. -/
+`layout_v2_byte_order_powerpc`, `layout_v2_big_endian` and
+`layout_v2_byte_order_of_machine`: each target has the byte order of its data
+layout, and Profile v2 memory has that of the machine. -/
 theorem refute_layout_v2_byte_order :
     (∀ target, (targetByteOrder target).endian = dataLayoutByteOrder target) ∧
       @profileV2TargetEndian ⟨.little⟩ = .little ∧

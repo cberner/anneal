@@ -2402,6 +2402,7 @@ mod tests {
             "msp430NoneElf",
             "i686UnknownLinuxGnu",
             "x86_64UnknownLinuxGnux32",
+            "aarch64UnknownLinuxGnuIlp32",
         ];
         let field = |ctor| format!("    target := Trusted.MirAst.CaptureTarget.{ctor}\n  }}");
         let first = render_for_target(&program, CaptureTarget::ALL[0]);
@@ -2436,6 +2437,12 @@ mod tests {
             }
             assert_eq!(expected, other);
         }
+
+        // Rust ships no standard library for this target, so no test captures a
+        // program for it. Check here which layout such a program names.
+        let ilp32 = render_for_target(&program, CaptureTarget::Aarch64UnknownLinuxGnuIlp32);
+        let layout = "\nattribute [instance] Trusted.MirAst.ilp32Layout\n";
+        assert!(ilp32.contains(layout), "{ilp32}");
 
         let selected = Program::try_new(
             Scope::SelectedUnit {

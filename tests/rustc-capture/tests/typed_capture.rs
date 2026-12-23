@@ -84,6 +84,9 @@ mod traits_and_exclude_trait;
 #[path = "ops/x86_features.rs"]
 #[cfg(target_arch = "x86_64")]
 mod x86_features;
+#[path = "ops/x86_intrinsics.rs"]
+#[cfg(target_arch = "x86_64")]
+mod x86_intrinsics;
 
 // Keep the five `ci/contracts/assume_stub.toml` capture-property entrypoints
 // directly in `typed_capture.rs` so contract lockstep checks stay satisfied

@@ -24,6 +24,7 @@ public import Trusted.MirSemantics.AllocContracts
 public import Trusted.MirSemantics.SliceSort
 public import Trusted.MirSemantics.Iterators
 public import Trusted.MirSemantics.State
+public import Trusted.MirSemantics.X86Ops
 public import Trusted.MirSemantics.Step
 public import Trusted.MirSemantics.X86Dispatch
 public import Trusted.MirSemantics.Boundary

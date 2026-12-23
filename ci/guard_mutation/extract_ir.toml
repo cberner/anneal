@@ -1614,6 +1614,51 @@ replacement = "args == [u64x2.clone(), u64x2] && *imm <= 2"
 unit_test_name = "ir::tests::neon::neon_immediates_stay_in_the_range_of_the_intrinsic"
 
 [[guards]]
+guard_id = "extract_ir_x86_op_arguments"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "an x86 intrinsic takes arguments of its own types"
+anchor = "        args == arg_tys && *dst == dst_ty && imm_ok"
+replacement = "        args.len() == arg_tys.len() && *dst == dst_ty && imm_ok"
+unit_test_name = "ir::tests::x86_ops::x86_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_x86_op_result"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "an x86 intrinsic returns a value of its own type"
+anchor = "        args == arg_tys && *dst == dst_ty && imm_ok"
+replacement = "        args == arg_tys && (*dst == dst_ty || true) && imm_ok"
+unit_test_name = "ir::tests::x86_ops::x86_calls_have_one_signature"
+
+[[guards]]
+guard_id = "extract_ir_x86_op_immediate"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "the immediate of an x86 intrinsic has 8 bits"
+anchor = "        args == arg_tys && *dst == dst_ty && imm_ok"
+replacement = "        args == arg_tys && *dst == dst_ty && (imm_ok || true)"
+unit_test_name = "ir::tests::x86_ops::x86_immediates_have_eight_bits"
+
+[[guards]]
+guard_id = "extract_ir_x86_layout"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "x86_signature has only the right shift for __m128i"
+anchor = "(2, 4, CoreCallOp::X86SrliEpi64 { .. }) => {}"
+replacement = "(2, 4, _) => {}"
+unit_test_name = "ir::tests::x86_ops::x86_lane_operations_need_a_modeled_width"
+
+[[guards]]
+guard_id = "extract_ir_x86_masked_operands"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body::try_new enforces check_move_definitely_disjoint on masked x86 loads and stores"
+anchor = "                            if op.accesses_memory() {"
+replacement = "                            if false && op.accesses_memory() {"
+unit_test_name = "ir::tests::x86_ops::x86_masked_accesses_take_whole_locals"
+
+[[guards]]
 guard_id = "extract_ir_neon_detect_arguments"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"

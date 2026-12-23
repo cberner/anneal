@@ -43,24 +43,34 @@ fn immediate<'tcx>(
 ///
 /// rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, under
 /// library/stdarch/crates/core_arch/src/x86/:
-/// - mod.rs:192,309: "pub struct __m256i(4 x i64);" and
-///   "pub struct __m512i(8 x i64);".
+/// - mod.rs:59,192,309: "pub struct __m128i(2 x i64);",
+///   "pub struct __m256i(4 x i64);" and "pub struct __m512i(8 x i64);".
 /// - avx2.rs:84,3871 and avx512f.rs:780,30080:
 ///   "transmute(simd_add(a.as_i64x4(), b.as_i64x4()))",
 ///   "transmute(simd_add(a.as_i64x8(), b.as_i64x8()))",
 ///   "transmute(simd_xor(a.as_i64x4(), b.as_i64x4()))" and
 ///   "transmute(simd_xor(a.as_i32x16(), b.as_i32x16()))".
-///   XOR on bits is independent of the partition into lanes.
-/// - avx.rs:1723-1731,1743: the load uses "ptr::copy_nonoverlapping("
-///   from "mem_addr as *const u8," for "mem::size_of::<__m256i>(),"
-///   into a fresh vector. The store uses "mem_addr.write_unaligned(a);".
+///   sse2.rs:863,902, avx2.rs:264 and avx512f.rs:29552:
+///   "unsafe { simd_and(a, b) }", "unsafe { simd_xor(a, b) }",
+///   "unsafe { transmute(simd_and(a.as_i64x4(), b.as_i64x4())) }" and
+///   "unsafe { transmute(simd_and(a.as_i32x16(), b.as_i32x16())) }".
+///   AND and XOR on bits are independent of the partition into lanes.
+/// - avx.rs:2425,2823 and avx512f.rs:31331:
+///   "const { unsafe { mem::zeroed() } }", "i64x4::splat(a).as_m256i()" and
+///   "unsafe { transmute(i64x8::splat(a)) }".
+/// - sse2.rs:1333-1341 and avx.rs:1723-1731: the load uses
+///   "ptr::copy_nonoverlapping(" from "mem_addr as *const u8," for
+///   "mem::size_of::<__m128i>()," or "mem::size_of::<__m256i>(),"
+///   into a fresh vector. sse2.rs:1398 and avx.rs:1743: the store uses
+///   "mem_addr.write_unaligned(a);".
 ///   avx512f.rs:36066,36078: "ptr::read_unaligned(mem_addr)" and
 ///   "ptr::write_unaligned(mem_addr, a);". Both require full-range access
 ///   with byte alignment. The existing unaligned contracts also check
 ///   initialization and validity when reading.
-/// - avx2.rs:2636,2867,3285 and avx512f.rs:20343,20501,24649:
-///   "static_assert_uimm_bits!(MASK, 8);" or
-///   "static_assert_uimm_bits!(IMM8, 8);". Reject unresolved constants
+/// - sse2.rs:831, avx2.rs:2636,2867,3285, avx512f.rs:20343,20501,24649 and
+///   gfni.rs:242: "static_assert_uimm_bits!(MASK, 8);",
+///   "static_assert_uimm_bits!(IMM8, 8);" or
+///   "static_assert_uimm_bits!(B, 8);". Reject unresolved constants
 ///   and out-of-range values, including negative signed immediates.
 /// - avx.rs:2424-2426 and avx512f.rs:16684-16687: `_mm256_setzero_si256` is
 ///   "const { unsafe { mem::zeroed() } }" and `_mm512_setzero_si512` is
@@ -69,28 +79,30 @@ fn immediate<'tcx>(
 ///   `core::mem::zeroed` at its vector type, which has no heap handle and
 ///   no niche. MIR validation checks that type against the destination.
 ///
-/// See `execX86V2` for the other lane operations and their citations.
+/// See `execX86V2` and `execX86OpV2` for the other operations and their
+/// citations.
 fn x86_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     path: &str,
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<ir::CoreCallOp> {
+    use ir::{X86Op, X86Vector};
     let error = || format!("unsupported x86 intrinsic or immediate in {path} {fn_args:?}");
     let (module, name) = path.split_once("::").ok_or_else(error)?;
-    let (lanes, align_log2) = match module {
-        "avx" | "avx2" => (4, 5),
-        "avx512f" => (8, 6),
-        _ => return Err(error()),
+    // The type of the results, except for the one integer operation.
+    let vector = match name {
+        _ if name.starts_with("_mm_") => X86Vector::M128i,
+        _ if name.starts_with("_mm256_") => X86Vector::M256i,
+        _ => X86Vector::M512i,
     };
-    let ty = ir::Ty::Simd {
-        elem: ir::SimdElemTy::Int(IntTy { width: IntWidth::I64, signed: true }),
-        lanes,
-        align_log2,
-    };
+    let ty = vector.ty();
     let immediate = || immediate(tcx, typing_env, fn_args).ok_or_else(error);
+    let x86 = |op| ir::CoreCallOp::X86 { op };
     Ok(match (module, name) {
-        ("avx2", "_mm256_srli_epi64") | ("avx512f", "_mm512_srli_epi64") => {
+        ("sse2", "_mm_srli_epi64")
+        | ("avx2", "_mm256_srli_epi64")
+        | ("avx512f", "_mm512_srli_epi64") => {
             ir::CoreCallOp::X86SrliEpi64 { ty, imm: immediate()? }
         }
         ("avx2", "_mm256_slli_epi64") | ("avx512f", "_mm512_slli_epi64") => {
@@ -99,19 +111,45 @@ fn x86_call<'tcx>(
         ("avx2", "_mm256_shuffle_epi32") | ("avx512f", "_mm512_shuffle_epi32") => {
             ir::CoreCallOp::X86ShuffleEpi32 { ty, imm: immediate()? }
         }
+        ("gfni", "_mm512_gf2p8affine_epi64_epi8") => {
+            x86(X86Op::Mm512Gf2p8affineEpi64Epi8 { imm: immediate()? })
+        }
         _ if !fn_args.is_empty() => return Err(error()),
         ("avx2", "_mm256_add_epi64") | ("avx512f", "_mm512_add_epi64") => ir::CoreCallOp::SimdAdd { ty },
-        ("avx2", "_mm256_xor_si256") | ("avx512f", "_mm512_xor_si512") => ir::CoreCallOp::SimdXor { ty },
+        ("sse2", "_mm_xor_si128")
+        | ("avx2", "_mm256_xor_si256")
+        | ("avx512f", "_mm512_xor_si512") => ir::CoreCallOp::SimdXor { ty },
+        ("sse2", "_mm_and_si128")
+        | ("avx2", "_mm256_and_si256")
+        | ("avx512f", "_mm512_and_si512") => ir::CoreCallOp::SimdAnd { ty },
         ("avx2", "_mm256_mul_epu32") | ("avx512f", "_mm512_mul_epu32") => ir::CoreCallOp::X86MulEpu32 { ty },
         ("avx", "_mm256_set1_epi32") | ("avx512f", "_mm512_set1_epi32") => ir::CoreCallOp::X86Set1Epi32 { ty },
         ("avx", "_mm256_set_epi64x") | ("avx512f", "_mm512_set_epi64") => ir::CoreCallOp::X86SetEpi64 { ty },
+        ("avx", "_mm256_set1_epi64x") | ("avx512f", "_mm512_set1_epi64") => {
+            ir::CoreCallOp::SimdSplat { ty }
+        }
         ("avx", "_mm256_setzero_si256") | ("avx512f", "_mm512_setzero_si512") => ir::CoreCallOp::MemZeroed { ty },
-        ("avx", "_mm256_loadu_si256") | ("avx512f", "_mm512_loadu_si512") => {
+        ("sse2", "_mm_loadu_si128")
+        | ("avx", "_mm256_loadu_si256")
+        | ("avx512f", "_mm512_loadu_si512") => {
             ir::CoreCallOp::PtrReadUnaligned { mutability: ir::Mutability::Shared, ty }
         }
-        ("avx", "_mm256_storeu_si256") | ("avx512f", "_mm512_storeu_si512") => {
-            ir::CoreCallOp::PtrWriteUnaligned { ty }
-        }
+        ("sse2", "_mm_storeu_si128")
+        | ("avx", "_mm256_storeu_si256")
+        | ("avx512f", "_mm512_storeu_si512") => ir::CoreCallOp::PtrWriteUnaligned { ty },
+        ("sse2", "_mm_set1_epi8")
+        | ("avx", "_mm256_set1_epi8")
+        | ("avx512f", "_mm512_set1_epi8") => x86(X86Op::Set1Epi8 { vector }),
+        ("ssse3", "_mm_shuffle_epi8")
+        | ("avx2", "_mm256_shuffle_epi8")
+        | ("avx512bw", "_mm512_shuffle_epi8") => x86(X86Op::ShuffleEpi8 { vector }),
+        ("avx2", "_mm256_andnot_si256") => x86(X86Op::Mm256AndnotSi256),
+        ("avx2", "_mm256_cmpeq_epi8") => x86(X86Op::Mm256CmpeqEpi8),
+        ("avx512f", "_mm512_broadcast_i32x4") => x86(X86Op::Mm512BroadcastI32x4),
+        ("avx512bw", "_mm512_maskz_mov_epi8") => x86(X86Op::Mm512MaskzMovEpi8),
+        ("avx512bw", "_mm512_maskz_loadu_epi8") => x86(X86Op::Mm512MaskzLoaduEpi8),
+        ("avx512bw", "_mm512_mask_storeu_epi8") => x86(X86Op::Mm512MaskStoreuEpi8),
+        ("bmi1", "_bextr2_u32") => x86(X86Op::Bextr2U32),
         _ => return Err(error()),
     })
 }

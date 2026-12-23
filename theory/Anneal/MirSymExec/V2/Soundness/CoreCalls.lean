@@ -163,6 +163,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .x86SrliEpi64 _ _ => false
   | .x86SlliEpi64 _ _ => false
   | .x86ShuffleEpi32 _ _ => false
+  | .x86 _ => false
   | .neonDetect => false
   | .neonLd1 _ => false
   | .neonSt1 _ => false
@@ -912,7 +913,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | x86Detect _ _ | fmtWriteStr
   | simdSplat _ | simdFromArray _ | simdToArray _
   | x86MulEpu32 _ | x86Set1Epi32 _ | x86SetEpi64 _
-  | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _
+  | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _ | x86 _
   | neonDetect | neonLd1 _ | neonSt1 _ | neonReinterpretU64U8
   | neonMovnU64 | neonShrnU64 _ | neonExtU64 _ | neonShrU64 _
   | neonShlU64 _ | neonMullU32 | neonMlalU32
@@ -1064,6 +1065,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .x86SrliEpi64 _ _ => false
   | .x86SlliEpi64 _ _ => false
   | .x86ShuffleEpi32 _ _ => false
+  | .x86 _ => false
   | .neonDetect => false
   | .neonLd1 _ => false
   | .neonSt1 _ => false
@@ -2201,7 +2203,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | ptrNull _ _ | ptrSliceFromRawParts _ _ | x86Detect _ _ | fmtWriteStr
   | simdSplat _ | simdFromArray _ | simdToArray _
   | x86MulEpu32 _ | x86Set1Epi32 _ | x86SetEpi64 _
-  | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _
+  | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _ | x86 _
   | neonDetect | neonLd1 _ | neonSt1 _ | neonReinterpretU64U8
   | neonMovnU64 | neonShrnU64 _ | neonExtU64 _ | neonShrU64 _
   | neonShlU64 _ | neonMullU32 | neonMlalU32

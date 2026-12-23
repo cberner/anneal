@@ -33,6 +33,7 @@ mod slices_v2;
 mod step_v2;
 mod values_v2;
 mod x86_dispatch_v2;
+mod x86_ops_v2;
 
 use alloc::{
     borrow::Cow, boxed::Box, collections::BTreeSet, format, string::String, sync::Arc, vec,
@@ -2143,6 +2144,11 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::PtrWrappingByteAdd { .. }
         | CoreCallOp::PtrWrappingByteSub { .. } => {
             disjoint() && !call_in_place_args_v2(locals, args)
+        }
+        CoreCallOp::X86 { op } if op.accesses_memory() => {
+            move_definitely_disjoint(args, dst.local, &dst.projection)
+                && !call_in_place_args_v2(locals, args)
+                && !local_is_indirect_v2(locals, dst.local)
         }
         _ => true,
     }
@@ -6759,6 +6765,7 @@ fn exec_core_call_op(
             let args = [simd_v2::neon_ptr_cast(Mutability::Mut, ty, ptr)?, val.clone()];
             exec_core_call_op(mem, moved, body, &write, &args, dst_ty, config)
         }
+        (CoreCallOp::X86 { op }, _) => x86_ops_v2::exec_x86_op_v2(mem, moved, op, args, dst_ty),
         (
             CoreCallOp::SimdSplat { .. }
             | CoreCallOp::NeonReinterpretU64U8

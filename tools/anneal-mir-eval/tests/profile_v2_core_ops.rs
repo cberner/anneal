@@ -42,6 +42,8 @@ mod schema_walk;
 mod slice_sort;
 #[path = "profile_v2_core_ops/targets.rs"]
 mod targets;
+#[path = "profile_v2_core_ops/x86_dispatch.rs"]
+mod x86_dispatch;
 
 const SHARED: Mutability = Mutability::Shared;
 const MUT: Mutability = Mutability::Mut;

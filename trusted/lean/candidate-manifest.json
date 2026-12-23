@@ -14,6 +14,7 @@
     "trusted/lean/Trusted/MirAst/TargetProfile.lean",
     "trusted/lean/Trusted/MirAst/Terminators.lean",
     "trusted/lean/Trusted/MirAst/Types.lean",
+    "trusted/lean/Trusted/MirAst/X86.lean",
     "trusted/lean/Trusted/MirModel.lean",
     "trusted/lean/Trusted/MirSemantics.lean",
     "trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
@@ -37,6 +38,7 @@
     "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean",
     "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean",
     "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean",
-    "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean"
+    "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean",
+    "trusted/lean/Trusted/MirSemantics/X86Dispatch.lean"
   ]
 }

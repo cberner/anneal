@@ -19,17 +19,18 @@ mod serialize;
 mod target_layout;
 mod terminators;
 mod types;
+mod x86;
 
 #[cfg(test)]
 mod tests;
 
-pub use body::{Block, Body, X86Requirement};
+pub use body::{Block, Body};
 pub(crate) use body::{
     dead_local_ty, validate_local_tb_fragment, validate_local_ty_fragment,
     validate_local_tys_for_mode,
 };
 pub use byte_order::{TargetEndian, with_target_endian};
-pub(crate) use detection::asks_avx512f_twice;
+pub(crate) use detection::asks_twice;
 pub use iterators::IteratorOp;
 pub use rvalues::{
     AliasingMode, BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp,
@@ -55,6 +56,8 @@ pub use types::{
     synthetic_struct_id,
     validate_constant,
 };
+pub use x86::{X86Feature, X86Requirement};
+pub(crate) use x86::{x86_closure, x86_missing};
 
 // Version 4 widens integer widths to include `i128` (`IntWidth::I128`), encodes
 // 128-bit bit-pattern fields (`ConstLit::Scalar.bits`, `EnumTy.discriminants`,

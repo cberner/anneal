@@ -1671,9 +1671,8 @@ guard_id = "extract_ir_dead_cfg_arm_edge"
 target_file = "trusted/rustc-capture/src/ir/serialize.rs"
 mode = "unit"
 description = "dead_cfg_arm requires the edge that the literal rules out"
-anchor = """
-                && *(if cfg { no } else { otherwise }) == id)"""
-replacement = "                && (*no == id || *otherwise == id))"
+anchor = "no != otherwise && *no == id)"
+replacement = "no != otherwise && (*no == id || *otherwise == id))"
 unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
 
 [[guards]]
@@ -1681,21 +1680,17 @@ guard_id = "extract_ir_dead_cfg_arm_both_edges"
 target_file = "trusted/rustc-capture/src/ir/serialize.rs"
 mode = "unit"
 description = "dead_cfg_arm refuses a switch whose two edges lead to the block"
-anchor = """
-if matches!(&targets[..], [(0, no)] if no != otherwise
-"""
-replacement = """
-if matches!(&targets[..], [(0, no)] if true
-"""
+anchor = "no != otherwise && *no == id)"
+replacement = "*no == id)"
 unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
 
 [[guards]]
 guard_id = "extract_ir_dead_cfg_arm_literal"
 target_file = "trusted/rustc-capture/src/ir/serialize.rs"
 mode = "unit"
-description = "dead_cfg_arm requires a literal of the given value"
-anchor = "    }) if *dest == local && *bits == u128::from(value))"
-replacement = "    }) if *dest == local && *bits <= 1)"
+description = "dead_cfg_arm requires the literal true"
+anchor = "lit: ConstLit::Scalar { bits: 1 } }"
+replacement = "lit: ConstLit::Scalar { bits: 0..=1 } }"
 unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
 
 [[guards]]
@@ -1703,8 +1698,8 @@ guard_id = "extract_ir_dead_cfg_arm_switch_local"
 target_file = "trusted/rustc-capture/src/ir/serialize.rs"
 mode = "unit"
 description = "dead_cfg_arm requires the literal in the local of the switch"
-anchor = "    }) if *dest == local && *bits == u128::from(value))"
-replacement = "    }) if *bits == u128::from(value))"
+anchor = "    }) if *dest == local)"
+replacement = "    }) if *dest == local || true)"
 unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
 
 [[guards]]
@@ -1843,8 +1838,8 @@ unit_test_name = "ir::tests::neon::neon_memory_calls_enforce_move_definitely_dis
 guard_id = "extract_ir_avx512f_twice_detector"
 target_file = "trusted/rustc-capture/src/ir/detection.rs"
 mode = "unit"
-description = "asks_avx512f_twice counts a call of the AVX-512F detector"
-anchor = "        Terminator::CoreCall { op, .. } => *op == CoreCallOp::X86Detect { avx512f: true },"
+description = "asks_twice counts a call of the detector"
+anchor = "        Terminator::CoreCall { op, .. } => *op == CoreCallOp::X86Detect { feature },"
 replacement = "        Terminator::CoreCall { .. } => false,"
 unit_test_name = "ir::tests::detection::two_avx512f_queries_on_one_path_are_found"
 
@@ -1852,7 +1847,7 @@ unit_test_name = "ir::tests::detection::two_avx512f_queries_on_one_path_are_foun
 guard_id = "extract_ir_avx512f_twice_path"
 target_file = "trusted/rustc-capture/src/ir/detection.rs"
 mode = "unit"
-description = "asks_avx512f_twice follows a path of any length to the second query"
+description = "asks_twice follows a path of any length to the second query"
 anchor = "                        pending.push(to);"
 replacement = ""
 unit_test_name = "ir::tests::detection::two_avx512f_queries_on_one_path_are_found"
@@ -1861,7 +1856,7 @@ unit_test_name = "ir::tests::detection::two_avx512f_queries_on_one_path_are_foun
 guard_id = "extract_ir_avx512f_twice_direct_call"
 target_file = "trusted/rustc-capture/src/ir/detection.rs"
 mode = "unit"
-description = "asks_avx512f_twice counts every call of a body that can ask"
+description = "asks_twice counts every call of a body that can ask"
 anchor = """
         Terminator::Call { callee, .. }
         | Terminator::CallNe { eq_callee: callee, .. }
@@ -1875,7 +1870,7 @@ unit_test_name = "ir::tests::detection::a_call_makes_the_avx512f_queries_of_its_
 guard_id = "extract_ir_avx512f_twice_indirect_call"
 target_file = "trusted/rustc-capture/src/ir/detection.rs"
 mode = "unit"
-description = "asks_avx512f_twice counts a call through a pointer or a vtable if any body can ask"
+description = "asks_twice counts a call through a pointer or a vtable if any body can ask"
 anchor = "        Terminator::VtableCall { .. } | Terminator::CallIndirect { .. } => asking.contains(&true),"
 replacement = "        Terminator::VtableCall { .. } | Terminator::CallIndirect { .. } => false,"
 unit_test_name = "ir::tests::detection::a_call_makes_the_avx512f_queries_of_its_callee"
@@ -1884,7 +1879,7 @@ unit_test_name = "ir::tests::detection::a_call_makes_the_avx512f_queries_of_its_
 guard_id = "extract_ir_avx512f_twice_nested_call"
 target_file = "trusted/rustc-capture/src/ir/detection.rs"
 mode = "unit"
-description = "asks_avx512f_twice finds a body that asks only through its callees"
+description = "asks_twice finds a body that asks only through its callees"
 anchor = """
         if next == asking {
             break;
@@ -1894,6 +1889,15 @@ replacement = """
         asking = next;
         break;"""
 unit_test_name = "ir::tests::detection::a_call_makes_the_avx512f_queries_of_its_callee"
+
+[[guards]]
+guard_id = "extract_ir_asks_twice_features"
+target_file = "trusted/rustc-capture/src/ir/x86.rs"
+mode = "unit"
+description = "asks_twice looks for every feature whose registers the system can enable later"
+anchor = """        ["avx512", "avx10.", "amx-", "apxf"].iter().any(|prefix| name.starts_with(prefix))"""
+replacement = """        ["avx512f", "amx-", "apxf"].iter().any(|prefix| name.starts_with(prefix))"""
+unit_test_name = "ir::tests::detection::every_feature_with_registers_that_macos_enables_later_counts"
 
 [[guards]]
 guard_id = "extract_ir_constant_byte_order"

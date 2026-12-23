@@ -266,6 +266,18 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// Whether `as_chunks` and `as_chunks_mut` accept a slice of `elem`, matching
+/// `Trusted.MirSemantics.sliceAsChunksElemV2`: sized ref-free data, or an array
+/// of plain data that occupies at least one byte and has no interior
+/// mutability, such as `[u8; 64]`.
+fn slice_as_chunks_elem_admitted(elem: &Ty) -> bool {
+    elem.is_sized_no_ref()
+        || matches!(elem, Ty::Array { .. })
+            && elem.is_supported_v2_data()
+            && elem.v2_layout().is_some_and(|(size, _)| size > 0)
+            && !elem.contains_unsafe_cell_or_atomic()
+}
+
 /// Whether `dst` is the destination type of the slice-to-array op `op`
 /// (`SliceFirstChunk`, `SliceLastChunk`, `SliceAsChunks`, `SliceAsChunksMut`,
 /// `ArrayRefTryFromSlice`, or `ArrayTryFromSlice`) with chunk type
@@ -3179,17 +3191,22 @@ impl Body {
                         (
                             CoreCallOp::SliceFirstChunk { elem, len }
                             | CoreCallOp::SliceLastChunk { elem, len }
-                            | CoreCallOp::SliceAsChunks { elem, len }
                             | CoreCallOp::ArrayRefTryFromSlice { elem, len }
                             | CoreCallOp::ArrayTryFromSlice { elem, len },
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],
                         ) if elem.is_sized_no_ref()
                             && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
                             && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}
+                        // `as_chunks` and `as_chunks_mut` also split a slice
+                        // of plain-data arrays.
                         (
+                            CoreCallOp::SliceAsChunks { elem, len },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        )
+                        | (
                             CoreCallOp::SliceAsChunksMut { elem, len },
                             [Ty::Ref { mutability: Mutability::Mut, pointee }],
-                        ) if elem.is_sized_no_ref()
+                        ) if slice_as_chunks_elem_admitted(elem)
                             && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
                             && slice_to_array_dst_admitted(op, elem, *len, &dst_ty) => {}
                         (

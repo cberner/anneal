@@ -485,16 +485,39 @@ noncomputable def isSharedArrayRefTyV2 : MirTy → Bool
   | .ref .shared (.array elem _) => isSizedNoRefV2Ty elem
   | _ => false
 
+/-- Element types of `as_chunks` and `as_chunks_mut`: sized ref-free data, or
+an array of plain data that occupies at least one byte and has no interior
+mutability, such as `[u8; 64]`. The split only offsets the data pointer by
+whole elements, so an array needs nothing but its layout, whose size is the
+stride of the slice (`src/type-layout.md:75,80`, `rust-lang/reference`
+`ad35aca481751a06afeb23820a672b0f3b11a476`):
+
+> "An array of `[T; N]` has a size of `size_of::<T>() * N` and the same
+> alignment of `T`."
+> "Slices have the same layout as the section of the array they slice."
+
+Rust also defines the split of zero-sized arrays and of arrays with interior
+mutability. The model refuses both. -/
+noncomputable def sliceAsChunksElemV2 (elem : MirTy) : Bool :=
+  isSizedNoRefV2Ty elem ||
+    match elem, layoutOfTyV2 elem with
+    | .array _ _, some lay =>
+      Nat.blt 0 lay.size && isSupportedV2DataTy elem &&
+        !tyContainsUnsafeCellOrAtomic elem
+    | _, _ => false
+
 /-- Common precondition of the slice-to-array operations on the shared slice
 `&[elem]` with data pointer `p` and `len` elements, for the chunk type
-`[elem; n]`: `elem` is sized ref-free data, the chunk type has a Profile v2
-layout of fewer than `isize::MAX + 1` bytes (the model admits no larger
-chunk), and the slice reference is valid in `m` (`refValidInMem`).
+`[elem; n]`: `elem` is an element type that the operation admits (`elemOk`;
+sized ref-free data unless the operation says otherwise), the chunk type has
+a Profile v2 layout of fewer than `isize::MAX + 1` bytes (the model admits no
+larger chunk), and the slice reference is valid in `m` (`refValidInMem`).
 Returns the element size in bytes; a structural mismatch fails with
 `.unsupported` and an invalid slice with the fault of `refValidInMem`. -/
 noncomputable def sliceChunkPrecheckV2 (m : MemoryState) (elem : MirTy)
-    (n : Nat) (p : PtrVal) (len : UInt64) : Except FaultKind Nat :=
-  if !isSizedNoRefV2Ty elem then
+    (n : Nat) (p : PtrVal) (len : UInt64)
+    (elemOk : MirTy → Bool := isSizedNoRefV2Ty) : Except FaultKind Nat :=
+  if !elemOk elem then
     .error .unsupported
   else
     match layoutOfTyV2 elem, layoutOfTyV2 (.array elem n) with
@@ -555,7 +578,8 @@ pub const fn as_chunks<const N: usize>(&self) -> (&[[T; N]], &[T]) {
 
 The destination type must be `Option<&[elem; n]>` (`.option`) for
 `first_chunk` and `last_chunk`, and `(&[[elem; n]], &[elem])` for
-`as_chunks`; any other operation or shape fails closed with `.unsupported`. -/
+`as_chunks`; any other operation or shape fails closed with `.unsupported`.
+Only `as_chunks` admits array elements (`sliceAsChunksElemV2`). -/
 noncomputable def execSliceChunkCall (m : MemoryState) (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
   match op, args, dstTy with
@@ -592,7 +616,7 @@ noncomputable def execSliceChunkCall (m : MemoryState) (op : CoreCallOp)
         !MirTy.beq elem restElem || !Nat.beq n outN then
       .fault .unsupported
     else
-      match sliceChunkPrecheckV2 m elem n p len with
+      match sliceChunkPrecheckV2 m elem n p len sliceAsChunksElemV2 with
       | .error k => .fault k
       | .ok elemSize =>
         if Nat.beq n 0 then

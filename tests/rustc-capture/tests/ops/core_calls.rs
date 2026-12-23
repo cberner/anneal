@@ -1758,6 +1758,43 @@ fn profile_v2_captures_slice_to_array_conversions() {
 }
 
 #[test]
+fn profile_v2_captures_as_chunks_on_slices_of_arrays() {
+    // xxh3 takes the stripes of a block in groups of four with
+    // `as_chunks::<4>()` on a `&[[u8; 64]]`.
+    let fixture = Capture::new(
+        b"#[derive(Clone, Copy)]\n\
+          pub struct Lane(pub u32, pub u8);\n\
+          pub fn groups(stripes: &[[u8; 64]]) -> usize {\n\
+              let (groups, rest) = stripes.as_chunks::<4>();\n\
+              groups.len() * 4 + rest.len()\n\
+          }\n\
+          pub fn fill(stripes: &mut [[u8; 64]]) -> usize {\n\
+              let (groups, rest) = stripes.as_chunks_mut::<4>();\n\
+              for group in groups.iter_mut() { group[3][63] = 1; }\n\
+              rest.len()\n\
+          }\n\
+          pub fn nested(d: &[[[u16; 2]; 3]]) -> usize { d.as_chunks::<2>().1.len() }\n\
+          pub fn lanes(d: &[[Lane; 2]]) -> usize { d.as_chunks::<5>().1.len() }\n\
+          pub fn zero(d: &[[u8; 64]]) -> usize { d.as_chunks::<0>().1.len() }\n",
+    );
+    let out =
+        fixture.command().args(["--scope=crate", "--shard-min-bodies=100"]).output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    let bytes = "(Trusted.MirAst.MirTy.array \
+                 (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i8 false) 64)";
+    for (needle, count) in [
+        (format!("(Trusted.MirAst.CoreCallOp.sliceAsChunks {bytes} 4)"), 1),
+        (format!("(Trusted.MirAst.CoreCallOp.sliceAsChunksMut {bytes} 4)"), 1),
+        (format!("(Trusted.MirAst.CoreCallOp.sliceAsChunks {bytes} 0)"), 1),
+        ("Trusted.MirAst.CoreCallOp.sliceAsChunks ".into(), 4),
+        ("Trusted.MirAst.CoreCallOp.sliceAsChunksMut ".into(), 1),
+    ] {
+        assert_eq!(lean.matches(&needle).count(), count, "{needle} in:\n{lean}");
+    }
+}
+
+#[test]
 fn profile_v2_refuses_unmodeled_slice_to_array_calls() {
     let refused_cases: &[(&str, &[u8], &str)] = &[
         // The `&mut [T]` sources resolve to other `TryFrom` impls and the
@@ -1817,6 +1854,51 @@ fn profile_v2_refuses_unmodeled_slice_to_array_calls() {
               pub struct P(pub u8);\n\
               pub fn selected(d: &[P]) -> u8 { d.first_chunk::<2>().unwrap()[0].0 }\n",
             "invalid CoreCall SliceFirstChunk",
+        ),
+        // Of the slice-to-array operations, only `as_chunks` and
+        // `as_chunks_mut` take a slice of arrays, and only of nonempty arrays
+        // of plain data. `concurrent_atomic_capture` covers atomic elements.
+        (
+            "as_chunks_of_structs",
+            b"#[derive(Clone, Copy)]\n\
+              pub struct P(pub u8);\n\
+              pub fn selected(d: &[P]) -> usize { d.as_chunks::<2>().1.len() }\n",
+            "invalid CoreCall SliceAsChunks",
+        ),
+        (
+            "as_chunks_of_empty_arrays",
+            b"pub fn selected(d: &[[u8; 0]]) -> usize { d.as_chunks::<4>().1.len() }\n",
+            "invalid CoreCall SliceAsChunks",
+        ),
+        (
+            "as_chunks_mut_of_empty_arrays",
+            b"pub fn selected(d: &mut [[u8; 0]]) -> usize { d.as_chunks_mut::<4>().1.len() }\n",
+            "invalid CoreCall SliceAsChunksMut",
+        ),
+        (
+            "as_chunks_of_unit_arrays",
+            b"pub fn selected(d: &[[(); 3]]) -> usize { d.as_chunks::<4>().1.len() }\n",
+            "invalid CoreCall SliceAsChunks",
+        ),
+        (
+            "first_chunk_of_arrays",
+            b"pub fn selected(d: &[[u8; 64]]) -> u8 { d.first_chunk::<4>().unwrap()[0][0] }\n",
+            "invalid CoreCall SliceFirstChunk",
+        ),
+        (
+            "last_chunk_of_arrays",
+            b"pub fn selected(d: &[[u8; 64]]) -> u8 { d.last_chunk::<4>().unwrap()[0][0] }\n",
+            "invalid CoreCall SliceLastChunk",
+        ),
+        (
+            "try_into_of_arrays",
+            b"pub fn selected(d: &[[u8; 2]]) -> usize {\n\
+                  match <&[[u8; 2]; 4]>::try_from(d) {\n\
+                      Ok(a) => a.len(),\n\
+                      Err(_) => 0,\n\
+                  }\n\
+              }\n",
+            "invalid CoreCall ArrayRefTryFromSlice",
         ),
     ];
     for (name, source, expected) in refused_cases {

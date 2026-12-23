@@ -15,7 +15,7 @@ use anneal_mir_eval::{CaptureTarget, FaultKind};
 
 use super::{
     faults_and_admission::{fault, replace},
-    known_answers::{check_all, check_big_endian_neon, entered},
+    known_answers::{check_all, check_big_endian_neon, check_unaligned, entered},
     parsing_and_cli::manifest,
     *,
 };
@@ -110,8 +110,27 @@ pub static ARMV7: Variant = Variant {
     program: OnceLock::new(),
 };
 
-pub const ALL: [&Variant; 7] =
-    [&NO_STD_AVX2, &AARCH64, &RISCV64, &AARCH64_BE, &AARCH64_BE_NEON, &AARCH64_SOFTFLOAT, &ARMV7];
+/// The whole crate for powerpc, which is big-endian and has 32-bit pointers.
+/// The capture without `std` is the same.
+pub static POWERPC: Variant = Variant {
+    name: "powerpc-std",
+    file: "xxh3_powerpc_packed.json",
+    packed: include_str!("../fixtures/xxh3_powerpc_packed.json"),
+    features: &["std"],
+    json: OnceLock::new(),
+    program: OnceLock::new(),
+};
+
+pub const ALL: [&Variant; 8] = [
+    &NO_STD_AVX2,
+    &AARCH64,
+    &RISCV64,
+    &AARCH64_BE,
+    &AARCH64_BE_NEON,
+    &AARCH64_SOFTFLOAT,
+    &ARMV7,
+    &POWERPC,
+];
 
 /// The aarch64 capture, the only one with the NEON bodies.
 pub fn aarch64() -> &'static Program {
@@ -214,6 +233,7 @@ fn manifests_configure_the_target_and_its_feature() {
     let arm_be = CaptureTarget::Aarch64BeUnknownLinuxGnu;
     let arm_soft = CaptureTarget::Aarch64UnknownNoneSoftfloat;
     let armv7 = CaptureTarget::Armv7UnknownLinuxGnueabihf;
+    let powerpc = CaptureTarget::PowerpcUnknownLinuxGnu;
     for (variant, bodies, target, feature) in [
         (&NO_STD_AVX2, 52, x86, Some(X86Requirement::Avx2)),
         (&AARCH64, 41, arm, None),
@@ -222,6 +242,7 @@ fn manifests_configure_the_target_and_its_feature() {
         (&AARCH64_BE_NEON, 41, arm_be, None),
         (&AARCH64_SOFTFLOAT, 36, arm_soft, None),
         (&ARMV7, 34, armv7, None),
+        (&POWERPC, 34, powerpc, None),
     ] {
         let program = variant.program();
         let got = (program.bodies.len(), program.target, program.target_feature);
@@ -588,5 +609,22 @@ fn an_armv7_program_needs_its_own_layout() {
         &|json| json["pointer_width_bits"] = json!(64),
     ] {
         assert_eq!(fault(run(edit)).kind, FaultKind::Unsupported);
+    }
+}
+
+/// The digests on powerpc are the reference ones for inputs of up to two whole
+/// blocks and a part of a third, with and without a seed, and wherever the
+/// input starts.
+#[test]
+fn the_powerpc_capture_hashes_inputs_at_any_offset() {
+    let program = POWERPC.program();
+    check_all(program, SCALAR);
+    check_unaligned(program, SCALAR);
+    for width in ["hash64", "hash128"] {
+        for (len, long) in [(240, false), (241, true), (1025, true)] {
+            let bodies = entered(program, &format!("{width}_with_seed"), SCALAR, len);
+            let generic = format!("rust-path-v1::xxh3::{width}_large_generic");
+            assert_eq!(bodies.contains(&generic), long, "{width} of {len} bytes: {bodies:?}");
+        }
     }
 }

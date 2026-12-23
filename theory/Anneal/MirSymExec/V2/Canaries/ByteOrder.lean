@@ -145,13 +145,36 @@ theorem s390x_sizes :
       @layoutOfTyV2 s390xLayout (.int .i64 false) = some ⟨8, 3⟩ :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- `powerpc` is big-endian and has 32-bit pointers. A machine with only one of
+these two properties admits no program for it. -/
+theorem powerpc_admitted_on_own_machine :
+    let powerpc :=
+      { program .powerpcUnknownLinuxGnu with pointerWidthBits := 32 }
+    @BodyStaticAdmittedV2 bigEndian arm32Layout powerpc body = true ∧
+      @BodyStaticAdmittedV2 bigEndian lp64Layout powerpc body = false ∧
+      @BodyStaticAdmittedV2 littleEndian arm32Layout powerpc body = false ∧
+      @BodyStaticAdmittedV2 bigEndian lp64Layout
+        (program .powerpcUnknownLinuxGnu) body = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- There a slice reference is two words of four bytes, highest byte first. -/
+theorem powerpc_slice_reference :
+    @encodeValV2 arm32Layout .big (.ref .shared (.slice (.int .i8 false)))
+        (.slicePtr ⟨some 7, 0x01020304, .isize⟩ 0x05060708) =
+      .ok ([.init 1 (some 7), .init 2 (some 7), .init 3 (some 7),
+        .init 4 (some 7), .init 5 none, .init 6 none, .init 7 none,
+        .init 8 none]) :=
+  rfl
+
 /-- The concurrent machine is little-endian and admits no big-endian target. -/
 theorem no_concurrent_big_endian_target :
     Trusted.Concurrency.concurrentTargetAdmittedV2 .aarch64BeUnknownLinuxGnu =
         false ∧
       Trusted.Concurrency.concurrentTargetAdmittedV2 .s390xUnknownLinuxGnu =
+        false ∧
+      Trusted.Concurrency.concurrentTargetAdmittedV2 .powerpcUnknownLinuxGnu =
         false :=
-  ⟨rfl, rfl⟩
+  ⟨rfl, rfl, rfl⟩
 
 end Anneal.MirSymExec.V2.Canaries.ByteOrder
 

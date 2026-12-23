@@ -222,10 +222,11 @@ pub enum CaptureTarget {
     Aarch64UnknownNoneSoftfloat,
     Armv7UnknownLinuxGnueabihf,
     S390xUnknownLinuxGnu,
+    PowerpcUnknownLinuxGnu,
 }
 
 impl CaptureTarget {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::X86_64UnknownLinuxGnu,
         Self::Aarch64UnknownLinuxGnu,
         Self::X86_64UnknownLinuxMusl,
@@ -239,6 +240,7 @@ impl CaptureTarget {
         Self::Aarch64UnknownNoneSoftfloat,
         Self::Armv7UnknownLinuxGnueabihf,
         Self::S390xUnknownLinuxGnu,
+        Self::PowerpcUnknownLinuxGnu,
     ];
 
     /// The `rustc` target triple.
@@ -257,6 +259,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownNoneSoftfloat => "aarch64-unknown-none-softfloat",
             Self::Armv7UnknownLinuxGnueabihf => "armv7-unknown-linux-gnueabihf",
             Self::S390xUnknownLinuxGnu => "s390x-unknown-linux-gnu",
+            Self::PowerpcUnknownLinuxGnu => "powerpc-unknown-linux-gnu",
         }
     }
 
@@ -281,6 +284,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownNoneSoftfloat => "aarch64UnknownNoneSoftfloat",
             Self::Armv7UnknownLinuxGnueabihf => "armv7UnknownLinuxGnueabihf",
             Self::S390xUnknownLinuxGnu => "s390xUnknownLinuxGnu",
+            Self::PowerpcUnknownLinuxGnu => "powerpcUnknownLinuxGnu",
         }
     }
 
@@ -303,6 +307,9 @@ impl CaptureTarget {
             Self::S390xUnknownLinuxGnu => {
                 &["Trusted.MirSemantics.bigEndian", "Trusted.MirAst.s390xLayout"]
             }
+            Self::PowerpcUnknownLinuxGnu => {
+                &["Trusted.MirSemantics.bigEndian", "Trusted.MirAst.arm32Layout"]
+            }
         }
     }
 
@@ -322,6 +329,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownNoneSoftfloat => "aarch64",
             Self::Armv7UnknownLinuxGnueabihf => "arm",
             Self::S390xUnknownLinuxGnu => "s390x",
+            Self::PowerpcUnknownLinuxGnu => "powerpc",
         }
     }
 
@@ -341,6 +349,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownNoneSoftfloat => "none",
             Self::Armv7UnknownLinuxGnueabihf => "linux",
             Self::S390xUnknownLinuxGnu => "linux",
+            Self::PowerpcUnknownLinuxGnu => "linux",
         }
     }
 
@@ -360,6 +369,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownNoneSoftfloat => "",
             Self::Armv7UnknownLinuxGnueabihf => "gnu",
             Self::S390xUnknownLinuxGnu => "gnu",
+            Self::PowerpcUnknownLinuxGnu => "gnu",
         }
     }
 
@@ -379,6 +389,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownNoneSoftfloat => "softfloat",
             Self::Armv7UnknownLinuxGnueabihf => "eabihf",
             Self::S390xUnknownLinuxGnu => "",
+            Self::PowerpcUnknownLinuxGnu => "",
         }
     }
 
@@ -427,6 +438,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownNoneSoftfloat => None,
             Self::Armv7UnknownLinuxGnueabihf => None,
             Self::S390xUnknownLinuxGnu => None,
+            Self::PowerpcUnknownLinuxGnu => None,
         }
     }
 
@@ -447,6 +459,7 @@ impl CaptureTarget {
             Self::Aarch64UnknownNoneSoftfloat => TargetLayout::LP64,
             Self::Armv7UnknownLinuxGnueabihf => TargetLayout::ARM32,
             Self::S390xUnknownLinuxGnu => TargetLayout::S390X,
+            Self::PowerpcUnknownLinuxGnu => TargetLayout::ARM32,
         }
     }
 
@@ -465,6 +478,7 @@ impl CaptureTarget {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/aarch64_unknown_none_softfloat.rs#L42
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/armv7_unknown_linux_gnueabihf.rs#L18
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/s390x_unknown_linux_gnu.rs#L25
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/targets/powerpc_unknown_linux_gnu.rs#L22
     pub const fn data_layout(self) -> &'static str {
         match self {
             Self::X86_64UnknownLinuxGnu => {
@@ -504,6 +518,7 @@ impl CaptureTarget {
             Self::S390xUnknownLinuxGnu => {
                 "E-S64-m:e-i1:8:16-i8:8:16-i64:64-f128:64-v128:64-a:8:16-n32:64"
             }
+            Self::PowerpcUnknownLinuxGnu => "E-m:e-p:32:32-Fn32-i64:64-n32",
         }
     }
 }

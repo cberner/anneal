@@ -513,7 +513,7 @@ fn msp430_needs_a_core_that_the_toolchain_does_not_have() {
 }
 
 /// With 16-bit pointers, a reference to a slice has 4 bytes. msp430 aligns no
-/// type to more than 2 bytes.
+/// scalar type to more than 2 bytes.
 #[test]
 fn msp430_captures_the_layouts_of_16_bit_pointers() {
     let source = r#"#![no_std]

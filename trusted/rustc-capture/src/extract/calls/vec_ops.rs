@@ -1,0 +1,189 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Classification of the library calls that clone, move, or drop the elements
+//! of a `Vec`.
+
+use rustc_middle::ty::{self, TyCtxt, TypingEnv};
+
+use crate::extract::Result;
+use crate::extract::drops::check_callee_drop_glue;
+use crate::extract::types::ty;
+use crate::ir;
+
+use super::{
+    check_alloc_global_arg, check_structural_clone, check_trivial_clone_arg, core_or_alloc_def_path,
+    core_range, is_global_allocator,
+};
+
+/// Map the resolved `core` or `alloc` callee whose path is `path` to an
+/// operation that clones, moves, or drops elements, or return `None` for any
+/// other callee. `fn_args` are its generic arguments.
+///
+/// The library source of each operation is quoted in
+/// `Trusted.MirSemantics.VecContracts`. Two callees are captured as the
+/// operation they forward to. At `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
+/// - `<Vec<T> as From<&[T]>>::from(s)` is "s.to_vec()"
+///   (`library/alloc/src/vec/mod.rs:4355`);
+/// - `<Vec<T> as Extend<&T>>::extend(iter)` is
+///   "self.spec_extend(iter.into_iter())" (`:4235`). For a slice of
+///   `TrivialClone` elements, that is
+///   (`library/alloc/src/vec/spec_extend.rs:55-56`)
+///
+///   > "let slice = iterator.as_slice();
+///   > unsafe { self.append_elements(slice) };"
+///
+///   which `Vec::extend_from_slice` does as well, with
+///   "self.spec_extend(other.iter())" (`library/alloc/src/vec/mod.rs:3564`).
+///   A `&Vec<T>` is an operation of its own. This refuses other arguments, for
+///   which capture runs the body that `extract::expand` builds instead.
+///
+/// Some of these functions drop elements: `clear` and `truncate` the ones that
+/// they remove, `from_elem` its argument if the new `Vec` is empty, and
+/// `insert` its argument if it panics. They are refused for an element type
+/// whose drop glue the model does not run ([`check_callee_drop_glue`]).
+pub(in crate::extract) fn vec_core_call_op<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    path: &str,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<ir::CoreCallOp>> {
+    let types: Vec<ty::Ty<'tcx>> = fn_args.types().collect();
+    let type_arg = |i: usize| {
+        types.get(i).copied().ok_or_else(|| format!("missing type argument {i} in `{path}`"))
+    };
+    let global_alloc = |i: usize| {
+        if is_global_allocator(tcx, type_arg(i)?) {
+            Ok(())
+        } else {
+            Err(format!("non-Global allocator in `{path}` is unsupported"))
+        }
+    };
+    let vec = |op| ir::CoreCallOp::Vec { op };
+    Ok(Some(match path {
+        "alloc::vec::from_elem" => {
+            let elem = type_arg(0)?;
+            check_structural_clone(tcx, typing_env, elem, path)?;
+            check_callee_drop_glue(tcx, typing_env, elem, path)?;
+            vec(ir::VecOp::FromElem { elem: ty(tcx, elem)? })
+        }
+        "alloc::slice::<impl [T]>::to_vec"
+        | "<alloc::vec::Vec<T> as core::convert::From<&[T]>>::from" => {
+            let elem = type_arg(0)?;
+            check_structural_clone(tcx, typing_env, elem, path)?;
+            vec(ir::VecOp::FromSlice { elem: ty(tcx, elem)? })
+        }
+        "alloc::vec::Vec::<T, A>::is_empty" => {
+            global_alloc(1)?;
+            vec(ir::VecOp::IsEmpty)
+        }
+        "alloc::vec::Vec::<T, A>::clear" => {
+            global_alloc(1)?;
+            check_callee_drop_glue(tcx, typing_env, type_arg(0)?, path)?;
+            vec(ir::VecOp::Clear)
+        }
+        "alloc::vec::Vec::<T, A>::truncate" => {
+            global_alloc(1)?;
+            check_callee_drop_glue(tcx, typing_env, type_arg(0)?, path)?;
+            vec(ir::VecOp::Truncate)
+        }
+        "alloc::vec::Vec::<T, A>::pop" => {
+            global_alloc(1)?;
+            vec(ir::VecOp::Pop)
+        }
+        "alloc::vec::Vec::<T, A>::insert" => {
+            global_alloc(1)?;
+            check_callee_drop_glue(tcx, typing_env, type_arg(0)?, path)?;
+            vec(ir::VecOp::Insert)
+        }
+        "alloc::vec::Vec::<T, A>::remove" => {
+            global_alloc(1)?;
+            vec(ir::VecOp::Remove)
+        }
+        "alloc::vec::Vec::<T, A>::swap_remove" => {
+            global_alloc(1)?;
+            vec(ir::VecOp::SwapRemove)
+        }
+        "<alloc::vec::Vec<T, A> as core::iter::traits::collect::Extend<&'a T>>::extend" => {
+            global_alloc(1)?;
+            let (elem, source) = (type_arg(0)?, type_arg(2)?);
+            check_trivial_clone_arg(tcx, tcx.mk_args(&[elem.into()]), path)?;
+            match *source.kind() {
+                ty::Ref(_, slice, ty::Mutability::Not) if *slice.kind() == ty::Slice(elem) => {
+                    ir::CoreCallOp::VecExtendFromSlice
+                }
+                ty::Ref(_, other, ty::Mutability::Not)
+                    if matches!(ty(tcx, other), Ok(ir::Ty::Vec { .. })) =>
+                {
+                    vec(ir::VecOp::ExtendVec)
+                }
+                _ => {
+                    return Err(format!(
+                        "`{path}` from `{source:?}`, not a slice or `Vec`, is unsupported"
+                    ));
+                }
+            }
+        }
+        "core::mem::take" => {
+            let taken = type_arg(0)?;
+            check_modeled_default(tcx, taken, path)?;
+            vec(ir::VecOp::MemTake { ty: ty(tcx, taken)? })
+        }
+        _ => return Ok(None),
+    }))
+}
+
+/// The [`ir::VecOp::IndexRange`] for `Vec::index` or `Vec::index_mut`, or `None`
+/// if the index is a `usize`.
+pub(in crate::extract) fn vec_index_range_op<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    path: &str,
+    fn_args: ty::GenericArgsRef<'tcx>,
+    mutability: ir::Mutability,
+) -> Result<Option<ir::CoreCallOp>> {
+    let index = fn_args.types().nth(1).ok_or_else(|| format!("missing index type in `{path}`"))?;
+    if index == tcx.types.usize {
+        return Ok(None);
+    }
+    check_usize_range(tcx, index, path)?;
+    check_alloc_global_arg(tcx, fn_args, 2, path)?;
+    Ok(Some(ir::CoreCallOp::Vec { op: ir::VecOp::IndexRange { mutability } }))
+}
+
+/// Check that `index` is a `core::ops` range over `usize`, the only index
+/// types of `Trusted.MirSemantics.sliceRangeBoundsV2`.
+fn check_usize_range<'tcx>(tcx: TyCtxt<'tcx>, index: ty::Ty<'tcx>, path: &str) -> Result<()> {
+    if let ty::Adt(adt, args) = *index.kind()
+        && core_range(tcx, adt.did()).is_some()
+        && args.types().all(|bound| bound == tcx.types.usize)
+    {
+        return Ok(());
+    }
+    Err(format!("index type `{index:?}` in `{path}` is unsupported"))
+}
+
+/// Check that `<taken as Default>::default()` is a value that
+/// `Trusted.MirSemantics.defaultOwnedValV2` models: `0`, `false`, `None`, or an
+/// empty `Vec`.
+fn check_modeled_default<'tcx>(tcx: TyCtxt<'tcx>, taken: ty::Ty<'tcx>, path: &str) -> Result<()> {
+    let modeled = match *taken.kind() {
+        ty::Int(_) | ty::Uint(_) | ty::Bool => true,
+        ty::Adt(adt, args) => match core_or_alloc_def_path(tcx, adt.did()).as_deref() {
+            Some("core::option::Option") => true,
+            Some("alloc::vec::Vec") => is_global_allocator(tcx, args.type_at(1)),
+            _ => false,
+        },
+        _ => false,
+    };
+    if modeled {
+        Ok(())
+    } else {
+        Err(format!("`{path}` on `{taken:?}` is unsupported: its default value is not modeled"))
+    }
+}

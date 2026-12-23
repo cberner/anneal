@@ -1717,6 +1717,20 @@ theorem refute_boundary_v2_vtable_keys_distinct :
     programVTablesAdmittedV2 prog body = false :=
   rfl
 
+/-- Guard `boundary_v2_vec_op_dyn_trait_ids`: a `CoreCallOp.vec` on a
+trait object needs the vtables of its trait. -/
+theorem refute_boundary_v2_vec_op_dyn_trait_ids :
+    coreCallOpDynTraitIdsAdmittedV2 []
+        (.vec (.fromElem (.box (.dynTrait 0)))) = false :=
+  rfl
+
+/-- Guard `boundary_v2_structural_op_dyn_trait_ids`: a `CoreCallOp.structural`
+on a trait object needs the vtables of its trait. -/
+theorem refute_boundary_v2_structural_op_dyn_trait_ids :
+    coreCallOpDynTraitIdsAdmittedV2 []
+        (.structural (.clone (.box (.dynTrait 0)))) = false :=
+  rfl
+
 /-- Guard `boundary_v2_body_dyn_trait_ids_admitted`: `BodyStaticAdmittedV2` and
 `programVTablesAdmittedV2` reject a body referencing `&dyn Trait` or
 `DynMetadata<dyn Trait>` when `vtables := []` or when the referenced `traitId`

@@ -41,6 +41,8 @@ mod core_scalar_ops;
 mod ebpf_assert;
 #[path = "profile_v2_e2e/enums_and_traits.rs"]
 mod enums_and_traits;
+#[path = "profile_v2_e2e/library_fixture.rs"]
+mod library_fixture;
 #[path = "profile_v2_e2e/mut_slices_and_rodata.rs"]
 mod mut_slices_and_rodata;
 #[path = "profile_v2_e2e/narrow_targets.rs"]
@@ -55,6 +57,8 @@ mod panic_abort;
 mod raw_ptr;
 #[path = "profile_v2_e2e/structs_and_aggregates.rs"]
 mod structs_and_aggregates;
+#[path = "profile_v2_e2e/vec_ops.rs"]
+mod vec_ops;
 #[path = "profile_v2_e2e/zerocopy.rs"]
 mod zerocopy;
 
@@ -81,6 +85,11 @@ fn verifies_profile_v2_vec_of_padded_enum_deref_and_rejects_wrong_len() {
 #[test]
 fn verifies_profile_v2_box_clone_and_rejects_wrong_bytes() {
     alloc_and_heap::verifies_profile_v2_box_clone_and_rejects_wrong_bytes();
+}
+
+#[test]
+fn verifies_vec_operations_and_rejects_a_changed_body() {
+    vec_ops::verifies_vec_operations_and_rejects_a_changed_body();
 }
 
 #[test]

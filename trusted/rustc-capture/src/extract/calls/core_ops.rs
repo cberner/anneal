@@ -19,6 +19,7 @@ use crate::mir_shared::check_neon_session;
 
 use super::{
     core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_int_try_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call, try_verify_sysroot_slice_to_array_call,
+    structural_clone_op, vec_core_call_op, vec_index_range_op,
 };
 
 /// The single const argument of a stdarch intrinsic. Only values that fit in
@@ -750,7 +751,9 @@ fn try_key_call<'tcx>(
 ///   structural `<[T; N] as core::cmp::PartialEq>::eq`.
 ///
 /// It also maps the `Vec<T, Global>` and `Box<T, Global>` methods matched
-/// below, whose contracts are stated in `Trusted.MirSemantics.AllocContracts`.
+/// below, whose contracts are stated in `Trusted.MirSemantics.AllocContracts`,
+/// and the calls that clone, move, or drop their elements
+/// ([`vec_core_call_op`]).
 ///
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L101-L138
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L639-L660
@@ -930,6 +933,12 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     }
     if let Some(op) = non_null_core_call_op(tcx, &path, fn_args) {
         return op;
+    }
+    if let Some(op) = structural_clone_op(tcx, typing_env, def_id, &path, fn_args)? {
+        return Ok(op);
+    }
+    if let Some(op) = vec_core_call_op(tcx, typing_env, &path, fn_args)? {
+        return Ok(op);
     }
     match path.as_str() {
         "core::slice::<impl [T]>::len"
@@ -2029,12 +2038,18 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 check_alloc_global_arg(tcx, fn_args, 2, &path)?;
                 return Ok(ir::CoreCallOp::VecIndexFull);
             }
+            if let Some(op) = vec_index_range_op(tcx, &path, fn_args, ir::Mutability::Shared)? {
+                return Ok(op);
+            }
             check_vec_index_usize_arg(fn_args, &path)?;
             check_alloc_global_arg(tcx, fn_args, 2, &path)?;
             Ok(ir::CoreCallOp::VecIndex)
         }
         "<alloc::vec::Vec<T, A> as core::ops::index::IndexMut<I>>::index_mut"
         | "<alloc::vec::Vec<T, A> as core::ops::IndexMut<I>>::index_mut" => {
+            if let Some(op) = vec_index_range_op(tcx, &path, fn_args, ir::Mutability::Mut)? {
+                return Ok(op);
+            }
             check_vec_index_usize_arg(fn_args, &path)?;
             check_alloc_global_arg(tcx, fn_args, 2, &path)?;
             Ok(ir::CoreCallOp::VecIndexMut)

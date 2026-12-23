@@ -68,6 +68,17 @@ impl TargetLayout {
         pointer_align_log2: 3,
     };
 
+    /// `Trusted.MirAst.ilp32Layout`.
+    pub const ILP32: Self = Self {
+        pointer_bits: 32,
+        i8_align_log2: 0,
+        i16_align_log2: 1,
+        i32_align_log2: 2,
+        i64_align_log2: 3,
+        i128_align_log2: 4,
+        pointer_align_log2: 2,
+    };
+
     /// The layout in effect on this thread, [`Self::LP64`] outside
     /// [`with_target_layout`].
     pub fn current() -> Self {

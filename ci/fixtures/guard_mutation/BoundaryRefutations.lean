@@ -1632,7 +1632,55 @@ theorem refute_boundary_tb_entry_owned_tree :
         sharedZeroCapQuery.args)
       ((sharedZeroCapBody.locals.drop 1).take sharedZeroCapBody.argumentCount)
       sharedZeroCapQuery.args = false := rfl
-  exact Bool.noConfusion (hFalse.symm.trans h.2.2.2.2)
+  exact Bool.noConfusion (hFalse.symm.trans h.2.2.2.2.2)
+
+/-- Guard `boundary_tb_entry_pointer_bytes`: a caller can pass a reference to a
+pointer. The bytes of that pointer have provenance, which `callerBytesPlainTb`
+must not rule out. -/
+theorem refute_boundary_tb_entry_pointer_bytes :
+    let byte : MirTy := .int .i8 false
+    let body : Body := {
+      argumentCount := 1
+      locals := [.unit, .ref .shared (.ref .shared byte)]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::pointer_bytes"
+    }
+    ValidEntryArgsTb body ⟨[.ptr ⟨some 2, 0, .isize⟩], ⟨[
+      { allocId := 1, alignLog2 := 0, mutability := .shared
+        bytes := [.init 5 none] },
+      { allocId := 2, alignLog2 := 3, mutability := .shared
+        bytes := List.replicate 8 (.init 0 (some 1)) }]⟩⟩ :=
+  ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩
+
+/-- Guard `boundary_tb_entry_unsafe_bytes`: the contract of an unsafe function
+can say that its `*const u8` points to a pointer. A caller for which that holds
+is a valid entry, or the claim would not cover it. -/
+theorem refute_boundary_tb_entry_unsafe_bytes :
+    let byte : MirTy := .int .i8 false
+    let body : Body := {
+      argumentCount := 1
+      isUnsafe := true
+      locals := [.unit, .rawPtr .shared byte]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::unsafe_bytes"
+    }
+    ValidEntryArgsTb body ⟨[.ptr ⟨some 2, 0, .isize⟩], ⟨[
+      { allocId := 1, alignLog2 := 0, mutability := .shared
+        bytes := [.init 5 none] },
+      { allocId := 2, alignLog2 := 3, mutability := .shared
+        bytes := List.replicate 8 (.init 0 (some 1)) }]⟩⟩ :=
+  ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩
+
+/-- Guard `boundary_tb_pointer_types`: `callerBytesPlainTb` has no condition if
+one of these types is behind a parameter. They store a pointer, or the model
+does not know what they store. -/
+theorem refute_boundary_tb_pointer_types :
+    let byte : MirTy := .int .i8 false
+    [.ref .shared byte, .rawPtr .shared byte, .vec byte, .box byte,
+        .recAdt 1 byte, .recSelf 1, .dynTrait 1, .dynMetadata 1, .fmtFormatter,
+        .fnDef 0, .fnPtr 0, .unsupported, .tuple [byte, .box byte]].any
+          tyPlainBytesTb = false :=
+  rfl
 
 /-- Guard `boundary_v2_vtable_desc_layout`: `vtableDescAdmittedV2` rejects a
 vtable descriptor whose `size` (`8`) disagrees with
@@ -2054,6 +2102,15 @@ theorem positive_boundary_v2_target_calls_admitted :
     BodyStaticAdmittedV2 (x86Prog [.avx2] [.avx2] x86Call)
       (x86Caller x86Call) = true :=
   rfl
+
+/-- Guard `boundary_tb_target_calls_admitted`: Tree Borrows admission has the
+same requirement. -/
+theorem refute_boundary_tb_target_calls_admitted :
+    let prog (build : X86Requirement) : Program :=
+      { x86Prog build [.avx2] x86Call with mirProfileVersion := 3 }
+    BodyStaticAdmittedTb (prog []) (x86Caller x86Call) = false ∧
+      BodyStaticAdmittedTb (prog [.avx2]) (x86Caller x86Call) = true :=
+  ⟨rfl, rfl⟩
 
 /-- Guard `boundary_v2_target_direct_call`: a direct call to an AVX2 body is
 refused without the feature and without a guarding branch. -/

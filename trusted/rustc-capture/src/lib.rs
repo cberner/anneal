@@ -142,7 +142,7 @@ pub struct Args {
     #[arg(
         long,
         value_enum,
-        conflicts_with_all = ["stdlib_crate", "experimental_tree_borrows", "concurrent"]
+        conflicts_with_all = ["stdlib_crate", "concurrent"]
     )]
     target_feature: Option<CliTargetFeature>,
     #[arg(long, default_value = "2024", value_parser = ["2015", "2018", "2021", "2024"])]

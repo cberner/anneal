@@ -1977,11 +1977,12 @@ fn parse_success_receipt(
              with Profile v3 `audit.mirProfileVersion` ({audit_mir_profile_version:?})"
         ));
     }
-    // Only the default Profile v2 predicates read the feature.
-    if target_feature.is_some() && !is_v2_semantics {
+    // Profile v1 does not check the feature, and capture refuses it for a
+    // concurrent program.
+    if target_feature.is_some() && !(is_v2_semantics || is_v3_semantics) {
         violations.push(format!(
-            "configuration.target_feature requires a default Profile v2 result, not \
-             `audit.canonicalRoot` `{canonical_root}`"
+            "configuration.target_feature requires a default Profile v2 or a Profile v3 result, \
+             not `audit.canonicalRoot` `{canonical_root}`"
         ));
     }
     let profile_label = if is_v3_semantics { "Profile v3" } else { "Profile v2" };
@@ -5006,7 +5007,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// A default Profile v2 receipt captured with `feature`.
+    /// A Profile v2 receipt captured with `feature`.
     pub fn build_target_feature_receipt_json(feature: &str) -> Value {
         let mut receipt = sample_envelope_v2_json();
         receipt["configuration"]["target_feature"] = json!(feature);
@@ -5027,6 +5028,16 @@ pub(crate) mod tests {
             assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
             let ParsedReceipt::Success(s) = &env.receipt else { panic!("expected success") };
             assert_eq!(s.target_feature.as_deref(), Some(*feature));
+
+            let mut tree_borrows = receipt.clone();
+            tree_borrows["configuration"]["experimental_tree_borrows"] = json!(true);
+            tree_borrows["audit"]["mirProfileVersion"] = json!(3);
+            for assumption in tree_borrows["assumptions"].as_array_mut().unwrap() {
+                if assumption.as_str().unwrap().starts_with("experimental Profile v2") {
+                    *assumption = json!("experimental Profile v3 MIR semantics: Tree Borrows");
+                }
+            }
+            assert_eq!(violations(&tree_borrows), [] as [String; 0]);
         }
         let ok = build_target_feature_receipt_json("avx2");
         type Case = (&'static str, fn(&mut Value));
@@ -5053,7 +5064,7 @@ pub(crate) mod tests {
             ("target_feature excludes stdlib_crate", |r| {
                 r["configuration"]["stdlib_crate"] = json!("core");
             }),
-            ("requires a default Profile v2 result", |r| {
+            ("requires a default Profile v2 or a Profile v3 result", |r| {
                 let mut v1 = sample_success_json();
                 v1["configuration"]["target_feature"] = json!("avx2");
                 *r = v1;

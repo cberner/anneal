@@ -141,7 +141,7 @@ mode = "unit"
 description = "Program construction refuses a call whose requirement the build does not cover"
 anchor = "            if self.available.contains(&feature) {"
 replacement = "            if true {"
-unit_test_name = "ir::tests::calls_terminators::build_target_feature_covers_callees_and_selects_default_profile_v2"
+unit_test_name = "ir::tests::calls_terminators::build_target_feature_covers_callees_and_rules_out_profile_v1"
 
 [[guards]]
 guard_id = "extract_x86_dispatch_indirect"
@@ -285,13 +285,22 @@ capture_scope = "crate"
 expected_baseline_diagnostic = "requires target-feature avx2"
 
 [[guards]]
-guard_id = "extract_target_feature_default_mode_only"
+guard_id = "extract_target_feature_not_concurrent"
 target_file = "trusted/rustc-capture/src/ir/serialize.rs"
 mode = "unit"
-description = "Program construction refuses a build feature outside the default Profile v2"
-anchor = "        if target_feature.is_some() && aliasing_mode != AliasingMode::NoAliasingV2 {"
+description = "Program construction refuses a build feature for a concurrent program"
+anchor = "        if target_feature.is_some() && aliasing_mode == AliasingMode::ConcurrentV2 {"
 replacement = "        if false {"
-unit_test_name = "ir::tests::calls_terminators::build_target_feature_covers_callees_and_selects_default_profile_v2"
+unit_test_name = "ir::tests::calls_terminators::build_target_feature_covers_callees_and_rules_out_profile_v1"
+
+[[guards]]
+guard_id = "extract_tb_slice_iterators_refused"
+target_file = "trusted/rustc-capture/src/extract/calls/iterators.rs"
+mode = "unit"
+description = "Tree Borrows has no rule for slice iterators"
+anchor = "    if mode == AliasingMode::TreeBorrowsV3 && !range_op {"
+replacement = "    if false && !range_op {"
+unit_test_name = "extract::tests::iterator_calls_depend_on_the_aliasing_mode"
 
 [[guards]]
 guard_id = "extract_profile_require_64bit_pointers"

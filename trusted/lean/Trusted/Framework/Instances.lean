@@ -526,7 +526,7 @@ def mirProfileV3ClaimShapeGaps : ClaimShape → List DisclosedGap
 
 /-- Profile v3 Tree Borrows `ExecutionModel` used by `mirEnvelopeModel` when
 `p.mirProfileVersion = 3`. Reads per-body Tree Borrows type metadata directly
-from `Body.tbMeta` consistently across entry (`ValidEntryArgsTb`), small-step
+from `Body.tbMeta` consistently across entry (`ClaimEntryTb`), small-step
 execution (`lookupBodyTbMeta` falling back to `body.tbMeta` when
 `progMeta = { bodyMeta := [] }`), and return (`ValidMirReturnValTb`) under
 `OracleGrade.unbridged "mir_profile_v3_tb"` until async Pass-2 `lean-miri`
@@ -546,7 +546,7 @@ directly. -/
     mirProfileV3ModelGaps
     mirProfileV3RequiredGaps
     mirProfileV3ClaimShapeGaps
-    ValidEntryArgsTb
+    ClaimEntryTb
     ValidMirReturnValTb
     (fun mem => validCallerMemory mem = true)
     (fun p q => WellFormedTbWith p { bodyMeta := [] } q)

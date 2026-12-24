@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_pass2_canaries import strip_lean_comments_and_strings
 
 
-# Framework exposes envelopes for 64-bit targets. These four canaries
+# Framework exposes envelopes for 64-bit targets. These five canaries
 # deliberately check particular layouts.
 LP64_MODULES = {
     "Anneal/Framework.lean",
@@ -25,6 +25,7 @@ LP64_MODULES = {
     "Anneal/LoopInvV2/IntRangeCanary.lean",
     "Anneal/MirSymExec/V2/Canaries/ByteOrder.lean",
     "Anneal/MirSymExec/V2/Canaries/TargetLayout.lean",
+    "Anneal/MiriTreeBorrows/TargetCanaries.lean",
 }
 
 

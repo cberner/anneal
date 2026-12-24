@@ -981,6 +981,66 @@ theorem_name = "refute_boundary_tb_entry_owned_tree"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "boundary_tb_entry_pointer_bytes"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A claim covers callers with pointers in memory if a parameter type stores a pointer there"
+anchor = """
+  !body.isUnsafe && tyListPlainPointeesTb paramTys &&"""
+replacement = """
+  !body.isUnsafe && true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_pointer_bytes"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_unsafe_bytes"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A claim about an unsafe function covers callers with pointers in memory"
+anchor = """
+  !body.isUnsafe && tyListPlainPointeesTb paramTys &&"""
+replacement = """
+  true && tyListPlainPointeesTb paramTys &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_unsafe_bytes"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_by_value"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "A claim about a function without pointers covers callers with pointers in memory"
+anchor = """
+    !tyListPlainBytesTb paramTys"""
+replacement = """
+    true"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_by_value"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_pointer_types"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyPlainBytesTb is false for types that store a pointer and for types of unknown memory"
+anchor = """
+    | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .opaqueBoxedError
+    | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _
+    | .unsupported => false
+
+  noncomputable def tyListPlainBytesTb"""
+replacement = """
+    | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .opaqueBoxedError
+    | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _
+    | .unsupported => true
+
+  noncomputable def tyListPlainBytesTb"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_pointer_types"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_v2_vtable_desc_layout"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
@@ -1236,6 +1296,25 @@ anchor = "  argsFitTargetV2 q.args ("
 replacement = "  ("
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_args_fit_target"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_target_calls_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyStaticAdmittedTb checks the hardware that callees need"
+anchor = """
+    !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
+    programRecTysAndVTablesAdmittedV2 p body
+
+/-- Static admission for external stub bodies under `mirProfileVersion = 3`."""
+replacement = """
+    !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
+    programRecTysAdmittedV2 p && programVTablesAdmittedV2 p body
+
+/-- Static admission for external stub bodies under `mirProfileVersion = 3`."""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_target_calls_admitted"
 needs_wf_helper = false
 
 [[guards]]

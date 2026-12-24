@@ -1436,6 +1436,32 @@ pub unsafe fn selected(x: u32) -> u32 { unsafe { feature(x) } }
     }
 }
 
+/// The other modes do not record such a requirement either.
+#[test]
+fn a_feature_stub_is_refused_in_every_mode() {
+    let source = r#"#![no_std]
+#[target_feature(enable = "avx2")]
+pub unsafe fn feature(x: u32) -> u32 { x }
+pub unsafe fn selected(x: u32) -> u32 { unsafe { feature(x) } }
+"#;
+    for mode in ["--experimental-tree-borrows", "--concurrent"] {
+        for scope in ["--select=selected", "--scope=crate"] {
+            let capture = |source: &str| {
+                let fixture = Capture::new(source.as_bytes());
+                let args = [scope, mode, "--panic=abort", "--assume-stub=feature"];
+                let out = fixture.command().args(args).output().unwrap();
+                (fixture, out)
+            };
+            let (fixture, out) = capture(source);
+            assert_refused(mode, &fixture, &out, "cannot erase a CPU feature requirement");
+            // Without the attribute, the contract can be used.
+            let (_fixture, out) =
+                capture(&source.replace("#[target_feature(enable = \"avx2\")]", ""));
+            assert!(out.status.success(), "{mode} {scope}: {} {}", stdout(&out), stderr(&out));
+        }
+    }
+}
+
 #[test]
 fn feature_stub_requires_every_incoming_edge_to_be_dead() {
     for scope in ["--select=selected", "--scope=crate"] {

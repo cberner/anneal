@@ -969,9 +969,12 @@ pub(crate) fn codegen_attrs_for_def_with_options(
         objc_class,
         objc_selector,
     } = tcx.codegen_fn_attrs(def);
-    // Only the monomorphic Profile v2 path records the CPU requirement.
-    // Sysroot validation, generic families and foreign exports must still
-    // reject every feature. Stubs retain their explicit trust boundary.
+    // Only the monomorphic path of Profile v2 and of Tree Borrows records the
+    // CPU requirement. Sysroot validation, generic families, foreign exports,
+    // and concurrent programs must still reject every feature. For a stub,
+    // capture refuses the direct calls instead (`Body::calls_feature_stub`).
+    // Other calls, such as those through a function pointer, never enter a
+    // stub: in Lean, they are unsupported for an external body.
     if !is_stub && (!target_features.is_empty() || *safe_target_features)
         && !admit_target_feature
     {

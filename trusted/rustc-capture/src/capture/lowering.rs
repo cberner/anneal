@@ -2195,10 +2195,10 @@ fn collect_crate<'tcx>(
                 "local stub identity conflicts with a reserved snapshot operation",
             ));
         }
-        if body.is_external()
-            && aliasing_mode == ir::AliasingMode::NoAliasingV2
-            && !stub_index.drop_glue.contains_key(&def)
-        {
+        // Neither Lean nor a receipt gets this requirement of an external
+        // function, whatever the aliasing model. A drop contract names a
+        // struct, which has no such attribute.
+        if body.is_external() && !stub_index.drop_glue.contains_key(&def) {
             let attrs = tcx.codegen_fn_attrs(def.to_def_id());
             if !attrs.target_features.is_empty() || attrs.safe_target_features {
                 feature_stubs.insert(bodies.len());

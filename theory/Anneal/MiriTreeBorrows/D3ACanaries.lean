@@ -2766,8 +2766,9 @@ theorem canary_d3a_body_tbmeta_callee_live_under_mir_profile_v3_tb :
         { localFacts := [(0, { isDynTrait := true })], pointeeSizes := [(0, 8)] }
       else { localFacts := [] } }
 
-/-- Direct `MirProfileV3Tb.entryDom` (`ValidEntryArgsTb`) and
-`MirProfileV3Tb.returnValid` (`ValidMirReturnValTb`) liveness canary:
+/-- Direct `MirProfileV3Tb.entryDom` (`ClaimEntryTb`, which asks for
+`ValidEntryArgsTb`) and `MirProfileV3Tb.returnValid` (`ValidMirReturnValTb`)
+liveness canary:
 - `ValidEntryArgsTb` reads `body.tbMeta`: setting `implicitWrites := false`
   admits `twoRefOverlapQuery` where default `tbMeta` rejects it.
 - `ValidMirReturnValTb` reads `body.tbMeta`: marking the return slot as a
@@ -2781,10 +2782,10 @@ theorem canary_d3a_body_tbmeta_entry_return_valid_live :
     ¬ MirProfileV3Tb.entryDom twoRefParamBody twoRefOverlapQuery ∧
     MirProfileV3Tb.returnValid (retRefBody false) (.ptr ⟨some 1, 0, .isize⟩) ucGetUpdatedMem ∧
     ¬ MirProfileV3Tb.returnValid (retRefBody true) (.ptr ⟨some 1, 0, .isize⟩) ucGetUpdatedMem := by
-  refine ⟨⟨rfl, rfl, rfl, fun h => Bool.noConfusion h, rfl⟩, ?_,
+  refine ⟨⟨⟨rfl, rfl, rfl, fun h => Bool.noConfusion h, rfl⟩, rfl⟩, ?_,
     ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩
   · intro h
-    exact Bool.noConfusion (h.2.2.2.1 rfl)
+    exact Bool.noConfusion (h.1.2.2.2.1 rfl)
   · intro h
     exact Bool.noConfusion (Eq.trans h.2.2.2.1.symm rfl : true = false)
 

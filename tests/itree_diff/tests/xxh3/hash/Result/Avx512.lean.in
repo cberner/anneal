@@ -10,6 +10,7 @@ import Entry.EveryPair
 import Avx512.Stripe
 import Avx512.Long64
 import Avx512.Long128
+import Avx512.Long128Blocks
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
 /-! The AVX-512 functions equal the scalar ones.
@@ -61,6 +62,13 @@ theorem Avx512.hash128_large : EquivalentBodiesV2 Captured.program .avx512f
     ⟨_, (striped128 rfl rfl (by constructor <;> rfl) rfl (hash128_large_avx512 _) h1 h).2,
       (striped128 rfl rfl (by constructor <;> rfl) rfl (hash128_large_generic _) h2 h).2⟩
 
+theorem Avx512.hash128_large_blocks : EquivalentBodiesV2 Captured.program .avx512f
+    (fn% hash128_large_avx512_blocks) (fn% hash128_large_generic) Striped :=
+  every_pair fun a b => pair (w := std a b) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
+      (sample_large128 _) sample_striped fun _ h1 h2 h =>
+    ⟨_, (striped128 rfl rfl (by constructor <;> rfl) rfl (hash128_large_avx512_blocks _) h1 h).2,
+      (striped128 rfl rfl (by constructor <;> rfl) rfl (hash128_large_generic _) h2 h).2⟩
+
 /-- info: 'Xxh.Avx512.scramble_accumulators' depends on axioms: [propext,
 Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -85,5 +93,10 @@ Classical.choice, Quot.sound] -/
 Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Avx512.hash128_large
+
+/-- info: 'Xxh.Avx512.hash128_large_blocks' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Avx512.hash128_large_blocks
 
 end Xxh

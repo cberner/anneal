@@ -9,8 +9,8 @@
 import Entry.Plain
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
-/-! From contracts of the public functions to statements about every valid
-query. -/
+/-! From contracts of the public functions that take a seed to statements about
+every valid query. -/
 namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000
@@ -53,11 +53,11 @@ theorem query128 {w : Build} (hw : Selects w) {q : Query}
   rw [← e] at h
   exact h.exact rfl hw.enter128 (hw.valid128 hq) hw.returns128 (plain_u128 _)
 
-/-- Both public functions of a program return the reference hash of the bytes
-and the seed, for every valid query. The input is every byte slice that
-`ValidEntryArgsV2` admits, of any length, offset and alignment. An empty slice
-may dangle without provenance, but one with provenance must point into a live
-allocation. The memory of the caller stays as it was. -/
+/-- Both public functions of a program that take a seed return the reference
+hash of the bytes and the seed, for every valid query. The input is every byte
+slice that `ValidEntryArgsV2` admits, of any length, offset and alignment. An
+empty slice may dangle without provenance, but one with provenance must point
+into a live allocation. The memory of the caller stays as it was. -/
 def ReferenceHashes (p : Program) (hash64 hash128 : Body) : Prop :=
   (∀ q, ValidEntryArgsV2 hash64 q → ReturnsExactlyV2 (entryProgForBody p (fn% hash64_with_seed)) q
     ⟨u64 (Anneal.XXH3.XXH3_64bits_withSeed (inputOf q) (seedOf q)), q.callerMem⟩) ∧

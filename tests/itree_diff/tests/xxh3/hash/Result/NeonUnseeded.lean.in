@@ -1,0 +1,47 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Result.NeonPublic
+import Entry.Unseeded
+import Hash.Unseeded64
+import Hash.Unseeded128
+import Neon.Unseeded64
+import Neon.Unseeded128
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The public functions without a seed return the reference hash for a seed of
+0 on aarch64. -/
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+attribute [mir_spec] arm64 arm128
+
+theorem arm_unseeded64 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
+    Rtn (P arm) (fn% hash64) [slc p off n] m
+        (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D (0 : BitVec 64).toNat))) := by
+  mir_unseeded_public long64
+
+theorem arm_unseeded128 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
+    Rtn (P arm) (fn% hash128) [slc p off n] m
+        (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D (0 : BitVec 64).toNat))) := by
+  mir_unseeded_public long128
+
+theorem neon_unseeded_hashes : UnseededHashes Captured.program (body% hash64) (body% hash128) :=
+  have w : SelectsUnseeded arm :=
+    ⟨by constructor <;> rfl, by constructor <;> rfl, id, id, rfl, rfl⟩
+  ⟨fun _ hq => unseeded_query64 w hq (arm_unseeded64 (entry_fresh hq.1)),
+    fun _ hq => unseeded_query128 w hq (arm_unseeded128 (entry_fresh hq.1))⟩
+
+/-- info: 'Xxh.neon_unseeded_hashes' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms neon_unseeded_hashes
+
+end Xxh

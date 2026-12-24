@@ -12,9 +12,9 @@ import Entry.Long
 import Entry.Constant
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
-/-! The public functions call the scalar function for at most 240 bytes and the
-NEON one for more. The target `aarch64-unknown-linux-gnu` has NEON on every
-processor. -/
+/-! The public functions that take a seed call the scalar function for at most
+240 bytes and the NEON one for more. The target `aarch64-unknown-linux-gnu` has
+NEON on every processor. -/
 namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 8000000

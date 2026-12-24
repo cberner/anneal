@@ -22,7 +22,7 @@ set_option maxHeartbeats 2000000
 reference requires only the baseline target. Both sides have the same
 argument and return types, vtables and validity conditions. -/
 theorem admittedPair (u v : Bool) :
-    AdmittedPairV2 (machine u v) .avx2 27 31 Captured.body_27 Captured.body_31 :=
+    AdmittedPairV2 (machine u v) .avx2 29 31 Captured.body_29 Captured.body_31 :=
   ⟨rfl, rfl, by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem reference :
@@ -32,12 +32,12 @@ theorem reference :
 /-- Changing the feature requirement to baseline invalidates the comparison,
 even for these same arguments and the same captured program. -/
 theorem needsAVX2 :
-    ¬ EquivalentBodiesV2 Captured.program .baseline 27 31 stripeDomain := by
+    ¬ EquivalentBodiesV2 Captured.program .baseline 29 31 stripeDomain := by
   intro h
   obtain ⟨l, _, pair, _⟩ := h.base
-  have eq : l = Captured.body_27 := Option.some.inj
-    (pair.leftBody.symm.trans (show Trusted.MirSemantics.getElem? Captured.program.bodies 27 =
-      some Captured.body_27 from rfl))
+  have eq : l = Captured.body_29 := Option.some.inj
+    (pair.leftBody.symm.trans (show Trusted.MirSemantics.getElem? Captured.program.bodies 29 =
+      some Captured.body_29 from rfl))
   have target := pair.leftTarget
   rw [eq] at target
   exact Bool.false_ne_true target
@@ -45,7 +45,7 @@ theorem needsAVX2 :
 /-- Compare the complete returned memories via the shared mathematical
 stripe update. The witness establishes that the domain is inhabited. -/
 theorem compareOn (u v : Bool) :
-    EquivalentOnV2 (machine u v) .avx2 27 31 stripeDomain := by
+    EquivalentOnV2 (machine u v) .avx2 29 31 stripeDomain := by
   let zero := Stripe.ofFn fun _ => 0
   refine ⟨_, _, admittedPair u v,
     ⟨query zero zero zero, valid_query zero zero zero rfl, zero, zero, zero, rfl⟩, ?_⟩
@@ -55,7 +55,7 @@ theorem compareOn (u v : Bool) :
 /-- Both captured bodies terminate, have no faults, and agree on the
 result and all caller-visible bytes under every detector assignment. -/
 theorem accumulate_stripe :
-    EquivalentBodiesV2 Captured.program .avx2 27 31 stripeDomain :=
+    EquivalentBodiesV2 Captured.program .avx2 29 31 stripeDomain :=
   ⟨defaults ▸ compareOn false false, compareOn⟩
 
 /-- Explicit value-level statement for arbitrary 64-byte inputs. There
@@ -63,7 +63,7 @@ is no hypothesis on behavior, fuel, or progress. This does not quantify
 over other pointer layouts or provenance-tagged integer bytes. -/
 theorem allBytes (u v : Bool) (a : Stripe) (x k : List UInt8)
     (hx : x.length = 64) (hk : k.length = 64) :
-    EquivalentAtV2 (prog 27 u v) (prog 31 u v) (byteQuery a x k) := by
+    EquivalentAtV2 (prog 29 u v) (prog 31 u v) (byteQuery a x k) := by
   have h := coversQuery a x k hx hk
   exact (compareOn u v).atQuery (admittedPair u v).rightBody (validDomain rfl h) h
 

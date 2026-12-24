@@ -37,12 +37,12 @@ def Scrambles (p : Program) (id : DefId) (b : Body) : Prop :=
     ReturnsExactlyV2 (entryProgForBody p id) (scrambleQuery a k) (scrambled a k)
 
 def Kernels (p : Program) : Prop :=
-  Entry p 16 Captured.body_16 "rust-path-v1::xxh3::scramble_accumulators_avx2" .avx2 ∧
-  Entry p 17 Captured.body_17 "rust-path-v1::xxh3::scramble_accumulators_avx512" .avx512f ∧
-  Entry p 27 Captured.body_27 "rust-path-v1::xxh3::accumulate_stripe_avx2" .avx2 ∧
-  Entry p 28 Captured.body_28 "rust-path-v1::xxh3::accumulate_stripe_avx512" .avx512f ∧
-  Scrambles p 16 Captured.body_16 ∧ Scrambles p 17 Captured.body_17 ∧
-  Accumulates p 27 Captured.body_27 ∧ Accumulates p 28 Captured.body_28
+  Entry p 18 Captured.body_18 "rust-path-v1::xxh3::scramble_accumulators_avx2" .avx2 ∧
+  Entry p 19 Captured.body_19 "rust-path-v1::xxh3::scramble_accumulators_avx512" .avx512f ∧
+  Entry p 29 Captured.body_29 "rust-path-v1::xxh3::accumulate_stripe_avx2" .avx2 ∧
+  Entry p 30 Captured.body_30 "rust-path-v1::xxh3::accumulate_stripe_avx512" .avx512f ∧
+  Scrambles p 18 Captured.body_18 ∧ Scrambles p 19 Captured.body_19 ∧
+  Accumulates p 29 Captured.body_29 ∧ Accumulates p 30 Captured.body_30
 
 theorem detectors (u v : Bool) : Kernels (machine u v) :=
   ⟨⟨rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl⟩,

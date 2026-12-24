@@ -127,8 +127,9 @@ def closeSide (x : Expr) : MetaM Bool := do
     isDefEq x h
 where D0 := mkNatLit 0
 
-/-- The proof of a contract for the call at the top of the state. -/
-def findSpec (s : Expr) : MetaM (Expr × Expr) := do
+/-- The proof of a contract for the call at the top of the state, in program p.
+A function can have contracts for several programs. -/
+def findSpec (p s : Expr) : MetaM (Expr × Expr) := do
   let some fr := s.find? (·.isAppOfArity ``FrameState.mk 6) | throwError "no frame"
   let some f ← natLit? (fr.getArg! 0) | throwError "no body id"
   let some av := fr.find? (·.isAppOfArity ``argValues 1) | throwError "no arguments"
@@ -143,12 +144,13 @@ def findSpec (s : Expr) : MetaM (Expr × Expr) := do
     let saved ← saveState
     let c ← mkConstWithFreshMVarLevels n
     let (ms, _, ty) ← forallMetaTelescopeReducing (← inferType c) (some <| ← arity n)
-    let some (_, f', args', _, _) ← specParts ty | throwError "bad contract {n}"
+    let some (p', f', args', _, _) ← specParts ty | throwError "bad contract {n}"
     if (← natLit? f') != some f then saved.restore; continue
+    unless ← isDefEq p' p do saved.restore; continue
     unless ← isDefEq args' args do
       msgs := msgs ++ m!"\n{n} does not match{indentExpr args}"
       saved.restore; continue
-    -- the memory and the program come from the state
+    -- the memory comes from the state
     let_expr Trusted.MirSemantics.State.mk _ _ m := s | throwError "not a state"
     let some (_, _, _, m', _) ← specParts ty | unreachable!
     unless ← isDefEq m' m do saved.restore; continue
@@ -172,7 +174,7 @@ where
 /-- Apply the contract of the called function. -/
 def callGoal (g : MVarId) : MetaM (MVarId × Bool) := g.withContext do
   let_expr Reach p s _ := ← whnfR (← g.getType) | throwError "not a Reach goal"
-  let (h, ty) ← findSpec s
+  let (h, ty) ← findSpec p s
   let some (p', _, _, _, v?) ← specParts ty | unreachable!
   unless ← isDefEq p' p do throwError "other program"
   let h ← instantiateMVars h

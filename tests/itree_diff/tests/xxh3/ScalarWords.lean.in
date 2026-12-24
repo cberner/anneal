@@ -247,7 +247,7 @@ abbrev live (a x k : Stripe) (i : Nat) : MemoryState :=
 -- and target through the two calls in each iteration of body 31.
 abbrev loader (dst target : Nat) (caller : FrameState) (cm : CallerMemory)
     (m : MemoryState) (b j : Nat) (locals : List LocalSlot) :=
-  stackStateV2 [callFrameV2 4 b j locals (some ⟨dst, []⟩) (some target), caller] cm m
+  stackStateV2 [callFrameV2 6 b j locals (some ⟨dst, []⟩) (some target), caller] cm m
 
 abbrev loadStart (id i : Nat) : List LocalSlot :=
   [un, iv (full id), us i, d, d, d, d, d, d, d, d, d, d, d, d, d]
@@ -323,22 +323,22 @@ theorem loadCall (b j src out : Nat) (bb : BasicBlock)
     (l1 : List LocalSlot) {l l' : List LocalSlot} {outTy : MirTy} {res : Val}
     (hcall : execCoreCallOpWithMemOutcome m op [(ty, val)] outTy = .ok res m)
     (hcheck : checkValV2 res outTy = true)
-    (hbb : Trusted.MirSemantics.getElem? Captured.body_4.basicBlocks b = some bb)
+    (hbb : Trusted.MirSemantics.getElem? Captured.body_6.basicBlocks b = some bb)
     (hend : Trusted.MirSemantics.getElem? bb.statements j = none)
     (hlen : Nat.beq j bb.statements.length = true)
     (ht : bb.terminator = .coreCall op [mv src] ⟨out, []⟩ (some (b + 1)) .continue_)
-    (hout : Trusted.MirSemantics.getElem? Captured.body_4.locals out = some outTy)
-    (hargs : evalArgOperandsV2 Captured.body_4.locals l m [mv src] =
+    (hout : Trusted.MirSemantics.getElem? Captured.body_6.locals out = some outTy)
+    (hargs : evalArgOperandsV2 Captured.body_6.locals l m [mv src] =
       .ok ([(ty, val)], l1, m))
     (hslot : Trusted.MirSemantics.getElem? l1 out = some un)
     (hset : Trusted.MirSemantics.setElem? l1 out (iv res) = some l')
     (hadm : coreCallOperandsAdmittedV2 l op [mv src] ⟨out, []⟩ = true)
-    (hDispatch : execCoreCallOpInBodyOutcome Captured.body_4 m op
+    (hDispatch : execCoreCallOpInBodyOutcome Captured.body_6 m op
       [(ty, val)] outTy = execCoreCallOpWithMemOutcome m op [(ty, val)] outTy) :
     evalStepV2 (p u v) (loader dst target f cm m b j l) =
       .step (loader dst target f cm m (b + 1) 0 l') := by
-  exact evalStepV2_coreCall_ok (body := Captured.body_4)
-    (f := callFrameV2 4 b j l (some ⟨dst, []⟩) (some target))
+  exact evalStepV2_coreCall_ok (body := Captured.body_6)
+    (f := callFrameV2 6 b j l (some ⟨dst, []⟩) (some target))
     rfl hbb hend hlen ht rfl hout hargs hcall
     (writePlaceV2_immediate_ok hcheck hslot hset) hadm hDispatch
 
@@ -356,17 +356,17 @@ theorem loadTail
   let L := loadSlots id i
   let S := loader dst target f cm m
   refine .step (s' := S 4 0 (L un un haveOk un sl)) ?_ ?_
-  · exact loadCall 3 3 5 4 Captured.body_4.basicBlocks[3] _ _ _
+  · exact loadCall 3 3 5 4 Captured.body_6.basicBlocks[3] _ _ _
       (L un un un un sl) (tryArray m id i x href hbytes) (checkOk x)
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   refine .step (s' := S 4 1 (L un un haveOk d sl)) rfl ?_
   refine .step (s' := S 5 0 (L un haveArr un d sl)) ?_ ?_
-  · exact loadCall 4 1 4 3 Captured.body_4.basicBlocks[4] _ _ _
+  · exact loadCall 4 1 4 3 Captured.body_6.basicBlocks[4] _ _ _
       (L un un un d sl) (unwrap m x) (checkArray x)
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   refine .step (s' := S 5 1 (L un haveArr d d sl)) rfl ?_
   refine .step (s' := S 6 0 (L (slot x) un d d sl)) ?_ ?_
-  · exact loadCall 5 1 3 0 Captured.body_4.basicBlocks[5] _ _ _
+  · exact loadCall 5 1 3 0 Captured.body_6.basicBlocks[5] _ _ _
       (L un un d d sl) (fromLeCall m x) (checked x)
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   exact advance_runs (n := 2) rfl
@@ -517,10 +517,10 @@ theorem returnX (m : MemoryState) (i : Nat) (z : W) :
     evalStepV2 (p u v) (loadX cm m i 6 2 (loadResult 2 i z)) =
       .step (st cm m 8 0 (xSlots i (slot z) un d un)) := by
   exact evalStepV2_return_call_ok
-    (body := Captured.body_4) (callerBody := Captured.body_31)
-    (bb := Captured.body_4.basicBlocks[6])
+    (body := Captured.body_6) (callerBody := Captured.body_31)
+    (bb := Captured.body_6.basicBlocks[6])
     (callerBb := Captured.body_31.basicBlocks[6])
-    (f := callFrameV2 4 6 2 (loadResult 2 i z) (some ⟨18, []⟩) (some 8))
+    (f := callFrameV2 6 6 2 (loadResult 2 i z) (some ⟨18, []⟩) (some 8))
     (caller := frameV2 31 6 10 (xSlots i un un d un))
     (retTy := U) (retVal := word z) (m1 := m)
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -530,10 +530,10 @@ theorem returnK (m : MemoryState) (i : Nat) (z y : W) :
     evalStepV2 (p u v) (loadK cm m i z 6 2 (loadResult 3 i y)) =
       .step (st cm m 9 0 (kSlots i z (slot y) un d un)) := by
   exact evalStepV2_return_call_ok
-    (body := Captured.body_4) (callerBody := Captured.body_31)
-    (bb := Captured.body_4.basicBlocks[6])
+    (body := Captured.body_6) (callerBody := Captured.body_31)
+    (bb := Captured.body_6.basicBlocks[6])
     (callerBb := Captured.body_31.basicBlocks[8])
-    (f := callFrameV2 4 6 2 (loadResult 3 i y) (some ⟨24, []⟩) (some 9))
+    (f := callFrameV2 6 6 2 (loadResult 3 i y) (some ⟨24, []⟩) (some 9))
     (caller := frameV2 31 8 13 (kSlots i z un un d un))
     (retTy := U) (retVal := word y) (m1 := m)
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl

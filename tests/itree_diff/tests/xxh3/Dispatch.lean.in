@@ -43,38 +43,42 @@ abbrev pointer (a : Option AllocId) (off : UInt64) : PtrVal := ⟨a, off, .isize
 abbrev bodyAt (id : DefId) : Option Body :=
   Trusted.MirSemantics.getElem? Captured.program.bodies id
 
-/-- The size of the hash. The two functions have bodies of the same shape. -/
+/-- The size of the hash. The two functions have bodies of the same shape,
+except that the 128-bit one also compares the length with 384. -/
 inductive Width | w64 | w128
 
 /-- `hash64_with_seed` and `hash128_with_seed`. See `names`. -/
 def Width.entry : Width → DefId
-  | .w64 => 1
-  | .w128 => 2
+  | .w64 => 3
+  | .w128 => 4
 
 /-- `hash64_0to240` and `hash128_0to240`. -/
 def Width.short : Width → DefId
   | .w64 => 39
-  | .w128 => 50
+  | .w128 => 53
 
-/-- The backend for longer inputs in a build with the given feature. -/
-def Width.large : Width → X86Requirement → DefId
-  | .w64, .baseline => 40
-  | .w64, .avx2 => 41
-  | .w64, .avx512f => 42
-  | .w128, .baseline => 51
-  | .w128, .avx2 => 52
-  | .w128, .avx512f => 53
+/-- The backend for longer inputs in a build with the given feature. `small`
+says that the input has at most 384 bytes. The 128-bit AVX-512 hash of such an
+input is a function of its own, which calls no function for blocks. -/
+def Width.large : Width → X86Requirement → Bool → DefId
+  | .w64, .baseline, _ => 40
+  | .w64, .avx2, _ => 42
+  | .w64, .avx512f, _ => 44
+  | .w128, .baseline, _ => 54
+  | .w128, .avx2, _ => 56
+  | .w128, .avx512f, true => 58
+  | .w128, .avx512f, false => 59
 
 abbrev program (w : Width) : Program :=
   { Captured.program with entryDefId := w.entry }
 
 abbrev body : Width → Body
-  | .w64 => Captured.body_1
-  | .w128 => Captured.body_2
+  | .w64 => Captured.body_3
+  | .w128 => Captured.body_4
 
 /-- The 192 secret bytes that the short path borrows, read from its MIR. -/
 def secret : List RodataByte :=
-  match (Trusted.MirSemantics.getElem? Captured.body_1.basicBlocks 2).bind
+  match (Trusted.MirSemantics.getElem? Captured.body_3.basicBlocks 2).bind
     (Trusted.MirSemantics.getElem? ·.statements 6) with
   | some (.assign _ (.useRetag (.constant ⟨_, .rodataRef b _ _ _⟩))) => b
   | _ => []
@@ -189,9 +193,12 @@ private theorem len_call {m : MemoryState} {p : PtrVal} {n : UInt64}
   rw [h]
   rfl
 
-private theorem le240 (n : UInt64) :
-    evalBinOp .le (size n) (.scalar ⟨.isize, false, BitVec.ofNat 128 240⟩) =
-      .ok (.bool (decide (n.toNat ≤ 240))) := by
+/-- The comparison of a length with the constant `c`. The public functions
+compare with 240, and the 128-bit one also with 384. -/
+private theorem le_const (n : UInt64) {c : Nat}
+    (hc : decodeScalar ⟨.isize, false, BitVec.ofNat 128 c⟩ = (c : Int)) :
+    evalBinOp .le (size n) (.scalar ⟨.isize, false, BitVec.ofNat 128 c⟩) =
+      .ok (.bool (decide (n.toNat ≤ c))) := by
   have ht := truncateBits_ofNat_lt_width (w := .isize) n.toNat_lt
   dsimp only [evalBinOp, size]
   rw [ht]
@@ -201,28 +208,31 @@ private theorem le240 (n : UInt64) :
   have hl : decodeScalar ⟨.isize, false, BitVec.ofNat 128 n.toNat⟩ =
       (n.toNat : Int) := by
     simp [decodeScalar, ht, hn]
-  rw [hl, show decodeScalar ⟨.isize, false, BitVec.ofNat 128 240⟩ =
-    240 from rfl]
+  rw [hl, hc]
   exact congrArg (fun b => Except.ok (Val.bool b))
     (decide_eq_decide.mpr (by omega))
 
-private theorem compare_len {n : UInt64} {b : Bool}
-    (hb : decide (n.toNat ≤ 240) = b)
+private theorem compare_len {n : UInt64} {b : Bool} {c : Nat} {src : LocalId}
+    (hb : decide (n.toNat ≤ c) = b)
     {bl : List MirTy} {l l' : List LocalSlot} {m : MemoryState}
     {vt : List VTableDesc}
-    (h : evalPrimitiveOperandV2 bl l m (.move ⟨4, []⟩) = .ok (size n, l', m)) :
-    evalRvalueV2 bl l m .bool (.binaryOp .le (.move ⟨4, []⟩)
-      (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 240)⟩)) vt =
+    (h : evalPrimitiveOperandV2 bl l m (.move ⟨src, []⟩) =
+      .ok (size n, l', m))
+    (hc : decodeScalar ⟨.isize, false, BitVec.ofNat 128 c⟩ = (c : Int) := by
+      rfl)
+    (hv : evalPrimitiveOperandV2 bl l' m (.constant ⟨.int .isize false,
+      .scalar (BitVec.ofNat 128 c)⟩) = .ok (.scalar ⟨.isize, false,
+        BitVec.ofNat 128 c⟩, l', m) := by rfl) :
+    evalRvalueV2 bl l m .bool (.binaryOp .le (.move ⟨src, []⟩)
+      (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 c)⟩)) vt =
       .ok (.bool b, l', m) := by
   subst hb
   dsimp only [evalRvalueV2]
   rw [h]
   dsimp only
-  rw [show evalPrimitiveOperandV2 bl l' m (.constant ⟨.int .isize false,
-    .scalar (BitVec.ofNat 128 240)⟩) = .ok (.scalar ⟨.isize, false,
-      BitVec.ofNat 128 240⟩, l', m) from rfl]
+  rw [hv]
   dsimp only
-  rw [le240]
+  rw [le_const n hc]
 
 private theorem unsize {bl : List MirTy} {l l' : List LocalSlot}
     {m : MemoryState} {p : PtrVal} {op : Operand} {vt : List VTableDesc}
@@ -256,6 +266,10 @@ macro "assign " h:term:max c:term:max : tactic => `(tactic|
 macro "switch" : tactic => `(tactic|
   refine RunsToV2.step (evalStepV2_switchInt_bool_callers (callers := [])
     rfl rfl rfl rfl rfl rfl rfl) ?_)
+
+macro "goto" : tactic => `(tactic|
+  refine RunsToV2.step (evalStepV2_goto_callers (callers := [])
+    rfl rfl rfl rfl rfl) ?_)
 
 macro "compare_length " h:term:max hn:term:max : tactic => `(tactic| (
   live
@@ -348,15 +362,43 @@ private theorem to_large (w : Width) {cm : CallerMemory} {m : MemoryState}
     {a : Option AllocId} {off n : UInt64} {k : BitVec 128}
     (h : refValidInMem m .shared u8s (.slicePtr (pointer a off) n) = .ok ())
     (hk : checkValV2 (word k) (.int .i64 false) = true)
-    (hn : decide (n.toNat ≤ 240) = false) :
+    (hn : decide (n.toNat ≤ 240) = false) {small : Bool}
+    (hs : decide (n.toNat ≤ 384) = small) :
     ∃ t, RunsToV2 (program w) (stateV2 (frameV2 w.entry 0 0
         (initLocalsLoop (body w) [.slicePtr (pointer a off) n, word k] 0
           (body w).locals)) cm m) t ∧
-      Entered w (w.large Captured.program.targetFeature)
+      Entered w (w.large Captured.program.targetFeature small)
         [.slicePtr (pointer a off) n, word k] cm m t := by
-  cases w <;> refine ⟨?_, ?_, ?_⟩
+  cases w <;> cases small <;> refine ⟨?_, ?_, ?_⟩
+  -- The 128-bit function compares the length with 384 before it selects.
+  case w128.false.refine_2 | w128.true.refine_2 =>
+    compare_length h hn
+    dead
+    live
+    live
+    compare_length h hs
+    dead
+    live
+    assign rfl rfl
+    switch
+    first
+    | backend h hk
+    | assign rfl rfl
+      dead
+      goto
+      dead
+      dead
+      live
+      assign rfl rfl
+      switch
+      first
+      | backend h hk
+      | assign rfl rfl
+        dead
+        dead
+        backend h hk
   -- The final state is known once the steps have been replayed.
-  case w64.refine_2 | w128.refine_2 =>
+  case w64.false.refine_2 | w64.true.refine_2 =>
     compare_length h hn
     dead
     live
@@ -420,7 +462,7 @@ theorem entry_body (w : Width) : bodyAt w.entry = some (body w) := by
 
 /-- What the body indices stand for. -/
 theorem names :
-    [1, 2, 39, 50, 40, 41, 42, 51, 52, 53].map (fun id =>
+    [3, 4, 39, 53, 40, 42, 44, 54, 56, 58, 59].map (fun id =>
       (bodyAt id).map (·.identity)) =
     ["rust-path-v1::xxh3::hash64_with_seed",
       "rust-path-v1::xxh3::hash128_with_seed",
@@ -431,7 +473,8 @@ theorem names :
       "rust-path-v1::xxh3::hash64_large_avx512",
       "rust-path-v1::xxh3::hash128_large_generic",
       "rust-path-v1::xxh3::hash128_large_avx2",
-      "rust-path-v1::xxh3::hash128_large_avx512"].map some := by
+      "rust-path-v1::xxh3::hash128_large_avx512",
+      "rust-path-v1::xxh3::hash128_large_avx512_blocks"].map some := by
   decide +kernel
 
 /-- Every call in the program passes the static check of target features. -/
@@ -440,7 +483,8 @@ theorem calls_admitted :
       true := by
   decide +kernel
 
-/-- The two public functions pass all static checks of the profile. -/
+/-- The two public functions that take a seed pass all static checks of the
+profile. -/
 theorem admitted (w : Width) :
     BodyStaticAdmittedV2 Captured.program (body w) = true := by
   cases w <;> decide +kernel
@@ -455,13 +499,13 @@ theorem record_needed (w : Width) :
 
 /-- The backend requires exactly the recorded feature. The public function
 itself requires only the baseline, so the build must cover the call. -/
-theorem requirement (w : Width) :
-    (bodyAt (w.large Captured.program.targetFeature)).map (·.targetFeature) =
-      some Captured.program.targetFeature ∧
+theorem requirement (w : Width) (small : Bool) :
+    (bodyAt (w.large Captured.program.targetFeature small)).map
+      (·.targetFeature) = some Captured.program.targetFeature ∧
     (body w).targetFeature = .baseline ∧
     buildCoversX86 Captured.program (body w)
       Captured.program.targetFeature = true := by
-  cases w <;> exact ⟨rfl, rfl, rfl⟩
+  cases w <;> cases small <;> exact ⟨rfl, rfl, rfl⟩
 
 private theorem args_shape {args : List Val}
     (h : checkArgsMatchV2 args params = true) :
@@ -490,7 +534,9 @@ private theorem args_shape {args : List Val}
 /-- For every valid query the public function reaches a call after finitely
 many steps. An input of at most 240 bytes goes to the short path with the
 borrowed secret. A longer one goes to the backend of the recorded feature, with
-the input, the seed and the memory all unchanged. -/
+the input, the seed and the memory all unchanged. For the 128-bit hash of the
+avx512f build that backend depends on whether the input has more than 384
+bytes. -/
 theorem dispatch (w : Width) (q : Query) (hq : ValidEntryArgsV2 (body w) q) :
     ∃ input len seed s t,
       q.args = [.slicePtr input len, word seed] ∧
@@ -501,7 +547,8 @@ theorem dispatch (w : Width) (q : Query) (hq : ValidEntryArgsV2 (body w) q) :
           .slicePtr (secretPtr (entryMemoryWithCaller q.callerMem)) 192,
           word seed]
         q.callerMem (secretMemory (entryMemoryWithCaller q.callerMem)) t) ∧
-      (240 < len.toNat → Entered w (w.large Captured.program.targetFeature)
+      (240 < len.toNat → Entered w
+        (w.large Captured.program.targetFeature (decide (len.toNat ≤ 384)))
         [.slicePtr input len, word seed]
         q.callerMem (entryMemoryWithCaller q.callerMem) t) := by
   have hargs : checkArgsMatchV2 q.args params = true := by
@@ -531,7 +578,7 @@ theorem dispatch (w : Width) (q : Query) (hq : ValidEntryArgsV2 (body w) q) :
   · obtain ⟨t, hrun, ht⟩ := to_short w h (frame h) hk (decide_eq_true hn)
     exact ⟨_, n, k, _, t, ha, hinit, hrun, fun _ => ht,
       fun hl => absurd hn (by omega)⟩
-  · obtain ⟨t, hrun, ht⟩ := to_large w h hk (decide_eq_false hn)
+  · obtain ⟨t, hrun, ht⟩ := to_large w h hk (decide_eq_false hn) rfl
     exact ⟨_, n, k, _, t, ha, hinit, hrun, fun hs => absurd hs hn, fun _ => ht⟩
 
 /-- An input of `n` zero bytes and seed zero. -/
@@ -539,11 +586,12 @@ def zeros (n : Nat) : Query :=
   ⟨[.slicePtr (pointer (some 1) 0) (UInt64.ofNat n), word 0],
     ⟨[⟨1, 0, .shared, List.replicate n (.init 0 none), true⟩]⟩⟩
 
-/-- The two theorems below are not vacuous. -/
+/-- The theorems below are not vacuous. -/
 theorem zeros_valid (w : Width) :
     ValidEntryArgsV2 (body w) (zeros 240) ∧
-      ValidEntryArgsV2 (body w) (zeros 241) := by
-  cases w <;> constructor <;>
+      ValidEntryArgsV2 (body w) (zeros 241) ∧
+      ValidEntryArgsV2 (body w) (zeros 385) := by
+  cases w <;> refine ⟨?_, ?_, ?_⟩ <;>
     exact ⟨by decide +kernel, by decide +kernel, by decide +kernel,
       by decide +kernel, by change ownedTreeOkV2 _ _ _ = true; decide +kernel⟩
 
@@ -562,8 +610,20 @@ theorem at_240 (w : Width) (q : Query) (hq : ValidEntryArgsV2 (body w) q)
 theorem at_241 (w : Width) (q : Query) (hq : ValidEntryArgsV2 (body w) q)
     {p : PtrVal} {k : BitVec 128} (ha : q.args = [.slicePtr p 241, word k]) :
     ∃ s t, initStateV2 (program w) q = .ok s ∧ RunsToV2 (program w) s t ∧
-      Entered w (w.large Captured.program.targetFeature)
+      Entered w (w.large Captured.program.targetFeature true)
         [.slicePtr p 241, word k]
+        q.callerMem (entryMemoryWithCaller q.callerMem) t := by
+  obtain ⟨_, _, _, s, t, h, hs, hr, _, he⟩ := dispatch w q hq
+  cases ha.symm.trans h
+  exact ⟨s, t, hs, hr, he (by decide)⟩
+
+/-- The shortest input that the 128-bit hash of the avx512f build passes to its
+function for blocks. -/
+theorem at_385 (w : Width) (q : Query) (hq : ValidEntryArgsV2 (body w) q)
+    {p : PtrVal} {k : BitVec 128} (ha : q.args = [.slicePtr p 385, word k]) :
+    ∃ s t, initStateV2 (program w) q = .ok s ∧ RunsToV2 (program w) s t ∧
+      Entered w (w.large Captured.program.targetFeature false)
+        [.slicePtr p 385, word k]
         q.callerMem (entryMemoryWithCaller q.callerMem) t := by
   obtain ⟨_, _, _, s, t, h, hs, hr, _, he⟩ := dispatch w q hq
   cases ha.symm.trans h
@@ -604,6 +664,10 @@ theorem at_241 (w : Width) (q : Query) (hq : ValidEntryArgsV2 (body w) q)
 /-- info: 'Dispatch.at_241' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms at_241
+
+/-- info: 'Dispatch.at_385' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms at_385
 
 end
 end Dispatch

@@ -24,7 +24,7 @@ borrow, the three cursors move to stack allocation 4. The second and final
 polls reuse that allocation. The array bytes vary independently of these
 offsets and lengths.
 -/
-abbrev p := prog 27
+abbrev p := prog 29
 abbrev d := LocalSlot.dead
 abbrev u := LocalSlot.immediate none
 abbrev unit := reg .unit
@@ -32,7 +32,7 @@ abbrev base := [unit, reg (arg 1), reg (arg 2), reg (arg 3)]
 abbrev tail := [unit, d, d, d, d, u, u] ++ List.replicate 28 d
 abbrev initial := base ++ List.replicate 20 d ++ tail
 abbrev st (cm : CallerMemory) (m : MemoryState) (b i : Nat) (l : List LocalSlot) :=
-  stateV2 (frameV2 27 b i l) cm m
+  stateV2 (frameV2 29 b i l) cm m
 abbrev start (a x k : Stripe) := entryMemoryWithCaller (mem a x k)
 
 abbrev view := Scramble.view
@@ -63,7 +63,7 @@ abbrev nextSlots (v : Val) :=
 abbrev enter := slices ++ List.replicate 8 d ++ tail
 
 theorem init_eq :
-    initLocalsLoop Captured.body_27 [arg 1, arg 2, arg 3] 0 Captured.body_27.locals =
+    initLocalsLoop Captured.body_29 [arg 1, arg 2, arg 3] 0 Captured.body_29.locals =
       initial := rfl
 
 macro "borrow_array " h:term:max : tactic => `(tactic| (
@@ -87,12 +87,12 @@ theorem ValidSlices.refs {m : MemoryState} {off n : UInt64} (h : ValidSlices m o
       (bool_and_iff _ _).mpr ⟨refsValidInMem_of_refValid h.2.2, rfl⟩⟩⟩
 
 macro "retag_valid " h:term:max : tactic => `(tactic| (
-  refine RunsToV2.step (evalStepV2_assign_local (body := Captured.body_27)
+  refine RunsToV2.step (evalStepV2_assign_local (body := Captured.body_29)
     rfl rfl rfl rfl (Scramble.retag $h rfl) rfl) ?_ ))
 
 macro "make_chunks " h:term:max hs:term:max : tactic => `(tactic| (
   borrow_array $h
-  refine RunsToV2.step (evalStepV2_assign_local (body := Captured.body_27)
+  refine RunsToV2.step (evalStepV2_assign_local (body := Captured.body_29)
     rfl rfl rfl rfl (unsize rfl $h rfl rfl) rfl) ?_
   iterate 5 refine RunsToV2.step rfl ?_
   retag_valid (refsValidInMem_of_refValid $hs) ))
@@ -137,7 +137,7 @@ private theorem intoIter {m : MemoryState} (h : ValidSlices m 0 2) :
   rfl
 
 macro "iterator_op " h:term:max : tactic => `(tactic| (
-  refine RunsToV2.step (evalStepV2_coreCall_ok (body := Captured.body_27)
+  refine RunsToV2.step (evalStepV2_coreCall_ok (body := Captured.body_29)
     rfl rfl rfl rfl rfl rfl rfl rfl $h rfl) ?_ ))
 
 theorem prepare (v w : Bool) (cm : CallerMemory) (a x k : Stripe) :
@@ -192,7 +192,7 @@ theorem promote (v w : Bool) (cm : CallerMemory) (a x k : Stripe) :
       (st cm (active a x k 0 2) 8 6 poll) := by
   have h := (ready0 a x k).valid
   iterate 4 refine .step rfl ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_27) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_29) rfl rfl rfl rfl
     (Scramble.borrow 4 h) rfl) ?_
   borrow_array h
   exact .refl _
@@ -202,7 +202,7 @@ theorem reborrow (v w : Bool) (cm : CallerMemory) (a x k : Stripe) (off n : UInt
     RunsToV2 (p v w) (st cm (active a x k off n) 8 0 header)
       (st cm (active a x k off n) 8 6 poll) := by
   iterate 4 refine .step rfl ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_27) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_29) rfl rfl rfl rfl
     (Scramble.borrow 4 h.valid) rfl) ?_
   borrow_array h.valid
   exact .refl _

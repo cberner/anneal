@@ -1,0 +1,95 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Result.NoStd
+import Entry.Unseeded
+import Hash.Unseeded64
+import Hash.Unseeded128
+import Avx2.Unseeded64
+import Avx2.Unseeded128
+import Avx512.Unseeded64
+import Avx512.Unseeded128
+import Avx512.Unseeded128Blocks
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The builds without the standard library return the reference hash for a seed
+of 0 from their functions without a seed. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+attribute [mir_spec] baseline64 baseline128 onlyAvx2_64 onlyAvx2_128 onlyAvx512f_64
+  onlyAvx512f_128
+
+theorem baseline_unseeded64 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
+    Rtn (P baseline) (fn% hash64) [slc p off n] m
+        (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D (0 : BitVec 64).toNat))) := by
+  mir_unseeded_public long64
+
+theorem baseline_unseeded128 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
+    Rtn (P baseline) (fn% hash128) [slc p off n] m
+        (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D (0 : BitVec 64).toNat))) := by
+  mir_unseeded_public long128
+
+theorem onlyAvx2_unseeded64 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
+    Rtn (P onlyAvx2) (fn% hash64) [slc p off n] m
+        (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D (0 : BitVec 64).toNat))) := by
+  mir_unseeded_public long64
+
+theorem onlyAvx2_unseeded128 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
+    Rtn (P onlyAvx2) (fn% hash128) [slc p off n] m
+        (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D (0 : BitVec 64).toNat))) := by
+  mir_unseeded_public long128
+
+theorem onlyAvx512f_unseeded64 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
+    Rtn (P onlyAvx512f) (fn% hash64) [slc p off n] m
+        (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D (0 : BitVec 64).toNat))) := by
+  mir_unseeded_public long64
+
+theorem onlyAvx512f_unseeded128 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
+    Rtn (P onlyAvx512f) (fn% hash128) [slc p off n] m
+        (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D (0 : BitVec 64).toNat))) := by
+  mir_unseeded_public long128
+
+theorem no_std_baseline_unseeded : UnseededHashes NoStdBaseline.program
+    (body%[NoStdBaseline] hash64) (body%[NoStdBaseline] hash128) :=
+  have w : SelectsUnseeded baseline :=
+    ⟨by constructor <;> rfl, by constructor <;> rfl, id, id, rfl, rfl⟩
+  ⟨fun _ hq => unseeded_query64 w hq (baseline_unseeded64 (entry_fresh hq.1)),
+    fun _ hq => unseeded_query128 w hq (baseline_unseeded128 (entry_fresh hq.1))⟩
+
+theorem no_std_avx2_unseeded : UnseededHashes NoStdAvx2.program
+    (body%[NoStdAvx2] hash64) (body%[NoStdAvx2] hash128) :=
+  have w : SelectsUnseeded onlyAvx2 :=
+    ⟨by constructor <;> rfl, by constructor <;> rfl, id, id, rfl, rfl⟩
+  ⟨fun _ hq => unseeded_query64 w hq (onlyAvx2_unseeded64 (entry_fresh hq.1)),
+    fun _ hq => unseeded_query128 w hq (onlyAvx2_unseeded128 (entry_fresh hq.1))⟩
+
+theorem no_std_avx512f_unseeded : UnseededHashes NoStdAvx512f.program
+    (body%[NoStdAvx512f] hash64) (body%[NoStdAvx512f] hash128) :=
+  have w : SelectsUnseeded onlyAvx512f :=
+    ⟨by constructor <;> rfl, by constructor <;> rfl, id, id, rfl, rfl⟩
+  ⟨fun _ hq => unseeded_query64 w hq (onlyAvx512f_unseeded64 (entry_fresh hq.1)),
+    fun _ hq => unseeded_query128 w hq (onlyAvx512f_unseeded128 (entry_fresh hq.1))⟩
+
+/-- info: 'Xxh.no_std_baseline_unseeded' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms no_std_baseline_unseeded
+
+/-- info: 'Xxh.no_std_avx2_unseeded' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms no_std_avx2_unseeded
+
+/-- info: 'Xxh.no_std_avx512f_unseeded' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms no_std_avx512f_unseeded
+
+end Xxh

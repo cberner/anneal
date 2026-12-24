@@ -53,7 +53,7 @@ theorem args_pair {ty ty' : MirTy} {v v' : Val}
   rfl
 
 abbrev callee (id : DefId) : Body :=
-  (Captured.program.bodies[id]?).getD Captured.body_8
+  (Captured.program.bodies[id]?).getD Captured.body_10
 
 theorem read_call {p : Program} {cm : CallerMemory} {m : MemoryState}
     {id : DefId} {dst : Place} {t : BasicBlockId} {cs : List FrameState}

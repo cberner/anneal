@@ -15,6 +15,7 @@ import Avx2.Long64
 import Avx2.Long128
 import Avx512.Long64
 import Avx512.Long128
+import Avx512.Long128Blocks
 import Spec.UpTo240
 import Spec.Long
 import NoStdBaseline
@@ -26,9 +27,9 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
 Such a build cannot ask the processor. It selects the implementation from the
 target feature that it is compiled with, so each has its own capture. The
-captures differ from the one with the standard library only in the two selecting
-functions and in the recorded feature. The contracts of all other functions
-therefore apply to them. -/
+captures differ from the one with the standard library only in the four
+selecting functions and in the recorded feature. The contracts of all other
+functions therefore apply to them. -/
 
 namespace Xxh
 set_option maxRecDepth 100000
@@ -37,15 +38,21 @@ set_option maxHeartbeats 8000000
 noncomputable abbrev baseline : Build where
   hash64 := body%[NoStdBaseline] hash64_with_seed
   hash128 := body%[NoStdBaseline] hash128_with_seed
+  unseeded64 := body%[NoStdBaseline] hash64
+  unseeded128 := body%[NoStdBaseline] hash128
 
 noncomputable abbrev onlyAvx2 : Build where
   hash64 := body%[NoStdAvx2] hash64_with_seed
   hash128 := body%[NoStdAvx2] hash128_with_seed
+  unseeded64 := body%[NoStdAvx2] hash64
+  unseeded128 := body%[NoStdAvx2] hash128
   feature := .avx2
 
 noncomputable abbrev onlyAvx512f : Build where
   hash64 := body%[NoStdAvx512f] hash64_with_seed
   hash128 := body%[NoStdAvx512f] hash128_with_seed
+  unseeded64 := body%[NoStdAvx512f] hash64
+  unseeded128 := body%[NoStdAvx512f] hash128
   feature := .avx512f
 
 theorem P_baseline : P baseline = NoStdBaseline.program := by rfl

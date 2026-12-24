@@ -6,8 +6,8 @@
 -- This file may not be copied, modified, or distributed except according to
 -- those terms.
 
-import Hash.BlockScript
-import Simd.Block
+import Hash.LongScript
+import Simd.TwoVectors
 import Simd.Secret
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
@@ -16,26 +16,31 @@ namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 8000000
 
-theorem hash64_large_avx2_one (w : Build) {m p off n D dD} (s) (hf : Fresh m)
-    (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 ≤ n)
-    (hb : (n - 1) / 1024 = 0) :
-    Rtn (P w) (fn% hash64_large_avx2) [slc (some p) off n, u64 s] m
-        (u64 (hl D n (sec dD s))) := by
-  mir_blocks_one
+theorem hash64_large_avx2_stripe (w : Build) {m p off D dD} (s) (hf : Fresh m)
+    (h : Buf m p off 64 D) (hD : Dflt dD) :
+    Rtn (P w) (fn% hash64_large_avx2) [slc (some p) off 64, u64 s] m
+        (u64 (hl D 64 (sec dD s))) := by
+  mir_long_stripe
 
-theorem hash64_large_avx2_many (w : Build) {m p off n D dD} (s) (hf : Fresh m)
-    (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 ≤ n)
+theorem hash64_large_avx2_one (w : Build) {m p off n D dD} (s) (hf : Fresh m) (h : Buf m p off n D)
+    (hD : Dflt dD) (h1 : 64 < n)
+    (hb : (n - 1) / 1024 = 0) :
+    Rtn (P w) (fn% hash64_large_avx2) [slc (some p) off n, u64 s] m (u64 (hl D n (sec dD s))) := by
+  mir_long_one
+
+theorem hash64_large_avx2_many (w : Build) {m p off n D dD} (s) (hf : Fresh m) (h : Buf m p off n D)
+    (hD : Dflt dD) (h1 : 64 < n)
     (hb : ¬(n - 1) / 1024 = 0) :
-    Rtn (P w) (fn% hash64_large_avx2) [slc (some p) off n, u64 s] m
-        (u64 (hl D n (sec dD s))) := by
-  mir_blocks_many
+    Rtn (P w) (fn% hash64_large_avx2) [slc (some p) off n, u64 s] m (u64 (hl D n (sec dD s))) := by
+  mir_long_many
 
 @[mir_spec] theorem hash64_large_avx2 (w : Build) {m p off n D dD} (s) (hf : Fresh m)
     (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 ≤ n) :
-    Rtn (P w) (fn% hash64_large_avx2) [slc (some p) off n, u64 s] m
-        (u64 (hl D n (sec dD s))) := by
+    Rtn (P w) (fn% hash64_large_avx2) [slc (some p) off n, u64 s] m (u64 (hl D n (sec dD s))) := by
+  by_cases h0 : n = 64
+  · subst h0; exact hash64_large_avx2_stripe w s hf h hD
   by_cases hb : (n - 1) / 1024 = 0
-  · exact hash64_large_avx2_one w s hf h hD h1 hb
-  · exact hash64_large_avx2_many w s hf h hD h1 hb
+  · exact hash64_large_avx2_one w s hf h hD (by omega) hb
+  · exact hash64_large_avx2_many w s hf h hD (by omega) hb
 
 end Xxh

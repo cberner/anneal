@@ -10,8 +10,8 @@ import Public.Any64
 import Public.Any128
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
-/-! The public functions return the reference hash, whichever vector
-instructions the processor has. -/
+/-! The public functions that take a seed return the reference hash, whichever
+vector instructions the processor has. -/
 namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000

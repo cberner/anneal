@@ -1,0 +1,98 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Public
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! From contracts of the public functions that take no seed to statements about
+every valid query. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+/-- The bytes that the only argument of a query refers to. -/
+theorem bytes_arg {q : Query} (h1 : validCallerMemory q.callerMem = true)
+    (h2 : checkArgsMatchV2 q.args [bytesTy] = true)
+    (h3 : refsValidInMemList (entryMemoryWithCaller q.callerMem) [bytesTy] q.args = true) :
+    ∃ p off, q.args = [slc p off (inputOf q).length] ∧
+      In (entryMemoryWithCaller q.callerMem) p off (inputOf q).length
+          (Anneal.XXH3.littleEndian (inputOf q)) := by
+  obtain ⟨args, cm⟩ := q
+  match args, h2, h3 with
+  | [], h2, _ => cases h2
+  | _ :: _ :: _, h2, _ => unfold checkArgsMatchV2 at h2; rw [Bool.and_eq_true] at h2; cases h2.2
+  | [v], h2, h3 =>
+    unfold checkArgsMatchV2 at h2; rw [Bool.and_eq_true] at h2
+    have hr : refValidInMem (entryMemoryWithCaller cm) .shared (.slice B8) v = .ok () := by
+      unfold refsValidInMemList at h3; rw [Bool.and_eq_true] at h3
+      have h4 := h3.1
+      unfold refsValidInMem at h4
+      dsimp only at h4
+      split at h4
+      · rename_i e; exact e
+      · cases h4
+    obtain ⟨p, off, e, hi⟩ := slice_in h1 h2.1 hr
+    exact ⟨p, off, congrArg (fun a => [a]) e, hi⟩
+
+/-- What the functions without a seed return: the reference value for the bytes
+of the query and a seed of 0. -/
+noncomputable def unseeded64Of (q : Query) : Val :=
+    u64 (Anneal.XXH3.XXH3_64bits_withSeed (inputOf q) 0)
+
+noncomputable def unseeded128Of (q : Query) : Val :=
+    u128 (Anneal.XXH3.XXH3_128bits_withSeed (inputOf q) 0)
+
+/-- The selecting functions without a seed of a build have the entry and the
+signature of the captured ones. -/
+structure SelectsUnseeded (w : Build) : Prop where
+  enter64 : Enters (prog w (fn% hash64)) (bodyOf w (fn% hash64))
+  enter128 : Enters (prog w (fn% hash128)) (bodyOf w (fn% hash128))
+  valid64 : ∀ {q}, ValidEntryArgsV2 (body% hash64) q →
+      ValidEntryArgsV2 (bodyOf w (fn% hash64)) q
+  valid128 : ∀ {q}, ValidEntryArgsV2 (body% hash128) q →
+      ValidEntryArgsV2 (bodyOf w (fn% hash128)) q
+  returns64 : Trusted.MirSemantics.getElem? (bodyOf w (fn% hash64)).locals 0 = some U64'
+  returns128 : Trusted.MirSemantics.getElem? (bodyOf w (fn% hash128)).locals 0 = some
+      (.int .i128 false)
+
+/-- The value and the memory that a contract promises for the argument of q. -/
+theorem unseeded_query64 {w : Build} (hw : SelectsUnseeded w) {q : Query}
+    (hq : ValidEntryArgsV2 (body% hash64) q)
+    (h : ∀ {p off}, In (entryMemoryWithCaller q.callerMem) p off (inputOf q).length
+        (Anneal.XXH3.littleEndian (inputOf q)) →
+      Rtn (P w) (fn% hash64) [slc p off (inputOf q).length]
+          (entryMemoryWithCaller q.callerMem) (unseeded64Of q)) :
+    ReturnsExactlyV2 (prog w (fn% hash64)) q ⟨unseeded64Of q, q.callerMem⟩ := by
+  obtain ⟨p, off, e, hi⟩ := bytes_arg hq.1 hq.2.1 hq.2.2.1
+  have h := h hi
+  rw [← e] at h
+  exact h.exact rfl hw.enter64 (hw.valid64 hq) hw.returns64 (plain_u64 _)
+
+theorem unseeded_query128 {w : Build} (hw : SelectsUnseeded w) {q : Query}
+    (hq : ValidEntryArgsV2 (body% hash128) q)
+    (h : ∀ {p off}, In (entryMemoryWithCaller q.callerMem) p off (inputOf q).length
+        (Anneal.XXH3.littleEndian (inputOf q)) →
+      Rtn (P w) (fn% hash128) [slc p off (inputOf q).length]
+          (entryMemoryWithCaller q.callerMem) (unseeded128Of q)) :
+    ReturnsExactlyV2 (prog w (fn% hash128)) q ⟨unseeded128Of q, q.callerMem⟩ := by
+  obtain ⟨p, off, e, hi⟩ := bytes_arg hq.1 hq.2.1 hq.2.2.1
+  have h := h hi
+  rw [← e] at h
+  exact h.exact rfl hw.enter128 (hw.valid128 hq) hw.returns128 (plain_u128 _)
+
+/-- Both public functions without a seed return the reference hash of the bytes
+for a seed of 0, for every valid query. The input is every byte slice that
+`ValidEntryArgsV2` admits, as for `ReferenceHashes`. The memory of the caller
+stays as it was. -/
+def UnseededHashes (p : Program) (hash64 hash128 : Body) : Prop :=
+  (∀ q, ValidEntryArgsV2 hash64 q → ReturnsExactlyV2 (entryProgForBody p (fn% hash64)) q
+    ⟨u64 (Anneal.XXH3.XXH3_64bits_withSeed (inputOf q) 0), q.callerMem⟩) ∧
+  (∀ q, ValidEntryArgsV2 hash128 q → ReturnsExactlyV2 (entryProgForBody p (fn% hash128)) q
+    ⟨u128 (Anneal.XXH3.XXH3_128bits_withSeed (inputOf q) 0), q.callerMem⟩)
+
+end Xxh

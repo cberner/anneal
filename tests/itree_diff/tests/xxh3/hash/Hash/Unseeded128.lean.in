@@ -1,0 +1,50 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.LongScript
+import Hash.Accumulate
+import Entry.Constant
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The hash of 64 bytes or more with the constant secret, which is the one for
+a seed of 0. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+theorem hash128_large_generic_unseeded_stripe (w : Build) {m p off D E} (hf : Fresh m)
+    (h : Buf m p off 64 D) (hD : Dflt E) :
+    Rtn (P w) (fn% hash128_large_generic_unseeded) [slc (some p) off 64] m
+        (u128 (join128 (pl D 64 E))) := by
+  mir_long_stripe unseeded
+
+theorem hash128_large_generic_unseeded_one (w : Build) {m p off n D E} (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 < n)
+    (hb : (n - 1) / 1024 = 0) :
+    Rtn (P w) (fn% hash128_large_generic_unseeded) [slc (some p) off n] m
+        (u128 (join128 (pl D n E))) := by
+  mir_long_one unseeded
+
+theorem hash128_large_generic_unseeded_many (w : Build) {m p off n D E} (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 < n)
+    (hb : ¬(n - 1) / 1024 = 0) :
+    Rtn (P w) (fn% hash128_large_generic_unseeded) [slc (some p) off n] m
+        (u128 (join128 (pl D n E))) := by
+  mir_long_many unseeded
+
+@[mir_spec] theorem hash128_large_generic_unseeded (w : Build) {m p off n D E} (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n) :
+    Rtn (P w) (fn% hash128_large_generic_unseeded) [slc (some p) off n] m
+        (u128 (join128 (pl D n E))) := by
+  by_cases h0 : n = 64
+  · subst h0; exact hash128_large_generic_unseeded_stripe w hf h hD
+  by_cases hb : (n - 1) / 1024 = 0
+  · exact hash128_large_generic_unseeded_one w hf h hD (by omega) hb
+  · exact hash128_large_generic_unseeded_many w hf h hD (by omega) hb
+
+end Xxh

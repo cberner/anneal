@@ -9,7 +9,7 @@
 //! Replay proofs about captures of XXH3.
 //!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
-//! 673e605d8104278e44117598d8754113f8156aa4. From the Anneal root, run
+//! 9b7ff0845277e26f357b7f040a1b61ae5695fbc3. From the Anneal root, run
 //! `cargo run --locked -p anneal-itree-diff --example xxh3 -- /path/to/xxh3`
 //! with the pinned Rust and Lean toolchains on x86_64 Linux. This replays x86
 //! array loads, array stores and stripes on the whole crate. After the
@@ -22,8 +22,9 @@
 //!   `NEON_PROOFS` list the ones that state results for each target. For
 //!   x86_64 it also captures the three builds of `--no-std` and proves their
 //!   results.
-//! - `--scalar` selects the 32 functions that use no vector registers and
-//!   checks the modules of `SCALAR_PROOFS`, from the same directory.
+//! - `--scalar` selects the 32 functions of `SCALAR`, which use no vector
+//!   registers, and checks the modules of `SCALAR_PROOFS`, from the same
+//!   directory.
 //! - `--no-std` and one of `baseline`, `avx2` and `avx512f` captures the crate
 //!   without the std feature, built with that x86 target feature. There the
 //!   choice of the backend is made at compile time. The proof runs the two
@@ -37,10 +38,10 @@
 //! replay the same proofs. So do those of `--scalar`. The whole crate selects
 //! its NEON functions instead of the x86 ones.
 //!
-//! The proofs of `--hash` and `--scalar` take about half an hour of
-//! processor time, on up to three cores, and up to 4 GB of memory for one
-//! module. The limits of these modes are therefore higher than those of the
-//! others.
+//! The proofs of `--hash` for x86_64 take about an hour of processor time.
+//! Those of `--scalar` and of `--hash` for aarch64 take about half an hour.
+//! They run on up to three cores and need up to 4 GB of memory for one module.
+//! The limits of these modes are therefore higher than those of the others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
 //! `--no-std` lack the std feature. Every capture has one module so body
@@ -72,8 +73,9 @@ use sha2::{Digest, Sha256};
 const X86_64: &str = "x86_64-unknown-linux-gnu";
 const AARCH64: &str = "aarch64-unknown-linux-gnu";
 
-/// The scalar hash paths and the helpers they call, in source order. None of
-/// them detects a CPU feature or uses a vector intrinsic.
+/// The scalar hash paths that take a seed, and the helpers they call, in
+/// source order. None of them detects a CPU feature or uses a vector
+/// intrinsic.
 const SCALAR: [&str; 32] = [
     "secret_window",
     "get_u32",
@@ -120,11 +122,18 @@ const HASH_PROOFS: &[&str] = &[
     "Result.NoStd",
     "Result.Public",
     "Result.Dispatch",
+    "Result.Unseeded",
+    "Result.NoStdUnseeded",
 ];
 
 /// Those for aarch64.
-const NEON_PROOFS: &[&str] =
-    &["Result.NeonWindows", "Result.Neon", "Result.NeonPublic", "Result.NeonDispatch"];
+const NEON_PROOFS: &[&str] = &[
+    "Result.NeonWindows",
+    "Result.Neon",
+    "Result.NeonPublic",
+    "Result.NeonDispatch",
+    "Result.NeonUnseeded",
+];
 
 /// Those that need only the functions in `SCALAR`, for either target.
 const SCALAR_PROOFS: &[&str] = &["Result.ScalarSelection"];
@@ -179,25 +188,25 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "cd8f924f2d059a0bf0e4271829037add58bb3cacf04f4f397be7cd23392cc982"
         }
         (Mode::Scalar, _, X86_64) => {
-            "890e65f83111969082490910e0b9defb96e1663527ffb2e455826f2257c1bab7"
+            "31c4c663b664836ea24519dd31271ac567aee989abc47013c27ecfa12292c02a"
         }
         (Mode::Scalar, _, AARCH64) => {
-            "6b6a6b3828415248bce1a68e2d41016bc8752783a717ba3098a52336e11b08a5"
+            "43c612f112082f1ce3c10aa0e54f716ead43ffa478785bc0c4942d8f0b3b5c2f"
         }
         (_, Build::Std, X86_64) => {
-            "cc23850a83816a17907b1da12ef80dd877643363caa822758ad7880bfaf382f9"
+            "569a0f59b38e786d99a95dec91697d62e2e194339e1e2434e8e1b09aa26beeef"
         }
         (_, Build::Baseline, X86_64) => {
-            "dd6f0bab4052c08aa923b2b20a98613622d5c567f50bdb2fbdd40bd7d15f0ed8"
+            "5d266d4b591ae481f96e7412dd7e3cdb0ea662a3ab94162bc2904f4e6917f8ef"
         }
         (_, Build::Avx2, X86_64) => {
-            "135464c005b86b5e8b16e726a74778ba59ab4683cbba1a16b22fd18e78e5cb71"
+            "ae323b3a132b98dcf966ed2aa2aad876adc555a5fc23e31e7f6e311873062058"
         }
         (_, Build::Avx512f, X86_64) => {
-            "e49517f40afc8622e3b5dd62f152d4c576e8b95ec2b2bbe811b8bf32d2471556"
+            "99c0f31760f775426b2f7f3541f8ca9e97591e768bd8657f154b39b1cf752073"
         }
         (Mode::Hash, Build::Std, AARCH64) => {
-            "c7ae609d1455f9d8c80f286f1cf1528f157baadf5910ebc238a6193631f1665d"
+            "497435d3a018504e2e9f608c3980b72cb1bb5393264a01c6ad6f1bd6a5454ba8"
         }
         _ => panic!("{target} needs --word, --scalar or --hash"),
     }
@@ -282,7 +291,7 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
     if selected.is_empty() {
         inv = inv.arg("--scope").arg("crate");
     }
-    run(&inv.arg("--shard-min-bodies").arg("54"), dir);
+    run(&inv.arg("--shard-min-bodies").arg("70"), dir);
 
     let record = fs::read(out.join("capture.json")).unwrap();
     let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
@@ -432,8 +441,8 @@ fn main() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     for (name, expected) in [
-        ("lib.rs", "097f81b368a72f5d4f4b30692daa3a3ac7c999b33122f72a8fe9344561735607"),
-        ("xxh3.rs", "ce766f2ab57e3dd50b830a7da2863fa20140d3ee1dd230eca5868c43537af55b"),
+        ("lib.rs", "cc0f918b26e9a2470edad53c5aa1f033631a54114e2ed6293c9760b4f5d5d461"),
+        ("xxh3.rs", "7e88343a2bc7ce0c9a5e82f7c6bedede9b9e42541c1e37edf35dc08294a4a851"),
     ] {
         fs::write(dir.join(name), pinned(&checkout.join("src").join(name), expected)).unwrap();
     }

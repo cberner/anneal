@@ -224,6 +224,16 @@ structure Step (T : List Nat) (m m' : MemoryState) : Prop where
 
 theorem Step.fresh {T m m'} (h : Step T m m') : Fresh m' := h.frame.below
 
+/-- Memory M is m with read-only data added. A function that adds data when it
+starts is run from M, so that its loops keep what is known about the data. The
+run ends with a step from M, which this fact turns into a step from m. -/
+def Added (m M : MemoryState) : Prop := Step [] m M
+
+theorem Added.fresh {m M} (h : Added m M) : Fresh M := Step.fresh h
+
+theorem Step.after {T m M m'} (h : Added m M) (h' : Step T M m') : Step T m m' :=
+  ⟨Frame.trans (T := []) (Step.frame h) h'.frame, h'.exposed.trans (Step.exposed h)⟩
+
 theorem check_move {m m' p o n a} (e : findAllocation p m.allocations = some a)
     (e' : findAllocation p m'.allocations = some a) (b : Bool) :
     sliceFromRawPartsCheck m' b 1 0 (ptr (some p) o) n = sliceFromRawPartsCheck m b 1 0

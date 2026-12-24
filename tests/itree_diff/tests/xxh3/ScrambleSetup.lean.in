@@ -35,9 +35,9 @@ theorem init (v w : Bool) (a k : Stripe) :
     initStateV2 (p v w) (scrambleQuery a k) =
       .ok (st (twin a k) (start a k) 0 0 initSlots) := by
   obtain ⟨hcm, hargs, hval, hdisj, _⟩ :=
-    valid_scramble (body := Captured.body_16) a k rfl
+    valid_scramble (body := Captured.body_18) a k rfl
   rw [← initial, ← initLocals]
-  exact initStateV2_ok_of (q := scrambleQuery a k) (body := Captured.body_16)
+  exact initStateV2_ok_of (q := scrambleQuery a k) (body := Captured.body_18)
     rfl rfl hcm rfl rfl rfl rfl rfl rfl rfl rfl hargs hval hdisj
 
 abbrev beforeIter :=
@@ -54,20 +54,20 @@ theorem setupSlices (v w : Bool) (cm : CallerMemory) (a k : Stripe) :
     array_span (n := 8) (a := 6) rfl rfl rfl ha
   obtain ⟨_, _, _, _, _, _, _, _, hk'⟩ :=
     array_span (n := 8) (a := 6) rfl rfl rfl hk
-  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
     (evalRvalueV2_ref_deref_ok rfl rfl rfl ha) rfl) ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
     (unsize rfl ha ha' rfl) rfl) ?_
   iterate 5 refine .step rfl ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
     (retag (refsValidInMem_of_refValid hc.1) rfl) rfl) ?_
   iterate 4 refine .step rfl ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
     (evalRvalueV2_ref_deref_ok rfl rfl rfl hk) rfl) ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
     (unsize rfl hk hk' rfl) rfl) ?_
   iterate 5 refine .step rfl ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
     (retag (refsValidInMem_of_refValid hc.2) rfl) rfl) ?_
   iterate 5 refine .step rfl ?_
   exact .refl _

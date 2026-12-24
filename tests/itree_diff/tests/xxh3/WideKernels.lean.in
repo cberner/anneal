@@ -63,9 +63,9 @@ private theorem accRun (b c : Bool) (a x k res : Stripe)
     (hr : X86.accumulate true (lanes a) (lanes x) (lanes k) = .ok (lanes res)) :
     let cm := mem a x k
     let m := entryMemoryWithCaller cm
-    RunsToV2 (prog 28 b c)
-      (stateV2 (frameV2 28 0 0 accLocals) cm m)
-      (stateV2 (frameV2 28 10 13 accLocals) cm (entryMemoryWithCaller (mem res x k))) := by
+    RunsToV2 (prog 30 b c)
+      (stateV2 (frameV2 30 0 0 accLocals) cm m)
+      (stateV2 (frameV2 30 10 13 accLocals) cm (entryMemoryWithCaller (mem res x k))) := by
   intro cm m
   obtain ⟨z, lo, product, shuffled, sum, hz, hl, hp, hs, hu, ez, el, ep, es, eu, eout⟩ :=
     accumulate_ops (vec a) (vec x) (vec k) hr
@@ -127,25 +127,25 @@ private theorem accRun (b c : Bool) (a x k res : Stripe)
   exact .refl _
 
 private theorem accumulateInit (avx2 avx512f : Bool) (a x k : Stripe) :
-    initStateV2 (prog 28 avx2 avx512f) (query a x k) =
-      .ok (stateV2 (frameV2 28 0 0 accLocals) (mem a x k)
+    initStateV2 (prog 30 avx2 avx512f) (query a x k) =
+      .ok (stateV2 (frameV2 30 0 0 accLocals) (mem a x k)
         (entryMemoryWithCaller (mem a x k))) := by
   obtain ⟨hcm, hargs, hval, hdisj, _⟩ :=
-    valid_query (body := Captured.body_28) a x k rfl
-  exact initStateV2_ok_of (p := prog 28 avx2 avx512f)
-    (q := query a x k) (body := Captured.body_28)
+    valid_query (body := Captured.body_30) a x k rfl
+  exact initStateV2_ok_of (p := prog 30 avx2 avx512f)
+    (q := query a x k) (body := Captured.body_30)
     rfl rfl hcm rfl rfl rfl rfl rfl rfl rfl rfl hargs hval hdisj
 
 private theorem accumulateReturn (avx2 avx512f : Bool) (a x k : Stripe) :
-    evalStepV2 (prog 28 avx2 avx512f)
-      (stateV2 (frameV2 28 10 13 accLocals) (mem a x k)
+    evalStepV2 (prog 30 avx2 avx512f)
+      (stateV2 (frameV2 30 10 13 accLocals) (mem a x k)
         (entryMemoryWithCaller (output a x k).callerMem)) = .done (.returned (output a x k)) :=
   rfl
 
 /-- With one disjoint allocation per input, accumulation returns unit,
 updates the eight accumulator lanes and preserves data and secret. -/
 theorem accumulate (avx2 avx512f : Bool) (a x k : Stripe) :
-    ReturnsExactlyV2 (prog 28 avx2 avx512f) (query a x k) (output a x k) :=
+    ReturnsExactlyV2 (prog 30 avx2 avx512f) (query a x k) (output a x k) :=
   viaRun (accumulateInit avx2 avx512f a x k)
     (accRun avx2 avx512f a x k _ (accReg a x k))
     (accumulateReturn avx2 avx512f a x k)
@@ -168,9 +168,9 @@ private theorem mixRun (b c : Bool) (a k res : Stripe)
     (hr : X86.scramble true (lanes a) (lanes k) = .ok (lanes res)) :
     let cm := twin a k
     let m := entryMemoryWithCaller cm
-    RunsToV2 (prog 17 b c)
-      (stateV2 (frameV2 17 0 0 mixLocals) cm m)
-      (stateV2 (frameV2 17 13 15 mixLocals) cm (entryMemoryWithCaller (twin res k))) := by
+    RunsToV2 (prog 19 b c)
+      (stateV2 (frameV2 19 0 0 mixLocals) cm m)
+      (stateV2 (frameV2 19 13 15 mixLocals) cm (entryMemoryWithCaller (twin res k))) := by
   intro cm m
   obtain ⟨p, shifted, x, y, hi, low, high, top, hp, hs, hx, hy, hi', hl, hh, ht,
     ep, es, ex, ey, ei, el, eh, et, eout⟩ :=
@@ -243,25 +243,25 @@ private theorem mixRun (b c : Bool) (a k res : Stripe)
   exact .refl _
 
 private theorem scrambleInit (avx2 avx512f : Bool) (a k : Stripe) :
-    initStateV2 (prog 17 avx2 avx512f) (scrambleQuery a k) =
-      .ok (stateV2 (frameV2 17 0 0 mixLocals) (twin a k)
+    initStateV2 (prog 19 avx2 avx512f) (scrambleQuery a k) =
+      .ok (stateV2 (frameV2 19 0 0 mixLocals) (twin a k)
         (entryMemoryWithCaller (twin a k))) := by
   obtain ⟨hcm, hargs, hval, hdisj, _⟩ :=
-    valid_scramble (body := Captured.body_17) a k rfl
-  exact initStateV2_ok_of (p := prog 17 avx2 avx512f)
-    (q := scrambleQuery a k) (body := Captured.body_17)
+    valid_scramble (body := Captured.body_19) a k rfl
+  exact initStateV2_ok_of (p := prog 19 avx2 avx512f)
+    (q := scrambleQuery a k) (body := Captured.body_19)
     rfl rfl hcm rfl rfl rfl rfl rfl rfl rfl rfl hargs hval hdisj
 
 private theorem scrambleReturn (avx2 avx512f : Bool) (a k : Stripe) :
-    evalStepV2 (prog 17 avx2 avx512f)
-      (stateV2 (frameV2 17 13 15 mixLocals) (twin a k)
+    evalStepV2 (prog 19 avx2 avx512f)
+      (stateV2 (frameV2 19 13 15 mixLocals) (twin a k)
         (entryMemoryWithCaller (scrambled a k).callerMem)) = .done (.returned (scrambled a k)) :=
   rfl
 
 /-- The captured scramble returns unit, updates the eight accumulator
 lanes and preserves the secret in its separate allocation. -/
 theorem scramble (avx2 avx512f : Bool) (a k : Stripe) :
-    ReturnsExactlyV2 (prog 17 avx2 avx512f) (scrambleQuery a k) (scrambled a k) :=
+    ReturnsExactlyV2 (prog 19 avx2 avx512f) (scrambleQuery a k) (scrambled a k) :=
   viaRun (scrambleInit avx2 avx512f a k)
     (mixRun avx2 avx512f a k _ (mixReg a k))
     (scrambleReturn avx2 avx512f a k)

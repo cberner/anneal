@@ -37,9 +37,9 @@ theorem promote (v w : Bool) (cm : CallerMemory) (a k : Stripe) :
       (st cm (active a k 0 2) 8 6 pollLocals) := by
   have h := (ready0 a k).valid
   iterate 4 refine .step rfl ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
     (borrow 3 h) rfl) ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
     (evalRvalueV2_ref_deref_ok rfl rfl rfl h) rfl) ?_
   exact .refl _
 
@@ -48,9 +48,9 @@ theorem reborrow (v w : Bool) (cm : CallerMemory) (a k : Stripe) (off n : UInt64
     RunsToV2 (p v w) (st cm (active a k off n) 8 0 headLocals)
       (st cm (active a k off n) 8 6 pollLocals) := by
   iterate 4 refine .step rfl ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
     (borrow 3 h.valid) rfl) ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
     (evalRvalueV2_ref_deref_ok rfl rfl rfl h.valid) rfl) ?_
   exact .refl _
 
@@ -65,7 +65,7 @@ private theorem dispatch (v w : Bool) (cm : CallerMemory) (m : MemoryState)
     (item : Option Val) :
     RunsToV2 (p v w) (st cm m 9 0 (nextLocals (reg (.optionVal item))))
       (st cm m (if item.isSome then 11 else 12) 0 (afterBranch item u)) :=
-  branchSome (p := p v w) Captured.body_16 9 26 25 28 12 11 10 item
+  branchSome (p := p v w) Captured.body_18 9 26 25 28 12 11 10 item
     (assigned := nextLocals (reg (.optionVal item)))
     (retired := afterBranch item u)
     (tagged := afterBranch item (reg (tag item)))
@@ -80,7 +80,7 @@ private theorem yielded {a k : Stripe} {off n next count : UInt64}
       (st cm (active a k next count) 11 0 (selected off)) := by
   have store : storeIndirectV2 (active a k off n) z ⟨3, 0⟩ (pair next count) =
       .ok (active a k next count) := rfl
-  refine .step (evalStepV2_coreCall_ok (body := Captured.body_16)
+  refine .step (evalStepV2_coreCall_ok (body := Captured.body_18)
     rfl rfl rfl rfl rfl rfl rfl rfl (h.yielded typed advance store) rfl) ?_
   exact dispatch v w cm (active a k next count) (some (two off))
 
@@ -111,7 +111,7 @@ theorem exit (v w : Bool) (orig a k : Stripe) :
     unfold sliceNextValue
     rw [h.refs, h.apart]
     rfl
-  refine runsV2_step (evalStepV2_coreCall_ok (body := Captured.body_16)
+  refine runsV2_step (evalStepV2_coreCall_ok (body := Captured.body_18)
     rfl rfl rfl rfl rfl rfl rfl rfl (h.stop typed stop) rfl) ?_
   refine runsToV2_runsV2 (dispatch v w (twin orig k) (active a k 64 0) none) ?_
   iterate 9 refine runsV2_step rfl ?_

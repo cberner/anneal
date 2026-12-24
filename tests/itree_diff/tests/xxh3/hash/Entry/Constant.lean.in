@@ -32,6 +32,13 @@ theorem In.old {m p off n D} (E) (hf : Fresh m) (h : In m p off n D) :
     obtain ⟨_, e, hb⟩ := h.buf hn
     cases e; exact ⟨q, rfl, hb.move ha ha'⟩
 
+theorem Buf.old {m p off n D} (E) (hf : Fresh m) (h : Buf m p off n D) :
+    Buf (withSecret m E) p off n D := by
+  obtain ⟨a, ha, _⟩ := h.toSlc.found
+  have hq := h.toSlc.id_lt hf
+  exact h.move ha ((find_ne (show m.nextAllocId ≠ p from
+    fun e => Nat.lt_irrefl _ (e ▸ hq))).trans ha)
+
 theorem secret_buf (m : MemoryState) (E : Nat) : Buf (withSecret m E) m.nextAllocId 0 192 E :=
   byt_buf (by decide) (al := 0) (mu := .shared) (find_eq rfl)
 

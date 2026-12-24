@@ -12,14 +12,14 @@ import Entry.Long
 import Entry.Constant
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
-/-! The public functions call only what the processor supports.
+/-! The public functions that take a seed call only what the processor supports.
 
 For at most 240 bytes, a run calls a function without target features, whatever
 the processor answers. For more, it calls the backend of `backend64` or
-`backend128`, whose target features the answers of the processor cover. By
-`admitted` the public functions pass the static check that every call to a
-function with target features, on any path, is behind the detector of those
-features. -/
+`backend128`, whose target features the answers of the processor cover. With
+AVX-512, the 128-bit backend also depends on the length of the input. By
+`admitted` these functions pass the static check that every call to a function
+with target features, on any path, is behind the detector of those features. -/
 
 namespace Xxh
 set_option maxRecDepth 100000
@@ -34,16 +34,18 @@ def backend64 (avx2 avx512f : Bool) : DefId :=
   if avx512f then fn% hash64_large_avx512
   else if avx2 then fn% hash64_large_avx2 else fn% hash64_large_generic
 
-def backend128 (avx2 avx512f : Bool) : DefId :=
-  if avx512f then fn% hash128_large_avx512
+def backend128 (avx2 avx512f : Bool) (n : Nat) : DefId :=
+  if avx512f then (if n ≤ 384 then fn% hash128_large_avx512 else fn% hash128_large_avx512_blocks)
   else if avx2 then fn% hash128_large_avx2 else fn% hash128_large_generic
 
-theorem supported (a b : Bool) :
+theorem supported (a b : Bool) (n : Nat) :
     coversX86 (reported a b) (bodyAt (P (std a b)) (backend64 a b)).targetFeature = true ∧
-    coversX86 (reported a b) (bodyAt (P (std a b)) (backend128 a b)).targetFeature = true ∧
+    coversX86 (reported a b) (bodyAt (P (std a b)) (backend128 a b n)).targetFeature = true ∧
     (bodyAt (P (std a b)) (fn% hash64_0to240)).targetFeature = .baseline ∧
     (bodyAt (P (std a b)) (fn% hash128_0to240)).targetFeature = .baseline := by
-  cases a <;> cases b <;> exact ⟨rfl, rfl, rfl, rfl⟩
+  unfold backend128
+  by_cases h : n ≤ 384 <;> simp only [h, if_true, if_false] <;> cases a <;> cases b <;>
+    exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-- The static checks of the profile. One of them is `targetCallsAdmittedV2`,
 about the detectors. -/
@@ -100,7 +102,8 @@ theorem long_dispatch (a b : Bool) (q : Query) (hl : Long q) :
     (ValidEntryArgsV2 (body% hash64_with_seed) q →
       Dispatches (entryProgForBody (P (std a b)) (fn% hash64_with_seed)) q (backend64 a b)) ∧
     (ValidEntryArgsV2 (body% hash128_with_seed) q →
-      Dispatches (entryProgForBody (P (std a b)) (fn% hash128_with_seed)) q (backend128 a b)) := by
+      Dispatches (entryProgForBody (P (std a b)) (fn% hash128_with_seed)) q
+          (backend128 a b (inputOf q).length)) := by
   have w := std_selects a b
   constructor <;> intro hq
   · refine dispatches rfl w.enter64 (w.valid64 hq) ?_
@@ -126,7 +129,9 @@ theorem long_dispatch (a b : Bool) (q : Query) (hl : Long q) :
     generalize (inputOf q).length = n at *
     generalize Anneal.XXH3.littleEndian (inputOf q) = D at *
     generalize seedOf q = s at *
-    cases a <;> cases b <;> (mir_enter; mir_run; exact .now rfl)
+    unfold backend128
+    by_cases h2 : n ≤ 384 <;> simp only [h2, if_true, if_false] <;> cases a <;> cases b <;>
+      (mir_enter; mir_run; exact .now rfl)
 
 /-- info: 'Xxh.short_dispatch' depends on axioms: [propext, Classical.choice,
 Quot.sound] -/

@@ -29,7 +29,7 @@ from this buffer sees the original high lanes. -/
 def halfway (a r : Stripe) : Stripe :=
   ⟨r.w0, r.w1, r.w2, r.w3, a.w4, a.w5, a.w6, a.w7⟩
 
-abbrev p := prog 16
+abbrev p := prog 18
 abbrev d := LocalSlot.dead
 abbrev u := LocalSlot.immediate none
 abbrev unit := reg .unit
@@ -43,12 +43,12 @@ abbrev tail :=
   [unit, d, d, d, d, u, u] ++ List.replicate 30 d
 
 abbrev st (cm : CallerMemory) (m : MemoryState) (b i : Nat) (l : List LocalSlot) :=
-  stateV2 (frameV2 16 b i l) cm m
+  stateV2 (frameV2 18 b i l) cm m
 abbrev ready :=
   prologue ++ [d, u, u, u] ++ List.replicate 10 d ++ tail
 
 theorem initLocals :
-    initLocalsLoop Captured.body_16 [arg 1, arg 2] 0 Captured.body_16.locals =
+    initLocalsLoop Captured.body_18 [arg 1, arg 2] 0 Captured.body_18.locals =
       initSlots := rfl
 
 theorem setupPrime (v w : Bool) (cm : CallerMemory) (m : MemoryState) :

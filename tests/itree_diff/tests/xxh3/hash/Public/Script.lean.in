@@ -33,13 +33,17 @@ macro "mir_short " value:ident : tactic => `(tactic| (
 
 set_option hygiene false in
 
-/-- Prove the reference value for more than 240 bytes. -/
+/-- Prove the reference value for more than 240 bytes. On x86 the 128-bit
+function also branches on whether the input is longer than 384 bytes. -/
 macro "mir_long " value:ident : tactic => `(tactic| (
   have hD : Dflt dflt := ⟨rfl⟩
   generalize hd : dflt = dD at hD
   have hs := h.toSlc
   rw [← $value D n s h1 hs.len, ← secret_eq, hd]
-  mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame))
+  first
+  | (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame)
+  | (by_cases h2 : n ≤ 384 <;>
+      (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame))))
 
 set_option hygiene false in
 
@@ -51,5 +55,55 @@ macro "mir_public " short:ident long:ident : tactic => `(tactic| (
   · obtain ⟨_, rfl, h⟩ := h.buf (by omega)
     have h1 : 240 < n := by omega
     mir_long $long))
+
+/-- The first n words of a number, packed again. -/
+theorem pack_words (D : Nat) : ∀ n, pack n (fun i => w64 D (8 * i)) = D % 2 ^ (64 * n)
+  | 0 => by rw [pack_zero, Nat.mul_zero, Nat.pow_zero, Nat.mod_one]
+  | n + 1 => by
+    rw [pack_succ, pack_words D n, show 64 * (n + 1) = 64 * n + 64 by omega, Nat.pow_add,
+      Nat.mod_mul]
+    unfold w64
+    rw [BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow, show 8 * (8 * n) = 64 * n by omega,
+      Nat.mul_comm (2 ^ (64 * n))]
+
+/-- A seed of 0 leaves the secret as it is. -/
+theorem sec_zero : sec dflt 0 = dflt := by
+  unfold sec
+  rw [pack_congr (B := fun i => w64 dflt (8 * i)) fun i _ => by unfold gen; split <;> simp,
+    pack_words]
+  exact Nat.mod_eq_of_lt (by unfold dflt; decide)
+
+set_option hygiene false in
+
+/-- Prove the reference value of a function without a seed for at most 240
+bytes. It calls the function with a seed, whose contract gives the value. -/
+macro "mir_unseeded_short" : tactic => `(tactic| (
+  have hs := h.toSlc
+  cases p <;> (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame)))
+
+set_option hygiene false in
+
+/-- Prove the reference value of a function without a seed for more than 240
+bytes. The functions that it selects from read the constant secret, which is
+the one that the reference derives from a seed of 0. -/
+macro "mir_unseeded_long " value:ident : tactic => `(tactic| (
+  have hD : Dflt dflt := ⟨rfl⟩
+  generalize hd : dflt = dD at hD
+  have hs := h.toSlc
+  rw [← $value D n 0 h1 hs.len, ← secret_eq, sec_zero, hd]
+  first
+  | (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame)
+  | (by_cases h2 : n ≤ 384 <;>
+      (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame))))
+
+set_option hygiene false in
+
+/-- Run a public function without a seed on every length. -/
+macro "mir_unseeded_public " long:ident : tactic => `(tactic| (
+  by_cases h1 : n ≤ 240
+  · mir_unseeded_short
+  · obtain ⟨_, rfl, h⟩ := h.buf (by omega)
+    have h1 : 240 < n := by omega
+    mir_unseeded_long $long))
 
 end Xxh

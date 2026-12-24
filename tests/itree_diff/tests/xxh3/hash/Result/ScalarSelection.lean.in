@@ -21,8 +21,8 @@ namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000
 
-/-- The two selecting functions are not in the capture. What stands for them has
-no effect. -/
+/-- The selecting functions are not in the capture. What stands for the two that
+take a seed has no effect. -/
 noncomputable abbrev selection : Build :=
     { hash64 := body% hash64_0to240, hash128 := body% hash64_0to240 }
 

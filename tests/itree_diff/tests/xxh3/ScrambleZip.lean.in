@@ -63,20 +63,20 @@ theorem prepare (v w : Bool) (cm : CallerMemory) (a k : Stripe) :
     RunsToV2 (p v w) (st cm (start a k) 4 9 beforeIter)
       (st cm (start a k) 8 0 freshLocals) := by
   have hc := suffixes0 a k []
-  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
     (evalRvalueV2_ref_deref_ok rfl rfl rfl hc.1) rfl) ?_
-  refine .step (evalStepV2_coreCall_ok (body := Captured.body_16)
+  refine .step (evalStepV2_coreCall_ok (body := Captured.body_18)
     rfl rfl rfl rfl rfl rfl rfl rfl (setupIter hc) rfl) ?_
   iterate 2 refine .step rfl ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
     (retag (refsValidInMem_of_refValid hc.2) rfl) rfl) ?_
-  refine .step (evalStepV2_coreCall_ok (body := Captured.body_16)
+  refine .step (evalStepV2_coreCall_ok (body := Captured.body_18)
     rfl rfl rfl rfl rfl rfl rfl rfl (setupZip hc) rfl) ?_
   iterate 2 refine .step rfl ?_
-  refine .step (evalStepV2_coreCall_ok (body := Captured.body_16)
+  refine .step (evalStepV2_coreCall_ok (body := Captured.body_18)
     rfl rfl rfl rfl rfl rfl rfl rfl (intoZip hc) rfl) ?_
   iterate 3 refine .step rfl ?_
-  refine .step (evalStepV2_assign_local (body := Captured.body_16) rfl rfl rfl rfl
+  refine .step (evalStepV2_assign_local (body := Captured.body_18) rfl rfl rfl rfl
     (retag hc.refs rfl) rfl) ?_
   exact .step rfl (.refl _)
 

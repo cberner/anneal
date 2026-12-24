@@ -10,6 +10,7 @@ import Public.Short128
 import Public.Scalar128
 import Avx2.Long128
 import Avx512.Long128
+import Avx512.Long128Blocks
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
 /-! The public 128-bit function on every processor. -/

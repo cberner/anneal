@@ -15,13 +15,13 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirWp.Unaligned
 set_option maxRecDepth 8192
 set_option maxHeartbeats 2000000
 
-/-- Verify the four safe load helpers in the pinned 52-body capture,
+/-- Verify the four safe load helpers in the pinned 70-body capture,
 including their identities, features and complete bodies. -/
 theorem verified (specs : SpecsV2) :
-    BodyVerifiedWithCallSafetyV2 Captured.program 8 Captured.body_8 specs ∧
     BodyVerifiedWithCallSafetyV2 Captured.program 10 Captured.body_10 specs ∧
     BodyVerifiedWithCallSafetyV2 Captured.program 12 Captured.body_12 specs ∧
-    BodyVerifiedWithCallSafetyV2 Captured.program 14 Captured.body_14 specs :=
+    BodyVerifiedWithCallSafetyV2 Captured.program 14 Captured.body_14 specs ∧
+    BodyVerifiedWithCallSafetyV2 Captured.program 16 Captured.body_16 specs :=
   ⟨load_verified (name := "rust-path-v1::xxh3::load_bytes_avx2")
       (feature := .avx2) (w := .i8) (k := 32) (n := 4) (a := 5)
       specs rfl rfl rfl rfl rfl,
@@ -37,10 +37,10 @@ theorem verified (specs : SpecsV2) :
 
 /-- Verify the four safe store helpers in the same capture. -/
 theorem stores_verified (specs : SpecsV2) :
-    BodyVerifiedWithCallSafetyV2 Captured.program 9 Captured.body_9 specs ∧
     BodyVerifiedWithCallSafetyV2 Captured.program 11 Captured.body_11 specs ∧
     BodyVerifiedWithCallSafetyV2 Captured.program 13 Captured.body_13 specs ∧
-    BodyVerifiedWithCallSafetyV2 Captured.program 15 Captured.body_15 specs :=
+    BodyVerifiedWithCallSafetyV2 Captured.program 15 Captured.body_15 specs ∧
+    BodyVerifiedWithCallSafetyV2 Captured.program 17 Captured.body_17 specs :=
   ⟨store_verified (name := "rust-path-v1::xxh3::store_bytes_avx2")
       (feature := .avx2) (w := .i8) (k := 32) (n := 4) (a := 5)
       specs rfl rfl rfl rfl rfl,
@@ -68,8 +68,8 @@ private def check (id lanes : Nat) (b : Body) (mark : Option Nat) : Prop :=
 
 /-- Both runs preserve the final byte and their own caller memory. -/
 theorem last_byte :
-    check 8 4 Captured.body_8 (some 1) ∧ check 8 4 Captured.body_8 none ∧
-    check 12 8 Captured.body_12 (some 1) ∧ check 12 8 Captured.body_12 none :=
+    check 10 4 Captured.body_10 (some 1) ∧ check 10 4 Captured.body_10 none ∧
+    check 14 8 Captured.body_14 (some 1) ∧ check 14 8 Captured.body_14 none :=
   ⟨⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩, ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩,
    ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩, ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
 

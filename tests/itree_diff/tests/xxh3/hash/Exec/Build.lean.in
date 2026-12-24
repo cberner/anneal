@@ -54,20 +54,25 @@ elab "body% " n:ident : term => functionBody `Captured n
 elab "body%[" c:ident "] " n:ident : term => functionBody c.getId n
 
 /-- The parts of the crate that depend on how it was built and on the processor
-that runs it: the two functions that select an implementation and the vector
+that runs it: the four functions that select an implementation and the vector
 instructions that the build assumes. Everything else is the same for every
-build. -/
+build. `hash64` and `hash128` are the functions that take a seed, `unseeded64`
+and `unseeded128` the ones that take none. A capture of selected functions has
+neither of the last two, and then setting them changes nothing. -/
 structure Build where
   hash64 : Body
   hash128 : Body
+  unseeded64 : Body := (Captured.program.bodies[fn% hash64]?).getD Captured.body_0
+  unseeded128 : Body := (Captured.program.bodies[fn% hash128]?).getD Captured.body_0
   feature : X86Requirement := .baseline
 
 /-- The program of a build. Contracts of other functions hold for every choice
 of these parts. -/
 noncomputable abbrev P (w : Build) : Program :=
   { Captured.program with
-    bodies := (Captured.program.bodies.set (fn% hash64_with_seed) w.hash64).set
-        (fn% hash128_with_seed) w.hash128
+    bodies := (((Captured.program.bodies.set (fn% hash64_with_seed) w.hash64).set
+        (fn% hash128_with_seed) w.hash128).set (fn% hash64) w.unseeded64).set
+        (fn% hash128) w.unseeded128
     targetFeature := w.feature }
 
 end Xxh

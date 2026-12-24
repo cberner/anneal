@@ -1,0 +1,36 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Unseeded
+import Public.Unseeded64
+import Public.Unseeded128
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The public functions without a seed return the reference hash for a seed of
+0, whichever vector instructions the processor has. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 4000000
+
+theorem std_selects_unseeded (avx2 avx512f : Bool) : SelectsUnseeded (std avx2 avx512f) :=
+  ⟨by constructor <;> rfl, by constructor <;> rfl, id, id, rfl, rfl⟩
+
+theorem unseeded_hashes : everyX86Machine Captured.program fun p =>
+    UnseededHashes p (body% hash64) (body% hash128) :=
+  every_machine fun a b =>
+    ⟨fun _ hq => unseeded_query64 (std_selects_unseeded a b) hq
+        (hash64_unseeded a b (entry_fresh hq.1)),
+      fun _ hq => unseeded_query128 (std_selects_unseeded a b) hq
+        (hash128_unseeded a b (entry_fresh hq.1))⟩
+
+/-- info: 'Xxh.unseeded_hashes' depends on axioms: [propext, Classical.choice,
+Quot.sound] -/
+#guard_msgs in
+#print axioms unseeded_hashes
+
+end Xxh

@@ -18,7 +18,7 @@ import Public.Script
 import Spec.UpTo240
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
-/-! The public functions return the reference hash on aarch64.
+/-! The public functions that take a seed return the reference hash on aarch64.
 
 The target always has NEON, and the compiler replaces the question to the
 processor by that answer. The branch for a processor without NEON stays in the

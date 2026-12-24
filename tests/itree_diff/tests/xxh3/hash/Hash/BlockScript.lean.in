@@ -10,8 +10,10 @@ import Hash.LongScript
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
 /-! The proof scripts shared by the functions that hash long inputs and pass
-whole blocks of stripes to one function. Their bodies differ only in the
-functions they call. They return for 64 bytes or more. -/
+whole blocks of stripes to one function, and a last block of eight stripes or
+more to another. Their bodies differ only in the functions they call and, as
+`scriptNum` describes, in whether they call the generator. They return for 64
+bytes or more. -/
 namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 8000000
@@ -35,7 +37,21 @@ theorem fin_eq (D E n : Nat) {a c : Nat} (ha : a = 1024 * ((n - 1) / 1024))
 
 set_option hygiene false in
 
-/-- Finish a long hash after its last block. There may be no stripe left. -/
+/-- Finish a long hash whose last block has no stripe, after the accumulators
+`A` of the blocks before it. -/
+macro "mir_blocks_none " A:term : tactic => `(tactic| (
+  mir_auto
+  mir_done
+  refine ⟨?_, by mir_frame, trivial⟩
+  mir_unname
+  first | unfold hl | unfold join128 pl hl
+  rw [← fin_eq D E n (a := 1024 * ((n - 1) / 1024)) (c := 0) rfl (by omega) $A
+    (by first | rfl | (rw [hb]; rfl))]
+  rfl))
+
+set_option hygiene false in
+
+/-- Finish a long hash whose last block goes to the function for blocks. -/
 macro "mir_blocks_end" : tactic => `(tactic| (
   mir_auto
   mir_done
@@ -47,31 +63,77 @@ macro "mir_blocks_end" : tactic => `(tactic| (
 
 set_option hygiene false in
 
-/-- Run a long hash with no full block before the last one. -/
-macro "mir_blocks_one" : tactic => `(tactic| (
-  mir_enter
-  mir_to 12 0
-  mir_slot 10 := arr 8 ini using ini_arr
-  generalize sec dD s = E
+/-- Run a long hash with no full block before the last one. A last block of
+fewer than eight stripes is accumulated one stripe at a time. -/
+macro "mir_blocks_one" flag:(" unseeded")? : tactic => do
+  let b := scriptNum flag.isSome 1
+  let l := scriptNum flag.isSome 2
+  let enter ← if flag.isSome then `(tactic| mir_unseeded_enter)
+    else `(tactic| mir_long_enter)
+  `(tactic| (
+  $enter:tactic
   by_cases hr : (n - 1) / 64 = 0
-  all_goals mir_blocks_end))
+  · mir_blocks_none ini
+  by_cases hs : (n - 1) / 64 < 8
+  · mir_to $(b 26) 6
+    mir_to $(b 26) 6
+    mir_loop k from 1 to (n - 1) / 64
+      cells $(l 11) := wv 8 (strs D E 0 ini k),
+        $(l 75) := enumS p (off + 64 * k) ((n - 1) / 64 - k) k
+    · mir_to $(b 26) 6
+      mir_next ih
+      rw [strs, Nat.zero_add, Nat.sub_zero, Nat.mul_comm k 8]
+    generalize hA : strs D E 0 ini ((n - 1) / 64) = A at *
+    mir_auto
+    mir_done
+    refine ⟨?_, by mir_frame, trivial⟩
+    mir_unname
+    subst hA
+    first | unfold hl fin | unfold join128 pl hl fin
+    rw [hb]
+    rfl
+  · mir_blocks_end))
 
 set_option hygiene false in
 
 /-- Run a long hash with full blocks before the last one. -/
-macro "mir_blocks_many" : tactic => `(tactic| (
-  mir_enter
-  mir_to 12 0
-  mir_slot 10 := arr 8 ini using ini_arr
-  generalize sec dD s = E
-  mir_to 12 6
-  mir_to 12 6
+macro "mir_blocks_many" flag:(" unseeded")? : tactic => do
+  let b := scriptNum flag.isSome 1
+  let l := scriptNum flag.isSome 2
+  let enter ← if flag.isSome then `(tactic| mir_unseeded_enter)
+    else `(tactic| mir_long_enter)
+  `(tactic| (
+  $enter:tactic
+  mir_to $(b 12) 6
+  mir_to $(b 12) 6
   mir_loop i from 1 to (n - 1) / 1024
-    cells 10 := wv 8 (blks D E i), 45 := chunkS p (off + 1024 * i) ((n - 1) / 1024 * 16 - 16 * i) 16
-  · mir_to 12 6
+    cells $(l 11) := wv 8 (blks D E i),
+      $(l 46) := chunkS p (off + 1024 * i) ((n - 1) / 1024 * 16 - 16 * i) 16
+  · mir_to $(b 12) 6
     mir_next ih
   by_cases hr : (n - 1) / 64 = (n - 1) / 1024 * 16
-  all_goals mir_blocks_end))
+  · mir_blocks_none (blks D E ((n - 1) / 1024))
+  by_cases hs : (n - 1) / 64 - (n - 1) / 1024 * 16 < 8
+  · mir_to $(b 26) 6
+    mir_loop k from 0 to (n - 1) / 64 - (n - 1) / 1024 * 16
+      cells $(l 11) := wv 8 (strs D E (1024 * ((n - 1) / 1024)) (blks D E ((n - 1) / 1024)) k),
+        $(l 75) := enumS p (off + (n - 1) / 1024 * 16 * 64 + 64 * k)
+            ((n - 1) / 64 - (n - 1) / 1024 * 16 - k) k
+    · mir_to $(b 26) 6
+      mir_next ih
+      rw [strs, Nat.sub_zero, Nat.mul_comm k 8, show (n - 1) / 1024 * 16 * 64 = 1024 *
+          ((n - 1) / 1024) by omega]
+    generalize hA : strs D E (1024 * ((n - 1) / 1024)) (blks D E ((n - 1) / 1024))
+        ((n - 1) / 64 - (n - 1) / 1024 * 16) = A at *
+    mir_auto
+    mir_done
+    refine ⟨?_, by mir_frame, trivial⟩
+    mir_unname
+    subst hA
+    first | unfold hl fin | unfold join128 pl hl fin
+    rw [show (n - 1 - 1024 * ((n - 1) / 1024)) / 64 = (n - 1) / 64 - (n - 1) / 1024 * 16 by omega]
+    rfl
+  · mir_blocks_end))
 end
 
 end Xxh

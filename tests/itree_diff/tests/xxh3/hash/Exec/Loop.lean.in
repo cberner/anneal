@@ -217,8 +217,21 @@ elab "mir_frame" : tactic => do
   let g ← getMainGoal
   g.withContext do
     let ty ← instantiateMVars (← whnfR (← g.getType))
-    let_expr Step T _ M := ty | throwError "not a Step goal"
-    g.assign (← mkExpectedTypeHint (← proveStep T M) ty)
+    let_expr Step T m M := ty | throwError "not a Step goal"
+    let h ← proveStep T M
+    let_expr Step _ m' _ := ← instantiateMVars (← inferType h) | throwError "not a step"
+    if ← withReducible (isDefEq m m') then g.assign (← mkExpectedTypeHint h ty)
+    else
+      -- the run started from memory that has data added
+      let mut found := false
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        let_expr Added m₀ m₁ := ← instantiateMVars d.type | continue
+        unless ← withReducible (isDefEq m m₀ <&&> isDefEq m' m₁) do continue
+        g.assign (← mkExpectedTypeHint (← mkAppM ``Step.after #[mkFVar d.fvarId, h]) ty)
+        found := true
+        break
+      unless found do throwError "the run does not start from{indentExpr m}"
   replaceMainGoal []
 
 /-! ### Loops -/

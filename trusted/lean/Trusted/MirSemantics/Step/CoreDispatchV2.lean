@@ -3172,6 +3172,31 @@ noncomputable def tbCmpReads (st : StateTb) (p q : PtrVal) (lt rt : TbTagVal)
     | .error k => .error k
     | .ok st1 => tbReadIntegerBytes st1 q rt size
 
+/-- Whether the raw pointer that is the first of `args` is the address of a
+function (or of a vtable).
+
+Function number `k` has offset `k + 1` in the reserved allocation `0`
+(`Rvalue.reifyFnPtr`). A pointer that moves by some bytes from there looks like
+the address of another function, and a call through it would run that. Really it
+points to no function at all
+(`compiler/rustc_const_eval/src/interpret/memory.rs:1020-1023`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "let (alloc_id, offset, _prov) = self.ptr_get_alloc_id(ptr, 0)?;
+> if offset.bytes() != 0 {
+>     throw_ub!(InvalidFunctionPointer(Pointer::new(alloc_id, offset)))
+> }"
+
+Only the `wrapping_*` methods can move it. The others need an allocation that
+has the bytes in between, and there is none for the address of a function. -/
+noncomputable def movesFnAddressTb (args : List (MirTy × Val)) : Bool :=
+  match args with
+  | (_, .ptr p) :: _ | (_, .slicePtr p _) :: _ =>
+    match p.allocId with
+    | Option.some aid => Nat.beq aid 0
+    | Option.none => false
+  | _ => false
+
 /-- Execute `CoreCallOp` with Tree Borrows tag propagation and reborrowing,
 running a transient `FnEntry` retag over the full input slice for slice core
 calls, delegating core value/memory semantics to `execCoreCallOpWithMemOutcome`,
@@ -4007,18 +4032,21 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
   | .ptrAdd _ _, _, t0 :: _
   | .ptrOffset _ _, _, t0 :: _
   | .ptrSub _ _, _, t0 :: _
-  | .ptrWrappingOffset _ _, _, t0 :: _
-  | .ptrWrappingAdd _ _, _, t0 :: _
-  | .ptrWrappingSub _ _, _, t0 :: _
   | .ptrByteOffset _ _, _, t0 :: _
   | .ptrByteAdd _ _, _, t0 :: _
   | .ptrByteSub _ _, _, t0 :: _
-  | .ptrWrappingByteOffset _ _, _, t0 :: _
-  | .ptrWrappingByteAdd _ _, _, t0 :: _
-  | .ptrWrappingByteSub _ _, _, t0 :: _
   | .ptrSliceFromRawParts _ _, _, t0 :: _
   | .ptrCast _, _, t0 :: _
   | .nonNullNewUnchecked _, _, t0 :: _ => execPure t0
+  | .ptrWrappingOffset _ _, _, t0 :: _
+  | .ptrWrappingAdd _ _, _, t0 :: _
+  | .ptrWrappingSub _ _, _, t0 :: _
+  | .ptrWrappingByteOffset _ _, _, t0 :: _
+  | .ptrWrappingByteAdd _ _, _, t0 :: _
+  | .ptrWrappingByteSub _ _, _, t0 :: _ =>
+    if st.run.fnPtrs && movesFnAddressTb args then
+      (.fault .unsupported, .none, st)
+    else execPure t0
   | .ptrNull _ _, _, _ => execPure (.ptrTag Option.none)
   | .ptrIsNull _ _, _, _
   | .ptrIsAligned _ _, _, _ => execPure .none

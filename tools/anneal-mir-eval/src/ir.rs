@@ -1313,6 +1313,10 @@ pub enum CoreCallOp {
     SliceCopyWithin {
         elem: Ty,
     },
+    /// `<[T]>::sort_unstable_by_key` by the integer at a field path of `T`.
+    SliceSortByKey {
+        path: Vec<u64>,
+    },
     SliceAsChunksMut {
         elem: Ty,
         len: u64,

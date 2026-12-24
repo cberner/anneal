@@ -6,7 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Capture-time lowering of static, non-escaping closures to existing IR.
+//! Capture-time lowering of static closures to existing IR.
 //!
 //! A closure expression has a unique, unnameable type whose value holds only
 //! its captured variables (upvars), and calling it runs the one body that
@@ -17,8 +17,9 @@
 //!
 //! - its type lowers to a synthetic struct of its upvar types, with
 //!   `rustc`'s verified layout ([`closure_ty`]), admitting owned-data upvars
-//!   for all closure kinds and 1-level borrowed-reference / raw-pointer
-//!   upvars for `FnOnce` closures;
+//!   for all closure kinds, reference upvars for all kinds in the default
+//!   profile, and 1-level borrowed-reference / raw-pointer upvars for
+//!   `FnOnce` closures;
 //! - building it lowers to a struct aggregate of the upvar operands
 //!   ([`closure_aggregate`]);
 //! - each `Fn::call`, `FnMut::call_mut`, or `FnOnce::call_once` call whose
@@ -29,26 +30,36 @@
 //! - the closure body is captured as an ordinary callee whose signature is
 //!   the untupled one ([`closure_body_signature`]).
 //!
+//! The library bodies that [`super::expand`] adds also build closures of their
+//! own, such as the one in `Iterator::position` that wraps the caller's
+//! predicate. These lower to structs in the same way, and `super::expand`
+//! replaces every call of one by its body.
+//!
 //! Every other closure use fails closed ([`check_closure_escapes`]).
+
+use std::borrow::Cow;
 
 use rustc_abi::{ExternAbi, FieldIdx, FieldsShape, Variants};
 use rustc_hir::def::DefKind;
 use rustc_middle::{
     middle::codegen_fn_attrs::CodegenFnAttrFlags,
     mir,
-    ty::{self, TyCtxt, TypeVisitableExt, TypingEnv},
+    ty::{self, EarlyBinder, TyCtxt, TypeVisitableExt, TypingEnv},
 };
 use rustc_span::def_id::{DefId, LocalDefId};
 
 use super::{
-    RawTerminator, Result,
+    RawTerminator, Result, canonical_def_path_with_args,
     expand::Expansion,
     generics::{LocalCallTarget, instance_identity, is_uninstantiated_callable, item_identity},
     places::place,
     rvalues::operand,
-    types::{RecVisit, ty_in},
+    types::{RecVisit, current_aliasing_mode, ty_in},
 };
-use crate::ir;
+use crate::{ir, mir_shared::core_or_alloc_def_path};
+
+#[cfg(test)]
+mod tests;
 
 /// The number of synthetic type parameters that `generics_of` gives a
 /// closure: "The args are: closure_kind, closure_signature, upvars."
@@ -61,10 +72,18 @@ pub(super) fn mentions_closure(t: ty::Ty<'_>) -> bool {
     t.walk().any(|arg| arg.as_type().is_some_and(|inner| matches!(inner.kind(), ty::Closure(..))))
 }
 
+/// Whether `def` is a closure of the sysroot `core` or `alloc`. Only the
+/// library bodies of the default profile ([`super::expand`]) build one.
+pub(super) fn is_library_closure(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.def_kind(def) == DefKind::Closure
+        && !tcx.is_coroutine(def)
+        && core_or_alloc_def_path(tcx, def).is_some()
+}
+
 /// Check the structural restrictions shared by definition and instance
 /// capture. Return both the closure and its enclosing function or method.
 /// Plain nesting is allowed. Constants and coroutines stay unsupported.
-fn closure_definition(tcx: TyCtxt<'_>, def: DefId) -> Result<(LocalDefId, LocalDefId)> {
+pub(crate) fn closure_definition(tcx: TyCtxt<'_>, def: DefId) -> Result<(LocalDefId, LocalDefId)> {
     let path = super::generics::canonical_def_path(tcx, def);
     let Some(local) = def.as_local() else {
         return Err(format!("closure `{path}` is defined outside the local crate"));
@@ -159,6 +178,43 @@ pub(super) fn closure_target<'tcx>(
     Ok(LocalCallTarget::Instance(ty::Instance::new_raw(def, args)))
 }
 
+/// Whether `instance` is the body that a closure in a generic function has for
+/// one set of arguments of the function.
+pub(crate) fn is_closure_instance<'tcx>(tcx: TyCtxt<'tcx>, instance: ty::Instance<'tcx>) -> bool {
+    let def = instance.def_id();
+    tcx.def_kind(def) == DefKind::Closure
+        && matches!(
+            closure_target(tcx, ty::Ty::new_closure(tcx, def, instance.args)),
+            Ok(LocalCallTarget::Instance(target)) if target == instance
+        )
+}
+
+/// `body`, the MIR of `def`, with the closure's own type arguments filled in if
+/// `def` is a closure of a function without type or const parameters and `mode`
+/// is the default profile.
+///
+/// The arguments are its synthetic type parameters in one place, its promoted
+/// constants: "`GenericArgs::identity_for_item(tcx, def)`". Such a constant is
+/// read by a literal behind a reference, such as `&[1, 2, 3]`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/promote_consts.rs#L888-L893
+pub(crate) fn with_closure_args<'a, 'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: LocalDefId,
+    body: &'a mir::Body<'tcx>,
+    mode: ir::AliasingMode,
+) -> Cow<'a, mir::Body<'tcx>> {
+    if tcx.def_kind(def) != DefKind::Closure || mode != ir::AliasingMode::NoAliasingV2 {
+        return Cow::Borrowed(body);
+    }
+    match *tcx.type_of(def).instantiate_identity().skip_norm_wip().kind() {
+        ty::Closure(_, args) => {
+            let body = EarlyBinder::bind(body.clone());
+            Cow::Owned(body.instantiate(tcx, args).skip_norm_wip())
+        }
+        _ => Cow::Borrowed(body),
+    }
+}
+
 pub(super) fn closure_identity<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<String> {
     Ok(match closure_target(tcx, t)? {
         LocalCallTarget::Def(local) => item_identity(tcx, local.to_def_id()),
@@ -186,10 +242,12 @@ fn concrete_closure_arg<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
 /// and raw-pointer upvars lower via
 /// [`ir::StructTy::try_new_synthetic_ptr_or_ref`] for `FnOnce` closures (whose
 /// body takes `_1: C` by value, matching `Ref::map_split`-style borrowing
-/// closures). Borrowing `Fn`/`FnMut` closures (which would require `&C` or
-/// `&mut C` to a pointer-bearing struct, outside Profile v2), interior-mutable
-/// (`!Freeze`), `!Unpin`, closure-capturing, and drop-glue closures stay
-/// refused.
+/// closures). The body of an `Fn` or `FnMut` closure `C` takes `&C` or
+/// `&mut C`, so with reference upvars that is a reference to a place that holds
+/// references. Only the default profile follows those
+/// ([`ir::Ty::is_ref_holder_v2`]), and only it admits an upvar that is a
+/// closure or holds one. Interior-mutable (`!Freeze`), `!Unpin`, and drop-glue
+/// closures stay refused.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_ty_utils/src/layout.rs#L565
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
 pub(super) fn closure_ty<'tcx>(
@@ -197,8 +255,18 @@ pub(super) fn closure_ty<'tcx>(
     t: ty::Ty<'tcx>,
     visiting: &mut Vec<RecVisit>,
 ) -> Result<ir::Ty> {
-    let identity = closure_identity(tcx, t)?;
+    let sequential = current_aliasing_mode() == ir::AliasingMode::NoAliasingV2;
     let typing_env = TypingEnv::fully_monomorphized();
+    let key = match *t.kind() {
+        // The arguments include those of the library function around it.
+        ty::Closure(def, args) if sequential && is_library_closure(tcx, def) => {
+            if t.has_non_region_param() || t.has_non_region_infer() || t.references_error() {
+                return Err(format!("generic or erroneous closure type {t:?} is unsupported"));
+            }
+            format!("anneal:closure:core:v1:{}", canonical_def_path_with_args(tcx, def, args))
+        }
+        _ => format!("anneal:closure:v1:{}", closure_identity(tcx, t)?),
+    };
     let t = erase(tcx, typing_env, t)?;
     let ty::Closure(_, args) = *t.kind() else {
         return Err(format!("closure type {t:?} normalized to non-closure"));
@@ -240,7 +308,7 @@ pub(super) fn closure_ty<'tcx>(
     let mut fields = Vec::with_capacity(upvars.len());
     let mut field_offsets = Vec::with_capacity(upvars.len());
     for (index, upvar) in upvars.iter().enumerate() {
-        if mentions_closure(upvar) {
+        if !sequential && mentions_closure(upvar) {
             return Err(format!("closures capturing closures are unsupported: {t:?}"));
         }
         let field_ty = ty_in(tcx, upvar, visiting)?;
@@ -276,7 +344,6 @@ pub(super) fn closure_ty<'tcx>(
     let size = usize::try_from(layout.size.bytes())
         .map_err(|_| format!("closure size overflows usize in {t:?}"))?;
     let align_log2 = layout.align.abi.bytes().trailing_zeros();
-    let key = format!("anneal:closure:v1:{identity}");
     let all_owned = fields.iter().all(ir::Ty::is_owned_data);
     let sty = if all_owned {
         ir::StructTy::try_new_synthetic(key, size, align_log2, field_offsets, fields)
@@ -290,12 +357,14 @@ pub(super) fn closure_ty<'tcx>(
             "closure upvars mix unsupported reference, raw-pointer, or heap-handle fields: {t:?}"
         ));
     }
-    // Profile v2 forbids references to pointer-bearing structs
-    // (`&StructWithRef` / `&mut StructWithRef`). `Fn` and `FnMut` closure
-    // bodies take `_1: &C` or `&mut C`, so by-reference / raw-pointer upvars
+    // `Fn` and `FnMut` closure bodies take `_1: &C` or `&mut C`, a reference to
+    // a pointer-bearing struct (`&StructWithRef` / `&mut StructWithRef`). Only
+    // the default profile follows the references in the struct, and none
+    // follows a raw pointer there. Otherwise by-reference / raw-pointer upvars
     // are admitted only when `closure_kind == FnOnce` (where `_1: C` is passed
     // by value).
-    if !struct_ty.is_owned_data() && closure_kind != ty::ClosureKind::FnOnce {
+    let behind_ref = sequential && struct_ty.is_ref_holder_v2();
+    if !struct_ty.is_owned_data() && closure_kind != ty::ClosureKind::FnOnce && !behind_ref {
         return Err(format!(
             "by-reference or raw-pointer upvars are unsupported for {closure_kind:?} closures \
              (only FnOnce closures take the environment by value): {t:?}"
@@ -324,8 +393,6 @@ pub(super) fn closure_aggregate<'tcx>(
     if sty.fields().len() != ops.len() {
         return Err(format!("closure aggregate operand count disagrees with {closure_raw:?}"));
     }
-    // `closure_ty` has refused upvar types that mention a closure, so no
-    // operand here holds one.
     let mut fields = Vec::with_capacity(ops.len());
     for op in ops {
         fields.push(super::rvalues::operand_with_fn_ptrs(
@@ -678,7 +745,10 @@ pub(super) fn static_callback<'tcx>(
 /// debug info, and this call. No pointer to `t` or its fields can exist, and
 /// `t` is not the call's destination, so the in-place argument protection
 /// and move disjointness that `Trusted.MirSemantics` applies to call
-/// operands cannot be observed for `t`. Its fields `t.0, t.1, ...` are then
+/// operands cannot be observed for `t`. In the default profile, which also
+/// lowers the bodies of library functions, `t` may be built in another block or
+/// moved in from another local ([`check_tuple_temp`]), because that makes no
+/// pointer to `t` either. Its fields `t.0, t.1, ...` are then
 /// moved into fresh locals ([`ClosureTemps`]) that the call moves, which
 /// passes exactly the values Miri passes. A `()` constant (which must
 /// evaluate to the zero-sized unit constant) and a fresh `()` temporary pass
@@ -773,8 +843,12 @@ pub(super) fn closure_call<'tcx>(
     }
     match &tupled.node {
         mir::Operand::Move(p) => {
-            check_fresh_tuple_temp(body, term, destination, *p, elems.is_empty())
-                .map_err(|reason| format!("closure `{path}` argument tuple: {reason}"))?;
+            if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2 {
+                check_tuple_temp(body, destination, *p)
+            } else {
+                check_fresh_tuple_temp(body, term, destination, *p, elems.is_empty())
+            }
+            .map_err(|reason| format!("closure `{path}` argument tuple: {reason}"))?;
             for (index, elem) in elems.iter().enumerate() {
                 let field = tcx.mk_place_field(*p, FieldIdx::from_usize(index), elem);
                 let value = ir::Operand::MovePlace { place: place(tcx, &field)? };
@@ -880,6 +954,47 @@ fn check_fresh_tuple_temp<'tcx>(
         return Err(format!("{tuple:?} is not assigned and moved exactly once"));
     }
     Ok(())
+}
+
+/// Check that no pointer to the argument tuple `tuple` of a closure call with
+/// the destination `destination` can exist: `tuple` is an unprojected local,
+/// neither an argument nor the destination, and `body` mentions it only to
+/// mark its storage, to assign it as a whole, and to move it as a whole.
+fn check_tuple_temp<'tcx>(
+    body: &mir::Body<'tcx>,
+    destination: mir::Place<'tcx>,
+    tuple: mir::Place<'tcx>,
+) -> Result<()> {
+    use mir::visit::{MutatingUseContext, NonMutatingUseContext, PlaceContext};
+    let t = tuple.local;
+    if !tuple.projection.is_empty() || t.as_usize() <= body.arg_count || t == destination.local {
+        return Err(format!("{tuple:?} is not a temporary"));
+    }
+    struct Uses {
+        local: mir::Local,
+        other: Option<(PlaceContext, mir::Location)>,
+    }
+    impl<'tcx> mir::visit::Visitor<'tcx> for Uses {
+        // A projected place visits its local with a `Projection` context.
+        fn visit_local(&mut self, local: mir::Local, ctx: PlaceContext, loc: mir::Location) {
+            if local == self.local
+                && !matches!(
+                    ctx,
+                    PlaceContext::NonUse(_)
+                        | PlaceContext::MutatingUse(MutatingUseContext::Store)
+                        | PlaceContext::NonMutatingUse(NonMutatingUseContext::Move)
+                )
+            {
+                self.other.get_or_insert((ctx, loc));
+            }
+        }
+    }
+    let mut uses = Uses { local: t, other: None };
+    mir::visit::Visitor::visit_body(&mut uses, body);
+    match uses.other {
+        Some((ctx, loc)) => Err(format!("{tuple:?} has another use ({ctx:?} at {loc:?})")),
+        None => Ok(()),
+    }
 }
 
 /// The signature under which the static closure `def`'s MIR `body` is
@@ -1041,6 +1156,11 @@ fn is_admitted_generic_closure_call<'tcx>(
 ///   value; every other rvalue (casts, including `ClosureFnPointer` and
 ///   unsizing to `dyn Fn*`, aggregates, operators, discriminants, and raw
 ///   borrows) whose operands or places mention a closure is refused.
+/// - In the default profile, a local may also hold a closure inside another
+///   type, such as the iterator adapters of the library bodies that
+///   [`super::expand`] adds. That type names the closure, which so keeps its
+///   one body. There, `Discriminant` and the aggregate of a tuple, array,
+///   struct, or enum may read such a value, too.
 /// - A call whose callee arguments or operands mention a closure must be
 ///   either a returning `Fn*` trait call on a closure type (which
 ///   [`closure_call`] lowers or refuses) or a returning call to a
@@ -1049,7 +1169,8 @@ fn is_admitted_generic_closure_call<'tcx>(
 ///   mention a closure. The only sysroot exceptions are checked calls
 ///   that themselves lower the callback to a static call, including
 ///   `Ref{Mut}::map_split`, `Option::map`, `Windows::all` and a private
-///   Take -> Map -> sum over byte Cows.
+///   Take -> Map -> sum over byte Cows, and a keyed sort, whose contract
+///   replaces the closure by the field that it reads.
 pub(super) fn check_closure_escapes<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
@@ -1057,6 +1178,7 @@ pub(super) fn check_closure_escapes<'tcx>(
     expansion: &Expansion<'_, 'tcx>,
 ) -> Result<()> {
     let body = &*expansion.body;
+    let sequential = current_aliasing_mode() == ir::AliasingMode::NoAliasingV2;
     let own_closure = (tcx.def_kind(def) == DefKind::Closure).then(|| def.to_def_id());
     for (local, decl) in body.local_decls.iter_enumerated() {
         if !mentions_closure(decl.ty) {
@@ -1065,7 +1187,9 @@ pub(super) fn check_closure_escapes<'tcx>(
         // The caller cannot name the type of this closure. Only its
         // local Map cursor may contain it. The iterator use check also
         // rejects field access and escape through an unrelated call.
-        if local.as_usize() > body.arg_count && super::calls::cow_map(tcx, decl.ty).is_some() {
+        if local.as_usize() > body.arg_count
+            && (sequential || super::calls::cow_map(tcx, decl.ty).is_some())
+        {
             continue;
         }
         let Some(closure_def) = plain_closure_def(decl.ty) else {
@@ -1099,9 +1223,18 @@ pub(super) fn check_closure_escapes<'tcx>(
                 mir::StatementKind::Assign(assign) => {
                     let escapes = match &assign.1 {
                         mir::Rvalue::Use(..) | mir::Rvalue::Ref(..) => false,
+                        mir::Rvalue::Discriminant(_) if sequential => false,
                         mir::Rvalue::Aggregate(kind, ops) => match &**kind {
-                            // `closure_ty` refuses closure-typed upvars.
+                            // `closure_ty` refuses closure-typed upvars
+                            // outside the default profile.
                             mir::AggregateKind::Closure(..) => false,
+                            mir::AggregateKind::Tuple
+                            | mir::AggregateKind::Array(_)
+                            | mir::AggregateKind::Adt(..)
+                                if sequential =>
+                            {
+                                false
+                            }
                             _ => ops.iter().any(operand_mentions),
                         },
                         mir::Rvalue::Repeat(op, _)
@@ -1141,7 +1274,19 @@ pub(super) fn check_closure_escapes<'tcx>(
             continue;
         };
         let escapes = |func_ty: ty::Ty<'tcx>| {
-            let error = format!("closure value escapes into a call of {func_ty:?}");
+            // A library body may pass a closure to a method of an iterator that
+            // the caller made. If its type is unsupported, the caller can do
+            // something about that, but not about the closure.
+            let unsupported = match *func_ty.kind() {
+                ty::FnDef(method, args)
+                    if expansion.origin(bb).is_some() && tcx.trait_of_assoc(method).is_some() =>
+                {
+                    ty_in(tcx, args.type_at(0), &mut Vec::new()).err()
+                }
+                _ => None,
+            };
+            let error = unsupported
+                .unwrap_or_else(|| format!("closure value escapes into a call of {func_ty:?}"));
             Err(expansion.at_terminator(bb, error))
         };
         match &term.kind {
@@ -1178,6 +1323,18 @@ pub(super) fn check_closure_escapes<'tcx>(
                     && !dest_mentions
                     && (super::calls::is_static_option_map(tcx, local_decls, func, args)
                         || super::calls::is_windows_all(tcx, local_decls, func, args))
+                {
+                    continue;
+                }
+                // The contract of a keyed sort replaces the closure by the
+                // field that it reads. The lowering reports any other key.
+                if target.is_some()
+                    && !dest_mentions
+                    && let ty::FnDef(callee_did, generic_args) = *func_ty.kind()
+                    && !matches!(
+                        super::calls::sort_key_path(tcx, callee_did, generic_args),
+                        Ok(None)
+                    )
                 {
                     continue;
                 }

@@ -23,6 +23,7 @@ public import Trusted.MirSemantics.Bytes
 public import Trusted.MirSemantics.CoreContracts
 public import Trusted.MirSemantics.AllocContracts
 public import Trusted.MirSemantics.Step.PlacesV2
+public import Trusted.MirSemantics.SliceSort
 
 @[expose] public section
 
@@ -2146,6 +2147,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
   | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _ =>
     execCoreContractOpOutcome m op args dstTy
+  | .sliceSortByKey path => execSliceSortByKey m path args dstTy
   | .neonLd1 ty =>
     match execNeonLd1V2 m ty args dstTy with
     | .ok v => .ok v m

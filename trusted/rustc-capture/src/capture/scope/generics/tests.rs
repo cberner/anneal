@@ -62,8 +62,18 @@ fn downstream_use_finds_what_other_crates_can_instantiate() {
             "body_of_a_closure",
             "pub fn api<T: Copy>(t: T) { (|| on_t(t))() }
              fn on_t<T>(_t: T) {}",
-            &["api", "on_t"],
+            &["api", "api::{closure#0}", "on_t"],
             &[],
+        ),
+        (
+            // Only downstream crates call the closures.
+            "closures_behind_impl_trait",
+            "pub fn checker() -> impl Fn() { || item(1u8) }
+             pub fn made() -> impl Fn() { maker(1u16) }
+             fn maker<T: Copy>(t: T) -> impl Fn() { move || item(t) }
+             fn item<T>(_t: T) {}",
+            &[],
+            &["item::<u16>", "item::<u8>", "maker::<u16>", "maker::<u16>::{closure#0}"],
         ),
         (
             "promoted_constant",

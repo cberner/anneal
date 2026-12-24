@@ -158,6 +158,21 @@ _CORE_CALL_EXECUTORS: tuple[tuple[str, str, bool], ...] = (
     (CALLS_TERM_V2_PATH, "evalTerminatorV2", True),
 )
 
+CORE_DISPATCH_V2_PATH = (
+    "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+)
+
+# `CoreCallOp` constructors that `execCoreCallWithMemOutcome` hands to an
+# executor of their own, as `(constructor, file, executor)`. The whole body of
+# that function counts as the arm of the constructor.
+_CORE_CALL_OWN_EXECUTORS: tuple[tuple[str, str, str], ...] = (
+    (
+        "sliceSortByKey",
+        "trusted/lean/Trusted/MirSemantics/SliceSort.lean",
+        "execSliceSortByKey",
+    ),
+)
+
 _LEAN_DECL_RE = re.compile(
     r"^\s*(?:@\[[^\]]*\]\s*)*"
     r"(?:(?:public|meta|noncomputable|private|protected|unsafe|partial)\s+)*"
@@ -922,8 +937,22 @@ def check_core_call_ops(
     # Compute declared helper frequency strictly over real executor arms.
     helper_freq: dict[str, int] = {}
     all_ctor_arms: dict[str, dict[str, list[tuple[str, str]]]] = {}
+    own_arms: dict[str, tuple[str, str]] = {}
+    router_body = _extract_lean_def_body(
+        sem_clean.get(CORE_DISPATCH_V2_PATH, ""), "execCoreCallWithMemOutcome"
+    )
+    for ctor, rel, fn_name in _CORE_CALL_OWN_EXECUTORS:
+        body = _extract_lean_def_body(sem_clean.get(rel, ""), fn_name)
+        forwarded = any(
+            re.search(rf"\b{re.escape(fn_name)}\b", _arm_rhs_after_arrow(arm))
+            for _, arm in _extract_lean_match_arms(router_body, ctor)
+        )
+        if body and forwarded:
+            own_arms[ctor] = (rel, f"| .{ctor} => {body.partition(':=')[2]}")
     for ctor in head_ctors:
         arms: list[tuple[str, str]] = []
+        if ctor in own_arms:
+            arms.append(own_arms[ctor])
         for rel, req_prefix, body in executor_bodies:
             if not body:
                 continue

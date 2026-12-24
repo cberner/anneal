@@ -1583,6 +1583,31 @@ theorem refute_tb_raw_access_of_fn_pointer :
         [.ptrTag (some 1), .none] .unit) = some .unsupported :=
   rfl
 
+/-- Guards `tb_wrapping_moves_fn_address` and
+`tb_wrapping_moves_wide_fn_address`: in a program with function pointers, the
+address of a function (in the reserved allocation 0) cannot move to where that
+of another one is. -/
+theorem refute_tb_wrapping_moves_fn_address :
+    let moves (ty : MirTy) (signed : Bool) (p : Val) (op : CoreCallOp) :=
+      rawOutcome (rawCall { tbTwoAllocState with run := { fnPtrs := true } } op
+        [(.rawPtr .mut ty, p),
+          (.int .isize signed, .scalar ⟨.isize, signed, BitVec.ofNat 128 1⟩)]
+        [.ptrTag none, .none] (.rawPtr .mut ty))
+    let outcomes (aid : Nat) :=
+      let thin : Val := .ptr ⟨some aid, 1, .isize⟩
+      [.ptrWrappingAdd .mut rawByteTy, .ptrWrappingSub .mut rawByteTy,
+          .ptrWrappingByteAdd .mut rawByteTy,
+          .ptrWrappingByteSub .mut rawByteTy].map
+        (moves rawByteTy false thin) ++
+      [.ptrWrappingOffset .mut rawByteTy,
+          .ptrWrappingByteOffset .mut rawByteTy].map
+        (moves rawByteTy true thin) ++
+      [moves (.slice rawByteTy) false (.slicePtr ⟨some aid, 1, .isize⟩ 1)
+        (.ptrWrappingByteAdd .mut (.slice rawByteTy))]
+    outcomes 0 = List.replicate 7 (some .unsupported) ∧
+      outcomes 1 = List.replicate 7 none :=
+  ⟨rfl, rfl⟩
+
 /-- Guard `tb_raw_store_clears_tags`: a store overwrites the pointers that were
 in the bytes. -/
 theorem refute_tb_raw_store_clears_tags :

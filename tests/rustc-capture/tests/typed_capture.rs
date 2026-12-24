@@ -49,6 +49,8 @@ mod ctfe_audit_regressions;
 mod dyn_trait;
 #[path = "ops/enums.rs"]
 mod enums;
+#[path = "ops/function_addresses.rs"]
+mod function_addresses;
 #[path = "ops/generics_and_mono.rs"]
 mod generics_and_mono;
 #[path = "ops/iterators.rs"]

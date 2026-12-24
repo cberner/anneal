@@ -920,4 +920,44 @@ theorem refute_tb_struct_field_refuses_ref_to_pointer :
     isSupportedTbStructFieldTy (.ref .shared (.rawPtr .mut (.int .i64 false))) = false :=
   ⟨rfl, rfl⟩
 
+/-- A `#[repr(C)]` struct with a `u32` and a `p`, which follows directly if the
+struct is packed. -/
+private def pairTy (packed : Bool) (p : MirTy) : MirTy :=
+  .struct_ (match packed with
+    | true => ⟨9920, 12, 2, [0, 4]⟩
+    | false => ⟨9921, 16, 3, [0, 8]⟩) [.int .i32 false, p]
+
+/-- Guards `tb_local_packs_pointer`, `tb_packs_reference`, `tb_packs_raw_ptr`,
+and `tb_packs_fn_ptr`: no local may reach a packed struct with a pointer. -/
+theorem refute_tb_local_packs_pointer :
+    let u8Ty : MirTy := .int .i8 false
+    let admits (p : MirTy) :=
+      [false, true].map fun packed =>
+        isSupportedTbLocalTy (.rawPtr .mut (pairTy packed p))
+    admits (.ref .shared u8Ty) = [true, false] ∧
+      admits (.rawPtr .shared u8Ty) = [true, false] ∧
+      admits (.fnPtr 1) = [true, false] ∧
+      admits (.int .i64 false) = [true, true] ∧
+      isSupportedTbLocalTy (pairTy true (.fnPtr 1)) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `tb_init_state_counts_fn_ptrs`: a run knows whether its program can
+read a function pointer, also through a raw pointer. -/
+theorem refute_tb_run_counts_fn_ptrs :
+    let body : Body := {
+      argumentCount := 0
+      isUnsafe := false
+      identity := "guard::tb_fn_ptrs"
+      locals := [.unit]
+      basicBlocks := [{ statements := [], terminator := .return_ }] }
+    let counts (ty : MirTy) :=
+      match initStateTbWith (dummyTbProg { body with locals := [.unit, ty] })
+          { bodyMeta := [] } ⟨[], ⟨[]⟩⟩ with
+      | .ok st => some st.run.fnPtrs
+      | .error _ => none
+    counts (.fnPtr 1) = some true ∧
+      counts (.rawPtr .mut (.fnPtr 1)) = some true ∧
+      counts (.rawPtr .mut (.int .i64 false)) = some false :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

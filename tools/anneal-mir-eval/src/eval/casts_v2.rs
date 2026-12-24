@@ -69,10 +69,17 @@ fn wide_elem_size(pointee: &Ty) -> Option<u64> {
     }
 }
 
+/// Whether a transmute makes function pointers out of something else, such as
+/// an integer (`transmuteMakesFnPtrV2`).
+fn makes_fn_ptr(src: &Ty, dst: &Ty) -> bool {
+    let both_fn_ptrs = matches!((src, dst), (Ty::FnPtr { .. }, Ty::FnPtr { .. }));
+    !both_fn_ptrs && has_fn_ptr_v2(dst) && !src.structural_eq(dst)
+}
+
 /// Whether a `&src` may become a `&dst` (`isSharedRefTransmutePairV2`).
 fn is_shared_ref_pair(src: &Ty, dst: &Ty) -> bool {
-    let src_data = if let Ty::Slice { elem } = src { elem } else { src };
-    if has_fn_ptr_v2(src_data) && !src.structural_eq(dst) {
+    let has_fn_ptr = |ty: &Ty| has_fn_ptr_v2(if let Ty::Slice { elem } = ty { elem } else { ty });
+    if (has_fn_ptr(src) || has_fn_ptr(dst)) && !src.structural_eq(dst) {
         return false;
     }
     match (wide_elem_size(src), wide_elem_size(dst)) {
@@ -155,6 +162,9 @@ pub(super) fn transmute_v2(
     };
     if shared_ref.is_none() && !coerces_struct && !plain_bits {
         return Err(unsupported("transmute between types that the model does not relate"));
+    }
+    if shared_ref.is_none() && !coerces_struct && makes_fn_ptr(src_ty, cast_ty) {
+        return Err(unsupported("transmute that makes a function pointer out of something else"));
     }
     if coerces_struct {
         refs_valid_in_mem(mem, endian, src_ty, val)?;

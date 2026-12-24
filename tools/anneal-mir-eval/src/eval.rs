@@ -14,8 +14,18 @@
 //! fields.
 
 mod admission_v2;
+mod bytes_v2;
+mod calls_v2;
+mod casts_v2;
+mod cells_v2;
 mod copy_hazard_v2;
 mod downcast_v2;
+mod drops_v2;
+mod enums_v2;
+mod heap_v2;
+mod num_v2;
+mod options_v2;
+mod pointers_v2;
 mod simd_v2;
 mod slices_v2;
 mod step_v2;
@@ -28,17 +38,22 @@ use alloc::{
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::admission_v2::body_operands;
 pub use self::admission_v2::single_array_access_v2;
 use self::{
     admission_v2::{
-        assert_condition_types_valid, body_has_nested_ref_signature_v2,
+        assert_condition_types_valid, body_has_fn_ptr_source_v2, body_has_nested_ref_signature_v2,
         body_iterator_uses_valid_v2, check_reachable_targets_v2,
+    },
+    casts_v2::{
+        box_as_ref_v2, raw_ptr_from_parts_v2, transmute_v2, union_from_field_v2, unsize_to_dyn_v2,
     },
     copy_hazard_v2::check_assign_copy_hazard_v2,
     downcast_v2::{
         project_memory_place_v2, projs_downcast_mut_unsafe_v2, projs_downcast_non_option_v2,
         projs_have_downcast,
     },
+    enums_v2::{mem_discriminant_v2, variant_discriminant_v2},
 };
 use crate::{
     ir::{
@@ -47,20 +62,21 @@ use crate::{
         SysrootNumKind, SysrootNumOp, Terminator, Ty, UnOp, UnwindAction, X86Requirement,
     },
     memory::{
-        CallerMemory, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, deinit_indirect,
-        encode_val, eval_const_lit, has_escaping_rodata_ptr, int_layout, layout_of_ty,
-        load_indirect, offset_is_aligned, ptr_add_in_mem, ref_access_spans_list, ref_valid_in_mem,
-        refs_valid_in_mem, refs_valid_in_mem_list, slice_get_unchecked_check,
-        spans_pairwise_disjoint, store_indirect, str_slice_utf8_in_mem, valid_caller_memory,
+        CallerMemory, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, decode_variant,
+        deinit_indirect, encode_val, entry_ownership_ok, eval_const_lit, has_escaping_rodata_ptr,
+        int_layout, layout_of_ty, load_indirect, offset_is_aligned, ptr_add_in_mem,
+        ref_valid_in_mem, refs_valid_in_mem, refs_valid_in_mem_list, store_indirect,
+        str_slice_utf8_in_mem, valid_caller_memory, values_disjoint,
     },
-    ops::{eval_bin_op, eval_int_to_int_cast, eval_un_op},
+    ops::{eval_bin_op, eval_float_cmp, eval_float_neg, eval_int_to_int_cast, eval_un_op},
     target::{TargetLayout, with_target_layout},
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val,
-        check_args_match, check_val, enum_admitted, is_data_ty_v2, is_int_like_ty,
-        is_primitive_readable_ty, is_supported_local_ty, is_supported_pointee_v2,
+        check_args_match, check_val, enum_admitted, has_heap_handle_v2, has_provenance,
+        is_data_ty_v2, is_int_like_ty, is_owned_data_ty_v2, is_primitive_readable_ty,
+        is_rec_ty_well_formed, is_supported_local_ty, is_supported_pointee_v2,
         is_supported_v1_local_ty, is_supported_v2_local_ty, is_unicode_scalar, is_zst_enum_ty,
-        simd_int_elem, val_words_fit_target,
+        simd_int_elem, unfolded, val_words_fit_target,
     },
 };
 
@@ -77,9 +93,20 @@ pub struct Query {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LocalSlot {
     Dead,
-    Immediate { val: Option<Val> },
-    PartialTuple { fields: Vec<Option<Val>> },
-    Indirect { place: MemPlace },
+    Immediate {
+        val: Option<Val>,
+    },
+    PartialTuple {
+        fields: Vec<Option<Val>>,
+    },
+    /// An enum whose variant `variant` lost its only field to a move. The drop
+    /// glue that `rustc` generates still reads the discriminant.
+    MovedEnum {
+        variant: u32,
+    },
+    Indirect {
+        place: MemPlace,
+    },
 }
 
 /// Return continuation of a nested call frame.
@@ -564,15 +591,12 @@ pub fn body_has_raw_ptr_local_v2(body: &Body) -> bool {
         .any(|(idx, ty)| ty.has_raw_ptr_v2() && !is_fake_ptr_metadata_local_v2(body, idx))
 }
 
-/// Return `true` when `body` contains both reference-typed and non-fake
-/// raw-pointer-typed locals, matching
+/// Return `true` when `body` contains both non-fake raw-pointer-typed locals
+/// and reference-typed locals or function addresses, matching
 /// `Trusted.MirSemantics.bodyMixesRefsAndRawPtrsV2`. The one shape in which
 /// both may appear is [`single_array_access_v2`].
-///
-/// Lean also counts sources of function-pointer provenance as references. The
-/// evaluator refuses function-pointer locals and `ReifyFnPtr` altogether.
 pub fn body_mixes_refs_and_raw_ptrs_v2(body: &Body) -> bool {
-    body.local_tys.iter().any(Ty::has_ref_v2)
+    (body.local_tys.iter().any(Ty::has_ref_v2) || body_has_fn_ptr_source_v2(body))
         && body_has_raw_ptr_local_v2(body)
         && !single_array_access_v2(body)
 }
@@ -700,7 +724,9 @@ impl MachineState {
                      cannot",
                 ));
             }
-            let entry_mem = MemoryState::entry_memory_for_args_v2(&caller_mem, param_tys, args)?;
+            let mut entry_mem =
+                MemoryState::entry_memory_for_args_v2(&caller_mem, param_tys, args)?;
+            entry_mem.set_vtables(&program.vtables);
             if let Err(err) = refs_valid_in_mem_list(&entry_mem, config.endian, param_tys, args) {
                 let reason =
                     |what| format!("{what} Profile v2 entry reference argument: {}", err.reason);
@@ -712,10 +738,16 @@ impl MachineState {
                     FaultKind::Unsupported => FaultDetail::unsupported(reason("unchecked")),
                 });
             }
-            if !spans_pairwise_disjoint(&ref_access_spans_list(param_tys, args)) {
+            if !values_disjoint(&entry_mem, config.endian, param_tys, args) {
                 return Err(FaultDetail::undefined_classified(
                     UbClass::EntryInvalidRefArg,
                     "overlapping mutable reference arguments at Profile v2 entry",
+                ));
+            }
+            if !entry_ownership_ok(&entry_mem, config.endian, param_tys, args) {
+                return Err(FaultDetail::undefined_classified(
+                    UbClass::EntryInvalidRefArg,
+                    "heap buffer with more than one owner at Profile v2 entry",
                 ));
             }
             let locals = init_locals(body, args);
@@ -840,7 +872,7 @@ impl MachineState {
                 self.frames[frame_idx].locals[idx] = LocalSlot::Indirect { place };
                 Ok(place)
             }
-            LocalSlot::PartialTuple { .. } => {
+            LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. } => {
                 Err(FaultDetail::unsupported("force_allocation on partially moved tuple"))
             }
         }
@@ -1054,7 +1086,7 @@ impl MachineState {
                             "returning with dead _0",
                         ));
                     }
-                    Some(LocalSlot::PartialTuple { .. }) => {
+                    Some(LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. }) => {
                         return StepOutcome::Fault(FaultDetail::unsupported(
                             "partially moved tuple in Profile v1 return",
                         ));
@@ -1361,7 +1393,7 @@ impl MachineState {
                     "indirect call destination is unsupported in Profile v1",
                 ));
             }
-            Some(LocalSlot::PartialTuple { .. }) => {
+            Some(LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. }) => {
                 return StepOutcome::Fault(FaultDetail::unsupported(
                     "partially moved tuple call destination in Profile v1",
                 ));
@@ -2014,14 +2046,26 @@ fn call_in_place_args_v2(locals: &[LocalSlot], args: &[Operand]) -> bool {
     })
 }
 
-/// Mirrors `Trusted.MirSemantics.coreCallOperandsAdmittedV2` for the `ir::Ty`
-/// subset modeled by `anneal-mir-eval` (which has no heap-handle types).
+/// Mirrors `Trusted.MirSemantics.coreCallOperandsAdmittedV2`.
 fn core_call_operands_admitted_v2(
     locals: &[LocalSlot],
     op: &CoreCallOp,
     args: &[Operand],
     dst: &Place,
 ) -> bool {
+    // The last operand holds a value that the call takes over: one with a heap
+    // buffer must not stay in the caller too.
+    let takes_last = |ty: &Ty| match args.last() {
+        Some(Operand::Constant { .. }) => true,
+        Some(arg) => arg.as_place().is_some_and(|(_, _, is_move)| is_move),
+        None => false,
+    } || !has_heap_handle_v2(ty);
+    let disjoint = || {
+        move_definitely_disjoint(args, dst.local, &dst.projection)
+            && !local_is_indirect_v2(locals, dst.local)
+    };
+    // The first operand is a whole local that the call takes over.
+    let takes_local = || matches!(args.first().and_then(|arg| arg.as_place()), Some((_, [], true)));
     match op {
         CoreCallOp::RangeNext
         | CoreCallOp::SliceNext
@@ -2029,11 +2073,29 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::MemReplace { .. }
         | CoreCallOp::MemSwap { .. }
         | CoreCallOp::MaybeUninitWrite { .. }
-        | CoreCallOp::OptionTake { .. } => {
-            move_definitely_disjoint(args, dst.local, &dst.projection)
-                && !local_is_indirect_v2(locals, dst.local)
+        | CoreCallOp::OptionTake { .. }
+        | CoreCallOp::BoundAsRef
+        | CoreCallOp::VecIndexFull
+        | CoreCallOp::StrToString
+        | CoreCallOp::StringAsStr
+        | CoreCallOp::CowAsBytes
+        | CoreCallOp::CowClone
+        | CoreCallOp::CowFromSlice => {
+            disjoint() && !matches!(op, CoreCallOp::MemReplace { ty } if !takes_last(ty))
+        }
+        CoreCallOp::CowFromVec | CoreCallOp::CowIntoOwned => disjoint() && takes_local(),
+        CoreCallOp::TryBranchResult { ok, err } => {
+            !(has_heap_handle_v2(ok) || has_heap_handle_v2(err)) || disjoint() && takes_local()
+        }
+        CoreCallOp::FromResidualResult { err, .. } => {
+            !has_heap_handle_v2(err) || disjoint() && takes_local()
+        }
+        CoreCallOp::ManuallyDropNew { ty } | CoreCallOp::ManuallyDropIntoInner { ty } => {
+            takes_last(ty)
         }
         CoreCallOp::PtrIsNull { .. }
+        | CoreCallOp::PtrNull { .. }
+        | CoreCallOp::PtrSliceFromRawParts { .. }
         | CoreCallOp::PtrIsAligned { .. }
         | CoreCallOp::PtrReadUnaligned { .. }
         | CoreCallOp::PtrWriteUnaligned { .. }
@@ -2041,12 +2103,34 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::NeonSt1 { .. }
         | CoreCallOp::PtrCopyNonoverlapping { .. }
         | CoreCallOp::PtrCopyFromNonoverlapping { .. }
+        | CoreCallOp::NonNullNewUnchecked { .. }
         | CoreCallOp::PtrCast { .. }
         | CoreCallOp::SliceAsPtr { .. }
-        | CoreCallOp::SliceAsMutPtr { .. } => {
-            move_definitely_disjoint(args, dst.local, &dst.projection)
-                && !call_in_place_args_v2(locals, args)
-                && !local_is_indirect_v2(locals, dst.local)
+        | CoreCallOp::SliceAsMutPtr { .. }
+        | CoreCallOp::SliceFromRawParts { .. }
+        | CoreCallOp::SliceFromRawPartsMut { .. }
+        | CoreCallOp::MaybeUninitAsPtr { .. }
+        | CoreCallOp::MaybeUninitAsMutPtr { .. }
+        | CoreCallOp::MaybeUninitAssumeInitRead { .. }
+        | CoreCallOp::MaybeUninitAssumeInitRef { .. }
+        | CoreCallOp::MaybeUninitAssumeInitMut { .. }
+        | CoreCallOp::PtrRead { .. }
+        | CoreCallOp::PtrWrite { .. }
+        | CoreCallOp::PtrCopy { .. }
+        | CoreCallOp::PtrCopyFrom { .. }
+        | CoreCallOp::PtrSwap { .. }
+        | CoreCallOp::PtrOffset { .. }
+        | CoreCallOp::PtrSub { .. }
+        | CoreCallOp::PtrWrappingOffset { .. }
+        | CoreCallOp::PtrWrappingAdd { .. }
+        | CoreCallOp::PtrWrappingSub { .. }
+        | CoreCallOp::PtrByteOffset { .. }
+        | CoreCallOp::PtrByteAdd { .. }
+        | CoreCallOp::PtrByteSub { .. }
+        | CoreCallOp::PtrWrappingByteOffset { .. }
+        | CoreCallOp::PtrWrappingByteAdd { .. }
+        | CoreCallOp::PtrWrappingByteSub { .. } => {
+            disjoint() && !call_in_place_args_v2(locals, args)
         }
         _ => true,
     }
@@ -2225,6 +2309,9 @@ pub fn validate_body_entry(body: &Body, config: &EvalConfig) -> Result<(), Fault
     if !body.local_tys.iter().all(|ty| is_supported_local_ty(ty, config.enable_profile_v2())) {
         return Err(FaultDetail::unsupported("body contains unsupported local variable type"));
     }
+    if config.enable_profile_v2() && !body.local_tys.iter().all(is_rec_ty_well_formed) {
+        return Err(FaultDetail::unsupported("body contains an ill-formed recursive type"));
+    }
     Ok(())
 }
 
@@ -2300,7 +2387,10 @@ fn deallocate_local(
             clear_move_deinit_alloc(move_deinit_bytes, place.alloc_id);
             Ok(())
         }
-        LocalSlot::Dead | LocalSlot::Immediate { .. } | LocalSlot::PartialTuple { .. } => Ok(()),
+        LocalSlot::Dead
+        | LocalSlot::Immediate { .. }
+        | LocalSlot::PartialTuple { .. }
+        | LocalSlot::MovedEnum { .. } => Ok(()),
     }
 }
 
@@ -2349,7 +2439,7 @@ where
                     UbClass::DeadLocalAccess,
                     if is_move { "Move from dead local" } else { "Copy from dead local" },
                 )),
-                LocalSlot::PartialTuple { .. } => {
+                LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. } => {
                     Err(FaultDetail::unsupported("partially moved tuple unsupported in Profile v1"))
                 }
                 LocalSlot::Immediate { val } => {
@@ -2561,7 +2651,7 @@ fn write_place_v1(
             moved.clear_local(dst_local_id);
             Ok(())
         }
-        LocalSlot::PartialTuple { .. } => {
+        LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. } => {
             Err(FaultDetail::unsupported("partially moved tuple destination in Profile v1"))
         }
     }
@@ -2715,10 +2805,12 @@ fn read_index_local_v2(
             UbClass::DeadLocalAccess,
             "Index projection local is storage-dead",
         )),
-        LocalSlot::PartialTuple { .. } => Err(FaultDetail::undefined_classified(
-            UbClass::MoveDeinitLocalRead,
-            "Index projection local is partially moved",
-        )),
+        LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. } => {
+            Err(FaultDetail::undefined_classified(
+                UbClass::MoveDeinitLocalRead,
+                "Index projection local is partially moved",
+            ))
+        }
         LocalSlot::Immediate { val: None } => Err(FaultDetail::undefined_classified(
             moved.uninit_local(local_id),
             "Index projection local is uninitialized",
@@ -2772,12 +2864,13 @@ fn resolve_index_projs_v2(
     Ok(out)
 }
 
-/// Type of field `field_idx` of a tuple, struct, or `usize` range, provided
-/// that it is the type `f_ty` recorded in the projection.
+/// Type of field `field_idx` of a tuple, struct, union, or `usize` range,
+/// provided that it is the type `f_ty` recorded in the projection.
 fn field_ty_v2(ty: &Ty, field_idx: u32, f_ty: &Ty) -> Option<Ty> {
     let idx = field_idx as usize;
-    let field = match ty {
+    let field = match unfolded(ty).as_ref() {
         Ty::Struct(sty) => sty.fields.get(idx).cloned(),
+        Ty::Union(uty) => uty.fields.get(idx).cloned(),
         Ty::RangeTo { elem } | Ty::RangeFrom { elem } if elem.is_usize() && idx == 0 => {
             Some(elem.as_ref().clone())
         }
@@ -2794,7 +2887,9 @@ fn field_ty_v2(ty: &Ty, field_idx: u32, f_ty: &Ty) -> Option<Ty> {
 /// `repr(packed)` struct. Lean accesses those at a lower alignment
 /// (`underAlignedPlaceAlignV2`); this evaluator refuses them.
 fn field_offset_v2(ty: &Ty, field_idx: u32, field_ty: &Ty) -> Option<u64> {
-    match ty {
+    match unfolded(ty).as_ref() {
+        // Every field of a union starts where the union does.
+        union @ Ty::Union(_) => (is_data_ty_v2(union)).then_some(0),
         Ty::Struct(sty) => {
             let off = u64::try_from(*sty.layout.field_offsets.get(field_idx as usize)?).ok()?;
             let align_log2 = layout_of_ty(field_ty, true)?.align_log2;
@@ -2877,6 +2972,7 @@ fn update_val_at_proj_v2(
     val: &mut Val,
     projs: &[ProjectionElem],
     new: Val,
+    endian: TargetEndian,
 ) -> Result<(), FaultDetail> {
     let unsupported = || FaultDetail::unsupported("unsupported write into a projected value");
     match projs {
@@ -2893,7 +2989,16 @@ fn update_val_at_proj_v2(
             let field_ty = field_ty_v2(ty, *field_idx, f_ty).ok_or_else(unsupported)?;
             if let Val::Tuple(vs) = val {
                 let field = vs.get_mut(*field_idx as usize).ok_or_else(unsupported)?;
-                return update_val_at_proj_v2(&field_ty, field, rest, new);
+                return update_val_at_proj_v2(&field_ty, field, rest, new, endian);
+            }
+            if let (Ty::Union(_), Val::Bytes(bytes)) = (ty, &mut *val) {
+                let mut field = new;
+                if !rest.is_empty() {
+                    let mut old = union_field_v2(ty, bytes, &field_ty, endian)?;
+                    update_val_at_proj_v2(&field_ty, &mut old, rest, field, endian)?;
+                    field = old;
+                }
+                return write_union_field_v2(bytes, &field_ty, &field, endian);
             }
             let bound = match (val, field_idx) {
                 (Val::RangeTo(end), 0) => end,
@@ -2903,7 +3008,7 @@ fn update_val_at_proj_v2(
                 _ => return Err(unsupported()),
             };
             let mut field = Val::usize_val(*bound);
-            update_val_at_proj_v2(&field_ty, &mut field, rest, new)?;
+            update_val_at_proj_v2(&field_ty, &mut field, rest, new, endian)?;
             let Val::Scalar(sv) = field else { return Err(unsupported()) };
             *bound = sv.truncated_bits() as u64;
             Ok(())
@@ -2916,7 +3021,7 @@ fn update_val_at_proj_v2(
                 return Err(unsupported());
             }
             let idx = constant_index_offset(*len, *offset, *min_length, *from_end)?;
-            update_val_at_proj_v2(elem, &mut vs[idx as usize], rest, new)
+            update_val_at_proj_v2(elem, &mut vs[idx as usize], rest, new, endian)
         }
         [ProjectionElem::Subslice { from, to, from_end }, rest @ ..] => {
             let (Ty::Array { elem, len }, Val::Array(vs)) = (ty, val) else {
@@ -2929,13 +3034,54 @@ fn update_val_at_proj_v2(
             let range = start as usize..(start + sub_len) as usize;
             let sub_ty = Ty::Array { elem: elem.clone(), len: sub_len };
             let mut sub = Val::Array(vs[range.clone()].to_vec());
-            update_val_at_proj_v2(&sub_ty, &mut sub, rest, new)?;
+            update_val_at_proj_v2(&sub_ty, &mut sub, rest, new, endian)?;
             let Val::Array(sub) = sub else { return Err(unsupported()) };
             vs.splice(range, sub);
             Ok(())
         }
         _ => Err(unsupported()),
     }
+}
+
+/// Value of the field of type `field_ty` in the bytes of a union of type `ty`
+/// (`projectOneElemV2`'s `.union_` arm).
+fn union_field_v2(
+    ty: &Ty,
+    bytes: &[AllocByte],
+    field_ty: &Ty,
+    endian: TargetEndian,
+) -> Result<Val, FaultDetail> {
+    let field = layout_of_ty(field_ty, true)
+        .filter(|_| is_data_ty_v2(ty) && !has_provenance(bytes))
+        .and_then(|lay| bytes.get(..usize::try_from(lay.size).ok()?))
+        .ok_or_else(|| FaultDetail::unsupported("unmodeled read of a union field"))?;
+    decode_val(endian, field_ty, field, true)?.ok_or_else(|| {
+        FaultDetail::undefined_classified(
+            UbClass::UninitMemoryRead,
+            "read of an uninitialized union field",
+        )
+    })
+}
+
+/// Write `val` to the field of type `field_ty` in the bytes of a union. The
+/// bytes past the end of the field keep their values.
+fn write_union_field_v2(
+    bytes: &mut [AllocByte],
+    field_ty: &Ty,
+    val: &Val,
+    endian: TargetEndian,
+) -> Result<(), FaultDetail> {
+    let new = Some(val)
+        .filter(|val| check_val(val, field_ty, true))
+        .map(|val| encode_val(endian, field_ty, val, true))
+        .transpose()?
+        .filter(|new| !has_provenance(new))
+        .ok_or_else(|| FaultDetail::unsupported("unmodeled write to a union field"))?;
+    bytes
+        .get_mut(..new.len())
+        .ok_or_else(|| FaultDetail::unsupported("union field is larger than its union"))?
+        .clone_from_slice(&new);
+    Ok(())
 }
 
 /// Step the static `Ty` of an unsized slice pointee `[T]` along leading
@@ -3146,10 +3292,12 @@ fn read_ptr_slot_v2(
             UbClass::DeadLocalAccess,
             format!("{context} pointer local is storage-dead"),
         )),
-        LocalSlot::PartialTuple { .. } => Err(FaultDetail::undefined_classified(
-            UbClass::MoveDeinitLocalRead,
-            format!("{context} pointer local is partially moved"),
-        )),
+        LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. } => {
+            Err(FaultDetail::undefined_classified(
+                UbClass::MoveDeinitLocalRead,
+                format!("{context} pointer local is partially moved"),
+            ))
+        }
         LocalSlot::Immediate { val } => val.clone().ok_or_else(|| {
             FaultDetail::undefined_classified(
                 moved.uninit_local(local),
@@ -3329,9 +3477,9 @@ fn resolve_place_dest_v2(
                         "projected write to dead destination local",
                     ));
                 }
-                LocalSlot::PartialTuple { .. } => {
+                LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. } => {
                     return Err(FaultDetail::unsupported(
-                        "projected write to a partially moved tuple",
+                        "projected write to a partially moved local",
                     ));
                 }
                 LocalSlot::Immediate { .. } => {
@@ -3406,7 +3554,9 @@ fn write_place_dest_v2(
                     UbClass::DeadLocalAccess,
                     "write to dead destination local",
                 )),
-                LocalSlot::Immediate { .. } | LocalSlot::PartialTuple { .. } => {
+                LocalSlot::Immediate { .. }
+                | LocalSlot::PartialTuple { .. }
+                | LocalSlot::MovedEnum { .. } => {
                     *slot = LocalSlot::Immediate { val: Some(val) };
                     moved.clear_local(*local_id);
                     Ok(())
@@ -3426,13 +3576,29 @@ fn write_place_dest_v2(
                     "projected write to dead destination local",
                 )),
                 Some(LocalSlot::Immediate { val: Some(old) }) => {
-                    update_val_at_proj_v2(base_ty, old, projs, val)
+                    update_val_at_proj_v2(base_ty, old, projs, val, endian)
                 }
-                Some(LocalSlot::Immediate { val: None } | LocalSlot::PartialTuple { .. }) => {
-                    Err(FaultDetail::unsupported(
-                        "projected write to an uninitialized or partially moved local",
-                    ))
+                // The first write to a union initializes one field.
+                Some(LocalSlot::Immediate { val: slot @ None })
+                    if matches!((base_ty, projs.as_slice()), (Ty::Union(_), [_])) =>
+                {
+                    let size =
+                        layout_of_ty(base_ty, true).map(|lay| lay.size).ok_or_else(|| {
+                            FaultDetail::unsupported("union local has no Profile v2 layout")
+                        })?;
+                    let mut union = Val::Bytes(vec![AllocByte::Uninit; size as usize]);
+                    update_val_at_proj_v2(base_ty, &mut union, projs, val, endian)?;
+                    *slot = Some(union);
+                    moved.clear_local(*local_id);
+                    Ok(())
                 }
+                Some(
+                    LocalSlot::Immediate { val: None }
+                    | LocalSlot::PartialTuple { .. }
+                    | LocalSlot::MovedEnum { .. },
+                ) => Err(FaultDetail::unsupported(
+                    "projected write to an uninitialized or partially moved local",
+                )),
                 Some(LocalSlot::Indirect { place }) => {
                     let (leaf_ty, sub_off) = project_memory_layout_v2(base_ty, projs)?;
                     let leaf = project_place_v2(*place, sub_off)?;
@@ -3719,11 +3885,7 @@ fn promote_local_to_memory(
             }
         }
         LocalSlot::Immediate { val } => {
-            // Option locals use explicit layouts enabled by later slices.
-            let Some(lay) = (!matches!(local_ty, Ty::Option { .. }))
-                .then(|| layout_of_ty(local_ty, true))
-                .flatten()
-            else {
+            let Some(lay) = layout_of_ty(local_ty, true) else {
                 return Err(FaultDetail::unsupported(
                     "address-taken local has no Profile v2 layout",
                 ));
@@ -3737,8 +3899,8 @@ fn promote_local_to_memory(
             locals[idx] = LocalSlot::Indirect { place };
             Ok((local_ty.clone(), place))
         }
-        LocalSlot::PartialTuple { .. } => {
-            Err(FaultDetail::unsupported("cannot take address of partially moved tuple"))
+        LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. } => {
+            Err(FaultDetail::unsupported("cannot take address of partially moved local"))
         }
     }
 }
@@ -3749,6 +3911,7 @@ fn project_val_field_v2(
     ty: &Ty,
     val: &Val,
     projection: &[ProjectionElem],
+    endian: TargetEndian,
 ) -> Result<(Ty, Val), FaultDetail> {
     match projection {
         [] => Ok((ty.clone(), val.clone())),
@@ -3758,7 +3921,7 @@ fn project_val_field_v2(
                     "Downcast must be followed by a field of the variant",
                 ));
             };
-            match (ty, val) {
+            match (unfolded(ty).as_ref(), val) {
                 (Ty::Option { elem: inner }, Val::OptionVal(opt)) => {
                     if *variant_idx != 1 || *field_idx != 0 || !inner.structural_eq(f_ty) {
                         return Err(FaultDetail::unsupported(
@@ -3776,7 +3939,7 @@ fn project_val_field_v2(
                             "Option payload projection on None",
                         ));
                     };
-                    project_val_field_v2(inner, payload, tail)
+                    project_val_field_v2(inner, payload, tail, endian)
                 }
                 (Ty::AdtEnum(aty), Val::AdtVal { variant, payload }) => {
                     let Some(payload_ty) = aty.variants.get(*variant_idx as usize) else {
@@ -3785,7 +3948,7 @@ fn project_val_field_v2(
                     if *variant_idx != *variant as u64 {
                         return Err(FaultDetail::undefined("Downcast to an inactive enum variant"));
                     }
-                    project_val_field_v2(payload_ty, payload, rest)
+                    project_val_field_v2(payload_ty, payload, rest, endian)
                 }
                 _ => Err(FaultDetail::unsupported("Downcast of a value that is not an enum")),
             }
@@ -3796,6 +3959,10 @@ fn project_val_field_v2(
             };
             let range_field;
             let field = match (val, field_idx) {
+                (Val::Bytes(bytes), _) if matches!(ty, Ty::Union(_)) => {
+                    let field = union_field_v2(ty, bytes, &field_ty, endian)?;
+                    return project_val_field_v2(&field_ty, &field, rest, endian);
+                }
                 (Val::Tuple(vs), _) => vs.get(*field_idx as usize),
                 (Val::RangeTo(bound), 0)
                 | (Val::RangeFrom(bound), 0)
@@ -3809,7 +3976,7 @@ fn project_val_field_v2(
             let Some(field) = field else {
                 return Err(FaultDetail::unsupported("field projection of an unmodeled value"));
             };
-            project_val_field_v2(&field_ty, field, rest)
+            project_val_field_v2(&field_ty, field, rest, endian)
         }
         [ProjectionElem::ConstantIndex { offset, min_length, from_end }, rest @ ..] => {
             let (Ty::Array { elem, len }, Val::Array(vs)) = (ty, val) else {
@@ -3819,7 +3986,7 @@ fn project_val_field_v2(
                 return Err(FaultDetail::unsupported("array value length mismatch"));
             }
             let idx = constant_index_offset(*len, *offset, *min_length, *from_end)?;
-            project_val_field_v2(elem, &vs[idx as usize], rest)
+            project_val_field_v2(elem, &vs[idx as usize], rest, endian)
         }
         [ProjectionElem::Subslice { from, to, from_end }, rest @ ..] => {
             let (Ty::Array { elem, len }, Val::Array(vs)) = (ty, val) else {
@@ -3830,10 +3997,30 @@ fn project_val_field_v2(
             }
             let (start, sub_len) = subslice_range(*len, *from, *to, *from_end)?;
             let sub = Val::Array(vs[start as usize..(start + sub_len) as usize].to_vec());
-            project_val_field_v2(&Ty::Array { elem: elem.clone(), len: sub_len }, &sub, rest)
+            let sub_ty = Ty::Array { elem: elem.clone(), len: sub_len };
+            project_val_field_v2(&sub_ty, &sub, rest, endian)
         }
         _ => Err(FaultDetail::unsupported("unsupported nested projection element")),
     }
+}
+
+/// The variant that `projs` downcasts an enum of type `ty` to, if they select
+/// the only field of that variant.
+fn only_field_variant_v2(ty: &Ty, projs: &[ProjectionElem]) -> Option<u32> {
+    let [ProjectionElem::Downcast { variant_idx }, ProjectionElem::Field { field_idx: 0, .. }] =
+        projs
+    else {
+        return None;
+    };
+    let only_field = match unfolded(ty).as_ref() {
+        Ty::Option { .. } => *variant_idx == 1,
+        Ty::AdtEnum(aty) => matches!(
+            aty.variants.get(usize::try_from(*variant_idx).ok()?),
+            Some(Ty::Struct(sty)) if sty.fields.len() == 1
+        ),
+        _ => false,
+    };
+    u32::try_from(*variant_idx).ok().filter(|_| only_field)
 }
 
 fn tuple_slot_fields(slot: &LocalSlot) -> Option<Vec<Option<Val>>> {
@@ -4020,12 +4207,14 @@ fn copy_projected_local_v2(
             UbClass::DeadLocalAccess,
             "projected copy from dead local",
         )),
-        LocalSlot::Immediate { val: None } => Err(FaultDetail::undefined_classified(
-            moved.uninit_local(local),
-            "projected copy from uninitialized local",
-        )),
+        LocalSlot::Immediate { val: None } | LocalSlot::MovedEnum { .. } => {
+            Err(FaultDetail::undefined_classified(
+                moved.uninit_local(local),
+                "projected copy from uninitialized local",
+            ))
+        }
         LocalSlot::Immediate { val: Some(v) } => {
-            let (leaf_ty, leaf) = project_val_field_v2(base_ty, v, &projs)?;
+            let (leaf_ty, leaf) = project_val_field_v2(base_ty, v, &projs, endian)?;
             Ok((leaf_ty, ReadSlotVal::Init(leaf)))
         }
         LocalSlot::Indirect { place } => {
@@ -4073,10 +4262,12 @@ fn read_place_v2(
             }
             match slot {
                 LocalSlot::Dead => unreachable!("checked above"),
-                LocalSlot::PartialTuple { .. } => Err(FaultDetail::undefined_classified(
-                    UbClass::MoveDeinitLocalRead,
-                    "reading partially moved tuple as a whole",
-                )),
+                LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. } => {
+                    Err(FaultDetail::undefined_classified(
+                        UbClass::MoveDeinitLocalRead,
+                        "reading a partially moved local as a whole",
+                    ))
+                }
                 LocalSlot::Immediate { val } => {
                     let slot_val = match val {
                         Some(v) => {
@@ -4148,7 +4339,7 @@ fn read_place_v2(
             };
             let ptr_val = match slot {
                 LocalSlot::Dead => unreachable!("checked above"),
-                LocalSlot::PartialTuple { .. } => {
+                LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. } => {
                     return Err(FaultDetail::undefined_classified(
                         UbClass::MoveDeinitLocalRead,
                         "dereferencing partially moved slot",
@@ -4392,10 +4583,11 @@ fn read_place_v2(
         [ProjectionElem::Field { field_idx, ty: f_ty }, rest @ ..] => {
             let fidx = *field_idx as usize;
             if is_move {
-                if matches!(slot, LocalSlot::Immediate { val: None }) {
+                if matches!(slot, LocalSlot::Immediate { val: None } | LocalSlot::MovedEnum { .. })
+                {
                     return Err(FaultDetail::undefined_classified(
                         moved.as_view().uninit_local(local),
-                        "field move from uninitialized tuple local",
+                        "field move from uninitialized local",
                     ));
                 }
                 let (Some(ts), Some(mut fs)) = (tuple_field_tys(base_ty), tuple_slot_fields(&slot))
@@ -4437,7 +4629,7 @@ fn read_place_v2(
                     return Err(FaultDetail::unsupported("tuple field move type mismatch"));
                 }
                 if !rest.is_empty() {
-                    let (leaf_ty, leaf) = project_val_field_v2(elem_ty, &elem_val, rest)?;
+                    let (leaf_ty, leaf) = project_val_field_v2(elem_ty, &elem_val, rest, endian)?;
                     return Ok((leaf_ty, ReadSlotVal::Init(leaf)));
                 }
                 let moved_val = match live_uninit_slot(elem_ty) {
@@ -4502,14 +4694,18 @@ fn read_place_v2(
                     &field,
                 );
             }
-            // Lean also moves the whole single-field payload of an enum and
-            // keeps its discriminant observable (`LocalSlot.movedEnumDiscr`).
-            if is_move {
+            // Moving the only field of a variant out of a local that was never
+            // borrowed leaves the discriminant readable.
+            let moved_variant = is_move
+                .then(|| only_field_variant_v2(base_ty, projection))
+                .flatten()
+                .filter(|_| !matches!(slot, LocalSlot::Indirect { .. }));
+            if is_move && moved_variant.is_none() {
                 return Err(FaultDetail::unsupported(
                     "Move through Downcast or array element projection",
                 ));
             }
-            copy_projected_local_v2(
+            let read = copy_projected_local_v2(
                 body_locals,
                 locals,
                 moved.as_view(),
@@ -4519,7 +4715,12 @@ fn read_place_v2(
                 &slot,
                 projection,
                 endian,
-            )
+            )?;
+            if let Some(variant) = moved_variant {
+                locals[idx] = LocalSlot::MovedEnum { variant };
+                moved.mark_local(local);
+            }
+            Ok(read)
         }
         [ProjectionElem::Unsupported, ..] => {
             Err(FaultDetail::unsupported("unsupported place projection element"))
@@ -4566,12 +4767,39 @@ fn eval_const_v2(
         })
     };
     match lit {
-        ConstLit::ZeroSized if matches!(ty, Ty::Struct(_) | Ty::AdtEnum(_)) => decode(&[]),
+        ConstLit::ZeroSized if matches!(ty, Ty::Struct(_) | Ty::Union(_) | Ty::AdtEnum(_)) => {
+            decode(&[])
+        }
+        ConstLit::ZeroSized if matches!(ty, Ty::FnDef { .. }) => Ok(Val::Unit),
+        ConstLit::Scalar { bits } if matches!(ty, Ty::NonZero(_) | Ty::Float { .. }) => {
+            let width = match ty {
+                Ty::Float { width } => width.bits_width(),
+                Ty::NonZero(ity) => ity.width,
+                _ => unreachable!("checked by the guard"),
+            };
+            if *bits & width.mask() != *bits {
+                return Err(FaultDetail::unsupported("scalar constant exceeds its type"));
+            }
+            let signed = matches!(ty, Ty::NonZero(IntTy { signed: true, .. }));
+            let val = Val::Scalar(ScalarVal::new(width, signed, *bits));
+            if check_val(&val, ty, true) {
+                Ok(val)
+            } else {
+                Err(FaultDetail::undefined("zero constant of a NonZero type"))
+            }
+        }
+        ConstLit::Scalar { bits } if matches!(ty, Ty::FnPtr { .. }) => match u64::try_from(*bits) {
+            Ok(0) => Err(FaultDetail::undefined("null function pointer constant")),
+            Ok(addr) if addr <= TargetLayout::current().usize_max() => Ok(Val::usize_val(addr)),
+            _ => Err(FaultDetail::unsupported("scalar constant exceeds its type")),
+        },
+        ConstLit::FnPtr { callee } if matches!(ty, Ty::FnPtr { .. }) => fn_ptr_val(*callee),
         ConstLit::RodataBytes { bytes } => {
-            if !is_data_ty_v2(ty) {
+            let bytes = rodata_alloc_bytes(bytes);
+            if !is_data_ty_v2(ty) && !rodata_variant_is_data_v2(endian, ty, &bytes) {
                 return Err(FaultDetail::unsupported("rodata constant of a non-data type"));
             }
-            decode(&rodata_alloc_bytes(bytes))
+            decode(&bytes)
         }
         ConstLit::RodataRef { bytes, align_log2, offset_bytes, slice_len } => {
             eval_rodata_ref_const_v2(mem, endian, ty, bytes, *align_log2, *offset_bytes, *slice_len)
@@ -4580,6 +4808,35 @@ fn eval_const_v2(
             eval_const_lit(ty, lit)
         }
     }
+}
+
+/// The function pointer to body `callee`. Its address is no number, so it has
+/// the provenance of no allocation. The target's pointers must hold it.
+fn fn_ptr_val(callee: usize) -> Result<Val, FaultDetail> {
+    (callee as u64)
+        .checked_add(1)
+        .filter(|addr| *addr <= TargetLayout::current().usize_max())
+        .map(|addr| {
+            Val::Ptr(PtrVal { alloc_id: Some(0), offset_bytes: addr, width: IntWidth::Isize })
+        })
+        .ok_or_else(|| FaultDetail::unsupported("function address exceeds the target's pointers"))
+}
+
+/// Whether `bytes` hold a variant without a heap handle of an enum that may own
+/// heap memory, such as `None::<Vec<u8>>`
+/// (`Trusted.MirSemantics.rodataAdtVariantDataOkV2`).
+fn rodata_variant_is_data_v2(endian: TargetEndian, ty: &Ty, bytes: &[AllocByte]) -> bool {
+    let whole = unfolded(ty);
+    let (Ty::AdtEnum(aty), true) = (whole.as_ref(), is_owned_data_ty_v2(ty)) else {
+        return false;
+    };
+    layout_of_ty(ty, true).is_some_and(|lay| lay.size == bytes.len() as u64)
+        && matches!(
+            decode_variant(endian, ty, bytes),
+            Ok(Some(variant)) if aty.variants.get(variant).is_some_and(|payload| {
+                is_owned_data_ty_v2(payload) && !has_heap_handle_v2(payload)
+            })
+        )
 }
 
 fn rodata_alloc_bytes(bytes: &[RodataByte]) -> Vec<AllocByte> {
@@ -4607,7 +4864,11 @@ fn eval_rodata_ref_const_v2(
     offset_bytes: u64,
     slice_len: Option<u64>,
 ) -> Result<Val, FaultDetail> {
-    if bytes.len() as u64 >= TargetLayout::current().isize_max_bytes() || align_log2 > 29 {
+    let target = TargetLayout::current();
+    if bytes.len() as u64 >= target.isize_max_bytes()
+        || align_log2 > 29
+        || offset_bytes.max(slice_len.unwrap_or(0)) > target.usize_max()
+    {
         return Err(FaultDetail::unsupported("rodata reference constant out of range"));
     }
     let (mutability, pointee, is_ref) = match ty {
@@ -4619,7 +4880,17 @@ fn eval_rodata_ref_const_v2(
         (Ty::Slice { .. }, Some(_)) => true,
         (Ty::Str, Some(_)) => is_ref,
         (Ty::Slice { .. } | Ty::Str, None) | (_, Some(_)) => false,
-        (_, None) => is_data_ty_v2(pointee),
+        (_, None) => {
+            let pointee_bytes = || {
+                let size = usize::try_from(layout_of_ty(pointee, true)?.size).ok()?;
+                bytes.get(usize::try_from(offset_bytes).ok()?..)?.get(..size)
+            };
+            is_data_ty_v2(pointee)
+                || is_ref
+                    && pointee_bytes().is_some_and(|bytes| {
+                        rodata_variant_is_data_v2(endian, pointee, &rodata_alloc_bytes(bytes))
+                    })
+        }
     };
     let empty = matches!((pointee, slice_len), (Ty::Slice { .. }, Some(0)))
         || matches!(pointee, Ty::Array { len: 0, .. });
@@ -4798,8 +5069,68 @@ fn projected_local_addr_v2(
     Ok((leaf_ty, ptr))
 }
 
+/// Type and address of `place` if it is in memory already. The place itself
+/// is not read, unlike the pointer and the enums on the way to it.
+fn place_in_memory_v2(
+    body_locals: &[Ty],
+    locals: &[LocalSlot],
+    moved: MoveView<'_>,
+    mem: &MemoryState,
+    place: &Place,
+    endian: TargetEndian,
+) -> Result<Option<(Ty, MemPlace)>, FaultDetail> {
+    let idx = place.local as usize;
+    let (Some(base_ty), Some(slot)) = (body_locals.get(idx), locals.get(idx)) else {
+        return Err(FaultDetail::unsupported("place local out of bounds"));
+    };
+    let projs = resolve_index_projs_v2(body_locals, locals, moved, mem, &place.projection, endian)?;
+    let ([ProjectionElem::Deref, rest @ ..], Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. }) =
+        (projs.as_slice(), base_ty)
+    else {
+        let LocalSlot::Indirect { place: base } = slot else { return Ok(None) };
+        return project_memory_place_v2(mem, moved, endian, base_ty, *base, &projs).map(Some);
+    };
+    match (read_ptr_slot_v2(base_ty, place.local, slot, moved, mem, endian, "place")?, &**pointee) {
+        (Val::SlicePtr { ptr, len }, Ty::Slice { elem }) => {
+            let (ty, alloc_id, offset) = slice_elem_addr_v2(mem, elem, ptr, len, rest)?;
+            Ok(Some((ty, MemPlace { alloc_id, offset })))
+        }
+        (Val::Ptr(PtrVal { alloc_id: None, .. }), _) => Ok(None),
+        (Val::Ptr(PtrVal { alloc_id: Some(alloc_id), offset_bytes, .. }), pointee) => {
+            let base = MemPlace { alloc_id, offset: offset_bytes };
+            let lay = layout_of_ty(pointee, true)
+                .ok_or_else(|| FaultDetail::unsupported("pointee has no Profile v2 layout"))?;
+            mem.read_bytes(base, lay.size, lay.align_log2)?;
+            project_memory_place_v2(mem, moved, endian, pointee, base, rest).map(Some)
+        }
+        _ => Err(FaultDetail::unsupported("place behind an unmodeled pointer")),
+    }
+}
+
+/// `&*location` for a `&core::panic::Location` in a local, which is the same
+/// handle (`reborrowPanicLocation`).
+fn reborrow_panic_location(
+    body_locals: &[Ty],
+    locals: &[LocalSlot],
+    mutability: Mutability,
+    local: u32,
+) -> Result<Val, FaultDetail> {
+    let local = local as usize;
+    if mutability != Mutability::Shared || body_locals.get(local) != Some(&Ty::OpaquePanicLocation)
+    {
+        return Err(FaultDetail::unsupported("reborrow of a place that is no panic location"));
+    }
+    match locals.get(local) {
+        Some(LocalSlot::Immediate { val: Some(location) }) => Ok(location.clone()),
+        Some(LocalSlot::Indirect { .. }) => {
+            Err(FaultDetail::unsupported("panic location in memory"))
+        }
+        _ => Err(FaultDetail::undefined("reborrow of an uninitialized panic location")),
+    }
+}
+
 /// `Rvalue::Cast` with `CastKind::Unsize`, matching `evalRvalueV2`'s
-/// `.cast .unsize` arm for `[T; N]` to `[T]`.
+/// `.cast .unsize` arm: `[T; N]` to `[T]`, and to a trait object.
 fn eval_unsize_cast_v2(
     mem: &MemoryState,
     endian: TargetEndian,
@@ -4808,6 +5139,10 @@ fn eval_unsize_cast_v2(
     cast_ty: &Ty,
 ) -> Result<Val, FaultDetail> {
     let unsupported = || FaultDetail::unsupported("unsupported Unsize cast in Profile v2");
+    // Capture casts a boxed error only to its own type.
+    if (src_ty, cast_ty) == (&Ty::OpaqueBoxedError, &Ty::OpaqueBoxedError) {
+        return Ok(src_val.clone());
+    }
     let (src_mut, src_pt, dst_mut, dst_pt, is_ref) = match (src_ty, cast_ty) {
         (
             Ty::Ref { mutability: src_mut, pointee: src_pt },
@@ -4819,12 +5154,15 @@ fn eval_unsize_cast_v2(
         ) => (*src_mut, src_pt.as_ref(), *dst_mut, dst_pt.as_ref(), false),
         _ => return Err(unsupported()),
     };
+    if matches!(dst_pt, Ty::DynTrait { .. }) {
+        return unsize_to_dyn_v2(mem, endian, src_ty, src_val, cast_ty);
+    }
     let (Ty::Array { elem, len }, Ty::Slice { elem: dst_elem }, Val::Ptr(ptr)) =
         (src_pt, dst_pt, src_val)
     else {
         return Err(unsupported());
     };
-    if !elem.structural_eq(dst_elem) {
+    if !elem.structural_eq(dst_elem) || *len > TargetLayout::current().usize_max() {
         return Err(unsupported());
     }
     if src_mut == Mutability::Shared && dst_mut == Mutability::Mut {
@@ -4945,7 +5283,7 @@ fn eval_ref_rvalue_v2(
             }
             let v = match slot {
                 LocalSlot::Dead => unreachable!("checked above"),
-                LocalSlot::PartialTuple { .. } => {
+                LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. } => {
                     return Err(FaultDetail::undefined_classified(
                         UbClass::MoveDeinitLocalRead,
                         "reborrowing partially moved slot",
@@ -5183,10 +5521,12 @@ fn eval_address_of_rvalue_v2(
             }
             match slot {
                 LocalSlot::Dead => unreachable!("checked above"),
-                LocalSlot::PartialTuple { .. } => Err(FaultDetail::undefined_classified(
-                    UbClass::MoveDeinitLocalRead,
-                    "AddressOf on partially moved slot",
-                )),
+                LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. } => {
+                    Err(FaultDetail::undefined_classified(
+                        UbClass::MoveDeinitLocalRead,
+                        "AddressOf on partially moved slot",
+                    ))
+                }
                 LocalSlot::Immediate { val } => val.clone().ok_or_else(|| {
                     FaultDetail::undefined_classified(
                         moved.as_view().uninit_local(place.local),
@@ -5387,10 +5727,12 @@ fn eval_fake_address_of_rvalue_v2(
             let read_slot = || -> Result<Val, FaultDetail> {
                 match slot {
                     LocalSlot::Dead => unreachable!("checked above"),
-                    LocalSlot::PartialTuple { .. } => Err(FaultDetail::undefined_classified(
-                        UbClass::MoveDeinitLocalRead,
-                        "FakeAddressOf on partially moved slot",
-                    )),
+                    LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. } => {
+                        Err(FaultDetail::undefined_classified(
+                            UbClass::MoveDeinitLocalRead,
+                            "FakeAddressOf on partially moved slot",
+                        ))
+                    }
                     LocalSlot::Immediate { val } => val.clone().ok_or_else(|| {
                         FaultDetail::undefined_classified(
                             moved.as_view().uninit_local(place.local),
@@ -5536,9 +5878,29 @@ fn eval_rvalue_v2(
             eval_ptr_offset_v2(mem, lay.size, p, &rhs_val)
         }
         Rvalue::Binary { op, left, right } => {
-            let l_val = eval_primitive_operand_v2(body_locals, locals, moved, mem, left, endian)?;
-            let r_val = eval_primitive_operand_v2(body_locals, locals, moved, mem, right, endian)?;
-            eval_bin_op(*op, &l_val, &r_val)
+            let init = |(ty, val)| match val {
+                ReadSlotVal::Init(val) => Ok((ty, val)),
+                ReadSlotVal::Uninit(class) => Err(FaultDetail::undefined_classified(
+                    class,
+                    "binary operator reading an uninitialized operand",
+                )),
+            };
+            let (l_ty, l_val) =
+                init(eval_operand_to_slot_v2(body_locals, locals, moved, mem, left, endian)?)?;
+            let (r_ty, r_val) =
+                init(eval_operand_to_slot_v2(body_locals, locals, moved, mem, right, endian)?)?;
+            match (&l_ty, &r_ty) {
+                (Ty::Float { width: l }, Ty::Float { width: r }) if l == r => {
+                    eval_float_cmp(*op, *l, &l_val, &r_val)
+                }
+                (Ty::FnPtr { id: l }, Ty::FnPtr { id: r }) if l == r => {
+                    eval_bin_op(*op, &l_val, &r_val)
+                }
+                _ if is_primitive_readable_ty(&l_ty) && is_primitive_readable_ty(&r_ty) => {
+                    eval_bin_op(*op, &l_val, &r_val)
+                }
+                _ => Err(FaultDetail::unsupported("binary operator on unmodeled operand types")),
+            }
         }
         Rvalue::Unary { op: UnOp::PtrMetadata, operand } => {
             let (src_ty, slot_val) =
@@ -5564,7 +5926,7 @@ fn eval_rvalue_v2(
                     Ok(Val::usize_val(*len))
                 }
                 (Ty::RawPtr { pointee, .. }, Val::SlicePtr { len, .. })
-                    if matches!(pointee.as_ref(), Ty::Slice { .. }) =>
+                    if matches!(pointee.as_ref(), Ty::Slice { .. } | Ty::Str) =>
                 {
                     if !dst_ty.is_usize() {
                         return Err(FaultDetail::unsupported(
@@ -5573,18 +5935,40 @@ fn eval_rvalue_v2(
                     }
                     Ok(Val::usize_val(*len))
                 }
-                (
-                    Ty::Ref { mutability: Mutability::Shared, pointee },
-                    Val::SlicePtr { len, .. },
-                ) if **pointee == Ty::Str => {
+                (Ty::Ref { mutability, pointee }, Val::SlicePtr { len, .. })
+                    if **pointee == Ty::Str =>
+                {
                     if !dst_ty.is_usize() {
                         return Err(FaultDetail::unsupported(
                             "str PtrMetadata destination must be usize",
                         ));
                     }
-                    ref_valid_in_mem(mem, endian, Mutability::Shared, pointee, &val)
+                    ref_valid_in_mem(mem, endian, *mutability, pointee, &val)
                         .map_err(downgrade_conservative_ref_check)?;
                     Ok(Val::usize_val(*len))
+                }
+                (
+                    Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. },
+                    Val::DynPtr { vtable, .. },
+                ) => {
+                    let Ty::DynTrait { trait_id } = pointee.as_ref() else {
+                        return Err(FaultDetail::unsupported("unsupported PtrMetadata operand"));
+                    };
+                    if !dst_ty.structural_eq(&Ty::DynMetadata { trait_id: *trait_id }) {
+                        return Err(FaultDetail::unsupported(
+                            "trait object PtrMetadata destination must be its DynMetadata",
+                        ));
+                    }
+                    if let Ty::Ref { mutability, .. } = &src_ty {
+                        ref_valid_in_mem(mem, endian, *mutability, pointee, &val)
+                            .map_err(downgrade_conservative_ref_check)?;
+                    }
+                    if mem.vtable(*vtable).is_none_or(|vt| vt.trait_id != *trait_id) {
+                        return Err(FaultDetail::undefined(
+                            "trait object with a vtable of another trait",
+                        ));
+                    }
+                    Ok(Val::DynMeta(*vtable))
                 }
                 (Ty::Ref { mutability, pointee }, Val::Ptr(_)) => {
                     if pointee.is_unsized() || *dst_ty != Ty::Unit {
@@ -5608,8 +5992,19 @@ fn eval_rvalue_v2(
             }
         }
         Rvalue::Unary { op, operand } => {
-            let val = eval_primitive_operand_v2(body_locals, locals, moved, mem, operand, endian)?;
-            eval_un_op(*op, &val)
+            match eval_operand_to_slot_v2(body_locals, locals, moved, mem, operand, endian)? {
+                (Ty::Float { width }, ReadSlotVal::Init(val)) if *op == UnOp::Neg => {
+                    eval_float_neg(width, &val)
+                }
+                (ty, ReadSlotVal::Init(val)) if is_primitive_readable_ty(&ty) => {
+                    eval_un_op(*op, &val)
+                }
+                (_, ReadSlotVal::Uninit(class)) => Err(FaultDetail::undefined_classified(
+                    class,
+                    "unary operator reading an uninitialized operand",
+                )),
+                _ => Err(FaultDetail::unsupported("unary operator on an unmodeled operand type")),
+            }
         }
         Rvalue::Cast { cast_kind: CastKind::IntToInt, operand, ty } => {
             let (src_ty, slot_val) =
@@ -5758,10 +6153,10 @@ fn eval_rvalue_v2(
             endian,
             true,
         ),
-        // Lean falls back to reading just the tag when the whole enum does not
-        // load (`readProjMemDiscriminantV2`); that case fails closed here.
+        // An enum in memory whose payload was moved out or is invalid still has
+        // a tag (`readProjMemDiscriminantV2`).
         Rvalue::Discriminant { place } => {
-            match read_place_v2(
+            let whole = read_place_v2(
                 body_locals,
                 locals,
                 moved,
@@ -5770,14 +6165,29 @@ fn eval_rvalue_v2(
                 place.local,
                 &place.projection,
                 endian,
-            ) {
-                Ok((src_ty, ReadSlotVal::Init(val))) => {
-                    discriminant_of_val_v2(&src_ty, dst_ty, Some(&val), None)
-                }
-                _ => Err(FaultDetail::unsupported(
-                    "Discriminant of a projected place without a whole valid value",
-                )),
+            );
+            if let Ok((src_ty, ReadSlotVal::Init(val))) = &whole {
+                return discriminant_of_val_v2(src_ty, dst_ty, Some(val), None);
             }
+            let leaf =
+                place_in_memory_v2(body_locals, locals, moved.as_view(), mem, place, endian)?;
+            match (leaf, whole) {
+                (Some((src_ty, leaf)), _) => {
+                    let class = UbClass::UninitMemoryRead;
+                    mem_discriminant_v2(mem, endian, &src_ty, dst_ty, leaf, class)
+                }
+                (None, Err(err)) => Err(err),
+                (None, Ok((src_ty, ReadSlotVal::Uninit(class)))) => {
+                    discriminant_of_val_v2(&src_ty, dst_ty, None, Some(class))
+                }
+                (None, Ok((_, ReadSlotVal::Init(_)))) => unreachable!("returned above"),
+            }
+        }
+        Rvalue::Ref { mutability, place }
+            if *dst_ty == Ty::OpaquePanicLocation
+                && place.projection == [ProjectionElem::Deref] =>
+        {
+            reborrow_panic_location(body_locals, locals, *mutability, place.local)
         }
         Rvalue::Ref { mutability, place } => {
             eval_ref_rvalue_v2(body_locals, locals, moved, mem, dst_ty, *mutability, place, endian)
@@ -5860,7 +6270,8 @@ fn eval_rvalue_v2(
             repeat_val_v2(val, *count)
         }
         Rvalue::AggregateStruct { ty, fields } => {
-            let Ty::Struct(sty) = ty else {
+            let whole = unfolded(ty);
+            let Ty::Struct(sty) = whole.as_ref() else {
                 return Err(FaultDetail::unsupported("AggregateStruct requires a struct type"));
             };
             if !dst_ty.structural_eq(ty) {
@@ -5870,7 +6281,7 @@ fn eval_rvalue_v2(
             }
             eval_struct_fields_v2(body_locals, locals, moved, mem, &sty.fields, fields, endian)
         }
-        Rvalue::AggregateAdtEnum { ty, variant_idx, fields } => match ty {
+        Rvalue::AggregateAdtEnum { ty, variant_idx, fields } => match unfolded(ty).as_ref() {
             Ty::AdtEnum(aty) if layout_of_ty(ty, true).is_some() => {
                 let Some(Ty::Struct(sty)) = aty.variants.get(*variant_idx) else {
                     return Err(FaultDetail::unsupported("enum aggregate variant out of bounds"));
@@ -5999,18 +6410,70 @@ fn eval_rvalue_v2(
         }
         Rvalue::Cast {
             cast_kind:
-                CastKind::BoxAsRawPtr
-                | CastKind::BoxAsRef
-                | CastKind::Transmute
-                | CastKind::UnsafeFnPointer
-                | CastKind::Unsupported,
-            ..
+                cast_kind @ (CastKind::Transmute | CastKind::BoxAsRef | CastKind::UnsafeFnPointer),
+            operand,
+            ty,
+        } => {
+            if !dst_ty.structural_eq(ty) {
+                return Err(FaultDetail::unsupported("cast destination type mismatch"));
+            }
+            let (src_ty, val) =
+                eval_init_operand_v2(body_locals, locals, moved, mem, operand, endian)?;
+            match (cast_kind, &src_ty, ty) {
+                (CastKind::Transmute, _, _) => transmute_v2(mem, endian, &src_ty, &val, ty),
+                (CastKind::BoxAsRef, _, _) => box_as_ref_v2(mem, endian, &src_ty, &val, ty),
+                (_, Ty::FnPtr { .. }, Ty::FnPtr { .. }) if check_val(&val, ty, true) => Ok(val),
+                _ => Err(FaultDetail::unsupported("UnsafeFnPointer cast of another type")),
+            }
         }
-        | Rvalue::ReifyFnPtr { .. }
+        Rvalue::ReifyFnPtr { callee, operand, ty } => {
+            if !dst_ty.structural_eq(ty) || !matches!(ty, Ty::FnPtr { .. }) {
+                return Err(FaultDetail::unsupported("ReifyFnPtr destination type mismatch"));
+            }
+            match eval_init_operand_v2(body_locals, locals, moved, mem, operand, endian)? {
+                (Ty::FnDef { .. }, Val::Unit) => fn_ptr_val(*callee),
+                _ => Err(FaultDetail::unsupported("ReifyFnPtr of a value that is not a function")),
+            }
+        }
+        Rvalue::AggregateUnion { union_ty: ty, field_idx, val } => {
+            if !dst_ty.structural_eq(ty) {
+                return Err(FaultDetail::unsupported("union aggregate destination mismatch"));
+            }
+            let (val_ty, val) = eval_init_operand_v2(body_locals, locals, moved, mem, val, endian)?;
+            union_from_field_v2(ty, *field_idx, &val_ty, &val, endian)
+        }
+        Rvalue::AggregateRawPtr { pointee_ty, mutability, data_ptr, meta } => {
+            let expected =
+                Ty::RawPtr { mutability: *mutability, pointee: Box::new(pointee_ty.clone()) };
+            if !dst_ty.structural_eq(&expected) {
+                return Err(FaultDetail::unsupported("raw pointer aggregate destination mismatch"));
+            }
+            let (data_ty, data) =
+                eval_init_operand_v2(body_locals, locals, moved, mem, data_ptr, endian)?;
+            let (meta_ty, meta) =
+                eval_init_operand_v2(body_locals, locals, moved, mem, meta, endian)?;
+            raw_ptr_from_parts_v2(pointee_ty, *mutability, (&data_ty, &data), (&meta_ty, &meta))
+        }
+        Rvalue::Cast { cast_kind: CastKind::BoxAsRawPtr | CastKind::Unsupported, .. }
         | Rvalue::Aggregate { .. }
-        | Rvalue::AggregateUnion { .. }
-        | Rvalue::AggregateRawPtr { .. }
         | Rvalue::Unsupported => Err(FaultDetail::unsupported("unmodeled Profile v2 MIR rvalue")),
+    }
+}
+
+/// Type and value of an operand that must be initialized.
+fn eval_init_operand_v2(
+    body_locals: &[Ty],
+    locals: &mut [LocalSlot],
+    moved: &mut MoveTracker<'_>,
+    mem: &mut MemoryState,
+    operand: &Operand,
+    endian: TargetEndian,
+) -> Result<(Ty, Val), FaultDetail> {
+    match eval_operand_to_slot_v2(body_locals, locals, moved, mem, operand, endian)? {
+        (ty, ReadSlotVal::Init(val)) => Ok((ty, val)),
+        (_, ReadSlotVal::Uninit(class)) => {
+            Err(FaultDetail::undefined_classified(class, "rvalue reading an uninitialized operand"))
+        }
     }
 }
 
@@ -6031,6 +6494,9 @@ fn val_nodes(val: &Val) -> u64 {
     };
     children.saturating_add(1)
 }
+
+/// Why no body of sequential Profile v2 makes some of the calls in the schema.
+const TREE_BORROWS_ONLY_MSG: &str = "only Tree Borrows captures contain this call";
 
 /// Non-fault outcome of a returning `CoreCallOp` in Profile v2, matching
 /// `Trusted.MirSemantics.CoreCallOutcome` (`.ok` vs `.panicked`).
@@ -6061,14 +6527,20 @@ fn exec_core_call_op(
             CoreCallOp::SliceIndexRange { .. }
             | CoreCallOp::SliceIndexRangeFrom { .. }
             | CoreCallOp::SliceIndexRangeTo { .. }
+            | CoreCallOp::SliceGetUncheckedRangeTo
+            | CoreCallOp::SliceGetUncheckedRangeFrom
+            | CoreCallOp::SliceGetUncheckedRange
+            | CoreCallOp::SliceGetUncheckedIndex
             | CoreCallOp::SliceIsEmpty { .. }
             | CoreCallOp::SliceLast { .. }
+            | CoreCallOp::SliceGet { .. }
             | CoreCallOp::SliceSplitAt { .. }
             | CoreCallOp::SliceFirstChunk { .. }
             | CoreCallOp::SliceLastChunk { .. }
             | CoreCallOp::SliceAsChunks { .. }
             | CoreCallOp::SliceAsChunksMut { .. }
             | CoreCallOp::ArrayTryFromSlice { .. }
+            | CoreCallOp::ArrayRefTryFromSlice { .. }
             | CoreCallOp::SliceCopyFromSlice { .. }
             | CoreCallOp::SliceAsPtr { .. }
             | CoreCallOp::SliceAsMutPtr { .. }
@@ -6102,6 +6574,146 @@ fn exec_core_call_op(
             | CoreCallOp::PtrCast { .. },
             _,
         ) => values_v2::exec_value_op_v2(mem, op, args, dst_ty, endian),
+        (
+            CoreCallOp::NumIsMultipleOf(_)
+            | CoreCallOp::NumNextMultipleOf(_)
+            | CoreCallOp::NumDivCeil(_)
+            | CoreCallOp::NumMidpoint(_)
+            | CoreCallOp::NumCheckedShl(_)
+            | CoreCallOp::NumSaturatingAdd(_)
+            | CoreCallOp::NumSaturatingSub(_)
+            | CoreCallOp::NumSaturatingMul(_)
+            | CoreCallOp::NumWrappingShl(_)
+            | CoreCallOp::NumWrappingShr(_)
+            | CoreCallOp::NumLeadingZeros(_)
+            | CoreCallOp::NumCountOnes(_)
+            | CoreCallOp::NumTrailingZeros(_)
+            | CoreCallOp::NumCountZeros(_)
+            | CoreCallOp::NumReverseBits(_)
+            | CoreCallOp::NumToLe(_)
+            | CoreCallOp::NumFromLe(_)
+            | CoreCallOp::NumToBe(_)
+            | CoreCallOp::NumFromBe(_)
+            | CoreCallOp::NumNextPowerOfTwo(_)
+            | CoreCallOp::NumIsPowerOfTwo(_)
+            | CoreCallOp::NumOverflowingAdd(_)
+            | CoreCallOp::NumOverflowingSub(_)
+            | CoreCallOp::NumOverflowingMul(_)
+            | CoreCallOp::NonZeroGet(_)
+            | CoreCallOp::NonZeroNew(_)
+            | CoreCallOp::NonZeroNewUnchecked(_)
+            | CoreCallOp::CmpMin(_)
+            | CoreCallOp::CmpMax(_)
+            | CoreCallOp::CmpClamp(_),
+            _,
+        ) => num_v2::exec_num_op_v2(op, args, dst_ty, endian),
+        (
+            CoreCallOp::ByteSliceCmp { .. }
+            | CoreCallOp::OrderingTest { .. }
+            | CoreCallOp::OrderingEq { .. }
+            | CoreCallOp::ArrayAsSlice
+            | CoreCallOp::BoundAsRef
+            | CoreCallOp::VecIndexFull
+            | CoreCallOp::StrToString
+            | CoreCallOp::StringAsStr
+            | CoreCallOp::CowAsBytes
+            | CoreCallOp::CowClone
+            | CoreCallOp::CowFromSlice
+            | CoreCallOp::CowFromVec
+            | CoreCallOp::CowIntoOwned,
+            _,
+        ) => bytes_v2::exec_byte_op_v2(mem, moved, op, args, dst_ty, endian),
+        (
+            CoreCallOp::OptionIsSome { .. }
+            | CoreCallOp::OptionIsNone { .. }
+            | CoreCallOp::OptionTake { .. }
+            | CoreCallOp::ResultIsOk { .. }
+            | CoreCallOp::ResultIsErr { .. }
+            | CoreCallOp::TryBranchOption { .. }
+            | CoreCallOp::TryBranchResult { .. }
+            | CoreCallOp::FromResidualOption { .. }
+            | CoreCallOp::FromResidualResult { .. }
+            | CoreCallOp::DefaultVal { .. },
+            _,
+        ) => options_v2::exec_option_op_v2(mem, moved, op, args, dst_ty, endian),
+        (
+            CoreCallOp::MemReplace { .. }
+            | CoreCallOp::MemSwap { .. }
+            | CoreCallOp::MemZeroed { .. }
+            | CoreCallOp::MemSizeOfVal { .. }
+            | CoreCallOp::MemAlignOfVal { .. }
+            | CoreCallOp::StrAsBytes
+            | CoreCallOp::ArrayEq { .. }
+            | CoreCallOp::PartialEqNe { .. }
+            | CoreCallOp::UnitPartialEq { .. }
+            | CoreCallOp::RefIntPartialEq { .. }
+            | CoreCallOp::RefIntOrdCmp { .. }
+            | CoreCallOp::ScalarClone { .. }
+            | CoreCallOp::ManuallyDropNew { .. }
+            | CoreCallOp::ManuallyDropIntoInner { .. }
+            | CoreCallOp::ManuallyDropDeref { .. }
+            | CoreCallOp::MaybeUninitUninit { .. }
+            | CoreCallOp::MaybeUninitNew { .. }
+            | CoreCallOp::MaybeUninitZeroed { .. }
+            | CoreCallOp::MaybeUninitWrite { .. }
+            | CoreCallOp::MaybeUninitAssumeInit { .. }
+            | CoreCallOp::MaybeUninitAssumeInitRead { .. }
+            | CoreCallOp::MaybeUninitAssumeInitRef { .. }
+            | CoreCallOp::MaybeUninitAssumeInitMut { .. }
+            | CoreCallOp::UnsafeCellNew { .. }
+            | CoreCallOp::UnsafeCellRawGet { .. }
+            | CoreCallOp::UnsafeCellGetMut { .. }
+            | CoreCallOp::UnsafeCellIntoInner { .. }
+            | CoreCallOp::AtomicNew { .. }
+            | CoreCallOp::AtomicGetMut { .. }
+            | CoreCallOp::AtomicIntoInner { .. }
+            | CoreCallOp::SpinLoop,
+            _,
+        ) => cells_v2::exec_cell_op_v2(mem, moved, op, args, dst_ty, endian),
+        (
+            CoreCallOp::PtrOffset { .. }
+            | CoreCallOp::PtrSub { .. }
+            | CoreCallOp::PtrWrappingOffset { .. }
+            | CoreCallOp::PtrWrappingAdd { .. }
+            | CoreCallOp::PtrWrappingSub { .. }
+            | CoreCallOp::PtrByteOffset { .. }
+            | CoreCallOp::PtrByteAdd { .. }
+            | CoreCallOp::PtrByteSub { .. }
+            | CoreCallOp::PtrWrappingByteOffset { .. }
+            | CoreCallOp::PtrWrappingByteAdd { .. }
+            | CoreCallOp::PtrWrappingByteSub { .. }
+            | CoreCallOp::PtrNull { .. }
+            | CoreCallOp::PtrSliceFromRawParts { .. }
+            | CoreCallOp::PtrRead { .. }
+            | CoreCallOp::PtrWrite { .. }
+            | CoreCallOp::PtrCopy { .. }
+            | CoreCallOp::PtrCopyFrom { .. }
+            | CoreCallOp::PtrSwap { .. }
+            | CoreCallOp::NonNullNewUnchecked { .. },
+            _,
+        ) => pointers_v2::exec_pointer_op_v2(mem, moved, op, args, dst_ty, endian),
+        (
+            CoreCallOp::VecNew { .. }
+            | CoreCallOp::VecWithCapacity { .. }
+            | CoreCallOp::VecLen
+            | CoreCallOp::VecPush
+            | CoreCallOp::VecResize
+            | CoreCallOp::VecExtendFromSlice
+            | CoreCallOp::VecIndex
+            | CoreCallOp::VecIndexMut
+            | CoreCallOp::VecDeref
+            | CoreCallOp::VecDerefMut
+            | CoreCallOp::VecReserve
+            | CoreCallOp::BoxFromVec
+            | CoreCallOp::BoxDeref
+            | CoreCallOp::BoxDerefMut
+            | CoreCallOp::BoxClone
+            | CoreCallOp::BoxNew { .. },
+            _,
+        ) => heap_v2::exec_heap_op_v2(mem, moved, op, args, dst_ty, endian),
+        (CoreCallOp::FmtWriteStr, _) => {
+            cells_v2::exec_fmt_write_str(mem, args, dst_ty, endian).map(CoreCallValue::Returned)
+        }
         (CoreCallOp::NeonDetect, _) => {
             Err(FaultDetail::unsupported("a NEON detector call has no modeled answer"))
         }
@@ -6134,6 +6746,18 @@ fn exec_core_call_op(
             | CoreCallOp::SimdAnd { .. }
             | CoreCallOp::SimdOr { .. }
             | CoreCallOp::SimdXor { .. }
+            | CoreCallOp::SimdDiv { .. }
+            | CoreCallOp::SimdRem { .. }
+            | CoreCallOp::SimdShl { .. }
+            | CoreCallOp::SimdShr { .. }
+            | CoreCallOp::SimdEq { .. }
+            | CoreCallOp::SimdNe { .. }
+            | CoreCallOp::SimdLt { .. }
+            | CoreCallOp::SimdLe { .. }
+            | CoreCallOp::SimdGt { .. }
+            | CoreCallOp::SimdGe { .. }
+            | CoreCallOp::SimdFromArray { .. }
+            | CoreCallOp::SimdToArray { .. }
             | CoreCallOp::X86Set1Epi32 { .. }
             | CoreCallOp::X86SetEpi64 { .. }
             | CoreCallOp::X86MulEpu32 { .. }
@@ -6159,69 +6783,6 @@ fn exec_core_call_op(
                 return Err(FaultDetail::unsupported("SliceLen destination must be usize"));
             }
             Ok(CoreCallValue::Returned(Val::usize_val(*len)))
-        }
-        (
-            CoreCallOp::SliceGetUncheckedRangeTo,
-            [
-                (Ty::Ref { mutability: in_mut, pointee }, val @ Val::SlicePtr { ptr, len }),
-                (Ty::RangeTo { elem: idx_ty }, Val::RangeTo(end_off)),
-            ],
-        ) if idx_ty.is_usize()
-            && matches!(
-                pointee.as_ref(),
-                Ty::Slice { elem }
-                    if matches!(elem.as_ref(), Ty::Int(IntTy { width: IntWidth::I8, signed: false }))
-            ) =>
-        {
-            let Ty::Ref { mutability: out_mut, pointee: dst_pt } = dst_ty else {
-                return Err(FaultDetail::unsupported(
-                    "SliceGetUncheckedRangeTo destination must be &[u8] or &mut [u8]",
-                ));
-            };
-            if !dst_pt.structural_eq(pointee) {
-                return Err(FaultDetail::unsupported(
-                    "SliceGetUncheckedRangeTo destination pointee mismatch",
-                ));
-            }
-            if *in_mut == Mutability::Shared && *out_mut == Mutability::Mut {
-                return Err(FaultDetail::undefined(
-                    "cannot produce &mut [u8] from &[u8] in get_unchecked",
-                ));
-            }
-            ref_valid_in_mem(mem, endian, *in_mut, pointee, val)?;
-            slice_get_unchecked_check(mem, *ptr, *len, 0, *end_off, 1).map(CoreCallValue::Returned)
-        }
-        (
-            CoreCallOp::SliceGetUncheckedRangeFrom,
-            [
-                (Ty::Ref { mutability: in_mut, pointee }, val @ Val::SlicePtr { ptr, len }),
-                (Ty::RangeFrom { elem: idx_ty }, Val::RangeFrom(start_off)),
-            ],
-        ) if idx_ty.is_usize()
-            && matches!(
-                pointee.as_ref(),
-                Ty::Slice { elem }
-                    if matches!(elem.as_ref(), Ty::Int(IntTy { width: IntWidth::I8, signed: false }))
-            ) =>
-        {
-            let Ty::Ref { mutability: out_mut, pointee: dst_pt } = dst_ty else {
-                return Err(FaultDetail::unsupported(
-                    "SliceGetUncheckedRangeFrom destination must be &[u8] or &mut [u8]",
-                ));
-            };
-            if !dst_pt.structural_eq(pointee) {
-                return Err(FaultDetail::unsupported(
-                    "SliceGetUncheckedRangeFrom destination pointee mismatch",
-                ));
-            }
-            if *in_mut == Mutability::Shared && *out_mut == Mutability::Mut {
-                return Err(FaultDetail::undefined(
-                    "cannot produce &mut [u8] from &[u8] in get_unchecked",
-                ));
-            }
-            ref_valid_in_mem(mem, endian, *in_mut, pointee, val)?;
-            slice_get_unchecked_check(mem, *ptr, *len, *start_off, *len, 1)
-                .map(CoreCallValue::Returned)
         }
         (
             CoreCallOp::PtrAdd { mutability, pointee },
@@ -6304,7 +6865,7 @@ fn exec_core_call_op(
                 || *dst_ty != Ty::Bool
                 || pointee.is_unsized()
                 || pointee.as_overflow_pair().is_some()
-                || !is_supported_v1_local_ty(pointee)
+                || !is_supported_pointee_v2(pointee)
                 || p.width != IntWidth::Isize
             {
                 return Err(FaultDetail::unsupported(
@@ -6606,7 +7167,62 @@ fn exec_core_call_op(
                 _ => Err(FaultDetail::unsupported("malformed overflow pair")),
             }
         }
-        _ => Err(FaultDetail::unsupported("invalid CoreCallOp arguments or signature")),
+        (
+            CoreCallOp::CellNew { .. }
+            | CoreCallOp::CellAsPtr { .. }
+            | CoreCallOp::CellGet { .. }
+            | CoreCallOp::CellSet { .. }
+            | CoreCallOp::CellReplace { .. }
+            | CoreCallOp::CellGetMut { .. }
+            | CoreCallOp::CellIntoInner { .. },
+            _,
+        ) => Err(FaultDetail::unsupported("`Cell` operations belong to Profile v3")),
+        (
+            CoreCallOp::SliceGetRange { .. }
+            | CoreCallOp::SliceCopyWithin { .. }
+            | CoreCallOp::OptionFallback { .. }
+            | CoreCallOp::VecIntoIter
+            | CoreCallOp::VecIntoIterNext
+            | CoreCallOp::SliceTake
+            | CoreCallOp::SliceMap
+            | CoreCallOp::RangeLen
+            | CoreCallOp::RangeClone
+            | CoreCallOp::SliceWindows,
+            _,
+        ) => Err(FaultDetail::unsupported(TREE_BORROWS_ONLY_MSG)),
+        (
+            CoreCallOp::AtomicLoad { .. }
+            | CoreCallOp::AtomicStore { .. }
+            | CoreCallOp::AtomicSwap { .. }
+            | CoreCallOp::AtomicCompareExchange { .. }
+            | CoreCallOp::AtomicCompareExchangeWeak { .. }
+            | CoreCallOp::AtomicFetchAdd { .. }
+            | CoreCallOp::AtomicFetchSub { .. }
+            | CoreCallOp::AtomicFetchAnd { .. }
+            | CoreCallOp::AtomicFetchOr { .. }
+            | CoreCallOp::AtomicFetchXor { .. }
+            | CoreCallOp::AtomicFetchMax { .. }
+            | CoreCallOp::AtomicFetchMin { .. }
+            | CoreCallOp::AtomicFence
+            | CoreCallOp::AtomicCompilerFence,
+            _,
+        ) => {
+            Err(FaultDetail::unsupported("ordered atomic accesses belong to the concurrent model"))
+        }
+        // Admission refuses a body with both kinds of pointers, except the
+        // closed one of `single_array_access_v2`.
+        (
+            CoreCallOp::MaybeUninitAsPtr { .. }
+            | CoreCallOp::MaybeUninitAsMutPtr { .. }
+            | CoreCallOp::UnsafeCellGet { .. }
+            | CoreCallOp::AtomicAsPtr { .. }
+            | CoreCallOp::SliceFromRawParts { .. }
+            | CoreCallOp::SliceFromRawPartsMut { .. },
+            _,
+        ) => Err(FaultDetail::unsupported("references and raw pointers mix only in Profile v3")),
+        _ => Err(FaultDetail::unsupported(format!(
+            "no rule for {op:?} with these argument and result types"
+        ))),
     }
 }
 
@@ -6735,13 +7351,11 @@ fn discriminant_of_val_v2(
     uninit_class: Option<UbClass>,
 ) -> Result<Val, FaultDetail> {
     let discr = match src_ty {
-        Ty::Enum(ety) => IntTy { width: ety.discr_width, signed: ety.discr_signed },
-        Ty::Ordering => IntTy { width: IntWidth::I8, signed: true },
-        Ty::Option { .. } => IntTy { width: IntWidth::Isize, signed: true },
-        Ty::AdtEnum(aty) => aty.layout.discr,
-        _ => return Err(FaultDetail::unsupported("Discriminant of a value that is not an enum")),
+        Ty::Enum(ety) => Some(IntTy { width: ety.discr_width, signed: ety.discr_signed }),
+        Ty::Ordering => Some(IntTy { width: IntWidth::I8, signed: true }),
+        _ => None,
     };
-    if !dst_ty.structural_eq(&Ty::Int(discr)) {
+    if discr.is_some_and(|discr| !dst_ty.structural_eq(&Ty::Int(discr))) {
         return Err(FaultDetail::unsupported("Discriminant destination type mismatch"));
     }
     let Some(val) = val else {
@@ -6750,22 +7364,17 @@ fn discriminant_of_val_v2(
             "Discriminant read on uninitialized enum",
         ));
     };
-    let bits = match (src_ty, val) {
-        (Ty::Enum(ety), _) => {
-            return eval_discriminant_of_val(ety, Some(val), UbClass::UninitMemoryRead);
-        }
+    match (src_ty, val) {
+        (Ty::Enum(ety), _) => eval_discriminant_of_val(ety, Some(val), UbClass::UninitMemoryRead),
         (Ty::Ordering, _) => {
-            return eval_ordering_discriminant_of_val(Some(val), UbClass::UninitMemoryRead);
+            eval_ordering_discriminant_of_val(Some(val), UbClass::UninitMemoryRead)
         }
-        (Ty::Option { .. }, Val::OptionVal(payload)) => u128::from(payload.is_some()),
-        (Ty::AdtEnum(aty), Val::AdtVal { variant, .. }) => {
-            *aty.layout.discriminants.get(*variant).ok_or_else(|| {
-                FaultDetail::unsupported("enum value without a recorded discriminant")
-            })?
+        (_, Val::OptionVal(payload)) => {
+            variant_discriminant_v2(src_ty, dst_ty, usize::from(payload.is_some()))
         }
-        _ => return Err(FaultDetail::unsupported("mismatched enum value in Discriminant")),
-    };
-    Ok(Val::Scalar(ScalarVal::new(discr.width, discr.signed, bits)))
+        (_, Val::AdtVal { variant, .. }) => variant_discriminant_v2(src_ty, dst_ty, *variant),
+        _ => Err(FaultDetail::unsupported("mismatched enum value in Discriminant")),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6804,39 +7413,31 @@ fn eval_discriminant_rvalue(
                 "Discriminant read on partially moved tuple is unsupported",
             ));
         }
+        LocalSlot::MovedEnum { variant } => {
+            return variant_discriminant_v2(src_ty, dst_ty, *variant as usize);
+        }
         LocalSlot::Indirect { place } => {
             if !projection.is_empty() {
                 return Err(FaultDetail::unsupported(
                     "projected Discriminant rvalue is unsupported",
                 ));
             }
-            let is_adt = enable_profile_v2 && matches!(src_ty, Ty::AdtEnum(_));
-            if !is_adt && !matches!(src_ty, Ty::Enum(_) | Ty::Ordering) {
+            let class = moved.uninit_indirect_local(local, *place, src_ty, enable_profile_v2);
+            if enable_profile_v2 {
+                return mem_discriminant_v2(mem, endian, src_ty, dst_ty, *place, class);
+            }
+            if !matches!(src_ty, Ty::Enum(_) | Ty::Ordering) {
                 return Err(FaultDetail::unsupported(
                     "Discriminant rvalue requires fieldless enum or Ordering local",
                 ));
             }
-            // Lean reads only the tag of a payload enum in memory
-            // (`readMemDiscriminantV2`), so an invalid payload is no evidence
-            // of undefined behavior here.
-            if is_adt {
-                return match load_indirect(mem, endian, src_ty, *place, true) {
-                    Ok(Some(val)) => discriminant_of_val_v2(src_ty, dst_ty, Some(&val), None),
-                    _ => Err(FaultDetail::unsupported(
-                        "Discriminant of a payload enum without a whole valid value",
-                    )),
-                };
-            }
-            (
-                load_indirect(mem, endian, src_ty, *place, enable_profile_v2)?,
-                moved.uninit_indirect_local(local, *place, src_ty, enable_profile_v2),
-            )
+            (load_indirect(mem, endian, src_ty, *place, enable_profile_v2)?, class)
         }
     };
     match src_ty {
         Ty::Enum(ety) => eval_discriminant_of_val(ety, opt_val.as_ref(), class),
         Ty::Ordering => eval_ordering_discriminant_of_val(opt_val.as_ref(), class),
-        Ty::Option { .. } | Ty::AdtEnum(_) if enable_profile_v2 => {
+        Ty::Option { .. } | Ty::AdtEnum(_) | Ty::RecAdt { .. } if enable_profile_v2 => {
             discriminant_of_val_v2(src_ty, dst_ty, opt_val.as_ref(), Some(class))
         }
         _ => Err(FaultDetail::unsupported(

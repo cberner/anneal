@@ -24,4 +24,10 @@ pub enum CallVia {
     /// `PartialOrd` default comparison (`lt`/`le`/`gt`/`ge`) forwarding to
     /// `partial_cmp`.
     PartialOrd { greater: bool, or_equal: bool },
+    /// `Option::map`, which calls the closure on `Some`.
+    OptionMap,
+    /// `Iterator::all` over `core::slice::Windows`.
+    WindowsAll,
+    /// `Iterator::sum` over a `Map` of byte `Cow`s.
+    MappedSum,
 }

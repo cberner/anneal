@@ -33,6 +33,22 @@ pub struct StructLayout {
 pub struct StructTy {
     pub layout: StructLayout,
     pub fields: Vec<Ty>,
+    /// The id of the struct in Lean, if it is not the one in `layout`. Capture
+    /// keeps the ids above `u32::MAX` for `String` and for iterators, whose
+    /// values obey more rules than those of a struct with the same fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lean_id: Option<u64>,
+}
+
+impl StructTy {
+    /// `lean_id` of `alloc::string::String`.
+    pub const STRING_ID: u64 = 2 << 32;
+
+    /// Whether capture keeps the id of `self` for a type of the standard
+    /// library.
+    pub fn has_reserved_id(&self) -> bool {
+        self.lean_id.is_some_and(|id| id > u64::from(u32::MAX))
+    }
 }
 
 /// Pointer-free union type matching `Trusted.MirAst.MirTy.union_`, whose fields

@@ -86,8 +86,8 @@ CI ergonomics:
      model); calls that only a capture for Tree Borrows contains, such as
      `windows` and `Option::map`; float arithmetic; `next_multiple_of` and
      `div_ceil` with zero, and an overflowing `next_power_of_two`; and code that
-     the capture itself marks as unsupported, such as a panic with a formatted
-     message.
+     the capture itself marks as unsupported, such as a panic whose message
+     shows anything but integers, `bool`s, and `char`s.
    - In one place the evaluator is narrower than Lean, and also answers
      `Unsupported`: it does not access an under-aligned field of a packed
      struct.

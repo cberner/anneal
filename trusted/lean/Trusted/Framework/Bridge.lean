@@ -142,7 +142,8 @@ verification. -/
     (.selectedUnitScope :: .rawLegacySpec :: mirProfileV2ModelGaps)
 
 /-- Wrap a Profile v2 whole-crate `CrateV2` into a
-`MirVerificationEnvelope`, on the machine of the program's target. -/
+`MirVerificationEnvelope`, with the byte order of the program's target and the
+default layout, `lp64Layout`. -/
 @[reducible] noncomputable def legacyCrateEnvelopeV2 (c : CrateV2) :
     MirVerificationEnvelope :=
   mkLegacyEnvelope
@@ -154,7 +155,8 @@ verification. -/
     (legacyCrateGapsV2 c.program)
 
 /-- Wrap a Profile v2 selected-unit `CrateV2` into a
-`MirVerificationEnvelope`, on the machine of the program's target. -/
+`MirVerificationEnvelope`, with the byte order of the program's target and the
+default layout, `lp64Layout`. -/
 @[reducible] noncomputable def legacyUnitEnvelopeV2 (c : CrateV2) :
     MirVerificationEnvelope :=
   mkLegacyEnvelope
@@ -192,9 +194,9 @@ nor proof modules can substitute a synthetic `ExecutionModel`. -/
       claimShapes gaps)
 
 /-- Model-pinned structured Profile v2 Pass-1 root obligation, fixing
-`ExecutionModel` to `MirProfileV2` on the machine of `program.target` inside
-`Trusted.*` so neither specification nor proof modules can substitute a
-synthetic `ExecutionModel`. -/
+`ExecutionModel` to `MirProfileV2` with the byte order of `program.target` and
+the default layout, `lp64Layout`, inside `Trusted.*` so neither specification
+nor proof modules can substitute a synthetic `ExecutionModel`. -/
 @[reducible] def MirEnvelopeTheoremV2
     (program : Program)
     (entries : List MirVerifiedEntry)
@@ -245,7 +247,9 @@ semantics), `MirProfileV3Tb` for experimental Profile v3 Tree Borrows captures
 
 /-- Scope-pinned envelope predicate over `mirEnvelopeModel c.program`
 (`.selectedUnitScope` is defense-in-depth alongside `EnvelopeCommonValid` +
-`mirProgramIsPartialScope`), on the machine of the program's target. -/
+`mirProgramIsPartialScope`), with the byte order of the program's target and
+the default layout, `lp64Layout`. The models refuse a program whose target has
+another layout, for example 32-bit pointers. -/
 @[reducible] def MirEnvelopeHolds
     (scope : VerificationScope) (c : MirEnvelope) : Prop :=
   c.program.scope = scope ∧

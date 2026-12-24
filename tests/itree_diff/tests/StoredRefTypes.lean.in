@@ -1,0 +1,133 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Trusted.MirSemantics
+open Trusted.MirAst Trusted.MirSemantics
+set_option maxRecDepth 100000
+
+/-! The rules for stored references ask a few questions about a type, each with
+its own recursion over the types. Check for every type up to a certain depth, of
+every constructor, that a recursion misses nothing in an admitted type, and that
+no step gives the wrong fault because it does not ask. -/
+
+def u8 : MirTy := .int .i8 false
+def usize : MirTy := .int .isize false
+
+noncomputable def enum (id : Nat) (discriminants : List Nat) (variants : List (List MirTy)) :
+    MirTy :=
+  .adtEnum ⟨id, 24, 3, .isize, true, discriminants, 0, .isize, false, 0, 0, .single⟩
+    (variants.map (.struct_ ⟨id + 1, 24, 3, List.replicate 3 0⟩))
+
+noncomputable def wraps (t : MirTy) : List MirTy :=
+  [.ref .shared t, .ref .mut t, .ref .shared (.slice t), .ref .mut (.slice t), .rawPtr .mut t,
+    .option t, .vec t, .box t, .box (.slice t), .array t 2, .tuple [t, u8],
+    .struct_ ⟨1, 8, 3, [0]⟩ [t], .struct_ ⟨2, 24, 3, [0, 8, 16]⟩ [u8, t, .ref .shared u8],
+    .struct_ ⟨4294967296, 16, 3, [0]⟩ [.ref .shared (.slice t)],
+    .struct_ ⟨4294967296, 24, 3, [0, 16]⟩ [.ref .shared (.slice t), usize],
+    enum 10 [0, 1] [[], [t]], enum 20 [0, 1] [[t], [.vec u8]], enum 30 [0, 1, 2] [[t], [t], []],
+    .union_ ⟨3, 8, 3, [0, 0]⟩ [t, u8], .recAdt 5 (.struct_ ⟨5, 24, 3, [0, 8]⟩
+      [t, .option (.box (.recSelf 5))]),
+    .unsafeCell t, .atomic t, .range t, .rangeTo t, .rangeFrom t]
+
+/-- The innermost types, each with the least number of shapes around it that are
+admitted, and that are a struct which `CoerceShared` may copy. Those of the last
+line lead to a place that holds references. -/
+noncomputable def leaves : List (MirTy × Nat × Nat) :=
+  let holder := MirTy.struct_ ⟨6, 8, 3, [0]⟩ [.ref .shared u8]
+  let cow := enum 40 [0, 1] [[.ref .shared (.slice u8)], [.vec u8]]
+  [(.unit, 308, 47), (.bool, 329, 49), (u8, 331, 49), (usize, 355, 51), (.str, 22, 4),
+    (.slice u8, 43, 6), (.nonZero .i8 false, 290, 44), (.fnPtr 0, 264, 41), (.fmtFormatter, 4, 0),
+    (.dynTrait 0, 12, 0), (.opaqueBoxedError, 51, 34), (.recSelf 5, 28, 4), (cow, 15, 0),
+    (.ref .shared (.ref .mut u8), 43, 0), (.ref .shared holder, 47, 0), (.ref .mut holder, 47, 0),
+    (.ref .mut (.option (.ref .shared u8)), 47, 0)]
+
+/-- `t` and the types that a value of type `t` consists of, or owns. -/
+noncomputable def parts : Nat → MirTy → List MirTy
+  | 0, t => [t]
+  | fuel + 1, t =>
+    t :: match t with
+    | .slice e | .array e _ | .vec e | .box e | .option e | .range e | .rangeTo e | .rangeFrom e
+    | .unsafeCell e | .atomic e | .recAdt _ e => parts fuel e
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs => fs.flatMap (parts fuel)
+    | _ => []
+
+/-- `rule` finds in an admitted type whatever it finds in a part of it. -/
+noncomputable def missesNothing (rule : MirTy → Bool) (t : MirTy) : Bool :=
+  !isSupportedV2LocalTy t || rule t || !(parts 9 t).any rule
+
+/-- A payload enum with a reference to a key, which has a check of its own
+(`tyHasRefToHolderV2`). -/
+noncomputable def isKeyEnum (t : MirTy) : Bool := isBorrowedRangeEnum t || isByteCow t
+
+/-- What a step may find not valid without asking what it is: a value that
+`mem::replace` and `mem::swap` move, the state of an iterator, a key that a
+collection compares, and the value in a `Result`. -/
+noncomputable def isAdmittedAtAStep (t : MirTy) : Bool :=
+  isSizedNoRefV2Ty t || isOwnedDataTyV2 t ||
+    isSliceIteratorState t && isSupportedV2LocalTy t || isSupportedV2DataTy t ||
+    isSharedArrayRefTyV2 t || !tyHasRefToHolderV2 t
+
+/-- `t` with a shared reference for each `&mut` in a field: what `CoerceShared`
+may turn a struct `t` into. -/
+noncomputable def shared : Nat → MirTy → MirTy
+  | fuel + 1, .struct_ l fs => .struct_ l (fs.map (shared fuel))
+  | _, .ref .mut t => .ref .shared t
+  | _, t => t
+
+noncomputable def isCoerced (t : MirTy) : Bool := isCoerceSharedStructPairV2 t (shared 9 t)
+
+noncomputable def isRefToRef : MirTy → Bool
+  | .ref _ (.ref _ _) => true
+  | _ => false
+
+/-- A payload enum that a Tree Borrows program may have in a local. A concurrent
+program has no others. If a reference to a reference is in one, `?` and `unwrap`
+must follow the inner reference, which only the sequential model does. -/
+noncomputable def isTbEnum (t : MirTy) : Bool :=
+  t matches .adtEnum _ _ && isSupportedTbLocalTy t
+
+example : isTbEnum (enum 10 [0, 1] [[], [.ref .shared u8]]) = true := by decide +kernel
+
+noncomputable def isRight (t : MirTy) : Bool :=
+  (isKeyEnum t || missesNothing tyHasRefToHolderV2 t) &&
+    missesNothing tyStoresRefsV2 t &&
+    missesNothing tyNeedsRefHolderV2 t &&
+    missesNothing valueOnlySequentialV2 t &&
+    (!isTbEnum t || !(parts 9 t).any isRefToRef) &&
+    (!isAdmittedAtAStep t || !tyFollowsStoredRefsV2 t) &&
+    (!isCoerced t || !(tyFollowsStoredRefsV2 t || tyFollowsStoredRefsV2 (shared 9 t)))
+
+/-- Whether each type around leaf `i` is right, and enough of them are admitted
+and copied. -/
+noncomputable def isCovered (i : Nat) : Bool :=
+  match leaves.drop i with
+  | [] => false
+  | (leaf, admitted, coerced) :: _ =>
+    let types := wraps leaf ++ (wraps leaf).flatMap wraps
+    types.all isRight &&
+      Nat.ble admitted (types.filter isSupportedV2LocalTy).length &&
+      Nat.ble coerced (types.filter isCoerced).length
+
+-- One theorem for each leaf, which bounds the memory that the kernel needs.
+example : isCovered 0 = true := by decide +kernel
+example : isCovered 1 = true := by decide +kernel
+example : isCovered 2 = true := by decide +kernel
+example : isCovered 3 = true := by decide +kernel
+example : isCovered 4 = true := by decide +kernel
+example : isCovered 5 = true := by decide +kernel
+example : isCovered 6 = true := by decide +kernel
+example : isCovered 7 = true := by decide +kernel
+example : isCovered 8 = true := by decide +kernel
+example : isCovered 9 = true := by decide +kernel
+example : isCovered 10 = true := by decide +kernel
+example : isCovered 11 = true := by decide +kernel
+example : isCovered 12 = true := by decide +kernel
+example : isCovered 13 = true := by decide +kernel
+example : isCovered 14 = true := by decide +kernel
+example : isCovered 15 = true := by decide +kernel
+example : isCovered 16 = true := by decide +kernel

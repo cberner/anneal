@@ -15,13 +15,13 @@ use alloc::{boxed::Box, vec};
 
 use super::{
     CoreCallValue,
-    options_v2::{check_payload, has_own_layout, is_option_enum},
+    options_v2::{check_payload, is_option_enum, option_is_native},
 };
 use crate::{
     ir::{CastKind, CoreCallOp, IntTy, IntWidth, Mutability, Ty},
     memory::{
         MemoryState, TargetEndian, decode_uint, encode_uint, int_layout, layout_of_ty,
-        refs_valid_in_mem,
+        ref_or_refs_valid, refs_fault, refs_valid_in_mem,
     },
     ops::eval_int_to_int_cast,
     target::TargetLayout,
@@ -252,23 +252,25 @@ fn exec_option_unwrap(
     match args {
         [(Ty::Option { elem }, Val::OptionVal(opt))] if inner.structural_eq(elem) => match opt {
             Some(v) => {
-                refs_valid_in_mem(mem, endian, inner, v)?;
+                ref_or_refs_valid(mem, endian, inner, v)?;
                 returned((**v).clone())
             }
             None => Ok(CoreCallValue::Panicked(NONE)),
         },
         [(ty @ Ty::AdtEnum(_), Val::AdtVal { variant, payload })] => {
             // Lean gives an `Option` with its own layout no other form.
-            if !is_option_enum(ty, inner) || has_own_layout(inner) {
+            if !is_option_enum(ty, inner) || option_is_native(inner) {
                 return Err(signature_mismatch());
             }
             match (variant, payload.as_ref()) {
                 (0, Val::Tuple(vs)) if vs.is_empty() => Ok(CoreCallValue::Panicked(NONE)),
                 (1, Val::Tuple(vs)) if vs.len() == 1 => {
-                    check_payload(mem, endian, inner, &vs[0])?;
+                    ref_or_refs_valid(mem, endian, inner, &vs[0])?;
                     if !check_val(&vs[0], inner, true) {
-                        return Err(FaultDetail::undefined("invalid Option payload in unwrap"));
+                        let err = FaultDetail::undefined("invalid Option payload in unwrap");
+                        return Err(refs_fault(core::slice::from_ref(inner), err));
                     }
+                    check_payload(mem, endian, inner, &vs[0])?;
                     returned(vs[0].clone())
                 }
                 _ => Err(FaultDetail::undefined("invalid Option value in unwrap")),

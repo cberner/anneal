@@ -717,8 +717,15 @@ pub(super) fn collect_fake_ptr_metadata_locals_v2(
 /// so its type is unobservable. Such a local whose type is outside the
 /// Profile v2 local fragment, or does not translate, gets `()` instead of
 /// failing the body; `rustc` leaves such locals behind when it removes the
-/// fake borrows of a match guard. Every other local keeps its translation,
-/// so this depends only on the body.
+/// fake borrows of a match guard. So does one whose type leads to a place with
+/// references ([`Ty::needs_ref_holder_v2`]), which only the default profile
+/// admits: a body is the same in every mode if it only has such a type here.
+/// Every other local keeps its translation, so this depends only on the body.
+///
+/// What is left of a fake borrow still counts as a reference for the check that
+/// a body has none next to a raw pointer. A type that leads to a place with
+/// references is no loss to that check: the local through which the `match`
+/// gets to the place has or leads to those references, too.
 pub(crate) fn dead_local_ty(
     idx: usize,
     arg_count: usize,
@@ -729,7 +736,7 @@ pub(crate) fn dead_local_ty(
         return translated;
     }
     match translated {
-        Ok(t) if t.is_sized() && t.is_supported_v2_local() => Ok(t),
+        Ok(t) if t.is_sized() && t.is_supported_v2_local() && !t.needs_ref_holder_v2() => Ok(t),
         _ => Ok(Ty::Unit),
     }
 }
@@ -1113,6 +1120,7 @@ pub(crate) fn validate_local_tys_for_mode(
     fake_meta_locals: &BTreeSet<usize>,
     mode: AliasingMode,
 ) -> Result<(), String> {
+    let _scope = mode.enter();
     match mode {
         AliasingMode::NoAliasingV2 => {
             validate_local_tys_with_exemptions(local_tys, fake_meta_locals)
@@ -1617,6 +1625,7 @@ impl Body {
         mode: AliasingMode,
         vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
+        let _scope = mode.enter();
         if matches!(abi, AbiKind::C { unwind: true } | AbiKind::System { unwind: true }) {
             return Err("unwinding foreign stub ABIs are unsupported".into());
         }
@@ -1640,15 +1649,17 @@ impl Body {
             return Err("external stubs may not transfer Arc<[u8]> records".into());
         }
         // Mirrors `Trusted.MirSemantics.StubBodyStaticAdmittedTb`, which admits
-        // references behind references in signatures under Tree Borrows.
-        if let Some((idx, ty)) = local_tys
-            .iter()
-            .enumerate()
-            .find(|(_, ty)| mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2())
-        {
+        // references behind references in signatures under Tree Borrows. The
+        // assumptions about any other stub do not follow the inner references
+        // (`Trusted.MirSemantics.StubBodyStaticAdmittedV2`).
+        if let Some((idx, ty)) = local_tys.iter().enumerate().find(|(_, ty)| {
+            mode != AliasingMode::TreeBorrowsV3
+                && (ty.has_nested_ref_v2() || ty.needs_ref_holder_v2())
+        }) {
             return Err(format!(
-                "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
-                 which Profile v2 does not admit in this signature"
+                "signature local _{idx} of type {ty:?} contains {}, \
+                 which Profile v2 does not admit in this signature",
+                ty.refs_refused_in_signatures()
             ));
         }
         Ok(Self {
@@ -1789,6 +1800,7 @@ impl Body {
         mode: AliasingMode,
         vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
+        let _scope = mode.enter();
         if identity.is_empty() {
             return Err("captured function identity must not be empty".into());
         }
@@ -1811,7 +1823,9 @@ impl Body {
         if mode == AliasingMode::ConcurrentV2 {
             check_raw_ptrs_confined_to_unsafe_cell(&local_tys, &blocks, None)?;
         }
-        // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`.
+        // Mirrors `Trusted.MirSemantics.bodyReturnsNestedRefV2` and
+        // `bodyTakesPtrInCellV2`, and `bodyHasNestedRefSignatureV2` for
+        // concurrent programs.
         // External stubs use the stricter signature check above.
         for (idx, ty) in local_tys[..=arg_count].iter().enumerate() {
             Self::check_signature_local(idx, arg_count, ty, mode)?;
@@ -1860,6 +1874,9 @@ impl Body {
         })
     }
 
+    /// Refuses a signature whose references the entry or return checks of
+    /// `mode` do not follow (`Trusted.MirSemantics.bodyReturnsNestedRefV2`,
+    /// `bodyTakesPtrInCellV2`, `bodyHasNestedRefSignatureV2`).
     pub(crate) fn check_signature_local(
         idx: usize,
         arg_count: usize,
@@ -1877,6 +1894,25 @@ impl Body {
             && matches!(ty, Ty::Ref { mutability: Mutability::Shared, pointee }
                 if pointee.is_shared_bytes())
         {
+            return Ok(());
+        }
+        // The sequential entry check follows every reference that a parameter
+        // reaches, except through a cell, but the return check looks only at
+        // the references in the returned value itself.
+        if mode == AliasingMode::NoAliasingV2 {
+            if idx > 0 && ty.has_ptr_in_cell_v2() {
+                return Err(format!(
+                    "signature local _{idx} of type {ty:?} holds a reference or a heap buffer in \
+                     a cell, which Profile v2 does not admit in a parameter"
+                ));
+            }
+            if idx == 0 && ty.has_ref_to_holder_v2() {
+                return Err(format!(
+                    "signature local _{idx} of type {ty:?} contains {}, \
+                     which Profile v2 does not admit in a return type",
+                    ty.refs_refused_in_signatures()
+                ));
+            }
             return Ok(());
         }
         // A comparison of borrowed tuple fields takes references to
@@ -1907,6 +1943,7 @@ impl Body {
         blocks: &[Block],
         mode: AliasingMode,
     ) -> SiteErrors {
+        let _scope = mode.enter();
         let mut errors = Vec::new();
         if blocks.is_empty() {
             return errors;
@@ -4194,8 +4231,9 @@ impl Body {
                         (
                             CoreCallOp::OptionIsSome { inner } | CoreCallOp::OptionIsNone { inner },
                             [Ty::Ref { pointee, .. }],
-                        ) if inner.is_sized_no_ref()
+                        ) if (inner.is_sized_no_ref()
                             && inner.is_option_payload_supported_v2()
+                            || pointee.is_ref_holder_v2())
                             && matches!(&**pointee, Ty::Option { elem } if **elem == *inner)
                             && dst_ty == Ty::Bool => {}
                         // An `Option<inner>` that is a payload enum
@@ -4917,6 +4955,16 @@ impl Body {
                                     mutability: Mutability::Mut,
                                     pointee: Box::new(ty.clone()),
                                 } => {}
+                        // Ordinary code gets here with a type that holds a
+                        // reference, so the text names the rule.
+                        (CoreCallOp::MemReplace { ty } | CoreCallOp::MemSwap { ty }, _)
+                            if !(ty.is_sized_no_ref() || ty.is_owned_data()) =>
+                        {
+                            return Err(format!(
+                                "invalid CoreCall {op:?}: `mem::replace` and `mem::swap` take \
+                                 plain or owned data, with no reference or raw pointer in it"
+                            ));
+                        }
                         _ => {
                             return Err(format!(
                                 "invalid CoreCall {op:?} arguments {arg_tys:?} -> {dst_ty:?}"

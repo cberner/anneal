@@ -30,6 +30,8 @@ mod indirect_calls;
 mod neon;
 #[path = "profile_v2_core_ops/ownership.rs"]
 mod ownership;
+#[path = "profile_v2_core_ops/ref_holders.rs"]
+mod ref_holders;
 #[path = "profile_v2_core_ops/references_and_admission.rs"]
 mod references_and_admission;
 #[path = "profile_v2_core_ops/schema_walk.rs"]

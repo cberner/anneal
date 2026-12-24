@@ -19,6 +19,7 @@ mod detection;
 mod fake_address_of;
 mod neon;
 mod profile_v2;
+mod ref_holders;
 mod types_layout;
 
 fn u8_ty() -> Ty {

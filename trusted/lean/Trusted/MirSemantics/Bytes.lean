@@ -757,6 +757,40 @@ noncomputable def decodeSimdLaneV2 (endian : TargetEndian)
       | .ok v => .ok (some v)
       | .error k => .error k
 
+/-- Bytes of an `Option` whose payload type `inner` is a reference
+(`isOptionRefPointeeV2`): `Some` is the reference's own encoding `encodeRef`,
+and `None` has a null data pointer. For a wide reference, `None` leaves the
+length uninitialized, because only the tag, which is the pointer, is written
+(`compiler/rustc_const_eval/src/interpret/discriminant.rs:25-31`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "Some((tag, tag_field)) => {
+> ...
+>     let tag_dest = self.project_field(dest, tag_field)?;
+>     self.write_scalar(tag, &tag_dest)
+> }"
+
+A null reference under `Some` is refused, since it is the `None` niche. Any
+other `inner` has no such encoding. -/
+noncomputable def encodeOptionRefV2 (inner : MirTy) (optV : Option Val)
+    (encodeRef : Val → Except FaultKind (List AllocByte)) :
+    Except FaultKind (List AllocByte) :=
+  match layoutOfOptionRefV2 inner with
+  | none => .error .unsupported
+  | some lay =>
+    match optV with
+    | none =>
+      .ok (List.replicate tp.ptrBytes (AllocByte.init 0 none) ++
+        List.replicate (lay.size - tp.ptrBytes) .uninit)
+    | some v =>
+      match v with
+      | .ptr p | .slicePtr p _ =>
+        if p.allocId.isNone && Nat.beq p.offsetBytes.toNat 0 then
+          .error .unsupported
+        else
+          encodeRef v
+      | _ => .error .unsupported
+
 mutual
   /-- Profile v2 byte encoder: encodes fixed-size arrays `[T; N]`, thin/wide
   pointers (preserving `allocId` provenance on the pointer bytes),
@@ -804,8 +838,9 @@ mutual
     `tagBytes = 2^lay.alignLog2` tag bytes
     (`compiler/rustc_abi/src/layout.rs:897,912`), followed by `.uninit`
     payload bytes for `None` or the encoded payload for `Some`.
-    Non-addressable `Option<&T>` / `Option<*const/*mut T>` fail closed with
+    Non-addressable `Option<*const/*mut T>` fails closed with
     `.unsupported`.
+  An `Option` of a reference uses the null niche (`encodeOptionRefV2`).
 
   An array whose element type has no `layoutOfTyV2` (such as
   `[Option<bool>; 2]` nested in another array, which `layoutOfArrayV2` does not
@@ -883,12 +918,12 @@ mutual
         else
           encodeValListWith (encodeValV2 endian elem) vs
       -- `Option<Box<T>>` uses the null niche of the box pointer, as
-      -- `Option<&T>` does above, and `Option<Vec<T>>` uses `rustc`'s
-      -- `UsizeNoHighBit` niche (`vecNoneNicheV2 = usize::MAX`, cross-checked
-      -- against `tcx.layout_of` at capture time): a `Some` handle with a
-      -- null box pointer or a capacity above `isize::MAX` (`.vec` arm)
-      -- is refused. (The `Vec` contracts never produce that capacity; see
-      -- `ensureVecCapacity` and `vecGrowCap`.)
+      -- `Option<&T>` does (`encodeOptionRefV2`), and `Option<Vec<T>>` uses
+      -- `rustc`'s `UsizeNoHighBit` niche (`vecNoneNicheV2 = usize::MAX`,
+      -- cross-checked against `tcx.layout_of` at capture time): a `Some`
+      -- handle with a null box pointer or a capacity above `isize::MAX`
+      -- (`.vec` arm) is refused. (The `Vec` contracts never produce that
+      -- capacity; see `ensureVecCapacity` and `vecGrowCap`.)
       | .option (.box pt), .optionVal optV =>
         match optV with
         | none =>
@@ -922,7 +957,7 @@ mutual
         | _ => .error .unsupported
       | .option inner, .optionVal optV =>
         if !isSizedNoRefV2Ty inner || !isOptionPayloadSupportedV2 inner then
-          .error .unsupported
+          encodeOptionRefV2 inner optV (fun v => encodeValV2 endian inner v)
         else
           match layoutOfTyV2 inner with
           | none => .error .unsupported
@@ -1189,6 +1224,33 @@ noncomputable def isAllZeroNoProv : List AllocByte → Bool
   | .init b none :: rest => Nat.beq b.toNat 0 && isAllZeroNoProv rest
   | _ => false
 
+/-- Decode an `Option` whose payload type `inner` is a reference, inverting
+`encodeOptionRefV2`: `None` when the data pointer is null and carries no
+provenance, and otherwise `Some` of the decoded reference
+(`decodePtrLikeV2`). Zero pointer bytes with mixed provenance decode to a null
+reference, which is neither. -/
+noncomputable def decodeOptionRefV2 (endian : TargetEndian) (inner : MirTy)
+    (bytes : List AllocByte) : Except FaultKind (Option Val) :=
+  match inner, layoutOfOptionRefV2 inner with
+  | .ref _ pt, some lay =>
+    if !Nat.beq bytes.length lay.size then
+      .error .unsupported
+    else if isAllZeroNoProv (bytes.take tp.ptrBytes) then
+      .ok (some (.optionVal none))
+    else
+      match decodePtrLikeV2 endian pt bytes with
+      | .error k => .error k
+      | .ok none => .ok none
+      | .ok (some v) =>
+        match v with
+        | .ptr p | .slicePtr p _ =>
+          if p.allocId.isNone && Nat.beq p.offsetBytes.toNat 0 then
+            .ok none
+          else
+            .ok (some (.optionVal (some v)))
+        | _ => .error .unsupported
+  | _, _ => .error .unsupported
+
 mutual
   /-- Profile v2 byte decoder: decodes fixed-size arrays `[T; N]`, thin/wide
   pointers (recovering uniform byte provenance), `RangeTo`/`RangeFrom`, and
@@ -1212,8 +1274,9 @@ mutual
   So does `Option<Box<T>>` whose pointer bytes are zero but carry mixed
   provenance: they decode to a null box, the `None` niche, which
   `encodeValV2` refuses under `Some`.
-  `Option<&T>`, `Option<&[T]>`, and `Option<*const T>` have no byte layout
-  (they stay immediate locals), so they fail closed here; `Option<bool>`
+  `Option<&T>` and `Option<&[T]>` use the null niche (`decodeOptionRefV2`).
+  `Option<*const T>` has no byte layout (it stays an immediate local), so it
+  fails closed here; `Option<bool>`
   accepts `0`, `1`, and niche tag `2`
   (`compiler/rustc_abi/src/lib.rs:2060-2068`), and `Option<()>` accepts direct
   `I8` tags `0` (`None`) and `1` (`Some(())`)
@@ -1352,7 +1415,7 @@ mutual
         | some _ => .error .unsupported
     | .option inner, bytes =>
       if !isSizedNoRefV2Ty inner || !isOptionPayloadSupportedV2 inner then
-        .error .unsupported
+        decodeOptionRefV2 endian inner bytes
       else
         match layoutOfTyV2 inner with
         | none => .error .unsupported
@@ -2475,6 +2538,99 @@ noncomputable def readByteKeyEnumV2 (m : MemoryState) (ty : MirTy) (p : PtrVal) 
         | .ok () => .ok (.adtVal 1 (.tuple [vec]))
       | .ok _ => .error .undefined
 
+/-- The allocation that the thin reference `p` to a place of type `ty` points
+into and the value it holds, when `p` is valid as a place: a live, in-bounds,
+aligned slot, in a mutable allocation when `isMut`. `ty` holds a reference
+(`isRefHolderTyV2`), so its size is not zero and a pointer without provenance is
+dangling. A slot whose bytes are no value of the type, or none that the model
+can read, is `.unsupported` (`refHolderValidV2`). So is one of a `&mut` in
+immutable memory: a write through it would be undefined behavior, but whether
+the reference alone is depends on the aliasing model, which this one does not
+have. -/
+noncomputable def loadRefHolderV2 (m : MemoryState) (isMut : Bool)
+    (ty : MirTy) (p : PtrVal) : Except FaultKind (AllocId × Val) :=
+  match layoutOfTyV2 ty, p.allocId with
+  | none, _ => .error .unsupported
+  | some _, none => .error .undefined
+  | some lay, some aid =>
+    match findAllocation aid m.allocations with
+    | none => .error .undefined
+    | some a =>
+      if !a.live || !isInBounds a p.offsetBytes.toNat lay.size ||
+          !isAligned a p.offsetBytes.toNat lay.alignLog2 then
+        .error .undefined
+      else if isMut && !Mutability.beq a.mutability .mut then
+        .error .unsupported
+      else
+        match decodeValV2 profileV2TargetEndian ty
+            ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
+        | .ok (some v) => .ok (aid, v)
+        | .ok none | .error _ => .error .unsupported
+
+mutual
+  /-- Validity of every reference in a value of reference data
+  (`isRefDataTyV2`), at any depth. A reference to a place that holds
+  references must be valid as a place (`loadRefHolderV2`), and the references
+  stored there must be valid in turn. Any other reference is checked as
+  `refValidInMem` checks a 1-level reference (`ptrValidInMemFromV2`,
+  `sliceValidInMemFromV2`). `vis` lists the allocations that the references
+  followed so far point into, none of which may be owned by a `Box` or `Vec`
+  behind an inner reference. The recursion is on the type, so a cycle of
+  pointers in memory is followed only as deep as the type nests. -/
+  noncomputable def refDataValidV2 (m : MemoryState) (vis : List AllocId) :
+      MirTy → Val → Except FaultKind Unit
+    | .ref reqMut (.slice elem), .slicePtr p len =>
+      sliceValidInMemFromV2 m (Mutability.beq reqMut .mut) vis elem p len
+    | .ref reqMut .str, .slicePtr p len =>
+      match sliceFromRawPartsCheck m (Mutability.beq reqMut .mut) 1 0 p len with
+      | .ok _ => .ok ()
+      | .error k => .error k
+    | .ref reqMut pt, .ptr p =>
+      if isRefHolderTyV2 pt then
+        match loadRefHolderV2 m (Mutability.beq reqMut .mut) pt p with
+        | .error k => .error k
+        | .ok (aid, v) => refDataValidV2 m (aid :: vis) pt v
+      else
+        ptrValidInMemFromV2 m (Mutability.beq reqMut .mut) vis pt p
+    | .option _, .optionVal none => .ok ()
+    | .option inner, .optionVal (some v) => refDataValidV2 m vis inner v
+    | .struct_ _ fs, .tuple vs => refDataValidListV2 m vis fs vs
+    | ty, _ => if tyHasPtrOrRefLeafV2 ty then .error .unsupported else .ok ()
+
+  noncomputable def refDataValidListV2 (m : MemoryState) (vis : List AllocId) :
+      List MirTy → List Val → Except FaultKind Unit
+    | [], [] => .ok ()
+    | t :: ts, v :: vs =>
+      match refDataValidV2 m vis t v with
+      | .error k => .error k
+      | .ok () => refDataValidListV2 m vis ts vs
+    | _, _ => .error .unsupported
+end
+
+/-- Validity of the thin reference `p` to `pointee` when the place holds
+references itself (`isRefHolderTyV2`): `p` is valid as a place, and so is
+every reference stored there, at its own mutability (`refDataValidV2`). The
+Reference requires both, since a reference "must point to a valid value" and a
+struct "requires all fields/elements to be valid at their respective type"
+(quoted at `refValidInMem` and `refsValidInMem`).
+
+A reference that is not valid as a place is undefined behavior. If only what
+the place holds is not valid, the answer is `.unsupported`. The Reference says
+that this requirement "remains a subject of some debate", and Miri does not make
+it: a step may copy or pass on a reference to a place that holds a dangling one.
+So a proof may not rely on such a step, and none shows that it is undefined. -/
+noncomputable def refHolderValidV2 (m : MemoryState) (reqMut : Mutability)
+    (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
+  if !isRefHolderTyV2 pointee then
+    .error .unsupported
+  else
+    match loadRefHolderV2 m (Mutability.beq reqMut .mut) pointee p with
+    | .error k => .error k
+    | .ok (aid, v) =>
+      match refDataValidV2 m [aid] pointee v with
+      | .error _ => .error .unsupported
+      | .ok () => .ok ()
+
 /-- Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
 `&mut [T]`, `&str`, or `&mut str` value `v` in `m`: non-null, provenance-backed
 (except valid aligned non-null `len = 0` slices / ZSTs), live allocation,
@@ -2625,7 +2781,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
   | .fmtFormatter, _ => .error .unsupported
   | .ref .shared (.int w s), .ptr p =>
     if !Mutability.beq reqMut .shared then
-      .error .unsupported
+      refHolderValidV2 m reqMut pointee p
     else
       match p.allocId with
       | none => .error .undefined
@@ -2650,7 +2806,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
   -- that is valid at its own mutability (`sliceFromRawPartsCheck`).
   | .ref innerMut .str, .ptr p =>
     if !Mutability.beq reqMut .shared then
-      .error .unsupported
+      refHolderValidV2 m reqMut pointee p
     else
       match p.allocId with
       | none => .error .undefined
@@ -2678,7 +2834,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
   | .ref innerMut (.slice elem), .ptr p =>
     if !Mutability.beq reqMut .shared ||
         (!isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem) then
-      .error .unsupported
+      refHolderValidV2 m reqMut pointee p
     else
       match p.allocId with
       | none => .error .undefined
@@ -2705,7 +2861,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
   | .ref innerMut innerPt, .ptr p =>
     if !Mutability.beq reqMut .shared ||
         !isNestedRefInnerPointeeV2 innerPt then
-      .error .unsupported
+      refHolderValidV2 m reqMut pointee p
     else
       match p.allocId with
       | none => .error .undefined
@@ -2734,7 +2890,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
         | .ok _ => .ok ()
     else if !isSupportedV2PointeeTy pointee &&
         !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
-      .error .unsupported
+      refHolderValidV2 m reqMut pointee p
     else
       match layoutOfTyV2 pointee with
       | none => .error .unsupported
@@ -2958,9 +3114,10 @@ mutual
 
   The pointee of a raw pointer has no validity requirement, and initialization
   of the raw pointer itself is enforced by `checkValV2` and `decodeValV2`.
-  Profile v2 pointees contain no references (`isSupportedV2LocalTy`), so the
-  recursion stops at the first reference, owned heap handle, or
-  self-recursive struct, whose owned data `ownedValidInMem` checks whole. -/
+  The recursion stops at the first reference, whose pointee `refValidInMem`
+  checks whole, including the references stored there, and at the first owned
+  heap handle or self-recursive struct, whose owned data `ownedValidInMem`
+  checks whole. -/
   noncomputable def refsValidInMem (m : MemoryState) : MirTy → Val → Bool
     | .ref reqMut pt, v =>
       match refValidInMem m reqMut pt v with
@@ -3066,6 +3223,53 @@ mutual
     | v :: vs => refsValidInMem m elem v && refsValidInMemArray m elem vs
 
 end
+
+/-- Return `true` when `refsValidInMem` follows the references stored behind a
+reference in a value of type `ty` (`refHolderValidV2`). An `&&T` with a flat `T`
+is not such a type: `refValidInMem` has its own arms for it, in which a stored
+reference that is not valid is undefined behavior. -/
+noncomputable def tyFollowsStoredRefsV2 (ty : MirTy) : Bool :=
+  tyHasRefToHolderV2 ty && tyNeedsRefHolderV2 ty
+
+/-- The fault of a step whose values of the types `tys` are not all valid
+(`refsValidInMem`) or overlap. It is undefined behavior, unless the check of one
+of the types follows stored references (`tyFollowsStoredRefsV2`). Then the
+reason may be a stored reference that no step has used, and the step is
+unsupported. No function returns such a type (`bodyReturnsNestedRefV2`), so a
+return always has the first fault. -/
+noncomputable def refsFaultV2 (tys : List MirTy) : FaultKind :=
+  if tys.any tyFollowsStoredRefsV2 then .unsupported else .undefined
+
+/-- The fault of a call whose arguments, for parameters of the types `tys`, are
+not all valid or overlap. It is that of `refsFaultV2`, and unsupported also when
+a parameter is an `&&T` with a flat `T`: a caller may pass on a reference to a
+place that holds a dangling reference. An `&&[u8]` as the only parameter, which
+the concurrent model has too (`bodyHasNestedRefSignatureV2`), has the fault of a
+borrow. -/
+noncomputable def argsFaultV2 (tys : List MirTy) : FaultKind :=
+  match tys with
+  | [.ref .shared (.ref .shared (.slice (.int .i8 false)))] => .undefined
+  | _ => if tys.any tyHasRefToHolderV2 then .unsupported else .undefined
+
+/-- The fault of a step that finds the value `v` of type `ty` not valid
+(`refsValidInMem`). The type decides it (`refsFaultV2`), without a look at `v`
+or `m`, except for two kinds of references. If the check follows stored
+references, `refValidInMem` tells whether the reference itself is the reason.
+For a type that only Tree Borrows has (`isSupportedTbLocalTy`), there may be no
+check for the place that the reference points to. Then the model knows nothing
+about the reference, and the step is unsupported. `payloadFaultV2` is for a step
+that also asks whether the value overlaps itself. -/
+noncomputable def refFaultV2 (m : MemoryState) (ty : MirTy) (v : Val) :
+    FaultKind :=
+  match ty with
+  | .ref reqMut pt =>
+    if isSupportedV2LocalTy ty && !tyFollowsStoredRefsV2 ty then
+      .undefined
+    else
+      match refValidInMem m reqMut pt v with
+      | .error k => k
+      | .ok () => refsFaultV2 [ty]
+  | _ => refsFaultV2 [ty]
 
 mutual
   /-- Extract provenance-backed `(isMut, allocId, offset, byteSize)` access
@@ -3228,7 +3432,10 @@ mutual
   /-- Walk one level of `(ty, v)` to collect strictly nested owned heap-buffer
   spans stored in `m`, as well as owned heap-buffer spans reachable through
   references (`&T`, `&mut T`, `&[T]`, `&mut [T]`) with mutability narrowed by
-  the reference's mutability (`isMut && Mutability.beq reqMut .mut`).
+  the reference's mutability (`isMut && Mutability.beq reqMut .mut`). A
+  reference to a place that holds references (`isRefHolderTyV2`) is followed
+  into the place, whose own reference spans (`refAccessSpans`) are narrowed in
+  the same way. `nestedOwnedRefSpansV2` does this for a byte key.
   `ownedTreeOkV2` in `ValidEntryArgsV2` additionally enforces the
   allocation-level unique-ownership forest invariant (including zero-capacity
   and zero-sized handles that carry provenance). -/
@@ -3255,7 +3462,18 @@ mutual
         if isUnsizedTy pt' then []
         else nestedOwnedEnterBufSpansV2 m heapRec inHeap isMut pt' p 1 1
     | .ref reqMut pt, v =>
-      nestedOwnedRefSpansV2 m heapRec isMut reqMut pt v
+      if isRefHolderTyV2 pt && !isBorrowedKey pt then
+        match v with
+        | .ptr p =>
+          match loadRefHolderV2 m false pt p with
+          | .ok (_, pv) =>
+            let refMut := isMut && Mutability.beq reqMut .mut
+            (refAccessSpans pt pv).map (fun s => (refMut && s.1, s.2)) ++
+              nestedOwnedWalkSpansV2 m heapRec true refMut none pt pv
+          | .error _ => []
+        | _ => []
+      else
+        nestedOwnedRefSpansV2 m heapRec isMut reqMut pt v
     | .struct_ _ fs, .tuple vs | .tuple fs, .tuple vs =>
       nestedOwnedWalkSpansListV2 m heapRec inHeap isMut self fs vs
     | .option inner, .optionVal (some v) =>
@@ -3610,6 +3828,62 @@ noncomputable def spansPairwiseDisjoint :
   | [] => true
   | a :: rest => spanDisjointWith a rest && spansPairwiseDisjoint rest
 
+mutual
+  /-- `ty` for `valueAccessSpans` without the places that stored references lead
+  to: a reference that is stored behind another one counts as a raw pointer,
+  where only the sequential Profile v2 model follows it (`isRefHolderTyV2`).
+  `behind` says whether `ty` itself is stored there. A byte key
+  (`isBorrowedKey`) stays as it is, because every model follows it.
+
+  `payloadFaultV2` asks with it whether an overlap depends on a stored
+  reference. The checks of Tree Borrows use it for the types of arguments and
+  results. That model retags only the outer reference, like Miri, and judges an
+  access through a stored reference when it happens. So its checks do not ask
+  that the place which a stored reference leads to overlaps nothing else. A
+  state with such an overlap must stay among the entry states of a claim: a
+  write through a `&mut` behind a shared reference is undefined in some of them,
+  and only they refute a claim about a safe function that writes there
+  (#148). -/
+  noncomputable def storedRefsAsRawV2 (behind : Bool) (ty : MirTy) : MirTy :=
+    match ty with
+    | .ref m t =>
+      if behind then .rawPtr m t
+      else if isRefHolderTyV2 t && !isBorrowedKey t then
+        .ref m (storedRefsAsRawV2 true t)
+      else ty
+    | .array t n => .array (storedRefsAsRawV2 behind t) n
+    | .option t => .option (storedRefsAsRawV2 behind t)
+    | .unsafeCell t => .unsafeCell (storedRefsAsRawV2 behind t)
+    | .tuple ts => .tuple (storedRefsAsRawListV2 behind ts)
+    | .struct_ l ts => .struct_ l (storedRefsAsRawListV2 behind ts)
+    | .union_ l ts => .union_ l (storedRefsAsRawListV2 behind ts)
+    | .adtEnum l ts => .adtEnum l (storedRefsAsRawListV2 behind ts)
+    | _ => ty
+
+  noncomputable def storedRefsAsRawListV2 (behind : Bool) :
+      List MirTy → List MirTy
+    | [] => []
+    | t :: ts => storedRefsAsRawV2 behind t :: storedRefsAsRawListV2 behind ts
+end
+
+/-- The fault of a step that finds the value `v` of type `ty` not valid or
+overlapping itself. `valid` is the answer of the step to the first question: the
+caller must pass the result of its own check of `v`, not one of an earlier step.
+
+If the value is valid, and its parts are disjoint as long as stored references
+do not count (`storedRefsAsRawV2`), then the memory of a stored reference
+overlaps. No step has used that reference, so the step is unsupported, as for
+the arguments of a call (`argsFaultV2`). For any other reason, and for a type
+without stored references (`tyHasRefToHolderV2`) whatever the value is, the
+fault is that of a value that is not valid (`refFaultV2`). -/
+noncomputable def payloadFaultV2 (vtables : List VTableDesc) (m : MemoryState)
+    (ty : MirTy) (v : Val) (valid : Bool) : FaultKind :=
+  if tyHasRefToHolderV2 ty && valid && spansPairwiseDisjoint
+      (valueAccessSpansWithVTables vtables m (storedRefsAsRawV2 false ty) v) then
+    .unsupported
+  else
+    refFaultV2 m ty v
+
 /-! ## Ownership roots of entry arguments
 
 Safe Rust's `Box` and `Vec` own their heap buffers uniquely, so the buffers
@@ -3877,6 +4151,70 @@ end
 noncomputable def ownedTreeOkWithVTablesV2 (vtables : List VTableDesc)
     (m : MemoryState) (tys : List MirTy) (vs : List Val) : Bool :=
   match ownedRootsListWithVTablesV2 vtables m tys vs with
+  | none => false
+  | some roots => roots.all ownedRootSelfOkV2 && ownedRootsPairwiseOkV2 roots
+
+/-- The ownership roots of all of `vs`, where `roots` gives those of one. -/
+noncomputable def collectRootsV2 (roots : Val → Option (List OwnedRootV2)) :
+    List Val → Option (List OwnedRootV2)
+  | [] => some []
+  | v :: vs =>
+    match roots v, collectRootsV2 roots vs with
+    | some rs, some rest => some (rs ++ rest)
+    | _, _ => none
+
+mutual
+  /-- `ownedRootsWithVTablesV2` for the sequential Profile v2 model, which
+  follows the references that are stored behind another one, at any depth. A
+  reference to a place that holds references (`isRefHolderTyV2`), apart from a
+  byte key, has an empty footprint of its own and adds the roots of the
+  references stored there, held uniquely only when the outer reference is
+  mutable too. `none` when a pointee cannot be read or its walk faults.
+
+  A type without such a reference (`tyHasRefToHolderV2`) has the roots that
+  every model gives it. The recursion is on the type, so a cycle of pointers in
+  memory is followed only as deep as the type nests. -/
+  noncomputable def followedRootsV2 (vtables : List VTableDesc)
+      (m : MemoryState) (ty : MirTy) (v : Val) : Option (List OwnedRootV2) :=
+    if !tyHasRefToHolderV2 ty then
+      ownedRootsWithVTablesV2 vtables m ty v
+    else
+      match ty, v with
+      | .ref reqMut pt, .ptr p =>
+        if isRefHolderTyV2 pt && !isBorrowedKey pt then
+          match loadRefHolderV2 m false pt p with
+          | .error _ => none
+          | .ok (aid, pv) =>
+            match followedRootsV2 vtables m pt pv with
+            | none => none
+            | some inner =>
+              let isMut := Mutability.beq reqMut .mut
+              some ((isMut, some aid, []) ::
+                inner.map (fun r => (isMut && r.1, r.2)))
+        else
+          ownedRootsWithVTablesV2 vtables m (.ref reqMut pt) (.ptr p)
+      | .option inner, .optionVal (some v) => followedRootsV2 vtables m inner v
+      | .tuple ts, .tuple vs | .struct_ _ ts, .tuple vs =>
+        followedRootsListV2 vtables m ts vs
+      | .array elem _, .array vs =>
+        collectRootsV2 (fun v => followedRootsV2 vtables m elem v) vs
+      | ty, v => ownedRootsWithVTablesV2 vtables m ty v
+
+  noncomputable def followedRootsListV2 (vtables : List VTableDesc)
+      (m : MemoryState) : List MirTy → List Val → Option (List OwnedRootV2)
+    | t :: ts, v :: vs =>
+      match followedRootsV2 vtables m t v,
+          followedRootsListV2 vtables m ts vs with
+      | some rs, some rest => some (rs ++ rest)
+      | _, _ => none
+    | _, _ => some []
+end
+
+/-- `ownedTreeOkWithVTablesV2` for the arguments of a function in the sequential
+model, which follows stored references (`followedRootsV2`). -/
+noncomputable def followedTreeOkV2 (vtables : List VTableDesc)
+    (m : MemoryState) (tys : List MirTy) (vs : List Val) : Bool :=
+  match followedRootsListV2 vtables m tys vs with
   | none => false
   | some roots => roots.all ownedRootSelfOkV2 && ownedRootsPairwiseOkV2 roots
 

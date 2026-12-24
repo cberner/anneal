@@ -1310,4 +1310,77 @@ theorem refute_page_plan_deallocation :
     tbDeallocationAccess st 1 (some 2) 1 = .error .undefined :=
   ⟨rfl, rfl⟩
 
+/-- `struct Word<'a>(&'a mut u64)`. -/
+private noncomputable def tbWordTy : MirTy :=
+  .struct_ ⟨11, 8, 3, [0]⟩ [.ref .mut (.int .i64 false)]
+
+/-- Allocation 1 refers to the `Word` 2, whose reference leads to the `u64` 3.
+There are no borrow trees: the steps below are refused before they look for
+one. -/
+private noncomputable def tbStoredRefState : StateTb :=
+  let slot (aid target : AllocId) : Allocation :=
+    { allocId := aid, alignLog2 := 3, mutability := .mut, live := true
+      bytes := List.replicate 8 (.init 0 (some target)) }
+  { frames := []
+    nextFrameId := 1
+    nextTag := 1
+    tbState := { frames := [], allocTrees := [] }
+    memTags := []
+    allocRootTags := []
+    callerMem := ⟨[]⟩
+    mem := { nextAllocId := 4, allocations := [slot 1 2, slot 2 3, slot 3 3] } }
+
+/-- Guards `ref_holders_tb_read`, `ref_holders_tb_read_type`, and
+`ref_holders_tb_read_raw`: Tree Borrows does not take over the rules by which
+the sequential model follows stored references. It refuses to read `*p` of type
+`&Word<'_>`, whether `p` is a reference or a raw pointer. -/
+theorem refute_tb_ref_holder_places :
+    readPlaceTb [.ref .mut (.ref .shared tbWordTy)]
+      [.immediate (some (.ptr ⟨some 1, 0, .isize⟩))] [.ptrTag (some 1)]
+      tbStoredRefState false ⟨0, [.deref]⟩ = .error .unsupported ∧
+    derefReadsRefHolderTb [.deref] (.rawPtr .mut (.ref .shared tbWordTy)) = true :=
+  ⟨rfl, rfl⟩
+
+/-- Canary: by its own rules, Tree Borrows reads `*p` of type `&u64` or of any
+integer type and `(*p).0` of type `&Word<'_>`, and an `Option<Box<u64>>` may
+have an address. -/
+theorem canary_tb_ref_holder_places :
+    (∀ w s, derefReadsRefHolderTb [.deref] (.ref .shared (.int w s)) = false) ∧
+    derefReadsRefHolderTb [.deref] (.ref .mut (.ref .shared (.int .i64 false))) =
+      false ∧
+    derefReadsRefHolderTb [.deref, .field 0 (.ref .shared tbWordTy)]
+      (.ref .shared (.struct_ ⟨12, 8, 3, [0]⟩ [.ref .shared tbWordTy])) = false ∧
+    (match promoteLocalToMemoryTb [.option (.box (.int .i64 false))]
+        [.immediate (some (.optionVal none))] [.none] tbStoredRefState 0 with
+      | .ok _ => true
+      | .error _ => false) = true :=
+  ⟨fun _ _ => rfl, rfl, rfl, rfl⟩
+
+/-- Allocation 1 is a `u8`, 2 points to 1, 3 to 2, and 4 to no allocation. -/
+private noncomputable def loadedRefMem : MemoryState :=
+  let slot (aid target : AllocId) : Allocation :=
+    { allocId := aid, alignLog2 := 3, mutability := .shared
+      bytes := List.replicate 8 (.init 0 (some target)) }
+  { nextAllocId := 6
+    allocations := [
+      { allocId := 1, alignLog2 := 0, mutability := .shared
+        bytes := [.init 5 none] },
+      slot 2 1, slot 3 2, slot 4 5] }
+
+/-- Guard `ref_holders_load_fault`: a load of a reference is undefined behavior
+if the reference is invalid. If the model has no check for the place that it
+points to, here a raw pointer, the load is unsupported. -/
+theorem refute_loaded_ref_fault :
+    let load (aid : AllocId) (ty : MirTy) : Except FaultKind Val :=
+      match readPlaceV2 [.ref .shared (.ref .shared ty)]
+          [.immediate (some (.ptr ⟨some aid, 0, .isize⟩))] loadedRefMem false
+          ⟨0, [.deref]⟩ with
+      | .ok (_, some v, _, _) => .ok v
+      | .ok _ => .error .unsupported
+      | .error k => .error k
+    load 2 (.int .i8 false) = .ok (.ptr ⟨some 1, 0, .isize⟩) ∧
+    load 4 (.int .i8 false) = .error .undefined ∧
+    load 3 (.rawPtr .shared (.int .i8 false)) = .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

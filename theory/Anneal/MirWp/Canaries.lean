@@ -1644,6 +1644,234 @@ theorem canary_symbolic_u8_shift_by_i32_literal {b : BitVec 128}
   ⟨evalBinOp_shr_unsigned_signed_rhs_eq .i8 .i32 h (by decide),
    evalBinOp_shl_unsigned_signed_rhs_eq .i8 .i32 h (by decide)⟩
 
+/-! ## References to places that hold references -/
+
+open V2Memory.Internal
+
+mutual
+  /-- Reference data that holds any pointer holds a reference, by its shape. -/
+  private theorem tyHasRefLeafV2_of_refData :
+      ∀ (ty : MirTy), isRefDataTyV2 ty = true → tyHasPtrOrRefLeafV2 ty = true →
+        tyHasRefLeafV2 ty = true
+    | .ref _ _, _, _ => rfl
+    | .struct_ _ fs, h, p => tyListHasRefLeafV2_of_refData fs (bool_and_right h) p
+    | .adtEnum l vs, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.adtEnum l vs) (bool_and_left h)] at p; cases p
+    | .option inner, h, p => by
+      cases inner with
+      | ref _ _ => rfl
+      | _ =>
+        have none_ := tyHasPtrOrRefLeafV2_of_owned (.option _) (bool_and_left h)
+        rw [none_] at p
+        cases p
+    | .range t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.range t) (bool_and_left h)] at p; cases p
+    | .array t n, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.array t n) (bool_and_left h)] at p; cases p
+    | .tuple fs, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.tuple fs) (bool_and_left h)] at p; cases p
+    | .union_ l fs, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.union_ l fs) (bool_and_left h)] at p; cases p
+    | .recAdt i t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.recAdt i t) (bool_and_left h)] at p; cases p
+    | .unsafeCell t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.unsafeCell t) (bool_and_left h)] at p; cases p
+    | .atomic t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.atomic t) (bool_and_left h)] at p; cases p
+    | .rangeTo t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.rangeTo t) (bool_and_left h)] at p; cases p
+    | .rangeFrom t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.rangeFrom t) (bool_and_left h)] at p; cases p
+    | .rawPtr m t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.rawPtr m t) (bool_and_left h)] at p; cases p
+    | .dynTrait i, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.dynTrait i) (bool_and_left h)] at p; cases p
+    | .dynMetadata i, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.dynMetadata i) (bool_and_left h)] at p; cases p
+    | .bool, _, p | .int _ _, _, p | .nonZero _ _, _, p | .float _, _, p
+    | .simd _ _ _, _, p | .fnDef _, _, p | .fnPtr _, _, p | .char, _, p
+    | .ordering, _, p | .unit, _, p | .never, _, p | .enum _, _, p
+    | .vec _, _, p | .box _, _, p | .slice _, _, p | .unsupported, _, p
+    | .str, _, p | .recSelf _, _, p | .fmtFormatter, _, p => by cases p
+
+  private theorem tyListHasRefLeafV2_of_refData :
+      ∀ (ts : List MirTy), isRefDataTyListV2 ts = true →
+        tyListHasPtrOrRefLeafV2 ts = true → tyListHasRefLeafV2 ts = true
+    | [], _, p => by cases p
+    | t :: ts, h, p => by
+      unfold isRefDataTyListV2 at h
+      unfold tyListHasPtrOrRefLeafV2 at p
+      unfold tyListHasRefLeafV2
+      cases hp : tyHasPtrOrRefLeafV2 t with
+      | true =>
+        rw [tyHasRefLeafV2_of_refData t (bool_and_left h) hp]
+        rfl
+      | false =>
+        rw [hp, Bool.false_or] at p
+        rw [tyListHasRefLeafV2_of_refData ts (bool_and_right h) p, Bool.or_true]
+end
+
+/-- `tyHasRefLeafV2` covers every place that the model follows. So the
+predicates that rest on it, such as `tyStoresRefsV2`, miss none of them. -/
+theorem tyHasRefLeafV2_of_holder {ty : MirTy} (h : isRefHolderTyV2 ty = true) :
+    tyHasRefLeafV2 ty = true := by
+  cases ty with
+  | ref _ _ => rfl
+  | option inner =>
+    cases inner with
+    | ref _ _ => rfl
+    | _ => cases h
+  | struct_ l fs =>
+    exact tyListHasRefLeafV2_of_refData fs (bool_and_right (bool_and_right h))
+      (bool_and_left h)
+  | _ => cases h
+
+/-- A step that finds a value not valid has undefined behavior, whatever the
+value and the memory are, unless the check of the type of the value follows
+stored references. The type alone decides that. -/
+theorem canary_refFaultV2_undefined {ty : MirTy}
+    (admitted : isSupportedV2LocalTy ty = true)
+    (flat : tyFollowsStoredRefsV2 ty = false) (m : MemoryState) (v : Val) :
+    refFaultV2 m ty v = .undefined := by
+  have list : refsFaultV2 [ty] = .undefined := by
+    change (if (tyFollowsStoredRefsV2 ty || false) = true then _ else _) = _
+    rw [flat]
+    rfl
+  cases ty with
+  | ref reqMut pt =>
+    change (if (isSupportedV2LocalTy (.ref reqMut pt) &&
+      !tyFollowsStoredRefsV2 (.ref reqMut pt)) = true then _ else _) = _
+    rw [admitted, flat]
+    rfl
+  | _ => exact list
+
+/-- The same holds for a step that also asks whether the value overlaps itself,
+unless the value is valid and its parts are disjoint without the stored
+references. A model that does not follow those finds nothing wrong with such a
+value. -/
+theorem canary_payloadFaultV2_undefined {ty : MirTy}
+    (admitted : isSupportedV2LocalTy ty = true)
+    (flat : tyFollowsStoredRefsV2 ty = false) (vtables : List VTableDesc)
+    (m : MemoryState) (v : Val) {valid : Bool}
+    (wrong : (valid && spansPairwiseDisjoint (valueAccessSpansWithVTables vtables
+      m (storedRefsAsRawV2 false ty) v)) = false) :
+    payloadFaultV2 vtables m ty v valid = .undefined := by
+  unfold payloadFaultV2
+  rw [Bool.and_assoc, wrong, Bool.and_false]
+  exact canary_refFaultV2_undefined admitted flat m v
+
+/-- What `leavesUsablePtrsV2` relies on, because it asks of a reference that a
+body has written only whether its memory is live: a body does not get one from a
+union, a raw pointer, an integer, or a cast to a `&mut`. It also cannot free a
+buffer through a raw pointer. A type or a step that lifts one of these refusals
+has to extend that check first. That no body has a raw pointer next to a
+reference is the guard `boundary_v2_rejects_mixed_refs_and_raw_ptrs`. -/
+theorem canary_reference_origins (l : StructLayout) (m : MemoryState) (v : Val) :
+    let ref (mu : Mutability) : MirTy := .ref mu .bool
+    (∀ mu, isSupportedV2LocalTy (.union_ l [.bool, ref mu]) = false ∧
+      isSupportedV2LocalTy (.union_ l [.option (ref mu)]) = false ∧
+      isSupportedV2LocalTy (.union_ l [.struct_ l [ref mu]]) = false) ∧
+    (∀ mu, isSupportedV2LocalTy (.rawPtr mu (ref mu)) = false ∧
+      isSupportedV2LocalTy (.rawPtr mu (.option (ref mu))) = false ∧
+      isSupportedV2LocalTy (.rawPtr mu (.box .bool)) = false ∧
+      isSupportedV2LocalTy (.rawPtr mu (.vec .bool)) = false) ∧
+    evalTransmuteV2 m (ref .shared) v (ref .mut) = .error .unsupported ∧
+    evalTransmuteV2 m (.rawPtr .mut .bool) v (ref .mut) = .error .unsupported ∧
+    evalTransmuteV2 m (.int .isize false) v (ref .shared) = .error .unsupported :=
+  ⟨fun mu => by cases mu <;> exact ⟨rfl, rfl, rfl⟩,
+    fun mu => by cases mu <;> exact ⟨rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+
+/-- `followedRootsListV2` differs from the function of every model only for a
+type that leads to a place with references. -/
+private theorem followedRootsListV2_of_flat (vtables : List VTableDesc)
+    (m : MemoryState) :
+    ∀ (tys : List MirTy) (vs : List Val), tyListHasRefToHolderV2 tys = false →
+      followedRootsListV2 vtables m tys vs =
+        ownedRootsListWithVTablesV2 vtables m tys vs
+  | [], [], _ | [], _ :: _, _ | _ :: _, [], _ => rfl
+  | t :: ts, v :: vs, h => by
+    change (tyHasRefToHolderV2 t || tyListHasRefToHolderV2 ts) = false at h
+    cases ht : tyHasRefToHolderV2 t with
+    | true => rw [ht] at h; cases h
+    | false =>
+      rw [ht] at h
+      have head : followedRootsV2 vtables m t v =
+          ownedRootsWithVTablesV2 vtables m t v := by
+        unfold followedRootsV2
+        rw [ht]
+        rfl
+      rw [followedRootsListV2, head,
+        followedRootsListV2_of_flat vtables m ts vs h]
+      rfl
+
+/-- The check of the owned buffers in `ValidEntryArgsV2` asks of a function
+without a parameter that leads to a place with references what every model asks
+of it. -/
+theorem canary_followedTreeOkV2_eq (vtables : List VTableDesc) (m : MemoryState)
+    {tys : List MirTy} (flat : tyListHasRefToHolderV2 tys = false)
+    (vs : List Val) :
+    followedTreeOkV2 vtables m tys vs =
+      ownedTreeOkWithVTablesV2 vtables m tys vs := by
+  unfold followedTreeOkV2 ownedTreeOkWithVTablesV2
+  rw [followedRootsListV2_of_flat vtables m tys vs flat]
+
+/-- Tree Borrows has no address of an `Option` of a reference in a local, and
+none of a part of it (`isOptionOfRefV2`). `promoteLocalToMemoryTb` puts such a
+local in memory like any other one, and each step that takes the address of that
+memory fails. -/
+theorem canary_tb_option_of_ref_address {tys : List MirTy}
+    {ls ls' : List LocalSlot} {ts ts' : List TbTagVal} {st st' : StateTb}
+    {i : LocalId} {ty : MirTy} {mp : MemPlace}
+    (option : isOptionOfRefV2 ty = true)
+    (promoted : promoteLocalToMemoryTb tys ls ts st i =
+      .ok (ty, mp, ls', ts', st'))
+    (tmeta : TbTypeMeta) (dst : LocalId) (dstTy : MirTy) (m : Mutability)
+    (vtables : List VTableDesc) :
+    evalRefRvalueTb tmeta dst tys ls ts st dstTy m ⟨i, []⟩ vtables =
+      .error .unsupported ∧
+    evalAddressOfRvalueTb tmeta tys ls ts st dstTy m ⟨i, []⟩ vtables =
+      .error .unsupported ∧
+    ∀ projs, (∀ rest, projs ≠ .deref :: rest) →
+      placeAddrTb tys ls ts st i projs = .error .unsupported := by
+  refine ⟨?_, ?_, fun projs direct => ?_⟩
+  · have refused (mem : MemoryState) (v : Val) :
+        refValidInMemTb mem m ty v (lookupLocalFacts dst tmeta.localFacts)
+          (lookupPointeeSize dst tmeta.pointeeSizes) vtables =
+            .error .unsupported := by
+      cases ty with
+      | option inner =>
+        cases inner with
+        | ref => rfl
+        | _ => cases option
+      | unsafeCell inner =>
+        have inside : isOptionOfRefV2 inner = true := option
+        dsimp only [refValidInMemTb]
+        rw [inside]
+      | _ => cases option
+    dsimp only [evalRefRvalueTb]
+    rw [promoted]
+    dsimp only
+    rw [refused]
+    cases dstTy.beq (.ref m ty) <;> rfl
+  · dsimp only [evalAddressOfRvalueTb]
+    rw [promoted]
+    dsimp only
+    rw [option]
+  · cases projs with
+    | nil =>
+      dsimp only [placeAddrTb]
+      rw [promoted]
+      dsimp only
+      rw [option]
+    | cons p rest =>
+      cases p with
+      | deref => exact absurd rfl (direct rest)
+      | _ =>
+        dsimp only [placeAddrTb]
+        rw [promoted]
+        dsimp only
+        rw [option]
+
 end Anneal.MirWp
 
 end

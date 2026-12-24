@@ -47,8 +47,8 @@ real `Miri.Interpreter.ExecutionMachine.step`:
      On any domain `D` containing a verified program's `entryProgForBody`
      queries, `SafetyRefinementV2On` transfers `SatisfiesPostV2`, termination
      (`¬ DivergesV2`), contrapositive `.ub`/`.blocked` exclusion,
-     `BodyVerifiedV2`, `ProgramVerifiedV2`, `CrateTheoremV2`, and
-     `UnitTheoremV2`.
+     `BodyVerifiedV2`, `ProgramVerifiedV2`, and what `CrateTheoremV2` and
+     `UnitTheoremV2` say about each body.
    - The unquantified universal bundles (`SafetyRefinementV2Bundle`,
      `SafetyRefinementV2AtChoicesBundle`, `BiFaultEquivV2Bundle`,
      `BiFaultEquivV2AtChoicesBundle`, i.e., `D := True`) represent the global
@@ -398,10 +398,21 @@ theorem everyX86Machine_of_forall {p : Program} {a : Program → Prop}
   | false => exact h p
   | true => exact ⟨h p, fun _ _ => h _⟩
 
+/-- `withCallersSafeV2` contains the claim that it extends. -/
+private theorem claim_of_withCallersSafeV2 {p : Program} {exits claim : Prop}
+    (h : MirSemantics.withCallersSafeV2 p exits claim) : claim := by
+  unfold MirSemantics.withCallersSafeV2 at h
+  cases hp : Nat.beq p.mirProfileVersion 2 &&
+      p.bodies.any MirSemantics.bodyStoresRefsV2 with
+  | false => rw [hp] at h; exact h
+  | true => rw [hp] at h; exact h.1
+
 /-- Domain-relativized `CrateTheoremV2` transfer under `SafetyRefinementV2On`,
 on every x86 machine that `CrateTheoremV2` covers. $M_{\text{ref}}$ runs a
 little-endian target with 64-bit pointers (`refRuntimeLayoutV2`), so the claim
-must be about that machine. -/
+must be about that machine. Only the part about each body transfers. What
+`CrateTheoremV2` says about the memory that a call leaves its caller
+(`LeavesCallersSafeV2`) stays a statement about the Lean model. -/
 theorem SafetyRefinementV2On.crateTheoremV2_transfer
     {D : Program → Query → Prop} {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2On D encode) (c : MirSemantics.CrateV2)
@@ -429,11 +440,13 @@ theorem SafetyRefinementV2On.crateTheoremV2_transfer
   rw [h_order, h_lay] at h_ct
   exact ⟨h_ct.1, everyX86Machine_map₂
     (fun p h_d h_pv =>
-      (h_ref.programVerifiedV2_transfer p c.specs h_d h_pv).2.2.2.2.2)
+      (h_ref.programVerifiedV2_transfer p c.specs h_d
+        (claim_of_withCallersSafeV2 h_pv)).2.2.2.2.2)
     h_dom h_ct.2⟩
 
 /-- Domain-relativized `UnitTheoremV2` transfer under `SafetyRefinementV2On`,
-on every x86 machine that `UnitTheoremV2` covers, for the same targets. -/
+on every x86 machine that `UnitTheoremV2` covers, for the same targets and for
+the same part of the claim. -/
 theorem SafetyRefinementV2On.unitTheoremV2_transfer
     {D : Program → Query → Prop} {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2On D encode) (c : MirSemantics.CrateV2)
@@ -461,7 +474,8 @@ theorem SafetyRefinementV2On.unitTheoremV2_transfer
   rw [h_order, h_lay] at h_ut
   exact ⟨h_ut.1, everyX86Machine_map₂
     (fun p h_d h_pv =>
-      (h_ref.programVerifiedV2_transfer p c.specs h_d h_pv).2.2.2.2.2)
+      (h_ref.programVerifiedV2_transfer p c.specs h_d
+        (claim_of_withCallersSafeV2 h_pv)).2.2.2.2.2)
     h_dom h_ut.2⟩
 
 /-- Universal Profile v2 postcondition transfer (both return value and
@@ -1381,9 +1395,10 @@ private theorem localRaw_dataView (m : Trusted.MirAst.Mutability) {pt : MirTy}
   rw [h, opaqueStorage_dataView true hd, Bool.true_and]
 
 /-- On the corresponded data types, the trusted check admits a reference
-exactly when it admits a raw pointer to the same pointee: such a pointee is
-owned data (`isOwnedDataTyV2`) exactly when it is data
-(`isSupportedV2DataTy`), which the pointee check already covers. -/
+exactly when it admits a raw pointer to the same pointee: such a pointee holds
+no reference (`isRefHolderTyV2`), and is owned data (`isOwnedDataTyV2`) exactly
+when it is data (`isSupportedV2DataTy`), which the pointee check already
+covers. -/
 private theorem isSupportedV2LocalTy_ref_eq_rawPtr_dataView
     (m : Trusted.MirAst.Mutability) {pt : MirTy}
     (hd : CorrespondedDataTyV2View pt) :
@@ -1391,7 +1406,8 @@ private theorem isSupportedV2LocalTy_ref_eq_rawPtr_dataView
   have h : isSupportedV2LocalTy (.ref m pt) =
       (opaqueErrorStorageOkV2 true pt &&
         (isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt)) := by
-    cases hd <;> cases m <;> rfl
+    cases hd <;> cases m <;>
+      exact congrArg (_ && ·) (Bool.or_false _)
   rw [h, opaqueStorage_dataView true hd, Bool.true_and, localRaw_dataView m hd]
   cases hd with
   | bool | int _ _ | char | ordering | unit | never => rfl

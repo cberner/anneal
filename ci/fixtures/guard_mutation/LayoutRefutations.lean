@@ -185,6 +185,18 @@ theorem refute_layout_v2_option_plain_field :
       .ok (some (.tuple [.optionVal (some (.scalar ⟨.i64, false, BitVec.ofNat 128 7⟩))])) :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `layout_v2_option_ref_pointee`: an `Option<&T>`, `Option<&mut T>`,
+or `Option<&[T]>` has the layout of the reference, also as a struct field, and
+an `Option<&&T>` has no modeled layout. -/
+theorem refute_layout_v2_option_ref_pointee :
+    layoutOfTyV2 (.option (.ref .shared (.ref .shared .bool))) = none ∧
+    layoutOfTyV2 (.option (.ref .shared .bool)) = some ⟨8, 3⟩ ∧
+    layoutOfTyV2 (.option (.ref .mut .bool)) = some ⟨8, 3⟩ ∧
+    layoutOfTyV2 (.option (.ref .shared (.slice .bool))) = some ⟨16, 3⟩ ∧
+    layoutOfArrayV2 (.option (.ref .shared (.ref .shared .bool))) = none ∧
+    layoutOfArrayV2 (.option (.ref .shared (.slice .bool))) = some ⟨16, 3⟩ :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guard `layout_adt_tag_overlap`: a tagged variant's field may not overlap
 the tag (variant `B`'s `u16` moved onto the tag), while the untagged
 variant's field holds the niche. -/

@@ -1,0 +1,128 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+/-!
+Slices of `u64` in a live, mutable, eight-byte-aligned allocation of arbitrary
+initialized bytes: when one is valid, and what an element of it reads as.
+`SliceMemory.lean.in` has the same lemmas next to those for the captures of
+`captured_slice_loops_terminate`.
+-/
+open Anneal.InitLemmas
+namespace SliceProof
+
+abbrev U := MirTy.int .i64 false
+abbrev ptr (o : UInt64) : PtrVal := ⟨some 1, o, .isize⟩
+abbrev view (o n : UInt64) : Val := .slicePtr (ptr o) n
+abbrev buf (bs : List AllocByte) : Allocation :=
+  { allocId := 1, alignLog2 := 3, mutability := .mut, bytes := bs }
+
+-- Offsets count bytes. The remaining length counts u64 elements.
+structure Span (bs : List AllocByte) (o n : UInt64) : Prop where
+  size : bs.length < isizeMaxBytes
+  init : isSliceAllInit bs = true
+  bounds : o.toNat + n.toNat * 8 ≤ bs.length
+  align : Nat.mod o.toNat 8 = 0
+
+variable {bs : List AllocByte} {o n : UInt64}
+
+theorem decode (v : UInt64) :
+    UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 v.toNat)) = v := by
+  rw [LeBytesBridge.decodeUInt_encodeUInt, nat_mod_eq_of_lt
+    (show v.toNat < Nat.pow 2 (8 * 8) from v.toBitVec.isLt)]
+  exact u64_eq_of_toNat_eq (u64_toNat_ofNat_of_lt (u64_toNat_lt v))
+
+theorem initBytes : ∀ l : List AllocByte, isSliceAllInit l = true →
+    ∃ raw, initBytes? l = some raw
+  | [], _ => ⟨[], rfl⟩
+  | .uninit :: _, h => by cases h
+  | .init b _ :: rest, h => by
+    let ⟨r, hr⟩ := initBytes rest h
+    exact ⟨b :: r, by rw [initBytes?, hr]⟩
+
+theorem takeLength : ∀ off size : Nat, ∀ l : List AllocByte,
+    off + size ≤ l.length → ((l.drop off).take size).length = size
+  | 0, 0, _, _ => rfl
+  | 0, s + 1, [], h => by rw [Nat.zero_add] at h; cases h
+  | 0, s + 1, b :: rest, h => by
+    rw [Nat.zero_add] at h
+    change (rest.take s).length + 1 = _
+    have t := takeLength 0 s rest (by rw [Nat.zero_add]; exact Nat.le_of_succ_le_succ h)
+    exact congrArg Nat.succ t
+  | o + 1, s, [], h => by rw [Nat.succ_add] at h; cases h
+  | o + 1, s, b :: rest, h => by
+    rw [Nat.succ_add] at h
+    exact takeLength o s rest (Nat.le_of_succ_le_succ h)
+
+abbrev word (x : BitVec 128) : Val := .scalar ⟨.i64, false, x⟩
+
+abbrev ptrAt (id : Nat) (o : UInt64) : PtrVal := ⟨some id, o, .isize⟩
+abbrev viewAt (id : Nat) (o n : UInt64) : Val := .slicePtr (ptrAt id o) n
+abbrev bufAt (id : Nat) (bs : List AllocByte) : Allocation := { buf bs with allocId := id }
+
+theorem Span.validAt (id : Nat) (span : Span bs o n) {m : MemoryState}
+    (find : findAllocation id m.allocations = some (bufAt id bs)) (mu : Mutability) :
+    refValidInMem m mu (.slice U) (viewAt id o n) = .ok () := by
+  have limit := Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_left _ _) span.bounds) span.size
+  change (match sliceFromRawPartsCheck m (Mutability.beq mu .mut) 8 3 (ptrAt id o) n with
+    | .error k => Except.error k
+    | .ok _ => Except.ok ()) = _
+  unfold sliceFromRawPartsCheck sliceRefRawCheck
+  dsimp only [ptrAt]
+  rw [nat_blt_true limit, ite_bool_false (rfl : (!true) = false)]
+  rw [find]
+  dsimp only
+  have hb : isInBounds (bufAt id bs) o.toNat (n.toNat * 8) = true :=
+    Nat.ble_eq_true_of_le span.bounds
+  have ha : isAligned (bufAt id bs) o.toNat 3 = true := by
+    change (true && Nat.beq (Nat.mod o.toNat 8) 0) = true
+    rw [span.align]; rfl
+  rw [hb, ha]
+  have hmut : (Mutability.beq mu .mut && Nat.blt 0 (n.toNat * 8) &&
+      !Mutability.beq (bufAt id bs).mutability .mut) = false := Bool.and_false _
+  rw [ite_bool_false (rfl : (!true || !true || !true) = false), ite_bool_false hmut]
+  dsimp only
+  rw [isSliceAllInit_take _ _ (isSliceAllInit_drop _ _ span.init)]
+  rfl
+
+theorem Span.refAt (id : Nat) (span : Span bs o n) {m : MemoryState}
+    (find : findAllocation id m.allocations = some (bufAt id bs)) (mu : Mutability) :
+    refsValidInMem m (.ref mu (.slice U)) (viewAt id o n) = true := by
+  unfold refsValidInMem
+  rw [span.validAt id find mu]
+
+theorem Span.readAt (id : Nat) (span : Span bs o n) (here : o.toNat + 8 ≤ bs.length)
+    {m : MemoryState} (find : findAllocation id m.allocations = some (bufAt id bs)) :
+    ∃ x, loadIndirectV2 m U ⟨id, o.toNat⟩ = .ok (some (word x)) ∧
+      checkValV2 (word x) U = true ∧
+      refsValidInMem m (.ref .shared U) (.ptr (ptrAt id o)) = true := by
+  have b : isInBounds (bufAt id bs) o.toNat 8 = true := Nat.ble_eq_true_of_le here
+  have a : isAligned (bufAt id bs) o.toNat 3 = true := by
+    change (true && Nat.beq (Nat.mod o.toNat 8) 0) = true
+    rw [span.align]; rfl
+  let ⟨raw, init⟩ := initBytes _ (isSliceAllInit_take 8 _ (isSliceAllInit_drop o.toNat _ span.init))
+  have h := LeBytesBridge.decodeVal_int_of_initBytes? .little .i64 false
+    (takeLength _ _ _ here) init
+  have rd := readBytes_ok_of_alloc (place := ⟨id, o.toNat⟩) find rfl b a
+  refine ⟨BitVec.ofNat 128 (decodeUInt .little raw), ?_, h.2, ?_⟩
+  · unfold loadIndirectV2
+    rw [show layoutOfTyV2 U = some ⟨8, 3⟩ from rfl]
+    dsimp only
+    rw [rd]
+    exact h.1
+  · unfold refsValidInMem refValidInMem
+    dsimp only [ptrAt, U]
+    rw [find]
+    dsimp only
+    have good : decodeValV2 profileV2TargetEndian U ((bs.drop o.toNat).take 8) =
+        .ok (some (word (BitVec.ofNat 128 (decodeUInt .little raw)))) := h.1
+    rw [show layoutOfTyV2 U = some ⟨8, 3⟩ from rfl]
+    dsimp only
+    rw [b, a, good]
+    rfl
+
+end SliceProof

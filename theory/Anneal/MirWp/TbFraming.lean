@@ -919,7 +919,7 @@ theorem evalStepTbWith_nop (p : Program) (progMeta : TbProgramMeta)
       .step { s with
         frames :=
           { f with frame := { f.frame with stmtIdx := f.frame.stmtIdx + 1 } } :: rest } := by
-  unfold evalStepTbWith
+  unfold evalStepTbWith evalStepTbWithState
   rw [hFrames]
   dsimp only
   rw [hBody]
@@ -944,7 +944,7 @@ theorem evalStepTbWith_goto (p : Program) (progMeta : TbProgramMeta)
       .step { s with
         frames :=
           { f with frame := { f.frame with blockIdx := target, stmtIdx := 0 } } :: rest } := by
-  unfold evalStepTbWith
+  unfold evalStepTbWith evalStepTbWithState
   rw [hFrames]
   dsimp only
   rw [hBody]

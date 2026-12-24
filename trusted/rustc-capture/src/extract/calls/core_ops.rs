@@ -589,8 +589,10 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
 /// definition; `ir::Body::try_new` checks argument and destination types,
 /// and `Trusted.MirSemantics` states the operational semantics:
 ///
-/// - `<[T]>::{len, is_empty, split_at, split_at_mut, as_ptr, as_mut_ptr,
-///   last, copy_from_slice}`, `<[T]>::get::<usize>`,
+/// - `<[T]>::{len, is_empty, split_at, split_at_mut, as_ptr, as_mut_ptr}`,
+///   `<[T]>::{last, copy_from_slice}`, `<[T]>::get::<usize>`, and under
+///   Tree Borrows, `get` and `copy_within` on integer slices with
+///   `Range<usize>`,
 ///   `core::slice::{from_raw_parts, from_raw_parts_mut}`, and
 ///   `core::ops::index::{Index::index, IndexMut::index_mut}` on `[T]` and
 ///   `[T; N]` for `Range`, `RangeFrom`, and `RangeTo` over `usize` (mixing
@@ -860,24 +862,49 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 )),
             }
         }
-        // Only the sysroot usize index is modeled for get. Other indices
-        // may select different bounds checks and result types.
+        // Only the concrete sysroot range is modeled here. In particular,
+        // a user-defined RangeBounds impl could run arbitrary Rust code.
         // rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
         // library/core/src/slice/mod.rs:281-283,572-577,4321-4327
         // > if let [.., last] = self { Some(last) } else { None }
         // > index.get(self)
         // > unsafe { copy_from_slice_impl(self, src) }
+        // library/core/src/slice/index.rs:362-375, slice/mod.rs:4356-4371
+        // > unsafe impl<T> const SliceIndex<[T]> for ops::Range<usize> {
+        // > let count = src_end - src_start;
+        // > ptr::copy(src_ptr, dest_ptr, count);
         "core::slice::<impl [T]>::last"
         | "core::slice::<impl [T]>::get"
+        | "core::slice::<impl [T]>::copy_within"
         | "core::slice::<impl [T]>::copy_from_slice" => {
-            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3 {
-                return Err(format!("unsupported slice call in Tree Borrows: {path}"));
-            }
             let elem_ty = fn_args
                 .first()
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing slice element type in {path}"))?;
             let elem = verify_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?;
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3 {
+                if !matches!(elem, ir::Ty::Int(_)) {
+                    return Err(format!("expected an integer slice in Tree Borrows: {path}"));
+                }
+                if path.ends_with("::copy_from_slice") {
+                    return Ok(ir::CoreCallOp::SliceCopyFromSlice { elem });
+                }
+                if path.ends_with("::last") {
+                    return Err(format!("unsupported slice call in Tree Borrows: {path}"));
+                }
+                let index = fn_args
+                    .get(1)
+                    .and_then(|arg| arg.as_type())
+                    .ok_or_else(|| format!("missing range type in {path}"))?;
+                if !matches!(ty(tcx, index)?, ir::Ty::Range { elem: e } if *e == usize_ty) {
+                    return Err(format!("expected Range<usize> in {path}"));
+                }
+                return Ok(if path.ends_with("::get") {
+                    ir::CoreCallOp::SliceGetRange { elem }
+                } else {
+                    ir::CoreCallOp::SliceCopyWithin { elem }
+                });
+            }
             if path.ends_with("::get") {
                 if fn_args.get(1).and_then(|a| a.as_type()) != Some(tcx.types.usize) {
                     return Err(format!("unsupported {path} index type (expected usize)"));
@@ -885,8 +912,10 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 Ok(ir::CoreCallOp::SliceGet { elem })
             } else if path.ends_with("::last") {
                 Ok(ir::CoreCallOp::SliceLast { elem })
-            } else {
+            } else if path.ends_with("::copy_from_slice") {
                 Ok(ir::CoreCallOp::SliceCopyFromSlice { elem })
+            } else {
+                Err(format!("unsupported core call `{path}`"))
             }
         }
         "core::slice::<impl [T]>::is_empty" => {

@@ -3227,9 +3227,28 @@ impl Body {
                                 Ty::Ref { mutability: Mutability::Shared, pointee: src },
                             ],
                         ) if elem.is_sized_no_ref()
+                            && (mode != AliasingMode::TreeBorrowsV3
+                                || matches!(elem, Ty::Int(_)))
                             && dst == src
                             && matches!(&**dst, Ty::Slice { elem: e } if **e == *elem)
                             && dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::SliceCopyWithin { elem },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }, range, offset],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && matches!(elem, Ty::Int(_))
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && matches!(range, Ty::Range { elem: i } if **i == usize_ty)
+                            && *offset == usize_ty
+                            && dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::SliceGetRange { elem },
+                            [recv @ Ty::Ref { mutability: Mutability::Shared, pointee }, range],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && matches!(elem, Ty::Int(_))
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && matches!(range, Ty::Range { elem: i } if **i == usize_ty)
+                            && dst_ty.adt_option_payload() == Some(recv) => {}
                         (
                             CoreCallOp::SliceLast { elem } | CoreCallOp::SliceGet { elem },
                             [Ty::Ref { mutability: Mutability::Shared, pointee }, rest @ ..],
@@ -4209,6 +4228,7 @@ impl Body {
                         CoreCallOp::RangeNext
                         | CoreCallOp::SliceNext
                         | CoreCallOp::SliceCopyFromSlice { .. }
+                        | CoreCallOp::SliceCopyWithin { .. }
                         | CoreCallOp::MemSwap { .. }
                         | CoreCallOp::OptionTake { .. }
                         | CoreCallOp::MaybeUninitWrite { .. } => {
@@ -5211,7 +5231,9 @@ impl Body {
                         | CoreCallOp::SliceIndexRangeTo { elem: ty, .. }
                         | CoreCallOp::SliceLast { elem: ty }
                         | CoreCallOp::SliceGet { elem: ty }
+                        | CoreCallOp::SliceGetRange { elem: ty }
                         | CoreCallOp::SliceCopyFromSlice { elem: ty }
+                        | CoreCallOp::SliceCopyWithin { elem: ty }
                         | CoreCallOp::SliceAsChunksMut { elem: ty, .. }
                         | CoreCallOp::SliceIsEmpty { elem: ty }
                         | CoreCallOp::SliceSplitAt { elem: ty, .. }

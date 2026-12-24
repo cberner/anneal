@@ -2203,6 +2203,12 @@ reason = "tier1_candidate"
 note = "Slice get::<usize> is a candidate for Tier-1 MIR lowering."
 
 [[excluded]]
+lean_ctor = "sliceGetRange"
+rust_variant = "SliceGetRange"
+reason = "tier1_candidate"
+note = "Range get can use a bounds check and a subslice reborrow in Tier-1 MIR."
+
+[[excluded]]
 lean_ctor = "sliceIndexRangeTo"
 rust_variant = "SliceIndexRangeTo"
 reason = "tier1_candidate"
@@ -2213,6 +2219,12 @@ lean_ctor = "sliceCopyFromSlice"
 rust_variant = "SliceCopyFromSlice"
 reason = "tier1_candidate"
 note = "Slice copy_from_slice is a candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "sliceCopyWithin"
+rust_variant = "SliceCopyWithin"
+reason = "tier1_candidate"
+note = "Slice copy_within can use bounds checks and ptr::copy in Tier-1 MIR."
 
 [[excluded]]
 lean_ctor = "sliceAsChunksMut"

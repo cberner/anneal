@@ -1430,6 +1430,52 @@ private noncomputable def sliceBytesMem (bytes : List AllocByte) :
 private noncomputable def sliceInitMem : MemoryState :=
   sliceBytesMem [.init 10 none, .init 20 none, .init 30 none, .init 40 none]
 
+/-- The captured null niche of `Option<&[u8]>`. -/
+private def optBytes : MirTy :=
+  .adtEnum
+    { id := 7200, size := 16, alignLog2 := 3, discrWidth := .isize,
+      discrSigned := true, discriminants := [0, 1], tagOffset := 0,
+      tagWidth := .isize, tagSigned := false, tagValidStart := 0,
+      tagValidEnd := 18446744073709551615, encoding := .niche 1 0 0 0 }
+    [.struct_ ⟨7201, 16, 3, []⟩ [],
+     .struct_ ⟨7202, 16, 3, [0]⟩ [.ref .shared (.slice (.int .i8 false))]]
+
+/-- Only bounds failure yields None. A one-past empty slice is a valid
+Some, while a dangling receiver faults even for a reversed range. -/
+theorem refute_page_slice_get_range :
+    let u8 : MirTy := .int .i8 false
+    let get := fun (aid : Nat) (lo hi : UInt64) =>
+      execCoreContractOpOutcome sliceInitMem (.sliceGetRange u8)
+        [(.ref .shared (.slice u8), .slicePtr ⟨some aid, 0, .isize⟩ 4),
+         (.range (.int .isize false), .range lo hi)] optBytes
+    let found := fun (off n : UInt64) =>
+      CoreCallOutcome.ok (.adtVal 1 (.tuple [.slicePtr ⟨some 2, off, .isize⟩ n])) sliceInitMem
+    let missing := CoreCallOutcome.ok (.adtVal 0 (.tuple [])) sliceInitMem
+    get 2 1 3 = found 1 2 ∧ get 2 4 4 = found 4 0 ∧
+    get 2 2 1 = missing ∧ get 2 3 5 = missing ∧
+    get 7 2 1 = .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Each overlap uses the original source bytes. Moves preserve both
+untouched ends of a page and reject invalid bounds before subtraction. -/
+theorem refute_page_slice_copy_within :
+    let u8 : MirTy := .int .i8 false
+    let move := fun (lo hi : UInt64) (dest : Nat) =>
+      execCoreContractOpOutcome sliceInitMem (.sliceCopyWithin u8)
+        [(.ref .mut (.slice u8), .slicePtr ⟨some 2, 0, .isize⟩ 4),
+         (.range (.int .isize false), .range lo hi),
+         (.int .isize false, .scalar ⟨.isize, false, BitVec.ofNat 128 dest⟩)] .unit
+    move 0 3 1 = .ok .unit
+      (sliceBytesMem [.init 10 none, .init 10 none, .init 20 none, .init 30 none]) ∧
+    move 1 4 0 = .ok .unit
+      (sliceBytesMem [.init 20 none, .init 30 none, .init 40 none, .init 40 none]) ∧
+    move 0 1 2 = .ok .unit
+      (sliceBytesMem [.init 10 none, .init 20 none, .init 10 none, .init 40 none]) ∧
+    move 4 4 4 = .ok .unit sliceInitMem ∧
+    move 3 2 0 = .panicked ∧ move 4 5 1 = .panicked ∧
+    move 0 3 2 = .panicked ∧ move 2 2 5 = .panicked :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- The last element is at offset three. `get` checks both the index's type
 and the strict upper bound. A prefix one past the end panics on both a slice
 and its backing array. -/

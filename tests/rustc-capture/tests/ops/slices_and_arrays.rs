@@ -452,6 +452,54 @@ fn captures_checked_slice_calls() {
     neg.assert_no_capture_artifacts();
 }
 
+#[test]
+fn tree_borrows_captures_checked_ranges_and_both_slice_copies() {
+    let fixture = Capture::new(
+        br#"
+        pub fn read(p: &[u8], i: usize) -> Option<&[u8]> { p.get(i..i+4) }
+        pub fn write(p: &mut [u8], i: usize, bytes: &[u8]) {
+            p[i..i+4].copy_from_slice(bytes);
+        }
+        pub fn shift(p: &mut [u16], a: usize, b: usize, dst: usize) {
+            p.copy_within(a..b, dst);
+        }
+        "#,
+    );
+    let out = fixture
+        .command()
+        .args(["--experimental-tree-borrows", "--select=read", "--select=write", "--select=shift"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    for op in ["sliceGetRange", "sliceCopyFromSlice", "sliceCopyWithin"] {
+        assert_eq!(lean.matches(&format!("CoreCallOp.{op} ")).count(), 1, "{lean}");
+    }
+
+    for source in [
+        "pub fn selected(d: &[u8]) -> Option<&[u8]> { d.get(..1) }",
+        "pub fn selected(d: &mut [u8]) { d.copy_within(1.., 0); }",
+        "pub fn selected(d: &mut [u8], r: core::ops::RangeInclusive<usize>) {
+             d.copy_within(r, 0);
+         }",
+        r#"
+        use core::ops::{Bound, RangeBounds};
+        struct Custom;
+        impl RangeBounds<usize> for Custom {
+            fn start_bound(&self) -> Bound<&usize> { panic!() }
+            fn end_bound(&self) -> Bound<&usize> { Bound::Unbounded }
+        }
+        pub fn selected(d: &mut [u8]) { d.copy_within(Custom, 0); }
+        "#,
+    ] {
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(status(&out).to_string().contains("expected Range<usize>"), "{out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
 /// Non-`usize` owned-data `core::ops::{Range, RangeTo, RangeFrom}<I>` lower to
 /// `tcx.layout_of`-verified synthetic `MirTy.struct_` values (keyed by
 /// canonical defining paths, so `std::ops::Range<u64>` and
@@ -1275,15 +1323,16 @@ fn profile_v2_captures_subslice_projections() {
 }
 
 #[test]
-fn checked_slice_calls_refuse_unmodeled_tree_borrows_effects() {
+fn checked_slice_calls_refuse_non_integer_tree_borrows_elements() {
     let fixture = Capture::new(
-        br#"pub fn selected(dst: &mut [u8], src: &[u8]) { dst.copy_from_slice(src) }"#,
+        br#"pub fn selected(dst: &mut [bool], src: &[bool]) { dst.copy_from_slice(src) }"#,
     );
     let out = fixture
         .command()
         .args(["--experimental-tree-borrows", "--select=selected"])
         .output()
         .unwrap();
-    assert!(!out.status.success());
-    assert!(stdout(&out).contains("unsupported slice call in Tree Borrows"), "{}", stdout(&out));
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(stdout(&out).contains("expected an integer slice in Tree Borrows"), "{out:?}");
+    fixture.assert_no_capture_artifacts();
 }

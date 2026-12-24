@@ -3126,6 +3126,60 @@ private noncomputable def gmExecTb :
     | .step s' => gmExecTb n p pm s'
     | other => some other
 
+/-- The exiting frame has no protectors. Another frame may still
+protect a child tag of its promoted second local. -/
+private noncomputable def slotExit (unwind protect : Bool) :
+    StepResult StateTb (TerminalOut × StateTb) :=
+  let byte := MirTy.int .i8 false
+  let bb : BasicBlock :=
+    { statements := [], cleanup := unwind
+      terminator := if unwind then .unwindResume else .return_ }
+  let b : Body :=
+    { argumentCount := 0, locals := [byte, byte], basicBlocks := [bb] }
+  let p : Program :=
+    { scope := .crate, pointerWidthBits := 64, mirProfileVersion := 3
+      panicStrategy := .unwind, hasLocalPanicHandler := false, bodies := [b] }
+  let f : FrameTb :=
+    { frameId := 2, localTags := [.none, .none]
+      frame := { defId := 0, blockIdx := 0, stmtIdx := 0
+                 locals := [.immediate (some (.scalar ⟨.i8, false, 7⟩)),
+                            .indirect ⟨1, 0⟩] } }
+  let a : Allocation :=
+    { allocId := 1, alignLog2 := 0, mutability := .mut, bytes := [.init 7 none] }
+  let s : StateTb :=
+    { frames := [f], nextFrameId := 3, nextTag := 3
+      allocRootTags := [(1, 1)], callerMem := ⟨[]⟩, memTags := []
+      mem := { nextAllocId := 2, allocations := [a] }
+      tbState := {
+        frames := [⟨2, []⟩, ⟨1, if protect then [(1, 2)] else []⟩]
+        allocTrees := [{
+          allocId := 1
+          tree := [⟨1, none, [2]⟩, ⟨2, some 1, []⟩]
+          segments := [{
+            offset := 0, size := 1
+            entries := [
+              { tag := 1, loc := { perm := .unique, accessed := true, sifa := .none } },
+              { tag := 2, loc := { perm := .reservedFrz false,
+                                    accessed := true, sifa := .none } }
+            ]
+          }]
+        }]
+      } }
+  evalStepTbWithState p ⟨[]⟩ 0 s
+
+/-- On return and on unwind, retire the slot only if the deallocation
+write is permitted. The surviving protector forbids it on both paths. -/
+theorem refute_page_slot_exit :
+    slotExit false true = .fault .undefined ∧
+    slotExit true true = .fault .undefined ∧
+    (match slotExit false false with
+     | .done (.returned _, st) => st.mem.allocations.map Allocation.live
+     | _ => []) = [false] ∧
+    (match slotExit true false with
+     | .done (.unwound _, st) => st.mem.allocations.map Allocation.live
+     | _ => []) = [false] :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 /-- Guard `step_v2_tb_unwind_resume_releases_protector`: `evalUnwindResumeTb`
 must release the callee's `FnEntry` protector via `tbExitFrameAndClean` so that
 caller cleanup writing through an aliased raw pointer succeeds (`.unwound`)

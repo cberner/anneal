@@ -2335,6 +2335,42 @@ sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "page_slice_get_range_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Out-of-bounds get on a range returns None"
+anchor = "      | .panicked => .ok (.adtVal 0 (.tuple [])) m"
+replacement = "      | .panicked => .panicked"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_slice_get_range"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_slice_copy_within_destination"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "copy_within checks the destination against remaining space"
+anchor = "          if !Nat.ble dest.bits.toNat (len.toNat - count) then .ok none"
+replacement = "          if !Nat.ble dest.bits.toNat len.toNat then .ok none"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_slice_copy_within"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_slice_copy_within_overlap"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "copy_within permits overlapping source and destination"
+anchor = "    | .ok (some (src, dst, count)) => CoreCallOutcome.ofExcept (execPtrCopy m elem src dst count)"
+replacement = "    | .ok (some (src, dst, count)) => CoreCallOutcome.ofExcept (execPtrCopyNonoverlapping m elem src dst count)"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_slice_copy_within"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "core_slice_copy_from_slice_length"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"

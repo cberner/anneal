@@ -156,14 +156,14 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalTerminatorTb root return fails UB if miriExitCallFrame fails"
 anchor = """
         | .ok (retVal, retTag, st1) =>
-          match miriExitCallFrame st1.mem st1.tbState f.frameId with
-          | .err _ _ => .fault .undefined
-          | .ok tb' =>"""
+          match tbExitFrameAndClean st1 f.frameId f.frame.locals with
+          | .error k => .fault k
+          | .ok st2 =>"""
 replacement = """
         | .ok (retVal, retTag, st1) =>
-          match (.ok st1.tbState : MiriTbResult MiriTbState) with
-          | .err _ _ => .fault .undefined
-          | .ok tb' =>"""
+          match tbRetireSlots st1 f.frame.locals with
+          | .error k => .fault k
+          | .ok st2 =>"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_root_return_exits_call_frame"
 needs_wf_helper = false
@@ -178,11 +178,11 @@ anchor = """
                   retTag (lookupLocalFacts 0 tmeta.localFacts)
                   (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables tmeta.structFieldFacts with
               | .error k => .fault k
-              | .ok _ =>"""
+              | .ok (st3, _) =>"""
 replacement = """
               match (.ok (st2, retTag) : Except FaultKind (StateTb × TbTagVal)) with
               | .error k => .fault k
-              | .ok _ =>"""
+              | .ok (st3, _) =>"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_root_return_retags_ret_val"
 needs_wf_helper = false

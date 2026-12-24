@@ -174,10 +174,10 @@ impl FutexEff {
     }
 }
 
-/// The closed table of sysroot `core` calls that Profile v2 executes,
-/// matching `Trusted.MirAst.CoreCallOp` 1:1. `extract::core_call_op` maps
-/// returning entries and `extract::terminator` maps diverging
-/// [`Self::PanicAbort`] from pinned `library/core` definitions.
+/// Sysroot calls shared by Profile v2 and Tree Borrows, matching
+/// `Trusted.MirAst.CoreCallOp` 1:1. Each profile admits its own subset.
+/// The call handlers in `extract::calls` check pinned `core` and `alloc`
+/// definitions, including diverging [`Self::PanicAbort`] calls.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CoreCallOp {
@@ -204,7 +204,13 @@ pub enum CoreCallOp {
     SliceGet {
         elem: Ty,
     },
+    SliceGetRange {
+        elem: Ty,
+    },
     SliceCopyFromSlice {
+        elem: Ty,
+    },
+    SliceCopyWithin {
         elem: Ty,
     },
     SliceAsChunksMut {
@@ -1268,7 +1274,9 @@ impl Terminator {
                     | CoreCallOp::SliceIndexRangeTo { elem, .. }
                     | CoreCallOp::SliceLast { elem }
                     | CoreCallOp::SliceGet { elem }
+                    | CoreCallOp::SliceGetRange { elem }
                     | CoreCallOp::SliceCopyFromSlice { elem }
+                    | CoreCallOp::SliceCopyWithin { elem }
                     | CoreCallOp::SliceAsChunksMut { elem, .. }
                     | CoreCallOp::SliceIsEmpty { elem }
                     | CoreCallOp::SliceSplitAt { elem, .. }

@@ -590,6 +590,80 @@ private noncomputable def tbTwoAllocState : StateTb :=
     callerMem := ⟨[tbSliceAlloc1, tbSliceAlloc2]⟩
     mem := mem }
 
+/-- A successful checked range inherits a fresh child tag, usable after
+the transient call returns. A reversed range returns no tag. -/
+theorem refute_page_slice_get_range_reborrow :
+    let u8 : MirTy := .int .i8 false
+    let slice := MirTy.ref .shared (.slice u8)
+    let opt := MirTy.adtEnum
+      { id := 7200, size := 16, alignLog2 := 3, discrWidth := .isize,
+        discrSigned := true, discriminants := [0, 1], tagOffset := 0,
+        tagWidth := .isize, tagSigned := false, tagValidStart := 0,
+        tagValidEnd := 18446744073709551615, encoding := .niche 1 0 0 0 }
+      [.struct_ ⟨7201, 16, 3, []⟩ [], .struct_ ⟨7202, 16, 3, [0]⟩ [slice]]
+    let get := fun (hi : UInt64) =>
+      execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        tbTwoAllocState (.sliceGetRange u8)
+        [(slice, .slicePtr ⟨some 1, 0, .isize⟩ 2),
+         (.range (.int .isize false), .range 1 hi)] [.ptrTag (some 1), .none] opt
+    (match get 2 with
+     | (.ok (.adtVal 1 (.tuple [.slicePtr _ 1])) _, .some (.seq [.ptrTag (some 4)]), st) =>
+       match tbAccessMem st (some 1) (some 4) 1 1 .read with
+       | .ok _ => st.tbState.frames.isEmpty
+       | .error _ => false
+     | _ => false) = true ∧
+    (match get 0 with
+     | (.ok (.adtVal 0 (.tuple [])) _, .none, st) => st.tbState.frames.isEmpty
+     | _ => false) = true :=
+  ⟨rfl, rfl⟩
+
+/-- The shared source must be retagged even on a length mismatch.
+Normal and panic returns both release the argument protectors. -/
+theorem refute_page_slice_copy_from_slice_source :
+    let u8 : MirTy := .int .i8 false
+    let copy := fun (len : UInt64) (src : Option Nat) =>
+      execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        tbTwoAllocState (.sliceCopyFromSlice u8)
+        [(.ref .mut (.slice u8), .slicePtr ⟨some 2, 0, .isize⟩ 2),
+         (.ref .shared (.slice u8), .slicePtr ⟨some 1, 0, .isize⟩ len)]
+        [.ptrTag (some 2), .ptrTag src] .unit
+    (match copy 1 none with | (.fault .undefined, _, _) => true | _ => false) = true ∧
+    (match copy 1 (some 1) with
+     | (.panicked, _, st) => st.tbState.frames.isEmpty
+     | _ => false) = true ∧
+    (match copy 2 (some 1) with
+     | (.ok .unit m, _, st) =>
+       match readBytes m ⟨2, 0⟩ 2 0 with
+       | .ok [.init 10 none, .init 20 none] => st.tbState.frames.isEmpty
+       | _ => false
+     | _ => false) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- With implicit writes off, only the explicit destination write
+conflicts with the shared protector on the second byte. -/
+theorem refute_page_slice_copy_within_write :
+    let u8 : MirTy := .int .i8 false
+    let move := fun (st : StateTb) =>
+      execCoreCallTb { implicitWrites := false } 0 { isFreeze := true }
+        st (.sliceCopyWithin u8)
+        [(.ref .mut (.slice u8), .slicePtr ⟨some 1, 0, .isize⟩ 2),
+         (.range (.int .isize false), .range 0 1),
+         (.int .isize false, .scalar ⟨.isize, false, 1⟩)]
+        [.ptrTag (some 1), .none, .none] .unit
+    (match move tbTwoAllocState with
+     | (.ok .unit m, _, st) =>
+       match readBytes m ⟨1, 0⟩ 2 0 with
+       | .ok [.init 10 none, .init 10 none] => st.tbState.frames.isEmpty
+       | _ => false
+     | _ => false) = true ∧
+    (match tbBeginTransientSliceCall { implicitWrites := false } { isFreeze := true }
+        tbTwoAllocState (.ref .shared (.slice u8)) (.slicePtr ⟨some 1, 1, .isize⟩ 1)
+        (.ptrTag (some 1)) with
+     | .error _ => false
+     | .ok (_, st, _) =>
+       match move st with | (.fault .undefined, _, _) => true | _ => false) = true :=
+  ⟨rfl, rfl⟩
+
 /-- Guard `tb_slice_as_mut_ptr_no_writable`: `sliceAsMutPtr` keeps the returned
 `*mut u8` tag in `Reserved` (not `Unique`), so a subsequent read through the
 parent slice tag (`self.len()`) does not freeze the raw pointer before a write.

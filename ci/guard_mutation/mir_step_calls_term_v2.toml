@@ -1720,6 +1720,17 @@ theorem_name = "refute_step_v2_propagate_unwind_unreachable_is_ub"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "page_slot_exit"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Returning and unwinding check the deallocation write on every promoted local."
+anchor = "    match deallocateLocalTb st slot with"
+replacement = "    match (deallocateLocal st.mem slot).map (fun m => { st with mem := m }) with"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_page_slot_exit"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_tb_unwind_resume_releases_protector"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
@@ -1727,7 +1738,7 @@ description = "evalUnwindResumeTb releases callee FnEntry protectors via tbExitF
 anchor = '''
 noncomputable def evalUnwindResumeTb (p : Program) (bb : BasicBlock)
     (f : FrameTb) (rest : List FrameTb) (st : StateTb) :
-    StepResult StateTb TerminalOut :=
+    StepResult StateTb (TerminalOut × StateTb) :=
   if !bb.cleanup || p.hasLocalPanicHandler then
     .fault .unsupported
   else
@@ -1738,7 +1749,7 @@ noncomputable def evalUnwindResumeTb (p : Program) (bb : BasicBlock)
 replacement = '''
 noncomputable def evalUnwindResumeTb (p : Program) (bb : BasicBlock)
     (f : FrameTb) (rest : List FrameTb) (st : StateTb) :
-    StepResult StateTb TerminalOut :=
+    StepResult StateTb (TerminalOut × StateTb) :=
   if !bb.cleanup || p.hasLocalPanicHandler then
     .fault .unsupported
   else

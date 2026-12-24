@@ -1385,6 +1385,23 @@ noncomputable def argRefValAccesses (mem : MemoryState) :
   | [] => []
   | (ty, v) :: rest => refValAccesses mem ty v ++ argRefValAccesses mem rest
 
+/-- A successful copy reads its source before modifying the destination,
+including when the two byte ranges overlap. Empty copies access no bytes.
+See `execPtrCopy` and `execPtrCopyNonoverlapping`. -/
+noncomputable def sliceCopyAccesses (elem : MirTy) (src dst : PtrVal) (count : Nat) :
+    Except FaultKind (List MemAccess) :=
+  match layoutOfTyV2 elem with
+  | none => .error .unsupported
+  | some lay =>
+    let size := count * lay.size
+    if Nat.beq size 0 then .ok []
+    else
+      match src.allocId, dst.allocId with
+      | some s, some d =>
+        .ok [{ kind := .read, allocId := s, offset := src.offsetBytes.toNat, size := size },
+             { kind := .write, allocId := d, offset := dst.offsetBytes.toNat, size := size }]
+      | _, _ => .error .undefined
+
 noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
     (argVals : List (MirTy × Val)) : Except FaultKind (List MemAccess) :=
   match op, argVals with
@@ -1478,6 +1495,12 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
         | some aid =>
           .ok (reads ++ [{ kind := .write, allocId := aid
                            offset := dst.offsetBytes.toNat, size := size }])
+  | .sliceCopyWithin elem, _ =>
+    match sliceCopyWithinRegion mem elem argVals .unit with
+    | .error k => .error k
+    | .ok none => .ok []
+    | .ok (some (src, dst, count)) => sliceCopyAccesses elem src dst count
+  | .sliceGetRange _, _
   | .sliceLen, _ | .sliceGetUncheckedRangeTo, _ | .sliceGetUncheckedRangeFrom, _
   | .sliceGetUncheckedRange, _ | .sliceGetUncheckedIndex, _
   | .sliceIndexRange _ _, _ | .sliceIndexRangeFrom _ _, _
@@ -3227,6 +3250,34 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   | .sliceIndexRange reqMut elem, [(.ref _ (.slice _), argVal), _]
   | .sliceIndexRangeFrom reqMut elem, [(.ref _ (.slice _), argVal), _] =>
     .ok ([], sliceRetag reqMut (.slice elem) argVal tmeta.implicitWrites)
+  | .sliceGetRange elem,
+      [(.ref .shared (.slice _), .slicePtr p len), (_, .range lo hi)] =>
+    let tags := sliceRetag .shared (.slice elem) (.slicePtr p len) tmeta.implicitWrites
+    -- A successful get reborrows the returned view. Out-of-bounds
+    -- ranges return None after retagging just the input.
+    match execSliceSubsliceOutcome mem .shared .shared elem p len lo.toNat hi.toNat with
+    | .fault k => .error k
+    | .panicked => .ok ([], tags)
+    | .ok view _ =>
+      .ok ([], tags ++ tbReborrowValAccesses vtables tmeta.structFieldFacts
+        none .default_ false (.ref .shared (.slice elem)) view
+        { isFreeze := true } none)
+  | .sliceCopyFromSlice elem,
+      [(.ref .mut (.slice _), .slicePtr dst n),
+       (.ref .shared (.slice _), .slicePtr src k)] =>
+    let tags := sliceRetag .mut (.slice elem) (.slicePtr dst n) tmeta.implicitWrites ++
+      tbReborrowValAccesses vtables tmeta.structFieldFacts (Option.some 1)
+        .fnEntry tmeta.implicitWrites (.ref .shared (.slice elem)) (.slicePtr src k)
+        { isFreeze := true } Option.none
+    if !Nat.beq n.toNat k.toNat then .ok ([], tags)
+    else
+      match sliceCopyAccesses elem src dst n.toNat with
+      | .error k => .error k
+      | .ok accs => .ok (accs, tags)
+  | .sliceCopyWithin elem, [(.ref .mut (.slice _), argVal), _, _] =>
+    match nonAtomicCoreOpAccesses mem op argVals with
+    | .error k => .error k
+    | .ok accs => .ok (accs, sliceRetag .mut (.slice elem) argVal tmeta.implicitWrites)
   | .sliceFromRawParts _, _ | .sliceFromRawPartsMut _, _
   | .cellNew _, _ | .cellIntoInner _, _ => .ok ([], [])
   | .unsafeCellGet _, [(.ref .shared wrapperTy, argVal)]
@@ -3538,42 +3589,55 @@ noncomputable def stepAccessesV3Tb (p : Program) (progMeta : TbProgramMeta)
         | .coreCall op args dst target unwind =>
           let argReads :=
             operandsReadAccesses body.locals f.frame.locals st.mem args
-          let opRes :=
-            match evalArgOperandsTb body.locals f.frame.locals f.localTags
-                st args with
-            | .ok (typedVals, _, _, _, st1) =>
-              nonAtomicCoreOpAccessesTb body.vtables bMeta st1.mem op args
-                typedVals
-            | .error _ => .ok ([], [])
-          match opRes with
+          match evalArgOperandsTb body.locals f.frame.locals f.localTags
+              st args with
           | .error k => .error k
-          | .ok (opNorm, opTb) =>
-            let dstAccs :=
-              match placeStaticTyV2 body.locals dst with
-              | some dstTy =>
-                destReadAndWriteAccesses body.locals f.frame.locals st.mem
-                  dst dstTy
-              | none => []
-            let unwindAccs :=
-              match op, target, p.panicStrategy, unwind with
-              | .panicAbort, none, .unwind, .continue_ =>
-                if p.hasLocalPanicHandler then ([], [])
-                else
-                  let (uNorm, uTb) :=
-                    tbPropagateUnwindAccesses p st.mem st.tbState rest
-                  (deallocateFrameAccesses st.mem f.frame.locals ++ uNorm,
-                   tbExitCallFrameAccesses st.mem st.tbState f.frameId ++
-                     uTb)
-              | _, _, _, _ => ([], [])
-            .ok (argReads ++ opNorm ++ dstAccs ++ unwindAccs.1,
-                 opTb ++ unwindAccs.2)
+          | .ok (typedVals, argTags, locals, _, st1) =>
+            match nonAtomicCoreOpAccessesTb body.vtables bMeta st1.mem op args
+                typedVals with
+            | .error k => .error k
+            | .ok (opNorm, opTb) =>
+              -- Calls with a return edge can still panic. Ask the same
+              -- dispatcher as evalTerminatorTb, including argument tags
+              -- and receiver facts. Only success writes the destination.
+              let call : CoreCallOutcome × TbTagVal × StateTb :=
+                match op, target, placeStaticTyV2 body.locals dst with
+                | .panicAbort, none, _ => (.panicked, .none, st1)
+                | _, some _, some dstTy =>
+                  match tbCoreRecvFacts bMeta args typedVals with
+                  | .error k => (.fault k, .none, st1)
+                  | .ok facts =>
+                    execCoreCallTb bMeta dst.localId facts st1 op typedVals
+                      argTags dstTy body.vtables
+                | _, _, _ => (.fault .unsupported, .none, st1)
+              match call with
+              | (.fault k, _, _) => .error k
+              | (.panicked, _, after) =>
+                match p.panicStrategy, unwind with
+                | .unwind, .continue_ =>
+                  if p.hasLocalPanicHandler then .error .unsupported
+                  else
+                    let (uNorm, uTb) :=
+                      tbPropagateUnwindAccesses p after.mem after.tbState rest
+                    .ok (argReads ++ opNorm ++
+                           deallocateFrameAccesses after.mem locals ++ uNorm,
+                         opTb ++ tbExitCallFrameAccesses after.mem after.tbState
+                           f.frameId ++ uTb)
+                | _, _ => .ok (argReads ++ opNorm, opTb)
+              | (.ok _ _, _, _) =>
+                match placeStaticTyV2 body.locals dst with
+                | none => .error .unsupported
+                | some dstTy =>
+                  let writes := destReadAndWriteAccesses body.locals locals
+                    st1.mem dst dstTy
+                  .ok (argReads ++ opNorm ++ writes, opTb)
         | .callVia _ _ _ _ _ _ | .osSync _ _ _ _ _ | .drop _ _ _
         | .unsupported =>
           .error .unsupported
       else
         .error .unsupported
 
-/-- Release protector frames when a thread finishes (`.done`). -/
+/-- Release protector frames for explicit TLS thread completion. -/
 noncomputable def tbReleaseFramesOnDone (mem : MemoryState)
     (tb : MiriTbState) : List FrameTb → MiriTbState
   | [] => tb
@@ -3585,7 +3649,7 @@ noncomputable def tbReleaseFramesOnDone (mem : MemoryState)
     tbReleaseFramesOnDone mem tb1 rest
 
 /-- Execute one non-atomic MIR + Tree Borrows step for thread `tid` via
-`evalStepTbWith`, checking weak-memory data-race freedom and updating
+`evalStepTbWithState`, checking weak-memory data-race freedom and updating
 `MemoryCellClocks` for BOTH normal MIR memory accesses and synthetic Tree
 Borrows `FnEntry` reborrow / `FnExit` protector-release accesses. -/
 noncomputable def evalNonAtomicConcStepV3Tb (p : Program)
@@ -3609,24 +3673,14 @@ noncomputable def evalNonAtomicConcStepV3Tb (p : Program)
               ex1 with
           | .error k => .fault k
           | .ok ex2 =>
-            match evalStepTbWith p progMeta 0 st0 with
-            | .fault k => .fault k
-            | .done out =>
-              let tbDone :=
-                match out with
-                | .returned _ | .unwound _ =>
-                  tbReleaseFramesOnDone s.mem s.tbState th.frames
-                | .aborted _ => s.tbState
-              let thDone := tickThreadHbTb (settleWaitEpisodeTb
-                { th with frames := [], status := .finished out })
-              .step { s with
-                tbState := tbDone
-                concExtras := syncExtrasWithMem s.mem ex2
-                threads := listSet s.threads tid thDone }
-            | .step seqNext =>
-              let thNext := tickThreadHbTb (settleWaitEpisodeTb
-                { th with frames := seqNext.frames })
-              .step { s with
+            -- Publish the state actually produced by the last step.
+            -- Unwinding can retire several frames before finishing or
+            -- aborting. Releasing protectors again from the old thread
+            -- would lose changes to memory and stored pointer tags.
+            let commit (seqNext : StateTb) (next : ConcThreadStateTb) :
+                StepResult ConcurrentStateTb TerminalOut :=
+              let thNext := tickThreadHbTb (settleWaitEpisodeTb next)
+              StepResult.step { s with
                 mem := seqNext.mem
                 callerMem := seqNext.callerMem
                 tbState := seqNext.tbState
@@ -3637,6 +3691,11 @@ noncomputable def evalNonAtomicConcStepV3Tb (p : Program)
                 exposedTags := seqNext.exposedTags
                 concExtras := syncExtrasWithMem seqNext.mem ex2
                 threads := listSet s.threads tid thNext }
+            match evalStepTbWithState p progMeta 0 st0 with
+            | .fault k => .fault k
+            | .step seqNext => commit seqNext { th with frames := seqNext.frames }
+            | .done (out, finalState) =>
+              commit finalState { th with frames := [], status := .finished out }
 
 /-- Reconstruct tag for an atomic load/RMW result value of type `inner` at
 `(aid, off)`. Returns `.none` for scalar/bool atomics and the stored or

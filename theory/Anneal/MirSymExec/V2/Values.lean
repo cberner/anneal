@@ -2408,8 +2408,11 @@ mutual
         (onFalse onTrue : SymTreeV2)
     | splitInt (width : IntWidth) (signed : Bool) (discr : SymValV2)
         (obs : List SymObligationV2) (branches : SymSwitchBranchesV2)
+    /-- The pass and failure paths of an assertion. The failed path
+    records the panic conditions, even when the pass path returns. -/
     | assertGuard (cond : SymValV2) (expected : Bool)
-        (obs : List SymObligationV2) (next : SymTreeV2)
+        (obs : List SymObligationV2) (next failed : SymTreeV2)
+    | abort (msg : AssertKind) (unwind : UnwindAction) (mem : SymMemV2)
     | cutBlock (bb : BasicBlockId) (frame : SymFrameV2)
         (obs : List SymObligationV2)
     | cutCall (callee : DefId) (args : List SymValV2) (dst : LocalId)
@@ -2426,7 +2429,7 @@ end
 
 /-- Verification condition of `SymTreeV2` relative to `(p, q, base, post)` and
 `(frame, mem)` cut handlers (`@SymTreeV2.rec`, zero `._unsafe_rec`). -/
-@[expose] def SymTreeHoldsV2From (_p : Program) (q : Query)
+@[expose] def SymTreeHoldsV2From (p : Program) (q : Query)
     (base : MemoryState) (post : TerminalOut → Prop)
     (onCutBlock : BasicBlockId → FrameState → MemoryState → Prop)
     (onCutCall :
@@ -2457,10 +2460,16 @@ end
         sv.signed = signed ∧
         sv.wf = true ∧
         ihBranches width sv.bits)
-    (fun cond expected obs _ ihNext =>
+    (fun cond expected obs _ _ pass fail =>
       symObligationsHoldV2From q.args base obs ∧
-      cond.evalFrom q.args base = some (.bool expected) ∧
-      ihNext)
+      ((cond.evalFrom q.args base = some (.bool expected) ∧ pass) ∨
+       (cond.evalFrom q.args base = some (.bool (!expected)) ∧ fail)))
+    (fun msg unwind mem =>
+      assertMsgMayPanicV2 msg p.overflowChecks = true ∧
+      p.panicStrategy = .abort ∧ p.hasLocalPanicHandler = false ∧
+      callUnwindAllowedV2 .abort unwind = true ∧
+      ∃ m, mem.evalFrom q.args base = some m ∧
+        post (.aborted (extractCallerMemory q.callerMem m)))
     (fun bb f obs =>
       symObligationsHoldV2From q.args base obs ∧
       ∃ (memState : MemoryState) (fr : FrameState),
@@ -2494,7 +2503,7 @@ abbrev SymTreeHoldsV2 (p : Program) (q : Query)
 
 /-- Branch-selection predicate corresponding to `SymTreeHoldsV2From` on
 `SymSwitchBranchesV2` (`@SymSwitchBranchesV2.rec`, zero `._unsafe_rec`). -/
-@[expose] def symSwitchBranchesHoldV2From (_p : Program) (q : Query)
+@[expose] def symSwitchBranchesHoldV2From (p : Program) (q : Query)
     (base : MemoryState) (post : TerminalOut → Prop)
     (onCutBlock : BasicBlockId → FrameState → MemoryState → Prop)
     (onCutCall :
@@ -2525,10 +2534,16 @@ abbrev SymTreeHoldsV2 (p : Program) (q : Query)
         sv.signed = signed ∧
         sv.wf = true ∧
         ihBranches width sv.bits)
-    (fun cond expected obs _ ihNext =>
+    (fun cond expected obs _ _ pass fail =>
       symObligationsHoldV2From q.args base obs ∧
-      cond.evalFrom q.args base = some (.bool expected) ∧
-      ihNext)
+      ((cond.evalFrom q.args base = some (.bool expected) ∧ pass) ∨
+       (cond.evalFrom q.args base = some (.bool (!expected)) ∧ fail)))
+    (fun msg unwind mem =>
+      assertMsgMayPanicV2 msg p.overflowChecks = true ∧
+      p.panicStrategy = .abort ∧ p.hasLocalPanicHandler = false ∧
+      callUnwindAllowedV2 .abort unwind = true ∧
+      ∃ m, mem.evalFrom q.args base = some m ∧
+        post (.aborted (extractCallerMemory q.callerMem m)))
     (fun bb f obs =>
       symObligationsHoldV2From q.args base obs ∧
       ∃ (memState : MemoryState) (fr : FrameState),

@@ -23,6 +23,7 @@ public import Anneal.MirSymExec.V2.Canaries.X86
 public import Anneal.MirSymExec.V2.Canaries.ByteOrder
 public import Anneal.MirSymExec.V2.Canaries.TargetLayout
 public import Anneal.MirSymExec.V2.Canaries.NarrowTargets
+public import Anneal.MirSymExec.V2.Canaries.Program
 
 /-!
 # Canaries for `Anneal.MirSymExec.V2`

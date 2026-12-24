@@ -477,7 +477,10 @@ private theorem tree :
               , .coreCallReturns .entry arrayOp [sub] [sliceTy] resultTy
               , .checkVal result resultTy
               , .coreCallReturns .entry unwrapOp [result] [resultTy] arrTy
-              , .checkVal bytes arrTy, .checkVal output word ] .entry)))) := rfl
+              , .checkVal bytes arrTy, .checkVal output word ] .entry)
+            (.abort (.overflow .mul) .continue_ .entry))
+          (.abort (.overflow .add) .continue_ .entry))
+        (.abort (.overflow .mul) .continue_ .entry)) := rfl
 
 /-- The slice must contain the entire indexed word. This is a bound in the
 natural numbers, so it cannot itself wrap. Every admitted call returns a
@@ -550,14 +553,15 @@ theorem get_u64_verified (q : Query) (hValid : ValidEntryArgsV2 body q)
     rfl (by decide) hValid rfl hArgLen tree
     (fun _ _ _ h => False.elim h) (fun _ _ _ _ _ _ h => False.elim h) ?_⟩
   refine ⟨⟨⟨m, _, rfl, hp, hRef⟩, ⟨_, hp, hSlice⟩, ⟨_, hi, hCheckI⟩,
-           ⟨usizeVal 8, rfl, rfl⟩, hl.1, hl.1, trivial⟩, hl.2.1,
-         ⟨⟨_, hl.2.2.1, hl.2.2.2⟩, ⟨_, hi, hCheckI⟩, hn.1, hn.1, trivial⟩, hn.2.1,
-         ⟨⟨_, hn.2.2.1, hn.2.2.2⟩, ⟨usizeVal 8, rfl, rfl⟩,
-           hr.1, hr.1, trivial⟩, hr.2.1,
+           ⟨usizeVal 8, rfl, rfl⟩, hl.1, hl.1, trivial⟩, Or.inl ⟨hl.2.1, ?_⟩⟩
+  refine ⟨⟨⟨_, hl.2.2.1, hl.2.2.2⟩, ⟨_, hi, hCheckI⟩, hn.1, hn.1, trivial⟩,
+          Or.inl ⟨hn.2.1, ?_⟩⟩
+  refine ⟨⟨⟨_, hn.2.2.1, hn.2.2.2⟩, ⟨usizeVal 8, rfl, rfl⟩,
+           hr.1, hr.1, trivial⟩, Or.inl ⟨hr.2.1,
          ⟨⟨⟨_, hr.2.2.1, hr.2.2.2⟩, ⟨_, hRange, rfl⟩, ho,
             ⟨_, hs, hc⟩, ⟨m, _, rfl, hs, href⟩, ⟨_, hs, hc⟩,
             ha, hres, hu, hb, ⟨_, hev, hchk⟩, trivial⟩,
-          m, out, rfl, hev, hOutRef, hDisj, ?_⟩⟩
+          m, out, rfl, hev, hOutRef, hDisj, ?_⟩⟩⟩
   change TerminalOut.returned ⟨out, extractCallerMemory q.callerMem m⟩ =
     .returned ⟨out, q.callerMem⟩
   rw [show extractCallerMemory q.callerMem m = q.callerMem from

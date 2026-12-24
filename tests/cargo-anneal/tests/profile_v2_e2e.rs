@@ -135,6 +135,11 @@ fn verifies_core_contracts_and_rejects_missing_preconditions() {
 }
 
 #[test]
+fn verifies_leaf_occupancy() {
+    core_contracts::verifies_leaf_occupancy();
+}
+
+#[test]
 fn verifies_profile_v2_sysroot_arith() {
     core_contracts::verifies_profile_v2_sysroot_arith();
 }

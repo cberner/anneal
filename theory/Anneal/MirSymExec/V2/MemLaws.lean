@@ -253,7 +253,9 @@ private theorem readMemPtrV2_eval_none
     | error _ => rfl
     | ok optV => cases optV <;> rfl
 
-private theorem readMemPtrV2_eval_some_nonRef
+/-- Reduce a typed read of a non-reference value to its indirect load.
+Also used for a shared read from a freshly promoted stack slot. -/
+theorem readMemPtrV2_eval_some_nonRef
     {m : MemoryState} {rTy : MirTy} {rp : PtrVal} {rLay : LayoutData} {ra : AllocId}
     (hRU : isUnsizedTy rTy = false)
     (hRLay : layoutOfTyV2 rTy = some rLay)

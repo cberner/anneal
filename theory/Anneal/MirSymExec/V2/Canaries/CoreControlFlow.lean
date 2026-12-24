@@ -207,11 +207,13 @@ private theorem canary_bool_branch_tree :
         (.assertGuard (.boolNot (.arg 0)) true
           [.checkVal (.arg 0) .bool, .checkVal (.boolNot (.arg 0)) .bool]
           (.ret .bool (.boolNot (.arg 0))
-            [.checkVal (.boolNot (.arg 0)) .bool] .entry))
+            [.checkVal (.boolNot (.arg 0)) .bool] .entry)
+          (.abort .boundsCheck .continue_ .entry))
         (.assertGuard (.boolNot (.arg 0)) false
           [.checkVal (.arg 0) .bool, .checkVal (.boolNot (.arg 0)) .bool]
           (.ret .bool (.boolNot (.arg 0))
-            [.checkVal (.boolNot (.arg 0)) .bool] .entry))) := rfl
+            [.checkVal (.boolNot (.arg 0)) .bool] .entry)
+          (.abort .boundsCheck .continue_ .entry))) := rfl
 
 theorem canary_bool_branch_verified (q : Query)
     (hValid : ValidEntryArgsV2 boolBranchBody q) :
@@ -246,7 +248,7 @@ theorem canary_bool_branch_verified (q : Query)
         fun hF => by
           subst hF
           refine ⟨⟨⟨.bool false, hEvB, rfl⟩, ⟨.bool true, hEvNot, rfl⟩, trivial⟩,
-            hEvNot, ?_⟩
+            Or.inl ⟨hEvNot, ?_⟩⟩
           refine ⟨⟨⟨.bool true, hEvNot, rfl⟩, trivial⟩,
             entryMemoryWithCaller q.callerMem, .bool (!false), rfl, hEvNot,
             rfl, rfl, ?_⟩
@@ -254,7 +256,7 @@ theorem canary_bool_branch_verified (q : Query)
         fun hT => by
           subst hT
           refine ⟨⟨⟨.bool true, hEvB, rfl⟩, ⟨.bool false, hEvNot, rfl⟩, trivial⟩,
-            hEvNot, ?_⟩
+            Or.inl ⟨hEvNot, ?_⟩⟩
           refine ⟨⟨⟨.bool false, hEvNot, rfl⟩, trivial⟩,
             entryMemoryWithCaller q.callerMem, .bool (!true), rfl, hEvNot,
             rfl, rfl, ?_⟩

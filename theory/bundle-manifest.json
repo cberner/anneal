@@ -218,6 +218,60 @@
       "path": "theory/Anneal/MirSymExec/V2/MemLawsCodec.lean"
     },
     {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Arguments.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Arithmetic.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Borrow.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Checked.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Contract.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Control.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Conversion.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Core.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Link.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Option.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Read.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Reclaim.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Result.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Stack.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Statements.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Steps.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Tags.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Tree.lean"
+    },
+    {
       "path": "theory/Anneal/MirSymExec/V2/Soundness.lean"
     },
     {

@@ -189,6 +189,35 @@ theorem evalStepV2_assert_bool_ok {p : Program} {body : Body} {bb : BasicBlock}
   rw [beq_self_eq_true]
   rfl
 
+/-- An assertion can abort only under the trusted panic conditions.
+Unwind cleanup, local panic handlers and unsupported assertion kinds
+cannot discharge this branch. -/
+theorem evalStepV2_assert_bool_abort {p : Program} {body : Body} {bb : BasicBlock}
+    {defId : DefId} {b i : Nat} {l l1 : List LocalSlot}
+    {cm : CallerMemory} {m : MemoryState} {cond : Operand} {expected : Bool}
+    {msg : AssertKind} {target : BasicBlockId} {unwind : UnwindAction}
+    (hBody : Trusted.MirSemantics.getElem? p.bodies defId = some body)
+    (hBB : Trusted.MirSemantics.getElem? body.basicBlocks b = some bb)
+    (hStmt : Trusted.MirSemantics.getElem? bb.statements i = none)
+    (hEnd : Nat.beq i bb.statements.length = true)
+    (hTerm : bb.terminator = .assert cond expected msg target unwind)
+    (hOp : evalPrimitiveOperandV2 body.locals l m cond =
+      .ok (.bool (!expected), l1, m))
+    (hMay : assertMsgMayPanicV2 msg p.overflowChecks = true)
+    (hAbort : p.panicStrategy = .abort) (hHandler : p.hasLocalPanicHandler = false)
+    (hAction : callUnwindAllowedV2 .abort unwind = true) :
+    evalStepV2 p (stateV2 (frameV2 defId b i l) cm m) =
+      .done (.aborted (extractCallerMemory cm m)) := by
+  rw [evalStepV2_term hBody hBB hStmt hEnd (by rw [hTerm]; rfl)]
+  unfold evalTerminatorV2
+  rw [hTerm]
+  dsimp only
+  rw [hOp]
+  have hNe : ((!expected) == expected) = false := by cases expected <;> rfl
+  dsimp only
+  rw [hNe, ite_bool_false rfl, hMay, ite_bool_true rfl, hAbort, hHandler]
+  cases unwind <;> first | rfl | cases hAction
+
 /-- One returning `.sysrootCall` step on a single-frame state. -/
 theorem evalStepV2_sysrootCall_ok {p : Program} {body : Body}
     {bb : BasicBlock} {defId : DefId} {b i : Nat}

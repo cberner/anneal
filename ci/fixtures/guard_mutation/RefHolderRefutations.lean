@@ -708,7 +708,8 @@ theorem refute_tb_entry_overlap :
       (rhTbQuery 3 [rhPtr 1]) ∧
     ValidEntryArgsTb (rhTbBody [.ref .mut (.ref .shared rhWords)] [] [])
       (rhTbQuery 1 [rhPtr 1]) :=
-  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩⟩
+  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩⟩
 
 /-- Guard `ref_holders_tb_key`: a byte key behind a reference counts as every
 model counts it. The slice behind `&&[u8]` must not overlap a `&mut [u8]`
@@ -742,7 +743,7 @@ theorem refute_tb_entry_gate :
         (implicitWrites := false))
       (rhTbQuery 3 [rhPtr 4, rhPtr 4, rhPtr 5]) :=
   ⟨rfl, rfl, rfl, rfl, rfl,
-    fun h => absurd h (fun h : false = true => nomatch h), rfl⟩
+    fun h => absurd h (fun h : false = true => nomatch h), rfl, rfl⟩
 
 /-- `dyn Tr` for `u64`. -/
 private noncomputable def rhVTable : VTableDesc :=
@@ -758,7 +759,8 @@ theorem refute_tb_entry_forest :
         [] (vtables := [rhVTable]))
       (rhTbQuery 3 [rhPtr 5, .boxPtr ⟨some 4, 0, .isize⟩ none,
         .dynPtr ⟨some 3, 0, .isize⟩ 0]) :=
-  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩⟩
+  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩⟩
 
 /-- Guard `ref_holders_tb_view_forest`: a view in a `Vec` of slices may lead
 into the buffer that a `Box` behind a stored reference owns. Slot 4 refers to

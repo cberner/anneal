@@ -46,7 +46,7 @@ private theorem miri_find (aid : AllocId) : ∀ allocs : List Allocation,
     unfold miriFindAllocation findAllocation
     rw [miri_find aid allocs]
 
-private theorem find_replaced {new : Allocation} :
+theorem find_replaced {new : Allocation} :
     ∀ {allocs : List Allocation} {a : Allocation},
       findAllocation new.allocId allocs = some a →
       findAllocation new.allocId (replaceAllocation new allocs) = some new
@@ -67,7 +67,7 @@ private theorem find_replaced {new : Allocation} :
       rw [he]
       exact find_replaced h
 
-private theorem find_other {aid : AllocId} {new : Allocation}
+theorem find_other {aid : AllocId} {new : Allocation}
     (hne : Nat.beq new.allocId aid = false) : ∀ allocs : List Allocation,
       findAllocation aid (replaceAllocation new allocs) =
         findAllocation aid allocs
@@ -755,7 +755,8 @@ theorem exit_frame {fid : Nat} {slots : List LocalSlot} {tb : MiriTbState}
   rw [hexit]
   exact hslots
 
-/-- The return of the entry function. -/
+/-- The return of the entry function. The last hypothesis says that the caller
+can use what the run leaves it. -/
 theorem return_ {ty : MirTy} {v : Val} {tag : TbTagVal}
     {res : StateTb × TbTagVal} (h : Cursor p s f [] body bb)
     (hend : Trusted.MirSemantics.getElem? bb.statements f.frame.stmtIdx = none)
@@ -778,7 +779,9 @@ theorem return_ {ty : MirTy} {v : Val} {tag : TbTagVal}
       (lookupPointeeSize 0 (lookupBodyTbMeta f.frame.defId body.tbMeta
         progMeta.bodyMeta).pointeeSizes) body.vtables
       (lookupBodyTbMeta f.frame.defId body.tbMeta
-        progMeta.bodyMeta).structFieldFacts = .ok res) :
+        progMeta.bodyMeta).structFieldFacts = .ok res)
+    (hsafe : tbCallerSafe p.vtables st2 (some (ty, v, tag))
+      (extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals) = true) :
     evalStepTbWith p progMeta 0 s = .done (.returned
       ⟨v, extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals⟩) := by
   have hstep : evalStepTbWithState p progMeta 0 s = evalTerminatorTb p
@@ -808,6 +811,10 @@ theorem return_ {ty : MirTy} {v : Val} {tag : TbTagVal}
   rw [hrodata, hstay, hvalid, hdisjoint, howned]
   dsimp only [Bool.not, Bool.or]
   rw [ite_false_of (fun h => nomatch h), ite_false_of (fun h => nomatch h), hre]
+  dsimp only
+  unfold tbEndRun
+  rw [hsafe]
+  rfl
 
 /-- One step of a proof about the outcome. -/
 theorem step {post : TerminalOut → Prop} {fault : FaultKind → Prop} {n : Nat}

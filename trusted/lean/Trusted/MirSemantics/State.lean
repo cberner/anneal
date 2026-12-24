@@ -1249,6 +1249,38 @@ containing a raw pointer directly or behind a reference (`tyHasRawPtrTb`). -/
 noncomputable def bodyHasRawPtrLocalTb (body : Body) : Bool :=
   bodyHasRawPtrLocalLoopTb body 0 body.locals
 
+/-- Whether `body` has unsafe code that can break the references of a caller.
+That code does something with references that the borrow checker cannot check:
+
+- It has a local with a raw pointer in it or behind it. Every body has one that
+  goes from a raw pointer to a reference with `&*p`, or that calls a library
+  function with a pointer that it has computed. This is so no matter how it got
+  the pointer, for example with `&raw`, `UnsafeCell::get`, or from an integer.
+- It makes a slice with `slice::from_raw_parts` or `from_raw_parts_mut`. The
+  pointer can be a constant, which needs no local.
+- It converts to a type with a reference, `Box`, or `Vec` with `transmute`, or
+  to one with a function pointer. The signature of that can promise another
+  lifetime than the function.
+
+The model has no other way to do that. A union has no references
+(`isSupportedV2DataTy`), and the operations that are unsafe for another reason,
+such as `get_unchecked`, check what they need themselves. Capture refuses the
+other ways that Rust has, such as `NonNull::as_mut`, `Box::leak`,
+`Vec::set_len`, `ManuallyDrop::take`, `transmute_copy`, and statics whose value
+can change. Whoever admits one of these must count it here. The capture tests
+named after this definition list them. -/
+noncomputable def bodyMayBreakRefsTb (body : Body) : Bool :=
+  bodyHasRawPtrLocalTb body ||
+    body.basicBlocks.any (fun bb =>
+      (match bb.terminator with
+        | .coreCall (.sliceFromRawParts _) _ _ _ _ => true
+        | .coreCall (.sliceFromRawPartsMut _) _ _ _ _ => true
+        | _ => false) ||
+        bb.statements.any (fun stmt =>
+          match stmt with
+          | .assign _ (.cast .transmute _ ty) => tyHasRefV2 ty || tyHasFnPtrV2 ty
+          | _ => false))
+
 /-- Return `true` when `body` declares both a `Vec`/`Box`-reaching local
 (`tyHasHeapHandleTb`) and a non-`FakeForPtrMetadata` raw-pointer local
 (`bodyHasRawPtrLocalTb`). Profile v3 Tree Borrows rejects this combination
@@ -1660,6 +1692,15 @@ def FrameTb.mk (frameId : Nat) (frame : FrameState)
     (localTags : List TbTagVal) : FrameTb :=
   { frameId := frameId, frame := frame, localTags := localTags }
 
+/-- The arguments of a run with their types, the type metadata of its first
+body, and whether it has entered a body that can break references
+(`bodyMayBreakRefsTb`). The end of the run needs them (`tbCallerSafe`). -/
+structure TbRun where
+  argTys : List MirTy := []
+  args : List Val := []
+  tmeta : TbTypeMeta := { localFacts := [] }
+  mayBreakRefs : Bool := false
+
 /-- Whole-machine state under Tree Borrows execution (`MirProfileV3Tb`). -/
 structure StateTb where
   frames : List FrameTb
@@ -1671,6 +1712,7 @@ structure StateTb where
   callerMem : CallerMemory := ⟨[]⟩
   mem : MemoryState
   exposedTags : List (AllocId × Nat) := []
+  run : TbRun := { mayBreakRefs := false }
 
 /-- Initialize local tag slots from explicit pre-reborrowed `argTags`. -/
 noncomputable def tbInitCallLocalTags (argCount : Nat)
@@ -3019,6 +3061,11 @@ noncomputable def tbSeedEntryMemTags (roots : List (AllocId × Nat))
     (acc : List MemPtrTag) (vtables : List VTableDesc := []) : List MemPtrTag :=
   tbSeedEntryMemTagsList vtables roots m (m.allocations.length + 2) vs tys acc
 
+/-- Record that the run enters `body`. -/
+noncomputable def tbEnterBody (body : Body) (st : StateTb) : StateTb :=
+  if !bodyMayBreakRefsTb body then st
+  else { st with run := { st.run with mayBreakRefs := true } }
+
 /-- Entry state initialization under Tree Borrows (`mirProfileVersion = 3`):
 registers root borrow trees for caller allocations, seeds `memTags` for
 raw-pointer-bearing entry struct pointees, opens root `FnEntry` frame
@@ -3085,7 +3132,9 @@ noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
                 let lTags := tbInitCallLocalTags body.argumentCount argTags' 0 body.locals
                 let rootFrame : FrameState :=
                   { defId := p.entryDefId, blockIdx := 0, stmtIdx := 0, locals := locals }
-                .ok { stRetagged with frames := [FrameTb.mk 1 rootFrame lTags] }
+                .ok (tbEnterBody body { stRetagged with
+                  frames := [FrameTb.mk 1 rootFrame lTags]
+                  run := { argTys := paramTys, args := q.args, tmeta := entryMeta } })
 
 
 mutual

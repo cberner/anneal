@@ -941,7 +941,8 @@ fn check_raw_ptr_extent(what: &str, src: Option<Ty>, dst: Option<Ty>) -> Result<
 /// `Trusted.MirSemantics.rawPtrsKeepExtentV2` covers give a pointer more reach:
 /// `CoreCallOp::PtrCast`, `CastKind::Transmute`,
 /// `CoreCallOp::PtrSliceFromRawParts`, `Rvalue::AggregateRawPtr`,
-/// `CoreCallOp::SliceAsPtr`, and `CoreCallOp::SliceAsMutPtr`.
+/// `CoreCallOp::SliceAsPtr`, and `CoreCallOp::SliceAsMutPtr`. No pointer may
+/// become an integer (`Trusted.MirSemantics.noPtrToIntCastV2`).
 fn check_raw_ptrs_confined_to_unsafe_cell(
     local_tys: &[Ty],
     blocks: &[Block],
@@ -987,6 +988,13 @@ fn check_raw_ptrs_confined_to_unsafe_cell(
                     }
                     Rvalue::Cast { cast_kind: CastKind::IntToPtr, .. } => {
                         return Err("concurrent raw pointers prohibit IntToPtr casts".into());
+                    }
+                    Rvalue::Cast { cast_kind: CastKind::PtrToInt, .. } => {
+                        return Err(
+                            "concurrent raw pointers prohibit PtrToInt casts, because the \
+                             model knows only one address of each allocation"
+                                .into(),
+                        );
                     }
                     Rvalue::Cast { cast_kind: CastKind::PtrToPtr, operand, ty } => {
                         let Some(Ty::RawPtr { pointee: src_pt, .. }) = check_op_ty(operand) else {

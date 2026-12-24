@@ -615,6 +615,17 @@ theorem_name = "refute_boundary_v2_raw_ptr_extent_aggregate"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "boundary_v2_concurrent_ptr_to_int"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "noPtrToIntCastV2 refuses a pointer-to-integer cast, because the model knows only one address of each allocation"
+anchor = "      | .assign _ (.cast .ptrToInt _ _) => false"
+replacement = "      | .assign _ (.cast .ptrToInt _ _) => true"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_concurrent_ptr_to_int"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_tb_requires_profile_v3"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"

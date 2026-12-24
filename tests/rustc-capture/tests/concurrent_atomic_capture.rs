@@ -268,6 +268,49 @@ fn refuses_operations_that_widen_a_pointer() {
     elaborate_captured_lean(&capture.output.join("Captured.lean"));
 }
 
+/// The model knows only one address of each allocation. In a real run, the
+/// address of `local` may be odd, and then `odd_local` is undefined.
+#[test]
+fn refuses_pointer_to_integer_casts() {
+    let run = |function: &str| {
+        let capture = Capture::new(&format!(
+            "use core::cell::UnsafeCell;\n\
+             use core::sync::atomic::AtomicU32;\n\
+             {function}"
+        ));
+        let out = capture.run(&["--concurrent", "--scope=crate"]);
+        (capture, out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    for function in [
+        "pub fn odd_local() {\n\
+             let local = 0u8;\n\
+             let address = &raw const local as usize;\n\
+             if address & 1 == 1 {\n\
+                 unsafe { core::hint::unreachable_unchecked() }\n\
+             }\n\
+         }\n",
+        "pub fn cell(c: &UnsafeCell<u32>) -> usize { c.get() as usize }\n",
+        "pub fn atomic(a: &AtomicU32) -> u64 { a.as_ptr() as u64 }\n",
+        "pub fn low_byte(c: &UnsafeCell<u32>) -> u8 { c.get() as *const u32 as u8 }\n",
+        "pub struct Odd(u8);\n\
+         impl PartialEq for Odd {\n\
+             fn eq(&self, _: &Odd) -> bool {\n\
+                 let local = 0u8;\n\
+                 &raw const local as usize & 1 == 1\n\
+             }\n\
+         }\n\
+         pub fn differ(a: &Odd, b: &Odd) -> bool { a != b }\n",
+    ] {
+        let (_, captured, stdout) = run(function);
+        assert!(!captured, "{function}: {stdout}");
+        assert!(stdout.contains("prohibit PtrToInt casts"), "{function}: {stdout}");
+    }
+    let (capture, captured, stdout) =
+        run("pub fn is_null(c: &UnsafeCell<u32>) -> bool { c.get().is_null() }\n");
+    assert!(captured, "{stdout}");
+    elaborate_captured_lean(&capture.output.join("Captured.lean"));
+}
+
 /// `--concurrent` selection of every `Mutex` method in the futex corpora.
 const FUTEX_MUTEX_ARGS: [&str; 8] = [
     "--concurrent",

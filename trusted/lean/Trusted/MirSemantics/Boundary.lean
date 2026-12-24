@@ -1195,6 +1195,35 @@ noncomputable def rawPtrsKeepExtentV2 (body : Body) : Bool :=
     | .coreCall (.sliceAsMutPtr _) _ _ _ _ => false
     | _ => true)
 
+/-! ## Addresses in concurrent programs -/
+
+/-- Whether `body` casts no pointer to an integer. `Trusted.Concurrency`
+requires this of the entry bodies of a client and of every body that a direct
+call runs.
+
+The model gives allocation `n` the address `n * 2^32` (`allocBaseAddr`). In a
+real run, any address that has the alignment of the allocation is possible, and
+two allocations may be neighbors. If a body branches on an address, the model
+follows one of its ways only, and a claim about all runs would leave out the
+others.
+
+The other operations on pointers need no rule here:
+- A comparison of raw pointers and a transmute of one to an integer fault.
+- `is_null` and `is_aligned` answer only what holds at every address that the
+  allocation may have, and fault otherwise.
+- `compare_exchange` on an `AtomicPtr` returns a `Result` of raw pointers, which
+  no local may hold.
+
+One gap is left (#151): two arguments may name the same memory, one as a
+pointer and one as an integer. The model then reads the offset of the pointer in
+its allocation as the integer. -/
+noncomputable def noPtrToIntCastV2 (body : Body) : Bool :=
+  body.basicBlocks.all (fun bb =>
+    bb.statements.all (fun stmt =>
+      match stmt with
+      | .assign _ (.cast .ptrToInt _ _) => false
+      | _ => true))
+
 /-! ## Pointers that a call leaves in caller memory -/
 
 /-- Whether the caller can use the allocation `aid` after a call that leaves it

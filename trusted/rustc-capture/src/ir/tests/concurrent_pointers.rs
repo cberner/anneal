@@ -7,7 +7,8 @@
 // those terms.
 
 //! A raw pointer in a concurrent program keeps the reach of the pointer that it
-//! is made from (`Trusted.MirSemantics.rawPtrsKeepExtentV2`).
+//! is made from (`Trusted.MirSemantics.rawPtrsKeepExtentV2`), and it does not
+//! become an integer (`Trusted.MirSemantics.noPtrToIntCastV2`).
 
 use std::collections::BTreeSet;
 
@@ -143,4 +144,19 @@ fn a_concurrent_program_takes_no_pointer_from_a_slice() {
         let err = call(AliasingMode::ConcurrentV2, src, dst, op, args).unwrap_err();
         assert_eq!(err, format!("concurrent raw pointers prohibit CoreCallOp::{name}"));
     }
+}
+
+#[test]
+fn a_concurrent_program_casts_no_pointer_to_an_integer() {
+    let address = |mode| {
+        let value = Rvalue::Cast {
+            cast_kind: CastKind::PtrToInt,
+            operand: Operand::Copy { local: 1 },
+            ty: usize_ty(),
+        };
+        assign(mode, raw(u8_ty()), usize_ty(), value)
+    };
+    address(AliasingMode::NoAliasingV2).expect("a sequential program may take an address");
+    let err = address(AliasingMode::ConcurrentV2).unwrap_err();
+    assert!(err.contains("prohibit PtrToInt casts"), "{err}");
 }

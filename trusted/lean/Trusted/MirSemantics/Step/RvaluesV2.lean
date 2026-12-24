@@ -1486,7 +1486,7 @@ noncomputable def readMemDiscriminantV2 (mem : MemoryState)
                 match evalOptionDiscriminantOfVal optV [] mem with
                 | .error k => .error k
                 | .ok (v, _, _) => .ok v
-          | .box _ =>
+          | .ref _ _ | .box _ =>
             match readBytes mem ⟨aid, baseOff⟩ tp.ptrBytes
                 (Nat.min placeAlignLog2 tp.ptrAlignLog2) with
             | .error k => .error k

@@ -910,8 +910,7 @@ theorem tbLookupMemTag_sibling_field_store (aid off1 off2 tag : Nat)
 predicate, even on ill-typed values. Return validity is checked separately. -/
 theorem tbReturnOwnedTreeOk_eq (vtables : List VTableDesc)
     (m : MemoryState) (ty : MirTy) (v : Val) :
-    tbReturnOwnedTreeOk vtables m ty v =
-      ownedTreeOkWithVTablesV2 vtables m [ty] [v] := by
+    tbReturnOwnedTreeOk vtables m ty v = ownedTreeOkTb vtables m [ty] [v] := by
   cases ty <;> first | rfl | cases v <;> rfl
 
 /-- A `.nop` statement advances `stmtIdx` by `1` while framing `tbState`,

@@ -324,13 +324,32 @@ expected_baseline_diagnostic = "copied out of a `& &mut T` may only be reborrowe
 guard_id = "capture_nested_mut_ref_scalar_copy"
 target_file = "trusted/rustc-capture/src/mir_shared.rs"
 mode = "capture"
-description = "a `&mut T` copied out of a `& &mut T` is read whole only when T is a bool, char, or integer"
-anchor = "                            || self.scalar_copies.contains(&place.local))"
-replacement = "                            || true)"
+description = "a `&mut T` copied out of a `& &mut T` is read whole only when T is a bool, char, integer, or shared reference"
+anchor = "                                || self.whole_read_copies.contains(&place.local))"
+replacement = "                                || true)"
 negative_source = """
 #[derive(Clone, Copy)]
 pub struct S { pub a: u64, pub b: u64 }
 pub fn selected(m: &mut S) -> u64 { let x = &m; let v: S = **x; v.a }
+"""
+expected_baseline_diagnostic = "copied out of a `& &mut T` may only be reborrowed"
+
+[[guards]]
+guard_id = "capture_nested_mut_ref_in_struct"
+target_file = "trusted/rustc-capture/src/mir_shared.rs"
+mode = "capture"
+description = "a shared reference to a struct with a `&mut T` field gives read access only to the field's pointee"
+anchor = """
+            args.types().any(&mut holds)
+                || adt.all_fields().any(|f| holds(f.ty(tcx, args).skip_norm_wip()))"""
+replacement = """
+            false && args.types().any(&mut holds)
+                || adt.all_fields().any(|f| false && holds(f.ty(tcx, args).skip_norm_wip()))"""
+negative_source = """
+#[derive(Clone, Copy)]
+pub struct S { pub a: u64, pub b: u64 }
+pub struct Holder<'a> { pub s: &'a mut S }
+pub fn selected(h: &Holder<'_>) -> u64 { let v: S = *h.s; v.a }
 """
 expected_baseline_diagnostic = "copied out of a `& &mut T` may only be reborrowed"
 

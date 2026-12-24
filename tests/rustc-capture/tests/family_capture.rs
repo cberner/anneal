@@ -386,8 +386,15 @@ pub fn wrap_twice<T>(x: T) -> Wrapper<Wrapper<T>> {
         let ovf_pair_args = tcx.mk_args(&[ovf_pair_ty.into()]);
         check_instance_parity(tcx, size_fn, &size_family, ovf_pair_args, &empty);
 
+        // A reference to a place that holds a reference (`&mut &mut i32`) is a
+        // v2 local type.
+        let nested_mut_ref_ty = ty::Ty::new_mut_ref(tcx, tcx.lifetimes.re_static, mut_ref_ty);
+        let nested_mut_ref_args = tcx.mk_args(&[nested_mut_ref_ty.into()]);
+        check_instance_parity(tcx, size_fn, &size_family, nested_mut_ref_args, &empty);
+
         // Open `MemSizeOf` layout cross-check must reject oversized arrays
-        // (`SizeOverflow`) and unsupported v2 local types (`&mut &mut u32`).
+        // (`SizeOverflow`) and unsupported v2 local types
+        // (`&mut [&mut i32; 1]`).
         let oversized_arr_ty = ty::Ty::new_array(tcx, tcx.types.u8, 1u64 << 63);
         let oversized_args = tcx.mk_args(&[oversized_arr_ty.into()]);
         let oversized_inst = ty::Instance::try_resolve(
@@ -402,21 +409,27 @@ pub fn wrap_twice<T>(x: T) -> Wrapper<Wrapper<T>> {
             extract_closed_gen_args(tcx, &size_family, oversized_inst, &|_| None).is_err(),
             "oversized array size_of::<[u8; 1 << 63]> must fail closed in extract_closed_gen_args"
         );
-        let nested_mut_ref_ty = ty::Ty::new_mut_ref(tcx, tcx.lifetimes.re_static, mut_ref_ty);
-        let nested_mut_ref_args = tcx.mk_args(&[nested_mut_ref_ty.into()]);
-        let nested_mut_ref_inst = ty::Instance::try_resolve(
+        let ref_array_ref_ty = ty::Ty::new_mut_ref(
+            tcx,
+            tcx.lifetimes.re_static,
+            ty::Ty::new_array(tcx, mut_ref_ty, 1),
+        );
+        let ref_array_ref_args = tcx.mk_args(&[ref_array_ref_ty.into()]);
+        let ref_array_ref_inst = ty::Instance::try_resolve(
             tcx,
             TypingEnv::fully_monomorphized(),
             size_fn.to_def_id(),
-            nested_mut_ref_args,
+            ref_array_ref_args,
         )
         .unwrap()
         .unwrap();
-        let err = extract_closed_gen_args(tcx, &size_family, nested_mut_ref_inst, &|_| None)
-            .expect_err("size_of::<&mut &mut i32> must fail closed in extract_closed_gen_args");
+        let err = extract_closed_gen_args(tcx, &size_family, ref_array_ref_inst, &|_| None)
+            .expect_err(
+                "size_of::<&mut [&mut i32; 1]> must fail closed in extract_closed_gen_args",
+            );
         assert!(
             err.contains("unsupported core::mem::size_of"),
-            "unexpected nested_mut_ref size_of error: {err}"
+            "unexpected ref_array_ref size_of error: {err}"
         );
 
         // `dup<T: Copy>` classifies `Copy` + `Sized` and passes parity (`u32`,
@@ -957,8 +970,8 @@ impl Drop for DropEnum {
 
 pub fn drop_any<T>(_x: T) {}
 
-pub fn bad_size_of_nested_mut_ref<T>(_x: T) -> usize {
-    core::mem::size_of::<&mut &mut u32>()
+pub fn bad_size_of_mut_ref_array_ref<T>(_x: T) -> usize {
+    core::mem::size_of::<&mut [&mut u32; 1]>()
 }
 
 pub fn bad_size_of_ptr_vec<T>(_x: T) -> usize {
@@ -983,7 +996,7 @@ pub fn bad_size_of_ref_array<T>(_x: T) -> usize {
             ("bad_rec_struct", "recursive generic struct"),
             ("bad_mutual_rec_struct", "recursive generic struct"),
             ("bad_no_mangle", "NO_MANGLE"),
-            ("bad_size_of_nested_mut_ref", "unsupported core::mem::size_of"),
+            ("bad_size_of_mut_ref_array_ref", "unsupported core::mem::size_of"),
             ("bad_size_of_ptr_vec", "unsupported core::mem::size_of"),
             ("bad_size_of_ref_array", "unsupported core::mem::size_of"),
         ] {

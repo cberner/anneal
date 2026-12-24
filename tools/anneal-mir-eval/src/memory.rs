@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 mod adt_codec;
 mod heap;
+mod ref_holders;
 
 pub use self::adt_codec::VEC_CAP_OFFSET_V2;
 use self::heap::{Owned, OwnedBuffers, buffer_span};
@@ -30,6 +31,7 @@ pub(crate) use self::{
         buffer_readable, dangling_ptr, drop_value, entry_ownership_ok, free_buffer,
         owned_buffer_valid, owned_valid, values_disjoint,
     },
+    ref_holders::leaves_caller_safe,
 };
 use crate::{
     ir::{ConstLit, EnumTagRepr, IntWidth, Mutability, StructTy, Ty, VtableDesc},
@@ -38,7 +40,7 @@ use crate::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val, check_val,
         enum_admitted, find_discr_variant, has_heap_handle_v2, has_interior_mutability_v2,
         is_byte_cow, is_dyn_concrete_ty_v2, is_iterator_receiver_v2, is_key_enum_receiver,
-        is_owned_data_ty_v2, is_ref_enum_ty_v2, is_sized_no_ref_v2, is_supported_nested_ref_v2,
+        is_owned_data_ty_v2, is_ref_enum_ty_v2, is_ref_holder_ty_v2, is_sized_no_ref_v2,
         is_supported_pointee_v2, is_unicode_scalar, is_uninhabited_v2, is_zst_enum_ty, simd_elem,
         tag_bits_to_discr_bits, unfold_rec,
     },
@@ -1818,39 +1820,8 @@ pub fn ref_valid_in_mem(
         (Ty::FmtFormatter, Val::Ptr(p)) if check.is_mut => {
             check.place_bytes(LayoutData { size: 1, align_log2: 0 }, *p).map(|_| ())
         }
-        (Ty::Ref { mutability: inner_mut, pointee: inner_pt }, Val::Ptr(p)) => {
-            if check.is_mut {
-                return Err(FaultDetail::unsupported(
-                    "two-level references are admitted only with a shared outer reference",
-                ));
-            }
-            if !is_supported_nested_ref_v2(inner_pt) {
-                return Err(FaultDetail::unsupported(
-                    "unsupported inner reference type in two-level reference",
-                ));
-            }
-            let Some(lay) = layout_of_ty(pointee, true) else {
-                return Err(FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG));
-            };
-            let slot = check.place_bytes(lay, *p)?;
-            let Some(inner_val) = decode_val(endian, pointee, slot, true)? else {
-                return Err(FaultDetail::undefined_classified(
-                    UbClass::RefPointeeUninitOrInvalid,
-                    "two-level reference points to uninitialized inner reference slot",
-                ));
-            };
-            let mut inner = RefCheck::new(mem, endian, *inner_mut);
-            inner.outer.extend(p.alloc_id.map(Owned::Alloc));
-            match (inner_pt.as_ref(), &inner_val) {
-                (Ty::Slice { elem }, Val::SlicePtr { ptr, len }) => inner.slice(elem, *ptr, *len),
-                (Ty::Str, Val::SlicePtr { ptr, len }) => {
-                    slice_from_raw_parts_check(mem, inner.is_mut, 1, 0, *ptr, *len).map(|_| ())
-                }
-                (pt, Val::Ptr(inner_ptr)) => inner.thin(pt, *inner_ptr),
-                _ => Err(FaultDetail::unsupported("unsupported two-level reference value")),
-            }
-        }
         (pt, Val::Ptr(p)) if is_key_enum_receiver(pt) => check.key_enum(pt, *p).map(|_| ()),
+        (pt, Val::Ptr(p)) if is_ref_holder_ty_v2(pt) => check.holder(pt, *p),
         (pt, Val::Ptr(p)) => {
             if !is_supported_pointee_v2(pt)
                 && !is_iterator_receiver_v2(pt)

@@ -225,13 +225,13 @@ fn profile_v2_captures_structs_index_projections_and_intra_crate_calls() {
 fn profile_v2_refuses_unsupported_structs_and_calls() {
     for (name, source, expected) in [
         (
-            "generic-struct-nested-ref-field",
-            "pub struct W<'a, T: Copy>(pub &'a &'a T);\npub fn selected(w: W<'_, u8>) -> u8 { **w.0 }\n",
+            "generic-struct-ref-to-raw-pointer-field",
+            "pub struct W<'a, T: Copy>(pub &'a *const T);\npub fn selected(w: W<'_, u8>) -> bool { w.0.is_null() }\n",
             "outside the Profile v2 owned data fragment",
         ),
         (
-            "nested-ref-struct",
-            "pub struct R<'a>(pub &'a &'a u8);\npub fn selected(r: R<'_>) -> u8 { **r.0 }\n",
+            "ref-to-raw-pointer-struct",
+            "pub struct R<'a>(pub &'a *const u8);\npub fn selected(r: R<'_>) -> bool { r.0.is_null() }\n",
             "outside the Profile v2 owned data fragment: R<",
         ),
         (
@@ -1352,13 +1352,11 @@ pub fn write_through_ref_ref(p: &mut &mut u64) -> u64 {
         );
     }
 
-    // Profile v2 refuses both: it admits neither references to structs with
-    // reference fields nor `&&T` in signatures.
+    // Profile v2 captures both too, with the native `Option<&mut T>`.
     for name in ["mark_header_done", "write_through_ref_ref"] {
         let v2 = Capture::new(src);
         let v2_out = v2.command().arg(format!("--select={name}")).output().unwrap();
-        assert_ne!(v2_out.status.code(), Some(0), "{name}: expected Profile v2 refusal");
-        assert_eq!(status(&v2_out)["status"], "unsupported", "{name}");
-        v2.assert_no_capture_artifacts();
+        assert_eq!(v2_out.status.code(), Some(0), "{name}: {v2_out:?}");
+        assert_eq!(v2.manifest()["program"]["mir_profile_version"], 2, "{name}");
     }
 }

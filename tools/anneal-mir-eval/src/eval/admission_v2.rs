@@ -25,7 +25,7 @@ use crate::{
         X86Requirement,
     },
     value::{
-        FaultDetail, has_fn_ptr_v2, is_rec_ty_well_formed, is_shared_bytes,
+        FaultDetail, has_fn_ptr_v2, has_ref_to_holder_v2, is_rec_ty_well_formed,
         is_slice_iterator_state, is_supported_v2_local_ty, simd_int_elem,
     },
 };
@@ -65,24 +65,14 @@ pub(super) fn body_call_admitted_v2(callee: &Body) -> bool {
         && callee.local_tys.iter().all(is_supported_v2_local_ty)
         && !body_mixes_refs_and_raw_ptrs_v2(callee)
         && body_fake_address_of_valid_v2(callee)
-        && !body_has_nested_ref_signature_v2(callee)
+        && !body_returns_nested_ref_v2(callee)
         && callee.local_tys.iter().all(is_rec_ty_well_formed)
 }
 
-/// Whether the return place or a parameter of `body` contains a two-level
-/// reference, matching `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`. The
-/// one parameter of a function may be a `&&[u8]`.
-pub(super) fn body_has_nested_ref_signature_v2(body: &Body) -> bool {
-    let signature = &body.local_tys[..body.local_tys.len().min(body.arg_count + 1)];
-    let checked = match signature {
-        [ret, Ty::Ref { mutability: Mutability::Shared, pointee }]
-            if !body.is_external && is_shared_bytes(pointee) =>
-        {
-            core::slice::from_ref(ret)
-        }
-        all => all,
-    };
-    checked.iter().any(Ty::has_nested_ref_v2)
+/// Whether the return type of `body` holds a reference to a place that holds
+/// references, matching `Trusted.MirSemantics.bodyReturnsNestedRefV2`.
+pub(super) fn body_returns_nested_ref_v2(body: &Body) -> bool {
+    body.local_tys.first().is_some_and(has_ref_to_holder_v2)
 }
 
 // ---------------------------------------------------------------------------

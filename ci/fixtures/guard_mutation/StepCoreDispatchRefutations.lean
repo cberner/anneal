@@ -1002,7 +1002,7 @@ theorem refute_page_option_unwrap_borrowed_struct :
       (execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st
         (.optionUnwrap inner) [(adt, v)] [.some (.seq [.ptrTag (some 1)])] inner).1
     let x := Val.adtVal 1 (.tuple [.ptr ⟨some 1, 0, .isize⟩])
-    isSupportedTbLocalTy inner = true ∧ isSupportedV2LocalTy inner = false ∧
+    isSupportedTbLocalTy inner = true ∧ tyNeedsRefHolderV2 inner = true ∧
     (match run 2 x with | .ok (.ptr _) _ => true | _ => false) = true ∧
     run 3 x = .fault .undefined ∧ run 2 (.adtVal 0 (.tuple [])) = .panicked :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
@@ -2080,5 +2080,95 @@ theorem refute_page_error_bytes_tag :
         Nat.beq (p.allocId.getD 0) 2 && Nat.blt 4 t && s.tbState.frames.isEmpty
       | _ => false) = true :=
   by decide +kernel
+
+/-- Guard `ref_holders_tb_contract`: Tree Borrows refuses `size_of_val(&word)`
+for a `word: Word` of type `struct Word<'a>(&'a mut u64)`, whose contract
+follows the stored reference. A reference that is no longer live is undefined
+there, as for any other type. -/
+theorem refute_tb_ref_holder_calls :
+    let u64 : MirTy := .int .i64 false
+    let word : MirTy := .struct_ ⟨11, 8, 3, [0]⟩ [.ref .mut u64]
+    let slot (aid target : AllocId) (live : Bool) : Allocation :=
+      { allocId := aid, alignLog2 := 3, mutability := .mut, live := live
+        bytes := List.replicate 8 (.init 0 (some target)) }
+    let run (ty : MirTy) (live : Bool) : CoreCallOutcome :=
+      let st : StateTb := {
+        frames := []
+        nextFrameId := 1
+        nextTag := 1
+        tbState := { frames := [], allocTrees := [] }
+        memTags := []
+        allocRootTags := []
+        callerMem := ⟨[]⟩
+        mem := { nextAllocId := 4, allocations := [slot 2 3 live, slot 3 3 true] }
+      }
+      let st1 := tbRegisterMissingAllocs st st.mem.allocations
+      let p : Val := .ptr ⟨some 2, 0, .isize⟩
+      (execCoreCallTb {} 0 { isFreeze := true } st1 (.memSizeOfVal ty)
+        [(.ref .shared ty, p)] [tbStampValFromRoots st1.allocRootTags p]
+        (.int .isize false)).1
+    run word true = .fault .unsupported ∧
+    run word false = .fault .undefined ∧
+    (match run (.ref .mut u64) true with
+      | .ok (.scalar v) _ => Nat.beq v.bits.toNat 8
+      | _ => false) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- What `op` gives for the argument `v : ty` in Tree Borrows. Allocation 2
+holds a pointer to allocation 3, which points to itself. -/
+private noncomputable def runHolderTb (op : CoreCallOp) (ty : MirTy) (v : Val)
+    (dst : MirTy) : CoreCallOutcome :=
+  let slot (aid : AllocId) : Allocation :=
+    { allocId := aid, alignLog2 := 3, mutability := .mut
+      bytes := List.replicate 8 (.init 0 (some 3)) }
+  let st : StateTb := {
+    frames := []
+    nextFrameId := 1
+    nextTag := 1
+    tbState := { frames := [], allocTrees := [] }
+    memTags := []
+    allocRootTags := []
+    callerMem := ⟨[]⟩
+    mem := { nextAllocId := 4, allocations := [slot 2, slot 3] }
+  }
+  let st1 := tbRegisterMissingAllocs st st.mem.allocations
+  (execCoreCallTb {} 0 { isFreeze := true } st1 op [(ty, v)]
+    [tbStampValFromRoots st1.allocRootTags v] dst).1
+
+/-- Guard `ref_holders_tb_branch`: in Tree Borrows, `?` does not pass on a valid
+`&word` for a `word: Word` of type `struct Word<'a>(&'a u64)`, because its
+contract follows the reference stored there. It passes on a `&[u64; 1]`. -/
+theorem refute_tb_ref_holder_branch :
+    let u64 : MirTy := .int .i64 false
+    let word : MirTy := .struct_ ⟨11, 8, 3, [0]⟩ [.ref .shared u64]
+    let run (ok : MirTy) : CoreCallOutcome :=
+      runHolderTb (.tryBranchResult ok .bool) (twoArms 90 16 ok .bool)
+        (.adtVal 0 (.tuple [.ptr ⟨some 2, 0, .isize⟩]))
+        (twoArms 93 16 ok (twoArms 96 16 .never .bool))
+    run (.ref .shared word) = .fault .unsupported ∧
+    (match run (.ref .shared (.array u64 1)) with
+      | .ok (.adtVal 0 _) _ => true
+      | _ => false) = true :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `ref_holders_tb_size`: Tree Borrows has the size of a `bool`, but not
+of an `Option<&bool>` that is not a payload enum. -/
+theorem refute_tb_size_only_sequential :
+    let st : StateTb := {
+      frames := []
+      nextFrameId := 1
+      nextTag := 1
+      tbState := { frames := [], allocTrees := [] }
+      memTags := []
+      allocRootTags := []
+      callerMem := ⟨[]⟩
+      mem := { nextAllocId := 1, allocations := [] }
+    }
+    let run (ty : MirTy) : CoreCallOutcome :=
+      (execCoreCallTb {} 0 { isFreeze := true } st (.memSizeOf ty) [] []
+        (.int .isize false)).1
+    run (.option (.ref .shared .bool)) = .fault .unsupported ∧
+    run .bool = .ok (.scalar ⟨.isize, false, 1⟩) st.mem :=
+  ⟨rfl, rfl⟩
 
 end GuardMutation

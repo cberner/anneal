@@ -2093,7 +2093,8 @@ noncomputable def promoteLocalToMemoryTb (bodyLocals : List MirTy)
     if isUnsizedTy localTy then .error .unsupported
     else .ok (localTy, mplace, locals, lTags, st)
   | Option.some localTy, Option.some (.immediate optVal) =>
-    match layoutOfTyV2 localTy with
+    if isOptionOfRefV2 localTy then .error .unsupported
+    else match layoutOfTyV2 localTy with
     | Option.none => .error .unsupported
     | Option.some lay =>
       let (mem1, mplace) := allocateStack st.mem lay
@@ -2294,6 +2295,16 @@ noncomputable def tbCheckDowncastProjs (st : StateTb) (baseTy : MirTy)
       | .error k => .error k | .ok (_, _, st') => .ok st'
     | _, _, _, _ => .ok st
 
+/-- Return `true` when `readPlaceV2` judges the value of type `ty` that it reads
+at `projs` by the references behind it (`refHolderValidV2`), as only the
+sequential model does: a thin reference `*p` to a place that holds references.
+Tree Borrows has no rule of its own for one and refuses to read it (#158). -/
+noncomputable def derefReadsRefHolderTb (projs : List ProjectionElem)
+    (ty : MirTy) : Bool :=
+  match projs, ty with
+  | [.deref], .ref _ _ => tyNeedsRefHolderV2 ty
+  | _, _ => false
+
 /-- Read a `Place` under Tree Borrows: handles whole locals directly (for
 `isSupportedTbLocalTy`) and overlays TB `.read` accesses (including `.downcast`
 discriminant loads via `projectMemoryPlaceTb`) and tag extraction on projected
@@ -2361,6 +2372,9 @@ noncomputable def readPlaceTb (bodyLocals : List MirTy)
                 match readPlaceV2 bodyLocals locals st2'.mem false place with
                 | .error k => .error k
                 | .ok (leafTy, optVal, locals1, mem1) =>
+                  if derefReadsRefHolderTb place.projection leafTy then
+                    .error .unsupported
+                  else
                   let addrRes : Except FaultKind (Option (AllocId × Nat)) :=
                     match ptrVal, pt with
                     | .slicePtr p len, .slice elem =>

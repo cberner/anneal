@@ -4121,6 +4121,26 @@ impl Body {
                                 CoreCallOp::CowClone => dst_ty == **pointee,
                                 _ => dst_ty.is_shared_bytes(),
                             } => {}
+                        (
+                            CoreCallOp::BoundAsRef,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && matches!((pointee.bound_payload(), dst_ty.bound_payload()),
+                                (Some(src), Some(Ty::Ref { mutability: Mutability::Shared, pointee: inner }))
+                                if src.is_bound_input() && **inner == *src) => {}
+                        (
+                            CoreCallOp::VecIndexFull,
+                            [
+                                Ty::Ref { mutability: Mutability::Shared, pointee },
+                                Ty::Struct(range),
+                            ],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && pointee.is_byte_vec()
+                            && range.is_synthetic()
+                            && range.layout().size() == 0
+                            && range.layout().align_log2() == 0
+                            && range.fields().is_empty()
+                            && dst_ty.is_shared_bytes() => {}
                         (CoreCallOp::CowFromSlice, [src])
                             if mode != AliasingMode::ConcurrentV2
                                 && dst_ty.is_byte_cow()
@@ -4398,6 +4418,8 @@ impl Body {
                         | CoreCallOp::RangeClone
                         | CoreCallOp::SliceWindows
                         | CoreCallOp::RangeNext
+                        | CoreCallOp::BoundAsRef
+                        | CoreCallOp::VecIndexFull
                         | CoreCallOp::CowAsBytes
                         | CoreCallOp::CowClone
                         | CoreCallOp::CowFromSlice
@@ -5540,6 +5562,8 @@ impl Body {
                         | CoreCallOp::OptionFallback { .. }
                         | CoreCallOp::RangeIntoIter
                         | CoreCallOp::RangeNext
+                        | CoreCallOp::BoundAsRef
+                        | CoreCallOp::VecIndexFull
                         | CoreCallOp::CowAsBytes
                         | CoreCallOp::CowClone
                         | CoreCallOp::CowFromSlice

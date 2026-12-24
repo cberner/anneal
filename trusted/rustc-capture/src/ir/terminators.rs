@@ -684,6 +684,8 @@ pub enum CoreCallOp {
     CowFromSlice,
     CowFromVec,
     CowIntoOwned,
+    BoundAsRef,
+    VecIndexFull,
     VecIntoIter,
     VecIntoIterNext,
     SliceTake,
@@ -1543,6 +1545,8 @@ impl Terminator {
                     | CoreCallOp::CowFromSlice
                     | CoreCallOp::CowFromVec
                     | CoreCallOp::CowIntoOwned
+                    | CoreCallOp::BoundAsRef
+                    | CoreCallOp::VecIndexFull
                     | CoreCallOp::VecIntoIter
                     | CoreCallOp::VecIntoIterNext
                     | CoreCallOp::SliceTake

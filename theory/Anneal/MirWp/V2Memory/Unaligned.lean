@@ -940,7 +940,7 @@ theorem array_span_of_bits {m : MemoryState} {req : Mutability}
     rfl
   rw [refValidInMem_ptr_eq m req _ p rfl] at hRef
   unfold refPtrBody at hRef
-  rw [ite_bool_false (show isByteCow (.array (.int w false) k) = false from rfl)] at hRef
+  rw [ite_bool_false (show isKeyEnumReceiverV2 (.array (.int w false) k) = false from rfl)] at hRef
   let ⟨_, hRef'⟩ := ite_err_eq_ok hRef
   rw [hLay] at hRef'
   dsimp only at hRef'

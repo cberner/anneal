@@ -9,6 +9,30 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Bytes.lean`.
 
 [[guards]]
+guard_id = "page_bound_key_roots"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "A borrowed Bound retains the key allocation even with zero capacity."
+anchor = "keySlotRootsV2 m isMut pt aid p.offsetBytes.toNat"
+replacement = "some [(isMut, some aid, [])]"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_bound_key_roots"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_bound_key_spans"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "An exclusive loan cannot overlap the key of a borrowed Bound."
+anchor = "refAccessSpans pt decVal ++ heapRec refMut pt decVal"
+replacement = "heapRec refMut pt decVal"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_bound_key_spans"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_cow_receiver_spans"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"

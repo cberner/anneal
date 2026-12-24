@@ -1466,6 +1466,8 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::CowFromSlice => "Trusted.MirAst.CoreCallOp.cowFromSlice".into(),
         CoreCallOp::CowFromVec => "Trusted.MirAst.CoreCallOp.cowFromVec".into(),
         CoreCallOp::CowIntoOwned => "Trusted.MirAst.CoreCallOp.cowIntoOwned".into(),
+        CoreCallOp::BoundAsRef => "Trusted.MirAst.CoreCallOp.boundAsRef".into(),
+        CoreCallOp::VecIndexFull => "Trusted.MirAst.CoreCallOp.vecIndexFull".into(),
         CoreCallOp::VecIntoIter => "Trusted.MirAst.CoreCallOp.vecIntoIter".into(),
         CoreCallOp::VecIntoIterNext => "Trusted.MirAst.CoreCallOp.vecIntoIterNext".into(),
         CoreCallOp::SliceTake => "Trusted.MirAst.CoreCallOp.sliceTake".into(),

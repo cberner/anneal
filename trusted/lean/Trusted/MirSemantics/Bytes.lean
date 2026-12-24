@@ -2262,23 +2262,28 @@ noncomputable def loadNonemptySlotV2 (m : MemoryState) (ty : MirTy)
       | .error k => .error k
       | .ok bs => decodeValV2 profileV2TargetEndian ty bs
 
-/-- Decode the active variant behind a shared byte Cow receiver. Validate
-its borrowed slice at the recorded offset, or its Vec including capacity.
-The shared receiver grants no write permission on the buffer. Reject a
-Vec whose allocation contains its own handle. See `isByteCow` for the
-pinned variant definitions. -/
-noncomputable def readByteCowV2 (m : MemoryState) (ty : MirTy) (p : PtrVal) :
+/-- Decode the active key behind a shared Cow or Bound receiver. Validate
+the slice at the recorded offset or the Vec including capacity. A Bound
+may hold a shared reference to the Vec, or have no key at all. A Cow
+owns its Vec. Neither grants write permission on the buffer. See
+`isByteCow` and `boundPayload` for the pinned variant definitions. -/
+noncomputable def readByteKeyEnumV2 (m : MemoryState) (ty : MirTy) (p : PtrVal) :
     Except FaultKind Val :=
-  if !isByteCow ty then .error .unsupported
+  if !isKeyEnumReceiverV2 ty then .error .unsupported
   else match p.allocId with
     | none => .error .undefined
     | some aid =>
       match loadNonemptySlotV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
       | .error k => .error k
-      | .ok (some (.adtVal 0 (.tuple [.slicePtr q n]))) =>
+      | .ok (some (.adtVal i (.tuple [.slicePtr q n]))) =>
         match sliceFromRawPartsCheck m false 1 0 q n with
         | .error k => .error k
-        | .ok v => .ok (.adtVal 0 (.tuple [v]))
+        | .ok v => .ok (.adtVal i (.tuple [v]))
+      | .ok (some (.adtVal i (.tuple [.ptr q]))) =>
+        match ptrValidInMemFromV2 m false [aid] (.vec (.int .i8 false)) q with
+        | .error k => .error k
+        | .ok () => .ok (.adtVal i (.tuple [.ptr q]))
+      | .ok (some (.adtVal 2 (.tuple []))) => .ok (.adtVal 2 (.tuple []))
       | .ok (some (.adtVal 1 (.tuple [.vec q cap n]))) =>
         let vec := Val.vec q cap n
         match recOwnedValidFromV2 m false [aid] (.vec (.int .i8 false)) vec with
@@ -2538,9 +2543,9 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .ok none => .error .undefined
             | .error k => .error k
   | _, .ptr p =>
-    if isByteCow pointee then
+    if isKeyEnumReceiverV2 pointee then
       if Mutability.beq reqMut .mut then .error .unsupported
-      else match readByteCowV2 m pointee p with
+      else match readByteKeyEnumV2 m pointee p with
         | .error k => .error k
         | .ok _ => .ok ()
     else if !isSupportedV2PointeeTy pointee &&
@@ -3011,7 +3016,7 @@ noncomputable def nestedOwnedRefSpansV2 (m : MemoryState)
               collectValSpansV2 (heapRec refMut elem) vs
       | _, _ => []
   | pt, .ptr p =>
-    if !tyHasHeapHandleV2 pt then
+    if !tyHasHeapHandleV2 pt && !isBorrowedKey pt && !isBorrowedBound pt then
       []
     else
       match layoutOfTyV2 pt, p.allocId with
@@ -3022,11 +3027,13 @@ noncomputable def nestedOwnedRefSpansV2 (m : MemoryState)
           let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
           match decodeValV2 profileV2TargetEndian pt sliceBytes with
           | .ok (some decVal) =>
-            -- In addition to a Cow's own slot, include the inner borrow
-            -- when checking for overlap with other exclusive inputs.
-            -- Owned uses the full capacity with the receiver's permission.
+            -- Include the inner borrow when checking for overlap with
+            -- exclusive inputs. A borrowed Vec reaches both its slot
+            -- and the full buffer with the receiver's permission.
             let refMut := isMut && Mutability.beq reqMut .mut
-            match isByteCow pt, decVal with
+            if isBorrowedKey pt || isBorrowedBound pt then
+              refAccessSpans pt decVal ++ heapRec refMut pt decVal
+            else match isByteCow pt, decVal with
             | true, .adtVal 0 _ => refAccessSpans pt decVal
             | _, _ => heapRec refMut pt decVal
           | _ => []
@@ -3106,9 +3113,9 @@ noncomputable def nestedOwnedSpansAtV2 (m : MemoryState) :
     nestedOwnedWalkSpansV2 m (nestedOwnedSpansAtV2 m fuel true) inHeap isMut
       none ty v
 
-/-- Strictly nested and reference-reachable owned-buffer spans from `(ty, v)`
-in `m`, short-circuiting to `[]` whenever `ty` cannot reach any owned heap
-buffer stored in memory (`tyHasNestedHeapHandleV2 ty = false`). -/
+/-- Return nested buffer and borrowed key spans reachable through memory
+from `(ty, v)`. Skip the walk when the type cannot reach such spans
+(`tyHasNestedHeapHandleV2 ty = false`). -/
 noncomputable def nestedOwnedAccessSpans (m : MemoryState) (ty : MirTy)
     (v : Val) : List (Bool × AllocId × Nat × Nat) :=
   if !tyHasNestedHeapHandleV2 ty then
@@ -3443,6 +3450,45 @@ noncomputable def ownedFootprintV2 (m : MemoryState) (isMut : Bool)
   | .ok fp => some fp
   | .error _ => none
 
+/-- The outer reference reaches a slot containing a byte key or an
+active Cow or Bound variant. A borrowed key has its own shared root,
+even for an empty slice or a vector with zero capacity. Otherwise a
+separate exclusive root could own its backing allocation without
+overlapping any of its bytes. The slot itself and any Vec it owns
+inherit the outer reference's mutability. A borrowed key remains shared.
+See `readByteKeyEnumV2` and `ownedRootPairOkV2`. -/
+noncomputable def keySlotRootsV2 (m : MemoryState) (isMut : Bool)
+    (pt : MirTy) (aid : AllocId) (off : Nat) : Option (List OwnedRootV2) :=
+  let slot : OwnedRootV2 := (isMut, some aid, [])
+  let bytes := MirTy.vec (.int .i8 false)
+  match loadNonemptySlotV2 m pt ⟨aid, off⟩ with
+  | .ok (some pv) =>
+    let key := match pv with
+      | .adtVal _ (.tuple [v]) => v
+      | _ => pv
+    match key with
+    | .slicePtr p _ =>
+      match p.allocId with
+      | some id => some [slot, (false, some id, [])]
+      | none => some [slot]
+    | .ptr p =>
+      match p.allocId with
+      | none => none
+      | some id =>
+        match loadNonemptySlotV2 m bytes ⟨id, p.offsetBytes.toNat⟩ with
+        | .ok (some vec) =>
+          match ownedFootprintV2 m false [] bytes vec with
+          | some fp => some [slot, (false, some id, fp)]
+          | none => none
+        | _ => none
+    | .vec _ _ _ =>
+      match ownedFootprintV2 m isMut [] bytes key with
+      | some fp => some [(isMut, some aid, fp)]
+      | none => none
+    | .adtVal 2 (.tuple []) => some [slot]
+    | _ => none
+  | _ => none
+
 mutual
   /-- The ownership roots of `v : ty` in `m`: one by-value root for owned
   data that holds a heap handle, and one root per reference, whose
@@ -3495,7 +3541,9 @@ mutual
         let isMut := Mutability.beq reqMut .mut
         match layoutOfTyV2 pt, p.allocId with
         | some lay, some aid =>
-          if !tyHasHeapHandleV2 pt then
+          if isBorrowedKey pt || isKeyEnumReceiverV2 pt then
+            keySlotRootsV2 m isMut pt aid p.offsetBytes.toNat
+          else if !tyHasHeapHandleV2 pt then
             some [(isMut, some aid, [])]
           else
             match findAllocation aid m.allocations with

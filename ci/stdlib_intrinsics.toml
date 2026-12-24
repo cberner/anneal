@@ -2316,6 +2316,20 @@ reason = "tier1_candidate"
 note = "Copy borrowed bytes or reuse the owned Vec."
 
 [[excluded]]
+lean_ctor = "boundAsRef"
+rust_variant = "BoundAsRef"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow a range endpoint without moving the key."
+
+[[excluded]]
+lean_ctor = "vecIndexFull"
+rust_variant = "VecIndexFull"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Index a shared byte Vec with RangeFull."
+
+[[excluded]]
 lean_ctor = "numMidpoint"
 rust_variant = "NumMidpoint"
 reason = "tier1_candidate"

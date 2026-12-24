@@ -319,9 +319,9 @@ variable [tp : TargetLayoutProfile]
 
 @[expose] noncomputable def refPtrBody (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
-  if isByteCow pointee then
+  if isKeyEnumReceiverV2 pointee then
     if Mutability.beq reqMut .mut then .error .unsupported
-    else match readByteCowV2 m pointee p with
+    else match readByteKeyEnumV2 m pointee p with
       | .error k => .error k
       | .ok _ => .ok ()
   else if !isSupportedV2PointeeTy pointee &&
@@ -377,11 +377,11 @@ theorem refPtrBody_found {m : MemoryState} {reqMut : Mutability}
   | some a => exact ⟨a, rfl⟩
   | none =>
     unfold refPtrBody at h
-    cases hc : isByteCow pt with
+    cases hc : isKeyEnumReceiverV2 pt with
     | true =>
       rw [ite_bool_true hc] at h
       let ⟨_, h0⟩ := ite_err_eq_ok h
-      unfold readByteCowV2 loadNonemptySlotV2 readBytes at h0
+      unfold readByteKeyEnumV2 loadNonemptySlotV2 readBytes at h0
       rw [hc] at h0
       cases hLay : layoutOfTyV2 pt with
       | none => rw [hLay] at h0; cases h0

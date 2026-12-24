@@ -1924,4 +1924,57 @@ theorem refute_page_cow_from_slice_tag :
     missing (copy (withTag none)).1 = true :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+private def keyBound (t : MirTy) (size : Nat) : MirTy :=
+  .adtEnum ⟨11, size, 3, .isize, true, [0, 1, 2], 0, .i64, false, 0, 2, .direct⟩
+    [.struct_ ⟨12, size, 3, [8]⟩ [t], .struct_ ⟨13, size, 3, [8]⟩ [t],
+     .struct_ ⟨14, size, 3, []⟩ []]
+
+/-- Unlike Profile v2, Tree Borrows can validate a mutable receiver
+with a borrowed key. An empty key keeps its shared allocation root. -/
+theorem page_mutable_bound_key :
+    let ty := keyBound slice 24
+    let empty := Val.adtVal 0 (.tuple [.slicePtr (pagePtr 2) 0])
+    let m := (pageState 0 (bufferBytes ty empty) [] [⟨1, 8, 2⟩]).mem
+    let slot := Val.ptr (pagePtr 1)
+    let arg := MirTy.ref .mut ty
+    isSupportedTbLocalTy arg = true ∧
+    entryRefsValidTb { implicitWrites := false } m 1 [arg] [slot] = true ∧
+    ownedTreeOkV2 m [arg, bytes] [slot, .vec (pagePtr 2) 0 0] = false :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- The returned pointer must designate the field of the receiver. A
+slice stored there has a separate tag on another allocation. -/
+theorem refute_page_bound_as_ref_tag :
+    let ty := keyBound slice 24
+    let dst := keyBound (.ref .shared slice) 16
+    let st := pageState 0 (bufferBytes ty borrowed) [.init 9 none] [⟨1, 8, 2⟩]
+    let run := execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+      st .boundAsRef [(.ref .shared ty, .ptr (pagePtr 1))] [.ptrTag (some 1)] dst
+    (match run with
+     | (.ok (.adtVal 0 (.tuple [.ptr p])) _, .some (.seq [.ptrTag (some t)]), s) =>
+       Nat.beq (p.allocId.getD 0) 1 && Nat.beq p.offsetBytes.toNat 8 &&
+         Nat.blt 4 t && s.tbState.frames.isEmpty &&
+         match tbAccessMem s (some 1) (some t) 8 16 .read with
+         | .ok _ => true
+         | .error _ => false
+     | _ => false) = true :=
+  by decide +kernel
+
+/-- The full-range view uses the buffer's tag and initialized length. -/
+theorem refute_page_vec_index_full_tag :
+    let v := Val.vec (pagePtr 2) 2 1
+    let st := pageState 0 (bufferBytes bytes v)
+      [.init 9 none, .uninit] [⟨1, 8, 2⟩]
+    let run := execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+      st .vecIndexFull [(.ref .shared bytes, .ptr (pagePtr 1)),
+        (.struct_ ⟨16, 0, 0, []⟩ [], .tuple [])] [.ptrTag (some 1), .seq []] slice
+    (match run with
+     | (.ok (.slicePtr p 1) _, .ptrTag (some t), s) =>
+       Nat.beq (p.allocId.getD 0) 2 && Nat.blt 4 t && s.tbState.frames.isEmpty &&
+         match tbAccessMem s (some 2) (some t) 0 1 .read with
+         | .ok _ => true
+         | .error _ => false
+     | _ => false) = true :=
+  by decide +kernel
+
 end GuardMutation

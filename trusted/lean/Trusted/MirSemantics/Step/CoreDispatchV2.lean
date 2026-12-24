@@ -2109,6 +2109,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .cowFromSlice
   | .cowFromVec
   | .cowIntoOwned
+  | .boundAsRef
+  | .vecIndexFull
   | .vecIntoIter
   | .vecIntoIterNext
   | .sliceTake
@@ -3074,6 +3076,22 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     | .ok (st2, tv') => (.ok resV st2.mem, tv', st2)
   match op, args, argTags with
   | .orderingTest _, [(.ordering, .ordering _)], [_] => execPure .none
+  -- See borrowBoundV2. Read the discriminant through the shared
+  -- receiver and derive the field loan from that same receiver.
+  | .boundAsRef, [(.ref .shared ty, .ptr p)], [t0] =>
+    runSlice .shared .shared ty (.ptr p) t0 fun st1 tag =>
+      match p.allocId with
+      | Option.none => (.fault .undefined, .none, st1)
+      | Option.some aid =>
+        match loadIndirectTb st1 ty ⟨aid, p.offsetBytes.toNat⟩
+            (tbExtractPtrTag? tag) with
+        | .error k => (.fault k, .none, st1)
+        | .ok (st2, _, _) =>
+          match borrowBoundV2 st2.mem ty p dstTy with
+          | .error k => (.fault k, .none, st2)
+          | .ok (.adtVal 2 (.tuple [])) =>
+            (.ok (.adtVal 2 (.tuple [])) st2.mem, .some (.seq []), st2)
+          | .ok v => reborrowRes st2 v st2.mem (.some (.seq [tag]))
   | .arrayAsSlice, [(.ref .shared (.array elem n), .ptr p)], [t0] =>
     runSlice .shared .shared (.array elem n) (.ptr p) t0 fun st1 tag =>
       match execCoreContractOpInfallible st1.mem op args dstTy with
@@ -3333,9 +3351,12 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
             | .error k => (.fault k, .none, st3)
             | .ok q => reborrowRes st3 (.ptr q) st3.mem sliceTag
   | .vecDeref, [(.ref .shared (.vec e), .ptr p)], [t0]
+  | .vecIndexFull, [(.ref .shared (.vec e), .ptr p), _], [t0, _]
   | .vecDerefMut, [(.ref .mut (.vec e), .ptr p)], [t0] =>
     let req := match op with | .vecDerefMut => Mutability.mut | _ => .shared
-    if !isBufferOwnerTb (.vec e) || isBytePairTb e ||
+    let full := match op with | .vecIndexFull => true | _ => false
+    if (full && !isFullByteIndex args) ||
+        !isBufferOwnerTb (.vec e) || isBytePairTb e ||
         (Mutability.beq req .mut && !MirTy.beq e (.int .i8 false)) ||
         !MirTy.beq dstTy (.ref req (.slice e)) then
       (.fault .unsupported, .none, st)

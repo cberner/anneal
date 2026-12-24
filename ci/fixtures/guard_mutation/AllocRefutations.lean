@@ -694,4 +694,90 @@ theorem refute_page_cow_receiver_spans :
       some (.ok (.vec (danglingAligned 0) 0 0) (input empty)) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+private def keyBound (t : MirTy) (size : Nat) : MirTy :=
+  .adtEnum ⟨11, size, 3, .isize, true, [0, 1, 2], 0, .i64, false, 0, 2, .direct⟩
+    [.struct_ ⟨12, size, 3, [8]⟩ [t], .struct_ ⟨13, size, 3, [8]⟩ [t],
+     .struct_ ⟨14, size, 3, []⟩ []]
+
+private noncomputable def keyMemory (ty : MirTy) (v : Val) : MemoryState :=
+  let a : Allocation :=
+    { allocId := 1, alignLog2 := 3, mutability := .mut, bytes := bufferBytes ty v }
+  let b : Allocation :=
+    { allocId := 2, alignLog2 := 0, mutability := .mut, bytes := [.init 5 none, .uninit] }
+  let c : Allocation :=
+    { allocId := 3, alignLog2 := 3, mutability := .mut,
+      bytes := bufferBytes bytes (.vec (pagePtr 2) 2 1) }
+  { allocations := [a, b, c], nextAllocId := 4 }
+
+/-- Empty keys have disjoint byte spans even when their allocation
+identities conflict through a shared Bound. Profile v2 rejects a
+mutable receiver. Tree Borrows admits that receiver and uses these same
+ownership predicates. The key behind the mutable slot remains shared. -/
+theorem refute_page_bound_key_roots :
+    let ty := keyBound (.ref .shared bytes) 16
+    let v := Val.adtVal 1 (.tuple [.ptr (pagePtr 3)])
+    let slot := Val.ptr (pagePtr 1)
+    let empty := fun id => Val.vec (pagePtr id) 0 0
+    let m := keyMemory ty v
+    let a := fun id => Allocation.mk id 0 .mut [] true
+    let vec := { (a 3) with alignLog2 := 3, bytes := bufferBytes bytes (empty 2) }
+    let mem := { m with
+      allocations := m.allocations.take 1 ++ [a 2, vec, a 4]
+      nextAllocId := 5 }
+    let tys := [MirTy.ref .shared ty, bytes]
+    let vs := fun id => [slot, empty id]
+    refValidInMem mem .shared ty slot = .ok () ∧
+    spansPairwiseDisjoint (valueAccessSpansList mem tys (vs 2)) = true ∧
+    ownedTreeOkV2 mem tys (vs 4) = true ∧
+    ownedTreeOkV2 mem tys (vs 2) = false ∧
+    ownedTreeOkWithVTablesV2 [] mem tys (vs 2) = false ∧
+    let rangeTy := keyBound slice 24
+    let key := Val.adtVal 0 (.tuple [.slicePtr (pagePtr 2) 0])
+    let m' := keyMemory rangeTy key
+    let mem' := { mem with allocations := m'.allocations.take 1 ++ [a 2, a 4] }
+    let rangeTys := [MirTy.ref .shared rangeTy, bytes]
+    refValidInMem mem' .shared rangeTy slot = .ok () ∧
+    refValidInMem mem' .mut rangeTy slot = .error .unsupported ∧
+    refValidInMemWithVTables [] mem' .mut rangeTy slot = .error .unsupported ∧
+    refValidInMem mem .mut ty slot = .error .unsupported ∧
+    ownedTreeOkV2 mem' rangeTys (vs 4) = true ∧
+    ownedTreeOkV2 mem' rangeTys (vs 2) = false ∧
+    let mutTys := [MirTy.ref .mut rangeTy, bytes]
+    ownedTreeOkV2 mem' mutTys (vs 4) = true ∧
+    ownedTreeOkV2 mem' mutTys (vs 2) = false ∧
+    ownedTreeOkWithVTablesV2 [] mem' mutTys (vs 2) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Check the key as well as the Bound. For a slice, a separate exclusive
+loan may use bytes after the key. A shared Vec reaches its spare capacity. -/
+theorem refute_page_bound_key_spans :
+    let slot := Val.ptr (pagePtr 1)
+    let arg := keyBound slice 24
+    let vecArg := keyBound (.ref .shared bytes) 16
+    let vecKey := Val.adtVal 1 (.tuple [.ptr (pagePtr 3)])
+    let bad := Val.adtVal 0 (.tuple [.slicePtr (pagePtr 2) 2])
+    let bs := valueAccessSpans (keyMemory arg borrowed) (.ref .shared arg) slot
+    let vs := valueAccessSpans (keyMemory vecArg vecKey) (.ref .shared vecArg) slot
+    bs = [(false, 2, 0, 1), (false, 1, 0, 24)] ∧
+    spanDisjointWith (true, 2, 0, 1) bs = false ∧
+    spanDisjointWith (true, 2, 1, 1) bs = true ∧
+    spanDisjointWith (true, 2, 1, 1) vs = false ∧
+    spanDisjointWith (true, 3, 0, 1) vs = false ∧
+    refValidInMem (keyMemory arg borrowed) .shared arg slot = .ok () ∧
+    refValidInMem (keyMemory arg bad) .shared arg slot = .error .undefined ∧
+    refValidInMem (keyMemory vecArg vecKey) .shared vecArg slot = .ok () :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A full-range view stops at the length, before uninitialized storage.
+The index must be the empty RangeFull value. -/
+theorem refute_page_vec_index_full :
+    let m := keyMemory (keyBound slice 24) borrowed
+    let arg := (MirTy.ref .shared bytes, Val.ptr (pagePtr 3))
+    let view := fun index =>
+      execAllocCoreCallInfallible m .vecIndexFull [arg, index] slice
+    view (.struct_ ⟨16, 0, 0, []⟩ [], .tuple []) =
+      some (.ok (.slicePtr (pagePtr 2) 1, m)) ∧
+    view (.int .isize false, usizeScalarVal 0) = some (.error .unsupported) :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

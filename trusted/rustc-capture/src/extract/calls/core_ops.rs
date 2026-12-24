@@ -1881,6 +1881,21 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 elem: ty(tcx, elem_ty)?,
             })
         }
+        // "Included(ref x) => Included(x)," and "Excluded(ref x) =>
+        // Excluded(x)," borrow the payload in place. The third arm is
+        // "Unbounded => Unbounded,". See library/core/src/ops/range.rs:
+        // 709-715, rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+        "core::ops::range::Bound::<T>::as_ref"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2 =>
+        {
+            let Some(inner) = fn_args.types().next() else {
+                return Err(format!("missing Bound payload in {path}"));
+            };
+            if !ty(tcx, inner)?.is_bound_input() {
+                return Err(format!("unsupported Bound::as_ref input {inner:?}"));
+            }
+            Ok(ir::CoreCallOp::BoundAsRef)
+        }
         // Both From impls construct a variant directly: "Cow::Borrowed(s)"
         // and "Cow::Owned(v)". Their only type parameter is T.
         // library/alloc/src/vec/cow.rs:5-15,31-41, rust-lang/rust
@@ -1977,6 +1992,23 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         }
         "<alloc::vec::Vec<T, A> as core::ops::index::Index<I>>::index"
         | "<alloc::vec::Vec<T, A> as core::ops::Index<I>>::index" => {
+            // Index<RangeFull> delegates to "Index::index(&**self, index)".
+            // RangeFull::index returns "slice". Match just the byte Vec
+            // with Global. Keep partial ranges out of the element path.
+            // library/alloc/src/vec/mod.rs:3866-3873 and
+            // library/core/src/slice/index.rs:631-658, rust-lang/rust
+            // f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && fn_args.types().next() == Some(tcx.types.u8)
+                && matches!(fn_args.types().nth(1).map(|t| *t.kind()),
+                    Some(ty::Adt(adt, args))
+                        if args.is_empty()
+                            && matches!(crate::mir_shared::core_range(tcx, adt.did()),
+                                Some(crate::mir_shared::CoreRange::Full)))
+            {
+                check_alloc_global_arg(tcx, fn_args, 2, &path)?;
+                return Ok(ir::CoreCallOp::VecIndexFull);
+            }
             check_vec_index_usize_arg(fn_args, &path)?;
             check_alloc_global_arg(tcx, fn_args, 2, &path)?;
             Ok(ir::CoreCallOp::VecIndex)
@@ -2278,8 +2310,8 @@ pub(in crate::extract) fn core_call_op<'tcx>(
 /// `<Vec<T, A> as Index<I>>` is generic over every `I: SliceIndex<[T]>`
 /// (`impl<T, I: SliceIndex<[T]>, A: Allocator> Index<I> for Vec<T, A>`), but
 /// `CoreCallOp::VecIndex`/`VecIndexMut` model only `I = usize`, which returns
-/// a single element. Ranges and other `SliceIndex` types are refused here
-/// rather than relying on the later IR type check.
+/// a single element. The shared byte RangeFull path is separate. Keep
+/// refusing all other ranges before the IR type check.
 pub(in crate::extract) fn check_vec_index_usize_arg(fn_args: ty::GenericArgsRef<'_>, path: &str) -> Result<()> {
     match fn_args.get(1).and_then(|a| a.as_type()).map(|t| t.kind()) {
         Some(ty::Uint(ty::UintTy::Usize)) => Ok(()),

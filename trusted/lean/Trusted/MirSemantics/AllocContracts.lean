@@ -1233,6 +1233,19 @@ end
 
 /-! ## `CoreCallOp` Dispatch Entrypoint -/
 
+/-- "Index::index(&**self, index)" for Index<RangeFull> on Vec<u8>
+delegates to the slice implementation which returns "slice". Require
+the captured empty RangeFull argument. The view has length len, even
+if the vector has spare capacity.
+library/alloc/src/vec/mod.rs:3866-3873 and
+library/core/src/slice/index.rs:631-658, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def isFullByteIndex : List (MirTy × Val) → Bool
+  | [(.ref .shared (.vec (.int .i8 false)), .ptr _),
+      (.struct_ l [], .tuple [])] =>
+    Nat.beq l.size 0 && Nat.beq l.alignLog2 0 && l.fieldOffsets.isEmpty
+  | _ => false
+
 /-- Execute an allocation `CoreCallOp` without a modeled panic path in `m`,
 returning `none` when `op` is not such an operation. -/
 noncomputable def execAllocCoreCallInfallible (m : MemoryState)
@@ -1255,14 +1268,17 @@ noncomputable def execAllocCoreCallInfallible (m : MemoryState)
         | .error k => .error k
         | .ok v => .ok (v, m))
   | .vecLen, _ => some (.error .unsupported)
-  | .vecDeref, [(.ref _ (.vec elem), .ptr selfPtr)] =>
-    if !MirTy.beq dstTy (.ref .shared (.slice elem)) then
+  | .vecDeref, [(.ref _ (.vec elem), .ptr selfPtr)]
+  | .vecIndexFull, [(.ref .shared (.vec elem), .ptr selfPtr), _] =>
+    let full := match op with | .vecIndexFull => true | _ => false
+    if (full && !isFullByteIndex args) ||
+        !MirTy.beq dstTy (.ref .shared (.slice elem)) then
       some (.error .unsupported)
     else
       some (match evalVecDeref m .shared elem selfPtr with
         | .error k => .error k
         | .ok v => .ok (v, m))
-  | .vecDeref, _ => some (.error .unsupported)
+  | .vecDeref, _ | .vecIndexFull, _ => some (.error .unsupported)
   | .vecDerefMut, [(.ref .mut (.vec elem), .ptr selfPtr)] =>
     if !MirTy.beq dstTy (.ref .mut (.slice elem)) then
       some (.error .unsupported)
@@ -1338,8 +1354,9 @@ f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
 noncomputable def evalByteCowRef (m : MemoryState) (clone : Bool)
     (ty : MirTy) (p : PtrVal) (dstTy : MirTy) : CoreCallOutcome :=
   let bytes := MirTy.ref .shared (.slice (.int .i8 false))
-  if !MirTy.beq dstTy (if clone then ty else bytes) then .fault .unsupported
-  else match readByteCowV2 m ty p with
+  if !isByteCow ty || !MirTy.beq dstTy (if clone then ty else bytes) then
+    .fault .unsupported
+  else match readByteKeyEnumV2 m ty p with
     | .error k => .fault k
     | .ok (.adtVal 0 (.tuple [v])) =>
       if clone then .ok (.adtVal 0 (.tuple [v])) m else .ok v m

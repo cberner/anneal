@@ -426,6 +426,8 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .cowFromSlice
   | .cowFromVec
   | .cowIntoOwned
+  | .boundAsRef
+  | .vecIndexFull
   | .vecIntoIter
   | .vecIntoIterNext
   | .sliceTake
@@ -721,6 +723,8 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .cowFromSlice
   | .cowFromVec
   | .cowIntoOwned
+  | .boundAsRef
+  | .vecIndexFull
   | .vecIntoIter
   | .vecIntoIterNext
   | .sliceTake

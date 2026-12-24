@@ -1002,7 +1002,8 @@ def apply_single_guard_mutation(
 
 
 _DECL_LINE_RE = re.compile(
-    r"^(?:theorem|lemma|def|noncomputable\s+def|example|instance|"
+    r"^(?:(?:private|protected|noncomputable|partial|unsafe)\s+)*"
+    r"(?:theorem|lemma|def|example|instance|"
     r"abbrev|structure|inductive|class|opaque|end)\b|^@\["
 )
 
@@ -1074,11 +1075,31 @@ def classify_refutation_failure(
                 "ERROR",
                 f"non-proof failure marker {marker!r} in Lean output",
             )
-    if not any(m in combined_output for m in EXPECTED_PROOF_FAILURE_MARKERS):
-        return (
-            "ERROR",
-            "Lean failed without a recognized proof/type mismatch diagnostic",
+    # A second diagnostic or even the proposition itself can contain a
+    # legacy marker such as "rfl". It cannot validate a failed decision.
+    if "Tactic `decide`" in combined_output or not any(
+        m in combined_output for m in EXPECTED_PROOF_FAILURE_MARKERS
+    ):
+        # The closed Tree Borrows probes use `decide +kernel` to bound
+        # elaborator memory. Accept its *negative* verdict only as a
+        # complete, single diagnostic on the target theorem. An inability
+        # to decide, truncated output or another error is inconclusive.
+        verdict = re.fullmatch(
+            rf"(?:[^\n]*/)?{re.escape(fixture_filename)}:(\d+):\d+: "
+            r"error: Tactic `decide` proved that the proposition\n"
+            r"(.+)\nis false",
+            combined_output.strip(),
+            re.DOTALL,
         )
+        if (
+            verdict is None
+            or len(re.findall(r":\s*error:", combined_output)) != 1
+            or not theorem_span[0] <= int(verdict[1]) <= theorem_span[1]
+        ):
+            return (
+                "ERROR",
+                "Lean failed without a recognized proof/type mismatch diagnostic",
+            )
 
     # Extract `<path>:<line>:<col>: error:` diagnostics belonging to the
     # fixture file and confirm at least one lies inside `theorem_span`.

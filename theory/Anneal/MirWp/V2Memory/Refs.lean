@@ -248,8 +248,8 @@ private theorem refPtrBody_shared_of_mut
     (h : refPtrBody m .mut pointee p = .ok ()) :
     refPtrBody m .shared pointee p = .ok () := by
   unfold refPtrBody at h; unfold refPtrBody
-  have hc : isByteCow pointee = false := by
-    cases hc : isByteCow pointee with
+  have hc : isKeyEnumReceiverV2 pointee = false := by
+    cases hc : isKeyEnumReceiverV2 pointee with
     | false => rfl
     | true =>
       rw [ite_bool_true hc] at h

@@ -330,6 +330,28 @@ fn unwraps_immediate_options_for_payloads_without_a_fixed_option_layout() {
 }
 
 #[test]
+fn unwrap_preserves_a_bound_borrowing_a_vector() {
+    let src = br#"
+        use core::ops::Bound;
+        type End<'a> = Bound<&'a Vec<u8>>;
+        pub fn unwrap<'a>(b: Option<End<'a>>) -> End<'a> { b.unwrap() }
+        pub fn make(v: &Vec<u8>, include: bool) -> End<'_> {
+            let b = if include { Some(Bound::Included(v)) } else { None };
+            b.unwrap()
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = cap.lean_source();
+        assert_eq!(lean.matches("CoreCallOp.optionUnwrap").count(), 2);
+        assert!(lean.contains("Rvalue.aggregateOption"), "{lean}");
+    }
+}
+
+#[test]
 fn unwrap_forwards_two_level_borrows_without_borrowing_the_option() {
     let src = br#"
         pub fn word(a: &u32) -> u32 { **Some(&a).unwrap() }

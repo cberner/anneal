@@ -114,6 +114,8 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .cowFromSlice => false
   | .cowFromVec => false
   | .cowIntoOwned => false
+  | .boundAsRef => false
+  | .vecIndexFull => false
   | .vecIntoIter => false
   | .vecIntoIterNext => false
   | .sliceTake => false
@@ -851,6 +853,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | cowFromSlice
   | cowFromVec
   | cowIntoOwned
+  | boundAsRef
+  | vecIndexFull
   | vecIntoIter
   | vecIntoIterNext
   | sliceTake
@@ -1013,6 +1017,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .cowFromSlice => false
   | .cowFromVec => false
   | .cowIntoOwned => false
+  | .boundAsRef => false
+  | .vecIndexFull => false
   | .vecIntoIter => false
   | .vecIntoIterNext => false
   | .sliceTake => false
@@ -1237,11 +1243,11 @@ private theorem refValidInMem_adtEnum_live {m : MemoryState}
     a.live = true := by
   unfold refValidInMem at hRef
   dsimp only at hRef
-  cases hc : isByteCow (.adtEnum l vs) with
+  cases hc : isKeyEnumReceiverV2 (.adtEnum l vs) with
   | true =>
     rw [ite_bool_true hc] at hRef
     let ⟨_, h0⟩ := V2Memory.Internal.ite_err_eq_ok hRef
-    unfold readByteCowV2 loadNonemptySlotV2 readBytes at h0
+    unfold readByteKeyEnumV2 loadNonemptySlotV2 readBytes at h0
     rw [hc, hAid] at h0
     cases hLay : layoutOfTyV2 (.adtEnum l vs) with
     | none => rw [hLay] at h0; cases h0
@@ -1471,9 +1477,13 @@ private theorem execMemReplace_adtOptionNone_of_read_write {m mNext : MemoryStat
               have hNoNestedList :
                   tyListHasNestedHeapHandleV2
                     [.ref .mut (.adtEnum l vs), .adtEnum l vs] = false := by
-                change (tyHasHeapHandleV2 (.adtEnum l vs) ||
+                change ((isBorrowedBound (.adtEnum l vs) ||
+                    tyHasHeapHandleV2 (.adtEnum l vs)) ||
                   (tyHasNestedHeapHandleV2 (.adtEnum l vs) || false)) = false
-                rw [hNoHeap, hNoNested]; rfl
+                rw [hNoHeap, hNoNested]
+                let ⟨s0, s1, t, hVs⟩ := adtOptionShapeV2_inv hShape
+                subst hVs
+                rfl
               have hDisj :
                   spansPairwiseDisjoint
                     (valueAccessSpansList m
@@ -2128,6 +2138,8 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | cowFromSlice
   | cowFromVec
   | cowIntoOwned
+  | boundAsRef
+  | vecIndexFull
   | vecIntoIter
   | vecIntoIterNext
   | sliceTake

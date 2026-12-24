@@ -285,6 +285,97 @@ fn profile_v2_captures_arrays_of_owned_data() {
 }
 
 #[test]
+fn captures_bound_payloads_and_range_endpoints() {
+    let src = br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::vec::Vec;
+        use core::ops::Bound;
+
+        pub fn is_included(b: Bound<usize>) -> bool {
+            matches!(b, Bound::Included(_))
+        }
+        pub fn unbounded() -> Bound<usize> { Bound::Unbounded }
+        pub fn as_slices(b: &Bound<Vec<u8>>) -> Bound<&[u8]> {
+            match b {
+                Bound::Included(v) => Bound::Included(&v[..]),
+                Bound::Excluded(v) => Bound::Excluded(&v[..]),
+                Bound::Unbounded => Bound::Unbounded,
+            }
+        }
+        pub fn as_ref(b: &Bound<Vec<u8>>) -> Bound<&Vec<u8>> { b.as_ref() }
+        pub fn before_upper(bound: Bound<&[u8]>, key: &[u8]) -> bool {
+            match bound {
+                Bound::Included(end) => key <= end,
+                Bound::Excluded(end) => key < end,
+                Bound::Unbounded => true,
+            }
+        }
+
+        pub fn included(i: usize) -> Bound<usize> { Bound::Included(i) }
+        pub fn excluded(x: &[u8]) -> Bound<&[u8]> { Bound::Excluded(x) }
+        pub fn parked(x: Vec<u8>) -> Bound<Vec<u8>> { Bound::Excluded(x) }
+        pub fn lent(x: &Vec<u8>) -> Bound<&Vec<u8>> { Bound::Included(x) }
+        pub fn move_bound(x: Bound<Vec<u8>>) -> Bound<Vec<u8>> {
+            match x {
+                Bound::Included(v) => Bound::Excluded(v),
+                Bound::Excluded(v) => Bound::Included(v),
+                Bound::Unbounded => Bound::Unbounded,
+            }
+        }
+        pub fn scalar_ref(x: &Bound<usize>) -> Bound<&usize> {
+            x.as_ref()
+        }
+        pub fn slice_ref<'a, 'b>(x: &'a Bound<&'b [u8]>) -> Bound<&'a &'b [u8]> {
+            x.as_ref()
+        }
+        pub fn vec_ref<'a, 'b>(x: &'a Bound<&'b Vec<u8>>) -> Bound<&'a &'b Vec<u8>> {
+            x.as_ref()
+        }
+
+        pub enum Position<'a> { Start, End, Before(&'a [u8]), After(&'a [u8]) }
+        pub fn seek(b: Bound<&[u8]>) -> Position<'_> {
+            match b {
+                Bound::Included(k) => Position::Before(k),
+                Bound::Excluded(k) => Position::After(k),
+                Bound::Unbounded => Position::Start,
+            }
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = cap.manifest();
+        assert_eq!(manifest["selected"].as_array().unwrap().len(), 14, "{manifest}");
+        let lean = cap.lean_source();
+        for (op, count) in [("boundAsRef", 4), ("vecIndexFull", 2)] {
+            assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), count, "{op}: {lean}");
+        }
+        for (src, reason) in [
+            ("pub fn selected(x: std::ops::Bound<&[u16]>) { let _ = x; }", "Bound"),
+            ("pub fn selected(x: std::ops::Bound<&mut [u8]>) { let _ = x; }", "Bound"),
+            ("pub fn selected(x: &Vec<u8>) -> &[u8] { &x[1..] }", "index type"),
+            ("pub fn selected(x: &Vec<u16>) -> &[u16] { &x[..] }", "index type"),
+        ] {
+            let bad = Capture::new(src.as_bytes());
+            let out = bad
+                .command()
+                .args(flags)
+                .args(["--select=selected", "--panic=abort"])
+                .output()
+                .unwrap();
+            let fail = status(&out);
+            assert_eq!(out.status.code(), Some(1), "{flags:?} {src}: {fail}");
+            assert_eq!(fail["status"], "unsupported", "{fail}");
+            assert!(fail["unsupported"][0]["reason"].as_str().unwrap().contains(reason), "{fail}");
+            bad.assert_no_capture_artifacts();
+        }
+    }
+}
+
+#[test]
 fn shared_cow_receivers_have_no_profile_v2_field_or_slot_layout() {
     let src = br#"
         use std::borrow::Cow;

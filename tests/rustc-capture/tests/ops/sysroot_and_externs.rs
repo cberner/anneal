@@ -560,8 +560,10 @@ fn crate_named_core_cannot_spoof_trusted_core_items() {
     // unkillable by construction, as a local `#[lang = "Range" | "Option"]`
     // fails with E0152 when sysroot `core` is linked and hits the crate-local
     // lang-item refusal under `#![no_core]`).
+    // The authenticated Bound is a supported enum now. Its inner
+    // type must still pass the ordinary capture checks.
     let sysroot_ops_bound = b"\
-        pub fn selected(b: ::core::ops::Bound<usize>) -> bool {\n\
+        pub fn selected(b: ::core::ops::Bound<::core::task::Poll<usize>>) -> bool {\n\
             let _ = b;\n\
             true\n\
         }\n";
@@ -576,7 +578,7 @@ fn crate_named_core_cannot_spoof_trusted_core_items() {
         }\n";
     for (name, source, extra_args, expected) in [
         (
-            "sysroot core::ops::Bound<usize>",
+            "sysroot core::ops::Bound<core::task::Poll<usize>>",
             &sysroot_ops_bound[..],
             &[][..],
             "unsupported type",

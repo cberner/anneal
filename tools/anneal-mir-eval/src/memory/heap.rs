@@ -18,8 +18,8 @@ use alloc::vec::Vec;
 use super::{
     AllocByte, LayoutData, MemPlace, MemoryState, NO_POINTEE_LAYOUT_MSG, RefAccessSpan,
     TargetEndian, check_host_val_nodes, collect_ref_access_spans, decode_val, layout_of_ty,
-    load_indirect, offset_is_aligned, pointee_bytes_valid, spans_pairwise_disjoint,
-    str_slice_utf8_in_mem,
+    load_indirect, offset_is_aligned, pointee_bytes_valid, ref_holders::load_ref_holder,
+    spans_pairwise_disjoint, str_slice_utf8_in_mem,
 };
 use crate::{
     ir::{IntWidth, Mutability, StructTy, Ty},
@@ -27,7 +27,7 @@ use crate::{
     value::{
         FaultDetail, PtrVal, RecScope, UbClass, Val, has_heap_handle_v2, has_nested_heap_handle_v2,
         is_borrowed_key, is_byte_cow, is_key_enum_receiver, is_opaque_val, is_owned_data_ty_v2,
-        is_string, needs_drop_v2, resolve_rec,
+        is_ref_holder_ty_v2, is_string, needs_drop_v2, resolve_rec,
     },
 };
 
@@ -277,7 +277,8 @@ pub(super) fn buffer_span(is_mut: bool, elem: &Ty, ptr: PtrVal, cap: u64) -> Opt
 }
 
 /// Collects the buffers that are reached only through another buffer or a
-/// reference (`nestedOwnedAccessSpans`).
+/// reference, and the memory of the references that are stored behind another
+/// one (`nestedOwnedAccessSpans`).
 struct NestedSpans<'a, 'o> {
     mem: &'a MemoryState,
     endian: TargetEndian,
@@ -305,7 +306,13 @@ impl NestedSpans<'_, '_> {
                 }
             }
             (Ty::Ref { mutability, pointee }, v) => {
-                self.reference(is_mut && *mutability == Mutability::Mut, pointee, v);
+                let is_mut = is_mut && *mutability == Mutability::Mut;
+                if in_heap {
+                    let own = self.out.len();
+                    collect_ref_access_spans(self.mem.vtables(), ty, v, self.out);
+                    self.out[own..].iter_mut().for_each(|span| span.is_mut = is_mut);
+                }
+                self.reference(is_mut, pointee, v);
             }
             (Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals)) => {
                 for (t, v) in fields.iter().zip(vals) {
@@ -371,6 +378,11 @@ impl NestedSpans<'_, '_> {
             }
             (pt, Val::Ptr(ptr)) if is_borrowed_key(pt) || is_key_enum_receiver(pt) => {
                 self.key(is_mut, pt, *ptr);
+            }
+            (pt, Val::Ptr(ptr)) if is_ref_holder_ty_v2(pt) => {
+                if let Ok(held) = load_ref_holder(self.mem, self.endian, pt, *ptr) {
+                    self.value(true, is_mut, None, pt, &held);
+                }
             }
             (pt, Val::Ptr(ptr)) => self.elems(is_mut, pt, *ptr, 1),
             _ => {}
@@ -465,6 +477,17 @@ fn collect_entry_owners(
         return Ok(());
     }
     match (ty, val) {
+        (Ty::Ref { mutability, pointee }, Val::Ptr(ptr))
+            if is_ref_holder_ty_v2(pointee) && !is_borrowed_key(pointee) =>
+        {
+            let held = load_ref_holder(mem, endian, pointee, *ptr)?;
+            let is_mut = *mutability == Mutability::Mut;
+            out.push(EntryOwner { is_mut, alloc: ptr.alloc_id, below: Vec::new() });
+            let stored = out.len();
+            collect_entry_owners(mem, endian, pointee, &held, out)?;
+            out[stored..].iter_mut().for_each(|owner| owner.is_mut &= is_mut);
+            Ok(())
+        }
         (Ty::Ref { mutability, pointee }, val) => {
             let (ptr, elem, count) = match (pointee.as_ref(), val) {
                 (Ty::Slice { elem }, Val::SlicePtr { ptr, len }) => (*ptr, elem.as_ref(), *len),

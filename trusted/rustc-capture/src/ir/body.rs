@@ -717,6 +717,7 @@ pub(crate) fn validate_local_tys_for_mode(
     fake_meta_locals: &BTreeSet<usize>,
     mode: AliasingMode,
 ) -> Result<(), String> {
+    let _scope = mode.enter();
     match mode {
         AliasingMode::NoAliasingV2 => {
             validate_local_tys_with_exemptions(local_tys, fake_meta_locals)
@@ -1217,6 +1218,7 @@ impl Body {
         mode: AliasingMode,
         vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
+        let _scope = mode.enter();
         if matches!(abi, AbiKind::C { unwind: true } | AbiKind::System { unwind: true }) {
             return Err("unwinding foreign stub ABIs are unsupported".into());
         }
@@ -1232,12 +1234,13 @@ impl Body {
         }
         validate_local_tys_for_mode(&local_tys, &BTreeSet::new(), mode)?;
         // Mirrors `Trusted.MirSemantics.StubBodyStaticAdmittedTb`, which admits
-        // references behind references in signatures under Tree Borrows.
-        if let Some((idx, ty)) = local_tys
-            .iter()
-            .enumerate()
-            .find(|(_, ty)| mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2())
-        {
+        // references behind references in signatures under Tree Borrows. The
+        // assumptions about any other stub do not follow the inner references
+        // (`Trusted.MirSemantics.StubBodyStaticAdmittedV2`).
+        if let Some((idx, ty)) = local_tys.iter().enumerate().find(|(_, ty)| {
+            mode != AliasingMode::TreeBorrowsV3
+                && (ty.has_nested_ref_v2() || ty.needs_ref_holder_v2())
+        }) {
             return Err(format!(
                 "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
                  which Profile v2 does not admit in this signature"
@@ -1381,6 +1384,7 @@ impl Body {
         mode: AliasingMode,
         vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
+        let _scope = mode.enter();
         if identity.is_empty() {
             return Err("captured function identity must not be empty".into());
         }
@@ -1403,7 +1407,8 @@ impl Body {
         if mode == AliasingMode::ConcurrentV2 {
             check_raw_ptrs_confined_to_unsafe_cell(&local_tys, &blocks, None)?;
         }
-        // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`.
+        // Mirrors `Trusted.MirSemantics.bodyReturnsNestedRefV2`, and
+        // `bodyHasNestedRefSignatureV2` for concurrent programs.
         // External stubs use the stricter signature check above.
         for (idx, ty) in local_tys[..=arg_count].iter().enumerate() {
             Self::check_signature_local(idx, arg_count, ty, mode)?;
@@ -1426,6 +1431,9 @@ impl Body {
         })
     }
 
+    /// Refuses a signature whose references the entry or return checks of
+    /// `mode` do not follow (`Trusted.MirSemantics.bodyReturnsNestedRefV2`,
+    /// `bodyHasNestedRefSignatureV2`).
     pub(crate) fn check_signature_local(
         idx: usize,
         arg_count: usize,
@@ -1440,6 +1448,18 @@ impl Body {
             && matches!(ty, Ty::Ref { mutability: Mutability::Shared, pointee }
                 if pointee.is_shared_bytes())
         {
+            return Ok(());
+        }
+        // The sequential entry check follows every reference that a parameter
+        // reaches, but the return check looks only at the references in the
+        // returned value itself.
+        if mode == AliasingMode::NoAliasingV2 {
+            if idx == 0 && ty.has_ref_to_holder_v2() {
+                return Err(format!(
+                    "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
+                     which Profile v2 does not admit in a return type"
+                ));
+            }
             return Ok(());
         }
         if mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2() {
@@ -1460,6 +1480,7 @@ impl Body {
         blocks: &[Block],
         mode: AliasingMode,
     ) -> SiteErrors {
+        let _scope = mode.enter();
         let mut errors = Vec::new();
         if blocks.is_empty() {
             return errors;
@@ -3743,8 +3764,9 @@ impl Body {
                         (
                             CoreCallOp::OptionIsSome { inner } | CoreCallOp::OptionIsNone { inner },
                             [Ty::Ref { pointee, .. }],
-                        ) if inner.is_sized_no_ref()
+                        ) if (inner.is_sized_no_ref()
                             && inner.is_option_payload_supported_v2()
+                            || pointee.is_ref_holder_v2())
                             && matches!(&**pointee, Ty::Option { elem } if **elem == *inner)
                             && dst_ty == Ty::Bool => {}
                         // An `Option<inner>` that is a payload enum

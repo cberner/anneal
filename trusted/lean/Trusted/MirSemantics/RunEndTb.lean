@@ -42,13 +42,15 @@ references with which safe code causes some, for example a `&mut u8` to a
 > called *sound*; if `unsafe` code can be misused by safe code to exhibit
 > undefined behavior, it is *unsound*."
 
-`tbCallerSafe` refuses such a run. It asks three things:
+`tbCallerSafe` refuses such a run. It asks four things:
 
 - Every reference that the caller passed, or finds behind one, is still valid
   (`tbArgsValidAfter`).
 - The caller may use the references that the run returned or stored, as their
   types permit (`tbPlaceUsable`).
 - No use of one reference breaks another one (`tbPlacesAgree`).
+- Every function pointer that the caller finds points to a function
+  (`tbPromisesKept`).
 
 It asks nothing of a run in which no body uses raw pointers, calls
 `from_raw_parts`, or makes a reference or function pointer with `transmute`
@@ -627,6 +629,89 @@ noncomputable def tbPlacesKept (vtables : List VTableDesc) (st : StateTb)
       now.all (fun a => a.path.stored || agree (borrows r a) r a)) &&
     tbAllPairs (agree false) returned && tbAllPairs (agree false) stored
 
+mutual
+  /-- Whether each function pointer in a value of type `ty` points to a
+  function. The machine writes one that does as an offset into the reserved
+  allocation `0`. An integer other than zero, or the address of data, is a
+  function pointer too, but nobody can call it (`transmuteMakesFnPtrV2`).
+  `unknown` is the answer for a value that this model cannot look into. -/
+  noncomputable def tbFnPtrsCallable (unknown : Bool) : MirTy → Val → Bool
+    | .fnPtr _, v =>
+      match v with
+      | .ptr ⟨some aid, _, _⟩ => Nat.beq aid 0
+      | _ => false
+    | .unsafeCell t, v => tbFnPtrsCallable unknown t v
+    | .array t _, .array vs => vs.all (tbFnPtrsCallable unknown t)
+    | .option _, .optionVal none => true
+    | .option t, .optionVal (some v) => tbFnPtrsCallable unknown t v
+    | .tuple ts, .tuple vs | .struct_ _ ts, .tuple vs =>
+      tbFieldFnPtrsCallable unknown ts vs
+    | .adtEnum _ ts, .adtVal i v => tbVariantFnPtrsCallable unknown ts i v
+    | ty, _ => unknown || !tyHasFnPtrV2 ty
+
+  noncomputable def tbFieldFnPtrsCallable (unknown : Bool) :
+      List MirTy → List Val → Bool
+    | [], [] => true
+    | t :: ts, v :: vs =>
+      tbFnPtrsCallable unknown t v && tbFieldFnPtrsCallable unknown ts vs
+    | _, _ => unknown
+
+  noncomputable def tbVariantFnPtrsCallable (unknown : Bool) :
+      List MirTy → Nat → Val → Bool
+    | t :: _, 0, v => tbFnPtrsCallable unknown t v
+    | _ :: ts, i + 1, v => tbVariantFnPtrsCallable unknown ts i v
+    | [], _, _ => unknown
+end
+
+/-- Whether each function pointer in the place `p` of the memory `m` points to a
+function. `unknown` is the answer if this model does not know what is in `p`. -/
+noncomputable def tbPlaceAsPromised (unknown : Bool) (m : MemoryState)
+    (p : TbPlace) : Bool :=
+  if !tyHasFnPtrV2 p.elemTy then true
+  else match p.span, layoutOfTyV2 p.elemTy with
+    | some (aid, off, size), some l =>
+      let ptr : PtrVal := ⟨some aid, UInt64.ofNat off, .isize⟩
+      let v : Val := match p.ty with
+        | .slice _ => .slicePtr ptr (UInt64.ofNat (Nat.div size l.size))
+        | _ => .ptr ptr
+      match tbContents m p.ty v with
+      | .ok (some (v, ty)) => tbFnPtrsCallable unknown ty v
+      | .ok none => true
+      | .error .unsupported => unknown
+      | .error .undefined => false
+    | _, _ => unknown
+
+/-- Whether the caller finds only function pointers that point to a function in
+what a run leaves it, if it had only such before. The types promise that to safe
+code, but the machine and the rules for the start of a run accept others too. A
+run can read any bytes as a function pointer through a raw pointer, or write any
+over one.
+
+What this model does not know counts as such a function pointer at the start of
+the run, and as another one at its end. -/
+noncomputable def tbPromisesKept (vtables : List VTableDesc) (st : StateTb)
+    (ret : Option (MirTy × Val × TbTagVal)) (after : CallerMemory) : Bool :=
+  let run := st.run
+  let retTys := match ret with
+    | some (ty, _, _) => [ty]
+    | none => []
+  let retVals := match ret with
+    | some (_, v, _) => [v]
+    | none => []
+  let tys := run.argTys ++ retTys ++ vtables.map (fun vt => vt.concreteTy)
+  let memory (cm : CallerMemory) :=
+    entryMemoryForArgsV2 cm run.argTys run.args
+  let kept (unknown : Bool) (m : MemoryState) (idx : Nat) (vs : List Val)
+      (tys : List MirTy) : Bool :=
+    tbFieldFnPtrsCallable unknown tys vs &&
+      (tbPlaces vtables run.tmeta (fun _ _ _ _ => .none) m idx vs tys []).all
+        (tbPlaceAsPromised unknown m)
+  !tys.any (tyReachesTb tyIsFnPtrTb) ||
+    !kept true (memory st.callerMem) 1 run.args run.argTys ||
+    kept false (memory (tbWithConstants st after)) 1 run.args
+        (tbKeptTyList run.argTys) &&
+      kept false st.mem 0 retVals retTys
+
 /-- Whether safe code of the caller can go on with what a run leaves it: the
 memory `after` and the returned value `ret`, if any.
 
@@ -640,7 +725,8 @@ noncomputable def tbCallerSafe (vtables : List VTableDesc) (st : StateTb)
     (ret : Option (MirTy × Val × TbTagVal)) (after : CallerMemory) : Bool :=
   !st.run.mayBreakRefs ||
     tbArgsValidAfter vtables st ret after &&
-      tbPlacesKept vtables st ret after ||
+      tbPlacesKept vtables st ret after &&
+      tbPromisesKept vtables st ret after ||
     !tbAllPairs (fun p q => !tbPlacesClash p q)
       (tbPlacesBefore vtables st st.run.argTys)
 

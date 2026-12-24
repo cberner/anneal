@@ -2545,6 +2545,58 @@ fn panic_abort_fmt_refuses_local_panic_handler() {
     );
 }
 
+/// Code that still runs after a panic, in a cleanup block or in another thread,
+/// can use a pointer to a local whose storage ends just before the panic. That
+/// is undefined behavior.
+#[test]
+fn panics_keep_storage_markers_if_other_code_runs() {
+    use ir::AliasingMode::{ConcurrentV2, NoAliasingV2};
+    let enters_cleanup = "pub fn next() {}\n\
+        pub fn selected(_owned: Vec<u8>) { { let _local = 7u16; next() } panic!(\"boom\") }\n";
+    let leaves_function = "pub fn next() {}\n\
+        pub fn selected() { { let _local = 7u16; next() } panic!(\"boom\") }\n";
+    for (name, src, mode, has_cleanup, keeps_markers) in [
+        ("panic_that_enters_cleanup_code", enters_cleanup, NoAliasingV2, true, true),
+        ("panic_that_leaves_the_function", leaves_function, NoAliasingV2, false, false),
+        ("panic_in_a_concurrent_program", leaves_function, ConcurrentV2, false, true),
+    ] {
+        crate::family::lower::tests::run_unit_tcx_with(
+            name,
+            src,
+            |opts| {
+                opts.edition = rustc_span::edition::Edition::Edition2024;
+                opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Unwind);
+                opts.unstable_opts.mir_opt_level = Some(0);
+            },
+            |tcx| {
+                let mut owners = tcx.hir_body_owners();
+                let def_id = owners.find(|&id| tcx.item_name(id.to_def_id()).as_str() == "selected");
+                let def_id = def_id.expect("selected body owner").to_def_id();
+                let body = tcx.optimized_mir(def_id);
+                let cleanup: Vec<_> = body.basic_blocks.iter().map(|b| b.is_cleanup).collect();
+                assert_eq!(cleanup.contains(&true), has_cleanup, "{name}");
+                let erasure = super::types::with_aliasing_mode(mode, || {
+                    super::compute_panic_format_erasure(
+                        tcx,
+                        rustc_middle::ty::TypingEnv::post_analysis(tcx, def_id),
+                        body,
+                        super::UnwindMode::LiveCleanup(&cleanup),
+                    )
+                })
+                .expect("compute_panic_format_erasure");
+                let mut sequences = erasure.panic_sequences.iter().flatten();
+                let ends_local = sequences.any(|sequence| {
+                    sequence.steps.iter().any(|step| {
+                        matches!(step, super::PanicStep::StorageDead(local)
+                            if body.local_decls[*local].ty == tcx.types.u16)
+                    })
+                });
+                assert_eq!(ends_local, keeps_markers, "{name}: {:?}", erasure.panic_sequences);
+            },
+        );
+    }
+}
+
 #[test]
 fn futex_paths_authenticate_only_at_segment_boundaries() {
     assert_eq!(futex_eff_for_path("sys::futex::futex_wait"), Some(ir::FutexEff::FutexWait));

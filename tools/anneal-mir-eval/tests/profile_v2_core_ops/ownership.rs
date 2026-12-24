@@ -12,6 +12,7 @@
 use anneal_mir_eval::{TargetLayout, layout_of_ty, value::is_supported_v2_local_ty};
 
 use super::{
+    references_and_admission::downcast,
     schema_walk::{BOX, VEC, boxed, list, maybe_uninit, result, variant, vec_of},
     targets::{Target, on_each_target, word_struct, words},
     *,
@@ -146,6 +147,28 @@ fn discriminant_after_move(on: Target) {
     let twice = [block(&[take, again], ret())];
     let moved = Undefined(Some(UbClass::MoveDeinitLocalRead));
     assert_eq!(on.run_blocks(&tys, &[some(VEC)], &twice).0, moved);
+}
+
+/// `match e { E::B(v, n) => .. }` moves the fields of a variant one by one.
+#[test]
+fn a_field_moves_out_of_a_variant_and_leaves_the_others() {
+    on_each_target(|on| {
+        let vec_ty = vec_of(U8);
+        let both = word_struct(211, 5, &[(1, vec_ty.clone()), (4, USIZE)]);
+        let align_log2 = TargetLayout::current().pointer_align_log2;
+        let shape = tagged(212, words(5), align_log2, &[word_struct(213, 5, &[]), both]);
+        let of_both = |i, ty: &Ty| usage(move_place(1, &[downcast(1), field(i, ty)]));
+        let args = [Val::AdtVal { variant: 1, payload: Box::new(pair(VEC, Val::usize_val(9))) }];
+        let tys = [tuple(&[vec_ty.clone(), USIZE]), shape, vec_ty.clone(), USIZE];
+        let take = [assign(2, of_both(0, &vec_ty)), assign(3, of_both(1, &USIZE))];
+        let both = assign(0, json!({ "kind": "aggregate_tuple", "fields": [mv(2), mv(3)] }));
+        let blocks = [block(&[&take[..], &[both]].concat(), ret())];
+        let got = on.run_blocks(&tys, &args, &blocks).0;
+        assert_eq!(got, Returned(pair(VEC, Val::usize_val(9))));
+        // The value holds another variant.
+        let other = [Val::AdtVal { variant: 0, payload: Box::new(Val::Tuple(Vec::new())) }];
+        assert_eq!(on.run_blocks(&tys, &other, &blocks).0, Undefined(None));
+    });
 }
 
 /// The heap buffers that a call makes and returns are the caller's, and those

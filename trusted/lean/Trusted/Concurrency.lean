@@ -1497,7 +1497,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
 noncomputable def stepAccessesV2 (p : Program) (body : Body) (frame : FrameState)
     (callerFrames : List FrameState) (mem : MemoryState) :
     Except FaultKind (List MemAccess) :=
-  if stepOnlySequentialV2 body frame then .error .unsupported else
+  if stepOnlySequentialV2 body frame mem then .error .unsupported else
   match Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx with
   | none => .error .unsupported
   | some bb =>
@@ -1682,6 +1682,15 @@ noncomputable def evalAtomicFetchRmwConc (rmwOp : AtomicRmwBinOp)
         | _ => none
   | _, _, _ => some (.fault .unsupported)
 
+/-- Evaluate the arguments of an atomic or futex call. As in `stepAccessesV2`,
+the machine refuses an argument that only the sequential machine evaluates
+(`operandsOnlySequentialV2`). -/
+noncomputable def evalArgOperandsConcV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (args : List Operand) :
+    Except FaultKind (List (MirTy × Val) × List LocalSlot × MemoryState) :=
+  if operandsOnlySequentialV2 bodyLocals locals mem args then .error .unsupported
+  else evalArgOperandsV2 bodyLocals locals mem args
+
 /-- Execute one synchronizing `CoreCallOp` (`atomicLoad`, `atomicStore`,
 `atomicSwap`, `atomicCompareExchange`, `atomicCompareExchangeWeak`,
 `atomicFetch*`, `atomicFence`, `atomicCompilerFence`) via `ORC11` + `Op-SC2'`
@@ -1691,7 +1700,7 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
     (act : ConcThreadAction) (op : CoreCallOp) (args : List Operand)
     (dst : Place) (target : Option BasicBlockId) :
     Option (StepResult ConcurrentState TerminalOut) :=
-  match evalArgOperandsV2 body.locals frame.locals s.mem args,
+  match evalArgOperandsConcV2 body.locals frame.locals s.mem args,
         placeStaticTyV2 body.locals dst with
   | .error k, _ => some (.fault k)
   | .ok _, none => some (.fault .unsupported)
@@ -2058,7 +2067,7 @@ noncomputable def evalOsSyncConcV2 (p : Program) (tid : ThreadId)
     (th : ConcThreadState) (act : ConcThreadAction) (eff : FutexEff)
     (args : List Operand) (dst : Place) (target : Option BasicBlockId) :
     Option (StepResult ConcurrentState TerminalOut) :=
-  match evalArgOperandsV2 body.locals frame.locals s.mem args,
+  match evalArgOperandsConcV2 body.locals frame.locals s.mem args,
         placeStaticTyV2 body.locals dst with
   | .error k, _ => some (.fault k)
   | .ok _, none => some (.fault .unsupported)

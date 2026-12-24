@@ -42,6 +42,7 @@ use rustc_span::def_id::{DefId, LocalDefId};
 
 use super::{
     RawTerminator, Result,
+    expand::Expansion,
     generics::{is_uninstantiated_callable, item_identity},
     places::place,
     rvalues::operand,
@@ -942,8 +943,9 @@ pub(super) fn check_closure_escapes<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
     instance: Option<ty::Instance<'tcx>>,
-    body: &mir::Body<'tcx>,
+    expansion: &Expansion<'_, 'tcx>,
 ) -> Result<()> {
+    let body = &*expansion.body;
     let own_closure = (tcx.def_kind(def) == DefKind::Closure).then(|| def.to_def_id());
     for (local, decl) in body.local_decls.iter_enumerated() {
         if !mentions_closure(decl.ty) {
@@ -975,7 +977,8 @@ pub(super) fn check_closure_escapes<'tcx>(
     let place_mentions = |p: &mir::Place<'tcx>| mentions_closure(p.ty(local_decls, tcx).ty);
     let operand_mentions = |op: &mir::Operand<'tcx>| mentions_closure(op.ty(local_decls, tcx));
     for (bb, block) in body.basic_blocks.iter_enumerated() {
-        for stmt in &block.statements {
+        for (index, stmt) in block.statements.iter().enumerate() {
+            let at = |error| Err(expansion.at(bb, &format!("statement {index}"), error));
             match &stmt.kind {
                 mir::StatementKind::Assign(assign) => {
                     let escapes = match &assign.1 {
@@ -999,7 +1002,7 @@ pub(super) fn check_closure_escapes<'tcx>(
                         mir::Rvalue::ThreadLocalRef(_) => false,
                     };
                     if escapes {
-                        return Err(format!("{bb:?}: closure value escapes through {:?}", assign.1));
+                        return at(format!("closure value escapes through {:?}", assign.1));
                     }
                 }
                 mir::StatementKind::Intrinsic(intrinsic) => {
@@ -1012,9 +1015,7 @@ pub(super) fn check_closure_escapes<'tcx>(
                         }
                     };
                     if escapes {
-                        return Err(format!(
-                            "{bb:?}: closure value escapes through {intrinsic:?}"
-                        ));
+                        return at(format!("closure value escapes through {intrinsic:?}"));
                     }
                 }
                 _ => {}
@@ -1022,6 +1023,10 @@ pub(super) fn check_closure_escapes<'tcx>(
         }
         let Some(term) = &block.terminator else {
             continue;
+        };
+        let escapes = |func_ty: ty::Ty<'tcx>| {
+            let error = format!("closure value escapes into a call of {func_ty:?}");
+            Err(expansion.at_terminator(bb, error))
         };
         match &term.kind {
             mir::TerminatorKind::Call { func, args, destination, target, .. } => {
@@ -1055,17 +1060,13 @@ pub(super) fn check_closure_escapes<'tcx>(
                     || mentions_closure(func_ty)
                     || args.iter().any(|arg| operand_mentions(&arg.node))
                 {
-                    return Err(format!(
-                        "{bb:?}: closure value escapes into a call of {func_ty:?}"
-                    ));
+                    return escapes(func_ty);
                 }
             }
             mir::TerminatorKind::TailCall { func, args, .. } => {
                 let func_ty = func.ty(local_decls, tcx);
                 if mentions_closure(func_ty) || args.iter().any(|arg| operand_mentions(&arg.node)) {
-                    return Err(format!(
-                        "{bb:?}: closure value escapes into a call of {func_ty:?}"
-                    ));
+                    return escapes(func_ty);
                 }
             }
             _ => continue,

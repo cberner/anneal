@@ -31,7 +31,7 @@ use super::is_arg_local_operand;
 /// [`IntTy::lossless_from_admitted`] lists. Any other call returns `Ok(None)`
 /// and is classified by the rest of [`super::core_call_op`]; in particular
 /// the reflexive `impl<T> From<T> for T`, `From<bool>`, `From<char>`, float,
-/// and `NonZero` conversions stay refused there.
+/// and `NonZero` conversions have no contract there.
 ///
 /// `library/core/src/convert/mod.rs:446-455,578-593`, `rust-lang/rust`
 /// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:

@@ -1586,6 +1586,10 @@ private noncomputable def oneStepOnlySequential
       locals := locals.map (·.1)
       basicBlocks := [{ statements := stmts, terminator := term }] }
     { defId := 0, blockIdx := 0, stmtIdx := 0, locals := locals.map (·.2) }
+    { nextAllocId := 2
+      allocations := [{
+        allocId := 1, alignLog2 := 0, mutability := .mut, live := true
+        bytes := [.init 1 none, .init 1 none] }] }
 
 /-- Guards `ref_holders_borrow_option`, `ref_holders_borrow_dead`, and
 `ref_holders_step_assign`: a borrow of a live local `Option<&bool>` puts it in
@@ -1598,5 +1602,47 @@ theorem refute_borrow_only_sequential :
     step (.option (.ref .shared .bool)) .dead = false ∧
     step (.option .bool) (.immediate none) = false :=
   ⟨rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_seq_borrow_payload`, `step_v2_seq_borrow_unreached`,
+`step_v2_seq_rvalue_operands`, `step_v2_seq_operands_in_order`,
+`step_v2_seq_mention`, `step_v2_seq_assume`, `step_v2_seq_condition`, and
+`step_v2_seq_arguments`: a step that uses the payload of an `Option<bool>` in
+memory is one that only the sequential machine takes. The move of the first
+field of a struct puts the struct in memory for the operands after it. -/
+theorem refute_step_only_sequential :
+    let opt := MirTy.option .bool
+    let bool : List ProjectionElem := [.downcast 1, .field 0 .bool]
+    let ref : List (MirTy × LocalSlot) :=
+      [(.unit, .immediate none),
+        (.ref .shared opt, .immediate (some (.ptr ⟨some 1, 0, .isize⟩)))]
+    let read : Operand := .copy ⟨1, .deref :: bool⟩
+    let assign (rv : Rvalue) : StatementKind := .assign ⟨0, []⟩ rv
+    let pair : List (MirTy × LocalSlot) :=
+      [(.unit, .immediate none),
+        (.struct_ ⟨21, 2, 0, [0, 1]⟩ [.bool, opt],
+          .immediate (some (.tuple [.bool true, .optionVal (some (.bool true))])))]
+    let first : Operand := .move ⟨1, [.field 0 .bool]⟩
+    let second : Operand := .copy ⟨1, .field 1 opt :: bool⟩
+    oneStepOnlySequential ref [assign (.ref .shared ⟨1, .deref :: bool⟩)]
+      .return_ = true ∧
+    oneStepOnlySequential
+      [(.unit, .immediate none), (.ref .shared opt, .immediate none)]
+      [assign (.ref .shared ⟨1, .deref :: bool⟩)] .return_ = false ∧
+    oneStepOnlySequential [(.unit, .immediate none), (opt, .immediate none)]
+      [assign (.ref .shared ⟨1, bool⟩)] .return_ = true ∧
+    oneStepOnlySequential ref [assign (.use read)] .return_ = true ∧
+    oneStepOnlySequential pair [assign (.aggregateTuple [first, second])]
+      .return_ = true ∧
+    oneStepOnlySequential pair [assign (.aggregateTuple [second, first])]
+      .return_ = false ∧
+    oneStepOnlySequential ref [.placeMention ⟨1, .deref :: bool⟩] .return_ =
+      true ∧
+    oneStepOnlySequential ref [.intrinsicAssume read] .return_ = true ∧
+    oneStepOnlySequential ref [] (.switchInt read ⟨[], 0⟩) = true ∧
+    oneStepOnlySequential ref [] (.call 0 [read] ⟨0, []⟩ (some 0) .continue_) =
+      true ∧
+    oneStepOnlySequential ref [assign (.use (.copy ⟨1, []⟩))] .return_ =
+      false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end GuardMutation

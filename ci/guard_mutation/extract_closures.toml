@@ -174,11 +174,11 @@ mode = "capture"
 description = "check_closure_escapes refuses rvalues other than Use, Ref, and the closure's own aggregate that read a closure value (here a ClosureFnPointer cast) ahead of cast lowering"
 anchor = """
                     if escapes {
-                        return Err(format!("{bb:?}: closure value escapes through {:?}", assign.1));
+                        return at(format!("closure value escapes through {:?}", assign.1));
                     }"""
 replacement = """
                     if false && escapes {
-                        return Err(format!("{bb:?}: closure value escapes through {:?}", assign.1));
+                        return at(format!("closure value escapes through {:?}", assign.1));
                     }"""
 negative_source = """
 pub fn selected() -> u32 {

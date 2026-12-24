@@ -530,8 +530,12 @@ guard_id = "ref_holders_borrow_option"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
 target_module = "Trusted/MirSemantics/Step/AssignV2"
 description = "only the sequential machine borrows a local Option<&T>"
-anchor = "  | _ => isOptionOfRefV2 ((getElem? bodyLocals place.localId).getD .unsupported)"
-replacement = "  | _ => false"
+anchor = '''
+  | _ =>
+    isOptionOfRefV2 ty ||'''
+replacement = '''
+  | _ =>
+    false ||'''
 fixture_module = "StepAssignRefutations"
 theorem_name = "refute_borrow_only_sequential"
 sanity_module = "StepAssignSanity"
@@ -544,8 +548,11 @@ target_module = "Trusted/MirSemantics/Step/AssignV2"
 description = "a borrow of a dead local is undefined in every machine"
 anchor = '''
   | some .dead => false
-  | _ => isOptionOfRefV2'''
-replacement = "  | _ => isOptionOfRefV2"
+  | _ =>
+    isOptionOfRefV2 ty ||'''
+replacement = '''
+  | _ =>
+    isOptionOfRefV2 ty ||'''
 fixture_module = "StepAssignRefutations"
 theorem_name = "refute_borrow_only_sequential"
 sanity_module = "StepAssignSanity"
@@ -556,7 +563,7 @@ guard_id = "ref_holders_step_assign"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
 target_module = "Trusted/MirSemantics/Step/AssignV2"
 description = "stepOnlySequentialV2 looks at the rvalue of an assignment"
-anchor = "      rvalueOnlySequentialV2 body.locals frame.locals rv"
+anchor = "      rvalueOnlySequentialV2 body.locals frame.locals mem rv"
 replacement = "      false"
 fixture_module = "StepAssignRefutations"
 theorem_name = "refute_borrow_only_sequential"

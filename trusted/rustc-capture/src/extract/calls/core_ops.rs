@@ -580,7 +580,9 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
 }
 
 /// Map a returning call to a sysroot `core` or `alloc` function onto the
-/// closed [`ir::CoreCallOp`] table, refusing every other callee.
+/// closed [`ir::CoreCallOp`] table, refusing every other callee. Capture has
+/// replaced the calls that run the library's own body before
+/// ([`crate::extract::expand`]).
 ///
 /// The callee is identified by [`core_or_alloc_def_path`] (pinned to the
 /// sysroot `alloc` or the authenticated sysroot `core`), after resolving a

@@ -516,6 +516,16 @@ noncomputable def optionSomeOffsetV2 (inner : MirTy) : Option Nat :=
       | none => none
       | some lay => some (Nat.pow 2 lay.alignLog2)
 
+/-- `optionSomeOffsetV2` in the sequential model, which also projects into the
+payload of an `Option<bool>` and an `Option<()>` in memory. The payload of an
+`Option<bool>` is the byte that holds the byte `2` for `None`, and that of an
+`Option<()>` follows the tag byte. -/
+noncomputable def optionPayloadOffsetV2 (inner : MirTy) : Option Nat :=
+  match inner with
+  | .bool => some 0
+  | .unit => some 1
+  | _ => optionSomeOffsetV2 inner
+
 /-- Count trailing zero bits of `n` up to `fuel` steps (structural recursion on
 `fuel` so kernel `rfl` / `decide +kernel` reduce without well-founded
 recursion). -/
@@ -651,7 +661,7 @@ noncomputable def placeAlignAlongProjsV2 :
     if !Nat.beq vi 1 || !Nat.beq fi 0 || !MirTy.beq inner fTy then
       none
     else
-      match optionSomeOffsetV2 inner, layoutOfTyV2 inner with
+      match optionPayloadOffsetV2 inner, layoutOfTyV2 inner with
       | some someOff, some innerLay =>
         let nextAlign :=
           Nat.min (restrictAlignForOffsetV2 curAlign someOff) innerLay.alignLog2
@@ -780,7 +790,7 @@ noncomputable def projectMemoryPlaceAuxV2 (mem : MemoryState) (aid : AllocId) :
     | .error k => .error k
     | .ok (.option inner, off) =>
       if !Nat.beq vi 1 || !Nat.beq fi 0 then .error .unsupported else
-      match optionSomeOffsetV2 inner with
+      match optionPayloadOffsetV2 inner with
       | none => .error .unsupported
       | some someOff =>
         if !MirTy.beq inner fTy then
@@ -1258,9 +1268,10 @@ noncomputable def projsHaveDowncastV2 : List ProjectionElem → Bool
   | _ :: rest => projsHaveDowncastV2 rest
 
 /-- A `move` out of the field chain `l.rest` of the local `l`, with no
-dereference (`move (_l.f)`, `move ((_l.f).g)`, `move ((_l.f as V).i)`), the
-shape `rustc` emits for a partial move out of a struct or out of a variant of
-an enum field. The local is first moved to its stack allocation
+dereference (`move (_l.f)`, `move ((_l.f).g)`, `move ((_l.f as V).i)`,
+`move ((_l as V).i)`), the shape `rustc` emits for a partial move out of a
+struct or out of a variant of an enum. The local is first moved to its stack
+allocation
 (`promoteLocalToMemory`, as taking a reference to it does; a local already
 there stays put). The leaf at `rest`, whose projections may be field,
 constant-index, and variant (`.downcast v` then `.field i`) ones
@@ -1300,6 +1311,27 @@ noncomputable def moveLocalPlaceV2 (bodyLocals : List MirTy)
           match deinitPlaceLeafAtV2 mem1 lt place.projection leafTy leaf with
           | .error k => .error k
           | .ok mem2 => .ok (leafTy, some v, locals1, mem2)
+
+/-- The type of the place that `p` selects in a place of type `ty`. A
+`.downcast` keeps the type of the enum: the field after it names its own. -/
+noncomputable def projectedTyV2 : MirTy → ProjectionElem → MirTy
+  | _, .field _ t => t
+  | .ref _ t, .deref | .rawPtr _ t, .deref | .box t, .deref
+  | .array t _, .index _ | .slice t, .index _
+  | .array t _, .constantIndex _ _ _ | .slice t, .constantIndex _ _ _ => t
+  | ty, _ => ty
+
+/-- `projs` from a place of type `ty`, cut off at the first payload that only
+the sequential model projects into in memory (`optionPayloadOffsetV2`), with an
+unsupported projection for the rest. So its evaluation has the fault that the
+other models have for `projs`. `none` when there is no such payload. -/
+noncomputable def cutSequentialPayloadV2 :
+    MirTy → List ProjectionElem → Option (List ProjectionElem)
+  | .option .bool, .downcast _ :: _ | .option .unit, .downcast _ :: _ =>
+    some [.unsupported]
+  | ty, p :: rest =>
+    (cutSequentialPayloadV2 (projectedTyV2 ty p) rest).map (List.cons p)
+  | _, [] => none
 
 /-- Return `true` when every element of `projs` is a `.field` or a
 `.downcast`. -/
@@ -1444,8 +1476,9 @@ rather than caller memory, so a body that never reads the moved field again,
 as every verified body must, behaves the same under either reading. A move
 out of a nested field chain of such a tuple is `moveTuplePathV2`. Every other
 move out of a field chain of a local (a field of a struct local, a nested
-field, or a field of a local already in memory) is `moveLocalPlaceV2`, which
-moves the field out of the local's stack allocation.
+field, a field of an enum variant that has others, or a field of a local
+already in memory) is `moveLocalPlaceV2`, which moves the field out of the
+local's stack allocation.
 
 The deref case follows the Reference
 (`src/behavior-considered-undefined.md:26-28`, `rust-lang/reference`
@@ -1680,14 +1713,14 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
       match item with
       | some info => readOptionTupleFieldV2 locals mem isMove place.localId baseTy slot info
       | none =>
-        -- Only an immediate `Option` local (`(x as Some).0`) or a single-field
-        -- variant of an immediate payload enum (`(x as V).0`, including
-        -- heap-owning and recursive enums) may be moved out of through a
-        -- downcast: the move records `.movedEnumDiscr vi` so drop elaboration's
+        -- A move of the payload of an immediate `Option` local
+        -- (`(x as Some).0`) or of the only field of a variant of an immediate
+        -- payload enum (`(x as V).0`, including heap-owning and recursive
+        -- enums) records `.movedEnumDiscr vi`, so drop elaboration's
         -- subsequent `Rvalue.discriminant` still observes variant `vi` while
-        -- keeping every payload field uninitialized and unowned. Multi-field
-        -- variants (whose sibling fields would be wiped) and in-memory locals
-        -- stay refused.
+        -- keeping every payload field uninitialized and unowned. Any other
+        -- move out of a variant must keep its siblings, so it goes through
+        -- memory, as one out of an enum in a struct does.
         let allowDowncastMove :=
           match baseTy, place.projection, slot with
           | .option _, [.downcast 1, .field 0 _], .movedEnumDiscr _ => true
@@ -1701,7 +1734,8 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
               | _ => false
           | _, _, _ => false
         if isMove && !allowDowncastMove then
-          .error .unsupported
+          if !projsFieldOrDowncastV2 place.projection then .error .unsupported
+          else moveLocalPlaceV2 bodyLocals locals mem place
         else
           match resolveIndexProjsV2 bodyLocals locals mem place.projection with
           | .error k => .error k
@@ -1734,6 +1768,68 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
                 | .ok optVal => .ok (leafTy, optVal, locals, mem)
     | .unsupported :: _ => .error .unsupported
   | _, _ => .error .unsupported
+
+/-- Return `true` when a move of `projs` out of a local of type `ty` in `slot`
+is one that `readPlaceV2` runs only for the sequential model: it takes a field
+out of a variant, and the variant has other fields or the enum is in memory
+(`moveLocalPlaceV2`). A move out of a dead local is undefined in every model. -/
+noncomputable def moveOnlySequentialV2 (ty : MirTy) (slot : LocalSlot)
+    (projs : List ProjectionElem) : Bool :=
+  match slot, projs with
+  | .dead, _ => false
+  | _, .downcast v :: rest =>
+    let inSlot :=
+      match slot with
+      | .immediate _ | .movedEnumDiscr _ => true
+      | _ => false
+    let onlyField :=
+      match ty, rest with
+      | .option _, [.field 0 _] => Nat.beq v 1
+      | .adtEnum _ vs, [.field 0 _] | .recAdt _ (.adtEnum _ vs), [.field 0 _] =>
+        match getElem? vs v with
+        | some (.struct_ _ [_]) => true
+        | _ => false
+      | _, _ => false
+    (optionTupleFieldV2 v rest).isNone && !(inSlot && onlyField)
+  | _, _ => false
+
+/-- Return `true` when `op` goes into a variant of an enum. -/
+noncomputable def operandHasDowncastV2 : Operand → Bool
+  | .copy place | .move place => projsHaveDowncastV2 place.projection
+  | .constant _ => false
+
+/-- Return `true` when only the sequential model evaluates `op`: it moves out of
+a variant in memory (`moveOnlySequentialV2`), or it reads a payload in memory
+that no other model projects into (`cutSequentialPayloadV2`). It reads memory
+behind a dereference and in a local that is there. A move of a field of a struct
+puts the local there (`moveLocalPlaceV2`), one of a field of a tuple does not.
+An operand that is undefined before it gets to the payload is so in every
+model. -/
+noncomputable def operandOnlySequentialV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (op : Operand) : Bool :=
+  let payload (isMove : Bool) (place : Place) : Bool :=
+    let ty := (getElem? bodyLocals place.localId).getD .unsupported
+    let slot := (getElem? locals place.localId).getD .dead
+    let inMemory :=
+      match place.projection, slot, ty with
+      | .deref :: _, _, _ | _, .indirect _, _ => true
+      | .field _ _ :: _, _, .tuple _ => false
+      | .field _ _ :: _, _, _ => isMove
+      | _, _, _ => false
+    isMove && moveOnlySequentialV2 ty slot place.projection ||
+      inMemory &&
+        match cutSequentialPayloadV2 ty place.projection with
+        | none => false
+        | some cut =>
+          match readPlaceV2 bodyLocals locals mem isMove
+              { place with projection := cut } with
+          | .error .undefined => false
+          | _ => true
+  operandHasDowncastV2 op &&
+    match op with
+    | .copy place => payload false place
+    | .move place => payload true place
+    | .constant _ => false
 
 /-- Return `true` when `ty` is an owned payload enum (`.adtEnum` or
 `.recAdt _ (.adtEnum _ _)`) whose active variant decoded from provenance-free
@@ -2411,7 +2507,12 @@ noncomputable def readPlaceTb (bodyLocals : List MirTy)
             resolveIndexProjsV2 bodyLocals locals0 st0.mem projs with
         | .error k, _ | _, .error k => .error k
         | .ok st1, .ok projs' =>
-          match readPlaceV2 bodyLocals locals0 st1.mem isMove place with
+          -- Tree Borrows has no such payload in memory, and no tree for the
+          -- allocation that such a move makes for the local.
+          let op := if isMove then Operand.move place else .copy place
+          if operandOnlySequentialV2 bodyLocals locals0 st1.mem op then
+            .error .unsupported
+          else match readPlaceV2 bodyLocals locals0 st1.mem isMove place with
           | .error k => .error k
           | .ok (leafTy, optVal, locals1, mem1) =>
             let curSlot := (getElem? locals0 place.localId).getD .dead

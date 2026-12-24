@@ -671,7 +671,7 @@ private theorem wf_atomicLoad_step {tid : ThreadId} {frame : FrameState}
     (hstep : evalAtomicConcCallV2 tid futexBody frame s th act
         (.atomicLoad wordTy) [.copy ⟨1, []⟩, ordRelaxed]
         ⟨6, []⟩ (some 3) = some (.step s')) : WaitEpisodeDepthWf s' := by
-  have hargs : evalArgOperandsV2 futexBody.locals frame.locals s.mem
+  have hargs : evalArgOperandsConcV2 futexBody.locals frame.locals s.mem
       [.copy ⟨1, []⟩, ordRelaxed] =
       .ok ([(.ref .shared (.atomic wordTy), .ptr ⟨some 2, 0, .isize⟩),
             (.enum ordTy, .enumVal ordTy 0)], frame.locals, s.mem) := by
@@ -720,7 +720,7 @@ private theorem wf_atomicSwap_step {tid : ThreadId} {frame : FrameState}
     {dstId : LocalId} {tgt : BasicBlockId} {newBytes : List AllocByte}
     (hWf : WaitEpisodeDepthWf s) (hth : listGet? s.threads tid = some th)
     (hfr : th.frames = [frame])
-    (hargs : evalArgOperandsV2 futexBody.locals frame.locals s.mem
+    (hargs : evalArgOperandsConcV2 futexBody.locals frame.locals s.mem
         [.copy ⟨1, []⟩, wordOp wOrd, ordOpV] =
       .ok ([(.ref .shared (.atomic wordTy), .ptr ⟨some 2, 0, .isize⟩),
             (wordTy, .scalar ⟨.i32, false, BitVec.ofNat 128 wOrd⟩),
@@ -784,7 +784,7 @@ private theorem wf_atomicCas_step {tid : ThreadId} {frame : FrameState}
         (.atomicCompareExchange wordTy)
         [.copy ⟨1, []⟩, wordOp 0, wordOp 1, ordAcquire, ordRelaxed]
         ⟨4, []⟩ (some 1) = some (.step s')) : WaitEpisodeDepthWf s' := by
-  have hargs : evalArgOperandsV2 futexBody.locals frame.locals s.mem
+  have hargs : evalArgOperandsConcV2 futexBody.locals frame.locals s.mem
       [.copy ⟨1, []⟩, wordOp 0, wordOp 1, ordAcquire, ordRelaxed] =
       .ok ([(.ref .shared (.atomic wordTy), .ptr ⟨some 2, 0, .isize⟩),
             (wordTy, LockWord.unlocked.val),
@@ -848,7 +848,7 @@ private theorem wf_futexWait_step {tid : ThreadId} {frame : FrameState}
     (hstep : evalOsSyncConcV2 futexProg tid futexBody frame s th act
         .futexWait [.copy ⟨1, []⟩, wordOp 2, .copy ⟨3, []⟩]
         ⟨8, []⟩ (some 2) = some (.step s')) : WaitEpisodeDepthWf s' := by
-  have hargs : evalArgOperandsV2 futexBody.locals frame.locals s.mem
+  have hargs : evalArgOperandsConcV2 futexBody.locals frame.locals s.mem
       [.copy ⟨1, []⟩, wordOp 2, .copy ⟨3, []⟩] =
       .ok ([(.ref .shared (.atomic wordTy), .ptr ⟨some 2, 0, .isize⟩),
             (wordTy, LockWord.contended.val),
@@ -913,7 +913,7 @@ private theorem wf_futexWake_step {tid : ThreadId} {frame : FrameState}
     (hstep : evalOsSyncConcV2 futexProg tid futexBody frame s th act
         .futexWake [.copy ⟨1, []⟩] ⟨11, []⟩ (some 11) =
       some (.step s')) : WaitEpisodeDepthWf s' := by
-  have hargs : evalArgOperandsV2 futexBody.locals frame.locals s.mem
+  have hargs : evalArgOperandsConcV2 futexBody.locals frame.locals s.mem
       [.copy ⟨1, []⟩] =
       .ok ([(.ref .shared (.atomic wordTy), .ptr ⟨some 2, 0, .isize⟩)],
         frame.locals, s.mem) := by

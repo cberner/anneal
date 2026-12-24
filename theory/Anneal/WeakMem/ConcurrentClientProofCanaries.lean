@@ -3400,7 +3400,7 @@ theorem evalCas_eq {tid : ThreadId} {body : Body} {frame : FrameState}
     {locals1 : List LocalSlot} {mem1 : MemoryState} {e : AdtEnumLayout}
     {vs : List MirTy} {succOrd failOrd : AtomicOrdering} {aid : AllocId}
     {lay : LayoutData} {newBytes : List AllocByte}
-    (hArgs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hArgs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
         (newTy, newVal), (.enum et1, succVal), (.enum et2, failVal)],
         locals1, mem1))
@@ -3452,7 +3452,7 @@ theorem cas_at {p : Program} {s s1 : ConcurrentState} {tid : ThreadId}
     (hI : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hT : bb.terminator =
       .coreCall (.atomicCompareExchange inner) args dst tgt uw)
-    (hArgs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hArgs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
         (newTy, newVal), (.enum et1, succVal), (.enum et2, failVal)],
         locals1, mem1))
@@ -3500,7 +3500,7 @@ theorem cas_at_normal {p : Program} {s : ConcurrentState} {tid : ThreadId}
     (hI : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hT : bb.terminator =
       .coreCall (.atomicCompareExchange inner) args dst tgt uw)
-    (hArgs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hArgs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
         (newTy, newVal), (.enum et1, succVal), (.enum et2, failVal)],
         locals1, mem1))
@@ -3595,7 +3595,7 @@ theorem evalLoad_eq {tid : ThreadId} {body : Body} {frame : FrameState}
     {inner : MirTy} {ptr : PtrVal} {argInner dstTy : MirTy} {ordVal : Val}
     {et : EnumTy} {locals1 : List LocalSlot} {mem1 : MemoryState}
     {ord : AtomicOrdering} {aid : AllocId} {lay : LayoutData}
-    (hArgs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hArgs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (.enum et, ordVal)],
         locals1, mem1))
     (hDst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -3640,7 +3640,7 @@ theorem load_at {p : Program} {s s1 : ConcurrentState} {tid : ThreadId}
       some bb)
     (hI : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hT : bb.terminator = .coreCall (.atomicLoad inner) args dst tgt uw)
-    (hArgs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hArgs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (.enum et, ordVal)],
         locals1, mem1))
     (hDst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -3680,7 +3680,7 @@ theorem load_at_normal {p : Program} {s : ConcurrentState} {tid : ThreadId}
       some bb)
     (hI : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hT : bb.terminator = .coreCall (.atomicLoad inner) args dst tgt uw)
-    (hArgs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hArgs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (.enum et, ordVal)],
         locals1, mem1))
     (hDst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -3761,7 +3761,7 @@ theorem evalStore_eq {tid : ThreadId} {body : Body} {frame : FrameState}
     {newVal ordVal : Val} {et : EnumTy} {locals1 : List LocalSlot}
     {mem1 : MemoryState} {ord : AtomicOrdering} {aid : AllocId}
     {lay : LayoutData} {newBytes : List AllocByte}
-    (hArgs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hArgs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
         (.enum et, ordVal)], locals1, mem1))
     (hDst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -3809,7 +3809,7 @@ theorem store_at {p : Program} {s s1 : ConcurrentState} {tid : ThreadId}
       some bb)
     (hI : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hT : bb.terminator = .coreCall (.atomicStore inner) args dst tgt uw)
-    (hArgs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hArgs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
         (.enum et, ordVal)], locals1, mem1))
     (hDst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -3851,7 +3851,7 @@ theorem store_at_normal {p : Program} {s : ConcurrentState} {tid : ThreadId}
       some bb)
     (hI : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hT : bb.terminator = .coreCall (.atomicStore inner) args dst tgt uw)
-    (hArgs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hArgs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
         (.enum et, ordVal)], locals1, mem1))
     (hDst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -3912,7 +3912,7 @@ theorem evalFetchSub_eq {tid : ThreadId} {body : Body} {frame : FrameState}
     {ptr : PtrVal} {argInner rhsTy dstTy : MirTy} {ordVal : Val}
     {et : EnumTy} {locals1 : List LocalSlot} {mem1 : MemoryState}
     {ord : AtomicOrdering} {aid : AllocId} {lay : LayoutData}
-    (hArgs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hArgs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
         (rhsTy, .scalar ⟨.i8, false, BitVec.ofNat 128 1⟩),
         (.enum et, ordVal)], locals1, mem1))
@@ -3961,7 +3961,7 @@ theorem fetchSub_at {p : Program} {s s1 : ConcurrentState} {tid : ThreadId}
     (hI : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hT : bb.terminator =
       .coreCall (.atomicFetchSub byteTy) args dst tgt uw)
-    (hArgs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hArgs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
         (rhsTy, .scalar ⟨.i8, false, BitVec.ofNat 128 1⟩),
         (.enum et, ordVal)], locals1, mem1))
@@ -4003,7 +4003,7 @@ theorem fetchSub_at_normal {p : Program} {s : ConcurrentState} {tid : ThreadId}
     (hI : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hT : bb.terminator =
       .coreCall (.atomicFetchSub byteTy) args dst tgt uw)
-    (hArgs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hArgs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
         (rhsTy, .scalar ⟨.i8, false, BitVec.ofNat 128 1⟩),
         (.enum et, ordVal)], locals1, mem1))
@@ -4083,7 +4083,7 @@ theorem fence_step {p : Program} {s s' : ConcurrentState} {tid : ThreadId}
       some bb)
     (hI : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hT : bb.terminator = .coreCall .atomicFence args dst tgt uw)
-    (hArgs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hArgs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.enum et, ordVal)], locals1, mem1))
     (hDst : placeStaticTyV2 body.locals dst = some dstTy)
     (hChk : (!MirTy.beq dstTy .unit) = false)

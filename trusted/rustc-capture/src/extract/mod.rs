@@ -11,12 +11,14 @@
 //! (references and raw pointers, `Deref`/`Field` place
 //! projections, and the closed [`ir::CoreCallOp`] call table). Unsupported
 //! variants remain errors; this adapter performs no control-flow or expression
-//! simplification.
+//! simplification. Before the translation, [`expand`] replaces the calls of
+//! some library functions without a contract by the library's own MIR.
 
 mod atomic;
 mod calls;
 mod closures;
 mod drops;
+mod expand;
 mod generics;
 mod places;
 mod report;
@@ -742,6 +744,10 @@ fn body_inner_in_mode<'tcx>(
     if body.tainted_by_errors.is_some() || body.coroutine.is_some() || body.spread_arg.is_some() {
         return Err("tainted, coroutine or spread-argument body is unsupported".into());
     }
+    // Everything below describes the body in which some library calls are
+    // replaced by the library's own MIR.
+    let expansion = expand::expand_library_calls(tcx, typing_env, body);
+    let body = &*expansion.body;
     eval_required_consts(tcx, typing_env, body)?;
     // Unrequested generic entry points would require quantified instantiation
     // obligations; compiler completion alone does not prove every future
@@ -827,7 +833,7 @@ fn body_inner_in_mode<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/extern_abi.rs#L31-L32
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/abi_map.rs#L108-L117
     let abi = admitted_abi_kind(tcx, signature, allow_foreign_exports)?;
-    closures::check_closure_escapes(tcx, def, instance, body)?;
+    closures::check_closure_escapes(tcx, def, instance, &expansion)?;
     if aliasing_mode != ir::AliasingMode::ConcurrentV2 {
         atomic::check_body(tcx, body)?;
     }
@@ -916,6 +922,7 @@ fn body_inner_in_mode<'tcx>(
                 Ok(ir::Ty::Unit)
             } else {
                 local_decl_ty(tcx, decl.ty, idx, body.arg_count, mentioned[idx])
+                    .map_err(|error| expansion.at_local(local, error))
             }
         })
         .collect::<Result<Vec<_>>>()?;
@@ -955,12 +962,20 @@ fn body_inner_in_mode<'tcx>(
             _ => t.clone(),
         })
         .collect();
-    match aliasing_mode {
+    let check_fragment = match aliasing_mode {
         ir::AliasingMode::NoAliasingV2 | ir::AliasingMode::ConcurrentV2 => {
-            ir::validate_local_ty_fragment(&promotable_view)?
+            ir::validate_local_ty_fragment
         }
-        ir::AliasingMode::TreeBorrowsV3 => ir::validate_local_tb_fragment(&promotable_view)?,
-    }
+        ir::AliasingMode::TreeBorrowsV3 => ir::validate_local_tb_fragment,
+    };
+    check_fragment(&promotable_view).map_err(|error| {
+        let refused =
+            promotable_view.iter().position(|t| check_fragment(std::slice::from_ref(t)).is_err());
+        match refused {
+            Some(local) => expansion.at_local(mir::Local::from_usize(local), error),
+            None => error,
+        }
+    })?;
     let mut local_callees = Vec::new();
     let mut seen_callees = BTreeSet::new();
     let mut callees = BTreeSet::new();
@@ -1033,7 +1048,7 @@ fn body_inner_in_mode<'tcx>(
                         &stmt.kind,
                         Some(&mut fn_ptrs),
                     )
-                    .map_err(|error| format!("{id:?} statement {index}: {error}"))
+                    .map_err(|error| expansion.at(id, &format!("statement {index}"), error))
                 })
                 .collect::<Result<Vec<_>>>()?;
             // The terminator "should generally ONLY be `None` during
@@ -1052,7 +1067,7 @@ fn body_inner_in_mode<'tcx>(
                 unwind_mode,
                 &mut closure_temps,
             )
-            .map_err(|error| format!("{id:?} terminator: {error}"))?;
+            .map_err(|error| expansion.at_terminator(id, error))?;
             // Untupled closure arguments and elaborated drop preludes are
             // emitted before the lowered terminator (`ClosureTemps`).
             statements.extend(closure_temps.take_prelude());

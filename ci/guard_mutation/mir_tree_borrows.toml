@@ -226,6 +226,20 @@ sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "tb_move_variant_without_tree"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceTb refuses the reads and moves that only the sequential model evaluates"
+anchor = """
+          if operandOnlySequentialV2 bodyLocals locals0 st1.mem op then"""
+replacement = """
+          if false then"""
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_tb_move_variant_without_tree"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "tb_address_of_ref_valid"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"

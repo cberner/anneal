@@ -75,6 +75,9 @@ a model of it.
    list of memory accesses for such a step. It faults `.unsupported`:
    - `borrowed_optional_reference_refused`,
      `size_of_optional_reference_refused`: an `Option<&T>` in memory.
+   - `bool_payload_refused`, `bool_payload_after_move_refused`: the payload of an
+     `Option<bool>` in memory.
+   - `moved_variant_in_memory_refused`: a move out of a variant in memory.
 
 ## What this module does not prove
 
@@ -1618,6 +1621,88 @@ theorem size_of_optional_reference_refused :
     traceCompletes (mkProg [refSize]) [stepT0, stepT0]
       (stepStart ⟨[]⟩ refSize []) = true :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `((*_i) as Some).0` for `_i: &Option<bool>`. -/
+@[expose] def boolPayload (i : LocalId) : Place :=
+  ⟨i, [.deref, .downcast 1, .field 0 .bool]⟩
+
+/-- Only the sequential machine reads the payload of an `Option<bool>` in
+memory: in a statement, a condition, an argument of an atomic call, or one of
+`futex_wait`. -/
+theorem bool_payload_refused :
+    let optRef : MirTy := .ref .shared (.option .bool)
+    let wordRef (ty : MirTy) : MirTy := .ref .shared (.atomic ty)
+    let copy := stepBody [optRef] [.bool]
+      [.assign ⟨2, []⟩ (.use (.copy (boolPayload 1)))] (.goto 1)
+    let switch := stepBody [optRef] [] []
+      (.switchInt (.copy (boolPayload 1)) ⟨[(0, 1)], 1⟩)
+    let store (value : Operand) (ty : MirTy) :=
+      stepBody [wordRef .bool, ty] [.unit] []
+        (.coreCall (.atomicStore .bool) [.copy ⟨1, []⟩, value, ordRelaxed]
+          ⟨3, []⟩ (some 1) .continue_)
+    let wait := stepBody [wordRef (.int .i32 false), optRef] [.bool] []
+      (.osSync .futexWait
+        [.copy ⟨1, []⟩, .constant ⟨.int .i32 false, .scalar 0⟩,
+          .copy (boolPayload 2)] ⟨3, []⟩ (some 1) .continue_)
+    let word : CallerMemory :=
+      ⟨[{ allocId := 1, alignLog2 := 0, mutability := .mut
+          bytes := [.init 0 none] },
+        { allocId := 2, alignLog2 := 2, mutability := .mut
+          bytes := List.replicate 4 (.init 0 none) }]⟩
+    let first (cm : CallerMemory) (body : Body) (vals : List Val)
+        (c : ConcChoice) : Option FaultKind :=
+      traceFault (mkProg [body]) [c] (stepStart cm body vals)
+    let write := sel 0 0 tsA tsB
+    sequentialSteps (syncCm 0) copy [cellPtr] = true ∧
+    first (syncCm 0) copy [cellPtr] stepT0 = some .unsupported ∧
+    sequentialSteps (syncCm 0) switch [cellPtr] = true ∧
+    first (syncCm 0) switch [cellPtr] stepT0 = some .unsupported ∧
+    first (syncCm 0) (store (.copy (boolPayload 2)) optRef) [atomPtr, cellPtr]
+      write = some .unsupported ∧
+    (traceEnd (mkProg [store (.copy ⟨2, []⟩) .bool]) [write]
+      (stepStart (syncCm 0) (store (.copy ⟨2, []⟩) .bool)
+        [atomPtr, .bool true])).isSome = true ∧
+    first word wait [atomPtr, cellPtr] (sel 0 0 .bot .bot) =
+      some .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Only the sequential machine moves out of a variant of an enum in memory.
+Both machines move the only field out of a variant of a local. -/
+theorem moved_variant_in_memory_refused :
+    let move : StatementKind :=
+      .assign ⟨3, []⟩ (.use (.move ⟨1, [.downcast 0, .field 0 byteTy]⟩))
+    let body (stmts : List StatementKind) :=
+      stepBody [resultByteTy] [.ref .shared resultByteTy, byteTy] stmts (.goto 1)
+    let vals : List Val := [.adtVal 0 (.tuple [.scalar ⟨.i8, false, 7⟩])]
+    let borrowed := body [.assign ⟨2, []⟩ (.ref .shared ⟨1, []⟩), move]
+    traceFault (mkProg [borrowed]) [stepT0, stepT0]
+      (stepStart ⟨[]⟩ borrowed vals) = some .unsupported ∧
+    traceCompletes (mkProg [body [move]]) [stepT0, stepT0, stepT0]
+      (stepStart ⟨[]⟩ (body [move]) vals) = true :=
+  ⟨rfl, rfl⟩
+
+/-- An operand that moves a field out of a struct puts the struct in memory. So
+the machine refuses the payload of the struct's `Option<bool>` in an operand
+after it, and not in one before it. -/
+theorem bool_payload_after_move_refused :
+    let ty : MirTy :=
+      .struct_ ⟨7010, 2, 0, [0, 1]⟩ [byteTy, .option .bool]
+    let byte : Operand := .move ⟨1, [.field 0 byteTy]⟩
+    let payload : Operand :=
+      .copy ⟨1, [.field 1 (.option .bool), .downcast 1, .field 0 .bool]⟩
+    let body (fields : List Operand) (tys : List MirTy) :=
+      stepBody [ty] [.tuple tys]
+        [.assign ⟨2, []⟩ (.aggregateTuple fields)] (.goto 1)
+    let vals : List Val :=
+      [.tuple [.scalar ⟨.i8, false, 7⟩, .optionVal (some (.bool true))]]
+    let after := body [byte, payload] [byteTy, .bool]
+    let before := body [payload, byte] [.bool, byteTy]
+    sequentialSteps ⟨[]⟩ after vals = true ∧
+    traceFault (mkProg [after]) [stepT0] (stepStart ⟨[]⟩ after vals) =
+      some .unsupported ∧
+    traceCompletes (mkProg [before]) [stepT0, stepT0, stepT0]
+      (stepStart ⟨[]⟩ before vals) = true :=
+  ⟨rfl, rfl, rfl⟩
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

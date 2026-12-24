@@ -30861,7 +30861,7 @@ theorem tryConcStepV2_atomicFence_step {p : Program}
       some bb)
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator = .coreCall .atomicFence args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.enum ordTy, ordVal)], locals1, s.mem))
     (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
     (hord : decodeAtomicOrdV2 ordVal = .ok ord)
@@ -30903,7 +30903,7 @@ theorem tryConcStepV2_atomicLoad_step {p : Program}
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator =
       .coreCall (.atomicLoad inner) args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
             (.enum ordTy, ordVal)], locals1, s.mem))
     (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -30960,7 +30960,7 @@ theorem tryConcStepV2_atomicStore_step {p : Program}
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator =
       .coreCall (.atomicStore inner) args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
             (.enum ordTy, ordVal)], locals1, s.mem))
     (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
@@ -31018,7 +31018,7 @@ theorem tryConcStepV2_atomicSwap_step {p : Program}
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator =
       .coreCall (.atomicSwap inner) args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
             (.enum ordTy, ordVal)], locals1, s.mem))
     (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -31085,7 +31085,7 @@ theorem tryConcStepV2_atomicCas_step {p : Program}
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator =
       .coreCall (atomicCasOp isWeak inner) args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
             (newTy, newVal), (.enum succOrdTy, succVal),
             (.enum failOrdTy, failVal)], locals1, s.mem))
@@ -31393,7 +31393,7 @@ inductive MirReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
       (hthr : ThreadOf g e t) (htid : th'.tid = t)
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator = .coreCall .atomicFence args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
         .ok ([(.enum ordTy, ordVal)], locals1, s.mem))
       (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
       (hord : decodeAtomicOrdV2 ordVal = .ok ord)
@@ -31417,7 +31417,7 @@ inductive MirReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator =
         .coreCall (.atomicLoad inner) args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
         .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
               (.enum ordTy, ordVal)], locals1, s.mem))
       (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -31454,7 +31454,7 @@ inductive MirReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator =
         .coreCall (.atomicStore inner) args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
         .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
               (.enum ordTy, ordVal)], locals1, s.mem))
       (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
@@ -31493,7 +31493,7 @@ inductive MirReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator =
         .coreCall (.atomicSwap inner) args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
         .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
               (.enum ordTy, ordVal)], locals1, s.mem))
       (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -31536,7 +31536,7 @@ inductive MirReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator =
         .coreCall (atomicCasOp (plan.isWeak e) inner) args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
         .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
               (newTy, newVal), (.enum succOrdTy, succVal),
               (.enum failOrdTy, failVal)], locals1, s.mem))
@@ -31583,7 +31583,7 @@ inductive MirReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator =
         .coreCall (atomicCasOp (plan.isWeak e) inner) args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
         .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
               (newTy, newVal), (.enum succOrdTy, succVal),
               (.enum failOrdTy, failVal)], locals1, s.mem))
@@ -32174,7 +32174,7 @@ theorem tryConcStepV2_atomicFetchOp_step {p : Program} {rmwOp : AtomicRmwBinOp}
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator =
       .coreCall (atomicFetchOp rmwOp (.int w sgn)) args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
             (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
     (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -32253,7 +32253,7 @@ theorem tryConcStepV2_atomicFetchAdd_step {p : Program}
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator =
       .coreCall (.atomicFetchAdd (.int w sgn)) args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
             (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
     (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -32311,7 +32311,7 @@ theorem tryConcStepV2_atomicFetchSub_step {p : Program}
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator =
       .coreCall (.atomicFetchSub (.int w sgn)) args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
             (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
     (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -32369,7 +32369,7 @@ theorem tryConcStepV2_atomicFetchAnd_step {p : Program}
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator =
       .coreCall (.atomicFetchAnd (.int w sgn)) args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
             (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
     (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -32427,7 +32427,7 @@ theorem tryConcStepV2_atomicFetchOr_step {p : Program}
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator =
       .coreCall (.atomicFetchOr (.int w sgn)) args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
             (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
     (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -32485,7 +32485,7 @@ theorem tryConcStepV2_atomicFetchXor_step {p : Program}
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator =
       .coreCall (.atomicFetchXor (.int w sgn)) args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
             (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
     (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -32543,7 +32543,7 @@ theorem tryConcStepV2_atomicFetchMax_step {p : Program}
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator =
       .coreCall (.atomicFetchMax (.int w sgn)) args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
             (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
     (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -32601,7 +32601,7 @@ theorem tryConcStepV2_atomicFetchMin_step {p : Program}
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator =
       .coreCall (.atomicFetchMin (.int w sgn)) args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
             (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
     (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -32656,7 +32656,7 @@ theorem tryConcStepV2_atomicCompilerFence_step {p : Program}
     (hidx : frame.stmtIdx = bb.statements.length)
     (hterm : bb.terminator =
       .coreCall .atomicCompilerFence args dst target unwind)
-    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
       .ok ([(.enum ordTy, ordVal)], locals1, s.mem))
     (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
     (hord : decodeAtomicOrdV2 ordVal = .ok ord)
@@ -35634,7 +35634,7 @@ inductive MirLocalSetupStep (p : Program) (sMir : ConcurrentState) :
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator =
         .coreCall .atomicCompilerFence args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals sMir.mem args =
         .ok ([(.enum ordTy, ordVal)], locals1, sMir.mem))
       (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
       (hord : decodeAtomicOrdV2 ordVal = .ok ord)
@@ -35723,7 +35723,7 @@ inductive MirFullReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
       (hthr : ThreadOf g e t)
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator = .coreCall .atomicFence args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals sMir.mem args =
         .ok ([(.enum ordTy, ordVal)], locals1, sMir.mem))
       (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
       (hord : decodeAtomicOrdV2 ordVal = .ok ord)
@@ -35757,7 +35757,7 @@ inductive MirFullReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator =
         .coreCall (.atomicLoad inner) args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals sMir.mem args =
         .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
               (.enum ordTy, ordVal)], locals1, sMir.mem))
       (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -35806,7 +35806,7 @@ inductive MirFullReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator =
         .coreCall (.atomicStore inner) args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals sMir.mem args =
         .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
               (.enum ordTy, ordVal)], locals1, sMir.mem))
       (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
@@ -35857,7 +35857,7 @@ inductive MirFullReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator =
         .coreCall (.atomicSwap inner) args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals sMir.mem args =
         .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
               (.enum ordTy, ordVal)], locals1, sMir.mem))
       (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
@@ -35912,7 +35912,7 @@ inductive MirFullReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator =
         .coreCall (atomicFetchOp rmwOp (.int w sgn)) args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals sMir.mem args =
         .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
               (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1,
               sMir.mem))
@@ -35967,7 +35967,7 @@ inductive MirFullReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator =
         .coreCall (atomicCasOp (plan.isWeak e) inner) args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals sMir.mem args =
         .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
               (newTy, newVal), (.enum succOrdTy, succVal),
               (.enum failOrdTy, failVal)], locals1, sMir.mem))
@@ -36026,7 +36026,7 @@ inductive MirFullReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
       (hidx : frame.stmtIdx = bb.statements.length)
       (hterm : bb.terminator =
         .coreCall (atomicCasOp (plan.isWeak e) inner) args dst target unwind)
-      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+      (hargs : evalArgOperandsConcV2 body.locals frame.locals sMir.mem args =
         .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
               (newTy, newVal), (.enum succOrdTy, succVal),
               (.enum failOrdTy, failVal)], locals1, sMir.mem))

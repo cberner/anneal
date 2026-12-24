@@ -215,23 +215,43 @@ pub fn selected(s: &[u8]) -> usize { let _ = *s; 0 }
 expected_baseline_diagnostic = "unsized deref of"
 
 [[guards]]
-guard_id = "extract_reject_indirect_option_downcast_move"
+guard_id = "extract_indirect_option_downcast_move"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "capture"
-description = "Body::try_new refuses Operand::MovePlace on (x as Some).0 when x has its address taken in the body (promoted to .indirect)"
+description = "Body::try_new checks Operand::MovePlace on (x as Some).0 as a place in memory when x has its address taken in the body (promoted to .indirect)"
 anchor = "                    }) && !promoted_locals.contains(&place.local) =>"
 replacement = "                    }) && true =>"
 negative_source = """
-pub fn selected(o: Option<Box<u8>>) -> Option<Box<u8>> {
-    let r = &o;
-    let _ = matches!(r, Some(_));
-    match o {
-        Some(b) => Some(b),
-        None => None,
+pub fn selected(o: Option<Vec<()>>, flag: bool) -> usize {
+    if flag {
+        match o {
+            Some(v) => v.len(),
+            None => 0,
+        }
+    } else {
+        1
     }
 }
 """
-expected_baseline_diagnostic = "projected move operands"
+expected_baseline_diagnostic = "in-memory downcast of"
+
+[[guards]]
+guard_id = "extract_sequential_payload"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "only the sequential model projects into the payload of an Option<bool> or Option<()> in memory"
+anchor = "                            Ty::Bool | Ty::Unit => mode != AliasingMode::NoAliasingV2,"
+replacement = "                            Ty::Bool | Ty::Unit => false,"
+unit_test_name = "ir::tests::body_places::each_mode_projects_into_the_payloads_that_it_models"
+
+[[guards]]
+guard_id = "extract_variant_move_sequential_only"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "moves_out_of_local admits a move out of a variant only in the sequential model"
+anchor = "        Some(PlaceElem::Downcast { .. }) => mode == AliasingMode::NoAliasingV2,"
+replacement = "        Some(PlaceElem::Downcast { .. }) => true || mode == AliasingMode::NoAliasingV2,"
+unit_test_name = "ir::tests::body_places::body_try_new_admits_only_local_field_chain_moves"
 
 [[guards]]
 guard_id = "extract_option_handle_niche_start"

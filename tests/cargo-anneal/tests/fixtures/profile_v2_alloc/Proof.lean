@@ -1821,8 +1821,7 @@ private theorem evalVecDeref_shared_u8 {m : MemoryState}
   refine execCoreCallOpWithMem_eq_allocInfallible rfl ?_
   unfold execAllocCoreCallInfallible evalVecDeref
   try dsimp only
-  rw [ite_bool_false (!MirTy.beq (.ref .shared (.slice (.int .i8 false)))
-      (.ref .shared (.slice (.int .i8 false)))) rfl]
+  rw [ite_bool_false _ (by rfl)]
   dsimp only [Mutability.beq]
   rw [hRead]; dsimp only; rw [hRef]
 

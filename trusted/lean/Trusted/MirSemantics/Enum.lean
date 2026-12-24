@@ -923,16 +923,55 @@ noncomputable def variantsHaveRefFieldV2 : List MirTy → Bool
   | .struct_ _ fs :: vs => fieldsHaveRefV2 fs || variantsHaveRefFieldV2 vs
   | _ :: vs => variantsHaveRefFieldV2 vs
 
-/-- Return `true` when `ty` is a payload enum, such as `Result<&T, E>`, with
-at least one reference field, whose variant fields are 1-level shared
-references or heap-free owned data (`isRefEnumVariantsV2`). Such an enum is
-not owned data: it has no drop glue,
-and it may be a local, an argument, or a return value, but never a heap
-element, an array element, a struct field, an `Option` payload, or a pointee,
-so every reference in it is visible to the 1-level reference checks
-(`refsValidInMem`, `refAccessSpans`, `refAllocIds`, `ptrOrRefAllocIds`). -/
+/-- Read the inner type of `Bound<T>`. "Included", "Excluded" and
+"Unbounded" have logical discriminants 0, 1 and 2. The two data variants
+use the same T and the empty variant has no field. Tag encoding and
+field offsets remain part of the captured layout, including niche layouts.
+library/core/src/ops/range.rs:692-702, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def boundPayload : MirTy → Option MirTy
+  | .adtEnum l [.struct_ _ [a], .struct_ _ [b], .struct_ _ []] =>
+    match l.discriminants with
+    | [0, 1, 2] => if MirTy.beq a b then some a else none
+    | _ => none
+  | _ => none
+
+noncomputable def isBorrowedKey : MirTy → Bool
+  | .ref .shared (.slice (.int .i8 false))
+  | .ref .shared (.vec (.int .i8 false)) => true
+  | _ => false
+
+noncomputable def isBoundInput : MirTy → Bool
+  | .int .isize false | .vec (.int .i8 false) => true
+  | x => isBorrowedKey x
+
+/-- A shared reference to this Bound reaches the key through the slot.
+Borrowing the payload again produces a two-level shared reference. -/
+noncomputable def isBorrowedBound (ty : MirTy) : Bool :=
+  match boundPayload ty with
+  | some t => isBorrowedKey t
+  | none => false
+
+/-- Keep these keys outside the general reference-field grammar. A cursor
+has two separate unbounded positions (start and end) and two keyed ones
+(before and after). A Bound has just one unbounded endpoint. -/
+noncomputable def isBorrowedRangeEnum : MirTy → Bool
+  | .adtEnum _ [.struct_ _ [], .struct_ _ [],
+      .struct_ _ [.ref .shared (.slice (.int .i8 false))],
+      .struct_ _ [.ref .shared (.slice (.int .i8 false))]] => true
+  | t =>
+    match boundPayload t with
+    | some (.ref .shared e) => isBorrowedKey e || isBorrowedKey (.ref .shared e)
+    | _ => false
+
+/-- Admit one-level reference enums such as `Result<&T, E>` and the
+borrowed range variants above. Only a shared borrow of a key Bound may
+itself point at one of the range enums. Memory checks also traverse its
+active payload. None of these enums own their payload buffers. -/
 noncomputable def isRefEnumTyV2 : MirTy → Bool
-  | .adtEnum _ vs => isRefEnumVariantsV2 vs && variantsHaveRefFieldV2 vs
+  | .adtEnum l vs =>
+    (isRefEnumVariantsV2 vs && variantsHaveRefFieldV2 vs) ||
+      isBorrowedRangeEnum (.adtEnum l vs)
   | _ => false
 
 /-- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
@@ -944,6 +983,10 @@ noncomputable def isByteCow : MirTy → Bool
   | .adtEnum _ [.struct_ _ [.ref .shared (.slice (.int .i8 false))],
       .struct_ _ [.vec (.int .i8 false)]] => true
   | _ => false
+
+/-- Only the active key behind a shared slot is accessible. -/
+noncomputable def isKeyEnumReceiverV2 (ty : MirTy) : Bool :=
+  isByteCow ty || isBorrowedBound ty
 
 mutual
   noncomputable def tyHasPtrOrRefLeafV2 : MirTy → Bool
@@ -1009,13 +1052,14 @@ mutual
   `.recAdt`) or reach an owned heap buffer through a reference (`&Vec<T>`,
   `&mut Vec<T>`, `&Box<T>`, `&mut Box<T>`, `&[Vec<T>]`, `&mut [Vec<T>]`, or a
   reference to a struct/enum containing a handle), whose inner buffer spans live
-  in `MemoryState`. -/
+  in `MemoryState`. Also take this path for a shared key slot whose inner
+  slice or vector is accessible only through the stored reference. -/
   noncomputable def tyHasNestedHeapHandleV2 : MirTy → Bool
     | .vec elem => tyHasHeapHandleV2 elem
     | .box (.slice elem) => tyHasHeapHandleV2 elem
     | .box pt => tyHasHeapHandleV2 pt
     | .ref _ (.slice elem) => tyHasHeapHandleV2 elem
-    | .ref _ pt => tyHasHeapHandleV2 pt
+    | .ref _ pt => isBorrowedKey pt || isBorrowedBound pt || tyHasHeapHandleV2 pt
     | .array elem _ | .option elem | .unsafeCell elem =>
       tyHasNestedHeapHandleV2 elem
     | .tuple fs | .struct_ _ fs | .adtEnum _ fs =>
@@ -1124,7 +1168,7 @@ mutual
     -- Keep direct shared Range receivers in Tree Borrows only.
     | .ref .shared (.range _) => false
     | .ref .shared pt =>
-      isByteCow pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
+      isKeyEnumReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
     -- A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)` pointer
     -- with no validity invariant on its target: unlike `&str` / `&mut str`,
     -- neither dereferenceability nor initialization is required, so both

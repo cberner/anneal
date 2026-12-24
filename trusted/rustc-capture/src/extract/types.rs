@@ -1214,6 +1214,17 @@ pub(super) fn ty_in<'tcx>(
                 adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting)
             }
         }
+        // "pub enum Bound<T> {" has Included(T), Excluded(T), Unbounded.
+        // library/core/src/ops/range.rs:692-702, rust-lang/rust
+        // f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. Read the actual
+        // layout and reject elements outside the range-key fragment.
+        ty::Adt(adt, args) if is_core_bound(tcx, adt) => {
+            let lowered = adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting)?;
+            if lowered.bound_payload().is_none() {
+                return Err(format!("unexpected core Bound payloads: {t:?}"));
+            }
+            Ok(lowered)
+        }
         // Only the authenticated Cow<[u8]> has the borrowed slice and
         // Global Vec payloads used by the byte operations. Keep rustc's
         // variant offsets, niche encoding and actual discriminants.
@@ -2459,11 +2470,10 @@ pub(super) fn std_adt_key(t: ty::Ty<'_>) -> String {
     format!("anneal:adt:v1:{printed}")
 }
 
-/// Key a sysroot payload enum instantiation (`Result<T, E>`, or an
-/// `Option<T>` without a `MirTy.option` layout) for `AdtEnumLayout.id` by its
-/// canonical monomorphic type ([`std_adt_key`]). Such a type is not a
-/// crate-local definition, so no nominal collision check applies; `MirTy.beq`
-/// compares its whole layout and variants.
+/// Key a sysroot payload enum instantiation such as `Result<T, E>` or
+/// `Bound<T>` for `AdtEnumLayout.id` by its canonical monomorphic type
+/// ([`std_adt_key`]). No crate-local nominal collision check applies.
+/// `MirTy.beq` compares the whole layout and variants.
 pub(super) fn std_adt_id(t: ty::Ty<'_>) -> u32 {
     ir::synthetic_struct_id(&std_adt_key(t))
 }
@@ -2473,6 +2483,12 @@ pub(super) fn std_adt_id(t: ty::Ty<'_>) -> u32 {
 pub(super) fn variant_struct_id(id: u32, vidx: usize) -> u32 {
     let digest = Sha256::digest(format!("anneal:variant:v1:{id}:{vidx}"));
     u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
+}
+
+pub(super) fn is_core_bound<'tcx>(tcx: TyCtxt<'tcx>, adt: ty::AdtDef<'tcx>) -> bool {
+    current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+        && adt.is_enum()
+        && core_def_path(tcx, adt.did()).as_deref() == Some("core::ops::range::Bound")
 }
 
 /// Only the sysroot byte Cow combines a slice and an owning buffer in
@@ -2490,7 +2506,7 @@ pub(super) fn is_byte_cow_adt<'tcx>(
 }
 
 /// Translate the payload or overaligned/uninhabited enum `t` (a crate-local
-/// enum, a concrete instantiation of a generic one, `Result<T, E>`,
+/// enum, a concrete instantiation of a generic one, `Result<T, E>`, `Bound<T>`,
 /// `Cow<[u8]>`, `ControlFlow<B, C>`, or a non-specialized `Option<T>`)
 /// into [`ir::Ty::AdtEnum`], reading its tag and every variant's field offsets
 /// from `rustc`'s layout (`Variants::Empty`, `Variants::Single`, or
@@ -2498,9 +2514,10 @@ pub(super) fn is_byte_cow_adt<'tcx>(
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1937-L2000
 ///
 /// As for structs ([`struct_ty`]), admission refuses a `Drop` impl, unsafe
-/// fields, interior mutability, `packed` representations, references and raw
-/// pointers in fields (other than shared references in `Result<&T, E>`-shaped
-/// enums), and fields outside the owned data fragment. Completely uninhabited
+/// fields, interior mutability, and `packed` representations. Profile v2
+/// accepts owned data and shared fields in reference enums, including the
+/// borrowed range shapes and byte Cow. Tree Borrows has its own rules for
+/// raw pointers and mutable references in fields. Completely uninhabited
 /// enums lower with [`ir::AdtTagEncoding::Empty`], and uninhabited variants of
 /// inhabited `Variants::Single` and `Variants::Multiple` enums lower via
 /// [`ir::StructTy::try_new_uninhabited_variant`]. Each field's model layout
@@ -2665,6 +2682,7 @@ pub(super) fn adt_enum_ty<'tcx>(
     let align_log2 = layout.align.abi.bytes().trailing_zeros();
     let cx = rustc_middle::ty::layout::LayoutCx::new(tcx, typing_env);
     let tree_borrows = current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3;
+    let bound = is_core_bound(tcx, adt);
     let mut variants = Vec::with_capacity(n);
     for (vidx, variant) in adt.variants().iter_enumerated() {
         // Never call `layout.for_variant` on `Variants::Empty` (rustc panics).
@@ -2733,6 +2751,7 @@ pub(super) fn adt_enum_ty<'tcx>(
             // Option payload after lowering, including checked ranges.
             let field_ty = ty_in(tcx, field_raw, visiting);
             if !tree_borrows
+                && !bound
                 && !shared_ref_field
                 && !no_ptr(field_raw)
                 && !(is_core_option(tcx, adt.did())
@@ -2780,9 +2799,22 @@ pub(super) fn adt_enum_ty<'tcx>(
                 field_offsets,
                 fields,
             )
-        } else if tree_borrows || is_byte_cow_adt(tcx, adt, args) {
-            // This layout constructor also admits a slice field. For
-            // Cow the caller checks both complete payloads after lowering.
+        } else if bound {
+            ir::StructTy::try_new_bound_variant(
+                variant_struct_id(id, vidx.as_usize()),
+                size,
+                align_log2,
+                field_offsets,
+                fields,
+            )
+        } else if tree_borrows
+            || is_byte_cow_adt(tcx, adt, args)
+            || (local
+                && current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                && matches!(&*fields, [key] if key.is_shared_bytes()))
+        {
+            // This layout constructor admits wide references. Check the
+            // full Cow or Bound in ty_in and local enums in is_ref_enum_v2.
             ir::StructTy::try_new_variant_tb(
                 variant_struct_id(id, vidx.as_usize()),
                 size,

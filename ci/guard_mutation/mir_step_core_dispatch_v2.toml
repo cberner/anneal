@@ -9,6 +9,34 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Step/CoreDispatchV2.lean`.
 
 [[guards]]
+guard_id = "page_bound_as_ref_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "boundAsRef must read and reborrow through the shared receiver."
+anchor = '''
+  | .boundAsRef, [(.ref .shared ty, .ptr p)], [t0] =>
+    runSlice .shared .shared ty (.ptr p) t0 fun st1 tag =>'''
+replacement = '''
+  | .boundAsRef, [(.ref .shared ty, .ptr p)], [_] =>
+    runSlice .shared .shared ty (.ptr p) (.ptrTag Option.none) fun st1 tag =>'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_bound_as_ref_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_vec_index_full_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "vecIndexFull lends the buffer through its own tag."
+anchor = "| .ok (st2, v, bufTag) => reborrowRes st2 (.slicePtr v.ptr v.len) st2.mem bufTag"
+replacement = "| .ok (st2, v, bufTag) => reborrowRes st2 (.slicePtr v.ptr v.len) st2.mem tag"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_vec_index_full_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_byte_slice_cmp_tags"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

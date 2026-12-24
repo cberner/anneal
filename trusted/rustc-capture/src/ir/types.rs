@@ -518,6 +518,22 @@ impl StructTy {
         })
     }
 
+    /// A variant of the authenticated core Bound. A second-level shared
+    /// reference may occur only as the result of borrowing a key.
+    pub(crate) fn try_new_bound_variant(
+        id: u32,
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        Self::try_new_with(id, size, align_log2, field_offsets, fields, |x| {
+            x.is_bound_input()
+                || matches!(x, Ty::Ref { mutability: Mutability::Shared, pointee }
+                    if pointee.is_bound_input())
+        })
+    }
+
     /// A payload enum variant's payload struct under Profile v3 Tree Borrows,
     /// whose fields may also be Tree Borrows struct fields
     /// ([`Ty::is_supported_tb_struct_field`]), such as the `&mut T` payload
@@ -2393,10 +2409,13 @@ impl Ty {
         }
     }
 
-    /// Whether this type is a payload enum with at least one reference field
-    /// whose variant fields are all [`Self::is_ref_enum_field_v2`]
-    /// (`Trusted.MirSemantics.isRefEnumTyV2`), such as `Result<&T, E>`.
+    /// A borrowed range enum or a payload enum with at least one reference
+    /// and only [`Self::is_ref_enum_field_v2`] fields, such as `Result<&T, E>`.
+    /// Mirrors `Trusted.MirSemantics.isRefEnumTyV2`.
     pub fn is_ref_enum_v2(&self) -> bool {
+        if self.is_borrowed_range_enum() {
+            return true;
+        }
         let Self::AdtEnum(aty) = self else { return false };
         let fields = |v: &Ty| match v {
             Self::Struct(sty) => Some(sty.fields().to_vec()),
@@ -2582,7 +2601,12 @@ impl Ty {
                 {
                     pointee.is_ptr_or_ref_struct_v2()
                 }
-                t if *mutability == Mutability::Shared && t.is_byte_cow() => true,
+                t if *mutability == Mutability::Shared
+                    && (t.is_byte_cow()
+                        || t.bound_payload().is_some_and(Self::is_borrowed_key)) =>
+                {
+                    true
+                }
                 Self::FmtFormatter if *mutability == Mutability::Mut => true,
                 Self::Vec { .. } | Self::Box { .. } => pointee.handle_payload_is_owned_data(),
                 // A two-level shared reference (`&&T`, `& &mut T`,
@@ -2764,6 +2788,55 @@ impl Ty {
 
     pub(crate) fn is_byte(&self) -> bool {
         matches!(self, Self::Int(IntTy { width: IntWidth::I8, signed: false }))
+    }
+
+    /// The shape of core's three Bound variants. Check identical payloads
+    /// and logical discriminants independently of rustc's tag encoding.
+    pub(crate) fn bound_payload(&self) -> Option<&Self> {
+        let Self::AdtEnum(adt) = self else { return None };
+        let [Self::Struct(left), Self::Struct(right), Self::Struct(open)] = adt.variants() else {
+            return None;
+        };
+        let [inner] = left.fields() else { return None };
+        (right.fields() == left.fields()
+            && open.fields().is_empty()
+            && adt.layout().discriminants() == [0, 1, 2])
+        .then_some(inner)
+    }
+
+    pub(crate) fn is_byte_vec(&self) -> bool {
+        matches!(self, Self::Vec { elem } if elem.is_byte())
+    }
+
+    pub(crate) fn is_borrowed_key(&self) -> bool {
+        self.is_shared_bytes()
+            || matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+                if pointee.is_byte_vec())
+    }
+
+    /// Inputs of Bound::as_ref. The output holds a reference to the active
+    /// payload, so the two borrowed cases need a two-level shared reference.
+    pub(crate) fn is_bound_input(&self) -> bool {
+        matches!(self, Self::Int(IntTy { width: IntWidth::Isize, signed: false }))
+            || self.is_byte_vec()
+            || self.is_borrowed_key()
+    }
+
+    /// Check the entire shape before accepting either of the new reference
+    /// forms. Leave ordinary Result and Option field checks unchanged.
+    fn is_borrowed_range_enum(&self) -> bool {
+        if let Some(x) = self.bound_payload() {
+            return x.is_borrowed_key()
+                || matches!(x, Self::Ref { mutability: Mutability::Shared, pointee }
+                    if pointee.is_borrowed_key());
+        }
+        // The four cursor positions (start, end, before key, after key)
+        // use the same two loans but have separate unbounded endpoints.
+        matches!(self, Self::AdtEnum(e) if matches!(e.variants(),
+            [Self::Struct(start), Self::Struct(end), Self::Struct(a), Self::Struct(b)]
+                if start.fields().is_empty() && end.fields().is_empty()
+                    && matches!(a.fields(), [k] if k.is_shared_bytes())
+                    && b.fields() == a.fields()))
     }
 
     /// Structural signature only. Extraction authenticates the sysroot

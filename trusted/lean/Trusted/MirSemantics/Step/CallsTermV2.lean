@@ -117,6 +117,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
   | .sliceCopyFromSlice _
   | .sliceCopyWithin _
   | .rangeLen | .rangeClone | .sliceWindows
+  | .boundAsRef | .vecIndexFull
   | .cowAsBytes | .cowClone | .cowFromSlice | .vecIntoIterNext
   | .memSwap _ | .optionTake _ | .maybeUninitWrite _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId

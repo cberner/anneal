@@ -381,6 +381,65 @@ pub fn ordering(a: usize, b: usize) -> usize {
 }
 
 #[test]
+fn tree_borrows_page_bounds_match_miri_live() {
+    let env = LiveV2Env::prepare();
+    let source = r#"
+use std::ops::Bound;
+
+pub fn before_upper(kind: usize, len: usize, used: usize) -> usize {
+    let key = [5u8, 5, 8];
+    let all: &[u8] = &key;
+    let left = &all[..used];
+    let mut bytes = Vec::with_capacity(len + 2);
+    bytes.resize(len, 5u8);
+    let end = match kind {
+        0 => Bound::Included(bytes),
+        1 => Bound::Excluded(bytes),
+        _ => Bound::Unbounded,
+    };
+    let view = match end.as_ref() {
+        Bound::Included(v) => Bound::Included(&v[..]),
+        Bound::Excluded(v) => Bound::Excluded(&v[..]),
+        Bound::Unbounded => Bound::Unbounded,
+    };
+    match view {
+        Bound::Included(k) => if left <= k { 100 + k.len() } else { 10 },
+        Bound::Excluded(k) => if left < k { 200 + k.len() } else { 20 },
+        Bound::Unbounded => 300,
+    }
+}
+
+pub fn borrowed(len: usize) -> usize {
+    let key = [3u8, 7, 11];
+    let bytes: &[u8] = &key;
+    let end = Bound::Excluded(&bytes[1..1 + len]);
+    match end.as_ref() {
+        Bound::Excluded(p) => if p.is_empty() { 0 } else { p[len - 1] as usize },
+        _ => 400,
+    }
+}
+"#;
+    check_indices(
+        &env,
+        source,
+        &["before_upper", "borrowed"],
+        &[
+            ("closed_empty", "before_upper", &[0, 0, 0], Some(100)),
+            ("open_empty", "before_upper", &[1, 0, 0], Some(20)),
+            ("closed_equal", "before_upper", &[0, 2, 2], Some(102)),
+            ("open_equal", "before_upper", &[1, 2, 2], Some(20)),
+            ("prefix", "before_upper", &[1, 2, 1], Some(202)),
+            ("past", "before_upper", &[0, 3, 3], Some(10)),
+            ("unbounded", "before_upper", &[2, 2, 3], Some(300)),
+            ("borrow_empty", "borrowed", &[0], Some(0)),
+            ("borrow_first", "borrowed", &[1], Some(7)),
+            ("borrow_last", "borrowed", &[2], Some(11)),
+            ("borrow_over", "borrowed", &[3], None),
+        ],
+    );
+}
+
+#[test]
 fn tree_borrows_page_cow_conversions_match_miri_live() {
     let env = LiveV2Env::prepare();
     let source = r#"

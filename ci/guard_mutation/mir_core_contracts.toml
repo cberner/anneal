@@ -9,6 +9,18 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/CoreContracts.lean`.
 
 [[guards]]
+guard_id = "page_bound_as_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "boundAsRef must borrow the active field at its actual offset."
+anchor = "match ptrAddInMem m 1 p off with"
+replacement = "match ptrAddInMem m 1 p 0 with"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_bound_as_ref"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "core_try_branch_result_err_breaks"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"

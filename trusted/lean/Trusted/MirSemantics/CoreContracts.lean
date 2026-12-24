@@ -1821,6 +1821,36 @@ noncomputable def execSliceIterator (m : MemoryState) (op : CoreCallOp)
         (execIteratorNext m t p (sliceNextValue m t p) (storeIndirectV2 m t))
   | _, _ => .fault .unsupported
 
+/-- Bound::as_ref maps "Included(ref x) => Included(x)," and
+"Excluded(ref x) => Excluded(x),". Both borrow the field within self,
+even when the field is itself a reference. "Unbounded => Unbounded,"
+needs no field. Use the active variant's actual layout so a niche tag
+never implies a fixed offset for the payload.
+library/core/src/ops/range.rs:704-715, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def borrowBoundV2 (m : MemoryState) (ty : MirTy) (p : PtrVal)
+    (dstTy : MirTy) : Except FaultKind Val :=
+  match boundPayload ty, boundPayload dstTy with
+  | some x, some (.ref .shared y) =>
+    if !isBoundInput x || !MirTy.beq x y then .error .unsupported
+    else match loadAdtRefVariantV2 m .shared ty p with
+      | .error k => .error k
+      | .ok 2 => .ok (.adtVal 2 (.tuple []))
+      | .ok i =>
+        match adtVariantPayloadV2 ty i with
+        | some (.struct_ l [_]) =>
+          match l.fieldOffsets with
+          | [off] =>
+            match ptrAddInMem m 1 p off with
+            | .error k => .error k
+            | .ok q =>
+              match refValidInMem m .shared x (.ptr q) with
+              | .error k => .error k
+              | .ok () => .ok (.adtVal i (.tuple [.ptr q]))
+          | _ => .error .unsupported
+        | _ => .error .unsupported
+  | _, _ => .error .unsupported
+
 /-- Execute `CoreCallOp` contract calls added for `core` scalars, slices,
 `mem::replace`, `Range`, `Option`, `Default`, and `PartialEq` (`rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Existing Profile v2 slice and raw
@@ -1909,6 +1939,10 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     Except FaultKind (Val × MemoryState) :=
   match op, args with
+  | .boundAsRef, [(.ref .shared ty, .ptr p)] =>
+    match borrowBoundV2 m ty p dstTy with
+    | .error k => .error k
+    | .ok v => .ok (v, m)
   | .rangeInclusiveNew, [(.int .isize false, lo), (.int .isize false, hi)] =>
     match dstTy with
     | .struct_ _ [.int .isize false, .int .isize false, .bool] =>

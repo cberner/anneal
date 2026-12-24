@@ -28,7 +28,9 @@ use super::calls::{
     resolve_reifiable_fn_callee, verify_pointee_v2_layout,
 };
 use super::places::place;
-use super::types::{adt_enum_aggregate, current_aliasing_mode, int_ty, is_byte_cow_adt, ty};
+use super::types::{
+    adt_enum_aggregate, current_aliasing_mode, int_ty, is_byte_cow_adt, is_core_bound, ty,
+};
 
 // RUSTC-WORKAROUND(#4369): `Const::eval` ICEs on non-value `Const::Ty`.
 /// Evaluate an operand or `required_consts` constant under `typing_env`.
@@ -795,7 +797,7 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                 }
                 ir::Rvalue::AggregateTuple { fields: vec![] }
             }
-            // A local payload enum, Result or the byte Cow checked by ty_in.
+            // A local payload enum, Result, Bound or the byte Cow from ty_in.
             // Option is handled below.
             mir::AggregateKind::Adt(adt_did, variant, substs, _, None)
                 if tcx.adt_def(*adt_did).is_enum()
@@ -807,6 +809,7 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                             .any(|v| !v.fields.is_empty()))
                         || core_def_path(tcx, *adt_did).as_deref()
                             == Some("core::result::Result")
+                        || is_core_bound(tcx, tcx.adt_def(*adt_did))
                         || is_byte_cow_adt(tcx, tcx.adt_def(*adt_did), substs)) =>
             {
                 let enum_raw = ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs);

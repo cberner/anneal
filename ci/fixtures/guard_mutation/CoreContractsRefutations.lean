@@ -1827,4 +1827,41 @@ theorem refute_page_array_as_slice :
     run 1 (.ref .shared (.slice (.int .i8 true))) = .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+private def keyBound (t : MirTy) (size : Nat) : MirTy :=
+  .adtEnum ⟨11, size, 3, .isize, true, [0, 1, 2], 0, .i64, false, 0, 2, .direct⟩
+    [.struct_ ⟨12, size, 3, [8]⟩ [t], .struct_ ⟨13, size, 3, [8]⟩ [t],
+     .struct_ ⟨14, size, 3, []⟩ []]
+
+private noncomputable def callBound (v : Val) (dst : MirTy) :=
+  let ty := keyBound (.int .isize false) 16
+  let bs := match encodeValV2 profileV2TargetEndian ty v with
+    | .ok xs => xs
+    | .error _ => []
+  let a : Allocation :=
+    { allocId := 1, alignLog2 := 3, mutability := .mut, bytes := bs }
+  let m : MemoryState := { allocations := [a], nextAllocId := 2 }
+  execCoreContractOpInfallible m .boundAsRef
+    [(.ref .shared ty, .ptr ⟨some 1, 0, .isize⟩)] dst
+
+private noncomputable def boundResult (v : Val) (dst : MirTy) : Option Val :=
+  match callBound v dst with
+  | .ok (r, _) => some r
+  | .error _ => none
+
+/-- as_ref must keep the variant, use the payload's offset, and never
+borrow inactive storage from an unbounded endpoint. -/
+theorem refute_page_bound_as_ref :
+    let val := fun i => Val.adtVal i (.tuple [.scalar ⟨.isize, false, 99⟩])
+    let ptr := fun i => Val.adtVal i (.tuple [.ptr ⟨some 1, 8, .isize⟩])
+    let noKey := Val.adtVal 2 (.tuple [])
+    let dst := keyBound (.ref .shared (.int .isize false)) 16
+    boundResult (val 0) dst = some (ptr 0) ∧
+    boundResult (val 1) dst = some (ptr 1) ∧
+    boundResult noKey dst = some noKey ∧
+    callBound (val 0) (keyBound (.ref .mut (.int .isize false)) 16) =
+      .error .unsupported ∧
+    callBound noKey (keyBound (.ref .shared (.vec (.int .i8 false))) 16) =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

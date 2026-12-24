@@ -2479,6 +2479,8 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .cowFromSlice
               | .cowFromVec
               | .cowIntoOwned
+              | .boundAsRef
+              | .vecIndexFull
               | .vecIntoIter
               | .vecIntoIterNext
               | .sliceTake

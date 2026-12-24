@@ -9,6 +9,18 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/AllocContracts.lean`.
 
 [[guards]]
+guard_id = "page_vec_index_full"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "vecIndexFull needs the actual empty RangeFull argument."
+anchor = "if (full && !isFullByteIndex args) ||"
+replacement = "if (full && false) ||"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_vec_index_full"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_cow_from_slice"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"

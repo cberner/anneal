@@ -176,6 +176,9 @@ class FixtureSpec:
     source_kind: str = "local"  # "local" | "zerocopy" | "starnix"
     spec_modules: tuple[str, ...] = ()
     assumed_stubs: tuple[str, ...] = ()
+    # Capture with `--experimental-tree-borrows` and state the claim about a
+    # `MirEnvelope`, as `cargo-anneal` does for that profile.
+    tree_borrows: bool = False
 
 
 # Explicit compilation metadata overrides for fixtures that differ from
@@ -341,6 +344,11 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "roots": (
             "<&[u8] as byte_slice::SplitByteSlice>::split_at_unchecked",
         ),
+    },
+    "profile_v3_simd_raw_pointers": {
+        "crate_name": "simd_raw_pointers_demo",
+        "edition": "2024",
+        "tree_borrows": True,
     },
 }
 
@@ -514,6 +522,7 @@ def discover_fixtures(
                 env=tuple(ov.get("env") or ()),
                 source_kind=str(ov.get("source_kind") or "local"),
                 spec_modules=("Spec",),
+                tree_borrows=bool(ov.get("tree_borrows", False)),
             )
 
         if filters and not any(
@@ -635,6 +644,7 @@ def render_expected_lean(
         f"_root_.Captured.program _root_.{spec_decl})"
     )
     if expected_is_module:
+        import_lines = "".join(f"public import {name}\n" for name in imports)
         return (
             f"{EXPECTED_LICENSE_HEADER}"
             "module\nprelude\n"
@@ -644,6 +654,7 @@ def render_expected_lean(
             f"def claim : Prop := {claim}\n"
             "end Expected\n\nend\n"
         )
+    import_lines = "".join(f"import {name}\n" for name in imports)
     return (
         f"{EXPECTED_LICENSE_HEADER}"
         "prelude\n"
@@ -1200,6 +1211,7 @@ def _stage_and_capture(
             "edition": spec.edition,
             "panic": spec.panic,
             "overflow_checks": spec.overflow_checks,
+            "tree_borrows": spec.tree_borrows,
             "scope_kind": spec.scope_kind,
             "roots": spec.roots,
             "instantiations": spec.instantiations,
@@ -1296,6 +1308,8 @@ def _stage_and_capture(
         cmd.extend(["--source-file", str(rust_stage / rel)])
     if spec.overflow_checks:
         cmd.append("--overflow-checks")
+    if spec.tree_borrows:
+        cmd.append("--experimental-tree-borrows")
     cmd.extend([
         "--allow-foreign-exports",
         "--shard-min-bodies",
@@ -1607,7 +1621,7 @@ def run_single_fixture(
                 profile_version=profile_ver,
                 scope_kind=spec.scope_kind,
                 # Stub contracts are part of the structured envelope.
-                envelope=bool(spec.assumed_stubs),
+                envelope=bool(spec.assumed_stubs) or spec.tree_borrows,
                 spec_module=spec.spec_module,
                 spec_decl=spec.spec_decl,
                 captured_bytes=captured_bytes,

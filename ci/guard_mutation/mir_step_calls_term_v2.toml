@@ -1112,6 +1112,19 @@ fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_slice_copy_from_slice_dst"
 
 [[guards]]
+guard_id = "core_writing_slice_sort_by_key_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "sort_unstable_by_key rejects an indirect or overlapping destination"
+anchor = '''
+  | .sliceCopyFromSlice _
+  | .sliceSortByKey _'''
+replacement = '''
+  | .sliceCopyFromSlice _'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_slice_sort_by_key_dst"
+
+[[guards]]
 guard_id = "core_option_take_dst_admitted"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"

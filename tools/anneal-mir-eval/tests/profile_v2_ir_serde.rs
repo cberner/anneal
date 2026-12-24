@@ -364,6 +364,7 @@ fn every_core_call_op_round_trips() {
         (TY, json!({ "ty": ty })),
         (ELEM, json!({ "elem": ty })),
         (ELEM_LEN, json!({ "elem": ty, "len": 4 })),
+        ("slice_sort_by_key", json!({ "path": [1, 0] })),
         (INNER, json!({ "inner": ty })),
         (INT_TY, json!({ "int_ty": int })),
         (MUT_POINTEE, json!({ "mutability": "mut", "pointee": ty })),
@@ -393,7 +394,7 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{kind} parses like another operation");
         }
     }
-    assert_eq!(seen.len(), 228);
+    assert_eq!(seen.len(), 229);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

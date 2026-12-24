@@ -213,6 +213,11 @@ pub enum CoreCallOp {
     SliceCopyWithin {
         elem: Ty,
     },
+    /// `<[T]>::sort_unstable_by_key` with a closure that returns the integer at
+    /// the field path `path` of the element.
+    SliceSortByKey {
+        path: Vec<usize>,
+    },
     SliceAsChunksMut {
         elem: Ty,
         len: usize,
@@ -1403,6 +1408,7 @@ impl Terminator {
                     | CoreCallOp::ArrayTryFromSlice { elem, .. }
                     | CoreCallOp::VecNew { elem }
                     | CoreCallOp::VecWithCapacity { elem } => 1 + elem.ast_nodes(),
+                    CoreCallOp::SliceSortByKey { path } => 1 + path.len(),
                     CoreCallOp::MemReplace { ty }
                     | CoreCallOp::MemSwap { ty }
                     | CoreCallOp::ManuallyDropNew { ty }

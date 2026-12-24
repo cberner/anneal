@@ -222,6 +222,50 @@ fn static_non_escaping_closures_lower_to_upvar_structs_and_direct_calls() {
                    f(5)\n\
                }\n"[..],
         ),
+        (
+            "by-reference-capture-fn",
+            &b"pub fn selected(y: u32) -> u32 {\n\
+                   let f = |x: u32| x.wrapping_add(y);\n\
+                   f(3)\n\
+               }\n"[..],
+        ),
+        (
+            "by-reference-capture-fnmut",
+            &b"pub fn selected(mut y: u32) -> u32 {\n\
+                   let mut f = |x: u32| { y = y.wrapping_add(x); y };\n\
+                   f(3)\n\
+               }\n"[..],
+        ),
+        (
+            "closure-captures-closure",
+            &b"pub fn selected(y: u32) -> u32 {\n\
+                   let g = move || y;\n\
+                   let h = move || g();\n\
+                   h()\n\
+               }\n"[..],
+        ),
+        (
+            "stored-in-tuple",
+            &b"pub fn selected(y: u32) -> u32 {\n\
+                   let p = (move || y, 1u8);\n\
+                   (p.0)()\n\
+               }\n"[..],
+        ),
+        (
+            "in-a-generic-function",
+            &b"fn mask<T: Copy>(_t: T, y: u32) -> u32 { let f = |x: u32| x ^ y; f(3) }\n\
+               pub fn selected(y: u32) -> u32 { mask(1u8, y) ^ mask(true, y) }\n"[..],
+        ),
+        (
+            "generic-hof-stores-closure-in-option",
+            &b"fn call<F: Fn() -> u32>(f: F) -> u32 {\n\
+                   let o = Some(f);\n\
+                   if let Some(g) = &o { g() } else { 0 }\n\
+               }\n\
+               pub fn selected(y: u32) -> u32 {\n\
+                   call(move || y)\n\
+               }\n"[..],
+        ),
     ] {
         let cap = Capture::new(src);
         let out = cap.selected_command().output().unwrap();
@@ -479,12 +523,16 @@ fn generic_parent_closures_use_their_own_instantiation() {
         assert_ne!(environments[0], environments[1], "{manifest}");
     }
 
-    let cap = Capture::new(src);
-    let out = cap.command().args(["--scope=crate", "--panic=abort"]).output().unwrap();
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    let fail = status(&out);
-    assert!(fail.to_string().contains("require a concrete parent instance"), "{fail}");
-    cap.assert_no_capture_artifacts();
+    // At crate scope, only the default profile captures the closure with each
+    // instance of its parent (`generic_items::*`).
+    for mode in ["--experimental-tree-borrows", "--concurrent"] {
+        let cap = Capture::new(src);
+        let out = cap.command().args(["--scope=crate", "--panic=abort", mode]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let fail = status(&out);
+        assert!(fail.to_string().contains("require a concrete parent instance"), "{fail}");
+        cap.assert_no_capture_artifacts();
+    }
 }
 
 #[test]
@@ -597,7 +645,9 @@ fn closure_argument_tuples_must_be_fresh_temporaries() {
     // A tuple passed through an explicit `Fn*` call must be a fresh
     // temporary built by a tuple aggregate in the call's block; a tuple local
     // (here one whose field address is taken) moved into the call's
-    // temporary is refused.
+    // temporary is refused outside the default profile. No pointer reaches
+    // that temporary, so the default profile, which also captures the bodies of
+    // library functions, admits it.
     let bad = Capture::new(
         b"#![feature(fn_traits, unboxed_closures)]\n\
           pub struct S(pub u32);\n\
@@ -610,18 +660,25 @@ fn closure_argument_tuples_must_be_fresh_temporaries() {
               core::ops::FnOnce::call_once(f, t)\n\
           }\n",
     );
-    let out = bad
-        .selected_command()
-        .arg("--panic=abort")
-        .arg("--allow-unstable-feature=fn_traits")
-        .arg("--allow-unstable-feature=unboxed_closures")
-        .output()
-        .unwrap();
+    let run = |mode: &[&str]| {
+        bad.selected_command()
+            .arg("--panic=abort")
+            .arg("--allow-unstable-feature=fn_traits")
+            .arg("--allow-unstable-feature=unboxed_closures")
+            .args(mode)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["--experimental-tree-borrows"]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let fail = status(&out);
     assert_eq!(fail["status"], "unsupported", "{fail}");
     assert!(fail.to_string().contains("is not built in the call's block"), "{fail}");
     bad.assert_no_capture_artifacts();
+    let out = run(&[]);
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let kinds = body_terminator_kinds(&bad.manifest(), "rust-path-v1::selected");
+    assert_eq!(kinds.iter().filter(|k| *k == "call").count(), 1, "{kinds:?}");
 }
 
 #[test]
@@ -642,6 +699,14 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
                    f(3)\n\
                }\n"[..],
             "by-reference or raw-pointer upvars are unsupported for FnMut closures",
+        ),
+        (
+            "raw-pointer-capture-fn",
+            &b"pub fn selected(p: *const u32) -> bool {\n\
+                   let f = move || p.is_null();\n\
+                   f()\n\
+               }\n"[..],
+            "by-reference or raw-pointer upvars are unsupported for Fn closures",
         ),
         (
             "escapes-into-external-call",
@@ -703,6 +768,14 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
             "holds a closure inside another type",
         ),
         (
+            "argument-holds-closure",
+            &b"fn call<F: Fn() -> u32>(p: (F, u8)) -> u32 { (p.0)() }\n\
+               pub fn selected(y: u32) -> u32 {\n\
+                   call((move || y, 1))\n\
+               }\n"[..],
+            "closure value escapes into a call",
+        ),
+        (
             "generic-hof-diverging-call",
             &b"fn diverge<F: FnOnce()>(f: F) -> ! {\n\
                    let _ = f;\n\
@@ -741,14 +814,28 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
         ),
     ] {
         let bad = Capture::new(src);
-        // Under `-Cpanic=abort` a captured `Vec` adds no cleanup block, so
-        // the closure type itself is what is refused.
-        let bad_out = bad.selected_command().arg("--panic=abort").output().unwrap();
-        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
-        let fail = status(&bad_out);
-        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
-        assert!(fail.to_string().contains(needle), "{name}: expected {needle:?} in {fail}");
-        bad.assert_no_capture_artifacts();
+        // The default profile captures these, as
+        // `static_non_escaping_closures_lower_to_upvar_structs_and_direct_calls`
+        // tests.
+        let modes: &[&[&str]] = match name {
+            "by-reference-capture-fn"
+            | "by-reference-capture-fnmut"
+            | "stored-in-tuple"
+            | "generic-hof-wraps-closure-in-option"
+            | "closure-captures-closure" => &[&["--experimental-tree-borrows"], &["--concurrent"]],
+            _ => &[&[]],
+        };
+        for mode in modes {
+            // Under `-Cpanic=abort` a captured `Vec` adds no cleanup block, so
+            // the closure type itself is what is refused.
+            let bad_out =
+                bad.selected_command().arg("--panic=abort").args(*mode).output().unwrap();
+            assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+            let fail = status(&bad_out);
+            assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+            assert!(fail.to_string().contains(needle), "{name}: expected {needle:?} in {fail}");
+            bad.assert_no_capture_artifacts();
+        }
     }
 
     // Under `--experimental-tree-borrows`, `core::cell::Cell<u32>` is admitted
@@ -775,6 +862,28 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
         "interior-mutable-closure: unexpected {tb_fail}"
     );
     tb_bad.assert_no_capture_artifacts();
+}
+
+/// Specifications may name the id of a captured type, so code elsewhere in the
+/// crate must not change it.
+#[test]
+fn unrelated_items_keep_the_id_of_a_type_with_a_closure() {
+    let source = "pub fn selected(y: u32) -> u32 {\n\
+                      let f = Some(move |x: u32| x ^ y);\n\
+                      match f { Some(f) => f(1), None => 0 }\n\
+                  }\n";
+    let other = "pub struct Other(u8);\n\
+                 pub fn other() -> u32 { let one = || 1; one() }\n";
+    let [alone, after_other] = [source.to_owned(), format!("{other}{source}")].map(|source| {
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let manifest = fixture.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let selected = bodies.iter().find(|b| b["identity"] == "rust-path-v1::selected").unwrap();
+        selected["local_tys"].clone()
+    });
+    assert_eq!(alone, after_other);
 }
 
 /// Profile v2 captures concrete `FnDef` values (1-aligned ZSTs) and non-null

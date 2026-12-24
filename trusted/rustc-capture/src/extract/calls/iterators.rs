@@ -515,7 +515,11 @@ pub(in crate::extract) fn iter_use_errors<'tcx>(
             } else if let Some(mir::TerminatorKind::Drop { place, .. }) =
                 block.terminator.as_ref().map(|x| &x.kind)
                 && place.projection.is_empty()
-                && pair_cursor(self.tcx, self.body.local_decls[local].ty).is_some()
+                && (pair_cursor(self.tcx, self.body.local_decls[local].ty).is_some()
+                    // Dropping any other cursor does nothing. In the default
+                    // profile it lowers to a jump.
+                    || current_aliasing_mode() == AliasingMode::NoAliasingV2
+                        && !place.ty(self.body, self.tcx).ty.needs_drop(self.tcx, self.env))
             {
                 return;
             } else if let Some(mir::TerminatorKind::Call { func, args, destination, .. }) =

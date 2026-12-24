@@ -414,8 +414,8 @@ pub fn provenance_static() -> u8 { **(&P) }
         fixture.assert_no_capture_artifacts();
     }
 
-    // Only `StaticRef` is exempt: an unrelated `const`
-    // that calls `Location::caller()` still refuses a selected-unit capture.
+    // An unrelated local `const` that calls `Location::caller()` still
+    // refuses a selected-unit capture.
     let caller_source = br#"
 pub static CRC32_BYTE_TABLE: [u32; 4] = [1, 2, 3, 4];
 pub const FIRST: &u32 = &CRC32_BYTE_TABLE[0];
@@ -430,6 +430,64 @@ pub fn selected(x: usize) -> usize { x.wrapping_add(1) }
     assert!(failure.contains("core::panic::Location"), "{failure}");
     assert!(!failure.contains("CRC32_BYTE_TABLE"), "{failure}");
     fixture.assert_no_capture_artifacts();
+}
+
+#[test]
+fn selected_program_is_unchanged_by_unrelated_codegen_constants() {
+    let page = "#![no_std]\npub fn page_size(n: usize) -> usize { 4 + 4 * n }\n";
+    let capture = |extra: &str| {
+        let fixture = Capture::new(format!("{page}{extra}").as_bytes());
+        let out = fixture
+            .command()
+            .args(["--select=page_size", "--panic=abort", "--overflow-checks"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{extra}: {out:?}");
+        let program = fixture.manifest()["program"].take();
+        assert_eq!(program["bodies"].as_array().unwrap().len(), 1);
+        program
+    };
+    let baseline = capture("");
+    for extra in [
+        "pub fn unrelated() -> core::any::TypeId { core::any::TypeId::of::<u32>() }",
+        // Codegen instantiates B-tree layout constants with Location in
+        // their generic arguments. No constant reads a caller location.
+        r#"extern crate alloc;
+pub fn insert(
+    map: &mut alloc::collections::BTreeMap<u32, &'static core::panic::Location<'static>>,
+    loc: &'static core::panic::Location<'static>,
+) {
+    map.insert(1, loc);
+}"#,
+    ] {
+        assert_eq!(capture(extra), baseline, "{extra}");
+    }
+}
+
+#[test]
+fn selected_ctfe_stays_strict_for_layouts_and_transitive_constants() {
+    for (source, diagnostic) in [
+        (
+            "const LEN: usize = core::panic::Location::caller().column() as usize;
+             pub fn selected(bytes: [u8; LEN]) -> usize { bytes.len() }",
+            "core::panic::Location",
+        ),
+        (
+            "const fn size() -> usize { let _ = core::any::TypeId::of::<u32>(); 4 }
+             const HEADER: usize = size();
+             fn page(n: usize) -> usize { n + HEADER }
+             pub fn selected(n: usize) -> usize { page(n) }",
+            "type_id",
+        ),
+    ] {
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{failure}");
+        assert!(failure.to_string().contains(diagnostic), "{failure}");
+        fixture.assert_no_capture_artifacts();
+    }
 }
 
 #[test]

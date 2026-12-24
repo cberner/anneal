@@ -105,10 +105,12 @@ mode = "capture"
 description = "scan_ty rejects core::panic::Location ADT types appearing in CTFE"
 anchor = """
                 ty::Adt(adt, _) if is_panic_location_item(tcx, adt.did()) => {
-                    summary.violations.push(CtfeViolation::ambient(format!("""
+                    summary.violations.push(CtfeViolation {
+                        kind: ViolationKind::LocationType,"""
 replacement = """
                 ty::Adt(adt, _) if false && is_panic_location_item(tcx, adt.did()) => {
-                    summary.violations.push(CtfeViolation::ambient(format!("""
+                    summary.violations.push(CtfeViolation {
+                        kind: ViolationKind::LocationType,"""
 negative_source = """
 const SZ: usize = core::mem::size_of::<core::panic::Location<'static>>();
 pub fn selected(x: usize) -> usize { x.wrapping_add(SZ) }
@@ -241,8 +243,8 @@ guard_id = "ctfe_static_root_ambient_audit"
 target_file = "trusted/rustc-capture/src/ctfe.rs"
 mode = "capture"
 description = "check_current_violations audits static_roots for ambient CTFE channels such as reified #[track_caller] fn pointers"
-anchor = "            collect_bfs_violations(s, s.static_roots.iter().copied(), true, false, &mut found);"
-replacement = "            let _ = &s.static_roots;"
+anchor = "    collect_bfs_violations(s, s.static_roots.iter().copied(), true, None, found);"
+replacement = "    let _ = &s.static_roots;"
 negative_source = """
 #[track_caller]
 const fn tracked() -> usize { 1 }
@@ -260,8 +262,10 @@ guard_id = "ctfe_reject_core_guaranteed_cmp_normal_crate"
 target_file = "trusted/rustc-capture/src/ctfe.rs"
 mode = "capture"
 description = "violation_matches refuses ptr_guaranteed_cmp (CoreGuaranteedCmp) on normal crates"
-anchor = "        ViolationKind::CoreGuaranteedCmp => !allow_core_guaranteed_cmp,"
-replacement = "        ViolationKind::CoreGuaranteedCmp => false,"
+anchor = "        ViolationKind::CoreGuaranteedCmp | ViolationKind::CoreTypeId => Some(kind) != exemption,"
+replacement = """
+        ViolationKind::CoreGuaranteedCmp => false,
+        ViolationKind::CoreTypeId => Some(kind) != exemption,"""
 negative_source = """
 const B: bool = core::ptr::null::<u8>().is_null();
 pub fn selected(x: u32) -> u32 { if B { x } else { 0 } }
@@ -277,7 +281,7 @@ anchor = """
             for key in &s.dynamic_ctfe_bodies {
                 if let Some(summary) = s.body_summaries.get(key) {
                     for v in &summary.violations {
-                        if violation_matches(v.kind, summary.is_static_initializer, false) {
+                        if violation_matches(v.kind, summary.is_static_initializer, None) {
                             found.insert(v.message.clone());
                         }
                     }

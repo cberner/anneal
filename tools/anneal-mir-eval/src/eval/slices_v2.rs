@@ -23,7 +23,7 @@ use super::{
 use crate::{
     ir::{CoreCallOp, IntTy, IntWidth, Mutability, StructTy, Ty},
     memory::{
-        MemPlace, MemoryState, TargetEndian, decode_val, layout_of_ty, load_indirect,
+        MemPlace, MemoryState, TargetEndian, decode_val, encode_val, layout_of_ty, load_indirect,
         ptr_add_in_mem, ref_access_spans, ref_access_spans_list, ref_valid_in_mem,
         refs_valid_in_mem, slice_get_unchecked_check, spans_pairwise_disjoint,
     },
@@ -223,6 +223,15 @@ pub(super) fn exec_slice_op_v2(
                 return Ok(CoreCallValue::Panicked("copy_from_slice length mismatch"));
             }
             exec_ptr_copy_nonoverlapping(mem, moved, elem, src.ptr, dst.ptr, dst.len)?;
+            returned(Val::Unit)
+        }
+        CoreCallOp::SliceSortByKey { path } => {
+            let ([arg], Ty::Unit) = (args, dst_ty) else { return Err(signature_mismatch()) };
+            let s = slice_arg(arg)
+                .filter(|s| s.mutability == Mutability::Mut)
+                .ok_or_else(signature_mismatch)?;
+            check_slice(mem, endian, Mutability::Mut, s.elem, s.ptr, s.len)?;
+            exec_sort_by_key(mem, endian, path, &s)?;
             returned(Val::Unit)
         }
         CoreCallOp::SliceAsPtr { elem } => {
@@ -613,6 +622,61 @@ fn range_rank(v: ScalarVal) -> u128 {
 fn range_index_at(IntTy { width, signed }: IntTy, rank: u128) -> Val {
     let sign = if signed { 1 << (width.bits() - 1) } else { 0 };
     Val::Scalar(ScalarVal::new(width, signed, rank ^ sign))
+}
+
+/// `sortKeyRankV2`: the integer at the field path `path` of `val`, as a rank in
+/// the order of its type.
+fn sort_key_rank(path: &[u64], ty: &Ty, val: &Val) -> Option<u128> {
+    match (path, ty, val) {
+        ([], Ty::Int(int), Val::Scalar(v)) if (v.width, v.signed) == (int.width, int.signed) => {
+            Some(range_rank(*v))
+        }
+        ([index, rest @ ..], Ty::Struct(sty), Val::Tuple(vals)) => {
+            let index = usize::try_from(*index).ok()?;
+            sort_key_rank(rest, sty.fields.get(index)?, vals.get(index)?)
+        }
+        _ => None,
+    }
+}
+
+/// `execSliceSortByKey`: sort the elements of `s` by their keys. The order of
+/// two different elements with equal keys is unspecified, so it is refused.
+fn exec_sort_by_key(
+    mem: &mut MemoryState,
+    endian: TargetEndian,
+    path: &[u64],
+    s: &SliceArg<'_>,
+) -> Result<(), FaultDetail> {
+    let no_key = || FaultDetail::unsupported("sorted element has no integer at the key path");
+    let lay = layout_of_ty(s.elem, true).filter(|lay| lay.size > 0).ok_or_else(no_key)?;
+    if s.len == 0 {
+        return Ok(());
+    }
+    let alloc_id = s.ptr.alloc_id.ok_or_else(|| {
+        FaultDetail::undefined_classified(
+            UbClass::NullOrNoProvPtrAccess,
+            "sort of a slice without provenance",
+        )
+    })?;
+    let place = MemPlace { alloc_id, offset: s.ptr.offset_bytes };
+    let bytes = mem.read_bytes(place, s.len * lay.size, lay.align_log2)?;
+    let mut entries = Vec::new();
+    for stored in bytes.chunks_exact(lay.size as usize) {
+        let val = decode_val(endian, s.elem, stored, true)?.ok_or_else(|| {
+            FaultDetail::undefined_classified(
+                UbClass::UninitMemoryRead,
+                "sort of an uninitialized or invalid element",
+            )
+        })?;
+        let rank = sort_key_rank(path, s.elem, &val).ok_or_else(no_key)?;
+        entries.push((rank, encode_val(endian, s.elem, &val, true)?));
+    }
+    entries.sort_by_key(|(rank, _)| *rank);
+    if entries.windows(2).any(|w| w[0].0 == w[1].0 && w[0].1 != w[1].1) {
+        return Err(FaultDetail::unsupported("sort of different elements with equal keys"));
+    }
+    let sorted: Vec<_> = entries.into_iter().flat_map(|(_, stored)| stored).collect();
+    mem.write_bytes(place, lay.align_log2, &sorted)
 }
 
 /// The iterator behind an `Iterator::next` receiver `&mut ty`

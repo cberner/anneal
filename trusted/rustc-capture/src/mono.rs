@@ -1661,7 +1661,11 @@ fn validate_resolved_instance<'tcx>(
             crate::extract::canonical_def_path_with_args(tcx, resolved_def, instance.args)
         ));
     }
-    if !matches!(tcx.def_kind(resolved_def), DefKind::Fn | DefKind::AssocFn) {
+    // A closure in a generic function has an instance for each instance of the
+    // function.
+    let is_callable = matches!(tcx.def_kind(resolved_def), DefKind::Fn | DefKind::AssocFn)
+        || crate::extract::is_closure_instance(tcx, instance);
+    if !is_callable {
         return Err(format!(
             "concrete instance `{}` is not a callable function definition",
             crate::extract::canonical_def_path_with_args(tcx, resolved_def, instance.args)

@@ -36,6 +36,8 @@ mod ref_holders;
 mod references_and_admission;
 #[path = "profile_v2_core_ops/schema_walk.rs"]
 mod schema_walk;
+#[path = "profile_v2_core_ops/slice_sort.rs"]
+mod slice_sort;
 #[path = "profile_v2_core_ops/targets.rs"]
 mod targets;
 

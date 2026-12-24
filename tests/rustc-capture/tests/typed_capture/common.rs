@@ -279,6 +279,23 @@ pub(crate) fn refused(source: &str, args: &[&str]) -> String {
     result.to_string()
 }
 
+/// Checks that capture refuses each public function of `source`, one per line,
+/// for the reason that `reasons` gives in the same order.
+pub(crate) fn each_refused(source: &str, args: &[&str], reasons: &[(&str, &str)]) {
+    let report = refused(source, &[args, &["--report-unsupported"]].concat());
+    let functions = source.lines().filter_map(|line| {
+        line.strip_prefix("pub fn ").or_else(|| line.strip_prefix("pub unsafe fn "))
+    });
+    let names: Vec<_> = functions.map(|f| f.split(['<', '(']).next().unwrap()).collect();
+    assert_eq!(names, reasons.iter().map(|(name, _)| *name).collect::<Vec<_>>());
+    for (name, reason) in reasons {
+        let entry = format!(r#""path":"{name}","reason":""#);
+        let start = report.find(&entry).unwrap_or_else(|| panic!("{name} is captured: {report}"));
+        let end = report[start..].find("\"}").unwrap() + start;
+        assert!(report[start..end].contains(reason), "{name}: {}", &report[start..end]);
+    }
+}
+
 /// The body of the function `name` in a manifest.
 pub(crate) fn body<'a>(manifest: &'a Value, name: &str) -> &'a Value {
     let bodies = manifest["program"]["bodies"].as_array().unwrap();

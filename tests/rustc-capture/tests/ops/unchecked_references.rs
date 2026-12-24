@@ -56,9 +56,9 @@ pub fn aligned(x: &mut [u8]) -> &mut [u16] { unsafe { x.align_to_mut().1 } }
 fn body_may_break_refs_tb_ignores_only_refused_functions() {
     let reasons = [
         ("non_null", "unsupported type: std::ptr::NonNull<u8>"),
-        ("box_from_raw", "body mixes Vec/Box heap-handle and raw-pointer locals"),
+        ("box_from_raw", "body mixes Box and raw-pointer locals"),
         ("box_leak", "unsupported core/alloc call `alloc::boxed::Box::<T, A>::leak`"),
-        ("vec_from_raw", "body mixes Vec/Box heap-handle and raw-pointer locals"),
+        ("vec_from_raw", "unsupported core/alloc call `alloc::vec::Vec::<T>::from_raw_parts`"),
         ("vec_set_len", "unsupported core/alloc call `alloc::vec::Vec::<T, A>::set_len`"),
         ("vec_leak", "unsupported core/alloc call `alloc::vec::Vec::<T, A>::leak`"),
         ("take", "core::mem::manually_drop::ManuallyDrop::<T>::take`"),

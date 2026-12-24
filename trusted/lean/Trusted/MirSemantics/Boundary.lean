@@ -734,7 +734,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .atomicFetchOr ty | .atomicFetchXor ty | .atomicFetchMax ty
   | .atomicFetchMin ty | .atomicAsPtr ty | .atomicGetMut ty
   | .atomicIntoInner ty
-  | .arrayEq ty _ | .vecNew ty | .vecWithCapacity ty | .boxNew ty
+  | .arrayEq ty _ | .vecNew ty | .vecWithCapacity ty | .vecAsPtr _ ty | .boxNew ty
   | .sliceFirstChunk ty _ | .sliceLastChunk ty _ | .sliceAsChunks ty _
   | .arrayRefTryFromSlice ty _ | .arrayTryFromSlice ty _
   | .partialEqNe ty | .scalarClone ty
@@ -1629,10 +1629,9 @@ well-formedness checks and fail-closed boundaries intact. -/
 
 /-- Static admission for executable Tree Borrows bodies
 (`mirProfileVersion = 3`): identical to `BodyStaticAdmittedV2` except lifting
-`!bodyMixesRefsAndRawPtrsV2` (while still rejecting
-`bodyMixesHeapHandleAndRawPtrTb` for `Vec`/`Box` encapsulation), permitting
-`isSupportedTbLocalTy`, and lifting `!bodyReturnsNestedRefV2`: entry and
-return validity (`entryRefsValidTb`) follows references stored behind
+`!bodyMixesRefsAndRawPtrsV2` (while still rejecting `bodyMixesBoxAndRawPtrTb`),
+permitting `isSupportedTbLocalTy`, and lifting `!bodyReturnsNestedRefV2`: entry
+and return validity (`entryRefsValidTb`) follows references stored behind
 references (`tbEntryNestedRefsValid`), so `&mut &mut T` and
 `&mut StructWithRef` signatures keep complete pointee validity checks. -/
 noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
@@ -1648,7 +1647,7 @@ noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     bodyFakeAddressOfValidV2 body &&
     body.locals.all isSupportedTbLocalTy &&
     bodyIteratorUsesValidV2 body &&
-    !bodyMixesHeapHandleAndRawPtrTb body &&
+    !bodyMixesBoxAndRawPtrTb body &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body
 
@@ -1664,7 +1663,7 @@ noncomputable def StubBodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     !body.locals.any tyHasOwnedSlicePtrV2 &&
     body.locals.all isSupportedTbLocalTy &&
     bodyIteratorUsesValidV2 body &&
-    !bodyMixesHeapHandleAndRawPtrTb body &&
+    !bodyMixesBoxAndRawPtrTb body &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body
 
@@ -1755,8 +1754,60 @@ mutual
     | t :: ts => tyPlainPointeesTb t && tyListPlainPointeesTb ts
 end
 
-/-- No byte of caller memory carries provenance, if no parameter has a type that
-stores a pointer in memory. Otherwise any byte may.
+mutual
+  /-- The offsets at which a value of type `ty` in memory stores pointers.
+  `none` if this model does not know them, or if one points to memory whose type
+  is not `tyPlainBytesTb`. -/
+  noncomputable def tyPtrWordsTb : MirTy → Option (List Nat)
+    | .ref _ pt | .rawPtr _ pt | .box pt =>
+      if tyPlainBytesTb pt then some [0] else none
+    | .vec elem => if tyPlainBytesTb elem then some [vecPtrOffsetV2] else none
+    | .struct_ l fs => tyListPtrWordsTb l.fieldOffsets fs
+    | ty => if tyPlainBytesTb ty then some [] else none
+
+  noncomputable def tyListPtrWordsTb :
+      List Nat → List MirTy → Option (List Nat)
+    | off :: offs, t :: ts =>
+      match tyPtrWordsTb t, tyListPtrWordsTb offs ts with
+      | some here, some rest => some (here.map (fun w => off + w) ++ rest)
+      | _, _ => none
+    | [], [] => some []
+    | _, _ => none
+end
+
+/-- Where the memory behind the arguments `vs : tys` stores pointers, as
+`tyPtrWordsTb`. -/
+noncomputable def argPtrWordsTb : List MirTy → List Val → Option (List MemPlace)
+  | ty :: tys, v :: vs =>
+    let here : Option (List MemPlace) :=
+      match ty, v with
+      | .ref _ pt, .ptr p | .rawPtr _ pt, .ptr p =>
+        match tyPtrWordsTb pt, p.allocId with
+        | some ws, some aid =>
+          some (ws.map (fun w => ⟨aid, p.offsetBytes.toNat + w⟩))
+        | some _, none => some []
+        | none, _ => none
+      | _, _ => if tyPlainPointeesTb ty then some [] else none
+    match here, argPtrWordsTb tys vs with
+    | some ws, some rest => some (ws ++ rest)
+    | _, _ => none
+  | _, _ => some []
+
+/-- Whether no byte of `bs`, which are the bytes of allocation `aid` from `off`
+on, carries provenance outside the pointers at `ptrWords`. -/
+noncomputable def provOnlyInWordsTb (ptrWords : List MemPlace) (aid : AllocId) :
+    Nat → List AllocByte → Bool
+  | _, [] => true
+  | off, b :: rest =>
+    (tbBytesHaveNoProv [b] ||
+        ptrWords.any (fun w =>
+          Nat.beq w.allocId aid && Nat.ble w.offset off &&
+            Nat.blt off (w.offset + (intLayout .isize).size))) &&
+      provOnlyInWordsTb ptrWords aid (off + 1) rest
+
+/-- A byte of caller memory carries provenance only where the type of a
+parameter stores a pointer (`argPtrWordsTb`). If that is not known, any byte
+may.
 
 A byte with provenance is part of a pointer, and its value is that of an offset
 in the allocation. The bytes that Rust prescribes are those of an address, so
@@ -1781,17 +1832,21 @@ without provenance. That is a valid entry too, and a run from it has undefined
 behavior if the real one does. A load at an integer type has the same result in
 both, and a load at a pointer type gives a pointer without provenance, which
 permits fewer accesses. So a claim does not say what provenance such bytes have
-after the run. The argument needs a state without provenance to be valid. It
-need not be valid if the type of a parameter stores a pointer in memory.
+after the run. The argument needs a state without provenance to be valid. Where
+the type of a parameter stores a pointer, it need not be, so those bytes can
+have it.
 
-The contract of an unsafe function can require that some bytes are a pointer,
-and they are not in the state without provenance. So `ValidEntryArgsTbWith` has
-this condition only for a safe function. An unsafe one that needs it must state
-it in its contract. -/
+The contract of an unsafe function can require that other bytes are a pointer
+too, and they are not in the state without provenance. So `ValidEntryArgsTbWith`
+has this condition only for a safe function. An unsafe one that needs it must
+state it in its contract. -/
 noncomputable def callerBytesPlainTb (paramTys : List MirTy)
-    (cm : CallerMemory) : Bool :=
-  !tyListPlainPointeesTb paramTys ||
-    cm.allocations.all (fun a => tbBytesHaveNoProv a.bytes)
+    (args : List Val) (cm : CallerMemory) : Bool :=
+  match argPtrWordsTb paramTys args with
+  | some ptrWords =>
+    cm.allocations.all (fun a =>
+      provOnlyInWordsTb ptrWords a.allocId 0 a.bytes)
+  | none => true
 
 /-- Check that entry arguments match `body`'s parameter list under Tree Borrows
 (`ValidEntryArgsTbWith`), supporting `&dyn Tr` pointee sizes and `UnsafeCell`
@@ -1813,7 +1868,7 @@ noncomputable def ValidEntryArgsTbWith (entryMeta : TbTypeMeta)
       (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb body.vtables)) = true →
     spansPairwiseDisjoint
       (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args body.vtables) = true) ∧
-  (body.isUnsafe || callerBytesPlainTb paramTys q.callerMem) = true ∧
+  (body.isUnsafe || callerBytesPlainTb paramTys q.args q.callerMem) = true ∧
   if !tyListHasDynV2 paramTys then
     ownedTreeOkV2 tbEntryMem (storedRefsAsRawListTb false paramTys) q.args = true
   else

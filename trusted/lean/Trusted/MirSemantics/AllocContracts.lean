@@ -1308,6 +1308,7 @@ noncomputable def execAllocCoreCallInfallible (m : MemoryState)
         | .error k => .error k
         | .ok v => .ok (v, m))
   | .vecLen, _ => some (.error .unsupported)
+  | .vecAsPtr _ _, _ => some (.error .unsupported)
   | .vecDeref, [(.ref _ (.vec elem), .ptr selfPtr)]
   | .vecIndexFull, [(.ref .shared (.vec elem), .ptr selfPtr), _] =>
     let full := match op with | .vecIndexFull => true | _ => false

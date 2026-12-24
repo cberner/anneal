@@ -505,6 +505,44 @@ theorem tb_fn_exit_direct_race_seq_tb_ok :
      | .err _ _ => false) = true :=
   rfl
 
+/-! ## 7. Witness 5: Threads Keep Heap Handles Apart from Raw Pointers -/
+
+/-- The first step of Thread 0 in `tb_fn_exit_protector_sync_ok`, if its caller
+and callee bodies have one more dead local each, of the given types. -/
+@[expose] noncomputable def handleApartStep (inCaller inCallee : MirTy) :
+    StepResult ConcurrentStateTb TerminalOut :=
+  let more (ty : MirTy) (b : Body) : Body :=
+    { b with locals := b.locals ++ [ty] }
+  let dead (f : FrameTb) : FrameTb :=
+    { f with
+      frame := { f.frame with locals := f.frame.locals ++ [.immediate none] }
+      localTags := f.localTags ++ [.none] }
+  evalConcStepV3Tb
+    { tbSyncProg 1 2 with
+      bodies := [more inCaller (t0CallerBody 1), more inCallee t0CalleeBody,
+        t1WorkerBody 2] }
+    { bodyMeta := [] } cT0FnExit
+    { tbSyncState0 with
+      threads := [
+        initConcThreadStateTb 0 [dead t0CalleeFrame0, dead t0CallerFrame0],
+        initConcThreadStateTb 1 [t1WorkerFrame0]] }
+
+/-- Witness 5 (`tb_thread_heap_handle_raw_ptr_unsupported`): a thread does not
+take a step if one of its frames has a heap handle and another a raw pointer.
+Either alone is supported. -/
+theorem tb_thread_heap_handle_raw_ptr_unsupported :
+    let vec : MirTy := .ref .mut (.vec (.int .i8 false))
+    let raw : MirTy := .rawPtr .mut u64Ty
+    let runs := fun (r : StepResult ConcurrentStateTb TerminalOut) =>
+      match r with
+      | .step _ => true
+      | .done _ | .fault _ => false
+    handleApartStep vec raw = .fault .unsupported ∧
+      handleApartStep raw vec = .fault .unsupported ∧
+      runs (handleApartStep vec vec) = true ∧
+      runs (handleApartStep raw raw) = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end Anneal.WeakMem.TbProtectorProof
 
 end

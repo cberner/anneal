@@ -2623,6 +2623,83 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "tb_vec_as_ptr_read_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The pointer from Vec::as_ptr has the permissions of a shared reference"
+anchor = "        | .ok (st3, ptrTag) => (.ok (.ptr v.ptr) st3.mem, ptrTag, st3)"
+replacement = "        | .ok (st3, _) => (.ok (.ptr v.ptr) st3.mem, bufTag, st3)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_vec_as_ptr_read_only"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_as_ptr_mutability"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::as_ptr takes a shared reference and Vec::as_mut_ptr a mutable one"
+anchor = "    if !Mutability.beq mutability inMut || !MirTy.beq elem inElem ||"
+replacement = "    if !MirTy.beq elem inElem ||"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_vec_as_ptr_types"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_as_ptr_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::as_ptr refuses a vector with another element type"
+anchor = "    if !Mutability.beq mutability inMut || !MirTy.beq elem inElem ||"
+replacement = "    if !Mutability.beq mutability inMut ||"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_vec_as_ptr_types"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_as_ptr_result"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::as_ptr refuses a result with another type"
+anchor = "        !MirTy.beq dstTy (.rawPtr mutability elem) then"
+replacement = "        false then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_vec_as_ptr_types"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_as_ptr_self"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::as_ptr reads the vector through self"
+anchor = """
+    else runSlice mutability mutability (.vec elem) (.ptr p) t0 fun st1 tag =>
+      match tbReadVector st1 elem p tag vecPtrOffsetV2, mutability with"""
+replacement = """
+    else let st1 := st
+      match tbReadVector st1 elem p (.ptrTag (Option.some 1)) vecPtrOffsetV2,
+        mutability with"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_vec_self"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_as_mut_ptr_self"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::as_mut_ptr reborrows self as a mutable reference"
+anchor = "    else runSlice mutability mutability (.vec elem) (.ptr p) t0 fun st1 tag =>"
+replacement = "    else runSlice .shared mutability (.vec elem) (.ptr p) t0 fun st1 tag =>"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_vec_self"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "tb_raw_access_refuses_pointers"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

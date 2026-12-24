@@ -2031,6 +2031,32 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
             Ok(ir::CoreCallOp::VecLen)
         }
+        // `library/alloc/src/vec/mod.rs:1972-1976,2056-2060`, `rust-lang/rust`
+        // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
+        //
+        // > "pub const fn as_ptr(&self) -> *const T {"
+        // > "pub const fn as_mut_ptr(&mut self) -> *mut T {"
+        "alloc::vec::Vec::<T, A>::as_ptr" | "alloc::vec::Vec::<T, A>::as_mut_ptr" => {
+            if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
+                return Err(format!(
+                    "`{path}` requires experimental Profile v3 Tree Borrows \
+                     (--experimental-tree-borrows)"
+                ));
+            }
+            check_alloc_global_arg(tcx, fn_args, 1, &path)?;
+            let elem_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing Vec element type in {path}"))?;
+            Ok(ir::CoreCallOp::VecAsPtr {
+                mutability: if path.ends_with("::as_mut_ptr") {
+                    ir::Mutability::Mut
+                } else {
+                    ir::Mutability::Shared
+                },
+                elem: ty(tcx, elem_ty)?,
+            })
+        }
         "alloc::vec::Vec::<T, A>::push" | "alloc::vec::Vec::<T>::push" => {
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
             Ok(ir::CoreCallOp::VecPush)

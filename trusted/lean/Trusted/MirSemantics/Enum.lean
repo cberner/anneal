@@ -913,9 +913,11 @@ mutual
 
   Owned data that contains a handle is never `isSupportedV2DataTy`: it may
   sit in a local, behind a reference, in a heap buffer, or in a fixed-size
-  array of owned data, but never behind a raw pointer, so the model's byte
-  encoding of a handle (`encodeValV2`) is never observable by reinterpreting
-  bytes. -/
+  array of owned data, but never behind a raw pointer. In Profile v2, the
+  model's byte encoding of a handle (`encodeValV2`) is therefore never
+  observable by reinterpreting bytes. In Profile v3, a raw pointer to a
+  neighboring field can reach a `Vec` (`bodyMixesBoxAndRawPtrTb`), whose
+  encoding is the layout that capture checks. -/
   noncomputable def isOwnedDataTyV2 : MirTy → Bool
     | .opaqueBoxedError | .opaquePanicLocation => true
     | .opaqueHandle l => opaqueHandleAdmitted l

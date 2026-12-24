@@ -1574,6 +1574,11 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::PanicAbort => "Trusted.MirAst.CoreCallOp.panicAbort".into(),
 
         CoreCallOp::VecLen => "Trusted.MirAst.CoreCallOp.vecLen".into(),
+        CoreCallOp::VecAsPtr { mutability, elem } => format!(
+            "(Trusted.MirAst.CoreCallOp.vecAsPtr Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, elem, indent)
+        ),
         CoreCallOp::VecPush => "Trusted.MirAst.CoreCallOp.vecPush".into(),
         CoreCallOp::VecResize => "Trusted.MirAst.CoreCallOp.vecResize".into(),
         CoreCallOp::VecExtendFromSlice => "Trusted.MirAst.CoreCallOp.vecExtendFromSlice".into(),
@@ -1870,14 +1875,16 @@ fn render_tb_facts(f: &ir::TbLocalFacts) -> String {
 fn render_tb_type_meta(body: &ir::Body) -> String {
     let facts_list =
         list(body.tb_local_facts(), |(lid, f)| format!("({lid}, {})", render_tb_facts(f)));
-    if body.tb_struct_field_facts().is_empty() {
-        format!("{{ localFacts := {facts_list} }}")
+    let sff = if body.tb_struct_field_facts().is_empty() {
+        String::new()
     } else {
         let sff_list = list(body.tb_struct_field_facts(), |((sid, fi), f)| {
             format!("(({sid}, {fi}), {})", render_tb_facts(f))
         });
-        format!("{{ localFacts := {facts_list}, structFieldFacts := {sff_list} }}")
-    }
+        format!(", structFieldFacts := {sff_list}")
+    };
+    let cell_vecs = if body.tb_cell_vecs() { ", cellVecs := true" } else { "" };
+    format!("{{ localFacts := {facts_list}{sff}{cell_vecs} }}")
 }
 
 fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str) -> String {
@@ -1894,10 +1901,10 @@ fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str)
     };
     let feature_field = target_feature_field(body.target_feature.iter().copied(), field_col);
     let tb_meta_field =
-        if body.tb_local_facts().is_empty() && body.tb_struct_field_facts().is_empty() {
-            String::new()
-        } else {
+        if body.has_tb_type_meta() {
             format!(",\n{field_pad}tbMeta := {}", render_tb_type_meta(body))
+        } else {
+            String::new()
         };
     format!(
         "{{\n\
@@ -1986,7 +1993,7 @@ fn render_tb_program_meta_def(bodies: &[ir::Body]) -> String {
     let entries: Vec<String> = bodies
         .iter()
         .enumerate()
-        .filter(|(_, b)| !b.tb_local_facts().is_empty() || !b.tb_struct_field_facts().is_empty())
+        .filter(|(_, b)| b.has_tb_type_meta())
         .map(|(def_id, b)| format!("({def_id}, {})", render_tb_type_meta(b)))
         .collect();
     let body_meta_expr = list(&entries, Clone::clone);

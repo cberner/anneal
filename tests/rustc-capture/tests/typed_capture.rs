@@ -57,6 +57,8 @@ mod generics_and_mono;
 mod iterators;
 #[path = "ops/library_bodies.rs"]
 mod library_bodies;
+#[path = "ops/library_closures.rs"]
+mod library_closures;
 #[path = "ops/neon_targets.rs"]
 mod neon_targets;
 #[path = "ops/panic_args.rs"]

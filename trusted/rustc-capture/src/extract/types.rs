@@ -44,6 +44,7 @@ use super::{
 use crate::{
     ctfe,
     ir::{self, IntTy, IntWidth},
+    mir_shared::closures_by_path,
 };
 
 thread_local! {
@@ -2587,12 +2588,16 @@ pub(super) fn tuple_ty<'tcx>(
 /// struct), using defining paths
 /// (`with_no_trimmed_paths` and `with_no_visible_paths`) so visible re-exports
 /// (such as `std::ops::Range` vs `core::ops::range::Range`) cannot alter the
-/// key.
+/// key. A closure in the type counts as its path ([`closures_by_path`]).
 pub(super) fn std_adt_key(t: ty::Ty<'_>) -> String {
-    let printed = rustc_middle::ty::print::with_no_trimmed_paths!(
-        rustc_middle::ty::print::with_no_visible_paths!(format!("{t:?}"))
-    );
-    format!("anneal:adt:v1:{printed}")
+    // Printing the type needs the context of this thread, too.
+    ty::tls::with(|tcx| {
+        let t = closures_by_path(tcx, tcx.lift(t));
+        let printed = rustc_middle::ty::print::with_no_trimmed_paths!(
+            rustc_middle::ty::print::with_no_visible_paths!(format!("{t:?}"))
+        );
+        format!("anneal:adt:v1:{printed}")
+    })
 }
 
 /// Key a sysroot payload enum instantiation such as `Result<T, E>` or

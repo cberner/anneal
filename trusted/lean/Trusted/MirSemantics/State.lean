@@ -1553,8 +1553,9 @@ def FrameTb.mk (frameId : Nat) (frame : FrameState)
 body, and whether it has entered a body that can break references
 (`bodyMayBreakRefsTb`) and one with raw pointers (`bodyHasRawPtrLocalTb`). The
 end of the run needs them (`tbCallerSafe`), and the references in `lent`
-(`tbLendBuffer`), each with its allocation and its tag. `fnPtrs` says whether
-the program can read a function pointer (`programHasFnPtrTb`). -/
+(`tbLendBuffer`) and `watched` (`tbWatchAlloc`), each with its allocation and
+its tag. `fnPtrs` says whether the program can read a function pointer
+(`programHasFnPtrTb`). -/
 structure TbRun where
   argTys : List MirTy := []
   args : List Val := []
@@ -1563,6 +1564,7 @@ structure TbRun where
   fnPtrs : Bool := false
   rawPtrsUsed : Bool := false
   lent : List (AllocId × Nat) := []
+  watched : List (AllocId × Nat) := []
 
 /-- Whole-machine state under Tree Borrows execution (`MirProfileV3Tb`). -/
 structure StateTb where
@@ -2804,7 +2806,9 @@ mutual
   derived from the caller's own borrow of them, so the body may use them
   with the caller's full permission: caller-side aliasing of references
   behind references is assumed (`DisclosedGap.callerNestedRefAliasing`), as
-  it is for raw pointers (`DisclosedGap.callerRawPtrAliasing`). -/
+  it is for raw pointers (`DisclosedGap.callerRawPtrAliasing`). But the end of
+  the run refuses a write to a place that the caller reaches through such a
+  reference and shares (`tbReadOnlyKept`). -/
   noncomputable def tbSeedEntryValMemTags (vtables : List VTableDesc)
       (roots : List (AllocId × Nat)) (m : MemoryState) (fuel : Nat)
       (val : Val) (ty : MirTy) (acc : List MemPtrTag) : List MemPtrTag :=
@@ -2902,19 +2906,53 @@ noncomputable def tbLendBuffer (st : StateTb) (aid : AllocId) : StateTb :=
     | _ => (st, 0)
   { st with run := { st.run with lent := (aid, tag) :: st.run.lent } }
 
+/-- Give the caller of the run a shared reference to the whole allocation `aid`
+that has not accessed anything yet. From now on, every write to a byte takes
+away its permission for that byte, and nothing else does. So the end of the run
+can tell which bytes the run wrote (`tbReadOnlyKept`). -/
+noncomputable def tbWatchAlloc (st : StateTb) (aid : AllocId) : StateTb :=
+  match tbReborrowOnePtr st Option.none .default_ false .shared false
+      ⟨Option.some aid, 0, .isize⟩
+      (.ptrTag (tbLookupRootTag aid st.allocRootTags)) { isFreeze := true } 0
+      with
+  | .ok (st, .ptrTag (Option.some tag)) =>
+    { st with run := { st.run with watched := (aid, tag) :: st.run.watched } }
+  | _ => st
+
+/-- Whether `ty` is the type of a reference. -/
+noncomputable def tyIsRefTb : MirTy → Bool
+  | .ref _ _ => true
+  | _ => false
+
+/-- Whether a value of type `ty` leads to a reference that is stored in memory:
+behind another reference, or in the buffer of a `Vec` or `Box`. -/
+noncomputable def tyStoresRefTb (ty : MirTy) : Bool :=
+  tyReachesTb (fun ty => match ty with
+    | .ref _ pt | .vec pt | .box pt => tyReachesTb tyIsRefTb pt
+    | _ => false) ty
+
 /-- Record that the run enters `body`. From the first body with raw pointers on,
 the caller has a reference to each heap buffer that it lends to the run through
 a shared reference to a `Vec` or to a slice of them. Safe code can have such
 references to the elements, and a write to the buffer ends them. The write
 itself is not undefined behavior, because a reference to a `Vec` does not
 restrict the pointer in it, so only the end of the run can find it
-(`tbLentUsable`). -/
+(`tbLentUsable`).
+
+The same goes for what an argument reaches through a reference that is stored in
+memory, because the model gives such a reference the root tag of its allocation,
+which permits every access. So if there is one, the run is watched for writes to
+the memory of the caller (`tbWatchAlloc`). -/
 noncomputable def tbEnterBody (body : Body) (st : StateTb) : StateTb :=
   let st :=
     if !bodyMayBreakRefsTb body then st
     else { st with run := { st.run with mayBreakRefs := true } }
   if st.run.rawPtrsUsed || !bodyHasRawPtrLocalTb body then st
   else
+    let st :=
+      if !st.run.argTys.any tyStoresRefTb then st
+      else st.callerMem.allocations.foldl
+        (fun st a => tbWatchAlloc st a.allocId) st
     let shared := (st.run.argTys.zip st.run.args).filter (fun x =>
       match x.1 with
       | .ref .shared pt => tyHasHeapHandleTb pt

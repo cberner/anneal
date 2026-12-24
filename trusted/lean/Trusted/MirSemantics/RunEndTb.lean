@@ -42,10 +42,12 @@ references with which safe code causes some, for example a `&mut u8` to a
 - Every function pointer that the caller finds points to a function, and every
   `str` is UTF-8 (`tbPromisesKept`).
 
-Of a run that uses raw pointers, it asks two more:
+Of a run that uses raw pointers, it asks three more:
 
 - Each `Vec` of the caller owns its buffer alone (`tbHandlesUsable`).
 - The run wrote to no buffer that the caller only lent to it (`tbLentUsable`).
+- The run wrote to no place behind a stored reference that the caller shares
+  with others (`tbReadOnlyKept`).
 
 It refuses every such run that may have a `Vec` with an `UnsafeCell` inside or
 around it (`TbTypeMeta.cellVecs`).
@@ -58,9 +60,7 @@ although it has known errors (such as rust-lang/rust#25860). It also asks
 nothing of a run with arguments that no safe caller has (`tbPlacesClash`).
 
 The end check concerns values and borrow states at the end of the run. Capture
-does not record lifetimes, so it does not reason about them (#142). Nor does it
-notice a write through a `&mut T` that the caller has behind a shared reference,
-because the model gives such a `&mut T` the root tag (#148).
+does not record lifetimes, so it does not reason about them (#142).
 -/
 
 /-- How a caller reaches a place. -/
@@ -444,7 +444,7 @@ noncomputable def tbHadBoth (r : TbPlace) (i : Nat) (a : TbPlace) (j : Nat) :
 `a`. Each reference that the caller had at the start has the root tag, so it
 counts as the origin of all others to the same allocation. That is wrong if the
 run made `r` from another one of these, which this model cannot tell
-(`DisclosedGap.callerNestedRefAliasing`, #148). -/
+(`DisclosedGap.callerNestedRefAliasing`). -/
 noncomputable def TbPlace.madeFrom (st : StateTb) (r a : TbPlace) : Bool :=
   a.hasRootTag st ||
     match r.span, r.tag, a.tag with
@@ -594,6 +594,34 @@ noncomputable def tbPlacesBefore (vtables : List VTableDesc) (st : StateTb)
   tbArgPlaces vtables st
     (fun _ _ _ v => tbStampValFromRoots st.allocRootTags v) tys st.callerMem
 
+/-- Whether the caller of a run with raw pointers can still use the place `p`
+that it reached through a stored reference at the start. If any reference on the
+way there is shared, safe code of the caller can have another reference to `p`
+from before the run and read through it afterwards. A write by the run ends that
+one, even if it does not change the value. The run was watched for writes
+(`tbWatchAlloc`), because the model does not give a stored reference a tag that
+forbids them. A call that gets a `&mut` to `p` counts as a write
+(`TbTypeMeta.implicitWrites`).
+
+If all references on the way are mutable, the run may write there. This cannot
+tell a write through them from one through a shared `UnsafeCell` that also
+reaches `p`, although that one ends them. `DisclosedGap.callerNestedRefAliasing`
+covers this case (#153).
+
+This makes no exception for an `UnsafeCell`, where a write would be fine.
+Capture refuses every stored reference that is in one or leads to one, except to
+a `Vec`, for which `tbCallerSafe` refuses the run (`TbTypeMeta.cellVecs`). A
+place that this model does not know may have other places behind it, so it does
+not count as usable. -/
+noncomputable def tbReadOnlyKept (st : StateTb) (p : TbPlace) : Bool :=
+  match p.span with
+  | none => false
+  | some (aid, off, size) =>
+    p.path.unique ||
+      match tbLookupRootTag aid st.run.watched with
+      | some tag => tbPermits aid off size [(some tag, false)] st
+      | none => false
+
 /-- Whether the caller of a run can use what the run gave it, together with what
 it has: the places behind the returned value, and those behind each reference
 that is stored behind an argument.
@@ -612,7 +640,9 @@ that is stored behind an argument.
   all stored references.
 - A reference to a `Vec` that a run with raw pointers returns can let the caller
   free the buffer. So an argument must lead to the same `Vec`. Then
-  `tbHandlesUsable` checks that no other one has that buffer. -/
+  `tbHandlesUsable` checks that no other one has that buffer.
+- A run with raw pointers wrote to no place that the caller reached through a
+  stored reference and that it shares with others (`tbReadOnlyKept`). -/
 noncomputable def tbPlacesKept (vtables : List VTableDesc) (st : StateTb)
     (ret : Option (MirTy × Val × TbTagVal)) (after : CallerMemory) : Bool :=
   let tys := tbKeptTyList st.run.argTys
@@ -638,7 +668,9 @@ noncomputable def tbPlacesKept (vtables : List VTableDesc) (st : StateTb)
           now.any (tbPlaceWithin r))) &&
     stored.all (fun r =>
       now.all (fun a => a.path.stored || agree (borrows r a) r a)) &&
-    tbAllPairs (agree false) returned && tbAllPairs (agree false) stored
+    tbAllPairs (agree false) returned && tbAllPairs (agree false) stored &&
+    (!st.run.rawPtrsUsed ||
+      (before.filter (fun p => p.path.stored)).all (tbReadOnlyKept st))
 
 mutual
   /-- Whether each function pointer in a value of type `ty` points to a

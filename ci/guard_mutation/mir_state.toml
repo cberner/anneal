@@ -865,16 +865,6 @@ theorem_name = "refute_boundary_v2_transmute_to_fn_ptr_is_prov_source"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "cursor_local_confinement"
-target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
-target_module = "Trusted/MirSemantics/State"
-description = "Private iterator locals cannot escape or expose logical fields"
-anchor = "  iteratorUsesValidFromV2 body 0 body.locals"
-replacement = "  true"
-fixture_module = "StateRefutations"
-theorem_name = "refute_cursor_local_confinement"
-
-[[guards]]
 guard_id = "state_v2_neon_transfer_store_u8"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"

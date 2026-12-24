@@ -381,7 +381,8 @@ noncomputable def SatisfiesPostV2 (p : Program) (q : Query)
    raw pointers remain unconstrained (and wide raw `dyn Trait` pointers enforce
    valid vtable metadata while leaving their data pointers unconstrained, so
    unsafe functions must explicitly discharge raw pointer safety in
-   `SpecsV2.safety`);
+   `SpecsV2.safety`). `iteratorSlicesOkV2` asks both of the slices that a slice
+   iterator behind a reference has left;
 4. the heap buffers owned by the arguments, by value or through references,
    form a forest disjoint from every uniquely held argument's storage
    (`ownedTreeOkV2`);
@@ -461,14 +462,14 @@ noncomputable def ValidEntryArgsV2 (body : Body) (q : Query) : Prop :=
   checkArgsMatchV2 q.args paramTys = true ∧
   refsValidInMemList entryMem paramTys q.args = true ∧
   spansPairwiseDisjoint (valueAccessSpansList entryMem paramTys q.args) = true ∧
-  argsFitTargetV2 q.args (
+  argsFitTargetV2 q.args (iteratorSlicesOkV2 entryMem paramTys q.args (
     if !tyListHasDynV2 paramTys then
       ownedTreeOkV2 entryMem paramTys q.args = true
     else
       refsValidInMemListWithVTables body.vtables entryMem paramTys q.args = true ∧
       spansPairwiseDisjoint
         (valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) = true ∧
-      ownedTreeOkWithVTablesV2 body.vtables entryMem paramTys q.args = true)
+      ownedTreeOkWithVTablesV2 body.vtables entryMem paramTys q.args = true))
 
 /-- Check that all vtable method slot indices are pairwise distinct. -/
 noncomputable def vtableMethodSlotsDistinct :
@@ -776,6 +777,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .sliceZip
   | .sliceChunksExact
   | .sliceNext
+  | .iterator _
   | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .intToBeBytes _ _
   | .intFromBeBytes _ _ | .intToNeBytes _ _ | .intFromNeBytes _ _

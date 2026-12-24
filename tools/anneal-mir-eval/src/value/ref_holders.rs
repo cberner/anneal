@@ -22,8 +22,9 @@ pub const fn is_option_ref_pointee_v2(pointee: &Ty) -> bool {
     !matches!(pointee, Ty::Ref { .. } | Ty::FmtFormatter | Ty::DynTrait { .. })
 }
 
-/// Whether every component of `ty` is a reference, an `Option` of one, or owned
-/// data without a heap buffer (`Trusted.MirSemantics.isRefDataTyV2`).
+/// Whether every component of `ty` is a reference, an `Option` of one, a
+/// `Range<usize>`, or owned data without a heap buffer
+/// (`Trusted.MirSemantics.isRefDataTyV2`).
 pub fn is_ref_data_ty_v2(ty: &Ty) -> bool {
     match ty {
         Ty::Ref { pointee, .. } => match pointee.as_ref() {
@@ -34,7 +35,9 @@ pub fn is_ref_data_ty_v2(ty: &Ty) -> bool {
             matches!(elem.as_ref(), Ty::Ref { pointee, .. } if is_option_ref_pointee_v2(pointee))
                 && is_ref_data_ty_v2(elem)
         }
-        Ty::Struct(sty) => !is_slice_iterator_state(ty) && sty.fields.iter().all(is_ref_data_ty_v2),
+        Ty::Range { elem } if elem.is_usize() => true,
+        Ty::Struct(sty) => sty.fields.iter().all(is_ref_data_ty_v2),
+        Ty::AdtEnum(aty) => aty.variants.iter().all(is_ref_data_ty_v2),
         _ => is_owned_data_ty_v2(ty) && !has_heap_handle_v2(ty),
     }
 }
@@ -45,10 +48,19 @@ pub fn is_ref_holder_ty_v2(ty: &Ty) -> bool {
     let may_hold = match ty {
         Ty::Ref { .. } => true,
         Ty::Option { elem } => matches!(elem.as_ref(), Ty::Ref { .. }),
-        Ty::Struct(sty) => sty.fields.iter().any(has_ptr_or_ref_leaf_v2),
+        Ty::Struct(sty) => {
+            sty.fields.iter().any(has_ptr_or_ref_leaf_v2) && !is_slice_iterator_state(ty)
+        }
+        Ty::AdtEnum(_) => !is_owned_data_ty_v2(ty),
         _ => false,
     };
     may_hold && is_ref_data_ty_v2(ty)
+}
+
+/// Whether a place of type `ty` holds references: [`is_ref_holder_ty_v2`], or
+/// the state of a slice iterator (`Trusted.MirSemantics.isRefPlaceTyV2`).
+pub fn is_ref_place_ty_v2(ty: &Ty) -> bool {
+    is_ref_holder_ty_v2(ty) || is_slice_iterator_state(ty)
 }
 
 /// Whether `ty` holds, by value, a reference to a place that holds references

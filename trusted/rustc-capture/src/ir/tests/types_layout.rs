@@ -1495,6 +1495,26 @@ fn niche_field_untagged_mirrors_lean() {
             StructTy::try_new_variant_tb(102, 8, 3, vec![0], vec![ref_u64.clone()]).unwrap())
     };
     assert!(niche_field_untagged(&ref_opt(0), 1, 0, &ref_u64));
+    assert!(!niche_field_only_sequential(&ref_opt(0), 1, 0, &ref_u64));
+    // A wide reference, or a struct with a reference, that holds the tag, and a
+    // field next to it (`refute_tb_mut_borrow_niche`).
+    let bytes = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty.clone()) }),
+    };
+    let holder =
+        Ty::Struct(StructTy::try_new_ptr_or_ref(74, 8, 3, vec![0], vec![ref_u64.clone()]).unwrap());
+    let slot = |size: usize, first: &Ty| {
+        let fields = vec![first.clone(), u8_ty.clone()];
+        let payload = StructTy::try_new_variant(122, size + 8, 3, vec![0, size], fields).unwrap();
+        niche(12, size + 8, 3, IntWidth::Isize, (0, u64::MAX as u128), 0, payload)
+    };
+    for (size, field) in [(16, &bytes), (8, &holder)] {
+        let slot = slot(size, field);
+        assert!(niche_field_untagged(&slot, 1, 0, field), "{field:?}");
+        assert!(niche_field_only_sequential(&slot, 1, 0, field), "{field:?}");
+        assert!(!niche_field_only_sequential(&slot, 1, 1, &u8_ty), "{field:?}");
+    }
     // A niche other than null is not one a valid reference avoids.
     assert!(!niche_field_untagged(&ref_opt(1), 1, 0, &ref_u64));
     assert!(!niche_field_untagged(&ref_opt(0), 0, 0, &ref_u64));

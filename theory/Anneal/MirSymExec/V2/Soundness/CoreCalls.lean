@@ -112,6 +112,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .sliceZip => false
   | .sliceChunksExact => false
   | .sliceNext => false
+  | .iterator _ => false
   | .memReplace _ => false
   | .memSwap _ => false
   | .manuallyDropNew _ => false
@@ -834,6 +835,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceZip
   | sliceChunksExact
   | sliceNext
+  | iterator _
   | memReplace _
   | memZeroed _
   | memSizeOfVal _
@@ -980,6 +982,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .sliceZip => false
   | .sliceChunksExact => false
   | .sliceNext => false
+  | .iterator _ => false
   | .memReplace _ => false
   | .memSwap _ => false
   | .manuallyDropNew _ => false
@@ -1336,7 +1339,7 @@ private theorem execMemReplace_adtOptionNone_of_read_write {m mNext : MemoryStat
     let ⟨s0, s1, t, hVs⟩ := adtOptionShapeV2_inv hShape
     subst hVs
     unfold refsValidInMem
-    cases isRefEnumTyV2 (.adtEnum l [.struct_ s0 [], .struct_ s1 [t]]) <;> rfl
+    cases isRefHolderTyV2 (.adtEnum l [.struct_ s0 [], .struct_ s1 [t]]) <;> rfl
   rw [ite_bool_false hG1, ite_bool_false (by rw [hRefVal]; rfl), hRef]
   dsimp only
   unfold writeMemPtrV2 at hWrite
@@ -2073,6 +2076,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceZip
   | sliceChunksExact
   | sliceNext
+  | iterator _
   | memReplace _ | memZeroed _ | memSizeOfVal _ | memAlignOfVal _
   | memSizeOf _ | cmpClamp _ _ | memSwap _
   | manuallyDropNew _ | manuallyDropIntoInner _ | manuallyDropDeref _ _

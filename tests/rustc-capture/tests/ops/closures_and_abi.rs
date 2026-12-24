@@ -578,6 +578,107 @@ fn a_closure_takes_an_argument_tuple_built_elsewhere() {
     assert_eq!(kinds.iter().filter(|k| *k == "call").count(), 1, "{kinds:?}");
 }
 
+/// A caller can run a closure that a selected function returns, and no command
+/// line can select the closure. So its body is captured with the function,
+/// wherever it is in the result.
+#[test]
+fn a_selected_function_brings_the_closures_that_it_returns() {
+    for source in [
+        &b"pub fn selected(y: u32) -> impl Fn(u32) -> u32 { move |x| x ^ y }\n"[..],
+        b"pub fn selected(y: u32) -> Option<impl Fn(u32) -> u32> { Some(move |x| x ^ y) }\n",
+        b"pub fn selected(y: u32) -> (u8, impl Fn(u32) -> u32) { (0, move |x| x ^ y) }\n",
+        b"pub struct Held<F> { pub f: F }\n\
+          pub fn selected(y: u32) -> Held<impl Fn(u32) -> u32> { Held { f: move |x| x ^ y } }\n",
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let closure = "rust-path-v1::selected::{closure#0}";
+        assert_eq!(body_terminator_kinds(&fixture.manifest(), closure), ["ret"]);
+    }
+    let fixture = Capture::new(
+        b"fn shift<T: Copy>(y: T) -> impl Fn(T) -> (T, T) { move |x| (x, y) }\n\
+          pub fn selected(y: u32) -> impl Fn(u32) -> (u32, u32) { shift(y) }\n",
+    );
+    let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let closure = "rust-path-v1::shift::<u32>::{closure#0}";
+    assert_eq!(body_terminator_kinds(&fixture.manifest(), closure), ["ret"]);
+
+    let fixture = Capture::new(
+        b"pub fn selected() -> impl Fn() { || unsafe { core::arch::asm!(\"nop\") } }\n",
+    );
+    let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let refused = &status(&out)["unsupported"][0];
+    assert_eq!(refused["path"], "selected::{closure#0}", "{refused}");
+    fixture.assert_no_capture_artifacts();
+}
+
+/// Specifications may name the id of a captured type, so code elsewhere in the
+/// crate must not change it.
+#[test]
+fn unrelated_items_keep_the_id_of_a_type_with_a_closure() {
+    let source = "pub fn selected(y: u32) -> u32 {\n\
+                      let f = Some(move |x: u32| x ^ y);\n\
+                      match f { Some(f) => f(1), None => 0 }\n\
+                  }\n";
+    let other = "pub struct Other(u8);\n\
+                 pub fn other() -> u32 { let one = || 1; one() }\n";
+    let [alone, after_other] = [source.to_owned(), format!("{other}{source}")].map(|source| {
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let manifest = fixture.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let selected = bodies.iter().find(|b| b["identity"] == "rust-path-v1::selected").unwrap();
+        selected["local_tys"].clone()
+    });
+    assert_eq!(alone, after_other);
+}
+
+/// In the sequential model, a closure may be a part of an argument or of the
+/// result of a captured function. The other models refuse this.
+#[test]
+fn only_the_sequential_model_passes_closures_between_functions() {
+    for (name, source, needle) in [
+        (
+            "returned-closure",
+            &b"pub fn selected(y: u32) -> impl Fn(u32) -> u32 {\n\
+                   move |x| x.wrapping_add(y)\n\
+               }\n"[..],
+            "returning a closure",
+        ),
+        (
+            "generic-hof-returns-closure",
+            b"fn id<F>(f: F) -> F { f }\n\
+              pub fn selected(y: u32) -> u32 {\n\
+                  let g = id(move || y);\n\
+                  g()\n\
+              }\n",
+            "closure value escapes into a call",
+        ),
+        (
+            "argument-holds-closure",
+            b"fn call<F: Fn() -> u32>(p: (F, u8)) -> u32 { (p.0)() }\n\
+              pub fn selected(y: u32) -> u32 {\n\
+                  call((move || y, 1))\n\
+              }\n",
+            "closure value escapes into a call",
+        ),
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{name}: {}\n{}", stdout(&out), stderr(&out));
+        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+        for mode in ["--experimental-tree-borrows", "--concurrent"] {
+            let fixture = Capture::new(source);
+            let out = fixture.selected_command().args(["--panic=abort", mode]).output().unwrap();
+            assert_refused(name, &fixture, &out, needle);
+        }
+    }
+}
+
 #[test]
 fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
     for (name, src, needle) in [
@@ -597,13 +698,6 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
             "closure value escapes into a call",
         ),
         (
-            "returned-closure",
-            &b"pub fn selected(y: u32) -> impl Fn(u32) -> u32 {\n\
-                   move |x| x.wrapping_add(y)\n\
-               }\n"[..],
-            "returning a closure",
-        ),
-        (
             "fn-pointer-coercion",
             &b"pub fn selected() -> u32 {\n\
                    let f: fn(u32) -> u32 = |x| x.wrapping_add(1);\n\
@@ -619,23 +713,6 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
                    f(3)\n\
                }\n"[..],
             "closure value escapes through",
-        ),
-        (
-            "generic-hof-returns-closure",
-            &b"fn id<F>(f: F) -> F { f }\n\
-               pub fn selected(y: u32) -> u32 {\n\
-                   let g = id(move || y);\n\
-                   g()\n\
-               }\n"[..],
-            "closure value escapes into a call",
-        ),
-        (
-            "argument-holds-closure",
-            &b"fn call<F: Fn() -> u32>(p: (F, u8)) -> u32 { (p.0)() }\n\
-               pub fn selected(y: u32) -> u32 {\n\
-                   call((move || y, 1))\n\
-               }\n"[..],
-            "closure value escapes into a call",
         ),
         (
             "generic-hof-diverging-call",
@@ -694,28 +771,6 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
         "interior-mutable-closure: unexpected {tb_fail}"
     );
     tb_bad.assert_no_capture_artifacts();
-}
-
-/// Specifications may name the id of a captured type, so code elsewhere in the
-/// crate must not change it.
-#[test]
-fn unrelated_items_keep_the_id_of_a_type_with_a_closure() {
-    let source = "pub fn selected(y: u32) -> u32 {\n\
-                      let f = Some(move |x: u32| x ^ y);\n\
-                      match f { Some(f) => f(1), None => 0 }\n\
-                  }\n";
-    let other = "pub struct Other(u8);\n\
-                 pub fn other() -> u32 { let one = || 1; one() }\n";
-    let [alone, after_other] = [source.to_owned(), format!("{other}{source}")].map(|source| {
-        let fixture = Capture::new(source.as_bytes());
-        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-        let manifest = fixture.manifest();
-        let bodies = manifest["program"]["bodies"].as_array().unwrap();
-        let selected = bodies.iter().find(|b| b["identity"] == "rust-path-v1::selected").unwrap();
-        selected["local_tys"].clone()
-    });
-    assert_eq!(alone, after_other);
 }
 
 /// Profile v2 captures concrete `FnDef` values (1-aligned ZSTs) and non-null

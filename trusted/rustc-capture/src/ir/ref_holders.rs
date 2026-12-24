@@ -41,9 +41,9 @@ impl Ty {
     }
 
     /// Whether every component of this type is a reference, an `Option` of one,
-    /// or owned data that owns no heap buffer
+    /// a `Range<usize>`, or owned data that owns no heap buffer
     /// (`Trusted.MirSemantics.isRefDataTyV2`).
-    pub(super) fn is_ref_data_v2(&self) -> bool {
+    pub(crate) fn is_ref_data_v2(&self) -> bool {
         match self {
             Self::Ref { pointee, .. } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
@@ -55,10 +55,9 @@ impl Ty {
                 matches!(&**elem, Self::Ref { pointee, .. } if pointee.is_option_ref_pointee_v2())
                     && elem.is_ref_data_v2()
             }
-            Self::Struct(sty) => {
-                self.slice_iterator_fields().is_none()
-                    && sty.fields().iter().all(Self::is_ref_data_v2)
-            }
+            Self::Range { .. } => true,
+            Self::Struct(sty) => sty.fields().iter().all(Self::is_ref_data_v2),
+            Self::AdtEnum(aty) => aty.variants().iter().all(Self::is_ref_data_v2),
             _ => self.is_owned_data() && !self.has_heap_handle_v2(),
         }
     }
@@ -67,7 +66,17 @@ impl Ty {
     /// reference to the place follow
     /// (`Trusted.MirSemantics.isRefHolderTyV2`).
     pub fn is_ref_holder_v2(&self) -> bool {
-        self.has_ref_v2() && self.is_ref_data_v2()
+        match self {
+            Self::Ref { .. } => self.is_ref_data_v2(),
+            Self::Option { elem } => matches!(&**elem, Self::Ref { .. }) && self.is_ref_data_v2(),
+            Self::Struct(_) => {
+                self.has_ptr_or_ref_leaf_v2()
+                    && self.slice_iterator_fields().is_none()
+                    && self.is_ref_data_v2()
+            }
+            Self::AdtEnum(_) => !self.is_owned_data() && self.is_ref_data_v2(),
+            _ => false,
+        }
     }
 
     /// Whether a value of this type holds a reference or a raw pointer
@@ -94,6 +103,56 @@ impl Ty {
             Self::AdtEnum(aty) => any(aty.variants()),
             _ => false,
         }
+    }
+
+    /// Whether this type consists of `Range<usize>`s and plain data
+    /// (`Trusted.MirSemantics.isRangeDataTyV2`).
+    fn is_range_data_v2(&self) -> bool {
+        match self {
+            Self::Range { .. } => true,
+            Self::Struct(sty) => sty.fields().iter().all(Self::is_range_data_v2),
+            Self::AdtEnum(aty) => aty.variants().iter().all(Self::is_range_data_v2),
+            _ => self.is_supported_v2_data(),
+        }
+    }
+
+    /// Whether this type is an iterator that a local may refer to: the state of
+    /// a slice iterator, or `Range<usize>`s with nothing but plain data around
+    /// them (`Trusted.MirSemantics.isIteratorTyV2`).
+    pub(crate) fn is_iterator_v2(&self) -> bool {
+        self.slice_iterator_fields().is_some() && self.is_ptr_or_ref_struct_v2()
+            || self.is_range_data_v2() && !self.is_supported_v2_data()
+    }
+
+    /// Whether every reference in this type, a field of the state of a slice
+    /// iterator or the item of one, is to elements that every model of Profile
+    /// v2 iterates over (`Trusted.MirSemantics.itemsAreScalarV2`).
+    fn items_are_scalar_v2(&self) -> bool {
+        match self {
+            Self::Ref { pointee, .. } => match &**pointee {
+                Self::Slice { elem } => elem.is_array_eq_elem_supported(),
+                elem => elem.is_array_eq_elem_supported(),
+            },
+            Self::Tuple { fields } if fields.len() == 2 => {
+                fields.iter().all(Self::items_are_scalar_v2)
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether this type is an iterator that only the sequential Profile v2
+    /// model has (`Trusted.MirSemantics.isSequentialIteratorV2`). Every model
+    /// has slice iterators over scalars, `Range<usize>`, and `Rev` of one.
+    fn is_sequential_iterator_v2(&self) -> bool {
+        let in_every_model = match self {
+            Self::Range { .. } => true,
+            Self::Struct(sty) => match (self.slice_iterator_fields(), sty.fields()) {
+                (Some(_), fields) => fields.iter().all(Self::items_are_scalar_v2),
+                (None, fields) => matches!(fields, [Self::Range { .. }]),
+            },
+            _ => false,
+        };
+        self.is_iterator_v2() && !in_every_model
     }
 
     /// Whether a place of this type holds a reference, or owns a buffer that
@@ -143,22 +202,42 @@ impl Ty {
     ///   `&&T` to a flat `T`.
     /// - A struct in it has references and a field that
     ///   [`Self::is_ptr_or_ref_struct_field_v2`] refuses, such as an
-    ///   `Option<&T>` or a `&&T`.
+    ///   `Option<&T>`, a `&&T`, or a `Range<usize>`.
+    /// - A payload enum in it holds other references than
+    ///   [`Self::is_ref_enum_v2`] admits.
+    /// - It holds a range that the other models lack
+    ///   ([`Self::is_sequential_iterator_v2`]), a reference to an iterator
+    ///   other than the `&mut` that `Iterator::next` takes, or the `Option` of
+    ///   an item that is not scalar. To the other models the state of a slice
+    ///   iterator is a struct with a slice.
     pub fn needs_ref_holder_v2(&self) -> bool {
         match self {
-            Self::Ref { mutability, pointee } => match (mutability, &**pointee) {
-                (Mutability::Shared, Self::Ref { pointee: inner, .. }) => inner.is_ref_holder_v2(),
-                (_, pointee) => pointee.is_ref_holder_v2(),
-            },
+            Self::Ref { mutability: Mutability::Shared, pointee } => {
+                let pointee = match &**pointee {
+                    Self::Ref { pointee, .. } => pointee,
+                    _ => pointee,
+                };
+                pointee.is_ref_holder_v2() || pointee.is_iterator_v2()
+            }
+            Self::Ref { mutability: Mutability::Mut, pointee } => {
+                pointee.is_ref_holder_v2() || pointee.is_sequential_iterator_v2()
+            }
+            Self::Option { elem } if matches!(&**elem, Self::Tuple { .. }) => {
+                !elem.items_are_scalar_v2()
+            }
             Self::Option { elem } | Self::Array { elem, .. } | Self::UnsafeCell { inner: elem } => {
                 elem.needs_ref_holder_v2()
             }
             Self::Struct(sty) => {
                 self.has_ptr_or_ref_leaf_v2()
                     && !sty.fields().iter().all(Self::is_ptr_or_ref_struct_field_v2)
+                    || self.is_sequential_iterator_v2() && self.slice_iterator_fields().is_none()
             }
             Self::Tuple { fields } => fields.iter().any(Self::needs_ref_holder_v2),
-            Self::AdtEnum(aty) => aty.variants().iter().any(Self::needs_ref_holder_v2),
+            Self::AdtEnum(aty) => {
+                aty.variants().iter().any(Self::needs_ref_holder_v2)
+                    || self.is_ref_holder_v2() && !self.is_ref_enum_v2()
+            }
             _ => false,
         }
     }

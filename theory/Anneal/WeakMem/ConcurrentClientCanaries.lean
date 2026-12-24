@@ -78,6 +78,8 @@ a model of it.
    - `bool_payload_refused`, `bool_payload_after_move_refused`: the payload of an
      `Option<bool>` in memory.
    - `moved_variant_in_memory_refused`: a move out of a variant in memory.
+   - `enum_of_wide_reference_rejected`: no value of an enum in which a wide
+     reference holds the tag, so no mutable borrow of one.
 
 ## What this module does not prove
 
@@ -1703,6 +1705,25 @@ theorem bool_payload_after_move_refused :
     traceCompletes (mkProg [before]) [stepT0, stepT0, stepT0]
       (stepStart ⟨[]⟩ before vals) = true :=
   ⟨rfl, rfl, rfl⟩
+
+/-- The sequential machine borrows a wide reference in an enum mutably where the
+reference's data pointer is the tag, because a reference is never null
+(`nicheFieldOnlySequentialV2`). No function of a thread has a value of such an
+enum, `enum Slot<'a> { Empty, Full(&'a [u8]) }`. -/
+theorem enum_of_wide_reference_rejected :
+    let bytes : MirTy := .ref .shared (.slice byteTy)
+    let slot : MirTy :=
+      .adtEnum
+        { id := 7020, size := 16, alignLog2 := 3, discrWidth := .isize
+          discrSigned := true, discriminants := [0, 1], tagOffset := 0
+          tagWidth := .isize, tagSigned := false, tagValidStart := 0
+          tagValidEnd := 18446744073709551615, encoding := .niche 1 0 0 0 }
+        [.struct_ ⟨7021, 16, 3, []⟩ [], .struct_ ⟨7022, 16, 3, [0]⟩ [bytes]]
+    nicheFieldOnlySequentialV2 slot 1 0 bytes = true ∧
+    isSupportedV2LocalTy slot = true ∧
+    bodyCallConcurrentAdmittedV2 (typedBody [] [slot]) = false ∧
+    bodyCallConcurrentAdmittedV2 (typedBody [.ref .mut slot] []) = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

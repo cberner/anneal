@@ -578,13 +578,8 @@ fn profile_v2_admits_payload_enums_with_shared_reference_fields() {
 
     for (name, source, needle) in [
         (
-            "mut-ref-field",
-            &b"pub fn f(b: &mut u8) -> Result<&mut u8, u8> { Ok(b) }\n"[..],
-            "contains a reference or raw pointer",
-        ),
-        (
-            "option-payload",
-            &b"pub fn f(b: &u8) -> Option<Result<&u8, u8>> { Some(Ok(b)) }\n"[..],
+            "raw-pointer-field",
+            &b"pub fn f(b: *const u8) -> Result<*const u8, u8> { Ok(b) }\n"[..],
             "outside the Profile v2",
         ),
         (
@@ -603,6 +598,49 @@ fn profile_v2_admits_payload_enums_with_shared_reference_fields() {
         assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
         let failure = status(&out);
         assert!(failure.to_string().contains(needle), "{name}: {failure}");
+    }
+}
+
+/// The sequential model follows every reference in a payload enum, also a
+/// mutable one, and the enum may be the payload of an `Option`. The concurrent
+/// model follows only shared references to types without references.
+#[test]
+fn only_the_sequential_model_follows_all_references_in_enums() {
+    for (name, source, needle) in [
+        (
+            "mutable-field",
+            &b"pub enum R<'a> { A(&'a mut u8), B }\n\
+               pub fn selected(r: R<'_>) -> u8 { match r { R::A(x) => { *x = 1; *x } R::B => 0 } }\n"[..],
+            "which is outside the Profile v2 data fragment",
+        ),
+        (
+            "mutable-result",
+            b"pub fn selected(b: &mut u8) -> Result<&mut u8, u8> { Ok(b) }\n",
+            "which is outside the Profile v2 data fragment",
+        ),
+        (
+            "option-payload",
+            b"pub fn selected(b: &u8) -> Option<Result<&u8, u8>> { Some(Ok(b)) }\n",
+            "is outside the Profile v2 type fragment",
+        ),
+        (
+            "struct-field",
+            b"pub struct S<'a> { pub at: &'a [u8] }\n\
+              pub enum E<'a> { A(S<'a>), B(u8) }\n\
+              pub fn selected(e: &E<'_>) -> usize {\n\
+                  match e { E::A(s) => s.at.len(), E::B(n) => *n as usize }\n\
+              }\n",
+            "outside the concurrent Profile v2 data fragment",
+        ),
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{name}: {}\n{}", stdout(&out), stderr(&out));
+        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+
+        let fixture = Capture::new(source);
+        let out = fixture.selected_command().args(["--panic=abort", "--concurrent"]).output();
+        assert_refused(name, &fixture, &out.unwrap(), needle);
     }
 }
 
@@ -906,8 +944,7 @@ fn profile_v2_captures_mut_borrows_of_niche_untagged_variants() {
 /// niche (a `char`, whose valid range the model does not track; a `Direct`
 /// enum's fields lie outside its tag, so `Result<u32, u16>` is borrowed
 /// mutably), a write through a downcast, recursion other than through a
-/// direct `Box<Self>` or `Vec<Self>` field, mutual recursion with a struct,
-/// and a mutable reference in a variant.
+/// direct `Box<Self>` or `Vec<Self>` field, and mutual recursion with a struct.
 #[test]
 fn profile_v2_refuses_unmodeled_payload_enums() {
     for (name, source, needle) in [
@@ -929,12 +966,6 @@ fn profile_v2_refuses_unmodeled_payload_enums() {
                pub struct B { pub a: A, pub v: u8 }\n\
                pub fn f(b: &B) -> u8 { b.v }\n"[..],
             "mutually recursive struct types are unsupported",
-        ),
-        (
-            "mut-ref-field",
-            &b"pub enum R<'a> { A(&'a mut u8), B }\n\
-               pub fn f(r: R<'_>) -> u8 { match r { R::A(x) => *x, R::B => 0 } }\n"[..],
-            "contains a reference or raw pointer",
         ),
     ] {
         let fixture = Capture::new(source);
@@ -1468,15 +1499,6 @@ fn profile_v2_admits_lifetime_only_local_enums_and_refuses_unsupported() {
 
     for (name, scope, bad_src, expected) in [
         (
-            "mut-ref-lifetime-enum",
-            "--select=selected",
-            br#"
-                pub enum MutRef<'a> { A(&'a mut u8), B }
-                pub fn selected(r: MutRef<'_>) -> u8 { match r { MutRef::A(x) => *x, MutRef::B => 0 } }
-            "# as &[u8],
-            "contains a reference or raw pointer",
-        ),
-        (
             "raw-ptr-lifetime-enum",
             "--select=selected",
             br#"
@@ -1484,7 +1506,7 @@ fn profile_v2_admits_lifetime_only_local_enums_and_refuses_unsupported() {
                 pub enum RawPtr<'a> { A(*const u8, PhantomData<&'a ()>), B }
                 pub fn selected(r: RawPtr<'_>) -> u8 { match r { RawPtr::A(_, _) => 1, RawPtr::B => 0 } }
             "# as &[u8],
-            "contains a reference or raw pointer",
+            "outside the Profile v2 owned data fragment",
         ),
         (
             "pinned-lifetime-enum",
@@ -1495,15 +1517,6 @@ fn profile_v2_admits_lifetime_only_local_enums_and_refuses_unsupported() {
                 pub fn selected(r: Pinned<'_>) -> u8 { match r { Pinned::A(x, _) => *x, Pinned::B => 0 } }
             "# as &[u8],
             "!Unpin",
-        ),
-        (
-            "option-of-ref-lifetime-enum",
-            "--select=selected",
-            br#"
-                pub enum OptRef<'a> { A(&'a u8), B }
-                pub fn selected(o: Option<OptRef<'_>>) -> bool { o.is_some() }
-            "# as &[u8],
-            "outside the Profile v2",
         ),
     ] {
         let bad = Capture::new(bad_src);

@@ -127,6 +127,30 @@ inductive AssertKind where
   | nullPtrDeref
   | unsupported
 
+/-- Operations on the iterators whose state is private to their contracts, other
+than those that `CoreCallOp` lists (`Trusted.MirSemantics.execIteratorOp`):
+- `.sizeHint` is `Iterator::size_hint` of any of them.
+- `.sliceNextBack` and `.sliceNth` are `DoubleEndedIterator::next_back` and
+  `Iterator::nth` of `core::slice::Iter` and `IterMut`.
+- `.arrayIntoIter` is `<[T; N] as IntoIterator>::into_iter`, and `.arrayNext`
+  is `Iterator::next` of the `core::array::IntoIter` that it returns.
+- `.vecIntoIter` is `<Vec<T> as IntoIterator>::into_iter`, and `.vecNext` is
+  `Iterator::next` of the `alloc::vec::IntoIter` that it returns.
+- `.vecDrain` is `Vec::drain` with a `Range<usize>`, and `.drainNext` and
+  `.drainDrop` are `Iterator::next` and `Drop::drop` of the `alloc::vec::Drain`
+  that it returns. -/
+inductive IteratorOp where
+  | sizeHint
+  | sliceNextBack
+  | sliceNth
+  | arrayIntoIter
+  | arrayNext
+  | vecIntoIter
+  | vecNext
+  | vecDrain
+  | drainNext
+  | drainDrop
+
 /-- Closed set of modeled `core` library calls in Profile v2
 (`TerminatorKind.coreCall`). Capture (`core_call_op` for returning calls and
 `terminator` for diverging `.panicAbort` in
@@ -616,6 +640,7 @@ inductive CoreCallOp where
   | sliceZip
   | sliceChunksExact
   | sliceNext
+  | iterator (op : IteratorOp)
   | rangeInclusiveNew
   | rangeRev
   | rangeIntoIter

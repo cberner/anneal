@@ -1351,18 +1351,29 @@ private theorem isOwnedDataTyV2_eq_dataView :
   | _, .enum _ => rfl
   | _, .array elem _ hel => (isOwnedDataTyV2_eq_dataView (pt := elem) hel :)
 
+/-- None of the corresponded data types is an iterator: they are data, and an
+iterator over ranges is not. -/
+private theorem isIteratorTyV2_eq_false_dataView {pt : MirTy}
+    (hd : CorrespondedDataTyV2View pt) : isIteratorTyV2 pt = false := by
+  cases hd with
+  | enum _ | array _ _ _ => exact Bool.and_not_self _
+  | _ => rfl
+
 /-- On the corresponded data types, the trusted check admits a reference
 exactly when it admits a raw pointer to the same pointee: such a pointee holds
-no reference (`isRefHolderTyV2`), and is owned data (`isOwnedDataTyV2`) exactly
-when it is data (`isSupportedV2DataTy`), which the pointee check already
-covers. -/
+no reference (`isRefHolderTyV2`), is no iterator (`isIteratorTyV2`), and is
+owned data (`isOwnedDataTyV2`) exactly when it is data (`isSupportedV2DataTy`),
+which the pointee check already covers. -/
 private theorem isSupportedV2LocalTy_ref_eq_rawPtr_dataView
     (m : Trusted.MirAst.Mutability) {pt : MirTy}
     (hd : CorrespondedDataTyV2View pt) :
     isSupportedV2LocalTy (.ref m pt) = isSupportedV2LocalTy (.rawPtr m pt) := by
   have h : isSupportedV2LocalTy (.ref m pt) =
       (isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt) := by
-    cases hd <;> cases m <;> exact Bool.or_false _
+    have iter := isIteratorTyV2_eq_false_dataView hd
+    cases hd <;> cases m <;> exact (congrArg (fun b =>
+      b || isSupportedV2PointeeTy _ || isOwnedDataTyV2 _ || false) iter).trans
+        (Bool.or_false _)
   rw [h]
   cases hd with
   | bool | int _ _ | char | ordering | unit | never => rfl

@@ -929,7 +929,7 @@ inside `ty` is validated by `refsValidInMem`. -/
     | .recSelf _ => true
     | .nonZero _ _ | .float _ | .simd _ _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => true
     | .adtEnum l ts =>
-      if isRefEnumTyV2 (.adtEnum l ts) then mirTyListAll (refsTrackedByValidV2Go fuel) ts
+      if isRefHolderTyV2 (.adtEnum l ts) then mirTyListAll (refsTrackedByValidV2Go fuel) ts
       else mirTyListAll (tyHasNoRefV2Go fuel) ts
     | .dynTrait _ => true
     | .dynMetadata _ => true
@@ -1065,7 +1065,7 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
       cases v with
       | adtVal i p =>
         dsimp only [refsTrackedByValidV2Go] at hTr
-        cases hRE : isRefEnumTyV2 (.adtEnum l ts) with
+        cases hRE : isRefHolderTyV2 (.adtEnum l ts) with
         | false =>
           rw [hRE, ite_bool_false rfl] at hTr
           have hNil : refAllocIds (.adtEnum l ts) (.adtVal i p) = [] :=

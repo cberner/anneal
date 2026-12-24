@@ -253,14 +253,6 @@ fn refuses_reference_holders_outside_the_model() {
             b"pub fn f<'a>(slot: &core::cell::Cell<&'a u8>, x: &'a u8) { slot.set(x); }\n",
             "unsupported type",
         ),
-        // A `&&T` payload has the null niche too, but the model reads the
-        // niche only for a payload that refers to data without references.
-        (
-            "option-of-nested-reference",
-            &["--scope=crate"],
-            b"pub fn f(w: Option<&&u8>) -> bool { w.is_some() }\n",
-            "outside the Profile v2 type fragment",
-        ),
     ] {
         let fixture = Capture::new(source);
         let out = fixture.command().args(args).output().unwrap();

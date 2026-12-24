@@ -21,6 +21,18 @@ sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "alloc_drain_needs_drop"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "tyNeedsDropV2 finds the drop glue of a vec::Drain, whose fields have none"
+anchor = "      (drainItemV2 (.struct_ l fs)).isSome || tyNeedsDropV2List fs"
+replacement = "      tyNeedsDropV2List fs"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_alloc_drain_needs_drop"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "alloc_vec_grow_zst_pin"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
@@ -397,8 +409,14 @@ guard_id = "alloc_v2_drop_fields"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueFieldsV2 drops every remaining field in order"
-anchor = "      | .ok m1 => dropGlueFieldsV2 m1 ts vs"
-replacement = "      | .ok m1 => .ok m1"
+anchor = '''
+      match dropGlueV2 m t v with
+      | .error k => .error k
+      | .ok m1 => dropGlueFieldsV2 m1 ts vs'''
+replacement = '''
+      match dropGlueV2 m t v with
+      | .error k => .error k
+      | .ok m1 => .ok m1'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_drop_fields"
 sanity_module = "AllocContractsSanity"
@@ -445,10 +463,72 @@ guard_id = "alloc_v2_drop_owned_struct"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueV2 drops the fields of a struct owning heap buffers"
-anchor = "    | .struct_ _ ts, .tuple vs => dropGlueFieldsV2 m ts vs"
-replacement = "    | .struct_ _ ts, .tuple vs => .ok m"
+anchor = '''
+        | .ok m1 => dropGlueFieldsV2 m1 ts vs
+      else dropGlueFieldsV2 m ts vs'''
+replacement = '''
+        | .ok m1 => dropGlueFieldsV2 m1 ts vs
+      else .ok m'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_step_v2_drop_owned_struct_frees_buffers"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "alloc_v2_drop_into_iter_items"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "dropGlueV2 drops the items that a vec::IntoIter has left"
+anchor = '''
+        match dropGlueItemsV2 m vs ts with'''
+replacement = '''
+        match (Except.ok m : Except FaultKind MemoryState) with'''
+fixture_module = "AllocRefutations"
+theorem_name = "refute_alloc_v2_drop_into_iter"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "alloc_v2_drop_into_iter_first"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "dropGlueItemsV2 starts at the next item of a vec::IntoIter"
+anchor = '''
+        let first := p.offsetBytes.toNat + next.bits.toNat * lay.size'''
+replacement = '''
+        let first := p.offsetBytes.toNat'''
+fixture_module = "AllocRefutations"
+theorem_name = "refute_alloc_v2_drop_into_iter"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "alloc_v2_drop_drain_refused"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "dropGlueV2 refuses a vec::Drain"
+anchor = '''
+      if (drainItemV2 (.struct_ l ts)).isSome then .error .unsupported
+      else if'''
+replacement = '''
+      if'''
+fixture_module = "AllocRefutations"
+theorem_name = "refute_alloc_v2_drop_iterator_refused"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "alloc_v2_drop_rec_iterator_refused"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "dropGlueRecV2 refuses a vec::IntoIter or vec::Drain in a recursive type"
+anchor = '''
+      if isOwningIteratorV2 (.struct_ l ts) then .error .unsupported
+      else dropGlueRecFieldsV2 heapRec self m ts vs'''
+replacement = '''
+      dropGlueRecFieldsV2 heapRec self m ts vs'''
+fixture_module = "AllocRefutations"
+theorem_name = "refute_alloc_v2_drop_iterator_refused"
 sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 

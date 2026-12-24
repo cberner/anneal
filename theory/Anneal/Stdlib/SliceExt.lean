@@ -1556,6 +1556,10 @@ private theorem isUnsizedTy_of_sizedNoRef {elem : MirTy}
   | slice _ | str | dynTrait _ => cases hElem
   | _ => rfl
 
+private theorem or_or_or_of_second {a b c d : Bool} (h : b = true) :
+    (((a || b) || c) || d) = true := by
+  rw [h]; cases a <;> rfl
+
 private theorem isSupportedV2LocalTy_ref_of_sizedNoRef {muta : Mutability}
     {elem : MirTy} (hElem : isSizedNoRefV2Ty elem = true) :
     isSupportedV2LocalTy (.ref muta elem) = true := by
@@ -1564,22 +1568,25 @@ private theorem isSupportedV2LocalTy_ref_of_sizedNoRef {muta : Mutability}
     cases muta <;> rfl
   | enum ety =>
     cases muta <;> (
-      change (((isSizedNoRefV2Ty (.enum ety) || isSupportedV2DataTy (.enum ety)) ||
+      change (((isIteratorTyV2 (.enum ety) ||
+        (isSizedNoRefV2Ty (.enum ety) || isSupportedV2DataTy (.enum ety))) ||
         isOwnedDataTyV2 (.enum ety)) || isRefHolderTyV2 (.enum ety)) = true
-      rw [hElem]; rfl)
+      exact or_or_or_of_second (by rw [hElem]; rfl))
   | option inner =>
     cases muta <;> (
-      change (((isSizedNoRefV2Ty (.option inner) ||
-        isSupportedV2DataTy (.option inner)) ||
+      change (((isIteratorTyV2 (.option inner) ||
+        (isSizedNoRefV2Ty (.option inner) ||
+          isSupportedV2DataTy (.option inner))) ||
         isOwnedDataTyV2 (.option inner)) ||
         isRefHolderTyV2 (.option inner)) = true
-      rw [hElem]; rfl)
+      exact or_or_or_of_second (by rw [hElem]; rfl))
   | simd e l a =>
     cases muta <;> (
-      change (((isSizedNoRefV2Ty (.simd e l a) ||
-        isSupportedV2DataTy (.simd e l a)) ||
+      change (((isIteratorTyV2 (.simd e l a) ||
+        (isSizedNoRefV2Ty (.simd e l a) ||
+          isSupportedV2DataTy (.simd e l a))) ||
         isOwnedDataTyV2 (.simd e l a)) || isRefHolderTyV2 (.simd e l a)) = true
-      rw [hElem]; rfl)
+      exact or_or_or_of_second (by rw [hElem]; rfl))
   | _ => cases hElem
 
 private theorem tyHasNestedHeapHandleV2_ref_of_sizedNoRef {muta : Mutability}

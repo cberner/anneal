@@ -889,7 +889,9 @@ mutual
   `Drop` impls and always have drop glue. Structs, `Option`, and payload enums
   (`.adtEnum`) have it exactly when a field, the payload, or a field of some
   variant does, because capture refuses ADTs with any other `Drop` impl.
-  Fieldless enums have none for the same reason. A recursive
+  Fieldless enums have none for the same reason. The state of a `vec::Drain`
+  (`drainItemV2`) has drop glue although its fields have none, so
+  `dropGlueV2` refuses it instead of skipping its `Drop` impl. A recursive
   struct or payload enum (`.recAdt`) and its `.recSelf` occurrences
   conservatively have drop glue (`dropGlueV2` runs it through the fuelled
   `dropGlueFuelV2`), so a recursive value is never dropped as though it owned
@@ -901,7 +903,8 @@ mutual
     | .vec _ | .box _ | .unsupported => true
     | .recAdt _ _ | .recSelf _ => true
     | .tuple fs => tyNeedsDropV2List fs
-    | .struct_ _ fs => tyNeedsDropV2List fs
+    | .struct_ l fs =>
+      (drainItemV2 (.struct_ l fs)).isSome || tyNeedsDropV2List fs
     -- A payload enum has drop glue when some variant's payload does.
     | .adtEnum _ vs => tyNeedsDropV2List vs
     | .array elem n => !Nat.beq n 0 && tyNeedsDropV2 elem
@@ -1104,7 +1107,10 @@ mutual
       | none => .error .unsupported
       | some pt => dropBoxV2 (fun m' v' => heapRec m' pt v') m pt ptr optLen
     | .tuple ts, .tuple vs => dropGlueRecFieldsV2 heapRec self m ts vs
-    | .struct_ _ ts, .tuple vs => dropGlueRecFieldsV2 heapRec self m ts vs
+    | .struct_ l ts, .tuple vs =>
+      -- No recursive type of the model holds one of these iterators.
+      if isOwningIteratorV2 (.struct_ l ts) then .error .unsupported
+      else dropGlueRecFieldsV2 heapRec self m ts vs
     | .option _, .optionVal none => .ok m
     | .option inner, .optionVal (some v) => dropGlueRecV2 heapRec self m inner v
     | .adtEnum _ vs, .adtVal i p => dropGlueRecNthV2 heapRec self m vs i p
@@ -1160,6 +1166,10 @@ mutual
     heap allocation (`dropVecV2`, `dropBoxV2`);
   - tuples and structs (whose values are `.tuple` field lists) drop their
     fields in order, and arrays their elements from first to last;
+  - a `vec::IntoIter` (`vecIterItemV2`) drops the items that are left, and then
+    the buffer, which is its first field (`dropGlueItemsV2`), while a
+    `vec::Drain` faults, because capture calls its `Drop` impl instead
+    (`IteratorOp.drainDrop`);
   - an `Option` drops its payload when it is `Some` and is a no-op when it
     is `None`, as the compiler-generated glue of an enum without a `Drop`
     impl drops the fields of the active variant (`Option` values carry their
@@ -1194,7 +1204,13 @@ mutual
     | .box pointee, .boxPtr ptr optLen =>
       dropBoxV2 (fun m' v' => dropGlueV2 m' pointee v') m pointee ptr optLen
     | .tuple ts, .tuple vs => dropGlueFieldsV2 m ts vs
-    | .struct_ _ ts, .tuple vs => dropGlueFieldsV2 m ts vs
+    | .struct_ l ts, .tuple vs =>
+      if (drainItemV2 (.struct_ l ts)).isSome then .error .unsupported
+      else if (vecIterItemV2 (.struct_ l ts)).isSome then
+        match dropGlueItemsV2 m vs ts with
+        | .error k => .error k
+        | .ok m1 => dropGlueFieldsV2 m1 ts vs
+      else dropGlueFieldsV2 m ts vs
     | .option _, .optionVal none => .ok m
     | .option inner, .optionVal (some v) => dropGlueV2 m inner v
     | .adtEnum _ vs, .adtVal i p => dropGlueNthV2 m vs i p
@@ -1228,6 +1244,30 @@ mutual
     | [], _, _ => .error .unsupported
     | t :: _, 0, v => dropGlueV2 m t v
     | _ :: ts, i + 1, v => dropGlueNthV2 m ts i v
+
+  /-- Drop the items that a `vec::IntoIter` with the fields `vs : ts` has left
+  (`library/alloc/src/vec/into_iter.rs:553-558`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+  > "let guard = DropGuard(self);
+  > // destroy the remaining elements
+  > unsafe {
+  >     ptr::drop_in_place(guard.0.as_raw_mut_slice());
+  > }
+  > // now `guard` will be dropped and do the rest"
+
+  The guard frees the buffer (`dealloc_only`). -/
+  noncomputable def dropGlueItemsV2 (m : MemoryState) (vs : List Val) :
+      List MirTy → Except FaultKind MemoryState
+    | [_, _, .array elem _] =>
+      match vs, layoutOfTyV2 elem with
+      | [.vec p _ stop, .scalar next, _], some lay =>
+        let first := p.offsetBytes.toNat + next.bits.toNat * lay.size
+        dropOwnedElemsV2 (fun m' v' => dropGlueV2 m' elem v') m elem lay
+          { p with offsetBytes := UInt64.ofNat first }
+          (stop.toNat - next.bits.toNat)
+      | _, _ => .error .unsupported
+    | _ => .error .unsupported
 end
 
 /-! ## `CoreCallOp` Dispatch Entrypoint -/

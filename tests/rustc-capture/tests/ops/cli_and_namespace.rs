@@ -944,10 +944,10 @@ fn report_unsupported_checks_each_signature_slot() {
 #[test]
 fn report_unsupported_counts_each_iterator_escape() {
     let fixture = Capture::new(
-        br#"fn consume(_: std::slice::Iter<'_, u8>) {}
-pub fn selected(d: &[u8]) {
-    consume(d.iter());
-    consume(d.iter());
+        br#"pub fn selected(d: &[u8]) -> usize {
+    let a: [usize; 2] = unsafe { std::mem::transmute(d.iter()) };
+    let b: [usize; 2] = unsafe { std::mem::transmute(d.iter()) };
+    a[0] ^ b[0]
 }
 "#,
     );
@@ -955,11 +955,13 @@ pub fn selected(d: &[u8]) {
     assert_eq!(scan.status.code(), Some(1));
     let result = status(&scan);
     let sites = result["report"]["by_item"]["selected"].as_array().unwrap();
-    assert_eq!(result["report"]["by_reason"]["unsupported slice iterator use"], 2, "{result}");
-    for line in [3, 4] {
+    let private = |reason: &str| reason.contains("holds the private state of an iterator");
+    let reasons = result["report"]["by_reason"].as_object().unwrap();
+    let counts: Vec<_> = reasons.iter().filter(|(r, _)| private(r)).map(|(_, n)| n).collect();
+    assert_eq!(counts, [2], "{result}");
+    for line in [2, 3] {
         assert!(sites.iter().any(|s| {
-            s["reason"] == "unsupported slice iterator use"
-                && s["callee"].as_str().is_some_and(|c| c.contains("consume"))
+            private(s["reason"].as_str().unwrap())
                 && s["location"].as_str().unwrap().contains(&format!("input.rs:{line}:"))
         }), "{result}");
     }

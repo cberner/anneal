@@ -2306,8 +2306,8 @@ noncomputable def sliceValidInMemFromV2 (m : MemoryState) (isMut : Bool)
 /-- The allocation that the thin reference `p` to a place of type `ty` points
 into and the value it holds, when `p` is valid as a place: a live, in-bounds,
 aligned slot of initialized bytes, in a mutable allocation when `isMut`. `ty`
-holds a reference (`isRefHolderTyV2`), so its size is not zero and a pointer
-without provenance is dangling. -/
+holds a reference (`isRefPlaceTyV2`) or a range (`isIteratorTyV2`), so its size
+is not zero and a pointer without provenance is dangling. -/
 noncomputable def loadRefHolderV2 (m : MemoryState) (isMut : Bool)
     (ty : MirTy) (p : PtrVal) : Except FaultKind (AllocId × Val) :=
   match layoutOfTyV2 ty, p.allocId with
@@ -2331,8 +2331,9 @@ noncomputable def loadRefHolderV2 (m : MemoryState) (isMut : Bool)
 mutual
   /-- Validity of every reference in a value of reference data
   (`isRefDataTyV2`), at any depth. A reference to a place that holds
-  references must be valid as a place (`loadRefHolderV2`), and the references
-  stored there must be valid in turn. Any other reference is checked as
+  references, or to an iterator, must be valid as a place (`loadRefHolderV2`),
+  and the references stored there must be valid in turn. Any other reference is
+  checked as
   `refValidInMem` checks a 1-level reference (`ptrValidInMemFromV2`,
   `sliceValidInMemFromV2`). `vis` lists the allocations that the references
   followed so far point into, none of which may be owned by a `Box` or `Vec`
@@ -2347,7 +2348,7 @@ mutual
       | .ok _ => .ok ()
       | .error k => .error k
     | .ref reqMut pt, .ptr p =>
-      if isRefHolderTyV2 pt then
+      if isRefPlaceTyV2 pt || isIteratorTyV2 pt then
         match loadRefHolderV2 m (Mutability.beq reqMut .mut) pt p with
         | .error k => .error k
         | .ok (aid, v) => refDataValidV2 m (aid :: vis) pt v
@@ -2356,6 +2357,7 @@ mutual
     | .option _, .optionVal none => .ok ()
     | .option inner, .optionVal (some v) => refDataValidV2 m vis inner v
     | .struct_ _ fs, .tuple vs => refDataValidListV2 m vis fs vs
+    | .adtEnum _ ts, .adtVal i v => refDataValidNthV2 m vis v i ts
     | ty, _ => if tyHasPtrOrRefLeafV2 ty then .error .unsupported else .ok ()
 
   noncomputable def refDataValidListV2 (m : MemoryState) (vis : List AllocId) :
@@ -2366,17 +2368,25 @@ mutual
       | .error k => .error k
       | .ok () => refDataValidListV2 m vis ts vs
     | _, _ => .error .unsupported
+
+  /-- `refDataValidV2` of the payload `v` of variant `i` of `ts`. -/
+  noncomputable def refDataValidNthV2 (m : MemoryState) (vis : List AllocId)
+      (v : Val) : Nat → List MirTy → Except FaultKind Unit
+    | _, [] => .error .unsupported
+    | 0, t :: _ => refDataValidV2 m vis t v
+    | i + 1, _ :: ts => refDataValidNthV2 m vis v i ts
 end
 
 /-- Validity of the thin reference `p` to `pointee` when the place holds
-references itself (`isRefHolderTyV2`): `p` is valid as a place, and so is
-every reference stored there, at its own mutability (`refDataValidV2`). The
+references itself (`isRefHolderTyV2`) or an iterator (`isIteratorTyV2`): `p` is
+valid as a place, and so is every reference stored there, at its own mutability
+(`refDataValidV2`). The
 Reference requires both, since a reference "must point to a valid value" and a
 struct "requires all fields/elements to be valid at their respective type"
 (quoted at `refValidInMem` and `refsValidInMem`). -/
 noncomputable def refHolderValidV2 (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
-  if !isRefHolderTyV2 pointee then
+  if !(isRefHolderTyV2 pointee || isIteratorTyV2 pointee) then
     .error .unsupported
   else
     match loadRefHolderV2 m (Mutability.beq reqMut .mut) pointee p with
@@ -2759,7 +2769,7 @@ mutual
       | .ok () => true
       | .error _ => false
     | .adtEnum l vs, v =>
-      if isRefEnumTyV2 (.adtEnum l vs) then
+      if isRefHolderTyV2 (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with
@@ -2813,7 +2823,7 @@ mutual
         | .ok () => true
         | .error _ => false
       | .adtEnum l vs, v =>
-        if isRefEnumTyV2 (.adtEnum l vs) then
+        if isRefHolderTyV2 (.adtEnum l vs) then
           match v with
           | .adtVal i (.tuple pvs) =>
             match getElem? vs i with
@@ -2864,7 +2874,9 @@ mutual
   The recursion stops at the first reference, whose pointee `refValidInMem`
   checks whole, including the references stored there, and at the first owned
   heap handle or self-recursive struct, whose owned data `ownedValidInMem`
-  checks whole. -/
+  checks whole. Of a slice iterator behind the reference it checks only the
+  place, because the contracts of its operations check the slices
+  (`sliceNextValue`), and so does `iteratorSlicesOkV2` for an argument. -/
   noncomputable def refsValidInMem (m : MemoryState) : MirTy → Val → Bool
     | .ref reqMut pt, v =>
       match refValidInMem m reqMut pt v with
@@ -2897,11 +2909,11 @@ mutual
       match ownedValidInMem m true (.recAdt id defn) v with
       | .ok () => true
       | .error _ => false
-    -- A payload enum with reference fields (`isRefEnumTyV2`) is valid when
+    -- A payload enum with reference fields (`isRefHolderTyV2`) is valid when
     -- its active variant's payload is; any other payload enum is owned data
     -- (`isOwnedDataTyV2`), checked whole.
     | .adtEnum l vs, v =>
-      if isRefEnumTyV2 (.adtEnum l vs) then
+      if isRefHolderTyV2 (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with
@@ -2944,7 +2956,7 @@ mutual
         | .ok () => true
         | .error _ => false
       | .adtEnum l vs, v =>
-        if isRefEnumTyV2 (.adtEnum l vs) then
+        if isRefHolderTyV2 (.adtEnum l vs) then
           match v with
           | .adtVal i (.tuple pvs) =>
             match getElem? vs i with
@@ -3541,6 +3553,26 @@ noncomputable def spansPairwiseDisjoint :
   | [] => true
   | a :: rest => spanDisjointWith a rest && spansPairwiseDisjoint rest
 
+/-- `rest`, and if an argument `vs : tys` leads to a slice iterator behind a
+reference, also that the slices in it are valid and overlap nothing else that
+the arguments reach, unless both are only read. For arguments of any other types
+this is `rest` itself. `refsValidInMemList` and `valueAccessSpansList` leave
+these slices out, because the contract of an iterator operation checks them
+together with the reference that it gets (`sliceNextValue`).
+
+The aliasing rules of Rust give every caller this much: an iterator borrows the
+slice that it has left for as long as it exists, exclusively if its items are
+`&mut`. An item that it has returned is no longer in that slice, so a caller may
+pass such an item along with the iterator. -/
+@[reducible] noncomputable def iteratorSlicesOkV2 (m : MemoryState)
+    (tys : List MirTy) (vs : List Val) (rest : Prop) : Prop :=
+  if MirTy.beqList (openIteratorRefsListV2 tys) tys then
+    rest
+  else
+    refsValidInMemList m (openIteratorRefsListV2 tys) vs = true ∧
+      spansPairwiseDisjoint
+        (valueAccessSpansList m (openIteratorRefsListV2 tys) vs) = true ∧ rest
+
 /-! ## Ownership roots of entry arguments
 
 Safe Rust's `Box` and `Vec` own their heap buffers uniquely, so the buffers
@@ -3622,14 +3654,14 @@ noncomputable def flatRefRootsV2 (m : MemoryState) (reqMut : Mutability)
 
 mutual
   /-- The ownership roots of the references in a value of type `ty`, at any
-  depth: a reference to a place that holds references (`isRefHolderTyV2`) has
+  depth: a reference to a place that holds references (`isRefPlaceTyV2`) has
   an empty footprint of its own and adds the roots of the references stored
   there, held uniquely only when the outer reference is mutable too. `none`
   when a pointee cannot be read or its walk faults. -/
   noncomputable def refDataRootsV2 (m : MemoryState) :
       MirTy → Val → Option (List OwnedRootV2)
     | .ref reqMut pt, v =>
-      if isRefHolderTyV2 pt then
+      if isRefPlaceTyV2 pt then
         match v with
         | .ptr p =>
           match loadRefHolderV2 m false pt p with
@@ -3646,6 +3678,7 @@ mutual
         flatRefRootsV2 m reqMut pt v
     | .option inner, .optionVal (some v) => refDataRootsV2 m inner v
     | .struct_ _ fs, .tuple vs => refDataRootsListV2 m fs vs
+    | .adtEnum _ ts, .adtVal i v => refDataRootsNthV2 m v i ts
     | _, _ => some []
 
   noncomputable def refDataRootsListV2 (m : MemoryState) :
@@ -3655,6 +3688,13 @@ mutual
       | some rs, some rest => some (rs ++ rest)
       | _, _ => none
     | _, _ => some []
+
+  /-- `refDataRootsV2` of the payload `v` of variant `i` of `ts`. -/
+  noncomputable def refDataRootsNthV2 (m : MemoryState) (v : Val) :
+      Nat → List MirTy → Option (List OwnedRootV2)
+    | _, [] => some []
+    | 0, t :: _ => refDataRootsV2 m t v
+    | i + 1, _ :: ts => refDataRootsNthV2 m v i ts
 end
 
 mutual

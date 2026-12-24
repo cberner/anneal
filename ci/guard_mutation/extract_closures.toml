@@ -96,24 +96,27 @@ target_file = "trusted/rustc-capture/src/extract/closures.rs"
 mode = "unit"
 description = "closure_ty admits reference upvars behind the environment reference only in the sequential model"
 anchor = """
-    let behind_ref =
-        current_aliasing_mode() == ir::AliasingMode::NoAliasingV2 && struct_ty.is_ref_holder_v2();"""
+    let behind_ref = current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+        && (struct_ty.is_ref_holder_v2() || struct_ty.is_iterator_v2());"""
 replacement = """
-    let behind_ref = struct_ty.is_ref_holder_v2();"""
+    let behind_ref = struct_ty.is_ref_holder_v2() || struct_ty.is_iterator_v2();"""
 unit_test_name = "extract::closures::tests::only_the_sequential_model_borrows_an_environment_with_references"
 
 [[guards]]
 guard_id = "extract_closure_refuse_return"
 target_file = "trusted/rustc-capture/src/extract/closures.rs"
 mode = "capture"
-description = "check_closure_escapes refuses a return local of closure type (a returned closure)"
+description = "check_closure_escapes refuses to return a closure whose body is not captured (here one of a generic function)"
 anchor = """
         if index == 0 {"""
 replacement = """
         if false && index == 0 {"""
 negative_source = """
-pub fn selected(y: u32) -> impl Fn(u32) -> u32 {
-    move |x| x.wrapping_add(y)
+fn make<T: Copy>(t: T) -> impl Fn() -> T {
+    move || t
+}
+pub fn selected() -> impl Fn() -> u32 {
+    make(1u32)
 }
 """
 expected_baseline_diagnostic = "returning a closure"
@@ -179,29 +182,125 @@ panic_strategy = "abort"
 guard_id = "extract_closure_refuse_call_dest_return"
 target_file = "trusted/rustc-capture/src/extract/closures.rs"
 mode = "capture"
-description = "check_closure_escapes refuses any call whose destination mentions a closure (here a crate-local generic identity function returning the closure) ahead of instantiated callee return-local validation"
+description = "is_admitted_closure_call refuses a call that returns a closure whose body is not captured (here one of a generic function)"
 anchor = """
-                if target.is_some()
-                    && !dest_mentions
-                    && is_admitted_generic_closure_call(tcx, local_decls, func, args)
-                {"""
+    if returns_closure && !may_return_closure(tcx, result) {
+        return false;
+    }"""
 replacement = """
-                if target.is_some()
-                    && is_admitted_generic_closure_call(tcx, local_decls, func, args)
-                {"""
+    if false && !may_return_closure(tcx, result) {
+        return false;
+    }"""
 negative_source = """
-fn id<F>(f: F) -> F {
-    f
+fn make<T: Copy>(t: T) -> impl Fn() -> T {
+    move || t
 }
-pub fn selected(y: u32) -> u32 {
-    let g = id(move || y);
-    g()
+pub fn selected() -> u32 {
+    make(1u32)()
 }
 """
 expected_baseline_diagnostic = "closure value escapes into a call"
-expected_fallback_diagnostic = "returning a closure"
+expected_fallback_diagnostic = "closures in generic functions"
 allow_downstream_fallback = true
 panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_refuse_call_arg_unknown_body"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "is_admitted_closure_call refuses a call that takes a closure whose body is not captured (here one of a generic function)"
+anchor = """
+    if !passed.all(|t| !mentions_closure(t) || may_cross_call(tcx, t)) {
+        return false;
+    }"""
+replacement = """
+    if false && !passed.all(|t| !mentions_closure(t) || may_cross_call(tcx, t)) {
+        return false;
+    }"""
+negative_source = """
+fn call<F: Fn() -> u32>(f: F) -> u32 {
+    f()
+}
+fn helper<T: Copy>(_t: T) -> u32 {
+    call(|| 1)
+}
+pub fn selected() -> u32 {
+    helper(0u8)
+}
+"""
+expected_baseline_diagnostic = "closure value escapes into a call"
+expected_fallback_diagnostic = "closures in generic functions"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_embedded_sequential_model"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "unit"
+description = "may_cross_call admits a value that holds a closure only in the sequential model"
+anchor = """
+    (plain_closure_def(t).is_some() || current_aliasing_mode() == ir::AliasingMode::NoAliasingV2)
+        && t.walk()"""
+replacement = """
+    (plain_closure_def(t).is_some() || true)
+        && t.walk()"""
+unit_test_name = "extract::closures::tests::only_the_sequential_model_passes_values_that_hold_closures"
+
+[[guards]]
+guard_id = "extract_closure_capture_returned"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "a selected function brings the closures that it returns, whose bodies are checked like any other"
+anchor = """
+    for callee in closures::held_closures(tcx, body.return_ty())? {
+        match callee {
+            ClosureBody::Local(callee) => {
+                if seen_callees.insert(callee.local_def_index.as_u32()) {"""
+replacement = """
+    for callee in closures::held_closures(tcx, body.return_ty())? {
+        match callee {
+            ClosureBody::Local(callee) => {
+                if false && seen_callees.insert(callee.local_def_index.as_u32()) {"""
+negative_source = """
+pub fn selected() -> impl Fn() {
+    || unsafe { core::arch::asm!("nop") }
+}
+"""
+expected_baseline_diagnostic = "unsupported terminator: asm!"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_capture_returned_instance"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "a selected function brings the closures of generic functions that it returns"
+anchor = """
+            ClosureBody::Instance(instance) => {
+                instance_slot(&mut instances, instance);
+            }"""
+replacement = """
+            ClosureBody::Instance(_) => {}"""
+negative_source = """
+fn checker<T: Copy>(_t: T) -> impl Fn() {
+    || unsafe { core::arch::asm!("nop") }
+}
+pub fn selected() -> impl Fn() {
+    checker(0u8)
+}
+"""
+expected_baseline_diagnostic = "unsupported terminator: asm!"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_return_sequential_model"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "unit"
+description = "may_return_closure admits a returned closure only in the sequential model"
+anchor = """
+    current_aliasing_mode() == ir::AliasingMode::NoAliasingV2 && may_cross_call(tcx, t)"""
+replacement = """
+    may_cross_call(tcx, t)"""
+unit_test_name = "extract::closures::tests::only_the_sequential_model_passes_values_that_hold_closures"
 
 [[guards]]
 guard_id = "extract_closure_refuse_borrowed_tuple"

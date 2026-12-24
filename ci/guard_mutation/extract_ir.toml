@@ -309,6 +309,41 @@ pub fn selected(n: &mut N) { if let N::A(c, _) = n { *c = 'a'; } }
 expected_baseline_diagnostic = "mutable borrow through a downcast"
 
 [[guards]]
+guard_id = "extract_niche_borrow_mode"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "only the sequential model borrows a wide reference in an enum mutably"
+anchor = "                                            && (mode == AliasingMode::NoAliasingV2"
+replacement = "                                            && (true || mode == AliasingMode::NoAliasingV2"
+unit_test_name = "ir::tests::body_places::tree_borrows_borrows_no_wide_reference_in_an_enum"
+
+[[guards]]
+guard_id = "extract_niche_field_only_sequential"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "niche_field_only_sequential finds a wide reference and one in a struct"
+anchor = """
+    ref_holds_tag && !is_thin_ref
+"""
+replacement = """
+    false && ref_holds_tag && !is_thin_ref
+"""
+unit_test_name = "ir::tests::types_layout::niche_field_untagged_mirrors_lean"
+
+[[guards]]
+guard_id = "extract_niche_field_thin"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "every model borrows a thin reference that is the tag"
+anchor = """
+    ref_holds_tag && !is_thin_ref
+"""
+replacement = """
+    ref_holds_tag || is_thin_ref && ref_holds_tag
+"""
+unit_test_name = "ir::tests::types_layout::niche_field_untagged_mirrors_lean"
+
+[[guards]]
 guard_id = "extract_validate_constant_nonzero_zero"
 target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "unit"

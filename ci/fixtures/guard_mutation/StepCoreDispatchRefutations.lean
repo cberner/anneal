@@ -1176,8 +1176,8 @@ theorem refute_step_v2_neon_tb_memory :
 
 /-- Guards `ref_holders_tb_contract` and `ref_holders_tb_unwrap`: Tree Borrows
 refuses library calls whose contracts follow stored references:
-`size_of_val(&Word)` and `Option::<&Word>::unwrap`, for
-`struct Word<'a>(&'a mut u64)`. -/
+`size_of_val(&Word)`, `Option::is_some(&Option<&u64>)`, and
+`Option::<&Word>::unwrap`, for `struct Word<'a>(&'a mut u64)`. -/
 theorem refute_tb_ref_holder_calls :
     let u64 : MirTy := .int .i64 false
     let word : MirTy := .struct_ ⟨11, 8, 3, [0]⟩ [.ref .mut u64]
@@ -1205,10 +1205,12 @@ theorem refute_tb_ref_holder_calls :
       (execCoreCallTb {} 0 { isFreeze := true } st op [(ty, arg)] [t] ret).1
     run (.memSizeOfVal word) (.ref .shared word) p tag (.int .isize false) =
       .fault .unsupported ∧
+    run (.optionIsSome (.ref .shared u64)) (.ref .shared (option (.ref .shared u64)))
+      p tag .bool = .fault .unsupported ∧
     run (.optionUnwrap (.ref .shared word)) (option (.ref .shared word))
       (.adtVal 1 (.tuple [p])) (.some (.seq [tag])) (.ref .shared word) =
         .fault .unsupported :=
-  ⟨rfl, rfl⟩
+  ⟨rfl, rfl, rfl⟩
 
 /-- Guard `ref_holders_tb_size`: Tree Borrows has the size of a `bool`, but not
 of an `Option<&bool>` that is not a payload enum. -/

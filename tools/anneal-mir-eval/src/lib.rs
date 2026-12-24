@@ -52,10 +52,11 @@ pub use eval::{
 pub use ir::{
     AdtEnumLayout, AdtEnumTy, AdtTagEncoding, AggregateKind, AssertKind, BinOp, Block, Body,
     CAPTURE_SCHEMA_VERSION, CallVia, CaptureInput, CaptureTarget, CastKind, ConstLit, CoreCallOp,
-    EnumTagRepr, EnumTy, FloatWidth, FutexEff, Instantiation, IntTy, IntWidth, Manifest,
-    Mutability, Operand, PanicStrategy, Place, Program, ProjectionElem, RodataByte, Rvalue, Scope,
-    SimdElemTy, Statement, StdlibCrate, StructLayout, StructTy, SysrootNumKind, SysrootNumOp,
-    Terminator, Ty, UnOp, UnionTy, UnwindAction, VtableDesc, VtableMethod, X86Requirement,
+    EnumTagRepr, EnumTy, FloatWidth, FutexEff, Instantiation, IntTy, IntWidth, IteratorOp,
+    Manifest, Mutability, Operand, PanicStrategy, Place, Program, ProjectionElem, RodataByte,
+    Rvalue, Scope, SimdElemTy, Statement, StdlibCrate, StructLayout, StructTy, SysrootNumKind,
+    SysrootNumOp, Terminator, Ty, UnOp, UnionTy, UnwindAction, VtableDesc, VtableMethod,
+    X86Requirement,
 };
 pub use iterators::with_program;
 pub use memory::{

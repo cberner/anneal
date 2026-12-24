@@ -478,12 +478,7 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
     Ok(match value {
         mir::Rvalue::Use(op, with_retag) => {
             let raw = op.ty(local_decls, tcx);
-            // Whole cursor moves have already passed check_iter_uses.
-            // Preserve the same logical fields for the retag decision.
-            let op_ty = match super::calls::slice_iter_local(tcx, raw)? {
-                Some(iter) => iter,
-                None => ty(tcx, raw)?,
-            };
+            let op_ty = ty(tcx, raw)?;
             let operand_ir = operand_with_fn_ptrs(tcx, typing_env, op, fn_ptrs.as_deref_mut())?;
             if with_retag.yes() && !op_ty.is_retag_noop() {
                 ir::Rvalue::UseRetag { operand: operand_ir }
@@ -788,8 +783,10 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                             .variants()
                             .iter()
                             .any(|v| !v.fields.is_empty()))
-                        || core_def_path(tcx, *adt_did).as_deref()
-                            == Some("core::result::Result")) =>
+                        || matches!(
+                            core_def_path(tcx, *adt_did).as_deref(),
+                            Some("core::result::Result" | "core::ops::control_flow::ControlFlow")
+                        )) =>
             {
                 let enum_raw = ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs);
                 adt_enum_aggregate(
@@ -880,8 +877,11 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                     meta,
                 }
             }
+            // An iterator adapter is built like a struct of the crate, by the
+            // library's own methods.
             mir::AggregateKind::Adt(adt_did, variant, substs, _user_ty, active_field)
-                if adt_did.is_local() && tcx.adt_def(*adt_did).is_struct() =>
+                if (adt_did.is_local() && tcx.adt_def(*adt_did).is_struct())
+                    || super::adapters::is_adapter(tcx, *adt_did) =>
             {
                 if variant.as_usize() != 0 || active_field.is_some() {
                     return Err(format!("unsupported struct aggregate: {value:?}"));

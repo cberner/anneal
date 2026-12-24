@@ -23,6 +23,7 @@ public import Trusted.MirSemantics.Bytes
 public import Trusted.MirSemantics.CoreContracts
 public import Trusted.MirSemantics.AllocContracts
 public import Trusted.MirSemantics.SliceSort
+public import Trusted.MirSemantics.Iterators
 
 @[expose] public section
 
@@ -2127,6 +2128,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _ =>
     execCoreContractOpOutcome m op args dstTy
   | .sliceSortByKey path => execSliceSortByKey m path args dstTy
+  | .iterator it => execIteratorOp m it args dstTy
   | .neonLd1 ty =>
     match execNeonLd1V2 m ty args dstTy with
     | .ok v => .ok v m
@@ -2602,7 +2604,7 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
       (f : StateTb → TbTagVal → CoreCallOutcome × TbTagVal × StateTb) :=
     if Mutability.beq inMut .shared && Mutability.beq reqMut .mut then (.fault .undefined, .none, st)
     -- Only the sequential model has a contract for such a pointee.
-    else if tyNeedsRefHolderV2 (.ref reqMut pt) then (.fault .unsupported, .none, st)
+    else if refOnlySequentialV2 (.ref reqMut pt) then (.fault .unsupported, .none, st)
     else match tbBeginTransientSliceCall tmeta recvFacts st (.ref reqMut pt) inVal t0 vtables with
       | .error k => (.fault k, .none, st)
       | .ok (fid, st1, selfTag) => tbEndTransientSliceCall fid (f st1 selfTag)
@@ -2786,7 +2788,7 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     | .fault k => (.fault k, .none, st)
     | .panicked => (.panicked, .none, st)
     | .ok resVal mem2 =>
-      if tyNeedsRefHolderV2 inner then (.fault .unsupported, .none, st) else
+      if refOnlySequentialV2 inner then (.fault .unsupported, .none, st) else
       match tbUnwrapAdtOptionTag inner t0 with
       | .error k => (.fault k, .none, st)
       | .ok innerTag => reborrowRes st resVal mem2 innerTag

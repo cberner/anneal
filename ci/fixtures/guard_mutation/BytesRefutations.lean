@@ -1289,29 +1289,38 @@ theorem refute_bytes_ref_access_spans_ref_enum :
     refAccessSpans rRefTy (rOk 1) = [(false, 1, 0, 1)] :=
   rfl
 
-/-- Guard `enum_v2_ref_enum_fields`: a payload enum with reference fields is
-a local only when every field is a shared reference or heap-free owned data,
-so `Result<&mut bool, u8>` and `Result<&bool, Box<u8>>` are not. -/
+/-- `Result<&mut bool, u8>`. -/
+noncomputable def rMutRefTy : MirTy :=
+  .adtEnum ⟨7, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨71, 16, 3, [8]⟩ [.ref .mut .bool],
+     .struct_ ⟨72, 16, 3, [1]⟩ [.int .i8 false]]
+
+/-- Guard `enum_v2_ref_enum_fields`: every model follows the references in a
+payload enum when its fields are shared references and heap-free owned data.
+Only the sequential one follows those in a `Result<&mut bool, u8>`, and none
+those in a `Result<&bool, Box<u8>>`. -/
 theorem refute_enum_v2_ref_enum_fields :
-    isSupportedV2LocalTy
-      (.adtEnum ⟨7, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
-        [.struct_ ⟨71, 16, 3, [8]⟩ [.ref .mut .bool],
-         .struct_ ⟨72, 16, 3, [1]⟩ [.int .i8 false]]) = false ∧
+    isRefEnumTyV2 rRefTy = true ∧
+    isRefEnumTyV2 rMutRefTy = false ∧
+    tyNeedsRefHolderV2 rMutRefTy = true ∧
+    isSupportedV2LocalTy rMutRefTy = true ∧
     isSupportedV2LocalTy
       (.adtEnum ⟨7, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
         [.struct_ ⟨71, 16, 3, [8]⟩ [.ref .shared .bool],
          .struct_ ⟨72, 16, 3, [8]⟩ [.box (.int .i8 false)]]) = false :=
-  ⟨rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Anti-overreach canary: `Result<&bool, u8>` is a local but not owned
-data, so it may not be a `Vec` element, a pointee, or an `Option` payload. -/
-theorem positive_enum_v2_ref_enum_local_only :
+/-- Anti-overreach canary: `Result<&bool, u8>` is a local, and a reference may
+point to one, but it is not owned data. So it may not be a `Vec` element, the
+target of a raw pointer, or the payload of `MirTy.option`. -/
+theorem positive_enum_v2_ref_enum_not_owned :
     isSupportedV2LocalTy rRefTy = true ∧
+    isSupportedV2LocalTy (.ref .shared rRefTy) = true ∧
     isOwnedDataTyV2 rRefTy = false ∧
     isSupportedV2LocalTy (.vec rRefTy) = false ∧
-    isSupportedV2LocalTy (.ref .shared rRefTy) = false ∧
+    isSupportedV2LocalTy (.rawPtr .shared rRefTy) = false ∧
     isSupportedV2LocalTy (.option rRefTy) = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `enum E { A, B(u8) }`: a direct `u8` tag at offset 0 and `B`'s `u8` at
 offset 1. -/

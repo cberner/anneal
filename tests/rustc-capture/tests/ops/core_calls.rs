@@ -868,14 +868,6 @@ fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_orderin
             b"pub fn selected<'a>(a: &'a &'a u32) -> &'a &'a u32 { a }\n",
             "nested `&&T` reference",
         ),
-        (
-            "option_nested_ref",
-            b"pub fn selected(a: &u32) -> bool {\n\
-                  let o: Option<&&u32> = Some(&a);\n\
-                  o.is_some()\n\
-              }\n",
-            "outside the Profile v2 type fragment",
-        ),
     ];
     for (name, source, expected) in refused_cases {
         let fixture = Capture::new(source);
@@ -1719,16 +1711,15 @@ fn profile_v2_refuses_unmodeled_slice_to_array_calls() {
             b"pub fn selected(d: &mut [u8]) -> u8 { d.last_chunk_mut::<2>().unwrap()[0] }\n",
             "unsupported core/alloc call `core::slice::<impl [T]>::last_chunk_mut`",
         ),
-        // `Result<&mut [T; N], _>` holds a mutable reference, which no
-        // Profile v2 payload enum field may.
+        // Of the conversions of a slice to a reference to an array, only the
+        // one of a shared slice has a contract.
         (
             "try_into_mut_array_ref",
             b"pub fn selected(d: &mut [u8]) -> u8 {\n\
                   let r: &mut [u8; 2] = d.try_into().unwrap();\n\
                   r[0]\n\
               }\n",
-            "contains a reference or raw pointer, which is outside the Profile v2 data \
-             fragment",
+            "unsupported core/alloc call `<T as core::convert::TryInto<U>>::try_into`",
         ),
         // Slices of structs and tuples are not slices of sized ref-free
         // scalar data.

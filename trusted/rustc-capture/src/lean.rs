@@ -301,7 +301,7 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
                 // A separate namespace for logical cursors lets Lean
                 // enforce their local-only uses without matching ordinary
                 // structs that happen to contain the same slice fields.
-                u64::from(layout.id()) + if t.slice_iterator_fields().is_some() { 1 << 32 } else { 0 },
+                u64::from(layout.id()) + if t.iterator_state_fields().is_some() { 1 << 32 } else { 0 },
                 layout.size(),
                 layout.align_log2(),
                 list(layout.field_offsets(), usize::to_string),
@@ -1445,6 +1445,9 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SliceZip => "Trusted.MirAst.CoreCallOp.sliceZip".into(),
         CoreCallOp::SliceChunksExact => "Trusted.MirAst.CoreCallOp.sliceChunksExact".into(),
         CoreCallOp::SliceNext => "Trusted.MirAst.CoreCallOp.sliceNext".into(),
+        CoreCallOp::Iterator { op } => {
+            format!("(Trusted.MirAst.CoreCallOp.iterator .{})", op.lean_name())
+        }
         CoreCallOp::UsizeUncheckedSub => "Trusted.MirAst.CoreCallOp.usizeUncheckedSub".into(),
         CoreCallOp::IntToLeBytes { int_ty } => format!(
             "(Trusted.MirAst.CoreCallOp.intToLeBytes Trusted.MirAst.IntWidth.{} {})",

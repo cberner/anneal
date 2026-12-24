@@ -1125,6 +1125,19 @@ fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_slice_sort_by_key_dst"
 
 [[guards]]
+guard_id = "core_writing_iterator_op_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "an operation of an iterator rejects an indirect or overlapping destination"
+anchor = '''
+  | .sliceSortByKey _
+  | .iterator _'''
+replacement = '''
+  | .sliceSortByKey _'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_iterator_op_dst"
+
+[[guards]]
 guard_id = "core_option_take_dst_admitted"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"

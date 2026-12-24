@@ -1788,6 +1788,9 @@ fn concurrent_types_have_only_the_fields_that_the_model_follows() {
     let src = r#"
 pub struct Flat<'a> { pub bytes: &'a [u8], pub n: usize }
 pub struct Cursor<'a> { pub one: Option<&'a u8> }
+pub struct Span { pub range: core::ops::Range<usize> }
+pub enum Named<'a> { Bytes(&'a [u8]), Empty }
+pub enum Found<'a> { One(&'a u8), Empty }
 "#;
     crate::family::lower::tests::run_unit_tcx("concurrent_fields", src, |tcx| {
         use rustc_middle::ty::Ty;
@@ -1795,8 +1798,8 @@ pub struct Cursor<'a> { pub one: Option<&'a u8> }
         for def in tcx.hir_crate_items(()).definitions() {
             let name = tcx.def_path_str(def.to_def_id());
             let refused = match name.as_str() {
-                "Flat" => false,
-                "Cursor" => true,
+                "Flat" | "Found" => false,
+                "Cursor" | "Span" | "Named" => true,
                 _ => continue,
             };
             seen += 1;
@@ -1814,7 +1817,7 @@ pub struct Cursor<'a> { pub one: Option<&'a u8> }
                 ),
             }
         }
-        assert_eq!(seen, 2);
+        assert_eq!(seen, 5);
     });
 }
 
@@ -3198,10 +3201,15 @@ pub fn match_single_zst<'a>(e: SingleZstLt<'a>) -> u8 {
                 .unwrap_or_else(|err| panic!("{fn_name} body extract failed: {err}"));
             }
 
+            // This model follows any reference in a payload enum.
+            for name in ["MutRefEnum", "NestedRefLtEnum"] {
+                let raw = tcx.type_of(find_def(name)).instantiate_identity().skip_norm_wip();
+                let ty = super::types::ty(tcx, raw).unwrap();
+                assert!(ty.is_ref_holder_v2() && ty.is_supported_v2_local(), "{name}: {ty:?}");
+            }
+
             for (name, needle) in [
-                ("MutRefEnum", "contains a reference or raw pointer"),
-                ("RawPtrLtEnum", "contains a reference or raw pointer"),
-                ("NestedRefLtEnum", "contains a reference or raw pointer"),
+                ("RawPtrLtEnum", "outside the Profile v2 owned data fragment"),
                 ("PinnedLtEnum", "!Unpin enums"),
                 ("CellLtEnum", "interior-mutable"),
                 ("UninstantiatedGeneric", "non-concrete"),

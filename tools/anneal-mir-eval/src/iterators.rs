@@ -8,11 +8,11 @@
 
 //! Which structs of the running program are iterators.
 //!
-//! A struct of the captured crate can have the same fields as a slice iterator.
-//! Lean tells the iterator by a layout id above `u32::MAX`
-//! (`Trusted.MirSemantics.isSliceIteratorState`), which the capture JSON does
-//! not carry. But only an iterator is made or taken by an iterator operation,
-//! so the operations of a program tell the two apart. An iterator that no
+//! A struct of the captured crate can have the same fields as the private state
+//! of an iterator. Lean tells the iterator by a layout id above `u32::MAX`
+//! (`Trusted.MirSemantics.isIteratorStateV2`), which the capture JSON does not
+//! carry. But only an iterator is made or taken by an iterator operation, so
+//! the operations of a program tell the two apart. An iterator that no
 //! operation of the program uses counts as an ordinary struct, and no captured
 //! body can look at its private fields.
 
@@ -22,11 +22,11 @@ use alloc::{collections::BTreeSet, rc::Rc};
 use core::{cell::RefCell, ptr};
 
 use crate::{
-    ir::{CoreCallOp, Program, Terminator, Ty},
+    ir::{CoreCallOp, Program, ProjectionElem, Terminator, Ty},
     target::with_target_layout,
 };
 
-pub(crate) const fn is_slice_iterator_op(op: &CoreCallOp) -> bool {
+const fn is_iterator_op(op: &CoreCallOp) -> bool {
     matches!(
         op,
         CoreCallOp::SliceIter
@@ -35,7 +35,25 @@ pub(crate) const fn is_slice_iterator_op(op: &CoreCallOp) -> bool {
             | CoreCallOp::SliceZip
             | CoreCallOp::SliceIntoIter
             | CoreCallOp::SliceNext
+            | CoreCallOp::Iterator { .. }
     )
+}
+
+/// The type of the place that `projection` selects in a place of type `ty`.
+fn place_ty<'a>(mut ty: &'a Ty, projection: &'a [ProjectionElem]) -> Option<&'a Ty> {
+    for elem in projection {
+        ty = match (elem, ty) {
+            (ProjectionElem::Field { ty, .. }, _) => ty,
+            (ProjectionElem::Downcast { .. }, _) => ty,
+            (ProjectionElem::Deref, Ty::Ref { pointee, .. } | Ty::Box { pointee }) => pointee,
+            (
+                ProjectionElem::Index { .. } | ProjectionElem::ConstantIndex { .. },
+                Ty::Array { elem, .. } | Ty::Slice { elem },
+            ) => elem,
+            _ => return None,
+        };
+    }
+    Some(ty)
 }
 
 /// Layout ids of the structs that the iterator operations of `program` take, by
@@ -46,12 +64,14 @@ fn iterator_layout_ids(program: &Program) -> BTreeSet<u32> {
     for body in &program.bodies {
         for bb in &body.blocks {
             let Terminator::CoreCall { op, args, dst, .. } = &bb.terminator else { continue };
-            if !is_slice_iterator_op(op) {
+            if !is_iterator_op(op) {
                 continue;
             }
-            let locals = args.iter().filter_map(|arg| arg.as_place()).map(|(local, _, _)| local);
-            for local in locals.chain([dst.local]) {
-                let ty = match body.local_tys.get(local as usize) {
+            let args = args.iter().filter_map(|arg| arg.as_place());
+            let places = args.map(|(local, projection, _)| (local, projection));
+            for (local, projection) in places.chain([(dst.local, dst.projection.as_slice())]) {
+                let Some(ty) = body.local_tys.get(local as usize) else { continue };
+                let ty = match place_ty(ty, projection) {
                     Some(Ty::Ref { pointee, .. }) => Some(pointee.as_ref()),
                     ty => ty,
                 };

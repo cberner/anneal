@@ -12,8 +12,10 @@
 //! projections, and the closed [`ir::CoreCallOp`] call table). Unsupported
 //! variants remain errors; this adapter performs no control-flow or expression
 //! simplification. Before the translation, [`expand`] replaces the calls of
-//! some library functions without a contract by the library's own MIR.
+//! some library functions without a contract by MIR that does the same, which
+//! is the library's own wherever possible.
 
+mod adapters;
 mod atomic;
 mod calls;
 mod closures;
@@ -61,7 +63,8 @@ pub(crate) use types::{ty_nested, with_aliasing_mode};
 pub use types::ty;
 
 use calls::{collect_block_callees, terminator};
-use generics::instance_identity;
+use closures::ClosureBody;
+use generics::{instance_identity, instance_slot};
 use places::{collect_mir_fake_ptr_metadata_locals, mentioned_locals, promote_box_as_ref};
 use rvalues::{eval_required_consts, statement_with_fn_ptrs};
 
@@ -142,6 +145,8 @@ pub(crate) struct ExtractedBody<'tcx> {
     identity: String,
     is_external: bool,
     abi: ir::AbiKind,
+    /// The functions and closures of the crate that this body calls, and the
+    /// closures that it returns.
     local_callees: Vec<LocalDefId>,
     /// The distinct generic-function instances this body calls, indexed by
     /// [`RawTerminator::InstanceCall::slot`] and [`CalleeRef::Instance`].
@@ -647,9 +652,8 @@ fn body_inner<'tcx>(
     })
 }
 
-// Keep the diagnostic pass and the ordinary translator in agreement on
-// which local slots may use a private iterator representation. The latter
-// also checks every use before it can publish the translated body.
+// Keep the diagnostic pass and the ordinary translator in agreement on the
+// type of each local slot.
 fn local_decl_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     raw: ty::Ty<'tcx>,
@@ -657,9 +661,6 @@ fn local_decl_ty<'tcx>(
     arg_count: usize,
     used: bool,
 ) -> Result<ir::Ty> {
-    if idx > arg_count && used && let Some(iter) = calls::slice_iter_local(tcx, raw)? {
-        return Ok(iter);
-    }
     ir::dead_local_ty(idx, arg_count, used, ty(tcx, raw))
 }
 
@@ -929,7 +930,6 @@ fn body_inner_in_mode<'tcx>(
             }
         })
         .collect::<Result<Vec<_>>>()?;
-    calls::check_iter_uses(tcx, typing_env, body, &local_tys)?;
     // Enforce the Profile v2 local type fragment before lowering statements so
     // disallowed local types (e.g. `&&T` or `*const &T`) report the type
     // boundary error rather than secondary statement errors inside the body.
@@ -1150,6 +1150,22 @@ fn body_inner_in_mode<'tcx>(
         {
             local_callees.push(callee);
             callees.insert(item_identity(tcx, callee.to_def_id()));
+        }
+    }
+    // Whoever gets a closure from this body can call it, although no captured
+    // body may do so. A closure cannot be selected by name, so its body belongs
+    // to the function that returns it.
+    for callee in closures::held_closures(tcx, body.return_ty())? {
+        match callee {
+            ClosureBody::Local(callee) => {
+                if seen_callees.insert(callee.local_def_index.as_u32()) {
+                    local_callees.push(callee);
+                    callees.insert(item_identity(tcx, callee.to_def_id()));
+                }
+            }
+            ClosureBody::Instance(instance) => {
+                instance_slot(&mut instances, instance);
+            }
         }
     }
     // A generic callee is recorded under its instance identity

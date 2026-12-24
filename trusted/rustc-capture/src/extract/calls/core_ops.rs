@@ -1787,6 +1787,12 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
             Ok(ir::CoreCallOp::VecReserve)
         }
+        "alloc::vec::Vec::<T, A>::drain"
+            if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2 =>
+        {
+            check_alloc_global_arg(tcx, fn_args, 1, &path)?;
+            Ok(ir::CoreCallOp::Iterator { op: ir::IteratorOp::VecDrain })
+        }
         "<alloc::vec::Vec<T, A> as core::ops::index::Index<I>>::index"
         | "<alloc::vec::Vec<T, A> as core::ops::Index<I>>::index" => {
             check_vec_index_usize_arg(fn_args, &path)?;

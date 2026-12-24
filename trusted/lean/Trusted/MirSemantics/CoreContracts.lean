@@ -1570,7 +1570,7 @@ noncomputable def sliceIteratorTake (m : MemoryState) (elem : MirTy) (s : Val)
   | _, _ => .error .unsupported
 
 /-- The item type follows the slice's mutability, including both sides of
-a Zip. Opaque iterator states can never leave the current function. -/
+a Zip. -/
 noncomputable def sliceIteratorItem : MirTy → Option MirTy
   | .struct_ _ [.ref mu (.slice e)] => some (.ref mu e)
   | .struct_ _ [.ref mu (.slice e), .int .isize false] =>

@@ -261,6 +261,20 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         ],
     },
     LeanDagSpec {
+        module: "Trusted.MirSemantics.Iterators",
+        rel_tree: "trusted/lean",
+        deps: &[
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics.Enum",
+            "Trusted.MirSemantics.Layout",
+            "Trusted.MirSemantics.Memory",
+            "Trusted.MirSemantics.Bytes",
+            "Trusted.MirSemantics.CoreContracts",
+            "Trusted.MirSemantics.AllocContracts",
+        ],
+    },
+    LeanDagSpec {
         module: "Trusted.MirSemantics.State",
         rel_tree: "trusted/lean",
         deps: &[
@@ -315,6 +329,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.CoreContracts",
             "Trusted.MirSemantics.AllocContracts",
             "Trusted.MirSemantics.SliceSort",
+            "Trusted.MirSemantics.Iterators",
         ],
     },
     LeanDagSpec {
@@ -450,6 +465,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.CoreContracts",
             "Trusted.MirSemantics.AllocContracts",
             "Trusted.MirSemantics.SliceSort",
+            "Trusted.MirSemantics.Iterators",
             "Trusted.MirSemantics.State",
             "Trusted.MirSemantics.Step",
             "Trusted.MirSemantics.Boundary",
@@ -528,9 +544,11 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.InitPlaces", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2StepShield", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.MirWp.ProofErgonomics", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.LoopInvV2.Range", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.LoopInvV2.IntRange", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.LoopInvV2.Slice", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.LoopInvV2.Items", rel_tree: "theory", deps: &[] },
     LeanDagSpec {
         module: "Anneal.MirTotal.Ops",
         rel_tree: "theory",
@@ -2493,6 +2511,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .sliceZip
               | .sliceChunksExact
               | .sliceNext
+              | .iterator _
               | .intTryFrom _ _ _ _
               | .tryBranchResult _ _ | .tryBranchOption _
               | .fromResidualResult _ _ | .fromResidualOption _

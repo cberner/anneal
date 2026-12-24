@@ -382,7 +382,7 @@ private theorem refValid_ref_shared_of_mut {m : MemoryState} {rm : Mutability}
         ite_bool_false hBounds, hRead]
       cases v with
       | ptr innerP =>
-        rw [refDataValidV2_ref_ptr, isRefHolderTyV2_of_inner hInner] at inner
+        rw [refDataValidV2_ref_ptr, isRefPlaceTyV2_of_inner hInner] at inner
         exact inner
       | _ =>
         cases rpt with

@@ -425,6 +425,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .sliceZip
   | .sliceChunksExact
   | .sliceNext
+  | .iterator _
   | .memReplace _
   | .memZeroed _
   | .memSizeOfVal _
@@ -705,6 +706,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .sliceZip
   | .sliceChunksExact
   | .sliceNext
+  | .iterator _
   | .memReplace _ | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
   | .cmpClamp _ _ | .memSwap _ | .manuallyDropNew _
   | .manuallyDropIntoInner _ | .manuallyDropDeref _ _

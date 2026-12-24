@@ -85,12 +85,16 @@ fn option_and_result_helpers_run_their_library_bodies() {
     compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
 }
 
-/// The helpers work for each payload type without references that a local may
-/// have.
+/// The helpers work for each payload type that a local may have. An `Option` of
+/// a `Range<usize>`, of a struct with references, or of a reference to a
+/// reference, which `as_ref` returns for a reference, is a payload enum.
 #[test]
 fn option_helpers_take_any_payload_of_a_local() {
-    let mut source =
-        String::from("pub enum Small { A, B }\npub struct Plain { pub a: u8, pub b: u32 }\n");
+    let mut source = String::from(
+        "pub enum Small { A, B }\n\
+         pub struct Plain { pub a: u8, pub b: u32 }\n\
+         pub struct Slot<'a> { pub bytes: &'a [u8], pub at: usize }\n",
+    );
     let payloads = [
         "u8",
         "bool",
@@ -102,15 +106,21 @@ fn option_helpers_take_any_payload_of_a_local() {
         "Box<u32>",
         "Option<u8>",
         "Result<u8, u32>",
+        "core::ops::Range<usize>",
+        "&'a u8",
+        "&'a mut Vec<u8>",
+        "&'a str",
+        "Option<&'a [u8]>",
+        "Slot<'a>",
     ];
     for (i, t) in payloads.iter().enumerate() {
         source.push_str(&format!(
-            "pub fn is_none_{i}(o: &Option<{t}>) -> bool {{ o.is_none() }}\n\
-             pub fn as_ref_{i}(o: &Option<{t}>) -> bool {{ o.as_ref().is_some() }}\n\
-             fn one_{i}(_x: {t}) -> u8 {{ 1 }}\n\
-             pub fn map_{i}(o: Option<{t}>) -> Option<u8> {{ o.map(one_{i}) }}\n\
-             pub fn take_{i}(o: &mut Option<{t}>) -> Option<{t}> {{ o.take() }}\n\
-             pub fn unwrap_{i}(o: Option<{t}>) -> {t} {{ o.unwrap() }}\n"
+            "pub fn is_none_{i}<'a>(o: &Option<{t}>) -> bool {{ o.is_none() }}\n\
+             pub fn as_ref_{i}<'a>(o: &Option<{t}>) -> bool {{ o.as_ref().is_some() }}\n\
+             fn one_{i}<'a>(_x: {t}) -> u8 {{ 1 }}\n\
+             pub fn map_{i}<'a>(o: Option<{t}>) -> Option<u8> {{ o.map(one_{i}) }}\n\
+             pub fn take_{i}<'a>(o: &mut Option<{t}>) -> Option<{t}> {{ o.take() }}\n\
+             pub fn unwrap_{i}<'a>(o: Option<{t}>) -> {t} {{ o.unwrap() }}\n"
         ));
     }
     let fixture = Capture::new(source.as_bytes());

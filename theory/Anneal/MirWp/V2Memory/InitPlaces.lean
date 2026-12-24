@@ -758,12 +758,16 @@ mutual
       cases v with
       | tuple vs => exact refDataValidListV2_allocations_eq hEq vis fs vs
       | _ => rfl
+    | vis, .adtEnum _ ts, v => by
+      cases v with
+      | adtVal i v => exact refDataValidNthV2_allocations_eq hEq vis v i ts
+      | _ => rfl
     | _, .bool, _ | _, .int _ _, _ | _, .unit, _ | _, .never, _
     | _, .char, _ | _, .ordering, _ | _, .enum _, _ | _, .tuple _, _
     | _, .rawPtr _ _, _ | _, .slice _, _ | _, .str, _ | _, .array _ _, _
     | _, .vec _, _ | _, .box _, _ | _, .rangeTo _, _ | _, .rangeFrom _, _
     | _, .range _, _ | _, .union_ _ _, _ | _, .recAdt _ _, _
-    | _, .recSelf _, _ | _, .adtEnum _ _, _ | _, .nonZero _ _, _
+    | _, .recSelf _, _ | _, .nonZero _ _, _
     | _, .float _, _ | _, .dynTrait _, _ | _, .dynMetadata _, _
     | _, .fmtFormatter, _ | _, .simd _ _ _, _ | _, .fnDef _, _
     | _, .fnPtr _, _ | _, .unsafeCell _, _ | _, .atomic _, _
@@ -780,6 +784,14 @@ mutual
         refDataValidListV2_allocations_eq hEq vis ts vs]
     | _, [], _ :: _ => rfl
     | _, _ :: _, [] => rfl
+
+  private theorem refDataValidNthV2_allocations_eq {m1 m2 : MemoryState}
+      (hEq : m1.allocations = m2.allocations) (vis : List AllocId) (v : Val) :
+      ∀ (i : Nat) (tys : List MirTy),
+        refDataValidNthV2 m1 vis v i tys = refDataValidNthV2 m2 vis v i tys
+    | _, [] => rfl
+    | 0, t :: _ => refDataValidV2_allocations_eq hEq vis t v
+    | i + 1, _ :: ts => refDataValidNthV2_allocations_eq hEq vis v i ts
 end
 
 /-- `refHolderValidV2` reads memory only through its allocations. -/
@@ -2017,6 +2029,58 @@ theorem argsFitTargetV2_rest [tp : TargetLayoutProfile] {args : List Val}
   | { ptrWidth := .p32, .. } => And.right
   | { ptrWidth := .p64, .. } => id
 
+/-- Arguments of types without a slice iterator behind a reference have no such
+checks. For concrete types, `h` is `rfl`. -/
+theorem iteratorSlicesOkV2_eq {m : MemoryState} {tys : List MirTy}
+    {vs : List Val} {rest : Prop}
+    (h : MirTy.beqList (openIteratorRefsListV2 tys) tys = true) :
+    iteratorSlicesOkV2 m tys vs rest = rest :=
+  ite_bool_true h
+
+/-- For a function without such a parameter, `ValidEntryArgsV2` has the same
+conditions by definition as it has without `iteratorSlicesOkV2`, whatever the
+code is. This one has the parameters `&mut [usize]`, `Iter<'_, u8>`, and
+`&mut Vec<usize>`. -/
+theorem canary_validEntryArgsV2_rfl (code : List BasicBlock) (q : Query) :
+    let word := MirTy.int .isize false
+    let tys := [.ref .mut (.slice word),
+      .struct_ ⟨4294967296 + 1, 16, 3, [0]⟩ [.ref .shared (.slice (.int .i8 false))],
+      .ref .mut (.vec word)]
+    let m := entryMemoryWithCaller q.callerMem
+    ValidEntryArgsV2
+        { argumentCount := 3, locals := .unit :: tys, basicBlocks := code } q =
+      (validCallerMemory q.callerMem = true ∧
+        checkArgsMatchV2 q.args tys = true ∧
+        refsValidInMemList m tys q.args = true ∧
+        spansPairwiseDisjoint (valueAccessSpansList m tys q.args) = true ∧
+        argsFitTargetV2 q.args (ownedTreeOkV2 m tys q.args = true)) :=
+  rfl
+
+/-- The last part of `ValidEntryArgsV2`, without the checks that a reference to
+a slice iterator adds. -/
+theorem iteratorSlicesOkV2_rest {m : MemoryState} {tys : List MirTy}
+    {vs : List Val} {rest : Prop} (h : iteratorSlicesOkV2 m tys vs rest) :
+    rest := by
+  cases hOpen : MirTy.beqList (openIteratorRefsListV2 tys) tys with
+  | true => rw [iteratorSlicesOkV2_eq hOpen] at h; exact h
+  | false =>
+    unfold iteratorSlicesOkV2 at h
+    rw [hOpen, ite_bool_false rfl] at h
+    exact h.2.2
+
+/-- `decide` proves the entry condition for such parameters: here `f(&mut b, x)`
+with `b: u16` in allocation 1 and an `&mut [u16]` of length 0 as `x`. -/
+theorem canary_validEntryArgsV2_decide :
+    let half := MirTy.int .i16 false
+    ValidEntryArgsV2
+      { argumentCount := 2
+        locals := [.unit, .ref .mut half, .ref .mut (.slice half)]
+        basicBlocks := [] }
+      { args := [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 1, 0, .isize⟩ 0]
+        callerMem := ⟨[{ allocId := 1, alignLog2 := 1, mutability := .mut
+                         bytes := [.init 5 none, .init 0 none] }]⟩ } :=
+  ⟨by decide, by decide, by decide, by decide⟩
+
 /-- Reduce `initStateV2 p q` directly to `.ok` from its component checks. -/
 theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
     (hPW : Nat.beq p.pointerWidthBits
@@ -2096,7 +2160,7 @@ theorem initStateV2_ok_of_admitted {p : Program} {q : Query} {body : Body}
         ((body.locals.drop 1).take body.argumentCount) q.args⟩ := by
   unfold BodyStaticAdmittedV2 at hAdm
   let ⟨hCM, hArgs, hRefs, hDisj, hFit⟩ := hValid
-  have hRest := argsFitTargetV2_rest hFit
+  have hRest := iteratorSlicesOkV2_rest (argsFitTargetV2_rest hFit)
   -- `&&` is left-associative in `BodyStaticAdmittedV2`.
   have hRecVt := bool_and_right hAdm
   unfold programRecTysAndVTablesAdmittedV2 at hRecVt

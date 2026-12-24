@@ -176,7 +176,9 @@ exhaustive.
   the endpoint, scan and key comparison proofs.
 - Christopher Berner's [`raptorq`][raptorq] supplied the GF(256) multiplication
   with two `while` loops that an end-to-end regression test verifies from its
-  loop-header invariants.
+  loop-header invariants, and the function that borrows two symbols of a slab at
+  once, which another one verifies. A third one verifies Anders Martinsson's
+  GFNI kernel from the same crate, for slices of any length.
 - The [`google/zerocopy`][zerocopy] contributors incubated Anneal and provide
   its primary first-customer verification targets and dogfood corpus.
 - The [Fuchsia] and [Starnix eBPF][starnix-ebpf] contributors' production Rust

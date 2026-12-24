@@ -736,12 +736,10 @@ pub(crate) fn validate_local_tys_for_mode(
                 .iter()
                 .enumerate()
                 .any(|(idx, ty)| ty.has_raw_ptr_tb() && !fake_meta_locals.contains(&idx));
-            if local_tys.iter().any(Ty::has_heap_handle_tb) && has_non_fake_raw_ptr {
-                return Err(
-                    "body mixes Vec/Box heap-handle and raw-pointer locals, which Profile v3 \
-                     Tree Borrows refuses to preserve heap-handle layout encapsulation"
-                        .to_string(),
-                );
+            if local_tys.iter().any(Ty::has_box_tb) && has_non_fake_raw_ptr {
+                return Err("body mixes Box and raw-pointer locals, which Profile v3 Tree \
+                     Borrows refuses because a raw pointer could reach the Box"
+                    .to_string());
             }
             Ok(())
         }
@@ -1125,6 +1123,10 @@ pub struct Body {
     /// `core::cell::BorrowRef`). Omitted from `capture.json` when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) tb_struct_field_facts: Vec<((u32, usize), TbLocalFacts)>,
+    /// Whether a local leads to a `Vec` with an `UnsafeCell` inside or around
+    /// it (`TbTypeMeta.cellVecs`). Omitted from `capture.json` when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) tb_cell_vecs: bool,
 }
 
 impl Body {
@@ -1300,6 +1302,7 @@ impl Body {
             aliasing_mode: mode,
             tb_local_facts: Vec::new(),
             tb_struct_field_facts: Vec::new(),
+            tb_cell_vecs: false,
         })
     }
     #[cfg(test)]
@@ -1469,6 +1472,7 @@ impl Body {
             aliasing_mode: mode,
             tb_local_facts: Vec::new(),
             tb_struct_field_facts: Vec::new(),
+            tb_cell_vecs: false,
         })
     }
 
@@ -4252,6 +4256,19 @@ impl Body {
                                 && matches!(&dst_ty, Ty::Vec { elem } if elem.is_byte()) => {}
                         (CoreCallOp::VecLen, [Ty::Ref { pointee, .. }])
                             if matches!(&**pointee, Ty::Vec { .. }) && dst_ty == usize_ty => {}
+                        // The other modes keep a `Vec` apart from raw
+                        // pointers.
+                        (
+                            CoreCallOp::VecAsPtr { mutability, elem },
+                            [Ty::Ref { mutability: self_mut, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && self_mut == mutability
+                            && matches!(&**pointee, Ty::Vec { elem: e } if **e == *elem)
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: *mutability,
+                                    pointee: Box::new(elem.clone()),
+                                } => {}
                         (
                             CoreCallOp::VecPush,
                             [Ty::Ref { mutability: Mutability::Mut, pointee }, val_ty],
@@ -4584,6 +4601,7 @@ impl Body {
                         | CoreCallOp::PtrCast { .. }
                         | CoreCallOp::SliceAsPtr { .. }
                         | CoreCallOp::SliceAsMutPtr { .. }
+                        | CoreCallOp::VecAsPtr { .. }
                         | CoreCallOp::SliceFromRawParts { .. }
                         | CoreCallOp::SliceFromRawPartsMut { .. }
                         | CoreCallOp::MaybeUninitAsPtr { .. }
@@ -5094,6 +5112,41 @@ impl Body {
         &self.tb_struct_field_facts
     }
 
+    /// Records whether a local leads to a `Vec` with an `UnsafeCell` inside or
+    /// around it. Refuses that next to raw-pointer locals, because no run of
+    /// such a body could end (`Trusted.MirSemantics.tbCallerSafe`).
+    pub fn with_tb_cell_vecs(mut self, cell_vecs: bool) -> Result<Self, String> {
+        if !cell_vecs {
+            return Ok(self);
+        }
+        if self.aliasing_mode != AliasingMode::TreeBorrowsV3 {
+            return Err("TbProgramMeta is only valid under AliasingMode::TreeBorrowsV3".into());
+        }
+        let fake_meta_locals =
+            collect_fake_ptr_metadata_locals_v2(self.arg_count, &self.local_tys, &self.blocks);
+        let mut locals = self.local_tys.iter().enumerate();
+        if locals.any(|(idx, ty)| ty.has_raw_ptr_tb() && !fake_meta_locals.contains(&idx)) {
+            return Err("body mixes raw-pointer locals and a Vec with an UnsafeCell inside or \
+                 around it, which Profile v3 Tree Borrows refuses because it does not track \
+                 such cells"
+                .to_string());
+        }
+        self.tb_cell_vecs = true;
+        Ok(self)
+    }
+
+    pub fn tb_cell_vecs(&self) -> bool {
+        self.tb_cell_vecs
+    }
+
+    /// Whether the body has type metadata other than the default
+    /// (`Trusted.MirAst.TbTypeMeta`).
+    pub fn has_tb_type_meta(&self) -> bool {
+        !self.tb_local_facts.is_empty()
+            || !self.tb_struct_field_facts.is_empty()
+            || self.tb_cell_vecs
+    }
+
     pub fn arg_count(&self) -> usize {
         self.arg_count
     }
@@ -5601,6 +5654,7 @@ impl Body {
                         | CoreCallOp::FromResidualOption { inner: ty }
                         | CoreCallOp::VecNew { elem: ty }
                         | CoreCallOp::VecWithCapacity { elem: ty }
+                        | CoreCallOp::VecAsPtr { elem: ty, .. }
                         | CoreCallOp::PartialEqNe { ty }
                         | CoreCallOp::ScalarClone { ty }
                         | CoreCallOp::UnsafeCellNew { inner: ty }

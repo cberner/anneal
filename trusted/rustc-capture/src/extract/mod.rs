@@ -161,6 +161,7 @@ pub(crate) struct ExtractedBody<'tcx> {
     aliasing_mode: ir::AliasingMode,
     tb_local_facts: Vec<(usize, ir::TbLocalFacts)>,
     tb_struct_field_facts: Vec<((u32, usize), ir::TbLocalFacts)>,
+    tb_cell_vecs: bool,
 }
 
 impl<'tcx> ExtractedBody<'tcx> {
@@ -337,7 +338,8 @@ impl<'tcx> ExtractedBody<'tcx> {
             vtables,
         )?
         .with_tb_local_facts(self.tb_local_facts)?
-        .with_tb_struct_field_facts(self.tb_struct_field_facts)?;
+        .with_tb_struct_field_facts(self.tb_struct_field_facts)?
+        .with_tb_cell_vecs(self.tb_cell_vecs)?;
         body.target_feature = self.target_feature;
         Ok((body, self.ffi_export))
     }
@@ -557,6 +559,7 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
         aliasing_mode,
         tb_local_facts,
         tb_struct_field_facts,
+        tb_cell_vecs: false,
     };
     let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
     let mut dyn_info = BodyDynInfo::default();
@@ -1118,6 +1121,14 @@ fn body_inner_in_mode<'tcx>(
         &extra_raw_tys,
         aliasing_mode,
     )?;
+    let tb_cell_vecs = tb_meta::body_has_cell_vec(
+        tcx,
+        typing_env,
+        body,
+        &local_tys,
+        &extra_raw_tys,
+        aliasing_mode,
+    )?;
     // fn_sig lowers ordinary declarations with "sig.header.safety()";
     // lower_fn_ty preserves it with ".set_safety(safety)". FnSig::safety
     // delegates to the getter documented as "Returns the safety mode."
@@ -1196,6 +1207,7 @@ fn body_inner_in_mode<'tcx>(
         aliasing_mode,
         tb_local_facts,
         tb_struct_field_facts,
+        tb_cell_vecs,
     };
     // Run single-body structural and type validation immediately so an
     // unsupported body reports its diagnostic even before cross-body

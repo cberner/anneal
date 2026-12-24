@@ -1364,6 +1364,81 @@ replacement = """
 unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
 
 [[guards]]
+guard_id = "extract_ir_vec_as_ptr_mode"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Vec::as_ptr is admitted under Tree Borrows only"
+anchor = """
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && self_mut == mutability"""
+replacement = """
+                        ) if (true || mode == AliasingMode::TreeBorrowsV3)
+                            && self_mut == mutability"""
+unit_test_name = "ir::tests::core_calls::vec_as_ptr_needs_tree_borrows_and_matching_types"
+
+[[guards]]
+guard_id = "extract_ir_vec_as_ptr_self"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Vec::as_mut_ptr needs a mutable reference"
+anchor = """
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && self_mut == mutability"""
+replacement = """
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && (true || self_mut == mutability)"""
+unit_test_name = "ir::tests::core_calls::vec_as_ptr_needs_tree_borrows_and_matching_types"
+
+[[guards]]
+guard_id = "extract_ir_vec_as_ptr_elem"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Vec::as_ptr needs a reference to a Vec of its element type"
+anchor = """
+                            && matches!(&**pointee, Ty::Vec { elem: e } if **e == *elem)
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: *mutability,
+                                    pointee: Box::new(elem.clone()),
+                                } => {}"""
+replacement = """
+                            && (true || matches!(&**pointee, Ty::Vec { elem: e } if **e == *elem))
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: *mutability,
+                                    pointee: Box::new(elem.clone()),
+                                } => {}"""
+unit_test_name = "ir::tests::core_calls::vec_as_ptr_needs_tree_borrows_and_matching_types"
+
+[[guards]]
+guard_id = "extract_ir_vec_as_ptr_dst"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Vec::as_ptr returns a raw pointer to its element type"
+anchor = """
+                            && matches!(&**pointee, Ty::Vec { elem: e } if **e == *elem)
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: *mutability,
+                                    pointee: Box::new(elem.clone()),
+                                } => {}"""
+replacement = """
+                            && matches!(&**pointee, Ty::Vec { elem: e } if **e == *elem)
+                            && (true || dst_ty == *elem) => {}"""
+unit_test_name = "ir::tests::core_calls::vec_as_ptr_needs_tree_borrows_and_matching_types"
+
+[[guards]]
+guard_id = "extract_ir_tb_box_raw_ptr_mix"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Tree Borrows refuses a Box next to a raw pointer"
+anchor = """
+            if local_tys.iter().any(Ty::has_box_tb) && has_non_fake_raw_ptr {"""
+replacement = """
+            if false && local_tys.iter().any(Ty::has_box_tb) && has_non_fake_raw_ptr {"""
+unit_test_name = "ir::tests::profile_v2::tree_borrows_v3_admits_mixed_ref_raw_ptr_and_const_to_mut_cast_while_v2_refuses"
+
+[[guards]]
 guard_id = "extract_ir_neon_transfer_store_bytes"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"

@@ -800,6 +800,12 @@ pub enum CoreCallOp {
         elem: Ty,
     },
     VecLen,
+    /// `alloc::vec::Vec::<T>::as_ptr(&self) -> *const T` or
+    /// `as_mut_ptr(&mut self) -> *mut T`. Tree Borrows only.
+    VecAsPtr {
+        mutability: Mutability,
+        elem: Ty,
+    },
     VecPush,
     VecResize,
     VecExtendFromSlice,
@@ -1415,7 +1421,8 @@ impl Terminator {
                     | CoreCallOp::ArrayRefTryFromSlice { elem, .. }
                     | CoreCallOp::ArrayTryFromSlice { elem, .. }
                     | CoreCallOp::VecNew { elem }
-                    | CoreCallOp::VecWithCapacity { elem } => 1 + elem.ast_nodes(),
+                    | CoreCallOp::VecWithCapacity { elem }
+                    | CoreCallOp::VecAsPtr { elem, .. } => 1 + elem.ast_nodes(),
                     CoreCallOp::SliceSortByKey { path } => 1 + path.len(),
                     CoreCallOp::MemReplace { ty }
                     | CoreCallOp::MemSwap { ty }

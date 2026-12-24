@@ -602,3 +602,5 @@ mod unsafe_cell_probes;
 mod unwind_cleanup_probes;
 #[path = "differential_oracle/user_drop_elaboration_probes.rs"]
 mod user_drop_elaboration_probes;
+#[path = "differential_oracle/vec_raw_pointers_tb_probes.rs"]
+mod vec_raw_pointers_tb_probes;

@@ -527,6 +527,59 @@ fn core_panic_ops_validate_diverging_signatures() {
     }
 }
 
+/// `Vec::as_ptr` maps `&Vec<T>` to `*const T`, and `Vec::as_mut_ptr` maps
+/// `&mut Vec<T>` to `*mut T`, under Tree Borrows only.
+#[test]
+fn vec_as_ptr_needs_tree_borrows_and_matching_types() {
+    use AliasingMode::{ConcurrentV2, NoAliasingV2, TreeBorrowsV3};
+    use Mutability::{Mut, Shared};
+    let vec_u8 = || Ty::Vec { elem: Box::new(u8_ty()) };
+    let reference = |mutability, pointee| Ty::Ref { mutability, pointee: Box::new(pointee) };
+    let ptr = |mutability, pointee| Ty::RawPtr { mutability, pointee: Box::new(pointee) };
+    let call = |mode, mutability, elem, arg, dst| {
+        let place = Place { local: 0, projection: vec![] };
+        let terminator = Terminator::CoreCall {
+            op: CoreCallOp::VecAsPtr { mutability, elem },
+            args: vec![Operand::Move { local: 1 }],
+            dst: place,
+            target: Some(1),
+            unwind: UnwindAction::Unreachable,
+        };
+        let block = |terminator| Block { statements: vec![], terminator, cleanup: false };
+        Body::try_new_with_mode(
+            1,
+            false,
+            vec![dst, arg],
+            vec![block(terminator), block(Terminator::Ret)],
+            "test::vec_as_ptr".into(),
+            BTreeSet::new(),
+            AbiKind::Rust,
+            mode,
+        )
+    };
+
+    for m in [Shared, Mut] {
+        let valid = |mode| call(mode, m, u8_ty(), reference(m, vec_u8()), ptr(m, u8_ty()));
+        valid(TreeBorrowsV3).unwrap();
+        // Profile v2 refuses the types of the locals already.
+        assert!(valid(NoAliasingV2).is_err());
+        let err = valid(ConcurrentV2).unwrap_err();
+        assert!(err.contains("invalid CoreCall"), "{err}");
+        let other = if m == Mut { Shared } else { Mut };
+        for (op, elem, arg, dst) in [
+            (other, u8_ty(), reference(m, vec_u8()), ptr(m, u8_ty())),
+            (m, u32_ty(), reference(m, vec_u8()), ptr(m, u8_ty())),
+            (m, u8_ty(), reference(other, vec_u8()), ptr(m, u8_ty())),
+            (m, u8_ty(), reference(m, u8_ty()), ptr(m, u8_ty())),
+            (m, u8_ty(), reference(m, vec_u8()), ptr(other, u8_ty())),
+            (m, u8_ty(), reference(m, vec_u8()), ptr(m, u32_ty())),
+        ] {
+            let err = call(TreeBorrowsV3, op, elem, arg, dst).unwrap_err();
+            assert!(err.contains("invalid CoreCall"), "{err}");
+        }
+    }
+}
+
 #[test]
 fn box_and_vec_core_calls_and_box_as_ref_reject_mismatched_types() {
     let u8_ty = Ty::Int(IntTy {

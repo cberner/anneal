@@ -407,6 +407,55 @@ fn contains_ref_or_box_to_non_freeze<'tcx>(
     }
 }
 
+/// Whether `raw_ty` leads to a `Vec` whose elements have an `UnsafeCell`, or to
+/// one that is itself in an `UnsafeCell`. `in_cell` says whether `raw_ty` is in
+/// one. A raw pointer to a `Vec` does not count, because the machine does not
+/// let a run end if its caller has one
+/// (`Trusted.MirSemantics.tyHandlesFoundTb`).
+fn leads_to_cell_vec<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    raw_ty: ty::Ty<'tcx>,
+    in_cell: bool,
+    depth: usize,
+) -> Result<bool> {
+    if depth == 0 {
+        return Err(format!("Vec cell scan depth exhausted on {raw_ty:?}"));
+    }
+    let t = tcx.erase_and_anonymize_regions(raw_ty);
+    if let Some(pt) = owned_box_pointee(tcx, t) {
+        return leads_to_cell_vec(tcx, typing_env, pt, in_cell, depth - 1);
+    }
+    let parts: Vec<ty::Ty<'tcx>> = match *t.kind() {
+        ty::Ref(_, pt, _) => vec![pt],
+        ty::Array(elem, _) | ty::Slice(elem) => vec![elem],
+        ty::Tuple(elems) => elems.to_vec(),
+        ty::Closure(_, args) => args.as_closure().upvar_tys().to_vec(),
+        ty::Adt(adt, args) => {
+            if core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::vec::Vec")
+                && let Some(elem) = args.first().and_then(|a| a.as_type())
+            {
+                return Ok(in_cell
+                    || !elem.is_freeze(tcx, typing_env)
+                    || leads_to_cell_vec(tcx, typing_env, elem, false, depth - 1)?);
+            }
+            let fields = adt.all_fields().map(|field| {
+                tcx.try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+                    .map_err(|_| format!("failed to normalize field in Vec cell scan: {t:?}"))
+            });
+            fields.collect::<Result<_>>()?
+        }
+        _ => return Ok(false),
+    };
+    let in_cell = in_cell || is_sysroot_unsafe_cell(tcx, t);
+    for part in parts {
+        if leads_to_cell_vec(tcx, typing_env, part, in_cell, depth - 1)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Collect per-struct-field `TbLocalFacts` for any struct reachable through
 /// `raw_ty` (aligned with the lowered `ir_ty`), returning `Err` if a
 /// non-struct composite (tuple, array, enum, or closure) or a nested ref/Box
@@ -640,6 +689,33 @@ pub(crate) fn extract_body_tb_local_facts<'tcx>(
         }
     }
     Ok((out, struct_facts.into_iter().collect()))
+}
+
+/// Whether a local leads to a `Vec` with an `UnsafeCell` inside or around it
+/// (`Trusted.MirAst.TbTypeMeta.cellVecs`). `local_tys` and
+/// `extra_local_raw_tys` are as for [`extract_body_tb_local_facts`].
+pub(crate) fn body_has_cell_vec<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    body: &mir::Body<'tcx>,
+    local_tys: &[Ty],
+    extra_local_raw_tys: &[Option<ty::Ty<'tcx>>],
+    aliasing_mode: AliasingMode,
+) -> Result<bool> {
+    if aliasing_mode != AliasingMode::TreeBorrowsV3 {
+        return Ok(false);
+    }
+    let raw_tys = body.local_decls.iter().map(|decl| Some(decl.ty));
+    for (raw_ty, ir_ty) in raw_tys.chain(extra_local_raw_tys.iter().copied()).zip(local_tys) {
+        // Capture gives a local that it leaves out the type `()`.
+        if let Some(raw_ty) = raw_ty
+            && *ir_ty != Ty::Unit
+            && leads_to_cell_vec(tcx, typing_env, raw_ty, false, MAX_FREEZE_VISIT_DEPTH)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Extract signature-level Tree Borrows `TbLocalFacts` (`Body.tbMeta`) for an

@@ -793,6 +793,8 @@ inductive CoreCallOp where
   | vecNew (elem : MirTy)
   | vecWithCapacity (elem : MirTy)
   | vecLen
+  /-- `Vec::as_ptr` (`.shared`) and `Vec::as_mut_ptr` (`.mut`). -/
+  | vecAsPtr (mutability : Mutability) (elem : MirTy)
   | vecPush
   | vecResize
   | vecExtendFromSlice

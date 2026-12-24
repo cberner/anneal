@@ -3081,28 +3081,26 @@ impl Ty {
         }
     }
 
-    /// Whether this type is or reaches a `Vec`/`Box` handle anywhere inside it,
-    /// including behind references, raw pointers, and slices, mirroring
-    /// `Trusted.MirSemantics.tyHasHeapHandleTb`.
-    pub fn has_heap_handle_tb(&self) -> bool {
+    /// Whether this type is or reaches a `Box` anywhere inside it, including
+    /// behind references, raw pointers, slices, and `Vec`s, mirroring
+    /// `Trusted.MirSemantics.tyHasBoxTb`.
+    pub fn has_box_tb(&self) -> bool {
         match self {
-            Self::Vec { .. } | Self::Box { .. } => true,
-            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => {
-                pointee.has_heap_handle_tb()
-            }
-            Self::Slice { elem }
+            Self::Box { .. } => true,
+            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => pointee.has_box_tb(),
+            Self::Vec { elem }
+            | Self::Slice { elem }
             | Self::Array { elem, .. }
             | Self::Option { elem }
             | Self::RangeTo { elem }
             | Self::RangeFrom { elem }
-            | Self::Range { elem } => elem.has_heap_handle_tb(),
-            Self::Tuple { fields } => fields.iter().any(Self::has_heap_handle_tb),
-            Self::Struct(sty) => sty.fields().iter().any(Self::has_heap_handle_tb),
-            Self::Union(uty) => uty.fields().iter().any(Self::has_heap_handle_tb),
-            Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_heap_handle_tb),
-            Self::RecAdt { defn, .. } => defn.has_heap_handle_tb(),
-            Self::UnsafeCell { inner } => inner.has_heap_handle_tb(),
-            Self::Atomic { .. } => false,
+            | Self::Range { elem } => elem.has_box_tb(),
+            Self::Tuple { fields } => fields.iter().any(Self::has_box_tb),
+            Self::Struct(sty) => sty.fields().iter().any(Self::has_box_tb),
+            Self::Union(uty) => uty.fields().iter().any(Self::has_box_tb),
+            Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_box_tb),
+            Self::RecAdt { defn, .. } => defn.has_box_tb(),
+            Self::UnsafeCell { inner } | Self::Atomic { inner } => inner.has_box_tb(),
             Self::Bool
             | Self::Char
             | Self::Ordering

@@ -2127,7 +2127,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .defaultVal _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _
   | .unitPartialEq _
   | .scalarClone _ | .vecNew _
-  | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
+  | .vecWithCapacity _ | .vecLen | .vecAsPtr _ _
+  | .vecPush | .vecResize | .vecExtendFromSlice
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _
   | .unsafeCellNew _ | .unsafeCellGet _ | .unsafeCellRawGet _
@@ -2714,6 +2715,61 @@ noncomputable def execRangeNextTb (st : StateTb) (ty : MirTy) (p : PtrVal)
         | .error k => (.fault k, .none, st1)
         | .ok st2 => (.ok item mem1, .none, { st2 with mem := mem1 })
 
+/-- Execute `CoreCallOp.vecLen` or `CoreCallOp.vecAsPtr` for the `Vec` at `p`,
+whose three words are read with the tag of `self`. Also gives the tag of the
+buffer pointer in the handle. The value is that of Profile v2.
+
+`Vec` promises that its pointer methods leave the borrows of the buffer alone
+(`library/alloc/src/vec/mod.rs:1926-1929,1986-1989`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), so there is no access to it:
+
+> "This method guarantees that for the purpose of the aliasing model, this
+> method does not materialize a reference to the underlying slice, and thus the
+> returned pointer will remain valid when mixed with other calls to [`as_ptr`],
+> [`as_mut_ptr`], and [`as_non_null`]."
+
+(Rewrapped here.) -/
+noncomputable def execVecReadTb (st : StateTb) (op : CoreCallOp) (elem : MirTy)
+    (p : PtrVal) (selfTag : TbTagVal) (args : List (MirTy × Val))
+    (dstTy : MirTy) : Except FaultKind (Val × TbTagVal × StateTb) :=
+  match layoutOfTyV2 (.vec elem) with
+  | Option.none => .error .unsupported
+  | Option.some lay =>
+    match tbCellReadVal st (.vec elem) p selfTag
+        { id := 0, size := lay.size, alignLog2 := lay.alignLog2
+          fieldOffsets := [] } with
+    | .error k => .error k
+    | .ok (_, bufTag, st1) =>
+      match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
+      | .fault k => .error k
+      | .panicked => .error .unsupported
+      | .ok resV mem1 => .ok (resV, bufTag, { st1 with mem := mem1 })
+
+/-- The tag of a pointer through which `Vec::as_ptr` gives read access to the
+buffer that `tval` may also write
+(`library/alloc/src/vec/mod.rs:1922-1924,1930-1932`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "The caller must also ensure that the memory the pointer (non-transitively)
+> points to is never written to (except inside an `UnsafeCell`) using this
+> pointer or any pointer derived from it."
+
+> "Note that calling other methods that materialize mutable references to the
+> slice, or mutable references to specific elements you are planning on
+> accessing through this pointer, as well as writing to those elements, may
+> still invalidate this pointer."
+
+(Rewrapped here.) Those are the permissions of a shared reference to no bytes at
+the start of the buffer. It makes no access, and may read any byte that nobody
+else has written since. Miri returns `tval` itself, which permits more. -/
+noncomputable def tbReadOnlyPtr (st : StateTb) (ptr : Val) (tval : TbTagVal) :
+    Except FaultKind (StateTb × TbTagVal) :=
+  match ptr with
+  | .ptr p =>
+    tbReborrowOnePtr st Option.none .default_ false .shared false p tval
+      { isFreeze := true } 0
+  | _ => .error .unsupported
+
 /-- Extract inner provenance tag from a 1-layer transparent wrapper tag
 (`.seq [tv]`), failing closed if `inner` carries references or raw pointers
 and the wrapper tag is malformed. -/
@@ -2864,6 +2920,24 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
       match execCoreCallOp st.mem op args dstTy with
       | .error k => (.fault k, .none, st)
       | .ok resV => reborrowRes st resV st.mem t0
+  | .vecLen, [(.ref _ (.vec elem), .ptr p)], t0 :: _ =>
+    runSlice .shared .shared (.vec elem) (.ptr p) t0 fun st1 selfTag =>
+      match execVecReadTb st1 op elem p selfTag args dstTy with
+      | .error k => (.fault k, .none, st1)
+      | .ok (resV, _, st2) => (.ok resV st2.mem, .none, st2)
+  | .vecAsPtr .mut elem, [(.ref inMut (.vec _), .ptr p)], t0 :: _ =>
+    runSlice .mut inMut (.vec elem) (.ptr p) t0 fun st1 selfTag =>
+      match execVecReadTb st1 op elem p selfTag args dstTy with
+      | .error k => (.fault k, .none, st1)
+      | .ok (resV, bufTag, st2) => (.ok resV st2.mem, bufTag, st2)
+  | .vecAsPtr .shared elem, [(.ref _ (.vec _), .ptr p)], t0 :: _ =>
+    runSlice .shared .shared (.vec elem) (.ptr p) t0 fun st1 selfTag =>
+      match execVecReadTb st1 op elem p selfTag args dstTy with
+      | .error k => (.fault k, .none, st1)
+      | .ok (resV, bufTag, st2) =>
+        match tbReadOnlyPtr st2 resV bufTag with
+        | .error k => (.fault k, .none, st2)
+        | .ok (st3, tv) => (.ok resV st3.mem, tv, st3)
   | .sliceIsEmpty elem, [(.ref _ (.slice inElem), .slicePtr p len)], t0 :: _ =>
     if !MirTy.beq elem inElem then (.fault .unsupported, .none, st)
     else runSlice .shared .shared (.slice elem) (.slicePtr p len) t0 fun st1 _ =>

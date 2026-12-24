@@ -7214,7 +7214,8 @@ fn exec_core_call_op(
             | CoreCallOp::UnsafeCellGet { .. }
             | CoreCallOp::AtomicAsPtr { .. }
             | CoreCallOp::SliceFromRawParts { .. }
-            | CoreCallOp::SliceFromRawPartsMut { .. },
+            | CoreCallOp::SliceFromRawPartsMut { .. }
+            | CoreCallOp::VecAsPtr { .. },
             _,
         ) => Err(FaultDetail::unsupported("references and raw pointers mix only in Profile v3")),
         _ => Err(FaultDetail::unsupported(format!(

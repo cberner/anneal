@@ -437,6 +437,32 @@ theorem refute_alloc_vec_index_oob_panics :
      | _ => true) = true :=
   rfl
 
+/-- Guards `alloc_vec_as_ptr_elem`, `alloc_vec_as_ptr_result`,
+`alloc_vec_as_ptr_self`, and `alloc_vec_as_ptr_valid`: `Vec::as_ptr` and
+`Vec::as_mut_ptr` need matching types, and `as_mut_ptr` a mutable reference. A
+vector with more elements than capacity has no pointer. -/
+theorem refute_alloc_vec_as_ptr :
+    let run (len : UInt8) (m : Mutability) (elem : MirTy)
+        (selfMut : Mutability) (dst : MirTy) : Option (Except FaultKind Val) :=
+      match execAllocCoreCallInfallible
+          (acMem [acVecHandle 2 len, acBuf [acB 7, acB 9]]) (.vecAsPtr m elem)
+          [(.ref selfMut (.vec acU8Ty), .ptr acVecPtr)] dst with
+      | some (.ok (v, _)) => some (.ok v)
+      | some (.error k) => some (.error k)
+      | none => none
+    run 1 .mut acU8Ty .mut (.rawPtr .mut acU8Ty) = some (.ok (.ptr acBufPtr)) ∧
+      run 1 .shared acU8Ty .shared (.rawPtr .shared acU8Ty) =
+        some (.ok (.ptr acBufPtr)) ∧
+      run 1 .mut .bool .mut (.rawPtr .mut .bool) =
+        some (.error .unsupported) ∧
+      run 1 .shared acU8Ty .shared (.rawPtr .mut acU8Ty) =
+        some (.error .unsupported) ∧
+      run 1 .mut acU8Ty .shared (.rawPtr .mut acU8Ty) =
+        some (.error .unsupported) ∧
+      run 3 .shared acU8Ty .shared (.rawPtr .shared acU8Ty) =
+        some (.error .undefined) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guard `alloc_vec_grow_capacity_overflow_panics`: growing a `Vec<u8>` from
 capacity `2^62 + 1` to `2^62 + 2` overflows the doubled capacity, which
 `ensureVecCapacityOutcome` reports as a panic (`none`), not a fault. -/

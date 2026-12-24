@@ -1727,8 +1727,8 @@ theorem refute_stub_boundary_tb_requires_profile_v3 :
   rfl
 
 private def tbHeapRawMixStructTy : MirTy :=
-  .struct_ { id := 9105, size := 32, alignLog2 := 3, fieldOffsets := [0, 8] }
-    [.int .i64 false, .vec (.int .i8 false)]
+  .struct_ { id := 9105, size := 16, alignLog2 := 3, fieldOffsets := [0, 8] }
+    [.int .i64 false, .box (.int .i8 false)]
 
 private def tbHeapRawMixBody : Body :=
   { argumentCount := 1
@@ -1745,10 +1745,10 @@ private def tbHeapRawMixProg : Program :=
     pointerWidthBits := 64
     mirProfileVersion := 3 }
 
-/-- Guard `boundary_tb_rejects_heap_handle_raw_ptr_mix`: `BodyStaticAdmittedTb`
-rejects a Profile v3 body mixing a `Vec`-bearing struct reference with a raw
+/-- Guard `boundary_tb_rejects_box_raw_ptr_mix`: `BodyStaticAdmittedTb` rejects
+a Profile v3 body mixing a reference to a struct that stores a `Box` with a raw
 pointer local. -/
-theorem refute_boundary_tb_rejects_heap_handle_raw_ptr_mix :
+theorem refute_boundary_tb_rejects_box_raw_ptr_mix :
     BodyStaticAdmittedTb tbHeapRawMixProg tbHeapRawMixBody = false :=
   rfl
 
@@ -1758,7 +1758,7 @@ private def tbStubHeapRawMixBody : Body :=
     isExternal := true
     identity := "guard::tb_stub_heap_raw_mix"
     locals :=
-      [.unit, .ref .shared (.vec (.int .i8 false)),
+      [.unit, .ref .shared (.box (.int .i8 false)),
        .rawPtr .shared (.int .i64 false)]
     basicBlocks := [] }
 
@@ -1769,10 +1769,9 @@ private def tbStubHeapRawMixProg : Program :=
     pointerWidthBits := 64
     mirProfileVersion := 3 }
 
-/-- Guard `stub_boundary_tb_rejects_heap_handle_raw_ptr_mix`:
-`StubBodyStaticAdmittedTb` rejects a Profile v3 stub mixing `&Vec<u8>` with
-`*const u64`. -/
-theorem refute_stub_boundary_tb_rejects_heap_handle_raw_ptr_mix :
+/-- Guard `stub_boundary_tb_rejects_box_raw_ptr_mix`: `StubBodyStaticAdmittedTb`
+rejects a Profile v3 stub mixing `&Box<u8>` with `*const u64`. -/
+theorem refute_stub_boundary_tb_rejects_box_raw_ptr_mix :
     StubBodyStaticAdmittedTb tbStubHeapRawMixProg tbStubHeapRawMixBody = false :=
   rfl
 
@@ -1817,42 +1816,76 @@ theorem refute_boundary_tb_entry_owned_tree :
       sharedZeroCapQuery.args = false := rfl
   exact Bool.noConfusion (hFalse.symm.trans h.2.2.2.2.2)
 
-/-- Guard `boundary_tb_entry_pointer_bytes`: a caller can pass a reference to a
-pointer. The bytes of that pointer have provenance, which `callerBytesPlainTb`
-must not rule out. -/
+private def pointerByte : MirTy := .int .i8 false
+
+private def pointerBody (ty : MirTy) : Body :=
+  { argumentCount := 1
+    locals := [.unit, ty]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    identity := "guard_mutation::pointer_bytes" }
+
+/-- Allocation `aid` with eight-byte words of the given provenance, whose bytes
+are the given number and then zeros. -/
+private noncomputable def pointerWords (aid : AllocId)
+    (words : List (Option AllocId × UInt8)) : Allocation :=
+  { allocId := aid, alignLog2 := 3, mutability := .shared
+    bytes := words.flatMap fun (prov, n) =>
+      .init n prov :: List.replicate 7 (.init 0 prov) }
+
+/-- Guards `boundary_tb_entry_pointer_bytes` and
+`boundary_tb_entry_pointer_offset`: a caller can pass a reference to a pointer.
+The bytes of that pointer have provenance, which `callerBytesPlainTb` must not
+rule out. -/
 theorem refute_boundary_tb_entry_pointer_bytes :
-    let byte : MirTy := .int .i8 false
-    let body : Body := {
-      argumentCount := 1
-      locals := [.unit, .ref .shared (.ref .shared byte)]
-      basicBlocks := [{ statements := [], terminator := .return_ }]
-      identity := "guard_mutation::pointer_bytes"
-    }
-    ValidEntryArgsTb body ⟨[.ptr ⟨some 2, 0, .isize⟩], ⟨[
-      { allocId := 1, alignLog2 := 0, mutability := .shared
-        bytes := [.init 5 none] },
-      { allocId := 2, alignLog2 := 3, mutability := .shared
-        bytes := List.replicate 8 (.init 0 (some 1)) }]⟩⟩ :=
+    ValidEntryArgsTb (pointerBody (.ref .shared (.ref .shared pointerByte)))
+      ⟨[.ptr ⟨some 2, 8, .isize⟩], ⟨[pointerWords 1 [(none, 5)],
+        pointerWords 2 [(none, 0), (some 1, 0)]]⟩⟩ :=
   ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩
 
 /-- Guard `boundary_tb_entry_unsafe_bytes`: the contract of an unsafe function
-can say that its `*const u8` points to a pointer. A caller for which that holds
-is a valid entry, or the claim would not cover it. -/
+can say that its `*const u8` points to a pointer, or its `*const *const u8` to
+two. A caller for which that holds is a valid entry, or the claim would not
+cover it. -/
 theorem refute_boundary_tb_entry_unsafe_bytes :
-    let byte : MirTy := .int .i8 false
-    let body : Body := {
-      argumentCount := 1
-      isUnsafe := true
-      locals := [.unit, .rawPtr .shared byte]
-      basicBlocks := [{ statements := [], terminator := .return_ }]
-      identity := "guard_mutation::unsafe_bytes"
-    }
-    ValidEntryArgsTb body ⟨[.ptr ⟨some 2, 0, .isize⟩], ⟨[
-      { allocId := 1, alignLog2 := 0, mutability := .shared
-        bytes := [.init 5 none] },
-      { allocId := 2, alignLog2 := 3, mutability := .shared
-        bytes := List.replicate 8 (.init 0 (some 1)) }]⟩⟩ :=
+    let entry (pointee : MirTy) (words : List (Option AllocId × UInt8)) : Prop :=
+      ValidEntryArgsTb
+        { pointerBody (.rawPtr .shared pointee) with isUnsafe := true }
+        ⟨[.ptr ⟨some 2, 0, .isize⟩], ⟨[pointerWords 1 [(none, 5)],
+          pointerWords 2 words]⟩⟩
+    entry pointerByte [(some 1, 0)] ∧
+      entry (.rawPtr .shared pointerByte) [(some 1, 0), (some 1, 0)] :=
+  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩⟩
+
+/-- Guards `boundary_tb_entry_vec_pointer_bytes` and
+`boundary_tb_entry_field_offset`: as above, for the pointer of a `Vec<u8>` in
+the second field of a struct. -/
+theorem refute_boundary_tb_entry_vec_pointer_bytes :
+    let layout : StructLayout :=
+      { id := 9106, size := 32, alignLog2 := 3, fieldOffsets := [0, 8] }
+    ValidEntryArgsTb
+      (pointerBody (.ref .shared
+        (.struct_ layout [.int .i64 false, .vec pointerByte])))
+      ⟨[.ptr ⟨some 2, 0, .isize⟩], ⟨[
+        { pointerWords 1 [(none, 5)] with alignLog2 := 0, mutability := .mut },
+        pointerWords 2 [(none, 7), (none, 8), (some 1, 0), (none, 8)]]⟩⟩ :=
   ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩
+
+/-- Guards `boundary_tb_entry_pointee_pointers`,
+`boundary_tb_entry_unknown_words`, and `boundary_tb_entry_value_pointers`: the
+condition does not follow a `Box` to another `Box`, or one that is passed by
+value, so it must accept every such caller. -/
+theorem refute_boundary_tb_entry_unknown_pointers :
+    let boxes : MirTy := .box (.box (.int .i64 false))
+    let word (aid : AllocId) (x : Option AllocId × UInt8) : Allocation :=
+      { pointerWords aid [x] with mutability := .mut }
+    let two : List Allocation := [word 1 (none, 5), word 2 (some 1, 0)]
+    ValidEntryArgsTb (pointerBody (.ref .shared boxes))
+        ⟨[.ptr ⟨some 3, 0, .isize⟩], ⟨two ++ [word 3 (some 2, 0)]⟩⟩ ∧
+      ValidEntryArgsTb (pointerBody boxes)
+        ⟨[.boxPtr ⟨some 2, 0, .isize⟩ none], ⟨two⟩⟩ :=
+  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩⟩
 
 /-- Guard `boundary_tb_pointer_types`: `callerBytesPlainTb` has no condition if
 one of these types is behind a parameter. They store a pointer, or the model

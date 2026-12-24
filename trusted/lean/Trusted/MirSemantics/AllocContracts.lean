@@ -418,6 +418,21 @@ noncomputable def evalVecLen (m : MemoryState) (elem : MirTy)
   | .error k => .error k
   | .ok v => .ok (usizeScalarVal v.len.toNat)
 
+/-- `alloc::vec::Vec::<T>::as_ptr(&self) -> *const T` and
+`as_mut_ptr(&mut self) -> *mut T` (`library/alloc/src/vec/mod.rs:1972-1976` and
+`2056-2060`), which return the buffer pointer:
+
+> "// We shadow the slice method of the same name to avoid going through
+> // `deref_mut`, which creates an intermediate reference.
+> self.buf.ptr()"
+
+Without a buffer the pointer is dangling, as in the handle. -/
+noncomputable def evalVecAsPtr (m : MemoryState) (mutability : Mutability)
+    (elem : MirTy) (selfPtr : PtrVal) : Except FaultKind Val :=
+  match readVecFromRef m (Mutability.beq mutability .mut) elem selfPtr with
+  | .error k => .error k
+  | .ok v => .ok (.ptr v.ptr)
+
 /-- `alloc::vec::Vec::<T>::push(&mut self, value: T)`, which calls `push_mut`
 (`library/alloc/src/vec/mod.rs:1035-1049`):
 
@@ -1294,6 +1309,15 @@ noncomputable def execAllocCoreCallInfallible (m : MemoryState)
         | .error k => .error k
         | .ok v => .ok (v, m))
   | .vecLen, _ => some (.error .unsupported)
+  | .vecAsPtr mutability elem, [(.ref selfMut (.vec selfElem), .ptr selfPtr)] =>
+    if !MirTy.beq elem selfElem || !MirTy.beq dstTy (.rawPtr mutability elem) ||
+        (Mutability.beq mutability .mut && !Mutability.beq selfMut .mut) then
+      some (.error .unsupported)
+    else
+      some (match evalVecAsPtr m mutability elem selfPtr with
+        | .error k => .error k
+        | .ok v => .ok (v, m))
+  | .vecAsPtr _ _, _ => some (.error .unsupported)
   | .vecDeref, [(.ref _ (.vec elem), .ptr selfPtr)] =>
     if !MirTy.beq dstTy (.ref .shared (.slice elem)) then
       some (.error .unsupported)

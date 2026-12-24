@@ -30,18 +30,22 @@ open Anneal.MiriTreeBorrows.Steps
 
 /-- The caller of a run can go on if its references are still valid
 (`args_valid`), if it can use what it got together with what it has
-(`places_kept`), and if each function pointer that it finds points to a
-function. `rfl` proves the last if there is no function pointer in the types of
-the arguments and of the result. -/
+(`places_kept`), if each function pointer that it finds points to a function,
+and if it can use its vectors, none of which has cells. `rfl` proves the last
+three hypotheses if there is no function pointer in the types of the arguments
+and of the result, and no argument leads to a vector. -/
 theorem caller_safe {vtables : List VTableDesc} {st : StateTb}
     {ret : Option (MirTy × Val × TbTagVal)} {after : CallerMemory}
+    (hcells : st.run.tmeta.cellVecs = false)
     (hargs : tbArgsValidAfter vtables st ret after = true)
     (hplaces : tbPlacesKept vtables st ret after = true)
-    (hpromises : tbPromisesKept vtables st ret after = true) :
+    (hpromises : tbPromisesKept vtables st ret after = true)
+    (hhandles : tbHandlesUsable st ret after = true)
+    (hlent : tbLentUsable st = true) :
     tbCallerSafe vtables st ret after = true := by
   unfold tbCallerSafe
-  rw [hargs, hplaces, hpromises]
-  cases st.run.mayBreakRefs <;> rfl
+  rw [hcells, hargs, hplaces, hpromises, hhandles, hlent]
+  cases st.run.mayBreakRefs <;> cases st.run.rawPtrsUsed <;> rfl
 
 /-- A run without raw pointers that makes no reference with `transmute` passes
 the check, whatever its arguments and its result are. -/

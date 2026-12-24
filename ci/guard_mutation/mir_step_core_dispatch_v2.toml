@@ -2343,6 +2343,76 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "tb_vec_as_ptr_read_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The pointer from Vec::as_ptr has the permissions of a shared reference"
+anchor = """
+        match tbReadOnlyPtr st2 resV bufTag with
+        | .error k => (.fault k, .none, st2)
+        | .ok (st3, tv) => (.ok resV st3.mem, tv, st3)"""
+replacement = """
+        match tbReadOnlyPtr st2 resV bufTag with
+        | .error k => (.fault k, .none, st2)
+        | .ok (st3, _) => (.ok resV st3.mem, bufTag, st3)"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_vec_as_ptr_read_only"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_len_self"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::len reads the vector through self"
+anchor = """
+  | .vecLen, [(.ref _ (.vec elem), .ptr p)], t0 :: _ =>
+    runSlice .shared .shared (.vec elem) (.ptr p) t0 fun st1 selfTag =>
+      match execVecReadTb st1 op elem p selfTag args dstTy with
+      | .error k => (.fault k, .none, st1)
+      | .ok (resV, _, st2) => (.ok resV st2.mem, .none, st2)"""
+replacement = """
+  | .vecLen, [(.ref _ (.vec _), .ptr _)], _ :: _ => execPure .none"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_vec_self"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_as_ptr_self"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::as_ptr reads the vector through self"
+anchor = """
+  | .vecAsPtr .shared elem, [(.ref _ (.vec _), .ptr p)], t0 :: _ =>
+    runSlice .shared .shared (.vec elem) (.ptr p) t0 fun st1 selfTag =>
+      match execVecReadTb st1 op elem p selfTag args dstTy with
+      | .error k => (.fault k, .none, st1)
+      | .ok (resV, bufTag, st2) =>
+        match tbReadOnlyPtr st2 resV bufTag with
+        | .error k => (.fault k, .none, st2)
+        | .ok (st3, tv) => (.ok resV st3.mem, tv, st3)"""
+replacement = """
+  | .vecAsPtr .shared _, [(.ref _ (.vec _), .ptr _)], _ :: _ =>
+    execPure .none"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_vec_self"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_vec_as_mut_ptr_self"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::as_mut_ptr reborrows self as a mutable reference"
+anchor = "    runSlice .mut inMut (.vec elem) (.ptr p) t0 fun st1 selfTag =>"
+replacement = "    runSlice .shared inMut (.vec elem) (.ptr p) t0 fun st1 selfTag =>"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_vec_self"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "tb_raw_access_refuses_pointers"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

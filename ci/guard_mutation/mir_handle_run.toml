@@ -1,0 +1,420 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for the heap handles that a Tree Borrows run leaves its
+# caller.
+
+[[guards]]
+guard_id = "handle_run_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbOwnedBuffers is none if a handle of the caller is not valid"
+anchor = """
+      some buffers
+    else none
+  | _, _ => none"""
+replacement = """
+      some buffers
+    else none
+  | _, _ => some []"""
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_valid"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_self"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbOwnedBuffers is none if a handle is stored in its own buffer"
+anchor = "    if new.all ownedRootSelfOkV2 && ownedRootsPairwiseOkV2 new &&"
+replacement = "    if true && ownedRootsPairwiseOkV2 new &&"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_self"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_apart"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbOwnedBuffers is none if two handles have the same buffer"
+anchor = "    if new.all ownedRootSelfOkV2 && ownedRootsPairwiseOkV2 new &&"
+replacement = "    if new.all ownedRootSelfOkV2 && true &&"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_apart"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_owned"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbOwnedBuffers is none if a buffer is memory of the caller that no argument owned"
+anchor = "            (findAllocation aid st.callerMem.allocations).isNone) then"
+replacement = "            true) then"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_owned"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_new"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbOwnedBuffers admits a buffer that the run allocated"
+anchor = "            (findAllocation aid st.callerMem.allocations).isNone) then"
+replacement = "            false) then"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_owned"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_args"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbHandlesUsable checks the handles behind the arguments"
+anchor = "    (fun x => tyHasHeapHandleTb x.1 && !isOwnedDataTyV2 x.1) ++ result"
+replacement = "    (fun _ => false) ++ result"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_tag"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_returned"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbHandlesUsable checks the handles that the run returned"
+anchor = """
+      if tyHasHeapHandleV2 ty then
+        ([(ty, v)]"""
+replacement = """
+      if false && tyHasHeapHandleV2 ty then
+        ([(ty, v)]"""
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_returned"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbHandlesUsable is false if a pointer to a buffer does not have the root tag"
+anchor = "        | some tag => Nat.beq tag s.tag"
+replacement = "        | some _ => true"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_tag"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_missing_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbHandlesUsable is false if the pointer to a buffer has no tag"
+anchor = """
+        | some tag => Nat.beq tag s.tag
+        | none => false) &&"""
+replacement = """
+        | some tag => Nat.beq tag s.tag
+        | none => true) &&"""
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_missing_tag"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_missing_root"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbHandlesUsable is false if a buffer has no root tag"
+anchor = """
+        | some root => (resultTags ++ stored).any (fun s => Nat.beq s.tag root)
+        | none => false)"""
+replacement = """
+        | some root => (resultTags ++ stored).any (fun s => Nat.beq s.tag root)
+        | none => true)"""
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_missing_root"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_returned_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbHandlesUsable checks the tag of a returned handle"
+anchor = "        | some root => (resultTags ++ stored).any (fun s => Nat.beq s.tag root)"
+replacement = "        | some _ => !(resultTags ++ stored).isEmpty"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_returned"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_unreached"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbHandlesUsable is false if it does not reach the pointer to a buffer"
+anchor = """
+      buffers.all (fun aid =>
+        match tbLookupRootTag aid st.allocRootTags with"""
+replacement = """
+      buffers.all (fun aid =>
+        true || match tbLookupRootTag aid st.allocRootTags with"""
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_returned"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_found"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbHandlesUsable is false for types whose handles ownedRootsV2 does not find"
+anchor = "  else if !(args ++ result).all (fun x => tyHandlesFoundTb x.1) then false"
+replacement = "  else if false then false"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_found"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_found_raw_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tyHandlesFoundTb is false for a raw pointer to a handle"
+anchor = """
+  | .ref _ pointee => found pointee
+  | _ => found ty"""
+replacement = """
+  | .ref _ pointee => found pointee
+  | _ => true"""
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_found"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_found_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tyHandlesFoundTb is false for a reference to a reference to a handle"
+anchor = "  | .ref _ pointee => found pointee"
+replacement = "  | .ref _ _ => true"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_found"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_found_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tyHandlesFoundTb is false for a slice of references to handles"
+anchor = "  | .ref _ (.slice elem) => found elem"
+replacement = "  | .ref _ (.slice _) => true"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_found"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_returned_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "A returned reference to a handle leads to one that an argument leads to"
+anchor = "        (!(r.path.borrowed && tyHasHeapHandleTb r.ty && st.run.rawPtrsUsed) ||"
+replacement = "        (true ||"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_returned_ref"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_returned_ref_gate"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "A run without raw pointers may return a reference to any handle"
+anchor = "tyHasHeapHandleTb r.ty && st.run.rawPtrsUsed) ||"
+replacement = "tyHasHeapHandleTb r.ty) ||"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_returned_ref"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_within_from"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbPlaceWithin is false for a place that starts before the other one"
+anchor = "    Nat.beq aid aid' && Nat.ble off' off && Nat.ble (off + size) (off' + size')"
+replacement = "    Nat.beq aid aid' && Nat.ble (off + size) (off' + size')"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_within"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_within_to"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbPlaceWithin is false for a place that ends after the other one"
+anchor = "    Nat.beq aid aid' && Nat.ble off' off && Nat.ble (off + size) (off' + size')"
+replacement = "    Nat.beq aid aid' && Nat.ble off' off"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_within"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_end"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbCallerSafe asks for handles that the caller can use"
+anchor = "            tbHandlesUsable st ret after && tbLentUsable st) ||"
+replacement = "            tbLentUsable st) ||"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_end"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_end_lent"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbCallerSafe asks for the references into lent buffers"
+anchor = "            tbHandlesUsable st ret after && tbLentUsable st) ||"
+replacement = "            tbHandlesUsable st ret after) ||"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_end"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_cells"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbCallerSafe refuses a run with raw pointers and vectors with cells"
+anchor = "    !(st.run.rawPtrsUsed && st.run.tmeta.cellVecs) &&"
+replacement = "    true &&"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_cells"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_gate"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbCallerSafe asks for handles only after a run with raw pointers"
+anchor = "          (!st.run.rawPtrsUsed ||"
+replacement = "          (false ||"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_end"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_lent_read"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbLentUsable is false if a write ended a reference into a lent buffer"
+anchor = """
+      | .err _ _ => false
+    | none => false)"""
+replacement = """
+      | .err _ _ => true
+    | none => false)"""
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_lent"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_lent_gone"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbLentUsable is false for a buffer that the caller did not have"
+anchor = """
+      | .err _ _ => false
+    | none => false)"""
+replacement = """
+      | .err _ _ => false
+    | none => true)"""
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_lent_gone"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_lend"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "tbEnterBody lends the buffers behind shared references"
+anchor = "    lent.foldl tbLendBuffer"
+replacement = "    (lent.filter (fun _ => false)).foldl tbLendBuffer"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_lent"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_lend_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "tbEnterBody lends the buffers behind a slice of handles"
+anchor = "      | .ref .shared pt => tyHasHeapHandleTb pt"
+replacement = "      | .ref .shared pt => tyHasHeapHandleV2 pt"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_lent"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_lend_none"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "tbLendBuffer records a tag that permits nothing if it gets none"
+anchor = """
+    | _ => (st, 0)
+  { st with run := { st.run with lent"""
+replacement = """
+    | _ => (st, aid)
+  { st with run := { st.run with lent"""
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_lend_none"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_lend_once"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "tbEnterBody lends the buffers only once"
+anchor = "  if st.run.rawPtrsUsed || !bodyHasRawPtrLocalTb body then st"
+replacement = "  if !bodyHasRawPtrLocalTb body then st"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_lend_once"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "handle_run_enter"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "tbEnterBody records that the run has entered a body with raw pointers"
+anchor = "  if st.run.rawPtrsUsed || !bodyHasRawPtrLocalTb body then st"
+replacement = "  if st.run.rawPtrsUsed || !(body.isUnsafe && false) then st"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_handle_run_lend_once"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false

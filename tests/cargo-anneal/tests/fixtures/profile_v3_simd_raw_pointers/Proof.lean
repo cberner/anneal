@@ -84,7 +84,7 @@ noncomputable abbrev b : Val := ptr e.aid₂ e.off₂
 /-- The arguments, which the end of the run checks again. -/
 noncomputable abbrev run : TbRun :=
   { argTys := [.ref .shared array, .ref .mut array], args := [e.a, e.b]
-    mayBreakRefs := true }
+    mayBreakRefs := true, rawPtrsUsed := true }
 
 /-- The tag with number `i + 1` in the script. -/
 noncomputable abbrev names (i : Nat) : Nat := e.next + i
@@ -416,7 +416,8 @@ theorem block7 (h : Runs e.spans root e.names tb frames (script.drop 18))
       (extractReturnMemoryV2 e.cm m
         ((List.range 21).map fun i => (slot e.args i).1)) = true := by
     rw [hafter]
-    refine caller_safe (args_valid rfl rfl ?_) (places_kept rfl rfl) rfl
+    refine caller_safe rfl (args_valid rfl rfl ?_) (places_kept rfl rfl) rfl rfl
+      rfl
     show ((match refValidInMem (entryMemoryWithCaller (e.after m)) .shared array
         e.a with | .ok () => true | .error _ => false) &&
       ((match refValidInMem (entryMemoryWithCaller (e.after m)) .mut array e.b
@@ -508,9 +509,10 @@ structure Arg (m : MemoryState) (req : Mutability) (aid : AllocId)
   writable : req = .mut → alloc.mutability = .mut
   bytes : (alloc.bytes.drop off.toNat).take (4 * 8) = plain bs
 
-theorem arg_of {cm : CallerMemory} {req : Mutability} {v : Val}
-    (hty : checkValV2 v (.ref req array) = true)
-    (hplain : cm.allocations.all (fun a => tbBytesHaveNoProv a.bytes) = true)
+theorem arg_of {cm : CallerMemory} {tys : List MirTy} {args : List Val}
+    {req : Mutability} {v : Val} (hty : checkValV2 v (.ref req array) = true)
+    (hplain : callerBytesPlainTb tys args cm = true)
+    (hwords : argPtrWordsTb tys args = some [])
     (h : refValidInMem (entryMemoryWithCaller cm) req array v = .ok ()) :
     ∃ aid off alloc bs, v = ptr aid off ∧
       Arg (entryMemoryWithCaller cm) req aid off alloc bs := by
@@ -518,8 +520,8 @@ theorem arg_of {cm : CallerMemory} {req : Mutability} {v : Val}
   subst hp
   let ⟨aid, alloc, ha, hf, hl, hb, hm, hi, hs⟩ := array_span (n := 4) (a := 5)
     (w := .i8) (k := 32) rfl rfl rfl h
-  let ⟨bs, hbs⟩ := plain_of_init _ hi
-    (no_provenance p.offsetBytes.toNat (4 * 8) hplain hf)
+  let ⟨bs, hbs⟩ := plain_of_init _ hi (no_provenance_bytes (no_provenance
+    p.offsetBytes.toNat (4 * 8) hplain hwords hf fun _ h => nomatch h))
   have hp : p = ⟨some aid, p.offsetBytes, .isize⟩ := by rw [← ha, ← hw]
   rw [hp] at h hs ⊢
   exact ⟨aid, p.offsetBytes, alloc, bs, rfl, h, hs, hf, hl, hb, hm, hbs⟩
@@ -635,8 +637,15 @@ theorem xor32_run (e : Env) {root : AllocId → Nat} {m : MemoryState}
   exact block7 e h (fun s hs => (hall s hs).overwrite hB.find hB.live)
     (extractReturnMemoryV2_of_sub _ hids) (hvalid hA.array) (hvalid hB.array) hk
 
+/-- The arrays do not store pointers. -/
+theorem no_pointers (p₁ p₂ : PtrVal) : argPtrWordsTb
+    [.ref .shared array, .ref .mut array] [.ptr p₁, .ptr p₂] = some [] := by
+  let ⟨a₁, _, _⟩ := p₁
+  let ⟨a₂, _, _⟩ := p₂
+  cases a₁ <;> cases a₂ <;> rfl
+
 /-- The arguments of a valid entry. Their bytes have no provenance, because the
-model reads such bytes only as pointers. -/
+types of the arguments do not store pointers in memory. -/
 theorem xor32_args {q : Query} (h : ValidEntryArgsTb Captured.body_1 q) :
     ∃ aid₁ off₁ al₁ as aid₂ off₂ al₂ bs,
       q.args = [ptr aid₁ off₁, ptr aid₂ off₂] ∧
@@ -667,8 +676,9 @@ theorem xor32_args {q : Query} (h : ValidEntryArgsTb Captured.body_1 q) :
     cases r with
     | ok => rfl
     | error => cases h
-  let ⟨aid₁, off₁, al₁, as, he₁, hA⟩ := arg_of h₁ hplain (ok hrefs.1)
-  let ⟨aid₂, off₂, al₂, bs, he₂, hB⟩ := arg_of h₂ hplain (ok hrefs.2)
+  have hwords := no_pointers p₁ p₂
+  let ⟨aid₁, off₁, al₁, as, he₁, hA⟩ := arg_of h₁ hplain hwords (ok hrefs.1)
+  let ⟨aid₂, off₂, al₂, bs, he₂, hB⟩ := arg_of h₂ hplain hwords (ok hrefs.2)
   rw [he₁, he₂] at hdisjoint ⊢
   exact ⟨aid₁, off₁, al₁, as, aid₂, off₂, al₂, bs, rfl, hA, hB,
     bool_and_left (bool_and_left (hdisjoint rfl))⟩

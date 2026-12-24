@@ -464,8 +464,8 @@ end
 mutual
   /-- Return `true` when `ty` is or reaches a `Vec`/`Box` handle anywhere
   inside it, including behind `.ref`, `.rawPtr`, or `.slice` (used by Profile
-  v3 Tree Borrows to preserve `Vec`/`Box` handle layout encapsulation against
-  sibling-field raw pointers). Kept exhaustive over `MirTy`. -/
+  v3 Tree Borrows, where a raw pointer to a sibling field can reach a handle).
+  Kept exhaustive over `MirTy`. -/
   noncomputable def tyHasHeapHandleTb : MirTy → Bool
     | .vec _ | .box _ => true
     | .ref _ pt | .rawPtr _ pt => tyHasHeapHandleTb pt
@@ -518,6 +518,41 @@ mutual
   noncomputable def tyListReachesTb (is : MirTy → Bool) : List MirTy → Bool
     | [] => false
     | t :: ts => tyReachesTb is t || tyListReachesTb is ts
+
+  /-- Return `true` when `ty` is or reaches a `Box` anywhere inside it,
+  including behind `.ref`, `.rawPtr`, `.slice`, or `.vec`. Kept exhaustive over
+  `MirTy`. -/
+  noncomputable def tyHasBoxTb : MirTy → Bool
+    | .box _ => true
+    | .ref _ pt | .rawPtr _ pt => tyHasBoxTb pt
+    | .vec elem | .slice elem | .array elem _ | .option elem
+    | .rangeTo elem | .rangeFrom elem | .range elem => tyHasBoxTb elem
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
+      tyListHasBoxTb fs
+    | .recAdt _ defn => tyHasBoxTb defn
+    | .unsafeCell p | .atomic p => tyHasBoxTb p
+    | .bool
+    | .int _ _
+    | .nonZero _ _
+    | .float _
+    | .simd _ _ _
+    | .unit
+    | .never
+    | .char
+    | .str
+    | .ordering
+    | .enum _
+    | .recSelf _
+    | .dynTrait _
+    | .dynMetadata _
+    | .unsupported
+    | .fmtFormatter
+    | .fnDef _
+    | .fnPtr _ => false
+
+  noncomputable def tyListHasBoxTb : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasBoxTb t || tyListHasBoxTb ts
 end
 
 mutual

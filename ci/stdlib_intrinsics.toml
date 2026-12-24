@@ -2268,6 +2268,12 @@ reason = "tier1_candidate"
 note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
 
 [[excluded]]
+lean_ctor = "numMidpoint"
+rust_variant = "NumMidpoint"
+reason = "tier1_candidate"
+note = "Pure unsigned midpoint. The contract widens the sum before division."
+
+[[excluded]]
 lean_ctor = "numCheckedAdd"
 rust_variant = "NumCheckedAdd"
 reason = "tier1_candidate"

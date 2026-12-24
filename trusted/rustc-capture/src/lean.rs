@@ -942,6 +942,11 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             ity.width.lean_name(),
             ity.signed
         ),
+        CoreCallOp::NumMidpoint(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numMidpoint Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
         CoreCallOp::NumCheckedAdd(ity) => format!(
             "(Trusted.MirAst.CoreCallOp.numCheckedAdd Trusted.MirAst.IntWidth.{} {})",
             ity.width.lean_name(),

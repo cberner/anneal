@@ -371,7 +371,8 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `.sliceLast`, `.sliceGet`, `.sliceGetRange`, `.sliceCopyFromSlice`,
   `.sliceCopyWithin`, `.sliceAsChunksMut`,
   `.sliceIsEmpty`, `.sliceSplitAt`,
-  `.numIsMultipleOf`, `.numNextMultipleOf`, `.numDivCeil`, `.numCheckedAdd`,
+  `.numIsMultipleOf`, `.numNextMultipleOf`, `.numDivCeil`, `.numMidpoint`,
+  `.numCheckedAdd`,
   `.numCheckedMul`, `.numCheckedSub`, `.numCheckedShl`, `.numSaturatingAdd`,
   `.numSaturatingSub`, `.numSaturatingMul`, `.numWrappingShl`,
   `.numWrappingShr`, `.numRotateLeft`, `.numRotateRight`, `.numLeadingZeros`,
@@ -509,6 +510,7 @@ inductive CoreCallOp where
   | numIsMultipleOf (width : IntWidth) (signed : Bool)
   | numNextMultipleOf (width : IntWidth) (signed : Bool)
   | numDivCeil (width : IntWidth) (signed : Bool)
+  | numMidpoint (width : IntWidth) (signed : Bool)
   | numCheckedAdd (width : IntWidth) (signed : Bool)
   | numCheckedMul (width : IntWidth) (signed : Bool)
   | numCheckedSub (width : IntWidth) (signed : Bool)

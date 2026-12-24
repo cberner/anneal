@@ -285,6 +285,59 @@ fn profile_v2_captures_arrays_of_owned_data() {
 }
 
 #[test]
+fn captures_unsigned_midpoints_and_binary_search_in_both_profiles() {
+    let src = br#"
+        use core::cmp::Ordering;
+
+        pub fn m8(a: u8, b: u8) -> u8 { a.midpoint(b) }
+        pub fn m16(a: u16, b: u16) -> u16 { a.midpoint(b) }
+        pub fn m32(a: u32, b: u32) -> u32 { a.midpoint(b) }
+        pub fn m64(a: u64, b: u64) -> u64 { a.midpoint(b) }
+        pub fn m128(a: u128, b: u128) -> u128 { a.midpoint(b) }
+        pub fn mid(a: usize, b: usize) -> usize { a.midpoint(b) }
+
+        pub fn position(keys: &[u64], q: u64) -> (usize, bool) {
+            let mut lo = 0;
+            let mut hi = keys.len();
+            while lo < hi {
+                let mid = lo.midpoint(hi);
+                match q.cmp(&keys[mid]) {
+                    Ordering::Less => hi = mid,
+                    Ordering::Equal => return (mid, true),
+                    Ordering::Greater => lo = mid + 1,
+                }
+            }
+            (lo, false)
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = cap.lean_source();
+        for width in ["i8", "i16", "i32", "i64", "i128", "isize"] {
+            let op = format!("CoreCallOp.numMidpoint Trusted.MirAst.IntWidth.{width} false");
+            assert_eq!(lean.matches(&op).count(), if width == "isize" { 2 } else { 1 }, "{lean}");
+        }
+
+        let bad = Capture::new(b"pub fn selected(a: i8, b: i8) -> i8 { a.midpoint(b) }");
+        let out = bad
+            .command()
+            .args(flags)
+            .args(["--select=selected", "--panic=abort"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{flags:?}: {out:?}");
+        let fail = status(&out);
+        assert_eq!(fail["status"], "unsupported", "{fail}");
+        let reason = fail["unsupported"][0]["reason"].as_str().unwrap_or("");
+        assert!(reason.contains("core::num::<impl i8>::midpoint"), "{fail}");
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn captures_core_scalar_ops_and_slice_get_unchecked_int_slices() {
     let src = b"\
         pub fn core_scalar_and_layout(a: u64, b: i16, c: u16, d: u64, e: [u8; 2], f: [u8; 4], sh: u32) -> (u32, u32, u32, u32, u16, u64, u64, Option<u64>, Option<i16>, (u64, bool), (i64, bool), usize, usize, usize, u16, i32) {\n\

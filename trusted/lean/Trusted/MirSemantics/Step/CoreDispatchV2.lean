@@ -2087,6 +2087,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .sliceGetRange _ | .sliceCopyWithin _
   | .sliceCopyFromSlice _ | .sliceAsChunksMut _ _
   | .sliceSplitAt _ _ | .numIsMultipleOf _ _ | .numNextMultipleOf _ _
+  | .numMidpoint _ _
   | .numDivCeil _ _ | .numCheckedAdd _ _ | .numCheckedMul _ _
   | .numCheckedSub _ _ | .numCheckedShl _ _ | .numSaturatingAdd _ _
   | .numSaturatingSub _ _ | .numSaturatingMul _ _
@@ -2392,6 +2393,7 @@ writes memory through pointer arguments and introduces no unmodeled heap
 allocations under `MirProfileV3Tb`. -/
 noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
+  | .numMidpoint _ _
   | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
   | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numSaturatingSub _ _
   | .numSaturatingMul _ _ | .numWrappingShl _ _

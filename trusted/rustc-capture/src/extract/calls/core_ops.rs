@@ -626,7 +626,8 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
 ///   pointee `U`);
 /// - `core::num` inherent integer methods `unchecked_sub` (`usize` only),
 ///   `is_multiple_of` / `next_multiple_of` / `div_ceil` / `next_power_of_two`
-///   (unsigned), `checked_{add, mul, sub, shl}`, `saturating_{add, sub, mul}`,
+///   / `midpoint` (unsigned), `checked_{add, mul, sub, shl}`,
+///   `saturating_{add, sub, mul}`,
 ///   `wrapping_{shl, shr}`, `rotate_{left, right}`, `leading_zeros`,
 ///   `count_ones`, `trailing_zeros`, `count_zeros`, `swap_bytes`,
 ///   `reverse_bits`, `{to, from}_{le, be}`, `overflowing_{add, sub, mul}`,
@@ -793,6 +794,11 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             "is_multiple_of" if !ity.signed => Ok(ir::CoreCallOp::NumIsMultipleOf(ity)),
             "next_multiple_of" if !ity.signed => Ok(ir::CoreCallOp::NumNextMultipleOf(ity)),
             "div_ceil" if !ity.signed => Ok(ir::CoreCallOp::NumDivCeil(ity)),
+            // Pinned unsigned midpoint uses a wider sum, or for u128
+            // "((self ^ rhs) >> 1) + (self & rhs)". Signed midpoint rounds
+            // toward zero and requires a separate contract.
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/mod.rs#L129-L240
+            "midpoint" if !ity.signed => Ok(ir::CoreCallOp::NumMidpoint(ity)),
             "checked_add" => Ok(ir::CoreCallOp::NumCheckedAdd(ity)),
             "checked_mul" => Ok(ir::CoreCallOp::NumCheckedMul(ity)),
             "checked_sub" => Ok(ir::CoreCallOp::NumCheckedSub(ity)),

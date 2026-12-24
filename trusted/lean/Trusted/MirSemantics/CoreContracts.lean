@@ -40,6 +40,7 @@ aligned with pinned `rustc` (`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 - `core::ops::Index` / `IndexMut` for `Range`, `RangeFrom`, and `RangeTo`
   over `usize`
 - `core::num` scalar methods (`is_multiple_of`, `next_multiple_of`, `div_ceil`,
+  `midpoint`,
   `checked_{add,mul,sub,shl}`, `saturating_{add,sub,mul}`, `wrapping_{shl,shr}`,
   `rotate_{left,right}`, `leading_zeros`, `count_ones`, `trailing_zeros`,
   `count_zeros`, `swap_bytes`, `reverse_bits`, `{to,from}_{le,be}`,
@@ -1749,6 +1750,12 @@ Upstream implementations for non-helper arms:
   `library/core/src/ptr/mod.rs:1245-1331`, `mut_ptr.rs:1508-1514`).
 - `<uint>::is_multiple_of` (`library/core/src/num/uint_macros.rs:3840-3845`):
   `match rhs { 0 => self == 0, _ => self % rhs == 0 }`
+- Unsigned `midpoint` in `library/core/src/num/mod.rs` uses
+  `((self as $WideT + rhs as $WideT) / 2) as $SelfT` for smaller types and
+  `((self ^ rhs) >> 1) + (self & rhs)` for `u128`. These agree since
+  the exact sum counts common bits twice and differing bits once.
+  https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/mod.rs#L129-L155
+  https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/mod.rs#L190-L212
 - `<uint>::div_ceil` (`library/core/src/num/uint_macros.rs:3755-3763`):
   `if rhs == 0` panics (`corePanicTrap`); otherwise
   `let d := l / r; if l % r > 0 then d + 1 else d`
@@ -1868,6 +1875,18 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       match execNextMultipleOf w l r with
       | .error k => .error k
       | .ok sv => .ok (.scalar sv, m)
+  | .numMidpoint w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if s || ls || rs || !IntWidth.beq w lw || !IntWidth.beq w rw ||
+        lSv.signed || rSv.signed || !lSv.wf || !rSv.wf ||
+        !IntWidth.beq w lSv.width || !IntWidth.beq w rSv.width ||
+        !MirTy.beq dstTy (.int w false) then
+      .error .unsupported
+    else
+      -- The exact average fits the input width. Widen before adding,
+      -- even for u128 where the sum may need 129 bits.
+      let mid := Nat.div (lSv.bits.toNat + rSv.bits.toNat) 2
+      .ok (.scalar ⟨w, false, BitVec.ofNat 128 mid⟩, m)
   | .numDivCeil w s,
       [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
     if s || ls || rs || !IntWidth.beq w lw || !IntWidth.beq w rw ||

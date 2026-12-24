@@ -2438,6 +2438,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .atomicFetchMin _ | .atomicAsPtr _ | .atomicGetMut _ =>
                 "pointer or memory access undefined: Trusted.MirSemantics.FaultKind.undefined"
               | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
+              | .numMidpoint _ _
               | .numCheckedAdd _ _ | .numCheckedMul _ _
               | .numCheckedSub _ _ | .numCheckedShl _ _ | .numSaturatingAdd _ _
               | .numSaturatingSub _ _ | .numSaturatingMul _ _

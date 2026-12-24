@@ -171,6 +171,18 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         ],
     },
     LeanDagSpec {
+        module: "Trusted.MirSemantics.RunEndTb",
+        rel_tree: "trusted/lean",
+        deps: &[
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics.Memory",
+            "Trusted.MirSemantics.TreeBorrows",
+            "Trusted.MirSemantics.Bytes",
+            "Trusted.MirSemantics.State",
+        ],
+    },
+    LeanDagSpec {
         module: "Trusted.MirSemantics.CoreContracts",
         rel_tree: "trusted/lean",
         deps: &[
@@ -301,6 +313,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.Memory",
             "Trusted.MirSemantics.Bytes",
             "Trusted.MirSemantics.State",
+            "Trusted.MirSemantics.RunEndTb",
             "Trusted.MirSemantics.CoreContracts",
             "Trusted.MirSemantics.AllocContracts",
             "Trusted.MirSemantics.Step.V1Core",
@@ -389,6 +402,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.TreeBorrows",
             "Trusted.MirSemantics.Bytes",
             "Trusted.MirSemantics.State",
+            "Trusted.MirSemantics.RunEndTb",
             "Trusted.MirSemantics.CoreContracts",
             "Trusted.MirSemantics.AllocContracts",
             "Trusted.MirSemantics.X86Ops",

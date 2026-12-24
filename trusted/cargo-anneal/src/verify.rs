@@ -1030,6 +1030,10 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     parameter type stores one is represented by the same bytes without \
     provenance, and an unsafe function that needs its caller to have no such \
     bytes must say so in its contract; \
+    the values and borrow states that a run leaves its caller are checked at \
+    its end only if the run uses a raw pointer, slice::from_raw_parts, or a \
+    transmute to a type with references, Box, Vec or function pointers; for \
+    other runs the claim relies on the borrow checker of the pinned rustc; \
     async Pass 2 lean-miri Tree Borrows correspondence is unbridged \
     (OracleGrade.unbridged mir_profile_v3_tb). For x86 detection, std_detect \
     answers are assumed stable throughout execution and a positive \

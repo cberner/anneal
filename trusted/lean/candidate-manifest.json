@@ -27,6 +27,7 @@
     "trusted/lean/Trusted/MirSemantics/Layout.lean",
     "trusted/lean/Trusted/MirSemantics/Memory.lean",
     "trusted/lean/Trusted/MirSemantics/Ops.lean",
+    "trusted/lean/Trusted/MirSemantics/RunEndTb.lean",
     "trusted/lean/Trusted/MirSemantics/State.lean",
     "trusted/lean/Trusted/MirSemantics/Step.lean",
     "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean",

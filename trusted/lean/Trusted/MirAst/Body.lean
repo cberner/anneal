@@ -404,8 +404,7 @@ inductive VerificationScope where
 
 Capture admits `Unwind` and `Abort` (mapped to `.unwind` and `.abort`):
 passing `--panic abort` rejects `ImmediateAbort`, while `--panic unwind`
-on an `ImmediateAbort` target captures as `.unwind`, where failing safe
-`Assert` terminators fail closed as `.fault .unsupported`. -/
+on an `ImmediateAbort` target captures as `.unwind`. -/
 inductive PanicStrategy where
   | unwind
   | abort
@@ -931,8 +930,8 @@ compilation target `target`.
    `overflowChecks` records whether `rustc` lowered the program with
    `-Coverflow-checks=yes`, which guards each checked `+`, `-`, `*`, `<<`,
    `>>`, and unary `-` with an `Assert` terminator. `evalStepV2` reads it: a
-   failed optional overflow check aborts under `--panic abort` (as the other
-   safe panics do) only when `overflowChecks = true`, because codegen elides
+   failed optional overflow check is a panic (as the other failed safe checks
+   are) only when `overflowChecks = true`, because codegen elides
    such checks when overflow checks are off. It also lets a specification
    state which compilation it describes.
 
@@ -979,11 +978,9 @@ writes it in every program.
 The remaining defaults fail closed: `Body.isUnsafe := false` withholds
 caller safety preconditions, `Body.identity := ""` is rejected by
 `BodyStaticAdmitted`, `Body.isExternal := false` prevents accidental stub
-waivers on non-external bodies, `Program.panicStrategy := .unwind` disables
-abort modeling on failing safe assertions, and
-`Program.hasLocalPanicHandler := true` likewise keeps failing safe assertions
-`.fault .unsupported` unless both `panicStrategy := .abort` and
-`hasLocalPanicHandler := false` are supplied explicitly. Any serializer or MIR
+waivers on non-external bodies, and `Program.hasLocalPanicHandler := true`
+keeps every panic, such as a failing safe assertion, `.fault .unsupported`,
+whatever `Program.panicStrategy` is. Any serializer or MIR
 producer (such as `anneal-rustc-capture`) MUST explicitly populate all of these
 fields—`pointerWidthBits` (from the compiled target's data layout),
 `mirProfileVersion` (from the capture profile contract), `scope`, `entryDefId`,

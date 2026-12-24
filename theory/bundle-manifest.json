@@ -374,6 +374,9 @@
       "path": "theory/Anneal/MirWp/V2StepShield.lean"
     },
     {
+      "path": "theory/Anneal/MirWp/V2UnwindShield.lean"
+    },
+    {
       "path": "theory/Anneal/NatBitwise.lean"
     },
     {

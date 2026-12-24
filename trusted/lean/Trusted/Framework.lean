@@ -161,9 +161,9 @@ guarantee / narrower permitted non-normal outcomes) with zero field defaults so
 every specification states all three effect bits explicitly.
 
 Note that `terminates = true` only rules out `M.diverges` (infinite step
-traces). Under MIR `--panic abort`, `.aborted` is modeled as a terminal outcome
+traces). MIR panics are modeled as terminal outcomes (`.aborted` and `.unwound`)
 even though an unverified panic hook or runtime may diverge, so a literal
-termination claim under `--panic abort` also requires `noAbort = true`. -/
+termination claim also requires `noAbort = true` and `noUnwind = true`. -/
 structure EffectMask where
   terminates : Bool
   noUnwind   : Bool

@@ -214,13 +214,17 @@ structure Out where
 
 /-- Observable terminal outcome of a well-formed execution:
 - `.returned out`: normal return carrying `_0` and post-call `CallerMemory`.
-- `.unwound callerMem`: entry-frame stack unwind (currently unused by V1/V2).
-- `.aborted callerMem`: non-returning entry into the panic runtime under
-  `--panic abort`, carrying post-mutation `CallerMemory` at the point of panic;
-  control never returns to the caller. Models only pre-panic caller-memory
-  effects and makes no termination claim: panic hooks and handlers (including
-  downstream `#![no_std]` binary `#[panic_handler]`s) are unverified and may
-  abort the process or diverge. -/
+- `.unwound callerMem`: a panic under `--panic unwind` that leaves the entry
+  frame, after the cleanup blocks on its way, carrying post-call
+  `CallerMemory`. Profile v1 never unwinds.
+- `.aborted callerMem`: non-returning entry into the panic runtime, under
+  `--panic abort` or where a panic cannot unwind (`UnwindAction.terminate`),
+  carrying post-mutation `CallerMemory` at the point of panic; control never
+  returns to the caller. Models only pre-panic caller-memory effects.
+
+Neither `.unwound` nor `.aborted` makes a termination claim: panic hooks and
+handlers (including downstream `#![no_std]` binary `#[panic_handler]`s) are
+unverified and may abort the process or diverge. -/
 inductive TerminalOut where
   | returned (out : Out)
   | unwound (callerMem : CallerMemory := ⟨[]⟩)

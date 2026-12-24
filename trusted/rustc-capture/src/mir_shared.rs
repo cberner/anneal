@@ -53,7 +53,7 @@ type Result<T> = std::result::Result<T, String>;
 /// Whether the crate-local callable `def` is captured as its own definition,
 /// without instantiation, as `body_inner` does for a body with no instance:
 /// every generic parameter of `def` and its parents is a lifetime, and their
-/// predicates are closed facts
+/// predicates are checked outlives bounds or closed trait facts
 /// ([`crate::mono::check_closed_definition_bounds`]). Lifetimes select no
 /// runtime value or layout, so every instantiation of such a definition
 /// captures to the same body, and a call to it is a local call keyed by the

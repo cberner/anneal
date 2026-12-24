@@ -357,7 +357,7 @@ fn check_fragment(
     };
     result.map_err(|msg| msg.replacen("local _0 ", &format!("local _{idx} "), 1))?;
     if idx <= arg_count {
-        ir::Body::check_signature_local(idx, &view, mode)?;
+        ir::Body::check_signature_local(idx, arg_count, &view, mode)?;
     }
     Ok(())
 }

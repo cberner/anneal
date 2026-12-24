@@ -1298,27 +1298,26 @@ pub(crate) fn verify_predicates_and_wf<'tcx>(
     })
 }
 
-/// Require the predicates of a crate-local callable captured without
-/// instantiation, `def_id` together with its parents, to be closed facts
-/// rather than entry assumptions.
+/// Check the predicates of a crate-local callable and its parents before
+/// capturing it by definition, without recording any entry hypotheses.
 ///
-/// A predicate of an uninstantiated body is something its callers would have
-/// to prove, but capture records no hypotheses for such a body, so a bound it
-/// relied on would be silently assumed. A bound with nothing to instantiate
-/// is different: if trait solving proves it once, under the fully
-/// monomorphized (empty, reveal-all) environment, it holds at every call site
-/// and the body's identity instantiation is the only one. This is what
-/// `where Self: Sized` on a method of an impl for a concrete type looks like.
+/// If every predicate is an outlives bound and all generic parameters are
+/// lifetimes, check a concrete witness with every early-bound lifetime set
+/// to `'static`. This proves that the predicate set has a solution. It does
+/// not give any captured reference a static lifetime. The bounds constrain
+/// which calls Rust permits, but substituting regions selects no runtime
+/// layout, value, or body. The same region-erased MIR is checked for every
+/// modeled input. The pinned `ClauseKind` uses `RegionOutlives` for
+/// "`where 'a: 'r`" and `TypeOutlives` for "`where T: 'r`".
+/// `requires_monomorphization` recurses into the parent and returns true
+/// for "GenericParamDefKind::Type { .. } | GenericParamDefKind::Const { .. }".
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_type_ir/src/predicate_kind.rs#L24-L28
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/generics.rs#L193-L216
 ///
-/// Admitted only when:
+/// Otherwise require closed facts, as for `where Self: Sized` on a method
+/// of an impl for a concrete type. In this case:
 /// - the definition and its parents declare no generic parameters at all
-///   (`Generics::count() == 0`), so no lifetime, type, or const parameter
-///   (including a trait's implicit `Self`) can occur in a predicate; a
-///   definition with early-bound lifetime parameters (such as those of an
-///   enclosing impl) and any predicate keeps the existing refusal. Late-bound
-///   lifetimes of the signature are not generic parameters here, and a
-///   lifetime that a where-clause names is early-bound, so they never occur
-///   in a predicate;
+///   (`Generics::count() == 0`), including early-bound lifetimes;
 /// - every predicate is a positive trait predicate that mentions no bound
 ///   variables, parameters, inference variables, placeholders, errors, or
 ///   regions at any depth (not even `'static`, nor the late-bound region of a
@@ -1335,6 +1334,27 @@ pub(crate) fn check_closed_definition_bounds(
     let predicates = tcx.predicates_of(def_id).instantiate_identity(tcx);
     if predicates.is_empty() {
         return Ok(());
+    }
+    if !tcx.generics_of(def_id).requires_monomorphization(tcx)
+        && predicates.predicates.iter().all(|clause| {
+            let raw = clause.skip_norm_wip();
+            matches!(
+                raw.kind().no_bound_vars(),
+                Some(ty::ClauseKind::RegionOutlives(_) | ty::ClauseKind::TypeOutlives(_))
+            ) && !raw.has_non_region_param()
+                && !raw.has_infer()
+                && !raw.has_placeholders()
+                && !raw.references_error()
+        })
+    {
+        let args = ty::GenericArgs::for_item(tcx, def_id, |_, _| tcx.lifetimes.re_static.into());
+        return verify_predicates_and_wf(
+            tcx,
+            ty::TypingEnv::fully_monomorphized(),
+            def_id,
+            args,
+            "outlives bound",
+        );
     }
     if tcx.generics_of(def_id).count() != 0 {
         return Err("functions with generic or lifetime bounds are unsupported".into());

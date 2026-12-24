@@ -1233,7 +1233,7 @@ impl Body {
         {
             return Err(format!(
                 "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
-                 which Profile v2 admits only as an intra-body local"
+                 which Profile v2 does not admit in this signature"
             ));
         }
         Ok(Self {
@@ -1396,13 +1396,10 @@ impl Body {
         if mode == AliasingMode::ConcurrentV2 {
             check_raw_ptrs_confined_to_unsafe_cell(&local_tys, &blocks, None)?;
         }
-        // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`: two-level
-        // `&&T` references are admitted only as intra-body locals, never in
-        // return or parameter signatures. Tree Borrows (`BodyStaticAdmittedTb`,
-        // `bodyCallAdmittedTb`) lifts this: its entry and return validity
-        // follows references behind references.
+        // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`.
+        // External stubs use the stricter signature check above.
         for (idx, ty) in local_tys[..=arg_count].iter().enumerate() {
-            Self::check_signature_local(idx, ty, mode)?;
+            Self::check_signature_local(idx, arg_count, ty, mode)?;
         }
         Self::check_operations(&local_tys, &blocks, mode, &fake_meta_locals, None)?;
         Ok(Self {
@@ -1424,13 +1421,24 @@ impl Body {
 
     pub(crate) fn check_signature_local(
         idx: usize,
+        arg_count: usize,
         ty: &Ty,
         mode: AliasingMode,
     ) -> Result<(), String> {
+        // The entry check follows both references. With just this one
+        // parameter there are no other argument loans to check against
+        // the inner shared slice. Continue rejecting all nested returns.
+        if idx == 1
+            && arg_count == 1
+            && matches!(ty, Ty::Ref { mutability: Mutability::Shared, pointee }
+                if pointee.is_shared_bytes())
+        {
+            return Ok(());
+        }
         if mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2() {
             return Err(format!(
                 "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
-                 which Profile v2 admits only as an intra-body local"
+                 which Profile v2 does not admit in this signature"
             ));
         }
         Ok(())

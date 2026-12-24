@@ -54,7 +54,67 @@ fn closed_where_clauses_on_non_generic_definitions_are_admitted() {
 }
 
 #[test]
-fn where_clauses_that_are_not_closed_proven_trait_bounds_are_refused() {
+fn definition_outlives_bounds_keep_the_region_erased_body() {
+    let src = br#"
+        pub trait Value {
+            type SelfType<'a> where Self: 'a;
+            type AsBytes<'a>: AsRef<[u8]> + 'a where Self: 'a;
+            fn fixed_width() -> Option<usize>;
+            fn from_bytes<'a>(data: &'a [u8]) -> Self::SelfType<'a> where Self: 'a;
+            fn as_bytes<'a, 'b: 'a>(value: &'a Self::SelfType<'b>) -> Self::AsBytes<'a> where Self: 'b;
+        }
+        impl Value for u64 {
+            type SelfType<'a> = u64;
+            type AsBytes<'a> = [u8; 8];
+            fn fixed_width() -> Option<usize> { Some(8) }
+            fn from_bytes<'a>(data: &'a [u8]) -> u64 where Self: 'a {
+                u64::from_le_bytes(data.try_into().unwrap())
+            }
+            fn as_bytes<'a, 'b: 'a>(value: &'a u64) -> [u8; 8] where Self: 'b { value.to_le_bytes() }
+        }
+        impl Value for &[u8] {
+            type SelfType<'a> = &'a [u8] where Self: 'a;
+            type AsBytes<'a> = &'a [u8] where Self: 'a;
+            fn fixed_width() -> Option<usize> { None }
+            fn from_bytes<'a>(data: &'a [u8]) -> &'a [u8] where Self: 'a { data }
+            fn as_bytes<'a, 'b: 'a>(value: &'a &'b [u8]) -> &'a [u8] where Self: 'b { value }
+        }
+        pub fn outlives<'a, 'b: 'a>(x: &'a u8, _y: &'b u8) -> &'a u8 { x }
+        pub fn two<'a, 'b>(x: &'a u8, _y: &'b u8) -> &'a u8 { x }
+        pub fn concrete(x: u32) -> u32 where u32: 'static { x }
+        pub fn call(x: &u8) -> &u8 { outlives(x, x) }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let fixture = Capture::new(src);
+        let out = fixture
+            .command()
+            .args(flags)
+            .args(["--scope=crate", "--panic=abort"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = fixture.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let named = |suffix: &str| {
+            let mut body = bodies
+                .iter()
+                .find(|b| b["identity"].as_str().unwrap().ends_with(suffix))
+                .unwrap_or_else(|| panic!("missing {suffix}: {manifest}"))
+                .clone();
+            body.as_object_mut().unwrap().remove("identity");
+            body
+        };
+        assert_eq!(named("outlives"), named("two"));
+        for method in ["::from_bytes", "::as_bytes"] {
+            let count =
+                bodies.iter().filter(|b| b["identity"].as_str().unwrap().ends_with(method)).count();
+            assert_eq!(count, 2, "{method}: {manifest}");
+        }
+    }
+}
+
+#[test]
+fn definition_bounds_outside_checked_outlives_and_proven_traits_are_refused() {
     let trivial_bounds: &[&str] = &["--allow-unstable-feature=trivial_bounds"];
     let refused_cases: &[(&str, &[u8], &[&str], &str)] = &[
         (
@@ -66,10 +126,16 @@ fn where_clauses_that_are_not_closed_proven_trait_bounds_are_refused() {
             "closed bound trait or well-formedness predicates unsatisfied",
         ),
         (
-            "outlives bound",
-            b"pub fn selected(x: u32) -> u32 where u32: 'static { x }\n",
+            "outlives mixed with a trait bound",
+            b"pub fn selected<'a, 'b: 'a>(x: &'a u32, _: &'b u32) -> u32 where u32: Copy { *x }\n",
             &[],
-            "is not a closed positive trait predicate",
+            "functions with generic or lifetime bounds are unsupported",
+        ),
+        (
+            "outlives on a generic type",
+            b"pub fn selected<'a, T: Copy + 'a>(x: &'a T) -> T { *x }\n",
+            &[],
+            "generic functions require quantified instantiation obligations",
         ),
         (
             "trait bound naming a region",

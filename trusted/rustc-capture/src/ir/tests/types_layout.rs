@@ -1662,8 +1662,7 @@ fn str_and_slice_refs_admitted_in_nested_ref_locals_and_rejected_in_ref_enum_v2(
     assert!(!shared_slice.is_ref_enum_field_v2());
 
     // Intra-body `&&str`, `& &mut str`, `&&[T]`, and `& &mut [T]` are admitted
-    // locals (and still flagged by `has_nested_ref_v2` so signatures refuse
-    // them).
+    // locals. Keep flagging them for the separate signature check.
     for inner in [&shared_str, &mut_str, &shared_slice, &mut_slice] {
         let nested = Ty::Ref {
             mutability: Mutability::Shared,

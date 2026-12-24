@@ -1408,13 +1408,16 @@ noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
   (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&
     bodyHasRawPtrLocalV2 body && !singleArrayAccessV2 body
 
-/-- Return `true` when the return place (`_0`) or any parameter local
-(`_1..=argumentCount`) of `body` is or contains a two-level `&&T` reference.
-`BodyStaticAdmittedV2` and `bodyCallAdmittedV2` reject such signatures so
-`&&T` exists only as an intra-body local, keeping 1-level entry and return
-reference checks complete. -/
+/-- Reject nested references in v2 signatures except a single `&&[u8]`
+input to a non-stub body. `refValidInMem` validates both the two-word slot
+and its referent via `sliceValidInMemFromV2`. Both loans are shared and there
+is no other argument to check for exclusive overlap with the inner slice.
+Keep rejecting nested results, including for this one-argument case. -/
 noncomputable def bodyHasNestedRefSignatureV2 (body : Body) : Bool :=
-  tyListHasNestedRefV2 (body.locals.take (body.argumentCount + 1))
+  match body.isExternal, body.argumentCount, body.locals with
+  | false, 1, ret :: .ref .shared (.ref .shared (.slice (.int .i8 false))) :: _ =>
+    tyHasNestedRefV2 ret
+  | _, _, _ => tyListHasNestedRefV2 (body.locals.take (body.argumentCount + 1))
 
 /-! ## Tree Borrows Machine State, Reborrow & Entry Initialization
 

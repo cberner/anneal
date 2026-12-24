@@ -706,4 +706,31 @@ theorem refute_state_v2_neon_blocks :
         terminator := .unreachable }) = false :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- The sole shared byte view needs no pairwise check against another
+parameter. A second parameter could alias its bytes exclusively. -/
+noncomputable def byteViewBody : Body := {
+  argumentCount := 1
+  locals := [.unit, .ref .shared (.ref .shared (.slice (.int .i8 false))),
+    .ref .mut (.slice (.int .i8 false))]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  isUnsafe := false
+  identity := "guard_mutation::byte_view"
+}
+
+theorem admit_state_single_byte_view_parameter :
+    bodyHasNestedRefSignatureV2 byteViewBody = false := rfl
+
+theorem refute_state_single_byte_view_parameter :
+    bodyHasNestedRefSignatureV2 { byteViewBody with argumentCount := 2 } =
+      true := rfl
+
+theorem refute_state_nested_byte_view_return :
+    bodyHasNestedRefSignatureV2 { byteViewBody with
+      locals := [.ref .shared (.ref .shared (.slice (.int .i8 false))),
+        .ref .shared (.ref .shared (.slice (.int .i8 false)))] } = true := rfl
+
+theorem refute_state_stub_byte_view_parameter :
+    bodyHasNestedRefSignatureV2 { byteViewBody with isExternal := true } =
+      true := rfl
+
 end GuardMutation

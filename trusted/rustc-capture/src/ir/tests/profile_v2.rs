@@ -2152,6 +2152,41 @@ fn tree_borrows_admits_reference_fields_and_ref_ref_locals() {
 }
 
 #[test]
+fn tree_borrows_refuses_pointers_in_packed_structs() {
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+    let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
+    let shared = |pointee: &Ty| {
+        let (mutability, pointee) = (Mutability::Shared, Box::new(pointee.clone()));
+        Ty::Ref { mutability, pointee }
+    };
+    let raw = |pointee: &Ty| {
+        let (mutability, pointee) = (Mutability::Mut, Box::new(pointee.clone()));
+        Ty::RawPtr { mutability, pointee }
+    };
+    let tb_struct = |id, size, align_log2, offsets: Vec<usize>, fields| {
+        Ty::Struct(StructTy::try_new_tb(id, size, align_log2, offsets, fields).unwrap())
+    };
+    // `#[repr(C, packed(4))] struct { a: u32, p: P }`, and the same with `P` at
+    // a multiple of its alignment.
+    let packed = |p: &Ty| tb_struct(9801, 12, 2, vec![0, 4], vec![u32_ty.clone(), p.clone()]);
+    let aligned = |p: &Ty| tb_struct(9802, 16, 3, vec![0, 8], vec![u32_ty.clone(), p.clone()]);
+
+    for pointer in [shared(&u8_ty), raw(&u8_ty), Ty::FnPtr { id: 1 }] {
+        for ty in [aligned(&pointer), raw(&aligned(&pointer))] {
+            assert!(ty.is_supported_tb_local(), "{ty:?}");
+        }
+        let packed = packed(&pointer);
+        let nested = tb_struct(9803, 24, 3, vec![0, 8], vec![u64_ty.clone(), packed.clone()]);
+        let array = Ty::Array { elem: Box::new(packed.clone()), len: 2 };
+        for ty in [raw(&packed), shared(&packed), raw(&nested), raw(&array), packed] {
+            assert!(!ty.is_supported_tb_local(), "{ty:?}");
+        }
+    }
+    assert!(raw(&packed(&u64_ty)).is_supported_tb_local());
+}
+
+#[test]
 fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
     let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
     let dyn_ref_ty = Ty::Ref {

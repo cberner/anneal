@@ -500,6 +500,27 @@ mutual
 end
 
 mutual
+  /-- Whether `is` holds for `ty` or for a type that it contains or points to,
+  also behind a raw pointer. Kept exhaustive over `MirTy`. -/
+  noncomputable def tyReachesTb (is : MirTy → Bool) (ty : MirTy) : Bool :=
+    is ty ||
+      match ty with
+      | .ref _ t | .rawPtr _ t | .slice t | .array t _ | .vec t | .box t
+      | .option t | .rangeTo t | .rangeFrom t | .range t | .recAdt _ t
+      | .unsafeCell t | .atomic t => tyReachesTb is t
+      | .tuple ts | .struct_ _ ts | .union_ _ ts | .adtEnum _ ts =>
+        tyListReachesTb is ts
+      | .bool | .int _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .unit
+      | .never | .char | .str | .ordering | .enum _ | .recSelf _ | .dynTrait _
+      | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .unsupported =>
+        false
+
+  noncomputable def tyListReachesTb (is : MirTy → Bool) : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyReachesTb is t || tyListReachesTb is ts
+end
+
+mutual
   /-- Compute the largest provenance `allocId` occurring inside pointer or slice
   leaves of `v` (or `0` when `v` carries no provenance-bearing pointer). Kept
   exhaustive over `Val` so adding new value constructors forces updating

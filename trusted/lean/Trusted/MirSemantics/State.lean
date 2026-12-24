@@ -1573,12 +1573,15 @@ structure FrameTb where
 
 /-- The arguments of a run with their types, the type metadata of its first
 body, and whether it has entered a body that can break references
-(`bodyMayBreakRefsTb`). The end of the run needs them (`tbCallerSafe`). -/
+(`bodyMayBreakRefsTb`). The end of the run needs them (`tbCallerSafe`).
+`fnPtrs` says whether the program can read a function pointer
+(`programHasFnPtrTb`). -/
 structure TbRun where
   argTys : List MirTy := []
   args : List Val := []
   tmeta : TbTypeMeta := { localFacts := [] }
   mayBreakRefs : Bool := false
+  fnPtrs : Bool := false
 
 /-- Whole-machine state under Tree Borrows execution (`MirProfileV3Tb`). -/
 structure StateTb where
@@ -1934,6 +1937,25 @@ noncomputable def isSupportedTbPointeeTy : MirTy → Bool
   | .adtEnum l vs => isSupportedTbStructFieldTy (.adtEnum l vs)
   | ty => isSupportedTbStructTy ty
 
+/-- Whether `ty` is a struct with a pointer that need not be at a multiple of
+the size of a pointer, because the struct is `#[repr(packed)]`.
+
+An access through such a field can write halves of two other pointers, and so
+can put one together from parts of others. The result is no pointer
+(`compiler/rustc_middle/src/mir/interpret/allocation/provenance_map.rs:204`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`): "Scan all
+fragments, and ensure their indices, provenance, and bytes match." For pointers
+to data, the tags of Tree Borrows show that. The address of a function has no
+tag, and its bytes do not say which function they belong to
+(`Rvalue.reifyFnPtr`), so that parts of two addresses can look like a whole one.
+Pointers of all kinds count, because a raw pointer can access the address of a
+function as one to data. -/
+noncomputable def tyPacksPointerTb : MirTy → Bool
+  | .struct_ l ts =>
+    Nat.blt l.alignLog2 tp.ptrAlignLog2 &&
+      (tyListHasRefV2 ts || ts.any tyHasRawPtrV2 || tyListHasFnPtrV2 ts)
+  | _ => false
+
 /-- Profile v3 Tree Borrows local type admission: extends
 `isSupportedV2LocalTy`, apart from the places that only the sequential
 Profile v2 model follows (`tyNeedsRefHolderV2`), with
@@ -1941,15 +1963,17 @@ Profile v2 model follows (`tyNeedsRefHolderV2`), with
 admitted as TB struct fields (such as `Option<&mut T>` and `Option<*mut T>`
 lowered to `.adtEnum`), and references and raw pointers to
 `isSupportedTbPointeeTy` pointees, which must be heap-handle-free behind a raw
-pointer (preserving Profile v2's `Vec`/`Box` handle encapsulation invariant). -/
+pointer (preserving Profile v2's `Vec`/`Box` handle encapsulation invariant).
+No such type may reach a packed struct with a pointer (`tyPacksPointerTb`). -/
 noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
-  isSupportedV2LocalTy ty && !tyNeedsRefHolderV2 ty ||
+  !tyReachesTb tyPacksPointerTb ty &&
+  (isSupportedV2LocalTy ty && !tyNeedsRefHolderV2 ty ||
     match ty with
     | .struct_ _ _ => isSupportedTbStructTy ty
     | .adtEnum _ _ => isSupportedTbStructFieldTy ty
     | .ref _ pt => isSupportedTbPointeeTy pt
     | .rawPtr _ pt => isSupportedTbPointeeTy pt && !tyHasHeapHandleV2 pt
-    | _ => false
+    | _ => false)
 
 /-- A pointee admitted only under Tree Borrows (`isSupportedTbPointeeTy`)
 behind a reference that Profile v2 does not already admit as a local, or that
@@ -2757,6 +2781,16 @@ noncomputable def tbEnterBody (body : Body) (st : StateTb) : StateTb :=
   if !bodyMayBreakRefsTb body then st
   else { st with run := { st.run with mayBreakRefs := true } }
 
+/-- Whether `ty` is the type of a function pointer. -/
+noncomputable def tyIsFnPtrTb : MirTy → Bool
+  | .fnPtr _ => true
+  | _ => false
+
+/-- Whether a body of the program `p` has a local whose type is or reaches that
+of a function pointer. If none has, no place can be read as one. -/
+noncomputable def programHasFnPtrTb (p : Program) : Bool :=
+  p.bodies.any (fun b => b.locals.any (tyReachesTb tyIsFnPtrTb))
+
 /-- Entry state initialization under Tree Borrows (`mirProfileVersion = 3`):
 registers root borrow trees for caller allocations, seeds `memTags` for
 raw-pointer-bearing entry struct pointees, opens root `FnEntry` frame
@@ -2821,7 +2855,9 @@ noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
                   { defId := p.entryDefId, blockIdx := 0, stmtIdx := 0, locals := locals }
                 .ok (tbEnterBody body { stRetagged with
                   frames := [{ frameId := 1, frame := rootFrame, localTags := lTags }]
-                  run := { argTys := paramTys, args := q.args, tmeta := entryMeta } })
+                  run := {
+                    argTys := paramTys, args := q.args, tmeta := entryMeta
+                    fnPtrs := programHasFnPtrTb p } })
 
 mutual
   /-- Record pointer tags from `(val, tval)` of type `ty` at `(aid, baseOff)`.

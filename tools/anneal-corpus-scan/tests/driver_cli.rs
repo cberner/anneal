@@ -1865,6 +1865,10 @@ pub struct FlatRawPtrNestedData {
     pub opt: Option<usize>,
 }
 pub struct NestedRawPtr(pub FlatRawPtr);
+#[repr(C, packed(8))]
+pub struct AlignedRawPtr { pub len: u32, pub p: *const u8 }
+#[repr(C, packed(4))]
+pub struct PackedRawPtr { pub len: u32, pub p: *const u8 }
 pub struct StructWithRef<'a>(pub &'a u8);
 
 pub fn ok_ref_flat_tb_struct(s: &FlatRawPtr) -> usize { s.len }
@@ -1872,6 +1876,7 @@ pub fn ok_mut_ref_flat_tb_struct(s: &mut FlatRawPtrNestedData) -> usize {
     match s.opt { Some(n) => n, None => 0 }
 }
 pub fn ok_raw_ptr_flat_tb_struct(p: *const FlatRawPtr) -> *const FlatRawPtr { p }
+pub fn ok_raw_ptr_aligned_tb_struct(p: *const AlignedRawPtr) -> *const AlignedRawPtr { p }
 
 pub fn bad_tb_mixed_vec_ptr(v: Vec<u8>, p: *const u8) -> (usize, *const u8) { (v.len(), p) }
 pub fn bad_tb_mixed_box_tb_ref(b: Box<u8>, s: &FlatRawPtr) -> usize { (*b as usize) + s.len }
@@ -1879,6 +1884,7 @@ pub fn bad_tb_mixed_box_tb_ref(b: Box<u8>, s: &FlatRawPtr) -> usize { (*b as usi
 pub fn bad_ref_nested_raw_ptr_struct(s: &NestedRawPtr) -> usize { s.0.len }
 pub fn bad_mut_ref_nested_raw_ptr_struct(s: &mut NestedRawPtr) -> usize { s.0.len }
 pub fn bad_slice_of_raw_ptr_struct(s: &[FlatRawPtr]) -> usize { s.len() }
+pub fn bad_raw_ptr_packed_struct(p: *const PackedRawPtr) -> *const PackedRawPtr { p }
 
 pub fn ok_mut_mut_ref<'a>(r: &'a mut &'a mut u8) -> u8 { **r }
 pub fn ok_mut_ref_to_ref_struct<'a>(r: &'a mut StructWithRef<'a>) -> u8 { *r.0 }
@@ -1941,6 +1947,7 @@ pub fn bad_ptr_slice_from_raw_pair(p: *const PlainPair, n: usize) -> *const [Pla
         "ok_ref_flat_tb_struct",
         "ok_mut_ref_flat_tb_struct",
         "ok_raw_ptr_flat_tb_struct",
+        "ok_raw_ptr_aligned_tb_struct",
         "ok_mut_mut_ref",
         "ok_mut_ref_to_ref_struct",
         "ok_opt_mut_ref_in_pointee",
@@ -1968,6 +1975,7 @@ pub fn bad_ptr_slice_from_raw_pair(p: *const PlainPair, n: usize) -> *const [Pla
                 "bad_ref_nested_raw_ptr_struct",
                 "bad_mut_ref_nested_raw_ptr_struct",
                 "bad_slice_of_raw_ptr_struct",
+                "bad_raw_ptr_packed_struct",
             ],
         ),
         (b_ref, &["bad_slice_of_ref_struct", "bad_mut_ref_to_ref_slice"]),

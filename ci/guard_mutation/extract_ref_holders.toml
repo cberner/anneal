@@ -45,8 +45,8 @@ guard_id = "extract_ref_holders_tree_borrows_local"
 target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "unit"
 description = "a Tree Borrows body has no local whose stored references only the sequential model follows"
-anchor = "        self.is_supported_v2_local() && !self.needs_ref_holder_v2()"
-replacement = "        self.is_supported_v2_local()"
+anchor = "            && (self.is_supported_v2_local() && !self.needs_ref_holder_v2()"
+replacement = "            && (self.is_supported_v2_local()"
 unit_test_name = "ir::tests::ref_holders::each_mode_admits_only_the_references_it_follows"
 
 [[guards]]

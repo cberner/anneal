@@ -508,6 +508,8 @@ mod fmt_write_str_probes;
 mod generic_call_probes;
 #[path = "differential_oracle/fndef_fnptr_probes.rs"]
 mod fndef_fnptr_probes;
+#[path = "differential_oracle/fn_address_tb_probes.rs"]
+mod fn_address_tb_probes;
 #[path = "differential_oracle/fnptr_indirect_call_probes.rs"]
 mod fnptr_indirect_call_probes;
 #[path = "differential_oracle/int_from_probes.rs"]

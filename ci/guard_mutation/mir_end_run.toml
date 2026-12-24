@@ -1446,8 +1446,8 @@ guard_id = "end_run_promises_slice"
 target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
 target_module = "Trusted/MirSemantics/RunEndTb"
 description = "tbPlaceAsPromised looks at the elements of a slice"
-anchor = "  if !tyHasFnPtrV2 p.elemTy then true"
-replacement = "  if !tyHasFnPtrV2 p.ty then true"
+anchor = "  else if !tyHasFnPtrV2 p.elemTy then true"
+replacement = "  else if !tyHasFnPtrV2 p.ty then true"
 fixture_module = "RunEndTbRefutations"
 theorem_name = "refute_end_run_fn_ptr_behind_reference"
 sanity_module = "RunEndTbSanity"
@@ -1514,6 +1514,37 @@ anchor = "  let tys := run.argTys ++ retTys ++ vtables.map (fun vt => vt.concret
 replacement = "  let tys := run.argTys ++ retTys"
 fixture_module = "RunEndTbRefutations"
 theorem_name = "refute_end_run_hidden_fn_ptr"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "end_run_promises_str"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tyPromisesTb counts str"
+anchor = """
+  | .fnPtr _ | .str => true"""
+replacement = """
+  | .fnPtr _ => true"""
+fixture_module = "RunEndTbRefutations"
+theorem_name = "refute_end_run_str"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "end_run_str_utf8"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbPlaceAsPromised looks at the bytes of a str"
+anchor = """
+      strSliceUtf8InMem m ⟨some aid, UInt64.ofNat off, .isize⟩
+        (UInt64.ofNat size)
+    | none => unknown"""
+replacement = """
+      true
+    | none => unknown"""
+fixture_module = "RunEndTbRefutations"
+theorem_name = "refute_end_run_str"
 sanity_module = "RunEndTbSanity"
 needs_wf_helper = false
 

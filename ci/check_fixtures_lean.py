@@ -269,6 +269,10 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "crate_name": "slice_struct_copy_demo",
         "panic": "abort",
     },
+    "profile_v2_str_from_bytes": {
+        "crate_name": "str_from_bytes_demo",
+        "panic": "abort",
+    },
     "profile_v2_structs_index_drop": {"crate_name": "profile_v2_structs"},
     "profile_v2_structs_index_drop/DropProof": {
         "spec_name": "DropSpec.lean",

@@ -1757,4 +1757,74 @@ theorem refute_core_result_unwrap_array_ref_guards :
     unwrap refRefTy p = .fault .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Prefix comparison, unsigned order, equal-length and length-only paths.
+Here the next byte after the common prefix is deliberately different. -/
+theorem refute_page_byte_slice_cmp :
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 1, alignLog2 := 0, mutability := .shared,
+          bytes := [.init 127 none, .init 128 none, .init 127 none, .init 127 none]
+        }], nextAllocId := 2 }
+    let ty := MirTy.ref .shared (.slice (.int .i8 false))
+    let a := (ty, Val.slicePtr ⟨some 1, 0, .isize⟩ 2)
+    let b := (ty, Val.slicePtr ⟨some 1, 2, .isize⟩ 2)
+    let c := (ty, Val.slicePtr ⟨some 1, 0, .isize⟩ 1)
+    let run (op : BinOp) (x y : MirTy × Val) (dst : MirTy) :=
+      execCoreContractOp m (.byteSliceCmp op false) [x, y] dst
+    run .cmp a b .ordering = .ok (.ordering .greater, m) ∧
+    run .cmp c b .ordering = .ok (.ordering .less, m) ∧
+    run .cmp b b .ordering = .ok (.ordering .equal, m) ∧
+    run .lt b a .bool = .ok (.bool true, m) ∧
+    run .ne c b .bool = .ok (.bool true, m) ∧
+    run .eq a b .bool = .ok (.bool false, m) ∧
+    run .ge a a .bool = .ok (.bool true, m) ∧
+    run .cmp b b .bool = .error .unsupported ∧
+    run .add a b .bool = .error .unsupported ∧
+    byteCmpReadSize .eq 2 1 = 0 ∧ byteCmpReadSize .le 2 1 = 1 :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A negative ordering has tag 255. Test its sign as an i8. -/
+theorem refute_page_ordering_test :
+    let run (op : BinOp) (v : OrderingVal) :=
+      execCoreContractOp MemoryState.empty (.orderingTest op)
+        [(.ordering, .ordering v)] .bool
+    run .lt .less = .ok (.bool true, MemoryState.empty) ∧
+    run .le .equal = .ok (.bool true, MemoryState.empty) ∧
+    run .gt .less = .ok (.bool false, MemoryState.empty) ∧
+    run .ge .less = .ok (.bool false, MemoryState.empty) ∧
+    run .eq .equal = .ok (.bool true, MemoryState.empty) ∧
+    run .ne .greater = .ok (.bool true, MemoryState.empty) ∧
+    run .cmp .less = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Check derived equality on the decoded tags, including the invalid tag 2. -/
+theorem refute_page_ordering_eq :
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 1, alignLog2 := 0, mutability := .shared,
+          bytes := [.init 255 none, .init 0 none, .init 255 none, .init 2 none]
+        }], nextAllocId := 2 }
+    let arg := fun (off : UInt64) =>
+      (MirTy.ref .shared .ordering, Val.ptr ⟨some 1, off, .isize⟩)
+    let run := fun op off =>
+      execCoreContractOp m (.orderingEq op) [arg 0, arg off] .bool
+    run false 1 = .ok (.bool false, m) ∧
+    run true 1 = .ok (.bool true, m) ∧
+    run false 2 = .ok (.bool true, m) ∧
+    run true 3 = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- An array view preserves the offset and measures the length in elements. -/
+theorem refute_page_array_as_slice :
+    let elem := MirTy.int .i8 false
+    let p : PtrVal := ⟨some 1, 1, .isize⟩
+    let run := fun n dst =>
+      execCoreContractOp sharedInit2Mem .arrayAsSlice
+        [(.ref .shared (.array elem n), .ptr p)] dst
+    run 1 (.ref .shared (.slice elem)) = .ok (.slicePtr p 1, sharedInit2Mem) ∧
+    run 2 (.ref .shared (.slice elem)) = .error .undefined ∧
+    run 1 (.ref .mut (.slice elem)) = .error .unsupported ∧
+    run 1 (.ref .shared (.slice (.int .i8 true))) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

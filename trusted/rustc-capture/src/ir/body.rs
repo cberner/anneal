@@ -3815,6 +3815,46 @@ impl Body {
                         ) if **pt1 == Ty::Int(*int_ty)
                             && **pt2 == Ty::Int(*int_ty)
                             && dst_ty == Ty::Ordering => {}
+                        (CoreCallOp::ByteSliceCmp { op, by_ref }, [a, b])
+                            if a == b
+                                && (if *by_ref {
+                                    matches!(a, Ty::Ref { mutability: Mutability::Shared, pointee }
+                                        if pointee.is_shared_bytes())
+                                } else {
+                                    a.is_shared_bytes()
+                                })
+                                && match op {
+                                    BinOp::Cmp => dst_ty == Ty::Ordering,
+                                    BinOp::Eq
+                                    | BinOp::Ne
+                                    | BinOp::Lt
+                                    | BinOp::Le
+                                    | BinOp::Gt
+                                    | BinOp::Ge => dst_ty == Ty::Bool,
+                                    _ => false,
+                                } => {}
+                        (CoreCallOp::OrderingTest { op }, [Ty::Ordering])
+                            if matches!(
+                                op,
+                                BinOp::Eq
+                                    | BinOp::Ne
+                                    | BinOp::Lt
+                                    | BinOp::Le
+                                    | BinOp::Gt
+                                    | BinOp::Ge
+                            ) && dst_ty == Ty::Bool => {}
+                        (CoreCallOp::OrderingEq { .. }, [a, b])
+                            if a == b
+                                && matches!(a, Ty::Ref { mutability: Mutability::Shared, pointee }
+                                    if **pointee == Ty::Ordering)
+                                && dst_ty == Ty::Bool => {}
+                        (
+                            CoreCallOp::ArrayAsSlice,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if matches!((&**pointee, &dst_ty),
+                            (Ty::Array { elem, .. }, Ty::Ref { mutability: Mutability::Shared,
+                                pointee: pt }) if matches!(&**pt, Ty::Slice { elem: e } if e == elem)
+                        ) => {}
                         (
                             CoreCallOp::UnitPartialEq { .. },
                             [Ty::Ref { pointee: pt1, .. }, Ty::Ref { pointee: pt2, .. }],
@@ -5536,6 +5576,10 @@ impl Body {
                         | CoreCallOp::PanicAbort
                         | CoreCallOp::RefIntPartialEq { .. }
                         | CoreCallOp::RefIntOrdCmp { .. }
+                        | CoreCallOp::ByteSliceCmp { .. }
+                        | CoreCallOp::OrderingTest { .. }
+                        | CoreCallOp::OrderingEq { .. }
+                        | CoreCallOp::ArrayAsSlice
                         | CoreCallOp::UnitPartialEq { .. }
                         | CoreCallOp::AtomicFence
                         | CoreCallOp::AtomicCompilerFence

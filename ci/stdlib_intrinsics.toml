@@ -2268,6 +2268,33 @@ reason = "tier1_candidate"
 note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
 
 [[excluded]]
+lean_ctor = "arrayAsSlice"
+rust_variant = "ArrayAsSlice"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow an array as a slice of the same elements."
+
+[[excluded]]
+lean_ctor = "byteSliceCmp"
+rust_variant = "ByteSliceCmp"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Lexicographic comparison of unsigned bytes, including reference forwarding."
+
+[[excluded]]
+lean_ctor = "orderingEq"
+rust_variant = "OrderingEq"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Equality and inequality of two Ordering references."
+
+[[excluded]]
+lean_ctor = "orderingTest"
+rust_variant = "OrderingTest"
+reason = "tier1_candidate"
+note = "Test an Ordering discriminant against zero."
+
+[[excluded]]
 lean_ctor = "numMidpoint"
 rust_variant = "NumMidpoint"
 reason = "tier1_candidate"

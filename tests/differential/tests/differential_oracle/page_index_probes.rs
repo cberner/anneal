@@ -321,6 +321,66 @@ private noncomputable def pageResult (n : Nat)
 }
 
 #[test]
+fn tree_borrows_page_keys_match_miri_live() {
+    let env = LiveV2Env::prepare();
+    let source = r#"
+use std::cmp::Ordering;
+
+pub fn prefix(a: usize, b: usize) -> usize {
+    let bytes = [1u8, 2, 3];
+    let left: &[u8] = &bytes[..a];
+    let right: &[u8] = &bytes[..b];
+    let result = left.cmp(right);
+    if result.is_lt() { 1 } else if result.is_ge() && result.is_ne() { 2 } else { 3 }
+}
+
+pub fn subkeys(start: usize, end: usize) -> usize {
+    let mut data = [1u8, 2, 3];
+    let buffer: &mut [u8] = &mut data[1..end];
+    buffer[0] = 1;
+    let tail = &data[start..];
+    let head = &data[..2];
+    if head.cmp(tail).is_le() { 1 } else { 2 }
+}
+
+pub fn forwarded(a: usize, b: usize) -> usize {
+    let l = [127u8, a as u8, 9];
+    let r = [127u8, b as u8, 7];
+    let left: &[u8] = l.as_ref();
+    let right: &[u8] = r.as_ref();
+    if left <= right { 1 } else { 2 }
+}
+
+pub fn ordering(a: usize, b: usize) -> usize {
+    let left = a.cmp(&b);
+    if left == Ordering::Greater { 1 } else if left != Ordering::Less { 2 } else { 3 }
+}
+"#;
+    check_indices(
+        &env,
+        source,
+        &["prefix", "forwarded", "ordering", "subkeys"],
+        &[
+            ("empty", "prefix", &[0, 0], Some(3)),
+            ("short", "prefix", &[1, 2], Some(1)),
+            ("long", "prefix", &[2, 1], Some(2)),
+            ("equal", "prefix", &[3, 3], Some(3)),
+            ("past_end", "prefix", &[4, 2], None),
+            ("overlap", "subkeys", &[1, 3], Some(1)),
+            ("tail_empty", "subkeys", &[3, 2], Some(2)),
+            ("tail_over", "subkeys", &[4, 3], None),
+            ("backwards", "subkeys", &[1, 0], None),
+            ("below", "forwarded", &[127, 128], Some(1)),
+            ("above", "forwarded", &[255, 0], Some(2)),
+            ("tail", "forwarded", &[8, 8], Some(2)),
+            ("greater", "ordering", &[1, 0], Some(1)),
+            ("same", "ordering", &[1, 1], Some(2)),
+            ("less", "ordering", &[0, 1], Some(3)),
+        ],
+    );
+}
+
+#[test]
 fn tree_borrows_page_unwrap_match_miri_live() {
     let env = LiveV2Env::prepare();
     let source = r#"

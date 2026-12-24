@@ -1720,6 +1720,45 @@ theorem copy_thread_exit :
      | _ => none) = some ([false, true, true], [], 0) :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- The prefix read is separate from the full-slice shared loans.
+Different lengths decide equality without reading any element. -/
+theorem byte_key_comparison_trace :
+    let mem : MemoryState := { allocations := [
+      { allocId := 1, alignLog2 := 0, mutability := .shared,
+        bytes := [.init 1 none, .init 2 none, .init 1 none] }], nextAllocId := 2 }
+    let ty := MirTy.ref .shared (.slice (.int .i8 false))
+    let left := (ty, Val.slicePtr ⟨some 1, 0, .isize⟩ 2)
+    let right := (ty, Val.slicePtr ⟨some 1, 2, .isize⟩ 1)
+    let trace := fun op => nonAtomicCoreOpAccessesTb [] { implicitWrites := true }
+      mem (.byteSliceCmp op false) [] [left, right]
+    let leftLoan : TbMemAccess := { kind := .read, allocId := 1, offset := 0, size := 2 }
+    let rightLoan : TbMemAccess := { kind := .read, allocId := 1, offset := 2, size := 1 }
+    trace .cmp = .ok ([.mk .read 1 0 1, .mk .read 1 2 1], [leftLoan, rightLoan]) ∧
+    trace .eq = .ok ([], [leftLoan, rightLoan]) :=
+  ⟨rfl, rfl⟩
+
+/-- Indexing protects the whole receiver. Only a successful range
+index also retags the subview, for both array and slice receivers. -/
+theorem page_range_index_accesses :
+    let byte := MirTy.int .i8 false
+    let p : PtrVal := ⟨some 1, 0, .isize⟩
+    let mem : MemoryState :=
+      { allocations := [{ allocId := 1, alignLog2 := 0, mutability := .mut,
+                          bytes := List.replicate 4 (.init 0 none) }], nextAllocId := 2 }
+    let array : MirTy × Val := (.ref .shared (.array byte 4), .ptr p)
+    let slice : MirTy × Val := (.ref .shared (.slice byte), .slicePtr p 4)
+    let trace := fun receiver stop =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
+        (.sliceIndexRange .shared byte) []
+        [receiver, (.range (.int .isize false), .range 1 stop)]
+    let full := TbMemAccess.mk 1 0 4 .read
+    let result := TbMemAccess.mk 1 1 2 .read
+    trace array 3 = .ok ([], [full, result]) ∧
+    trace array 5 = .ok ([], [full]) ∧
+    trace slice 3 = .ok ([], [full, result]) ∧
+    trace slice 5 = .ok ([], [full]) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 /-- A v2 byte-view parameter validates a two-word slot and the borrowed
 bytes. Trace the observations separately even when the caller holds the
 slice at a nonzero offset. -/

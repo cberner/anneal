@@ -1101,6 +1101,109 @@ noncomputable def loadIntRefV2 (m : MemoryState) (w : IntWidth) (s : Bool)
     | .ok (some (.scalar sv)) => .ok (.scalar sv)
     | .ok _ => .error .undefined
 
+/-- The six Ordering predicates test the signed tag against zero, e.g.
+"self.as_raw() < 0" and "self.as_raw() >= 0". The values are "Less = -1",
+"Equal = 0", "Greater = 1". Read the negative tag as the byte 255.
+library/core/src/cmp.rs:397-415,444-539, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def orderingTestValue (op : BinOp) (o : OrderingVal) :
+    Except FaultKind Bool :=
+  let tag := orderingTagBits o
+  match op with
+  | .lt => .ok (Nat.beq tag 255)
+  | .gt => .ok (Nat.beq tag 1)
+  | .le => .ok (!Nat.beq tag 1)
+  | .ge => .ok (!Nat.beq tag 255)
+  | .eq => .ok (Nat.beq tag 0)
+  | .ne => .ok (!Nat.beq tag 0)
+  | _ => .error .unsupported
+
+/-- Read a shared Ordering argument using the checked enum decoder. -/
+noncomputable def orderingRefTag (m : MemoryState) (p : PtrVal) :
+    Except FaultKind Nat :=
+  match p.allocId with
+  | none => .error .undefined
+  | some aid =>
+    match loadIndirectV2 m .ordering ⟨aid, p.offsetBytes.toNat⟩ with
+    | .error k => .error k
+    | .ok (some (.ordering o)) => .ok (orderingTagBits o)
+    | .ok _ => .error .undefined
+
+/-- The core reference impls forward "PartialOrd::le(*self, *other)" and
+"Ord::cmp(*self, *other)" (library/core/src/cmp.rs:2117-2181, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1). Distinguish the wide slice from
+a pointer to a two-word slot. Validate both references before use. -/
+noncomputable def byteCmpSlice (m : MemoryState) (byRef : Bool)
+    (arg : MirTy × Val) : Except FaultKind (PtrVal × UInt64) :=
+  match byRef, arg with
+  | false, (.ref .shared (.slice (.int .i8 false)), .slicePtr p n) =>
+    match refValidInMem m .shared (.slice (.int .i8 false)) (.slicePtr p n) with
+    | .error k => .error k
+    | .ok () => .ok (p, n)
+  | true, (.ref .shared (.ref .shared (.slice (.int .i8 false))), .ptr slot) =>
+    let ty := MirTy.ref .shared (.slice (.int .i8 false))
+    match refValidInMem m .shared ty (.ptr slot), slot.allocId with
+    | .error k, _ => .error k
+    | _, none => .error .undefined
+    | .ok (), some aid =>
+      match loadIndirectV2 m ty ⟨aid, slot.offsetBytes.toNat⟩ with
+      | .error k => .error k
+      | .ok (some (.slicePtr p n)) => .ok (p, n)
+      | .ok _ => .error .undefined
+  | _, _ => .error .unsupported
+
+/-- The equality specialization first tests "if len == other.len()" and
+only then uses "compare_bytes(lhs as _, rhs as _, size) == 0". Ordering
+reads the common prefix: "let len = if left.len() < right.len() { left.len()
+} else { right.len() };". The u8 SliceChain methods also dispatch via
+"match SliceOrd::compare(left, right)". library/core/src/slice/cmp.rs:19-27,
+151-157,320-378, rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def byteCmpReadSize (op : BinOp) (l r : Nat) : Nat :=
+  match op with
+  | .eq | .ne => if Nat.beq l r then l else 0
+  | _ => Nat.min l r
+
+/-- Read only the prefix passed to compare_bytes. Zero-length slices may
+use a dangling, aligned pointer. Reject symbolic pointer representations. -/
+noncomputable def byteCmpRead (m : MemoryState) (p : PtrVal) (n : Nat) :
+    Except FaultKind (List UInt8) :=
+  if Nat.beq n 0 then .ok []
+  else match p.allocId with
+    | none => .error .undefined
+    | some aid =>
+      match readBytes m ⟨aid, p.offsetBytes.toNat⟩ n 0 with
+      | .error k => .error k
+      | .ok bs =>
+        if anyByteHasProv bs then .error .unsupported
+        else match initBytes? bs with
+          | none => .error .undefined
+          | some bytes => .ok bytes
+
+/-- "let mut order = unsafe { compare_bytes(left, right, len) as isize };"
+followed by "if order == 0 { order = diff; }" and "order.cmp(&0)".
+Compare the lengths directly for the sign of their difference, including
+unequal-length equality tests where the prefix read was skipped.
+library/core/src/slice/cmp.rs:326-344, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def execByteCmp (m : MemoryState) (op : BinOp)
+    (l r : PtrVal × UInt64) (dstTy : MirTy) :
+    Except FaultKind (Val × MemoryState) :=
+  let n := byteCmpReadSize op l.2.toNat r.2.toNat
+  match byteCmpRead m l.1 n, byteCmpRead m r.1 n with
+  | .error k, _ | _, .error k => .error k
+  | .ok a, .ok b =>
+    let ord := match byteListCmp8 a b with
+      | .lt => OrderingVal.less
+      | .gt => OrderingVal.greater
+      | .eq => cmpOrderingOfInt (Int.ofNat l.2.toNat) (Int.ofNat r.2.toNat)
+    match op, dstTy with
+    | .cmp, .ordering => .ok (.ordering ord, m)
+    | _, .bool =>
+      match orderingTestValue op ord with
+      | .error k => .error k
+      | .ok v => .ok (.bool v, m)
+    | _, _ => .error .unsupported
+
 /-- Validate a by-value payload crossing a `Try::branch` or
 `FromResidual::from_residual` call boundary: embedded references and heap
 handles must satisfy `refsValidInMem`, and active mutable/owned byte spans
@@ -2319,6 +2422,32 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
         match evalBinOp (if isNe then .ne else .eq) v1 v2 with
         | .error k => .error k
         | .ok res => .ok (res, m)
+  | .orderingTest relation, [(.ordering, .ordering o)] =>
+    if !MirTy.beq dstTy .bool then .error .unsupported
+    else match orderingTestValue relation o with
+      | .error k => .error k
+      | .ok v => .ok (.bool v, m)
+  | .orderingEq isNe,
+      [(.ref .shared .ordering, .ptr p), (.ref .shared .ordering, .ptr q)] =>
+    if !MirTy.beq dstTy .bool then .error .unsupported
+    else match orderingRefTag m p, orderingRefTag m q with
+      | .error k, _ | _, .error k => .error k
+      | .ok a, .ok b => .ok (.bool (if isNe then !Nat.beq a b else Nat.beq a b), m)
+  | .byteSliceCmp relation byRef, [lhs, rhs] =>
+    match byteCmpSlice m byRef lhs, byteCmpSlice m byRef rhs with
+    | .error k, _ | _, .error k => .error k
+    | .ok l, .ok r => execByteCmp m relation l r dstTy
+  -- "fn as_ref(&self) -> &[T] { &self[..] }" (library/core/src/array/mod.rs:
+  -- 206-211, rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1).
+  | .arrayAsSlice, [(.ref .shared (.array elem n), .ptr p)] =>
+    if !MirTy.beq dstTy (.ref .shared (.slice elem)) ||
+        !Nat.blt n (Nat.pow 2 tp.ptrBits) then .error .unsupported
+    else
+      let slice := Val.slicePtr p (UInt64.ofNat n)
+      match refValidInMem m .shared (.array elem n) (.ptr p),
+          refValidInMem m .shared (.slice elem) slice with
+      | .error k, _ | _, .error k => .error k
+      | .ok (), .ok () => .ok (slice, m)
   | .refIntOrdCmp w s,
       [(.ref .shared (.int lw ls), .ptr p1),
        (.ref .shared (.int rw rs), .ptr p2)] =>

@@ -1473,6 +1473,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .unsafeCellGet _, _ | .unsafeCellRawGet _, _
   | .atomicNew _, _ | .atomicIntoInner _, _
   | .atomicAsPtr _, _ | .spinLoop, _
+  | .orderingTest _, _
   | .defaultVal _, _ | .unitPartialEq _, _ | .scalarClone _, _
   | .numIsMultipleOf _ _, _ | .numNextMultipleOf _ _, _ | .numDivCeil _ _, _
   | .numMidpoint _ _, _
@@ -1584,6 +1585,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .sliceFirstChunk _ _, _ | .sliceLastChunk _ _, _ | .sliceAsChunks _ _, _
   | .arrayRefTryFromSlice _ _, _ | .arrayTryFromSlice _ _, _
   | .sliceAsPtr _, _ | .sliceAsMutPtr _, _
+  | .byteSliceCmp _ _, _ | .orderingEq _, _ | .arrayAsSlice, _
   | .refIntPartialEq _ _ _, _ | .refIntOrdCmp _ _, _
   | .manuallyDropDeref _ _, _ | .strAsBytes, _ =>
     .ok (argRefValAccesses mem argVals)
@@ -3308,7 +3310,40 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
       (impW : Bool) : List TbMemAccess :=
     tbReborrowValAccesses vtables tmeta.structFieldFacts (Option.some 1)
       .fnEntry impW (.ref reqMut pt) inVal recvFacts Option.none
+  -- Pairwise comparisons protect both parameters through the call.
+  -- Forwarding loads the two slice slots before protecting the slices.
+  let cmpRetag (arg : MirTy × Val) : List TbMemAccess :=
+    tbReborrowValAccesses vtables [] (some 1) .fnEntry tmeta.implicitWrites
+      arg.1 arg.2 { isFreeze := true } none
   match op, argVals with
+  | .orderingEq _, [lhs, rhs] | .refIntOrdCmp _ _, [lhs, rhs] =>
+    .ok (argRefValAccesses mem argVals, cmpRetag lhs ++ cmpRetag rhs)
+  | .byteSliceCmp relation byRef, [lhs, rhs] =>
+    let inner := MirTy.ref .shared (.slice (.int .i8 false))
+    match byteCmpSlice mem byRef lhs, byteCmpSlice mem byRef rhs,
+        layoutOfTyV2 inner with
+    | .error k, _, _ | _, .error k, _ => .error k
+    | _, _, none => .error .unsupported
+    | .ok (p, n), .ok (q, m), some lay =>
+      let read := fun (ptr : PtrVal) (size : Nat) =>
+        match ptr.allocId with
+        | some aid => if Nat.beq size 0 then []
+          else [MemAccess.mk .read aid ptr.offsetBytes.toNat size]
+        | none => []
+      let slots := match byRef, lhs.2, rhs.2 with
+        | true, .ptr x, .ptr y => read x lay.size ++ read y lay.size
+        | _, _, _ => []
+      let tags := cmpRetag lhs ++ cmpRetag rhs
+      let innerTags := if byRef then
+        cmpRetag (inner, .slicePtr p n) ++ cmpRetag (inner, .slicePtr q m)
+        else []
+      let size := byteCmpReadSize relation n.toNat m.toNat
+      .ok (slots ++ read p size ++ read q size, tags ++ innerTags)
+  | .arrayAsSlice, [(.ref .shared (.array e n), .ptr p)] =>
+    let out := tbReborrowValAccesses vtables tmeta.structFieldFacts none
+      .default_ false (.ref .shared (.slice e)) (.slicePtr p (UInt64.ofNat n))
+      (lookupLocalFacts dstId tmeta.localFacts) none
+    .ok ([], sliceRetag .shared (.array e n) (.ptr p) tmeta.implicitWrites ++ out)
   | .memSizeOfVal ty, [(.ref .shared _, argVal)]
   | .memAlignOfVal ty, [(.ref .shared _, argVal)] =>
     .ok ([], sliceRetag .shared ty argVal tmeta.implicitWrites)
@@ -3326,10 +3361,19 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   | .sliceGetUncheckedRange, [(.ref inMut pt, argVal), _]
   | .sliceGetUncheckedIndex, [(.ref inMut pt, argVal), _] =>
     .ok ([], sliceRetag inMut pt argVal tmeta.implicitWrites)
-  | .sliceIndexRangeTo reqMut elem, [(.ref _ (.slice _), argVal), _]
-  | .sliceIndexRange reqMut elem, [(.ref _ (.slice _), argVal), _]
-  | .sliceIndexRangeFrom reqMut elem, [(.ref _ (.slice _), argVal), _] =>
-    .ok ([], sliceRetag reqMut (.slice elem) argVal tmeta.implicitWrites)
+  | .sliceIndexRangeTo reqMut elem, [(.ref _ pt, v), _]
+  | .sliceIndexRange reqMut elem, [(.ref _ pt, v), _]
+  | .sliceIndexRangeFrom reqMut elem, [(.ref _ pt, v), _] =>
+    -- The receiver is protected even when the index panics. Only a
+    -- successful index also reborrows the result in execCoreCallTb.
+    let tags := sliceRetag reqMut pt v tmeta.implicitWrites
+    let dst := MirTy.ref reqMut (.slice elem)
+    match execCoreCallOpWithMemOutcome mem op argVals dst with
+    | .fault k => .error k
+    | .panicked => .ok ([], tags)
+    | .ok view _ =>
+      .ok ([], tags ++ tbReborrowValAccesses vtables [] none .default_ false
+        dst view (lookupLocalFacts dstId tmeta.localFacts) none)
   -- Match execCoreCallTb's tag read and separate full receiver retag.
   | .optionIsSome _, [(.ref _ (.option (.int .isize false)), .ptr p)]
   | .optionIsNone _, [(.ref _ (.option (.int .isize false)), .ptr p)] =>

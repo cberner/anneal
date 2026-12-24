@@ -193,6 +193,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .defaultVal _ => false
   | .refIntPartialEq _ _ _ => false
   | .refIntOrdCmp _ _ => false
+  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice => false
   | .unitPartialEq _ => false
   | .scalarClone _ => false
   | .ptrAdd _ _ => true
@@ -871,6 +872,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | optionTake _ | optionUnwrap _ | tryBranchResult _ _
   | tryBranchOption _ | fromResidualResult _ _ | fromResidualOption _
   | defaultVal _ | refIntPartialEq _ _ _ | refIntOrdCmp _ _
+  | byteSliceCmp _ _ | orderingTest _ | orderingEq _ | arrayAsSlice
   | unitPartialEq _
   | scalarClone _
   | ptrIsNull _ _
@@ -1070,6 +1072,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .defaultVal _ => false
   | .refIntPartialEq _ _ _ => false
   | .refIntOrdCmp _ _ => false
+  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice => false
   | .unitPartialEq _ => false
   | .scalarClone _ => false
   | .ptrAdd _ _ => false
@@ -2109,6 +2112,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | strAsBytes | ptrCast _ | tryBranchResult _ _ | tryBranchOption _
   | fromResidualResult _ _ | fromResidualOption _
   | defaultVal _ | refIntPartialEq _ _ _ | refIntOrdCmp _ _
+  | byteSliceCmp _ _ | orderingTest _ | orderingEq _ | arrayAsSlice
   | unitPartialEq _ | scalarClone _
   | ptrAdd _ _ | ptrIsNull _ _ | ptrIsAligned _ _ | ptrReadUnaligned _ _
   | ptrOffset _ _ | ptrSub _ _ | ptrWrappingOffset _ _

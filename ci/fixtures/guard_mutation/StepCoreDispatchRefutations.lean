@@ -1824,4 +1824,40 @@ theorem refute_page_builder_read_only :
     entryRefsValidTb tm m 1 [.vec pageCow] [.vec (pagePtr 1) 1 1] = false :=
   ⟨rfl, rfl⟩
 
+/-- The forwarded parameter must borrow through the tag from the slot.
+The slot and referent are in distinct allocations. The pointer bits on
+their own cannot supply either tag. -/
+theorem refute_page_byte_slice_cmp_tags :
+    let s := MirTy.ref .shared (.slice (.int .i8 false))
+    let r := (MirTy.ref .shared s, Val.ptr (pagePtr 1))
+    let st := pageState 0 (bufferBytes s (.slicePtr (pagePtr 2) 1))
+      [.init 255 none] [⟨1, 0, 2⟩]
+    let run := fun tags tag =>
+      match miriBeginFrame st.tbState 1 with
+      | .err _ _ => false
+      | .ok tb =>
+        match tbByteCmpTag { implicitWrites := true } 1
+            { st with tbState := tb, nextFrameId := 2, memTags := tags }
+            true r (.ptrTag tag) with
+        | .ok (_, .ptrTag (some 4)) => true
+        | _ => false
+    run st.memTags (some 1) = true ∧
+    run [] (some 1) = false ∧ run st.memTags none = false :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- AsRef returns a fresh loan that survives the input protector. -/
+theorem refute_page_array_as_slice_reborrow :
+    let elem := MirTy.int .i8 false
+    let run := execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+      tbTwoAllocState .arrayAsSlice
+      [(.ref .shared (.array elem 2), .ptr (pagePtr 1))] [.ptrTag (some 1)]
+      (.ref .shared (.slice elem))
+    (match run with
+     | (.ok (.slicePtr _ 2) _, .ptrTag (some 4), st) =>
+       match tbAccessMem st (some 1) (some 4) 0 2 .read with
+       | .ok _ => st.tbState.frames.isEmpty
+       | .error _ => false
+     | _ => false) = true :=
+  rfl
+
 end GuardMutation

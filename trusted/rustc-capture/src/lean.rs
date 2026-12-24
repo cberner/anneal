@@ -1329,6 +1329,17 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             int_ty.width.lean_name(),
             int_ty.signed
         ),
+        CoreCallOp::ByteSliceCmp { op, by_ref } => format!(
+            "(Trusted.MirAst.CoreCallOp.byteSliceCmp Trusted.MirAst.BinOp.{} {by_ref})",
+            bin_op(*op)
+        ),
+        CoreCallOp::OrderingTest { op } => {
+            format!("(Trusted.MirAst.CoreCallOp.orderingTest Trusted.MirAst.BinOp.{})", bin_op(*op))
+        }
+        CoreCallOp::OrderingEq { is_ne } => {
+            format!("(Trusted.MirAst.CoreCallOp.orderingEq {is_ne})")
+        }
+        CoreCallOp::ArrayAsSlice => "Trusted.MirAst.CoreCallOp.arrayAsSlice".into(),
         CoreCallOp::UnitPartialEq { is_ne } => {
             format!("(Trusted.MirAst.CoreCallOp.unitPartialEq {is_ne})")
         }

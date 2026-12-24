@@ -527,6 +527,18 @@ pub enum CoreCallOp {
     RefIntOrdCmp {
         int_ty: IntTy,
     },
+    /// Two &[u8] arguments, or two &&[u8] for forwarding impls.
+    ByteSliceCmp {
+        op: BinOp,
+        by_ref: bool,
+    },
+    OrderingTest {
+        op: BinOp,
+    },
+    OrderingEq {
+        is_ne: bool,
+    },
+    ArrayAsSlice,
     UnitPartialEq {
         is_ne: bool,
     },
@@ -1576,6 +1588,10 @@ impl Terminator {
                     | CoreCallOp::BoxClone
                     | CoreCallOp::RefIntPartialEq { .. }
                     | CoreCallOp::RefIntOrdCmp { .. }
+                    | CoreCallOp::ByteSliceCmp { .. }
+                    | CoreCallOp::OrderingTest { .. }
+                    | CoreCallOp::OrderingEq { .. }
+                    | CoreCallOp::ArrayAsSlice
                     | CoreCallOp::UnitPartialEq { .. }
                     | CoreCallOp::AtomicFence
                     | CoreCallOp::AtomicCompilerFence

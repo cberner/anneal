@@ -468,10 +468,9 @@ impl StructLayout {
 /// [`StructTy::try_new_synthetic_ptr_or_ref`] (crate-local structs and their
 /// concrete generic instantiations) additionally admit 1-level borrowed
 /// reference or raw-pointer fields ([`Ty::is_ptr_or_ref_struct_field_v2`]).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructTy {
     pub(super) layout: StructLayout,
-    #[serde(serialize_with = "serialize_ty_slice")]
     pub(super) fields: Vec<Ty>,
     /// Canonical pre-hash identity key for a synthetic (non-local) struct
     /// (`Some(...)`) — such as a tuple lowered to a struct
@@ -481,17 +480,55 @@ pub struct StructTy {
     /// retaining the pre-hash key lets [`check_synthetic_struct_ids`] reject
     /// 32-bit digest collisions even between distinct synthetic structs that
     /// share a layout and field list.
-    #[serde(skip)]
     pub(super) synthetic: Option<String>,
     /// The key of the generic crate-local struct definition that this
     /// synthetic struct instantiates ([`StructTy::with_instance_def`]), which
     /// [`Ty::collect_struct_ids`] records so that definitions sharing a
     /// printed path are refused.
-    #[serde(skip)]
     pub(super) instance_def: Option<u32>,
 }
 
+impl Serialize for StructTy {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Keep the nominal layout id for existing consumers. A tool that
+        // reconstructs Lean signatures also needs the model's id when it
+        // differs. Never serialize the private pre-hash keys.
+        #[derive(Serialize)]
+        struct Encoded<'a> {
+            layout: &'a StructLayout,
+            #[serde(serialize_with = "serialize_ty_slice")]
+            fields: &'a [Ty],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            lean_id: Option<u64>,
+        }
+        let id = self.lean_data_id();
+        Encoded {
+            layout: &self.layout,
+            fields: &self.fields,
+            lean_id: (id != u64::from(self.layout.id())).then_some(id),
+        }
+        .serialize(serializer)
+    }
+}
+
 impl StructTy {
+    fn is_slice_iterator(&self) -> bool {
+        self.synthetic.as_deref().is_some_and(|key| key.starts_with("anneal:iterator:"))
+    }
+
+    /// A String and a cursor have stronger invariants than ordinary
+    /// structs with the same fields. Give each its own id range.
+    pub(crate) fn lean_data_id(&self) -> u64 {
+        let id = u64::from(self.layout.id());
+        if self.synthetic.as_deref() == Some(Ty::STRING_KEY) {
+            2 << 32
+        } else if self.is_slice_iterator() {
+            (1 << 32) + id
+        } else {
+            id
+        }
+    }
+
     pub fn try_new(
         id: u32,
         size: usize,
@@ -1723,6 +1760,12 @@ pub enum Ty {
     /// reference without exposing any bytes. Owned `Formatter`, `&Formatter`,
     /// raw pointers to `Formatter` and containers of `Formatter` stay refused.
     FmtFormatter,
+    /// Opaque `Box<dyn core::error::Error + Send + Sync>`. Preserve the
+    /// wide handle for moves. Its concrete type and destructor are unknown.
+    OpaqueBoxedError,
+    /// Shared reference to the sysroot panic Location. The opaque handle
+    /// carries identity only, without access to the source file or line.
+    OpaquePanicLocation,
     /// Zero-sized function item type (`Trusted.MirAst.MirTy.fnDef`): a nominal
     /// 1-aligned ZST keyed by its canonical instantiated definition path.
     FnDef { id: u32 },
@@ -1789,6 +1832,7 @@ impl Ty {
             | Self::DynTrait { .. }
             | Self::DynMetadata { .. }
             | Self::FmtFormatter
+            | Self::OpaquePanicLocation
             | Self::Vec { .. }
             | Self::RangeTo { .. }
             | Self::RangeFrom { .. }
@@ -1796,7 +1840,7 @@ impl Ty {
             Self::Option { elem } => elem.is_retag_noop(),
             Self::UnsafeCell { inner } => inner.is_retag_noop(),
             Self::Atomic { .. } => true,
-            Self::Ref { .. } | Self::Box { .. } => false,
+            Self::Ref { .. } | Self::Box { .. } | Self::OpaqueBoxedError => false,
             // A recursive struct owns a `Box` or `Vec` of itself; `RecSelf`
             // only occurs under one.
             Self::RecAdt { .. } | Self::RecSelf { .. } => false,
@@ -1830,6 +1874,7 @@ impl Ty {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/stack.rs#L610-L631
     pub fn is_sized(&self) -> bool {
         match self {
+            Self::OpaqueBoxedError | Self::OpaquePanicLocation => true,
             Self::Slice { .. } | Self::Str | Self::DynTrait { .. } | Self::FmtFormatter => false,
             Self::Array { elem, .. } => elem.is_sized(),
             Self::UnsafeCell { inner } | Self::Atomic { inner } => inner.is_sized(),
@@ -1907,13 +1952,7 @@ impl Ty {
 
     pub(crate) fn slice_iterator_fields(&self) -> Option<&[Ty]> {
         match self {
-            Self::Struct(s)
-                if s.synthetic
-                    .as_deref()
-                    .is_some_and(|key| key.starts_with("anneal:iterator:")) =>
-            {
-                Some(s.fields())
-            }
+            Self::Struct(s) if s.is_slice_iterator() => Some(s.fields()),
             _ => None,
         }
     }
@@ -2064,6 +2103,8 @@ impl Ty {
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::Str
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter
             | Self::RangeTo { .. }
             | Self::RangeFrom { .. }
@@ -2089,6 +2130,8 @@ impl Ty {
         // three words.
         let words = |n: usize| (n * target.pointer_bytes(), target.pointer_align_log2);
         match self {
+            Self::OpaqueBoxedError => Some(words(2)),
+            Self::OpaquePanicLocation => Some(words(1)),
             Self::Bool | Self::Ordering => Some((1, 0)),
             Self::Int(ity) | Self::NonZero(ity) => {
                 Some(((ity.width.bits() / 8) as usize, target.int_align_log2(ity.width)))
@@ -2237,6 +2280,8 @@ impl Ty {
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::Str
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter
             | Self::Struct(_)
             | Self::Union(_)
@@ -2298,6 +2343,8 @@ impl Ty {
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::Str
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter
             | Self::Vec { .. }
             | Self::Box { .. }
@@ -2483,6 +2530,7 @@ impl Ty {
     /// bytes.
     pub fn is_owned_data(&self) -> bool {
         match self {
+            Self::OpaqueBoxedError | Self::OpaquePanicLocation => true,
             // A Range<usize> has two owned words. Capture checks rustc's
             // field offsets, size and alignment in ty_in before admitting it.
             Self::Range { .. } => self.is_half_open_usize_range(),
@@ -2532,6 +2580,30 @@ impl Ty {
         }
     }
 
+    /// Opaque errors have no byte codec. A value can cross a call in an
+    /// immediate aggregate, but a reference or owned buffer would require
+    /// decoding it. A recursive binder also describes its heap copies.
+    /// Mirrors `opaqueErrorStorageOkV2` in the checked semantics.
+    fn opaque_error_storage_ok(&self, stored: bool) -> bool {
+        match self {
+            Self::OpaqueBoxedError | Self::OpaquePanicLocation => !stored,
+            Self::Ref { pointee, .. }
+            | Self::RawPtr { pointee, .. }
+            | Self::Box { pointee }
+            | Self::Vec { elem: pointee }
+            | Self::Slice { elem: pointee }
+            | Self::RecAdt { defn: pointee, .. } => pointee.opaque_error_storage_ok(true),
+            Self::Array { elem, .. } | Self::Option { elem } | Self::UnsafeCell { inner: elem } => {
+                elem.opaque_error_storage_ok(stored)
+            }
+            Self::Tuple { fields } => fields.iter().all(|t| t.opaque_error_storage_ok(stored)),
+            Self::Struct(t) => t.fields().iter().all(|t| t.opaque_error_storage_ok(stored)),
+            Self::Union(t) => t.fields().iter().all(|t| t.opaque_error_storage_ok(stored)),
+            Self::AdtEnum(t) => t.variants().iter().all(|t| t.opaque_error_storage_ok(stored)),
+            _ => true,
+        }
+    }
+
     /// Whether this type is admitted as a Profile v2 local type (matching
     /// `Trusted.MirSemantics.isSupportedV2LocalTy`). A shared reference
     /// slot can travel in an immediate Option without exposing its bytes.
@@ -2551,10 +2623,15 @@ impl Ty {
     /// https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/type-layout.md#L94
     /// https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/type-layout.md#L184
     pub fn is_supported_v2_local(&self) -> bool {
+        if !self.opaque_error_storage_ok(false) {
+            return false;
+        }
         let usize_ty = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
         match self {
             Self::Bool
             | Self::Int(_)
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::NonZero(_)
             | Self::Float { .. }
             | Self::FnDef { .. }
@@ -2804,6 +2881,14 @@ impl Ty {
         .then_some(inner)
     }
 
+    pub(crate) const STRING_KEY: &str = "anneal:adt:v1:alloc::string::String";
+
+    pub(crate) fn is_owned_string(&self) -> bool {
+        matches!(self, Self::Struct(sty) if sty.synthetic.as_deref() == Some(Self::STRING_KEY)
+            && sty.layout().field_offsets() == [0]
+            && matches!(sty.fields(), [v] if v.is_byte_vec() && v.v2_layout() == self.v2_layout()))
+    }
+
     pub(crate) fn is_byte_vec(&self) -> bool {
         matches!(self, Self::Vec { elem } if elem.is_byte())
     }
@@ -2915,6 +3000,7 @@ impl Ty {
             return false;
         }
         match self {
+            Self::OpaqueBoxedError => true,
             Self::Vec { elem } => {
                 elem.is_borrowing_vec_element()
                     || (elem.is_owned_data() && !elem.has_heap_handle_v2())
@@ -2937,6 +3023,9 @@ impl Ty {
     /// Local type admission under Profile v3 Tree Borrows
     /// (`Trusted.MirSemantics.isSupportedTbLocalTy`).
     pub fn is_supported_tb_local(&self) -> bool {
+        if !self.opaque_error_storage_ok(false) {
+            return false;
+        }
         self.is_supported_v2_local()
             || self.is_buffer_owner_tb()
             || self.is_cow_cursor()
@@ -2987,7 +3076,7 @@ impl Ty {
     /// `Drop` impl on a fieldless enum) fails closed.
     pub fn needs_drop_v2(&self) -> bool {
         match self {
-            Self::Vec { .. } | Self::Box { .. } => true,
+            Self::Vec { .. } | Self::Box { .. } | Self::OpaqueBoxedError => true,
             Self::RecAdt { .. } | Self::RecSelf { .. } => true,
             Self::Tuple { fields } => fields.iter().any(Self::needs_drop_v2),
             Self::Struct(sty) => sty.fields().iter().any(Self::needs_drop_v2),
@@ -3003,6 +3092,7 @@ impl Ty {
             Self::Bool
             | Self::Char
             | Self::Str
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter
             | Self::Ordering
             | Self::Unit
@@ -3066,6 +3156,8 @@ impl Ty {
             | Self::Str
             | Self::DynTrait { .. }
             | Self::DynMetadata { .. }
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter => false,
         }
     }
@@ -3110,6 +3202,8 @@ impl Ty {
             | Self::Str
             | Self::DynTrait { .. }
             | Self::DynMetadata { .. }
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter => false,
         }
     }
@@ -3203,7 +3297,7 @@ impl Ty {
     /// mirroring `Trusted.MirSemantics.tyHasHeapHandleV2`.
     pub fn has_heap_handle_v2(&self) -> bool {
         match self {
-            Self::Vec { .. } | Self::Box { .. } => true,
+            Self::Vec { .. } | Self::Box { .. } | Self::OpaqueBoxedError => true,
             Self::Array { elem, .. } | Self::Option { elem } => elem.has_heap_handle_v2(),
             Self::Tuple { fields } => fields.iter().any(Self::has_heap_handle_v2),
             Self::Struct(sty) => sty.fields().iter().any(Self::has_heap_handle_v2),
@@ -3252,6 +3346,8 @@ impl Ty {
             | Self::Str
             | Self::DynTrait { .. }
             | Self::DynMetadata { .. }
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter => false,
         }
     }
@@ -3261,7 +3357,7 @@ impl Ty {
     /// `Trusted.MirSemantics.tyHasHeapHandleTb`.
     pub fn has_heap_handle_tb(&self) -> bool {
         match self {
-            Self::Vec { .. } | Self::Box { .. } => true,
+            Self::Vec { .. } | Self::Box { .. } | Self::OpaqueBoxedError => true,
             Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => {
                 pointee.has_heap_handle_tb()
             }
@@ -3295,6 +3391,7 @@ impl Ty {
             | Self::Str
             | Self::DynTrait { .. }
             | Self::DynMetadata { .. }
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter => false,
         }
     }
@@ -3323,6 +3420,8 @@ impl Ty {
             Self::Bool
             | Self::Char
             | Self::Str
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter
             | Self::Ordering
             | Self::Unit
@@ -3383,6 +3482,8 @@ impl Ty {
             Self::Bool
             | Self::Char
             | Self::Str
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter
             | Self::Ordering
             | Self::Unit
@@ -3410,6 +3511,8 @@ impl Ty {
             | Self::FnDef { .. }
             | Self::FnPtr { .. }
             | Self::Char
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::Ordering
             | Self::Unit
             | Self::DynMetadata { .. }
@@ -3468,6 +3571,8 @@ impl Ty {
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::Str
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter
             | Self::Array { .. }
             | Self::Vec { .. }
@@ -3586,6 +3691,8 @@ impl Ty {
             Self::Bool
             | Self::Char
             | Self::Str
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter
             | Self::Ordering
             | Self::Unit
@@ -3775,6 +3882,8 @@ impl Ty {
             Self::Bool
             | Self::Char
             | Self::Str
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter
             | Self::Ordering
             | Self::Unit
@@ -3904,6 +4013,8 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Str
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter
             | Self::Int(_)
             | Self::NonZero(_)
@@ -3926,6 +4037,8 @@ impl Ty {
             | Self::Unit
             | Self::Never
             | Self::Str
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
             | Self::FmtFormatter
             | Self::Int(_)
             | Self::NonZero(_)
@@ -4665,6 +4778,8 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
             | Ty::RawPtr { .. }
             | Ty::Slice { .. }
             | Ty::Str
+            | Ty::OpaqueBoxedError
+            | Ty::OpaquePanicLocation
             | Ty::FmtFormatter
             | Ty::Vec { .. }
             | Ty::Box { .. }

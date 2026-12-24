@@ -3429,6 +3429,8 @@ mutual
     | .dynTrait _, v
     | .dynMetadata _, v
     | .fmtFormatter, v
+    | .opaqueBoxedError, v
+    | .opaquePanicLocation, v
     | .simd _ _ _, v
     | .fnDef _, v
     | .fnPtr _, v

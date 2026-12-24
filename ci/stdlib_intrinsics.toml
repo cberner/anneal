@@ -2316,6 +2316,20 @@ reason = "tier1_candidate"
 note = "Copy borrowed bytes or reuse the owned Vec."
 
 [[excluded]]
+lean_ctor = "strToString"
+rust_variant = "StrToString"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Copy a str into an owned UTF-8 String."
+
+[[excluded]]
+lean_ctor = "stringAsStr"
+rust_variant = "StringAsStr"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow the UTF-8 contents of an owned String."
+
+[[excluded]]
 lean_ctor = "boundAsRef"
 rust_variant = "BoundAsRef"
 dispatch = "both"

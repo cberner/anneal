@@ -760,6 +760,8 @@ fn render_ir_ty(ty: &Ty) -> Result<String, String> {
         ),
         Ty::Slice { elem } => format!("(Trusted.MirAst.MirTy.slice {})", render_ir_ty(elem)?),
         Ty::Str => "Trusted.MirAst.MirTy.str".to_owned(),
+        Ty::OpaqueBoxedError => "Trusted.MirAst.MirTy.opaqueBoxedError".to_owned(),
+        Ty::OpaquePanicLocation => "Trusted.MirAst.MirTy.opaquePanicLocation".to_owned(),
         Ty::FmtFormatter => "Trusted.MirAst.MirTy.fmtFormatter".to_owned(),
         Ty::Simd {
             elem,
@@ -866,7 +868,7 @@ fn render_ir_struct(sty: &StructTy) -> Result<String, String> {
     let fields = try_balanced_list(sty.fields(), render_ir_ty)?;
     Ok(format!(
         "(Trusted.MirAst.MirTy.struct_ {{ id := {}, size := {}, alignLog2 := {}, fieldOffsets := {offs} }} {fields})",
-        l.id(),
+        sty.lean_data_id(),
         l.size(),
         l.align_log2()
     ))

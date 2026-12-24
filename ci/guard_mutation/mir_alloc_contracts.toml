@@ -9,6 +9,42 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/AllocContracts.lean`.
 
 [[guards]]
+guard_id = "page_error_to_string_utf8"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "ToString needs the UTF-8 invariant independently of str byte validity."
+anchor = "if strSliceUtf8InMem m p n then .ok () else .error .undefined"
+replacement = "if true then .ok () else .error .undefined"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_error_utf8"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_drop"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "An opaque box requires an unknown destructor."
+anchor = "| .opaqueBoxedError => true"
+replacement = "| .opaqueBoxedError => false"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_error_handles"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_string"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "ToString copies the selected str into a new String."
+anchor = "| .ok v m1 => some (.ok (.tuple [v]) m1)"
+replacement = "| .ok v _ => some (.ok (.tuple [v]) m)"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_error_string"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_vec_index_full"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"

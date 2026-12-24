@@ -398,6 +398,17 @@ fn captures_slice_iterators() {
     let out = fixture.command().arg("--scope=crate").output().unwrap();
     assert!(out.status.success(), "{out:?}");
     let lean = fixture.lean_source();
+    let manifest = fixture.manifest();
+    let cursor = manifest["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|body| body["local_tys"].as_array().unwrap())
+        .find(|ty| ty["kind"] == "struct" && ty.get("lean_id").is_some())
+        .expect("slice iterator with a distinct Lean id");
+    let id = cursor["layout"]["id"].as_u64().unwrap() + (1_u64 << 32);
+    assert_eq!(cursor["lean_id"], id);
+    assert!(lean.contains(&format!("StructLayout.mk {id} ")));
     for (op, count) in [
         ("sliceNext", 9),
         ("sliceIter", 6),

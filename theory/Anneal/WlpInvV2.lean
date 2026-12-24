@@ -1453,6 +1453,51 @@ theorem evalRvalueV2_ref_local {bl : List MirTy} {l : List LocalSlot}
           | error e => intro h2; cases h2
           | ok u => intro h2; cases h2; exact ⟨tyk, mp, rfl, rfl⟩
 
+/-- An opaque panic location reborrow preserves the immediate handle
+and the caller's state. Every other single dereference uses the
+ordinary reference evaluator. -/
+theorem evalRvalueV2_ref_deref_cases {bl : List MirTy} {l : List LocalSlot}
+    {m : MemoryState} {ty : MirTy} {rm : Mutability} {k : LocalId}
+    {v : Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    {vtables : List VTableDesc}
+    (h : evalRvalueV2 bl l m ty (.ref rm ⟨k, [.deref]⟩) vtables = .ok (v, l1, m1)) :
+    (ty = .opaquePanicLocation ∧
+      Trusted.MirSemantics.getElem? l k = some (.immediate (some v)) ∧
+      l1 = l ∧ m1 = m) ∨
+    evalRefRvalueV2 bl l m ty rm ⟨k, [.deref]⟩ vtables = .ok (v, l1, m1) := by
+  cases ty with
+  | opaquePanicLocation =>
+    refine Or.inl ⟨rfl, ?_⟩
+    revert h
+    unfold evalRvalueV2
+    dsimp only
+    cases Trusted.MirSemantics.getElem? bl k with
+    | none => intro h; cases h
+    | some bt =>
+      cases bt with
+      | opaquePanicLocation =>
+        cases Trusted.MirSemantics.getElem? l k with
+        | none => intro h; cases h
+        | some slot =>
+          dsimp only
+          cases hLoc : reborrowPanicLocation slot .opaquePanicLocation rm with
+          | error e => intro h; cases h
+          | ok y =>
+            unfold reborrowPanicLocation at hLoc
+            have hv := ite_err_ok hLoc
+            cases slot with
+            | immediate ov =>
+              cases ov with
+              | none => cases hv
+              | some x =>
+                dsimp only at hv
+                cases ite_ok_cases hv with
+                | inl he => cases he; intro h; cases h; exact ⟨rfl, rfl, rfl⟩
+                | inr he => cases he
+            | _ => cases hv
+      | _ => intro h; cases h
+  | _ => exact Or.inr h
+
 /-- `ref rm (*_k)` of an initialized immediate local: the pointer it holds,
 nothing changed. -/
 theorem evalRvalueV2_ref_deref_imm {bl : List MirTy} {l : List LocalSlot}
@@ -1461,8 +1506,13 @@ theorem evalRvalueV2_ref_deref_imm {bl : List MirTy} {l : List LocalSlot}
     (hSlot : Trusted.MirSemantics.getElem? l k = some (.immediate (some x)))
     (h : evalRvalueV2 bl l m ty (.ref rm ⟨k, [.deref]⟩) = .ok (v, l1, m1)) :
     v = x ∧ l1 = l ∧ m1 = m := by
-  revert h
-  unfold evalRvalueV2 evalRefRvalueV2
+  refine Or.elim (evalRvalueV2_ref_deref_cases h) ?_ ?_
+  · intro hLoc
+    let ⟨_, hv, hl, hm⟩ := hLoc
+    rw [hSlot] at hv
+    cases hv
+    exact ⟨rfl, hl, hm⟩
+  unfold evalRefRvalueV2
   dsimp only
   rw [hSlot]
   cases hTy : Trusted.MirSemantics.getElem? bl k with
@@ -3598,12 +3648,12 @@ theorem evalRvalueV2_discriminant_proj {bl : List MirTy}
               | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
               | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
               | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _
-              | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | unsupported =>
+              | fmtFormatter | opaqueBoxedError | opaquePanicLocation | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | unsupported =>
                 exact Function.comp False.elim eq_error_not_ok
             | bool | int _ _ | unit | never | char | str | tuple _ | ref _ _
             | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
             | rangeFrom _ | range _ | struct_ _ _ | recSelf _ | nonZero _ _ | float _
-            | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _
+            | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | fnDef _ | fnPtr _
             | union_ _ _ | unsafeCell _ | atomic _ | unsupported =>
               exact Function.comp False.elim eq_error_not_ok
           | none =>
@@ -3627,12 +3677,12 @@ theorem evalRvalueV2_discriminant_proj {bl : List MirTy}
                   | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
                   | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
                   | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _
-                  | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | unsupported =>
+                  | fmtFormatter | opaqueBoxedError | opaquePanicLocation | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | unsupported =>
                     exact Function.comp False.elim eq_error_not_ok
                 | bool | int _ _ | unit | never | char | str | tuple _ | ref _ _
                 | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
                 | rangeFrom _ | range _ | struct_ _ _ | recSelf _ | nonZero _ _ | float _
-                | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _
+                | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | fnDef _ | fnPtr _
                 | union_ _ _ | unsafeCell _ | atomic _ | unsupported =>
                   exact Function.comp False.elim eq_error_not_ok
 

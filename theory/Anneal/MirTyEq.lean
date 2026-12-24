@@ -262,7 +262,7 @@ mutual
     | .str
     | .recSelf _
     | .unsupported
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
     | .fnDef _
     | .fnPtr _ => 1
     | .tuple fs => mirTyListDepth fs + 1
@@ -376,6 +376,7 @@ theorem mirTyListEqExactWith_complete (elemEq : MirTy → MirTy → Option Bool)
 
 def isFmtFormatter : MirTy → Bool
   | .fmtFormatter => true
+  | .opaqueBoxedError | .opaquePanicLocation => false
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
   | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _
   | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
@@ -393,6 +394,8 @@ def mirTyBeqStep (ih : MirTy → MirTy → Bool) (a b : MirTy) : Bool :=
   | .simd e₁ n₁ a₁, .simd e₂ n₂ a₂ =>
     simdElemTyBeq e₁ e₂ && Nat.beq n₁ n₂ && Nat.beq a₁ a₂
   | .fmtFormatter, b => isFmtFormatter b
+  | .opaqueBoxedError, .opaqueBoxedError => true
+  | .opaquePanicLocation, .opaquePanicLocation => true
   | .unit, .unit => true
   | .never, .never => true
   | .char, .char => true
@@ -454,6 +457,8 @@ def mirTyEqExactZero (a b : MirTy) : Option Bool :=
   | .simd e₁ n₁ a₁, .simd e₂ n₂ a₂ =>
     some (simdElemTyBeq e₁ e₂ && Nat.beq n₁ n₂ && Nat.beq a₁ a₂)
   | .fmtFormatter, b => some (isFmtFormatter b)
+  | .opaqueBoxedError, .opaqueBoxedError => some true
+  | .opaquePanicLocation, .opaquePanicLocation => some true
   | .unit, .unit => some true
   | .never, .never => some true
   | .char, .char => some true
@@ -496,6 +501,8 @@ def mirTyEqExactStep (ih : MirTy → MirTy → Option Bool) (a b : MirTy) :
   | .simd e₁ n₁ a₁, .simd e₂ n₂ a₂ =>
     some (simdElemTyBeq e₁ e₂ && Nat.beq n₁ n₂ && Nat.beq a₁ a₂)
   | .fmtFormatter, b => some (isFmtFormatter b)
+  | .opaqueBoxedError, .opaqueBoxedError => some true
+  | .opaquePanicLocation, .opaquePanicLocation => some true
   | .unit, .unit => some true
   | .never, .never => some true
   | .char, .char => some true
@@ -798,6 +805,8 @@ def sampleTys : List MirTy :=
     .dynTrait 5,
     .dynMetadata 5,
     .fmtFormatter,
+    .opaqueBoxedError,
+    .opaquePanicLocation,
     .simd (.int .i64 true) 2 4,
     .fnDef 19,
     .fnPtr 23,

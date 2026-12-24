@@ -2111,6 +2111,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .cowIntoOwned
   | .boundAsRef
   | .vecIndexFull
+  | .strToString
+  | .stringAsStr
   | .vecIntoIter
   | .vecIntoIterNext
   | .sliceTake
@@ -2597,6 +2599,12 @@ noncomputable def tbUnwrap2Tag (inner : MirTy) (t0 : TbTagVal) :
   match t0 with
   | .seq [.seq [tv]] => .ok tv
   | _ => if tyHasRefV2 inner || tyHasRawPtrTb inner then .error .unsupported else .ok .none
+
+/-- Try::branch protects a borrowed Ok even when neither arm owns a
+buffer. Inspect the whole payload, including references in page views.
+A panic location plus fieldless error variants has no heap handle. -/
+noncomputable def tbTaggedResultBranch (ok err : MirTy) : Bool :=
+  isBufferOwnerTb ok || isBufferOwnerTb err || tyHasRefV2 ok
 
 /-- Extract inner provenance tag from a payload-enum `Option::Some(v)` tag
 (`.some (.seq [tv])`), failing closed if `inner` carries references or raw
@@ -3155,6 +3163,15 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
             (tbExtractPtrTag? selfTag) recvFacts resVal with
         | .error k => (.fault k, .none, st1)
         | .ok (st2, pairTag) => (.ok resVal mem2, pairTag, st2)
+  -- str::as_bytes returns "unsafe { mem::transmute(self) }".
+  -- Reborrow the same shared region from the protected str.
+  -- library/core/src/str/mod.rs:498-501, rust-lang/rust
+  -- f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+  | .strAsBytes, [(.ref .shared .str, .slicePtr p n)], [t0] =>
+    runSlice .shared .shared .str (.slicePtr p n) t0 fun st1 tag =>
+      match execCoreCallOp st1.mem op args dstTy with
+      | .error k => (.fault k, .none, st1)
+      | .ok bytes => reborrowRes st1 bytes st1.mem tag
   | .sliceLen, [(.ref _ pt, .slicePtr p len)], t0 :: _ =>
     runSlice .shared .shared pt (.slicePtr p len) t0 fun st1 _ =>
       match execCoreCallOp st1.mem op args dstTy with
@@ -3239,6 +3256,28 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
       match evalByteCowMove st1.mem op (ty, .slicePtr p n) dstTy with
       | .ok v m => reborrowRes st1 v m (.some (.seq [tag]))
       | other => (other, .none, st1)
+  -- See execAllocCoreCallOutcome. Copy through the protected input
+  -- loan. Tag the String field with the new vector's buffer tag.
+  | .strToString, [(.ref .shared .str, .slicePtr p n)], [t0] =>
+    if !isOwnedStringV2 dstTy then (.fault .unsupported, .none, st)
+    else runSlice .shared .shared .str (.slicePtr p n) t0 fun st1 tag =>
+      match validateStringView st1.mem (.slicePtr p n) with
+      | .error k => (.fault k, .none, st1)
+      | .ok () =>
+        match tbCopyByteVec st1 p n tag with
+        | (.ok v m, bufTag, st2) => (.ok (.tuple [v]) m, .seq [bufTag], st2)
+        | other => other
+  | .stringAsStr, [(.ref .shared ty, .ptr p)], [t0] =>
+    if !isOwnedStringV2 ty || !MirTy.beq dstTy (.ref .shared .str) then
+      (.fault .unsupported, .none, st)
+    else runSlice .shared .shared ty (.ptr p) t0 fun st1 tag =>
+      match tbReadVector st1 (.int .i8 false) p tag vecPtrOffsetV2 with
+      | .error k => (.fault k, .none, st1)
+      | .ok (st2, v, bufTag) =>
+        let view := Val.slicePtr v.ptr v.len
+        match validateStringView st2.mem view with
+        | .error k => (.fault k, .none, st2)
+        | .ok () => reborrowRes st2 view st2.mem bufTag
   | .cowFromVec, [(ty, .vec p cap n)], [t0] =>
     tbMoveByteCow st op (ty, .vec p cap n) dstTy p t0
   | .cowIntoOwned, [(ty, .adtVal 1 (.tuple [.vec p cap n]))],
@@ -3512,14 +3551,18 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
               let tags2 := tbRecordValTags aid p.offsetBytes.toNat ty srcVal tSrc cleared
               (.ok oldVal mem2, oldTv, { st1 with mem := mem2, memTags := tags2 })
   -- "Ok(v) => ControlFlow::Continue(v)," preserves every handle
-  -- and nested view. "Err(e) => ControlFlow::Break(Err(e))," wraps
-  -- the scalar error, which passes through "Err(e) => Err(From::from(e)),".
+  -- and nested view. "Err(e) => ControlFlow::Break(Err(e))," adds one
+  -- single-field variant around the original Err. FromResidual moves
+  -- that Err through "Err(e) => Err(From::from(e))," with unchanged
+  -- error type. Preserve the active value's tag tree in both calls.
   -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
   -- library/core/src/result.rs:2177-2195.
-  | .tryBranchResult ok (.int .isize false), [(.adtEnum l vs, v)], [t0] =>
-    if !isBufferOwnerTb ok then
+  | .tryBranchResult ok err, [(.adtEnum l vs, v)], [t0] =>
+    if !tbTaggedResultBranch ok err then
       if tyHasRefV2 dstTy || tyHasRawPtrTb dstTy then (.fault .unsupported, .none, st)
       else execPure .none
+    else if !isOwnedDataTyV2 err || tyHasRawPtrTb dstTy then
+      (.fault .unsupported, .none, st)
     else match tbBeginTransientSliceCall tmeta recvFacts st (.adtEnum l vs) v t0 vtables with
       | .error k => (.fault k, .none, st)
       | .ok (fid, st1, inputTag) =>
@@ -3528,8 +3571,21 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
           | .fault k => (.fault k, .none, st1)
           | .panicked => (.fault .unsupported, .none, st1)
           | .ok (.adtVal 0 fields) m => reborrowRes st1 (.adtVal 0 fields) m inputTag
-          | .ok result m => (.ok result m, .none, st1))
-  | .fromResidualResult _ (.int .isize false), [_], [_] => execPure .none
+          | .ok result m => reborrowRes st1 result m (.some (.seq [inputTag])))
+  | .fromResidualResult _ err, [(ty, v)], [t0] =>
+    if !isBufferOwnerTb err then
+      if tyHasRefV2 err || tyHasRawPtrTb err then (.fault .unsupported, .none, st)
+      else execPure .none
+    else if !isOwnedDataTyV2 err || tyHasRawPtrTb err then
+      (.fault .unsupported, .none, st)
+    else match tbBeginTransientSliceCall tmeta recvFacts st ty v t0 vtables with
+      | .error k => (.fault k, .none, st)
+      | .ok (fid, st1, inputTag) =>
+        tbEndTransientSliceCall fid (
+          match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
+          | .fault k => (.fault k, .none, st1)
+          | .panicked => (.fault .unsupported, .none, st1)
+          | .ok result m => reborrowRes st1 result m inputTag)
   -- Preserve the shared loan when ? takes the Some arm of a checked
   -- subslice. Both Some and Continue wrap a one-field payload.
   -- "Some(v) => ControlFlow::Continue(v),"

@@ -2949,6 +2949,9 @@ fn reconstruct_ir_ty<'tcx>(tcx: TyCtxt<'tcx>, ty_ir: &ir::Ty) -> Result<ty::Ty<'
         ir::Ty::Unit => tcx.types.unit,
         ir::Ty::Never => tcx.types.never,
         ir::Ty::Str => tcx.types.str_,
+        ir::Ty::OpaqueBoxedError | ir::Ty::OpaquePanicLocation => {
+            return Err("opaque error handles have no family reconstruction".into());
+        }
         ir::Ty::FmtFormatter => {
             return Err("core::fmt::Formatter is unsupported in family reconstruction".to_owned());
         }

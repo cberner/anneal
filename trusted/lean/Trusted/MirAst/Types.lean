@@ -643,6 +643,17 @@ inductive MirTy where
   | fnPtr (id : Nat)
   | unsafeCell (inner : MirTy)
   | atomic (inner : MirTy)
+  /- Two opaque handles that may cross a Result boundary. Capture checks
+  the exact types, including the Global allocator, Send and Sync. Preserve
+  the boxed error's data identity and metadata and the shared location's
+  identity. Neither type exposes its referent. In particular, moving a
+  Box through an error can never call an unknown destructor.
+
+  "pub trait Error: Debug + Display", "pub struct Location<'a> {",
+  rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/error.rs:59 and panic/location.rs:36-46. -/
+  | opaqueBoxedError
+  | opaquePanicLocation
   | unsupported
 
 /-- Atomic memory ordering (`core::sync::atomic::Ordering`), distinct from
@@ -787,6 +798,8 @@ mutual
     | .fnPtr i₁, .fnPtr i₂ => Nat.beq i₁ i₂
     | .unsafeCell i₁, .unsafeCell i₂ => MirTy.beq i₁ i₂
     | .atomic i₁, .atomic i₂ => MirTy.beq i₁ i₂
+    | .opaqueBoxedError, .opaqueBoxedError => true
+    | .opaquePanicLocation, .opaquePanicLocation => true
     | .unsupported, .unsupported => true
     | _, _ => false
 

@@ -1151,6 +1151,10 @@ mutual
           [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
              size := len.toNat * lay.size }]
         | _, _ => []
+    | .ref _ .str, .slicePtr p len =>
+      match p.allocId with
+      | some aid => [MemAccess.mk .read aid p.offsetBytes.toNat len.toNat]
+      | none => []
     | .ref reqMut pt, .ptr p =>
       if tyContainsUnsafeCellOrAtomic pt then
         match p.allocId with
@@ -1500,9 +1504,14 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .ptrSliceFromRawParts _ _, _ | .nonNullNewUnchecked _, _
   | .manuallyDropNew _, _ | .manuallyDropIntoInner _, _
   | .optionFallback _, _ | .tryBranchOption _, _ | .fromResidualOption _, _
-  | .tryBranchResult _ _, _ | .fromResidualResult _ _, _
+  | .fromResidualResult _ _, _
   | .simdSplat _, _ | .simdFromArray _, _ | .simdToArray _, _ =>
     .ok []
+  -- Try::branch validates the active payload before transferring it.
+  | .tryBranchResult ok _, [(_, .adtVal 0 (.tuple [v]))] =>
+    .ok (refValAccesses mem ok v)
+  | .tryBranchResult _ err, [(_, .adtVal 1 (.tuple [v]))] =>
+    .ok (refValAccesses mem err v)
   -- Both forms of unwrap validate the returned references, including
   -- those nested in page entry structs. None panics without a payload.
   | .optionUnwrap inner, [(.option _, .optionVal (some x))]
@@ -3397,15 +3406,22 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
       .ok ([], tags ++ tbReborrowValAccesses vtables [] none .default_ false
         (.ref .shared (.slice (.int w s))) x { isFreeze := true } none)
     | _ => .ok ([], tags)
-  | .tryBranchResult ok (.int .isize false), [(ty, v)] =>
-    if !isBufferOwnerTb ok then .ok ([], [])
+  | .strAsBytes, [(.ref .shared .str, .slicePtr p n)] =>
+    -- str::as_bytes borrows the same bytes at the original offset.
+    -- Match the protected input and the byte-slice result in execCoreCallTb.
+    let v := Val.slicePtr p n
+    let tags := sliceRetag .shared .str v tmeta.implicitWrites
+    .ok ([], tags ++ resultRetag (.ref .shared (.slice (.int .i8 false))) v)
+  | .tryBranchResult ok err, [(ty, v)] =>
+    if !tbTaggedResultBranch ok err then .ok ([], [])
     else
-      -- The Ok arm retags reference fields at entry and again for
-      -- Continue. The scalar Err arm has no borrowed payload.
+      -- Match the active field at entry and on return for every admitted
+      -- error type. Changing the error type cannot hide a borrowed Ok.
       let tags := tbReborrowValAccesses vtables [] (some 1)
         .fnEntry tmeta.implicitWrites ty v recvFacts none
       match v with
       | .adtVal 0 (.tuple [x]) => .ok ([], tags ++ resultRetag ok x)
+      | .adtVal 1 (.tuple [x]) => .ok ([], tags ++ resultRetag err x)
       | _ => .ok ([], tags)
   | .arrayTryFromSlice (.int w _) n, [(.ref .shared ty, .slicePtr p len)] =>
     let tags := sliceRetag .shared ty (.slicePtr p len) tmeta.implicitWrites
@@ -3420,6 +3436,7 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   | .vecWithCapacity _, _ | .vecPush, _ | .vecDeref, _ | .vecDerefMut, _
   | .vecResize, _ | .vecLen, _ | .vecIndex, _ | .cowAsBytes, _ | .cowClone, _
   | .boundAsRef, _ | .vecIndexFull, _
+  | .strToString, _ | .stringAsStr, _
   | .cowFromSlice, _ | .cowFromVec, _ | .cowIntoOwned, _
   | .vecIntoIter, _ | .vecIntoIterNext, _ | .sliceTake, _ | .sliceMap, _ =>
     .error .unsupported

@@ -9,6 +9,18 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Enum.lean`.
 
 [[guards]]
+guard_id = "page_error_handle_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Symbols use reserved provenance and have nonzero identities."
+anchor = "some 0 => IntWidth.beq p.width .isize && Nat.blt 0 p.offsetBytes.toNat"
+replacement = "some 0 => IntWidth.beq p.width .isize"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_error_handles"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "enum_v2_ref_enum_fields"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
@@ -901,6 +913,17 @@ anchor = "    | .slicePtr p _, .rawPtr _ .str => IntWidth.beq p.width .isize"
 replacement = "    | .slicePtr p _, .rawPtr _ .str => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_check_val_raw_str_ptr_width"
+
+[[guards]]
+guard_id = "page_error_storage"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Keep error identities out of every addressable slot."
+anchor = "| .opaqueBoxedError | .opaquePanicLocation => !stored"
+replacement = "| .opaqueBoxedError | .opaquePanicLocation => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_page_error_storage"
+needs_wf_helper = false
 
 [[guards]]
 guard_id = "enum_fmt_formatter_option_rejected"

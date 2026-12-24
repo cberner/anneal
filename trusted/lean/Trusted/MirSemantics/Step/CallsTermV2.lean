@@ -106,6 +106,20 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
       (match args with
        | [_, .move _] | [_, .constant _] => true
        | _ => !tyHasHeapHandleV2 ty)
+  -- A by-value Result transfers ownership of the active payload.
+  -- The residual's Ok type is Infallible, independent of the final Ok.
+  | .tryBranchResult ok err =>
+    !(tyHasHeapHandleV2 ok || tyHasHeapHandleV2 err) ||
+    (moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId &&
+      match args with
+      | [.move ⟨_, []⟩] => true
+      | _ => false)
+  | .fromResidualResult _ err =>
+    !tyHasHeapHandleV2 err ||
+    (moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId &&
+      match args with
+      | [.move ⟨_, []⟩] => true
+      | _ => false)
   | .cowFromVec | .cowIntoOwned
   | .vecIntoIter | .sliceTake | .sliceMap =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId &&
@@ -118,6 +132,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
   | .sliceCopyWithin _
   | .rangeLen | .rangeClone | .sliceWindows
   | .boundAsRef | .vecIndexFull
+  | .strToString | .stringAsStr
   | .cowAsBytes | .cowClone | .cowFromSlice | .vecIntoIterNext
   | .memSwap _ | .optionTake _ | .maybeUninitWrite _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId

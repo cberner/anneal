@@ -722,7 +722,7 @@ noncomputable def isSizedNoRefV2Ty : MirTy → Bool
   | .adtEnum _ _
   | .dynTrait _
   | .dynMetadata _
-  | .fmtFormatter
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
   | .union_ _ _
   | .unsafeCell _
   | .atomic _ => false
@@ -751,6 +751,7 @@ mutual
   - primitives (`.bool`, `.int`, `.char`, `.ordering`, `.unit`), `.rawPtr`, and
     `Range`/`RangeTo`/`RangeFrom` over `usize` are inhabited. -/
   noncomputable def isInhabitedV2Ty : MirTy → Bool
+    | .opaqueBoxedError | .opaquePanicLocation => true
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .fnDef _ | .fnPtr _
     | .char | .ordering | .unit | .dynMetadata _ => true
     | .simd elem lanes alignLog2 => simdAdmitted elem lanes alignLog2
@@ -831,6 +832,7 @@ mutual
   encoding of a handle (`encodeValV2`) is never observable by reinterpreting
   bytes. -/
   noncomputable def isOwnedDataTyV2 : MirTy → Bool
+    | .opaqueBoxedError | .opaquePanicLocation => true
     -- "pub start: Idx," and "pub end: Idx," are both owned. Capture
     -- checks the two usize offsets against the layout in layoutOfTyV2.
     -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
@@ -867,6 +869,7 @@ mutual
   /-- Return `true` when `ty` contains an owned `Vec` or `Box` handle (itself,
   or in a field, tuple component, array element, or `Option` payload). -/
   noncomputable def tyHasHeapHandleV2 : MirTy → Bool
+    | .opaqueBoxedError => true
     | .vec _ | .box _ => true
     | .array elem _ | .option elem | .unsafeCell elem => tyHasHeapHandleV2 elem
     | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
@@ -1089,6 +1092,26 @@ noncomputable def isImmediateOptionPayloadV2 (ty : MirTy) : Bool :=
   | _ => false
 
 mutual
+  /-- The external identities of a boxed error and a shared panic
+  location can travel in an immediate aggregate. Neither has a byte
+  codec in `encodeValV2` or `decodeValV2`. Refuse any type requiring
+  such a slot, including a buffer or a recursive binder describing
+  heap copies. This is a restriction of the model, not Rust validity. -/
+  noncomputable def opaqueErrorStorageOkV2 (stored : Bool) : MirTy → Bool
+    | .opaqueBoxedError | .opaquePanicLocation => !stored
+    | .ref _ p | .rawPtr _ p | .box p | .vec p | .slice p | .recAdt _ p =>
+      opaqueErrorStorageOkV2 true p
+    | .array p _ | .option p | .unsafeCell p => opaqueErrorStorageOkV2 stored p
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
+      opaqueErrorStorageListOkV2 stored fs
+    | _ => true
+
+  noncomputable def opaqueErrorStorageListOkV2 (stored : Bool) : List MirTy → Bool
+    | [] => true
+    | t :: ts => opaqueErrorStorageOkV2 stored t && opaqueErrorStorageListOkV2 stored ts
+end
+
+mutual
   /-- Return `true` when `ty` is a valid Profile v2 sized local type
   (scalars, booleans, `char`, `Ordering`, `()`, `!`, admitted fieldless enums,
   owned-data structs, non-recursive `Freeze` structs carrying 1-level
@@ -1131,7 +1154,10 @@ mutual
   `rustc`, so an overflow pair must stay a non-addressable local. Taking its
   address (`Rvalue.ref`, `Rvalue.addressOf`) or casting to a pointer to it
   (`CastKind.ptrToPtr`) needs a local of a rejected pointer type. -/
-  noncomputable def isSupportedV2LocalTy : MirTy → Bool
+  noncomputable def isSupportedV2LocalTy (ty : MirTy) : Bool :=
+    opaqueErrorStorageOkV2 false ty &&
+    match ty with
+    | .opaqueBoxedError | .opaquePanicLocation => true
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .fnDef _ | .fnPtr _
     | .char | .ordering | .unit | .never => true
     | .simd elem lanes alignLog2 => simdAdmitted elem lanes alignLog2
@@ -1306,7 +1332,7 @@ mutual
     | .dynTrait _
     | .dynMetadata _
     | .unsupported
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
     | .fnDef _
     | .fnPtr _ => true
 
@@ -1457,7 +1483,7 @@ mutual
     | .str, st
     | .ordering, st
     | .enum _, st
-    | .fmtFormatter, st
+    | .fmtFormatter, st | .opaqueBoxedError, st | .opaquePanicLocation, st
     | .fnDef _, st
     | .fnPtr _, st
     | .dynTrait _, st | .dynMetadata _, st | .unsupported, st => some st
@@ -1520,6 +1546,16 @@ noncomputable def unionBytesNoProv : List AllocByte → Bool
   | .init _ none :: bs => unionBytesNoProv bs
   | .init _ (some _) :: _ => false
 
+/-- A non-null symbolic identity, separate from all allocations in
+MemoryState. Only the authenticated handle type gives it meaning.
+Like symbolic function pointers, these names use reserved provenance
+zero. They have no byte representation, dereference or casts. An opaque
+box also retains a vtable identity. It cannot be dispatched through. -/
+noncomputable def opaqueErrorId (p : PtrVal) : Bool :=
+  match p.allocId with
+  | some 0 => IntWidth.beq p.width .isize && Nat.blt 0 p.offsetBytes.toNat
+  | _ => false
+
 mutual
   /-- Validate runtime value `v` against Profile v2 static type `ty`, matching
   Profile v1 `checkVal` on scalar/enum/unit types and adding thin pointers,
@@ -1527,6 +1563,9 @@ mutual
   `Range`/`RangeTo`/`RangeFrom`, `Option`, general tuples, and structs (whose
   values are `.tuple` lists of field values in source definition order). -/
   noncomputable def checkValV2 : Val → MirTy → Bool
+    | .ptr p, .opaquePanicLocation => opaqueErrorId p
+    | .dynPtr p metaId, .opaqueBoxedError =>
+      opaqueErrorId p && Nat.blt metaId (Nat.pow 2 tp.ptrBits)
     | .scalar sv, .int w s => checkVal (.scalar sv) (.int w s)
     | .scalar sv, .nonZero w s =>
       checkVal (.scalar sv) (.int w s) && !Nat.beq sv.bits.toNat 0
@@ -1682,7 +1721,7 @@ mutual
     | .enum _
     | .recSelf _
     | .unsupported
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
     | .fnDef _
     | .fnPtr _ => false
 

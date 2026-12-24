@@ -9,6 +9,30 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Bytes.lean`.
 
 [[guards]]
+guard_id = "page_error_unique_box"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "One external box can have only one owner."
+anchor = "!checkValV2 v .opaqueBoxedError || allocIdListContains key vis"
+replacement = "!checkValV2 v .opaqueBoxedError || false"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_error_handles"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_utf8"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Validate the initialized prefix of incoming String fields."
+anchor = "| [.vec p _ n] => strSliceUtf8InMem m p n"
+replacement = "| [.vec _ _ _] => true"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_error_utf8"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_bound_key_roots"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
@@ -843,10 +867,8 @@ guard_id = "bytes_owned_struct_fields_validated"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "recOwnedWalkV2 validates the buffers owned by struct fields"
-anchor = '''
-    | vis, .struct_ _ fs, .tuple vs =>
-      recOwnedWalkListV2 m isMut heapRec self vis fs vs'''
-replacement = "    | vis, .struct_ _ _, .tuple _ => .ok vis"
+anchor = "else recOwnedWalkListV2 m isMut heapRec self vis fs vs"
+replacement = "else .ok vis"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_owned_struct_fields_validated"
 

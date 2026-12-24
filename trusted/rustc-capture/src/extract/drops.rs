@@ -937,6 +937,9 @@ pub(super) fn elaborate_drop<'tcx>(
         }
         return Ok((Vec::new(), RawTerminator::Resolved(ir::Terminator::Goto { block: target })));
     }
+    if matches!(model, ir::Ty::OpaqueBoxedError) {
+        return Err("Drop of an opaque boxed error requires its unknown destructor".into());
+    }
     // Fast path: pure modeled drop glue (`Vec`/`Box`/composites with no user
     // `Drop` and no `ManuallyDrop<drop-bearing>`).
     if check_drop_glue_tree(tcx, typing_env, t, &mut Vec::new()).is_ok() {
@@ -1706,6 +1709,9 @@ pub(super) fn mentions_user_dtor<'tcx>(
 /// - `Vec<T>` and `Box<P>` (with the `Global` allocator) are the only `Drop`
 ///   impls the model runs (`Trusted.MirSemantics.dropVecV2` and `dropBoxV2`);
 ///   their elements or pointee are walked in turn.
+/// - A boxed backend error inside an enum keeps the live `Drop`.
+///   Both interpreters select the active payload, and fail closed when
+///   they reach the opaque box. Never elaborate that box's private fields.
 /// - Any other ADT with a `Drop` impl (`has_dtor`) reached here, and
 ///   `ManuallyDrop` around a payload with drop glue, are refused. (A struct
 ///   that is itself dropped and whose whole glue is its crate-local
@@ -1790,6 +1796,18 @@ pub(super) fn check_drop_glue_tree<'tcx>(
             }
             let model = ty(tcx, t)?;
             match model {
+                // "The fields of the active [enum variant] are dropped in
+                // declaration order."
+                // Do not reject inactive opaque boxes. The live Drop faults
+                // with unsupported if dropGlueV2 or tbDropOwner reaches one.
+                // https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/destructors.md?plain=1#L7-L15
+                ir::Ty::OpaqueBoxedError
+                    if visiting
+                        .iter()
+                        .any(|outer| matches!(outer.kind(), ty::Adt(def, _) if def.is_enum())) =>
+                {
+                    Ok(())
+                }
                 ir::Ty::Vec { .. } | ir::Ty::Box { .. } => {
                     let Some(inner) = args.first().and_then(|arg| arg.as_type()) else {
                         return Err(format!("unsupported owned handle type in drop glue: {t:?}"));

@@ -899,6 +899,7 @@ mutual
   `Drop` terminator and refuses on disagreement. `.unsupported` conservatively
   has drop glue. -/
   noncomputable def tyNeedsDropV2 : MirTy → Bool
+    | .opaqueBoxedError => true
     | .vec _ | .box _ | .unsupported => true
     | .recAdt _ _ | .recSelf _ => true
     | .tuple fs => tyNeedsDropV2List fs
@@ -924,7 +925,7 @@ mutual
     | .rawPtr _ _
     | .dynTrait _
     | .dynMetadata _
-    | .fmtFormatter
+    | .fmtFormatter | .opaquePanicLocation
     | .fnDef _
     | .fnPtr _
     | .union_ _ _ => false
@@ -1323,6 +1324,23 @@ noncomputable def execAllocCoreCallInfallible (m : MemoryState)
   | .boxNew _, _ => some (.error .unsupported)
   | _, _ => none
 
+/-- Both String operations reach from_utf8_unchecked. A str value
+may contain arbitrary initialized bytes, but the conversion to String
+requires "that the bytes passed to it are valid UTF-8." A view through
+as_str also requires "The bytes passed in must be valid UTF-8."
+See library/alloc/src/string.rs:1000-1006,1061-1065 and
+library/core/src/str/converts.rs:153-155, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def validateStringView (m : MemoryState) :
+    Val → Except FaultKind Unit
+  | .slicePtr p n =>
+    if !IntWidth.beq p.width .isize then .error .unsupported
+    else match refValidInMem m .shared .str (.slicePtr p n) with
+      | .error k => .error k
+      | .ok () =>
+        if strSliceUtf8InMem m p n then .ok () else .error .undefined
+  | _ => .error .unsupported
+
 /-- `[u8]::to_owned` allocates exactly the slice length and copies the
 initialized bytes. Even an empty input produces the Vec dangling pointer.
 "let mut v = Vec::with_capacity_in(len, alloc);" followed by
@@ -1405,6 +1423,36 @@ bounds and capacity overflow) return `some .panicked`. -/
 noncomputable def execAllocCoreCallOutcome (m : MemoryState) (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : Option CoreCallOutcome :=
   match op, args with
+  -- For str the ToString specialization runs "let s: &str = self;"
+  -- then "String::from(s)", which calls "s.to_owned()" and
+  -- "String::from_utf8_unchecked(self.as_bytes().to_owned())".
+  -- library/alloc/src/string.rs:2904-2909,3051-3085,3121-3129 and
+  -- library/alloc/src/str.rs:246-252, rust-lang/rust
+  -- f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+  | .strToString, [(.ref .shared .str, .slicePtr p n)] =>
+    if !isOwnedStringV2 dstTy then some (.fault .unsupported)
+    else
+      match validateStringView m (.slicePtr p n) with
+      | .error k => some (.fault k)
+      | .ok () =>
+        match copyByteVecV2 m p n with
+        | .ok v m1 => some (.ok (.tuple [v]) m1)
+        | other => some other
+  -- Deref returns "self.as_str()", which borrows the initialized
+  -- prefix via "str::from_utf8_unchecked(self.vec.as_slice())".
+  -- library/alloc/src/string.rs:1061-1065,2831-2838, rust-lang/rust
+  -- f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+  | .stringAsStr, [(.ref .shared ty, .ptr p)] =>
+    if !isOwnedStringV2 ty || !MirTy.beq dstTy (.ref .shared .str) then
+      some (.fault .unsupported)
+    else
+      match evalVecDeref m .shared (.int .i8 false) p with
+      | .error k => some (.fault k)
+      | .ok view =>
+        match validateStringView m view with
+        | .error k => some (.fault k)
+        | .ok () => some (.ok view m)
+  | .strToString, _ | .stringAsStr, _ => some (.fault .unsupported)
   | .cowAsBytes, [(.ref .shared ty, .ptr p)] =>
     some (evalByteCowRef m false ty p dstTy)
   | .cowClone, [(.ref .shared ty, .ptr p)] =>

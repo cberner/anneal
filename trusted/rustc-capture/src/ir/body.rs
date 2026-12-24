@@ -2134,6 +2134,15 @@ impl Body {
                         );
                     }
                 }
+                // A shared reborrow of a Location handle, as in the return
+                // from Option::unwrap. Keep Ref and Deref in MIR. The model
+                // returns the same opaque identity and admits no access to
+                // the location's fields (reborrowPanicLocation).
+                Rvalue::Ref { mutability: Mutability::Shared, place }
+                    if *dst_ty == Ty::OpaquePanicLocation
+                        && matches!(place.projection.as_slice(), [PlaceElem::Deref])
+                        && *check_local(local_tys, place.local, "ref")?
+                            == Ty::OpaquePanicLocation => {}
                 Rvalue::Ref { mutability, place } => {
                     // `check_place` admits a deref only as the first
                     // projection, so a borrow through a deref reborrows the
@@ -4122,6 +4131,19 @@ impl Body {
                                 _ => dst_ty.is_shared_bytes(),
                             } => {}
                         (
+                            CoreCallOp::StringAsStr,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && pointee.is_owned_string()
+                            && matches!(&dst_ty, Ty::Ref { mutability: Mutability::Shared, pointee }
+                                if **pointee == Ty::Str) => {}
+                        (
+                            CoreCallOp::StrToString,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && **pointee == Ty::Str
+                            && dst_ty.is_owned_string() => {}
+                        (
                             CoreCallOp::BoundAsRef,
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],
                         ) if mode != AliasingMode::ConcurrentV2
@@ -4404,6 +4426,15 @@ impl Body {
                                 ));
                             }
                         }
+                        CoreCallOp::TryBranchResult { .. }
+                        | CoreCallOp::FromResidualResult { .. }
+                            if arg_tys.first().is_some_and(Ty::has_heap_handle_v2) =>
+                        {
+                            check_move_disjoint(args, dst.local)?;
+                            if !matches!(args.first(), Some(Operand::Move { .. })) {
+                                return Err(format!("{op:?} consumes a moved Result"));
+                            }
+                        }
                         CoreCallOp::CowFromVec
                         | CoreCallOp::CowIntoOwned
                         | CoreCallOp::VecIntoIter
@@ -4420,6 +4451,8 @@ impl Body {
                         | CoreCallOp::RangeNext
                         | CoreCallOp::BoundAsRef
                         | CoreCallOp::VecIndexFull
+                        | CoreCallOp::StrToString
+                        | CoreCallOp::StringAsStr
                         | CoreCallOp::CowAsBytes
                         | CoreCallOp::CowClone
                         | CoreCallOp::CowFromSlice
@@ -5564,6 +5597,8 @@ impl Body {
                         | CoreCallOp::RangeNext
                         | CoreCallOp::BoundAsRef
                         | CoreCallOp::VecIndexFull
+                        | CoreCallOp::StrToString
+                        | CoreCallOp::StringAsStr
                         | CoreCallOp::CowAsBytes
                         | CoreCallOp::CowClone
                         | CoreCallOp::CowFromSlice

@@ -14,6 +14,205 @@ use sha2::{Digest, Sha256};
 use crate::common::*;
 
 #[test]
+fn captures_storage_error_payloads_and_propagation() {
+    let src = br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::boxed::Box;
+        use alloc::string::{String, ToString};
+        use core::error::Error;
+        use core::panic::Location;
+
+        pub enum E0 { Corrupted(String), ValueTooLarge(usize) }
+        pub enum E1 { Backend(Box<dyn Error + Send + Sync>), Other }
+        pub enum E2 { LockPoisoned(&'static Location<'static>), Other }
+
+        pub fn check0(n: usize) -> Result<usize, E0> {
+            if n > 100 { Err(E0::ValueTooLarge(n)) } else { Ok(n) }
+        }
+        pub fn check1(n: usize) -> Result<usize, E1> {
+            if n > 1 { Err(E1::Other) } else { Ok(n) }
+        }
+        pub fn check2(n: usize) -> Result<usize, E2> {
+            if n > 1 { Err(E2::Other) } else { Ok(n) }
+        }
+        pub fn question(n: usize) -> Result<usize, E0> {
+            let x = check0(n)?;
+            Ok(x + 1)
+        }
+        pub fn corrupt() -> E0 { E0::Corrupted("depth".to_string()) }
+
+        pub enum StorageError {
+            Corrupted(String),
+            ValueTooLarge(usize),
+            Backend(Box<dyn Error + Send + Sync>),
+            Unsupported,
+            PreviousIo,
+            DatabaseClosed,
+            LockPoisoned(&'static Location<'static>),
+        }
+        pub fn backend(e: Box<dyn Error + Send + Sync>) -> Result<(), StorageError> {
+            Err(StorageError::Backend(e))
+        }
+        pub fn location(l: &'static Location<'static>) -> Result<(), StorageError> {
+            Err(StorageError::LockPoisoned(l))
+        }
+        pub fn label(s: &str) -> Result<(), StorageError> {
+            Err(StorageError::Corrupted(s.to_string()))
+        }
+        pub fn forward(s: &str) -> Result<usize, StorageError> {
+            label(s)?;
+            Ok(0)
+        }
+        pub fn view(s: &String) -> &str { s.as_str() }
+        pub fn as_str(s: &String) -> &str { s }
+
+        pub struct Wrapper(pub alloc::vec::Vec<u8>);
+        pub fn keep(w: &Wrapper) -> &Wrapper { w }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = cap.manifest();
+        let selected = manifest["selected"].as_array().unwrap();
+        assert_eq!(selected.len(), 12, "{manifest}");
+        for (path, kind) in
+            [("backend", "opaque_boxed_error"), ("location", "opaque_panic_location")]
+        {
+            let entry = selected.iter().find(|s| s["path"] == path).unwrap();
+            let index = entry["body_index"].as_u64().unwrap() as usize;
+            let ty = &manifest["program"]["bodies"][index]["local_tys"][1];
+            assert_eq!(ty["kind"], kind, "{path}: {ty}");
+        }
+        let lean = cap.lean_source();
+        let pointee = |path: &str| {
+            let entry = selected.iter().find(|s| s["path"] == path).unwrap();
+            let i = entry["body_index"].as_u64().unwrap() as usize;
+            &manifest["program"]["bodies"][i]["local_tys"][1]["pointee"]
+        };
+        let string = pointee("view");
+        let wrapper = pointee("keep");
+        assert_eq!(string["fields"], wrapper["fields"]);
+        assert_eq!(string["lean_id"], 2_u64 << 32);
+        assert!(wrapper.get("lean_id").is_none());
+        for (ty, id) in [(string, &string["lean_id"]), (wrapper, &wrapper["layout"]["id"])] {
+            assert!(ty["layout"]["id"].as_u64().unwrap() <= u64::from(u32::MAX));
+            assert!(lean.contains(&format!("StructLayout.mk {id} ")), "{ty}: {lean}");
+        }
+        for ty in ["opaqueBoxedError", "opaquePanicLocation"] {
+            assert!(lean.contains(&format!("MirTy.{ty}")), "{ty}: {lean}");
+        }
+        for op in ["strToString", "stringAsStr", "tryBranchResult", "fromResidualResult"] {
+            assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), 2, "{op}: {lean}");
+        }
+    }
+}
+
+#[test]
+fn question_mark_protects_borrowed_success_with_an_opaque_location_error() {
+    let src = br#"
+        #![no_std]
+        pub enum E { Failed(&'static core::panic::Location<'static>), Other }
+        pub fn selected(x: Result<&u8, E>) -> Result<u8, E> { Ok(*x?) }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out = cap.selected_command().args(flags).arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = cap.lean_source();
+        assert!(lean.contains("MirTy.opaquePanicLocation"), "{lean}");
+        assert!(lean.contains("CoreCallOp.tryBranchResult"), "{lean}");
+        assert!(lean.contains("CoreCallOp.fromResidualResult"), "{lean}");
+    }
+}
+
+#[test]
+fn question_mark_protects_borrowed_success_inside_a_struct() {
+    let cap = Capture::new(
+        br#"
+        #![no_std]
+        pub enum E { Failed(&'static core::panic::Location<'static>), Other }
+        pub struct View<'a> { byte: &'a u8 }
+        pub fn selected(x: Result<View<'_>, E>) -> Result<u8, E> { Ok(*x?.byte) }
+        "#,
+    );
+    let out = cap
+        .selected_command()
+        .args(["--experimental-tree-borrows", "--panic=abort"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = cap.lean_source();
+    assert!(lean.contains("MirTy.opaquePanicLocation"), "{lean}");
+    assert!(lean.contains("CoreCallOp.tryBranchResult"), "{lean}");
+    assert!(lean.contains("CoreCallOp.fromResidualResult"), "{lean}");
+}
+
+#[test]
+fn unwrap_returns_a_shared_panic_location_without_exposing_the_referent() {
+    let src = br#"
+        type Loc = &'static core::panic::Location<'static>;
+        pub fn selected(x: Option<Loc>) -> Loc { x.unwrap() }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out = cap.selected_command().args(flags).arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = cap.lean_source();
+        for term in [
+            "CoreCallOp.optionUnwrap Trusted.MirAst.MirTy.opaquePanicLocation",
+            "Rvalue.ref Trusted.MirAst.Mutability.shared",
+            "ProjectionElem.deref",
+        ] {
+            assert!(lean.contains(term), "{term}: {lean}");
+        }
+    }
+}
+
+#[test]
+fn rejects_other_error_objects_and_opaque_payload_inspection() {
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        for (body, reason) in [
+            ("pub fn selected(e: Box<dyn Error + Send>) { let _ = e; }", "dyn trait"),
+            ("pub fn selected(e: Box<dyn Error + Sync>) { let _ = e; }", "dyn trait"),
+            (
+                "pub fn selected(e: Box<dyn Error + Send + Sync + Unpin>) { let _ = e; }",
+                "dyn trait",
+            ),
+            ("pub fn selected(_e: Box<dyn Error + Send + Sync>) {}", "opaque boxed error"),
+            ("pub fn selected(_: &Box<dyn Error + Send + Sync>) {}", "outside the Profile"),
+            ("pub fn selected(_: &&'static Location<'static>) {}", "outside the Profile"),
+            (
+                "pub struct Holder(Box<dyn Error + Send + Sync>); pub fn selected(_: &Holder) {}",
+                "outside the Profile",
+            ),
+            ("pub fn selected(l: Location<'static>) { let _ = l; }", "Location"),
+            ("pub fn selected(l: &'static Location<'static>) -> u32 { l.line() }", "line"),
+            ("pub fn selected(x: u64) -> String { x.to_string() }", "to_string"),
+        ] {
+            let src = format!("use std::{{error::Error, panic::Location}}; {body}");
+            let bad = Capture::new(src.as_bytes());
+            let out = bad
+                .command()
+                .args(flags)
+                .args(["--select=selected", "--panic=abort"])
+                .output()
+                .unwrap();
+            let fail = status(&out);
+            assert_eq!(out.status.code(), Some(1), "{flags:?} {body}: {fail}");
+            assert_eq!(fail["status"], "unsupported", "{fail}");
+            assert!(
+                fail["unsupported"][0]["reason"].as_str().unwrap().contains(reason),
+                "{body}: {fail}"
+            );
+            bad.assert_no_capture_artifacts();
+        }
+    }
+}
+
+#[test]
 fn enum_representations_follow_admitted_zst_and_scalar_tag_rules() {
     let empty_source = b"pub enum Empty {}\npub fn selected(x: Empty) -> u64 { match x {} }\n";
     for crate_scope in [false, true] {

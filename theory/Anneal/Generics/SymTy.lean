@@ -66,7 +66,9 @@ mutual
     | .dynMetadata _
     | .fnDef _
     | .fnPtr _ => true
-    | .ref .shared _ | .rawPtr _ _ => true
+    -- Capture uses this constructor for the entire shared
+    -- &'static Location<'static>, which implements Copy.
+    | .opaquePanicLocation | .ref .shared _ | .rawPtr _ _ => true
     | .ref .mut _ => false
     | .array elem _ => copyOkV2 elem
     | .tuple fs => copyOkListV2 fs
@@ -77,7 +79,8 @@ mutual
     | .adtEnum _ vs => copyOkListV2 vs
     | .vec _ | .box _ | .recAdt _ _ | .recSelf _ => false
     | .rangeFrom _ | .range _ => false
-    | .slice _ | .str | .dynTrait _ | .fmtFormatter | .unsafeCell _ | .atomic _ | .unsupported => false
+    | .slice _ | .str | .dynTrait _ | .fmtFormatter | .opaqueBoxedError
+    | .unsafeCell _ | .atomic _ | .unsupported => false
 
   /-- Elementwise `copyOkV2` across a list of field or variant types. -/
   noncomputable def copyOkListV2 : List MirTy → Bool
@@ -330,6 +333,15 @@ theorem canary_copyOkV2_negatives :
     copyOkV2 (.rangeFrom (.int .isize false)) = false ∧
     copyOkV2 (.rangeTo (.box (.int .i8 false))) = false :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Sharing the panic location preserves Copy. An opaque box still
+represents an owner, including inside an Option. -/
+theorem canary_copyOkV2_error_payloads :
+    copyOkV2 .opaquePanicLocation = true ∧
+    copyOkV2 (.option .opaquePanicLocation) = true ∧
+    copyOkV2 .opaqueBoxedError = false ∧
+    copyOkV2 (.option .opaqueBoxedError) = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Sample 64-bit `TargetLayoutProfile` for `reprCLayout` checks. -/
 @[reducible] def x86_64Profile : TargetLayoutProfile := {

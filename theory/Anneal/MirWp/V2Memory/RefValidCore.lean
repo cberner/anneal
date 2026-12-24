@@ -52,7 +52,7 @@ namespace V2Memory.Internal
   | .simd _ _ _ | .dynTrait _
   | .dynMetadata _
   | .unsupported
-  | .fmtFormatter
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
   | .fnDef _
   | .fnPtr _
   | .union_ _ _
@@ -73,7 +73,7 @@ namespace V2Memory.Internal
   | .simd _ _ _ | .dynTrait _
   | .dynMetadata _
   | .unsupported
-  | .fmtFormatter
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
   | .fnDef _
   | .fnPtr _
   | .union_ _ _
@@ -95,7 +95,7 @@ namespace V2Memory.Internal
   | .simd _ _ _ | .dynTrait _
   | .dynMetadata _
   | .unsupported
-  | .fmtFormatter
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
   | .fnDef _
   | .fnPtr _
   | .union_ _ _
@@ -117,7 +117,7 @@ namespace V2Memory.Internal
   | .simd _ _ _ | .dynTrait _
   | .dynMetadata _
   | .unsupported
-  | .fmtFormatter
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
   | .fnDef _
   | .fnPtr _
   | .union_ _ _
@@ -131,7 +131,7 @@ namespace V2Memory.Internal
   | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _ | .range _
   | .option _ | .tuple _ | .array _ _ | .vec _ | .box _ | .struct_ _ _
   | .recAdt _ _ | .recSelf _ | .adtEnum _ _
-  | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
+  | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
 
 @[expose] noncomputable def isSliceTy : MirTy → Bool
   | .slice _ => true
@@ -147,7 +147,7 @@ namespace V2Memory.Internal
   | .simd _ _ _ | .dynTrait _
   | .dynMetadata _
   | .unsupported
-  | .fmtFormatter
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
   | .fnDef _
   | .fnPtr _
   | .union_ _ _
@@ -182,7 +182,7 @@ namespace V2Memory.Internal
   | .adtEnum _ _
   | .dynMetadata _
   | .unsupported
-  | .simd _ _ _ | .fmtFormatter
+  | .simd _ _ _ | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
   | .union_ _ _
   | .fnDef _
   | .fnPtr _
@@ -196,7 +196,7 @@ namespace V2Memory.Internal
   | .array _ _ | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _
   | .option _ | .tuple _ | .struct_ _ _ | .recAdt _ _ | .recSelf _
   | .adtEnum _ _ | .dynTrait _ | .dynMetadata _ | .unsupported
-  | .simd _ _ _ | .fmtFormatter | .union_ _ _ | .fnDef _ | .fnPtr _ => false
+  | .simd _ _ _ | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .union_ _ _ | .fnDef _ | .fnPtr _ => false
 
 theorem bool_false_ne_true : false ≠ true := Bool.noConfusion
 
@@ -246,7 +246,7 @@ theorem eq_fmtFormatter_of_beq {t : MirTy} :
   | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
   | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _ | union_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fnDef _ | fnPtr _ | unsafeCell _ | atomic _ | unsupported =>
+  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | opaqueBoxedError | opaquePanicLocation | fnDef _ | fnPtr _ | unsafeCell _ | atomic _ | unsupported =>
     exact Function.comp False.elim bool_false_ne_true
 
 theorem eq_shared_int_ref_of_isSharedIntRef {rm : Mutability}

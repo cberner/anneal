@@ -396,6 +396,10 @@ fn page_option_unwrap_moves_only_the_stored_value() {
         type Value = Key<*const u8>;
         "#,
         "type Value = *const core::sync::atomic::AtomicUsize;",
+        r#"
+        extern crate alloc;
+        type Value = alloc::boxed::Box<dyn core::error::Error + Send + Sync>;
+        "#,
     ] {
         let source = format!(
             "{source}

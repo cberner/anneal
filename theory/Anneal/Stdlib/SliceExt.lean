@@ -1568,11 +1568,12 @@ private theorem isSupportedV2LocalTy_ref_of_sizedNoRef {muta : Mutability}
         isOwnedDataTyV2 (.enum ety)) = true
       rw [hElem]; rfl)
   | option inner =>
+    have hStored := storageOk_of_sizedNoRef (.option inner) hElem
     cases muta <;> (
-      change ((isSizedNoRefV2Ty (.option inner) ||
-        isSupportedV2DataTy (.option inner)) ||
-        isOwnedDataTyV2 (.option inner)) = true
-      rw [hElem]; rfl)
+      change (opaqueErrorStorageOkV2 true (.option inner) &&
+        ((isSizedNoRefV2Ty (.option inner) || isSupportedV2DataTy (.option inner)) ||
+          isOwnedDataTyV2 (.option inner))) = true
+      rw [hStored, hElem]; rfl)
   | simd e l a =>
     cases muta <;> (
       change ((isSizedNoRefV2Ty (.simd e l a) ||
@@ -2214,8 +2215,8 @@ theorem sliceGetUncheckedIndex_exec_ok (muta : Mutability) (elem : MirTy)
       execCoreCallWithMemOutcome execAllocCoreCallInfallible
     dsimp only
     rw [hCore] <;> rfl
-  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true := by
-    unfold isSupportedV2LocalTy; rw [hElem]; rfl
+  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true :=
+    supportedSliceRef_of_sizedNoRef hElem
   exact sliceExt_twoArg_coreCall_ok
     "anneal::stdlib_model::slice_ext::get_unchecked_index" true
     (.ref muta elem) (.ref muta (.slice elem)) (.int .isize false)
@@ -2272,8 +2273,8 @@ theorem sliceIndexRange_exec_with_ok (muta : Mutability) (elem : MirTy)
     dsimp only
     rw [execCoreContractOpOutcome_sliceIndexRange_slice]
     exact execSliceSubsliceOutcome_ok hElem hNoUp hRef hStartLe hEndLe hLay hAdd
-  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true := by
-    unfold isSupportedV2LocalTy; rw [hElem]; rfl
+  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true :=
+    supportedSliceRef_of_sizedNoRef hElem
   exact sliceExt_twoArg_coreCall_ok
     "anneal::stdlib_model::slice_ext::index_range" false
     (.ref muta (.slice elem)) (.ref muta (.slice elem))
@@ -2382,8 +2383,8 @@ theorem sliceIndexRange_aborts_of_oob (muta : Mutability) (elem : MirTy)
     dsimp only
     rw [execCoreContractOpOutcome_sliceIndexRange_slice]
     exact execSliceSubsliceOutcome_panics_of_oob hElem hNoUp hRef hOob
-  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true := by
-    unfold isSupportedV2LocalTy; rw [hElem]; rfl
+  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true :=
+    supportedSliceRef_of_sizedNoRef hElem
   exact sliceExt_twoArg_coreCall_panics
     "anneal::stdlib_model::slice_ext::index_range" false
     (.ref muta (.slice elem)) (.ref muta (.slice elem))
@@ -2436,8 +2437,8 @@ theorem arrayIndexRange_exec_with_ok (muta : Mutability) (elem : MirTy)
     rw [execCoreContractOpOutcome_sliceIndexRange_array]
     exact execArraySubsliceOutcome_ok hLenLt hElem hNoUp hSliceRef
       hStartLe hEndLe hLay hAdd
-  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true := by
-    unfold isSupportedV2LocalTy; rw [hElem]; rfl
+  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true :=
+    supportedSliceRef_of_sizedNoRef hElem
   exact sliceExt_twoArg_coreCall_ok
     "anneal::stdlib_model::slice_ext::array_index_range" false
     (.ref muta (.slice elem)) (.ref muta (.array elem n))
@@ -2541,8 +2542,8 @@ theorem arrayIndexRange_aborts_of_oob (muta : Mutability) (elem : MirTy)
     rw [execCoreContractOpOutcome_sliceIndexRange_array]
     exact execArraySubsliceOutcome_panics_of_oob hLenLt hElem hNoUp
       hSliceRef hOob
-  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true := by
-    unfold isSupportedV2LocalTy; rw [hElem]; rfl
+  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true :=
+    supportedSliceRef_of_sizedNoRef hElem
   exact sliceExt_twoArg_coreCall_panics
     "anneal::stdlib_model::slice_ext::array_index_range" false
     (.ref muta (.slice elem)) (.ref muta (.array elem n))
@@ -2590,8 +2591,8 @@ theorem sliceIndexRangeFrom_exec_with_ok (muta : Mutability) (elem : MirTy)
     rw [execCoreContractOpOutcome_sliceIndexRangeFrom_slice]
     exact execSliceSubsliceOutcome_ok hElem hNoUp hRef hStartLe
       (Nat.le_refl len.toNat) hLay hAdd
-  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true := by
-    unfold isSupportedV2LocalTy; rw [hElem]; rfl
+  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true :=
+    supportedSliceRef_of_sizedNoRef hElem
   exact sliceExt_twoArg_coreCall_ok
     "anneal::stdlib_model::slice_ext::index_range_from" false
     (.ref muta (.slice elem)) (.ref muta (.slice elem))
@@ -2698,8 +2699,8 @@ theorem sliceIndexRangeFrom_aborts_of_gt (muta : Mutability) (elem : MirTy)
     dsimp only
     rw [execCoreContractOpOutcome_sliceIndexRangeFrom_slice]
     exact execSliceSubsliceOutcome_panics_of_oob hElem hNoUp hRef (Or.inl hGt)
-  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true := by
-    unfold isSupportedV2LocalTy; rw [hElem]; rfl
+  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true :=
+    supportedSliceRef_of_sizedNoRef hElem
   exact sliceExt_twoArg_coreCall_panics
     "anneal::stdlib_model::slice_ext::index_range_from" false
     (.ref muta (.slice elem)) (.ref muta (.slice elem))
@@ -2751,8 +2752,8 @@ theorem arrayIndexRangeFrom_exec_with_ok (muta : Mutability) (elem : MirTy)
     rw [execCoreContractOpOutcome_sliceIndexRangeFrom_array]
     exact execArraySubsliceOutcome_ok hLenLt hElem hNoUp hSliceRef
       hStartLe (Nat.le_refl n) hLay hAdd
-  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true := by
-    unfold isSupportedV2LocalTy; rw [hElem]; rfl
+  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true :=
+    supportedSliceRef_of_sizedNoRef hElem
   exact sliceExt_twoArg_coreCall_ok
     "anneal::stdlib_model::slice_ext::array_index_range_from" false
     (.ref muta (.slice elem)) (.ref muta (.array elem n))
@@ -2853,8 +2854,8 @@ theorem arrayIndexRangeFrom_aborts_of_gt (muta : Mutability) (elem : MirTy)
     rw [execCoreContractOpOutcome_sliceIndexRangeFrom_array]
     exact execArraySubsliceOutcome_panics_of_oob hLenLt hElem hNoUp
       hSliceRef (Or.inl hGt)
-  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true := by
-    unfold isSupportedV2LocalTy; rw [hElem]; rfl
+  have hSuppSlice : isSupportedV2LocalTy (.ref muta (.slice elem)) = true :=
+    supportedSliceRef_of_sizedNoRef hElem
   exact sliceExt_twoArg_coreCall_panics
     "anneal::stdlib_model::slice_ext::array_index_range_from" false
     (.ref muta (.slice elem)) (.ref muta (.array elem n))

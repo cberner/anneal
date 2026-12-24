@@ -1159,6 +1159,55 @@ noncomputable def MirBodyAdmittedV2 (p : Program) (body : Body) : Bool :=
   else
     BodyStaticAdmittedV2 p body
 
+/-! ## Extents of raw pointers in concurrent programs -/
+
+/-- Whether a raw pointer of type `src` that becomes one of type `dst` reaches
+no further than before: the pointee stays the same type, or both pointees have
+a known layout and the new one is not larger. -/
+noncomputable def rawPtrExtentKeptV2 (src dst : Option MirTy) : Bool :=
+  match src, dst with
+  | some (.rawPtr _ srcPt), some (.rawPtr _ dstPt) =>
+    MirTy.beq srcPt dstPt ||
+      match layoutOfTyV2 srcPt, layoutOfTyV2 dstPt with
+      | some srcLay, some dstLay => Nat.ble dstLay.size srcLay.size
+      | _, _ => false
+  | _, _ => false
+
+/-- Whether no operation in `body` gives a raw pointer more reach than the
+pointer or reference that it is made from. `Trusted.Concurrency` requires this
+of the entry bodies of a client and of every body that a direct call runs. A
+pointer from `UnsafeCell::get` or `Atomic::as_ptr` may be used only for the
+memory of its cell, but the concurrent machine does not check that: through a
+wider pointer, a body could reach the bytes next to the cell, which a reference
+may borrow.
+
+- `<*mut T>::cast::<U>`, which is also `NonNull::cast` and `NonNull::as_ptr`
+  (`CoreCallOp.ptrCast`), and `mem::transmute` to a raw pointer keep the extent
+  as `rawPtrExtentKeptV2` says.
+- `ptr::slice_from_raw_parts` and `ptr::slice_from_raw_parts_mut`, with the
+  aggregate that they are made of, take a length that is known only at run
+  time. The body may not use them.
+- Nor may it use `<[T]>::as_ptr` and `<[T]>::as_mut_ptr`: they point to a whole
+  element, but the slice may be empty, with other memory behind it. -/
+noncomputable def rawPtrsKeepExtentV2 (body : Body) : Bool :=
+  body.basicBlocks.all (fun bb =>
+    bb.statements.all (fun stmt =>
+      match stmt with
+      | .assign _ (.cast .transmute opnd (.rawPtr mutability pt)) =>
+        rawPtrExtentKeptV2 (operandTy? body.locals opnd)
+          (some (.rawPtr mutability pt))
+      | .assign _ (.aggregateRawPtr _ _ _ _) => false
+      | _ => true) &&
+    match bb.terminator with
+    | .coreCall (.ptrCast _) args dst _ _ =>
+      args.all (fun arg =>
+        rawPtrExtentKeptV2 (operandTy? body.locals arg)
+          (operandTy? body.locals (.copy dst)))
+    | .coreCall (.ptrSliceFromRawParts _ _) _ _ _ _
+    | .coreCall (.sliceAsPtr _) _ _ _ _
+    | .coreCall (.sliceAsMutPtr _) _ _ _ _ => false
+    | _ => true)
+
 /-- Profile v2 verification judgment for a single body `body` at index `defId`
 in `p`, quantifying over both `q.args` and caller-supplied heap/stack memory
 `q.callerMem`.

@@ -12,6 +12,7 @@
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     vec,
     vec::Vec,
 };
@@ -19,16 +20,27 @@ use alloc::{
 use serde::{Deserialize, Serialize};
 
 mod adt_codec;
+mod heap;
 
 pub use self::adt_codec::VEC_CAP_OFFSET_V2;
+use self::heap::{Owned, OwnedBuffers, buffer_span};
+pub(crate) use self::{
+    adt_codec::{VariantTag, decode_variant, variant_tag},
+    heap::{
+        buffer_readable, dangling_ptr, drop_value, entry_ownership_ok, free_buffer,
+        owned_buffer_valid, owned_valid, values_disjoint,
+    },
+};
 use crate::{
-    ir::{ConstLit, EnumTagRepr, IntWidth, Mutability, StructTy, Ty},
+    ir::{ConstLit, EnumTagRepr, IntWidth, Mutability, StructTy, Ty, VtableDesc},
     target::TargetLayout,
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val, check_val,
-        enum_admitted, find_discr_variant, is_iterator_receiver_v2, is_owned_data_ty_v2,
-        is_sized_no_ref_v2, is_supported_pointee_v2, is_unicode_scalar, is_uninhabited_v2,
-        is_zst_enum_ty, simd_int_elem, tag_bits_to_discr_bits,
+        enum_admitted, find_discr_variant, has_heap_handle_v2, has_interior_mutability_v2,
+        is_byte_cow, is_dyn_concrete_ty_v2, is_iterator_receiver_v2, is_key_enum_receiver,
+        is_owned_data_ty_v2, is_ref_enum_ty_v2, is_sized_no_ref_v2, is_supported_nested_ref_v2,
+        is_supported_pointee_v2, is_unicode_scalar, is_uninhabited_v2, is_zst_enum_ty, simd_elem,
+        tag_bits_to_discr_bits, unfold_rec,
     },
 };
 
@@ -252,6 +264,10 @@ pub struct MemoryState {
     /// without a copy of every allocation per step.
     #[serde(skip)]
     undo: Option<Vec<UndoEntry>>,
+    /// Vtables of the running program. The metadata of a stored trait-object
+    /// pointer is an index into them.
+    #[serde(skip)]
+    vtables: Option<Arc<Vec<VtableDesc>>>,
 }
 
 /// One reversible mutation recorded in [`MemoryState::undo`].
@@ -305,6 +321,7 @@ fn max_val_ptr_alloc_id(v: &Val) -> u64 {
     match v {
         Val::Ptr(p)
         | Val::SlicePtr { ptr: p, .. }
+        | Val::DynPtr { ptr: p, .. }
         | Val::Vec { ptr: p, .. }
         | Val::BoxPtr { ptr: p, .. } => p.alloc_id.unwrap_or(0),
         Val::AdtVal { payload, .. } => max_val_ptr_alloc_id(payload),
@@ -320,6 +337,7 @@ fn max_val_ptr_alloc_id(v: &Val) -> u64 {
             .max()
             .unwrap_or(0),
         Val::Scalar(_)
+        | Val::DynMeta(_)
         | Val::Bool(_)
         | Val::Char(_)
         | Val::Ordering(_)
@@ -342,6 +360,7 @@ impl MemoryState {
             released_sizes: BTreeMap::new(),
             exposed_allocs: Vec::new(),
             undo: None,
+            vtables: None,
         }
     }
 
@@ -387,7 +406,21 @@ impl MemoryState {
             released_sizes: BTreeMap::new(),
             exposed_allocs: Vec::new(),
             undo: None,
+            vtables: None,
         })
+    }
+
+    /// Resolve trait-object pointers with the vtables of `program`.
+    pub(crate) fn set_vtables(&mut self, vtables: &[VtableDesc]) {
+        self.vtables = (!vtables.is_empty()).then(|| Arc::new(vtables.to_vec()));
+    }
+
+    pub(crate) fn vtables(&self) -> &[VtableDesc] {
+        self.vtables.as_ref().map_or(&[], |v| v.as_slice())
+    }
+
+    pub(crate) fn vtable(&self, index: u64) -> Option<&VtableDesc> {
+        self.vtables().get(usize::try_from(index).ok()?)
     }
 
     /// Start recording inverse mutations for [`Self::roll_back`].
@@ -489,6 +522,26 @@ impl MemoryState {
             .map(|a| self.find(a.alloc_id).cloned().unwrap_or_else(|| a.clone()))
             .collect();
         CallerMemory { allocations }
+    }
+
+    /// Memory that outlives the call: the caller's allocations and each heap
+    /// buffer that is still live. `frame_allocs` are the stack allocations of
+    /// the returning frame (`extractReturnMemoryV2`).
+    pub(crate) fn extract_return_memory(
+        &self,
+        orig: &CallerMemory,
+        frame_allocs: &BTreeSet<u64>,
+    ) -> CallerMemory {
+        let mut out = self.extract_caller_memory(orig);
+        let known: BTreeSet<u64> = orig.allocations.iter().map(|a| a.alloc_id).collect();
+        out.allocations.extend(
+            self.allocations
+                .iter()
+                .filter(|a| a.live && a.mutability == Mutability::Mut)
+                .filter(|a| !known.contains(&a.alloc_id) && !frame_allocs.contains(&a.alloc_id))
+                .cloned(),
+        );
+        out
     }
 
     fn reserve_alloc_id(&mut self) -> Result<u64, FaultDetail> {
@@ -1220,13 +1273,23 @@ pub fn encode_val(
                 ));
             }
             (Ty::RawPtr { pointee, .. } | Ty::Ref { pointee, .. }, Val::SlicePtr { ptr, len })
-                if matches!(pointee.as_ref(), Ty::Slice { .. }) || is_shared_str_ref(ty) =>
+                if matches!(pointee.as_ref(), Ty::Slice { .. } | Ty::Str) =>
             {
                 let mut out = init_alloc_bytes(
                     encode_uint(endian, word, u128::from(ptr.offset_bytes)),
                     ptr.alloc_id,
                 );
                 out.extend(init_alloc_bytes(encode_uint(endian, word, u128::from(*len)), None));
+                return Ok(out);
+            }
+            (Ty::RawPtr { pointee, .. } | Ty::Ref { pointee, .. }, Val::DynPtr { ptr, vtable })
+                if matches!(pointee.as_ref(), Ty::DynTrait { .. }) =>
+            {
+                let mut out = init_alloc_bytes(
+                    encode_uint(endian, word, u128::from(ptr.offset_bytes)),
+                    ptr.alloc_id,
+                );
+                out.extend(adt_codec::enc_vtable(endian, *vtable)?);
                 return Ok(out);
             }
             (Ty::RangeTo { elem }, Val::RangeTo(bound))
@@ -1302,31 +1365,31 @@ pub(super) fn decode_val_with_budget(
         let word = TargetLayout::current().pointer_bytes();
         match ty {
             Ty::RawPtr { pointee, .. } | Ty::Ref { pointee, .. } => {
+                let exclusive = matches!(ty, Ty::Ref { mutability: Mutability::Mut, .. });
+                if **pointee == Ty::FmtFormatter && !exclusive {
+                    return Err(FaultDetail::unsupported("unsupported formatter pointer"));
+                }
                 if pointee.is_unsized() {
-                    if !matches!(pointee.as_ref(), Ty::Slice { .. }) && !is_shared_str_ref(ty) {
-                        return Err(FaultDetail::unsupported(
-                            "unsupported unsized pointer pointee",
-                        ));
-                    }
                     if bytes.len() != 2 * word {
-                        return Err(FaultDetail::unsupported(
-                            "wide slice pointer byte length mismatch",
-                        ));
+                        return Err(FaultDetail::unsupported("wide pointer byte length mismatch"));
                     }
-                    let (p_bytes, l_bytes) = bytes.split_at(word);
-                    return match (init_bytes(p_bytes), read_ptr_prov(p_bytes), init_bytes(l_bytes))
-                    {
-                        (Some(p_raw), Some(prov), Some(l_raw)) => {
-                            let ptr = PtrVal {
-                                alloc_id: prov,
-                                offset_bytes: decode_uint(endian, &p_raw) as u64,
-                                width: IntWidth::Isize,
-                            };
-                            let len = decode_uint(endian, &l_raw) as u64;
-                            Ok(Some(Val::SlicePtr { ptr, len }))
-                        }
-                        _ => Ok(None),
+                    let (p_bytes, m_bytes) = bytes.split_at(word);
+                    let (Some(p_raw), Some(prov), Some(m_raw)) =
+                        (init_bytes(p_bytes), read_ptr_prov(p_bytes), init_bytes(m_bytes))
+                    else {
+                        return Ok(None);
                     };
+                    let ptr = PtrVal {
+                        alloc_id: prov,
+                        offset_bytes: decode_uint(endian, &p_raw) as u64,
+                        width: IntWidth::Isize,
+                    };
+                    let meta = decode_uint(endian, &m_raw) as u64;
+                    if !matches!(pointee.as_ref(), Ty::DynTrait { .. }) {
+                        return Ok(Some(Val::SlicePtr { ptr, len: meta }));
+                    }
+                    let is_vtable = read_ptr_prov(m_bytes) == Some(adt_codec::VTABLE_PROV);
+                    return Ok(is_vtable.then_some(Val::DynPtr { ptr, vtable: meta }));
                 }
                 if bytes.len() != word {
                     return Err(FaultDetail::unsupported("thin pointer byte length mismatch"));
@@ -1472,12 +1535,12 @@ pub fn deinit_indirect(
 }
 
 /// Whether every initialized byte string of the size of `ty` is a valid value
-/// of it: an integer, or an array or vector of integers. Validating such a
-/// pointee needs no decoding.
+/// of it: an integer or float, or an array or vector of them. Validating such
+/// a pointee needs no decoding.
 fn is_valid_when_init(ty: &Ty) -> bool {
     match ty {
-        Ty::Int(_) => true,
-        Ty::Simd { .. } => simd_int_elem(ty).is_some(),
+        Ty::Int(_) | Ty::Float { .. } => true,
+        Ty::Simd { .. } => simd_elem(ty).is_some(),
         Ty::Array { elem, .. } => is_valid_when_init(elem),
         _ => false,
     }
@@ -1512,8 +1575,225 @@ fn pointee_bytes_valid(
     }
 }
 
-/// Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
-/// `&mut [T]`, or `&str` value in `mem` (`Trusted.MirSemantics.refValidInMem`).
+/// Check that `bytes` hold valid elements of type `elem`, each of `size` bytes.
+fn elems_valid(
+    endian: TargetEndian,
+    elem: &Ty,
+    size: u64,
+    bytes: &[AllocByte],
+) -> Result<(), FaultDetail> {
+    if is_valid_when_init(elem) && !bytes.is_empty() {
+        return pointee_bytes_valid(endian, elem, bytes);
+    }
+    // An element of size 0 has no bytes to check.
+    let size = usize::try_from(size).unwrap_or(usize::MAX).max(1);
+    bytes.chunks(size).try_for_each(|b| pointee_bytes_valid(endian, elem, b))
+}
+
+/// A reference that is being checked: the memory that it may point to, and the
+/// allocations between it and the value that holds it.
+struct RefCheck<'a> {
+    mem: &'a MemoryState,
+    endian: TargetEndian,
+    is_mut: bool,
+    outer: Vec<Owned>,
+}
+
+impl<'a> RefCheck<'a> {
+    fn new(mem: &'a MemoryState, endian: TargetEndian, req_mut: Mutability) -> Self {
+        Self { mem, endian, is_mut: req_mut == Mutability::Mut, outer: Vec::new() }
+    }
+
+    /// Bytes of a sized pointee, whose place is live, in bounds, aligned, and
+    /// writable for `&mut`.
+    fn place_bytes(&self, lay: LayoutData, ptr: PtrVal) -> Result<&'a [AllocByte], FaultDetail> {
+        let invalid = |class, reason| Err(FaultDetail::undefined_classified(class, reason));
+        let Some(aid) = ptr.alloc_id else {
+            return if ptr.offset_bytes == 0 || lay.size > 0 {
+                invalid(
+                    UbClass::InvalidReferenceProduced,
+                    "null or non-ZST provenance-free reference",
+                )
+            } else if !offset_is_aligned(ptr.offset_bytes, lay.align_log2) {
+                invalid(
+                    UbClass::InvalidReferenceProduced,
+                    "misaligned provenance-free ZST reference",
+                )
+            } else {
+                Ok(&[])
+            };
+        };
+        let dangling = if lay.size == 0 {
+            UbClass::ZstProvenanceDeadOrOob
+        } else {
+            UbClass::InvalidReferenceProduced
+        };
+        let Some(alloc) = self.mem.find(aid) else {
+            return invalid(dangling, "reference points to unknown allocation");
+        };
+        if !alloc.live || !MemoryState::is_in_bounds(alloc, ptr.offset_bytes, lay.size) {
+            return invalid(dangling, "reference is dangling or out of bounds");
+        }
+        if !MemoryState::is_aligned(alloc, ptr.offset_bytes, lay.align_log2) {
+            let class = if lay.align_log2 > alloc.align_log2 {
+                UbClass::SymbolicAllocAlignment
+            } else {
+                UbClass::InvalidReferenceProduced
+            };
+            return invalid(class, "reference is misaligned");
+        }
+        if self.is_mut && lay.size > 0 && alloc.mutability != Mutability::Mut {
+            return invalid(
+                UbClass::InvalidReferenceProduced,
+                "mutable reference points to immutable allocation",
+            );
+        }
+        let start = usize::try_from(ptr.offset_bytes).expect("in-bounds offset fits usize");
+        let len = usize::try_from(lay.size).expect("in-bounds size fits usize");
+        Ok(&alloc.bytes[start..start + len])
+    }
+
+    /// Check a reference to a sized type.
+    fn thin(&mut self, pointee: &Ty, ptr: PtrVal) -> Result<(), FaultDetail> {
+        let Some(lay) = layout_of_ty(pointee, true) else {
+            return Err(FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG));
+        };
+        let bytes = self.place_bytes(lay, ptr)?;
+        self.outer.extend(ptr.alloc_id.map(Owned::Alloc));
+        self.value_bytes(pointee, bytes)
+    }
+
+    /// Check a shared reference to a `Cow` or `Bound` whose active variant may
+    /// hold a reference itself, and return what it points to
+    /// (`readByteKeyEnumV2`).
+    fn key_enum(&mut self, ty: &Ty, ptr: PtrVal) -> Result<Val, FaultDetail> {
+        if self.is_mut {
+            return Err(FaultDetail::unsupported("a `&mut` to a borrowed key"));
+        }
+        let Some(lay) = layout_of_ty(ty, true) else {
+            return Err(FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG));
+        };
+        let bytes = self.place_bytes(lay, ptr)?;
+        let invalid = || {
+            FaultDetail::undefined_classified(
+                UbClass::RefPointeeUninitOrInvalid,
+                "reference to an invalid Cow or Bound",
+            )
+        };
+        let val = decode_val(self.endian, ty, bytes, true)?.ok_or_else(invalid)?;
+        self.outer.extend(ptr.alloc_id.map(Owned::Alloc));
+        let (Ty::AdtEnum(aty), Val::AdtVal { variant, payload }) = (ty, &val) else {
+            return Err(invalid());
+        };
+        let (Some(Ty::Struct(sty)), Val::Tuple(vals)) =
+            (aty.variants.get(*variant), payload.as_ref())
+        else {
+            return Err(invalid());
+        };
+        for (field, val) in sty.fields.iter().zip(vals) {
+            match (field, val) {
+                (Ty::Ref { pointee, .. }, Val::SlicePtr { ptr, len }) => match pointee.as_ref() {
+                    Ty::Slice { elem } => self.slice(elem, *ptr, *len)?,
+                    _ => return Err(invalid()),
+                },
+                (Ty::Ref { pointee, .. }, Val::Ptr(ptr)) => self.thin(pointee, *ptr)?,
+                (owned, val) => OwnedBuffers {
+                    mem: self.mem,
+                    endian: self.endian,
+                    is_mut: false,
+                    owned: self.outer.clone(),
+                }
+                .check(owned, val)?,
+            }
+        }
+        Ok(val)
+    }
+
+    /// Check a reference to a slice of `elem`.
+    fn slice(&mut self, elem: &Ty, ptr: PtrVal, len: u64) -> Result<(), FaultDetail> {
+        if !is_sized_no_ref_v2(elem) && !is_owned_data_ty_v2(elem) {
+            return Err(FaultDetail::unsupported("unsupported slice reference element type"));
+        }
+        let Some(lay) = layout_of_ty(elem, true) else {
+            return Err(FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG));
+        };
+        if is_valid_when_init(elem) {
+            return slice_from_raw_parts_check(
+                self.mem,
+                self.is_mut,
+                lay.size,
+                lay.align_log2,
+                ptr,
+                len,
+            )
+            .map(|_| ());
+        }
+        if len > 0 && is_uninhabited_v2(elem) {
+            return Err(FaultDetail::undefined_classified(
+                UbClass::RefPointeeUninitOrInvalid,
+                "non-empty slice reference to an uninhabited element type",
+            ));
+        }
+        let bytes = slice_ref_raw_check(self.mem, self.is_mut, lay.size, lay.align_log2, ptr, len)?;
+        let by_elem = has_interior_mutability_v2(elem) || has_heap_handle_v2(elem);
+        if !by_elem || bytes.is_empty() {
+            return elems_valid(self.endian, elem, lay.size, bytes);
+        }
+        self.outer.extend(ptr.alloc_id.map(Owned::Alloc));
+        let mut owned = OwnedBuffers {
+            mem: self.mem,
+            endian: self.endian,
+            is_mut: self.is_mut,
+            owned: self.outer.clone(),
+        };
+        for elem_bytes in bytes.chunks(lay.size as usize) {
+            if has_interior_mutability_v2(elem) {
+                self.value_bytes(elem, elem_bytes)?;
+            } else {
+                pointee_bytes_valid(self.endian, elem, elem_bytes)?;
+                if let Some(val) = decode_val(self.endian, elem, elem_bytes, true)? {
+                    owned.check(elem, &val)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Check that `bytes` hold a valid `ty` whose heap buffers are valid too.
+    /// The contents of a cell may change behind a shared reference, so nothing
+    /// is known about them (`refPointeeBytesValidV2`).
+    fn value_bytes(&self, ty: &Ty, bytes: &[AllocByte]) -> Result<(), FaultDetail> {
+        if has_interior_mutability_v2(ty) {
+            return match ty {
+                Ty::Struct(sty) => {
+                    sty.layout.field_offsets.iter().zip(&sty.fields).try_for_each(|(&off, f)| {
+                        let field = layout_of_ty(f, true)
+                            .and_then(|l| bytes.get(off..off + l.size as usize))
+                            .ok_or_else(|| FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG))?;
+                        self.value_bytes(f, field)
+                    })
+                }
+                Ty::RecAdt { defn, .. } => self.value_bytes(defn, bytes),
+                _ => Ok(()),
+            };
+        }
+        pointee_bytes_valid(self.endian, ty, bytes)?;
+        if !has_heap_handle_v2(ty) {
+            return Ok(());
+        }
+        let Some(val) = decode_val(self.endian, ty, bytes, true)? else { return Ok(()) };
+        OwnedBuffers {
+            mem: self.mem,
+            endian: self.endian,
+            is_mut: self.is_mut,
+            owned: self.outer.clone(),
+        }
+        .check(ty, &val)
+    }
+}
+
+/// Validate Rust language validity invariants for a reference value in `mem`
+/// (`Trusted.MirSemantics.refValidInMemWithVTables`).
 pub fn ref_valid_in_mem(
     mem: &MemoryState,
     endian: TargetEndian,
@@ -1521,50 +1801,30 @@ pub fn ref_valid_in_mem(
     pointee: &Ty,
     val: &Val,
 ) -> Result<(), FaultDetail> {
+    let mut check = RefCheck::new(mem, endian, req_mut);
     match (pointee, val) {
         (Ty::Str, Val::SlicePtr { ptr, len }) => {
-            if req_mut == Mutability::Mut {
-                return Err(FaultDetail::unsupported("`&mut str` is unsupported in Profile v2"));
-            }
-            slice_from_raw_parts_check(mem, false, 1, 0, *ptr, *len)?;
-            Ok(())
+            slice_from_raw_parts_check(mem, check.is_mut, 1, 0, *ptr, *len).map(|_| ())
         }
-        (Ty::Str, _) => {
-            Err(FaultDetail::unsupported("`&str` reference requires a SlicePtr runtime value"))
-        }
-        (Ty::Slice { elem }, Val::SlicePtr { ptr, len }) => {
-            let is_mut = req_mut == Mutability::Mut;
-            if !is_sized_no_ref_v2(elem) && !is_owned_data_ty_v2(elem) {
-                return Err(FaultDetail::unsupported("unsupported slice reference element type"));
-            }
-            let Some(lay) = layout_of_ty(elem, true) else {
-                return Err(FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG));
-            };
-            if is_valid_when_init(elem) {
-                slice_from_raw_parts_check(mem, is_mut, lay.size, lay.align_log2, *ptr, *len)?;
-                return Ok(());
-            }
-            if *len > 0 && is_uninhabited_v2(elem) {
-                return Err(FaultDetail::undefined_classified(
-                    UbClass::RefPointeeUninitOrInvalid,
-                    "non-empty slice reference to an uninhabited element type",
-                ));
-            }
-            let bytes = slice_ref_raw_check(mem, is_mut, lay.size, lay.align_log2, *ptr, *len)?;
-            // An element of size 0 has no bytes to check.
-            let size = usize::try_from(lay.size).unwrap_or(usize::MAX).max(1);
-            bytes.chunks(size).try_for_each(|b| pointee_bytes_valid(endian, elem, b))
-        }
-        (Ty::Slice { .. }, _) => {
+        (Ty::Slice { elem }, Val::SlicePtr { ptr, len }) => check.slice(elem, *ptr, *len),
+        (Ty::Str | Ty::Slice { .. }, _) => {
             Err(FaultDetail::unsupported("slice reference requires a SlicePtr runtime value"))
         }
+        (Ty::DynTrait { trait_id }, Val::DynPtr { ptr, vtable }) => {
+            let concrete = dyn_concrete_ty(mem, *trait_id, *vtable)?;
+            check.thin(concrete, *ptr)
+        }
+        // The formatter is opaque: only its first byte must be writable.
+        (Ty::FmtFormatter, Val::Ptr(p)) if check.is_mut => {
+            check.place_bytes(LayoutData { size: 1, align_log2: 0 }, *p).map(|_| ())
+        }
         (Ty::Ref { mutability: inner_mut, pointee: inner_pt }, Val::Ptr(p)) => {
-            if req_mut != Mutability::Shared {
+            if check.is_mut {
                 return Err(FaultDetail::unsupported(
                     "two-level references are admitted only with a shared outer reference",
                 ));
             }
-            if !crate::value::is_supported_nested_ref_v2(*inner_mut, inner_pt) {
+            if !is_supported_nested_ref_v2(inner_pt) {
                 return Err(FaultDetail::unsupported(
                     "unsupported inner reference type in two-level reference",
                 ));
@@ -1572,49 +1832,25 @@ pub fn ref_valid_in_mem(
             let Some(lay) = layout_of_ty(pointee, true) else {
                 return Err(FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG));
             };
-            let Some(aid) = p.alloc_id else {
+            let slot = check.place_bytes(lay, *p)?;
+            let Some(inner_val) = decode_val(endian, pointee, slot, true)? else {
                 return Err(FaultDetail::undefined_classified(
-                    UbClass::InvalidReferenceProduced,
-                    "null or provenance-free two-level reference",
+                    UbClass::RefPointeeUninitOrInvalid,
+                    "two-level reference points to uninitialized inner reference slot",
                 ));
             };
-            let Some(alloc) = mem.find(aid) else {
-                return Err(FaultDetail::undefined_classified(
-                    UbClass::InvalidReferenceProduced,
-                    "two-level reference points to unknown allocation",
-                ));
-            };
-            if !alloc.live || !MemoryState::is_in_bounds(alloc, p.offset_bytes, lay.size) {
-                return Err(FaultDetail::undefined_classified(
-                    UbClass::InvalidReferenceProduced,
-                    "two-level reference is dangling or out of bounds",
-                ));
+            let mut inner = RefCheck::new(mem, endian, *inner_mut);
+            inner.outer.extend(p.alloc_id.map(Owned::Alloc));
+            match (inner_pt.as_ref(), &inner_val) {
+                (Ty::Slice { elem }, Val::SlicePtr { ptr, len }) => inner.slice(elem, *ptr, *len),
+                (Ty::Str, Val::SlicePtr { ptr, len }) => {
+                    slice_from_raw_parts_check(mem, inner.is_mut, 1, 0, *ptr, *len).map(|_| ())
+                }
+                (pt, Val::Ptr(inner_ptr)) => inner.thin(pt, *inner_ptr),
+                _ => Err(FaultDetail::unsupported("unsupported two-level reference value")),
             }
-            if !MemoryState::is_aligned(alloc, p.offset_bytes, lay.align_log2) {
-                let class = if lay.align_log2 > alloc.align_log2 {
-                    UbClass::SymbolicAllocAlignment
-                } else {
-                    UbClass::InvalidReferenceProduced
-                };
-                return Err(FaultDetail::undefined_classified(
-                    class,
-                    "two-level reference is misaligned",
-                ));
-            }
-            let start = usize::try_from(p.offset_bytes).expect("in-bounds offset fits usize");
-            let len = usize::try_from(lay.size).expect("in-bounds size fits usize");
-            let inner_val =
-                match decode_val(endian, pointee, &alloc.bytes[start..start + len], true)? {
-                    Some(v) => v,
-                    None => {
-                        return Err(FaultDetail::undefined_classified(
-                            UbClass::RefPointeeUninitOrInvalid,
-                            "two-level reference points to uninitialized inner reference slot",
-                        ));
-                    }
-                };
-            ref_valid_in_mem(mem, endian, *inner_mut, inner_pt, &inner_val)
         }
+        (pt, Val::Ptr(p)) if is_key_enum_receiver(pt) => check.key_enum(pt, *p).map(|_| ()),
         (pt, Val::Ptr(p)) => {
             if !is_supported_pointee_v2(pt)
                 && !is_iterator_receiver_v2(pt)
@@ -1622,77 +1858,39 @@ pub fn ref_valid_in_mem(
             {
                 return Err(FaultDetail::unsupported("unsupported reference pointee type"));
             }
-            let Some(lay) = layout_of_ty(pt, true) else {
-                return Err(FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG));
-            };
-            match p.alloc_id {
-                None => {
-                    if p.offset_bytes == 0 || lay.size > 0 {
-                        return Err(FaultDetail::undefined_classified(
-                            UbClass::InvalidReferenceProduced,
-                            "null or non-ZST provenance-free reference",
-                        ));
-                    }
-                    if !offset_is_aligned(p.offset_bytes, lay.align_log2) {
-                        return Err(FaultDetail::undefined_classified(
-                            UbClass::InvalidReferenceProduced,
-                            "misaligned provenance-free ZST reference",
-                        ));
-                    }
-                    pointee_bytes_valid(endian, pt, &[])
-                }
-                Some(aid) => {
-                    let Some(alloc) = mem.find(aid) else {
-                        let class = if lay.size == 0 {
-                            UbClass::ZstProvenanceDeadOrOob
-                        } else {
-                            UbClass::InvalidReferenceProduced
-                        };
-                        return Err(FaultDetail::undefined_classified(
-                            class,
-                            "reference points to unknown allocation",
-                        ));
-                    };
-                    if !alloc.live || !MemoryState::is_in_bounds(alloc, p.offset_bytes, lay.size) {
-                        let class = if lay.size == 0 {
-                            UbClass::ZstProvenanceDeadOrOob
-                        } else {
-                            UbClass::InvalidReferenceProduced
-                        };
-                        return Err(FaultDetail::undefined_classified(
-                            class,
-                            "reference is dangling or out of bounds",
-                        ));
-                    }
-                    if !MemoryState::is_aligned(alloc, p.offset_bytes, lay.align_log2) {
-                        let class = if lay.align_log2 > alloc.align_log2 {
-                            UbClass::SymbolicAllocAlignment
-                        } else {
-                            UbClass::InvalidReferenceProduced
-                        };
-                        return Err(FaultDetail::undefined_classified(
-                            class,
-                            "reference is misaligned",
-                        ));
-                    }
-                    if req_mut == Mutability::Mut
-                        && lay.size > 0
-                        && alloc.mutability != Mutability::Mut
-                    {
-                        return Err(FaultDetail::undefined_classified(
-                            UbClass::InvalidReferenceProduced,
-                            "mutable reference points to immutable allocation",
-                        ));
-                    }
-                    let start =
-                        usize::try_from(p.offset_bytes).expect("in-bounds offset fits usize");
-                    let len = usize::try_from(lay.size).expect("in-bounds size fits usize");
-                    pointee_bytes_valid(endian, pt, &alloc.bytes[start..start + len])
-                }
-            }
+            check.thin(pt, *p)
         }
         _ => Err(FaultDetail::unsupported("reference type requires a pointer runtime value")),
     }
+}
+
+/// Check the shared reference `ptr` to the `Cow` or `Bound` of type `ty` and
+/// read what it points to.
+pub(crate) fn read_key_enum(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    ty: &Ty,
+    ptr: PtrVal,
+) -> Result<Val, FaultDetail> {
+    RefCheck::new(mem, endian, Mutability::Shared).key_enum(ty, ptr)
+}
+
+/// The type behind a trait-object pointer, from the vtable that it names.
+pub(crate) fn dyn_concrete_ty(
+    mem: &MemoryState,
+    trait_id: u32,
+    vtable: u64,
+) -> Result<&Ty, FaultDetail> {
+    let invalid = |reason| FaultDetail::undefined(reason);
+    let vt = mem.vtable(vtable).ok_or_else(|| invalid("trait object with an unknown vtable"))?;
+    if vt.trait_id != trait_id || !is_dyn_concrete_ty_v2(&vt.concrete_ty) {
+        return Err(invalid("trait object with the vtable of another trait"));
+    }
+    let described = LayoutData { size: vt.size, align_log2: vt.align_log2 };
+    if layout_of_ty(&vt.concrete_ty, true) != Some(described) {
+        return Err(invalid("vtable disagrees with the layout of its type"));
+    }
+    Ok(&vt.concrete_ty)
 }
 
 /// Whether `err` is a limit of the evaluator, which says nothing about whether
@@ -1716,16 +1914,33 @@ pub fn refs_valid_in_mem(
     ty: &Ty,
     val: &Val,
 ) -> Result<(), FaultDetail> {
+    let undefined = |err: FaultDetail| {
+        if err.kind == FaultKind::Undefined || is_evaluator_limit(&err) {
+            err
+        } else {
+            FaultDetail::undefined(err.reason)
+        }
+    };
     match (ty, val) {
         (Ty::Ref { mutability, pointee }, v) => {
-            ref_valid_in_mem(mem, endian, *mutability, pointee, v).map_err(|err| {
-                if err.kind == FaultKind::Undefined || is_evaluator_limit(&err) {
-                    err
-                } else {
-                    FaultDetail::undefined(err.reason)
-                }
-            })
+            ref_valid_in_mem(mem, endian, *mutability, pointee, v).map_err(undefined)
         }
+        (Ty::RawPtr { pointee, .. }, Val::DynPtr { vtable, .. }) => match pointee.as_ref() {
+            Ty::DynTrait { trait_id } => dyn_concrete_ty(mem, *trait_id, *vtable).map(|_| ()),
+            _ => Ok(()),
+        },
+        (Ty::DynMetadata { trait_id }, Val::DynMeta(vtable)) => {
+            dyn_concrete_ty(mem, *trait_id, *vtable).map(|_| ())
+        }
+        (Ty::Vec { .. } | Ty::Box { .. } | Ty::RecAdt { .. }, v) => {
+            owned_valid(mem, endian, true, ty, v).map_err(undefined)
+        }
+        (Ty::AdtEnum(_) | Ty::Array { .. }, v)
+            if has_heap_handle_v2(ty) && !is_ref_enum_ty_v2(ty) && !is_byte_cow(ty) =>
+        {
+            owned_valid(mem, endian, true, ty, v).map_err(undefined)
+        }
+        (Ty::UnsafeCell { inner }, v) => refs_valid_in_mem(mem, endian, inner, v),
         (Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals)) => {
             refs_valid_in_mem_list(mem, endian, fields, vals)
         }
@@ -1775,7 +1990,7 @@ pub struct RefAccessSpan {
 /// Extract provenance-backed access spans for every reference in `(ty, val)`.
 pub fn ref_access_spans(ty: &Ty, val: &Val) -> Vec<RefAccessSpan> {
     let mut out = Vec::new();
-    collect_ref_access_spans(ty, val, &mut out);
+    collect_ref_access_spans(&[], ty, val, &mut out);
     out
 }
 
@@ -1783,63 +1998,76 @@ pub fn ref_access_spans(ty: &Ty, val: &Val) -> Vec<RefAccessSpan> {
 pub fn ref_access_spans_list(tys: &[Ty], vals: &[Val]) -> Vec<RefAccessSpan> {
     let mut out = Vec::new();
     for (ty, val) in tys.iter().zip(vals.iter()) {
-        collect_ref_access_spans(ty, val, &mut out);
+        collect_ref_access_spans(&[], ty, val, &mut out);
     }
     out
 }
 
-fn collect_ref_access_spans(ty: &Ty, val: &Val, out: &mut Vec<RefAccessSpan>) {
+/// The memory of each reference in `val` and of each heap buffer that it owns
+/// without following another pointer
+/// (`Trusted.MirSemantics.refAccessSpansWithVTables`).
+fn collect_ref_access_spans(
+    vtables: &[VtableDesc],
+    ty: &Ty,
+    val: &Val,
+    out: &mut Vec<RefAccessSpan>,
+) {
     match (ty, val) {
-        (Ty::Ref { mutability, pointee }, Val::SlicePtr { ptr, len }) if **pointee == Ty::Str => {
-            if let Some(alloc_id) = ptr.alloc_id {
+        (Ty::Ref { mutability, pointee }, val) => {
+            let size_of = |t: &Ty| layout_of_ty(t, true).map(|l| u128::from(l.size));
+            let (ptr, size) = match (pointee.as_ref(), val) {
+                (Ty::Str, Val::SlicePtr { ptr, len }) => (ptr, Some(u128::from(*len))),
+                (Ty::Slice { elem }, Val::SlicePtr { ptr, len }) => {
+                    (ptr, size_of(elem).map(|size| u128::from(*len) * size))
+                }
+                (Ty::DynTrait { .. }, Val::DynPtr { ptr, vtable }) => {
+                    let vt = usize::try_from(*vtable).ok().and_then(|i| vtables.get(i));
+                    (ptr, vt.map(|vt| u128::from(vt.size)))
+                }
+                (Ty::FmtFormatter, Val::Ptr(ptr)) => (ptr, Some(1)),
+                (pt, Val::Ptr(ptr)) => (ptr, size_of(pt)),
+                _ => return,
+            };
+            if let (Some(alloc_id), Some(size)) = (ptr.alloc_id, size) {
                 out.push(RefAccessSpan {
                     is_mut: *mutability == Mutability::Mut,
                     alloc_id,
                     offset: ptr.offset_bytes,
-                    size: u128::from(*len),
+                    size,
                 });
             }
         }
-        (Ty::Ref { mutability, pointee }, Val::SlicePtr { ptr, len }) => {
-            if let Ty::Slice { elem } = pointee.as_ref()
-                && let (Some(lay), Some(alloc_id)) = (layout_of_ty(elem, true), ptr.alloc_id)
-            {
-                out.push(RefAccessSpan {
-                    is_mut: *mutability == Mutability::Mut,
-                    alloc_id,
-                    offset: ptr.offset_bytes,
-                    size: u128::from(*len) * u128::from(lay.size),
-                });
-            }
+        (Ty::Vec { elem }, Val::Vec { ptr, cap, .. }) => {
+            out.extend(buffer_span(true, elem, *ptr, *cap));
         }
-        (Ty::Ref { mutability, pointee }, Val::Ptr(p)) => {
-            if let (Some(lay), Some(alloc_id)) = (layout_of_ty(pointee, true), p.alloc_id) {
-                out.push(RefAccessSpan {
-                    is_mut: *mutability == Mutability::Mut,
-                    alloc_id,
-                    offset: p.offset_bytes,
-                    size: u128::from(lay.size),
-                });
-            }
+        (Ty::Box { pointee }, Val::BoxPtr { ptr, len }) => {
+            out.extend(match (pointee.as_ref(), len) {
+                (Ty::Slice { elem }, Some(len)) => buffer_span(true, elem, *ptr, *len),
+                (pt, _) => buffer_span(true, pt, *ptr, 1),
+            });
+        }
+        (Ty::RecAdt { id, defn }, v) => {
+            collect_ref_access_spans(vtables, &unfold_rec(*id, defn), v, out);
         }
         (Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals)) => {
             for (t, v) in fields.iter().zip(vals.iter()) {
-                collect_ref_access_spans(t, v, out);
+                collect_ref_access_spans(vtables, t, v, out);
             }
         }
         (Ty::Array { elem, .. }, Val::Array(vals)) if elem.has_ref_v2() => {
             for v in vals {
-                collect_ref_access_spans(elem, v, out);
+                collect_ref_access_spans(vtables, elem, v, out);
             }
         }
         (Ty::AdtEnum(aty), Val::AdtVal { variant, payload }) => {
             if let Some(vty) = aty.variants.get(*variant) {
-                collect_ref_access_spans(vty, payload, out);
+                collect_ref_access_spans(vtables, vty, payload, out);
             }
         }
         (Ty::Option { elem }, Val::OptionVal(Some(inner))) => {
-            collect_ref_access_spans(elem, inner, out);
+            collect_ref_access_spans(vtables, elem, inner, out);
         }
+        (Ty::UnsafeCell { inner }, v) => collect_ref_access_spans(vtables, inner, v, out),
         _ => {}
     }
 }
@@ -1866,23 +2094,14 @@ pub fn spans_pairwise_disjoint(spans: &[RefAccessSpan]) -> bool {
     true
 }
 
-/// Whether `ty` is shared `&str`, the only `str` pointer Profile v2 encodes
-/// and decodes (`Trusted.MirSemantics.{encodeValV2, decodeValV2}`).
-fn is_shared_str_ref(ty: &Ty) -> bool {
-    matches!(ty, Ty::Ref { mutability: Mutability::Shared, pointee } if **pointee == Ty::Str)
-}
-
 /// Collect the allocation ids of every reference or raw pointer inside
 /// `(ty, val)`, matching `Trusted.MirSemantics.ptrOrRefAllocIds`.
 fn collect_ptr_or_ref_alloc_ids(ty: &Ty, val: &Val, out: &mut Vec<u64>) {
     match (ty, val) {
-        (Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. }, Val::SlicePtr { ptr, .. })
-            if matches!(pointee.as_ref(), Ty::Slice { .. })
-                || matches!(ty, Ty::Ref { .. }) && **pointee == Ty::Str =>
-        {
-            out.extend(ptr.alloc_id);
-        }
-        (Ty::Ref { .. } | Ty::RawPtr { .. }, Val::Ptr(p)) => out.extend(p.alloc_id),
+        (
+            Ty::Ref { .. } | Ty::RawPtr { .. },
+            Val::Ptr(ptr) | Val::SlicePtr { ptr, .. } | Val::DynPtr { ptr, .. },
+        ) => out.extend(ptr.alloc_id),
         (Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals))
             if fields.len() == vals.len() =>
         {
@@ -1939,7 +2158,7 @@ pub fn refs_stay_in_caller_mem(cm: &CallerMemory, ty: &Ty, val: &Val) -> Result<
             }
             Ok(())
         }
-        (Ty::Ref { pointee, .. }, Val::Ptr(p)) => {
+        (Ty::Ref { pointee, .. }, Val::Ptr(p) | Val::DynPtr { ptr: p, .. }) => {
             if let Some(aid) = p.alloc_id
                 && !cm.allocations.iter().any(|a| a.alloc_id == aid)
             {

@@ -16,18 +16,21 @@
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
-use super::{CoreCallValue, MoveTracker, exec_ptr_copy_nonoverlapping, store_indirect_tracked};
+use super::{
+    CoreCallValue, MoveTracker, exec_ptr_copy_nonoverlapping, store_indirect_tracked,
+    values_v2::int_arg,
+};
 use crate::{
     ir::{CoreCallOp, IntTy, IntWidth, Mutability, StructTy, Ty},
     memory::{
         MemPlace, MemoryState, TargetEndian, decode_val, layout_of_ty, load_indirect,
         ptr_add_in_mem, ref_access_spans, ref_access_spans_list, ref_valid_in_mem,
-        refs_valid_in_mem, spans_pairwise_disjoint,
+        refs_valid_in_mem, slice_get_unchecked_check, spans_pairwise_disjoint,
     },
     target::TargetLayout,
     value::{
-        FaultDetail, PtrVal, UbClass, Val, check_val, is_data_ty_v2, is_sized_no_ref_v2,
-        is_slice_iterator_state,
+        FaultDetail, PtrVal, UbClass, Val, check_val, has_interior_mutability_v2, is_data_ty_v2,
+        is_sized_no_ref_v2, is_slice_iterator_state,
     },
 };
 
@@ -138,17 +141,19 @@ pub(super) fn exec_slice_op_v2(
         }
         CoreCallOp::SliceLast { elem } => {
             let s = shared_slice_arg(args).ok_or_else(signature_mismatch)?;
-            let dst_ok = matches!(dst_ty, Ty::Option { elem: r } if matches!(r.as_ref(),
-                Ty::Ref { mutability: Mutability::Shared, pointee } if pointee.structural_eq(elem)));
-            if !is_sized_no_ref_v2(elem) || !elem.structural_eq(s.elem) || !dst_ok {
-                return Err(signature_mismatch());
-            }
-            check_slice(mem, endian, Mutability::Shared, elem, s.ptr, s.len)?;
-            let Some(last) = s.len.checked_sub(1) else {
-                return returned(Val::OptionVal(None));
-            };
-            returned(some(Val::Ptr(ptr_add_in_mem(mem, elem_size(elem)?, s.ptr, last)?)))
+            exec_slice_element(mem, endian, elem, &s, s.len.checked_sub(1), dst_ty)
         }
+        CoreCallOp::SliceGet { elem } => {
+            let [slice, index] = args else { return Err(signature_mismatch()) };
+            let s =
+                shared_slice_arg(core::slice::from_ref(slice)).ok_or_else(signature_mismatch)?;
+            let index = int_arg(index, IntTy::USIZE)?.bits as u64;
+            exec_slice_element(mem, endian, elem, &s, Some(index), dst_ty)
+        }
+        CoreCallOp::SliceGetUncheckedRangeTo
+        | CoreCallOp::SliceGetUncheckedRangeFrom
+        | CoreCallOp::SliceGetUncheckedRange
+        | CoreCallOp::SliceGetUncheckedIndex => exec_get_unchecked(mem, endian, op, args, dst_ty),
         CoreCallOp::SliceSplitAt { mutability, elem } => {
             exec_split_at(mem, endian, *mutability, elem, args, dst_ty)
         }
@@ -185,6 +190,18 @@ pub(super) fn exec_slice_op_v2(
         }
         CoreCallOp::ArrayTryFromSlice { elem, len } => {
             exec_array_try_from_slice(mem, moved, endian, elem, *len, args, dst_ty)
+        }
+        CoreCallOp::ArrayRefTryFromSlice { elem, len } => {
+            let s = shared_slice_arg(args).ok_or_else(signature_mismatch)?;
+            let is_ok = |t: &Ty| {
+                matches!(t, Ty::Ref { mutability: Mutability::Shared, pointee }
+                if is_array_of(pointee, elem, *len))
+            };
+            if !elem.structural_eq(s.elem) || !is_try_from_slice_result(dst_ty, is_ok) {
+                return Err(signature_mismatch());
+            }
+            chunk_precheck(mem, endian, elem, is_sized_no_ref_v2, *len, &s)?;
+            returned(try_from_slice_result((s.len == *len).then_some(Val::Ptr(s.ptr))))
         }
         CoreCallOp::SliceCopyFromSlice { elem } => {
             let [dst, src] = args else { return Err(signature_mismatch()) };
@@ -244,6 +261,79 @@ pub(super) fn exec_slice_op_v2(
         | CoreCallOp::SliceChunksExact => exec_make_iterator(mem, endian, op, args, dst_ty),
         _ => Err(signature_mismatch()),
     }
+}
+
+/// `slice.get(index)` and `slice.last()` (`execSliceElement`). No index means
+/// that there is no such element.
+fn exec_slice_element(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    elem: &Ty,
+    s: &SliceArg<'_>,
+    index: Option<u64>,
+    dst_ty: &Ty,
+) -> OpResult {
+    let dst_ok = matches!(dst_ty, Ty::Option { elem: r } if matches!(r.as_ref(),
+        Ty::Ref { mutability: Mutability::Shared, pointee } if pointee.structural_eq(elem)));
+    if !is_sized_no_ref_v2(elem) || !elem.structural_eq(s.elem) || !dst_ok {
+        return Err(signature_mismatch());
+    }
+    check_slice(mem, endian, Mutability::Shared, elem, s.ptr, s.len)?;
+    let Some(index) = index.filter(|i| *i < s.len) else {
+        return returned(Val::OptionVal(None));
+    };
+    returned(some(Val::Ptr(ptr_add_in_mem(mem, elem_size(elem)?, s.ptr, index)?)))
+}
+
+/// `slice.get_unchecked(index)` and `get_unchecked_mut`. An index out of bounds
+/// is undefined. The ranges are modeled for integer slices only.
+fn exec_get_unchecked(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    op: &CoreCallOp,
+    args: &[(Ty, Val)],
+    dst_ty: &Ty,
+) -> OpResult {
+    let [slice, index] = args else { return Err(signature_mismatch()) };
+    let s = slice_arg(slice).ok_or_else(signature_mismatch)?;
+    let Ty::Ref { mutability: out_mut, pointee: out } = dst_ty else {
+        return Err(signature_mismatch());
+    };
+    let by_index = matches!(op, CoreCallOp::SliceGetUncheckedIndex);
+    let (start, end) = match (op, index) {
+        (CoreCallOp::SliceGetUncheckedIndex, index) => {
+            let index = int_arg(index, IntTy::USIZE)?.bits as u64;
+            (index, index.saturating_add(1))
+        }
+        (CoreCallOp::SliceGetUncheckedRange, (Ty::Range { .. }, Val::Range { start, end })) => {
+            (*start, *end)
+        }
+        (CoreCallOp::SliceGetUncheckedRangeTo, (Ty::RangeTo { .. }, Val::RangeTo(end))) => {
+            (0, *end)
+        }
+        (CoreCallOp::SliceGetUncheckedRangeFrom, (Ty::RangeFrom { .. }, Val::RangeFrom(start))) => {
+            (*start, s.len)
+        }
+        _ => return Err(signature_mismatch()),
+    };
+    let dst_ok = if by_index {
+        is_sized_no_ref_v2(s.elem) && out.structural_eq(s.elem)
+    } else {
+        matches!(s.elem, Ty::Int(_))
+            && matches!(out.as_ref(), Ty::Slice { elem } if elem.structural_eq(s.elem))
+    };
+    if !dst_ok {
+        return Err(signature_mismatch());
+    }
+    if s.mutability == Mutability::Shared && *out_mut == Mutability::Mut {
+        return Err(FaultDetail::undefined("get_unchecked makes a `&mut` from a `&`"));
+    }
+    check_slice(mem, endian, s.mutability, s.elem, s.ptr, s.len)?;
+    let part = slice_get_unchecked_check(mem, s.ptr, s.len, start, end, elem_size(s.elem)?)?;
+    returned(match part {
+        Val::SlicePtr { ptr, .. } if by_index => Val::Ptr(ptr),
+        part => part,
+    })
 }
 
 /// `s[start..end]` on a slice or array reference
@@ -321,11 +411,12 @@ fn exec_split_at(
 
 /// `sliceAsChunksElemV2`: the element types of `as_chunks` and
 /// `as_chunks_mut`, which include arrays of plain data that occupy at least
-/// one byte. `is_data_ty_v2` already refuses interior mutability.
+/// one byte and have no interior mutability.
 fn is_as_chunks_elem(elem: &Ty) -> bool {
     is_sized_no_ref_v2(elem)
         || matches!(elem, Ty::Array { .. })
             && is_data_ty_v2(elem)
+            && !has_interior_mutability_v2(elem)
             && layout_of_ty(elem, true).is_some_and(|lay| lay.size > 0)
 }
 
@@ -416,19 +507,13 @@ fn exec_array_try_from_slice(
 ) -> OpResult {
     let s = shared_slice_arg(args).ok_or_else(signature_mismatch)?;
     let array_ty = Ty::Array { elem: Box::new(elem.clone()), len };
-    // `Result<[T; N], TryFromSliceError>`, where the error is `struct(())`.
-    let dst_ok = matches!(dst_ty, Ty::AdtEnum(aty) if matches!(aty.variants.as_slice(),
-        [Ty::Struct(ok), Ty::Struct(err)]
-            if matches!(ok.fields.as_slice(), [t] if is_array_of(t, elem, len))
-                && matches!(err.fields.as_slice(),
-                    [Ty::Struct(e)] if e.fields.as_slice() == [Ty::Unit])));
+    let dst_ok = is_try_from_slice_result(dst_ty, |t| is_array_of(t, elem, len));
     if !elem.structural_eq(s.elem) || !dst_ok || !is_data_ty_v2(&array_ty) {
         return Err(signature_mismatch());
     }
     chunk_precheck(mem, endian, elem, is_sized_no_ref_v2, len, &s)?;
     if s.len != len {
-        let err = Val::Tuple(vec![Val::Tuple(vec![Val::Unit])]);
-        return returned(Val::AdtVal { variant: 1, payload: Box::new(err) });
+        return returned(try_from_slice_result(None));
     }
     let (loaded, class) = match s.ptr.alloc_id {
         None => (decode_val(endian, &array_ty, &[], true)?, UbClass::UninitMemoryRead),
@@ -444,7 +529,23 @@ fn exec_array_try_from_slice(
     let array = loaded.ok_or_else(|| {
         FaultDetail::undefined_classified(class, "array conversion reads uninitialized bytes")
     })?;
-    returned(Val::AdtVal { variant: 0, payload: Box::new(Val::Tuple(vec![array])) })
+    returned(try_from_slice_result(Some(array)))
+}
+
+/// Whether `ty` is `Result<T, TryFromSliceError>` for a `T` that satisfies
+/// `is_ok`. The error is `struct(())`.
+fn is_try_from_slice_result(ty: &Ty, is_ok: impl Fn(&Ty) -> bool) -> bool {
+    matches!(ty, Ty::AdtEnum(aty) if matches!(aty.variants.as_slice(),
+        [Ty::Struct(ok), Ty::Struct(err)]
+            if matches!(ok.fields.as_slice(), [t] if is_ok(t))
+                && matches!(err.fields.as_slice(),
+                    [Ty::Struct(e)] if e.fields.as_slice() == [Ty::Unit])))
+}
+
+fn try_from_slice_result(ok: Option<Val>) -> Val {
+    let variant = usize::from(ok.is_none());
+    let field = ok.unwrap_or_else(|| Val::Tuple(vec![Val::Unit]));
+    Val::AdtVal { variant, payload: Box::new(Val::Tuple(vec![field])) }
 }
 
 fn exec_as_ptr(

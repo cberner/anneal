@@ -36,9 +36,6 @@ pub(in crate::extract) fn iterator_call<'tcx>(
     def: DefId,
     args: ty::GenericArgsRef<'tcx>,
 ) -> Result<Option<CoreCallOp>> {
-    if current_aliasing_mode() != AliasingMode::NoAliasingV2 {
-        return Ok(None);
-    }
     let Some(path) = core_def_path(tcx, def) else { return Ok(None) };
     let Some(t) = args.first().and_then(|x| x.as_type()) else { return Ok(None) };
     let zip = path == "core::iter::traits::iterator::Iterator::zip";
@@ -47,6 +44,24 @@ pub(in crate::extract) fn iterator_call<'tcx>(
     }
 
     let range = is_usize_range(tcx, t);
+    // Under Tree Borrows, start with the concrete half-open iterator. The
+    // blanket IntoIterator impl returns "self". The specialized next reads
+    // both fields and only updates start if "self.start < self.end".
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/collect.rs#L316-L325
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/range.rs#L899-L908
+    match current_aliasing_mode() {
+        AliasingMode::NoAliasingV2 => {}
+        AliasingMode::TreeBorrowsV3
+            if range
+                && matches!(*t.kind(), ty::Adt(adt, _)
+                    if matches!(core_range(tcx, adt.did()), Some(CoreRange::Range)))
+                && matches!(
+                    path.as_str(),
+                    "core::iter::traits::collect::IntoIterator::into_iter"
+                        | "core::iter::traits::iterator::Iterator::next"
+                ) => {}
+        _ => return Ok(None),
+    }
     let rev = matches!(*t.kind(), ty::Adt(adt, params)
         if core_def_path(tcx, adt.did()).as_deref() == Some("core::iter::adapters::rev::Rev")
         && params.len() == 1 && params[0].as_type().is_some_and(|x| is_usize_range(tcx, x)));

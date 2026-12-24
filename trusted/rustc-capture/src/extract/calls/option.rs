@@ -1,0 +1,163 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Closed sysroot Option methods on usize and (usize, usize).
+//!
+//! Record the sysroot call itself. Option::map additionally identifies
+//! the statically resolved FnOnce body, whose invocation is conditional.
+//! The caller retains its original operands, destination and both edges.
+//!
+//! rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+//! library/core/src/option.rs:1035-1043,1090-1098,1157-1165
+//! > Some(x) => x,
+//! > None => default,
+//! > None => T::default(),
+//! > Some(x) => Some(f(x)),
+//! > None => None,
+
+use rustc_middle::{
+    mir,
+    ty::{self, TyCtxt, TypingEnv},
+};
+use rustc_span::Spanned;
+
+use super::{
+    CalleeRef, RawTerminator, Result, UnwindMode, current_aliasing_mode, direct_core_call_callee,
+    local, operand, unwind_action,
+};
+use crate::{
+    extract::closures::{check_static_closure_def, mentions_closure, static_callback},
+    ir,
+};
+
+fn index_type<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
+    t == tcx.types.usize
+        || matches!(*t.kind(), ty::Tuple(ts)
+            if ts.len() == 2 && ts.iter().all(|x| x == tcx.types.usize))
+}
+
+/// Check the same closed signature at the escape check and the call site.
+/// The call site also checks the FnOnce adapter and captures its body.
+pub(in crate::extract) fn is_static_option_map<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    decls: &mir::LocalDecls<'tcx>,
+    func: &mir::Operand<'tcx>,
+    args: &[Spanned<mir::Operand<'tcx>>],
+) -> bool {
+    if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
+        return false;
+    }
+    let Some((_, ga, path)) = direct_core_call_callee(tcx, func) else { return false };
+    let [input, f] = args else { return false };
+    if path != "core::option::Option::<T>::map" || ga.len() != 3 {
+        return false;
+    }
+    let (Some(src), Some(dst), Some(callback)) =
+        (ga[0].as_type(), ga[1].as_type(), ga[2].as_type())
+    else {
+        return false;
+    };
+    index_type(tcx, src)
+        && index_type(tcx, dst)
+        && !mentions_closure(input.node.ty(decls, tcx))
+        && callback == f.node.ty(decls, tcx)
+        && matches!(*callback.kind(), ty::Closure(did, args)
+            if args.as_closure().upvar_tys().is_empty()
+            && check_static_closure_def(tcx, did).is_ok())
+}
+
+/// Authenticate the zero-valued primitive default and, for a pair,
+/// the core implementation that applies it to each field.
+fn check_index_default<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    t: ty::Ty<'tcx>,
+) -> Result<()> {
+    let def =
+        tcx.get_diagnostic_item(rustc_span::sym::default_fn).ok_or("missing Default::default")?;
+    super::try_verify_sysroot_default_call(tcx, env, def, tcx.mk_args(&[tcx.types.usize.into()]))?
+        .ok_or("unverified usize default")?;
+    if t == tcx.types.usize {
+        return Ok(());
+    }
+    let instance = ty::Instance::try_resolve(tcx, env, def, tcx.mk_args(&[t.into()]))
+        .map_err(|e| format!("resolving tuple default: {e:?}"))?
+        .ok_or("unresolved tuple default")?;
+    if !matches!(instance.def, ty::InstanceKind::Item(id)
+        if id.krate == def.krate && tcx.associated_item(id).trait_item_def_id() == Some(def))
+    {
+        return Err("non-core tuple default".into());
+    }
+    Ok(())
+}
+
+pub(super) fn option_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    caller: &mir::Body<'tcx>,
+    term: &mir::TerminatorKind<'tcx>,
+    in_cleanup: bool,
+    mode: UnwindMode<'_>,
+) -> Result<Option<RawTerminator>> {
+    if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 || in_cleanup {
+        return Ok(None);
+    }
+    let mir::TerminatorKind::Call { func, args, destination, target: Some(exit), unwind, .. } =
+        term
+    else {
+        return Ok(None);
+    };
+    let Some((did, ga, path)) = direct_core_call_callee(tcx, func) else { return Ok(None) };
+    match path.as_str() {
+        "core::option::Option::<T>::map"
+            if is_static_option_map(tcx, &caller.local_decls, func, args) => {}
+        "core::option::Option::<T>::unwrap_or" | "core::option::Option::<T>::unwrap_or_default"
+            if ga.len() == 1 && ga[0].as_type().is_some_and(|t| index_type(tcx, t)) => {}
+        _ => return Ok(None),
+    }
+    let unwind = unwind_action(*unwind, "Option call", mode)?;
+    let dst = local(destination)?;
+    let instance = ty::Instance::try_resolve(tcx, env, did, ga)
+        .map_err(|e| format!("resolving {path}: {e:?}"))?
+        .ok_or_else(|| format!("unresolved {path}"))?;
+    if !matches!(instance.def, ty::InstanceKind::Item(d) if d == did) || !tcx.is_mir_available(did)
+    {
+        return Err(format!("unexpected sysroot instance for {path}"));
+    }
+    let args = args.iter().map(|a| operand(tcx, env, &a.node)).collect::<Result<_>>()?;
+    let target = Some(exit.as_u32());
+    if path.ends_with("::map") {
+        let callee = static_callback(
+            tcx,
+            env,
+            ga.type_at(2),
+            ga.type_at(0),
+            ga.type_at(1),
+            ty::ClosureKind::FnOnce,
+        )?;
+        return Ok(Some(RawTerminator::LocalCallVia {
+            via: ir::CallVia::OptionMap,
+            callee: CalleeRef::Local(callee),
+            args,
+            dst,
+            target,
+            unwind,
+        }));
+    }
+    let use_default = path.ends_with("::unwrap_or_default");
+    if use_default {
+        check_index_default(tcx, env, ga.type_at(0))?;
+    }
+    Ok(Some(RawTerminator::Resolved(ir::Terminator::CoreCall {
+        op: ir::CoreCallOp::OptionFallback { use_default },
+        args,
+        dst: ir::Place { local: dst, projection: vec![] },
+        target,
+        unwind,
+    })))
+}

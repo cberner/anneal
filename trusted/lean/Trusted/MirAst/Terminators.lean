@@ -381,7 +381,8 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `.numOverflowingAdd`, `.numOverflowingSub`, `.numOverflowingMul`,
   `.nonZeroGet`, `.nonZeroNew`, `.nonZeroNewUnchecked`, `.cmpMin`, `.cmpMax`,
   `.cmpClamp`, `.memReplace`, `.memSwap`, `.optionIsSome`, `.optionIsNone`,
-  `.optionTake`, `.optionUnwrap`, `.defaultVal`, `.refIntPartialEq`,
+  `.optionTake`, `.optionUnwrap`, `.optionFallback`, `.defaultVal`,
+  `.refIntPartialEq`,
   `.refIntOrdCmp`, and `.unitPartialEq`
   model the corresponding `core` slice, scalar, `NonZero`, `cmp`, `default`,
   `mem`, and `Option` operations (`Trusted.MirSemantics.CoreContracts`).
@@ -569,6 +570,7 @@ inductive CoreCallOp where
   | optionIsNone (inner : MirTy)
   | optionTake (inner : MirTy)
   | optionUnwrap (inner : MirTy)
+  | optionFallback (useDefault : Bool)
   | tryBranchResult (ok err : MirTy)
   | tryBranchOption (inner : MirTy)
   | fromResidualResult (ok err : MirTy)
@@ -743,11 +745,11 @@ structure SysrootNumOp where
   width : IntWidth
   signed : Bool
 
-/-- How a `TerminatorKind.callVia` reaches its captured callee: a sysroot
-function whose body only prepares the arguments of one call to a crate-local
-method (`callee`) and post-processes its result, executed as that call. The
-sysroot function is identified at capture time, and capture checks its
-`tcx.instance_mir` against the shape described here at `rust-lang/rust`
+/-- How a `TerminatorKind.callVia` reaches its captured callee. Capture
+identifies the sysroot method and the local method or closure it invokes.
+For the forwarding implementations below, capture checks `tcx.instance_mir`.
+For callbacks, it resolves the concrete Fn trait method, and the Tree
+Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`.
 
 - `.refPartialEq negate` is `<&A as PartialEq<&B>>::{eq, ne}`, `core`'s
@@ -803,8 +805,16 @@ sysroot function is identified at capture time, and capture checks its
   crate-local `A::partial_cmp`, with them unchanged. A `None` result gives
   `false` (`Option::is_some_and`, `library/core/src/option.rs:658-663`), and
   `Some(o)` gives `greater` for `Greater`, `orEqual` for `Equal`, and
-  `!greater` for `Less`. -/
+  `!greater` for `Less`.
+- `.optionMap` is the selected Tree Borrows contract for the inherent
+  `Option::map` on indices. The callback is a capture-free closure.
+  rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/option.rs:1157-1165:
+  > Some(x) => Some(f(x)),
+  > None => None,
+-/
 inductive CallVia where
+  | optionMap
   | refPartialEq (negate : Bool)
   | boxClone (pointee : MirTy)
   | partialOrd (greater : Bool) (orEqual : Bool)
@@ -898,8 +908,8 @@ Constructor correspondence:
   > }"
 - `.callVia via callee args dst target unwind` corresponds to a direct `FnDef`
   `TerminatorKind::Call` of the sysroot function that `via` names, executed
-  as the call of the captured body `Program.bodies[callee]` that the
-  function's body makes (`CallVia`, Profile v2).
+  with a `CallVia` contract that can invoke `Program.bodies[callee]`
+  (v2 forwarding methods or Tree Borrows callbacks).
 - `.drop place target unwind` corresponds to
   `TerminatorKind::Drop { place, target, unwind, .. }` after drop elaboration
   (Profile v2; `compiler/rustc_middle/src/mir/syntax.rs:744-746`,

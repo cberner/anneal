@@ -491,6 +491,10 @@ pub enum CoreCallOp {
     OptionUnwrap {
         inner: Ty,
     },
+    /// Option::unwrap_or (explicit argument) or Option::unwrap_or_default.
+    OptionFallback {
+        use_default: bool,
+    },
     /// `<Result<ok, err> as Try>::branch`.
     TryBranchResult {
         ok: Ty,
@@ -970,6 +974,8 @@ pub struct SysrootNumOp {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CallVia {
+    /// Option::map calls the static FnOnce body only on Some.
+    OptionMap,
     /// `<&A as PartialEq<&B>>::{eq, ne}`, calling `A::eq` (or an overriding
     /// `A::ne`) with the two dereferenced arguments; `negate` negates the
     /// result for the provided `ne`.
@@ -1167,7 +1173,7 @@ pub(super) fn check_move_disjoint(args: &[Operand], dst: u32) -> Result<(), Stri
 }
 
 /// Check a [`Terminator::CallVia`] against its resolved callee, mirroring
-/// the static checks of `Trusted.MirSemantics.evalCallViaV2`.
+/// the signature checks of `evalCallViaV2` and `evalCallTb`.
 pub(super) fn check_call_via_callee(
     local_tys: &[Ty],
     via: &CallVia,
@@ -1184,6 +1190,29 @@ pub(super) fn check_call_via_callee(
     };
     let params = callee_body.local_tys.iter().skip(1).take(callee_body.arg_count);
     match via {
+        CallVia::OptionMap => {
+            let [opt, closure] = args else {
+                return Err("Option::map expects an Option and a closure".into());
+            };
+            let src = arg_ty(opt);
+            let input = src.as_ref().and_then(Ty::index_option_payload);
+            let output = local_tys.get(dst as usize).and_then(Ty::index_option_payload);
+            let (Some(input), Some(output), Some(env)) = (input, output, arg_ty(closure)) else {
+                return Err("invalid Option::map operands".into());
+            };
+            let [ret, receiver, param, ..] = callee_body.local_tys.as_slice() else {
+                return Err("missing Option::map callback parameters".into());
+            };
+            if callee_body.arg_count != 2
+                || ret != output
+                || param != input
+                || !env.is_empty_env()
+                || !(receiver == &env
+                    || matches!(receiver, Ty::Ref { pointee, .. } if **pointee == env))
+            {
+                return Err("Option::map callback signature mismatch".into());
+            }
+        }
         // `A::eq(&A, &A) -> bool` (or an overriding `A::ne`), called with the
         // `&A`s that the two `&&A` arguments point to.
         CallVia::RefPartialEq { .. } => {
@@ -1432,6 +1461,7 @@ impl Terminator {
                     | CoreCallOp::CmpClamp(_)
                     | CoreCallOp::RangeInclusiveNew
                     | CoreCallOp::RangeRev
+                    | CoreCallOp::OptionFallback { .. }
                     | CoreCallOp::RangeIntoIter
                     | CoreCallOp::RangeNext
                     | CoreCallOp::SliceIter

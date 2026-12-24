@@ -35,6 +35,69 @@ fn captures_usize_range_iterators() {
 }
 
 #[test]
+fn tree_borrows_index_loops_capture_the_some_callback_and_fallback() {
+    let fixture = Capture::new(
+        br#"
+        pub fn selected(v: Option<(usize, usize)>, fallback: usize) -> usize {
+            let (lo, hi) = v.unwrap_or((fallback, fallback));
+            let mut n = v.map(|(a, b)| b - a).unwrap_or_default();
+            for i in lo..hi { n += i; }
+            n
+        }
+        "#,
+    );
+    let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = fixture.lean_source();
+    for op in ["rangeIntoIter", "rangeNext", "optionFallback true", "optionFallback false"] {
+        assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), 1, "{op}: {lean}");
+    }
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let callback = "selected::{closure#0}";
+    assert!(bodies.iter().any(|body| body["identity"].as_str().unwrap().ends_with(callback)));
+    assert_eq!(lean.matches("TerminatorKind.callVia\n").count(), 1);
+    assert_eq!(lean.matches("CallVia.optionMap").count(), 1);
+    assert!(!lean.contains("TerminatorKind.call\n"));
+    assert!(!lean.contains("CoreCallOp.defaultVal"));
+}
+
+#[test]
+fn tree_borrows_index_calls_stay_closed() {
+    for (src, reason) in [
+        (
+            "pub fn selected(v: Option<usize>, n: usize) -> Option<usize> {
+                v.map(move |i| i + n)
+            }",
+            "closure value escapes into a call",
+        ),
+        (
+            "pub fn selected(v: Option<usize>) -> Option<bool> { v.map(|i| i == 0) }",
+            "closure value escapes into a call",
+        ),
+        (
+            "pub fn selected(v: Option<usize>) -> Option<usize> {
+                v.and_then(|x| Some(x))
+            }",
+            "closure value escapes into a call",
+        ),
+        (
+            "#[derive(Default)] pub struct User(usize);
+             pub fn selected(v: Option<User>) -> User { v.unwrap_or_default() }",
+            "unwrap_or_default",
+        ),
+        ("pub fn selected() { for _ in 0u32..5 {} }", "IntoIterator"),
+        ("pub fn selected() { for _ in 1usize..=5 {} }", "RangeInclusive"),
+    ] {
+        let fixture = Capture::new(src.as_bytes());
+        let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(stdout(&out).contains(reason), "{reason}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn refuses_non_usize_range_iterator_protocol() {
     let fixture = Capture::new(
         br#"

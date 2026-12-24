@@ -1289,6 +1289,9 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::OptionTake { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.optionTake {})", ty_at(tys, inner, indent))
         }
+        CoreCallOp::OptionFallback { use_default } => {
+            format!("(Trusted.MirAst.CoreCallOp.optionFallback {use_default})")
+        }
         CoreCallOp::OptionUnwrap { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.optionUnwrap {})", ty_at(tys, inner, indent))
         }
@@ -1639,6 +1642,7 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
         Terminator::CallVia { via, callee, args, dst, target, unwind } => {
             let child_pad = " ".repeat(indent + 2);
             let via = match via {
+                crate::ir::CallVia::OptionMap => "Trusted.MirAst.CallVia.optionMap".into(),
                 crate::ir::CallVia::RefPartialEq { negate } => {
                     format!("(Trusted.MirAst.CallVia.refPartialEq {negate})")
                 }

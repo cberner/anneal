@@ -3177,11 +3177,16 @@ impl Body {
                                 && matches!(&dst_ty, Ty::Struct(s) if s.is_synthetic() && s.fields() == [range.clone()]) =>
                             {}
                         (CoreCallOp::RangeIntoIter, [iter])
-                            if *iter == dst_ty && iter.is_range_iterator() => {}
+                            if *iter == dst_ty
+                                && iter.is_range_iterator()
+                                && (mode != AliasingMode::TreeBorrowsV3
+                                    || matches!(iter, Ty::Range { .. })) => {}
                         (
                             CoreCallOp::RangeNext,
                             [Ty::Ref { mutability: Mutability::Mut, pointee }],
                         ) if pointee.is_range_iterator()
+                            && (mode != AliasingMode::TreeBorrowsV3
+                                || matches!(&**pointee, Ty::Range { .. }))
                             && dst_ty == Ty::Option { elem: Box::new(usize_ty.clone()) } => {}
                         (CoreCallOp::IntFrom { src, dst }, [arg_ty])
                             if src.lossless_from_admitted(*dst)
@@ -3653,6 +3658,14 @@ impl Body {
                             && inner.is_option_payload_supported_v2()
                             && matches!(&**pointee, Ty::Option { elem } if **elem == *inner)
                             && dst_ty == Ty::Option { elem: Box::new(inner.clone()) } => {}
+                        (CoreCallOp::OptionFallback { use_default }, [opt, rest @ ..])
+                            if mode == AliasingMode::TreeBorrowsV3
+                                && opt.index_option_payload() == Some(&dst_ty)
+                                && if *use_default {
+                                    rest.is_empty()
+                                } else {
+                                    rest == std::slice::from_ref(&dst_ty)
+                                } => {}
                         (CoreCallOp::OptionUnwrap { inner }, [opt_ty])
                             if (*opt_ty == Ty::Option { elem: Box::new(inner.clone()) }
                                 || (matches!(inner, Ty::NonZero(_))
@@ -4443,6 +4456,16 @@ impl Body {
                     let dst_ty = check_local(&local_tys, *dst, "call destination")?;
                     check_move_disjoint(args, *dst)?;
                     match via {
+                        CallVia::OptionMap => {
+                            if mode != AliasingMode::TreeBorrowsV3
+                                || target.is_none()
+                                || !matches!(arg_tys.as_slice(), [opt, env]
+                                    if opt.index_option_payload().is_some() && env.is_empty_env())
+                                || dst_ty.index_option_payload().is_none()
+                            {
+                                return Err("invalid Option::map signature".into());
+                            }
+                        }
                         // `<&A as PartialEq<&A>>::{eq, ne}` compares two
                         // `&&A` of one admitted crate-local type and returns
                         // `bool`.
@@ -5329,6 +5352,7 @@ impl Body {
                         | CoreCallOp::CmpClamp(_)
                         | CoreCallOp::RangeInclusiveNew
                         | CoreCallOp::RangeRev
+                        | CoreCallOp::OptionFallback { .. }
                         | CoreCallOp::RangeIntoIter
                         | CoreCallOp::RangeNext
                         | CoreCallOp::SliceIter
@@ -5407,7 +5431,9 @@ impl Body {
                 }
                 Terminator::CallVia { via, args, .. } => {
                     match via {
-                        CallVia::RefPartialEq { .. } | CallVia::PartialOrd { .. } => {}
+                        CallVia::OptionMap
+                        | CallVia::RefPartialEq { .. }
+                        | CallVia::PartialOrd { .. } => {}
                         CallVia::BoxClone { pointee } => f(pointee),
                     }
                     for a in args {

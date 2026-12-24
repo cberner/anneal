@@ -2515,6 +2515,12 @@ reason = "tier1_candidate"
 note = "Pure Option helper; candidate for Tier-1 0-TCB MIR lowering."
 
 [[excluded]]
+lean_ctor = "optionFallback"
+rust_variant = "OptionFallback"
+reason = "tier1_candidate"
+note = "Index Option defaults or explicit fallbacks, with capture restricted to Tree Borrows."
+
+[[excluded]]
 lean_ctor = "tryBranchResult"
 rust_variant = "TryBranchResult"
 reason = "tier1_candidate"

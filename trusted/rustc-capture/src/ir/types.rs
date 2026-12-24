@@ -1886,6 +1886,24 @@ impl Ty {
                 if pointee.slice_iterator_fields().is_some())
     }
 
+    /// The closed Option contracts accept exactly a machine word or
+    /// rustc's layout for a pair of words. The latter uses the general
+    /// payload enum encoding.
+    pub(super) fn index_option_payload(&self) -> Option<&Ty> {
+        let word = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
+        match self {
+            Self::Option { elem } if **elem == word => Some(elem),
+            _ => self.adt_option_payload().filter(|elem| {
+                matches!(elem, Self::Struct(s) if s.is_synthetic()
+                    && s.fields() == [word.clone(), word])
+            }),
+        }
+    }
+
+    pub(super) fn is_empty_env(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.fields().is_empty() && self.v2_layout() == Some((0, 0)))
+    }
+
     pub(super) fn is_usize_inclusive(&self) -> bool {
         let u = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
         matches!(self, Self::Struct(s) if s.is_synthetic() && s.fields() == [u.clone(), u, Self::Bool])

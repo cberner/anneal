@@ -1560,6 +1560,22 @@ theorem copy_from_slice_tb_accesses (mem : MemoryState) :
     copy 1 = .ok ([], retags 1) :=
   ⟨rfl, rfl⟩
 
+/-- Both queries borrow the whole receiver but read only the tag. -/
+theorem option_tag_tb_accesses (mem : MemoryState) :
+    let word := MirTy.int .isize false
+    let query := fun op =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem op []
+        [(.ref .shared (.option word), .ptr ⟨some 2, 8, .isize⟩)]
+    let read : MemAccess := { kind := .read, allocId := 2, offset := 8, size := 8 }
+    let loan : TbMemAccess := { kind := .read, allocId := 2, offset := 8, size := 16 }
+    let v2 := fun op => nonAtomicCoreOpAccesses mem op
+      [(.ref .shared (.option word), .ptr ⟨some 2, 8, .isize⟩)]
+    let full := MemAccess.mk .read 2 8 16
+    query (.optionIsSome word) = .ok ([read], [loan]) ∧
+    query (.optionIsNone word) = .ok ([read], [loan]) ∧
+    v2 (.optionIsSome word) = .ok [full] ∧ v2 (.optionIsNone word) = .ok [full] :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 /-- Trace a complete call step with a normal return edge. Allocation 1 is
 an unrelated indirect local. Allocation 2 carries a protected function
 argument. Unwinding out of this frame must touch both. -/
@@ -1727,6 +1743,23 @@ theorem result_unwrap_call_trace :
      sliceStepEnd p st (fun | .unwound _ => true | _ => false)) =
       some ([false, true, true], [], 0) :=
   ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Branching on a present slice retags the input and the view in
+Continue. None carries no data. -/
+theorem slice_option_branch_accesses (mem : MemoryState) :
+    let slice := MirTy.ref .shared (.slice (.int .i8 false))
+    let opt := MirTy.adtEnum
+      ⟨11, 16, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+        18446744073709551615, .niche 1 0 0 0⟩
+      [.struct_ ⟨12, 16, 3, []⟩ [], .struct_ ⟨13, 16, 3, [0]⟩ [slice]]
+    let branch := fun v =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
+        (.tryBranchOption slice) [] [(opt, v)]
+    let view := Val.slicePtr ⟨some 2, 1, .isize⟩ 3
+    let read : TbMemAccess := { kind := .read, allocId := 2, offset := 1, size := 3 }
+    branch (.adtVal 1 (.tuple [view])) = .ok ([], [read, read]) ∧
+    branch (.adtVal 0 (.tuple [])) = .ok ([], []) :=
+  ⟨rfl, rfl⟩
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

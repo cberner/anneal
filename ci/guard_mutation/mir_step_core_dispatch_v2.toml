@@ -826,6 +826,54 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "page_option_tag_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Option<usize> discriminant tests do not read inactive payload bytes."
+anchor = "tbReadIntegerBytes st1 p selfTag IntWidth.isize.byteSize"
+replacement = "tbReadIntegerBytes st1 p selfTag lay.size"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_integer_reads"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_integer_read_provenance"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Integer-only contracts must not decode pointer offsets as data"
+anchor = "        if tbBytesHaveNoProv ((a.bytes.drop off).take size) then .ok st1"
+replacement = "        if true then .ok st1"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_integer_reads"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_range_next_start"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A successful next writes exactly the start field through the range loan"
+anchor = "          match tbAccessMem st2 p.allocId loan off 8 .write, p.allocId with"
+replacement = "          match tbAccessMem st2 p.allocId loan off 8 .read, p.allocId with"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_range_next"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_range_next_exhausted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "An exhausted next does not write through the range loan"
+anchor = "        | .ok (.optionVal Option.none) mem2 => (.ok (.optionVal Option.none) mem2, .none, st2)"
+replacement = "        -- Treat the exhausted iterator like a successful advancement."
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_range_next"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_slice_get_range_reborrow"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
@@ -1167,6 +1215,8 @@ anchor = """
         runSlice .shared inMut optTy (.ptr p) t0 fun st1 selfTag =>
           let stReadRes : Except FaultKind StateTb :=
             if Nat.beq lay.size 0 then .ok st1
+            else if MirTy.beq optTy (.option (.int .isize false)) then
+              tbReadIntegerBytes st1 p selfTag IntWidth.isize.byteSize
             else
               tbAccessMem st1 p.allocId (tbExtractPtrTag? selfTag)
                 p.offsetBytes.toNat lay.size .read

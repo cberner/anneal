@@ -16,6 +16,7 @@ mod int_from;
 mod int_try_from;
 mod iterators;
 mod non_null;
+mod option;
 mod panic_format;
 mod partial_eq_ord;
 mod slice_to_array;
@@ -59,6 +60,7 @@ pub(super) use self::int_try_from::*;
 pub(super) use self::iterators::*;
 pub(crate) use self::non_null::check_non_null_rvalue;
 pub(super) use self::non_null::*;
+pub(super) use self::option::is_static_option_map;
 pub(crate) use self::panic_format::{PanicFormatErasure, compute_panic_format_erasure};
 pub(super) use self::partial_eq_ord::*;
 pub(super) use self::slice_to_array::*;
@@ -570,6 +572,11 @@ pub(super) fn terminator<'tcx>(
                     target: Some(target_bb.as_u32()),
                     unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                 });
+            }
+            if let Some(term) =
+                option::option_call(tcx, typing_env, body, term, in_cleanup, call_unwind_mode)?
+            {
+                return Ok(term);
             }
             // Sysroot `core::mem::drop::<T>(x)` moves `x` into a fresh local
             // and runs `T`'s drop glue (`bb0: drop(_1) -> bb1; bb1: return`),

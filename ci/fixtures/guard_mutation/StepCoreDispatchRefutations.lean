@@ -590,6 +590,83 @@ private noncomputable def tbTwoAllocState : StateTb :=
     callerMem := ⟨[tbSliceAlloc1, tbSliceAlloc2]⟩
     mem := mem }
 
+/-- Pointer-offset bytes cannot be interpreted as ordinary integers.
+The same bits without provenance are valid. A failing length comparison
+never reads the slice elements. -/
+theorem refute_page_integer_reads :
+    let word := MirTy.int .isize false
+    let byte := MirTy.int .i8 false
+    let tagged := fun (tag prov : Option Nat) =>
+      let a : Allocation :=
+        { allocId := 1, alignLog2 := 3, mutability := .mut
+          bytes := List.replicate 8 (.init 0 tag) ++ List.replicate 8 (.init 0 prov)
+          live := true }
+      ({ frames := [], nextFrameId := 2, nextTag := 2
+         tbState := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 16
+         memTags := [], allocRootTags := [(1, 1)]
+         mem := { allocations := [a], nextAllocId := 2 } } : StateTb)
+    let st := tagged none
+    let run := fun prov op arg ty =>
+      (execCoreCallTb { implicitWrites := false } 0 { isFreeze := true }
+        (st prov) op [arg] [.ptrTag (some 1)] ty).1
+    let ptr := Val.ptr ⟨some 1, 0, .isize⟩
+    let next := fun prov =>
+      run prov .rangeNext (.ref .mut (.range word), ptr) (.option word)
+    let badTag :=
+      (execCoreCallTb { implicitWrites := false } 0 { isFreeze := true }
+        (tagged (some 1) none) (.optionIsSome word)
+        [(.ref .shared (.option word), ptr)] [.ptrTag (some 1)] .bool).1
+    let isNone := fun prov =>
+      run prov (.optionIsNone word) (.ref .shared (.option word), ptr) .bool
+    let arr := fun (n : Nat) prov =>
+      let res : MirTy := .adtEnum
+        { id := 7103, size := n + 1, alignLog2 := 0
+          discrWidth := .isize, discrSigned := true, discriminants := [0, 1]
+          tagOffset := 0, tagWidth := .i8, tagSigned := false
+          tagValidStart := 0, tagValidEnd := 1, encoding := .direct }
+        [.struct_ ⟨7104, n + 1, 0, [1]⟩ [.array byte n],
+         .struct_ ⟨7105, n + 1, 0, [1]⟩ [.struct_ ⟨7101, 0, 0, [0]⟩ [.unit]]]
+      run prov (.arrayTryFromSlice byte n)
+        (.ref .shared (.slice byte), .slicePtr ⟨some 1, 8, .isize⟩ 1) res
+    next none = .ok (.optionVal none) (st none).mem ∧
+    next (some 1) = .fault .unsupported ∧
+    isNone none = .ok (.bool true) (st none).mem ∧
+    isNone (some 1) = .ok (.bool true) (st (some 1)).mem ∧
+    badTag = .fault .unsupported ∧
+    arr 1 none = .ok (.adtVal 0 (.tuple [.array [.scalar ⟨.i8, false, 0⟩]])) (st none).mem ∧
+    arr 1 (some 1) = .fault .unsupported ∧
+    arr 2 (some 1) = .ok (.adtVal 1 (.tuple [.tuple [.unit]])) (st (some 1)).mem :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Only a successful next writes start. Protecting that field permits
+exhaustion but prevents advancement. Protecting end permits both. -/
+theorem refute_page_range_next :
+    let usize := MirTy.int .isize false
+    let state : UInt8 → UInt8 → StateTb := fun lo hi =>
+      let word := fun (n : UInt8) => AllocByte.init n none :: List.replicate 7 (.init 0 none)
+      let a : Allocation :=
+        { allocId := 1, alignLog2 := 3, mutability := .mut,
+          bytes := word lo ++ word hi, live := true }
+      { frames := [], nextFrameId := 2, nextTag := 2,
+        tbState := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 16,
+        memTags := [], allocRootTags := [(1, 1)], callerMem := ⟨[a]⟩,
+        mem := { allocations := [a], nextAllocId := 2 } }
+    let next := fun (st : StateTb) =>
+      execCoreCallTb { implicitWrites := false } 0 { isFreeze := true }
+        st .rangeNext [(.ref .mut (.range usize), .ptr ⟨some 1, 0, .isize⟩)]
+        [.ptrTag (some 1)] (.option usize)
+    let nextWithLoan := fun (lo hi : UInt8) (off : UInt64) =>
+      match tbBeginTransientSliceCall { implicitWrites := false } { isFreeze := true }
+          (state lo hi) (.ref .shared usize) (.ptr ⟨some 1, off, .isize⟩)
+          (.ptrTag (some 1)) with
+      | .error _ => CoreCallOutcome.fault .unsupported
+      | .ok (_, st, _) => (next st).1
+    nextWithLoan 2 3 0 = .fault .undefined ∧
+    nextWithLoan 2 3 8 = .ok (.optionVal (some (iteratorUsize 2))) (state 3 3).mem ∧
+    nextWithLoan 3 3 0 = .ok (.optionVal none) (state 3 3).mem ∧
+    nextWithLoan 4 3 0 = .ok (.optionVal none) (state 4 3).mem :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 /-- A successful checked range inherits a fresh child tag, usable after
 the transient call returns. A reversed range returns no tag. -/
 theorem refute_page_slice_get_range_reborrow :

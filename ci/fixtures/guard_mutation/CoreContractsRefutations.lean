@@ -1430,6 +1430,22 @@ private noncomputable def sliceBytesMem (bytes : List AllocByte) :
 private noncomputable def sliceInitMem : MemoryState :=
   sliceBytesMem [.init 10 none, .init 20 none, .init 30 none, .init 40 none]
 
+/-- The implicit default takes no extra operand. An explicit fallback
+is supplied even on Some, where the payload wins. -/
+theorem refute_page_option_fallback :
+    let w := MirTy.int .isize false
+    let pick := fun (useDefault : Bool) (v : Option Val) (rest : List (MirTy × Val)) =>
+      execCoreContractOpOutcome sliceInitMem (.optionFallback useDefault)
+        ((.option w, .optionVal v) :: rest) w
+    let arg := [(w, iteratorUsize 7)]
+    pick false none arg = .ok (iteratorUsize 7) sliceInitMem ∧
+    pick false (some (iteratorUsize 5)) arg = .ok (iteratorUsize 5) sliceInitMem ∧
+    pick true none [] = .ok (iteratorUsize 0) sliceInitMem ∧
+    pick true (some (iteratorUsize 5)) [] = .ok (iteratorUsize 5) sliceInitMem ∧
+    pick true none arg = .fault .unsupported ∧
+    pick false (some (iteratorUsize 5)) [] = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- The captured null niche of `Option<&[u8]>`. -/
 private def optBytes : MirTy :=
   .adtEnum

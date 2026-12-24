@@ -1280,9 +1280,40 @@ pub fn size_of_non_null() -> usize {
     compile_captured_lean_if_trusted_sources_present(&lean_path);
 }
 
-/// `NonNull` stays refused everywhere except the top level of a local, and
-/// every producer other than `NonNull::new_unchecked` and `NonNull::cast` is
-/// refused, so no null `NonNull` can reach a captured body.
+#[test]
+fn immediate_options_carry_non_null_without_a_pointer_to_their_bytes() {
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(
+            br#"
+            use core::ptr::NonNull;
+
+            pub fn thin(o: Option<NonNull<u8>>) -> NonNull<u8> { o.unwrap() }
+            pub fn wide(o: Option<NonNull<[u8]>>) -> NonNull<[u8]> { o.unwrap() }
+            pub fn pass(p: NonNull<u8>) -> *mut u8 { Some(p).unwrap().as_ptr() }
+            "#,
+        );
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = cap.lean_source();
+        assert_eq!(lean.matches("CoreCallOp.optionUnwrap").count(), 3, "{lean}");
+        assert!(lean.contains("Rvalue.aggregateOption"), "{lean}");
+        assert!(!lean.contains("MirTy.adtEnum"), "{lean}");
+
+        for ty in ["&Option<P>", "*mut Option<P>", "(Option<P>, u8)", "Option<Option<P>>"] {
+            let src = format!("type P = core::ptr::NonNull<u8>; pub fn selected(_: {ty}) {{}}");
+            let cap = Capture::new(src.as_bytes());
+            let out = cap.selected_command().args(flags).arg("--panic=abort").output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{ty}: {out:?}");
+            let fail = status(&out);
+            assert_eq!(fail["status"], "unsupported", "{ty}: {fail}");
+            assert!(fail.to_string().contains("NonNull"), "{ty}: {fail}");
+            cap.assert_no_capture_artifacts();
+        }
+    }
+}
+
+/// Keep other nested uses of `NonNull` and unmodeled constructors refused.
 #[test]
 fn refuses_nested_and_unmodeled_non_null() {
     for (name, src, needle) in [

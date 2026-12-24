@@ -26,25 +26,24 @@
 //! soundness rests on every `NonNull`-typed value in a captured body being
 //! non-null whenever Rust would require it:
 //!
-//! - `NonNull` is admitted only as the whole type of a local (including
-//!   arguments and the return place). Every other occurrence (a struct, enum,
-//!   tuple, array, or `Option` component, a closure upvar, or the pointee of a
-//!   reference, raw pointer, `Box`, or `Vec`) goes through `types::ty_in`,
-//!   which refuses it. No `NonNull`-typed memory is therefore ever reachable
-//!   through a pointer, so no write at another type can replace a non-null
-//!   value with null, and `Option<NonNull<T>>`'s null niche never arises.
+//! - A whole local (including arguments and the return place) can hold a
+//!   `NonNull<T>` or an immediate `Option<NonNull<T>>`. The latter carries
+//!   an explicit discriminant and has no memory layout. Other occurrences
+//!   (including an Option in a field or behind a pointer) go through
+//!   `types::ty_in`, which refuses them. No pointer can reach these bytes,
+//!   so writes at another type cannot replace the pointer with null or
+//!   change an Option's discriminant through its niche.
 //! - The only producers of a new `NonNull` value are the calls classified by
 //!   [`non_null_core_call_op`]: `new_unchecked` (whose null argument is UB in
 //!   the model) and `cast` of a `NonNull`. Otherwise a value is a copy or
-//!   move of a `NonNull` local or the result of a captured intra-crate call,
+//!   move, possibly through a `Some`, or the result of a captured local call,
 //!   whose body follows the same rules. [`check_non_null_rvalue`] refuses an
 //!   aggregate or cast that would build one, `transmute` stays refused
 //!   (`rvalues::cast_kind`), constants of `*mut T` model type are refused, and
 //!   `core_call_op` refuses `mem::zeroed::<NonNull<T>>()`.
-//! - An argument of the entry function is any `*mut T`, including null. That
-//!   over-approximates the values Rust admits, which is sound for proofs that
-//!   a body is free of undefined behavior; proofs simply cannot assume such an
-//!   argument is non-null.
+//! - An entry argument can carry any `*mut T`, even null, directly or in
+//!   `Some`. That over-approximates the Rust values, so proofs that
+//!   a body is free of undefined behavior cannot assume a non-null argument.
 
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 
@@ -59,8 +58,8 @@ use super::is_nonnull_ptr_ty;
 /// Lower `t` to `*mut T` if it is sysroot `core::ptr::NonNull<T>` (pinned by
 /// [`is_nonnull_ptr_ty`]), or return `None`.
 ///
-/// Only `types::ty` calls this, for a type at the top level of a local. The
-/// pointee is translated as a raw-pointer pointee, which admits an atomic
+/// The local-type translation also checks the payload of a top-level Option.
+/// The pointee is translated as a raw-pointer pointee, admitting an atomic
 /// (see `extract::atomic`) and otherwise goes through `types::ty_in`, so a
 /// nested `NonNull` is refused (see the module documentation). `NonNull<T>`
 /// must be `#[repr(transparent)]` and have exactly `*mut T`'s `rustc` layout,
@@ -142,8 +141,7 @@ fn non_null_as_mut_ptr<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::T
 ///   `CoreCallOp::PtrSliceFromRawParts { mutability: Mut, elem }` for
 ///   `is_sized_no_ref` element types `T`.
 ///
-/// `NonNull::new` (an `Option<NonNull<T>>`, refused as a nested `NonNull`),
-/// `dangling`, and every other method stay refused.
+/// `NonNull::new`, `dangling`, and every other method stay refused.
 /// So do `From<&T>`/`From<&mut T>` and `from_ref`/`from_mut`: a body holding
 /// both a reference and a `NonNull` (a raw pointer in the model) is already
 /// refused because Profile v2 does not model pointer aliasing

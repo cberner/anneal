@@ -43,8 +43,9 @@
 //!   dropped.
 //! - [`check_core_call`] refuses every `core` call whose generic arguments
 //!   or signature mention an atomic type, even inside a struct or enum field,
-//!   except a pointer cast (`CoreCallOp::PtrCast`), which keeps the address
-//!   and provenance and touches no memory. `ptr::read`, `ptr::write`,
+//!   except a pointer cast or `Option::unwrap`. Both preserve the
+//!   address and provenance without touching the atomic. The latter
+//!   returns the checked payload or panics. `ptr::read`, `ptr::write`,
 //!   `ptr::copy`, `mem::size_of`, and the atomic methods themselves are thus
 //!   refused.
 //!
@@ -232,15 +233,16 @@ pub(super) fn check_body<'tcx>(tcx: TyCtxt<'tcx>, body: &mir::Body<'tcx>) -> Res
 
 /// Refuse the `core` call to `def_id` with `fn_args`, classified as `op`, if
 /// its generic arguments or instantiated signature mention an atomic type,
-/// unless it is a pointer cast (`CoreCallOp::PtrCast`), which touches no
-/// memory.
+/// unless it is a pointer cast or an Option unwrap. Neither operation
+/// accesses memory through a raw pointer. Both still require admitted
+/// input and output types.
 pub(super) fn check_core_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     def_id: DefId,
     fn_args: ty::GenericArgsRef<'tcx>,
     op: &ir::CoreCallOp,
 ) -> Result<()> {
-    if matches!(op, ir::CoreCallOp::PtrCast { .. }) {
+    if matches!(op, ir::CoreCallOp::PtrCast { .. } | ir::CoreCallOp::OptionUnwrap { .. }) {
         return Ok(());
     }
     // `mentions_core_atomic` normalizes each type and fails closed, so the
@@ -254,7 +256,7 @@ pub(super) fn check_core_call<'tcx>(
         .any(|t| mentions_core_atomic(tcx, t));
     if mentions {
         return Err(format!(
-            "core call `{}` is unsupported: only pointer casts may mention an atomic type",
+            "core call `{}` is unsupported: only pointer casts and Option unwrap may mention an atomic type",
             tcx.def_path_str_with_args(def_id, fn_args)
         ));
     }

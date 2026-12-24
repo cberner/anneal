@@ -2113,8 +2113,8 @@ fn fmt_formatter_ty_predicates_layout_and_fail_closed_matrix() {
     let box_fmt = Ty::Box { pointee: Box::new(fmt.clone()) };
     let vec_fmt = Ty::Vec { elem: Box::new(fmt.clone()) };
 
-    // Only `&mut core::fmt::Formatter<'_>` is an admitted local, carrying an
-    // 8-byte thin pointer layout; bare `Formatter` is layout-opaque.
+    // The thin mutable reference can also pass through an immediate
+    // Option. Neither the Option nor bare Formatter has a modeled layout.
     assert!(!fmt.is_sized());
     assert_eq!(fmt.v2_layout(), None);
     assert!(!fmt.is_supported_v2_local());
@@ -2129,13 +2129,15 @@ fn fmt_formatter_ty_predicates_layout_and_fail_closed_matrix() {
     assert!(mut_fmt.has_ref_v2());
     assert!(!mut_fmt.has_raw_ptr_v2());
     assert!(!mut_fmt.is_option_payload_supported_v2());
+    assert!(opt_mut_fmt.is_supported_v2_local());
+    assert_eq!(opt_mut_fmt.v2_layout(), None);
+    assert!(!opt_mut_fmt.is_supported_v2_pointee());
 
     for refused in [
         shared_fmt,
         raw_const_fmt,
         raw_mut_fmt,
         nested_fmt,
-        opt_mut_fmt,
         slice_fmt,
         arr_fmt,
         box_fmt,

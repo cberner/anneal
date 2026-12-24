@@ -1235,6 +1235,54 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "page_option_freeze"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "An immediate pointer payload keeps the local freeze map."
+anchor = "refsValidInMemTbCore vtables sff m iv inner facts"
+replacement = "refsValidInMemTbCore vtables sff m iv inner { isFreeze := true }"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_freeze"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_owner"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Include borrowed buffer elements carried through Some."
+anchor = "| .option elem, .optionVal (some inner) => tbOwnerBorrowSpans m elem inner"
+replacement = "| .option _, .optionVal (some _) => .ok []"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_owner"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_depth"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Count reference depth through Some."
+anchor = "| .array elem _ | .option elem => tyRefNestDepthTb elem"
+replacement = "| .array elem _ => tyRefNestDepthTb elem"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_nested"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_nested"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Follow references stored inside an active Option payload."
+anchor = "tbNestedRefsWalk m validateRefs follow elem inner"
+replacement = ".ok ()"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_nested"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_builder_read_only"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"

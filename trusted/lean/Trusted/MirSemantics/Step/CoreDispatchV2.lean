@@ -2352,14 +2352,15 @@ noncomputable def tbSplitSliceTags (st : StateTb) (inMut : Mutability)
     .ok (st, .seq [.ptrTag Option.none, .ptrTag Option.none])
   | _, _, _ => .error .unsupported
 
-/-- Begin a transient `FnEntry` protector frame for a slice-taking `CoreCallOp`
-and retag the full input slice `self` under `tmeta.implicitWrites` (failing
-`.undefined` on disabled or frozen `&mut` slices before any bounds check or
-empty-subslice return). -/
+/-- Begin a transient `FnEntry` protector frame and retag the input
+under `tmeta.implicitWrites`. For a slice-taking operation this checks
+the full slice before bounds checks or empty-subslice returns. For a
+moved Option payload use the payload's own size and field facts. -/
 noncomputable def tbBeginTransientSliceCall (tmeta : TbTypeMeta)
     (recvFacts : MiriTypeFacts) (st : StateTb)
     (inTy : MirTy) (inVal : Val) (inTag : TbTagVal)
-    (vtables : List VTableDesc := []) :
+    (vtables : List VTableDesc := []) (ptSizeOpt : Option Nat := none)
+    (sff : List ((Nat × Nat) × MiriTypeFacts) := []) :
     Except FaultKind (Nat × StateTb × TbTagVal) :=
   let fid := st.nextFrameId
   match miriBeginFrame st.tbState fid with
@@ -2368,7 +2369,7 @@ noncomputable def tbBeginTransientSliceCall (tmeta : TbTypeMeta)
     let stFrame : StateTb :=
       { st with nextFrameId := fid + 1, tbState := tbBegin }
     match tbReborrowVal stFrame (Option.some fid) .fnEntry tmeta.implicitWrites
-        inTy inVal inTag recvFacts Option.none vtables with
+        inTy inVal inTag recvFacts ptSizeOpt vtables sff with
     | .error fk => .error fk
     | .ok (stRetagged, selfTag) => .ok (fid, stRetagged, selfTag)
 
@@ -2599,6 +2600,39 @@ noncomputable def tbUnwrapAdtOptionTag (inner : MirTy) (t0 : TbTagVal) :
   match t0 with
   | .some (.seq [tv]) => .ok tv
   | _ => if tyHasRefV2 inner || tyHasRawPtrTb inner then .error .unsupported else .ok .none
+
+/-- Move the active payload through the call and return retags.
+"pub const fn unwrap(self) -> T" and "Some(val) => val,"
+(library/core/src/option.rs:1010-1015, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1). An immediate Option and
+an enum layout have different tag wrappers but the same active value.
+Use the Tree Borrows checks of `tbRefsValidList` for the payload. In
+particular, a valid borrowed struct can itself contain references.
+Use the same `.fnEntry` mode as `tbRetagParamsLoop`, then derive the
+result under the transient protector, even for a mutable reference
+whose entry retag can perform an implicit write. -/
+noncomputable def tbUnwrapSome (tmeta : TbTypeMeta) (dstId : Nat)
+    (vtables : List VTableDesc) (st : StateTb) (inner : MirTy) (v : Val)
+    (tag : TbTagVal) : CoreCallOutcome × TbTagVal × StateTb :=
+  let facts := lookupLocalFacts dstId tmeta.localFacts
+  let sz := lookupPointeeSize dstId tmeta.pointeeSizes
+  if !checkValV2 v inner then (.fault .undefined, .none, st)
+  else if !entryRefsValidTb tmeta st.mem dstId [inner] [v] vtables then
+    match refsValidInMemTb st.mem inner v facts sz vtables tmeta.structFieldFacts with
+    | .error k => (.fault k, .none, st)
+    | .ok () => (.fault .undefined, .none, st)
+  else if !spansPairwiseDisjoint (tbEntryValueSpans tmeta st.mem dstId
+      [inner] [v] vtables) then (.fault .undefined, .none, st)
+  else if !tyHasRefV2 inner then (.ok v st.mem, tag, st)
+  else match tbBeginTransientSliceCall tmeta facts st inner v tag vtables sz
+      tmeta.structFieldFacts with
+    | .error k => (.fault k, .none, st)
+    | .ok (fid, st1, entryTag) =>
+      match tbReborrowVal st1 Option.none .default_ false inner v entryTag facts sz
+          vtables tmeta.structFieldFacts with
+      | .error k => (.fault k, .none, st1)
+      | .ok (st2, resultTag) =>
+        tbEndTransientSliceCall fid (.ok v st2.mem, resultTag, st2)
 
 /-- Enforce the non-pointer case of `tbCheckMemProvOk` before a v2
 integer decoder sees the bytes. An allocation-relative offset is not an
@@ -3430,14 +3464,29 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
                 let cleared := tbClearMemTagsRange aid p.offsetBytes.toNat lay.size st2.memTags
                 let tags2 := tbRecordValTags aid p.offsetBytes.toNat optTy (.adtVal 0 (.tuple [])) .none cleared
                 (.ok oldVal mem2, oldTv, { st2 with mem := mem2, memTags := tags2 })
-  | .optionUnwrap inner, [(.adtEnum _ _, .adtVal _ _)], t0 :: _ =>
-    match execCoreCallOpWithVTablesOutcome vtables st.mem op args dstTy with
-    | .fault k => (.fault k, .none, st)
-    | .panicked => (.panicked, .none, st)
-    | .ok resVal mem2 =>
-      match tbUnwrapAdtOptionTag inner t0 with
-      | .error k => (.fault k, .none, st)
-      | .ok innerTag => reborrowRes st resVal mem2 innerTag
+  | .optionUnwrap inner, [(.option inInner, .optionVal value)], [t0] =>
+    -- "None => unwrap_failed()," (see tbUnwrapSome for the source).
+    if !MirTy.beq inner inInner || !MirTy.beq inner dstTy then
+      (.fault .unsupported, .none, st)
+    else match value with
+      | Option.none => (.panicked, .none, st)
+      | Option.some v =>
+        if !tyHasRefV2 inner && !tyHasRawPtrTb inner then
+          tbUnwrapSome tmeta dstId vtables st inner v .none
+        else match t0 with
+        | .some tag => tbUnwrapSome tmeta dstId vtables st inner v tag
+        | _ => (.fault .unsupported, .none, st)
+  | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)], [t0] =>
+    if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
+        (layoutOfTyV2 (.option inner)).isSome then
+      (.fault .unsupported, .none, st)
+    else match i, p with
+      | 0, .tuple [] => (.panicked, .none, st)
+      | 1, .tuple [v] =>
+        match tbUnwrapAdtOptionTag inner t0 with
+        | .error k => (.fault k, .none, st)
+        | .ok tag => tbUnwrapSome tmeta dstId vtables st inner v tag
+      | _, _ => (.fault .undefined, .none, st)
   | .ptrCopyNonoverlapping _ elem,
       [(.rawPtr _ _, .ptr srcPtr), (.rawPtr .mut _, .ptr dstPtr),
        (.int .isize false, .scalar countSv)], tSrc :: tDst :: _ =>

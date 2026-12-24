@@ -1768,7 +1768,8 @@ theorem result_unwrap_call_trace :
 
 /-- Both zero-width windows and unwrapping an absent last element can
 unwind past a normal return edge. The terminating case keeps the frame.
-A successful last and unwrap each retag exactly the final element. -/
+A successful last retags the final element. Unwrap retags that
+element at entry and on return. -/
 theorem window_and_last_accesses :
     let word := MirTy.int .isize false
     let item := MirTy.ref .shared word
@@ -1801,8 +1802,117 @@ theorem window_and_last_accesses :
     unwrap .continue_ = .ok ([free], [release]) ∧
     trace .sliceWindows [input, (word, .scalar ⟨.isize, false, 1⟩)] = .ok ([], [read, read]) ∧
     trace (.sliceLast word) [input] = .ok ([], [read, tail]) ∧
-    trace (.optionUnwrap item) [(opt, .adtVal 1 (.tuple [last]))] = .ok ([], [tail]) :=
+    trace (.optionUnwrap item) [(opt, .adtVal 1 (.tuple [last]))] =
+      .ok ([], [tail, tail]) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The mixed pointee has a byte at field offset one and an opaque
+cell at offset zero. Validate the byte through a reference slot and
+in each slice element. Uninitialized cell contents remain unobserved. -/
+theorem page_unwrap_mixed_slot_accesses :
+    let byte := MirTy.int .i8 false
+    let pair := MirTy.struct_ ⟨23, 2, 0, [1, 0]⟩ [byte, .unsafeCell byte]
+    let inner := MirTy.ref .shared pair
+    let ty := MirTy.ref .shared inner
+    let p : PtrVal := ⟨some 2, 1, .isize⟩
+    let slot := Val.ptr ⟨some 1, 0, .isize⟩
+    let encoded := match encodeValV2 profileV2TargetEndian inner (.ptr p) with
+      | .ok bs => bs
+      | .error _ => []
+    let mem : AllocByte → MemoryState := fun x =>
+      { allocations := [
+          { allocId := 1, alignLog2 := 3, mutability := .shared, bytes := encoded },
+          { allocId := 2, alignLog2 := 0, mutability := .shared,
+            bytes := [.uninit, .uninit, x, .uninit, .init 5 none] }], nextAllocId := 3 }
+    let valid := mem (.init 4 none)
+    let slice := MirTy.ref .shared (.slice pair)
+    let run := fun t v => nonAtomicCoreOpAccesses valid (.optionUnwrap t)
+      [(.option t, .optionVal (some v))]
+    refsValidInMem valid ty slot = true ∧
+    refsValidInMem (mem .uninit) ty slot = false ∧
+    refsValidInMem valid slice (.slicePtr p 2) = true ∧
+    refsValidInMem (mem .uninit) slice (.slicePtr p 2) = false ∧
+    run ty slot = .ok [.mk .read 1 0 8, .mk .read 2 2 1] ∧
+    run slice (.slicePtr p 2) = .ok [.mk .read 2 2 1, .mk .read 2 4 1] ∧
+    run slice (.slicePtr p 0) = .ok [] :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Unwrapping a shared reference to a reference slot reads the pointer
+and the integer it designates. None reads neither one. -/
+theorem page_unwrap_slot_accesses :
+    let inner := MirTy.ref .shared (.int .i32 false)
+    let ty := MirTy.ref .shared inner
+    let word := Val.ptr ⟨some 2, 4, .isize⟩
+    let slot := Val.ptr ⟨some 1, 0, .isize⟩
+    let encoded := match encodeValV2 profileV2TargetEndian inner word with
+      | .ok bs => bs
+      | .error _ => []
+    let mem := fun x =>
+      { allocations := [
+          { allocId := 1, alignLog2 := 3, mutability := .shared, bytes := encoded },
+          { allocId := 2, alignLog2 := 2, mutability := .shared,
+            bytes := [.uninit, .uninit, .uninit, .uninit, .init 1 none,
+                      .init 2 none, .init 3 none, x] }], nextAllocId := 3 : MemoryState }
+    let valid := mem (.init 4 none)
+    let run := fun v => nonAtomicCoreOpAccesses valid (.optionUnwrap ty)
+      [(.option ty, .optionVal v)]
+    refsValidInMem valid ty slot = true ∧
+    refsValidInMem (mem .uninit) ty slot = false ∧
+    run (some slot) = .ok [.mk .read 1 0 8, .mk .read 2 4 4] ∧
+    run none = .ok [] :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Both unwrap representations validate the references in Some. Neither
+the absent payload nor inactive variants contribute reads. -/
+theorem page_unwrap_validation_accesses (mem : MemoryState) :
+    let view := MirTy.ref .shared (.slice (.int .i8 false))
+    let a := Val.slicePtr ⟨some 1, 2, .isize⟩ 3
+    let b := Val.slicePtr ⟨some 2, 5, .isize⟩ 7
+    let pair := MirTy.struct_ ⟨13, 32, 3, [0, 16]⟩ [view, view]
+    let opt := MirTy.adtEnum
+      ⟨15, 16, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+        18446744073709551615, .niche 1 0 0 0⟩
+      [.struct_ ⟨16, 16, 3, []⟩ [], .struct_ ⟨17, 16, 3, [0]⟩ [view]]
+    let trace := fun inner t v =>
+      nonAtomicCoreOpAccesses mem (.optionUnwrap inner) [(t, v)]
+    let read := MemAccess.mk .read 1 2 3
+    let someView := Val.adtVal 1 (.tuple [a])
+    let absent := Val.adtVal 0 (.tuple [])
+    trace pair (.option pair) (.optionVal (some (.tuple [a, b]))) =
+      .ok [read, MemAccess.mk .read 2 5 7] ∧
+    trace pair (.option pair) (.optionVal none) = .ok [] ∧
+    trace view opt someView = .ok [read] ∧
+    trace view opt absent = .ok [] ∧
+    trace opt (.option opt) (.optionVal (some someView)) = .ok [read] ∧
+    trace opt (.option opt) (.optionVal (some absent)) = .ok [] :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Unwrapping a borrowed slice retags the view, including inside an
+iterator pair. None has no return access. -/
+theorem page_unwrap_accesses (mem : MemoryState) :
+    let word := MirTy.int .isize false
+    let view := MirTy.ref .shared (.slice (.int .i8 false))
+    let data := Val.slicePtr ⟨some 1, 2, .isize⟩ 3
+    let opt := MirTy.adtEnum
+      ⟨15, 16, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+        18446744073709551615, .niche 1 0 0 0⟩
+      [.struct_ ⟨16, 16, 3, []⟩ [], .struct_ ⟨17, 16, 3, [0]⟩ [view]]
+    let pair := MirTy.tuple [word, view]
+    let value := Val.tuple [.scalar ⟨.isize, false, 4⟩, data]
+    let trace := fun inner t v =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
+        (.optionUnwrap inner) [] [(t, v)]
+    let read : TbMemAccess := { kind := .read, allocId := 1, offset := 2, size := 3 }
+    let mutable := MirTy.ref .mut (.slice (.int .i8 false))
+    let unique := nonAtomicCoreOpAccessesTb [] { implicitWrites := true } mem
+      (.optionUnwrap mutable) [] [(.option mutable, .optionVal (some data))]
+    let write : TbMemAccess := { read with kind := .write }
+    trace view opt (.adtVal 1 (.tuple [data])) = .ok ([], [read, read]) ∧
+    trace view opt (.adtVal 0 (.tuple [])) = .ok ([], []) ∧
+    trace pair (.option pair) (.optionVal (some value)) = .ok ([], [read, read]) ∧
+    trace pair (.option pair) (.optionVal none) = .ok ([], []) ∧
+    unique = .ok ([], [write, read]) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Reading a window inspects both the slice and its nonzero width.
 Advancing borrows the yielded prefix and the remaining tail, then

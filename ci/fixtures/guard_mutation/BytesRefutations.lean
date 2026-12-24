@@ -1303,15 +1303,18 @@ theorem refute_enum_v2_ref_enum_fields :
          .struct_ ⟨72, 16, 3, [8]⟩ [.box (.int .i8 false)]]) = false :=
   ⟨rfl, rfl⟩
 
-/-- Anti-overreach canary: `Result<&bool, u8>` is a local but not owned
-data, so it may not be a `Vec` element, a pointee, or an `Option` payload. -/
+/-- An immediate `Option` can carry `Result<&bool, u8>` as a local.
+The enum remains outside the owned, iterator and pointee domains.
+Taking the address of the enclosing `Option` still requires a layout. -/
 theorem positive_enum_v2_ref_enum_local_only :
     isSupportedV2LocalTy rRefTy = true ∧
     isOwnedDataTyV2 rRefTy = false ∧
     isSupportedV2LocalTy (.vec rRefTy) = false ∧
     isSupportedV2LocalTy (.ref .shared rRefTy) = false ∧
-    isSupportedV2LocalTy (.option rRefTy) = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl⟩
+    isOptionPayloadSupportedV2 rRefTy = false ∧
+    isSupportedV2LocalTy (.option rRefTy) = true ∧
+    isSupportedV2LocalTy (.ref .shared (.option rRefTy)) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `enum E { A, B(u8) }`: a direct `u8` tag at offset 0 and `B`'s `u8` at
 offset 1. -/

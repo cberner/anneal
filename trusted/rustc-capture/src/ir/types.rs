@@ -1703,9 +1703,9 @@ pub enum Ty {
     },
     /// `core::fmt::Formatter<'_>` (`Trusted.MirAst.MirTy.fmtFormatter`): an
     /// opaque layout-less sysroot formatting buffer admitted strictly behind
-    /// `&mut` (`&mut Formatter<'_>`). Owned `Formatter`, `&Formatter`, raw
-    /// pointers to `Formatter`, and fields/arrays/slices/options of
-    /// `Formatter` stay refused.
+    /// `&mut` (`&mut Formatter<'_>`). An immediate Option can forward this
+    /// reference without exposing any bytes. Owned `Formatter`, `&Formatter`,
+    /// raw pointers to `Formatter` and containers of `Formatter` stay refused.
     FmtFormatter,
     /// Zero-sized function item type (`Trusted.MirAst.MirTy.fnDef`): a nominal
     /// 1-aligned ZST keyed by its canonical instantiated definition path.
@@ -2306,9 +2306,10 @@ impl Ty {
         matches!(self, Self::Int(_) | Self::RawPtr { .. })
     }
 
-    /// Whether `self` has a modeled `Option<self>` layout in Profile v2
-    /// (matching `Trusted.MirSemantics.isOptionPayloadSupportedV2`). Nested
-    /// references `&&T` stay excluded from `Option`.
+    /// Payloads with a dedicated representation, including the iterator
+    /// pairs in `Trusted.MirSemantics.isOptionPayloadSupportedV2`. A memory
+    /// layout also requires `is_sized_no_ref`. Keep the additional
+    /// immediate payloads out of layout and iterator checks.
     pub fn is_option_payload_supported_v2(&self) -> bool {
         match self {
             Self::Unit | Self::Bool => true,
@@ -2338,6 +2339,30 @@ impl Ty {
                 _ => false,
             },
             _ => self.is_niche_free_option_payload(),
+        }
+    }
+
+    /// Additional payloads that can travel inside a local `Option` without a
+    /// memory layout. Capture lowers tuples of owned fields to structs except
+    /// for the checked arithmetic pair. Keep requiring that lowering for the
+    /// other owned tuples. Mirrors `isImmediateOptionPayloadV2`.
+    fn is_immediate_option_payload_v2(&self) -> bool {
+        match self {
+            Self::OverflowPair(_) | Self::RangeTo { .. } | Self::RangeFrom { .. } => true,
+            Self::Ref { mutability: Mutability::Shared, pointee } => {
+                matches!(&**pointee, Self::Ref { .. })
+            }
+            Self::Ref { mutability: Mutability::Mut, pointee } => {
+                matches!(&**pointee, Self::FmtFormatter)
+            }
+            Self::Tuple { fields } => {
+                matches!(fields.as_slice(), [Self::Int(_), Self::Bool])
+                    || !fields.iter().all(Self::is_owned_data)
+            }
+            Self::Struct(_) | Self::AdtEnum(_) | Self::Array { .. } | Self::Option { .. } => {
+                !self.is_owned_data()
+            }
+            _ => false,
         }
     }
 
@@ -2488,9 +2513,10 @@ impl Ty {
     }
 
     /// Whether this type is admitted as a Profile v2 local type (matching
-    /// `Trusted.MirSemantics.isSupportedV2LocalTy`). Forbids nested
-    /// references/pointers inside pointees (`&&T`, `*mut &T`, `&[&T]`,
-    /// `[&T; N]`) and unmodeled niche-packed `Option` payloads.
+    /// `Trusted.MirSemantics.isSupportedV2LocalTy`). A shared reference
+    /// slot can travel in an immediate Option without exposing its bytes.
+    /// The signature and iterator rules still apply independently. Nested
+    /// pointers such as `*mut &T` and slices of references stay excluded.
     ///
     /// Also forbids tuple and overflow-pair pointees and overflow-pair
     /// array elements (`&(T, bool)`, `*const (T, bool)`,
@@ -2597,7 +2623,9 @@ impl Ty {
                 **elem == usize_ty
             }
             Self::Option { elem } => {
-                elem.is_supported_v2_local() && elem.is_option_payload_supported_v2()
+                elem.is_supported_v2_local()
+                    && (elem.is_option_payload_supported_v2()
+                        || elem.is_immediate_option_payload_v2())
                     || self.is_owned_data()
             }
             // A recursive struct is owned data
@@ -2847,6 +2875,15 @@ impl Ty {
             || match self {
                 Self::Struct(_) => self.is_supported_tb_struct(),
                 Self::AdtEnum(_) => self.is_supported_tb_struct_field(),
+                Self::Option { elem } => match &**elem {
+                    Self::Ref { .. }
+                    | Self::RawPtr { .. }
+                    | Self::Vec { .. }
+                    | Self::Struct(_)
+                    | Self::AdtEnum(_)
+                    | Self::Option { .. } => !elem.is_owned_data() && elem.is_supported_tb_local(),
+                    _ => false,
+                },
                 Self::Ref { mutability, pointee } => {
                     pointee.is_half_open_usize_range() || pointee.is_supported_tb_pointee()
                         || (*mutability == Mutability::Mut && pointee.is_cow_cursor())

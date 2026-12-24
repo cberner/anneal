@@ -407,10 +407,28 @@ fn contains_ref_or_box_to_non_freeze<'tcx>(
     }
 }
 
-/// Collect per-struct-field `TbLocalFacts` for any struct reachable through
-/// `raw_ty` (aligned with the lowered `ir_ty`), returning `Err` if a
-/// non-struct composite (tuple, array, enum, or closure) or a nested ref/Box
-/// pointee embeds a reference or `Box` to a `!Freeze` pointee.
+/// Walk immediate Options in lockstep. The sole payload carries the
+/// same facts as the bare value in this local or field. Stop at any
+/// enum layout, which has its own struct id for each variant.
+fn peel_immediate_options<'tcx, 'ir>(
+    tcx: TyCtxt<'tcx>,
+    mut raw: ty::Ty<'tcx>,
+    mut ir: &'ir Ty,
+) -> (ty::Ty<'tcx>, &'ir Ty) {
+    while let Ty::Option { elem } = ir
+        && let ty::Adt(adt, args) = *raw.kind()
+        && super::calls::is_core_option(tcx, adt.did())
+        && let Some(inner) = args.first().and_then(|arg| arg.as_type())
+    {
+        raw = inner;
+        ir = elem;
+    }
+    (raw, ir)
+}
+
+/// Collect per-field facts for aligned structs, including the unique
+/// payload variant of core Option. Reject nested non-Freeze pointers
+/// without a distinct place to store their metadata.
 fn collect_struct_field_facts<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -424,21 +442,33 @@ fn collect_struct_field_facts<'tcx>(
         return Err(format!("nested !Freeze ref scan depth exhausted on {raw_ty:?}"));
     }
     let t = tcx.erase_and_anonymize_regions(raw_ty);
-    if let (ty::Adt(adt, args), Ty::Struct(sty)) = (*t.kind(), ir_ty)
-        && adt.is_struct()
-        && !adt.is_manually_drop()
-        && adt.non_enum_variant().fields.len() == sty.fields().len()
+    let fields = match (*t.kind(), ir_ty) {
+        (ty::Adt(adt, args), Ty::Struct(sty)) if adt.is_struct() && !adt.is_manually_drop() => {
+            Some((adt.non_enum_variant(), args, sty))
+        }
+        // Capture checks the Some layout and stores its field under
+        // the synthetic variant id. None has no payload to inspect.
+        (ty::Adt(adt, args), Ty::AdtEnum(aty))
+            if super::calls::is_core_option(tcx, adt.did())
+                && ir_ty.adt_option_payload().is_some()
+                && let [_, Ty::Struct(some)] = aty.variants() =>
+        {
+            adt.variants().iter().nth(1).map(|variant| (variant, args, some))
+        }
+        _ => None,
+    };
+    if let Some((variant, args, sty)) = fields
+        && variant.fields.len() == sty.fields().len()
     {
         let sid = sty.layout().id();
-        for (idx, (field, ir_field)) in
-            adt.non_enum_variant().fields.iter().zip(sty.fields()).enumerate()
-        {
+        for (idx, (field, ir_field)) in variant.fields.iter().zip(sty.fields()).enumerate() {
             let fty = tcx
                 .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
                 .map_err(|_| {
                     format!("failed to normalize field in nested !Freeze scan: {t:?}")
                 })?;
-            let fty = tcx.erase_and_anonymize_regions(fty);
+            let (fty, ir_field) =
+                peel_immediate_options(tcx, tcx.erase_and_anonymize_regions(fty), ir_field);
             if let ty::Ref(_, pointee, _) = *fty.kind() {
                 if let Some(facts) = compute_pointee_facts(tcx, typing_env, pointee)? {
                     if let Some(existing) = struct_facts.get(&(sid, idx))
@@ -535,7 +565,13 @@ fn inspect_local_tb_facts<'tcx>(
     struct_facts: &mut BTreeMap<(u32, usize), TbLocalFacts>,
 ) -> Result<()> {
     let raw_ty = tcx.erase_and_anonymize_regions(raw);
-    let ir_ty = local_tys.get(idx);
+    let (raw_ty, ir_ty) = match local_tys.get(idx) {
+        Some(ir) => {
+            let (t, payload) = peel_immediate_options(tcx, raw_ty, ir);
+            (t, Some(payload))
+        }
+        None => (raw_ty, None),
+    };
     if let ty::Ref(_, pointee, _) = *raw_ty.kind() {
         if let Some(facts) = compute_pointee_facts(tcx, typing_env, pointee)? {
             out.push((idx, facts));
@@ -586,9 +622,9 @@ fn inspect_local_tb_facts<'tcx>(
 ///
 /// Under `NoAliasingV2`, always returns empty vectors. Under `TreeBorrowsV3`,
 /// populates exact per-byte freeze maps for every direct `&P`, `&mut P`, or
-/// `Box<P>` local (and struct field) whose pointee `P` is `!Freeze`, and fails
-/// closed if any non-struct composite local embeds a reference or `Box` to a
-/// `!Freeze` pointee.
+/// `Box<P>` local or struct field whose pointee `P` is `!Freeze`. An Option
+/// keeps those maps on its payload or on the checked Some variant field.
+/// Refuse composites whose pointers lack distinct metadata slots.
 pub(crate) fn extract_body_tb_local_facts<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,

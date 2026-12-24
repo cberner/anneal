@@ -889,7 +889,7 @@ fn body_inner_in_mode<'tcx>(
     // `#[track_caller]` (whose implicit caller-location ABI parameter C callers
     // do not supply) and keeping every other codegen attribute refused.
     let admit_feature = abi.is_rust() && instance.is_none()
-        && aliasing_mode == ir::AliasingMode::NoAliasingV2
+        && aliasing_mode != ir::AliasingMode::ConcurrentV2
         && tcx.def_kind(def) == rustc_hir::def::DefKind::Fn;
     codegen_attrs_for_def_with_options(
         tcx, def.to_def_id(), abi.is_rust(), false, !abi.is_rust(), admit_feature,

@@ -2786,7 +2786,7 @@ theorem canary_t205_envelope_v3_refutes_violated_callee_safety
   have hCall := hEnv.2.2.2.2.2.2.2 t205CallerEntry (List.Mem.head _)
     0 (t205CallerBody 0) rfl rfl
     { args := [], callerMem := ⟨[]⟩ }
-    ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩ (fun hU => Bool.noConfusion hU)
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩ (fun hU => Bool.noConfusion hU)
   cases hS0 : initStateTbWith (entryProgForBody (t205ProgV3 0) 0) { bodyMeta := [] }
       { args := [], callerMem := ⟨[]⟩ } with
   | error _ => cases hS0

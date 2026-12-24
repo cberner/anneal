@@ -1027,8 +1027,16 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     and root-tagged references stored inside caller pointees under shallow \
     entry retags (retaining callerNestedRefAliasing on bodies whose return or \
     argument locals hold a reference behind another pointer); \
+    a caller of a safe function whose memory has bytes of a pointer where no \
+    parameter type stores one is represented by the same bytes without \
+    provenance, and an unsafe function that needs its caller to have no such \
+    bytes must say so in its contract; \
     async Pass 2 lean-miri Tree Borrows correspondence is unbridged \
-    (OracleGrade.unbridged mir_profile_v3_tb)";
+    (OracleGrade.unbridged mir_profile_v3_tb). For x86 detection, std_detect \
+    answers are assumed stable throughout execution and a positive \
+    result assumes CPU and OS support for the feature, including \
+    required extended state and its implied features except those listed \
+    in Trusted.MirSemantics.x86Unchecked";
 
 const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     experimental Profile v2 MIR semantics: caller memory, references \
@@ -1453,7 +1461,7 @@ pub struct VerifyArgs {
         long,
         value_enum,
         requires = "manifest_path",
-        conflicts_with_all = ["request", "experimental_tree_borrows", "concurrent"]
+        conflicts_with_all = ["request", "concurrent"]
     )]
     target_feature: Option<TargetFeature>,
     /// Select a function by its compiler path; omit to require the whole crate.
@@ -1740,7 +1748,7 @@ struct RustcArgs {
     #[arg(
         long,
         value_enum,
-        conflicts_with_all = ["experimental_tree_borrows", "concurrent", "stdlib_crate"]
+        conflicts_with_all = ["concurrent", "stdlib_crate"]
     )]
     target_feature: Option<TargetFeature>,
     /// Rust edition (`2015`, `2018`, `2021`, or `2024`).
@@ -1881,12 +1889,7 @@ pub struct ShardPlanArgs {
     experimental_tree_borrows: bool,
     /// Compile the capture with this x86 target feature
     /// (`-Ctarget-feature`) for Cargo discovery.
-    #[arg(
-        long,
-        value_enum,
-        requires = "manifest_path",
-        conflicts_with = "experimental_tree_borrows"
-    )]
+    #[arg(long, value_enum, requires = "manifest_path")]
     target_feature: Option<TargetFeature>,
     /// Select a function path; omit to plan the whole crate.
     #[arg(long, requires = "manifest_path")]
@@ -2486,15 +2489,11 @@ fn check_target_feature_request(compilation: &Compilation) -> Result<()> {
     if compilation.target_feature.is_none() {
         return Ok(());
     }
-    if compilation.experimental_tree_borrows
-        || compilation.concurrent
-        || compilation.stdlib_crate.is_some()
-    {
+    if compilation.concurrent || compilation.stdlib_crate.is_some() {
         return Err(error(
             "unsupported",
             "request",
-            "a target_feature request supports none of experimental_tree_borrows, concurrent, \
-             and stdlib_crate",
+            "a target_feature request supports neither concurrent nor stdlib_crate",
         ));
     }
     if !crate::core::inspect::schema::is_x86_target(&compilation.target) {
@@ -5891,7 +5890,7 @@ fn run_capture_process(
     // `configuration.experimental_tree_borrows = true`. Concurrent requests
     // pass `--concurrent` and require Profile v2 with
     // `configuration.concurrent = true`. Requests with a target feature
-    // require Profile v2 because only its static checks read the feature.
+    // require Profile v2 or v3 because Profile v1 does not check the feature.
     let expected_profile_ok = if compilation.experimental_tree_borrows {
         manifest.program.mir_profile_version == 3
     } else if compilation.concurrent || compilation.target_feature.is_some() {
@@ -14248,8 +14247,10 @@ mod tests {
             let mut i686 = built.compilation.clone();
             i686.target = "i686-unknown-linux-gnu".to_owned();
             assert!(check_target_feature_request(&i686).is_ok());
-            let refused: [fn(&mut Compilation); 4] = [
-                |c| c.experimental_tree_borrows = true,
+            let mut tree_borrows = built.compilation.clone();
+            tree_borrows.experimental_tree_borrows = true;
+            assert!(check_target_feature_request(&tree_borrows).is_ok());
+            let refused: [fn(&mut Compilation); 3] = [
                 |c| c.concurrent = true,
                 |c| c.stdlib_crate = Some(StdlibCrate::Core),
                 |c| c.target = "aarch64-unknown-linux-gnu".to_owned(),

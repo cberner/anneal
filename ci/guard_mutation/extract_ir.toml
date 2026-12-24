@@ -389,6 +389,55 @@ pub unsafe fn selected(p: *const u8) -> usize {
 expected_baseline_diagnostic = "unsupported cast Transmute"
 
 [[guards]]
+guard_id = "extract_transmute_makes_fn_ptr"
+target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
+mode = "capture"
+description = "check_cast_types refuses CastKind::Transmute that makes a function pointer out of an integer"
+anchor = """
+        (CastKind::Transmute, s, d) if s.is_transmute_data_v2() && d.is_transmute_data_v2() => {
+            refuse_made_fn_ptr(src_ty, cast_ty)?;"""
+replacement = """
+        (CastKind::Transmute, s, d) if s.is_transmute_data_v2() && d.is_transmute_data_v2() => {"""
+negative_source = """
+pub fn selected(n: usize) -> fn() -> u8 {
+    unsafe { core::mem::transmute(n) }
+}
+"""
+expected_baseline_diagnostic = "it makes a function pointer"
+
+[[guards]]
+guard_id = "extract_transmute_shows_fn_ptr"
+target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
+mode = "capture"
+description = "check_cast_types refuses CastKind::Transmute of a shared reference that shows an integer as a function pointer"
+anchor = """
+            refuse_made_fn_ptr(src_ty, cast_ty)?;
+            let wide_elem_size = |pt: &Ty| -> Option<usize> {"""
+replacement = """
+            let wide_elem_size = |pt: &Ty| -> Option<usize> {"""
+negative_source = """
+pub fn selected(n: &[usize]) -> &[fn()] {
+    unsafe { core::mem::transmute(n) }
+}
+"""
+expected_baseline_diagnostic = "it makes a function pointer"
+
+[[guards]]
+guard_id = "extract_returned_fn_ptr_and_raw_ptrs"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "capture"
+description = "Profile v2 refuses a body with raw-pointer locals that returns a function pointer"
+anchor = """
+        refuse_returned_fn_ptr(&local_tys, &fake_meta_locals, mode)?;"""
+replacement = ""
+negative_source = """
+pub fn selected(n: usize) -> fn() -> u8 {
+    unsafe { *(&raw const n as *const fn() -> u8) }
+}
+"""
+expected_baseline_diagnostic = "returns a function pointer"
+
+[[guards]]
 guard_id = "extract_reject_transmute_const_to_mut_ptr"
 target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
 mode = "capture"

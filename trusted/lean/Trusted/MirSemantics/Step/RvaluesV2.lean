@@ -1210,6 +1210,26 @@ noncomputable def evalBitsTransmuteV2 (srcTy : MirTy) (srcVal : Val)
         | .ok none => .error .undefined
         | .ok (some v) => .ok v
 
+/-- Whether a `transmute` of `srcVal : srcTy` to `castTy` makes a `str` out of
+other bytes, and this model does not see that they are UTF-8.
+
+Such a `str` is a valid value, and the program has no undefined behavior yet.
+But safe code can use it, and "Constructing a non-UTF-8 string slice is not
+immediate undefined behavior, but any function called on a string slice may
+assume that it is valid UTF-8" (`library/core/src/primitive_docs.rs:1014-1015`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). So the run is
+refused where it makes one, as for a constant (`evalRodataRefConstV2`). A run
+can start with such a `str`, and may pass it on. -/
+noncomputable def transmuteMakesBadStrV2 (mem : MemoryState) (srcTy : MirTy)
+    (srcVal : Val) (castTy : MirTy) : Bool :=
+  match srcTy, castTy with
+  | .ref _ srcPt, .ref _ .str =>
+    !MirTy.beq srcPt .str &&
+      match srcVal with
+      | .slicePtr p len => !strSliceUtf8InMem mem p len
+      | _ => true
+  | _, _ => false
+
 /-- Evaluate `CastKind::Transmute` in Profile v2 against memory `mem`:
 same-extent shared-reference transmutes (`isSharedRefTransmutePairV2`)
 round-trip the pointer/metadata bytes and re-validate the target reference
@@ -1218,10 +1238,13 @@ with `refValidInMem mem .shared dstPt`; `CoerceShared` struct reborrows
 with `refsValidInMem` (matching Miri's two-sided validation in
 `copy_op_inner`, `compiler/rustc_const_eval/src/interpret/place.rs:861-872`,
 `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) around the byte
-round-trip; all other admitted pairs delegate to `evalBitsTransmuteV2`. -/
+round-trip; all other admitted pairs delegate to `evalBitsTransmuteV2`. None may
+make a `str` that is not UTF-8 (`transmuteMakesBadStrV2`). -/
 noncomputable def evalTransmuteV2 (mem : MemoryState) (srcTy : MirTy)
     (srcVal : Val) (castTy : MirTy) : Except FaultKind Val :=
-  if isSharedRefTransmutePairV2 srcTy castTy then
+  if transmuteMakesBadStrV2 mem srcTy srcVal castTy then
+    .error .unsupported
+  else if isSharedRefTransmutePairV2 srcTy castTy then
     match castTy with
     | .ref .shared dstPt =>
       match encodeValV2 profileV2TargetEndian srcTy srcVal with

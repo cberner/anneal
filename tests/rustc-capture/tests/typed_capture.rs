@@ -57,6 +57,8 @@ mod generics_and_mono;
 mod iterators;
 #[path = "ops/neon_targets.rs"]
 mod neon_targets;
+#[path = "ops/panic_args.rs"]
+mod panic_args;
 #[path = "ops/primitives_and_arith.rs"]
 mod primitives_and_arith;
 #[path = "ops/slices_and_arrays.rs"]

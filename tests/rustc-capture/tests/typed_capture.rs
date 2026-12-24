@@ -55,6 +55,8 @@ mod dyn_trait;
 mod element_impls;
 #[path = "ops/enums.rs"]
 mod enums;
+#[path = "ops/function_addresses.rs"]
+mod function_addresses;
 #[path = "ops/generic_items.rs"]
 mod generic_items;
 #[path = "ops/generics_and_mono.rs"]

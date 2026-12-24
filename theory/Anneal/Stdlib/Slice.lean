@@ -836,11 +836,19 @@ private theorem tyHasDynV2_false_of_isSizedNoRefV2Ty
   | adtEnum _ _
   | dynTrait _
   | dynMetadata _
-  | fmtFormatter
+  | fmtFormatter | opaqueBoxedError | opaquePanicLocation
   | union_ _ _
   | unsafeCell _
   | atomic _ =>
     cases h
+
+theorem supportedSliceRef_of_sizedNoRef {muta : Mutability} {elem : MirTy}
+    (h : isSizedNoRefV2Ty elem = true) :
+    isSupportedV2LocalTy (.ref muta (.slice elem)) = true := by
+  change (opaqueErrorStorageOkV2 true elem &&
+    (isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem)) = true
+  rw [storageOk_of_sizedNoRef elem h, h]
+  rfl
 
 /-- `<[elem]>::is_empty` executes cleanly in Profile v2 on any valid shared
 slice of a sized ref-free element type, preserving caller memory and returning
@@ -858,8 +866,8 @@ theorem sliceIsEmpty_exec (elem : MirTy) (cm : CallerMemory) (p : PtrVal)
     PureStdlibResultV2 (sliceIsEmptyBody elem)
       { args := [.slicePtr p len], callerMem := cm }
       (.bool (Nat.beq len.toNat 0)) := by
-  have hSuppSlice : isSupportedV2LocalTy (.ref .shared (.slice elem)) = true := by
-    unfold isSupportedV2LocalTy; rw [hElem]; rfl
+  have hSuppSlice : isSupportedV2LocalTy (.ref .shared (.slice elem)) = true :=
+    supportedSliceRef_of_sizedNoRef hElem
   have hChkArg : checkValV2 (.slicePtr p len) (.ref .shared (.slice elem)) =
       true := by
     unfold checkValV2; rw [hPtrW]; rfl

@@ -2004,17 +2004,57 @@ theorem page_result_branch_accesses (mem : MemoryState) :
     let byte := MirTy.int .i8 false
     let word := MirTy.int .isize false
     let page := MirTy.struct_ ⟨14, 40, 3, [0, 24]⟩ [.vec byte, .ref .shared (.slice byte)]
-    let result := MirTy.adtEnum
+    let result := fun err => MirTy.adtEnum
       ⟨15, 48, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
-      [.struct_ ⟨16, 48, 3, [8]⟩ [page], .struct_ ⟨17, 48, 3, [8]⟩ [word]]
-    let branch := fun v =>
+      [.struct_ ⟨16, 48, 3, [8]⟩ [page], .struct_ ⟨17, 48, 3, [8]⟩ [err]]
+    let branch := fun err v =>
       nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
-        (.tryBranchResult page word) [] [(result, v)]
+        (.tryBranchResult page err) [] [(result err, v)]
     let view := Val.slicePtr ⟨some 2, 1, .isize⟩ 3
     let owned := Val.vec ⟨none, 1, .isize⟩ 0 0
     let read : TbMemAccess := { kind := .read, allocId := 2, offset := 1, size := 3 }
-    branch (.adtVal 0 (.tuple [.tuple [owned, view]])) = .ok ([], [read, read]) ∧
-    branch (.adtVal 1 (.tuple [.scalar ⟨.isize, false, 1⟩])) = .ok ([], []) :=
+    let ok := Val.adtVal 0 (.tuple [.tuple [owned, view]])
+    branch word ok = .ok ([], [read, read]) ∧
+    branch (.int .i32 false) ok = .ok ([], [read, read]) ∧
+    branch word (.adtVal 1 (.tuple [.scalar ⟨.isize, false, 1⟩])) = .ok ([], []) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- A borrowed Ok without a buffer owner still has an entry and a
+return loan. Only Ok validates the borrowed byte in Profile v2. -/
+theorem page_shared_result_accesses (mem : MemoryState) :
+    let ty := MirTy.ref .shared (.int .i8 false)
+    let err := MirTy.opaquePanicLocation
+    let src := MirTy.adtEnum
+      ⟨15, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+      [.struct_ ⟨16, 16, 3, [8]⟩ [ty], .struct_ ⟨17, 16, 3, [8]⟩ [err]]
+    let op := CoreCallOp.tryBranchResult ty err
+    let ok := [(src, Val.adtVal 0 (.tuple [.ptr ⟨some 2, 1, .isize⟩]))]
+    let bad := [(src, Val.adtVal 1 (.tuple [.ptr ⟨some 0, 7, .isize⟩]))]
+    let tm : TbTypeMeta := { localFacts := [] }
+    let tb := fun xs => nonAtomicCoreOpAccessesTb [] tm mem op [] xs
+    let tag := TbMemAccess.mk 2 1 1 .read
+    let view := MirTy.struct_ ⟨18, 8, 3, [0]⟩ [ty]
+    let wrapped := MirTy.adtEnum
+      ⟨19, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+      [.struct_ ⟨20, 16, 3, [8]⟩ [view], .struct_ ⟨21, 16, 3, [8]⟩ [err]]
+    let branch := fun v => nonAtomicCoreOpAccessesTb [] tm mem
+      (.tryBranchResult view err) [] [(wrapped, v)]
+    branch (.adtVal 0 (.tuple [.tuple [.ptr ⟨some 2, 1, .isize⟩]])) = .ok ([], [tag, tag]) ∧
+    branch (.adtVal 1 (.tuple [.ptr ⟨some 0, 7, .isize⟩])) = .ok ([], []) ∧
+    nonAtomicCoreOpAccesses mem op ok = .ok [MemAccess.mk .read 2 1 1] ∧
+    nonAtomicCoreOpAccesses mem op bad = .ok [] ∧
+    tb ok = .ok ([], [tag, tag]) ∧ tb bad = .ok ([], []) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A nonempty str reaches the same byte range before and after
+as_bytes, without reading the prefix or the rest of the allocation. -/
+theorem page_str_as_bytes_accesses (mem : MemoryState) :
+    let arg := (MirTy.ref .shared .str, Val.slicePtr ⟨some 1, 2, .isize⟩ 3)
+    let read := MemAccess.mk .read 1 2 3
+    let tag : TbMemAccess := { kind := .read, allocId := 1, offset := 2, size := 3 }
+    nonAtomicCoreOpAccesses mem .strAsBytes [arg] = .ok [read] ∧
+    nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem .strAsBytes
+      [] [arg] = .ok ([], [tag, tag]) :=
   ⟨rfl, rfl⟩
 
 end Anneal.WeakMem.ConcurrentClientCanaries

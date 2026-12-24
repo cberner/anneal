@@ -50,6 +50,18 @@ separately exercises end-to-end `--stdlib-crate core` capture and verification
 on verbatim sysroot `core::str::validations::utf8_is_cont_byte`.
 -/
 
+/-- A sized ref-free element cannot contain an opaque error handle,
+including under an Option. -/
+theorem storageOk_of_sizedNoRef (ty : MirTy) (h : isSizedNoRefV2Ty ty = true) :
+    opaqueErrorStorageOkV2 true ty = true := by
+  cases ty with
+  | bool | int _ _ | nonZero _ _ | float _ | fnDef _ | fnPtr _
+  | char | ordering | unit | never | enum _ | simd _ _ _ => rfl
+  | option inner =>
+    unfold isSizedNoRefV2Ty at h
+    exact storageOk_of_sizedNoRef inner (bool_and_left h)
+  | _ => cases h
+
 /-- Canonical single-body Profile v2 `Program` wrapping a stdlib helper body
 `b` with explicit panic configuration `(ps, hlph)`. -/
 @[expose] noncomputable def stdlibProgWith (b : Body) (ps : PanicStrategy)
@@ -756,6 +768,8 @@ theorem tyHasDynV2_false_of_isSizedNoRefV2Ty :
   | .rangeTo _, h | .rangeFrom _, h | .range _, h | .struct_ _ _, h | .union_ _ _, h
   | .recAdt _ _, h | .recSelf _, h | .adtEnum _ _, h
   | .dynTrait _, h | .dynMetadata _, h | .fmtFormatter, h
+  | .opaqueBoxedError, h
+  | .opaquePanicLocation, h
   | .unsafeCell _, h | .atomic _, h => by cases h
 
 end Anneal.Stdlib

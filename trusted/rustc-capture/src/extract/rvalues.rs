@@ -225,6 +225,8 @@ pub(super) fn operand_with_fn_ptrs<'tcx>(
                 | ir::Ty::Slice { .. }
                 | ir::Ty::Str
                 | ir::Ty::FmtFormatter
+                | ir::Ty::OpaqueBoxedError
+                | ir::Ty::OpaquePanicLocation
                 | ir::Ty::Vec { .. }
                 | ir::Ty::Box { .. }
                 | ir::Ty::RangeTo { .. }

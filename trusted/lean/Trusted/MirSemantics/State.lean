@@ -777,7 +777,7 @@ mutual
     | .recSelf _
     | .dynTrait _
     | .dynMetadata _
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
     | .fnDef _
     | .fnPtr _
     | .unsupported => false
@@ -1857,6 +1857,7 @@ mutual
   and byte Cows can carry borrows into a vector. Keep this extension out
   of the raw pointee grammar, which must never expose a handle's bytes. -/
   noncomputable def isBufferOwnerTb : MirTy → Bool
+    | .opaqueBoxedError => true
     | .vec elem => isBytePairTb elem || isByteCow elem ||
       (isOwnedDataTyV2 elem && !tyHasHeapHandleV2 elem &&
         !tyHasRawPtrTb elem && !tyContainsUnsafeCellOrAtomic elem)
@@ -1899,7 +1900,8 @@ an enum layout remain immediate values.
 Raw pointers still require heap-handle-free pointees, preserving
 Profile v2's `Vec`/`Box` handle encapsulation invariant. -/
 noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
-  isSupportedV2LocalTy ty || isBufferOwnerTb ty || isCowCursorTb ty ||
+  opaqueErrorStorageOkV2 false ty &&
+  (isSupportedV2LocalTy ty || isBufferOwnerTb ty || isCowCursorTb ty ||
     match ty with
     | .struct_ _ _ => isSupportedTbStructTy ty
     | .adtEnum _ _ => isSupportedTbStructFieldTy ty
@@ -1912,7 +1914,7 @@ noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
     | .ref m pt => isSupportedTbPointeeTy pt || isBufferRefTb m pt
     | .rawPtr .shared (.slice (.range (.int .isize false))) => true
     | .rawPtr _ pt => isSupportedTbPointeeTy pt && !tyHasHeapHandleV2 pt
-    | _ => false
+    | _ => false)
 
 /-- A pointee admitted only under Tree Borrows (`isSupportedTbPointeeTy`)
 behind a reference that Profile v2 does not already admit as a local, so

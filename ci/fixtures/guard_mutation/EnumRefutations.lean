@@ -23,6 +23,21 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+/-- Error identities travel through immediate aggregates but have no
+byte representation, including in slots behind a reference. -/
+theorem refute_page_error_storage :
+    let loc := MirTy.opaquePanicLocation
+    let e := MirTy.opaqueBoxedError
+    let holder := MirTy.struct_ ⟨41, 16, 3, [0]⟩ [e]
+    isSupportedV2LocalTy holder = true ∧
+    isSupportedV2LocalTy loc = true ∧
+    isSupportedV2LocalTy (.ref .shared holder) = false ∧
+    isSupportedV2LocalTy (.ref .shared loc) = false ∧
+    isSupportedV2LocalTy (.vec e) = false ∧
+    isSupportedV2LocalTy (.vec loc) = false ∧
+    isSupportedV2LocalTy (.ref .mut (.array loc 1)) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guard `enum_char_above_unicode_max`: code point `0x110000` exceeds the
 maximum Unicode scalar value `0x10FFFF` and faults with `.undefined`. -/
 theorem refute_enum_char_above_unicode_max :

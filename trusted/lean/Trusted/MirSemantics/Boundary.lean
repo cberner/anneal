@@ -556,7 +556,7 @@ mutual
     | .enum _
     | .recSelf _
     | .unsupported
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
     | .fnDef _
     | .fnPtr _ => true
 
@@ -778,6 +778,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .cowIntoOwned
   | .boundAsRef
   | .vecIndexFull
+  | .strToString
+  | .stringAsStr
   | .vecIntoIter
   | .vecIntoIterNext
   | .sliceTake

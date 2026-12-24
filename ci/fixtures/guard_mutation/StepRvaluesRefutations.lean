@@ -24,6 +24,35 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+/-- A Location reborrow preserves just the external identity. It cannot
+change mutability, change the type, or use a modeled allocation as a
+location. No raw slot bytes or tag for the hidden object are available. -/
+theorem refute_step_v2_panic_location_reborrow :
+    let loc := MirTy.opaquePanicLocation
+    let value := Val.ptr ⟨some 0, 7, .isize⟩
+    let slot := LocalSlot.immediate (some value)
+    let mem : MemoryState := { nextAllocId := 1, allocations := [] }
+    let st : StateTb :=
+      { frames := [], nextFrameId := 1, nextTag := 1
+        tbState := { frames := [], allocTrees := [] }
+        memTags := [], allocRootTags := [], mem := mem }
+    let place : Place := ⟨0, [.deref]⟩
+    evalRvalueV2 [loc] [slot] mem loc (.ref .shared place) =
+      .ok (value, [slot], mem) ∧
+    evalRvalueV2 [.opaqueBoxedError] [slot] mem loc (.ref .shared place) =
+      .error .unsupported ∧
+    evalRvalueV2 [loc] [slot] mem loc (.ref .shared ⟨0, []⟩) =
+      .error .unsupported ∧
+    evalRefRvalueTb { implicitWrites := false } 0 [loc] [slot] [.none] st
+        loc .shared place = .ok (value, .none, [slot], [.none], st) ∧
+    reborrowPanicLocation slot loc .mut = .error .unsupported ∧
+    reborrowPanicLocation slot .opaqueBoxedError .shared = .error .unsupported ∧
+    reborrowPanicLocation (.immediate none) loc .shared = .error .undefined ∧
+    reborrowPanicLocation (.indirect ⟨1, 0⟩) loc .shared = .error .unsupported ∧
+    reborrowPanicLocation (.immediate (some (.ptr ⟨some 1, 0, .isize⟩)))
+      loc .shared = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guard `step_v2_offset_dst_type`: `Offset` on a `*const u8` operand fails
 closed when the destination local has a different raw-pointer type
 (`*mut u64`). -/

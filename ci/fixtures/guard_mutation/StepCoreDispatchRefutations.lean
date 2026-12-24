@@ -1977,4 +1977,108 @@ theorem refute_page_vec_index_full_tag :
      | _ => false) = true :=
   by decide +kernel
 
+private def messageTy : MirTy :=
+  .struct_ ⟨8589934592, 24, 3, [0]⟩ [bytes]
+
+/-- Owned bytes get the fresh buffer's tag. Views reborrow the vector
+buffer, leaving the UTF-8 string's allocation and length unchanged. -/
+theorem refute_page_error_string_tag :
+    let recv := Val.ptr (pagePtr 1)
+    let run := runTb .stringAsStr (.ref .shared messageTy) recv
+      (.ptrTag (some 1)) (.ref .shared .str)
+    let made := runTb .strToString (.ref .shared .str)
+      (.slicePtr (pagePtr 2) 1) (.ptrTag (some 2)) messageTy
+    ((match run with
+      | (.ok (.slicePtr p 1) _, .ptrTag (some t), s) =>
+        Nat.beq (p.allocId.getD 0) 2 && Nat.blt 4 t &&
+          s.tbState.frames.isEmpty &&
+          match tbAccessMem s (some 2) (some t) 0 1 .read with
+          | .ok _ => true
+          | .error _ => false
+      | _ => false) &&
+     (match made with
+      | (.ok (.tuple [v]) m, .seq [.ptrTag (some t)], s) =>
+        copied (.ok v m) && s.tbState.frames.isEmpty &&
+          match tbAccessMem s (some 4) (some t) 0 1 .read with
+          | .ok _ => true
+          | .error _ => false
+      | _ => false)) = true :=
+  by decide +kernel
+
+private def twoArms (id size : Nat) (ok err : MirTy) : MirTy :=
+  .adtEnum ⟨id, size, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨id + 1, size, 3, [8]⟩ [ok], .struct_ ⟨id + 2, size, 3, [8]⟩ [err]]
+
+/-- Branch puts the tagged Err inside Break. FromResidual extracts it
+with the same unique buffer owner, even though the Ok type changes. -/
+theorem refute_page_error_branch_tag :
+    let err := Val.adtVal 1 (.tuple [.tuple [.vec (pagePtr 2) 2 1]])
+    let ok := MirTy.int .isize false
+    let tag := TbTagVal.some (.seq [.seq [.ptrTag (some 2)]])
+    let residual := twoArms 74 32 .never messageTy
+    let flow := twoArms 77 40 ok residual
+    let res := runTb (.tryBranchResult ok messageTy) (twoArms 80 32 ok messageTy)
+      err tag flow
+    let moved := runTb (.fromResidualResult .unit messageTy) residual
+      err tag (twoArms 83 32 .unit messageTy)
+    layoutOfTyV2 residual = some ⟨32, 3⟩ ∧ layoutOfTyV2 flow = some ⟨40, 3⟩ ∧
+    res.2.1 = .some (.seq [tag]) ∧ moved.2.1 = tag :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- An opaque location plus a fieldless alternative has no buffer. A
+borrowed Ok still needs a live tag through Try::branch. Err carries its
+location through Break without reading the location as a local pointer. -/
+theorem refute_page_error_shared_ok :
+    let ok := MirTy.ref .shared (.int .i8 false)
+    let err := MirTy.adtEnum
+      ⟨90, 8, 3, .isize, true, [0, 1], 0, .isize, false,
+        0, 18446744073709551615, .niche 0 1 1 0⟩
+      [.struct_ ⟨91, 8, 3, [0]⟩ [.opaquePanicLocation], .struct_ ⟨92, 8, 3, []⟩ []]
+    let src := twoArms 93 16 ok err
+    let dst := twoArms 96 24 ok (twoArms 99 16 .never err)
+    let run := fun v tag => runTb (.tryBranchResult ok err) src v tag dst
+    let good := Val.adtVal 0 (.tuple [.ptr (pagePtr 2)])
+    let loc := Val.ptr ⟨some 0, 7, .isize⟩
+    let bad := Val.adtVal 1 (.tuple [.adtVal 0 (.tuple [loc])])
+    let tag := TbTagVal.some (.seq [.ptrTag (some 2)])
+    let loan := match run good tag with
+      | (.ok (.adtVal 0 (.tuple [.ptr p])) _, .some (.seq [.ptrTag (some n)]), out) =>
+        Nat.beq (p.allocId.getD 0) 2 && Nat.blt 4 n && out.tbState.frames.isEmpty
+      | _ => false
+    let missing := match run good .none with
+      | (.fault .undefined, _, _) => true
+      | _ => false
+    let moved := match run bad .none with
+      | (.ok (.adtVal 1 (.tuple [.adtVal 1 (.tuple [.adtVal 0 (.tuple [.ptr p])])])) _, _, out) =>
+        Nat.beq p.offsetBytes.toNat 7 && out.tbState.frames.isEmpty
+      | _ => false
+    let view := MirTy.struct_ ⟨102, 8, 3, [0]⟩ [ok]
+    let nested := fun v t => runTb (.tryBranchResult view err)
+      (twoArms 103 16 view err) v t (twoArms 106 24 view (twoArms 109 16 .never err))
+    let wrapped := Val.adtVal 0 (.tuple [.tuple [.ptr (pagePtr 2)]])
+    let active := match nested wrapped (.some (.seq [.seq [.ptrTag (some 2)]])) with
+      | (.ok (.adtVal 0 (.tuple [.tuple [.ptr p]])) _,
+          .some (.seq [.seq [.ptrTag (some n)]]), out) =>
+        Nat.beq (p.allocId.getD 0) 2 && Nat.blt 4 n && out.tbState.frames.isEmpty
+      | _ => false
+    let absent := match nested wrapped .none with
+      | (.fault .undefined, _, _) => true
+      | _ => false
+    let skipped := match nested bad .none with
+      | (.ok (.adtVal 1 (.tuple [.adtVal 1 (.tuple [.adtVal 0 (.tuple [.ptr p])])])) _, _, out) =>
+        Nat.beq p.offsetBytes.toNat 7 && out.tbState.frames.isEmpty
+      | _ => false
+    (loan && missing && moved && active && absent && skipped) = true :=
+  by decide +kernel
+
+/-- A byte view of a string retains a shared loan on its source. -/
+theorem refute_page_error_bytes_tag :
+    let res := runTb .strAsBytes (.ref .shared .str) (.slicePtr (pagePtr 2) 1)
+      (.ptrTag (some 2)) slice
+    (match res with
+      | (.ok (.slicePtr p 1) _, .ptrTag (some t), s) =>
+        Nat.beq (p.allocId.getD 0) 2 && Nat.blt 4 t && s.tbState.frames.isEmpty
+      | _ => false) = true :=
+  by decide +kernel
+
 end GuardMutation

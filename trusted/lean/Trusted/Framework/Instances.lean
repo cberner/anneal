@@ -406,7 +406,7 @@ mutual
     | .str
     | .recSelf _
     | .dynMetadata _
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
     | .fnDef _
     | .fnPtr _
     | .unsupported => false
@@ -446,7 +446,7 @@ mutual
     | .recSelf _
     | .dynTrait _
     | .dynMetadata _
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
     | .fnDef _
     | .fnPtr _
     | .unsupported => false

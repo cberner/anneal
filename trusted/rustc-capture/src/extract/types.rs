@@ -677,6 +677,48 @@ pub(super) struct RecVisit {
     back_edge: bool,
 }
 
+/// Recognize only the erased backend type from the pinned error trait.
+/// "pub trait Error: Debug + Display" has no type arguments. Do not turn
+/// another trait, or Error with different bounds, into a backend handle.
+/// library/core/src/error.rs:59, rust-lang/rust
+/// f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+pub(super) fn is_backend_error<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
+    let ty::Dynamic(preds, ..) = *t.kind() else { return false };
+    let Some(principal) = preds.principal() else { return false };
+    if !principal.bound_vars().is_empty() || preds.projection_bounds().next().is_some() {
+        return false;
+    }
+    let tr = tcx.instantiate_bound_regions_with_erased(principal);
+    if !tr.args.is_empty() || core_def_path(tcx, tr.def_id).as_deref() != Some("core::error::Error")
+    {
+        return false;
+    }
+    let (mut send, mut sync) = (false, false);
+    for did in preds.auto_traits() {
+        match core_def_path(tcx, did).as_deref() {
+            Some("core::marker::Send") if !send => send = true,
+            Some("core::marker::Sync") if !sync => sync = true,
+            _ => return false,
+        }
+    }
+    send && sync
+}
+
+/// The handle's layout matters even in variants that are never taken.
+/// Its referent stays opaque. The caller has already authenticated the
+/// sysroot type and, for Box, the Global allocator.
+fn checked_error_handle<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>, ty: ir::Ty) -> Result<ir::Ty> {
+    let layout = tcx
+        .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+        .map_err(|err| format!("error handle layout for {t:?}: {err}"))?;
+    if ty.v2_layout()
+        != Some((layout.size.bytes() as usize, layout.align.abi.bytes().trailing_zeros()))
+    {
+        return Err(format!("unexpected error handle layout: {t:?}"));
+    }
+    Ok(ty)
+}
+
 /// [`ty`] with the crate-local structs currently being translated in
 /// `visiting`, innermost last. A struct can reach itself only through a
 /// pointer or an owning `Box`/`Vec` handle: non-local synthetic structs refuse
@@ -741,6 +783,20 @@ pub(super) fn ty_in<'tcx>(
                 fields.push(ft);
             }
             tuple_ty(tcx, t, fields)
+        }
+        // "pub struct Location<'a> {" at the panic_location lang item.
+        // Only a shared handle can pass through an error. Owned Location
+        // and mutable access remain outside the fragment.
+        // library/core/src/panic/location.rs:36-46, rust-lang/rust
+        // f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+        ty::Ref(_, pointee, Mutability::Not)
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && matches!(*pointee.kind(), ty::Adt(adt, args)
+                    if adt.is_struct() && args.len() == 1 && args[0].as_region().is_some()
+                        && core_def_path(tcx, adt.did()).as_deref()
+                            == Some("core::panic::location::Location")) =>
+        {
+            checked_error_handle(tcx, t, ir::Ty::OpaquePanicLocation)
         }
         ty::Ref(_region, pointee, mutability) => {
             let mutability = match mutability {
@@ -823,6 +879,11 @@ pub(super) fn ty_in<'tcx>(
             let Some(pointee_ty) = args[0].as_type() else {
                 return Err(format!("unsupported Box type argument: {t:?}"));
             };
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && is_backend_error(tcx, pointee_ty)
+            {
+                return checked_error_handle(tcx, t, ir::Ty::OpaqueBoxedError);
+            }
             Ok(ir::Ty::Box { pointee: Box::new(handle_pointee_ty(tcx, pointee_ty, visiting)?) })
         }
         // `alloc::vec::Vec<T, A>` (`library/alloc/src/vec/mod.rs:438-441`, at
@@ -860,6 +921,30 @@ pub(super) fn ty_in<'tcx>(
                 && tcx.is_lang_item(adt.did(), rustc_hir::LangItem::OrderingEnum) =>
         {
             Ok(ir::Ty::Ordering)
+        }
+        // "pub struct String {" contains "vec: Vec<u8>,". Check the
+        // complete struct against rustc, including the Vec's own layout.
+        // library/alloc/src/string.rs:353-355, rust-lang/rust
+        // f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+        ty::Adt(adt, args)
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && args.is_empty()
+                && adt.is_struct()
+                && core_or_alloc_def_path(tcx, adt.did()).as_deref()
+                    == Some("alloc::string::String") =>
+        {
+            let sty = struct_ty_with_args(
+                tcx,
+                t,
+                adt,
+                args,
+                StructIdentity::Synthetic(ir::Ty::STRING_KEY.into()),
+                visiting,
+            )?;
+            if adt.has_dtor(tcx) || !sty.is_owned_string() {
+                return Err(format!("unexpected alloc String layout or drop: {t:?}"));
+            }
+            Ok(sty)
         }
         // `core::sync::atomic::Ordering`, `core::cell::UnsafeCell<T>`, and
         // `core::sync::atomic::Atomic<T>` are admitted as first-class Profile

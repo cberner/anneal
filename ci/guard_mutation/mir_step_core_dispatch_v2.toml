@@ -9,6 +9,78 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Step/CoreDispatchV2.lean`.
 
 [[guards]]
+guard_id = "page_error_bytes_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Reborrow str bytes through the protected receiver."
+anchor = "| .ok bytes => reborrowRes st1 bytes st1.mem tag"
+replacement = "| .ok bytes => (.ok bytes st1.mem, tag, st1)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_error_bytes_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_string_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Give a new String its buffer tag."
+anchor = "(.ok (.tuple [v]) m, .seq [bufTag], st2)"
+replacement = "(.ok (.tuple [v]) m, .seq [tag], st2)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_error_string_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_borrow_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "String views use the buffer tag."
+anchor = "| .ok () => reborrowRes st2 view st2.mem bufTag"
+replacement = "| .ok () => reborrowRes st2 view st2.mem tag"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_error_string_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_shared_ok"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Borrowed success needs a tag even without a buffer owner."
+anchor = "if !tbTaggedResultBranch ok err then"
+replacement = "if !isBufferOwnerTb ok && !isBufferOwnerTb err then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_error_shared_ok"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_branch_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Branch wraps all of the error tags in Break."
+anchor = "reborrowRes st1 result m (.some (.seq [inputTag]))"
+replacement = "reborrowRes st1 result m inputTag"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_error_branch_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_residual_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "FromResidual retains the tags of the error."
+anchor = "| .ok result m => reborrowRes st1 result m inputTag)"
+replacement = "| .ok result m => reborrowRes st1 result m .none)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_error_branch_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_bound_as_ref_tag"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

@@ -269,7 +269,7 @@ private theorem layoutOfPtrOrRangeV2_aligned {ty : MirTy} {lay : LayoutData}
       dsimp only at hAdm
       dsimp only
       exact (nat_beq_iff _ 0).mp (bool_and_right hAdm)
-  | dynMetadata _ =>
+  | dynMetadata _ | opaqueBoxedError | opaquePanicLocation =>
     unfold layoutOfPtrOrRangeV2 at h
     injection h with hEq; subst hEq; unfold specAlignOf; rfl
   | fnDef _ =>

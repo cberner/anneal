@@ -150,7 +150,7 @@ private theorem openLiveUninitSlot_slotRel (prog : OpenProgram)
       | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _ | array _ _
       | unsupported | option _ | range _ | box _ | vec _
       | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _
-      | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+      | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
           exact .inr (.inl ⟨rfl, rfl⟩)
   | none =>
       cases hM : eraseOpenTy
@@ -169,7 +169,7 @@ private theorem openLiveUninitSlot_slotRel (prog : OpenProgram)
       | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _ | array _ _
       | unsupported | option _ | range _ | box _ | vec _
       | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _
-      | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+      | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
           exact .inr (.inl ⟨rfl, rfl⟩)
 
 private theorem localsRel_getElem? (prog : OpenProgram) (σ : List OpenMirTy) :
@@ -1668,7 +1668,7 @@ private theorem mutability_beq_self :
 
 mutual
   private theorem mirTy_beq_self : ∀ m : MirTy, MirTy.beq m m = true
-    | .bool | .unit | .never | .char | .ordering | .str | .fmtFormatter
+    | .bool | .unit | .never | .char | .ordering | .str | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
     | .unsupported => rfl
     | .simd e n a => by
         dsimp only [MirTy.beq]

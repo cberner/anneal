@@ -381,6 +381,67 @@ pub fn ordering(a: usize, b: usize) -> usize {
 }
 
 #[test]
+fn tree_borrows_page_errors_match_miri_live() {
+    let env = LiveV2Env::prepare();
+    let source = r#"
+use std::error::Error;
+use std::panic::Location;
+
+pub enum StorageError {
+    Corrupted(String),
+    ValueTooLarge(usize),
+    Backend(Box<dyn Error + Send + Sync>),
+    Unsupported,
+    LockPoisoned(&'static Location<'static>),
+}
+
+pub fn check(n: usize) -> Result<usize, StorageError> {
+    if n > 100 {
+        Err(StorageError::ValueTooLarge(n))
+    } else if n == 0 {
+        Err(StorageError::Corrupted("".to_string()))
+    } else if n == 1 {
+        Err(StorageError::Corrupted("\u{03bb}".to_string()))
+    } else if n == 2 {
+        Err(StorageError::Unsupported)
+    } else {
+        Ok(n)
+    }
+}
+
+pub fn question(n: usize) -> Result<usize, StorageError> {
+    let value = check(n)?;
+    Ok(value + 1)
+}
+
+pub fn report(n: usize) -> usize {
+    match question(n) {
+        Ok(x) => x,
+        Err(StorageError::ValueTooLarge(x)) => x + 100,
+        Err(StorageError::Corrupted(ref s)) => {
+            let msg = s.as_str().as_bytes();
+            if msg.is_empty() { 0 } else { msg.len() * 1000 + msg[1] as usize }
+        }
+        Err(_) => 900,
+    }
+}
+"#;
+    check_indices(
+        &env,
+        source,
+        &["report"],
+        &[
+            ("empty_string", "report", &[0], Some(0)),
+            ("utf8_string", "report", &[1], Some(2187)),
+            ("unit_error", "report", &[2], Some(900)),
+            ("ok", "report", &[3], Some(4)),
+            ("limit", "report", &[100], Some(101)),
+            ("too_large", "report", &[101], Some(201)),
+        ],
+    );
+}
+
+#[test]
 fn tree_borrows_page_bounds_match_miri_live() {
     let env = LiveV2Env::prepare();
     let source = r#"

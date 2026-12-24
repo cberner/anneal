@@ -686,6 +686,8 @@ pub enum CoreCallOp {
     CowIntoOwned,
     BoundAsRef,
     VecIndexFull,
+    StrToString,
+    StringAsStr,
     VecIntoIter,
     VecIntoIterNext,
     SliceTake,
@@ -1547,6 +1549,8 @@ impl Terminator {
                     | CoreCallOp::CowIntoOwned
                     | CoreCallOp::BoundAsRef
                     | CoreCallOp::VecIndexFull
+                    | CoreCallOp::StrToString
+                    | CoreCallOp::StringAsStr
                     | CoreCallOp::VecIntoIter
                     | CoreCallOp::VecIntoIterNext
                     | CoreCallOp::SliceTake
@@ -1745,6 +1749,8 @@ pub(super) fn check_switch_targets(discr_ty: &Ty, targets: &[(u128, u32)]) -> Re
         | Ty::Slice { .. }
         | Ty::Str
         | Ty::FmtFormatter
+        | Ty::OpaqueBoxedError
+        | Ty::OpaquePanicLocation
         | Ty::Simd { .. }
         | Ty::Vec { .. }
         | Ty::Box { .. }

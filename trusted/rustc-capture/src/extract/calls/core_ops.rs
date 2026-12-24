@@ -1269,6 +1269,26 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 Ok(ir::CoreCallOp::MemAlignOfVal { pointee: pt_ir })
             }
         }
+        // Deref calls "self.as_str()", which returns
+        // "str::from_utf8_unchecked(self.vec.as_slice())".
+        // library/alloc/src/string.rs:1061-1065,2831-2838, rust-lang/rust
+        // f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+        "<alloc::string::String as core::ops::deref::Deref>::deref"
+        | "alloc::string::String::as_str"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2 =>
+        {
+            Ok(ir::CoreCallOp::StringAsStr)
+        }
+        // "let s: &str = self;" then "String::from(s)" for str.
+        // Do not select the generic Display formatting route.
+        // library/alloc/src/string.rs:2904-2909,3051-3085,3121-3129,
+        // rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+        "<T as alloc::string::ToString>::to_string"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && matches!(fn_args.types().next(), Some(t) if t.is_str()) =>
+        {
+            Ok(ir::CoreCallOp::StrToString)
+        }
         "core::str::<impl str>::as_bytes" => Ok(ir::CoreCallOp::StrAsBytes),
         "core::intrinsics::simd::simd_splat"
         | "core::core_simd::vector::Simd::<T, N>::splat"

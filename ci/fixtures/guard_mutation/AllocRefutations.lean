@@ -780,4 +780,75 @@ theorem refute_page_vec_index_full :
     view (.int .isize false, usizeScalarVal 0) = some (.error .unsupported) :=
   ⟨rfl, rfl⟩
 
+private def messageTy : MirTy :=
+  .struct_ ⟨8589934592, 24, 3, [0]⟩ [bytes]
+
+/-- Only externally named, nonzero handles of the right shape pass.
+The box cannot be duplicated, even under a new metadata id. Locations
+are shared. Neither handle can reach a byte codec or an unknown drop. -/
+theorem refute_page_error_handles :
+    let p : PtrVal := ⟨some 0, 7, .isize⟩
+    let box := Val.dynPtr p 3
+    let loc := Val.ptr p
+    let m := input owned
+    let footprint := fun v => ownedFootprintV2 m true []
+      (.tuple [.opaqueBoxedError, .opaqueBoxedError]) (.tuple [box, v])
+    checkValV2 box .opaqueBoxedError = true ∧
+    checkValV2 loc .opaquePanicLocation = true ∧
+    checkValV2 box .opaquePanicLocation = false ∧
+    checkValV2 loc .opaqueBoxedError = false ∧
+    checkValV2 (.ptr (pagePtr 0)) .opaquePanicLocation = false ∧
+    checkValV2 (.dynPtr ⟨some 1, 7, .isize⟩ 3) .opaqueBoxedError = false ∧
+    footprint (.dynPtr p 4) = none ∧
+    footprint (.dynPtr ⟨some 0, 8, .isize⟩ 3) = some [10, 9] ∧
+    tyHasHeapHandleV2 .opaqueBoxedError = true ∧
+    tyHasHeapHandleV2 .opaquePanicLocation = false ∧
+    dropGlueV2 m .opaqueBoxedError box = .error .unsupported ∧
+    dropGlueV2 m .opaquePanicLocation loc = .ok m ∧
+    encodeValV2 profileV2TargetEndian .opaquePanicLocation loc =
+      .error .unsupported ∧
+    encodeValV2 profileV2TargetEndian .opaqueBoxedError box =
+      .error .unsupported ∧
+    decodeValV2 profileV2TargetEndian .opaqueBoxedError
+      (List.replicate 16 (.init 1 none)) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The validity invariant covers the initialized prefix, including at
+entry to a function taking a String by value. A local wrapper with the
+same layout still accepts arbitrary bytes. -/
+theorem refute_page_error_utf8 :
+    let v := Val.tuple [.vec (pagePtr 2) 2 1]
+    let other := MirTy.struct_ ⟨9, 24, 3, [0]⟩ [bytes]
+    let invalid : Allocation :=
+      { allocId := 2, alignLog2 := 0, mutability := .mut,
+        bytes := [.init 255 none, .uninit] }
+    let bad : MemoryState := { nextAllocId := 3, allocations := [invalid] }
+    let arg := (MirTy.ref .shared .str, Val.slicePtr (pagePtr 2) 1)
+    ownedValidInMem (input owned) true messageTy v = .ok () ∧
+    ownedValidInMem bad true messageTy v = .error .undefined ∧
+    ownedValidInMem bad true other v = .ok () ∧
+    execAllocCoreCallOutcome bad .strToString [arg] messageTy =
+      some (.fault .undefined) ∧
+    execAllocCoreCallOutcome (input owned) .strToString [arg] other =
+      some (.fault .unsupported) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Allocate a fresh buffer exactly as long as the valid input and
+borrow it without exposing the spare capacity. -/
+theorem refute_page_error_string :
+    let v := Val.tuple [.vec (pagePtr 2) 2 1]
+    let m := input owned
+    let arg := (MirTy.ref .shared .str, Val.slicePtr (pagePtr 2) 1)
+    let slot : Allocation :=
+      { allocId := 1, alignLog2 := 3, mutability := .mut,
+        bytes := bufferBytes messageTy v }
+    let m1 := { m with allocations := slot :: m.allocations.tail }
+    let recv := (MirTy.ref .shared messageTy, Val.ptr (pagePtr 1))
+    (match execAllocCoreCallOutcome m .strToString [arg] messageTy with
+      | some (.ok (.tuple [buf]) m2) => copied (.ok buf m2)
+      | _ => false) = true ∧
+    execAllocCoreCallOutcome m1 .stringAsStr [recv] (.ref .shared .str) =
+      some (.ok arg.2 m1) :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

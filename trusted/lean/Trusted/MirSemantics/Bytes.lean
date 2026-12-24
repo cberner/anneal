@@ -987,6 +987,7 @@ mutual
           | .ok buf => adtFinishEncodeV2 endian l i buf
       | .unsafeCell inner, v => encodeValV2 endian inner v
       | .atomic inner, v => encodeValV2 endian inner v
+      | .opaqueBoxedError, _ | .opaquePanicLocation, _ => .error .unsupported
       | _, _ => encodeVal endian ty v
 
   /-- Write the encodings of struct field values `vs` of types `tys` into
@@ -1363,6 +1364,7 @@ mutual
         | _, _ => .ok none
     | .unsafeCell inner, bytes => decodeValV2 endian inner bytes
     | .atomic inner, bytes => decodeValV2 endian inner bytes
+    | .opaqueBoxedError, _ | .opaquePanicLocation, _ => .error .unsupported
     | ty, bytes => decodeVal endian ty bytes
 
   /-- Decode struct fields of types `tys` at offsets `offs` from the struct
@@ -1759,6 +1761,97 @@ noncomputable def recEnterBufV2 (m : MemoryState) (isMut : Bool)
         | .error k => .error k
         | .ok vs => recAllValsV2 (fun vs' v => heapRec vs' elem v) vis' vs
 
+/-- UTF-8 validation state machine over `bs`, structurally recursive on the
+byte list. `need` counts the continuation bytes still expected for the current
+code point, and `lo`/`hi` bound the next continuation byte (the second byte of
+`E0`, `ED`, `F0`, and `F4` sequences is narrowed to exclude overlong
+encodings, UTF-16 surrogates, and code points above `U+10FFFF`; every other
+continuation byte is `0x80..=0xBF`). -/
+noncomputable def validUtf8Go : Nat → Nat → Nat → List UInt8 → Bool
+  | 0, _, _, [] => true
+  | _ + 1, _, _, [] => false
+  | k + 1, lo, hi, b :: rest =>
+    Nat.ble lo b.toNat && Nat.ble b.toNat hi && validUtf8Go k 0x80 0xBF rest
+  | 0, _, _, b :: rest =>
+    let n := b.toNat
+    if Nat.blt n 0x80 then validUtf8Go 0 0x80 0xBF rest
+    else if Nat.ble 0xC2 n && Nat.ble n 0xDF then validUtf8Go 1 0x80 0xBF rest
+    else if Nat.beq n 0xE0 then validUtf8Go 2 0xA0 0xBF rest
+    else if Nat.beq n 0xED then validUtf8Go 2 0x80 0x9F rest
+    else if Nat.ble 0xE1 n && Nat.ble n 0xEF then validUtf8Go 2 0x80 0xBF rest
+    else if Nat.beq n 0xF0 then validUtf8Go 3 0x90 0xBF rest
+    else if Nat.ble 0xF1 n && Nat.ble n 0xF3 then validUtf8Go 3 0x80 0xBF rest
+    else if Nat.beq n 0xF4 then validUtf8Go 3 0x80 0x8F rest
+    else false
+
+/-- Return `true` iff `bs` is a valid UTF-8 byte sequence per RFC 3629 and
+`core::str::validations::run_utf8_validation`
+(`library/core/src/str/validations.rs`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), rejecting overlong encodings,
+UTF-16 surrogates (`U+D800..=U+DFFF`), and code points above `U+10FFFF`. -/
+noncomputable def validUtf8Bytes (bs : List UInt8) : Bool :=
+  validUtf8Go 0 0x80 0xBF bs
+
+/-- Check whether an already-validated `&str` slice `(p, len)` in `m` contains
+valid UTF-8 bytes. -/
+noncomputable def strSliceUtf8InMem (m : MemoryState) (p : PtrVal)
+    (len : UInt64) : Bool :=
+  if Nat.beq len.toNat 0 then
+    true
+  else
+    match p.allocId with
+    | none => false
+    | some aid =>
+      match findAllocation aid m.allocations with
+      | none => false
+      | some a =>
+        let slice := (a.bytes.drop p.offsetBytes.toNat).take len.toNat
+        if !Nat.beq slice.length len.toNat then
+          false
+        else
+          match initBytes? slice with
+          | none => false
+          | some raw => validUtf8Bytes raw
+
+/-- Only the captured alloc String has this reserved id. The two lower
+32-bit ranges name compiler definitions and iterator records respectively.
+"pub struct String {" with "vec: Vec<u8>," in
+library/alloc/src/string.rs:353-355
+(rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1).
+Capture checks the actual offsets and alignment. -/
+noncomputable def isOwnedStringV2 (ty : MirTy) : Bool :=
+  MirTy.beq ty (.struct_ ⟨8589934592, tp.threePtrBytes, tp.ptrAlignLog2, [0]⟩
+    [.vec (.int .i8 false)])
+
+/-- An incoming String must also satisfy "`String`s are always valid
+UTF-8." (library/alloc/src/string.rs:116, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1). Check the initialized prefix only. -/
+noncomputable def stringFieldsValidV2 (m : MemoryState) (l : StructLayout)
+    (fs : List MirTy) (vs : List Val) : Bool :=
+  match fs with
+  | [.vec (.int .i8 false)] =>
+    if !Nat.beq l.id 8589934592 then true
+    else isOwnedStringV2 (.struct_ l fs) &&
+      match vs with
+      | [.vec p _ n] => strSliceUtf8InMem m p n
+      | _ => false
+  | _ => true
+
+/-- Opaque boxes have no entries in MemoryState. Reserve a distinct
+ownership key above every allocation id in this walk. Equal data names
+cannot appear as two owners, even with different metadata or in separate
+arguments. Only the ownership check uses this key. -/
+noncomputable def opaqueBoxFootprintV2 (allocs : List Allocation)
+    (vis : List AllocId) (v : Val) : Except FaultKind (List AllocId) :=
+  match v with
+  | .dynPtr p _ =>
+    let top := allocs.foldl (fun n a => Nat.max n a.allocId) 0
+    let key := top + p.offsetBytes.toNat
+    if !checkValV2 v .opaqueBoxedError || allocIdListContains key vis then
+      .error .undefined
+    else .ok (key :: vis)
+  | _ => .error .undefined
+
 mutual
   /-- One buffer's worth of the owned-data validity walk: recurse on the type
   through struct fields, tuple components, `Option` payloads, array elements,
@@ -1771,6 +1864,9 @@ mutual
       (heapRec : List AllocId → MirTy → Val → Except FaultKind (List AllocId))
       (self : Option (Nat × MirTy)) :
       List AllocId → MirTy → Val → Except FaultKind (List AllocId)
+    | vis, .opaqueBoxedError, v => opaqueBoxFootprintV2 m.allocations vis v
+    | vis, .opaquePanicLocation, v =>
+      if checkValV2 v .opaquePanicLocation then .ok vis else .error .undefined
     | vis, .recAdt j defn, v =>
       recOwnedWalkV2 m isMut heapRec (some (j, defn)) vis defn v
     | vis, .vec e, .vec p cap len =>
@@ -1793,8 +1889,9 @@ mutual
       | some pt' =>
         if isUnsizedTy pt' then .error .unsupported
         else recEnterBufV2 m isMut heapRec vis pt' p 1 1
-    | vis, .struct_ _ fs, .tuple vs =>
-      recOwnedWalkListV2 m isMut heapRec self vis fs vs
+    | vis, .struct_ l fs, .tuple vs =>
+      if !stringFieldsValidV2 m l fs vs then .error .undefined
+      else recOwnedWalkListV2 m isMut heapRec self vis fs vs
     | vis, .tuple fs, .tuple vs =>
       recOwnedWalkListV2 m isMut heapRec self vis fs vs
     | vis, .option inner, .optionVal (some v) =>
@@ -1896,58 +1993,6 @@ and a `Vec` must own a buffer of `len` initialized elements, as
 noncomputable def ownedValidInMem (m : MemoryState) (isMut : Bool)
     (ty : MirTy) (v : Val) : Except FaultKind Unit :=
   recOwnedValidV2 m isMut ty v
-
-/-- UTF-8 validation state machine over `bs`, structurally recursive on the
-byte list. `need` counts the continuation bytes still expected for the current
-code point, and `lo`/`hi` bound the next continuation byte (the second byte of
-`E0`, `ED`, `F0`, and `F4` sequences is narrowed to exclude overlong
-encodings, UTF-16 surrogates, and code points above `U+10FFFF`; every other
-continuation byte is `0x80..=0xBF`). -/
-noncomputable def validUtf8Go : Nat → Nat → Nat → List UInt8 → Bool
-  | 0, _, _, [] => true
-  | _ + 1, _, _, [] => false
-  | k + 1, lo, hi, b :: rest =>
-    Nat.ble lo b.toNat && Nat.ble b.toNat hi && validUtf8Go k 0x80 0xBF rest
-  | 0, _, _, b :: rest =>
-    let n := b.toNat
-    if Nat.blt n 0x80 then validUtf8Go 0 0x80 0xBF rest
-    else if Nat.ble 0xC2 n && Nat.ble n 0xDF then validUtf8Go 1 0x80 0xBF rest
-    else if Nat.beq n 0xE0 then validUtf8Go 2 0xA0 0xBF rest
-    else if Nat.beq n 0xED then validUtf8Go 2 0x80 0x9F rest
-    else if Nat.ble 0xE1 n && Nat.ble n 0xEF then validUtf8Go 2 0x80 0xBF rest
-    else if Nat.beq n 0xF0 then validUtf8Go 3 0x90 0xBF rest
-    else if Nat.ble 0xF1 n && Nat.ble n 0xF3 then validUtf8Go 3 0x80 0xBF rest
-    else if Nat.beq n 0xF4 then validUtf8Go 3 0x80 0x8F rest
-    else false
-
-/-- Return `true` iff `bs` is a valid UTF-8 byte sequence per RFC 3629 and
-`core::str::validations::run_utf8_validation`
-(`library/core/src/str/validations.rs`, `rust-lang/rust`
-`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), rejecting overlong encodings,
-UTF-16 surrogates (`U+D800..=U+DFFF`), and code points above `U+10FFFF`. -/
-noncomputable def validUtf8Bytes (bs : List UInt8) : Bool :=
-  validUtf8Go 0 0x80 0xBF bs
-
-/-- Check whether an already-validated `&str` slice `(p, len)` in `m` contains
-valid UTF-8 bytes. -/
-noncomputable def strSliceUtf8InMem (m : MemoryState) (p : PtrVal)
-    (len : UInt64) : Bool :=
-  if Nat.beq len.toNat 0 then
-    true
-  else
-    match p.allocId with
-    | none => false
-    | some aid =>
-      match findAllocation aid m.allocations with
-      | none => false
-      | some a =>
-        let slice := (a.bytes.drop p.offsetBytes.toNat).take len.toNat
-        if !Nat.beq slice.length len.toNat then
-          false
-        else
-          match initBytes? slice with
-          | none => false
-          | some raw => validUtf8Bytes raw
 
 /-- The access span `(isMut, allocId, offset, cap * size)` of the heap buffer
 `(p, cap)` of `elem` slots reachable with mutability `isMut`, or `[]` when the

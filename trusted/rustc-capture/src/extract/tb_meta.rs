@@ -71,6 +71,13 @@ fn owned_box_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Option<ty::Ty<
     }
 }
 
+// Call only after owned_box_pointee authenticates the allocation type.
+// The interpreter moves the opaque handle without accessing the object.
+// Its pointee has no known Freeze or Unpin guarantee, even in Some.
+fn is_opaque_error_box<'tcx>(tcx: TyCtxt<'tcx>, pointee: ty::Ty<'tcx>, ir_ty: Option<&Ty>) -> bool {
+    matches!(ir_ty, Some(Ty::OpaqueBoxedError)) && super::types::is_backend_error(tcx, pointee)
+}
+
 fn push_span(
     spans: &mut Vec<TbFreezeSpan>,
     offset: usize,
@@ -357,6 +364,12 @@ fn contains_ref_or_box_to_non_freeze<'tcx>(
     }
     let t = tcx.erase_and_anonymize_regions(raw_ty);
     if let Some(pt) = owned_box_pointee(tcx, t) {
+        // This exact sysroot Box becomes Ty::OpaqueBoxedError. The
+        // interpreter can move the handle but cannot inspect, borrow
+        // or drop the hidden object. No field uses its Freeze facts.
+        if super::types::is_backend_error(tcx, pt) {
+            return Ok(false);
+        }
         return Ok(!pt.is_freeze(tcx, typing_env)
             || contains_ref_or_box_to_non_freeze(tcx, typing_env, pt, depth - 1)?);
     }
@@ -488,6 +501,9 @@ fn collect_struct_field_facts<'tcx>(
                     ));
                 }
             } else if let Some(pointee) = owned_box_pointee(tcx, fty) {
+                if is_opaque_error_box(tcx, pointee, Some(ir_field)) {
+                    continue;
+                }
                 if let Some(facts) = compute_pointee_facts(tcx, typing_env, pointee)? {
                     if let Some(existing) = struct_facts.get(&(sid, idx))
                         && existing != &facts
@@ -591,6 +607,9 @@ fn inspect_local_tb_facts<'tcx>(
             out.push((idx, facts));
         }
     } else if let Some(pointee) = owned_box_pointee(tcx, raw_ty) {
+        if is_opaque_error_box(tcx, pointee, ir_ty) {
+            return Ok(());
+        }
         if let Some(facts) = compute_pointee_facts(tcx, typing_env, pointee)? {
             out.push((idx, facts));
         }

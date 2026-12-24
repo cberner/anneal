@@ -746,6 +746,8 @@ inductive CoreCallOp where
   | cowIntoOwned
   | boundAsRef
   | vecIndexFull
+  | strToString
+  | stringAsStr
 
 /-- Closed set of `core::num` primitive arithmetic operations supported via
 pinned sysroot-body lowering (verified at capture time against `core`'s

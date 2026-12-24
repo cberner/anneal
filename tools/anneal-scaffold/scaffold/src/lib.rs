@@ -782,6 +782,15 @@ mod tests {
         assert!(
             lean_ty(&serde_json::json!({ "kind": "int", "width": "i7", "signed": true })).is_err()
         );
+        let error = serde_json::json!({ "kind": "opaque_boxed_error" });
+        let location = serde_json::json!({
+            "kind": "ref", "mutability": "shared", "pointee": { "kind": "opaque_panic_location" }
+        });
+        assert_eq!(lean_ty(&error).unwrap(), "MirTy.opaqueBoxedError");
+        assert_eq!(
+            lean_ty(&location).unwrap(),
+            "(MirTy.ref Mutability.shared MirTy.opaquePanicLocation)"
+        );
         // `&str`, `Range<Option<u8>>`, `[RangeTo<usize>; 2]`, and a tuple of
         // `RangeFrom<i8>` and `&[char]`.
         let u8_ty = serde_json::json!({ "kind": "int", "width": "i8", "signed": false });
@@ -902,6 +911,21 @@ mod tests {
             out.push(c.to_ascii_lowercase());
         }
         out
+    }
+
+    #[test]
+    fn struct_preserves_an_explicit_lean_id() {
+        let mut ty = serde_json::json!({
+            "kind": "struct",
+            "layout": { "id": 17, "size": 24, "align_log2": 3, "field_offsets": [0] },
+            "fields": [{ "kind": "vec", "elem": { "kind": "int", "width": "i8", "signed": false } }]
+        });
+        let wrapper = lean_ty(&ty).unwrap();
+        assert!(wrapper.contains("StructLayout.mk 17 24 3 [0]"));
+        ty["lean_id"] = serde_json::json!(2_u64 << 32);
+        assert_eq!(lean_ty(&ty).unwrap(), wrapper.replace("mk 17 ", "mk 8589934592 "));
+        ty["lean_id"] = serde_json::Value::Null;
+        assert!(lean_ty(&ty).is_err());
     }
 
     /// Every variant of the capture's `ir::Ty` renders, and with every `MirTy`

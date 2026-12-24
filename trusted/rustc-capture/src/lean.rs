@@ -281,6 +281,8 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
         ),
         Ty::Slice { elem } => format!("(Trusted.MirAst.MirTy.slice {})", ty_at(tys, elem, indent)),
         Ty::Str => "Trusted.MirAst.MirTy.str".into(),
+        Ty::OpaqueBoxedError => "Trusted.MirAst.MirTy.opaqueBoxedError".into(),
+        Ty::OpaquePanicLocation => "Trusted.MirAst.MirTy.opaquePanicLocation".into(),
         Ty::FmtFormatter => "Trusted.MirAst.MirTy.fmtFormatter".into(),
         Ty::Simd {
             elem,
@@ -298,10 +300,7 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
             let layout = sty.layout();
             let rhs = format!(
                 "(Trusted.MirAst.MirTy.struct_ (Trusted.MirAst.StructLayout.mk {} {} {} {}) {})",
-                // A separate namespace for logical cursors lets Lean
-                // enforce their local-only uses without matching ordinary
-                // structs that happen to contain the same slice fields.
-                u64::from(layout.id()) + if t.slice_iterator_fields().is_some() { 1 << 32 } else { 0 },
+                sty.lean_data_id(),
                 layout.size(),
                 layout.align_log2(),
                 list(layout.field_offsets(), usize::to_string),
@@ -1468,6 +1467,8 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::CowIntoOwned => "Trusted.MirAst.CoreCallOp.cowIntoOwned".into(),
         CoreCallOp::BoundAsRef => "Trusted.MirAst.CoreCallOp.boundAsRef".into(),
         CoreCallOp::VecIndexFull => "Trusted.MirAst.CoreCallOp.vecIndexFull".into(),
+        CoreCallOp::StrToString => "Trusted.MirAst.CoreCallOp.strToString".into(),
+        CoreCallOp::StringAsStr => "Trusted.MirAst.CoreCallOp.stringAsStr".into(),
         CoreCallOp::VecIntoIter => "Trusted.MirAst.CoreCallOp.vecIntoIter".into(),
         CoreCallOp::VecIntoIterNext => "Trusted.MirAst.CoreCallOp.vecIntoIterNext".into(),
         CoreCallOp::SliceTake => "Trusted.MirAst.CoreCallOp.sliceTake".into(),

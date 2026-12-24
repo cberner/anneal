@@ -380,6 +380,8 @@ theorem mirTy_eq_of_beq : ∀ {a b : MirTy}, MirTy.beq a b = true → a = b
       rw [Nat.eq_of_beq_eq_true h]
     | _ => cases h
   | .fmtFormatter, b, h => by cases b <;> first | rfl | cases h
+  | .opaqueBoxedError, b, h => by cases b <;> first | rfl | cases h
+  | .opaquePanicLocation, b, h => by cases b <;> first | rfl | cases h
   | .simd e1 n1 a1, b, h => by
     cases b with
     | simd e2 n2 a2 =>
@@ -1983,7 +1985,7 @@ theorem mrDecode_replicate_uninit_none (ty : MirTy)
   | never => rfl
   | unit => cases hnonZst
   | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-  | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter
+  | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation
   | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hty
   | enum ety =>
     dsimp only [isSupportedScalarOrUnitTy] at hty
@@ -2094,7 +2096,7 @@ theorem translateTy_validSize_and_alignPos (ty : MirTy)
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
   | option _ | vec _ | box _ | unsupported | struct_ _ _ | recAdt _ _
   | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _
-  | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+  | fmtFormatter | opaqueBoxedError | opaquePanicLocation | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
     cases hty
 
 /-! ## State Relation (`StateRel`) and Memory Invariants -/
@@ -2581,7 +2583,7 @@ theorem liveUninitSlot_isImmediate (ty : MirTy) :
   | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
   | option _ | vec _ | box _ | struct_ _ _ | recAdt _ _
   | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _
-  | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => exact ⟨none, rfl⟩
+  | fmtFormatter | opaqueBoxedError | opaquePanicLocation | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => exact ⟨none, rfl⟩
   | tuple _ => exact ⟨none, rfl⟩
   | unsupported => exact ⟨none, rfl⟩
 
@@ -2683,7 +2685,7 @@ theorem liveUninitSlot_slotRel (exact : Bool) (mem : MrMemory) (ty : MirTy)
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
   | option _ | vec _ | box _ | unsupported | struct_ _ _ | recAdt _ _
   | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _
-  | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+  | fmtFormatter | opaqueBoxedError | opaquePanicLocation | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
     cases hty
 
 theorem localMapRemove_of_none (k : LocalName) (m : LocalMap)

@@ -940,7 +940,8 @@ noncomputable def loadOptionRefV2 (m : MemoryState) (reqMut : Mutability)
 `Option<inner>` (`library/core/src/option.rs:597-606`, `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`): variant 0 (`None`) without
 fields and variant 1 (`Some`) with one field of type `inner`. Capture
-represents an `Option<inner>` without a `MirTy.option` layout this way. -/
+uses this representation for layout-checked payload enums. Immediate
+Option values carry their payload without a variant struct. -/
 noncomputable def adtOptionShapeV2 (inner : MirTy) : List MirTy → Bool
   | [.struct_ _ [], .struct_ _ [t]] => MirTy.beq t inner
   | _ => false

@@ -452,7 +452,7 @@ fn refuses_observable_slice_iterator_layout() {
 }
 
 #[test]
-fn rejects_nested_references_inside_iterator_shaped_option() {
+fn captures_immediate_iterator_shaped_option_with_nested_references() {
     let fixture = Capture::new(
         br#"
         pub fn nested(x: &u8) -> usize {
@@ -462,8 +462,23 @@ fn rejects_nested_references_inside_iterator_shaped_option() {
         "#,
     );
     let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(status(&out)["status"], "captured", "{out:?}");
+}
+
+#[test]
+fn rejects_iteration_over_nested_reference_elements() {
+    let fixture = Capture::new(
+        br#"
+        pub fn nested(s: &[&u8]) -> usize {
+            let mut n = 0;
+            for (i, x) in s.iter().enumerate() { n ^= i ^ (**x as usize); }
+            n
+        }
+        "#,
+    );
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
     let result = status(&out);
     assert_eq!(result["status"], "unsupported", "{out:?}");
-    assert!(result["unsupported"][0]["reason"].as_str().unwrap().contains("Option"), "{result}");
+    assert!(result["unsupported"][0]["reason"].as_str().unwrap().contains("slice"), "{result}");
     fixture.assert_no_capture_artifacts();
 }

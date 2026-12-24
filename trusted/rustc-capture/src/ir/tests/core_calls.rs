@@ -1275,7 +1275,7 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
     )
     .unwrap();
     assert_invalid_call(
-        "option_unwrap_non_nonzero_adt_enum",
+        "option_unwrap_adt_conflicts_with_scalar_layout",
         u16_ty.clone(),
         vec![Ty::AdtEnum(Box::new(opt_u16_adt))],
         CoreCallOp::OptionUnwrap { inner: u16_ty.clone() },

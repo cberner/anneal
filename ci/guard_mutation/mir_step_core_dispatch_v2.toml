@@ -1269,6 +1269,66 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "page_option_unwrap_entry"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Retag a borrowed Option payload at call entry before retagging its result."
+anchor = "tbBeginTransientSliceCall tmeta facts st inner v tag vtables sz"
+replacement = "tbBeginTransientSliceCall { tmeta with implicitWrites := false } facts st inner v tag vtables sz"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_unwrap_entry"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_option_unwrap_types"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The operation, argument and destination agree even for None"
+anchor = "if !MirTy.beq inner inInner || !MirTy.beq inner dstTy then\n      (.fault .unsupported, .none, st)"
+replacement = "if false then\n      (.fault .unsupported, .none, st)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_option_unwrap_validates_payload"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_option_unwrap_value"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The active payload must have the declared value type"
+anchor = "if !checkValV2 v inner then (.fault .undefined, .none, st)"
+replacement = "if false then (.fault .undefined, .none, st)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_option_unwrap_validates_payload"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_option_unwrap_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Validate the active references with the destination facts"
+anchor = "else if !entryRefsValidTb tmeta st.mem dstId [inner] [v] vtables then"
+replacement = "else if false then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_option_unwrap_validates_payload"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_option_unwrap_reborrows_payload"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Unwrapping a direct Option reborrows the payload using its inner tag"
+anchor = "| .some tag => tbUnwrapSome tmeta dstId vtables st inner v tag"
+replacement = "| .some tag => (.ok v st.mem, tag, st)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_option_unwrap_reborrows_payload"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_tb_adt_option_unwrap_preserves_tag"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
@@ -1317,14 +1377,8 @@ guard_id = "step_v2_tb_adt_option_unwrap_reborrows_ref"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "execCoreCallTb reborrows unwrapped payload-enum Option::Some(&T) references under Tree Borrows"
-anchor = """
-      match tbUnwrapAdtOptionTag inner t0 with
-      | .error k => (.fault k, .none, st)
-      | .ok innerTag => reborrowRes st resVal mem2 innerTag"""
-replacement = """
-      match tbUnwrapAdtOptionTag inner t0 with
-      | .error k => (.fault k, .none, st)
-      | .ok innerTag => (.ok resVal mem2, innerTag, { st with mem := mem2 })"""
+anchor = "| .ok tag => tbUnwrapSome tmeta dstId vtables st inner v tag"
+replacement = "| .ok tag => (.ok v st.mem, tag, st)"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_tb_adt_option_guards"
 sanity_module = "StepCoreDispatchSanity"

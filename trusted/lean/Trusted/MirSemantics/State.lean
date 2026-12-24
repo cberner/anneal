@@ -1607,9 +1607,20 @@ noncomputable def tbReborrowOnePtr (st : StateTb) (frameIdOpt : Option Nat)
           .ptrTag (Option.some actualTag))
 
 /-- True iff `facts` carries only default `MiriTypeFacts` (required on
-composite types until per-field `TbTypeMeta` lands). -/
+composites without a single distinguished pointee). -/
 def tbFactsIsDefault (f : MiriTypeFacts) : Bool :=
   f.isFreeze && f.isUnpin && f.isUnsafeUnpin && f.freezeSpans.isEmpty && !f.isDynTrait
+
+/-- Nested immediate Options around one pointer share its local freeze
+map. Capture checks the same pointee facts as for the bare value in
+inspect_local_tb_facts. A chain of Some borrows at the same offsets
+as a bare pointer. No second field can share that map. -/
+def tbOptionFactsOk (inner : MirTy) (facts : MiriTypeFacts) : Bool :=
+  tbFactsIsDefault facts ||
+    (!facts.isDynTrait && match inner with
+    | .ref _ _ | .box _ => true
+    | .option rest => tbOptionFactsOk rest facts
+    | _ => false)
 
 mutual
   /-- Structural core of `tbReborrowVal`, recursing strictly on `val : Val`
@@ -1649,9 +1660,11 @@ mutual
         | Option.some sz =>
           tbReborrowOnePtr st frameIdOpt mode implicitWrites .mutable true p tval facts sz
       | .vec _ _ _, .vec _ => if badMeta then .error .unsupported else .ok (st, tval)
-      | .optionVal Option.none, .option _ => if badMeta then .error .unsupported else .ok (st, .none)
+      | .optionVal Option.none, .option inner =>
+        if ptSizeOpt.isSome || !tbOptionFactsOk inner facts then .error .unsupported
+        else .ok (st, .none)
       | .optionVal (Option.some iv), .option inner =>
-        if badMeta then .error .unsupported
+        if ptSizeOpt.isSome || !tbOptionFactsOk inner facts then .error .unsupported
         else match tbReborrowValCore vtables sff frameIdOpt mode implicitWrites iv st inner
             (match tval with | .some x => x | _ => .none) facts Option.none with
           | .error k => .error k | .ok (st1, it') => .ok (st1, .some it')
@@ -1888,14 +1901,23 @@ noncomputable def isBufferRefTb : Mutability → MirTy → Bool
 `isSupportedV2LocalTy` with `isSupportedTbStructTy` structs, payload enums
 admitted as TB struct fields (such as `Option<&mut T>` and `Option<*mut T>`
 lowered to `.adtEnum`), mixed buffer owners, and private iterator locals.
-References can also borrow through `isBufferRefTb`. Raw pointers still
-require heap-handle-free pointees, preserving Profile v2's `Vec`/`Box`
-handle encapsulation invariant. -/
+References can also borrow through `isBufferRefTb`. An Option can carry
+an admitted reference or raw pointer (including a pointer to a slot),
+a vector of borrowed data, a borrowed aggregate, or another such Option.
+The vector uses the existing handle layout. Borrowed payloads without
+an enum layout remain immediate values.
+Raw pointers still require heap-handle-free pointees, preserving
+Profile v2's `Vec`/`Box` handle encapsulation invariant. -/
 noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
   isSupportedV2LocalTy ty || isBufferOwnerTb ty || isCowCursorTb ty ||
     match ty with
     | .struct_ _ _ => isSupportedTbStructTy ty
     | .adtEnum _ _ => isSupportedTbStructFieldTy ty
+    | .option elem =>
+      match elem with
+      | .ref _ _ | .rawPtr _ _ | .vec _ | .struct_ _ _ | .adtEnum _ _ | .option _ =>
+        !isOwnedDataTyV2 elem && isSupportedTbLocalTy elem
+      | _ => false
     | .ref _ (.range (.int .isize false)) => true
     | .ref m pt => isSupportedTbPointeeTy pt || isBufferRefTb m pt
     | .rawPtr .shared (.slice (.range (.int .isize false))) => true
@@ -2185,8 +2207,8 @@ mutual
       match tbDynPointeeSize vtables traitId vtId with
       | Option.some _ => .ok () | Option.none => .error .undefined
     | _, .dynMetadata _, _ => .error .unsupported
-    | .optionVal (Option.some iv), .option inner, _ =>
-      refsValidInMemTbCore vtables sff m iv inner { isFreeze := true }
+    | .optionVal (Option.some iv), .option inner, facts =>
+      refsValidInMemTbCore vtables sff m iv inner facts
     | .optionVal Option.none, .option _, _ => .ok ()
     | v, .vec elem, _ => ownedValidInMem m true (.vec elem) v
     | v, .box pt, _ => ownedValidInMem m true (.box pt) v
@@ -2263,6 +2285,9 @@ noncomputable def refsValidInMemTb (m : MemoryState) (ty : MirTy) (v : Val)
     | .box _ =>
       if ptSizeOpt.isSome || facts.isDynTrait then .error .unsupported
       else ownedValidInMem m true ty v
+    | .option inner =>
+      if ptSizeOpt.isSome || !tbOptionFactsOk inner facts then .error .unsupported
+      else refsValidInMemTbCore vtables sff m v ty facts
     | _ =>
       if ptSizeOpt.isSome || !tbFactsIsDefault facts then .error .unsupported
       else refsValidInMemTbCore vtables sff m v ty { isFreeze := true }
@@ -2297,7 +2322,7 @@ mutual
   noncomputable def tyRefNestDepthTb : MirTy → Nat
     | .ref _ pt => tyRefNestDepthTb pt + 1
     | .struct_ _ fs | .tuple fs | .adtEnum _ fs => tyListRefNestDepthTb fs
-    | .array elem _ => tyRefNestDepthTb elem
+    | .array elem _ | .option elem => tyRefNestDepthTb elem
     | _ => 0
 
   noncomputable def tyListRefNestDepthTb : List MirTy → Nat
@@ -2329,6 +2354,8 @@ mutual
           | .ok (Option.some dv) => follow pt dv
     | .struct_ _ fs, .tuple vs | .tuple fs, .tuple vs =>
       tbNestedRefsWalkList m validateRefs follow fs vs
+    | .option elem, .optionVal (some inner) =>
+      tbNestedRefsWalk m validateRefs follow elem inner
     | .array elem _, .array vs => tbNestedRefsWalkArray m validateRefs follow elem vs
     | .adtEnum _ variants, .adtVal vi pv =>
       match getElem? variants vi with
@@ -2416,6 +2443,7 @@ mutual
           | .error k => .error k
     | .struct_ _ fs, .tuple vs | .tuple fs, .tuple vs =>
       tbOwnerBorrowSpanList m fs vs
+    | .option elem, .optionVal (some inner) => tbOwnerBorrowSpans m elem inner
     | .adtEnum _ variants, .adtVal i pv => tbVariantBorrowSpans m variants i pv
     | _, _ => .ok []
 

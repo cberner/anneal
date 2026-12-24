@@ -635,11 +635,29 @@ pub(super) fn verify_addressable_option_layout<'tcx>(
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/util.rs#L35-L39
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1433-L1443
 ///
-/// A `core::ptr::NonNull<T>` is admitted only here, at the top level of a
-/// type, never through [`ty_in`] (see [`top_level_non_null_ty`]).
+/// A `core::ptr::NonNull<T>` is admitted only here, as a whole local or
+/// the payload of an immediate Option, never through [`ty_in`].
 pub fn ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
     if let Some(non_null) = top_level_non_null_ty(tcx, t) {
         return non_null;
+    }
+    // "`Option<NonNull<T>>` has the same size as `*mut T`." Its niche
+    // differs from Option<*mut T>. Keep the discriminant explicit and
+    // the entire local non-addressable. An entry argument may supply
+    // any raw pointer in Some, just as for a bare NonNull argument.
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/non_null.rs#L18-L21
+    if let ty::Adt(adt, args) = *t.kind()
+        && args.len() == 1
+        && adt.is_enum()
+        && is_core_option(tcx, adt.did())
+        && let Some(payload) = args[0].as_type()
+        && let Some(raw) = top_level_non_null_ty(tcx, payload)
+    {
+        let option = ir::Ty::Option { elem: Box::new(raw?) };
+        if option.v2_layout().is_some() {
+            return Err(format!("unexpected addressable Option<NonNull> in {t:?}"));
+        }
+        return Ok(option);
     }
     ty_in(tcx, t, &mut Vec::new())
 }
@@ -1150,14 +1168,34 @@ pub(super) fn ty_in<'tcx>(
                 verify_addressable_option_layout(tcx, t, adt, &elem)?;
             }
             let owned = elem.is_owned_data();
-            // For a reference, raw pointer or pair of borrowed byte
-            // slices without a MirTy.option layout, use rustc's actual
-            // enum layout under Tree Borrows. This keeps the tags on all
-            // reference fields, including both halves of an iterator item.
-            // The choice depends only on T and the program's aliasing
-            // mode, so every occurrence of Option<T> gets the same type.
-            let needs_enum_layout =
-                matches!(elem, ir::Ty::Ref { .. } | ir::Ty::RawPtr { .. }) || elem.is_byte_pair();
+            // Tree Borrows uses rustc's layout for payload enums, including
+            // borrowed page entries and tuples of their borrowed slices.
+            // Pointers that cannot be variant fields (such as references
+            // to reference slots) must stay immediate. Their Option has no
+            // model layout, so no projection can expose its bytes.
+            let needs_enum_layout = match &elem {
+                // A non-Freeze pointee needs a byte map at fn entry.
+                // Keep the sole reference immediate so the Option local
+                // carries that map, including on an unwrapped return.
+                ir::Ty::Ref { .. }
+                    if matches!(*arg_ty.kind(), ty::Ref(_, pt, _)
+                        if !pt.is_freeze(tcx, TypingEnv::fully_monomorphized())) =>
+                {
+                    false
+                }
+                ir::Ty::Ref { .. } | ir::Ty::RawPtr { .. } => {
+                    elem.is_supported_tb_struct_field() || elem.is_ref_enum_field_v2()
+                }
+                // Some aggregates work only as locals. For example, a
+                // borrowed Bound can point at a Vec handle and a by-value
+                // cell can contain a pointer. Neither can be a field in
+                // an ordinary nested enum with implicit freeze facts.
+                ir::Ty::Struct(_) | ir::Ty::AdtEnum(_) => {
+                    !elem.has_interior_mutability_tb()
+                        && (elem.is_supported_tb_struct_field() || elem.is_buffer_owner_tb())
+                }
+                _ => false,
+            };
             let option = ir::Ty::Option { elem: Box::new(elem) };
             if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
                 && needs_enum_layout
@@ -1165,12 +1203,11 @@ pub(super) fn ty_in<'tcx>(
             {
                 return adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting);
             }
-            // `Option<T>` is `MirTy.option` when the model gives that a
-            // layout (`Trusted.MirSemantics.layoutOfTyV2`, mirrored by
-            // `ir::Ty::v2_layout`) or `T` is not owned data (such as `&T`,
-            // which the `.option` admission then refuses), and otherwise a
-            // payload enum with `rustc`'s layout. The choice depends only on
-            // `T`, so every occurrence of an `Option<T>` gets the same type.
+            // Remaining owned payloads need either the dedicated Option
+            // layout or a checked rustc enum layout. For unowned payloads,
+            // is_supported_v2_local and is_supported_tb_local check which
+            // immediate Options are admissible. This choice depends only
+            // on T and the aliasing mode.
             if option.v2_layout().is_some() || !owned {
                 Ok(option)
             } else {
@@ -2684,13 +2721,22 @@ pub(super) fn adt_enum_ty<'tcx>(
                 field_raw.kind(),
                 ty::Ref(_, pointee, Mutability::Not) if no_ptr(*pointee)
             );
-            if !tree_borrows && !shared_ref_field && !no_ptr(field_raw) {
+            // A generic argument can be a pointer used only in
+            // PhantomData. Classify the stored fields of an owned
+            // Option payload after lowering, including checked ranges.
+            let field_ty = ty_in(tcx, field_raw, visiting);
+            if !tree_borrows
+                && !shared_ref_field
+                && !no_ptr(field_raw)
+                && !(is_core_option(tcx, adt.did())
+                    && field_ty.as_ref().is_ok_and(ir::Ty::is_owned_data))
+            {
                 return Err(format!(
                     "enum field {index:?} of type {field_raw:?} contains a reference or raw \
                      pointer, which is outside the Profile v2 data fragment: {t:?}"
                 ));
             }
-            let field_ty = ty_in(tcx, field_raw, visiting)?;
+            let field_ty = field_ty?;
             let (field_size, field_align_log2) = field_ty
                 .v2_layout()
                 .ok_or_else(|| format!("enum field {index:?} in {t:?} lacks layout"))?;

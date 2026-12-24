@@ -576,16 +576,15 @@ fn profile_v2_admits_payload_enums_with_shared_reference_fields() {
         );
     }
 
+    let wrapped = Capture::new(b"pub fn f(b: &u8) -> Option<Result<&u8, u8>> { Some(Ok(b)) }\n");
+    let out = wrapped.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(status(&out)["status"], "captured", "{out:?}");
+
     for (name, source, needle) in [
         (
             "mut-ref-field",
             &b"pub fn f(b: &mut u8) -> Result<&mut u8, u8> { Ok(b) }\n"[..],
             "contains a reference or raw pointer",
-        ),
-        (
-            "option-payload",
-            &b"pub fn f(b: &u8) -> Option<Result<&u8, u8>> { Some(Ok(b)) }\n"[..],
-            "outside the Profile v2",
         ),
         (
             "vec-elem",

@@ -920,6 +920,116 @@ theorem refute_step_v2_simd_core_call_guards :
       [(simdTy, v4)] (.array u32Ty 3) = .error .unsupported :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Check the slot at its Tree Borrows type, reject a dangling slot,
+and keep the reference and destination types in agreement, including
+when the argument is None. -/
+theorem refute_step_v2_tb_option_unwrap_validates_payload :
+    let slot : Allocation :=
+      { allocId := 1, alignLog2 := 3, mutability := .mut
+        bytes := List.replicate 8 (.init 0 (some 2)), live := true }
+    let st := { tbTwoAllocState with
+      mem := { allocations := [slot, tbSliceAlloc2], nextAllocId := 3 }
+      tbState := miriInitAllocTree
+        (miriInitAllocTree { frames := [], allocTrees := [] } 1 1 8) 2 2 2 }
+    let word := MirTy.int .isize false
+    let byte := MirTy.int .i8 false
+    let inner := MirTy.ref .mut (.ref .shared byte)
+    let run (i src dst : MirTy) (v : Option Val) :=
+      execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st
+        (.optionUnwrap i) [(.option src, .optionVal v)] [.some (.ptrTag (some 1))] dst
+    isSupportedTbLocalTy (.option inner) = true ∧
+    isSupportedV2LocalTy (.option inner) = false ∧
+    layoutOfTyV2 (.option inner) = none ∧
+    (match run inner inner inner (some (.ptr ⟨some 1, 0, .isize⟩)) with
+     | (.ok (.ptr _) _, .ptrTag (some 4), st') => st'.tbState.frames.isEmpty
+     | _ => false) = true ∧
+    (run inner inner inner (some (.ptr ⟨none, 8, .isize⟩))).1 =
+      .fault .undefined ∧
+    (run inner inner byte none).1 = .fault .unsupported ∧
+    (run inner byte inner none).1 = .fault .unsupported ∧
+    (run inner inner inner none).1 = .panicked ∧
+    (run word word word (some (.bool true))).1 = .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The protected mutable argument writes before the return reborrow.
+Only an explicit read-only call can preserve the competing shared tag.
+The same rule applies to either option representation. -/
+theorem refute_page_option_unwrap_entry :
+    let byte := MirTy.int .i8 false
+    let inner := MirTy.ref .mut byte
+    let p := Val.ptr ⟨some 1, 0, .isize⟩
+    let tag := TbTagVal.ptrTag (some 1)
+    let adt := MirTy.adtEnum
+      ⟨15, 8, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+        18446744073709551615, .niche 1 0 0 0⟩
+      [.struct_ ⟨16, 8, 3, []⟩ [], .struct_ ⟨17, 8, 3, [0]⟩ [inner]]
+    let live := fun (writes encoded : Bool) =>
+      match tbReborrowVal tbTwoAllocState none .default_ false (.ref .shared byte)
+          p tag { isFreeze := true } none with
+      | .error _ => none
+      | .ok (st, loan) =>
+        let arg := if encoded then (adt, Val.adtVal 1 (.tuple [p]))
+          else (.option inner, Val.optionVal (some p))
+        let t := if encoded then TbTagVal.some (.seq [tag]) else .some tag
+        match execCoreCallTb { implicitWrites := writes } 0 { isFreeze := true }
+            st (.optionUnwrap inner) [arg] [t] inner with
+        | (.ok _ _, .ptrTag (some 5), st') =>
+          match tbAccessMem st' (some 1) (tbExtractPtrTag? loan) 0 1 .read with
+          | .ok _ => some true
+          | .error .undefined => some false
+          | _ => none
+        | _ => none
+    live true false = some false ∧ live false false = some true ∧
+    live true true = some false ∧ live false true = some true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- A shared struct reference is a Tree Borrows payload even when the
+referent contains another reference. Validate its active field too. -/
+theorem refute_page_option_unwrap_borrowed_struct :
+    let entry := MirTy.struct_ ⟨18, 8, 3, [0]⟩ [.ref .shared (.int .i8 false)]
+    let inner := MirTy.ref .shared entry
+    let adt := MirTy.adtEnum
+      ⟨15, 8, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+        18446744073709551615, .niche 1 0 0 0⟩
+      [.struct_ ⟨16, 8, 3, []⟩ [], .struct_ ⟨17, 8, 3, [0]⟩ [inner]]
+    let run := fun id v =>
+      let slot : Allocation := ⟨1, 3, .mut, List.replicate 8 (.init 0 (some id)), true⟩
+      let st := { tbTwoAllocState with
+        mem := { allocations := [slot, tbSliceAlloc2], nextAllocId := 3 }
+        memTags := [⟨1, 0, 2⟩]
+        tbState := miriInitAllocTree
+          (miriInitAllocTree { frames := [], allocTrees := [] } 1 1 8) 2 2 2 }
+      (execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st
+        (.optionUnwrap inner) [(adt, v)] [.some (.seq [.ptrTag (some 1)])] inner).1
+    let x := Val.adtVal 1 (.tuple [.ptr ⟨some 1, 0, .isize⟩])
+    isSupportedTbLocalTy inner = true ∧ isSupportedV2LocalTy inner = false ∧
+    (match run 2 x with | .ok (.ptr _) _ => true | _ => false) = true ∧
+    run 3 x = .fault .undefined ∧ run 2 (.adtVal 0 (.tuple [])) = .panicked :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A direct Option has one layer of tags. Preserve a raw pointer's tag,
+reject a missing wrapper, reborrow a shared reference and panic on None. -/
+theorem refute_step_v2_tb_option_unwrap_reborrows_payload :
+    let ptr : Val := .ptr ⟨some 1, 0, .isize⟩
+    let raw : MirTy := .rawPtr .mut (.int .i8 false)
+    let refTy : MirTy := .ref .shared (.int .i8 false)
+    let run (ty : MirTy) (v : Option Val) (tag : TbTagVal) :=
+      execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        tbTwoAllocState (.optionUnwrap ty) [(.option ty, .optionVal v)] [tag] ty
+    (match run raw (some ptr) (.some (.ptrTag (some 1))) with
+     | (.ok (.ptr _) _, .ptrTag (some 1), _) => true
+     | _ => false) = true ∧
+    (match run raw (some ptr) .none with
+     | (.fault .unsupported, _, _) => true
+     | _ => false) = true ∧
+    (match run refTy (some ptr) (.some (.ptrTag none)) with
+     | (.fault .undefined, _, _) => true
+     | _ => false) = true ∧
+    (match run refTy none .none with
+     | (.panicked, _, _) => true
+     | _ => false) = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 /-- Guards `step_v2_tb_adt_option_is_some_reborrows_tag`,
 `step_v2_tb_adt_option_take_writes_tb_access`,
 `step_v2_tb_adt_option_take_no_ref`,
@@ -1598,6 +1708,90 @@ theorem refute_page_builder_borrows :
     spans 2 0 = true ∧ ok (pagePtr 2) 0 = false ∧
     ok (pagePtr 3) 0 = true ∧ ok ⟨none, 1, .isize⟩ 0 = true :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Check the active payload's embedded borrows even when an Option
+carries the buffer owner. A separate mutable byte may not overlap them. -/
+theorem refute_page_option_owner :
+    let byte := MirTy.int .i8 false
+    let slice := MirTy.ref .shared (.slice byte)
+    let pair := MirTy.struct_ ⟨11, 32, 3, [0, 16]⟩ [slice, slice]
+    let mem := fun id =>
+      let v := Val.tuple [.slicePtr (pagePtr id) 1, .slicePtr (pagePtr 3) 1]
+      (pageState 0 (bufferBytes pair v) [.init 12 none] []).mem
+    let tys := [MirTy.option (.vec pair), .ref .mut byte]
+    let vs := fun v => [Val.optionVal v, .ptr (pagePtr 2)]
+    let someV := some (Val.vec (pagePtr 1) 1 1)
+    let valid := fun id v => entryRefsValidTb {} (mem id) 1 tys (vs v)
+    let disjoint := fun id v =>
+      spansPairwiseDisjoint (tbEntryValueSpans {} (mem id) 1 tys (vs v))
+    valid 3 someV = true ∧ valid 4 someV = false ∧ valid 4 none = true ∧
+    disjoint 3 someV = true ∧ disjoint 2 someV = false ∧ disjoint 2 none = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The lowered UnsafeCell has a struct layout. Only the non-Freeze
+map distinguishes it from a struct requiring initialized bytes. The
+absent variant neither reads the pointee nor borrows it. -/
+theorem refute_page_option_freeze :
+    let st := pageState 0 [] [.uninit] []
+    let cell := MirTy.struct_ ⟨17, 1, 0, [0]⟩ [.int .i8 false]
+    let arg := MirTy.ref .shared cell
+    let opt := MirTy.option arg
+    let facts : MiriTypeFacts := { isFreeze := false }
+    let tm : TbTypeMeta := { localFacts := [(0, facts), (1, facts)] }
+    let x := Val.ptr (pagePtr 2)
+    let v := Val.optionVal (some x)
+    let tag := TbTagVal.some (.ptrTag (some 2))
+    let retag := fun value =>
+      match value, tbReborrowVal st none .default_ false opt value tag facts none with
+      | .optionVal (some _), .ok (_, .some (.ptrTag (some n))) => Nat.blt 3 n
+      | .optionVal none, .ok (_, .none) => true
+      | _, _ => false
+    let run := fun value =>
+      execCoreCallTb tm 0 facts st (.optionUnwrap arg) [(opt, value)] [tag] arg
+    let nested := execCoreCallTb tm 0 facts st (.optionUnwrap opt)
+      [(.option opt, .optionVal (some v))] [.some tag] opt
+    let view := MirTy.struct_ ⟨18, 8, 3, [0]⟩ [arg]
+    let fields : TbTypeMeta := { structFieldFacts := [((18, 0), facts)] }
+    let wrapped := Val.optionVal (some (.tuple [x]))
+    let moved := execCoreCallTb fields 0 { isFreeze := true } st (.optionUnwrap view)
+      [(.option view, wrapped)] [.some (.seq [.ptrTag (some 2)])] view
+    (match nested with
+     | (.ok (.optionVal (some (.ptr p))) _, .some (.ptrTag (some n)), out) =>
+       Nat.beq (p.allocId.getD 0) 2 && Nat.blt 4 n && out.tbState.frames.isEmpty
+     | _ => false) = true ∧
+    (match moved with
+     | (.ok (.tuple [.ptr p]) _, .seq [.ptrTag (some n)], out) =>
+       Nat.beq (p.allocId.getD 0) 2 && Nat.blt 4 n && out.tbState.frames.isEmpty
+     | _ => false) = true ∧
+    entryRefsValidTb fields st.mem 1 [.option view] [wrapped] = true ∧
+    entryRefsValidTb {} st.mem 1 [.option view] [wrapped] = false ∧
+    entryRefsValidTb tm st.mem 1 [.option opt] [.optionVal (some v)] = true ∧
+    entryRefsValidTb tm st.mem 1 [.option opt] [.optionVal (some (.optionVal none))] = true ∧
+    tbOptionFactsOk (.option (.tuple [arg, arg])) facts = false ∧
+    entryRefsValidTb tm st.mem 1 [opt] [v] = true ∧
+    entryRefsValidTb {} st.mem 1 [opt] [v] = false ∧
+    entryRefsValidTb tm st.mem 1 [opt] [.optionVal none] = true ∧
+    retag v = true ∧ retag (.optionVal none) = true ∧
+    (match run v with
+     | (.ok (.ptr p) _, .ptrTag (some n), out) =>
+       Nat.beq (p.allocId.getD 0) 2 && Nat.blt 4 n && out.tbState.frames.isEmpty
+     | _ => false) = true ∧
+    (match run (.optionVal none) with
+     | (.panicked, .none, _) => true
+     | _ => false) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A valid outer slot does not establish the validity of its contents.
+Follow the inner reference only for Some. -/
+theorem refute_page_option_nested :
+    let inner := MirTy.ref .mut (.int .i8 false)
+    let mem := fun id =>
+      (pageState 0 (bufferBytes inner (.ptr (pagePtr id))) [.init 1 none] []).mem
+    let ok := fun id v => entryRefsValidTb {} (mem id) 1
+      [.option (.ref .mut inner)] [.optionVal v]
+    let p := some (Val.ptr (pagePtr 1))
+    ok 2 p = true ∧ ok 4 p = false ∧ ok 4 none = true :=
+  ⟨rfl, rfl, rfl⟩
 
 /-- Neither the pair vector nor its peer occupies any bytes. Their
 allocation identities must still be distinct. The Cow vector owns

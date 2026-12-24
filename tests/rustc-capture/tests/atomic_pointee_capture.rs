@@ -165,9 +165,8 @@ fn captures_atomic_raw_pointer_and_non_null_pointees() {
 }
 
 /// An atomic is admitted only as the direct pointee of a raw pointer or
-/// `NonNull`, a pointer to an atomic is never dereferenced, and no `core`
-/// call other than a pointer cast may mention an atomic, so a captured body
-/// never accesses an atomic.
+/// `NonNull`. Only pointer casts and Option unwrap can mention it in a
+/// `core` call. Dereferencing the resulting pointer is still refused.
 #[test]
 fn refuses_every_other_use_of_an_atomic() {
     let mut failures = Vec::new();
@@ -224,6 +223,14 @@ fn refuses_every_other_use_of_an_atomic() {
             "dereferencing a pointer to",
         ),
         (
+            "load-after-unwrap",
+            "use core::sync::atomic::{AtomicU32, Ordering};\n\
+             pub unsafe fn selected(p: Option<*const AtomicU32>) -> u32 {\n\
+                 unsafe { (*p.unwrap()).load(Ordering::SeqCst) }\n\
+             }\n",
+            "dereferencing a pointer to",
+        ),
+        (
             "load-through-deref",
             "use core::sync::atomic::{AtomicU32, Ordering};\n\
              pub unsafe fn selected(p: *const AtomicU32) -> u32 {\n\
@@ -266,13 +273,13 @@ fn refuses_every_other_use_of_an_atomic() {
             "pub fn selected() -> usize {\n\
                  core::mem::size_of::<*mut core::sync::atomic::AtomicU32>()\n\
              }\n",
-            "only pointer casts may mention an atomic type",
+            "only pointer casts and Option unwrap may mention an atomic type",
         ),
         (
             "size-of-struct-holding-pointer",
             "pub struct Holder { pub p: *mut core::sync::atomic::AtomicU32 }\n\
              pub fn selected() -> usize { core::mem::size_of::<Holder>() }\n",
-            "only pointer casts may mention an atomic type",
+            "only pointer casts and Option unwrap may mention an atomic type",
         ),
         (
             "non-null-new-unchecked",

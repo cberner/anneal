@@ -64,17 +64,16 @@ impl X86Requirement {
     }
 }
 
-/// Tree Borrows uses rustc's niche layout for Option<&T>. Keep that
-/// representation both at the iterator boundary and when unwrapping.
-fn tb_index_option_payload(inner: &Ty, usize_ty: &Ty) -> bool {
-    match inner {
-        Ty::Ref { mutability: Mutability::Shared, pointee } => **pointee == *usize_ty,
-        Ty::Struct(s) => {
-            s.is_synthetic()
-                && s.fields().len() == 2
-                && s.fields().iter().all(Ty::is_half_open_usize_range)
+/// Match the two representations in `execCoreContractOpOutcome`.
+/// The layout-carrying enum is only valid for a payload without
+/// a dedicated `MirTy.option` layout.
+fn option_unwrap_input(input: &Ty, inner: &Ty) -> bool {
+    match input {
+        Ty::Option { elem } => **elem == *inner,
+        _ => {
+            input.adt_option_payload() == Some(inner)
+                && (Ty::Option { elem: Box::new(inner.clone()) }).v2_layout().is_none()
         }
-        _ => false,
     }
 }
 
@@ -1713,7 +1712,8 @@ impl Body {
                                 "unsupported downcast variant {variant_idx} on {cur:?}"
                             ));
                         }
-                        // In memory, the payload of `Option<bool>`,
+                        // An immediate-only Option has no address. Even
+                        // in memory, the payload of `Option<bool>`,
                         // `Option<()>`, and `Option<Vec<ZST>>` has no modeled
                         // offset (`Trusted.MirSemantics.optionSomeOffsetV2`),
                         // and a slice element place is resolved without
@@ -1725,7 +1725,9 @@ impl Body {
                             Ty::Vec { elem } => elem.v2_layout().is_none_or(|(size, _)| size == 0),
                             _ => false,
                         });
-                        if in_memory && (unmodeled_payload || saw_slice_deref) {
+                        if in_memory
+                            && (cur.v2_layout().is_none() || unmodeled_payload || saw_slice_deref)
+                        {
                             return Err(format!("in-memory downcast of {cur:?} is unsupported"));
                         }
                         downcast_variant = Some(*variant_idx);
@@ -3753,12 +3755,7 @@ impl Body {
                                     rest == std::slice::from_ref(&dst_ty)
                                 } => {}
                         (CoreCallOp::OptionUnwrap { inner }, [opt_ty])
-                            if (*opt_ty == Ty::Option { elem: Box::new(inner.clone()) }
-                                || (opt_ty.adt_option_payload() == Some(inner)
-                                    && (matches!(inner, Ty::NonZero(_))
-                                        || (mode == AliasingMode::TreeBorrowsV3
-                                            && tb_index_option_payload(inner, &usize_ty)))))
-                                && dst_ty == *inner => {}
+                            if option_unwrap_input(opt_ty, inner) && dst_ty == *inner => {}
                         (
                             CoreCallOp::PanicAbort,
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],

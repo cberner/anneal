@@ -319,3 +319,115 @@ private noncomputable def pageResult (n : Nat)
         assert_eq!(observed_to_leg(&observed[id]), value, "{id}");
     }
 }
+
+#[test]
+fn tree_borrows_page_unwrap_match_miri_live() {
+    let env = LiveV2Env::prepare();
+    let source = r#"
+#[derive(Clone, Copy)]
+pub struct PageNumber { pub region: u32, pub index: u32, pub order: u8 }
+
+pub fn struct_number(i: usize) -> usize {
+    let n = if i == 0 { None } else {
+        Some(PageNumber { region: 4, index: i as u32, order: 2 })
+    };
+    let p = n.unwrap();
+    p.region as usize * 100 + p.index as usize * 10 + p.order as usize
+}
+pub fn pair(i: usize) -> usize {
+    let p = if i == 0 { None } else { Some((i, i + 2)) };
+    let (l, r) = p.unwrap();
+    l * 10 + r
+}
+pub fn slice(i: usize) -> usize {
+    let input = [3u8, 5, 7];
+    let bytes: &[u8] = &input;
+    let s = if i == 0 { None } else { Some(&bytes[1..]) };
+    let v = s.unwrap();
+    v.len() * 10 + v[0] as usize
+}
+pub struct Entry<'a> { key: &'a [u8], value: &'a [u8] }
+fn entry<'a>(i: usize, k: &'a [u8], v: &'a [u8]) -> Option<Entry<'a>> {
+    if i == 0 { None } else { Some(Entry { key: &k[1..], value: &v[2..] }) }
+}
+pub fn last_entry(i: usize) -> usize {
+    let key = [1u8, 3];
+    let value = [2u8, 4, 7];
+    let e = entry(i, &key, &value).unwrap();
+    e.key[0] as usize * 10 + e.value[0] as usize
+}
+pub enum Field<'a> { Key(&'a [u8]), Value(&'a [u8]) }
+pub fn field(i: usize) -> usize {
+    let input = [3u8, 5, 7];
+    let f = match i {
+        0 => None,
+        1 => Some(Field::Key(&input[..1])),
+        _ => Some(Field::Value(&input[1..])),
+    };
+    match f.unwrap() {
+        Field::Key(k) => k[0] as usize,
+        Field::Value(v) => v[0] as usize * 10,
+    }
+}
+pub fn checked_pair(i: usize) -> usize {
+    let pair = if i == 0 { None } else { Some((i, i > 2)) };
+    let (n, large) = pair.unwrap();
+    if large { n + 10 } else { n }
+}
+pub fn borrowed_pair(i: usize) -> usize {
+    let input = [2u8, 5, 8];
+    let p = if i == 0 { None } else { Some((&input[1..], i)) };
+    let (s, n) = p.unwrap();
+    s[0] as usize * 10 + n
+}
+pub fn nested_borrow(i: usize) -> usize {
+    let x = 7u8;
+    let mut slot = &x;
+    let p = if i == 0 { None } else { Some(&mut slot) };
+    **p.unwrap() as usize
+}
+pub fn indexed(i: usize) -> usize {
+    let x = 5u8;
+    let p = if i == 0 { None } else { Some((i, &x)) };
+    let (l, r) = p.unwrap();
+    l * 10 + *r as usize
+}
+"#;
+    check_indices(
+        &env,
+        source,
+        &[
+            "struct_number",
+            "pair",
+            "slice",
+            "indexed",
+            "last_entry",
+            "field",
+            "checked_pair",
+            "borrowed_pair",
+            "nested_borrow",
+        ],
+        &[
+            ("number_some", "struct_number", &[3], Some(432)),
+            ("number_none", "struct_number", &[0], None),
+            ("pair_some", "pair", &[3], Some(35)),
+            ("pair_none", "pair", &[0], None),
+            ("slice_some", "slice", &[1], Some(25)),
+            ("slice_none", "slice", &[0], None),
+            ("indexed_some", "indexed", &[3], Some(35)),
+            ("indexed_none", "indexed", &[0], None),
+            ("entry_some", "last_entry", &[1], Some(37)),
+            ("entry_none", "last_entry", &[0], None),
+            ("field_none", "field", &[0], None),
+            ("field_key", "field", &[1], Some(3)),
+            ("field_value", "field", &[2], Some(50)),
+            ("checked_none", "checked_pair", &[0], None),
+            ("checked_small", "checked_pair", &[2], Some(2)),
+            ("checked_large", "checked_pair", &[3], Some(13)),
+            ("borrowed_none", "borrowed_pair", &[0], None),
+            ("borrowed_some", "borrowed_pair", &[1], Some(51)),
+            ("nested_none", "nested_borrow", &[0], None),
+            ("nested_some", "nested_borrow", &[1], Some(7)),
+        ],
+    );
+}

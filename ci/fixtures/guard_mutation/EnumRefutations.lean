@@ -296,12 +296,31 @@ theorem refute_enum_live_uninit_scalar_enum_uninit :
     ¬ WellFormed progReadUninitScalarEnum queryEmpty :=
   refutes_wf_of_execFault (fuel := 2) rfl
 
-/-- Guard `enum_v2_option_nested_ref_rejected`: `Option<&&int>` stays excluded
-from Profile v2 even though intra-body `&&int` locals are admitted. -/
+/-- A local Option can hold a checked pair, a range endpoint or a borrowed
+pair directly. An owned tuple still requires its checked struct layout.
+An owned inner Option also requires the outer payload enum. -/
+theorem refute_enum_v2_immediate_option :
+    let word := MirTy.int .isize false
+    let pair := MirTy.tuple [word, .bool]
+    let borrowed := MirTy.tuple [.ref .shared (.slice word), word]
+    isSupportedV2LocalTy (.option pair) = true ∧
+    isSupportedV2LocalTy (.option (.rangeFrom word)) = true ∧
+    isSupportedV2LocalTy (.option borrowed) = true ∧
+    isSupportedV2LocalTy (.ref .shared (.option pair)) = false ∧
+    isSupportedV2LocalTy (.ref .mut (.option borrowed)) = false ∧
+    isSupportedV2LocalTy (.option (.tuple [word, word])) = false ∧
+    isSupportedV2LocalTy (.option (.option word)) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- An immediate Option can forward a reference to a slot. Its payload
+is still excluded from the iterator and memory layout predicates. -/
 theorem refute_enum_v2_option_nested_ref_rejected :
-    isSupportedV2LocalTy
-        (.option (.ref .shared (.ref .shared (.int .i32 false)))) = false :=
-  rfl
+    let r := MirTy.ref .shared (.ref .shared (.int .i32 false))
+    isOptionPayloadSupportedV2 r = false ∧
+    isSupportedV2LocalTy (.option r) = true ∧
+    isSupportedV2LocalTy (.ref .shared (.option r)) = false ∧
+    isSupportedV2LocalTy (.option (.ref .shared r)) = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Anti-overreach canary: intra-body `&&int`, `&&bool`, `&&Box<u8>`,
 `Option<&int>`, `& &mut int`, `&&[u8]`, `& &mut [u8]`, and `&&str` are admitted
@@ -861,16 +880,19 @@ theorem refute_enum_v2_dyn_concrete_inhabited :
 
 /-- Guards `enum_fmt_formatter_option_rejected` and
 `enum_fmt_formatter_check_val_shared_raw_rejected`: `MirTy.fmtFormatter` is
-admitted strictly as `&mut Formatter` (`isSupportedV2LocalTy`), rejected inside
-`Option`, and rejected by `checkValV2` behind `&` or raw pointers. -/
+admitted strictly as `&mut Formatter` (`isSupportedV2LocalTy`). Its Option
+is immediate only. `checkValV2` rejects `&Formatter` and raw pointers. -/
 theorem refute_enum_fmt_formatter_guards :
     isOptionPayloadSupportedV2 (.ref .mut .fmtFormatter) = false ∧
     checkValV2 (.ptr ⟨none, 0, .isize⟩) (.rawPtr .mut .fmtFormatter) = false ∧
     checkValV2 (.ptr ⟨none, 0, .isize⟩) (.ref .shared .fmtFormatter) = false ∧
     checkValV2 (.ptr ⟨none, 0, .isize⟩) (.ref .mut .fmtFormatter) = true ∧
     isSupportedV2LocalTy (.ref .mut .fmtFormatter) = true ∧
-    isSupportedV2LocalTy (.ref .shared .fmtFormatter) = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    isSupportedV2LocalTy (.ref .shared .fmtFormatter) = false ∧
+    isSupportedV2LocalTy (.option (.ref .mut .fmtFormatter)) = true ∧
+    isSupportedV2LocalTy (.option (.ref .shared .fmtFormatter)) = false ∧
+    isSupportedV2LocalTy (.ref .shared (.option (.ref .mut .fmtFormatter))) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guards `enum_simd_admitted_lanes_pos`, `enum_simd_admitted_lanes_max`,
 `enum_simd_admitted_size_mod_align`, and `enum_simd_check_val_len`:

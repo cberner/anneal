@@ -606,10 +606,9 @@ noncomputable def isNicheFreeOptionPayloadV2 : MirTy → Bool
   | .int _ _ | .rawPtr _ _ => true
   | _ => false
 
-/-- Return `true` when `inner` has a verified `rustc` layout inside
-`Option<inner>` (explicit `.unit`/`.bool`/1-level `.ref` niche cases, or
-niche-free `TagEncoding::Direct` payloads). Nested references `&&T` stay
-excluded from `Option`. -/
+/-- Payloads with a dedicated representation, including the iterator
+pairs below. A memory layout also requires `isSizedNoRefV2Ty`. Keep
+`isImmediateOptionPayloadV2` out of layout and iterator checks. -/
 noncomputable def isOptionPayloadSupportedV2 (inner : MirTy) : Bool :=
   match inner with
   | .unit | .bool => true
@@ -1020,6 +1019,21 @@ mutual
     | t :: ts => tyHasNestedHeapHandleV2 t || tyListHasNestedHeapHandleV2 ts
 end
 
+/-- Additional immediate payloads for an `Option` local. The constructors
+`None,` and `Some(#[stable(feature = "rust1", since = "1.0.0")] T),`
+carry the discriminant and at most one value
+(rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/core/src/option.rs:594-606). No layout follows from this predicate.
+Capture lowers tuples of owned fields to structs with checked offsets,
+except for the checked arithmetic pair. -/
+noncomputable def isImmediateOptionPayloadV2 (ty : MirTy) : Bool :=
+  match ty with
+  | .rangeTo _ | .rangeFrom _ | .ref .mut .fmtFormatter => true
+  | .ref .shared (.ref _ _) => true
+  | .tuple fs => isOverflowPairTy ty || !isOwnedDataTyListV2 fs
+  | .struct_ _ _ | .adtEnum _ _ | .array _ _ | .option _ => !isOwnedDataTyV2 ty
+  | _ => false
+
 mutual
   /-- Return `true` when `ty` is a valid Profile v2 sized local type
   (scalars, booleans, `char`, `Ordering`, `()`, `!`, admitted fieldless enums,
@@ -1033,16 +1047,16 @@ mutual
   intra-body references whose inner 1-level reference is itself an admitted
   local, as `<&T as PartialEq>` temporaries, slice/byteorder loops, and
   match-guard bindings create). Structs matching `isPtrOrRefStructTyV2` are
-  admitted only as locals, arguments, returns, fixed-array elements, and tuple
-  elements — never behind a reference or raw pointer, inside `Option`, or
-  inside `Vec`/`Box` — and any body (or struct) mixing references and raw
-  pointers remains refused by `bodyMixesRefsAndRawPtrsV2`. All other nested
+  admitted as locals, arguments, returns, fixed-array and tuple elements
+  and immediate Option payloads. They stay excluded behind references and
+  raw pointers and inside `Vec`/`Box`. The `bodyMixesRefsAndRawPtrsV2`
+  guard still forbids mixing references and raw pointers. Other nested
   references/pointers (`&&&T`, `&mut &T`, `&mut &mut T`, `&mut &[T]`,
   `&mut &str`, `&mut &mut str`, `&&[&T]`, `*mut &T`, `&[&T]`, `[&T; N]`,
-  `Option<&&T>`, `&StructWithRef`, `&[StructWithRef]`) are rejected
-  fail-closed, and `BodyStaticAdmittedV2` rejects all two-level references in
-  function signatures so entry/return reference checks stay complete at
-  depth 1. References to `Vec` and `Box` handles, and to owned data
+  `&StructWithRef`, `&[StructWithRef]`) are rejected. An immediate Option
+  can carry a reference slot, but it cannot make that slot addressable
+  through the Option. `BodyStaticAdmittedV2` separately restricts nested
+  references in signatures. References to `Vec` and `Box` handles and owned data
   (`isOwnedDataTyV2`) containing them, are admitted but raw pointers to them
   are not: Rust leaves the layout of `Vec` unspecified, so the model's byte
   encoding of a handle (`encodeValV2`) must not be observable by
@@ -1109,7 +1123,8 @@ mutual
     | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => true
     | .range (.int .isize false) => true
     | .option inner =>
-      isSupportedV2LocalTy inner && isOptionPayloadSupportedV2 inner ||
+      isSupportedV2LocalTy inner &&
+        (isOptionPayloadSupportedV2 inner || isImmediateOptionPayloadV2 inner) ||
         isOwnedDataTyV2 (.option inner)
     | .struct_ l fs =>
       isOwnedDataTyV2 (.struct_ l fs) || isPtrOrRefStructTyV2 (.struct_ l fs) ||

@@ -782,8 +782,10 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
             // Use the same authenticated, checked ZST as the local type.
             // See phantom_data_ty for the layout pin.
             mir::AggregateKind::Adt(adt_did, variant, substs, _, None)
-                if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
-                    && super::types::is_core_phantom_data_adt(tcx, tcx.adt_def(*adt_did))
+                if matches!(
+                    current_aliasing_mode(),
+                    ir::AliasingMode::NoAliasingV2 | ir::AliasingMode::TreeBorrowsV3
+                ) && super::types::is_core_phantom_data_adt(tcx, tcx.adt_def(*adt_did))
                     && *variant == rustc_abi::VariantIdx::ZERO
                     && ops.is_empty() =>
             {

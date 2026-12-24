@@ -1229,8 +1229,8 @@ signature, and any mismatch is `.unsupported`.
 
   A failed check either aborts (`panic_nounwind`, when UB checks are enabled)
   or produces an invalid `NonNull`; both fault here.
-A failed `core` precondition faults with `.undefined` instead of panicking,
-so no call unwinds (see `UnwindAction`). -/
+A failed `core` precondition faults with `.undefined` instead of panicking, so
+none of these calls unwinds. -/
 noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy)
     (arrayBody : Option Body := none) : Except FaultKind Val :=
@@ -2233,7 +2233,7 @@ op through `execCoreCallWithMemOutcome`. Safe unconditional panics (`Vec`
 indexing out of bounds, `Vec` capacity overflow, out-of-bounds slice and array
 ranges, `split_at` past length, `Option::unwrap` on `None`, and
 `Result::unwrap` on `Err`) return `.panicked` for `evalTerminatorV2` to
-dispatch via `evalCorePanicAbort`. -/
+dispatch via `evalSingleFrameUnwindPanicV2`. -/
 noncomputable def execCoreCallOpWithMemOutcome (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     CoreCallOutcome :=

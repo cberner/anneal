@@ -1075,6 +1075,26 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     result assumes CPU and OS support for the feature, including its \
     implied features and required extended state";
 
+/// What Profile v2 and v3 receipts say about panics under `--panic unwind`.
+/// `evalTerminatorV2` also panics on failed optional overflow checks if the
+/// capture had `--overflow-checks`.
+fn unwind_assumption(overflow_checks: bool) -> String {
+    let checks = if overflow_checks {
+        " failed overflow checks under --overflow-checks (a build that elides them wraps instead),"
+    } else {
+        ""
+    };
+    format!(
+        "--panic unwind: a verified function that ends returns or unwinds, no undefined \
+         behavior, or it aborts at a panic that cannot unwind, such as a second panic during \
+         cleanup; this covers failed non-optional safe assertions, admitted core::panicking \
+         calls, safe panics of admitted core/alloc contracts,{checks} and the cleanup blocks \
+         that a panic runs; panic hooks and handlers (including downstream #![no_std] binary \
+         #[panic_handler]s) are unverified and may abort or diverge, and code that catches a \
+         panic is not modeled"
+    )
+}
+
 /// Closed 6-element set of verification taint atoms (`taint_reasons`).
 ///
 /// `SorryInProof`, `UnauthenticatedStdlibCrate`, `UnmodeledUnstableFeatures`,
@@ -7804,6 +7824,16 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             );
         }
     }
+    // A crate-local panic handler keeps panics `.unsupported`, and so does
+    // Profile v1, so no verified function panics there. In a concurrent
+    // program, a panic only ends its thread.
+    if request.compilation.panic == PanicStrategy::Unwind
+        && !manifest.program.has_local_panic_handler
+        && (profile_v2 || profile_v3)
+        && !request.compilation.concurrent
+    {
+        assumptions.push(unwind_assumption(request.compilation.overflow_checks));
+    }
     if let Scope::Crate { excluded_traits, .. } = &request.scope
         && !excluded_traits.is_empty()
     {
@@ -11710,6 +11740,15 @@ mod tests {
             !PROFILE_V2_SEMANTICS_ASSUMPTION.contains("not yet excluded from aliasing"),
             "{PROFILE_V2_SEMANTICS_ASSUMPTION}"
         );
+    }
+
+    #[test]
+    fn unwind_assumption_mentions_enabled_overflow_checks() {
+        for overflow_checks in [false, true] {
+            let text = unwind_assumption(overflow_checks);
+            assert!(text.contains("returns or unwinds, no undefined behavior"), "{text}");
+            assert_eq!(text.contains("overflow checks"), overflow_checks, "{text}");
+        }
     }
 
     #[test]

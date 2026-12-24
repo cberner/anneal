@@ -62,18 +62,20 @@ structure SwitchTargets where
 >     Cleanup(BasicBlock),
 > }"
 
-Constructor correspondence: `.continue_`, `.unreachable`, and `.terminate`
-correspond 1:1 to `Continue`, `Unreachable`, and `Terminate(_)`. Capture drops
-the `UnwindTerminateReason`, which only selects the panic message. Capture
-refuses `Cleanup(_)` on `Assert` and `Call` terminators, so `.cleanup` never
-reaches $M_{\text{anneal}}$ from capture. Neither profile ever unwinds: Profile
-v1 fails closed as `.fault .unsupported` on every failing `Assert` terminator;
-under Profile v2, eligible non-optional failed `Assert`s, failed optional
+Constructor correspondence: `.continue_`, `.unreachable`, `.terminate`, and
+`.cleanup` correspond 1:1 to `Continue`, `Unreachable`, `Terminate(_)`, and
+`Cleanup(_)`. Capture drops the `UnwindTerminateReason`, which only selects the
+panic message. Under `--panic abort`, where no panic unwinds, capture maps
+`Cleanup(_)` to `.unreachable`.
+
+Profile v1 fails closed as `.fault .unsupported` on every failing `Assert`
+terminator. In Profile v2, these are panics unless the crate has its own
+`#[panic_handler]`: eligible non-optional failed `Assert`s, failed optional
 overflow `Assert`s when `overflowChecks = true`, diverging `core::panicking::*`
 calls, and safe panics of admitted `core`/`alloc` contracts
-(`execCoreCallOpWithMemOutcome` returning `.panicked`) step to
-`.done (.aborted _)` only under `--panic abort` without a crate-local
-`#[panic_handler]` and with a non-cleanup unwind action. Every other panic path
+(`execCoreCallOpWithMemOutcome` returning `.panicked`). Under `--panic abort`,
+they step to `.done (.aborted _)`. Under `--panic unwind`, they do what this
+action says (`evalUnwindPanicV2`). Every other panic path
 (including `AssertKind.misalignedPtrDeref` and `AssertKind.nullPtrDeref`, which
 are defined nounwind panics) faults with `.unsupported` (never `.undefined`). -/
 inductive UnwindAction where
@@ -456,7 +458,7 @@ Every other external `Call` remains `.unsupported`.
 - `.panicAbort` is a diverging call (`target = none`) to
   `core::panicking::{panic, panic_nounwind}` taking its evaluated shared
   `&'static str` operand (`args = [expr]`,
-  `library/core/src/panicking.rs:138,224`, same pin; see `evalCorePanicAbort`
+  `library/core/src/panicking.rs:138,224`, same pin; see `evalUnwindPanicV2`
   and `validatePanicAbortArgs`):
 
   > "pub const fn panic(expr: &'static str) -> !"

@@ -625,6 +625,52 @@ sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "core_contracts_midpoint_wide"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Unsigned midpoint adds before dividing, including the carry out of bit 127"
+anchor = '''
+      let mid := Nat.div (lSv.bits.toNat + rSv.bits.toNat) 2'''
+replacement = '''
+      let mid := Nat.div (lSv.bits + rSv.bits).toNat 2'''
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_midpoint_wide"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_midpoint_unsigned"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Unsigned midpoint rejects a signed operation on unsigned operands"
+anchor = '''
+  | .numMidpoint w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if s || ls || rs || !IntWidth.beq w lw || !IntWidth.beq w rw'''
+replacement = '''
+  | .numMidpoint w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if ls || rs || !IntWidth.beq w lw || !IntWidth.beq w rw'''
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_midpoint_unsigned"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_midpoint_width"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Unsigned midpoint rejects mismatched scalar widths"
+anchor = '''
+        !IntWidth.beq w lSv.width || !IntWidth.beq w rSv.width ||'''
+replacement = '''
+        !IntWidth.beq w lSv.width ||'''
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_midpoint_width"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "core_contracts_checked_shl_oob_none"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"

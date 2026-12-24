@@ -329,6 +329,32 @@ theorem refute_core_contracts_div_ceil_unsigned_only :
       .error .unsupported :=
   rfl
 
+/-- Unsigned midpoint keeps the carry from bit 127 before division. -/
+theorem refute_core_contracts_midpoint_wide :
+    execCoreContractOp MemoryState.empty (.numMidpoint .i128 false)
+      [(.int .i128 false, .scalar ⟨.i128, false, 340282366920938463463374607431768211455⟩),
+       (.int .i128 false, .scalar ⟨.i128, false, 340282366920938463463374607431768211454⟩)]
+      (.int .i128 false) =
+      .ok (.scalar ⟨.i128, false, 340282366920938463463374607431768211454⟩,
+        MemoryState.empty) :=
+  rfl
+
+/-- Unsigned midpoint rejects a signed operation on unsigned operands. -/
+theorem refute_core_contracts_midpoint_unsigned :
+    execCoreContractOp MemoryState.empty (.numMidpoint .i8 true)
+      [(.int .i8 false, .scalar ⟨.i8, false, 5⟩),
+       (.int .i8 false, .scalar ⟨.i8, false, 2⟩)] (.int .i8 false) =
+      .error .unsupported :=
+  rfl
+
+/-- Unsigned midpoint rejects mismatched scalar widths. -/
+theorem refute_core_contracts_midpoint_width :
+    execCoreContractOp MemoryState.empty (.numMidpoint .i8 false)
+      [(.int .i8 false, .scalar ⟨.i8, false, 5⟩),
+       (.int .i8 false, .scalar ⟨.i16, false, 2⟩)] (.int .i8 false) =
+      .error .unsupported :=
+  rfl
+
 /-- Guard `core_contracts_checked_shl_oob_none`: `checked_shl` returns `None`
 when the shift amount reaches or exceeds `BITS`. -/
 theorem refute_core_contracts_checked_shl_oob_none :

@@ -406,6 +406,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
+  | .numMidpoint _ _
   | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
   | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numSaturatingSub _ _
   | .numSaturatingMul _ _ | .numWrappingShl _ _
@@ -696,6 +697,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
+  | .numMidpoint _ _
   | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
   | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numSaturatingSub _ _
   | .numSaturatingMul _ _ | .numWrappingShl _ _

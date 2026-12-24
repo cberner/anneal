@@ -227,6 +227,7 @@ pub enum CoreCallOp {
     NumIsMultipleOf(IntTy),
     NumNextMultipleOf(IntTy),
     NumDivCeil(IntTy),
+    NumMidpoint(IntTy),
     NumCheckedAdd(IntTy),
     NumCheckedMul(IntTy),
     NumCheckedSub(IntTy),
@@ -1484,6 +1485,7 @@ impl Terminator {
                     | CoreCallOp::NumIsMultipleOf(_)
                     | CoreCallOp::NumNextMultipleOf(_)
                     | CoreCallOp::NumDivCeil(_)
+                    | CoreCallOp::NumMidpoint(_)
                     | CoreCallOp::NumCheckedAdd(_)
                     | CoreCallOp::NumCheckedMul(_)
                     | CoreCallOp::NumCheckedSub(_)

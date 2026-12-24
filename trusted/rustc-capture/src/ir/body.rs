@@ -3440,7 +3440,8 @@ impl Body {
                         (
                             CoreCallOp::NumIsMultipleOf(ity)
                             | CoreCallOp::NumNextMultipleOf(ity)
-                            | CoreCallOp::NumDivCeil(ity),
+                            | CoreCallOp::NumDivCeil(ity)
+                            | CoreCallOp::NumMidpoint(ity),
                             [l_ty, r_ty],
                         ) if !ity.signed
                             && *l_ty == Ty::Int(*ity)
@@ -5447,6 +5448,7 @@ impl Body {
                         | CoreCallOp::NumIsMultipleOf(_)
                         | CoreCallOp::NumNextMultipleOf(_)
                         | CoreCallOp::NumDivCeil(_)
+                        | CoreCallOp::NumMidpoint(_)
                         | CoreCallOp::NumCheckedAdd(_)
                         | CoreCallOp::NumCheckedMul(_)
                         | CoreCallOp::NumCheckedSub(_)

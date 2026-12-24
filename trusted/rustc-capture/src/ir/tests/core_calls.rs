@@ -994,11 +994,11 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         );
     }
 
-    // 4. `NumNextMultipleOf` and `NumDivCeil` (unsigned-only, `Int(ity)`
-    // return, unlike `NumIsMultipleOf`).
+    // 4. Unsigned binary operations returning the input integer type.
     for (name, mk_op) in [
         ("next_multiple_of", CoreCallOp::NumNextMultipleOf as fn(IntTy) -> CoreCallOp),
         ("div_ceil", CoreCallOp::NumDivCeil as fn(IntTy) -> CoreCallOp),
+        ("midpoint", CoreCallOp::NumMidpoint as fn(IntTy) -> CoreCallOp),
     ] {
         assert!(
             call_body(u64_ty.clone(), vec![u64_ty.clone(), u64_ty.clone()], mk_op(u64_ity),)

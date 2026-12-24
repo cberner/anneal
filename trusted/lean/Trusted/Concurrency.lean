@@ -1428,6 +1428,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .atomicAsPtr _, _ | .spinLoop, _
   | .defaultVal _, _ | .unitPartialEq _, _ | .scalarClone _, _
   | .numIsMultipleOf _ _, _ | .numNextMultipleOf _ _, _ | .numDivCeil _ _, _
+  | .numMidpoint _ _, _
   | .numCheckedAdd _ _, _ | .numCheckedMul _ _, _ | .numCheckedSub _ _, _
   | .numCheckedShl _ _, _ | .numSaturatingAdd _ _, _ | .numSaturatingSub _ _, _
   | .numSaturatingMul _ _, _ | .numWrappingShl _ _, _ | .numWrappingShr _ _, _

@@ -48,7 +48,7 @@ pub use self::admission_v2::single_array_access_v2;
 use self::{
     admission_v2::{
         assert_condition_types_valid, body_has_fn_ptr_source_v2, body_has_nested_ref_signature_v2,
-        check_reachable_targets_v2,
+        body_returns_fn_ptr_v2, check_reachable_targets_v2,
     },
     casts_v2::{
         box_as_ref_v2, raw_ptr_from_parts_v2, transmute_v2, union_from_field_v2, unsize_to_dyn_v2,
@@ -595,11 +595,14 @@ pub fn body_has_raw_ptr_local_v2(body: &Body) -> bool {
 }
 
 /// Return `true` when `body` contains both non-fake raw-pointer-typed locals
-/// and reference-typed locals or function addresses, matching
+/// and reference-typed locals or function addresses, or returns a function
+/// pointer that it could have read through a raw pointer, matching
 /// `Trusted.MirSemantics.bodyMixesRefsAndRawPtrsV2`. The one shape in which
 /// both may appear is [`single_array_access_v2`].
 pub fn body_mixes_refs_and_raw_ptrs_v2(body: &Body) -> bool {
-    (body.local_tys.iter().any(Ty::has_ref_v2) || body_has_fn_ptr_source_v2(body))
+    (body.local_tys.iter().any(Ty::has_ref_v2)
+        || body_has_fn_ptr_source_v2(body)
+        || body_returns_fn_ptr_v2(body))
         && body_has_raw_ptr_local_v2(body)
         && !single_array_access_v2(body)
 }

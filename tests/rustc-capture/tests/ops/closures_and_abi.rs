@@ -770,9 +770,14 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
 /// Profile v2 captures concrete `FnDef` values (1-aligned ZSTs) and non-null
 /// 64-bit `FnPtr` values: parameters, returns, struct/array/tuple fields,
 /// `Option<fn(...)>` null-niche payloads (including `fn(&u8)` / `fn(*const u8)`
-/// signatures), 64-bit bit-reinterpreting transmutes, and equal-typed
-/// comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), while unsupported casts
-/// (`FnPtrToPtr`, raw-ptr/fn-ptr transmutes) stay refused fail-closed.
+/// signatures), transmutes of a `FnPtr` to another one or to its bits, and
+/// equal-typed comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), while
+/// unsupported casts (`FnPtrToPtr`, raw-ptr/fn-ptr transmutes) stay refused
+/// fail-closed.
+///
+/// Safe code can call every function pointer that it has. So capture also
+/// refuses one that a transmute makes out of something else, and a function
+/// that could return one which it has read through a raw pointer.
 #[test]
 fn profile_v2_captures_fndef_and_fnptr() {
     let source = b"
@@ -789,17 +794,16 @@ pub fn selected(
     f: fn(),
     g: fn(),
     opt: Option<fn(&u8) -> *const u8>,
-    bits: usize,
 ) -> (bool, Holder) {
     let z = target;
     let _z2 = z;
     let _sz = core::mem::size_of_val(&z);
     let h = Holder { f, opt };
     let eq = f == g && f <= g && !(f != g && f > g);
-    let nz: NonZero<usize> = unsafe { core::mem::transmute(f) };
-    let f2: fn() = unsafe { core::mem::transmute(nz) };
-    let _f3: fn(u32) -> u32 = unsafe { core::mem::transmute(f2) };
-    let _opt2: Option<fn()> = unsafe { core::mem::transmute(bits) };
+    let _nz: NonZero<usize> = unsafe { core::mem::transmute(f) };
+    let _f2: fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
+    let _opt2: Option<fn()> = unsafe { core::mem::transmute::<Option<fn()>, _>(Some(f)) };
+    let _r: &fn() = unsafe { core::mem::transmute::<&fn(), _>(&h.f) };
     (eq, h)
 }
 ";
@@ -827,6 +831,45 @@ pub fn selected(
             "transmute_fnptr_to_raw_ptr",
             "pub fn selected(f: fn()) -> *const u8 { unsafe { core::mem::transmute(f) } }\n",
             "unsupported cast Transmute",
+        ),
+        (
+            "transmute_usize_to_fnptr",
+            "pub fn selected(n: usize) -> fn() -> u8 { unsafe { core::mem::transmute(n) } }\n",
+            "it makes a function pointer",
+        ),
+        (
+            "transmute_nonzero_to_fnptr",
+            "pub fn selected(n: core::num::NonZero<usize>) -> fn() {\n\
+                 unsafe { core::mem::transmute(n) }\n\
+             }\n",
+            "it makes a function pointer",
+        ),
+        (
+            "transmute_usize_to_optional_fnptr",
+            "pub fn selected(n: usize) -> Option<fn()> { unsafe { core::mem::transmute(n) } }\n",
+            "it makes a function pointer",
+        ),
+        (
+            "transmute_words_to_fnptrs",
+            "pub fn selected(n: [usize; 2]) -> [fn(); 2] { unsafe { core::mem::transmute(n) } }\n",
+            "it makes a function pointer",
+        ),
+        (
+            "transmute_ref_to_fnptr",
+            "pub fn selected(n: &usize) -> &fn() { unsafe { core::mem::transmute(n) } }\n",
+            "it makes a function pointer",
+        ),
+        (
+            "transmute_slice_to_fnptrs",
+            "pub fn selected(n: &[usize]) -> &[fn()] { unsafe { core::mem::transmute(n) } }\n",
+            "it makes a function pointer",
+        ),
+        (
+            "read_fnptr_through_raw_ptr",
+            "pub fn selected(n: usize) -> fn() -> u8 {\n\
+                 unsafe { *(&raw const n as *const fn() -> u8) }\n\
+             }\n",
+            "returns a function pointer",
         ),
     ] {
         let bad = Capture::new(bad_src.as_bytes());

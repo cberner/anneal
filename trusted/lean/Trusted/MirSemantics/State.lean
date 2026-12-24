@@ -1270,6 +1270,12 @@ noncomputable def bodyHasFnPtrProvSourceV2 (body : Body) : Bool :=
         | _ => false) ||
       terminatorHasFnPtrProvSourceV2 body.locals bb.terminator)
 
+/-- Whether the return type of `body` contains a function pointer. -/
+noncomputable def bodyReturnsFnPtrV2 (body : Body) : Bool :=
+  match body.locals with
+  | ret :: _ => tyHasFnPtrV2 ret
+  | [] => false
+
 /-- Only storage markers may accompany the checked assignments. They do
 not access the referent. The interpreter still executes them and checks
 liveness. -/
@@ -1483,9 +1489,17 @@ through a function pointer. If the body could also obtain a reified pointer
 that pointer in raw-addressable memory and read the bytes back as an integer,
 observing the symbolic body index instead of the address Miri reports. With
 no such source, every function pointer a raw-pointer body stores comes from
-provenance-free bits. -/
+provenance-free bits.
+
+Those bits need not be the address of a function, so a body with raw-pointer
+locals may not return a function pointer (`bodyReturnsFnPtrV2`). Safe code could
+call it (`transmuteMakesFnPtrV2`). The body has no other way to give one to safe
+code. It has no references, and the machine runs the functions that it calls.
+This also refuses an unsafe function that returns a function pointer which it
+reads through a raw pointer of its caller. -/
 noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
-  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&
+  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body ||
+      bodyReturnsFnPtrV2 body) &&
     bodyHasRawPtrLocalV2 body && !singleArrayAccessV2 body
 
 /-- Return `true` when the return place (`_0`) or any parameter local

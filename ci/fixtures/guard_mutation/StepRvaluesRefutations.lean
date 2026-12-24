@@ -1448,20 +1448,42 @@ theorem refute_tb_float_neg_dst_ty :
      | .ok (.bool true, _, _, _, _) => True
      | _ => False) :=
   ⟨trivial, ⟨rfl, rfl, rfl⟩, trivial⟩
-/-- Guard `step_v2_bits_transmute_fnptr_width`: `CastKind::Transmute` between
-an integer and `MirTy.fnPtr` admits only 64-bit integers (`i64`/`u64`/`isize`/
-`usize`), faults `.undefined` when transmuting `0` into `MirTy.fnPtr`, and
-preserves non-zero 64-bit bit patterns exactly. -/
+/-- Guard `step_v2_bits_transmute_fnptr_width`: `CastKind::Transmute` from
+`MirTy.fnPtr` to an integer admits only 64-bit integers (`i64`/`u64`/`isize`/
+`usize`) and preserves the bits of a function pointer without provenance
+exactly. -/
 theorem refute_step_v2_bits_transmute_fnptr_width :
-    isBitsTransmutePairV2 (.int .i32 false) (.fnPtr 7) = false ∧
-    isBitsTransmutePairV2 (.int .isize false) (.fnPtr 7) = true ∧
-    evalBitsTransmuteV2 (.int .isize false)
-        (.scalar ⟨.isize, false, BitVec.ofNat 128 0⟩) (.fnPtr 7) =
-      .error .undefined ∧
-    evalBitsTransmuteV2 (.int .isize false)
-        (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩) (.fnPtr 7) =
+    isBitsTransmutePairV2 (.fnPtr 7) (.int .i32 false) = false ∧
+    isBitsTransmutePairV2 (.fnPtr 7) (.int .isize false) = true ∧
+    evalBitsTransmuteV2 (.fnPtr 7)
+        (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩)
+        (.int .isize false) =
       .ok (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩) :=
-  ⟨rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_transmute_makes_fn_ptr` and
+`step_v2_shared_ref_shows_fn_ptr`: a `transmute` may not make a function pointer
+out of an integer, not even inside another type or behind a shared reference. It
+may give a function pointer another signature. -/
+theorem refute_step_v2_transmute_makes_fn_ptr :
+    let word : MirTy := .int .isize false
+    let bits : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩
+    let words := Val.array [bits, bits]
+    let shared (ty : MirTy) : MirTy := .ref .shared ty
+    evalBitsTransmuteV2 word bits (.fnPtr 7) = .error .unsupported ∧
+    evalBitsTransmuteV2 (.nonZero .isize false) bits (.fnPtr 7) =
+      .error .unsupported ∧
+    evalBitsTransmuteV2 (.array word 2) words (.array (.fnPtr 7) 2) =
+      .error .unsupported ∧
+    evalBitsTransmuteV2 (.fnPtr 7) bits (.fnPtr 8) = .ok bits ∧
+    evalBitsTransmuteV2 (.array (.fnPtr 7) 2) words (.array (.fnPtr 7) 2) =
+      .ok words ∧
+    isSharedRefTransmutePairV2 (shared word) (shared (.fnPtr 7)) = false ∧
+    isSharedRefTransmutePairV2 (shared (.slice word))
+      (shared (.slice (.fnPtr 7))) = false ∧
+    isSharedRefTransmutePairV2 (shared (.slice (.fnPtr 7)))
+      (shared (.slice (.fnPtr 7))) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Test union `union U32OrU64 { small: u32, wide: u64 }` (size 8, align 8). -/
 noncomputable def rvUnionU32U64Ty : MirTy :=

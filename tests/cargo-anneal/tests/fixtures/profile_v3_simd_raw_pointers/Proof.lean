@@ -416,7 +416,7 @@ theorem block7 (h : Runs e.spans root e.names tb frames (script.drop 18))
       (extractReturnMemoryV2 e.cm m
         ((List.range 21).map fun i => (slot e.args i).1)) = true := by
     rw [hafter]
-    refine caller_safe (args_valid rfl rfl ?_) (places_kept rfl rfl)
+    refine caller_safe (args_valid rfl rfl ?_) (places_kept rfl rfl) rfl
     show ((match refValidInMem (entryMemoryWithCaller (e.after m)) .shared array
         e.a with | .ok () => true | .error _ => false) &&
       ((match refValidInMem (entryMemoryWithCaller (e.after m)) .mut array e.b

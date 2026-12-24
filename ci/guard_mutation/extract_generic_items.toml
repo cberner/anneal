@@ -310,9 +310,18 @@ unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_oth
 guard_id = "extract_generic_open_through_closures"
 target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
 mode = "unit"
-description = "downstream_use reads the closures of an open definition"
-anchor = "matches!(tcx.def_kind(local), DefKind::Closure | DefKind::InlineConst)"
-replacement = "matches!(tcx.def_kind(local), DefKind::InlineConst)"
+description = "downstream_use reads the closures that a downstream crate can call"
+anchor = "matches!(kind, DefKind::Closure | DefKind::InlineConst)"
+replacement = "matches!(kind, DefKind::InlineConst)"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_other_crates_can_instantiate"
+
+[[guards]]
+guard_id = "extract_generic_closure_instance"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "downstream_use finds the instance of a closure in a generic function that a downstream crate can call"
+anchor = "} else if callable(kind) || is_closure_instance {"
+replacement = "} else if callable(kind) {"
 unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_other_crates_can_instantiate"
 
 [[guards]]

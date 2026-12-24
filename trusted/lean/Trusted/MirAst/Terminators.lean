@@ -384,6 +384,7 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `.cmpClamp`, `.memReplace`, `.memSwap`, `.optionIsSome`, `.optionIsNone`,
   `.optionTake`, `.optionUnwrap`, `.optionFallback`, `.defaultVal`,
   `.refIntPartialEq`,
+  `.byteSliceCmp`, `.orderingTest`, `.orderingEq`, `.arrayAsSlice`,
   `.refIntOrdCmp`, and `.unitPartialEq`
   model the corresponding `core` slice, scalar, `NonZero`, `cmp`, `default`,
   `mem`, and `Option` operations (`Trusted.MirSemantics.CoreContracts`).
@@ -580,6 +581,9 @@ inductive CoreCallOp where
   | defaultVal (ty : MirTy)
   | refIntPartialEq (width : IntWidth) (signed : Bool) (isNe : Bool)
   | refIntOrdCmp (width : IntWidth) (signed : Bool)
+  | byteSliceCmp (op : BinOp) (byRef : Bool)
+  | orderingTest (op : BinOp)
+  | orderingEq (isNe : Bool)
   | unitPartialEq (isNe : Bool)
   | ptrAdd (mutability : Mutability) (pointee : MirTy)
   | ptrOffset (mutability : Mutability) (pointee : MirTy)
@@ -731,6 +735,12 @@ inductive CoreCallOp where
   | resultIsOk (okTy errTy : MirTy)
   | resultIsErr (okTy errTy : MirTy)
   | resultUnwrap (okTy errTy : MirTy)
+  -- Keep constructors with fields above the trailing nullary ones.
+  -- Lean caps heap constructor tags at 243. The compiler checks
+  -- "if info.cidx > maxCtorTag && info.isRef then" (Lean/Compiler/LCNF/
+  -- Basic.lean:163 and lean.h:101, leanprover/lean4
+  -- eb6cafb7290e8bd5f2937522d8d804f58f02bafc).
+  | arrayAsSlice
 
 /-- Closed set of `core::num` primitive arithmetic operations supported via
 pinned sysroot-body lowering (verified at capture time against `core`'s

@@ -625,6 +625,72 @@ sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "page_byte_slice_cmp"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Equal prefixes fall back to the original lengths."
+anchor = "| .eq => cmpOrderingOfInt (Int.ofNat l.2.toNat) (Int.ofNat r.2.toNat)"
+replacement = "| .eq => OrderingVal.equal"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_byte_slice_cmp"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_byte_slice_cmp_prefix"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Only read the common prefix for ordering."
+anchor = '''
+| .eq | .ne => if Nat.beq l r then l else 0
+  | _ => Nat.min l r'''
+replacement = '''
+| .eq | .ne => if Nat.beq l r then l else 0
+  | _ => Nat.max l r'''
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_byte_slice_cmp"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_ordering_test"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "The byte tag 255 denotes Less."
+anchor = "| .lt => .ok (Nat.beq tag 255)"
+replacement = "| .lt => .ok (Nat.beq tag 1)"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_ordering_test"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_ordering_eq"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Derived inequality inverts tag equality."
+anchor = "| .ok a, .ok b => .ok (.bool (if isNe then !Nat.beq a b else Nat.beq a b), m)"
+replacement = "| .ok a, .ok b => .ok (.bool (if isNe then Nat.beq a b else Nat.beq a b), m)"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_ordering_eq"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_array_as_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Array AsRef preserves the element type."
+anchor = '''
+if !MirTy.beq dstTy (.ref .shared (.slice elem)) ||
+        !Nat.blt n (Nat.pow 2 tp.ptrBits) then .error .unsupported'''
+replacement = "if !Nat.blt n (Nat.pow 2 tp.ptrBits) then .error .unsupported"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_array_as_slice"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "core_contracts_midpoint_wide"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"

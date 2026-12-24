@@ -9,6 +9,30 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Step/CoreDispatchV2.lean`.
 
 [[guards]]
+guard_id = "page_byte_slice_cmp_tags"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Forward with the slice tag loaded from the slot."
+anchor = "ty v inner { isFreeze := true } Option.none"
+replacement = "ty v tag { isFreeze := true } Option.none"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_byte_slice_cmp_tags"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_array_as_slice_reborrow"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Retag an array borrowed as a slice before leaving AsRef."
+anchor = "| .ok (v, mem2) => reborrowRes st1 v mem2 tag"
+replacement = "| .ok (v, mem2) => (.ok v mem2, tag, st1)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_array_as_slice_reborrow"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_get_unchecked_range_to_in_mut"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

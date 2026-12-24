@@ -285,6 +285,66 @@ fn profile_v2_captures_arrays_of_owned_data() {
 }
 
 #[test]
+fn captures_byte_key_calls_in_both_profiles() {
+    let src = br#"
+        #![no_std]
+        use core::cmp::Ordering;
+        pub fn cmp(a: &[u8], b: &[u8]) -> Ordering { a.cmp(b) }
+        pub fn fwd(a: &[u8], b: &[u8]) -> Ordering { Ord::cmp(&a, &b) }
+        pub fn lt(a: &[u8], b: &[u8]) -> bool { a < b }
+        pub fn le(a: &[u8], b: &[u8]) -> bool { a <= b }
+        pub fn gt(a: &[u8], b: &[u8]) -> bool { a > b }
+        pub fn ge(a: &[u8], b: &[u8]) -> bool { a >= b }
+        pub fn eq(a: &[u8], b: &[u8]) -> bool { a == b }
+        pub fn ne(a: &[u8], b: &[u8]) -> bool { a != b }
+        pub fn is_lt(o: Ordering) -> bool { o.is_lt() }
+        pub fn is_le(o: Ordering) -> bool { o.is_le() }
+        pub fn is_gt(o: Ordering) -> bool { o.is_gt() }
+        pub fn is_ge(o: Ordering) -> bool { o.is_ge() }
+        pub fn is_eq(o: Ordering) -> bool { o.is_eq() }
+        pub fn is_ne(o: Ordering) -> bool { o.is_ne() }
+        pub fn ord_eq(a: Ordering, b: Ordering) -> bool { a == b }
+        pub fn ord_ne(a: Ordering, b: Ordering) -> bool { a != b }
+        pub fn key_bytes(a: &[u8; 8]) -> &[u8] { a.as_ref() }
+        pub fn words(a: &[u16; 0]) -> &[u16] { a.as_ref() }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = cap.lean_source();
+        for op in ["lt", "le", "gt", "ge", "eq", "ne"] {
+            for (ctor, suffix) in [("orderingTest", ""), ("byteSliceCmp", " true")] {
+                let needle = format!("CoreCallOp.{ctor} Trusted.MirAst.BinOp.{op}{suffix})");
+                assert_eq!(lean.matches(&needle).count(), 1, "{needle}: {lean}");
+            }
+        }
+        for flag in ["true", "false"] {
+            let needle = format!("CoreCallOp.byteSliceCmp Trusted.MirAst.BinOp.cmp {flag}");
+            assert_eq!(lean.matches(&needle).count(), 1, "{lean}");
+            assert_eq!(lean.matches(&format!("CoreCallOp.orderingEq {flag}")).count(), 1);
+        }
+        assert_eq!(lean.matches("CoreCallOp.arrayAsSlice").count(), 2);
+
+        let bad = Capture::new(
+            b"pub fn selected(a: &[i8], b: &[i8]) -> core::cmp::Ordering { a.cmp(b) }",
+        );
+        let out = bad
+            .command()
+            .args(flags)
+            .args(["--select=selected", "--panic=abort"])
+            .output()
+            .unwrap();
+        let fail = status(&out);
+        assert_eq!(out.status.code(), Some(1), "{flags:?}: {fail}");
+        assert_eq!(fail["status"], "unsupported", "{fail}");
+        assert!(fail["unsupported"][0]["reason"].as_str().unwrap().contains("Ord::cmp"), "{fail}");
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn captures_unsigned_midpoints_and_binary_search_in_both_profiles() {
     let src = br#"
         use core::cmp::Ordering;

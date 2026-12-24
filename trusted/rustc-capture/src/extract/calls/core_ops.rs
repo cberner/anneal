@@ -579,6 +579,93 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
     Ok(None)
 }
 
+/// Resolve only the core implementations for a byte slice, a shared byte
+/// slice, Ordering or an array. In particular, the blanket reference impl
+/// forwards `PartialOrd::le(*self, *other)` (library/core/src/cmp.rs:2146),
+/// so accepting its path alone would also admit user-defined comparisons.
+/// The slice specialization calls `SliceOrd::compare(self, other)`
+/// (library/core/src/slice/cmp.rs:40), Ordering uses e.g.
+/// `self.as_raw() < 0` (cmp.rs:482), and arrays return `&self[..]`
+/// (array/mod.rs:209), all at rust-lang/rust
+/// f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+fn try_key_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<ir::CoreCallOp>> {
+    use ir::{BinOp, CoreCallOp};
+    let method =
+        tcx.opt_associated_item(def_id).and_then(|item| item.trait_item_def_id()).unwrap_or(def_id);
+    let Some(path) = core_def_path(tcx, method) else { return Ok(None) };
+    let op = match path.as_str() {
+        "core::cmp::Ordering::is_lt" | "core::cmp::PartialOrd::lt" => Some(BinOp::Lt),
+        "core::cmp::Ordering::is_le" | "core::cmp::PartialOrd::le" => Some(BinOp::Le),
+        "core::cmp::Ordering::is_gt" | "core::cmp::PartialOrd::gt" => Some(BinOp::Gt),
+        "core::cmp::Ordering::is_ge" | "core::cmp::PartialOrd::ge" => Some(BinOp::Ge),
+        "core::cmp::Ordering::is_eq" | "core::cmp::PartialEq::eq" => Some(BinOp::Eq),
+        "core::cmp::Ordering::is_ne" | "core::cmp::PartialEq::ne" => Some(BinOp::Ne),
+        "core::cmp::Ord::cmp" => Some(BinOp::Cmp),
+        "core::convert::AsRef::as_ref" => None,
+        _ => return Ok(None),
+    };
+    let sig = tcx
+        .try_normalize_erasing_regions(typing_env, tcx.fn_sig(def_id).instantiate(tcx, fn_args))
+        .map_err(|_| format!("{path}: failed to normalize signature"))?;
+    let sig = tcx.instantiate_bound_regions_with_erased(sig);
+    let shared = |t: ty::Ty<'tcx>| match *t.kind() {
+        ty::Ref(_, pt, rustc_ast::Mutability::Not) => Some(pt),
+        _ => None,
+    };
+    let bytes = |t: ty::Ty<'tcx>| matches!(t.kind(), ty::Slice(elem) if *elem == tcx.types.u8);
+    let ordering = |t: ty::Ty<'tcx>| {
+        matches!(t.kind(), ty::Adt(adt, _) if tcx.is_lang_item(
+            adt.did(), rustc_hir::LangItem::OrderingEnum
+        ))
+    };
+    let result = match (op, sig.inputs()) {
+        (None, [arg]) => {
+            let (Some(array), Some(slice)) = (shared(*arg), shared(sig.output())) else {
+                return Ok(None);
+            };
+            if !matches!((array.kind(), slice.kind()),
+                (ty::Array(a, _), ty::Slice(b)) if a == b)
+            {
+                return Ok(None);
+            }
+            CoreCallOp::ArrayAsSlice
+        }
+        (Some(op), [arg]) if ordering(*arg) && path.starts_with("core::cmp::Ordering::") => {
+            CoreCallOp::OrderingTest { op }
+        }
+        (Some(op), [lhs, rhs]) if lhs == rhs => {
+            let Some(t) = shared(*lhs) else { return Ok(None) };
+            if ordering(t) && matches!(op, BinOp::Eq | BinOp::Ne) {
+                CoreCallOp::OrderingEq { is_ne: op == BinOp::Ne }
+            } else if bytes(t) || shared(t).is_some_and(bytes) {
+                CoreCallOp::ByteSliceCmp { op, by_ref: !bytes(t) }
+            } else {
+                return Ok(None);
+            }
+        }
+        _ => return Ok(None),
+    };
+    let inst = ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args)
+        .map_err(|err| format!("{path}: cannot resolve method: {err:?}"))?
+        .ok_or_else(|| format!("{path}: unresolved method"))?;
+    let ty::InstanceKind::Item(did) = inst.def else {
+        return Err(format!("{path}: expected a core item"));
+    };
+    if core_def_path(tcx, did).is_none()
+        || tcx.intrinsic(did).is_some()
+        || (did != method && tcx.associated_item(did).trait_item_def_id() != Some(method))
+    {
+        return Err(format!("{path}: unexpected method implementation"));
+    }
+    crate::extract::codegen_attrs_for_def(tcx, did, false)?;
+    Ok(Some(result))
+}
+
 /// Map a returning call to a sysroot `core` or `alloc` function onto the
 /// closed [`ir::CoreCallOp`] table, refusing every other callee.
 ///
@@ -724,6 +811,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         return Ok(op);
     }
     if let Some(op) = try_verify_sysroot_slice_to_array_call(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
+    if let Some(op) = try_key_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
     if let Some(op) = try_verify_sysroot_partial_eq_call(tcx, typing_env, def_id, fn_args)? {

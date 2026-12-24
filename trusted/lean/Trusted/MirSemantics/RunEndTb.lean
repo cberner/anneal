@@ -39,8 +39,8 @@ references with which safe code causes some, for example a `&mut u8` to a
 - The caller may use the references that the run returned or stored, as their
   types permit (`tbPlaceUsable`).
 - No use of one reference breaks another one (`tbPlacesAgree`).
-- Every function pointer that the caller finds points to a function
-  (`tbPromisesKept`).
+- Every function pointer that the caller finds points to a function, and every
+  `str` is UTF-8 (`tbPromisesKept`).
 
 It asks nothing of a run in which no body uses raw pointers, calls
 `from_raw_parts`, or makes a reference or function pointer with `transmute`
@@ -654,10 +654,17 @@ mutual
 end
 
 /-- Whether each function pointer in the place `p` of the memory `m` points to a
-function. `unknown` is the answer if this model does not know what is in `p`. -/
+function, or `p` is UTF-8 if it is a `str`. `unknown` is the answer if this
+model does not know what is in `p`. -/
 noncomputable def tbPlaceAsPromised (unknown : Bool) (m : MemoryState)
     (p : TbPlace) : Bool :=
-  if !tyHasFnPtrV2 p.elemTy then true
+  if MirTy.beq p.ty .str then
+    match p.span with
+    | some (aid, off, size) =>
+      strSliceUtf8InMem m ⟨some aid, UInt64.ofNat off, .isize⟩
+        (UInt64.ofNat size)
+    | none => unknown
+  else if !tyHasFnPtrV2 p.elemTy then true
   else match p.span, layoutOfTyV2 p.elemTy with
     | some (aid, off, size), some l =>
       let ptr : PtrVal := ⟨some aid, UInt64.ofNat off, .isize⟩
@@ -671,14 +678,20 @@ noncomputable def tbPlaceAsPromised (unknown : Bool) (m : MemoryState)
       | .error .undefined => false
     | _, _ => unknown
 
-/-- Whether the caller finds only function pointers that point to a function in
-what a run leaves it, if it had only such before. The types promise that to safe
-code, but the machine and the rules for the start of a run accept others too. A
-run can read any bytes as a function pointer through a raw pointer, or write any
-over one.
+/-- Whether safe code relies on more for a value of type `ty` than the machine
+and the rules for the start of a run ask: a function pointer points to a
+function, and a `str` is UTF-8. -/
+noncomputable def tyPromisesTb : MirTy → Bool
+  | .fnPtr _ | .str => true
+  | _ => false
 
-What this model does not know counts as such a function pointer at the start of
-the run, and as another one at its end. -/
+/-- Whether all function pointers and all `str` that the caller finds in what a
+run leaves it are as their types promise to safe code (`tyPromisesTb`), if all
+were before. Through a raw pointer, a run can read any bytes as one of these, or
+write any over one.
+
+What this model does not know counts as kept at the start of the run, and as
+broken at its end. -/
 noncomputable def tbPromisesKept (vtables : List VTableDesc) (st : StateTb)
     (ret : Option (MirTy × Val × TbTagVal)) (after : CallerMemory) : Bool :=
   let run := st.run
@@ -696,7 +709,7 @@ noncomputable def tbPromisesKept (vtables : List VTableDesc) (st : StateTb)
     tbFieldFnPtrsCallable unknown tys vs &&
       (tbPlaces vtables run.tmeta (fun _ _ _ _ => .none) m idx vs tys []).all
         (tbPlaceAsPromised unknown m)
-  !tys.any (tyReachesTb tyIsFnPtrTb) ||
+  !tys.any (tyReachesTb tyPromisesTb) ||
     !kept true (memory st.callerMem) 1 run.args run.argTys ||
     kept false (memory (tbWithConstants st after)) 1 run.args
         (tbKeptTyList run.argTys) &&

@@ -808,9 +808,17 @@ pub(super) fn terminator<'tcx>(
                     }
                     _ => return Err(format!("unsupported CPU feature detector {path}")),
                 };
+                // Only the claims about sequential programs quantify over the
+                // answers (`everyX86Machine`). Both of their profiles run the
+                // x86 detectors. The default one alone has the NEON detector.
+                let mode_ok = match current_aliasing_mode() {
+                    ir::AliasingMode::NoAliasingV2 => true,
+                    ir::AliasingMode::TreeBorrowsV3 => x86.is_some(),
+                    ir::AliasingMode::ConcurrentV2 => false,
+                };
                 if !generic_args.is_empty() || !args.is_empty()
                     || !known
-                    || current_aliasing_mode() != ir::AliasingMode::NoAliasingV2
+                    || !mode_ok
                 {
                     return Err(format!("unsupported CPU detection context for {path}"));
                 }

@@ -1730,7 +1730,7 @@ fn build_target_feature_covers_intrinsics_up_to_its_own() {
 }
 
 #[test]
-fn build_target_feature_is_a_closed_option_of_the_default_profile() {
+fn build_target_feature_is_a_closed_option_of_sequential_crates() {
     // No sign, list, other name, or second value reaches rustc.
     for args in [
         &["--target-feature="][..],
@@ -1743,7 +1743,6 @@ fn build_target_feature_is_a_closed_option_of_the_default_profile() {
         &["--target-feature=avx2", "--target-feature=avx512f"],
         &["--target-cpu=native"],
         &["--target-feature=avx2", "--stdlib-crate=core"],
-        &["--target-feature=avx2", "--experimental-tree-borrows"],
         &["--target-feature=avx2", "--concurrent"],
     ] {
         let fixture = Capture::new(COMPILE_TIME_DISPATCH.as_bytes());

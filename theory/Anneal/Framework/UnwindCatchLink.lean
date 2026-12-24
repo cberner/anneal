@@ -91,7 +91,7 @@ theorem stubDischarged_withUnwindCatch
             (∀ ra ma,
               base.relReturn frame rb mb ra ma →
               callerReturnValid ra ma ∧
-              (s.contract.behaviorPre qa → s.contract.postReturn qa ra ma))) ∧
+              (s.contract.behaviorPre qa → s.framed.postReturn qa ra ma))) ∧
           (e.contract.effects.noUnwind = false →
             ∀ mb,
               calleeMemValid mb →
@@ -100,7 +100,7 @@ theorem stubDischarged_withUnwindCatch
               (∀ ra ma,
                 catchRetRel frame mb ra ma →
                 callerReturnValid ra ma ∧
-                (s.contract.behaviorPre qa → s.contract.postReturn qa ra ma))) ∧
+                (s.contract.behaviorPre qa → s.framed.postReturn qa ra ma))) ∧
           (e.contract.effects.noAbort = false →
             ∀ mb,
               calleeMemValid mb →
@@ -109,7 +109,7 @@ theorem stubDischarged_withUnwindCatch
               (∀ ma,
                 base.relAbort frame mb ma →
                 callerMemValid ma ∧
-                (s.contract.behaviorPre qa → s.contract.postAbort qa ma))))) :
+                (s.contract.behaviorPre qa → s.framed.postAbort qa ma))))) :
     StubDischargedByVerifiedCallee
       (simConvWithUnwindCatch base adapterConvId catchRetRel)
       callerStubIsUnsafe calleeIsUnsafe

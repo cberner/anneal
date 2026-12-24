@@ -946,6 +946,9 @@ mutual
         | some _ =>
           encodeStructFieldsV2 endian (List.replicate l.size .uninit)
             l.fieldOffsets fs vs
+      | .opaqueHandle l, .bytes data =>
+        if checkValV2 (.bytes data) (.opaqueHandle l) then .ok data
+        else .error .undefined
       | .union_ l fs, .bytes data =>
         if !isSupportedV2DataTy (.union_ l fs) then
           .error .unsupported
@@ -1267,6 +1270,13 @@ mutual
           | .error k => .error k
           | .ok none => .ok none
           | .ok (some vs) => .ok (some (.tuple vs))
+    | .opaqueHandle l, bytes =>
+      if !opaqueHandleAdmitted l || !Nat.beq bytes.length l.size then
+        .error .unsupported
+      else if opaqueTokenV2 bytes then
+        .ok (some (.bytes bytes))
+      else
+        .ok none
     | .union_ l fs, bytes =>
       if !isSupportedV2DataTy (.union_ l fs) then
         .error .unsupported
@@ -1865,6 +1875,8 @@ mutual
       (self : Option (Nat × MirTy)) :
       List AllocId → MirTy → Val → Except FaultKind (List AllocId)
     | vis, .opaqueBoxedError, v => opaqueBoxFootprintV2 m.allocations vis v
+    | vis, .opaqueHandle l, v =>
+      if checkValV2 v (.opaqueHandle l) then .ok vis else .error .undefined
     | vis, .opaquePanicLocation, v =>
       if checkValV2 v .opaquePanicLocation then .ok vis else .error .undefined
     | vis, .recAdt j defn, v =>

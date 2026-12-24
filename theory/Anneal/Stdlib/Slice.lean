@@ -836,7 +836,7 @@ private theorem tyHasDynV2_false_of_isSizedNoRefV2Ty
   | adtEnum _ _
   | dynTrait _
   | dynMetadata _
-  | fmtFormatter | opaqueBoxedError | opaquePanicLocation
+  | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _
   | union_ _ _
   | unsafeCell _
   | atomic _ =>

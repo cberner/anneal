@@ -155,10 +155,13 @@ match (zero `_sparseCasesOn` helpers). -/
   | .atomic _ => { tag := 34, kind := .opaqueComposite }
   | .opaqueBoxedError => { tag := 35, kind := .leaf }
   | .opaquePanicLocation => { tag := 36, kind := .leaf }
+  | .opaqueHandle l => { tag := 37, kind := .struct_, sl := some l }
   | .unsupported => { tag := 32, kind := .leaf }
 
-/-- Kernel-reducible structural equality on `MirTy` via `@Nat.rec` returning
-`none` only if `.tuple`, `.ref`, or `.rawPtr` nesting exceeds `fuel`. -/
+/-- Kernel-reducible structural equality on `MirTy` via `@Nat.rec`. The
+comparison returns `none` for opaque composites with matching tags or when
+there is no fuel for another composite layer, including a struct layout
+comparison for an opaque handle. -/
 @[expose] noncomputable def mirTyEqExact (fuel : Nat) (a b : MirTy) : Option Bool :=
   @Nat.rec (fun _ => MirTy → MirTy → Option Bool)
     (fun x y =>
@@ -332,6 +335,15 @@ theorem mirTyEqExact_eq :
       | box e1 =>
         cases b with
         | box e2 => exact ih e1 e2 r h
+        | _ => cases hT
+      | opaqueHandle l1 =>
+        cases b with
+        | opaqueHandle l2 =>
+          change (if structLayoutBeqComp l1 l2 then some true else some false) =
+            some r at h
+          change r = StructLayout.beq l1 l2
+          rw [← structLayoutBeqComp_eq l1 l2]
+          cases hl : structLayoutBeqComp l1 l2 <;> rw [hl] at h <;> cases h <;> rfl
         | _ => cases hT
       | struct_ l1 fs1 =>
         cases b with

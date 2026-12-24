@@ -502,6 +502,14 @@ noncomputable def isIntLikeTy : MirTy → Bool
 /- Profile v2 static local and pointee type admission and runtime value checks.
 -/
 
+/-- A handle is a sized, fieldless view of a nonempty allocation slot.
+The adapter checks rustc's layout. As with struct layouts, bound the shift
+before computing the alignment. -/
+noncomputable def opaqueHandleAdmitted (l : StructLayout) : Bool :=
+  l.fieldOffsets.isEmpty && Nat.blt 0 l.size &&
+  Nat.blt l.size tp.objSizeBound && Nat.ble l.alignLog2 29 &&
+  Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0
+
 /-- Return `true` when `MirTy.simd elem lanes alignLog2` has a valid packed
 fixed-width SIMD layout with zero trailing padding: `1 ≤ lanes ≤ 32768`
 (`rustc` `MAX_SIMD_LANES`), byte size below `tp.objSizeBound`
@@ -722,7 +730,7 @@ noncomputable def isSizedNoRefV2Ty : MirTy → Bool
   | .adtEnum _ _
   | .dynTrait _
   | .dynMetadata _
-  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
   | .union_ _ _
   | .unsafeCell _
   | .atomic _ => false
@@ -752,6 +760,7 @@ mutual
     `Range`/`RangeTo`/`RangeFrom` over `usize` are inhabited. -/
   noncomputable def isInhabitedV2Ty : MirTy → Bool
     | .opaqueBoxedError | .opaquePanicLocation => true
+    | .opaqueHandle l => opaqueHandleAdmitted l
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .fnDef _ | .fnPtr _
     | .char | .ordering | .unit | .dynMetadata _ => true
     | .simd elem lanes alignLog2 => simdAdmitted elem lanes alignLog2
@@ -833,6 +842,7 @@ mutual
   bytes. -/
   noncomputable def isOwnedDataTyV2 : MirTy → Bool
     | .opaqueBoxedError | .opaquePanicLocation => true
+    | .opaqueHandle l => opaqueHandleAdmitted l
     -- "pub start: Idx," and "pub end: Idx," are both owned. Capture
     -- checks the two usize offsets against the layout in layoutOfTyV2.
     -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
@@ -869,7 +879,7 @@ mutual
   /-- Return `true` when `ty` contains an owned `Vec` or `Box` handle (itself,
   or in a field, tuple component, array element, or `Option` payload). -/
   noncomputable def tyHasHeapHandleV2 : MirTy → Bool
-    | .opaqueBoxedError => true
+    | .opaqueBoxedError | .opaqueHandle _ => true
     | .vec _ | .box _ => true
     | .array elem _ | .option elem | .unsafeCell elem => tyHasHeapHandleV2 elem
     | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
@@ -1158,6 +1168,7 @@ mutual
     opaqueErrorStorageOkV2 false ty &&
     match ty with
     | .opaqueBoxedError | .opaquePanicLocation => true
+    | .opaqueHandle l => opaqueHandleAdmitted l
     | .bool | .int _ _ | .nonZero _ _ | .float _ | .fnDef _ | .fnPtr _
     | .char | .ordering | .unit | .never => true
     | .simd elem lanes alignLog2 => simdAdmitted elem lanes alignLog2
@@ -1332,7 +1343,7 @@ mutual
     | .dynTrait _
     | .dynMetadata _
     | .unsupported
-    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .fnDef _
     | .fnPtr _ => true
 
@@ -1437,6 +1448,13 @@ mutual
                 recAdmitWalkListV2 (some j) fs (defs', plain)
               | _ => none
             else none
+    | .opaqueHandle l, (defs, plain) =>
+      match defs.find? recKeyFuelV2 l.id with
+      | some _ => none
+      | none =>
+        match plain.insert? recKeyFuelV2 l.id () with
+        | none => none
+        | some plain' => some (defs, plain')
     | .struct_ l fs, (defs, plain) =>
       match defs.find? recKeyFuelV2 l.id with
       | some _ => none
@@ -1546,6 +1564,15 @@ noncomputable def unionBytesNoProv : List AllocByte → Bool
   | .init _ none :: bs => unionBytesNoProv bs
   | .init _ (some _) :: _ => false
 
+/-- An initialized logical token for a stubbed struct. Its bytes carry no
+pointers into the modeled heap. They name the handle in the contract,
+without describing the actual field values, padding or hidden allocations.
+In particular, a missing token after a move cannot be read back. -/
+noncomputable def opaqueTokenV2 : List AllocByte → Bool
+  | [] => true
+  | .init _ none :: bs => opaqueTokenV2 bs
+  | _ => false
+
 /-- A non-null symbolic identity, separate from all allocations in
 MemoryState. Only the authenticated handle type gives it meaning.
 Like symbolic function pointers, these names use reserved provenance
@@ -1563,6 +1590,8 @@ mutual
   `Range`/`RangeTo`/`RangeFrom`, `Option`, general tuples, and structs (whose
   values are `.tuple` lists of field values in source definition order). -/
   noncomputable def checkValV2 : Val → MirTy → Bool
+    | .bytes data, .opaqueHandle l =>
+      opaqueHandleAdmitted l && Nat.beq data.length l.size && opaqueTokenV2 data
     | .ptr p, .opaquePanicLocation => opaqueErrorId p
     | .dynPtr p metaId, .opaqueBoxedError =>
       opaqueErrorId p && Nat.blt metaId (Nat.pow 2 tp.ptrBits)
@@ -1721,7 +1750,7 @@ mutual
     | .enum _
     | .recSelf _
     | .unsupported
-    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .fnDef _
     | .fnPtr _ => false
 

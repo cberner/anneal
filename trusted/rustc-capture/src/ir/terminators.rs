@@ -1751,6 +1751,7 @@ pub(super) fn check_switch_targets(discr_ty: &Ty, targets: &[(u128, u32)]) -> Re
         | Ty::FmtFormatter
         | Ty::OpaqueBoxedError
         | Ty::OpaquePanicLocation
+        | Ty::OpaqueHandle(_)
         | Ty::Simd { .. }
         | Ty::Vec { .. }
         | Ty::Box { .. }

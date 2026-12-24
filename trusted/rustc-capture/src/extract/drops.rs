@@ -937,6 +937,9 @@ pub(super) fn elaborate_drop<'tcx>(
         }
         return Ok((Vec::new(), RawTerminator::Resolved(ir::Terminator::Goto { block: target })));
     }
+    if matches!(model, ir::Ty::OpaqueHandle(_)) {
+        return Err("Drop of an opaque stub handle requires its unknown destructor".into());
+    }
     if matches!(model, ir::Ty::OpaqueBoxedError) {
         return Err("Drop of an opaque boxed error requires its unknown destructor".into());
     }

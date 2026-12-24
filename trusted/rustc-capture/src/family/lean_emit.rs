@@ -761,6 +761,12 @@ fn render_ir_ty(ty: &Ty) -> Result<String, String> {
         Ty::Slice { elem } => format!("(Trusted.MirAst.MirTy.slice {})", render_ir_ty(elem)?),
         Ty::Str => "Trusted.MirAst.MirTy.str".to_owned(),
         Ty::OpaqueBoxedError => "Trusted.MirAst.MirTy.opaqueBoxedError".to_owned(),
+        Ty::OpaqueHandle(l) => format!(
+            "(Trusted.MirAst.MirTy.opaqueHandle (Trusted.MirAst.StructLayout.mk {} {} {} []))",
+            l.id(),
+            l.size(),
+            l.align_log2()
+        ),
         Ty::OpaquePanicLocation => "Trusted.MirAst.MirTy.opaquePanicLocation".to_owned(),
         Ty::FmtFormatter => "Trusted.MirAst.MirTy.fmtFormatter".to_owned(),
         Ty::Simd {

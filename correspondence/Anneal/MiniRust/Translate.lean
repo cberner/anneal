@@ -780,7 +780,7 @@ theorem constAdmitted_of_exact (c : ConstOperand)
     | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
     | option _ | tuple _ | vec _ | box _ | unsupported | struct_ _ _
     | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _
-    | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+    | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
       cases lit <;> exact h
 
 /-- Every exact-admitted operand is forward-admitted. -/
@@ -1486,7 +1486,7 @@ theorem translateConst_variantWF (c : ConstOperand)
     | never | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _
     | rangeFrom _ | option _ | tuple _ | vec _ | box _ | unsupported
     | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _
-    | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+    | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
       cases lit <;> cases hadm
 
 theorem translateOperand_variantWF (bodyLocals : List MirTy) (opnd : Operand)
@@ -1528,7 +1528,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
           | option _ | tuple _ | vec _ | box _ | unsupported
           | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-          | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation
+          | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _
           | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => exact hw
       | neg =>
         cases operandTy? bodyLocals opnd with
@@ -1540,7 +1540,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
           | option _ | tuple _ | vec _ | box _ | unsupported
           | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-          | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation
+          | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _
           | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => exact hw
   | binaryOp op lhs rhs =>
     dsimp only [rvalueAdmitted] at hadm
@@ -1567,7 +1567,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _ | option _
           | tuple _ | vec _ | box _ | unsupported | struct_ _ _ | recAdt _ _
           | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _
-          | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+          | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
             exact hlw
   | cast kind opnd castTy =>
     cases kind with
@@ -1950,7 +1950,7 @@ theorem minirust_admitted_prog_wellFormed {p : Program} {q : Query}
                                     | option _ | tuple _ | vec _ | box _
                                     | unsupported | struct_ _ _ | recAdt _ _
                                     | recSelf _ | adtEnum _ _ | nonZero _ _ | float _
-                                    | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation
+                                    | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _
                                     | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
                                       cases hbb
                             | unwindResume => rw [htm] at hbb; cases hbb

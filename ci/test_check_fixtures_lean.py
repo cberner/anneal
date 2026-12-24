@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import io
 import json
 import os
@@ -88,6 +89,66 @@ class TestCheckFixturesLean(unittest.TestCase):
         self.assertNotIn("\nmodule\n", out_v2)
         self.assertIn("Trusted.MirSemantics.UnitTheoremV2", out_v2)
         self.assertIn("Trusted.MirSemantics.CrateV2.mk", out_v2)
+
+    def test_page_stub_envelope_and_cache_key(self) -> None:
+        repo = _CI_DIR.parent
+        (spec,) = cfl.discover_fixtures(repo, filters=("profile_v2_page_stub",))
+        self.assertEqual(spec.scope_kind, "selected_unit")
+        self.assertEqual(spec.crate_name, "demo")
+        self.assertEqual(spec.edition, "2024")
+        expected = cfl.render_expected_lean(
+            profile_version=2,
+            scope_kind=spec.scope_kind,
+            spec_module=spec.spec_module,
+            spec_decl=spec.spec_decl,
+            captured_bytes=b"module\nprelude\n",
+            spec_bytes=b"prelude\n",
+            envelope=bool(spec.assumed_stubs),
+        )
+        self.assertIn("import Trusted.Framework.Bridge\n", expected)
+        self.assertIn(
+            "_root_.Trusted.Framework.UnitMirEnvelopeTheorem "
+            "(_root_.Trusted.Framework.MirEnvelope.mk "
+            "_root_.Captured.program _root_.Spec.specs)",
+            expected,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            def capture(cmd, **kwargs):
+                self.assertNotIn("--scope", cmd)
+                self.assertEqual(cmd[cmd.index("--select") + 1], "is_leaf")
+                self.assertEqual(
+                    cmd[cmd.index("--assume-stub") + 1], "Store::page_byte"
+                )
+                out = Path(cmd[cmd.index("--out-dir") + 1])
+                out.mkdir()
+                (out / "Captured.lean").write_bytes(b"module\nprelude\n")
+                (out / "capture.json").write_bytes(b"{}")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            rust_dir = (repo / cfl.FIXTURES_REL / spec.proof_rel).parent
+
+            def stage(fixture, name, cached):
+                return cfl._stage_and_capture(
+                    spec=fixture,
+                    rust_src_dir=rust_dir,
+                    work_dir=root / name,
+                    capture_bin=root / "capture",
+                    capture_sha="capture",
+                    sysroot=root / "sysroot",
+                    sysroot_id="sysroot",
+                    capture_cache_dir=root / "cache",
+                    no_capture=cached,
+                )
+
+            with mock.patch.object(cfl.subprocess, "run", side_effect=capture):
+                self.assertFalse(stage(spec, "cold", False)[1])
+            self.assertTrue(stage(spec, "hit", True)[1])
+            without_stub = replace(spec, assumed_stubs=())
+            with self.assertRaisesRegex(RuntimeError, "cache miss"):
+                stage(without_stub, "miss", True)
 
     def test_compile_lean_module_enforces_canonical_flags(self) -> None:
         with tempfile.TemporaryDirectory() as td:

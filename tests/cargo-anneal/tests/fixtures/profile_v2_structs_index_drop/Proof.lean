@@ -1777,7 +1777,7 @@ private theorem pb_evalCallV2_ok {p : Program} {body calleeBody : Body} {frame :
           { frame with locals := locals1 } :: callers
         callerMem := cm
         mem := mem1 } := by
-  unfold evalCallV2
+  unfold evalCallV2 evalCallWithV2
   cases u
   case cleanup b => exact absurd hU Bool.false_ne_true
   all_goals

@@ -280,6 +280,16 @@ private theorem layoutOfPtrOrRangeV2_aligned {ty : MirTy} {lay : LayoutData}
     unfold layoutOfPtrOrRangeV2 at h
     injection h with hEq; subst hEq
     unfold intLayout specAlignOf; rfl
+  | opaqueHandle l =>
+    dsimp only [layoutOfPtrOrRangeV2] at h
+    cases ha : opaqueHandleAdmitted l with
+    | false => rw [ha] at h; cases h
+    | true =>
+      rw [ha] at h
+      injection h with he
+      subst he
+      unfold opaqueHandleAdmitted at ha
+      exact (nat_beq_iff _ 0).mp (bool_and_right ha)
   | _ => unfold layoutOfPtrOrRangeV2 at h; cases h
 
 /-- Every Profile v2 array/struct/ADT/handle layout

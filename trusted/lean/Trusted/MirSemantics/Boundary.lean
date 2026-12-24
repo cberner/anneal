@@ -556,7 +556,7 @@ mutual
     | .enum _
     | .recSelf _
     | .unsupported
-    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .fnDef _
     | .fnPtr _ => true
 
@@ -1294,12 +1294,14 @@ the call stack for an intra-crate `unsafe fn` body `calleeBody`, the evaluated
 call-site argument values and current memory (`⟨s'.mem.allocations⟩`) must
 satisfy `safetyFn calleeBody.identity callQ` (failing closed as `False` if
 parameter slots are unexpectedly non-immediate). -/
-noncomputable def CallSiteSafetyV2 (p : Program)
+noncomputable def callSiteSafetyForV2
+    (reach : State → State → Prop)
+    (step : State → StepResult State TerminalOut → Prop) (p : Program)
     (safetyFn : String → Query → Prop) (q : Query) : Prop :=
   ∀ s₀ s s' : State,
     initStateV2 p q = .ok s₀ →
-    ReachesV2 p s₀ s →
-    StepV2 p s (.step s') →
+    reach s₀ s →
+    step s (.step s') →
     Nat.blt s.frames.length s'.frames.length = true →
     ∀ calleeFrame rest,
       s'.frames = calleeFrame :: rest →
@@ -1312,6 +1314,11 @@ noncomputable def CallSiteSafetyV2 (p : Program)
           safetyFn calleeBody.identity
             { args := argVals, callerMem := ⟨s'.mem.allocations⟩ }
         | none => False
+
+/-- Ordinary execution uses exactly the unlinked reachability relation. -/
+noncomputable def CallSiteSafetyV2 (p : Program)
+    (safetyFn : String → Query → Prop) (q : Query) : Prop :=
+  callSiteSafetyForV2 (ReachesV2 p) (StepV2 p) p safetyFn q
 
 /-- Per-body Profile v2 verification obligation including call-site
 `specs.safety` discharge whenever `p` contains any intra-crate call to an

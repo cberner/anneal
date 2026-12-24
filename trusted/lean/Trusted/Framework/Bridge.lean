@@ -192,7 +192,7 @@ nor proof modules can substitute a synthetic `ExecutionModel`. -/
       claimShapes gaps)
 
 /-- Model-pinned structured Profile v2 Pass-1 root obligation, fixing
-`ExecutionModel` to `MirProfileV2` on the machine of `program.target` inside
+`ExecutionModel` to the ordinary or stub-aware Profile v2 model inside
 `Trusted.*` so neither specification nor proof modules can substitute a
 synthetic `ExecutionModel`. -/
 @[reducible] def MirEnvelopeTheoremV2
@@ -203,8 +203,11 @@ synthetic `ExecutionModel`. -/
     (claimShapes : List ClaimShape)
     (gaps : List DisclosedGap) : Prop :=
   everyX86Machine program (fun p =>
-    EnvelopeTheorem (mkEnvelope (@MirProfileV2 (targetByteOrder program.target))
-      p entries stubs refutations claimShapes gaps))
+    let model := if !stubs.isEmpty && callsExternalV2 p then
+      @MirProfileV2WithStubs (targetByteOrder program.target) stubs
+    else @MirProfileV2 (targetByteOrder program.target)
+    EnvelopeTheorem (mkEnvelope model p entries stubs refutations
+      claimShapes gaps))
 
 /-- Noncomputable conjunction of specification obligations (`0` `._unsafe_rec`).
 -/
@@ -234,16 +237,19 @@ structure MirEnvelope where
 `MirProfileV1` for Profile v1 captures (`p.mirProfileVersion = 1`, retaining
 Pass-2 `lean-miri` correspondence and intra-crate `.call`/`.sysrootCall`
 semantics), `MirProfileV3Tb` for experimental Profile v3 Tree Borrows captures
-(`p.mirProfileVersion = 3`), and `MirProfileV2` otherwise (where
+(`p.mirProfileVersion = 3`), and Profile v2 otherwise. Profile v2
+binds the declared stubs only for direct external calls (where
 `MirProfileV2.programAdmitted` enforces `p.mirProfileVersion = 2`, rejecting
 `0` or `≥ 4` fail-closed). -/
-@[reducible] noncomputable def mirEnvelopeModel (p : Program) :
+@[reducible] noncomputable def mirEnvelopeModel (p : Program)
+    (stubs : List MirAssumedStub := []) :
     ExecutionModel Program Body MirSignature Query Val CallerMemory :=
   if Nat.beq p.mirProfileVersion 1 then MirProfileV1
   else if Nat.beq p.mirProfileVersion 3 then MirProfileV3Tb
+  else if !stubs.isEmpty && callsExternalV2 p then MirProfileV2WithStubs stubs
   else MirProfileV2
 
-/-- Scope-pinned envelope predicate over `mirEnvelopeModel c.program`
+/-- Envelope predicate over `mirEnvelopeModel c.program c.specs.stubs`
 (`.selectedUnitScope` is defense-in-depth alongside `EnvelopeCommonValid` +
 `mirProgramIsPartialScope`), on the machine of the program's target. -/
 @[reducible] def MirEnvelopeHolds
@@ -252,7 +258,8 @@ semantics), `MirProfileV3Tb` for experimental Profile v3 Tree Borrows captures
   (scope = .unit → .selectedUnitScope ∈ c.specs.gaps) ∧
   everyX86Machine c.program (fun p =>
     EnvelopeTheorem
-      (mkEnvelope (@mirEnvelopeModel (targetByteOrder c.program.target) p) p
+      (mkEnvelope (@mirEnvelopeModel (targetByteOrder c.program.target)
+        p c.specs.stubs) p
         c.specs.entries c.specs.stubs c.specs.refutations c.specs.claimShapes
         c.specs.gaps) ∧
     AllSpecLaws c.specs.laws ∧

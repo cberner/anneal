@@ -127,17 +127,47 @@ fn elaborate_large_sharded_capture() {
     let dir = Dir::new("shards");
     let source: String =
         (0..56).map(|i| format!("pub fn f{i}(d: &[u8]) -> usize {{ d.len() ^ {i} }}\n")).collect();
-    let lib = dir.write("lib.rs", &source);
+    let output = capture_and_elaborate(&dir, &source, &["--scope=crate"]);
+    let mut shards = dir.path("capture/Captured").read_dir().unwrap();
+    assert!(shards.any(|entry| entry.unwrap().path().extension().is_some_and(|ext| ext == "lean")));
+    assert_eq!(output.matches("theorem admitted :").count(), 56);
+}
+
+/// Exercise both the stub signature and an executable body that calls it.
+#[test]
+#[ignore = "requires the pinned capture tool and Lean library"]
+fn elaborate_opaque_page_stub() {
+    let dir = Dir::new("page-stub");
+    let source = r#"#![no_std]
+extern crate alloc;
+use alloc::sync::Arc;
+
+pub struct PageImpl { mem: Arc<[u8]>, _page_number: u32 }
+impl PageImpl {
+    pub fn memory(&self) -> &[u8] { &self.mem }
+}
+pub fn is_leaf(page: &PageImpl) -> bool { page.memory()[0] == 1 }
+pub fn forward(page: PageImpl) -> PageImpl { page }
+"#;
+    let output = capture_and_elaborate(
+        &dir,
+        source,
+        &["--select=is_leaf", "--select=forward", "--assume-stub=PageImpl::memory"],
+    );
+    assert!(output.contains("MirTy.opaqueHandle"));
+    assert!(output.contains("StubBodyStaticAdmittedV2"));
+    assert!(output.contains("theorem bodiesAdmitted"));
+    assert_eq!(output.matches("theorem admitted :").count(), 3);
+}
+
+fn capture_and_elaborate(dir: &Dir, source: &str, selection: &[&str]) -> String {
+    let lib = dir.write("lib.rs", source);
     let capture = dir.path("capture");
     let sysroot = Command::new("rustc").args(["--print", "sysroot"]).output().unwrap();
     assert!(sysroot.status.success());
     let status = Command::new("anneal-rustc-capture")
-        .args([
-            "capture",
-            "--scope=crate",
-            "--crate-name=many",
-            "--target=x86_64-unknown-linux-gnu",
-        ])
+        .args(["capture", "--crate-name=many", "--target=x86_64-unknown-linux-gnu"])
+        .args(selection)
         .arg("--sysroot")
         .arg(String::from_utf8(sysroot.stdout).unwrap().trim())
         .arg("--crate-root")
@@ -153,13 +183,14 @@ fn elaborate_large_sharded_capture() {
     let output =
         run(&[Path::new("--capture"), &capture.join("capture.json"), Path::new("--out"), &out]);
     assert_eq!(code(&output), Some(0), "{}", stderr(&output));
-    assert_eq!(fs::read_to_string(&out).unwrap().matches("theorem admitted :").count(), 56);
-
-    let mut modules: Vec<_> = fs::read_dir(capture.join("Captured"))
-        .unwrap()
-        .map(|entry| Path::new("Captured").join(entry.unwrap().file_name()))
-        .collect();
-    modules.sort();
+    let mut modules = Vec::new();
+    let shards = capture.join("Captured");
+    if shards.is_dir() {
+        for entry in fs::read_dir(shards).unwrap() {
+            modules.push(Path::new("Captured").join(entry.unwrap().file_name()));
+        }
+        modules.sort();
+    }
     modules.extend([PathBuf::from("Captured.lean"), PathBuf::from("AutoScaffold.lean")]);
     let lib_path = std::env::var_os("LEAN_PATH").unwrap();
     let paths = std::iter::once(capture.clone()).chain(std::env::split_paths(&lib_path));
@@ -175,4 +206,5 @@ fn elaborate_large_sharded_capture() {
             .unwrap();
         assert!(status.success(), "{}", file.display());
     }
+    fs::read_to_string(out).unwrap()
 }

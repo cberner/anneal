@@ -543,7 +543,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .simd _ _ _ => none
   | .dynTrait _ => none
   | .dynMetadata _ => none
-  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation => none
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ => none
   | .fnDef _ => none
   | .fnPtr _ => none
   | .union_ _ _ => none
@@ -824,7 +824,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
     | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
     | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _
     | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .fnPtr _ | .unsafeCell _ | .atomic _ =>
+    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ | .fnPtr _ | .unsafeCell _ | .atomic _ =>
       match evalConstLit c.ty .zeroSized with
       | .ok v => some v
       | .error _ => none

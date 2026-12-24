@@ -117,7 +117,7 @@ theorem evalStepV2_call_ok {p : Program} {caller : FrameState}
   rw [hStmt]
   dsimp only
   rw [hEnd, hTerm]
-  unfold evalCallV2
+  unfold evalCallV2 evalCallWithV2
   revert hUnwind
   cases unwind with
   | cleanup c => intro hUnwind; exact absurd rfl (hUnwind c)

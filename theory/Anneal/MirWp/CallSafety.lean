@@ -931,7 +931,7 @@ theorem evalStepV2_call_push {p : Program} {caller : FrameState}
   rw [hStmt]
   dsimp only
   rw [hEnd, hTerm]
-  unfold evalCallV2
+  unfold evalCallV2 evalCallWithV2
   dsimp only
   rw [hUnwind]
   dsimp only
@@ -1020,7 +1020,7 @@ private theorem evalCallV2_append_callers {p : Program} {body : Body}
     evalCallV2 p body frame (cs ++ extra) mem cm callee args dst target unwind =
       .step (appendFramesV2 extra s') := by
   revert h
-  unfold evalCallV2
+  unfold evalCallV2 evalCallWithV2
   cases target with
   | none => intro h; cases h
   | some t =>

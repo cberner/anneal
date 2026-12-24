@@ -1358,8 +1358,8 @@ fn rejects_unlisted_and_wrong_arity_envelope_canonical_roots() {
 
     // 5. An execution model that `mirEnvelopeModel` selects must not deny every
     //    call to an `unsafe fn`, unless it is Profile v1. This also holds for a
-    //    model that takes the byte order of the machine as an instance.
-    let unsafe_call_case = |instances: &str, answer: &str| {
+    //    model parameterized by byte order and an explicit stub list.
+    let unsafe_call_case = |instances: &str, args: &str, answer: &str| {
         let model = "ExecutionModel Trusted.MirAst.Program Nat Nat Nat Nat Nat";
         run_case(
             "Trusted.Framework.UnitMirEnvelopeTheorem",
@@ -1371,7 +1371,7 @@ fn rejects_unlisted_and_wrong_arity_envelope_canonical_roots() {
                  def MirProfileV1 : {model} := ⟨fun _ => false⟩\n\
                  def MirProfileV2 {instances}: {model} := ⟨fun {answer}⟩\n\
                  def mirEnvelopeModel (p : Trusted.MirAst.Program) : {model} :=\n  \
-                   cond (Nat.beq p.mirProfileVersion 1) MirProfileV1 MirProfileV2\n\
+                   cond (Nat.beq p.mirProfileVersion 1) MirProfileV1 (MirProfileV2{args})\n\
                  def UnitMirEnvelopeTheorem (c : MirEnvelope) : Prop :=\n  \
                    touchEnvelopeRefs c.program c.specs = 0 ∧\n    \
                      (mirEnvelopeModel c.program).hasUnsafeCall c.program = false"
@@ -1381,10 +1381,12 @@ fn rejects_unlisted_and_wrong_arity_envelope_canonical_roots() {
             "And.intro rfl rfl",
         )
     };
-    for instances in ["", "[ByteOrder] "] {
-        unsafe_call_case(instances, "p => p.hasLocalPanicHandler")
+    for (instances, args) in
+        [("", ""), ("[ByteOrder] ", ""), ("[ByteOrder] (_stubs : List Nat) ", " []")]
+    {
+        unsafe_call_case(instances, args, "p => p.hasLocalPanicHandler")
             .expect("a model that can report an unsafe call should pass");
-        let err_model = unsafe_call_case(instances, "_ => false").unwrap_err();
+        let err_model = unsafe_call_case(instances, args, "_ => false").unwrap_err();
         assert_eq!(err_model.code, 1, "{instances}: {err_model}");
         assert_eq!(err_model.phase, "target-audit", "{instances}: {err_model}");
         assert!(

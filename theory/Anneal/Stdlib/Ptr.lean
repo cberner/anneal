@@ -566,6 +566,7 @@ mutual
     | .range _, h | .option _, h | .recAdt _ _, h | .recSelf _, h
     | .dynTrait _, h | .dynMetadata _, h | .fmtFormatter, h
     | .opaqueBoxedError, h
+    | .opaqueHandle _, h
     | .opaquePanicLocation, h => by
       unfold isSupportedV2DataTy isOverflowPairTy isSupportedScalarOrUnitTy at h
       cases h

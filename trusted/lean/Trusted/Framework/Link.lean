@@ -71,14 +71,12 @@ proof pick a favorable related value.
 
 **Pinning requirement (convention and caller stub semantics).** `SimConv` and
 both `ExecutionModel`s (`MA`, `MB`) are free parameters here, just as
-`ExecutionModel` is a free parameter of `EnvelopeTheorem`. In particular, base
-`ExecutionModel` (`Trusted.Framework`) checks syntactic stub signatures via
-`bodyMatchesSig : Body → Sig → Bool` and does not thread `AssumedStub` contracts
-into `execForBody` (`MirProfileV1` sets `bodyIsExternal := fun _ => false`, so
-`stubsA` is empty on Profile v1 roots; `MirProfileV2` wires
-`bodyIsExternal := Body.isExternal` so `stubsA` may contain signature-only
-`isExternal = true` stubs whose calls conservatively fault `.unsupported` in
-`evalCallV2` until a future linking model threads demonic stub semantics).
+`ExecutionModel` is a free parameter of `EnvelopeTheorem`. Checking a
+stub's signature alone does not bind its contract to execution.
+`MirProfileV1` admits no external bodies. Ordinary `MirProfileV2` faults
+on a call without a body. Structured Profile v2 envelopes bind direct
+Rust calls through `MirProfileV2WithStubs`, using the same list of
+contracts for assumption accounting and demonic execution.
 Soundness therefore requires any future Pass-1 linking root in `Trusted.*` that
 instantiates `CrossLangLinkedTheorem` to pin `SimConv`, `MA`, and `MB` inside
 `Trusted.*` (never supplied by `Specification` or `Proof` modules) such that:
@@ -86,14 +84,12 @@ instantiates `CrossLangLinkedTheorem` to pin `SimConv`, `MA`, and `MB` inside
    and run-time address nondeterminism, and correspondence `grade`;
 2. `MA`'s execution semantics for calls in `progA` to any external
    `stub.identity` is exactly the demonic choice over the matching
-   `stub.contract` in `stubsA` (for example by constructing `MA` from `stubsA`:
-   faulting with UB whenever `stub.contract.effectiveSafetyPre` fails at the
-   call site, permitting divergence unless
-   `stub.contract.effects.terminates = true`, permitting unwind or abort only
-   when `noUnwind = false` / `noAbort = false` into arbitrary `MA.memValid`
-   states constrained by `postUnwind` / `postAbort` under `behaviorPre`, and
-   returning arbitrary `MA.returnValid` outcomes constrained by `postReturn`
-   under `behaviorPre`); and
+   framed contract in `stubsA`. A failed effective safety precondition
+   faults with UB. When the behavior precondition holds, the effect
+   mask constrains divergence, unwind and abort, and each permitted exit
+   must satisfy the corresponding postcondition and footprint. Outside
+   that precondition, the caller may rely only on safety and validity
+   of outcomes, including the execution model's memory invariants.
 3. `MA.requiredGaps` emits `.assumedExternalCallee sym` only for external calls
    in `progA` governed by the corresponding `AssumedStub` for `sym`
    (`CrossLangLinkedTheorem` already mechanically rejects
@@ -192,7 +188,7 @@ caller's external stub `s` under simulation convention `sim`:
         (∀ ra ma,
           sim.relReturn frame rb mb ra ma →
           callerReturnValid ra ma ∧
-          (s.contract.behaviorPre qa → s.contract.postReturn qa ra ma))) ∧
+          (s.contract.behaviorPre qa → s.framed.postReturn qa ra ma))) ∧
       (e.contract.effects.noUnwind = false →
         ∀ mb,
           calleeMemValid mb →
@@ -201,7 +197,7 @@ caller's external stub `s` under simulation convention `sim`:
           (∀ ma,
             sim.relUnwind frame mb ma →
             callerMemValid ma ∧
-            (s.contract.behaviorPre qa → s.contract.postUnwind qa ma))) ∧
+            (s.contract.behaviorPre qa → s.framed.postUnwind qa ma))) ∧
       (e.contract.effects.noAbort = false →
         ∀ mb,
           calleeMemValid mb →
@@ -210,7 +206,7 @@ caller's external stub `s` under simulation convention `sim`:
           (∀ ma,
             sim.relAbort frame mb ma →
             callerMemValid ma ∧
-            (s.contract.behaviorPre qa → s.contract.postAbort qa ma)))))
+            (s.contract.behaviorPre qa → s.framed.postAbort qa ma)))))
 
 /-- Remove `.assumedExternalCallee sym` entries from `gaps` while preserving
 all other disclosed gaps unchanged. Marked `noncomputable` so Lean emits no

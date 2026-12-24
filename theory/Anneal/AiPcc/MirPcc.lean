@@ -726,7 +726,7 @@ private theorem argTopAbsSlot?_noRelGuard {ty : MirTy} {slot : MirAbsSlot}
   | float _
   | dynTrait _
   | dynMetadata _
-  | fmtFormatter | opaqueBoxedError | opaquePanicLocation
+  | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _
   | simd _ _ _
   | fnDef _
   | fnPtr _
@@ -894,7 +894,7 @@ private theorem argTopAbsSlot?_sound {ty : MirTy} {slot : MirAbsSlot}
   | float _
   | dynTrait _
   | dynMetadata _
-  | fmtFormatter | opaqueBoxedError | opaquePanicLocation
+  | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _
   | simd _ _ _
   | fnDef _
   | fnPtr _
@@ -967,7 +967,7 @@ private theorem liveUninitAbsSlot?_sound {ty : MirTy} {slot : MirAbsSlot}
   | float _
   | dynTrait _
   | dynMetadata _
-  | fmtFormatter | opaqueBoxedError | opaquePanicLocation
+  | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _
   | simd _ _ _
   | fnDef _
   | fnPtr _

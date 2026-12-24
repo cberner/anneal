@@ -164,6 +164,7 @@ mutual
     | _, _, .opaqueBoxedError, _ => by
       dsimp only [recOwnedWalkV2]
       rw [hEq]
+    | _, _, .opaqueHandle _, _
     | _, _, .opaquePanicLocation, _ => rfl
     | self, vis, .struct_ l fs, v => by
       cases v with
@@ -450,6 +451,7 @@ mutual
     | .float _, bs | .dynTrait _, bs | .dynMetadata _, bs
     | .fmtFormatter, bs
     | .opaqueBoxedError, bs
+    | .opaqueHandle _, bs
     | .opaquePanicLocation, bs | .simd _ _ _, bs | .fnDef _, bs
     | .fnPtr _, bs | .unsupported, bs => by
       dsimp only [refPointeeBytesValidV2]
@@ -989,6 +991,7 @@ private theorem stripUnsafeCell_not_unsafeCell :
   | .nonZero _ _, _, h | .float _, _, h | .dynTrait _, _, h
   | .dynMetadata _, _, h | .fmtFormatter, _, h
   | .opaqueBoxedError, _, h
+  | .opaqueHandle _, _, h
   | .opaquePanicLocation, _, h | .simd _ _ _, _, h
   | .fnDef _, _, h | .fnPtr _, _, h | .atomic _, _, h
   | .unsupported, _, h => by cases h
@@ -1403,6 +1406,7 @@ mutual
     | _, _, _, .dynTrait _, _ | _, _, _, .dynMetadata _, _
     | _, _, _, .str, _ | _, _, _, .fmtFormatter, _
     | _, _, _, .opaqueBoxedError, _
+    | _, _, _, .opaqueHandle _, _
     | _, _, _, .opaquePanicLocation, _ => rfl
 
   private theorem nestedOwnedWalkSpansListV2_allocations_eq
@@ -2568,6 +2572,7 @@ mutual
     | .range _, v, _ | .vec _, v, _ | .box _, v, _ | .recAdt _ _, v, _
     | .recSelf _, v, _ | .dynTrait _, v, _ | .dynMetadata _, v, _ | .fmtFormatter, v, _
     | .opaqueBoxedError, v, _
+    | .opaqueHandle _, v, _
     | .opaquePanicLocation, v, _ => by
       cases v <;> rfl
     | .adtEnum _ vs, v, hNoRaw => by

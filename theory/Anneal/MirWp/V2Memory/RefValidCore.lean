@@ -321,7 +321,7 @@ variable [tp : TargetLayoutProfile]
     (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
   if !isSupportedV2PointeeTy pointee &&
     !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
-    .error .unsupported
+    refHolderValidV2 m reqMut pointee p
   else
     match layoutOfTyV2 pointee with
     | none => .error .unsupported
@@ -365,7 +365,7 @@ variable [tp : TargetLayoutProfile]
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :
     Except FaultKind Unit :=
   if !Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt then
-    .error .unsupported
+    refHolderValidV2 m reqMut (.ref innerMut innerPt) p
   else
     match p.allocId with
     | none => .error .undefined
@@ -462,7 +462,7 @@ private theorem refNestedRefBody_eq (m : MemoryState)
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :
     refNestedRefBody m reqMut innerMut innerPt p =
       if !Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt
-      then .error .unsupported
+      then refHolderValidV2 m reqMut (.ref innerMut innerPt) p
       else
         match p.allocId with
         | none => .error .undefined

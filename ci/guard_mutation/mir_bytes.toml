@@ -120,7 +120,7 @@ theorem_name = "refute_bytes_v2_ref_valid_nested_inner"
 guard_id = "bytes_v2_ref_valid_nested_shared_only"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
-description = "refValidInMem admits a `&&T` only as a shared reference"
+description = "refValidInMem checks the slot of a mutable reference to a reference as a place that may be written"
 anchor = '''
     if !Mutability.beq reqMut .shared ||
         !isNestedRefInnerPointeeV2 innerPt then'''
@@ -177,15 +177,13 @@ theorem_name = "refute_bytes_v2_ref_valid_nested_inner_mut_heap"
 guard_id = "bytes_v2_ref_valid_nested_str_shared_only"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
-description = "refValidInMem admits `&&str` and `& &mut str` only with a shared outer reference"
+description = "refValidInMem checks the slot of a `&mut &str` or `&mut &mut str` as a place that may be written"
 anchor = '''
   | .ref innerMut .str, .ptr p =>
-    if !Mutability.beq reqMut .shared then
-      .error .unsupported'''
+    if !Mutability.beq reqMut .shared then'''
 replacement = '''
   | .ref innerMut .str, .ptr p =>
-    if false then
-      .error .unsupported'''
+    if false then'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_str"
 
@@ -242,7 +240,7 @@ theorem_name = "refute_bytes_v2_ref_valid_nested_str"
 guard_id = "bytes_v2_ref_valid_nested_slice_shared_only"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
-description = "refValidInMem admits `&&[T]` and `& &mut [T]` only with a shared outer reference and admitted slice element"
+description = "refValidInMem checks the slot of a `&mut &[T]` or `&mut &mut [T]` as a place that may be written"
 anchor = '''
   | .ref innerMut (.slice elem), .ptr p =>
     if !Mutability.beq reqMut .shared ||
@@ -1352,7 +1350,7 @@ needs_wf_helper = false
 guard_id = "bytes_v2_ref_valid_shared_int_ref_mut_only_shared"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
-description = "refValidInMem admits &(&int) only at .shared mutability"
+description = "refValidInMem checks the slot of a `&mut &int` as a place that may be written"
 anchor = '''
   | .ref .shared (.int w s), .ptr p =>
     if !Mutability.beq reqMut .shared then'''
@@ -1842,12 +1840,12 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "ownedRootsV2 records the allocation id of &str entry arguments"
 anchor = """
-      | .ref reqMut .str, .slicePtr p _ =>
-        match p.allocId with
-        | some aid => some [(Mutability.beq reqMut .mut, some aid, [])]
-        | none => some []"""
+  | .str, .slicePtr p _ =>
+    match p.allocId with
+    | some aid => some [(isMut, some aid, [])]
+    | none => some []"""
 replacement = """
-      | .ref _ .str, .slicePtr _ _ => some []"""
+  | .str, .slicePtr _ _ => some []"""
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_owned_tree_str_root"
 sanity_module = "PositiveSanity"

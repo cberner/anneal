@@ -11,7 +11,7 @@ those terms. -->
        python3 -I -B ci/generate_semantics_profile_card.py --write
      Schema: anneal-semantics-profile-card/1
      Canonical-Content-SHA256:
-       6bb17dd53b426180a2ec7a906f414a1b67031b538564f51f049fe6bcd5ac9bd5 -->
+       e7491c942c96155b841159471b18f5b2ff627c4725139ac2fc9101c16b8e29ef -->
 
 # Anneal Semantics Profile Card
 
@@ -40,7 +40,7 @@ specific verification run.
 | Field | Value |
 | :--- | :--- |
 | Schema | `anneal-semantics-profile-card/1` |
-| Canonical Content Hash (`SHA-256`) | `6bb17dd53b426180a2ec7a906f414a1b67031b538564f51f049fe6bcd5ac9bd5` |
+| Canonical Content Hash (`SHA-256`) | `e7491c942c96155b841159471b18f5b2ff627c4725139ac2fc9101c16b8e29ef` |
 | Lean Toolchain (`trusted/lean/lean-toolchain`) | `leanprover/lean4:v4.35.0` |
 | Sysroot Foundation Manifest (`SHA-256`) | `8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9` |
 | Profile v1 Identifier | `mir-profile-v1` (`mirProfileVersion = 1`, locked Pass 2 correspondence) |
@@ -74,7 +74,7 @@ construct-by-construct support tables.
 | :--- | :--- | :--- |
 | **Top-level theorem roots** | `Trusted.UnitTheorem`, `Trusted.CrateTheorem` | `Trusted.UnitTheoremV2`, `Trusted.CrateTheoremV2`, envelope roots |
 | **Target ABI** | 64-bit scalar model (`pointerWidthBits = 64`) | ABI with the byte order, pointer width and alignments of the program's target (`targetByteOrder`, `CaptureTarget.layoutProfile`); `rustc` struct layouts |
-| **Types** | `bool`, `char`, `i8`..`i128`, `u8`..`u128`, `isize`, `usize`, `()`, `!`, `core::cmp::Ordering`, `(T, bool)` overflow pairs, non-generic inhabited fieldless enums | Adds single-level `&T`/`&mut T`/`*const T`/`*mut T`, `&str`, `[T]` slices, fixed arrays `[T; N]`, structs (incl. recursive via `Box`/`Vec`), payload enums, `core::num::NonZero<Int>` (primitive integer payloads only, excluding `NonZero<char>`), `Option`, `Result`, `Range*`, tuples, `Vec<T>`, `Box<P>`, bounded intra-body `&&T`/`& &mut T` |
+| **Types** | `bool`, `char`, `i8`..`i128`, `u8`..`u128`, `isize`, `usize`, `()`, `!`, `core::cmp::Ordering`, `(T, bool)` overflow pairs, non-generic inhabited fieldless enums | Adds `&T`/`&mut T`, also to places that hold only references and data without a heap buffer (`&&T`, `&StructWithRef`, `&mut Option<&T>`), single-level `*const T`/`*mut T`, `&str`, `[T]` slices, fixed arrays `[T; N]`, structs (incl. recursive via `Box`/`Vec`), payload enums, `core::num::NonZero<Int>` (primitive integer payloads only, excluding `NonZero<char>`), `Option`, `Result`, `Range*`, tuples, `Vec<T>`, `Box<P>` |
 | **Memory & aliasing** | Value-level scalar locals + caller return allocation id reservation (no user pointers/refs) | Byte-level `CallerMemory` + stack/heap allocations, per-byte `Option AllocId` provenance, **no Tree Borrows or Stacked Borrows aliasing model yet** (mixed references and raw pointers are limited to metadata queries and `singleArrayAccessV2`) |
 | **Calls & stdlib contracts** | Non-generic intra-crate direct calls; closed `core::num` `wrapping_*`/`unchecked_*` `sysrootCall`s | Adds `CoreCallOp` (`228` closed sysroot contracts), `AllocContracts` (`Vec`/`Box` with infallible `Global` allocator), `Drop` glue, `--panic abort` safe aborts |
 | **Correspondence status** | **Locked in Pass 2:** `25` locked `lean-miri` claims; **kernel-replayed (unlocked statements):** `39` MiniRust theorems (`58` spec anchors) | **Unlocked / domain-relativized:** `SafetyRefinementV2On` over canary & extended (conservative-edge) domains; `BiFaultEquivV2On` over canary domain only (provably false on the extended domain); little-endian machine only; no universal locked claim yet |
@@ -138,8 +138,9 @@ Anneal's byte-level memory model is defined in
      derived from a single borrow. The pointer cannot escape.
   2. Entry hypotheses (`ValidEntryArgsV2`) enforce live, aligned,
      initialized, recursively valid (`ownedValidInMem`) reference
-     arguments and pairwise-disjoint top-level mutable reference/owned
-     buffer spans.
+     arguments, the same for every reference stored behind one
+     (`refHolderValidV2`), and pairwise-disjoint spans of all the
+     mutable references and owned buffers that the arguments reach.
   3. Raw-pointer arguments carry no aliasing permission tracking;
      callers must pass raw pointers whose provenance permits the
      function's accesses, and receipts disclose

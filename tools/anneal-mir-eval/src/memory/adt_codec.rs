@@ -26,8 +26,8 @@ use crate::{
     target::TargetLayout,
     value::{
         AllocByte, FaultDetail, PtrVal, ScalarVal, UbClass, Val, find_discr_variant,
-        has_provenance, is_data_ty_v2, is_uninhabited_v2, simd_elem, tag_bits_to_discr_bits,
-        unfolded,
+        has_provenance, is_data_ty_v2, is_option_ref_pointee_v2, is_uninhabited_v2, simd_elem,
+        tag_bits_to_discr_bits, unfolded,
     },
 };
 
@@ -222,6 +222,7 @@ pub(super) fn layout_of_ty_v2(ty: &Ty) -> Option<LayoutData> {
         Ty::Vec { .. } => Some(target.words(3)),
         Ty::Option { elem } => match &**elem {
             Ty::Box { pointee } => Some(pl(pointee)),
+            Ty::Ref { pointee, .. } if is_option_ref_pointee_v2(pointee) => Some(pl(pointee)),
             Ty::Vec { .. } => Some(target.words(3)),
             Ty::Bool | Ty::Unit => Some(LayoutData { size: 1, align_log2: 0 }),
             Ty::Int(ity) => {
@@ -301,6 +302,8 @@ pub(crate) fn variant_tag(e: TargetEndian, ty: &Ty, idx: usize) -> Result<Varian
                     stored(VEC_CAP_OFFSET_V2, word(), u128::from(niche))
                 }
                 (Ty::Bool | Ty::Box { .. } | Ty::Vec { .. }, _) => VariantTag::Untagged,
+                // Lean sets it only in a local that is not in memory.
+                (Ty::Ref { .. }, _) => return Err(unsup("SetDiscriminant of an Option<&T>")),
                 (inner, _) => stored(0, option_tag_size(inner)?, idx as u128),
             }
         }
@@ -352,7 +355,9 @@ pub(crate) fn decode_variant(
         Ty::AdtEnum(a) => adt_decode_var(e, &a.layout, bs)?
             .filter(|&v| a.variants.get(v).is_some_and(|variant| !is_uninhabited_v2(variant))),
         Ty::Option { elem } => match elem.as_ref() {
-            Ty::Box { .. } => dec_ptr(e, &bs[..word()]).map(|ptr| usize::from(!is_null(&ptr))),
+            Ty::Box { .. } | Ty::Ref { .. } => {
+                dec_ptr(e, &bs[..word()]).map(|ptr| usize::from(!is_null(&ptr)))
+            }
             Ty::Vec { .. } => match tag(word()).map(|cap| cap as u64) {
                 Some(cap) if cap == target.usize_max() => Some(0),
                 Some(cap) if cap < target.isize_max_bytes() => Some(1),
@@ -488,6 +493,16 @@ pub(super) fn encode_val_v2(
             (Ty::Box { .. }, Some(v @ Val::BoxPtr { .. }))
             | (Ty::Vec { .. }, Some(v @ Val::Vec { .. })) => encode_val(e, elem, v, true)?,
             (Ty::Vec { .. }, None) => enc_pad(e, TargetLayout::current().usize_max(), 3),
+            (Ty::Ref { pointee, .. }, ov) if is_option_ref_pointee_v2(pointee) => match ov {
+                None => {
+                    let lay = layout_of_ty(elem, true).ok_or_else(|| unsup("Option<&T> layout"))?;
+                    enc_pad(e, 0, lay.size as usize / word())
+                }
+                Some(Val::Ptr(ptr) | Val::SlicePtr { ptr, .. }) if is_null(ptr) => {
+                    return Err(unsup("Option<&T>::Some null"));
+                }
+                Some(v) => encode_val(e, elem, v, true)?,
+            },
             (Ty::Bool, ov) => {
                 let byte = ov.map_or(2, |v| u8::from(matches!(v, Val::Bool(true))));
                 vec![AllocByte::Init { byte, prov: None }]
@@ -638,6 +653,17 @@ pub(super) fn decode_val_v2(
                 }
                 match decode_val_with_budget(e, elem, bs, true, budget)? {
                     Some(Val::BoxPtr { ptr, .. }) if is_null(&ptr) => None,
+                    other => opt_some(other),
+                }
+            }
+            Ty::Ref { pointee, .. } if is_option_ref_pointee_v2(pointee) => {
+                let lay = layout_of_ty(elem, true).ok_or_else(|| unsup("Option<&T> layout"))?;
+                req(bs.len() as u64 == lay.size, "Option<&T> len")?;
+                if bs[..w].iter().all(|b| matches!(b, AllocByte::Init { byte: 0, prov: None })) {
+                    return Ok(Some(Some(Val::OptionVal(None))));
+                }
+                match decode_val_with_budget(e, elem, bs, true, budget)? {
+                    Some(Val::Ptr(ptr) | Val::SlicePtr { ptr, .. }) if is_null(&ptr) => None,
                     other => opt_some(other),
                 }
             }

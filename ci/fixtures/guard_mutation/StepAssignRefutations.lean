@@ -1540,4 +1540,63 @@ theorem refute_tb_set_discriminant_checks_tb_access :
      | _ => False) :=
   ⟨rfl, trivial⟩
 
+/-- Guard `ref_holders_tb_mention`: Tree Borrows refuses to mention `*p` of type
+`&Word<'_>`, for `struct Word<'a>(&'a mut u64)`, as it refuses to read it. -/
+theorem refute_tb_mention_ref_holder :
+    let word : MirTy := .struct_ ⟨11, 8, 3, [0]⟩ [.ref .mut (.int .i64 false)]
+    let slot (aid target : AllocId) : Allocation :=
+      { allocId := aid, alignLog2 := 3, mutability := .mut, live := true
+        bytes := List.replicate 8 (.init 0 (some target)) }
+    let st : StateTb := {
+      frames := []
+      nextFrameId := 1
+      nextTag := 1
+      tbState := { frames := [], allocTrees := [] }
+      memTags := []
+      allocRootTags := []
+      callerMem := ⟨[]⟩
+      mem := { nextAllocId := 4, allocations := [slot 1 2, slot 2 3, slot 3 3] }
+    }
+    let body : Body := {
+      argumentCount := 1
+      isUnsafe := false
+      identity := "guard_mutation::mention"
+      locals := [.unit, .ref .mut (.ref .shared word)]
+      basicBlocks := []
+    }
+    let frame : FrameTb := {
+      frameId := 1
+      frame := {
+        defId := 0, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+      }
+      localTags := [.none, .ptrTag (some 1)]
+    }
+    evalStatementTb {} body frame [] st (.placeMention ⟨1, [.deref]⟩) =
+      .fault .unsupported :=
+  rfl
+
+/-- Return `true` when only the sequential machine takes the first step of a
+function that runs `stmts` and `term` on the locals `locals`. -/
+private noncomputable def oneStepOnlySequential
+    (locals : List (MirTy × LocalSlot)) (stmts : List StatementKind)
+    (term : TerminatorKind) : Bool :=
+  stepOnlySequentialV2
+    { argumentCount := 0, identity := "guard_mutation::step"
+      locals := locals.map (·.1)
+      basicBlocks := [{ statements := stmts, terminator := term }] }
+    { defId := 0, blockIdx := 0, stmtIdx := 0, locals := locals.map (·.2) }
+
+/-- Guards `ref_holders_borrow_option`, `ref_holders_borrow_dead`, and
+`ref_holders_step_assign`: a borrow of a live local `Option<&bool>` puts it in
+memory, which only the sequential machine does. -/
+theorem refute_borrow_only_sequential :
+    let step (ty : MirTy) (slot : LocalSlot) : Bool :=
+      oneStepOnlySequential [(.unit, .immediate none), (ty, slot)]
+        [.assign ⟨0, []⟩ (.ref .shared ⟨1, []⟩)] .return_
+    step (.option (.ref .shared .bool)) (.immediate none) = true ∧
+    step (.option (.ref .shared .bool)) .dead = false ∧
+    step (.option .bool) (.immediate none) = false :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

@@ -651,7 +651,21 @@ pub(crate) fn validate_local_tys_for_mode(
         AliasingMode::NoAliasingV2 => {
             validate_local_tys_with_exemptions(local_tys, fake_meta_locals)
         }
-        AliasingMode::ConcurrentV2 => validate_local_ty_fragment(local_tys),
+        AliasingMode::ConcurrentV2 => {
+            validate_local_ty_fragment(local_tys)?;
+            // The access lists of the concurrent model
+            // (`Trusted.MirSemantics.refValAccesses`) do not follow a
+            // reference that is stored behind another one
+            // (`Trusted.MirSemantics.bodyCallConcurrentAdmittedV2`).
+            match local_tys.iter().position(Ty::needs_ref_holder_v2) {
+                Some(idx) => Err(format!(
+                    "local _{idx} of type {:?} refers to a place that holds references, which \
+                     the concurrent Profile v2 model does not follow",
+                    local_tys[idx]
+                )),
+                None => Ok(()),
+            }
+        }
         AliasingMode::TreeBorrowsV3 => {
             validate_local_tb_fragment(local_tys)?;
             let has_non_fake_raw_ptr = local_tys
@@ -1162,15 +1176,16 @@ impl Body {
         }
         validate_local_tys_for_mode(&local_tys, &BTreeSet::new(), mode)?;
         // Mirrors `Trusted.MirSemantics.StubBodyStaticAdmittedTb`, which admits
-        // references behind references in signatures under Tree Borrows.
-        if let Some((idx, ty)) = local_tys
-            .iter()
-            .enumerate()
-            .find(|(_, ty)| mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2())
-        {
+        // references behind references in signatures under Tree Borrows. The
+        // assumptions about any other stub do not follow the inner references
+        // (`Trusted.MirSemantics.bodyHasTwoLevelRefSignatureV2`).
+        if let Some((idx, ty)) = local_tys.iter().enumerate().find(|(_, ty)| {
+            mode != AliasingMode::TreeBorrowsV3
+                && (ty.has_nested_ref_v2() || ty.needs_ref_holder_v2())
+        }) {
             return Err(format!(
                 "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
-                 which Profile v2 admits only as an intra-body local"
+                 which Profile v2 does not admit in the signature of an external function"
             ));
         }
         Ok(Self {
@@ -1333,11 +1348,11 @@ impl Body {
         if mode == AliasingMode::ConcurrentV2 {
             check_raw_ptrs_confined_to_unsafe_cell(&local_tys, &blocks, None)?;
         }
-        // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`: two-level
-        // `&&T` references are admitted only as intra-body locals, never in
-        // return or parameter signatures. Tree Borrows (`BodyStaticAdmittedTb`,
-        // `bodyCallAdmittedTb`) lifts this: its entry and return validity
-        // follows references behind references.
+        // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`: a return
+        // type holds no reference to a place that holds references. Concurrent
+        // programs have none in their parameters either. Tree Borrows
+        // (`BodyStaticAdmittedTb`, `bodyCallAdmittedTb`) lifts this: its entry
+        // and return validity follows references behind references.
         for (idx, ty) in local_tys[..=arg_count].iter().enumerate() {
             Self::check_signature_local(idx, ty, mode)?;
         }
@@ -1359,18 +1374,27 @@ impl Body {
         })
     }
 
+    /// Refuses a signature whose references the entry or return checks of
+    /// `mode` do not follow. The sequential Profile v2 checks follow every
+    /// reference that a parameter reaches, but look only at the references in
+    /// the returned value itself
+    /// (`Trusted.MirSemantics.bodyHasNestedRefSignatureV2`).
     pub(crate) fn check_signature_local(
         idx: usize,
         ty: &Ty,
         mode: AliasingMode,
     ) -> Result<(), String> {
-        if mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2() {
-            return Err(format!(
+        match mode {
+            AliasingMode::NoAliasingV2 if idx == 0 && ty.has_ref_to_holder_v2() => Err(format!(
                 "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
-                 which Profile v2 admits only as an intra-body local"
-            ));
+                 which Profile v2 does not admit in a return type"
+            )),
+            AliasingMode::ConcurrentV2 if ty.has_nested_ref_v2() => Err(format!(
+                "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
+                 which concurrent Profile v2 admits only as an intra-body local"
+            )),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// Run the site checks without constructing a Body. The caller may
@@ -3452,11 +3476,15 @@ impl Body {
                         (CoreCallOp::MemSizeOf { ty }, [])
                             if ty.is_sized()
                                 && ty.is_supported_v2_local()
+                                && (mode == AliasingMode::NoAliasingV2
+                                    || !ty.size_only_sequential_v2())
                                 && ty.v2_layout().is_some()
                                 && dst_ty == usize_ty => {}
                         (CoreCallOp::MemZeroed { ty }, [])
                             if ty.is_sized()
                                 && ty.is_supported_v2_local()
+                                && (mode == AliasingMode::NoAliasingV2
+                                    || !ty.size_only_sequential_v2())
                                 && !ty.has_heap_handle_v2()
                                 && !matches!(ty, Ty::OverflowPair(_))
                                 && ty.v2_layout().is_some()
@@ -3612,8 +3640,9 @@ impl Body {
                         (
                             CoreCallOp::OptionIsSome { inner } | CoreCallOp::OptionIsNone { inner },
                             [Ty::Ref { pointee, .. }],
-                        ) if inner.is_sized_no_ref()
+                        ) if (inner.is_sized_no_ref()
                             && inner.is_option_payload_supported_v2()
+                            || pointee.is_ref_holder_v2())
                             && matches!(&**pointee, Ty::Option { elem } if **elem == *inner)
                             && dst_ty == Ty::Bool => {}
                         // An `Option<inner>` that is a payload enum

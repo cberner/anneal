@@ -864,11 +864,6 @@ fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_orderin
             "unsupported PartialEq::eq types",
         ),
         (
-            "nested_ref_signature_param",
-            b"pub fn selected(a: &&u32) -> u32 { **a }\n",
-            "nested `&&T` reference",
-        ),
-        (
             "nested_ref_signature_return",
             b"pub fn selected<'a>(a: &'a &'a u32) -> &'a &'a u32 { a }\n",
             "nested `&&T` reference",
@@ -878,15 +873,6 @@ fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_orderin
             b"pub fn selected(a: &u32) -> bool {\n\
                   let o: Option<&&u32> = Some(&a);\n\
                   o.is_some()\n\
-              }\n",
-            "outside the Profile v2 type fragment",
-        ),
-        (
-            "triple_ref_int",
-            b"pub fn selected(a: &u32) -> u32 {\n\
-                  let r: &&u32 = &a;\n\
-                  let rr: &&&u32 = &r;\n\
-                  ***rr\n\
               }\n",
             "outside the Profile v2 type fragment",
         ),
@@ -2100,7 +2086,7 @@ fn profile_v2_refuses_unsupported_mem_swap_and_ord_min_max_clamp() {
             b"pub fn selected<'a>(x: &mut &'a u8, y: &mut &'a u8) {\n\
                   core::mem::swap(x, y);\n\
               }\n",
-            "outside the Profile v2 type fragment",
+            "invalid CoreCall MemSwap",
         ),
         (
             "mem_swap_raw_ptr",

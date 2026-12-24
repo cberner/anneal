@@ -282,6 +282,20 @@ private theorem layoutOfPtrOrRangeV2_aligned {ty : MirTy} {lay : LayoutData}
     unfold intLayout specAlignOf; rfl
   | _ => unfold layoutOfPtrOrRangeV2 at h; cases h
 
+private theorem layoutOfOptionRefV2_aligned {inner : MirTy} {lay : LayoutData}
+    (h : layoutOfOptionRefV2 inner = some lay) :
+    Nat.mod lay.size (specAlignOf lay) = 0 := by
+  cases inner with
+  | ref rm pt =>
+    unfold layoutOfOptionRefV2 at h
+    dsimp only at h
+    cases hN : isOptionRefPointeeV2 pt with
+    | false => rw [hN] at h; cases h
+    | true =>
+      rw [hN] at h
+      exact layoutOfPtrOrRangeV2_aligned (ty := .ref rm pt) h
+  | _ => unfold layoutOfOptionRefV2 at h; cases h
+
 /-- Every Profile v2 array/struct/ADT/handle layout
 `layoutOfArrayV2 ty = some lay` satisfies `align_of ∣ size_of`. -/
 theorem layoutOfArrayV2_aligned :
@@ -363,6 +377,9 @@ theorem layoutOfArrayV2_aligned :
         unfold specAlignOf
         dsimp only
         rw [nat_add_mod_self_left, hDiv]
+    | ref rm pt =>
+      unfold layoutOfArrayV2 at h
+      exact layoutOfOptionRefV2_aligned h
     | _ => unfold layoutOfArrayV2 at h; cases h
   | recAdt _ defn =>
     unfold layoutOfArrayV2 at h
@@ -433,7 +450,9 @@ theorem layoutOfTyV2_aligned {ty : MirTy} {lay : LayoutData}
         dsimp only at h; injection h with hEq; subst hEq; unfold specAlignOf; rfl
       | _ =>
         cases hGuard : (!isSizedNoRefV2Ty _ || !isOptionPayloadSupportedV2 _) with
-        | true => rw [hGuard] at h; cases h
+        | true =>
+          rw [hGuard, ite_bool_true rfl] at h
+          exact layoutOfOptionRefV2_aligned h
         | false =>
           rw [hGuard] at h; dsimp only at h
           cases hSub : layoutOfTyV2 _ with

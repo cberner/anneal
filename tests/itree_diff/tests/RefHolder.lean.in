@@ -1,0 +1,1037 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+/-!
+Verification of methods on structs that hold references, from the live capture
+in `captured_reference_holders_terminate`. The harness binds the body and entry
+id of each function. Local and block numbers below refer to that captured MIR.
+
+`self` is allocation 1 and the slice that it holds is allocation 2, at offset
+zero. The length, the elements, and the index in `self` are arbitrary. Each
+theorem establishes the exact result, an actual behavior, and non-divergence
+from the entry point, whose preconditions concern only the input. The theorems
+about `&mut self` also establish that the caller can use what `self` holds.
+-/
+open Anneal.InitLemmas SliceProof
+namespace RefHolderProof
+
+abbrev usize := MirTy.int .isize false
+/-- `struct Cursor<'a> { words: &'a [u64], at: usize }`. -/
+abbrev Cursor := Captured.ty_0
+/-- `struct Source<'a> { words: Option<&'a [u64]>, at: usize }`. -/
+abbrev Source := Captured.ty_1
+/-- The bytes of a `usize`. -/
+noncomputable abbrev word8 (n : UInt64) : List AllocByte :=
+  (encodeUInt .little 8 n.toNat).map (fun b => AllocByte.init b none)
+/-- The bytes of a slice of `n` elements that starts allocation 2. -/
+noncomputable abbrev wide (n : UInt64) : List AllocByte :=
+  (encodeUInt .little 8 0).map (fun b => AllocByte.init b (some 2)) ++ word8 n
+/-- `self`, which points to allocation 1. -/
+abbrev me : Val := .ptr ⟨some 1, 0, .isize⟩
+abbrev num (n : UInt64) : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 n.toNat⟩
+abbrev words (n : UInt64) : Val := viewAt 2 0 n
+/-- Allocation 1: a struct whose `words` field has the bytes `ws`. -/
+noncomputable abbrev holder (ws : List AllocByte) (i : UInt64) : Allocation :=
+  { allocId := 1, alignLog2 := 3, mutability := .mut, bytes := ws ++ word8 i }
+noncomputable abbrev cm (ws bs : List AllocByte) (i : UInt64) : CallerMemory :=
+  ⟨[holder ws i, bufAt 2 bs]⟩
+noncomputable abbrev mem (ws bs : List AllocByte) (i : UInt64) : MemoryState :=
+  { nextAllocId := 3, allocations := [holder ws i, bufAt 2 bs] }
+
+variable {bs : List AllocByte} {n i : UInt64}
+
+theorem decodeWord (v : UInt64) :
+    BitVec.ofNat 128 (decodeUInt .little (encodeUInt .little 8 v.toNat)) =
+      BitVec.ofNat 128 v.toNat := by
+  rw [LeBytesBridge.decodeUInt_encodeUInt, nat_mod_eq_of_lt
+    (show v.toNat < Nat.pow 2 (8 * 8) from v.toBitVec.isLt)]
+
+theorem decodeNum (i : UInt64) :
+    decodeValV2 profileV2TargetEndian usize (word8 i) = .ok (some (num i)) :=
+  (LeBytesBridge.decodeVal_int_of_initBytes? .little .isize false (bs := word8 i)
+    (raw := encodeUInt .little 8 i.toNat) rfl (LeBytesBridge.initBytes?_map_init _)).1.trans
+    (by rw [decodeWord])
+
+theorem decodeWords (n : UInt64) :
+    decodeValV2 profileV2TargetEndian (.ref .shared (.slice U)) (wide n) =
+      .ok (some (words n)) := by
+  have h : decodeValV2 profileV2TargetEndian (.ref .shared (.slice U)) (wide n) =
+      .ok (some (viewAt 2
+        (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 (0 : UInt64).toNat)))
+        (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 n.toNat))))) := rfl
+  rw [h, decode, decode]
+
+/-- The fields of a struct whose first field is 16 bytes of `ws` that decode to `v`. -/
+theorem fields {ws : List AllocByte} {t : MirTy} {v : Val} (i : UInt64)
+    (len : ws.length = 16) (lay : layoutOfTyV2 t = some ⟨16, 3⟩)
+    (first : decodeValV2 profileV2TargetEndian t ws = .ok (some v)) :
+    decodeStructFieldsV2 profileV2TargetEndian (ws ++ word8 i) [0, 16] [t, usize] =
+      .ok (some [v, num i]) := by
+  have e0 : ((ws ++ word8 i).drop 0).take 16 = ws := by
+    rw [List.drop_zero, ← len, List.take_left]
+  have e1 : ((ws ++ word8 i).drop 16).take 8 = word8 i := by
+    rw [← len, List.drop_left]; rfl
+  unfold decodeStructFieldsV2
+  rw [lay]
+  dsimp only
+  rw [e0, first]
+  unfold decodeStructFieldsV2
+  rw [show layoutOfTyV2 usize = some ⟨8, 3⟩ from rfl]
+  dsimp only
+  rw [e1, decodeNum]
+  rfl
+
+/-- A struct of 24 bytes with the fields of `fields`. -/
+theorem decodeHolder {ws : List AllocByte} {t : MirTy} {v : Val} (id : Nat) (i : UInt64)
+    (len : ws.length = 16) (lay : layoutOfTyV2 t = some ⟨16, 3⟩)
+    (first : decodeValV2 profileV2TargetEndian t ws = .ok (some v))
+    (whole : layoutOfTyV2 (.struct_ ⟨id, 24, 3, [0, 16]⟩ [t, usize]) = some ⟨24, 3⟩) :
+    decodeValV2 profileV2TargetEndian (.struct_ ⟨id, 24, 3, [0, 16]⟩ [t, usize]) (ws ++ word8 i) =
+      .ok (some (.tuple [v, num i])) := by
+  have size : Nat.beq (ws ++ word8 i).length 24 = true := by
+    rw [List.length_append, len]; rfl
+  unfold decodeValV2
+  rw [whole]
+  dsimp only
+  rw [size, fields i len lay first]
+  rfl
+
+theorem decodeCursor (n i : UInt64) :
+    decodeValV2 profileV2TargetEndian Cursor (wide n ++ word8 i) =
+      .ok (some (.tuple [words n, num i])) :=
+  decodeHolder _ i rfl rfl (decodeWords n) rfl
+
+theorem decodeSome (n i : UInt64) :
+    decodeValV2 profileV2TargetEndian Source (wide n ++ word8 i) =
+      .ok (some (.tuple [.optionVal (some (words n)), num i])) := by
+  refine decodeHolder _ i rfl rfl ?_ rfl
+  have h : decodeValV2 profileV2TargetEndian (.option (.ref .shared (.slice U))) (wide n) =
+      .ok (some (.optionVal (some (viewAt 2
+        (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 (0 : UInt64).toNat)))
+        (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 n.toNat))))))) := rfl
+  rw [h, decode, decode]
+
+abbrev noneBytes : List AllocByte :=
+  List.replicate 8 (.init 0 none) ++ List.replicate 8 .uninit
+
+theorem decodeNone (i : UInt64) :
+    decodeValV2 profileV2TargetEndian Source (noneBytes ++ word8 i) =
+      .ok (some (.tuple [.optionVal none, num i])) :=
+  decodeHolder _ i rfl rfl rfl rfl
+
+/-- The place behind `self` holds `v`. -/
+theorem loadSelf {T : MirTy} {v : Val} {ws : List AllocByte} (mu : Bool)
+    (size : ws.length = 16) (lay : layoutOfTyV2 T = some ⟨24, 3⟩)
+    (here : decodeValV2 profileV2TargetEndian T (ws ++ word8 i) = .ok (some v)) :
+    loadRefHolderV2 (mem ws bs i) mu T ⟨some 1, 0, .isize⟩ = .ok (1, v) := by
+  have len : (ws ++ word8 i).length = 24 := by rw [List.length_append, size]; rfl
+  have b : isInBounds (holder ws i) (0 : UInt64).toNat 24 = true := by
+    change Nat.ble 24 (ws ++ word8 i).length = true
+    rw [len]; rfl
+  unfold loadRefHolderV2
+  rw [lay]
+  dsimp only
+  rw [show findAllocation 1 (mem ws bs i).allocations = some (holder ws i) from rfl]
+  dsimp only
+  rw [b, show ((ws ++ word8 i).drop (0 : UInt64).toNat).take 24 = ws ++ word8 i from by
+    rw [show (0 : UInt64).toNat = 0 from rfl, List.drop_zero, ← len, List.take_length], here]
+  cases mu <;> rfl
+
+/-- What a reference to the structs here needs: the place holds `v`, and the
+references in `v` are valid. -/
+structure Self (T : MirTy) (v : Val) (ws bs : List AllocByte) (i : UInt64) : Prop where
+  size : ws.length = 16
+  lay : layoutOfTyV2 T = some ⟨24, 3⟩
+  holds : isRefHolderTyV2 T = true
+  here : decodeValV2 profileV2TargetEndian T (ws ++ word8 i) = .ok (some v)
+  stored : refDataValidV2 (mem ws bs i) [1] T v = .ok ()
+
+theorem Self.valid {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws bs i)
+    (mu : Mutability) : refHolderValidV2 (mem ws bs i) mu T ⟨some 1, 0, .isize⟩ = .ok () := by
+  unfold refHolderValidV2
+  rw [s.holds, loadSelf _ s.size s.lay s.here]
+  exact s.stored
+
+theorem stored (span : Span bs 0 n) (ws : List AllocByte) :
+    sliceValidInMemFromV2 (mem ws bs i) false [1] U ⟨some 2, 0, .isize⟩ n = .ok () :=
+  span.validAt 2 (m := mem ws bs i) rfl .shared
+
+theorem cursorSelf (span : Span bs 0 n) (i : UInt64) :
+    Self Cursor (.tuple [words n, num i]) (wide n) bs i where
+  size := rfl
+  lay := rfl
+  holds := rfl
+  here := decodeCursor n i
+  stored := by
+    change (match sliceValidInMemFromV2 (mem (wide n) bs i) false [1] U ⟨some 2, 0, .isize⟩ n with
+      | .error k => Except.error k
+      | .ok () => .ok ()) = _
+    rw [stored span]
+
+theorem someSelf (span : Span bs 0 n) (i : UInt64) :
+    Self Source (.tuple [.optionVal (some (words n)), num i]) (wide n) bs i where
+  size := rfl
+  lay := rfl
+  holds := rfl
+  here := decodeSome n i
+  stored := by
+    change (match sliceValidInMemFromV2 (mem (wide n) bs i) false [1] U ⟨some 2, 0, .isize⟩ n with
+      | .error k => Except.error k
+      | .ok () => .ok ()) = _
+    rw [stored span]
+
+theorem noneSelf (bs : List AllocByte) (i : UInt64) :
+    Self Source (.tuple [.optionVal none, num i]) noneBytes bs i where
+  size := rfl
+  lay := rfl
+  holds := rfl
+  here := decodeNone i
+  stored := rfl
+
+/-- The entry memory is the caller's, which allocates from id 3. -/
+theorem entryMem {ws : List AllocByte} {k : Nat} (one : maxByteProvAllocId (ws ++ word8 i) = k)
+    (small : k = 0 ∨ k = 2) (prov : maxByteProvAllocId bs = 0) :
+    entryMemoryWithCaller (cm ws bs i) = mem ws bs i := by
+  unfold entryMemoryWithCaller maxAllocAndProvId
+  dsimp only [maxAllocBytesProvId]
+  rw [one, prov]
+  cases small with
+  | inl h => subst h; rfl
+  | inr h => subst h; rfl
+
+/-- `self` reaches its own place and what the stored references reach. -/
+theorem walkSelf {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws bs i)
+    (heapRec : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat)) (mu : Mutability) :
+    nestedOwnedWalkSpansV2 (mem ws bs i) heapRec false true none (.ref mu T) me =
+      nestedOwnedWalkSpansV2 (mem ws bs i) heapRec true (true && Mutability.beq mu .mut) none
+        T v := by
+  have e : nestedOwnedWalkSpansV2 (mem ws bs i) heapRec false true none (.ref mu T) me =
+      ([] ++ if isRefHolderTyV2 T then
+        match loadRefHolderV2 (mem ws bs i) false T ⟨some 1, 0, .isize⟩ with
+        | .ok (_, pv) => nestedOwnedWalkSpansV2 (mem ws bs i) heapRec true
+            (true && Mutability.beq mu .mut) none T pv
+        | .error _ => []
+      else nestedOwnedRefSpansV2 (mem ws bs i) heapRec true mu T me) := by
+    rfl
+  rw [e, s.holds, loadSelf _ s.size s.lay s.here]
+  rfl
+
+/-- The footprint of a call with `self` and the arguments `vs`. -/
+theorem Self.spans {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws bs i)
+    (mu : Mutability) (tys : List MirTy) (vs : List Val)
+    (nested : tyHasNestedHeapHandleV2 (.ref mu T) = true)
+    (own : refAccessSpans (.ref mu T) me = [(Mutability.beq mu .mut, 1, 0, 24)]) :
+    valueAccessSpansList (mem ws bs i) (.ref mu T :: tys) (me :: vs) =
+      nestedOwnedWalkSpansV2 (mem ws bs i) (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) true
+        (true && Mutability.beq mu .mut) none T v ++
+        nestedOwnedAccessSpansList (mem ws bs i) tys vs ++
+        ((Mutability.beq mu .mut, 1, 0, 24) :: refAccessSpansList tys vs) := by
+  have walk : nestedOwnedAccessSpans (mem ws bs i) (.ref mu T) me =
+      nestedOwnedWalkSpansV2 (mem ws bs i) (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) true
+        (true && Mutability.beq mu .mut) none T v := by
+    rw [← walkSelf s, nestedOwnedAccessSpans, nested]
+    rfl
+  simp only [valueAccessSpansList, tyListHasNestedHeapHandleV2, nested, Bool.true_or, Bool.not_true,
+    Bool.false_eq_true, ↓reduceIte, nestedOwnedAccessSpansList, walk, refAccessSpansList, own,
+    List.singleton_append]
+
+/-- The ownership forest of a call with `self` and the arguments `vs`. -/
+theorem Self.roots {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws bs i)
+    (mu : Mutability) (tys : List MirTy) (vs : List Val) {inner rest : List OwnedRootV2}
+    (here : refDataRootsV2 (mem ws bs i) T v = some inner)
+    (tail : ownedRootsListV2 (mem ws bs i) tys vs = some rest) :
+    ownedRootsListV2 (mem ws bs i) (.ref mu T :: tys) (me :: vs) =
+      some ((Mutability.beq mu .mut, some 1, []) ::
+        inner.map (fun r => (Mutability.beq mu .mut && r.1, r.2)) ++ rest) := by
+  have e : refDataRootsV2 (mem ws bs i) (.ref mu T) me =
+      if isRefHolderTyV2 T then
+        match loadRefHolderV2 (mem ws bs i) false T ⟨some 1, 0, .isize⟩ with
+        | .error _ => none
+        | .ok (aid, pv) =>
+          match refDataRootsV2 (mem ws bs i) T pv with
+          | none => none
+          | some inner => some ((Mutability.beq mu .mut, some aid, []) ::
+              inner.map (fun r => (Mutability.beq mu .mut && r.1, r.2)))
+      else flatRefRootsV2 (mem ws bs i) mu T me := by rfl
+  have h : ownedRootsV2 (mem ws bs i) (.ref mu T) me =
+      refDataRootsV2 (mem ws bs i) (.ref mu T) me := by
+    rw [ownedRootsV2]
+    rfl
+  rw [ownedRootsListV2, h, e, s.holds, loadSelf _ s.size s.lay s.here, tail]
+  simp only [here, ↓reduceIte]
+
+/-- A reference to a struct that holds references is valid when the place is. -/
+theorem refsValid_struct (m : MemoryState) (mu : Mutability) (l : StructLayout) (fs : List MirTy)
+    (p : PtrVal) (other : (!isSupportedV2PointeeTy (.struct_ l fs) &&
+      !(isIteratorReceiverV2 (.struct_ l fs) || isOwnedDataTyV2 (.struct_ l fs))) = true) :
+    refsValidInMem m (.ref mu (.struct_ l fs)) (.ptr p) =
+      match refHolderValidV2 m mu (.struct_ l fs) p with
+      | .ok () => true
+      | .error _ => false := by
+  unfold refsValidInMem refValidInMem
+  dsimp only
+  rw [other]
+  rfl
+
+/-- Entry validity of a call with `self` and the arguments `vs`. -/
+theorem Self.entry {l : StructLayout} {fs : List MirTy} {v : Val} {ws : List AllocByte}
+    (s : Self (.struct_ l fs) v ws bs i)
+    {body : Body} {k : Nat} {mu : Mutability} {tys : List MirTy} {vs : List Val}
+    {inner rest : List OwnedRootV2} (small : bs.length < isizeMaxBytes)
+    (prov : maxByteProvAllocId bs = 0)
+    (one : maxByteProvAllocId (ws ++ word8 i) = k) (le : k = 0 ∨ k = 2)
+    (params : (body.locals.drop 1).take body.argumentCount = .ref mu (.struct_ l fs) :: tys)
+    (args : checkArgsMatchV2 (me :: vs) (.ref mu (.struct_ l fs) :: tys) = true)
+    (static : tyListHasDynV2 (.ref mu (.struct_ l fs) :: tys) = false)
+    (other : (!isSupportedV2PointeeTy (.struct_ l fs) &&
+      !(isIteratorReceiverV2 (.struct_ l fs) || isOwnedDataTyV2 (.struct_ l fs))) = true)
+    (valid : refsValidInMemList (mem ws bs i) tys vs = true)
+    (nested : tyHasNestedHeapHandleV2 (.ref mu (.struct_ l fs)) = true)
+    (own : refAccessSpans (.ref mu (.struct_ l fs)) me = [(Mutability.beq mu .mut, 1, 0, 24)])
+    (apart : spansPairwiseDisjoint (nestedOwnedWalkSpansV2 (mem ws bs i)
+      (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) true (true && Mutability.beq mu .mut) none
+        (.struct_ l fs) v ++
+        nestedOwnedAccessSpansList (mem ws bs i) tys vs ++
+        ((Mutability.beq mu .mut, 1, 0, 24) :: refAccessSpansList tys vs)) = true)
+    (here : refDataRootsV2 (mem ws bs i) (.struct_ l fs) v = some inner)
+    (tail : ownedRootsListV2 (mem ws bs i) tys vs = some rest)
+    (tree : (let roots := (Mutability.beq mu .mut, some 1, []) ::
+        inner.map (fun r => (Mutability.beq mu .mut && r.1, r.2)) ++ rest
+      roots.all ownedRootSelfOkV2 && ownedRootsPairwiseOkV2 roots) = true) :
+    ValidEntryArgsV2 body { args := me :: vs, callerMem := cm ws bs i } := by
+  have len : (ws ++ word8 i).length = 24 := by rw [List.length_append, s.size]; rfl
+  have caller : validCallerMemory (cm ws bs i) = true := by
+    have b1 : Nat.blt (ws ++ word8 i).length isizeMaxBytes = true := by rw [len]; rfl
+    simp only [validCallerMemory, allocIdsValid, b1, nat_blt_true small]
+    rfl
+  unfold ValidEntryArgsV2
+  rw [params]
+  dsimp only
+  rw [static, entryMem one le prov]
+  refine ⟨caller, args, ?_, ?_, ?_⟩
+  · rw [refsValidInMemList, refsValid_struct _ _ _ _ _ other, s.valid mu, valid]; rfl
+  · rw [s.spans mu tys vs nested own]; exact apart
+  · change ownedTreeOkV2 (mem ws bs i) (.ref mu (.struct_ l fs) :: tys) (me :: vs) = true
+    rw [ownedTreeOkV2, s.roots mu tys vs here tail]; exact tree
+
+abbrev un := LocalSlot.immediate none
+abbrev iv (v : Val) := LocalSlot.immediate (some v)
+noncomputable abbrev currentProg := entryProgForBody Captured.program currentId
+
+theorem loadAt (ws : List AllocByte) (size : ws.length = 16) :
+    loadIndirectV2 (mem ws bs i) usize ⟨1, 16⟩ = .ok (some (num i)) := by
+  have len : (ws ++ word8 i).length = 24 := by rw [List.length_append, size]; rfl
+  have b : isInBounds (holder ws i) 16 8 = true := by
+    change Nat.ble 24 (ws ++ word8 i).length = true
+    rw [len]; rfl
+  have rd := readBytes_ok_of_alloc (m := mem ws bs i) (place := ⟨1, 16⟩) (size := 8)
+    (alignLog2 := 3) (a := holder ws i) rfl rfl b rfl
+  unfold loadIndirectV2
+  rw [show layoutOfTyV2 usize = some ⟨8, 3⟩ from rfl]
+  dsimp only
+  rw [rd]
+  dsimp only
+  rw [show ((holder ws i).bytes.drop 16).take 8 = word8 i from by
+    change ((ws ++ word8 i).drop 16).take 8 = _
+    rw [← size, List.drop_left]; rfl]
+  exact decodeNum i
+
+/-- `(*_1).k`, where `_1` is `self`. -/
+theorem readSelf {tys : List MirTy} {l : List LocalSlot} {T t : MirTy} {mu : Mutability}
+    {ws : List AllocByte} {k off : Nat} {lay : LayoutData} {x : Option Val}
+    (size : ws.length = 16) (load : loadIndirectV2 (mem ws bs i) t ⟨1, 0 + off⟩ = .ok x)
+    (ty : Trusted.MirSemantics.getElem? tys 1 = some (.ref mu T) := by rfl)
+    (slot : Trusted.MirSemantics.getElem? l 1 = some (iv me) := by rfl)
+    (sized : isUnsizedTy T = false := by rfl)
+    (layT : layoutOfTyV2 T = some ⟨24, 3⟩ := by rfl)
+    (proj : projectMemoryLayoutV2 T [.field k t] = .ok (t, off) := by rfl)
+    (layt : layoutOfTyV2 t = some lay := by rfl)
+    (small : Nat.blt (0 + off) (Nat.pow 2 64) = true := by rfl)
+    (plain : underAlignedPlaceAlignV2 (.rawPtr .shared T) [.deref, .field k t] = none := by rfl) :
+    readPlaceV2 tys l (mem ws bs i) false ⟨1, [.deref, .field k t]⟩ =
+      .ok (t, x, l, mem ws bs i) := by
+  have len : (ws ++ word8 i).length = 24 := by rw [List.length_append, size]; rfl
+  have fits : isInBounds (holder ws i) 0 24 = true := by
+    change Nat.ble 24 (ws ++ word8 i).length = true
+    rw [len]; rfl
+  unfold readPlaceV2
+  rw [ty, slot]
+  dsimp only
+  rw [show resolveIndexProjsV2 tys l (mem ws bs i) [.field k t] = .ok [.field k t] from rfl]
+  unfold readDerefProjectedV2
+  rw [sized, layT]
+  dsimp only
+  rw [proj]
+  dsimp only
+  rw [layt]
+  dsimp only
+  rw [show findAllocation 1 (mem ws bs i).allocations = some (holder ws i) from rfl]
+  dsimp only
+  rw [show (0 : UInt64).toNat = 0 from rfl, show isAligned (holder ws i) 0 3 = true from rfl, fits,
+    small]
+  unfold loadPlaceLeafAtV2
+  rw [plain]
+  dsimp only
+  rw [load]
+  rfl
+
+theorem numLt (n : UInt64) : n.toNat < Nat.pow 2 64 := n.toBitVec.isLt
+
+theorem decodeNat (n : UInt64) :
+    decodeScalar ⟨.isize, false, BitVec.ofNat 128 n.toNat⟩ = Int.ofNat n.toNat := by
+  have h : (BitVec.ofNat 128 n.toNat).toNat = n.toNat :=
+    toNat_bvOfNat_128 (Nat.lt_trans (numLt n) (by decide))
+  rw [decodeScalar_unsigned_of_lt (by rw [h]; exact numLt n), h]
+
+theorem less (i n : UInt64) :
+    evalBinOp .lt (num i) (num n) = .ok (.bool (decide (i.toNat < n.toNat))) := by
+  rw [(evalBinOp_cmp_eq .isize false _ _).2.2.1, decodeNat, decodeNat]
+  have h : decide (Int.ofNat i.toNat < Int.ofNat n.toNat) = decide (i.toNat < n.toNat) :=
+    decide_eq_decide.mpr (int_ofNat_lt_iff _ _)
+  rw [h]
+
+theorem numOk (n : UInt64) : checkValV2 (num n) usize = true :=
+  checkVal_scalar_of_toNat_lt (w := .isize) (s := false) (x := BitVec.ofNat 128 n.toNat)
+    (by rw [toNat_bvOfNat_128 (Nat.lt_trans (numLt n) (by decide))]; exact numLt n)
+
+/-- Element `i` of the stored slice. -/
+theorem element (span : Span bs 0 n) (lt : i.toNat < n.toNat) (ws : List AllocByte) (j : UInt64) :
+    ∃ x, loadIndirectV2 (mem ws bs j) U ⟨2, i.toNat * 8⟩ = .ok (some (word x)) ∧
+      checkValV2 (word x) U = true := by
+  have here : i.toNat * 8 + 8 ≤ bs.length := by
+    have h := span.bounds
+    rw [show (0 : UInt64).toNat = 0 from rfl, Nat.zero_add] at h
+    exact Nat.le_trans (by rw [← Nat.succ_mul]; exact Nat.mul_le_mul_right 8 lt) h
+  have off : (UInt64.ofNat (i.toNat * 8)).toNat = i.toNat * 8 :=
+    u64_toNat_ofNat_of_lt (Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_right _ 8) here)
+      (Nat.lt_trans span.size (by decide)))
+  have sub : Span bs (UInt64.ofNat (i.toNat * 8)) 1 := by
+    refine ⟨span.size, span.init, ?_, ?_⟩
+    · rw [off]; exact here
+    · rw [off]; exact Nat.mul_mod_left _ _
+  let ⟨x, load, ok, _⟩ := sub.readAt 2 (by rw [off]; exact here) (m := mem ws bs j) rfl
+  rw [off] at load
+  exact ⟨x, load, ok⟩
+
+/-- `(*_7)[_2]`, where `_7` is the stored slice and `_2` its index. -/
+theorem readElement {l : List LocalSlot} {ws : List AllocByte} {x : BitVec 128}
+    (span : Span bs 0 n) (lt : i.toNat < n.toNat)
+    (load : loadIndirectV2 (mem ws bs i) U ⟨2, i.toNat * 8⟩ = .ok (some (word x)))
+    (slice : Trusted.MirSemantics.getElem? l 7 = some (iv (words n)))
+    (index : Trusted.MirSemantics.getElem? l 2 = some (iv (num i))) :
+    readPlaceV2 currentBody.locals l (mem ws bs i) false ⟨7, [.deref, .index 2]⟩ =
+      .ok (U, some (word x), l, mem ws bs i) := by
+  have idx : (BitVec.ofNat 128 i.toNat).toNat = i.toNat :=
+    toNat_bvOfNat_128 (Nat.lt_trans (numLt i) (by decide))
+  have res : resolveIndexProjsV2 currentBody.locals l (mem ws bs i) [.index 2] =
+      .ok [.constantIndex i.toNat (i.toNat + 1) false] := by
+    unfold resolveIndexProjsV2 readIndexLocalV2
+    rw [index]
+    change (match (Except.ok (BitVec.ofNat 128 i.toNat).toNat : Except FaultKind Nat) with
+      | .error k => Except.error k
+      | .ok i => consResolvedProjV2 (.constantIndex i (i + 1) false) (.ok [])) = _
+    rw [idx]; rfl
+  have here : i.toNat * 8 + 8 ≤ bs.length := by
+    have h := span.bounds
+    rw [show (0 : UInt64).toNat = 0 from rfl, Nat.zero_add] at h
+    exact Nat.le_trans (by rw [← Nat.succ_mul]; exact Nat.mul_le_mul_right 8 lt) h
+  have addr : sliceElemAddrV2 (mem ws bs i) U ⟨some 2, 0, .isize⟩ n.toNat
+      [.constantIndex i.toNat (i.toNat + 1) false] = .ok (U, 2, i.toNat * 8) := by
+    have b : isInBounds (bufAt 2 bs) (0 + i.toNat * 8) 8 = true := by
+      rw [Nat.zero_add]; exact Nat.ble_eq_true_of_le here
+    have a : isAligned (bufAt 2 bs) (0 + i.toNat * 8) 3 = true := by
+      change (true && Nat.beq (Nat.mod (0 + i.toNat * 8) 8) 0) = true
+      rw [Nat.zero_add, show Nat.mod (i.toNat * 8) 8 = 0 from Nat.mul_mod_left _ _]; rfl
+    unfold sliceElemAddrV2
+    rw [show layoutOfTyV2 U = some ⟨8, 3⟩ from rfl]
+    dsimp only
+    unfold constantIndexOffset
+    rw [Nat.ble_eq_true_of_le (Nat.succ_le_of_lt lt), nat_blt_true lt]
+    rw [show projectMemoryLayoutV2 U [] = .ok (U, 0) from rfl]
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    rw [show findAllocation 2 (mem ws bs i).allocations = some (bufAt 2 bs) from rfl]
+    dsimp only
+    rw [show (0 : UInt64).toNat = 0 from rfl, b, a]
+    simp only [Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte, Nat.add_zero,
+      Nat.zero_add]
+  unfold readPlaceV2
+  rw [show Trusted.MirSemantics.getElem? currentBody.locals 7 = some (.ref .shared (.slice U))
+    from rfl, slice]
+  dsimp only
+  rw [res]
+  unfold readDerefProjectedV2
+  rw [show isUnsizedTy (.slice U) = true from rfl]
+  unfold readDerefSliceV2
+  dsimp only
+  rw [addr]
+  dsimp only
+  rw [load]
+  rfl
+
+/-! ### `Cursor::current` -/
+
+theorem currentField {l : List LocalSlot}
+    (slot : Trusted.MirSemantics.getElem? l 1 = some (iv me) := by rfl) :
+    readPlaceV2 currentBody.locals l (mem (wide n) bs i) false ⟨1, [.deref, .field 1 usize]⟩ =
+      .ok (usize, some (num i), l, mem (wide n) bs i) :=
+  readSelf (T := Cursor) (mu := .shared) (off := 16) rfl (loadAt (wide n) rfl) (slot := slot)
+
+theorem loadWords (n i : UInt64) (bs : List AllocByte) :
+    loadIndirectV2 (mem (wide n) bs i) (.ref .shared (.slice U)) ⟨1, 0 + 0⟩ =
+      .ok (some (words n)) := by
+  have rd := readBytes_ok_of_alloc (m := mem (wide n) bs i) (place := ⟨1, 0⟩) (size := 16)
+    (alignLog2 := 3) (a := holder (wide n) i) rfl rfl rfl rfl
+  unfold loadIndirectV2
+  rw [show layoutOfTyV2 (.ref .shared (.slice U)) = some ⟨16, 3⟩ from rfl]
+  dsimp only
+  rw [show (0 : Nat) + 0 = 0 from rfl, rd]
+  dsimp only
+  rw [show ((holder (wide n) i).bytes.drop 0).take 16 = wide n from rfl]
+  exact decodeWords n
+
+theorem currentWords {l : List LocalSlot}
+    (slot : Trusted.MirSemantics.getElem? l 1 = some (iv me) := by rfl) :
+    readPlaceV2 currentBody.locals l (mem (wide n) bs i) false
+        ⟨1, [.deref, .field 0 (.ref .shared (.slice U))]⟩ =
+      .ok (.ref .shared (.slice U), some (words n), l, mem (wide n) bs i) :=
+  readSelf (T := Cursor) (mu := .shared) (off := 0) rfl (loadWords n i bs) (slot := slot)
+
+theorem useWord {tys : List MirTy} {l : List LocalSlot} {m : MemoryState} {place : Place}
+    {x : BitVec 128} {vts : List VTableDesc}
+    (read : readPlaceV2 tys l m false place = .ok (U, some (word x), l, m)) :
+    evalRvalueV2 tys l m U (.use (.copy place)) vts = .ok (word x, l, m) := by
+  unfold evalRvalueV2
+  dsimp only [evalOperandToSlotV2]
+  rw [read]; rfl
+
+theorem useNum {tys : List MirTy} {l : List LocalSlot} {m : MemoryState} {place : Place}
+    {j : UInt64} {vts : List VTableDesc}
+    (read : readPlaceV2 tys l m false place = .ok (usize, some (num j), l, m)) :
+    evalRvalueV2 tys l m usize (.use (.copy place)) vts = .ok (num j, l, m) := by
+  unfold evalRvalueV2
+  dsimp only [evalOperandToSlotV2]
+  rw [read]; rfl
+
+theorem useWords {tys : List MirTy} {l : List LocalSlot} {m : MemoryState} {place : Place}
+    {vts : List VTableDesc}
+    (read : readPlaceV2 tys l m false place = .ok (.ref .shared (.slice U), some (words n), l, m)) :
+    evalRvalueV2 tys l m (.ref .shared (.slice U)) (.use (.copy place)) vts =
+      .ok (words n, l, m) := by
+  unfold evalRvalueV2
+  dsimp only [evalOperandToSlotV2]
+  rw [read]; rfl
+
+noncomputable abbrev currentSt (bs : List AllocByte) (n i : UInt64) (b k : Nat)
+    (l : List LocalSlot) :=
+  stateV2 (frameV2 currentId b k l) (cm (wide n) bs i) (mem (wide n) bs i)
+
+/-- How `current` ends when it panics. The capture's panic strategy decides. -/
+noncomputable def panicked (left : CallerMemory) : TerminalOut :=
+  match currentProg.panicStrategy with
+  | .abort => .aborted left
+  | .unwind => .unwound left
+
+/-- What `current` returns: the element at the cursor, or a panic past the end. -/
+def currentPost (bs : List AllocByte) (n i : UInt64) (out : TerminalOut) : Prop :=
+  if i.toNat < n.toNat then
+    ∃ x, loadIndirectV2 (mem (wide n) bs i) U ⟨2, i.toNat * 8⟩ = .ok (some (word x)) ∧
+      out = .returned ⟨word x, cm (wide n) bs i⟩
+  else out = panicked (cm (wide n) bs i)
+
+abbrev lens (l2 l3 l4 l5 l6 l7 : LocalSlot) : List LocalSlot := [un, iv me, l2, l3, l4, l5, l6, l7]
+
+theorem currentRuns (span : Span bs 0 n) :
+    RunsV2 currentProg (currentPost bs n i) (currentSt bs n i 0 0 (lens .dead un un un un un)) := by
+  refine runsV2_step (s' := currentSt bs n i 0 1 (lens un un un un un un)) rfl ?_
+  refine runsV2_step (s' := currentSt bs n i 0 2 (lens (iv (num i)) un un un un un)) ?_ ?_
+  · exact evalStepV2_assign_local (body := currentBody) rfl rfl rfl rfl (useNum currentField)
+      (writePlaceDestV2_immediate_ok (numOk i) rfl rfl)
+  refine runsV2_step (s' := currentSt bs n i 0 3
+    (lens (iv (num i)) un un un (iv (words n)) un)) ?_ ?_
+  · exact evalStepV2_assign_local (body := currentBody) rfl rfl rfl rfl (useWords currentWords) rfl
+  refine runsV2_step (s' := currentSt bs n i 0 4
+    (lens (iv (num i)) (iv (words n)) un un (iv (words n)) un)) ?_ ?_
+  · let l := lens (iv (num i)) un un un (iv (words n)) un
+    have addr : evalRvalueV2 currentBody.locals l (mem (wide n) bs i) (.rawPtr .shared (.slice U))
+        (.fakeAddressOf ⟨6, [.deref]⟩) currentBody.vtables =
+        .ok (words n, l, mem (wide n) bs i) := by
+      change (match refValidInMem (mem (wide n) bs i) .shared (.slice U) (words n) with
+        | .error k => Except.error k
+        | .ok () => .ok (words n, l, mem (wide n) bs i)) = _
+      rw [span.validAt 2 (m := mem (wide n) bs i) rfl .shared]
+    exact evalStepV2_assign_local (body := currentBody) rfl rfl rfl rfl addr rfl
+  refine runsV2_step (s' := currentSt bs n i 0 5
+    (lens (iv (num i)) un (iv (num n)) un (iv (words n)) un)) ?_ ?_
+  · have len : evalRvalueV2 currentBody.locals
+        (lens (iv (num i)) (iv (words n)) un un (iv (words n)) un)
+        (mem (wide n) bs i) usize (.unaryOp .ptrMetadata (.move ⟨3, []⟩)) currentBody.vtables =
+        .ok (num n, lens (iv (num i)) un un un (iv (words n)) un, mem (wide n) bs i) := by
+      change Except.ok (Val.scalar ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 n.toNat)⟩,
+        lens (iv (num i)) un un un (iv (words n)) un, mem (wide n) bs i) = _
+      rw [truncateBits_ofNat_of_lt .isize (numLt n)]
+    exact evalStepV2_assign_local (body := currentBody) rfl rfl rfl rfl len
+      (writePlaceDestV2_immediate_ok (numOk n) rfl rfl)
+  refine runsV2_step (s' := currentSt bs n i 0 6
+    (lens (iv (num i)) un (iv (num n)) (iv (.bool (decide (i.toNat < n.toNat))))
+      (iv (words n)) un)) ?_ ?_
+  · have cmp : evalRvalueV2 currentBody.locals
+        (lens (iv (num i)) un (iv (num n)) un (iv (words n)) un) (mem (wide n) bs i) .bool
+        (.binaryOp .lt (.copy ⟨2, []⟩) (.copy ⟨4, []⟩)) currentBody.vtables =
+        .ok (.bool (decide (i.toNat < n.toNat)),
+          lens (iv (num i)) un (iv (num n)) un (iv (words n)) un, mem (wide n) bs i) := by
+      change (match evalBinOp .lt (num i) (num n) with
+        | .error k => Except.error k
+        | .ok v => .ok (v, lens (iv (num i)) un (iv (num n)) un (iv (words n)) un,
+          mem (wide n) bs i)) = _
+      rw [less]
+    exact evalStepV2_assign_local (body := currentBody) rfl rfl rfl rfl cmp rfl
+  cases lt : decide (i.toNat < n.toNat) with
+  | false =>
+    refine runsV2_done (out := panicked (cm (wide n) bs i)) rfl ?_
+    unfold currentPost
+    rw [ite_eq_right (of_decide_eq_false lt)]
+  | true =>
+    have lt := of_decide_eq_true lt
+    let ⟨x, load, ok⟩ := element span lt (wide n) i
+    refine runsV2_step (s' := currentSt bs n i 1 0
+      (lens (iv (num i)) un (iv (num n)) un (iv (words n)) un)) rfl ?_
+    refine runsV2_step (s' := currentSt bs n i 1 1
+      (lens (iv (num i)) un (iv (num n)) un (iv (words n)) (iv (words n)))) ?_ ?_
+    · exact evalStepV2_assign_local (body := currentBody) rfl rfl rfl rfl
+        (useWords currentWords) rfl
+    refine runsV2_step (s' := currentSt bs n i 1 2
+      (iv (word x) ::
+        (lens (iv (num i)) un (iv (num n)) un (iv (words n)) (iv (words n))).tail)) ?_ ?_
+    · exact evalStepV2_assign_local (body := currentBody) rfl rfl rfl rfl
+        (useWord (readElement span lt load rfl rfl)) (writePlaceDestV2_immediate_ok ok rfl rfl)
+    refine runsV2_step (s' := currentSt bs n i 1 3
+      (iv (word x) :: (lens .dead un (iv (num n)) un (iv (words n)) (iv (words n))).tail)) rfl ?_
+    refine runsV2_done (out := .returned ⟨word x, cm (wide n) bs i⟩) ?_ ?_
+    · rfl
+    · unfold currentPost
+      rw [ite_eq_left lt]
+      exact ⟨x, load, rfl⟩
+
+theorem encodeNum (j : UInt64) :
+    encodeValV2 profileV2TargetEndian usize (num j) = .ok (word8 j) := by
+  have ok : checkVal (num j) usize = true := numOk j
+  change (if !checkValV2 (num j) usize then Except.error FaultKind.unsupported
+    else if !checkVal (num j) usize then Except.error FaultKind.unsupported
+    else Except.ok ((encodeUInt .little 8 (BitVec.ofNat 128 j.toNat).toNat).map
+      (fun b => AllocByte.init b none))) = _
+  rw [numOk, ok, toNat_bvOfNat_128 (Nat.lt_trans (numLt j) (by decide))]
+  rfl
+
+/-- `(*_1).k = v`, where `_1` is `self`, once the store is known. -/
+theorem writeSelf {l : List LocalSlot} {ws : List AllocByte} {T t : MirTy} {off : Nat} {v : Val}
+    {m : MemoryState} (size : ws.length = 16) (ok : checkValV2 v t = true)
+    (store : storeIndirectV2 (mem ws bs i) t ⟨1, 0 + off⟩ v = .ok m) :
+    writePlaceDestV2 l (mem ws bs i) (.derefProjected T ⟨24, 3⟩ t off ⟨some 1, 0, .isize⟩) t v =
+      .ok (l, m) := by
+  have len : (ws ++ word8 i).length = 24 := by rw [List.length_append, size]; rfl
+  have fits : isInBounds (holder ws i) 0 24 = true := by
+    change Nat.ble 24 (ws ++ word8 i).length = true
+    rw [len]; rfl
+  unfold writePlaceDestV2
+  rw [ok]
+  dsimp only
+  rw [show findAllocation 1 (mem ws bs i).allocations = some (holder ws i) from rfl]
+  dsimp only
+  rw [show (0 : UInt64).toNat = 0 from rfl, show isAligned (holder ws i) 0 3 = true from rfl, fits,
+    store]
+  rfl
+
+/-! ### `Cursor::seek` -/
+
+noncomputable abbrev seekProg := entryProgForBody Captured.program seekId
+
+theorem seekStore (n i j : UInt64) (bs : List AllocByte) :
+    storeIndirectV2 (mem (wide n) bs i) usize ⟨1, 0 + 16⟩ (num j) = .ok (mem (wide n) bs j) := by
+  unfold storeIndirectV2
+  rw [encodeNum]
+  rfl
+
+theorem seekRuns (bs : List AllocByte) (n i j : UInt64) :
+    RunsV2 seekProg (fun out => out = .returned ⟨.unit, cm (wide n) bs j⟩)
+      (stateV2 (frameV2 seekId 0 0 [iv .unit, iv me, iv (num j), .dead]) (cm (wide n) bs i)
+        (mem (wide n) bs i)) := by
+  let st (k : Nat) (l3 : LocalSlot) (m : MemoryState) :=
+    stateV2 (frameV2 seekId 0 k [iv .unit, iv me, iv (num j), l3]) (cm (wide n) bs i) m
+  refine runsV2_step (s' := st 1 un (mem (wide n) bs i)) rfl ?_
+  refine runsV2_step (s' := st 2 (iv (num j)) (mem (wide n) bs i)) ?_ ?_
+  · exact evalStepV2_assign_local (body := seekBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok (numOk j) rfl rfl)
+  refine runsV2_step (s' := st 3 un (mem (wide n) bs j)) ?_ ?_
+  · rw [evalStepV2_stmt (body := seekBody) rfl rfl rfl]
+    unfold evalStatementV2
+    dsimp only
+    rw [show placeStaticTyV2 seekBody.locals ⟨1, [.deref, .field 1 usize]⟩ = some usize from rfl]
+    dsimp only
+    rw [show resolvePlaceDestV2 seekBody.locals [iv .unit, iv me, iv (num j), iv (num j)]
+      (mem (wide n) bs i) ⟨1, [.deref, .field 1 usize]⟩ usize =
+        .ok (.derefProjected Cursor ⟨24, 3⟩ usize 16 ⟨some 1, 0, .isize⟩) from rfl]
+    dsimp only
+    rw [show evalRvalueV2 seekBody.locals [iv .unit, iv me, iv (num j), iv (num j)]
+      (mem (wide n) bs i) usize (.use (.move ⟨3, []⟩)) seekBody.vtables =
+        .ok (num j, [iv .unit, iv me, iv (num j), un], mem (wide n) bs i) from rfl]
+    dsimp only
+    rw [writeSelf rfl (numOk j) (seekStore n i j bs)]
+    rfl
+  refine runsV2_step (s' := st 4 .dead (mem (wide n) bs j)) rfl ?_
+  refine runsV2_step (s' := st 5 .dead (mem (wide n) bs j)) rfl ?_
+  exact runsV2_done (out := .returned ⟨.unit, cm (wide n) bs j⟩) rfl rfl
+
+/-! ### `Source::has` -/
+
+noncomputable abbrev hasProg := entryProgForBody Captured.program hasId
+abbrev words? : MirTy := .option (.ref .shared (.slice U))
+
+/-- The first field of `Source`, read as an `Option<&[u64]>`. -/
+structure Words (ws : List AllocByte) (v : Option Val) (bs : List AllocByte) (i : UInt64) :
+    Prop where
+  size : ws.length = 16
+  here : decodeValV2 profileV2TargetEndian words? ws = .ok (some (.optionVal v))
+  stored : refDataValidV2 (mem ws bs i) [1] words? (.optionVal v) = .ok ()
+
+theorem Words.load {ws : List AllocByte} {v : Option Val} (w : Words ws v bs i) (mu : Bool) :
+    loadRefHolderV2 (mem ws bs i) mu words? ⟨some 1, 0, .isize⟩ = .ok (1, .optionVal v) := by
+  have len : (ws ++ word8 i).length = 24 := by rw [List.length_append, w.size]; rfl
+  have b : isInBounds (holder ws i) (0 : UInt64).toNat 16 = true := by
+    change Nat.ble 16 (ws ++ word8 i).length = true
+    rw [len]; rfl
+  unfold loadRefHolderV2
+  rw [show layoutOfTyV2 words? = some ⟨16, 3⟩ from rfl]
+  dsimp only
+  rw [show findAllocation 1 (mem ws bs i).allocations = some (holder ws i) from rfl]
+  dsimp only
+  rw [b, show ((ws ++ word8 i).drop (0 : UInt64).toNat).take 16 = ws from by
+    rw [show (0 : UInt64).toNat = 0 from rfl, List.drop_zero, ← w.size, List.take_left], w.here]
+  cases mu <;> rfl
+
+theorem Words.valid {ws : List AllocByte} {v : Option Val} (w : Words ws v bs i) (mu : Mutability) :
+    refHolderValidV2 (mem ws bs i) mu words? ⟨some 1, 0, .isize⟩ = .ok () := by
+  unfold refHolderValidV2
+  rw [show isRefHolderTyV2 words? = true from rfl, w.load]
+  exact w.stored
+
+theorem Words.query {ws : List AllocByte} {v : Option Val} (w : Words ws v bs i) :
+    loadOptionRefV2 (mem ws bs i) .shared (.ref .shared (.slice U)) ⟨some 1, 0, .isize⟩ =
+      .ok v := by
+  have len : (ws ++ word8 i).length = 24 := by rw [List.length_append, w.size]; rfl
+  have b : isInBounds (holder ws i) 0 16 = true := by
+    change Nat.ble 16 (ws ++ word8 i).length = true
+    rw [len]; rfl
+  have valid : refValidInMem (mem ws bs i) .shared words? me = .ok () := by
+    have e : refValidInMem (mem ws bs i) .shared words? me =
+        refHolderValidV2 (mem ws bs i) .shared words? ⟨some 1, 0, .isize⟩ := rfl
+    rw [e, w.valid]
+  have load : loadIndirectV2 (mem ws bs i) words? ⟨1, 0⟩ = .ok (some (.optionVal v)) := by
+    have rd := readBytes_ok_of_alloc (m := mem ws bs i) (place := ⟨1, 0⟩) (size := 16)
+      (alignLog2 := 3) (a := holder ws i) rfl rfl b rfl
+    unfold loadIndirectV2
+    rw [show layoutOfTyV2 words? = some ⟨16, 3⟩ from rfl]
+    dsimp only
+    rw [rd]
+    dsimp only
+    rw [show ((ws ++ word8 i).drop 0).take 16 = ws from by
+      rw [List.drop_zero, ← w.size, List.take_left]]
+    exact w.here
+  change loadOptionOfRefV2 (mem ws bs i) .shared (.ref .shared (.slice U)) _ = _
+  unfold loadOptionOfRefV2
+  dsimp only
+  rw [show (!isRefHolderTyV2 (.option (.ref .shared (.slice U)))) = false from rfl, valid]
+  dsimp only
+  rw [show (0 : UInt64).toNat = 0 from rfl, load]
+  rfl
+
+theorem hasRuns {ws : List AllocByte} {v : Option Val} (w : Words ws v bs i)
+    (addr : placeAddrV2 hasBody.locals [un, iv me, un] (mem ws bs i) true 1
+      [.deref, .field 0 words?] =
+      .ok (words?, .shared, ⟨some 1, 0, .isize⟩, [un, iv me, un], mem ws bs i) := by rfl) :
+    RunsV2 hasProg (fun out => out = .returned ⟨.bool v.isSome, cm ws bs i⟩)
+      (stateV2 (frameV2 hasId 0 0 [un, iv me, .dead]) (cm ws bs i) (mem ws bs i)) := by
+  let st (b k : Nat) (l0 l2 : LocalSlot) :=
+    stateV2 (frameV2 hasId b k [l0, iv me, l2]) (cm ws bs i) (mem ws bs i)
+  refine runsV2_step (s' := st 0 1 un un) rfl ?_
+  refine runsV2_step (s' := st 0 2 un (iv me)) ?_ ?_
+  · have borrow : evalRvalueV2 hasBody.locals [un, iv me, un] (mem ws bs i) (.ref .shared words?)
+        (.ref .shared ⟨1, [.deref, .field 0 words?]⟩) hasBody.vtables =
+        .ok (me, [un, iv me, un], mem ws bs i) := by
+      change evalRefRvalueV2 hasBody.locals [un, iv me, un] (mem ws bs i) (.ref .shared words?)
+        .shared ⟨1, [.deref, .field 0 words?]⟩ hasBody.vtables = _
+      unfold evalRefRvalueV2
+      dsimp only
+      rw [show resolveIndexProjsV2 hasBody.locals [un, iv me, un] (mem ws bs i)
+        [.deref, .field 0 words?] = .ok [.deref, .field 0 words?] from rfl]
+      dsimp only
+      rw [show pathIsUnderAlignedV2
+        (((Trusted.MirSemantics.getElem? hasBody.locals 1)).getD .unsupported)
+        [.deref, .field 0 words?] = false from rfl]
+      rw [addr]
+      dsimp only
+      rw [show refValidInMem (mem ws bs i) .shared words? (.ptr ⟨some 1, 0, .isize⟩) =
+        refHolderValidV2 (mem ws bs i) .shared words? ⟨some 1, 0, .isize⟩ from rfl, w.valid]
+      rfl
+    exact evalStepV2_assign_local (body := hasBody) rfl rfl rfl rfl borrow rfl
+  refine runsV2_step (s' := st 1 0 (iv (.bool v.isSome)) un) ?_ ?_
+  · have call : execCoreCallOpWithMemOutcome (mem ws bs i) (.optionIsSome (.ref .shared (.slice U)))
+        [(.ref .shared words?, me)] .bool = .ok (.bool v.isSome) (mem ws bs i) := by
+      change CoreCallOutcome.ofExcept (match loadOptionRefV2 (mem ws bs i) .shared
+          (.ref .shared (.slice U)) ⟨some 1, 0, .isize⟩ with
+        | .error k => .error k
+        | .ok optV => .ok (.bool optV.isSome, mem ws bs i)) = _
+      rw [w.query]
+      rfl
+    exact evalStepV2_coreCall_ok (body := hasBody) rfl rfl rfl rfl rfl rfl rfl rfl call rfl
+  refine runsV2_step (s' := st 1 1 (iv (.bool v.isSome)) .dead) rfl ?_
+  exact runsV2_done (out := .returned ⟨.bool v.isSome, cm ws bs i⟩) rfl rfl
+
+theorem someWords (span : Span bs 0 n) (i : UInt64) : Words (wide n) (some (words n)) bs i where
+  size := rfl
+  here := by
+    have h : decodeValV2 profileV2TargetEndian words? (wide n) =
+        .ok (some (.optionVal (some (viewAt 2
+      (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 (0 : UInt64).toNat)))
+      (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 n.toNat))))))) := rfl
+    rw [h, decode, decode]
+  stored := by
+    change sliceValidInMemFromV2 (mem (wide n) bs i) false [1] U ⟨some 2, 0, .isize⟩ n = _
+    rw [stored span]
+
+theorem noneWords (bs : List AllocByte) (i : UInt64) : Words noneBytes none bs i :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem hasSome (span : Span bs 0 n) (i : UInt64) :
+    RunsV2 hasProg (fun out => out = .returned ⟨.bool true, cm (wide n) bs i⟩)
+      (stateV2 (frameV2 hasId 0 0 [un, iv me, .dead]) (cm (wide n) bs i) (mem (wide n) bs i)) :=
+  hasRuns (someWords span i)
+
+theorem hasNone (bs : List AllocByte) (i : UInt64) :
+    RunsV2 hasProg (fun out => out = .returned ⟨.bool false, cm noneBytes bs i⟩)
+      (stateV2 (frameV2 hasId 0 0 [un, iv me, .dead]) (cm noneBytes bs i) (mem noneBytes bs i)) :=
+  hasRuns (noneWords bs i)
+
+/-! ### `Source::refill` -/
+
+noncomputable abbrev refillProg := entryProgForBody Captured.program refillId
+
+theorem refillWords (n i : UInt64) (bs : List AllocByte) :
+    storeIndirectV2 (mem noneBytes bs i) words? ⟨1, 0 + 0⟩ (.optionVal (some (words n))) =
+      .ok (mem (wide n) bs i) := rfl
+
+theorem refillAt (n i : UInt64) (bs : List AllocByte) :
+    storeIndirectV2 (mem (wide n) bs i) usize ⟨1, 0 + 16⟩ (num 0) = .ok (mem (wide n) bs 0) :=
+  seekStore n i 0 bs
+
+theorem refillRuns (span : Span bs 0 n) (i : UInt64) :
+    RunsV2 refillProg (fun out => out = .returned ⟨.unit, cm (wide n) bs 0⟩)
+      (stateV2 (frameV2 refillId 0 0 [iv .unit, iv me, iv (words n), .dead, .dead])
+        (cm noneBytes bs i) (mem noneBytes bs i)) := by
+  let st (k : Nat) (m : MemoryState) (l3 l4 : LocalSlot) :=
+    stateV2 (frameV2 refillId 0 k [iv .unit, iv me, iv (words n), l3, l4]) (cm noneBytes bs i) m
+  let m₀ := mem noneBytes bs i
+  let m₁ := mem (wide n) bs i
+  let m₂ := mem (wide n) bs 0
+  let some? := iv (.optionVal (some (words n)))
+  have valid : ∀ m : MemoryState, findAllocation 2 m.allocations = some (bufAt 2 bs) →
+      refValidInMem m .shared (.slice U) (words n) = .ok () := fun m h => span.validAt 2 h .shared
+  refine runsV2_step (s' := st 1 m₀ un .dead) rfl ?_
+  refine runsV2_step (s' := st 2 m₀ un un) rfl ?_
+  refine runsV2_step (s' := st 3 m₀ un (iv (words n))) ?_ ?_
+  · have borrow : evalRvalueV2 refillBody.locals [iv .unit, iv me, iv (words n), un, un] m₀
+        (.ref .shared (.slice U)) (.ref .shared ⟨2, [.deref]⟩) refillBody.vtables =
+        .ok (words n, [iv .unit, iv me, iv (words n), un, un], m₀) := by
+      change (match refValidInMem m₀ .shared (.slice U) (words n) with
+        | .error k => Except.error k
+        | .ok () => .ok (words n, [iv .unit, iv me, iv (words n), un, un], m₀)) = _
+      rw [valid m₀ rfl]
+    exact evalStepV2_assign_local (body := refillBody) rfl rfl rfl rfl borrow rfl
+  refine runsV2_step (s' := st 4 m₀ some? un) rfl ?_
+  refine runsV2_step (s' := st 5 m₀ some? .dead) rfl ?_
+  refine runsV2_step (s' := st 6 m₁ un .dead) ?_ ?_
+  · rw [evalStepV2_stmt (body := refillBody) rfl rfl rfl]
+    unfold evalStatementV2
+    dsimp only
+    rw [show placeStaticTyV2 refillBody.locals ⟨1, [.deref, .field 0 words?]⟩ = some words?
+      from rfl]
+    dsimp only
+    rw [show resolvePlaceDestV2 refillBody.locals [iv .unit, iv me, iv (words n), some?, .dead] m₀
+      ⟨1, [.deref, .field 0 words?]⟩ words? =
+        .ok (.derefProjected Source ⟨24, 3⟩ words? 0 ⟨some 1, 0, .isize⟩) from rfl]
+    dsimp only
+    have moved : evalRvalueV2 refillBody.locals [iv .unit, iv me, iv (words n), some?, .dead] m₀
+        words? (.useRetag (.move ⟨3, []⟩)) refillBody.vtables =
+        .ok (.optionVal (some (words n)), [iv .unit, iv me, iv (words n), un, .dead], m₀) := by
+      change (if !(match refValidInMem m₀ .shared (.slice U) (words n) with
+          | .ok () => true
+          | .error _ => false) then Except.error FaultKind.undefined
+        else .ok (Val.optionVal (some (words n)),
+          [iv .unit, iv me, iv (words n), un, .dead], m₀)) = _
+      rw [valid m₀ rfl]
+      rfl
+    rw [moved]
+    dsimp only
+    rw [writeSelf rfl rfl (refillWords n i bs)]
+    rfl
+  refine runsV2_step (s' := st 7 m₁ .dead .dead) rfl ?_
+  refine runsV2_step (s' := st 8 m₂ .dead .dead) ?_ ?_
+  · rw [evalStepV2_stmt (body := refillBody) rfl rfl rfl]
+    unfold evalStatementV2
+    dsimp only
+    rw [show placeStaticTyV2 refillBody.locals ⟨1, [.deref, .field 1 usize]⟩ = some usize from rfl]
+    dsimp only
+    rw [show resolvePlaceDestV2 refillBody.locals [iv .unit, iv me, iv (words n), .dead, .dead] m₁
+      ⟨1, [.deref, .field 1 usize]⟩ usize =
+        .ok (.derefProjected Source ⟨24, 3⟩ usize 16 ⟨some 1, 0, .isize⟩) from rfl]
+    dsimp only
+    rw [show evalRvalueV2 refillBody.locals [iv .unit, iv me, iv (words n), .dead, .dead] m₁ usize
+      (.use (.constant ⟨usize, .scalar (BitVec.ofNat 128 0)⟩)) refillBody.vtables =
+        .ok (num 0, [iv .unit, iv me, iv (words n), .dead, .dead], m₁) from rfl]
+    dsimp only
+    rw [writeSelf rfl rfl (refillAt n i bs)]
+    rfl
+  refine runsV2_step (s' := st 9 m₂ .dead .dead) rfl ?_
+  exact runsV2_done (out := .returned ⟨.unit, cm (wide n) bs 0⟩) rfl rfl
+
+/-! ### The four methods -/
+
+theorem conclude {p : Program} {q : Query} {s : State} {post : TerminalOut → Prop}
+    (init : initStateV2 p q = .ok s) (run : RunsV2 p post s) :
+    SatisfiesPostV2 p q post ∧ ¬ DivergesV2 p q ∧ ∃ out, BehaviorV2 p q out ∧ post out :=
+  let ⟨fuel, h⟩ := execProgV2_of_runsV2 init run
+  wellFormed_and_spec_of_execV2_base p q fuel post h
+
+/-- A call that leaves the words `words n` in `self` leaves the caller safe. -/
+theorem kept (ws bs : List AllocByte) (n i j : UInt64) :
+    leavesUsablePtrsV2 (cm ws bs i) (cm (wide n) bs j) = true := by
+  change (true && (!bytesGainUnusablePtrV2 (cm (wide n) bs j).allocations bs bs && true)) = true
+  rw [bytesGainUnusablePtrV2_self]
+  rfl
+
+/-- `current` returns the element at the cursor, and panics past the end. -/
+theorem current (span : Span bs 0 n) (prov : maxByteProvAllocId bs = 0) (i : UInt64) :
+    let q : Query := { args := [me], callerMem := cm (wide n) bs i }
+    SatisfiesPostV2 currentProg q (currentPost bs n i) ∧ ¬ DivergesV2 currentProg q ∧
+      ∃ out, BehaviorV2 currentProg q out ∧ currentPost bs n i out := by
+  have entry : ValidEntryArgsV2 currentBody { args := [me], callerMem := cm (wide n) bs i } := by
+    refine (cursorSelf span i).entry (mu := .shared) (inner := [(false, some 2, [])]) (rest := [])
+      span.size prov (k := 2) rfl (.inr rfl) rfl rfl rfl rfl rfl rfl rfl ?_ rfl rfl rfl
+    change spansPairwiseDisjoint [(false, 2, 0, n.toNat * 8), (false, 1, 0, 24)] = true
+    dsimp only [spansPairwiseDisjoint, spanDisjointWith, spanDisjoint]
+    cases Nat.beq (n.toNat * 8) 0 <;> rfl
+  have init := BodyCtx.initStateV2_ok_frameV2 ⟨currentProg, currentId, currentBody⟩ rfl
+    (by decide +kernel) entry
+  dsimp only at init
+  rw [entryMem (k := 2) rfl (.inr rfl) prov] at init
+  exact conclude init (currentRuns span)
+
+/-- What `LeavesCallersSafeV2` asks about the call `q`. -/
+abbrev LeavesCallerSafe (p : Program) (q : Query) : Prop :=
+  ∀ out, BehaviorV2 p q out → leavesCallerSafeV2 q.callerMem out = true
+
+/-- The claim about the crate has that part, because these two functions can
+store a reference through `&mut self`. -/
+theorem storing_functions :
+    bodyStoresRefsV2 seekBody = true ∧ bodyStoresRefsV2 refillBody = true ∧
+      bodyStoresRefsV2 hasBody = false ∧ bodyStoresRefsV2 currentBody = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- `seek` moves the cursor and keeps the words, although it could store
+others through `&mut self`. -/
+theorem seek (span : Span bs 0 n) (prov : maxByteProvAllocId bs = 0) (i j : UInt64) :
+    let q : Query := { args := [me, num j], callerMem := cm (wide n) bs i }
+    let post := fun out => out = TerminalOut.returned ⟨.unit, cm (wide n) bs j⟩
+    LeavesCallerSafe seekProg q ∧ SatisfiesPostV2 seekProg q post ∧ ¬ DivergesV2 seekProg q ∧
+      ∃ out, BehaviorV2 seekProg q out ∧ post out := by
+  have args : checkArgsMatchV2 [me, num j] [.ref .mut Cursor, usize] = true := by
+    change (true && (checkValV2 (num j) usize && true)) = true
+    rw [numOk]; rfl
+  have entry : ValidEntryArgsV2 seekBody
+      { args := [me, num j], callerMem := cm (wide n) bs i } := by
+    refine (cursorSelf span i).entry (mu := .mut) (inner := [(false, some 2, [])]) (rest := [])
+      span.size prov (k := 2) rfl (.inr rfl) rfl args rfl rfl rfl rfl rfl ?_ rfl rfl rfl
+    change spansPairwiseDisjoint [(false, 2, 0, n.toNat * 8), (true, 1, 0, 24)] = true
+    dsimp only [spansPairwiseDisjoint, spanDisjointWith, spanDisjoint]
+    cases Nat.beq (n.toNat * 8) 0 <;> rfl
+  have init := BodyCtx.initStateV2_ok_frameV2 ⟨seekProg, seekId, seekBody⟩ rfl
+    (by decide +kernel) entry
+  dsimp only at init
+  rw [entryMem (k := 2) rfl (.inr rfl) prov] at init
+  have h := conclude init (seekRuns bs n i j)
+  exact ⟨fun out hOut => by rw [h.1.2 out hOut]; exact kept _ bs n i j, h⟩
+
+/-- `has` tells the two states of the field apart. -/
+theorem has {ws : List AllocByte} {v : Option Val} {k : Nat} {roots : List OwnedRootV2}
+    (s : Self Source (.tuple [.optionVal v, num i]) ws bs i) (small : bs.length < isizeMaxBytes)
+    (prov : maxByteProvAllocId bs = 0) (one : maxByteProvAllocId (ws ++ word8 i) = k)
+    (le : k = 0 ∨ k = 2)
+    (apart : spansPairwiseDisjoint (nestedOwnedWalkSpansV2 (mem ws bs i)
+      (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) true (true && Mutability.beq .shared .mut) none
+        Source (.tuple [.optionVal v, num i]) ++ nestedOwnedAccessSpansList (mem ws bs i) [] [] ++
+        ((Mutability.beq .shared .mut, 1, 0, 24) :: refAccessSpansList [] [])) = true)
+    (here : refDataRootsV2 (mem ws bs i) Source (.tuple [.optionVal v, num i]) = some roots)
+    (tree : (let all := (false, some 1, []) :: roots.map (fun r => (false && r.1, r.2)) ++ []
+      all.all ownedRootSelfOkV2 && ownedRootsPairwiseOkV2 all) = true)
+    (run : RunsV2 hasProg (fun out => out = .returned ⟨.bool v.isSome, cm ws bs i⟩)
+      (stateV2 (frameV2 hasId 0 0 [un, iv me, .dead]) (cm ws bs i) (mem ws bs i))) :
+    let q : Query := { args := [me], callerMem := cm ws bs i }
+    let post := fun out => out = TerminalOut.returned ⟨.bool v.isSome, cm ws bs i⟩
+    SatisfiesPostV2 hasProg q post ∧ ¬ DivergesV2 hasProg q ∧
+      ∃ out, BehaviorV2 hasProg q out ∧ post out := by
+  have entry : ValidEntryArgsV2 hasBody { args := [me], callerMem := cm ws bs i } :=
+    s.entry (mu := .shared) (rest := []) small prov one le rfl rfl rfl rfl rfl rfl rfl apart here
+      rfl tree
+  have init := BodyCtx.initStateV2_ok_frameV2 ⟨hasProg, hasId, hasBody⟩ rfl
+    (by decide +kernel) entry
+  dsimp only at init
+  rw [entryMem one le prov] at init
+  exact conclude init run
+
+theorem has_some (span : Span bs 0 n) (prov : maxByteProvAllocId bs = 0) (i : UInt64) :
+    let q : Query := { args := [me], callerMem := cm (wide n) bs i }
+    let post := fun out => out = TerminalOut.returned ⟨.bool true, cm (wide n) bs i⟩
+    SatisfiesPostV2 hasProg q post ∧ ¬ DivergesV2 hasProg q ∧
+      ∃ out, BehaviorV2 hasProg q out ∧ post out := by
+  refine has (someSelf span i) span.size prov (k := 2) rfl (.inr rfl)
+    (roots := [(false, some 2, [])]) ?_ rfl rfl (hasSome span i)
+  change spansPairwiseDisjoint [(false, 2, 0, n.toNat * 8), (false, 1, 0, 24)] = true
+  dsimp only [spansPairwiseDisjoint, spanDisjointWith, spanDisjoint]
+  cases Nat.beq (n.toNat * 8) 0 <;> rfl
+
+theorem has_none (small : bs.length < isizeMaxBytes) (prov : maxByteProvAllocId bs = 0)
+    (i : UInt64) :
+    let q : Query := { args := [me], callerMem := cm noneBytes bs i }
+    let post := fun out => out = TerminalOut.returned ⟨.bool false, cm noneBytes bs i⟩
+    SatisfiesPostV2 hasProg q post ∧ ¬ DivergesV2 hasProg q ∧
+      ∃ out, BehaviorV2 hasProg q out ∧ post out :=
+  has (noneSelf bs i) small prov (k := 0) rfl (.inl rfl) (roots := []) rfl rfl rfl (hasNone bs i)
+
+/-- `refill` stores the reference that it was given behind `&mut self`. -/
+theorem refill (span : Span bs 0 n) (prov : maxByteProvAllocId bs = 0) (i : UInt64) :
+    let q : Query := { args := [me, words n], callerMem := cm noneBytes bs i }
+    let post := fun out => out = TerminalOut.returned ⟨.unit, cm (wide n) bs 0⟩
+    LeavesCallerSafe refillProg q ∧ SatisfiesPostV2 refillProg q post ∧
+      ¬ DivergesV2 refillProg q ∧ ∃ out, BehaviorV2 refillProg q out ∧ post out := by
+  have valid : refsValidInMemList (mem noneBytes bs i) [.ref .shared (.slice U)] [words n] =
+      true := by
+    rw [refsValidInMemList, span.refAt 2 (m := mem noneBytes bs i) rfl .shared]; rfl
+  have entry : ValidEntryArgsV2 refillBody
+      { args := [me, words n], callerMem := cm noneBytes bs i } := by
+    refine (noneSelf bs i).entry (mu := .mut) (inner := []) (rest := [(false, some 2, [])])
+      span.size prov (k := 0) rfl (.inl rfl) rfl rfl rfl rfl valid rfl rfl ?_ rfl rfl rfl
+    change spansPairwiseDisjoint [(true, 1, 0, 24), (false, 2, 0, n.toNat * 8)] = true
+    dsimp only [spansPairwiseDisjoint, spanDisjointWith, spanDisjoint]
+    cases Nat.beq (n.toNat * 8) 0 <;> rfl
+  have init := BodyCtx.initStateV2_ok_frameV2 ⟨refillProg, refillId, refillBody⟩ rfl
+    (by decide +kernel) entry
+  dsimp only at init
+  rw [entryMem (k := 0) rfl (.inl rfl) prov] at init
+  have h := conclude init (refillRuns span i)
+  exact ⟨fun out hOut => by rw [h.1.2 out hOut]; exact kept _ bs n i 0, h⟩
+
+end RefHolderProof

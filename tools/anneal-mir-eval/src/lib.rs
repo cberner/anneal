@@ -31,6 +31,7 @@ extern crate alloc;
 pub mod counterexample;
 pub mod eval;
 pub mod ir;
+mod iterators;
 pub mod memory;
 pub mod ops;
 pub mod panic_repro;
@@ -56,6 +57,7 @@ pub use ir::{
     SimdElemTy, Statement, StdlibCrate, StructLayout, StructTy, SysrootNumKind, SysrootNumOp,
     Terminator, Ty, UnOp, UnionTy, UnwindAction, VtableDesc, VtableMethod, X86Requirement,
 };
+pub use iterators::with_program;
 pub use memory::{
     Allocation, CallerMemory, LayoutData, MAX_HOST_ALLOC_BYTES, MAX_HOST_DECODE_NODES,
     MAX_HOST_ZST_ARRAY_ELEMS, MemPlace, MemoryState, RefAccessSpan, TargetEndian,

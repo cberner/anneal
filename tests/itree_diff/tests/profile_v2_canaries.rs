@@ -213,7 +213,8 @@ fn check_iterator_termination(
     let root = workspace_anneal_root().unwrap();
     let cache = resolve_default_cache_root(&root);
     let session = LeanTraceSession::prepare(&root, &cache).unwrap();
-    let names = cases.iter().map(|(name, _, _)| name.to_string()).collect::<Vec<_>>();
+    let names = cases.iter().map(|(name, _, _)| name.to_string());
+    let names: Vec<_> = names.collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let capture = session.capture_rust_source(&cache, "iterators", src, &names);
     let CaptureAttempt::Captured(arts) = capture else { panic!("capture: {capture:?}") };
     let mut proof = String::from(
@@ -439,6 +440,265 @@ fn captured_wide_signed_range_loops_terminate() {
         ("i128", "i128", true),
         ("isize", "isize", true),
     ]);
+}
+
+/// Methods on structs that hold references, called through `&self` and
+/// `&mut self`: an indexed read of a stored slice, a write next to it, and both
+/// states of an `Option<&[T]>` field, which has the null niche layout.
+#[test]
+fn captured_reference_holders_terminate() {
+    check_iterator_termination(
+        r#"
+        pub struct Cursor<'a> { words: &'a [u64], at: usize }
+        impl Cursor<'_> {
+            pub fn current(&self) -> u64 { self.words[self.at] }
+            pub fn seek(&mut self, at: usize) { self.at = at; }
+        }
+        pub struct Source<'a> { words: Option<&'a [u64]>, at: usize }
+        impl<'a> Source<'a> {
+            pub fn has(&self) -> bool { self.words.is_some() }
+            pub fn refill(&mut self, words: &'a [u64]) { self.words = Some(words); self.at = 0; }
+        }
+        "#,
+        &[
+            ("Cursor::<'_>::current", "{ args := [me], callerMem := memory slice 1 }", "result 9"),
+            (
+                "Cursor::<'_>::seek",
+                "{ args := [me, index 5], callerMem := memory slice 1 }",
+                "holds slice 5",
+            ),
+            ("Source::<'a>::has", "{ args := [me], callerMem := memory slice 1 }", "answer true"),
+            (
+                "Source::<'a>::has",
+                "{ args := [me], callerMem := memory noSlice 1 }",
+                "answer false",
+            ),
+            (
+                "Source::<'a>::refill",
+                "{ args := [me, .slicePtr ⟨some 2, 0, .isize⟩ 2], callerMem := memory noSlice 1 }",
+                "holds slice 0",
+            ),
+        ],
+        r#"
+def number (n : UInt8) : List AllocByte := .init n none :: List.replicate 7 (.init 0 none)
+def slice : List AllocByte := List.replicate 8 (.init 0 (some 2)) ++ number 2
+def noSlice : List AllocByte := List.replicate 8 (.init 0 none) ++ List.replicate 8 .uninit
+def alloc (id : Nat) (bytes : List AllocByte) : Allocation :=
+  { allocId := id, alignLog2 := 3, mutability := .mut, bytes := bytes }
+def memory (words : List AllocByte) (at_ : UInt8) : CallerMemory :=
+  ⟨[alloc 1 (words ++ number at_), alloc 2 (number 7 ++ number 9)]⟩
+def me : Val := .ptr ⟨some 1, 0, .isize⟩
+def index (n : Nat) : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩
+def answer (b : Bool) (out : Out) : Bool :=
+  match out.ret with
+  | .bool r => r == b
+  | _ => false
+def same : AllocByte → AllocByte → Bool
+  | .init a p, .init b q => a == b && p == q
+  | .uninit, .uninit => true
+  | _, _ => false
+def holds (words : List AllocByte) (at_ : UInt8) (out : Out) : Bool :=
+  match out.callerMem.allocations with
+  | [self, _] =>
+    self.bytes.length == 24 && (self.bytes.zip (words ++ number at_)).all fun (a, b) => same a b
+  | _ => false
+"#,
+        |ids| {
+            let mut aliases = String::new();
+            for (path, id) in ids {
+                let name = path.rsplit("::").next().unwrap();
+                aliases.push_str(&format!(
+                    "\nabbrev {name}Body := Captured.body_{id}\nabbrev {name}Id : DefId := {id}\n"
+                ));
+            }
+            aliases + include_str!("SliceSpan.lean.in") + include_str!("RefHolder.lean.in")
+        },
+        &[],
+    );
+}
+
+/// A call may store a reference in memory that its caller keeps, but not one to
+/// a buffer of the caller that it frees: a `Box` or `Vec` passed by value, a
+/// `Vec` that moves when it grows, or a `Box` that an assignment replaces. The
+/// borrow checker rejects that, so each function extends a lifetime by
+/// `transmute`. Such a call does not fault, but `leavesCallerSafeV2` is false
+/// for it, whether it returns or unwinds.
+#[test]
+fn captured_calls_leave_no_reference_to_memory_they_free() {
+    let source = r#"
+        use core::mem::transmute;
+        pub struct Slot<'a> { pub bytes: &'a [u8], pub at: usize }
+        pub fn boxed<'a>(v: Box<u8>, p: &mut &'a u8) {
+            let r: &u8 = &*v;
+            *p = unsafe { transmute::<&u8, &'a u8>(r) };
+        }
+        pub fn option<'a>(v: Box<u8>, p: &mut Option<&'a u8>) {
+            let r: &u8 = &*v;
+            *p = Some(unsafe { transmute::<&u8, &'a u8>(r) });
+        }
+        pub fn nested<'a>(v: Box<u8>, p: &mut &mut &'a u8) {
+            let r: &u8 = &*v;
+            **p = unsafe { transmute::<&u8, &'a u8>(r) };
+        }
+        pub fn vec<'a>(v: Vec<u8>, p: &mut &'a [u8]) {
+            let r: &[u8] = &*v;
+            *p = unsafe { transmute::<&[u8], &'a [u8]>(r) };
+        }
+        pub fn field<'a>(v: Vec<u8>, p: &mut Slot<'a>) {
+            let r: &[u8] = &*v;
+            p.bytes = unsafe { transmute::<&[u8], &'a [u8]>(r) };
+        }
+        pub fn local<'a>(p: &mut &'a u8) {
+            let v = 1;
+            *p = unsafe { transmute::<&u8, &'a u8>(&v) };
+        }
+        pub fn grown<'a>(v: &mut Vec<u8>, p: &mut &'a [u8]) {
+            let r: &[u8] = &**v;
+            *p = unsafe { transmute::<&[u8], &'a [u8]>(r) };
+            v.push(1);
+        }
+        pub fn replaced<'a>(v: &mut Box<u8>, p: &mut &'a u8) {
+            let r: &u8 = &**v;
+            *p = unsafe { transmute::<&u8, &'a u8>(r) };
+            *v = Box::new(3);
+        }
+        pub fn unwinds<'a>(v: Box<u8>, p: &mut &'a u8) {
+            let r: &u8 = &*v;
+            *p = unsafe { transmute::<&u8, &'a u8>(r) };
+            if **p == 7 {
+                panic!("the box is dropped");
+            }
+        }
+        pub fn other<'a>(v: Vec<u8>, p: &mut &'a [u8], q: &'a [u8]) { *p = q; drop(v); }
+        pub fn checked<'a>(p: &mut &'a u8, q: &'a u8, at: usize) {
+            *p = q;
+            assert!(at < 1, "no byte at {at}");
+        }
+    "#;
+    let cases = [
+        ("boxed", "returned false", "{ args := [box, slot], callerMem := thin }"),
+        ("option", "returned false", "{ args := [box, slot], callerMem := thin }"),
+        ("nested", "returned false", "{ args := [box, .ptr (start 5)], callerMem := thin }"),
+        ("vec", "returned false", "{ args := [vec, slot], callerMem := wide 1 }"),
+        ("field", "returned false", "{ args := [vec, slot], callerMem := wide 1 }"),
+        ("local", "returned false", "{ args := [slot], callerMem := thin }"),
+        ("grown", "returned false", "{ args := [owner, slot], callerMem := wide 1 }"),
+        ("replaced", "returned false", "{ args := [owner, slot], callerMem := thin }"),
+        ("unwinds", "unwound false", "{ args := [box, slot], callerMem := thin }"),
+        // The `Vec` has room to grow in place, and the other references are to
+        // memory that the call does not free.
+        ("grown", "returned true", "{ args := [owner, slot], callerMem := wide 2 }"),
+        (
+            "other",
+            "returned true",
+            "{ args := [vec, slot, .slicePtr (start 3) 1], callerMem := wide 1 }",
+        ),
+        (
+            "checked",
+            "returned true",
+            "{ args := [slot, .ptr (start 3), num 0], callerMem := thin }",
+        ),
+        ("checked", "unwound true", "{ args := [slot, .ptr (start 3), num 1], callerMem := thin }"),
+    ];
+    let mut checks = String::from(
+        r#"import Anneal.MirWp.Core
+import Captured
+open Trusted.MirAst Trusted.MirSemantics
+
+/-- How a call ends, and whether that leaves its caller safe. -/
+inductive End | returned (safe : Bool) | unwound (safe : Bool) | other
+def End.is : End → End → Bool
+  | .returned a, .returned b | .unwound a, .unwound b => a == b
+  | _, _ => false
+
+noncomputable def endWithin (p : Program) (before : CallerMemory) : Nat → State → End :=
+  @Nat.rec (fun _ => State → End) (fun _ => .other)
+    (fun _ ih s =>
+      match evalStepV2 p s with
+      | .step next => ih next
+      | .done out =>
+        match out with
+        | .returned _ => .returned (leavesCallerSafeV2 before out)
+        | .unwound _ => .unwound (leavesCallerSafeV2 before out)
+        | .aborted _ => .other
+      | .fault _ => .other)
+
+noncomputable def endOf (id : DefId) (q : Query) : End :=
+  let p := entryProgForBody Captured.program id
+  match Captured.program.bodies[id]?.map bodyStoresRefsV2, initStateV2 p q with
+  | some true, .ok s => endWithin p q.callerMem 64 s
+  | _, _ => .other
+
+def start (id : Nat) : PtrVal := ⟨some id, 0, .isize⟩
+def slot : Val := .ptr (start 1)
+def owner : Val := .ptr (start 4)
+def box : Val := .boxPtr (start 2) none
+def vec : Val := .vec (start 2) 1 1
+def num (n : Nat) : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩
+def pointer (id : Nat) : List AllocByte := List.replicate 8 (.init 0 (some id))
+def number (n : UInt8) : List AllocByte := .init n none :: List.replicate 7 (.init 0 none)
+def alloc (id alignLog2 : Nat) (bytes : List AllocByte) : Allocation :=
+  { allocId := id, alignLog2 := alignLog2, mutability := .mut, bytes := bytes }
+/-- Slot 1 refers to 3, and slot 5 to slot 1. The box in 4 owns 2. -/
+def thin : CallerMemory :=
+  ⟨[alloc 1 3 (pointer 3), alloc 2 0 [.init 7 none], alloc 3 0 [.init 5 none],
+    alloc 4 3 (pointer 2), alloc 5 3 (pointer 1)]⟩
+/-- As `thin`, with a slice in slot 1 and a `Vec` of capacity `cap` in 4. -/
+noncomputable def wide (cap : Nat) : CallerMemory :=
+  ⟨[alloc 1 3 (pointer 3 ++ number 1 ++ number 0),
+    alloc 2 0 (.init 7 none :: List.replicate (cap - 1) .uninit),
+    alloc 3 0 [.init 5 none],
+    alloc 4 3 (encodeVecHandleV2 .little (start 2) (UInt64.ofNat cap) 1)]⟩
+"#,
+    );
+    let root = workspace_anneal_root().unwrap();
+    let cache = resolve_default_cache_root(&root);
+    let session = LeanTraceSession::prepare(&root, &cache).unwrap();
+    let names = cases.iter().map(|(name, ..)| (*name).to_owned());
+    let names: Vec<_> = names.collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let capture = session.capture_rust_source(&cache, "stored_references", source, &names);
+    let CaptureAttempt::Captured(arts) = capture else { panic!("capture: {capture:?}") };
+    for (name, end, query) in cases {
+        let id = arts.body_ids_by_fn[name];
+        checks.push_str(&format!(
+            "\n/-- `{name}` -/\n\
+             example : (endOf {id} {query}).is (.{end}) = true := by decide +kernel\n"
+        ));
+    }
+    let lean_path = session.lean_path_with(Some(&arts.olean_dir)).unwrap();
+    compile_lean(&session, &lean_path, "StoredReferences", &checks);
+}
+
+/// Compile the Lean file `name` with the content `source`, which must have no
+/// error.
+fn compile_lean(session: &LeanTraceSession, lean_path: &str, name: &str, source: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    let lean_file = tmp.path().join(format!("{name}.lean"));
+    fs::write(&lean_file, source).unwrap();
+    let args = [lean_file.into_os_string()];
+    let env_of = |k: &str| env::var_os(k);
+    let inv = build_lean_invocation_with_env(
+        &session.lean_bin,
+        lean_path,
+        &args,
+        Some(tmp.path()),
+        env_of,
+    );
+    let out = run_supervised_with_prefix("anneal-canary-", &inv, Some(tmp.path()), 300).unwrap();
+    let ok = matches!(out.termination, anneal_testkit::Termination::Exited(s) if s.success());
+    let (so, se) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(ok, "Lean {name} ({}): {so}{se}", out.termination.describe());
+}
+
+/// A theorem about a function holds for all of its valid arguments. If a type
+/// of a parameter had none, it would hold for any body.
+#[test]
+fn admitted_parameters_have_valid_arguments() {
+    let root = workspace_anneal_root().unwrap();
+    let cache = resolve_default_cache_root(&root);
+    let session = LeanTraceSession::prepare(&root, &cache).unwrap();
+    let lean_path = session.lean_path_with(None).unwrap();
+    compile_lean(&session, &lean_path, "EntryDomain", include_str!("EntryDomain.lean.in"));
 }
 
 #[test]

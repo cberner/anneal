@@ -2007,6 +2007,40 @@ noncomputable def evalStatementV2 (body : Body) (frame : FrameState)
   | .unsupported => .fault .unsupported
 
 
+/-! ### Steps that only the sequential machine takes -/
+
+/-- Return `true` when only the sequential model borrows `place`: its local
+holds an `Option` of a reference (`isOptionOfRefV2`), and the borrow moves the
+local to memory (`promoteLocalToMemory`). -/
+noncomputable def borrowOnlySequentialV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (place : Place) : Bool :=
+  match getElem? locals place.localId with
+  | some .dead => false
+  | _ => isOptionOfRefV2 ((getElem? bodyLocals place.localId).getD .unsupported)
+
+/-- Return `true` when only the sequential model evaluates `rv`
+(`borrowOnlySequentialV2`). -/
+noncomputable def rvalueOnlySequentialV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) : Rvalue → Bool
+  | .ref _ place | .addressOf _ place =>
+    borrowOnlySequentialV2 bodyLocals locals place
+  | _ => false
+
+/-- Return `true` when the next step of `frame` in `body` is one that only the
+sequential machine takes. The concurrent machine runs `evalStepV2` too, but it
+has no rule for what such a step does: its lists of memory accesses
+(`Trusted.Concurrency.stepAccessesV2`) do not cover the place. So it refuses the
+step. A step that faults because the place cannot be reached is not one. -/
+noncomputable def stepOnlySequentialV2 (body : Body) (frame : FrameState) :
+    Bool :=
+  match getElem? body.basicBlocks frame.blockIdx with
+  | none => false
+  | some bb =>
+    match getElem? bb.statements frame.stmtIdx with
+    | some (.assign _ rv) =>
+      rvalueOnlySequentialV2 body.locals frame.locals rv
+    | _ => false
+
 /-! ### Cluster: AssignV2 — Tree Borrows Assignment & Statement Hooks -/
 
 /-- Destination place representation paired with optional deref pointer tag. -/
@@ -2479,7 +2513,9 @@ noncomputable def evalStatementTb (tmeta : TbTypeMeta) (body : Body)
                     | .ok _ => .ok baseTy
               else match readPlaceV2 body.locals f.frame.locals st2.mem false place with
                 | .error k => .error k
-                | .ok (ty, _, _, _) => .ok ty
+                | .ok (ty, _, _, _) =>
+                  if derefReadsRefHolderTb place.projection ty then .error .unsupported
+                  else .ok ty
             match validRes with
             | .error k => .fault k
             | .ok ty =>

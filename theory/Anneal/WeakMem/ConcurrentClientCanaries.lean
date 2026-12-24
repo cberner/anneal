@@ -50,6 +50,8 @@ a model of it.
    - `claim_requires_unbridged_gap`, `retClientNoGap_rejected`,
      `retClientOtherGaps_rejected`: a gap ledger without
      `.unbridgedSemantics "concurrent_mir_v2"` refutes the claim.
+   - `refHolders_rejected`: no function that a thread runs or calls has a
+     reference to a place that holds references.
    - `alias_mut_*_rejected`, `disjoint_mut_mut_admitted`,
      `alias_atomic_atomic_admitted`, `alias_cell_cell_admitted`:
      `ValidConcurrentEntryArgsV2` rejects a `&mut` argument of one thread
@@ -68,6 +70,11 @@ a model of it.
    - `arcMutant_refuted`: `ArcCountCore` without `fence(Acquire)` before
      the final write.
    - `seqMutant_refuted`: `SeqLock` with a non-atomic payload read.
+3. **Steps that only the sequential machine takes**
+   (`stepOnlySequentialV2`). The machines share an evaluator, but this one has no
+   list of memory accesses for such a step. It faults `.unsupported`:
+   - `borrowed_optional_reference_refused`,
+     `size_of_optional_reference_refused`: an `Option<&T>` in memory.
 
 ## What this module does not prove
 
@@ -614,6 +621,26 @@ theorem retClientOtherGaps_rejected :
     | tail _ h2 =>
       cases h2 with
       | tail _ h3 => nomatch h3)
+
+/-- A function that only returns, with parameters of the types `args` and
+variables of the types `vars`. -/
+@[expose] noncomputable def typedBody (args vars : List MirTy) : Body where
+  argumentCount := args.length
+  locals := .unit :: (args ++ vars)
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  identity := "canary::typed_entry"
+
+/-- The race check does not follow the references that a place holds
+(`refValAccesses`), so no function that a thread runs or calls has a reference
+to such a place. A `&&u8` may only be a variable. -/
+theorem refHolders_rejected :
+    bodyCallConcurrentAdmittedV2 (typedBody [.ref .shared byteTy]
+      [.ref .shared (.ref .shared byteTy)]) = true ∧
+    bodyCallConcurrentAdmittedV2
+      (typedBody [.ref .shared (.ref .shared byteTy)] []) = false ∧
+    bodyCallConcurrentAdmittedV2
+      (typedBody [] [.ref .mut (.ref .shared byteTy)]) = false :=
+  ⟨rfl, rfl, rfl⟩
 
 /-- `retClient` with a contradictory precondition. -/
 @[expose] noncomputable def retClientVacuous : ConcurrentClient :=
@@ -1520,6 +1547,77 @@ theorem copy_empty_no_write (mem : MemoryState) :
        (.ref .shared (.slice byte), .slicePtr ⟨none, 1, .isize⟩ 0)]
     nonAtomicCoreOpAccesses mem (.sliceCopyFromSlice byte) args =
       .ok (argRefValAccesses mem args) := rfl
+
+/-! ## 11. Steps That Only the Sequential Machine Takes -/
+
+/-- A function with parameters of the types `args` and variables of the types
+`vars` that runs `stmts` and `term` and then returns from block 1. -/
+@[expose] noncomputable def stepBody (args vars : List MirTy)
+    (stmts : List StatementKind) (term : TerminatorKind) : Body where
+  argumentCount := args.length
+  locals := .unit :: (args ++ vars)
+  basicBlocks := [{ statements := stmts, terminator := term },
+    { statements := [], terminator := .return_ }]
+  identity := "canary::step"
+
+/-- One thread at the start of `body`, called with `vals`. -/
+@[expose] noncomputable def stepStart (cm : CallerMemory) (body : Body)
+    (vals : List Val) : ConcurrentState :=
+  initOr emptyConcState cm [⟨0, body, vals⟩]
+
+/-- Return `true` when the sequential machine takes the first step of `body`,
+called with `vals`. -/
+@[expose] noncomputable def sequentialSteps (cm : CallerMemory) (body : Body)
+    (vals : List Val) : Bool :=
+  let s := stepStart cm body vals
+  match s.threads with
+  | [th] =>
+    match evalStepV2 (mkProg [body])
+        { frames := th.frames, callerMem := s.callerMem, mem := s.mem } with
+    | .step _ => true
+    | _ => false
+  | _ => false
+
+/-- `_2 = &((_1 as Some).0)` for `_1: Option<ty>`. -/
+@[expose] noncomputable def borrowPayloadBody (ty : MirTy) : Body :=
+  stepBody [.option ty] [.ref .shared ty]
+    [.assign ⟨2, []⟩ (.ref .shared ⟨1, [.downcast 1, .field 0 ty]⟩)] (.goto 1)
+
+/-- A borrow of the payload of a local `Option<&u8>` puts the `Option` in
+memory. Only the sequential machine does that. Both machines borrow the payload
+of an `Option<u8>`. -/
+theorem borrowed_optional_reference_refused :
+    let body := borrowPayloadBody shrByteTy
+    let vals := [.optionVal (some cellPtr)]
+    let byteBody := borrowPayloadBody byteTy
+    let byteVals := [.optionVal (some (.scalar ⟨.i8, false, 7⟩))]
+    sequentialSteps (syncCm 0) body vals = true ∧
+    traceFault (mkProg [body]) [stepT0] (stepStart (syncCm 0) body vals) =
+      some .unsupported ∧
+    traceCompletes (mkProg [byteBody]) [stepT0, stepT0, stepT0]
+      (stepStart (syncCm 0) byteBody byteVals) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- `_1 = op()` for `_1: ty`. -/
+@[expose] noncomputable def nullaryBody (op : CoreCallOp) (ty : MirTy) : Body :=
+  stepBody [] [ty] [] (.coreCall op [] ⟨1, []⟩ (some 1) .continue_)
+
+/-- Only the sequential machine gives an `Option<&u8>` a size or takes its bytes
+from `core::mem::zeroed`. Both machines have the size of a `&u8`. -/
+theorem size_of_optional_reference_refused :
+    let ty : MirTy := .option shrByteTy
+    let size := nullaryBody (.memSizeOf ty) (.int .isize false)
+    let zeroed := nullaryBody (.memZeroed ty) ty
+    let refSize := nullaryBody (.memSizeOf shrByteTy) (.int .isize false)
+    sequentialSteps ⟨[]⟩ size [] = true ∧
+    traceFault (mkProg [size]) [stepT0] (stepStart ⟨[]⟩ size []) =
+      some .unsupported ∧
+    sequentialSteps ⟨[]⟩ zeroed [] = true ∧
+    traceFault (mkProg [zeroed]) [stepT0] (stepStart ⟨[]⟩ zeroed []) =
+      some .unsupported ∧
+    traceCompletes (mkProg [refSize]) [stepT0, stepT0]
+      (stepStart ⟨[]⟩ refSize []) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

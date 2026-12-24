@@ -1174,4 +1174,60 @@ theorem refute_step_v2_neon_tb_memory :
       isPureValueCoreCallOpTb .neonDetect = false :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guards `ref_holders_tb_contract` and `ref_holders_tb_unwrap`: Tree Borrows
+refuses library calls whose contracts follow stored references:
+`size_of_val(&Word)` and `Option::<&Word>::unwrap`, for
+`struct Word<'a>(&'a mut u64)`. -/
+theorem refute_tb_ref_holder_calls :
+    let u64 : MirTy := .int .i64 false
+    let word : MirTy := .struct_ ⟨11, 8, 3, [0]⟩ [.ref .mut u64]
+    let option (t : MirTy) : MirTy :=
+      .adtEnum ⟨20, 8, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+          18446744073709551615, .niche 1 0 0 0⟩
+        [.struct_ ⟨21, 8, 3, []⟩ [], .struct_ ⟨22, 8, 3, [0]⟩ [t]]
+    let slot (aid target : AllocId) : Allocation :=
+      { allocId := aid, alignLog2 := 3, mutability := .mut, live := true
+        bytes := List.replicate 8 (.init 0 (some target)) }
+    let st : StateTb := {
+      frames := []
+      nextFrameId := 1
+      nextTag := 1
+      tbState := { frames := [], allocTrees := [] }
+      memTags := []
+      allocRootTags := []
+      callerMem := ⟨[]⟩
+      mem := { nextAllocId := 4, allocations := [slot 2 3, slot 3 3] }
+    }
+    let p : Val := .ptr ⟨some 2, 0, .isize⟩
+    let tag : TbTagVal := .ptrTag (some 1)
+    let run (op : CoreCallOp) (ty : MirTy) (arg : Val) (t : TbTagVal)
+        (ret : MirTy) : CoreCallOutcome :=
+      (execCoreCallTb {} 0 { isFreeze := true } st op [(ty, arg)] [t] ret).1
+    run (.memSizeOfVal word) (.ref .shared word) p tag (.int .isize false) =
+      .fault .unsupported ∧
+    run (.optionUnwrap (.ref .shared word)) (option (.ref .shared word))
+      (.adtVal 1 (.tuple [p])) (.some (.seq [tag])) (.ref .shared word) =
+        .fault .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `ref_holders_tb_size`: Tree Borrows has the size of a `bool`, but not
+of an `Option<&bool>` that is not a payload enum. -/
+theorem refute_tb_size_only_sequential :
+    let st : StateTb := {
+      frames := []
+      nextFrameId := 1
+      nextTag := 1
+      tbState := { frames := [], allocTrees := [] }
+      memTags := []
+      allocRootTags := []
+      callerMem := ⟨[]⟩
+      mem := { nextAllocId := 1, allocations := [] }
+    }
+    let run (ty : MirTy) : CoreCallOutcome :=
+      (execCoreCallTb {} 0 { isFreeze := true } st (.memSizeOf ty) [] []
+        (.int .isize false)).1
+    run (.option (.ref .shared .bool)) = .fault .unsupported ∧
+    run .bool = .ok (.scalar ⟨.isize, false, 1⟩) st.mem :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

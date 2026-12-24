@@ -8,7 +8,7 @@
 
 //! Direct translation of the admitted MIR syntax: the Profile v1 scalar
 //! fragment plus the Profile v2 borrowed-slice and raw-pointer fragment
-//! (single-level references and raw pointers, `Deref`/`Field` place
+//! (references and raw pointers, `Deref`/`Field` place
 //! projections, and the closed [`ir::CoreCallOp`] call table). Unsupported
 //! variants remain errors; this adapter performs no control-flow or expression
 //! simplification.
@@ -903,7 +903,7 @@ fn body_inner_in_mode<'tcx>(
     // type `!`.
     let panic_erasure =
         compute_panic_format_erasure(tcx, typing_env, body, unwind_mode)?;
-    check_nested_mut_ref_copies(body, &panic_erasure.erased_blocks)?;
+    check_nested_mut_ref_copies(tcx, body, &panic_erasure.erased_blocks)?;
     let mentioned = mentioned_locals(body, &panic_erasure);
     let mut local_tys = body
         .local_decls

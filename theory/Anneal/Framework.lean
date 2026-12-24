@@ -895,6 +895,14 @@ private theorem everyMachineIff {p : Program} {lhs rhs : Program → Prop}
       fun a => ⟨(h p rfl rfl).mpr a.1,
       fun x y => (h (onX86Machine p x y) rfl rfl).mpr (a.2 x y)⟩⟩
 
+private theorem withCallersSafeIff {p : Program} {exits lhs rhs : Prop}
+    (h : lhs ↔ rhs) :
+    withCallersSafeV2 p exits lhs ↔ withCallersSafeV2 p exits rhs := by
+  unfold withCallersSafeV2
+  cases Nat.beq p.mirProfileVersion 2 && p.bodies.any bodyStoresRefsV2 with
+  | false => exact h
+  | true => exact ⟨fun a => ⟨h.mp a.1, a.2⟩, fun a => ⟨h.mpr a.1, a.2⟩⟩
+
 /-- Bidirectional equivalence between `CrateEnvelopeTheoremV2` and
 `CrateTheoremV2` for targets with the 64-bit layout. `MirProfileV2` models no
 other layout, so the envelope of a program for a narrower target is false. -/
@@ -921,8 +929,10 @@ theorem crateEnvelopeTheoremV2_iff_crateTheoremV2 (c : CrateV2)
       (mem_append_right _ _ (List.Mem.head _)))
   unfold CrateTheoremV2
   rw [hLayout]
-  exact ⟨fun h => ⟨h.1, (everyMachineIff (aux h.1)).mp h.2⟩,
-    fun h => ⟨h.1, (everyMachineIff (aux h.1)).mpr h.2⟩⟩
+  exact ⟨fun h => ⟨h.1, (everyMachineIff fun p hp ht =>
+      withCallersSafeIff (aux h.1 p hp ht)).mp h.2⟩,
+    fun h => ⟨h.1, (everyMachineIff fun p hp ht =>
+      withCallersSafeIff (aux h.1 p hp ht)).mpr h.2⟩⟩
 
 /-- Bidirectional equivalence between `UnitEnvelopeTheoremV2` and
 `UnitTheoremV2`, for the same targets. -/
@@ -945,8 +955,10 @@ theorem unitEnvelopeTheoremV2_iff_unitTheoremV2 (c : CrateV2)
       (mem_append_right _ _ (List.Mem.tail _ (List.Mem.head _))))
   unfold UnitTheoremV2
   rw [hLayout]
-  exact ⟨fun h => ⟨h.1, (everyMachineIff (aux h.1)).mp h.2⟩,
-    fun h => ⟨h.1, (everyMachineIff (aux h.1)).mpr h.2⟩⟩
+  exact ⟨fun h => ⟨h.1, (everyMachineIff fun p hp ht =>
+      withCallersSafeIff (aux h.1 p hp ht)).mp h.2⟩,
+    fun h => ⟨h.1, (everyMachineIff fun p hp ht =>
+      withCallersSafeIff (aux h.1 p hp ht)).mpr h.2⟩⟩
 
 end Anneal.Framework
 

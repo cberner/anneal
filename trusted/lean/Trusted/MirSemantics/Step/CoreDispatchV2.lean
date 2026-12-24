@@ -2599,6 +2599,8 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
   let runSlice (reqMut inMut : Mutability) (pt : MirTy) (inVal : Val) (t0 : TbTagVal)
       (f : StateTb → TbTagVal → CoreCallOutcome × TbTagVal × StateTb) :=
     if Mutability.beq inMut .shared && Mutability.beq reqMut .mut then (.fault .undefined, .none, st)
+    -- Only the sequential model has a contract for such a pointee.
+    else if tyNeedsRefHolderV2 (.ref reqMut pt) then (.fault .unsupported, .none, st)
     else match tbBeginTransientSliceCall tmeta recvFacts st (.ref reqMut pt) inVal t0 vtables with
       | .error k => (.fault k, .none, st)
       | .ok (fid, st1, selfTag) => tbEndTransientSliceCall fid (f st1 selfTag)
@@ -2751,7 +2753,7 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)], t0 :: _ =>
     let optTy : MirTy := .adtEnum l vs
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy optTy ||
-        (layoutOfTyV2 (.option inner)).isSome || tyHasRefV2 optTy then
+        optionTyIsNativeV2 inner || tyHasRefV2 optTy then
       (.fault .unsupported, .none, st)
     else
       match layoutOfTyV2 optTy, p.allocId with
@@ -2782,6 +2784,7 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     | .fault k => (.fault k, .none, st)
     | .panicked => (.panicked, .none, st)
     | .ok resVal mem2 =>
+      if tyNeedsRefHolderV2 inner then (.fault .unsupported, .none, st) else
       match tbUnwrapAdtOptionTag inner t0 with
       | .error k => (.fault k, .none, st)
       | .ok innerTag => reborrowRes st resVal mem2 innerTag
@@ -2965,6 +2968,9 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
   | .defaultVal _, _, _ =>
     if !tyHasRefV2 dstTy && !tyHasRawPtrTb dstTy then execPure .none
     else (.fault .unsupported, .none, st)
+  | .memSizeOf ty, _, _ =>
+    if sizeOnlySequentialV2 ty then (.fault .unsupported, .none, st)
+    else execPure .none
   | _, _, _ =>
     if isPureValueCoreCallOpTb op && !tyHasRefV2 dstTy && !tyHasRawPtrTb dstTy then
       execPure .none

@@ -496,9 +496,10 @@ pub(super) fn enum_tag_repr<'tcx>(
 /// Cross-check `rustc`'s monomorphized layout for an addressable Profile v2
 /// `core::option::Option<T>` (either a supported scalar/unit/int payload where
 /// `elem.is_sized_no_ref() && elem.is_option_payload_supported_v2()` or a
-/// niche-encoded owned handle `Box<T>`, `Box<[T]>`, or `Vec<T>`) against the
-/// exact size, alignment, tag encoding, tag offset, payload offset, and
-/// variant discriminants assumed by `Trusted.MirSemantics.{Layout,Bytes,Step}`.
+/// niche-encoded reference `&T`, `&[T]`, or `&str` or owned handle `Box<T>`,
+/// `Box<[T]>`, or `Vec<T>`) against the exact size, alignment, tag encoding,
+/// tag offset, payload offset, and variant discriminants assumed by
+/// `Trusted.MirSemantics.{Layout,Bytes,Step}`.
 pub(super) fn verify_addressable_option_layout<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
@@ -592,8 +593,9 @@ pub(super) fn verify_addressable_option_layout<'tcx>(
                 ));
             }
         }
-        ir::Ty::Box { .. } | ir::Ty::Vec { .. } => {
+        ir::Ty::Ref { .. } | ir::Ty::Box { .. } | ir::Ty::Vec { .. } => {
             let kind = match elem {
+                ir::Ty::Ref { .. } => ir::OptionHandleNicheKind::Ref,
                 ir::Ty::Box { .. } => ir::OptionHandleNicheKind::Box,
                 ir::Ty::Vec { .. } => ir::OptionHandleNicheKind::Vec,
                 _ => unreachable!(),
@@ -1096,8 +1098,8 @@ pub(super) fn ty_in<'tcx>(
         // (`library/core/src/mem/manually_drop.rs:156-163`, `rust-lang/rust`
         // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Lower to a
         // `tcx.layout_of`-verified single-field synthetic `MirTy.struct_`
-        // wrapping `T` at offset 0 (admitting any owned-data or 1-level
-        // ref/raw-ptr `T`).
+        // wrapping `T` at offset 0 (admitting any `T` that may be a field of a
+        // crate-local struct).
         ty::Adt(adt, args)
             if args.len() == 1 && adt.is_struct() && is_core_manually_drop_adt(tcx, adt) =>
         {
@@ -1146,22 +1148,20 @@ pub(super) fn ty_in<'tcx>(
             }
             let owned = elem.is_owned_data();
             // Under Tree Borrows, an `Option` of a reference or raw pointer
-            // that the model gives no `MirTy.option` layout (`Option<&T>`,
-            // `Option<&mut T>`, `Option<&str>`, `Option<&[T]>`) is a payload
-            // enum with `rustc`'s null-niche layout instead, so it can live in
-            // memory as a struct field (`inflate::State.head:
-            // Option<&mut gz_header>`). The choice depends only on `T` and the
-            // program's aliasing mode, so every occurrence of an `Option<T>` in
-            // a program gets the same type, and Profile v2 programs are
-            // unchanged.
+            // (`Option<&T>`, `Option<&mut T>`, `Option<&str>`, `Option<&[T]>`)
+            // is a payload enum with `rustc`'s null-niche layout, so it can
+            // live in memory as a struct field, such as the `head` of
+            // `inflate::State`, whose reference the retags follow. The choice
+            // depends only on `T` and the program's aliasing mode, so every
+            // occurrence of an `Option<T>` in a program gets the same type.
             let ptr_like = matches!(elem, ir::Ty::Ref { .. } | ir::Ty::RawPtr { .. });
-            let option = ir::Ty::Option { elem: Box::new(elem) };
-            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
-                && ptr_like
-                && option.v2_layout().is_none()
-            {
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3 && ptr_like {
                 return adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting);
             }
+            if matches!(&elem, ir::Ty::Ref { pointee, .. } if pointee.is_option_ref_pointee_v2()) {
+                verify_addressable_option_layout(tcx, t, adt, &elem)?;
+            }
+            let option = ir::Ty::Option { elem: Box::new(elem) };
             // `Option<T>` is `MirTy.option` when the model gives that a
             // layout (`Trusted.MirSemantics.layoutOfTyV2`, mirrored by
             // `ir::Ty::v2_layout`) or `T` is not owned data (such as `&T`,
@@ -1863,8 +1863,8 @@ fn local_instance_key<'tcx>(
 /// of this instantiation), but keyed by [`local_instance_key`] and recording
 /// the key of its definition, so that `capture.rs` refuses definitions that
 /// share a printed path. Like non-generic crate-local structs, a generic
-/// crate-local struct instantiation admits owned-data fields or 1-level
-/// borrowed reference / raw-pointer fields
+/// crate-local struct instantiation admits owned-data, borrowed-reference, and
+/// raw-pointer fields
 /// ([`ir::StructTy::try_new_synthetic_ptr_or_ref`], gated by
 /// [`ir::Ty::is_supported_v2_local`] and Profile v2's no-mix check across
 /// struct fields). Any recursion through the definition is refused, including
@@ -3048,8 +3048,8 @@ pub(super) fn struct_ty<'tcx>(
 /// recursive back edges inside synthetic structs. `#[repr(packed)]` /
 /// `#[repr(packed(N))]` structs are admitted with effective field alignment
 /// `min(field_align, struct_align)`. Crate-local structs and their concrete
-/// generic instantiations admit owned-data fields or 1-level borrowed
-/// reference / raw-pointer fields (checked by
+/// generic instantiations admit owned-data, borrowed-reference, and raw-pointer
+/// fields (checked by
 /// [`ir::StructTy::try_new_ptr_or_ref`] /
 /// [`ir::StructTy::try_new_synthetic_ptr_or_ref`] and
 /// [`ir::Ty::is_supported_v2_local`]), while non-local synthetic structs refuse
@@ -3114,7 +3114,7 @@ pub(super) fn struct_ty_with_args<'tcx>(
         // For non-local synthetic structs (`core::ops::Range*`), refuse any
         // reference or raw pointer in the field's own type before translating.
         // Crate-local structs (and their concrete generic instantiations) admit
-        // 1-level borrowed references and raw pointers checked by
+        // borrowed references and raw pointers checked by
         // `ir::StructTy::try_new_ptr_or_ref` /
         // `ir::StructTy::try_new_synthetic_ptr_or_ref` and
         // `is_supported_v2_local`.
@@ -3179,6 +3179,17 @@ pub(super) fn struct_ty_with_args<'tcx>(
     let size = usize::try_from(layout.size.bytes())
         .map_err(|_| format!("struct size overflows usize in {t:?}"))?;
     let align_log2 = layout.align.abi.bytes().trailing_zeros();
+    // The concurrent model does not follow the references in the reference data
+    // that `ir::Ty::is_ref_data_v2` adds, such as an `Option<&T>`.
+    if current_aliasing_mode() == ir::AliasingMode::ConcurrentV2
+        && let Some(field) =
+            fields.iter().find(|f| !f.is_owned_data() && !f.is_ptr_or_ref_struct_field_v2())
+    {
+        return Err(format!(
+            "struct field of type {field:?} is outside the concurrent Profile v2 data fragment: \
+             {t:?}"
+        ));
+    }
     let tree_borrows = current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3;
     let sty = match identity {
         StructIdentity::Local(id) if tree_borrows => {

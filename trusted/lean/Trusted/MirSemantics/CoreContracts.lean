@@ -912,14 +912,12 @@ noncomputable def execMemSwap (m : MemoryState) (ty : MirTy)
                 | .ok m2 => .ok (.unit, m2)
             | _, _ => .error .undefined
 
-/-- Validate and read `&Option<inner>` from memory via pointer `p`
-(`library/core/src/option.rs:597-606`, `rust-lang/rust`
-`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Fails closed unless `inner` has a
-fixed ref-free representation and a verified `Option<inner>` layout. -/
-noncomputable def loadOptionRefV2 (m : MemoryState) (reqMut : Mutability)
+/-- `loadOptionRefV2` for an `Option` of a reference, whose layout is that of
+the reference (`encodeOptionRefV2`). Any other payload fails closed. -/
+noncomputable def loadOptionOfRefV2 (m : MemoryState) (reqMut : Mutability)
     (inner : MirTy) (p : PtrVal) : Except FaultKind (Option Val) :=
   let optTy := MirTy.option inner
-  if !isSizedNoRefV2Ty inner || !isOptionPayloadSupportedV2 inner then
+  if !isRefHolderTyV2 optTy then
     .error .unsupported
   else
     match refValidInMem m reqMut optTy (.ptr p) with
@@ -932,6 +930,37 @@ noncomputable def loadOptionRefV2 (m : MemoryState) (reqMut : Mutability)
         | .error k => .error k
         | .ok (some (.optionVal v)) => .ok v
         | .ok _ => .error .undefined
+
+/-- Validate and read `&Option<inner>` from memory via pointer `p`
+(`library/core/src/option.rs:597-606`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Fails closed unless `inner` has a
+fixed ref-free representation and a verified `Option<inner>` layout, or is a
+reference (`loadOptionOfRefV2`). -/
+noncomputable def loadOptionRefV2 (m : MemoryState) (reqMut : Mutability)
+    (inner : MirTy) (p : PtrVal) : Except FaultKind (Option Val) :=
+  let optTy := MirTy.option inner
+  if !isSizedNoRefV2Ty inner || !isOptionPayloadSupportedV2 inner then
+    loadOptionOfRefV2 m reqMut inner p
+  else
+    match refValidInMem m reqMut optTy (.ptr p) with
+    | .error k => .error k
+    | .ok () =>
+      match p.allocId with
+      | none => .error .undefined
+      | some aid =>
+        match loadIndirectV2 m optTy ⟨aid, p.offsetBytes.toNat⟩ with
+        | .error k => .error k
+        | .ok (some (.optionVal v)) => .ok v
+        | .ok _ => .error .undefined
+
+/-- Whether capture always represents `Option<inner>` as `MirTy.option`, so that
+a payload enum of that shape (`adtOptionShapeV2`) is ill-typed. `Option<&mut T>`
+is `MirTy.option` in Profile v2 captures and a payload enum in Tree Borrows
+captures. -/
+noncomputable def optionTyIsNativeV2 (inner : MirTy) : Bool :=
+  match inner with
+  | .ref _ _ => false
+  | _ => (layoutOfTyV2 (.option inner)).isSome
 
 /-- Whether the variants `vs` of a payload enum have the shape of
 `Option<inner>` (`library/core/src/option.rs:597-606`, `rust-lang/rust`
@@ -2131,7 +2160,7 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       execMemReplace m (.option inner) p (.optionVal none)
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy (.adtEnum l vs) ||
-        (layoutOfTyV2 (.option inner)).isSome then
+        optionTyIsNativeV2 inner then
       .error .unsupported
     else
       execMemReplace m (.adtEnum l vs) p (.adtVal 0 (.tuple []))
@@ -2667,7 +2696,7 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       | none => .panicked
   | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
-        (layoutOfTyV2 (.option inner)).isSome then
+        optionTyIsNativeV2 inner then
       .fault .unsupported
     else
       match i, p with
@@ -2825,7 +2854,7 @@ noncomputable def execCoreContractOpWithVTablesOutcome
           | none => .panicked
       | [(.adtEnum _ vs, .adtVal i p)] =>
         if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
-            (layoutOfTyV2 (.option inner)).isSome then
+            optionTyIsNativeV2 inner then
           .fault .unsupported
         else
           match i, p with

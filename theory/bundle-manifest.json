@@ -302,6 +302,9 @@
       "path": "theory/Anneal/MirWp/V2Memory/InitPlaces.lean"
     },
     {
+      "path": "theory/Anneal/MirWp/V2Memory/RefHolder.lean"
+    },
+    {
       "path": "theory/Anneal/MirWp/V2Memory/RefValidCore.lean"
     },
     {

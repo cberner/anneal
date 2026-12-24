@@ -1564,20 +1564,21 @@ private theorem isSupportedV2LocalTy_ref_of_sizedNoRef {muta : Mutability}
     cases muta <;> rfl
   | enum ety =>
     cases muta <;> (
-      change ((isSizedNoRefV2Ty (.enum ety) || isSupportedV2DataTy (.enum ety)) ||
-        isOwnedDataTyV2 (.enum ety)) = true
+      change (((isSizedNoRefV2Ty (.enum ety) || isSupportedV2DataTy (.enum ety)) ||
+        isOwnedDataTyV2 (.enum ety)) || isRefHolderTyV2 (.enum ety)) = true
       rw [hElem]; rfl)
   | option inner =>
     cases muta <;> (
-      change ((isSizedNoRefV2Ty (.option inner) ||
+      change (((isSizedNoRefV2Ty (.option inner) ||
         isSupportedV2DataTy (.option inner)) ||
-        isOwnedDataTyV2 (.option inner)) = true
+        isOwnedDataTyV2 (.option inner)) ||
+        isRefHolderTyV2 (.option inner)) = true
       rw [hElem]; rfl)
   | simd e l a =>
     cases muta <;> (
-      change ((isSizedNoRefV2Ty (.simd e l a) ||
+      change (((isSizedNoRefV2Ty (.simd e l a) ||
         isSupportedV2DataTy (.simd e l a)) ||
-        isOwnedDataTyV2 (.simd e l a)) = true
+        isOwnedDataTyV2 (.simd e l a)) || isRefHolderTyV2 (.simd e l a)) = true
       rw [hElem]; rfl)
   | _ => cases hElem
 
@@ -1588,8 +1589,10 @@ private theorem tyHasNestedHeapHandleV2_ref_of_sizedNoRef {muta : Mutability}
   | bool | int _ _ | nonZero _ _ | float _ | simd _ _ _ | fnDef _ | fnPtr _ | char | ordering | unit | never
   | enum _ => rfl
   | option inner =>
-    change tyHasHeapHandleV2 (.option inner) = false
-    exact tyHasHeapHandleV2_of_sizedNoRef hElem
+    change (tyHasHeapHandleV2 (.option inner) ||
+      tyHasRefLeafV2 (.option inner) && !isSliceIteratorState (.option inner)) = false
+    rw [tyHasHeapHandleV2_of_sizedNoRef hElem, tyHasRefLeafV2_of_sizedNoRef hElem]
+    rfl
   | _ => cases hElem
 
 private theorem refAllocIds_ref_ptr_of_sizedNoRef {muta : Mutability}
@@ -1709,8 +1712,10 @@ private theorem spansPairwiseDisjoint_array_arg2 {m : MemoryState}
         [.ptr p, v2]) = true := by
   unfold valueAccessSpansList
   have hN1 : tyHasNestedHeapHandleV2 (.ref muta (.array elem n)) = false := by
-    change tyHasHeapHandleV2 elem = false
-    exact tyHasHeapHandleV2_of_sizedNoRef hElem
+    change (tyHasHeapHandleV2 elem ||
+      tyHasRefLeafV2 elem && !isSliceIteratorState (.array elem n)) = false
+    rw [tyHasHeapHandleV2_of_sizedNoRef hElem, tyHasRefLeafV2_of_sizedNoRef hElem]
+    rfl
   have hNL : tyListHasNestedHeapHandleV2 [.ref muta (.array elem n), t2] =
       false := by
     change (tyHasNestedHeapHandleV2 (.ref muta (.array elem n)) ||

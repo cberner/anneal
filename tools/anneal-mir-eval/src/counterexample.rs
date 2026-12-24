@@ -31,8 +31,9 @@ use crate::{
         validate_body_in_program, validate_program_config,
     },
     ir::{IntTy, IntWidth, Mutability, Program, StructTy, Ty},
+    iterators::with_program,
     memory::{Allocation, CallerMemory, encode_val, int_layout, layout_of_ty},
-    target::{TargetLayout, with_target_layout},
+    target::TargetLayout,
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, Val, WitnessClass,
         enum_admitted, is_supported_v2_local_ty, simd_elem,
@@ -1215,9 +1216,7 @@ pub fn probe_body_with_policy(
     config: &EvalConfig,
     skip_unsafe: bool,
 ) -> ProbeReport {
-    with_target_layout(program.target.layout(), || {
-        probe_for_target(program, body_id, probe, config, skip_unsafe)
-    })
+    with_program(program, || probe_for_target(program, body_id, probe, config, skip_unsafe))
 }
 
 fn probe_for_target(

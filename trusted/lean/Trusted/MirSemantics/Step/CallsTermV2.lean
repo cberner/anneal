@@ -2210,8 +2210,7 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
                       !checkArgsMatchV2 argVals paramTys then .fault .unsupported
                   else if !entryRefsValidTb calleeMeta st1.mem 1 paramTys argVals p.vtables ||
                       ((calleeMeta.implicitWrites ||
-                          paramTys.any (fun t =>
-                            tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+                          paramTys.any tyReachesHeapTb ||
                           (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
                         !spansPairwiseDisjoint
                           (tbEntryValueSpans calleeMeta st1.mem 1 paramTys argVals p.vtables)) then
@@ -2331,8 +2330,7 @@ noncomputable def evalVtableCallTb (progMeta : TbProgramMeta) (p : Program)
                                       .fault .unsupported
                                     else if !entryRefsValidTb calleeMeta st1.mem 1 calleeParamTys calleeArgVals p.vtables ||
                                         ((calleeMeta.implicitWrites ||
-                                            calleeParamTys.any (fun t =>
-                                              tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+                                            calleeParamTys.any tyReachesHeapTb ||
                                             (tyListHasDynV2 calleeParamTys && vtablesHaveHeapHandleTb p.vtables)) &&
                                           !spansPairwiseDisjoint
                                             (tbEntryValueSpans calleeMeta st1.mem 1 calleeParamTys calleeArgVals p.vtables)) then
@@ -2447,8 +2445,7 @@ noncomputable def evalCallIndirectTb (progMeta : TbProgramMeta) (p : Program)
                                 .fault .unsupported
                               else if !entryRefsValidTb calleeMeta st1.mem 1 paramTys argVals p.vtables ||
                                   ((calleeMeta.implicitWrites ||
-                                      paramTys.any (fun t =>
-                                        tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+                                      paramTys.any tyReachesHeapTb ||
                                       (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
                                     !spansPairwiseDisjoint
                                       (tbEntryValueSpans calleeMeta st1.mem 1 paramTys argVals p.vtables)) then

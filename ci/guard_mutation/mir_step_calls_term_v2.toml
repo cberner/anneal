@@ -461,7 +461,7 @@ theorem_name = "refute_step_v2_sysroot_call_target_admitted"
 guard_id = "step_v2_call_nested_ref_signature"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "bodyCallAdmittedV2 refuses intra-crate calls to callees with &&int in their signature"
+description = "bodyCallAdmittedV2 refuses intra-crate calls to callees that return a reference to a place that holds references"
 anchor = '''
     bodyFakeAddressOfValidV2 callee &&
     !bodyHasNestedRefSignatureV2 callee'''

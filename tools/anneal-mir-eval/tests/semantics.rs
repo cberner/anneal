@@ -8012,7 +8012,7 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
     assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_ref_slice));
     assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_mut_slice));
     assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_ref_str));
-    assert!(!anneal_mir_eval::value::is_supported_v2_local_ty(&mut_ref_slice));
+    assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&mut_ref_slice));
     assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_mut_str));
     assert!(!anneal_mir_eval::value::is_supported_v2_local_ty(&Ty::Option {
         elem: Box::new(ref_ref_str.clone()),
@@ -8023,8 +8023,8 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
 
     // 2. Direct `ref_valid_in_mem` checks mirror `BytesRefutations.lean`:
     //    valid 16-byte slots pass; 8-byte slot, OOB inner slice, immutable
-    //    inner alloc for `& &mut [u8]` or `& &mut str` fault Undefined;
-    //    `&mut &[u8]` fails closed Unsupported.
+    //    inner alloc for `& &mut [u8]` or `& &mut str`, and immutable outer
+    //    alloc for `&mut &[u8]` fault Undefined.
     let mut wide_slot_mut = vec![AllocByte::Init { byte: 0, prov: Some(1) }; 8];
     wide_slot_mut.push(AllocByte::Init { byte: 2, prov: None });
     wide_slot_mut.extend(vec![AllocByte::Init { byte: 0, prov: None }; 7]);
@@ -8144,7 +8144,7 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         &ptr(4),
     )
     .unwrap_err();
-    assert_eq!(err_mut_outer.kind, FaultKind::Unsupported);
+    assert_eq!(err_mut_outer.kind, FaultKind::Undefined);
 
     // Unsupported inner reference types fail closed Unsupported before
     // checking outer pointer provenance/bounds, matching Lean `refValidInMem`.
@@ -8378,7 +8378,8 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         other => panic!("expected Returned(2), got {other:?}"),
     }
 
-    // 4. Signature-level `&&[u8]` fails closed Unsupported at entry.
+    // 4. A parameter `&&[u8]` is checked through both references, and a
+    //    returned one fails closed Unsupported at entry.
     let sig_nested_prog = Program {
         bodies: vec![Body {
             arg_count: 1,
@@ -8395,8 +8396,17 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         }],
         ..nested_slice_prog
     };
-    match eval_body_with_caller_mem(&sig_nested_prog, 0, &[ptr(1)], cm, 32, &cfg_v2).outcome {
+    let outcome = |prog: &Program, arg| {
+        eval_body_with_caller_mem(prog, 0, &[arg], cm.clone(), 32, &cfg_v2).outcome
+    };
+    match outcome(&sig_nested_prog, ptr(1)) {
+        Outcome::Fault(f) => assert_eq!(f.ub_class, Some(UbClass::EntryInvalidRefArg), "{f:?}"),
+        other => panic!("expected Undefined on a dangling &&[u8] parameter, got {other:?}"),
+    }
+    let mut returned_nested_prog = sig_nested_prog;
+    returned_nested_prog.bodies[0].local_tys.swap(0, 1);
+    match outcome(&returned_nested_prog, Val::Unit) {
         Outcome::Fault(f) => assert_eq!(f.kind, FaultKind::Unsupported, "{f:?}"),
-        other => panic!("expected Unsupported on signature &&[u8], got {other:?}"),
+        other => panic!("expected Unsupported on a returned &&[u8], got {other:?}"),
     }
 }

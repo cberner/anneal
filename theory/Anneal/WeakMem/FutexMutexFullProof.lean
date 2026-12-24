@@ -820,8 +820,9 @@ theorem assign_discriminant_imm_at {p : Program} {tid : ThreadId}
                 stmtIdx := frame.stmtIdx + 1
                 locals := locals2 }] })) } := by
   have hsa : stepAccessesV2 p body frame [] s.mem = .ok [] := by
-    unfold stepAccessesV2 placeStaticTyV2 rvalueReadAccesses
-      destReadAndWriteAccesses placeReadAccesses resolvePlaceDestV2
+    unfold stepAccessesV2 stepOnlySequentialV2 placeStaticTyV2
+      rvalueReadAccesses destReadAndWriteAccesses placeReadAccesses
+      resolvePlaceDestV2
     simp only [hbb, hstmt, hdstTy, hsrcTy, hdstSl, hsrcSl,
       indexProjReadAccesses, localSlotReadAccess_imm hsrcTy hsrcSl]
     rfl
@@ -884,8 +885,8 @@ theorem assign_deref_const_at {p : Program} {tid : ThreadId}
   have hsa : stepAccessesV2 p body frame [] s.mem =
       .ok [{ kind := .write, allocId := aid,
              offset := pv.offsetBytes.toNat, size := lay.size }] := by
-    unfold stepAccessesV2 rvalueReadAccesses operandReadAccesses
-      destReadAndWriteAccesses
+    unfold stepAccessesV2 stepOnlySequentialV2 rvalueReadAccesses
+      operandReadAccesses destReadAndWriteAccesses
     simp only [hbb, hstmt, hdstTy, indexProjReadAccesses,
       localSlotReadAccess_imm hptrTy hptrSl, hdest, haid]
     rfl
@@ -945,8 +946,12 @@ theorem evalNonAtomic_switchInt_at {p : Program} {tid : ThreadId}
                 locals := locals1 }] })) } := by
   have hsa : stepAccessesV2 p body frame [] s.mem =
       .ok (operandReadAccesses body.locals frame.locals s.mem discr) := by
+    have hseq : stepOnlySequentialV2 body frame = false := by
+      unfold stepOnlySequentialV2
+      simp only [hbb, hstmtNone]
     unfold stepAccessesV2
-    simp only [hbb, hstmtNone]
+    simp only [hseq, hbb, hstmtNone]
+    rw [ite_bool_false rfl]
     rw [ite_bool_true hidx]
     simp only [hterm]
   unfold evalNonAtomicConcStepV2
@@ -1012,8 +1017,12 @@ theorem evalNonAtomic_unsafeCellGet_at {p : Program} {tid : ThreadId}
                 locals := locals2 }] })) } := by
   have hsa : stepAccessesV2 p body frame [] s.mem =
       .ok (operandsReadAccesses body.locals frame.locals s.mem args) := by
+    have hseq : stepOnlySequentialV2 body frame = false := by
+      unfold stepOnlySequentialV2
+      simp only [hbb, hstmtNone]
     unfold stepAccessesV2
-    simp only [hbb, hstmtNone]
+    simp only [hseq, hbb, hstmtNone]
+    rw [ite_bool_false rfl]
     rw [ite_bool_true hidx]
     have hget : nonAtomicCoreOpAccesses mem1 (.unsafeCellGet inner)
         [(.ref .shared (.unsafeCell argInner), .ptr ptr)] = .ok [] := rfl
@@ -1071,8 +1080,12 @@ theorem evalNonAtomic_return_unit_at {p : Program} {tid : ThreadId}
                 ⟨.unit, extractReturnMemoryV2 s.callerMem s.mem
                   frame.locals⟩) })) } := by
   have hsa : stepAccessesV2 p body frame [] s.mem = .ok [] := by
+    have hseq : stepOnlySequentialV2 body frame = false := by
+      unfold stepOnlySequentialV2
+      simp only [hbb, hstmtNone]
     unfold stepAccessesV2
-    simp only [hbb, hstmtNone]
+    simp only [hseq, hbb, hstmtNone]
+    rw [ite_bool_false rfl]
     rw [ite_bool_true hidx]
     simp only [hterm, localSlotReadAccess_imm hretTy hretSl, hretTy, hretSl,
       loadSlotPtrVal, refValAccesses, hdealloc]

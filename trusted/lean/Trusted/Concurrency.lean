@@ -1407,7 +1407,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .numOverflowingAdd _ _, _ | .numOverflowingSub _ _, _
   | .numOverflowingMul _ _, _
   | .cmpMin _ _, _ | .cmpMax _ _, _ | .cmpClamp _ _, _
-  | .usizeUncheckedSub, _ | .memSizeOf _, _ | .memZeroed _, _
+  | .usizeUncheckedSub, _
   | .intToLeBytes _ _, _ | .intFromLeBytes _ _, _
   | .intToBeBytes _ _, _ | .intFromBeBytes _ _, _
   | .intToNeBytes _ _, _ | .intFromNeBytes _ _, _ | .intFrom _ _ _ _, _
@@ -1420,6 +1420,8 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .tryBranchResult _ _, _ | .fromResidualResult _ _, _
   | .simdSplat _, _ | .simdFromArray _, _ | .simdToArray _, _ =>
     .ok []
+  | .memSizeOf ty, _ | .memZeroed ty, _ =>
+    if sizeOnlySequentialV2 ty then .error .unsupported else .ok []
   | .unsafeCellGetMut inner, [(.ref .mut (.unsafeCell _), .ptr p)]
   | .atomicGetMut inner, [(.ref .mut (.atomic _), .ptr p)] =>
     if tyContainsUnsafeCellOrAtomic inner then .ok []
@@ -1495,6 +1497,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
 noncomputable def stepAccessesV2 (p : Program) (body : Body) (frame : FrameState)
     (callerFrames : List FrameState) (mem : MemoryState) :
     Except FaultKind (List MemAccess) :=
+  if stepOnlySequentialV2 body frame then .error .unsupported else
   match Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx with
   | none => .error .unsupported
   | some bb =>
@@ -2197,8 +2200,9 @@ noncomputable def rawPtrsConfinedToUnsafeCellV2 (body : Body) : Bool :=
 /-- Closed-world callee admission predicate for concurrent MIR execution:
 permits `unsafe fn` callees (discharged jointly in closed-world traces),
 replaces `!bodyMixesRefsAndRawPtrsV2` with `rawPtrsConfinedToUnsafeCellV2`,
-and admits `.osSync` terminators only when well typed
-(`osSyncTerminatorsWellTypedV2`). -/
+rejects references to places that hold references (`tyNeedsRefHolderV2`),
+whose pointees the access lists do not follow (`refValAccesses`), and admits
+`.osSync` terminators only when well typed (`osSyncTerminatorsWellTypedV2`). -/
 noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
   !callee.basicBlocks.isEmpty &&
     Nat.blt callee.argumentCount callee.locals.length &&
@@ -2207,9 +2211,10 @@ noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
     castTypesValid callee &&
     assertConditionTypesValid callee &&
     callee.locals.all isSupportedV2LocalTy &&
+    !tyListNeedsRefHolderV2 callee.locals &&
     rawPtrsConfinedToUnsafeCellV2 callee &&
     osSyncTerminatorsWellTypedV2 callee &&
-    !bodyHasNestedRefSignatureV2 callee &&
+    !bodyHasTwoLevelRefSignatureV2 callee &&
     callee.locals.all (recTyWfV2 none)
 
 /-- Concurrent intra-crate `.call` transition matching `evalCallV2` while using

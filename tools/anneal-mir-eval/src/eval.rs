@@ -60,15 +60,16 @@ use crate::{
         Mutability, Operand, Place, Program, ProjectionElem, RodataByte, Rvalue, Statement,
         SysrootNumKind, SysrootNumOp, Terminator, Ty, UnOp, UnwindAction, X86Requirement,
     },
+    iterators::with_program,
     memory::{
         CallerMemory, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, decode_variant,
         deinit_indirect, encode_val, entry_ownership_ok, eval_const_lit, has_escaping_rodata_ptr,
-        int_layout, layout_of_ty, load_indirect, offset_is_aligned, ptr_add_in_mem,
-        ref_valid_in_mem, refs_valid_in_mem, refs_valid_in_mem_list, store_indirect,
-        str_slice_utf8_in_mem, valid_caller_memory, values_disjoint,
+        int_layout, layout_of_ty, leaves_caller_safe, load_indirect, offset_is_aligned,
+        ptr_add_in_mem, ref_valid_in_mem, refs_valid_in_mem, refs_valid_in_mem_list,
+        store_indirect, str_slice_utf8_in_mem, valid_caller_memory, values_disjoint,
     },
     ops::{eval_bin_op, eval_float_cmp, eval_float_neg, eval_int_to_int_cast, eval_un_op},
-    target::{TargetLayout, with_target_layout},
+    target::TargetLayout,
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val,
         check_args_match, check_val, enum_admitted, has_heap_handle_v2, has_provenance,
@@ -685,9 +686,7 @@ impl MachineState {
         caller_mem: CallerMemory,
         config: &EvalConfig,
     ) -> Result<Self, FaultDetail> {
-        with_target_layout(program.target.layout(), || {
-            Self::init_for_target(program, body_id, args, caller_mem, config)
-        })
+        with_program(program, || Self::init_for_target(program, body_id, args, caller_mem, config))
     }
 
     fn init_for_target(
@@ -815,9 +814,7 @@ impl MachineState {
         local_id: u32,
         config: &EvalConfig,
     ) -> Result<MemPlace, FaultDetail> {
-        with_target_layout(program.target.layout(), || {
-            self.force_allocation_for_target(program, local_id, config)
-        })
+        with_program(program, || self.force_allocation_for_target(program, local_id, config))
     }
 
     fn force_allocation_for_target(
@@ -880,7 +877,7 @@ impl MachineState {
     /// Execute one small-step transition matching `Trusted.MirSemantics`'s
     /// `evalStep` (Profile v1) or `evalStepV2` (Profile v2).
     pub fn step(&mut self, program: &Program, config: &EvalConfig) -> StepOutcome {
-        with_target_layout(program.target.layout(), || {
+        with_program(program, || {
             if config.enable_profile_v2() {
                 self.step_v2(program, config)
             } else {
@@ -1494,6 +1491,18 @@ pub fn eval_body_with_caller_mem(
     fuel: usize,
     config: &EvalConfig,
 ) -> StepTrace {
+    // Around the whole run, so that the steps need not find the iterators anew.
+    with_program(program, || run_body(program, body_id, args, caller_mem, fuel, config))
+}
+
+fn run_body(
+    program: &Program,
+    body_id: usize,
+    args: &[Val],
+    caller_mem: CallerMemory,
+    fuel: usize,
+    config: &EvalConfig,
+) -> StepTrace {
     let identity = program.bodies.get(body_id).map(|b| b.identity.clone()).unwrap_or_default();
     let mut state =
         match MachineState::init_with_caller_mem(program, body_id, args, caller_mem, config) {
@@ -1517,7 +1526,23 @@ pub fn eval_body_with_caller_mem(
         let def_id = active.def_id;
         let block_idx = active.block_idx;
         let stmt_idx = active.stmt_idx;
-        match state.step(program, config) {
+        let outcome = match state.step(program, config) {
+            // The claim about a call covers the memory that its caller goes on
+            // with (`Trusted.MirSemantics.LeavesCallersSafeV2`).
+            StepOutcome::Done(out)
+                if !leaves_caller_safe(
+                    program.bodies[body_id].param_tys().unwrap_or_default(),
+                    &state.caller_mem,
+                    &out,
+                ) =>
+            {
+                StepOutcome::Fault(FaultDetail::unsupported(
+                    "the call leaves a reference in caller memory that the caller cannot use",
+                ))
+            }
+            outcome => outcome,
+        };
+        match outcome {
             StepOutcome::Stepped { summary } => {
                 if config.record_events {
                     events.push(StepEvent {
@@ -2244,6 +2269,11 @@ fn single_body_static_admitted_v1(program: &Program, body: &Body) -> bool {
 
 /// Validate single-body static admission invariants (`BodyStaticAdmitted` /
 /// `BodyStaticAdmittedV2` without cross-body call-graph checks).
+///
+/// # Panics
+///
+/// If `body` has a struct type and no program is set
+/// ([`with_program`](crate::with_program)).
 pub fn validate_body_entry(body: &Body, config: &EvalConfig) -> Result<(), FaultDetail> {
     if body.identity.is_empty() {
         return Err(FaultDetail::unsupported("MIR body identity is empty"));
@@ -2276,7 +2306,7 @@ pub fn validate_body_entry(body: &Body, config: &EvalConfig) -> Result<(), Fault
     }
     if config.enable_profile_v2() && body_has_nested_ref_signature_v2(body) {
         return Err(FaultDetail::unsupported(
-            "Profile v2 refuses two-level references in function signatures",
+            "Profile v2 refuses a return type that holds a reference to a place holding references",
         ));
     }
     if config.enable_profile_v2() && !body_fake_address_of_valid_v2(body) {
@@ -2306,7 +2336,7 @@ pub fn validate_body_in_program(
     body: &Body,
     config: &EvalConfig,
 ) -> Result<(), FaultDetail> {
-    with_target_layout(program.target.layout(), || validate_body_for_target(program, body, config))
+    with_program(program, || validate_body_for_target(program, body, config))
 }
 
 fn validate_body_for_target(

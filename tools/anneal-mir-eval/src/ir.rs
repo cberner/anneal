@@ -1882,6 +1882,12 @@ pub enum CoreCallOp {
         elem: Ty,
     },
     VecLen,
+    /// `Vec::as_ptr` and `Vec::as_mut_ptr`; captured only under Profile v3,
+    /// which this evaluator does not run.
+    VecAsPtr {
+        mutability: Mutability,
+        elem: Ty,
+    },
     VecPush,
     VecResize,
     VecExtendFromSlice,
@@ -2374,10 +2380,10 @@ pub struct Block {
 
 /// Captured MIR function body.
 ///
-/// Three optional fields of a captured body are not decoded: `vtables`, used
+/// Four optional fields of a captured body are not decoded: `vtables`, used
 /// only by [`Terminator::VtableCall`], and the Tree Borrows facts
-/// `tb_local_facts` and `tb_struct_field_facts`, present only in profiles that
-/// the evaluator refuses.
+/// `tb_local_facts`, `tb_struct_field_facts`, and `tb_cell_vecs`, present only
+/// in profiles that the evaluator refuses.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Body {
     pub arg_count: usize,

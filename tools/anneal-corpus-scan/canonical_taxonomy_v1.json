@@ -881,6 +881,7 @@
         "ir:CoreCallOp::CowIntoOwned",
         "ir:CoreCallOp::StrToString",
         "ir:CoreCallOp::StringAsStr",
+        "ir:CoreCallOp::VecAsPtr",
         "ir:CoreCallOp::VecIndexFull",
         "ir:CoreCallOp::VecIndexMut",
         "ir:CoreCallOp::VecLen",
@@ -907,6 +908,7 @@
         "lean:CoreCallOp::cowIntoOwned",
         "lean:CoreCallOp::strToString",
         "lean:CoreCallOp::stringAsStr",
+        "lean:CoreCallOp::vecAsPtr",
         "lean:CoreCallOp::vecIndexFull",
         "lean:CoreCallOp::vecIndexMut",
         "lean:CoreCallOp::vecLen",
@@ -2281,7 +2283,7 @@
     {
       "id": "ty_nested_refs_ptrs_mixed_body",
       "mir_family": "TyKind",
-      "variant": "Composite: Mixed(Vec/Box heap handles + raw ptrs) | ref/raw-ptr to non-TB raw-ptr struct | nested ref or ref in pointee (&mut &mut T, &mut StructWithRef, Option<&mut T> in pointee, signature &&T, [&T; N], Box<&T>) | ptr-to-ptr (&*const T, &mut *const T, *mut *const T, *const &T)",
+      "variant": "Composite: Mixed(Box, or Vec used other than by len/as_ptr/as_mut_ptr, + raw ptrs) | ref/raw-ptr to non-TB raw-ptr struct | nested ref or ref in pointee (&mut &mut T, &mut StructWithRef, Option<&mut T> in pointee, signature &&T, [&T; N], Box<&T>) | ptr-to-ptr (&*const T, &mut *const T, *mut *const T, *const &T)",
       "primary_category": "memory_refs_slices",
       "secondary_categories": [
         "unsafe_ops"
@@ -2300,7 +2302,7 @@
           "category": "memory_refs_slices",
           "unsafe_class": "raw_ptr_deref",
           "oracle_coverage": "RUSTC_AND_MIRI",
-          "desc": "Body mixes Vec/Box heap handles with raw pointers, or places Vec/Box behind a raw pointer or data-only context"
+          "desc": "Body mixes a Box, or a Vec that it uses other than by len, as_ptr, and as_mut_ptr, with raw pointers, or places Vec/Box behind a raw pointer or data-only context"
         },
         {
           "sub_id": "ty_ref_to_raw_ptr_struct",
@@ -3104,7 +3106,7 @@
     "enum_counts": {
       "ir:BinOp": 26,
       "ir:CastKind": 9,
-      "ir:CoreCallOp": 253,
+      "ir:CoreCallOp": 254,
       "ir:Rvalue": 22,
       "ir:Statement": 10,
       "ir:SysrootNumKind": 6,
@@ -3113,7 +3115,7 @@
       "ir:UnOp": 3,
       "lean:BinOp": 26,
       "lean:CastKind": 9,
-      "lean:CoreCallOp": 253,
+      "lean:CoreCallOp": 254,
       "lean:MirTy": 38,
       "lean:Rvalue": 23,
       "lean:StatementKind": 9,
@@ -3121,8 +3123,8 @@
       "lean:TerminatorKind": 16,
       "lean:UnOp": 3
     },
-    "gated_variant_count": 766,
-    "mapped_to_construct_count": 754,
+    "gated_variant_count": 768,
+    "mapped_to_construct_count": 756,
     "intentionally_exempt_meta_count": 12
   },
   "variant_to_construct_map": {
@@ -3371,6 +3373,7 @@
     "ir:CoreCallOp::UnsafeCellNew": "term_call_core_scalar_cmp_mem_option",
     "ir:CoreCallOp::UnsafeCellRawGet": "term_call_core_scalar_cmp_mem_option",
     "ir:CoreCallOp::UsizeUncheckedSub": "term_call_core_scalar_cmp_mem_option",
+    "ir:CoreCallOp::VecAsPtr": "term_call_alloc_vec_box",
     "ir:CoreCallOp::VecDeref": "term_call_alloc_vec_box",
     "ir:CoreCallOp::CowAsBytes": "term_call_alloc_vec_box",
     "ir:CoreCallOp::VecDerefMut": "term_call_alloc_vec_box",
@@ -3723,6 +3726,7 @@
     "lean:CoreCallOp::unsafeCellNew": "term_call_core_scalar_cmp_mem_option",
     "lean:CoreCallOp::unsafeCellRawGet": "term_call_core_scalar_cmp_mem_option",
     "lean:CoreCallOp::usizeUncheckedSub": "term_call_core_scalar_cmp_mem_option",
+    "lean:CoreCallOp::vecAsPtr": "term_call_alloc_vec_box",
     "lean:CoreCallOp::vecDeref": "term_call_alloc_vec_box",
     "lean:CoreCallOp::cowAsBytes": "term_call_alloc_vec_box",
     "lean:CoreCallOp::vecDerefMut": "term_call_alloc_vec_box",

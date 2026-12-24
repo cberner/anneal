@@ -1329,6 +1329,8 @@ fn core_non_ptr_call_supported<'tcx>(
             path,
             "alloc::vec::Vec::<T, A>::len"
                 | "alloc::vec::Vec::<T>::len"
+                | "alloc::vec::Vec::<T, A>::as_ptr"
+                | "alloc::vec::Vec::<T, A>::as_mut_ptr"
                 | "alloc::vec::Vec::<T, A>::push"
                 | "alloc::vec::Vec::<T>::push"
                 | "alloc::vec::Vec::<T, A>::reserve"

@@ -2197,7 +2197,7 @@ noncomputable def tbExitFrameAndClean (st : StateTb) (frameId : Nat)
 
 /-- Static admission of a non-external callee for Tree Borrows calls
 (lifts `!bodyMixesRefsAndRawPtrsV2` while enforcing
-`!bodyMixesHeapHandleAndRawPtrTb`). Both safe and `unsafe` intra-crate callees
+`!bodyMixesBoxAndRawPtrTb`). Both safe and `unsafe` intra-crate callees
 are admitted: `evalCallTb` enforces Tree Borrows retagging and protectors
 across the call, and `Trusted.Framework.MirProfileV3Tb` enforces
 `Trusted.MirSemantics.CallSiteSafetyTbWith` to discharge the callee's safety
@@ -2211,7 +2211,7 @@ noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
     storageAnnotationsInBounds callee && discriminantTypesValidV2 callee &&
     castTypesValid callee && assertConditionTypesValid callee &&
     callee.locals.all isSupportedTbLocalTy &&
-    !bodyMixesHeapHandleAndRawPtrTb callee &&
+    !bodyMixesBoxAndRawPtrTb callee &&
     bodyFakeAddressOfValidV2 callee &&
     callee.locals.all (recTyWfV2 Option.none)
 
@@ -2471,13 +2471,13 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
             (bodyHasRawPtrLocalTb calleeBody &&
               (f :: rest).any (fun fr =>
                 match getElem? p.bodies fr.frame.defId with
-                | Option.some b => b.locals.any tyHasHeapHandleTb
+                | Option.some b => b.locals.any tyHasBoxTb
                 | Option.none => true)) then
           .fault .unsupported
         else if !((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
               vtableDescListBeq calleeBody.vtables p.vtables) ||
             (bodyHasRawPtrLocalTb calleeBody && vtablesHaveHeapHandleTb p.vtables) ||
-            (calleeBody.locals.any tyHasHeapHandleTb &&
+            (calleeBody.locals.any tyHasBoxTb &&
               (f :: rest).any (fun fr =>
                 match getElem? p.bodies fr.frame.defId with
                 | Option.some b => bodyHasRawPtrLocalTb b
@@ -2578,9 +2578,9 @@ noncomputable def evalVtableCallTb (progMeta : TbProgramMeta) (p : Program)
                                     (vtablesHaveHeapHandleTb p.vtables ||
                                       (f :: rest).any (fun fr =>
                                         match getElem? p.bodies fr.frame.defId with
-                                        | Option.some b => b.locals.any tyHasHeapHandleTb
+                                        | Option.some b => b.locals.any tyHasBoxTb
                                         | Option.none => true))) ||
-                                  (calleeBody.locals.any tyHasHeapHandleTb &&
+                                  (calleeBody.locals.any tyHasBoxTb &&
                                     (f :: rest).any (fun fr =>
                                       match getElem? p.bodies fr.frame.defId with
                                       | Option.some b => bodyHasRawPtrLocalTb b
@@ -2695,12 +2695,12 @@ noncomputable def evalCallIndirectTb (progMeta : TbProgramMeta) (p : Program)
                           (bodyHasRawPtrLocalTb calleeBody &&
                             (f :: rest).any (fun fr =>
                               match getElem? p.bodies fr.frame.defId with
-                              | Option.some b => b.locals.any tyHasHeapHandleTb
+                              | Option.some b => b.locals.any tyHasBoxTb
                               | Option.none => true)) ||
                           !((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
                             vtableDescListBeq calleeBody.vtables p.vtables) ||
                           (bodyHasRawPtrLocalTb calleeBody && vtablesHaveHeapHandleTb p.vtables) ||
-                          (calleeBody.locals.any tyHasHeapHandleTb &&
+                          (calleeBody.locals.any tyHasBoxTb &&
                             (f :: rest).any (fun fr =>
                               match getElem? p.bodies fr.frame.defId with
                               | Option.some b => bodyHasRawPtrLocalTb b

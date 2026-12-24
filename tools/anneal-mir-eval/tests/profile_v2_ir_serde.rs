@@ -357,7 +357,7 @@ fn every_core_call_op_round_trips() {
         ptr_wrapping_sub ptr_byte_offset ptr_byte_add ptr_byte_sub ptr_wrapping_byte_offset \
         ptr_wrapping_byte_add ptr_wrapping_byte_sub ptr_is_null ptr_null ptr_is_aligned";
     const MUT_ELEM: &str = "slice_index_range slice_index_range_from slice_index_range_to \
-        slice_split_at ptr_slice_from_raw_parts";
+        slice_split_at ptr_slice_from_raw_parts vec_as_ptr";
 
     let int = json!({ "width": "i16", "signed": true });
     let ty = json!({ "kind": "int", "width": "i8", "signed": false });
@@ -415,7 +415,7 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{family}::{kind} is not distinct");
         }
     }
-    assert_eq!(seen.len(), 238);
+    assert_eq!(seen.len(), 239);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

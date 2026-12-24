@@ -743,11 +743,11 @@ noncomputable def initStateV2 (p : Program) (q : Query) :
 mutual
   /-- Return `true` when `ty` is a reference, a `Box` (which the aliasing
   models treat like a unique reference), or a `Vec` (whose buffer pointer is
-  `Unique` too, and whose model-internal handle bytes no raw pointer may
-  reach, so no body holding one may also hold a raw pointer), or an option,
-  range, tuple, struct, or fixed-size array containing one. Kept exhaustive
-  over `MirTy` so adding new aggregate/container constructors forces updating
-  reference tracking. -/
+  `Unique` too), or an option, range, tuple, struct, or fixed-size array
+  containing one. In Profile v2, no body that holds one of these may also hold a
+  raw pointer (`bodyMixesRefsAndRawPtrsV2`), so none can reach the handle bytes
+  of a `Vec`. Kept exhaustive over `MirTy` so adding new aggregate/container
+  constructors forces updating reference tracking. -/
   noncomputable def tyHasRefV2 : MirTy → Bool
     | .ref _ _ => true
     | .array elem _ => tyHasRefV2 elem
@@ -1120,13 +1120,32 @@ noncomputable def bodyMayBreakRefsTb (body : Body) : Bool :=
           | .assign _ (.cast .transmute _ ty) => tyHasRefV2 ty || tyHasFnPtrV2 ty
           | _ => false))
 
-/-- Return `true` when `body` declares both a `Vec`/`Box`-reaching local
-(`tyHasHeapHandleTb`) and a non-`FakeForPtrMetadata` raw-pointer local
-(`bodyHasRawPtrLocalTb`). Profile v3 Tree Borrows rejects this combination
-fail-closed so sibling-field raw pointers cannot observe or corrupt Anneal's
-hardcoded `Vec`/`Box` handle layouts. -/
-noncomputable def bodyMixesHeapHandleAndRawPtrTb (body : Body) : Bool :=
-  body.locals.any tyHasHeapHandleTb && bodyHasRawPtrLocalTb body
+/-- Whether `ty` is an owner of memory next to which a run may not use raw
+pointers: a `Box`, whose pointer is retagged like a unique reference, an owner
+whose fields the model does not know, a `String` or a byte `Cow`, which promise
+more about their bytes than the checks of `tbEndRun` ask, or a `Vec` whose
+elements have references or are such owners. -/
+noncomputable def isClosedOwnerTb : MirTy → Bool
+  | .box _ | .opaqueBoxedError | .opaqueHandle _ => true
+  | .vec elem => !isOwnedDataTyV2 elem
+  | ty => isOwnedStringV2 ty || isByteCow ty
+
+/-- Whether `ty` is or reaches an owner as in `isClosedOwnerTb`. -/
+noncomputable def tyHasBoxTb : MirTy → Bool :=
+  tyReachesTb isClosedOwnerTb
+
+/-- Return `true` when `body` declares both a local that reaches a `Box` or
+another closed owner (`tyHasBoxTb`) and a non-`FakeForPtrMetadata` raw-pointer
+local (`bodyHasRawPtrLocalTb`). Profile v3 Tree Borrows rejects this combination
+fail-closed: a raw pointer to a sibling field can reach the owner.
+
+A `Vec` of plain data is not retagged and may share a body with raw pointers.
+Capture checks its layout, so a raw pointer that reaches the handle has the
+effect that it has in the compiled program. Every operation on the `Vec` checks
+the handle again (`readVecFromRef`, `refValidInMemTb`), and `tbEndRun` checks
+those of the caller. -/
+noncomputable def bodyMixesBoxAndRawPtrTb (body : Body) : Bool :=
+  body.locals.any tyHasBoxTb && bodyHasRawPtrLocalTb body
 
 /-- Return `true` when any `VTableDesc` concrete receiver type in `vtables`
 reaches a `Vec`/`Box` heap handle (`tyHasHeapHandleTb`). Used by Profile v3
@@ -1532,15 +1551,18 @@ def FrameTb.mk (frameId : Nat) (frame : FrameState)
 
 /-- The arguments of a run with their types, the type metadata of its first
 body, and whether it has entered a body that can break references
-(`bodyMayBreakRefsTb`). The end of the run needs them (`tbCallerSafe`).
-`fnPtrs` says whether the program can read a function pointer
-(`programHasFnPtrTb`). -/
+(`bodyMayBreakRefsTb`) and one with raw pointers (`bodyHasRawPtrLocalTb`). The
+end of the run needs them (`tbCallerSafe`), and the references in `lent`
+(`tbLendBuffer`), each with its allocation and its tag. `fnPtrs` says whether
+the program can read a function pointer (`programHasFnPtrTb`). -/
 structure TbRun where
   argTys : List MirTy := []
   args : List Val := []
   tmeta : TbTypeMeta := { localFacts := [] }
   mayBreakRefs : Bool := false
   fnPtrs : Bool := false
+  rawPtrsUsed : Bool := false
+  lent : List (AllocId × Nat) := []
 
 /-- Whole-machine state under Tree Borrows execution (`MirProfileV3Tb`). -/
 structure StateTb where
@@ -2863,10 +2885,47 @@ noncomputable def tbSeedEntryMemTags (roots : List (AllocId × Nat))
     (acc : List MemPtrTag) (vtables : List VTableDesc := []) : List MemPtrTag :=
   tbSeedEntryMemTagsList vtables roots m (m.allocations.length + 2) vs tys acc
 
-/-- Record that the run enters `body`. -/
+/-- Give the caller of the run a shared reference to the whole heap buffer
+`aid`, which stands for those that it can have. It has the tag 0, which nothing
+else has, if the buffer permits none. -/
+noncomputable def tbLendBuffer (st : StateTb) (aid : AllocId) : StateTb :=
+  let size :=
+    match findAllocation aid st.callerMem.allocations with
+    | Option.some a => a.bytes.length
+    | Option.none => 0
+  let (st, tag) :=
+    match tbReborrowOnePtr st Option.none .default_ false .shared false
+        ⟨Option.some aid, 0, .isize⟩
+        (.ptrTag (tbLookupRootTag aid st.allocRootTags)) { isFreeze := true }
+        size with
+    | .ok (st, .ptrTag (Option.some tag)) => (st, tag)
+    | _ => (st, 0)
+  { st with run := { st.run with lent := (aid, tag) :: st.run.lent } }
+
+/-- Record that the run enters `body`. From the first body with raw pointers on,
+the caller has a reference to each heap buffer that it lends to the run through
+a shared reference to a `Vec` or to a slice of them. Safe code can have such
+references to the elements, and a write to the buffer ends them. The write
+itself is not undefined behavior, because a reference to a `Vec` does not
+restrict the pointer in it, so only the end of the run can find it
+(`tbLentUsable`). -/
 noncomputable def tbEnterBody (body : Body) (st : StateTb) : StateTb :=
-  if !bodyMayBreakRefsTb body then st
-  else { st with run := { st.run with mayBreakRefs := true } }
+  let st :=
+    if !bodyMayBreakRefsTb body then st
+    else { st with run := { st.run with mayBreakRefs := true } }
+  if st.run.rawPtrsUsed || !bodyHasRawPtrLocalTb body then st
+  else
+    let shared := (st.run.argTys.zip st.run.args).filter (fun x =>
+      match x.1 with
+      | .ref .shared pt => tyHasHeapHandleTb pt
+      | _ => false)
+    let lent : List AllocId :=
+      match ownedRootsListV2 (entryMemoryWithCaller st.callerMem)
+          (shared.map (·.1)) (shared.map (·.2)) with
+      | Option.some roots => roots.flatMap (fun r => r.2.2)
+      | Option.none => []
+    lent.foldl tbLendBuffer
+      { st with run := { st.run with rawPtrsUsed := true } }
 
 /-- Whether `ty` is the type of a function pointer. -/
 noncomputable def tyIsFnPtrTb : MirTy → Bool
@@ -2900,7 +2959,7 @@ noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
           !castTypesValid body ||
           !assertConditionTypesValid body ||
           !body.locals.all isSupportedTbLocalTy ||
-          bodyMixesHeapHandleAndRawPtrTb body then
+          bodyMixesBoxAndRawPtrTb body then
         .error .unsupported
       else if !((p.vtables.isEmpty && body.vtables.isEmpty) ||
             vtableDescListBeq body.vtables p.vtables) ||

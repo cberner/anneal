@@ -77,6 +77,8 @@ mod targets;
 mod traits_and_exclude_trait;
 #[path = "ops/unchecked_references.rs"]
 mod unchecked_references;
+#[path = "ops/vec_raw_pointers.rs"]
+mod vec_raw_pointers;
 #[path = "ops/x86_features.rs"]
 #[cfg(target_arch = "x86_64")]
 mod x86_features;

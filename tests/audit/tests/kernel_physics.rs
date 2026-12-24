@@ -203,7 +203,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `920 -> 922`: the proofs about Tree Borrows use the memory frames of
 ///   Generic.MemFrameExt, which is now bundled. Its `SizedRefValidInMem` and
 ///   `clearPaddingByMask` match with wildcards.
-const MAX_SPARSE_CASES_ON: usize = 922;
+/// - `922 -> 925`: three proofs in MiriTreeBorrows.Vectors restate a match of a
+///   trusted function on two values, which has a wildcard. The equation lemmas
+///   of these functions would add more.
+const MAX_SPARSE_CASES_ON: usize = 925;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

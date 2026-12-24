@@ -380,16 +380,28 @@
       "path": "theory/Anneal/MirWp/V2UnwindShield.lean"
     },
     {
+      "path": "theory/Anneal/MiriTreeBorrows/Calls.lean"
+    },
+    {
       "path": "theory/Anneal/MiriTreeBorrows/Ends.lean"
     },
     {
       "path": "theory/Anneal/MiriTreeBorrows/Entry.lean"
     },
     {
+      "path": "theory/Anneal/MiriTreeBorrows/Fields.lean"
+    },
+    {
+      "path": "theory/Anneal/MiriTreeBorrows/Handles.lean"
+    },
+    {
       "path": "theory/Anneal/MiriTreeBorrows/Locals.lean"
     },
     {
       "path": "theory/Anneal/MiriTreeBorrows/Memory.lean"
+    },
+    {
+      "path": "theory/Anneal/MiriTreeBorrows/Panic.lean"
     },
     {
       "path": "theory/Anneal/MiriTreeBorrows/Prune.lean"
@@ -411,6 +423,9 @@
     },
     {
       "path": "theory/Anneal/MiriTreeBorrows/Usize.lean"
+    },
+    {
+      "path": "theory/Anneal/MiriTreeBorrows/Vectors.lean"
     },
     {
       "path": "theory/Anneal/NatBitwise.lean"

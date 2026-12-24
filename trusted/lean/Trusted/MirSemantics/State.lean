@@ -893,8 +893,12 @@ noncomputable def iteratorTermValidV2 (lid : LocalId) (term : TerminatorKind) : 
           | .constant _ => true) &&
         match op with
         | .sliceIter | .sliceChunksExact | .sliceEnumerate | .sliceZip
-        | .sliceIntoIter | .sliceNext => true
+        | .sliceIntoIter | .sliceNext | .sliceWindows => true
         | _ => false
+    | .callVia .windowsAll _ [.move ⟨id, []⟩, f] dst _ _
+    | .callVia .windowsAll _ [.copy ⟨id, []⟩, f] dst _ _ =>
+      Nat.beq lid id && dst.projection.isEmpty && !Nat.beq lid dst.localId &&
+        !operandMentionsLocalV2 lid f
     | _ => false
 
 mutual
@@ -1420,12 +1424,27 @@ noncomputable def lookupPointeeSize (lid : LocalId) :
   | (i, sz) :: rest =>
     if Nat.beq i lid then some sz else lookupPointeeSize lid rest
 
+/-- State of a suspended iterator contract, private to its caller.
+The outer mutable borrow survives each invocation of the predicate
+(`CallVia.windowsAll`). The closure environment has no fields. -/
+inductive IteratorFoldTb where
+  | windows (frameId : Nat) (ty : MirTy) (cursor : PtrVal)
+      (tag : TbTagVal) (envTy : MirTy)
+
 /-- Stack frame carrying Tree Borrows protector `frameId` and per-local
-provenance tag trees parallel to `frame.locals`. -/
+provenance tag trees parallel to `frame.locals`. A caller can suspend at
+a single terminator while the callback executes ordinary MIR. -/
 structure FrameTb where
+  mkState ::
   frameId : Nat
   frame : FrameState
   localTags : List TbTagVal
+  pending : Option IteratorFoldTb := none
+
+/-- Enter a frame with no suspended iterator call. -/
+def FrameTb.mk (frameId : Nat) (frame : FrameState)
+    (localTags : List TbTagVal) : FrameTb :=
+  { frameId := frameId, frame := frame, localTags := localTags }
 
 /-- Whole-machine state under Tree Borrows execution (`MirProfileV3Tb`). -/
 structure StateTb where
@@ -1721,6 +1740,8 @@ mutual
   noncomputable def isSupportedTbStructFieldTy : MirTy → Bool
     | .rawPtr _ (.slice elem) => isSizedNoRefV2Ty elem && !tyHasHeapHandleV2 elem
     | .rawPtr _ pt => isSupportedV2PointeeTy pt && !tyHasHeapHandleV2 pt
+    | .ref _ (.slice (.range (.int .isize false)))
+    | .ref _ (.range (.int .isize false)) => true
     | .ref _ (.slice elem) => isSizedNoRefV2Ty elem && !tyHasHeapHandleV2 elem
     | .ref _ .str => true
     | .ref _ (.struct_ l fs) =>
@@ -1791,7 +1812,9 @@ noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
     match ty with
     | .struct_ _ _ => isSupportedTbStructTy ty
     | .adtEnum _ _ => isSupportedTbStructFieldTy ty
+    | .ref _ (.range (.int .isize false)) => true
     | .ref _ pt => isSupportedTbPointeeTy pt
+    | .rawPtr .shared (.slice (.range (.int .isize false))) => true
     | .rawPtr _ pt => isSupportedTbPointeeTy pt && !tyHasHeapHandleV2 pt
     | _ => false
 
@@ -2602,7 +2625,7 @@ noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
                 let lTags := tbInitCallLocalTags body.argumentCount argTags' 0 body.locals
                 let rootFrame : FrameState :=
                   { defId := p.entryDefId, blockIdx := 0, stmtIdx := 0, locals := locals }
-                .ok { stRetagged with frames := [{ frameId := 1, frame := rootFrame, localTags := lTags }] }
+                .ok { stRetagged with frames := [FrameTb.mk 1 rootFrame lTags] }
 
 
 mutual

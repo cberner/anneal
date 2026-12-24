@@ -890,6 +890,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                     return Ok(ir::CoreCallOp::SliceCopyFromSlice { elem });
                 }
                 if path.ends_with("::last") {
+                    if elem_ty == tcx.types.usize {
+                        return Ok(ir::CoreCallOp::SliceLast { elem });
+                    }
                     return Err(format!("unsupported slice call in Tree Borrows: {path}"));
                 }
                 let index = fn_args

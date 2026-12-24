@@ -972,6 +972,22 @@ noncomputable def execSliceGetRange (m : MemoryState) (elem : MirTy)
       | .ok v m' => .ok (.adtVal 1 (.tuple [v])) m'
   | _, _, _ => .fault .unsupported
 
+/-- Tree Borrows captures an Option of a shared reference with its
+rustc-checked null niche. Keep an invalid source distinct from None. -/
+noncomputable def sharedItemOption (inner dstTy : MirTy)
+    (result : CoreCallOutcome) : CoreCallOutcome :=
+  match dstTy with
+  | .adtEnum _ vs =>
+    if !adtOptionShapeV2 inner vs then .fault .unsupported
+    else
+      match result with
+      | .fault k => .fault k
+      | .panicked => .panicked
+      | .ok (.optionVal none) m => .ok (.adtVal 0 (.tuple [])) m
+      | .ok (.optionVal (some item)) m => .ok (.adtVal 1 (.tuple [item])) m
+      | .ok _ _ => .fault .unsupported
+  | _ => .fault .unsupported
+
 /-- `vs` are the variants `[Ok(ok), Err(err)]` of `Result<ok, err>`. -/
 noncomputable def adtResultShapeV2 (ok err : MirTy) : List MirTy → Bool
   | [.struct_ _ [o], .struct_ _ [e]] => MirTy.beq o ok && MirTy.beq e err
@@ -1536,6 +1552,8 @@ noncomputable def sliceIteratorTake (m : MemoryState) (elem : MirTy) (s : Val)
 a Zip. Opaque iterator states can never leave the current function. -/
 noncomputable def sliceIteratorItem : MirTy → Option MirTy
   | .struct_ _ [.ref mu (.slice e)] => some (.ref mu e)
+  | .struct_ _ [.ref .shared (.slice e), .nonZero .isize false] =>
+    some (.ref .shared (.slice e))
   | .struct_ _ [.ref mu (.slice e), .int .isize false] =>
     some (.tuple [.int .isize false, .ref mu e])
   | .struct_ _ [.ref mu (.slice e), .ref nu (.slice f)] =>
@@ -1598,13 +1616,31 @@ noncomputable def sliceNextValue (m : MemoryState) (ty : MirTy) (p : PtrVal)
       | .ok (some (x, tail)) =>
         .ok (.optionVal (some (.tuple [.scalar n, x])),
           .tuple [tail, .scalar w, iteratorUsize (n.bits.toNat + 1)])
+    -- Windows::next yields a whole window but advances by one element.
+    -- "if self.size.get() > self.v.len()" then None. Otherwise
+    -- "let ret = Some(&self.v[..self.size.get()]);"
+    -- "self.v = &self.v[1..];"
+    -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+    -- library/core/src/slice/iter.rs:1350-1362.
+    | .struct_ _ [.ref .shared (.slice (.int .isize false)), .nonZero .isize false],
+        .tuple [.slicePtr start len, .scalar w] =>
+      let width := w.bits.toNat
+      if !checkValV2 (.scalar w) (.nonZero .isize false) then .error .undefined
+      else if Nat.blt len.toNat width then .ok (.optionVal none, v)
+      else
+        match ptrAddInMem m tp.ptrBytes start 1 with
+        | .error k => .error k
+        | .ok next =>
+          let tail := Val.slicePtr next (UInt64.ofNat (len.toNat - 1))
+          .ok (.optionVal (some (.slicePtr start (UInt64.ofNat width))),
+            .tuple [tail, .scalar w])
     | _, _ => .error .unsupported
 
-/-- Validate each logical field at construction. The only admitted protocol
-with a panic path is the zero-width check in chunks_exact, per rust-lang/rust
-f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1
-library/core/src/slice/mod.rs:1243-1246,
-"assert!(chunk_size != 0, ...);". -/
+/-- Validate each logical field at construction. Both windows and
+chunks_exact panic on a zero width. See the respective arms of
+`execSliceIterator` and "assert!(chunk_size != 0, ...);" in rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/core/src/slice/mod.rs:1116-1119,1243-1246. -/
 noncomputable def makeSliceIterator (m : MemoryState) (dstTy : MirTy)
     (fields : List MirTy) (values : List Val) : CoreCallOutcome :=
   let v := Val.tuple values
@@ -1621,6 +1657,20 @@ noncomputable def execSliceIterator (m : MemoryState) (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
   match op, args with
   | .sliceIter, [(t, s)] => makeSliceIterator m dstTy [t] [s]
+  -- "NonZero::new(size).expect(\"window size must be non-zero\")"
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/core/src/slice/mod.rs:1116-1119.
+  | .sliceWindows, [(.ref .shared (.slice (.int .isize false)), s),
+      (.int .isize false, .scalar w)] =>
+    let slice := MirTy.slice (.int .isize false)
+    if !checkValV2 (.scalar w) (.int .isize false) then .fault .unsupported
+    else
+      match refValidInMem m .shared slice s with
+      | .error k => .fault k
+      | .ok () =>
+        if Nat.beq w.bits.toNat 0 then .panicked
+        else makeSliceIterator m dstTy [.ref .shared slice, .nonZero .isize false]
+          [s, .scalar w]
   | .sliceChunksExact, [(t, s), (.int .isize false, .scalar w)] =>
     match makeSliceIterator m dstTy [t, .int .isize false, .unit] [s, .scalar w, .unit] with
     | .ok v m' => if Nat.beq w.bits.toNat 0 then .panicked else .ok v m'
@@ -1762,6 +1812,29 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
   | .rangeIntoIter, [(ty, v)] =>
     if isUsizeRangeIter ty && MirTy.beq ty dstTy then .ok (v, m)
     else .error .unsupported
+  -- Derived Clone copies the two usize fields. ExactSizeIterator::len
+  -- takes "let (lower, upper) = self.size_hint();" and returns lower.
+  -- Range::size_hint uses "Step::steps_between(&self.start, &self.end)"
+  -- for increasing bounds, "(0, Some(0))" otherwise. Nat subtraction
+  -- saturates in exactly the latter case.
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/core/src/ops/range.rs:77-89 ("#[derive_const(Clone,"),
+  -- iter/traits/exact_size.rs:116-124 and iter/range.rs:989-995.
+  | .rangeLen, [(.ref .shared (.range (.int .isize false)), .ptr p)]
+  | .rangeClone, [(.ref .shared (.range (.int .isize false)), .ptr p)] =>
+    let ty := MirTy.range (.int .isize false)
+    match refValidInMem m .shared ty (.ptr p), p.allocId with
+    | .error k, _ => .error k
+    | _, none => .error .undefined
+    | .ok (), some aid =>
+      match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+      | .error k => .error k
+      | .ok (some (.range lo hi)) =>
+        match op, dstTy with
+        | .rangeLen, .int .isize false => .ok (iteratorUsize (hi.toNat - lo.toNat), m)
+        | .rangeClone, .range (.int .isize false) => .ok (.range lo hi, m)
+        | _, _ => .error .unsupported
+      | .ok _ => .error .undefined
   | .rangeNext, [(.ref .mut ty, .ptr p)] =>
     if isUsizeRangeIter ty && MirTy.beq dstTy (.option (.int .isize false)) then
       execIteratorNext m ty p rangeIteratorNextValue (storeRangeProgress m ty)
@@ -2686,7 +2759,13 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
         execArraySubsliceOutcome m reqMut inMut elem len p 0 endOff.toNat
     | _ => .fault .unsupported
   | .sliceLast elem, [(.ref .shared (.slice inElem), .slicePtr p len)] =>
-    execSliceElement m elem inElem p len (len.toNat - 1) dstTy
+    let last := len.toNat - 1
+    match elem, dstTy with
+    | .int .isize false, .adtEnum _ _ =>
+      let item := MirTy.ref .shared elem
+      sharedItemOption item dstTy
+        (execSliceElement m elem inElem p len last (.option item))
+    | _, _ => execSliceElement m elem inElem p len last dstTy
   | .sliceGet elem,
       [(.ref .shared (.slice inElem), .slicePtr p len),
        (.int .isize false, .scalar idx)] =>
@@ -2756,7 +2835,7 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       | 1, .tuple [e] =>
         if !checkValV2 e errTy then .fault .undefined else .panicked
       | _, _ => .fault .undefined
-  | .sliceIter, _ | .sliceIntoIter, _ | .sliceChunksExact, _
+  | .sliceIter, _ | .sliceIntoIter, _ | .sliceChunksExact, _ | .sliceWindows, _
   | .sliceEnumerate, _ | .sliceZip, _ | .sliceNext, _ =>
     execSliceIterator m op args dstTy
   | .sliceFirstChunk _ _, _ | .sliceLastChunk _ _, _ | .sliceAsChunks _ _, _ =>

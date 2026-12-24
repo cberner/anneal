@@ -110,6 +110,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
   | .sliceNext
   | .sliceCopyFromSlice _
   | .sliceCopyWithin _
+  | .rangeLen | .rangeClone | .sliceWindows
   | .memSwap _ | .optionTake _ | .maybeUninitWrite _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
   | .manuallyDropNew ty | .manuallyDropIntoInner ty =>
@@ -1455,7 +1456,7 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
           | none => .fault .unsupported
           | some retTy =>
             match via with
-            | .optionMap => .fault .unsupported
+            | .optionMap | .windowsAll => .fault .unsupported
             | .refPartialEq _ =>
               if !MirTy.beq retTy .bool || !MirTy.beq dstTy .bool ||
                   !Nat.beq args.length 2 then
@@ -2293,6 +2294,88 @@ noncomputable def evalOptionMapTb (progMeta : TbProgramMeta) (p : Program)
               [(param, receiver), (input, x)] [.none, .none] dst (Option.some target)
   | _, _, _ => .fault .unsupported
 
+/-- Resolve receiver `MiriTypeFacts` for a `CoreCallOp` (failing closed when a
+reference receiver is projected and `tmeta.localFacts` is non-empty). -/
+noncomputable def tbCoreRecvFacts (tmeta : TbTypeMeta) (args : List Operand)
+    (typedArgs : List (MirTy × Val)) : Except FaultKind MiriTypeFacts :=
+  match args with
+  | .copy ⟨lid, []⟩ :: _ | .move ⟨lid, []⟩ :: _ => .ok (lookupLocalFacts lid tmeta.localFacts)
+  | _ =>
+    match typedArgs with
+    | (.ref _ _, _) :: _ =>
+      if tmeta.localFacts.isEmpty then .ok { isFreeze := true } else .error .unsupported
+    | _ => .ok { isFreeze := true }
+
+/-- The outer call owns the borrow of the cursor. Drop its protector on
+normal completion and on propagation out of a callback. -/
+noncomputable def releaseFoldTb (st : StateTb) (pending : Option IteratorFoldTb) :
+    Except FaultKind StateTb :=
+  match pending with
+  | Option.none => .ok st
+  | Option.some (.windows fid _ _ _ _) =>
+    match miriExitCallFrame st.mem st.tbState fid with
+    | .err _ _ => .error .undefined
+    | .ok tbEnd => .ok { st with tbState := tbEnd }
+
+/-- Run up to the next predicate call, preserving the cursor loan across
+all callbacks. A false result ends the fold before calling next again.
+The original arguments were consumed exactly once by `evalCallTb`.
+See `CallVia.windowsAll` for the pinned loop and short circuit. -/
+noncomputable def advanceWindowsTb (progMeta : TbProgramMeta) (p : Program)
+    (body : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (callee : DefId) (cb : Body) (dst : Place) (dstTy : MirTy)
+    (target : BasicBlockId) (pending : IteratorFoldTb) (keepGoing : Bool) :
+    StepResult StateTb TerminalOut :=
+  let finish (s : StateTb) (b : Bool) :=
+    match releaseFoldTb s (Option.some pending) with
+    | .error k => StepResult.fault k
+    | .ok s1 =>
+      finishCallbackTb body { f with pending := Option.none } rest s1
+        dst dstTy target (.bool b)
+  match pending, cb.locals with
+  | .windows _ ty cursor tag envTy, .bool :: param :: input :: _ =>
+    if !Nat.beq cb.argumentCount 2 || !MirTy.beq dstTy .bool ||
+        !MirTy.beq input (.ref .shared (.slice (.int .isize false))) then
+      .fault .unsupported
+    else
+      match sharedCursorBytesTb ty, param, emptyCallbackReceiverTb envTy param with
+      | Option.some (24, 16), .ref _ _, Option.some receiver =>
+        if !keepGoing then finish st false
+        else
+          let callerMeta := lookupBodyTbMeta f.frame.defId body.tbMeta progMeta.bodyMeta
+          match tbBeginTransientSliceCall callerMeta { isFreeze := true } st
+              (.ref .mut ty) (.ptr cursor) tag p.vtables with
+          | .error k => .fault k
+          | .ok (fid, st1, selfTag) =>
+            match tbEndTransientSliceCall fid (tbNextSharedCursor st1 ty cursor selfTag) with
+            | (.fault k, _, _) => .fault k
+            | (.ok (.optionVal Option.none) _, _, st2) => finish st2 true
+            | (.ok (.optionVal (Option.some x)) _, itemTag, st2) =>
+              enterCalleeTb progMeta p { f with pending := Option.some pending }
+                rest st2 callee cb [(param, receiver), (input, x)]
+                [.none, itemTag] dst (Option.some target)
+            | _ => .fault .unsupported
+      | _, _, _ => .fault .unsupported
+  | _, _ => .fault .unsupported
+
+/-- Start the default Iterator::all on a private Windows cursor. -/
+noncomputable def evalWindowsAllTb (progMeta : TbProgramMeta) (p : Program)
+    (body : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (callee : DefId) (cb : Body) (args : List Operand)
+    (typedArgs : List (MirTy × Val)) (tags : List TbTagVal)
+    (dst : Place) (dstTy : MirTy) (target : BasicBlockId) :
+    StepResult StateTb TerminalOut :=
+  let callerMeta := lookupBodyTbMeta f.frame.defId body.tbMeta progMeta.bodyMeta
+  match typedArgs, tags, tbCoreRecvFacts callerMeta args typedArgs with
+  | [(.ref .mut ty, .ptr cursor), (envTy, .tuple [])], [tag, _], .ok facts =>
+    match tbBeginTransientSliceCall callerMeta facts st (.ref .mut ty)
+        (.ptr cursor) tag p.vtables with
+    | .error k => .fault k
+    | .ok (fid, st1, selfTag) =>
+      advanceWindowsTb progMeta p body f rest st1 callee cb dst dstTy target
+        (.windows fid ty cursor selfTag envTy) true
+  | _, _, _ => .fault .unsupported
+
 /-- Evaluate intra-crate call under Tree Borrows (pushing protector frame
 and retagging arguments with `.fnEntry`). -/
 noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
@@ -2350,6 +2433,9 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
                   | Option.none =>
                     enterCalleeTb progMeta p caller rest st1 callee calleeBody
                       typedArgs argTags dst target
+                  | Option.some .windowsAll =>
+                    evalWindowsAllTb progMeta p callerBody caller rest st1 callee
+                      calleeBody args typedArgs argTags dst dstTy exit
                   | Option.some .optionMap =>
                     evalOptionMapTb progMeta p callerBody caller rest st1 callee
                       calleeBody typedArgs dst dstTy exit
@@ -2643,40 +2729,38 @@ noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
                 if !Nat.beq caller.frame.stmtIdx callerBb.statements.length ||
                     !dst.projection.isEmpty then .fault .unsupported
                 else
-                  let resRes : Except FaultKind Val :=
+                  match caller.pending with
+                  | Option.some pending =>
                     match callerBb.terminator, retVal with
-                    | .call _ _ _ _ _, _ => .ok retVal
-                    | .callNe _ _ _ _ _, .bool b => .ok (.bool !b)
-                    | .callVia .optionMap _ _ _ _ _, _ =>
-                      wrapIndexOptionTb dstTy (Option.some retVal)
-                    | .vtableCall _ _ _ _ _ _, _ => .ok retVal
-                    | .callIndirect _ _ _ _ _ _, _ => .ok retVal
-                    | _, _ => .error .unsupported
-                  match resRes with
-                  | .error k => .fault k
-                  | .ok resVal =>
-                    match writePlaceTb callerBody.locals caller.frame.locals caller.localTags
-                        st2' dst dstTy resVal retTag' with
+                    | .callVia .windowsAll callee _ _ _ _, .bool b =>
+                      if !Nat.beq callee f.frame.defId then .fault .unsupported
+                      else
+                        tbContinueStep (advanceWindowsTb progMeta p callerBody
+                          caller rest st2' callee body dst dstTy t pending b)
+                    | _, _ => .fault .unsupported
+                  | Option.none =>
+                    let resRes : Except FaultKind Val :=
+                      match callerBb.terminator, retVal with
+                      | .call _ _ _ _ _, _ => .ok retVal
+                      | .callNe _ _ _ _ _, .bool b => .ok (.bool !b)
+                      | .callVia .optionMap _ _ _ _ _, _ =>
+                        wrapIndexOptionTb dstTy (Option.some retVal)
+                      | .vtableCall _ _ _ _ _ _, _ => .ok retVal
+                      | .callIndirect _ _ _ _ _ _, _ => .ok retVal
+                      | _, _ => .error .unsupported
+                    match resRes with
                     | .error k => .fault k
-                    | .ok (locals3, lTags3, st3) =>
-                      .step { st3 with
-                        frames := { caller with
-                          frame := { caller.frame with blockIdx := t, stmtIdx := 0, locals := locals3 }
-                          localTags := lTags3 } :: rest }
+                    | .ok resVal =>
+                      match writePlaceTb callerBody.locals caller.frame.locals caller.localTags
+                          st2' dst dstTy resVal retTag' with
+                      | .error k => .fault k
+                      | .ok (locals3, lTags3, st3) =>
+                        .step { st3 with
+                          frames := { caller with
+                            frame := { caller.frame with blockIdx := t, stmtIdx := 0, locals := locals3 }
+                            localTags := lTags3 } :: rest }
               | _, _ => .fault .unsupported
             | _, _, _ => .fault .unsupported
-
-/-- Resolve receiver `MiriTypeFacts` for a `CoreCallOp` (failing closed when a
-reference receiver is projected and `tmeta.localFacts` is non-empty). -/
-noncomputable def tbCoreRecvFacts (tmeta : TbTypeMeta) (args : List Operand)
-    (typedArgs : List (MirTy × Val)) : Except FaultKind MiriTypeFacts :=
-  match args with
-  | .copy ⟨lid, []⟩ :: _ | .move ⟨lid, []⟩ :: _ => .ok (lookupLocalFacts lid tmeta.localFacts)
-  | _ =>
-    match typedArgs with
-    | (.ref _ _, _) :: _ =>
-      if tmeta.localFacts.isEmpty then .ok { isFreeze := true } else .error .unsupported
-    | _ => .ok { isFreeze := true }
 
 /-- Propagate an active stack unwind across caller frames under Tree Borrows
 (`MirProfileV3Tb`), releasing each skipped caller's `FnEntry` protectors and
@@ -2697,29 +2781,34 @@ noncomputable def propagateUnwindTb (p : Program) (st : StateTb) :
         if !Nat.beq caller.frame.stmtIdx callerBb.statements.length then
           .fault .unsupported
         else
-          match callerBb.terminator with
-          | .call _ _ _ _ uw | .callNe _ _ _ _ uw | .vtableCall _ _ _ _ _ uw
-          | .callVia .optionMap _ _ _ _ uw | .callIndirect _ _ _ _ _ uw =>
-            match uw with
-            | .cleanup tgt =>
-              match getElem? callerBody.basicBlocks tgt with
-              | Option.some tgtBb =>
-                if tgtBb.cleanup then
-                  .step { st with
-                    frames := { caller with
-                      frame := { caller.frame with blockIdx := tgt, stmtIdx := 0 } } :: rest }
-                else .fault .unsupported
-              | Option.none => .fault .unsupported
-            | .terminate =>
-              if p.hasLocalPanicHandler then .fault .unsupported
-              else .done (.aborted (extractCallerMemory st.callerMem st.mem),
-                { st with frames := caller :: rest })
-            | .unreachable => .fault .undefined
-            | .continue_ =>
-              match tbExitFrameAndClean st caller.frameId caller.frame.locals with
-              | .error k => .fault k
-              | .ok st1 => propagateUnwindTb p st1 rest
-          | _ => .fault .unsupported
+          match releaseFoldTb st caller.pending with
+          | .error k => .fault k
+          | .ok st' =>
+            let caller' := { caller with pending := Option.none }
+            match callerBb.terminator with
+            | .call _ _ _ _ uw | .callNe _ _ _ _ uw | .vtableCall _ _ _ _ _ uw
+            | .callVia .windowsAll _ _ _ _ uw | .callVia .optionMap _ _ _ _ uw
+            | .callIndirect _ _ _ _ _ uw =>
+              match uw with
+              | .cleanup tgt =>
+                match getElem? callerBody.basicBlocks tgt with
+                | Option.some tgtBb =>
+                  if tgtBb.cleanup then
+                    .step { st' with
+                      frames := { caller' with
+                        frame := { caller.frame with blockIdx := tgt, stmtIdx := 0 } } :: rest }
+                  else .fault .unsupported
+                | Option.none => .fault .unsupported
+              | .terminate =>
+                if p.hasLocalPanicHandler then .fault .unsupported
+                else .done (.aborted (extractCallerMemory st'.callerMem st'.mem),
+                  { st' with frames := caller' :: rest })
+              | .unreachable => .fault .undefined
+              | .continue_ =>
+                match tbExitFrameAndClean st' caller.frameId caller.frame.locals with
+                | .error k => .fault k
+                | .ok st1 => propagateUnwindTb p st1 rest
+            | _ => .fault .unsupported
 
 /-- Panic/unwind dispatch under Tree Borrows (`MirProfileV3Tb`). When entering
 a `.cleanup tgt` block in the current frame `f`, `f` remains on the stack so
@@ -2767,6 +2856,47 @@ noncomputable def evalUnwindResumeTb (p : Program) (bb : BasicBlock)
       match tbExitFrameAndClean st f.frameId f.frame.locals with
       | .error k => .fault k
       | .ok st1 => propagateUnwindTb p st1 rest
+
+/-- Check the accesses made by dropGlueV2 for an unprojected range
+vector. The elements have no glue. Free the full capacity, including
+uninitialized spare space, through the pointer stored in the handle.
+"if let Some((ptr, layout)) = unsafe { self.current_memory(elem_layout) }"
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/raw_vec/mod.rs:872-879, RawVecInner::deallocate.
+The caller performs the actual retirement and deinitialization with
+evalTerminatorV2, after all Tree Borrows checks succeed. -/
+noncomputable def tbRangeVectorDrop (st : StateTb) (f : FrameTb) (lid : LocalId) :
+    Except FaultKind StateTb :=
+  let elem := MirTy.range (.int .isize false)
+  let ty := MirTy.vec elem
+  let loaded : Except FaultKind (Val × TbTagVal × StateTb) :=
+    match getElem? f.frame.locals lid with
+    | Option.some (.immediate (Option.some v)) =>
+      .ok (v, (getElem? f.localTags lid).getD .none, st)
+    | Option.some (.indirect place) =>
+      let tag := tbLookupRootTag place.allocId st.allocRootTags
+      match loadIndirectTb st ty place tag with
+      | .error k => .error k
+      | .ok (_, Option.none, _) => .error .unsupported
+      | .ok (st1, Option.some v, tv) =>
+        match tbAccessMem st1 (Option.some place.allocId) tag place.offset 24 .write with
+        | .error k => .error k
+        | .ok st2 =>
+          let tags := tbClearMemTagsRange place.allocId place.offset 24 st2.memTags
+          .ok (v, tv, { st2 with memTags := tags })
+    | _ => .error .unsupported
+  match loaded with
+  | .error k => .error k
+  | .ok (.vec p cap len, tv, st1) =>
+    match vecValidInMem st1.mem true ⟨elem, p, cap, len⟩ with
+    | .error k => .error k
+    | .ok () =>
+      if Nat.beq cap.toNat 0 then .ok st1
+      else match p.allocId with
+        | Option.none => .error .undefined
+        | Option.some aid =>
+          tbDeallocationAccess st1 aid (tbExtractPtrTag? tv) (16 * cap.toNat)
+  | .ok _ => .error .unsupported
 
 /-- Evaluate non-call terminator under Tree Borrows: handles root `.return_`
 (releasing `FnEntry` protectors), `.unwindResume`, `.assert`, and `.coreCall`
@@ -2934,7 +3064,14 @@ noncomputable def evalTerminatorTb (p : Program) (tmeta : TbTypeMeta)
       match evalArgOperandsTb body.locals f.frame.locals f.localTags st args with
       | .error k => .fault k
       | .ok (_, _, _, lTags1, st1) => liftV2Step st1 lTags1 (Option.some dst.localId)
-  | .drop _ _ _ | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
+  | .drop place _ _ =>
+    match place.projection, getElem? body.locals place.localId with
+    | [], Option.some (.vec (.range (.int .isize false))) =>
+      match tbRangeVectorDrop st f place.localId with
+      | .error k => .fault k
+      | .ok st1 => liftV2Step st1 f.localTags (Option.some place.localId)
+    | _, _ => .fault .unsupported
+  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
   | .callIndirect _ _ _ _ _ _ | .osSync _ _ _ _ _
   | .coreCall _ _ _ Option.none _
   | .sysrootCall _ _ _ Option.none _ | .call _ _ _ _ _ | .callNe _ _ _ _ _

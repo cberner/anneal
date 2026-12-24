@@ -3111,6 +3111,11 @@ pub struct WithRange<T> {
     pub val: T,
 }
 
+pub struct WithRangeFrom<T> {
+    pub r: core::ops::RangeFrom<usize>,
+    pub val: T,
+}
+
 pub struct WithPtrHolder<T> {
     pub h: PtrHolder,
     pub val: T,
@@ -3126,6 +3131,10 @@ pub fn use_overflow_pair_struct<T>(s: WithOverflowPair<T>) -> T {
 }
 
 pub fn use_range_struct<T>(s: WithRange<T>) -> T {
+    s.val
+}
+
+pub fn use_range_from_struct<T>(s: WithRangeFrom<T>) -> T {
     s.val
 }
 
@@ -3202,10 +3211,18 @@ pub fn sibling_block_colliding_enums_scope() {
     run_with_crate_source(src, "nominal_and_open_core_call_gates", &["-Cpanic=abort"], |tcx| {
         let mono_env = TypingEnv::fully_monomorphized();
 
-        // 1. Generic structs with concrete non-owned-data fields fail closed.
+        // 1. A layout-checked Range<usize> is owned data. Compare the
+        //    generic body with concrete layouts for two field widths.
+        let f = find_local_fn(tcx, "use_range_struct");
+        let family = lower_family(tcx, f).expect("owned range field");
+        for ty in [tcx.types.u8, tcx.types.u64] {
+            check_instance_parity(tcx, f, &family, tcx.mk_args(&[ty.into()]), &BTreeMap::new());
+        }
+
+        // RangeFrom and the other non-owned fields still fail closed.
         for fn_name in [
             "use_overflow_pair_struct",
-            "use_range_struct",
+            "use_range_from_struct",
             "use_ptr_holder_struct",
             "use_ptr_holder_arr_struct",
         ] {

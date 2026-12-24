@@ -616,6 +616,9 @@ inductive CoreCallOp where
   | rangeRev
   | rangeIntoIter
   | rangeNext
+  | rangeLen
+  | rangeClone
+  | sliceWindows
   | intToLeBytes (width : IntWidth) (signed : Bool)
   | intFromLeBytes (width : IntWidth) (signed : Bool)
   | intToBeBytes (width : IntWidth) (signed : Bool)
@@ -812,9 +815,20 @@ Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
   library/core/src/option.rs:1157-1165:
   > Some(x) => Some(f(x)),
   > None => None,
+- `.windowsAll` calls a capture-free predicate on successive
+  `Windows<usize>` items until it returns false or the cursor is empty.
+  Both methods are the trait defaults. See `sliceNextValue` for the
+  advancement of the borrowed cursor, including on a failing predicate.
+  rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/iter/traits/iterator.rs:2486-2497,2831-2843:
+  > while let Some(x) = self.next() {
+  >     accum = f(accum, x)?;
+  > if f(x) { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
+  > self.try_fold((), check(f)) == ControlFlow::Continue(())
 -/
 inductive CallVia where
   | optionMap
+  | windowsAll
   | refPartialEq (negate : Bool)
   | boxClone (pointee : MirTy)
   | partialOrd (greater : Bool) (orEqual : Bool)

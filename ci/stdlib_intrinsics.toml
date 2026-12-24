@@ -2401,6 +2401,24 @@ reason = "tier1_candidate"
 note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
 
 [[excluded]]
+lean_ctor = "rangeLen"
+rust_variant = "RangeLen"
+reason = "tier1_candidate"
+note = "ExactSizeIterator for a half-open usize range."
+
+[[excluded]]
+lean_ctor = "rangeClone"
+rust_variant = "RangeClone"
+reason = "tier1_candidate"
+note = "Derived Clone on a pair of usize bounds."
+
+[[excluded]]
+lean_ctor = "sliceWindows"
+rust_variant = "SliceWindows"
+reason = "tier1_candidate"
+note = "Private shared cursor for overlapping windows."
+
+[[excluded]]
 lean_ctor = "rangeNext"
 rust_variant = "RangeNext"
 reason = "tier1_candidate"

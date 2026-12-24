@@ -63,11 +63,11 @@ private noncomputable def execProgTb :
     | .step s' => execProgTb n p s'
     | other => some other
 
-private noncomputable def runCaseTb (p : Program) (q : Query) :
+private noncomputable def runCaseTb (p : Program) (q : Query) (fuel : Nat := 256) :
     Option (StepResult StateTb TerminalOut) :=
   match initStateTbWith p { bodyMeta := [] } q with
   | .error k => some (.fault k)
-  | .ok s0 => execProgTb 256 p s0
+  | .ok s0 => execProgTb fuel p s0
 
 private noncomputable def isScalarTb (w : IntWidth) (bits : Nat) :
     Option (StepResult StateTb TerminalOut) → Bool

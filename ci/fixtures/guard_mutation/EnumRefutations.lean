@@ -354,8 +354,9 @@ theorem refute_enum_v2_nested_ref_inner_pointee :
     isSupportedV2LocalTy
         (.ref .shared (.ref .shared (.ref .shared (.int .i32 false)))) =
       false ∧
-    isRefEnumFieldTyV2 (.ref .shared (.slice (.int .i8 false))) = false :=
-  ⟨rfl, rfl⟩
+    isRefEnumFieldTyV2 (.ref .shared (.slice (.int .i8 false))) = false ∧
+    isNestedRefInnerPointeeV2 (.range (.int .isize false)) = false :=
+  ⟨rfl, rfl, rfl⟩
 
 /-- Guard `enum_v2_owned_struct_fields`: a struct is owned data only when every
 field is, so a struct with a reference field is not owned data and cannot be a

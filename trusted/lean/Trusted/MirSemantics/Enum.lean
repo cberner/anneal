@@ -631,8 +631,12 @@ slice iterator cursors. Ordinary structs with identical fields must never
 acquire iterator operations or be subject to cursor restrictions. The states
 with a usize are, in order, Enumerate of Iter or IterMut (slice, count),
 ChunksExact (slice, width, marker), and Enumerate of ChunksExact (slice,
-width, count). -/
+width, count). Windows keeps a nonzero width, distinguishing its
+overlapping slices from the (slice, count) state of Enumerate. -/
 noncomputable def isSliceIteratorState : MirTy → Bool
+  | .struct_ l [.ref .shared (.slice (.range (.int .isize false)))]
+  | .struct_ l [.ref .shared (.slice (.int .isize false)), .nonZero .isize false] =>
+    Nat.blt 4294967295 l.id
   | .struct_ l [.ref _ (.slice e)]
   | .struct_ l [.ref _ (.slice e), .int .isize false]
   | .struct_ l [.ref .shared (.slice e), .int .isize false, .unit]
@@ -645,9 +649,9 @@ noncomputable def isSliceIteratorState : MirTy → Bool
       isArrayEqElemSupported f && isArrayEqElemSupported g
   | _ => false
 
-/-- Only mutable receivers need the memory representation of Range or
-Rev<Range>. Do not admit range bytes as general data, shared or raw pointees,
-or elements of arrays and user structs. -/
+/-- Special mutable iterator receivers, including the private adapter
+states. The plain half-open usize range also has an owned representation
+for borrowed range lists and ExactSizeIterator::len. -/
 noncomputable def isIteratorReceiverV2 : MirTy → Bool
   | .range (.int .isize false)
   | .struct_ _ [.range (.int .isize false)] => true
@@ -679,8 +683,9 @@ ABI representation across `rustc` field optimizations, so flat 1-level
 `#[repr(Rust)]` field permutation or recursive pointer chasing.
 
 All tuples (`OverflowPair` and general `.tuple`) and `Range`/`RangeTo`/
-`RangeFrom` return `false` here (they remain local-only in
-`isSupportedV2LocalTy`): `rustc` lays out tuples and `#[repr(Rust)]` structs
+`RangeFrom` return `false` here. The separately layout-checked
+`Range<usize>` case is admitted through `isOwnedDataTyV2`.
+`rustc` lays out tuples and `#[repr(Rust)]` structs
 via `univariant` (`compiler/rustc_ty_utils/src/layout.rs:571-575` and
 `compiler/rustc_abi/src/layout.rs:1111-1120`, `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), which reorders fields:
@@ -827,6 +832,11 @@ mutual
   encoding of a handle (`encodeValV2`) is never observable by reinterpreting
   bytes. -/
   noncomputable def isOwnedDataTyV2 : MirTy → Bool
+    -- "pub start: Idx," and "pub end: Idx," are both owned. Capture
+    -- checks the two usize offsets against the layout in layoutOfTyV2.
+    -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+    -- library/core/src/ops/range.rs:77-89.
+    | .range (.int .isize false) => true
     -- A back edge of a self-recursive struct: its pointee is the enclosing
     -- binder, which is owned data when its definition is (`recTyWfV2` binds
     -- every `.recSelf` at admission).
@@ -875,7 +885,7 @@ intra-body `&&T` local: a sized type with no reference or raw pointer at its
 top, so the local is exactly two references deep, that `isSupportedV2LocalTy`
 admits behind a 1-level reference. -/
 noncomputable def isNestedRefInnerPointeeV2 : MirTy → Bool
-  | .slice _ | .ref _ _ | .rawPtr _ _ => false
+  | .range _ | .slice _ | .ref _ _ | .rawPtr _ _ => false
   | .vec elem => isOwnedDataTyV2 elem
   | .box (.slice elem) => isOwnedDataTyV2 elem
   | .box pt => isOwnedDataTyV2 pt
@@ -1087,6 +1097,8 @@ mutual
     | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt
     | .ref .mut pt =>
       isIteratorReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
+    -- Keep direct shared Range receivers in Tree Borrows only.
+    | .ref .shared (.range _) => false
     | .ref _ pt => isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
     -- A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)` pointer
     -- with no validity invariant on its target: unlike `&str` / `&mut str`,

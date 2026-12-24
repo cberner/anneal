@@ -24,6 +24,63 @@ pub(in crate::extract) fn is_usize_range<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx
         && args.len() == 1 && args[0].as_type() == Some(tcx.types.usize))
 }
 
+fn shared_iter_element(elem: &Ty) -> bool {
+    matches!(elem, Ty::Int(ir::IntTy { width: ir::IntWidth::Isize, signed: false }))
+        || elem.is_half_open_usize_range()
+}
+
+/// Authenticate the concrete shared iterator, not just a trait method
+/// named next or an arbitrary IntoIterator impl. The reference blanket
+/// impl calls "self.iter()", which creates a cursor on the entire slice.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/iter.rs#L20-L39
+fn tb_iterator_op<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    path: &str,
+) -> Result<Option<CoreCallOp>> {
+    let range = is_usize_range(tcx, t)
+        && matches!(*t.kind(), ty::Adt(adt, _)
+            if matches!(core_range(tcx, adt.did()), Some(CoreRange::Range)));
+    let elem = |t| lower_ty(tcx, t).is_ok_and(|e| shared_iter_element(&e));
+    let shared_slice = |t: ty::Ty<'tcx>| {
+        matches!(*t.kind(), ty::Ref(_, s, rustc_ast::Mutability::Not)
+            if matches!(*s.kind(), ty::Slice(e) if elem(e)))
+    };
+    let op = match path {
+        "core::iter::traits::collect::IntoIterator::into_iter" if range => {
+            CoreCallOp::RangeIntoIter
+        }
+        "core::iter::traits::iterator::Iterator::next" if range => CoreCallOp::RangeNext,
+        "core::iter::traits::exact_size::ExactSizeIterator::len" if range => CoreCallOp::RangeLen,
+        "core::clone::Clone::clone" if range => CoreCallOp::RangeClone,
+        "<core::ops::range::Range<Idx> as core::clone::Clone>::clone" if t == tcx.types.usize => {
+            CoreCallOp::RangeClone
+        }
+        "core::slice::<impl [T]>::windows" if t == tcx.types.usize => CoreCallOp::SliceWindows,
+        "core::slice::<impl [T]>::iter"
+        | "core::slice::iter::<impl core::iter::traits::collect::IntoIterator for &'a [T]>::into_iter"
+            if elem(t) =>
+        {
+            CoreCallOp::SliceIter
+        }
+        "core::iter::traits::collect::IntoIterator::into_iter" if shared_slice(t) => {
+            CoreCallOp::SliceIter
+        }
+        "core::iter::traits::iterator::Iterator::next"
+            if !matches!(t.kind(), ty::Ref(..)) && slice_iter_local(tcx, t)?.is_some() =>
+        {
+            CoreCallOp::SliceNext
+        }
+        "<core::slice::iter::Iter<'a, T> as core::iter::traits::iterator::Iterator>::next"
+            if elem(t) =>
+        {
+            CoreCallOp::SliceNext
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(op))
+}
+
 /// Restrict the Iterator blanket impl ("impl<I: Iterator> IntoIterator for I")
 /// to closed sysroot types with primitive Step and no local dispatch. The
 /// implicit next_back in Rev ("self.iter.next_back()") is covered by the
@@ -49,18 +106,12 @@ pub(in crate::extract) fn iterator_call<'tcx>(
     // both fields and only updates start if "self.start < self.end".
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/collect.rs#L316-L325
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/range.rs#L899-L908
-    match current_aliasing_mode() {
-        AliasingMode::NoAliasingV2 => {}
-        AliasingMode::TreeBorrowsV3
-            if range
-                && matches!(*t.kind(), ty::Adt(adt, _)
-                    if matches!(core_range(tcx, adt.did()), Some(CoreRange::Range)))
-                && matches!(
-                    path.as_str(),
-                    "core::iter::traits::collect::IntoIterator::into_iter"
-                        | "core::iter::traits::iterator::Iterator::next"
-                ) => {}
-        _ => return Ok(None),
+    if current_aliasing_mode() == AliasingMode::TreeBorrowsV3 {
+        let Some(op) = tb_iterator_op(tcx, t, &path)? else { return Ok(None) };
+        return checked_iterator_op(tcx, env, def, args, &path, op);
+    }
+    if current_aliasing_mode() != AliasingMode::NoAliasingV2 {
+        return Ok(None);
     }
     let rev = matches!(*t.kind(), ty::Adt(adt, params)
         if core_def_path(tcx, adt.did()).as_deref() == Some("core::iter::adapters::rev::Rev")
@@ -104,6 +155,17 @@ pub(in crate::extract) fn iterator_call<'tcx>(
         }
         _ => return Ok(None),
     };
+    checked_iterator_op(tcx, env, def, args, &path, op)
+}
+
+fn checked_iterator_op<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    def: DefId,
+    args: ty::GenericArgsRef<'tcx>,
+    path: &str,
+    op: CoreCallOp,
+) -> Result<Option<CoreCallOp>> {
     let inst = ty::Instance::try_resolve(tcx, env, def, args)
         .map_err(|err| format!("failed to resolve iterator call: {err:?}"))?
         .ok_or_else(|| format!("unresolved iterator call: {path}"))?;
@@ -178,7 +240,8 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
     tcx: TyCtxt<'tcx>,
     raw: ty::Ty<'tcx>,
 ) -> Result<Option<Ty>> {
-    if current_aliasing_mode() != AliasingMode::NoAliasingV2 {
+    let tb = current_aliasing_mode() == AliasingMode::TreeBorrowsV3;
+    if !tb && current_aliasing_mode() != AliasingMode::NoAliasingV2 {
         return Ok(None);
     }
     let (inner, borrow) = match *raw.kind() {
@@ -188,6 +251,29 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
     let ty::Adt(adt, args) = *inner.kind() else { return Ok(None) };
     let u = Ty::Int(ir::IntTy { width: ir::IntWidth::Isize, signed: false });
     let fields = match core_def_path(tcx, adt.did()).as_deref() {
+        Some(name @ ("core::slice::iter::Iter" | "core::slice::iter::Windows")) if tb => {
+            let Some(raw_elem) = args.types().next() else { return Ok(None) };
+            let elem = lower_ty(tcx, raw_elem)?;
+            if !shared_iter_element(&elem) {
+                return Ok(None);
+            }
+            let slice = Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice { elem: Box::new(elem) }),
+            };
+            if name == "core::slice::iter::Windows" {
+                if raw_elem != tcx.types.usize {
+                    return Ok(None);
+                }
+                // "v: &'a [T]," and "size: NonZero<usize>,". Retain
+                // the nonzero width to distinguish this from Enumerate.
+                // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/iter.rs#L1329-L1338
+                vec![slice, Ty::NonZero(ir::IntTy { width: ir::IntWidth::Isize, signed: false })]
+            } else {
+                vec![slice]
+            }
+        }
+        _ if tb => return Ok(None),
         Some("core::slice::iter::Iter" | "core::slice::iter::IterMut") => {
             let Some(s) = iter_ref(tcx, inner) else { return Ok(None) };
             vec![s]
@@ -234,7 +320,12 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
         [_, _, Ty::Ref { .. }] => vec![0, 2 * word, 4 * word],
         _ => [0, 2 * word, 3 * word][..fields.len()].to_vec(),
     };
-    let ty = Ty::Struct(ir::StructTy::try_new_synthetic_ptr_or_ref(
+    let checked_struct = if tb {
+        ir::StructTy::try_new_synthetic_ptr_or_ref_tb
+    } else {
+        ir::StructTy::try_new_synthetic_ptr_or_ref
+    };
+    let ty = Ty::Struct(checked_struct(
         key,
         layout.size.bytes() as usize,
         layout.align.abi.bytes().trailing_zeros(),
@@ -311,17 +402,19 @@ pub(in crate::extract) fn iter_use_errors<'tcx>(
                 block.terminator.as_ref().map(|x| &x.kind)
                 && destination.projection.is_empty()
                 && let Some((def, params, _)) = super::direct_core_call_callee(self.tcx, func)
-                && matches!(
-                    iterator_call(self.tcx, self.env, def, params),
-                    Ok(Some(
-                        CoreCallOp::SliceIter
-                            | CoreCallOp::SliceChunksExact
-                            | CoreCallOp::SliceEnumerate
-                            | CoreCallOp::SliceZip
-                            | CoreCallOp::SliceIntoIter
-                            | CoreCallOp::SliceNext
+                && (super::is_windows_all(self.tcx, &self.body.local_decls, func, args)
+                    || matches!(
+                        iterator_call(self.tcx, self.env, def, params),
+                        Ok(Some(
+                            CoreCallOp::SliceIter
+                                | CoreCallOp::SliceWindows
+                                | CoreCallOp::SliceChunksExact
+                                | CoreCallOp::SliceEnumerate
+                                | CoreCallOp::SliceZip
+                                | CoreCallOp::SliceIntoIter
+                                | CoreCallOp::SliceNext
+                        ))
                     ))
-                )
                 && args.iter().all(|a| match &a.node {
                     mir::Operand::Move(p) | mir::Operand::Copy(p) => p.projection.is_empty(),
                     mir::Operand::Constant(_) => true,

@@ -993,7 +993,7 @@ fn is_admitted_generic_closure_call<'tcx>(
 ///   ([`is_admitted_generic_closure_call`]); its destination may never
 ///   mention a closure. The only sysroot exceptions are checked calls
 ///   that themselves lower the callback to a static call, including
-///   `Ref{Mut}::map_split` and `Option::map`.
+///   `Ref{Mut}::map_split`, `Option::map` and `Windows::all`.
 pub(super) fn check_closure_escapes<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
@@ -1098,7 +1098,8 @@ pub(super) fn check_closure_escapes<'tcx>(
                 }
                 if target.is_some()
                     && !dest_mentions
-                    && super::calls::is_static_option_map(tcx, local_decls, func, args)
+                    && (super::calls::is_static_option_map(tcx, local_decls, func, args)
+                        || super::calls::is_windows_all(tcx, local_decls, func, args))
                 {
                     continue;
                 }

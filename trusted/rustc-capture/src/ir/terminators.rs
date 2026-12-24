@@ -666,6 +666,9 @@ pub enum CoreCallOp {
     RangeRev,
     RangeIntoIter,
     RangeNext,
+    RangeLen,
+    RangeClone,
+    SliceWindows,
     IntToLeBytes {
         int_ty: IntTy,
     },
@@ -976,6 +979,8 @@ pub struct SysrootNumOp {
 pub enum CallVia {
     /// Option::map calls the static FnOnce body only on Some.
     OptionMap,
+    /// Iterator::all on a borrowed Windows<usize>, calling FnMut per item.
+    WindowsAll,
     /// `<&A as PartialEq<&B>>::{eq, ne}`, calling `A::eq` (or an overriding
     /// `A::ne`) with the two dereferenced arguments; `negate` negates the
     /// result for the provided `ne`.
@@ -1190,6 +1195,24 @@ pub(super) fn check_call_via_callee(
     };
     let params = callee_body.local_tys.iter().skip(1).take(callee_body.arg_count);
     match via {
+        CallVia::WindowsAll => {
+            let [cursor, closure] = args else {
+                return Err("Windows::all expects a cursor and a closure".into());
+            };
+            let [Ty::Bool, Ty::Ref { pointee: env, .. }, item, ..] =
+                callee_body.local_tys.as_slice()
+            else {
+                return Err("invalid Windows predicate parameters".into());
+            };
+            if callee_body.arg_count != 2
+                || local_tys.get(dst as usize) != Some(&Ty::Bool)
+                || !env.is_empty_env()
+                || arg_ty(closure).as_ref() != Some(&**env)
+                || arg_ty(cursor).as_ref().and_then(Ty::window_item) != Some(item)
+            {
+                return Err("Windows predicate signature mismatch".into());
+            }
+        }
         CallVia::OptionMap => {
             let [opt, closure] = args else {
                 return Err("Option::map expects an Option and a closure".into());
@@ -1464,6 +1487,9 @@ impl Terminator {
                     | CoreCallOp::OptionFallback { .. }
                     | CoreCallOp::RangeIntoIter
                     | CoreCallOp::RangeNext
+                    | CoreCallOp::RangeLen
+                    | CoreCallOp::RangeClone
+                    | CoreCallOp::SliceWindows
                     | CoreCallOp::SliceIter
                     | CoreCallOp::SliceIntoIter
                     | CoreCallOp::SliceEnumerate

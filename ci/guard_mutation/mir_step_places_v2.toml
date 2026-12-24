@@ -1020,3 +1020,15 @@ fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_moved_enum_discr_no_reread"
 sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_deallocation"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "Deallocation respects active strong protectors even after a successful write"
+anchor = "      if active then .error .undefined"
+replacement = "      if false then .error .undefined"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_page_plan_deallocation"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false

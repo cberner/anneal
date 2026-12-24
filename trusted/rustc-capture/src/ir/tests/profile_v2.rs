@@ -84,13 +84,47 @@ fn profile_v2_option_range_and_core_call_type_guards() {
         mutability: Mutability::Shared,
         pointee: Box::new(Ty::Slice {
             elem: Box::new(Ty::Tuple {
-                fields: vec![u8_ty.clone(), u32_ty],
+                fields: vec![u8_ty.clone(), u32_ty.clone()],
             }),
         }),
     }
     .is_supported_v2_local());
     assert!(!range_ty.is_supported_v2_data());
-    assert!(!range_ty.is_owned_data());
+    // Only the checked half-open pair can be stored in a vector. Shared
+    // range receivers still require the Tree Borrows profile.
+    assert!(range_ty.is_owned_data());
+    // The two words can inhabit owned containers in either profile.
+    // Keep the separate raw data and direct receiver boundaries.
+    for container in [
+        Ty::Array { elem: Box::new(range_ty.clone()), len: 2 },
+        Ty::Vec { elem: Box::new(range_ty.clone()) },
+        Ty::Box { pointee: Box::new(range_ty.clone()) },
+        Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Slice { elem: Box::new(range_ty.clone()) }),
+        },
+    ] {
+        assert!(container.is_supported_v2_local());
+        assert!(container.is_supported_tb_local());
+    }
+    assert!(!range_ty.is_supported_v2_pointee());
+    assert!(!range_ty.is_transmute_data_v2());
+    assert!(
+        !Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(range_ty.clone()) }
+            .is_supported_v2_local()
+    );
+    assert!(
+        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(range_ty.clone()) }
+            .is_supported_tb_local()
+    );
+    for ty in [
+        Ty::Range { elem: Box::new(u32_ty.clone()) },
+        Ty::RangeFrom { elem: Box::new(usize_ty.clone()) },
+        Ty::RangeTo { elem: Box::new(usize_ty.clone()) },
+    ] {
+        assert!(!ty.is_owned_data());
+        assert!(!Ty::Vec { elem: Box::new(ty) }.is_supported_tb_local());
+    }
     assert!(!Ty::Ref {
         mutability: Mutability::Shared,
         pointee: Box::new(Ty::Ref {

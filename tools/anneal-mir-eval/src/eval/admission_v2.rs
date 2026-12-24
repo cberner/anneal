@@ -24,7 +24,10 @@ use crate::{
         Place, Program, ProjectionElem, Rvalue, Statement, StructTy, Terminator, Ty, UnwindAction,
         X86Requirement,
     },
-    value::{FaultDetail, is_slice_iterator_state, is_supported_v2_local_ty, simd_int_elem},
+    value::{
+        FaultDetail, has_fn_ptr_v2, is_rec_ty_well_formed, is_slice_iterator_state,
+        is_supported_v2_local_ty, simd_int_elem,
+    },
 };
 
 /// Whether every `Assert` condition with a statically known type is `bool`,
@@ -63,12 +66,115 @@ pub(super) fn body_call_admitted_v2(callee: &Body) -> bool {
         && !body_mixes_refs_and_raw_ptrs_v2(callee)
         && body_fake_address_of_valid_v2(callee)
         && !body_has_nested_ref_signature_v2(callee)
+        && callee.local_tys.iter().all(is_rec_ty_well_formed)
 }
 
 /// Whether the return place or a parameter of `body` contains a two-level
 /// reference, matching `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`.
 pub(super) fn body_has_nested_ref_signature_v2(body: &Body) -> bool {
     body.local_tys.iter().take(body.arg_count + 1).any(Ty::has_nested_ref_v2)
+}
+
+// ---------------------------------------------------------------------------
+// Function pointers
+// ---------------------------------------------------------------------------
+
+fn rvalue_operands(rv: &Rvalue) -> Vec<&Operand> {
+    match rv {
+        Rvalue::Use { operand, .. }
+        | Rvalue::UseRetag { operand }
+        | Rvalue::Unary { operand, .. }
+        | Rvalue::Cast { operand, .. }
+        | Rvalue::ReifyFnPtr { operand, .. }
+        | Rvalue::Repeat { operand, .. }
+        | Rvalue::AggregateUnion { val: operand, .. }
+        | Rvalue::AggregateRangeTo { end: operand, .. }
+        | Rvalue::AggregateRangeFrom { start: operand, .. } => vec![operand],
+        Rvalue::Binary { left, right, .. }
+        | Rvalue::AggregateRange { start: left, end: right, .. }
+        | Rvalue::AggregateRawPtr { data_ptr: left, meta: right, .. } => vec![left, right],
+        Rvalue::AggregateOption { payload, .. } => payload.as_deref().into_iter().collect(),
+        Rvalue::AggregateTuple { fields }
+        | Rvalue::AggregateArray { elems: fields, .. }
+        | Rvalue::AggregateStruct { fields, .. }
+        | Rvalue::AggregateAdtEnum { fields, .. }
+        | Rvalue::Aggregate { fields, .. } => fields.iter().collect(),
+        Rvalue::Discriminant { .. }
+        | Rvalue::Ref { .. }
+        | Rvalue::AddressOf { .. }
+        | Rvalue::FakeAddressOf { .. }
+        | Rvalue::AggregateOrdering { .. }
+        | Rvalue::Unsupported => Vec::new(),
+    }
+}
+
+/// The operands of `term` and, for a call, the local that it writes.
+fn terminator_operands(term: &Terminator) -> (Vec<&Operand>, Option<u32>) {
+    let (args, dst) = match term {
+        Terminator::Call { args, dst_local, .. }
+        | Terminator::CallNe { args, dst_local, .. }
+        | Terminator::CallVia { args, dst_local, .. }
+        | Terminator::SysrootCall { args, dst_local, .. }
+        | Terminator::VtableCall { args, dst_local, .. } => (args, *dst_local),
+        Terminator::CoreCall { args, dst, .. } | Terminator::OsSync { args, dst, .. } => {
+            (args, dst.local)
+        }
+        Terminator::CallIndirect { func, args, dst_local, .. } => {
+            return ([func].into_iter().chain(args).collect(), Some(*dst_local));
+        }
+        Terminator::SwitchInt { operand, .. } | Terminator::Assert { cond: operand, .. } => {
+            return (vec![operand], None);
+        }
+        Terminator::Goto { .. }
+        | Terminator::Ret
+        | Terminator::Unreachable
+        | Terminator::UnwindResume
+        | Terminator::Drop { .. }
+        | Terminator::Unsupported => return (Vec::new(), None),
+    };
+    (args.iter().collect(), Some(dst))
+}
+
+/// Every operand of `body`.
+pub(crate) fn body_operands(body: &Body) -> impl Iterator<Item = &Operand> {
+    body.blocks.iter().flat_map(|bb| {
+        let rvalues = bb.statements.iter().filter_map(Statement::as_assign);
+        rvalues
+            .flat_map(|(_, _, rv)| rvalue_operands(rv))
+            .chain(terminator_operands(&bb.terminator).0)
+    })
+}
+
+/// Whether `body` may hold the address of a function, which has provenance but
+/// no allocation. Raw pointers could take that address apart, so a body with
+/// both is refused (`Trusted.MirSemantics.bodyHasFnPtrProvSourceV2`).
+pub(super) fn body_has_fn_ptr_source_v2(body: &Body) -> bool {
+    let is_const =
+        |op: &&Operand| matches!(op, Operand::Constant { lit: ConstLit::FnPtr { .. }, .. });
+    let from_rvalue = |rv: &Rvalue| {
+        let made = match rv {
+            Rvalue::ReifyFnPtr { .. } => true,
+            Rvalue::Cast { cast_kind: CastKind::Transmute, ty, .. } => has_fn_ptr_v2(ty),
+            _ => false,
+        };
+        made || rvalue_operands(rv).iter().any(is_const)
+    };
+    let from_terminator = |term: &Terminator| {
+        let (operands, dst) = terminator_operands(term);
+        let dst_ty = dst.and_then(|local| body.local_tys.get(local as usize));
+        operands.iter().any(is_const)
+            || dst_ty.is_some_and(|ty| match ty {
+                Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } => has_fn_ptr_v2(pointee),
+                ty => has_fn_ptr_v2(ty),
+            })
+    };
+    body.param_tys().is_some_and(|tys| tys.iter().any(has_fn_ptr_v2))
+        || body.blocks.iter().any(|bb| {
+            bb.statements
+                .iter()
+                .any(|stmt| stmt.as_assign().is_some_and(|(_, _, rv)| from_rvalue(rv)))
+                || from_terminator(&bb.terminator)
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -649,7 +755,7 @@ fn target_calls_admitted_v2(program: &Program, body: &Body) -> bool {
 }
 
 /// Check `Trusted.MirSemantics.targetCallsAdmittedV2` for `root` and every
-/// body it reaches by direct calls.
+/// body it reaches. A call through a pointer or a vtable may reach any body.
 ///
 /// Lean requires this of every body of a verified program. The evaluator runs
 /// one root at a time and checks the bodies that the root can reach.
@@ -672,11 +778,24 @@ pub(super) fn check_reachable_targets_v2(
             ));
         }
         for bb in &body.blocks {
-            if let Terminator::Call { callee, .. } = &bb.terminator
-                && seen.insert(*callee)
-                && let Some(callee) = program.bodies.get(*callee as usize)
-            {
-                pending.push(callee);
+            let callees = match &bb.terminator {
+                Terminator::Call { callee, .. }
+                | Terminator::CallNe { eq_callee: callee, .. }
+                | Terminator::CallVia { callee, .. } => {
+                    let callee = *callee as usize;
+                    callee..callee + 1
+                }
+                Terminator::CallIndirect { .. } | Terminator::VtableCall { .. } => {
+                    0..program.bodies.len()
+                }
+                _ => continue,
+            };
+            for callee in callees {
+                if seen.insert(callee)
+                    && let Some(callee) = program.bodies.get(callee)
+                {
+                    pending.push(callee);
+                }
             }
         }
     }

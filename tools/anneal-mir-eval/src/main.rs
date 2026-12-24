@@ -124,6 +124,8 @@ fn format_val(val: &Val) -> String {
         Val::Vec { ptr, cap, len } => format!("vec({}, len={len}, cap={cap})", fp(ptr)),
         Val::BoxPtr { ptr, len: Some(n) } => format!("box({}, len={n})", fp(ptr)),
         Val::BoxPtr { ptr, len: None } => format!("box({})", fp(ptr)),
+        Val::DynPtr { ptr, vtable } => format!("dyn({}, vtable={vtable})", fp(ptr)),
+        Val::DynMeta(vtable) => format!("vtable({vtable})"),
         Val::Bool(b) => b.to_string(),
         Val::Char(c) => format!("{c:?}"),
         Val::Ordering(OrderingVal::Less) => "Ordering::Less".into(),

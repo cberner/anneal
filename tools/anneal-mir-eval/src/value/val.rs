@@ -122,6 +122,14 @@ pub enum Val {
         ptr: PtrVal,
         len: Option<u64>,
     },
+    /// Wide pointer to a trait object: the data pointer and the index of its
+    /// [`crate::ir::VtableDesc`] (`Trusted.MirModel.Val.dynPtr`).
+    DynPtr {
+        ptr: PtrVal,
+        vtable: u64,
+    },
+    /// Metadata of a trait-object pointer (`Trusted.MirModel.Val.dynMeta`).
+    DynMeta(u64),
     Bool(bool),
     Char(char),
     Ordering(OrderingVal),
@@ -147,6 +155,7 @@ pub enum Val {
     RangeFrom(u64),
     /// `Option<T>` value (`Trusted.MirSemantics.Val.optionVal`).
     OptionVal(Option<Box<Val>>),
+    /// Bytes of a [`crate::ir::Ty::Union`], such as a `MaybeUninit`.
     Bytes(Vec<AllocByte>),
 }
 

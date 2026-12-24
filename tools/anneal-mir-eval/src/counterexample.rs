@@ -14,22 +14,28 @@
 //! witness with [`WitnessClass`] (`replayable_miri_ub` vs
 //! `model_only_unreplayed`).
 
+mod shapes;
+
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use self::shapes::{
+    MAX_REC_DEPTH, Shapes, boundary_candidates_v2, boundary_slices, boundary_trait_objects,
+    formatter_ref, random_candidate_v2, random_slice, store_elems,
+};
 use crate::{
     eval::{
         EvalConfig, Outcome, StepTrace, TerminalOut, eval_body_with_caller_mem, sysroot_num_body,
         validate_body_in_program, validate_program_config,
     },
     ir::{IntTy, IntWidth, Mutability, Program, StructTy, Ty},
-    memory::{Allocation, CallerMemory, TargetEndian, encode_val, int_layout, layout_of_ty},
+    memory::{Allocation, CallerMemory, encode_val, int_layout, layout_of_ty},
     target::{TargetLayout, with_target_layout},
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, Val, WitnessClass,
-        enum_admitted, is_supported_v2_local_ty, simd_int_elem,
+        enum_admitted, is_supported_v2_local_ty, simd_elem,
     },
 };
 
@@ -291,23 +297,45 @@ impl ArgCandidate {
     }
 }
 
-fn remap_val_allocs(val: &Val, delta: u64) -> Val {
+/// `id` after renumbering by `delta`. Allocation 0 is no allocation: it is the
+/// provenance of functions and vtables.
+const fn shift_alloc_id(id: u64, delta: i64) -> u64 {
+    if id == 0 { 0 } else { id.wrapping_add_signed(delta) }
+}
+
+/// Renumber the allocations that `val` points to.
+fn shift_val_allocs(val: &Val, delta: i64) -> Val {
+    let shift = |ptr: &PtrVal| PtrVal {
+        alloc_id: ptr.alloc_id.map(|id| shift_alloc_id(id, delta)),
+        ..*ptr
+    };
+    let nested = |val: &Val| Box::new(shift_val_allocs(val, delta));
     match val {
-        Val::Ptr(p) => Val::Ptr(PtrVal { alloc_id: p.alloc_id.map(|id| id + delta), ..*p }),
-        Val::SlicePtr { ptr, len } => Val::SlicePtr {
-            ptr: PtrVal { alloc_id: ptr.alloc_id.map(|id| id + delta), ..*ptr },
-            len: *len,
-        },
-        Val::Tuple(vs) => Val::Tuple(vs.iter().map(|v| remap_val_allocs(v, delta)).collect()),
-        Val::Array(vs) => Val::Array(vs.iter().map(|v| remap_val_allocs(v, delta)).collect()),
+        Val::Ptr(ptr) => Val::Ptr(shift(ptr)),
+        Val::SlicePtr { ptr, len } => Val::SlicePtr { ptr: shift(ptr), len: *len },
+        Val::DynPtr { ptr, vtable } => Val::DynPtr { ptr: shift(ptr), vtable: *vtable },
+        Val::BoxPtr { ptr, len } => Val::BoxPtr { ptr: shift(ptr), len: *len },
+        Val::Vec { ptr, cap, len } => Val::Vec { ptr: shift(ptr), cap: *cap, len: *len },
+        Val::Tuple(vs) => Val::Tuple(vs.iter().map(|v| shift_val_allocs(v, delta)).collect()),
+        Val::Array(vs) => Val::Array(vs.iter().map(|v| shift_val_allocs(v, delta)).collect()),
         Val::AdtVal { variant, payload } => {
-            Val::AdtVal { variant: *variant, payload: Box::new(remap_val_allocs(payload, delta)) }
+            Val::AdtVal { variant: *variant, payload: nested(payload) }
         }
-        Val::OptionVal(Some(inner)) => {
-            Val::OptionVal(Some(Box::new(remap_val_allocs(inner, delta))))
-        }
+        Val::OptionVal(Some(inner)) => Val::OptionVal(Some(nested(inner))),
         other => other.clone(),
     }
+}
+
+/// Renumber `alloc` and the allocations that pointers in its bytes point to.
+fn shift_alloc(alloc: &Allocation, delta: i64) -> Allocation {
+    let mut alloc = alloc.clone();
+    alloc.alloc_id = shift_alloc_id(alloc.alloc_id, delta);
+    for byte in &mut alloc.bytes {
+        if let AllocByte::Init { prov: Some(id), .. } = byte {
+            *id = shift_alloc_id(*id, delta);
+        }
+    }
+    alloc
 }
 
 fn materialize_case(candidates: &[ArgCandidate]) -> (Vec<Val>, CallerMemory) {
@@ -318,15 +346,13 @@ fn materialize_case(candidates: &[ArgCandidate]) -> (Vec<Val>, CallerMemory) {
         if cand.allocs.is_empty() {
             args.push(cand.val.clone());
         } else {
-            let base_offset = next_alloc_id - 1;
+            let delta = next_alloc_id as i64 - 1;
             let mut max_local = 0u64;
             for alloc in &cand.allocs {
                 max_local = max_local.max(alloc.alloc_id);
-                let mut cloned = alloc.clone();
-                cloned.alloc_id += base_offset;
-                allocations.push(cloned);
+                allocations.push(shift_alloc(alloc, delta));
             }
-            args.push(remap_val_allocs(&cand.val, base_offset));
+            args.push(shift_val_allocs(&cand.val, delta));
             next_alloc_id += max_local;
         }
     }
@@ -430,12 +456,14 @@ fn sample_stratified_slice_len(rng: &mut SplitMix64, elem_size: usize) -> usize 
 fn boundary_candidates_for_ref(
     mutability: Mutability,
     pointee: &Ty,
-    endian: TargetEndian,
+    shapes: Shapes<'_>,
 ) -> Option<Vec<ArgCandidate>> {
     match pointee {
+        Ty::DynTrait { trait_id } => boundary_trait_objects(*trait_id, mutability, shapes),
+        Ty::FmtFormatter => Some(vec![formatter_ref()]),
         Ty::Slice { elem } => {
             let Ty::Int(ity) = elem.as_ref() else {
-                return None;
+                return boundary_slices(elem, mutability, shapes);
             };
             let lay = int_layout(ity.width);
             let elem_size = lay.size as usize;
@@ -520,7 +548,7 @@ fn boundary_candidates_for_ref(
             Some(out)
         }
         Ty::Str => {
-            // Shared `&str`: an empty dangling string, ASCII, multi-byte
+            // `&str` or `&mut str`: an empty dangling string, ASCII, multi-byte
             // UTF-8, a substring at a non-zero offset, and initialized
             // non-UTF-8 bytes. `ValidEntryArgsV2` admits the last one because
             // `refValidInMem` requires only initialized bytes.
@@ -554,7 +582,7 @@ fn boundary_candidates_for_ref(
         }
         other => {
             let lay = layout_of_ty(other, true)?;
-            let pointee_vals = boundary_candidates_for_ty(other, true, endian)?;
+            let pointee_vals = boundary_candidates_for_ty(other, shapes)?;
             if pointee_vals.is_empty() {
                 // `&!` / `&mut !` is uninhabited because `refValidInMem`
                 // requires a valid pointee value.
@@ -570,21 +598,8 @@ fn boundary_candidates_for_ref(
                 })));
             }
             for cand in pointee_vals.into_iter().take(4) {
-                let bytes = encode_val(endian, other, &cand.val, true).ok()?;
-                out.push(ArgCandidate {
-                    val: Val::Ptr(PtrVal {
-                        alloc_id: Some(1),
-                        offset_bytes: 0,
-                        width: IntWidth::Isize,
-                    }),
-                    allocs: vec![Allocation {
-                        alloc_id: 1,
-                        align_log2: lay.align_log2,
-                        mutability,
-                        bytes,
-                        live: true,
-                    }],
-                });
+                let (ptr, allocs) = store_elems(other, &[cand], 1, mutability, shapes.endian)?;
+                out.push(ArgCandidate { val: Val::Ptr(ptr), allocs });
             }
             Some(out)
         }
@@ -594,12 +609,17 @@ fn boundary_candidates_for_ref(
 fn boundary_candidates_for_raw_ptr(
     mutability: Mutability,
     pointee: &Ty,
-    endian: TargetEndian,
+    shapes: Shapes<'_>,
 ) -> Option<Vec<ArgCandidate>> {
     match pointee {
+        // The pointers that a reference may hold. A null or dangling one is
+        // tried only where the pointee is sized or a slice of integers.
+        Ty::Str | Ty::DynTrait { .. } => {
+            boundary_candidates_for_ref(Mutability::Mut, pointee, shapes)
+        }
         Ty::Slice { elem } => {
             let Ty::Int(ity) = elem.as_ref() else {
-                return None;
+                return boundary_slices(elem, Mutability::Mut, shapes);
             };
             let lay = int_layout(ity.width);
             let elem_size = lay.size as usize;
@@ -640,9 +660,9 @@ fn boundary_candidates_for_raw_ptr(
             let lay = layout_of_ty(other, true)?;
             let mut out = Vec::new();
             // 1. Valid live mutable aligned allocation (for inhabited pointee).
-            if let Some(pointee_cands) = boundary_candidates_for_ty(other, true, endian)
+            if let Some(pointee_cands) = boundary_candidates_for_ty(other, shapes)
                 && let Some(first) = pointee_cands.first()
-                && let Ok(bytes) = encode_val(endian, other, &first.val, true)
+                && let Ok(bytes) = encode_val(shapes.endian, other, &first.val, true)
             {
                 let mut padded = bytes.clone();
                 if lay.size > 0 {
@@ -769,9 +789,10 @@ fn boundary_candidates_for_raw_ptr(
 const MAX_PROBE_VALUES: u64 = 4096;
 
 /// Number of values in a `ty`, counting every array element, vector lane, and
-/// field at all depths, and those behind a pointer. A slice counts as one,
-/// because the prober chooses its length. An empty array counts like one of
-/// length one, because the prober still builds candidates for its elements.
+/// field at all depths, and those behind a pointer. A slice or `Vec` counts
+/// like one element, because the prober chooses its length. An empty array
+/// counts like one of length one, because the prober still builds candidates
+/// for its elements.
 fn probe_value_count(ty: &Ty) -> u64 {
     let sum =
         |fields: &[Ty]| fields.iter().map(probe_value_count).fold(0, u64::saturating_add).max(1);
@@ -781,8 +802,16 @@ fn probe_value_count(ty: &Ty) -> u64 {
         Ty::Struct(sty) => sum(&sty.fields),
         Ty::Tuple { fields } => sum(fields),
         Ty::AdtEnum(aty) => sum(&aty.variants),
-        Ty::Option { elem } => probe_value_count(elem),
-        Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } => probe_value_count(pointee),
+        Ty::Union(uty) => sum(&uty.fields),
+        Ty::Option { elem: inner }
+        | Ty::Slice { elem: inner }
+        | Ty::Vec { elem: inner }
+        | Ty::Box { pointee: inner }
+        | Ty::Ref { pointee: inner, .. }
+        | Ty::RawPtr { pointee: inner, .. }
+        | Ty::RecAdt { defn: inner, .. }
+        | Ty::UnsafeCell { inner }
+        | Ty::Atomic { inner } => probe_value_count(inner),
         _ => 1,
     }
 }
@@ -791,11 +820,8 @@ fn probe_value_count(ty: &Ty) -> u64 {
 /// allocation ids normalized to `1..=k`.
 fn combine_candidates(parts: &[ArgCandidate], build: impl FnOnce(Vec<Val>) -> Val) -> ArgCandidate {
     let (vals, caller_mem) = materialize_case(parts);
-    let vals = vals.iter().map(|v| shift_val_allocs_down(v, 1)).collect();
-    let mut allocs = caller_mem.allocations;
-    for alloc in &mut allocs {
-        alloc.alloc_id -= 1;
-    }
+    let vals = vals.iter().map(|v| shift_val_allocs(v, -1)).collect();
+    let allocs = caller_mem.allocations.iter().map(|alloc| shift_alloc(alloc, -1)).collect();
     ArgCandidate { val: build(vals), allocs }
 }
 
@@ -805,9 +831,9 @@ fn combine_candidates(parts: &[ArgCandidate], build: impl FnOnce(Vec<Val>) -> Va
 fn boundary_candidates_for_elems(
     elem: &Ty,
     len: u64,
-    endian: TargetEndian,
+    shapes: Shapes<'_>,
 ) -> Option<Vec<ArgCandidate>> {
-    let pool = boundary_candidates_for_ty(elem, true, endian)?;
+    let pool = boundary_candidates_for_ty(elem, shapes)?;
     let len = usize::try_from(len).ok()?;
     if len == 0 {
         return Some(vec![ArgCandidate::pure(Val::Array(Vec::new()))]);
@@ -827,11 +853,8 @@ fn boundary_candidates_for_elems(
     )
 }
 
-fn boundary_candidates_for_ty(
-    ty: &Ty,
-    enable_profile_v2: bool,
-    endian: TargetEndian,
-) -> Option<Vec<ArgCandidate>> {
+fn boundary_candidates_for_ty(ty: &Ty, shapes: Shapes<'_>) -> Option<Vec<ArgCandidate>> {
+    let enable_profile_v2 = shapes.enable_profile_v2;
     let usize_max = TargetLayout::current().usize_max();
     if let Some(ity) = ty.as_overflow_pair() {
         let mut out = Vec::new();
@@ -887,10 +910,10 @@ fn boundary_candidates_for_ty(
                 .collect(),
         ),
         Ty::Ref { mutability, pointee } if enable_profile_v2 && is_supported_v2_local_ty(ty) => {
-            boundary_candidates_for_ref(*mutability, pointee, endian)
+            boundary_candidates_for_ref(*mutability, pointee, shapes)
         }
         Ty::RawPtr { mutability, pointee } if enable_profile_v2 && is_supported_v2_local_ty(ty) => {
-            boundary_candidates_for_raw_ptr(*mutability, pointee, endian)
+            boundary_candidates_for_raw_ptr(*mutability, pointee, shapes)
         }
         Ty::Range { elem } if enable_profile_v2 && elem.is_usize() => Some(
             [(0, 0), (0, 1), (0, 4), (1, 3), (4, 2), (0, usize_max), (usize_max, usize_max)]
@@ -899,17 +922,15 @@ fn boundary_candidates_for_ty(
                 .collect(),
         ),
         Ty::Array { elem, len } if enable_profile_v2 && is_supported_v2_local_ty(ty) => {
-            boundary_candidates_for_elems(elem, *len, endian)
+            boundary_candidates_for_elems(elem, *len, shapes)
         }
         Ty::Simd { lanes, .. } if enable_profile_v2 => {
-            boundary_candidates_for_elems(&Ty::Int(simd_int_elem(ty)?), *lanes as u64, endian)
+            boundary_candidates_for_elems(&simd_elem(ty)?, *lanes as u64, shapes)
         }
         Ty::AdtEnum(aty) if enable_profile_v2 && is_supported_v2_local_ty(ty) => {
             let mut out = Vec::new();
             for (variant, payload_ty) in aty.variants.iter().enumerate() {
-                for cand in
-                    boundary_candidates_for_ty(payload_ty, true, endian)?.into_iter().take(4)
-                {
+                for cand in boundary_candidates_for_ty(payload_ty, shapes)?.into_iter().take(4) {
                     let payload = Box::new(cand.val);
                     out.push(ArgCandidate {
                         val: Val::AdtVal { variant, payload },
@@ -932,7 +953,7 @@ fn boundary_candidates_for_ty(
                 // Validate every field shape before short-circuiting on an
                 // uninhabited field (so `(Never, Unsupported)` returns `None`,
                 // not `Some([])`).
-                let vals = boundary_candidates_for_ty(f, true, endian)?;
+                let vals = boundary_candidates_for_ty(f, shapes)?;
                 if vals.is_empty() {
                     uninhabited = true;
                 }
@@ -953,7 +974,7 @@ fn boundary_candidates_for_ty(
             )
         }
         Ty::Option { elem } if enable_profile_v2 && is_supported_v2_local_ty(ty) => {
-            let inner_cands = boundary_candidates_for_ty(elem, true, endian)?;
+            let inner_cands = boundary_candidates_for_ty(elem, shapes)?;
             let mut out = Vec::with_capacity(1 + inner_cands.len());
             out.push(ArgCandidate::pure(Val::OptionVal(None)));
             for cand in inner_cands {
@@ -964,27 +985,7 @@ fn boundary_candidates_for_ty(
             }
             Some(out)
         }
-        _ => None,
-    }
-}
-
-fn shift_val_allocs_down(val: &Val, delta: u64) -> Val {
-    match val {
-        Val::Ptr(p) => Val::Ptr(PtrVal { alloc_id: p.alloc_id.map(|id| id - delta), ..*p }),
-        Val::SlicePtr { ptr, len } => Val::SlicePtr {
-            ptr: PtrVal { alloc_id: ptr.alloc_id.map(|id| id - delta), ..*ptr },
-            len: *len,
-        },
-        Val::Tuple(vs) => Val::Tuple(vs.iter().map(|v| shift_val_allocs_down(v, delta)).collect()),
-        Val::Array(vs) => Val::Array(vs.iter().map(|v| shift_val_allocs_down(v, delta)).collect()),
-        Val::AdtVal { variant, payload } => Val::AdtVal {
-            variant: *variant,
-            payload: Box::new(shift_val_allocs_down(payload, delta)),
-        },
-        Val::OptionVal(Some(inner)) => {
-            Val::OptionVal(Some(Box::new(shift_val_allocs_down(inner, delta))))
-        }
-        other => other.clone(),
+        _ => boundary_candidates_v2(ty, shapes),
     }
 }
 
@@ -992,12 +993,12 @@ fn random_candidate_for_elems(
     elem: &Ty,
     len: u64,
     rng: &mut SplitMix64,
-    endian: TargetEndian,
+    shapes: Shapes<'_>,
 ) -> Option<ArgCandidate> {
     let len = usize::try_from(len).ok()?;
-    let pool = boundary_candidates_for_ty(elem, true, endian)?;
+    let pool = boundary_candidates_for_ty(elem, shapes)?;
     let parts = (0..len)
-        .map(|_| random_candidate_for_ty(elem, &pool, rng, true, endian))
+        .map(|_| random_candidate_for_ty(elem, &pool, rng, shapes))
         .collect::<Option<Vec<_>>>()?;
     Some(combine_candidates(&parts, Val::Array))
 }
@@ -1006,9 +1007,9 @@ fn random_candidate_for_ty(
     ty: &Ty,
     boundary_pool: &[ArgCandidate],
     rng: &mut SplitMix64,
-    enable_profile_v2: bool,
-    endian: TargetEndian,
+    shapes: Shapes<'_>,
 ) -> Option<ArgCandidate> {
+    let enable_profile_v2 = shapes.enable_profile_v2;
     if !boundary_pool.is_empty() && (rng.next_u64() & 1) == 0 {
         return Some(boundary_pool[rng.choose_index(boundary_pool.len())].clone());
     }
@@ -1030,6 +1031,10 @@ fn random_candidate_for_ty(
             let candidate = rng.next_u64() % 0x11_0000;
             let val = char::from_u32(candidate as u32).unwrap_or('a');
             Some(ArgCandidate::pure(Val::Char(val)))
+        }
+        // An index or a length is rarely large.
+        Ty::Int(_) if ty.is_usize() && (rng.next_u64() & 1) == 0 => {
+            Some(ArgCandidate::pure(Val::usize_val(rng.next_u64() % 72)))
         }
         Ty::Int(ity) => Some(ArgCandidate::pure(Val::Scalar(ScalarVal::new(
             ity.width,
@@ -1105,26 +1110,14 @@ fn random_candidate_for_ty(
                     }],
                 });
             }
-            if matches!(pointee.as_ref(), Ty::Array { .. } | Ty::Struct(_) | Ty::Simd { .. })
-                && !pointee.has_ref_v2()
-                && let Some(lay) = layout_of_ty(pointee, true)
-            {
-                let pool = boundary_candidates_for_ty(pointee, true, endian)?;
-                let cand = random_candidate_for_ty(pointee, &pool, rng, true, endian)?;
-                return Some(ArgCandidate {
-                    val: Val::Ptr(PtrVal {
-                        alloc_id: Some(1),
-                        offset_bytes: 0,
-                        width: IntWidth::Isize,
-                    }),
-                    allocs: vec![Allocation {
-                        alloc_id: 1,
-                        align_log2: lay.align_log2,
-                        mutability: *mutability,
-                        bytes: encode_val(endian, pointee, &cand.val, true).ok()?,
-                        live: true,
-                    }],
-                });
+            if let Ty::Slice { elem } = pointee.as_ref() {
+                return random_slice(elem, *mutability, shapes, rng);
+            }
+            if !pointee.is_unsized() {
+                let pool = boundary_candidates_for_ty(pointee, shapes)?;
+                let cand = random_candidate_for_ty(pointee, &pool, rng, shapes)?;
+                let (ptr, allocs) = store_elems(pointee, &[cand], 1, *mutability, shapes.endian)?;
+                return Some(ArgCandidate { val: Val::Ptr(ptr), allocs });
             }
             (!boundary_pool.is_empty())
                 .then(|| boundary_pool[rng.choose_index(boundary_pool.len())].clone())
@@ -1137,10 +1130,10 @@ fn random_candidate_for_ty(
             Some(ArgCandidate::pure(Val::Range { start, end }))
         }
         Ty::Array { elem, len } if enable_profile_v2 && is_supported_v2_local_ty(ty) => {
-            random_candidate_for_elems(elem, *len, rng, endian)
+            random_candidate_for_elems(elem, *len, rng, shapes)
         }
         Ty::Simd { lanes, .. } if enable_profile_v2 => {
-            random_candidate_for_elems(&Ty::Int(simd_int_elem(ty)?), *lanes as u64, rng, endian)
+            random_candidate_for_elems(&simd_elem(ty)?, *lanes as u64, rng, shapes)
         }
         Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. })
             if enable_profile_v2
@@ -1148,28 +1141,29 @@ fn random_candidate_for_ty(
         {
             let mut field_cands = Vec::with_capacity(fields.len());
             for f in fields {
-                let pool = boundary_candidates_for_ty(f, true, endian)?;
-                field_cands.push(random_candidate_for_ty(f, &pool, rng, true, endian)?);
+                let pool = boundary_candidates_for_ty(f, shapes)?;
+                field_cands.push(random_candidate_for_ty(f, &pool, rng, shapes)?);
             }
             Some(combine_candidates(&field_cands, Val::Tuple))
         }
-        Ty::AdtEnum(_) if enable_profile_v2 => (!boundary_pool.is_empty())
-            .then(|| boundary_pool[rng.choose_index(boundary_pool.len())].clone()),
         Ty::Option { elem } if enable_profile_v2 && is_supported_v2_local_ty(ty) => {
             if (rng.next_u64() & 3) == 0 {
                 return Some(ArgCandidate::pure(Val::OptionVal(None)));
             }
-            let pool = boundary_candidates_for_ty(elem, true, endian)?;
+            let pool = boundary_candidates_for_ty(elem, shapes)?;
             if pool.is_empty() {
                 return Some(ArgCandidate::pure(Val::OptionVal(None)));
             }
-            let inner = random_candidate_for_ty(elem, &pool, rng, true, endian)?;
+            let inner = random_candidate_for_ty(elem, &pool, rng, shapes)?;
             Some(ArgCandidate {
                 val: Val::OptionVal(Some(Box::new(inner.val))),
                 allocs: inner.allocs,
             })
         }
-        _ => None,
+        _ => random_candidate_v2(ty, shapes, rng).or_else(|| {
+            (!boundary_pool.is_empty())
+                .then(|| boundary_pool[rng.choose_index(boundary_pool.len())].clone())
+        }),
     }
 }
 
@@ -1308,11 +1302,17 @@ fn probe_for_target(
     // Validate every parameter shape before short-circuiting on uninhabited
     // parameters (`!` or a tuple containing `!`) so an unsupported parameter
     // after `!` still reports `unsupported_param_shape`.
+    let shapes = Shapes {
+        program,
+        enable_profile_v2: config.enable_profile_v2(),
+        endian: config.endian,
+        rec_depth: MAX_REC_DEPTH,
+    };
     let mut pools = Vec::with_capacity(param_tys.len());
     let mut has_uninhabited = false;
     for ty in param_tys {
         let pool = (probe_value_count(ty) <= MAX_PROBE_VALUES)
-            .then(|| boundary_candidates_for_ty(ty, config.enable_profile_v2(), config.endian));
+            .then(|| boundary_candidates_for_ty(ty, shapes));
         let Some(pool) = pool.flatten() else {
             report.unsupported_param_shape = true;
             return report;
@@ -1340,13 +1340,7 @@ fn probe_for_target(
         let mut cands = Vec::with_capacity(param_tys.len());
         let mut ok = true;
         for (ty, pool) in param_tys.iter().zip(pools.iter()) {
-            match random_candidate_for_ty(
-                ty,
-                pool,
-                &mut rng,
-                config.enable_profile_v2(),
-                config.endian,
-            ) {
+            match random_candidate_for_ty(ty, pool, &mut rng, shapes) {
                 Some(c) => cands.push(c),
                 None => {
                     ok = false;

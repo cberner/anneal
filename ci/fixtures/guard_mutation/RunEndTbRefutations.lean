@@ -777,4 +777,155 @@ theorem refute_end_run_depth :
     ends 32 = true ∧ ends 33 = false :=
   by decide +kernel
 
+/-! ## The function pointers that a run leaves -/
+
+private def fnTy : MirTy := .fnPtr 1
+
+/-- The address of a function, or the integer 9. -/
+private def fnVal (real : Bool) : Val :=
+  if real then endPtr 0 1 else .scalar ⟨.isize, false, BitVec.ofNat 128 9⟩
+
+/-- Allocation `aid` with that. -/
+private def fnMemory (aid : AllocId) (real : Bool) : Allocation :=
+  if real then endSlot aid 0 1
+  else { endMemory aid [9, 0, 0, 0, 0, 0, 0, 0] with alignLog2 := 3 }
+
+/-- Whether a run with the arguments `args : tys` may change the memory from
+`before` to `after` and return `v : ret`, as far as function pointers are
+concerned. -/
+private noncomputable def keepsPromises (tys : List MirTy) (args : List Val)
+    (before after : List Allocation) (ret : MirTy := .unit) (v : Val := .unit)
+    (vtables : List VTableDesc := []) : Bool :=
+  tbPromisesKept vtables (endState tys args before after)
+    (some (ret, v, .none)) ⟨after⟩
+
+/-- Guards `end_run_promises`, `end_run_promises_now`, and
+`end_run_callable_integer`: a run may not write an integer to `g: &mut fn()`
+that pointed to a function. If `g` was an integer at the start, the end asks
+nothing. -/
+theorem refute_end_run_fn_ptr :
+    let ends (before after : Bool) :=
+      tbCallerSafe [] (endState [endMut fnTy] [endPtr 1] [fnMemory 1 before]
+        [fnMemory 1 after]) none ⟨[fnMemory 1 after]⟩
+    ends true true = true ∧ ends true false = false ∧ ends false false = true ∧
+      ends false true = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guards `end_run_promises_returned`, `end_run_promises_values`,
+`end_run_promises_places`, and `end_run_callable_data`: the same goes for a
+function pointer that the run returns, and for one behind a returned reference.
+The address of data is no function either. -/
+theorem refute_end_run_returned_fn_ptr :
+    let returns (ty : MirTy) (v : Val) :=
+      let memory := [fnMemory 1 true, fnMemory 2 false]
+      keepsPromises [endShared endByte] [endPtr 1] memory memory ty v
+    returns fnTy (fnVal true) = true ∧ returns fnTy (fnVal false) = false ∧
+      returns fnTy (endPtr 1) = false ∧
+      returns (endShared fnTy) (endPtr 1) = true ∧
+      returns (endShared fnTy) (endPtr 2) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `end_run_callable_array`, `end_run_callable_field`,
+`end_run_callable_option`, `end_run_callable_variant`,
+`end_run_callable_cell`, `end_run_callable_no_field`, and
+`end_run_callable_no_variant`: each function pointer in a value counts. A value
+with fewer fields than its type, or of a variant that the type lacks, is
+refused. -/
+theorem refute_end_run_fn_ptr_in_value :
+    let real := fnVal true
+    let integer := fnVal false
+    let layout (offsets : List Nat) : StructLayout :=
+      { id := 5, size := 16, alignLog2 := 3, fieldOffsets := offsets }
+    let either : MirTy := .adtEnum
+      { id := 6, size := 16, alignLog2 := 3, discrWidth := .isize
+        discrSigned := true, discriminants := [0, 1], tagOffset := 0
+        tagWidth := .i8, tagSigned := false, tagValidStart := 0
+        tagValidEnd := 1, encoding := .direct }
+      [.unit, .struct_ (layout [8]) [fnTy]]
+    let returns (ty : MirTy) (v : Val) := keepsPromises [] [] [] [] ty v
+    returns (.array fnTy 2) (.array [real, real]) = true ∧
+      returns (.array fnTy 2) (.array [real, integer]) = false ∧
+      returns (.struct_ (layout [0, 8]) [fnTy, fnTy])
+        (.tuple [real, integer]) = false ∧
+      returns (.tuple [endByte, fnTy]) (.tuple [.unit, integer]) = false ∧
+      returns (.option fnTy) (.optionVal none) = true ∧
+      returns (.option fnTy) (.optionVal (some integer)) = false ∧
+      returns either (.adtVal 0 .unit) = true ∧
+      returns either (.adtVal 1 (.tuple [real])) = true ∧
+      returns either (.adtVal 1 (.tuple [integer])) = false ∧
+      returns (.unsafeCell fnTy) real = true ∧
+      returns (.unsafeCell fnTy) integer = false ∧
+      returns (.tuple [endByte, fnTy]) (.tuple [.unit]) = false ∧
+      returns either (.adtVal 2 (.tuple [real])) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `end_run_promises_slice`: each element of a slice counts, and the
+references behind references. -/
+theorem refute_end_run_fn_ptr_behind_reference :
+    let slice (len : UInt64) :=
+      let memory (real : Bool) :=
+        [{ endSlot 1 0 1 with bytes :=
+          (endSlot 1 0 1).bytes ++ (fnMemory 1 real).bytes }]
+      keepsPromises [endMut (.slice fnTy)] [.slicePtr ⟨some 1, 0, .isize⟩ len]
+        (memory true) (memory false)
+    let nested (after : Bool) :=
+      keepsPromises [endMut (endMut fnTy)] [endPtr 2]
+        [endSlot 2 1, fnMemory 1 true] [endSlot 2 1, fnMemory 1 after]
+    slice 1 = true ∧ slice 2 = false ∧ nested true = true ∧
+      nested false = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guard `end_run_promises_not_loaded`: the end refuses a function pointer that
+the model cannot load, here because a union in the same struct has an address
+in it. -/
+theorem refute_end_run_fn_ptr_not_loaded :
+    let word : MirTy := .union_ ⟨5, 8, 3, [0, 0]⟩
+      [.int .isize false, .int .i32 false]
+    let both : MirTy := .struct_
+      { id := 4, size := 16, alignLog2 := 3, fieldOffsets := [0, 8] }
+      [fnTy, word]
+    let memory (word : List AllocByte) : List Allocation :=
+      [{ endSlot 1 0 1 with bytes := endPtrBytes 0 1 ++ word }]
+    let zero := memory (List.replicate 8 (.init 0 none))
+    keepsPromises [endMut both] [endPtr 1] zero zero = true ∧
+      keepsPromises [endMut both] [endPtr 1] zero (memory (endPtrBytes 1)) =
+        false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `end_run_promises_hidden`: a trait object can hide a function
+pointer. -/
+theorem refute_end_run_hidden_fn_ptr :
+    let vtable (ty : MirTy) : VTableDesc :=
+      { traitId := 0, concreteTy := ty, size := 8, alignLog2 := 3
+        methods := [] }
+    let ends (ty : MirTy) :=
+      keepsPromises [endMut (.dynTrait 0)] [.dynPtr ⟨some 1, 0, .isize⟩ 0]
+        [fnMemory 1 true] [fnMemory 1 false] .unit .unit [vtable ty]
+    ends (.int .i64 false) = true ∧ ends fnTy = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `end_run_promises_unknown` and `end_run_promises_unknown_start`: the
+model does not look into a value of a recursive type, here behind
+`n: &mut Node` with `struct Node { f: fn(), next: Option<Box<Node>> }`. Whatever
+it was at the start, the run may have changed it. -/
+theorem refute_end_run_unknown_fn_ptr :
+    let node (first : MirTy) : MirTy := .recAdt 4 (.struct_
+      { id := 4, size := 16, alignLog2 := 3, fieldOffsets := [0, 8] }
+      [first, .option (.box (.recSelf 4))])
+    let ends (first : MirTy) :=
+      let memory := [{ endSlot 1 0 1 with bytes :=
+        (endSlot 1 0 1).bytes ++ List.replicate 8 (.init 0 none) }]
+      keepsPromises [endMut (node first)] [endPtr 1] memory memory
+    ends (.int .i64 false) = true ∧ ends fnTy = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `end_run_promises_invalid`: the entry domain has cells whose value is
+not even valid, here a null function pointer. No safe caller has one, and the
+end asks nothing of its run. -/
+theorem refute_end_run_invalid_fn_ptr :
+    let memory := [endMemory 1 [0, 0, 0, 0, 0, 0, 0, 0]]
+    keepsPromises [endShared (.unsafeCell fnTy)] [endPtr 1] memory memory =
+      true :=
+  rfl
+
 end GuardMutation

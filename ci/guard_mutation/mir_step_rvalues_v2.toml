@@ -1447,11 +1447,35 @@ needs_wf_helper = false
 guard_id = "step_v2_bits_transmute_fnptr_width"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "isTransmuteDataTyV2 admits MirTy.fnPtr so equal-size integer <-> fnPtr transmutes pass size-checked isBitsTransmutePairV2 while rejecting mismatched widths and zero bits"
+description = "isTransmuteDataTyV2 admits MirTy.fnPtr so equal-size fnPtr -> integer transmutes pass size-checked isBitsTransmutePairV2 while rejecting mismatched widths"
 anchor = "    | .never | .fnDef _ | .fnPtr _ => true"
 replacement = "    | .never | .fnDef _ => true"
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_bits_transmute_fnptr_width"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_transmute_makes_fn_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalBitsTransmuteV2 refuses to make a function pointer out of another type"
+anchor = "  if transmuteMakesFnPtrV2 srcTy castTy then"
+replacement = "  if false then"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_transmute_makes_fn_ptr"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_shared_ref_shows_fn_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "isSharedRefTransmutePairV2 refuses to show another type as function pointers"
+anchor = "    if tyHasFnPtrV2 dstData && !MirTy.beq srcPt dstPt then false else"
+replacement = "    if false && tyHasFnPtrV2 dstData then false else"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_transmute_makes_fn_ptr"
 sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
 

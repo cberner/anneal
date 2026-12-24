@@ -68,7 +68,7 @@ noncomputable def callInPlaceArgsV2 (locals : List LocalSlot)
 the operands are evaluated:
 - For operations that overwrite `*dest` in memory
   (`.rangeNext`, `.sliceNext`, `.memReplace`, `.memSwap`, `.optionTake`,
-  `.sliceCopyFromSlice`, `.maybeUninitWrite`,
+  `.sliceCopyFromSlice`, `.sliceCopyWithin`, `.maybeUninitWrite`,
   `execMemReplace`, `execMemSwap`, `execMaybeUninitWrite`):
   - The moved operands and the destination must be pairwise distinct
     unprojected locals (`moveDefinitelyDisjoint`), as for `evalCallV2`.
@@ -109,6 +109,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
   | .rangeNext
   | .sliceNext
   | .sliceCopyFromSlice _
+  | .sliceCopyWithin _
   | .memSwap _ | .optionTake _ | .maybeUninitWrite _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
   | .manuallyDropNew ty | .manuallyDropIntoInner ty =>
@@ -2124,20 +2125,36 @@ noncomputable def evalStepV2Choice (p : Program) (c : Choice) (s : State) :
 
 /-! ### Cluster: CallsTermV2 — Tree Borrows Call & Terminator Hooks -/
 
+/-- Statements, direct calls and block transfers cannot terminate an
+activation. Keep that restriction explicit when lifting to the step
+type that also retains the state at thread exit. -/
+noncomputable def tbContinueStep (r : StepResult StateTb TerminalOut) :
+    StepResult StateTb (TerminalOut × StateTb) :=
+  match r with
+  | .fault k => .fault k
+  | .step st => .step st
+  | .done _ => .fault .unsupported
+
+/-- Retire each stack slot exactly as at `StorageDead`. A slot can have
+a protector in a different frame even after this frame exits. The
+deallocation write, check for remaining protectors and removal of stored
+tags are all required. See `deallocateLocalTb` and `tbDeallocationAccess`
+for the pinned Tree Borrows deallocation rule. -/
+noncomputable def tbRetireSlots (st : StateTb) :
+    List LocalSlot → Except FaultKind StateTb
+  | [] => .ok st
+  | slot :: rest =>
+    match deallocateLocalTb st slot with
+    | .error k => .error k
+    | .ok st1 => tbRetireSlots st1 rest
+
 /-- Release protector frame `frameId`, deallocate callee stack locals, and
 purge freed stack allocations from `memTags`. -/
 noncomputable def tbExitFrameAndClean (st : StateTb) (frameId : Nat)
     (slots : List LocalSlot) : Except FaultKind StateTb :=
   match miriExitCallFrame st.mem st.tbState frameId with
   | .err _ _ => .error .undefined
-  | .ok tb' =>
-    match deallocateFrameLocalsV2 st.mem slots with
-    | .error k => .error k
-    | .ok mem1 =>
-      let tags1 :=
-        (frameLocalAllocIds slots).foldl (fun acc aid => tbClearAllocTags aid acc)
-          st.memTags
-      .ok { st with tbState := tb', mem := mem1, memTags := tags1 }
+  | .ok tb' => tbRetireSlots { st with tbState := tb' } slots
 
 /-- Static admission of a non-external callee for Tree Borrows calls
 (lifts `!bodyMixesRefsAndRawPtrsV2` while enforcing
@@ -2506,7 +2523,7 @@ noncomputable def tbReadRetLocal (st : StateTb) (retTy : MirTy) (f : FrameTb) :
 release on `f.frameId`, stack local cleanup, return tag write). -/
 noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
     (body : Body) (bb : BasicBlock) (f caller : FrameTb)
-    (rest : List FrameTb) (st : StateTb) : StepResult StateTb TerminalOut :=
+    (rest : List FrameTb) (st : StateTb) : StepResult StateTb (TerminalOut × StateTb) :=
   if bb.cleanup then .fault .unsupported
   else match getElem? body.locals 0 with
   | Option.none => .fault .unsupported
@@ -2573,9 +2590,10 @@ noncomputable def tbCoreRecvFacts (tmeta : TbTypeMeta) (args : List Operand)
 deallocating its stack locals before entering the first enclosing cleanup block
 or terminating the root activation with `.done (.unwound _)`. -/
 noncomputable def propagateUnwindTb (p : Program) (st : StateTb) :
-    List FrameTb → StepResult StateTb TerminalOut
+    List FrameTb → StepResult StateTb (TerminalOut × StateTb)
   | [] =>
-    .done (.unwound (extractReturnMemoryV2 st.callerMem st.mem []))
+    .done (.unwound (extractReturnMemoryV2 st.callerMem st.mem []),
+      { st with frames := [] })
   | caller :: rest =>
     match activeFrameBody p caller.frame with
     | Option.none => .fault .unsupported
@@ -2601,7 +2619,8 @@ noncomputable def propagateUnwindTb (p : Program) (st : StateTb) :
               | Option.none => .fault .unsupported
             | .terminate =>
               if p.hasLocalPanicHandler then .fault .unsupported
-              else .done (.aborted (extractCallerMemory st.callerMem st.mem))
+              else .done (.aborted (extractCallerMemory st.callerMem st.mem),
+                { st with frames := caller :: rest })
             | .unreachable => .fault .undefined
             | .continue_ =>
               match tbExitFrameAndClean st caller.frameId caller.frame.locals with
@@ -2616,23 +2635,23 @@ its `FnEntry` protectors stay active throughout cleanup; on `.continue_`,
 locals before unwinding into `rest`. -/
 noncomputable def evalUnwindPanicTb (p : Program) (body : Body) (f : FrameTb)
     (rest : List FrameTb) (st : StateTb) (unwind : UnwindAction) :
-    StepResult StateTb TerminalOut :=
+    StepResult StateTb (TerminalOut × StateTb) :=
   if p.hasLocalPanicHandler then
     .fault .unsupported
   else
     match p.panicStrategy, unwind with
     | .abort, .continue_ | .abort, .unreachable | .abort, .terminate =>
-      .done (.aborted (extractCallerMemory st.callerMem st.mem))
+      .done (.aborted (extractCallerMemory st.callerMem st.mem), st)
     | .abort, .cleanup _ => .fault .unsupported
     | .unwind, .cleanup tgt =>
       match getElem? body.basicBlocks tgt with
       | Option.some tgtBb =>
         if tgtBb.cleanup then
-          jumpToBlockTb f rest st tgt
+          tbContinueStep (jumpToBlockTb f rest st tgt)
         else .fault .unsupported
       | Option.none => .fault .unsupported
     | .unwind, .terminate =>
-      .done (.aborted (extractCallerMemory st.callerMem st.mem))
+      .done (.aborted (extractCallerMemory st.callerMem st.mem), st)
     | .unwind, .unreachable => .fault .undefined
     | .unwind, .continue_ =>
       match tbExitFrameAndClean st f.frameId f.frame.locals with
@@ -2645,7 +2664,7 @@ requires `bb.cleanup`, `p.panicStrategy = .unwind`, and
 via `tbExitFrameAndClean`, and propagates unwind into `rest`. -/
 noncomputable def evalUnwindResumeTb (p : Program) (bb : BasicBlock)
     (f : FrameTb) (rest : List FrameTb) (st : StateTb) :
-    StepResult StateTb TerminalOut :=
+    StepResult StateTb (TerminalOut × StateTb) :=
   if !bb.cleanup || p.hasLocalPanicHandler then
     .fault .unsupported
   else
@@ -2664,13 +2683,13 @@ noncomputable def evalTerminatorTb (p : Program) (tmeta : TbTypeMeta)
     (body : Body) (bb : BasicBlock) (f : FrameTb) (rest : List FrameTb)
     (st : StateTb) (panicStrategy : PanicStrategy)
     (hasLocalPanicHandler overflowChecks : Bool) :
-    StepResult StateTb TerminalOut :=
+    StepResult StateTb (TerminalOut × StateTb) :=
   let liftV2Step (st' : StateTb) (lTags' : List TbTagVal) (clearDst : Option LocalId) :
-      StepResult StateTb TerminalOut :=
+      StepResult StateTb (TerminalOut × StateTb) :=
     match evalTerminatorV2 body bb f.frame st.mem st.callerMem panicStrategy
         hasLocalPanicHandler overflowChecks with
     | .fault k => .fault k
-    | .done out => .done out
+    | .done _ => .fault .unsupported
     | .step s' =>
       match s'.frames with
       | [frame'] =>
@@ -2691,10 +2710,9 @@ noncomputable def evalTerminatorTb (p : Program) (tmeta : TbTypeMeta)
         match tbReadRetLocal st retTy f with
         | .error k => .fault k
         | .ok (retVal, retTag, st1) =>
-          match miriExitCallFrame st1.mem st1.tbState f.frameId with
-          | .err _ _ => .fault .undefined
-          | .ok tb' =>
-            let st2 : StateTb := { st1 with tbState := tb' }
+          match tbExitFrameAndClean st1 f.frameId f.frame.locals with
+          | .error k => .fault k
+          | .ok st2 =>
             if hasEscapingRodataPtr st2.callerMem st2.mem retTy retVal then
               .fault .unsupported
             else if !refsStayInCallerMem st2.callerMem retTy retVal ||
@@ -2707,9 +2725,10 @@ noncomputable def evalTerminatorTb (p : Program) (tmeta : TbTypeMeta)
                   retTag (lookupLocalFacts 0 tmeta.localFacts)
                   (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables tmeta.structFieldFacts with
               | .error k => .fault k
-              | .ok _ =>
+              | .ok (st3, _) =>
                 .done (.returned
-                  ⟨retVal, extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals⟩)
+                  ⟨retVal, extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals⟩,
+                  { st3 with frames := [] })
   | .unwindResume => evalUnwindResumeTb p bb f rest st
   | .assert d expected msg target unwind =>
     match evalPrimitiveOperandTb body.locals f.frame.locals f.localTags st d with
@@ -2721,7 +2740,7 @@ noncomputable def evalTerminatorTb (p : Program) (tmeta : TbTypeMeta)
           f with frame := { f.frame with locals := locals1 }, localTags := lTags1
         }
         if b == expected then
-          jumpToBlockTb f1 rest st1 target
+          tbContinueStep (jumpToBlockTb f1 rest st1 target)
         else if assertMsgMayPanicV2 msg overflowChecks then
           evalUnwindPanicTb p body f1 rest st1 unwind
         else
@@ -2763,11 +2782,11 @@ noncomputable def evalTerminatorTb (p : Program) (tmeta : TbTypeMeta)
                   dst dstTy resVal resTag with
               | .error k => .fault k
               | .ok (locals2, lTags2, st3) =>
-                jumpToBlockTb
+                tbContinueStep (jumpToBlockTb
                   { f with
                     frame := { f.frame with locals := locals2 }
                     localTags := lTags2 }
-                  rest st3 target
+                  rest st3 target)
   | .coreCall .panicAbort args dst Option.none unwind =>
     if !dst.projection.isEmpty || callInPlaceArgsV2 f.frame.locals args then
       .fault .unsupported

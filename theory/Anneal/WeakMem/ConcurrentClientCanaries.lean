@@ -1521,6 +1521,213 @@ theorem copy_empty_no_write (mem : MemoryState) :
     nonAtomicCoreOpAccesses mem (.sliceCopyFromSlice byte) args =
       .ok (argRefValAccesses mem args) := rfl
 
+/-- A move on a subslice of words reads and writes byte ranges relative
+to its base. A failing move only retags the receiver. -/
+theorem copy_within_byte_accesses :
+    let word := MirTy.int .i16 false
+    let usize := MirTy.int .isize false
+    let mem : MemoryState :=
+      { allocations := [{ allocId := 1, alignLog2 := 1, mutability := .mut
+                          bytes := List.replicate 10 (.init 0 none), live := true }]
+        nextAllocId := 2 }
+    let move := fun (dest : Nat) =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
+        (.sliceCopyWithin word) []
+        [(.ref .mut (.slice word), .slicePtr ⟨some 1, 2, .isize⟩ 4),
+         (.range usize, .range 1 4),
+         (usize, .scalar ⟨.isize, false, BitVec.ofNat 128 dest⟩)]
+    let retag : List TbMemAccess :=
+      [{ kind := .read, allocId := 1, offset := 2, size := 8 }]
+    move 0 = .ok ([{ kind := .read, allocId := 1, offset := 4, size := 6 },
+                   { kind := .write, allocId := 1, offset := 2, size := 6 }], retag) ∧
+    move 2 = .ok ([], retag) :=
+  ⟨rfl, rfl⟩
+
+/-- Both references are retagged before the length check. Only the
+equal-length case reads and writes through the new loans. -/
+theorem copy_from_slice_tb_accesses (mem : MemoryState) :
+    let byte := MirTy.int .i8 false
+    let copy := fun (n : UInt64) =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
+        (.sliceCopyFromSlice byte) []
+        [(.ref .mut (.slice byte), .slicePtr ⟨some 1, 3, .isize⟩ 2),
+         (.ref .shared (.slice byte), .slicePtr ⟨some 2, 1, .isize⟩ n)]
+    let retags := fun (n : Nat) =>
+      ([{ kind := .read, allocId := 1, offset := 3, size := 2 },
+        { kind := .read, allocId := 2, offset := 1, size := n }] : List TbMemAccess)
+    copy 2 = .ok ([{ kind := .read, allocId := 2, offset := 1, size := 2 },
+                   { kind := .write, allocId := 1, offset := 3, size := 2 }], retags 2) ∧
+    copy 1 = .ok ([], retags 1) :=
+  ⟨rfl, rfl⟩
+
+/-- Trace a complete call step with a normal return edge. Allocation 1 is
+an unrelated indirect local. Allocation 2 carries a protected function
+argument. Unwinding out of this frame must touch both. -/
+@[expose] noncomputable def sliceCallState (op : CoreCallOp) (dstTy : MirTy)
+    (args : List (MirTy × Val)) (unwind : UnwindAction) :
+    Program × Body × FrameTb × StateTb :=
+  let byte := MirTy.int .i8 false
+  let operands := (List.range args.length).map (fun i => Operand.copy ⟨i + 2, []⟩)
+  let body : Body :=
+    { argumentCount := 0
+      locals := dstTy :: .rawPtr .shared byte :: args.map Prod.fst
+      tbMeta := { implicitWrites := false }
+      basicBlocks := [
+        { statements := [], terminator := .coreCall op operands ⟨0, []⟩ (some 1) unwind },
+        { statements := [], terminator := .return_ }] }
+  let p : Program :=
+    { mkProg [body] with
+      mirProfileVersion := 3, panicStrategy := .unwind, hasLocalPanicHandler := false }
+  let f : FrameTb :=
+    { frameId := 1
+      frame := { defId := 0, blockIdx := 0, stmtIdx := 0
+                 locals := .immediate none :: .indirect ⟨1, 0⟩ ::
+                   args.map (fun pair => .immediate (some pair.2)) }
+      localTags := .none :: .none :: args.map (fun arg =>
+        match arg.2 with
+        | .slicePtr ⟨some 3, _, _⟩ _ => TbTagVal.ptrTag (some 4)
+        | .slicePtr _ _ => .ptrTag none
+        | _ => .none) }
+  let st : StateTb :=
+    { frames := [f], nextFrameId := 2, nextTag := 5
+      allocRootTags := [(1, 1), (2, 2), (3, 4)], memTags := [⟨1, 0, 4⟩]
+      mem := { nextAllocId := 4
+               allocations :=
+                 { allocId := 1, alignLog2 := 3, mutability := .mut
+                   bytes := List.replicate 8 (.init 0 (some 3)), live := true } ::
+                 [2, 3].map (fun id =>
+                   { allocId := id, alignLog2 := 0, mutability := .mut
+                     bytes := [.init 0 none], live := true }) }
+      tbState := miriInitAllocTree (miriInitAllocTree {
+        frames := [{ frameId := 1, protectedTags := [(2, 3)] }]
+        allocTrees := [{
+          allocId := 2
+          tree := [{ tag := 2, parent := none, children := [3] },
+                   { tag := 3, parent := some 2, children := [] }]
+          segments := [{
+            offset := 0, size := 1
+            entries := [
+              { tag := 2, loc := miriNewAccessed .unique .none },
+              { tag := 3, loc := miriNewAccessed .frozen .none }]
+          }] }] } 1 1 8) 3 4 1 }
+  (p, body, f, st)
+
+/-- Trace the ordinary and synthetic accesses of the call. -/
+@[expose] noncomputable def sliceCallTrace (op : CoreCallOp) (dstTy : MirTy)
+    (args : List (MirTy × Val)) (unwind : UnwindAction) :
+    Except FaultKind (List MemAccess × List TbMemAccess) :=
+  let (p, body, f, st) := sliceCallState op dstTy args unwind
+  stepAccessesV3Tb p ⟨[]⟩ body f [] st
+
+/-- Drive one thread through the actual concurrent transition. -/
+@[expose] noncomputable def sliceStep (p : Program) (st : StateTb) :
+    StepResult ConcurrentStateTb TerminalOut :=
+  let th := initConcThreadStateTb 0 st.frames
+  let s : ConcurrentStateTb :=
+    { threads := [th], mem := st.mem, callerMem := st.callerMem
+      tbState := st.tbState, nextFrameId := st.nextFrameId, nextTag := st.nextTag
+      memTags := st.memTags, allocRootTags := st.allocRootTags
+      exposedTags := st.exposedTags, concExtras := syncExtrasWithMem st.mem []
+      sGlobalSc := [], futexTable := [] }
+  evalNonAtomicConcStepV3Tb p ⟨[]⟩ 0 s th
+
+/-- Observe liveness, stored tags and open frames only if the thread
+finished with the expected outcome. -/
+@[expose] noncomputable def sliceStepEnd (p : Program) (st : StateTb)
+    (expected : TerminalOut → Bool) :
+    Option (List Bool × List MemPtrTag × Nat) :=
+  match sliceStep p st with
+  | .step next =>
+    match next.threads with
+    | [{ frames := [], status := .finished out, .. }] =>
+      if expected out then
+        some (next.mem.allocations.map Allocation.live,
+          next.memTags, next.tbState.frames.length)
+      else none
+    | _ => none
+  | _ => none
+
+theorem copy_panic_exits_only_on_continue :
+    let byte := MirTy.int .i8 false
+    let word := MirTy.int .isize false
+    let dst : MirTy × Val :=
+      (.ref .mut (.slice byte), .slicePtr ⟨none, 1, .isize⟩ 0)
+    let src : MirTy × Val :=
+      (.ref .shared (.slice byte), .slicePtr ⟨some 3, 0, .isize⟩ 1)
+    let move := fun hi =>
+      sliceCallTrace (.sliceCopyWithin byte) .unit
+        [dst, (.range word, .range 0 hi), (word, .scalar ⟨.isize, false, 0⟩)]
+    let copy := sliceCallTrace (.sliceCopyFromSlice byte) .unit [dst, src]
+    let free : MemAccess := { kind := .dealloc, allocId := 1, offset := 0, size := 8 }
+    let release : TbMemAccess := { kind := .read, allocId := 2, offset := 0, size := 1 }
+    let readSrc : TbMemAccess := { kind := .read, allocId := 3, offset := 0, size := 1 }
+    move 0 .continue_ = .ok ([], []) ∧
+    move 1 .continue_ = .ok ([free], [release]) ∧
+    copy .continue_ = .ok ([free], [readSrc, release]) ∧
+    copy .terminate = .ok ([], [readSrc]) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Direct termination does not unwind. A propagated panic and a
+successful return both release the frame and retire its tagged slot.
+Check the successful call and root return separately, to bound the
+cost of reducing each step. -/
+theorem copy_thread_exit :
+    let byte := MirTy.int .i8 false
+    let word := MirTy.int .isize false
+    let move := fun hi =>
+      sliceCallState (.sliceCopyWithin byte) .unit
+        [(.ref .mut (.slice byte), .slicePtr ⟨none, 1, .isize⟩ 0),
+         (.range word, .range 0 hi), (word, .scalar ⟨.isize, false, 0⟩)]
+    let (pu, _, _, su) := move 1 .continue_
+    let (pa, _, _, sa) := move 1 .terminate
+    let (p, _, f, st) := move 0 .continue_
+    let returned := { f.frame with
+      blockIdx := 1, locals := .immediate (some .unit) :: f.frame.locals.tail }
+    let atReturn := { st with frames := [{ f with frame := returned }] }
+    sliceStepEnd pu su (fun | .unwound _ => true | _ => false) =
+      some ([false, true, true], [], 0) ∧
+    sliceStepEnd pa sa (fun | .aborted _ => true | _ => false) =
+      some ([true, true, true], [⟨1, 0, 4⟩], 1) ∧
+    (match sliceStep p st with
+      | .step next =>
+        match next.threads with
+        | [{ frames := [cur], status := .active, .. }] =>
+          match cur.frame.locals with
+          | .immediate (some .unit) :: _ => Nat.beq cur.frame.blockIdx 1
+          | _ => false
+        | _ => false
+      | _ => false) = true ∧
+    (match evalStepTbWithState p ⟨[]⟩ 0 atReturn with
+     | .done (.returned _, finalState) =>
+       some (finalState.mem.allocations.map Allocation.live, finalState.memTags,
+         finalState.tbState.frames.length)
+     | _ => none) = some ([false, true, true], [], 0) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- An array conversion can return Err. Its unwrap still has a normal
+MIR target, but on Err the trace must include the unwind accesses. -/
+theorem result_unwrap_call_trace :
+    let arr := MirTy.array (.int .i8 false) 1
+    let err := MirTy.struct_ ⟨7101, 0, 0, [0]⟩ [.unit]
+    let res := MirTy.adtEnum
+      { id := 7103, size := 2, alignLog2 := 0
+        discrWidth := .isize, discrSigned := true, discriminants := [0, 1]
+        tagOffset := 0, tagWidth := .i8, tagSigned := false
+        tagValidStart := 0, tagValidEnd := 1, encoding := .direct }
+      [.struct_ ⟨7104, 2, 0, [1]⟩ [arr], .struct_ ⟨7105, 2, 0, [1]⟩ [err]]
+    let op := CoreCallOp.resultUnwrap arr err
+    let failed := [(res, Val.adtVal 1 (.tuple [.tuple [.unit]]))]
+    let good := [(res, Val.adtVal 0 (.tuple [.array [.scalar ⟨.i8, false, 7⟩]]))]
+    let free : MemAccess := { kind := .dealloc, allocId := 1, offset := 0, size := 8 }
+    let release : TbMemAccess := { kind := .read, allocId := 2, offset := 0, size := 1 }
+    sliceCallTrace op arr failed .continue_ = .ok ([free], [release]) ∧
+    sliceCallTrace op arr failed .terminate = .ok ([], []) ∧
+    sliceCallTrace op arr good .continue_ = .ok ([], []) ∧
+    (let (p, _, _, st) := sliceCallState op arr failed .continue_
+     sliceStepEnd p st (fun | .unwound _ => true | _ => false)) =
+      some ([false, true, true], [], 0) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end Anneal.WeakMem.ConcurrentClientCanaries
 
 end

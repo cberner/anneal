@@ -125,12 +125,11 @@ inductive AssertKind where
   | nullPtrDeref
   | unsupported
 
-/-- Closed set of modeled `core` library calls in Profile v2
-(`TerminatorKind.coreCall`). Capture (`core_call_op` for returning calls and
-`terminator` for diverging `.panicAbort` in
-`trusted/rustc-capture/src/extract.rs`) maps a direct `FnDef` call to one of
-these constructors only when the callee is the sysroot `core` function below.
-Every other external `Call` remains `.unsupported`.
+/-- Closed set of modeled sysroot calls shared by Profile v2 and Tree
+Borrows (`TerminatorKind.coreCall`). Each profile admits its own subset.
+Capture checks the direct `FnDef` against the pinned `core` or `alloc`
+definition and the supported instantiation. See `extract/calls.rs` and its
+returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
 
 - `.sliceLen` is `core::slice::<impl [T]>::len` (`execCoreCallOp`).
 - `.sliceAsPtr elem` and `.sliceAsMutPtr elem` are
@@ -369,7 +368,8 @@ Every other external `Call` remains `.unsupported`.
   `Err(TryFromSliceError(()))` unless the slice has exactly `len` elements
   (`library/core/src/array/mod.rs:252-262,304-311`, same pin).
 - `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIndexRangeTo`,
-  `.sliceLast`, `.sliceGet`, `.sliceCopyFromSlice`, `.sliceAsChunksMut`,
+  `.sliceLast`, `.sliceGet`, `.sliceGetRange`, `.sliceCopyFromSlice`,
+  `.sliceCopyWithin`, `.sliceAsChunksMut`,
   `.sliceIsEmpty`, `.sliceSplitAt`,
   `.numIsMultipleOf`, `.numNextMultipleOf`, `.numDivCeil`, `.numCheckedAdd`,
   `.numCheckedMul`, `.numCheckedSub`, `.numCheckedShl`, `.numSaturatingAdd`,
@@ -495,7 +495,9 @@ inductive CoreCallOp where
   | sliceIndexRangeTo (mutability : Mutability) (elem : MirTy)
   | sliceLast (elem : MirTy)
   | sliceGet (elem : MirTy)
+  | sliceGetRange (elem : MirTy)
   | sliceCopyFromSlice (elem : MirTy)
+  | sliceCopyWithin (elem : MirTy)
   | sliceAsChunksMut (elem : MirTy) (len : Nat)
   | sliceIsEmpty (elem : MirTy)
   | sliceSplitAt (mutability : Mutability) (elem : MirTy)

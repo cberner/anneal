@@ -415,9 +415,12 @@ noncomputable def forceAllocation (p : Program) (s : State)
 
 /-! ### Cluster: EvalStep — Tree Borrows Small-Step Driver -/
 
-/-- Single small-step transition under Tree Borrows (`MirProfileV3Tb`). -/
-noncomputable def evalStepTbWith (p : Program) (progMeta : TbProgramMeta)
-    (_c : Choice) (s : StateTb) : StepResult StateTb TerminalOut :=
+/-- A terminating thread must publish the effects of the last step to
+the shared machine. Carry the actual post-state through terminal results,
+including unwinding across several frames. The sequential claim needs
+only the terminal observation. -/
+noncomputable def evalStepTbWithState (p : Program) (progMeta : TbProgramMeta)
+    (_c : Choice) (s : StateTb) : StepResult StateTb (TerminalOut × StateTb) :=
   match s.frames with
   | f :: rest =>
     match activeFrameBody p f.frame with
@@ -428,17 +431,20 @@ noncomputable def evalStepTbWith (p : Program) (progMeta : TbProgramMeta)
       | Option.some bb =>
         let bMeta := lookupBodyTbMeta f.frame.defId body.tbMeta progMeta.bodyMeta
         match getElem? bb.statements f.frame.stmtIdx with
-        | Option.some stmt => evalStatementTb bMeta body f rest s stmt
+        | Option.some stmt => tbContinueStep (evalStatementTb bMeta body f rest s stmt)
         | Option.none =>
           if Nat.beq f.frame.stmtIdx bb.statements.length then
             match bb.terminator with
             | .call callee args dst target unwind
             | .callNe callee args dst target unwind =>
-              evalCallTb progMeta p body f rest s callee args dst target unwind
+              tbContinueStep (evalCallTb progMeta p body f rest s callee
+                args dst target unwind)
             | .vtableCall traitId slotIdx args dst target unwind =>
-              evalVtableCallTb progMeta p body f rest s traitId slotIdx args dst target unwind
+              tbContinueStep (evalVtableCallTb progMeta p body f rest s
+                traitId slotIdx args dst target unwind)
             | .callIndirect abi func args dst target unwind =>
-              evalCallIndirectTb progMeta p body f rest s abi func args dst target unwind
+              tbContinueStep (evalCallIndirectTb progMeta p body f rest s
+                abi func args dst target unwind)
             | .return_ =>
               match rest with
               | [] =>
@@ -451,6 +457,14 @@ noncomputable def evalStepTbWith (p : Program) (progMeta : TbProgramMeta)
                 p.hasLocalPanicHandler p.overflowChecks
           else .fault .unsupported
   | [] => .fault .unsupported
+
+/-- Single small-step transition under Tree Borrows (`MirProfileV3Tb`). -/
+noncomputable def evalStepTbWith (p : Program) (progMeta : TbProgramMeta)
+    (c : Choice) (s : StateTb) : StepResult StateTb TerminalOut :=
+  match evalStepTbWithState p progMeta c s with
+  | .step st => .step st
+  | .done (out, _) => .done out
+  | .fault k => .fault k
 
 end Trusted.MirSemantics
 

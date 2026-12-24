@@ -83,6 +83,13 @@ private noncomputable def isUbTb : Option (StepResult StateTb TerminalOut) → B
 ";
 
 const SLICE_TB_DEFS: &str = r#"
+pub fn move_range(src: &[u8], dst: &mut [u8]) -> u8 {
+    let Some(bytes) = src.get(1..5) else { return dst[0] };
+    dst.copy_from_slice(bytes);
+    dst.copy_within(0..3, 1);
+    dst[3]
+}
+
 pub unsafe fn zc_split_and_write(s: &mut [u8], mid: usize) -> u8 {
     // Verbatim `zerocopy` `<&mut [u8] as SplitByteSlice>::split_at_unchecked`.
     let (l, r) = {
@@ -199,6 +206,14 @@ pub unsafe fn tb_copy_to_frozen_ptr_ub(src: &[u8], frozen_dst: &[u8]) -> u8 {
 "#;
 
 const SLICE_TB_MIRI_WRAPPERS: &str = r#"
+pub fn miri_move_range_ok() -> u8 {
+    move_range(&[1, 10, 20, 30, 40], &mut [9; 4])
+}
+
+pub fn miri_move_range_missing() -> u8 {
+    move_range(&[1, 10, 20, 30], &mut [9; 4])
+}
+
 pub fn miri_zc_split_mid2() -> u8 {
     let mut buf = core::hint::black_box([10u8, 20, 30, 40]);
     unsafe { zc_split_and_write(&mut buf, core::hint::black_box(2)) }
@@ -324,6 +339,7 @@ fn slice_raw_parts_tb_differential_probes_pass_live() {
     let src_path = cap_dir.join("slice_raw_parts_tb_v3.rs");
     fs::write(&src_path, SLICE_TB_DEFS).expect("write slice_raw_parts_tb_v3.rs");
     let selected = [
+        "move_range",
         "zc_split_and_write",
         "zc_copy_and_sum",
         "slice_u32_tail_first",
@@ -340,13 +356,15 @@ fn slice_raw_parts_tb_differential_probes_pass_live() {
     let compiled =
         env.capture_and_compile_v3_tb(&cap_dir, "slice_raw_parts_tb_v3", &src_path, &selected);
 
-    // Structural capture check: all four new CoreCallOp variants and
-    // ptr_copy_nonoverlapping are emitted in the Profile v3 capture JSON.
+    // Check the operations before comparing their execution with Miri.
     let cap_doc: Value =
         serde_json::from_slice(&fs::read(&compiled.capture_json).expect("read capture.json"))
             .expect("parse capture.json");
     let cap_text = cap_doc.to_string();
     for op_kind in [
+        "\"slice_get_range\"",
+        "\"slice_copy_from_slice\"",
+        "\"slice_copy_within\"",
         "\"slice_as_ptr\"",
         "\"slice_as_mut_ptr\"",
         "\"slice_from_raw_parts\"",
@@ -367,6 +385,30 @@ fn slice_raw_parts_tb_differential_probes_pass_live() {
         [0x11223344u32, 0x55667788u32].iter().flat_map(|v| v.to_le_bytes()).collect();
 
     let probes: Vec<(&str, &str, LeanQuery, ProbeKind)> = vec![
+        (
+            "move_range_ok",
+            "move_range",
+            LeanQuery {
+                args: vec![slice_arg(Some(2), 0, 5), slice_arg(Some(3), 0, 4)],
+                caller_mem: vec![
+                    alloc_bytes(2, 0, LeanMutability::Shared, &[1, 10, 20, 30, 40]),
+                    alloc_bytes(3, 0, LeanMutability::Mut, &[9; 4]),
+                ],
+            },
+            ProbeKind::OkU8(30),
+        ),
+        (
+            "move_range_missing",
+            "move_range",
+            LeanQuery {
+                args: vec![slice_arg(Some(2), 0, 4), slice_arg(Some(3), 0, 4)],
+                caller_mem: vec![
+                    alloc_bytes(2, 0, LeanMutability::Shared, &[1, 10, 20, 30]),
+                    alloc_bytes(3, 0, LeanMutability::Mut, &[9; 4]),
+                ],
+            },
+            ProbeKind::OkU8(9),
+        ),
         (
             "zc_split_mid2",
             "zc_split_and_write",

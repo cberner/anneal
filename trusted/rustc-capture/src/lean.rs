@@ -890,8 +890,14 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SliceGet { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.sliceGet {})", ty_at(tys, elem, indent))
         }
+        CoreCallOp::SliceGetRange { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceGetRange {})", ty_at(tys, elem, indent))
+        }
         CoreCallOp::SliceCopyFromSlice { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.sliceCopyFromSlice {})", ty_at(tys, elem, indent))
+        }
+        CoreCallOp::SliceCopyWithin { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceCopyWithin {})", ty_at(tys, elem, indent))
         }
         CoreCallOp::SliceAsChunksMut { elem, len } => format!(
             "(Trusted.MirAst.CoreCallOp.sliceAsChunksMut {} {len})",

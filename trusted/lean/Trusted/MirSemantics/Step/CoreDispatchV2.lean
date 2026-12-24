@@ -2083,6 +2083,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
     | .error k => .fault k
   | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _
   | .sliceIndexRangeTo _ _ | .sliceGet _ | .sliceLast _
+  | .sliceGetRange _ | .sliceCopyWithin _
   | .sliceCopyFromSlice _ | .sliceAsChunksMut _ _
   | .sliceSplitAt _ _ | .numIsMultipleOf _ _ | .numNextMultipleOf _ _
   | .numDivCeil _ _ | .numCheckedAdd _ _ | .numCheckedMul _ _
@@ -2405,19 +2406,17 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .fromResidualResult _ _ | .fromResidualOption _ | .panicAbort => true
   | _ => false
 
-/-- Execute `CoreCallOp.ptrCopyNonoverlapping` / `ptrCopyFromNonoverlapping`
-under Tree Borrows: delegates memory validation, overlap, alignment, and
-provenance-free byte copy to `execCoreCallOpWithMemOutcome`, then for non-zero
-copies (`count * elemSize > 0`) runs Tree Borrows `.read` on `src` and `.write`
-on `dst` and clears overwritten `memTags` in `dst`. -/
-noncomputable def execPtrCopyTb (st : StateTb) (op : CoreCallOp)
+/-- Commit a validated byte copy only after the source read and destination
+write pass Tree Borrows. Both copy intrinsics use this order, including
+overlapping copies through one loan. Clear tags only on overwritten bytes. -/
+noncomputable def tbFinishCopy (st : StateTb)
     (elem : MirTy) (srcPtr dstPtr : PtrVal) (tSrc tDst : TbTagVal)
-    (count : Nat) (args : List (MirTy × Val)) (dstTy : MirTy) :
+    (count : Nat) (outcome : CoreCallOutcome) :
     CoreCallOutcome × TbTagVal × StateTb :=
   match layoutOfTyV2 elem with
   | Option.none => (.fault .unsupported, .none, st)
   | Option.some lay =>
-    match execCoreCallOpWithMemOutcome st.mem op args dstTy with
+    match outcome with
     | .fault k => (.fault k, .none, st)
     | .panicked => (.panicked, .none, st)
     | .ok resVal mem2 =>
@@ -2439,6 +2438,14 @@ noncomputable def execPtrCopyTb (st : StateTb) (op : CoreCallOp)
                 tbClearMemTagsRange dAid dstPtr.offsetBytes.toNat totalBytes st2.memTags
               | Option.none => st2.memTags
             (.ok resVal mem2, .none, { st2 with mem := mem2, memTags := tags2 })
+
+/-- Validate the nonoverlapping copy before committing its borrow effects. -/
+noncomputable def execPtrCopyTb (st : StateTb) (op : CoreCallOp)
+    (elem : MirTy) (srcPtr dstPtr : PtrVal) (tSrc tDst : TbTagVal)
+    (count : Nat) (args : List (MirTy × Val)) (dstTy : MirTy) :
+    CoreCallOutcome × TbTagVal × StateTb :=
+  tbFinishCopy st elem srcPtr dstPtr tSrc tDst count
+    (execCoreCallOpWithMemOutcome st.mem op args dstTy)
 
 /-- Whether `wrapperTy` is a single-field `#[repr(transparent)]` struct
 wrapping `inner` at offset `0` with identical size and alignment (matching
@@ -2703,6 +2710,47 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
       | .fault k => (.fault k, .none, st1)
       | .panicked => (.panicked, .none, st1)
       | .ok resV mem2 => reborrowRes st1 resV mem2 selfTag
+  | .sliceGetRange elem, [(.ref .shared (.slice inElem), .slicePtr p len), _], t0 :: _ =>
+    if !MirTy.beq elem inElem then (.fault .unsupported, .none, st)
+    else runSlice .shared .shared (.slice elem) (.slicePtr p len) t0 fun st1 selfTag =>
+      match execSliceGetRange st1.mem elem args dstTy with
+      | .ok (.adtVal 0 (.tuple [])) mem2 =>
+        (.ok (.adtVal 0 (.tuple [])) mem2, .none, st1)
+      | .ok resV mem2 =>
+        -- Some wraps a one-field payload. Its new pointer descends from
+        -- the protected receiver, with the bounds of the returned view.
+        reborrowRes st1 resV mem2 (.some (.seq [selfTag]))
+      | .fault k => (.fault k, .none, st1)
+      | .panicked => (.fault .unsupported, .none, st1)
+  | .sliceCopyFromSlice elem,
+      [(.ref .mut (.slice (.int w s)), .slicePtr d n),
+       (.ref .shared (.slice srcElem), .slicePtr p len)], [tDst, tSrc] =>
+    if !MirTy.beq elem (.int w s) || !MirTy.beq elem srcElem then
+      (.fault .unsupported, .none, st)
+    else
+      -- Both full slices are arguments to one call. Integer elements are
+      -- Freeze. Keep both protectors through the copy or length panic.
+      match tbBeginTransientSliceCall tmeta recvFacts st (.ref .mut (.slice elem))
+          (.slicePtr d n) tDst vtables with
+      | .error k => (.fault k, .none, st)
+      | .ok (fid, st1, dstTag) =>
+        match tbReborrowVal st1 (Option.some fid) .fnEntry tmeta.implicitWrites
+            (.ref .shared (.slice elem)) (.slicePtr p len) tSrc { isFreeze := true }
+            Option.none vtables with
+        | .error k => (.fault k, .none, st1)
+        | .ok (st2, srcTag) =>
+          tbEndTransientSliceCall fid
+            (execPtrCopyTb st2 op elem p d srcTag dstTag n.toNat args dstTy)
+  | .sliceCopyWithin elem,
+      [(.ref .mut (.slice inElem), .slicePtr p len), _, _], t0 :: _ =>
+    if !MirTy.beq elem inElem then (.fault .unsupported, .none, st)
+    else runSlice .mut .mut (.slice elem) (.slicePtr p len) t0 fun st1 selfTag =>
+      match sliceCopyWithinRegion st1.mem elem args dstTy with
+      | .error k => (.fault k, .none, st1)
+      | .ok Option.none => (.panicked, .none, st1)
+      | .ok (Option.some (src, dst, count)) =>
+        tbFinishCopy st1 elem src dst selfTag selfTag count
+          (CoreCallOutcome.ofExcept (execPtrCopy st1.mem elem src dst count))
   | .memReplace ty, [(.ref .mut argPt, .ptr p), (srcTy, srcVal)], t0 :: tSrc :: _ =>
     if !MirTy.beq ty argPt || !MirTy.beq ty srcTy || !MirTy.beq ty dstTy ||
         tyHasRefV2 ty then

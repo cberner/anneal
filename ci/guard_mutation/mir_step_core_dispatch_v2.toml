@@ -826,6 +826,45 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "page_slice_get_range_reborrow"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A returned subslice reborrows the receiver tag"
+anchor = "        reborrowRes st1 resV mem2 (.some (.seq [selfTag]))"
+replacement = "        (.ok resV mem2, .some (.seq [selfTag]), st1)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_slice_get_range_reborrow"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_slice_copy_from_slice_source"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "copy_from_slice validates the source tag before checking lengths"
+anchor = """
+        match tbReborrowVal st1 (Option.some fid) .fnEntry tmeta.implicitWrites
+            (.ref .shared (.slice elem)) (.slicePtr p len) tSrc { isFreeze := true }
+            Option.none vtables with"""
+replacement = "        match (Except.ok (st1, tSrc) : Except FaultKind (StateTb × TbTagVal)) with"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_slice_copy_from_slice_source"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_slice_copy_within_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "copy_within writes through the destination part of the loan"
+anchor = "        tbFinishCopy st1 elem src dst selfTag selfTag count"
+replacement = "        tbFinishCopy st1 elem src src selfTag selfTag count"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_slice_copy_within_write"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "tb_slice_as_mut_ptr_no_writable"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

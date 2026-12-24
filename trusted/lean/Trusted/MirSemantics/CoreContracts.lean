@@ -48,13 +48,14 @@ aligned with pinned `rustc` (`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 - `core::cmp::{min, max}`, `core::cmp::Ord::{cmp, min, max, clamp}`, and
   `PartialEq::{eq, ne}` on `()` and `&int`
 - `core::default::Default::default` on primitive integers and `bool`
-- `core::slice::{is_empty, split_at, split_at_mut, get, last, copy_from_slice,
-  as_chunks_mut}`
+- `core::slice::{is_empty, split_at, split_at_mut, get, last}` and
+  `core::slice::{copy_from_slice, copy_within, as_chunks_mut}`
 - `core::mem::{replace, swap}`
 - `core::option::Option::{is_some, is_none, take, unwrap}`
 
 Safe panicking traps (out-of-bounds slice and array ranges, `split_at` past
-length, unequal `copy_from_slice` lengths, zero chunk sizes in `as_chunks` or
+length, unequal `copy_from_slice` lengths, invalid `copy_within` bounds,
+zero chunk sizes in `as_chunks` or
 `as_chunks_mut`, `Option::unwrap` on `None`, and primitive integer `Ord::clamp`
 with `min > max`) return `CoreCallOutcome.panicked` from
 `execCoreContractOpOutcome`,
@@ -943,6 +944,34 @@ noncomputable def adtOptionShapeV2 (inner : MirTy) : List MirTy → Bool
   | [.struct_ _ [], .struct_ _ [t]] => MirTy.beq t inner
   | _ => false
 
+/-- `get(Range<usize>)` and indexing perform the same bounds check. Only
+the bounds failure becomes `None`. An invalid reference still faults. Under
+Tree Borrows the option is a payload enum with a null pointer niche.
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+`library/core/src/slice/index.rs:362-375`:
+
+> if let Some(new_len) = usize::checked_sub(self.end, self.start)
+>     && self.end <= slice.len()
+> ...
+>     unsafe { Some(&*get_offset_len_noubcheck(slice, self.start, new_len)) }
+> } else {
+>     None
+> } -/
+noncomputable def execSliceGetRange (m : MemoryState) (elem : MirTy)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
+  match elem, args, dstTy with
+  | .int _ _,
+      [(.ref .shared (.slice inner), .slicePtr p len),
+       (.range (.int .isize false), .range lo hi)], .adtEnum _ vs =>
+    if !MirTy.beq elem inner || !adtOptionShapeV2 (.ref .shared (.slice elem)) vs then
+      .fault .unsupported
+    else
+      match execSliceSubsliceOutcome m .shared .shared elem p len lo.toNat hi.toNat with
+      | .fault k => .fault k
+      | .panicked => .ok (.adtVal 0 (.tuple [])) m
+      | .ok v m' => .ok (.adtVal 1 (.tuple [v])) m'
+  | _, _, _ => .fault .unsupported
+
 /-- `vs` are the variants `[Ok(ok), Err(err)]` of `Result<ok, err>`. -/
 noncomputable def adtResultShapeV2 (ok err : MirTy) : List MirTy → Bool
   | [.struct_ _ [o], .struct_ _ [e]] => MirTy.beq o ok && MirTy.beq e err
@@ -1258,6 +1287,47 @@ noncomputable def execPtrCopy (m : MemoryState) (elem : MirTy)
               | .error k => .error k
               | .ok m' => .ok (.unit, m')
         | _, _ => .error .undefined
+
+/-- Validate `copy_within` once for the memory update and the borrow
+accesses. Both pointers derive from one receiver. A bad range or destination
+returns `none` (panic), even for an empty range past the end. Compute the
+count only after checking the order, and compare against the space left
+without adding two machine-sized indices.
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+`library/core/src/slice/mod.rs:4356-4372`:
+
+> ... = slice::range(src, ..self.len());
+> let count = src_end - src_start;
+> assert!(dest <= self.len() - count, "dest is out of bounds");
+> ...
+> let ptr = self.as_mut_ptr();
+> let src_ptr = ptr.add(src_start);
+> let dest_ptr = ptr.add(dest);
+> ptr::copy(src_ptr, dest_ptr, count); -/
+noncomputable def sliceCopyWithinRegion (m : MemoryState) (elem : MirTy)
+    (args : List (MirTy × Val)) (dstTy : MirTy) :
+    Except FaultKind (Option (PtrVal × PtrVal × Nat)) :=
+  match elem, args, dstTy with
+  | .int _ _,
+      [(.ref .mut (.slice inner), .slicePtr p len),
+       (.range (.int .isize false), .range lo hi),
+       (.int .isize false, .scalar dest)], .unit =>
+    if !MirTy.beq elem inner || !checkValV2 (.scalar dest) (.int .isize false) then
+      .error .unsupported
+    else
+      match refValidInMem m .mut (.slice elem) (.slicePtr p len), layoutOfTyV2 elem with
+      | .error k, _ => .error k
+      | _, none => .error .unsupported
+      | .ok (), some lay =>
+        if !Nat.ble lo.toNat hi.toNat || !Nat.ble hi.toNat len.toNat then .ok none
+        else
+          let count := hi.toNat - lo.toNat
+          if !Nat.ble dest.bits.toNat (len.toNat - count) then .ok none
+          else
+            match ptrAddInMem m lay.size p lo.toNat, ptrAddInMem m lay.size p dest.bits.toNat with
+            | .error k, _ | _, .error k => .error k
+            | .ok src, .ok dst => .ok (some (src, dst, count))
+  | _, _, _ => .error .unsupported
 
 /-- Execute untyped byte-preserving `core::ptr::swap` and `<*mut T>::swap`
 (`library/core/src/ptr/mod.rs:1245-1331`, `mut_ptr.rs:1508-1514`,
@@ -2439,8 +2509,8 @@ noncomputable def evalAtomicRmwIntVal (op : AtomicRmwBinOp) (w : IntWidth)
 
 /-- Execute a `CoreContracts` operation returning `CoreCallOutcome`, so the
 safe unconditional panics of `sliceIndexRange`, `sliceIndexRangeFrom`,
-`sliceIndexRangeTo`, `sliceSplitAt`, `sliceCopyFromSlice`, `sliceAsChunks` or
-`sliceAsChunksMut` with chunk length `0`, `optionUnwrap` on
+`sliceIndexRangeTo`, `sliceSplitAt`, `sliceCopyFromSlice`, `sliceCopyWithin`,
+`sliceAsChunks` or `sliceAsChunksMut` with chunk length `0`, `optionUnwrap` on
 `None`, `resultUnwrap` on `Err`, and
 primitive integer `cmpClamp` when `min > max` return `.panicked`, while
 structural and UB errors return `.fault`.
@@ -2564,7 +2634,13 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
        (.int .isize false, .scalar idx)] =>
     if !checkValV2 (.scalar idx) (.int .isize false) then .fault .unsupported
     else execSliceElement m elem inElem p len idx.bits.toNat dstTy
+  | .sliceGetRange elem, args => execSliceGetRange m elem args dstTy
   | .sliceCopyFromSlice elem, args => execSliceCopyFromSlice m elem args dstTy
+  | .sliceCopyWithin elem, args =>
+    match sliceCopyWithinRegion m elem args dstTy with
+    | .error k => .fault k
+    | .ok none => .panicked
+    | .ok (some (src, dst, count)) => CoreCallOutcome.ofExcept (execPtrCopy m elem src dst count)
   | .sliceAsChunksMut elem n, args => execSliceAsChunksMutCall m elem n args dstTy
   | .sliceSplitAt reqMut elem, args =>
     execSliceSplitAtCall m reqMut elem args dstTy

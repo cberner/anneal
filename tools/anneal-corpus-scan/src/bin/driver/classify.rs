@@ -1079,7 +1079,7 @@ const B_ENUM: &str = "ty_enum_with_payload_or_uninhabited_or_overaligned";
 /// Approximates `trusted/rustc-capture`'s type and layout admission gates
 /// (`is_supported_v2_local`, `is_owned_data`, `is_sized_no_ref`,
 /// `is_supported_v2_data`, `is_option_payload_supported_v2`,
-/// `has_heap_handle_tb`/`has_raw_ptr_tb`, `struct_ty`, and `enum_tag_repr`),
+/// `has_box_tb`/`has_raw_ptr_tb`, `struct_ty`, and `enum_tag_repr`),
 /// erring on the conservative side so unsupported MIR types are never
 /// miscounted as admitted.
 struct TyClassifier<'a, 'tcx> {
@@ -1087,6 +1087,7 @@ struct TyClassifier<'a, 'tcx> {
     rec: &'a mut RawFunctionInput,
     visiting: Vec<DefId>,
     has_heap_handle: bool,
+    has_box: bool,
     has_raw_ptr: bool,
     is_sig: bool,
     is_ret: bool,
@@ -1521,6 +1522,7 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
         );
         if let Some(inner) = is_box_ty(self.tcx, t) {
             self.has_heap_handle = true;
+            self.has_box = true;
             if !handle_ctx {
                 blk(
                     self.rec,
@@ -2151,12 +2153,40 @@ pub(super) fn has_ty_blockers<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         rec: &mut rec,
         visiting: Vec::new(),
         has_heap_handle: false,
+        has_box: false,
         has_raw_ptr: false,
         is_sig: true,
         is_ret: true,
     };
     cls.check(t, TyCtx::Local, false, 0);
     !rec.direct_blockers.is_empty()
+}
+
+/// Whether `body` does to its `Vec`s only what Tree Borrows execution models
+/// (`Step/CoreDispatchV2.lean#execCoreCallTb`): it drops none, and passes them
+/// to no function of another crate except the three below.
+fn only_reads_vecs<'tcx>(tcx: TyCtxt<'tcx>, body: &mir::Body<'tcx>) -> bool {
+    let handle = |t| crate::calls::has_heap_handle(tcx, t, &mut Vec::new());
+    body.basic_blocks.iter().all(|block| match &block.terminator().kind {
+        mir::TerminatorKind::Drop { place, .. } => !handle(place.ty(body, tcx).ty),
+        mir::TerminatorKind::Call { func, .. } => match *func.ty(body, tcx).kind() {
+            ty::FnDef(did, args) if !did.is_local() => {
+                match ctfe::core_or_alloc_def_path(tcx, did).as_deref() {
+                    Some(
+                        "alloc::vec::Vec::<T, A>::len"
+                        | "alloc::vec::Vec::<T, A>::as_ptr"
+                        | "alloc::vec::Vec::<T, A>::as_mut_ptr",
+                    ) => true,
+                    path => {
+                        !path.is_some_and(|p| p.starts_with("alloc::") || p.starts_with("<alloc::"))
+                            && !args.types().any(handle)
+                    }
+                }
+            }
+            _ => true,
+        },
+        _ => true,
+    })
 }
 
 pub(super) fn classify_body<'tcx>(
@@ -2172,6 +2202,7 @@ pub(super) fn classify_body<'tcx>(
         rec,
         visiting: Vec::new(),
         has_heap_handle: false,
+        has_box: false,
         has_raw_ptr: false,
         is_sig: false,
         is_ret: false,
@@ -2205,6 +2236,7 @@ pub(super) fn classify_body<'tcx>(
         }
         if exempt.promoted_box.contains(&lid) {
             cls.has_heap_handle = true;
+            cls.has_box = true;
             if let ty::RawPtr(pt, _) = *decl.ty.kind() {
                 cls.check(pt, TyCtx::Ref { shared: true, nested: false }, false, 1);
             }
@@ -2216,12 +2248,10 @@ pub(super) fn classify_body<'tcx>(
             }
         }
     }
-    // Profile v3 Tree Borrows (`MirProfileV3Tb` /
-    // `bodyMixesHeapHandleAndRawPtrTb`) admits mixed `&T`/`&mut T` +
-    // `*const T`/`*mut T` bodies while still refusing `Vec`/`Box` heap handles
-    // mixed with non-fake raw-pointer locals so heap-handle layout
-    // encapsulation is preserved.
-    if cls.has_heap_handle && cls.has_raw_ptr {
+    // Profile v3 Tree Borrows (`MirProfileV3Tb` / `bodyMixesBoxAndRawPtrTb`)
+    // admits bodies that mix references and raw pointers, but refuses a `Box`
+    // next to a raw pointer.
+    if cls.has_raw_ptr && (cls.has_box || cls.has_heap_handle && !only_reads_vecs(tcx, body)) {
         blk(cls.rec, B_TB_MIXED_HEAP_RAW);
     }
     if body.coroutine.is_some() {

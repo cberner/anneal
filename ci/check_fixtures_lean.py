@@ -349,9 +349,44 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
             "<&[u8] as byte_slice::SplitByteSlice>::split_at_unchecked",
         ),
     },
+    "profile_v3_simd_kernel": {
+        "crate_name": "simd_kernel_demo",
+        "helper_names": (
+            "Body.lean",
+            "Byte.lean",
+            "Lookup.lean",
+            "Loop.lean",
+            "Memory.lean",
+            "Setup.lean",
+            "States.lean",
+            "Store.lean",
+            "Tail.lean",
+            "Whole.lean",
+        ),
+        "edition": "2024",
+        "panic": "abort",
+        "scope_kind": "selected_unit",
+        "roots": ("mulassign_scalar_gfni",),
+        "tree_borrows": True,
+    },
     "profile_v3_simd_raw_pointers": {
         "crate_name": "simd_raw_pointers_demo",
         "edition": "2024",
+        "tree_borrows": True,
+    },
+    "profile_v3_symbol_slab": {
+        "crate_name": "symbol_slab_demo",
+        "shared_helpers": ("profile_v3_vec_raw_pointers/Slices.lean",),
+        "edition": "2024",
+        "panic": "abort",
+        "tree_borrows": True,
+    },
+    "profile_v3_vec_raw_pointers": {
+        "crate_name": "vec_raw_pointers_demo",
+        "helper_names": ("Slices.lean",),
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
         "tree_borrows": True,
     },
 }
@@ -500,7 +535,7 @@ def discover_fixtures(
             helper_rels = tuple(
                 proof_path.with_name(hn).relative_to(fix_root).as_posix()
                 for hn in helper_names
-            )
+            ) + tuple(ov.get("shared_helpers") or ())
             default_crate = re.sub(
                 r"[^A-Za-z0-9_]", "_", parent_rel
             ).strip("_")

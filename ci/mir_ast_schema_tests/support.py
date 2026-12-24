@@ -48,6 +48,7 @@ ALLOWED_DEFAULT_FIELDS: dict[tuple[str, str], str] = {
     ("TbTypeMeta", "structFieldFacts"): "[]",
     ("TbTypeMeta", "implicitWrites"): "true",
     ("TbTypeMeta", "retagSafeUse"): "true",
+    ("TbTypeMeta", "cellVecs"): "false",
     ("Program", "entryDefId"): "0",
     ("Program", "overflowChecks"): "false",
     ("Program", "panicStrategy"): ".unwind",

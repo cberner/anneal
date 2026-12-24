@@ -554,4 +554,12 @@ theorem refute_mem_v2_dangling_addr_16_bit :
     @danglingAddrRefusedV2 msp430Layout 1 = true :=
   rfl
 
+/-- Guards `mem_tb_reaches_behind_pointer` and `mem_tb_reaches_fields`: a type
+reaches what a raw pointer in one of its fields points to. -/
+theorem refute_mem_tb_reaches :
+    let isChar (ty : MirTy) := MirTy.beq ty .char
+    let reaches (ty : MirTy) := tyReachesTb isChar (.tuple [.bool, ty])
+    reaches (.rawPtr .mut .char) = true ∧ reaches (.rawPtr .mut .bool) = false :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

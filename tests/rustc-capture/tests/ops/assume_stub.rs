@@ -1235,6 +1235,45 @@ fn transaction_handles_bind_the_data_layout_and_forbid_inspection() {
     }
 }
 
+/// `bodyUsesRawPtrTb` in `Trusted.MirSemantics.State` does not count the raw
+/// pointer in the `Arc` of a transaction. No unsafe code gets at it: a program
+/// can have no raw pointer to this `Arc`, no other one next to a transaction,
+/// and no `transmute` of a reference to the `Arc`.
+#[test]
+fn unsafe_code_cannot_reach_into_the_arc_of_a_transaction() {
+    let pointee = ["unsupported type: alloc::sync::Arc<Tracker", "unexpected Arc<[u8]> layout"];
+    let next_to = ["body mixes reference and raw-pointer locals", "body mixes Vec/Box heap-handle"];
+    let cast = ["unsupported cast Transmute from Ref"; 2];
+    for (name, source, reasons) in [
+        ("borrow", "(t: &mut Updates<u64>) -> usize { (&raw const *t.live).addr() }", pointee),
+        ("point", "(p: *const Arc<Tracker>) -> usize { p.addr() }", pointee),
+        ("peek", "(t: &mut Updates<u64>, p: *const u64) -> bool { p.is_null() }", next_to),
+        (
+            "call",
+            "(t: &mut Updates<u64>) -> bool { peek(t, core::ptr::null()) }
+            fn peek(t: &mut Updates<u64>, p: *const u64) -> bool { p.is_null() }",
+            ["unsupported transaction loan or receiver"; 2],
+        ),
+        (
+            "convert",
+            "(t: &mut Updates<u64>) -> u64 {
+                **unsafe { core::mem::transmute::<&Arc<Tracker>, &&u64>(t.live) }
+            }",
+            cast,
+        ),
+    ] {
+        let source = [RELEASE, format!("pub fn {name}{source}\n").as_bytes()].concat();
+        for (flags, reason) in [&[][..], &["--experimental-tree-borrows"]].into_iter().zip(reasons)
+        {
+            let fix = Capture::new(&source);
+            let mut command = fix.command();
+            command.args(flags).args(["--select=forward", "--select", name]);
+            let out = command.arg("--assume-stub=release").output().unwrap();
+            assert_refused(name, &fix, &out, reason);
+        }
+    }
+}
+
 #[test]
 fn child_chain_keeps_each_callback_and_rejects_other_adapters() {
     let body = r#"

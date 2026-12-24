@@ -277,12 +277,13 @@ theorem registered_state : ∀ (allocs : List Allocation) (st : StateTb),
         (register st a).memTags = st.memTags ∧
         (register st a).callerMem = st.callerMem ∧
         (register st a).mem = st.mem ∧
-        (register st a).exposedTags = st.exposedTags := by
+        (register st a).exposedTags = st.exposedTags ∧
+        (register st a).run = st.run := by
       unfold register
       cases miriFindAllocTree? a.allocId st.tbState.allocTrees <;>
-        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    let ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-    rw [h1, h2, h3, h4, h5, h6, h7]
+        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    let ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := h
+    rw [h1, h2, h3, h4, h5, h6, h7, h8]
 
 /-! ## Facts about valid entries -/
 
@@ -549,8 +550,11 @@ theorem owned_roots {vtables : List VTableDesc} {m : MemoryState} :
     rw [← hjoin, owned_root ht, owned_roots hts]
     exact owned_roots_cons.symm
 
-/-- The initial state of a valid entry, given the reborrows of its arguments. -/
-theorem init {p : Program} {progMeta : TbProgramMeta} {q : Query} {body : Body}
+/-- The initial state of a valid entry, given the reborrows of its arguments. If
+the run is watched, no argument may lead to a pointer that keeps the root tag of
+its allocation. -/
+theorem init [runs : RunWatch] {p : Program} {progMeta : TbProgramMeta}
+    {q : Query} {body : Body}
     {tb : MiriTbState} {st : StateTb} {tags : List TbTagVal}
     (hp : Starts p body)
     (hq : ValidEntryArgsTbWith
@@ -571,15 +575,29 @@ theorem init {p : Program} {progMeta : TbProgramMeta} {q : Query} {body : Body}
           mem := m }
         (some 1) 1 tys q.args
         (q.args.map (tbStampValFromRoots st0.allocRootTags)) p.vtables =
-          .ok (st, tags)) :
-    initStateTbWith p progMeta q = .ok { st with
-      frames := [{
+          .ok (st, tags))
+    (hroots : runs.watched = true → tbNeedsTracking body
+      (lookupBodyTbMeta p.entryDefId body.tbMeta progMeta.bodyMeta)
+      ((body.locals.drop 1).take body.argumentCount) = false := by
+        intro _; rfl) :
+    initStateTbWith p progMeta q =
+      let frames : List FrameTb := [{
         frameId := 1
         frame := {
           defId := p.entryDefId, blockIdx := 0, stmtIdx := 0
           locals := initLocalsLoop body q.args 0 body.locals }
         localTags := tbInitCallLocalTags body.argumentCount tags 0
-          body.locals }] } := by
+          body.locals }]
+      match runs with
+      | ⟨false⟩ => .ok { st with frames := frames }
+      | ⟨true⟩ => .ok { tbEnterBody body { st with run := {
+          argTys := (body.locals.drop 1).take body.argumentCount
+          args := q.args
+          argTags := tags
+          memTags := st.memTags
+          tmeta := lookupBodyTbMeta p.entryDefId body.tbMeta
+            progMeta.bodyMeta
+          isUnsafe := body.isUnsafe } } with frames := frames } := by
   let ⟨h1, h2, h3, h4, h5⟩ := hp
   let ⟨hmem, hargs, hrefs, hdisjoint, howned⟩ := hq
   rw [h5] at hrefs hdisjoint howned
@@ -622,7 +640,13 @@ theorem init {p : Program} {progMeta : TbProgramMeta} {q : Query} {body : Body}
   unfold allocated at hretag
   dsimp only
   rw [hretag]
-  rfl
+  cases runs with
+  | mk watched => cases watched with
+    | false => rfl
+    | true =>
+      dsimp only
+      rw [hroots rfl]
+      rfl
 
 /-! ## The memory of the caller -/
 

@@ -1088,3 +1088,36 @@ fixture_module = "MemoryRefutations"
 theorem_name = "refute_mem_v2_ptr_wrapping_sub_modular"
 sanity_module = "MemorySanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_tb_reaches_behind_pointer"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "tyReachesTb looks behind raw pointers"
+anchor = """
+      | .ref _ t | .rawPtr _ t | .slice t | .array t _ | .vec t | .box t
+      | .option t | .rangeTo t | .rangeFrom t | .range t | .recAdt _ t
+      | .unsafeCell t | .atomic t => tyReachesTb is t"""
+replacement = """
+      | .rawPtr _ _ => false
+      | .ref _ t | .slice t | .array t _ | .vec t | .box t
+      | .option t | .rangeTo t | .rangeFrom t | .range t | .recAdt _ t
+      | .unsafeCell t | .atomic t => tyReachesTb is t"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_tb_reaches"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_tb_reaches_fields"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "tyReachesTb looks at every field"
+anchor = """
+    | t :: ts => tyReachesTb is t || tyListReachesTb is ts"""
+replacement = """
+    | t :: _ => tyReachesTb is t"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_tb_reaches"
+sanity_module = "MemorySanity"
+needs_wf_helper = false

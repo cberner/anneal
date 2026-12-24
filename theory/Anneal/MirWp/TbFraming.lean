@@ -63,7 +63,13 @@ namespace Anneal.MirWp
 
 open Trusted.MirAst Trusted.MirSemantics
 
-/-! ## Part I: Zero-TCB Fuel-Bounded Runners & Adequacy -/
+/-! ## Part I: Zero-TCB Fuel-Bounded Runners & Adequacy
+
+These hold for watched runs and for others (`RunWatch`). -/
+
+section
+
+variable [runs : RunWatch]
 
 /-- Fuel-bounded deterministic Tree Borrows runner for concrete `rfl` tests. -/
 @[expose] noncomputable def runStepsLoopTb (p : Program)
@@ -400,6 +406,8 @@ theorem not_diverges_of_execOutcomeStateTb (p : Program)
   rw [hInit] at hs
   cases hs
   exact hEnds fuel s0 trace hExec h0 hTrace
+
+end
 
 /-! ## Part II: Symbolic Disjoint-Allocation Tree Borrows Framing -/
 

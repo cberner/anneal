@@ -94,7 +94,7 @@ guard lands in `trusted/rustc-capture/src/`:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 import contextlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import MISSING, asdict, dataclass, fields
@@ -150,6 +150,7 @@ SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/SliceContracts",
     "Trusted/MirSemantics/CollectionContracts",
     "Trusted/MirSemantics/State",
+    "Trusted/MirSemantics/RunEndTb",
     "Trusted/MirSemantics/X86Ops",
     "Trusted/MirSemantics/Step/V1Core",
     "Trusted/MirSemantics/Step/PlacesV2",
@@ -198,6 +199,7 @@ BASELINE_SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/SliceContracts",
     "Trusted/MirSemantics/CollectionContracts",
     "Trusted/MirSemantics/State",
+    "Trusted/MirSemantics/RunEndTb",
     "Trusted/MirSemantics/X86Ops",
     "Trusted/MirSemantics/Step/V1Core",
     "Trusted/MirSemantics/Step/PlacesV2",
@@ -217,7 +219,7 @@ BASELINE_SEMANTICS_MODULES: tuple[str, ...] = (
 # `Bytes` and `Memory` keeps a singleton cone using `LayoutSanity`/
 # `MemorySanity`. Decoupled leaf/mid clusters (`CoreContracts`,
 # `AllocContracts`, `SliceSort`, `Iterators`, `StructuralContracts`,
-# `VecContracts`, `SliceContracts`, `CollectionContracts`, `X86Ops`,
+# `VecContracts`, `SliceContracts`, `CollectionContracts`, `X86Ops`, `RunEndTb`,
 # `Step/PlacesV2`, `Step/CoreDispatchV2`, `Step/RvaluesV2`, `Step/AssignV2`,
 # `X86Dispatch`) use dedicated leaf sanity and refutation fixtures decoupled
 # from `Boundary.lean` and `GuardRefuteBase.lean`, pruning their mutant compile
@@ -241,6 +243,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/SliceContracts",
         "Trusted/MirSemantics/CollectionContracts",
         "Trusted/MirSemantics/State",
+        "Trusted/MirSemantics/RunEndTb",
         "Trusted/MirSemantics/X86Ops",
         "Trusted/MirSemantics/Step/V1Core",
         "Trusted/MirSemantics/Step/PlacesV2",
@@ -268,6 +271,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/SliceContracts",
         "Trusted/MirSemantics/CollectionContracts",
         "Trusted/MirSemantics/State",
+        "Trusted/MirSemantics/RunEndTb",
         "Trusted/MirSemantics/X86Ops",
         "Trusted/MirSemantics/Step/V1Core",
         "Trusted/MirSemantics/Step/PlacesV2",
@@ -302,6 +306,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/SliceContracts",
         "Trusted/MirSemantics/CollectionContracts",
         "Trusted/MirSemantics/State",
+        "Trusted/MirSemantics/RunEndTb",
         "Trusted/MirSemantics/Step/V1Core",
         "Trusted/MirSemantics/Step/PlacesV2",
         "Trusted/MirSemantics/Step/RvaluesV2",
@@ -339,6 +344,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
     ),
     "Trusted/MirSemantics/State": (
         "Trusted/MirSemantics/State",
+        "Trusted/MirSemantics/RunEndTb",
         "Trusted/MirSemantics/Step/V1Core",
         "Trusted/MirSemantics/Step/PlacesV2",
         "Trusted/MirSemantics/Step/RvaluesV2",
@@ -349,6 +355,9 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/Step",
         "Trusted/MirSemantics/X86Dispatch",
         "Trusted/MirSemantics/Boundary",
+    ),
+    "Trusted/MirSemantics/RunEndTb": (
+        "Trusted/MirSemantics/RunEndTb",
     ),
     "Trusted/MirSemantics/X86Ops": (
         "Trusted/MirSemantics/X86Ops",
@@ -5794,6 +5803,32 @@ def _collect_fixture_semantics_imports(
     return found
 
 
+def _fixtures_in_import_order(
+    fixtures_dir: Path, modules: Sequence[str]
+) -> list[str]:
+    """Return `modules` and all fixtures that they import, imports first.
+
+    A run can select guards whose modules import a sanity module that no
+    selected guard names.
+    """
+    ordered: dict[str, None] = {}
+
+    def add(module: str) -> None:
+        text = (fixtures_dir / f"{module}.lean").read_text(encoding="utf-8")
+        for imported in _extract_lean_imports(text):
+            if (
+                imported not in ordered
+                and (fixtures_dir / f"{imported}.lean").is_file()
+            ):
+                add(imported)
+        ordered[module] = None
+
+    for module in modules:
+        if module not in ordered:
+            add(module)
+    return list(ordered)
+
+
 def validate_catalog_invariants(
     anneal_root: Path,
     *,
@@ -7431,11 +7466,14 @@ def run_guard_mutation_suite(
             # negative refutation module pass cleanly on unmodified TCB.
             needed_fixtures = sorted({g.fixture_module for g in mir_guards})
             needed_sanity = sorted({g.sanity_module for g in mir_guards})
-            baseline_fixture_mods: list[str] = [
-                *FIXTURE_HELPERS_END_TO_END,
-                *needed_sanity,
-                *needed_fixtures,
-            ]
+            baseline_fixture_mods = _fixtures_in_import_order(
+                fixtures_dir,
+                [
+                    *FIXTURE_HELPERS_END_TO_END,
+                    *needed_sanity,
+                    *needed_fixtures,
+                ],
+            )
             for mod in baseline_fixture_mods:
                 f_src = (fixtures_dir / f"{mod}.lean").read_text(
                     encoding="utf-8"

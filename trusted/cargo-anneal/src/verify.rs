@@ -1032,6 +1032,22 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     provenance, so the claim does not say which provenance such bytes have \
     after the run, and an unsafe function that needs its caller to have no \
     such bytes must say so in its contract; \
+    a run must use each reference of its caller only for the bytes that this \
+    leads to, also if it aborts or never ends, and the values and borrow \
+    states that it leaves its caller are checked at its end, but only if the \
+    run uses a raw pointer, \
+    slice::from_raw_parts, or a transmute to a type with references, Box, Vec \
+    or function pointers; for other runs the claim relies on the borrow \
+    checker of the pinned rustc; a safe function that accesses memory through \
+    a raw pointer of its caller is refused, also if its module guarantees that \
+    the pointer is valid; which bytes an unsafe function may use through raw \
+    pointers of its caller is left to its contract; the lifetime of a \
+    reference that a function returns or stores in caller memory is not \
+    checked; what a run leaves when it aborts is not checked, and nothing is \
+    checked of a run whose arguments lead to the same byte through a mutable \
+    reference and in another way, which no safe caller has; a law that a \
+    specification states with the relations of the machine itself, such as \
+    WellFormedTbWith, is about runs of which none of this is checked; \
     field views of frozen owners assume valid Rust inputs. Unread \
     referents and unread ADT fields retain their size and alignment, \
     with no interpretation of their contents. The owner may only \
@@ -1068,7 +1084,8 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     mutable-reference disjointness are checked at entry and return, \
     a reference that a call stores in caller memory is checked only \
     to point to memory that the caller can still use after the call; \
-    its lifetime is not checked; \
+    its lifetime is not checked, nor is that of a reference that a \
+    function returns; \
     raw-pointer arguments are assumed to carry provenance that \
     permits the accesses made through them, and Vec/Box heap \
     allocation is assumed never to fail (out-of-memory is not \
@@ -12021,7 +12038,7 @@ mod tests {
             "every reference stored behind one, at any depth, is assumed to be non-null",
             "every other mutable reference argument and every one stored behind mutable references",
             "is checked only to point to memory that the caller can still use after the call; its \
-             lifetime is not checked",
+             lifetime is not checked, nor is that of a reference that a function returns",
             "the remaining elements of a slice iterator argument, also of one behind a reference, \
              are assumed to be valid and to be disjoint from every other argument, unless both \
              are only read",
@@ -12187,6 +12204,27 @@ mod tests {
             ] {
                 assert!(assumption.contains(requirement), "{requirement}: {assumption}");
             }
+        }
+    }
+
+    #[test]
+    fn profile_v3_receipt_discloses_what_the_end_of_a_run_checks() {
+        for requirement in [
+            "must use each reference of its caller only for the bytes that this leads to, \
+             also if it aborts or never ends",
+            "values and borrow states that it leaves its caller are checked at its end",
+            "only if the run uses a raw pointer, slice::from_raw_parts, or a transmute",
+            "relies on the borrow checker of the pinned rustc",
+            "a safe function that accesses memory through a raw pointer of its caller is refused",
+            "through raw pointers of its caller is left to its contract",
+            "the lifetime of a reference that a function returns or stores in caller memory is \
+             not checked",
+            "what a run leaves when it aborts is not checked",
+            "whose arguments lead to the same byte through a mutable reference and in another way",
+            "a law that a specification states with the relations of the machine itself",
+            "is about runs of which none of this is checked",
+        ] {
+            assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(requirement), "{requirement}");
         }
     }
 

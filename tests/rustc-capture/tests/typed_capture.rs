@@ -89,6 +89,8 @@ mod sysroot_and_externs;
 mod targets;
 #[path = "ops/traits_and_exclude_trait.rs"]
 mod traits_and_exclude_trait;
+#[path = "ops/unchecked_references.rs"]
+mod unchecked_references;
 #[path = "ops/vec_ops.rs"]
 mod vec_ops;
 #[path = "ops/x86_features.rs"]

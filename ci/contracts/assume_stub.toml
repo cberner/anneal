@@ -151,6 +151,10 @@ path_prefix = "theory/Anneal/MirWp/TbQueries.lean"
 reason = "Proves Tree Borrows transitions over MirAssumedStub without parsing receipt JSON"
 
 [[exemptions]]
+path_prefix = "theory/Anneal/MiriTreeBorrows/RunEndCanaries.lean"
+reason = "States which runs the claims over MirAssumedStub are about without parsing receipt JSON"
+
+[[exemptions]]
 path_prefix = "theory/Anneal/Redb/PageStore.lean"
 reason = "Proves read-after-write for Trusted.Framework.AssumedStub at the page store boundary without reading receipt JSON"
 

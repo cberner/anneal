@@ -1820,6 +1820,15 @@ replacement = """
 unit_test_name = "ir::tests::neon::neon_memory_calls_enforce_move_definitely_disjoint"
 
 [[guards]]
+guard_id = "extract_ir_tb_packed_pointer"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "Tree Borrows refuses a local whose type reaches a pointer in a packed struct"
+anchor = "        if !self.opaque_error_storage_ok(false) || self.packs_pointer_tb() {"
+replacement = "        if !self.opaque_error_storage_ok(false) {"
+unit_test_name = "ir::tests::profile_v2::tree_borrows_refuses_pointers_in_packed_structs"
+
+[[guards]]
 guard_id = "extract_ir_avx512f_twice_detector"
 target_file = "trusted/rustc-capture/src/ir/detection.rs"
 mode = "unit"

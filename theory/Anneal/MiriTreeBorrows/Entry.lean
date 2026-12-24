@@ -552,7 +552,8 @@ theorem init {p : Program} {progMeta : TbProgramMeta} {q : Query} {body : Body}
         argTys := (body.locals.drop 1).take body.argumentCount
         args := q.args
         tmeta := lookupBodyTbMeta p.entryDefId body.tbMeta
-          progMeta.bodyMeta } }) := by
+          progMeta.bodyMeta
+        fnPtrs := programHasFnPtrTb p } }) := by
   let ⟨h1, h2, h3, h4, h5⟩ := hp
   let ⟨hmem, hargs, hrefs, hdisjoint, _, howned⟩ := hq
   rw [h5] at hrefs hdisjoint howned

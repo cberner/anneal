@@ -1269,9 +1269,6 @@ anchor = """
   | .ptrByteOffset _ _, _, t0 :: _
   | .ptrByteAdd _ _, _, t0 :: _
   | .ptrByteSub _ _, _, t0 :: _
-  | .ptrWrappingByteOffset _ _, _, t0 :: _
-  | .ptrWrappingByteAdd _ _, _, t0 :: _
-  | .ptrWrappingByteSub _ _, _, t0 :: _
   | .ptrSliceFromRawParts _ _, _, t0 :: _
   | .ptrCast _, _, t0 :: _
   | .nonNullNewUnchecked _, _, t0 :: _ => execPure t0"""
@@ -1279,9 +1276,6 @@ replacement = """
   | .ptrByteOffset _ _, _, t0 :: _
   | .ptrByteAdd _ _, _, t0 :: _
   | .ptrByteSub _ _, _, t0 :: _
-  | .ptrWrappingByteOffset _ _, _, t0 :: _
-  | .ptrWrappingByteAdd _ _, _, t0 :: _
-  | .ptrWrappingByteSub _ _, _, t0 :: _
   | .ptrSliceFromRawParts _ _, _, t0 :: _
   | .ptrCast _, _, t0 :: _
   | .nonNullNewUnchecked _, _, t0 :: _ => execPure .none"""
@@ -2646,6 +2640,38 @@ anchor = "      if tyHasRefV2 ty || tyHasRawPtrTb ty || tyHasFnPtrV2 ty then Opt
 replacement = "      if tyHasRefV2 ty || tyHasRawPtrTb ty then Option.none"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_tb_raw_access_of_fn_pointer"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_wrapping_moves_fn_address"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Tree Borrows does not move the address of a function with a wrapping_* method"
+anchor = """
+    if st.run.fnPtrs && movesFnAddressTb args then"""
+replacement = """
+    if false then"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_wrapping_moves_fn_address"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_wrapping_moves_wide_fn_address"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "movesFnAddressTb looks at the address in a pointer to a slice"
+anchor = """
+  | (_, .ptr p) :: _ | (_, .slicePtr p _) :: _ =>
+    match p.allocId with
+    | Option.some aid => Nat.beq aid 0"""
+replacement = """
+  | (_, .ptr p) :: _ =>
+    match p.allocId with
+    | Option.some aid => Nat.beq aid 0"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_wrapping_moves_fn_address"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 

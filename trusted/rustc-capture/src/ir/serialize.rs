@@ -830,8 +830,10 @@ impl Program {
                 body.identity
             ));
         }
-        // Only the default Profile v2 predicates check hardware requirements.
-        if target_feature.is_some() && aliasing_mode != AliasingMode::NoAliasingV2 {
+        // Only the claims about sequential programs check the requirements of
+        // every body (`targetCallsAdmittedV2`) and quantify over the answers
+        // of detectors (`everyX86Machine`).
+        if target_feature.is_some() && aliasing_mode == AliasingMode::ConcurrentV2 {
             return Err(format!("a build target feature is unsupported under {aliasing_mode:?}"));
         }
         let mut identities = BTreeSet::new();

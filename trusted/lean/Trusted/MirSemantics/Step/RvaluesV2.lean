@@ -1055,10 +1055,13 @@ range and prevents mutating caller memory to an invalid value of `srcTy`;
 `evalTransmuteV2` checks `refValidInMem` on the result for alignment, bounds,
 and target-type validity. Do not retype function pointer storage. A shared
 cast bypasses `evalBitsTransmuteV2` and could expose callee indices or
-relative offsets as integers. -/
+relative offsets as integers. In the other direction it could show integers as
+function pointers (`transmuteMakesFnPtrV2`). -/
 noncomputable def isSharedRefTransmutePairV2 (srcTy castTy : MirTy) : Bool :=
   match srcTy, castTy with
   | .ref .shared srcPt, .ref .shared dstPt =>
+    let dstData := match dstPt with | .slice elem => elem | _ => dstPt
+    if tyHasFnPtrV2 dstData && !MirTy.beq srcPt dstPt then false else
     let srcData := match srcPt with | .slice elem => elem | _ => srcPt
     if tyHasFnPtrV2 srcData && !MirTy.beq srcPt dstPt then false else
     match sharedWideRefElemSizeV2 srcPt, sharedWideRefElemSizeV2 dstPt with
@@ -1144,6 +1147,26 @@ noncomputable def isBitsTransmutePairV2 (srcTy castTy : MirTy) : Bool :=
   else
     isRawPtrTransmutePairV2 srcTy castTy
 
+/-- Whether a `transmute` from `srcTy` to `castTy` makes function pointers out
+of something else, such as an integer. Rust accepts almost any bytes as one, "A
+`fn` pointer value must be non-null."
+(`src/behavior-considered-undefined.md:168`, `rust-lang/reference`
+`ad35aca481751a06afeb23820a672b0f3b11a476`), and so does this machine. It looks
+for the function only when a call uses the pointer (`evalCallIndirectV2`). But
+safe code can call every function pointer that it has: "They can be called just
+like functions" (`library/core/src/primitive_docs.rs:1667-1668`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). A run that returns
+or stores such a pointer would leave that call to its caller, so it is refused
+where it makes the pointer.
+
+A function pointer can become one with another signature. A call through it
+compares that with the signature of the function. Nothing does for one that a
+run returns or stores. -/
+noncomputable def transmuteMakesFnPtrV2 (srcTy castTy : MirTy) : Bool :=
+  match srcTy, castTy with
+  | .fnPtr _, .fnPtr _ => false
+  | _, _ => tyHasFnPtrV2 castTy && !MirTy.beq srcTy castTy
+
 /-- Evaluate a memory-independent `CastKind::Transmute` of `srcVal : srcTy`
 to `castTy`, which "Reinterpret[s] the bits of the input as a different type"
 (`compiler/rustc_middle/src/mir/syntax.rs:1515`, `rust-lang/rust`
@@ -1152,11 +1175,14 @@ to `castTy`, which "Reinterpret[s] the bits of the input as a different type"
 `decodeValV2` lay them out (faulting `.undefined` on uninitialized padding or
 invalid target bit patterns such as `bool` outside `0..=1`, surrogate `char`,
 zero `NonZero`, invalid enum/Ordering/`Option` tags, or `!`). Only
-`isBitsTransmutePairV2` pairs are executed here; every other transmute fails
-closed with `.unsupported`. -/
+`isBitsTransmutePairV2` pairs that do not make a function pointer out of
+something else (`transmuteMakesFnPtrV2`) are executed here; every other
+transmute fails closed with `.unsupported`. -/
 noncomputable def evalBitsTransmuteV2 (srcTy : MirTy) (srcVal : Val)
     (castTy : MirTy) : Except FaultKind Val :=
-  if !isBitsTransmutePairV2 srcTy castTy then
+  if transmuteMakesFnPtrV2 srcTy castTy then
+    .error .unsupported
+  else if !isBitsTransmutePairV2 srcTy castTy then
     .error .unsupported
   else
     match encodeValV2 profileV2TargetEndian srcTy srcVal with

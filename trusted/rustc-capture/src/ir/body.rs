@@ -769,6 +769,27 @@ pub(crate) fn validate_local_tys_with_exemptions(
     Ok(())
 }
 
+/// Refuses a body with raw-pointer locals that returns a function pointer
+/// (`Trusted.MirSemantics.bodyReturnsFnPtrV2`). A raw pointer can read any
+/// bytes as one. Under Tree Borrows the machine looks at the end of a run
+/// instead (`Trusted.MirSemantics.tbPromisesKept`).
+fn refuse_returned_fn_ptr(
+    local_tys: &[Ty],
+    fake_meta_locals: &BTreeSet<usize>,
+    mode: AliasingMode,
+) -> Result<(), String> {
+    let mut locals = local_tys.iter().enumerate();
+    if mode == AliasingMode::NoAliasingV2
+        && local_tys.first().is_some_and(Ty::has_fn_ptr_v2)
+        && locals.any(|(idx, ty)| ty.has_raw_ptr_v2() && !fake_meta_locals.contains(&idx))
+    {
+        return Err("body with raw-pointer locals returns a function pointer, which Profile v2 \
+             refuses because it need not point to a function"
+            .to_string());
+    }
+    Ok(())
+}
+
 /// Profile v2 admits a single raw access derived from a sole array reference.
 /// The pinned slice methods return "self as *const [T] as *const T" and
 /// "self as *mut [T] as *mut T" (rust-lang/rust
@@ -1240,6 +1261,7 @@ impl Body {
             ));
         }
         validate_local_tys_for_mode(&local_tys, &BTreeSet::new(), mode)?;
+        refuse_returned_fn_ptr(&local_tys, &BTreeSet::new(), mode)?;
         // Mirrors `Trusted.MirSemantics.StubBodyStaticAdmittedTb`, which admits
         // references behind references in signatures under Tree Borrows. The
         // assumptions about any other stub do not follow the inner references
@@ -1432,6 +1454,7 @@ impl Body {
             Self::check_signature_local(idx, arg_count, ty, mode)?;
         }
         Self::check_operations(&local_tys, &blocks, mode, &fake_meta_locals, None)?;
+        refuse_returned_fn_ptr(&local_tys, &fake_meta_locals, mode)?;
         Ok(Self {
             target_feature: X86Requirement::new(),
             arg_count,

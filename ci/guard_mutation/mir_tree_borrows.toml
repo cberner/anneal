@@ -375,55 +375,55 @@ theorem_name = "refute_tb_sysroot_call_rejects_inplace_args"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "tb_init_state_rejects_heap_handle_raw_ptr_mix"
+guard_id = "tb_init_state_rejects_box_raw_ptr_mix"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
-description = "initStateTbWith rejects bodies mixing Vec/Box heap handles with raw pointers"
+description = "initStateTbWith rejects bodies mixing Box with raw pointers"
 anchor = """
           !body.locals.all isSupportedTbLocalTy ||
-          bodyMixesHeapHandleAndRawPtrTb body then
+          bodyMixesBoxAndRawPtrTb body then
         .error .unsupported"""
 replacement = """
           !body.locals.all isSupportedTbLocalTy ||
           false then
         .error .unsupported"""
 fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_init_state_rejects_heap_handle_raw_ptr_mix"
+theorem_name = "refute_tb_init_state_rejects_box_raw_ptr_mix"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "tb_call_rejects_heap_handle_raw_ptr_mix"
+guard_id = "tb_call_rejects_box_raw_ptr_mix"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "bodyCallAdmittedTb rejects callees mixing Vec/Box heap handles with raw pointers"
+description = "bodyCallAdmittedTb rejects callees mixing Box with raw pointers"
 anchor = """
     callee.locals.all isSupportedTbLocalTy &&
-    !bodyMixesHeapHandleAndRawPtrTb callee &&"""
+    !bodyMixesBoxAndRawPtrTb callee &&"""
 replacement = """
     callee.locals.all isSupportedTbLocalTy &&
     true &&"""
 fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_call_rejects_heap_handle_raw_ptr_mix"
+theorem_name = "refute_tb_call_rejects_box_raw_ptr_mix"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "tb_call_rejects_caller_heap_callee_raw"
+guard_id = "tb_call_rejects_caller_box_callee_raw"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "evalCallTb rejects calling a raw-pointer callee when any active caller frame reaches a Vec/Box heap handle"
+description = "evalCallTb rejects calling a raw-pointer callee when any active caller frame reaches a Box"
 anchor = """
         if !bodyCallAdmittedTb calleeBody ||
             (bodyHasRawPtrLocalTb calleeBody &&
               (f :: rest).any (fun fr =>
                 match getElem? p.bodies fr.frame.defId with
-                | Option.some b => b.locals.any tyHasHeapHandleTb
+                | Option.some b => b.locals.any tyHasBoxTb
                 | Option.none => true)) then
           .fault .unsupported"""
 replacement = """
         if !bodyCallAdmittedTb calleeBody then
           .fault .unsupported"""
 fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_call_rejects_caller_heap_callee_raw"
+theorem_name = "refute_tb_call_rejects_caller_box_callee_raw"
 needs_wf_helper = false
 
 [[guards]]
@@ -561,7 +561,7 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalCallIndirectTb enforces fnPtrAbiCheckV2 between call-site ABI and calleeBody.abi"
 anchor = """
-                          (calleeBody.locals.any tyHasHeapHandleTb &&
+                          (calleeBody.locals.any tyHasBoxTb &&
                             (f :: rest).any (fun fr =>
                               match getElem? p.bodies fr.frame.defId with
                               | Option.some b => bodyHasRawPtrLocalTb b
@@ -572,7 +572,7 @@ anchor = """
                         | .error k => .fault k
                         | .ok () =>"""
 replacement = """
-                          (calleeBody.locals.any tyHasHeapHandleTb &&
+                          (calleeBody.locals.any tyHasBoxTb &&
                             (f :: rest).any (fun fr =>
                               match getElem? p.bodies fr.frame.defId with
                               | Option.some b => bodyHasRawPtrLocalTb b

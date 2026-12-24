@@ -294,13 +294,57 @@ replacement = "        if false {"
 unit_test_name = "ir::tests::calls_terminators::build_target_feature_covers_callees_and_rules_out_profile_v1"
 
 [[guards]]
-guard_id = "extract_tb_slice_iterators_refused"
-target_file = "trusted/rustc-capture/src/extract/calls/iterators.rs"
+guard_id = "extract_tb_cell_vec_inside"
+target_file = "trusted/rustc-capture/src/extract/tb_meta.rs"
 mode = "unit"
-description = "Tree Borrows has no rule for slice iterators"
-anchor = "    if mode == AliasingMode::TreeBorrowsV3 && !range_op {"
-replacement = "    if false && !range_op {"
-unit_test_name = "extract::tests::iterator_calls_depend_on_the_aliasing_mode"
+description = "A Vec whose elements have an UnsafeCell counts"
+anchor = "                    || !elem.is_freeze(tcx, typing_env)"
+replacement = "                    || (false && !elem.is_freeze(tcx, typing_env))"
+unit_test_name = "extract::tests::vecs_with_cells_are_recorded_or_refused"
+
+[[guards]]
+guard_id = "extract_tb_cell_vec_around"
+target_file = "trusted/rustc-capture/src/extract/tb_meta.rs"
+mode = "unit"
+description = "A Vec in an UnsafeCell counts"
+anchor = "    let in_cell = in_cell || is_sysroot_unsafe_cell(tcx, t);"
+replacement = "    let in_cell = in_cell || (false && is_sysroot_unsafe_cell(tcx, t));"
+unit_test_name = "extract::tests::vecs_with_cells_are_recorded_or_refused"
+
+[[guards]]
+guard_id = "extract_tb_cell_vec_written"
+target_file = "trusted/rustc-capture/src/lean.rs"
+mode = "unit"
+description = "The metadata of a body records a Vec with cells"
+anchor = '    let cell_vecs = if body.tb_cell_vecs() { ", cellVecs := true" } else { "" };'
+replacement = '    let cell_vecs = if false && body.tb_cell_vecs() { ", cellVecs := true" } else { "" };'
+unit_test_name = "extract::tests::vecs_with_cells_are_recorded_or_refused"
+
+[[guards]]
+guard_id = "extract_tb_cell_vec_only_meta"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "A body with no other metadata records it too"
+anchor = """
+            || self.tb_cell_vecs
+    }"""
+replacement = """
+            || (false && self.tb_cell_vecs)
+    }"""
+unit_test_name = "extract::tests::vecs_with_cells_are_recorded_or_refused"
+
+[[guards]]
+guard_id = "extract_tb_cell_vec_raw_ptrs"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Capture refuses a Vec with cells next to raw pointers"
+anchor = """
+        let mut locals = self.local_tys.iter().enumerate();
+        if locals.any("""
+replacement = """
+        let mut locals = self.local_tys.iter().enumerate();
+        if false && locals.any("""
+unit_test_name = "extract::tests::vecs_with_cells_are_recorded_or_refused"
 
 [[guards]]
 guard_id = "extract_profile_require_64bit_pointers"

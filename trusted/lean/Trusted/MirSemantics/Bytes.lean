@@ -514,8 +514,10 @@ and nowhere else. Rust leaves the field order unspecified
 The model uses `rustc`'s order at the pinned compiler: the capacity, the buffer
 pointer, and the length, each one pointer-sized word. Capture reads the offsets
 of `buf.inner.cap`, `buf.inner.ptr`, and `len` from `rustc`'s layout of every
-`Vec` it admits and refuses the `Vec` unless they are these. Only an enum
-whose niche is the capacity (`Result<Vec<T>, E>`) observes the order. -/
+`Vec` it admits and refuses the `Vec` unless they are these. The order is
+observed only by an enum whose niche is the capacity (`Result<Vec<T>, E>`) and,
+in Profile v3, by a raw pointer to a neighboring field that reaches the
+handle. -/
 
 /-- Byte offset of a `Vec` handle's capacity word. -/
 noncomputable def vecCapOffsetV2 : Nat := 0

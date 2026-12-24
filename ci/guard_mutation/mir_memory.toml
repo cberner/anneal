@@ -745,6 +745,34 @@ sanity_module = "MemorySanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "mem_tb_box_in_vec"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "tyHasBoxTb is true for a Vec, slice, or array of boxes"
+anchor = """
+    | .vec elem | .slice elem | .array elem _ | .option elem
+    | .rangeTo elem | .rangeFrom elem | .range elem => tyHasBoxTb elem"""
+replacement = """
+    | .vec _ | .slice _ | .array _ _ | .option _
+    | .rangeTo _ | .rangeFrom _ | .range _ => false"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_tb_box_reached"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_tb_box_behind_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "tyHasBoxTb is true for a pointer to a box"
+anchor = "    | .ref _ pt | .rawPtr _ pt => tyHasBoxTb pt"
+replacement = "    | .ref _ _ | .rawPtr _ _ => false"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_tb_box_reached"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "mem_v2_entry_adt_raw_ptr_val"
 target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
 target_module = "Trusted/MirSemantics/Memory"

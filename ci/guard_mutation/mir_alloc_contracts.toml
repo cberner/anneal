@@ -341,6 +341,60 @@ sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "alloc_vec_as_ptr_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "vecAsPtr refuses a vector with another element type"
+anchor = "    if !MirTy.beq elem selfElem || !MirTy.beq dstTy (.rawPtr mutability elem) ||"
+replacement = "    if !MirTy.beq dstTy (.rawPtr mutability elem) ||"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_alloc_vec_as_ptr"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "alloc_vec_as_ptr_result"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "vecAsPtr refuses a result with another type"
+anchor = "    if !MirTy.beq elem selfElem || !MirTy.beq dstTy (.rawPtr mutability elem) ||"
+replacement = "    if !MirTy.beq elem selfElem ||"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_alloc_vec_as_ptr"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "alloc_vec_as_ptr_self"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "vecAsPtr refuses as_mut_ptr through a shared reference"
+anchor = "        (Mutability.beq mutability .mut && !Mutability.beq selfMut .mut) then"
+replacement = "        (false && !Mutability.beq selfMut .mut) then"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_alloc_vec_as_ptr"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "alloc_vec_as_ptr_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "evalVecAsPtr checks the handle"
+anchor = """
+  match readVecFromRef m (Mutability.beq mutability .mut) elem selfPtr with
+  | .error k => .error k
+  | .ok v => .ok (.ptr v.ptr)"""
+replacement = """
+  match readVecFromRef m (Mutability.beq mutability .mut) elem selfPtr with
+  | .error _ => .ok (.ptr selfPtr)
+  | .ok v => .ok (.ptr v.ptr)"""
+fixture_module = "AllocRefutations"
+theorem_name = "refute_alloc_vec_as_ptr"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "alloc_vec_with_capacity_overflow_panics"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"

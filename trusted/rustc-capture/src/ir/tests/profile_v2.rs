@@ -1897,60 +1897,51 @@ fn tree_borrows_v3_admits_mixed_ref_raw_ptr_and_const_to_mut_cast_while_v2_refus
         vec![0],
         vec![Ty::RawPtr {
             mutability: Mutability::Mut,
-            pointee: Box::new(box_u8),
+            pointee: Box::new(box_u8.clone()),
         }],
     )
     .is_err());
 
-    // TreeBorrowsV3 refuses mixing a Vec/Box-bearing struct (or ref to it)
-    // with any non-fake raw-pointer local, both on bodies and stubs.
-    let s_with_vec = Ty::Struct(
-        StructTy::try_new(
-            9105,
-            32,
-            3,
-            vec![0, 8],
-            vec![u64_ty, vec_u8.clone()],
-        )
-        .unwrap(),
-    );
-    assert!(Body::try_new_with_mode(
-        1,
-        true,
-        vec![
-            Ty::Unit,
-            Ty::Ref {
-                mutability: Mutability::Mut,
-                pointee: Box::new(s_with_vec),
-            },
-            mut_ptr_u64.clone(),
-        ],
-        vec![Block {
-            statements: vec![],
-            terminator: Terminator::Ret,
-            cleanup: false,
-        }],
-        "test::tb_heap_raw_mix".into(),
-        BTreeSet::new(),
-        AbiKind::Rust,
-        AliasingMode::TreeBorrowsV3,
-    )
-    .is_err());
-    assert!(Body::try_new_external_stub_with_mode(
-        2,
-        true,
-        vec![
-            Ty::Unit,
-            Ty::Ref {
-                mutability: Mutability::Shared,
-                pointee: Box::new(vec_u8),
-            },
-            mut_ptr_u64,
-        ],
-        "test::tb_stub_heap_raw_mix".into(),
-        AliasingMode::TreeBorrowsV3,
-    )
-    .is_err());
+    // TreeBorrowsV3 refuses a Box, also inside a struct behind a reference,
+    // next to any non-fake raw-pointer local, both on bodies and stubs. It
+    // admits a Vec there.
+    for (handle, size, admitted) in [(vec_u8, 32, true), (box_u8, 16, false)] {
+        let fields = vec![u64_ty.clone(), handle.clone()];
+        let holder = Ty::Struct(StructTy::try_new(9105, size, 3, vec![0, 8], fields).unwrap());
+        let locals = |mutability, pointee| {
+            vec![
+                Ty::Unit,
+                Ty::Ref {
+                    mutability,
+                    pointee: Box::new(pointee),
+                },
+                mut_ptr_u64.clone(),
+            ]
+        };
+        let body = Body::try_new_with_mode(
+            1,
+            true,
+            locals(Mutability::Mut, holder),
+            vec![Block {
+                statements: vec![],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+            "test::tb_heap_raw_mix".into(),
+            BTreeSet::new(),
+            AbiKind::Rust,
+            AliasingMode::TreeBorrowsV3,
+        );
+        assert_eq!(body.is_ok(), admitted, "{handle:?}: {body:?}");
+        let stub = Body::try_new_external_stub_with_mode(
+            2,
+            true,
+            locals(Mutability::Shared, handle.clone()),
+            "test::tb_stub_heap_raw_mix".into(),
+            AliasingMode::TreeBorrowsV3,
+        );
+        assert_eq!(stub.is_ok(), admitted, "{handle:?}: {stub:?}");
+    }
 }
 
 #[test]

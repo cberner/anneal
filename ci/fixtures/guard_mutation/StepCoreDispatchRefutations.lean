@@ -1554,6 +1554,68 @@ theorem refute_tb_raw_masked_load_untagged :
       load 3 (some 1) = none :=
   ⟨rfl, rfl, rfl⟩
 
+/-- `tbTwoAllocState` with a `Vec<u8>` in allocation 1 that has the buffer 2. -/
+private noncomputable def vecState : StateTb :=
+  let word (prov : Option AllocId) (n : UInt8) : List AllocByte :=
+    .init n prov :: List.replicate 7 (.init 0 prov)
+  let vec : Allocation := { tbSliceAlloc1 with
+    alignLog2 := 3, bytes := word none 2 ++ word (some 2) 0 ++ word none 2 }
+  { tbTwoAllocState with
+    mem := { nextAllocId := 3, allocations := [vec, tbSliceAlloc2] }
+    tbState := miriInitAllocTree
+      (miriInitAllocTree { frames := [], allocTrees := [] } 1 1 24) 2 2 2
+    memTags := [⟨1, 8, 2⟩] }
+
+/-- Whether the pointer from `Vec::as_ptr` (`.shared`) or `Vec::as_mut_ptr`
+(`.mut`) may be used for `access`. -/
+private noncomputable def vecPtrAllows (m : Mutability)
+    (access : MiriAccessKind) : Option Bool :=
+  match rawCall vecState (.vecAsPtr m rawByteTy)
+      [(.ref m (.vec rawByteTy), rawPtr1)] [.ptrTag (some 1)]
+      (.rawPtr m rawByteTy) with
+  | (.ok (.ptr _) _, tag, st) =>
+    match tbAccessMem st (some 2) (tbExtractPtrTag? tag) 0 2 access with
+    | .ok _ => some true
+    | .error _ => some false
+  | _ => none
+
+/-- Guard `tb_vec_as_ptr_read_only`: the pointer from `Vec::as_ptr` may be used
+to read the buffer, and not to write it. -/
+theorem refute_tb_vec_as_ptr_read_only :
+    vecPtrAllows .shared .read = some true ∧
+      vecPtrAllows .shared .write = some false ∧
+      vecPtrAllows .mut .write = some true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- `vecState`, and the tag of a shared reference to the `Vec`. -/
+private noncomputable def vecShared : StateTb × TbTagVal :=
+  match tbReborrowVal vecState none .default_ false
+      (.ref .shared (.vec rawByteTy)) rawPtr1 (.ptrTag (some 1))
+      { isFreeze := true } none with
+  | .ok shared => shared
+  | .error _ => (vecState, .none)
+
+/-- The faults of `Vec::len`, `Vec::as_ptr`, and `Vec::as_mut_ptr`, if `self`
+has the tag `self.2`. -/
+private noncomputable def vecFaults (self : StateTb × TbTagVal) :
+    List (Option FaultKind) :=
+  let call (m : Mutability) (op : CoreCallOp) (dst : MirTy) :=
+    rawOutcome (rawCall self.1 op [(.ref m (.vec rawByteTy), rawPtr1)] [self.2]
+      dst)
+  [call .shared .vecLen (.int .isize false),
+    call .shared (.vecAsPtr .shared rawByteTy) (.rawPtr .shared rawByteTy),
+    call .mut (.vecAsPtr .mut rawByteTy) (.rawPtr .mut rawByteTy)]
+
+/-- Guards `tb_vec_len_self`, `tb_vec_as_ptr_self`, and
+`tb_vec_as_mut_ptr_self`: these methods read the `Vec` through `self`, and
+`as_mut_ptr` takes it by a reference that may write. -/
+theorem refute_tb_vec_self :
+    vecFaults (vecState, .ptrTag none) =
+        [some .undefined, some .undefined, some .undefined] ∧
+      vecFaults vecShared = [none, none, some .undefined] ∧
+      vecFaults (vecState, .ptrTag (some 1)) = [none, none, none] :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- Eight bytes in allocation 1. -/
 private noncomputable def rawEight : StateTb :=
   let eight : Allocation := { tbSliceAlloc1 with

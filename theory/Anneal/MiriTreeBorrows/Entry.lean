@@ -338,38 +338,91 @@ theorem disjoint_bytes {m1 m2 : Bool} {s t : Span}
       exact absurd (Nat.lt_of_lt_of_le ht2.2 (Nat.le_trans
         ((nat_ble_iff _ _).mp h) hs2.1)) (Nat.lt_irrefl _)
 
-private theorem noProv_drop : ∀ (n : Nat) (bs : List AllocByte),
-    tbBytesHaveNoProv bs = true → tbBytesHaveNoProv (bs.drop n) = true
-  | 0, _, h => h
-  | _ + 1, [], h => h
-  | n + 1, _ :: bs, h => noProv_drop n bs (bool_and_right h)
-
-private theorem noProv_take : ∀ (n : Nat) (bs : List AllocByte),
-    tbBytesHaveNoProv bs = true → anyByteHasProv (bs.take n) = false
-  | 0, _, _ => rfl
-  | _ + 1, [], _ => rfl
-  | n + 1, .uninit :: bs, h => noProv_take n bs h
-  | n + 1, .init _ none :: bs, h => noProv_take n bs h
-  | _ + 1, .init _ (some _) :: _, h => nomatch h
-
-/-- The bytes of a range do not carry provenance if those of caller memory do
-not. -/
-theorem no_provenance {aid : AllocId} {a : Allocation} (off size : Nat) :
-    ∀ {allocs : List Allocation},
-      allocs.all (fun a => tbBytesHaveNoProv a.bytes) = true →
-      findAllocation aid allocs = some a →
-      anyByteHasProv ((a.bytes.drop off).take size) = false
-  | [], _, h => nomatch h
-  | b :: rest, hv, h => by
-    unfold findAllocation at h
-    cases hb : Nat.beq b.allocId aid with
-    | true =>
-      rw [hb] at h
-      cases h
-      exact noProv_take _ _ (noProv_drop _ _ (bool_and_left hv))
+private theorem any_exists {α : Type} {p : α → Bool} :
+    ∀ {xs : List α}, xs.any p = true → ∃ x, x ∈ xs ∧ p x = true
+  | [], h => nomatch h
+  | x :: xs, h => by
+    cases hx : p x with
+    | true => exact ⟨x, .head _, hx⟩
     | false =>
-      rw [hb] at h
-      exact no_provenance off size (bool_and_right hv) h
+      have h : (p x || xs.any p) = true := h
+      rw [hx] at h
+      let ⟨y, hm, hy⟩ := any_exists (xs := xs) h
+      exact ⟨y, .tail _ hm, hy⟩
+
+private theorem all_at {α : Type} {p : α → Bool} {x : α} :
+    ∀ {xs : List α}, x ∈ xs → xs.all p = true → p x = true
+  | _ :: _, .head _, h => bool_and_left h
+  | _ :: xs, .tail _ hm, h => all_at (xs := xs) hm (bool_and_right h)
+
+/-- Bytes outside the pointers at `words` do not carry provenance. -/
+private theorem plain_range {words : List MemPlace} {aid : AllocId} :
+    ∀ {bs : List AllocByte} {base : Nat} (o k : Nat),
+      provOnlyInWordsTb words aid base bs = true →
+      (∀ w, w ∈ words → Nat.beq w.allocId aid = true → ∀ x, base + o ≤ x →
+        x < base + o + k → (Nat.ble w.offset x &&
+          Nat.blt x (w.offset + (intLayout .isize).size)) = false) →
+      tbBytesHaveNoProv ((bs.drop o).take k) = true
+  | [], _, o, k, _, _ => by cases o <;> cases k <;> rfl
+  | _ :: _, _, 0, 0, _, _ => rfl
+  | b :: bs, base, 0, k + 1, h, hw => by
+    unfold provOnlyInWordsTb at h
+    have hb : tbBytesHaveNoProv [b] = true := by
+      have hany : words.any (fun w => Nat.beq w.allocId aid &&
+          Nat.ble w.offset base &&
+            Nat.blt base (w.offset + (intLayout .isize).size)) = false :=
+        bool_eq_false_of_ne_true fun hany => by
+          let ⟨w, hm, hx⟩ := any_exists hany
+          have ha := bool_and_left (bool_and_left hx)
+          have hc := hw w hm ha base (Nat.le_refl _)
+            (Nat.lt_add_of_pos_right (Nat.succ_pos k))
+          rw [bool_and_right (bool_and_left hx), bool_and_right hx] at hc
+          cases hc
+      have h := bool_and_left h
+      rw [hany, Bool.or_false] at h
+      exact h
+    have hrest := plain_range (bs := bs) (base := base + 1) 0 k
+      (bool_and_right h) fun w hm ha x hl hu =>
+        hw w hm ha x (Nat.le_of_succ_le hl)
+          (Nat.lt_of_lt_of_eq hu (Nat.add_right_comm base 1 k))
+    cases b with
+    | uninit => exact hrest
+    | init _ prov =>
+      cases prov with
+      | none => exact hrest
+      | some _ => cases hb
+  | _ :: bs, base, o + 1, k, h, hw => by
+    unfold provOnlyInWordsTb at h
+    refine plain_range (bs := bs) (base := base + 1) o k (bool_and_right h) ?_
+    rw [Nat.add_assoc base 1 o, Nat.add_comm 1 o]
+    exact hw
+
+/-- The bytes of a range do not carry provenance if the arguments, which store
+pointers at `words`, store none there. -/
+theorem no_provenance {tys : List MirTy} {args : List Val} {cm : CallerMemory}
+    {words : List MemPlace} {aid : AllocId} {a : Allocation} (off size : Nat)
+    (h : callerBytesPlainTb tys args cm = true)
+    (hwords : argPtrWordsTb tys args = some words)
+    (hfind : findAllocation aid cm.allocations = some a)
+    (hapart : ∀ w, w ∈ words → Nat.beq w.allocId aid = true → ∀ x, off ≤ x →
+      x < off + size → (Nat.ble w.offset x &&
+        Nat.blt x (w.offset + (intLayout .isize).size)) = false) :
+    tbBytesHaveNoProv ((a.bytes.drop off).take size) = true := by
+  unfold callerBytesPlainTb at h
+  rw [hwords] at h
+  have ha := all_at (Anneal.MirWp.findAllocation_mem hfind) h
+  rw [Anneal.MirWp.findAllocation_allocId_eq hfind] at ha
+  refine plain_range off size ha ?_
+  rw [Nat.zero_add]
+  exact hapart
+
+/-- No byte has provenance, in the words of the byte codec. -/
+theorem no_provenance_bytes : ∀ {bs : List AllocByte},
+    tbBytesHaveNoProv bs = true → anyByteHasProv bs = false
+  | [], _ => rfl
+  | .uninit :: bs, h => no_provenance_bytes (bs := bs) h
+  | .init _ none :: bs, h => no_provenance_bytes (bs := bs) h
+  | .init _ (some _) :: _, h => nomatch h
 
 /-! ## The initial state -/
 
@@ -382,7 +435,7 @@ theorem no_provenance {aid : AllocId} {a : Allocation} (off size : Nat) :
       !storageAnnotationsInBounds body || !discriminantTypesValidV2 body ||
       !castTypesValid body || !assertConditionTypesValid body ||
       !body.locals.all isSupportedTbLocalTy ||
-      bodyMixesHeapHandleAndRawPtrTb body) = false ∧
+      bodyMixesBoxAndRawPtrTb body) = false ∧
     (!((p.vtables.isEmpty && body.vtables.isEmpty) ||
         vtableDescListBeq body.vtables p.vtables) ||
       (bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables)) =

@@ -280,50 +280,6 @@ private noncomputable def sliceNonIntBody (m : MemoryState) (isMut : Bool)
                   | .ok _ => .ok ()
                   | .error k => .error k
 
-private noncomputable def refPtrBody (m : MemoryState) (reqMut : Mutability)
-    (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
-  if !isSupportedV2PointeeTy pointee &&
-    !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
-    .error .unsupported
-  else
-    match layoutOfTyV2 pointee with
-    | none => .error .unsupported
-    | some lay =>
-      match p.allocId with
-      | none =>
-        if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 lay.size then
-          .error .undefined
-        else if !Nat.beq (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0 then
-          .error .undefined
-        else if tyContainsUnsafeCellOrAtomic pointee then
-          refPointeeBytesValidV2 m (Mutability.beq reqMut .mut) [] pointee []
-        else match decodeValV2 profileV2TargetEndian pointee [] with
-          | .ok (some decVal) =>
-            ownedValidInMem m (Mutability.beq reqMut .mut) pointee decVal
-          | .ok none => .error .undefined
-          | .error k => .error k
-      | some aid =>
-        match findAllocation aid m.allocations with
-        | none => .error .undefined
-        | some a =>
-          if !a.live || !isInBounds a p.offsetBytes.toNat lay.size ||
-              !isAligned a p.offsetBytes.toNat lay.alignLog2 then
-            .error .undefined
-          else if Mutability.beq reqMut .mut && Nat.blt 0 lay.size &&
-              !Mutability.beq a.mutability .mut then
-            .error .undefined
-          else
-            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
-            if tyContainsUnsafeCellOrAtomic pointee then
-              refPointeeBytesValidV2 m (Mutability.beq reqMut .mut) [aid]
-                pointee sliceBytes
-            else
-              match decodeValV2 profileV2TargetEndian pointee sliceBytes with
-              | .ok (some decVal) =>
-                recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal
-              | .ok none => .error .undefined
-              | .error k => .error k
-
 private noncomputable def refNestedRefBody (m : MemoryState)
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :
     Except FaultKind Unit :=
@@ -422,7 +378,7 @@ private theorem refValidInMem_ptr_eq (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) (hNotRS : isRefOrStrTy pointee = false)
     (hNotFmt : MirTy.beq pointee .fmtFormatter = false) :
     refValidInMem m reqMut pointee (.ptr p) =
-      refPtrBody m reqMut pointee p := by
+      V2Memory.Internal.refPtrBody m reqMut pointee p := by
   cases pointee with
   | ref _ _ => cases hNotRS
   | str => cases hNotRS
@@ -582,15 +538,8 @@ private theorem refsStay_of_refValid_callerScope {cm : CallerMemory}
                   | some _ => exact findAllocation_caller_isSome_of_callerScope hScope hF
               | false =>
                 rw [refValidInMem_ptr_eq mem reqMut pt ⟨some aid, pOff, pW⟩ hRS hFmt] at hOk
-                unfold refPtrBody at hOk
-                let ⟨_, h0⟩ := ite_err_eq_ok hOk
-                cases hLay : layoutOfTyV2 pt with
-                | none => rw [hLay] at h0; dsimp only at h0; cases h0
-                | some lay =>
-                  rw [hLay] at h0; dsimp only at h0
-                  cases hF : findAllocation aid mem.allocations with
-                  | none => rw [hF] at h0; dsimp only at h0; cases h0
-                  | some _ => exact findAllocation_caller_isSome_of_callerScope hScope hF
+                let ⟨_, hF⟩ := V2Memory.Internal.refPtrBody_found hOk
+                exact findAllocation_caller_isSome_of_callerScope hScope hF
             | true =>
               cases eq_ref_or_str_of_isRefOrStrTy hRS with
               | inl hStr => subst hStr; unfold refValidInMem at hOk; cases hOk
@@ -907,7 +856,8 @@ inside `ty` is validated by `refsValidInMem`. -/
     | .recSelf _ => true
     | .nonZero _ _ | .float _ | .simd _ _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => true
     | .adtEnum l ts =>
-      if isRefEnumTyV2 (.adtEnum l ts) then mirTyListAll (refsTrackedByValidV2Go fuel) ts
+      if isRefEnumTyV2 (.adtEnum l ts) || isByteCow (.adtEnum l ts) then
+        mirTyListAll (refsTrackedByValidV2Go fuel) ts
       else mirTyListAll (tyHasNoRefV2Go fuel) ts
     | .dynTrait _ => true
     | .dynMetadata _ => true
@@ -1043,7 +993,7 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
       cases v with
       | adtVal i p =>
         dsimp only [refsTrackedByValidV2Go] at hTr
-        cases hRE : isRefEnumTyV2 (.adtEnum l ts) with
+        cases hRE : isRefEnumTyV2 (.adtEnum l ts) || isByteCow (.adtEnum l ts) with
         | false =>
           rw [hRE, ite_bool_false rfl] at hTr
           have hNil : refAllocIds (.adtEnum l ts) (.adtVal i p) = [] :=

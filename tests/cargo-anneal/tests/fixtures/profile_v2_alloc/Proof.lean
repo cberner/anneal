@@ -1621,6 +1621,7 @@ private theorem refValidInMem_u8_ok {m : MemoryState}
     refValidInMem m reqMut (.int .i8 false)
       (.ptr ⟨some aid, off, .isize⟩) = .ok () := by
   unfold refValidInMem; dsimp only
+  rw [ite_bool_false _ (by rfl)]
   rw [ite_bool_false _ ptrGuard_u8]
   rw [layoutOfTyV2_u8]; dsimp only
   rw [hFind]; dsimp only
@@ -6577,6 +6578,7 @@ private theorem m1_tr_boxAsRef (cm : CallerMemory) :
   have hRef : refValidInMem m0 .shared (.int .i64 false)
       (.ptr ⟨some (nid + 0), 0, .isize⟩) = .ok () := by
     unfold refValidInMem; dsimp only
+    rw [ite_bool_false _ (by rfl)]
     rw [ite_bool_false _ ptrGuard_u64]
     rw [layoutOfTyV2_u64]; dsimp only
     rw [hFind]; dsimp only

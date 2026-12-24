@@ -13,7 +13,7 @@ use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::DefId;
 
 use crate::extract::Result;
-use crate::extract::types::{current_aliasing_mode, ty, ty_in, ty_nested};
+use crate::extract::types::{current_aliasing_mode, is_byte_cow_adt, ty, ty_in, ty_nested};
 use crate::ir::{self, IntTy, IntWidth};
 use crate::mir_shared::check_neon_session;
 
@@ -1881,6 +1881,46 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 elem: ty(tcx, elem_ty)?,
             })
         }
+        // Both From impls construct a variant directly: "Cow::Borrowed(s)"
+        // and "Cow::Owned(v)". Their only type parameter is T.
+        // library/alloc/src/vec/cow.rs:5-15,31-41, rust-lang/rust
+        // f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+        "alloc::vec::cow::<impl core::convert::From<&'a [T]> for alloc::borrow::Cow<'a, [T]>>::from"
+        | "alloc::vec::cow::<impl core::convert::From<alloc::vec::Vec<T>> for alloc::borrow::Cow<'a, [T]>>::from"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && fn_args.types().eq([tcx.types.u8]) =>
+        {
+            Ok(if path.contains("From<&") {
+                ir::CoreCallOp::CowFromSlice
+            } else {
+                ir::CoreCallOp::CowFromVec
+            })
+        }
+        // The blanket Into calls "U::from(self)" (library/core/src/convert/
+        // mod.rs:767-780, same pin). Require the sysroot Cow<[u8]> itself,
+        // never a user enum with similar fields, and the exact input of
+        // one of the above From impls. Vec lowering checks Global.
+        "<T as core::convert::Into<U>>::into"
+            if matches!(fn_args.types().nth(1).map(|t| *t.kind()),
+                Some(ty::Adt(adt, args)) if is_byte_cow_adt(tcx, adt, args)) =>
+        {
+            let src = ty(tcx, fn_args.type_at(0))?;
+            match src {
+                t if t.is_shared_bytes() => Ok(ir::CoreCallOp::CowFromSlice),
+                ir::Ty::Vec { elem } if elem.is_byte() => Ok(ir::CoreCallOp::CowFromVec),
+                _ => Err(format!("unsupported byte Cow conversion from {src:?}")),
+            }
+        }
+        // "Borrowed(borrowed) => borrowed.to_owned()," and
+        // "Owned(owned) => owned," (library/alloc/src/borrow.rs:331-336,
+        // rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1).
+        "alloc::borrow::Cow::<'_, B>::into_owned"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && matches!(fn_args.types().next(), Some(b)
+                    if matches!(*b.kind(), ty::Slice(e) if e == tcx.types.u8)) =>
+        {
+            Ok(ir::CoreCallOp::CowIntoOwned)
+        }
         // The resolved impl must come from alloc and be instantiated
         // for [u8]. The signature check also matches the concrete
         // Borrowed(&[u8]) and Owned(Vec<u8>) variant layouts.
@@ -1893,7 +1933,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         "<alloc::borrow::Cow<'_, B> as core::clone::Clone>::clone"
         | "<alloc::borrow::Cow<'_, B> as core::ops::deref::Deref>::deref"
         | "<alloc::borrow::Cow<'_, T> as core::convert::AsRef<T>>::as_ref"
-            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
                 && matches!(fn_args.types().next(), Some(b)
                     if matches!(*b.kind(), ty::Slice(e) if e == tcx.types.u8)) =>
         {

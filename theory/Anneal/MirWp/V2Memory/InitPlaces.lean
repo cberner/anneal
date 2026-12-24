@@ -560,12 +560,80 @@ private theorem sliceNonIntBody_allocations_eq {m1 m2 : MemoryState}
                 (m2.allocations.length + 2) vis elem v)
               [a.allocId] vs]
 
+-- Case on the decoded slot before comparing payload reads. Rewriting
+-- under the match binders would introduce function extensionality.
+private theorem readByteCowV2_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (pt : MirTy) (p : PtrVal) :
+    readByteCowV2 m1 pt p = readByteCowV2 m2 pt p := by
+  unfold readByteCowV2
+  cases p.allocId with
+  | none => rfl
+  | some aid =>
+    have hSlot : loadNonemptySlotV2 m1 pt ⟨aid, p.offsetBytes.toNat⟩ =
+        loadNonemptySlotV2 m2 pt ⟨aid, p.offsetBytes.toNat⟩ := by
+      unfold loadNonemptySlotV2 readBytes
+      rw [hEq]
+    dsimp only
+    rw [hSlot]
+    cases loadNonemptySlotV2 m2 pt ⟨aid, p.offsetBytes.toNat⟩ with
+    | error _ => rfl
+    | ok result =>
+      cases result with
+      | none => rfl
+      | some v =>
+        cases v with
+        | adtVal i payload =>
+          cases i with
+          | zero =>
+            cases payload with
+            | tuple fields =>
+              cases fields with
+              | nil => rfl
+              | cons field rest =>
+                cases field with
+                | slicePtr q n =>
+                  cases rest with
+                  | nil =>
+                    exact congrArg (fun r =>
+                      if !isByteCow pt then Except.error FaultKind.unsupported
+                      else match r with
+                        | .error k => .error k
+                        | .ok v => .ok (Val.adtVal 0 (.tuple [v])))
+                      (sliceFromRawPartsCheck_allocations_eq hEq false 1 0 q n)
+                  | cons _ _ => rfl
+                | _ => rfl
+            | _ => rfl
+          | succ j =>
+            cases j with
+            | succ _ => rfl
+            | zero =>
+              cases payload with
+              | tuple fields =>
+                cases fields with
+                | nil => rfl
+                | cons field rest =>
+                  cases field with
+                  | vec q cap n =>
+                    cases rest with
+                    | nil =>
+                      exact congrArg (fun r =>
+                        if !isByteCow pt then Except.error FaultKind.unsupported
+                        else match r with
+                          | .error k => .error k
+                          | .ok () => .ok (Val.adtVal 1 (.tuple [.vec q cap n])))
+                        (recOwnedValidFromV2_allocations_eq hEq false [aid]
+                          (.vec (.int .i8 false)) (.vec q cap n))
+                    | cons _ _ => rfl
+                  | _ => rfl
+              | _ => rfl
+        | _ => rfl
+
 private theorem refPtrBody_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (reqMut : Mutability) (pt : MirTy)
     (p : PtrVal) :
     refPtrBody m1 reqMut pt p = refPtrBody m2 reqMut pt p := by
   unfold refPtrBody
-  rw [hEq]
+  rw [readByteCowV2_allocations_eq hEq, hEq]
   cases layoutOfTyV2 pt with
   | none => rfl
   | some lay =>

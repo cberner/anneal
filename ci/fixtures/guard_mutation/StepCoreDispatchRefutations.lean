@@ -1860,4 +1860,68 @@ theorem refute_page_array_as_slice_reborrow :
      | _ => false) = true :=
   rfl
 
+private def slice : MirTy := .ref .shared (.slice (.int .i8 false))
+
+private def bytes : MirTy := .vec (.int .i8 false)
+
+private def borrowed : Val := .adtVal 0 (.tuple [.slicePtr (pagePtr 2) 1])
+
+private def owned : Val := .adtVal 1 (.tuple [.vec (pagePtr 2) 2 1])
+
+private noncomputable def copied : CoreCallOutcome → Bool
+  | .ok (.vec p 1 1) m =>
+    match p.allocId, findAllocation 4 m.allocations with
+    | some 4, some a =>
+      match a.bytes with
+      | [.init 41 none] => true
+      | _ => false
+    | _, _ => false
+  | _ => false
+
+private noncomputable def runTb (op : CoreCallOp) (ty : MirTy) (v : Val)
+    (tag : TbTagVal) (dst : MirTy) :=
+  execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } cowInput
+    op [(ty, v)] [tag] dst
+
+private noncomputable def withTag (n : Option Nat) : TbTagVal :=
+  .some (.seq [.ptrTag n])
+
+private noncomputable def missing : CoreCallOutcome → Bool
+  | .fault .undefined => true
+  | _ => false
+
+/-- The owning tag moves in and out with the buffer. Missing provenance
+cannot be repaired by constructing a new enum. -/
+theorem refute_page_cow_from_vec_tag :
+    let v := Val.vec (pagePtr 2) 2 1
+    let tag := TbTagVal.ptrTag (some 2)
+    let ok := fun t => runTb .cowFromVec bytes v t pageCow
+    let moved := fun t => runTb .cowIntoOwned pageCow owned t bytes
+    (ok tag).2.1 = withTag (some 2) ∧
+    (moved (withTag (some 2))).2.1 = tag ∧
+    missing (ok (.ptrTag none)).1 = true ∧
+    missing (moved (withTag none)).1 = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+private noncomputable def sharedView :
+    CoreCallOutcome × TbTagVal × StateTb → Bool
+  | (.ok (.adtVal 0 (.tuple [.slicePtr p 1])) _, .some (.seq [.ptrTag t]), s) =>
+    Nat.beq (p.allocId.getD 0) 2 && Nat.blt 3 (t.getD 0) && s.tbState.frames.isEmpty &&
+      match tbAccessMem s (some 2) t 0 1 .read with
+      | .ok _ => true
+      | .error _ => false
+  | _ => false
+
+/-- Retain the original allocation and a fresh usable tag for the view.
+Copying from it reads one byte through a valid tag. -/
+theorem refute_page_cow_from_slice_tag :
+    let make := fun tag =>
+      runTb .cowFromSlice slice (.slicePtr (pagePtr 2) 1) tag pageCow
+    let copy := fun tag => runTb .cowIntoOwned pageCow borrowed tag bytes
+    sharedView (make (.ptrTag (some 2))) = true ∧
+    missing (make (.ptrTag none)).1 = true ∧
+    copied (copy (withTag (some 2))).1 = true ∧
+    missing (copy (withTag none)).1 = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

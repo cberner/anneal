@@ -2366,15 +2366,19 @@ impl Ty {
         }
     }
 
-    /// Whether this type is owned Profile v2 data
-    /// (`Trusted.MirSemantics.isOwnedDataTyV2`): a data type
-    /// ([`Self::is_supported_v2_data`]), a `Vec<T>`, `Box<T>`, or `Box<[T]>`
-    /// handle whose element is owned data, a struct whose fields are all
-    /// owned data, or an array of owned data. Owned data may be a `Vec`/`Box`
-    /// element, a struct field, an array element, a local, or a reference
-    /// pointee, but never a raw-pointer pointee unless it is plain data, so
-    /// the model's handle encoding is never observable by reinterpreting
-    /// bytes.
+    /// Mirror `isNestedRefInnerPointeeV2`. Some shared receivers, such as
+    /// `&Cow<[u8]>`, are admitted only as locals. Reusing local admission
+    /// here would also allow them inside aggregates and reference slots.
+    fn is_nested_ref_inner_pointee_v2(&self) -> bool {
+        match self {
+            Self::Range { .. } | Self::Slice { .. } | Self::Ref { .. } | Self::RawPtr { .. } => {
+                false
+            }
+            Self::Vec { .. } | Self::Box { .. } => self.handle_payload_is_owned_data(),
+            _ => self.is_supported_v2_pointee() || self.is_owned_data(),
+        }
+    }
+
     /// Whether this type may be a field of a payload enum with reference
     /// fields (`Trusted.MirSemantics.isRefEnumFieldTyV2`): a shared `&T` that
     /// is an admitted 1-level local over a sized pointee that is not a
@@ -2383,15 +2387,7 @@ impl Ty {
     pub fn is_ref_enum_field_v2(&self) -> bool {
         match self {
             Self::Ref { mutability: Mutability::Shared, pointee } => {
-                !matches!(
-                    &**pointee,
-                    Self::Slice { .. }
-                        | Self::Str
-                        | Self::FmtFormatter
-                        | Self::Ref { .. }
-                        | Self::RawPtr { .. }
-                        | Self::DynTrait { .. }
-                ) && self.is_supported_v2_local()
+                pointee.is_nested_ref_inner_pointee_v2()
             }
             _ => self.is_owned_data() && !self.has_heap_handle_v2(),
         }
@@ -2427,11 +2423,7 @@ impl Ty {
             Self::Ref { pointee, .. } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
                 Self::Str => true,
-                Self::RawPtr { .. } | Self::Ref { .. } | Self::DynTrait { .. } => false,
-                other => {
-                    Self::Ref { mutability: Mutability::Shared, pointee: Box::new(other.clone()) }
-                        .is_supported_v2_local()
-                }
+                other => other.is_nested_ref_inner_pointee_v2(),
             },
             Self::RawPtr { pointee, .. } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref(),
@@ -2461,6 +2453,15 @@ impl Ty {
             && (self.has_ref_v2() || self.has_raw_ptr_v2())
     }
 
+    /// Whether this type is owned Profile v2 data
+    /// (`Trusted.MirSemantics.isOwnedDataTyV2`): a data type
+    /// ([`Self::is_supported_v2_data`]), a `Vec<T>`, `Box<T>`, or `Box<[T]>`
+    /// handle whose element is owned data, a struct whose fields are all
+    /// owned data, or an array of owned data. Owned data may be a `Vec`/`Box`
+    /// element, a struct field, an array element, a local, or a reference
+    /// pointee, but never a raw-pointer pointee unless it is plain data, so
+    /// the model's handle encoding is never observable by reinterpreting
+    /// bytes.
     pub fn is_owned_data(&self) -> bool {
         match self {
             // A Range<usize> has two owned words. Capture checks rustc's
@@ -2581,6 +2582,7 @@ impl Ty {
                 {
                     pointee.is_ptr_or_ref_struct_v2()
                 }
+                t if *mutability == Mutability::Shared && t.is_byte_cow() => true,
                 Self::FmtFormatter if *mutability == Mutability::Mut => true,
                 Self::Vec { .. } | Self::Box { .. } => pointee.handle_payload_is_owned_data(),
                 // A two-level shared reference (`&&T`, `& &mut T`,
@@ -2595,18 +2597,11 @@ impl Ty {
                 Self::Ref {
                     mutability: Mutability::Shared | Mutability::Mut,
                     pointee: inner_pt,
-                } if *mutability == Mutability::Shared => {
-                    !matches!(
-                        &**inner_pt,
-                        Self::Ref { .. }
-                            | Self::RawPtr { .. }
-                            | Self::DynTrait { .. }
-                            | Self::FmtFormatter
-                    ) && !inner_pt.is_half_open_usize_range()
-                        && (!inner_pt.is_range_iterator() || inner_pt.is_owned_data())
-                        && inner_pt.slice_iterator_fields().is_none()
-                        && pointee.is_supported_v2_local()
-                }
+                } if *mutability == Mutability::Shared => match &**inner_pt {
+                    Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
+                    Self::Str => true,
+                    pt => pt.is_nested_ref_inner_pointee_v2(),
+                },
                 other => other.is_supported_v2_pointee() || other.is_owned_data(),
             },
             Self::RawPtr { pointee, .. } => match &**pointee {
@@ -2632,7 +2627,7 @@ impl Ty {
             // (`Trusted.MirSemantics.isOwnedDataTyV2`); an inline back edge
             // never is.
             Self::RecAdt { .. } => self.is_owned_data(),
-            Self::AdtEnum(_) => self.is_owned_data() || self.is_ref_enum_v2(),
+            Self::AdtEnum(_) => self.is_owned_data() || self.is_ref_enum_v2() || self.is_byte_cow(),
             Self::UnsafeCell { inner } => inner.is_supported_v2_local(),
             Self::Atomic { inner } => inner.is_atomic_elem_v2(),
             Self::Slice { .. }

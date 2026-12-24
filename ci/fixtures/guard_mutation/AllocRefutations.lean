@@ -603,4 +603,95 @@ theorem refute_bytes_box_pointee_slice_owned :
         acBufPtr (some 1) = .error .undefined :=
   rfl
 
+private def pagePtr (id : Nat) : PtrVal := ⟨some id, 0, .isize⟩
+
+private def pageCow : MirTy :=
+  .adtEnum ⟨1, 24, 3, .isize, true, [0, 1], 0, .i64, false,
+    18446744073709551615, 9223372036854775807, .niche 1 0 0 18446744073709551615⟩
+    [.struct_ ⟨2, 24, 3, [8]⟩ [.ref .shared (.slice (.int .i8 false))],
+     .struct_ ⟨3, 24, 3, [0]⟩ [.vec (.int .i8 false)]]
+
+private noncomputable def bufferBytes (ty : MirTy) (v : Val) : List AllocByte :=
+  match encodeValV2 profileV2TargetEndian ty v with
+  | .ok bs => bs
+  | .error _ => []
+
+private def slice : MirTy := .ref .shared (.slice (.int .i8 false))
+
+private def bytes : MirTy := .vec (.int .i8 false)
+
+private def borrowed : Val := .adtVal 0 (.tuple [.slicePtr (pagePtr 2) 1])
+
+private def owned : Val := .adtVal 1 (.tuple [.vec (pagePtr 2) 2 1])
+
+private noncomputable def input (v : Val) : MemoryState :=
+  let a : Allocation :=
+    { allocId := 1, alignLog2 := 3, mutability := .mut, bytes := bufferBytes pageCow v }
+  let b : Allocation :=
+    { allocId := 2, alignLog2 := 0, mutability := .mut, bytes := [.init 41 none, .uninit] }
+  { allocations := [a, b], nextAllocId := 3 }
+
+private noncomputable def copied : CoreCallOutcome → Bool
+  | .ok (.vec p 1 1) m =>
+    match p.allocId, findAllocation 3 m.allocations with
+    | some 3, some a =>
+      match a.bytes with
+      | [.init 41 none] => true
+      | _ => false
+    | _, _ => false
+  | _ => false
+
+/-- Moving a slice keeps its offset, length, and original allocation.
+The extra byte is uninitialized and must stay outside the view. -/
+theorem refute_page_cow_from_slice :
+    let m := input borrowed
+    let run := fun n =>
+      execAllocCoreCallOutcome m .cowFromSlice [(slice, .slicePtr (pagePtr 2) n)] pageCow
+    let shifted := Val.slicePtr ⟨some 2, 1, .isize⟩ 1
+    let m' : MemoryState := { nextAllocId := 3, allocations :=
+      [⟨2, 0, .mut, [.init 12 none, .init 41 none], true⟩] }
+    run 1 = some (.ok borrowed m) ∧ run 2 = some (.fault .undefined) ∧
+    execAllocCoreCallOutcome m' .cowFromSlice [(slice, shifted)] pageCow =
+      some (.ok (.adtVal 0 (.tuple [shifted])) m') ∧
+    execAllocCoreCallOutcome m .cowClone [(.ref .shared pageCow, .ptr (pagePtr 1))]
+      pageCow = some (.ok borrowed m) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The Vec keeps its spare capacity through both moves. -/
+theorem refute_page_cow_from_vec :
+    let m := input owned
+    let v := Val.vec (pagePtr 2) 2 1
+    execAllocCoreCallOutcome m .cowFromVec [(bytes, v)] pageCow = some (.ok owned m) ∧
+    execAllocCoreCallOutcome m .cowIntoOwned [(pageCow, owned)] bytes = some (.ok v m) ∧
+    execAllocCoreCallOutcome m .cowAsBytes [(.ref .shared pageCow, .ptr (pagePtr 1))]
+      slice = some (.ok (.slicePtr (pagePtr 2) 1) m) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Make a distinct one-byte buffer for either kind of copy. -/
+theorem refute_page_cow_into_owned :
+    (match execAllocCoreCallOutcome (input borrowed) .cowIntoOwned
+        [(pageCow, borrowed)] bytes with
+     | some o => copied o
+     | _ => false) = true ∧
+    (match execAllocCoreCallOutcome (input owned) .cowClone
+        [(.ref .shared pageCow, .ptr (pagePtr 1))] pageCow with
+     | some (.ok (.adtVal 1 (.tuple [v])) m) => copied (.ok v m)
+     | _ => false) = true :=
+  ⟨rfl, rfl⟩
+
+/-- A shared separator exposes the slot and one active buffer. The Vec
+owns its spare capacity. A borrowed slice covers only its length. -/
+theorem refute_page_cow_receiver_spans :
+    let addr := Val.ptr (pagePtr 1)
+    let spans := fun v => valueAccessSpans (input v) (.ref .shared pageCow) addr
+    let empty := Val.adtVal 0 (.tuple [.slicePtr (danglingAligned 0) 0])
+    spans borrowed = [(false, 2, 0, 1), (false, 1, 0, 24)] ∧
+    spans owned = [(false, 2, 0, 2), (false, 1, 0, 24)] ∧
+    spanDisjointWith (true, 2, 0, 1) (spans borrowed) = false ∧
+    refValidInMem (input owned) .shared pageCow addr = .ok () ∧
+    refValidInMem (input borrowed) .shared pageCow addr = .ok () ∧
+    execAllocCoreCallOutcome (input empty) .cowIntoOwned [(pageCow, empty)] bytes =
+      some (.ok (.vec (danglingAligned 0) 0 0) (input empty)) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

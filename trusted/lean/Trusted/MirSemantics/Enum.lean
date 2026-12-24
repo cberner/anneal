@@ -935,6 +935,16 @@ noncomputable def isRefEnumTyV2 : MirTy → Bool
   | .adtEnum _ vs => isRefEnumVariantsV2 vs && variantsHaveRefFieldV2 vs
   | _ => false
 
+/-- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/borrow.rs:169-180: "pub enum Cow<'a, B: ?Sized + 'a>"
+with "&'a B" and "<B as ToOwned>::Owned". Capture authenticates the
+sysroot definition and resolves the owned projection at B = [u8].
+The two payloads retain their compiler-supplied variant layouts. -/
+noncomputable def isByteCow : MirTy → Bool
+  | .adtEnum _ [.struct_ _ [.ref .shared (.slice (.int .i8 false))],
+      .struct_ _ [.vec (.int .i8 false)]] => true
+  | _ => false
+
 mutual
   noncomputable def tyHasPtrOrRefLeafV2 : MirTy → Bool
     | .ref _ _ | .rawPtr _ _ | .dynTrait _ | .dynMetadata _ => true
@@ -1113,7 +1123,8 @@ mutual
       isIteratorReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
     -- Keep direct shared Range receivers in Tree Borrows only.
     | .ref .shared (.range _) => false
-    | .ref _ pt => isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
+    | .ref .shared pt =>
+      isByteCow pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
     -- A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)` pointer
     -- with no validity invariant on its target: unlike `&str` / `&mut str`,
     -- neither dereferenceability nor initialization is required, so both
@@ -1132,7 +1143,8 @@ mutual
     | .union_ l fs => isSupportedV2DataTy (.union_ l fs)
     | .recAdt id defn => isOwnedDataTyV2 (.recAdt id defn)
     | .adtEnum l vs =>
-      isOwnedDataTyV2 (.adtEnum l vs) || isRefEnumTyV2 (.adtEnum l vs)
+      isOwnedDataTyV2 (.adtEnum l vs) || isRefEnumTyV2 (.adtEnum l vs) ||
+        isByteCow (.adtEnum l vs)
     | .unsafeCell inner => isSupportedV2LocalTy inner
     | .atomic inner => isAtomicElemTyV2 inner
     | _ => false

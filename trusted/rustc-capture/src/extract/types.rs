@@ -1220,14 +1220,7 @@ pub(super) fn ty_in<'tcx>(
         // "pub enum Cow<'a, B: ?Sized + 'a>" has payloads "&'a B" and
         // "<B as ToOwned>::Owned".
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/borrow.rs#L167-L180
-        ty::Adt(adt, args)
-            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
-                && adt.is_enum()
-                && core_or_alloc_def_path(tcx, adt.did()).as_deref()
-                    == Some("alloc::borrow::Cow")
-                && matches!(args.types().next(), Some(b)
-                    if matches!(*b.kind(), ty::Slice(e) if e == tcx.types.u8)) =>
-        {
+        ty::Adt(adt, args) if is_byte_cow_adt(tcx, adt, args) => {
             let ty = adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting)?;
             if !ty.is_byte_cow() {
                 return Err(format!("unexpected byte Cow payloads: {t:?}"));
@@ -2482,9 +2475,23 @@ pub(super) fn variant_struct_id(id: u32, vidx: usize) -> u32 {
     u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
 }
 
+/// Only the sysroot byte Cow combines a slice and an owning buffer in
+/// Profile v2. In particular this excludes lookalike local enums.
+pub(super) fn is_byte_cow_adt<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+) -> bool {
+    current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+        && adt.is_enum()
+        && core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::borrow::Cow")
+        && matches!(args.types().next(), Some(b)
+            if matches!(*b.kind(), ty::Slice(e) if e == tcx.types.u8))
+}
+
 /// Translate the payload or overaligned/uninhabited enum `t` (a crate-local
 /// enum, a concrete instantiation of a generic one, `Result<T, E>`,
-/// `ControlFlow<B, C>`, or an `Option<T>` without a `MirTy.option` layout)
+/// `Cow<[u8]>`, `ControlFlow<B, C>`, or a non-specialized `Option<T>`)
 /// into [`ir::Ty::AdtEnum`], reading its tag and every variant's field offsets
 /// from `rustc`'s layout (`Variants::Empty`, `Variants::Single`, or
 /// `Variants::Multiple { tag, tag_encoding, tag_field, .. }`).
@@ -2773,7 +2780,9 @@ pub(super) fn adt_enum_ty<'tcx>(
                 field_offsets,
                 fields,
             )
-        } else if tree_borrows {
+        } else if tree_borrows || is_byte_cow_adt(tcx, adt, args) {
+            // This layout constructor also admits a slice field. For
+            // Cow the caller checks both complete payloads after lowering.
             ir::StructTy::try_new_variant_tb(
                 variant_struct_id(id, vidx.as_usize()),
                 size,

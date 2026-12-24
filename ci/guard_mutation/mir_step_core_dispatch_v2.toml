@@ -21,6 +21,30 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "page_cow_from_vec_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Require a tag on the originating Vec buffer."
+anchor = "  if p.allocId.isSome && (tbExtractPtrTag? tag).isNone then"
+replacement = "  if false then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_cow_from_vec_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_cow_from_slice_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Preserve the inner tag in a Cow shared view."
+anchor = "| .ok v m => reborrowRes st1 v m (.some (.seq [tag]))"
+replacement = "| .ok v m => reborrowRes st1 v m (.some (.seq [.ptrTag none]))"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_cow_from_slice_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_array_as_slice_reborrow"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
@@ -2498,8 +2522,8 @@ guard_id = "page_builder_cow_clone_fresh"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "An owned clone must point at the new allocation."
-anchor = "let v := Val.vec dst cap len"
-replacement = "let v := Val.vec src cap len"
+anchor = "| (.ok v m, t, st1) => (.ok (.adtVal 1 (.tuple [v])) m, .some (.seq [t]), st1)"
+replacement = "| (.ok (.vec _ cap n) m, t, st1) => (.ok (.adtVal 1 (.tuple [.vec src cap n])) m, .some (.seq [t]), st1)"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_builder_cow"
 sanity_module = "StepCoreDispatchSanity"

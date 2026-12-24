@@ -394,6 +394,7 @@ private theorem refValidInMem_vec_unfold (m : MemoryState) (r : Mutability)
             | .error k => .error k := by
   unfold refValidInMem
   dsimp only
+  rw [iteF _ (show isByteCow (.vec elem) = false from rfl)]
   rw [show layoutOfTyV2 (.vec elem) = some ⟨24, 3⟩ from rfl, hp]
   cases r <;> (
     dsimp only

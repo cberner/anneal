@@ -111,6 +111,9 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .rangeNext => false
   | .cowAsBytes => false
   | .cowClone => false
+  | .cowFromSlice => false
+  | .cowFromVec => false
+  | .cowIntoOwned => false
   | .vecIntoIter => false
   | .vecIntoIterNext => false
   | .sliceTake => false
@@ -845,6 +848,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | rangeNext
   | cowAsBytes
   | cowClone
+  | cowFromSlice
+  | cowFromVec
+  | cowIntoOwned
   | vecIntoIter
   | vecIntoIterNext
   | sliceTake
@@ -1004,6 +1010,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .rangeNext => false
   | .cowAsBytes => false
   | .cowClone => false
+  | .cowFromSlice => false
+  | .cowFromVec => false
+  | .cowIntoOwned => false
   | .vecIntoIter => false
   | .vecIntoIterNext => false
   | .sliceTake => false
@@ -1228,22 +1237,45 @@ private theorem refValidInMem_adtEnum_live {m : MemoryState}
     a.live = true := by
   unfold refValidInMem at hRef
   dsimp only at hRef
-  cases hSup : (!isSupportedV2PointeeTy (.adtEnum l vs) &&
-      !(isIteratorReceiverV2 (.adtEnum l vs) || isOwnedDataTyV2 (.adtEnum l vs))) with
-  | true => rw [ite_bool_true hSup] at hRef; cases hRef
-  | false =>
-    rw [ite_bool_false hSup] at hRef
+  cases hc : isByteCow (.adtEnum l vs) with
+  | true =>
+    rw [ite_bool_true hc] at hRef
+    let ⟨_, h0⟩ := V2Memory.Internal.ite_err_eq_ok hRef
+    unfold readByteCowV2 loadNonemptySlotV2 readBytes at h0
+    rw [hc, hAid] at h0
     cases hLay : layoutOfTyV2 (.adtEnum l vs) with
-    | none => rw [hLay] at hRef; cases hRef
+    | none => rw [hLay] at h0; cases h0
     | some lay =>
-      rw [hLay] at hRef; dsimp only at hRef
-      rw [hAid] at hRef; dsimp only at hRef
-      rw [hFind] at hRef; dsimp only at hRef
-      cases hLive : a.live with
-      | true => rfl
+      rw [hLay] at h0
+      dsimp only at h0
+      cases hz : Nat.beq lay.size 0 with
+      | true => rw [hz] at h0; cases h0
       | false =>
-        rw [hLive] at hRef
-        cases hRef
+        rw [hz, hFind] at h0
+        dsimp only at h0
+        cases hLive : a.live with
+        | true => rfl
+        | false =>
+          rw [hLive] at h0
+          cases h0
+  | false =>
+    rw [ite_bool_false hc] at hRef
+    cases hSup : (!isSupportedV2PointeeTy (.adtEnum l vs) &&
+        !(isIteratorReceiverV2 (.adtEnum l vs) || isOwnedDataTyV2 (.adtEnum l vs))) with
+    | true => rw [ite_bool_true hSup] at hRef; cases hRef
+    | false =>
+      rw [ite_bool_false hSup] at hRef
+      cases hLay : layoutOfTyV2 (.adtEnum l vs) with
+      | none => rw [hLay] at hRef; cases hRef
+      | some lay =>
+        rw [hLay] at hRef; dsimp only at hRef
+        rw [hAid] at hRef; dsimp only at hRef
+        rw [hFind] at hRef; dsimp only at hRef
+        cases hLive : a.live with
+        | true => rfl
+        | false =>
+          rw [hLive] at hRef
+          cases hRef
 
 private theorem loadAdtRefVariantV2_of_readMemPtrV2 {m : MemoryState}
     {reqMut : Mutability} {l : AdtEnumLayout} {vs : List MirTy} {p : PtrVal}
@@ -2093,6 +2125,9 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | rangeNext
   | cowAsBytes
   | cowClone
+  | cowFromSlice
+  | cowFromVec
+  | cowIntoOwned
   | vecIntoIter
   | vecIntoIterNext
   | sliceTake

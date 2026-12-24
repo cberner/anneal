@@ -986,7 +986,15 @@ fn build_generic_args<'tcx>(
                 crate::extract::canonical_def_path(tcx, def_id)
             ));
         }
-        if param.kind.is_synthetic() {
+        // At a callable root, argument-position `impl Trait` introduces
+        // a type parameter just like a named one. rustc says "Treat
+        // `impl Trait` as shorthand for a new universal generic parameter."
+        // Bind it by index, then check its predicates and well-formedness in
+        // resolve_concrete_instance just as for an inferred call. Nested
+        // ADT arguments are outside this rule.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_ast_lowering/src/lib.rs#L340-L342
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_ast_lowering/src/lib.rs#L2329-L2351
+        if param.kind.is_synthetic() && depth != 0 {
             return Err(format!(
                 "synthetic `impl Trait` generic parameters on `{}` are unsupported",
                 crate::extract::canonical_def_path(tcx, def_id)

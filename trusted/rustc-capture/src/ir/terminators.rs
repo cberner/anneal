@@ -681,6 +681,9 @@ pub enum CoreCallOp {
     RangeNext,
     CowAsBytes,
     CowClone,
+    CowFromSlice,
+    CowFromVec,
+    CowIntoOwned,
     VecIntoIter,
     VecIntoIterNext,
     SliceTake,
@@ -1537,6 +1540,9 @@ impl Terminator {
                     | CoreCallOp::RangeNext
                     | CoreCallOp::CowAsBytes
                     | CoreCallOp::CowClone
+                    | CoreCallOp::CowFromSlice
+                    | CoreCallOp::CowFromVec
+                    | CoreCallOp::CowIntoOwned
                     | CoreCallOp::VecIntoIter
                     | CoreCallOp::VecIntoIterNext
                     | CoreCallOp::SliceTake

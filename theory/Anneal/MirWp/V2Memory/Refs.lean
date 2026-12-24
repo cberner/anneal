@@ -248,6 +248,14 @@ private theorem refPtrBody_shared_of_mut
     (h : refPtrBody m .mut pointee p = .ok ()) :
     refPtrBody m .shared pointee p = .ok () := by
   unfold refPtrBody at h; unfold refPtrBody
+  have hc : isByteCow pointee = false := by
+    cases hc : isByteCow pointee with
+    | false => rfl
+    | true =>
+      rw [ite_bool_true hc] at h
+      cases h
+  rw [ite_bool_false hc] at h
+  rw [ite_bool_false hc]
   let ⟨hSup, h0⟩ := ite_err_eq_ok h
   rw [ite_bool_false hSup]
   cases hLay : layoutOfTyV2 pointee with
@@ -560,15 +568,7 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
                   | some a => exact ⟨a, rfl⟩
               | false =>
                 rw [refValidInMem_ptr_eq _ reqMut pt ⟨some aid, pOff, pW⟩ hRS hFmt] at h
-                unfold refPtrBody entryMemoryWithCaller at h
-                let ⟨_, h0⟩ := ite_err_eq_ok h
-                cases hLay : layoutOfTyV2 pt with
-                | none => rw [hLay] at h0; dsimp only at h0; cases h0
-                | some lay =>
-                  rw [hLay] at h0; dsimp only at h0
-                  cases hF : findAllocation aid cm.allocations with
-                  | none => rw [hF] at h0; dsimp only at h0; cases h0
-                  | some a => exact ⟨a, rfl⟩
+                exact refPtrBody_found h
             | true =>
               cases eq_ref_or_str_of_isRefOrStrTy hRS with
               | inl hStr => subst hStr; unfold refValidInMem at h; cases h

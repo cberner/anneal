@@ -9,6 +9,18 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Bytes.lean`.
 
 [[guards]]
+guard_id = "page_cow_receiver_spans"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "The shared separator reaches the borrowed byte range."
+anchor = "| true, .adtVal 0 _ => refAccessSpans pt decVal"
+replacement = "| true, .adtVal 0 _ => []"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_cow_receiver_spans"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "bytes_adt_single_index"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
@@ -35,14 +47,14 @@ target_module = "Trusted/MirSemantics/Bytes"
 description = "refsValidInMem validates a payload enum's reference fields through the active variant"
 anchor = """
     | .adtEnum l vs, v =>
-      if isRefEnumTyV2 (.adtEnum l vs) then
+      if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with
           | some (.struct_ _ fs) => refsValidInMemList m fs pvs"""
 replacement = """
     | .adtEnum l vs, v =>
-      if isRefEnumTyV2 (.adtEnum l vs) then
+      if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with
@@ -1622,11 +1634,8 @@ guard_id = "bytes_v2_nested_spans_ref_ptr"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "nestedOwnedRefSpansV2 traverses .ref pointer pointees so valueAccessSpansList rejects cross-argument aliasing with heap buffers behind references"
-anchor = '''
-          | .ok (some decVal) =>
-            let refMut := isMut && Mutability.beq reqMut .mut
-            heapRec refMut pt decVal'''
-replacement = "          | .ok (some _) => []"
+anchor = "| _, _ => heapRec refMut pt decVal"
+replacement = "| _, _ => []"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_nested_spans_ref_ptr"
 needs_wf_helper = false
@@ -1650,13 +1659,8 @@ guard_id = "bytes_v2_nested_spans_ref_mut_narrow"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "nestedOwnedRefSpansV2 narrows mutability behind shared references so safe shared aliasing (&Vec<T>, &[T]) remains admitted"
-anchor = '''
-          | .ok (some decVal) =>
-            let refMut := isMut && Mutability.beq reqMut .mut
-            heapRec refMut pt decVal'''
-replacement = '''
-          | .ok (some decVal) =>
-            heapRec isMut pt decVal'''
+anchor = "| _, _ => heapRec refMut pt decVal"
+replacement = "| _, _ => heapRec isMut pt decVal"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_nested_spans_ref_mut_narrow"
 needs_wf_helper = false

@@ -853,16 +853,6 @@ noncomputable def terminatorMentionsLocalV2 (lid : LocalId) :
       placeMentionsLocalV2 lid dst
   | .drop place _ _ => placeMentionsLocalV2 lid place
 
-/-- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
-library/alloc/src/borrow.rs:169-180: "pub enum Cow<'a, B: ?Sized + 'a>"
-with "&'a B" and "<B as ToOwned>::Owned". Capture authenticates the
-sysroot definition and resolves the owned projection at B = [u8].
-The two payloads retain their compiler-supplied variant layouts. -/
-noncomputable def isByteCowTb : MirTy → Bool
-  | .adtEnum _ [.struct_ _ [.ref .shared (.slice (.int .i8 false))],
-      .struct_ _ [.vec (.int .i8 false)]] => true
-  | _ => false
-
 /-- A pair of shared byte slices carries two independent borrow tags.
 Only private cursor structs have ids above the 32-bit type namespace. -/
 noncomputable def isBytePairTb : MirTy → Bool
@@ -884,7 +874,7 @@ noncomputable def isCowCursorTb : MirTy → Bool
   | .struct_ ⟨id, 24, 3, [0, 16]⟩ [.ref .shared (.slice e), .int .isize false]
   | .struct_ ⟨id, 24, 3, [0, 16, 24]⟩ [.ref .shared (.slice e), .int .isize false,
       .struct_ ⟨_, 0, 0, []⟩ []] =>
-    Nat.blt 4294967295 id && isByteCowTb e
+    Nat.blt 4294967295 id && isByteCow e
   | _ => false
 
 noncomputable def isPrivateIteratorTy (ty : MirTy) : Bool :=
@@ -1867,7 +1857,7 @@ mutual
   and byte Cows can carry borrows into a vector. Keep this extension out
   of the raw pointee grammar, which must never expose a handle's bytes. -/
   noncomputable def isBufferOwnerTb : MirTy → Bool
-    | .vec elem => isBytePairTb elem || isByteCowTb elem ||
+    | .vec elem => isBytePairTb elem || isByteCow elem ||
       (isOwnedDataTyV2 elem && !tyHasHeapHandleV2 elem &&
         !tyHasRawPtrTb elem && !tyContainsUnsafeCellOrAtomic elem)
     | .struct_ _ fs => tyListHasHeapHandleV2 fs && bufferFieldsTb fs
@@ -1894,7 +1884,7 @@ end
 
 noncomputable def isBufferRefTb : Mutability → MirTy → Bool
   | .mut, pt => isPairCursorTb pt || isCowCursorTb pt
-  | .shared, .slice e => isByteCowTb e
+  | .shared, .slice e => isByteCow e
   | .shared, pt => isBufferOwnerTb pt
 
 /-- Profile v3 Tree Borrows local type admission: extends
@@ -2128,7 +2118,7 @@ noncomputable def refValidInMemTb (m : MemoryState) (reqMut : Mutability)
     | _, _ => refValidInMem m reqMut pointee v
   else match pointee with
   | .slice e =>
-    if Mutability.beq reqMut .shared && isByteCowTb e then
+    if Mutability.beq reqMut .shared && isByteCow e then
       match v with
       | .slicePtr p len => tbCowSliceValid m e p len
       | _ => .error .unsupported
@@ -2428,10 +2418,10 @@ mutual
   noncomputable def tbOwnerBorrowSpans (m : MemoryState) :
       MirTy → Val → Except FaultKind (List (Bool × AllocId × Nat × Nat))
     | .vec e, .vec p _ len =>
-      if isByteCowTb e || isBytePairTb e then tbBufferBorrowSpans m e p len
+      if isByteCow e || isBytePairTb e then tbBufferBorrowSpans m e p len
       else .ok []
     | .ref .shared (.slice e), .slicePtr p len =>
-      if isByteCowTb e then tbBufferBorrowSpans m e p len else .ok []
+      if isByteCow e then tbBufferBorrowSpans m e p len else .ok []
     | .ref _ pt, v =>
       if !isBufferOwnerTb pt then .ok []
       else match tbLoadRefPointee m pt v with

@@ -2106,6 +2106,9 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .rangeNext
   | .cowAsBytes
   | .cowClone
+  | .cowFromSlice
+  | .cowFromVec
+  | .cowIntoOwned
   | .vecIntoIter
   | .vecIntoIterNext
   | .sliceTake
@@ -2879,7 +2882,7 @@ Allocate a fresh buffer and check the source read and destination write
 before publishing the new length.
 rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
 library/alloc/src/borrow.rs:196-205, slice.rs:446-458,838-843. -/
-noncomputable def tbCloneOwnedBytes (st : StateTb) (src : PtrVal)
+noncomputable def tbCopyByteVec (st : StateTb) (src : PtrVal)
     (len : UInt64) (tag : TbTagVal) : CoreCallOutcome × TbTagVal × StateTb :=
   let e := MirTy.int .i8 false
   match tbReborrowVal st Option.none .default_ false (.ref .shared (.slice e))
@@ -2893,16 +2896,36 @@ noncomputable def tbCloneOwnedBytes (st : StateTb) (src : PtrVal)
       let st2 := tbRegisterMissingAllocs { st1 with mem := m } m.allocations
       let v := Val.vec dst cap len
       let dstTag := tbStampValFromRoots st2.allocRootTags v
-      let result := Val.adtVal 1 (.tuple [v])
-      let tags := TbTagVal.some (.seq [dstTag])
-      if Nat.beq len.toNat 0 then (.ok result m, tags, st2)
+      if Nat.beq len.toNat 0 then (.ok v m, dstTag, st2)
       else match execPtrCopyNonoverlapping m e src dst len.toNat with
         | .error k => (.fault k, .none, st2)
         | .ok (u, m1) =>
           match tbFinishCopy st2 e src dst srcTag dstTag len.toNat (.ok u m1) with
-          | (.ok _ m2, _, st3) => (.ok result m2, tags, st3)
+          | (.ok _ m2, _, st3) => (.ok v m2, dstTag, st3)
           | other => other
     | .ok _ _ => (.fault .unsupported, .none, st1)
+
+/-- Clone preserves the Owned discriminant and wraps the fresh buffer's
+tag as the only active field. See `evalByteCowRef` for the pinned impl. -/
+noncomputable def tbCloneOwnedBytes (st : StateTb) (src : PtrVal)
+    (len : UInt64) (tag : TbTagVal) : CoreCallOutcome × TbTagVal × StateTb :=
+  match tbCopyByteVec st src len tag with
+  | (.ok v m, t, st1) => (.ok (.adtVal 1 (.tuple [v])) m, .some (.seq [t]), st1)
+  | other => other
+
+/-- Moving an owned Cow into or out of a Vec changes the tag tree's
+shape without changing any buffer permissions. A provenance-carrying
+buffer must have an originating tag. -/
+noncomputable def tbMoveByteCow (st : StateTb) (op : CoreCallOp)
+    (arg : MirTy × Val) (dstTy : MirTy) (p : PtrVal) (tag : TbTagVal) :
+    CoreCallOutcome × TbTagVal × StateTb :=
+  if p.allocId.isSome && (tbExtractPtrTag? tag).isNone then
+    (.fault .undefined, .none, st)
+  else match evalByteCowMove st.mem op arg dstTy with
+    | .ok v m =>
+      let out := match op with | .cowFromVec => TbTagVal.some (.seq [tag]) | _ => tag
+      (.ok v m, out, st)
+    | other => (other, .none, st)
 
 /-- Move the next pair out through the vector's buffer tag. The
 unobservable logical position advances exactly when the real non-ZST
@@ -3189,11 +3212,35 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
       | .fault k => (.fault k, .none, st1)
       | .panicked => (.panicked, .none, st1)
       | .ok resV mem2 => reborrowRes st1 resV mem2 selfTag
+  -- From<&[u8]> reborrows the original slice. From<Vec<u8>> moves its
+  -- buffer. The blanket Into has the same result. See evalByteCowMove.
+  | .cowFromSlice, [(ty, .slicePtr p n)], [t0] =>
+    let bytes := MirTy.slice (.int .i8 false)
+    if !MirTy.beq ty (.ref .shared bytes) then (.fault .unsupported, .none, st)
+    else runSlice .shared .shared bytes (.slicePtr p n) t0 fun st1 tag =>
+      match evalByteCowMove st1.mem op (ty, .slicePtr p n) dstTy with
+      | .ok v m => reborrowRes st1 v m (.some (.seq [tag]))
+      | other => (other, .none, st1)
+  | .cowFromVec, [(ty, .vec p cap n)], [t0] =>
+    tbMoveByteCow st op (ty, .vec p cap n) dstTy p t0
+  | .cowIntoOwned, [(ty, .adtVal 1 (.tuple [.vec p cap n]))],
+      [.some (.seq [tag])] =>
+    tbMoveByteCow st op (ty, .adtVal 1 (.tuple [.vec p cap n])) dstTy p tag
+  | .cowIntoOwned, [(ty, .adtVal 0 (.tuple [.slicePtr p n]))], [t0] =>
+    if !isByteCow ty || !MirTy.beq dstTy (.vec (.int .i8 false)) then
+      (.fault .unsupported, .none, st)
+    else
+      let arg := Val.adtVal 0 (.tuple [.slicePtr p n])
+      match tbBeginTransientSliceCall tmeta recvFacts st ty arg t0 vtables with
+      | .error k => (.fault k, .none, st)
+      | .ok (fid, st1, .some (.seq [tag])) =>
+        tbEndTransientSliceCall fid (tbCopyByteVec st1 p n tag)
+      | .ok _ => (.fault .unsupported, .none, st)
   | .cowAsBytes, [(.ref .shared ty, .ptr p)], [t0]
   | .cowClone, [(.ref .shared ty, .ptr p)], [t0] =>
     let bytes := MirTy.ref .shared (.slice (.int .i8 false))
     let clone := match op with | .cowClone => true | _ => false
-    if !isByteCowTb ty || !MirTy.beq dstTy (if clone then ty else bytes) then
+    if !isByteCow ty || !MirTy.beq dstTy (if clone then ty else bytes) then
       (.fault .unsupported, .none, st)
     else runSlice .shared .shared ty (.ptr p) t0 fun st1 tag =>
       match tbReadByteCow st1 ty p tag with

@@ -2295,6 +2295,27 @@ reason = "tier1_candidate"
 note = "Test an Ordering discriminant against zero."
 
 [[excluded]]
+lean_ctor = "cowFromSlice"
+rust_variant = "CowFromSlice"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow an existing byte slice as a Cow."
+
+[[excluded]]
+lean_ctor = "cowFromVec"
+rust_variant = "CowFromVec"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Move a Vec into a Cow without copying."
+
+[[excluded]]
+lean_ctor = "cowIntoOwned"
+rust_variant = "CowIntoOwned"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Copy borrowed bytes or reuse the owned Vec."
+
+[[excluded]]
 lean_ctor = "numMidpoint"
 rust_variant = "NumMidpoint"
 reason = "tier1_candidate"
@@ -2462,14 +2483,14 @@ note = "Private shared cursor for overlapping windows."
 [[excluded]]
 lean_ctor = "cowAsBytes"
 rust_variant = "CowAsBytes"
-dispatch = "tree_borrows"
+dispatch = "both"
 reason = "tier1_candidate"
 note = "Shared bytes of a borrowed or owned byte Cow."
 
 [[excluded]]
 lean_ctor = "cowClone"
 rust_variant = "CowClone"
-dispatch = "tree_borrows"
+dispatch = "both"
 reason = "tier1_candidate"
 note = "Borrow the same slice or clone the owned bytes."
 

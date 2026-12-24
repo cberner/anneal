@@ -3419,6 +3419,7 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   -- owned buffers. Do not omit any heap accesses from the trace.
   | .vecWithCapacity _, _ | .vecPush, _ | .vecDeref, _ | .vecDerefMut, _
   | .vecResize, _ | .vecLen, _ | .vecIndex, _ | .cowAsBytes, _ | .cowClone, _
+  | .cowFromSlice, _ | .cowFromVec, _ | .cowIntoOwned, _
   | .vecIntoIter, _ | .vecIntoIterNext, _ | .sliceTake, _ | .sliceMap, _ =>
     .error .unsupported
   | .sliceIter, [(.ref .shared ty, v)] =>

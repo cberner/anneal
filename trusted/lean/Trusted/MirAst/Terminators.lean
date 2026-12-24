@@ -741,6 +741,9 @@ inductive CoreCallOp where
   -- Basic.lean:163 and lean.h:101, leanprover/lean4
   -- eb6cafb7290e8bd5f2937522d8d804f58f02bafc).
   | arrayAsSlice
+  | cowFromSlice
+  | cowFromVec
+  | cowIntoOwned
 
 /-- Closed set of `core::num` primitive arithmetic operations supported via
 pinned sysroot-body lowering (verified at capture time against `core`'s

@@ -285,6 +285,150 @@ fn profile_v2_captures_arrays_of_owned_data() {
 }
 
 #[test]
+fn shared_cow_receivers_have_no_profile_v2_field_or_slot_layout() {
+    let src = br#"
+        use std::borrow::Cow;
+        pub struct Wrapper<'a> { key: &'a Cow<'a, [u8]> }
+        pub enum Key<'a> { Base, Suffix(&'a Cow<'a, [u8]>) }
+
+        pub fn receiver(k: &Cow<'_, [u8]>) -> usize { k.len() }
+        pub fn field(w: Wrapper<'_>) -> Wrapper<'_> { w }
+        pub fn variant(k: Key<'_>) -> Key<'_> { k }
+        pub fn nested(k: &Cow<'_, [u8]>) -> usize {
+            let slot = &k;
+            slot.len()
+        }
+    "#;
+    let cap = Capture::new(src);
+    let out = cap.command().arg("--select=receiver").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    for (root, expected) in [
+        ("field", "outside the Profile v2 owned data fragment: Wrapper"),
+        ("variant", "outside the Profile v2 owned data fragment: Key"),
+        ("nested", "outside the Profile v2 type fragment"),
+    ] {
+        let cap = Capture::new(src);
+        let out = cap.command().arg(format!("--select={root}")).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{root}: {out:?}");
+        let fail = status(&out);
+        assert_eq!(fail["status"], "unsupported", "{root}: {fail}");
+        let reason = fail["unsupported"][0]["reason"].as_str().unwrap();
+        assert!(reason.contains(expected), "{root}: {fail}");
+        cap.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn instantiates_cow_conversions_with_implicit_type_parameters() {
+    let src = br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::borrow::Cow;
+        use alloc::vec::Vec;
+
+        pub fn separator<'a>(key: impl Into<Cow<'a, [u8]>>) -> Cow<'a, [u8]> {
+            key.into()
+        }
+        pub fn owned(key: Vec<u8>) -> Cow<'static, [u8]> { separator(key) }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out = cap
+            .command()
+            .args(flags)
+            .args(["--panic=abort", "--select=owned", "--instantiate"])
+            .arg(r#"{"path":"separator","args":["&[u8]"]}"#)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = cap.lean_source();
+        for op in ["cowFromSlice", "cowFromVec"] {
+            assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), 1, "{lean}");
+        }
+
+        let bad = Capture::new(src);
+        let out = bad
+            .command()
+            .args(flags)
+            .args(["--panic=abort", "--instantiate"])
+            .arg(r#"{"path":"separator","args":["&[u16]"]}"#)
+            .output()
+            .unwrap();
+        let fail = status(&out);
+        assert_eq!(out.status.code(), Some(1), "{fail}");
+        assert_eq!(fail["status"], "unsupported", "{fail}");
+        assert!(
+            fail["unsupported"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("target trait or well-formedness predicates unsatisfied"),
+            "{fail}"
+        );
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn captures_cow_byte_conversions_without_erasing_the_variant() {
+    let src = br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::borrow::Cow;
+        use alloc::vec::Vec;
+        pub fn borrowed(left: &[u8]) -> Cow<'_, [u8]> { Cow::Borrowed(left) }
+        pub fn made(b: Vec<u8>) -> Cow<'static, [u8]> { Cow::Owned(b) }
+        pub fn len(c: &Cow<'_, [u8]>) -> usize { c.len() }
+        pub fn view<'a>(c: &'a Cow<'_, [u8]>) -> &'a [u8] { c.as_ref() }
+        pub fn copied<'a>(c: &Cow<'a, [u8]>) -> Cow<'a, [u8]> { c.clone() }
+        pub fn owned(c: Cow<'_, [u8]>) -> Vec<u8> { c.into_owned() }
+        pub fn from_slice(s: &[u8]) -> Cow<'_, [u8]> { Cow::from(s) }
+        pub fn from_vec(v: Vec<u8>) -> Cow<'static, [u8]> { Cow::from(v) }
+        pub fn into_slice(s: &[u8]) -> Cow<'_, [u8]> { s.into() }
+        pub fn into_vec(v: Vec<u8>) -> Cow<'static, [u8]> { v.into() }
+        pub fn match_it(s: Cow<'_, [u8]>) -> usize {
+            match s { Cow::Borrowed(b) => b.len(), Cow::Owned(v) => v.len() + 8 }
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let fixture = Capture::new(src);
+        let out = fixture
+            .command()
+            .args(flags)
+            .args(["--scope=crate", "--panic=abort"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = fixture.lean_source();
+        for (op, count) in [
+            ("cowAsBytes", 2),
+            ("cowClone", 1),
+            ("cowFromSlice", 2),
+            ("cowFromVec", 2),
+            ("cowIntoOwned", 1),
+        ] {
+            assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), count, "{op}: {lean}");
+        }
+        for src in [
+            &b"pub fn selected(s: &[u16]) -> std::borrow::Cow<'_, [u16]> { s.into() }"[..],
+            b"pub fn selected(s: &str) -> std::borrow::Cow<'_, str> { s.into() }",
+        ] {
+            let bad = Capture::new(src);
+            let out = bad
+                .command()
+                .args(flags)
+                .args(["--select=selected", "--panic=abort"])
+                .output()
+                .unwrap();
+            let fail = status(&out);
+            assert_eq!(out.status.code(), Some(1), "{flags:?}: {fail}");
+            assert_eq!(fail["status"], "unsupported", "{fail}");
+            assert!(fail["unsupported"][0]["reason"].as_str().unwrap().contains("Cow"), "{fail}");
+            bad.assert_no_capture_artifacts();
+        }
+    }
+}
+
+#[test]
 fn captures_byte_key_calls_in_both_profiles() {
     let src = br#"
         #![no_std]

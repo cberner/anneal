@@ -106,6 +106,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
       (match args with
        | [_, .move _] | [_, .constant _] => true
        | _ => !tyHasHeapHandleV2 ty)
+  | .cowFromVec | .cowIntoOwned
   | .vecIntoIter | .sliceTake | .sliceMap =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId &&
       match args with
@@ -116,7 +117,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
   | .sliceCopyFromSlice _
   | .sliceCopyWithin _
   | .rangeLen | .rangeClone | .sliceWindows
-  | .cowAsBytes | .cowClone | .vecIntoIterNext
+  | .cowAsBytes | .cowClone | .cowFromSlice | .vecIntoIterNext
   | .memSwap _ | .optionTake _ | .maybeUninitWrite _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
   | .manuallyDropNew ty | .manuallyDropIntoInner ty =>
@@ -3001,7 +3002,7 @@ noncomputable def tbDropVector (st : StateTb) (elem : MirTy)
   | .ok (), Option.some lay =>
     let size := lay.size * cap.toNat
     if !tyNeedsDropV2 elem || Nat.beq len.toNat 0 then tbFreeBuffer st p tv size
-    else if !isByteCowTb elem then .error .unsupported
+    else if !isByteCow elem then .error .unsupported
     else match p.allocId with
       | Option.none => .error .undefined
       | Option.some aid =>

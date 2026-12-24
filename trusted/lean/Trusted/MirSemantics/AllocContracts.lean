@@ -1307,6 +1307,80 @@ noncomputable def execAllocCoreCallInfallible (m : MemoryState)
   | .boxNew _, _ => some (.error .unsupported)
   | _, _ => none
 
+/-- `[u8]::to_owned` allocates exactly the slice length and copies the
+initialized bytes. Even an empty input produces the Vec dangling pointer.
+"let mut v = Vec::with_capacity_in(len, alloc);" followed by
+"s.as_ptr().copy_to_nonoverlapping(v.as_mut_ptr(), len);" and
+"v.set_len(len);" (library/alloc/src/slice.rs:446-458,838-843,
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1). -/
+noncomputable def copyByteVecV2 (m : MemoryState) (p : PtrVal) (n : UInt64) :
+    CoreCallOutcome :=
+  let byte := MirTy.int .i8 false
+  match sliceFromRawPartsCheck m false 1 0 p n with
+  | .error k => .fault k
+  | .ok _ =>
+    match evalVecWithCapacityOutcome m byte n with
+    | .fault k => .fault k
+    | .panicked => .panicked
+    | .ok (.vec dest cap _) m1 =>
+      if Nat.beq n.toNat 0 then .ok (.vec dest cap n) m1
+      else match execPtrCopyNonoverlapping m1 byte p dest n.toNat with
+        | .error k => .fault k
+        | .ok (_, m2) => .ok (.vec dest cap n) m2
+    | .ok _ _ => .fault .unsupported
+
+/-- Clone preserves "Borrowed(b) => Borrowed(b)" and uses
+"Owned(b.to_owned())" for Owned. Deref returns "Borrowed(borrowed) =>
+borrowed," or "Owned(ref owned) => owned.borrow()," and AsRef returns
+"self" through Deref. These views expose only the initialized prefix.
+library/alloc/src/borrow.rs:196-205,343-354,459-466, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def evalByteCowRef (m : MemoryState) (clone : Bool)
+    (ty : MirTy) (p : PtrVal) (dstTy : MirTy) : CoreCallOutcome :=
+  let bytes := MirTy.ref .shared (.slice (.int .i8 false))
+  if !MirTy.beq dstTy (if clone then ty else bytes) then .fault .unsupported
+  else match readByteCowV2 m ty p with
+    | .error k => .fault k
+    | .ok (.adtVal 0 (.tuple [v])) =>
+      if clone then .ok (.adtVal 0 (.tuple [v])) m else .ok v m
+    | .ok (.adtVal 1 (.tuple [.vec q _ n])) =>
+      if !clone then .ok (.slicePtr q n) m
+      else match copyByteVecV2 m q n with
+        | .ok v m1 => .ok (.adtVal 1 (.tuple [v])) m1
+        | other => other
+    | .ok _ => .fault .unsupported
+
+/-- Moving a Vec into or out of a Cow preserves the pointer, capacity and
+length. Only the borrowed arm of into_owned copies: "Borrowed(borrowed) =>
+borrowed.to_owned()," and "Owned(owned) => owned,". The two From impls
+return "Cow::Borrowed(s)" or "Cow::Owned(v)".
+library/alloc/src/borrow.rs:331-336, vec/cow.rs:5-15,31-41, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def evalByteCowMove (m : MemoryState) (op : CoreCallOp)
+    (arg : MirTy × Val) (dstTy : MirTy) : CoreCallOutcome :=
+  let vec := MirTy.vec (.int .i8 false)
+  match op, arg with
+  | .cowFromSlice, (.ref .shared (.slice (.int .i8 false)), .slicePtr p n) =>
+    if !isByteCow dstTy then .fault .unsupported
+    else match sliceFromRawPartsCheck m false 1 0 p n with
+      | .error k => .fault k
+      | .ok v => .ok (.adtVal 0 (.tuple [v])) m
+  | .cowFromVec, (.vec (.int .i8 false), v) =>
+    if !isByteCow dstTy then .fault .unsupported
+    else match ownedValidInMem m true vec v with
+      | .error k => .fault k
+      | .ok () => .ok (.adtVal 1 (.tuple [v])) m
+  | .cowIntoOwned, (ty, .adtVal i (.tuple [v])) =>
+    if !isByteCow ty || !MirTy.beq dstTy vec then .fault .unsupported
+    else match i, v with
+      | 0, .slicePtr p n => copyByteVecV2 m p n
+      | 1, .vec _ _ _ =>
+        match ownedValidInMem m true vec v with
+        | .error k => .fault k
+        | .ok () => .ok v m
+      | _, _ => .fault .unsupported
+  | _, _ => .fault .unsupported
+
 /-- Execute an allocation `CoreCallOp` in `m`, returning `none` when `op` is
 not an allocation contract operation (so `Step.lean` falls back to
 `execCoreCallWithMemOutcome`). Safe unconditional panics (`Vec` index out of
@@ -1314,6 +1388,14 @@ bounds and capacity overflow) return `some .panicked`. -/
 noncomputable def execAllocCoreCallOutcome (m : MemoryState) (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : Option CoreCallOutcome :=
   match op, args with
+  | .cowAsBytes, [(.ref .shared ty, .ptr p)] =>
+    some (evalByteCowRef m false ty p dstTy)
+  | .cowClone, [(.ref .shared ty, .ptr p)] =>
+    some (evalByteCowRef m true ty p dstTy)
+  | .cowFromSlice, [arg] | .cowFromVec, [arg] | .cowIntoOwned, [arg] =>
+    some (evalByteCowMove m op arg dstTy)
+  | .cowAsBytes, _ | .cowClone, _ | .cowFromSlice, _ | .cowFromVec, _
+  | .cowIntoOwned, _ => some (.fault .unsupported)
   | .vecWithCapacity elem, [(.int .isize false, .scalar capSv)] =>
     if !MirTy.beq dstTy (.vec elem) then
       some (.fault .unsupported)

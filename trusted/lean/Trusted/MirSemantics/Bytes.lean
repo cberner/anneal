@@ -2249,6 +2249,43 @@ noncomputable def sliceValidInMemFromV2 (m : MemoryState) (isMut : Bool)
                         | .ok _ => .ok ()
                         | .error k => .error k
 
+/-- A slot containing a slice or a buffer handle cannot be zero-sized.
+Require a data read even when the active slice or buffer is empty.
+This is the nonzero-size case of `loadIndirectV2`. -/
+noncomputable def loadNonemptySlotV2 (m : MemoryState) (ty : MirTy)
+    (place : MemPlace) : Except FaultKind (Option Val) :=
+  match layoutOfTyV2 ty with
+  | none => .error .unsupported
+  | some lay =>
+    if Nat.beq lay.size 0 then .error .unsupported
+    else match readBytes m place lay.size lay.alignLog2 with
+      | .error k => .error k
+      | .ok bs => decodeValV2 profileV2TargetEndian ty bs
+
+/-- Decode the active variant behind a shared byte Cow receiver. Validate
+its borrowed slice at the recorded offset, or its Vec including capacity.
+The shared receiver grants no write permission on the buffer. Reject a
+Vec whose allocation contains its own handle. See `isByteCow` for the
+pinned variant definitions. -/
+noncomputable def readByteCowV2 (m : MemoryState) (ty : MirTy) (p : PtrVal) :
+    Except FaultKind Val :=
+  if !isByteCow ty then .error .unsupported
+  else match p.allocId with
+    | none => .error .undefined
+    | some aid =>
+      match loadNonemptySlotV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+      | .error k => .error k
+      | .ok (some (.adtVal 0 (.tuple [.slicePtr q n]))) =>
+        match sliceFromRawPartsCheck m false 1 0 q n with
+        | .error k => .error k
+        | .ok v => .ok (.adtVal 0 (.tuple [v]))
+      | .ok (some (.adtVal 1 (.tuple [.vec q cap n]))) =>
+        let vec := Val.vec q cap n
+        match recOwnedValidFromV2 m false [aid] (.vec (.int .i8 false)) vec with
+        | .error k => .error k
+        | .ok () => .ok (.adtVal 1 (.tuple [vec]))
+      | .ok _ => .error .undefined
+
 /-- Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
 `&mut [T]`, `&str`, or `&mut str` value `v` in `m`: non-null, provenance-backed
 (except valid aligned non-null `len = 0` slices / ZSTs), live allocation,
@@ -2501,8 +2538,13 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .ok none => .error .undefined
             | .error k => .error k
   | _, .ptr p =>
-    if !isSupportedV2PointeeTy pointee &&
-      !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
+    if isByteCow pointee then
+      if Mutability.beq reqMut .mut then .error .unsupported
+      else match readByteCowV2 m pointee p with
+        | .error k => .error k
+        | .ok _ => .ok ()
+    else if !isSupportedV2PointeeTy pointee &&
+        !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
       .error .unsupported
     else
       match layoutOfTyV2 pointee with
@@ -2625,7 +2667,7 @@ mutual
       | .ok () => true
       | .error _ => false
     | .adtEnum l vs, v =>
-      if isRefEnumTyV2 (.adtEnum l vs) then
+      if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with
@@ -2679,7 +2721,7 @@ mutual
         | .ok () => true
         | .error _ => false
       | .adtEnum l vs, v =>
-        if isRefEnumTyV2 (.adtEnum l vs) then
+        if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) then
           match v with
           | .adtVal i (.tuple pvs) =>
             match getElem? vs i with
@@ -2762,11 +2804,11 @@ mutual
       match ownedValidInMem m true (.recAdt id defn) v with
       | .ok () => true
       | .error _ => false
-    -- A payload enum with reference fields (`isRefEnumTyV2`) is valid when
-    -- its active variant's payload is; any other payload enum is owned data
-    -- (`isOwnedDataTyV2`), checked whole.
+    -- Check the active payload of a reference enum or byte Cow.
+    -- The Borrowed branch uses reference validity and Owned validates
+    -- the Vec. Other payload enums use the recursive owned-data walk.
     | .adtEnum l vs, v =>
-      if isRefEnumTyV2 (.adtEnum l vs) then
+      if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with
@@ -2809,7 +2851,7 @@ mutual
         | .ok () => true
         | .error _ => false
       | .adtEnum l vs, v =>
-        if isRefEnumTyV2 (.adtEnum l vs) then
+        if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) then
           match v with
           | .adtVal i (.tuple pvs) =>
             match getElem? vs i with
@@ -2980,8 +3022,13 @@ noncomputable def nestedOwnedRefSpansV2 (m : MemoryState)
           let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
           match decodeValV2 profileV2TargetEndian pt sliceBytes with
           | .ok (some decVal) =>
+            -- In addition to a Cow's own slot, include the inner borrow
+            -- when checking for overlap with other exclusive inputs.
+            -- Owned uses the full capacity with the receiver's permission.
             let refMut := isMut && Mutability.beq reqMut .mut
-            heapRec refMut pt decVal
+            match isByteCow pt, decVal with
+            | true, .adtVal 0 _ => refAccessSpans pt decVal
+            | _, _ => heapRec refMut pt decVal
           | _ => []
       | _, _ => []
   | _, _ => []

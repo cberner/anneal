@@ -4115,12 +4115,24 @@ impl Body {
                         (
                             CoreCallOp::CowAsBytes | CoreCallOp::CowClone,
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],
-                        ) if mode == AliasingMode::TreeBorrowsV3
+                        ) if mode != AliasingMode::ConcurrentV2
                             && pointee.is_byte_cow()
                             && match op {
                                 CoreCallOp::CowClone => dst_ty == **pointee,
                                 _ => dst_ty.is_shared_bytes(),
                             } => {}
+                        (CoreCallOp::CowFromSlice, [src])
+                            if mode != AliasingMode::ConcurrentV2
+                                && dst_ty.is_byte_cow()
+                                && src.is_shared_bytes() => {}
+                        (CoreCallOp::CowFromVec, [Ty::Vec { elem }])
+                            if mode != AliasingMode::ConcurrentV2
+                                && dst_ty.is_byte_cow()
+                                && elem.is_byte() => {}
+                        (CoreCallOp::CowIntoOwned, [src])
+                            if mode != AliasingMode::ConcurrentV2
+                                && src.is_byte_cow()
+                                && matches!(&dst_ty, Ty::Vec { elem } if elem.is_byte()) => {}
                         (CoreCallOp::VecLen, [Ty::Ref { pointee, .. }])
                             if matches!(&**pointee, Ty::Vec { .. }) && dst_ty == usize_ty => {}
                         (
@@ -4372,7 +4384,11 @@ impl Body {
                                 ));
                             }
                         }
-                        CoreCallOp::VecIntoIter | CoreCallOp::SliceTake | CoreCallOp::SliceMap => {
+                        CoreCallOp::CowFromVec
+                        | CoreCallOp::CowIntoOwned
+                        | CoreCallOp::VecIntoIter
+                        | CoreCallOp::SliceTake
+                        | CoreCallOp::SliceMap => {
                             check_move_disjoint(args, dst.local)?;
                             if !matches!(args.first(), Some(Operand::Move { .. })) {
                                 return Err(format!("{op:?} consumes a moved input"));
@@ -4384,6 +4400,7 @@ impl Body {
                         | CoreCallOp::RangeNext
                         | CoreCallOp::CowAsBytes
                         | CoreCallOp::CowClone
+                        | CoreCallOp::CowFromSlice
                         | CoreCallOp::VecIntoIterNext
                         | CoreCallOp::SliceNext
                         | CoreCallOp::SliceCopyFromSlice { .. }
@@ -5525,6 +5542,9 @@ impl Body {
                         | CoreCallOp::RangeNext
                         | CoreCallOp::CowAsBytes
                         | CoreCallOp::CowClone
+                        | CoreCallOp::CowFromSlice
+                        | CoreCallOp::CowFromVec
+                        | CoreCallOp::CowIntoOwned
                         | CoreCallOp::VecIntoIter
                         | CoreCallOp::VecIntoIterNext
                         | CoreCallOp::SliceTake

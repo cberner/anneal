@@ -381,6 +381,54 @@ pub fn ordering(a: usize, b: usize) -> usize {
 }
 
 #[test]
+fn tree_borrows_page_cow_conversions_match_miri_live() {
+    let env = LiveV2Env::prepare();
+    let source = r#"
+use std::borrow::Cow;
+
+pub fn separator(len: usize, owned: usize) -> usize {
+    let input = [99u8, 3, 5, 7];
+    let bytes: &[u8] = &input;
+    let key: Cow<'_, [u8]> = if owned == 0 {
+        (&bytes[1..1 + len]).into()
+    } else {
+        let mut data = Vec::with_capacity(len + 2);
+        data.resize(len, 13);
+        Cow::from(data)
+    };
+    let saved = key.clone();
+    let prefix = match key {
+        Cow::Borrowed(_) => 100,
+        Cow::Owned(_) => 200,
+    };
+    let mut first = key.into_owned();
+    if len != 0 {
+        let buffer: &mut [u8] = &mut first;
+        buffer[0] = 42;
+    }
+    drop(first);
+    let later = saved.into_owned();
+    let result: &[u8] = &later;
+    let total = if len == 0 { 0 } else { result[0] as usize + result[len - 1] as usize };
+    prefix + total + result.len() + input[1] as usize
+}
+"#;
+    check_indices(
+        &env,
+        source,
+        &["separator"],
+        &[
+            ("borrow_empty", "separator", &[0, 0], Some(103)),
+            ("borrow_one", "separator", &[1, 0], Some(110)),
+            ("borrow_end", "separator", &[3, 0], Some(116)),
+            ("borrow_over", "separator", &[4, 0], None),
+            ("own_empty", "separator", &[0, 1], Some(203)),
+            ("own_spare", "separator", &[2, 1], Some(231)),
+        ],
+    );
+}
+
+#[test]
 fn tree_borrows_page_unwrap_match_miri_live() {
     let env = LiveV2Env::prepare();
     let source = r#"

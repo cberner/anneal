@@ -9,6 +9,42 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/AllocContracts.lean`.
 
 [[guards]]
+guard_id = "page_cow_from_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "cowFromSlice must keep the original shared slice."
+anchor = "      | .ok v => .ok (.adtVal 0 (.tuple [v])) m"
+replacement = "      | .ok v => .ok (.adtVal 1 (.tuple [v])) m"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_cow_from_slice"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_cow_from_vec"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "cowFromVec must preserve the full Vec payload."
+anchor = "      | .ok () => .ok (.adtVal 1 (.tuple [v])) m"
+replacement = "      | .ok () => .ok (.adtVal 0 (.tuple [v])) m"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_cow_from_vec"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_cow_into_owned"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "cowIntoOwned copies exactly the borrowed prefix."
+anchor = "      | 0, .slicePtr p n => copyByteVecV2 m p n"
+replacement = "      | 0, .slicePtr p _ => copyByteVecV2 m p 0"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_cow_into_owned"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "alloc_adt_needs_drop"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"

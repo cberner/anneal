@@ -773,6 +773,9 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .rangeNext
   | .cowAsBytes
   | .cowClone
+  | .cowFromSlice
+  | .cowFromVec
+  | .cowIntoOwned
   | .vecIntoIter
   | .vecIntoIterNext
   | .sliceTake

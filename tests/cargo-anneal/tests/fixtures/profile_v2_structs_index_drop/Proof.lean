@@ -1359,6 +1359,7 @@ private theorem pb_refValidInMem_u8x4_inv {m : MemoryState} {p : PtrVal}
       Trusted.MirSemantics.getElem? a.bytes (p.offsetBytes.toNat + 3) = some (.init b3 p3) := by
   unfold refValidInMem at hRef
   dsimp only at hRef
+  rw [ite_bool_false (by rfl)] at hRef
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.array (.int .i8 false) 4) &&
       !(isIteratorReceiverV2 (.array (.int .i8 false) 4) ||
           isOwnedDataTyV2 (.array (.int .i8 false) 4)))
@@ -1508,6 +1509,7 @@ private theorem pb_refValidInMem_digest_inv {m : MemoryState} {p : PtrVal}
       Trusted.MirSemantics.getElem? a.bytes (p.offsetBytes.toNat + 3) = some (.init b3 p3) := by
   unfold refValidInMem at hRef
   dsimp only at hRef
+  rw [ite_bool_false (by rfl)] at hRef
   rw [ite_bool_false (b := !isSupportedV2PointeeTy pb_digestTy &&
       !(isIteratorReceiverV2 pb_digestTy || isOwnedDataTyV2 pb_digestTy)) (by decide)] at hRef
   rw [pb_layoutOfTyV2_digest] at hRef
@@ -1604,6 +1606,7 @@ private theorem pb_refValid_arr_of {m : MemoryState} {p : PtrVal} {aid : AllocId
     refValidInMem m .shared (.array (.int .i8 false) 4) (.ptr p) = .ok () := by
   unfold refValidInMem
   dsimp only
+  rw [ite_bool_false (by rfl)]
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.array (.int .i8 false) 4) &&
       !(isIteratorReceiverV2 (.array (.int .i8 false) 4) ||
           isOwnedDataTyV2 (.array (.int .i8 false) 4)))

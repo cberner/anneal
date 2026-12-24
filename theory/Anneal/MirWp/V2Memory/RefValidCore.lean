@@ -319,8 +319,13 @@ variable [tp : TargetLayoutProfile]
 
 @[expose] noncomputable def refPtrBody (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
-  if !isSupportedV2PointeeTy pointee &&
-    !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
+  if isByteCow pointee then
+    if Mutability.beq reqMut .mut then .error .unsupported
+    else match readByteCowV2 m pointee p with
+      | .error k => .error k
+      | .ok _ => .ok ()
+  else if !isSupportedV2PointeeTy pointee &&
+      !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
     .error .unsupported
   else
     match layoutOfTyV2 pointee with
@@ -360,6 +365,42 @@ variable [tp : TargetLayoutProfile]
                 recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal
               | .ok none => .error .undefined
               | .error k => .error k
+
+/-- A valid pointer receiver with provenance has an allocation record.
+The byte Cow reader goes through the same allocation lookup as the
+ordinary sized-pointee case. -/
+theorem refPtrBody_found {m : MemoryState} {reqMut : Mutability}
+    {pt : MirTy} {aid : AllocId} {off : UInt64} {w : IntWidth}
+    (h : refPtrBody m reqMut pt ⟨some aid, off, w⟩ = .ok ()) :
+    ∃ a, findAllocation aid m.allocations = some a := by
+  cases hF : findAllocation aid m.allocations with
+  | some a => exact ⟨a, rfl⟩
+  | none =>
+    unfold refPtrBody at h
+    cases hc : isByteCow pt with
+    | true =>
+      rw [ite_bool_true hc] at h
+      let ⟨_, h0⟩ := ite_err_eq_ok h
+      unfold readByteCowV2 loadNonemptySlotV2 readBytes at h0
+      rw [hc] at h0
+      cases hLay : layoutOfTyV2 pt with
+      | none => rw [hLay] at h0; cases h0
+      | some lay =>
+        rw [hLay] at h0
+        dsimp only at h0
+        cases hz : Nat.beq lay.size 0 with
+        | true => rw [hz] at h0; cases h0
+        | false => rw [hz, hF] at h0; cases h0
+    | false =>
+      rw [ite_bool_false hc] at h
+      let ⟨_, h0⟩ := ite_err_eq_ok h
+      cases hLay : layoutOfTyV2 pt with
+      | none => rw [hLay] at h0; cases h0
+      | some lay =>
+        rw [hLay] at h0
+        dsimp only at h0
+        rw [hF] at h0
+        cases h0
 
 @[expose] noncomputable def refNestedRefBody (m : MemoryState)
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :

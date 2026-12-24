@@ -362,7 +362,7 @@ fn writes_behind_shared_references_have_no_tree_borrows_claim_live() {
         });
         lean.push_str(&format!(
             "theorem state_{func}_{target} : IsEntryState prog_{func} {query} :=\n\
-             \x20 ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩\n\
+             \x20 ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩\n\
              theorem run_{func}_{target} :\n\
              \x20   (outcome prog_{func} {query} == {outcome:?}) = true := by decide +kernel\n"
         ));

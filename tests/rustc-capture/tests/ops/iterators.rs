@@ -191,6 +191,47 @@ fn captures_slice_iterators() {
     }
 }
 
+/// Tree Borrows has rules for ranges, but not for slice iterators.
+#[test]
+fn tree_borrows_captures_range_loops_only() {
+    let args = ["--scope=crate", "--panic=abort", "--experimental-tree-borrows"];
+    let fixture = Capture::new(
+        br#"
+        pub fn a(n: usize) -> usize { let mut s = 0; for i in 0..n { s ^= i; } s }
+        pub fn b(n: usize) -> usize { let mut s = 0; for i in 0..=n { s ^= i; } s }
+        pub fn c(n: usize) -> usize { let mut s = 0; for i in (0..=n).rev() { s ^= i; } s }
+    "#,
+    );
+    let out = fixture.command().args(args).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = fixture.lean_source();
+    for (op, count) in
+        [("rangeNext", 3), ("rangeIntoIter", 3), ("rangeRev", 1), ("rangeInclusiveNew", 2)]
+    {
+        assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), count, "{op}: {lean}");
+    }
+
+    let fixture = Capture::new(
+        br#"
+        pub fn iter(d: &[u64]) -> usize { let mut n = 0; for _ in d.iter() { n ^= 1; } n }
+        pub fn iter_mut(d: &mut [u64]) { for x in d.iter_mut() { *x ^= 1; } }
+        pub fn chunks_exact(d: &[u8]) -> usize {
+            let mut n = 0;
+            for c in d.chunks_exact(8) { n ^= c.len(); }
+            n
+        }
+    "#,
+    );
+    let out = fixture.command().args(args).arg("--report-unsupported").output().unwrap();
+    let result = status(&out);
+    assert_eq!(result["status"], "unsupported", "{out:?}");
+    for name in ["iter", "iter_mut", "chunks_exact"] {
+        let call = format!("unsupported core/alloc call `core::slice::<impl [T]>::{name}`");
+        let refused = result["report"]["by_item"][name].as_array().unwrap();
+        assert!(refused.iter().any(|item| item["reason"] == call), "{name}: {result}");
+    }
+}
+
 #[test]
 fn refuses_observable_slice_iterator_layout() {
     let fixture = Capture::new(

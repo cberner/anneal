@@ -208,10 +208,10 @@ fn call_sysroot_call_and_unchecked_arith_validation() {
 }
 
 /// The feature of the build covers a callee's requirement for every caller.
-/// That needs the predicates of default Profile v2, so a build feature
-/// selects that profile and is refused under any other aliasing mode.
+/// That needs the predicates of Profile v2 or v3, so a build feature rules out
+/// Profile v1 and is refused for a concurrent program.
 #[test]
-fn build_target_feature_covers_callees_and_selects_default_profile_v2() {
+fn build_target_feature_covers_callees_and_rules_out_profile_v1() {
     use crate::ir::X86Feature::{self, Avx2, Avx512f};
 
     let program = |build, callee: Option<X86Feature>, mode| {
@@ -245,27 +245,30 @@ fn build_target_feature_covers_callees_and_selects_default_profile_v2() {
             vec![],
         )
     };
-    let default = AliasingMode::NoAliasingV2;
-    for (build, callee) in [
+    let modes = [(AliasingMode::NoAliasingV2, 2), (AliasingMode::TreeBorrowsV3, 3)];
+    for ((build, callee), (mode, profile)) in [
         (None, None),
         (Some(Avx2), None),
         (Some(Avx2), Some(Avx2)),
         (Some(Avx512f), Some(Avx2)),
         (Some(Avx512f), Some(Avx512f)),
-    ] {
-        let program = program(build, callee, default).unwrap();
+    ]
+    .into_iter()
+    .flat_map(|features| modes.map(|mode| (features, mode)))
+    {
+        let program = program(build, callee, mode).unwrap();
         assert_eq!(program.target_feature(), build);
-        assert_eq!(program.mir_profile_version(), if build.is_some() { 2 } else { 1 });
+        let v1 = build.is_none() && mode == AliasingMode::NoAliasingV2;
+        assert_eq!(program.mir_profile_version(), if v1 { 1 } else { profile });
         let field = build.map_or_else(String::new, |f| {
             format!(",\n    targetFeature := [.{}]", f.as_str())
         });
         let rendered = crate::lean::render(&program);
         let tail = format!(
             "    hasLocalPanicHandler := false{field},\n    \
-             target := Trusted.MirAst.CaptureTarget.x86_64UnknownLinuxGnu\n  }}\n\n\
-             end Captured\n\nend\n"
+             target := Trusted.MirAst.CaptureTarget.x86_64UnknownLinuxGnu\n  }}\n\n"
         );
-        assert!(rendered.ends_with(&tail), "{rendered}");
+        assert_eq!(rendered.matches(&tail).count(), 1, "{rendered}");
         let json = serde_json::to_value(&program).unwrap();
         assert_eq!(
             json.get("target_feature").and_then(|v| v.as_str()),
@@ -274,14 +277,15 @@ fn build_target_feature_covers_callees_and_selects_default_profile_v2() {
     }
     for (build, callee) in [(None, Some(Avx2)), (None, Some(Avx512f)), (Some(Avx2), Some(Avx512f))]
     {
-        let err = program(build, callee, default).unwrap_err();
-        assert!(err.contains("does not establish target-feature"), "{err}");
+        for (mode, _) in modes {
+            let err = program(build, callee, mode).unwrap_err();
+            assert!(err.contains("does not establish target-feature"), "{err}");
+        }
     }
-    for mode in [AliasingMode::ConcurrentV2, AliasingMode::TreeBorrowsV3] {
-        assert!(program(None, None, mode).is_ok());
-        let err = program(Some(Avx2), None, mode).unwrap_err();
-        assert!(err.contains("a build target feature is unsupported"), "{err}");
-    }
+    let concurrent = AliasingMode::ConcurrentV2;
+    assert!(program(None, None, concurrent).is_ok());
+    let err = program(Some(Avx2), None, concurrent).unwrap_err();
+    assert!(err.contains("a build target feature is unsupported"), "{err}");
 }
 
 #[test]

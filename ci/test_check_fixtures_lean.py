@@ -51,6 +51,10 @@ class TestCheckFixturesLean(unittest.TestCase):
             "drop.rs",
         )
         self.assertEqual(by_id["profile_v2_zerocopy"].source_kind, "zerocopy")
+        tree_borrows = [i for i, s in by_id.items() if s.tree_borrows]
+        self.assertEqual(
+            tree_borrows, [i for i in by_id if i.startswith("profile_v3_")]
+        )
         self.assertEqual(by_id["starnix/proof"].source_kind, "starnix")
         self.assertEqual(
             by_id["starnix/proof/ExecutionProof"].spec_decl,
@@ -88,6 +92,26 @@ class TestCheckFixturesLean(unittest.TestCase):
         self.assertNotIn("\nmodule\n", out_v2)
         self.assertIn("Trusted.MirSemantics.UnitTheoremV2", out_v2)
         self.assertIn("Trusted.MirSemantics.CrateV2.mk", out_v2)
+
+        out_tree_borrows = cfl.render_expected_lean(
+            profile_version=2,
+            scope_kind="crate",
+            spec_module="Spec",
+            spec_decl="Spec.specs",
+            captured_bytes=mod_cap,
+            spec_bytes=prelude_spec,
+            tree_borrows=True,
+        )
+        self.assertIn(
+            "import Trusted.MirSemantics\nimport Trusted.Framework.Bridge\n"
+            "import Captured\nimport Spec\n",
+            out_tree_borrows,
+        )
+        self.assertIn(
+            "Trusted.Framework.CrateMirEnvelopeTheorem "
+            "(_root_.Trusted.Framework.MirEnvelope.mk ",
+            out_tree_borrows,
+        )
 
     def test_compile_lean_module_enforces_canonical_flags(self) -> None:
         with tempfile.TemporaryDirectory() as td:

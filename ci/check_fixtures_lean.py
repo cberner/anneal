@@ -175,6 +175,9 @@ class FixtureSpec:
     env: tuple[tuple[str, str], ...] = ()
     source_kind: str = "local"  # "local" | "zerocopy" | "starnix"
     spec_modules: tuple[str, ...] = ()
+    # Capture with `--experimental-tree-borrows` and state the claim about a
+    # `MirEnvelope`, as `cargo-anneal` does for that profile.
+    tree_borrows: bool = False
 
 
 # Explicit compilation metadata overrides for fixtures that differ from
@@ -296,6 +299,11 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "roots": (
             "<&[u8] as byte_slice::SplitByteSlice>::split_at_unchecked",
         ),
+    },
+    "profile_v3_simd_raw_pointers": {
+        "crate_name": "simd_raw_pointers_demo",
+        "edition": "2024",
+        "tree_borrows": True,
     },
 }
 
@@ -468,6 +476,7 @@ def discover_fixtures(
                 env=tuple(ov.get("env") or ()),
                 source_kind=str(ov.get("source_kind") or "local"),
                 spec_modules=("Spec",),
+                tree_borrows=bool(ov.get("tree_borrows", False)),
             )
 
         if filters and not any(
@@ -556,9 +565,21 @@ def render_expected_lean(
     spec_decl: str,
     captured_bytes: bytes,
     spec_bytes: bytes,
+    tree_borrows: bool = False,
 ) -> str:
     """Render `Expected.lean` matching `cargo-anneal::verify`."""
-    if profile_version == 2:
+    namespace = "_root_.Trusted.MirSemantics"
+    imports = ["Trusted.MirSemantics", "Captured", spec_module]
+    if tree_borrows:
+        namespace = "_root_.Trusted.Framework"
+        imports.insert(1, "Trusted.Framework.Bridge")
+        root_name = (
+            "CrateMirEnvelopeTheorem"
+            if scope_kind == "crate"
+            else "UnitMirEnvelopeTheorem"
+        )
+        crate_ctor_ty = "MirEnvelope"
+    elif profile_version == 2:
         root_name = "CrateTheoremV2" if scope_kind == "crate" else "UnitTheoremV2"
         crate_ctor_ty = "CrateV2"
     else:
@@ -570,28 +591,26 @@ def render_expected_lean(
         and source_starts_with_module_keyword(spec_bytes)
     )
     claim = (
-        f"_root_.Trusted.MirSemantics.{root_name} "
-        f"(_root_.Trusted.MirSemantics.{crate_ctor_ty}.mk "
+        f"{namespace}.{root_name} "
+        f"({namespace}.{crate_ctor_ty}.mk "
         f"_root_.Captured.program _root_.{spec_decl})"
     )
     if expected_is_module:
+        import_lines = "".join(f"public import {name}\n" for name in imports)
         return (
             f"{EXPECTED_LICENSE_HEADER}"
             "module\nprelude\n"
-            "public import Trusted.MirSemantics\n"
-            "public import Captured\n"
-            f"public import {spec_module}\n\n"
+            f"{import_lines}\n"
             "@[expose] public section\n\n"
             "namespace Expected\n"
             f"def claim : Prop := {claim}\n"
             "end Expected\n\nend\n"
         )
+    import_lines = "".join(f"import {name}\n" for name in imports)
     return (
         f"{EXPECTED_LICENSE_HEADER}"
         "prelude\n"
-        "import Trusted.MirSemantics\n"
-        "import Captured\n"
-        f"import {spec_module}\n\n"
+        f"{import_lines}\n"
         "namespace Expected\n"
         f"def claim : Prop := {claim}\n"
         "end Expected\n"
@@ -1144,6 +1163,7 @@ def _stage_and_capture(
             "edition": spec.edition,
             "panic": spec.panic,
             "overflow_checks": spec.overflow_checks,
+            "tree_borrows": spec.tree_borrows,
             "scope_kind": spec.scope_kind,
             "roots": spec.roots,
             "instantiations": spec.instantiations,
@@ -1237,6 +1257,8 @@ def _stage_and_capture(
         cmd.extend(["--source-file", str(rust_stage / rel)])
     if spec.overflow_checks:
         cmd.append("--overflow-checks")
+    if spec.tree_borrows:
+        cmd.append("--experimental-tree-borrows")
     cmd.extend([
         "--allow-foreign-exports",
         "--shard-min-bodies",
@@ -1551,6 +1573,7 @@ def run_single_fixture(
                 spec_decl=spec.spec_decl,
                 captured_bytes=captured_bytes,
                 spec_bytes=spec_bytes,
+                tree_borrows=spec.tree_borrows,
             )
             expected_dst = lean_dir / "Expected.lean"
             expected_dst.write_text(expected_text, encoding="utf-8")

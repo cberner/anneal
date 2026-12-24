@@ -37,7 +37,8 @@ pub(in crate::extract) fn iterator_call<'tcx>(
     def: DefId,
     args: ty::GenericArgsRef<'tcx>,
 ) -> Result<Option<CoreCallOp>> {
-    if current_aliasing_mode() != AliasingMode::NoAliasingV2 {
+    let mode = current_aliasing_mode();
+    if mode == AliasingMode::ConcurrentV2 {
         return Ok(None);
     }
     let Some(path) = core_def_path(tcx, def) else { return Ok(None) };
@@ -116,6 +117,17 @@ pub(in crate::extract) fn iterator_call<'tcx>(
         }
         _ => return Ok(None),
     };
+    // Tree Borrows has rules for ranges, but not for slice iterators.
+    let range_op = matches!(
+        op,
+        CoreCallOp::RangeInclusiveNew
+            | CoreCallOp::RangeRev
+            | CoreCallOp::RangeIntoIter
+            | CoreCallOp::RangeNext
+    );
+    if mode == AliasingMode::TreeBorrowsV3 && !range_op {
+        return Ok(None);
+    }
     let inst = ty::Instance::try_resolve(tcx, env, def, args)
         .map_err(|err| format!("failed to resolve iterator call: {err:?}"))?
         .ok_or_else(|| format!("unresolved iterator call: {path}"))?;

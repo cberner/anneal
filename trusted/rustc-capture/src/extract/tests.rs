@@ -2280,6 +2280,35 @@ pub fn explicit_drop_ref<'a>(r: Ref<'a, u32>) { std::mem::drop(r); }
     );
 }
 
+/// Tree Borrows has rules for ranges, but not for slice iterators. A concurrent
+/// program can use neither.
+#[test]
+fn iterator_calls_depend_on_the_aliasing_mode() {
+    let src = "pub fn f(s: &[u8]) { for _ in 0..s.len() {} let _ = s.iter(); }";
+    crate::family::lower::tests::run_unit_tcx("iterator_modes", src, |tcx| {
+        let def = tcx.hir_crate_items(()).definitions().find(|d| tcx.def_kind(*d).is_fn_like());
+        let body = tcx.mir_drops_elaborated_and_const_checked(def.unwrap()).borrow();
+        let calls = |mode| {
+            super::types::with_aliasing_mode(mode, || {
+                let ops = body.basic_blocks.iter().filter_map(|block| {
+                    let mir::TerminatorKind::Call { func, .. } = &block.terminator().kind else {
+                        return None;
+                    };
+                    let (def, args) = func.const_fn_def().unwrap();
+                    let env = rustc_middle::ty::TypingEnv::fully_monomorphized();
+                    iterator_call(tcx, env, def, args).unwrap()
+                });
+                ops.collect::<Vec<_>>()
+            })
+        };
+        use ir::AliasingMode::*;
+        use ir::CoreCallOp::{RangeIntoIter, RangeNext, SliceIter};
+        assert_eq!(calls(NoAliasingV2), [RangeIntoIter, RangeNext, SliceIter]);
+        assert_eq!(calls(TreeBorrowsV3), [RangeIntoIter, RangeNext]);
+        assert_eq!(calls(ConcurrentV2), []);
+    });
+}
+
 #[test]
 fn sysroot_cell_map_split_lowers_and_refuses_fail_closed() {
     let src = r#"

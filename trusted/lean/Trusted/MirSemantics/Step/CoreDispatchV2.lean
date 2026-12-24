@@ -2414,9 +2414,10 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memSizeOf _ | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .optionUnwrap _
-  | .simdSplat _ | .simdFromArray _ | .simdToArray _
+  | .simdSplat _ | .simdFromArray _ | .simdToArray _ | .memZeroed _
+  | .rangeInclusiveNew | .rangeRev | .rangeIntoIter
   | .maybeUninitUninit _ | .maybeUninitNew _ | .maybeUninitZeroed _
-  | .maybeUninitAssumeInit _
+  | .maybeUninitAssumeInit _ | .x86Detect _ _
   | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
   | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
   | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _
@@ -2463,6 +2464,105 @@ noncomputable def execPtrCopyTb (st : StateTb) (op : CoreCallOp)
                 tbClearMemTagsRange dAid dstPtr.offsetBytes.toNat totalBytes st2.memTags
               | Option.none => st2.memTags
             (.ok resVal mem2, .none, { st2 with mem := mem2, memTags := tags2 })
+
+/-- The Tree Borrows accesses of a call that reads or writes through a raw
+pointer without a reference: their kind, the tag of the pointer, the size of
+each access, and where they start, in order. `none` for every other call.
+
+`ptr::{read, write}`, the unaligned forms, and the vector loads and stores that
+capture lowers to them access `size_of::<T>()` bytes at once.
+`library/core/src/ptr/mod.rs:1821,2019` and `x86/avx.rs:1725-1729` in
+`library/stdarch/crates/core_arch/src/`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1` (the first two rewrapped here):
+> "copy_nonoverlapping(src as *const u8, tmp.as_mut_ptr() as *mut u8,
+>  size_of::<T>());"
+> "copy_nonoverlapping((&raw const src) as *const u8, dst as *mut u8,
+>  size_of::<T>());"
+> "ptr::copy_nonoverlapping(
+>     mem_addr as *const u8,
+>     ptr::addr_of_mut!(dst) as *mut u8,
+>     mem::size_of::<__m256i>(),
+> );"
+
+`compiler/rustc_const_eval/src/interpret/memory.rs:775-787`, same pin, calls
+the aliasing model for the whole range and skips an access of 0 bytes, for which
+`ptr_and_alloc` is `None`:
+> "if let Some((alloc_id, offset, prov, alloc)) = ptr_and_alloc {
+>     let range = alloc_range(offset, size);
+>     if !self.memory.validation_in_progress.get() {
+>         M::before_memory_read("
+
+The masked intrinsics access one byte for each bit of the mask that is set, see
+`x86MaskedLoad` and `x86MaskedStore`.
+
+`memTags` holds the tags of pointers in memory, which none of this reads or
+records, so a value that contains a pointer is not covered. A function pointer
+has no tag, and nothing would show that an unaligned write has left half of
+one. -/
+noncomputable def tbRawAccesses? (op : CoreCallOp)
+    (args : List (MirTy × Val)) (argTags : List TbTagVal) :
+    Option (MiriAccessKind × Option Nat × Nat × List MemPlace) :=
+  let whole (kind : MiriAccessKind) (ty : MirTy) (p : PtrVal) (tag : TbTagVal) :=
+    match layoutOfTyV2 ty with
+    | Option.none => Option.none
+    | Option.some lay =>
+      if tyHasRefV2 ty || tyHasRawPtrTb ty || tyHasFnPtrV2 ty then Option.none
+      else
+        Option.some (kind, tbExtractPtrTag? tag, lay.size,
+          match p.allocId with
+          | Option.some aid =>
+            if Nat.beq lay.size 0 then [] else [⟨aid, p.offsetBytes.toNat⟩]
+          | Option.none => [])
+  let masked (kind : MiriAccessKind) (k : ScalarVal) (p : PtrVal)
+      (tag : TbTagVal) :=
+    Option.some (kind, tbExtractPtrTag? tag, 1,
+      (List.range 64).filterMap (fun i =>
+        if Nat.beq (x86Bit k.bits.toNat i) 0 then Option.none
+        else x86ElementPlace p i))
+  match op, args, argTags with
+  | .ptrRead _ ty, [(_, .ptr p)], [t]
+  | .ptrReadUnaligned _ ty, [(_, .ptr p)], [t] => whole .read ty p t
+  | .ptrWrite ty, [(_, .ptr p), _], [t, _]
+  | .ptrWriteUnaligned ty, [(_, .ptr p), _], [t, _] => whole .write ty p t
+  | .x86 .mm512MaskzLoaduEpi8, [(_, .scalar k), (_, .ptr p)], [_, t] =>
+    masked .read k p t
+  | .x86 .mm512MaskStoreuEpi8, [(_, .ptr p), (_, .scalar k), _], [t, _, _] =>
+    masked .write k p t
+  | _, _, _ => Option.none
+
+/-- Make Tree Borrows accesses of `size` bytes at `places`. A write overwrites
+the pointers that were there, and so their tags. -/
+noncomputable def tbAccessPlaces (kind : MiriAccessKind) (tag : Option Nat)
+    (size : Nat) : List MemPlace → StateTb → Except FaultKind StateTb
+  | [], st => .ok st
+  | place :: rest, st =>
+    match tbAccessMem st (Option.some place.allocId) tag place.offset size
+        kind with
+    | .error k => .error k
+    | .ok st1 =>
+      tbAccessPlaces kind tag size rest
+        (match kind with
+        | .read => st1
+        | .write =>
+          { st1 with memTags :=
+              tbClearMemTagsRange place.allocId place.offset size st1.memTags })
+
+/-- Execute a call of `tbRawAccesses?` under Tree Borrows. The call checks the
+pointer, the bytes and the types, and gives the result as in Profile v2. Its
+accesses must then be permitted for the tag of the pointer. -/
+noncomputable def execRawAccessTb (st : StateTb) (op : CoreCallOp)
+    (args : List (MirTy × Val)) (argTags : List TbTagVal) (dstTy : MirTy) :
+    CoreCallOutcome × TbTagVal × StateTb :=
+  match tbRawAccesses? op args argTags with
+  | Option.none => (.fault .unsupported, .none, st)
+  | Option.some (kind, tag, size, places) =>
+    match execCoreCallOpWithMemOutcome st.mem op args dstTy with
+    | .fault k => (.fault k, .none, st)
+    | .panicked => (.panicked, .none, st)
+    | .ok resVal mem2 =>
+      match tbAccessPlaces kind tag size places st with
+      | .error k => (.fault k, .none, st)
+      | .ok st1 => (.ok resVal mem2, .none, { st1 with mem := mem2 })
 
 /-- Whether `wrapperTy` is a single-field `#[repr(transparent)]` struct
 wrapping `inner` at offset `0` with identical size and alignment (matching
@@ -2576,6 +2676,43 @@ noncomputable def tbCellWriteVal (st : StateTb) (inner : MirTy) (p : PtrVal)
           let cleared := tbClearMemTagsRange aid off lay.size st1.memTags
           let tags2 := tbRecordValTags aid off inner newVal newTag cleared
           .ok { st1 with mem := mem2, memTags := tags2 }
+
+/-- Execute `CoreCallOp.rangeNext` for the range of type `ty` at `p`, which
+`self` borrows with the tag `selfTag`. The result is that of Profile v2.
+`library/core/src/iter/range.rs:900-907`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
+> "if self.start < self.end {
+>     let old = self.start;
+>     // SAFETY: just checked precondition
+>     self.start = unsafe { Step::forward_unchecked(old, 1) };
+>     Some(old)
+> } else {
+>     None
+> }"
+
+A call that returns an item writes one field. The rule writes the whole range,
+which can only take more permissions away from other pointers. -/
+noncomputable def execRangeNextTb (st : StateTb) (ty : MirTy) (p : PtrVal)
+    (selfTag : TbTagVal) (args : List (MirTy × Val)) (dstTy : MirTy) :
+    CoreCallOutcome × TbTagVal × StateTb :=
+  match layoutOfTyV2 ty with
+  | Option.none => (.fault .unsupported, .none, st)
+  | Option.some lay =>
+    match tbCellReadVal st ty p selfTag
+        { id := 0, size := lay.size, alignLog2 := lay.alignLog2
+          fieldOffsets := [] } with
+    | .error k => (.fault k, .none, st)
+    | .ok (_, _, st1) =>
+      match execCoreCallOpWithMemOutcome st1.mem .rangeNext args dstTy with
+      | .fault k => (.fault k, .none, st1)
+      | .panicked => (.panicked, .none, st1)
+      | .ok (.optionVal Option.none) mem1 =>
+        (.ok (.optionVal Option.none) mem1, .none, { st1 with mem := mem1 })
+      | .ok item mem1 =>
+        match tbAccessMem st1 p.allocId (tbExtractPtrTag? selfTag)
+            p.offsetBytes.toNat lay.size .write with
+        | .error k => (.fault k, .none, st1)
+        | .ok st2 => (.ok item mem1, .none, { st2 with mem := mem1 })
 
 /-- Extract inner provenance tag from a 1-layer transparent wrapper tag
 (`.seq [tv]`), failing closed if `inner` carries references or raw pointers
@@ -2803,6 +2940,9 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
                 let cleared := tbClearMemTagsRange aid p.offsetBytes.toNat lay.size st2.memTags
                 let tags2 := tbRecordValTags aid p.offsetBytes.toNat optTy (.adtVal 0 (.tuple [])) .none cleared
                 (.ok oldVal mem2, oldTv, { st2 with mem := mem2, memTags := tags2 })
+  | .rangeNext, [(.ref .mut ty, .ptr p)], t0 :: _ =>
+    runSlice .mut .mut ty (.ptr p) t0 fun st1 selfTag =>
+      execRangeNextTb st1 ty p selfTag args dstTy
   | .optionUnwrap inner, [(.adtEnum _ _, .adtVal _ _)], t0 :: _ =>
     match execCoreCallOpWithVTablesOutcome vtables st.mem op args dstTy with
     | .fault k => (.fault k, .none, st)
@@ -2971,6 +3111,12 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
                 tbClearMemTagsRange aid p.offsetBytes.toNat lay.size st2.memTags
               | Option.none => st2.memTags
             reborrowRes { st2 with memTags := tags2 } resV mem2 selfTag
+  | .ptrRead _ _, _, _
+  | .ptrReadUnaligned _ _, _, _
+  | .ptrWrite _, _, _
+  | .ptrWriteUnaligned _, _, _
+  | .x86 .mm512MaskzLoaduEpi8, _, _
+  | .x86 .mm512MaskStoreuEpi8, _, _ => execRawAccessTb st op args argTags dstTy
   | .ptrAdd _ _, _, t0 :: _
   | .ptrOffset _ _, _, t0 :: _
   | .ptrSub _ _, _, t0 :: _

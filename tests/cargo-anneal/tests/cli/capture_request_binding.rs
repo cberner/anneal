@@ -405,19 +405,28 @@ fn capture_target_feature_forwards_flag_and_authenticates_both_records() {
         let in_program = |value: &str| format!(r#""target_feature":{value},"#);
         let (this, that) = (format!("\"{feature}\""), format!("\"{other}\""));
 
-        // Only the default Profile v2 reads the feature.
-        for v in [0, 1, 3, 4] {
-            e.chk(
-                Route::Direct,
-                flags,
-                &manifest(v, &in_cfg(&this), &in_program(&this)),
-                ok,
-                (2, "tool_failed", &format!("unsupported captured MIR profile version {v}")),
-            );
+        // The feature leaves the profile of the request. Profile v1, which
+        // does not check the feature, is not one of them.
+        let tb_flags = &[flags, &["--experimental-tree-borrows"][..]].concat();
+        let tb_cfg = format!(r#","experimental_tree_borrows":true{}"#, in_cfg(&this));
+        for (flags, cfg, profile) in [(&flags[..], in_cfg(&this), 2), (&tb_flags[..], tb_cfg, 3)] {
+            for v in [0, 1, 2, 3, 4] {
+                let version = format!("unsupported captured MIR profile version {v}");
+                // Matching records pass this check. The stub then has no Lean
+                // file.
+                let detail = if v == profile { "No such file or directory" } else { &version };
+                e.chk(
+                    Route::Direct,
+                    flags,
+                    &manifest(v, &cfg, &in_program(&this)),
+                    ok,
+                    (2, "tool_failed", detail),
+                );
+            }
+            let forwarded = std::fs::read_to_string(e.0.path().join("args")).unwrap();
+            let args: Vec<_> = forwarded.lines().collect();
+            assert!(args.windows(2).any(|w| w == ["--target-feature", feature]), "{forwarded}");
         }
-        let forwarded = std::fs::read_to_string(e.0.path().join("args")).unwrap();
-        let args: Vec<_> = forwarded.lines().collect();
-        assert!(args.windows(2).any(|w| w == ["--target-feature", feature]), "{forwarded}");
 
         // Each record must name the requested feature.
         for (cfg, program) in [
@@ -431,6 +440,9 @@ fn capture_target_feature_forwards_flag_and_authenticates_both_records() {
             (in_cfg(&format!("\"+{feature}\"")), in_program(&this)),
         ] {
             e.chk(Route::Direct, flags, &manifest(2, &cfg, &program), ok, (2, "tool_failed", diff));
+            let cfg = format!(r#","experimental_tree_borrows":true{cfg}"#);
+            let tb = manifest(3, &cfg, &program);
+            e.chk(Route::Direct, tb_flags, &tb, ok, (2, "tool_failed", diff));
         }
 
         // A baseline request never accepts a capture for more hardware.
@@ -449,19 +461,10 @@ fn capture_target_feature_forwards_flag_and_authenticates_both_records() {
         }
         let forwarded = std::fs::read_to_string(e.0.path().join("args")).unwrap();
         assert!(!forwarded.contains("--target-feature"), "{forwarded}");
-
-        // Matching records pass this check. The stub then has no Lean file.
-        e.chk(
-            Route::Direct,
-            flags,
-            &manifest(2, &in_cfg(&this), &in_program(&this)),
-            ok,
-            (2, "tool_failed", "No such file or directory"),
-        );
     }
 
-    // No other value, sign or list, and none of the modes whose semantics do
-    // not read the feature, gets as far as running capture.
+    // No other value, sign or list, and no concurrent request, gets as far as
+    // running capture.
     std::fs::remove_file(e.0.path().join("args")).unwrap();
     for flags in [
         &["--target-feature", "+avx2"][..],
@@ -469,7 +472,6 @@ fn capture_target_feature_forwards_flag_and_authenticates_both_records() {
         &["--target-feature", "avx"],
         &["--target-feature", "baseline"],
         &["--target-feature", "avx2", "--concurrent"],
-        &["--target-feature", "avx2", "--experimental-tree-borrows"],
     ] {
         let output = command(Route::Direct, e.0.path())
             .args([

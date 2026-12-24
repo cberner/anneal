@@ -1235,6 +1235,71 @@ fn profile_v2_admits_phantom_data_zst_and_preserves_unpin_freeze_refusals() {
 }
 
 #[test]
+fn captures_phantom_data_aggregates_without_lowering_marker_arguments() {
+    let src = br#"
+        use core::marker::PhantomData;
+        pub struct Tree<K> { pub root: u32, keys: PhantomData<K> }
+        pub fn new(root: u32) -> Tree<u64> { Tree { root, keys: PhantomData } }
+        pub fn new_fn(root: u32) -> Tree<fn() -> u64> {
+            Tree { root, keys: PhantomData }
+        }
+        pub fn opaque(root: u32) -> Tree<core::time::Duration> {
+            Tree { root, keys: PhantomData }
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let fixture = Capture::new(src);
+        let out = fixture
+            .command()
+            .args(flags)
+            .args(["--select=new", "--select=new_fn", "--select=opaque", "--panic=abort"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = fixture.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        assert_eq!(bodies.len(), 3, "{manifest}");
+        for body in bodies {
+            let ret = &body["local_tys"][0];
+            assert_eq!(ret["layout"]["size"], 4, "{ret}");
+            assert_eq!(ret["fields"][1]["kind"], "unit", "{ret}");
+            let statements = body["blocks"][0]["statements"].as_array().unwrap();
+            assert!(
+                statements.iter().any(|s| {
+                    let rhs = &s["value"];
+                    rhs["kind"] == "aggregate_tuple"
+                        && rhs["fields"].as_array().is_some_and(Vec::is_empty)
+                }),
+                "{body}"
+            );
+        }
+
+        // A real field of the same unmodeled type still needs its own model.
+        let bad = Capture::new(
+            br#"
+                pub struct Real { pub value: core::time::Duration }
+                pub fn selected(t: Real) -> Real { t }
+            "#,
+        );
+        let out = bad
+            .command()
+            .args(flags)
+            .args(["--select=selected", "--panic=abort"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{flags:?}: {out:?}");
+        let fail = status(&out);
+        assert_eq!(fail["status"], "unsupported", "{fail}");
+        let reason = fail["unsupported"][0]["reason"].as_str().unwrap_or("");
+        assert!(
+            reason.contains("unsupported type: ") && reason.contains("::time::Duration"),
+            "{fail}"
+        );
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn tree_borrows_v3_captures_nested_reference_structs_and_ref_ref_signatures() {
     // Shapes modeled on the zlib-rs inflate state: `InflateStream.state` is a
     // `&mut State`, and `State.head` is an `Option<&mut gz_header>`, which

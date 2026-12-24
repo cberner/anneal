@@ -34,6 +34,7 @@ const RUN_END_DEFS: &str = r#"
 use core::{
     cell::{Cell, UnsafeCell},
     mem::transmute,
+    num::NonZeroUsize,
 };
 
 // References that a function stores behind an argument.
@@ -249,11 +250,117 @@ pub fn set_level_raw(config: &mut Config<'_>, level: u8) {
     unsafe { *p = level };
 }
 
-// A function that writes through a `&mut` that is behind a shared reference.
+// Functions that write to a place that their caller shares, because a reference
+// on the way there is a shared one.
 
 pub fn write_behind(x: &&mut u8) {
     let x = &raw const *x as *const *mut u8;
     unsafe { **x = 2 };
+}
+
+pub fn write_back(x: &&mut u8) {
+    let x = &raw const *x as *const *mut u8;
+    unsafe {
+        let old = **x;
+        **x = old;
+    }
+}
+
+pub fn write_shared(x: &mut &u8) {
+    let x = &raw mut *x as *mut *mut u8;
+    unsafe { **x = 2 };
+}
+
+pub fn write_last(x: &mut &[u8]) {
+    let bytes = &raw const **x as *mut u8;
+    let last = x.len().wrapping_sub(1);
+    unsafe { *bytes.add(last) = 2 };
+}
+
+pub fn write_nonzero(x: &&mut NonZeroUsize) {
+    let x = &raw const *x as *const *mut NonZeroUsize;
+    unsafe { **x = NonZeroUsize::MIN };
+}
+
+pub enum Payload {
+    Empty,
+    Byte(u8),
+}
+
+pub fn write_payload(x: &&mut Payload) {
+    let x = &raw const *x as *const *mut Payload;
+    unsafe { **x = Payload::Empty };
+}
+
+#[repr(u64)]
+pub enum Code {
+    Low = 5,
+    High = 13,
+}
+
+pub fn write_code(x: &&mut Code) {
+    let x = &raw const *x as *const *mut Code;
+    unsafe { **x = Code::High };
+}
+
+pub fn write_option(x: &Option<&mut u8>) {
+    let x = &raw const *x as *const *mut u8;
+    unsafe { **x = 2 };
+}
+
+pub fn write_optional(x: Option<&&mut u8>) {
+    if let Some(x) = x {
+        let x = &raw const *x as *const *mut u8;
+        unsafe { **x = 2 };
+    }
+}
+
+pub fn write_window(x: &Window<'_>) {
+    let x = &raw const x.byte as *const *mut u8;
+    unsafe { **x = 2 };
+}
+
+pub struct Deep<'a, T> {
+    value: &'a mut T,
+}
+
+pub fn write_field_nonzero(x: &Deep<'_, NonZeroUsize>) {
+    let x = &raw const x.value as *const *mut NonZeroUsize;
+    unsafe { **x = NonZeroUsize::MIN };
+}
+
+pub fn write_field_payload(x: &Deep<'_, Payload>) {
+    let x = &raw const x.value as *const *mut Payload;
+    unsafe { **x = Payload::Empty };
+}
+
+pub fn write_deep_nonzero(x: &mut &Deep<'_, NonZeroUsize>) {
+    let x = &raw const x.value as *const *mut NonZeroUsize;
+    unsafe { **x = NonZeroUsize::MIN };
+}
+
+pub fn write_deep_payload(x: &mut &Deep<'_, Payload>) {
+    let x = &raw const x.value as *const *mut Payload;
+    unsafe { **x = Payload::Empty };
+}
+
+// Functions that only read such a place, or write to one that only their caller
+// can use.
+
+pub fn read_behind(x: &&mut u8, to: &mut u8) {
+    let x = &raw const *x as *const *const u8;
+    let to = &raw mut *to;
+    unsafe { *to = **x };
+}
+
+pub fn write_through(x: &mut &mut u8) {
+    let x = &raw mut *x as *mut *mut u8;
+    unsafe { **x = 2 };
+}
+
+pub fn write_next(x: &Window<'_>) {
+    let reads = x.reads.as_ptr();
+    unsafe { *reads += 1 };
 }
 
 // Function pointers, which the caller can call.
@@ -615,6 +722,110 @@ pub fn miri_write_behind_ub() -> u8 {
     write_behind(&x);
     *shared
 }
+pub fn miri_write_back_ub() -> u8 {
+    let mut byte = black_box(1);
+    let x = &mut byte;
+    let shared = &*x;
+    write_back(&x);
+    *shared
+}
+pub fn miri_write_shared_ub() -> u8 {
+    let byte = black_box(1);
+    write_shared(&mut &byte);
+    byte
+}
+pub fn miri_write_last_ub() -> u8 {
+    let bytes = black_box([1, 1]);
+    write_last(&mut &bytes[..]);
+    bytes[0]
+}
+pub fn miri_write_nonzero_ub() -> u8 {
+    let mut word = black_box(NonZeroUsize::MAX);
+    let x = &mut word;
+    let shared = &*x;
+    write_nonzero(&x);
+    shared.get() as u8
+}
+pub fn miri_write_payload_ub() -> u8 {
+    let mut payload = black_box(Payload::Byte(1));
+    let x = &mut payload;
+    let Payload::Byte(shared) = &*x else { return 0 };
+    write_payload(&x);
+    *shared
+}
+pub fn miri_write_code_ub() -> u8 {
+    let mut code = black_box(Code::Low);
+    let x = &mut code;
+    let shared = &*x;
+    write_code(&x);
+    matches!(shared, Code::Low) as u8
+}
+pub fn miri_write_option_ub() -> u8 {
+    let mut byte = black_box(1);
+    let x = Some(&mut byte);
+    let shared = x.as_deref().unwrap();
+    write_option(&x);
+    *shared
+}
+pub fn miri_write_optional_ub() -> u8 {
+    let mut byte = black_box(1);
+    let x = &mut byte;
+    let shared = &*x;
+    write_optional(Some(&x));
+    *shared
+}
+pub fn miri_write_window_ub() -> u8 {
+    let mut byte = black_box(1);
+    let window = Window { byte: &mut byte, reads: Cell::new(0) };
+    let shared = &*window.byte;
+    write_window(&window);
+    *shared
+}
+fn write_deep<T>(value: T, write: impl FnOnce(&mut &Deep<'_, T>), read: fn(&T) -> u8) -> u8 {
+    let mut value = black_box(value);
+    let deep = Deep { value: &mut value };
+    let shared = &*deep.value;
+    write(&mut &deep);
+    read(shared)
+}
+fn low_byte(word: &NonZeroUsize) -> u8 {
+    word.get() as u8
+}
+fn payload_byte(payload: &Payload) -> u8 {
+    if let Payload::Byte(byte) = payload { *byte } else { 0 }
+}
+pub fn miri_write_field_nonzero_ub() -> u8 {
+    write_deep(NonZeroUsize::MAX, |x| write_field_nonzero(x), low_byte)
+}
+pub fn miri_write_field_payload_ub() -> u8 {
+    write_deep(Payload::Byte(1), |x| write_field_payload(x), payload_byte)
+}
+pub fn miri_write_deep_nonzero_ub() -> u8 {
+    write_deep(NonZeroUsize::MAX, |x| write_deep_nonzero(x), low_byte)
+}
+pub fn miri_write_deep_payload_ub() -> u8 {
+    write_deep(Payload::Byte(1), |x| write_deep_payload(x), payload_byte)
+}
+pub fn miri_read_behind() -> u8 {
+    let (mut one, mut two) = (black_box(1), 2);
+    let x = &mut one;
+    let shared = &*x;
+    read_behind(&x, &mut two);
+    *shared + two
+}
+pub fn miri_write_through() -> u8 {
+    let mut byte = black_box(1);
+    let mut x = &mut byte;
+    write_through(&mut x);
+    *x
+}
+pub fn miri_write_next() -> u8 {
+    let mut byte = black_box(1);
+    let window = Window { byte: &mut byte, reads: Cell::new(0) };
+    let (byte, reads) = (&*window.byte, &window.reads);
+    write_next(&window);
+    *byte + reads.get() as u8
+}
 fn five() -> u8 {
     5
 }
@@ -827,17 +1038,20 @@ fn config(verbose: u64, offset: u8) -> LeanAllocation {
     config
 }
 
+/// The allocation that the reference `arg`, or the one in its `Some`, points
+/// to.
+fn target(arg: &LeanVal) -> Option<u64> {
+    match arg {
+        LeanVal::Ptr(ptr) | LeanVal::SlicePtr { ptr, .. } => ptr.alloc_id,
+        LeanVal::OptionVal(arg) => target(arg.as_deref()?),
+        _ => None,
+    }
+}
+
 /// `query` with only the memory that its arguments lead to. The entry domain
 /// has no caller with pointers in other memory (`callerBytesPlainTb`).
 fn reached(query: &LeanQuery) -> LeanQuery {
-    let mut ids: Vec<_> = query
-        .args
-        .iter()
-        .filter_map(|arg| match arg {
-            LeanVal::Ptr(ptr) | LeanVal::SlicePtr { ptr, .. } => ptr.alloc_id,
-            _ => None,
-        })
-        .collect();
+    let mut ids: Vec<_> = query.args.iter().filter_map(target).collect();
     let mut next = 0;
     while let Some(&id) = ids.get(next) {
         for allocation in query.caller_mem.iter().filter(|a| a.alloc_id == id) {
@@ -910,6 +1124,22 @@ fn run_end_tb_differential_probes_pass_live() {
         on(pointers, byte, caller_mem)
     };
     let with = |pointers: &[u64], byte| query(pointers, byte, 1, config(2, 0));
+    // Allocation 2 has a reference to `target`, which is allocation 4, or to
+    // allocation 3, which has the reference to `target`.
+    let behind = |target| on(&[2], None, vec![allocation(2, 3, &[0; 8], Some(4)), target]);
+    let deep = |target| {
+        let slot = |alloc_id, to| allocation(alloc_id, 3, &[0; 8], Some(to));
+        on(&[2], None, vec![slot(2, 3), slot(3, 4), target])
+    };
+    let word = || allocation(4, 3, &[1, 0, 0, 0, 0, 0, 0, 0], None);
+    let payload = || allocation(4, 0, &[1, 1], None);
+    let code = allocation(4, 3, &[5, 0, 0, 0, 0, 0, 0, 0], None);
+    // Allocation 2 has a reference to the two bytes in allocation 4.
+    let mut pair = behind(allocation(4, 0, &[1, 1], None));
+    pair.caller_mem[0].bytes.extend(le_bytes_with_prov(&[2, 0, 0, 0, 0, 0, 0, 0], None));
+    // `Some` of the first of these references.
+    let mut optional = with(&[3], None);
+    optional.args[0] = LeanVal::OptionVal(Some(Box::new(optional.args[0].clone())));
     // The byte in allocation `alloc_id` as a slice or a `str`, and then `byte`.
     let text = |alloc_id, byte| {
         let mut query = with(&[], byte);
@@ -994,12 +1224,28 @@ fn run_end_tb_differential_probes_pass_live() {
             Impossible,
             Returns,
         ),
-        // The machine does not notice this write (#148). But the entry domain
-        // has a caller whose `*x` leads to the place behind `x`, where the
-        // write is undefined behavior. No safe code can build it (#149), but
-        // while it is there, a claim about all callers of `write_behind` is
-        // false.
-        ("write_behind_ub", "write_behind", with(&[3], None), Undefined, Returns),
+        // Safe code can have another reference to a place that it shares, which
+        // any write there ends, also one that does not change the value.
+        ("write_behind_ub", "write_behind", with(&[3], None), Undefined, Refused),
+        ("write_back_ub", "write_back", with(&[3], None), Undefined, Refused),
+        ("write_shared_ub", "write_shared", with(&[3], None), Undefined, Refused),
+        ("write_last_ub", "write_last", pair, Undefined, Refused),
+        ("write_nonzero_ub", "write_nonzero", behind(word()), Undefined, Refused),
+        ("write_payload_ub", "write_payload", behind(payload()), Undefined, Refused),
+        ("write_code_ub", "write_code", behind(code), Undefined, Refused),
+        ("write_option_ub", "write_option", with(&[3], None), Undefined, Refused),
+        ("write_optional_ub", "write_optional", optional, Undefined, Refused),
+        ("write_window_ub", "write_window", with(&[9], None), Undefined, Refused),
+        ("write_field_nonzero_ub", "write_field_nonzero", behind(word()), Undefined, Refused),
+        ("write_field_payload_ub", "write_field_payload", behind(payload()), Undefined, Refused),
+        // The machine has undefined behavior where it loads a reference like
+        // `&Deep` from memory, which is more than Rust has.
+        ("write_deep_nonzero_ub", "write_deep_nonzero", deep(word()), Undefined, Faults),
+        ("write_deep_payload_ub", "write_deep_payload", deep(payload()), Undefined, Faults),
+        // The entry domain also has a caller whose reference leads to the place
+        // that it is stored in. No safe code can build it (#149), and the write
+        // is undefined behavior there. `write_code` has no such caller, because
+        // no aligned pointer has the value of a `Code`.
         (
             "write_behind_self",
             "write_behind",
@@ -1007,6 +1253,9 @@ fn run_end_tb_differential_probes_pass_live() {
             Impossible,
             Faults,
         ),
+        ("read_behind", "read_behind", with(&[3, 4], None), Reads(2), Returns),
+        ("write_through", "write_through", with(&[3], None), Reads(2), Returns),
+        ("write_next", "write_next", with(&[9], None), Reads(2), Returns),
         ("make_fn_ub", "make_fn", with(&[11], None), Undefined, Refused),
         ("store_fn_ub", "store_fn", with(&[12, 11], None), Undefined, Refused),
         ("copy_fn", "copy_fn", with(&[12, 13], None), Reads(6), Returns),

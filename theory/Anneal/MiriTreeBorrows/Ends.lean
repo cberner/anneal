@@ -353,9 +353,9 @@ theorem places_kept {st : StateTb} {ty : MirTy} {v : Val} {tag : TbTagVal}
   unfold tbPlacesKept
   dsimp only
   rw [hreturned]
-  unfold tbArgPlaces
-  rw [flat_args hargs]
-  rfl
+  unfold tbPlacesBefore tbArgPlaces
+  rw [flat_args hargs, flat_args hargs]
+  cases st.run.rawPtrsUsed <;> rfl
 
 end Places
 

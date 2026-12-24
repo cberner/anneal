@@ -962,6 +962,7 @@ impl Program {
         bodies: Vec<Body>,
         vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
+        let _scope = aliasing_mode.enter();
         if let Scope::SelectedUnit { roots, instantiations } = &scope
             && roots.is_empty()
             && instantiations.is_empty()
@@ -992,6 +993,24 @@ impl Program {
                  ConcurrentV2 (mirProfileVersion = 2) program",
                 body.identity
             ));
+        }
+        // A body that was checked in the default mode may have locals whose
+        // references no other model follows.
+        let admits = |ty: &Ty| match aliasing_mode {
+            AliasingMode::NoAliasingV2 => true,
+            AliasingMode::ConcurrentV2 => ty.is_supported_v2_local(),
+            AliasingMode::TreeBorrowsV3 => ty.is_supported_tb_local(),
+        };
+        for body in &bodies {
+            if let Some(ty) =
+                body.local_tys.iter().find(|ty| ty.needs_ref_holder_v2() && !admits(ty))
+            {
+                return Err(format!(
+                    "a local of body `{}` leads to a place with references, which {aliasing_mode:?} \
+                     does not follow: {ty:?}",
+                    body.identity
+                ));
+            }
         }
         // Only the default Profile v2 predicates check hardware requirements.
         if target_feature.is_some() && aliasing_mode != AliasingMode::NoAliasingV2 {

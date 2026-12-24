@@ -28,8 +28,8 @@ use crate::{
         Ty, UnwindAction,
     },
     memory::{
-        MemPlace, MemoryState, TargetEndian, layout_of_ty, load_indirect, refs_valid_in_mem_list,
-        values_disjoint,
+        MemPlace, MemoryState, TargetEndian, args_fault, layout_of_ty, load_indirect, refs_fault,
+        refs_valid_in_mem_list, values_disjoint,
     },
     value::{
         FaultDetail, OrderingVal, PtrVal, UbClass, Val, check_args_match, check_val,
@@ -174,21 +174,24 @@ fn args_match(args: &[(Ty, Val)], params: &[Ty]) -> bool {
     args.len() == params.len() && args.iter().zip(params).all(|((ty, _), p)| ty.structural_eq(p))
 }
 
-/// Fail unless the values are valid and may be held at the same time.
+/// Fail with `fault` unless the values are valid and may be held at the same
+/// time.
 fn check_held_together(
     mem: &MemoryState,
     endian: TargetEndian,
     tys: &[Ty],
     vals: &[Val],
+    fault: fn(&[Ty], FaultDetail) -> FaultDetail,
 ) -> Checked {
-    refs_valid_in_mem_list(mem, endian, tys, vals)?;
+    refs_valid_in_mem_list(mem, endian, tys, vals).map_err(|err| fault(tys, err))?;
     if values_disjoint(mem, endian, tys, vals) {
         Ok(())
     } else {
-        Err(FaultDetail::undefined_classified(
+        let overlap = FaultDetail::undefined_classified(
             UbClass::InvalidReferenceProduced,
             "overlapping mutable reference arguments in a call",
-        ))
+        );
+        Err(fault(tys, overlap))
     }
 }
 
@@ -260,7 +263,7 @@ impl MachineState {
         if !types_match || !check_args_match(&vals, params, true) {
             return Err(unsupported("call arguments disagree with callee parameter types"));
         }
-        check_held_together(&self.mem, config.endian, params, &vals)?;
+        check_held_together(&self.mem, config.endian, params, &vals, args_fault)?;
         self.frames.push(FrameState {
             def_id: callee,
             block_idx: 0,
@@ -359,7 +362,7 @@ impl MachineState {
                 args
             }
             (CallVia::RefPartialEq { .. }, [_, _], _) => {
-                check_held_together(&self.mem, endian, &tys, &vals)?;
+                check_held_together(&self.mem, endian, &tys, &vals, refs_fault)?;
                 let mut inner_args = Vec::with_capacity(args.len());
                 for (ty, val) in &args {
                     let inner_ty = shared(ty).filter(|inner| shared(inner).is_some());
@@ -378,7 +381,7 @@ impl MachineState {
                 if !box_ty.structural_eq(dst_ty) {
                     return Err(unsupported("Box::clone of another box type"));
                 }
-                check_held_together(&self.mem, endian, &tys, &vals)?;
+                check_held_together(&self.mem, endian, &tys, &vals, refs_fault)?;
                 let Val::BoxPtr { ptr, len: None } = self.load_thin(&box_ty, *ptr, endian)? else {
                     return Err(unsupported("Box::clone of an unsized box"));
                 };
@@ -487,7 +490,7 @@ impl MachineState {
             return Err(unsupported("trait method called on another receiver"));
         };
         let (tys, vals): (Vec<Ty>, Vec<Val>) = args.iter().cloned().unzip();
-        check_held_together(&self.mem, config.endian, &tys, &vals)?;
+        check_held_together(&self.mem, config.endian, &tys, &vals, args_fault)?;
         let method = self
             .mem
             .vtable(vtable)

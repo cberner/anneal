@@ -13,7 +13,7 @@ use alloc::collections::BTreeSet;
 use super::{
     AllocByte, PtrVal, ScalarVal, Val, is_borrowed_bound, is_borrowed_key, is_borrowed_range_enum,
     is_byte_cow, is_key_enum_receiver, is_opaque_handle_admitted, is_opaque_storage_ok,
-    is_opaque_val, is_rec_ty_well_formed,
+    is_opaque_val, is_rec_ty_well_formed, is_ref_data_ty_v2, is_ref_holder_ty_v2,
 };
 use crate::{
     ir::{EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability, SimdElemTy, StructTy, Ty},
@@ -386,7 +386,7 @@ pub fn has_heap_handle_v2(ty: &Ty) -> bool {
 }
 
 /// Whether a value of `ty` leads to a heap handle that is itself behind a
-/// buffer or a reference, or to a key behind two references
+/// buffer or a reference, or to a reference behind a reference
 /// (`Trusted.MirSemantics.tyHasNestedHeapHandleV2`).
 pub fn has_nested_heap_handle_v2(ty: &Ty) -> bool {
     match ty {
@@ -394,7 +394,10 @@ pub fn has_nested_heap_handle_v2(ty: &Ty) -> bool {
         Ty::Vec { elem } => has_heap_handle_v2(elem),
         Ty::Box { pointee } | Ty::Ref { pointee, .. } => match pointee.as_ref() {
             Ty::Slice { elem } => has_heap_handle_v2(elem),
-            other => has_heap_handle_v2(other),
+            other => {
+                has_heap_handle_v2(other)
+                    || matches!(ty, Ty::Ref { .. }) && is_ref_holder_ty_v2(other)
+            }
         },
         Ty::Array { elem: inner, .. } | Ty::Option { elem: inner } | Ty::UnsafeCell { inner } => {
             has_nested_heap_handle_v2(inner)
@@ -635,7 +638,7 @@ pub fn is_ref_enum_ty_v2(ty: &Ty) -> bool {
 /// Whether a value of `ty` holds a reference, raw pointer or trait-object part
 /// without following a `Vec` or `Box`
 /// (`Trusted.MirSemantics.tyHasPtrOrRefLeafV2`).
-fn has_ptr_or_ref_leaf_v2(ty: &Ty) -> bool {
+pub(crate) fn has_ptr_or_ref_leaf_v2(ty: &Ty) -> bool {
     match ty {
         Ty::Ref { .. } | Ty::RawPtr { .. } | Ty::DynTrait { .. } | Ty::DynMetadata { .. } => true,
         Ty::Array { elem: inner, .. }
@@ -650,6 +653,30 @@ fn has_ptr_or_ref_leaf_v2(ty: &Ty) -> bool {
         Ty::Struct(sty) => sty.fields.iter().any(has_ptr_or_ref_leaf_v2),
         Ty::Union(uty) => uty.fields.iter().any(has_ptr_or_ref_leaf_v2),
         Ty::AdtEnum(aty) => aty.variants.iter().any(has_ptr_or_ref_leaf_v2),
+        _ => false,
+    }
+}
+
+/// Whether a place of type `ty` holds a reference, or owns a buffer that does
+/// (`Trusted.MirSemantics.tyHasRefLeafV2`).
+pub(crate) fn has_ref_leaf_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::Ref { .. } => true,
+        Ty::Slice { elem: inner }
+        | Ty::Array { elem: inner, .. }
+        | Ty::Vec { elem: inner }
+        | Ty::Box { pointee: inner }
+        | Ty::Option { elem: inner }
+        | Ty::RangeTo { elem: inner }
+        | Ty::RangeFrom { elem: inner }
+        | Ty::Range { elem: inner }
+        | Ty::RecAdt { defn: inner, .. }
+        | Ty::UnsafeCell { inner }
+        | Ty::Atomic { inner } => has_ref_leaf_v2(inner),
+        Ty::Tuple { fields } => fields.iter().any(has_ref_leaf_v2),
+        Ty::Struct(sty) => sty.fields.iter().any(has_ref_leaf_v2),
+        Ty::Union(uty) => uty.fields.iter().any(has_ref_leaf_v2),
+        Ty::AdtEnum(aty) => aty.variants.iter().any(has_ref_leaf_v2),
         _ => false,
     }
 }
@@ -680,7 +707,9 @@ pub fn is_ptr_or_ref_struct_field_v2(ty: &Ty) -> bool {
 /// Whether `ty` is a struct with reference or raw-pointer fields, matching
 /// `Trusted.MirSemantics.isPtrOrRefStructTyV2`.
 pub fn is_ptr_or_ref_struct_ty_v2(ty: &Ty) -> bool {
-    matches!(ty, Ty::Struct(_)) && is_ptr_or_ref_struct_field_v2(ty) && has_ptr_or_ref_leaf_v2(ty)
+    let Ty::Struct(sty) = ty else { return false };
+    (is_ptr_or_ref_struct_field_v2(ty) || sty.fields.iter().all(is_ref_data_ty_v2))
+        && has_ptr_or_ref_leaf_v2(ty)
 }
 
 /// Whether `ty` belongs to the Profile v2 local type fragment, matching
@@ -728,14 +757,12 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
             Ty::Str | Ty::DynTrait { .. } => true,
             Ty::FmtFormatter => *mutability == Mutability::Mut,
             Ty::Slice { elem } => is_sized_no_ref_v2(elem) || is_owned_data_ty_v2(elem),
-            Ty::Ref { pointee: inner_pt, .. } => {
-                *mutability == Mutability::Shared && is_supported_nested_ref_v2(inner_pt)
-            }
             // Only Tree Borrows captures read a range through `&`.
             Ty::Range { .. } if *mutability == Mutability::Shared => false,
             other => {
                 is_supported_pointee_v2(other)
                     || is_owned_data_ty_v2(other)
+                    || is_ref_holder_ty_v2(other)
                     || match mutability {
                         Mutability::Shared => is_key_enum_receiver(other),
                         Mutability::Mut => is_iterator_receiver_v2(other),
@@ -797,7 +824,9 @@ fn is_immediate_option_payload_v2(inner: &Ty) -> bool {
     match inner {
         Ty::OverflowPair(_) | Ty::RangeTo { .. } | Ty::RangeFrom { .. } => true,
         Ty::Ref { mutability, pointee } => match pointee.as_ref() {
-            Ty::Ref { .. } => *mutability == Mutability::Shared,
+            Ty::Ref { pointee, .. } => {
+                *mutability == Mutability::Shared && !is_ref_holder_ty_v2(pointee)
+            }
             Ty::FmtFormatter => *mutability == Mutability::Mut,
             _ => false,
         },

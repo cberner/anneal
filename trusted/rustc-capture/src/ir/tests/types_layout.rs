@@ -721,7 +721,7 @@ fn v2_layout_covers_all_variants_and_rejects_non_zst_as_zero() {
             })
         }
         .v2_layout(),
-        None
+        Some((8, 3))
     );
     assert_eq!(
         Ty::Option {
@@ -733,7 +733,7 @@ fn v2_layout_covers_all_variants_and_rejects_non_zst_as_zero() {
             })
         }
         .v2_layout(),
-        None
+        Some((16, 3))
     );
     assert_eq!(
         Ty::Option {
@@ -855,19 +855,26 @@ fn arrays_of_owned_data_are_owned_and_local() {
 
 /// Only a dead local (neither the return place nor an argument, and
 /// mentioned by nothing, not even a storage marker) whose type is outside
-/// the local fragment or untranslatable gets `()`; a mentioned local, an
-/// argument, the return place, and a dead local of a supported type keep
-/// their translation, so validation still refuses the first three.
+/// the local fragment or untranslatable gets `()`, and one whose type leads to
+/// a place with references; a mentioned local, an argument, the return place,
+/// and a dead local of another supported type keep their translation, so
+/// validation still refuses the first three.
 #[test]
 fn dead_local_ty_erases_only_unmentioned_unsupported_locals() {
     let bool_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(Ty::Bool) };
-    // `&mut &bool` is outside the local fragment.
-    let ref_ref = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(bool_ref.clone()) };
+    // `*mut &bool` is outside the local fragment.
+    let ref_ref = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(bool_ref.clone()) };
     assert!(!ref_ref.is_supported_v2_local());
     let bad = || Err::<Ty, String>("unsupported type: str".into());
     // Dead: erased whether the type is outside the fragment or fails.
     assert_eq!(dead_local_ty(3, 1, false, Ok(ref_ref.clone())), Ok(Ty::Unit));
     assert_eq!(dead_local_ty(3, 1, false, bad()), Ok(Ty::Unit));
+    // `&Option<&bool>`, which only the default profile has.
+    let option = Ty::Option { elem: Box::new(bool_ref.clone()) };
+    let to_option = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(option) };
+    assert!(to_option.is_supported_v2_local());
+    assert_eq!(dead_local_ty(3, 1, false, Ok(to_option.clone())), Ok(Ty::Unit));
+    assert_eq!(dead_local_ty(3, 1, true, Ok(to_option.clone())), Ok(to_option));
     // Dead but supported: unchanged.
     assert_eq!(dead_local_ty(3, 1, false, Ok(bool_ref.clone())), Ok(bool_ref));
     // Mentioned (for example only by `StorageLive`): unchanged.
@@ -1661,37 +1668,23 @@ fn str_and_slice_refs_admitted_in_nested_ref_locals_and_rejected_in_ref_enum_v2(
     assert!(!mut_str.is_ref_enum_field_v2());
     assert!(!shared_slice.is_ref_enum_field_v2());
 
-    // Intra-body `&&str`, `& &mut str`, `&&[T]`, and `& &mut [T]` are admitted
-    // locals. Keep flagging them for the separate signature check.
+    // References of either mutability to `&str`, `&mut str`, `&[T]`, and
+    // `&mut [T]` are admitted locals, at any depth. Keep flagging them for the
+    // separate signature checks (`has_nested_ref_v2`).
     for inner in [&shared_str, &mut_str, &shared_slice, &mut_slice] {
-        let nested = Ty::Ref {
-            mutability: Mutability::Shared,
-            pointee: Box::new(inner.clone()),
-        };
-        assert!(nested.is_supported_v2_local(), "{nested:?}");
-        assert!(nested.has_nested_ref_v2(), "{nested:?}");
-        assert_eq!(nested.v2_layout(), Some((8, 3)));
+        for mutability in [Mutability::Shared, Mutability::Mut] {
+            let nested = Ty::Ref { mutability, pointee: Box::new(inner.clone()) };
+            assert!(nested.is_supported_v2_local(), "{nested:?}");
+            assert!(nested.has_nested_ref_v2(), "{nested:?}");
+            assert_eq!(nested.v2_layout(), Some((8, 3)));
+            let deeper = Ty::Ref { mutability, pointee: Box::new(nested) };
+            assert!(deeper.is_supported_v2_local(), "{deeper:?}");
+        }
     }
 
-    // `&mut &mut str`, `&mut &str`, `&mut &[T]`, `&mut &mut [T]`, `&&[&u8]`,
-    // and `&&&str` remain rejected fail-closed.
+    // `&&[&u8]`, `&&*const u8`, and `*const &str` remain rejected fail-closed.
+    let raw_u8 = Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
     let bad_nested = [
-        Ty::Ref {
-            mutability: Mutability::Mut,
-            pointee: Box::new(mut_str),
-        },
-        Ty::Ref {
-            mutability: Mutability::Mut,
-            pointee: Box::new(shared_str.clone()),
-        },
-        Ty::Ref {
-            mutability: Mutability::Mut,
-            pointee: Box::new(shared_slice.clone()),
-        },
-        Ty::Ref {
-            mutability: Mutability::Mut,
-            pointee: Box::new(mut_slice),
-        },
         Ty::Ref {
             mutability: Mutability::Shared,
             pointee: Box::new(Ty::Ref {
@@ -1708,9 +1701,10 @@ fn str_and_slice_refs_admitted_in_nested_ref_locals_and_rejected_in_ref_enum_v2(
             mutability: Mutability::Shared,
             pointee: Box::new(Ty::Ref {
                 mutability: Mutability::Shared,
-                pointee: Box::new(shared_str),
+                pointee: Box::new(raw_u8),
             }),
         },
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(shared_str) },
     ];
     for ty in &bad_nested {
         assert!(!ty.is_supported_v2_local(), "unexpectedly admitted {ty:?}");
@@ -1966,8 +1960,7 @@ fn generic_ptr_or_ref_struct_enforces_no_mix_and_identity() {
     let mut_ref_u8 = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(u8_ty.clone()) };
     let raw_u8 = Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
     let raw_mut_str = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(Ty::Str) };
-    let nested_ref_u8 =
-        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(ref_u8.clone()) };
+    let ref_raw_u8 = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(raw_u8.clone()) };
     let nested_raw_u8 =
         Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(raw_u8.clone()) };
 
@@ -1976,14 +1969,14 @@ fn generic_ptr_or_ref_struct_enforces_no_mix_and_identity() {
         StructTy::try_new_synthetic_ptr_or_ref(String::new(), 8, 3, vec![0], vec![ref_u8.clone()])
             .is_err()
     );
-    // Nested references and raw pointers to raw pointers fail closed.
+    // References and raw pointers to raw pointers fail closed.
     assert!(
         StructTy::try_new_synthetic_ptr_or_ref(
             "anneal:struct-inst:v1:rust-path-v1::BadRef<u8>".into(),
             8,
             3,
             vec![0],
-            vec![nested_ref_u8],
+            vec![ref_raw_u8],
         )
         .is_err()
     );

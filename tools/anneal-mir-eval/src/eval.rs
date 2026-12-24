@@ -43,8 +43,8 @@ pub(crate) use self::admission_v2::body_operands;
 pub use self::admission_v2::single_array_access_v2;
 use self::{
     admission_v2::{
-        assert_condition_types_valid, body_has_fn_ptr_source_v2, body_has_nested_ref_signature_v2,
-        body_iterator_uses_valid_v2, check_reachable_targets_v2,
+        assert_condition_types_valid, body_has_fn_ptr_source_v2, body_iterator_uses_valid_v2,
+        body_returns_nested_ref_v2, body_takes_ptr_in_cell_v2, check_reachable_targets_v2,
     },
     casts_v2::{
         box_as_ref_v2, raw_ptr_from_parts_v2, transmute_v2, union_from_field_v2, unsize_to_dyn_v2,
@@ -66,9 +66,9 @@ use crate::{
     memory::{
         CallerMemory, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, decode_variant,
         deinit_indirect, encode_val, entry_ownership_ok, eval_const_lit, has_escaping_rodata_ptr,
-        int_layout, layout_of_ty, load_indirect, offset_is_aligned, ptr_add_in_mem,
-        ref_valid_in_mem, refs_valid_in_mem, refs_valid_in_mem_list, store_indirect,
-        str_slice_utf8_in_mem, valid_caller_memory, values_disjoint,
+        int_layout, layout_of_ty, leaves_caller_safe, load_indirect, offset_is_aligned,
+        ptr_add_in_mem, ref_or_refs_valid, ref_valid_in_mem, refs_valid_in_mem_list,
+        store_indirect, str_slice_utf8_in_mem, valid_caller_memory, values_disjoint,
     },
     ops::{eval_bin_op, eval_float_cmp, eval_float_neg, eval_int_to_int_cast, eval_un_op},
     target::{TargetLayout, with_target_layout},
@@ -1520,7 +1520,23 @@ pub fn eval_body_with_caller_mem(
         let def_id = active.def_id;
         let block_idx = active.block_idx;
         let stmt_idx = active.stmt_idx;
-        match state.step(program, config) {
+        let outcome = match state.step(program, config) {
+            // The claim about a call covers the memory that its caller goes on
+            // with (`Trusted.MirSemantics.LeavesCallersSafeV2`).
+            StepOutcome::Done(out)
+                if !leaves_caller_safe(
+                    program.bodies[body_id].param_tys().unwrap_or_default(),
+                    &state.caller_mem,
+                    &out,
+                ) =>
+            {
+                StepOutcome::Fault(FaultDetail::unsupported(
+                    "the call leaves a reference in caller memory that the caller cannot use",
+                ))
+            }
+            outcome => outcome,
+        };
+        match outcome {
             StepOutcome::Stepped { summary } => {
                 if config.record_events {
                     events.push(StepEvent {
@@ -2293,9 +2309,14 @@ pub fn validate_body_entry(body: &Body, config: &EvalConfig) -> Result<(), Fault
             "Profile v2 refuses bodies mixing reference and raw-pointer locals",
         ));
     }
-    if config.enable_profile_v2() && body_has_nested_ref_signature_v2(body) {
+    if config.enable_profile_v2() && body_returns_nested_ref_v2(body) {
         return Err(FaultDetail::unsupported(
-            "Profile v2 refuses two-level references in function signatures",
+            "Profile v2 refuses a return type that holds a reference to a place holding references",
+        ));
+    }
+    if config.enable_profile_v2() && body_takes_ptr_in_cell_v2(body) {
+        return Err(FaultDetail::unsupported(
+            "Profile v2 refuses a parameter with a reference or a heap buffer in a cell",
         ));
     }
     if config.enable_profile_v2() && !body_fake_address_of_valid_v2(body) {
@@ -4406,7 +4427,7 @@ fn read_place_v2(
                     let slot_val = match load_indirect(mem, endian, pointee, mp, true)? {
                         Some(v) => {
                             if matches!(pointee, Ty::Ref { .. }) {
-                                refs_valid_in_mem(mem, endian, pointee, &v)?;
+                                ref_or_refs_valid(mem, endian, pointee, &v)?;
                             }
                             ReadSlotVal::Init(v)
                         }
@@ -5839,7 +5860,7 @@ fn eval_rvalue_v2(
                     "UseRetag reading uninitialized value",
                 ));
             };
-            refs_valid_in_mem(mem, endian, &src_ty, &v)?;
+            ref_or_refs_valid(mem, endian, &src_ty, &v)?;
             Ok(v)
         }
         Rvalue::Binary { op: BinOp::Offset, left, right } => {

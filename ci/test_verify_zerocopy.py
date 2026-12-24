@@ -1445,8 +1445,12 @@ class VerifyZerocopyTests(unittest.TestCase):
             "faithful pinned compiler capture",
             (
                 "experimental Profile v2 MIR semantics: caller memory, "
-                "single-level references and raw pointers, the byte order of the "
-                "target, and no aliasing model (Stacked or Tree Borrows); "
+                "references (including references stored behind references) "
+                "and raw pointers, the byte order of the target, and no "
+                "aliasing model (Stacked or Tree Borrows); a reference that a "
+                "call stores in caller memory is checked only to point to "
+                "memory that the caller can still use after the call; its "
+                "lifetime is not checked; "
                 "raw-pointer arguments are assumed to carry provenance; every "
                 "reference argument, including those of unsafe functions, is "
                 "assumed to point to initialized bytes that decode to a valid "
@@ -1831,8 +1835,12 @@ class VerifyZerocopyTests(unittest.TestCase):
             "faithful pinned compiler capture",
             (
                 "experimental Profile v2 MIR semantics: caller memory, "
-                "single-level references and raw pointers, the byte order of the "
-                "target, and no aliasing model (Stacked or Tree Borrows); "
+                "references (including references stored behind references) "
+                "and raw pointers, the byte order of the target, and no "
+                "aliasing model (Stacked or Tree Borrows); a reference that a "
+                "call stores in caller memory is checked only to point to "
+                "memory that the caller can still use after the call; its "
+                "lifetime is not checked; "
                 "raw-pointer arguments are assumed to carry provenance; every "
                 "reference argument, including those of unsafe functions, is "
                 "assumed to point to initialized bytes that decode to a valid "
@@ -2016,9 +2024,13 @@ class VerifyZerocopyTests(unittest.TestCase):
 
     def test_validate_receipt_profile_v1_v2_match_and_disclosures(self):
         v2_semantics = (
-            "experimental Profile v2 MIR semantics: caller memory, single-level "
-            "references and raw pointers, the byte order of the target, and no "
-            "aliasing model (Stacked or Tree Borrows); raw-pointer arguments are "
+            "experimental Profile v2 MIR semantics: caller memory, references "
+            "(including references stored behind references) and raw pointers, "
+            "the byte order of the target, and no "
+            "aliasing model (Stacked or Tree Borrows); a reference that a call "
+            "stores in caller memory is checked only to point to memory that "
+            "the caller can still use after the call; its lifetime is not "
+            "checked; raw-pointer arguments are "
             "assumed to carry provenance; every reference argument, including "
             "those of unsafe functions, is assumed to point to initialized bytes "
             "that decode to a valid value of the pointee type"
@@ -2189,6 +2201,23 @@ class VerifyZerocopyTests(unittest.TestCase):
                 ),
                 2,
                 "must not carry Profile v1 pointer-free assumption",
+            ),
+            *(
+                (
+                    f"v2_without_{phrase}",
+                    make_receipt(
+                        audit={
+                            "canonicalRoot": "Trusted.MirSemantics.UnitTheoremV2"
+                        },
+                        correspondence_provenance=inapplicable,
+                        assumptions=[
+                            text.replace(phrase, "") for text in v2_assumptions
+                        ],
+                    ),
+                    2,
+                    "missing disclosures",
+                )
+                for phrase in verify_zerocopy.PROFILE_V2_REQUIRED_ASSUMPTION_PHRASES
             ),
             (
                 "v2_incomplete_disclosure",
@@ -2362,8 +2391,10 @@ class VerifyZerocopyTests(unittest.TestCase):
                     assumptions=[
                         "faithful pinned compiler capture",
                         (
-                            "experimental Profile v2 MIR semantics: no aliasing "
-                            "model; raw-pointer arguments are assumed to carry "
+                            "experimental Profile v2 MIR semantics: references "
+                            "stored behind references; no aliasing model; its "
+                            "lifetime is not checked; "
+                            "raw-pointer arguments are assumed to carry "
                             "provenance; including those of unsafe functions; "
                             "decode to a valid value of the pointee type"
                         ),

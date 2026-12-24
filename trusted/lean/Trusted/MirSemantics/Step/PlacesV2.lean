@@ -1741,7 +1741,7 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
                     -- so it is never written through.
                     | .ref _ _, some v =>
                       if !refsValidInMem mem pt v then
-                        .error .undefined
+                        .error (refFaultV2 mem pt v)
                       else
                         .ok (pt, some v, locals, mem)
                     | _, _ => .ok (pt, optVal, locals, mem)
@@ -2450,6 +2450,19 @@ noncomputable def tbCheckDowncastProjs (st : StateTb) (baseTy : MirTy)
       | .error k => .error k | .ok (_, _, st') => .ok st'
     | _, _, _, _ => .ok st
 
+/-- Return `true` when `readPlaceV2` judges the value that it reads at `projs`
+in a local of type `base` by the references behind it (`refHolderValidV2`), as
+only the sequential model does: a thin reference `*p` to a place that holds
+references. Tree Borrows has no rule of its own for one and refuses to read it
+(#158). It is reducible, so that a `match` on it is no step of a proof about
+another place. -/
+@[reducible] noncomputable def derefReadsRefHolderTb
+    (projs : List ProjectionElem) (base : MirTy) : Bool :=
+  match projs, base with
+  | [.deref], .ref _ (.ref m pt) | [.deref], .rawPtr _ (.ref m pt) =>
+    tyNeedsRefHolderV2 (.ref m pt)
+  | _, _ => false
+
 /-- Read a `Place` under Tree Borrows: handles whole locals directly (for
 `isSupportedTbLocalTy`) and overlays TB `.read` accesses (including `.downcast`
 discriminant loads via `projectMemoryPlaceTb`) and tag extraction on projected
@@ -2517,6 +2530,9 @@ noncomputable def readPlaceTb (bodyLocals : List MirTy)
                 match readPlaceV2 bodyLocals locals st2'.mem false place with
                 | .error k => .error k
                 | .ok (leafTy, optVal, locals1, mem1) =>
+                  match derefReadsRefHolderTb place.projection baseTy with
+                  | true => .error .unsupported
+                  | false =>
                   let addrRes : Except FaultKind (Option (AllocId × Nat)) :=
                     match ptrVal, pt with
                     | .slicePtr p len, .slice elem =>

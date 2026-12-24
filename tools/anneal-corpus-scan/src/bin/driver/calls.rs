@@ -236,7 +236,7 @@ pub(super) fn iterator_item<'tcx>(tcx: TyCtxt<'tcx>, ts: &'tcx ty::List<Ty<'tcx>
             || ts[0] == tcx.types.usize && chunk(ts[1]))
 }
 
-fn is_range_usize(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+pub(super) fn is_range_usize(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     let ty::Adt(adt, args) = *t.kind() else { return false };
     let core_rng = !adt.did().is_local()
         && Some(adt.did().krate) == ctfe::sysroot_core_crate(tcx)

@@ -1770,6 +1770,8 @@ impl<'tcx> LoweringCtx<'tcx> {
 /// generic const assertions, unmapped predicates, or member-dependent lowering
 /// decisions.
 pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<FamilyBody, String> {
+    // Families belong to the default mode.
+    let _mode_scope = ir::AliasingMode::NoAliasingV2.enter();
     let admission = verify_session_crate_admission(tcx)?;
 
     let def_id = local.to_def_id();
@@ -1842,7 +1844,7 @@ pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<Family
     );
     let panic_erasure =
         compute_panic_format_erasure(tcx, typing_env, &body, unwind_mode)?;
-    check_nested_mut_ref_copies(&body, &panic_erasure.erased_blocks)?;
+    check_nested_mut_ref_copies(tcx, &body, &panic_erasure.erased_blocks)?;
 
     // Lower pure generic `required_consts` (`const { assert!(...) }`) into
     // `HypClass::ConstAssertion` skeletons while failing closed on unmodeled
@@ -2065,6 +2067,7 @@ pub fn extract_closed_gen_args<'tcx>(
     instance: ty::Instance<'tcx>,
     callee_def_ids: &dyn Fn(&str) -> Option<usize>,
 ) -> Result<FamilyGenArgs, String> {
+    let _mode_scope = ir::AliasingMode::NoAliasingV2.enter();
     let admission = verify_session_crate_admission(tcx)?;
     if family.schema.declared_env != admission.declared_env {
         return Err(format!(

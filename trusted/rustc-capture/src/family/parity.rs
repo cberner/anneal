@@ -56,6 +56,7 @@ pub fn extract_concrete_body<'tcx>(
     instance: ty::Instance<'tcx>,
     callee_def_ids: &dyn Fn(&str) -> Option<usize>,
 ) -> Result<ir::Body, String> {
+    let _mode_scope = ir::AliasingMode::NoAliasingV2.enter();
     let admission = verify_session_crate_admission(tcx)?;
     let ty::InstanceKind::Item(def_id) = instance.def else {
         return Err(format!(

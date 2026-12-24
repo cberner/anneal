@@ -507,6 +507,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
     LeanDagSpec { module: "Anneal.LeBytes", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.LeBytesBridge", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.Core", rel_tree: "theory", deps: &[] },
+    LeanDagSpec { module: "Anneal.MirWp.V2Memory.RefHolder", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.RefValidCore", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.Refs", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.RefValidVec", rel_tree: "theory", deps: &[] },

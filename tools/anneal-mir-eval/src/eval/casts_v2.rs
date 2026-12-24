@@ -15,8 +15,8 @@ use alloc::vec::Vec;
 use crate::{
     ir::{IntWidth, Mutability, StructTy, Ty},
     memory::{
-        MemoryState, TargetEndian, decode_val, encode_val, layout_of_ty, ref_valid_in_mem,
-        refs_valid_in_mem,
+        MemoryState, TargetEndian, decode_val, encode_val, layout_of_ty, ref_or_refs_valid,
+        ref_valid_in_mem,
     },
     value::{
         AllocByte, FaultDetail, UbClass, Val, check_val, has_fn_ptr_v2, has_heap_handle_v2,
@@ -157,7 +157,7 @@ pub(super) fn transmute_v2(
         return Err(unsupported("transmute between types that the model does not relate"));
     }
     if coerces_struct {
-        refs_valid_in_mem(mem, endian, src_ty, val)?;
+        ref_or_refs_valid(mem, endian, src_ty, val)?;
     }
     let bytes = encode_val(endian, src_ty, val, true)?;
     if shared_ref.is_none() && !coerces_struct {
@@ -179,7 +179,7 @@ pub(super) fn transmute_v2(
     if let Some(pointee) = shared_ref {
         ref_valid_in_mem(mem, endian, Mutability::Shared, pointee, &cast)?;
     } else if coerces_struct {
-        refs_valid_in_mem(mem, endian, cast_ty, &cast)?;
+        ref_or_refs_valid(mem, endian, cast_ty, &cast)?;
     }
     Ok(cast)
 }

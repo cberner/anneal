@@ -19,7 +19,12 @@ fn byte_comparison_forwarding_is_local() {
     assert!(Body::check_signature_local(1, 1, &slot, mode).is_ok());
     let tmp = shared(slot);
     assert!(tmp.is_supported_tb_local());
-    assert!(!tmp.is_supported_v2_local());
+    // Only the default profile follows the references behind a reference.
+    assert!(tmp.is_supported_v2_local());
+    for mode in [mode, AliasingMode::ConcurrentV2] {
+        let _scope = mode.enter();
+        assert!(!tmp.is_supported_v2_local());
+    }
     assert!(Body::check_signature_local(1, 1, &tmp, mode).is_err());
     assert!(Body::check_signature_local(0, 1, &tmp, mode).is_err());
     let opt = Ty::Option { elem: Box::new(tmp) };
@@ -1378,7 +1383,7 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         CoreCallOp::MemSizeOf { ty: Ty::Str },
     );
     // Sized with `v2_layout` (`Some((8, 3))`), `!is_supported_v2_local()`.
-    let nested_ref = Ty::Ref {
+    let raw_to_ref = Ty::RawPtr {
         mutability: Mutability::Mut,
         pointee: Box::new(Ty::Ref {
             mutability: Mutability::Mut,
@@ -1386,18 +1391,18 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         }),
     };
     assert!(
-        nested_ref.is_sized()
-            && nested_ref.v2_layout().is_some()
-            && !nested_ref.is_supported_v2_local()
+        raw_to_ref.is_sized()
+            && raw_to_ref.v2_layout().is_some()
+            && !raw_to_ref.is_supported_v2_local()
     );
     assert_invalid_call(
         "sizeof_unsupported_v2_local",
         usize_ty(),
         vec![],
-        CoreCallOp::MemSizeOf { ty: nested_ref },
+        CoreCallOp::MemSizeOf { ty: raw_to_ref },
     );
     // Sized + `is_supported_v2_local()`, but `v2_layout().is_none()`
-    // (`(u8, u16)` and `Option<&u8>`).
+    // (`(u8, u16)` and `Option<*const u8>`).
     let local_tuple = Ty::Tuple { fields: vec![u8_ty(), u16_ty.clone()] };
     assert!(
         local_tuple.is_sized()
@@ -1410,18 +1415,20 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         vec![],
         CoreCallOp::MemSizeOf { ty: local_tuple.clone() },
     );
+    let opt_raw = Ty::Option {
+        elem: Box::new(Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty()) }),
+    };
+    assert!(opt_raw.is_sized() && opt_raw.is_supported_v2_local() && opt_raw.v2_layout().is_none());
+    assert_invalid_call(
+        "sizeof_option_raw_ptr_no_v2_layout",
+        usize_ty(),
+        vec![],
+        CoreCallOp::MemSizeOf { ty: opt_raw },
+    );
     let opt_ref = Ty::Option {
         elem: Box::new(Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u8_ty()) }),
     };
-    assert!(
-        opt_ref.is_sized() && opt_ref.is_supported_v2_local() && opt_ref.v2_layout().is_none()
-    );
-    assert_invalid_call(
-        "sizeof_option_ref_no_v2_layout",
-        usize_ty(),
-        vec![],
-        CoreCallOp::MemSizeOf { ty: opt_ref },
-    );
+    assert!(call_body(usize_ty(), vec![], CoreCallOp::MemSizeOf { ty: opt_ref }).is_ok());
     // Bad destination type (`dst_ty != usize_ty`) and non-empty arguments.
     assert_invalid_call(
         "sizeof_bad_dst_width",

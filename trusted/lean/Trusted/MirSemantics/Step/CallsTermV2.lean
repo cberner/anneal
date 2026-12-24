@@ -855,10 +855,11 @@ noncomputable def abiAdmittedV2 : AbiKind → Bool
 the per-body checks of `initStateV2` (non-empty blocks, in-bounds argument
 count and storage annotations, well-typed `Discriminant` and `Cast`
 destinations and `Assert` conditions, and supported local types) and the
-reference/raw-pointer separation, `.fakeAddressOf` discipline, and
-`&&int`-free signatures of `Trusted.MirSemantics.BodyStaticAdmittedV2`
+reference/raw-pointer separation, `.fakeAddressOf` discipline, and rules for
+return types and parameters of `Trusted.MirSemantics.BodyStaticAdmittedV2`
 (`bodyMixesRefsAndRawPtrsV2`, `bodyFakeAddressOfValidV2`,
-`bodyHasNestedRefSignatureV2`), and well-formed self-recursive struct types
+`bodyReturnsNestedRefV2`, `bodyTakesPtrInCellV2`), and well-formed
+self-recursive struct types
 (`recTyWfV2`), so every frame on the stack satisfies the same static
 invariants as an entry body.
 
@@ -883,7 +884,7 @@ noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
     callee.locals.all isSupportedV2LocalTy &&
     !bodyMixesRefsAndRawPtrsV2 callee &&
     bodyFakeAddressOfValidV2 callee &&
-    !bodyHasNestedRefSignatureV2 callee &&
+    !(bodyReturnsNestedRefV2 callee || bodyTakesPtrInCellV2 callee) &&
     callee.locals.all (recTyWfV2 none)
 
 /-- Lift a single-frame `StepResult` onto an ambient `callers` tail stack.
@@ -1000,7 +1001,7 @@ noncomputable def evalCallWithV2 (admitCallee : Program → Body → Bool)
                           valueAccessSpansList mem1 paramTys argVals
                          else
                           valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
-                    .fault .undefined
+                    .fault (argsFaultV2 paramTys)
                   else
                     let calleeFrame : FrameState := {
                       defId := callee
@@ -1187,7 +1188,7 @@ noncomputable def evalCallIndirectV2 (p : Program) (body : Body)
                                       valueAccessSpansList mem1 paramTys argVals
                                      else
                                       valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
-                                .fault .undefined
+                                .fault (argsFaultV2 paramTys)
                               else
                                 let calleeFrame : FrameState := {
                                   defId := callee
@@ -1278,7 +1279,7 @@ noncomputable def evalVtableCallV2 (p : Program) (body : Body) (frame : FrameSta
                   if !refsValidInMemListWithVTables p.vtables mem1 allArgTys allArgVals ||
                       !spansPairwiseDisjoint
                         (valueAccessSpansListWithVTables p.vtables mem1 allArgTys allArgVals) then
-                    .fault .undefined
+                    .fault (argsFaultV2 allArgTys)
                   else
                     match getElem? p.vtables vtId with
                     | none => .fault .undefined
@@ -1327,7 +1328,7 @@ noncomputable def evalVtableCallV2 (p : Program) (body : Body) (frame : FrameSta
                                             valueAccessSpansList mem1 calleeParamTys calleeArgVals
                                            else
                                             valueAccessSpansListWithVTables p.vtables mem1 calleeParamTys calleeArgVals) then
-                                      .fault .undefined
+                                      .fault (argsFaultV2 calleeParamTys)
                                     else
                                       let calleeFrame : FrameState := {
                                         defId := entry.callee
@@ -1387,7 +1388,7 @@ noncomputable def enterCalleeV2 (frame : FrameState)
     .fault .unsupported
   else if !refsValidInMemList mem1 paramTys argVals ||
       !spansPairwiseDisjoint (refAccessSpansList paramTys argVals) then
-    .fault .undefined
+    .fault (argsFaultV2 paramTys)
   else
     let calleeFrame : FrameState := {
       defId := callee
@@ -1585,7 +1586,7 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
                     if !refsValidInMemList mem1 outerTys outerVals ||
                         !spansPairwiseDisjoint
                           (refAccessSpansList outerTys outerVals) then
-                      .fault .undefined
+                      .fault (refsFaultV2 outerTys)
                     else
                       match derefSharedRefArgsV2 mem1 outerArgs with
                       | .error k => .fault k
@@ -1611,7 +1612,7 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
                     if !refsValidInMemList mem1 outerTys outerVals ||
                         !spansPairwiseDisjoint
                           (refAccessSpansList outerTys outerVals) then
-                      .fault .undefined
+                      .fault (refsFaultV2 outerTys)
                     else
                       match outerArgs with
                       | [(.ref .shared (.box pt), .ptr selfPtr)] =>
@@ -2305,8 +2306,7 @@ noncomputable def enterCalleeTb (progMeta : TbProgramMeta) (p : Program)
   else if !entryRefsValidTb calleeMeta st1.mem 1 paramTys argVals p.vtables ||
       !ownedTreeOkWithVTablesV2 p.vtables st1.mem paramTys argVals ||
       ((calleeMeta.implicitWrites ||
-          paramTys.any (fun t =>
-            tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+          paramTys.any tyReachesHeapTb ||
           (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
         !spansPairwiseDisjoint
           (tbEntryValueSpans calleeMeta st1.mem 1 paramTys argVals p.vtables)) then
@@ -2916,8 +2916,7 @@ noncomputable def evalVtableCallTb (progMeta : TbProgramMeta) (p : Program)
                                     else if !entryRefsValidTb calleeMeta st1.mem 1 calleeParamTys calleeArgVals p.vtables ||
                                         !ownedTreeOkWithVTablesV2 p.vtables st1.mem calleeParamTys calleeArgVals ||
                                         ((calleeMeta.implicitWrites ||
-                                            calleeParamTys.any (fun t =>
-                                              tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+                                            calleeParamTys.any tyReachesHeapTb ||
                                             (tyListHasDynV2 calleeParamTys && vtablesHaveHeapHandleTb p.vtables)) &&
                                           !spansPairwiseDisjoint
                                             (tbEntryValueSpans calleeMeta st1.mem 1 calleeParamTys calleeArgVals p.vtables)) then
@@ -3033,8 +3032,7 @@ noncomputable def evalCallIndirectTb (progMeta : TbProgramMeta) (p : Program)
                               else if !entryRefsValidTb calleeMeta st1.mem 1 paramTys argVals p.vtables ||
                                   !ownedTreeOkWithVTablesV2 p.vtables st1.mem paramTys argVals ||
                                   ((calleeMeta.implicitWrites ||
-                                      paramTys.any (fun t =>
-                                        tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+                                      paramTys.any tyReachesHeapTb ||
                                       (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
                                     !spansPairwiseDisjoint
                                       (tbEntryValueSpans calleeMeta st1.mem 1 paramTys argVals p.vtables)) then

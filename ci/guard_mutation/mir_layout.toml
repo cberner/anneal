@@ -233,6 +233,18 @@ sanity_module = "LayoutSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "layout_v2_option_ref_pointee"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfTyV2 has no layout for an Option<&&T>"
+anchor = "    if isOptionRefPointeeV2 pt then layoutOfPtrOrRangeV2 (.ref m pt) else none"
+replacement = "    layoutOfPtrOrRangeV2 (.ref m pt)"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_option_ref_pointee"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "layout_adt_tag_overlap"
 target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
 target_module = "Trusted/MirSemantics/Layout"

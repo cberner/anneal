@@ -458,6 +458,7 @@ fn collect_crate<'tcx>(
     } else {
         ir::AliasingMode::NoAliasingV2
     };
+    let _mode_scope = aliasing_mode.enter();
     let exclusion_index = match scope {
         ir::Scope::Crate { excluded_traits } => build_exclusion_index(tcx, excluded_traits)?,
         ir::Scope::SelectedUnit { .. } => ExclusionIndex::default(),

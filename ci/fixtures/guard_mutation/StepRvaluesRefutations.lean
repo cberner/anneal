@@ -511,6 +511,31 @@ theorem refute_step_v2_use_retag_invalid_ref :
      | _ => False) :=
   trivial
 
+/-- Guards `ref_holders_use_fault` and `ref_holders_use_fault_dyn`: the same of
+a `&mut &bool` is unsupported if only the inner reference is invalid. A `&dyn`
+without a vtable of the program is not valid itself, also next to an `&&bool`
+that is. -/
+theorem refute_use_retag_refs_fault :
+    let at_ (aid : AllocId) : Val := .ptr ⟨some aid, 0, .isize⟩
+    let slot (target : AllocId) : Allocation := {
+      allocId := 2, alignLog2 := 3, mutability := .mut
+      bytes := List.replicate 8 (.init 0 (some target)) }
+    let mem (target : AllocId) : MemoryState := {
+      allocations := [slot target,
+        { allocId := 3, alignLog2 := 0, mutability := .mut, bytes := [.init 1] }]
+      nextAllocId := 4 }
+    let use (ty : MirTy) (v : Val) (target : AllocId) :=
+      evalRvalueV2 [ty, ty] [.immediate none, .immediate (some v)] (mem target)
+        ty (.useRetag (.copy ⟨1, []⟩))
+    let unique : MirTy := .ref .mut (.ref .shared .bool)
+    let pair : MirTy := .tuple
+      [.ref .shared (.ref .shared .bool), .ref .shared (.dynTrait 1)]
+    (match use unique (at_ 2) 9, use unique (at_ 9) 3,
+      use pair (.tuple [at_ 2, .dynPtr ⟨some 3, 0, .isize⟩ 0]) 3 with
+     | .error .unsupported, .error .undefined, .error .undefined => True
+     | _, _, _ => False) :=
+  trivial
+
 /-- Guard `step_box_as_ref_validity`: `&*b` for a `Box<u8>` whose pointer has
 dangling provenance faults with `.undefined`. -/
 theorem refute_step_box_as_ref_validity :
@@ -1258,6 +1283,49 @@ theorem refute_tb_address_of_ref_valid :
         ⟨0, [.deref]⟩ =
       .error .undefined :=
   rfl
+
+/-- Allocation 1 is a `u64` with root tag 1. -/
+private noncomputable def tbOptionOfRefState : StateTb :=
+  { frames := []
+    nextFrameId := 1
+    nextTag := 2
+    tbState := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 8
+    memTags := []
+    allocRootTags := [(1, 1)]
+    callerMem := ⟨[]⟩
+    mem := {
+      nextAllocId := 2
+      allocations := [
+        { allocId := 1, alignLog2 := 3, mutability := .mut, live := true
+          bytes := List.replicate 8 (.init 7 none) }] } }
+
+/-- Guards `ref_holders_tb_option`, `ref_holders_tb_option_raw`, and
+`ref_holders_tb_option_payload`: only the sequential model has a layout for an
+`Option<&u64>` that is not a payload enum. So in Tree Borrows, there is no
+address of one in a local, by `&x` or `&raw const x`, whatever the facts say
+about the result, and none of its payload. A move of a field, which first puts
+such a local in memory like any other one, fails, too: the type has none. -/
+theorem refute_tb_option_of_ref_address :
+    let word : MirTy := .ref .shared (.int .i64 false)
+    let slot : LocalSlot :=
+      .immediate (some (.optionVal (some (.ptr ⟨some 1, 0, .isize⟩))))
+    let borrow (facts : MiriTypeFacts) (ty : MirTy)
+        (projs : List ProjectionElem) : Option FaultKind :=
+      match evalRefRvalueTb { localFacts := [(1, facts)] } 1 [.option word]
+          [slot] [.some (.ptrTag (some 1))] tbOptionOfRefState
+          (.ref .shared ty) .shared ⟨0, projs⟩ with
+      | .error k => some k
+      | .ok _ => none
+    borrow {} (.option word) [] = some .unsupported ∧
+    borrow { isDynTrait := true } (.option word) [] = some .unsupported ∧
+    borrow {} word [.downcast 1, .field 0 word] = some .unsupported ∧
+    evalAddressOfRvalueTb { localFacts := [] } [.option word] [slot]
+        [.some (.ptrTag (some 1))] tbOptionOfRefState
+        (.rawPtr .shared (.option word)) .shared ⟨0, []⟩ =
+      .error .unsupported ∧
+    readPlaceTb [.option word] [slot] [.some (.ptrTag (some 1))]
+        tbOptionOfRefState true ⟨0, [.field 0 word]⟩ = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 noncomputable def vtRvaluesDesc (tid : Nat) (reqMut : Bool) : VTableDesc := {
   traitId := tid

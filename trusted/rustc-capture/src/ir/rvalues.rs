@@ -6,6 +6,8 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
+use std::cell::Cell;
+
 use serde::Serialize;
 
 use super::types::{ConstLit, IntTy, IntWidth, Mutability, Ty};
@@ -740,6 +742,41 @@ pub enum AliasingMode {
     NoAliasingV2,
     TreeBorrowsV3,
     ConcurrentV2,
+}
+
+thread_local! {
+    static CURRENT_MODE: Cell<Option<AliasingMode>> = const { Cell::new(None) };
+}
+
+/// Restores the mode that [`AliasingMode::enter`] replaced.
+pub struct ModeScope(Option<AliasingMode>);
+
+impl Drop for ModeScope {
+    fn drop(&mut self) {
+        CURRENT_MODE.set(self.0);
+    }
+}
+
+impl AliasingMode {
+    /// The mode of the program that this thread captures. The models of the
+    /// modes admit different types and give some of them no layout
+    /// ([`Ty::is_supported_v2_local`], [`Ty::v2_layout`]). It is an error to
+    /// ask before a mode is entered, because no mode admits only what each
+    /// other one does. Unit tests may ask about types of the default mode, so
+    /// they do not notice a missing scope. The tests in `tests/rustc-capture`
+    /// do, because they run the driver, which has no such exception.
+    pub fn current() -> Self {
+        CURRENT_MODE.get().unwrap_or_else(|| {
+            assert!(cfg!(test), "a type was checked without a mode");
+            Self::NoAliasingV2
+        })
+    }
+
+    /// Make this the current mode until the result is dropped.
+    #[must_use]
+    pub fn enter(self) -> ModeScope {
+        ModeScope(CURRENT_MODE.replace(Some(self)))
+    }
 }
 
 /// Return `true` when `src_field` may be coerced to `dst_field` inside a

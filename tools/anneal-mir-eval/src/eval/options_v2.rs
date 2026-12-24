@@ -21,10 +21,12 @@ use super::{
 };
 use crate::{
     ir::{AdtTagEncoding, CoreCallOp, IntTy, IntWidth, Mutability, Ty},
-    memory::{MemoryState, TargetEndian, layout_of_ty, refs_valid_in_mem, values_disjoint},
+    memory::{
+        MemoryState, TargetEndian, layout_of_ty, ref_or_refs_valid, refs_fault, values_disjoint,
+    },
     value::{
-        FaultDetail, PtrVal, Val, check_val, is_option_payload_supported_v2, is_sized_no_ref_v2,
-        variant_fields,
+        FaultDetail, PtrVal, Val, check_val, is_option_payload_supported_v2, is_ref_holder_ty_v2,
+        is_sized_no_ref_v2, stored_refs_as_raw, variant_fields,
     },
 };
 
@@ -112,7 +114,7 @@ pub(super) fn select_option_map_or(
         || ret != fallback
         || !map_or_data(input)
         || !is_option_enum(ty, input)
-        || has_own_layout(input)
+        || option_is_native(input)
         || layout_of_ty(ty, true).is_none()
         || adt.layout.discriminants != [0, 1]
         || !matches!(adt.layout.encoding, AdtTagEncoding::Direct | AdtTagEncoding::Niche { .. })
@@ -142,20 +144,28 @@ pub(super) fn select_option_map_or(
     }
 }
 
-/// Fail unless the payload that leaves an enum is valid
-/// (`tryPayloadValidV2`).
+/// Fail unless the payload that leaves an enum is valid (`tryPayloadValidV2`),
+/// with the kind of fault that `payloadFaultV2` gives.
 pub(super) fn check_payload(
     mem: &MemoryState,
     endian: TargetEndian,
     ty: &Ty,
     val: &Val,
 ) -> Result<(), FaultDetail> {
-    refs_valid_in_mem(mem, endian, ty, val)?;
-    if values_disjoint(mem, endian, core::slice::from_ref(ty), core::slice::from_ref(val)) {
-        Ok(())
-    } else {
-        Err(FaultDetail::undefined("overlapping mutable references in an enum payload"))
+    let vals = core::slice::from_ref(val);
+    let disjoint = |ty: &Ty| values_disjoint(mem, endian, core::slice::from_ref(ty), vals);
+    ref_or_refs_valid(mem, endian, ty, val)?;
+    if disjoint(ty) {
+        return Ok(());
     }
+    let err = FaultDetail::undefined("overlapping mutable references in an enum payload");
+    // Without the stored references there is no overlap, and no step has used
+    // the one that overlaps.
+    Err(if disjoint(&stored_refs_as_raw(ty, false)) {
+        FaultDetail::unsupported(err.reason)
+    } else {
+        refs_fault(core::slice::from_ref(ty), err)
+    })
 }
 
 /// Evaluate one of the operations of this module.
@@ -176,6 +186,7 @@ pub(super) fn exec_option_op_v2(
             let has_rule = match pointee.as_ref() {
                 Ty::Option { .. } => {
                     is_sized_no_ref_v2(inner) && is_option_payload_supported_v2(inner)
+                        || is_ref_holder_ty_v2(pointee)
                 }
                 _ => true,
             };
@@ -207,7 +218,7 @@ pub(super) fn exec_option_op_v2(
             let none = match pointee.as_ref() {
                 Ty::Option { .. } => Val::OptionVal(None),
                 // Lean gives an `Option` with its own layout no other form.
-                _ if has_own_layout(inner) => return Err(signature_mismatch()),
+                _ if option_is_native(inner) => return Err(signature_mismatch()),
                 _ => enum_val(0, Vec::new()),
             };
             replace_pointee(mem, moved, endian, pointee, ptr, &none).map(CoreCallValue::Returned)
@@ -281,7 +292,66 @@ pub(super) fn exec_option_op_v2(
     }
 }
 
-/// Whether the model gives `Option<inner>` a layout of its own.
-pub(super) fn has_own_layout(inner: &Ty) -> bool {
-    layout_of_ty(&Ty::Option { elem: Box::new(inner.clone()) }, true).is_some()
+/// Whether `Option<inner>` is always `Ty::Option` in a capture, and no payload
+/// enum (`optionTyIsNativeV2`).
+pub(super) fn option_is_native(inner: &Ty) -> bool {
+    !matches!(inner, Ty::Ref { .. })
+        && layout_of_ty(&Ty::Option { elem: Box::new(inner.clone()) }, true).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        memory::Allocation,
+        value::{AllocByte, FaultKind},
+    };
+
+    fn reference(mutability: Mutability, pointee: Ty) -> Ty {
+        Ty::Ref { mutability, pointee: Box::new(pointee) }
+    }
+
+    /// The rows of `refute_payload_fault`, a theorem of the Lean guards: slot 3
+    /// holds a reference to slot 1. In a pair of an `&&u8` to slot 3 and a
+    /// `&mut u8` to slot 1, only the stored reference overlaps, so there is no
+    /// verdict. Any other overlap, and a pair that is not valid, is undefined
+    /// behavior.
+    #[test]
+    fn only_an_overlap_with_a_stored_reference_has_no_verdict() {
+        let (shared, unique) = (Mutability::Shared, Mutability::Mut);
+        let flat = reference(shared, Ty::Int(IntTy::U8));
+        let nested = reference(shared, flat.clone());
+        let pair = |first: &Ty| Ty::Tuple {
+            fields: vec![first.clone(), reference(unique, Ty::Int(IntTy::U8))],
+        };
+        let slot = |alloc_id, len, prov| Allocation {
+            alloc_id,
+            align_log2: 3,
+            mutability: unique,
+            bytes: vec![AllocByte::Init { byte: 0, prov }; len],
+            live: true,
+        };
+        let mem =
+            MemoryState::new(4, vec![slot(1, 1, None), slot(2, 1, None), slot(3, 8, Some(1))]);
+        let at = |alloc_id| {
+            Val::Ptr(PtrVal { alloc_id: Some(alloc_id), offset_bytes: 0, width: IntWidth::Isize })
+        };
+        let fault = |first: &Ty, to, other| {
+            let val = Val::Tuple(vec![at(to), at(other)]);
+            check_payload(&mem, TargetEndian::Little, &pair(first), &val)
+                .err()
+                .map(|fault| (fault.kind, fault.reason.contains("overlapping")))
+        };
+        assert_eq!(fault(&nested, 3, 2), None);
+        assert_eq!(fault(&nested, 3, 1), Some((FaultKind::Unsupported, true)));
+        assert_eq!(fault(&nested, 3, 3), Some((FaultKind::Undefined, true)));
+        assert_eq!(fault(&flat, 1, 1), Some((FaultKind::Undefined, true)));
+        assert_eq!(fault(&nested, 3, 9), Some((FaultKind::Undefined, false)));
+
+        // Such a rule changes no type without a stored reference.
+        for ty in [Ty::Bool, flat.clone(), pair(&flat)] {
+            assert_eq!(stored_refs_as_raw(&ty, false), ty);
+        }
+        assert_ne!(stored_refs_as_raw(&pair(&nested), false), pair(&nested));
+    }
 }

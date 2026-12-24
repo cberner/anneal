@@ -25,6 +25,7 @@ public import Anneal.MirWp.Core
 public import Anneal.MirWp.Scalars
 public import Anneal.MirWp.Reflection
 public import Anneal.MirWp.V2Memory.Core
+public import Anneal.MirWp.V2Memory.RefHolder
 public import Anneal.MirWp.V2Memory.RefValidCore
 public import Anneal.MirWp.V2Memory.Refs
 public import Anneal.MirWp.V2Memory.RefValidVec

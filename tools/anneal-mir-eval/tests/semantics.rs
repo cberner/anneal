@@ -8012,7 +8012,7 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
     assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_ref_slice));
     assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_mut_slice));
     assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_ref_str));
-    assert!(!anneal_mir_eval::value::is_supported_v2_local_ty(&mut_ref_slice));
+    assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&mut_ref_slice));
     assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_mut_str));
     // An `Option` of a nested reference is a value without a layout.
     let opt_ref_ref_str = Ty::Option { elem: Box::new(ref_ref_str.clone()) };
@@ -8382,8 +8382,9 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         other => panic!("expected Returned(2), got {other:?}"),
     }
 
-    // 4. The only nested reference in a signature is a single parameter
-    //    `&&[u8]`, matching Lean `bodyHasNestedRefSignatureV2`.
+    // 4. A parameter is checked through every reference in it, and a returned
+    //    reference to a reference is refused, matching Lean
+    //    `bodyReturnsNestedRefV2`.
     let mut slot = vec![AllocByte::Init { byte: 0, prov: Some(1) }; 8];
     slot.extend([2, 0, 0, 0, 0, 0, 0, 0].map(|byte| AllocByte::Init { byte, prov: None }));
     let mut allocations = cm.allocations;
@@ -8414,21 +8415,23 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         };
         eval_body_with_caller_mem(&program, 0, args, cm.clone(), 32, &cfg_v2).outcome
     };
-    let accepted = run(&[Ty::Unit, ref_ref_slice.clone()], &[ptr(2)]);
-    assert!(matches!(accepted, Outcome::Returned(_)), "{accepted:?}");
-    match run(&[Ty::Unit, ref_ref_slice.clone()], &[ptr(1)]) {
-        Outcome::Fault(f) => assert_eq!(f.ub_class, Some(UbClass::EntryInvalidRefArg), "{f:?}"),
-        other => panic!("expected Undefined for a slot of two bytes, got {other:?}"),
-    }
     for (signature, args) in [
+        (vec![Ty::Unit, ref_ref_slice.clone()], vec![ptr(2)]),
         (vec![Ty::Unit, ref_ref_str], vec![ptr(2)]),
-        (vec![Ty::Unit, ref_mut_slice], vec![ptr(2)]),
         (vec![Ty::Unit, ref_ref_slice.clone(), u8_ty], vec![ptr(2), Val::u8(0)]),
-        (vec![ref_ref_slice.clone(), ref_ref_slice], vec![ptr(2)]),
     ] {
-        match run(&signature, &args) {
-            Outcome::Fault(f) => assert_eq!(f.kind, FaultKind::Unsupported, "{signature:?}: {f:?}"),
-            other => panic!("expected Unsupported on signature {signature:?}, got {other:?}"),
+        let accepted = run(&signature, &args);
+        assert!(matches!(accepted, Outcome::Returned(_)), "{signature:?}: {accepted:?}");
+    }
+    // A slot of two bytes, and a slot with a `&mut` to shared bytes.
+    for (ty, arg) in [(ref_ref_slice.clone(), ptr(1)), (ref_mut_slice, ptr(2))] {
+        match run(&[Ty::Unit, ty], &[arg]) {
+            Outcome::Fault(f) => assert_eq!(f.ub_class, Some(UbClass::EntryInvalidRefArg), "{f:?}"),
+            other => panic!("expected Undefined, got {other:?}"),
         }
+    }
+    match run(&[ref_ref_slice.clone(), ref_ref_slice], &[ptr(2)]) {
+        Outcome::Fault(f) => assert_eq!(f.kind, FaultKind::Unsupported, "{f:?}"),
+        other => panic!("expected Unsupported on a returned &&[u8], got {other:?}"),
     }
 }

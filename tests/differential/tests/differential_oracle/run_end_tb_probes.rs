@@ -1,0 +1,750 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! What a function leaves to its caller under Tree Borrows. Miri finds no
+//! undefined behavior in the unsound functions here, only in a caller that uses
+//! what they leave. The Lean machine runs a function without a caller, so it
+//! refuses them at their end.
+
+#![forbid(unsafe_code)]
+
+use std::fs;
+
+use anneal_differential_tests::{
+    lean_v2_kernel::{
+        LeanAllocByte, LeanAllocation, LeanIntWidth, LeanMutability, LeanQuery, LeanVal, LegOutcome,
+    },
+    verdict::{Expectation, IntKind, MirValue},
+};
+
+use super::{
+    prov_scalar_and_ptr_splice_probes::{
+        LiveV2Env, canonical_mir_value, le_bytes_with_prov, mk_miri_case, observed_to_leg, ptr_arg,
+        render_lean_query_literal, scalar_val,
+    },
+    slice_raw_parts_tb_probes::BATCH_TB_LEAN_PREAMBLE,
+};
+
+const RUN_END_DEFS: &str = r#"
+use core::{
+    cell::{Cell, UnsafeCell},
+    mem::transmute,
+};
+
+// References that a function stores behind an argument.
+
+pub fn store_local<'a>(p: &mut &'a u8, x: u8) {
+    let local = x;
+    *p = unsafe { &*(&raw const local) };
+}
+
+pub struct Holder<'a>(&'a u8);
+
+pub fn store_holder<'a>(p: &mut Holder<'a>, x: u8) {
+    *p = unsafe { transmute::<Holder<'_>, Holder<'a>>(Holder(&x)) };
+}
+
+fn same(x: &u8) -> &u8 {
+    x
+}
+
+pub fn store_by_fn(p: &mut &u8, x: u8) {
+    let make = unsafe { transmute::<fn(&u8) -> &u8, fn(&u8) -> &'static u8>(same) };
+    *p = make(&x);
+}
+
+pub fn store_constant(p: &mut &u8) {
+    let p = &raw mut *p;
+    unsafe { *p = &5 };
+}
+
+pub fn store_flag<'a>(p: &mut &'a mut u8, flag: &'a mut bool) {
+    let flag = &raw mut *flag;
+    *p = unsafe { &mut *(flag as *mut u8) };
+}
+
+pub fn store_disabled<'a>(p: &mut &'a mut u8, x: &'a mut u8) {
+    let x = &raw mut *x;
+    unsafe {
+        *p = &mut *x;
+        *x = 5;
+    }
+}
+
+pub fn store_frozen<'a>(p: &mut &'a mut u8, x: &'a mut u8) {
+    let shared = &*x;
+    *p = unsafe { &mut *(&raw const *shared as *mut u8) };
+}
+
+pub fn store_and_return<'a>(p: &mut &'a mut u8, x: &'a mut u8) -> &'a mut u8 {
+    let x = &raw mut *x;
+    unsafe {
+        *p = &mut *x;
+        &mut *x
+    }
+}
+
+pub fn copy_ref<'a>(p: &mut &'a mut u8, q: &mut &'a mut u8) {
+    let to = &raw mut *p as *mut *mut u8;
+    let from = &raw const *q as *const *mut u8;
+    unsafe { *to = *from };
+}
+
+pub fn swap_refs<'a>(p: &mut &'a mut u8, q: &mut &'a mut u8) {
+    let p = &raw mut *p as *mut *mut u8;
+    let q = &raw mut *q as *mut *mut u8;
+    unsafe {
+        let old = *p;
+        *p = *q;
+        *q = old;
+    }
+}
+
+pub struct Named<'a> {
+    name: &'a u8,
+    id: u8,
+}
+
+pub fn name_itself(x: &mut Named<'_>) {
+    let id = &raw const x.id;
+    x.name = unsafe { &*id };
+}
+
+// Values that a function writes.
+
+pub fn store_byte(flag: &mut bool, byte: u8) {
+    let p = &raw mut *flag;
+    unsafe { *(p as *mut u8) = byte };
+}
+
+pub fn store_cell_byte(flag: &mut Cell<bool>, byte: u8) {
+    let p = &raw mut *flag;
+    unsafe { *(p as *mut u8) = byte };
+}
+
+// References that a function returns.
+
+pub fn make_mut(x: &u8) -> &mut u8 {
+    let p = &raw const *x;
+    unsafe { &mut *(p as *mut u8) }
+}
+
+pub fn as_byte(flag: &mut bool) -> &mut u8 {
+    let p = &raw mut *flag;
+    unsafe { &mut *(p as *mut u8) }
+}
+
+pub fn as_flag(flag: &mut bool) -> &mut bool {
+    let p = &raw mut *flag;
+    unsafe { &mut *p }
+}
+
+pub fn shared_as_cell(x: &u8) -> &Cell<u8> {
+    let p = &raw const *x;
+    unsafe { &*(p as *const Cell<u8>) }
+}
+
+pub fn mut_as_cell(x: &mut u8) -> &Cell<u8> {
+    let p = &raw mut *x;
+    unsafe { &*(p as *const Cell<u8>) }
+}
+
+pub fn frozen_as_cell(x: &mut u8) -> &Cell<u8> {
+    let shared = &*x;
+    unsafe { &*(&raw const *shared as *const Cell<u8>) }
+}
+
+pub fn cell_from_mut(x: &Cell<u8>) -> &Cell<u8> {
+    let p = &raw mut *unsafe { &mut *x.as_ptr() };
+    unsafe { &*(p as *const Cell<u8>) }
+}
+
+pub fn cell_as_shared(x: &Cell<u8>) -> &u8 {
+    unsafe { &*x.as_ptr() }
+}
+
+pub fn cell_as_mut(x: &Cell<u8>) -> &mut u8 {
+    unsafe { &mut *x.as_ptr() }
+}
+
+pub fn inside_cell(x: &mut Cell<u8>) -> &mut u8 {
+    unsafe { &mut *x.as_ptr() }
+}
+
+pub struct Window<'a> {
+    byte: &'a mut u8,
+    reads: Cell<usize>,
+}
+
+pub fn window_byte<'a>(x: &'a Window<'_>) -> &'a u8 {
+    let p: *const u8 = &*x.byte;
+    unsafe { &*p }
+}
+
+pub fn byte_at<'a>(bytes: &'a [u8; 8], at: &Cell<usize>) -> &'a u8 {
+    let p = bytes.as_ptr();
+    unsafe { &*p.add(at.get() % 8) }
+}
+
+// Functions that are sound because of what their module knows.
+
+#[repr(C)]
+pub struct Slot {
+    used: Cell<bool>,
+    value: UnsafeCell<u8>,
+}
+
+pub fn slot_get(slot: &Slot) -> Option<&u8> {
+    if slot.used.get() { Some(unsafe { &*slot.value.get() }) } else { None }
+}
+
+pub fn slot_take(slot: &Slot) -> Option<&mut u8> {
+    if slot.used.replace(true) { None } else { Some(unsafe { &mut *slot.value.get() }) }
+}
+
+pub fn payload(x: &mut Option<u32>) -> Option<&mut u32> {
+    let p = &raw mut *x;
+    match unsafe { &mut *p } {
+        Some(value) => Some(value),
+        None => None,
+    }
+}
+
+pub fn store_payload<'a>(p: &mut &'a mut u8, x: &'a mut Option<u8>) {
+    let x = &raw mut *x;
+    if let Some(value) = unsafe { &mut *x } {
+        *p = value;
+    }
+}
+
+pub fn store_inner<'a>(p: &'a mut &mut u8, q: &mut &'a mut u8) {
+    let inner = &raw mut **p;
+    *q = unsafe { &mut *inner };
+}
+
+pub fn count(done: &Cell<bool>, count: &Cell<u8>) {
+    let p = count.as_ptr();
+    unsafe { *p = if done.get() { 5 } else { 0 } };
+}
+
+// A function that writes next to a reference.
+
+#[repr(C)]
+pub struct Config<'a> {
+    verbose: &'a bool,
+    level: u8,
+}
+
+pub fn set_level(config: &mut Config<'_>, level: u8) {
+    config.level = level;
+}
+
+pub fn set_level_raw(config: &mut Config<'_>, level: u8) {
+    let p = &raw mut config.level;
+    unsafe { *p = level };
+}
+
+// A function that writes through a `&mut` that is behind a shared reference.
+
+pub fn write_behind(x: &&mut u8) {
+    let x = &raw const *x as *const *mut u8;
+    unsafe { **x = 2 };
+}
+"#;
+
+const MIRI_WRAPPERS: &str = r#"
+use core::hint::black_box;
+
+pub fn miri_store_local_ub() -> u8 {
+    let mut p = &1;
+    store_local(&mut p, black_box(7));
+    *p
+}
+pub fn miri_store_holder_ub() -> u8 {
+    let mut p = Holder(&1);
+    store_holder(&mut p, black_box(7));
+    *p.0
+}
+pub fn miri_store_by_fn_ub() -> u8 {
+    let mut p = &1;
+    store_by_fn(&mut p, black_box(7));
+    *p
+}
+pub fn miri_store_constant() -> u8 {
+    let one = black_box(1);
+    let mut p = &one;
+    store_constant(&mut p);
+    *p
+}
+pub fn miri_store_flag_ub() -> u8 {
+    let (mut one, mut flag) = (1, black_box(false));
+    let mut p = &mut one;
+    store_flag(&mut p, &mut flag);
+    *p = 2;
+    flag as u8
+}
+pub fn miri_store_disabled_ub() -> u8 {
+    let (mut one, mut two) = (1, black_box(2));
+    let mut p = &mut one;
+    store_disabled(&mut p, &mut two);
+    *p
+}
+pub fn miri_store_frozen_ub() -> u8 {
+    let (mut one, mut two) = (1, black_box(2));
+    let mut p = &mut one;
+    store_frozen(&mut p, &mut two);
+    *p = 3;
+    two
+}
+pub fn miri_store_and_return_ub() -> u8 {
+    let (mut one, mut two) = (1, black_box(2));
+    let mut p = &mut one;
+    *store_and_return(&mut p, &mut two) = 3;
+    *p
+}
+pub fn miri_copy_ref_ub() -> u8 {
+    let (mut one, mut two) = (1, black_box(2));
+    let (mut p, mut q) = (&mut one, &mut two);
+    copy_ref(&mut p, &mut q);
+    let first = &mut *p;
+    *q = 3;
+    *first
+}
+pub fn miri_swap_refs() -> u8 {
+    let (mut one, mut two) = (1, black_box(2));
+    let (mut p, mut q) = (&mut one, &mut two);
+    swap_refs(&mut p, &mut q);
+    let first = &mut *p;
+    *q = 3;
+    *first
+}
+pub fn miri_name_itself_ub() -> u8 {
+    let mut x = Named { name: &1, id: black_box(2) };
+    name_itself(&mut x);
+    let name = x.name;
+    x.id = 3;
+    *name
+}
+pub fn miri_store_byte() -> u8 {
+    let mut flag = false;
+    store_byte(&mut flag, black_box(1));
+    flag as u8
+}
+pub fn miri_store_byte_ub() -> u8 {
+    let mut flag = false;
+    store_byte(&mut flag, black_box(2));
+    flag as u8
+}
+pub fn miri_store_cell_byte() -> u8 {
+    let mut flag = Cell::new(false);
+    store_cell_byte(&mut flag, black_box(1));
+    flag.get() as u8
+}
+pub fn miri_store_cell_byte_ub() -> u8 {
+    let mut flag = Cell::new(false);
+    store_cell_byte(&mut flag, black_box(2));
+    flag.get() as u8
+}
+pub fn miri_make_mut_ub() -> u8 {
+    let x = black_box(1);
+    *make_mut(&x) = 2;
+    x
+}
+pub fn miri_as_byte_ub() -> u8 {
+    let mut flag = black_box(false);
+    *as_byte(&mut flag) = 2;
+    flag as u8
+}
+pub fn miri_as_flag() -> u8 {
+    let mut flag = black_box(false);
+    *as_flag(&mut flag) = true;
+    flag as u8
+}
+pub fn miri_shared_as_cell_ub() -> u8 {
+    let x = black_box(1);
+    shared_as_cell(&x).set(2);
+    x
+}
+pub fn miri_mut_as_cell() -> u8 {
+    let mut x = black_box(1);
+    mut_as_cell(&mut x).set(2);
+    x
+}
+pub fn miri_frozen_as_cell_ub() -> u8 {
+    let mut x = black_box(1);
+    frozen_as_cell(&mut x).set(2);
+    x
+}
+pub fn miri_cell_from_mut_ub() -> u8 {
+    let x = Cell::new(black_box(1));
+    let y = cell_from_mut(&x);
+    x.set(2);
+    y.get()
+}
+pub fn miri_window_byte() -> u8 {
+    let mut byte = black_box(1);
+    let window = Window { byte: &mut byte, reads: Cell::new(0) };
+    let byte = window_byte(&window);
+    window.reads.set(1);
+    *byte + window.reads.get() as u8
+}
+pub fn miri_byte_at() -> u8 {
+    *byte_at(&[1, 2, 3, 4, 5, 6, 7, 8], &Cell::new(black_box(9)))
+}
+pub fn miri_cell_as_shared_ub() -> u8 {
+    let x = Cell::new(black_box(1));
+    let shared = cell_as_shared(&x);
+    x.set(2);
+    *shared
+}
+pub fn miri_cell_as_mut_ub() -> u8 {
+    let x = Cell::new(black_box(1));
+    let (first, second) = (cell_as_mut(&x), cell_as_mut(&x));
+    *first = 2;
+    *second = 3;
+    *first
+}
+pub fn miri_inside_cell() -> u8 {
+    let mut x = Cell::new(black_box(1));
+    *inside_cell(&mut x) = 2;
+    x.get()
+}
+pub fn miri_slot_get() -> u8 {
+    let slot = Slot { used: Cell::new(true), value: UnsafeCell::new(black_box(1)) };
+    let (first, second) = (slot_get(&slot), slot_get(&slot));
+    *first.unwrap() + *second.unwrap()
+}
+pub fn miri_slot_take() -> u8 {
+    let slot = Slot { used: Cell::new(false), value: UnsafeCell::new(black_box(1)) };
+    let (first, second) = (slot_take(&slot), slot_take(&slot));
+    let first = first.unwrap();
+    *first += second.is_none() as u8;
+    *first
+}
+pub fn miri_payload() -> u8 {
+    let mut x = Some(black_box(1));
+    *payload(&mut x).unwrap() = 2;
+    x.unwrap() as u8
+}
+pub fn miri_store_payload() -> u8 {
+    let (mut one, mut two) = (1, Some(black_box(2)));
+    let mut p = &mut one;
+    store_payload(&mut p, &mut two);
+    *p = 3;
+    two.unwrap()
+}
+pub fn miri_store_inner() -> u8 {
+    let (mut one, mut two) = (1, black_box(2));
+    let (mut p, mut q) = (&mut one, &mut two);
+    store_inner(&mut p, &mut q);
+    *q = 3;
+    *p
+}
+pub fn miri_count() -> u8 {
+    let (done, total) = (Cell::new(true), Cell::new(black_box(1)));
+    count(&done, &total);
+    total.get()
+}
+pub fn miri_set_level() -> u8 {
+    let mut config = Config { verbose: &true, level: 1 };
+    set_level(&mut config, black_box(2));
+    config.level + *config.verbose as u8
+}
+pub fn miri_set_level_raw() -> u8 {
+    let mut config = Config { verbose: &true, level: 1 };
+    set_level_raw(&mut config, black_box(2));
+    config.level + *config.verbose as u8
+}
+pub fn miri_write_behind_ub() -> u8 {
+    let mut byte = black_box(1);
+    let x = &mut byte;
+    let shared = &*x;
+    write_behind(&x);
+    *shared
+}
+"#;
+
+const RUN_END_LEAN: &str = "
+private def returnsTb : Option (StepResult StateTb TerminalOut) → Bool
+  | some (.done (.returned _)) => true
+  | _ => false
+
+private noncomputable def lastStateTb : Nat → Program → StateTb → Option StateTb
+  | 0, _, _ => none
+  | n + 1, p, s =>
+    match evalStepTbWith p { bodyMeta := [] } 0 s with
+    | .step s' => lastStateTb n p s'
+    | _ => some s
+
+/-- Whether the run starts and then has undefined behavior. -/
+private noncomputable def undefinedTb (p : Program) (q : Query) : Bool :=
+  match initStateTbWith p { bodyMeta := [] } q with
+  | .error _ => false
+  | .ok _ => isUbTb (runCaseTb p q)
+
+/-- Whether the entry domain has `q`. -/
+private noncomputable def validEntryTb (p : Program) (q : Query) : Prop :=
+  ∃ body, Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body ∧
+    ValidEntryArgsTb body q
+
+/-- Whether the run is refused at its end, where it would return if nothing were
+asked of it there. -/
+private noncomputable def refusedAtEndTb (p : Program) (q : Query) : Bool :=
+  match initStateTbWith p { bodyMeta := [] } q with
+  | .error _ => false
+  | .ok s =>
+    match lastStateTb 256 p s with
+    | none => false
+    | some s =>
+      (match evalStepTbWith p { bodyMeta := [] } 0 s with
+        | .fault .unsupported => true
+        | _ => false) &&
+        returnsTb (some (evalStepTbWith p { bodyMeta := [] } 0
+          { s with run := { s.run with mayBreakRefs := false } }))
+";
+
+/// A caller that uses what the function has left.
+#[derive(Clone, Copy)]
+enum Caller {
+    /// It reads this byte at the end.
+    Reads(u8),
+    /// It has undefined behavior.
+    Undefined,
+    /// Safe code cannot call the function like that, but the entry domain has
+    /// this caller.
+    Impossible,
+}
+
+/// What the Lean machine says about the function.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Returns,
+    /// It refuses the end of the run.
+    Refused,
+    /// The function itself has undefined behavior.
+    Faults,
+}
+
+fn allocation(alloc_id: u64, align_log2: u32, bytes: &[u8], prov: Option<u64>) -> LeanAllocation {
+    LeanAllocation {
+        alloc_id,
+        align_log2,
+        mutability: LeanMutability::Mut,
+        bytes: le_bytes_with_prov(bytes, prov),
+        live: true,
+    }
+}
+
+/// `Window { byte, reads: Cell::new(1) }` in allocation 9, with `byte` in
+/// allocation 2.
+fn window() -> LeanAllocation {
+    let mut window = allocation(9, 3, &[0; 8], Some(2));
+    window.bytes.extend(le_bytes_with_prov(&[1, 0, 0, 0, 0, 0, 0, 0], None));
+    window
+}
+
+/// `Config { verbose, level: 1 }` in allocation 6, with `verbose` at `offset`
+/// of allocation `verbose`.
+fn config(verbose: u64, offset: u8) -> LeanAllocation {
+    let mut config = allocation(6, 3, &[offset, 0, 0, 0, 0, 0, 0, 0], Some(verbose));
+    config.bytes.extend(le_bytes_with_prov(&[1, 0, 0, 0, 0, 0, 0, 0], None));
+    config
+}
+
+/// `query` with only the memory that its arguments lead to. The entry domain
+/// has no caller with pointers in other memory (`callerBytesPlainTb`).
+fn reached(query: &LeanQuery) -> LeanQuery {
+    let mut ids: Vec<_> = query
+        .args
+        .iter()
+        .filter_map(|arg| match arg {
+            LeanVal::Ptr(ptr) | LeanVal::SlicePtr { ptr, .. } => ptr.alloc_id,
+            _ => None,
+        })
+        .collect();
+    let mut next = 0;
+    while let Some(&id) = ids.get(next) {
+        for allocation in query.caller_mem.iter().filter(|a| a.alloc_id == id) {
+            for byte in &allocation.bytes {
+                if let LeanAllocByte::Init { prov: Some(to), .. } = byte
+                    && !ids.contains(to)
+                {
+                    ids.push(*to);
+                }
+            }
+        }
+        next += 1;
+    }
+    let mut query = query.clone();
+    query.caller_mem.retain(|allocation| ids.contains(&allocation.alloc_id));
+    query
+}
+
+#[test]
+fn run_end_tb_differential_probes_pass_live() {
+    use Caller::{Impossible, Reads, Undefined};
+    use End::{Faults, Refused, Returns};
+
+    let env = LiveV2Env::prepare();
+    let work = tempfile::Builder::new()
+        .prefix("anneal-diff-run-end-tb-")
+        .tempdir()
+        .expect("create differential tempdir");
+    let work_dir = fs::canonicalize(work.path()).expect("canonicalize tempdir");
+
+    let on = |pointers: &[u64], byte: Option<u128>, caller_mem| LeanQuery {
+        args: pointers
+            .iter()
+            .map(|pointer| ptr_arg(Some(*pointer), 0))
+            .chain(byte.map(|byte| scalar_val(LeanIntWidth::I8, byte)))
+            .collect(),
+        caller_mem,
+    };
+    // Allocations 2 and 4 have the byte 1, and the allocations 3 and 8 a
+    // reference to them. Allocation 5 is `Some(1)`, allocation 7 a `Slot` with
+    // `used` and the value 1, and allocation 9 a `Window` to allocation 2.
+    // Allocation 10 has eight bytes, or a `Cell<usize>`.
+    let query = |pointers: &[u64], byte, used: u8, config| {
+        let caller_mem = vec![
+            allocation(2, 0, &[1], None),
+            allocation(3, 3, &[0; 8], Some(2)),
+            allocation(4, 0, &[1], None),
+            allocation(5, 2, &[1, 0, 0, 0, 1, 0, 0, 0], None),
+            config,
+            allocation(7, 0, &[used, 1], None),
+            allocation(8, 3, &[0; 8], Some(4)),
+            window(),
+            allocation(10, 3, &[1, 0, 0, 0, 0, 0, 0, 0], None),
+        ];
+        on(pointers, byte, caller_mem)
+    };
+    let with = |pointers: &[u64], byte| query(pointers, byte, 1, config(2, 0));
+    let probes = [
+        ("store_local_ub", "store_local", with(&[3], Some(7)), Undefined, Refused),
+        ("store_holder_ub", "store_holder", with(&[3], Some(7)), Undefined, Refused),
+        ("store_by_fn_ub", "store_by_fn", with(&[3], Some(7)), Undefined, Refused),
+        ("store_constant", "store_constant", with(&[3], None), Reads(5), Returns),
+        ("store_flag_ub", "store_flag", with(&[3, 4], None), Undefined, Refused),
+        ("store_disabled_ub", "store_disabled", with(&[3, 4], None), Undefined, Refused),
+        ("store_frozen_ub", "store_frozen", with(&[3, 4], None), Undefined, Refused),
+        ("store_and_return_ub", "store_and_return", with(&[3, 4], None), Undefined, Refused),
+        ("copy_ref_ub", "copy_ref", with(&[3, 8], None), Undefined, Refused),
+        ("swap_refs", "swap_refs", with(&[3, 8], None), Reads(2), Returns),
+        ("name_itself_ub", "name_itself", with(&[6], None), Undefined, Refused),
+        ("store_byte", "store_byte", with(&[2], Some(1)), Reads(1), Returns),
+        ("store_byte_ub", "store_byte", with(&[2], Some(2)), Undefined, Refused),
+        ("store_cell_byte", "store_cell_byte", with(&[2], Some(1)), Reads(1), Returns),
+        ("store_cell_byte_ub", "store_cell_byte", with(&[2], Some(2)), Undefined, Refused),
+        ("make_mut_ub", "make_mut", with(&[2], None), Undefined, Refused),
+        ("as_byte_ub", "as_byte", with(&[2], None), Undefined, Refused),
+        ("as_flag", "as_flag", with(&[2], None), Reads(1), Returns),
+        ("shared_as_cell_ub", "shared_as_cell", with(&[2], None), Undefined, Refused),
+        ("mut_as_cell", "mut_as_cell", with(&[2], None), Reads(2), Returns),
+        ("frozen_as_cell_ub", "frozen_as_cell", with(&[2], None), Undefined, Refused),
+        ("cell_from_mut_ub", "cell_from_mut", with(&[2], None), Undefined, Refused),
+        ("window_byte", "window_byte", with(&[9], None), Reads(2), Returns),
+        ("byte_at", "byte_at", with(&[10, 10], None), Reads(2), Returns),
+        ("cell_as_shared_ub", "cell_as_shared", with(&[2], None), Undefined, Refused),
+        ("cell_as_mut_ub", "cell_as_mut", with(&[2], None), Undefined, Refused),
+        ("inside_cell", "inside_cell", with(&[2], None), Reads(2), Returns),
+        // These functions are sound, but the model does not see why. It knows
+        // neither who can use the contents of an `UnsafeCell`, nor which bytes
+        // of an enum are its payload, nor that a caller cannot use `*p` and
+        // `*q` of `store_inner` at the same time.
+        ("slot_get", "slot_get", with(&[7], None), Reads(2), Refused),
+        ("slot_take", "slot_take", query(&[7], None, 0, config(2, 0)), Reads(2), Refused),
+        ("payload", "payload", with(&[5], None), Reads(2), Refused),
+        ("store_payload", "store_payload", with(&[3, 7], None), Reads(3), Refused),
+        ("store_inner", "store_inner", with(&[3, 8], None), Reads(3), Refused),
+        // The entry domain has a caller whose `done` and `count` are the same
+        // byte, where the 5 is not a `bool`.
+        ("count", "count", with(&[2, 4], None), Reads(5), Returns),
+        (
+            "count_same",
+            "count",
+            on(&[2, 2], None, vec![allocation(2, 0, &[1], None)]),
+            Impossible,
+            Refused,
+        ),
+        // `set_level` may do its work. The entry domain also has a caller whose
+        // `verbose` is the byte `level`. No safe code can build it, so the end
+        // asks nothing of its run.
+        ("set_level", "set_level", with(&[6], Some(2)), Reads(3), Returns),
+        ("set_level_raw", "set_level_raw", with(&[6], Some(2)), Reads(3), Returns),
+        (
+            "set_level_raw_self",
+            "set_level_raw",
+            on(&[6], Some(2), vec![config(6, 8)]),
+            Impossible,
+            Returns,
+        ),
+        // The machine does not notice this write (#148). But the entry domain
+        // has a caller whose `*x` leads to the place behind `x`, where the
+        // write is undefined behavior. No safe code can build it (#149), but
+        // while it is there, a claim about all callers of `write_behind` is
+        // false.
+        ("write_behind_ub", "write_behind", with(&[3], None), Undefined, Returns),
+        (
+            "write_behind_self",
+            "write_behind",
+            on(&[3], None, vec![allocation(3, 3, &[0; 8], Some(3))]),
+            Impossible,
+            Faults,
+        ),
+    ];
+
+    let source = work_dir.join("run_end_tb.rs");
+    fs::write(&source, RUN_END_DEFS).expect("write captured source");
+    let mut selected: Vec<_> = probes.iter().map(|probe| probe.1).collect();
+    selected.dedup();
+    let compiled = env.capture_and_compile_v3_tb(&work_dir, "run_end_tb", &source, &selected);
+
+    let mut lean = format!("{BATCH_TB_LEAN_PREAMBLE}{RUN_END_LEAN}\n");
+    for (id, function, query, _, end) in &probes {
+        let run = format!("prog_{function} {}", render_lean_query_literal(&reached(query)));
+        let check = match end {
+            Returns => format!("returnsTb (runCaseTb {run})"),
+            Refused => format!("refusedAtEndTb {run}"),
+            Faults => format!("undefinedTb {run}"),
+        };
+        lean.push_str(&format!("theorem case_{id} : {check} = true := by decide +kernel\n"));
+        // The entry domain has every caller. So a claim about all callers of a
+        // function is false if the run for one of them does not return.
+        lean.push_str(&format!(
+            "theorem entry_{id} : validEntryTb {run} :=\n\
+             \x20 ⟨_, rfl, by unfold ValidEntryArgsTb ValidEntryArgsTbWith; decide +kernel⟩\n"
+        ));
+    }
+    env.check_lean_file(&work_dir, &compiled.lean_path, "RunEndTb.lean", &lean);
+
+    let miri_source = work_dir.join("run_end_tb_miri.rs");
+    fs::write(&miri_source, format!("{RUN_END_DEFS}\n{MIRI_WRAPPERS}")).expect("write Miri source");
+    let value = |bits: u8| MirValue::Int { int_kind: IntKind::U8, bits: bits.into() };
+    let cases: Vec<_> = probes
+        .iter()
+        .filter_map(|(id, _, _, caller, _)| {
+            let (expected, result) = match caller {
+                Reads(byte) => (Expectation::Pass, Some(value(*byte))),
+                Undefined => (Expectation::Ub, None),
+                Impossible => return None,
+            };
+            Some(mk_miri_case(id, &miri_source, &format!("miri_{id}"), expected, result))
+        })
+        .collect();
+    let outcomes = env.miri_session.run_cases(&cases).expect("run Miri");
+    for (id, _, _, caller, _) in &probes {
+        let miri = || observed_to_leg(&outcomes[*id]);
+        match caller {
+            Reads(byte) => {
+                assert_eq!(miri(), LegOutcome::Ok(canonical_mir_value(&value(*byte))), "{id}");
+            }
+            Undefined => assert!(matches!(miri(), LegOutcome::Ub(_)), "{id}: {:?}", miri()),
+            Impossible => {}
+        }
+    }
+}

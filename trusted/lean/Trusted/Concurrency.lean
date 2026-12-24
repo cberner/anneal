@@ -3168,7 +3168,9 @@ noncomputable def ConcThreadStateTb.withV2Views (th : ConcThreadStateTb)
     scMixed := thV2.scMixed, scFenced := thV2.scFenced
     waitEpisodeDepth := thV2.waitEpisodeDepth }
 
-/-- Project thread `th`'s sequential `StateTb` view from `s`. -/
+/-- Project thread `th`'s sequential `StateTb` view from `s`. It has no
+arguments of a run, so the end of a thread checks no references of a caller
+(`tbCallerSafe`). No claim about a program uses this machine. -/
 noncomputable def ConcurrentStateTb.toStateTb (s : ConcurrentStateTb)
     (th : ConcThreadStateTb) : StateTb :=
   { frames := th.frames

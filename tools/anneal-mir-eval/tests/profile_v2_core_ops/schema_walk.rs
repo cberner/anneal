@@ -638,7 +638,8 @@ fn not_in_profile_v2(name: &str) -> Option<&'static str> {
         | "UnsafeCellGet"
         | "AtomicAsPtr"
         | "SliceFromRawParts"
-        | "SliceFromRawPartsMut" => "references and raw pointers mix only in Profile v3",
+        | "SliceFromRawPartsMut"
+        | "VecAsPtr" => "references and raw pointers mix only in Profile v3",
         "NeonDetect" => "a NEON detector call has no modeled answer",
         "SliceGetRange" | "SliceCopyWithin" | "OptionFallback" | "VecIntoIter"
         | "VecIntoIterNext" | "SliceTake" | "SliceMap" | "RangeLen" | "RangeClone"
@@ -1535,7 +1536,9 @@ fn x86_witness(on: Target, name: &str) -> Option<(Got, Got)> {
 
 /// Why the evaluator refuses the core operation `name`.
 fn refusal(on: Target, name: &str) -> String {
-    let op = op_json(name, json!({ "inner": U8, "elem": U8, "ty": U8, "use_default": false }));
+    let fields =
+        json!({ "inner": U8, "elem": U8, "ty": U8, "use_default": false, "mutability": "shared" });
+    let op = op_json(name, fields);
     let blocks = [block(&[], core_call(op, &[], 0, 1)), block(&[], json!({ "kind": "ret" }))];
     let program = on.load(program(&[body(0, &[Ty::Unit], &blocks)]));
     let config = EvalConfig::for_program(&program, None).unwrap();

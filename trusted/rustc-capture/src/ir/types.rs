@@ -3547,51 +3547,20 @@ impl Ty {
         }
     }
 
-    /// Whether this type is or reaches a `Vec`/`Box` handle anywhere inside it,
-    /// including behind references, raw pointers, and slices, mirroring
-    /// `Trusted.MirSemantics.tyHasHeapHandleTb`.
-    pub fn has_heap_handle_tb(&self) -> bool {
-        match self {
-            Self::Vec { .. }
-            | Self::Box { .. }
-            | Self::OpaqueBoxedError
-            | Self::OpaqueHandle(_) => true,
-            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => {
-                pointee.has_heap_handle_tb()
+    /// Whether this type is or reaches an owner next to which a run may not use
+    /// raw pointers: a `Box`, an opaque owner, a `String`, a byte `Cow`, or a
+    /// `Vec` whose elements are not plain owned data, mirroring
+    /// `Trusted.MirSemantics.tyHasBoxTb`.
+    pub fn has_box_tb(&self) -> bool {
+        let mut found = false;
+        self.for_each_nested(&mut |ty| {
+            found |= match ty {
+                Self::Box { .. } | Self::OpaqueBoxedError | Self::OpaqueHandle(_) => true,
+                Self::Vec { elem } => !elem.is_owned_data(),
+                ty => ty.is_owned_string() || ty.is_byte_cow(),
             }
-            Self::Slice { elem }
-            | Self::Array { elem, .. }
-            | Self::Option { elem }
-            | Self::RangeTo { elem }
-            | Self::RangeFrom { elem }
-            | Self::Range { elem } => elem.has_heap_handle_tb(),
-            Self::Tuple { fields } => fields.iter().any(Self::has_heap_handle_tb),
-            Self::Struct(sty) => sty.fields().iter().any(Self::has_heap_handle_tb),
-            Self::Union(uty) => uty.fields().iter().any(Self::has_heap_handle_tb),
-            Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_heap_handle_tb),
-            Self::RecAdt { defn, .. } => defn.has_heap_handle_tb(),
-            Self::UnsafeCell { inner } => inner.has_heap_handle_tb(),
-            Self::Atomic { .. } => false,
-            Self::Bool
-            | Self::Char
-            | Self::Ordering
-            | Self::Unit
-            | Self::Never
-            | Self::Int(_)
-            | Self::NonZero(_)
-            | Self::Float { .. }
-            | Self::Simd { .. }
-            | Self::FnDef { .. }
-            | Self::FnPtr { .. }
-            | Self::Enum(_)
-            | Self::OverflowPair(_)
-            | Self::RecSelf { .. }
-            | Self::Str
-            | Self::DynTrait { .. }
-            | Self::DynMetadata { .. }
-            | Self::OpaquePanicLocation
-            | Self::FmtFormatter => false,
-        }
+        });
+        found
     }
 
     /// Whether this type contains any `DynTrait` or `DynMetadata`, mirroring

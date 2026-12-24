@@ -240,6 +240,34 @@ end Congr
     | none => false
     | some E' => run here has ops (op.frames F) (op.tree (bitAt here) T) E'
 
+/-- `run` with functions in place of the lists. -/
+@[expose] def runAt (here has : Nat → Bool) :
+    List Op → List MiriFrameProtectors → List MiriTopoNode →
+      List MiriTagEntry → Bool
+  | [], _, _, _ => true
+  | op :: ops, F, T, E =>
+    match op.byte here has F T E with
+    | none => false
+    | some E' => runAt here has ops (op.frames F) (op.tree here T) E'
+
+theorem runAt_congr {here here' has has' : Nat → Bool}
+    (h1 : ∀ i, here i = here' i) (h2 : ∀ i, has i = has' i) :
+    ∀ (ops : List Op) (F : List MiriFrameProtectors) (T : List MiriTopoNode)
+      (E : List MiriTagEntry), runAt here has ops F T E = runAt here' has' ops F T E
+  | [], _, _, _ => rfl
+  | op :: ops, F, T, E => by
+    unfold runAt
+    rw [byte_congr h1 h2 op, tree_congr h1 op]
+    cases op.byte here' has' F T E with
+    | none => rfl
+    | some _ => exact runAt_congr h1 h2 ops _ _ _
+
+/-- A check that the execution could also go on with `ops`. Its frames are
+`F`. -/
+@[expose] def also (F : List MiriFrameProtectors) (ops : List Op) : Op :=
+  .check ⟨fun here has T E => runAt here has ops F T E,
+    fun h1 h2 T E => runAt_congr h1 h2 ops F T E⟩
+
 /-- The tree and the states of an allocation that no reborrow has reached. -/
 @[expose] def rootTree : List MiriTopoNode := [⟨0, none, []⟩]
 
@@ -808,6 +836,17 @@ private theorem run_cons {op : Op} {here has : List Bool}
   | none => rw [hb] at h; cases h
   | some E' => rw [hb] at h; exact ⟨E', rfl, h⟩
 
+private theorem runAt_lists {here has : List Bool} : ∀ (ops : List Op)
+    {F : List MiriFrameProtectors} {T : List MiriTopoNode}
+    {E : List MiriTagEntry},
+    runAt (bitAt here) (bitAt has) ops F T E = run here has ops F T E
+  | [], _, _, _ => rfl
+  | op :: ops, F, T, E => by
+    unfold runAt run
+    cases op.byte (bitAt here) (bitAt has) F T E with
+    | none => rfl
+    | some _ => exact runAt_lists ops
+
 private theorem guarded_none {here : Nat → Bool} :
     ∀ {F : List MiriFrameProtectors},
       (∀ f, f ∈ F → ∀ p, p ∈ f.protectedTags → here p.1 = false) →
@@ -847,6 +886,27 @@ theorem Runs.has_tree {i : Nat} (h : Runs spans root tags st F ops)
     ∃ t, miriFindAllocTree? (spanAt spans i).aid st.allocTrees = some t :=
   let ⟨_, _, _, _, _, _, ⟨_, hf, _⟩, _⟩ := h.each _ (spanAt_mem spans i hi)
   ⟨_, hf⟩
+
+/-- The execution can go on with either of two scripts. -/
+theorem Runs.also {alt : List Op}
+    (h : Runs spans root tags st F (also F alt :: ops)) :
+    Runs spans root tags st F alt ∧ Runs spans root tags st F ops := by
+  have both : ∀ {here has : List Bool} {T : List MiriTopoNode}
+      {E : List MiriTagEntry},
+      run here has (Script.also F alt :: ops) F T E = true →
+        run here has alt F T E = true ∧ run here has ops F T E = true := by
+    intro here has T E hrun
+    let ⟨E', hE, hR⟩ := run_cons hrun
+    have hE : (if runAt (bitAt here) (bitAt has) alt F T E then some E
+      else none) = some E' := hE
+    rw [runAt_lists] at hE
+    cases ha : run here has alt F T E with
+    | false => rw [ha] at hE; cases hE
+    | true => rw [ha] at hE; cases hE; exact ⟨rfl, hR⟩
+  exact ⟨{ h with each := fun s hs => (h.each s hs).imp fun _ _ _ hrun =>
+      (both hrun).1 },
+    { h with each := fun s hs => (h.each s hs).imp fun _ _ _ hrun =>
+      (both hrun).2 }⟩
 
 private theorem here_self {i : Nat} (h : (spanAt spans i).aid ≠ 0) :
     bitAt (inAlloc (spanAt spans i).aid spans) i = true := by

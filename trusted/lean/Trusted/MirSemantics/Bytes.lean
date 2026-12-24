@@ -2446,7 +2446,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .ok (some _) => .error .unsupported
             | .ok none => .error .undefined
             | .error k => .error k
-  -- An intra-body `&&[T]` or `& &mut [T]`: the outer shared thin reference
+  -- For `&&[T]` or `& &mut [T]`, the outer shared thin reference
   -- points at a live, aligned, two-word slot holding a wide slice reference
   -- that is valid at its own mutability (`sliceValidInMemFromV2`).
   | .ref innerMut (.slice elem), .ptr p =>

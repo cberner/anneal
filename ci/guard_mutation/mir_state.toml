@@ -9,6 +9,16 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/State.lean`.
 
 [[guards]]
+guard_id = "state_single_byte_view_parameter"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Only a sole shared byte view can cross the v2 call boundary."
+anchor = "  | false, 1, ret :: .ref .shared (.ref .shared (.slice (.int .i8 false))) :: _ =>"
+replacement = "  | false, _, ret :: .ref .shared (.ref .shared (.slice (.int .i8 false))) :: _ =>"
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_single_byte_view_parameter"
+
+[[guards]]
 guard_id = "state_init_pointer_width_64"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"

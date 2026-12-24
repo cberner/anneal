@@ -450,8 +450,8 @@ pub(crate) fn extract_stub_body<'tcx>(
 /// non-unwinding `extern "C"`, or Linux `extern "system"` function item under
 /// `aliasing_mode`.
 ///
-/// Fails closed on intrinsics, non-lifetime generics, predicates that are not
-/// closed ([`crate::mono::check_closed_definition_bounds`]), variadic or
+/// Fails closed on intrinsics, non-lifetime generics, unchecked predicates
+/// ([`crate::mono::check_closed_definition_bounds`]), variadic or
 /// unmodeled ABIs, unmodeled codegen attributes (admitting
 /// `#[target_feature]`), and any parameter or return type outside the modeled
 /// fragment.
@@ -767,14 +767,14 @@ fn body_inner_in_mode<'tcx>(
             // all `GenericParamDefKind::Lifetime` (of `Lifetime`, `Type`, and
             // `Const`) and whose predicates (`predicates_of` returns "the
             // (elaborated) *predicates* of the definition ... that must be
-            // proven true at usage sites") are closed facts
+            // proven true at usage sites") are checked outlives bounds or
+            // closed trait facts
             // ([`crate::mono::check_closed_definition_bounds`]). Walking
             // `parent` covers impl and trait parameters, including a trait's
             // implicit `Self` (a `Type` parameter). Lifetime parameters select
             // no runtime value or layout: [`ty`] ignores the region of
             // `ty::Ref`, so every instantiation of such a body captures to the
-            // same IR. Other bounds (including `'a: 'b`) are refused because
-            // they would be unrecorded entry assumptions.
+            // same IR. No outlives hypothesis is assumed by that IR.
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/generics.rs#L12-L17
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/generics.rs#L112-L121
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/queries.rs#L416-L423
@@ -791,8 +791,8 @@ fn body_inner_in_mode<'tcx>(
                 cur_gen = gens.parent;
             }
             crate::mono::check_closed_definition_bounds(tcx, def.to_def_id())?;
-            // With non-lifetime generics refused and bounds closed, the
-            // identity instantiation is the only one. Normalize projections and
+            // With only lifetime generics, every instantiation has the same
+            // region-erased signature. Normalize projections and
             // instantiate late-bound regions with `ReErased` so signature types
             // forwarded to `ffi_exports::extract_export` never retain
             // unnormalized aliases or escaping `ReBound` regions.

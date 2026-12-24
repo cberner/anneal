@@ -1108,6 +1108,23 @@ mutual
           [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
              size := len.toNat * lay.size }]
         | _, _ => []
+    -- The sole &&[u8] argument allowed by bodyHasNestedRefSignatureV2
+    -- validates the reference slot and all initialized slice elements.
+    | .ref .shared (.ref .shared (.slice (.int .i8 false))), .ptr p =>
+      let inner := MirTy.ref .shared (.slice (.int .i8 false))
+      match p.allocId, layoutOfTyV2 inner with
+      | some aid, some lay =>
+        let off := p.offsetBytes.toNat
+        let data := match loadIndirectV2 m inner ⟨aid, off⟩ with
+          | .ok (some (.slicePtr q n)) =>
+            match q.allocId with
+            | some buffer =>
+              if Nat.beq n.toNat 0 then [] else
+                [MemAccess.mk .read buffer q.offsetBytes.toNat n.toNat]
+            | none => []
+          | _ => []
+        { kind := .read, allocId := aid, offset := off, size := lay.size } :: data
+      | _, _ => []
     | .ref _ pt, .ptr p =>
       if tyContainsUnsafeCellOrAtomic pt then []
       else

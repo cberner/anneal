@@ -2557,7 +2557,7 @@ impl Ty {
                 }
                 Self::FmtFormatter if *mutability == Mutability::Mut => true,
                 Self::Vec { .. } | Self::Box { .. } => pointee.handle_payload_is_owned_data(),
-                // An intra-body two-level shared reference (`&&T`, `& &mut T`,
+                // A two-level shared reference (`&&T`, `& &mut T`,
                 // `&&[T]`, `& &mut [T]`, `&&str`, or `& &mut str`): the outer
                 // shared reference points at a slot holding an admitted 1-level
                 // reference (`Trusted.MirSemantics.isSupportedV2LocalTy`).

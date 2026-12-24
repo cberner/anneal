@@ -1720,6 +1720,28 @@ theorem copy_thread_exit :
      | _ => none) = some ([false, true, true], [], 0) :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- A v2 byte-view parameter validates a two-word slot and the borrowed
+bytes. Trace the observations separately even when the caller holds the
+slice at a nonzero offset. -/
+theorem shared_byte_view_trace :
+    let inner := MirTy.ref .shared (.slice (.int .i8 false))
+    let ty := MirTy.ref .shared inner
+    let bytes := Val.slicePtr ⟨some 2, 1, .isize⟩ 1
+    let slot := Val.ptr ⟨some 1, 0, .isize⟩
+    let wide := match encodeValV2 profileV2TargetEndian inner bytes with
+      | .ok bs => bs
+      | .error _ => []
+    let mem : AllocByte → MemoryState := fun x =>
+      { allocations := [
+          { allocId := 1, alignLog2 := 3, mutability := .shared, bytes := wide },
+          { allocId := 2, alignLog2 := 0, mutability := .shared,
+            bytes := [.uninit, x] }], nextAllocId := 3 }
+    let valid := mem (.init 17 none)
+    refsValidInMem valid ty slot = true ∧
+    refsValidInMem (mem .uninit) ty slot = false ∧
+    refValAccesses valid ty slot = [.mk .read 1 0 16, .mk .read 2 1 1] :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- An array conversion can return Err. Its unwrap still has a normal
 MIR target, but on Err the trace must include the unwind accesses. -/
 theorem result_unwrap_call_trace :

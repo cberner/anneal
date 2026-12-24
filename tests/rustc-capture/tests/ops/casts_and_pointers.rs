@@ -1042,6 +1042,7 @@ fn profile_v2_admits_nested_wide_refs_and_owned_primitive_tuples_and_fails_close
             pub opt_pair: Option<(usize, usize)>,
         }
 
+        pub fn nested_slice_param(s: &&[u8]) -> usize { s.len() }
         pub fn nested_slice_local(s: &[u8]) -> usize {
             let r: &&[u8] = &s;
             let copied: &[u8] = *r;
@@ -1113,7 +1114,17 @@ fn profile_v2_admits_nested_wide_refs_and_owned_primitive_tuples_and_fails_close
     for (name, bad_src, needle) in [
         (
             "sig-nested-slice-param",
-            &b"pub fn selected<'a>(s: &'a &'a [u8]) -> usize { s.len() }\n"[..],
+            &b"pub fn selected(s: &&[u16]) -> usize { s.len() }\n"[..],
+            "contains a nested `&&T` reference",
+        ),
+        (
+            "sig-nested-slice-beside-mut",
+            &b"pub fn selected(s: &&[u8], _: &mut [u8]) -> usize { s.len() }\n"[..],
+            "contains a nested `&&T` reference",
+        ),
+        (
+            "sig-nested-mut-slice",
+            &b"pub fn selected(s: &&mut [u8]) -> usize { s.len() }\n"[..],
             "contains a nested `&&T` reference",
         ),
         (

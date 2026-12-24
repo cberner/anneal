@@ -427,8 +427,9 @@ theorem canary_stored_ref_overlap :
     ValidEntryArgsTb refPairBoxBody
       { nestedRefQuery 1 with
         args := [.ptr ⟨some 2, 0, .isize⟩, .boxPtr ⟨some 1, 0, .isize⟩ none] } :=
-  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩,
-    ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩⟩
+  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩⟩
 
 end Anneal.MiriTreeBorrows.NestedRef
 

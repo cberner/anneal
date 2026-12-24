@@ -432,7 +432,14 @@ anchor = """
   (∀ (defId : DefId) (body : Body),
     getElem? p.bodies defId = some body →
     BodyVerified p defId body (specs.safety body.identity)) ∧"""
-replacement = "  True ∧"
+# The mutant keeps the quantified clause and weakens only its conclusion.
+# `BodyVerified` is the one use of the target layout in `ProgramVerified`, so
+# replacing the whole clause with `True` drops that parameter and the mutated
+# module no longer compiles at `@ProgramVerified lp64Layout`.
+replacement = """
+  (∀ (defId : DefId) (body : Body),
+    getElem? p.bodies defId = some body →
+    BodyVerified p defId body (specs.safety body.identity) ∨ True) ∧"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_program_verified_checks_all_bodies"
 needs_wf_helper = false

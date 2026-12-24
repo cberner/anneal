@@ -1101,78 +1101,155 @@ pub(crate) fn codegen_attrs_for_def_with_options(
     Ok(())
 }
 
+/// Whether a value of type `t` may hold a `&mut` reference, in any variant and
+/// at any depth of its fields. A shared reference or raw pointer holds none,
+/// whatever it points to. An associated type counts as the type that it stands
+/// for. A type parameter, or an associated type of one, counts as holding none,
+/// because `rustc` copies a value of such a type only when it is `Copy`, which
+/// a type that holds a `&mut` reference never is.
+fn may_hold_mut_ref<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: ty::TypingEnv<'tcx>,
+    t: ty::Ty<'tcx>,
+    seen: &mut Vec<ty::Ty<'tcx>>,
+) -> bool {
+    let mut holds = |t| may_hold_mut_ref(tcx, typing_env, t, seen);
+    match t.kind() {
+        ty::Ref(_, _, mutability) => mutability.is_mut(),
+        ty::Adt(adt, args) => {
+            if seen.contains(&t) {
+                return false;
+            }
+            seen.push(t);
+            let mut holds = |t| may_hold_mut_ref(tcx, typing_env, t, seen);
+            args.types().any(&mut holds)
+                || adt.all_fields().any(|f| holds(f.ty(tcx, args).skip_norm_wip()))
+        }
+        ty::Tuple(ts) => ts.iter().any(holds),
+        ty::Array(elem, _) | ty::Slice(elem) | ty::Pat(elem, _) => holds(*elem),
+        ty::Closure(_, args) => args.as_closure().upvar_tys().iter().any(holds),
+        ty::Alias(..) => {
+            match tcx.try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(t)) {
+                Ok(known) => known != t && holds(known),
+                Err(_) => true,
+            }
+        }
+        ty::Bool
+        | ty::Char
+        | ty::Int(_)
+        | ty::Uint(_)
+        | ty::Float(_)
+        | ty::Str
+        | ty::Never
+        | ty::RawPtr(..)
+        | ty::FnDef(..)
+        | ty::FnPtr(..)
+        | ty::Foreign(_)
+        | ty::Param(_) => false,
+        _ => true,
+    }
+}
+
 /// Refuse every use of a `&mut T` copied out from behind a shared reference
 /// other than reading through it.
 ///
 /// A match guard on `&mut self` sees a by-reference binding `b: &mut T`
-/// through a shared reference `g = &b` (`& &mut T`). To read through it,
-/// the `Derefer` pass copies the `&mut T` out into a temporary,
-/// `_k = copy (*g)` ("`deref_copy`"), and the guard then reborrows that copy:
-/// `&(*_k)`. `Trusted.MirSemantics.readPlaceV2` admits that copy, but the
-/// model has no aliasing semantics, so two `&mut T` values to the same place
-/// would be indistinguishable from unique ones. This check keeps the copy
-/// read-only: besides its single definition and storage or debuginfo
-/// markers, `_k` may appear only as `&(*_k)` or `&((*_k).f...)` (a shared
-/// reborrow), as `copy ((*_k).f...)` (a field read), or, when `T` is a `bool`,
-/// `char`, or integer, as `copy (*_k)` (a read of `T`). Every other use is
-/// refused: a mutable or raw borrow, a write through `*_k`, a move or copy of
-/// `_k` itself (into a call, an aggregate, the return place, or another
-/// local), and a drop. `rustc`'s borrow checker already forbids writes through
-/// `& &mut T` (E0594, E0596); this makes the model depend on that explicitly.
-/// A copy of `*g` anywhere other than into a fresh non-argument local, and a
-/// move of or write to `*g`, are refused too. Blocks in `erased_blocks` are
-/// skipped because their statements never reach the lowered IR. The steps of a
-/// `PanicSequence` only read through such a copy, too. They read an integer, a
-/// `bool`, or a `char`, or a shared reference that they use just before the
-/// panic.
+/// through a shared reference `g = &b` (`& &mut T`), and `&self` views a
+/// `&mut T` field of the struct the same way. To read through such a
+/// reference, the `Derefer` pass copies the `&mut T` out into a temporary,
+/// `_k = copy (*g)` or `_k = copy ((*g).f)`
+/// ("`Rvalue::CopyForDeref(deref_place)`"), and the body then reborrows that
+/// copy: `&(*_k)`. `Trusted.MirSemantics.readPlaceV2` admits that copy, but
+/// the model has no aliasing semantics, so two `&mut T` values
+/// to the same place would be indistinguishable from unique ones. This check
+/// keeps the copy read-only: besides its single definition and storage or
+/// debuginfo markers, `_k` may appear only as `&(*_k)` or `&((*_k).f...)` (a
+/// shared reborrow), as `copy ((*_k).f...)` (a field read), or, when `T` is a
+/// `bool`, `char`, integer, or shared reference, as `copy (*_k)` (a read of
+/// `T`). Reading a `&mut` reference out of `*_k` makes another such copy, under
+/// the same rules. Every other use is refused: a mutable or raw borrow, a write
+/// through `*_k`, a move or copy of `_k` itself (into a call, an aggregate, the
+/// return place, or another local), and a drop. `rustc`'s borrow checker
+/// already forbids writes through `& &mut T` (E0594, E0596); this makes the
+/// model depend on that explicitly. A copy of a value that may hold a `&mut`
+/// out from behind a shared reference anywhere other than into a fresh
+/// non-argument local, and a move out of or write to such a place, are refused
+/// too. Blocks in `erased_blocks` are skipped because their statements never
+/// reach the lowered IR. The steps of a `PanicSequence` only read through such
+/// a copy, too. They read an integer, a `bool`, or a `char`, or a shared
+/// reference that they use just before the panic.
+///
+/// Outside the default mode, only a `& &mut T` counts as a shared reference to
+/// a place that holds a `&mut`: Tree Borrows judges an access by its tag, and
+/// concurrent programs have no reference to another such place.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/deref_separator.rs#L1-L60
-pub(crate) fn check_nested_mut_ref_copies(
-    body: &mir::Body<'_>,
+pub(crate) fn check_nested_mut_ref_copies<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
     erased_blocks: &[bool],
 ) -> Result<()> {
     use mir::visit::{
         MutatingUseContext, NonMutatingUseContext, NonUseContext, PlaceContext, Visitor,
     };
-    let is_shared_ref_to_mut_ref = |local: mir::Local| {
-        matches!(
-            body.local_decls[local].ty.kind(),
-            ty::Ref(_, inner, Mutability::Not)
-                if matches!(inner.kind(), ty::Ref(_, _, Mutability::Mut))
-        )
+    let typing_env = body.typing_env(tcx);
+    let holders = ir::AliasingMode::current() == ir::AliasingMode::NoAliasingV2;
+    let holds_mut_ref = |t: ty::Ty<'tcx>| {
+        if holders {
+            may_hold_mut_ref(tcx, typing_env, t, &mut Vec::new())
+        } else {
+            matches!(t.kind(), ty::Ref(_, _, Mutability::Mut))
+        }
     };
-    let mut copies: BTreeMap<mir::Local, mir::Location> = BTreeMap::new();
-    for (block, data) in body.basic_blocks.iter_enumerated() {
-        if erased_blocks[block.as_usize()] {
-            continue;
-        }
-        for (statement_index, stmt) in data.statements.iter().enumerate() {
-            let mir::StatementKind::Assign(assign) = &stmt.kind else {
-                continue;
-            };
-            let (dst, rv) = &**assign;
-            let mir::Rvalue::Use(mir::Operand::Copy(src), _) = rv else {
-                continue;
-            };
-            if src.projection.as_slice() != [mir::ProjectionElem::Deref]
-                || !is_shared_ref_to_mut_ref(src.local)
-            {
-                continue;
-            }
-            let location = mir::Location { block, statement_index };
-            if !dst.projection.is_empty()
-                || dst.local.as_usize() <= body.arg_count
-                || copies.insert(dst.local, location).is_some()
-            {
-                return Err(format!(
-                    "{block:?} statement {statement_index}: a `&mut T` copied out of a \
-                     `& &mut T` must be copied into a fresh local exactly once"
-                ));
-            }
-        }
-    }
-    let nested: Vec<bool> = body.local_decls.indices().map(is_shared_ref_to_mut_ref).collect();
+    // Locals of type `&T` where `T` may hold a `&mut` reference.
+    let nested: Vec<bool> = body
+        .local_decls
+        .iter()
+        .map(|decl| {
+            matches!(decl.ty.kind(), ty::Ref(_, inner, Mutability::Not) if holds_mut_ref(*inner))
+        })
+        .collect();
     if !nested.iter().any(|n| *n) {
         return Ok(());
+    }
+    // A copy out of `*g` or of another copy may precede its base in block
+    // order, so collect until no copy is left.
+    let mut copies: BTreeMap<mir::Local, mir::Location> = BTreeMap::new();
+    loop {
+        let known = copies.len();
+        for (block, data) in body.basic_blocks.iter_enumerated() {
+            if erased_blocks[block.as_usize()] {
+                continue;
+            }
+            for (statement_index, stmt) in data.statements.iter().enumerate() {
+                let mir::StatementKind::Assign(assign) = &stmt.kind else {
+                    continue;
+                };
+                let (dst, rv) = &**assign;
+                let mir::Rvalue::Use(mir::Operand::Copy(src), _) = rv else {
+                    continue;
+                };
+                if !matches!(src.projection.first(), Some(mir::ProjectionElem::Deref))
+                    || !(nested[src.local.as_usize()]
+                        || holders && copies.contains_key(&src.local))
+                    || !matches!(src.ty(body, tcx).ty.kind(), ty::Ref(_, _, Mutability::Mut))
+                {
+                    continue;
+                }
+                let location = mir::Location { block, statement_index };
+                if !dst.projection.is_empty()
+                    || dst.local.as_usize() <= body.arg_count
+                    || copies.insert(dst.local, location).is_some_and(|other| other != location)
+                {
+                    return Err(format!(
+                        "{block:?} statement {statement_index}: a `&mut T` copied out of a \
+                         `& &mut T` must be copied into a fresh local exactly once"
+                    ));
+                }
+            }
+        }
+        if copies.len() == known {
+            break;
+        }
     }
     let copy_sites: BTreeSet<mir::Location> = copies.values().copied().collect();
     // Reading slice length for a bounds check inside a match guard emits
@@ -1197,9 +1274,10 @@ pub(crate) fn check_nested_mut_ref_copies(
             }
         }
     }
-    // A copy `_k: &mut T` of a primitive `T` may also be read whole,
-    // `copy (*_k)`, which yields a value that holds no reference.
-    let scalar_copies: BTreeSet<mir::Local> = copies
+    // A copy `_k: &mut T` of a primitive `T`, or of a shared reference in the
+    // default mode, may also be read whole, `copy (*_k)`, which yields a value
+    // that holds no `&mut` reference.
+    let whole_read_copies: BTreeSet<mir::Local> = copies
         .keys()
         .copied()
         .filter(|k| {
@@ -1207,33 +1285,48 @@ pub(crate) fn check_nested_mut_ref_copies(
                 body.local_decls[*k].ty.kind(),
                 ty::Ref(_, inner, Mutability::Mut)
                     if matches!(inner.kind(), ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_))
+                        || holders && matches!(inner.kind(), ty::Ref(_, _, Mutability::Not))
             )
         })
         .collect();
-    struct Fence<'a> {
+    struct Fence<'a, 'tcx> {
+        tcx: TyCtxt<'tcx>,
+        typing_env: ty::TypingEnv<'tcx>,
+        body: &'a mir::Body<'tcx>,
         copies: &'a BTreeMap<mir::Local, mir::Location>,
         copy_sites: &'a BTreeSet<mir::Location>,
         fake_ptr_meta_sites: &'a BTreeSet<(mir::Location, mir::Local)>,
-        scalar_copies: &'a BTreeSet<mir::Local>,
+        whole_read_copies: &'a BTreeSet<mir::Local>,
         nested: &'a [bool],
+        holders: bool,
         error: Option<String>,
     }
-    impl<'tcx> Visitor<'tcx> for Fence<'_> {
+    impl<'tcx> Visitor<'tcx> for Fence<'_, 'tcx> {
         fn visit_place(
             &mut self,
             place: &mir::Place<'tcx>,
             context: PlaceContext,
             location: mir::Location,
         ) {
-            // The `&mut T` slot `*g` itself may be copied out only by one of
-            // the `copy_sites` collected above, and never moved or written.
+            // A value read out from behind a shared reference duplicates every
+            // `&mut` reference it holds. Only one of the `copy_sites`
+            // collected above may do that.
+            let duplicates = |fence: &Self| {
+                may_hold_mut_ref(
+                    fence.tcx,
+                    fence.typing_env,
+                    place.ty(fence.body, fence.tcx).ty,
+                    &mut Vec::new(),
+                )
+            };
+            // A place behind `*g` may never be moved out of or written.
             if self.nested[place.local.as_usize()]
                 && !place.projection.is_empty()
                 && self.error.is_none()
             {
                 let allowed = match context {
                     PlaceContext::NonMutatingUse(NonMutatingUseContext::Copy) => {
-                        self.copy_sites.contains(&location)
+                        self.copy_sites.contains(&location) || self.holders && !duplicates(self)
                     }
                     PlaceContext::NonMutatingUse(NonMutatingUseContext::Move)
                     | PlaceContext::MutatingUse(_) => false,
@@ -1257,7 +1350,7 @@ pub(crate) fn check_nested_mut_ref_copies(
                         mir::ProjectionElem::Field(..)
                             | mir::ProjectionElem::Index(..)
                             | mir::ProjectionElem::ConstantIndex { .. }
-                    )
+                    ) || self.holders && matches!(elem, mir::ProjectionElem::Downcast(..))
                 });
             let allowed = match context {
                 PlaceContext::MutatingUse(MutatingUseContext::Store) => {
@@ -1276,8 +1369,10 @@ pub(crate) fn check_nested_mut_ref_copies(
                 }
                 PlaceContext::NonMutatingUse(NonMutatingUseContext::Copy) => {
                     read_through
-                        && (place.projection.len() >= 2
-                            || self.scalar_copies.contains(&place.local))
+                        && (self.copy_sites.contains(&location)
+                            || (place.projection.len() >= 2
+                                || self.whole_read_copies.contains(&place.local))
+                                && !(self.holders && duplicates(self)))
                 }
                 _ => false,
             };
@@ -1291,11 +1386,15 @@ pub(crate) fn check_nested_mut_ref_copies(
         }
     }
     let mut fence = Fence {
+        tcx,
+        typing_env,
+        body,
         copies: &copies,
         copy_sites: &copy_sites,
         fake_ptr_meta_sites: &fake_ptr_meta_sites,
-        scalar_copies: &scalar_copies,
+        whole_read_copies: &whole_read_copies,
         nested: &nested,
+        holders,
         error: None,
     };
     for (block, data) in body.basic_blocks.iter_enumerated() {

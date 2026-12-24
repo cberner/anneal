@@ -341,12 +341,18 @@ theorem refute_bodySatisfiesSafeContractV2_of_execReturn {p : Program}
   have h_post := (h_sat.2.2 q h_valid h_pre).2 (.returned retOut) h_beh
   exact h_bad h_post
 
-private theorem baseMachine {p : Program} {claim : Program → Prop}
-    (h : everyX86Machine p claim) : claim p := by
-  unfold everyX86Machine at h
-  cases hd : usesX86Detection p with
-  | false => rw [hd] at h; exact h
-  | true => rw [hd] at h; exact h.1
+private theorem baseMachine {p : Program} {exits claim : Program → Prop}
+    (h : everyX86Machine p (fun m => withCallersSafeV2 p (exits m) (claim m))) :
+    claim p := by
+  have h : withCallersSafeV2 p (exits p) (claim p) := by
+    unfold everyX86Machine at h
+    cases hd : usesX86Detection p with
+    | false => rw [hd] at h; exact h
+    | true => rw [hd] at h; exact h.1
+  unfold withCallersSafeV2 at h
+  cases hs : Nat.beq p.mirProfileVersion 2 && p.bodies.any bodyStoresRefsV2 with
+  | false => rw [hs] at h; exact h
+  | true => rw [hs] at h; exact h.1
 
 /-- Refute `UnitTheoremV2 c` directly from `¬ c.specs.property c.program`. -/
 theorem refute_unitTheoremV2_of_not_property {c : CrateV2}

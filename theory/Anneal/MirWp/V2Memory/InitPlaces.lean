@@ -639,10 +639,12 @@ private theorem readByteKeyEnumV2_allocations_eq {m1 m2 : MemoryState}
 
 private theorem refPtrBody_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (reqMut : Mutability) (pt : MirTy)
-    (p : PtrVal) :
+    (p : PtrVal)
+    (hHolder : refHolderValidV2 m1 reqMut pt p =
+      refHolderValidV2 m2 reqMut pt p) :
     refPtrBody m1 reqMut pt p = refPtrBody m2 reqMut pt p := by
   unfold refPtrBody
-  rw [readByteKeyEnumV2_allocations_eq hEq, hEq]
+  rw [readByteKeyEnumV2_allocations_eq hEq, hEq, hHolder]
   cases layoutOfTyV2 pt with
   | none => rfl
   | some lay =>
@@ -796,13 +798,88 @@ private theorem sliceValidInMemFromV2_allocations_eq {m1 m2 : MemoryState}
       dsimp only
       rw [sliceNonIntFromBody_allocations_eq hEq]
 
+mutual
+  /-- `refDataValidV2` reads memory only through its allocations. -/
+  private theorem refDataValidV2_allocations_eq {m1 m2 : MemoryState}
+      (hEq : m1.allocations = m2.allocations) :
+      ∀ (vis : List AllocId) (ty : MirTy) (v : Val),
+        refDataValidV2 m1 vis ty v = refDataValidV2 m2 vis ty v
+    | vis, .ref reqMut pt, v => by
+      cases v with
+      | ptr p =>
+        rw [refDataValidV2_ref_ptr, refDataValidV2_ref_ptr,
+          loadRefHolderV2_allocations_eq hEq,
+          ptrValidInMemFromV2_allocations_eq hEq]
+        cases loadRefHolderV2 m2 (Mutability.beq reqMut .mut) pt p with
+        | error k => rfl
+        | ok r =>
+          dsimp only
+          rw [refDataValidV2_allocations_eq hEq (r.1 :: vis) pt r.2]
+      | slicePtr p len =>
+        cases pt with
+        | slice elem =>
+          exact sliceValidInMemFromV2_allocations_eq hEq _ vis elem p len
+        | str =>
+          dsimp only [refDataValidV2]
+          rw [sliceFromRawPartsCheck_allocations_eq hEq]
+        | _ => rfl
+      | _ => cases pt <;> rfl
+    | vis, .option inner, v => by
+      cases v with
+      | optionVal o =>
+        cases o with
+        | none => rfl
+        | some v => exact refDataValidV2_allocations_eq hEq vis inner v
+      | _ => rfl
+    | vis, .struct_ _ fs, v => by
+      cases v with
+      | tuple vs => exact refDataValidListV2_allocations_eq hEq vis fs vs
+      | _ => rfl
+    | _, .bool, _ | _, .int _ _, _ | _, .unit, _ | _, .never, _
+    | _, .char, _ | _, .ordering, _ | _, .enum _, _ | _, .tuple _, _
+    | _, .rawPtr _ _, _ | _, .slice _, _ | _, .str, _ | _, .array _ _, _
+    | _, .vec _, _ | _, .box _, _ | _, .rangeTo _, _ | _, .rangeFrom _, _
+    | _, .range _, _ | _, .union_ _ _, _ | _, .recAdt _ _, _
+    | _, .recSelf _, _ | _, .adtEnum _ _, _ | _, .nonZero _ _, _
+    | _, .float _, _ | _, .dynTrait _, _ | _, .dynMetadata _, _
+    | _, .fmtFormatter, _ | _, .simd _ _ _, _ | _, .fnDef _, _
+    | _, .fnPtr _, _ | _, .unsafeCell _, _ | _, .atomic _, _
+    | _, .opaqueBoxedError, _ | _, .opaquePanicLocation, _
+    | _, .opaqueHandle _, _ | _, .unsupported, _ => rfl
+
+  private theorem refDataValidListV2_allocations_eq {m1 m2 : MemoryState}
+      (hEq : m1.allocations = m2.allocations) :
+      ∀ (vis : List AllocId) (tys : List MirTy) (vs : List Val),
+        refDataValidListV2 m1 vis tys vs = refDataValidListV2 m2 vis tys vs
+    | _, [], [] => rfl
+    | vis, t :: ts, v :: vs => by
+      dsimp only [refDataValidListV2]
+      rw [refDataValidV2_allocations_eq hEq vis t v,
+        refDataValidListV2_allocations_eq hEq vis ts vs]
+    | _, [], _ :: _ => rfl
+    | _, _ :: _, [] => rfl
+end
+
+/-- `refHolderValidV2` reads memory only through its allocations. -/
+private theorem refHolderValidV2_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (reqMut : Mutability) (pt : MirTy)
+    (p : PtrVal) :
+    refHolderValidV2 m1 reqMut pt p = refHolderValidV2 m2 reqMut pt p := by
+  unfold refHolderValidV2
+  rw [loadRefHolderV2_allocations_eq hEq]
+  cases loadRefHolderV2 m2 (Mutability.beq reqMut .mut) pt p with
+  | error k => rfl
+  | ok r =>
+    dsimp only
+    rw [refDataValidV2_allocations_eq hEq [r.1] pt r.2]
+
 private theorem refNestedRefBody_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (reqMut innerMut : Mutability)
     (innerPt : MirTy) (p : PtrVal) :
     refNestedRefBody m1 reqMut innerMut innerPt p =
       refNestedRefBody m2 reqMut innerMut innerPt p := by
   unfold refNestedRefBody
-  rw [hEq]
+  rw [hEq, refHolderValidV2_allocations_eq hEq]
   cases p.allocId with
   | none => rfl
   | some aid =>
@@ -867,6 +944,7 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
           rw [refValidInMem_ptr_eq m1 reqMut pt p hRS hFmt,
               refValidInMem_ptr_eq m2 reqMut pt p hRS hFmt]
           exact refPtrBody_allocations_eq hEq reqMut pt p
+            (refHolderValidV2_allocations_eq hEq reqMut pt p)
       | true =>
         cases eq_ref_or_str_of_isRefOrStrTy hRS with
         | inl hStr => subst hStr; rfl
@@ -879,7 +957,8 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
             subst hMutEq; subst hPtEq
             unfold refValidInMem
             dsimp only
-            rw [hEq, sharedIntRefValidInMem_allocations_eq hEq]
+            rw [hEq, sharedIntRefValidInMem_allocations_eq hEq,
+              refHolderValidV2_allocations_eq hEq]
           | false =>
             cases hStr : isStrTy innerPt with
             | true =>
@@ -888,7 +967,7 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
               cases innerMut <;> (
                 unfold refValidInMem
                 dsimp only
-                rw [hEq]
+                rw [hEq, refHolderValidV2_allocations_eq hEq]
                 cases p.allocId with
                 | none => rfl
                 | some aid =>
@@ -918,7 +997,7 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
                 cases innerMut <;> (
                   unfold refValidInMem
                   dsimp only
-                  rw [hEq]
+                  rw [hEq, refHolderValidV2_allocations_eq hEq]
                   cases p.allocId with
                   | none => rfl
                   | some aid =>
@@ -1388,9 +1467,24 @@ mutual
             (fun _ _ h => by cases h),
           nestedOwnedWalkSpansV2_box_nonBox m2 _ _ _ _ _ _
             (fun _ _ h => by cases h)]
-    | _, isMut, _, .ref reqMut pt, v => by
+    | inHeap, isMut, _, .ref reqMut pt, v => by
       dsimp only [nestedOwnedWalkSpansV2]
-      exact nestedOwnedRefSpansV2_allocations_eq hEq hr isMut reqMut pt v
+      cases isRefHolderTyV2 pt && !isBorrowedKey pt with
+      | false =>
+        rw [ite_bool_false rfl, ite_bool_false rfl,
+          nestedOwnedRefSpansV2_allocations_eq hEq hr isMut reqMut pt v]
+      | true =>
+        rw [ite_bool_true rfl, ite_bool_true rfl]
+        cases v with
+        | ptr p =>
+          dsimp only
+          rw [loadRefHolderV2_allocations_eq hEq]
+          cases loadRefHolderV2 m2 false pt p with
+          | error _ => rfl
+          | ok r =>
+            dsimp only
+            rw [nestedOwnedWalkSpansV2_allocations_eq hEq hr true _ none pt r.2]
+        | _ => rfl
     | inHeap, isMut, self, .adtEnum _ ts, v => by
       cases v with
       | adtVal i p =>

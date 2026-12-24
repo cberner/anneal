@@ -50,6 +50,8 @@ a model of it.
    - `claim_requires_unbridged_gap`, `retClientNoGap_rejected`,
      `retClientOtherGaps_rejected`: a gap ledger without
      `.unbridgedSemantics "concurrent_mir_v2"` refutes the claim.
+   - `refHolders_rejected`: no function that a thread runs or calls has a
+     reference to a place that holds references.
    - `alias_mut_*_rejected`, `disjoint_mut_mut_admitted`,
      `alias_atomic_atomic_admitted`, `alias_cell_cell_admitted`:
      `ValidConcurrentEntryArgsV2` rejects a `&mut` argument of one thread
@@ -68,6 +70,12 @@ a model of it.
    - `arcMutant_refuted`: `ArcCountCore` without `fence(Acquire)` before
      the final write.
    - `seqMutant_refuted`: `SeqLock` with a non-atomic payload read.
+3. **Functions that only the sequential machine covers**
+   (`bodyOnlySequentialV2`). The machines share an evaluator, but this one has
+   no list of memory accesses for some of its steps. So it admits no program
+   with a function that takes one:
+   - `borrowed_optional_reference_rejected`,
+     `size_of_optional_reference_rejected`: an `Option<&T>` in memory.
 
 ## What this module does not prove
 
@@ -614,6 +622,47 @@ theorem retClientOtherGaps_rejected :
     | tail _ h2 =>
       cases h2 with
       | tail _ h3 => nomatch h3)
+
+/-- A function that only returns, with parameters of the types `args` and
+variables of the types `vars`. -/
+@[expose] noncomputable def typedBody (args vars : List MirTy) : Body where
+  argumentCount := args.length
+  locals := .unit :: (args ++ vars)
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  identity := "canary::typed_entry"
+
+/-- The race check does not follow the references that a place holds
+(`refValAccesses`), so no function that a thread runs or calls has a reference
+to such a place. A `&&u8` may only be a variable, and a `&&[u8]` also the only
+parameter. -/
+theorem refHolders_rejected :
+    let shared := MirTy.ref .shared
+    let mutable := MirTy.ref .mut
+    bodyCallConcurrentAdmittedV2
+      (typedBody [shared byteTy] [shared (shared byteTy)]) = true ∧
+    bodyCallConcurrentAdmittedV2
+      (typedBody [shared (shared (.slice byteTy))] []) = true ∧
+    bodyCallConcurrentAdmittedV2
+      (typedBody [shared (shared byteTy)] []) = false ∧
+    bodyCallConcurrentAdmittedV2
+      (typedBody [shared (shared (.slice byteTy)), byteTy] []) = false ∧
+    bodyCallConcurrentAdmittedV2
+      (typedBody [] [shared (shared (shared byteTy))]) = false ∧
+    bodyCallConcurrentAdmittedV2
+      (typedBody [] [mutable (shared byteTy)]) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A thread must not run a program with such a function, even if no direct call
+names it: a `!=` can call it (`TerminatorKind.callNe`). -/
+theorem program_with_refHolders_rejected :
+    let entry := typedBody [] []
+    let program (bodies : List Body) : Program :=
+      { retProg with bodies := bodies }
+    concEntryBodyAdmittedV2 (program [entry, typedBody [] []]) entry = true ∧
+    concEntryBodyAdmittedV2
+      (program [entry, typedBody [.ref .shared (.ref .shared byteTy)] []])
+      entry = false :=
+  ⟨rfl, rfl⟩
 
 /-- `retClient` with a contradictory precondition. -/
 @[expose] noncomputable def retClientVacuous : ConcurrentClient :=
@@ -2056,6 +2105,66 @@ theorem page_str_as_bytes_accesses (mem : MemoryState) :
     nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem .strAsBytes
       [] [arg] = .ok ([], [tag, tag]) :=
   ⟨rfl, rfl⟩
+
+/-! ## 11. Functions That Only the Sequential Machine Covers -/
+
+/-- A function with parameters of the types `args` and variables of the types
+`vars` that runs `stmts` and `term` and then returns from block 1. -/
+@[expose] noncomputable def stepBody (args vars : List MirTy)
+    (stmts : List StatementKind) (term : TerminatorKind) : Body where
+  argumentCount := args.length
+  locals := .unit :: (args ++ vars)
+  basicBlocks := [{ statements := stmts, terminator := term },
+    { statements := [], terminator := .return_ }]
+  identity := "canary::step"
+
+/-- Return `true` when a thread may run `body`. -/
+@[expose] noncomputable def concurrentAdmits (body : Body) : Bool :=
+  concEntryBodyAdmittedV2 (mkProg [body]) body
+
+/-- Return `true` when the sequential machine takes the first step of `body`,
+called with `vals`. -/
+@[expose] noncomputable def sequentialSteps (cm : CallerMemory) (body : Body)
+    (vals : List Val) : Bool :=
+  let s := initOr emptyConcState cm [⟨0, body, vals⟩]
+  match s.threads with
+  | [th] =>
+    match evalStepV2 (mkProg [body])
+        { frames := th.frames, callerMem := s.callerMem, mem := s.mem } with
+    | .step _ => true
+    | _ => false
+  | _ => false
+
+/-- `_2 = &((_1 as Some).0)` for `_1: Option<ty>`. -/
+@[expose] noncomputable def borrowPayloadBody (ty : MirTy) : Body :=
+  stepBody [.option ty] [.ref .shared ty]
+    [.assign ⟨2, []⟩ (.ref .shared ⟨1, [.downcast 1, .field 0 ty]⟩)] (.goto 1)
+
+/-- A borrow of the payload of a local `Option<&u8>` puts the `Option` in
+memory. Only the sequential machine does that. Both machines borrow the payload
+of an `Option<u8>`. -/
+theorem borrowed_optional_reference_rejected :
+    let body := borrowPayloadBody shrByteTy
+    sequentialSteps (syncCm 0) body [.optionVal (some cellPtr)] = true ∧
+    concurrentAdmits body = false ∧
+    concurrentAdmits (borrowPayloadBody byteTy) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- `_1 = op()` for `_1: ty`. -/
+@[expose] noncomputable def nullaryBody (op : CoreCallOp) (ty : MirTy) : Body :=
+  stepBody [] [ty] [] (.coreCall op [] ⟨1, []⟩ (some 1) .continue_)
+
+/-- Only the sequential machine gives an `Option<&u8>` a size or takes its bytes
+from `core::mem::zeroed`. Both machines have the size of a `&u8`. -/
+theorem size_of_optional_reference_rejected :
+    let ty : MirTy := .option shrByteTy
+    let size := nullaryBody (.memSizeOf ty) (.int .isize false)
+    let zeroed := nullaryBody (.memZeroed ty) ty
+    sequentialSteps ⟨[]⟩ size [] = true ∧ concurrentAdmits size = false ∧
+    sequentialSteps ⟨[]⟩ zeroed [] = true ∧ concurrentAdmits zeroed = false ∧
+    concurrentAdmits
+      (nullaryBody (.memSizeOf shrByteTy) (.int .isize false)) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

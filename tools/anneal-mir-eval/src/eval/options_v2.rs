@@ -22,7 +22,10 @@ use super::{
 use crate::{
     ir::{CoreCallOp, Mutability, Ty},
     memory::{MemoryState, TargetEndian, layout_of_ty, refs_valid_in_mem, values_disjoint},
-    value::{FaultDetail, Val, is_option_payload_supported_v2, is_sized_no_ref_v2, variant_fields},
+    value::{
+        FaultDetail, Val, is_option_payload_supported_v2, is_ref_holder_ty_v2, is_sized_no_ref_v2,
+        variant_fields,
+    },
 };
 
 /// Whether `ty` is a payload enum with the variants of `Option<inner>`.
@@ -103,6 +106,7 @@ pub(super) fn exec_option_op_v2(
             let has_rule = match pointee.as_ref() {
                 Ty::Option { .. } => {
                     is_sized_no_ref_v2(inner) && is_option_payload_supported_v2(inner)
+                        || is_ref_holder_ty_v2(pointee)
                 }
                 _ => true,
             };

@@ -575,11 +575,11 @@ description = "readPlaceV2 re-validates a loaded inner &int on deref"
 anchor = '''
                     | .ref _ _, some v =>
                       if !refsValidInMem mem pt v then
-                        .error .undefined'''
+                        .error (loadedRefFaultV2 mem pt v)'''
 replacement = '''
                     | .ref _ _, some v =>
                       if false then
-                        .error .undefined'''
+                        .error (loadedRefFaultV2 mem pt v)'''
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_read_place_deref_nested_ref_valid"
 sanity_module = "StepPlacesSanity"

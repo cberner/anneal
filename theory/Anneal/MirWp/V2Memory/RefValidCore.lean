@@ -25,6 +25,7 @@ public import Anneal.MirWp.Core
 public import Anneal.MirWp.Scalars
 public import Anneal.MirWp.Reflection
 public import Anneal.MirWp.V2Memory.Core
+public import Anneal.MirWp.V2Memory.RefHolder
 
 public section
 
@@ -326,7 +327,7 @@ variable [tp : TargetLayoutProfile]
       | .ok _ => .ok ()
   else if !isSupportedV2PointeeTy pointee &&
       !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
-    .error .unsupported
+    refHolderValidV2 m reqMut pointee p
   else
     match layoutOfTyV2 pointee with
     | none => .error .unsupported
@@ -393,7 +394,14 @@ theorem refPtrBody_found {m : MemoryState} {reqMut : Mutability}
         | false => rw [hz, hF] at h0; cases h0
     | false =>
       rw [ite_bool_false hc] at h
-      let ⟨_, h0⟩ := ite_err_eq_ok h
+      cases ite_eq_ok_cases h with
+      | inl hHolder =>
+        let ⟨_, a, hA, hFound⟩ := refHolderValidV2_alloc hHolder.2
+        cases hA
+        rw [hF] at hFound
+        cases hFound
+      | inr hFlat =>
+      let ⟨_, h0⟩ := hFlat
       cases hLay : layoutOfTyV2 pt with
       | none => rw [hLay] at h0; cases h0
       | some lay =>
@@ -406,7 +414,7 @@ theorem refPtrBody_found {m : MemoryState} {reqMut : Mutability}
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :
     Except FaultKind Unit :=
   if !Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt then
-    .error .unsupported
+    refHolderValidV2 m reqMut (.ref innerMut innerPt) p
   else
     match p.allocId with
     | none => .error .undefined
@@ -503,7 +511,7 @@ private theorem refNestedRefBody_eq (m : MemoryState)
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :
     refNestedRefBody m reqMut innerMut innerPt p =
       if !Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt
-      then .error .unsupported
+      then refHolderValidV2 m reqMut (.ref innerMut innerPt) p
       else
         match p.allocId with
         | none => .error .undefined

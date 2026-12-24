@@ -6,6 +6,8 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
+use std::cell::Cell;
+
 use serde::Serialize;
 
 use super::types::{ConstLit, IntTy, IntWidth, Mutability, Ty};
@@ -740,6 +742,34 @@ pub enum AliasingMode {
     NoAliasingV2,
     TreeBorrowsV3,
     ConcurrentV2,
+}
+
+thread_local! {
+    static CURRENT_MODE: Cell<AliasingMode> = const { Cell::new(AliasingMode::NoAliasingV2) };
+}
+
+/// Restores the mode that [`AliasingMode::enter`] replaced.
+pub struct ModeScope(AliasingMode);
+
+impl Drop for ModeScope {
+    fn drop(&mut self) {
+        CURRENT_MODE.set(self.0);
+    }
+}
+
+impl AliasingMode {
+    /// The mode of the program that this thread captures. The models of the
+    /// modes admit different types and give some of them no layout
+    /// ([`Ty::is_supported_v2_local`], [`Ty::v2_layout`]).
+    pub fn current() -> Self {
+        CURRENT_MODE.get()
+    }
+
+    /// Make this the current mode until the result is dropped.
+    #[must_use]
+    pub fn enter(self) -> ModeScope {
+        ModeScope(CURRENT_MODE.replace(self))
+    }
 }
 
 /// Return `true` when `src_field` may be coerced to `dst_field` inside a

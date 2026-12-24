@@ -11,20 +11,20 @@
 
 use super::*;
 
-fn ret() -> Value {
+pub(super) fn ret() -> Value {
     json!({ "kind": "ret" })
 }
 
-fn deref() -> Value {
+pub(super) fn deref() -> Value {
     json!({ "kind": "deref" })
 }
 
-fn downcast(variant: usize) -> Value {
+pub(super) fn downcast(variant: usize) -> Value {
     json!({ "kind": "downcast", "variant_idx": variant })
 }
 
 /// `&` or `&mut` of a place.
-fn borrow(mutability: &str, local: usize, projection: &[Value]) -> Value {
+pub(super) fn borrow(mutability: &str, local: usize, projection: &[Value]) -> Value {
     let place = json!({ "local": local, "projection": projection });
     json!({ "kind": "ref", "mutability": mutability, "place": place })
 }
@@ -200,10 +200,9 @@ fn mutable_payload_borrows_keep_the_variant() {
 }
 
 /// Capture marks the slice iterators of the standard library. A crate's own
-/// struct with the same fields is ordinary data, and Lean admits no `&mut`
-/// borrow of it.
+/// struct with the same fields is ordinary data, which a `&mut` may refer to.
 #[test]
-fn mutable_borrows_of_iterator_lookalikes_are_unsupported() {
+fn mutable_borrows_of_iterator_lookalikes_are_supported() {
     let bytes = reference(SHARED, slice(U8));
     let iter = iterator(strukt(88, 16, 3, &[(0, bytes.clone())]));
     let own = strukt(89, 16, 3, &[(0, bytes.clone())]);
@@ -226,7 +225,12 @@ fn mutable_borrows_of_iterator_lookalikes_are_unsupported() {
     assert_eq!(advance(&[]), first);
     assert_eq!(advance(std::slice::from_ref(&own)), first);
     for extra in [&own_mut, &tuple(&[own_mut.clone(), U8]), &option(own_mut.clone())] {
-        assert_eq!(advance(std::slice::from_ref(extra)), Unsupported, "{extra:?}");
+        assert_eq!(advance(std::slice::from_ref(extra)), first, "{extra:?}");
+    }
+
+    // An iterator may be borrowed only as a whole local.
+    for hidden in [tuple(&[iter_mut.clone(), U8]), option(iter_mut.clone())] {
+        assert_eq!(advance(std::slice::from_ref(&hidden)), Unsupported, "{hidden:?}");
     }
 
     // A body without an iterator operation holds no iterator.
@@ -235,7 +239,7 @@ fn mutable_borrows_of_iterator_lookalikes_are_unsupported() {
     assert_eq!(idle(&own), Returned(Val::Unit));
     assert_eq!(idle(&tuple(&[own.clone(), U8])), Returned(Val::Unit));
     for extra in [&own_mut, &tuple(&[own_mut.clone(), U8]), &option(own_mut.clone())] {
-        assert_eq!(idle(extra), Unsupported, "{extra:?}");
+        assert_eq!(idle(extra), Returned(Val::Unit), "{extra:?}");
     }
 }
 

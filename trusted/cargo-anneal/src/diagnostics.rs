@@ -81,17 +81,18 @@ const UNSUPPORTED_CAPTURE_RULES: &[DetailRule] = &[
     },
     DetailRule {
         needle: "outside the Profile v2 type fragment",
-        hint: "Profile v2 admits single-level references and raw pointers to scalars, fixed \
-               arrays, admitted structs, and integer slices (`&T`, `&mut T`, `&[T]`, \
-               `*const T`, `*mut T`); nested references, pointers to references, and slices \
-               of non-integer elements are not supported yet. Refactor the selected function or \
+        hint: "Profile v2 admits references and raw pointers to scalars, fixed arrays, admitted \
+               structs, and slices of these (`&T`, `&mut T`, `&[T]`, `*const T`, `*mut T`), and \
+               references to places that hold references (`&&T`, `&mut &T`, `&StructWithRef`, \
+               `&mut Option<&T>`); slices, arrays, `Vec`s, and `Box`es of references, and raw \
+               pointers to references, are not supported yet. Refactor the selected function or \
                narrow scope with `--select <fn>`.",
     },
     DetailRule {
         needle: "unsupported type: ",
         hint: "Capture refuses this Rust type. Profile v2 admits scalars, fieldless local enums, \
                tuples, fixed arrays, admitted crate-local structs, \
-               `RangeTo<usize>`/`RangeFrom<usize>`, shared `&str`, and single-level \
+               `RangeTo<usize>`/`RangeFrom<usize>`, shared `&str`, and \
                references and raw pointers to scalars, fixed arrays, admitted structs, and \
                integer slices; references or pointers to other types (such as `&mut str` or \
                `*const str`) are not supported yet. Refactor the selected function or narrow \
@@ -690,12 +691,12 @@ mod tests {
         let ref_detail = serde_json::json!({
             "status": "unsupported",
             "diagnostics": ["1 required obligations are unsupported"],
-            "unsupported": [{"def_id": 3, "path": "take_ref", "reason": "local _1 of type Ref { mutability: Not, pointee: Ref { mutability: Not, pointee: Int(U64) } } is outside the Profile v2 type fragment"}],
+            "unsupported": [{"def_id": 3, "path": "take_ref", "reason": "local _1 of type Ref { mutability: Not, pointee: Slice(Ref { mutability: Not, pointee: Int(U64) }) } is outside the Profile v2 type fragment"}],
         })
         .to_string();
         let hint = hint_for_failure("unsupported", "capture", &ref_detail).unwrap();
         assert!(hint.contains("`take_ref`"), "{hint}");
-        assert!(hint.contains("nested references"), "{hint}");
+        assert!(hint.contains("slices, arrays, `Vec`s, and `Box`es of references"), "{hint}");
 
         let mixed_detail = serde_json::json!({
             "status": "unsupported",

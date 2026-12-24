@@ -1,0 +1,224 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for the writes of a Tree Borrows run to places that its
+# caller shares.
+
+[[guards]]
+guard_id = "shared_run_watched"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "tbEnterBody watches a run whose arguments lead to a stored reference"
+anchor = "      if !st.run.argTys.any tyStoresRefTb then st"
+replacement = "      if true then st"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_write"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_behind_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "A reference behind another one is stored in memory"
+anchor = "    | .ref _ pt | .vec pt | .box pt => tyReachesTb tyIsRefTb pt"
+replacement = "    | .vec pt | .box pt => tyReachesTb tyIsRefTb pt"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_types"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_behind_vec"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "A reference in the buffer of a Vec is stored in memory"
+anchor = "    | .ref _ pt | .vec pt | .box pt => tyReachesTb tyIsRefTb pt"
+replacement = "    | .ref _ pt | .box pt => tyReachesTb tyIsRefTb pt"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_types"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_behind_box"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "A reference in the buffer of a Box is stored in memory"
+anchor = "    | .ref _ pt | .vec pt | .box pt => tyReachesTb tyIsRefTb pt"
+replacement = "    | .ref _ pt | .vec pt => tyReachesTb tyIsRefTb pt"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_types"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_no_access"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "tbWatchAlloc reads nothing"
+anchor = """
+      (.ptrTag (tbLookupRootTag aid st.allocRootTags)) { isFreeze := true } 0
+"""
+replacement = """
+      (.ptrTag (tbLookupRootTag aid st.allocRootTags)) { isFreeze := true } 1
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_no_access"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_frozen"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "tbWatchAlloc makes a reference that a write ends"
+anchor = """
+      (.ptrTag (tbLookupRootTag aid st.allocRootTags)) { isFreeze := true } 0
+"""
+replacement = """
+      (.ptrTag (tbLookupRootTag aid st.allocRootTags)) { isFreeze := false } 0
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_write"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_unknown"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept is false for a place that the model does not know"
+anchor = """
+  match p.span with
+  | none => false
+  | some (aid, off, size) =>
+    p.path.unique ||
+"""
+replacement = """
+  match p.span with
+  | none => true
+  | some (aid, off, size) =>
+    p.path.unique ||
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_unknown"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_unique"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "A run may write to a place that only its caller can use"
+anchor = """
+    p.path.unique ||
+      match tbLookupRootTag aid st.run.watched with
+"""
+replacement = """
+    false ||
+      match tbLookupRootTag aid st.run.watched with
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_write"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_read"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept is false after a write to a place that the caller shares"
+anchor = "      | some tag => tbPermits aid off size [(some tag, false)] st"
+replacement = "      | some tag => tbPermits aid off size [(some tag, false)] st || true"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_write"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept looks where the place is in its allocation"
+anchor = "      | some tag => tbPermits aid off size [(some tag, false)] st"
+replacement = "      | some tag => tbPermits aid 0 size [(some tag, false)] st"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_range"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_size"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept looks at every byte of the place"
+anchor = "      | some tag => tbPermits aid off size [(some tag, false)] st"
+replacement = "      | some tag => tbPermits aid off 1 [(some tag, false)] st"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_range"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_unwatched"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbReadOnlyKept is false for a shared place that was not watched"
+anchor = """
+      | some tag => tbPermits aid off size [(some tag, false)] st
+      | none => false
+"""
+replacement = """
+      | some tag => tbPermits aid off size [(some tag, false)] st
+      | none => true
+"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_unknown"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_gate"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbPlacesKept looks for writes only in a run with raw pointers"
+anchor = """
+    (!st.run.rawPtrsUsed ||
+      (before.filter (fun p => p.path.stored)).all (tbReadOnlyKept st))"""
+replacement = """
+    (false ||
+      (before.filter (fun p => p.path.stored)).all (tbReadOnlyKept st))"""
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_gate"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_stored"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbPlacesKept looks only at places behind stored references"
+anchor = "      (before.filter (fun p => p.path.stored)).all (tbReadOnlyKept st))"
+replacement = "      before.all (tbReadOnlyKept st))"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_stored"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "shared_run_checked"
+target_file = "trusted/lean/Trusted/MirSemantics/RunEndTb.lean"
+target_module = "Trusted/MirSemantics/RunEndTb"
+description = "tbPlacesKept refuses a run that wrote to a place that the caller shares"
+anchor = "      (before.filter (fun p => p.path.stored)).all (tbReadOnlyKept st))"
+replacement = "      (before.filter (fun p => p.path.stored)).all (fun _ => true))"
+fixture_module = "SharedRunRefutations"
+theorem_name = "refute_shared_run_write"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false

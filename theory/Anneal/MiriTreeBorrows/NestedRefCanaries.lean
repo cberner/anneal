@@ -51,8 +51,8 @@ field is a `&'a mut State<'a>`) and `State.head: Option<&'a mut gz_header>`.
    states of a claim include those in which the reference stored in a `RefPair`
    leads back to the `RefPair`, or into the buffer of a `Box` argument. In the
    former, writing through it is undefined. If the function reaches it through a
-   shared reference, the write is wrong for some safe callers too, and only
-   these states refute a claim about the function (#148).
+   shared reference, the write is wrong for some safe callers too, and the end
+   of the run refuses it in the other states (`tbReadOnlyKept`).
 
 Each run first proves, by `rfl`, that `initStateTbWith` produces a literal
 initial state, and then checks a Boolean summary of the run from that literal,

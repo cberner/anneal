@@ -585,7 +585,7 @@ pub(super) fn width_str(w: LeanIntWidth) -> (&'static str, &'static str) {
     }
 }
 
-fn lean_query_to_mir_eval_json(q: &LeanQuery) -> Value {
+fn lean_val_to_mir_eval_json(v: &LeanVal) -> Value {
     let ptr_json = |p: LeanPtrVal| {
         json!({
             "alloc_id": p.alloc_id,
@@ -593,25 +593,30 @@ fn lean_query_to_mir_eval_json(q: &LeanQuery) -> Value {
             "width": width_str(p.width).1,
         })
     };
-    let args: Vec<Value> = q
-        .args
-        .iter()
-        .map(|v| match v {
-            LeanVal::Scalar(s) => json!({
-                "kind": "scalar",
-                "value": {
-                    "width": width_str(s.width).1,
-                    "signed": s.signed,
-                    "bits": s.bits.to_string(),
-                }
-            }),
-            LeanVal::Ptr(p) => json!({ "kind": "ptr", "value": ptr_json(*p) }),
-            LeanVal::SlicePtr { ptr, len } => {
-                json!({ "kind": "slice_ptr", "value": { "ptr": ptr_json(*ptr), "len": len } })
+    match v {
+        LeanVal::Scalar(s) => json!({
+            "kind": "scalar",
+            "value": {
+                "width": width_str(s.width).1,
+                "signed": s.signed,
+                "bits": s.bits.to_string(),
             }
-            other => panic!("unsupported LeanVal for mir-eval JSON: {other:?}"),
-        })
-        .collect();
+        }),
+        LeanVal::Bool(b) => json!({ "kind": "bool", "value": b }),
+        LeanVal::Tuple(vals) => {
+            let vals: Vec<Value> = vals.iter().map(lean_val_to_mir_eval_json).collect();
+            json!({ "kind": "tuple", "value": vals })
+        }
+        LeanVal::Ptr(p) => json!({ "kind": "ptr", "value": ptr_json(*p) }),
+        LeanVal::SlicePtr { ptr, len } => {
+            json!({ "kind": "slice_ptr", "value": { "ptr": ptr_json(*ptr), "len": len } })
+        }
+        other => panic!("unsupported LeanVal for mir-eval JSON: {other:?}"),
+    }
+}
+
+fn lean_query_to_mir_eval_json(q: &LeanQuery) -> Value {
+    let args: Vec<Value> = q.args.iter().map(lean_val_to_mir_eval_json).collect();
     let allocs: Vec<Value> = q
         .caller_mem
         .iter()

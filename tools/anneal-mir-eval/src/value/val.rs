@@ -103,6 +103,26 @@ impl OrderingVal {
     }
 }
 
+impl From<core::cmp::Ordering> for OrderingVal {
+    fn from(order: core::cmp::Ordering) -> Self {
+        match order {
+            core::cmp::Ordering::Less => Self::Less,
+            core::cmp::Ordering::Equal => Self::Equal,
+            core::cmp::Ordering::Greater => Self::Greater,
+        }
+    }
+}
+
+impl From<OrderingVal> for core::cmp::Ordering {
+    fn from(order: OrderingVal) -> Self {
+        match order {
+            OrderingVal::Less => Self::Less,
+            OrderingVal::Equal => Self::Equal,
+            OrderingVal::Greater => Self::Greater,
+        }
+    }
+}
+
 /// Canonical boundary and runtime value matching `Trusted.MirModel.Val`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
@@ -122,6 +142,14 @@ pub enum Val {
         ptr: PtrVal,
         len: Option<u64>,
     },
+    /// Wide pointer to a trait object: the data pointer and the index of its
+    /// [`crate::ir::VtableDesc`] (`Trusted.MirModel.Val.dynPtr`).
+    DynPtr {
+        ptr: PtrVal,
+        vtable: u64,
+    },
+    /// Metadata of a trait-object pointer (`Trusted.MirModel.Val.dynMeta`).
+    DynMeta(u64),
     Bool(bool),
     Char(char),
     Ordering(OrderingVal),
@@ -147,6 +175,7 @@ pub enum Val {
     RangeFrom(u64),
     /// `Option<T>` value (`Trusted.MirSemantics.Val.optionVal`).
     OptionVal(Option<Box<Val>>),
+    /// Bytes of a [`crate::ir::Ty::Union`], such as a `MaybeUninit`.
     Bytes(Vec<AllocByte>),
 }
 

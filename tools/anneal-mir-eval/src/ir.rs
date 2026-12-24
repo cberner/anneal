@@ -28,10 +28,12 @@ use crate::{memory::TargetEndian, target::TargetLayout, value::is_slice_iterator
 
 mod adt;
 mod call_via;
+mod vtable;
 
 pub use self::{
     adt::{AdtEnumLayout, AdtEnumTy, AdtTagEncoding, StructLayout, StructTy, UnionTy},
     call_via::CallVia,
+    vtable::{VtableDesc, VtableMethod},
 };
 
 /// Capture JSON schema version produced by `anneal-rustc-capture`.
@@ -227,6 +229,15 @@ pub enum FloatWidth {
 }
 
 impl FloatWidth {
+    /// Width of the integer with the same bits, which is how the evaluator
+    /// holds a float (`Trusted.MirAst.FloatWidth.bitsWidth`).
+    pub const fn bits_width(self) -> IntWidth {
+        match self {
+            Self::F32 => IntWidth::I32,
+            Self::F64 => IntWidth::I64,
+        }
+    }
+
     /// Canonical Rust floating-point type name.
     pub const fn rust_name(self) -> &'static str {
         match self {
@@ -260,6 +271,12 @@ impl SimdElemTy {
 pub struct IntTy {
     pub width: IntWidth,
     pub signed: bool,
+}
+
+impl IntTy {
+    pub const U8: Self = Self { width: IntWidth::I8, signed: false };
+    pub const U32: Self = Self { width: IntWidth::I32, signed: false };
+    pub const USIZE: Self = Self { width: IntWidth::Isize, signed: false };
 }
 
 /// Mutability qualifier for references, raw pointers, and memory allocations.
@@ -314,7 +331,7 @@ pub enum Ty {
     Int(IntTy),
     Enum(EnumTy),
     Struct(StructTy),
-    /// Pointer-free `union`; captured, but not evaluated.
+    /// Pointer-free `union`.
     Union(UnionTy),
     OverflowPair(IntTy),
     Tuple {
@@ -363,43 +380,49 @@ pub enum Ty {
     RecSelf {
         id: u32,
     },
-    /// `core::num::NonZero<T>`; captured, but not evaluated.
+    /// `core::num::NonZero<T>`.
     NonZero(IntTy),
-    /// `f32` or `f64`; captured, but not evaluated.
+    /// `f32` or `f64`.
     Float {
         width: FloatWidth,
     },
     /// Packed fixed-width `#[repr(simd)]` vector, whose value is its lanes in
-    /// order (`Trusted.MirAst.MirTy.simd`). Integer lanes are evaluated.
+    /// order (`Trusted.MirAst.MirTy.simd`).
     Simd {
         elem: SimdElemTy,
         lanes: usize,
         align_log2: u32,
     },
     AdtEnum(Box<AdtEnumTy>),
-    /// `core::fmt::Formatter<'_>`; captured, but not evaluated.
+    /// `core::fmt::Formatter<'_>`.
     FmtFormatter,
-    /// Zero-sized function item type; captured, but not evaluated.
+    /// `Box<dyn Error + Send + Sync>`, which a body can only move.
+    OpaqueBoxedError,
+    /// `&core::panic::Location`, which a body can only copy.
+    OpaquePanicLocation,
+    /// A struct whose fields only the contract of a stub knows.
+    OpaqueHandle(StructLayout),
+    /// Zero-sized function item type.
     FnDef {
         id: u32,
     },
-    /// Function pointer type; captured, but not evaluated.
+    /// Function pointer type.
     FnPtr {
         id: u32,
     },
-    /// Trait object type; captured, but not evaluated.
+    /// Trait object type.
     DynTrait {
         trait_id: u32,
     },
-    /// Vtable metadata pointer; captured, but not evaluated.
+    /// Vtable metadata pointer.
     DynMetadata {
         trait_id: u32,
     },
-    /// `core::cell::UnsafeCell<T>`; captured, but not evaluated.
+    /// `core::cell::UnsafeCell<T>`.
     UnsafeCell {
         inner: Box<Ty>,
     },
-    /// `core::sync::atomic::Atomic<T>`; captured, but not evaluated.
+    /// `core::sync::atomic::Atomic<T>`.
     Atomic {
         inner: Box<Ty>,
     },
@@ -447,6 +470,7 @@ impl Ty {
             }
             (Self::Struct(a), Self::Struct(b)) => {
                 a.layout == b.layout
+                    && a.lean_id == b.lean_id
                     && a.fields.len() == b.fields.len()
                     && a.fields.iter().zip(b.fields.iter()).all(|(x, y)| x.structural_eq(y))
             }
@@ -509,6 +533,7 @@ impl Ty {
             | Self::RangeFrom { .. }
             | Self::Range { .. }
             | Self::FmtFormatter
+            | Self::OpaquePanicLocation
             | Self::FnDef { .. }
             | Self::FnPtr { .. }
             | Self::DynTrait { .. }
@@ -516,6 +541,8 @@ impl Ty {
             | Self::Atomic { .. } => true,
             Self::Ref { .. }
             | Self::Box { .. }
+            | Self::OpaqueBoxedError
+            | Self::OpaqueHandle(_)
             | Self::RecAdt { .. }
             | Self::RecSelf { .. }
             | Self::Unsupported => false,
@@ -562,6 +589,9 @@ impl Ty {
             | Self::RangeFrom { .. }
             | Self::Range { .. }
             | Self::Option { .. }
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
+            | Self::OpaqueHandle(_)
             | Self::FnDef { .. }
             | Self::FnPtr { .. }
             | Self::DynMetadata { .. }
@@ -603,6 +633,9 @@ impl Ty {
             | Self::Str
             | Self::RecSelf { .. }
             | Self::FmtFormatter
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
+            | Self::OpaqueHandle(_)
             | Self::FnDef { .. }
             | Self::FnPtr { .. }
             | Self::DynTrait { .. }
@@ -646,6 +679,9 @@ impl Ty {
             | Self::Str
             | Self::RecSelf { .. }
             | Self::FmtFormatter
+            | Self::OpaqueBoxedError
+            | Self::OpaquePanicLocation
+            | Self::OpaqueHandle(_)
             | Self::FnDef { .. }
             | Self::FnPtr { .. }
             | Self::DynTrait { .. }
@@ -828,9 +864,9 @@ pub enum CastKind {
     Unsize,
     BoxAsRawPtr,
     BoxAsRef,
-    /// `CastKind::Transmute`; captured, but not evaluated.
+    /// `CastKind::Transmute`.
     Transmute,
-    /// `PointerCoercion::UnsafeFnPointer`; captured, but not evaluated.
+    /// `PointerCoercion::UnsafeFnPointer`.
     UnsafeFnPointer,
     Unsupported,
 }
@@ -938,13 +974,13 @@ pub enum Rvalue {
         ty: Ty,
         fields: Vec<Operand>,
     },
-    /// `AggregateKind::Adt` for a union; captured, but not evaluated.
+    /// `AggregateKind::Adt` for a union.
     AggregateUnion {
         union_ty: Ty,
         field_idx: usize,
         val: Operand,
     },
-    /// `AggregateKind::RawPtr`; captured, but not evaluated.
+    /// `AggregateKind::RawPtr`.
     AggregateRawPtr {
         pointee_ty: Ty,
         mutability: Mutability,
@@ -1002,7 +1038,7 @@ pub enum Rvalue {
     FakeAddressOf {
         place: Place,
     },
-    /// `PointerCoercion::ReifyFnPointer`; captured, but not evaluated.
+    /// `PointerCoercion::ReifyFnPointer`.
     ReifyFnPtr {
         callee: usize,
         operand: Operand,
@@ -1267,7 +1303,14 @@ pub enum CoreCallOp {
     SliceGet {
         elem: Ty,
     },
+    /// `<[T]>::get(Range)`.
+    SliceGetRange {
+        elem: Ty,
+    },
     SliceCopyFromSlice {
+        elem: Ty,
+    },
+    SliceCopyWithin {
         elem: Ty,
     },
     SliceAsChunksMut {
@@ -1283,25 +1326,26 @@ pub enum CoreCallOp {
         mutability: Mutability,
         elem: Ty,
     },
-    /// `{integer}::is_multiple_of`; captured, but not yet evaluated.
+    /// `{integer}::is_multiple_of`.
     NumIsMultipleOf(IntTy),
     NumNextMultipleOf(IntTy),
     NumDivCeil(IntTy),
+    NumMidpoint(IntTy),
     NumCheckedAdd(IntTy),
     NumCheckedMul(IntTy),
     NumCheckedSub(IntTy),
     NumCheckedShl(IntTy),
-    /// `{integer}::saturating_add`; captured, but not yet evaluated.
+    /// `{integer}::saturating_add`.
     NumSaturatingAdd(IntTy),
     NumSaturatingSub(IntTy),
     NumSaturatingMul(IntTy),
-    /// `{integer}::wrapping_shl`; captured, but not yet evaluated.
+    /// `{integer}::wrapping_shl`.
     NumWrappingShl(IntTy),
-    /// `{integer}::wrapping_shr`; captured, but not yet evaluated.
+    /// `{integer}::wrapping_shr`.
     NumWrappingShr(IntTy),
     NumRotateLeft(IntTy),
     NumRotateRight(IntTy),
-    /// `{integer}::leading_zeros`; captured, but not yet evaluated.
+    /// `{integer}::leading_zeros`.
     NumLeadingZeros(IntTy),
     NumCountOnes(IntTy),
     NumTrailingZeros(IntTy),
@@ -1313,25 +1357,25 @@ pub enum CoreCallOp {
     NumToBe(IntTy),
     NumFromBe(IntTy),
     NumNextPowerOfTwo(IntTy),
-    /// `{integer}::is_power_of_two`; captured, but not yet evaluated.
+    /// `{integer}::is_power_of_two`.
     NumIsPowerOfTwo(IntTy),
-    /// `core::num::NonZero::get`; captured, but not yet evaluated.
+    /// `core::num::NonZero::get`.
     NonZeroGet(IntTy),
-    /// `core::num::NonZero::new`; captured, but not yet evaluated.
+    /// `core::num::NonZero::new`.
     NonZeroNew(IntTy),
-    /// `core::num::NonZero::new_unchecked`; captured, but not yet evaluated.
+    /// `core::num::NonZero::new_unchecked`.
     NonZeroNewUnchecked(IntTy),
-    /// `{integer}::overflowing_add`; captured, but not yet evaluated.
+    /// `{integer}::overflowing_add`.
     NumOverflowingAdd(IntTy),
-    /// `{integer}::overflowing_sub`; captured, but not yet evaluated.
+    /// `{integer}::overflowing_sub`.
     NumOverflowingSub(IntTy),
     NumOverflowingMul(IntTy),
-    /// `core::cmp::min`; captured, but not yet evaluated.
+    /// `core::cmp::min`.
     CmpMin(IntTy),
-    /// `core::cmp::max`; captured, but not yet evaluated.
+    /// `core::cmp::max`.
     CmpMax(IntTy),
     CmpClamp(IntTy),
-    /// `core::mem::replace`; captured, but not yet evaluated.
+    /// `core::mem::replace`.
     MemReplace {
         ty: Ty,
     },
@@ -1381,7 +1425,7 @@ pub enum CoreCallOp {
     MemSizeOf {
         ty: Ty,
     },
-    /// `core::mem::zeroed`; captured, but not yet evaluated.
+    /// `core::mem::zeroed`.
     MemZeroed {
         ty: Ty,
     },
@@ -1389,11 +1433,11 @@ pub enum CoreCallOp {
     SimdSplat {
         ty: Ty,
     },
-    /// `core::simd::Simd::from_array`; not yet evaluated.
+    /// `core::simd::Simd::from_array`.
     SimdFromArray {
         ty: Ty,
     },
-    /// `core::simd::Simd::to_array`; not yet evaluated.
+    /// `core::simd::Simd::to_array`.
     SimdToArray {
         ty: Ty,
     },
@@ -1469,19 +1513,19 @@ pub enum CoreCallOp {
     SimdMul {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_div`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_div`.
     SimdDiv {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_rem`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_rem`.
     SimdRem {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_shl`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_shl`.
     SimdShl {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_shr`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_shr`.
     SimdShr {
         ty: Ty,
     },
@@ -1497,61 +1541,62 @@ pub enum CoreCallOp {
     SimdXor {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_eq`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_eq`.
     SimdEq {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_ne`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_ne`.
     SimdNe {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_lt`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_lt`.
     SimdLt {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_le`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_le`.
     SimdLe {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_gt`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_gt`.
     SimdGt {
         ty: Ty,
     },
-    /// `core::intrinsics::simd::simd_ge`; not yet evaluated.
+    /// `core::intrinsics::simd::simd_ge`.
     SimdGe {
         ty: Ty,
     },
-    /// `core::mem::size_of_val`; captured, but not yet evaluated.
+    /// `core::mem::size_of_val`.
     MemSizeOfVal {
         pointee: Ty,
     },
     MemAlignOfVal {
         pointee: Ty,
     },
-    /// `str::as_bytes`; captured, but not yet evaluated.
+    /// `str::as_bytes`.
     StrAsBytes,
     FmtWriteStr,
     /// `core::ptr::cast`.
     PtrCast {
         mutability: Mutability,
     },
-    /// `Option::is_some` through `&Option<T>`; captured, but not yet
-    /// evaluated (`Option` values are immediate-only in this evaluator).
+    /// `Option::is_some` through `&Option<T>`.
     OptionIsSome {
         inner: Ty,
     },
-    /// `Option::is_none` through `&Option<T>`; captured, but not yet
-    /// evaluated.
+    /// `Option::is_none` through `&Option<T>`.
     OptionIsNone {
         inner: Ty,
     },
-    /// `Option::take` through `&mut Option<T>`; captured, but not yet
-    /// evaluated.
+    /// `Option::take` through `&mut Option<T>`.
     OptionTake {
         inner: Ty,
     },
     OptionUnwrap {
         inner: Ty,
+    },
+    /// `Option::unwrap_or` or `Option::unwrap_or_default`.
+    OptionFallback {
+        use_default: bool,
     },
     TryBranchResult {
         ok: Ty,
@@ -1574,10 +1619,25 @@ pub enum CoreCallOp {
         int_ty: IntTy,
         is_ne: bool,
     },
-    /// `<int as core::cmp::Ord>::cmp`; captured, but not yet evaluated.
+    /// `<int as core::cmp::Ord>::cmp`.
     RefIntOrdCmp {
         int_ty: IntTy,
     },
+    /// A comparison of two `&[u8]`, or of two `&&[u8]` if `by_ref`.
+    ByteSliceCmp {
+        op: BinOp,
+        by_ref: bool,
+    },
+    /// `core::cmp::Ordering::is_lt` and its siblings.
+    OrderingTest {
+        op: BinOp,
+    },
+    /// `==` or `!=` of two `&Ordering`.
+    OrderingEq {
+        is_ne: bool,
+    },
+    /// `<[T; N] as AsRef<[T]>>::as_ref`.
+    ArrayAsSlice,
     UnitPartialEq {
         is_ne: bool,
     },
@@ -1679,7 +1739,7 @@ pub enum CoreCallOp {
     PtrSwap {
         ty: Ty,
     },
-    /// `core::ptr::NonNull::new_unchecked`; captured, but not yet evaluated.
+    /// `core::ptr::NonNull::new_unchecked`.
     NonNullNewUnchecked {
         pointee: Ty,
     },
@@ -1708,6 +1768,34 @@ pub enum CoreCallOp {
     RangeRev,
     RangeIntoIter,
     RangeNext,
+    /// `Cow::deref` and `Cow::as_ref`. The operations on a `Cow` are those on
+    /// a `Cow<[u8]>`.
+    CowAsBytes,
+    CowClone,
+    CowFromSlice,
+    CowFromVec,
+    CowIntoOwned,
+    /// `core::ops::Bound::as_ref`.
+    BoundAsRef,
+    /// `<Vec<u8> as Index<RangeFull>>::index`.
+    VecIndexFull,
+    /// `<str as ToString>::to_string`.
+    StrToString,
+    /// `String::as_str` and `String::deref`.
+    StringAsStr,
+    /// `<Vec<(&[u8], &[u8])> as IntoIterator>::into_iter`.
+    VecIntoIter,
+    /// `next` on the iterator that `VecIntoIter` makes.
+    VecIntoIterNext,
+    /// `Iterator::take` on a slice iterator over byte `Cow`s.
+    SliceTake,
+    /// `Iterator::map` on what `SliceTake` makes.
+    SliceMap,
+    /// `<Range<usize> as ExactSizeIterator>::len`.
+    RangeLen,
+    RangeClone,
+    /// `<[usize]>::windows`.
+    SliceWindows,
     /// `{integer}::to_le_bytes`.
     IntToLeBytes {
         int_ty: IntTy,
@@ -1759,7 +1847,7 @@ pub enum CoreCallOp {
         len: u64,
     },
     /// `<&[T; N] as TryFrom<&[T]>>::try_from` and the forwarding
-    /// `TryInto::try_into`; captured, but not yet evaluated.
+    /// `TryInto::try_into`.
     ArrayRefTryFromSlice {
         elem: Ty,
         len: u64,
@@ -1776,7 +1864,7 @@ pub enum CoreCallOp {
         ok_ty: Ty,
         err_ty: Ty,
     },
-    /// `<[T; N] as PartialEq>::eq`; captured, but not yet evaluated.
+    /// `<[T; N] as PartialEq>::eq`.
     ArrayEq {
         elem: Ty,
         len: u64,
@@ -2002,7 +2090,7 @@ pub enum Terminator {
         target: Option<u32>,
         unwind: UnwindAction,
     },
-    /// Trait-object method call; captured, but not evaluated.
+    /// Trait-object method call.
     VtableCall {
         trait_id: u32,
         slot_idx: usize,
@@ -2020,7 +2108,7 @@ pub enum Terminator {
         target: Option<u32>,
         unwind: UnwindAction,
     },
-    /// Indirect function-pointer call; captured, but not evaluated.
+    /// Indirect function-pointer call.
     CallIndirect {
         #[serde(default, skip_serializing_if = "AbiKind::is_rust")]
         abi: AbiKind,
@@ -2356,6 +2444,10 @@ pub struct Program {
     /// manifest states it in its configuration only.
     #[serde(default, skip_serializing_if = "is_default_target")]
     pub target: CaptureTarget,
+    /// Vtables that trait-object pointers index
+    /// (`Trusted.MirAst.Program.vtables`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vtables: Vec<VtableDesc>,
 }
 
 impl Default for Program {
@@ -2372,6 +2464,7 @@ impl Default for Program {
             mir_profile_version: default_mir_profile_version(),
             target_feature: None,
             target: CaptureTarget::default(),
+            vtables: Vec::new(),
         }
     }
 }

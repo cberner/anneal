@@ -249,6 +249,18 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         ],
     },
     LeanDagSpec {
+        module: "Trusted.MirSemantics.SliceSort",
+        rel_tree: "trusted/lean",
+        deps: &[
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics.Layout",
+            "Trusted.MirSemantics.Memory",
+            "Trusted.MirSemantics.Bytes",
+            "Trusted.MirSemantics.CoreContracts",
+        ],
+    },
+    LeanDagSpec {
         module: "Trusted.MirSemantics.State",
         rel_tree: "trusted/lean",
         deps: &[
@@ -302,6 +314,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.State",
             "Trusted.MirSemantics.CoreContracts",
             "Trusted.MirSemantics.AllocContracts",
+            "Trusted.MirSemantics.SliceSort",
         ],
     },
     LeanDagSpec {
@@ -436,6 +449,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.Bytes",
             "Trusted.MirSemantics.CoreContracts",
             "Trusted.MirSemantics.AllocContracts",
+            "Trusted.MirSemantics.SliceSort",
             "Trusted.MirSemantics.State",
             "Trusted.MirSemantics.Step",
             "Trusted.MirSemantics.Boundary",
@@ -2407,7 +2421,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
               | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
               | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
-              | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _
+              | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceSortByKey _
               | .sliceIsEmpty _ | .sliceSplitAt _ _ | .sliceAsPtr _ | .sliceAsMutPtr _
               | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
               | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _

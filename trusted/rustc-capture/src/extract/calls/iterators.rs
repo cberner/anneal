@@ -295,6 +295,14 @@ pub(in crate::extract) fn iter_use_errors<'tcx>(
                 {
                     return;
                 }
+            } else if matches!(
+                block.terminator.as_ref().map(|x| &x.kind),
+                Some(mir::TerminatorKind::Drop { place, .. })
+                    if place.projection.is_empty()
+                        && !place.ty(self.body, self.tcx).ty.needs_drop(self.tcx, self.env)
+            ) {
+                // Dropping a cursor does nothing, and lowers to a jump.
+                return;
             } else if let Some(mir::TerminatorKind::Call { func, args, destination, .. }) =
                 block.terminator.as_ref().map(|x| &x.kind)
                 && destination.projection.is_empty()

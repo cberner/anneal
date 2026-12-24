@@ -26,8 +26,8 @@ guard_id = "extract_expand_safe_function"
 target_file = "trusted/rustc-capture/src/extract/expand.rs"
 mode = "unit"
 description = "library_body refuses an unsafe fn, whose caller obligations only a contract states"
-anchor = "    if tcx.fn_sig(def).skip_binder().safety().is_unsafe() {"
-replacement = "    if false && tcx.fn_sig(def).skip_binder().safety().is_unsafe() {"
+anchor = "    if !tcx.is_closure_like(def) && tcx.fn_sig(def).skip_binder().safety().is_unsafe() {"
+replacement = "    if false && !tcx.is_closure_like(def) && tcx.fn_sig(def).skip_binder().safety().is_unsafe() {"
 unit_test_name = "extract::expand::tests::an_unsafe_function_runs_no_body"
 
 [[guards]]
@@ -80,12 +80,21 @@ replacement = """
 unit_test_name = "extract::expand::tests::a_call_on_an_unwind_path_stays_a_call"
 
 [[guards]]
+guard_id = "extract_expand_spread_argument"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "splice spreads an argument only of a call that passes a tuple"
+anchor = "        Some(spread) if !rust_call || spread.as_usize() != args.len() => {"
+replacement = "        Some(spread) if false && (!rust_call || spread.as_usize() != args.len()) => {"
+unit_test_name = "extract::expand::tests::a_spread_argument_needs_a_tuple"
+
+[[guards]]
 guard_id = "extract_expand_contract_first"
 target_file = "trusted/rustc-capture/src/extract/expand.rs"
 mode = "capture"
 description = "expandable_call leaves a call that a contract covers to the contract"
-anchor = "    (!has_contract(tcx, typing_env, def, generic_args, signature)).then_some((callee, path))"
-replacement = "    (true || !has_contract(tcx, typing_env, def, generic_args, signature)).then_some((callee, path))"
+anchor = "    (!has_contract(tcx, typing_env, def, generic_args, signature)).then_some(Library {"
+replacement = "    (true || !has_contract(tcx, typing_env, def, generic_args, signature)).then_some(Library {"
 negative_source = """
 pub fn selected(o: &Option<u32>) -> bool { o.is_none() }
 """
@@ -156,3 +165,34 @@ replacement = """
                         untaken = true;
                         return_block"""
 unit_test_name = "extract::expand::tests::blocks_behind_a_constant_switch_are_left_out"
+
+[[guards]]
+guard_id = "extract_expand_overridden_promoted"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "library_body refuses a provided body whose promoted constant the compiler looks up in the overriding method"
+anchor = "    if promoted.found {"
+replacement = "    if false && promoted.found {"
+unit_test_name = "extract::expand::tests::a_promoted_constant_belongs_to_the_method_that_runs"
+
+[[guards]]
+guard_id = "extract_search_drop_glue"
+target_file = "trusted/rustc-capture/src/extract/expand/search.rs"
+mode = "unit"
+description = "Search::body refuses items and closures with drop glue, which its loop would leak"
+anchor = "        if item_ty.needs_drop(tcx, typing_env) || closure_ty.needs_drop(tcx, typing_env) {"
+replacement = "        if false && (item_ty.needs_drop(tcx, typing_env) || closure_ty.needs_drop(tcx, typing_env)) {"
+unit_test_name = "extract::expand::tests::a_search_needs_items_without_drop_glue"
+
+[[guards]]
+guard_id = "extract_search_position_slices"
+target_file = "trusted/rustc-capture/src/extract/expand/search.rs"
+mode = "capture"
+description = "Search::of counts without an overflow check only in a slice iterator; any other iterator runs the body of the trait, which has one"
+anchor = '            "position" if is_slice_iter(tcx, self_ty) => Self::Position,'
+replacement = '            "position" if true || is_slice_iter(tcx, self_ty) => Self::Position,'
+negative_source = """
+pub fn selected(n: u64) -> Option<usize> { (0..n).position(|x| x == 3) }
+"""
+mutant_lean_needle = "BinOp.add "
+panic_strategy = "abort"

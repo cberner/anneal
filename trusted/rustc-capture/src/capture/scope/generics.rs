@@ -61,16 +61,22 @@ use crate::{extract, ir};
 #[cfg(test)]
 mod tests;
 
-/// Whether `def` is a function or constant that rustc compiles or evaluates
-/// separately for each set of arguments: it has a body, and it or its impl or
-/// trait has a type or const parameter. Such a parameter includes the `Self` of
-/// a trait. Lifetimes do not count, because they select no code.
+/// Whether `def` is a function, a closure, or a constant that rustc compiles or
+/// evaluates separately for each set of arguments: it has a body, and it or its
+/// impl or trait has a type or const parameter. Such a parameter includes the
+/// `Self` of a trait. Lifetimes do not count, because they select no code. A
+/// closure has the parameters of the function around it.
 pub(in crate::capture) fn is_generic_item(
     tcx: TyCtxt<'_>,
     def: LocalDefId,
     kind: DefKind,
     has_body: bool,
 ) -> bool {
+    if kind == DefKind::Closure {
+        let function = tcx.typeck_root_def_id_local(def);
+        let kind = tcx.def_kind(function);
+        return callable(kind) && is_generic_item(tcx, function, kind, has_body);
+    }
     (callable(kind) || is_const(kind))
         && has_body
         && tcx.generics_of(def).requires_monomorphization(tcx)
@@ -264,7 +270,8 @@ impl GenericIndex {
         self.items.get(&key).filter(|(_, excluded)| !excluded).map(|(def, _)| *def)
     }
 
-    /// The generic functions that the claim covers through their instances.
+    /// The generic functions, and the closures in them, that the claim covers
+    /// through their instances.
     pub(in crate::capture) fn covered_callables(
         &self,
         tcx: TyCtxt<'_>,
@@ -272,7 +279,7 @@ impl GenericIndex {
         self.items
             .keys()
             .filter_map(|&key| self.covered(key))
-            .filter(move |&def| callable(tcx.def_kind(def)))
+            .filter(move |&def| !is_const(tcx.def_kind(def)))
     }
 
     /// The instances of covered generic functions among what rustc compiles
@@ -414,7 +421,14 @@ impl GenericIndex {
             found.fixed.append(&mut mentions.pointees);
             for (def, args) in std::mem::take(&mut mentions.items) {
                 let Some(local) = def.as_local() else { continue };
-                if matches!(tcx.def_kind(local), DefKind::Closure | DefKind::InlineConst) {
+                let kind = tcx.def_kind(local);
+                // Without parameters, the arguments of a closure in a generic
+                // function select an instance of it.
+                let is_closure_instance = kind == DefKind::Closure
+                    && self.contains(local)
+                    && !args.has_non_region_param();
+                if matches!(kind, DefKind::Closure | DefKind::InlineConst) && !is_closure_instance
+                {
                     // Its body is a part of the function that contains it.
                     worklist.push(local);
                 } else if args.has_non_region_param() {
@@ -426,7 +440,7 @@ impl GenericIndex {
                     } else if is_const(tcx.def_kind(local)) && visited.insert(local) {
                         found.fixed.extend(pointees_of_inherited_const(tcx, local)?);
                     }
-                } else if callable(tcx.def_kind(local)) {
+                } else if callable(kind) || is_closure_instance {
                     let env = TypingEnv::fully_monomorphized();
                     match ty::Instance::try_resolve(tcx, env, def, args) {
                         Ok(Some(instance)) => {

@@ -349,9 +349,11 @@ pub(super) fn whole_crate_item(
         // itself be a captured whole-crate obligation (not excluded), from
         // which `extract::check_closure_escapes` refuses any escape of the
         // closure value. Closures inside a stubbed body are body-internal
-        // children, admitted above without capture, like the stubbed body.
+        // children, admitted above without capture, like the stubbed body. A
+        // closure in a generic function is captured through its instances, as
+        // the function is ([`admit_generic_callable`]).
         DefKind::Closure if has_body => {
-            let root = extract::check_static_closure_def(tcx, def.to_def_id())
+            let root = extract::check_closure_def(tcx, def.to_def_id())
                 .map(|_| tcx.typeck_root_def_id_local(def))?;
             if stub_index.is_stubbed(root) || exclusion_index.excluded_for_local(root).is_some() {
                 return Err(
@@ -359,6 +361,9 @@ pub(super) fn whole_crate_item(
                      function"
                         .into(),
                 );
+            }
+            if is_generic_item(tcx, def, kind, has_body) {
+                extract::codegen_attrs(tcx, def)?;
             }
             Ok(())
         }

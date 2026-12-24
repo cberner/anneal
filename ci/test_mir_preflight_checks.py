@@ -374,6 +374,78 @@ theorem_name = "refute_extract"
                 ["core_call_op_no_guard_mutation"],
             )
 
+    def test_core_call_op_with_an_executor_of_its_own(self) -> None:
+        own_path = "trusted/lean/Trusted/MirSemantics/OwnContract.lean"
+        own_executors = (("ownOp", own_path, "execOwnOp"),)
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.object(mpc, "_CORE_CALL_OWN_EXECUTORS", own_executors),
+        ):
+            repo = self._init_repo(Path(td))
+
+            def errors(message: str) -> set[str]:
+                _git(repo, "add", ".")
+                _git(repo, "commit", "-m", message)
+                rc, rep = mpc.run_mir_preflight(
+                    repo_dir=repo, base_ref="main", skip_lockstep_suite=True
+                )
+                self.assertEqual(rc, 1 if rep["errors"] else 0, rep)
+                return {e["code"] for e in rep["errors"]}
+
+            _write_file(
+                repo / mpc.TERMINATORS_LEAN_PATH,
+                _BASE_TERMINATORS_LEAN + "  | ownOp\n",
+            )
+            _write_file(
+                repo / mpc.TERMINATORS_RS_PATH,
+                "#[derive(Clone, Debug)]\npub enum CoreCallOp {\n"
+                "    ExistingOp,\n    OwnOp,\n}\n",
+            )
+            _write_file(
+                repo / mpc.INTRINSICS_TOML_PATH,
+                self._add_intrinsic_toml(
+                    _BASE_INTRINSICS_TOML, "own_op", "ownOp", "OwnOp", "core::own"
+                ),
+            )
+            _write_file(
+                repo / "trusted/rustc-capture/src/extract/calls.rs",
+                _BASE_EXTRACT_CALLS.replace(
+                    "        _ =>",
+                    '        "core::own" => Ok(ir::CoreCallOp::OwnOp),\n        _ =>',
+                ),
+            )
+
+            def write_own(rhs: str) -> None:
+                _write_file(
+                    repo / own_path,
+                    "prelude\n"
+                    "noncomputable def evalOwnOp : Except FaultKind Val := .ok .unit\n\n"
+                    "noncomputable def execOwnOp : Except FaultKind Val :=\n"
+                    f"  {rhs}\n",
+                )
+
+            write_own("evalOwnOp")
+            neither = {"core_call_op_dead_arm", "core_call_op_no_guard_mutation"}
+            self.assertEqual(errors("an executor that nothing calls"), neither)
+            router = repo / mpc.CORE_DISPATCH_V2_PATH
+            _write_file(router, _BASE_CORE_DISPATCH_V2 + "  | .ownOp => execOwnOp\n")
+            self.assertEqual(
+                errors("dispatch it"), {"core_call_op_no_guard_mutation"}
+            )
+            _write_file(
+                repo / "ci/guard_mutation/mir_own.toml",
+                f"""[[guards]]
+guard_id = "own_op_checks"
+target_file = "{own_path}"
+anchor = "  evalOwnOp"
+replacement = "  .ok .unit"
+theorem_name = "refute_own_op_checks"
+""",
+            )
+            self.assertEqual(errors("guard it"), set())
+            write_own(".error .unsupported")
+            self.assertEqual(errors("make it fault"), {"core_call_op_dead_arm"})
+
     def test_multiline_string_continuations_preserve_following_rust(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = self._init_repo(Path(td))

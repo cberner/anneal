@@ -1884,6 +1884,15 @@ impl Ty {
         matches!(self, Self::Enum(ety) if ety.discriminants() == [0, 1, 2, 3, 4])
     }
 
+    /// The type of the field at the path `path`, of field indices into this
+    /// struct and the structs in it (`Trusted.MirSemantics.sortKeyRankV2`).
+    pub(super) fn struct_field_at(&self, path: &[usize]) -> Option<&Ty> {
+        path.iter().try_fold(self, |ty, &index| match ty {
+            Self::Struct(sty) if ty.slice_iterator_fields().is_none() => sty.fields().get(index),
+            _ => None,
+        })
+    }
+
     pub(crate) fn slice_iterator_fields(&self) -> Option<&[Ty]> {
         match self {
             Self::Struct(s)

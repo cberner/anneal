@@ -62,6 +62,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .sliceLast _ => false
   | .sliceAsChunksMut _ _ => false
   | .sliceCopyFromSlice _ => false
+  | .sliceSortByKey _ => false
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
   | .numIsMultipleOf _ _ => false
@@ -811,7 +812,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceGetUncheckedRange | sliceGetUncheckedIndex
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
   | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
-  | sliceAsChunksMut _ _ | sliceCopyFromSlice _
+  | sliceAsChunksMut _ _ | sliceCopyFromSlice _ | sliceSortByKey _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
   | numCheckedShl _ _ | numSaturatingAdd _ _ | numSaturatingSub _ _
@@ -929,6 +930,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .sliceLast _ => false
   | .sliceAsChunksMut _ _ => false
   | .sliceCopyFromSlice _ => false
+  | .sliceSortByKey _ => false
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
   | .numIsMultipleOf _ _ => false
@@ -2049,7 +2051,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
   | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
-  | sliceAsChunksMut _ _ | sliceCopyFromSlice _
+  | sliceAsChunksMut _ _ | sliceCopyFromSlice _ | sliceSortByKey _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
   | numCheckedShl _ _ | numSaturatingAdd _ _ | numSaturatingSub _ _

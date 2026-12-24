@@ -50,7 +50,7 @@ pub(crate) use types::{BodyDynInfo, check_trait_def_flags};
 pub use crate::mir_shared::{enum_id, struct_id};
 
 pub(crate) use atomic::mentions_core_atomic;
-pub(crate) use closures::check_static_closure_def;
+pub(crate) use closures::{check_closure_def, is_instantiated_closure, with_closure_args};
 pub(crate) use generics::{
     alpha_callable_owner_tag, alpha_normalized_def_paths, shadowed_external_crate_prefix,
     untrimmed_visible_def_path,
@@ -763,10 +763,13 @@ fn body_inner_in_mode<'tcx>(
     let (signature, identity) = match instance {
         // A static closure body has the untupled signature that its lowered
         // calls use ([`closures::closure_call`]); its synthetic generic
-        // parameters are fixed by its non-generic parent.
-        None if tcx.def_kind(def) == rustc_hir::def::DefKind::Closure => (
-            closures::closure_body_signature(tcx, def, body, typing_env)?,
-            item_identity(tcx, def.to_def_id()),
+        // parameters are fixed by the function around it.
+        _ if tcx.def_kind(def) == rustc_hir::def::DefKind::Closure => (
+            closures::closure_body_signature(tcx, def, instance, body, typing_env)?,
+            match instance {
+                Some(instance) => instance_identity(tcx, instance),
+                None => item_identity(tcx, def.to_def_id()),
+            },
         ),
         None => {
             // Admit uninstantiated bodies whose own and parent generics are

@@ -2215,6 +2215,12 @@ reason = "tier1_candidate"
 note = "Slice copy_from_slice is a candidate for Tier-1 MIR lowering."
 
 [[excluded]]
+lean_ctor = "sliceSortByKey"
+rust_variant = "SliceSortByKey"
+reason = "existing_tier2_unmigrated"
+note = "The field path comes from the closure of sort_unstable_by_key, which no parameter kind of an intrinsic describes."
+
+[[excluded]]
 lean_ctor = "sliceAsChunksMut"
 rust_variant = "SliceAsChunksMut"
 reason = "tier1_candidate"

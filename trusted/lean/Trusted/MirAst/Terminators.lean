@@ -370,6 +370,11 @@ Every other external `Call` remains `.unsupported`.
   `<[elem; len] as TryFrom<&[elem]>>::try_from`, which return
   `Err(TryFromSliceError(()))` unless the slice has exactly `len` elements
   (`library/core/src/array/mod.rs:252-262,304-311`, same pin).
+- `.sliceSortByKey path` is `<[elem]>::sort_unstable_by_key` with a closure
+  that returns the integer at the field path `path` of the element, such as
+  `|x| *x` for `[]` and `|x| x.0` for `[0]`. The slice is the only argument,
+  because the closure holds no value
+  (`Trusted.MirSemantics.execSliceSortByKey`).
 - `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIndexRangeTo`,
   `.sliceLast`, `.sliceGet`, `.sliceCopyFromSlice`, `.sliceAsChunksMut`,
   `.sliceIsEmpty`, `.sliceSplitAt`,
@@ -498,6 +503,7 @@ inductive CoreCallOp where
   | sliceLast (elem : MirTy)
   | sliceGet (elem : MirTy)
   | sliceCopyFromSlice (elem : MirTy)
+  | sliceSortByKey (path : List Nat)
   | sliceAsChunksMut (elem : MirTy) (len : Nat)
   | sliceIsEmpty (elem : MirTy)
   | sliceSplitAt (mutability : Mutability) (elem : MirTy)

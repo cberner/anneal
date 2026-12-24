@@ -19,6 +19,7 @@ mod non_null;
 mod panic_args;
 mod panic_format;
 mod partial_eq_ord;
+mod slice_sort;
 mod slice_to_array;
 mod sysroot_num;
 mod sysroot_traits;
@@ -35,7 +36,7 @@ use crate::ir;
 use crate::mir_shared::is_x86;
 
 use super::atomic::check_core_call;
-use super::closures::{ClosureTemps, closure_call};
+use super::closures::{ClosureBody, ClosureTemps, closure_call};
 use super::drops::{
     UnwindMode, check_drop_glue_tree, elaborate_drop, lower_validated_drop_terminator,
     map_unwind_terminate_reason, model_needs_drop_ignoring_manually_drop, unwind_action,
@@ -63,6 +64,7 @@ pub(super) use self::non_null::*;
 pub(crate) use self::panic_args::{PanicSequence, PanicStep};
 pub(crate) use self::panic_format::{PanicFormatErasure, compute_panic_format_erasure};
 pub(super) use self::partial_eq_ord::*;
+pub(super) use self::slice_sort::*;
 pub(super) use self::slice_to_array::*;
 pub(super) use self::sysroot_num::*;
 pub(super) use self::sysroot_traits::*;
@@ -558,19 +560,23 @@ pub(super) fn terminator<'tcx>(
                 tcx,
                 typing_env,
                 body,
-                term,
                 *destination,
                 callee_did,
                 generic_args,
                 args,
                 closure_temps,
             )? {
-                return Ok(RawTerminator::LocalCall {
-                    callee: call.callee,
-                    args: call.args,
-                    dst: local(destination)?,
-                    target: Some(target_bb.as_u32()),
-                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
+                let (args, dst) = (call.args, local(destination)?);
+                let target = Some(target_bb.as_u32());
+                let unwind = unwind_action(*unwind, "call", call_unwind_mode)?;
+                return Ok(match call.callee {
+                    ClosureBody::Local(callee) => {
+                        RawTerminator::LocalCall { callee, args, dst, target, unwind }
+                    }
+                    ClosureBody::Instance(instance) => {
+                        let slot = instance_slot(instances, instance);
+                        RawTerminator::InstanceCall { slot, args, dst, target, unwind }
+                    }
                 });
             }
             // Sysroot `core::mem::drop::<T>(x)` moves `x` into a fresh local
@@ -660,6 +666,20 @@ pub(super) fn terminator<'tcx>(
                 closure_temps,
             )? {
                 return Ok(map_split_term);
+            }
+            if let Some(path) = sort_key_path(tcx, callee_did, generic_args)? {
+                // The closure holds no value and has no drop glue, so nothing
+                // of it reaches the contract.
+                let [slice, _closure] = &**args else {
+                    return Err("sort_unstable_by_key takes a slice and a closure".into());
+                };
+                return Ok(RawTerminator::Resolved(ir::Terminator::CoreCall {
+                    op: ir::CoreCallOp::SliceSortByKey { path },
+                    args: vec![operand(tcx, typing_env, &slice.node)?],
+                    dst: place(tcx, destination)?,
+                    target: Some(target_bb.as_u32()),
+                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
+                }));
             }
             let args = {
                 let mut fn_ptrs = FnPtrCollector { instances, fn_ptr_refs };
@@ -925,6 +945,18 @@ pub(super) fn terminator<'tcx>(
                 || dropped_ty.references_error()
             {
                 return Err(format!("Drop of generic type {dropped_ty:?} is unsupported"));
+            }
+            // A slice iterator borrows its elements, so it has no drop glue.
+            // Only a local of this type has a translation.
+            if slice_iter_local(tcx, dropped_ty)?.is_some()
+                && matches!(
+                    ty::Instance::resolve_drop_glue(tcx, dropped_ty).def,
+                    ty::InstanceKind::DropGlue(_, None)
+                )
+            {
+                return Ok(RawTerminator::Resolved(ir::Terminator::Goto {
+                    block: target.as_u32(),
+                }));
             }
             // If `needs_drop` "returns `false`, then `ty` definitely has no
             // destructor (i.e., no drop glue)". Cross-check that drop glue

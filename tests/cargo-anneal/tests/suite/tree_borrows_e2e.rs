@@ -22,6 +22,31 @@ const SIMD_SPEC: &str = include_str!("../fixtures/profile_v3_simd_raw_pointers/S
 const SIMD_PROOF: &str = include_str!("../fixtures/profile_v3_simd_raw_pointers/Proof.lean");
 const SHORT_ARRAY: &str = include_str!("../fixtures/profile_v3_simd_raw_pointers/ShortArray.lean");
 
+const VEC_LIB: &str = include_str!("../fixtures/profile_v3_vec_raw_pointers/lib.rs");
+const VEC_SPEC: &str = include_str!("../fixtures/profile_v3_vec_raw_pointers/Spec.lean");
+const VEC_PROOF: &str = include_str!("../fixtures/profile_v3_vec_raw_pointers/Proof.lean");
+const SLICES: &str = include_str!("../fixtures/profile_v3_vec_raw_pointers/Slices.lean");
+const UNDEFINED: &str = include_str!("../fixtures/profile_v3_vec_raw_pointers/Undefined.lean");
+
+const SLAB_LIB: &str = include_str!("../fixtures/profile_v3_symbol_slab/lib.rs");
+const SLAB_SPEC: &str = include_str!("../fixtures/profile_v3_symbol_slab/Spec.lean");
+const SLAB_PROOF: &str = include_str!("../fixtures/profile_v3_symbol_slab/Proof.lean");
+
+/// The named modules of the proof about a kernel.
+macro_rules! kernel_modules {
+    ($($name:literal),*) => {
+        [$(($name, include_str!(concat!("../fixtures/profile_v3_simd_kernel/", $name, ".lean")))),*]
+    };
+}
+
+const KERNEL_LIB: &str = include_str!("../fixtures/profile_v3_simd_kernel/lib.rs");
+const KERNEL_SPEC: &str = include_str!("../fixtures/profile_v3_simd_kernel/Spec.lean");
+const KERNEL_PROOF: &[(&str, &str)] = &kernel_modules![
+    "Body", "Byte", "Lookup", "Loop", "Memory", "Proof", "Setup", "States", "Store", "Tail",
+    "Whole"
+];
+const PAST_THE_END: &str = include_str!("../fixtures/profile_v3_simd_kernel/PastTheEnd.lean");
+
 /// The specification surface of `spec`, which declares `names` and total
 /// entries for the functions `entries`.
 fn golden(spec: &str, names: &[&str], entries: &[&str]) -> Value {
@@ -67,14 +92,25 @@ fn golden(spec: &str, names: &[&str], entries: &[&str]) -> Value {
     })
 }
 
-fn verify(lib: &str, spec: &str, proof: &str, golden: &Value) -> (Output, VerifyReceipt) {
+/// Runs `cargo-anneal verify` with the named modules `proof`.
+fn verify(
+    lib: &str,
+    spec: &str,
+    proof: &[(&str, &str)],
+    golden: &Value,
+    flags: &[&str],
+) -> (Output, VerifyReceipt) {
     let dir = TempDir::new().unwrap();
-    for (name, content) in [("lib.rs", lib), ("Spec.lean", spec), ("Proof.lean", proof)] {
-        fs::write(dir.path().join(name), content).unwrap();
+    fs::write(dir.path().join("lib.rs"), lib).unwrap();
+    fs::write(dir.path().join("Spec.lean"), spec).unwrap();
+    let mut proof_files = Vec::new();
+    for (name, content) in proof {
+        fs::write(dir.path().join(format!("{name}.lean")), content).unwrap();
+        proof_files.push(format!("{name}={name}.lean"));
     }
     let closure = dir.path().join("spec-surface.golden.json");
     fs::write(&closure, serde_json::to_vec_pretty(golden).unwrap()).unwrap();
-    let args = [
+    let mut args = vec![
         "rustc",
         "lib.rs",
         "--crate-name",
@@ -82,12 +118,13 @@ fn verify(lib: &str, spec: &str, proof: &str, golden: &Value) -> (Output, Verify
         "--experimental-tree-borrows",
         "--spec-file",
         "Spec=Spec.lean",
-        "--proof-file",
-        "Proof=Proof.lean",
         "--spec-closure",
         "spec-surface.golden.json",
     ];
-    run_verify(dir.path(), &args.map(OsStr::new))
+    args.extend(proof_files.iter().flat_map(|file| ["--proof-file", file]));
+    args.extend(flags);
+    let args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
+    run_verify(dir.path(), &args)
 }
 
 fn simd_golden(spec: &str) -> Value {
@@ -96,7 +133,15 @@ fn simd_golden(spec: &str) -> Value {
 }
 
 fn verify_simd(lib: &str, spec: &str) -> (Output, VerifyReceipt) {
-    verify(lib, spec, SIMD_PROOF, &simd_golden(spec))
+    verify(lib, spec, &[("Proof", SIMD_PROOF)], &simd_golden(spec), &[])
+}
+
+/// The kernel accepted a proof that the claim is false.
+fn assert_refuted(receipt: &VerifyReceipt) {
+    let failure = assert_rejected(receipt, "proof_failed", None, "¬Expected.claim").unwrap();
+    // Only the use of that proof for the claim itself is wrong.
+    let errors = failure.detail.matches(r#""severity":"error""#).count();
+    assert_eq!(errors, 1, "{}", failure.detail);
 }
 
 /// `xor32` needs AVX2 on entry and loads and stores vectors through raw
@@ -129,11 +174,8 @@ fn rejects_simd_access_past_the_end_of_an_array() {
         );
         let proof = SHORT_ARRAY.replace("(31, 32)", &format!("({a}, {b})"));
         assert!(lib != SIMD_LIB && spec != SIMD_SPEC);
-        let (_, receipt) = verify(&lib, &spec, &proof, &simd_golden(&spec));
-        let failure = assert_rejected(&receipt, "proof_failed", None, "¬Expected.claim").unwrap();
-        // Only the use of that proof for the claim itself is wrong.
-        let errors = failure.detail.matches(r#""severity":"error""#).count();
-        assert_eq!(errors, 1, "{}", failure.detail);
+        let (_, receipt) = verify(&lib, &spec, &[("Proof", &proof)], &simd_golden(&spec), &[]);
+        assert_refuted(&receipt);
     }
 }
 
@@ -153,4 +195,164 @@ fn refuses_caller_that_does_not_establish_the_feature() {
     let (_, receipt) = verify_simd(&format!("{SIMD_LIB}\n{caller}\n"), SIMD_SPEC);
     let detail = "call does not establish target-feature avx2";
     assert_rejected(&receipt, "unsupported", Some("capture"), detail).unwrap();
+}
+
+fn vec_golden(spec: &str) -> Value {
+    let names = [
+        "Fits", "Holds", "IsSlice", "pairMut", "paired", "refused", "slab", "slice", "specs",
+        "usize",
+    ];
+    let mut golden = golden(spec, &names, &["Slab::pair_mut"]);
+    let summary = &mut golden["envelope_summary"];
+    // The function aborts if the rows do not fit, which excludes a claim about
+    // termination.
+    summary["entries"][0]["terminates"] = json!(false);
+    summary["entries"][0]["no_abort"] = json!(false);
+    summary["claim_shapes"] = json!(["forallSafety"]);
+    let gaps = summary["gaps"].as_array_mut().unwrap();
+    gaps.insert(3, json!("callerNestedRefAliasing(mir_profile_v3_tb)"));
+    golden
+}
+
+/// The proofs cover failed assertions that abort, and not those that unwind.
+const ABORT: &[&str] = &["--panic", "abort"];
+const ABORT_ON_OVERFLOW: &[&str] = &["--panic", "abort", "--overflow-checks"];
+
+/// `pair_mut` makes a mutable and a shared slice from the pointer to the buffer
+/// of a vector. They are in bounds and disjoint, or the function aborts.
+#[test]
+fn verifies_disjoint_slices_of_a_vector() {
+    let proof = [("Proof", VEC_PROOF), ("Slices", SLICES)];
+    let (out, receipt) =
+        verify(VEC_LIB, VEC_SPEC, &proof, &vec_golden(VEC_SPEC), ABORT_ON_OVERFLOW);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let verified = assert_verified_untainted(&receipt).unwrap_or_else(|e| panic!("{e}\n{stderr}"));
+    assert_eq!(verified.status, "crate_verified");
+    assert_eq!(verified.audit["mirProfileVersion"], 3);
+}
+
+/// The two slices overlap if the function permits `i == j`, or if it computes
+/// the offsets without overflow checks. The kernel then accepts a proof that
+/// the claim is false.
+#[test]
+fn rejects_overlapping_slices_of_a_vector() {
+    let any_rows = VEC_LIB.replace("        assert_ne!(i, j);\n", "");
+    assert_ne!(any_rows, VEC_LIB);
+    for (lib, rows, flags) in
+        [(any_rows.as_str(), "(1, 1)", ABORT_ON_OVERFLOW), (VEC_LIB, "(0, 2 ^ 63)", ABORT)]
+    {
+        let proof = UNDEFINED.replace("(1, 1)", rows);
+        let proof = [("Proof", proof.as_str())];
+        let (_, receipt) = verify(lib, VEC_SPEC, &proof, &vec_golden(VEC_SPEC), flags);
+        assert_refuted(&receipt);
+    }
+}
+
+fn slab_golden(spec: &str) -> Value {
+    let names = [
+        "Called",
+        "InRange",
+        "IsSlice",
+        "Plain",
+        "getPairMut",
+        "invariant",
+        "paired",
+        "plainIntegers",
+        "slab",
+        "slice",
+        "specs",
+        "usize",
+    ];
+    let mut golden = golden(spec, &names, &["SymbolSlab::get_pair_mut"]);
+    let summary = &mut golden["envelope_summary"];
+    summary["entries"][0]["is_unsafe"] = json!(true);
+    let gaps = summary["gaps"].as_array_mut().unwrap();
+    gaps.insert(3, json!("callerNestedRefAliasing(mir_profile_v3_tb)"));
+    golden
+}
+
+/// `get_pair_mut` of `raptorq` bounds the symbols by a field of the slab, and
+/// not by the length of its vector. With the invariant that relates the two,
+/// its offsets do not overflow, so that it needs no overflow checks.
+#[test]
+fn verifies_two_symbols_of_a_slab() {
+    let proof = [("Proof", SLAB_PROOF), ("Slices", SLICES)];
+    let (out, receipt) = verify(SLAB_LIB, SLAB_SPEC, &proof, &slab_golden(SLAB_SPEC), ABORT);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let verified = assert_verified_untainted(&receipt).unwrap_or_else(|e| panic!("{e}\n{stderr}"));
+    assert_eq!(verified.status, "crate_verified");
+    assert_eq!(verified.audit["mirProfileVersion"], 3);
+}
+
+/// Without the invariant, the claim is false for a slab with six bytes that
+/// says it has four symbols of two bytes.
+#[test]
+fn rejects_symbols_past_the_end_of_a_slab() {
+    let spec = SLAB_SPEC.replace("fun q => plainIntegers q ∧ invariant q", "plainIntegers");
+    assert_ne!(spec, SLAB_SPEC);
+    let plain = "⟨_, _, rfl, fun off _ _ _ ha hf => by
+      cases ha; cases hf; revert off; decide +kernel⟩";
+    let proof = UNDEFINED
+        .replace("(1, 1)", "(3, 0)")
+        .replace(":= [2]", ":= [4, 2]")
+        .replace("True.intro", plain);
+    let proof = [("Proof", proof.as_str())];
+    let (_, receipt) = verify(SLAB_LIB, &spec, &proof, &slab_golden(&spec), ABORT);
+    assert_refuted(&receipt);
+}
+
+fn verify_kernel(lib: &str, proof: &[(&str, &str)]) -> (Output, VerifyReceipt) {
+    let names = [
+        "Plain",
+        "byteSig",
+        "changesSlice",
+        "kernelSig",
+        "octet",
+        "plainArgs",
+        "returnsByte",
+        "specs",
+        "total",
+    ];
+    let mut golden = golden(KERNEL_SPEC, &names, &["mulassign_scalar_gfni", "Octet::byte"]);
+    let summary = &mut golden["envelope_summary"];
+    summary["entries"][0]["is_unsafe"] = json!(true);
+    summary["gaps"].as_array_mut().unwrap().insert(0, json!("selectedUnitScope"));
+    let flags = ["--panic", "abort", "--select", "mulassign_scalar_gfni"];
+    verify(lib, KERNEL_SPEC, proof, &golden, &flags)
+}
+
+/// `mulassign_scalar_gfni` of `raptorq` multiplies a slice by a scalar. It
+/// reads and writes 64 bytes at a time through a raw pointer, and then the last
+/// bytes with a mask. The claim is about every valid call in which no byte of
+/// the slice or of the scalar is part of a pointer, with a slice of any length.
+/// The kernel then returns, has no undefined behavior, and changes only the
+/// bytes of the slice. The claim does not say which bytes it writes, and it is
+/// about `x86_64-unknown-linux-gnu`.
+#[test]
+fn verifies_simd_kernel_for_slices_of_any_length() {
+    let (out, receipt) = verify_kernel(KERNEL_LIB, KERNEL_PROOF);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let verified = assert_verified_untainted(&receipt).unwrap_or_else(|e| panic!("{e}\n{stderr}"));
+    assert_eq!(verified.status, "selected_unit_verified");
+    assert_eq!(verified.audit["canonicalRoot"], "Trusted.Framework.UnitMirEnvelopeTheorem");
+    assert_eq!(verified.audit["mirProfileVersion"], 3);
+    for feature in ["avx512bw", "avx512f", "gfni"] {
+        let needed = verified.assumptions.iter().any(|a| a.contains(feature));
+        assert!(needed, "{feature}: {:?}", verified.assumptions);
+    }
+}
+
+/// The kernel accesses bytes past the end of the slice if the mask selects the
+/// byte after the last ones, or if the loop also has an iteration for them.
+#[test]
+fn rejects_simd_kernel_that_accesses_other_bytes() {
+    for (right, wrong) in [
+        ("(1u64 << remainder) - 1", "1u64 << remainder"),
+        ("(octets.len() / 64)", "octets.len().div_ceil(64)"),
+    ] {
+        let lib = KERNEL_LIB.replace(right, wrong);
+        assert_ne!(lib, KERNEL_LIB);
+        let (_, receipt) = verify_kernel(&lib, &[("Proof", PAST_THE_END)]);
+        assert_refuted(&receipt);
+    }
 }

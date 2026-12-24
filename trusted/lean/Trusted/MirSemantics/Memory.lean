@@ -464,8 +464,8 @@ end
 mutual
   /-- Return `true` when `ty` is or reaches a `Vec`/`Box` handle anywhere
   inside it, including behind `.ref`, `.rawPtr`, or `.slice` (used by Profile
-  v3 Tree Borrows to preserve `Vec`/`Box` handle layout encapsulation against
-  sibling-field raw pointers). Kept exhaustive over `MirTy`. -/
+  v3 Tree Borrows, where a raw pointer to a sibling field can reach a handle).
+  Kept exhaustive over `MirTy`. -/
   noncomputable def tyHasHeapHandleTb : MirTy → Bool
     | .opaqueBoxedError | .opaqueHandle _ => true
     | .vec _ | .box _ => true

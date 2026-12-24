@@ -59,6 +59,8 @@ def caller (alignLog2 : Nat) (bs : List UInt8) : CallerMemory :=
 /-- The query with a reference to allocation 1. -/
 def refTo (cm : CallerMemory) : Query := ⟨[.ptr ⟨some 1, 0, .isize⟩], cm⟩
 
+def usizeTy : MirTy := .int .isize false
+
 /-- `fn load(r: &u64) -> u64 { *r }` -/
 def load : Body where
   argumentCount := 1
@@ -126,6 +128,40 @@ theorem end_check_big_endian :
         .done (.returned ⟨.unit, caller 2 [0, 0, 0, 0x41]⟩) ∧
       afterSet bigEndian [0, 0, 0, 0x61] [0x41, 0, 0, 0] =
         .fault .unsupported := ⟨rfl, rfl⟩
+
+def wordTy : MirTy := .int .i16 false
+
+/-- A function of one argument that is `op` alone. -/
+def call (identity : String) (op : CoreCallOp) (arg ret : MirTy) : Body where
+  argumentCount := 1
+  locals := [ret, arg]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall op [.move ⟨1, []⟩] ⟨0, []⟩ (some 1) .continue_ },
+    { statements := [], terminator := .return_ }]
+  identity := identity
+
+/-- `fn len(v: &Vec<u16>) -> usize { v.len() }` -/
+def len : Body :=
+  call "rust-path-v1::len" .vecLen (.ref .shared (.vec wordTy)) usizeTy
+
+/-- A caller that owns a `Vec` in allocation 1 with its buffer in allocation 2.
+`word` is the number of its elements and the size of its buffer. -/
+def vecCaller (word buffer : List UInt8) : CallerMemory :=
+  ⟨[⟨1, 3, .mut, bytes word ++ List.replicate 8 (.init 0 (some 2)) ++
+      bytes word, true⟩,
+    ⟨2, 1, .mut, bytes buffer, true⟩]⟩
+
+/-- `vec![0x0102, 0x0304]`. -/
+theorem vec_len_little_endian :
+    let cm := vecCaller [2, 0, 0, 0, 0, 0, 0, 0] [2, 1, 4, 3]
+    run littleEndian (program len) (refTo cm) 2 =
+      .done (.returned ⟨.scalar ⟨.isize, false, 2⟩, cm⟩) := rfl
+
+theorem vec_len_big_endian :
+    let cm := vecCaller [0, 0, 0, 0, 0, 0, 0, 2] [1, 2, 3, 4]
+    run bigEndian (program len) (refTo cm) 2 =
+      .done (.returned ⟨.scalar ⟨.isize, false, 2⟩, cm⟩) := rfl
 
 end Anneal.MiriTreeBorrows.TargetCanaries
 

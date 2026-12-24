@@ -2307,6 +2307,49 @@ pub fn explicit_drop_ref<'a>(r: Ref<'a, u32>) { std::mem::drop(r); }
     );
 }
 
+/// Under Tree Borrows, the metadata of a body says whether it leads to a `Vec`
+/// with an `UnsafeCell` inside or around it, because the types in the program
+/// do not. Capture refuses such a body if it has raw pointers.
+#[test]
+fn vecs_with_cells_are_recorded_or_refused() {
+    let src = "use std::cell::Cell;
+        pub fn cells(_: &Vec<Cell<u8>>) {}
+        pub fn in_cell(_: &Cell<Vec<u8>>) {}
+        pub fn plain(_: &Vec<u8>, _: &Cell<u8>) {}
+        pub fn with_raw(_: &Vec<Cell<u8>>, _: *const u8) {}";
+    let options = |opts: &mut rustc_session::config::Options| {
+        opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+        opts.unstable_opts.mir_preserve_ub = true;
+        opts.unstable_opts.mir_opt_level = Some(0);
+    };
+    crate::family::lower::tests::run_unit_tcx_with("cell_vecs", src, options, |tcx| {
+        let features = crate::capture::FeaturePolicy::Normal(&[]);
+        let mode = ir::AliasingMode::TreeBorrowsV3;
+        let extract = |name: &str| {
+            let mut defs = tcx.hir_crate_items(()).definitions();
+            let def = defs.find(|d| tcx.def_path_str(d.to_def_id()) == name).unwrap();
+            let body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+            super::extract_body_with_aliasing(tcx, def, &body, features, false, mode)
+                .and_then(|(body, _)| body.resolve(&Default::default(), &[]))
+                .map(|(body, _)| body)
+        };
+        for (name, recorded) in [("cells", true), ("in_cell", true), ("plain", false)] {
+            let program = ir::Program::try_new_with_aliasing_mode(
+                ir::Scope::Crate { excluded_traits: BTreeSet::new() },
+                false,
+                ir::PanicStrategy::Abort,
+                false,
+                mode,
+                vec![extract(name).unwrap()],
+            );
+            let lean = crate::lean::render(&program.unwrap());
+            assert_eq!(lean.contains("cellVecs := true"), recorded, "{name}: {lean}");
+        }
+        let refusal = extract("with_raw").err().unwrap();
+        assert!(refusal.contains("mixes raw-pointer locals and a Vec"), "{refusal}");
+    });
+}
+
 #[test]
 fn sysroot_cell_map_split_lowers_and_refuses_fail_closed() {
     let src = r#"

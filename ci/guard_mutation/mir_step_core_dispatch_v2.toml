@@ -1407,10 +1407,10 @@ target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "execCoreCallTb fails closed on payload-enum Option::take over reference/heap-handle payloads"
 anchor = """
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy optTy ||
-        (layoutOfTyV2 (.option inner)).isSome || tyHasRefV2 optTy then"""
+        optionTyIsNativeV2 inner || tyHasRefV2 optTy then"""
 replacement = """
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy optTy ||
-        (layoutOfTyV2 (.option inner)).isSome || false then"""
+        optionTyIsNativeV2 inner || false then"""
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_tb_adt_option_guards"
 sanity_module = "StepCoreDispatchSanity"

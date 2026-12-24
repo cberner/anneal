@@ -28,8 +28,8 @@ use crate::{
         Ty, UnwindAction,
     },
     memory::{
-        MemPlace, MemoryState, TargetEndian, layout_of_ty, load_indirect, refs_valid_in_mem_list,
-        values_disjoint,
+        MemPlace, MemoryState, TargetEndian, layout_of_ty, load_indirect, refs_fault,
+        refs_valid_in_mem_list, values_disjoint,
     },
     value::{
         FaultDetail, OrderingVal, PtrVal, UbClass, Val, check_args_match, check_val,
@@ -182,10 +182,11 @@ fn check_held_together(
     if values_disjoint(mem, endian, tys, vals) {
         Ok(())
     } else {
-        Err(FaultDetail::undefined_classified(
+        let overlap = FaultDetail::undefined_classified(
             UbClass::InvalidReferenceProduced,
             "overlapping mutable reference arguments in a call",
-        ))
+        );
+        Err(refs_fault(tys, overlap))
     }
 }
 

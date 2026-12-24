@@ -95,15 +95,6 @@ private noncomputable def isStrTy : MirTy → Bool
   | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _
   | .unsupported => false
 
-private noncomputable def isSharedIntRef : MirTy → Bool
-  | .ref .shared pt => isIntMirTy pt
-  | .ref .mut _
-  | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
-  | .enum _ | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _
-  | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _
-  | .unsupported => false
-
 private noncomputable def isSharedStrRef : MirTy → Bool
   | .ref .shared pt => isStrTy pt
   | .ref .mut _
@@ -214,23 +205,6 @@ private theorem eq_ref_or_str_of_isRefOrStrTy {t : MirTy} :
   | ref rm rpt => intro _; exact Or.inr ⟨rm, rpt, rfl⟩
   | _ => exact Function.comp False.elim bool_false_ne_true
 
-private theorem eq_shared_int_ref_of_isSharedIntRef {rm : Mutability}
-    {rpt : MirTy} :
-    isSharedIntRef (.ref rm rpt) = true →
-    rm = .shared ∧ ∃ w s, rpt = .int w s := by
-  cases rm with
-  | «mut» => exact Function.comp False.elim bool_false_ne_true
-  | shared =>
-    cases rpt with
-    | int w s => intro _; exact ⟨rfl, w, s, rfl⟩
-    | _ => exact Function.comp False.elim bool_false_ne_true
-
-private theorem eq_str_of_isStrTy {t : MirTy} :
-    isStrTy t = true → t = .str := by
-  cases t with
-  | str => intro _; rfl
-  | _ => exact Function.comp False.elim bool_false_ne_true
-
 private theorem eq_shared_str_ref_of_isSharedStrRef {rm : Mutability}
     {rpt : MirTy} :
     isSharedStrRef (.ref rm rpt) = true →
@@ -279,39 +253,6 @@ private noncomputable def sliceNonIntBody (m : MemoryState) (isMut : Bool)
                       [a.allocId] vs with
                   | .ok _ => .ok ()
                   | .error k => .error k
-
-private noncomputable def refNestedRefBody (m : MemoryState)
-    (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :
-    Except FaultKind Unit :=
-  if !Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt then
-    .error .unsupported
-  else
-    match p.allocId with
-    | none => .error .undefined
-    | some aid =>
-      match findAllocation aid m.allocations with
-      | none => .error .undefined
-      | some a =>
-        if !a.live || !isInBounds a p.offsetBytes.toNat 8 ||
-            !isAligned a p.offsetBytes.toNat 3 then
-          .error .undefined
-        else
-          let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 8
-          match decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
-              sliceBytes with
-          | .ok (some (.ptr innerP)) =>
-            ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid] innerPt innerP
-          | .ok (some (.scalar _)) | .ok (some (.bool _)) | .ok (some (.char _))
-          | .ok (some (.ordering _)) | .ok (some .unit) | .ok (some (.enumVal _ _))
-          | .ok (some (.slicePtr _ _)) | .ok (some (.rangeTo _))
-          | .ok (some (.rangeFrom _)) | .ok (some (.range _ _))
-          | .ok (some (.optionVal _)) | .ok (some (.tuple _))
-          | .ok (some (.array _)) | .ok (some (.vec _ _ _))
-          | .ok (some (.boxPtr _ _)) | .ok (some (.bytes _))
-          | .ok (some (.adtVal _ _)) | .ok (some (.dynPtr _ _))
-          | .ok (some (.dynMeta _)) => .error .unsupported
-          | .ok none => .error .undefined
-          | .error k => .error k
 
 private theorem refValidInMem_slice_int_eq (m : MemoryState)
     (reqMut : Mutability) (w : IntWidth) (s : Bool) (p : PtrVal)
@@ -384,58 +325,6 @@ private theorem refValidInMem_ptr_eq (m : MemoryState) (reqMut : Mutability)
   | str => cases hNotRS
   | fmtFormatter => cases hNotFmt
   | _ => rfl
-
-private theorem refValidInMem_nestedRef_eq (m : MemoryState)
-    (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal)
-    (hNotSR : isSharedIntRef (.ref innerMut innerPt) = false)
-    (hNotStr : isStrTy innerPt = false)
-    (hNotSl : isSliceTy innerPt = false) :
-    refValidInMem m reqMut (.ref innerMut innerPt) (.ptr p) =
-      refNestedRefBody m reqMut innerMut innerPt p := by
-  -- The bodies are compared one branch at a time: unfolding `refValidInMem`
-  -- would copy all of its arms into every goal.
-  cases innerMut with
-  | «mut» =>
-    cases innerPt with
-    | str => cases hNotStr
-    | slice _ => cases hNotSl
-    | _ =>
-      refine congrArg (ite _ _) ?_
-      cases p.allocId with
-      | none => rfl
-      | some aid =>
-        dsimp only
-        cases findAllocation aid m.allocations with
-        | none => rfl
-        | some a =>
-          refine congrArg (ite _ _) ?_
-          cases decodeValV2 profileV2TargetEndian _ _ with
-          | error k => rfl
-          | ok opt =>
-            cases opt with
-            | none => rfl
-            | some dv => cases dv <;> rfl
-  | shared =>
-    cases innerPt with
-    | int _ _ => cases hNotSR
-    | str => cases hNotStr
-    | slice _ => cases hNotSl
-    | _ =>
-      refine congrArg (ite _ _) ?_
-      cases p.allocId with
-      | none => rfl
-      | some aid =>
-        dsimp only
-        cases findAllocation aid m.allocations with
-        | none => rfl
-        | some a =>
-          refine congrArg (ite _ _) ?_
-          cases decodeValV2 profileV2TargetEndian _ _ with
-          | error k => rfl
-          | ok opt =>
-            cases opt with
-            | none => rfl
-            | some dv => cases dv <;> rfl
 
 private theorem refAllocIds_ref_ptr (reqMut : Mutability) (pt : MirTy)
     (p : PtrVal) :
@@ -521,6 +410,13 @@ private theorem refsStay_of_refValid_callerScope {cm : CallerMemory}
         cases pAid with
         | none => rw [refAllocIds_ref_ptr]; rfl
         | some aid =>
+          have hHolder : ∀ {t : MirTy},
+              refHolderValidV2 mem reqMut t ⟨some aid, pOff, pW⟩ = .ok () →
+              (findAllocation aid cm.allocations).isSome = true := by
+            intro t h
+            let ⟨_, _, hA, hF⟩ := refHolderValidV2_alloc h
+            cases hA
+            exact findAllocation_caller_isSome_of_callerScope hScope hF
           have hFound : (findAllocation aid cm.allocations).isSome = true := by
             cases hRS : isRefOrStrTy pt with
             | false =>
@@ -546,45 +442,58 @@ private theorem refsStay_of_refValid_callerScope {cm : CallerMemory}
               | inr hRef =>
                 let ⟨innerMut, innerPt, hRefEq⟩ := hRef
                 subst hRefEq
-                cases hSR : isSharedIntRef (.ref innerMut innerPt) with
+                cases hSR : V2Memory.Internal.isSharedIntRef (.ref innerMut innerPt) with
                 | true =>
-                  let ⟨hMutEq, w, s, hPtEq⟩ := eq_shared_int_ref_of_isSharedIntRef hSR
+                  let ⟨hMutEq, w, s, hPtEq⟩ :=
+                    V2Memory.Internal.eq_shared_int_ref_of_isSharedIntRef hSR
                   subst hMutEq; subst hPtEq
                   unfold refValidInMem at hOk
                   dsimp only at hOk
-                  let ⟨_, h0⟩ := ite_err_eq_ok hOk
+                  cases ite_eq_ok_cases hOk with
+                  | inl h => exact hHolder h.2
+                  | inr hFlat =>
+                  let ⟨_, h0⟩ := hFlat
                   cases hF : findAllocation aid mem.allocations with
                   | none => rw [hF] at h0; dsimp only at h0; cases h0
                   | some _ => exact findAllocation_caller_isSome_of_callerScope hScope hF
                 | false =>
-                  cases hStr : isStrTy innerPt with
+                  cases hStr : V2Memory.Internal.isStrTy innerPt with
                   | true =>
-                    have hPtEq := eq_str_of_isStrTy hStr
+                    have hPtEq := V2Memory.Internal.eq_str_of_isStrTy hStr
                     subst hPtEq
                     cases innerMut <;> (
                       unfold refValidInMem at hOk
                       dsimp only at hOk
-                      let ⟨_, h0⟩ := ite_err_eq_ok hOk
+                      cases ite_eq_ok_cases hOk with
+                      | inl h => exact hHolder h.2
+                      | inr hFlat =>
+                      let ⟨_, h0⟩ := hFlat
                       cases hF : findAllocation aid mem.allocations with
                       | none => rw [hF] at h0; dsimp only at h0; cases h0
                       | some _ => exact findAllocation_caller_isSome_of_callerScope hScope hF)
                   | false =>
-                    cases hSl : isSliceTy innerPt with
+                    cases hSl : V2Memory.Internal.isSliceTy innerPt with
                     | true =>
-                      let ⟨elem, hPtEq⟩ := eq_slice_of_isSliceTy hSl
+                      let ⟨elem, hPtEq⟩ := V2Memory.Internal.eq_slice_of_isSliceTy hSl
                       subst hPtEq
                       cases innerMut <;> (
                         unfold refValidInMem at hOk
                         dsimp only at hOk
-                        let ⟨_, h0⟩ := ite_err_eq_ok hOk
+                        cases ite_eq_ok_cases hOk with
+                        | inl h => exact hHolder h.2
+                        | inr hFlat =>
+                        let ⟨_, h0⟩ := hFlat
                         cases hF : findAllocation aid mem.allocations with
                         | none => rw [hF] at h0; dsimp only at h0; cases h0
                         | some _ => exact findAllocation_caller_isSome_of_callerScope hScope hF)
                     | false =>
-                      rw [refValidInMem_nestedRef_eq mem reqMut innerMut innerPt
-                        ⟨some aid, pOff, pW⟩ hSR hStr hSl] at hOk
-                      unfold refNestedRefBody at hOk
-                      let ⟨_, h0⟩ := ite_err_eq_ok hOk
+                      rw [V2Memory.Internal.refValidInMem_nestedRef_eq mem reqMut
+                        innerMut innerPt ⟨some aid, pOff, pW⟩ hSR hStr hSl] at hOk
+                      unfold V2Memory.Internal.refNestedRefBody at hOk
+                      cases ite_eq_ok_cases hOk with
+                      | inl h => exact hHolder h.2
+                      | inr hFlat =>
+                      let ⟨_, h0⟩ := hFlat
                       dsimp only at h0
                       cases hF : findAllocation aid mem.allocations with
                       | none => rw [hF] at h0; dsimp only at h0; cases h0

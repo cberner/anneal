@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 mod adt_codec;
 mod heap;
+mod ref_holders;
 
 pub use self::adt_codec::VEC_CAP_OFFSET_V2;
 use self::heap::{Owned, OwnedBuffers, buffer_span};
@@ -30,6 +31,7 @@ pub(crate) use self::{
         buffer_readable, dangling_ptr, drop_value, entry_ownership_ok, free_buffer,
         owned_buffer_valid, owned_valid, values_disjoint,
     },
+    ref_holders::{leaves_caller_safe, refs_fault},
 };
 use crate::{
     ir::{ConstLit, EnumTagRepr, IntWidth, Mutability, StructTy, Ty, VtableDesc},
@@ -38,9 +40,9 @@ use crate::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val, check_val,
         enum_admitted, find_discr_variant, has_heap_handle_v2, has_interior_mutability_v2,
         is_byte_cow, is_dyn_concrete_ty_v2, is_iterator_receiver_v2, is_key_enum_receiver,
-        is_owned_data_ty_v2, is_ref_enum_ty_v2, is_sized_no_ref_v2, is_supported_nested_ref_v2,
-        is_supported_pointee_v2, is_unicode_scalar, is_uninhabited_v2, is_zst_enum_ty, simd_elem,
-        tag_bits_to_discr_bits, unfold_rec,
+        is_owned_data_ty_v2, is_ref_enum_ty_v2, is_ref_holder_ty_v2, is_sized_no_ref_v2,
+        is_supported_nested_ref_v2, is_supported_pointee_v2, is_unicode_scalar, is_uninhabited_v2,
+        is_zst_enum_ty, simd_elem, tag_bits_to_discr_bits, unfold_rec,
     },
 };
 
@@ -1818,17 +1820,9 @@ pub fn ref_valid_in_mem(
         (Ty::FmtFormatter, Val::Ptr(p)) if check.is_mut => {
             check.place_bytes(LayoutData { size: 1, align_log2: 0 }, *p).map(|_| ())
         }
-        (Ty::Ref { mutability: inner_mut, pointee: inner_pt }, Val::Ptr(p)) => {
-            if check.is_mut {
-                return Err(FaultDetail::unsupported(
-                    "two-level references are admitted only with a shared outer reference",
-                ));
-            }
-            if !is_supported_nested_ref_v2(inner_pt) {
-                return Err(FaultDetail::unsupported(
-                    "unsupported inner reference type in two-level reference",
-                ));
-            }
+        (Ty::Ref { mutability: inner_mut, pointee: inner_pt }, Val::Ptr(p))
+            if !check.is_mut && is_supported_nested_ref_v2(inner_pt) =>
+        {
             let Some(lay) = layout_of_ty(pointee, true) else {
                 return Err(FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG));
             };
@@ -1851,6 +1845,7 @@ pub fn ref_valid_in_mem(
             }
         }
         (pt, Val::Ptr(p)) if is_key_enum_receiver(pt) => check.key_enum(pt, *p).map(|_| ()),
+        (pt, Val::Ptr(p)) if is_ref_holder_ty_v2(pt) => check.holder(pt, *p),
         (pt, Val::Ptr(p)) => {
             if !is_supported_pointee_v2(pt)
                 && !is_iterator_receiver_v2(pt)
@@ -1905,25 +1900,42 @@ fn is_evaluator_limit(err: &FaultDetail) -> bool {
 /// `Trusted.MirSemantics.refsValidInMem`.
 ///
 /// Lean's `refsValidInMem` is `false` whenever `refValidInMem` returns an
-/// error, and its callers then fault `undefined`. So every failure here is
-/// [`FaultKind::Undefined`], except that a limit of the evaluator stays
-/// [`FaultKind::Unsupported`].
+/// error, so the error here is the fault of the step that needs the value
+/// ([`refs_fault`]). Where that is the fault of the check of a reference
+/// itself, the step calls [`ref_or_refs_valid`] instead.
 pub fn refs_valid_in_mem(
     mem: &MemoryState,
     endian: TargetEndian,
     ty: &Ty,
     val: &Val,
 ) -> Result<(), FaultDetail> {
-    let undefined = |err: FaultDetail| {
-        if err.kind == FaultKind::Undefined || is_evaluator_limit(&err) {
-            err
-        } else {
-            FaultDetail::undefined(err.reason)
-        }
-    };
+    check_refs(mem, endian, ty, val).map_err(|err| refs_fault(core::slice::from_ref(ty), err))
+}
+
+/// Like [`refs_valid_in_mem`], but a reference keeps the fault that
+/// [`ref_valid_in_mem`] names (`Trusted.MirSemantics.refFaultV2`).
+pub(crate) fn ref_or_refs_valid(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    ty: &Ty,
+    val: &Val,
+) -> Result<(), FaultDetail> {
+    match ty {
+        Ty::Ref { mutability, pointee } => ref_valid_in_mem(mem, endian, *mutability, pointee, val),
+        _ => refs_valid_in_mem(mem, endian, ty, val),
+    }
+}
+
+/// `Trusted.MirSemantics.refsValidInMem`, with the reason of a failure.
+fn check_refs(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    ty: &Ty,
+    val: &Val,
+) -> Result<(), FaultDetail> {
     match (ty, val) {
         (Ty::Ref { mutability, pointee }, v) => {
-            ref_valid_in_mem(mem, endian, *mutability, pointee, v).map_err(undefined)
+            ref_valid_in_mem(mem, endian, *mutability, pointee, v)
         }
         (Ty::RawPtr { pointee, .. }, Val::DynPtr { vtable, .. }) => match pointee.as_ref() {
             Ty::DynTrait { trait_id } => dyn_concrete_ty(mem, *trait_id, *vtable).map(|_| ()),
@@ -1933,25 +1945,23 @@ pub fn refs_valid_in_mem(
             dyn_concrete_ty(mem, *trait_id, *vtable).map(|_| ())
         }
         (Ty::Vec { .. } | Ty::Box { .. } | Ty::RecAdt { .. }, v) => {
-            owned_valid(mem, endian, true, ty, v).map_err(undefined)
+            owned_valid(mem, endian, true, ty, v)
         }
         (Ty::AdtEnum(_) | Ty::Array { .. }, v)
             if has_heap_handle_v2(ty) && !is_ref_enum_ty_v2(ty) && !is_byte_cow(ty) =>
         {
-            owned_valid(mem, endian, true, ty, v).map_err(undefined)
+            owned_valid(mem, endian, true, ty, v)
         }
-        (Ty::UnsafeCell { inner }, v) => refs_valid_in_mem(mem, endian, inner, v),
+        (Ty::UnsafeCell { inner }, v) => check_refs(mem, endian, inner, v),
         (Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals)) => {
-            refs_valid_in_mem_list(mem, endian, fields, vals)
+            check_refs_list(mem, endian, fields, vals)
         }
-        (Ty::Option { elem }, Val::OptionVal(Some(inner))) => {
-            refs_valid_in_mem(mem, endian, elem, inner)
-        }
+        (Ty::Option { elem }, Val::OptionVal(Some(inner))) => check_refs(mem, endian, elem, inner),
         (Ty::Array { elem, .. }, Val::Array(vals)) if elem.has_ref_v2() => {
-            vals.iter().try_for_each(|v| refs_valid_in_mem(mem, endian, elem, v))
+            vals.iter().try_for_each(|v| check_refs(mem, endian, elem, v))
         }
         (Ty::AdtEnum(aty), Val::AdtVal { variant, payload }) => match aty.variants.get(*variant) {
-            Some(vty) => refs_valid_in_mem(mem, endian, vty, payload),
+            Some(vty) => check_refs(mem, endian, vty, payload),
             None => Err(FaultDetail::undefined("payload enum variant index out of bounds")),
         },
         _ => Ok(()),
@@ -1959,8 +1969,18 @@ pub fn refs_valid_in_mem(
 }
 
 /// Validate pairwise references across `(tys, vals)` against `mem`, matching
-/// `Trusted.MirSemantics.refsValidInMemList`.
+/// `Trusted.MirSemantics.refsValidInMemList`. The error is the fault of the
+/// step that needs the values ([`refs_fault`]).
 pub fn refs_valid_in_mem_list(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    tys: &[Ty],
+    vals: &[Val],
+) -> Result<(), FaultDetail> {
+    check_refs_list(mem, endian, tys, vals).map_err(|err| refs_fault(tys, err))
+}
+
+fn check_refs_list(
     mem: &MemoryState,
     endian: TargetEndian,
     tys: &[Ty],
@@ -1972,7 +1992,7 @@ pub fn refs_valid_in_mem_list(
         ));
     }
     for (ty, val) in tys.iter().zip(vals.iter()) {
-        refs_valid_in_mem(mem, endian, ty, val)?;
+        check_refs(mem, endian, ty, val)?;
     }
     Ok(())
 }

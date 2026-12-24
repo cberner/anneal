@@ -511,6 +511,22 @@ theorem refute_step_v2_use_retag_invalid_ref :
      | _ => False) :=
   trivial
 
+/-- Guard `ref_holders_use_fault`: the same of a `&mut &bool` is unsupported if
+only the inner reference is invalid. -/
+theorem refute_use_retag_refs_fault :
+    let ty : MirTy := .ref .mut (.ref .shared .bool)
+    let slot : Allocation := {
+      allocId := 2, alignLog2 := 3, mutability := .mut
+      bytes := List.replicate 8 (.init 0 (some 9)) }
+    let use (aid : AllocId) :=
+      evalRvalueV2 [ty, ty]
+        [.immediate none, .immediate (some (.ptr ⟨some aid, 0, .isize⟩))]
+        (v2MemOf slot) ty (.useRetag (.copy ⟨1, []⟩))
+    (match use 2, use 9 with
+     | .error .unsupported, .error .undefined => True
+     | _, _ => False) :=
+  trivial
+
 /-- Guard `step_box_as_ref_validity`: `&*b` for a `Box<u8>` whose pointer has
 dangling provenance faults with `.undefined`. -/
 theorem refute_step_box_as_ref_validity :

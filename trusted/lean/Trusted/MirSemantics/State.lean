@@ -1398,16 +1398,33 @@ noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
   (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&
     bodyHasRawPtrLocalV2 body && !singleArrayAccessV2 body
 
-/-- Reject nested references in v2 signatures except a single `&&[u8]`
-input to a non-stub body. `refValidInMem` validates both the two-word slot
-and its referent via `sliceValidInMemFromV2`. Both loans are shared and there
-is no other argument to check for exclusive overlap with the inner slice.
-Keep rejecting nested results, including for this one-argument case. -/
+/-- Reject nested references in the signatures of external stubs and of
+concurrent programs except a single `&&[u8]` input to a non-stub body.
+`refValidInMem` validates both the two-word slot and its referent via
+`sliceValidInMemFromV2`. Both loans are shared and there is no other argument to
+check for exclusive overlap with the inner slice. Keep rejecting nested results,
+including for this one-argument case. -/
 noncomputable def bodyHasNestedRefSignatureV2 (body : Body) : Bool :=
   match body.isExternal, body.argumentCount, body.locals with
   | false, 1, ret :: .ref .shared (.ref .shared (.slice (.int .i8 false))) :: _ =>
     tyHasNestedRefV2 ret
   | _, _, _ => tyListHasNestedRefV2 (body.locals.take (body.argumentCount + 1))
+
+/-- Return `true` when the return type of `body` holds a reference to a place
+that holds references (`tyHasRefToHolderV2`). `BodyStaticAdmittedV2` and
+`bodyCallAdmittedV2` reject such a body: `refsStayInCallerMem` and
+`hasEscapingRodataPtr` look only at the references in the returned value, so a
+reference into the popped frame could escape behind one of them. A shared
+reference to a `Cow` or `Bound` of a key is admitted. No parameter lets a body
+store a reference in one, so the key was there before the call.
+
+Parameters may hold such references. The entry and call checks follow them
+(`refsValidInMemList`, `valueAccessSpansList`, `ownedTreeOkV2`), and
+`LeavesCallersSafeV2` covers a reference that the body stores through one. -/
+noncomputable def bodyReturnsNestedRefV2 (body : Body) : Bool :=
+  match body.locals with
+  | [] => false
+  | ret :: _ => tyHasRefToHolderV2 ret
 
 /-! ## Tree Borrows Machine State, Reborrow & Entry Initialization
 
@@ -1889,7 +1906,9 @@ noncomputable def isBufferRefTb : Mutability → MirTy → Bool
   | .shared, pt => isBufferOwnerTb pt
 
 /-- Profile v3 Tree Borrows local type admission: extends
-`isSupportedV2LocalTy` with `isSupportedTbStructTy` structs, payload enums
+`isSupportedV2LocalTy`, apart from the places that only the sequential
+Profile v2 model follows (`tyNeedsRefHolderV2`), with
+`isSupportedTbStructTy` structs, payload enums
 admitted as TB struct fields (such as `Option<&mut T>` and `Option<*mut T>`
 lowered to `.adtEnum`), mixed buffer owners, and private iterator locals.
 References can also borrow through `isBufferRefTb`. An Option can carry
@@ -1901,7 +1920,8 @@ Raw pointers still require heap-handle-free pointees, preserving
 Profile v2's `Vec`/`Box` handle encapsulation invariant. -/
 noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
   opaqueErrorStorageOkV2 false ty &&
-  (isSupportedV2LocalTy ty || isBufferOwnerTb ty || isCowCursorTb ty ||
+  (isSupportedV2LocalTy ty && !tyNeedsRefHolderV2 ty ||
+    isBufferOwnerTb ty || isCowCursorTb ty ||
     match ty with
     | .struct_ _ _ => isSupportedTbStructTy ty
     | .adtEnum _ _ => isSupportedTbStructFieldTy ty
@@ -1917,12 +1937,14 @@ noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
     | _ => false)
 
 /-- A pointee admitted only under Tree Borrows (`isSupportedTbPointeeTy`)
-behind a reference that Profile v2 does not already admit as a local, so
-Profile v2 references to references (`& &T`) keep `refValidInMem`'s checks
-under `refValidInMemTb`. -/
+behind a reference that Profile v2 does not already admit as a local, or that
+it admits by following the references in the pointee (`tyNeedsRefHolderV2`),
+which Tree Borrows retags do not. Two-level Profile v2 references (`& &T`)
+keep `refValidInMem`'s checks under `refValidInMemTb`. -/
 noncomputable def isTbOnlyPointeeTy (reqMut : Mutability) (pointee : MirTy) : Bool :=
   (isSupportedTbPointeeTy pointee || isBufferRefTb reqMut pointee) &&
-    !isSupportedV2LocalTy (.ref reqMut pointee)
+    (!isSupportedV2LocalTy (.ref reqMut pointee) ||
+      tyNeedsRefHolderV2 (.ref reqMut pointee))
 
 /-- Check liveness, bounds, optional alignment, and optional mutability of
 allocation `aid` at `[off, off + size)`. -/
@@ -2474,6 +2496,57 @@ noncomputable def tbRefsValidList (tmeta : TbTypeMeta) (m : MemoryState)
     okHere && tbRefsValidList tmeta m (idx + 1) tys vs vtables
   | [], [] => true | _, _ => false
 
+mutual
+  /-- `ty` as the overlap checks of Tree Borrows see the type of an argument or
+  a result: a reference that is stored behind another one counts as a raw
+  pointer, where only the sequential Profile v2 model follows it
+  (`isRefHolderTyV2`). `behind` says whether `ty` itself is stored there.
+
+  Tree Borrows retags only the outer reference, like Miri, and judges an access
+  through a stored reference when it happens. So its checks do not ask that the
+  place which a stored reference leads to overlaps nothing else. A state with
+  such an overlap must stay among the entry states of a claim: a write through a
+  `&mut` behind a shared reference is undefined in some of them, and only they
+  refute a claim about a safe function that writes there (#148).
+
+  `valueAccessSpans` and `ownedRootsV2`, which the sequential model shares,
+  follow stored references, but no raw pointers. A byte key (`isBorrowedKey`)
+  stays as it is, because both models follow it. -/
+  noncomputable def storedRefsAsRawTb (behind : Bool) (ty : MirTy) : MirTy :=
+    match ty with
+    | .ref m t =>
+      if behind then .rawPtr m t
+      else if isRefHolderTyV2 t && !isBorrowedKey t then
+        .ref m (storedRefsAsRawTb true t)
+      else ty
+    | .array t n => .array (storedRefsAsRawTb behind t) n
+    | .option t => .option (storedRefsAsRawTb behind t)
+    | .unsafeCell t => .unsafeCell (storedRefsAsRawTb behind t)
+    | .tuple ts => .tuple (storedRefsAsRawListTb behind ts)
+    | .struct_ l ts => .struct_ l (storedRefsAsRawListTb behind ts)
+    | .union_ l ts => .union_ l (storedRefsAsRawListTb behind ts)
+    | .adtEnum l ts => .adtEnum l (storedRefsAsRawListTb behind ts)
+    | _ => ty
+
+  noncomputable def storedRefsAsRawListTb (behind : Bool) :
+      List MirTy → List MirTy
+    | [] => []
+    | t :: ts => storedRefsAsRawTb behind t :: storedRefsAsRawListTb behind ts
+end
+
+/-- Return `true` when an argument of type `ty` holds a `Vec` or `Box` handle,
+or a reference that leads to one. The buffers of such arguments must be disjoint
+also without implicit writes. -/
+noncomputable def tyReachesHeapTb (ty : MirTy) : Bool :=
+  tyHasHeapHandleV2 ty || tyHasNestedHeapHandleV2 (storedRefsAsRawTb false ty)
+
+/-- The ownership forest of arguments or a result under Tree Borrows
+(`ownedTreeOkWithVTablesV2`), without the places that stored references lead to
+(`storedRefsAsRawTb`). -/
+noncomputable def ownedTreeOkTb (vtables : List VTableDesc) (m : MemoryState)
+    (tys : List MirTy) (vs : List Val) : Bool :=
+  ownedTreeOkWithVTablesV2 vtables m (storedRefsAsRawListTb false tys) vs
+
 /-- Check the embedded byte views of mixed owners as well as ordinary
 references. The ownership walk records the buffers of a vector, but
 not the borrowed fields of its initialized elements. Compare those
@@ -2489,14 +2562,16 @@ noncomputable def entryRefsValidTb (tmeta : TbTypeMeta) (m : MemoryState)
     | .error _ => false
     | .ok [] => true
     | .ok borrowed =>
-      match ownedRootsListWithVTablesV2 vtables m tys vs with
+      match ownedRootsListWithVTablesV2 vtables m
+          (storedRefsAsRawListTb false tys) vs with
       | Option.none => false
       | Option.some roots =>
         borrowed.all (fun s =>
           roots.all (ownedRootPairOkV2 (false, Option.some s.2.1, [])))
 
 /-- Extract mutable/shared access spans for `spansPairwiseDisjoint` under Tree
-Borrows. Shared `&UnsafeCell<T>` and `&dyn Trait`
+Borrows, without following stored references (`storedRefsAsRawTb`). Shared
+`&UnsafeCell<T>` and `&dyn Trait`
 (`RetagPermV2.sharedReadWrite`) overlap is permitted by `spanDisjoint`, while
 `&mut UnsafeCell<T>` and `&mut dyn Trait` stay pairwise disjoint; only `!Unpin`
 (`!(facts.isUnpin && facts.isUnsafeUnpin)`) exempts mutable spans while
@@ -2514,7 +2589,8 @@ noncomputable def tbEntryValueSpans (tmeta : TbTypeMeta) (m : MemoryState)
         match p.allocId with
         | Option.some aid => [(Mutability.beq reqMut .mut, aid, p.offsetBytes.toNat, sz)]
         | Option.none => []
-      | _, _, _ => valueAccessSpansWithVTables vtables m ty v
+      | _, _, _ =>
+        valueAccessSpansWithVTables vtables m (storedRefsAsRawTb false ty) v
     let here := if facts.isUnpin && facts.isUnsafeUnpin then spans else spans.filter (fun s => !s.1)
     let borrowed := match tbOwnerBorrowSpans m ty v with
       | .ok more => more
@@ -2822,10 +2898,10 @@ noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
           -- Apply the same ownership condition as ValidEntryArgsTbWith
           -- before seeding tags, even if every byte span is empty.
           if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args p.vtables ||
-              !ownedTreeOkWithVTablesV2 p.vtables tbEntryMem paramTys q.args then
+              !ownedTreeOkTb p.vtables tbEntryMem paramTys q.args then
             .error .undefined
           else if (entryMeta.implicitWrites ||
-              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+              paramTys.any tyReachesHeapTb ||
               (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
               !spansPairwiseDisjoint
                 (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args p.vtables) then

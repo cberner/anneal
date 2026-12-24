@@ -1564,21 +1564,22 @@ private theorem isSupportedV2LocalTy_ref_of_sizedNoRef {muta : Mutability}
     cases muta <;> rfl
   | enum ety =>
     cases muta <;> (
-      change ((isSizedNoRefV2Ty (.enum ety) || isSupportedV2DataTy (.enum ety)) ||
-        isOwnedDataTyV2 (.enum ety)) = true
+      change (((isSizedNoRefV2Ty (.enum ety) || isSupportedV2DataTy (.enum ety)) ||
+        isOwnedDataTyV2 (.enum ety)) || isRefHolderTyV2 (.enum ety)) = true
       rw [hElem]; rfl)
   | option inner =>
     have hStored := storageOk_of_sizedNoRef (.option inner) hElem
     cases muta <;> (
       change (opaqueErrorStorageOkV2 true (.option inner) &&
-        ((isSizedNoRefV2Ty (.option inner) || isSupportedV2DataTy (.option inner)) ||
-          isOwnedDataTyV2 (.option inner))) = true
+        (((isSizedNoRefV2Ty (.option inner) || isSupportedV2DataTy (.option inner)) ||
+          isOwnedDataTyV2 (.option inner)) ||
+          isRefHolderTyV2 (.option inner))) = true
       rw [hStored, hElem]; rfl)
   | simd e l a =>
     cases muta <;> (
-      change ((isSizedNoRefV2Ty (.simd e l a) ||
+      change (((isSizedNoRefV2Ty (.simd e l a) ||
         isSupportedV2DataTy (.simd e l a)) ||
-        isOwnedDataTyV2 (.simd e l a)) = true
+        isOwnedDataTyV2 (.simd e l a)) || isRefHolderTyV2 (.simd e l a)) = true
       rw [hElem]; rfl)
   | _ => cases hElem
 
@@ -1589,8 +1590,12 @@ private theorem tyHasNestedHeapHandleV2_ref_of_sizedNoRef {muta : Mutability}
   | bool | int _ _ | nonZero _ _ | float _ | simd _ _ _ | fnDef _ | fnPtr _ | char | ordering | unit | never
   | enum _ => rfl
   | option inner =>
-    change tyHasHeapHandleV2 (.option inner) = false
-    exact tyHasHeapHandleV2_of_sizedNoRef hElem
+    change ((isRefHolderTyV2 (.option inner) || false) ||
+      tyHasHeapHandleV2 (.option inner)) = false
+    rw [tyHasHeapHandleV2_of_sizedNoRef hElem]
+    cases inner with
+    | ref _ _ => cases hElem
+    | _ => rfl
   | _ => cases hElem
 
 private theorem refAllocIds_ref_ptr_of_sizedNoRef {muta : Mutability}

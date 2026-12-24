@@ -1781,6 +1781,252 @@ pub struct CellRef<'a> { pub c: &'a core::cell::Cell<u8> }
     });
 }
 
+/// The model gives an `Option<&T>` the layout that `None` takes in the null
+/// niche of the pointer. Capture checks that `rustc` does the same.
+#[test]
+fn an_option_of_a_reference_has_the_layout_of_the_model() {
+    let src = r#"
+#[repr(C)] pub struct Late { pub at: usize, pub bytes: &'static u8 }
+#[repr(align(8))] pub struct Flag { pub set: bool }
+"#;
+    crate::family::lower::tests::run_unit_tcx("option_ref_layout", src, |tcx| {
+        use rustc_middle::ty::{self, Ty};
+        let own = |name: &str| {
+            let mut defs = tcx.hir_crate_items(()).definitions();
+            let def = defs.find(|d| tcx.def_path_str(d.to_def_id()) == name).expect(name);
+            Ty::new_adt(tcx, tcx.adt_def(def.to_def_id()), ty::List::empty())
+        };
+        let shared = |t| Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, t);
+        let thin = shared(tcx.types.u8);
+        let wide = shared(Ty::new_slice(tcx, tcx.types.u8));
+        let verify = |payload, modeled| {
+            let option = Ty::new_option(tcx, payload);
+            let ty::Adt(adt, _) = *option.kind() else { unreachable!() };
+            let modeled = super::ty(tcx, modeled).unwrap();
+            super::types::verify_addressable_option_layout(tcx, option, adt, &modeled)
+        };
+        for payload in [thin, wide, shared(tcx.types.str_)] {
+            verify(payload, payload).unwrap_or_else(|err| panic!("{payload:?}: {err}"));
+        }
+        for (payload, modeled, expected) in [
+            (wide, thin, "disagrees with modeled Profile v2 layout"),
+            (tcx.types.u64, wide, "layout is not niche-encoded"),
+            (own("Late"), wide, "tag is not at field 0 offset 0"),
+            (own("Flag"), thin, "niche tag (size=1, offset=0) disagrees"),
+        ] {
+            let err = verify(payload, modeled).unwrap_err();
+            assert!(err.contains(expected), "{payload:?}: {err}");
+        }
+    });
+}
+
+/// A function may return a shared reference to a `Cow` or `Bound` of a key, but
+/// no other reference to a place that holds references.
+#[test]
+fn a_return_type_refers_to_no_place_with_references_but_a_key() {
+    let src = r#"
+use std::{borrow::Cow, ops::Bound};
+pub fn keys(_: &Cow<'_, [u8]>, _: &Bound<&[u8]>, _: &Bound<&Vec<u8>>) {}
+pub fn others(_: &mut Bound<&[u8]>, _: &Option<&u8>, _: &&[u8], _: &Bound<&&[u8]>) {}
+"#;
+    crate::family::lower::tests::run_unit_tcx("returned_keys", src, |tcx| {
+        for (name, refused) in [("keys", false), ("others", true)] {
+            let mut owners = tcx.hir_body_owners();
+            let def = owners.find(|&id| tcx.def_path_str(id.to_def_id()) == name).expect(name);
+            let sig = tcx.fn_sig(def).instantiate_identity().skip_norm_wip();
+            for &t in tcx.instantiate_bound_regions_with_erased(sig).inputs() {
+                let t = super::ty(tcx, tcx.erase_and_anonymize_regions(t)).unwrap();
+                assert_eq!(t.has_ref_to_holder_v2(), refused, "{t:?}");
+            }
+        }
+    });
+}
+
+/// The concurrent model has no rule for a field that only the sequential model
+/// follows, such as an `Option<&T>` or a `&&T`.
+#[test]
+fn concurrent_types_have_only_the_fields_that_the_model_follows() {
+    let src = r#"
+pub struct Flat<'a> { pub bytes: &'a [u8], pub n: usize }
+pub struct Cursor<'a> { pub one: Option<&'a u8> }
+pub struct Nested<'a> { pub one: &'a &'a u8 }
+"#;
+    crate::family::lower::tests::run_unit_tcx("concurrent_fields", src, |tcx| {
+        use rustc_middle::ty::Ty;
+        let mut seen = 0;
+        for def in tcx.hir_crate_items(()).definitions() {
+            let name = tcx.def_path_str(def.to_def_id());
+            let refused = match name.as_str() {
+                "Flat" => None,
+                "Cursor" => Some("lacks layout"),
+                "Nested" => Some("outside the Profile v2 owned data fragment"),
+                _ => continue,
+            };
+            seen += 1;
+            let region = |_| tcx.lifetimes.re_erased.into();
+            let args: Vec<_> =
+                tcx.generics_of(def.to_def_id()).own_params.iter().map(region).collect();
+            let t = Ty::new_adt(tcx, tcx.adt_def(def.to_def_id()), tcx.mk_args(&args));
+            let lower = |mode| super::types::with_aliasing_mode(mode, || super::ty(tcx, t));
+            lower(ir::AliasingMode::NoAliasingV2).unwrap_or_else(|err| panic!("{name}: {err}"));
+            match (lower(ir::AliasingMode::ConcurrentV2), refused) {
+                (Ok(_), None) => {}
+                (Err(err), Some(reason)) if err.contains(reason) => {}
+                (other, _) => panic!("{name}: {other:?}"),
+            }
+        }
+        assert_eq!(seen, 3);
+    });
+}
+
+/// The other models judge an access through a copied `&mut T` themselves, or
+/// have no reference to a struct that holds one. So their programs may copy as
+/// before.
+#[test]
+fn only_the_default_mode_limits_copies_out_of_a_reference_to_a_struct() {
+    let src = r#"
+#[derive(Clone, Copy)]
+pub struct Pair { pub a: u64, pub b: u64 }
+pub struct Holder<'a> { pub pair: &'a mut Pair }
+pub fn selected(h: &Holder<'_>) -> u64 { let p: Pair = *h.pair; p.a }
+"#;
+    crate::family::lower::tests::run_unit_tcx("holder_copies", src, |tcx| {
+        let mut owners = tcx.hir_body_owners();
+        let def = owners.find(|&id| tcx.item_name(id.to_def_id()).as_str() == "selected");
+        let body = tcx.optimized_mir(def.expect("selected body owner").to_def_id());
+        let erased = vec![false; body.basic_blocks.len()];
+        let check = |mode| {
+            super::types::with_aliasing_mode(mode, || {
+                super::check_nested_mut_ref_copies(tcx, body, &erased)
+            })
+        };
+        let refused = check(ir::AliasingMode::NoAliasingV2).unwrap_err();
+        assert!(refused.contains("may only be reborrowed shared or read"), "{refused}");
+        check(ir::AliasingMode::TreeBorrowsV3).unwrap();
+        check(ir::AliasingMode::ConcurrentV2).unwrap();
+    });
+}
+
+/// The borrow checker refuses a program that writes through a `&mut` behind a
+/// shared reference. The model relies on that, so the check refuses each such
+/// use on its own. This test adds them to the MIR of programs without one.
+#[test]
+fn a_mutable_reference_behind_a_shared_one_gives_no_way_to_write() {
+    use mir::{
+        AggregateKind, BorrowKind, CallSource, MutBorrowKind, Operand, Place, RawPtrKind, Rvalue,
+        Statement, StatementKind, Terminator, TerminatorKind, UnwindAction, WithRetag,
+    };
+    use rustc_abi::{FieldIdx, VariantIdx};
+    use rustc_middle::ty::TyCtxt;
+    use rustc_span::{DUMMY_SP, Spanned};
+    fn check<'tcx>(tcx: TyCtxt<'tcx>, body: &mir::Body<'tcx>) -> super::Result<()> {
+        let erased = vec![false; body.basic_blocks.len()];
+        super::check_nested_mut_ref_copies(tcx, body, &erased)
+    }
+    let src = r#"
+pub struct Pair { pub a: u64, pub b: u64 }
+pub struct Holder<'a> { pub pair: &'a mut Pair }
+pub fn field(h: &Holder<'_>) -> u64 { h.pair.a }
+pub fn option(h: &&mut Option<&u64>) -> bool { h.is_some() }
+pub fn nested(h: &&mut &mut Pair) -> u64 { h.a }
+"#;
+    crate::family::lower::tests::run_unit_tcx("copied_mut_refs", src, |tcx| {
+        for name in ["field", "option", "nested"] {
+            let mut owners = tcx.hir_body_owners();
+            let def = owners.find(|&id| tcx.def_path_str(id.to_def_id()) == name);
+            let def = def.expect("body owner").to_def_id();
+            let body = tcx.optimized_mir(def);
+            check(tcx, body).unwrap_or_else(|err| panic!("{name}: {err}"));
+
+            // The first copy of a `&mut` out from behind the parameter.
+            let (block, index, copy, source) = body
+                .basic_blocks
+                .iter_enumerated()
+                .flat_map(|(b, data)| data.statements.iter().enumerate().map(move |s| (b, s)))
+                .find_map(|(block, (index, stmt))| {
+                    let StatementKind::Assign(assign) = &stmt.kind else { return None };
+                    let (dst, Rvalue::Use(Operand::Copy(source), _)) = &**assign else {
+                        return None;
+                    };
+                    let is_mut =
+                        body.local_decls[dst.local].ty.ref_mutability().is_some_and(|m| m.is_mut());
+                    is_mut.then_some((block, index, dst.local, *source))
+                })
+                .unwrap_or_else(|| panic!("{name}: no copy of a `&mut`"));
+
+            let copy = Place::from(copy);
+            let behind = tcx.mk_place_deref(copy);
+            let field = tcx.mk_place_field(behind, FieldIdx::ZERO, tcx.types.u64);
+            let to = Place::return_place();
+            let assign = |dst, value| StatementKind::Assign(Box::new((dst, value)));
+            let value = || Rvalue::Use(Operand::Copy(to), WithRetag::No);
+            let unique = BorrowKind::Mut { kind: MutBorrowKind::Default };
+            let borrow = |place| Rvalue::Ref(tcx.lifetimes.re_erased, unique, place);
+            let taken = |operand| Rvalue::Use(operand, WithRetag::No);
+            let statements = [
+                ("store", assign(behind, value())),
+                ("store to a field", assign(field, value())),
+                ("unique borrow", assign(to, borrow(behind))),
+                ("unique borrow of a field", assign(to, borrow(field))),
+                ("raw pointer", assign(to, Rvalue::RawPtr(RawPtrKind::Mut, behind))),
+                ("const raw pointer", assign(to, Rvalue::RawPtr(RawPtrKind::Const, behind))),
+                ("move", assign(to, taken(Operand::Move(copy)))),
+                ("second copy", assign(to, taken(Operand::Copy(copy)))),
+                ("use in a tuple", {
+                    let fields = [Operand::Move(copy)].into_iter().collect();
+                    assign(to, Rvalue::Aggregate(Box::new(AggregateKind::Tuple), fields))
+                }),
+                ("new variant", {
+                    let place = Box::new(behind);
+                    StatementKind::SetDiscriminant { place, variant_index: VariantIdx::ZERO }
+                }),
+                ("borrow of the copy", assign(to, borrow(copy))),
+                ("store to the original", assign(source, value())),
+                ("unique borrow of the original", assign(to, borrow(source))),
+                ("move of the original", assign(to, taken(Operand::Move(source)))),
+            ];
+            for (what, kind) in statements {
+                let mut body = body.clone();
+                let data = &mut body.basic_blocks.as_mut()[block];
+                let info = data.statements[index].source_info;
+                data.statements.insert(index + 1, Statement::new(info, kind));
+                let err = check(tcx, &body).expect_err(&format!("{name}: {what}"));
+                assert!(err.contains("`& &mut T` may only be"), "{name}: {what}: {err}");
+            }
+
+            let call = |argument| TerminatorKind::Call {
+                func: Operand::function_handle(tcx, def, [], DUMMY_SP),
+                args: [Spanned { node: argument, span: DUMMY_SP }].into(),
+                destination: to,
+                target: None,
+                unwind: UnwindAction::Unreachable,
+                call_source: CallSource::Normal,
+                fn_span: DUMMY_SP,
+            };
+            let drop = |place| TerminatorKind::Drop {
+                place,
+                target: block,
+                unwind: UnwindAction::Unreachable,
+                replace: false,
+                drop: None,
+                async_fut: None,
+            };
+            for (what, kind) in [
+                ("argument", call(Operand::Move(copy))),
+                ("copied argument", call(Operand::Copy(copy))),
+                ("drop", drop(behind)),
+            ] {
+                let mut body = body.clone();
+                let data = &mut body.basic_blocks.as_mut()[block];
+                let source_info = data.terminator().source_info;
+                data.terminator = Some(Terminator { source_info, kind });
+                let err = check(tcx, &body).expect_err(&format!("{name}: {what}"));
+                assert!(err.contains("`& &mut T` may only be"), "{name}: {what}: {err}");
+            }
+        }
+    });
+}
+
 /// Source shared by the user `Drop::drop` glue tests: `Counter` and `Quiet`
 /// have a crate-local `Drop` impl and no field glue (`Quiet` wraps a
 /// drop-bearing payload in `ManuallyDrop`), `Loud` has a `Drop` impl and a

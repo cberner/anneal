@@ -24,7 +24,8 @@ use crate::{
     ir::{BinOp, CoreCallOp, IntTy, Mutability, StructTy, Ty},
     memory::{
         LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, encode_val, layout_of_ty,
-        load_indirect, ref_valid_in_mem, refs_valid_in_mem, str_slice_utf8_in_mem, values_disjoint,
+        load_indirect, ref_or_refs_valid, ref_valid_in_mem, refs_valid_in_mem,
+        str_slice_utf8_in_mem, values_disjoint,
     },
     ops::eval_bin_op,
     target::TargetLayout,
@@ -316,7 +317,7 @@ pub(super) fn exec_cell_op_v2(
                     && is_supported_v2_local_ty(dst_ty)
                     && check_val(val, ty, true),
             )?;
-            refs_valid_in_mem(mem, endian, ty, val)?;
+            ref_or_refs_valid(mem, endian, ty, val)?;
             returned(Val::Tuple(vec![val.clone()]))
         }
         (CoreCallOp::ManuallyDropIntoInner { ty }, [(arg_ty, Val::Tuple(fields))]) => {
@@ -327,7 +328,7 @@ pub(super) fn exec_cell_op_v2(
                     && is_supported_v2_local_ty(arg_ty)
                     && check_val(val, ty, true),
             )?;
-            refs_valid_in_mem(mem, endian, ty, val)?;
+            ref_or_refs_valid(mem, endian, ty, val)?;
             returned(val.clone())
         }
         (

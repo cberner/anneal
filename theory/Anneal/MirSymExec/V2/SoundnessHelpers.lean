@@ -138,41 +138,36 @@ theorem checkValUniformV2_of_obs {args : List Val} {base : MemoryState}
         rw [hChk0]
         exact checkValUniformV2_of_obs hT hObsRest
 
+open V2Memory.Internal in
 private theorem refValidInMem_nonStr_nonSlice_ptr {m : MemoryState}
     {reqMut : Mutability} {pt : MirTy} {v : Val}
     (hUns : isUnsizedTy pt = false)
     (hRef : refValidInMem m reqMut pt v = .ok ()) :
     ∃ p, v = .ptr p := by
-  cases v with
-  | ptr p => exact ⟨p, rfl⟩
-  | slicePtr _ _ =>
+  have hSized : isDynTraitTy pt = false ∧ isSliceTy pt = false ∧ pt ≠ .str := by
     cases pt with
-    | str => cases hUns
-    | slice _ => cases hUns
-    | dynTrait _ => cases hUns
-    | ref rm rp =>
-      cases rm with
-      | shared => cases rp <;> cases hRef
-      | «mut» => cases rp <;> cases hRef
-    | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
-    | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
-    | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-    | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hRef
-  | bool _ | scalar _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _
-  | range _ _ | optionVal _ | char _ | ordering _ | unit | enumVal _ _
-  | tuple _ | array _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ =>
-    cases pt with
-    | str => cases hUns
-    | slice _ => cases hUns
-    | dynTrait _ => cases hUns
-    | ref rm rp =>
-      cases rm with
-      | shared => cases rp <;> cases hRef
-      | «mut» => cases rp <;> cases hRef
-    | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
-    | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
-    | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
-    | adtEnum _ _ | unsupported => cases hRef
+    | str | slice _ | dynTrait _ => cases hUns
+    | _ => exact ⟨rfl, rfl, nofun⟩
+  cases hPS : isPtrOrSliceVal v with
+  | true =>
+    cases eq_ptr_or_slicePtr_of_isPtrOrSliceVal hPS with
+    | inl hPtr => exact hPtr
+    | inr hSlicePtr =>
+      let ⟨p, len, hV⟩ := hSlicePtr
+      subst hV
+      rw [refValidInMem_nonSlice_nonStr_slicePtr_err m reqMut pt p len
+        hSized.2.1 hSized.2.2] at hRef
+      cases hRef
+  | false =>
+    cases hDyn : isDynPtrVal v with
+    | true =>
+      let ⟨p, vt, hV⟩ := eq_dynPtr_of_isDynPtrVal hDyn
+      subst hV
+      rw [refValidInMem_dynPtr_nonDyn_err m reqMut pt p vt hSized.1] at hRef
+      cases hRef
+    | false =>
+      rw [refValidInMem_other_val_err m reqMut pt v hPS hDyn] at hRef
+      cases hRef
 
 private theorem checkValV2_rawPtr_sized_ptr {reqMut : Mutability} {pt : MirTy}
     {v : Val} (hUns : isUnsizedTy pt = false)

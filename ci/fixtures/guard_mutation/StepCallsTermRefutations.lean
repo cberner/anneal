@@ -475,6 +475,33 @@ theorem refute_step_v2_call_arg_invalid_ref :
      | _ => False) :=
   trivial
 
+/-- Guard `ref_holders_call_fault`: a call that passes on a `&mut &u8` whose
+inner reference dangles is unsupported, because no step has used that one. -/
+theorem refute_call_refs_fault :
+    (match evalStepV2 { progCallArgInvalidRefV2 with
+          bodies := progCallArgInvalidRefV2.bodies.map (fun body =>
+            { body with locals :=
+                [.int .i8 false, .ref .mut (.ref .shared (.int .i8 false))] }) } {
+        frames := [{
+          defId := 0
+          blockIdx := 0
+          stmtIdx := 0
+          locals := [.immediate none,
+            .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+        }]
+        mem := { memDeadAlloc1 with
+          allocations := {
+            allocId := 2
+            alignLog2 := 3
+            mutability := .mut
+            bytes := List.replicate 8 (.init 0 (some 1))
+          } :: memDeadAlloc1.allocations
+          nextAllocId := 3 }
+      } with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
 /-- Profile v2 program whose caller calls `callee() -> _1` with the
 destination `_1` dead (`initStateV2` is bypassed by building the frame
 directly), or `callee(move _1) -> _1` in block 1. -/
@@ -1035,8 +1062,8 @@ theorem refute_step_v2_drop_deref_box :
       [.immediate none, .immediate none] dropMemWithBox) 1) =
       .ok (some false) := rfl
 
-/-- Profile v2 program whose safe caller invokes a safe callee with a `&&u32`
-return local in its signature. -/
+/-- Profile v2 program whose safe caller invokes a safe callee that returns a
+`&&u32`. -/
 noncomputable def progCallNestedRefSigCalleeV2 : Program := {
   scope := .unit
   pointerWidthBits := 64
@@ -1060,8 +1087,8 @@ noncomputable def progCallNestedRefSigCalleeV2 : Program := {
 }
 
 /-- Guard `step_v2_call_nested_ref_signature`: an intra-crate call to a callee
-whose signature contains `&&int` faults with `.unsupported` instead of pushing
-the callee frame. -/
+that returns a `&&int` faults with `.unsupported` instead of pushing the callee
+frame. -/
 theorem refute_step_v2_call_nested_ref_signature :
     (match evalStepV2 progCallNestedRefSigCalleeV2 {
         frames := [{

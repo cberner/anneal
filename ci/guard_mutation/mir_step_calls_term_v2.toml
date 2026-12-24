@@ -218,7 +218,7 @@ anchor = '''
                           valueAccessSpansList mem1 paramTys argVals
                          else
                           valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
-                    .fault .undefined'''
+                    .fault (refsFaultV2 paramTys)'''
 replacement = '''
                   else if false ||
                       !spansPairwiseDisjoint
@@ -226,7 +226,7 @@ replacement = '''
                           valueAccessSpansList mem1 paramTys argVals
                          else
                           valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
-                    .fault .undefined'''
+                    .fault (refsFaultV2 paramTys)'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_call_arg_invalid_ref"
 needs_wf_helper = false
@@ -461,10 +461,10 @@ theorem_name = "refute_step_v2_sysroot_call_target_admitted"
 guard_id = "step_v2_call_nested_ref_signature"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "bodyCallAdmittedV2 refuses intra-crate calls to callees with &&int in their signature"
+description = "bodyCallAdmittedV2 refuses intra-crate calls to callees that return a reference to a place that holds references"
 anchor = '''
     bodyFakeAddressOfValidV2 callee &&
-    !bodyHasNestedRefSignatureV2 callee'''
+    !bodyReturnsNestedRefV2 callee'''
 replacement = '''
     bodyFakeAddressOfValidV2 callee &&
     true'''
@@ -637,10 +637,10 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "bodyCallAdmittedV2 rejects callees with ill-formed recursive types"
 anchor = '''
-    !bodyHasNestedRefSignatureV2 callee &&
+    !bodyReturnsNestedRefV2 callee &&
     callee.locals.all (recTyWfV2 none)'''
 replacement = '''
-    !bodyHasNestedRefSignatureV2 callee &&
+    !bodyReturnsNestedRefV2 callee &&
     true'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_call_rec_wf"
@@ -726,14 +726,14 @@ anchor = '''
                     if !refsValidInMemList mem1 outerTys outerVals ||
                         !spansPairwiseDisjoint
                           (refAccessSpansList outerTys outerVals) then
-                      .fault .undefined
+                      .fault (refsFaultV2 outerTys)
                     else
                       match derefSharedRefArgsV2 mem1 outerArgs with'''
 replacement = '''
                     if false ||
                         !spansPairwiseDisjoint
                           (refAccessSpansList outerTys outerVals) then
-                      .fault .undefined
+                      .fault (refsFaultV2 outerTys)
                     else
                       match derefSharedRefArgsV2 mem1 outerArgs with'''
 fixture_module = "StepCallsTermRefutations"

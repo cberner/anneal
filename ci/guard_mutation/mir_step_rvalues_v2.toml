@@ -551,10 +551,10 @@ anchor = '''
                 refsValidInMem mem1 srcTy v
                else
                 refsValidInMemWithVTables vtables mem1 srcTy v) then
-            .error .undefined'''
+            .error (refFaultV2 mem1 srcTy v)'''
 replacement = '''
           if false then
-            .error .undefined'''
+            .error (refFaultV2 mem1 srcTy v)'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_use_retag_invalid_ref"
 sanity_module = "StepRvaluesSanity"
@@ -1355,11 +1355,11 @@ description = "evalTransmuteV2 validates source references with refsValidInMem b
 anchor = '''
   else if isCoerceSharedStructPairV2 srcTy castTy then
     if !refsValidInMem mem srcTy srcVal then
-      .error .undefined'''
+      .error (refFaultV2 mem srcTy srcVal)'''
 replacement = '''
   else if isCoerceSharedStructPairV2 srcTy castTy then
     if false then
-      .error .undefined'''
+      .error (refFaultV2 mem srcTy srcVal)'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_coerce_shared_src_ref_valid"
 sanity_module = "StepRvaluesSanity"

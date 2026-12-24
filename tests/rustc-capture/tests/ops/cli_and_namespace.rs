@@ -924,7 +924,8 @@ pub unsafe fn selected(c: &UnsafeCell<u64>, x: usize) {
 #[test]
 fn report_unsupported_checks_each_signature_slot() {
     let fixture = Capture::new(b"pub fn selected(_x: &&u8, _y: &&u8) {}\n");
-    let scan = fixture.selected_command().arg("--report-unsupported").output().unwrap();
+    let scan =
+        fixture.selected_command().args(["--concurrent", "--report-unsupported"]).output().unwrap();
     assert_eq!(scan.status.code(), Some(1));
     let result = status(&scan);
     let report = &result["report"];

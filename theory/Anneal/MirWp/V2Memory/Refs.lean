@@ -25,6 +25,7 @@ public import Anneal.MirWp.Core
 public import Anneal.MirWp.Scalars
 public import Anneal.MirWp.Reflection
 public import Anneal.MirWp.V2Memory.Core
+public import Anneal.MirWp.V2Memory.RefHolder
 public import Anneal.MirWp.V2Memory.RefValidCore
 
 public section
@@ -37,17 +38,6 @@ namespace Anneal.MirWp
 
 open Trusted.MirAst Trusted.MirSemantics
 open V2Memory.Internal
-
-private theorem refValidInMem_mut_ref_or_str_ptr_err (m : MemoryState)
-    (pointee : MirTy) (p : PtrVal) (hRS : isRefOrStrTy pointee = true) :
-    refValidInMem m .mut pointee (.ptr p) = .error .unsupported := by
-  cases pointee with
-  | str => rfl
-  | ref rm rpt =>
-    cases rm with
-    | «mut» => cases rpt <;> rfl
-    | shared => cases rpt <;> rfl
-  | _ => cases hRS
 
 private theorem refValidInMem_mut_nonSlice_nonStr_slicePtr_err (m : MemoryState)
     (pointee : MirTy) (p : PtrVal) (len : UInt64)
@@ -259,7 +249,12 @@ private theorem refPtrBody_shared_of_mut
       cases h
   rw [ite_bool_false hc] at h
   rw [ite_bool_false hc]
-  let ⟨hSup, h0⟩ := ite_err_eq_ok h
+  cases ite_eq_ok_cases h with
+  | inl hHolder =>
+    rw [ite_bool_true hHolder.1]
+    exact refHolderValidV2_shared_of_mut hHolder.2
+  | inr hFlat =>
+  let ⟨hSup, h0⟩ := hFlat
   rw [ite_bool_false hSup]
   cases hLay : layoutOfTyV2 pointee with
   | none => rw [hLay] at h0; dsimp only at h0; cases h0
@@ -315,6 +310,170 @@ private theorem refPtrBody_shared_of_mut
             | none => cases h4
             | some decVal => exact recOwnedValidFromV2_shared_of_mut h4
 
+/-- The two checks of a shared reference to an integer behind a reference
+agree. -/
+private theorem sharedIntRefValidInMem_of_ptrValid {m : MemoryState}
+    {vis : List AllocId} {w : IntWidth} {s : Bool} {p : PtrVal}
+    (h : ptrValidInMemFromV2 m false vis (.int w s) p = .ok ()) :
+    sharedIntRefValidInMem m w s p = .ok () := by
+  unfold ptrValidInMemFromV2 at h
+  rw [show (!isSupportedV2PointeeTy (.int w s) && !isOwnedDataTyV2 (.int w s)) = false from rfl,
+    ite_bool_false rfl, show layoutOfTyV2 (.int w s) = some (intLayout w) from rfl] at h
+  dsimp only at h
+  unfold sharedIntRefValidInMem
+  cases hA : p.allocId with
+  | none =>
+    rw [hA] at h
+    dsimp only at h
+    have sized : Nat.blt 0 (intLayout w).size = true := by cases w <;> rfl
+    rw [sized, Bool.or_true] at h
+    cases h
+  | some aid =>
+    rw [hA] at h
+    dsimp only at h
+    dsimp only
+    cases hF : findAllocation aid m.allocations with
+    | none => rw [hF] at h; cases h
+    | some a =>
+      rw [hF] at h
+      dsimp only at h
+      dsimp only
+      let ⟨hB, h1⟩ := ite_err_eq_ok h
+      let ⟨_, h2⟩ := ite_err_eq_ok h1
+      rw [ite_bool_false hB]
+      rw [show tyContainsUnsafeCellOrAtomic (.int w s) = false from rfl, ite_bool_false rfl] at h2
+      cases hD : decodeValV2 profileV2TargetEndian (.int w s)
+          ((a.bytes.drop p.offsetBytes.toNat).take (intLayout w).size) with
+      | error k => rw [hD] at h2; cases h2
+      | ok o =>
+        rw [hD] at h2
+        cases o with
+        | none => cases h2
+        | some _ => rfl
+
+/-- A thin reference has the size of a pointer. -/
+private theorem layoutOfTyV2_thin_ref {rm : Mutability} {pt : MirTy}
+    (h : isUnsizedTy pt = false) :
+    layoutOfTyV2 (.ref rm pt) = some ⟨TargetLayoutProfile.ptrBytes inferInstance,
+      TargetLayoutProfile.ptrAlignLog2 inferInstance⟩ := by
+  cases pt with
+  | str | slice _ | dynTrait _ => cases h
+  | _ => rfl
+
+/-- A thin reference is read as a thin pointer. -/
+private theorem decodeValV2_thin_ref {endian : TargetEndian} {rm : Mutability}
+    {pt : MirTy} {bytes : List AllocByte} {v : Val} (h : isUnsizedTy pt = false)
+    (read : decodeValV2 endian (.ref rm pt) bytes = .ok (some v)) :
+    ∃ q, v = .ptr q := by
+  have thin : decodePtrLikeV2 endian pt bytes = .ok (some v) := by
+    cases rm <;> cases pt <;> first | exact read | cases read
+  unfold decodePtrLikeV2 at thin
+  rw [ite_bool_false h] at thin
+  let ⟨_, rest⟩ := ite_err_eq_ok thin
+  cases hRaw : initBytes? bytes with
+  | none => rw [hRaw] at rest; cases rest
+  | some raw =>
+    cases hProv : readPtrProv? bytes with
+    | none => rw [hRaw, hProv] at rest; cases rest
+    | some prov => rw [hRaw, hProv] at rest; cases rest; exact ⟨_, rfl⟩
+
+/-- A reference that `refHolderValidV2` follows is thin if it is no `&str` or
+slice. -/
+private theorem isUnsizedTy_of_follows {rm : Mutability} {pt : MirTy}
+    (follows : isRefHolderTyV2 (.ref rm pt) = true)
+    (hStr : isStrTy pt = false) (hSlice : isSliceTy pt = false) :
+    isUnsizedTy pt = false := by
+  cases pt with
+  | str => cases hStr
+  | slice _ => cases hSlice
+  | dynTrait _ => cases follows
+  | _ => rfl
+
+/-- `refValid_shared_of_mut` at a reference to a reference. A `&mut` to a place
+that holds a reference is checked with `refHolderValidV2`, and a shared
+reference to one as a `&&T`. Both read the same slot and make the same check of
+the inner reference. -/
+private theorem refValid_ref_shared_of_mut {m : MemoryState} {rm : Mutability}
+    {rpt : MirTy} {p : PtrVal}
+    (h : refValidInMem m .mut (.ref rm rpt) (.ptr p) = .ok ()) :
+    refValidInMem m .shared (.ref rm rpt) (.ptr p) = .ok () := by
+  have mutable : refHolderValidV2 m .mut (.ref rm rpt) p = .ok () := by
+    cases rm <;> cases rpt <;> exact h
+  have holder := refHolderValidV2_shared_of_mut mutable
+  let ⟨follows, aid, v, load, inner⟩ := refHolderValidV2_inv holder
+  let ⟨lay, a, hLay, hAid, hFind, hPlace, hRead⟩ := loadRefHolderV2_inv load
+  have hBounds : (!a.live || !isInBounds a p.offsetBytes.toNat lay.size ||
+      !isAligned a p.offsetBytes.toNat lay.alignLog2) = false :=
+    or_eq_false_left hPlace
+  cases hStr : isStrTy rpt with
+  | true =>
+    cases eq_str_of_isStrTy hStr
+    cases hLay
+    cases rm <;> (
+      unfold refValidInMem
+      dsimp only
+      rw [hAid]
+      dsimp only
+      rw [hFind]
+      dsimp only
+      rw [ite_bool_false hBounds, hRead]
+      cases v with
+      | slicePtr _ _ => exact inner
+      | _ => cases inner)
+  | false =>
+    cases hSlice : isSliceTy rpt with
+    | true =>
+      let ⟨elem, hElem⟩ := eq_slice_of_isSliceTy hSlice
+      subst hElem
+      cases rm <;> (
+        unfold refValidInMem
+        dsimp only
+        cases hElem : (!Mutability.beq .shared .shared ||
+            (!isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem)) with
+        | true => exact holder
+        | false =>
+          cases hLay
+          rw [ite_bool_false rfl, hAid]
+          dsimp only
+          rw [hFind]
+          dsimp only
+          rw [ite_bool_false hBounds, hRead]
+          cases v with
+          | slicePtr _ _ => exact inner
+          | _ => cases inner)
+    | false =>
+      have sized := isUnsizedTy_of_follows follows hStr hSlice
+      let ⟨_, hv⟩ := decodeValV2_thin_ref sized hRead
+      subst hv
+      cases hLay.symm.trans (layoutOfTyV2_thin_ref sized)
+      cases hInt : isSharedIntRef (.ref rm rpt) with
+      | true =>
+        let ⟨hMut, _, _, hPt⟩ := eq_shared_int_ref_of_isSharedIntRef hInt
+        subst hMut
+        subst hPt
+        unfold refValidInMem
+        dsimp only
+        rw [hAid]
+        dsimp only
+        rw [hFind]
+        dsimp only
+        rw [ite_bool_false hBounds, hRead]
+        exact sharedIntRefValidInMem_of_ptrValid inner
+      | false =>
+        rw [refValidInMem_nestedRef_eq m .shared rm rpt p hInt hStr hSlice]
+        unfold refNestedRefBody
+        cases hInner : isNestedRefInnerPointeeV2 rpt with
+        | false => exact holder
+        | true =>
+          rw [hAid]
+          dsimp only
+          rw [hFind]
+          dsimp only
+          rw [ite_bool_false (rfl : (!Mutability.beq .shared .shared || !true) = false),
+            ite_bool_false hBounds, hRead]
+          rw [refDataValidV2_ref_ptr, isRefHolderTyV2_of_inner hInner] at inner
+          exact inner
+
 /-- Weaken `&mut T` / `&mut [T]` `refValidInMem` to shared `&T` / `&[T]`. -/
 theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
     (h : refValidInMem m .mut pointee v = .ok ())
@@ -342,7 +501,12 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
       subst hp
       cases hRS : isRefOrStrTy pointee with
       | true =>
-        rw [refValidInMem_mut_ref_or_str_ptr_err m pointee p hRS] at h; cases h
+        cases eq_ref_or_str_of_isRefOrStrTy hRS with
+        | inl hStr => subst hStr; cases h
+        | inr hRef =>
+          let ⟨rm, rpt, hEq⟩ := hRef
+          subst hEq
+          exact refValid_ref_shared_of_mut h
       | false =>
         rw [refValidInMem_ptr_eq m .mut pointee p hRS hNotFmt] at h
         rw [refValidInMem_ptr_eq m .shared pointee p hRS hNotFmt]
@@ -501,7 +665,7 @@ private theorem refAllocIds_ref_slice_or_str_some (reqMut : Mutability)
     subst heq; rfl
   | inr hStr => subst hStr; rfl
 
-private theorem refValidInMem_nonSlice_nonStr_slicePtr_err (m : MemoryState)
+theorem refValidInMem_nonSlice_nonStr_slicePtr_err (m : MemoryState)
     (reqMut : Mutability) (pointee : MirTy) (p : PtrVal) (len : UInt64)
     (hNotSl : isSliceTy pointee = false) (hNotStr : pointee ≠ .str) :
     refValidInMem m reqMut pointee (.slicePtr p len) = .error .unsupported := by
@@ -510,6 +674,16 @@ private theorem refValidInMem_nonSlice_nonStr_slicePtr_err (m : MemoryState)
   | str => exact False.elim (hNotStr rfl)
   | ref rm rpt => cases rm <;> (cases rpt <;> rfl)
   | _ => rfl
+
+private theorem findAllocation_of_refHolderValidV2 {cm : CallerMemory}
+    {reqMut : Mutability} {pt : MirTy} {aid : AllocId} {off : UInt64}
+    {w : IntWidth}
+    (h : refHolderValidV2 (entryMemoryWithCaller cm) reqMut pt
+      ⟨some aid, off, w⟩ = .ok ()) :
+    ∃ a, findAllocation aid cm.allocations = some a := by
+  let ⟨aid', a, hA, hF⟩ := refHolderValidV2_alloc h
+  cases hA
+  exact ⟨a, hF⟩
 
 /-- Any valid reference in `entryMemoryWithCaller cm` stays in `cm`. -/
 theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
@@ -582,9 +756,14 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
                 | true =>
                   let ⟨hMutEq, w, s, hPtEq⟩ := eq_shared_int_ref_of_isSharedIntRef hSR
                   subst hMutEq; subst hPtEq
-                  unfold refValidInMem entryMemoryWithCaller at h
+                  unfold refValidInMem at h
                   dsimp only at h
-                  let ⟨_, h0⟩ := ite_err_eq_ok h
+                  cases ite_eq_ok_cases h with
+                  | inl hHolder => exact findAllocation_of_refHolderValidV2 hHolder.2
+                  | inr hFlat =>
+                  let ⟨_, h0⟩ := hFlat
+                  unfold entryMemoryWithCaller at h0
+                  dsimp only at h0
                   cases hF : findAllocation aid cm.allocations with
                   | none => rw [hF] at h0; dsimp only at h0; cases h0
                   | some a => exact ⟨a, rfl⟩
@@ -594,9 +773,15 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
                     have hPtEq := eq_str_of_isStrTy hStr
                     subst hPtEq
                     cases innerMut <;> (
-                      unfold refValidInMem entryMemoryWithCaller at h
+                      unfold refValidInMem at h
                       dsimp only at h
-                      let ⟨_, h0⟩ := ite_err_eq_ok h
+                      cases ite_eq_ok_cases h with
+                      | inl hHolder =>
+                        exact findAllocation_of_refHolderValidV2 hHolder.2
+                      | inr hFlat =>
+                      let ⟨_, h0⟩ := hFlat
+                      unfold entryMemoryWithCaller at h0
+                      dsimp only at h0
                       cases hF : findAllocation aid cm.allocations with
                       | none => rw [hF] at h0; dsimp only at h0; cases h0
                       | some a => exact ⟨a, rfl⟩)
@@ -606,17 +791,28 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
                       let ⟨elem, hPtEq⟩ := eq_slice_of_isSliceTy hSl
                       subst hPtEq
                       cases innerMut <;> (
-                        unfold refValidInMem entryMemoryWithCaller at h
+                        unfold refValidInMem at h
                         dsimp only at h
-                        let ⟨_, h0⟩ := ite_err_eq_ok h
+                        cases ite_eq_ok_cases h with
+                        | inl hHolder =>
+                          exact findAllocation_of_refHolderValidV2 hHolder.2
+                        | inr hFlat =>
+                        let ⟨_, h0⟩ := hFlat
+                        unfold entryMemoryWithCaller at h0
+                        dsimp only at h0
                         cases hF : findAllocation aid cm.allocations with
                         | none => rw [hF] at h0; dsimp only at h0; cases h0
                         | some a => exact ⟨a, rfl⟩)
                     | false =>
                       rw [refValidInMem_nestedRef_eq _ reqMut innerMut innerPt
                         ⟨some aid, pOff, pW⟩ hSR hStr hSl] at h
-                      unfold refNestedRefBody entryMemoryWithCaller at h
-                      let ⟨_, h0⟩ := ite_err_eq_ok h
+                      unfold refNestedRefBody at h
+                      cases ite_eq_ok_cases h with
+                      | inl hHolder =>
+                        exact findAllocation_of_refHolderValidV2 hHolder.2
+                      | inr hFlat =>
+                      let ⟨_, h0⟩ := hFlat
+                      unfold entryMemoryWithCaller at h0
                       dsimp only at h0
                       cases hF : findAllocation aid cm.allocations with
                       | none => rw [hF] at h0; dsimp only at h0; cases h0

@@ -2432,6 +2432,7 @@ theorem canary_raw_ptr_slice_core_calls_and_ptr_ref_structs :
     let arrWrapper : MirTy := .array fieldWrapper 2
     let nestedRefStruct : MirTy :=
       .struct_ ⟨901, 8, 3, [0]⟩ [.ref .shared (.ref .shared u8Ty)]
+    let rawWrapper : MirTy := .struct_ ⟨902, 8, 3, [0]⟩ [.rawPtr .shared u8Ty]
     -- `ptrIsNull` & `ptrIsAligned`
     execCoreCallWithMemOutcome mem (.ptrIsNull .shared u32Ty)
       [(.rawPtr .shared u32Ty, .ptr pNull)] .bool = .ok (.bool true) mem ∧
@@ -2512,8 +2513,12 @@ theorem canary_raw_ptr_slice_core_calls_and_ptr_ref_structs :
     isSupportedV2LocalTy fieldWrapper = true ∧
     isSupportedV2LocalTy arrWrapper = true ∧
     isSupportedV2LocalTy (.tuple [fieldWrapper, u8Ty]) = true ∧
-    isSupportedV2LocalTy (.ref .shared fieldWrapper) = false ∧
-    isSupportedV2LocalTy nestedRefStruct = false ∧
+    isSupportedV2LocalTy (.ref .shared fieldWrapper) = true ∧
+    isSupportedV2LocalTy nestedRefStruct = true ∧
+    isSupportedV2LocalTy rawWrapper = true ∧
+    isSupportedV2LocalTy (.ref .shared rawWrapper) = false ∧
+    isSupportedV2LocalTy (.rawPtr .shared fieldWrapper) = false ∧
+    isSupportedV2LocalTy (.ref .shared (.slice fieldWrapper)) = false ∧
     -- `coreCallOperandsAdmittedV2` fails closed on `.indirect` destinations and
     -- in-place moved `.indirect` arguments for raw-pointer core calls
     -- (`x = read_unaligned(&raw const x)` and
@@ -2532,7 +2537,8 @@ theorem canary_raw_ptr_slice_core_calls_and_ptr_ref_structs :
       [(.rawPtr .shared u8Ty, .ptr ⟨some 1, 6, .isize⟩)] u8Ty =
         .fault .unsupported := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## `-Cpanic=unwind` & TB v3 Protector Unwind Canaries (`T2-20c`) -/
 

@@ -1644,6 +1644,88 @@ theorem canary_symbolic_u8_shift_by_i32_literal {b : BitVec 128}
   ⟨evalBinOp_shr_unsigned_signed_rhs_eq .i8 .i32 h (by decide),
    evalBinOp_shl_unsigned_signed_rhs_eq .i8 .i32 h (by decide)⟩
 
+/-! ## References to places that hold references -/
+
+open V2Memory.Internal
+
+mutual
+  /-- Reference data that holds any pointer holds a reference, by its shape. -/
+  private theorem tyHasRefLeafV2_of_refData :
+      ∀ (ty : MirTy), isRefDataTyV2 ty = true → tyHasPtrOrRefLeafV2 ty = true →
+        tyHasRefLeafV2 ty = true
+    | .ref _ _, _, _ => rfl
+    | .struct_ _ fs, h, p => tyListHasRefLeafV2_of_refData fs (bool_and_right h) p
+    | .adtEnum l vs, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.adtEnum l vs) (bool_and_left h)] at p; cases p
+    | .option inner, h, p => by
+      cases inner with
+      | ref _ _ => rfl
+      | _ =>
+        have none_ := tyHasPtrOrRefLeafV2_of_owned (.option _) (bool_and_left h)
+        rw [none_] at p
+        cases p
+    | .range t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.range t) (bool_and_left h)] at p; cases p
+    | .array t n, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.array t n) (bool_and_left h)] at p; cases p
+    | .tuple fs, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.tuple fs) (bool_and_left h)] at p; cases p
+    | .union_ l fs, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.union_ l fs) (bool_and_left h)] at p; cases p
+    | .recAdt i t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.recAdt i t) (bool_and_left h)] at p; cases p
+    | .unsafeCell t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.unsafeCell t) (bool_and_left h)] at p; cases p
+    | .atomic t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.atomic t) (bool_and_left h)] at p; cases p
+    | .rangeTo t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.rangeTo t) (bool_and_left h)] at p; cases p
+    | .rangeFrom t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.rangeFrom t) (bool_and_left h)] at p; cases p
+    | .rawPtr m t, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.rawPtr m t) (bool_and_left h)] at p; cases p
+    | .dynTrait i, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.dynTrait i) (bool_and_left h)] at p; cases p
+    | .dynMetadata i, h, p => by
+      rw [tyHasPtrOrRefLeafV2_of_owned (.dynMetadata i) (bool_and_left h)] at p; cases p
+    | .bool, _, p | .int _ _, _, p | .nonZero _ _, _, p | .float _, _, p
+    | .simd _ _ _, _, p | .fnDef _, _, p | .fnPtr _, _, p | .char, _, p
+    | .ordering, _, p | .unit, _, p | .never, _, p | .enum _, _, p
+    | .vec _, _, p | .box _, _, p | .slice _, _, p | .unsupported, _, p
+    | .str, _, p | .recSelf _, _, p | .fmtFormatter, _, p => by cases p
+
+  private theorem tyListHasRefLeafV2_of_refData :
+      ∀ (ts : List MirTy), isRefDataTyListV2 ts = true →
+        tyListHasPtrOrRefLeafV2 ts = true → tyListHasRefLeafV2 ts = true
+    | [], _, p => by cases p
+    | t :: ts, h, p => by
+      unfold isRefDataTyListV2 at h
+      unfold tyListHasPtrOrRefLeafV2 at p
+      unfold tyListHasRefLeafV2
+      cases hp : tyHasPtrOrRefLeafV2 t with
+      | true =>
+        rw [tyHasRefLeafV2_of_refData t (bool_and_left h) hp]
+        rfl
+      | false =>
+        rw [hp, Bool.false_or] at p
+        rw [tyListHasRefLeafV2_of_refData ts (bool_and_right h) p, Bool.or_true]
+end
+
+/-- `tyHasRefLeafV2` covers every place that the model follows. So the
+predicates that rest on it, such as `tyStoresRefsV2`, miss none of them. -/
+theorem tyHasRefLeafV2_of_holder {ty : MirTy} (h : isRefHolderTyV2 ty = true) :
+    tyHasRefLeafV2 ty = true := by
+  cases ty with
+  | ref _ _ => rfl
+  | option inner =>
+    cases inner with
+    | ref _ _ => rfl
+    | _ => cases h
+  | struct_ l fs =>
+    exact tyListHasRefLeafV2_of_refData fs (bool_and_right (bool_and_right h))
+      (bool_and_left h)
+  | _ => cases h
+
 end Anneal.MirWp
 
 end

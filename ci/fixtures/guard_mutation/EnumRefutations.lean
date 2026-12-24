@@ -337,9 +337,9 @@ theorem refute_enum_v2_option_nested_ref_rejected :
     isSupportedV2LocalTy (.option (.ref .shared r)) = false :=
   ⟨rfl, rfl, rfl, rfl⟩
 
-/-- Anti-overreach canary: intra-body `&&int`, `&&bool`, `&&Box<u8>`,
-`Option<&int>`, `& &mut int`, `&&[u8]`, `& &mut [u8]`, and `&&str` are admitted
-while `&mut &int`, `& &mut str`, and `&&&int` stay rejected. -/
+/-- Anti-overreach canary: `&&int`, `&&bool`, `&&Box<u8>`, `Option<&int>`,
+`&mut &int`, `& &mut int`, `&&[u8]`, `& &mut [u8]`, `&&str`, `& &mut str`, and
+`&&&int` are admitted. -/
 theorem positive_enum_v2_nested_shared_ref :
     isSupportedV2LocalTy (.ref .shared (.ref .shared (.int .i32 false))) =
       true ∧
@@ -348,7 +348,7 @@ theorem positive_enum_v2_nested_shared_ref :
         (.ref .shared (.ref .shared (.box (.int .i8 false)))) = true ∧
     isSupportedV2LocalTy (.option (.ref .shared (.int .i32 false))) = true ∧
     isSupportedV2LocalTy (.ref .mut (.ref .shared (.int .i32 false))) =
-      false ∧
+      true ∧
     isSupportedV2LocalTy (.ref .shared (.ref .mut (.int .i32 false))) =
       true ∧
     isSupportedV2LocalTy
@@ -359,34 +359,25 @@ theorem positive_enum_v2_nested_shared_ref :
     isSupportedV2LocalTy (.ref .shared (.ref .mut .str)) = true ∧
     isSupportedV2LocalTy
         (.ref .shared (.ref .shared (.ref .shared (.int .i32 false)))) =
-      false :=
+      true :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-
-/-- Guard `enum_v2_nested_ref_outer_shared`: the outer reference of a
-two-level local must be shared, so `&mut &T` and `&mut &mut T` are not local
-types. -/
-theorem refute_enum_v2_nested_ref_outer_shared :
-    isSupportedV2LocalTy (.ref .mut (.ref .shared (.int .i32 false))) =
-      false ∧
-    isSupportedV2LocalTy (.ref .mut (.ref .mut .bool)) = false :=
-  ⟨rfl, rfl⟩
 
 /-- Guard `enum_v2_nested_ref_arm_pointee`: the inner reference of a
 two-level local, shared or mutable, must have an admitted pointee, so
-`& &*const bool` and `& &mut &T` are not local types. -/
+`& &*const bool` and `& &mut *mut bool` are not local types. -/
 theorem refute_enum_v2_nested_ref_arm_pointee :
     isSupportedV2LocalTy
         (.ref .shared (.ref .shared (.rawPtr .shared .bool))) = false ∧
     isSupportedV2LocalTy
-        (.ref .shared (.ref .mut (.ref .shared .bool))) = false :=
+        (.ref .shared (.ref .mut (.rawPtr .mut .bool))) = false :=
   ⟨rfl, rfl⟩
 
 /-- Guard `enum_v2_nested_ref_inner_pointee`: `isNestedRefInnerPointeeV2`
-refuses unsized slices, references, and raw pointers, so `&&&T` is not a local
-type and `Result<&[T], E>` is not an admitted `isRefEnumFieldTyV2`. -/
+refuses unsized slices, references, and raw pointers, so `&&*const T` is not a
+local type and `Result<&[T], E>` is not an admitted `isRefEnumFieldTyV2`. -/
 theorem refute_enum_v2_nested_ref_inner_pointee :
     isSupportedV2LocalTy
-        (.ref .shared (.ref .shared (.ref .shared (.int .i32 false)))) =
+        (.ref .shared (.ref .shared (.rawPtr .shared (.int .i32 false)))) =
       false ∧
     isRefEnumFieldTyV2 (.ref .shared (.slice (.int .i8 false))) = false ∧
     isNestedRefInnerPointeeV2 (.range (.int .isize false)) = false :=
@@ -755,13 +746,16 @@ theorem refute_enum_v2_check_val_nonzero_zero :
   ⟨rfl, rfl⟩
 
 /-- Guard `enum_v2_ptr_or_ref_struct_no_nested_ref`: a struct carrying a
-two-level `&&u8` field is rejected by `isPtrOrRefStructFieldTyV2` and
-`isPtrOrRefStructTyV2`. -/
+two-level `&&u8` field is rejected by `isPtrOrRefStructFieldTyV2`, so it cannot
+have a raw pointer as well, and only the sequential model admits it. -/
 theorem refute_enum_v2_ptr_or_ref_struct_no_nested_ref :
+    isPtrOrRefStructFieldsV2 [.ref .shared (.ref .shared (.int .i8 false))] =
+      false ∧
     isPtrOrRefStructTyV2
-      (.struct_ ⟨901, 8, 3, [0]⟩ [.ref .shared (.ref .shared (.int .i8 false))]) =
-      false :=
-  rfl
+      (.struct_ ⟨901, 16, 3, [0, 8]⟩
+        [.ref .shared (.ref .shared (.int .i8 false)),
+         .rawPtr .shared (.int .i8 false)]) = false :=
+  ⟨rfl, rfl⟩
 
 /-- Guards `enum_v2_ptr_or_ref_struct_raw_ptr_field`,
 `enum_v2_ptr_or_ref_struct_ref_slice_field`, and
@@ -781,16 +775,6 @@ theorem refute_enum_v2_ptr_or_ref_struct_field_arms :
       false :=
   ⟨rfl, rfl, rfl⟩
 
-/-- Guard `enum_v2_nested_slice_outer_shared`: two-level slice references
-`&&[T]` and `& &mut [T]` require a shared outer reference, so `&mut &[T]` and
-`&mut &mut [T]` remain rejected. -/
-theorem refute_enum_v2_nested_slice_outer_shared :
-    isSupportedV2LocalTy
-        (.ref .mut (.ref .shared (.slice (.int .i8 false)))) = false ∧
-    isSupportedV2LocalTy
-        (.ref .mut (.ref .mut (.slice (.int .i8 false)))) = false :=
-  ⟨rfl, rfl⟩
-
 /-- Guard `enum_v2_nested_slice_elem_admitted`: `&&[T]` and `& &mut [T]`
 require an admitted slice element type, so `&&[&u8]` remains rejected while
 `&&[u8]` and `& &mut [u8]` are admitted. -/
@@ -803,16 +787,6 @@ theorem refute_enum_v2_nested_slice_elem_admitted :
     isSupportedV2LocalTy
         (.ref .shared (.ref .mut (.slice (.int .i8 false)))) = true :=
   ⟨rfl, rfl, rfl⟩
-
-/-- Guard `enum_v2_nested_str_shared_only`: two-level string references
-`&&str` and `& &mut str` require a shared outer reference; `&mut &str` and
-`&mut &mut str` remain rejected. -/
-theorem refute_enum_v2_nested_str_shared_only :
-    isSupportedV2LocalTy (.ref .mut (.ref .mut .str)) = false ∧
-    isSupportedV2LocalTy (.ref .mut (.ref .shared .str)) = false ∧
-    isSupportedV2LocalTy (.ref .shared (.ref .mut .str)) = true ∧
-    isSupportedV2LocalTy (.ref .shared (.ref .shared .str)) = true :=
-  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Guard `enum_v2_check_val_float_width`: `checkValV2` accepts a `MirTy.float`
 value only as an unsigned scalar of the float's bit width. -/

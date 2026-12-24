@@ -25,7 +25,7 @@ use crate::{
         X86Requirement,
     },
     value::{
-        FaultDetail, has_fn_ptr_v2, is_rec_ty_well_formed, is_shared_bytes,
+        FaultDetail, has_fn_ptr_v2, has_ref_to_holder_v2, is_rec_ty_well_formed,
         is_slice_iterator_state, is_supported_v2_local_ty, simd_int_elem,
     },
 };
@@ -65,23 +65,14 @@ pub(super) fn body_call_admitted_v2(callee: &Body) -> bool {
         && callee.local_tys.iter().all(is_supported_v2_local_ty)
         && !body_mixes_refs_and_raw_ptrs_v2(callee)
         && body_fake_address_of_valid_v2(callee)
-        && !body_has_nested_ref_signature_v2(callee)
+        && !body_returns_nested_ref_v2(callee)
         && callee.local_tys.iter().all(is_rec_ty_well_formed)
 }
 
-/// Whether the return place or a parameter of `body` contains a two-level
-/// reference, matching `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`. The
-/// one parameter of a function may be a `&&[u8]`.
-pub(super) fn body_has_nested_ref_signature_v2(body: &Body) -> bool {
-    let checked = match body.local_tys.as_slice() {
-        [ret, Ty::Ref { mutability: Mutability::Shared, pointee }, ..]
-            if !body.is_external && body.arg_count == 1 && is_shared_bytes(pointee) =>
-        {
-            core::slice::from_ref(ret)
-        }
-        tys => &tys[..tys.len().min(body.arg_count + 1)],
-    };
-    checked.iter().any(Ty::has_nested_ref_v2)
+/// Whether the return type of `body` holds a reference to a place that holds
+/// references, matching `Trusted.MirSemantics.bodyReturnsNestedRefV2`.
+pub(super) fn body_returns_nested_ref_v2(body: &Body) -> bool {
+    body.local_tys.first().is_some_and(has_ref_to_holder_v2)
 }
 
 // ---------------------------------------------------------------------------
@@ -765,25 +756,24 @@ mod tests {
     use super::*;
     use crate::ir::IntTy;
 
-    /// A `&&[u8]` is accepted in a signature only if it is the one parameter.
-    /// The last body has fewer locals than parameters. Admission refuses it for
-    /// that, too, but in Lean this rule alone does.
+    /// A parameter may refer to a place that holds references. The result may
+    /// not, not even inside an `Option`.
     #[test]
-    fn one_parameter_may_refer_to_a_byte_string() {
+    fn the_result_refers_to_no_place_with_references() {
         let shared =
             |pointee| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
         let bytes = shared(Ty::Slice { elem: Box::new(Ty::Int(IntTy::U8)) });
         let nested = shared(bytes.clone());
-        for (arg_count, local_tys, is_external, refused) in [
-            (1, vec![Ty::Unit, nested.clone()], false, false),
-            (1, vec![Ty::Unit, nested.clone(), nested.clone()], false, false),
-            (1, vec![Ty::Unit, nested.clone()], true, true),
-            (1, vec![nested.clone(), nested.clone()], false, true),
-            (2, vec![Ty::Unit, nested.clone(), bytes], false, true),
-            (2, vec![Ty::Unit, nested], false, true),
+        for (local_tys, refused) in [
+            (vec![Ty::Unit, nested.clone()], false),
+            (vec![Ty::Unit, nested.clone(), bytes.clone()], false),
+            (vec![bytes.clone(), nested.clone()], false),
+            (vec![nested.clone(), bytes.clone()], true),
+            (vec![Ty::Option { elem: Box::new(nested) }, bytes], true),
         ] {
-            let body = Body { arg_count, local_tys, is_external, ..Body::default() };
-            assert_eq!(body_has_nested_ref_signature_v2(&body), refused, "{body:?}");
+            let arg_count = local_tys.len() - 1;
+            let body = Body { arg_count, local_tys, ..Body::default() };
+            assert_eq!(body_returns_nested_ref_v2(&body), refused, "{body:?}");
         }
     }
 }

@@ -12,6 +12,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{
+    rvalues::AliasingMode,
     serialize::{
         serialize_boxed_ty, serialize_ty_slice, serialize_u128_decimal,
         serialize_u128_slice_decimal,
@@ -466,8 +467,9 @@ impl StructLayout {
 /// enum-variant reference fields ([`Ty::is_ref_enum_field_v2`]); and
 /// [`StructTy::try_new_ptr_or_ref`] and
 /// [`StructTy::try_new_synthetic_ptr_or_ref`] (crate-local structs and their
-/// concrete generic instantiations) additionally admit 1-level borrowed
-/// reference or raw-pointer fields ([`Ty::is_ptr_or_ref_struct_field_v2`]).
+/// concrete generic instantiations) additionally admit borrowed reference or
+/// raw-pointer fields ([`Ty::is_ptr_or_ref_struct_field_v2`]) and fields of
+/// reference data ([`Ty::is_ref_data_v2`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructTy {
     pub(super) layout: StructLayout,
@@ -645,12 +647,12 @@ impl StructTy {
         })
     }
 
-    /// A crate-local struct whose fields may be owned data or borrowed
-    /// references / raw pointers ([`Ty::is_ptr_or_ref_struct_field_v2`]).
-    /// [`Ty::is_supported_v2_local`] admits the struct only when it is purely
-    /// owned data or satisfies [`Ty::is_ptr_or_ref_struct_field_v2`]
-    /// (preventing structs that mix `Vec`/`Box` heap handles with refs/raw
-    /// pointers).
+    /// A crate-local struct whose fields may be owned data, borrowed
+    /// references / raw pointers ([`Ty::is_ptr_or_ref_struct_field_v2`]), or
+    /// reference data ([`Ty::is_ref_data_v2`]). [`Ty::is_supported_v2_local`]
+    /// admits the struct only when it is purely owned data or satisfies
+    /// [`Ty::is_ptr_or_ref_struct_v2`] (preventing structs that mix `Vec`/`Box`
+    /// heap handles with refs/raw pointers).
     pub fn try_new_ptr_or_ref(
         id: u32,
         size: usize,
@@ -658,7 +660,12 @@ impl StructTy {
         field_offsets: Vec<usize>,
         fields: Vec<Ty>,
     ) -> Result<Self, String> {
-        Self::try_new_with(id, size, align_log2, field_offsets, fields, Ty::is_struct_field_v2)
+        // The other modes admit no reference data beyond the fields that they
+        // share.
+        let ref_data = AliasingMode::current() == AliasingMode::NoAliasingV2;
+        Self::try_new_with(id, size, align_log2, field_offsets, fields, |f| {
+            f.is_struct_field_v2() || (ref_data && f.is_ref_data_v2())
+        })
     }
 
     /// A crate-local struct lowered under Profile v3 Tree Borrows: a field may
@@ -836,9 +843,9 @@ impl StructTy {
 
     /// A synthetic struct representing a concrete instantiation of a generic
     /// crate-local struct or a transparent sysroot wrapper (such as
-    /// `core::mem::ManuallyDrop<T>`) whose fields may be owned data or 1-level
-    /// borrowed references / raw pointers
-    /// ([`Ty::is_ptr_or_ref_struct_field_v2`]), keyed by its canonical pre-hash
+    /// `core::mem::ManuallyDrop<T>`) whose fields may be owned data, borrowed
+    /// references / raw pointers ([`Ty::is_ptr_or_ref_struct_field_v2`]), or
+    /// reference data ([`Ty::is_ref_data_v2`]), keyed by its canonical pre-hash
     /// identity string `key` (via [`synthetic_struct_id`]).
     /// [`Ty::is_supported_v2_local`] admits the struct only when it is purely
     /// owned data or satisfies [`Ty::is_ptr_or_ref_struct_v2`], and
@@ -1607,10 +1614,13 @@ pub fn vec_none_niche() -> u128 {
     IntWidth::Isize.mask()
 }
 
-/// Kind of owned heap handle whose `Option<H>` uses a niche layout in Profile
-/// v2 (`Trusted.MirSemantics.{Layout,Bytes,Step}`).
+/// Kind of reference or owned heap handle whose `Option<H>` uses a niche layout
+/// in Profile v2 (`Trusted.MirSemantics.{Layout,Bytes,Step}`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptionHandleNicheKind {
+    /// `Option<&T>`, `Option<&[T]>`, or `Option<&str>`, shared or mutable: null
+    /// data pointer niche (`niche_start == 0`) at byte offset `0`.
+    Ref,
     /// `Option<Box<T>>` or `Option<Box<[T]>>`: null pointer niche
     /// (`niche_start == 0`) at byte offset `0`.
     Box,
@@ -1619,13 +1629,13 @@ pub enum OptionHandleNicheKind {
     Vec,
 }
 
-/// Cross-check `rustc`'s niche-encoded `Option<Box<...>>` or `Option<Vec<T>>`
-/// layout against the Profile v2 model
+/// Cross-check `rustc`'s niche-encoded `Option<&T>`, `Option<Box<...>>`, or
+/// `Option<Vec<T>>` layout against the Profile v2 model
 /// (`Trusted.MirSemantics.{Layout,Bytes,Step}`): `Some` (`variant 1`) is
 /// untagged, `None` (`variant 0`) is the sole niche variant, the niche tag is
 /// one pointer-sized word at byte offset `0` (`VEC_CAP_OFFSET` for `Vec`) with
-/// `niche_start == 0` for `Box` and `niche_start == vec_none_niche()` for
-/// `Vec`, and the `Some` payload starts at byte offset `0`
+/// `niche_start == 0` for `Ref` and `Box` and `niche_start == vec_none_niche()`
+/// for `Vec`, and the `Some` payload starts at byte offset `0`
 /// (`optionSomeOffsetV2`).
 #[allow(clippy::too_many_arguments)]
 pub fn check_niche_option_handle_layout(
@@ -1638,7 +1648,7 @@ pub fn check_niche_option_handle_layout(
     some_payload_offset: Option<u64>,
 ) -> Result<(), String> {
     let expected_tag_offset = match kind {
-        OptionHandleNicheKind::Box => 0,
+        OptionHandleNicheKind::Ref | OptionHandleNicheKind::Box => 0,
         OptionHandleNicheKind::Vec => VEC_CAP_OFFSET,
     };
     if untagged_variant != 1 || niche_variants != (0, 0) {
@@ -1655,7 +1665,7 @@ pub fn check_niche_option_handle_layout(
         ));
     }
     let niche_ok = match kind {
-        OptionHandleNicheKind::Box => niche_start == 0,
+        OptionHandleNicheKind::Ref | OptionHandleNicheKind::Box => niche_start == 0,
         OptionHandleNicheKind::Vec => niche_start == vec_none_niche(),
     };
     if !niche_ok {
@@ -2177,7 +2187,8 @@ impl Ty {
     }
 
     /// Layout `(size_bytes, align_log2)` matching
-    /// `Trusted.MirSemantics.layoutOfTyV2`.
+    /// `Trusted.MirSemantics.layoutOfTyV2`. An `Option<&T>` has one only in the
+    /// default mode ([`Self::is_option_ref_payload_v2`]).
     pub fn v2_layout(&self) -> Option<(usize, u32)> {
         let target = TargetLayout::current();
         // A thin pointer, a wide pointer, and a `Vec` handle are one, two, and
@@ -2272,6 +2283,14 @@ impl Ty {
                 ),
                 Self::Vec { .. } => Some(words(3)),
                 Self::Bool | Self::Unit => Some((1, 0)),
+                // `None` takes the null niche of the data pointer.
+                Self::Ref { .. } => {
+                    if elem.is_option_ref_payload_v2() {
+                        elem.v2_layout()
+                    } else {
+                        None
+                    }
+                }
                 inner => {
                     if !inner.is_sized_no_ref() || !inner.is_option_payload_supported_v2() {
                         return None;
@@ -2470,7 +2489,7 @@ impl Ty {
         match self {
             Self::OverflowPair(_) | Self::RangeTo { .. } | Self::RangeFrom { .. } => true,
             Self::Ref { mutability: Mutability::Shared, pointee } => {
-                matches!(&**pointee, Self::Ref { .. })
+                matches!(&**pointee, Self::Ref { pointee, .. } if !pointee.is_ref_holder_v2())
             }
             Self::Ref { mutability: Mutability::Mut, pointee } => {
                 matches!(&**pointee, Self::FmtFormatter)
@@ -2489,7 +2508,7 @@ impl Ty {
     /// Mirror `isNestedRefInnerPointeeV2`. Some shared receivers, such as
     /// `&Cow<[u8]>`, are admitted only as locals. Reusing local admission
     /// here would also allow them inside aggregates and reference slots.
-    fn is_nested_ref_inner_pointee_v2(&self) -> bool {
+    pub(super) fn is_nested_ref_inner_pointee_v2(&self) -> bool {
         match self {
             Self::Range { .. } | Self::Slice { .. } | Self::Ref { .. } | Self::RawPtr { .. } => {
                 false
@@ -2538,7 +2557,8 @@ impl Ty {
         has_ref
     }
 
-    /// Field admission for a local v2 struct. Even a type with a checked
+    /// Field admission for a local v2 struct, apart from reference data
+    /// ([`Self::is_ref_data_v2`]). Even a type with a checked
     /// layout can be restricted to locals. Use the same test when deciding
     /// whether a matching method stub must keep the receiver opaque.
     pub(crate) fn is_struct_field_v2(&self) -> bool {
@@ -2573,13 +2593,15 @@ impl Ty {
 
     /// Whether this type is a non-recursive struct with at least one
     /// reference or raw-pointer field whose fields are all
-    /// [`Self::is_ptr_or_ref_struct_field_v2`]
+    /// [`Self::is_ptr_or_ref_struct_field_v2`], or all reference data
+    /// ([`Self::is_ref_data_v2`])
     /// (`Trusted.MirSemantics.isPtrOrRefStructTyV2`).
     pub fn is_ptr_or_ref_struct_v2(&self) -> bool {
         let Self::Struct(sty) = self else {
             return false;
         };
-        sty.fields().iter().all(Self::is_ptr_or_ref_struct_field_v2)
+        (sty.fields().iter().all(Self::is_ptr_or_ref_struct_field_v2)
+            || sty.fields().iter().all(Self::is_ref_data_v2))
             && (self.has_ref_v2() || self.has_raw_ptr_v2())
     }
 
@@ -2671,8 +2693,12 @@ impl Ty {
     /// Whether this type is admitted as a Profile v2 local type (matching
     /// `Trusted.MirSemantics.isSupportedV2LocalTy`). A shared reference
     /// slot can travel in an immediate Option without exposing its bytes.
-    /// The signature and iterator rules still apply independently. Nested
-    /// pointers such as `*mut &T` and slices of references stay excluded.
+    /// The signature and iterator rules still apply independently. References
+    /// behind raw pointers and in arrays, slices, and heap buffers (`*mut &T`,
+    /// `[&T; N]`, `&[&T]`, `Vec<&T>`) stay excluded. The models of the other
+    /// modes do not follow the references of every such type
+    /// ([`Self::needs_ref_holder_v2`]), so a type that needs this is admitted
+    /// only in the default mode.
     ///
     /// Also forbids tuple and overflow-pair pointees and overflow-pair
     /// array elements (`&(T, bool)`, `*const (T, bool)`,
@@ -2688,6 +2714,9 @@ impl Ty {
     /// https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/type-layout.md#L184
     pub fn is_supported_v2_local(&self) -> bool {
         if !self.opaque_error_storage_ok(false) {
+            return false;
+        }
+        if AliasingMode::current() != AliasingMode::NoAliasingV2 && self.needs_ref_holder_v2() {
             return false;
         }
         let usize_ty = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
@@ -2753,24 +2782,19 @@ impl Ty {
                 }
                 Self::FmtFormatter if *mutability == Mutability::Mut => true,
                 Self::Vec { .. } | Self::Box { .. } => pointee.handle_payload_is_owned_data(),
-                // A two-level shared reference (`&&T`, `& &mut T`,
-                // `&&[T]`, `& &mut [T]`, `&&str`, or `& &mut str`): the outer
-                // shared reference points at a slot holding an admitted 1-level
-                // reference (`Trusted.MirSemantics.isSupportedV2LocalTy`).
-                // A match guard on `&mut self` also views a `&mut T`,
-                // `&mut [T]`, or `&mut str` binding through a shared
-                // reference. Capture only admits reads through such a local
+                // A reference to a place that holds references: `&&T`,
+                // `& &mut T`, `&&[T]`, `&mut &T`, `&StructWithRef`, or
+                // `&mut Option<&T>`, nested to any depth. A match guard on
+                // `&mut self` views a `&mut T` binding through a shared
+                // reference, and `&self` of a struct with a `&mut T` field
+                // does too. Capture only admits reads through such a local
                 // and through the `&mut` reference copied out of it
-                // (`check_nested_mut_ref_copies` in `extract/places.rs`).
-                Self::Ref {
-                    mutability: Mutability::Shared | Mutability::Mut,
-                    pointee: inner_pt,
-                } if *mutability == Mutability::Shared => match &**inner_pt {
-                    Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
-                    Self::Str => true,
-                    pt => pt.is_nested_ref_inner_pointee_v2(),
-                },
-                other => other.is_supported_v2_pointee() || other.is_owned_data(),
+                // (`check_nested_mut_ref_copies` in `mir_shared.rs`).
+                other => {
+                    other.is_supported_v2_pointee()
+                        || other.is_owned_data()
+                        || other.is_ref_holder_v2()
+                }
             },
             Self::RawPtr { pointee, .. } => match &**pointee {
                 Self::Slice { elem } => elem.is_supported_v2_pointee(),
@@ -3088,12 +3112,14 @@ impl Ty {
     }
 
     /// Local type admission under Profile v3 Tree Borrows
-    /// (`Trusted.MirSemantics.isSupportedTbLocalTy`).
+    /// (`Trusted.MirSemantics.isSupportedTbLocalTy`): the Profile v2 locals
+    /// apart from those whose stored references only the sequential model
+    /// follows ([`Self::needs_ref_holder_v2`]), and places of its own.
     pub fn is_supported_tb_local(&self) -> bool {
         if !self.opaque_error_storage_ok(false) {
             return false;
         }
-        self.is_supported_v2_local()
+        (self.is_supported_v2_local() && !self.needs_ref_holder_v2())
             || self.is_buffer_owner_tb()
             || self.is_cow_cursor()
             || match self {

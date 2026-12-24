@@ -160,13 +160,13 @@ description = "payload-enum `Option::branch` maps `Some(v)` to `Continue(v)`"
 anchor = '''
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v then
-          .error .undefined
+          .error (refFaultV2 m inner v)
         else
           .ok (.adtVal 0 (.tuple [v]), m)'''
 replacement = '''
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v then
-          .error .undefined
+          .error (refFaultV2 m inner v)
         else
           .ok (.adtVal 1 (.tuple [v]), m)'''
 fixture_module = "CoreContractsRefutations"
@@ -460,13 +460,13 @@ description = "execCoreContractOpOutcome .optionUnwrap validates unwrapped Optio
 anchor = '''
       | some v =>
         if !refsValidInMem m inner v then
-          .fault .undefined
+          .fault (refFaultV2 m inner v)
         else
           .ok v m'''
 replacement = '''
       | some v =>
         if false then
-          .fault .undefined
+          .fault (refFaultV2 m inner v)
         else
           .ok v m'''
 fixture_module = "CoreContractsRefutations"
@@ -1874,11 +1874,11 @@ description = "optionTake on .adtEnum enforces adtOptionShapeV2 inner vs"
 anchor = """
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy (.adtEnum l vs) ||
-        (layoutOfTyV2 (.option inner)).isSome then"""
+        optionTyIsNativeV2 inner then"""
 replacement = """
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if false || !MirTy.beq dstTy (.adtEnum l vs) ||
-        (layoutOfTyV2 (.option inner)).isSome then"""
+        optionTyIsNativeV2 inner then"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_adt_option_complete"
 sanity_module = "CoreContractsSanity"
@@ -1892,11 +1892,11 @@ description = "optionTake on .adtEnum checks destination type matches the payloa
 anchor = """
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy (.adtEnum l vs) ||
-        (layoutOfTyV2 (.option inner)).isSome then"""
+        optionTyIsNativeV2 inner then"""
 replacement = """
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if !adtOptionShapeV2 inner vs || false ||
-        (layoutOfTyV2 (.option inner)).isSome then"""
+        optionTyIsNativeV2 inner then"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_adt_option_complete"
 sanity_module = "CoreContractsSanity"
@@ -1910,7 +1910,7 @@ description = "optionTake on .adtEnum rejects payloads whose canonical Option<T>
 anchor = """
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy (.adtEnum l vs) ||
-        (layoutOfTyV2 (.option inner)).isSome then"""
+        optionTyIsNativeV2 inner then"""
 replacement = """
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy (.adtEnum l vs) ||
@@ -1928,11 +1928,11 @@ description = "optionUnwrap on .adtEnum enforces adtOptionShapeV2 inner vs"
 anchor = """
   | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
-        (layoutOfTyV2 (.option inner)).isSome then"""
+        optionTyIsNativeV2 inner then"""
 replacement = """
   | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)] =>
     if false || !MirTy.beq inner dstTy ||
-        (layoutOfTyV2 (.option inner)).isSome then"""
+        optionTyIsNativeV2 inner then"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_adt_option_complete"
 sanity_module = "CoreContractsSanity"
@@ -1946,7 +1946,7 @@ description = "optionUnwrap on .adtEnum rejects payloads whose canonical Option<
 anchor = """
   | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
-        (layoutOfTyV2 (.option inner)).isSome then"""
+        optionTyIsNativeV2 inner then"""
 replacement = """
   | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
@@ -1964,11 +1964,11 @@ description = "optionUnwrap on .adtEnum validates reference and owned-span paylo
 anchor = """
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v || !checkValV2 v inner then
-          .fault .undefined"""
+          .fault (refFaultV2 m inner v)"""
 replacement = """
       | 1, .tuple [v] =>
         if false || !checkValV2 v inner then
-          .fault .undefined"""
+          .fault (refFaultV2 m inner v)"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_adt_option_complete"
 sanity_module = "CoreContractsSanity"
@@ -1982,11 +1982,11 @@ description = "optionUnwrap on .adtEnum validates payload value invariants via c
 anchor = """
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v || !checkValV2 v inner then
-          .fault .undefined"""
+          .fault (refFaultV2 m inner v)"""
 replacement = """
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v || false then
-          .fault .undefined"""
+          .fault (refFaultV2 m inner v)"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_adt_option_complete"
 sanity_module = "CoreContractsSanity"

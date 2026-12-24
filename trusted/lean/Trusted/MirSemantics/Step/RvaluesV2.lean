@@ -1171,7 +1171,7 @@ noncomputable def evalTransmuteV2 (mem : MemoryState) (srcTy : MirTy)
     | _ => .error .unsupported
   else if isCoerceSharedStructPairV2 srcTy castTy then
     if !refsValidInMem mem srcTy srcVal then
-      .error .undefined
+      .error (refFaultV2 mem srcTy srcVal)
     else
       match encodeValV2 profileV2TargetEndian srcTy srcVal with
       | .error k => .error k
@@ -1183,7 +1183,7 @@ noncomputable def evalTransmuteV2 (mem : MemoryState) (srcTy : MirTy)
           if refsValidInMem mem castTy v then
             .ok v
           else
-            .error .undefined
+            .error (refFaultV2 mem castTy v)
   else
     evalBitsTransmuteV2 srcTy srcVal castTy
 
@@ -1486,7 +1486,7 @@ noncomputable def readMemDiscriminantV2 (mem : MemoryState)
                 match evalOptionDiscriminantOfVal optV [] mem with
                 | .error k => .error k
                 | .ok (v, _, _) => .ok v
-          | .box _ =>
+          | .ref _ _ | .box _ =>
             match readBytes mem ⟨aid, baseOff⟩ tp.ptrBytes
                 (Nat.min placeAlignLog2 tp.ptrAlignLog2) with
             | .error k => .error k
@@ -1795,7 +1795,7 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
                 refsValidInMem mem1 srcTy v
                else
                 refsValidInMemWithVTables vtables mem1 srcTy v) then
-            .error .undefined
+            .error (refFaultV2 mem1 srcTy v)
           else
             .ok (v, locals1, mem1)
   | .binaryOp .offset lhs rhs =>

@@ -25,7 +25,7 @@ use anneal_differential_tests::{
 use super::{
     prov_scalar_and_ptr_splice_probes::{
         LiveV2Env, canonical_mir_value, le_bytes_with_prov, mk_miri_case, observed_to_leg, ptr_arg,
-        render_lean_query_literal, scalar_val,
+        render_lean_query_literal, scalar_val, slice_arg,
     },
     slice_raw_parts_tb_probes::BATCH_TB_LEAN_PREAMBLE,
 };
@@ -277,6 +277,18 @@ pub fn pick_fn(table: &[fn() -> u8; 1]) -> fn() -> u8 {
     let p = &raw const *table;
     unsafe { (*p)[0] }
 }
+
+// Text, which the caller expects to be UTF-8.
+
+pub fn store_in_str(s: &mut str, byte: u8) {
+    let p = &raw mut *s as *mut u8;
+    unsafe { *p = byte };
+}
+
+pub fn as_text(bytes: &[u8]) -> &str {
+    let p = &raw const *bytes as *const str;
+    unsafe { &*p }
+}
 "#;
 
 const MIRI_WRAPPERS: &str = r#"
@@ -511,6 +523,25 @@ pub fn miri_copy_fn() -> u8 {
 pub fn miri_pick_fn() -> u8 {
     pick_fn(&[five])()
 }
+fn first_char(s: &str) -> u8 {
+    s.chars().next().unwrap() as u32 as u8
+}
+pub fn miri_store_in_str() -> u8 {
+    let mut s = String::from("a");
+    store_in_str(&mut s, b'A');
+    first_char(&s)
+}
+pub fn miri_store_in_str_ub() -> u8 {
+    let mut s = String::from("a");
+    store_in_str(&mut s, 0xC3);
+    first_char(&s)
+}
+pub fn miri_as_text() -> u8 {
+    first_char(as_text(&black_box([1])))
+}
+pub fn miri_as_text_ub() -> u8 {
+    first_char(as_text(&black_box([0xC3])))
+}
 "#;
 
 const RUN_END_LEAN: &str = "
@@ -653,7 +684,8 @@ fn run_end_tb_differential_probes_pass_live() {
     // reference to them. Allocation 5 is `Some(1)`, allocation 7 a `Slot` with
     // `used` and the value 1, and allocation 9 a `Window` to allocation 2.
     // Allocation 10 has eight bytes, or a `Cell<usize>`, allocation 11 the
-    // integer 0x1000, and the allocations 12 and 13 the address of a function.
+    // integer 0x1000, the allocations 12 and 13 the address of a function, and
+    // allocation 14 the byte 0xC3.
     let query = |pointers: &[u64], byte, used: u8, config| {
         let caller_mem = vec![
             allocation(2, 0, &[1], None),
@@ -668,10 +700,17 @@ fn run_end_tb_differential_probes_pass_live() {
             allocation(11, 3, &[0, 0x10, 0, 0, 0, 0, 0, 0], None),
             allocation(12, 3, &[1, 0, 0, 0, 0, 0, 0, 0], Some(0)),
             allocation(13, 3, &[1, 0, 0, 0, 0, 0, 0, 0], Some(0)),
+            allocation(14, 0, &[0xC3], None),
         ];
         on(pointers, byte, caller_mem)
     };
     let with = |pointers: &[u64], byte| query(pointers, byte, 1, config(2, 0));
+    // The byte in allocation `alloc_id` as a slice or a `str`, and then `byte`.
+    let text = |alloc_id, byte| {
+        let mut query = with(&[], byte);
+        query.args.insert(0, slice_arg(Some(alloc_id), 0, 1));
+        query
+    };
     let probes = [
         ("store_local_ub", "store_local", with(&[3], Some(7)), Undefined, Refused),
         ("store_holder_ub", "store_holder", with(&[3], Some(7)), Undefined, Refused),
@@ -748,6 +787,11 @@ fn run_end_tb_differential_probes_pass_live() {
         ("store_fn_ub", "store_fn", with(&[12, 11], None), Undefined, Refused),
         ("copy_fn", "copy_fn", with(&[12, 13], None), Reads(6), Returns),
         ("pick_fn", "pick_fn", with(&[12], None), Reads(5), Returns),
+        // The first byte of a character with two bytes, alone.
+        ("store_in_str", "store_in_str", text(2, Some(0x41)), Reads(0x41), Returns),
+        ("store_in_str_ub", "store_in_str", text(2, Some(0xC3)), Undefined, Refused),
+        ("as_text", "as_text", text(2, None), Reads(1), Returns),
+        ("as_text_ub", "as_text", text(14, None), Undefined, Refused),
     ];
 
     let source = work_dir.join("run_end_tb.rs");

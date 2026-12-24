@@ -462,11 +462,18 @@ impl rustc_driver::Callbacks for Callbacks<'_> {
 
     fn after_analysis<'tcx>(&mut self, _: &interface::Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
         // rustc calls this on a thread of its own.
-        self.result = Some(
-            self.args
-                .resolved_target()
-                .and_then(|target| ir::with_target_layout(target.layout(), || collect(tcx, self))),
-        );
+        let result = self
+            .args
+            .resolved_target()
+            .and_then(|target| ir::with_target_layout(target.layout(), || collect(tcx, self)));
+        if result.is_ok() {
+            // The manifest now owns the layouts and lowered dependencies.
+            // rustc calls "callbacks.after_analysis(compiler, tcx)"
+            // before "let linker = Linker::codegen_and_build_linker".
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_driver_impl/src/lib.rs#L326-L342
+            ctfe::finish_selected_capture();
+        }
+        self.result = Some(result);
         // Continue through metadata/object emission and rustc's final check.
         // A candidate manifest is published only after the session returns
         // successfully, so errors after this callback still prohibit capture.

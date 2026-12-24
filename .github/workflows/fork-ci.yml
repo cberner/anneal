@@ -102,6 +102,40 @@ jobs:
             "${opts[@]}" \
             -- python3 -I -B /work/ci/checks/audit.py --pass "${AUDIT_PASS}"
 
+  # Build from the same fileset as the release archive. Workspace tests
+  # have the entire checkout and cannot detect missing Nix inputs.
+  nix-rustc-capture:
+    name: nix-rustc-capture
+    if: github.repository != 'google/anneal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      ACTIONS_CACHE_URL: ''
+      ACTIONS_RESULTS_URL: ''
+      ACTIONS_RUNTIME_TOKEN: ''
+      ACTIONS_RUNTIME_URL: ''
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check pinned build inputs
+        run: sha256sum --check --strict trusted/root-manifest.sha256
+
+      - name: Install Nix
+        uses: DeterminateSystems/determinate-nix-action@92957199488000b908fdad19f63711000965d8f3 # v3.24.1
+        with:
+          github-token: ''
+
+      - name: Build and test the release capture driver
+        run: |
+          nix build .#rustc-capture --no-link --no-update-lock-file \
+            --max-jobs 1 --cores 2 --print-build-logs
+
   lint-and-tools:
     name: lint-and-tools
     if: github.repository != 'google/anneal'

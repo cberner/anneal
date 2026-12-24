@@ -1678,6 +1678,20 @@ theorem refute_boundary_v2_raw_ptr_extent_aggregate :
         (.copy ⟨2, []⟩))] (.goto 1)) = false :=
   rfl
 
+/-- Anti-overreach canary: a cast of a pointer to another one is no address. -/
+theorem positive_boundary_v2_concurrent_ptr_to_int :
+    noPtrToIntCastV2 (rawPtrExtentBody rawU32Ty rawU8Ty
+      [.assign ⟨0, []⟩ (.cast .ptrToPtr (.copy ⟨1, []⟩) rawU8Ty)]
+      (.goto 1)) = true :=
+  rfl
+
+/-- Guard `boundary_v2_concurrent_ptr_to_int`: `p as usize`. -/
+theorem refute_boundary_v2_concurrent_ptr_to_int :
+    noPtrToIntCastV2 (rawPtrExtentBody rawU8Ty (.int .isize false)
+      [.assign ⟨0, []⟩ (.cast .ptrToInt (.copy ⟨1, []⟩) (.int .isize false))]
+      (.goto 1)) = false :=
+  rfl
+
 /-- Guard `boundary_tb_requires_profile_v3`: `BodyStaticAdmittedTb` rejects
 Profile v2 programs (`mirProfileVersion := 2`). -/
 theorem refute_boundary_tb_requires_profile_v3 :

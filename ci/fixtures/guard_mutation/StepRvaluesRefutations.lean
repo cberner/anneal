@@ -1118,6 +1118,17 @@ theorem refute_step_v2_transmute_shared_ref_same_size :
         (.ref .mut (.array (.int .i8 false) 4)) = false :=
   ⟨rfl, rfl⟩
 
+/-- Guard `step_v2_transmute_makes_bad_str`: safe code may assume that a
+`&str` is UTF-8, so a `&[u8]` with the byte 0xFF cannot become one. A `&str`
+that has it already can stay one. -/
+theorem refute_step_v2_transmute_makes_bad_str :
+    let transmute (pointee : MirTy) :=
+      evalTransmuteV2 (rvMem [rvBuf [rvB 0xff]]) (.ref .shared pointee)
+        (.slicePtr rvBufPtr 1) (.ref .shared .str)
+    transmute (.slice rvU8Ty) = .error .unsupported ∧
+      transmute .str = .ok (.slicePtr rvBufPtr 1) :=
+  ⟨rfl, rfl⟩
+
 /-- Guard `step_v2_transmute_shared_ref_valid_in_mem`: `evalTransmuteV2`
 re-validates the target shared reference with `refValidInMem`, faulting
 `.undefined` when `&u8` pointing at `2` is transmuted to `&bool`. -/

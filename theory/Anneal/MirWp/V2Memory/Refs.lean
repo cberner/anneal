@@ -141,6 +141,7 @@ mutual
     | .float _, bs, h | .dynTrait _, bs, h | .dynMetadata _, bs, h
     | .fmtFormatter, bs, h
     | .opaqueBoxedError, bs, h
+    | .opaqueHandle _, bs, h
     | .opaquePanicLocation, bs, h | .simd _ _ _, bs, h | .fnDef _, bs, h
     | .fnPtr _, bs, h | .unsupported, bs, h => by
       dsimp only [refPointeeBytesValidV2] at h; dsimp only [refPointeeBytesValidV2]
@@ -790,7 +791,7 @@ theorem spansDisjoint_single {reqMut : Mutability} {pt : MirTy} {v : Val} :
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
   | ref _ _ | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | opaqueBoxedError | opaquePanicLocation | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
     cases v with
     | ptr p =>
       dsimp only [refAccessSpans]
@@ -1021,7 +1022,7 @@ theorem isUnsizedTy_eq_false_iff {ty : MirTy} :
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-    | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => rfl
+    | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => rfl
 
 /-- Exact inversion and introduction law for `checkValV2` at integer types. -/
 theorem checkValV2_int_iff {v : Val} {w : IntWidth} {s : Bool} :
@@ -1097,7 +1098,7 @@ theorem checkValV2_ref_iff [tp : TargetLayoutProfile] {v : Val}
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
+      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | dynPtr p vtId =>
       cases pt with
       | dynTrait tid =>
@@ -1108,7 +1109,7 @@ theorem checkValV2_ref_iff [tp : TargetLayoutProfile] {v : Val}
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
+      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _ | range _ _
     | vec _ _ _ | adtVal _ _ | dynMeta _ => cases h
@@ -1185,7 +1186,7 @@ theorem checkValV2_rawPtr_iff [tp : TargetLayoutProfile] {v : Val}
       | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
       | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
       | recAdt _ _ | recSelf _ | adtEnum _ _
-      | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
+      | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | dynPtr p vtId =>
       cases pt with
       | dynTrait tid =>
@@ -1196,7 +1197,7 @@ theorem checkValV2_rawPtr_iff [tp : TargetLayoutProfile] {v : Val}
       | str | bool | int _ _ | unit | never | char | ordering | enum _
       | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _
       | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _ | range _ _
     | vec _ _ _ | adtVal _ _ | dynMeta _ => cases h
@@ -1363,7 +1364,7 @@ theorem checkValV2_box_iff {v : Val} {pt : MirTy} :
         | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
         | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
         | recAdt _ _ | recSelf _ | adtEnum _ _
-        | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
+        | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _
     | bytes _ | range _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases h

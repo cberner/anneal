@@ -262,6 +262,8 @@ noncomputable abbrev layoutOfPtrOrRangeV2 : MirTy → Option LayoutData
     if isUnsizedTy pt then some widePtrLayout else some thinPtrLayout
   | .dynMetadata _ | .opaquePanicLocation => some thinPtrLayout
   | .opaqueBoxedError => some widePtrLayout
+  | .opaqueHandle l =>
+    if opaqueHandleAdmitted l then some ⟨l.size, l.alignLog2⟩ else none
   -- Capture checks the layout of "pub start: Idx, pub end: Idx" against
   -- rustc before admitting this pair of adjacent usize fields.
   -- https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L77-L89

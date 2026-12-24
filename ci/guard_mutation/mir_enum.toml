@@ -9,6 +9,42 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Enum.lean`.
 
 [[guards]]
+guard_id = "page_stub_layout"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Refuse field offsets on opaque stub handles."
+anchor = "l.fieldOffsets.isEmpty && Nat.blt 0 l.size &&"
+replacement = "Nat.blt 0 l.size &&"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_stub_handle"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_stub_init"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Refuse an uninitialized byte in a handle token."
+anchor = "  | .init _ none :: bs => opaqueTokenV2 bs"
+replacement = "  | .init _ none :: bs | .uninit :: bs => opaqueTokenV2 bs"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_stub_handle"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_stub_provenance"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Refuse pointer provenance inside a handle token."
+anchor = "  | .init _ none :: bs => opaqueTokenV2 bs"
+replacement = "  | .init _ _ :: bs => opaqueTokenV2 bs"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_stub_handle"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_error_handle_shape"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"

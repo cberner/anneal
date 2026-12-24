@@ -769,6 +769,7 @@ theorem tyHasDynV2_false_of_isSizedNoRefV2Ty :
   | .recAdt _ _, h | .recSelf _, h | .adtEnum _ _, h
   | .dynTrait _, h | .dynMetadata _, h | .fmtFormatter, h
   | .opaqueBoxedError, h
+  | .opaqueHandle _, h
   | .opaquePanicLocation, h
   | .unsafeCell _, h | .atomic _, h => by cases h
 

@@ -1024,7 +1024,7 @@ theorem boxPointeeValidInMem_shared_of_mut {m : MemoryState} {pt : MirTy}
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _
   | unsupported | ref _ _ | rawPtr _ _ | rangeTo _ | rangeFrom _
   | array _ _ | never | option _ | range _ | vec _ | box _
-  | struct_ _ _ | str | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+  | struct_ _ _ | str | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
     cases optLen with
     | none =>
       dsimp only at h
@@ -1187,6 +1187,7 @@ mutual
     | _, _, .box (.dynMetadata _), .boxPtr _ (some _), _, h
     | _, _, .box .fmtFormatter, .boxPtr _ (some _), _, h
     | _, _, .box .opaqueBoxedError, .boxPtr _ (some _), _, h
+    | _, _, .box (.opaqueHandle _), .boxPtr _ (some _), _, h
     | _, _, .box .opaquePanicLocation, .boxPtr _ (some _), _, h
     | _, _, .box (.fnDef _), .boxPtr _ (some _), _, h
     | _, _, .box (.fnPtr _), .boxPtr _ (some _), _, h
@@ -1293,6 +1294,7 @@ mutual
     | _, _, .dynTrait _, v, _, h | _, _, .dynMetadata _, v, _, h
     | _, _, .fmtFormatter, v, _, h
     | _, _, .opaqueBoxedError, v, _, h
+    | _, _, .opaqueHandle _, v, _, h
     | _, _, .opaquePanicLocation, v, _, h
     | _, _, .str, v, _, h => by
       cases v <;> exact h

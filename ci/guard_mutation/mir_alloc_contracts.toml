@@ -9,6 +9,18 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/AllocContracts.lean`.
 
 [[guards]]
+guard_id = "page_stub_drop"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Reject active drop through an opaque handle."
+anchor = "    | .opaqueBoxedError | .opaqueHandle _ => true"
+replacement = "    | .opaqueBoxedError => true\n    | .opaqueHandle _ => false"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_stub_handle"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_error_to_string_utf8"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
@@ -25,8 +37,8 @@ guard_id = "page_error_drop"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "An opaque box requires an unknown destructor."
-anchor = "| .opaqueBoxedError => true"
-replacement = "| .opaqueBoxedError => false"
+anchor = "    | .opaqueBoxedError | .opaqueHandle _ => true"
+replacement = "    | .opaqueBoxedError => false\n    | .opaqueHandle _ => true"
 fixture_module = "AllocRefutations"
 theorem_name = "refute_page_error_handles"
 sanity_module = "AllocContractsSanity"

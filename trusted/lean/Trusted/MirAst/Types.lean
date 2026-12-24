@@ -654,6 +654,16 @@ inductive MirTy where
   library/core/src/error.rs:59 and panic/location.rs:36-46. -/
   | opaqueBoxedError
   | opaquePanicLocation
+  /- Local, nonzero-sized struct abstracted by a stub contract. Only the
+  nominal type key and rustc's size and ABI alignment cross this boundary.
+  A token occupies the full slot, including any padding, without exposing
+  the representation of a field. The contract interprets the token and
+  accounts for all effects on hidden state. Field projection, raw access
+  and drop glue have no rules for this type.
+
+  "The size of a value in bytes is a multiple of its alignment in bytes."
+  https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/type-layout.md#L21 -/
+  | opaqueHandle (layout : StructLayout)
   | unsupported
 
 /-- Atomic memory ordering (`core::sync::atomic::Ordering`), distinct from
@@ -800,6 +810,7 @@ mutual
     | .atomic i₁, .atomic i₂ => MirTy.beq i₁ i₂
     | .opaqueBoxedError, .opaqueBoxedError => true
     | .opaquePanicLocation, .opaquePanicLocation => true
+    | .opaqueHandle l₁, .opaqueHandle l₂ => StructLayout.beq l₁ l₂
     | .unsupported, .unsupported => true
     | _, _ => false
 

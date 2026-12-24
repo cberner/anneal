@@ -80,7 +80,7 @@ mutual
     | .vec _ | .box _ | .recAdt _ _ | .recSelf _ => false
     | .rangeFrom _ | .range _ => false
     | .slice _ | .str | .dynTrait _ | .fmtFormatter | .opaqueBoxedError
-    | .unsafeCell _ | .atomic _ | .unsupported => false
+    | .opaqueHandle _ | .unsafeCell _ | .atomic _ | .unsupported => false
 
   /-- Elementwise `copyOkV2` across a list of field or variant types. -/
   noncomputable def copyOkListV2 : List MirTy → Bool

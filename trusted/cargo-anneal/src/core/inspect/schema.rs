@@ -399,6 +399,47 @@ pub struct SpecLawHead {
     pub target_const: String,
 }
 
+/// A stub's audited kernel terms in specification order. They are printed
+/// for review only. Execution uses the contract in the checked envelope.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecStubContract {
+    identity: String,
+    is_unsafe: String,
+    safety_pre: String,
+    behavior_pre: String,
+    footprint: String,
+    post_return: String,
+    post_unwind: String,
+    post_abort: String,
+    terminates: String,
+    no_unwind: String,
+    no_abort: String,
+}
+
+const STUB_CONTRACT_PREFIX: &str = "assumed MIR contract for ";
+
+impl SpecStubContract {
+    pub fn assumption(&self) -> String {
+        format!(
+            "{STUB_CONTRACT_PREFIX}{} (unsafe={}) with safety precondition {}, \
+             behavior precondition {}, footprint {}, return {}, unwind {}, abort {}, \
+             terminates={}, no_unwind={}, no_abort={}",
+            self.identity,
+            self.is_unsafe,
+            self.safety_pre,
+            self.behavior_pre,
+            self.footprint,
+            self.post_return,
+            self.post_unwind,
+            self.post_abort,
+            self.terminates,
+            self.no_unwind,
+            self.no_abort,
+        )
+    }
+}
+
 /// Structural summary of a `Trusted.Framework.MirEnvelopeSpec` specification.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -410,6 +451,34 @@ pub struct SpecEnvelopeSummary {
     pub gaps: Vec<String>,
     pub law_heads: Vec<SpecLawHead>,
     pub has_step_bounds: bool,
+}
+
+impl SpecEnvelopeSummary {
+    pub fn check_stub_contracts(&self, contracts: &[SpecStubContract]) -> Result<(), String> {
+        if !self.stubs.iter().eq(contracts.iter().map(|c| &c.identity)) {
+            return Err("stub contracts differ from specificationEnvelope.stubs".into());
+        }
+        for c in contracts {
+            if [
+                &c.is_unsafe,
+                &c.safety_pre,
+                &c.behavior_pre,
+                &c.footprint,
+                &c.post_return,
+                &c.post_unwind,
+                &c.post_abort,
+                &c.terminates,
+                &c.no_unwind,
+                &c.no_abort,
+            ]
+            .into_iter()
+            .any(|s| s.trim().is_empty())
+            {
+                return Err(format!("incomplete contract for stub {}", c.identity));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Golden verbatim source snapshot for one `TargetRole::Specification` Lean
@@ -2149,6 +2218,37 @@ fn parse_success_receipt(
             "legacy `audit.canonicalRoot` `{canonical_root}` cannot carry \
              `specificationUserDecls` or `specificationEnvelope`"
         ));
+    }
+    let contracts = match audit.opt_array("specificationStubContracts")? {
+        Some(rows) => serde_json::from_value::<Vec<SpecStubContract>>(Value::Array(rows.to_vec()))
+            .map_err(|e| format!("malformed specificationStubContracts: {e}"))?,
+        None => Vec::new(),
+    };
+    if let Some(env) = &specification_envelope {
+        if let Err(msg) = env.check_stub_contracts(&contracts) {
+            // Earlier schema-v3 receipts could name a stub without
+            // disclosing its contract. We cannot recover a contract from
+            // the name alone, including when comparing two receipts.
+            if contracts.is_empty() {
+                violations.push(format!(
+                    "{msg}. To supply audit.specificationStubContracts, \
+                     rerun verification to record the stub contracts"
+                ));
+            } else {
+                violations.push(msg);
+            }
+        }
+    } else if !contracts.is_empty() {
+        violations.push("stub contracts require a structured envelope".into());
+    }
+    let expected_contracts = contracts.iter().map(SpecStubContract::assumption);
+    if !assumptions
+        .iter()
+        .filter(|a| a.starts_with(STUB_CONTRACT_PREFIX))
+        .cloned()
+        .eq(expected_contracts)
+    {
+        violations.push("stub contract assumptions disagree with the audited envelope".into());
     }
     match audit.get("moduleIdentities") {
         None => {}

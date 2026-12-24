@@ -777,7 +777,7 @@ mutual
     | .recSelf _
     | .dynTrait _
     | .dynMetadata _
-    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .fnDef _
     | .fnPtr _
     | .unsupported => false
@@ -1857,7 +1857,7 @@ mutual
   and byte Cows can carry borrows into a vector. Keep this extension out
   of the raw pointee grammar, which must never expose a handle's bytes. -/
   noncomputable def isBufferOwnerTb : MirTy → Bool
-    | .opaqueBoxedError => true
+    | .opaqueBoxedError | .opaqueHandle _ => true
     | .vec elem => isBytePairTb elem || isByteCow elem ||
       (isOwnedDataTyV2 elem && !tyHasHeapHandleV2 elem &&
         !tyHasRawPtrTb elem && !tyContainsUnsafeCellOrAtomic elem)

@@ -911,7 +911,10 @@ noncomputable def bodyCallAdmittedWithProgramV2 (p : Program)
     ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
       vtableDescListBeq calleeBody.vtables p.vtables)
 /-- Evaluate a direct intra-crate call `callee(args) -> dst` (and the
-`eq` call of `TerminatorKind.callNe`) in Profile v2, matching the `Call` case
+`eq` call of `TerminatorKind.callNe`) in Profile v2. Only the structured
+stub model can request a signature-only frame.
+Both checks use the same evaluation of arguments, moves, destinations,
+and return targets, matching the `Call` case
 of `eval_terminator` in `compiler/rustc_const_eval/src/interpret/step.rs`
 (`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 
@@ -936,7 +939,7 @@ of `eval_terminator` in `compiler/rustc_const_eval/src/interpret/step.rs`
   a partially moved tuple (`.partialTuple`) destination, but only because
   Profile v1 never creates one; here the return overwrites the whole local
   (`writePlaceV2`), as an assignment does, which is well defined upstream.
-- The callee body `p.bodies[callee]` must pass `bodyCallAdmittedWithProgramV2`.
+- The callee must pass the model-pinned admission check `admitCallee`.
 - The arguments are evaluated left to right (`evalArgOperandsV2`, moving out
   of moved caller locals). Then `dst` must be live (`.undefined` otherwise),
   as `eval_place` of a dead local is UB even if the callee never returns.
@@ -948,7 +951,8 @@ of `eval_terminator` in `compiler/rustc_const_eval/src/interpret/step.rs`
   continuation `target` (`retDst?`/`retTarget?`). The caller frame keeps its
   location at the call terminator, from which `evalReturnToCallerV2` reads
   whether to negate the result (`.callNe`). -/
-noncomputable def evalCallV2 (p : Program) (body : Body) (frame : FrameState)
+noncomputable def evalCallWithV2 (admitCallee : Program → Body → Bool)
+    (p : Program) (body : Body) (frame : FrameState)
     (callers : List FrameState) (mem : MemoryState) (callerMem : CallerMemory)
     (callee : DefId) (args : List Operand) (dst : Place)
     (target : Option BasicBlockId) (unwind : UnwindAction) :
@@ -968,7 +972,7 @@ noncomputable def evalCallV2 (p : Program) (body : Body) (frame : FrameState)
     else
       match getElem? body.locals dst.localId, getElem? p.bodies callee with
       | some dstTy, some calleeBody =>
-        if !bodyCallAdmittedWithProgramV2 p calleeBody then
+        if !admitCallee p calleeBody then
           .fault .unsupported
         else
           let paramTys :=
@@ -1017,6 +1021,16 @@ noncomputable def evalCallV2 (p : Program) (body : Body) (frame : FrameState)
                       mem := mem1
                     }
       | _, _ => .fault .unsupported
+
+/-- Ordinary calls require a captured executable body. A signature alone
+never permits stepping into an external implementation. -/
+noncomputable def evalCallV2 (p : Program) (body : Body) (frame : FrameState)
+    (callers : List FrameState) (mem : MemoryState) (callerMem : CallerMemory)
+    (callee : DefId) (args : List Operand) (dst : Place)
+    (target : Option BasicBlockId) (unwind : UnwindAction) :
+    StepResult State TerminalOut :=
+  evalCallWithV2 bodyCallAdmittedWithProgramV2 p body frame callers mem
+    callerMem callee args dst target unwind
 
 /-- Look up virtual method entry `slotIdx` in `VTableDesc.methods` without
 higher-order combinators. -/

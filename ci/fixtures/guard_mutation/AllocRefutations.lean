@@ -783,6 +783,33 @@ theorem refute_page_vec_index_full :
 private def messageTy : MirTy :=
   .struct_ ⟨8589934592, 24, 3, [0]⟩ [bytes]
 
+/-- Stub tokens can move or be borrowed. Their identity includes the
+local nominal key. A token cannot be forged from exposed field offsets,
+a partial write, or bytes with pointer provenance. -/
+theorem refute_page_stub_handle :
+    let t := MirTy.opaqueHandle ⟨7, 4, 2, []⟩
+    let b := AllocByte.init 5 none
+    let v := Val.bytes [b, b, b, b]
+    let endian := profileV2TargetEndian
+    isSupportedV2LocalTy t = true ∧
+    isSupportedV2LocalTy (.ref .shared t) = true ∧
+    isSupportedV2LocalTy (.rawPtr .shared t) = false ∧
+    isSupportedV2LocalTy (.opaqueHandle ⟨7, 4, 2, [0]⟩) = false ∧
+    isSupportedV2LocalTy (.opaqueHandle ⟨7, 3, 2, []⟩) = false ∧
+    isSupportedV2LocalTy (.opaqueHandle ⟨7, 0, 0, []⟩) = false ∧
+    MirTy.beq t (.opaqueHandle ⟨8, 4, 2, []⟩) = false ∧
+    checkValV2 v t = true ∧
+    checkValV2 (.bytes [b]) t = false ∧
+    checkValV2 (.bytes [b, b, .uninit, b]) t = false ∧
+    checkValV2 (.bytes [b, b, .init 0 (some 1), b]) t = false ∧
+    encodeValV2 endian t v = .ok [b, b, b, b] ∧
+    decodeValV2 endian t [b, b, b, b] = .ok (some v) ∧
+    decodeValV2 endian t [b, b, b] = .error .unsupported ∧
+    decodeValV2 endian t [b, .uninit, b, b] = .ok none ∧
+    dropGlueV2 (input owned) t v = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+   rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Only externally named, nonzero handles of the right shape pass.
 The box cannot be duplicated, even under a new metadata id. Locations
 are shared. Neither handle can reach a byte codec or an unknown drop. -/

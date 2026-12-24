@@ -697,7 +697,7 @@ entry `e` refines caller stub `s` under simulation convention `sim`
         (∀ ra ma,
           sim.relReturn frame rb mb ra ma →
           callerReturnValid ra ma ∧
-          (s.contract.behaviorPre qa → s.contract.postReturn qa ra ma))) ∧
+          (s.contract.behaviorPre qa → s.framed.postReturn qa ra ma))) ∧
       (e.contract.effects.noUnwind = false →
         ∀ mb,
           calleeMemValid mb →
@@ -706,7 +706,7 @@ entry `e` refines caller stub `s` under simulation convention `sim`
           (∀ ma,
             sim.relUnwind frame mb ma →
             callerMemValid ma ∧
-            (s.contract.behaviorPre qa → s.contract.postUnwind qa ma))) ∧
+            (s.contract.behaviorPre qa → s.framed.postUnwind qa ma))) ∧
       (e.contract.effects.noAbort = false →
         ∀ mb,
           calleeMemValid mb →
@@ -715,7 +715,7 @@ entry `e` refines caller stub `s` under simulation convention `sim`
           (∀ ma,
             sim.relAbort frame mb ma →
             callerMemValid ma ∧
-            (s.contract.behaviorPre qa → s.contract.postAbort qa ma)))))
+            (s.contract.behaviorPre qa → s.framed.postAbort qa ma)))))
 
 /-- Negative refutation: if a safety-admissible caller query relates via `sim`
 to any callee query violating `e.contract.behaviorPre` (leaving callee
@@ -779,7 +779,7 @@ theorem extStubDischarged_blocked_of_safetyOnly_invalid_return
 /-- Concrete return-postcondition transfer across a discharged cross-language
 stub edge: whenever callee `MB` produces a `.returned rb mb` outcome on a
 related query `(frame, qb)`, there exists a related caller return `(ra, ma)`
-satisfying `MA.returnValid` and `stub.contract.postReturn qa`. -/
+satisfying `MA.returnValid` and `stub.framed.postReturn qa`. -/
 theorem extStubDischarged_transfers_return
     {ProgA BodyA SigA QA RA MA_Mem : Type}
     {ProgB BodyB SigB QB RB MB_Mem Frame : Type}
@@ -806,7 +806,7 @@ theorem extStubDischarged_transfers_return
     ∃ (ra : RA) (ma : MA_Mem),
       sim.relReturn frame rb mb ra ma ∧
       MA.returnValid stubBody ra ma ∧
-      stub.contract.postReturn qa ra ma := by
+      stub.framed.postReturn qa ra ma := by
   have hStep := (hDis.2.2.2 qa hDomA hBehA.1).2 frame qb hRelQ
   have hDomB := hStep.1
   have hBehB := hStep.2.1
@@ -1011,7 +1011,7 @@ theorem edgeBackedBySimConv_witnesses_callee_execution
                 sim.relReturn frame rb mb ra ma →
                 MA.returnValid stubBody ra ma ∧
                 (stub.contract.behaviorPre qa →
-                  stub.contract.postReturn qa ra ma))) ∨
+                  stub.framed.postReturn qa ra ma))) ∨
            (stub.contract.effects.noUnwind = false ∧
               ∃ mb,
                 MB.produces (MB.execForBody progB calleeDefId) qb
@@ -1021,7 +1021,7 @@ theorem edgeBackedBySimConv_witnesses_callee_execution
                   sim.relUnwind frame mb ma →
                   MA.memValid ma ∧
                   (stub.contract.behaviorPre qa →
-                    stub.contract.postUnwind qa ma))) ∨
+                    stub.framed.postUnwind qa ma))) ∨
            (stub.contract.effects.noAbort = false ∧
               ∃ mb,
                 MB.produces (MB.execForBody progB calleeDefId) qb
@@ -1031,7 +1031,7 @@ theorem edgeBackedBySimConv_witnesses_callee_execution
                   sim.relAbort frame mb ma →
                   MA.memValid ma ∧
                   (stub.contract.behaviorPre qa →
-                    stub.contract.postAbort qa ma)))))) := by
+                    stub.framed.postAbort qa ma)))))) := by
   have hTotB := hEdge.modelTotalB
   have hProgAdmB := hEdge.progAdmittedB
   have ⟨stubDefId, stubBody, calleeDefId, calleeBody, hAtA, _, hAtB, hBodyAdmB,

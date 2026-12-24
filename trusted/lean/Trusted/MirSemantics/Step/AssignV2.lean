@@ -761,7 +761,7 @@ mutual
         if Nat.beq lay.size 0 then .zst lay.alignLog2 else .memoryCopy
       | none => .memoryCopy
     | .option _ | .vec _ | .recAdt _ _ | .recSelf _ | .slice _
-    | .opaqueBoxedError | .opaquePanicLocation
+    | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .str | .fmtFormatter | .simd _ _ _ | .dynTrait _ | .rangeTo _ | .rangeFrom _
     | .range _ | .unsupported => .memoryCopy
 

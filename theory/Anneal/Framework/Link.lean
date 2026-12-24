@@ -339,7 +339,7 @@ theorem link_transfers_postcondition
               sim.relReturn frame rb mb ra ma →
               MA.returnValid stubBody ra ma ∧
               (stub.contract.behaviorPre qa →
-                stub.contract.postReturn qa ra ma))) ∧
+                stub.framed.postReturn qa ra ma))) ∧
           (∀ mb,
             MB.produces (MB.execForBody progB calleeDefId) qb (.unwound mb) →
             stub.contract.effects.noUnwind = false ∧
@@ -348,7 +348,7 @@ theorem link_transfers_postcondition
               sim.relUnwind frame mb ma →
               MA.memValid ma ∧
               (stub.contract.behaviorPre qa →
-                stub.contract.postUnwind qa ma))) ∧
+                stub.framed.postUnwind qa ma))) ∧
           (∀ mb,
             MB.produces (MB.execForBody progB calleeDefId) qb (.aborted mb) →
             stub.contract.effects.noAbort = false ∧
@@ -357,7 +357,7 @@ theorem link_transfers_postcondition
               sim.relAbort frame mb ma →
               MA.memValid ma ∧
               (stub.contract.behaviorPre qa →
-                stub.contract.postAbort qa ma))))) := by
+                stub.framed.postAbort qa ma))))) := by
   have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hWit, _⟩ := hLink
   have ⟨stubDefId, stubBody, calleeDefId, calleeBody,
         hAtA, hAtB, hStub, hStubNonVac, hSatB, hDisch⟩ := hWit
@@ -430,7 +430,7 @@ theorem stub_realizable_of_verified_callee
       ¬ MB.diverges (MB.execForBody progB calleeDefId) qb →
       ∃ out : TerminalOutcome RB MB_Mem,
         MB.produces (MB.execForBody progB calleeDefId) qb out) :
-    StubRealizable MA stubBody s.contract := by
+    StubRealizable MA stubBody s.framed := by
   intro qa hDomA hBehA
   cases hTermA : s.contract.effects.terminates with
   | false => exact Or.inl rfl
@@ -692,7 +692,7 @@ theorem stubDischarge_blocked_of_related_return_violation
     (hValB : calleeReturnValid rb mb)
     (hPostB : e.contract.postReturn qb rb mb)
     (hRelR : sim.relReturn frame rb mb ra ma)
-    (hBad : ¬ s.contract.postReturn qa ra ma) :
+    (hBad : ¬ s.framed.postReturn qa ra ma) :
     ¬ StubDischargedByVerifiedCallee
         sim callerStubIsUnsafe calleeIsUnsafe callerEntryDom callerReturnValid
         callerMemValid calleeEntryDom calleeReturnValid calleeMemValid s e := by

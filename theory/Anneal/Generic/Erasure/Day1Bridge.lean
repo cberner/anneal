@@ -384,7 +384,7 @@ theorem ErasureInternal.evalConstLit_checkVal (mty : MirTy) (lit : ConstLit) (v 
   | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _
   | array _ _ | unsupported | option _ | range _ | box _ | vec _
   | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _
-  | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+  | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
       cases lit <;> cases h
 
 theorem ErasureInternal.evalIntToIntCast_checkVal (v : Val) (castTy : MirTy) (res : Val)
@@ -413,7 +413,7 @@ theorem ErasureInternal.evalIntToIntCast_checkVal (v : Val) (castTy : MirTy) (re
       | ref _ _ | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _
       | array _ _ | unsupported | option _ | range _ | box _ | vec _
       | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-      | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation
+      | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _
       | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
 
 mutual
@@ -1741,7 +1741,7 @@ theorem checkVal_implies_checkValAgainstSpec :
                           | float _
                           | dynTrait _
                           | dynMetadata _
-                          | fmtFormatter | opaqueBoxedError | opaquePanicLocation
+                          | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _
                           | fnDef _
                           | fnPtr _
                           | union_ _ _ | simd _ _ _ | unsafeCell _ | atomic _ =>
@@ -1761,7 +1761,7 @@ theorem checkVal_implies_checkValAgainstSpec :
                               | float _
                               | dynTrait _
                               | dynMetadata _
-                              | fmtFormatter | opaqueBoxedError | opaquePanicLocation
+                              | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _
                               | fnDef _
                               | fnPtr _
                               | union_ _ _ | simd _ _ _ | unsafeCell _ | atomic _ =>

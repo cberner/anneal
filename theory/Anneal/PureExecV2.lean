@@ -1670,7 +1670,7 @@ theorem call_next {p : Program} {S : List Nat} {body : Body}
       (evalCallV2 p body f callers m cm callee args dst tgt u) := by
   have hIn := Anneal.InitLemmas.bool_and_left hOk
   have hA := Anneal.InitLemmas.bool_and_right hOk
-  unfold evalCallV2
+  unfold evalCallV2 evalCallWithV2
   cases tgt with
   | none => exact True.intro
   | some t =>

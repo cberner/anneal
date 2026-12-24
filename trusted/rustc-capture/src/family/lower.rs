@@ -2949,6 +2949,9 @@ fn reconstruct_ir_ty<'tcx>(tcx: TyCtxt<'tcx>, ty_ir: &ir::Ty) -> Result<ty::Ty<'
         ir::Ty::Unit => tcx.types.unit,
         ir::Ty::Never => tcx.types.never,
         ir::Ty::Str => tcx.types.str_,
+        ir::Ty::OpaqueHandle(_) => {
+            return Err("opaque stub handles have no family reconstruction".into());
+        }
         ir::Ty::OpaqueBoxedError | ir::Ty::OpaquePanicLocation => {
             return Err("opaque error handles have no family reconstruction".into());
         }

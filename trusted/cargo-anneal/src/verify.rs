@@ -44,8 +44,8 @@ use crate::{
     core::{
         cartridges::CartridgesLock,
         inspect::schema::{
-            SpecClosureGolden, SpecEnvelopeSummary, SpecModuleGolden, SpecUserDecl,
-            canonical_root_is_envelope, is_fatal_envelope_spec_warning,
+            SpecClosureGolden, SpecEnvelopeSummary, SpecModuleGolden, SpecStubContract,
+            SpecUserDecl, canonical_root_is_envelope, is_fatal_envelope_spec_warning,
             validate_spec_envelope_metadata,
         },
         unstable::observed_receipt_unstable_features,
@@ -7929,8 +7929,33 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
              implementations are excluded from MIR capture and are not inspected for unsafe code \
              or inline assembly; stubbed code may therefore introduce unmodeled effects without \
              any call edge from verified code (such as load-time .init_array constructors or \
-             linker-level .globl symbol definitions) and must be discharged separately"
+             linker-level .globl symbol definitions) and must be discharged separately. \
+             For opaque handles in stub signatures, the contract must interpret logical tokens \
+             of the captured size and alignment and account for all hidden state and effects"
         ));
+    }
+    if let Some(summary) = audit.get("specificationEnvelope") {
+        let env: SpecEnvelopeSummary = serde_json::from_value(summary.clone())
+            .map_err(|e| error("tool_failed", "audit", format!("malformed envelope: {e}")))?;
+        if !env.stubs.is_empty() {
+            let contracts: Vec<SpecStubContract> = serde_json::from_value(
+                audit["specificationStubContracts"].clone(),
+            )
+            .map_err(|e| {
+                error("tool_failed", "audit", format!("missing or malformed stub contracts: {e}"))
+            })?;
+            env.check_stub_contracts(&contracts).map_err(|e| error("tool_failed", "audit", e))?;
+            assumptions.extend(contracts.iter().map(|c| c.assumption()));
+        }
+        if !env.stubs.is_empty()
+            && env.gaps.iter().any(|g| g == "unverifiedDownstream(stub_no_provenance_exposure)")
+        {
+            assumptions.push(
+                "direct Profile v2 calls to assumed Rust bodies use the disclosed contracts \
+                 and leave exposed provenance unchanged"
+                    .to_owned(),
+            );
+        }
     }
     if ffi_exports_outcome.is_some() {
         assumptions.push(crate::core::foreign_entry::FOREIGN_ENTRY_RECEIPT_ASSUMPTION.to_owned());

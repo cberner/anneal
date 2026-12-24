@@ -464,6 +464,11 @@ fn collect_crate<'tcx>(
         tcx.hir_body_owners().map(|def| def.local_def_index.as_u32()).collect();
     let cli_stubs = args.resolved_assume_stubs()?;
     let stub_index = build_stub_index(tcx, &body_owners, &cli_stubs, &exclusion_index)?;
+    let _stub_scope = extract::enter_stub_scope(
+        tcx,
+        stub_index.reasons.keys().map(|def| def.to_def_id()),
+        aliasing_mode,
+    );
     let mut found = BTreeSet::new();
     let mut census = Vec::new();
     let mut selected_defs = Vec::new();

@@ -9,6 +9,18 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Bytes.lean`.
 
 [[guards]]
+guard_id = "page_stub_decode"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Reject a partial opaque slot during decoding."
+anchor = "else if opaqueTokenV2 bytes then"
+replacement = "else if true then"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_stub_handle"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_error_unique_box"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"

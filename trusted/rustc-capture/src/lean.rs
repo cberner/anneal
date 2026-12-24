@@ -282,6 +282,12 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
         Ty::Slice { elem } => format!("(Trusted.MirAst.MirTy.slice {})", ty_at(tys, elem, indent)),
         Ty::Str => "Trusted.MirAst.MirTy.str".into(),
         Ty::OpaqueBoxedError => "Trusted.MirAst.MirTy.opaqueBoxedError".into(),
+        Ty::OpaqueHandle(l) => format!(
+            "(Trusted.MirAst.MirTy.opaqueHandle (Trusted.MirAst.StructLayout.mk {} {} {} []))",
+            l.id(),
+            l.size(),
+            l.align_log2()
+        ),
         Ty::OpaquePanicLocation => "Trusted.MirAst.MirTy.opaquePanicLocation".into(),
         Ty::FmtFormatter => "Trusted.MirAst.MirTy.fmtFormatter".into(),
         Ty::Simd {

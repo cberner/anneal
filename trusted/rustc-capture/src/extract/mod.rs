@@ -55,7 +55,7 @@ pub(crate) use generics::{
 };
 pub(crate) use calls::compute_panic_format_erasure;
 pub(crate) use drops::{UnwindMode, validate_dead_cleanup_blocks};
-pub(crate) use types::{ty_nested, with_aliasing_mode};
+pub(crate) use types::{enter_stub_scope, ty_nested, with_aliasing_mode};
 pub use types::ty;
 
 use calls::{collect_block_callees, terminator};

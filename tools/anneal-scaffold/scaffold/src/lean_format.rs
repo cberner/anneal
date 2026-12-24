@@ -132,6 +132,23 @@ pub(super) fn lean_ty(ty: &Value) -> Result<String, String> {
             let fields = fields.iter().map(lean_ty).collect::<Result<Vec<_>, _>>()?;
             format!("(MirTy.tuple {})", lean_list(&fields))
         }
+        "opaque_handle" => {
+            // This newtype serializes its layout directly beside the kind tag.
+            let nat = |key: &str| {
+                ty.get(key)
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("opaque_handle has no {key}"))
+            };
+            if !ty.get("field_offsets").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+                return Err("opaque_handle requires empty field_offsets".into());
+            }
+            format!(
+                "(MirTy.opaqueHandle (StructLayout.mk {} {} {} []))",
+                nat("id")?,
+                nat("size")?,
+                nat("align_log2")?
+            )
+        }
         "struct" | "union" => {
             let ctor = if kind == "struct" { "MirTy.struct_" } else { "MirTy.union_" };
             let layout = ty.get("layout").ok_or_else(|| format!("{kind} has no layout"))?;

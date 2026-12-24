@@ -6,8 +6,10 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-use std::cell::Cell;
-use std::collections::HashSet;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+};
 
 use rustc_abi::{
     BackendRepr, FieldIdx, FieldsShape, HasDataLayout, Integer, Primitive, Size, TagEncoding,
@@ -47,6 +49,45 @@ use crate::{
 thread_local! {
     static EXTRACT_ALIASING_MODE: Cell<ir::AliasingMode> =
         const { Cell::new(ir::AliasingMode::NoAliasingV2) };
+    // A borrowed occurrence requires one representation that is valid
+    // in memory and when moved. A value-only signature can stay immediate.
+    static STUB_HANDLES: RefCell<HashMap<DefId, bool>> = RefCell::new(HashMap::new());
+}
+
+/// Local structs named by a stub signature in this capture only. Restrict
+/// discovery to function signatures already accepted by the stub index.
+/// Inspecting definition ids needs no layout queries under the binder.
+pub(crate) fn enter_stub_scope(
+    tcx: TyCtxt<'_>,
+    stubs: impl Iterator<Item = DefId>,
+    mode: ir::AliasingMode,
+) -> impl Drop {
+    struct Restore(HashMap<DefId, bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STUB_HANDLES.replace(std::mem::take(&mut self.0));
+        }
+    }
+
+    let mut handles = HashMap::new();
+    if mode == ir::AliasingMode::NoAliasingV2 {
+        for def in stubs {
+            let sig = tcx.fn_sig(def).instantiate_identity().skip_binder();
+            for t in sig.inputs_and_output.iter() {
+                let (t, borrowed) = match *t.kind() {
+                    ty::Ref(_, inner, _) => (inner, true),
+                    _ => (t, false),
+                };
+                if let ty::Adt(adt, _) = *t.kind()
+                    && adt.is_struct()
+                    && adt.did().is_local()
+                {
+                    *handles.entry(adt.did()).or_insert(false) |= borrowed;
+                }
+            }
+        }
+    }
+    Restore(STUB_HANDLES.replace(handles))
 }
 
 /// Active [`ir::AliasingMode`] during MIR body extraction (defaults to
@@ -659,7 +700,7 @@ pub fn ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
         }
         return Ok(option);
     }
-    ty_in(tcx, t, &mut Vec::new())
+    ty_in_position(tcx, t, &mut Vec::new(), true)
 }
 
 /// Translate `t` in a nested type position (inside tuples, arrays, slices,
@@ -737,6 +778,18 @@ pub(super) fn ty_in<'tcx>(
     t: ty::Ty<'tcx>,
     visiting: &mut Vec<RecVisit>,
 ) -> Result<ir::Ty> {
+    ty_in_position(tcx, t, visiting, false)
+}
+
+/// Only a direct local or its immediate reference pointee may fall back to
+/// an opaque handle. In particular, cast targets and raw pointer pointees
+/// always take the ordinary nested path.
+fn ty_in_position<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    visiting: &mut Vec<RecVisit>,
+    allow_handle: bool,
+) -> Result<ir::Ty> {
     // Every admitted value must fit the owned scalar representation. Rejecting
     // a type is deliberate: replacing a pointer, payload, or unmodeled
     // aggregate with a machine word would assign semantics the proof model does
@@ -803,7 +856,9 @@ pub(super) fn ty_in<'tcx>(
                 rustc_ast::Mutability::Not => ir::Mutability::Shared,
                 rustc_ast::Mutability::Mut => ir::Mutability::Mut,
             };
-            Ok(ir::Ty::Ref { mutability, pointee: Box::new(ty_in(tcx, pointee, visiting)?) })
+            let direct = allow_handle && matches!(pointee.kind(), ty::Adt(..));
+            let pointee = Box::new(ty_in_position(tcx, pointee, visiting, direct)?);
+            Ok(ir::Ty::Ref { mutability, pointee })
         }
         ty::RawPtr(pointee, mutability) => {
             let mutability = match mutability {
@@ -1632,20 +1687,7 @@ pub(super) fn ty_in<'tcx>(
                      `Box<Self>` or `Vec<Self>` field: {t:?}"
                 ));
             }
-            visiting.push(RecVisit { did: adt.did(), back_edge: false });
-            let result = struct_ty(tcx, t, adt, args, visiting);
-            let back_edge = visiting.pop().is_some_and(|v| v.back_edge);
-            let sty = result?;
-            if back_edge {
-                if !sty.is_owned_data() {
-                    return Err(format!(
-                        "recursive struct types cannot carry borrowed references or raw pointers: {t:?}"
-                    ));
-                }
-                Ok(ir::Ty::RecAdt { id: struct_id(tcx, adt.did()), defn: Box::new(sty) })
-            } else {
-                Ok(sty)
-            }
+            struct_ty(tcx, t, adt, args, visiting, allow_handle)
         }
         // A crate-local non-generic union, lowered to `MirTy.union_`.
         ty::Adt(adt, args)
@@ -1663,7 +1705,7 @@ pub(super) fn ty_in<'tcx>(
                 t,
                 adt,
                 args,
-                StructIdentity::Local(struct_id(tcx, adt.did())),
+                StructIdentity::Local { id: struct_id(tcx, adt.did()), stub: false },
                 visiting,
             );
             visiting.pop();
@@ -2423,7 +2465,7 @@ fn union_ty_with_args<'tcx>(
         .map_err(|_| format!("union size overflows usize in {t:?}"))?;
     let align_log2 = layout.align.abi.bytes().trailing_zeros();
     let uty = match identity {
-        StructIdentity::Local(id) => ir::UnionTy::try_new(id, size, align_log2, fields),
+        StructIdentity::Local { id, .. } => ir::UnionTy::try_new(id, size, align_log2, fields),
         StructIdentity::LocalInstance(key) | StructIdentity::Synthetic(key) => {
             ir::UnionTy::try_new_synthetic(key, size, align_log2, fields)
         }
@@ -3209,28 +3251,66 @@ fn maybe_uninit_ty<'tcx>(
 /// struct keyed by its canonical pre-hash string
 /// ([`ir::StructTy::try_new_synthetic`]).
 pub(super) enum StructIdentity {
-    Local(u32),
+    Local { id: u32, stub: bool },
     LocalInstance(String),
     Synthetic(String),
 }
 
-/// Translate a crate-local struct type (possibly lifetime-parameterized) via
-/// [`struct_ty_with_args`].
-pub(super) fn struct_ty<'tcx>(
+/// Close the recursive definition before deciding whether a direct stub
+/// operand needs an opaque representation. A back edge puts the whole
+/// definition in memory, even if the stub takes its argument by value.
+fn struct_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
     adt: ty::AdtDef<'tcx>,
     args: ty::GenericArgsRef<'tcx>,
     visiting: &mut Vec<RecVisit>,
+    allow_handle: bool,
 ) -> Result<ir::Ty> {
-    struct_ty_with_args(
+    let stub = if allow_handle && current_aliasing_mode() == ir::AliasingMode::NoAliasingV2 {
+        STUB_HANDLES.with_borrow(|handles| handles.get(&adt.did()).copied())
+    } else {
+        None
+    };
+    let id = struct_id(tcx, adt.did());
+    visiting.push(RecVisit { did: adt.did(), back_edge: false });
+    let result = struct_ty_with_args(
         tcx,
         t,
         adt,
         args,
-        StructIdentity::Local(struct_id(tcx, adt.did())),
+        StructIdentity::Local { id, stub: stub.is_some() },
         visiting,
-    )
+    );
+    let back_edge = visiting.pop().is_some_and(|v| v.back_edge);
+    let ty = result?;
+    // A field-level fallback already hides every field, including
+    // any provisional back edge seen before the unsupported field.
+    let ir::Ty::Struct(sty) = &ty else { return Ok(ty) };
+    let (size, align) = (sty.layout().size(), sty.layout().align_log2());
+    let ty = if back_edge { ir::Ty::RecAdt { id, defn: Box::new(ty) } } else { ty };
+
+    // Even supported fields can form an unsupported local, for example
+    // by mixing borrowed and owned buffers. A borrow additionally needs
+    // a byte codec, which opaque panic locations do not have.
+    if let Some(borrowed) = stub {
+        let supported = ty.is_supported_v2_local()
+            && (!borrowed
+                || ir::Ty::Ref {
+                    mutability: ir::Mutability::Shared,
+                    pointee: Box::new(ty.clone()),
+                }
+                .is_supported_v2_local());
+        if !supported {
+            return ir::Ty::opaque_handle(id, size, align);
+        }
+    }
+    if back_edge && !ty.is_owned_data() {
+        return Err(format!(
+            "recursive struct types cannot carry borrowed references or raw pointers: {t:?}"
+        ));
+    }
+    Ok(ty)
 }
 
 /// Translate a monomorphic struct type (a crate-local non-generic struct, a
@@ -3350,7 +3430,26 @@ pub(super) fn struct_ty_with_args<'tcx>(
                  pointer, which is outside the Profile v2 data fragment: {t:?}"
             ));
         }
-        let field_ty = ty_in(tcx, field_raw, visiting)?;
+        // A field can translate as a local but lack a memory layout
+        // or be inadmissible as a struct field (such as RangeFrom).
+        let field = ty_in(tcx, field_raw, visiting).and_then(|ty| {
+            let layout = ty
+                .v2_layout()
+                .ok_or_else(|| format!("struct field {index:?} in {t:?} lacks layout"))?;
+            Ok((ty, layout))
+        });
+        // A matching v2 stub may abstract unsupported fields only after
+        // the ordinary Freeze, Unpin, representation and layout checks
+        // above. Preserve the allocation size, alignment and nominal key.
+        if let StructIdentity::Local { id, stub: true } = identity
+            && layout.is_sized()
+            && !field.as_ref().is_ok_and(|(ty, _)| ty.is_struct_field_v2())
+        {
+            let size = usize::try_from(layout.size.bytes())
+                .map_err(|_| format!("opaque handle size overflows usize in {t:?}"))?;
+            return ir::Ty::opaque_handle(id, size, layout.align.abi.bytes().trailing_zeros());
+        }
+        let (field_ty, (field_size, field_align_log2)) = field?;
         // A back edge inside a synthetic struct (just like inside a tuple
         // lowered to a struct) would produce open `RecSelf` fields inside the
         // recursive definition that disagree with its closed fields elsewhere.
@@ -3359,9 +3458,6 @@ pub(super) fn struct_ty_with_args<'tcx>(
                 "a recursive occurrence inside synthetic struct {t:?} is unsupported"
             ));
         }
-        let (field_size, field_align_log2) = field_ty
-            .v2_layout()
-            .ok_or_else(|| format!("struct field {index:?} in {t:?} lacks layout"))?;
         let field_layout = tcx
             .layout_of(typing_env.as_query_input(field_raw))
             .map_err(|err| format!("failed to compute layout for {field_raw:?}: {err}"))?;
@@ -3382,10 +3478,10 @@ pub(super) fn struct_ty_with_args<'tcx>(
     let align_log2 = layout.align.abi.bytes().trailing_zeros();
     let tree_borrows = current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3;
     let sty = match identity {
-        StructIdentity::Local(id) if tree_borrows => {
+        StructIdentity::Local { id, .. } if tree_borrows => {
             ir::StructTy::try_new_ptr_or_ref_tb(id, size, align_log2, field_offsets, fields)
         }
-        StructIdentity::Local(id) => {
+        StructIdentity::Local { id, .. } => {
             ir::StructTy::try_new_ptr_or_ref(id, size, align_log2, field_offsets, fields)
         }
         StructIdentity::LocalInstance(key) if tree_borrows => {

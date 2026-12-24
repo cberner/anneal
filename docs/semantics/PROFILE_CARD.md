@@ -11,7 +11,7 @@ those terms. -->
        python3 -I -B ci/generate_semantics_profile_card.py --write
      Schema: anneal-semantics-profile-card/1
      Canonical-Content-SHA256:
-       b03e5dc692c105ab55362b0f19ea7ec5efa86f589019145c46e8a577a9b5e783 -->
+       411a7c1c1e62693174a6804471d9e2146aef57e099c96d4ac07ea6a620f1f961 -->
 
 # Anneal Semantics Profile Card
 
@@ -40,7 +40,7 @@ specific verification run.
 | Field | Value |
 | :--- | :--- |
 | Schema | `anneal-semantics-profile-card/1` |
-| Canonical Content Hash (`SHA-256`) | `b03e5dc692c105ab55362b0f19ea7ec5efa86f589019145c46e8a577a9b5e783` |
+| Canonical Content Hash (`SHA-256`) | `411a7c1c1e62693174a6804471d9e2146aef57e099c96d4ac07ea6a620f1f961` |
 | Lean Toolchain (`trusted/lean/lean-toolchain`) | `leanprover/lean4:v4.35.0` |
 | Sysroot Foundation Manifest (`SHA-256`) | `8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9` |
 | Profile v1 Identifier | `mir-profile-v1` (`mirProfileVersion = 1`, locked Pass 2 correspondence) |
@@ -89,7 +89,7 @@ and `trusted/lean/Trusted/MirModel.lean`:
 | `IntWidth` | 6 | `i8`, `i16`, `i32`, `i64`, `i128`, `isize` |
 | `FaultKind` | 2 | `undefined`, `unsupported` |
 | `AllocByte` | 2 | `uninit`, `init` |
-| `MirTy` | 37 | `bool`, `int`, `unit`, `never`, `char`, `ordering`, `enum`, `tuple`, `ref`, `rawPtr`, `slice`, `str`, `array`, `vec`, `box`, `rangeTo`, `rangeFrom`, `range`, `option`, `struct_`, `union_`, `recAdt`, `recSelf`, `adtEnum`, `nonZero`, `float`, `dynTrait`, `dynMetadata`, `fmtFormatter`, `simd`, `fnDef`, `fnPtr`, `unsafeCell`, `atomic`, `opaqueBoxedError`, `opaquePanicLocation`, `unsupported` |
+| `MirTy` | 38 | `bool`, `int`, `unit`, `never`, `char`, `ordering`, `enum`, `tuple`, `ref`, `rawPtr`, `slice`, `str`, `array`, `vec`, `box`, `rangeTo`, `rangeFrom`, `range`, `option`, `struct_`, `union_`, `recAdt`, `recSelf`, `adtEnum`, `nonZero`, `float`, `dynTrait`, `dynMetadata`, `fmtFormatter`, `simd`, `fnDef`, `fnPtr`, `unsafeCell`, `atomic`, `opaqueBoxedError`, `opaquePanicLocation`, `opaqueHandle`, `unsupported` |
 | `UnOp` | 3 | `not`, `neg`, `ptrMetadata` |
 | `BinOp` | 26 | `add`, `addUnchecked`, `addWithOverflow`, `sub`, `subUnchecked`, `subWithOverflow`, `mul`, `mulUnchecked`, `mulWithOverflow`, `div`, `rem`, `bitXor`, `bitAnd`, `bitOr`, `shl`, `shlUnchecked`, `shr`, `shrUnchecked`, `eq`, `lt`, `le`, `ne`, `ge`, `gt`, `cmp`, `offset` |
 | `CastKind` | 9 | `intToInt`, `ptrToPtr`, `intToPtr`, `ptrToInt`, `unsize`, `boxAsRef`, `transmute`, `unsafeFnPointer`, `unsupported` |

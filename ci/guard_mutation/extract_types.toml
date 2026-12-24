@@ -25,14 +25,14 @@ expected_baseline_diagnostic = "mutually recursive struct types are unsupported"
 guard_id = "extract_rec_struct_no_ptr_or_ref"
 target_file = "trusted/rustc-capture/src/extract/types.rs"
 mode = "capture"
-description = "ty_in refuses recursive structs carrying borrowed references or raw pointers on back-edge closure"
+description = "Reject recursive structs with borrowed references or raw pointers after closing the back edge."
 anchor = """
-                if !sty.is_owned_data() {
-                    return Err(format!(
-                        "recursive struct types cannot carry borrowed references or raw pointers: {t:?}"
-                    ));
-                }"""
-replacement = "                let _ = &sty;"
+    if back_edge && !ty.is_owned_data() {
+        return Err(format!(
+            "recursive struct types cannot carry borrowed references or raw pointers: {t:?}"
+        ));
+    }"""
+replacement = "    let _ = back_edge;"
 negative_source = """
 extern crate alloc;
 use alloc::boxed::Box;

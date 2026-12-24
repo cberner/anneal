@@ -899,7 +899,7 @@ mutual
   `Drop` terminator and refuses on disagreement. `.unsupported` conservatively
   has drop glue. -/
   noncomputable def tyNeedsDropV2 : MirTy → Bool
-    | .opaqueBoxedError => true
+    | .opaqueBoxedError | .opaqueHandle _ => true
     | .vec _ | .box _ | .unsupported => true
     | .recAdt _ _ | .recSelf _ => true
     | .tuple fs => tyNeedsDropV2List fs

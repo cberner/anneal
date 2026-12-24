@@ -1854,6 +1854,143 @@ theorem framework_canary : FrameworkCanaryClaim := by
   · intro hCert
     exact hCert.non_unbridged "mir_profile_v2" rfl
 
+/-- Failed safety always admits exactly a UB fault, even for a contract
+with no valid return. A failed behavior precondition leaves divergence
+possible, even when the effect mask claims totality. -/
+theorem stub_safety_and_behavior_preconditions
+    (p : Program) (s : State) (b : Body)
+    (c : FnContract Query Val CallerMemory) (q : Query) (f caller : FrameState)
+    (rest : List FrameState) (mem : MemoryState) :
+    let step := runStubV2 p s b c q f caller rest mem
+    (¬ c.effectiveSafetyPre b.isUnsafe q →
+      ∀ r, step r ↔ r = .fault .undefined) ∧
+    (c.effectiveSafetyPre b.isUnsafe q → ValidEntryArgsV2 b q →
+      ¬ c.behaviorPre q → step (.step s)) := by
+  constructor
+  · intro denied r
+    constructor
+    · intro h
+      cases h with
+      | inl fault => exact fault.2
+      | inr run => exact False.elim (denied run.1)
+    · exact fun hf => Or.inl ⟨denied, hf⟩
+  · intro safe valid outside
+    exact Or.inr ⟨safe, Or.inr ⟨valid,
+      Or.inl ⟨fun hp => False.elim (outside hp), rfl⟩⟩⟩
+
+/-- The same frame protects every exit, including the two exceptional
+ones. A contract cannot promise read-only return but forget the frame
+on the abort path. -/
+theorem stub_frame_all_exits (s : MirAssumedStub)
+    (q : Query) (v : Val) (m : CallerMemory)
+    (frame : Query → CallerMemory → Prop)
+    (hf : s.footprint = some frame) (outside : ¬ frame q m) :
+    ¬ s.framed.postReturn q v m ∧
+    ¬ s.framed.postUnwind q m ∧ ¬ s.framed.postAbort q m := by
+  dsimp only [AssumedStub.framed]
+  rw [hf]
+  exact ⟨fun h => outside h.1, fun h => outside h.1, fun h => outside h.1⟩
+
+/-- A stub result must own distinct boxes and a valid String. These
+obligations are invisible to the byte-overlap check on its own. -/
+theorem stub_return_validates_owned_values :
+    let pair := MirTy.struct_ ⟨42, 32, 3, [0, 16]⟩
+      [.opaqueBoxedError, .opaqueBoxedError]
+    let box := fun n => Val.dynPtr ⟨some 0, n, .isize⟩ 3
+    let boxes := fun n => ValidMirReturnValV2 { canarySafeUnitBody with locals := [pair] }
+      (.tuple [box 1, box n]) ⟨[]⟩
+    let string := MirTy.struct_ ⟨8589934592, 24, 3, [0]⟩ [.vec (.int .i8 false)]
+    let msg := fun b => ValidMirReturnValV2 { canarySafeUnitBody with locals := [string] }
+      (.tuple [.vec ⟨some 2, 0, .isize⟩ 1 1])
+      ⟨[⟨2, 0, .mut, [.init b none], true⟩]⟩
+    boxes 2 ∧ ¬ boxes 1 ∧ msg 97 ∧ ¬ msg 255 := by
+  refine ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, ?_, ⟨rfl, rfl, rfl, rfl, rfl⟩, ?_⟩
+  · intro h
+    exact Bool.noConfusion (show false = true from h.2.2.2.2)
+  · intro h
+    exact Bool.noConfusion (show false = true from h.2.2.2.2)
+
+/-- The next allocation after a stub return must skip provenance present
+only in the return value, including pointers inside an active payload. -/
+theorem stub_reserves_return_provenance :
+    let v := Val.optionVal (some (.tuple [.ptr ⟨some 7, 0, .isize⟩]))
+    let m := MemoryState.empty
+    (reserveStubReturnV2 m v).reserveAllocId.2 = 8 ∧
+    (reserveStubReturnV2 { m with nextAllocId := 10 } v).reserveAllocId.2 = 10 ∧
+    reserveStubReturnV2 m (.optionVal none) = m :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- A stub cannot silently remove a caller allocation from the memory
+history. An incompatible result remains a fault in the demonic choice. -/
+theorem stub_missing_allocation_faults (mem : MemoryState)
+    (a : Allocation) (ha : a ∈ mem.allocations)
+    (k : MemoryState → StepResult State TerminalOut) :
+    resumeStubV2 True mem ⟨[]⟩ k (.fault .unsupported) := by
+  refine Or.inr ⟨?_, True.intro, rfl⟩
+  intro h
+  cases h with
+  | inl eq =>
+    change [] = mem.allocations at eq
+    rw [← eq] at ha
+    cases ha
+  | inr changed =>
+    cases changed.1 a ha with
+    | intro _ hb => cases hb.1
+
+/-- Outside the behavior precondition, even a total, no-abort contract
+can abort. Under panic=abort a fault must come from resuming a valid,
+history-preserving return. Neither dropping an allocation nor taking
+an impossible unwind can create an extra fault. -/
+theorem stub_outside_behavior_respects_history
+    (p : Program) (s : State) (b : Body)
+    (c : FnContract Query Val CallerMemory) (q : Query) (f caller : FrameState)
+    (rest : List FrameState) (mem : MemoryState)
+    (hp : p.panicStrategy = .abort) (safe : c.effectiveSafetyPre b.isUnsafe q)
+    (valid : ValidEntryArgsV2 b q) (outside : ¬ c.behaviorPre q)
+    (hm : validCallerMemory ⟨mem.allocations⟩ = true) :
+    let step := runStubV2 p s b c q f caller rest mem
+    (∃ out, step (.done (.aborted out))) ∧
+    (∀ k, step (.fault k) →
+      ∃ v m, ValidMirReturnValV2 b v m ∧ StubMemoryFitsV2 mem m ∧
+        resumeStubV2 False mem m (fun m' =>
+          evalReturnToCallerV2 p b ⟨[], .return_, false⟩
+            { f with locals := [.immediate (some v)] }
+            caller rest (reserveStubReturnV2 m' v) s.callerMem) (.fault k)) := by
+  constructor
+  · refine ⟨_, Or.inr ⟨safe, Or.inr ⟨valid, Or.inr (Or.inr (Or.inr
+      ⟨⟨mem.allocations⟩, hm, fun h => False.elim (outside h),
+        Or.inl ⟨Or.inl rfl, rfl⟩⟩))⟩⟩⟩
+  · intro k h
+    cases h with
+    | inl denied => exact False.elim (denied.1 safe)
+    | inr allowed =>
+      cases allowed.2 with
+      | inl denied => exact False.elim (denied.1 valid)
+      | inr ok =>
+        cases ok.2 with
+        | inl loop => cases loop.2
+        | inr exits =>
+          cases exits with
+          | inl ret =>
+            let ⟨v, m, hv, _, act⟩ := ret
+            cases act with
+            | inl fits => exact ⟨v, m, hv, fits.1, Or.inl fits⟩
+            | inr bad => exact False.elim (outside bad.2.1)
+          | inr exceptional =>
+            cases exceptional with
+            | inl unw =>
+              let ⟨_, _, _, mode, _⟩ := unw
+              cases mode with
+              | inl promised => exact False.elim (outside promised)
+              | inr unwind =>
+                rw [hp] at unwind
+                cases unwind
+            | inr aborted =>
+              let ⟨_, _, _, act⟩ := aborted
+              cases act with
+              | inl fits => cases fits.2
+              | inr bad => exact False.elim (outside bad.2.1)
+
 /-- Sensitivity canary for `mirProfileV2RequiredGaps`: external stubs
 (`isExternal = true`) with or without raw-pointer locals require
 `DisclosedGap.unverifiedDownstream "uninspected_stub_body"`, and omitting that

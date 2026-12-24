@@ -884,6 +884,11 @@ fn compile_miri_rlib_status(
         .arg("--cfg")
         .arg("miri")
         .arg("-Zalways-encode-mir")
+        // As for the crate that it runs (`MIRI_DEFAULT_ARGS`), Miri must see
+        // the MIR of its dependencies as written. rustc otherwise removes
+        // storage markers and unused reads, and undefined behavior with them.
+        .arg("-Zmir-preserve-ub")
+        .arg("-Zmir-opt-level=0")
         .arg("-C")
         .arg("opt-level=0")
         .arg("-C")

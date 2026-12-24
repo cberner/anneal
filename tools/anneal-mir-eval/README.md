@@ -84,7 +84,8 @@ CI ergonomics:
      (Profile v3); ordered atomic accesses, fences and futexes (the concurrent
      model); float arithmetic; `next_multiple_of` and `div_ceil` with zero, and
      an overflowing `next_power_of_two`; and code that the capture itself marks
-     as unsupported, such as a panic with a formatted message.
+     as unsupported, such as a panic whose message shows anything but integers,
+     `bool`s, and `char`s.
    - In two places the evaluator is narrower than Lean, and also answers
      `Unsupported`. It does not access an under-aligned field of a packed
      struct. And it recognizes slice iterators by their fields, because the

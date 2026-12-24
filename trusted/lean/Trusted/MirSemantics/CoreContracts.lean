@@ -60,8 +60,7 @@ zero chunk sizes in `as_chunks` or
 `as_chunks_mut`, `Option::unwrap` on `None`, and primitive integer `Ord::clamp`
 with `min > max`) return `CoreCallOutcome.panicked` from
 `execCoreContractOpOutcome`,
-which `evalTerminatorV2` routes through `evalCorePanicAbort` (`.aborted` under
-an eligible `--panic abort`).
+which `evalTerminatorV2` routes through `evalSingleFrameUnwindPanicV2`.
 -/
 
 /-- Fail-closed trap returned when a safe `core` arithmetic precondition panics
@@ -69,7 +68,7 @@ an eligible `--panic abort`).
 Used by `next_power_of_two`, `next_multiple_of`, and `div_ceil`, which remain
 fail-closed traps; the slice-range, array-range, `split_at`, and
 `Option::unwrap` panics instead return `CoreCallOutcome.panicked` for
-`evalTerminatorV2` to dispatch via `evalCorePanicAbort`.
+`evalTerminatorV2` to dispatch via `evalSingleFrameUnwindPanicV2`.
 
 Matches the panicking branches in `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
@@ -81,8 +80,8 @@ noncomputable def corePanicTrap : FaultKind := .unsupported
 
 /-- Outcome of evaluating a `CoreCallOp` with a modeled safe panic path
 (distinct from structural `.unsupported` and memory-UB `.undefined` faults),
-allowing `evalTerminatorV2` to map safe panics to `.done (.aborted ...)` under
-`--panic abort` while keeping structural faults fail-closed. -/
+allowing `evalTerminatorV2` to abort or unwind on safe panics while keeping
+structural faults fail-closed. -/
 inductive CoreCallOutcome where
   | ok (val : Val) (mem : MemoryState)
   | panicked
@@ -3222,7 +3221,7 @@ demonic choice `c : Choice` (`ValidChoiceV2`):
 - `c = 1`: `Err(core::fmt::Error)` (`.adtVal 1 (.tuple [.tuple []])`)
 - `c = 2`: `.panicked` (modeling a panic inside the underlying
   `<dyn core::fmt::Write>::write_str` implementation, dispatched via
-  `evalCorePanicAbort`)
+  `evalSingleFrameUnwindPanicV2`)
 Any other choice fails closed with `.fault .unsupported`. -/
 noncomputable def execFmtWriteStrOutcome (m : MemoryState)
     (args : List (MirTy × Val)) (dstTy : MirTy) (c : Choice) :

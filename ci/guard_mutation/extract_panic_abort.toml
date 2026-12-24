@@ -5,8 +5,9 @@
 # license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
 # This file may not be copied, modified, or distributed except according to
 # those terms.
-# rustc-capture guards for lowering literal-message `panic_fmt` panics to
-# `CoreCallOp.panicAbort` under `-Cpanic=abort` (extract/calls/panic_format.rs).
+# rustc-capture guards for lowering panics with a literal message or a message
+# that shows scalars to `CoreCallOp.panicAbort` (extract/calls/panic_format.rs
+# and extract/calls/panic_args.rs).
 #
 # Each refusal keeps the panic `TerminatorKind.unsupported` while capture still
 # succeeds, so these guards use `mutant_lean_needle`: the baseline captures
@@ -30,10 +31,156 @@ description = "every statement dropped from an aborting panic region is a storag
 anchor = "        own_ok[bb.as_usize()] = storage_only"
 replacement = "        own_ok[bb.as_usize()] = true"
 negative_source = """
+pub fn selected(c: bool, x: &u32) -> u32 {
+    if c {
+        let _y = x;
+        panic!("boom")
+    }
+    1
+}
+"""
+panic_strategy = "abort"
+mutant_lean_needle = "CoreCallOp.panicAbort"
+
+[[guards]]
+guard_id = "panic_abort_fmt_keeps_storage_markers_before_cleanup"
+target_file = "trusted/rustc-capture/src/extract/calls/panic_format.rs"
+mode = "unit"
+description = "a literal-message panic that enters a cleanup block still ends the storage of locals"
+anchor = "        let other_code_runs = matches!(edges.1, ir::UnwindAction::Cleanup { .. })"
+replacement = "        let other_code_runs = false"
+unit_test_name = "extract::tests::panics_keep_storage_markers_if_other_code_runs"
+
+[[guards]]
+guard_id = "panic_abort_fmt_keeps_storage_markers_for_other_threads"
+target_file = "trusted/rustc-capture/src/extract/calls/panic_format.rs"
+mode = "unit"
+description = "a literal-message panic in a concurrent program still ends the storage of locals"
+anchor = "            || current_aliasing_mode() == ir::AliasingMode::ConcurrentV2;"
+replacement = "            || false;"
+unit_test_name = "extract::tests::panics_keep_storage_markers_if_other_code_runs"
+
+[[guards]]
+guard_id = "panic_args_show_scalars_only"
+target_file = "trusted/rustc-capture/src/extract/calls/panic_args.rs"
+mode = "capture"
+description = "a panic message shows only values whose formatting code is not the user's"
+anchor = "            _ if !is_scalar(ty) => None,"
+replacement = "            _ if false => None,"
+negative_source = """
+pub struct User;
+impl core::fmt::Debug for User {
+    fn fmt(&self, _: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        loop {}
+    }
+}
+pub fn selected() -> u32 {
+    panic!("{:?}", &User)
+}
+"""
+panic_strategy = "abort"
+mutant_lean_needle = "CoreCallOp.panicAbort"
+
+[[guards]]
+guard_id = "panic_args_read_every_reference"
+target_file = "trusted/rustc-capture/src/extract/calls/panic_args.rs"
+mode = "capture"
+description = "the steps before a panic read what every reference that they leave out points to"
+anchor = "    trace.unread.is_empty().then_some((trace.steps, message))"
+replacement = "    Some((trace.steps, message))"
+negative_source = """
+pub fn selected(c: bool, x: &u32) -> u32 {
+    if c {
+        let _y = x;
+        panic!("boom")
+    }
+    1
+}
+"""
+panic_strategy = "abort"
+mutant_lean_needle = "CoreCallOp.panicAbort"
+
+[[guards]]
+guard_id = "panic_args_read_plain_places"
+target_file = "trusted/rustc-capture/src/extract/calls/panic_args.rs"
+mode = "capture"
+description = "the steps before a panic read through references, not through raw pointers"
+anchor = "                mir::ProjectionElem::Deref => matches!(ty.kind(), ty::Ref(..)),"
+replacement = "                mir::ProjectionElem::Deref => true,"
+negative_source = """
+pub unsafe fn selected(p: *const u32) -> u32 {
+    panic!("{}", unsafe { *p })
+}
+"""
+panic_strategy = "abort"
+mutant_lean_needle = "CoreCallOp.panicAbort"
+
+[[guards]]
+guard_id = "panic_args_reborrow_references_only"
+target_file = "trusted/rustc-capture/src/extract/calls/panic_args.rs"
+mode = "capture"
+description = "a panic message does not show what a constant raw pointer points to"
+anchor = "            _ if !self.body.local_decls[place.local].ty.is_ref() => None,"
+replacement = "            _ if false => None,"
+negative_source = """
+const DANGLING: *const u32 = core::ptr::dangling();
+pub fn selected() -> u32 {
+    unsafe { panic!("{}", *DANGLING) }
+}
+"""
+panic_strategy = "abort"
+mutant_lean_needle = "CoreCallOp.panicAbort"
+
+[[guards]]
+guard_id = "panic_args_read_fixed_statics_only"
+target_file = "trusted/rustc-capture/src/extract/calls/panic_args.rs"
+mode = "capture"
+description = "a panic message shows only statics that always hold the value of their initializer"
+anchor = "            read_rodata_static(self.tcx, def).ok()?;"
+replacement = "            let _ = def;"
+negative_source = """
+#[unsafe(no_mangle)]
+static EXPORTED: bool = true;
+pub fn selected() -> u32 {
+    panic!("{}", EXPORTED)
+}
+"""
+panic_strategy = "abort"
+mutant_lean_needle = "CoreCallOp.panicAbort"
+
+[[guards]]
+guard_id = "panic_args_assign_message_locals_only"
+target_file = "trusted/rustc-capture/src/extract/calls/panic_args.rs"
+mode = "capture"
+description = "the steps before a panic leave out no assignment to a local that another block uses"
+anchor = "        (self.only_here[local.as_usize()] && is_first).then(|| {"
+replacement = "        is_first.then(|| {"
+negative_source = """
+pub fn selected(c: bool) -> u32 {
+    let mut x = 1u32;
+    if c {
+        x = 2;
+        panic!("{x}")
+    }
+    x
+}
+"""
+panic_strategy = "abort"
+mutant_lean_needle = "CoreCallOp.panicAbort"
+
+[[guards]]
+guard_id = "panic_args_assign_once"
+target_file = "trusted/rustc-capture/src/extract/calls/panic_args.rs"
+mode = "capture"
+description = "a local of a panic message has one value, so a reference to it stays the same"
+anchor = "        (self.only_here[local.as_usize()] && is_first).then(|| {"
+replacement = "        self.only_here[local.as_usize()].then(|| {"
+negative_source = """
 pub fn selected(c: bool) -> u32 {
     if c {
-        let _y = 5u32;
-        panic!("boom")
+        let mut x = 1u32;
+        x = 2;
+        panic!("{x}")
     }
     1
 }

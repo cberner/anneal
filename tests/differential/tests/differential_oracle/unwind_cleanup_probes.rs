@@ -22,6 +22,8 @@
 //!      allocated heap buffer retired with zero leaked allocations).
 //!    - `UnwindAction::Unreachable` on unwind -> `.fault .undefined` (kernel
 //!      check).
+//!    - Undefined behavior in a cleanup block -> `.fault .undefined`, although
+//!      the function would otherwise unwind.
 //! 2. Profile v3 Tree Borrows (`--experimental-tree-borrows`,
 //!    `--panic=unwind`):
 //!    - Composite drop unwind (`Pair` with `Drop`+fields where `Pair::drop`
@@ -33,6 +35,8 @@
 //!      in both live Miri and Lean).
 //!    - `core::cell::Ref` / `RefMut` dropped in cleanup block under TB v3
 //!      (`BorrowRef`/`BorrowRefMut` counter restored in `unwound.callerMem`).
+//!    - Cleanup block that reads a local through a raw pointer, whose storage
+//!      ended before the panic (UB) or not.
 
 #![forbid(unsafe_code)]
 
@@ -49,7 +53,7 @@ use serde_json::Value;
 
 use super::prov_scalar_and_ptr_splice_probes::{
     LiveV2Env, canonical_mir_value, le_bytes_with_prov, mk_miri_case, observed_to_leg,
-    render_lean_query_literal,
+    render_lean_query_literal, scalar_val,
 };
 
 const UNWIND_V2_LEAN_PREAMBLE: &str = "\
@@ -154,6 +158,10 @@ private noncomputable def isAborted : Option (StepResult State TerminalOut) → 
   | some (.done (.aborted _)) => true
   | _ => false
 
+private noncomputable def isUb : Option (StepResult State TerminalOut) → Bool
+  | some (.fault .undefined) => true
+  | _ => false
+
 private noncomputable def isUnwoundWithAllocAndCount (aid : AllocId) (memVal expectedCount : Nat) :
     Option (StepResult State TerminalOut) → Bool
   | some (.done (.unwound cm)) =>
@@ -241,6 +249,10 @@ private noncomputable def isAbortedWithAllocTb (aid : AllocId) (memVal : Nat) :
 private noncomputable def isUnwoundWithI64Tb (aid : AllocId) (bits : Nat) :
     Option (StepResult StateTb TerminalOut) → Bool
   | some (.done (.unwound cm)) => allocHasI64 cm aid bits
+  | _ => false
+
+private noncomputable def isUnwoundTb : Option (StepResult StateTb TerminalOut) → Bool
+  | some (.done (.unwound _)) => true
   | _ => false
 
 private noncomputable def isUbTb : Option (StepResult StateTb TerminalOut) → Bool
@@ -347,6 +359,30 @@ pub fn composite_array_drop_unwind(trap_0: bool, trap_2: bool) -> u32 {
 
 pub fn box_clone_unwind(b: &Box<PanicClone>) -> Box<PanicClone> {
     b.clone()
+}
+
+/// Whoever creates this must know that `used <= limit`.
+pub struct Budget {
+    pub used: u32,
+    pub limit: u32,
+}
+
+impl Drop for Budget {
+    fn drop(&mut self) {
+        let _left = unsafe { self.limit.unchecked_sub(self.used) };
+    }
+}
+
+pub fn check_too_late(used: u32, limit: u32) -> u32 {
+    let _budget = Budget { used, limit };
+    assert!(used <= limit, "over the limit");
+    41
+}
+
+pub fn check_in_time(used: u32, limit: u32) -> u32 {
+    assert!(used <= limit, "over the limit");
+    let _budget = Budget { used, limit };
+    42
 }
 "#;
 
@@ -473,6 +509,24 @@ pub fn miri_box_clone_ok() -> u32 {
     box_clone_unwind(&b).tag
 }
 
+pub fn miri_check_too_late_normal() -> u32 {
+    check_too_late(core::hint::black_box(1), 2)
+}
+
+pub fn miri_check_too_late_ub() -> u32 {
+    check_too_late(core::hint::black_box(3), 2)
+}
+
+pub fn miri_check_in_time_normal() -> u32 {
+    check_in_time(core::hint::black_box(1), 2)
+}
+
+pub fn miri_check_in_time_unwind() -> u32 {
+    let res = std::panic::catch_unwind(|| check_in_time(core::hint::black_box(3), 2));
+    assert!(res.is_err());
+    1
+}
+
 pub fn miri_box_clone_unwind() -> u32 {
     let b = alloc::boxed::Box::new(PanicClone { tag: core::hint::black_box(0) });
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -559,6 +613,33 @@ pub unsafe fn tb_protector_caller_cleanup_ok(x: &mut u32) -> u32 {
     *x
 }
 
+pub struct ReadRawOnDrop {
+    pub ptr: *const u32,
+}
+
+impl Drop for ReadRawOnDrop {
+    fn drop(&mut self) {
+        let _value = unsafe { *self.ptr };
+    }
+}
+
+pub fn tb_local_dead_before_panic_ub() {
+    let _reader;
+    {
+        let local = 5u32;
+        _reader = ReadRawOnDrop { ptr: &raw const local };
+        trigger_panic(false)
+    }
+    panic!("boom");
+}
+
+pub fn tb_local_alive_at_panic_ok() {
+    let local = 5u32;
+    let _reader = ReadRawOnDrop { ptr: &raw const local };
+    trigger_panic(false);
+    panic!("boom");
+}
+
 pub fn tb_unwind_cell_ref<'a>(_r: Ref<'a, u32>, should_panic: bool) {
     trigger_panic(should_panic);
 }
@@ -600,6 +681,17 @@ pub fn miri_tb_protector_caller_cleanup_ok() -> u32 {
     }));
     assert!(res.is_err());
     x
+}
+
+pub fn miri_tb_local_dead_before_panic_ub() -> u32 {
+    let _ = std::panic::catch_unwind(tb_local_dead_before_panic_ub);
+    1
+}
+
+pub fn miri_tb_local_alive_at_panic_ok() -> u32 {
+    let res = std::panic::catch_unwind(tb_local_alive_at_panic_ok);
+    assert!(res.is_err());
+    1
 }
 
 pub fn miri_tb_unwind_cell_ref() -> u32 {
@@ -794,6 +886,8 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
         "composite_pair_drop_unwind",
         "composite_array_drop_unwind",
         "box_clone_unwind",
+        "check_too_late",
+        "check_in_time",
     ];
     let (_v2_out_dir, v2_lean_path) = capture_and_compile_unwind(
         &env,
@@ -851,6 +945,16 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
         caller_mem: vec![box_handle_alloc(1, 2), alloc_mut_u32(2, 0)],
     });
 
+    let q_budget = |used: u32, limit: u32| {
+        render_lean_query_literal(&LeanQuery {
+            args: vec![
+                scalar_val(LeanIntWidth::I32, u128::from(used)),
+                scalar_val(LeanIntWidth::I32, u128::from(limit)),
+            ],
+            caller_mem: vec![],
+        })
+    };
+
     let v2_batch_basic = format!(
         "{UNWIND_V2_LEAN_PREAMBLE}\n\
          theorem case_single_frame_normal : isReturnedU32WithAlloc 11 1 3 \
@@ -899,6 +1003,23 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
         q_arr(true, true),
     );
     env.check_lean_file(&cap_v2_dir, &v2_lean_path, "UnwindV2Composite.lean", &v2_batch_composite);
+
+    let v2_batch_budget = format!(
+        "{UNWIND_V2_LEAN_PREAMBLE}\n\
+         theorem case_check_too_late_normal : isReturnedU32 41 \
+           (runCase prog_check_too_late {}) = true := by decide +kernel\n\
+         theorem case_check_too_late_ub : isUb \
+           (runCase prog_check_too_late {}) = true := by decide +kernel\n\
+         theorem case_check_in_time_normal : isReturnedU32 42 \
+           (runCase prog_check_in_time {}) = true := by decide +kernel\n\
+         theorem case_check_in_time_unwind : isUnwound \
+           (runCase prog_check_in_time {}) = true := by decide +kernel\n",
+        q_budget(1, 2),
+        q_budget(3, 2),
+        q_budget(1, 2),
+        q_budget(3, 2),
+    );
+    env.check_lean_file(&cap_v2_dir, &v2_lean_path, "UnwindV2Budget.lean", &v2_batch_budget);
 
     let v2_batch_box = format!(
         "{UNWIND_V2_LEAN_PREAMBLE}\n\
@@ -1022,6 +1143,34 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
             None,
         ),
         mk_miri_case(
+            "check_too_late_normal",
+            &v2_miri_path,
+            "miri_check_too_late_normal",
+            Expectation::Pass,
+            Some(MirValue::Int { int_kind: IntKind::U32, bits: 41 }),
+        ),
+        mk_miri_case(
+            "check_too_late_ub",
+            &v2_miri_path,
+            "miri_check_too_late_ub",
+            Expectation::Ub,
+            None,
+        ),
+        mk_miri_case(
+            "check_in_time_normal",
+            &v2_miri_path,
+            "miri_check_in_time_normal",
+            Expectation::Pass,
+            Some(MirValue::Int { int_kind: IntKind::U32, bits: 42 }),
+        ),
+        mk_miri_case(
+            "check_in_time_unwind",
+            &v2_miri_path,
+            "miri_check_in_time_unwind",
+            Expectation::Pass,
+            Some(MirValue::Int { int_kind: IntKind::U32, bits: 1 }),
+        ),
+        mk_miri_case(
             "box_clone_ok",
             &v2_miri_path,
             "miri_box_clone_ok",
@@ -1047,6 +1196,9 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
         ("pair_field_a_panics", 1),
         ("array_normal", 32),
         ("array_elem0_panics", 1),
+        ("check_too_late_normal", 41),
+        ("check_in_time_normal", 42),
+        ("check_in_time_unwind", 1),
         ("box_clone_ok", 7),
         ("box_clone_unwind", 1),
     ] {
@@ -1074,6 +1226,11 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
             v2_miri_out[abort_id]
         );
     }
+    assert!(
+        matches!(v2_miri_out["check_too_late_ub"], ObservedOutcome::UndefinedBehavior { .. }),
+        "check_too_late_ub: live Miri must report UB in the cleanup block, got {:?}",
+        v2_miri_out["check_too_late_ub"]
+    );
 
     // -------------------------------------------------------------------------
     // Part 2: Profile v3 Tree Borrows (`--experimental-tree-borrows`,
@@ -1087,6 +1244,8 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
         "tb_multi_frame_raw_cleanup_log",
         "tb_protector_callee_cleanup_ub",
         "tb_protector_caller_cleanup_ok",
+        "tb_local_dead_before_panic_ub",
+        "tb_local_alive_at_panic_ok",
         "tb_unwind_cell_ref",
         "tb_unwind_cell_ref_mut",
     ];
@@ -1130,7 +1289,13 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
          theorem case_tb_protector_callee_cleanup_ub : isUbTb \
            (runCaseTb prog_tb_protector_callee_cleanup_ub {q_x}) = true := by decide +kernel\n\
          theorem case_tb_protector_caller_cleanup_ok : isUnwoundWithAllocTb 1 77 \
-           (runCaseTb prog_tb_protector_caller_cleanup_ok {q_x}) = true := by decide +kernel\n",
+           (runCaseTb prog_tb_protector_caller_cleanup_ok {q_x}) = true := by decide +kernel\n\
+         theorem case_tb_local_dead_before_panic_ub : isUbTb \
+           (runCaseTb prog_tb_local_dead_before_panic_ub {{ args := [] }}) = true := \
+           by decide +kernel\n\
+         theorem case_tb_local_alive_at_panic_ok : isUnwoundTb \
+           (runCaseTb prog_tb_local_alive_at_panic_ok {{ args := [] }}) = true := \
+           by decide +kernel\n",
         q_multi_raw(false),
         q_multi_raw(true),
     );
@@ -1178,6 +1343,20 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
             Some(MirValue::Int { int_kind: IntKind::U32, bits: 77 }),
         ),
         mk_miri_case(
+            "tb_local_dead_before_panic_ub",
+            &v3_miri_path,
+            "miri_tb_local_dead_before_panic_ub",
+            Expectation::Ub,
+            None,
+        ),
+        mk_miri_case(
+            "tb_local_alive_at_panic_ok",
+            &v3_miri_path,
+            "miri_tb_local_alive_at_panic_ok",
+            Expectation::Pass,
+            Some(MirValue::Int { int_kind: IntKind::U32, bits: 1 }),
+        ),
+        mk_miri_case(
             "tb_unwind_cell_ref",
             &v3_miri_path,
             "miri_tb_unwind_cell_ref",
@@ -1197,6 +1376,7 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
         ("tb_multi_frame_raw_normal", 22u32),
         ("tb_multi_frame_raw_unwind", 25),
         ("tb_protector_caller_cleanup_ok", 77),
+        ("tb_local_alive_at_panic_ok", 1),
         ("tb_unwind_cell_ref", 1),
         ("tb_unwind_cell_ref_mut", 1),
     ] {
@@ -1212,12 +1392,11 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
             "v3 {id}: miri={miri_leg:?} lean={lean_leg:?} verdict={v:?}"
         );
     }
-    assert!(
-        matches!(
-            v3_miri_out["tb_protector_callee_cleanup_ub"],
-            ObservedOutcome::UndefinedBehavior { .. }
-        ),
-        "tb_protector_callee_cleanup_ub: live Miri (-Zmiri-tree-borrows) must report UB, got {:?}",
-        v3_miri_out["tb_protector_callee_cleanup_ub"]
-    );
+    for ub_id in ["tb_protector_callee_cleanup_ub", "tb_local_dead_before_panic_ub"] {
+        assert!(
+            matches!(v3_miri_out[ub_id], ObservedOutcome::UndefinedBehavior { .. }),
+            "{ub_id}: live Miri (-Zmiri-tree-borrows) must report UB, got {:?}",
+            v3_miri_out[ub_id]
+        );
+    }
 }

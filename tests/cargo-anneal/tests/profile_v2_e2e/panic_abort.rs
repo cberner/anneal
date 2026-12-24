@@ -88,6 +88,7 @@ pub(crate) fn verifies_panic_abort_div_ceil_and_rejects_panic_unwind() {
         }),
         "expected explicit --panic abort receipt assumption, got {abort_assumptions:?}"
     );
+    assert!(!abort_assumptions.iter().any(|a| a.starts_with("--panic unwind")));
     let capture_json: Value = serde_json::from_slice(
         &fs::read(dir.path().join("artifacts-panic-abort-ok/capture/capture.json")).unwrap(),
     )

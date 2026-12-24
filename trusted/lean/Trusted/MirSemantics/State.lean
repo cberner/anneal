@@ -1500,6 +1500,73 @@ noncomputable def tbBoundQuery (body : Body) : Bool :=
       | .coreCall (.orderingTest _) _ ⟨_, []⟩ _ _ => true
       | _ => false)
 
+mutual
+  /-- Whether `ty` has a raw pointer in it or behind it, not counting the one in
+  a byte `Arc` (`byteArcSlotTb`). Capture refuses every place that leads into an
+  `Arc` ("projection through a private Arc handle"), so a body gets at the bytes
+  only with the methods of `Arc`, which safe code may call. -/
+  noncomputable def tyHasRawPtrOutsideArcTb : MirTy → Bool
+    | .ref _ t => tyHasRawPtrOutsideArcTb t
+    | .struct_ l fs =>
+      !byteArcSlotTb (.struct_ l fs) && tyListHasRawPtrOutsideArcTb fs
+    | .adtEnum _ vs => tyListHasRawPtrOutsideArcTb vs
+    | t => tyHasRawPtrTb t
+
+  noncomputable def tyListHasRawPtrOutsideArcTb : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasRawPtrOutsideArcTb t || tyListHasRawPtrOutsideArcTb ts
+end
+
+/-- Whether `body` has a local with a raw pointer (`bodyHasRawPtrLocalTb`) that
+it can use, that is, one outside of a byte `Arc`. A transaction (`isTxnLocal`)
+is not such a local, although the `Arc` in it has a raw pointer. The model
+refuses every other raw pointer in a body with a transaction, and on the stack
+together with one (`canary_run_end_transaction`). -/
+noncomputable def bodyUsesRawPtrTb (body : Body) : Bool :=
+  bodyHasRawPtrLocalTb body && body.locals.any tyHasRawPtrOutsideArcTb
+
+/-- Whether `body` has unsafe code that can break the references of a caller.
+That code does something with references that the borrow checker cannot check:
+
+- It has a local with a raw pointer in it or behind it that it can use
+  (`bodyUsesRawPtrTb`). Every body has one that goes from a raw pointer to a
+  reference with `&*p`, or that calls a library function with a pointer that it
+  has computed. This is so no matter how it got the pointer, for example with
+  `&raw`, `UnsafeCell::get`, or from an integer.
+- It makes a slice with `slice::from_raw_parts` or `from_raw_parts_mut`. The
+  pointer can be a constant, which needs no local.
+- It converts to a type with a reference, `Box`, or `Vec` with `transmute`, or
+  to one with a function pointer. The signature of that can promise another
+  lifetime than the function.
+
+A program that capture admits has no other way to do that, and every claim is
+about such a program. A union has no references (`isSupportedV2DataTy`). Of the
+unsafe functions of the library, the model has only these that need no raw
+pointer: `get_unchecked`, which gives a part of its slice,
+`MaybeUninit::assume_init` and its variants, which need a union, `zeroed`, whose
+value has no references here, and operations on numbers and vectors. It has none
+for the other ways that Rust has, such as `NonNull::as_mut`, `Box::leak`,
+`Vec::set_len`, `ManuallyDrop::take`, `transmute_copy`, and statics whose value
+can change, and capture refuses them. Whoever adds one must count it here. The
+capture tests named after this definition list them. -/
+noncomputable def bodyMayBreakRefsTb (body : Body) : Bool :=
+  bodyUsesRawPtrTb body ||
+    body.basicBlocks.any (fun bb =>
+      (match bb.terminator with
+        | .coreCall (.sliceFromRawParts _) _ _ _ _ => true
+        | .coreCall (.sliceFromRawPartsMut _) _ _ _ _ => true
+        | _ => false) ||
+        bb.statements.any (fun stmt =>
+          match stmt with
+          | .assign _ (.cast .transmute _ ty) =>
+            tyHasRefV2 ty || tyHasFnPtrV2 ty
+          | _ => false))
+
+/-- Whether `p` has a body that can break the references of a caller. The claims
+about such a program are about watched runs (`Trusted.Framework.ofRunsTb`). -/
+noncomputable def programMayBreakRefsTb (p : Program) : Bool :=
+  p.bodies.any bodyMayBreakRefsTb
+
 /-- Check for a local reaching an owned handle or a raw slice pointer
 to stored handles, together with a non-`FakeForPtrMetadata` raw pointer
 (`bodyHasRawPtrLocalTb`). Profile v3 Tree Borrows rejects this combination
@@ -1986,6 +2053,40 @@ def FrameTb.mk (frameId : Nat) (frame : FrameState)
     (localTags : List TbTagVal) : FrameTb :=
   { frameId := frameId, frame := frame, localTags := localTags }
 
+/-- Whether the machine watches a run. Then it keeps the arguments of the run
+(`StateTb.run`). At the end, it is `.unsupported` if the run has done something
+that is undefined behavior for a safe caller, or if safe code of the caller
+could go on to cause some (`tbEndRun`). To find out, it gives some pointers of
+the caller tags of their own at the start (`tbTrackPointers`). No step of the
+run fails or succeeds because of them.
+
+Like the byte order, this is a parameter of the machine. `unwatchedRuns` is the
+default for statements about runs. A claim about a program chooses it by the
+bodies of the program (`Trusted.Framework.ofRunsTb`). -/
+class RunWatch where
+  watched : Bool
+
+@[reducible] def unwatchedRuns : RunWatch := ⟨false⟩
+
+@[reducible] def watchedRuns : RunWatch := ⟨true⟩
+
+/-- What a watched run keeps: its arguments with their types and tags, the tags
+of the pointers that were in memory at its start (`memTags`), the type metadata
+of its first body, whether that is an `unsafe fn`, and whether it has entered a
+body that can break references (`bodyMayBreakRefsTb`). `tracked` are the tags
+that the run gave to pointers of its caller, each with its allocation
+(`tbTrackPointers`). The end of the run needs all this (`tbCallerSafe`). In a
+run that is not watched, this stays as it is by default. -/
+structure TbRun where
+  argTys : List MirTy := []
+  args : List Val := []
+  argTags : List TbTagVal := []
+  memTags : List MemPtrTag := []
+  tmeta : TbTypeMeta := { localFacts := [] }
+  isUnsafe : Bool := false
+  mayBreakRefs : Bool := false
+  tracked : List (AllocId × Nat) := []
+
 /-- Whole-machine state under Tree Borrows execution (`MirProfileV3Tb`). -/
 structure StateTb where
   frames : List FrameTb
@@ -1997,6 +2098,7 @@ structure StateTb where
   callerMem : CallerMemory := ⟨[]⟩
   mem : MemoryState
   exposedTags : List (AllocId × Nat) := []
+  run : TbRun := { mayBreakRefs := false }
 
 /-- Initialize local tag slots from explicit pre-reborrowed `argTags`. -/
 noncomputable def tbInitCallLocalTags (argCount : Nat)
@@ -3538,12 +3640,116 @@ noncomputable def tbSeedEntryMemTags (roots : List (AllocId × Nat))
   let fuel := Nat.max (m.allocations.length + 2) (tyListRefNestDepthTb tys)
   tbSeedEntryMemTagsList vtables roots m fuel vs tys acc
 
+/-- Whether `ty` is the type of a reference. -/
+noncomputable def tyIsRefTb : MirTy → Bool
+  | .ref _ _ => true
+  | _ => false
+
+/-- Whether a value of type `ty` leads to a reference that is stored in memory:
+behind another reference, or in the buffer of a `Vec` or `Box`. -/
+noncomputable def tyStoresRefTb (ty : MirTy) : Bool :=
+  tyReachesTb (fun ty => match ty with
+    | .ref _ pt | .vec pt | .box pt => tyReachesTb tyIsRefTb pt
+    | _ => false) ty
+
+/-- Whether a run of `body` with arguments of the types `tys` gives the pointers
+of its caller tags of their own (`tbTrackPointers`). It must if one of them can
+have the root tag of an allocation that also has other bytes. Each reference
+that the caller passes gets a tag of its own anyway (`tbRetagParamsLoop`),
+except a mutable one to a type that is not `Unpin`. A reference or raw pointer
+that is stored in memory does not, nor does a raw pointer that the caller
+passes. What a trait object hides can store both.
+
+The pointer in a `Vec` or `Box` does not count, because its buffer is an
+allocation of its own. Nor do raw pointers if the function is unsafe, because
+the end of its run asks nothing about them (`tbPointersKept`). -/
+noncomputable def tbNeedsTracking (body : Body) (tmeta : TbTypeMeta)
+    (tys : List MirTy) : Bool :=
+  let pinned (facts : MiriTypeFacts) : Bool :=
+    !(facts.isUnpin && facts.isUnsafeUnpin)
+  !body.isUnsafe && tys.any tyHasRawPtrOutsideArcTb ||
+    tys.any tyStoresRefTb || tyListHasDynV2 tys ||
+    tmeta.localFacts.any (fun x => pinned x.2) ||
+    tmeta.structFieldFacts.any (fun x => pinned x.2)
+
+/-- A tag for a pointer that has the tag `tag`: a new one if that is the root
+tag of an allocation. The new one is made from the root tag. It permits every
+access, and no other access takes that away (`MiriPerm.cell`), so a run goes on
+in the same way with either of them. But the borrow tree records for which bytes
+the run uses the new one (`tbOnlyUsed`).
+
+A pointer to freed memory keeps the root tag. No tag permits to use a byte
+there. But an access of 0 bytes is fine, and the machine asks for a tag even
+then (`tbAccessMem`).
+
+A live allocation that has a borrow tree with a root tag of its own always gets
+a new tag if the tags in the tree are below `nextTag`
+(`canary_run_end_track_tag`). That this is so when a run starts is an argument,
+not a theorem: `tbRegisterMissingAllocs` gives each allocation of the caller a
+tree with a new root tag, and every new tag raises `nextTag`. There is an answer
+for the other case only because this has to give one. -/
+noncomputable def tbTrackTag (st : StateTb) (tag : Nat) : StateTb × Nat :=
+  match st.allocRootTags.filter (fun x => Nat.beq x.2 tag) with
+  | (aid, _) :: _ =>
+    if !miriIsAllocLiveIn aid st.mem.allocations then (st, tag)
+    else
+      let (st, new) :=
+        match tbReborrowOnePtr st Option.none .default_ false .shared false
+            ⟨Option.some aid, 0, .isize⟩ (.ptrTag (Option.some tag))
+            { isFreeze := false } 0 with
+        | .ok (st, .ptrTag (Option.some new)) => (st, new)
+        | _ => (st, tag)
+      ({ st with run := { st.run with
+          tracked := (aid, new) :: st.run.tracked } }, new)
+  | [] => (st, tag)
+
+mutual
+  /-- `tbTrackTag` for each pointer in a value. -/
+  noncomputable def tbTrackVal (st : StateTb) : TbTagVal → StateTb × TbTagVal
+    | .ptrTag (Option.some tag) =>
+      let (st, tag) := tbTrackTag st tag
+      (st, .ptrTag (Option.some tag))
+    | .some tag =>
+      let (st, tag) := tbTrackVal st tag
+      (st, .some tag)
+    | .seq tags =>
+      let (st, tags) := tbTrackVals st tags
+      (st, .seq tags)
+    | tag => (st, tag)
+
+  noncomputable def tbTrackVals (st : StateTb) :
+      List TbTagVal → StateTb × List TbTagVal
+    | [] => (st, [])
+    | tag :: tags =>
+      let (st, tag) := tbTrackVal st tag
+      let (st, tags) := tbTrackVals st tags
+      (st, tag :: tags)
+end
+
+/-- Give each pointer that the run gets from its caller, as an argument or in
+memory, a tag that no other pointer has (`tbTrackTag`). The end of the run can
+then tell which of them the run used for what (`tbPointersKept`). -/
+noncomputable def tbTrackPointers (st : StateTb) : StateTb :=
+  let (st, argTags) := tbTrackVals st st.run.argTags
+  let (st, memTags) := st.run.memTags.foldr (fun slot (st, slots) =>
+    let (st, tag) := tbTrackTag st slot.tag
+    (st, { slot with tag := tag } :: slots)) (st, [])
+  { st with
+    memTags := memTags
+    run := { st.run with argTags := argTags, memTags := memTags } }
+
+/-- Record that a run enters `body`. The caller of this adds the frame. -/
+noncomputable def tbEnterBody (body : Body) (st : StateTb) : StateTb :=
+  if !bodyMayBreakRefsTb body then st
+  else { st with run := { st.run with mayBreakRefs := true } }
+
 /-- Entry state initialization under Tree Borrows (`mirProfileVersion = 3`):
 registers root borrow trees for caller allocations, seeds `memTags` for
 raw-pointer-bearing entry struct pointees, opens root `FnEntry` frame
 `frameId := 1`, stamps caller pointers, and retags entry parameters respecting
-`TbProgramMeta` and `p.vtables`. -/
-noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
+`TbProgramMeta` and `p.vtables`. If the run is watched (`RunWatch`), this then
+records what the end of the run needs (`TbRun`). -/
+noncomputable def initStateTbWith [runs : RunWatch] (p : Program) (progMeta : TbProgramMeta)
     (q : Query) : Except FaultKind StateTb :=
   if !Nat.beq p.pointerWidthBits 64 || !Nat.beq p.mirProfileVersion 3 then
     .error .unsupported
@@ -3605,7 +3811,19 @@ noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
                 let lTags := tbInitCallLocalTags body.argumentCount argTags' 0 body.locals
                 let rootFrame : FrameState :=
                   { defId := p.entryDefId, blockIdx := 0, stmtIdx := 0, locals := locals }
-                .ok { stRetagged with frames := [FrameTb.mk 1 rootFrame lTags] }
+                match runs with
+                | ⟨false⟩ => .ok { stRetagged with frames := [FrameTb.mk 1 rootFrame lTags] }
+                | ⟨true⟩ =>
+                  let st : StateTb := { stRetagged with run := {
+                    argTys := paramTys, args := q.args, argTags := argTags'
+                    memTags := stRetagged.memTags, tmeta := entryMeta
+                    isUnsafe := body.isUnsafe } }
+                  let st := if tbNeedsTracking body entryMeta paramTys then
+                    tbTrackPointers st else st
+                  let lTags := tbInitCallLocalTags body.argumentCount
+                    st.run.argTags 0 body.locals
+                  .ok { tbEnterBody body st with
+                    frames := [FrameTb.mk 1 rootFrame lTags] }
 
 
 mutual

@@ -17,11 +17,14 @@ public import Trusted.Framework.Instances
 Prove all possible outcomes of a read-only query client by interleaving
 ordinary Tree Borrows traces and exact external answers. Existence of a
 successful path alone would give no guarantee for other allowed answers.
+The proofs hold for watched runs and for others (`RunWatch`).
 -/
 
 namespace Anneal.MirWp.Queries
 
 open Trusted.MirAst Trusted.MirSemantics Trusted.Framework
+
+variable [runs : RunWatch]
 
 abbrev Result := StepResult StateTb TerminalOut
 

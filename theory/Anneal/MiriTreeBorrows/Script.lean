@@ -240,6 +240,18 @@ end Congr
     | none => false
     | some E' => run here has ops (op.frames F) (op.tree (bitAt here) T) E'
 
+/-- Whether no access to a byte with the states `E` went through `tag`, or
+through a tag that was made from it. -/
+@[expose] def unused (tag : Nat) (E : List MiriTagEntry) : Bool :=
+  match miriFindTagEntry? tag E with
+  | some e => !e.loc.accessed
+  | none => false
+
+/-- A check that `tag` was used only for range `i`, which it was made for. -/
+@[expose] def Op.onlyOwn (i tag : Nat) : Op :=
+  .check ⟨fun here has _ E => !here i || has i || unused tag E,
+    fun h1 h2 _ _ => by rw [h1 i, h2 i]⟩
+
 /-- The tree and the states of an allocation that no reborrow has reached. -/
 @[expose] def rootTree : List MiriTopoNode := [⟨0, none, []⟩]
 
@@ -858,6 +870,117 @@ private theorem has_self (i x : Nat) :
       inside (spanAt spans i).off (spanAt spans i).size x := by
   rw [bitAt_withByte, nat_beq_refl]
   rfl
+
+private theorem check_ok {c : Check} {here has : List Bool}
+    {T : List MiriTopoNode} {E : List MiriTagEntry}
+    (h : run here has (.check c :: ops) F T E = true) :
+    c.ok (bitAt here) (bitAt has) T E = true ∧
+      run here has ops F T E = true := by
+  let ⟨E', hE, hR⟩ := run_cons h
+  dsimp only [Op.byte] at hE
+  cases hc : c.ok (bitAt here) (bitAt has) T E with
+  | true => rw [hc] at hE; cases hE; exact ⟨rfl, hR⟩
+  | false => rw [hc] at hE; cases hE
+
+private theorem all_tiles {f : Nat → List MiriTagEntry} {ok : MiriSegment → Bool}
+    (h : ∀ s, 0 < s.size → (∀ x, s.offset ≤ x → x < s.offset + s.size →
+      s.entries = f x) → ok s = true) :
+    ∀ {segs : List MiriSegment} {a b : Nat}, Tiles f a segs b →
+      segs.all ok = true
+  | [], _, _, _ => rfl
+  | s :: segs, a, b, ht => by
+    let ⟨ha, hpos, hbytes, hrest⟩ := ht
+    subst ha
+    change (ok s && segs.all ok) = true
+    rw [h s hpos hbytes, all_tiles h hrest]
+    rfl
+
+/-- The execution used the tag of a check only for the range that it was made
+for. It can go on with the rest of the script. -/
+theorem Runs.onlyOwn {i tag : Nat}
+    (h : Runs spans root tags st F (.onlyOwn i tag :: ops))
+    (hi : Nat.blt i spans.length = true) {s : StateTb} (hst : s.tbState = st) :
+    tbOnlyUsed s (spanAt spans i).aid (spanAt spans i).off
+        (spanAt spans i).size
+        (tagsFrom (root (spanAt spans i).aid) tags tag) = true ∧
+      Runs spans root tags st F ops := by
+  subst hst
+  refine ⟨?_, {
+    frames := h.frames, names := h.names, exists_ := h.exists_
+    unknown := h.unknown
+    each := fun s hs => (h.each s hs).imp fun _ _ _ h => (check_ok h).2 }⟩
+  have hs := spanAt_mem spans i hi
+  let ⟨len, T, f, k, A, g, ⟨segs, hfind, htiles⟩, _, hsees, hstates, hrun⟩ :=
+    h.each _ hs
+  -- What the script says about a byte is what the tree says.
+  have hentry : ∀ x, miriFindTagEntry?
+      (tagsFrom (root (spanAt spans i).aid) tags tag) (g x) =
+        (miriFindTagEntry? tag (f x)).map
+          (Rename.entry (tagsFrom (root (spanAt spans i).aid) tags)) :=
+    fun x => by
+      rw [← Prune.findEntry (hsees.kept tag), (hstates x).entries,
+        Rename.findEntry hsees.names]
+  have hcheck : ∀ x, inside (spanAt spans i).off (spanAt spans i).size x = true ∨
+      unused tag (f x) = true := fun x => by
+    have hE : (!bitAt (inAlloc (spanAt spans i).aid spans) i ||
+        bitAt (withByte (spanAt spans i).aid x spans) i ||
+          unused tag (f x)) = true := (check_ok (hrun x)).1
+    rw [here_self (h.exists_ _ hs), has_self] at hE
+    exact (bool_or_eq_true_iff _ _).mp hE
+  unfold tbOnlyUsed
+  rw [hfind]
+  refine all_tiles (fun s hpos hbytes => ?_) htiles
+  cases hu : unused tag (f s.offset) with
+  | true =>
+    have he := hentry s.offset
+    rw [← hbytes s.offset (Nat.le_refl _) (Nat.lt_add_of_pos_right hpos)] at he
+    unfold unused at hu
+    cases hf : miriFindTagEntry? tag (f s.offset) with
+    | none => rw [hf] at hu; cases hu
+    | some e =>
+      rw [hf] at hu he
+      rw [he]
+      exact (bool_or_eq_true_iff _ _).mpr (.inr hu)
+  | false =>
+    -- All bytes of the segment have the same states, so all are in the range.
+    have hin : ∀ x, s.offset ≤ x → x < s.offset + s.size →
+        inside (spanAt spans i).off (spanAt spans i).size x = true :=
+      fun x h1 h2 => (hcheck x).resolve_right fun hx => by
+        have he : g x = g s.offset := (hbytes x h1 h2).symm.trans
+          (hbytes s.offset (Nat.le_refl _) (Nat.lt_add_of_pos_right hpos))
+        have he : (miriFindTagEntry? tag (f x)).map (Rename.entry _) =
+            (miriFindTagEntry? tag (f s.offset)).map (Rename.entry _) :=
+          (hentry x).symm.trans ((congrArg _ he).trans (hentry s.offset))
+        unfold unused at hu hx
+        cases h1 : miriFindTagEntry? tag (f x) with
+        | none => rw [h1] at hx; cases hx
+        | some a =>
+          cases h2 : miriFindTagEntry? tag (f s.offset) with
+          | none => rw [h1, h2] at he; cases he
+          | some b =>
+            rw [h1] at hx he
+            rw [h2] at hu he
+            injection he with he
+            have hab : (Rename.entry _ a).loc = (Rename.entry _ b).loc :=
+              congrArg MiriTagEntry.loc he
+            have hab : a.loc = b.loc := hab
+            have hx : (!a.loc.accessed) = true := hx
+            have hu : (!b.loc.accessed) = false := hu
+            rw [← hab, hx] at hu
+            cases hu
+    let ⟨h1, _⟩ := inside_iff.mp (hin s.offset (Nat.le_refl _)
+      (Nat.lt_add_of_pos_right hpos))
+    have hlast : s.offset + (s.size - 1) < s.offset + s.size :=
+      Nat.add_lt_add_left (Nat.sub_lt hpos Nat.zero_lt_one) _
+    let ⟨_, h2⟩ := inside_iff.mp (hin _ (Nat.le_add_right _ _) hlast)
+    have h2 : s.offset + s.size ≤ (spanAt spans i).off +
+        (spanAt spans i).size := by
+      have h3 : s.offset + (s.size - 1) + 1 = s.offset + s.size := by
+        rw [Nat.add_assoc, Nat.sub_add_cancel hpos]
+      rw [← h3]
+      exact h2
+    rw [Nat.ble_eq_true_of_le h1, Nat.ble_eq_true_of_le h2]
+    rfl
 
 /-- The next access of the script succeeds. -/
 theorem Runs.access {i tag : Nat} {kind : MiriAccessKind}

@@ -415,6 +415,8 @@ noncomputable def forceAllocation (p : Program) (s : State)
 
 /-! ### Cluster: EvalStep — Tree Borrows Small-Step Driver -/
 
+variable [runs : RunWatch]
+
 /-- A terminating thread must publish the effects of the last step to
 the shared machine. Carry the actual post-state through terminal results,
 including unwinding across several frames. The sequential claim needs
@@ -466,6 +468,17 @@ noncomputable def evalStepTbWith (p : Program) (progMeta : TbProgramMeta)
   | .step st => .step st
   | .done (out, _) => .done out
   | .fault k => .fault k
+
+-- The machine does not watch a run by default. No definition of its steps has
+-- this instance in scope, so one that omits the parameter does not compile. The
+-- relations in `Boundary.lean` take the parameter as a variable, which goes
+-- before this instance. The two models choose the machine for their claims
+-- themselves (`ofRunsTb`), so no instance that a specification or proof
+-- declares changes one of these. But a law that a specification states with the
+-- relations directly takes the instance in scope, which is this one if it
+-- declares no other. Then the law is about runs whose end is not checked
+-- (#238).
+attribute [instance] unwatchedRuns
 
 end Trusted.MirSemantics
 

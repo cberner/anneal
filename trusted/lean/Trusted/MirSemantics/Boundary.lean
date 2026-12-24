@@ -1989,6 +1989,8 @@ noncomputable def ValidChoiceTb (_p : Program) (_s : StateTb)
     (c : Choice) : Prop :=
   c = 0
 
+variable [runs : RunWatch]
+
 /-- Single-step relation under `StateTb`. -/
 noncomputable def StepTbWith (p : Program) (progMeta : TbProgramMeta)
     (s : StateTb) (res : StepResult StateTb TerminalOut) : Prop :=
@@ -2032,6 +2034,18 @@ noncomputable def DivergesTbWith (p : Program) (progMeta : TbProgramMeta)
     ∃ trace : Nat → StateTb,
       trace 0 = s₀ ∧
       ∀ n : Nat, StepTbWith p progMeta (trace n) (.step (trace (n + 1)))
+
+/-- Whether no run of `p` from `q` that never ends has done something, in any of
+its states, that is undefined behavior for a safe caller (`tbUsesKept`). `step`
+is the relation between a state of the machine and what follows. The machine
+itself asks this of all other runs at their end (`tbEndRun`). -/
+def EndlessRunsKeptTb
+    (step : StateTb → StepResult StateTb TerminalOut → Prop)
+    (p : Program) (progMeta : TbProgramMeta) (q : Query) : Prop :=
+  ∀ trace : Nat → StateTb,
+    initStateTbWith p progMeta q = .ok (trace 0) →
+    (∀ n : Nat, step (trace n) (.step (trace (n + 1)))) →
+    ∀ n : Nat, tbUsesKept p.vtables (trace n) = true
 
 mutual
   /-- Whether no value of type `ty` in memory contains a pointer. `false` for a

@@ -23,6 +23,10 @@ namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Trusted.Framework Anneal.MirWp
 
+-- `xor32` makes raw pointers from references. So the claim is about runs that
+-- end with the check of `tbEndRun` (`ofRunsTb`).
+attribute [local instance] watchedRuns
+
 /-- The lengths of the two arrays in the captured crate. -/
 noncomputable def lengths : Nat × Nat := (31, 32)
 
@@ -69,7 +73,7 @@ theorem claim_is_false : ¬ Expected.claim := by
   | 0, hi => cases hi; exact absurd hid (by decide)
   | 1, hi =>
     cases hi
-    exact xor32_undefined (hwf caller caller_valid fun _ => True.intro)
+    exact xor32_undefined (hwf caller caller_valid fun _ => True.intro).left
   | 2, hi => cases hi; exact absurd hid (by decide)
   | _ + 3, hi => cases hi
 

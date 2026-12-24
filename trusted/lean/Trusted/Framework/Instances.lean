@@ -524,17 +524,55 @@ def mirProfileV3ClaimShapeGaps : ClaimShape → List DisclosedGap
   | .termination => [.panicRuntimeAbstraction "mir_profile_v3_tb"]
   | _ => []
 
+/-- `claim` about the runs that the claims about `p` speak of. These are watched
+(`RunWatch`) if `p` has a body that can break the references of a caller
+(`programMayBreakRefsTb`). If not, the borrow checker has checked everything
+that a run does with references, and by reduction this is `claim` for runs that
+are not watched. -/
+@[reducible] def ofRunsTb (p : Program)
+    (claim : RunWatch → Prop) : Prop :=
+  match programMayBreakRefsTb p with
+  | false => claim unwatchedRuns
+  | true => claim watchedRuns
+
+/-- The claim that no run of `p` from `q` reaches a fault. `wellFormed` says so
+of the runs of a machine, and `step` is a step of it. The runs are those of
+`ofRunsTb`. A watched run that never ends has no end where the machine could ask
+what the run has done to the memory of its caller. So then the claim also asks
+that itself (`EndlessRunsKeptTb`). These runs begin in the same state as those
+of `wellFormed`, with the type metadata that each body has (`TbProgramMeta`).
+
+The other claims do not need this. What a run returns, and that none unwinds or
+aborts, is about runs that end, and the machine checks these (`tbEndRun`). That
+a function terminates says that it has no others. All these come together with
+this claim (`BodySatisfiesEntry`). A refutation speaks of a run that reaches
+`.undefined`. None of these checks gives that. Nor is an access undefined
+because of a tag that a watched run adds (`tbTrackTag`). That is an argument.
+The theorems `leaf_access` and `leaf_release` prove it only for one access to a
+segment, or one release of a protector, through another tag in a tree that just
+got the new one. -/
+@[reducible] def wellFormedRunsTb (p : Program) (q : Query)
+    (wellFormed : RunWatch → Prop)
+    (step : RunWatch → StateTb → StepResult StateTb TerminalOut → Prop) :
+    Prop :=
+  match programMayBreakRefsTb p with
+  | false => wellFormed unwatchedRuns
+  | true => wellFormed watchedRuns ∧ EndlessRunsKeptTb (runs := watchedRuns)
+    (step watchedRuns) p { bodyMeta := [] } q
+
 /-- Profile v3 Tree Borrows `ExecutionModel` used by `mirEnvelopeModel` when
 `p.mirProfileVersion = 3`. Reads per-body Tree Borrows type metadata directly
 from `Body.tbMeta` consistently across entry (`ClaimEntryTb`), small-step
 execution (`lookupBodyTbMeta` falling back to `body.tbMeta` when
 `progMeta = { bodyMeta := [] }`), and return (`ValidMirReturnValTb`) under
 `OracleGrade.unbridged "mir_profile_v3_tb"` until async Pass-2 `lean-miri`
-Tree Borrows correspondence lands. Callers needing ad-hoc metadata overrides
+Tree Borrows correspondence lands. The runs are those of `ofRunsTb`. Callers
+needing ad-hoc metadata overrides
 without rewriting `Body.tbMeta` can still use `ValidEntryArgsTbWith`,
 `ValidMirReturnValTbWith`, `WellFormedTbWith`, `BehaviorTbWith`,
 `DivergesTbWith`, `ReachesResultTbWith`, and `CallSiteSafetyTbWith`
-directly. -/
+directly. The last five are about the machine in scope, which by default checks
+no end of a run (`RunWatch`, #238). -/
 @[reducible] noncomputable def MirProfileV3Tb :
     ExecutionModel Program Body MirSignature Query Val CallerMemory :=
   mkMirExecutionModel
@@ -549,12 +587,18 @@ directly. -/
     ClaimEntryTb
     ValidMirReturnValTb
     (fun mem => validCallerMemory mem = true)
-    (fun p q => WellFormedTbWith p { bodyMeta := [] } q)
-    (fun p q out => BehaviorTbWith p { bodyMeta := [] } q out)
-    (fun p q => DivergesTbWith p { bodyMeta := [] } q)
-    (fun p q => ReachesResultTbWith p { bodyMeta := [] } q (.fault .undefined))
+    (fun p q => wellFormedRunsTb p q
+      (fun runs => WellFormedTbWith (runs := runs) p { bodyMeta := [] } q)
+      fun runs => StepTbWith (runs := runs) p { bodyMeta := [] })
+    (fun p q out => ofRunsTb p fun runs =>
+      BehaviorTbWith (runs := runs) p { bodyMeta := [] } q out)
+    (fun p q => ofRunsTb p fun runs =>
+      DivergesTbWith (runs := runs) p { bodyMeta := [] } q)
+    (fun p q => ofRunsTb p fun runs =>
+      ReachesResultTbWith (runs := runs) p { bodyMeta := [] } q (.fault .undefined))
     programHasUnsafeCallV2
-    (fun p safetyFn q => CallSiteSafetyTbWith p { bodyMeta := [] } safetyFn q)
+    (fun p safetyFn q => ofRunsTb p fun runs =>
+      CallSiteSafetyTbWith (runs := runs) p { bodyMeta := [] } safetyFn q)
 
 /-- Unified MIR verified contract entry alias used by
 `MirEnvelopeTheoremV1`/`MirEnvelopeTheoremV2`. -/
@@ -787,6 +831,10 @@ Use the interpreter's call setup and return, including its normal
 protector scope. This is an external assumption, not an implementation
 of the callee or permission to skip the real call boundary. -/
 
+section
+
+variable [runs : RunWatch]
+
 /-- Authenticate the whole signature. The only parameter is a shared
 reference to a nominal opaque handle and the output is a usize. -/
 noncomputable def readOnlyQueryTb (p : Program) (b : Body) : Bool :=
@@ -913,22 +961,29 @@ noncomputable def DivergesWithQueriesTb (stubs : List MirAssumedStub)
     ∃ trace : Nat → StateTb, trace 0 = s₀ ∧
       ∀ n, StepWithQueriesTb stubs p (trace n) (.step (trace (n + 1)))
 
+end
+
 /-- Only structured envelopes can opt into these read-only queries.
-Unsafe calls in any continuation still require their own precondition. -/
+Unsafe calls in any continuation still require their own precondition. The runs
+are those of `ofRunsTb`. -/
 @[reducible] noncomputable def MirProfileV3WithStubs
     (stubs : List MirAssumedStub) :
     ExecutionModel Program Body MirSignature Query Val CallerMemory :=
   { MirProfileV3Tb with
     modelGaps := .unverifiedDownstream "stub_read_only_query_tb" ::
       mirProfileV3ModelGaps
-    wellFormed := WellFormedWithQueriesTb stubs
-    produces := MirProduces fun p q out =>
-      ReachesQueryResultTb stubs p q (.done out)
-    diverges := DivergesWithQueriesTb stubs
-    faultsUB := fun p q => ReachesQueryResultTb stubs p q (.fault .undefined)
-    callSafetyAt := fun p =>
-      callSiteSafetyForTb (ReachesWithQueriesTb stubs p)
-        (StepWithQueriesTb stubs p) p { bodyMeta := [] } }
+    wellFormed := fun p q => wellFormedRunsTb p q
+      (fun runs => WellFormedWithQueriesTb (runs := runs) stubs p q)
+      fun runs => StepWithQueriesTb (runs := runs) stubs p
+    produces := MirProduces fun p q out => ofRunsTb p fun runs =>
+      ReachesQueryResultTb (runs := runs) stubs p q (.done out)
+    diverges := fun p q => ofRunsTb p fun runs =>
+      DivergesWithQueriesTb (runs := runs) stubs p q
+    faultsUB := fun p q => ofRunsTb p fun runs =>
+      ReachesQueryResultTb (runs := runs) stubs p q (.fault .undefined)
+    callSafetyAt := fun p safetyFn q => ofRunsTb p fun runs =>
+      callSiteSafetyForTb (runs := runs) (ReachesWithQueriesTb (runs := runs) stubs p)
+        (StepWithQueriesTb (runs := runs) stubs p) p { bodyMeta := [] } safetyFn q }
 
 end Trusted.Framework
 

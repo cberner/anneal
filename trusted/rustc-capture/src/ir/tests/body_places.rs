@@ -2477,3 +2477,52 @@ fn tree_borrows_borrows_no_wide_reference_in_an_enum() {
         assert_eq!(tree_borrows.is_ok(), everywhere, "{tree_borrows:?}");
     }
 }
+
+/// `bodyMayBreakRefsTb` in `Trusted.MirSemantics.State` counts neither the raw
+/// pointer in a byte `Arc` nor the one in the `Arc` of a transaction, because
+/// no place leads to it.
+#[test]
+fn body_may_break_refs_tb_ignores_the_unreachable_pointer_in_an_arc() {
+    let shared = |pointee| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+    let bytes = Ty::Slice { elem: Box::new(u8_ty()) };
+    let service = Ty::Array { elem: Box::new(u8_ty()), len: 24 };
+    let service_key = format!("{}7", Ty::SERVICE_ARC_KEY);
+    for (key, size, inner) in [(Ty::BYTE_ARC_KEY, 16, bytes), (&service_key, 8, service)] {
+        let raw = Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(inner.clone()) };
+        let fields = vec![raw.clone()];
+        let arc = StructTy::try_new_synthetic_ptr_or_ref_tb(key.into(), size, 3, vec![0], fields);
+        let arc = Ty::Struct(arc.unwrap());
+        let fields = vec![arc.clone(), usize_ty()];
+        let page = StructTy::try_new_ptr_or_ref_tb(21, size + 8, 3, vec![0, size], fields);
+        let borrow = |ty: Ty, projection: Vec<PlaceElem>| {
+            Body::try_new_with_mode(
+                1,
+                false,
+                vec![Ty::Unit, shared(Ty::Struct(page.clone().unwrap())), shared(ty)],
+                vec![Block {
+                    statements: vec![Statement::Assign {
+                        local: 2,
+                        value: Rvalue::Ref {
+                            mutability: Mutability::Shared,
+                            place: Place { local: 1, projection },
+                        },
+                    }],
+                    terminator: Terminator::Ret,
+                    cleanup: false,
+                }],
+                "rust-path-v1::borrow".into(),
+                BTreeSet::new(),
+                AbiKind::Rust,
+                AliasingMode::TreeBorrowsV3,
+            )
+        };
+        let field = |index, ty| PlaceElem::Field { index, ty };
+        borrow(usize_ty(), vec![PlaceElem::Deref, field(1, usize_ty())]).unwrap();
+        let mut slot = vec![PlaceElem::Deref, field(0, arc.clone()), field(0, raw.clone())];
+        let error = borrow(raw, slot.clone()).unwrap_err();
+        assert!(error.contains("projection through a private Arc handle"), "{key}: {error}");
+        slot.push(PlaceElem::Deref);
+        let error = borrow(inner, slot).unwrap_err();
+        assert!(error.contains("projection through a private Arc handle"), "{key}: {error}");
+    }
+}

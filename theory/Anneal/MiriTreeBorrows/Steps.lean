@@ -46,7 +46,7 @@ private theorem miri_find (aid : AllocId) : ∀ allocs : List Allocation,
     unfold miriFindAllocation findAllocation
     rw [miri_find aid allocs]
 
-private theorem find_replaced {new : Allocation} :
+theorem find_replaced {new : Allocation} :
     ∀ {allocs : List Allocation} {a : Allocation},
       findAllocation new.allocId allocs = some a →
       findAllocation new.allocId (replaceAllocation new allocs) = some new
@@ -67,7 +67,7 @@ private theorem find_replaced {new : Allocation} :
       rw [he]
       exact find_replaced h
 
-private theorem find_other {aid : AllocId} {new : Allocation}
+theorem find_other {aid : AllocId} {new : Allocation}
     (hne : Nat.beq new.allocId aid = false) : ∀ allocs : List Allocation,
       findAllocation aid (replaceAllocation new allocs) =
         findAllocation aid allocs
@@ -570,7 +570,7 @@ variable {p : Program} {progMeta : TbProgramMeta} {body : Body}
   {ls1 ls2 : List LocalSlot} {ts1 ts2 : List TbTagVal}
 
 /-- A step that goes on. The last state of a run does not matter for it. -/
-theorem of_continue {r : StepResult StateTb TerminalOut} {s' : StateTb}
+theorem of_continue [RunWatch] {r : StepResult StateTb TerminalOut} {s' : StateTb}
     (h : evalStepTbWithState p progMeta 0 s = tbContinueStep r)
     (hr : r = .step s') : evalStepTbWith p progMeta 0 s = .step s' := by
   unfold evalStepTbWith
@@ -578,7 +578,7 @@ theorem of_continue {r : StepResult StateTb TerminalOut} {s' : StateTb}
   rfl
 
 /-- The same for a step of a terminator, which gives this state itself. -/
-theorem of_state {s' : StateTb}
+theorem of_state [RunWatch] {s' : StateTb}
     (h : evalStepTbWithState p progMeta 0 s = .step s') :
     evalStepTbWith p progMeta 0 s = .step s' := by
   unfold evalStepTbWith
@@ -610,7 +610,7 @@ theorem write_local {d : LocalId} {ty : MirTy} {v : Val}
   rw [hts]
 
 /-- An assignment to a local. -/
-theorem assign {d : LocalId} {rv : Rvalue} {ty : MirTy} {v : Val}
+theorem assign [RunWatch] {d : LocalId} {rv : Rvalue} {ty : MirTy} {v : Val}
     {tag : TbTagVal} {old : Option Val} (h : Cursor p s f rest body bb)
     (hstmt : Trusted.MirSemantics.getElem? bb.statements f.frame.stmtIdx =
       some (.assign ⟨d, []⟩ rv))
@@ -651,7 +651,7 @@ theorem assign {d : LocalId} {rv : Rvalue} {ty : MirTy} {v : Val}
   rw [hcopy]
 
 /-- The end of a local, which may be in memory. -/
-theorem storage_dead {d : LocalId} {slot : LocalSlot}
+theorem storage_dead [RunWatch] {d : LocalId} {slot : LocalSlot}
     (h : Cursor p s f rest body bb)
     (hstmt : Trusted.MirSemantics.getElem? bb.statements f.frame.stmtIdx =
       some (.storageDead d))
@@ -682,7 +682,7 @@ theorem storage_dead {d : LocalId} {slot : LocalSlot}
   rw [hls, hts, hdead]
 
 /-- A call of a core operation. -/
-theorem core_call {op : CoreCallOp} {args : List Operand} {d : LocalId}
+theorem core_call [RunWatch] {op : CoreCallOp} {args : List Operand} {d : LocalId}
     {target : BasicBlockId} {unwind : UnwindAction} {ty : MirTy}
     {typed : List (MirTy × Val)} {tags : List TbTagVal} {recv : MiriTypeFacts}
     {old : Option Val} {v : Val} {m : MemoryState} {tag : TbTagVal}
@@ -755,8 +755,9 @@ theorem exit_frame {fid : Nat} {slots : List LocalSlot} {tb : MiriTbState}
   rw [hexit]
   exact hslots
 
-/-- The return of the entry function. -/
-theorem return_ {ty : MirTy} {v : Val} {tag : TbTagVal}
+/-- The return of the entry function. The last hypothesis says that the caller
+can use what the run leaves it. -/
+theorem return_ [runs : RunWatch] {ty : MirTy} {v : Val} {tag : TbTagVal}
     {res : StateTb × TbTagVal} (h : Cursor p s f [] body bb)
     (hend : Trusted.MirSemantics.getElem? bb.statements f.frame.stmtIdx = none)
     (hlen : Nat.beq f.frame.stmtIdx bb.statements.length = true)
@@ -778,7 +779,9 @@ theorem return_ {ty : MirTy} {v : Val} {tag : TbTagVal}
       (lookupPointeeSize 0 (lookupBodyTbMeta f.frame.defId body.tbMeta
         progMeta.bodyMeta).pointeeSizes) body.vtables
       (lookupBodyTbMeta f.frame.defId body.tbMeta
-        progMeta.bodyMeta).structFieldFacts = .ok res) :
+        progMeta.bodyMeta).structFieldFacts = .ok res)
+    (hsafe : tbCallerSafe p.vtables st2 (some (ty, v, tag))
+      (extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals) = true) :
     evalStepTbWith p progMeta 0 s = .done (.returned
       ⟨v, extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals⟩) := by
   have hstep : evalStepTbWithState p progMeta 0 s = evalTerminatorTb p
@@ -808,9 +811,15 @@ theorem return_ {ty : MirTy} {v : Val} {tag : TbTagVal}
   rw [hrodata, hstay, hvalid, hdisjoint, howned]
   dsimp only [Bool.not, Bool.or]
   rw [ite_false_of (fun h => nomatch h), ite_false_of (fun h => nomatch h), hre]
+  dsimp only
+  unfold tbEndRun
+  dsimp only
+  rw [hsafe]
+  cases runs with
+  | mk watched => cases watched <;> rfl
 
 /-- One step of a proof about the outcome. -/
-theorem step {post : TerminalOut → Prop} {fault : FaultKind → Prop} {n : Nat}
+theorem step [RunWatch] {post : TerminalOut → Prop} {fault : FaultKind → Prop} {n : Nat}
     {s' : StateTb} (h : evalStepTbWith p progMeta 0 s = .step s')
     (h' : execOutcomeStateTb p progMeta post fault n s') :
     execOutcomeStateTb p progMeta post fault (n + 1) s := by
@@ -819,7 +828,7 @@ theorem step {post : TerminalOut → Prop} {fault : FaultKind → Prop} {n : Nat
   exact h'
 
 /-- `k` steps of a proof about the outcome. -/
-theorem steps {post : TerminalOut → Prop} {fault : FaultKind → Prop} {n : Nat}
+theorem steps [RunWatch] {post : TerminalOut → Prop} {fault : FaultKind → Prop} {n : Nat}
     {s' : StateTb} : ∀ (k : Nat) {s : StateTb},
       runNStepsTb p progMeta k s = some s' →
       execOutcomeStateTb p progMeta post fault n s' →
@@ -832,7 +841,7 @@ theorem steps {post : TerminalOut → Prop} {fault : FaultKind → Prop} {n : Na
     | done _ => rw [hs] at h; cases h
     | fault _ => rw [hs] at h; cases h
 
-theorem done {post : TerminalOut → Prop} {fault : FaultKind → Prop} {n : Nat}
+theorem done [RunWatch] {post : TerminalOut → Prop} {fault : FaultKind → Prop} {n : Nat}
     {out : TerminalOut} (h : evalStepTbWith p progMeta 0 s = .done out)
     (h' : post out) : execOutcomeStateTb p progMeta post fault (n + 1) s := by
   unfold execOutcomeStateTb

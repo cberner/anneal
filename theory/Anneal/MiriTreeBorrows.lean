@@ -8,6 +8,8 @@
 
 module
 prelude
+public import Anneal.MiriTreeBorrows.Claims
+public import Anneal.MiriTreeBorrows.Ends
 public import Anneal.MiriTreeBorrows.Entry
 public import Anneal.MiriTreeBorrows.Locals
 public import Anneal.MiriTreeBorrows.Memory

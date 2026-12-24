@@ -976,6 +976,58 @@ class GuardMutationUnitTests(unittest.TestCase):
             self.assertEqual(entries[:3], ["check"] * 3)
             self.assertEqual(entries.count("check"), 3)
 
+    def test_fixtures_come_after_what_they_import(self):
+        fixtures = ANNEAL_ROOT / "ci/fixtures/guard_mutation"
+        for modules in sorted(
+            {
+                (guard.sanity_module, guard.fixture_module)
+                for guard in check_guard_mutation.MIR_SEMANTICS_GUARDS
+            }
+        ):
+            with self.subTest(modules=modules):
+                order = check_guard_mutation._fixtures_in_import_order(
+                    fixtures, modules
+                )
+                self.assertLessEqual(set(modules), set(order))
+                for index, module in enumerate(order):
+                    imported = {
+                        name
+                        for name in check_guard_mutation._extract_lean_imports(
+                            (fixtures / f"{module}.lean").read_text(encoding="utf-8")
+                        )
+                        if (fixtures / f"{name}.lean").is_file()
+                    }
+                    self.assertLessEqual(imported, set(order[:index]), module)
+
+    def test_runner_compiles_the_imports_of_a_sanity_module(self):
+        # `RunsForeverSanity` imports `RunEndTbSanity`, which the guard of this
+        # run does not name. The compiler needs an artifact for each import.
+        fake_lean_body = textwrap.dedent(
+            """\
+            args = sys.argv[1:]
+            if "-o" not in args:
+                sys.exit(0)
+            src = Path(args[-1])
+            if (src.parent / "RunEndTbSanity.lean").is_file():
+                paths = os.environ["LEAN_PATH"].split(os.pathsep)
+                for line in src.read_text().splitlines():
+                    name = line.removeprefix("import ")
+                    if (src.parent / f"{name}.lean").is_file() and not any(
+                        Path(path, f"{name}.olean").is_file() for path in paths
+                    ):
+                        print(f"unknown module {name}")
+                        sys.exit(1)
+            Path(args[args.index("-o") + 1]).write_bytes(b"fake-olean")
+            sys.exit(0)
+            """
+        )
+        rc, out, err, report, _, _ = self._run_synthetic_suite(
+            fake_lean_body, suite="mir_semantics", filter_name="end_run_endless"
+        )
+        self.assertEqual(rc, 1, out + err)
+        assert report is not None
+        self.assertEqual(report["survived"], 1)
+
     def test_runner_takes_no_name_for_a_proof_failure(self):
         # The marker "rfl" is a part of the theorem's name and a word in the
         # path that Lean prints, but the message does not have it.

@@ -17,6 +17,7 @@ public import Trusted.MirModel
 public import Trusted.MirSemantics.Ops
 public import Trusted.MirSemantics.Enum
 public import Trusted.MirSemantics.State
+public import Trusted.MirSemantics.RunEndTb
 public import Trusted.MirSemantics.Layout
 public import Trusted.MirSemantics.Memory
 public import Trusted.MirSemantics.Bytes
@@ -3147,6 +3148,16 @@ noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
     bodyFakeAddressOfValidV2 callee &&
     callee.locals.all (recTyWfV2 Option.none)
 
+variable [runs : RunWatch]
+
+/-- Continue a run in the state `st` with `frames`, of which it just added the
+first for `body`. A watched run records that. -/
+noncomputable def tbPushBody (body : Body) (st : StateTb)
+    (frames : List FrameTb) : StepResult StateTb TerminalOut :=
+  match runs with
+  | ⟨false⟩ => .step { st with frames := frames }
+  | ⟨true⟩ => .step { tbEnterBody body st with frames := frames }
+
 /-- Enter a checked direct callee or callback. The calling frame already
 reflects evaluation of all call operands. Both paths use the same argument
 validation, FnEntry reborrows and protector lifetime. -/
@@ -3188,7 +3199,7 @@ noncomputable def enterCalleeTb (progMeta : TbProgramMeta) (p : Program)
           localTags := tbInitCallLocalTags calleeBody.argumentCount
             retaggedArgTags 0 calleeBody.locals
         }
-        .step { st3 with frames := calleeTb :: f :: rest }
+        tbPushBody calleeBody st3 (calleeTb :: f :: rest)
 
 /-- Both Option encodings must belong to one mapper family. In
 particular, the struct case validates the two enum layouts independently.
@@ -3541,6 +3552,29 @@ noncomputable def advanceCollectTb (progMeta : TbProgramMeta) (p : Program)
             rest s2 callee cb [(param, receiver), (item, x)] [loan, argTag] dst (Option.some exit)
   | _, _ => .fault .unsupported
 
+/-- End a run in the state `st`, and give the caller `out`. `st` is the state
+after the exit of the first frame, whose protectors are gone, because the caller
+goes on from there. `ret` is the value in `out` with its type and tags, or
+`none` after an unwind, and `final` is the last state of the machine. After an
+unwind the caller gets no value, but it still has the references that it passed,
+so the end of a watched run checks these in both cases. After an abort, nobody
+can use what the run leaves. `st` is the state at the abort then, and only what
+the run has done until there counts. The model does not decide whether a later
+use of what the run leaves is undefined behavior, and refuses the run if safe
+code could cause some. -/
+noncomputable def tbEndRun (p : Program) (st : StateTb)
+    (ret : Option (MirTy × Val × TbTagVal)) (out : TerminalOut)
+    (final : StateTb) : StepResult StateTb (TerminalOut × StateTb) :=
+  match runs with
+  | ⟨false⟩ => .done (out, final)
+  | ⟨true⟩ =>
+    let safe :=
+      match out with
+      | .returned o => tbCallerSafe p.vtables st ret o.callerMem
+      | .unwound cm => tbCallerSafe p.vtables st ret cm
+      | .aborted _ => tbUsesKept p.vtables st
+    if safe then .done (out, final) else .fault .unsupported
+
 /-- Propagate an active stack unwind across caller frames under Tree Borrows
 (`MirProfileV3Tb`), releasing each skipped caller's `FnEntry` protectors and
 deallocating its stack locals before entering the first enclosing cleanup block
@@ -3548,8 +3582,9 @@ or terminating the root activation with `.done (.unwound _)`. -/
 noncomputable def propagateUnwindTb (p : Program) (st : StateTb) :
     List FrameTb → StepResult StateTb (TerminalOut × StateTb)
   | [] =>
-    .done (.unwound (extractReturnMemoryV2 st.callerMem st.mem []),
-      { st with frames := [] })
+    tbEndRun p st Option.none
+      (.unwound (extractReturnMemoryV2 st.callerMem st.mem []))
+      { st with frames := [] }
   | caller :: rest =>
     match activeFrameBody p caller.frame with
     | Option.none => .fault .unsupported
@@ -3587,8 +3622,9 @@ noncomputable def propagateUnwindTb (p : Program) (st : StateTb) :
                 | Option.none => .fault .unsupported
               | .terminate =>
                 if p.hasLocalPanicHandler then .fault .unsupported
-                else .done (.aborted (extractCallerMemory st'.callerMem st'.mem),
-                  { st' with frames := caller' :: rest })
+                else tbEndRun p st' Option.none
+                  (.aborted (extractCallerMemory st'.callerMem st'.mem))
+                  { st' with frames := caller' :: rest }
               | .unreachable => .fault .undefined
               | .continue_ =>
                 match tbExitFrameAndClean st' caller.frameId caller.frame.locals with
@@ -3611,8 +3647,9 @@ noncomputable def evalUnwindPanicTb (p : Program) (body : Body) (f : FrameTb)
     match p.panicStrategy, unwind with
     | .abort, .continue_ | .abort, .unreachable | .abort, .terminate
     | .unwind, .terminate =>
-      .done (.aborted (extractCallerMemory st.callerMem st.mem),
-        { st with frames := f :: rest })
+      tbEndRun p st Option.none
+        (.aborted (extractCallerMemory st.callerMem st.mem))
+        { st with frames := f :: rest }
     | .abort, .cleanup _ => .fault .unsupported
     | .unwind, .cleanup tgt =>
       match getElem? body.basicBlocks tgt with
@@ -4239,11 +4276,10 @@ noncomputable def evalVtableCallTb (progMeta : TbProgramMeta) (p : Program)
                                             localTags := tbInitCallLocalTags calleeBody.argumentCount
                                               retaggedArgTags 0 calleeBody.locals
                                           }
-                                          .step { st3 with
-                                            frames := calleeTb ::
-                                              { f with
-                                                frame := { f.frame with locals := locals1 }
-                                                localTags := lTags1 } :: rest }
+                                          tbPushBody calleeBody st3 (calleeTb ::
+                                            { f with
+                                              frame := { f.frame with locals := locals1 }
+                                              localTags := lTags1 } :: rest)
                 | _ => .fault .undefined
             | _, _ => .fault .unsupported
 
@@ -4355,11 +4391,10 @@ noncomputable def evalCallIndirectTb (progMeta : TbProgramMeta) (p : Program)
                                       localTags := tbInitCallLocalTags calleeBody.argumentCount
                                         retaggedArgTags 0 calleeBody.locals
                                     }
-                                    .step { st3 with
-                                      frames := calleeTb ::
-                                        { f with
-                                          frame := { f.frame with locals := locals1 }
-                                          localTags := lTags1 } :: rest }
+                                    tbPushBody calleeBody st3 (calleeTb ::
+                                      { f with
+                                        frame := { f.frame with locals := locals1 }
+                                        localTags := lTags1 } :: rest)
                 | Option.some _ => .fault .undefined
               | _ => .fault .unsupported
         | .ok (_, Option.some _, _, _, _, _) => .fault .unsupported
@@ -4709,9 +4744,10 @@ noncomputable def evalTerminatorTb (p : Program) (tmeta : TbTypeMeta)
                   (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables tmeta.structFieldFacts with
               | .error k => .fault k
               | .ok (st3, _) =>
-                .done (.returned
-                  ⟨retVal, extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals⟩,
-                  { st3 with frames := [] })
+                tbEndRun p st2 (Option.some (retTy, retVal, retTag))
+                  (.returned
+                    ⟨retVal, extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals⟩)
+                  { st3 with frames := [] }
   | .unwindResume => evalUnwindResumeTb p bb f rest st
   | .assert d expected msg target unwind =>
     match evalPrimitiveOperandTb body.locals f.frame.locals f.localTags st d with
@@ -4763,8 +4799,9 @@ noncomputable def evalTerminatorTb (p : Program) (tmeta : TbTypeMeta)
               | .arcCloneBytes =>
                 -- Refcount overflow aborts directly after the atomic
                 -- increment, regardless of the program's unwind policy.
-                .done (.aborted (extractCallerMemory st2.callerMem st2.mem),
-                  { st2 with frames := moved :: rest })
+                tbEndRun p st2 Option.none
+                  (.aborted (extractCallerMemory st2.callerMem st2.mem))
+                  { st2 with frames := moved :: rest }
               | _ => evalUnwindPanicTb p body moved rest st2 unwind
             | .ok resVal mem2 =>
               match writePlaceTb body.locals locals1 lTags1 { st2 with mem := mem2 }

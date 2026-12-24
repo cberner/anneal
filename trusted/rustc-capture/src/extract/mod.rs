@@ -755,12 +755,14 @@ fn body_inner_in_mode<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/generics.rs#L112-L116
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/generics.rs#L153-L156
     let (signature, identity) = match instance {
-        // A static closure body has the untupled signature that its lowered
-        // calls use ([`closures::closure_call`]); its synthetic generic
-        // parameters are fixed by its non-generic parent.
-        None if tcx.def_kind(def) == rustc_hir::def::DefKind::Closure => (
-            closures::closure_body_signature(tcx, def, body, typing_env)?,
-            item_identity(tcx, def.to_def_id()),
+        // A closure's MIR has an untupled signature. Use the same
+        // arguments for the body, the environment and the call target.
+        inst if tcx.def_kind(def) == rustc_hir::def::DefKind::Closure => (
+            closures::closure_body_signature(tcx, def, body, typing_env, inst)?,
+            match inst {
+                Some(inst) => instance_identity(tcx, inst),
+                None => item_identity(tcx, def.to_def_id()),
+            },
         ),
         None => {
             // Admit uninstantiated bodies whose own and parent generics are

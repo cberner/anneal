@@ -11,11 +11,12 @@
 guard_id = "extract_closure_refuse_generic_parent"
 target_file = "trusted/rustc-capture/src/extract/closures.rs"
 mode = "capture"
-description = "check_static_closure_def refuses closures inside generic functions (the closure type and body would depend on the parent's parameters)"
+description = "Whole-crate capture refuses a generic closure with no parent substitution"
+capture_scope = "crate"
 anchor = """
-                if !is_uninstantiated_callable(tcx, parent.to_def_id()) {"""
+    if !is_uninstantiated_callable(tcx, parent.to_def_id()) {"""
 replacement = """
-                if false && !is_uninstantiated_callable(tcx, parent.to_def_id()) {"""
+    if false && !is_uninstantiated_callable(tcx, parent.to_def_id()) {"""
 negative_source = """
 fn helper<T: Copy>(_t: T) -> u32 {
     let f = || 1u32;
@@ -26,7 +27,7 @@ pub fn selected() -> u32 {
 }
 """
 expected_baseline_diagnostic = "closures in generic functions"
-expected_fallback_diagnostic = "has unexpected type"
+expected_fallback_diagnostic = "generic functions require quantified instantiation obligations"
 allow_downstream_fallback = true
 panic_strategy = "abort"
 
@@ -34,7 +35,7 @@ panic_strategy = "abort"
 guard_id = "extract_closure_refuse_track_caller"
 target_file = "trusted/rustc-capture/src/extract/closures.rs"
 mode = "capture"
-description = "check_static_closure_def refuses #[track_caller] closures, whose lowered direct call would not pass the implicit caller location"
+description = "closure_definition refuses #[track_caller] closures, whose lowered direct call would not pass the implicit caller location"
 anchor = """
     if tcx.codegen_fn_attrs(def).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {"""
 replacement = """

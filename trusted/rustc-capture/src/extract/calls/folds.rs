@@ -17,11 +17,11 @@ use rustc_middle::{
 use rustc_span::Spanned;
 
 use super::{
-    CalleeRef, RawTerminator, Result, UnwindMode, core_def_path, current_aliasing_mode,
+    RawTerminator, Result, UnwindMode, core_def_path, current_aliasing_mode,
     direct_core_call_callee, local, operand, ty, unwind_action,
 };
 use crate::{
-    extract::closures::{check_static_closure_def, static_callback},
+    extract::closures::{closure_target, static_callback},
     ir,
 };
 
@@ -48,12 +48,12 @@ pub(super) fn cow_take<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>) -> Option<ty:
 }
 
 fn static_mapper<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>, elem: ty::Ty<'tcx>) -> bool {
-    let ty::Closure(did, params) = *raw.kind() else { return false };
+    let ty::Closure(_, params) = *raw.kind() else { return false };
     let params = params.as_closure();
     let input = ty::Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, elem);
     let sig = tcx.instantiate_bound_regions_with_erased(params.sig());
     params.upvar_tys().is_empty()
-        && check_static_closure_def(tcx, did).is_ok()
+        && closure_target(tcx, raw).is_ok()
         && matches!(
             params.kind_ty().to_opt_closure_kind(),
             Some(ty::ClosureKind::Fn | ty::ClosureKind::FnMut)
@@ -142,6 +142,7 @@ pub(super) fn mapped_sum<'tcx>(
     term: &mir::TerminatorKind<'tcx>,
     in_cleanup: bool,
     mode: UnwindMode<'_>,
+    instances: &mut Vec<ty::Instance<'tcx>>,
 ) -> Result<Option<RawTerminator>> {
     let mir::TerminatorKind::Call { func, args, destination, target: Some(exit), unwind, .. } =
         term
@@ -164,7 +165,7 @@ pub(super) fn mapped_sum<'tcx>(
         static_callback(tcx, env, callback, item, tcx.types.usize, ty::ClosureKind::FnMut)?;
     Ok(Some(RawTerminator::LocalCallVia {
         via: ir::CallVia::MappedSum,
-        callee: CalleeRef::Local(callee),
+        callee: super::callee_ref(instances, callee),
         args: vec![operand(tcx, env, &args[0].node)?],
         dst: local(destination)?,
         target: Some(exit.as_u32()),

@@ -42,7 +42,7 @@ use rustc_span::def_id::{DefId, LocalDefId};
 
 use super::{
     RawTerminator, Result,
-    generics::{is_uninstantiated_callable, item_identity},
+    generics::{LocalCallTarget, instance_identity, is_uninstantiated_callable, item_identity},
     places::place,
     rvalues::operand,
     types::{RecVisit, ty_in},
@@ -60,24 +60,16 @@ pub(super) fn mentions_closure(t: ty::Ty<'_>) -> bool {
     t.walk().any(|arg| arg.as_type().is_some_and(|inner| matches!(inner.kind(), ty::Closure(..))))
 }
 
-/// Admit `def` as a static closure: a plain (non-coroutine) closure defined
-/// in the local crate, nested only in other such closures inside a
-/// crate-local function or method that [`is_uninstantiated_callable`]
-/// admits (no non-lifetime generics and no predicates), and without
-/// `#[track_caller]`.
-///
-/// `generics_of` gives a closure its parent's parameters plus exactly
-/// [`CLOSURE_SYNTHETIC_PARAMS`] synthetic type parameters, whose arguments are
-/// fixed by type checking; with a non-generic parent the closure therefore
-/// has exactly one type, and its MIR body exactly one instantiation. A
-/// closure inside a constant, static, or generic function is refused.
-pub(crate) fn check_static_closure_def(tcx: TyCtxt<'_>, def: DefId) -> Result<LocalDefId> {
+/// Check the structural restrictions shared by definition and instance
+/// capture. Return both the closure and its enclosing function or method.
+/// Plain nesting is allowed. Constants and coroutines stay unsupported.
+fn closure_definition(tcx: TyCtxt<'_>, def: DefId) -> Result<(LocalDefId, LocalDefId)> {
     let path = super::generics::canonical_def_path(tcx, def);
     let Some(local) = def.as_local() else {
         return Err(format!("closure `{path}` is defined outside the local crate"));
     };
     let mut cur = local;
-    loop {
+    let parent = loop {
         if tcx.def_kind(cur) != DefKind::Closure
             || tcx.is_coroutine(cur.to_def_id())
             || !matches!(
@@ -100,25 +92,82 @@ pub(crate) fn check_static_closure_def(tcx: TyCtxt<'_>, def: DefId) -> Result<Lo
         let parent = tcx.local_parent(cur);
         match tcx.def_kind(parent) {
             DefKind::Closure => cur = parent,
-            DefKind::Fn | DefKind::AssocFn => {
-                if !is_uninstantiated_callable(tcx, parent.to_def_id()) {
-                    return Err(format!(
-                        "closures in generic functions (`{path}`) are unsupported"
-                    ));
-                }
-                break;
-            }
+            DefKind::Fn | DefKind::AssocFn => break parent,
             other => {
                 return Err(format!(
                     "closures outside functions (`{path}` in a {other:?}) are unsupported"
                 ));
             }
         }
-    }
+    };
     if tcx.codegen_fn_attrs(def).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
         return Err(format!("#[track_caller] closure `{path}` is unsupported"));
     }
+    Ok((local, parent))
+}
+
+/// Whole-crate obligations without a concrete substitution still need a
+/// single body that can be keyed by the closure definition.
+pub(crate) fn check_static_closure_def(tcx: TyCtxt<'_>, def: DefId) -> Result<LocalDefId> {
+    let (local, parent) = closure_definition(tcx, def)?;
+    if !is_uninstantiated_callable(tcx, parent.to_def_id()) {
+        let path = super::generics::canonical_def_path(tcx, def);
+        return Err(format!(
+            "closures in generic functions (`{path}`) require a concrete parent instance"
+        ));
+    }
     Ok(local)
+}
+
+/// Keep the complete substitution for a closure with a generic parent.
+/// After selecting any required receiver adapter, the actual body is the
+/// same item as for a direct call. Pinned `Instance::resolve_closure` uses
+/// "Instance::new_raw(def_id, args)" for that item. Its arguments include
+/// the parent's parameters before the synthetic closure parameters.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L704-L716
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir_analysis/src/collect/generics_of.rs#L322-L346
+pub(super) fn closure_target<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+) -> Result<LocalCallTarget<'tcx>> {
+    let ty::Closure(def, args) = *t.kind() else {
+        return Err(format!("expected a concrete closure, got {t:?}"));
+    };
+    let (local, parent) = closure_definition(tcx, def)?;
+    if args.len() != tcx.generics_of(def).count()
+        || t.has_non_region_param()
+        || t.has_non_region_infer()
+        || t.has_placeholders()
+        || t.has_escaping_bound_vars()
+        || t.references_error()
+    {
+        return Err(format!("generic or erroneous closure type {t:?} is unsupported"));
+    }
+    if !tcx.generics_of(parent).requires_monomorphization(tcx) {
+        return check_static_closure_def(tcx, def).map(LocalCallTarget::Def);
+    }
+    let env = TypingEnv::fully_monomorphized();
+    let t = erase(tcx, env, t)?;
+    let ty::Closure(_, args) = *t.kind() else {
+        return Err(format!("expected a normalized closure, got {t:?}"));
+    };
+    let expected = tcx.type_of(local).instantiate(tcx, args).skip_norm_wip();
+    if erase(tcx, env, expected)? != t || !tcx.is_mir_available(def) {
+        return Err(format!("closure body disagrees with instance {t:?}"));
+    }
+    Ok(LocalCallTarget::Instance(ty::Instance::new_raw(def, args)))
+}
+
+pub(super) fn closure_identity<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<String> {
+    Ok(match closure_target(tcx, t)? {
+        LocalCallTarget::Def(local) => item_identity(tcx, local.to_def_id()),
+        LocalCallTarget::Instance(inst) => instance_identity(tcx, inst),
+    })
+}
+
+fn concrete_closure_arg<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
+    let t = if let ty::Ref(_, inner, _) = *t.kind() { inner } else { t };
+    closure_target(tcx, t).is_ok()
 }
 
 /// Translate the closure type `t` (`ty::Closure(def, args)`) to a synthetic
@@ -145,14 +194,9 @@ pub(crate) fn check_static_closure_def(tcx: TyCtxt<'_>, def: DefId) -> Result<Lo
 pub(super) fn closure_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
-    def: DefId,
-    _args: ty::GenericArgsRef<'tcx>,
     visiting: &mut Vec<RecVisit>,
 ) -> Result<ir::Ty> {
-    check_static_closure_def(tcx, def)?;
-    if t.has_non_region_param() || t.has_non_region_infer() || t.references_error() {
-        return Err(format!("generic or erroneous closure type {t:?} is unsupported"));
-    }
+    let identity = closure_identity(tcx, t)?;
     let typing_env = TypingEnv::fully_monomorphized();
     let t = erase(tcx, typing_env, t)?;
     let ty::Closure(_, args) = *t.kind() else {
@@ -231,7 +275,7 @@ pub(super) fn closure_ty<'tcx>(
     let size = usize::try_from(layout.size.bytes())
         .map_err(|_| format!("closure size overflows usize in {t:?}"))?;
     let align_log2 = layout.align.abi.bytes().trailing_zeros();
-    let key = format!("anneal:closure:v1:{}", item_identity(tcx, def));
+    let key = format!("anneal:closure:v1:{identity}");
     let all_owned = fields.iter().all(ir::Ty::is_owned_data);
     let sty = if all_owned {
         ir::StructTy::try_new_synthetic(key, size, align_log2, field_offsets, fields)
@@ -293,10 +337,10 @@ pub(super) fn closure_aggregate<'tcx>(
     Ok(ir::Rvalue::AggregateStruct { ty: struct_ir, fields })
 }
 
-/// A call of a static closure's body: the closure definition and the
+/// A call of a static closure's body with its resolved target and the
 /// untupled argument list (environment first).
-pub(super) struct ClosureCall {
-    pub(super) callee: LocalDefId,
+pub(super) struct ClosureCall<'tcx> {
+    pub(super) callee: LocalCallTarget<'tcx>,
     pub(super) args: Vec<ir::Operand>,
 }
 
@@ -565,8 +609,8 @@ pub(super) fn static_callback<'tcx>(
     input: ty::Ty<'tcx>,
     output: ty::Ty<'tcx>,
     kind: ty::ClosureKind,
-) -> Result<LocalDefId> {
-    let ty::Closure(did, params) = *callback.kind() else {
+) -> Result<LocalCallTarget<'tcx>> {
+    let ty::Closure(_, params) = *callback.kind() else {
         return Err("expected a static closure".into());
     };
     let tuple = ty::Ty::new_tup(tcx, &[input]);
@@ -587,7 +631,7 @@ pub(super) fn static_callback<'tcx>(
         .ok_or("missing closure call method")?;
     let args = tcx.mk_args(&[callback.into(), tuple.into()]);
     resolve_adapter(tcx, env, call, args, tuple)?;
-    check_static_closure_def(tcx, did)
+    closure_target(tcx, callback)
 }
 
 /// Lower a call `<C as Fn*<Args>>::call*(env, args)` whose `Self` type `C` is
@@ -656,7 +700,7 @@ pub(super) fn closure_call<'tcx>(
     generic_args: ty::GenericArgsRef<'tcx>,
     args: &[rustc_span::Spanned<mir::Operand<'tcx>>],
     temps: &mut ClosureTemps<'tcx>,
-) -> Result<Option<ClosureCall>> {
+) -> Result<Option<ClosureCall<'tcx>>> {
     let Some((trait_kind, closure_ty)) = fn_trait_call_on_closure(tcx, callee_did, generic_args)
     else {
         return Ok(None);
@@ -664,7 +708,7 @@ pub(super) fn closure_call<'tcx>(
     let ty::Closure(closure_def, closure_args) = *closure_ty.kind() else {
         return Ok(None);
     };
-    let local = check_static_closure_def(tcx, closure_def)?;
+    let callee = closure_target(tcx, closure_ty)?;
     let path = super::generics::canonical_def_path(tcx, closure_def);
     let Some(closure_kind) = closure_args.as_closure().kind_ty().to_opt_closure_kind() else {
         return Err(format!("closure `{path}` has no inferred kind"));
@@ -754,7 +798,7 @@ pub(super) fn closure_call<'tcx>(
             return Err(format!("closure `{path}` called with a runtime-checks operand"));
         }
     }
-    Ok(Some(ClosureCall { callee: local, args: lowered }))
+    Ok(Some(ClosureCall { callee, args: lowered }))
 }
 
 pub(super) fn erase<'tcx>(
@@ -853,11 +897,31 @@ pub(super) fn closure_body_signature<'tcx>(
     def: LocalDefId,
     body: &mir::Body<'tcx>,
     typing_env: TypingEnv<'tcx>,
+    instance: Option<ty::Instance<'tcx>>,
 ) -> Result<ty::FnSig<'tcx>> {
-    check_static_closure_def(tcx, def.to_def_id())?;
     let path = super::generics::canonical_def_path(tcx, def);
-    let closure_ty =
-        erase(tcx, typing_env, tcx.type_of(def).instantiate_identity().skip_norm_wip())?;
+    let closure_ty = if let Some(inst) = instance {
+        let t = ty::Ty::new_closure(tcx, def.to_def_id(), inst.args);
+        if !matches!(closure_target(tcx, t)?, LocalCallTarget::Instance(i) if i == inst) {
+            return Err(format!("unexpected instance of closure `{path}`"));
+        }
+        // Recheck the enclosing function's predicates with its arguments,
+        // excluding any nested closures' synthetic parameters.
+        let parent = tcx.typeck_root_def_id_local(def).to_def_id();
+        let count = tcx.generics_of(parent).count();
+        let args = tcx.mk_args(&inst.args[..count]);
+        crate::mono::verify_predicates_and_wf(
+            tcx,
+            typing_env,
+            parent,
+            crate::mono::replace_erased_regions_with_static(tcx, args),
+            "closure parent",
+        )?;
+        t
+    } else {
+        check_static_closure_def(tcx, def.to_def_id())?;
+        erase(tcx, typing_env, tcx.type_of(def).instantiate_identity().skip_norm_wip())?
+    };
     let ty::Closure(closure_def, closure_args) = *closure_ty.kind() else {
         return Err(format!("closure `{path}` has non-closure type {closure_ty:?}"));
     };
@@ -940,26 +1004,16 @@ fn is_admitted_generic_closure_call<'tcx>(
     }
     for arg in args {
         let arg_ty = arg.node.ty(local_decls, tcx);
-        if mentions_closure(arg_ty) {
-            let Some(closure_def) = plain_closure_def(arg_ty) else {
-                return false;
-            };
-            if check_static_closure_def(tcx, closure_def).is_err() {
-                return false;
-            }
+        if mentions_closure(arg_ty) && !concrete_closure_arg(tcx, arg_ty) {
+            return false;
         }
     }
     for ga in generic_args.iter() {
         let Some(arg_ty) = ga.as_type() else {
             continue;
         };
-        if mentions_closure(arg_ty) {
-            let Some(closure_def) = plain_closure_def(arg_ty) else {
-                return false;
-            };
-            if check_static_closure_def(tcx, closure_def).is_err() {
-                return false;
-            }
+        if mentions_closure(arg_ty) && !concrete_closure_arg(tcx, arg_ty) {
+            return false;
         }
     }
     let path = super::generics::canonical_def_path(tcx, callee_did);
@@ -1024,8 +1078,7 @@ pub(super) fn check_closure_escapes<'tcx>(
         }
         if (1..=body.arg_count).contains(&index) {
             let is_own_env = index == 1 && own_closure == Some(closure_def);
-            let is_mono_param =
-                instance.is_some() && check_static_closure_def(tcx, closure_def).is_ok();
+            let is_mono_param = instance.is_some() && concrete_closure_arg(tcx, decl.ty);
             if !is_own_env && !is_mono_param {
                 return Err(format!(
                     "passing a closure ({:?}) as an argument is unsupported",

@@ -406,10 +406,8 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
     // Use the same identity as its captured body. The accepted adapter
     // chain and callback signature are fixed by cow_map.
     let key = if let Some((_, f)) = super::cow_map(tcx, inner) {
-        let ty::Closure(did, _) = *f.kind() else {
-            return Err("expected an authenticated Map closure".into());
-        };
-        format!("anneal:iterator:cow-map:v1:{}", super::super::item_identity(tcx, did))
+        let identity = super::super::closures::closure_identity(tcx, f)?;
+        format!("anneal:iterator:cow-map:v1:{identity}")
     } else {
         format!("anneal:iterator:{}", std_adt_key(inner))
     };

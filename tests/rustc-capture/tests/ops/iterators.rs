@@ -219,6 +219,36 @@ fn tree_borrows_builder_keeps_both_borrows_and_the_map_body() {
 }
 
 #[test]
+fn mapped_sum_distinguishes_instances_of_the_same_parent() {
+    let fixture = Capture::new(
+        br#"
+        pub fn total<T>(v: Vec<std::borrow::Cow<'_, [u8]>>, n: usize) -> usize {
+            v.iter().take(n).map(|k| k.len() + core::mem::size_of::<T>()).sum()
+        }
+        "#,
+    );
+    let out = fixture
+        .command()
+        .arg("--experimental-tree-borrows")
+        .arg("--panic=abort")
+        .arg("--instantiate")
+        .arg(r#"{"path":"total","args":["u8"]}"#)
+        .arg("--instantiate")
+        .arg(r#"{"path":"total","args":["u64"]}"#)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert_eq!(manifest["selected"].as_array().unwrap().len(), 2);
+    for ty in ["u8", "u64"] {
+        let id = format!("rust-path-v1::total::<{ty}>::{{closure#0}}");
+        assert!(bodies.iter().any(|b| b["identity"] == id), "{bodies:?}");
+    }
+    assert_eq!(fixture.lean_source().matches("CallVia.mappedSum").count(), 2);
+}
+
+#[test]
 fn mapped_sum_inherits_the_callers_overflow_mode() {
     // The mapper contains no arithmetic. Only the sum can overflow.
     for checked in [false, true] {

@@ -569,27 +569,27 @@ pub(super) fn terminator<'tcx>(
                 args,
                 closure_temps,
             )? {
-                return Ok(RawTerminator::LocalCall {
-                    callee: call.callee,
-                    args: call.args,
-                    dst: local(destination)?,
-                    target: Some(target_bb.as_u32()),
-                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
-                });
+                return Ok(direct_call(
+                    callee_ref(instances, call.callee),
+                    call.args,
+                    local(destination)?,
+                    Some(target_bb.as_u32()),
+                    unwind_action(*unwind, "call", call_unwind_mode)?,
+                ));
             }
-            if let Some(term) =
-                windows::windows_all(tcx, typing_env, body, term, in_cleanup, call_unwind_mode)?
-            {
+            if let Some(term) = windows::windows_all(
+                tcx, typing_env, body, term, in_cleanup, call_unwind_mode, instances,
+            )? {
                 return Ok(term);
             }
-            if let Some(term) =
-                folds::mapped_sum(tcx, typing_env, body, term, in_cleanup, call_unwind_mode)?
-            {
+            if let Some(term) = folds::mapped_sum(
+                tcx, typing_env, body, term, in_cleanup, call_unwind_mode, instances,
+            )? {
                 return Ok(term);
             }
-            if let Some(term) =
-                option::option_call(tcx, typing_env, body, term, in_cleanup, call_unwind_mode)?
-            {
+            if let Some(term) = option::option_call(
+                tcx, typing_env, body, term, in_cleanup, call_unwind_mode, instances,
+            )? {
                 return Ok(term);
             }
             // Sysroot `core::mem::drop::<T>(x)` moves `x` into a fresh local
@@ -700,22 +700,13 @@ pub(super) fn terminator<'tcx>(
             if let Some(callee) =
                 local_trait_impl_callee(tcx, typing_env, callee_did, generic_args)?
             {
-                match callee {
-                    LocalCallTarget::Def(callee) => RawTerminator::LocalCall {
-                        callee,
-                        args,
-                        dst: local(destination)?,
-                        target: Some(target_bb.as_u32()),
-                        unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
-                    },
-                    LocalCallTarget::Instance(instance) => RawTerminator::InstanceCall {
-                        slot: instance_slot(instances, instance),
-                        args,
-                        dst: local(destination)?,
-                        target: Some(target_bb.as_u32()),
-                        unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
-                    },
-                }
+                direct_call(
+                    callee_ref(instances, callee),
+                    args,
+                    local(destination)?,
+                    Some(target_bb.as_u32()),
+                    unwind_action(*unwind, "call", call_unwind_mode)?,
+                )
             } else if let Some(eq_callee) =
                 default_partial_eq_ne(tcx, typing_env, callee_did, generic_args)?
             {
@@ -1036,6 +1027,21 @@ pub(super) fn terminator<'tcx>(
         }
         other => return Err(format!("unsupported terminator: {other:?}")),
     })
+}
+
+/// Both ordinary calls and closure adapters preserve the distinction
+/// between a body keyed by its definition and a concrete instance.
+fn direct_call(
+    callee: CalleeRef,
+    args: Vec<ir::Operand>,
+    dst: u32,
+    target: Option<u32>,
+    unwind: ir::UnwindAction,
+) -> RawTerminator {
+    match callee {
+        CalleeRef::Local(callee) => RawTerminator::LocalCall { callee, args, dst, target, unwind },
+        CalleeRef::Instance(slot) => RawTerminator::InstanceCall { slot, args, dst, target, unwind },
+    }
 }
 
 fn callee_ref<'tcx>(

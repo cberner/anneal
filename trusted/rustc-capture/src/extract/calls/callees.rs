@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use rustc_middle::mir;
 use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypingEnv};
 
+use crate::extract::closures::closure_identity;
 use crate::extract::generics::{instance_identity, item_identity};
 
 /// Collect intra-crate static callable identities from a `ty::FnDef` operand
@@ -55,13 +56,14 @@ pub(in crate::extract) fn collect_local_callee_identities<'tcx>(
         // A `FnOnce` call on a `Fn`/`FnMut` closure resolves to a
         // `ClosureOnceShim` whose `def_id()` is `core::ops::FnOnce::call_once`
         // (non-local) while `args[0]` carries the local closure type; record
-        // the closure body's `item_identity` so sharding sees the callee edge.
+        // the concrete closure identity so sharding sees the callee edge.
         if let ty::InstanceKind::ClosureOnceShim { .. } = inst.def {
             if let Some(self_ty) = inst.args.first().and_then(|arg| arg.as_type())
                 && let ty::Closure(closure_def, _) = *self_ty.kind()
                 && closure_def.is_local()
+                && let Ok(identity) = closure_identity(tcx, self_ty)
             {
-                out.insert(item_identity(tcx, closure_def));
+                out.insert(identity);
             }
             return;
         }
@@ -69,7 +71,10 @@ pub(in crate::extract) fn collect_local_callee_identities<'tcx>(
             return;
         }
         if matches!(tcx.def_kind(inst.def_id()), rustc_hir::def::DefKind::Closure) {
-            out.insert(item_identity(tcx, inst.def_id()));
+            let t = ty::Ty::new_closure(tcx, inst.def_id(), inst.args);
+            if let Ok(identity) = closure_identity(tcx, t) {
+                out.insert(identity);
+            }
             return;
         }
         let lifetime_only = inst

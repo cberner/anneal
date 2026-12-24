@@ -27,11 +27,11 @@ use rustc_middle::{
 use rustc_span::Spanned;
 
 use super::{
-    CalleeRef, RawTerminator, Result, UnwindMode, current_aliasing_mode, direct_core_call_callee,
-    local, operand, unwind_action,
+    RawTerminator, Result, UnwindMode, current_aliasing_mode, direct_core_call_callee, local,
+    operand, unwind_action,
 };
 use crate::{
-    extract::closures::{check_static_closure_def, mentions_closure, static_callback},
+    extract::closures::{closure_target, mentions_closure, static_callback},
     ir,
 };
 
@@ -66,9 +66,9 @@ pub(in crate::extract) fn is_static_option_map<'tcx>(
         && index_type(tcx, dst)
         && !mentions_closure(input.node.ty(decls, tcx))
         && callback == f.node.ty(decls, tcx)
-        && matches!(*callback.kind(), ty::Closure(did, args)
+        && matches!(*callback.kind(), ty::Closure(_, args)
             if args.as_closure().upvar_tys().is_empty()
-            && check_static_closure_def(tcx, did).is_ok())
+            && closure_target(tcx, callback).is_ok())
 }
 
 /// Authenticate the zero-valued primitive default and, for a pair,
@@ -103,6 +103,7 @@ pub(super) fn option_call<'tcx>(
     term: &mir::TerminatorKind<'tcx>,
     in_cleanup: bool,
     mode: UnwindMode<'_>,
+    instances: &mut Vec<ty::Instance<'tcx>>,
 ) -> Result<Option<RawTerminator>> {
     if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 || in_cleanup {
         return Ok(None);
@@ -142,7 +143,7 @@ pub(super) fn option_call<'tcx>(
         )?;
         return Ok(Some(RawTerminator::LocalCallVia {
             via: ir::CallVia::OptionMap,
-            callee: CalleeRef::Local(callee),
+            callee: super::callee_ref(instances, callee),
             args,
             dst,
             target,

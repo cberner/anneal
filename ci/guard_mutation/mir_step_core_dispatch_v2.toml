@@ -2530,6 +2530,138 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "tb_raw_access_checked"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "tbAccessPlaces faults if Tree Borrows does not permit an access"
+anchor = """
+    match tbAccessMem st (Option.some place.allocId) tag place.offset size
+        kind with
+    | .error k => .error k"""
+replacement = """
+    match tbAccessMem st (Option.some place.allocId) tag place.offset size
+        kind with
+    | .error _ => .ok st"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_raw_store_through_shared"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_raw_store_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "tbRawAccesses? treats ptr::write as a write"
+anchor = "  | .ptrWriteUnaligned ty, [(_, .ptr p), _], [t, _] => whole .write ty p t"
+replacement = "  | .ptrWriteUnaligned ty, [(_, .ptr p), _], [t, _] => whole .read ty p t"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_raw_store_through_shared"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_raw_masked_store_is_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "tbRawAccesses? treats a masked store as a write"
+anchor = "    masked .write k p t"
+replacement = "    masked .read k p t"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_raw_masked_store_through_shared"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_raw_access_size"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "tbRawAccesses? covers every byte of the type"
+anchor = "        Option.some (kind, tbExtractPtrTag? tag, lay.size,"
+replacement = "        Option.some (kind, tbExtractPtrTag? tag, 1,"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_raw_store_bytes"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_raw_masked_access_bytes"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "tbRawAccesses? covers every byte that the mask selects"
+anchor = """
+    Option.some (kind, tbExtractPtrTag? tag, 1,
+      (List.range 64).filterMap (fun i =>"""
+replacement = """
+    Option.some (kind, tbExtractPtrTag? tag, 1,
+      (List.range 1).filterMap (fun i =>"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_raw_store_bytes"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_raw_load_is_checked"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "tbRawAccesses? has the access of ptr::read"
+anchor = "  | .ptrReadUnaligned _ ty, [(_, .ptr p)], [t] => whole .read ty p t"
+replacement = """
+  | .ptrReadUnaligned _ _, [(_, .ptr _)], [t] =>
+    Option.some (.read, tbExtractPtrTag? t, 0, [])"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_raw_load_untagged"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_raw_masked_load_is_checked"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "tbRawAccesses? has the accesses of a masked load"
+anchor = "    masked .read k p t"
+replacement = "    masked .read { k with bits := 0 } p t"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_raw_masked_load_untagged"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_raw_access_refuses_pointers"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "tbRawAccesses? refuses values that contain pointers"
+anchor = "      if tyHasRefV2 ty || tyHasRawPtrTb ty || tyHasFnPtrV2 ty then Option.none"
+replacement = "      if tyHasFnPtrV2 ty then Option.none"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_raw_access_of_pointer"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_raw_access_refuses_fn_pointers"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "tbRawAccesses? refuses function pointers, which have no tag"
+anchor = "      if tyHasRefV2 ty || tyHasRawPtrTb ty || tyHasFnPtrV2 ty then Option.none"
+replacement = "      if tyHasRefV2 ty || tyHasRawPtrTb ty then Option.none"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_raw_access_of_fn_pointer"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_raw_store_clears_tags"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "a store removes the tags of the pointers that it overwrites"
+anchor = "              tbClearMemTagsRange place.allocId place.offset size st1.memTags })"
+replacement = "              st1.memTags })"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_raw_store_clears_tags"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_neon_tb_memory"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

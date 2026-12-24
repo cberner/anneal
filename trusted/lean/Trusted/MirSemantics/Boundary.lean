@@ -1509,11 +1509,84 @@ noncomputable def DivergesTbWith (p : Program) (progMeta : TbProgramMeta)
       trace 0 = s₀ ∧
       ∀ n : Nat, StepTbWith p progMeta (trace n) (.step (trace (n + 1)))
 
+mutual
+  /-- Whether no value of type `ty` in memory contains a pointer. `false` for a
+  type whose memory this model does not know. -/
+  noncomputable def tyPlainBytesTb : MirTy → Bool
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .unit
+    | .never | .char | .str | .ordering | .enum _ => true
+    | .array e _ | .slice e | .option e | .rangeTo e | .rangeFrom e | .range e
+    | .unsafeCell e | .atomic e => tyPlainBytesTb e
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
+      tyListPlainBytesTb fs
+    | .ref _ _ | .rawPtr _ _ | .vec _ | .box _ | .recAdt _ _ | .recSelf _
+    | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .opaqueBoxedError
+    | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _
+    | .unsupported => false
+
+  noncomputable def tyListPlainBytesTb : List MirTy → Bool
+    | [] => true
+    | t :: ts => tyPlainBytesTb t && tyListPlainBytesTb ts
+end
+
+mutual
+  /-- Whether every pointer in a value of type `ty` points to memory whose type
+  is `tyPlainBytesTb`. -/
+  noncomputable def tyPlainPointeesTb : MirTy → Bool
+    | .ref _ pt | .rawPtr _ pt | .box pt | .vec pt => tyPlainBytesTb pt
+    | .tuple fs | .struct_ _ fs | .adtEnum _ fs => tyListPlainPointeesTb fs
+    | ty => tyPlainBytesTb ty
+
+  noncomputable def tyListPlainPointeesTb : List MirTy → Bool
+    | [] => true
+    | t :: ts => tyPlainPointeesTb t && tyListPlainPointeesTb ts
+end
+
+/-- No byte of caller memory carries provenance, if no parameter has a type that
+stores a pointer in memory. Otherwise any byte may.
+
+A byte with provenance is part of a pointer, and its value is that of an offset
+in the allocation. The bytes that Rust prescribes are those of an address, so
+every load at an integer type refuses such a byte.
+`compiler/rustc_middle/src/mir/interpret/pointer.rs:61-66`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
+> "- If `false`, the offset *must* be relative. This means the bytes
+>   representing a pointer are different from what the Abstract Machine
+>   prescribes, so the interpreter must prevent any operation that would
+>   inspect the underlying bytes of a pointer, such as ptr-to-int
+>   transmutation. A `ReadPointerAsBytes` error will be raised in such
+>   situations.
+> - If `true`, the interpreter will permit operations to inspect the
+>   underlying bytes of a pointer, and implement ptr-to-int transmutation by
+>   stripping provenance."
+
+(Rewrapped here.)
+
+For a safe function, this leaves out no caller. One that keeps the bytes of a
+pointer in an integer array has the state with the bytes of its address and
+without provenance. That is a valid entry too, and a run from it has undefined
+behavior if the real one does. A load at an integer type has the same result in
+both, and a load at a pointer type gives a pointer without provenance, which
+permits fewer accesses. So a claim does not say what provenance such bytes have
+after the run. The argument needs a state without provenance to be valid. It
+need not be valid if the type of a parameter stores a pointer in memory.
+
+The contract of an unsafe function can require that some bytes are a pointer,
+and they are not in the state without provenance. So `ValidEntryArgsTbWith` has
+this condition only for a safe function. An unsafe one that needs it must state
+it in its contract. -/
+noncomputable def callerBytesPlainTb (paramTys : List MirTy)
+    (cm : CallerMemory) : Bool :=
+  !tyListPlainPointeesTb paramTys ||
+    cm.allocations.all (fun a => tbBytesHaveNoProv a.bytes)
+
 /-- Check that entry arguments match `body`'s parameter list under Tree Borrows
 (`ValidEntryArgsTbWith`), supporting `&dyn Tr` pointee sizes and `UnsafeCell`
 metadata while enforcing `spansPairwiseDisjoint` over `Unpin` mutable
 reference and heap-handle parameters (matching `initStateTbWith`) and
-`ownedTreeOkV2` over `Vec`/`Box` heap buffers (matching `ValidEntryArgsV2`). -/
+`ownedTreeOkV2` over `Vec`/`Box` heap buffers (matching `ValidEntryArgsV2`).
+`callerBytesPlainTb` fixes how the memory of a safe function's caller represents
+integers. -/
 noncomputable def ValidEntryArgsTbWith (entryMeta : TbTypeMeta)
     (body : Body) (q : Query) : Prop :=
   let paramTys := (body.locals.drop 1).take body.argumentCount
@@ -1526,6 +1599,7 @@ noncomputable def ValidEntryArgsTbWith (entryMeta : TbTypeMeta)
       (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb body.vtables)) = true →
     spansPairwiseDisjoint
       (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args body.vtables) = true) ∧
+  (body.isUnsafe || callerBytesPlainTb paramTys q.callerMem) = true ∧
   if !tyListHasDynV2 paramTys then
     ownedTreeOkV2 tbEntryMem paramTys q.args = true
   else

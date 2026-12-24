@@ -904,6 +904,9 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SliceCopyWithin { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.sliceCopyWithin {})", ty_at(tys, elem, indent))
         }
+        CoreCallOp::SliceSortByKey { path } => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceSortByKey {})", list(path, usize::to_string))
+        }
         CoreCallOp::SliceAsChunksMut { elem, len } => format!(
             "(Trusted.MirAst.CoreCallOp.sliceAsChunksMut {} {len})",
             ty_at(tys, elem, indent)

@@ -268,17 +268,17 @@ theorem returnsWithin_sound (post : Out → Bool) (p : Program) (n : Nat) (s : S
 
 noncomputable def checkReturns (post : Out → Bool) (p : Program) (q : Query) : Bool :=
   match initStateV2 p q with
-  | .ok s => returnsWithin post p 128 s
+  | .ok s => returnsWithin post p 512 s
   | .error _ => false
 
 theorem terminates (post : Out → Bool) (p : Program) (q : Query)
     (h : checkReturns post p q = true) : Terminates post p q := by
-  apply wellFormed_and_spec_of_execV2_base p q 128 (normal post)
+  apply wellFormed_and_spec_of_execV2_base p q 512 (normal post)
   unfold checkReturns at h
   unfold execProgV2
   cases he : initStateV2 p q with
   | error _ => rw [he] at h; cases h
-  | ok s => rw [he] at h; exact returnsWithin_sound post p 128 s h
+  | ok s => rw [he] at h; exact returnsWithin_sound post p 512 s h
 "#,
     );
     proof.push_str(queries);
@@ -792,6 +792,81 @@ noncomputable def panics (f : DefId) (e : Val) : Bool :=
             let u8 = "(.scalar ⟨.i8, false, BitVec.ofNat 128 9⟩)";
             [("expect", ".unit"), ("unwrap", u8)].map(check).concat()
         },
+        &[],
+    );
+}
+
+/// Closures that borrow their environment, and library functions that call or
+/// inspect a closure: both variants of an `Option`, sorts by a whole element
+/// and by a signed field, and searches that stop early or run out of items.
+#[test]
+fn captured_closures_terminate() {
+    check_iterator_termination(
+        r#"
+        pub fn borrow(v: &[u32], k: u32) -> u32 { let f = |i: usize| v[i] ^ k; f(1) }
+        pub fn borrow_mut(v: &mut [u32]) { let mut f = |i: usize| v[i] = 0; f(1); }
+        pub fn table(o: Option<usize>) -> u32 {
+            o.map_or(0, |i| { let t: &[u32; 3] = &[4, 5, 6]; t[i] })
+        }
+        pub fn map_or(o: Option<u32>) -> u32 { o.map_or(0, |x| x ^ 1) }
+        pub fn unwrap_or_else(o: Option<u32>) -> u32 { o.unwrap_or_else(|| 7) }
+        pub fn sort(v: &mut [u32]) { v.sort_unstable_by_key(|x| *x); }
+        pub fn sort_pairs(v: &mut [(i8, u8)]) { v.sort_unstable_by_key(|x| x.0); }
+        pub fn fold(v: &[u32]) -> u32 { v.iter().fold(0, |a, x| a ^ *x) }
+        pub fn find(v: &[u32], k: u32) -> bool { v.iter().find(|x| **x == k).is_some() }
+        pub fn position(v: &[u32], k: u32) -> Option<usize> { v.iter().position(|x| *x == k) }
+        pub fn all(v: &[u32], k: u32) -> bool { v.iter().all(|x| *x != k) }
+        "#,
+        &[
+            ("borrow", "(on [1, 2] [u32 4])", "result 6"),
+            ("borrow_mut", "(on [1, 2] [])", "words [1, 0]"),
+            ("table", "{ args := [.optionVal (some index)] }", "result 5"),
+            ("map_or", "{ args := [.optionVal (some (u32 7))] }", "result 6"),
+            ("map_or", "{ args := [.optionVal none] }", "result 0"),
+            ("unwrap_or_else", "{ args := [.optionVal (some (u32 5))] }", "result 5"),
+            ("unwrap_or_else", "{ args := [.optionVal none] }", "result 7"),
+            ("sort", "(on [3, 1, 3, 2] [])", "words [1, 2, 3, 3]"),
+            ("sort", "(on [] [])", "words []"),
+            ("sort_pairs", "(pairs [5, 1, 255, 2, 0, 3])", "holds [255, 2, 0, 3, 5, 1]"),
+            ("fold", "(on [1, 2, 4] [])", "result 7"),
+            ("fold", "(on [] [])", "result 0"),
+            ("find", "(on [1, 2] [u32 2])", "answer true"),
+            ("find", "(on [1, 2] [u32 4])", "answer false"),
+            ("position", "(on [1, 2] [u32 2])", "option (some 1)"),
+            ("position", "(on [1, 2] [u32 4])", "option none"),
+            ("all", "(on [1, 2] [u32 1])", "answer false"),
+            ("all", "(on [1, 2] [u32 4])", "answer true"),
+        ],
+        r#"
+def u32 (n : Nat) : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 n⟩
+def index : Val := .scalar ⟨.isize, false, 1⟩
+def bytes (l : List UInt8) : List AllocByte := l.map fun b => .init b none
+def word (n : UInt8) : List UInt8 := [n, 0, 0, 0]
+def slice (alignLog2 len : Nat) (l : List UInt8) (args : List Val) : Query :=
+  { args := .slicePtr ⟨some 1, 0, .isize⟩ (UInt64.ofNat len) :: args
+    callerMem := ⟨[{ allocId := 1, alignLog2 := alignLog2, mutability := .mut
+                     bytes := bytes l }]⟩ }
+def on (l : List UInt8) (args : List Val) : Query := slice 2 l.length (l.flatMap word) args
+def pairs (l : List UInt8) : Query := slice 0 (l.length / 2) l []
+def holds (l : List UInt8) (out : Out) : Bool :=
+  match out.callerMem.allocations with
+  | [a] => a.bytes.length == l.length && (a.bytes.zip l).all fun (x, n) =>
+      match x with
+      | .init b none => b == n
+      | _ => false
+  | _ => false
+def words (l : List UInt8) : Out → Bool := holds (l.flatMap word)
+def answer (b : Bool) (out : Out) : Bool :=
+  match out.ret with
+  | .bool r => r == b
+  | _ => false
+def option (n : Option Nat) (out : Out) : Bool :=
+  match out.ret, n with
+  | .optionVal (some v), some n => result n { out with ret := v }
+  | .optionVal none, none => true
+  | _, _ => false
+"#,
+        |_| String::new(),
         &[],
     );
 }

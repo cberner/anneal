@@ -1,0 +1,55 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# rustc-capture guards for the methods of `Iterator` that run as a loop over
+# `next` (`trusted/rustc-capture/src/extract/expand/loops.rs`).
+
+[[guards]]
+guard_id = "extract_loops_enumerate_borrowed"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "a borrowed Enumerate counts after its closure has run, which shows if the closure panics"
+anchor = '            "core::iter::adapters::enumerate::Enumerate" if !self.back && self.borrows => false,'
+replacement = '            "core::iter::adapters::enumerate::Enumerate" if false && !self.back && self.borrows => false,'
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
+guard_id = "extract_loops_by_reference"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "a method that consumes a reference to an iterator only borrows the iterator"
+anchor = "                return Self { borrows: true, ..self }.is_loop(tcx, typing_env, inner);"
+replacement = "                return Self { ..self }.is_loop(tcx, typing_env, inner);"
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
+guard_id = "extract_loops_overridden_method"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "an iterator of the crate that overrides a provided method runs it"
+anchor = "    tcx.associated_items(imp).in_definition_order().filter(|item| item.is_fn()).count() == 1"
+replacement = "    tcx.associated_items(imp).in_definition_order().filter(|item| item.is_fn()).count() >= 1"
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
+guard_id = "extract_loops_specialized"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "a method that a specializing impl does not define may come from the impl that it specializes"
+anchor = "    (parent == iterator).then_some(found.impl_def_id)"
+replacement = "    (true || parent == iterator).then_some(found.impl_def_id)"
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
+guard_id = "extract_loops_own_backwards"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "the impl of Iterator says nothing about the methods of DoubleEndedIterator"
+anchor = "            return !self.back"
+replacement = "            return !(false && self.back)"
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"

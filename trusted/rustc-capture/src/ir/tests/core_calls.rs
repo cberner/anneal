@@ -4221,3 +4221,68 @@ fn range_core_calls_need_a_range_of_core_and_its_profile() {
         assert_eq!(ops(mode, 16, &usize_range, &usize_ty())[..2], [true, true]);
     }
 }
+
+/// `sort_unstable_by_key` writes through its slice, and the path selects an
+/// integer in the element. Only the sequential model has the contract.
+#[test]
+fn a_keyed_sort_takes_a_mutable_slice_and_an_integer_field() {
+    let int = |width| Ty::Int(IntTy { width, signed: false });
+    let tuple = |offsets: Vec<usize>, fields: Vec<Ty>| {
+        Ty::Struct(StructTy::try_new_tuple(8, 2, offsets, fields).unwrap())
+    };
+    let inner = tuple(vec![0, 4], vec![int(IntWidth::I32), Ty::Bool]);
+    let elem = Ty::Struct(
+        StructTy::try_new_tuple(12, 2, vec![0, 8], vec![inner, int(IntWidth::I32)]).unwrap(),
+    );
+    let slice = |mutability, elem: &Ty| Ty::Ref {
+        mutability,
+        pointee: Box::new(Ty::Slice { elem: Box::new(elem.clone()) }),
+    };
+    let array = Ty::Ref {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::Array { elem: Box::new(elem.clone()), len: 2 }),
+    };
+    let sort = |mode, path: &[usize], arg: Ty, dst: Ty| {
+        let call = Terminator::CoreCall {
+            op: CoreCallOp::SliceSortByKey { path: path.to_vec() },
+            args: vec![Operand::Copy { local: 1 }],
+            dst: place(0, vec![]),
+            target: Some(1),
+            unwind: UnwindAction::Unreachable,
+        };
+        let block = |terminator| Block { statements: vec![], terminator, cleanup: false };
+        let body = Body::try_new_with_mode(
+            1,
+            false,
+            vec![dst, arg],
+            vec![block(call), block(Terminator::Ret)],
+            "test::sort".into(),
+            BTreeSet::new(),
+            AbiKind::Rust,
+            mode,
+        );
+        body.map(drop)
+    };
+    let sequential = AliasingMode::NoAliasingV2;
+    let mutable = slice(Mutability::Mut, &elem);
+    for path in [&[1][..], &[0, 0]] {
+        assert_eq!(sort(sequential, path, mutable.clone(), Ty::Unit), Ok(()), "{path:?}");
+    }
+    let words = slice(Mutability::Mut, &int(IntWidth::I32));
+    assert_eq!(sort(sequential, &[], words, Ty::Unit), Ok(()));
+    for (name, path, arg, dst) in [
+        ("a shared slice", &[1][..], slice(Mutability::Shared, &elem), Ty::Unit),
+        ("an array", &[1], array, Ty::Unit),
+        ("a result", &[1], mutable.clone(), Ty::Bool),
+        ("a struct as key", &[0], mutable.clone(), Ty::Unit),
+        ("a bool as key", &[0, 1], mutable.clone(), Ty::Unit),
+        ("no such field", &[2], mutable.clone(), Ty::Unit),
+        ("a field of an integer", &[1, 0], mutable.clone(), Ty::Unit),
+    ] {
+        let error = sort(sequential, path, arg, dst).expect_err(name);
+        assert!(error.starts_with("invalid CoreCall SliceSortByKey"), "{name}: {error}");
+    }
+    for mode in [AliasingMode::TreeBorrowsV3, AliasingMode::ConcurrentV2] {
+        assert!(sort(mode, &[1], mutable.clone(), Ty::Unit).is_err(), "{mode:?}");
+    }
+}

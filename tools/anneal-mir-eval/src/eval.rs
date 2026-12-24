@@ -2086,6 +2086,7 @@ fn core_call_operands_admitted_v2(
         CoreCallOp::RangeNext
         | CoreCallOp::SliceNext
         | CoreCallOp::SliceCopyFromSlice { .. }
+        | CoreCallOp::SliceSortByKey { .. }
         | CoreCallOp::MemReplace { .. }
         | CoreCallOp::MemSwap { .. }
         | CoreCallOp::MaybeUninitWrite { .. }
@@ -6571,6 +6572,7 @@ fn exec_core_call_op(
             | CoreCallOp::ArrayTryFromSlice { .. }
             | CoreCallOp::ArrayRefTryFromSlice { .. }
             | CoreCallOp::SliceCopyFromSlice { .. }
+            | CoreCallOp::SliceSortByKey { .. }
             | CoreCallOp::SliceAsPtr { .. }
             | CoreCallOp::SliceAsMutPtr { .. }
             | CoreCallOp::RangeInclusiveNew

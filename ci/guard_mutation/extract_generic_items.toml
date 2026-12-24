@@ -351,6 +351,15 @@ replacement = "matches!(tcx.def_kind(local), DefKind::InlineConst)"
 unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_other_crates_can_instantiate"
 
 [[guards]]
+guard_id = "extract_generic_closure_definitions"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "is_generic_item counts a closure in a generic function, which has an instance for each instance of the function"
+anchor = "        return callable(kind) && is_generic_item(tcx, function, kind, has_body);"
+replacement = "        return false && callable(kind) && is_generic_item(tcx, function, kind, has_body);"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_other_crates_can_instantiate"
+
+[[guards]]
 guard_id = "extract_generic_open_through_promoteds"
 target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
 mode = "unit"

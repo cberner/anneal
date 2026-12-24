@@ -3398,6 +3398,13 @@ impl Body {
                                 Some(Ty::Ref { mutability: Mutability::Shared, pointee })
                                     if **pointee == *elem) => {}
                         (
+                            CoreCallOp::SliceSortByKey { path },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if mode == AliasingMode::NoAliasingV2
+                            && matches!(&**pointee, Ty::Slice { elem }
+                                if matches!(elem.struct_field_at(path), Some(Ty::Int(_))))
+                            && dst_ty == Ty::Unit => {}
+                        (
                             CoreCallOp::SliceLast { elem } | CoreCallOp::SliceGet { elem },
                             [Ty::Ref { mutability: Mutability::Shared, pointee }, rest @ ..],
                         ) if elem.is_sized_no_ref()
@@ -4499,6 +4506,7 @@ impl Body {
                         | CoreCallOp::SliceNext
                         | CoreCallOp::SliceCopyFromSlice { .. }
                         | CoreCallOp::SliceCopyWithin { .. }
+                        | CoreCallOp::SliceSortByKey { .. }
                         | CoreCallOp::MemSwap { .. }
                         | CoreCallOp::OptionTake { .. }
                         | CoreCallOp::MaybeUninitWrite { .. } => {
@@ -5629,6 +5637,7 @@ impl Body {
                         | CoreCallOp::CmpMin(_)
                         | CoreCallOp::CmpMax(_)
                         | CoreCallOp::CmpClamp(_)
+                        | CoreCallOp::SliceSortByKey { .. }
                         | CoreCallOp::RangeInclusiveNew
                         | CoreCallOp::RangeRev
                         | CoreCallOp::OptionFallback { .. }

@@ -1,0 +1,119 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# rustc-capture guards for the key of `sort_unstable_by_key`
+# (`trusted/rustc-capture/src/extract/calls/slice_sort.rs`).
+
+[[guards]]
+guard_id = "extract_sort_key_integer"
+target_file = "trusted/rustc-capture/src/extract/calls/slice_sort.rs"
+mode = "capture"
+description = "sort_key_path refuses a key that is not an integer"
+anchor = """
+    if !key.as_type().is_some_and(|t| t.is_integral()) {"""
+replacement = """
+    if false && !key.as_type().is_some_and(|t| t.is_integral()) {"""
+negative_source = """
+pub fn selected(v: &mut [(bool, u8)]) { v.sort_unstable_by_key(|x| x.0) }
+"""
+expected_baseline_diagnostic = "the key is not an integer"
+expected_fallback_diagnostic = "invalid CoreCall SliceSortByKey"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_sort_key_environment"
+target_file = "trusted/rustc-capture/src/extract/calls/slice_sort.rs"
+mode = "capture"
+description = "sort_key_path refuses a closure with an environment, which the contract does not get"
+anchor = """
+    if !args.as_closure().upvar_tys().is_empty() {"""
+replacement = """
+    if false && !args.as_closure().upvar_tys().is_empty() {"""
+negative_source = """
+pub fn selected(v: &mut [u32], k: u32) { v.sort_unstable_by_key(|x| *x ^ k) }
+"""
+expected_baseline_diagnostic = "the closure captures variables"
+expected_fallback_diagnostic = "does not just copy a field"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_sort_key_copy"
+target_file = "trusted/rustc-capture/src/extract/calls/slice_sort.rs"
+mode = "capture"
+description = "copied_field refuses a key that is computed from the element"
+anchor = """
+            _ => return None,
+        };
+        let (dst, mir::Rvalue::Use(mir::Operand::Copy(src) | mir::Operand::Move(src), _)) =
+            &**assign
+        else {
+            return None;
+        };"""
+replacement = """
+            _ => return None,
+        };
+        let (dst, mir::Rvalue::Use(mir::Operand::Copy(src) | mir::Operand::Move(src), _)) =
+            &**assign
+        else {
+            continue;
+        };"""
+negative_source = """
+pub fn selected(v: &mut [(u32, u32)]) {
+    v.sort_unstable_by_key(|x| { let mut k = x.0; k = !k; k })
+}
+"""
+expected_baseline_diagnostic = "does not just copy a field"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_sort_key_returns"
+target_file = "trusted/rustc-capture/src/extract/calls/slice_sort.rs"
+mode = "unit"
+description = "copied_field refuses a closure that does not return from its first block"
+anchor = """
+    if !matches!(block.terminator().kind, mir::TerminatorKind::Return) {"""
+replacement = """
+    if false && !matches!(block.terminator().kind, mir::TerminatorKind::Return) {"""
+unit_test_name = "extract::calls::slice_sort::tests::a_key_function_returns_from_its_first_block"
+
+[[guards]]
+guard_id = "extract_sort_key_parameter"
+target_file = "trusted/rustc-capture/src/extract/calls/slice_sort.rs"
+mode = "unit"
+description = "copied_field refuses a closure that assigns its parameter"
+anchor = "        parts.insert(dst.as_local().filter(|&local| !is_param(local))?, path);"
+replacement = "        parts.insert(dst.as_local().filter(|&local| true || !is_param(local))?, path);"
+unit_test_name = "extract::calls::slice_sort::tests::a_key_function_does_not_assign_its_parameter"
+
+[[guards]]
+guard_id = "extract_sort_key_model"
+target_file = "trusted/rustc-capture/src/extract/calls/slice_sort.rs"
+mode = "unit"
+description = "sort_key_path has a contract only in the sequential model"
+anchor = "        || current_aliasing_mode() != AliasingMode::NoAliasingV2"
+replacement = "        || false && current_aliasing_mode() != AliasingMode::NoAliasingV2"
+unit_test_name = "extract::calls::slice_sort::tests::only_the_sequential_model_sorts"
+
+[[guards]]
+guard_id = "extract_sort_signature"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "a keyed sort takes a mutable slice whose elements have an integer at the key path"
+anchor = """
+                        ) if mode == AliasingMode::NoAliasingV2
+                            && matches!(&**pointee, Ty::Slice { elem }
+                                if matches!(elem.struct_field_at(path), Some(Ty::Int(_))))
+                            && dst_ty == Ty::Unit => {}"""
+replacement = """
+                        ) if mode == AliasingMode::NoAliasingV2
+                            && matches!(&**pointee, Ty::Slice { elem }
+                                if matches!(elem.struct_field_at(path), Some(_)))
+                            && dst_ty == Ty::Unit => {}"""
+unit_test_name = "ir::tests::core_calls::a_keyed_sort_takes_a_mutable_slice_and_an_integer_field"

@@ -47,6 +47,24 @@ fn used<'tcx>(
     paths
 }
 
+/// Capture refuses a closure in a generic function in the other two profiles.
+/// So there it is not covered through its instances, and a function still is.
+#[test]
+fn closures_are_covered_only_in_the_default_profile() {
+    use ir::AliasingMode::{ConcurrentV2, NoAliasingV2, TreeBorrowsV3};
+    let source = "pub fn f() { g(0u8) } fn g<T>(t: T) { let h = |_: T| (); h(t) }";
+    with_generics(source, CrateType::Rlib, |tcx, _, body_owners| {
+        for mode in [NoAliasingV2, TreeBorrowsV3, ConcurrentV2] {
+            let _scope = mode.enter();
+            let (exclusions, stubs) = (ExclusionIndex::default(), StubIndex::default());
+            let generics = GenericIndex::new(tcx, body_owners, &exclusions, &stubs);
+            let covers = |kind| generics.covered_callables(tcx).any(|d| tcx.def_kind(d) == kind);
+            assert!(covers(DefKind::Fn), "{mode:?}");
+            assert_eq!(covers(DefKind::Closure), mode == NoAliasingV2, "{mode:?}");
+        }
+    });
+}
+
 #[test]
 fn downstream_use_finds_what_other_crates_can_instantiate() {
     for (name, source, open, instances) in [
@@ -62,8 +80,18 @@ fn downstream_use_finds_what_other_crates_can_instantiate() {
             "body_of_a_closure",
             "pub fn api<T: Copy>(t: T) { (|| on_t(t))() }
              fn on_t<T>(_t: T) {}",
-            &["api", "on_t"],
+            &["api", "api::{closure#0}", "on_t"],
             &[],
+        ),
+        (
+            // Only downstream crates call the closures.
+            "closures_behind_impl_trait",
+            "pub fn checker() -> impl Fn() { || item(1u8) }
+             pub fn made() -> impl Fn() { maker(1u16) }
+             fn maker<T: Copy>(t: T) -> impl Fn() { move || item(t) }
+             fn item<T>(_t: T) {}",
+            &[],
+            &["item::<u16>", "item::<u8>", "maker::<u16>", "maker::<u16>::{closure#0}"],
         ),
         (
             "promoted_constant",

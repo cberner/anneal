@@ -35,8 +35,8 @@ guard_id = "extract_expand_unsafe_part"
 target_file = "trusted/rustc-capture/src/extract/expand.rs"
 mode = "unit"
 description = "unsafe_part finds an unsafe function whose body is a part of a safe one"
-anchor = "    parts(body).find(|&def| is_unsafe_fn(tcx, def))"
-replacement = "    parts(body).find(|&def| false && is_unsafe_fn(tcx, def))"
+anchor = "    parts(body).find(|&def| is_unsafe_fn(tcx, def) && !message(def))"
+replacement = "    parts(body).find(|&def| false && is_unsafe_fn(tcx, def) && !message(def))"
 unit_test_name = "extract::expand::tests::a_function_with_an_unsafe_part_runs_no_body"
 
 [[guards]]
@@ -88,12 +88,21 @@ replacement = ""
 unit_test_name = "extract::expand::tests::a_call_on_an_unwind_path_stays_a_call"
 
 [[guards]]
+guard_id = "extract_expand_spread_argument"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "splice spreads an argument only of a call that passes a tuple"
+anchor = "        Some(spread) if !rust_call || spread.as_usize() != args.len() => {"
+replacement = "        Some(spread) if false && (!rust_call || spread.as_usize() != args.len()) => {"
+unit_test_name = "extract::expand::tests::a_spread_argument_needs_a_tuple"
+
+[[guards]]
 guard_id = "extract_expand_contract_first"
 target_file = "trusted/rustc-capture/src/extract/expand.rs"
 mode = "capture"
 description = "expandable_call leaves a call that a contract covers to the contract"
-anchor = "    (!has_contract(tcx, typing_env, def, generic_args, signature)).then_some((callee, path))"
-replacement = "    (true || !has_contract(tcx, typing_env, def, generic_args, signature)).then_some((callee, path))"
+anchor = "    (!has_contract(tcx, typing_env, def, generic_args, signature)).then_some(Library {"
+replacement = "    (true || !has_contract(tcx, typing_env, def, generic_args, signature)).then_some(Library {"
 negative_source = """
 pub fn selected(o: &Option<u32>) -> bool { o.is_none() }
 """
@@ -172,15 +181,6 @@ mode = "unit"
 description = "library_body takes no body of a coroutine"
 anchor = "        && body.coroutine.is_none()"
 replacement = "        && (true || body.coroutine.is_none())"
-unit_test_name = "extract::expand::tests::only_the_result_of_the_last_pass_runs"
-
-[[guards]]
-guard_id = "extract_expand_spread_argument"
-target_file = "trusted/rustc-capture/src/extract/expand.rs"
-mode = "unit"
-description = "library_body takes no body whose last argument spreads a tuple"
-anchor = "        && body.spread_arg.is_none()"
-replacement = "        && (true || body.spread_arg.is_none())"
 unit_test_name = "extract::expand::tests::only_the_result_of_the_last_pass_runs"
 
 [[guards]]
@@ -399,3 +399,34 @@ pub fn selected() -> u32 {
 expected_baseline_diagnostic = "body mixes reference and raw-pointer locals"
 expected_fallback_diagnostic = "Rvalue::Ref through a raw pointer is unsupported"
 allow_downstream_fallback = true
+
+[[guards]]
+guard_id = "extract_expand_overridden_promoted"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "library_body refuses a provided body whose promoted constant the compiler looks up in the overriding method"
+anchor = "    if promoted.found {"
+replacement = "    if false && promoted.found {"
+unit_test_name = "extract::expand::tests::a_promoted_constant_belongs_to_the_method_that_runs"
+
+[[guards]]
+guard_id = "extract_search_drop_glue"
+target_file = "trusted/rustc-capture/src/extract/expand/search.rs"
+mode = "unit"
+description = "Search::body refuses items and closures with drop glue, which its loop would leak"
+anchor = "        if item_ty.needs_drop(tcx, typing_env) || closure_ty.needs_drop(tcx, typing_env) {"
+replacement = "        if false && (item_ty.needs_drop(tcx, typing_env) || closure_ty.needs_drop(tcx, typing_env)) {"
+unit_test_name = "extract::expand::tests::a_search_needs_items_without_drop_glue"
+
+[[guards]]
+guard_id = "extract_search_position_slices"
+target_file = "trusted/rustc-capture/src/extract/expand/search.rs"
+mode = "capture"
+description = "Search::of counts without an overflow check only in a slice iterator; any other iterator runs the body of the trait, which has one"
+anchor = '            "position" if is_slice_iter(tcx, self_ty) => Self::Position,'
+replacement = '            "position" if true || is_slice_iter(tcx, self_ty) => Self::Position,'
+negative_source = """
+pub fn selected(n: u64) -> Option<usize> { (0..n).position(|x| x == 3) }
+"""
+expected_baseline_diagnostic = "in library function `core::iter::traits::iterator::Iterator::position"
+panic_strategy = "abort"

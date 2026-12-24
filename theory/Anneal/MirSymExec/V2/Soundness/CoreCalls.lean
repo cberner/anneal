@@ -65,6 +65,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .optionFallback _ => false
   | .sliceCopyWithin _ => false
   | .sliceGetRange _ => false
+  | .sliceSortByKey _ => false
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
   | .numIsMultipleOf _ _ => false
@@ -834,6 +835,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
   | optionFallback _
   | sliceAsChunksMut _ _ | sliceCopyFromSlice _ | sliceCopyWithin _ | sliceGetRange _
+  | sliceSortByKey _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
   | numMidpoint _ _
   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
@@ -972,6 +974,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .optionFallback _ => false
   | .sliceCopyWithin _ => false
   | .sliceGetRange _ => false
+  | .sliceSortByKey _ => false
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
   | .numIsMultipleOf _ _ => false
@@ -2139,6 +2142,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
   | optionFallback _
   | sliceAsChunksMut _ _ | sliceCopyFromSlice _ | sliceCopyWithin _ | sliceGetRange _
+  | sliceSortByKey _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
   | numMidpoint _ _
   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _

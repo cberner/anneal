@@ -261,7 +261,7 @@ is handled by the caller `symExecTreeV2WithTrees`). -/
               -- `s`.
               .ok (.splitInt w s discrSv (appendObs accObs opObs)
                 branchesTree)
-  | .assert cond expected _ target _ =>
+  | .assert cond expected msg target unwind =>
     match symEvalOperandWithTreesV2 localsT f.locals f.mem cond with
     | none => .error (f.err (.unsupportedTerm bb.terminator))
     | some (cTy, condSv, slots1, opObs) =>
@@ -269,7 +269,8 @@ is handled by the caller `symExecTreeV2WithTrees`). -/
         let fNext : SymFrameV2 := ⟨f.defId, target, 0, slots1, f.mem⟩
         match execNext fNext [] with
         | .ok tNext =>
-          .ok (.assertGuard condSv expected (appendObs accObs opObs) tNext)
+          .ok (.assertGuard condSv expected (appendObs accObs opObs) tNext
+            (.abort msg unwind f.mem))
         | .error e => .error e
       else .error (f.err (.unsupportedTerm bb.terminator))
   | .call callee args dst optTgt _ =>

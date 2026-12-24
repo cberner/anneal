@@ -41,6 +41,11 @@ class TestCheckFixturesLean(unittest.TestCase):
         self.assertEqual(by_id["mir_wp_stability_api/v1_sysroot"].panic, "unwind")
         self.assertEqual(by_id["mir_wp_stability_api/v2_calls"].panic, "abort")
         self.assertEqual(by_id["profile_v2_core_contracts"].edition, "2024")
+        occupancy = by_id["profile_v2_occupancy"]
+        self.assertEqual(occupancy.crate_name, "occupancy")
+        self.assertEqual(occupancy.edition, "2024")
+        self.assertEqual(occupancy.panic, "abort")
+        self.assertTrue(occupancy.overflow_checks)
         self.assertTrue(
             by_id["profile_v2_overflow/GuardedProof"].overflow_checks
         )

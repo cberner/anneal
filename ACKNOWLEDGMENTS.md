@@ -165,7 +165,9 @@ exhaustive.
   vector load and store helpers in two end-to-end verification fixtures.
 - Christopher Berner and the [redb] contributors supplied the B-tree page
   builders, deletion plans, and split calculations that guided Anneal's
-  Tree Borrows models and the pinned builder example.
+  Tree Borrows models and the pinned builder example. Their
+  [leaf occupancy rules][redb-occupancy] also supplied the byte counts,
+  split decision and merge threshold for the symbolic execution fixture.
 - Christopher Berner's [`raptorq`][raptorq] supplied the GF(256) multiplication
   with two `while` loops that an end-to-end regression test verifies from its
   loop-header invariants.
@@ -246,6 +248,7 @@ and bundled static assets, see
 [p0668r5]: https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0668r5.html
 [p0982r1]: https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0982r1.html
 [redb]: https://github.com/cberner/redb/tree/9203dbccaaf0021baab2898820f32888c4120197
+[redb-occupancy]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/btree_base.rs
 [raptorq]: https://github.com/cberner/raptorq/tree/f5fa585754806e369b0311a23e93a5a98eb97a66
 [x86-tso-paper]: https://doi.org/10.1007/978-3-642-03359-9_27
 [xxh3-rust]: https://github.com/cberner/xxh3/tree/9a1ebc79489fdd846c5bf73cee808c26bb9219ed

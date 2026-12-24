@@ -197,13 +197,35 @@ noncomputable def runV3 (order : ByteOrder) (target : CaptureTarget) :
     | .step t => evalStepTbWith (programV3 target) { bodyMeta := [] } 0 t
     | r => r
 
+-- Factor out the common entry computation. The two-step reductions
+-- otherwise repeat the argument and Tree Borrows checks for each read
+-- of a field of the initial state.
+noncomputable def initialV3 : StateTb where
+  frames := [FrameTb.mk 1
+    { defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := initLocalsLoop body query.args 0 body.locals } [.none, .none]]
+  nextFrameId := 2
+  nextTag := 1
+  tbState := { frames := [{ frameId := 1, protectedTags := [] }]
+               allocTrees := [] }
+  memTags := []
+  allocRootTags := []
+  mem := entryMemoryWithCaller query.callerMem
+
+theorem initV3 [ByteOrder] (target : CaptureTarget) :
+    initStateTbWith (programV3 target) { bodyMeta := [] } query =
+      .ok initialV3 :=
+  rfl
+
 /-- It returns the bytes in the order of the machine. -/
 theorem v3_bytes_follow_machine (target : CaptureTarget) :
     runV3 littleEndian target = .done (.returned
         ⟨.array [byte 4, byte 3, byte 2, byte 1], ⟨[]⟩⟩) ∧
       runV3 bigEndian target = .done (.returned
-        ⟨.array [byte 1, byte 2, byte 3, byte 4], ⟨[]⟩⟩) :=
-  ⟨rfl, rfl⟩
+        ⟨.array [byte 1, byte 2, byte 3, byte 4], ⟨[]⟩⟩) := by
+  unfold runV3
+  rw [@initV3 littleEndian, @initV3 bigEndian]
+  exact ⟨rfl, rfl⟩
 
 /-- Whether the machine `order` admits it. -/
 noncomputable def admitsV3 (order : ByteOrder) (target : CaptureTarget) :

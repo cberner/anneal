@@ -14,7 +14,7 @@ use anneal_testkit::VerifyReceipt;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::common::run_request;
+use crate::common::{run_request, structs_request};
 
 const CORE_CONTRACTS_LIB: &str = include_str!("../fixtures/profile_v2_core_contracts/lib.rs");
 const CORE_CONTRACTS_SPEC: &str = include_str!("../fixtures/profile_v2_core_contracts/Spec.lean");
@@ -335,6 +335,35 @@ end Spec
     fs::write(lean_dir.join("Spec.lean"), bad_post).unwrap();
     let neg3_name = "core-contracts-wrong-postcondition";
     run_request(dir.path(), neg3_name, &request).expect_proof_failed();
+}
+
+/// Verify all four leaf occupancy functions over every valid input. The
+/// strict merge threshold matters when the used size is exactly one third.
+pub(crate) fn verifies_leaf_occupancy() {
+    let dir = TempDir::new().unwrap();
+    let rust = dir.path().join("rust");
+    let lean = dir.path().join("lean");
+    fs::create_dir(&rust).unwrap();
+    fs::create_dir(&lean).unwrap();
+    let source = include_str!("../fixtures/profile_v2_occupancy/lib.rs");
+    fs::write(rust.join("lib.rs"), source).unwrap();
+    fs::write(lean.join("Spec.lean"), include_str!("../fixtures/profile_v2_occupancy/Spec.lean"))
+        .unwrap();
+    fs::write(lean.join("Proof.lean"), include_str!("../fixtures/profile_v2_occupancy/Proof.lean"))
+        .unwrap();
+
+    let mut request = structs_request(&rust, &lean, "occupancy", json!({"kind": "crate"}));
+    request["compilation"]["edition"] = json!("2024");
+    request["compilation"]["panic"] = json!("abort");
+    request["compilation"]["overflow_checks"] = json!(true);
+    let ok = run_request(dir.path(), "occupancy", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+
+    let changed = source.replace("used < capacity / 3", "used <= capacity / 3");
+    assert_ne!(source, changed);
+    fs::write(rust.join("lib.rs"), changed).unwrap();
+    run_request(dir.path(), "occupancy-inclusive", &request).expect_proof_failed();
 }
 
 /// Verifies Profile v2 `TerminatorKind.sysrootCall` for

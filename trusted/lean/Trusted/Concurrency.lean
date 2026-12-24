@@ -1433,7 +1433,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .ptrNull _ _, _ | .ptrIsNull _ _, _ | .ptrIsAligned _ _, _
   | .ptrSliceFromRawParts _ _, _ | .nonNullNewUnchecked _, _
   | .manuallyDropNew _, _ | .manuallyDropIntoInner _, _
-  | .optionUnwrap _, _ | .tryBranchOption _, _ | .fromResidualOption _, _
+  | .optionFallback _, _ | .optionUnwrap _, _ | .tryBranchOption _, _ | .fromResidualOption _, _
   | .tryBranchResult _ _, _ | .fromResidualResult _ _, _
   | .simdSplat _, _ | .simdFromArray _, _ | .simdToArray _, _ =>
     .ok []
@@ -1446,6 +1446,8 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
         .ok [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
                size := lay.size }]
       | _, _ => .ok []
+  -- V2 loads the whole Option with loadOptionRefV2, even though the
+  -- Tree Borrows operation below only reads its discriminant.
   | .resultIsOk _ _, [(.ref _ ty, .ptr p)]
   | .resultIsErr _ _, [(.ref _ ty, .ptr p)]
   | .optionIsSome _, [(.ref _ ty, .ptr p)]
@@ -3250,6 +3252,52 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   | .sliceIndexRange reqMut elem, [(.ref _ (.slice _), argVal), _]
   | .sliceIndexRangeFrom reqMut elem, [(.ref _ (.slice _), argVal), _] =>
     .ok ([], sliceRetag reqMut (.slice elem) argVal tmeta.implicitWrites)
+  -- Match execCoreCallTb's tag read and separate full receiver retag.
+  | .optionIsSome _, [(.ref _ (.option (.int .isize false)), .ptr p)]
+  | .optionIsNone _, [(.ref _ (.option (.int .isize false)), .ptr p)] =>
+    let reads := match p.allocId with
+      | some aid => [MemAccess.mk .read aid p.offsetBytes.toNat IntWidth.isize.byteSize]
+      | none => []
+    .ok (reads, sliceRetag .shared (.option (.int .isize false)) (.ptr p)
+      tmeta.implicitWrites)
+  | .optionIsSome _, [(.ref _ ty, v)]
+  | .optionIsNone _, [(.ref _ ty, v)] =>
+    match nonAtomicCoreOpAccesses mem op argVals with
+    | .error k => .error k
+    | .ok accs => .ok (accs, sliceRetag .shared ty v tmeta.implicitWrites)
+  | .tryBranchOption (.ref .shared (.slice (.int w s))), [(ty, v)] =>
+    -- The Some arm retags the input and reborrows the view for
+    -- Continue. Neither call has per-field metadata for these wrappers.
+    let tags := tbReborrowValAccesses vtables [] (some 1)
+      .fnEntry tmeta.implicitWrites ty v recvFacts none
+    match v with
+    | .adtVal 1 (.tuple [x]) =>
+      .ok ([], tags ++ tbReborrowValAccesses vtables [] none .default_ false
+        (.ref .shared (.slice (.int w s))) x { isFreeze := true } none)
+    | _ => .ok ([], tags)
+  | .arrayTryFromSlice (.int w _) n, [(.ref .shared ty, .slicePtr p len)] =>
+    let tags := sliceRetag .shared ty (.slicePtr p len) tmeta.implicitWrites
+    if !Nat.beq n len.toNat || Nat.beq n 0 then .ok ([], tags)
+    else match p.allocId with
+      | none => .error .undefined
+      | some aid =>
+        .ok ([{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat,
+                size := n * w.byteSize }], tags)
+  | .rangeIntoIter, _ => .ok ([], [])
+  | .rangeNext, [(.ref .mut (.range (.int .isize false)), .ptr p)] =>
+    -- As in execCoreCallTb, exhaustion still reads the entire range.
+    let usize := MirTy.int .isize false
+    let tags := sliceRetag .mut (.range usize) (.ptr p) tmeta.implicitWrites
+    match p.allocId, execCoreCallOpWithMemOutcome mem op argVals (.option usize) with
+    | _, .fault k => .error k
+    | _, .panicked => .error .unsupported
+    | none, _ => .error .undefined
+    | some aid, .ok item _ =>
+      let off := p.offsetBytes.toNat
+      let writes : List MemAccess := match item with
+        | .optionVal none => []
+        | _ => [{ kind := .write, allocId := aid, offset := off, size := 8 }]
+      .ok ({ kind := .read, allocId := aid, offset := off, size := 16 } :: writes, tags)
   | .sliceGetRange elem,
       [(.ref .shared (.slice _), .slicePtr p len), (_, .range lo hi)] =>
     let tags := sliceRetag .shared (.slice elem) (.slicePtr p len) tmeta.implicitWrites

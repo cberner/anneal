@@ -2507,6 +2507,64 @@ noncomputable def evalAtomicRmwIntVal (op : AtomicRmwBinOp) (w : IntWidth)
   | .min =>
     .ok (if decide (decodeScalar rhs < decodeScalar cur) then rhs else cur)
 
+/-- Capture represents a word option directly and a pair option using
+rustc's enum and tuple layouts. Keep those encodings distinct. -/
+noncomputable def indexOptionInner : MirTy → Option MirTy
+  | .option (.int .isize false) => some (.int .isize false)
+  | .adtEnum _ [.struct_ _ [], .struct_ _
+      [(.struct_ l [.int .isize false, .int .isize false])]] =>
+    some (.struct_ l [.int .isize false, .int .isize false])
+  | _ => none
+
+/-- Read the active variant before calling a mapper or choosing a fallback. -/
+noncomputable def readIndexOption (ty : MirTy) (v : Val) :
+    Except FaultKind (MirTy × Option Val) :=
+  match indexOptionInner ty with
+  | none => .error .unsupported
+  | some inner =>
+    if !checkValV2 v ty then .error .undefined
+    else
+      match ty, v with
+      | .option _, .optionVal payload => .ok (inner, payload)
+      | .adtEnum _ _, .adtVal 0 (.tuple []) => .ok (inner, none)
+      | .adtEnum _ _, .adtVal 1 (.tuple [x]) => .ok (inner, some x)
+      | _, _ => .error .undefined
+
+/-- `unwrap_or` and `unwrap_or_default`, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, library/core/src/option.rs:
+1035-1043 and 1090-1098, default.rs:169 and tuple.rs:124-128:
+
+> Some(x) => x,
+> None => default,
+> None => T::default(),
+> default_impl! { usize, 0, "Returns the default value of `0`" }
+> ($({ let x: $T = Default::default(); x},)+)
+
+A supplied argument has already been evaluated, even for Some. Only the
+implicit default case constructs a zero or pair of zeros on None. -/
+noncomputable def execOptionFallback (m : MemoryState) (useDefault : Bool)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
+  match args with
+  | [] => .fault .unsupported
+  | (ty, v) :: rest =>
+    match readIndexOption ty v with
+    | .error k => .fault k
+    | .ok (inner, opt) =>
+      if !MirTy.beq inner dstTy then .fault .unsupported
+      else
+        match useDefault, rest with
+        | false, [(t, x)] =>
+          if !MirTy.beq t inner then .fault .unsupported
+          else if !checkValV2 x t then .fault .undefined
+          else .ok (opt.getD x) m
+        | true, [] =>
+          match opt, inner with
+          | some x, _ => .ok x m
+          | none, .int .isize false => .ok (iteratorUsize 0) m
+          | none, .struct_ _ _ => .ok (.tuple [iteratorUsize 0, iteratorUsize 0]) m
+          | _, _ => .fault .unsupported
+        | _, _ => .fault .unsupported
+
 /-- Execute a `CoreContracts` operation returning `CoreCallOutcome`, so the
 safe unconditional panics of `sliceIndexRange`, `sliceIndexRangeFrom`,
 `sliceIndexRangeTo`, `sliceSplitAt`, `sliceCopyFromSlice`, `sliceCopyWithin`,
@@ -2644,6 +2702,7 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
   | .sliceAsChunksMut elem n, args => execSliceAsChunksMutCall m elem n args dstTy
   | .sliceSplitAt reqMut elem, args =>
     execSliceSplitAtCall m reqMut elem args dstTy
+  | .optionFallback useDefault, args => execOptionFallback m useDefault args dstTy
   | .optionUnwrap inner, [(.option inInner, .optionVal optV)] =>
     if !MirTy.beq inner inInner || !MirTy.beq inner dstTy then
       .fault .unsupported

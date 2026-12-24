@@ -46,7 +46,7 @@ use super::prov_scalar_and_ptr_splice_probes::{
     render_lean_query_literal, scalar_val, slice_arg, width_str,
 };
 
-const BATCH_TB_LEAN_PREAMBLE: &str = "\
+pub(super) const BATCH_TB_LEAN_PREAMBLE: &str = "\
 import Trusted.MirAst
 import Trusted.MirModel
 import Trusted.MirSemantics.Step

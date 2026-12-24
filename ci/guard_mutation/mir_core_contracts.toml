@@ -2335,6 +2335,30 @@ sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "page_option_fallback"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Keep implicit and explicit Option fallback signatures distinct"
+anchor = "  | .optionFallback useDefault, args => execOptionFallback m useDefault args dstTy"
+replacement = "  | .optionFallback useDefault, args => execOptionFallback m (!useDefault) args dstTy"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_option_fallback"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_some"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Option::unwrap_or uses the payload on Some"
+anchor = "          else .ok (opt.getD x) m"
+replacement = "          else .ok x m"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_option_fallback"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_slice_get_range_bounds"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"

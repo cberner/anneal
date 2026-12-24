@@ -1455,6 +1455,7 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
           | none => .fault .unsupported
           | some retTy =>
             match via with
+            | .optionMap => .fault .unsupported
             | .refPartialEq _ =>
               if !MirTy.beq retTy .bool || !MirTy.beq dstTy .bool ||
                   !Nat.beq args.length 2 then
@@ -2176,16 +2177,133 @@ noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
     bodyFakeAddressOfValidV2 callee &&
     callee.locals.all (recTyWfV2 Option.none)
 
+/-- Enter a checked direct callee or callback. The calling frame already
+reflects evaluation of all call operands. Both paths use the same argument
+validation, FnEntry reborrows and protector lifetime. -/
+noncomputable def enterCalleeTb (progMeta : TbProgramMeta) (p : Program)
+    (f : FrameTb) (rest : List FrameTb) (st1 : StateTb)
+    (callee : DefId) (calleeBody : Body) (typedArgs : List (MirTy × Val))
+    (argTags : List TbTagVal) (dst : Place) (target : Option BasicBlockId) :
+    StepResult StateTb TerminalOut :=
+  let paramTys := (calleeBody.locals.drop 1).take calleeBody.argumentCount
+  let argVals := argValues typedArgs
+  let calleeMeta := lookupBodyTbMeta callee calleeBody.tbMeta progMeta.bodyMeta
+  if !typedArgsMatchV2 typedArgs paramTys ||
+      !checkArgsMatchV2 argVals paramTys then .fault .unsupported
+  else if !entryRefsValidTb calleeMeta st1.mem 1 paramTys argVals p.vtables ||
+      ((calleeMeta.implicitWrites ||
+          paramTys.any (fun t =>
+            tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+          (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
+        !spansPairwiseDisjoint
+          (tbEntryValueSpans calleeMeta st1.mem 1 paramTys argVals p.vtables)) then
+    .fault .undefined
+  else
+    let calleeFid := st1.nextFrameId
+    match miriBeginFrame st1.tbState calleeFid with
+    | .err _ _ => .fault .undefined
+    | .ok tbBegin =>
+      let st2 := { st1 with nextFrameId := calleeFid + 1, tbState := tbBegin }
+      match tbRetagParamsLoop calleeMeta st2 (Option.some calleeFid)
+          1 paramTys argVals argTags p.vtables with
+      | .error k => .fault k
+      | .ok (st3, retaggedArgTags) =>
+        let calleeTb : FrameTb := {
+          frameId := calleeFid
+          frame := {
+            defId := callee, blockIdx := 0, stmtIdx := 0
+            locals := initLocalsLoop calleeBody argVals 0 calleeBody.locals
+            retDst? := Option.some dst, retTarget? := target
+          }
+          localTags := tbInitCallLocalTags calleeBody.argumentCount
+            retaggedArgTags 0 calleeBody.locals
+        }
+        .step { st3 with frames := calleeTb :: f :: rest }
+
+/-- A capture-free closure has no fields and alignment one. FnOnce may
+take it by value. The shim for Fn or FnMut borrows its empty environment.
+This uses an aligned non-null zero-sized pointer. No byte in a caller
+allocation is part of that borrow.
+
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/core/src/ptr/mod.rs:221:
+> Forge an allocation of size zero at any sufficiently aligned non-null address.
+
+See also compiler/rustc_mir_transform/src/shim.rs:99-109 at that pin and
+the resolution checks in `closures::resolve_adapter`. -/
+noncomputable def emptyCallbackReceiverTb (envTy param : MirTy) : Option Val :=
+  match envTy with
+  | .struct_ l [] =>
+    if !Nat.beq l.size 0 || !Nat.beq l.alignLog2 0 then Option.none
+    else
+      match param with
+      | .ref _ t =>
+        if MirTy.beq t envTy then Option.some (.ptr ⟨Option.none, 1, .isize⟩)
+        else Option.none
+      | _ => if MirTy.beq param envTy then Option.some (.tuple []) else Option.none
+  | _ => Option.none
+
+/-- Reconstruct the declared Option encoding for both arms of map. -/
+noncomputable def wrapIndexOptionTb (dstTy : MirTy) (result : Option Val) :
+    Except FaultKind Val :=
+  match indexOptionInner dstTy with
+  | Option.none => .error .unsupported
+  | Option.some inner =>
+    match dstTy, result with
+    | .option _, v => .ok (.optionVal v)
+    | .adtEnum _ _, Option.none => .ok (.adtVal 0 (.tuple []))
+    | .adtEnum _ _, Option.some x =>
+      if checkValV2 x inner then .ok (.adtVal 1 (.tuple [x])) else .error .undefined
+    | _, _ => .error .unsupported
+
+/-- Write a contract result when no callback needs to run. -/
+noncomputable def finishCallbackTb (body : Body) (f : FrameTb)
+    (rest : List FrameTb) (st : StateTb) (dst : Place) (dstTy : MirTy)
+    (target : BasicBlockId) (result : Val) : StepResult StateTb TerminalOut :=
+  match writePlaceTb body.locals f.frame.locals f.localTags st dst dstTy result .none with
+  | .error k => .fault k
+  | .ok (locals, tags, st1) =>
+    jumpToBlockTb { f with frame := { f.frame with locals := locals }
+                           localTags := tags } rest st1 target
+
+/-- The None branch does not enter a callback frame. The Some branch
+passes exactly the payload. evalReturnToCallerTb wraps the callback's
+result at the original call site. See `CallVia.optionMap`. -/
+noncomputable def evalOptionMapTb (progMeta : TbProgramMeta) (p : Program)
+    (body : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (callee : DefId) (cb : Body) (args : List (MirTy × Val))
+    (dst : Place) (dstTy : MirTy) (target : BasicBlockId) :
+    StepResult StateTb TerminalOut :=
+  match args, cb.locals, indexOptionInner dstTy with
+  | [(ty, opt), (envTy, .tuple [])], ret :: param :: input :: _, Option.some output =>
+    if !Nat.beq cb.argumentCount 2 || !MirTy.beq ret output then .fault .unsupported
+    else
+      match readIndexOption ty opt, emptyCallbackReceiverTb envTy param with
+      | .error k, _ => .fault k
+      | _, Option.none => .fault .unsupported
+      | .ok (inner, payload), Option.some receiver =>
+        if !MirTy.beq input inner then .fault .unsupported
+        else match payload with
+          | Option.none =>
+            match wrapIndexOptionTb dstTy Option.none with
+            | .error k => .fault k
+            | .ok v => finishCallbackTb body f rest st dst dstTy target v
+          | Option.some x =>
+            enterCalleeTb progMeta p f rest st callee cb
+              [(param, receiver), (input, x)] [.none, .none] dst (Option.some target)
+  | _, _, _ => .fault .unsupported
+
 /-- Evaluate intra-crate call under Tree Borrows (pushing protector frame
 and retagging arguments with `.fnEntry`). -/
 noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
     (callerBody : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
     (callee : DefId) (args : List Operand) (dst : Place)
-    (target : Option BasicBlockId) (unwind : UnwindAction) :
+    (target : Option BasicBlockId) (unwind : UnwindAction)
+    (via : Option CallVia := Option.none) :
     StepResult StateTb TerminalOut :=
   match target with
   | Option.none => .fault .unsupported
-  | Option.some _ =>
+  | Option.some exit =>
     match callUnwindAllowedV2 p.panicStrategy unwind with
     | false => .fault .unsupported
     | true =>
@@ -2212,11 +2330,10 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
                 | Option.none => true)) then
           .fault .unsupported
         else
-          let paramTys := (calleeBody.locals.drop 1).take calleeBody.argumentCount
           match getElem? calleeBody.locals 0 with
           | Option.none => .fault .unsupported
           | Option.some retTy =>
-            if !MirTy.beq retTy dstTy then .fault .unsupported
+            if via.isNone && !MirTy.beq retTy dstTy then .fault .unsupported
             else
               match evalArgOperandsTb callerBody.locals f.frame.locals
                   f.localTags st args with
@@ -2226,43 +2343,17 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
                 | Option.none => .fault .unsupported
                 | Option.some .dead => .fault .undefined
                 | Option.some _ =>
-                  let argVals := argValues typedArgs
-                  let calleeMeta := lookupBodyTbMeta callee calleeBody.tbMeta progMeta.bodyMeta
-                  if !typedArgsMatchV2 typedArgs paramTys ||
-                      !checkArgsMatchV2 argVals paramTys then .fault .unsupported
-                  else if !entryRefsValidTb calleeMeta st1.mem 1 paramTys argVals p.vtables ||
-                      ((calleeMeta.implicitWrites ||
-                          paramTys.any (fun t =>
-                            tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
-                          (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
-                        !spansPairwiseDisjoint
-                          (tbEntryValueSpans calleeMeta st1.mem 1 paramTys argVals p.vtables)) then
-                    .fault .undefined
-                  else
-                    let calleeFid := st1.nextFrameId
-                    match miriBeginFrame st1.tbState calleeFid with
-                    | .err _ _ => .fault .undefined
-                    | .ok tbBegin =>
-                      let st2 := { st1 with nextFrameId := calleeFid + 1, tbState := tbBegin }
-                      match tbRetagParamsLoop calleeMeta st2 (Option.some calleeFid)
-                          1 paramTys argVals argTags p.vtables with
-                      | .error k => .fault k
-                      | .ok (st3, retaggedArgTags) =>
-                        let calleeTb : FrameTb := {
-                          frameId := calleeFid
-                          frame := {
-                            defId := callee, blockIdx := 0, stmtIdx := 0
-                            locals := initLocalsLoop calleeBody argVals 0 calleeBody.locals
-                            retDst? := Option.some dst, retTarget? := target
-                          }
-                          localTags := tbInitCallLocalTags calleeBody.argumentCount
-                            retaggedArgTags 0 calleeBody.locals
-                        }
-                        .step { st3 with
-                          frames := calleeTb ::
-                            { f with
-                              frame := { f.frame with locals := locals1 }
-                              localTags := lTags1 } :: rest }
+                  let caller := { f with
+                    frame := { f.frame with locals := locals1 }
+                    localTags := lTags1 }
+                  match via with
+                  | Option.none =>
+                    enterCalleeTb progMeta p caller rest st1 callee calleeBody
+                      typedArgs argTags dst target
+                  | Option.some .optionMap =>
+                    evalOptionMapTb progMeta p callerBody caller rest st1 callee
+                      calleeBody typedArgs dst dstTy exit
+                  | _ => .fault .unsupported
       | _, _ => .fault .unsupported
 
 /-- Evaluate virtual trait-object method dispatch `TerminatorKind.vtableCall`
@@ -2556,6 +2647,8 @@ noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
                     match callerBb.terminator, retVal with
                     | .call _ _ _ _ _, _ => .ok retVal
                     | .callNe _ _ _ _ _, .bool b => .ok (.bool !b)
+                    | .callVia .optionMap _ _ _ _ _, _ =>
+                      wrapIndexOptionTb dstTy (Option.some retVal)
                     | .vtableCall _ _ _ _ _ _, _ => .ok retVal
                     | .callIndirect _ _ _ _ _ _, _ => .ok retVal
                     | _, _ => .error .unsupported
@@ -2606,7 +2699,7 @@ noncomputable def propagateUnwindTb (p : Program) (st : StateTb) :
         else
           match callerBb.terminator with
           | .call _ _ _ _ uw | .callNe _ _ _ _ uw | .vtableCall _ _ _ _ _ uw
-          | .callIndirect _ _ _ _ _ uw =>
+          | .callVia .optionMap _ _ _ _ uw | .callIndirect _ _ _ _ _ uw =>
             match uw with
             | .cleanup tgt =>
               match getElem? callerBody.basicBlocks tgt with

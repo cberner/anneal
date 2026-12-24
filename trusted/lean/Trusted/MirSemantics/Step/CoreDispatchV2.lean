@@ -2111,7 +2111,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .ptrWriteUnaligned _
   | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .optionIsSome _
-  | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
+  | .optionFallback _ | .optionIsNone _ | .optionTake _ | .optionUnwrap _
+  | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
   | .defaultVal _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _
   | .unitPartialEq _
@@ -2587,6 +2588,25 @@ noncomputable def tbUnwrapAdtOptionTag (inner : MirTy) (t0 : TbTagVal) :
   | .some (.seq [tv]) => .ok tv
   | _ => if tyHasRefV2 inner || tyHasRawPtrTb inner then .error .unsupported else .ok .none
 
+/-- Enforce the non-pointer case of `tbCheckMemProvOk` before a v2
+integer decoder sees the bytes. An allocation-relative offset is not an
+integer address (see `tbValBytesProvOk`). The caller checks the type and
+extent. No bytes are consumed on a length mismatch. -/
+noncomputable def tbReadIntegerBytes (st : StateTb) (p : PtrVal)
+    (tag : TbTagVal) (size : Nat) : Except FaultKind StateTb :=
+  let off := p.offsetBytes.toNat
+  match tbAccessMem st p.allocId (tbExtractPtrTag? tag) off size .read with
+  | .error k => .error k
+  | .ok st1 =>
+    match p.allocId with
+    | Option.none => .error .undefined
+    | Option.some aid =>
+      match findAllocation aid st1.mem.allocations with
+      | Option.none => .error .undefined
+      | Option.some a =>
+        if tbBytesHaveNoProv ((a.bytes.drop off).take size) then .ok st1
+        else .error .unsupported
+
 /-- Execute `CoreCallOp` with Tree Borrows tag propagation and reborrowing,
 running a transient `FnEntry` retag over the full input slice for slice core
 calls, delegating core value/memory semantics to `execCoreCallOpWithMemOutcome`,
@@ -2710,6 +2730,33 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
       | .fault k => (.fault k, .none, st1)
       | .panicked => (.panicked, .none, st1)
       | .ok resV mem2 => reborrowRes st1 resV mem2 selfTag
+  -- The blanket IntoIterator implementation returns "self". For usize,
+  -- next compares both fields but writes only the start field, only on
+  -- Some: "if self.start < self.end" and
+  -- "self.start = unsafe { Step::forward_unchecked(old, 1) };".
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/core/src/iter/traits/collect.rs:316-325, iter/range.rs:899-908.
+  | .rangeIntoIter, [(.range (.int .isize false), .range _ _)], [_] => execPure .none
+  | .optionFallback useDefault, _, _ =>
+    (execOptionFallback st.mem useDefault args dstTy, .none, st)
+  | .rangeNext, [(.ref .mut (.range (.int .isize false)), .ptr p)], [t0] =>
+    runSlice .mut .mut (.range (.int .isize false)) (.ptr p) t0 fun st1 tag =>
+      let off := p.offsetBytes.toNat
+      let loan := tbExtractPtrTag? tag
+      match tbReadIntegerBytes st1 p tag 16 with
+      | .error k => (.fault k, .none, st1)
+      | .ok st2 =>
+        match execCoreCallOpWithMemOutcome st2.mem op args dstTy with
+        | .ok (.optionVal Option.none) mem2 => (.ok (.optionVal Option.none) mem2, .none, st2)
+        | .ok v mem2 =>
+          match tbAccessMem st2 p.allocId loan off 8 .write, p.allocId with
+          | .error k, _ => (.fault k, .none, st2)
+          | _, Option.none => (.fault .undefined, .none, st2)
+          | .ok st3, Option.some aid =>
+            let tags := tbClearMemTagsRange aid off 8 st3.memTags
+            (.ok v mem2, .none, { st3 with mem := mem2, memTags := tags })
+        | .fault k => (.fault k, .none, st2)
+        | .panicked => (.fault .unsupported, .none, st2)
   | .sliceGetRange elem, [(.ref .shared (.slice inElem), .slicePtr p len), _], t0 :: _ =>
     if !MirTy.beq elem inElem then (.fault .unsupported, .none, st)
     else runSlice .shared .shared (.slice elem) (.slicePtr p len) t0 fun st1 selfTag =>
@@ -2774,10 +2821,52 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
               let cleared := tbClearMemTagsRange aid p.offsetBytes.toNat lay.size st1.memTags
               let tags2 := tbRecordValTags aid p.offsetBytes.toNat ty srcVal tSrc cleared
               (.ok oldVal mem2, oldTv, { st1 with mem := mem2, memTags := tags2 })
-  | .optionIsSome inner, [(.ref inMut (.adtEnum l vs), .ptr p)], t0 :: _
-  | .optionIsNone inner, [(.ref inMut (.adtEnum l vs), .ptr p)], t0 :: _ =>
-    let optTy : MirTy := .adtEnum l vs
-    if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy .bool then
+  -- Preserve the shared loan when ? takes the Some arm of a checked
+  -- subslice. Both Some and Continue wrap a one-field payload.
+  -- "Some(v) => ControlFlow::Continue(v),"
+  -- "None => ControlFlow::Break(None),"
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/core/src/option.rs:2779-2784.
+  | .tryBranchOption (.ref .shared (.slice (.int _ _))),
+      [(.adtEnum l vs, v)], [t0] =>
+    match tbBeginTransientSliceCall tmeta recvFacts st (.adtEnum l vs) v t0 vtables with
+    | .error k => (.fault k, .none, st)
+    | .ok (fid, st1, inputTag) =>
+      tbEndTransientSliceCall fid (
+        match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
+        | .fault k => (.fault k, .none, st1)
+        | .panicked => (.fault .unsupported, .none, st1)
+        | .ok (.adtVal 0 fields) mem2 => reborrowRes st1 (.adtVal 0 fields) mem2 inputTag
+        | .ok result mem2 => (.ok result mem2, .none, st1))
+  -- The owned array conversion reads through the protected slice on
+  -- length equality. See execSliceToArrayCall for the pinned TryFrom impl.
+  | .arrayTryFromSlice (.int w s) n,
+      [(.ref .shared (.slice elem), .slicePtr p len)], [t0] =>
+    if !MirTy.beq elem (.int w s) then (.fault .unsupported, .none, st)
+    else runSlice .shared .shared (.slice elem) (.slicePtr p len) t0 fun st1 tag =>
+      let readSt : Except FaultKind StateTb :=
+        if Nat.beq len.toNat n && !Nat.beq n 0 then
+          tbReadIntegerBytes st1 p tag (n * w.byteSize)
+        else .ok st1
+      match readSt with
+      | .error k => (.fault k, .none, st1)
+      | .ok st2 => (execSliceToArrayCall st2.mem op args dstTy, .none, st2)
+  -- The same discriminant test works for the primitive Option model.
+  -- "matches!(*self, Some(_))" and "!self.is_some()"
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/core/src/option.rs:632-634,681-683.
+  -- Keep the receiver loan over the whole Option. Reading a primitive
+  -- discriminant only consumes its tag, even with an inactive payload.
+  -- "self.read_immediate(&self.project_field(op, tag_field)?)?"
+  -- compiler/rustc_const_eval/src/interpret/discriminant.rs:95-100,
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+  | .optionIsSome inner, [(.ref inMut optTy, .ptr p)], [t0]
+  | .optionIsNone inner, [(.ref inMut optTy, .ptr p)], [t0] =>
+    let valid := match optTy with
+      | .adtEnum _ vs => adtOptionShapeV2 inner vs
+      | .option (.int .isize false) => MirTy.beq inner (.int .isize false)
+      | _ => false
+    if !valid || !MirTy.beq dstTy .bool then
       (.fault .unsupported, .none, st)
     else
       match layoutOfTyV2 optTy with
@@ -2786,6 +2875,8 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
         runSlice .shared inMut optTy (.ptr p) t0 fun st1 selfTag =>
           let stReadRes : Except FaultKind StateTb :=
             if Nat.beq lay.size 0 then .ok st1
+            else if MirTy.beq optTy (.option (.int .isize false)) then
+              tbReadIntegerBytes st1 p selfTag IntWidth.isize.byteSize
             else
               tbAccessMem st1 p.allocId (tbExtractPtrTag? selfTag)
                 p.offsetBytes.toNat lay.size .read

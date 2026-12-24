@@ -300,10 +300,9 @@ pub(super) struct ClosureCall {
     pub(super) args: Vec<ir::Operand>,
 }
 
-/// Locals appended after a MIR body's own locals to hold untupled closure
 /// Appended locals, current-block prelude statements, and synthesized
-/// continuation basic blocks created when lowering untupled closure calls or
-/// elaborated drop glue.
+/// continuation basic blocks for closure calls, closed sysroot methods
+/// and elaborated drop glue.
 ///
 /// A captured `Call` takes only unprojected locals and constants as operands
 /// (`Trusted.MirSemantics.moveDefinitelyDisjoint`), so the field operand
@@ -474,6 +473,123 @@ fn fn_trait_call_on_closure<'tcx>(
     matches!(self_ty.kind(), ty::Closure(..)).then_some((kind, self_ty))
 }
 
+enum EnvAdapter {
+    Direct,
+    ReborrowMutToShared,
+    BorrowOwnedToRef(ir::Mutability),
+}
+
+/// Both direct Fn* calls and callbacks in closed core contracts must
+/// resolve to the same checked body or receiver adapter.
+fn resolve_adapter<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    callee_did: DefId,
+    generic_args: ty::GenericArgsRef<'tcx>,
+    tupled_ty: ty::Ty<'tcx>,
+) -> Result<EnvAdapter> {
+    let (trait_kind, closure_ty) = fn_trait_call_on_closure(tcx, callee_did, generic_args)
+        .ok_or("expected a closure trait call")?;
+    let ty::Closure(closure_def, closure_args) = *closure_ty.kind() else {
+        return Err("expected a closure receiver".into());
+    };
+    let path = super::generics::canonical_def_path(tcx, closure_def);
+    let Some(closure_kind) = closure_args.as_closure().kind_ty().to_opt_closure_kind() else {
+        return Err(format!("closure `{path}` has no inferred kind"));
+    };
+    let adapter = match (closure_kind, trait_kind) {
+        (ty::ClosureKind::Fn, ty::ClosureKind::Fn)
+        | (ty::ClosureKind::FnMut, ty::ClosureKind::FnMut)
+        | (ty::ClosureKind::FnOnce, ty::ClosureKind::FnOnce) => EnvAdapter::Direct,
+        (ty::ClosureKind::Fn, ty::ClosureKind::FnMut) => EnvAdapter::ReborrowMutToShared,
+        (ty::ClosureKind::Fn, ty::ClosureKind::FnOnce) => {
+            EnvAdapter::BorrowOwnedToRef(ir::Mutability::Shared)
+        }
+        (ty::ClosureKind::FnMut, ty::ClosureKind::FnOnce) => {
+            EnvAdapter::BorrowOwnedToRef(ir::Mutability::Mut)
+        }
+        (ty::ClosureKind::FnMut | ty::ClosureKind::FnOnce, _) => {
+            return Err(format!(
+                "calling {closure_kind:?} closure `{path}` through {trait_kind:?} is unsupported"
+            ));
+        }
+    };
+    match (&adapter, ty::Instance::try_resolve(tcx, typing_env, callee_did, generic_args)) {
+        (
+            EnvAdapter::Direct | EnvAdapter::ReborrowMutToShared,
+            Ok(Some(ty::Instance { def: ty::InstanceKind::Item(resolved), args: resolved_args })),
+        ) if resolved == closure_def
+            && erase(tcx, typing_env, ty::Ty::new_closure(tcx, resolved, resolved_args))?
+                == erase(tcx, typing_env, closure_ty)? => {}
+        (
+            EnvAdapter::BorrowOwnedToRef(_),
+            Ok(Some(ty::Instance {
+                def: ty::InstanceKind::ClosureOnceShim { call_once, track_caller },
+                args: resolved_args,
+            })),
+        ) => {
+            if call_once != callee_did || track_caller {
+                return Err(format!(
+                    "unsupported ClosureOnceShim for `{path}` (track_caller={track_caller})"
+                ));
+            }
+            if closure_ty.needs_drop(tcx, typing_env) {
+                return Err(format!("ClosureOnceShim for `{path}` with drop glue is unsupported"));
+            }
+            if resolved_args.len() != 2
+                || erase(tcx, typing_env, resolved_args.type_at(0))?
+                    != erase(tcx, typing_env, closure_ty)?
+                || erase(tcx, typing_env, resolved_args.type_at(1))?
+                    != erase(tcx, typing_env, tupled_ty)?
+            {
+                return Err(format!(
+                    "ClosureOnceShim arguments for `{path}` disagree with call site"
+                ));
+            }
+        }
+        (_, other) => {
+            return Err(format!(
+                "call of closure `{path}` does not resolve to its body: {other:?}"
+            ));
+        }
+    }
+    Ok(adapter)
+}
+
+/// Authenticate a single-argument, capture-free core callback. Its
+/// ordinary captured body remains responsible for all user computation.
+pub(super) fn static_callback<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    callback: ty::Ty<'tcx>,
+    input: ty::Ty<'tcx>,
+    output: ty::Ty<'tcx>,
+    kind: ty::ClosureKind,
+) -> Result<LocalDefId> {
+    let ty::Closure(did, params) = *callback.kind() else {
+        return Err("expected a static closure".into());
+    };
+    let tuple = ty::Ty::new_tup(tcx, &[input]);
+    let sig = tcx.instantiate_bound_regions_with_erased(params.as_closure().sig());
+    if !params.as_closure().upvar_tys().is_empty()
+        || callback.needs_drop(tcx, env)
+        || sig.inputs() != [tuple]
+        || sig.output() != output
+    {
+        return Err(format!("unsupported static callback {callback:?}"));
+    }
+    let trait_id = tcx.fn_trait_kind_to_def_id(kind).ok_or("missing closure trait")?;
+    let call = tcx
+        .associated_item_def_ids(trait_id)
+        .iter()
+        .copied()
+        .find(|&id| tcx.def_kind(id) == DefKind::AssocFn)
+        .ok_or("missing closure call method")?;
+    let args = tcx.mk_args(&[callback.into(), tuple.into()]);
+    resolve_adapter(tcx, env, call, args, tuple)?;
+    check_static_closure_def(tcx, did)
+}
+
 /// Lower a call `<C as Fn*<Args>>::call*(env, args)` whose `Self` type `C` is
 /// a closure to a direct call of the closure's body, or return `None` when
 /// the callee is not such a call.
@@ -541,12 +657,6 @@ pub(super) fn closure_call<'tcx>(
     args: &[rustc_span::Spanned<mir::Operand<'tcx>>],
     temps: &mut ClosureTemps<'tcx>,
 ) -> Result<Option<ClosureCall>> {
-    enum EnvAdapter {
-        Direct,
-        ReborrowMutToShared,
-        BorrowOwnedToRef(ir::Mutability),
-    }
-
     let Some((trait_kind, closure_ty)) = fn_trait_call_on_closure(tcx, callee_did, generic_args)
     else {
         return Ok(None);
@@ -566,62 +676,7 @@ pub(super) fn closure_call<'tcx>(
     let ty::Tuple(elems) = *tupled_ty.kind() else {
         return Err(format!("closure `{path}` argument is not a tuple: {tupled_ty:?}"));
     };
-    let adapter = match (closure_kind, trait_kind) {
-        (ty::ClosureKind::Fn, ty::ClosureKind::Fn)
-        | (ty::ClosureKind::FnMut, ty::ClosureKind::FnMut)
-        | (ty::ClosureKind::FnOnce, ty::ClosureKind::FnOnce) => EnvAdapter::Direct,
-        (ty::ClosureKind::Fn, ty::ClosureKind::FnMut) => EnvAdapter::ReborrowMutToShared,
-        (ty::ClosureKind::Fn, ty::ClosureKind::FnOnce) => {
-            EnvAdapter::BorrowOwnedToRef(ir::Mutability::Shared)
-        }
-        (ty::ClosureKind::FnMut, ty::ClosureKind::FnOnce) => {
-            EnvAdapter::BorrowOwnedToRef(ir::Mutability::Mut)
-        }
-        (ty::ClosureKind::FnMut | ty::ClosureKind::FnOnce, _) => {
-            return Err(format!(
-                "calling {closure_kind:?} closure `{path}` through {trait_kind:?} is unsupported"
-            ));
-        }
-    };
-    match (&adapter, ty::Instance::try_resolve(tcx, typing_env, callee_did, generic_args)) {
-        (
-            EnvAdapter::Direct | EnvAdapter::ReborrowMutToShared,
-            Ok(Some(ty::Instance { def: ty::InstanceKind::Item(resolved), args: resolved_args })),
-        ) if resolved == closure_def
-            && erase(tcx, typing_env, ty::Ty::new_closure(tcx, resolved, resolved_args))?
-                == erase(tcx, typing_env, closure_ty)? => {}
-        (
-            EnvAdapter::BorrowOwnedToRef(_),
-            Ok(Some(ty::Instance {
-                def: ty::InstanceKind::ClosureOnceShim { call_once, track_caller },
-                args: resolved_args,
-            })),
-        ) => {
-            if call_once != callee_did || track_caller {
-                return Err(format!(
-                    "unsupported ClosureOnceShim for `{path}` (track_caller={track_caller})"
-                ));
-            }
-            if closure_ty.needs_drop(tcx, typing_env) {
-                return Err(format!("ClosureOnceShim for `{path}` with drop glue is unsupported"));
-            }
-            if resolved_args.len() != 2
-                || erase(tcx, typing_env, resolved_args.type_at(0))?
-                    != erase(tcx, typing_env, closure_ty)?
-                || erase(tcx, typing_env, resolved_args.type_at(1))?
-                    != erase(tcx, typing_env, tupled_ty)?
-            {
-                return Err(format!(
-                    "ClosureOnceShim arguments for `{path}` disagree with call site"
-                ));
-            }
-        }
-        (_, other) => {
-            return Err(format!(
-                "call of closure `{path}` does not resolve to its body: {other:?}"
-            ));
-        }
-    }
+    let adapter = resolve_adapter(tcx, typing_env, callee_did, generic_args, tupled_ty)?;
     let env_ty = env.node.ty(body, tcx);
     let expected_caller_env = tcx.closure_env_ty(closure_ty, trait_kind, tcx.lifetimes.re_erased);
     if erase(tcx, typing_env, env_ty)? != erase(tcx, typing_env, expected_caller_env)? {
@@ -936,8 +991,9 @@ fn is_admitted_generic_closure_call<'tcx>(
 ///   [`closure_call`] lowers or refuses) or a returning call to a
 ///   monomorphized crate-local generic function / trait impl method
 ///   ([`is_admitted_generic_closure_call`]); its destination may never
-///   mention a closure. Passing a closure to external functions, diverging
-///   calls, tail calls, or indirect calls stays refused.
+///   mention a closure. The only sysroot exceptions are checked calls
+///   that themselves lower the callback to a static call, including
+///   `Ref{Mut}::map_split` and `Option::map`.
 pub(super) fn check_closure_escapes<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
@@ -1037,6 +1093,12 @@ pub(super) fn check_closure_escapes<'tcx>(
                 if target.is_some()
                     && !dest_mentions
                     && is_admitted_generic_closure_call(tcx, local_decls, func, args)
+                {
+                    continue;
+                }
+                if target.is_some()
+                    && !dest_mentions
+                    && super::calls::is_static_option_map(tcx, local_decls, func, args)
                 {
                     continue;
                 }

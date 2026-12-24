@@ -2460,6 +2460,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .atomicFence | .atomicCompilerFence | .spinLoop
               | .resultIsOk _ _ | .resultIsErr _ _ | .resultUnwrap _ _
               | .optionIsSome _
+              | .optionFallback _
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
               | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _
               | .intToNeBytes _ _ | .intFromNeBytes _ _ | .intFrom _ _ _ _

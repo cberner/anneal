@@ -439,6 +439,9 @@ noncomputable def evalStepTbWithState (p : Program) (progMeta : TbProgramMeta)
             | .callNe callee args dst target unwind =>
               tbContinueStep (evalCallTb progMeta p body f rest s callee
                 args dst target unwind)
+            | .callVia via callee args dst target unwind =>
+              tbContinueStep (evalCallTb progMeta p body f rest s callee
+                args dst target unwind (Option.some via))
             | .vtableCall traitId slotIdx args dst target unwind =>
               tbContinueStep (evalVtableCallTb progMeta p body f rest s
                 traitId slotIdx args dst target unwind)

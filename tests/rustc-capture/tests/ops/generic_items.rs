@@ -180,6 +180,83 @@ fn main() { id(1u8); }
     assert_eq!(generics, [covered("id", &["id::<u8>"]), drop]);
 }
 
+/// Each instance of a generic function has closures of its own. The claim
+/// covers them through the instances that run, like the function around them.
+#[test]
+fn crate_scope_covers_the_closures_of_generic_functions() {
+    let (bodies, generics) = capture_crate(
+        "
+fn scale<T: Copy + Into<u32>>(x: T, by: u32) -> u32 {
+    let term = move |x: T| x.into() ^ by;
+    let twice = move |x: T| term(x) ^ term(x);
+    twice(x)
+}
+pub fn byte(x: u8) -> u32 { scale(x, 3) }
+pub fn half(x: u16) -> u32 { scale(x, 5) }
+",
+        &[],
+    );
+    let instances = [
+        "scale::<u8>",
+        "scale::<u16>",
+        "scale::<u8>::{closure#1}",
+        "scale::<u16>::{closure#1}",
+        "scale::<u8>::{closure#0}",
+        "scale::<u16>::{closure#0}",
+    ];
+    assert_eq!(bodies, [&["byte", "half"], &instances[..]].concat());
+    assert_eq!(
+        generics,
+        [
+            covered("scale", &["scale::<u16>", "scale::<u8>"]),
+            covered(
+                "scale::{closure#0}",
+                &["scale::<u16>::{closure#0}", "scale::<u8>::{closure#0}"],
+            ),
+            covered(
+                "scale::{closure#1}",
+                &["scale::<u16>::{closure#1}", "scale::<u8>::{closure#1}"],
+            ),
+        ]
+    );
+
+    // Downstream crates choose the type that the closure takes, and `apply`
+    // takes the closure.
+    let (_, generics) = capture_crate(
+        "
+pub fn api<T: Copy>(t: T) -> T { apply(|x: T| x, t) }
+fn apply<F: Fn(T) -> T, T: Copy>(f: F, t: T) -> T { f(t) }
+pub fn local(x: u8) -> u8 { api(x) }
+",
+        &[],
+    );
+    assert_eq!(
+        generics,
+        [
+            open("api", &["api::<u8>"]),
+            open("api::{closure#0}", &["api::<u8>::{closure#0}"]),
+            open("apply", &["apply::<{closure@api::<u8>::{closure#0}}, u8>"]),
+        ]
+    );
+
+    // Only the library calls this closure, whose call has a contract.
+    let (bodies, generics) = capture_crate(
+        "
+fn sort<T: Copy>(v: &mut [(u32, T)]) { v.sort_unstable_by_key(|x| x.0) }
+pub fn sorted(v: &mut [(u32, u8)]) { sort(v) }
+",
+        &[],
+    );
+    assert_eq!(bodies, ["sorted", "sort::<u8>", "sort::<u8>::{closure#0}"]);
+    assert_eq!(
+        generics,
+        [
+            covered("sort", &["sort::<u8>"]),
+            covered("sort::{closure#0}", &["sort::<u8>::{closure#0}"]),
+        ]
+    );
+}
+
 /// Each crate has a definition that downstream crates can instantiate only
 /// indirectly.
 #[test]

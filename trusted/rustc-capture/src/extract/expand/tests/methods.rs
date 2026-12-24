@@ -389,6 +389,9 @@ pub fn result_unwrap_or_else() -> bool {
 pub fn result_copied() -> bool {
     res(Ok(&4).copied()) == 4 && res(Err::<&u32, _>(5).copied()) == 205
 }
+pub fn result_cloned() -> bool {
+    res(Ok(&4).cloned()) == 4 && res(Err::<&u32, _>(5).cloned()) == 205
+}
 pub fn result_transpose() -> bool {
     let test = |r: Result<Option<u32>, u8>| match r.transpose() {
         Some(r) => res(r),

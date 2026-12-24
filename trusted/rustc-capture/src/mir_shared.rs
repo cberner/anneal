@@ -126,6 +126,13 @@ impl<'tcx> ty::TypeFolder<TyCtxt<'tcx>> for SpanFreeClosureFolder<'tcx> {
     }
 }
 
+/// `t` with the path of each closure in place of the closure, as
+/// [`canonical_def_path_with_args`] prints it. The compiler's own notation has
+/// the index of the closure in the crate, which every item before it changes.
+pub(crate) fn closures_by_path<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> ty::Ty<'tcx> {
+    t.fold_with(&mut SpanFreeClosureFolder { tcx })
+}
+
 /// Print `def` applied to `args` with path trimming and visible-reexport
 /// shortcuts disabled, shared across monomorphized instance identities and
 /// instantiation diagnostics.

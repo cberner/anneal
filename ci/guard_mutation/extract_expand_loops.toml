@@ -1,0 +1,46 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# rustc-capture guards for the methods of `Iterator` that run as a loop over
+# `next` (`trusted/rustc-capture/src/extract/expand/loops.rs`).
+
+[[guards]]
+guard_id = "extract_loops_enumerate_borrowed"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "a borrowed Enumerate counts after its closure has run, which shows if the closure panics"
+anchor = '            "core::iter::adapters::enumerate::Enumerate" if !self.back && self.borrows => false,'
+replacement = '            "core::iter::adapters::enumerate::Enumerate" if false && !self.back && self.borrows => false,'
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
+guard_id = "extract_loops_enumerate_back"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "an Enumerate does not count from the back"
+anchor = '            "core::iter::adapters::enumerate::Enumerate" if !self.back && self.borrows => false,'
+replacement = '            "core::iter::adapters::enumerate::Enumerate" if self.borrows => false,'
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
+guard_id = "extract_loops_by_reference"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "a method that consumes a reference to an iterator only borrows the iterator"
+anchor = "                return Self { borrows: true, ..self }.is_loop(tcx, inner);"
+replacement = "                return Self { ..self }.is_loop(tcx, inner);"
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
+guard_id = "extract_loops_own_iterator"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "an iterator of the crate may override any method"
+anchor = "        let Some(path) = core_or_alloc_def_path(tcx, adt.did()) else { return false };"
+replacement = "        let Some(path) = core_or_alloc_def_path(tcx, adt.did()) else { return true };"
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"

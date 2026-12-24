@@ -267,9 +267,9 @@ fn refuses_library_functions_outside_the_fragment() {
 }
 
 /// Capture replaces a call of each of these functions, but refuses what the
-/// body needs: a type that the model does not have, a function with an unsafe
-/// part, or a closure of the library. Every other listed function has a program
-/// that runs (`every_function_has_a_program` in `anneal-rustc-capture`).
+/// body needs: a type that the model does not have, or a function with an
+/// unsafe part. Every other listed function has a program that runs
+/// (`every_function_has_a_program` in `anneal-rustc-capture`).
 #[test]
 fn refuses_library_functions_that_need_more_than_the_model_has() {
     let fixture = Capture::new(
@@ -286,7 +286,6 @@ fn refuses_library_functions_that_need_more_than_the_model_has() {
         pub fn as_deref_mut(r: &mut Result<Box<u32>, u8>) -> bool { r.as_deref_mut().is_ok() }
         pub fn copied_mut(x: &mut u32) -> bool { Ok::<_, u8>(x).copied().is_ok() }
         pub fn cloned_mut(x: &mut u32) -> bool { Ok::<_, u8>(x).cloned().is_ok() }
-        pub fn cloned(x: &u32) -> bool { Ok::<_, u8>(x).cloned().is_ok() }
         "#,
     );
     let out = fixture
@@ -302,7 +301,6 @@ fn refuses_library_functions_that_need_more_than_the_model_has() {
         .iter()
         .map(|item| (item["path"].as_str().unwrap(), item["reason"].as_str().unwrap()))
         .collect();
-    let closure = "closure `core::result::Result::<&T, E>::cloned::{closure#0}` is defined outside";
     let exclusive = "enum field 0 of type &'{erased} mut u32 contains a reference";
     for (name, reason) in [
         ("iter", "unsupported type: std::option::Iter<"),
@@ -316,7 +314,6 @@ fn refuses_library_functions_that_need_more_than_the_model_has() {
         ("as_deref_mut", exclusive),
         ("copied_mut", exclusive),
         ("cloned_mut", exclusive),
-        ("cloned", closure),
     ] {
         let found = refused.remove(name).unwrap_or_else(|| panic!("{name}: {result}"));
         assert!(found.contains(reason), "{name}: {found}");

@@ -19,6 +19,11 @@
 //! it lowers to a contract, runs a captured crate-local body, or is replaced in
 //! turn; anything else is refused.
 //!
+//! A method of `Iterator` that goes through the items, such as `fold` or `any`,
+//! runs the body that the trait provides, a loop over `next`. This also holds
+//! for the iterators of the library whose own method does the same
+//! ([`runs_provided_loop`]).
+//!
 //! A contract takes precedence over the library body ([`has_contract`]).
 //!
 //! # Undefined behavior
@@ -36,19 +41,25 @@
 //! refuses a body if a function that is unsafe to call has become a part of it,
 //! even if no statement of that function is left. A test compiles the source of
 //! the library and looks for an `unsafe` block in every function that can still
-//! run (`tests::no_other_library_function_has_unsafe_code`). Only
-//! `mem::replace` has one. The crate's own call of it runs by contract, but the
-//! methods `take`, `take_if`, and `replace` of `Option` hold its body, which
-//! takes the place of a call of them that has no contract. The block consists
-//! of two intrinsics, which `rustc` turns into two statements:
-//! `_0 = copy (*_1)` copies the value out of the place behind the `&mut`, and
-//! `(*_1) = move _2` stores the new one there
-//! (`tests::the_unsafe_code_of_replace_is_a_copy_and_a_store`). They need
-//! a place that is live, aligned, in bounds, and writable, and that holds a
-//! valid value. A `&mut` promises all of that, and the model tests it at both
-//! statements, as in an `unsafe` block of the crate. The old value then exists
-//! twice, but only until the next statement overwrites it, and an assignment
-//! drops nothing.
+//! run (`tests::no_other_library_function_has_unsafe_code`). Three have one:
+//!
+//! - The crate's own call of `mem::replace` runs by contract, but the methods
+//!   `take`, `take_if`, and `replace` of `Option` hold its body, which takes
+//!   the place of a call of them that has no contract. The block consists of
+//!   two intrinsics, which `rustc` turns into two statements:
+//!   `_0 = copy (*_1)` copies the value out of the place behind the `&mut`, and
+//!   `(*_1) = move _2` stores the new one there
+//!   (`tests::the_unsafe_code_of_replace_is_a_copy_and_a_store`). They need a
+//!   place that is live, aligned, in bounds, and writable, and that holds a
+//!   valid value. A `&mut` promises all of that, and the model tests it at both
+//!   statements, as in an `unsafe` block of the crate. The old value then
+//!   exists twice, but only until the next statement overwrites it, and an
+//!   assignment drops nothing.
+//! - The crate's own call of `mem::swap` runs by contract. Its body calls an
+//!   intrinsic that has none, so `Iterator::partition_in_place`, which holds
+//!   it, is refused.
+//! - The derived `==` of `ControlFlow` ends in an `unreachable` for a value of
+//!   no variant, which the model tests.
 //!
 //! A pass may also have dropped a read whose value nobody uses, of a place that
 //! holds no valid value. No argument leads to such a place. The model asks of a
@@ -177,11 +188,13 @@
 
 use std::{borrow::Cow, collections::BTreeMap};
 
-use rustc_abi::FieldIdx;
+use rustc_abi::{ExternAbi, FieldIdx};
+use rustc_hir::def::DefKind;
 use rustc_index::IndexVec;
 use rustc_middle::{
     mir::{
         self, MirPhase, RuntimePhase, UnwindAction,
+        interpret::GlobalId,
         visit::{MutVisitor, PlaceContext, Visitor},
     },
     ty::{self, EarlyBinder, TyCtxt, TypeVisitableExt, TypingEnv},
@@ -192,8 +205,9 @@ use super::{
     Result,
     calls::{
         core_call_op, core_def_path, core_or_alloc_def_path, direct_core_call_callee,
-        is_static_option_map,
+        is_static_option_map, slice_iter_local,
     },
+    closures::is_library_closure,
     codegen_attrs_for_def, drops,
     rvalues::eval_mir_const,
     types::{a_stub_gives_refs, current_aliasing_mode, ty},
@@ -201,9 +215,12 @@ use super::{
 use crate::ir;
 
 mod in_place;
+mod loops;
 #[cfg(test)]
 mod tests;
 mod variants;
+
+use loops::Pass;
 
 /// A body with this many blocks takes no more library bodies. Library bodies
 /// nest, and each one adds blocks, so this also ends the replacement for a
@@ -316,10 +333,23 @@ impl Expansion<'_, '_> {
 /// - The inherent methods of `Option` and `Result`.
 /// - The conversions `impl<T, U: From<T>> Into<U> for T`,
 ///   `impl<T> From<T> for T`, and `impl From<bool> for $Int`.
+/// - The provided methods of `Iterator`, which reach the iterator only through
+///   its other methods, and the closures and the `ControlFlow` methods with
+///   which they are written.
+/// - The impls of `Fn`, `FnMut`, and `FnOnce` for `&F` and `&mut F`, which call
+///   `F`.
 fn expandable(tcx: TyCtxt<'_>, def: DefId, path: &str) -> bool {
     if matches!(path, "<T as core::convert::Into<U>>::into" | "<T as core::convert::From<T>>::from")
+        || is_library_closure(tcx, def)
+        || matches!(
+            library_module(tcx, def).as_deref(),
+            Some("core::ops::control_flow" | "core::ops::function::impls")
+        )
     {
         return true;
+    }
+    if tcx.trait_of_assoc(def).is_some() {
+        return is_iterator_method(tcx, def);
     }
     let Some(imp) = tcx.impl_of_assoc(def) else { return false };
     let self_ty = tcx.type_of(imp).instantiate_identity().skip_norm_wip();
@@ -337,11 +367,42 @@ fn expandable(tcx: TyCtxt<'_>, def: DefId, path: &str) -> bool {
     }
 }
 
+/// Whether `method` is a method of the trait `Iterator` itself.
+fn is_iterator_method(tcx: TyCtxt<'_>, method: DefId) -> bool {
+    tcx.trait_of_assoc(method).and_then(|of| core_def_path(tcx, of)).as_deref()
+        == Some("core::iter::traits::iterator::Iterator")
+}
+
+/// The path of the module that defines `def`.
+fn library_module(tcx: TyCtxt<'_>, mut def: DefId) -> Option<String> {
+    while tcx.def_kind(def) != DefKind::Mod {
+        def = tcx.opt_parent(def)?;
+    }
+    core_or_alloc_def_path(tcx, def)
+}
+
+/// Whether the method `method` of `Iterator` runs the body that the trait
+/// provides even if the iterator type `t` overrides it, because the two do the
+/// same ([`Pass::is_loop`]).
+// RUSTC-WORKAROUND(#177): runs another body than the program does.
+fn runs_provided_loop<'tcx>(tcx: TyCtxt<'tcx>, method: DefId, t: ty::Ty<'tcx>) -> bool {
+    match tcx.item_name(method).as_str() {
+        "fold" | "for_each" => Pass::FOLD.is_loop(tcx, t),
+        "try_fold" | "find" | "find_map" | "any" | "all" | "position" => {
+            Pass::TRY_FOLD.is_loop(tcx, t)
+        }
+        _ => false,
+    }
+}
+
 /// Whether the call lowers to a [`ir::CoreCallOp`] with operand and result
 /// types that the model admits for it, or to [`ir::CallVia::OptionMapOr`] if
 /// `map_or`. Some contracts cover only part of the types their function can be
 /// called with: `Option::is_none` has one for an integer payload and none for a
 /// `Vec`.
+///
+/// `calls::terminator` lowers some library calls in other ways. In the default
+/// profile, [`expandable`] lists none of these functions but `Option::map_or`.
 fn has_contract<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -350,7 +411,8 @@ fn has_contract<'tcx>(
     map_or: bool,
     signature: impl Iterator<Item = ty::Ty<'tcx>>,
 ) -> bool {
-    let Ok(tys) = signature.map(|t| ty(tcx, t)).collect::<Result<Vec<_>>>() else { return false };
+    let local_ty = |t| Ok(slice_iter_local(tcx, t)?.map_or_else(|| ty(tcx, t), Ok)?);
+    let Ok(tys) = signature.map(local_ty).collect::<Result<Vec<_>>>() else { return false };
     let args = (1..tys.len() as u32).map(|local| ir::Operand::Move { local }).collect();
     let call = if map_or {
         let (via, unwind) = (ir::CallVia::OptionMapOr, ir::UnwindAction::Unreachable);
@@ -387,6 +449,14 @@ fn concrete_callee<'tcx>(func: &mir::Operand<'tcx>) -> Option<(DefId, ty::Generi
         .then_some((def, generic_args))
 }
 
+/// A library function whose body replaces a call.
+struct Library<'tcx> {
+    callee: ty::Instance<'tcx>,
+    /// The function, or the closure that an adapter calls.
+    def: DefId,
+    path: String,
+}
+
 /// The library function that the call ending block `bb` runs, if capture
 /// expands it. `None` leaves the call to the ordinary lowering, which refuses
 /// it when no contract applies.
@@ -395,7 +465,7 @@ fn expandable_call<'tcx>(
     typing_env: TypingEnv<'tcx>,
     body: &mir::Body<'tcx>,
     bb: mir::BasicBlock,
-) -> Option<(ty::Instance<'tcx>, String)> {
+) -> Option<Library<'tcx>> {
     let block = &body.basic_blocks[bb];
     let mir::TerminatorKind::Call { func, args, destination, target: Some(_), .. } =
         &block.terminator.as_ref()?.kind
@@ -407,10 +477,27 @@ fn expandable_call<'tcx>(
     }
     let (def, generic_args) = concrete_callee(func)?;
     core_or_alloc_def_path(tcx, def)?;
-    let callee = ty::Instance::try_resolve(tcx, typing_env, def, generic_args).ok()??;
-    let ty::InstanceKind::Item(resolved) = callee.def else { return None };
-    // `None` for an impl in the captured crate, which is a captured body.
-    let path = core_or_alloc_def_path(tcx, resolved)?;
+    let mut callee = ty::Instance::try_resolve(tcx, typing_env, def, generic_args).ok()??;
+    let mut resolved = match callee.def {
+        ty::InstanceKind::Item(resolved) => resolved,
+        // "`<[FnMut/Fn closure] as FnOnce>::call_once`. The `DefId` is the ID
+        // of the `call_once` method in `FnOnce`." The adapter borrows the
+        // closure and calls its body.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L119-L125
+        ty::InstanceKind::ClosureOnceShim { .. } => match *generic_args.type_at(0).kind() {
+            ty::Closure(closure, _) => closure,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    // `None` for an impl or a closure in the captured crate, which is a
+    // captured body.
+    let mut path = core_or_alloc_def_path(tcx, resolved)?;
+    if is_iterator_method(tcx, def) && runs_provided_loop(tcx, def, generic_args.type_at(0)) {
+        callee = ty::Instance::new_raw(def, generic_args);
+        resolved = def;
+        path = core_or_alloc_def_path(tcx, def)?;
+    }
     if !expandable(tcx, resolved, &path) {
         return None;
     }
@@ -420,7 +507,7 @@ fn expandable_call<'tcx>(
     if has_contract(tcx, typing_env, def, generic_args, map_or, signature) {
         return None;
     }
-    Some((callee, path))
+    Some(Library { callee, def: resolved, path })
 }
 
 /// Whether `body` is what the last MIR pass returns for an ordinary function.
@@ -429,7 +516,6 @@ fn is_optimized_function(body: &mir::Body<'_>) -> bool {
         && body.injection_phase.is_none()
         && body.tainted_by_errors.is_none()
         && body.coroutine.is_none()
-        && body.spread_arg.is_none()
 }
 
 /// Whether `def` is unsafe to call. A closure never is.
@@ -456,14 +542,15 @@ fn unsafe_part(tcx: TyCtxt<'_>, body: &mir::Body<'_>) -> Option<DefId> {
     parts(body).find(|&def| is_unsafe_fn(tcx, def))
 }
 
-/// The body that `rustc` generates code from for `callee`, monomorphized and
-/// with panics reported as [`plain_panics`] describes.
+/// The body to run for `library`, monomorphized and with panics reported as
+/// [`plain_panics`] describes: the one that `rustc` generates code from, or
+/// that of the trait ([`runs_provided_loop`]).
 fn library_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
-    callee: ty::Instance<'tcx>,
+    library: &Library<'tcx>,
 ) -> Result<mir::Body<'tcx>> {
-    let def = callee.def_id();
+    let &Library { callee, def, .. } = library;
     // As for a captured function, an intrinsic need not run its body, and a
     // codegen attribute may make the call run other code. This reads only the
     // attributes of the function itself. The inliner has made sure that those
@@ -503,9 +590,46 @@ fn library_body<'tcx>(
     if body.has_non_region_param() || body.has_non_region_infer() || body.references_error() {
         return Err("its MIR is still generic or erroneous".into());
     }
+    let mut promoted = PromotedOf { tcx, typing_env, def, failed: false };
+    promoted.visit_body(&mut body);
+    if promoted.failed {
+        return Err("it uses a promoted constant without a value".into());
+    }
     plain_panics(tcx, &mut body);
     fieldless_aggregates(tcx, typing_env, &mut body);
     Ok(body)
+}
+
+/// Evaluates the constants that the compiler has promoted out of the body of
+/// the method `def`. It names such a constant by the method and its generic
+/// arguments, and looks it up in the body that these resolve to. For a method
+/// that a trait provides and the type overrides, that is another body
+/// ([`runs_provided_loop`]).
+struct PromotedOf<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def: DefId,
+    failed: bool,
+}
+
+impl<'tcx> MutVisitor<'tcx> for PromotedOf<'tcx> {
+    fn tcx(&self) -> TyCtxt<'tcx> {
+        self.tcx
+    }
+
+    fn visit_const_operand(&mut self, constant: &mut mir::ConstOperand<'tcx>, _: mir::Location) {
+        if let mir::Const::Unevaluated(uv, t) = constant.const_
+            && uv.promoted.is_some()
+            && uv.def == self.def
+        {
+            let instance = ty::Instance::new_raw(uv.def, uv.args);
+            let id = GlobalId { instance, promoted: uv.promoted };
+            match self.tcx.const_eval_global_id(self.typing_env, id, constant.span) {
+                Ok(value) => constant.const_ = mir::Const::Val(value, t),
+                Err(_) => self.failed = true,
+            }
+        }
+    }
 }
 
 /// Write each constant that is a variant without fields, of an enum with
@@ -709,37 +833,57 @@ fn function_item_call<'tcx>(
         return None;
     }
     let [_, tuple] = &**args else { return None };
-    let ty::Tuple(elems) = *tuple.node.ty(body, tcx).kind() else { return None };
-    let args = match &tuple.node {
-        mir::Operand::Move(tuple) => elems
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (t, tcx.mk_place_field(*tuple, FieldIdx::from_usize(i), t)))
-            .collect(),
-        mir::Operand::Constant(_) if elems.is_empty() => Vec::new(),
-        _ => return None,
-    };
+    let args = tuple_fields(tcx, body, &tuple.node).ok()?;
     Some(FunctionItemCall {
         func: mir::Operand::function_handle(tcx, item, item_args, *fn_span),
         args,
     })
 }
 
-/// A direct call of `func`, whose arguments are moved out of the places `args`.
+/// The fields of the argument tuple of a call through `Fn`, `FnMut` or
+/// `FnOnce`, as the arguments of the function that it calls.
+///
+/// "The caller provides the arguments wrapped up in a tuple", while "the
+/// closure body expects the arguments (here, `a`, `b`, and `c`) as distinct
+/// arguments. (This is the "rust-call" ABI hack.)" Each field is moved out of
+/// the tuple if the call moves the tuple, and copied if it copies it.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/inline.rs#L1063-L1085
+fn tuple_fields<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
+    tuple: &mir::Operand<'tcx>,
+) -> Result<Vec<mir::Operand<'tcx>>> {
+    let ty::Tuple(elems) = *tuple.ty(body, tcx).kind() else {
+        return Err("its arguments are not a tuple".into());
+    };
+    let fields = |place| {
+        let field = move |(i, t)| tcx.mk_place_field(place, FieldIdx::from_usize(i), t);
+        elems.iter().enumerate().map(field)
+    };
+    match *tuple {
+        mir::Operand::Move(place) => Ok(fields(place).map(mir::Operand::Move).collect()),
+        mir::Operand::Copy(place) => Ok(fields(place).map(mir::Operand::Copy).collect()),
+        mir::Operand::Constant(_) if elems.is_empty() => Ok(Vec::new()),
+        _ => Err("its argument tuple is a constant".into()),
+    }
+}
+
+/// A direct call of `func` with the arguments `args`.
 struct FunctionItemCall<'tcx> {
     func: mir::Operand<'tcx>,
-    args: Vec<(ty::Ty<'tcx>, mir::Place<'tcx>)>,
+    args: Vec<mir::Operand<'tcx>>,
 }
 
 impl<'tcx> FunctionItemCall<'tcx> {
     /// Make the call that ends block `bb` this one. A captured call takes only
     /// whole locals, so each argument first moves into a local of its own.
-    fn apply(self, body: &mut mir::Body<'tcx>, bb: mir::BasicBlock) {
+    fn apply(self, tcx: TyCtxt<'tcx>, body: &mut mir::Body<'tcx>, bb: mir::BasicBlock) {
         let source_info = body.basic_blocks[bb].terminator().source_info;
         let mut direct = Vec::with_capacity(self.args.len());
-        for (t, place) in self.args {
+        for arg in self.args {
+            let t = arg.ty(body, tcx);
             let local = body.local_decls.push(mir::LocalDecl::new(t, source_info.span));
-            let value = mir::Rvalue::Use(mir::Operand::Move(place), mir::WithRetag::Yes);
+            let value = mir::Rvalue::Use(arg, mir::WithRetag::Yes);
             let assign = mir::StatementKind::Assign(Box::new((local.into(), value)));
             let statement = mir::Statement::new(source_info, assign);
             body.basic_blocks_mut()[bb].statements.push(statement);
@@ -794,6 +938,13 @@ impl<'tcx> MutVisitor<'tcx> for Renumber<'tcx> {
 /// `_0` and the arguments, are live from the call to that block. Every other
 /// one is dead there (`tests::every_marked_local_is_dead_at_a_return`).
 ///
+/// A call through `Fn`, `FnMut` or `FnOnce` passes its arguments as one tuple.
+/// The callee takes the tuple whole if the compiler marks the parameter
+/// (`spread_arg`), as in `impl FnMut<A> for &mut F`. Otherwise, as for the body
+/// of a closure, it takes the fields ([`tuple_fields`]). The MIR inliner splits
+/// the tuple in the same case, `ExternAbi::RustCall` and
+/// `callee_body.spread_arg.is_none()`.
+///
 /// An unwinding call or assertion of the callee continues with the action of
 /// the replaced call once the callee's own cleanup has run. The callee's locals
 /// then keep their memory until the caller ends, although the end of a call
@@ -817,6 +968,7 @@ impl<'tcx> MutVisitor<'tcx> for Renumber<'tcx> {
 ///   The edges of the switch into them lead to an `unreachable` block instead,
 ///   so the model would report undefined behavior if one were taken.
 ///
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/inline.rs#L1053-L1127
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/traversal.rs#L290-L305
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/mod.rs#L277
 // RUSTC-WORKAROUND(#176): the sysroot has library MIR only after the
@@ -830,11 +982,24 @@ fn splice<'tcx>(
     mut callee: mir::Body<'tcx>,
 ) -> Result<()> {
     let term = body.basic_blocks[bb].terminator.clone().ok_or("missing terminator")?;
-    let mir::TerminatorKind::Call { args, destination, target: Some(target), unwind, .. } =
+    let mir::TerminatorKind::Call { func, args, destination, target: Some(target), unwind, .. } =
         term.kind
     else {
         return Err("not a returning call".into());
     };
+    let mut args: Vec<_> = args.into_iter().map(|arg| arg.node).collect();
+    let rust_call = func.ty(body, tcx).fn_sig(tcx).abi() == ExternAbi::RustCall;
+    match callee.spread_arg {
+        Some(spread) if !rust_call || spread.as_usize() != args.len() => {
+            return Err("it spreads an argument that the call does not pass as a tuple".into());
+        }
+        Some(_) => {}
+        None if rust_call => {
+            let tuple = args.pop().ok_or("the call passes no argument tuple")?;
+            args.extend(tuple_fields(tcx, body, &tuple)?);
+        }
+        None => {}
+    }
     let Some(consts) = callee.required_consts.take() else {
         return Err("its required constants are unknown".into());
     };
@@ -943,7 +1108,7 @@ fn splice<'tcx>(
     let mut entry: Vec<_> =
         unmarked.iter().map(|&l| statement(mir::StatementKind::StorageLive(l))).collect();
     for (param, arg) in callee.args_iter().zip(args) {
-        entry.push(assign(renumber.local(param).into(), arg.node));
+        entry.push(assign(renumber.local(param).into(), arg));
     }
     let mut exit =
         vec![assign(destination, mir::Operand::Move(renumber.local(mir::RETURN_PLACE).into()))];
@@ -1013,11 +1178,11 @@ pub(super) fn expand_library_calls<'a, 'tcx>(
                 expansion.kept.insert(bb, reason);
                 continue;
             }
-            call.apply(expansion.body.to_mut(), bb);
+            call.apply(tcx, expansion.body.to_mut(), bb);
             let added = expansion.body.local_decls.len() - own_locals;
             expansion.local_sites.resize(added, expansion.site(bb));
         }
-        let Some((callee, path)) = expandable_call(tcx, typing_env, &expansion.body, bb) else {
+        let Some(library) = expandable_call(tcx, typing_env, &expansion.body, bb) else {
             continue;
         };
         let spliced = if a_stub_gives_refs() {
@@ -1025,8 +1190,8 @@ pub(super) fn expand_library_calls<'a, 'tcx>(
                  the other arguments"
                 .into())
         } else {
-            library_body(tcx, typing_env, callee).and_then(|library| {
-                splice(tcx, typing_env, expansion.body.to_mut(), bb, callee, library)
+            library_body(tcx, typing_env, &library).and_then(|callee| {
+                splice(tcx, typing_env, expansion.body.to_mut(), bb, library.callee, callee)
             })
         };
         if let Err(reason) = spliced {
@@ -1039,7 +1204,7 @@ pub(super) fn expand_library_calls<'a, 'tcx>(
         expansion.block_sites.resize(added, expansion.sites.len());
         let added = expansion.body.local_decls.len() - own_locals;
         expansion.local_sites.resize(added, Some(expansion.sites.len()));
-        expansion.sites.push(Site { path, own_block, parent });
+        expansion.sites.push(Site { path: library.path, own_block, parent });
     }
     // The limit ended the loop before it came to these calls.
     for next in next..expansion.body.basic_blocks.len() {

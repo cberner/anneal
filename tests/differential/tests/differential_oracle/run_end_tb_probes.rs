@@ -289,6 +289,120 @@ pub fn as_text(bytes: &[u8]) -> &str {
     let p = &raw const *bytes as *const str;
     unsafe { &*p }
 }
+
+// Functions that get a vector. A raw pointer to `count` reaches its three
+// words, which are the capacity, the pointer to the buffer, and the length.
+
+#[repr(C)]
+pub struct Buffer {
+    count: usize,
+    data: Vec<u8>,
+}
+
+pub fn read_lent(b: &Buffer) -> u8 {
+    let words = &raw const b.count as *const *mut u8;
+    unsafe { **words.add(2) }
+}
+
+pub fn write_lent(b: &Buffer) {
+    let words = &raw const b.count as *const *mut u8;
+    unsafe { **words.add(2) = 7 };
+}
+
+pub fn write_lent_back(b: &Buffer) {
+    let words = &raw const b.count as *const *mut u8;
+    unsafe {
+        let p = *words.add(2);
+        let old = *p;
+        *p = 7;
+        *p = old;
+    }
+}
+
+pub fn count_mut(b: &mut Buffer) -> &mut usize {
+    let words = &raw mut b.count;
+    unsafe { &mut *words }
+}
+
+pub fn len_mut(b: &mut Buffer) -> &mut usize {
+    let words = &raw mut b.count;
+    unsafe { &mut *words.add(3) }
+}
+
+pub fn data_mut(b: &mut Buffer) -> &mut Vec<u8> {
+    let count = &raw mut b.count;
+    unsafe { *count += 1 };
+    &mut b.data
+}
+
+pub fn lengthen(b: &mut Buffer) {
+    let words = &raw mut b.count;
+    unsafe { *words.add(3) += 1 };
+}
+
+pub fn share_buffer(a: &mut Buffer, b: &mut Buffer) {
+    let a = &raw mut a.count as *mut *mut u8;
+    let b = &raw mut b.count as *mut *mut u8;
+    unsafe { *a.add(2) = *b.add(2) };
+}
+
+pub fn swap_buffers(a: &mut Buffer, b: &mut Buffer) {
+    let a = &raw mut a.count as *mut *mut u8;
+    let b = &raw mut b.count as *mut *mut u8;
+    unsafe {
+        let p = *a.add(2);
+        *a.add(2) = *b.add(2);
+        *b.add(2) = p;
+    }
+}
+
+pub fn store_element(flags: &mut Vec<bool>, byte: u8) {
+    let p = flags.as_mut_ptr();
+    unsafe { *(p as *mut u8) = byte };
+}
+
+// Vectors with cells. Capture refuses them in a function with raw pointers, so
+// the pointers are in a function that does not see the vector.
+
+#[repr(C)]
+pub struct Cells {
+    count: Cell<usize>,
+    data: Vec<Cell<u8>>,
+}
+
+fn first_byte(count: &Cell<usize>) -> &u8 {
+    let words = count.as_ptr() as *const *const u8;
+    unsafe { &**words.add(2) }
+}
+
+pub fn view_first(c: &Cells) -> &u8 {
+    first_byte(&c.count)
+}
+
+fn add_one(count: &Cell<usize>) {
+    let p = count.as_ptr();
+    unsafe { *p += 1 };
+}
+
+pub fn count_up(c: &Cells) {
+    add_one(&c.count);
+}
+
+#[repr(C)]
+pub struct InCell {
+    count: Cell<usize>,
+    data: Cell<Vec<u8>>,
+}
+
+fn share_third_word(a: &Cell<usize>, b: &Cell<usize>) {
+    let a = a.as_ptr() as *mut *mut u8;
+    let b = b.as_ptr() as *mut *mut u8;
+    unsafe { *a.add(2) = *b.add(2) };
+}
+
+pub fn share_in_cells(a: &InCell, b: &InCell) {
+    share_third_word(&a.count, &b.count);
+}
 "#;
 
 const MIRI_WRAPPERS: &str = r#"
@@ -542,6 +656,88 @@ pub fn miri_as_text() -> u8 {
 pub fn miri_as_text_ub() -> u8 {
     first_char(as_text(&black_box([0xC3])))
 }
+fn buffer(byte: u8) -> Buffer {
+    Buffer { count: 0, data: black_box(vec![byte]) }
+}
+pub fn miri_read_lent() -> u8 {
+    let b = buffer(1);
+    let first = &b.data[0];
+    read_lent(&b) + *first
+}
+pub fn miri_write_lent_ub() -> u8 {
+    let b = buffer(1);
+    let first = &b.data[0];
+    write_lent(&b);
+    *first
+}
+pub fn miri_write_lent_back_ub() -> u8 {
+    let b = buffer(1);
+    let first = &b.data[0];
+    write_lent_back(&b);
+    *first
+}
+pub fn miri_count_mut() -> u8 {
+    let mut b = buffer(1);
+    *count_mut(&mut b) = 2;
+    b.count as u8 + b.data[0]
+}
+pub fn miri_len_mut_ub() -> u8 {
+    let mut b = buffer(1);
+    *len_mut(&mut b) = 2;
+    b.data[1]
+}
+pub fn miri_data_mut() -> u8 {
+    let mut b = buffer(1);
+    data_mut(&mut b)[0] = 2;
+    b.count as u8 + b.data[0]
+}
+pub fn miri_lengthen_ub() -> u8 {
+    let mut b = buffer(1);
+    lengthen(&mut b);
+    b.data[1]
+}
+pub fn miri_share_buffer_ub() -> u8 {
+    let (mut a, mut b) = (buffer(1), buffer(5));
+    share_buffer(&mut a, &mut b);
+    a.data[0] + b.data[0]
+}
+pub fn miri_swap_buffers() -> u8 {
+    let (mut a, mut b) = (buffer(1), buffer(5));
+    swap_buffers(&mut a, &mut b);
+    a.data[0]
+}
+pub fn miri_store_element() -> u8 {
+    let mut flags = black_box(vec![false]);
+    store_element(&mut flags, 1);
+    flags[0] as u8
+}
+pub fn miri_store_element_ub() -> u8 {
+    let mut flags = black_box(vec![false]);
+    store_element(&mut flags, 2);
+    flags[0] as u8
+}
+fn cells() -> Cells {
+    Cells { count: Cell::new(0), data: black_box(vec![Cell::new(1)]) }
+}
+pub fn miri_view_first_ub() -> u8 {
+    let c = cells();
+    let first = view_first(&c);
+    c.data[0].set(2);
+    *first
+}
+pub fn miri_count_up() -> u8 {
+    let c = cells();
+    count_up(&c);
+    c.count.get() as u8 + c.data[0].get()
+}
+fn in_cell(byte: u8) -> InCell {
+    InCell { count: Cell::new(0), data: Cell::new(black_box(vec![byte])) }
+}
+pub fn miri_share_in_cells_ub() -> u8 {
+    let (a, b) = (in_cell(1), in_cell(5));
+    share_in_cells(&a, &b);
+    a.data.take()[0] + b.data.take()[0]
+}
 "#;
 
 const RUN_END_LEAN: &str = "
@@ -660,6 +856,15 @@ fn reached(query: &LeanQuery) -> LeanQuery {
     query
 }
 
+/// `Buffer { count: 0, data }` in allocation `alloc_id`, and before it the
+/// `Vec` `data` with one element in allocation `buffer`.
+fn buffer(alloc_id: u64, buffer: u64) -> LeanAllocation {
+    let word = |n: u64, prov| le_bytes_with_prov(&n.to_le_bytes(), prov);
+    let mut handle = allocation(alloc_id, 3, &[], None);
+    handle.bytes = [word(0, None), word(1, None), word(0, Some(buffer)), word(1, None)].concat();
+    handle
+}
+
 #[test]
 fn run_end_tb_differential_probes_pass_live() {
     use Caller::{Impossible, Reads, Undefined};
@@ -711,6 +916,25 @@ fn run_end_tb_differential_probes_pass_live() {
         query.args.insert(0, slice_arg(Some(alloc_id), 0, 1));
         query
     };
+    // Allocations 2 and 4 have a `Buffer`, `Cells`, or `InCell` each, whose
+    // vectors have the bytes 1 and 5 in the allocations 3 and 5. The `Vec`
+    // starts at byte 8.
+    let buffers = |pointers: &[(u64, u64)], byte: Option<u128>| LeanQuery {
+        args: pointers
+            .iter()
+            .map(|(alloc_id, offset)| ptr_arg(Some(*alloc_id), *offset))
+            .chain(byte.map(|byte| scalar_val(LeanIntWidth::I8, byte)))
+            .collect(),
+        caller_mem: vec![
+            buffer(2, 3),
+            allocation(3, 0, &[1], None),
+            buffer(4, 5),
+            allocation(5, 0, &[5], None),
+        ],
+    };
+    let one = |byte| buffers(&[(2, 0)], byte);
+    let two = || buffers(&[(2, 0), (4, 0)], None);
+    let flags = |byte| buffers(&[(2, 8)], Some(byte));
     let probes = [
         ("store_local_ub", "store_local", with(&[3], Some(7)), Undefined, Refused),
         ("store_holder_ub", "store_holder", with(&[3], Some(7)), Undefined, Refused),
@@ -792,6 +1016,24 @@ fn run_end_tb_differential_probes_pass_live() {
         ("store_in_str_ub", "store_in_str", text(2, Some(0xC3)), Undefined, Refused),
         ("as_text", "as_text", text(2, None), Reads(1), Returns),
         ("as_text_ub", "as_text", text(14, None), Undefined, Refused),
+        // A safe caller has other references to the buffer meanwhile, which a
+        // write ends, also if a later one restores the byte.
+        ("read_lent", "read_lent", one(None), Reads(2), Returns),
+        ("write_lent_ub", "write_lent", one(None), Undefined, Refused),
+        ("write_lent_back_ub", "write_lent_back", one(None), Undefined, Refused),
+        ("count_mut", "count_mut", one(None), Reads(3), Returns),
+        ("len_mut_ub", "len_mut", one(None), Undefined, Refused),
+        ("data_mut", "data_mut", one(None), Reads(3), Returns),
+        ("lengthen_ub", "lengthen", one(None), Undefined, Refused),
+        ("share_buffer_ub", "share_buffer", two(), Undefined, Refused),
+        ("swap_buffers", "swap_buffers", two(), Reads(5), Returns),
+        ("store_element", "store_element", flags(1), Reads(1), Returns),
+        ("store_element_ub", "store_element", flags(2), Undefined, Refused),
+        // The model does not track which vectors have cells, so it refuses
+        // `count_up` too, which is sound.
+        ("view_first_ub", "view_first", one(None), Undefined, Refused),
+        ("count_up", "count_up", one(None), Reads(2), Refused),
+        ("share_in_cells_ub", "share_in_cells", two(), Undefined, Refused),
     ];
 
     let source = work_dir.join("run_end_tb.rs");

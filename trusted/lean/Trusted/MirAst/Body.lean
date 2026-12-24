@@ -130,13 +130,18 @@ Defaults match the strictest ordinary `Freeze + Unpin` configuration
 (`localFacts := []`, `pointeeSizes := []`, `structFieldFacts := []`,
 `implicitWrites := true`, `retagSafeUse := true`), failing closed on any
 `UnsafeCell`/`Cell` core operation unless explicit unfrozen facts are supplied.
--/
+
+`cellVecs` says whether a local of the body leads to a `Vec` whose elements have
+an `UnsafeCell`, or to one that is itself in an `UnsafeCell`. The other fields
+and the types of the locals do not show that. Its default permits more, so
+capture must set it. -/
 structure TbTypeMeta where
   localFacts : List (LocalId × MiriTypeFacts) := []
   pointeeSizes : List (LocalId × Nat) := []
   structFieldFacts : List ((Nat × Nat) × MiriTypeFacts) := []
   implicitWrites : Bool := true
   retagSafeUse : Bool := true
+  cellVecs : Bool := false
 
 /-- A MIR function body (`rustc_middle::mir::Body` in
 `compiler/rustc_middle/src/mir/mod.rs`, `rust-lang/rust`

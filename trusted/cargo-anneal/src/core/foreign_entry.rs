@@ -157,6 +157,8 @@ pub struct CapturedForeignCaptureInfo {
     /// `configuration.target_feature` from the retained `capture.json`, absent
     /// for a build at the target's baseline.
     pub target_feature: Option<String>,
+    /// Digests of pinned external crates, which exclude foreign exports.
+    pub externs: BTreeMap<String, String>,
     pub foreign_bodies: Vec<CapturedForeignBody>,
 }
 
@@ -240,7 +242,7 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
             .map_err(|e| format!("malformed retained capture.json: {e}"))?;
     let root: CaptureJsonRoot =
         serde_json::from_value(dom).map_err(|e| format!("malformed retained capture.json: {e}"))?;
-    let (allow_foreign_exports, target, target_feature) = match root.configuration {
+    let (allow_foreign_exports, target, target_feature, externs) = match root.configuration {
         Some(cfg) => {
             let Some(obj) = cfg.as_object() else {
                 return Err(
@@ -272,13 +274,23 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
                     "malformed retained capture.json: `configuration.{key}` must be a string"
                 )),
             };
-            (allow, string("target")?, string("target_feature")?)
+            let externs = match obj.get("externs") {
+                None => BTreeMap::new(),
+                Some(value) if value.as_object().is_some_and(|map| !map.is_empty()) => {
+                    BTreeMap::deserialize(value)
+                        .map_err(|e| format!("malformed retained capture.json externs: {e}"))?
+                }
+                Some(_) => {
+                    return Err("malformed retained capture.json: expected nonempty externs".into());
+                }
+            };
+            (allow, string("target")?, string("target_feature")?, externs)
         }
         None => {
             if require_foreign_metadata {
                 return Err("malformed retained capture.json: missing field `configuration`".into());
             }
-            (None, None, None)
+            (None, None, None, BTreeMap::new())
         }
     };
     let Some(program) = root.program else {
@@ -289,6 +301,7 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
             allow_foreign_exports,
             target,
             target_feature,
+            externs,
             foreign_bodies: Vec::new(),
         });
     };
@@ -325,7 +338,13 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
             abi,
         });
     }
-    Ok(CapturedForeignCaptureInfo { allow_foreign_exports, target, target_feature, foreign_bodies })
+    Ok(CapturedForeignCaptureInfo {
+        allow_foreign_exports,
+        target,
+        target_feature,
+        externs,
+        foreign_bodies,
+    })
 }
 
 /// Validate an external foreign-ABI stub (`body.is_external == true`).

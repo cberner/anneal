@@ -674,7 +674,7 @@ fn normalize_artifact_root(path: &Path) -> Result<std::borrow::Cow<'_, Path>, St
 }
 
 #[cfg(unix)]
-fn read_artifact_under_dir(dir: &Path, rel: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+fn open_artifact_under_dir(dir: &Path, rel: &str) -> Result<fs::File, String> {
     let dir = normalize_artifact_root(dir)?;
     let dir = dir.as_ref();
     if !is_safe_artifact_rel_path(rel) {
@@ -742,18 +742,39 @@ fn read_artifact_under_dir(dir: &Path, rel: &str, max_bytes: u64) -> Result<Vec<
         return Err(format!("artifact `{rel}` check failed: {err}"));
     }
     // SAFETY: `leaf_fd >= 0` was just returned as a newly owned fd by `openat`.
-    let file = fs::File::from(unsafe { OwnedFd::from_raw_fd(leaf_fd) });
+    Ok(fs::File::from(unsafe { OwnedFd::from_raw_fd(leaf_fd) }))
+}
+
+fn regular_artifact(dir: &Path, rel: &str) -> Result<(fs::File, u64), String> {
+    let file = open_artifact_under_dir(dir, rel)?;
     let meta = file.metadata().map_err(|e| format!("artifact `{rel}` stat failed: {e}"))?;
     if !meta.is_file() {
         return Err(format!("artifact `{rel}` must be a regular file"));
     }
-    if meta.len() > max_bytes {
-        return Err(format!(
-            "artifact `{rel}` exceeds {max_bytes}-byte cap ({} bytes)",
-            meta.len()
-        ));
+    Ok((file, meta.len()))
+}
+
+/// Hash retained compiler inputs without buffering an entire library. Limit
+/// the read to its original length plus one byte to detect length changes.
+fn extern_digest(dir: &Path, rel: &str) -> Result<String, String> {
+    use sha2::{Digest as _, Sha256};
+
+    let (file, len) = regular_artifact(dir, rel)?;
+    let mut hash = Sha256::new();
+    let read = io::copy(&mut file.take(len.saturating_add(1)), &mut hash)
+        .map_err(|e| format!("artifact `{rel}` read failed: {e}"))?;
+    if read != len {
+        return Err(format!("artifact `{rel}` changed length while hashing"));
     }
-    let mut buf = Vec::with_capacity(meta.len().min(64 * 1024) as usize);
+    Ok(crate::core::digest::digest_to_hex(&hash.finalize()))
+}
+
+fn read_artifact_under_dir(dir: &Path, rel: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let (file, len) = regular_artifact(dir, rel)?;
+    if len > max_bytes {
+        return Err(format!("artifact `{rel}` exceeds {max_bytes}-byte cap ({len} bytes)"));
+    }
+    let mut buf = Vec::with_capacity(len.min(64 * 1024) as usize);
     let limit = max_bytes.saturating_add(1);
     file.take(limit)
         .read_to_end(&mut buf)
@@ -937,13 +958,13 @@ fn validate_artifact_dir_chain(dir: &Path, rel: &str) -> Result<PathBuf, String>
 }
 
 #[cfg(not(unix))]
-fn read_artifact_under_dir(dir: &Path, rel: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+fn open_artifact_under_dir(dir: &Path, rel: &str) -> Result<fs::File, String> {
     let dir = normalize_artifact_root(dir)?;
     if !is_safe_artifact_rel_path(rel) {
         return Err(format!("unsafe artifact relative path `{rel}`"));
     }
     let target = validate_artifact_dir_chain(dir.as_ref(), rel)?;
-    SafeFs::read_regular_nofollow_capped(&target, max_bytes, "inspect")
+    SafeFs::open_regular_nofollow_nonblock(&target, "inspect")
         .map_err(|e| format!("artifact `{rel}` check failed: {}", e.message))
 }
 
@@ -1032,9 +1053,14 @@ fn verify_retained_artifacts(
                         failures.push(format!(
                             "artifact `{rel}` SHA-256 mismatch: expected {expected}, got {actual}"
                         ));
+                        return None;
                     }
+                    Some(bytes)
                 }
-                Err(msg) => failures.push(msg),
+                Err(msg) => {
+                    failures.push(msg);
+                    None
+                }
             }
         };
     let check_hash = |rel: &str, expected: &str, failures: &mut Vec<String>, count: &mut usize| {
@@ -1068,7 +1094,32 @@ fn verify_retained_artifacts(
             }
         }
         ParsedReceipt::Success(s) => {
-            check_hash("request.json", &s.request_sha256, &mut failures, &mut checked_files);
+            if let Some(request) = check_hash_capped(
+                "request.json",
+                &s.request_sha256,
+                MAX_ARTIFACT_FILE_BYTES,
+                &mut failures,
+                &mut checked_files,
+            ) {
+                match crate::verify::retained_externs(&request, &s.externs) {
+                    Ok(files) => {
+                        for (path, sha256) in files {
+                            match extern_digest(dir, &path) {
+                                Ok(actual) => {
+                                    checked_files += 1;
+                                    if actual != sha256 {
+                                        failures.push(format!(
+                                            "artifact `{path}` SHA-256 mismatch: expected {sha256}, got {actual}"
+                                        ));
+                                    }
+                                }
+                                Err(msg) => failures.push(msg),
+                            }
+                        }
+                    }
+                    Err(msg) => failures.push(msg),
+                }
+            }
             let mut captured_foreign_info: Option<
                 crate::core::foreign_entry::CapturedForeignCaptureInfo,
             > = None;
@@ -1113,6 +1164,13 @@ fn verify_retained_artifacts(
                                     show(&info.target_feature),
                                     show(&s.target_feature)
                                 ));
+                            }
+                            if info.externs != s.externs {
+                                failures.push(
+                                    "retained `capture/capture.json` \
+                                     `configuration.externs` disagrees with receipt"
+                                        .into(),
+                                );
                             }
                             if info.allow_foreign_exports.unwrap_or(false)
                                 != s.allow_foreign_exports
@@ -1889,6 +1947,21 @@ mod tests {
     use std::{fs, os::unix::fs::symlink};
 
     use super::validate_artifact_dir_chain;
+
+    #[test]
+    fn retained_library_hash_streams_past_the_buffered_artifact_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let name = "libdep.rlib";
+        let cap = 64 * 1024;
+        for size in [0, cap, cap + 1] {
+            let data: Vec<_> = (0..size).map(|i| (i % 251) as u8).collect();
+            fs::write(tmp.path().join(name), &data).unwrap();
+            let buffered = super::read_artifact_under_dir(tmp.path(), name, cap as u64);
+            assert_eq!(buffered.is_ok(), size <= cap);
+            let digest = super::extern_digest(tmp.path(), name).unwrap();
+            assert_eq!(digest, super::sha256_bytes(&data));
+        }
+    }
 
     #[test]
     fn validate_artifact_dir_chain_rejects_root_intermediate_and_leaf_symlinks() {

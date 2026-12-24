@@ -126,6 +126,16 @@ pub const RESERVED_OR_SYSROOT_CRATE_NAMES: &[&str] = &[
     "super",
     "crate",
 ];
+
+/// The same names must be admissible in the request and the receipt.
+pub(crate) fn valid_extern_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    name != "_"
+        && chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !RESERVED_OR_SYSROOT_CRATE_NAMES.contains(&name)
+}
+
 const ALLOWED_SANDBOXES: &[&str] = &["linux_bwrap", "linux_landlock_seccomp", "none"];
 const ALLOWED_FAILURE_REASONS: &[&str] = &["heartbeat_limit_exceeded", "recursion_depth_exceeded"];
 const ALLOWED_FOUNDATION_AXIOMS: &[&str] = &["Classical.choice", "Quot.sound", "propext"];
@@ -1520,13 +1530,8 @@ fn parse_success_receipt(
             violations.push("`/configuration/externs` must be omitted rather than empty".into());
         }
         for (name, digest) in obj {
-            let mut chars = name.chars();
-            let valid_name = name != "_"
-                && chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && !RESERVED_OR_SYSROOT_CRATE_NAMES.contains(&name.as_str());
             let digest = digest.as_str().filter(|d| is_sha256_hex(d));
-            if !valid_name || digest.is_none() {
+            if !valid_extern_name(name) || digest.is_none() {
                 violations.push(format!(
                     "`/configuration/externs` entry `{name}` must map a non-reserved crate \
                      identifier to a lowercase SHA-256 hex digest"

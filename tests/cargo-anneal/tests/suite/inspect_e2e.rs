@@ -11,9 +11,107 @@
 use std::{fs, process::Command};
 
 use crate::helpers::{
-    ALLOW_CANDIDATE_CARTRIDGES, expect_verified, new_workspace, run_verify_strs, workspace_tools,
-    write_json_file, write_scalar_baseline,
+    ALLOW_CANDIDATE_CARTRIDGES, expect_failed, expect_verified, new_workspace, run_verify_strs,
+    sha256_hex, workspace_tools, write_json_file, write_scalar_baseline,
 };
+
+#[test]
+fn selected_unit_pins_external_inputs_through_inspect_and_replay() {
+    let staged = new_workspace("anneal-externs-").stage().unwrap();
+    let work = staged.work_dir();
+    write_scalar_baseline(work);
+    fs::write(work.join("dep.rs"), "pub fn helper() -> u64 { 1 }").unwrap();
+    let sysroot = &workspace_tools().sysroot;
+    let build = Command::new(sysroot.join("bin/rustc"))
+        .current_dir(work)
+        .arg("--sysroot")
+        .arg(sysroot)
+        .args([
+            "--target=x86_64-unknown-linux-gnu",
+            "--crate-type=rlib",
+            "--edition=2024",
+            "dep.rs",
+            "-o",
+            "libdep-1.rlib",
+        ])
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let digest = sha256_hex(&fs::read(work.join("libdep-1.rlib")).unwrap());
+    fs::write(
+        work.join("rust/lib.rs"),
+        "pub fn zero() -> u64 { 0 }\npub fn other() -> u64 { dep::helper() }\n",
+    )
+    .unwrap();
+    let verify = |root: &str, artifacts: &str| {
+        run_verify_strs(
+            &staged,
+            &[
+                "--artifacts",
+                artifacts,
+                "rustc",
+                "rust/lib.rs",
+                "--crate-name",
+                "scalar",
+                "--select",
+                root,
+                "--extern",
+                "dep=libdep-1.rlib",
+                "--spec-file",
+                "Spec=lean/Spec.lean",
+                "--proof-file",
+                "Proof=lean/Proof.lean",
+            ],
+        )
+    };
+    expect_failed(
+        &verify("other", "rejected"),
+        1,
+        "unsupported",
+        Some("capture"),
+        "calls to external function `dep::helper` are unsupported",
+    );
+    let pass = verify("zero", "art");
+    expect_verified(&pass, "selected_unit_verified", true);
+    let receipt: serde_json::Value = serde_json::from_slice(&pass.process.stdout).unwrap();
+    assert_eq!(receipt["configuration"]["externs"], serde_json::json!({ "dep": digest }));
+    let request = fs::read(work.join("art/request.json")).unwrap();
+    assert_eq!(receipt["request_sha256"], sha256_hex(&request));
+    let req: serde_json::Value = serde_json::from_slice(&request).unwrap();
+    assert_eq!(
+        req["compilation"]["externs"]["dep"],
+        serde_json::json!({ "path": "externs/libdep.rlib", "sha256": digest })
+    );
+    let receipt_file = work.join("receipt.json");
+    fs::write(&receipt_file, &pass.process.stdout).unwrap();
+    let art = work.join("art");
+    let flags = ["--verify-artifacts", art.to_str().unwrap(), "--require-exact-artifacts"];
+    run_inspect(&receipt_file, &flags, 0);
+
+    // A replay uses only the retained dependency and preserves the pins.
+    fs::remove_file(work.join("libdep-1.rlib")).unwrap();
+    let replay = || run_verify_strs(&staged, &["--request", "art/request.json"]);
+    let rerun = replay();
+    expect_verified(&rerun, "selected_unit_verified", true);
+    let again: serde_json::Value = serde_json::from_slice(&rerun.process.stdout).unwrap();
+    assert_eq!(again["request_sha256"], receipt["request_sha256"]);
+    assert_eq!(again["configuration"]["externs"], receipt["configuration"]["externs"]);
+
+    let mut changed = req.clone();
+    changed["scope"] = serde_json::json!({ "kind": "crate" });
+    write_json_file(&art.join("request.json"), &changed);
+    expect_failed(&replay(), 1, "unsupported", Some("request"), "selected library unit");
+    let mut changed = req;
+    changed["compilation"]["externs"]["dep"]["path"] = "externs/other.rlib".into();
+    write_json_file(&art.join("request.json"), &changed);
+    expect_failed(&replay(), 1, "unsupported", Some("request"), "invalid retained path");
+    fs::write(art.join("request.json"), &request).unwrap();
+
+    fs::write(art.join("externs/libdep.rlib"), b"changed").unwrap();
+    let (out, err) = run_inspect(&receipt_file, &flags, 1);
+    assert!(format!("{out}{err}").contains("externs/libdep.rlib"));
+    expect_failed(&replay(), 1, "unsupported", Some("inputs"), "SHA-256 differs");
+}
 
 #[test]
 fn real_verify_receipt_and_artifacts_pass_strict_inspect() {

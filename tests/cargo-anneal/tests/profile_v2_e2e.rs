@@ -55,6 +55,8 @@ mod panic_abort;
 mod raw_ptr;
 #[path = "profile_v2_e2e/stored_refs.rs"]
 mod stored_refs;
+#[path = "profile_v2_e2e/str_from_bytes.rs"]
+mod str_from_bytes;
 #[path = "profile_v2_e2e/structs_and_aggregates.rs"]
 mod structs_and_aggregates;
 #[path = "profile_v2_e2e/unwind.rs"]
@@ -450,6 +452,16 @@ fn rejects_profile_v2_specification_of_the_other_byte_order() {
 #[test]
 fn verifies_profile_v2_crate_for_s390x_and_rejects_default_machine() {
     byte_order::verifies_profile_v2_crate_for_s390x_and_rejects_default_machine();
+}
+
+#[test]
+fn verifies_profile_v2_str_from_checked_bytes() {
+    str_from_bytes::verifies_profile_v2_str_from_checked_bytes();
+}
+
+#[test]
+fn rejects_profile_v2_str_from_other_bytes() {
+    str_from_bytes::rejects_profile_v2_str_from_other_bytes();
 }
 
 #[test]

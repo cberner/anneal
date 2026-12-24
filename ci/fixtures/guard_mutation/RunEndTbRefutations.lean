@@ -791,8 +791,8 @@ private def fnMemory (aid : AllocId) (real : Bool) : Allocation :=
   else { endMemory aid [9, 0, 0, 0, 0, 0, 0, 0] with alignLog2 := 3 }
 
 /-- Whether a run with the arguments `args : tys` may change the memory from
-`before` to `after` and return `v : ret`, as far as function pointers are
-concerned. -/
+`before` to `after` and return `v : ret`, as far as the promises of the types
+are concerned (`tbPromisesKept`). -/
 private noncomputable def keepsPromises (tys : List MirTy) (args : List Val)
     (before after : List Allocation) (ret : MirTy := .unit) (v : Val := .unit)
     (vtables : List VTableDesc := []) : Bool :=
@@ -927,5 +927,21 @@ theorem refute_end_run_invalid_fn_ptr :
     keepsPromises [endShared (.unsafeCell fnTy)] [endPtr 1] memory memory =
       true :=
   rfl
+
+/-- Guards `end_run_promises_str` and `end_run_str_utf8`: a run may not write
+the byte 0xFF into `s: &mut str`, nor return a `&str` with it. If `s` had it at
+the start, the end asks nothing. -/
+theorem refute_end_run_str :
+    let s : Val := .slicePtr ⟨some 1, 0, .isize⟩ 1
+    let writes (before after : UInt8) :=
+      keepsPromises [endMut .str] [s] [endMemory 1 [before]]
+        [endMemory 1 [after]]
+    let returns (byte : UInt8) :=
+      let memory := [endMemory 1 [byte]]
+      keepsPromises [endShared (.slice endByte)] [s] memory memory
+        (endShared .str) s
+    writes 65 66 = true ∧ writes 65 0xff = false ∧ writes 0xff 0xff = true ∧
+      returns 65 = true ∧ returns 0xff = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 end GuardMutation

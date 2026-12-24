@@ -22,10 +22,18 @@ use serde_json::{Value, json};
 
 #[path = "profile_v2_core_ops/calls.rs"]
 mod calls;
+#[path = "profile_v2_core_ops/indirect_calls.rs"]
+mod indirect_calls;
 #[path = "profile_v2_core_ops/neon.rs"]
 mod neon;
+#[path = "profile_v2_core_ops/ownership.rs"]
+mod ownership;
 #[path = "profile_v2_core_ops/references_and_admission.rs"]
 mod references_and_admission;
+#[path = "profile_v2_core_ops/schema_walk.rs"]
+mod schema_walk;
+#[path = "profile_v2_core_ops/targets.rs"]
+mod targets;
 
 const SHARED: Mutability = Mutability::Shared;
 const MUT: Mutability = Mutability::Mut;
@@ -414,13 +422,14 @@ fn size_of_is_the_layout_of_a_sized_type() {
         (vector_ty(4), 32),
         (reference(SHARED, slice(U8)), 16),
         (try_from_result(&U8), 2),
+        (Ty::Vec { elem: Box::new(U8) }, 24),
+        (Ty::Box { pointee: Box::new(slice(U8)) }, 16),
     ] {
         assert_eq!(size_of(&ty), Returned(Val::usize_val(want)), "{ty:?}");
     }
     // A tuple has no guaranteed layout.
     assert_eq!(size_of(&tuple(&[U8, U8])), Unsupported);
     assert_eq!(size_of(&slice(U8)), Unsupported);
-    assert_eq!(size_of(&Ty::Vec { elem: Box::new(U8) }), Unsupported);
 }
 
 /// `__m256i` for 4 lanes and `__m512i` for 8.
@@ -493,8 +502,25 @@ fn vector_operations_work_lane_by_lane() {
             let op = json!({ "kind": kind, "ty": v, "imm": imm });
             assert_eq!(call(op, &args[..1], &v), Unsupported, "{kind} {imm}");
         }
-        let op = json!({ "kind": "simd_eq", "ty": v });
-        assert_eq!(call(op, &args, &v), Unsupported, "a captured operation without a model");
+        // A comparison sets every bit of a lane where it holds. The lanes are
+        // signed, so `u64::MAX` is below 1.
+        type Comparison = (&'static str, fn(i64, i64) -> bool);
+        let comparisons: [Comparison; 6] = [
+            ("simd_eq", |x, y| x == y),
+            ("simd_ne", |x, y| x != y),
+            ("simd_lt", |x, y| x < y),
+            ("simd_le", |x, y| x <= y),
+            ("simd_gt", |x, y| x > y),
+            ("simd_ge", |x, y| x >= y),
+        ];
+        for (kind, holds) in comparisons {
+            let mask = |(&x, y): (&u64, u64)| {
+                if holds(x.cast_signed(), y.cast_signed()) { u64::MAX } else { 0 }
+            };
+            let want: Vec<u64> = X.iter().zip(Y).take(n).map(mask).collect();
+            let got = call(json!({ "kind": kind, "ty": v }), &args, &v);
+            assert_eq!(got, Returned(lanes(&want)), "{kind} on {n} lanes");
+        }
     }
 }
 
@@ -681,6 +707,11 @@ fn slice_queries_and_splits() {
     let two = array(U8, 2);
     assert_eq!(split(two.clone(), 5), Returned(pair(slice_at(1, 0, 2), slice_at(1, 8, 1))));
     assert_eq!(split(array(U8, 0), 5), Unsupported);
+    let cell = Ty::UnsafeCell { inner: Box::new(U8) };
+    let atomic = Ty::Atomic { inner: Box::new(U8) };
+    for elem in [cell, atomic] {
+        assert_eq!(split(array(elem, 2), 5), Unsupported);
+    }
     let chunk = option(reference(SHARED, array(two.clone(), 2)));
     assert_eq!(on_arrays("slice_first_chunk", two, 5, &chunk), Unsupported);
     let mem = [alloc(1, SHARED, &[1, 2, 3, 4, 5])];

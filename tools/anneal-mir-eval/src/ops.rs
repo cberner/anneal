@@ -10,7 +10,7 @@
 //! semantics matching `Trusted.MirSemantics.Ops`.
 
 use crate::{
-    ir::{BinOp, CastKind, IntWidth, Ty, UnOp},
+    ir::{BinOp, CastKind, FloatWidth, IntWidth, Ty, UnOp},
     value::{FaultDetail, OrderingVal, ScalarVal, UbClass, Val},
 };
 
@@ -313,6 +313,50 @@ pub fn eval_un_op(op: UnOp, val: &Val) -> Result<Val, FaultDetail> {
             }
         }
         _ => Err(FaultDetail::unsupported("unsupported unary operator or operand type")),
+    }
+}
+
+/// The float that `val` holds as its bits. An `f64` represents every `f32`.
+fn float_of_val(width: FloatWidth, val: &Val) -> Option<f64> {
+    let Val::Scalar(sv) = val else { return None };
+    match width {
+        _ if sv.width != width.bits_width() || sv.signed => None,
+        FloatWidth::F32 => Some(f32::from_bits(sv.truncated_bits() as u32).into()),
+        FloatWidth::F64 => Some(f64::from_bits(sv.truncated_bits() as u64)),
+    }
+}
+
+/// Evaluate a comparison of two floats matching
+/// `Trusted.MirSemantics.evalFloatBinOp`, which has no arithmetic.
+pub fn eval_float_cmp(
+    op: BinOp,
+    width: FloatWidth,
+    lhs: &Val,
+    rhs: &Val,
+) -> Result<Val, FaultDetail> {
+    let (Some(l), Some(r)) = (float_of_val(width, lhs), float_of_val(width, rhs)) else {
+        return Err(FaultDetail::unsupported("float comparison of values that are not floats"));
+    };
+    Ok(Val::Bool(match op {
+        BinOp::Eq => l == r,
+        BinOp::Ne => l != r,
+        BinOp::Lt => l < r,
+        BinOp::Le => l <= r,
+        BinOp::Gt => l > r,
+        BinOp::Ge => l >= r,
+        _ => return Err(FaultDetail::unsupported("float arithmetic is not modeled")),
+    }))
+}
+
+/// Flip the sign bit of a float, of a NaN too, matching
+/// `Trusted.MirSemantics.evalFloatUnOp`.
+pub fn eval_float_neg(width: FloatWidth, val: &Val) -> Result<Val, FaultDetail> {
+    match val {
+        Val::Scalar(sv) if sv.width == width.bits_width() && !sv.signed => {
+            let sign = 1 << (8 * sv.width.byte_size() - 1);
+            Ok(Val::Scalar(ScalarVal::new(sv.width, false, sv.truncated_bits() ^ sign)))
+        }
+        _ => Err(FaultDetail::unsupported("float negation of a value that is not a float")),
     }
 }
 

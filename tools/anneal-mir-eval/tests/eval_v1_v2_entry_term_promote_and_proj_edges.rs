@@ -259,7 +259,7 @@ fn v2_terminator_return_assert_and_core_call_edges() {
     let pair = Ty::Tuple { fields: vec![U32_TY, U32_TY] };
     let part =
         run_v2(vec![pair, U32_TY], vec![ret_blk(vec![pair_init(0, 3, 4), move_fld0(1, 0)])], &[]);
-    ub_err(part, UbClass::MoveDeinitLocalRead, "partially moved tuple in _0");
+    ub_err(part, UbClass::MoveDeinitLocalRead, "partially moved _0");
 
     let esc_ref = assign(0, Rvalue::Ref { mutability: Mutability::Shared, place: place(1) });
     let esc_blk = ret_blk(vec![use_op(1, const_num(U32_TY, 5)), esc_ref]);
@@ -329,21 +329,21 @@ fn promote_local_to_memory_and_project_val_field_v2_edges() {
     let dead = run_v2(vec![raw_ty(U32_TY), U32_TY], vec![ret_blk(dead_stmts)], &[]);
     ub_err(dead, UbClass::DeadLocalAccess, "taking address of storage-dead local");
 
-    let opt_u8 = Ty::Option { elem: Box::new(U8_TY) };
+    // Rust specifies no layout for a tuple.
+    let pair = Ty::Tuple { fields: vec![U32_TY, U32_TY] };
     let no_layout = run_v2(
-        vec![raw_ty(U32_TY), opt_u8],
-        vec![ret_blk(vec![addr_of(0, 1)])],
-        &[Val::OptionVal(None)],
+        vec![raw_ty(U32_TY), pair.clone()],
+        vec![ret_blk(vec![pair_init(1, 1, 2), addr_of(0, 1)])],
+        &[],
     );
     unsup(no_layout, "address-taken local has no Profile v2 layout");
 
-    let pair = Ty::Tuple { fields: vec![U32_TY, U32_TY] };
     let ppart = run_v2(
         vec![raw_ty(U32_TY), pair.clone(), U32_TY],
         vec![ret_blk(vec![pair_init(1, 1, 2), move_fld0(2, 1), addr_of(0, 1)])],
         &[],
     );
-    unsup(ppart, "cannot take address of partially moved tuple");
+    unsup(ppart, "cannot take address of partially moved local");
 
     let dst_mis = run_v2(
         vec![raw_ty(U8_TY), U32_TY],

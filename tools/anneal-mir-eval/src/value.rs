@@ -11,6 +11,7 @@
 
 mod fault;
 mod predicates;
+mod recursive;
 mod val;
 
-pub use self::{fault::*, predicates::*, val::*};
+pub use self::{fault::*, predicates::*, recursive::*, val::*};

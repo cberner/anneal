@@ -28,10 +28,12 @@ use crate::{memory::TargetEndian, target::TargetLayout, value::is_slice_iterator
 
 mod adt;
 mod call_via;
+mod vtable;
 
 pub use self::{
     adt::{AdtEnumLayout, AdtEnumTy, AdtTagEncoding, StructLayout, StructTy, UnionTy},
     call_via::CallVia,
+    vtable::{VtableDesc, VtableMethod},
 };
 
 /// Capture JSON schema version produced by `anneal-rustc-capture`.
@@ -227,6 +229,15 @@ pub enum FloatWidth {
 }
 
 impl FloatWidth {
+    /// Width of the integer with the same bits, which is how the evaluator
+    /// holds a float (`Trusted.MirAst.FloatWidth.bitsWidth`).
+    pub const fn bits_width(self) -> IntWidth {
+        match self {
+            Self::F32 => IntWidth::I32,
+            Self::F64 => IntWidth::I64,
+        }
+    }
+
     /// Canonical Rust floating-point type name.
     pub const fn rust_name(self) -> &'static str {
         match self {
@@ -260,6 +271,12 @@ impl SimdElemTy {
 pub struct IntTy {
     pub width: IntWidth,
     pub signed: bool,
+}
+
+impl IntTy {
+    pub const U8: Self = Self { width: IntWidth::I8, signed: false };
+    pub const U32: Self = Self { width: IntWidth::I32, signed: false };
+    pub const USIZE: Self = Self { width: IntWidth::Isize, signed: false };
 }
 
 /// Mutability qualifier for references, raw pointers, and memory allocations.
@@ -314,7 +331,7 @@ pub enum Ty {
     Int(IntTy),
     Enum(EnumTy),
     Struct(StructTy),
-    /// Pointer-free `union`; captured, but not evaluated.
+    /// Pointer-free `union`.
     Union(UnionTy),
     OverflowPair(IntTy),
     Tuple {
@@ -363,43 +380,43 @@ pub enum Ty {
     RecSelf {
         id: u32,
     },
-    /// `core::num::NonZero<T>`; captured, but not evaluated.
+    /// `core::num::NonZero<T>`.
     NonZero(IntTy),
-    /// `f32` or `f64`; captured, but not evaluated.
+    /// `f32` or `f64`.
     Float {
         width: FloatWidth,
     },
     /// Packed fixed-width `#[repr(simd)]` vector, whose value is its lanes in
-    /// order (`Trusted.MirAst.MirTy.simd`). Integer lanes are evaluated.
+    /// order (`Trusted.MirAst.MirTy.simd`).
     Simd {
         elem: SimdElemTy,
         lanes: usize,
         align_log2: u32,
     },
     AdtEnum(Box<AdtEnumTy>),
-    /// `core::fmt::Formatter<'_>`; captured, but not evaluated.
+    /// `core::fmt::Formatter<'_>`.
     FmtFormatter,
-    /// Zero-sized function item type; captured, but not evaluated.
+    /// Zero-sized function item type.
     FnDef {
         id: u32,
     },
-    /// Function pointer type; captured, but not evaluated.
+    /// Function pointer type.
     FnPtr {
         id: u32,
     },
-    /// Trait object type; captured, but not evaluated.
+    /// Trait object type.
     DynTrait {
         trait_id: u32,
     },
-    /// Vtable metadata pointer; captured, but not evaluated.
+    /// Vtable metadata pointer.
     DynMetadata {
         trait_id: u32,
     },
-    /// `core::cell::UnsafeCell<T>`; captured, but not evaluated.
+    /// `core::cell::UnsafeCell<T>`.
     UnsafeCell {
         inner: Box<Ty>,
     },
-    /// `core::sync::atomic::Atomic<T>`; captured, but not evaluated.
+    /// `core::sync::atomic::Atomic<T>`.
     Atomic {
         inner: Box<Ty>,
     },
@@ -828,9 +845,9 @@ pub enum CastKind {
     Unsize,
     BoxAsRawPtr,
     BoxAsRef,
-    /// `CastKind::Transmute`; captured, but not evaluated.
+    /// `CastKind::Transmute`.
     Transmute,
-    /// `PointerCoercion::UnsafeFnPointer`; captured, but not evaluated.
+    /// `PointerCoercion::UnsafeFnPointer`.
     UnsafeFnPointer,
     Unsupported,
 }
@@ -938,13 +955,13 @@ pub enum Rvalue {
         ty: Ty,
         fields: Vec<Operand>,
     },
-    /// `AggregateKind::Adt` for a union; captured, but not evaluated.
+    /// `AggregateKind::Adt` for a union.
     AggregateUnion {
         union_ty: Ty,
         field_idx: usize,
         val: Operand,
     },
-    /// `AggregateKind::RawPtr`; captured, but not evaluated.
+    /// `AggregateKind::RawPtr`.
     AggregateRawPtr {
         pointee_ty: Ty,
         mutability: Mutability,
@@ -1002,7 +1019,7 @@ pub enum Rvalue {
     FakeAddressOf {
         place: Place,
     },
-    /// `PointerCoercion::ReifyFnPointer`; captured, but not evaluated.
+    /// `PointerCoercion::ReifyFnPointer`.
     ReifyFnPtr {
         callee: usize,
         operand: Operand,
@@ -2002,7 +2019,7 @@ pub enum Terminator {
         target: Option<u32>,
         unwind: UnwindAction,
     },
-    /// Trait-object method call; captured, but not evaluated.
+    /// Trait-object method call.
     VtableCall {
         trait_id: u32,
         slot_idx: usize,
@@ -2020,7 +2037,7 @@ pub enum Terminator {
         target: Option<u32>,
         unwind: UnwindAction,
     },
-    /// Indirect function-pointer call; captured, but not evaluated.
+    /// Indirect function-pointer call.
     CallIndirect {
         #[serde(default, skip_serializing_if = "AbiKind::is_rust")]
         abi: AbiKind,
@@ -2356,6 +2373,10 @@ pub struct Program {
     /// manifest states it in its configuration only.
     #[serde(default, skip_serializing_if = "is_default_target")]
     pub target: CaptureTarget,
+    /// Vtables that trait-object pointers index
+    /// (`Trusted.MirAst.Program.vtables`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vtables: Vec<VtableDesc>,
 }
 
 impl Default for Program {
@@ -2372,6 +2393,7 @@ impl Default for Program {
             mir_profile_version: default_mir_profile_version(),
             target_feature: None,
             target: CaptureTarget::default(),
+            vtables: Vec::new(),
         }
     }
 }

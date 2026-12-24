@@ -14,16 +14,32 @@ public import Trusted.MirModel
 public import Trusted.MirSemantics.Boundary
 
 /-!
-# The targets of Profile v3
+# Tree Borrows on the machines of different targets
 
 Profile v3 admits a program for every target with the 64-bit data layout, of
-either byte order, and for no other one (`admitted_targets`).
+either byte order, and for no other one (`admitted_targets`). The runs here give
+the memory byte by byte, so that they show which order a rule uses.
 -/
 
 @[expose] public section
 
 namespace Anneal.MiriTreeBorrows.TargetCanaries
 open Trusted.MirAst Trusted.MirSemantics
+
+noncomputable def runFor [ByteOrder] (p : Program) :
+    Nat → StateTb → StepResult StateTb TerminalOut
+  | 0, s => .step s
+  | n + 1, s =>
+    match evalStepTbWith p { bodyMeta := [] } 0 s with
+    | .step t => runFor p n t
+    | r => r
+
+/-- At most `n` steps of the program on the machine `order`. -/
+noncomputable def run (order : ByteOrder) (p : Program) (q : Query) (n : Nat) :
+    StepResult StateTb TerminalOut :=
+  match initStateTbWith p { bodyMeta := [] } q with
+  | .error k => .fault k
+  | .ok s => runFor p n s
 
 def program (body : Body) (target : CaptureTarget := .x86_64UnknownLinuxGnu) :
     Program where
@@ -33,6 +49,15 @@ def program (body : Body) (target : CaptureTarget := .x86_64UnknownLinuxGnu) :
   scope := .crate
   hasLocalPanicHandler := false
   target := target
+
+def bytes (bs : List UInt8) : List AllocByte := bs.map (.init · none)
+
+/-- A caller that owns allocation 1 with these bytes. -/
+def caller (alignLog2 : Nat) (bs : List UInt8) : CallerMemory :=
+  ⟨[⟨1, alignLog2, .mut, bytes bs, true⟩]⟩
+
+/-- The query with a reference to allocation 1. -/
+def refTo (cm : CallerMemory) : Query := ⟨[.ptr ⟨some 1, 0, .isize⟩], cm⟩
 
 /-- `fn load(r: &u64) -> u64 { *r }` -/
 def load : Body where
@@ -60,6 +85,47 @@ theorem admitted_targets (t : CaptureTarget) :
       @BodyStaticAdmittedTb (targetByteOrder t) lp64Layout
         { program load t with pointerWidthBits := bits } load) = lp64 t := by
   cases t <;> rfl
+
+def byteTy : MirTy := .int .i8 false
+
+/-- The value of a `[u8; n]`. -/
+def array (bs : List UInt8) : Val :=
+  .array (bs.map fun b => .scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩)
+
+/-- `fn set(c: &mut char, x: [u8; 4])` that stores `x` through the pointer
+`c as *mut char as *mut [u8; 4]`. -/
+def set : Body where
+  argumentCount := 2
+  locals := [.unit, .ref .mut .char, .array byteTy 4, .rawPtr .mut .char,
+    .rawPtr .mut (.array byteTy 4)]
+  basicBlocks := [
+    { statements := [
+        .assign ⟨3, []⟩ (.addressOf .mut ⟨1, [.deref]⟩),
+        .assign ⟨4, []⟩ (.cast .ptrToPtr (.copy ⟨3, []⟩)
+          (.rawPtr .mut (.array byteTy 4))),
+        .assign ⟨4, [.deref]⟩ (.use (.copy ⟨2, []⟩))]
+      terminator := .return_ }]
+  identity := "rust-path-v1::set"
+
+/-- What the caller of `set` gets back on the machine `order`, whose `char` in
+memory is `a` before and `x` afterwards. -/
+noncomputable def afterSet (order : ByteOrder) (a x : List UInt8) :
+    StepResult StateTb TerminalOut :=
+  run order (program set) ⟨[.ptr ⟨some 1, 0, .isize⟩, array x], caller 2 a⟩ 4
+
+/-- The caller's reference must point to a `char` at the end. Whether four bytes
+are one depends on the byte order. -/
+theorem end_check_little_endian :
+    afterSet littleEndian [0x61, 0, 0, 0] [0x41, 0, 0, 0] =
+        .done (.returned ⟨.unit, caller 2 [0x41, 0, 0, 0]⟩) ∧
+      afterSet littleEndian [0x61, 0, 0, 0] [0, 0, 0, 0x41] =
+        .fault .unsupported := ⟨rfl, rfl⟩
+
+theorem end_check_big_endian :
+    afterSet bigEndian [0, 0, 0, 0x61] [0, 0, 0, 0x41] =
+        .done (.returned ⟨.unit, caller 2 [0, 0, 0, 0x41]⟩) ∧
+      afterSet bigEndian [0, 0, 0, 0x61] [0x41, 0, 0, 0] =
+        .fault .unsupported := ⟨rfl, rfl⟩
 
 end Anneal.MiriTreeBorrows.TargetCanaries
 

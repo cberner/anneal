@@ -277,12 +277,13 @@ theorem registered_state : ∀ (allocs : List Allocation) (st : StateTb),
         (register st a).memTags = st.memTags ∧
         (register st a).callerMem = st.callerMem ∧
         (register st a).mem = st.mem ∧
-        (register st a).exposedTags = st.exposedTags := by
+        (register st a).exposedTags = st.exposedTags ∧
+        (register st a).run = st.run := by
       unfold register
       cases miriFindAllocTree? a.allocId st.tbState.allocTrees <;>
-        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    let ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-    rw [h1, h2, h3, h4, h5, h6, h7]
+        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    let ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := h
+    rw [h1, h2, h3, h4, h5, h6, h7, h8]
 
 /-! ## Facts about valid entries -/
 
@@ -601,14 +602,19 @@ theorem init {p : Program} {progMeta : TbProgramMeta} {q : Query} {body : Body}
         (some 1) 1 tys q.args
         (q.args.map (tbStampValFromRoots st0.allocRootTags)) p.vtables =
           .ok (st, tags)) :
-    initStateTbWith p progMeta q = .ok { st with
+    initStateTbWith p progMeta q = .ok (tbEnterBody body { st with
       frames := [{
         frameId := 1
         frame := {
           defId := p.entryDefId, blockIdx := 0, stmtIdx := 0
           locals := initLocalsLoop body q.args 0 body.locals }
         localTags := tbInitCallLocalTags body.argumentCount tags 0
-          body.locals }] } := by
+          body.locals }]
+      run := {
+        argTys := (body.locals.drop 1).take body.argumentCount
+        args := q.args
+        tmeta := lookupBodyTbMeta p.entryDefId body.tbMeta
+          progMeta.bodyMeta } }) := by
   let ⟨h1, h2, h3, h4, h5⟩ := hp
   let ⟨hmem, hargs, hrefs, hdisjoint, _, howned⟩ := hq
   rw [h5] at hrefs hdisjoint howned

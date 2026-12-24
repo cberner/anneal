@@ -211,6 +211,8 @@ noncomputable def initialV3 : StateTb where
   memTags := []
   allocRootTags := []
   mem := entryMemoryWithCaller query.callerMem
+  run := { argTys := (body.locals.drop 1).take body.argumentCount
+           args := query.args }
 
 theorem initV3 [ByteOrder] (target : CaptureTarget) :
     initStateTbWith (programV3 target) { bodyMeta := [] } query =

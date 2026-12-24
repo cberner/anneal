@@ -3281,6 +3281,16 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
       .ok ([], tags ++ tbReborrowValAccesses vtables [] none .default_ false
         (.ref .shared (.slice (.int w s))) x { isFreeze := true } none)
     | _ => .ok ([], tags)
+  | .tryBranchResult ok (.int .isize false), [(ty, v)] =>
+    if !isBufferOwnerTb ok then .ok ([], [])
+    else
+      -- The Ok arm retags reference fields at entry and again for
+      -- Continue. The scalar Err arm has no borrowed payload.
+      let tags := tbReborrowValAccesses vtables [] (some 1)
+        .fnEntry tmeta.implicitWrites ty v recvFacts none
+      match v with
+      | .adtVal 0 (.tuple [x]) => .ok ([], tags ++ resultRetag ok x)
+      | _ => .ok ([], tags)
   | .arrayTryFromSlice (.int w _) n, [(.ref .shared ty, .slicePtr p len)] =>
     let tags := sliceRetag .shared ty (.slicePtr p len) tmeta.implicitWrites
     if !Nat.beq n len.toNat || Nat.beq n 0 then .ok ([], tags)
@@ -3290,8 +3300,11 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
         .ok ([{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat,
                 size := n * w.byteSize }], tags)
   -- Concurrent execution has no allocation or retirement events for
-  -- owned range buffers. Do not omit any heap accesses from the trace.
-  | .vecWithCapacity _, _ | .vecPush, _ | .vecDeref, _ => .error .unsupported
+  -- owned buffers. Do not omit any heap accesses from the trace.
+  | .vecWithCapacity _, _ | .vecPush, _ | .vecDeref, _ | .vecDerefMut, _
+  | .vecResize, _ | .vecLen, _ | .vecIndex, _ | .cowAsBytes, _ | .cowClone, _
+  | .vecIntoIter, _ | .vecIntoIterNext, _ | .sliceTake, _ | .sliceMap, _ =>
+    .error .unsupported
   | .sliceIter, [(.ref .shared ty, v)] =>
     .ok ([], sliceRetag .shared ty v tmeta.implicitWrites)
   | .sliceWindows, [(.ref .shared ty, v), (_, .scalar w)] =>

@@ -666,6 +666,12 @@ pub enum CoreCallOp {
     RangeRev,
     RangeIntoIter,
     RangeNext,
+    CowAsBytes,
+    CowClone,
+    VecIntoIter,
+    VecIntoIterNext,
+    SliceTake,
+    SliceMap,
     RangeLen,
     RangeClone,
     SliceWindows,
@@ -981,6 +987,8 @@ pub enum CallVia {
     OptionMap,
     /// Iterator::all on a borrowed Windows<usize>, calling FnMut per item.
     WindowsAll,
+    /// Default Iterator::sum over a private Map<Take<Iter<Cow<[u8]>>>, F>.
+    MappedSum,
     /// `<&A as PartialEq<&B>>::{eq, ne}`, calling `A::eq` (or an overriding
     /// `A::ne`) with the two dereferenced arguments; `negate` negates the
     /// result for the provided `ne`.
@@ -1195,6 +1203,32 @@ pub(super) fn check_call_via_callee(
     };
     let params = callee_body.local_tys.iter().skip(1).take(callee_body.arg_count);
     match via {
+        CallVia::MappedSum => {
+            let [Operand::Move { local }] = args else {
+                return Err("mapped sum consumes its iterator".into());
+            };
+            let Some((elem, env)) = local_tys.get(*local as usize).and_then(Ty::mapped_cow) else {
+                return Err("invalid mapped sum cursor".into());
+            };
+            let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+            let [
+                ret,
+                Ty::Ref { pointee: closure, .. },
+                Ty::Ref { mutability: Mutability::Shared, pointee: item },
+                ..,
+            ] = callee_body.local_tys.as_slice()
+            else {
+                return Err("invalid mapper parameters".into());
+            };
+            if callee_body.arg_count != 2
+                || local_tys.get(dst as usize) != Some(&word)
+                || *ret != word
+                || closure.as_ref() != env
+                || item.as_ref() != elem
+            {
+                return Err("mapped sum callback signature mismatch".into());
+            }
+        }
         CallVia::WindowsAll => {
             let [cursor, closure] = args else {
                 return Err("Windows::all expects a cursor and a closure".into());
@@ -1487,6 +1521,12 @@ impl Terminator {
                     | CoreCallOp::OptionFallback { .. }
                     | CoreCallOp::RangeIntoIter
                     | CoreCallOp::RangeNext
+                    | CoreCallOp::CowAsBytes
+                    | CoreCallOp::CowClone
+                    | CoreCallOp::VecIntoIter
+                    | CoreCallOp::VecIntoIterNext
+                    | CoreCallOp::SliceTake
+                    | CoreCallOp::SliceMap
                     | CoreCallOp::RangeLen
                     | CoreCallOp::RangeClone
                     | CoreCallOp::SliceWindows

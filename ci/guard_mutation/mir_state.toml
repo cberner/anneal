@@ -1199,3 +1199,39 @@ replacement = '''
 fixture_module = "StateRefutations"
 theorem_name = "refute_state_v2_neon_blocks"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_borrow_root"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Empty shared views in a vector cannot name a sibling's unique storage."
+anchor = "roots.all (ownedRootPairOkV2 (false, Option.some s.2.1, []))"
+replacement = "true"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_borrows"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_nested_borrow"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Check a borrowed key against the other key's owned buffer."
+anchor = "here ++ borrowed ++ tbEntryValueSpans tmeta m (idx + 1) tys vs vtables"
+replacement = "here ++ tbEntryValueSpans tmeta m (idx + 1) tys vs vtables"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_borrows"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_read_only"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Preserve the enclosing permission when checking a shared Cow slice."
+anchor = "match tbNestedRefsWalkArray m true (tbNestedRefsValidAt m (tyRefNestDepthTb e)) e vs with"
+replacement = "match refsValidInMemTbArray [] [] m vs e with"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_read_only"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

@@ -3402,10 +3402,15 @@ mutual
   footprint is that of its pointee (of every element, in one walk, for a
   slice), read from `m`. A reference whose pointee holds no handle has an
   empty footprint. `none` when a pointee cannot be read or its walk
-  faults. -/
+  faults.
+
+  A by-value handle always owns its buffer, including a vector whose
+  elements mix owned and borrowed data under Tree Borrows. Reuse
+  `recEnterBufV2` for the outer id (including at zero capacity) and
+  nested owned ids. Borrowed fields do not transfer ownership. -/
   noncomputable def ownedRootsV2 (m : MemoryState) (ty : MirTy) (v : Val) :
       Option (List OwnedRootV2) :=
-    if tyHasHeapHandleV2 ty && isOwnedDataTyV2 ty then
+    if tyHasHeapHandleV2 ty && (isOwnedDataTyV2 ty || isHeapHandleTyV2 ty) then
       match ownedFootprintV2 m true [] ty v with
       | some fp => some [(true, none, fp)]
       | none => none

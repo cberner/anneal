@@ -853,12 +853,49 @@ noncomputable def terminatorMentionsLocalV2 (lid : LocalId) :
       placeMentionsLocalV2 lid dst
   | .drop place _ _ => placeMentionsLocalV2 lid place
 
+/-- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/borrow.rs:169-180: "pub enum Cow<'a, B: ?Sized + 'a>"
+with "&'a B" and "<B as ToOwned>::Owned". Capture authenticates the
+sysroot definition and resolves the owned projection at B = [u8].
+The two payloads retain their compiler-supplied variant layouts. -/
+noncomputable def isByteCowTb : MirTy → Bool
+  | .adtEnum _ [.struct_ _ [.ref .shared (.slice (.int .i8 false))],
+      .struct_ _ [.vec (.int .i8 false)]] => true
+  | _ => false
+
+/-- A pair of shared byte slices carries two independent borrow tags.
+Only private cursor structs have ids above the 32-bit type namespace. -/
+noncomputable def isBytePairTb : MirTy → Bool
+  | .struct_ l [.ref .shared (.slice (.int .i8 false)),
+      .ref .shared (.slice (.int .i8 false))] => Nat.ble l.id 4294967295
+  | _ => false
+
+/-- IntoIter owns the original vector. Its private position counts
+consumed pairs. Only the whole cursor can be moved or dropped. -/
+noncomputable def isPairCursorTb : MirTy → Bool
+  | .struct_ ⟨id, 32, 3, [0, 24]⟩ [.vec elem, .int .isize false] =>
+    Nat.blt 4294967295 id && isBytePairTb elem
+  | _ => false
+
+/-- The shared input of Iter, its Take bound, and the zero-sized
+callback of Map. The callback executes at its captured local call. -/
+noncomputable def isCowCursorTb : MirTy → Bool
+  | .struct_ ⟨id, 16, 3, [0]⟩ [.ref .shared (.slice e)]
+  | .struct_ ⟨id, 24, 3, [0, 16]⟩ [.ref .shared (.slice e), .int .isize false]
+  | .struct_ ⟨id, 24, 3, [0, 16, 24]⟩ [.ref .shared (.slice e), .int .isize false,
+      .struct_ ⟨_, 0, 0, []⟩ []] =>
+    Nat.blt 4294967295 id && isByteCowTb e
+  | _ => false
+
+noncomputable def isPrivateIteratorTy (ty : MirTy) : Bool :=
+  isSliceIteratorState ty || isPairCursorTb ty || isCowCursorTb ty
+
 /-- Mirror capture's closed use list for a local cursor or its mutable
 borrow. Only whole moves and reborrows can propagate the private state.
 The generic mention checks include index locals and projected destinations. -/
 noncomputable def iteratorLocalV2 : MirTy → Bool
-  | .ref .mut t => isSliceIteratorState t
-  | t => isSliceIteratorState t
+  | .ref .mut t => isPrivateIteratorTy t
+  | t => isPrivateIteratorTy t
 
 noncomputable def iteratorStmtValidV2 (tys : List MirTy) (lid : LocalId) :
     StatementKind → Bool
@@ -883,7 +920,8 @@ noncomputable def iteratorStmtValidV2 (tys : List MirTy) (lid : LocalId) :
   | .storageLive _ | .storageDead _ | .nop => true
   | .unsupported => false
 
-noncomputable def iteratorTermValidV2 (lid : LocalId) (term : TerminatorKind) : Bool :=
+noncomputable def iteratorTermValidV2 (ty : MirTy) (lid : LocalId)
+    (term : TerminatorKind) : Bool :=
   !terminatorMentionsLocalV2 lid term ||
     match term with
     | .coreCall op args dst _ _ =>
@@ -893,12 +931,18 @@ noncomputable def iteratorTermValidV2 (lid : LocalId) (term : TerminatorKind) : 
           | .constant _ => true) &&
         match op with
         | .sliceIter | .sliceChunksExact | .sliceEnumerate | .sliceZip
-        | .sliceIntoIter | .sliceNext | .sliceWindows => true
+        | .sliceIntoIter | .sliceNext | .sliceWindows
+        | .sliceTake | .sliceMap | .vecIntoIter
+        | .vecIntoIterNext => true
         | _ => false
+    | .callVia .mappedSum _ [.move ⟨id, []⟩] dst _ _ =>
+      Nat.beq lid id && dst.projection.isEmpty && !Nat.beq lid dst.localId &&
+        isCowCursorTb ty
     | .callVia .windowsAll _ [.move ⟨id, []⟩, f] dst _ _
     | .callVia .windowsAll _ [.copy ⟨id, []⟩, f] dst _ _ =>
       Nat.beq lid id && dst.projection.isEmpty && !Nat.beq lid dst.localId &&
         !operandMentionsLocalV2 lid f
+    | .drop p _ _ => p.projection.isEmpty && isPairCursorTb ty
     | _ => false
 
 mutual
@@ -907,7 +951,7 @@ mutual
   before looking for uses of whole locals. -/
   noncomputable def containsIteratorV2 : MirTy → Bool
     | .struct_ l fs =>
-      isSliceIteratorState (.struct_ l fs) || fieldsContainIteratorV2 fs
+      isPrivateIteratorTy (.struct_ l fs) || fieldsContainIteratorV2 fs
     | .tuple fs | .union_ _ fs | .adtEnum _ fs => fieldsContainIteratorV2 fs
     | .ref _ t | .rawPtr _ t | .slice t | .array t _ | .vec t | .box t
     | .rangeTo t | .rangeFrom t | .range t | .option t | .recAdt _ t
@@ -927,7 +971,7 @@ noncomputable def iteratorUsesValidFromV2 (body : Body) : Nat → List MirTy →
     (!containsIteratorV2 t ||
       (iteratorLocalV2 t && Nat.blt body.argumentCount lid && body.basicBlocks.all (fun bb =>
         bb.statements.all (iteratorStmtValidV2 body.locals lid) &&
-          iteratorTermValidV2 lid bb.terminator))) &&
+          iteratorTermValidV2 t lid bb.terminator))) &&
       iteratorUsesValidFromV2 body (lid + 1) ts
 
 noncomputable def bodyIteratorUsesValidV2 (body : Body) : Bool :=
@@ -1430,6 +1474,7 @@ The outer mutable borrow survives each invocation of the predicate
 inductive IteratorFoldTb where
   | windows (frameId : Nat) (ty : MirTy) (cursor : PtrVal)
       (tag : TbTagVal) (envTy : MirTy)
+  | mapped (ty : MirTy) (cursor : Val) (tag : TbTagVal) (index total : Nat)
 
 /-- Stack frame carrying Tree Borrows protector `frameId` and per-local
 provenance tag trees parallel to `frame.locals`. A caller can suspend at
@@ -1801,19 +1846,55 @@ noncomputable def isSupportedTbPointeeTy : MirTy → Bool
   | .adtEnum l vs => isSupportedTbStructFieldTy (.adtEnum l vs)
   | ty => isSupportedTbStructTy ty
 
+mutual
+  /-- Mixed owners may contain vectors and shared views. Only byte pairs
+  and byte Cows can carry borrows into a vector. Keep this extension out
+  of the raw pointee grammar, which must never expose a handle's bytes. -/
+  noncomputable def isBufferOwnerTb : MirTy → Bool
+    | .vec elem => isBytePairTb elem || isByteCowTb elem ||
+      (isOwnedDataTyV2 elem && !tyHasHeapHandleV2 elem &&
+        !tyHasRawPtrTb elem && !tyContainsUnsafeCellOrAtomic elem)
+    | .struct_ _ fs => tyListHasHeapHandleV2 fs && bufferFieldsTb fs
+    | .adtEnum _ vs => tyListHasHeapHandleV2 vs && bufferVariantsTb vs
+    | _ => false
+
+  noncomputable def bufferFieldsTb : List MirTy → Bool
+    | [] => true
+    | f :: fs =>
+      (if tyHasHeapHandleV2 f then isBufferOwnerTb f
+       else match f with
+       | .ref .shared (.slice (.int .i8 false)) => true
+       | .ref .shared pt =>
+         isOwnedDataTyV2 pt && !tyHasHeapHandleV2 pt &&
+           !tyHasRawPtrTb pt && !tyContainsUnsafeCellOrAtomic pt
+       | _ => isOwnedDataTyV2 f && !tyHasRawPtrTb f &&
+         !tyContainsUnsafeCellOrAtomic f) && bufferFieldsTb fs
+
+  noncomputable def bufferVariantsTb : List MirTy → Bool
+    | [] => true
+    | .struct_ _ fs :: vs => bufferFieldsTb fs && bufferVariantsTb vs
+    | _ :: _ => false
+end
+
+noncomputable def isBufferRefTb : Mutability → MirTy → Bool
+  | .mut, pt => isPairCursorTb pt || isCowCursorTb pt
+  | .shared, .slice e => isByteCowTb e
+  | .shared, pt => isBufferOwnerTb pt
+
 /-- Profile v3 Tree Borrows local type admission: extends
 `isSupportedV2LocalTy` with `isSupportedTbStructTy` structs, payload enums
 admitted as TB struct fields (such as `Option<&mut T>` and `Option<*mut T>`
-lowered to `.adtEnum`), and references and raw pointers to
-`isSupportedTbPointeeTy` pointees, which must be heap-handle-free behind a raw
-pointer (preserving Profile v2's `Vec`/`Box` handle encapsulation invariant). -/
+lowered to `.adtEnum`), mixed buffer owners, and private iterator locals.
+References can also borrow through `isBufferRefTb`. Raw pointers still
+require heap-handle-free pointees, preserving Profile v2's `Vec`/`Box`
+handle encapsulation invariant. -/
 noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
-  isSupportedV2LocalTy ty ||
+  isSupportedV2LocalTy ty || isBufferOwnerTb ty || isCowCursorTb ty ||
     match ty with
     | .struct_ _ _ => isSupportedTbStructTy ty
     | .adtEnum _ _ => isSupportedTbStructFieldTy ty
     | .ref _ (.range (.int .isize false)) => true
-    | .ref _ pt => isSupportedTbPointeeTy pt
+    | .ref m pt => isSupportedTbPointeeTy pt || isBufferRefTb m pt
     | .rawPtr .shared (.slice (.range (.int .isize false))) => true
     | .rawPtr _ pt => isSupportedTbPointeeTy pt && !tyHasHeapHandleV2 pt
     | _ => false
@@ -1823,7 +1904,8 @@ behind a reference that Profile v2 does not already admit as a local, so
 Profile v2 references to references (`& &T`) keep `refValidInMem`'s checks
 under `refValidInMemTb`. -/
 noncomputable def isTbOnlyPointeeTy (reqMut : Mutability) (pointee : MirTy) : Bool :=
-  isSupportedTbPointeeTy pointee && !isSupportedV2LocalTy (.ref reqMut pointee)
+  (isSupportedTbPointeeTy pointee || isBufferRefTb reqMut pointee) &&
+    !isSupportedV2LocalTy (.ref reqMut pointee)
 
 /-- Check liveness, bounds, optional alignment, and optional mutability of
 allocation `aid` at `[off, off + size)`. -/
@@ -1961,6 +2043,33 @@ noncomputable def tbCheckOpaquePtrValid (m : MemoryState)
     | .error k => .error k
     | .ok _ => .ok ()
 
+/-- Decode the initialized prefix of a vector or a shared Cow slice.
+Use element layouts, since a borrowed Cow's inactive bytes may be
+uninitialized. A bytewise initialization check would reject padding. -/
+noncomputable def tbBufferElements (m : MemoryState) (elem : MirTy)
+    (p : PtrVal) (len : UInt64) : Except FaultKind (List Val) :=
+  match layoutOfTyV2 elem with
+  | Option.none => .error .unsupported
+  | Option.some lay =>
+    match sliceRefRawCheck m false lay.size lay.alignLog2 p len with
+    | .error k => .error k
+    | .ok Option.none => if Nat.beq len.toNat 0 then .ok [] else .error .undefined
+    | .ok (Option.some a) =>
+      decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat len.toNat
+
+/-- A shared slice must also contain live, disjoint owned byte buffers.
+As with other references, entry and return check the nested borrows. -/
+noncomputable def tbCowSliceValid (m : MemoryState) (elem : MirTy)
+    (p : PtrVal) (len : UInt64) : Except FaultKind Unit :=
+  match tbBufferElements m elem p len with
+  | .error k => .error k
+  | .ok vs =>
+    match recAllValsV2 (fun vis v =>
+        recOwnedValidAtV2 m false (m.allocations.length + 2) vis elem v)
+        (match p.allocId with | Option.some aid => [aid] | Option.none => []) vs with
+    | .error k => .error k
+    | .ok _ => .ok ()
+
 /-- Validate reference validity under Tree Borrows: delegates `.dynTrait`
 pointees to `refValidInMemWithVTables vtables`, accepts synthetic
 `pointeeSizes` when `facts.isDynTrait = true`, treats `.unsafeCell` and
@@ -1993,6 +2102,12 @@ noncomputable def refValidInMemTb (m : MemoryState) (reqMut : Mutability)
         | .ok _ => .ok ()
     | _, _ => refValidInMem m reqMut pointee v
   else match pointee with
+  | .slice e =>
+    if Mutability.beq reqMut .shared && isByteCowTb e then
+      match v with
+      | .slicePtr p len => tbCowSliceValid m e p len
+      | _ => .error .unsupported
+    else refValidInMem m reqMut pointee v
   | .unsafeCell _ | .atomic _ =>
     match v, layoutOfTyV2 pointee with
     | .ptr p, Option.some lay => tbCheckOpaquePtrValid m reqMut lay p
@@ -2085,7 +2200,9 @@ mutual
       -- enums keep the owned-buffer walk, which skips reference leaves.
       if isRefEnumTyV2 (.adtEnum l vs) ||
           (!isOwnedDataTyV2 (.adtEnum l vs) &&
-            isSupportedTbStructFieldTy (.adtEnum l vs)) then match getElem? vs vi with
+            (isSupportedTbStructFieldTy (.adtEnum l vs) ||
+              isBufferOwnerTb (.adtEnum l vs))) then
+        match getElem? vs vi with
         | Option.some vTy => refsValidInMemTbCore vtables sff m pv vTy { isFreeze := true }
         | Option.none => .error .unsupported
       else ownedValidInMem m true (.adtEnum l vs) (.adtVal vi pv)
@@ -2260,9 +2377,66 @@ noncomputable def tbEntryNestedRefsValid (m : MemoryState) (ty : MirTy)
     (v : Val) : Except FaultKind Unit :=
   tbNestedRefsWalk m false (tbNestedRefsValidAt m (tyRefNestDepthTb ty)) ty v
 
-/-- Validate entry/return references under Tree Borrows, following references
-stored behind references (`tbEntryNestedRefsValid`). -/
-noncomputable def entryRefsValidTb (tmeta : TbTypeMeta) (m : MemoryState)
+/-- Vectors of byte pairs and byte Cows can carry shared references
+inside their initialized elements. Check those references against the
+actual memory and include their spans in the disjointness check. Owned
+buffers already contribute their own spans through valueAccessSpans. -/
+noncomputable def tbBufferBorrowSpans (m : MemoryState) (e : MirTy)
+    (p : PtrVal) (len : UInt64) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  match tbBufferElements m e p len with
+  | .error k => .error k
+  | .ok vs =>
+    -- Check only the embedded references here. The owner walk has
+    -- already checked each active Vec with the enclosing permission.
+    -- A shared Cow slice permits a read-only owned buffer.
+    match tbNestedRefsWalkArray m true (tbNestedRefsValidAt m (tyRefNestDepthTb e)) e vs with
+    | .error k => .error k
+    | .ok () => .ok ((refAccessSpansArray e vs).filter (fun s => !s.1))
+
+mutual
+  noncomputable def tbOwnerBorrowSpans (m : MemoryState) :
+      MirTy → Val → Except FaultKind (List (Bool × AllocId × Nat × Nat))
+    | .vec e, .vec p _ len =>
+      if isByteCowTb e || isBytePairTb e then tbBufferBorrowSpans m e p len
+      else .ok []
+    | .ref .shared (.slice e), .slicePtr p len =>
+      if isByteCowTb e then tbBufferBorrowSpans m e p len else .ok []
+    | .ref _ pt, v =>
+      if !isBufferOwnerTb pt then .ok []
+      else match tbLoadRefPointee m pt v with
+        | .error k => .error k
+        | .ok Option.none => .error .undefined
+        | .ok (Option.some dv) =>
+          match tbOwnerBorrowSpans m pt dv with
+          | .ok more => .ok ((refAccessSpans pt dv).filter (fun s => !s.1) ++ more)
+          | .error k => .error k
+    | .struct_ _ fs, .tuple vs | .tuple fs, .tuple vs =>
+      tbOwnerBorrowSpanList m fs vs
+    | .adtEnum _ variants, .adtVal i pv => tbVariantBorrowSpans m variants i pv
+    | _, _ => .ok []
+
+  noncomputable def tbVariantBorrowSpans (m : MemoryState) :
+      List MirTy → Nat → Val → Except FaultKind (List (Bool × AllocId × Nat × Nat))
+    | t :: _, 0, v => tbOwnerBorrowSpans m t v
+    | _ :: ts, i + 1, v => tbVariantBorrowSpans m ts i v
+    | [], _, _ => .error .undefined
+
+  noncomputable def tbOwnerBorrowSpanList (m : MemoryState) :
+      List MirTy → List Val → Except FaultKind (List (Bool × AllocId × Nat × Nat))
+    | t :: ts, v :: vs =>
+      match tbOwnerBorrowSpans m t v with
+      | .error k => .error k
+      | .ok here =>
+        match tbOwnerBorrowSpanList m ts vs with
+        | .error k => .error k
+        | .ok rest => .ok (here ++ rest)
+    | [], [] => .ok []
+    | _, _ => .error .undefined
+end
+
+/-- Validate references and follow references stored behind them. -/
+noncomputable def tbRefsValidList (tmeta : TbTypeMeta) (m : MemoryState)
     (idx : Nat) (tys : List MirTy) (vs : List Val)
     (vtables : List VTableDesc := []) : Bool :=
   match tys, vs with
@@ -2274,8 +2448,29 @@ noncomputable def entryRefsValidTb (tmeta : TbTypeMeta) (m : MemoryState)
         else match tbEntryNestedRefsValid m ty v with
           | .ok () => true | .error _ => false
       | .error _ => false
-    okHere && entryRefsValidTb tmeta m (idx + 1) tys vs vtables
+    okHere && tbRefsValidList tmeta m (idx + 1) tys vs vtables
   | [], [] => true | _, _ => false
+
+/-- Check the embedded byte views of mixed owners as well as ordinary
+references. The ownership walk records the buffers of a vector, but
+not the borrowed fields of its initialized elements. Compare those
+shared roots to the same forest, including at length zero. A dangling
+empty view without an allocation id contributes no root. This is the
+profile's allocation-level ownership rule, separate from byte overlap
+and the dynamic Tree Borrows rules. -/
+noncomputable def entryRefsValidTb (tmeta : TbTypeMeta) (m : MemoryState)
+    (idx : Nat) (tys : List MirTy) (vs : List Val)
+    (vtables : List VTableDesc := []) : Bool :=
+  tbRefsValidList tmeta m idx tys vs vtables &&
+    match tbOwnerBorrowSpanList m tys vs with
+    | .error _ => false
+    | .ok [] => true
+    | .ok borrowed =>
+      match ownedRootsListWithVTablesV2 vtables m tys vs with
+      | Option.none => false
+      | Option.some roots =>
+        borrowed.all (fun s =>
+          roots.all (ownedRootPairOkV2 (false, Option.some s.2.1, [])))
 
 /-- Extract mutable/shared access spans for `spansPairwiseDisjoint` under Tree
 Borrows. Shared `&UnsafeCell<T>` and `&dyn Trait`
@@ -2298,7 +2493,10 @@ noncomputable def tbEntryValueSpans (tmeta : TbTypeMeta) (m : MemoryState)
         | Option.none => []
       | _, _, _ => valueAccessSpansWithVTables vtables m ty v
     let here := if facts.isUnpin && facts.isUnsafeUnpin then spans else spans.filter (fun s => !s.1)
-    here ++ tbEntryValueSpans tmeta m (idx + 1) tys vs vtables
+    let borrowed := match tbOwnerBorrowSpans m ty v with
+      | .ok more => more
+      | .error _ => [] -- rejected by entryRefsValidTb
+    here ++ borrowed ++ tbEntryValueSpans tmeta m (idx + 1) tys vs vtables
   | _, _ => []
 
 /-- Retag all call/entry arguments `[1..=argCount]` under `frameIdOpt` with
@@ -2351,7 +2549,7 @@ mutual
       (aid baseOff : Nat) (val : Val) (ty : MirTy) (acc : List MemPtrTag) :
       List MemPtrTag :=
     let seedSlice (elem : MirTy) (p : PtrVal) (len : UInt64) (accIn : List MemPtrTag) :=
-      if tyHasRawPtrTb elem || tyHasHeapHandleV2 elem then
+      if tyHasRawPtrTb elem || tyHasHeapHandleV2 elem || isBytePairTb elem then
         match p.allocId, layoutOfTyV2 elem with
         | Option.some tAid, Option.some lay =>
           tbSeedEntrySliceElems seedNested tAid elem lay.size len.toNat p.offsetBytes.toNat accIn
@@ -2488,7 +2686,7 @@ mutual
       (val : Val) (ty : MirTy) (acc : List MemPtrTag) : List MemPtrTag :=
     let seedOne := tbSeedDecodedPointeeAt roots m fuel []
     let seedSlice (elem : MirTy) (p : PtrVal) (len : UInt64) :=
-      if tyHasRawPtrTb elem || tyHasHeapHandleV2 elem then
+      if tyHasRawPtrTb elem || tyHasHeapHandleV2 elem || isBytePairTb elem then
         match p.allocId, layoutOfTyV2 elem with
         | Option.some aid, Option.some lay =>
           tbSeedEntrySliceElems seedOne aid elem lay.size len.toNat p.offsetBytes.toNat acc
@@ -2597,7 +2795,11 @@ noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
         else
           let tbEntryMem := entryMemoryForArgsV2 q.callerMem paramTys q.args
           let entryMeta := lookupBodyTbMeta p.entryDefId body.tbMeta progMeta.bodyMeta
-          if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args p.vtables then
+          -- A zero-capacity vector can still carry an allocation id.
+          -- Apply the same ownership condition as ValidEntryArgsTbWith
+          -- before seeding tags, even if every byte span is empty.
+          if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args p.vtables ||
+              !ownedTreeOkWithVTablesV2 p.vtables tbEntryMem paramTys q.args then
             .error .undefined
           else if (entryMeta.implicitWrites ||
               paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||

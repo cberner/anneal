@@ -2178,3 +2178,15 @@ replacement = """
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_fnptr_zero_prov_guards"
 sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "page_builder_roots"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Treat mixed vector handles as ownership roots even at zero capacity."
+anchor = "if tyHasHeapHandleV2 ty && (isOwnedDataTyV2 ty || isHeapHandleTyV2 ty) then"
+replacement = "if tyHasHeapHandleV2 ty && isOwnedDataTyV2 ty then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_roots"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

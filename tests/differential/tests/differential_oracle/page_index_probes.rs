@@ -209,50 +209,97 @@ fn tree_borrows_page_indices_match_miri_live() {
 
 type IndexCase<'a> = (&'a str, &'a str, &'a [u128], Option<u128>);
 
-fn check_indices(env: &LiveV2Env, source: &str, roots: &[&str], checks: &[IndexCase<'_>]) {
+pub(super) fn check_indices(
+    env: &LiveV2Env,
+    source: &str,
+    roots: &[&str],
+    checks: &[IndexCase<'_>],
+) {
+    let cases: Vec<_> = checks
+        .iter()
+        .map(|&(id, f, args, result)| {
+            let q = LeanQuery {
+                args: args.iter().map(|n| scalar_val(LeanIntWidth::Isize, *n)).collect(),
+                caller_mem: vec![],
+            };
+            let params = args.iter().map(u128::to_string).collect::<Vec<_>>().join(", ");
+            PageCase { id, f, params, query: render_lean_query_literal(&q), observer: None, result }
+        })
+        .collect();
+    check_cases(env, source, roots, "", &cases, true);
+}
+
+pub(super) struct PageCase<'a> {
+    pub id: &'a str,
+    pub f: &'a str,
+    pub params: String,
+    pub query: String,
+    /// Paired Rust and Lean observers for a non-scalar return value.
+    pub observer: Option<&'a str>,
+    pub result: Option<u128>,
+}
+
+pub(super) fn check_cases(
+    env: &LiveV2Env,
+    source: &str,
+    roots: &[&str],
+    setup: &str,
+    checks: &[PageCase<'_>],
+    overflow_checks: bool,
+) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     let src = dir.join("indices.rs");
     fs::write(&src, source).unwrap();
-    let compiled = env.capture_and_compile_with_profile(
-        &dir,
-        "indices",
-        &src,
-        roots,
-        3,
-        &["--experimental-tree-borrows", "--overflow-checks"],
-    );
+    let mut flags = vec!["--experimental-tree-borrows"];
+    if overflow_checks {
+        flags.push("--overflow-checks");
+    }
+    let compiled = env.capture_and_compile_with_profile(&dir, "indices", &src, roots, 3, &flags);
     let mut lean = format!(
         "{BATCH_TB_LEAN_PREAMBLE}\n\
         private def aborted : Option (StepResult StateTb TerminalOut) → Bool\n\
         | some (.done (.aborted _)) => true\n\
         | _ => false\n"
     );
+    // A scalar return transfers no ownership. All writable allocations
+    // in these cases belong to the callee and must have been retired.
+    lean.push_str(
+        r#"
+private noncomputable def pageResult (n : Nat)
+    (r : Option (StepResult StateTb TerminalOut)) : Bool :=
+  isScalarTb .isize n r && match r with
+    | some (.done (.returned out)) =>
+      out.callerMem.allocations.all fun a =>
+        !a.live || Mutability.beq a.mutability .shared
+    | _ => false
+"#,
+    );
+    lean.push_str(setup);
     let wrappers = dir.join("wrappers.rs");
     let mut rust = source.to_owned();
     let mut cases = Vec::new();
     let mut expected = Vec::new();
     let mut panics = Vec::new();
-    for &(id, f, args, result) in checks {
-        let q = LeanQuery {
-            args: args.iter().map(|n| scalar_val(LeanIntWidth::Isize, *n)).collect(),
-            caller_mem: vec![],
-        };
-        // Leave enough steps to construct, traverse and drop the range vector.
-        let run = format!("(runCaseTb prog_{f} {} 512)", render_lean_query_literal(&q));
+    for PageCase { id, f, params, query, observer, result } in checks {
+        let run = format!("(runCaseTb prog_{f} {query} 512)");
         let name = format!("miri_{id}");
-        let params = args.iter().map(u128::to_string).collect::<Vec<_>>().join(", ");
-        rust.push_str(&format!("pub fn {name}() -> usize {{ {f}({params}) }}\n"));
-        let check = if let Some(n) = result {
+        let call = format!("{f}({params})");
+        let call = match observer {
+            Some(obs) => format!("{obs}({call})"),
+            None => call,
+        };
+        rust.push_str(&format!("pub fn {name}() -> usize {{ {call} }}\n"));
+        let check = if let Some(n) = *result {
             let value = MirValue::Int { int_kind: IntKind::Usize, bits: n };
-            expected.push((id, LegOutcome::Ok(canonical_mir_value(&value))));
+            expected.push((*id, LegOutcome::Ok(canonical_mir_value(&value))));
             cases.push(mk_miri_case(id, &wrappers, &name, Expectation::Pass, Some(value)));
-            format!("isScalarTb .isize {n} {run}")
+            format!("{} {n} {run}", observer.unwrap_or("pageResult"))
         } else {
             // Miri runs with overflow checks off. Compare explicit panics
             // with Miri and pin checked arithmetic separately in Lean.
-            if !matches!(f, "offsets" | "eager") {
-                panics.push(id);
+            if !matches!(*f, "offsets" | "eager" | "overflow") {
+                panics.push(*id);
                 let mut case =
                     mk_miri_case(id, &wrappers, &name, Expectation::UnsupportedControl, None);
                 case.expected_miri = Some(ExpectedMiriOutcome::Panic);

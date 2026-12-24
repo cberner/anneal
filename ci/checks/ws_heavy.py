@@ -24,6 +24,11 @@ SEL_BOUNDARY_CORRESP = "binary(boundary_audit) & test(/pass2_module_isolation::c
 SEL_SHARDED_CYCLIC = "test(/sharded_cyclic_crate_verifies_cross_shard_dag_id_tree_and_incremental_cache/)"
 SEL_BATCH_VERIFY = "binary(batch_verify)"
 SEL_KERNEL_PHYSICS = "binary(kernel_physics)"
+SEL_TB_PAGES = (
+    "binary(differential_oracle) & "
+    "test(/^(page_(index|builder)_probes::tree_borrows_page_.*"
+    "|slice_raw_parts_tb_probes::slice_raw_parts_tb_differential_probes_pass)_live$/)"
+)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -89,6 +94,15 @@ def build_steps(args: argparse.Namespace) -> list[tuple[str, list[str], pathlib.
                 env,
             ),
             ("boundary-audit-pass2-correspondence", _nextest_cmd(args, SEL_BOUNDARY_CORRESP), work, env),
+            # The standalone oracle does not execute the Rust integration
+            # tests. Each nextest process stages a sysroot, so run these
+            # kernel and Miri comparisons serially on scratch storage.
+            (
+                "tree-borrows-page-probes",
+                [*_nextest_cmd(args, SEL_TB_PAGES), "--test-threads", "1"],
+                work,
+                {**env, "TMPDIR": str(args.scratch_dir), "LEAN_NUM_THREADS": "1"},
+            ),
         ]
     if args.mode == "sharded-dag":
         return [("heavy-sharded-cyclic", _nextest_cmd(args, SEL_SHARDED_CYCLIC), work, env)]

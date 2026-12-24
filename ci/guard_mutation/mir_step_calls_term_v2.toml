@@ -1812,3 +1812,48 @@ fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_neon_operand_guards"
 sanity_module = "PositiveSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_sum_unwind"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Checked overflow after the mapper returns takes the original cleanup edge."
+anchor = "if p.overflowChecks && overflow then\n          evalUnwindPanicTb p body { f with pending := Option.none } rest st unwind"
+replacement = "if false then\n          evalUnwindPanicTb p body { f with pending := Option.none } rest st unwind"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_page_builder_sum"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_sum_terminal"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Abort and terminate publish the active frame after returning from the mapper."
+anchor = "      .done (.aborted (extractCallerMemory st.callerMem st.mem),\n        { st with frames := f :: rest })"
+replacement = "      .done (.aborted (extractCallerMemory st.callerMem st.mem), st)"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_page_builder_sum"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_drop_once"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop consumes the initialized page handle before the caller resumes unwinding."
+anchor = "match readPlaceTb body.locals f.frame.locals f.localTags st true place with"
+replacement = "match readPlaceTb body.locals f.frame.locals f.localTags st false place with"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_page_builder_sum"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_consume"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Require a move to consume a vector or a private cursor."
+anchor = "| .move ⟨_, []⟩ :: _ => true"
+replacement = "| .move ⟨_, []⟩ :: _ | .copy ⟨_, []⟩ :: _ => true"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_page_builder_consume"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false

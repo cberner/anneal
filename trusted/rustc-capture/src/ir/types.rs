@@ -530,7 +530,10 @@ impl StructTy {
         fields: Vec<Ty>,
     ) -> Result<Self, String> {
         Self::try_new_with(id, size, align_log2, field_offsets, fields, |f| {
-            f.is_owned_data() || f.is_ref_enum_field_v2() || f.is_supported_tb_struct_field()
+            f.is_owned_data()
+                || f.is_ref_enum_field_v2()
+                || f.is_supported_tb_struct_field()
+                || f.is_buffer_owner_tb()
         })
     }
 
@@ -621,7 +624,11 @@ impl StructTy {
         fields: Vec<Ty>,
     ) -> Result<Self, String> {
         Self::try_new_with(id, size, align_log2, field_offsets, fields, |f| {
-            f.is_owned_data() || f.is_ptr_or_ref_struct_field_v2() || f.is_supported_tb_struct_field()
+            f.is_owned_data()
+                || f.is_ptr_or_ref_struct_field_v2()
+                || f.is_supported_tb_struct_field()
+                || f.is_buffer_owner_tb()
+                || f.cow_slice_element().is_some()
         })
     }
 
@@ -816,6 +823,21 @@ impl StructTy {
     ) -> Result<Self, String> {
         let key = tuple_struct_key(size, align_log2, &field_offsets, &fields)?;
         Self::try_new_synthetic(key, size, align_log2, field_offsets, fields)
+    }
+
+    /// Tuples containing borrowed byte slices also need their actual
+    /// offsets when they occur in a collection or an enum payload.
+    pub(crate) fn try_new_byte_tuple_tb(
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        if !Ty::byte_tuple_tb(&fields) {
+            return Err("expected a byte tuple".into());
+        }
+        let key = tuple_struct_key(size, align_log2, &field_offsets, &fields)?;
+        Self::try_new_synthetic_ptr_or_ref_tb(key, size, align_log2, field_offsets, fields)
     }
 
     /// Mark this synthetic struct as an instantiation of the generic
@@ -2712,15 +2734,128 @@ impl Ty {
         }
     }
 
+    pub(crate) fn is_shared_bytes(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+            if matches!(&**pointee, Self::Slice { elem } if elem.is_byte()))
+    }
+
+    pub(crate) fn is_byte(&self) -> bool {
+        matches!(self, Self::Int(IntTy { width: IntWidth::I8, signed: false }))
+    }
+
+    /// Structural signature only. Extraction authenticates the sysroot
+    /// enum and the concrete instance for each operation on it.
+    pub(crate) fn is_byte_cow(&self) -> bool {
+        matches!(self, Self::AdtEnum(e) if matches!(e.variants(),
+            [Self::Struct(borrowed), Self::Struct(owned)]
+                if matches!(borrowed.fields(), [s] if s.is_shared_bytes())
+                    && matches!(owned.fields(), [Self::Vec { elem }] if elem.is_byte())))
+    }
+
+    /// Only the private iterator stores a shared slice of byte Cows.
+    /// The fold passes each element directly to the mapper.
+    pub(crate) fn cow_slice_element(&self) -> Option<&Self> {
+        let Self::Ref { mutability: Mutability::Shared, pointee } = self else { return None };
+        let Self::Slice { elem } = &**pointee else { return None };
+        elem.is_byte_cow().then_some(&**elem)
+    }
+
+    /// The item and closure of a private Map<Take<Iter<Cow<[u8]>>>, F>.
+    pub(super) fn mapped_cow(&self) -> Option<(&Self, &Self)> {
+        let [view, n, f] = self.slice_iterator_fields()? else { return None };
+        let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+        if *n != word || !f.is_empty_env() || !self.is_cow_cursor() {
+            return None;
+        }
+        Some((view.cow_slice_element()?, f))
+    }
+
+    pub(crate) fn is_cow_cursor(&self) -> bool {
+        let Some([view, rest @ ..]) = self.slice_iterator_fields() else { return false };
+        let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+        view.cow_slice_element().is_some()
+            && match rest {
+                [] => true,
+                [n] => *n == word,
+                [n, Self::Struct(f)] => *n == word && f.is_synthetic() && f.fields().is_empty(),
+                _ => false,
+            }
+    }
+
+    pub(crate) fn is_byte_pair(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.is_synthetic()
+            && s.fields().len() == 2 && s.fields().iter().all(Self::is_shared_bytes))
+    }
+
+    /// Unlike plain owned elements, these require seeding and retaining
+    /// the tags of references stored in the initialized prefix.
+    pub(crate) fn is_borrowing_vec_element(&self) -> bool {
+        self.is_byte_pair() || self.is_byte_cow()
+    }
+
+    /// An owning aggregate with a mix of vectors and shared borrows.
+    /// This is deliberately separate from the heap-free field grammar
+    /// used under raw pointers. Do not admit interior mutability, mutable
+    /// references, raw access to a handle, or a vector of arbitrary
+    /// borrowed values through this extension.
+    pub(crate) fn is_buffer_owner_tb(&self) -> bool {
+        let field = |t: &Ty| {
+            if t.has_heap_handle_v2() {
+                t.is_buffer_owner_tb()
+            } else {
+                match t {
+                    Ty::Ref { mutability: Mutability::Shared, pointee } => {
+                        t.is_shared_bytes()
+                            || (pointee.is_owned_data()
+                                && !pointee.has_heap_handle_v2()
+                                && !pointee.has_interior_mutability_tb())
+                    }
+                    _ => t.is_owned_data(),
+                }
+            }
+        };
+        if !self.has_heap_handle_v2() || self.has_raw_ptr_tb() || self.has_interior_mutability_tb()
+        {
+            return false;
+        }
+        match self {
+            Self::Vec { elem } => {
+                elem.is_borrowing_vec_element()
+                    || (elem.is_owned_data() && !elem.has_heap_handle_v2())
+            }
+            Self::Struct(s) => s.fields().iter().all(field),
+            Self::AdtEnum(e) => e
+                .variants()
+                .iter()
+                .all(|v| matches!(v, Self::Struct(s) if s.fields().iter().all(field))),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn byte_tuple_tb(fields: &[Self]) -> bool {
+        (fields.len() == 2 && fields.iter().all(Self::is_shared_bytes))
+            || (fields.iter().any(Self::is_byte_cow)
+                && fields.iter().all(|t| t.is_owned_data() || t.is_buffer_owner_tb()))
+    }
+
     /// Local type admission under Profile v3 Tree Borrows
     /// (`Trusted.MirSemantics.isSupportedTbLocalTy`).
     pub fn is_supported_tb_local(&self) -> bool {
         self.is_supported_v2_local()
+            || self.is_buffer_owner_tb()
+            || self.is_cow_cursor()
             || match self {
                 Self::Struct(_) => self.is_supported_tb_struct(),
                 Self::AdtEnum(_) => self.is_supported_tb_struct_field(),
-                Self::Ref { pointee, .. } => {
+                Self::Ref { mutability, pointee } => {
                     pointee.is_half_open_usize_range() || pointee.is_supported_tb_pointee()
+                        || (*mutability == Mutability::Mut && pointee.is_cow_cursor())
+                        || (*mutability == Mutability::Mut
+                            && matches!(pointee.slice_iterator_fields(), Some([Ty::Vec { elem }, _])
+                                if elem.is_byte_pair()))
+                        || (*mutability == Mutability::Shared
+                            && (pointee.is_buffer_owner_tb()
+                                || matches!(&**pointee, Ty::Slice { elem } if elem.is_byte_cow())))
                 }
                 // Slice indexing materializes the metadata of &raw const
                 // *slice. The two-word range layout was checked at capture.

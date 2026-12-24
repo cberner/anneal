@@ -349,7 +349,8 @@ unconditionally) until Pass-2 Profile v2 `lean-miri` correspondence lands. -/
 
 /-- Check that a returned Profile v3 `(ret, mem)` matches `body.locals[0]`,
 satisfies `validCallerMemory`, caller-memory reference confinement
-(`refsStayInCallerMem`), TB pointee validity (`entryRefsValidTb`), and mutable
+(`refsStayInCallerMem`), TB pointee validity (`entryRefsValidTb`), the same
+unique ownership forest as at entry (including empty buffers), and mutable
 borrow disjointness (`spansPairwiseDisjoint` over `tbEntryValueSpans`). -/
 noncomputable def ValidMirReturnValTbWith (retMeta : TbTypeMeta) (body : Body)
     (ret : Val) (mem : CallerMemory) : Prop :=
@@ -359,6 +360,7 @@ noncomputable def ValidMirReturnValTbWith (retMeta : TbTypeMeta) (body : Body)
     validCallerMemory mem = true ∧
     refsStayInCallerMem mem retTy ret = true ∧
     entryRefsValidTb retMeta (entryMemoryWithCaller mem) 0 [retTy] [ret] body.vtables = true ∧
+    ownedTreeOkWithVTablesV2 body.vtables (entryMemoryWithCaller mem) [retTy] [ret] = true ∧
     spansPairwiseDisjoint
       (tbEntryValueSpans retMeta (entryMemoryWithCaller mem) 0 [retTy] [ret] body.vtables) =
       true

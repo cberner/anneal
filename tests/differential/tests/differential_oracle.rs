@@ -530,6 +530,8 @@ mod num_rotate_probes;
 mod num_saturating_endian_bits_probes;
 #[path = "differential_oracle/packed_struct_probes.rs"]
 mod packed_struct_probes;
+#[path = "differential_oracle/page_builder_probes.rs"]
+mod page_builder_probes;
 #[path = "differential_oracle/page_index_probes.rs"]
 mod page_index_probes;
 #[path = "differential_oracle/panic_fmt_abort_probes.rs"]

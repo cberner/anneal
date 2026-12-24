@@ -235,6 +235,8 @@ class TestGenerateSemanticsProfileCard(unittest.TestCase):
         self.assertIn(f"| Canonical Content Hash (`SHA-256`) | `{digest1}` |", rendered)
         self.assertIn(f"Canonical-Content-SHA256:\n       {digest1}", rendered)
         self.assertIn("no Tree Borrows", rendered)
+        self.assertIn("profile-dependent `CoreCallOp` contracts", rendered)
+        self.assertNotIn("closed sysroot contracts", rendered)
         self.assertIn("conservative_edge1_zero_offset_oob_separation", rendered)
         self.assertIn("**kernel-replayed (unlocked statements):**", rendered)
         self.assertNotIn("=None", rendered)

@@ -1827,6 +1827,25 @@ theorem slice_option_branch_accesses (mem : MemoryState) :
     branch (.adtVal 0 (.tuple [])) = .ok ([], []) :=
   ⟨rfl, rfl⟩
 
+/-- A page handle can contain both a vector and a borrowed view.
+Check the nested view on Ok and the scalar residual on Err. -/
+theorem page_result_branch_accesses (mem : MemoryState) :
+    let byte := MirTy.int .i8 false
+    let word := MirTy.int .isize false
+    let page := MirTy.struct_ ⟨14, 40, 3, [0, 24]⟩ [.vec byte, .ref .shared (.slice byte)]
+    let result := MirTy.adtEnum
+      ⟨15, 48, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+      [.struct_ ⟨16, 48, 3, [8]⟩ [page], .struct_ ⟨17, 48, 3, [8]⟩ [word]]
+    let branch := fun v =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
+        (.tryBranchResult page word) [] [(result, v)]
+    let view := Val.slicePtr ⟨some 2, 1, .isize⟩ 3
+    let owned := Val.vec ⟨none, 1, .isize⟩ 0 0
+    let read : TbMemAccess := { kind := .read, allocId := 2, offset := 1, size := 3 }
+    branch (.adtVal 0 (.tuple [.tuple [owned, view]])) = .ok ([], [read, read]) ∧
+    branch (.adtVal 1 (.tuple [.scalar ⟨.isize, false, 1⟩])) = .ok ([], []) :=
+  ⟨rfl, rfl⟩
+
 end Anneal.WeakMem.ConcurrentClientCanaries
 
 end

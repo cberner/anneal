@@ -681,6 +681,11 @@ impl Ty {
     /// `&&[T]`, `& &mut [T]`, `&&str`) or a `&mut` to a slice iterator, whose
     /// fields are references, matching
     /// `Trusted.MirSemantics.tyHasNestedRefV2`.
+    ///
+    /// # Panics
+    ///
+    /// If `self` contains a struct type and no program is set
+    /// ([`with_program`](crate::with_program)).
     pub fn has_nested_ref_v2(&self) -> bool {
         match self {
             Self::Ref { mutability, pointee } => {

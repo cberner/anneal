@@ -27,8 +27,8 @@ use crate::{
         CaptureTarget, CoreCallOp, IntTy, IntWidth, Mutability, Program, Terminator, Ty,
         X86Requirement,
     },
+    iterators::with_program,
     memory::{CallerMemory, TargetEndian, decode_val, int_layout, layout_of_ty},
-    target::with_target_layout,
     value::{AllocByte, OrderingVal, PtrVal, ScalarVal, Val},
 };
 
@@ -339,7 +339,7 @@ pub fn minimize_panic_counterexample(
     fuel: usize,
     config: &EvalConfig,
 ) -> (Vec<Val>, CallerMemory, StepTrace) {
-    with_target_layout(program.target.layout(), || {
+    with_program(program, || {
         minimize_for_target(program, body_id, args, caller_mem, initial_trace, fuel, config)
     })
 }
@@ -1059,7 +1059,7 @@ pub fn format_rust_panic_reproducer(
     fault_location: Option<&TraceLocation>,
     endian: TargetEndian,
 ) -> String {
-    with_target_layout(program.target.layout(), || {
+    with_program(program, || {
         format_reproducer(program, body_id, args, caller_mem, fault_location, endian, None)
     })
 }
@@ -1238,9 +1238,7 @@ pub fn find_panic_body_with_policy(
     config: &EvalConfig,
     skip_unsafe: bool,
 ) -> FindPanicReport {
-    with_target_layout(program.target.layout(), || {
-        find_panic_for_target(program, body_id, probe, config, skip_unsafe)
-    })
+    with_program(program, || find_panic_for_target(program, body_id, probe, config, skip_unsafe))
 }
 
 fn find_panic_for_target(

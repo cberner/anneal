@@ -1108,4 +1108,50 @@ theorem refute_page_plan_deallocation :
     tbDeallocationAccess st 1 (some 2) 1 = .error .undefined :=
   ⟨rfl, rfl⟩
 
+/-- `struct Word<'a>(&'a mut u64)`. -/
+private noncomputable def tbWordTy : MirTy :=
+  .struct_ ⟨11, 8, 3, [0]⟩ [.ref .mut (.int .i64 false)]
+
+/-- Allocation 1 refers to the `Word` 2, whose reference leads to the `u64` 3.
+There are no borrow trees: the steps below are refused before they look for
+one. -/
+private noncomputable def tbStoredRefState : StateTb :=
+  let slot (aid target : AllocId) : Allocation :=
+    { allocId := aid, alignLog2 := 3, mutability := .mut, live := true
+      bytes := List.replicate 8 (.init 0 (some target)) }
+  { frames := []
+    nextFrameId := 1
+    nextTag := 1
+    tbState := { frames := [], allocTrees := [] }
+    memTags := []
+    allocRootTags := []
+    callerMem := ⟨[]⟩
+    mem := { nextAllocId := 4, allocations := [slot 1 2, slot 2 3, slot 3 3] } }
+
+/-- Guards `ref_holders_tb_read`, `ref_holders_tb_read_type`, and
+`ref_holders_tb_option`: Tree Borrows does not take over the rules by which the
+sequential model follows stored references. It refuses to read `*p` of type
+`&Word<'_>`, and to give an address to an `Option<&u64>` that is not a payload
+enum. -/
+theorem refute_tb_ref_holder_places :
+    readPlaceTb [.ref .mut (.ref .shared tbWordTy)]
+      [.immediate (some (.ptr ⟨some 1, 0, .isize⟩))] [.ptrTag (some 1)]
+      tbStoredRefState false ⟨0, [.deref]⟩ = .error .unsupported ∧
+    promoteLocalToMemoryTb [.option (.ref .shared (.int .i64 false))]
+      [.immediate (some (.optionVal (some (.ptr ⟨some 3, 0, .isize⟩))))] [.none]
+      tbStoredRefState 0 = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- Canary: by its own rules, Tree Borrows reads `*p` of type `&u64` and
+`(*p).0` of type `&Word<'_>`, and an `Option<Box<u64>>` may have an address. -/
+theorem canary_tb_ref_holder_places :
+    derefReadsRefHolderTb [.deref] (.ref .shared (.int .i64 false)) = false ∧
+    derefReadsRefHolderTb [.deref, .field 0 (.ref .shared tbWordTy)]
+      (.ref .shared tbWordTy) = false ∧
+    (match promoteLocalToMemoryTb [.option (.box (.int .i64 false))]
+        [.immediate (some (.optionVal none))] [.none] tbStoredRefState 0 with
+      | .ok _ => true
+      | .error _ => false) = true :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

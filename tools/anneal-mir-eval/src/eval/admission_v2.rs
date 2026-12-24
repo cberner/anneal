@@ -21,12 +21,13 @@ use super::{
 use crate::{
     ir::{
         AbiKind, Block, Body, CaptureTarget, CastKind, ConstLit, CoreCallOp, Mutability, Operand,
-        Place, Program, ProjectionElem, Rvalue, Statement, StructTy, Terminator, Ty, UnwindAction,
+        Place, Program, ProjectionElem, Rvalue, Statement, Terminator, Ty, UnwindAction,
         X86Requirement,
     },
+    iterators::is_slice_iterator_op,
     value::{
-        FaultDetail, has_fn_ptr_v2, is_rec_ty_well_formed, is_slice_iterator_state,
-        is_supported_v2_local_ty, simd_int_elem,
+        FaultDetail, has_fn_ptr_v2, has_ref_to_holder_v2, is_rec_ty_well_formed,
+        is_slice_iterator_state, is_supported_v2_local_ty, simd_int_elem,
     },
 };
 
@@ -65,14 +66,14 @@ pub(super) fn body_call_admitted_v2(callee: &Body) -> bool {
         && callee.local_tys.iter().all(is_supported_v2_local_ty)
         && !body_mixes_refs_and_raw_ptrs_v2(callee)
         && body_fake_address_of_valid_v2(callee)
-        && !body_has_nested_ref_signature_v2(callee)
+        && !body_returns_nested_ref_v2(callee)
         && callee.local_tys.iter().all(is_rec_ty_well_formed)
 }
 
-/// Whether the return place or a parameter of `body` contains a two-level
-/// reference, matching `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`.
-pub(super) fn body_has_nested_ref_signature_v2(body: &Body) -> bool {
-    body.local_tys.iter().take(body.arg_count + 1).any(Ty::has_nested_ref_v2)
+/// Whether the return type of `body` holds a reference to a place that holds
+/// references, matching `Trusted.MirSemantics.bodyReturnsNestedRefV2`.
+pub(super) fn body_returns_nested_ref_v2(body: &Body) -> bool {
+    body.local_tys.first().is_some_and(has_ref_to_holder_v2)
 }
 
 // ---------------------------------------------------------------------------
@@ -181,21 +182,11 @@ pub(super) fn body_has_fn_ptr_source_v2(body: &Body) -> bool {
 // Slice iterator state
 // ---------------------------------------------------------------------------
 
-const fn is_slice_iterator_op(op: &CoreCallOp) -> bool {
-    matches!(
-        op,
-        CoreCallOp::SliceIter
-            | CoreCallOp::SliceChunksExact
-            | CoreCallOp::SliceEnumerate
-            | CoreCallOp::SliceZip
-            | CoreCallOp::SliceIntoIter
-            | CoreCallOp::SliceNext
-    )
-}
-
 /// `Trusted.MirSemantics.iteratorLocalV2`.
 fn is_iterator_local(ty: &Ty) -> bool {
-    is_slice_iterator_state(ty) || borrowed_iterator(ty).is_some()
+    is_slice_iterator_state(ty)
+        || matches!(ty, Ty::Ref { mutability: Mutability::Mut, pointee }
+            if is_slice_iterator_state(pointee))
 }
 
 /// Whether `pred` holds of `ty` or of a type inside it.
@@ -226,40 +217,6 @@ fn any_ty(ty: &Ty, pred: fn(&Ty) -> bool) -> bool {
 /// `Trusted.MirSemantics.containsIteratorV2`.
 fn contains_iterator(ty: &Ty) -> bool {
     any_ty(ty, is_slice_iterator_state)
-}
-
-/// The iterator state that `ty` is a `&mut` borrow of.
-fn borrowed_iterator(ty: &Ty) -> Option<&StructTy> {
-    match ty {
-        Ty::Ref { mutability: Mutability::Mut, pointee } if is_slice_iterator_state(pointee) => {
-            match pointee.as_ref() {
-                Ty::Struct(sty) => Some(sty),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-/// Layout ids of the structs that the iterator operations of `body` take, by
-/// value or by `&mut`, or return.
-fn iterator_layout_ids(body: &Body) -> BTreeSet<u32> {
-    let mut ids = BTreeSet::new();
-    for bb in &body.blocks {
-        let Terminator::CoreCall { op, args, dst, .. } = &bb.terminator else { continue };
-        if !is_slice_iterator_op(op) {
-            continue;
-        }
-        let locals = args.iter().filter_map(|arg| arg.as_place()).map(|(local, _, _)| local);
-        for local in locals.chain([dst.local]) {
-            match body.local_tys.get(local as usize) {
-                Some(Ty::Struct(sty)) => ids.insert(sty.layout.id),
-                Some(ty) => borrowed_iterator(ty).is_some_and(|sty| ids.insert(sty.layout.id)),
-                None => false,
-            };
-        }
-    }
-    ids
 }
 
 /// `Trusted.MirSemantics.iteratorStmtValidV2`.
@@ -314,30 +271,10 @@ fn iterator_term_valid(lid: u32, term: &Terminator) -> bool {
 /// Whether `body` keeps every slice iterator in a whole local that only the
 /// modeled iterator operations, whole moves, and `&mut` borrows use, matching
 /// `Trusted.MirSemantics.bodyIteratorUsesValidV2`.
-///
-/// The JSON does not mark iterator structs (see [`is_slice_iterator_state`]),
-/// so a struct that has the fields of one is judged by its use:
-///
-/// - A cursor is never a parameter and never returned by a call, so a body
-///   without an iterator operation holds none, and the struct is ordinary data
-///   there.
-/// - In a body with iterator operations, a crate's own struct is held to the
-///   iterator rules too. This can refuse a body that Lean admits.
-/// - Lean admits a `&mut` borrow of an iterator but not of ordinary data. The
-///   borrow is refused unless an iterator operation of the body uses the same
-///   struct, which its layout id identifies within a program.
 pub(super) fn body_iterator_uses_valid_v2(body: &Body) -> bool {
-    let uses_iterators = body.blocks.iter().any(
-        |bb| matches!(&bb.terminator, Terminator::CoreCall { op, .. } if is_slice_iterator_op(op)),
-    );
-    if !uses_iterators {
-        return !body.local_tys.iter().any(|ty| any_ty(ty, |t| borrowed_iterator(t).is_some()));
-    }
-    let iterator_ids = iterator_layout_ids(body);
     body.local_tys.iter().enumerate().filter(|(_, ty)| contains_iterator(ty)).all(|(idx, ty)| {
         let Ok(lid) = u32::try_from(idx) else { return false };
         is_iterator_local(ty)
-            && borrowed_iterator(ty).is_none_or(|s| iterator_ids.contains(&s.layout.id))
             && idx > body.arg_count
             && body.blocks.iter().all(|bb| {
                 bb.statements.iter().all(|stmt| iterator_stmt_valid(&body.local_tys, lid, stmt))

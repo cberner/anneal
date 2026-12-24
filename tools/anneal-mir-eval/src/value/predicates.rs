@@ -10,9 +10,13 @@
 
 use alloc::collections::BTreeSet;
 
-use super::{AllocByte, PtrVal, ScalarVal, Val, is_rec_ty_well_formed};
+use super::{
+    AllocByte, PtrVal, ScalarVal, Val, is_rec_ty_well_formed, is_ref_data_ty_v2,
+    is_ref_holder_ty_v2,
+};
 use crate::{
     ir::{EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability, SimdElemTy, StructTy, Ty},
+    iterators::may_be_iterator,
     memory::{int_layout, offset_is_aligned},
     target::TargetLayout,
 };
@@ -379,13 +383,17 @@ pub fn has_heap_handle_v2(ty: &Ty) -> bool {
 }
 
 /// Whether a value of `ty` leads to a heap handle that is itself behind a
-/// buffer or a reference (`Trusted.MirSemantics.tyHasNestedHeapHandleV2`).
+/// buffer or a reference, or to a reference behind a reference
+/// (`Trusted.MirSemantics.tyHasNestedHeapHandleV2`).
 pub fn has_nested_heap_handle_v2(ty: &Ty) -> bool {
     match ty {
         Ty::Vec { elem } => has_heap_handle_v2(elem),
         Ty::Box { pointee } | Ty::Ref { pointee, .. } => match pointee.as_ref() {
             Ty::Slice { elem } => has_heap_handle_v2(elem),
-            other => has_heap_handle_v2(other),
+            other => {
+                has_heap_handle_v2(other)
+                    || matches!(ty, Ty::Ref { .. }) && is_ref_holder_ty_v2(other)
+            }
         },
         Ty::Array { elem: inner, .. } | Ty::Option { elem: inner } | Ty::UnsafeCell { inner } => {
             has_nested_heap_handle_v2(inner)
@@ -542,17 +550,19 @@ fn slice_ref_elem(ty: &Ty) -> Option<(Mutability, &Ty)> {
     }
 }
 
-/// Whether `ty` has the fields of a `core::slice` iterator state
+/// Whether `ty` is a `core::slice` iterator state
 /// (`Trusted.MirSemantics.isSliceIteratorState`): one to three slice cursors,
 /// one cursor with an `enumerate` count, or a `chunks_exact` cursor with its
 /// width and either `()` or an `enumerate` count.
 ///
-/// Lean tells an iterator from a crate's own struct with the same fields by a
-/// layout id above `u32::MAX`, which the capture JSON does not carry. This
-/// check goes by the fields alone; the static admission of a body refuses a
-/// `&mut` to such a struct that no iterator operation uses.
+/// A crate's own struct can have the same fields. While a program runs, the
+/// structs that its iterator operations use are iterators and others are not
+/// ([`with_program`](crate::with_program)). Without a program, this panics.
 pub fn is_slice_iterator_state(ty: &Ty) -> bool {
     let Ty::Struct(sty) = ty else { return false };
+    if !may_be_iterator(sty.layout.id) {
+        return false;
+    }
     let cursor = |f: &Ty| slice_ref_elem(f).is_some_and(|(_, e)| is_array_eq_elem_v2(e));
     match sty.fields.as_slice() {
         [s] => cursor(s),
@@ -613,7 +623,7 @@ pub fn is_ref_enum_ty_v2(ty: &Ty) -> bool {
 /// Whether a value of `ty` holds a reference, raw pointer or trait-object part
 /// without following a `Vec` or `Box`
 /// (`Trusted.MirSemantics.tyHasPtrOrRefLeafV2`).
-fn has_ptr_or_ref_leaf_v2(ty: &Ty) -> bool {
+pub(crate) fn has_ptr_or_ref_leaf_v2(ty: &Ty) -> bool {
     match ty {
         Ty::Ref { .. } | Ty::RawPtr { .. } | Ty::DynTrait { .. } | Ty::DynMetadata { .. } => true,
         Ty::Array { elem: inner, .. }
@@ -628,6 +638,30 @@ fn has_ptr_or_ref_leaf_v2(ty: &Ty) -> bool {
         Ty::Struct(sty) => sty.fields.iter().any(has_ptr_or_ref_leaf_v2),
         Ty::Union(uty) => uty.fields.iter().any(has_ptr_or_ref_leaf_v2),
         Ty::AdtEnum(aty) => aty.variants.iter().any(has_ptr_or_ref_leaf_v2),
+        _ => false,
+    }
+}
+
+/// Whether a place of type `ty` holds a reference, or owns a buffer that does
+/// (`Trusted.MirSemantics.tyHasRefLeafV2`).
+pub(crate) fn has_ref_leaf_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::Ref { .. } => true,
+        Ty::Slice { elem: inner }
+        | Ty::Array { elem: inner, .. }
+        | Ty::Vec { elem: inner }
+        | Ty::Box { pointee: inner }
+        | Ty::Option { elem: inner }
+        | Ty::RangeTo { elem: inner }
+        | Ty::RangeFrom { elem: inner }
+        | Ty::Range { elem: inner }
+        | Ty::RecAdt { defn: inner, .. }
+        | Ty::UnsafeCell { inner }
+        | Ty::Atomic { inner } => has_ref_leaf_v2(inner),
+        Ty::Tuple { fields } => fields.iter().any(has_ref_leaf_v2),
+        Ty::Struct(sty) => sty.fields.iter().any(has_ref_leaf_v2),
+        Ty::Union(uty) => uty.fields.iter().any(has_ref_leaf_v2),
+        Ty::AdtEnum(aty) => aty.variants.iter().any(has_ref_leaf_v2),
         _ => false,
     }
 }
@@ -658,12 +692,19 @@ pub fn is_ptr_or_ref_struct_field_v2(ty: &Ty) -> bool {
 /// Whether `ty` is a struct with reference or raw-pointer fields, matching
 /// `Trusted.MirSemantics.isPtrOrRefStructTyV2`.
 pub fn is_ptr_or_ref_struct_ty_v2(ty: &Ty) -> bool {
-    matches!(ty, Ty::Struct(_)) && is_ptr_or_ref_struct_field_v2(ty) && has_ptr_or_ref_leaf_v2(ty)
+    let Ty::Struct(sty) = ty else { return false };
+    (is_ptr_or_ref_struct_field_v2(ty) || sty.fields.iter().all(is_ref_data_ty_v2))
+        && has_ptr_or_ref_leaf_v2(ty)
 }
 
 /// Whether `ty` belongs to the Profile v2 local type fragment, matching
 /// `Trusted.MirSemantics.isSupportedV2LocalTy`. A type outside the fragment is
 /// unsupported, never approximated.
+///
+/// # Panics
+///
+/// If `ty` contains a struct type and no program is set
+/// ([`with_program`](crate::with_program)).
 pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
     match ty {
         Ty::Bool
@@ -701,12 +742,10 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
             Ty::Str | Ty::DynTrait { .. } => true,
             Ty::FmtFormatter => *mutability == Mutability::Mut,
             Ty::Slice { elem } => is_sized_no_ref_v2(elem) || is_owned_data_ty_v2(elem),
-            Ty::Ref { pointee: inner_pt, .. } => {
-                *mutability == Mutability::Shared && is_supported_nested_ref_v2(inner_pt)
-            }
             other => {
                 is_supported_pointee_v2(other)
                     || is_owned_data_ty_v2(other)
+                    || is_ref_holder_ty_v2(other)
                     || *mutability == Mutability::Mut && is_iterator_receiver_v2(other)
             }
         },

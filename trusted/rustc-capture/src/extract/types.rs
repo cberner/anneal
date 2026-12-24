@@ -7,7 +7,7 @@
 // those terms.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::{HashMap, HashSet},
 };
 
@@ -47,8 +47,6 @@ use crate::{
 };
 
 thread_local! {
-    static EXTRACT_ALIASING_MODE: Cell<ir::AliasingMode> =
-        const { Cell::new(ir::AliasingMode::NoAliasingV2) };
     // A borrowed occurrence requires one representation that is valid
     // in memory and when moved. A value-only signature can stay immediate.
     static STUB_HANDLES: RefCell<HashMap<DefId, bool>> = RefCell::new(HashMap::new());
@@ -93,7 +91,7 @@ pub(crate) fn enter_stub_scope(
 /// Active [`ir::AliasingMode`] during MIR body extraction (defaults to
 /// [`ir::AliasingMode::NoAliasingV2`] outside [`with_aliasing_mode`]).
 pub(in crate::extract) fn current_aliasing_mode() -> ir::AliasingMode {
-    EXTRACT_ALIASING_MODE.with(Cell::get)
+    ir::AliasingMode::current()
 }
 
 /// Run `f` with [`current_aliasing_mode`] set to `mode`, restoring the
@@ -102,14 +100,7 @@ pub(crate) fn with_aliasing_mode<R>(
     mode: ir::AliasingMode,
     f: impl FnOnce() -> R,
 ) -> R {
-    struct ResetGuard(ir::AliasingMode);
-    impl Drop for ResetGuard {
-        fn drop(&mut self) {
-            EXTRACT_ALIASING_MODE.with(|cell| cell.set(self.0));
-        }
-    }
-    let prev = EXTRACT_ALIASING_MODE.with(|cell| cell.replace(mode));
-    let _guard = ResetGuard(prev);
+    let _scope = mode.enter();
     f()
 }
 
@@ -537,9 +528,10 @@ pub(super) fn enum_tag_repr<'tcx>(
 /// Cross-check `rustc`'s monomorphized layout for an addressable Profile v2
 /// `core::option::Option<T>` (either a supported scalar/unit/int payload where
 /// `elem.is_sized_no_ref() && elem.is_option_payload_supported_v2()` or a
-/// niche-encoded owned handle `Box<T>`, `Box<[T]>`, or `Vec<T>`) against the
-/// exact size, alignment, tag encoding, tag offset, payload offset, and
-/// variant discriminants assumed by `Trusted.MirSemantics.{Layout,Bytes,Step}`.
+/// niche-encoded reference `&T`, `&[T]`, or `&str` or owned handle `Box<T>`,
+/// `Box<[T]>`, or `Vec<T>`) against the exact size, alignment, tag encoding,
+/// tag offset, payload offset, and variant discriminants assumed by
+/// `Trusted.MirSemantics.{Layout,Bytes,Step}`.
 pub(super) fn verify_addressable_option_layout<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
@@ -633,8 +625,9 @@ pub(super) fn verify_addressable_option_layout<'tcx>(
                 ));
             }
         }
-        ir::Ty::Box { .. } | ir::Ty::Vec { .. } => {
+        ir::Ty::Ref { .. } | ir::Ty::Box { .. } | ir::Ty::Vec { .. } => {
             let kind = match elem {
+                ir::Ty::Ref { .. } => ir::OptionHandleNicheKind::Ref,
                 ir::Ty::Box { .. } => ir::OptionHandleNicheKind::Box,
                 ir::Ty::Vec { .. } => ir::OptionHandleNicheKind::Vec,
                 _ => unreachable!(),
@@ -1259,8 +1252,8 @@ fn ty_in_position<'tcx>(
         // (`library/core/src/mem/manually_drop.rs:156-163`, `rust-lang/rust`
         // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Lower to a
         // `tcx.layout_of`-verified single-field synthetic `MirTy.struct_`
-        // wrapping `T` at offset 0 (admitting any owned-data or 1-level
-        // ref/raw-ptr `T`).
+        // wrapping `T` at offset 0 (admitting any `T` that may be a field of a
+        // crate-local struct).
         ty::Adt(adt, args)
             if args.len() == 1 && adt.is_struct() && is_core_manually_drop_adt(tcx, adt) =>
         {
@@ -1303,6 +1296,7 @@ fn ty_in_position<'tcx>(
                 return Err(format!("unsized Option payload in {t:?} is unsupported"));
             }
             if matches!(elem, ir::Ty::Box { .. } | ir::Ty::Vec { .. })
+                || elem.is_option_ref_payload_v2()
                 || (elem.is_sized_no_ref() && elem.is_option_payload_supported_v2())
             {
                 verify_addressable_option_layout(tcx, t, adt, &elem)?;
@@ -2054,8 +2048,8 @@ fn local_instance_key<'tcx>(
 /// of this instantiation), but keyed by [`local_instance_key`] and recording
 /// the key of its definition, so that `capture.rs` refuses definitions that
 /// share a printed path. Like non-generic crate-local structs, a generic
-/// crate-local struct instantiation admits owned-data fields or 1-level
-/// borrowed reference / raw-pointer fields
+/// crate-local struct instantiation admits owned-data, borrowed-reference, and
+/// raw-pointer fields
 /// ([`ir::StructTy::try_new_synthetic_ptr_or_ref`], gated by
 /// [`ir::Ty::is_supported_v2_local`] and Profile v2's no-mix check across
 /// struct fields). Any recursion through the definition is refused, including
@@ -3329,8 +3323,8 @@ fn struct_ty<'tcx>(
 /// recursive back edges inside synthetic structs. `#[repr(packed)]` /
 /// `#[repr(packed(N))]` structs are admitted with effective field alignment
 /// `min(field_align, struct_align)`. Crate-local structs and their concrete
-/// generic instantiations admit owned-data fields or 1-level borrowed
-/// reference / raw-pointer fields (checked by
+/// generic instantiations admit owned-data, borrowed-reference, and raw-pointer
+/// fields (checked by
 /// [`ir::StructTy::try_new_ptr_or_ref`] /
 /// [`ir::StructTy::try_new_synthetic_ptr_or_ref`] and
 /// [`ir::Ty::is_supported_v2_local`]), while non-local synthetic structs refuse
@@ -3395,7 +3389,7 @@ pub(super) fn struct_ty_with_args<'tcx>(
         // For non-local synthetic structs (`core::ops::Range*`), refuse any
         // reference or raw pointer in the field's own type before translating.
         // Crate-local structs (and their concrete generic instantiations) admit
-        // 1-level borrowed references and raw pointers checked by
+        // borrowed references and raw pointers checked by
         // `ir::StructTy::try_new_ptr_or_ref` /
         // `ir::StructTy::try_new_synthetic_ptr_or_ref` and
         // `is_supported_v2_local`.

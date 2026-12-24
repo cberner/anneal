@@ -6,21 +6,21 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-// === case: nested_ref_rejected ===
+// === case: slice_of_refs_rejected ===
 //@ fail(capture): "outside the Profile v2 type fragment"
 
-/// Nested reference parameter. Profile v2 admits only shared-to-shared
-/// `&&int`, so a unique outer reference stays refused.
-pub fn nested_ref_passthrough(r: &mut &usize, x: usize) -> usize {
-    let _ = **r;
+/// Slice of references as a parameter. Profile v2 follows a reference that is
+/// stored behind another one, but not those in a slice.
+pub fn slice_of_refs_passthrough(r: &[&usize], x: usize) -> usize {
+    let _ = r;
     x
 }
 
-// === case: mut_outer_nested_str_rejected ===
+// === case: mut_slice_of_strs_rejected ===
 //@ fail(capture): "outside the Profile v2 type fragment"
 
-/// Nested `&mut &str` with a mutable outer reference stays refused.
-pub fn mut_outer_nested_str_passthrough(s: &mut &str) -> usize {
+/// `&mut [&str]` stays refused, while `&mut &str` is admitted.
+pub fn mut_slice_of_strs_passthrough(s: &mut [&str]) -> usize {
     let _ = s;
     0
 }

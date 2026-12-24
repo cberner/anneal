@@ -1035,8 +1035,8 @@ theorem refute_step_v2_drop_deref_box :
       [.immediate none, .immediate none] dropMemWithBox) 1) =
       .ok (some false) := rfl
 
-/-- Profile v2 program whose safe caller invokes a safe callee with a `&&u32`
-return local in its signature. -/
+/-- Profile v2 program whose safe caller invokes a safe callee that returns a
+`&&u32`. -/
 noncomputable def progCallNestedRefSigCalleeV2 : Program := {
   scope := .unit
   pointerWidthBits := 64
@@ -1060,8 +1060,8 @@ noncomputable def progCallNestedRefSigCalleeV2 : Program := {
 }
 
 /-- Guard `step_v2_call_nested_ref_signature`: an intra-crate call to a callee
-whose signature contains `&&int` faults with `.unsupported` instead of pushing
-the callee frame. -/
+that returns a `&&int` faults with `.unsupported` instead of pushing the callee
+frame. -/
 theorem refute_step_v2_call_nested_ref_signature :
     (match evalStepV2 progCallNestedRefSigCalleeV2 {
         frames := [{

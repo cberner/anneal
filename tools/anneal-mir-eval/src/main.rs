@@ -19,7 +19,7 @@ use anneal_mir_eval::{
     FindPanicReport, IntTy, IntWidth, Mutability, OrderingVal, Outcome, PanicStrategy, ProbeConfig,
     ProbeReport, Program, PtrVal, Query, ScalarVal, TargetEndian, TerminalOut, Ty, Val,
     X86Requirement, encode_val, eval_body_with_caller_mem, find_panic_body_with_policy,
-    layout_of_ty, probe_body_with_policy, trace_location, validate_program_config,
+    layout_of_ty, probe_body_with_policy, trace_location, validate_program_config, with_program,
     with_target_layout,
 };
 
@@ -481,7 +481,7 @@ fn parse_args(
     param_tys: &[Ty],
     endian: TargetEndian,
 ) -> Result<(Vec<Val>, CallerMemory), String> {
-    with_target_layout(program.target.layout(), || {
+    with_program(program, || {
         let mut args = Vec::with_capacity(raw_args.len());
         let mut allocations = Vec::new();
         let mut next_alloc_id = 2u64;

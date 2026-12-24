@@ -2302,10 +2302,45 @@ noncomputable def rawPtrsConfinedToUnsafeCellV2 (body : Body) : Bool :=
       | _ => true
     stmtsOk && termOk)
 
+/-- Return `true` when only the sequential machine runs `stmt`: a borrow of a
+place in a local that holds an `Option` of a reference (`isOptionOfRefV2`). The
+borrow moves the local to memory (`promoteLocalToMemory`). A raw borrow of one
+is refused by `rawPtrsConfinedToUnsafeCellV2`. -/
+noncomputable def stmtOnlySequentialV2 (bodyLocals : List MirTy) :
+    StatementKind → Bool
+  | .assign _ (.ref _ place) =>
+    isOptionOfRefV2 ((Trusted.MirSemantics.getElem? bodyLocals
+      place.localId).getD .unsupported)
+  | _ => false
+
+/-- Return `true` when only the sequential machine runs `term`: it needs the size
+of a type that has none in the other models (`sizeOnlySequentialV2`). -/
+noncomputable def termOnlySequentialV2 : TerminatorKind → Bool
+  | .coreCall (.memSizeOf ty) _ _ _ _ | .coreCall (.memZeroed ty) _ _ _ _ =>
+    sizeOnlySequentialV2 ty
+  | _ => false
+
+/-- Return `true` when only the sequential machine covers `body`:
+- a local has a type whose references only that machine follows
+  (`tyNeedsRefHolderV2`), or the signature nests references in another way
+  (`bodyHasNestedRefSignatureV2`);
+- a statement or a terminator is one that only that machine runs
+  (`stmtOnlySequentialV2`, `termOnlySequentialV2`).
+
+The concurrent machine takes most of its steps with `evalStepV2`, but its lists
+of memory accesses (`stepAccessesV2`) have no rule for such places. So its
+admission checks refuse the body, as capture does for concurrent programs. -/
+noncomputable def bodyOnlySequentialV2 (body : Body) : Bool :=
+  tyListNeedsRefHolderV2 body.locals || bodyHasNestedRefSignatureV2 body ||
+    body.basicBlocks.any (fun bb =>
+      bb.statements.any (stmtOnlySequentialV2 body.locals) ||
+        termOnlySequentialV2 bb.terminator)
+
 /-- Closed-world callee admission predicate for concurrent MIR execution:
 permits `unsafe fn` callees (discharged jointly in closed-world traces),
 replaces `!bodyMixesRefsAndRawPtrsV2` with `rawPtrsConfinedToUnsafeCellV2`,
-and admits `.osSync` terminators only when well typed
+rejects bodies that only the sequential machine covers
+(`bodyOnlySequentialV2`), and admits `.osSync` terminators only when well typed
 (`osSyncTerminatorsWellTypedV2`). -/
 noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
   !callee.basicBlocks.isEmpty &&
@@ -2317,7 +2352,7 @@ noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
     callee.locals.all isSupportedV2LocalTy &&
     rawPtrsConfinedToUnsafeCellV2 callee &&
     osSyncTerminatorsWellTypedV2 callee &&
-    !bodyHasNestedRefSignatureV2 callee &&
+    !bodyOnlySequentialV2 callee &&
     callee.locals.all (recTyWfV2 none)
 
 /-- Concurrent intra-crate `.call` transition matching `evalCallV2` while using
@@ -2592,7 +2627,10 @@ checks of `Trusted.MirSemantics.BodyStaticAdmittedV2`, with its refusal of
 bodies mixing reference and raw-pointer locals replaced by the confinement of
 raw pointers to `UnsafeCell`/atomic interiors that
 `bodyCallConcurrentAdmittedV2` also requires of every callee, and with
-`concurrentTargetAdmittedV2`. -/
+`concurrentTargetAdmittedV2`. No body of `p` may be one that only the
+sequential machine covers (`bodyOnlySequentialV2`). The call step refuses one,
+but a `!=` that runs the `==` of `p` (`.callNe`) takes the step of the
+sequential machine, which admits it. -/
 noncomputable def concEntryBodyAdmittedV2 (p : Program) (body : Body) : Bool :=
   concurrentTargetAdmittedV2 p.target &&
     Nat.beq p.pointerWidthBits 64 &&
@@ -2600,6 +2638,7 @@ noncomputable def concEntryBodyAdmittedV2 (p : Program) (body : Body) : Bool :=
     !stringIsEmpty body.identity &&
     !body.isExternal &&
     bodyCallConcurrentAdmittedV2 body &&
+    !p.bodies.any bodyOnlySequentialV2 &&
     bodyFakeAddressOfValidV2 body &&
     programRecTysAndVTablesAdmittedV2 p body
 

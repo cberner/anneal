@@ -29,11 +29,11 @@ use rustc_middle::{
 use rustc_span::Spanned;
 
 use super::{
-    CalleeRef, RawTerminator, Result, UnwindMode, core_def_path, current_aliasing_mode,
+    RawTerminator, Result, UnwindMode, core_def_path, current_aliasing_mode,
     direct_core_call_callee, local, operand, ty, unwind_action,
 };
 use crate::{
-    extract::closures::{check_static_closure_def, static_callback},
+    extract::closures::{closure_target, static_callback},
     ir,
 };
 
@@ -62,9 +62,9 @@ pub(in crate::extract) fn is_windows_all<'tcx>(
         && matches!(*self_ty.kind(), ty::Adt(adt, args)
             if core_def_path(tcx, adt.did()).as_deref() == Some("core::slice::iter::Windows")
                 && args.types().next() == Some(tcx.types.usize))
-        && matches!(*callback.kind(), ty::Closure(did, args)
+        && matches!(*callback.kind(), ty::Closure(_, args)
             if args.as_closure().upvar_tys().is_empty()
-                && check_static_closure_def(tcx, did).is_ok())
+                && closure_target(tcx, callback).is_ok())
 }
 
 pub(super) fn windows_all<'tcx>(
@@ -74,6 +74,7 @@ pub(super) fn windows_all<'tcx>(
     term: &mir::TerminatorKind<'tcx>,
     in_cleanup: bool,
     mode: UnwindMode<'_>,
+    instances: &mut Vec<ty::Instance<'tcx>>,
 ) -> Result<Option<RawTerminator>> {
     let mir::TerminatorKind::Call { func, args, destination, target: Some(exit), unwind, .. } =
         term
@@ -98,7 +99,7 @@ pub(super) fn windows_all<'tcx>(
         static_callback(tcx, env, ga.type_at(1), item, tcx.types.bool, ty::ClosureKind::FnMut)?;
     Ok(Some(RawTerminator::LocalCallVia {
         via: ir::CallVia::WindowsAll,
-        callee: CalleeRef::Local(callee),
+        callee: super::callee_ref(instances, callee),
         args: args.iter().map(|a| operand(tcx, env, &a.node)).collect::<Result<_>>()?,
         dst,
         target: Some(exit.as_u32()),

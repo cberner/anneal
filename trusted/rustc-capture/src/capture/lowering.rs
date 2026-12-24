@@ -952,9 +952,9 @@ fn collect_crate<'tcx>(
                     self.record_dyn_info(tcx, dyn_info)?;
                     let body_index = self.raw_bodies.len();
                     self.body_indices.insert(key, body_index);
-                    // A closure is never an instance callee; its identity
-                    // `Instance` carries synthetic parameters, so
-                    // `Instance::mono` does not apply.
+                    // Definition-keyed closures still have synthetic
+                    // parameters, so `Instance::mono` does not apply.
+                    // Concrete closures use capture_called_instance.
                     if tcx.def_kind(target) != DefKind::Closure {
                         let inst = ty::Instance::mono(tcx, target.to_def_id());
                         self.seen_instances.insert(inst);

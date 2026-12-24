@@ -423,6 +423,92 @@ fn static_closures_admit_cross_trait_adapters_borrowing_fnonce_and_generic_hofs(
 }
 
 #[test]
+fn generic_parent_closures_use_their_own_instantiation() {
+    let src = br#"
+        pub trait Width { fn fixed_width() -> Option<usize>; }
+        impl Width for u64 { fn fixed_width() -> Option<usize> { Some(8) } }
+        impl Width for u8 { fn fixed_width() -> Option<usize> { Some(1) } }
+        pub fn generic<K: Width>(n: usize) -> usize {
+            let f = move || match K::fixed_width() { Some(w) => w * n, None => 0 };
+            f()
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out = cap
+            .command()
+            .args(flags)
+            .arg("--panic=abort")
+            .arg("--instantiate")
+            .arg(r#"{"path":"generic","args":["u64"]}"#)
+            .arg("--instantiate")
+            .arg(r#"{"path":"generic","args":["u8"]}"#)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = cap.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let callee = |body: &serde_json::Value| {
+            let calls: Vec<_> = body["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|bb| &bb["terminator"])
+                .filter(|term| term["kind"] == "call")
+                .collect();
+            assert_eq!(calls.len(), 1, "{body}");
+            &bodies[calls[0]["callee"].as_u64().unwrap() as usize]
+        };
+        assert_eq!(manifest["selected"].as_array().unwrap().len(), 2);
+        let mut environments = Vec::new();
+        for ty in ["u64", "u8"] {
+            let id = format!("rust-path-v1::generic::<{ty}>");
+            let parent = bodies.iter().find(|b| b["identity"] == id).unwrap();
+            let closure = callee(parent);
+            assert_eq!(closure["identity"], format!("{id}::{{closure#0}}"), "{manifest}");
+            let implementation = callee(closure);
+            assert_eq!(
+                implementation["identity"],
+                format!("rust-path-v1::<{ty} as Width>::fixed_width"),
+                "{manifest}"
+            );
+            environments.push(&closure["local_tys"][1]);
+        }
+        // Both environments store just one usize. Their nominal types
+        // must still differ so callers cannot exchange the two bodies.
+        assert_ne!(environments[0], environments[1], "{manifest}");
+    }
+
+    let cap = Capture::new(src);
+    let out = cap.command().args(["--scope=crate", "--panic=abort"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let fail = status(&out);
+    assert!(fail.to_string().contains("require a concrete parent instance"), "{fail}");
+    cap.assert_no_capture_artifacts();
+}
+
+#[test]
+fn generic_parent_closure_survives_a_generic_fn_once_adapter() {
+    let cap = Capture::new(
+        br#"
+            fn apply<F: FnOnce() -> usize>(f: F) -> usize { f() }
+            fn helper<const N: usize>(x: usize) -> usize { apply(move || N + x) }
+            pub fn selected(x: usize) -> usize { helper::<7>(x) + helper::<13>(x) }
+        "#,
+    );
+    let out = cap.selected_command().arg("--panic=abort").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    for n in [7, 13] {
+        let path = format!("helper::<{n}>::{{closure#0}}");
+        let ids = || bodies.iter().map(|b| b["identity"].as_str().unwrap());
+        assert!(ids().any(|id| id.ends_with(&path)), "{manifest}");
+        assert!(ids().any(|id| id.contains(&format!("apply::<{{closure@{path}}}>"))), "{manifest}");
+    }
+}
+
+#[test]
 fn static_closures_admit_whole_crate_scope_when_their_function_is_captured() {
     let cap = Capture::new(
         b"pub fn selected(y: u32) -> u32 {\n\
@@ -647,10 +733,11 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
             "closures with drop glue are unsupported",
         ),
         (
-            "closure-in-generic-function",
-            &b"fn helper<T: Copy>(_t: T) -> u32 { let f = || 1u32; f() }\n\
-               pub fn selected() -> u32 { helper(0u8) }\n"[..],
-            "closures in generic functions",
+            "drop-glue-in-generic-closure",
+            &b"extern crate alloc;\n\
+               fn helper<T>(t: T) -> usize { let f = move || core::mem::size_of_val(&t); f() }\n\
+               pub fn selected() -> usize { helper(alloc::vec::Vec::<u8>::new()) }\n"[..],
+            "closures with drop glue are unsupported",
         ),
     ] {
         let bad = Capture::new(src);

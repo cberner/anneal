@@ -64,9 +64,56 @@ impl X86Requirement {
     }
 }
 
+/// Tree Borrows uses rustc's niche layout for Option<&T>. Keep that
+/// representation both at the iterator boundary and when unwrapping.
+fn tb_index_option_payload(inner: &Ty, usize_ty: &Ty) -> bool {
+    match inner {
+        Ty::Ref { mutability: Mutability::Shared, pointee } => **pointee == *usize_ty,
+        Ty::Struct(s) => {
+            s.is_synthetic()
+                && s.fields().len() == 2
+                && s.fields().iter().all(Ty::is_half_open_usize_range)
+        }
+        _ => false,
+    }
+}
+
+fn tb_slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
+    let word = IntTy { width: IntWidth::Isize, signed: false };
+    let usize_ty = Ty::Int(word);
+    let shared = |t| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(t) };
+    let indices = shared(Ty::Slice { elem: Box::new(usize_ty.clone()) });
+    let range = Ty::Range { elem: Box::new(usize_ty.clone()) };
+    let ranges = shared(Ty::Slice { elem: Box::new(range.clone()) });
+    let windows = [indices.clone(), Ty::NonZero(word)];
+    match (op, args) {
+        (CoreCallOp::SliceIter, [s]) => {
+            (*s == indices || *s == ranges)
+                && dst.slice_iterator_fields() == Some(std::slice::from_ref(s))
+        }
+        (CoreCallOp::SliceWindows, [s, n]) => {
+            *s == indices && *n == usize_ty && dst.slice_iterator_fields() == Some(&windows)
+        }
+        (CoreCallOp::SliceNext, [Ty::Ref { mutability: Mutability::Mut, pointee }]) => {
+            let Some(fields) = pointee.slice_iterator_fields() else { return false };
+            let item = match fields {
+                [s] if *s == indices => shared(usize_ty),
+                [s] if *s == ranges => shared(range),
+                _ if fields == windows => indices,
+                _ => return false,
+            };
+            dst.adt_option_payload() == Some(&item)
+        }
+        _ => false,
+    }
+}
+
 /// Match the logical fields checked in execSliceIterator. The issuer of
 /// each operation also authenticates the concrete iterator type.
-fn slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
+fn slice_iterator_signature(mode: AliasingMode, op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
+    if mode == AliasingMode::TreeBorrowsV3 {
+        return tb_slice_iterator_signature(op, args, dst);
+    }
     let u = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
     let element = |s: &Ty| match s {
         Ty::Ref { mutability, pointee } => match &**pointee {
@@ -3161,13 +3208,23 @@ impl Body {
                             && dst_ty == Ty::Int(*int_ty) => {}
                         (
                             op @ (CoreCallOp::SliceIter
+                            | CoreCallOp::SliceWindows
                             | CoreCallOp::SliceChunksExact
                             | CoreCallOp::SliceEnumerate
                             | CoreCallOp::SliceZip
                             | CoreCallOp::SliceIntoIter
                             | CoreCallOp::SliceNext),
                             args,
-                        ) if slice_iterator_signature(op, args, &dst_ty) => {}
+                        ) if slice_iterator_signature(mode, op, args, &dst_ty) => {}
+                        (
+                            CoreCallOp::RangeLen | CoreCallOp::RangeClone,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && pointee.is_half_open_usize_range()
+                            && match op {
+                                CoreCallOp::RangeLen => dst_ty == usize_ty,
+                                _ => dst_ty == **pointee,
+                            } => {}
                         (CoreCallOp::RangeInclusiveNew, [start, end])
                             if *start == usize_ty
                                 && *end == usize_ty
@@ -3254,6 +3311,15 @@ impl Body {
                             && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
                             && matches!(range, Ty::Range { elem: i } if **i == usize_ty)
                             && dst_ty.adt_option_payload() == Some(recv) => {}
+                        (
+                            CoreCallOp::SliceLast { elem },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && *elem == usize_ty
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && matches!(dst_ty.adt_option_payload(),
+                                Some(Ty::Ref { mutability: Mutability::Shared, pointee })
+                                    if **pointee == *elem) => {}
                         (
                             CoreCallOp::SliceLast { elem } | CoreCallOp::SliceGet { elem },
                             [Ty::Ref { mutability: Mutability::Shared, pointee }, rest @ ..],
@@ -3668,8 +3734,10 @@ impl Body {
                                 } => {}
                         (CoreCallOp::OptionUnwrap { inner }, [opt_ty])
                             if (*opt_ty == Ty::Option { elem: Box::new(inner.clone()) }
-                                || (matches!(inner, Ty::NonZero(_))
-                                    && opt_ty.adt_option_payload() == Some(inner)))
+                                || (opt_ty.adt_option_payload() == Some(inner)
+                                    && (matches!(inner, Ty::NonZero(_))
+                                        || (mode == AliasingMode::TreeBorrowsV3
+                                            && tb_index_option_payload(inner, &usize_ty)))))
                                 && dst_ty == *inner => {}
                         (
                             CoreCallOp::PanicAbort,
@@ -4238,7 +4306,10 @@ impl Body {
                                 ));
                             }
                         }
-                        CoreCallOp::RangeNext
+                        CoreCallOp::RangeLen
+                        | CoreCallOp::RangeClone
+                        | CoreCallOp::SliceWindows
+                        | CoreCallOp::RangeNext
                         | CoreCallOp::SliceNext
                         | CoreCallOp::SliceCopyFromSlice { .. }
                         | CoreCallOp::SliceCopyWithin { .. }
@@ -4456,6 +4527,16 @@ impl Body {
                     let dst_ty = check_local(&local_tys, *dst, "call destination")?;
                     check_move_disjoint(args, *dst)?;
                     match via {
+                        CallVia::WindowsAll => {
+                            if mode != AliasingMode::TreeBorrowsV3
+                                || target.is_none()
+                                || *dst_ty != Ty::Bool
+                                || !matches!(arg_tys.as_slice(), [it, env]
+                                    if it.window_item().is_some() && env.is_empty_env())
+                            {
+                                return Err("invalid Windows::all signature".into());
+                            }
+                        }
                         CallVia::OptionMap => {
                             if mode != AliasingMode::TreeBorrowsV3
                                 || target.is_none()
@@ -5355,6 +5436,9 @@ impl Body {
                         | CoreCallOp::OptionFallback { .. }
                         | CoreCallOp::RangeIntoIter
                         | CoreCallOp::RangeNext
+                        | CoreCallOp::RangeLen
+                        | CoreCallOp::RangeClone
+                        | CoreCallOp::SliceWindows
                         | CoreCallOp::SliceIter
                         | CoreCallOp::SliceIntoIter
                         | CoreCallOp::SliceEnumerate
@@ -5432,6 +5516,7 @@ impl Body {
                 Terminator::CallVia { via, args, .. } => {
                     match via {
                         CallVia::OptionMap
+                        | CallVia::WindowsAll
                         | CallVia::RefPartialEq { .. }
                         | CallVia::PartialOrd { .. } => {}
                         CallVia::BoxClone { pointee } => f(pointee),

@@ -3226,6 +3226,12 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
     match tbCoreRecvFacts tmeta args argVals with
     | .ok rf => rf
     | .error _ => { isFreeze := true }
+  -- These shared item and suffix loans carry only frozen integer
+  -- data. Mirror the default retags in execCoreCallTb and
+  -- tbSharedCursorLoans, including on a final successful next.
+  let resultRetag (ty : MirTy) (v : Val) : List TbMemAccess :=
+    tbReborrowValAccesses vtables [] none .default_ false ty v
+      { isFreeze := true } none
   let sliceRetag (reqMut : Mutability) (pt : MirTy) (inVal : Val)
       (impW : Bool) : List TbMemAccess :=
     tbReborrowValAccesses vtables tmeta.structFieldFacts (Option.some 1)
@@ -3283,6 +3289,55 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
       | some aid =>
         .ok ([{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat,
                 size := n * w.byteSize }], tags)
+  -- Concurrent execution has no allocation or retirement events for
+  -- owned range buffers. Do not omit any heap accesses from the trace.
+  | .vecWithCapacity _, _ | .vecPush, _ | .vecDeref, _ => .error .unsupported
+  | .sliceIter, [(.ref .shared ty, v)] =>
+    .ok ([], sliceRetag .shared ty v tmeta.implicitWrites)
+  | .sliceWindows, [(.ref .shared ty, v), (_, .scalar w)] =>
+    let tags := sliceRetag .shared ty v tmeta.implicitWrites
+    if Nat.beq w.bits.toNat 0 then .ok ([], tags)
+    else .ok ([], tags ++ resultRetag (.ref .shared ty) v)
+  | .sliceLast elem, [(.ref .shared (.slice t), .slicePtr p len)] =>
+    let tags := sliceRetag .shared (.slice t) (.slicePtr p len) tmeta.implicitWrites
+    let item := MirTy.ref .shared elem
+    match execSliceElement mem elem t p len (len.toNat - 1) (.option item) with
+    | .fault k => .error k
+    | .ok (.optionVal (some x)) _ => .ok ([], tags ++ resultRetag item x)
+    | .ok (.optionVal none) _ => .ok ([], tags)
+    | _ => .error .unsupported
+  | .optionUnwrap (.ref .shared (.int .isize false)),
+      [(.adtEnum _ _, .adtVal 1 (.tuple [x]))] =>
+    .ok ([], resultRetag (.ref .shared (.int .isize false)) x)
+  | .rangeLen, [(.ref .shared ty, .ptr p)]
+  | .rangeClone, [(.ref .shared ty, .ptr p)] =>
+    match p.allocId with
+    | none => .error .undefined
+    | some aid =>
+      .ok ([{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat, size := 16 }],
+        sliceRetag .shared ty (.ptr p) tmeta.implicitWrites)
+  | .sliceNext, [(.ref .mut ty, .ptr p)] =>
+    match sharedCursorBytesTb ty, p.allocId, sliceIteratorItem ty with
+    | some (size, written), some aid, some item =>
+      let off := p.offsetBytes.toNat
+      let tags := sliceRetag .mut ty (.ptr p) tmeta.implicitWrites
+      match tbSliceNextOutcome mem ty p with
+      | .fault k => .error k
+      | .ok (.optionVal none) _ =>
+        .ok ([{ kind := .read, allocId := aid, offset := off, size := size }], tags)
+      | .ok (.optionVal (some x)) mem2 =>
+        let accs : List MemAccess :=
+          [{ kind := .read, allocId := aid, offset := off, size := size },
+           { kind := .write, allocId := aid, offset := off, size := written }]
+        let itemTags := tags ++ resultRetag item x
+        if Nat.beq written 8 then .ok (accs, itemTags)
+        else
+          match loadIndirectV2 mem2 item ⟨aid, off⟩ with
+          | .error k => .error k
+          | .ok none => .error .undefined
+          | .ok (some tail) => .ok (accs, itemTags ++ resultRetag item tail)
+      | _ => .error .unsupported
+    | _, _, _ => .error .unsupported
   | .rangeIntoIter, _ => .ok ([], [])
   | .rangeNext, [(.ref .mut (.range (.int .isize false)), .ptr p)] =>
     -- As in execCoreCallTb, exhaustion still reads the entire range.

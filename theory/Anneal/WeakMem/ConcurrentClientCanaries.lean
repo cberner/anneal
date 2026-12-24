@@ -1744,6 +1744,72 @@ theorem result_unwrap_call_trace :
       some ([false, true, true], [], 0) :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Both zero-width windows and unwrapping an absent last element can
+unwind past a normal return edge. The terminating case keeps the frame.
+A successful last and unwrap each retag exactly the final element. -/
+theorem window_and_last_accesses :
+    let word := MirTy.int .isize false
+    let item := MirTy.ref .shared word
+    let slice := MirTy.ref .shared (.slice word)
+    let win := MirTy.struct_ ⟨4294967306, 24, 3, [0, 16]⟩
+      [slice, .nonZero .isize false]
+    let opt := MirTy.adtEnum
+      { id := 7300, size := 8, alignLog2 := 3, discrWidth := .isize,
+        discrSigned := true, discriminants := [0, 1], tagOffset := 0,
+        tagWidth := .isize, tagSigned := false, tagValidStart := 0,
+        tagValidEnd := 18446744073709551615, encoding := .niche 1 0 0 0 }
+      [.struct_ ⟨7301, 8, 3, []⟩ [], .struct_ ⟨7302, 8, 3, [0]⟩ [item]]
+    let empty : MirTy × Val := (slice, .slicePtr ⟨none, 8, .isize⟩ 0)
+    let zero := sliceCallTrace .sliceWindows win [empty, (word, .scalar ⟨.isize, false, 0⟩)]
+    let unwrap := sliceCallTrace (.optionUnwrap item) item [(opt, .adtVal 0 (.tuple []))]
+    let free : MemAccess := { kind := .dealloc, allocId := 1, offset := 0, size := 8 }
+    let release : TbMemAccess := { kind := .read, allocId := 2, offset := 0, size := 1 }
+    let mem : MemoryState :=
+      { allocations := [{ allocId := 1, alignLog2 := 3, mutability := .shared
+                          bytes := List.replicate 16 (.init 0 none) }]
+        nextAllocId := 2 }
+    let trace := fun op args =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem op [] args
+    let input : MirTy × Val := (slice, .slicePtr ⟨some 1, 0, .isize⟩ 2)
+    let last := Val.ptr ⟨some 1, 8, .isize⟩
+    let read : TbMemAccess := { kind := .read, allocId := 1, offset := 0, size := 16 }
+    let tail : TbMemAccess := { kind := .read, allocId := 1, offset := 8, size := 8 }
+    zero .continue_ = .ok ([free], [release]) ∧
+    zero .terminate = .ok ([], []) ∧
+    unwrap .continue_ = .ok ([free], [release]) ∧
+    trace .sliceWindows [input, (word, .scalar ⟨.isize, false, 1⟩)] = .ok ([], [read, read]) ∧
+    trace (.sliceLast word) [input] = .ok ([], [read, tail]) ∧
+    trace (.optionUnwrap item) [(opt, .adtVal 1 (.tuple [last]))] = .ok ([], [tail]) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Reading a window inspects both the slice and its nonzero width.
+Advancing borrows the yielded prefix and the remaining tail, then
+writes only the slice. A short tail stays unchanged. -/
+theorem window_cursor_tb_accesses :
+    let usize := MirTy.int .isize false
+    let win := MirTy.struct_ ⟨4294967306, 24, 3, [0, 16]⟩
+      [.ref .shared (.slice usize), .nonZero .isize false]
+    let word := fun (n : UInt8) => AllocByte.init n none :: List.replicate 7 (.init 0 none)
+    let mem (n : UInt8) : MemoryState :=
+      { allocations := [
+          { allocId := 1, alignLog2 := 3, mutability := .mut
+            bytes := List.replicate 8 (.init 0 (some 2)) ++ word n ++ word 2 },
+          { allocId := 2, alignLog2 := 3, mutability := .shared
+            bytes := List.replicate 16 (.init 0 none) }]
+        nextAllocId := 3 }
+    let advance (n : UInt8) :=
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } (mem n) .sliceNext []
+        [(.ref .mut win, .ptr ⟨some 1, 0, .isize⟩)]
+    let tags : List TbMemAccess :=
+      [{ kind := .read, allocId := 1, offset := 0, size := 24 }]
+    let readAll : MemAccess := { kind := .read, allocId := 1, offset := 0, size := 24 }
+    advance 2 = .ok ([readAll,
+      { kind := .write, allocId := 1, offset := 0, size := 16 }], tags ++
+      [{ kind := .read, allocId := 2, offset := 0, size := 16 },
+       { kind := .read, allocId := 2, offset := 8, size := 8 }]) ∧
+    advance 1 = .ok ([readAll], tags) :=
+  ⟨rfl, rfl⟩
+
 /-- Branching on a present slice retags the input and the view in
 Continue. None carries no data. -/
 theorem slice_option_branch_accesses (mem : MemoryState) :

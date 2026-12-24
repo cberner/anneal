@@ -2330,3 +2330,75 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_neon_ext_byte_order"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_push_capacity"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A full range vector requires growth outside this fragment"
+anchor = "      if !Nat.blt v.len.toNat v.cap.toNat ||"
+replacement = "      if !Nat.ble v.len.toNat v.cap.toNat ||"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_plan_push"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_push_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A range slot must be accessed through the stored buffer tag"
+anchor = "        let bufTag := tbLookupMemTag aid (off + vecPtrOffsetV2) st1.memTags"
+replacement = "        let bufTag := v.ptr.allocId"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_plan_push"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_push_buffer"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The insertion writes both words of the range"
+anchor = "        match tbAccessMem st1 v.ptr.allocId bufTag start 16 .write, v.ptr.allocId with"
+replacement = "        match tbAccessMem st1 v.ptr.allocId bufTag start 8 .write, v.ptr.allocId with"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_plan_push"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_push_length"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Push writes the length word in the handle"
+anchor = "          match tbAccessMem st2 p.allocId loan lenOff 8 .write with"
+replacement = "          match tbAccessMem st2 p.allocId loan lenOff 8 .read with"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_plan_push"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_window_tail"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Check the surviving tail loan even outside the yielded window."
+anchor = "match tbReborrowVal st1 Option.none .default_ false item tail parent"
+replacement = "match tbReborrowVal st1 Option.none .default_ false item x parent"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_plan_window_tail"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_window_store_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Preserve the new suffix loan in the advanced window cursor."
+anchor = "tbRecordValTags place.allocId place.offset item tail tailTag tags"
+replacement = "tbRecordValTags place.allocId place.offset item tail parent tags"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_plan_window_tail"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

@@ -3277,4 +3277,66 @@ theorem refute_step_v2_tb_unwind_resume_releases_protector :
      | _ => []) = [[.init 7 none]] :=
   rfl
 
+/-- A predicate panics after Windows::all has lent it an item. The
+cursor's outer loan outlives each predicate call, but ends before
+caller cleanup. No result may replace the old destination. -/
+theorem refute_page_plan_unwind :
+    let item := MirTy.ref .shared (.slice (.int .isize false))
+    let ty := MirTy.struct_ ⟨4294967306, 24, 3, [0, 16]⟩
+      [item, .nonZero .isize false]
+    let env := MirTy.struct_ ⟨21, 0, 0, []⟩ []
+    let ptr : PtrVal := ⟨some 1, 0, .isize⟩
+    let caller : Body :=
+      { argumentCount := 0, locals := [.bool, .ref .mut ty, env]
+        basicBlocks := [
+          { statements := [], terminator := .callVia .windowsAll 1
+              [.move ⟨1, []⟩, .move ⟨2, []⟩] ⟨0, []⟩ (some 1) (.cleanup 2) },
+          { statements := [], terminator := .return_ },
+          { statements := [], terminator := .unwindResume, cleanup := true }] }
+    let predicate : Body :=
+      { argumentCount := 2, locals := [.bool, .ref .mut env, item]
+        basicBlocks := [
+          { statements := [], terminator := .unwindResume, cleanup := true }] }
+    let p : Program :=
+      { scope := .crate, pointerWidthBits := 64, mirProfileVersion := 3
+        panicStrategy := .unwind, hasLocalPanicHandler := false
+        bodies := [caller, predicate] }
+    let saved : FrameTb :=
+      { frameId := 1
+        frame := { defId := 0, blockIdx := 0, stmtIdx := 0
+                   locals := [.immediate (some (.bool true)),
+                              .immediate none, .immediate none] }
+        pending := some (.windows 2 ty ptr (.ptrTag (some 2)) env)
+        localTags := [.none, .none, .none] }
+    let cb : FrameTb :=
+      { frameId := 3
+        frame := { defId := 1, blockIdx := 0, stmtIdx := 0
+                   locals := [.immediate none, .immediate none, .immediate none] }
+        localTags := [.none, .none, .none] }
+    let s : StateTb :=
+      { frames := [cb, saved], nextFrameId := 4, nextTag := 3
+        allocRootTags := [(1, 1)], memTags := []
+        mem := { nextAllocId := 2
+                 allocations := [{ allocId := 1, alignLog2 := 3, mutability := .mut
+                                   bytes := List.replicate 24 (.init 0 none) }] }
+        tbState := {
+          frames := [⟨3, []⟩, ⟨2, [(1, 2)]⟩, ⟨1, []⟩]
+          allocTrees := [{
+            allocId := 1, tree := [⟨1, none, [2]⟩, ⟨2, some 1, []⟩]
+            segments := [⟨0, 24, [⟨1, miriNewAccessed .unique .none⟩,
+                                 ⟨2, miriNewAccessed .unique .none⟩]⟩] }] } }
+    (match evalStepTbWith p ⟨[]⟩ 0 s with
+     | .step next =>
+       match next.frames, next.tbState.frames with
+       | [f], [⟨1, []⟩] =>
+         match f.frame.blockIdx, f.pending, f.frame.locals with
+         | 2, none, .immediate (some (.bool true)) :: _ =>
+           match tbAccessMem next (some 1) (some 1) 0 24 .write with
+           | .ok _ => true
+           | _ => false
+         | _, _, _ => false
+       | _, _ => false
+     | _ => false) = true :=
+  rfl
+
 end GuardMutation

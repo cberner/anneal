@@ -108,6 +108,9 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .rangeRev => false
   | .rangeIntoIter => false
   | .rangeNext => false
+  | .rangeLen => false
+  | .rangeClone => false
+  | .sliceWindows => false
   | .sliceIter => false
   | .sliceIntoIter => false
   | .sliceEnumerate => false
@@ -831,6 +834,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | rangeRev
   | rangeIntoIter
   | rangeNext
+  | rangeLen
+  | rangeClone
+  | sliceWindows
   | sliceIter
   | sliceIntoIter
   | sliceEnumerate
@@ -979,6 +985,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .rangeRev => false
   | .rangeIntoIter => false
   | .rangeNext => false
+  | .rangeLen => false
+  | .rangeClone => false
+  | .sliceWindows => false
   | .sliceIter => false
   | .sliceIntoIter => false
   | .sliceEnumerate => false
@@ -2057,6 +2066,9 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | rangeRev
   | rangeIntoIter
   | rangeNext
+  | rangeLen
+  | rangeClone
+  | sliceWindows
   | sliceIter
   | sliceIntoIter
   | sliceEnumerate

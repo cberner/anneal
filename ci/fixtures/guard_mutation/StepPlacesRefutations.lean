@@ -1097,4 +1097,15 @@ theorem refute_tb_move_deinit_writes :
       .error .undefined :=
   rfl
 
+
+/-- A write through the protected tag itself can succeed. Deallocation
+through that tag must still respect the live protector. -/
+theorem refute_page_plan_deallocation :
+    let st := tbMoveDeinitState
+    (match tbAccessMem st (some 1) (some 2) 0 1 .write with
+      | .ok _ => true
+      | _ => false) = true ∧
+    tbDeallocationAccess st 1 (some 2) 1 = .error .undefined :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

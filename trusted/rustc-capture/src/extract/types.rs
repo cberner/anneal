@@ -1061,7 +1061,12 @@ pub(super) fn ty_in<'tcx>(
                     CoreRange::Inclusive | CoreRange::ToInclusive | CoreRange::Full => {}
                 }
             }
-            if !elem.is_owned_data() || elem.v2_layout().is_none() {
+            // Storing a checked range in a collection does not make it
+            // a supported index type for a second range.
+            if elem.is_half_open_usize_range()
+                || !elem.is_owned_data()
+                || elem.v2_layout().is_none()
+            {
                 return Err(format!("unsupported range index type in {t:?}"));
             }
             struct_ty_with_args(

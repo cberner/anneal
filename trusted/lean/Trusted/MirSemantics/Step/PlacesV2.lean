@@ -2037,27 +2037,47 @@ noncomputable def storeIndirectTb (st : StateTb) (ty : MirTy) (place : MemPlace)
         let cleared := tbClearMemTagsRange place.allocId place.offset lay.size st1.memTags
         .ok { st1 with mem := mem1, memTags := tbRecordValTags place.allocId place.offset ty val tval cleared }
 
-/-- Deallocate stack-local slot storage after a TB `.write` access over
-`[0, alloc.bytes.length)` and remove any stored pointer tags in `aid`.
-Miri's `Tree::dealloc` (`vendor/lean-miri/Miri/TreeBorrows/TreeState.lean`)
-also runs a `ProtectedDealloc` check on protected tags; that pass is omitted
-here under the current stack-only fail-closed fragment (where `StorageDead`
-locals carry no active protectors and heap deallocation / `.drop` fail closed)
-and must be implemented before admitting heap deallocation or `.drop`. -/
+/-- The deallocation write can succeed through the protected tag itself
+or a descendant. Check all accessed, protected non-Cell permissions in
+the resulting tree before retiring the allocation. This applies to an
+entire stack slot or an owned range buffer. Neither admits a Box-derived
+weak protector on the allocation being retired.
+lean-miri dfb4ee6dc73190eb2e9f228e69327d1da77af9bd,
+Miri/TreeBorrows/TreeState.lean:1644-1651,1690-1717
+"if tags.get node.tag == some .StrongProtector && !state.permission.isCell"
+"&& state.accessed then". -/
+noncomputable def tbDeallocationAccess (st : StateTb) (aid : AllocId)
+    (tag : Option Nat) (size : Nat) : Except FaultKind StateTb :=
+  match tbAccessMem st (Option.some aid) tag 0 size .write with
+  | .error k => .error k
+  | .ok st1 =>
+    match miriFindAllocTree? aid st1.tbState.allocTrees with
+    | Option.none => .error .undefined
+    | Option.some tree =>
+      let protectedTags := miriProtectedTagsOnAlloc aid st1.tbState.frames
+      let active := tree.segments.any fun segment =>
+        segment.entries.any fun entry =>
+          entry.loc.accessed && protectedTags.any (Nat.beq entry.tag) &&
+            match entry.loc.perm with | .cell => false | _ => true
+      if active then .error .undefined
+      else .ok { st1 with memTags := tbClearAllocTags aid st1.memTags }
+
+/-- Check the stack slot's full extent and discard its stored pointer
+tags before deallocating the stack storage. -/
 noncomputable def deallocateLocalTb (st : StateTb) :
     LocalSlot → Except FaultKind StateTb
   | .indirect mplace =>
     match findAllocation mplace.allocId st.mem.allocations with
     | Option.none => .error .undefined
     | Option.some a =>
-      match tbAccessMem st (Option.some mplace.allocId)
-          (tbLookupRootTag mplace.allocId st.allocRootTags) 0 a.bytes.length .write with
+      match tbDeallocationAccess st mplace.allocId
+          (tbLookupRootTag mplace.allocId st.allocRootTags) a.bytes.length with
       | .error k => .error k
       | .ok st1 =>
         match deallocateStack st1.mem mplace with
         | .error k => .error k
         | .ok mem1 =>
-          .ok { st1 with mem := mem1, memTags := tbClearAllocTags mplace.allocId st1.memTags }
+          .ok { st1 with mem := mem1 }
   | _ => .ok st
 
 /-- Promote local `localId` to a stack `.indirect` allocation with a fresh root

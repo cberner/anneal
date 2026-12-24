@@ -769,6 +769,9 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .rangeRev
   | .optionFallback _ | .rangeIntoIter
   | .rangeNext
+  | .rangeLen
+  | .rangeClone
+  | .sliceWindows
   | .sliceIter
   | .sliceIntoIter
   | .sliceEnumerate
@@ -788,7 +791,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CallVia → Bool
   | .boxClone pointee => tyDynTraitIdsAdmittedV2 vtables pointee
-  | .optionMap | .refPartialEq _ | .partialOrd _ _ => true
+  | .optionMap | .windowsAll | .refPartialEq _ | .partialOrd _ _ => true
 
 /-- Check that every `traitId` referenced in `term` (directly via
 `.vtableCall`, or via types in operands, destination place, `CoreCallOp`, or
@@ -1488,6 +1491,7 @@ noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     assertConditionTypesValid body &&
     bodyFakeAddressOfValidV2 body &&
     body.locals.all isSupportedTbLocalTy &&
+    bodyIteratorUsesValidV2 body &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body
@@ -1500,6 +1504,7 @@ noncomputable def StubBodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     body.isExternal && body.basicBlocks.isEmpty &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&
     body.locals.all isSupportedTbLocalTy &&
+    bodyIteratorUsesValidV2 body &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body

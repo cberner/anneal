@@ -105,4 +105,41 @@ theorem refute_enumerate_chunks_guards :
     next 2 3 1 = .ok (item 1 2, .tuple [s 4 1, w, iteratorUsize 2]) ∧
     next 4 1 2 = .ok (.optionVal none, .tuple [s 4 1, w, iteratorUsize 2]) :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Sortedness compares overlapping pairs. A short tail yields no
+window, while a zero width panics even on an empty slice. -/
+theorem refute_page_plan_slice_windows :
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 1, alignLog2 := 3, mutability := .shared,
+          bytes := List.replicate 24 (.init 0 none), live := true }], nextAllocId := 2 }
+    let u : MirTy := .int .isize false
+    let t := MirTy.ref .shared (.slice u)
+    let s (off len : UInt64) := Val.slicePtr ⟨some 1, off, .isize⟩ len
+    let w := iteratorUsize 2
+    let win := MirTy.struct_ ⟨4294967306, 24, 3, [0, 16]⟩ [t, .nonZero .isize false]
+    let next (off len : UInt64) :=
+      sliceNextValue m win ⟨some 2, 0, .isize⟩ (.tuple [s off len, w])
+    let item (off : UInt64) := Val.optionVal (some (s off 2))
+    execSliceIterator m .sliceWindows [(t, s 0 0), (u, iteratorUsize 0)] win =
+      .panicked ∧
+    next 0 3 = .ok (item 0, .tuple [s 8 2, w]) ∧
+    next 8 2 = .ok (item 8, .tuple [s 16 1, w]) ∧
+    next 16 1 = .ok (.optionVal none, .tuple [s 16 1, w]) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- An empty range can have unequal bounds. Clone preserves those bounds. -/
+theorem refute_page_plan_range :
+    let word := fun (n : UInt8) => AllocByte.init n none :: List.replicate 7 (.init 0 none)
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 1, alignLog2 := 3, mutability := .shared,
+          bytes := word 5 ++ word 2, live := true }], nextAllocId := 2 }
+    let u := MirTy.int .isize false
+    let r := MirTy.range u
+    let args := [(MirTy.ref .shared r, Val.ptr ⟨some 1, 0, .isize⟩)]
+    execCoreContractOpOutcome m .rangeLen args u = .ok (iteratorUsize 0) m ∧
+    execCoreContractOpOutcome m .rangeClone args r = .ok (.range 5 2) m :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

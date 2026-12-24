@@ -98,6 +98,88 @@ fn tree_borrows_index_calls_stay_closed() {
 }
 
 #[test]
+fn tree_borrows_window_plan_keeps_the_predicate_and_borrowed_ranges() {
+    let fixture = Capture::new(
+        br#"
+        pub fn selected(indices: &[usize]) -> usize {
+            assert!(indices.windows(2).all(|pair| pair[0] < pair[1]));
+            let mut ranges = Vec::with_capacity(indices.len());
+            for &i in indices {
+                ranges.push(i..i + 2);
+            }
+            let mut total = *indices.last().unwrap();
+            let list: &[std::ops::Range<usize>] = &ranges;
+            for r in list {
+                total += r.clone().len();
+            }
+            total
+        }
+        "#,
+    );
+    let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = fixture.lean_source();
+    for (op, count) in [
+        ("sliceWindows", 1),
+        ("sliceIter", 2),
+        ("sliceNext", 2),
+        ("sliceLast", 1),
+        ("vecWithCapacity", 1),
+        ("vecPush", 1),
+        ("vecDeref", 1),
+        ("rangeClone", 1),
+        ("rangeLen", 1),
+    ] {
+        assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), count, "{op}");
+    }
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert!(
+        bodies.iter().any(|b| b["identity"].as_str().unwrap().ends_with("selected::{closure#0}"))
+    );
+    assert_eq!(lean.matches("CallVia.windowsAll").count(), 1);
+    assert!(!lean.contains("TerminatorKind.call\n"));
+}
+
+#[test]
+fn tree_borrows_windows_only_allows_private_cursors_and_static_predicates() {
+    for (src, reason) in [
+        (
+            "pub fn selected(s: &[usize]) -> std::slice::Windows<'_, usize> { s.windows(2) }",
+            "Windows",
+        ),
+        (
+            "pub fn selected(s: &[usize]) -> usize { s.windows(2).count() }",
+            "unsupported slice iterator use",
+        ),
+        (
+            "pub fn selected(s: &[usize], hi: usize) -> bool {
+                 s.windows(2).all(|pair| pair[1] < hi)
+             }",
+            "closure value escapes into a call",
+        ),
+        (
+            "fn p(_: &[usize]) -> bool { true }
+             pub fn selected(s: &[usize]) -> bool { s.windows(2).all(p) }",
+            "unsupported slice iterator use",
+        ),
+        ("pub fn selected(s: &[u32]) -> bool { s.windows(2).all(|p| p[1] > p[0]) }", "Windows"),
+        (
+            "pub fn selected(s: &[usize]) -> [usize; 3] {
+                 unsafe { std::mem::transmute(s.windows(2)) }
+             }",
+            "unsupported slice iterator use",
+        ),
+    ] {
+        let fixture = Capture::new(src.as_bytes());
+        let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(stdout(&out).contains(reason), "{reason}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn refuses_non_usize_range_iterator_protocol() {
     let fixture = Capture::new(
         br#"

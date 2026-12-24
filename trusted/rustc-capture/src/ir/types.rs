@@ -766,8 +766,8 @@ impl StructTy {
             return Err("synthetic struct key must be non-empty".into());
         }
         let id = synthetic_struct_id(&key);
-        // Only the authenticated Rev wrapper may contain a Range<usize>
-        // without making Range a general data type.
+        // Rev also admits RangeInclusive<usize>, which is a private
+        // iterator state. Half-open Range<usize> is owned data.
         let sty = if key.starts_with("anneal:rev:") && fields.len() == 1 {
             Self::try_new_with(id, size, align_log2, field_offsets, fields, Ty::is_usize_range)?
         } else {
@@ -1900,6 +1900,24 @@ impl Ty {
         }
     }
 
+    /// Item passed to the predicate of the closed Windows<usize> fold.
+    pub(super) fn window_item(&self) -> Option<&Ty> {
+        let Self::Ref { mutability: Mutability::Mut, pointee } = self else {
+            return None;
+        };
+        let word = IntTy { width: IntWidth::Isize, signed: false };
+        match pointee.slice_iterator_fields()? {
+            [item @ Self::Ref { mutability: Mutability::Shared, pointee }, Self::NonZero(n)]
+                if *n == word
+                    && matches!(pointee.as_ref(),
+                    Self::Slice { elem } if **elem == Self::Int(word)) =>
+            {
+                Some(item)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn is_empty_env(&self) -> bool {
         matches!(self, Self::Struct(s) if s.fields().is_empty() && self.v2_layout() == Some((0, 0)))
     }
@@ -1909,9 +1927,12 @@ impl Ty {
         matches!(self, Self::Struct(s) if s.is_synthetic() && s.fields() == [u.clone(), u, Self::Bool])
     }
 
-    pub(super) fn is_usize_range(&self) -> bool {
+    pub(crate) fn is_half_open_usize_range(&self) -> bool {
         matches!(self, Self::Range { elem } if **elem == Self::Int(IntTy { width: IntWidth::Isize, signed: false }))
-            || self.is_usize_inclusive()
+    }
+
+    pub(super) fn is_usize_range(&self) -> bool {
+        self.is_half_open_usize_range() || self.is_usize_inclusive()
     }
 
     pub(super) fn is_range_iterator(&self) -> bool {
@@ -2395,6 +2416,9 @@ impl Ty {
 
     pub fn is_owned_data(&self) -> bool {
         match self {
+            // A Range<usize> has two owned words. Capture checks rustc's
+            // field offsets, size and alignment in ty_in before admitting it.
+            Self::Range { .. } => self.is_half_open_usize_range(),
             Self::Vec { elem } => match &**elem {
                 // A back edge of a recursive struct: its pointee is the
                 // enclosing binder (`Self::rec_ty_wf` binds it).
@@ -2500,6 +2524,9 @@ impl Ty {
                 Self::Str => true,
                 Self::DynTrait { .. } => true,
                 ty if *mutability == Mutability::Mut && ty.is_range_iterator() => true,
+                // Shared references to the private range representation
+                // are supported by the Tree Borrows operations only.
+                Self::Range { .. } => false,
                 Self::Struct(_)
                     if *mutability == Mutability::Mut
                         && pointee.slice_iterator_fields().is_some() =>
@@ -2527,7 +2554,8 @@ impl Ty {
                             | Self::RawPtr { .. }
                             | Self::DynTrait { .. }
                             | Self::FmtFormatter
-                    ) && (!inner_pt.is_range_iterator() || inner_pt.is_owned_data())
+                    ) && !inner_pt.is_half_open_usize_range()
+                        && (!inner_pt.is_range_iterator() || inner_pt.is_owned_data())
                         && inner_pt.slice_iterator_fields().is_none()
                         && pointee.is_supported_v2_local()
                 }
@@ -2594,7 +2622,11 @@ impl Ty {
                 let heap_free_pointee =
                     || pointee.is_supported_v2_pointee() && !pointee.has_heap_handle_v2();
                 match &**pointee {
-                    Self::Slice { elem } => elem.is_sized_no_ref() && !elem.has_heap_handle_v2(),
+                    Self::Slice { elem } => {
+                        (elem.is_sized_no_ref() || elem.is_half_open_usize_range())
+                            && !elem.has_heap_handle_v2()
+                    }
+                    Self::Range { .. } => pointee.is_half_open_usize_range(),
                     Self::Str => true,
                     Self::Ref { .. } | Self::RawPtr { .. } => false,
                     Self::Struct(sty) => {
@@ -2687,7 +2719,17 @@ impl Ty {
             || match self {
                 Self::Struct(_) => self.is_supported_tb_struct(),
                 Self::AdtEnum(_) => self.is_supported_tb_struct_field(),
-                Self::Ref { pointee, .. } => pointee.is_supported_tb_pointee(),
+                Self::Ref { pointee, .. } => {
+                    pointee.is_half_open_usize_range() || pointee.is_supported_tb_pointee()
+                }
+                // Slice indexing materializes the metadata of &raw const
+                // *slice. The two-word range layout was checked at capture.
+                Self::RawPtr { mutability: Mutability::Shared, pointee }
+                    if matches!(&**pointee, Self::Slice { elem }
+                        if elem.is_half_open_usize_range()) =>
+                {
+                    true
+                }
                 Self::RawPtr { pointee, .. } => {
                     pointee.is_supported_tb_pointee() && !pointee.has_heap_handle_v2()
                 }

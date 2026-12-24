@@ -628,6 +628,11 @@ theorem refute_page_integer_reads :
          .struct_ ⟨7105, n + 1, 0, [1]⟩ [.struct_ ⟨7101, 0, 0, [0]⟩ [.unit]]]
       run prov (.arrayTryFromSlice byte n)
         (.ref .shared (.slice byte), .slicePtr ⟨some 1, 8, .isize⟩ 1) res
+    let read := fun prov op dst => run prov op (.ref .shared (.range word), ptr) dst
+    read none .rangeLen word = .ok (.scalar ⟨.isize, false, 0⟩) (st none).mem ∧
+    read (some 1) .rangeLen word = .fault .unsupported ∧
+    read none .rangeClone (.range word) = .ok (.range 0 0) (st none).mem ∧
+    read (some 1) .rangeClone (.range word) = .fault .unsupported ∧
     next none = .ok (.optionVal none) (st none).mem ∧
     next (some 1) = .fault .unsupported ∧
     isNone none = .ok (.bool true) (st none).mem ∧
@@ -636,7 +641,7 @@ theorem refute_page_integer_reads :
     arr 1 none = .ok (.adtVal 0 (.tuple [.array [.scalar ⟨.i8, false, 0⟩]])) (st none).mem ∧
     arr 1 (some 1) = .fault .unsupported ∧
     arr 2 (some 1) = .ok (.adtVal 1 (.tuple [.tuple [.unit]])) (st (some 1)).mem :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Only a successful next writes start. Protecting that field permits
 exhaustion but prevents advancement. Protecting end permits both. -/
@@ -1325,4 +1330,72 @@ theorem refute_step_v2_neon_tb_memory :
       isPureValueCoreCallOpTb .neonDetect = false :=
   ⟨rfl, rfl, rfl⟩
 
+
+/-- A push needs a free slot and the stored buffer tag. A shared
+protector on either the last word of that slot or the length word
+forbids the corresponding write. The capacity word is read-only. -/
+theorem refute_page_plan_push :
+    let buffer : Allocation :=
+      { allocId := 2, alignLog2 := 3, mutability := .mut,
+        bytes := List.replicate 16 (.init 0 none) }
+    let handle (len : UInt64) : Allocation :=
+      { allocId := 1, alignLog2 := 3, mutability := .mut,
+        bytes := encodeVecHandleV2 profileV2TargetEndian ⟨some 2, 0, .isize⟩ 1 len }
+    let tb := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 24
+    let state (len : UInt64) : StateTb :=
+      { frames := [], nextFrameId := 2, nextTag := 3,
+        tbState := miriInitAllocTree tb 2 2 16,
+        memTags := [⟨1, 8, 2⟩], allocRootTags := [(1, 1), (2, 2)], callerMem := ⟨[]⟩,
+        mem := { allocations := [handle len, buffer], nextAllocId := 3 } }
+    let push (st : StateTb) :=
+      (tbPushRange st ⟨some 1, 0, .isize⟩ (.ptrTag (some 1)) (.range 2 5)).1
+    let protect (aid : Nat) (off : UInt64) :=
+      match tbBeginTransientSliceCall { implicitWrites := false } { isFreeze := true }
+          (state 0) (.ref .shared (.int .isize false)) (.ptr ⟨some aid, off, .isize⟩)
+          (.ptrTag (some aid)) with
+      | .error _ => CoreCallOutcome.fault .unsupported
+      | .ok (_, st, _) => push st
+    push (state 1) = .fault .unsupported ∧
+    push { state 0 with memTags := [] } = .fault .undefined ∧
+    protect 2 8 = .fault .undefined ∧
+    protect 1 16 = .fault .undefined ∧
+    (match protect 1 0 with
+      | .ok .unit m =>
+        match loadIndirectV2 m (.range (.int .isize false)) ⟨2, 0⟩ with
+        | .ok (some (.range 2 5)) => true
+        | _ => false
+      | _ => false) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+
+/-- Advancing a window reborrows the full suffix. Only the third word
+can be disabled here, so the item remains readable in both cases. The
+successful step must store the new loan in the advanced cursor. -/
+theorem refute_page_plan_window_tail :
+    let item := MirTy.ref .shared (.slice (.int .isize false))
+    let root := MiriTagEntry.mk 2 (miriNewAccessed .unique .none)
+    let child := fun perm => MiriTagEntry.mk 3 (miriNewAccessed perm .none)
+    let mem : MemoryState :=
+      { nextAllocId := 3
+        allocations := [
+          { allocId := 1, alignLog2 := 3, mutability := .mut
+            bytes := [.init 8 (some 2)] ++
+              List.replicate 7 (.init 0 (some 2)) ++ [.init 2 none] ++ List.replicate 7 (.init 0 none) },
+          { allocId := 2, alignLog2 := 3, mutability := .mut
+            bytes := List.replicate 24 (.init 0 none) }] }
+    let step := fun perm =>
+      let st : StateTb :=
+        { frames := [], nextFrameId := 1, nextTag := 4, mem := mem
+          memTags := [⟨1, 0, 3⟩], allocRootTags := [(1, 1), (2, 2)]
+          tbState := { frames := [], allocTrees := [{
+            allocId := 2, tree := [⟨2, none, [3]⟩, ⟨3, some 2, []⟩]
+            segments := [⟨0, 16, [root, child .frozen]⟩,
+                         ⟨16, 8, [root, child perm]⟩] }] } }
+      tbSharedCursorLoans st mem ⟨1, 0⟩ 16 item
+        (.slicePtr ⟨some 2, 0, .isize⟩ 2) (.ptrTag (some 3))
+    (match step .frozen, step .disabled with
+     | .ok (st, .ptrTag (some 4)), .error .undefined =>
+       tbLookupMemTag 1 0 st.memTags == some 5
+     | _, _ => false) = true :=
+  rfl
 end GuardMutation

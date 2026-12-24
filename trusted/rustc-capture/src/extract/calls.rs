@@ -22,6 +22,7 @@ mod partial_eq_ord;
 mod slice_to_array;
 mod sysroot_num;
 mod sysroot_traits;
+mod windows;
 
 use rustc_abi::ExternAbi;
 use rustc_hir::def::DefKind;
@@ -66,6 +67,7 @@ pub(super) use self::partial_eq_ord::*;
 pub(super) use self::slice_to_array::*;
 pub(super) use self::sysroot_num::*;
 pub(super) use self::sysroot_traits::*;
+pub(super) use self::windows::is_windows_all;
 
 // RUSTC-WORKAROUND(#4364): codegen rewrites `Use` calls after capture.
 /// Fail closed on `TerminatorKind::Call` with `CallSource::Use` before any
@@ -572,6 +574,11 @@ pub(super) fn terminator<'tcx>(
                     target: Some(target_bb.as_u32()),
                     unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                 });
+            }
+            if let Some(term) =
+                windows::windows_all(tcx, typing_env, body, term, in_cleanup, call_unwind_mode)?
+            {
+                return Ok(term);
             }
             if let Some(term) =
                 option::option_call(tcx, typing_env, body, term, in_cleanup, call_unwind_mode)?

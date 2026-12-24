@@ -548,12 +548,14 @@ description = "BodyStaticAdmittedTb rejects mixing Vec/Box heap handles with raw
 anchor = """
     bodyFakeAddressOfValidV2 body &&
     body.locals.all isSupportedTbLocalTy &&
+    bodyIteratorUsesValidV2 body &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body"""
 replacement = """
     bodyFakeAddressOfValidV2 body &&
     body.locals.all isSupportedTbLocalTy &&
+    bodyIteratorUsesValidV2 body &&
     true &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body"""
@@ -569,12 +571,14 @@ description = "StubBodyStaticAdmittedTb rejects mixing Vec/Box heap handles with
 anchor = """
     Nat.beq body.locals.length (body.argumentCount + 1) &&
     body.locals.all isSupportedTbLocalTy &&
+    bodyIteratorUsesValidV2 body &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body"""
 replacement = """
     Nat.beq body.locals.length (body.argumentCount + 1) &&
     body.locals.all isSupportedTbLocalTy &&
+    bodyIteratorUsesValidV2 body &&
     true &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body"""

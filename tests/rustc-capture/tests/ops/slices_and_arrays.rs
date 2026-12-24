@@ -1491,8 +1491,8 @@ fn refuses_unsupported_slice_raw_parts_element_types_in_v3() {
 /// (`<&mut [u8] as SplitByteSlice>::split_at_unchecked` and
 /// `util::copy_unchecked` with `#[inline(always)]` + `debug_assert!`) and
 /// mixed pointer-arithmetic bodies (`byte_add` / `offset`) capture cleanly
-/// under `--experimental-tree-borrows --panic=abort`, while mixing `Vec`/`Box`
-/// heap handles with raw pointers stays fail-closed even in Profile v3.
+/// under `--experimental-tree-borrows --panic=abort`, while mixing a `Box` with
+/// raw pointers stays fail-closed even in Profile v3.
 #[test]
 fn captures_verbatim_zerocopy_mixed_ref_raw_ptr_patterns_in_v3() {
     let src = br#"
@@ -1564,12 +1564,12 @@ pub unsafe fn mixed_ptr_byte_add_and_offset(s: &mut [u8], mid: usize) -> &mut [u
     }
     compile_captured_lean_if_trusted_sources_present(&lean_path);
 
-    // Profile v3 Tree Borrows must still refuse mixing `Vec`/`Box` heap
-    // handles with non-fake raw-pointer locals.
+    // Profile v3 Tree Borrows must still refuse mixing a `Box` with non-fake
+    // raw-pointer locals.
     for (name, bad_src) in [
         (
-            "vec-plus-raw-ptr",
-            "pub fn selected(v: Vec<u8>, p: *const u8) -> (usize, *const u8) { (v.len(), p) }\n",
+            "vec-of-boxes-plus-raw-ptr",
+            "pub fn selected(v: &Vec<Box<u8>>, p: *const u8) -> *const u8 { v.len(); p }\n",
         ),
         (
             "box-plus-raw-ptr",
@@ -1590,7 +1590,7 @@ pub unsafe fn mixed_ptr_byte_add_and_offset(s: &mut [u8], mid: usize) -> &mut [u
         let failure = status(&bad_out);
         assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
         assert!(
-            failure.to_string().contains("mixes Vec/Box heap-handle and raw-pointer locals"),
+            failure.to_string().contains("mixes Box and raw-pointer locals"),
             "{name}: {failure}"
         );
     }

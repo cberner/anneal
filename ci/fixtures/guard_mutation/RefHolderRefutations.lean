@@ -691,6 +691,12 @@ private noncomputable def rhTbQuery (target : AllocId) (args : List Val) :
     rhSlot 5 4]⟩
 }
 
+/-- As `rhTbQuery` for arguments that do not lead to the slots 1, 2, and 3. A
+safe caller has no pointer in such a place (`callerBytesPlainTb`), so these slots
+are left out. -/
+private noncomputable def rhTbQueryFrom4 (args : List Val) : Query :=
+  { args := args, callerMem := ⟨(rhTbQuery 3 []).callerMem.allocations.drop 3⟩ }
+
 private abbrev rhPtr (aid : AllocId) : Val := .ptr ⟨some aid, 0, .isize⟩
 
 /-- Guards `ref_holders_tb_spans` and `ref_holders_tb_behind`: a claim about a
@@ -735,7 +741,7 @@ theorem refute_tb_entry_gate :
     ValidEntryArgsTb
       (rhTbBody [.ref .mut rhU64, .ref .mut rhU64, .ref .mut rhWord] [] []
         (implicitWrites := false))
-      (rhTbQuery 3 [rhPtr 4, rhPtr 4, rhPtr 5]) :=
+      (rhTbQueryFrom4 [rhPtr 4, rhPtr 4, rhPtr 5]) :=
   ⟨rfl, rfl, rfl, rfl, rfl, fun h => absurd h (by decide), rfl, rfl⟩
 
 /-- `dyn Tr` for `u64`. -/
@@ -746,7 +752,7 @@ private noncomputable def rhVTable : VTableDesc :=
 reference may lead into the buffer that another argument owns. -/
 theorem refute_tb_entry_forest :
     ValidEntryArgsTb (rhTbBody [.ref .shared rhWord, .box rhU64] [] [])
-      (rhTbQuery 3 [rhPtr 5, .boxPtr ⟨some 4, 0, .isize⟩ none]) ∧
+      (rhTbQueryFrom4 [rhPtr 5, .boxPtr ⟨some 4, 0, .isize⟩ none]) ∧
     ValidEntryArgsTb
       (rhTbBody [.ref .shared rhWord, .box rhU64, .ref .shared (.dynTrait 1)] []
         [] (vtables := [rhVTable]))

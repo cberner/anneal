@@ -782,6 +782,8 @@ inductive CoreCallOp where
   | arrayTryFromSlice (elem : MirTy) (len : Nat)
   | vecNew (elem : MirTy)
   | vecWithCapacity (elem : MirTy)
+  /-- `Vec::as_ptr` (`.shared`) and `Vec::as_mut_ptr` (`.mut`). -/
+  | vecAsPtr (mutability : Mutability) (elem : MirTy)
   | vec (op : VecOp)
   | structural (op : StructuralOp)
   | boxNew (pointee : MirTy)

@@ -324,7 +324,9 @@ private def srwS0 : StateTb :=
     memTags := []
     allocRootTags := [(1, 1)]
     callerMem := ⟨[smallAlloc42]⟩
-    mem := { nextAllocId := 2, allocations := [smallAlloc42] } }
+    mem := { nextAllocId := 2, allocations := [smallAlloc42] }
+    run := { argTys := [.ref .shared (.dynTrait 0)], args := srwQuery.args
+             mayBreakRefs := true } }
 
 private def srwS3 : StateTb :=
   { srwS0 with
@@ -464,7 +466,9 @@ private def vtSizeSmallS0 : StateTb :=
     memTags := []
     allocRootTags := [(1, 1)]
     callerMem := ⟨[twoU32Alloc]⟩
-    mem := { nextAllocId := 2, allocations := [twoU32Alloc] } }
+    mem := { nextAllocId := 2, allocations := [twoU32Alloc] }
+    run := { argTys := [.ref .mut (.dynTrait 0), .rawPtr .mut u32Ty]
+             args := (vtSizeQuery 0).args, mayBreakRefs := true } }
 
 private def vtSizeSmallS1 : StateTb :=
   { vtSizeSmallS0 with
@@ -656,7 +660,9 @@ private def aliasSharedS0 : StateTb :=
     memTags := []
     allocRootTags := [(1, 1)]
     callerMem := ⟨[smallAlloc42]⟩
-    mem := { nextAllocId := 2, allocations := [smallAlloc42] } }
+    mem := { nextAllocId := 2, allocations := [smallAlloc42] }
+    run := { argTys := [.ref .shared (.dynTrait 0), .rawPtr .mut u32Ty]
+             args := aliasSmallQuery.args, mayBreakRefs := true } }
 
 private def aliasMutS0 : StateTb :=
   { aliasSharedS0 with
@@ -676,7 +682,9 @@ private def aliasMutS0 : StateTb :=
           ]
         }]
       }]
-    } }
+    }
+    run := { argTys := [.ref .mut (.dynTrait 0), .rawPtr .shared u32Ty]
+             args := aliasSmallQuery.args, mayBreakRefs := true } }
 
 private theorem vtable_shared_prot_init :
     initStateTbWith vtableSharedProtectorUbProg { bodyMeta := [] } aliasSmallQuery =
@@ -928,6 +936,7 @@ private theorem unsize_step3_done :
 
 private def metaS0 : StateTb :=
   { srwS0 with
+    run := { srwS0.run with mayBreakRefs := false }
     frames := [{
       frameId := 1
       frame := {
@@ -946,6 +955,7 @@ private def metaS0 : StateTb :=
 
 private def metaS2 : StateTb :=
   { srwS0 with
+    run := { srwS0.run with mayBreakRefs := false }
     frames := [{
       frameId := 1
       frame := {

@@ -17,6 +17,7 @@ public import Trusted.MirModel
 public import Trusted.MirSemantics.Ops
 public import Trusted.MirSemantics.Enum
 public import Trusted.MirSemantics.State
+public import Trusted.MirSemantics.RunEndTb
 public import Trusted.MirSemantics.Layout
 public import Trusted.MirSemantics.Memory
 public import Trusted.MirSemantics.Bytes
@@ -2244,11 +2245,11 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
                           localTags := tbInitCallLocalTags calleeBody.argumentCount
                             retaggedArgTags 0 calleeBody.locals
                         }
-                        .step { st3 with
+                        .step (tbEnterBody calleeBody { st3 with
                           frames := calleeTb ::
                             { f with
                               frame := { f.frame with locals := locals1 }
-                              localTags := lTags1 } :: rest }
+                              localTags := lTags1 } :: rest })
       | _, _ => .fault .unsupported
 
 /-- Evaluate virtual trait-object method dispatch `TerminatorKind.vtableCall`
@@ -2364,11 +2365,11 @@ noncomputable def evalVtableCallTb (progMeta : TbProgramMeta) (p : Program)
                                             localTags := tbInitCallLocalTags calleeBody.argumentCount
                                               retaggedArgTags 0 calleeBody.locals
                                           }
-                                          .step { st3 with
+                                          .step (tbEnterBody calleeBody { st3 with
                                             frames := calleeTb ::
                                               { f with
                                                 frame := { f.frame with locals := locals1 }
-                                                localTags := lTags1 } :: rest }
+                                                localTags := lTags1 } :: rest })
                 | _ => .fault .undefined
             | _, _ => .fault .unsupported
 
@@ -2479,11 +2480,11 @@ noncomputable def evalCallIndirectTb (progMeta : TbProgramMeta) (p : Program)
                                       localTags := tbInitCallLocalTags calleeBody.argumentCount
                                         retaggedArgTags 0 calleeBody.locals
                                     }
-                                    .step { st3 with
+                                    .step (tbEnterBody calleeBody { st3 with
                                       frames := calleeTb ::
                                         { f with
                                           frame := { f.frame with locals := locals1 }
-                                          localTags := lTags1 } :: rest }
+                                          localTags := lTags1 } :: rest })
                 | Option.some _ => .fault .undefined
               | _ => .fault .unsupported
         | .ok (_, Option.some _, _, _, _, _) => .fault .unsupported
@@ -2569,6 +2570,17 @@ noncomputable def tbCoreRecvFacts (tmeta : TbTypeMeta) (args : List Operand)
       if tmeta.localFacts.isEmpty then .ok { isFreeze := true } else .error .unsupported
     | _ => .ok { isFreeze := true }
 
+/-- End the run with `out`, which gives the caller the memory `after` and the
+value `ret`, if any. After an unwind the caller gets no value, but it still has
+the references that it passed, so both ends check these. The model does not
+decide whether a later use of what the run leaves is undefined behavior, and
+refuses the run if safe code could cause some. -/
+noncomputable def tbEndRun (p : Program) (st : StateTb)
+    (ret : Option (MirTy × Val × TbTagVal)) (after : CallerMemory)
+    (out : TerminalOut) : StepResult StateTb TerminalOut :=
+  if tbCallerSafe p.vtables st ret after then .done out
+  else .fault .unsupported
+
 /-- Propagate an active stack unwind across caller frames under Tree Borrows
 (`MirProfileV3Tb`), releasing each skipped caller's `FnEntry` protectors and
 deallocating its stack locals before entering the first enclosing cleanup block
@@ -2576,7 +2588,8 @@ or terminating the root activation with `.done (.unwound _)`. -/
 noncomputable def propagateUnwindTb (p : Program) (st : StateTb) :
     List FrameTb → StepResult StateTb TerminalOut
   | [] =>
-    .done (.unwound (extractReturnMemoryV2 st.callerMem st.mem []))
+    let after := extractReturnMemoryV2 st.callerMem st.mem []
+    tbEndRun p st Option.none after (.unwound after)
   | caller :: rest =>
     match activeFrameBody p caller.frame with
     | Option.none => .fault .unsupported
@@ -2709,8 +2722,10 @@ noncomputable def evalTerminatorTb (p : Program) (tmeta : TbTypeMeta)
                   (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables tmeta.structFieldFacts with
               | .error k => .fault k
               | .ok _ =>
-                .done (.returned
-                  ⟨retVal, extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals⟩)
+                let after :=
+                  extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals
+                tbEndRun p st2 (Option.some (retTy, retVal, retTag)) after
+                  (.returned ⟨retVal, after⟩)
   | .unwindResume => evalUnwindResumeTb p bb f rest st
   | .assert d expected msg target unwind =>
     match evalPrimitiveOperandTb body.locals f.frame.locals f.localTags st d with

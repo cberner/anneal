@@ -105,6 +105,47 @@ theorem range_next_big_endian :
         ⟨.optionVal (some (.scalar ⟨.isize, false, 0x0102⟩)),
           caller 3 [0, 0, 0, 0, 0, 0, 1, 3, 0, 0, 0, 0, 0, 0, 1, 3]⟩) := rfl
 
+def byteTy : MirTy := .int .i8 false
+
+/-- The value of a `[u8; n]`. -/
+def array (bs : List UInt8) : Val :=
+  .array (bs.map fun b => .scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩)
+
+/-- `fn set(c: &mut char, x: [u8; 4])` that stores `x` through the pointer
+`c as *mut char as *mut [u8; 4]`. -/
+def set : Body where
+  argumentCount := 2
+  locals := [.unit, .ref .mut .char, .array byteTy 4, .rawPtr .mut .char,
+    .rawPtr .mut (.array byteTy 4)]
+  basicBlocks := [
+    { statements := [
+        .assign ⟨3, []⟩ (.addressOf .mut ⟨1, [.deref]⟩),
+        .assign ⟨4, []⟩ (.cast .ptrToPtr (.copy ⟨3, []⟩)
+          (.rawPtr .mut (.array byteTy 4))),
+        .assign ⟨4, [.deref]⟩ (.use (.copy ⟨2, []⟩))]
+      terminator := .return_ }]
+  identity := "rust-path-v1::set"
+
+/-- What the caller of `set` gets back on the machine `order`, whose `char` in
+memory is `a` before and `x` afterwards. -/
+noncomputable def afterSet (order : ByteOrder) (a x : List UInt8) :
+    StepResult StateTb TerminalOut :=
+  run order (program set) ⟨[.ptr ⟨some 1, 0, .isize⟩, array x], caller 2 a⟩ 4
+
+/-- The caller's reference must point to a `char` at the end. Whether four bytes
+are one depends on the byte order. -/
+theorem end_check_little_endian :
+    afterSet littleEndian [0x61, 0, 0, 0] [0x41, 0, 0, 0] =
+        .done (.returned ⟨.unit, caller 2 [0x41, 0, 0, 0]⟩) ∧
+      afterSet littleEndian [0x61, 0, 0, 0] [0, 0, 0, 0x41] =
+        .fault .unsupported := ⟨rfl, rfl⟩
+
+theorem end_check_big_endian :
+    afterSet bigEndian [0, 0, 0, 0x61] [0, 0, 0, 0x41] =
+        .done (.returned ⟨.unit, caller 2 [0, 0, 0, 0x41]⟩) ∧
+      afterSet bigEndian [0, 0, 0, 0x61] [0x41, 0, 0, 0] =
+        .fault .unsupported := ⟨rfl, rfl⟩
+
 end Anneal.MiriTreeBorrows.TargetCanaries
 
 end

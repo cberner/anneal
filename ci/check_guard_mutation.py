@@ -138,6 +138,7 @@ SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/SliceContracts",
     "Trusted/MirSemantics/CollectionContracts",
     "Trusted/MirSemantics/State",
+    "Trusted/MirSemantics/RunEndTb",
     "Trusted/MirSemantics/X86Ops",
     "Trusted/MirSemantics/Step/V1Core",
     "Trusted/MirSemantics/Step/PlacesV2",
@@ -186,6 +187,7 @@ BASELINE_SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/SliceContracts",
     "Trusted/MirSemantics/CollectionContracts",
     "Trusted/MirSemantics/State",
+    "Trusted/MirSemantics/RunEndTb",
     "Trusted/MirSemantics/X86Ops",
     "Trusted/MirSemantics/Step/V1Core",
     "Trusted/MirSemantics/Step/PlacesV2",
@@ -204,13 +206,13 @@ BASELINE_SEMANTICS_MODULES: tuple[str, ...] = (
 # each mutable semantics module. `Layout` prunes downstream modules past
 # `Bytes` and `Memory` keeps a singleton cone using `LayoutSanity`/
 # `MemorySanity`. Decoupled leaf/mid clusters (`CoreContracts`,
-# `AllocContracts`, `SliceSort`, `Iterators`, `X86Ops`, `Step/PlacesV2`,
-# `Step/CoreDispatchV2`, `Step/RvaluesV2`, `Step/AssignV2`, `X86Dispatch`) use
-# dedicated leaf sanity and refutation fixtures decoupled from `Boundary.lean`
-# and `GuardRefuteBase.lean`, pruning their mutant compile cones to a single
-# module; `validate_catalog_invariants` enforces that no fixture or sanity module
-# used by a guard transitively imports a downstream semantics module omitted from
-# its rebuild list.
+# `AllocContracts`, `SliceSort`, `Iterators`, `RunEndTb`, `X86Ops`,
+# `Step/PlacesV2`, `Step/CoreDispatchV2`, `Step/RvaluesV2`, `Step/AssignV2`,
+# `X86Dispatch`) use dedicated leaf sanity and refutation fixtures decoupled from
+# `Boundary.lean` and `GuardRefuteBase.lean`, pruning their mutant compile cones
+# to a single module; `validate_catalog_invariants` enforces that no fixture or
+# sanity module used by a guard transitively imports a downstream semantics module
+# omitted from its rebuild list.
 SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
     "Trusted/MirSemantics/Ops": (
         "Trusted/MirSemantics/Ops",
@@ -228,6 +230,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/SliceContracts",
         "Trusted/MirSemantics/CollectionContracts",
         "Trusted/MirSemantics/State",
+        "Trusted/MirSemantics/RunEndTb",
         "Trusted/MirSemantics/X86Ops",
         "Trusted/MirSemantics/Step/V1Core",
         "Trusted/MirSemantics/Step/PlacesV2",
@@ -255,6 +258,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/SliceContracts",
         "Trusted/MirSemantics/CollectionContracts",
         "Trusted/MirSemantics/State",
+        "Trusted/MirSemantics/RunEndTb",
         "Trusted/MirSemantics/X86Ops",
         "Trusted/MirSemantics/Step/V1Core",
         "Trusted/MirSemantics/Step/PlacesV2",
@@ -289,6 +293,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/SliceContracts",
         "Trusted/MirSemantics/CollectionContracts",
         "Trusted/MirSemantics/State",
+        "Trusted/MirSemantics/RunEndTb",
         "Trusted/MirSemantics/Step/V1Core",
         "Trusted/MirSemantics/Step/PlacesV2",
         "Trusted/MirSemantics/Step/CoreDispatchV2",
@@ -326,6 +331,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
     ),
     "Trusted/MirSemantics/State": (
         "Trusted/MirSemantics/State",
+        "Trusted/MirSemantics/RunEndTb",
         "Trusted/MirSemantics/Step/V1Core",
         "Trusted/MirSemantics/Step/PlacesV2",
         "Trusted/MirSemantics/Step/CoreDispatchV2",
@@ -336,6 +342,9 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/Step",
         "Trusted/MirSemantics/X86Dispatch",
         "Trusted/MirSemantics/Boundary",
+    ),
+    "Trusted/MirSemantics/RunEndTb": (
+        "Trusted/MirSemantics/RunEndTb",
     ),
     "Trusted/MirSemantics/X86Ops": (
         "Trusted/MirSemantics/X86Ops",

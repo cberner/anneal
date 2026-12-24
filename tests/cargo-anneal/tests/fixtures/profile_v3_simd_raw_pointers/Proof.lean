@@ -16,6 +16,7 @@ import Anneal.Framework
 import Anneal.MirWp.LeBytesBridge
 import Anneal.MirWp.V2Memory.Unaligned
 import Anneal.MirWp.V2ReturnMem
+import Anneal.MiriTreeBorrows.Ends
 import Anneal.MiriTreeBorrows.Entry
 import Anneal.MiriTreeBorrows.Steps
 import Anneal.Simd.X86
@@ -33,7 +34,8 @@ namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Trusted.Framework
 open Anneal.Framework Anneal.InitLemmas Anneal.MirWp Anneal.MirWp.Unaligned
-open Anneal.MiriTreeBorrows Anneal.MiriTreeBorrows.Entry
+open Anneal.MiriTreeBorrows Anneal.MiriTreeBorrows.Ends
+open Anneal.MiriTreeBorrows.Entry
 open Anneal.MiriTreeBorrows.Script Anneal.MiriTreeBorrows.Steps
 
 /-- Function `i` of the crate on the machine that has the features `has`. -/
@@ -79,6 +81,11 @@ variable (e : Env)
 noncomputable abbrev a : Val := ptr e.aid₁ e.off₁
 noncomputable abbrev b : Val := ptr e.aid₂ e.off₂
 
+/-- The arguments, which the end of the run checks again. -/
+noncomputable abbrev run : TbRun :=
+  { argTys := [.ref .shared array, .ref .mut array], args := [e.a, e.b]
+    mayBreakRefs := true }
+
 /-- The tag with number `i + 1` in the script. -/
 noncomputable abbrev names (i : Nat) : Nat := e.next + i
 
@@ -101,7 +108,11 @@ noncomputable def at_ (m : MemoryState) (tb : MiriTbState)
         locals := (List.range 21).map fun i => (slot live i).1 }
       localTags := (List.range 21).map fun i => (slot live i).2 }]
     nextFrameId := fid, nextTag := e.next + tags, tbState := tb, memTags := []
-    allocRootTags := e.roots, callerMem := e.cm, mem := m }
+    allocRootTags := e.roots, callerMem := e.cm, mem := m, run := e.run }
+
+/-- The caller's memory after a run that ends with memory `m`. -/
+noncomputable abbrev after (m : MemoryState) : CallerMemory :=
+  extractCallerMemory e.cm m
 
 end Env
 
@@ -385,18 +396,36 @@ theorem block6 (h : Runs e.spans root e.names tb frames (script.drop 17))
   exact step (Eq.trans (core_call ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl rfl
     rfl rfl rfl rfl h1 rfl rfl rfl) rfl) (hk tb1 hr1)
 
-/-- The return. -/
+/-- The return. Both arrays must still be valid. -/
 theorem block7 (h : Runs e.spans root e.names tb frames (script.drop 18))
     (hall : ∀ s, s ∈ e.spans → Live m .shared s)
-    (hk : post (.returned ⟨.unit, extractReturnMemoryV2 e.cm m
-      ((List.range 21).map fun i => (slot e.args i).1)⟩)) :
+    (hafter : extractReturnMemoryV2 e.cm m
+      ((List.range 21).map fun i => (slot e.args i).1) = e.after m)
+    (ha : refValidInMem (entryMemoryWithCaller (e.after m)) .shared array e.a =
+      .ok ())
+    (hb : refValidInMem (entryMemoryWithCaller (e.after m)) .mut array e.b =
+      .ok ())
+    (hk : post (.returned ⟨.unit, e.after m⟩)) :
     execOutcomeStateTb (prog e.features 1) {} post fault (n + 7)
       (e.at_ m tb 5 11 7 0 (e.args ++ [init 3 x, init 8 y, init 13 .unit,
         uninit 14, uninit 18])) := by
   refine steps (s' := e.at_ m tb 5 11 7 6 e.args) 6 rfl ?_
-  let ⟨_, h1, _⟩ := exit h rfl rfl hall
-  exact done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl h1 rfl
-    rfl rfl rfl rfl) rfl) hk
+  let ⟨tb1, h1, _⟩ := exit h rfl rfl hall
+  have hsafe : tbCallerSafe (prog e.features 1).vtables
+      (e.at_ m tb1 5 11 7 6 e.args) (some (.unit, .unit, .none))
+      (extractReturnMemoryV2 e.cm m
+        ((List.range 21).map fun i => (slot e.args i).1)) = true := by
+    rw [hafter]
+    refine caller_safe (args_valid rfl rfl ?_) (places_kept rfl rfl)
+    show ((match refValidInMem (entryMemoryWithCaller (e.after m)) .shared array
+        e.a with | .ok () => true | .error _ => false) &&
+      ((match refValidInMem (entryMemoryWithCaller (e.after m)) .mut array e.b
+        with | .ok () => true | .error _ => false) && true)) = true
+    rw [ha, hb]
+    rfl
+  refine done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl h1 rfl
+    rfl rfl rfl rfl hsafe) rfl) ?_
+  exact (congrArg (fun cm => post (.returned ⟨.unit, cm⟩)) hafter).mpr hk
 
 end Body
 
@@ -404,6 +433,12 @@ end Body
 
 def xors (as bs : List UInt8) : List UInt8 :=
   List.zipWith (fun x y => x ^^^ y) as bs
+
+theorem xors_length {as bs : List UInt8} {n : Nat} (ha : as.length = n)
+    (hb : bs.length = n) : (xors as bs).length = n := by
+  unfold xors
+  rw [List.length_zipWith, ha, hb]
+  exact Nat.min_self n
 
 private theorem encode_xor : ∀ as bs : List UInt8, as.length = bs.length →
     leBytesOfNat as.length (natOfLeBytes as ^^^ natOfLeBytes bs) = xors as bs
@@ -536,13 +571,12 @@ theorem Returns.of_run {p : Program} {body : Body} {q : Query}
 
 theorem xor32_run (e : Env) {root : AllocId → Nat} {m : MemoryState}
     {tb : MiriTbState} {al₁ al₂ : Allocation} {as bs : List UInt8}
-    {post : TerminalOut → Prop}
+    {post : TerminalOut → Prop} (hm : m = entryMemoryWithCaller e.cm)
     (h : Runs e.spans root e.names tb frames script)
     (hA : Arg m .shared e.aid₁ e.off₁ al₁ as)
     (hB : Arg m .mut e.aid₂ e.off₂ al₂ bs)
-    (hk : post (.returned ⟨.unit, extractReturnMemoryV2 e.cm
-      (overwrite m al₂ e.off₂.toNat (plain (xors as bs)))
-      ((List.range 21).map fun i => (slot e.args i).1)⟩)) :
+    (hk : post (.returned ⟨.unit, e.after
+      (overwrite m al₂ e.off₂.toNat (plain (xors as bs)))⟩)) :
     execOutcomeStateTb (prog e.features 1) {} post (fun _ => False)
       (0 + 7 + 3 + 9 + 10 + 4 + 10 + 4 + 9) (e.at_ m tb 2 2 0 0 e.args) := by
   have hall : ∀ s, s ∈ e.spans → Live m .shared s := fun s hs => by
@@ -581,7 +615,25 @@ theorem xor32_run (e : Env) {root : AllocId → Nat} {m : MemoryState}
     fun tb h => ?_
   refine block5 e lanes lanes (valid_vector rfl hz) hxor ?_
   refine block6 e h hstore fun tb h => ?_
-  exact block7 e h (fun s hs => (hall s hs).overwrite hB.find hB.live) hk
+  -- Only the bytes of the second array change, and only to other integers.
+  have hids : ∀ a, a ∈ (overwrite m al₂ e.off₂.toNat
+      (plain (xors as bs))).allocations →
+        a.allocId ∈ allocIdsOf e.cm.allocations := by
+    rw [hm]
+    exact mem_replaceAllocation_ids (l := e.cm.allocations)
+      (fun _ ha => mem_allocIdsOf ha)
+  have hkeeps : Keeps m (overwrite m al₂ e.off₂.toNat (plain (xors as bs))) :=
+    .overwrite hB.find (by
+      rw [show (plain (xors as bs)).length = 32 from
+        (List.length_map _).trans (xors_length hA.length hB.length)]
+      exact Nat.le_of_ble_eq_true hB.bounds) (plain_init _)
+  have hvalid : ∀ {req v}, refValidInMem m req array (.ptr v) = .ok () →
+      refValidInMem (entryMemoryWithCaller (e.after (overwrite m al₂
+        e.off₂.toNat (plain (xors as bs))))) req array (.ptr v) = .ok () := by
+    subst hm
+    exact (AnyBytes.array .i8 32 rfl).valid hkeeps.caller
+  exact block7 e h (fun s hs => (hall s hs).overwrite hB.find hB.live)
+    (extractReturnMemoryV2_of_sub _ hids) (hvalid hA.array) (hvalid hB.array) hk
 
 /-- The arguments of a valid entry. Their bytes have no provenance, because the
 model reads such bytes only as pointers. -/
@@ -672,20 +724,9 @@ theorem xor32_returns (has : X86Feature → Bool) {q : Query}
     exact retag h2 (retag h3 rfl)
   -- Only the bytes of the second array change.
   let after := overwrite m al₂ off₂.toNat (plain (xors as bs))
-  have hlen : (xors as bs).length = 32 := by
-    unfold xors
-    rw [List.length_zipWith, hA.length, hB.length]
-    rfl
-  have hids : ∀ a, a ∈ after.allocations →
-      a.allocId ∈ allocIdsOf cm.allocations :=
-    mem_replaceAllocation_ids (l := cm.allocations)
-      (fun _ ha => mem_allocIdsOf ha)
-  have hret : extractReturnMemoryV2 cm after
-      ((List.range 21).map fun i => (slot e.args i).1) =
-        extractCallerMemory cm after :=
-    extractReturnMemoryV2_of_sub _ hids
+  have hlen : (xors as bs).length = 32 := xors_length hA.length hB.length
   refine .of_run (r := .unit) (after := extractCallerMemory cm after) _ hinit
-    (xor32_run e hr3 hA hB (by rw [hret])) ⟨rfl, ?_, rfl, rfl, rfl⟩ ?_
+    (xor32_run e rfl hr3 hA hB rfl) ⟨rfl, ?_, rfl, rfl, rfl⟩ ?_
   · refine valid_after_write hq.1 hB.find ?_
     rw [show (plain (xors as bs)).length = 32 from
       (List.length_map _).trans hlen]
@@ -726,7 +767,7 @@ theorem tf_avx2_returns (has : X86Feature → Bool) {q : Query}
   refine step (Eq.trans (assign ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl hty rfl rfl
     rfl) rfl) ?_
   refine done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl h2 rfl
-    rfl rfl rfl rfl) rfl) ?_
+    rfl rfl rfl rfl (caller_safe_of_checked rfl)) rfl) ?_
   exact congrArg (fun cm => TerminalOut.returned ⟨_, cm⟩)
     (extractReturnMemoryV2_entry_eq _ hq.1)
 
@@ -759,14 +800,14 @@ theorem det_avx2_returns (has : X86Feature → Bool) {q : Query}
         localTags := [.none, .none] }]
       nextFrameId := 2, nextTag := st.nextTag, tbState := tb, memTags := []
       allocRootTags := st.allocRootTags, callerMem := cm
-      mem := entryMemoryWithCaller cm }
+      mem := entryMemoryWithCaller cm, run := { argTys := [], args := [] } }
   refine .of_run (r := .bool (has .avx2)) (after := cm) 6
     (Entry.init (p := prog has 2) (progMeta := {}) (body := det has)
       ⟨rfl, rfl, rfl, rfl, rfl⟩ hq h1 rfl) ?_ ⟨rfl, hq.1, rfl, rfl, rfl⟩
       ⟨⟨_, rfl⟩, rfl⟩
   refine steps (s' := last) 5 rfl ?_
   refine done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl h2 rfl
-    rfl rfl rfl rfl) rfl) ?_
+    rfl rfl rfl rfl (caller_safe_of_checked rfl)) rfl) ?_
   exact congrArg (fun cm => TerminalOut.returned ⟨_, cm⟩)
     (extractReturnMemoryV2_entry_eq _ hq.1)
 

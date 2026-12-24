@@ -341,6 +341,9 @@
       "path": "theory/Anneal/MirWp/V2UnwindShield.lean"
     },
     {
+      "path": "theory/Anneal/MiriTreeBorrows/Ends.lean"
+    },
+    {
       "path": "theory/Anneal/MiriTreeBorrows/Entry.lean"
     },
     {

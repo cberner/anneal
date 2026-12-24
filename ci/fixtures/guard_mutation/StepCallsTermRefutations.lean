@@ -1137,6 +1137,38 @@ noncomputable def unwrapNoneFrame : FrameState := {
   locals := [.immediate none, .immediate (some (.optionVal none))]
 }
 
+/-- On abort or terminate the surviving frame records the operand move,
+even though no target block receives the result. A copy leaves it live. -/
+theorem refute_page_panic_operand :
+    let run := fun (arg : Operand) strategy edge =>
+      let bb : BasicBlock :=
+        { statements := [], terminator := .coreCall (.optionUnwrap (.int .i8 false))
+            [arg] ⟨0, []⟩ (some 0) edge }
+      let body := { unwrapNoneBody with basicBlocks := [bb] }
+      let p : Program :=
+        { scope := .crate, pointerWidthBits := 64, mirProfileVersion := 3
+          panicStrategy := strategy, hasLocalPanicHandler := false, bodies := [body] }
+      let f : FrameTb :=
+        { frameId := 1, frame := unwrapNoneFrame, localTags := [.none, .none] }
+      let st : StateTb :=
+        { frames := [f], nextFrameId := 2, nextTag := 1, mem := MemoryState.empty
+          memTags := [], allocRootTags := [], callerMem := ⟨[]⟩
+          tbState := { frames := [⟨1, []⟩], allocTrees := [] } }
+      match evalStepTbWithState p ⟨[]⟩ 0 st with
+      | .done (.aborted _, out) =>
+        match out.frames with
+        | [g] =>
+          match g.frame.locals with
+          | [.immediate none, .immediate none] => some true
+          | [.immediate none, .immediate (some (.optionVal none))] => some false
+          | _ => none
+        | _ => none
+      | _ => none
+    run (.move ⟨1, []⟩) .abort .unreachable = some true ∧
+    run (.move ⟨1, []⟩) .unwind .terminate = some true ∧
+    run (.copy ⟨1, []⟩) .abort .unreachable = some false :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- Guard `step_v2_core_call_panic_dispatch`: a returning `core` call that
 panics (`Option::unwrap` on `None`) aborts under `--panic abort` without a
 local panic handler, unwinds (`.done (.unwound _)`) under `--panic unwind` on
@@ -3338,5 +3370,22 @@ theorem refute_page_plan_unwind :
        | _, _ => false
      | _ => false) = true :=
   rfl
+
+/-- The owning iterator consumes the source handle. The borrowed
+Take and Map adapters also move their private cursor inputs. -/
+theorem refute_page_builder_consume :
+    let allowed := fun op args =>
+      coreCallOperandsAdmittedV2 [.immediate none, .immediate none, .immediate none]
+        op args ⟨0, []⟩
+    let take := Operand.move ⟨1, []⟩
+    let copy := Operand.copy ⟨1, []⟩
+    let arg := Operand.copy ⟨2, []⟩
+    allowed .vecIntoIter [take] = true ∧
+    allowed .vecIntoIter [copy] = false ∧
+    allowed .sliceTake [take, arg] = true ∧
+    allowed .sliceTake [copy, arg] = false ∧
+    allowed .sliceMap [take, arg] = true ∧
+    allowed .sliceMap [copy, arg] = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end GuardMutation

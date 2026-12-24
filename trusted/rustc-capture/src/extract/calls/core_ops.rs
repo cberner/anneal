@@ -1785,6 +1785,28 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 elem: ty(tcx, elem_ty)?,
             })
         }
+        // The resolved impl must come from alloc and be instantiated
+        // for [u8]. The signature check also matches the concrete
+        // Borrowed(&[u8]) and Owned(Vec<u8>) variant layouts.
+        // Clone uses "Owned(b.to_owned())" only for the owned case.
+        // Deref returns the borrowed slice or "owned.borrow()", and
+        // AsRef returns "self" through that dereference.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/borrow.rs#L196-L205
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/borrow.rs#L343-L354
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/borrow.rs#L459-L466
+        "<alloc::borrow::Cow<'_, B> as core::clone::Clone>::clone"
+        | "<alloc::borrow::Cow<'_, B> as core::ops::deref::Deref>::deref"
+        | "<alloc::borrow::Cow<'_, T> as core::convert::AsRef<T>>::as_ref"
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                && matches!(fn_args.types().next(), Some(b)
+                    if matches!(*b.kind(), ty::Slice(e) if e == tcx.types.u8)) =>
+        {
+            if path.ends_with("::clone") {
+                Ok(ir::CoreCallOp::CowClone)
+            } else {
+                Ok(ir::CoreCallOp::CowAsBytes)
+            }
+        }
         "alloc::vec::Vec::<T>::with_capacity" => {
             let elem_ty = fn_args
                 .first()

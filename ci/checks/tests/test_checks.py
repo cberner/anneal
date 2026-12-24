@@ -324,12 +324,29 @@ class TestDriverWiring(unittest.TestCase):
                 os.environ["ANNEAL_CI_SHARD"] = old_shard
 
         dc = ws_heavy.build_steps(ws_heavy.parse_args(["--mode", "diff-and-corresp"]))
-        self.assertEqual(len(dc), 2)
+        self.assertEqual(len(dc), 3)
         self.assertTrue(any("check_mir_differential.py" in a for a in dc[0][1]))
         self.assertIn("/scratch/ws-bundle/anneal-ws-nextest-archive-v1/anneal-diff", dc[0][1])
         self.assertIn("pass2_module_isolation::correspondence", dc[1][1][dc[1][1].index("-E") + 1])
+        name, cmd, _, env = dc[2]
+        self.assertEqual(name, "tree-borrows-page-probes")
+        self.assertEqual(cmd[cmd.index("--test-threads") + 1], "1")
+        self.assertEqual(env["TMPDIR"], "/scratch/ws-heavy")
+        self.assertEqual(env["LEAN_NUM_THREADS"], "1")
+        selector = cmd[cmd.index("-E") + 1]
+        self.assertTrue(selector.startswith("binary(differential_oracle) & test(/"))
+        pattern = selector.split("/", 2)[1]
+        for test in [
+            "page_index_probes::tree_borrows_page_indices_match_miri_live",
+            "page_builder_probes::tree_borrows_page_builders_match_miri_live",
+            "page_builder_probes::tree_borrows_page_split_match_miri_live",
+            "slice_raw_parts_tb_probes::slice_raw_parts_tb_differential_probes_pass_live",
+        ]:
+            self.assertRegex(test, pattern)
+        self.assertNotRegex("profile_v1_differential_oracle_and_mutants_pass_live", pattern)
         for var in REQUIRED_RUNTIME_VARS:
             self.assertIn(var, dc[0][3], f"missing runtime env var {var} in ws_heavy")
+            self.assertIn(var, env, f"missing runtime env var {var} in page probes")
 
         su = ws_heavy.build_steps(ws_heavy.parse_args(["--mode", "suite"]))
         self.assertEqual(len(su), 3)

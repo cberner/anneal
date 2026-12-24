@@ -275,6 +275,82 @@ theorem_name = "refute_guard_1"
             self.assertEqual(rc, 0, rep)
             self.assertEqual(rep["errors"], [])
 
+    def test_tree_borrows_requires_its_own_executable_arm(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_repo(Path(td))
+            _write_file(
+                repo / mpc.TERMINATORS_LEAN_PATH,
+                _BASE_TERMINATORS_LEAN + "  | borrowedOp\n",
+            )
+            _write_file(
+                repo / mpc.TERMINATORS_RS_PATH,
+                _BASE_TERMINATORS_RS.replace("ExistingOp,", "ExistingOp,\n    BorrowedOp,"),
+            )
+            _write_file(
+                repo / "trusted/rustc-capture/src/extract/calls.rs",
+                _BASE_EXTRACT_CALLS.replace("ExistingOp", "BorrowedOp"),
+            )
+            _write_file(
+                repo / "ci/guard_mutation/mir_step_core_dispatch_v2.toml",
+                _BASE_GUARD_TOML.replace("existing_op", "borrowed_op"),
+            )
+            registry = _BASE_INTRINSICS_TOML + """
+[[excluded]]
+lean_ctor = "borrowedOp"
+rust_variant = "BorrowedOp"
+reason = "tier1_candidate"
+note = "Borrow from a private cursor."
+"""
+            tb = """
+noncomputable def execCoreCallTb (op : CoreCallOp) :=
+  match op, args, argTags with
+"""
+            real = "  | .borrowedOp, [a], [t] => runBorrow st a t\n"
+            v2 = _BASE_CORE_DISPATCH_V2.replace("existingOp", "borrowedOp")
+            fault = tb + real.replace(
+                "runBorrow st a t", "(.fault .unsupported, .none, st)"
+            )
+            for mode, source, expected in [
+                ("", tb + real, "core_call_op_dead_arm"),
+                ("true", tb + real, "invalid_intrinsics_toml"),
+                ("other", tb + real, "invalid_intrinsics_toml"),
+                ("tree_borrows", v2, "core_call_op_dead_arm"),
+                ("tree_borrows", tb + real, None),
+                ("tree_borrows", tb + real.replace("runBorrow st a t", "execPure .none"),
+                 "core_call_op_dead_arm"),
+                ("tree_borrows", fault, "core_call_op_dead_arm"),
+                ("tree_borrows", tb + real.replace("runBorrow st a t", "(execPure .none)"),
+                 "core_call_op_dead_arm"),
+                ("tree_borrows", tb + real.replace(
+                    "runBorrow st a t", "((.fault .unsupported, .none, st))"
+                ), "core_call_op_dead_arm"),
+                ("tree_borrows", tb + real.replace(
+                    "runBorrow st a t", "( (CoreCallOutcome.fault .unsupported), .none, st)"
+                ), "core_call_op_dead_arm"),
+                ("tree_borrows", tb + real.replace(
+                    "runBorrow st a t", "((runBorrow st a t))"
+                ), None),
+                ("tree_borrows", tb + "  | .existingOp, _, _ =>\n    match op with\n"
+                 "    | .borrowedOp => runBorrow st a t\n", "core_call_op_dead_arm"),
+                ("both", v2 + tb + real, None),
+                ("both", v2, "core_call_op_dead_arm"),
+                ("both", tb + real, "core_call_op_dead_arm"),
+                ("both", v2 + fault, "core_call_op_dead_arm"),
+            ]:
+                with self.subTest(mode=mode, source=source):
+                    field = f'dispatch = "{mode}"\n' if mode else ""
+                    _write_file(repo / mpc.INTRINSICS_TOML_PATH, registry + field)
+                    _write_file(repo / mpc._TB_DISPATCH, source)
+                    rc, report = mpc.run_mir_preflight(
+                        repo_dir=repo, base_ref="main", working_tree=True,
+                        skip_lockstep_suite=True,
+                    )
+                    if expected is None:
+                        self.assertEqual(rc, 0, report)
+                    else:
+                        self.assertEqual(rc, 1, report)
+                        self.assertIn(expected, [e["code"] for e in report["errors"]])
+
     def test_core_call_op_rejects_wrapper_and_prose_guard(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = self._init_repo(Path(td))

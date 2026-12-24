@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass
 import io
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -123,6 +124,8 @@ _DIFF_HEADER_PATH_RE = re.compile(r"^diff --git a/(.+) b/(.+)$")
 _HUNK_HEADER_RE = re.compile(
     r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@"
 )
+
+_TB_DISPATCH = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 
 # Real Profile v2 `CoreCallOp` executor definitions (excluding forwarding
 # routers `execCoreCallWithMemOutcome` / `execCoreCallOpWithMemOutcome`).
@@ -619,6 +622,32 @@ def _is_unconditional_unsupported_rhs(rhs: str) -> bool:
     }
 
 
+def _tree_borrows_arms(body: str, ctor: str) -> list[tuple[str, str]]:
+    """Count direct arms of the Tree Borrows dispatcher only.
+
+    Nested matches (such as deciding whether to clone a Cow), unconditional
+    fault triples, and pure forwarding do not establish a direct arm.
+    """
+    outer = re.search(
+        r"^([ \t]*)match op, args, argTags with[ \t]*$", body, re.M
+    )
+    if not outer:
+        return []
+    arms = []
+    for indent, arm in _extract_lean_match_arms(body[outer.end():], ctor):
+        if indent != len(outer[1]):
+            continue
+        if not re.match(rf"\s*\|\s*(?:CoreCallOp)?\.{re.escape(ctor)}\b", arm):
+            continue
+        # Inspect the head of the expression, including a parenthesized
+        # function or the first component of a nested tuple.
+        head = _arm_rhs_after_arrow(arm).lstrip("( \t\r\n")
+        if re.match(r"(?:(?:CoreCallOutcome)?\.fault\b|execPure\b)", head):
+            continue
+        arms.append((_TB_DISPATCH, arm))
+    return arms
+
+
 def _arm_dispatches_meaningfully(arms: list[tuple[str, str]]) -> bool:
     if not arms:
         return False
@@ -785,6 +814,7 @@ def check_core_call_ops(
     )
     classified_lean: set[str] = set()
     classified_rust: set[str] = set()
+    dispatch: dict[str, str] = {}
     if toml_txt is None:
         findings.append(
             Finding(
@@ -819,6 +849,7 @@ def check_core_call_ops(
         for e in excluded:
             classified_lean.add(e.lean_ctor)
             classified_rust.add(e.rust_variant)
+            dispatch[e.lean_ctor] = e.dispatch
 
     for ctor in new_ctors:
         if ctor not in classified_lean:
@@ -884,9 +915,13 @@ def check_core_call_ops(
         if rel in sem_clean
     ]
 
+    tb_dispatch = _extract_lean_def_body(
+        sem_clean.get(_TB_DISPATCH, ""), "execCoreCallTb"
+    )
+
     # Compute declared helper frequency strictly over real executor arms.
     helper_freq: dict[str, int] = {}
-    all_ctor_arms: dict[str, list[tuple[str, str]]] = {}
+    all_ctor_arms: dict[str, dict[str, list[tuple[str, str]]]] = {}
     for ctor in head_ctors:
         arms: list[tuple[str, str]] = []
         for rel, req_prefix, body in executor_bodies:
@@ -896,9 +931,14 @@ def check_core_call_ops(
                 body, ctor, require_core_call_prefix=req_prefix
             ):
                 arms.append((rel, arm))
-        all_ctor_arms[ctor] = arms
+        profiles: dict[str, list[tuple[str, str]]] = {}
+        if dispatch.get(ctor) != "tree_borrows":
+            profiles["Profile v2"] = arms
+        if dispatch.get(ctor) in ("tree_borrows", "both"):
+            profiles["Tree Borrows"] = _tree_borrows_arms(tb_dispatch, ctor)
+        all_ctor_arms[ctor] = profiles
         seen_in_ctor: set[str] = set()
-        for _, arm in arms:
+        for _, arm in chain.from_iterable(profiles.values()):
             rhs = _arm_rhs_after_arrow(arm)
             for ident in re.findall(r"\b([a-z][A-Za-z0-9_']{3,})\b", rhs):
                 if ident in declared_syms:
@@ -949,8 +989,11 @@ def check_core_call_ops(
                     ),
                 )
             )
-        arms = all_ctor_arms.get(ctor, [])
-        if not arms:
+        profiles = all_ctor_arms[ctor]
+        for profile, arms in profiles.items():
+            if _arm_dispatches_meaningfully(arms):
+                continue
+            issue = "only has trivial dispatch arms" if arms else "has no dispatch arm"
             findings.append(
                 Finding(
                     check="core_call_op",
@@ -959,26 +1002,13 @@ def check_core_call_ops(
                     path=TERMINATORS_LEAN_PATH,
                     line=None,
                     message=(
-                        f"new CoreCallOp.{ctor} has no dispatch arm in "
-                        "Profile v2 CoreCallOp executors"
-                    ),
-                )
-            )
-        elif not _arm_dispatches_meaningfully(arms):
-            findings.append(
-                Finding(
-                    check="core_call_op",
-                    severity="error",
-                    code="core_call_op_dead_arm",
-                    path=TERMINATORS_LEAN_PATH,
-                    line=None,
-                    message=(
-                        f"new CoreCallOp.{ctor} only has trivial `.unsupported` "
-                        "or `false` arms in Profile v2 CoreCallOp executors"
+                        f"new CoreCallOp.{ctor} {issue} in "
+                        f"{profile} CoreCallOp executors"
                     ),
                 )
             )
 
+        arms = list(chain.from_iterable(profiles.values()))
         rust_var = ctor_to_rust.get(ctor)
         if not _ctor_has_guard_mutation(
             ctor,

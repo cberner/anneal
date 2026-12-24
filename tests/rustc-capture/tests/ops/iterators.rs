@@ -180,6 +180,129 @@ fn tree_borrows_windows_only_allows_private_cursors_and_static_predicates() {
 }
 
 #[test]
+fn tree_borrows_builder_keeps_both_borrows_and_the_map_body() {
+    let fixture = Capture::new(
+        br#"
+        use std::borrow::Cow;
+        pub fn selected(
+            pairs: Vec<(&[u8], &[u8])>, keys: Vec<Cow<'_, [u8]>>, n: usize,
+        ) -> usize {
+            let mut total = keys.iter().take(n).map(|k| k.len() + 1).sum::<usize>();
+            let key = keys[n].clone();
+            let bytes: &[u8] = key.as_ref();
+            for (k, v) in pairs {
+                total += k.len() + v.len();
+            }
+            total + bytes.len()
+        }
+        "#,
+    );
+    let out = fixture
+        .selected_command()
+        .args(["--experimental-tree-borrows", "--overflow-checks"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = fixture.lean_source();
+    for op in ["vecIntoIter", "vecIntoIterNext", "sliceTake", "sliceMap", "cowClone", "vecIndex"] {
+        assert_eq!(lean.matches(&format!("CoreCallOp.{op} ")).count(), 1, "{op}");
+    }
+    assert!(lean.matches("CoreCallOp.cowAsBytes").count() >= 2);
+    assert!(lean.contains("TerminatorKind.drop"));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert!(
+        bodies.iter().any(|b| b["identity"].as_str().unwrap().ends_with("selected::{closure#0}"))
+    );
+    assert_eq!(lean.matches("CallVia.mappedSum").count(), 1);
+    assert!(!lean.contains("TerminatorKind.call\n"));
+}
+
+#[test]
+fn mapped_sum_inherits_the_callers_overflow_mode() {
+    // The mapper contains no arithmetic. Only the sum can overflow.
+    for checked in [false, true] {
+        let fixture = Capture::new(
+            br#"
+            pub fn selected(v: Vec<std::borrow::Cow<'_, [u8]>>, n: usize) -> usize {
+                v.iter().take(n).map(|k| k.len()).sum()
+            }
+            "#,
+        );
+        let mut cmd = fixture.selected_command();
+        cmd.arg("--experimental-tree-borrows");
+        if checked {
+            cmd.arg("--overflow-checks");
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let lean = fixture.lean_source();
+        assert_eq!(lean.matches("CallVia.mappedSum").count(), 1);
+        assert!(lean.contains(&format!("overflowChecks := {checked}")));
+        // Preserve the source blocks. The contract handles addition.
+        assert!(!lean.contains("BinOp.add"));
+    }
+}
+
+#[test]
+fn builder_adapters_are_private_and_only_fold_the_supported_chain() {
+    for (src, reason) in [
+        (
+            "pub fn selected<'a>(v: Vec<(&'a [u8], &'a [u8])>)
+                -> std::vec::IntoIter<(&'a [u8], &'a [u8])> { v.into_iter() }",
+            "IntoIter",
+        ),
+        (
+            "pub fn selected(v: Vec<(&[u8], &[u8])>) -> usize { v.into_iter().count() }",
+            "unsupported slice iterator use",
+        ),
+        (
+            "pub fn selected(v: Vec<(&[u8], &[u8])>) -> [usize; 4] {
+                unsafe { std::mem::transmute(v.into_iter()) }
+             }",
+            "unsupported slice iterator use",
+        ),
+        (
+            "pub fn selected(v: Vec<(&[u8], &mut [u8])>) {
+                for (_, dst) in v { dst[0] = 0; }
+             }",
+            "IntoIter",
+        ),
+        (
+            "pub fn selected(v: Vec<Cow<'_, [u8]>>, n: usize) -> usize {
+                v.iter().take(n).map(|k| k.len() + n).sum()
+             }",
+            "closure",
+        ),
+        (
+            "pub fn selected(v: Vec<Cow<'_, [u8]>>) -> usize {
+                v.iter().take(1).map(|k| k.len()).count()
+             }",
+            "closure value escapes into a call",
+        ),
+        (
+            "pub fn selected(v: Vec<Cow<'_, [u8]>>) -> usize {
+                v.iter().map(|k| k.len()).sum()
+             }",
+            "closure",
+        ),
+        (
+            "pub fn selected(v: Vec<Cow<'_, [u16]>>) -> usize {
+                v.iter().take(2).map(|k| k.len()).sum()
+             }",
+            "Cow",
+        ),
+    ] {
+        let source = format!("use std::borrow::Cow;\n{src}");
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{src}: {out:?}");
+        assert!(stdout(&out).contains(reason), "{src}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn refuses_non_usize_range_iterator_protocol() {
     let fixture = Capture::new(
         br#"

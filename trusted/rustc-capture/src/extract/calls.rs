@@ -12,6 +12,7 @@ mod cell_map_split;
 mod conversions;
 mod core_ops;
 mod core_paths;
+mod folds;
 mod int_from;
 mod int_try_from;
 mod iterators;
@@ -56,6 +57,7 @@ pub(super) use self::callees::*;
 pub(super) use self::cell_map_split::*;
 pub(super) use self::core_ops::*;
 pub(crate) use self::core_paths::*;
+pub(super) use self::folds::{cow_map, is_cow_map_call, is_mapped_sum};
 pub(super) use self::int_from::*;
 pub(super) use self::int_try_from::*;
 pub(super) use self::iterators::*;
@@ -581,6 +583,11 @@ pub(super) fn terminator<'tcx>(
                 return Ok(term);
             }
             if let Some(term) =
+                folds::mapped_sum(tcx, typing_env, body, term, in_cleanup, call_unwind_mode)?
+            {
+                return Ok(term);
+            }
+            if let Some(term) =
                 option::option_call(tcx, typing_env, body, term, in_cleanup, call_unwind_mode)?
             {
                 return Ok(term);
@@ -946,6 +953,22 @@ pub(super) fn terminator<'tcx>(
             // on the elided path) agrees with `rustc`.
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/util.rs#L1288-L1290
             let needs_drop = dropped_ty.needs_drop(tcx, typing_env);
+            // An unprojected owning iterator has exactly the drop glue
+            // of its original vector of Copy pairs. Retain a real drop.
+            // "ptr::drop_in_place(guard.0.as_raw_mut_slice());"
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/into_iter.rs#L541-L558
+            if needs_drop
+                && dropped.projection.is_empty()
+                && iterators::pair_cursor(tcx, dropped_ty).is_some()
+                && slice_iter_local(tcx, dropped_ty)?.is_some_and(|model| model.needs_drop_v2())
+            {
+                return Ok(RawTerminator::Resolved(lower_validated_drop_terminator(
+                    true,
+                    place(tcx, dropped)?,
+                    *target,
+                    unwind_ir,
+                )));
+            }
             let model_ty = ty(tcx, dropped_ty)?;
             if needs_drop {
                 // Fast path: pure modeled drop glue (`Vec`/`Box`/composites

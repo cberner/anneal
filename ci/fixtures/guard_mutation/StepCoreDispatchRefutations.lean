@@ -1398,4 +1398,236 @@ theorem refute_page_plan_window_tail :
        tbLookupMemTag 1 0 st.memTags == some 5
      | _, _ => false) = true :=
   rfl
+
+private def pagePtr (id : Nat) : PtrVal := ⟨some id, 0, .isize⟩
+
+private def pageCow : MirTy :=
+  .adtEnum ⟨1, 24, 3, .isize, true, [0, 1], 0, .i64, false,
+    18446744073709551615, 9223372036854775807, .niche 1 0 0 18446744073709551615⟩
+    [.struct_ ⟨2, 24, 3, [8]⟩ [.ref .shared (.slice (.int .i8 false))],
+     .struct_ ⟨3, 24, 3, [0]⟩ [.vec (.int .i8 false)]]
+
+private def pageSome (e : MirTy) (size : Nat) : MirTy :=
+  .adtEnum ⟨4, size, 3, .isize, true, [0, 1], 0, .isize, false,
+    0, 18446744073709551615, .niche 1 0 0 0⟩
+    [.struct_ ⟨5, size, 3, []⟩ [], .struct_ ⟨6, size, 3, [0]⟩ [e]]
+
+private noncomputable def bufferBytes (ty : MirTy) (v : Val) : List AllocByte :=
+  match encodeValV2 profileV2TargetEndian ty v with
+  | .ok bs => bs
+  | .error _ => []
+
+private noncomputable def pageState (bufferAlign : Nat) (a b : List AllocByte)
+    (tags : List MemPtrTag) : StateTb :=
+  let first : Allocation := { allocId := 1, alignLog2 := 3, mutability := .mut, bytes := a }
+  let second : Allocation := { allocId := 2, alignLog2 := bufferAlign, mutability := .mut, bytes := b }
+  let third : Allocation :=
+    { allocId := 3, alignLog2 := 0, mutability := .shared, bytes := [.init 88 none] }
+  let tb := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 a.length
+  { frames := [], nextFrameId := 1, nextTag := 4, memTags := tags,
+    tbState := miriInitAllocTree (miriInitAllocTree tb 2 2 b.length) 3 3 1,
+    allocRootTags := [(1, 1), (2, 2), (3, 3)], callerMem := ⟨[]⟩,
+    mem := { allocations := [first, second, third], nextAllocId := 4 } }
+
+private noncomputable def cowInput : StateTb :=
+  let v := Val.vec (pagePtr 2) 2 1
+  pageState 0 (bufferBytes pageCow (.adtVal 1 (.tuple [v])))
+    [.init 41 none, .uninit] [⟨1, 8, 2⟩]
+
+private noncomputable def originalByteView : Bool :=
+  match tbReadByteCow cowInput pageCow (pagePtr 1) (.ptrTag (some 1)) with
+  | .ok (_, true, p, len, .ptrTag (some 2)) =>
+    Nat.beq (p.allocId.getD 0) 2 && Nat.beq len.toNat 1
+  | _ => false
+
+private noncomputable def freshByteCopy :
+    CoreCallOutcome × TbTagVal × StateTb → Bool
+  | (.ok (.adtVal 1 (.tuple [.vec p cap len])) m, .some (.seq [.ptrTag (some t)]), s) =>
+    Nat.beq cap.toNat 1 && Nat.beq len.toNat 1 &&
+      match p.allocId, tbLookupRootTag 4 s.allocRootTags, findAllocation 4 m.allocations with
+      | some 4, some root, some a => Nat.beq root t &&
+        match a.bytes with
+        | [.init n none] => Nat.beq n.toNat 41
+        | _ => false
+      | _, _, _ => false
+  | _ => false
+
+private noncomputable def missingBufferTag : CoreCallOutcome → Bool
+  | .fault .undefined => true
+  | _ => false
+
+/-- Reading a Cow preserves the buffer tag. Cloning only copies the
+initialized prefix to a fresh allocation with its own tag. -/
+theorem refute_page_builder_cow :
+    originalByteView = true ∧
+    missingBufferTag (tbCloneOwnedBytes cowInput (pagePtr 2) 1 (.ptrTag none)).1 = true ∧
+    freshByteCopy (tbCloneOwnedBytes cowInput (pagePtr 2) 1
+      (.ptrTag (some 2))) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+private noncomputable def adapterInput (n i : Nat) :
+    Except FaultKind (Option (Val × TbTagVal)) :=
+  let zst := MirTy.struct_ ⟨10, 0, 0, []⟩ []
+  let map := MirTy.struct_ ⟨4294967298, 24, 3, [0, 16, 24]⟩
+    [.ref .shared (.slice pageCow), .int .isize false, zst]
+  let cow := Val.adtVal 0 (.tuple [.slicePtr (pagePtr 3) 1])
+  let cursor := Val.tuple [.slicePtr (pagePtr 2) 1, usizeScalarVal n, .tuple []]
+  let st := pageState 3 (bufferBytes map cursor) (bufferBytes pageCow cow)
+    [⟨1, 0, 2⟩, ⟨2, 8, 3⟩]
+  tbCowMapInput st.mem map cursor (.seq [.ptrTag (some 2), .none, .none]) i
+
+private noncomputable def cursorExhausted :
+    CoreCallOutcome × TbTagVal × StateTb → Bool
+  | (.ok (.adtVal 0 (.tuple [])) _, .none, _) => true
+  | _ => false
+
+private noncomputable def adapterFields :
+    CoreCallOutcome × TbTagVal × StateTb → Option (Nat × Nat)
+  | (.ok (.tuple [_, .scalar n]) _, .seq [.ptrTag (some t), .none], _)
+  | (.ok (.tuple [_, .scalar n, .tuple []]) _,
+      .seq [.ptrTag (some t), .none, .none], _) => some (n.bits.toNat, t)
+  | _ => none
+
+/-- Keep the bound and slice tag across Take and Map. A bound below
+the slice length stops early. A larger one cannot pass the end. -/
+theorem refute_page_builder_mapped :
+    let word := MirTy.int .isize false
+    let zst := MirTy.struct_ ⟨10, 0, 0, []⟩ []
+    let view := MirTy.ref .shared (.slice pageCow)
+    let it := MirTy.struct_ ⟨4294967296, 16, 3, [0]⟩ [view]
+    let take := MirTy.struct_ ⟨4294967297, 24, 3, [0, 16]⟩ [view, word]
+    let map := MirTy.struct_ ⟨4294967298, 24, 3, [0, 16, 24]⟩ [view, word, zst]
+    let s := Val.slicePtr (pagePtr 2) 1
+    let tag := TbTagVal.ptrTag (some 2)
+    let limit := usizeScalarVal 3
+    let cow := Val.adtVal 0 (.tuple [.slicePtr (pagePtr 3) 1])
+    let st := pageState 3 [] (bufferBytes pageCow cow) [⟨2, 8, 3⟩]
+    let run := execCoreCallTb { implicitWrites := false } 0 { isFreeze := true }
+    let taken := run st .sliceTake [(it, .tuple [s]), (word, limit)]
+      [.seq [tag], .none] take
+    let mapped := match taken with
+      | (.ok v _, t, next) =>
+        adapterFields (run next .sliceMap [(take, v), (zst, .tuple [])] [t, .none] map)
+      | _ => none
+    adapterFields taken = some (3, 2) ∧ mapped = some (3, 2) ∧
+    adapterInput 0 0 = .ok none ∧
+    adapterInput 3 0 = .ok (some (.ptr (pagePtr 2), .ptrTag (some 2))) ∧
+    adapterInput 3 1 = .ok none :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+private noncomputable def initialPairs :
+    CoreCallOutcome × TbTagVal × StateTb → Bool
+  | (.ok (.tuple [.vec p cap len, .scalar i]) _, .seq [.ptrTag (some 2), .none], _) =>
+    Nat.beq (p.allocId.getD 0) 2 && Nat.beq cap.toNat 2 &&
+      Nat.beq len.toNat 1 && Nat.beq i.bits.toNat 0
+  | _ => false
+
+private noncomputable def pairTags :
+    CoreCallOutcome × TbTagVal × StateTb → Bool
+  | (.ok (.adtVal 1 _) _, .some (.seq [.seq [.ptrTag (some 3), .ptrTag (some 4)]]), _) =>
+    true
+  | _ => false
+
+/-- Moving into a cursor preserves capacity and starts at zero.
+A successful next advances once and loads both slice tags.
+Exhaustion returns None without a second read of the allocation. -/
+theorem refute_page_builder_pairs :
+    let slice := MirTy.ref .shared (.slice (.int .i8 false))
+    let pair := MirTy.struct_ ⟨11, 32, 3, [0, 16]⟩ [slice, slice]
+    let it := MirTy.struct_ ⟨4294967299, 32, 3, [0, 24]⟩ [.vec pair, .int .isize false]
+    let vec := Val.vec (pagePtr 2) 2 1
+    let tag := TbTagVal.ptrTag (some 2)
+    let entry := Val.tuple [.slicePtr (pagePtr 3) 1, .slicePtr (pagePtr 4) 1]
+    let cursor := Val.tuple [vec, usizeScalarVal 0]
+    let base := pageState 3 (bufferBytes it cursor)
+      (bufferBytes pair entry ++ List.replicate 32 .uninit)
+      [⟨1, 8, 2⟩, ⟨2, 0, 3⟩, ⟨2, 16, 4⟩]
+    let fourth : Allocation :=
+      { allocId := 4, alignLog2 := 0, mutability := .shared, bytes := [.init 89 none] }
+    let st := { base with nextTag := 5
+                          tbState := miriInitAllocTree base.tbState 4 4 1
+                          allocRootTags := (4, 4) :: base.allocRootTags
+                          mem := { allocations := fourth :: base.mem.allocations
+                                   nextAllocId := 5 } }
+    let start := execCoreCallTb { implicitWrites := false } 0 { isFreeze := true }
+      st .vecIntoIter [(.vec pair, vec)] [tag] it
+    let next := fun state => tbNextBytePair state it (pagePtr 1)
+      (.ptrTag (some 1)) (pageSome pair 32)
+    initialPairs start = true ∧
+    pairTags (next st) = true ∧
+    missingBufferTag (next { st with memTags := [] }).1 = true ∧
+    cursorExhausted (next (next st).2.2) = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The preallocated prefix survives resize. Growth through a missing
+buffer tag is undefined, and reallocating is outside this fragment. -/
+theorem refute_page_builder_resize :
+    let v := Val.vec (pagePtr 2) 2 1
+    let resize := fun (tags : List MemPtrTag) (n : UInt64) =>
+      let st := pageState 0 (bufferBytes (.vec (.int .i8 false)) v)
+        [.init 41 none, .uninit] tags
+      (tbResizeBytes st (pagePtr 1) (.ptrTag (some 1)) n
+        (.scalar ⟨.i8, false, 73⟩)).1
+    let tags : List MemPtrTag := [⟨1, 8, 2⟩]
+    let resized := match resize tags 2 with
+      | .ok _ m =>
+        match (findAllocation 2 m.allocations).map Allocation.bytes with
+        | some [.init 41 none, .init 73 none] => true
+        | _ => false
+      | _ => false
+    resized = true ∧
+    resize tags 3 = .fault .unsupported ∧
+    resize [] 2 = .fault .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- A vector can hold a borrowed key beside an owned one. Check the
+borrow's lifetime and keep it disjoint from the owned buffer. -/
+theorem refute_page_builder_borrows :
+    let state := fun p n =>
+      let a := bufferBytes pageCow (.adtVal 0 (.tuple [.slicePtr p n]))
+      let b := bufferBytes pageCow (.adtVal 1 (.tuple [.vec (pagePtr 2) 2 1]))
+      (pageState 0 (a ++ b) [.init 41 none, .uninit] []).mem
+    let tys := [MirTy.vec pageCow]
+    let vs := [Val.vec (pagePtr 1) 2 2]
+    let tm : TbTypeMeta := { localFacts := [] }
+    let ok := fun p n => entryRefsValidTb tm (state p n) 1 tys vs
+    let spans := fun id n =>
+      spansPairwiseDisjoint (tbEntryValueSpans tm (state (pagePtr id) n) 1 tys vs)
+    ok (pagePtr 3) 1 = true ∧ ok (pagePtr 2) 1 = false ∧
+    ok (pagePtr 4) 1 = false ∧ spans 3 1 = true ∧ spans 2 1 = false ∧
+    spans 2 0 = true ∧ ok (pagePtr 2) 0 = false ∧
+    ok (pagePtr 3) 0 = true ∧ ok ⟨none, 1, .isize⟩ 0 = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Neither the pair vector nor its peer occupies any bytes. Their
+allocation identities must still be distinct. The Cow vector owns
+both its outer buffer and the allocation of an active Owned key. -/
+theorem refute_page_builder_roots :
+    let byte := MirTy.int .i8 false
+    let slice := MirTy.ref .shared (.slice byte)
+    let pair := MirTy.struct_ ⟨11, 32, 3, [0, 16]⟩ [slice, slice]
+    let mem := (pageState 3 [] [] []).mem
+    let empty := fun id => Val.vec (pagePtr id) 0 0
+    let handles := fun id => [empty 1, empty id]
+    let tys := [MirTy.vec pair, .vec pair]
+    let cow := cowInput.mem
+    let v := Val.vec (pagePtr 1) 1 1
+    ownedTreeOkV2 mem tys (handles 1) = false ∧
+    ownedTreeOkV2 mem tys (handles 2) = true ∧
+    ownedTreeOkWithVTablesV2 [] mem tys (handles 1) = false ∧
+    ownedTreeOkV2 cow [.vec pageCow] [v] = true ∧
+    ownedTreeOkV2 cow [.vec pageCow, .vec byte] [v, empty 2] = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A shared Cow slice can read an owned buffer in read-only caller
+memory. Passing the vector by value requires a writable buffer. -/
+theorem refute_page_builder_read_only :
+    let input := bufferBytes pageCow (.adtVal 1 (.tuple [.vec (pagePtr 3) 1 1]))
+    let m := (pageState 3 input [] []).mem
+    let tm : TbTypeMeta := { localFacts := [] }
+    entryRefsValidTb tm m 1 [.ref .shared (.slice pageCow)]
+      [.slicePtr (pagePtr 1) 1] = true ∧
+    entryRefsValidTb tm m 1 [.vec pageCow] [.vec (pagePtr 1) 1 1] = false :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

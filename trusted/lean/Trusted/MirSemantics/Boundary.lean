@@ -769,6 +769,12 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .rangeRev
   | .optionFallback _ | .rangeIntoIter
   | .rangeNext
+  | .cowAsBytes
+  | .cowClone
+  | .vecIntoIter
+  | .vecIntoIterNext
+  | .sliceTake
+  | .sliceMap
   | .rangeLen
   | .rangeClone
   | .sliceWindows
@@ -791,7 +797,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CallVia → Bool
   | .boxClone pointee => tyDynTraitIdsAdmittedV2 vtables pointee
-  | .optionMap | .windowsAll | .refPartialEq _ | .partialOrd _ _ => true
+  | .optionMap | .windowsAll | .mappedSum | .refPartialEq _ | .partialOrd _ _ => true
 
 /-- Check that every `traitId` referenced in `term` (directly via
 `.vtableCall`, or via types in operands, destination place, `CoreCallOp`, or

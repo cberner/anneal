@@ -1445,6 +1445,12 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::RangeRev => "Trusted.MirAst.CoreCallOp.rangeRev".into(),
         CoreCallOp::RangeIntoIter => "Trusted.MirAst.CoreCallOp.rangeIntoIter".into(),
         CoreCallOp::RangeNext => "Trusted.MirAst.CoreCallOp.rangeNext".into(),
+        CoreCallOp::CowAsBytes => "Trusted.MirAst.CoreCallOp.cowAsBytes".into(),
+        CoreCallOp::CowClone => "Trusted.MirAst.CoreCallOp.cowClone".into(),
+        CoreCallOp::VecIntoIter => "Trusted.MirAst.CoreCallOp.vecIntoIter".into(),
+        CoreCallOp::VecIntoIterNext => "Trusted.MirAst.CoreCallOp.vecIntoIterNext".into(),
+        CoreCallOp::SliceTake => "Trusted.MirAst.CoreCallOp.sliceTake".into(),
+        CoreCallOp::SliceMap => "Trusted.MirAst.CoreCallOp.sliceMap".into(),
         CoreCallOp::RangeLen => "Trusted.MirAst.CoreCallOp.rangeLen".into(),
         CoreCallOp::RangeClone => "Trusted.MirAst.CoreCallOp.rangeClone".into(),
         CoreCallOp::SliceWindows => "Trusted.MirAst.CoreCallOp.sliceWindows".into(),
@@ -1646,6 +1652,7 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
             let child_pad = " ".repeat(indent + 2);
             let via = match via {
                 crate::ir::CallVia::WindowsAll => "Trusted.MirAst.CallVia.windowsAll".into(),
+                crate::ir::CallVia::MappedSum => "Trusted.MirAst.CallVia.mappedSum".into(),
                 crate::ir::CallVia::OptionMap => "Trusted.MirAst.CallVia.optionMap".into(),
                 crate::ir::CallVia::RefPartialEq { negate } => {
                     format!("(Trusted.MirAst.CallVia.refPartialEq {negate})")

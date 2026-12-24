@@ -80,7 +80,8 @@ ALLOWED_ENTRY_KEYS = frozenset({
     "params",
 })
 ALLOWED_PARAM_KEYS = frozenset({"name", "kind"})
-ALLOWED_EXCLUDED_KEYS = frozenset({"lean_ctor", "rust_variant", "reason", "note"})
+REQUIRED_EXCLUDED_KEYS = frozenset({"lean_ctor", "rust_variant", "reason", "note"})
+ALLOWED_EXCLUDED_KEYS = REQUIRED_EXCLUDED_KEYS | {"dispatch"}
 VALID_EXCLUDED_REASONS = frozenset({
     "tier1_candidate",
     "existing_tier2_unmigrated",
@@ -122,6 +123,7 @@ class ExcludedOp:
     rust_variant: str
     reason: str
     note: str
+    dispatch: str = "v2"
 
 
 def _pascal_to_camel(name: str) -> str:
@@ -371,7 +373,7 @@ def load_registry(
                 errors.append(f"{eloc}: entry must be a table")
                 continue
             unk = set(ex.keys()) - ALLOWED_EXCLUDED_KEYS
-            mis = ALLOWED_EXCLUDED_KEYS - set(ex.keys())
+            mis = REQUIRED_EXCLUDED_KEYS - set(ex.keys())
             if unk:
                 errors.append(f"{eloc}: unknown keys {sorted(unk)}")
             if mis:
@@ -379,6 +381,9 @@ def load_registry(
                 continue
             lc, rv = ex["lean_ctor"], ex["rust_variant"]
             reason, note = ex["reason"], ex["note"]
+            dispatch = ex.get("dispatch", "v2")
+            if dispatch not in ("v2", "tree_borrows", "both"):
+                errors.append(f"{eloc}: invalid dispatch {dispatch!r}")
             if not isinstance(lc, str) or not LEAN_CTOR_RE.fullmatch(lc):
                 errors.append(f"{eloc}: invalid lean_ctor {lc!r}")
             elif lc in seen_lean:
@@ -424,6 +429,7 @@ def load_registry(
                         rust_variant=rv,
                         reason=reason,
                         note=note.strip(),
+                        dispatch=dispatch,
                     )
                 )
 

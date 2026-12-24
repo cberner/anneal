@@ -257,7 +257,7 @@ fn fn_ptr_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
 /// Whether `adt` is the authenticated sysroot `core::marker::PhantomData`
 /// (`#[lang = "phantom_data"]`), pinned to the sysroot `core` crate via
 /// [`core_def_path`].
-fn is_core_phantom_data_adt(tcx: TyCtxt<'_>, adt: ty::AdtDef<'_>) -> bool {
+pub(super) fn is_core_phantom_data_adt(tcx: TyCtxt<'_>, adt: ty::AdtDef<'_>) -> bool {
     adt.is_struct()
         && adt.is_phantom_data()
         && core_def_path(tcx, adt.did()).as_deref() == Some("core::marker::PhantomData")
@@ -1150,19 +1150,17 @@ pub(super) fn ty_in<'tcx>(
                 verify_addressable_option_layout(tcx, t, adt, &elem)?;
             }
             let owned = elem.is_owned_data();
-            // Under Tree Borrows, an `Option` of a reference or raw pointer
-            // that the model gives no `MirTy.option` layout (`Option<&T>`,
-            // `Option<&mut T>`, `Option<&str>`, `Option<&[T]>`) is a payload
-            // enum with `rustc`'s null-niche layout instead, so it can live in
-            // memory as a struct field (`inflate::State.head:
-            // Option<&mut gz_header>`). The choice depends only on `T` and the
-            // program's aliasing mode, so every occurrence of an `Option<T>` in
-            // a program gets the same type, and Profile v2 programs are
-            // unchanged.
-            let ptr_like = matches!(elem, ir::Ty::Ref { .. } | ir::Ty::RawPtr { .. });
+            // For a reference, raw pointer or pair of borrowed byte
+            // slices without a MirTy.option layout, use rustc's actual
+            // enum layout under Tree Borrows. This keeps the tags on all
+            // reference fields, including both halves of an iterator item.
+            // The choice depends only on T and the program's aliasing
+            // mode, so every occurrence of Option<T> gets the same type.
+            let needs_enum_layout =
+                matches!(elem, ir::Ty::Ref { .. } | ir::Ty::RawPtr { .. }) || elem.is_byte_pair();
             let option = ir::Ty::Option { elem: Box::new(elem) };
             if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
-                && ptr_like
+                && needs_enum_layout
                 && option.v2_layout().is_none()
             {
                 return adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting);
@@ -1178,6 +1176,26 @@ pub(super) fn ty_in<'tcx>(
             } else {
                 adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting)
             }
+        }
+        // Only the authenticated Cow<[u8]> has the borrowed slice and
+        // Global Vec payloads used by the byte operations. Keep rustc's
+        // variant offsets, niche encoding and actual discriminants.
+        // "pub enum Cow<'a, B: ?Sized + 'a>" has payloads "&'a B" and
+        // "<B as ToOwned>::Owned".
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/borrow.rs#L167-L180
+        ty::Adt(adt, args)
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                && adt.is_enum()
+                && core_or_alloc_def_path(tcx, adt.did()).as_deref()
+                    == Some("alloc::borrow::Cow")
+                && matches!(args.types().next(), Some(b)
+                    if matches!(*b.kind(), ty::Slice(e) if e == tcx.types.u8)) =>
+        {
+            let ty = adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting)?;
+            if !ty.is_byte_cow() {
+                return Err(format!("unexpected byte Cow payloads: {t:?}"));
+            }
+            Ok(ty)
         }
         // `core::result::Result<T, E>` (variants `Ok(T)` = 0 and `Err(E)` = 1),
         // pinned to the authenticated sysroot `core` crate ([`core_def_path`]),
@@ -2329,15 +2347,19 @@ pub(super) fn adt_enum_aggregate<'tcx>(
 /// the struct's fields stay in source order: `.k` projects the `k`th element,
 /// and drop glue drops the elements in order, as for the tuple. Each element's
 /// model layout must agree with `rustc`'s, and uninhabited tuples fail closed.
-/// Every other tuple stays a `.tuple`: one holding a reference, raw pointer,
-/// range, or nested overflow pair.
+/// Under Tree Borrows, pairs of shared byte slices and tuples mixing
+/// byte Cows with owned data also need the actual offsets. They use the
+/// same layout checks through [`ir::StructTy::try_new_byte_tuple_tb`].
+/// All remaining tuples stay a `.tuple`.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
 pub(super) fn tuple_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
     fields: Vec<ir::Ty>,
 ) -> Result<ir::Ty> {
-    if !fields.iter().all(ir::Ty::is_owned_data) {
+    let borrowed = current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+        && ir::Ty::byte_tuple_tb(&fields);
+    if !borrowed && !fields.iter().all(ir::Ty::is_owned_data) {
         return Ok(ir::Ty::Tuple { fields });
     }
     // A back edge inside the tuple would key the struct by open field types
@@ -2386,7 +2408,9 @@ pub(super) fn tuple_ty<'tcx>(
     let size = usize::try_from(layout.size.bytes())
         .map_err(|_| format!("tuple size overflows usize in {t:?}"))?;
     let align_log2 = layout.align.abi.bytes().trailing_zeros();
-    let sty = ir::StructTy::try_new_tuple(size, align_log2, field_offsets, fields)
+    let constructor =
+        if borrowed { ir::StructTy::try_new_byte_tuple_tb } else { ir::StructTy::try_new_tuple };
+    let sty = constructor(size, align_log2, field_offsets, fields)
         .map_err(|reason| format!("{reason}: {t:?}"))?;
     Ok(ir::Ty::Struct(sty))
 }

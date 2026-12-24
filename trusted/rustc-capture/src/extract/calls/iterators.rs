@@ -13,10 +13,16 @@ use rustc_middle::mir::{
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::DefId;
 
-use super::super::types::{std_adt_key, ty as lower_ty};
-use super::{Result, current_aliasing_mode};
-use crate::ir::{self, AliasingMode, CoreCallOp, Mutability, Ty};
-use crate::mir_shared::{CoreRange, core_def_path, core_range};
+use super::{
+    super::types::{std_adt_key, ty as lower_ty},
+    Result, current_aliasing_mode,
+};
+use crate::{
+    ir::{self, AliasingMode, CoreCallOp, Mutability, Ty},
+    mir_shared::{
+        CoreRange, core_def_path, core_or_alloc_def_path, core_range, is_global_allocator,
+    },
+};
 
 pub(in crate::extract) fn is_usize_range<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
     matches!(*t.kind(), ty::Adt(adt, args)
@@ -24,9 +30,41 @@ pub(in crate::extract) fn is_usize_range<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx
         && args.len() == 1 && args[0].as_type() == Some(tcx.types.usize))
 }
 
+/// IntoIter over pairs of shared byte slices is a private owner. The
+/// elements are Copy and have no drop glue. The global allocation is
+/// released on drop even if the cursor was only partly consumed.
+/// "IntoIter { buf, phantom: PhantomData, cap, alloc, ptr: buf, end }"
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L3959-L3973
+pub(super) fn pair_cursor<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>) -> Option<Ty> {
+    if current_aliasing_mode() != AliasingMode::TreeBorrowsV3 {
+        return None;
+    }
+    let ty::Adt(adt, args) = *raw.kind() else { return None };
+    if core_or_alloc_def_path(tcx, adt.did()).as_deref() != Some("alloc::vec::into_iter::IntoIter")
+        || args.len() != 2
+        || !is_global_allocator(tcx, args[1].as_type()?)
+    {
+        return None;
+    }
+    let pair = args[0].as_type()?;
+    let ty::Tuple(fields) = *pair.kind() else { return None };
+    if fields.len() != 2
+        || !fields.iter().all(|f| {
+            matches!(*f.kind(),
+        ty::Ref(_, s, rustc_ast::Mutability::Not)
+            if matches!(*s.kind(), ty::Slice(e) if e == tcx.types.u8))
+        })
+    {
+        return None;
+    }
+    let e = lower_ty(tcx, pair).ok()?;
+    (e.is_byte_pair() && !pair.needs_drop(tcx, TypingEnv::fully_monomorphized())).then_some(e)
+}
+
 fn shared_iter_element(elem: &Ty) -> bool {
     matches!(elem, Ty::Int(ir::IntTy { width: ir::IntWidth::Isize, signed: false }))
         || elem.is_half_open_usize_range()
+        || elem.is_byte_cow()
 }
 
 /// Authenticate the concrete shared iterator, not just a trait method
@@ -47,6 +85,16 @@ fn tb_iterator_op<'tcx>(
             if matches!(*s.kind(), ty::Slice(e) if elem(e)))
     };
     let op = match path {
+        "core::iter::traits::collect::IntoIterator::into_iter"
+            if matches!(*t.kind(), ty::Adt(adt, _)
+                if core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::vec::Vec"))
+                && matches!(lower_ty(tcx, t), Ok(Ty::Vec { elem }) if elem.is_byte_pair()) =>
+        {
+            CoreCallOp::VecIntoIter
+        }
+        "core::iter::traits::iterator::Iterator::next" if pair_cursor(tcx, t).is_some() => {
+            CoreCallOp::VecIntoIterNext
+        }
         "core::iter::traits::collect::IntoIterator::into_iter" if range => {
             CoreCallOp::RangeIntoIter
         }
@@ -55,6 +103,11 @@ fn tb_iterator_op<'tcx>(
         "core::clone::Clone::clone" if range => CoreCallOp::RangeClone,
         "<core::ops::range::Range<Idx> as core::clone::Clone>::clone" if t == tcx.types.usize => {
             CoreCallOp::RangeClone
+        }
+        "core::iter::traits::iterator::Iterator::take"
+            if super::folds::cow_iter(tcx, t).is_some() =>
+        {
+            CoreCallOp::SliceTake
         }
         "core::slice::<impl [T]>::windows" if t == tcx.types.usize => CoreCallOp::SliceWindows,
         "core::slice::<impl [T]>::iter"
@@ -95,6 +148,9 @@ pub(in crate::extract) fn iterator_call<'tcx>(
 ) -> Result<Option<CoreCallOp>> {
     let Some(path) = core_def_path(tcx, def) else { return Ok(None) };
     let Some(t) = args.first().and_then(|x| x.as_type()) else { return Ok(None) };
+    if path == "core::iter::traits::iterator::Iterator::map" && super::folds::map_args(tcx, args) {
+        return checked_iterator_op(tcx, env, def, args, &path, CoreCallOp::SliceMap);
+    }
     let zip = path == "core::iter::traits::iterator::Iterator::zip";
     if args.len() != if zip { 2 } else { 1 } {
         return Ok(None);
@@ -169,7 +225,23 @@ fn checked_iterator_op<'tcx>(
     let inst = ty::Instance::try_resolve(tcx, env, def, args)
         .map_err(|err| format!("failed to resolve iterator call: {err:?}"))?
         .ok_or_else(|| format!("unresolved iterator call: {path}"))?;
-    if !matches!(inst.def, ty::InstanceKind::Item(d) if core_def_path(tcx, d).is_some()) {
+    let ty::InstanceKind::Item(did) = inst.def else {
+        return Err(format!("unexpected iterator instance: {path}"));
+    };
+    let expected = match op {
+        CoreCallOp::VecIntoIter => {
+            Some("<alloc::vec::Vec<T, A> as core::iter::traits::collect::IntoIterator>::into_iter")
+        }
+        CoreCallOp::VecIntoIterNext => Some(
+            "<alloc::vec::into_iter::IntoIter<T, A> as core::iter::traits::iterator::Iterator>::next",
+        ),
+        _ => None,
+    };
+    if let Some(impl_path) = expected {
+        if core_or_alloc_def_path(tcx, did).as_deref() != Some(impl_path) {
+            return Err(format!("unexpected owning iterator impl: {path}"));
+        }
+    } else if core_def_path(tcx, did).is_none() {
         return Err(format!("non-core iterator impl: {path}"));
     }
     Ok(Some(op))
@@ -251,6 +323,25 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
     let ty::Adt(adt, args) = *inner.kind() else { return Ok(None) };
     let u = Ty::Int(ir::IntTy { width: ir::IntWidth::Isize, signed: false });
     let fields = match core_def_path(tcx, adt.did()).as_deref() {
+        _ if tb
+            && let Some(elem) = super::folds::cow_take(tcx, inner)
+                .or_else(|| super::cow_map(tcx, inner).map(|(e, _)| e)) =>
+        {
+            let slice = Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice { elem: Box::new(lower_ty(tcx, elem)?) }),
+            };
+            let mut fields = vec![slice, u.clone()];
+            if let Some((_, f)) = super::cow_map(tcx, inner) {
+                fields.push(lower_ty(tcx, f)?);
+            }
+            fields
+        }
+        _ if tb && let Some(pair) = pair_cursor(tcx, inner) => {
+            // The original Vec (including its capacity) and a logical
+            // position determine buf, ptr and end for non-ZST pairs.
+            vec![Ty::Vec { elem: Box::new(pair) }, u.clone()]
+        }
         Some(name @ ("core::slice::iter::Iter" | "core::slice::iter::Windows")) if tb => {
             let Some(raw_elem) = args.types().next() else { return Ok(None) };
             let elem = lower_ty(tcx, raw_elem)?;
@@ -311,12 +402,24 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
     let layout = tcx
         .layout_of(TypingEnv::fully_monomorphized().as_query_input(inner))
         .map_err(|e| format!("cannot determine iterator layout: {e}"))?;
-    let key = format!("anneal:iterator:{}", std_adt_key(inner));
+    // The debug spelling of a closure can contain a source location.
+    // Use the same identity as its captured body. The accepted adapter
+    // chain and callback signature are fixed by cow_map.
+    let key = if let Some((_, f)) = super::cow_map(tcx, inner) {
+        let ty::Closure(did, _) = *f.kind() else {
+            return Err("expected an authenticated Map closure".into());
+        };
+        format!("anneal:iterator:cow-map:v1:{}", super::super::item_identity(tcx, did))
+    } else {
+        format!("anneal:iterator:{}", std_adt_key(inner))
+    };
     // Each logical slice occupies two pointer-sized words. ChunksExact
     // ends in a usize and a zero-sized marker instead of two more slices,
-    // and its Enumerate ends in two usizes.
+    // and its Enumerate ends in two usizes. An owning cursor keeps
+    // a three-word vector followed by its position.
     let word = ir::TargetLayout::current().pointer_bytes();
     let offsets = match fields.as_slice() {
+        [Ty::Vec { .. }, _] => vec![0, 3 * word],
         [_, _, Ty::Ref { .. }] => vec![0, 2 * word, 4 * word],
         _ => [0, 2 * word, 3 * word][..fields.len()].to_vec(),
     };
@@ -398,16 +501,27 @@ pub(in crate::extract) fn iter_use_errors<'tcx>(
                 {
                     return;
                 }
+            } else if let Some(mir::TerminatorKind::Drop { place, .. }) =
+                block.terminator.as_ref().map(|x| &x.kind)
+                && place.projection.is_empty()
+                && pair_cursor(self.tcx, self.body.local_decls[local].ty).is_some()
+            {
+                return;
             } else if let Some(mir::TerminatorKind::Call { func, args, destination, .. }) =
                 block.terminator.as_ref().map(|x| &x.kind)
                 && destination.projection.is_empty()
                 && let Some((def, params, _)) = super::direct_core_call_callee(self.tcx, func)
                 && (super::is_windows_all(self.tcx, &self.body.local_decls, func, args)
+                    || super::is_mapped_sum(self.tcx, &self.body.local_decls, func, args)
                     || matches!(
                         iterator_call(self.tcx, self.env, def, params),
                         Ok(Some(
                             CoreCallOp::SliceIter
+                                | CoreCallOp::VecIntoIter
+                                | CoreCallOp::VecIntoIterNext
                                 | CoreCallOp::SliceWindows
+                                | CoreCallOp::SliceTake
+                                | CoreCallOp::SliceMap
                                 | CoreCallOp::SliceChunksExact
                                 | CoreCallOp::SliceEnumerate
                                 | CoreCallOp::SliceZip

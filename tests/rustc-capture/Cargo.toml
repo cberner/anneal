@@ -26,3 +26,7 @@ anneal-testkit = { path = "../testkit" }
 serde_json = "1.0"
 sha2 = "0.10"
 tempfile = "3.27"
+
+[[example]]
+name = "redb_builders"
+test = true

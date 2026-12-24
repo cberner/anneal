@@ -778,8 +778,23 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
             // `body.user_type_annotations.raw.clear();`.
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1550-L1556
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/cleanup_post_borrowck.rs#L81
-            // A variant of a payload enum: a crate-local enum with a variant
-            // that has fields, or `core::result::Result`. (`Option` is below.)
+            // PhantomData is fieldless, with the layout of the empty tuple.
+            // Use the same authenticated, checked ZST as the local type.
+            // See phantom_data_ty for the layout pin.
+            mir::AggregateKind::Adt(adt_did, variant, substs, _, None)
+                if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                    && super::types::is_core_phantom_data_adt(tcx, tcx.adt_def(*adt_did))
+                    && *variant == rustc_abi::VariantIdx::ZERO
+                    && ops.is_empty() =>
+            {
+                let marker = ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs);
+                if ty(tcx, marker)? != ir::Ty::Unit {
+                    return Err("non-unit PhantomData marker".into());
+                }
+                ir::Rvalue::AggregateTuple { fields: vec![] }
+            }
+            // A local payload enum, Result or the byte Cow checked by ty_in.
+            // Option is handled below.
             mir::AggregateKind::Adt(adt_did, variant, substs, _, None)
                 if tcx.adt_def(*adt_did).is_enum()
                     && ((adt_did.is_local()
@@ -789,7 +804,10 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                             .iter()
                             .any(|v| !v.fields.is_empty()))
                         || core_def_path(tcx, *adt_did).as_deref()
-                            == Some("core::result::Result")) =>
+                            == Some("core::result::Result")
+                        || (current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                            && core_or_alloc_def_path(tcx, *adt_did).as_deref()
+                                == Some("alloc::borrow::Cow"))) =>
             {
                 let enum_raw = ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs);
                 adt_enum_aggregate(

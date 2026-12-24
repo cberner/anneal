@@ -993,7 +993,8 @@ fn is_admitted_generic_closure_call<'tcx>(
 ///   ([`is_admitted_generic_closure_call`]); its destination may never
 ///   mention a closure. The only sysroot exceptions are checked calls
 ///   that themselves lower the callback to a static call, including
-///   `Ref{Mut}::map_split`, `Option::map` and `Windows::all`.
+///   `Ref{Mut}::map_split`, `Option::map`, `Windows::all` and a private
+///   Take -> Map -> sum over byte Cows.
 pub(super) fn check_closure_escapes<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
@@ -1003,6 +1004,12 @@ pub(super) fn check_closure_escapes<'tcx>(
     let own_closure = (tcx.def_kind(def) == DefKind::Closure).then(|| def.to_def_id());
     for (local, decl) in body.local_decls.iter_enumerated() {
         if !mentions_closure(decl.ty) {
+            continue;
+        }
+        // The caller cannot name the type of this closure. Only its
+        // local Map cursor may contain it. The iterator use check also
+        // rejects field access and escape through an unrelated call.
+        if local.as_usize() > body.arg_count && super::calls::cow_map(tcx, decl.ty).is_some() {
             continue;
         }
         let Some(closure_def) = plain_closure_def(decl.ty) else {
@@ -1083,6 +1090,19 @@ pub(super) fn check_closure_escapes<'tcx>(
             mir::TerminatorKind::Call { func, args, destination, target, .. } => {
                 let func_ty = func.ty(local_decls, tcx);
                 let dest_mentions = place_mentions(destination);
+                if target.is_some()
+                    && destination.projection.is_empty()
+                    && (super::calls::is_cow_map_call(
+                        tcx,
+                        local_decls,
+                        func,
+                        args,
+                        destination.ty(local_decls, tcx).ty,
+                    ) || (!dest_mentions
+                        && super::calls::is_mapped_sum(tcx, local_decls, func, args)))
+                {
+                    continue;
+                }
                 if target.is_some()
                     && !dest_mentions
                     && let ty::FnDef(callee_did, generic_args) = *func_ty.kind()

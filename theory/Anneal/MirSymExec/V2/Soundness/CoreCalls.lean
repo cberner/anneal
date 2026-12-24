@@ -108,6 +108,12 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .rangeRev => false
   | .rangeIntoIter => false
   | .rangeNext => false
+  | .cowAsBytes => false
+  | .cowClone => false
+  | .vecIntoIter => false
+  | .vecIntoIterNext => false
+  | .sliceTake => false
+  | .sliceMap => false
   | .rangeLen => false
   | .rangeClone => false
   | .sliceWindows => false
@@ -834,6 +840,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | rangeRev
   | rangeIntoIter
   | rangeNext
+  | cowAsBytes
+  | cowClone
+  | vecIntoIter
+  | vecIntoIterNext
+  | sliceTake
+  | sliceMap
   | rangeLen
   | rangeClone
   | sliceWindows
@@ -985,6 +997,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .rangeRev => false
   | .rangeIntoIter => false
   | .rangeNext => false
+  | .cowAsBytes => false
+  | .cowClone => false
+  | .vecIntoIter => false
+  | .vecIntoIterNext => false
+  | .sliceTake => false
+  | .sliceMap => false
   | .rangeLen => false
   | .rangeClone => false
   | .sliceWindows => false
@@ -2066,6 +2084,12 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | rangeRev
   | rangeIntoIter
   | rangeNext
+  | cowAsBytes
+  | cowClone
+  | vecIntoIter
+  | vecIntoIterNext
+  | sliceTake
+  | sliceMap
   | rangeLen
   | rangeClone
   | sliceWindows

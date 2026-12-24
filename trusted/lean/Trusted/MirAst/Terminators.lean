@@ -616,6 +616,12 @@ inductive CoreCallOp where
   | rangeRev
   | rangeIntoIter
   | rangeNext
+  | cowAsBytes
+  | cowClone
+  | vecIntoIter
+  | vecIntoIterNext
+  | sliceTake
+  | sliceMap
   | rangeLen
   | rangeClone
   | sliceWindows
@@ -825,10 +831,23 @@ Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
   >     accum = f(accum, x)?;
   > if f(x) { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
   > self.try_fold((), check(f)) == ControlFlow::Continue(())
+- `.mappedSum` applies the mapper to each element of a bounded slice
+  iterator, in order, and adds its result with the caller's overflow
+  checks. See `tbCowMapInput` for the specialized Take loop.
+  rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/iter/traits/accum.rs:51-57:
+  > iter.fold(
+  >     $zero,
+  >     #[rustc_inherit_overflow_checks]
+  >     |a, b| a + b,
+  library/core/src/iter/adapters/map.rs:84-89,124-129:
+  > move |acc, elt| g(acc, f(elt))
+  > self.iter.fold(init, map_fold(self.f, g))
 -/
 inductive CallVia where
   | optionMap
   | windowsAll
+  | mappedSum
   | refPartialEq (negate : Bool)
   | boxClone (pointee : MirTy)
   | partialOrd (greater : Bool) (orEqual : Bool)

@@ -88,6 +88,24 @@ replacement = ""
 unit_test_name = "extract::expand::tests::a_call_on_an_unwind_path_stays_a_call"
 
 [[guards]]
+guard_id = "extract_expand_spread_argument"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "splice spreads an argument only of a call that passes a tuple"
+anchor = "        Some(spread) if !rust_call || spread.as_usize() != args.len() => {"
+replacement = "        Some(spread) if false && (!rust_call || spread.as_usize() != args.len()) => {"
+unit_test_name = "extract::expand::tests::a_spread_argument_needs_a_tuple"
+
+[[guards]]
+guard_id = "extract_expand_copied_tuple"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "a call that copies its argument tuple copies the fields"
+anchor = "        mir::Operand::Copy(place) => Ok(fields(place).map(mir::Operand::Copy).collect()),"
+replacement = "        mir::Operand::Copy(place) => Ok(fields(place).map(mir::Operand::Move).collect()),"
+unit_test_name = "extract::expand::tests::a_function_reads_the_fields_of_a_tuple_as_the_call_reads_the_tuple"
+
+[[guards]]
 guard_id = "extract_expand_contract_first"
 target_file = "trusted/rustc-capture/src/extract/expand.rs"
 mode = "capture"
@@ -190,15 +208,6 @@ mode = "unit"
 description = "library_body takes no body of a coroutine"
 anchor = "        && body.coroutine.is_none()"
 replacement = "        && (true || body.coroutine.is_none())"
-unit_test_name = "extract::expand::tests::only_the_result_of_the_last_pass_runs"
-
-[[guards]]
-guard_id = "extract_expand_spread_argument"
-target_file = "trusted/rustc-capture/src/extract/expand.rs"
-mode = "unit"
-description = "library_body takes no body whose last argument spreads a tuple"
-anchor = "        && body.spread_arg.is_none()"
-replacement = "        && (true || body.spread_arg.is_none())"
 unit_test_name = "extract::expand::tests::only_the_result_of_the_last_pass_runs"
 
 [[guards]]
@@ -528,3 +537,25 @@ description = "no library body runs in a program with an assumed function that r
 anchor = "        let spliced = if a_stub_gives_refs() {"
 replacement = "        let spliced = if false && a_stub_gives_refs() {"
 unit_test_name = "extract::expand::tests::an_assumed_function_that_returns_a_reference_keeps_every_call"
+
+[[guards]]
+guard_id = "extract_expand_overridden_promoted"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "library_body evaluates the promoted constants of a provided body, which the compiler would look up in the overriding method"
+anchor = "    promoted.visit_body(&mut body);"
+replacement = "    if false { promoted.visit_body(&mut body); }"
+unit_test_name = "extract::expand::tests::a_promoted_constant_belongs_to_the_method_that_runs"
+
+[[guards]]
+guard_id = "extract_control_flow_sequential_model"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
+mode = "unit"
+description = "only the default mode builds a ControlFlow"
+anchor = """
+                        || current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                            && core_def_path(tcx, *adt_did).as_deref()"""
+replacement = """
+                        || true
+                            && core_def_path(tcx, *adt_did).as_deref()"""
+unit_test_name = "extract::expand::tests::only_the_sequential_model_builds_a_control_flow"

@@ -800,7 +800,8 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                 }
                 ir::Rvalue::AggregateTuple { fields: vec![] }
             }
-            // A local payload enum, Result, Bound or the byte Cow from ty_in.
+            // A local payload enum, Result, ControlFlow, Bound or the byte Cow
+            // from ty_in.
             // Option is handled below.
             mir::AggregateKind::Adt(adt_did, variant, substs, _, None)
                 if tcx.adt_def(*adt_did).is_enum()
@@ -812,6 +813,11 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                             .any(|v| !v.fields.is_empty()))
                         || core_def_path(tcx, *adt_did).as_deref()
                             == Some("core::result::Result")
+                        // `Iterator::try_fold` stops with one. Only the
+                        // sequential model has them.
+                        || current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                            && core_def_path(tcx, *adt_did).as_deref()
+                                == Some("core::ops::control_flow::ControlFlow")
                         || is_core_bound(tcx, tcx.adt_def(*adt_did))
                         || is_byte_cow_adt(tcx, tcx.adt_def(*adt_did), substs)) =>
             {

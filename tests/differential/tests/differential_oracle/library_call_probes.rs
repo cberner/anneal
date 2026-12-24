@@ -15,18 +15,26 @@
 //! calls writes to a local whose value the call was given, or whose value its
 //! result replaces. `rustc` passes a temporary in its place, so the write is
 //! defined, and capture finds no pointer to a place that the call passes.
+//!
+//! The last test is about a call with a contract, `sort_unstable_by_key`. The
+//! library may move an element without the bytes of its padding or with them,
+//! and it leaves a slice of one element as it is.
 
 #![forbid(unsafe_code)]
 
 use std::fs;
 
 use anneal_differential_tests::{
-    lean_v2_kernel::{LeanQuery, LegOutcome, ThreeWayDisposition, classify_three_way},
+    lean_v2_kernel::{
+        LeanAllocByte, LeanAllocation, LeanMutability, LeanQuery, LegOutcome, ThreeWayDisposition,
+        classify_three_way,
+    },
     verdict::{Expectation, IntKind, MirValue},
 };
 
 use super::prov_scalar_and_ptr_splice_probes::{
     BATCH_LEAN_PREAMBLE, LiveV2Env, canonical_mir_value, mk_miri_case, observed_to_leg,
+    render_lean_query_literal, slice_arg,
 };
 
 const SOURCE: &str = r#"
@@ -154,6 +162,185 @@ fn library_functions_have_their_documented_results_live() {
         .collect();
     let names = METHODS.lines().filter_map(|line| line.strip_prefix("pub fn ")?.split('(').next());
     let funcs: Vec<_> = names.collect();
-    assert_eq!((features.len(), funcs.len()), (6, 72));
+    assert_eq!((features.len(), funcs.len()), (6, 73));
     check_programs(METHODS, &features, &funcs, &MirValue::Bool { value: true }, "isTrue");
+}
+
+/// A caller writes the padding of each element, sorts, and reads the padding of
+/// element `at`.
+const SORT: &str = r#"
+    #[repr(C)]
+    pub struct Entry { pub key: u8, pub value: u16 }
+
+    #[repr(C)]
+    pub struct Row { pub key: u8, pub word: Word }
+
+    /// The last byte is padding, because no field has data in it.
+    #[derive(Clone, Copy)]
+    #[repr(C)]
+    pub union Word { pub narrow: Narrow, pub byte: u8 }
+
+    #[derive(Clone, Copy)]
+    #[repr(C, align(2))]
+    pub struct Narrow(pub u8);
+
+    pub fn sort(v: &mut [Entry]) { v.sort_unstable_by_key(|x| x.key) }
+    pub fn sort_rows(v: &mut [Row]) { v.sort_unstable_by_key(|x| x.key) }
+
+    fn padding_after<T, const N: usize>(
+        sort: fn(&mut [T]), mut v: [T; N], offset: usize, at: usize,
+    ) -> u8 {
+        let bytes = (&raw mut v).cast::<u8>();
+        for i in 0..N {
+            unsafe { bytes.add(4 * i + offset).write(7) };
+        }
+        sort(&mut v);
+        unsafe { bytes.add(4 * at + offset).read() }
+    }
+
+    const TWO: [Entry; 2] = [Entry { key: 2, value: 3 }, Entry { key: 1, value: 5 }];
+    pub fn one() -> u8 { padding_after(sort, [Entry { key: 2, value: 3 }], 1, 0) }
+    pub fn first() -> u8 { padding_after(sort, TWO, 1, 0) }
+    pub fn second() -> u8 { padding_after(sort, TWO, 1, 1) }
+
+    const ROWS: [Row; 2] = [row(2, 3), row(1, 5)];
+    const fn row(key: u8, byte: u8) -> Row { Row { key, word: Word { byte } } }
+    pub fn one_row() -> u8 { padding_after(sort_rows, [row(2, 3)], 3, 0) }
+    pub fn first_row() -> u8 { padding_after(sort_rows, ROWS, 3, 0) }
+    pub fn second_row() -> u8 { padding_after(sort_rows, ROWS, 3, 1) }
+    pub fn sorted_rows() -> u8 {
+        let mut v = ROWS;
+        sort_rows(&mut v);
+        unsafe { 16 * v[0].word.byte + v[1].word.byte }
+    }
+"#;
+
+/// The bytes of some elements. `None` is one without a value.
+type Bytes<'a> = &'a [Option<u8>];
+
+/// The function that sorts elements, their bytes before the call, and those
+/// after it, if the model has a result.
+const SORTS: [(&str, Bytes, Option<Bytes>); 5] = {
+    const ONE: Bytes = &[Some(2), Some(7), Some(3), Some(0)];
+    const TWO: Bytes = &[Some(2), Some(7), Some(3), Some(0), Some(1), Some(7), Some(5), Some(0)];
+    /// Two rows whose last byte is `last`.
+    const fn rows((k1, b1): (u8, u8), (k2, b2): (u8, u8), last: Option<u8>) -> [Option<u8>; 8] {
+        [Some(k1), None, Some(b1), last, Some(k2), None, Some(b2), last]
+    }
+    const ROW: Bytes = &[Some(2), None, Some(3), Some(7)];
+    const ROWS: Bytes = &rows((2, 3), (1, 5), Some(7));
+    const UNWRITTEN: Bytes = &rows((2, 3), (1, 5), None);
+    const SORTED: Bytes = &rows((1, 5), (2, 3), None);
+    [
+        ("sort", ONE, Some(ONE)),
+        ("sort", TWO, None),
+        ("sort_rows", ROW, Some(ROW)),
+        ("sort_rows", ROWS, None),
+        ("sort_rows", UNWRITTEN, Some(SORTED)),
+    ]
+};
+
+/// The library moves some elements by a typed copy, which loses their padding,
+/// and others byte by byte. So the model has no result if the padding of one
+/// has a value, also in a union. A slice of one element stays as it is.
+#[test]
+fn a_sort_has_no_result_for_padding_with_a_value_live() {
+    let env = LiveV2Env::prepare();
+    let work = tempfile::Builder::new()
+        .prefix("anneal-diff-library-sort-")
+        .tempdir()
+        .expect("create library sort differential tempdir");
+    let work_dir = fs::canonicalize(work.path()).expect("canonicalize tempdir");
+    let cap_dir = work_dir.join("library_sort_cap");
+    fs::create_dir_all(&cap_dir).expect("create capture subdir");
+    let src_path = cap_dir.join("library_sort_v2.rs");
+    fs::write(&src_path, SORT).expect("write library_sort_v2.rs");
+    let selected = ["sort", "sort_rows"];
+    let compiled = env.capture_and_compile_v2(&cap_dir, "library_sort_v2", &src_path, &selected);
+
+    let query = |bytes: Bytes| {
+        let byte = |byte: &Option<u8>| match *byte {
+            Some(byte) => LeanAllocByte::Init { byte, prov: None },
+            None => LeanAllocByte::Uninit,
+        };
+        LeanQuery {
+            args: vec![slice_arg(Some(1), 0, bytes.len() as u64 / 4)],
+            caller_mem: vec![LeanAllocation {
+                alloc_id: 1,
+                align_log2: 1,
+                mutability: LeanMutability::Mut,
+                bytes: bytes.iter().map(byte).collect(),
+                live: true,
+            }],
+        }
+    };
+    let mut lean = format!(
+        "{BATCH_LEAN_PREAMBLE}\n\
+         private def isUnsupported : Option (StepResult State TerminalOut) → Bool\n\
+         \x20 | some (.fault .unsupported) => true\n\
+         \x20 | _ => false\n\
+         /-- Whether the call returns and leaves `bytes` in the memory of its caller. -/\n\
+         private noncomputable def leaves (bytes : List (Option UInt8)) :\n\
+         \x20   Option (StepResult State TerminalOut) → Bool\n\
+         \x20 | some (.done (.returned out)) =>\n\
+         \x20   match out.callerMem.allocations with\n\
+         \x20   | [a] => sameAllocBytesV2 a.bytes (bytes.map fun\n\
+         \x20     | some b => .init b none\n\
+         \x20     | none => .uninit)\n\
+         \x20   | _ => false\n\
+         \x20 | _ => false\n"
+    );
+    for (i, (func, before, after)) in SORTS.iter().enumerate() {
+        let check = match after {
+            Some(after) => {
+                let byte = |b: &Option<u8>| b.map_or("none".to_owned(), |b| format!("some {b}"));
+                format!("leaves [{}]", after.iter().map(byte).collect::<Vec<_>>().join(", "))
+            }
+            None => "isUnsupported".to_owned(),
+        };
+        let query = render_lean_query_literal(&query(before));
+        lean.push_str(&format!(
+            "theorem case_{i} : {check} (runCase prog_{func} {query}) = true := by decide +kernel\n"
+        ));
+    }
+    env.check_lean_file(&cap_dir, &compiled.lean_path, "LibrarySortMatrix.lean", &lean);
+    for (func, before, after) in SORTS {
+        let body_id = compiled.body_ids_by_fn[func];
+        let leg = env.run_mir_eval_query(&cap_dir, &compiled.capture_json, body_id, &query(before));
+        match (leg, after) {
+            (None, _) => assert!(env.mir_eval.is_none()),
+            (Some(LegOutcome::Unsupported(_)), None) | (Some(LegOutcome::Ok(_)), Some(_)) => {}
+            (Some(leg), _) => panic!("{func} {before:?}: {leg:?}"),
+        }
+    }
+
+    // The sort moves the element that ends up second byte by byte, and the
+    // other one by a typed copy. So the padding of the first is gone, and to
+    // read it is undefined.
+    let value = |bits: u8| MirValue::Int { int_kind: IntKind::U8, bits: bits.into() };
+    let cases = [
+        ("one", Some(7)),
+        ("first", None),
+        ("second", Some(7)),
+        ("one_row", Some(7)),
+        ("first_row", None),
+        ("second_row", Some(7)),
+        ("sorted_rows", Some(0x53)),
+    ];
+    let miri_cases = cases.map(|(func, result)| {
+        let expected = if result.is_some() { Expectation::Pass } else { Expectation::Ub };
+        mk_miri_case(func, &src_path, func, expected, result.map(value))
+    });
+    let miri_outcomes = env
+        .miri_session
+        .run_cases(&miri_cases)
+        .expect("execute live Miri batch for library sort probes");
+    for (func, result) in cases {
+        let expected = result.map(|bits| canonical_mir_value(&value(bits)));
+        match observed_to_leg(&miri_outcomes[func]) {
+            LegOutcome::Ok(got) => assert_eq!(Some(got), expected, "{func}"),
+            LegOutcome::Ub(_) if expected.is_none() => {}
+            leg => panic!("{func}: {leg:?}"),
+        }
+    }
 }

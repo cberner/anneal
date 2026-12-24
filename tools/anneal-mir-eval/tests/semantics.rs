@@ -5468,6 +5468,12 @@ fn ill_typed_schema5_shapes_fail_closed_during_evaluation() {
             Some(V1_TERMINATOR),
         ),
         (
+            "CoreCallOp::SliceSortByKey",
+            core_call(CoreCallOp::SliceSortByKey { path: Vec::new() }),
+            SLICE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
             "CoreCallOp::SliceIndexRangeTo",
             core_call(CoreCallOp::SliceIndexRangeTo {
                 elem: U8_TY,

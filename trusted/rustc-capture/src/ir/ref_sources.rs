@@ -138,6 +138,7 @@ impl CoreCallOp {
             Self::SliceLen
             | Self::SliceCopyFromSlice { .. }
             | Self::SliceCopyWithin { .. }
+            | Self::SliceSortByKey { .. }
             | Self::SliceIsEmpty { .. }
             | Self::NumIsMultipleOf(_)
             | Self::NumNextMultipleOf(_)

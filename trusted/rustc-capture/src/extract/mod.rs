@@ -50,7 +50,9 @@ pub(crate) use types::{BodyDynInfo, check_trait_def_flags};
 pub use crate::mir_shared::{enum_id, struct_id};
 
 pub(crate) use atomic::mentions_core_atomic;
-pub(crate) use closures::check_static_closure_def;
+pub(crate) use closures::{
+    check_static_closure_def, closure_definition, is_closure_instance, with_closure_args,
+};
 pub(crate) use generics::{
     alpha_callable_owner_tag, alpha_normalized_def_paths, shadowed_external_crate_prefix,
     untrimmed_visible_def_path,

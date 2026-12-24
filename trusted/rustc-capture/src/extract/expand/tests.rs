@@ -18,7 +18,8 @@ use rustc_span::def_id::DefIndex;
 
 use super::*;
 use crate::{
-    extract::{enter_stub_scope, with_aliasing_mode},
+    capture::FeaturePolicy::Normal,
+    extract::{enter_stub_scope, extract_body_with_aliasing, with_aliasing_mode},
     family::lower::tests::{run_unit_tcx_on, run_unit_tcx_with},
 };
 
@@ -110,11 +111,15 @@ fn an_assumed_function_that_returns_a_reference_keeps_every_call() {
 }
 
 /// The library function that block 0 of `body` calls, listed or not.
-fn called<'tcx>(body: &mir::Body<'tcx>) -> ty::Instance<'tcx> {
+fn called<'tcx>(body: &mir::Body<'tcx>) -> Library<'tcx> {
     let term = body.basic_blocks[mir::START_BLOCK].terminator();
     let TerminatorKind::Call { func, .. } = &term.kind else { panic!("{term:?}") };
     let (def, args) = concrete_callee(func).unwrap();
-    ty::Instance::new_raw(def, args)
+    unlisted(def, args)
+}
+
+fn unlisted<'tcx>(def: DefId, args: ty::GenericArgsRef<'tcx>) -> Library<'tcx> {
+    Library { callee: ty::Instance::new_raw(def, args), def, path: String::new() }
 }
 
 /// The library body runs before the result is stored, so it must not be able
@@ -170,8 +175,8 @@ fn an_unsafe_function_runs_no_body() {
     let src = "pub fn f(o: Option<u32>) -> u32 { unsafe { o.unwrap_unchecked() } }";
     with_body(src, |tcx, body| {
         let env = TypingEnv::fully_monomorphized();
-        let (callee, _) = expandable_call(tcx, env, &body, mir::START_BLOCK).unwrap();
-        assert_eq!(library_body(tcx, env, callee).unwrap_err(), "it is unsafe to call");
+        let library = expandable_call(tcx, env, &body, mir::START_BLOCK).unwrap();
+        assert_eq!(library_body(tcx, env, &library).unwrap_err(), "it is unsafe to call");
     });
 }
 
@@ -181,8 +186,8 @@ fn an_unsafe_function_runs_no_body() {
 fn a_function_with_an_unsafe_part_runs_no_body() {
     with_body("pub fn f(o: &mut Option<u32>) { o.insert(3); }", |tcx, body| {
         let env = TypingEnv::fully_monomorphized();
-        let (callee, _) = expandable_call(tcx, env, &body, mir::START_BLOCK).unwrap();
-        let err = library_body(tcx, env, callee).unwrap_err();
+        let library = expandable_call(tcx, env, &body, mir::START_BLOCK).unwrap();
+        let err = library_body(tcx, env, &library).unwrap_err();
         let part = "core::option::Option::<T>::unwrap_unchecked";
         assert_eq!(err, format!("its MIR holds the body of the unsafe `{part}`"));
     });
@@ -274,7 +279,7 @@ fn no_other_library_function_has_unsafe_code() {
             let paths = defs.into_iter().map(|def| core_or_alloc_def_path(tcx, def).unwrap());
             paths.collect::<BTreeSet<_>>()
         };
-        assert_eq!(run.len(), 106, "{:#?}", paths(run.iter().copied().collect()));
+        assert_eq!(run.len(), 285, "{:#?}", paths(run.iter().copied().collect()));
         let (mut with_unsafe_code, mut without_body) = (Vec::new(), Vec::new());
         for def in run {
             let krate = tcx.crate_name(def.krate);
@@ -285,11 +290,18 @@ fn no_other_library_function_has_unsafe_code() {
                 None => without_body.push(def),
             }
         }
-        assert_eq!(paths(with_unsafe_code), BTreeSet::from(["core::mem::replace".into()]));
+        let known = [
+            "<core::ops::control_flow::ControlFlow<B, C> as core::cmp::PartialEq>::eq",
+            "core::mem::replace",
+            "core::mem::swap",
+        ];
+        assert_eq!(paths(with_unsafe_code), known.map(Into::into).into());
         // This one stands for a shim, whose body the compiler makes.
         let shim = "core::ops::function::FnOnce::call_once";
         assert_eq!(paths(without_body), BTreeSet::from([shim.into()]));
         let with_unsafe_parts = [
+            "core::iter::traits::iterator::Iterator::collect",
+            "core::iter::traits::iterator::Iterator::try_collect::{closure#0}",
             "core::option::Option::<T>::as_mut_slice",
             "core::option::Option::<T>::as_pin_mut",
             "core::option::Option::<T>::as_pin_ref",
@@ -353,6 +365,41 @@ fn the_unsafe_code_of_replace_is_a_copy_and_a_store() {
     });
 }
 
+/// The docs of this module say that the body of `mem::swap` never runs, because
+/// it calls an intrinsic that has no contract.
+#[test]
+fn a_body_that_holds_swap_is_refused() {
+    let src = "#![feature(iter_partition_in_place)]
+        pub fn f(xs: &mut [u8]) -> usize { xs.iter_mut().partition_in_place(|x| *x == 0) }";
+    with_body(src, |tcx, body| {
+        let (swap, holder) =
+            ("core::mem::swap", "core::iter::traits::iterator::Iterator::partition_in_place");
+        let mut holders = BTreeSet::new();
+        for_each_body(tcx, |path, body| {
+            let is_swap = |def| core_or_alloc_def_path(tcx, def).as_deref() == Some(swap);
+            if path == swap || parts(body).any(is_swap) {
+                holders.insert(path);
+            }
+        });
+        assert_eq!(holders, BTreeSet::from([swap, holder].map(Into::into)));
+
+        let env = TypingEnv::fully_monomorphized();
+        let expansion = expand_library_calls(tcx, env, &body);
+        assert!(expansion.sites.iter().any(|site| site.path == holder));
+        let intrinsic = "core::intrinsics::typed_swap_nonoverlapping";
+        let refused = expansion.body.basic_blocks.iter().filter_map(|block| {
+            let TerminatorKind::Call { func, .. } = &block.terminator().kind else { return None };
+            let (def, args) = concrete_callee(func)?;
+            let is_intrinsic = core_or_alloc_def_path(tcx, def).as_deref() == Some(intrinsic);
+            is_intrinsic.then(|| core_call_op(tcx, env, def, args).unwrap_err())
+        });
+        let refused: Vec<_> = refused.collect();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        let reason = format!("unsupported core/alloc call `{intrinsic}`");
+        assert!(refused[0].starts_with(&reason), "{refused:?}");
+    });
+}
+
 /// `tests/methods.rs` calls each method of `Option` and `Result` and each
 /// conversion whose body can run, except for those that are named here.
 #[test]
@@ -395,7 +442,6 @@ fn every_function_has_a_program() {
                 "core::option::Option::<T>::into_flat_iter",
                 "core::option::Option::<T>::iter",
                 "core::option::Option::<T>::iter_mut",
-                "core::result::Result::<&T, E>::cloned",
                 "core::result::Result::<&mut T, E>::cloned",
                 "core::result::Result::<&mut T, E>::copied",
                 "core::result::Result::<T, E>::as_deref_mut",
@@ -422,7 +468,7 @@ fn an_intrinsic_or_a_function_for_some_processors_runs_no_body() {
     ] {
         with_body(src, |tcx, body| {
             let env = TypingEnv::fully_monomorphized();
-            let err = library_body(tcx, env, called(&body)).unwrap_err();
+            let err = library_body(tcx, env, &called(&body)).unwrap_err();
             assert_eq!(err, reason);
         });
     }
@@ -431,17 +477,16 @@ fn an_intrinsic_or_a_function_for_some_processors_runs_no_body() {
 #[test]
 fn only_the_result_of_the_last_pass_runs() {
     with_body(ONE_CALL, |tcx, body| {
-        let optimized = tcx.instance_mir(called(&body).def);
+        let optimized = tcx.instance_mir(called(&body).callee.def);
         assert!(is_optimized_function(optimized));
         #[allow(deprecated)]
-        let changes: [fn(&mut mir::Body<'_>); 5] = [
+        let changes: [fn(&mut mir::Body<'_>); 4] = [
             |body| {
                 let error = rustc_span::ErrorGuaranteed::unchecked_error_guaranteed();
                 body.tainted_by_errors = Some(error);
             },
             |body| body.phase = MirPhase::Runtime(RuntimePhase::PostCleanup),
             |body| body.injection_phase = Some(body.phase),
-            |body| body.spread_arg = Some(mir::Local::from_usize(1)),
             |body| {
                 let own = body.local_decls[mir::RETURN_PLACE].ty;
                 let kind = rustc_hir::CoroutineKind::Coroutine(rustc_hir::Movability::Movable);
@@ -464,16 +509,16 @@ fn a_body_that_is_not_monomorphized_does_not_run() {
     with_body(src, |tcx, body| {
         let env = TypingEnv::fully_monomorphized();
         let callee = called(&body);
-        library_body(tcx, env, callee).unwrap();
+        library_body(tcx, env, &callee).unwrap();
         let no_pointer = tcx.mk_args(&[tcx.types.u32.into()]);
-        let err = library_body(tcx, env, ty::Instance::new_raw(callee.def_id(), no_pointer));
+        let err = library_body(tcx, env, &unlisted(callee.def, no_pointer));
         assert_eq!(err.unwrap_err(), "its MIR cannot be monomorphized");
     });
     with_body(ONE_CALL, |tcx, body| {
         let env = TypingEnv::fully_monomorphized();
-        let callee = called(&body).def_id();
+        let callee = called(&body).def;
         let own = ty::GenericArgs::identity_for_item(tcx, callee);
-        let err = library_body(tcx, env, ty::Instance::new_raw(callee, own));
+        let err = library_body(tcx, env, &unlisted(callee, own));
         assert_eq!(err.unwrap_err(), "its MIR is still generic or erroneous");
     });
 }
@@ -486,8 +531,8 @@ fn a_call_of_a_shim_stays_a_call() {
         pub fn f(x: u32) -> u32 { g.call_once((x,)) } fn g(x: u32) -> u32 { x }";
     with_body(src, |tcx, body| {
         let env = TypingEnv::fully_monomorphized();
-        let called = called(&body);
-        let callee = ty::Instance::try_resolve(tcx, env, called.def_id(), called.args);
+        let Library { callee, def, .. } = called(&body);
+        let callee = ty::Instance::try_resolve(tcx, env, def, callee.args);
         let callee = callee.unwrap().unwrap();
         assert!(matches!(callee.def, ty::InstanceKind::FnPtrShim(..)), "{callee:?}");
         assert!(expandable_call(tcx, env, &body, mir::START_BLOCK).is_none());
@@ -526,6 +571,88 @@ fn a_call_on_an_unwind_path_stays_a_call() {
     with_body(ONE_CALL, |tcx, mut body| {
         body.basic_blocks_mut()[mir::START_BLOCK].is_cleanup = true;
         assert_eq!(expanded(tcx, &body), [""; 0]);
+    });
+}
+
+/// Only a call with the ABI "rust-call" passes a tuple to be spread.
+#[test]
+fn a_spread_argument_needs_a_tuple() {
+    with_body(ONE_CALL, |tcx, mut body| {
+        let env = TypingEnv::fully_monomorphized();
+        let library = expandable_call(tcx, env, &body, mir::START_BLOCK).unwrap();
+        let mut callee = library_body(tcx, env, &library).unwrap();
+        callee.spread_arg = Some(mir::Local::from_usize(1));
+        let err =
+            splice(tcx, env, &mut body, mir::START_BLOCK, library.callee, callee).unwrap_err();
+        assert_eq!(err, "it spreads an argument that the call does not pass as a tuple");
+    });
+}
+
+/// A call that copies its argument tuple may leave the tuple in use, so the
+/// function gets copies of the fields.
+#[test]
+fn a_function_reads_the_fields_of_a_tuple_as_the_call_reads_the_tuple() {
+    with_body("pub fn f(_t: (u32, bool)) {}", |tcx, body| {
+        let fields = |tuple| format!("{:?}", tuple_fields(tcx, &body, &tuple).unwrap());
+        let moved = fields(mir::Operand::Move(local(1)));
+        assert_eq!(moved, "[move (_1.0: u32), move (_1.1: bool)]");
+        assert_eq!(fields(mir::Operand::Copy(local(1))), moved.replace("move", "copy"));
+    });
+}
+
+/// The body that the trait provides for `any` compares with a constant that the
+/// compiler promoted out of it. The compiler would look that constant up in the
+/// body that `any` resolves to. For a slice iterator that is another one, which
+/// has no such constant.
+#[test]
+fn a_promoted_constant_belongs_to_the_method_that_runs() {
+    /// The constants that a reference points to.
+    struct Referents<'tcx>(Vec<mir::Const<'tcx>>);
+    impl<'tcx> Visitor<'tcx> for Referents<'tcx> {
+        fn visit_const_operand(&mut self, constant: &mir::ConstOperand<'tcx>, _: mir::Location) {
+            self.0.extend(constant.const_.ty().is_ref().then_some(constant.const_));
+        }
+    }
+    fn promoted<'tcx>(body: &mir::Body<'tcx>) -> Vec<mir::Const<'tcx>> {
+        let mut found = Referents(Vec::new());
+        found.visit_body(body);
+        found.0
+    }
+    let src = "pub fn f(i: &mut std::slice::Iter<'_, u8>) -> bool { i.any(|x| *x == 0) }";
+    with_body(src, |tcx, body| {
+        let env = TypingEnv::fully_monomorphized();
+        let own = tcx.instance_mir(called(&body).callee.def);
+        let [mir::Const::Unevaluated(uv, _)] = promoted(own)[..] else { panic!("{own:?}") };
+        assert!(uv.promoted.is_some());
+        let args = called(&body).callee.args;
+        let resolved = ty::Instance::try_resolve(tcx, env, uv.def, args).unwrap().unwrap();
+        let resolved = resolved.def_id();
+        assert_ne!(resolved, uv.def);
+        assert!(tcx.promoted_mir(resolved).is_empty());
+        let library = expandable_call(tcx, env, &body, mir::START_BLOCK).unwrap();
+        assert_eq!(library.def, uv.def);
+        let library = library_body(tcx, env, &library).unwrap();
+        let [mir::Const::Val(..)] = promoted(&library)[..] else { panic!("{library:?}") };
+    });
+}
+
+/// `Iterator::try_fold` stops with a `ControlFlow`. The other modes build none.
+#[test]
+fn only_the_sequential_model_builds_a_control_flow() {
+    let src = "pub fn f() -> core::ops::ControlFlow<u8> { core::ops::ControlFlow::Break(1) }";
+    let options = |opts: &mut rustc_session::config::Options| {
+        opts.unstable_opts.mir_preserve_ub = true;
+    };
+    run_unit_tcx_with("control_flow", src, options, |tcx| {
+        let def = tcx.hir_body_owners().next().unwrap();
+        let body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+        let extract =
+            |mode| extract_body_with_aliasing(tcx, def, &body, Normal(&[]), false, mode).map(drop);
+        extract(ir::AliasingMode::NoAliasingV2).unwrap();
+        for mode in [ir::AliasingMode::TreeBorrowsV3, ir::AliasingMode::ConcurrentV2] {
+            let err = extract(mode).unwrap_err();
+            assert!(err.contains("unsupported rvalue aggregate"), "{mode:?}: {err}");
+        }
     });
 }
 
@@ -626,16 +753,16 @@ fn every_marked_local_is_dead_at_a_return() {
 fn blocks_behind_a_constant_switch_are_left_out() {
     with_body(TWO_MOVES, |tcx, mut body| {
         let env = TypingEnv::fully_monomorphized();
-        let (callee, _) = expandable_call(tcx, env, &body, mir::START_BLOCK).unwrap();
-        let mut library = library_body(tcx, env, callee).unwrap();
-        let before = library.basic_blocks.len();
-        let (switch, _) = arms(&library);
-        let term = library.basic_blocks_mut()[switch].terminator_mut();
+        let library = expandable_call(tcx, env, &body, mir::START_BLOCK).unwrap();
+        let mut callee = library_body(tcx, env, &library).unwrap();
+        let before = callee.basic_blocks.len();
+        let (switch, _) = arms(&callee);
+        let term = callee.basic_blocks_mut()[switch].terminator_mut();
         let TerminatorKind::SwitchInt { discr, .. } = &mut term.kind else { unreachable!() };
         let (is_some, span) = (mir::interpret::Scalar::from_i64(1), rustc_span::DUMMY_SP);
         *discr = mir::Operand::const_from_scalar(tcx, tcx.types.isize, is_some, span);
         let own = body.basic_blocks.len();
-        splice(tcx, env, &mut body, mir::START_BLOCK, callee, library).unwrap();
+        splice(tcx, env, &mut body, mir::START_BLOCK, library.callee, callee).unwrap();
         let added = &body.basic_blocks.raw[own..];
         // One of the two arms is gone, and the return and `unreachable` blocks
         // are new.
@@ -924,8 +1051,9 @@ fn library<'tcx>(
     body: &mir::Body<'tcx>,
 ) -> (ty::Instance<'tcx>, mir::Body<'tcx>) {
     let env = TypingEnv::fully_monomorphized();
-    let (callee, _) = expandable_call(tcx, env, body, mir::START_BLOCK).unwrap();
-    (callee, library_body(tcx, env, callee).unwrap())
+    let library = expandable_call(tcx, env, body, mir::START_BLOCK).unwrap();
+    let callee = library_body(tcx, env, &library).unwrap();
+    (library.callee, callee)
 }
 
 /// A callee that [`splice`] cannot place leaves the caller as it is.
@@ -1081,7 +1209,7 @@ fn a_plain_panic_erases_only_a_reference_made_for_it() {
     ];
     with_body(src, |tcx, body| {
         let env = TypingEnv::fully_monomorphized();
-        let (callee, _) = expandable_call(tcx, env, &body, mir::START_BLOCK).unwrap();
+        let callee = called(&body).callee;
         let library = tcx.instance_mir(callee.def).clone();
         let library = callee
             .try_instantiate_mir_and_normalize_erasing_regions(tcx, env, EarlyBinder::bind(library))
@@ -1140,10 +1268,10 @@ fn a_constant_without_fields_is_built_like_one_of_the_crate() {
         kinds
     };
     with_body(src, |tcx, body| {
-        let callee = called(&body);
-        assert_eq!(constants(tcx.instance_mir(callee.def)), (1, 0));
-        let library = library_body(tcx, TypingEnv::fully_monomorphized(), callee).unwrap();
-        assert_eq!(constants(&library), (0, 1));
+        let library = called(&body);
+        assert_eq!(constants(tcx.instance_mir(library.callee.def)), (1, 0));
+        let callee = library_body(tcx, TypingEnv::fully_monomorphized(), &library).unwrap();
+        assert_eq!(constants(&callee), (0, 1));
     });
 }
 
@@ -1319,9 +1447,11 @@ fn an_assumption_about_a_variant_is_a_test() {
     let src = "pub fn f(a: &Result<u8, u16>, b: &Result<u8, u16>) -> bool { a.eq(b) }";
     with_body(src, |tcx, body| {
         let env = TypingEnv::fully_monomorphized();
-        let called = called(&body);
-        let eq = ty::Instance::try_resolve(tcx, env, called.def_id(), called.args);
-        let mut library = library_body(tcx, env, eq.unwrap().unwrap()).unwrap();
+        let eq = called(&body);
+        let callee = ty::Instance::try_resolve(tcx, env, eq.def, eq.callee.args);
+        let callee = callee.unwrap().unwrap();
+        let eq = Library { callee, def: callee.def_id(), ..eq };
+        let mut library = library_body(tcx, env, &eq).unwrap();
         assert_eq!(variants::check(tcx, env, &library), Ok(()), "{library:?}");
 
         let mut assumptions = 0;

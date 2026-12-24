@@ -2274,7 +2274,8 @@ noncomputable def osSyncTerminatorsWellTypedV2 (body : Body) : Bool :=
 
 /-- Check that all intra-body `& -> *` raw-pointer derivations stay confined to
 `CoreCallOp.{unsafeCellGet, atomicAsPtr}` without pointer-offset arithmetic,
-`intToPtr`, or size-widening `ptrToPtr` casts. -/
+`intToPtr`, size-widening `ptrToPtr` casts, or any other operation that gives a
+raw pointer more reach (`rawPtrsKeepExtentV2`). -/
 noncomputable def rawPtrsConfinedToUnsafeCellV2 (body : Body) : Bool :=
   body.basicBlocks.all (fun bb =>
     let stmtsOk := bb.statements.all (fun stmt =>
@@ -2311,7 +2312,8 @@ noncomputable def rawPtrsConfinedToUnsafeCellV2 (body : Body) : Bool :=
       | .coreCall (.ptrWrappingByteAdd _ _) _ _ _ _
       | .coreCall (.ptrWrappingByteSub _ _) _ _ _ _ => false
       | _ => true
-    stmtsOk && termOk)
+    stmtsOk && termOk) &&
+    rawPtrsKeepExtentV2 body
 
 /-- Closed-world callee admission predicate for concurrent MIR execution:
 permits `unsafe fn` callees (discharged jointly in closed-world traces),

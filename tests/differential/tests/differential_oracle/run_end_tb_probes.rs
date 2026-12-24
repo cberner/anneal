@@ -255,6 +255,28 @@ pub fn write_behind(x: &&mut u8) {
     let x = &raw const *x as *const *mut u8;
     unsafe { **x = 2 };
 }
+
+// Function pointers, which the caller can call.
+
+pub fn make_fn(address: &usize) -> fn() -> u8 {
+    let p = &raw const *address;
+    unsafe { *(p as *const fn() -> u8) }
+}
+
+pub fn store_fn(slot: &mut fn() -> u8, address: &usize) {
+    let p = &raw mut *slot;
+    unsafe { *(p as *mut usize) = *address };
+}
+
+pub fn copy_fn(slot: &mut fn() -> u8, function: &fn() -> u8) {
+    let p = &raw mut *slot;
+    unsafe { *p = *function };
+}
+
+pub fn pick_fn(table: &[fn() -> u8; 1]) -> fn() -> u8 {
+    let p = &raw const *table;
+    unsafe { (*p)[0] }
+}
 "#;
 
 const MIRI_WRAPPERS: &str = r#"
@@ -467,6 +489,28 @@ pub fn miri_write_behind_ub() -> u8 {
     write_behind(&x);
     *shared
 }
+fn five() -> u8 {
+    5
+}
+fn six() -> u8 {
+    6
+}
+pub fn miri_make_fn_ub() -> u8 {
+    make_fn(&black_box(0x1000))()
+}
+pub fn miri_store_fn_ub() -> u8 {
+    let mut f: fn() -> u8 = five;
+    store_fn(&mut f, &black_box(0x1000));
+    f()
+}
+pub fn miri_copy_fn() -> u8 {
+    let mut f: fn() -> u8 = five;
+    copy_fn(&mut f, &(six as fn() -> u8));
+    f()
+}
+pub fn miri_pick_fn() -> u8 {
+    pick_fn(&[five])()
+}
 "#;
 
 const RUN_END_LEAN: &str = "
@@ -608,7 +652,8 @@ fn run_end_tb_differential_probes_pass_live() {
     // Allocations 2 and 4 have the byte 1, and the allocations 3 and 8 a
     // reference to them. Allocation 5 is `Some(1)`, allocation 7 a `Slot` with
     // `used` and the value 1, and allocation 9 a `Window` to allocation 2.
-    // Allocation 10 has eight bytes, or a `Cell<usize>`.
+    // Allocation 10 has eight bytes, or a `Cell<usize>`, allocation 11 the
+    // integer 0x1000, and the allocations 12 and 13 the address of a function.
     let query = |pointers: &[u64], byte, used: u8, config| {
         let caller_mem = vec![
             allocation(2, 0, &[1], None),
@@ -620,6 +665,9 @@ fn run_end_tb_differential_probes_pass_live() {
             allocation(8, 3, &[0; 8], Some(4)),
             window(),
             allocation(10, 3, &[1, 0, 0, 0, 0, 0, 0, 0], None),
+            allocation(11, 3, &[0, 0x10, 0, 0, 0, 0, 0, 0], None),
+            allocation(12, 3, &[1, 0, 0, 0, 0, 0, 0, 0], Some(0)),
+            allocation(13, 3, &[1, 0, 0, 0, 0, 0, 0, 0], Some(0)),
         ];
         on(pointers, byte, caller_mem)
     };
@@ -695,6 +743,10 @@ fn run_end_tb_differential_probes_pass_live() {
             Impossible,
             Faults,
         ),
+        ("make_fn_ub", "make_fn", with(&[11], None), Undefined, Refused),
+        ("store_fn_ub", "store_fn", with(&[12, 11], None), Undefined, Refused),
+        ("copy_fn", "copy_fn", with(&[12, 13], None), Reads(6), Returns),
+        ("pick_fn", "pick_fn", with(&[12], None), Reads(5), Returns),
     ];
 
     let source = work_dir.join("run_end_tb.rs");

@@ -256,8 +256,7 @@ pub fn ub_rust_called_as_extern_system() -> u32 {
     bad(41)
 }
 
-pub fn ub_extern_c_forged_int() -> u32 {
-    let f: extern "C" fn(u32) -> u32 = unsafe { core::mem::transmute(0x1000usize) };
+pub fn ub_extern_c_forged_int(f: extern "C" fn(u32) -> u32) -> u32 {
     f(1)
 }
 
@@ -367,18 +366,22 @@ fn ffi_abi_call_differential_probes_pass_live() {
     ];
 
     // Deliberate-UB ABI mismatch and forged/wrong-sig probes:
-    // (id, fn_name, rust_ret_ty).
-    let ub_probes: [(&str, &str, &str); 6] = [
-        ("ub_c_as_rust", "ub_extern_c_called_as_rust", "u32"),
-        ("ub_rust_as_c", "ub_rust_called_as_extern_c", "u32"),
-        ("ub_sys_as_rust", "ub_extern_system_called_as_rust", "u32"),
-        ("ub_rust_as_sys", "ub_rust_called_as_extern_system", "u32"),
-        ("ub_c_forged", "ub_extern_c_forged_int", "u32"),
-        ("ub_c_wrong_sig", "ub_extern_c_wrong_sig", "u64"),
+    // (id, fn_name, fn args, rust_ret_ty).
+    let ub_probes: [(&str, &str, &[u128], &str); 6] = [
+        ("ub_c_as_rust", "ub_extern_c_called_as_rust", &[], "u32"),
+        ("ub_rust_as_c", "ub_rust_called_as_extern_c", &[], "u32"),
+        ("ub_sys_as_rust", "ub_extern_system_called_as_rust", &[], "u32"),
+        ("ub_rust_as_sys", "ub_rust_called_as_extern_system", &[], "u32"),
+        ("ub_c_forged", "ub_extern_c_forged_int", &[0x1000], "u32"),
+        ("ub_c_wrong_sig", "ub_extern_c_wrong_sig", &[], "u64"),
     ];
 
     let query_of = |args: &[u128]| LeanQuery {
         args: args.iter().map(|&bits| scalar_val(LeanIntWidth::I32, bits)).collect(),
+        caller_mem: vec![],
+    };
+    let ub_query_of = |args: &[u128]| LeanQuery {
+        args: args.iter().map(|&bits| scalar_val(LeanIntWidth::Isize, bits)).collect(),
         caller_mem: vec![],
     };
 
@@ -402,8 +405,8 @@ fn ffi_abi_call_differential_probes_pass_live() {
         "theorem case_conservative_c_as_sys : isUnsupported (runCase \
          prog_conservative_c_called_as_system {q_41}) = true := by decide +kernel\n"
     ));
-    for (id, func, _) in &ub_probes {
-        let q_lit = render_lean_query_literal(&query_of(&[]));
+    for (id, func, args, _) in &ub_probes {
+        let q_lit = render_lean_query_literal(&ub_query_of(args));
         batch_lean.push_str(&format!(
             "theorem case_{id} : isUb (runCase prog_{func} {q_lit}) = true := by decide +kernel\n"
         ));
@@ -440,8 +443,8 @@ fn ffi_abi_call_differential_probes_pass_live() {
         "theorem case_tb_conservative_c_as_sys : isUnsupportedTb (runCaseTb \
          prog_conservative_c_called_as_system {q_41}) = true := by decide +kernel\n"
     ));
-    for (id, func, _) in &ub_probes {
-        let q_lit = render_lean_query_literal(&query_of(&[]));
+    for (id, func, args, _) in &ub_probes {
+        let q_lit = render_lean_query_literal(&ub_query_of(args));
         batch_tb.push_str(&format!(
             "theorem case_tb_{id} : isUbTb (runCaseTb prog_{func} {q_lit}) = true := by \
              decide +kernel\n"
@@ -465,8 +468,13 @@ fn ffi_abi_call_differential_probes_pass_live() {
     miri_src.push_str(
         "\npub fn miri_conservative_c_as_sys() -> u32 { conservative_c_called_as_system(core::hint::black_box(41_u32)) }\n",
     );
-    for (id, func, ret_ty) in &ub_probes {
-        miri_src.push_str(&format!("\npub fn miri_{id}() -> {ret_ty} {{ {func}() }}\n"));
+    for (id, func, args, ret_ty) in &ub_probes {
+        let call_args = args
+            .iter()
+            .map(|bits| format!("unsafe {{ core::mem::transmute({bits:#x}_usize) }}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        miri_src.push_str(&format!("\npub fn miri_{id}() -> {ret_ty} {{ {func}({call_args}) }}\n"));
     }
     let miri_src_path = work_dir.join("ffi_abi_miri.rs");
     fs::write(&miri_src_path, miri_src).expect("write Miri source");
@@ -497,7 +505,7 @@ fn ffi_abi_call_differential_probes_pass_live() {
         Expectation::Pass,
         Some(MirValue::Int { int_kind: IntKind::U32, bits: 42 }),
     ));
-    for (id, _, _) in &ub_probes {
+    for (id, ..) in &ub_probes {
         miri_cases.push(mk_miri_case(
             id,
             &miri_src_path,
@@ -561,12 +569,12 @@ fn ffi_abi_call_differential_probes_pass_live() {
     );
     assert!(!c_as_sys_v.blocks_merge, "conservative_c_as_sys: verdict={c_as_sys_v:?}");
 
-    for (id, func, _) in &ub_probes {
+    for (id, func, args, _) in &ub_probes {
         let lean_leg = LegOutcome::Ub("lean_undefined".into());
         let miri_leg = observed_to_leg(&miri_outcomes[*id]);
         let body_id = compiled.body_ids_by_fn[*func];
         let mirror_leg = env
-            .run_mir_eval_query(&cap_dir, &compiled.capture_json, body_id, &query_of(&[]))
+            .run_mir_eval_query(&cap_dir, &compiled.capture_json, body_id, &ub_query_of(args))
             .unwrap_or_else(|| LegOutcome::Unsupported("mir_eval_not_opted_in".into()));
         let v = classify_three_way(&miri_leg, &lean_leg, &mirror_leg, true, false);
         assert!(

@@ -297,11 +297,10 @@ const SHARED_WRITES: &str = r#"
 "#;
 
 /// Under Tree Borrows, `held` above dies when `rewrite` writes, so no claim may
-/// hold about these safe functions. A claim about `rewrite` is refuted only by
-/// an entry state in which `p.m` leads back to `*p`, where the write is
-/// undefined as well (#148). So `ValidEntryArgsTb` must hold for that state.
-/// `rewrite_behind_mut` has such states too, but the model already refuses it
-/// when it reads `*p`, in every state.
+/// hold about these safe functions. The machine refuses `rewrite` at the end of
+/// the run (`tbReadOnlyKept`). In an entry state in which `p.m` leads back to
+/// `*p`, the write itself is undefined. `rewrite_behind_mut` has such states too,
+/// but the model already refuses it when it reads `*p`, in every state.
 #[test]
 fn writes_behind_shared_references_have_no_tree_borrows_claim_live() {
     let env = LiveV2Env::prepare();
@@ -345,7 +344,7 @@ fn writes_behind_shared_references_have_no_tree_borrows_claim_live() {
     // Allocation 1 refers to the `Outer` 2, whose `m` leads to `target`, and the
     // `Holder` 3 refers to the byte 4.
     for (func, arg, target, outcome) in [
-        ("rewrite", 2, 3, "ends"),
+        ("rewrite", 2, 3, "refused"),
         ("rewrite", 2, 2, "undefined"),
         ("rewrite_behind_mut", 1, 3, "refused"),
         ("rewrite_behind_mut", 1, 2, "refused"),

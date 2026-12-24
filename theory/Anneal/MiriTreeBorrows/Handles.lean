@@ -594,8 +594,12 @@ theorem vec_places_kept {st : StateTb} {ty : MirTy} {v : Val} {tag : TbTagVal}
   unfold tbPlacesKept
   dsimp only
   rw [filter_none fun p hp => (hnow p hp).2.1, List.append_nil]
-  refine and_true (and_true (and_true (and_true (all_of fun r hr => ?_)
-    (all_of fun r hr => ?_)) rfl) (hpairs _ _)) rfl
+  refine and_true (and_true (and_true (and_true (and_true
+    (all_of fun r hr => ?_) (all_of fun r hr => ?_)) rfl) (hpairs _ _)) rfl)
+    (by
+      unfold tbPlacesBefore
+      rw [filter_none fun p hp => (hbefore p hp).2.1]
+      exact Bool.or_true _)
   · let ⟨hpart, husable⟩ := hparts _ r hr
     exact and_true husable (hagrees hpart (fun _ _ => rfl) hbefore)
   · let ⟨hpart, _⟩ := hparts _ r hr

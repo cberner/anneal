@@ -81,6 +81,8 @@ mod slice_ops;
 mod slices_and_arrays;
 #[path = "ops/statics.rs"]
 mod statics;
+#[path = "ops/stored_cells.rs"]
+mod stored_cells;
 #[path = "ops/structs_and_tuples.rs"]
 mod structs_and_tuples;
 #[path = "ops/structural.rs"]

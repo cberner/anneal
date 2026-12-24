@@ -1026,7 +1026,9 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     callerRawPtrAliasing until caller-side provenance narrowing is modeled), \
     and root-tagged references stored inside caller pointees under shallow \
     entry retags (retaining callerNestedRefAliasing on bodies whose return or \
-    argument locals hold a reference behind another pointer); \
+    argument locals hold a reference behind another pointer, except that a run \
+    that uses a raw pointer and writes to a place that its caller shares \
+    through such a reference is refused); \
     a caller of a safe function whose memory has bytes of a pointer where no \
     parameter type stores one is represented by the same bytes without \
     provenance, and an unsafe function that needs its caller to have no such \

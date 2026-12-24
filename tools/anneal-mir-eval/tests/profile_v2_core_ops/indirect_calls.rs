@@ -1,0 +1,307 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Calls that reach a captured body in another way than by its name: `!=`
+//! through `eq`, the comparison and clone wrappers of `core`, function
+//! pointers, and trait objects.
+
+use anneal_mir_eval::TargetLayout;
+
+use super::{
+    targets::{Target, on_each_target},
+    *,
+};
+
+fn ret() -> Value {
+    json!({ "kind": "ret" })
+}
+
+fn deref_place(local: usize) -> Value {
+    copy_place(local, &[json!({ "kind": "deref" })])
+}
+
+/// The program `f(args..) { call }`, whose call returns to a block that
+/// returns, and the callee body 1.
+fn calling(ret_ty: &Ty, args: &[Ty], call: Value, callee: Value) -> Value {
+    let mut locals = vec![ret_ty.clone()];
+    locals.extend_from_slice(args);
+    program(&[body(args.len(), &locals, &[block(&[], call), block(&[], ret())]), callee])
+}
+
+fn call(kind: &str, fields: Value, args: usize) -> Value {
+    let operands: Vec<Value> = (1..=args).map(mv).collect();
+    let mut call = json!({
+        "kind": kind, "args": operands, "dst": 0, "target": 1, "unwind": "continue",
+    });
+    call.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+    call
+}
+
+/// `fn eq(a: &u8, b: &u8) -> bool { *a == *b }`.
+fn eq_body() -> Value {
+    let byte_ref = reference(SHARED, U8);
+    let same = json!({
+        "kind": "binary", "op": "eq", "left": deref_place(1), "right": deref_place(2),
+    });
+    body(2, &[Ty::Bool, byte_ref.clone(), byte_ref], &[block(&[assign(0, same)], ret())])
+}
+
+#[test]
+fn not_equal_negates_the_equality_of_the_callee() {
+    on_each_target(|on| {
+        let byte_ref = reference(SHARED, U8);
+        let call = call("call_ne", json!({ "eq_callee": 1 }), 2);
+        let program = calling(&Ty::Bool, &[byte_ref.clone(), byte_ref], call, eq_body());
+        let differ = |a, b| on.run(program.clone(), &[ptr(1, a), ptr(1, b)], &on.memory()).0;
+        assert_eq!(differ(0, 1), Returned(Val::Bool(true)));
+        assert_eq!(differ(1, 1), Returned(Val::Bool(false)));
+    });
+}
+
+/// `&a == &b` compares `a` with `b`. The caller holds references to
+/// references, which a signature may not have.
+#[test]
+fn comparing_references_compares_what_they_point_to() {
+    on_each_target(compare_through_references);
+}
+
+fn compare_through_references(on: Target) {
+    let byte_ref = reference(SHARED, U8);
+    let outer = reference(SHARED, byte_ref.clone());
+    let borrow = |dst, src| {
+        let place = json!({ "local": src, "projection": [] });
+        assign(dst, json!({ "kind": "ref", "mutability": "shared", "place": place }))
+    };
+    for negate in [false, true] {
+        let via = json!({ "kind": "ref_partial_eq", "negate": negate });
+        let mut call = call("call_via", json!({ "via": via, "callee": 1 }), 0);
+        call["args"] = json!([mv(3), mv(4)]);
+        let locals = [Ty::Bool, byte_ref.clone(), byte_ref.clone(), outer.clone(), outer.clone()];
+        let blocks = [block(&[borrow(3, 1), borrow(4, 2)], call), block(&[], ret())];
+        let program = program(&[body(2, &locals, &blocks), eq_body()]);
+        let compare = |a, b| on.run(program.clone(), &[ptr(1, a), ptr(1, b)], &on.memory()).0;
+        assert_eq!(compare(2, 2), Returned(Val::Bool(!negate)));
+        assert_eq!(compare(2, 3), Returned(Val::Bool(negate)));
+    }
+}
+
+/// `<`, `<=`, `>` and `>=` from a `partial_cmp` that returns a constant.
+#[test]
+fn ordering_operators_read_the_result_of_partial_cmp() {
+    on_each_target(ordering_operators);
+}
+
+fn ordering_operators(on: Target) {
+    use anneal_mir_eval::OrderingVal::{Equal, Greater, Less};
+    let byte_ref = reference(SHARED, U8);
+    let variants = [strukt(201, 2, 0, &[]), strukt(202, 2, 0, &[(1, Ty::Ordering)])];
+    let maybe_ordering = tagged(200, 2, 0, &variants);
+    let outcomes = [None, Some(Less), Some(Equal), Some(Greater)];
+    for (greater, or_equal, want) in [
+        (false, false, [false, true, false, false]),
+        (false, true, [false, true, true, false]),
+        (true, false, [false, false, false, true]),
+        (true, true, [false, false, true, true]),
+    ] {
+        for (outcome, want) in outcomes.into_iter().zip(want) {
+            let tag = |ord| match ord {
+                Less => 255,
+                Equal => 0,
+                Greater => 1,
+            };
+            let ordering =
+                json!({ "kind": "aggregate_ordering", "tag_bits": outcome.map_or(0, tag) });
+            let fields = if outcome.is_some() { json!([mv(3)]) } else { json!([]) };
+            let value = json!({
+                "kind": "aggregate_adt_enum", "ty": maybe_ordering,
+                "variant_idx": usize::from(outcome.is_some()), "fields": fields,
+            });
+            let locals = [maybe_ordering.clone(), byte_ref.clone(), byte_ref.clone(), Ty::Ordering];
+            let stmts = [assign(3, ordering), assign(0, value)];
+            let callee = body(2, &locals, &[block(&stmts, ret())]);
+            let via = json!({ "kind": "partial_ord", "greater": greater, "or_equal": or_equal });
+            let call = call("call_via", json!({ "via": via, "callee": 1 }), 2);
+            let program = calling(&Ty::Bool, &[byte_ref.clone(), byte_ref.clone()], call, callee);
+            let got = on.run(program, &[ptr(1, 0), ptr(1, 1)], &on.memory()).0;
+            assert_eq!(got, Returned(Val::Bool(want)), "{outcome:?} {greater} {or_equal}");
+        }
+    }
+}
+
+/// `Option::map` and the like have a rule only for Tree Borrows.
+#[test]
+fn wrappers_that_call_a_closure_are_refused() {
+    on_each_target(|on| {
+        let callee = body(1, &[U8, U8], &[block(&[assign(0, usage(cp(1)))], ret())]);
+        for kind in ["option_map", "windows_all", "mapped_sum"] {
+            let call = call("call_via", json!({ "via": { "kind": kind }, "callee": 1 }), 1);
+            let program = calling(&option(U8), &[option(U8)], call, callee.clone());
+            assert_eq!(on.run(program, &[some(Val::u8(7))], &[]).0, Unsupported, "{kind}");
+        }
+    });
+}
+
+/// `Box::clone` allocates before it calls `T::clone`, and frees the new buffer
+/// if that unwinds.
+#[test]
+fn cloning_a_box_fills_or_frees_its_new_buffer() {
+    on_each_target(clone_a_box);
+}
+
+fn clone_a_box(on: Target) {
+    let byte_box = Ty::Box { pointee: Box::new(U8) };
+    let arg = reference(SHARED, byte_box.clone());
+    let clone_with = |callee_block: Value| {
+        let callee = body(
+            1,
+            &[U8, reference(SHARED, U8)],
+            &[callee_block, block(&[assign(0, usage(deref_place(1)))], ret())],
+        );
+        let via = json!({ "kind": "box_clone", "pointee": U8 });
+        let call = call("call_via", json!({ "via": via, "callee": 1 }), 1);
+        let program = calling(&byte_box, std::slice::from_ref(&arg), call, callee);
+        on.run(program, &[ptr(5, 0)], &on.memory())
+    };
+    let (got, mem) = clone_with(block(&[], json!({ "kind": "goto", "block": 1 })));
+    assert_eq!(got, Returned(Val::BoxPtr { ptr: at(7, 0), len: None }));
+    let copy = mem.iter().find(|alloc| alloc.alloc_id == 7).unwrap();
+    assert_eq!(copy.bytes, [AllocByte::Init { byte: 31, prov: None }]);
+
+    let panic = json!({
+        "kind": "assert", "cond": constant(&Ty::Bool, 0), "expected": true,
+        "msg": { "kind": "bounds_check" }, "target": 1, "unwind": "continue",
+    });
+    let (got, mem) = clone_with(block(&[], panic));
+    assert_eq!((got, mem), (Unwound, on.memory()));
+}
+
+/// `f(p, x) { p(x) }` for a function pointer `p` and the callee
+/// `g(x: u8) -> u8 { x }` with the given ABI.
+fn call_pointer(on: Target, abi: Value, callee_abi: Value, arg: &Ty, pointer: Val) -> Got {
+    let callee = {
+        let mut callee = body(1, &[U8, U8], &[block(&[assign(0, usage(mv(1)))], ret())]);
+        callee["abi"] = callee_abi;
+        callee
+    };
+    let mut call = call("call_indirect", json!({ "abi": abi, "func": mv(1) }), 0);
+    call["args"] = json!([mv(2)]);
+    let program = calling(&U8, &[Ty::FnPtr { id: 1 }, arg.clone()], call, callee);
+    let val = if *arg == U8 { Val::u8(9) } else { Val::u16(9) };
+    on.run(program, &[pointer, val], &[]).0
+}
+
+#[test]
+fn function_pointers_call_the_function_that_they_name() {
+    on_each_target(function_pointers);
+}
+
+fn function_pointers(on: Target) {
+    let rust = json!({ "kind": "rust" });
+    let c = json!({ "kind": "c", "unwind": false });
+    let to = |callee: u64| {
+        Val::Ptr(PtrVal { alloc_id: Some(0), offset_bytes: callee + 1, width: IntWidth::Isize })
+    };
+    let call = |abi: &Value, callee_abi: &Value, arg: &Ty, pointer| {
+        call_pointer(on, abi.clone(), callee_abi.clone(), arg, pointer)
+    };
+    assert_eq!(call(&rust, &rust, &U8, to(1)), Returned(Val::u8(9)));
+    assert_eq!(call(&c, &c, &U8, to(1)), Returned(Val::u8(9)));
+    // The wrong ABI, the wrong signature, and an address that is no function.
+    assert_eq!(call(&c, &rust, &U8, to(1)), Undefined(None));
+    assert_eq!(call(&rust, &rust, &U16, to(1)), Undefined(None));
+    assert_eq!(call(&rust, &rust, &U8, Val::usize_val(4096)), Undefined(None));
+    // The program was not captured with that function.
+    assert_eq!(call(&rust, &rust, &U8, to(2)), Unsupported);
+    let unwinding = json!({ "kind": "c", "unwind": true });
+    assert_eq!(call(&unwinding, &c, &U8, to(1)), Unsupported);
+}
+
+/// `let p: fn(u8) -> u8 = g; p(x)`.
+#[test]
+fn a_reified_function_can_be_called() {
+    on_each_target(call_reified);
+}
+
+fn call_reified(on: Target) {
+    let ptr_ty = Ty::FnPtr { id: 1 };
+    let item = json!({ "kind": "constant", "ty": { "kind": "fn_def", "id": 3 }, "lit": { "kind": "zero_sized" } });
+    let reify = json!({ "kind": "reify_fn_ptr", "callee": 1, "operand": item, "ty": ptr_ty });
+    let mut call = call("call_indirect", json!({ "func": mv(2) }), 1);
+    call["args"] = json!([mv(1)]);
+    let blocks = [block(&[assign(2, reify)], call), block(&[], ret())];
+    let double = json!({ "kind": "binary", "op": "add", "left": cp(1), "right": cp(1) });
+    let program = program(&[
+        body(1, &[U8, U8, ptr_ty], &blocks),
+        body(1, &[U8, U8], &[block(&[assign(0, double)], ret())]),
+    ]);
+    assert_eq!(on.run(program, &[Val::u8(9)], &[]).0, Returned(Val::u8(18)));
+}
+
+/// The address of a function is one more than the index of its body, and the
+/// pointers of the target must hold it.
+#[test]
+fn a_function_beyond_the_address_space_has_no_pointer() {
+    on_each_target(|on| {
+        let pointer_to = |callee: u64| {
+            let ty = Ty::FnPtr { id: 1 };
+            let lit = json!({ "kind": "fn_ptr", "callee": callee });
+            let pointer = json!({ "kind": "constant", "ty": ty, "lit": lit });
+            let body = body(0, &[ty], &[block(&[assign(0, usage(pointer))], ret())]);
+            on.run(program(&[body]), &[], &[]).0
+        };
+        let last = TargetLayout::current().usize_max();
+        let highest = PtrVal { alloc_id: Some(0), offset_bytes: last, width: IntWidth::Isize };
+        assert_eq!(pointer_to(last - 1), Returned(Val::Ptr(highest)));
+        assert_eq!(pointer_to(last), Unsupported);
+    });
+}
+
+/// `fn f(x: &u8) -> u8 { let d: &dyn Trait = x; d.method() }`, where the
+/// receiver of `method` is `&mut self` if `takes_mut`.
+fn call_method(on: Target, takes_mut: bool, receiver: &str, slot: usize) -> Got {
+    let m = if receiver == "mut" { MUT } else { SHARED };
+    let object = reference(m, Ty::DynTrait { trait_id: 9 });
+    let unsize = json!({
+        "kind": "cast", "cast_kind": "unsize", "operand": mv(1), "ty": object,
+    });
+    let mut call = call("vtable_call", json!({ "trait_id": 9, "slot_idx": slot }), 0);
+    call["args"] = json!([mv(2)]);
+    let blocks = [block(&[assign(2, unsize)], call), block(&[], ret())];
+    let self_ty = reference(if takes_mut { MUT } else { SHARED }, U8);
+    let mut program = program(&[
+        body(1, &[U8, reference(m, U8), object], &blocks),
+        body(1, &[U8, self_ty], &[block(&[assign(0, usage(deref_place(1)))], ret())]),
+    ]);
+    program["vtables"] = json!([{
+        "trait_id": 9, "concrete_ty": U8, "size": 1, "align_log2": 0,
+        "methods": [{ "slot_idx": 3, "callee": 1, "requires_mut": takes_mut }],
+    }]);
+    on.run(program, &[ptr(1, 4)], &on.memory()).0
+}
+
+#[test]
+fn trait_objects_call_the_method_of_their_type() {
+    on_each_target(|on| {
+        assert_eq!(call_method(on, false, "shared", 3), Returned(Val::u8(5)));
+        assert_eq!(call_method(on, false, "mut", 3), Returned(Val::u8(5)));
+        assert_eq!(call_method(on, true, "mut", 3), Returned(Val::u8(5)));
+        assert_eq!(call_method(on, true, "shared", 3), Undefined(None));
+        assert_eq!(call_method(on, false, "shared", 4), Undefined(None));
+    });
+}
+
+/// A value whose type the capture has no vtable for cannot become an object.
+#[test]
+fn unsizing_needs_a_captured_vtable() {
+    let object = reference(SHARED, Ty::DynTrait { trait_id: 9 });
+    let unsize = json!({
+        "kind": "cast", "cast_kind": "unsize", "operand": mv(1), "ty": object,
+    });
+    let entry = body(1, &[object, reference(SHARED, U8)], &[block(&[assign(0, unsize)], ret())]);
+    assert_eq!(run(entry, &[ptr(1, 0)], &[alloc(1, SHARED, &[1])]).0, Unsupported);
+}

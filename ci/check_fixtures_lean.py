@@ -487,6 +487,11 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
             "<&[u8] as byte_slice::SplitByteSlice>::split_at_unchecked",
         ),
     },
+    "profile_v3_simd_raw_pointers": {
+        "crate_name": "simd_raw_pointers_demo",
+        "edition": "2024",
+        "experimental_tree_borrows": True,
+    },
 }
 
 

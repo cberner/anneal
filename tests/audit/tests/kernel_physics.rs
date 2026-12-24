@@ -212,7 +212,12 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   result of a comparison with wildcards.
 /// - `964 -> 968`: the wildcard case of `tableLe` in ConstTableV2 adds three
 ///   splitters, and `ByteIterV2.receiver` adds one.
-const MAX_SPARSE_CASES_ON: usize = 968;
+/// - `968 -> 962`: this constant was stale since #234, which left 959. Three
+///   are new: the proofs about Tree Borrows use the memory frames of
+///   Generic.MemFrameExt, which is now bundled. Its `SizedRefValidInMem` and
+///   `clearPaddingByMask` match with wildcards. So does `joinRoots` in
+///   MiriTreeBorrows.Entry, which restates a match of a trusted function.
+const MAX_SPARSE_CASES_ON: usize = 962;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

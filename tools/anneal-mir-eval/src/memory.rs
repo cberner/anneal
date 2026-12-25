@@ -29,7 +29,7 @@ pub(crate) use self::{
     heap::{
         Owned, OwnedBuffers, buffer_readable, dangling_ptr, drop_elems, drop_value,
         entry_args_disjoint, entry_ownership_ok, free_buffer, owned_buffer_valid, owned_valid,
-        values_disjoint,
+        read_elems, values_disjoint,
     },
     ref_holders::{leaves_caller_safe, refs_fault},
 };

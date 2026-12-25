@@ -331,6 +331,11 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "panic": "abort",
     },
     "profile_v2_vec_enum": {"crate_name": "vec_enum_demo", "panic": "abort"},
+    "profile_v2_vec_ops": {
+        "crate_name": "vec_ops_demo",
+        "edition": "2024",
+        "panic": "abort",
+    },
     "profile_v2_zerocopy": {
         "crate_name": "zerocopy",
         "source_kind": "zerocopy",

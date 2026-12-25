@@ -29,6 +29,10 @@ mod alloc_and_heap;
 mod array_access;
 #[path = "profile_v2_e2e/arrays_and_indexing.rs"]
 mod arrays_and_indexing;
+#[path = "profile_v2_e2e/btree_set.rs"]
+mod btree_set;
+#[path = "profile_v2_e2e/auto_safety.rs"]
+mod auto_safety;
 #[path = "profile_v2_e2e/byte_order.rs"]
 mod byte_order;
 #[path = "profile_v2_e2e/common.rs"]
@@ -125,6 +129,26 @@ fn verifies_slice_and_vec_index_panic_twins() {
 #[test]
 fn verifies_profile_v2_slice_struct_copy_and_rejects_wrong_oob() {
     arrays_and_indexing::verifies_profile_v2_slice_struct_copy_and_rejects_wrong_oob();
+}
+
+#[test]
+fn verifies_table_lookups_and_rejects_a_larger_entry() {
+    table_lookups::verifies_table_lookups_and_rejects_a_larger_entry();
+}
+
+#[test]
+fn verifies_profile_v2_safe_code_without_user_input() {
+    auto_safety::verifies_safe_code_without_user_input();
+}
+
+#[test]
+fn rejects_profile_v2_unchecked_index_without_user_input() {
+    auto_safety::rejects_an_unchecked_index();
+}
+
+#[test]
+fn refuses_automatic_profile_v2_proofs_for_other_layouts() {
+    auto_safety::refuses_other_layouts();
 }
 
 #[cfg(unix)]

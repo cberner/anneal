@@ -1,0 +1,227 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/StructuralContracts.lean`.
+
+[[guards]]
+guard_id = "structural_read_buf_provenance"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "readBufBytesV2 requires provenance to read bytes"
+anchor = '''
+    | none => .error .undefined
+    | some aid =>
+      readBytes m'''
+replacement = '''
+    | none => .ok []
+    | some aid =>
+      readBytes m'''
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_read_buf_provenance"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_write_buf_provenance"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "writeBufBytesV2 requires provenance to write bytes"
+anchor = '''
+    | none => .error .undefined
+    | some aid =>
+      writeBytes m'''
+replacement = '''
+    | none => .ok m
+    | some aid =>
+      writeBytes m'''
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_write_buf_provenance"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_exact_vec_zero_bytes_cap"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "exactVecV2 records capacity 0 when the buffer has no bytes"
+anchor = "  .vec p (if Nat.beq (count * lay.size) 0 then 0 else UInt64.ofNat count)"
+replacement = "  .vec p (UInt64.ofNat count)"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_exact_vec_zero_bytes_cap"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_bytewise_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "isBytewiseTyV2 excludes types whose clone is not a copy of their bytes"
+anchor = '''
+  | .array elem _ => isBytewiseTyV2 elem
+  | _ => false'''
+replacement = '''
+  | .array elem _ => isBytewiseTyV2 elem
+  | _ => true'''
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_bytewise_ty"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_copies_no_owner"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "clonesBytesV2 never copies the bytes of an element that owns heap memory"
+anchor = "  isBytewiseTyV2 elem || (!tyHasHeapHandleV2 elem && copies)"
+replacement = "  isBytewiseTyV2 elem || copies"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_copies_no_owner"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_copies_padding"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "clonesBytesV2 copies the bytes of elements that the library copies"
+anchor = "  isBytewiseTyV2 elem || (!tyHasHeapHandleV2 elem && copies)"
+replacement = "  isBytewiseTyV2 elem"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_copies_padding"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_drops_padding"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "clonesBytesV2 clones other elements one by one, which drops their padding"
+anchor = "  isBytewiseTyV2 elem || (!tyHasHeapHandleV2 elem && copies)"
+replacement = "  isBytewiseTyV2 elem || !tyHasHeapHandleV2 elem"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_drops_padding"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_clone_array_len"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "cloneValV2 checks the length of an array value"
+anchor = '''
+      if !Nat.beq vs.length n then
+        .error .unsupported'''
+replacement = '''
+      if false then
+        .error .unsupported'''
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_clone_array_len"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_clone_fallback_data"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "cloneValV2 copies only plain data"
+anchor = "      if isSupportedV2DataTy ty then .ok (v, m) else .error .unsupported"
+replacement = "      .ok (v, m)"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_clone_fallback_data"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_clone_variant_index"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "cloneNthV2 refuses a variant index out of range"
+anchor = '''
+      List MirTy → Nat → Val → Except FaultKind (Val × MemoryState)
+    | [], _, _ => .error .unsupported'''
+replacement = '''
+      List MirTy → Nat → Val → Except FaultKind (Val × MemoryState)
+    | [], _, v => .ok (v, m)'''
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_clone_variant_index"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_clone_field_count"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "cloneFieldsV2 refuses a value whose field count differs from its type"
+anchor = '''
+    | _, _ => .error .unsupported
+
+  /-- Clone `v` as the payload of variant `i` among `vs` (`cloneValV2`). A'''
+replacement = '''
+    | _, _ => .ok ([], m)
+
+  /-- Clone `v` as the payload of variant `i` among `vs` (`cloneValV2`). A'''
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_clone_field_count"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_read_owned_ref_type"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "readOwnedRefV2 reads only owned data"
+anchor = "  if isUnsizedTy ty || !isOwnedDataTyV2 ty then"
+replacement = "  if false then"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_read_owned_ref_type"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_read_owned_ref_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "readOwnedRefV2 validates the reference and the buffers behind it"
+anchor = '''
+    match refValidInMem m .shared ty (.ptr p) with
+    | .error k => .error k
+    | .ok () =>
+      let loaded'''
+replacement = '''
+    match (.ok () : Except FaultKind Unit) with
+    | .error k => .error k
+    | .ok () =>
+      let loaded'''
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_read_owned_ref_valid"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_clone_arg_type"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "StructuralOp.clone checks the type that its argument refers to"
+anchor = "    if !MirTy.beq inTy ty || !MirTy.beq dstTy ty then"
+replacement = "    if !MirTy.beq dstTy ty then"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_clone_arg_type"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_clone_dest_type"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "StructuralOp.clone checks the type of its destination"
+anchor = "    if !MirTy.beq inTy ty || !MirTy.beq dstTy ty then"
+replacement = "    if !MirTy.beq inTy ty then"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_clone_dest_type"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false

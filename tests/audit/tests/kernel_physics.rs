@@ -200,7 +200,9 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   symbolic execution of whole programs, adds 96 splitters.
 /// - `917 -> 920`: more checked steps add two splitters to its module Core and
 ///   one to its module Steps.
-const MAX_SPARSE_CASES_ON: usize = 920;
+/// - `920 -> 922`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
+///   a wildcard.
+const MAX_SPARSE_CASES_ON: usize = 922;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

@@ -510,6 +510,111 @@ theorem_name = "refute_boundary_v2_entry_owned_tree"
 sanity_module = "PositiveSanity"
 
 [[guards]]
+guard_id = "boundary_v2_raw_ptr_extent_size"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rawPtrExtentKeptV2 refuses a pointee that is larger than the old one"
+anchor = "      | some srcLay, some dstLay => Nat.ble dstLay.size srcLay.size"
+replacement = "      | some _, some _ => true"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_raw_ptr_extent_size"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_raw_ptr_extent_unsized"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rawPtrExtentKeptV2 refuses another pointee when the layout of one is not known"
+anchor = """
+      | some srcLay, some dstLay => Nat.ble dstLay.size srcLay.size
+      | _, _ => false"""
+replacement = """
+      | some srcLay, some dstLay => Nat.ble dstLay.size srcLay.size
+      | _, _ => true"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_raw_ptr_extent_unsized"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_raw_ptr_extent_cast"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rawPtrsKeepExtentV2 checks the pointees of <*mut T>::cast and of the NonNull methods with its lowering"
+anchor = """
+        rawPtrExtentKeptV2 (operandTy? body.locals arg)
+          (operandTy? body.locals (.copy dst)))"""
+replacement = "        true)"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_raw_ptr_extent_cast"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_raw_ptr_extent_transmute"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rawPtrsKeepExtentV2 checks the pointees of a mem::transmute to a raw pointer"
+anchor = """
+        rawPtrExtentKeptV2 (operandTy? body.locals opnd)
+          (some (.rawPtr mutability pt))"""
+replacement = "        true"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_raw_ptr_extent_transmute"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_raw_ptr_extent_raw_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rawPtrsKeepExtentV2 refuses ptr::slice_from_raw_parts, whose length is known only at run time"
+anchor = """
+    | .coreCall (.ptrSliceFromRawParts _ _) _ _ _ _
+    | .coreCall (.sliceAsPtr _) _ _ _ _"""
+replacement = """
+    | .coreCall (.sliceAsPtr _) _ _ _ _"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_raw_ptr_extent_raw_slice"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_raw_ptr_extent_slice_as_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rawPtrsKeepExtentV2 refuses <[T]>::as_ptr, which points to a whole element of an empty slice"
+anchor = """
+    | .coreCall (.sliceAsPtr _) _ _ _ _
+    | .coreCall (.sliceAsMutPtr _) _ _ _ _ => false"""
+replacement = """
+    | .coreCall (.sliceAsMutPtr _) _ _ _ _ => false"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_raw_ptr_extent_slice_as_ptr"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_raw_ptr_extent_slice_as_mut_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rawPtrsKeepExtentV2 refuses <[T]>::as_mut_ptr, which points to a whole element of an empty slice"
+anchor = """
+    | .coreCall (.sliceAsPtr _) _ _ _ _
+    | .coreCall (.sliceAsMutPtr _) _ _ _ _ => false"""
+replacement = """
+    | .coreCall (.sliceAsPtr _) _ _ _ _ => false"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_raw_ptr_extent_slice_as_mut_ptr"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_raw_ptr_extent_aggregate"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rawPtrsKeepExtentV2 refuses a raw-pointer aggregate, whose length is known only at run time"
+anchor = "      | .assign _ (.aggregateRawPtr _ _ _ _) => false"
+replacement = "      | .assign _ (.aggregateRawPtr _ _ _ _) => true"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_raw_ptr_extent_aggregate"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_tb_requires_profile_v3"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"

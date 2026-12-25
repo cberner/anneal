@@ -111,6 +111,8 @@ also:
   enum, and `Box`.
 * A change of an enum behind a reference, and a copy of a field of its variant
   or a `&mut` to it.
+* References to a type that can contain a `Box<dyn Error + Send + Sync>`, even
+  if the body does not use this field.
 * Functions that take or return a `Vec` by value, functions that return
   references, and parameters with a reference inside, such as `Option<&T>`.
   If a function can store a reference in the memory of its caller, for example

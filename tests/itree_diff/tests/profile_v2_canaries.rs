@@ -976,6 +976,51 @@ def clones (l : List UInt8) (out : Out) : Bool :=
     );
 }
 
+/// The model has a stand-in for `BTreeSet`, so nothing may read the bytes of a
+/// set. A transmute can give a function pointer that takes a set to a function
+/// that takes an array. Capture admits that, and the model refuses the call.
+#[test]
+fn a_transmuted_function_pointer_reads_no_set() {
+    check_iterator_termination(
+        r#"
+        use std::collections::BTreeSet;
+        fn word(words: &[usize; 3]) -> usize { words[0] }
+        pub fn read(set: &BTreeSet<u8>, call: bool) -> usize {
+            let f = word as fn(&[usize; 3]) -> usize;
+            let f: fn(&BTreeSet<u8>) -> usize = unsafe { core::mem::transmute(f) };
+            if call { f(set) } else { set.len() }
+        }
+        "#,
+        &[("read", "(empty false)", "result 0")],
+        r#"
+/-- The empty set, and `call`. -/
+def empty (call : Bool) : Query :=
+  { args := [.ptr ⟨some 1, 0, .isize⟩, .bool call]
+    callerMem := ⟨[{ allocId := 1, alignLog2 := 3, mutability := .mut
+                     bytes := [0, 1, 0].flatMap fun word =>
+                       .init word none :: List.replicate 7 (.init 0 none) }]⟩ }
+/-- Whether `f` stops at something that the model does not have. -/
+noncomputable def refused (f : DefId) (q : Query) : Bool :=
+  let p := entryProgForBody Captured.program f
+  let run : Nat → State → Bool :=
+    @Nat.rec (fun _ => State → Bool) (fun _ => false)
+      (fun _ ih s =>
+        match evalStepV2 p s with
+        | .step next => ih next
+        | .fault .unsupported => true
+        | _ => false)
+  match initStateV2 p q with
+  | .ok s => run 64 s
+  | .error _ => false
+"#,
+        |ids| {
+            let read = ids["read"];
+            format!("\nexample : refused {read} (empty true) = true := by decide +kernel\n")
+        },
+        &[],
+    );
+}
+
 /// Loops and methods over iterators of any element type, over the adapters of
 /// `core` that wrap one, and over a `Vec` by value. `IteratorRev.lean.in` and
 /// `IteratorStructs.lean.in` prove two of the loops for slices of any length.

@@ -478,17 +478,13 @@ theorem mutRef_disjoint {m : MemoryState} {W : WriteSet} {ty : MirTy} {v : Val}
                 have hNo := pointeeLeaves_noRefs hpl
                 have hHeap : tyHasHeapHandleV2 pt = true := by
                   have hE : tyHasNestedHeapHandleV2 (.ref .mut pt) =
-                      (tyHasHeapHandleV2 pt ||
-                        tyHasRefLeafV2 pt && !isSliceIteratorState pt) :=
+                      tyHasHeapHandleV2 pt :=
                     pointee_ind (P := fun pt =>
                       tyHasNestedHeapHandleV2 (.ref .mut pt) =
-                        (tyHasHeapHandleV2 pt || tyHasRefLeafV2 pt &&
-                          !isSliceIteratorState pt)) hpl (fun _ _ => rfl) rfl
+                        tyHasHeapHandleV2 pt) hpl (fun _ _ => rfl) rfl
                       rfl (fun _ _ => rfl) (fun _ => rfl) (fun _ _ => rfl)
-                  rw [hE, hNo.2] at hn
-                  cases h : tyHasHeapHandleV2 pt with
-                  | true => rfl
-                  | false => rw [h] at hn; exact hn
+                  rw [hE] at hn
+                  exact hn
                 have hNested : nestedOwnedAccessSpans m (.ref .mut pt)
                     (.ptr ⟨some aid, o, w⟩) =
                     bufSpans m (nestedOwnedSpansAtV2 m m.allocations.length

@@ -645,8 +645,8 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
         ),
         (
             "escapes-into-external-call",
-            &b"pub fn selected(y: u32) -> Option<u32> {\n\
-                   Some(3u32).map(move |x| x.wrapping_add(y))\n\
+            &b"pub fn selected(y: usize) -> [usize; 2] {\n\
+                   core::array::from_fn(move |x| x.wrapping_add(y))\n\
                }\n"[..],
             "closure value escapes into a call",
         ),

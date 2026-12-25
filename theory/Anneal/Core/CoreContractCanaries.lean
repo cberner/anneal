@@ -897,9 +897,9 @@ theorem canary_option_projected_discriminant_and_unwrap_ref :
 /-- Canary 14: `Range<usize>` projected field assignments (`r.start = x` and
 `r.end = y`) update the respective bound via `writePlaceV2`
 (`validatePlaceProjV2` + `updateValAtProjV2`), out-of-bounds field `2` fails
-closed, and indirect-local `Option` downcast `Move` fails closed as
-`.unsupported`. -/
-theorem canary_range_field_assign_and_indirect_downcast_move_refused :
+closed, and indirect-local `Option` downcast `Move` reads the `Option` in
+memory, so it faults with `.undefined` if that is not live. -/
+theorem canary_range_field_assign_and_indirect_downcast_move :
     let rangeTy : MirTy := .range canaryUsizeTy
     let optU64Ty : MirTy := .option canaryU64Ty
     let locals0 : List LocalSlot := [.immediate (some (.range 1 5))]
@@ -918,7 +918,7 @@ theorem canary_range_field_assign_and_indirect_downcast_move_refused :
       (canaryUsizeVal 0) = .error .unsupported ∧
     evalOperandToSlotV2 [optU64Ty] [.indirect ⟨2, 0⟩] MemoryState.empty
       (.move movePlace) =
-      .error .unsupported :=
+      .error .undefined :=
   ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Canary 15: a projected field assignment `p.0 = x` to an immediate struct

@@ -163,6 +163,46 @@ fn rejects_branch_layout_wrong_index_mask() {
 }
 
 #[test]
+fn rejects_branch_layout_wrong_lower_bound() {
+    core_contracts::check_branch_layout(Some((
+        "Bound::Included(k) => Self::Before(k)",
+        "Bound::Included(k) => Self::After(k)",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_wrong_upper_bound() {
+    core_contracts::check_branch_layout(Some((
+        "Bound::Excluded(k) => Self::Before(k)",
+        "Bound::Excluded(k) => Self::After(k)",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_right_separator() {
+    core_contracts::check_branch_layout(Some((
+        "return Cow::Borrowed(a)",
+        "return Cow::Borrowed(b)",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_big_endian_key() {
+    core_contracts::check_branch_layout(Some((
+        "u64::from_le_bytes(data.try_into().unwrap())",
+        "u64::from_be_bytes(data.try_into().unwrap())",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_reversed_key_order() {
+    core_contracts::check_branch_layout(Some((
+        "Self::from_bytes(a).cmp(&Self::from_bytes(b))",
+        "Self::from_bytes(b).cmp(&Self::from_bytes(a))",
+    )));
+}
+
+#[test]
 fn verifies_profile_v2_sysroot_arith() {
     core_contracts::verifies_profile_v2_sysroot_arith();
 }

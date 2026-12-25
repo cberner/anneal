@@ -30,6 +30,7 @@ public import Anneal.MirSymExec.V2.AutoCuts
 public import Anneal.MirSymExec.V2.Program.Arguments
 public import Anneal.MirSymExec.V2.Program.Checked
 public import Anneal.MirSymExec.V2.Program.Contract
+public import Anneal.MirSymExec.V2.Program.Function
 public import Anneal.MirSymExec.V2.Program.Read
 public import Anneal.MirSymExec.V2.Program.Result
 

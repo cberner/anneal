@@ -261,6 +261,12 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "crate_name": "moved_enum_discr_demo",
         "panic": "abort",
     },
+    "profile_v2_symbolic_calls": {
+        "crate_name": "symexec",
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+    },
     "profile_v2_occupancy": {
         "crate_name": "occupancy",
         "edition": "2024",

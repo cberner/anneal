@@ -210,6 +210,24 @@ theorem cleanup_now {cm : CallerMemory} {m : MemoryState}
     Cleanup cm m m ls :=
   ⟨h.extract _, hd, h⟩
 
+theorem cleanup_one {cm : CallerMemory} {m : MemoryState}
+    {l : LayoutData} {bs : List AllocByte} {ls : List LocalSlot}
+    (h : Restored cm m)
+    (hi : frameLocalAllocIds ls = [m.nextAllocId])
+    (hp : places ls = [address m]) :
+    Cleanup cm (extend m l bs true) (extend m l bs false) ls := by
+  refine ⟨?_, ?_, h.extend_dead _ _⟩
+  · have ha : natNotElem (stackAlloc m l bs true).allocId (frameLocalAllocIds ls) = false := by
+      rw [hi]
+      change (!Nat.beq m.nextAllocId m.nextAllocId && _) = false
+      rw [Nat.beq_refl]
+      rfl
+    apply extract_spills h
+    rw [calleeLiveAllocations_cons_frame ha]
+    rfl
+  · rw [release_frame, hp, release, deallocate_extend h.2.1]
+    rfl
+
 theorem cleanup_pair {cm : CallerMemory} {m : MemoryState}
     {l₁ l₂ : LayoutData} {bs₁ bs₂ : List AllocByte}
     {ls : List LocalSlot} (h : Restored cm m)

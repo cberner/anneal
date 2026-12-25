@@ -242,6 +242,9 @@
       "path": "theory/Anneal/MirSymExec/V2/Program/Core.lean"
     },
     {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Function.lean"
+    },
+    {
       "path": "theory/Anneal/MirSymExec/V2/Program/Link.lean"
     },
     {

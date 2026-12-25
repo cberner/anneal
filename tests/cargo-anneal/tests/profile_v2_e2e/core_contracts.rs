@@ -446,6 +446,23 @@ pub(crate) fn check_branch_layout(mutation: Option<(&str, &str)>) {
     );
 }
 
+/// Exercise a borrow, a local call and an overflowing assertion on actual
+/// captured code. Replacing checked addition by wrapping must fail.
+pub(crate) fn verifies_symbolic_calls() {
+    let wrapping = ("a + b", "a.wrapping_add(b)");
+    for mutation in [None, Some(wrapping)] {
+        check_layout(
+            "symexec",
+            include_str!("../fixtures/profile_v2_symbolic_calls/lib.rs"),
+            include_str!("../fixtures/profile_v2_symbolic_calls/Spec.lean"),
+            include_str!("../fixtures/profile_v2_symbolic_calls/Proof.lean"),
+            &[],
+            json!({"kind": "crate"}),
+            mutation,
+        );
+    }
+}
+
 /// Verifies Profile v2 `TerminatorKind.sysrootCall` for
 /// `wrapping_{add,sub,mul}` and `unchecked_add` over borrowed `&u64`
 /// arguments under `CrateTheoremV2` (`["propext"]`, zero taint), and confirms

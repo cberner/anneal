@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": ".",
+    "crate_root": "src/lib.rs",
+    "crate_name": "redb",
+    "edition": "2024",
+    "target": "x86_64-unknown-linux-gnu",
+    "panic": "abort",
+    "overflow_checks": true,
+    "cfg": [],
+    "source_files": [
+      "src/backends.rs",
+      "src/complex_types.rs",
+      "src/db.rs",
+      "src/error.rs",
+      "src/key_range.rs",
+      "src/legacy_types.rs",
+      "src/lib.rs",
+      "src/multimap_table.rs",
+      "src/sealed.rs",
+      "src/sync.rs",
+      "src/table.rs",
+      "src/transaction_tracker.rs",
+      "src/transactions.rs",
+      "src/tree_store/btree.rs",
+      "src/tree_store/btree_base.rs",
+      "src/tree_store/btree_cursor.rs",
+      "src/tree_store/btree_cursor_range.rs",
+      "src/tree_store/btree_iters.rs",
+      "src/tree_store/btree_mutator.rs",
+      "src/tree_store/btree_pack.rs",
+      "src/tree_store/extract_if.rs",
+      "src/tree_store/mod.rs",
+      "src/tree_store/multimap_btree.rs",
+      "src/tree_store/page_store/active_transactions.rs",
+      "src/tree_store/page_store/backends.rs",
+      "src/tree_store/page_store/base.rs",
+      "src/tree_store/page_store/bitmap.rs",
+      "src/tree_store/page_store/buddy_allocator.rs",
+      "src/tree_store/page_store/cached_file.rs",
+      "src/tree_store/page_store/fast_hash.rs",
+      "src/tree_store/page_store/file_backend/fallback.rs",
+      "src/tree_store/page_store/file_backend/mod.rs",
+      "src/tree_store/page_store/file_backend/optimized.rs",
+      "src/tree_store/page_store/file_backend/range_lock.rs",
+      "src/tree_store/page_store/header.rs",
+      "src/tree_store/page_store/layout.rs",
+      "src/tree_store/page_store/lru_cache.rs",
+      "src/tree_store/page_store/mod.rs",
+      "src/tree_store/page_store/page_manager.rs",
+      "src/tree_store/page_store/region.rs",
+      "src/tree_store/page_store/savepoint.rs",
+      "src/tree_store/page_store/xxh3.rs",
+      "src/tree_store/table_tree.rs",
+      "src/tree_store/table_tree_base.rs",
+      "src/tuple_types.rs",
+      "src/types.rs",
+      "src/types/uuid.rs"
+    ]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [
+      "tree_store::btree_base::RawLeafBuilder::<'a>::required_bytes",
+      "tree_store::btree_base::leaf_fits_one_page",
+      "tree_store::btree_base::leaf_split_required",
+      "tree_store::btree_base::leaf_below_merge_threshold"
+    ]
+  },
+  "proof": {
+    "source_root": ".",
+    "specification": "Spec.specs",
+    "theorem": "Proof.verify",
+    "sources": [
+      {
+        "module": "Spec",
+        "path": "Spec.lean",
+        "role": "specification"
+      },
+      {
+        "module": "Proof",
+        "path": "Proof.lean",
+        "role": "proof"
+      }
+    ]
+  }
+}

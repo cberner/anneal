@@ -36,6 +36,15 @@ pub struct InitArgs {
     /// Package Cargo.toml to attach starter proof files to (defaults to ./Cargo.toml)
     #[arg(long, conflicts_with = "standalone")]
     pub manifest_path: Option<PathBuf>,
+    /// Another revision of the package. Specify that the function of
+    /// `--select` can take the place of the one in that revision (profile v2)
+    #[arg(
+        long,
+        value_name = "MANIFEST_PATH",
+        requires = "select",
+        conflicts_with_all = ["standalone", "replace"]
+    )]
+    pub baseline_manifest_path: Option<PathBuf>,
     /// Output directory for Spec.lean and Proof.lean (defaults to <crate>/proof, or . with --standalone)
     #[arg(long)]
     pub proof_dir: Option<PathBuf>,
@@ -171,9 +180,9 @@ end
 /// The Profile v2 starter proof. `replacement` proves a property about two
 /// functions; without one, the property is `True`.
 fn cargo_proof_lean_v2(replacement: Option<&Replacement>) -> String {
-    let (import, theorems, check, property) = match replacement {
+    let theorems = replacement.map_or_else(String::new, Replacement::theorems);
+    let (import, check, property) = match replacement {
         None => (
-            "",
             "",
             "    | refine Anneal.AutoV2.programVerified_auto
         (Anneal.AutoV2.autoProgram_each (by decide +kernel) ?_) True.intro
@@ -183,10 +192,14 @@ fn cargo_proof_lean_v2(replacement: Option<&Replacement>) -> String {
         ),
         Some(_) => (
             replacement::PROOF_IMPORT,
-            replacement::THEOREMS,
             "    | exact Anneal.AutoV2.programVerified_auto safe property",
             "property",
         ),
+    };
+    // The specification for two revisions does not fit into the line.
+    let specs = |indent: usize| match replacement.map_or("Spec.specs", Replacement::specs) {
+        short @ "Spec.specs" => format!(" {short}"),
+        long => format!("\n{:indent$}{long}", ""),
     };
     // With a replacement, the property is a part of the hole.
     let machine = if replacement.is_none() { "?_, True.intro" } else { "?_" };
@@ -216,7 +229,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 -- `Query`.
 public theorem verify : Expected.claim := by
   refine ⟨rfl, ?_⟩
-  have captured : ProgramVerifiedV2 Captured.program Spec.specs := by
+  have captured : ProgramVerifiedV2 Captured.program@SPECS6@ := by
     first
 @CHECK@
     | refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, @PROPERTY@⟩
@@ -228,15 +241,17 @@ public theorem verify : Expected.claim := by
   | exact captured
   | refine ⟨captured, fun avx2 avx512f => ?_⟩
     change ProgramVerifiedV2
-      (onX86Machine Captured.program avx2 avx512f) Spec.specs
+      (onX86Machine Captured.program avx2 avx512f)@SPECS6@
     refine ⟨rfl, rfl, rfl, rfl, rfl, @MACHINE@⟩
 
 end Proof
 "
     .replace("@IMPORT@", import)
-    .replace("@THEOREMS@", theorems)
+    .replace("@THEOREMS@", &theorems)
     .replace("@CHECK@", check)
     .replace("@PROPERTY@", property)
+    .replace("@SPECS6@", &specs(6))
+    .replace("@SPECS12@", &specs(12))
     .replace("@MACHINE@", machine)
 }
 
@@ -448,9 +463,12 @@ pub fn run(args: InitArgs) -> Result<String, String> {
         ));
     }
 
-    let replacement = args.replace.as_deref().map(Replacement::new).transpose()?;
+    let replacement = Replacement::from_args(&args)?;
     let manifest = args.manifest_path.unwrap_or_else(|| PathBuf::from("Cargo.toml"));
     validate_manifest(&manifest)?;
+    if let Some(baseline) = replacement.as_ref().and_then(Replacement::baseline) {
+        validate_manifest(baseline)?;
+    }
     let proof_dir = args.proof_dir.unwrap_or_else(|| {
         manifest
             .parent()
@@ -490,7 +508,7 @@ pub fn run(args: InitArgs) -> Result<String, String> {
     ];
     let created = write_create_new_files(&proof_dir, &files)?;
     let select_flag = match &replacement {
-        Some(pair) => pair.select_flags() + replacement::LEAN_MEMORY_FLAG,
+        Some(pair) => pair.verify_flags() + replacement::LEAN_MEMORY_FLAG,
         None => args.select.as_deref().map(|s| format!(" --select {s}")).unwrap_or_default(),
     };
     let list = created.iter().map(|p| format!("  {}", p.display())).collect::<Vec<_>>().join("\n");
@@ -512,6 +530,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = run(InitArgs {
             manifest_path: Some(dir.path().join("Cargo.toml")),
+            baseline_manifest_path: None,
             proof_dir: Some(dir.path().join("proof")),
             select: None,
             standalone: false,
@@ -529,6 +548,7 @@ mod tests {
         let proof_dir = dir.path().join("proof");
         let ok = run(InitArgs {
             manifest_path: Some(dir.path().join("Cargo.toml")),
+            baseline_manifest_path: None,
             proof_dir: Some(proof_dir.clone()),
             select: Some("zero".into()),
             standalone: false,
@@ -542,6 +562,7 @@ mod tests {
 
         let second = run(InitArgs {
             manifest_path: Some(dir.path().join("Cargo.toml")),
+            baseline_manifest_path: None,
             proof_dir: Some(proof_dir),
             select: None,
             standalone: false,
@@ -558,6 +579,7 @@ mod tests {
         let out_dir = dir.path().join("hello");
         let summary = run(InitArgs {
             manifest_path: None,
+            baseline_manifest_path: None,
             proof_dir: Some(out_dir.clone()),
             select: None,
             standalone: true,
@@ -584,6 +606,7 @@ mod tests {
             ] {
                 let err = run(InitArgs {
                     manifest_path: None,
+                    baseline_manifest_path: None,
                     proof_dir: Some(spelling),
                     select: None,
                     standalone: true,
@@ -644,6 +667,7 @@ mod tests {
         let out_dir = dir.path().join("scalar");
         run(InitArgs {
             manifest_path: None,
+            baseline_manifest_path: None,
             proof_dir: Some(out_dir.clone()),
             select: None,
             standalone: true,
@@ -736,6 +760,7 @@ mod tests {
         let nested = symlink_parent.join("nested").join("proof");
         run(InitArgs {
             manifest_path: None,
+            baseline_manifest_path: None,
             proof_dir: Some(nested),
             select: None,
             standalone: true,
@@ -751,6 +776,7 @@ mod tests {
         fs::create_dir(&existing_sub).unwrap();
         run(InitArgs {
             manifest_path: None,
+            baseline_manifest_path: None,
             proof_dir: Some(symlink_parent.join("existing-dir")),
             select: None,
             standalone: true,
@@ -770,6 +796,7 @@ mod tests {
         .unwrap();
         run(InitArgs {
             manifest_path: Some(symlink_parent.join("crate-demo/Cargo.toml")),
+            baseline_manifest_path: None,
             proof_dir: None,
             select: None,
             standalone: false,
@@ -794,6 +821,7 @@ mod tests {
         let dangling_child = dangling.join("proof");
         let dangling_err = run(InitArgs {
             manifest_path: None,
+            baseline_manifest_path: None,
             proof_dir: Some(dangling_child),
             select: None,
             standalone: true,
@@ -833,6 +861,7 @@ mod tests {
         ] {
             let err = run(InitArgs {
                 manifest_path: None,
+                baseline_manifest_path: None,
                 proof_dir: Some(parent_spelling),
                 select: None,
                 standalone: true,
@@ -856,6 +885,7 @@ mod tests {
 
         let dot_out = run(InitArgs {
             manifest_path: None,
+            baseline_manifest_path: None,
             proof_dir: None,
             select: None,
             standalone: true,
@@ -870,6 +900,7 @@ mod tests {
 
         let nested_out = run(InitArgs {
             manifest_path: None,
+            baseline_manifest_path: None,
             proof_dir: Some(PathBuf::from("a/b/c")),
             select: None,
             standalone: true,
@@ -884,6 +915,7 @@ mod tests {
 
         let parent_sibling_out = run(InitArgs {
             manifest_path: None,
+            baseline_manifest_path: None,
             proof_dir: Some(PathBuf::from("../proof")),
             select: None,
             standalone: true,
@@ -931,6 +963,7 @@ mod tests {
             .unwrap();
         let err = run(InitArgs {
             manifest_path: Some(dir.path().join("Cargo.toml")),
+            baseline_manifest_path: None,
             proof_dir: Some(dir.path().join("proof")),
             select: None,
             standalone: false,
@@ -974,6 +1007,7 @@ mod tests {
         let proof_dir = dir.path().join("proof");
         let summary = run(InitArgs {
             manifest_path: Some(manifest.clone()),
+            baseline_manifest_path: None,
             proof_dir: Some(proof_dir.clone()),
             select: None,
             standalone: false,
@@ -1014,6 +1048,7 @@ mod tests {
         let proof_dir = dir.path().join("proof");
         let summary = run(InitArgs {
             manifest_path: Some(manifest),
+            baseline_manifest_path: None,
             proof_dir: Some(proof_dir.clone()),
             select: Some("load".into()),
             standalone: false,
@@ -1086,12 +1121,77 @@ mod tests {
         for generated in [&proof, &cargo_proof_lean_v2(None)] {
             assert!(!generated.contains('@'), "{generated}");
         }
+        assert!(
+            proof.contains(
+                "  have captured : ProgramVerifiedV2 Captured.program Spec.specs := by\n"
+            )
+        );
         assert!(!cargo_proof_lean_v2(None).contains("EquivV2"));
 
         for argv in [
             &["--replace", "only_one"][..],
             &["--replace", "a", "b", "--select", "c"],
             &["--replace", "a", "b", "--standalone"],
+        ] {
+            assert!(parse_init(argv).is_err(), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn a_baseline_scaffolds_a_specification_for_two_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        for revision in [&old, &new] {
+            fs::create_dir(revision).unwrap();
+        }
+        let baseline = write_demo_manifest(&old);
+        let option = baseline.to_str().unwrap();
+        let init = |proof_dir: &str| {
+            let args = ["--select", "sum::fast", "--baseline-manifest-path", option];
+            run(InitArgs {
+                manifest_path: Some(write_demo_manifest(&new)),
+                proof_dir: Some(dir.path().join(proof_dir)),
+                ..parse_init(&args).unwrap()
+            })
+        };
+        let summary = init("proof").unwrap();
+        let flags = format!(
+            " --select sum::fast --baseline-manifest-path {option} --lean-memory-mb 4096\n"
+        );
+        assert!(summary.contains(&flags), "{summary}");
+        let read = |name| fs::read_to_string(dir.path().join("proof").join(name)).unwrap();
+        assert!(read("Spec.lean").contains("def specs (baseline : Program) : SpecsV2 where"));
+        let proof = read("Proof.lean");
+        for part in [
+            "    Anneal.AutoV2.autoProgram Captured.Baseline.program = true :=\n",
+            "    (Spec.specs Captured.Baseline.program).property Captured.program := by\n",
+            "    SameBuildV2 Captured.Baseline.program Captured.program :=\n  \
+             .inr ⟨rfl, rfl, rfl, rfl, by decide +kernel⟩\n",
+            "  | exact Anneal.EquivV2.replaces_auto baseline_safe safe\n      \
+             same_build (by decide +kernel)\n",
+            "  have captured : ProgramVerifiedV2 Captured.program\n      \
+             (Spec.specs Captured.Baseline.program) := by\n",
+            "    change LeavesCallersSafeV2 Captured.program\n      \
+             (Spec.specs Captured.Baseline.program).safety\n",
+            "    change ProgramVerifiedV2 (onX86Machine Captured.program has)\n      \
+             (Spec.specs Captured.Baseline.program)\n",
+            "            (onX86Machine Captured.program has)\n            \
+             (Spec.specs Captured.Baseline.program).safety)⟩⟩\n",
+        ] {
+            assert!(proof.contains(part), "missing {part:?}: {proof}");
+        }
+        assert!(!proof.contains('@'), "{proof}");
+        // Neither revision has new files.
+        for revision in [&old, &new] {
+            assert_eq!(fs::read_dir(revision).unwrap().count(), 1);
+        }
+
+        fs::remove_file(&baseline).unwrap();
+        assert!(init("other").is_err());
+        for argv in [
+            &["--baseline-manifest-path", "Cargo.toml"][..],
+            &["--baseline-manifest-path", "Cargo.toml", "--replace", "a", "b"],
+            &["--baseline-manifest-path", "Cargo.toml", "--select", "a", "--standalone"],
         ] {
             assert!(parse_init(argv).is_err(), "{argv:?}");
         }

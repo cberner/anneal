@@ -2026,6 +2026,14 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
         ));
     }
 
+    // A statement describes the sources of one program. Without this check, a
+    // claim that compares two revisions would read as a claim about one.
+    if raw_receipt_val.get("baseline").is_some() || rec.contains_key("baseline") {
+        return Err("cannot render a verification statement for a claim about two revisions \
+                    (the receipt has a `baseline`)"
+            .into());
+    }
+
     // Cross-validate inspect JSON against raw receipt JSON so `--inspect-json`
     // cannot forge `[receipt]` fields even when `receipt_sha256` matches.
     cross_check_inspect_against_raw(&raw_receipt_val, rec)?;

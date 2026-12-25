@@ -34,6 +34,8 @@ use std::{
 
 use serde_json::Value;
 
+use crate::core::baseline::describe_sources;
+
 /// Maximum structured failure items (`unsupported` entries or Lean diagnostics)
 /// rendered inline before summarizing remaining items in non-`--verbose` mode.
 pub const MAX_INLINE_FAILURE_ITEMS: usize = 5;
@@ -1569,6 +1571,21 @@ pub fn render_success_card(receipt: &Value, opts: CardRenderOptions<'_>) -> Stri
             name("original", "program"),
         );
     }
+    if let Some(baseline) = receipt.get("baseline") {
+        let crate_name = baseline["configuration"]["crate_name"].as_str().unwrap_or("<unknown>");
+        let sha = baseline["capture_sha256"].as_str().unwrap_or("");
+        let sha = if opts.verbose || sha.chars().count() <= 16 {
+            SanitizedInline::new(sha).to_string()
+        } else {
+            format!("{}...", SanitizedInline::new(truncate_to_char_width(sha, 16)))
+        };
+        let _ = writeln!(
+            out,
+            "  Baseline   : crate `{}`, {}  [capture sha256:{sha}]",
+            SanitizedInline::new(crate_name),
+            describe_sources(baseline, receipt)
+        );
+    }
 
     let theorem_decl =
         SanitizedInline::new(receipt["audit"]["theorem"].as_str().unwrap_or("Proof.verify"));
@@ -1804,6 +1821,10 @@ pub fn render_failure_card(input: &FailureCardInput<'_>, opts: CardRenderOptions
         && let Ok(env_json) = serde_json::from_str::<Value>(input.detail)
         && env_json.is_object()
     {
+        let (key, value) = crate::core::baseline::BASELINE_REPORT;
+        if env_json[key] == value {
+            let _ = writeln!(out, "  Program    : the baseline");
+        }
         if let Some(unsupported) = env_json["unsupported"].as_array()
             && !unsupported.is_empty()
         {
@@ -2888,6 +2909,48 @@ mod tests {
                 "malformed/inconsistent exclusion receipt must fail closed: {malformed}"
             );
         }
+    }
+
+    #[test]
+    fn cards_name_the_claims_and_the_baseline() {
+        let options = CardRenderOptions {
+            ansi_color: false,
+            quiet: false,
+            verbose: false,
+            receipt_out_path: None,
+        };
+        let mut receipt = crate::core::inspect::schema::tests::baseline_receipt_json("1");
+        let card = render_success_card(&receipt, options);
+        for line in [
+            "  Replaces   : `rust-path-v1::zero` (captured) can take the place of \
+             `rust-path-v1::zero` (baseline)\n",
+            "  Baseline   : crate `scalar`, 1 source file(s)  \
+             [capture sha256:1111111111111111...]\n",
+        ] {
+            assert!(card.contains(line), "{line}{card}");
+        }
+        receipt["baseline"]["configuration"]["cfg"] = json!(["feature=\"std\""]);
+        let card = render_success_card(&receipt, options);
+        assert!(card.contains("1 source file(s), built with other cfg  [capture"), "{card}");
+
+        let mut report = json!({"status": "unsupported", "unsupported": []});
+        let failure = |report: &Value| {
+            let detail = report.to_string();
+            let input = FailureCardInput {
+                taint_reasons: &[],
+                elaboration_sandbox: None,
+                status: "unsupported",
+                phase: "capture",
+                detail: &detail,
+                hint: None,
+                artifacts: None,
+                exit_code: 1,
+            };
+            render_failure_card(&input, options)
+        };
+        assert!(!failure(&report).contains("the baseline"), "{}", failure(&report));
+        report["program"] = json!("baseline");
+        assert!(failure(&report).contains("  Program    : the baseline\n"), "{}", failure(&report));
     }
 
     #[test]

@@ -89,9 +89,6 @@
       "path": "theory/Anneal/AutoV2/CoreSub.lean"
     },
     {
-      "path": "theory/Anneal/AutoV2/CoreSwap.lean"
-    },
-    {
       "path": "theory/Anneal/AutoV2/CoreTable.lean"
     },
     {
@@ -186,6 +183,9 @@
     },
     {
       "path": "theory/Anneal/AutoV2/Shape.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Shim.lean"
     },
     {
       "path": "theory/Anneal/AutoV2/SliceIndex.lean"

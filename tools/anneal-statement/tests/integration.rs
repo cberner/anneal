@@ -1801,6 +1801,11 @@ fn fails_closed_on_forged_inspect_fields_duplicate_kernels_sidecars_and_symlinks
         "mismatch on `replayed_declarations`",
     );
     assert_forged_rejected(
+        "baseline",
+        &|v| v["receipt"]["baseline"] = json!({ "capture_sha256": "9".repeat(64) }),
+        "a claim about two revisions",
+    );
+    assert_forged_rejected(
         "audit_mode",
         &|v| v["receipt"]["audit_mode"] = json!("paranoid"),
         "mismatch on `audit_mode`",
@@ -1937,6 +1942,36 @@ fn fails_closed_on_forged_inspect_fields_duplicate_kernels_sidecars_and_symlinks
         .unwrap_err();
         assert!(err.contains("not a symlink"), "{err}");
     }
+}
+
+/// A statement describes one program. The raw receipt alone decides that a
+/// claim is about two.
+#[test]
+fn refuses_a_claim_about_two_revisions() {
+    let td = TempDir::new("baseline");
+    let fx = write_synthetic_envelope_fixture(td.path(), &FixtureOpts::default());
+    let read = |path| serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap();
+    let mut raw = read(&fx.receipt);
+    raw["baseline"] = json!({ "capture_sha256": "9".repeat(64) });
+    let raw_bytes = serde_json::to_vec_pretty(&raw).unwrap();
+    let mut inspect = read(&fx.inspect_json);
+    inspect["receipt_sha256"] = json!(sha256_hex(&raw_bytes));
+    fs::write(&fx.receipt, &raw_bytes).unwrap();
+    fs::write(&fx.inspect_json, serde_json::to_vec_pretty(&inspect).unwrap()).unwrap();
+    let err = build_statement(&RenderInputs {
+        receipt_path: fx.receipt,
+        inspect_json_path: Some(fx.inspect_json),
+        cargo_anneal_bin: None,
+        artifacts_dir: None,
+        source_root: None,
+        spec_closure_path: None,
+        spec_lean_path: None,
+        capture_json_path: None,
+        root_manifest_path: None,
+        profile_card_path: None,
+    })
+    .unwrap_err();
+    assert!(err.contains("a claim about two revisions"), "{err}");
 }
 
 #[test]

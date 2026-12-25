@@ -820,6 +820,14 @@ fn render_human(
             out.push_str("Digests:\n");
             let _ = writeln!(out, "  request:       {}", opts.fmt_digest(&s.request_sha256));
             let _ = writeln!(out, "  capture:       {}", opts.fmt_digest(&s.capture_sha256));
+            if let Some((baseline, summary)) = s.baseline_summary() {
+                let _ = writeln!(
+                    out,
+                    "  baseline:      {} (crate `{}`, {summary})",
+                    opts.fmt_digest(&baseline.capture_sha256),
+                    SanitizedInline(baseline.crate_name())
+                );
+            }
             if let Some(shards_sha) = &s.capture_shards_sha256 {
                 let _ = writeln!(out, "  capture_shards: {}", opts.fmt_digest(shards_sha));
             }
@@ -1130,6 +1138,10 @@ fn render_ledger(
             let _ = writeln!(out, "audit.replayed_declarations={}", s.replayed_declarations);
             let _ = writeln!(out, "digest.request_sha256={}", SanitizedInline(&s.request_sha256));
             let _ = writeln!(out, "digest.capture_sha256={}", SanitizedInline(&s.capture_sha256));
+            if let Some(baseline) = &s.baseline {
+                let digest = SanitizedInline(&baseline.capture_sha256);
+                let _ = writeln!(out, "digest.baseline_capture_sha256={digest}");
+            }
             if let Some(shards_sha) = &s.capture_shards_sha256 {
                 let _ =
                     writeln!(out, "digest.capture_shards_sha256={}", SanitizedInline(shards_sha));
@@ -1333,6 +1345,14 @@ fn render_markdown(
         }
         for claim in &s.replacements {
             let _ = writeln!(out, "| Replaces | {} |", format_gfm_code_cell(&claim.to_string()));
+        }
+        if let Some((baseline, summary)) = s.baseline_summary() {
+            let _ = writeln!(
+                out,
+                "| Baseline Capture | {} (crate {}, {summary}) |",
+                format_gfm_code_cell(&opts.fmt_digest(&baseline.capture_sha256)),
+                format_gfm_code_cell(baseline.crate_name())
+            );
         }
         let _ = writeln!(out, "| Axioms | {} |", format_gfm_code_cell(&s.axioms.join(", ")));
         if let Some(pa) = &s.permitted_axioms {
@@ -2172,6 +2192,38 @@ mod tests {
         // A stable receipt prints no channel line.
         let stable = render(&sample_success_json(), InspectFormat::Human);
         assert!(!stable.contains("stability_channel"), "{stable}");
+    }
+
+    #[test]
+    fn renders_claims_and_the_baseline() {
+        let mut raw = crate::core::inspect::schema::tests::baseline_receipt_json("1");
+        let render_raw = |raw: &serde_json::Value, format| {
+            let env = parse_and_validate_receipt(&serde_json::to_vec(raw).unwrap()).unwrap();
+            let options = RenderOptions { format, verbose: true, ..RenderOptions::default() };
+            render_inspection(&env, None, &[], &options)
+        };
+        let render = |format| render_raw(&raw, format);
+        let short = "1".repeat(12);
+        let claim = "rust-path-v1::zero (baseline) -> rust-path-v1::zero (captured)";
+        let text = render(InspectFormat::Human);
+        assert!(text.contains(&format!("  replaces: {claim}\n")), "{text}");
+        let line = format!("  baseline:      {short} (crate `scalar`, 1 source file(s))\n");
+        assert!(text.contains(&line), "{text}");
+        let ledger = render(InspectFormat::Ledger);
+        assert!(ledger.contains(&format!("audit.replacements={claim}\n")), "{ledger}");
+        let line = format!("digest.baseline_capture_sha256={}\n", "1".repeat(64));
+        assert!(ledger.contains(&line), "{ledger}");
+        let md = render(InspectFormat::Markdown);
+        assert!(md.contains(&format!("| Replaces | `{claim}` |")), "{md}");
+        let line = format!("| Baseline Capture | `{short}` (crate `scalar`, 1 source file(s)) |");
+        assert!(md.contains(&line), "{md}");
+
+        raw["baseline"]["configuration"]["edition"] = json!("2015");
+        for format in [InspectFormat::Human, InspectFormat::Markdown] {
+            let text = render_raw(&raw, format);
+            let part = "(crate `scalar`, 1 source file(s), built with other edition)";
+            assert!(text.contains(part), "{text}");
+        }
     }
 
     #[test]

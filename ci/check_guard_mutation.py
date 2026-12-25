@@ -754,6 +754,7 @@ VALID_TARGET_BOUNDARY_FIXTURE_IDS: frozenset[str] = frozenset(
         "target_spec_autoparam_ref",
         "target_replacement_name",
         "target_replacement_parts",
+        "target_baseline_root",
         "target_spec_alias_forbidden",
         "target_spec_other_machine",
         "target_spec_any_machine",
@@ -1515,6 +1516,10 @@ def _build_boundary_fixtures(
             {"module": "Expected", "role": "expected", "isModule": "Expected" in is_mod},
             {"module": "Proof", "role": "proof", "isModule": "Proof" in is_mod},
         ]
+        if "Captured.Baseline" in mod_oleans:
+            modules_meta.append(
+                {"module": "Captured.Baseline", "role": "capture", "isModule": False}
+            )
         target_meta: dict[str, object] = {
             "modules": modules_meta,
             "theoremName": "Proof.verify",
@@ -1750,6 +1755,47 @@ def _build_boundary_fixtures(
             mod_oleans=rep_mods,
             canonical_root="Trusted.MirSemantics.UnitTheoremV2",
         )
+
+    # Case: target_baseline_root (a run with a baseline uses a canonical root
+    # that does not support one)
+    rev_mods: dict[str, Path] = {}
+    for mod, src in (
+        ("Model", "import Init.Core\n" + model_body),
+        ("Captured", "import Model\ndef Captured.program : Nat := 7\n"),
+        (
+            "Captured.Baseline",
+            "import Model\ndef Captured.Baseline.program : Nat := 6\n",
+        ),
+        ("Spec", "import Model\ndef Spec.specs (b p : Nat) : Prop := p = b + 1\n"),
+        (
+            "Expected",
+            "import Captured.Baseline\nimport Model\nimport Captured\nimport Spec\n"
+            "def Expected.claim : Prop :=\n"
+            "  Trusted.MirSemantics.UnitTheorem\n"
+            "    (Trusted.MirSemantics.Crate.mk Captured.program\n"
+            "      (Spec.specs Captured.Baseline.program))\n",
+        ),
+        (
+            "Proof",
+            "import Expected\n"
+            "theorem Proof.verify : Expected.claim := And.intro rfl rfl\n",
+        ),
+    ):
+        rev_mods[mod], _ = compile_target_mod(
+            mod, f"prelude\n{src}", "baseline_root"
+        )
+    rev_graph = dict(base_graph)
+    rev_graph["Captured.Baseline"] = model_edge
+    rev_graph["Expected"] = [
+        {**model_edge[0], "module": "Captured.Baseline"},
+        *base_graph["Expected"],
+    ]
+    target_reqs["target_baseline_root"] = make_ta_case(
+        "baseline_root",
+        proof_o=rev_mods.pop("Proof"),
+        mod_oleans=rev_mods,
+        graph_override=rev_graph,
+    )
 
     # Case: target_spec_transitive_dbg (Spec calls `Model.dbgLeak`)
     model_dbg_o, dbg_odir = compile_target_mod(

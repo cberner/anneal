@@ -1054,7 +1054,10 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     point to initialized bytes that decode to a valid value of the \
     pointee type (a Rust validity rule the Rust Reference calls \
     debated), and to be disjoint from every other mutable reference \
-    argument and every one stored behind mutable references; every Vec \
+    argument and every one stored behind mutable references; the \
+    remaining elements of a slice iterator behind a reference argument are \
+    assumed to be valid and to be disjoint from every other argument, unless \
+    both are only read; every Vec \
     or Box argument, owned or behind a reference, \
     is assumed to satisfy its library invariant (a non-empty buffer \
     starts at offset 0 of a live allocation with exactly the buffer's \
@@ -11838,6 +11841,8 @@ mod tests {
             "every other mutable reference argument and every one stored behind mutable references",
             "is checked only to point to memory that the caller can still use after the call; its \
              lifetime is not checked",
+            "the remaining elements of a slice iterator behind a reference argument are assumed to \
+             be valid and to be disjoint from every other argument, unless both are only read",
         ] {
             assert!(
                 PROFILE_V2_SEMANTICS_ASSUMPTION.contains(needle),

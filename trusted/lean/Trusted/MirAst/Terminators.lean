@@ -127,6 +127,30 @@ inductive AssertKind where
   | nullPtrDeref
   | unsupported
 
+/-- Operations on the iterators whose state is private to their contracts, other
+than those that `CoreCallOp` lists (`Trusted.MirSemantics.execIteratorOp`):
+- `.sizeHint` is `Iterator::size_hint` of any of them.
+- `.sliceNextBack` and `.sliceNth` are `DoubleEndedIterator::next_back` and
+  `Iterator::nth` of `core::slice::Iter` and `IterMut`.
+- `.arrayIntoIter` is `<[T; N] as IntoIterator>::into_iter`, and `.arrayNext`
+  is `Iterator::next` of the `core::array::IntoIter` that it returns.
+- `.vecIntoIter` is `<Vec<T> as IntoIterator>::into_iter`, and `.vecNext` is
+  `Iterator::next` of the `alloc::vec::IntoIter` that it returns.
+- `.vecDrain` is `Vec::drain` with a `Range<usize>`, and `.drainNext` and
+  `.drainDrop` are `Iterator::next` and `Drop::drop` of the `alloc::vec::Drain`
+  that it returns. -/
+inductive IteratorOp where
+  | sizeHint
+  | sliceNextBack
+  | sliceNth
+  | arrayIntoIter
+  | arrayNext
+  | vecIntoIter
+  | vecNext
+  | vecDrain
+  | drainNext
+  | drainDrop
+
 /-- Closed set of modeled sysroot calls shared by Profile v2 and Tree
 Borrows (`TerminatorKind.coreCall`). Each profile admits its own subset.
 Capture checks the direct `FnDef` against the pinned `core` or `alloc`
@@ -611,6 +635,7 @@ inductive CoreCallOp where
   | ptrCopyFrom (elem : MirTy)
   | ptrSwap (ty : MirTy)
   | nonNullNewUnchecked (pointee : MirTy)
+  | iterator (op : IteratorOp)
   | intToLeBytes (width : IntWidth) (signed : Bool)
   | intFromLeBytes (width : IntWidth) (signed : Bool)
   | intToBeBytes (width : IntWidth) (signed : Bool)

@@ -128,3 +128,16 @@ pub(in crate::extract) fn direct_core_call_callee<'tcx>(
     let path = core_def_path(tcx, callee_did)?;
     Some((callee_did, generic_args, path))
 }
+
+/// The refusal of a call that resolves to `callee`, which the model does not
+/// cover. A path of `core` or `alloc` starts with the crate that defines the
+/// callee, and not with `std`, which may only re-export it.
+pub(in crate::extract) fn unsupported_callee(tcx: TyCtxt<'_>, callee: DefId) -> String {
+    match core_or_alloc_def_path(tcx, callee) {
+        Some(path) => format!("unsupported core/alloc call `{path}`"),
+        None => format!(
+            "external call to non-core/non-alloc def `{}` is unsupported",
+            tcx.def_path_str(callee)
+        ),
+    }
+}

@@ -202,7 +202,9 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   one to its module Steps.
 /// - `920 -> 922`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
 ///   a wildcard.
-const MAX_SPARSE_CASES_ON: usize = 922;
+/// - `922 -> 925`: `cmp_int` and `cmpVals_int` in StructOpsV2 match on the
+///   result of a comparison with wildcards.
+const MAX_SPARSE_CASES_ON: usize = 925;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

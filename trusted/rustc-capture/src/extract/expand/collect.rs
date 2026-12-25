@@ -293,7 +293,7 @@ impl Collect {
 }
 
 /// `Vec` and `T`, if `t` is `Vec<T>` with the global allocator.
-fn vec_elem<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<(DefId, ty::Ty<'tcx>)> {
+pub(super) fn vec_elem<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<(DefId, ty::Ty<'tcx>)> {
     match *t.kind() {
         ty::Adt(adt, args)
             if core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::vec::Vec")
@@ -314,17 +314,17 @@ fn vec_args<'tcx>(vec: ty::Ty<'tcx>) -> Result<Vec<ty::GenericArg<'tcx>>> {
 }
 
 /// The method `name` in one of the inherent impls `impls`.
-fn method_of(tcx: TyCtxt<'_>, impls: &[DefId], name: &str) -> Result<DefId> {
+pub(super) fn method_of(tcx: TyCtxt<'_>, impls: &[DefId], name: &str) -> Result<DefId> {
     impls.iter().find_map(|&i| named(tcx, i, name)).ok_or_else(|| format!("no method `{name}`"))
 }
 
-fn named(tcx: TyCtxt<'_>, parent: DefId, name: &str) -> Option<DefId> {
+pub(super) fn named(tcx: TyCtxt<'_>, parent: DefId, name: &str) -> Option<DefId> {
     let items = tcx.associated_items(parent);
     items.in_definition_order().find(|i| i.is_fn() && i.name().as_str() == name).map(|i| i.def_id)
 }
 
 /// The trait of `core` with the path `path`.
-fn core_trait(tcx: TyCtxt<'_>, path: &str) -> Result<DefId> {
+pub(super) fn core_trait(tcx: TyCtxt<'_>, path: &str) -> Result<DefId> {
     let core = tcx.require_lang_item(LangItem::IteratorNext, DUMMY_SP).krate;
     let traits = tcx.traits(core).iter().copied();
     traits

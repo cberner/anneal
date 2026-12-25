@@ -16,6 +16,12 @@ pub(super) fn structural_op(tys: &TyDefs, op: &StructuralOp, indent: usize) -> S
         StructuralOp::Clone { ty } => {
             family("structural", "StructuralOp.clone", &[ty_at(tys, ty, indent)])
         }
+        StructuralOp::Eq { ty, is_ne } => {
+            family("structural", "StructuralOp.eq", &[ty_at(tys, ty, indent), is_ne.to_string()])
+        }
+        StructuralOp::Cmp { ty } => {
+            family("structural", "StructuralOp.cmp", &[ty_at(tys, ty, indent)])
+        }
     }
 }
 

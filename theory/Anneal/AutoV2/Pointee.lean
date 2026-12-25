@@ -54,20 +54,23 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas
 @[expose] noncomputable def holdsRefs (ty : MirTy) : Bool :=
   isRefHolderTyV2 ty || tyHasRefLeafV2 ty
 
-/-- No leaf owns an opaque boxed error, so a value stays valid in another memory
-(`walk_follows`). -/
+/-- No leaf owns an opaque boxed error (`NoErrors`), so a value stays valid in
+another memory (`walk_follows`). -/
 @[expose] noncomputable def leavesPlain : List (Nat × Leaf) → Bool
   | [] => true
-  | (_, .other ty _ _) :: ls => !ownsError ty && leavesPlain ls
+  | (_, .other ty _ _) :: ls => (opaqueErrorStorageOkV2 true ty &&
+      !tyContainsUnsafeCellOrAtomic ty) && leavesPlain ls
   | (_, .ints _ _) :: ls | (_, .vec _ _) :: ls => leavesPlain ls
 
 theorem leavesPlain_mem {d n al : Nat} {ty : MirTy} :
     ∀ {ls : List (Nat × Leaf)}, leavesPlain ls = true →
-      (d, Leaf.other ty n al) ∈ ls → ownsError ty = false
+      (d, Leaf.other ty n al) ∈ ls → NoErrors ty
   | [], _, hm => by cases hm
   | (_, .other _ _ _) :: ls, h, hm => by
     cases hm with
-    | head => exact bool_not_true_eq_false (bool_and_left h)
+    | head =>
+      have h := bool_and_left h
+      exact ⟨bool_and_left h, bool_not_true_eq_false (bool_and_right h)⟩
     | tail _ hm => exact leavesPlain_mem (ls := ls) (bool_and_right h) hm
   | (_, .ints _ _) :: ls, h, hm | (_, .vec _ _) :: ls, h, hm => by
     cases hm with

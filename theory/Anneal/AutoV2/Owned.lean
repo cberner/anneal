@@ -35,7 +35,7 @@ at nothing but the allocations that it enters, so it succeeds in any memory that
 still has them, for a shared reference if it does for a `&mut`, and from any
 smaller list of entered allocations. The number that the walk gives to an opaque
 boxed error is an exception, because it depends on every allocation. The checker
-rejects types that own one (`ownsError`).
+rejects types that own one (`NoErrors`).
 -/
 
 namespace Anneal.AutoV2
@@ -398,62 +398,89 @@ end
 
 /-! ## Types without opaque errors -/
 
-mutual
-  /-- Whether the walk over a value of type `ty` can enter an opaque boxed
-  error. -/
-  @[expose] noncomputable def ownsError : MirTy → Bool
-    | .opaqueBoxedError => true
-    | .recAdt _ t | .vec t | .box t | .slice t | .option t | .array t _
-    | .unsafeCell t | .atomic t => ownsError t
-    | .tuple fs | .struct_ _ fs | .adtEnum _ fs => anyOwnsError fs
-    | _ => false
+/-- The walk over a value of type `ty` enters no opaque boxed error.
+`opaqueErrorStorageOkV2` does not look into atomics. -/
+@[expose] def NoErrors (ty : MirTy) : Prop :=
+  opaqueErrorStorageOkV2 true ty = true ∧
+    tyContainsUnsafeCellOrAtomic ty = false
 
-  /-- Elementwise `ownsError`. -/
-  @[expose] noncomputable def anyOwnsError : List MirTy → Bool
-    | [] => false
-    | t :: ts => ownsError t || anyOwnsError ts
-end
+/-- `NoErrors` for each of `tys`. -/
+@[expose] def NoErrorsAll (tys : List MirTy) : Prop :=
+  opaqueErrorStorageListOkV2 true tys = true ∧
+    tyListContainsUnsafeCellOrAtomic tys = false
 
 mutual
-  theorem ownsError_subst {i : Nat} {r : MirTy} (hr : ownsError r = false) :
-      ∀ t, ownsError t = false → ownsError (substRecSelfV2 i r t) = false
+  theorem errors_subst {i : Nat} {r : MirTy}
+      (hr : opaqueErrorStorageOkV2 true r = true) :
+      ∀ t, opaqueErrorStorageOkV2 true t = true →
+        opaqueErrorStorageOkV2 true (substRecSelfV2 i r t) = true
     | .recSelf j, h => by
-      change ownsError (if Nat.beq j i then r else .recSelf j) = false
+      change opaqueErrorStorageOkV2 true
+        (if Nat.beq j i then r else .recSelf j) = true
       induction Nat.beq j i with
       | true => exact hr
       | false => exact h
-    | .vec t, h | .slice t, h | .option t, h | .array t _, h
-    | .unsafeCell t, h | .atomic t, h => ownsError_subst hr t h
-    | .box t, h => ownsError_subst hr t h
-    | .tuple fs, h | .struct_ _ fs, h | .adtEnum _ fs, h =>
-      anyOwnsError_subst hr fs h
-    | .recAdt _ _, h => h
-    | .opaqueBoxedError, h => h
-    | .ref _ _, _ | .rawPtr _ _, _ | .rangeTo _, _ | .rangeFrom _, _
-    | .range _, _ | .union_ _ _, _ => rfl
-    | .bool, _ | .int _ _, _ | .nonZero _ _, _ | .float _, _ | .simd _ _ _, _
-    | .unit, _ | .never, _ | .char, _ | .str, _ | .ordering, _ | .enum _, _
+    | .ref _ t, h | .rawPtr _ t, h | .box t, h | .vec t, h | .slice t, h
+    | .array t _, h | .option t, h | .unsafeCell t, h => errors_subst hr t h
+    | .tuple fs, h | .struct_ _ fs, h | .union_ _ fs, h | .adtEnum _ fs, h =>
+      errorsAll_subst hr fs h
+    | .recAdt _ _, h | .opaqueBoxedError, h | .opaquePanicLocation, h => h
+    | .atomic _, _ | .rangeTo _, _ | .rangeFrom _, _ | .range _, _ | .bool, _
+    | .int _ _, _ | .nonZero _ _, _ | .float _, _ | .simd _ _ _, _ | .unit, _
+    | .never, _ | .char, _ | .str, _ | .ordering, _ | .enum _, _
     | .dynTrait _, _ | .dynMetadata _, _ | .fmtFormatter, _ | .fnDef _, _
-    | .fnPtr _, _ | .opaquePanicLocation, _ | .opaqueHandle _, _
-    | .unsupported, _ => rfl
+    | .fnPtr _, _ | .opaqueHandle _, _ | .unsupported, _ => rfl
 
-  theorem anyOwnsError_subst {i : Nat} {r : MirTy} (hr : ownsError r = false) :
-      ∀ ts, anyOwnsError ts = false →
-        anyOwnsError (substRecSelfListV2 i r ts) = false
+  theorem errorsAll_subst {i : Nat} {r : MirTy}
+      (hr : opaqueErrorStorageOkV2 true r = true) :
+      ∀ ts, opaqueErrorStorageListOkV2 true ts = true →
+        opaqueErrorStorageListOkV2 true (substRecSelfListV2 i r ts) = true
+    | [], _ => rfl
+    | t :: ts, h => (bool_and_iff _ _).mpr ⟨errors_subst hr t (bool_and_left h),
+        errorsAll_subst hr ts (bool_and_right h)⟩
+end
+
+mutual
+  theorem cells_subst {i : Nat} {r : MirTy}
+      (hr : tyContainsUnsafeCellOrAtomic r = false) :
+      ∀ t, tyContainsUnsafeCellOrAtomic t = false →
+        tyContainsUnsafeCellOrAtomic (substRecSelfV2 i r t) = false
+    | .recSelf j, h => by
+      change tyContainsUnsafeCellOrAtomic
+        (if Nat.beq j i then r else .recSelf j) = false
+      induction Nat.beq j i with
+      | true => exact hr
+      | false => exact h
+    | .box t, h | .vec t, h | .slice t, h | .array t _, h | .option t, h =>
+      cells_subst hr t h
+    | .tuple fs, h | .struct_ _ fs, h | .union_ _ fs, h | .adtEnum _ fs, h =>
+      cellsAll_subst hr fs h
+    | .recAdt _ _, h | .unsafeCell _, h | .atomic _, h => h
+    | .ref _ _, _ | .rawPtr _ _, _ | .rangeTo _, _ | .rangeFrom _, _
+    | .range _, _ | .bool, _ | .int _ _, _ | .nonZero _ _, _ | .float _, _
+    | .simd _ _ _, _ | .unit, _ | .never, _ | .char, _ | .str, _ | .ordering, _
+    | .enum _, _ | .dynTrait _, _ | .dynMetadata _, _ | .fmtFormatter, _
+    | .fnDef _, _ | .fnPtr _, _ | .opaqueBoxedError, _
+    | .opaquePanicLocation, _ | .opaqueHandle _, _ | .unsupported, _ => rfl
+
+  theorem cellsAll_subst {i : Nat} {r : MirTy}
+      (hr : tyContainsUnsafeCellOrAtomic r = false) :
+      ∀ ts, tyListContainsUnsafeCellOrAtomic ts = false →
+        tyListContainsUnsafeCellOrAtomic (substRecSelfListV2 i r ts) = false
     | [], _ => rfl
     | t :: ts, h => by
       have h := (bool_or_eq_false_iff _ _).mp h
       exact (bool_or_eq_false_iff _ _).mpr
-        ⟨ownsError_subst hr t h.1, anyOwnsError_subst hr ts h.2⟩
+        ⟨cells_subst hr t h.1, cellsAll_subst hr ts h.2⟩
 end
 
 /-- The innermost recursive type owns no opaque boxed error. -/
 @[expose] def SelfOk (self : Option (Nat × MirTy)) : Prop :=
-  ∀ i d, self = some (i, d) → ownsError d = false
+  ∀ i d, self = some (i, d) → NoErrors d
 
-theorem ownsError_resolve {self : Option (Nat × MirTy)} (hs : SelfOk self)
-    {t t' : MirTy} (h : recResolveV2 self t = some t')
-    (ht : ownsError t = false) : ownsError t' = false := by
+theorem noErrors_resolve {self : Option (Nat × MirTy)} (hs : SelfOk self)
+    {t t' : MirTy} (h : recResolveV2 self t = some t') (ht : NoErrors t) :
+    NoErrors t' := by
   unfold recResolveV2 at h
   dsimp only at h
   cases self with
@@ -471,7 +498,8 @@ theorem ownsError_resolve {self : Option (Nat × MirTy)} (hs : SelfOk self)
       | true =>
         rw [hw] at h
         injection h with h
-        exact h ▸ ownsError_subst (r := .recAdt i d) (hs i d rfl) t ht
+        exact h ▸ ⟨errors_subst (r := .recAdt i d) (hs i d rfl).1 t ht.1,
+          cells_subst (r := .recAdt i d) (hs i d rfl).2 t ht.2⟩
 
 /-- `recEnterBufV2` after its allocation was recorded. -/
 @[expose] noncomputable def walkBuf (m : MemoryState) (mu : Bool)
@@ -641,26 +669,30 @@ memories, or the walk over a value of type `ty` needs none. `self` is the
 innermost recursive type around `ty`. -/
 @[expose] def SameErrors (m m' : MemoryState) (self : Option (Nat × MirTy))
     (ty : MirTy) : Prop :=
-  m.allocations = m'.allocations ∨ SelfOk self ∧ ownsError ty = false
+  m.allocations = m'.allocations ∨ SelfOk self ∧ NoErrors ty
 
 /-- `SameErrors` for each of `tys`. -/
 @[expose] def SameErrorsAll (m m' : MemoryState) (self : Option (Nat × MirTy))
     (tys : List MirTy) : Prop :=
-  m.allocations = m'.allocations ∨ SelfOk self ∧ anyOwnsError tys = false
+  m.allocations = m'.allocations ∨ SelfOk self ∧ NoErrorsAll tys
 
 theorem SameErrorsAll.head {self : Option (Nat × MirTy)} {t : MirTy}
     {ts : List MirTy} (h : SameErrorsAll m m' self (t :: ts)) :
     SameErrors m m' self t := by
   induction h with
   | inl h => exact .inl h
-  | inr h => exact .inr ⟨h.1, ((bool_or_eq_false_iff _ _).mp h.2).1⟩
+  | inr h =>
+    exact .inr ⟨h.1, bool_and_left h.2.1,
+      ((bool_or_eq_false_iff _ _).mp h.2.2).1⟩
 
 theorem SameErrorsAll.tail {self : Option (Nat × MirTy)} {t : MirTy}
     {ts : List MirTy} (h : SameErrorsAll m m' self (t :: ts)) :
     SameErrorsAll m m' self ts := by
   induction h with
   | inl h => exact .inl h
-  | inr h => exact .inr ⟨h.1, ((bool_or_eq_false_iff _ _).mp h.2).2⟩
+  | inr h =>
+    exact .inr ⟨h.1, bool_and_right h.2.1,
+      ((bool_or_eq_false_iff _ _).mp h.2.2).2⟩
 
 theorem SameErrors.resolve {self : Option (Nat × MirTy)} {t t' : MirTy}
     (h : SameErrors m m' self t) (hr : recResolveV2 self t = some t') :
@@ -668,7 +700,7 @@ theorem SameErrors.resolve {self : Option (Nat × MirTy)} {t t' : MirTy}
   induction h with
   | inl h => exact .inl h
   | inr h =>
-    exact .inr ⟨fun _ _ h => by injection h, ownsError_resolve h.1 hr h.2⟩
+    exact .inr ⟨fun _ _ h => by injection h, noErrors_resolve h.1 hr h.2⟩
 
 /-- An opaque boxed error gets the same number from equal allocations. -/
 theorem box_follows (as : List Allocation) (v : Val) : Follows S
@@ -704,9 +736,9 @@ theorem strSlice_same {p : PtrVal} {n : UInt64}
         exact h
 
 /-- The fields of a `String`. -/
-@[expose] def isBytesField : List MirTy → Bool
-  | [.vec (.int .i8 false)] => true
-  | _ => false
+@[expose] noncomputable def isBytesField : List MirTy → Bool
+  | [] => false
+  | t :: ts => MirTy.beq t (.vec (.int .i8 false)) && ts.isEmpty
 
 /-- The layout of a `String`, whose bytes must be UTF-8. -/
 @[expose] def isString (l : StructLayout) : Bool := Nat.beq l.id 8589934592
@@ -755,9 +787,13 @@ theorem stringFields_other {m : MemoryState} {l : StructLayout}
   rfl
 
 theorem isBytesField_eq {fs : List MirTy} (h : isBytesField fs = true) :
-    fs = [.vec (.int .i8 false)] :=
-  match fs, h with
-  | [.vec (.int .i8 false)], _ => rfl
+    fs = [.vec (.int .i8 false)] := by
+  cases fs with
+  | nil => injection h
+  | cons t ts =>
+    cases ts with
+    | cons _ _ => injection bool_and_right h
+    | nil => rw [mirTy_beq_sound _ _ (bool_and_left h)]
 
 theorem stringFields_same {l : StructLayout} {fs : List MirTy} {vs : List Val}
     (hS : ∀ p cap n, fs = [.vec (.int .i8 false)] → vs = [.vec p cap n] →
@@ -934,8 +970,11 @@ mutual
       cases v with
       | adtVal i p => exact walkNth_follows hS hmu hf self p i vs h
       | _ => exact .fail _ _
-    | self, .unsafeCell inner, v, h => walk_follows hS hmu hf self inner v h
-    | self, .atomic inner, v, h => walk_follows hS hmu hf self inner v h
+    | self, .unsafeCell inner, v, h | self, .atomic inner, v, h =>
+      walk_follows hS hmu hf self inner v (by
+        induction h with
+        | inl h => exact .inl h
+        | inr h => injection h.2.2)
     | _, .recSelf _, v, _ => by cases v <;> exact .fail _ _
     | _, .opaqueBoxedError, v, h => by
       induction h with
@@ -944,7 +983,7 @@ mutual
           (fun vis => opaqueBoxFootprintV2 m'.allocations vis v)
         rw [h]
         exact box_follows _ v
-      | inr h => injection h.2
+      | inr h => injection h.2.1
     | _, .opaquePanicLocation, v, _ => by
       change Follows S
         (fun vis => if checkValV2 v .opaquePanicLocation then .ok vis

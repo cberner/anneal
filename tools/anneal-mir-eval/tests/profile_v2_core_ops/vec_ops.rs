@@ -6,19 +6,24 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! `VecOp` and operations on values that own buffers, compared with what the
-//! standard library does.
+//! `VecOp`, `BTreeSetOp`, and operations on values that own buffers, compared
+//! with what the standard library does.
 
-use std::fmt::Debug;
+use std::{collections::BTreeSet, fmt::Debug};
 
 use anneal_mir_eval::{TargetLayout, decode_val};
 
 use super::{
     library_ops::ordering,
     schema_walk::vec_of,
-    targets::{Target, on_each_target, word_struct},
+    targets::{PTR64_TARGETS, Target, on_each_target, on_targets, word_struct},
     *,
 };
+
+/// `BTreeSet<u8>`.
+pub(super) fn set_ty() -> Ty {
+    word_struct(99, 3, &[(0, vec_of(U8))])
+}
 
 /// The memory of a caller that holds the given `Vec<u8>`s. The handle of the
 /// one at index `i` is allocation `2 * i + 1`, and its buffer the one after.
@@ -335,6 +340,64 @@ fn a_zero_element_fills_the_padding_if_the_library_zeroes_the_buffer() {
             let padding = if zeroes && first == 0 { init(0) } else { AllocByte::Uninit };
             let want = [init(first), padding, init(0), init(0)].repeat(2);
             assert_eq!(buffer_of(call_for(on.name, &[], &op, &args, &vec_of(padded()))), want);
+        }
+    });
+}
+
+fn set_op(kind: &str) -> Value {
+    json!({ "kind": "btree_set", "op": { "kind": kind, "elem": U8 } })
+}
+
+fn the_set(m: Mutability) -> (Ty, Val) {
+    (reference(m, set_ty()), ptr(1, 0))
+}
+
+fn use_set(on: Target) {
+    let run = |mem: &[Allocation], kind, args: &[(Ty, Val)], ret: &Ty| {
+        call_for(on.name, mem, &set_op(kind), args, ret)
+    };
+    let sorted = [2, 4, 6];
+    for x in 0..=7 {
+        let mut mem = memory(on, &[&sorted]);
+        mem.push(alloc(3, SHARED, &[x]));
+        let mut real = BTreeSet::from(sorted);
+        let args = [the_set(SHARED), (reference(SHARED, U8), ptr(3, 0))];
+        let contains = run(&mem, "contains", &args, &Ty::Bool).0;
+        assert_eq!(contains, Returned(Val::Bool(real.contains(&x))));
+        let (got, mem) = run(&mem, "insert", &[the_set(MUT), (U8, Val::u8(x))], &Ty::Bool);
+        assert_eq!(got, Returned(Val::Bool(real.insert(x))));
+        assert_eq!(vec_at(on, &mem, 1), real.iter().copied().collect::<Vec<u8>>());
+        let len = run(&mem, "len", &[the_set(SHARED)], &USIZE).0;
+        assert_eq!(len, Returned(Val::usize_val(real.len() as u64)));
+    }
+    let Returned(Val::Tuple(new)) = run(&[], "new", &[], &set_ty()).0 else { panic!() };
+    assert!(matches!(new.as_slice(), [Val::Vec { cap: 0, len: 0, .. }]));
+}
+
+#[test]
+fn a_set_keeps_its_elements_sorted_and_unique() {
+    on_targets(PTR64_TARGETS, use_set);
+}
+
+/// With narrower pointers a set can hold more than its representation.
+#[test]
+fn a_set_needs_64_bit_pointers() {
+    on_each_target(|on| {
+        let mut mem = memory(on, &[&[2, 4, 6]]);
+        mem.push(alloc(3, SHARED, &[3]));
+        let calls = [
+            ("new", vec![], set_ty()),
+            ("len", vec![the_set(SHARED)], USIZE),
+            ("contains", vec![the_set(SHARED), (reference(SHARED, U8), ptr(3, 0))], Ty::Bool),
+            ("insert", vec![the_set(MUT), (U8, Val::u8(3))], Ty::Bool),
+        ];
+        for (kind, args, ret) in calls {
+            let got = call_for(on.name, &mem, &set_op(kind), &args, &ret).0;
+            if PTR64_TARGETS.contains(&on.name) {
+                assert!(matches!(got, Returned(_)), "{kind}: {got:?}");
+            } else {
+                assert_eq!(got, Unsupported, "{kind}");
+            }
         }
     });
 }

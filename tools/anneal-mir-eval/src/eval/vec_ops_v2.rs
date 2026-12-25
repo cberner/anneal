@@ -6,31 +6,32 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! `VecOp`, and the part-by-part clone of values that own buffers, matching
-//! `Trusted.MirSemantics.VecContracts` and `cloneValV2` in
-//! `Trusted.MirSemantics.StructuralContracts`.
+//! `VecOp` and `BTreeSetOp`, and the part-by-part clone of values that own
+//! buffers, matching `Trusted.MirSemantics.{VecContracts, CollectionContracts}`
+//! and `cloneValV2` in `Trusted.MirSemantics.StructuralContracts`.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
 use super::{
     CoreCallValue, MoveTracker,
-    cells_v2::replace_pointee,
+    cells_v2::{load_pointee, replace_pointee},
     heap_v2::{
         VecPlace, alloc_buffer, exec_heap_op_v2, is_ref, owned_layout, read, slice_of, write,
     },
+    library_ops_v2::struct_cmp,
     options_v2::is_option,
     values_v2::{OpResult, int_arg, returned, signature_mismatch},
 };
 use crate::{
-    ir::{CoreCallOp, IntTy, Mutability, Ty, VecOp},
+    ir::{BTreeSetOp, CoreCallOp, IntTy, Mutability, Ty, VecOp},
     memory::{
         MemoryState, TargetEndian, check_host_val_nodes, dangling_ptr, drop_value, encode_val,
         ptr_add_in_mem, read_elems, ref_valid_in_mem, values_disjoint,
     },
     target::TargetLayout,
     value::{
-        AllocByte, FaultDetail, PtrVal, Val, check_val, has_heap_handle_v2, is_data_ty_v2,
-        is_owned_data_ty_v2, needs_drop_v2,
+        AllocByte, FaultDetail, OrderingVal, PtrVal, Val, check_val, has_heap_handle_v2,
+        is_data_ty_v2, is_owned_data_ty_v2, needs_drop_v2,
     },
 };
 
@@ -438,6 +439,93 @@ pub(super) fn exec_vec_op(
         (VecOp::MemTake { ty }, [(arg_ty, dst)]) => {
             ok_if(is_ref(arg_ty, Mutability::Mut, ty) && dst_ty.structural_eq(ty))?;
             returned(replace_pointee(mem, moved, endian, ty, dst, &default_val(ty)?)?)
+        }
+        _ => Err(signature_mismatch()),
+    }
+}
+
+/// Whether `ty` stands for `BTreeSet<elem>` (`isBTreeSetTyV2`).
+fn is_set(ty: &Ty, elem: &Ty) -> bool {
+    matches!(ty, Ty::Struct(sty)
+        if matches!(sty.fields.as_slice(), [Ty::Vec { elem: e }] if e.structural_eq(elem))
+            && sty.layout.field_offsets == [0])
+}
+
+/// Where `val` is or belongs among the ascending `elems`, and whether it is
+/// there (`searchSetV2`).
+fn search_set(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    elem: &Ty,
+    elems: &[Val],
+    val: &Val,
+) -> Checked<(u64, bool)> {
+    for (i, e) in elems.iter().enumerate() {
+        match struct_cmp(mem, endian, elem, val, e)? {
+            OrderingVal::Greater => {}
+            ordering => return Ok((i as u64, ordering == OrderingVal::Equal)),
+        }
+    }
+    Ok((elems.len() as u64, false))
+}
+
+/// `execBTreeSetOpOutcome`.
+pub(super) fn exec_btree_set_op(
+    mem: &mut MemoryState,
+    moved: &mut MoveTracker<'_>,
+    op: &BTreeSetOp,
+    args: &[(Ty, Val)],
+    dst_ty: &Ty,
+    endian: TargetEndian,
+) -> OpResult {
+    // With narrower pointers a set can hold more than its representation.
+    ok_if(TargetLayout::current().pointer_bits == 64)?;
+    let vec_of = |elem: &Ty| Ty::Vec { elem: Box::new(elem.clone()) };
+    // A reference to the set is one to its only field.
+    let set_arg = |wanted: Mutability, elem: &Ty| match args.first() {
+        Some((Ty::Ref { mutability, pointee }, val))
+            if *mutability == wanted && is_set(pointee, elem) =>
+        {
+            Ok((Ty::Ref { mutability: wanted, pointee: vec_of(elem).into() }, val.clone()))
+        }
+        _ => Err(signature_mismatch()),
+    };
+    match (op, args) {
+        (BTreeSetOp::New { elem }, []) => {
+            ok_if(is_set(dst_ty, elem))?;
+            returned(Val::Tuple(vec![default_val(&vec_of(elem))?]))
+        }
+        (BTreeSetOp::Len { elem }, [_]) => {
+            ok_if(dst_ty.is_usize())?;
+            let set = set_arg(Mutability::Shared, elem)?;
+            let vec = VecPlace::read(mem, endian, &set, Mutability::Shared)?;
+            returned(Val::usize_val(vec.len))
+        }
+        (
+            BTreeSetOp::Contains { elem },
+            [_, (Ty::Ref { mutability: Mutability::Shared, pointee }, val)],
+        ) => {
+            ok_if(*dst_ty == Ty::Bool && pointee.structural_eq(elem))?;
+            let set = set_arg(Mutability::Shared, elem)?;
+            let vec = VecPlace::read(mem, endian, &set, Mutability::Shared)?;
+            let val = load_pointee(mem, endian, Mutability::Shared, elem, val)?;
+            let elems = read_elems(mem, endian, elem, vec.ptr, vec.len)?;
+            returned(Val::Bool(search_set(mem, endian, elem, &elems, &val)?.1))
+        }
+        (BTreeSetOp::Insert { elem }, [_, (val_ty, val)]) => {
+            ok_if(*dst_ty == Ty::Bool && val_ty.structural_eq(elem) && check_val(val, elem, true))?;
+            let set = set_arg(Mutability::Mut, elem)?;
+            let vec = VecPlace::read(mem, endian, &set, Mutability::Mut)?;
+            let elems = read_elems(mem, endian, elem, vec.ptr, vec.len)?;
+            let (idx, found) = search_set(mem, endian, elem, &elems, val)?;
+            if found {
+                drop_value(mem, endian, elem, val)?;
+                return returned(Val::Bool(false));
+            }
+            Ok(match insert(mem, moved, endian, vec, idx, val)? {
+                CoreCallValue::Returned(_) => CoreCallValue::Returned(Val::Bool(true)),
+                panicked => panicked,
+            })
         }
         _ => Err(signature_mismatch()),
     }

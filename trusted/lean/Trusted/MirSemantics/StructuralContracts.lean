@@ -13,6 +13,7 @@ public import Init.NotationExtra
 public import Init.Control.Except
 public import Trusted.MirAst
 public import Trusted.MirModel
+public import Trusted.MirSemantics.Ops
 public import Trusted.MirSemantics.Enum
 public import Trusted.MirSemantics.Layout
 public import Trusted.MirSemantics.Memory
@@ -32,13 +33,22 @@ variable [tp : TargetLayoutProfile]
 /-!
 # Structural Trait Contracts (`Trusted.MirSemantics.StructuralContracts`)
 
-`alloc` clones the elements of a buffer by calling `T::clone` on each of them.
-`cloneValV2` models a `T::clone` that rebuilds a value from clones of its
-parts, in declaration order, and copies plain data. That is what the library
-impls for primitives, tuples, arrays, `Option`, `Result`, `Vec`, and `Box` do,
-and what `#[derive(Clone)]` generates. Capture emits the operations that rely
-on this model only for such a `T`, checked through every part, so the model
-never stands in for a hand-written impl of the captured crate.
+`alloc` clones and compares the elements of a buffer by calling the trait
+method of `T` on each of them. This module models methods that handle a value
+part by part:
+- `cloneValV2` models a `T::clone` that rebuilds a value from clones of its
+  parts, in declaration order, and copies plain data;
+- `structCmpV2` models a `T::cmp` that returns the first difference between the
+  parts of two values, in declaration order. An `eq` that compares the same
+  parts, in any order, holds exactly when there is none, so `structCmpV2`
+  models it too.
+
+That is what the library impls for primitives, tuples, arrays, slices,
+`Option`, `Result`, `Vec`, and `Box` do, and what `#[derive(Clone)]`,
+`#[derive(PartialEq)]`, and `#[derive(Ord)]` generate. Capture emits the
+operations that rely on this model only for such a `T`, checked through every
+part, so the model never stands in for a hand-written impl of the captured
+crate.
 
 As in `AllocContracts`, every `library/` citation is `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, allocation never fails, and
@@ -302,17 +312,207 @@ noncomputable def evalStructuralClone (m : MemoryState) (ty : MirTy)
   | .error k => .error k
   | .ok v => cloneValV2 m ty v
 
+/-! ## Comparisons -/
+
+/-- Compare two sequences lexicographically with `cmp`
+(`library/core/src/slice/cmp.rs:229-234,287-292`):
+
+> "while i < l {
+>     elem_chain(&lhs[i], &rhs[i])?;
+>     i += 1;
+> }
+>
+> len_chain(&left.len(), &right.len())"
+
+> "let elem_chain = const |a, b| match Ord::cmp(a, b) {
+>     Ordering::Equal => ControlFlow::Continue(()),
+>     non_eq => ControlFlow::Break(non_eq),
+> };
+>
+> let len_chain = const |a: &_, b: &_| ControlFlow::Break(usize::cmp(a, b));" -/
+noncomputable def cmpValsV2 (cmp : Val → Val → Except FaultKind OrderingVal) :
+    List Val → List Val → Except FaultKind OrderingVal
+  | [], [] => .ok .equal
+  | [], _ :: _ => .ok .less
+  | _ :: _, [] => .ok .greater
+  | x :: xs, y :: ys =>
+    match cmp x y with
+    | .ok .equal => cmpValsV2 cmp xs ys
+    | res => res
+
+/-- Compare the elements of the buffers of `count1` and `count2` values of type
+`elem` at `p1` and `p2` lexicographically with `cmp`. The caller has validated
+both buffers. -/
+noncomputable def cmpBufsV2 (cmp : Val → Val → Except FaultKind OrderingVal)
+    (m : MemoryState) (elem : MirTy) (p1 : PtrVal) (count1 : Nat) (p2 : PtrVal)
+    (count2 : Nat) : Except FaultKind OrderingVal :=
+  match heapElemsOfV2 m elem p1 count1, heapElemsOfV2 m elem p2 count2 with
+  | .error k, _ => .error k
+  | _, .error k => .error k
+  | .ok xs, .ok ys => cmpValsV2 cmp xs ys
+
+/-- Compare variants `i` and `j` of an enum by their discriminants `discrs` of
+type `(w, s)`, as `#[derive(Ord)]` does before it compares any field
+(`compiler/rustc_builtin_macros/src/deriving/cmp/partial_ord.rs:163-165`):
+
+> "where `expr2` is `partial_cmp(self_discr, other_discr)`, and `expr1` is a
+> `match` against the enum variants. This means that we begin by comparing the
+> enum discriminants, before either inspecting their contents (if they match),
+> or returning"
+
+(The comment is rewrapped here.) `Option`, whose impl is written by hand,
+orders `None` before `Some`, which is the order of its discriminants. -/
+noncomputable def cmpVariantsV2 (w : IntWidth) (s : Bool) (discrs : List Nat)
+    (i j : Nat) : Except FaultKind OrderingVal :=
+  match getElem? discrs i, getElem? discrs j with
+  | some a, some b =>
+    .ok (cmpOrderingOfInt (decodeScalar ⟨w, s, BitVec.ofNat 128 a⟩)
+      (decodeScalar ⟨w, s, BitVec.ofNat 128 b⟩))
+  | _, _ => .error .unsupported
+
+mutual
+  /-- `T::cmp` of the values `x : ty` and `y : ty` for a structural `Ord` (see
+  the module documentation), reading the buffers they own from `m`:
+  - integers and `char`s compare by value, and `false` is less than `true`;
+  - a `Vec`, a boxed slice, and a slice (whose value is the array of its
+    elements) compare lexicographically, and a `Box` compares its pointee;
+  - a struct, tuple, or array compares its fields or elements in order, and an
+    enum its discriminants and then the fields of the shared variant.
+
+  Every other type, including a recursive one (`.recAdt`), faults with
+  `.unsupported`. -/
+  noncomputable def structCmpV2 (m : MemoryState) :
+      MirTy → Val → Val → Except FaultKind OrderingVal
+    | .int _ _, x, y | .char, x, y =>
+      match evalBinOp .cmp x y with
+      | .ok (.ordering o) => .ok o
+      | .ok _ => .error .unsupported
+      | .error k => .error k
+    | .bool, .bool x, .bool y =>
+      .ok (if x == y then .equal else if x then .greater else .less)
+    | .unit, .unit, .unit => .ok .equal
+    | .vec elem, .vec p1 _ len1, .vec p2 _ len2 =>
+      cmpBufsV2 (fun x y => structCmpV2 m elem x y) m elem p1 len1.toNat p2
+        len2.toNat
+    | .box (.slice elem), .boxPtr p1 (some len1), .boxPtr p2 (some len2) =>
+      cmpBufsV2 (fun x y => structCmpV2 m elem x y) m elem p1 len1.toNat p2
+        len2.toNat
+    | .box pointee, .boxPtr p1 none, .boxPtr p2 none =>
+      cmpBufsV2 (fun x y => structCmpV2 m pointee x y) m pointee p1 1 p2 1
+    | .slice elem, .array xs, .array ys
+    | .array elem _, .array xs, .array ys =>
+      cmpValsV2 (fun x y => structCmpV2 m elem x y) xs ys
+    | .tuple ts, .tuple xs, .tuple ys
+    | .struct_ _ ts, .tuple xs, .tuple ys => structCmpFieldsV2 m ts xs ys
+    | .option _, .optionVal none, .optionVal none => .ok .equal
+    | .option _, .optionVal none, .optionVal (some _) => .ok .less
+    | .option _, .optionVal (some _), .optionVal none => .ok .greater
+    | .option inner, .optionVal (some x), .optionVal (some y) =>
+      structCmpV2 m inner x y
+    | .enum ety, .enumVal _ i, .enumVal _ j =>
+      cmpVariantsV2 ety.discrWidth ety.discrSigned ety.discriminants i j
+    | .adtEnum l vs, .adtVal i x, .adtVal j y =>
+      match cmpVariantsV2 l.discrWidth l.discrSigned l.discriminants i j with
+      | .ok .equal => structCmpNthV2 m vs i x y
+      | res => res
+    | _, _, _ => .error .unsupported
+
+  /-- Compare the fields `xs : ts` and `ys : ts` in order (`structCmpV2`). A
+  length mismatch faults with `.unsupported`. -/
+  noncomputable def structCmpFieldsV2 (m : MemoryState) :
+      List MirTy → List Val → List Val → Except FaultKind OrderingVal
+    | [], [], [] => .ok .equal
+    | t :: ts, x :: xs, y :: ys =>
+      match structCmpV2 m t x y with
+      | .ok .equal => structCmpFieldsV2 m ts xs ys
+      | res => res
+    | _, _, _ => .error .unsupported
+
+  /-- Compare `x` and `y` as payloads of variant `i` among `vs`
+  (`structCmpV2`). A variant index outside `vs` faults with `.unsupported`. -/
+  noncomputable def structCmpNthV2 (m : MemoryState) :
+      List MirTy → Nat → Val → Val → Except FaultKind OrderingVal
+    | [], _, _, _ => .error .unsupported
+    | t :: _, 0, x, y => structCmpV2 m t x y
+    | _ :: ts, i + 1, x, y => structCmpNthV2 m ts i x y
+end
+
+/-- Validate and read the value of type `ty` that the comparison argument
+`arg : &ty` refers to, with a slice as the array of its elements. An argument
+of type `&&ty` is read through both references, as the impls for `&A` do
+(`library/core/src/cmp.rs:2122-2124,2180-2182`):
+
+> "fn eq(&self, other: &&B) -> bool {
+>     PartialEq::eq(*self, *other)
+> }"
+
+> "fn cmp(&self, other: &Self) -> Ordering {
+>     Ord::cmp(*self, *other)
+> }" -/
+noncomputable def readCmpArgV2 (m : MemoryState) (ty : MirTy)
+    (arg : MirTy × Val) : Except FaultKind Val :=
+  let readRef (r : Val) : Except FaultKind Val :=
+    match ty, r with
+    | .slice elem, .slicePtr p len =>
+      match refValidInMem m .shared (.slice elem) r with
+      | .error k => .error k
+      | .ok () =>
+        match heapElemsOfV2 m elem p len.toNat with
+        | .error k => .error k
+        | .ok vs => .ok (.array vs)
+    | _, .ptr p => readOwnedRefV2 m ty p
+    | _, _ => .error .unsupported
+  match arg with
+  | (.ref .shared (.ref .shared t), .ptr p) =>
+    if !MirTy.beq t ty then
+      .error .unsupported
+    else
+      match refValidInMem m .shared (.ref .shared ty) (.ptr p), p.allocId with
+      | .error k, _ => .error k
+      | _, none => .error .undefined
+      | .ok (), some aid =>
+        match loadIndirectV2 m (.ref .shared ty) ⟨aid, p.offsetBytes.toNat⟩ with
+        | .error k => .error k
+        | .ok none => .error .undefined
+        | .ok (some r) => readRef r
+  | (.ref .shared t, r) =>
+    if !MirTy.beq t ty then .error .unsupported else readRef r
+  | _ => .error .unsupported
+
+/-- `<ty as Ord>::cmp` of the values that the comparison arguments `a` and `b`
+refer to. -/
+noncomputable def evalStructuralCmp (m : MemoryState) (ty : MirTy)
+    (a b : MirTy × Val) : Except FaultKind OrderingVal :=
+  match readCmpArgV2 m ty a, readCmpArgV2 m ty b with
+  | .error k, _ => .error k
+  | _, .error k => .error k
+  | .ok x, .ok y => structCmpV2 m ty x y
+
 /-- Execute the structural operation `op` in `m`. Arguments or a destination of
-unexpected types fault with `.unsupported`. -/
+unexpected types fault with `.unsupported`. `ne` is the negation of `eq`
+(`library/core/src/cmp.rs:263-265`):
+
+> "fn ne(&self, other: &Rhs) -> bool {
+>     !self.eq(other)
+> }" -/
 noncomputable def execStructuralOpOutcome (m : MemoryState) (op : StructuralOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
-  match op, args with
-  | .clone ty, [(.ref .shared inTy, .ptr p)] =>
+  match op, args, dstTy with
+  | .clone ty, [(.ref .shared inTy, .ptr p)], _ =>
     if !MirTy.beq inTy ty || !MirTy.beq dstTy ty then
       .fault .unsupported
     else
       CoreCallOutcome.ofExcept (evalStructuralClone m ty p)
-  | .clone _, _ => .fault .unsupported
+  | .eq ty isNe, [a, b], .bool =>
+    match evalStructuralCmp m ty a b with
+    | .error k => .fault k
+    | .ok .equal => .ok (.bool (!isNe)) m
+    | .ok _ => .ok (.bool isNe) m
+  | .cmp ty, [a, b], .ordering =>
+    match evalStructuralCmp m ty a b with
+    | .error k => .fault k
+    | .ok o => .ok (.ordering o) m
+  | _, _, _ => .fault .unsupported
 
 end Trusted.MirSemantics
 

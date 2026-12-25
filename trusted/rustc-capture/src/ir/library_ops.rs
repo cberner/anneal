@@ -24,13 +24,15 @@ use super::{IntTy, IntWidth, Mutability, Ty};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StructuralOp {
     Clone { ty: Ty },
+    Eq { ty: Ty, is_ne: bool },
+    Cmp { ty: Ty },
 }
 
 impl StructuralOp {
     /// The types that the operation names (`StructuralOp.types`).
     pub fn types(&self) -> Vec<&Ty> {
         match self {
-            Self::Clone { ty } => vec![ty],
+            Self::Clone { ty } | Self::Eq { ty, .. } | Self::Cmp { ty } => vec![ty],
         }
     }
 
@@ -41,6 +43,12 @@ impl StructuralOp {
         match (self, args) {
             (Self::Clone { ty }, [arg]) => {
                 ty.is_owned_data() && is_ref_to(arg, Mutability::Shared, ty) && dst == ty
+            }
+            (Self::Eq { ty, .. }, [a, b]) => {
+                is_compare_arg(a, ty) && is_compare_arg(b, ty) && *dst == Ty::Bool
+            }
+            (Self::Cmp { ty }, [a, b]) => {
+                is_compare_arg(a, ty) && is_compare_arg(b, ty) && *dst == Ty::Ordering
             }
             _ => false,
         }
@@ -201,6 +209,22 @@ fn is_usize(ty: &Ty) -> bool {
 
 fn is_ref_to(ty: &Ty, wanted: Mutability, to: &Ty) -> bool {
     matches!(ty, Ty::Ref { mutability, pointee } if *mutability == wanted && **pointee == *to)
+}
+
+/// Whether `arg` is `&ty` or `&&ty`, for owned data `ty` or a slice of it
+/// (`Trusted.MirSemantics.readCmpArgV2`).
+fn is_compare_arg(arg: &Ty, ty: &Ty) -> bool {
+    let is_data = match ty {
+        Ty::Slice { elem } => elem.is_owned_data(),
+        _ => ty.is_owned_data(),
+    };
+    is_data
+        && match arg {
+            Ty::Ref { mutability: Mutability::Shared, pointee } => {
+                **pointee == *ty || is_ref_to(pointee, Mutability::Shared, ty)
+            }
+            _ => false,
+        }
 }
 
 fn is_vec_of(ty: &Ty, wanted: &Ty) -> bool {

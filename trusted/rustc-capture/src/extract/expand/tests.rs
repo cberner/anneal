@@ -95,6 +95,35 @@ fn some_conversions_and_unwraps_have_no_contract() {
     }
 }
 
+/// Capture has its own rules for `==` of a type of the crate, whose impl is a
+/// captured body.
+#[test]
+fn comparisons_run_library_bodies_where_capture_has_no_rule() {
+    let refs_eq = "core::cmp::impls::<impl core::cmp::PartialEq<&B> for &A>::eq";
+    let option_eq = "<core::option::Option<T> as core::cmp::PartialEq>::eq";
+    let refs_cmp = "core::cmp::impls::<impl core::cmp::Ord for &A>::cmp";
+    let option_cmp = "<core::option::Option<T> as core::cmp::Ord>::cmp";
+    for (ty, call, bodies) in [
+        ("S", "a == b", &[][..]),
+        ("S", "Ord::cmp(&a, &b).is_eq()", &[refs_cmp]),
+        ("Option<S>", "a == b", &[refs_eq, option_eq]),
+        ("Option<S>", "Ord::cmp(&a, &b).is_eq()", &[refs_cmp, option_cmp]),
+    ] {
+        let src = format!(
+            "use std::cmp::Ordering;\n\
+             pub struct S(pub u8);\n\
+             impl PartialEq for S {{ fn eq(&self, _: &S) -> bool {{ true }} }}\n\
+             impl Eq for S {{}}\n\
+             impl PartialOrd for S {{\n\
+                 fn partial_cmp(&self, _: &S) -> Option<Ordering> {{ None }}\n\
+             }}\n\
+             impl Ord for S {{ fn cmp(&self, _: &S) -> Ordering {{ Ordering::Equal }} }}\n\
+             pub fn f(a: &{ty}, b: &{ty}) -> bool {{ {call} }}"
+        );
+        with_body(&src, |tcx, body| assert_eq!(expanded(tcx, &body), bodies, "{ty}: {call}"));
+    }
+}
+
 /// The body of `unwrap_unchecked` also makes a call that capture refuses, so
 /// check the reason for refusing the function itself.
 #[test]

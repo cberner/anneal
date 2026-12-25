@@ -16,6 +16,7 @@ public import Init.Data.List.Basic
 public import Trusted.MirAst
 public import Trusted.MirSemantics
 public import Anneal.InitLemmas
+public import Anneal.AutoV2.Shim
 public import Anneal.MirWp.Scalars
 public import Anneal.MirWp.Reflection
 

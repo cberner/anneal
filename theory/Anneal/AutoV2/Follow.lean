@@ -14,6 +14,7 @@ public import Init.Tactics
 public import Trusted.MirAst
 public import Trusted.MirSemantics
 public import Anneal.InitLemmas
+public import Anneal.AutoV2.Shim
 
 public section
 

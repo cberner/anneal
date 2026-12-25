@@ -9,13 +9,23 @@
 //! Unchecked indexing, `swap`, `reverse`, `binary_search`, and operations that
 //! handle a value part by part.
 
-use anneal_mir_eval::TargetLayout;
+use core::cmp::Ordering;
+
+use anneal_mir_eval::{OrderingVal, TargetLayout};
 
 use super::{
     schema_walk::vec_of,
-    targets::{Target, on_each_target, word_struct, words},
+    targets::{Target, on_each_target, on_targets, word_struct, words},
     *,
 };
+
+pub(super) fn ordering(want: Ordering) -> Got {
+    Returned(Val::Ordering(match want {
+        Ordering::Less => OrderingVal::Less,
+        Ordering::Equal => OrderingVal::Equal,
+        Ordering::Greater => OrderingVal::Greater,
+    }))
+}
 
 /// Six bytes for the slices of the tests.
 fn six() -> [Allocation; 1] {
@@ -193,6 +203,106 @@ fn binary_search_finds_the_index_that_core_finds() {
         assert_eq!(binary_search(on, &[1, 7, 7, 9], 7), answer(Ok(2)));
         assert_eq!(binary_search(on, &[9, 1, 5], 9), answer(Err(3)));
         assert_eq!(binary_search(on, &[9, 1, 5], 1), answer(Ok(1)));
+    });
+}
+
+/// Pairs of values of a type, and how `core` orders what they stand for.
+fn pairs() -> Vec<(Ty, Val, Val, Ordering)> {
+    let mut cases = Vec::new();
+    for (a, b) in [(false, false), (false, true), (true, false), (true, true)] {
+        cases.push((Ty::Bool, Val::Bool(a), Val::Bool(b), a.cmp(&b)));
+    }
+    for (a, b) in [([1, 2], [1, 2]), ([1, 2], [1, 3]), ([2, 0], [1, 9])] {
+        cases.push((array(U8, 2), u8s(&a), u8s(&b), a.cmp(&b)));
+    }
+    let i8_ty = int(IntWidth::I8, true);
+    let fields = strukt(95, 2, 0, &[(1, i8_ty), (0, Ty::Bool)]);
+    for (a, b) in [((-1, true), (1, false)), ((3, true), (3, false)), ((3, true), (3, true))] {
+        let val = |(x, y)| pair(Val::i8(x), Val::Bool(y));
+        cases.push((fields.clone(), val(a), val(b), a.cmp(&b)));
+    }
+    cases
+}
+
+/// Apply the comparison `op` to references to two locals of type `ty`.
+fn compare(on: Target, op: Value, ret: &Ty, ty: &Ty, vals: &[Val; 2]) -> Got {
+    let borrow = |local: usize| {
+        let place = json!({ "local": local, "projection": [] });
+        json!({ "kind": "ref", "mutability": "shared", "place": place })
+    };
+    let blocks = [
+        block(
+            &[assign(3, borrow(1)), assign(4, borrow(2))],
+            core_call(json!({ "kind": "structural", "op": op }), &[mv(3), mv(4)], 0, 1),
+        ),
+        block(&[], json!({ "kind": "ret" })),
+    ];
+    let shared = reference(SHARED, ty.clone());
+    let tys = [ret.clone(), ty.clone(), ty.clone(), shared.clone(), shared];
+    on.run(program(&[body(2, &tys, &blocks)]), vals, &[]).0
+}
+
+#[test]
+fn comparisons_go_part_by_part() {
+    on_each_target(|on| {
+        for (ty, a, b, want) in pairs() {
+            let vals = [a, b];
+            let cmp = json!({ "kind": "cmp", "ty": ty });
+            let got = compare(on, cmp, &Ty::Ordering, &ty, &vals);
+            assert_eq!(got, ordering(want), "{vals:?}");
+            for is_ne in [false, true] {
+                let eq = json!({ "kind": "eq", "ty": ty, "is_ne": is_ne });
+                let holds = Val::Bool((want == Ordering::Equal) != is_ne);
+                assert_eq!(compare(on, eq, &Ty::Bool, &ty, &vals), Returned(holds), "{vals:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn slices_compare_by_elements_and_then_by_length() {
+    let mem = [alloc(1, SHARED, &[1, 2, 3, 1, 2, 9])];
+    on_each_target(|on| {
+        let cmp = |a, b| {
+            let bytes = reference(SHARED, slice(U8));
+            let op = json!({ "kind": "cmp", "ty": slice(U8) });
+            let op = json!({ "kind": "structural", "op": op });
+            call_for(on.name, &mem, &op, &[(bytes.clone(), a), (bytes, b)], &Ty::Ordering).0
+        };
+        assert_eq!(cmp(slice_at(1, 0, 2), slice_at(1, 3, 2)), ordering(Ordering::Equal));
+        assert_eq!(cmp(slice_at(1, 0, 2), slice_at(1, 3, 3)), ordering(Ordering::Less));
+        assert_eq!(cmp(slice_at(1, 3, 3), slice_at(1, 0, 3)), ordering(Ordering::Greater));
+        assert_eq!(cmp(slice_at(1, 0, 0), slice_at(1, 0, 0)), ordering(Ordering::Equal));
+    });
+}
+
+/// The elements are numbers, not runs of bytes.
+#[test]
+fn slices_of_wide_integers_compare_in_the_byte_order_of_the_target() {
+    let shared = reference(SHARED, slice(U16));
+    let args = [1, 2].map(|id| (shared.clone(), slice_at(id, 0, 1)));
+    let op = json!({ "kind": "structural", "op": { "kind": "cmp", "ty": slice(U16) } });
+    on_each_target(|on| {
+        let mem = [(1, 256), (2, 255)].map(|(id, x)| alloc(id, SHARED, &u16_bytes(on, &[x])));
+        let got = call_for(on.name, &mem, &op, &args, &Ty::Ordering).0;
+        assert_eq!(got, ordering(Ordering::Greater));
+    });
+}
+
+/// The evaluator holds all elements that it compares, so it refuses too many.
+#[test]
+fn comparisons_of_huge_slices_are_unsupported() {
+    let units = reference(SHARED, slice(Ty::Unit));
+    let op = json!({ "kind": "eq", "ty": slice(Ty::Unit), "is_ne": false });
+    let op = json!({ "kind": "structural", "op": op });
+    on_targets(&[X86_64], |on| {
+        let eq = |len| {
+            let ptr = PtrVal { alloc_id: None, ..at(0, 1) };
+            let arg = (units.clone(), Val::SlicePtr { ptr, len });
+            call_for(on.name, &[], &op, &[arg.clone(), arg], &Ty::Bool).0
+        };
+        assert_eq!(eq(3), Returned(Val::Bool(true)));
+        assert_eq!(eq(u64::MAX), Unsupported);
     });
 }
 

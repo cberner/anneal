@@ -194,6 +194,21 @@ noncomputable def SliceOp.types : SliceOp → List MirTy
   | .swap elem | .reverse elem => [elem]
   | .binarySearch _ _ => []
 
+/-- Operations of `alloc::collections::BTreeSet<elem>`
+(`library/alloc/src/collections/btree/set.rs`), each the method of the same
+name with `Q = elem` for `contains`. They model what the documentation of the
+set promises, over a stand-in representation
+(`Trusted.MirSemantics.CollectionContracts`). -/
+inductive BTreeSetOp where
+  | new (elem : MirTy)
+  | len (elem : MirTy)
+  | contains (elem : MirTy)
+  | insert (elem : MirTy)
+
+/-- The types that a `BTreeSetOp` names. -/
+noncomputable def BTreeSetOp.types : BTreeSetOp → List MirTy
+  | .new elem | .len elem | .contains elem | .insert elem => [elem]
+
 /-- Operations that clone, move, or drop the elements of a `Vec`
 (`Trusted.MirSemantics.VecContracts`).
 - `.isEmpty`, `.clear`, `.truncate`, `.pop`, `.insert`, `.remove`, and
@@ -740,6 +755,7 @@ inductive CoreCallOp where
   | vec (op : VecOp)
   | structural (op : StructuralOp)
   | boxNew (pointee : MirTy)
+  | btreeSet (op : BTreeSetOp)
   | partialEqNe (ty : MirTy)
   | scalarClone (ty : MirTy)
   | unsafeCellNew (inner : MirTy)

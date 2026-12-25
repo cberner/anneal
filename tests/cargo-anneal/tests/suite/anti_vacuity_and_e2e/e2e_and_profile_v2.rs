@@ -450,3 +450,154 @@ pub fn detect() -> bool { std::is_x86_feature_detected!("avx2") }
         }
     }
 }
+
+/// The starter of `init --baseline-manifest-path` proves that a function can
+/// take the place of the same function in another revision, whose callee also
+/// differs. The receipt binds the sources of both revisions, and the command
+/// adds nothing to their source trees. Other revisions are not accepted.
+#[test]
+fn init_compares_a_function_with_another_revision() {
+    use std::ffi::OsStr;
+
+    use crate::helpers::{
+        ALLOW_CANDIDATE_CARTRIDGES, expect_failed, expect_verified, run_verify_inv, sha256_hex,
+        verify_invocation, with_host_cargo_env,
+    };
+
+    const AARCH64: &str = "aarch64-unknown-linux-gnu";
+    let manifest = b"[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let old = b"fn weight(x: u8) -> u8 { x ^ 0x1d }\n\
+                pub fn mix(xs: &[u8; 2]) -> u8 { let y = xs[1]; weight(xs[0]) ^ y }\n";
+    let new = b"pub fn added(x: &u8) -> u8 { *x }\n\
+                pub fn mix(xs: &[u8; 2]) -> u8 { let y = xs[1]; y ^ weight(xs[0]) }\n\
+                fn weight(x: u8) -> u8 { 0x1d ^ x }\n";
+    let revisions: [(&str, &[u8]); 4] = [
+        ("old/Cargo.toml", manifest),
+        ("old/src/lib.rs", old),
+        ("new/Cargo.toml", manifest),
+        ("new/src/lib.rs", new),
+    ];
+    let staged = stage_for_checkers("anneal-init-baseline-", &revisions);
+    let work = staged.work_dir();
+    let options = [
+        "--manifest-path=new/Cargo.toml",
+        "--baseline-manifest-path=old/Cargo.toml",
+        "--select=mix",
+        "--proof-dir=proof",
+    ];
+    let cli = workspace_tools().cli.as_deref().unwrap();
+    let init = Command::new(cli).current_dir(work).arg("init").args(options).output().unwrap();
+    assert!(init.status.success(), "{init:?}");
+
+    let invocation = |artifacts: &str| {
+        let verify = verify_invocation(&options.map(OsStr::new)).arg("--artifacts").arg(artifacts);
+        with_host_cargo_env(&staged, verify)
+    };
+    let verify = invocation("artifacts");
+    let run = run_verify_inv(&staged, &verify);
+    let verified = expect_verified(&run, "selected_unit_verified", true);
+    let mix = |program: &str| json!({"program": program, "function": "rust-path-v1::mix"});
+    assert_eq!(
+        verified.audit["replacements"],
+        json!([{"original": mix("baseline"), "replacement": mix("captured")}])
+    );
+    let baseline = verified.baseline.as_ref().unwrap();
+    for (sources, lib) in [(&baseline["sources"], &old[..]), (&verified.sources, &new[..])] {
+        let expected = json!([{"relative_path": "src/lib.rs", "sha256": sha256_hex(lib)}]);
+        assert_eq!(*sources, expected, "{verified:?}");
+    }
+    assert_ne!(baseline["capture_sha256"], json!(verified.capture_sha256));
+    for configuration in [&baseline["configuration"], &json!(verified.configuration)] {
+        assert_eq!(configuration["target"], "x86_64-unknown-linux-gnu", "{verified:?}");
+    }
+
+    for (path, contents) in revisions {
+        assert_eq!(fs::read(work.join(path)).unwrap(), contents, "{path}");
+    }
+    for (dir, entries) in [("old", 2), ("old/src", 1), ("new", 2), ("new/src", 1)] {
+        assert_eq!(fs::read_dir(work.join(dir)).unwrap().count(), entries, "{dir}");
+    }
+
+    let inspect = |receipt: &[u8], options: &[&str]| {
+        fs::write(work.join("receipt.json"), receipt).unwrap();
+        Command::new(cli)
+            .current_dir(work)
+            .args(["inspect", "receipt.json", "--check", "--unknown-fields=deny"])
+            .args(["--verify-artifacts=artifacts", ALLOW_CANDIDATE_CARTRIDGES])
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    let accepted = inspect(&run.process.stdout, &["--require-exact-artifacts"]);
+    assert!(accepted.status.success(), "{accepted:?}");
+    // A receipt without any trace of the baseline contradicts the request.
+    let mut hidden: Value = serde_json::from_slice(&run.process.stdout).unwrap();
+    hidden.as_object_mut().unwrap().remove("baseline");
+    let audit = hidden["audit"].as_object_mut().unwrap();
+    audit.remove("replacements");
+    for field in ["sources", "subjectClosure"] {
+        audit[field].as_array_mut().unwrap().retain(|m| m["module"] != "Captured.Baseline");
+    }
+    let rejected = inspect(hidden.to_string().as_bytes(), &[]);
+    assert!(!rejected.status.success(), "{rejected:?}");
+    let message =
+        String::from_utf8_lossy(&rejected.stdout) + String::from_utf8_lossy(&rejected.stderr);
+    assert!(message.contains("must have a `baseline` exactly if"), "{message}");
+
+    // Each run replaces the artifacts of the one before. The last ones repeat
+    // the retained request for another target.
+    fs::copy(work.join("artifacts/request.json"), work.join("request.json")).unwrap();
+    let verify = verify.arg("--overwrite-artifacts");
+    let compare_with = |old: &str| {
+        fs::write(work.join("old/src/lib.rs"), old).unwrap();
+        run_verify_inv(&staged, &verify)
+    };
+    let scalar = compare_with("pub fn mix(x: u8) -> u8 { x }\n");
+    expect_failed(&scalar, 1, "unsupported", Some("capture"), "must have MIR Profile v2");
+    let refused = compare_with("pub fn mix(xs: &[u8; 2]) -> u8 { println!(\"\"); xs[0] }\n");
+    let refused = expect_failed(&refused, 1, "unsupported", Some("capture"), "");
+    let detail: Value = serde_json::from_str(&refused.detail).unwrap();
+    assert_eq!(detail["program"], "baseline", "{detail}");
+    assert!(!detail["unsupported"].as_array().unwrap().is_empty(), "{detail}");
+    fs::remove_file(work.join("old/Cargo.toml")).unwrap();
+    let missing = "cannot capture the baseline: cannot inspect Cargo manifest old/Cargo.toml";
+    for (verify, phase) in [(&verify, "retention"), (&invocation("fresh"), "cargo")] {
+        let run = run_verify_inv(&staged, verify);
+        expect_failed(&run, 2, "tool_failed", Some(phase), missing);
+    }
+    let other = "pub fn mix(xs: &[u8; 2]) -> u8 { xs[0] ^ xs[1] }\n";
+    fs::write(work.join("old/src/lib.rs"), other).unwrap();
+    let json_file = |path: &str| -> Value {
+        serde_json::from_slice(&fs::read(work.join(path)).unwrap()).unwrap()
+    };
+    // Both revisions can use the same library.
+    let rustc = workspace_tools().sysroot.join("bin/rustc");
+    let args = ["dep.rs", "--crate-type=rlib", "--target", AARCH64, "-o", "externs/libdep.rlib"];
+    fs::create_dir(work.join("externs")).unwrap();
+    fs::write(work.join("dep.rs"), "#![no_std]\n").unwrap();
+    let build = Command::new(rustc).current_dir(work).args(args).output().unwrap();
+    assert!(build.status.success(), "{build:?}");
+    let digest = sha256_hex(&fs::read(work.join("externs/libdep.rlib")).unwrap());
+    let mut request = json_file("request.json");
+    for revision in ["", "/baseline"] {
+        request.pointer_mut(revision).unwrap()["compilation"]["externs"] =
+            json!({"dep": {"path": "externs/libdep.rlib", "sha256": digest}});
+    }
+    let mut compile_for_aarch64 = |revision: &str| {
+        request.pointer_mut(revision).unwrap()["compilation"]["target"] = json!(AARCH64);
+        fs::write(work.join("request.json"), request.to_string()).unwrap();
+        let options = ["--request=request.json", "--artifacts=artifacts", "--overwrite-artifacts"];
+        run_verify_inv(&staged, &verify_invocation(&options.map(OsStr::new)))
+    };
+    // Both revisions must have the same target.
+    let refused = compile_for_aarch64("");
+    expect_failed(&refused, 1, "unsupported", Some("request"), "with the same `target`");
+    let other = compile_for_aarch64("/baseline");
+    let hole = "(Spec.specs Captured.Baseline.program).property Captured.program";
+    expect_failed(&other, 1, "proof_failed", Some("audit"), hole);
+    for capture in ["artifacts/capture/capture.json", "artifacts/baseline/capture/capture.json"] {
+        let configuration = &json_file(capture)["configuration"];
+        assert_eq!(configuration["target"], AARCH64, "{capture}");
+        assert_eq!(configuration["externs"], json!({"dep": digest}), "{capture}");
+    }
+}

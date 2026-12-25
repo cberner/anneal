@@ -98,7 +98,7 @@ field. -/
   | none => none
 
 /-- Leaves of `ty` placed at displacement `d`, or `none` when structs are nested
-deeper than `n`. -/
+deeper than `n`. A `String` is one leaf, because its bytes must be UTF-8. -/
 @[expose] noncomputable def leavesAt :
     Nat → Nat → MirTy → Option (List (Nat × Leaf))
   | 0, _, _ => none
@@ -109,9 +109,11 @@ deeper than `n`. -/
       some [(d, .ints (k * (intLayout w).size) (intLayout w).alignLog2)]
     | .vec (.int w s) => some [(d, .vec w s)]
     | .struct_ l fs =>
-      match layoutOfTyV2 (.struct_ l fs) with
-      | none => none
-      | some lay => fieldLeaves (leavesAt n) d lay.size l.fieldOffsets fs
+      if isString l then otherLeaf d (.struct_ l fs)
+      else
+        match layoutOfTyV2 (.struct_ l fs) with
+        | none => none
+        | some lay => fieldLeaves (leavesAt n) d lay.size l.fieldOffsets fs
     | ty => otherLeaf d ty
 
 /-- `leavesAt` for the depth that the checker supports. -/
@@ -684,7 +686,12 @@ theorem decode_leavesAt : ∀ (n : Nat) (ty : MirTy) (d : Nat)
     | struct_ l fs =>
       unfold leavesAt at hls
       dsimp only at hls
-      rw [hlay] at hls
+      induction hS : isString l with
+      | true =>
+        rw [hS] at hls
+        exact decode_other m mu bs hls hlay hIn hdec
+      | false =>
+      rw [hS, hlay] at hls
       rw [decode_struct_eq, hlay] at hdec
       dsimp only at hdec hls
       rw [length_window bs hIn, nat_beq_refl] at hdec
@@ -701,7 +708,11 @@ theorem decode_leavesAt : ∀ (n : Nat) (ty : MirTy) (d : Nat)
           subst hdec
           have ih := decode_fieldLeaves m mu bs ih fs d lay.size
             l.fieldOffsets ls vs hls hIn hf
-          exact ⟨ih.1, ih.2⟩
+          refine ⟨ih.1, fun vis => ?_⟩
+          change (if !stringFieldsValidV2 m l fs vs then Except.error _
+            else recOwnedWalkListV2 m mu (elemWalk m mu) none vis fs vs) = _
+          rw [stringFields_other hS]
+          exact ih.2 vis
     | _ => exact decode_other m mu bs hls hlay hIn hdec
 
 /-- `decode_leavesAt` for the depth that the checker supports. -/
@@ -1005,7 +1016,12 @@ theorem leavesAt_decode (bs : List AllocByte) : ∀ (n : Nat) (ty : MirTy)
     | struct_ l fs =>
       unfold leavesAt at hls
       dsimp only at hls
-      rw [hlay] at hls
+      induction hS : isString l with
+      | true =>
+        rw [hS] at hls
+        exact other_decode bs hls hlay hOk
+      | false =>
+      rw [hS, hlay] at hls
       exact match fieldLeaves_decode bs ih fs d lay.size l.fieldOffsets ls hls
           hIn hOk with
       | ⟨vs, hvs, hc⟩ => by

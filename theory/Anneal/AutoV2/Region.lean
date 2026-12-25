@@ -164,9 +164,9 @@ theorem checkValV2_int {sv : ScalarVal} {w : IntWidth} {s : Bool}
 /-! ## Valid references -/
 
 /-- Types for which `refValidInMem` checks every thin reference in the same way
-(`refValid_ptr`). -/
+(`refValid_ptr`). Some enums have another check (`isKeyEnumReceiverV2`). -/
 @[expose] def isThinShape : MirTy → Bool
-  | .str | .fmtFormatter | .ref _ _ => false
+  | .str | .fmtFormatter | .ref _ _ | .adtEnum _ _ => false
   | _ => true
 
 /-- The check of a thin reference. -/
@@ -201,7 +201,7 @@ theorem refValid_ptr {ty : MirTy} (hShape : isThinShape ty = true)
               | .ok none => .error .undefined
               | .error k => .error k := by
   cases ty with
-  | str | fmtFormatter | ref _ _ => injection hShape
+  | str | fmtFormatter | ref _ _ | adtEnum _ _ => injection hShape
   | _ => rfl
 
 end Anneal.AutoV2

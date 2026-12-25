@@ -47,7 +47,7 @@ nesting depth `n`. Values of these types can be copied out of memory, and
     match ty with
     | .int _ _ | .bool | .char => true
     | .array (.int _ _) _ => true
-    | .struct_ _ fs => fs.all (copyDataAt n)
+    | .struct_ l fs => !isString l && fs.all (copyDataAt n)
     | _ => false
 
 /-- `copyDataAt` for the depth that the checker supports. -/
@@ -99,7 +99,9 @@ theorem valOk_of_copyDataAt (m : MemoryState) (W : WriteSet) : ∀ {n : Nat}
       | _ => injection hd
     | struct_ l fs =>
       exact match tuple_val_inv h with
-      | ⟨vs, hv, hc⟩ => by subst hv; exact .struct_ (hList hd hc)
+      | ⟨vs, hv, hc⟩ => by
+        subst hv
+        exact .struct_ (hList (bool_and_right hd) hc)
     | _ => injection hd
 
 /-- A well-typed value of plain integer data is valid in every memory. -/
@@ -179,11 +181,12 @@ theorem known_of_copyDataAt : ∀ {k n : Nat} {ty : MirTy} {d : Nat}
       | struct_ l fs =>
         unfold leavesAt at h
         dsimp only at h
+        rw [bool_not_true_eq_false (bool_and_left hd)] at h
         cases h1 : layoutOfTyV2 (.struct_ l fs) with
         | none => rw [h1] at h; injection h
         | some lay =>
           rw [h1] at h
-          exact known_fieldLeaves ih hd h
+          exact known_fieldLeaves ih (bool_and_right hd) h
       | _ => injection hd
 
 /-- `readBytes` on a live, aligned, in-bounds window. -/

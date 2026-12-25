@@ -260,7 +260,10 @@ theorem spans_leavesAt : ∀ (n : Nat) (ty : MirTy) (d : Nat)
     | struct_ l fs =>
       unfold leavesAt at hls
       dsimp only at hls
-      rw [hlay] at hls
+      induction hS : isString l with
+      | true => rw [hS] at hls; exact spans_other m f bs hls hlay hdec
+      | false =>
+      rw [hS, hlay] at hls
       rw [decode_struct_eq, hlay] at hdec
       dsimp only at hdec hls
       rw [length_window bs hIn, nat_beq_refl] at hdec

@@ -33,7 +33,9 @@ The checker has no description for most types that own memory. It only has to
 know that such a value stays valid. `walk_follows` is the reason: the walk looks
 at nothing but the allocations that it enters, so it succeeds in any memory that
 still has them, for a shared reference if it does for a `&mut`, and from any
-smaller list of entered allocations.
+smaller list of entered allocations. The number that the walk gives to an opaque
+boxed error is an exception, because it depends on every allocation. The checker
+rejects types that own one (`ownsError`).
 -/
 
 namespace Anneal.AutoV2
@@ -359,6 +361,83 @@ theorem heapElems_same {n : Nat} {vs : List Val}
 
 end
 
+/-! ## Types without opaque errors -/
+
+mutual
+  /-- Whether the walk over a value of type `ty` can enter an opaque boxed
+  error. -/
+  @[expose] noncomputable def ownsError : MirTy → Bool
+    | .opaqueBoxedError => true
+    | .recAdt _ t | .vec t | .box t | .slice t | .option t | .array t _
+    | .unsafeCell t | .atomic t => ownsError t
+    | .tuple fs | .struct_ _ fs | .adtEnum _ fs => anyOwnsError fs
+    | _ => false
+
+  /-- Elementwise `ownsError`. -/
+  @[expose] noncomputable def anyOwnsError : List MirTy → Bool
+    | [] => false
+    | t :: ts => ownsError t || anyOwnsError ts
+end
+
+mutual
+  theorem ownsError_subst {i : Nat} {r : MirTy} (hr : ownsError r = false) :
+      ∀ t, ownsError t = false → ownsError (substRecSelfV2 i r t) = false
+    | .recSelf j, h => by
+      change ownsError (if Nat.beq j i then r else .recSelf j) = false
+      induction Nat.beq j i with
+      | true => exact hr
+      | false => exact h
+    | .vec t, h | .slice t, h | .option t, h | .array t _, h
+    | .unsafeCell t, h | .atomic t, h => ownsError_subst hr t h
+    | .box t, h => ownsError_subst hr t h
+    | .tuple fs, h | .struct_ _ fs, h | .adtEnum _ fs, h =>
+      anyOwnsError_subst hr fs h
+    | .recAdt _ _, h => h
+    | .opaqueBoxedError, h => h
+    | .ref _ _, _ | .rawPtr _ _, _ | .rangeTo _, _ | .rangeFrom _, _
+    | .range _, _ | .union_ _ _, _ => rfl
+    | .bool, _ | .int _ _, _ | .nonZero _ _, _ | .float _, _ | .simd _ _ _, _
+    | .unit, _ | .never, _ | .char, _ | .str, _ | .ordering, _ | .enum _, _
+    | .dynTrait _, _ | .dynMetadata _, _ | .fmtFormatter, _ | .fnDef _, _
+    | .fnPtr _, _ | .opaquePanicLocation, _ | .opaqueHandle _, _
+    | .unsupported, _ => rfl
+
+  theorem anyOwnsError_subst {i : Nat} {r : MirTy} (hr : ownsError r = false) :
+      ∀ ts, anyOwnsError ts = false →
+        anyOwnsError (substRecSelfListV2 i r ts) = false
+    | [], _ => rfl
+    | t :: ts, h => by
+      have h := (bool_or_eq_false_iff _ _).mp h
+      exact (bool_or_eq_false_iff _ _).mpr
+        ⟨ownsError_subst hr t h.1, anyOwnsError_subst hr ts h.2⟩
+end
+
+/-- The innermost recursive type owns no opaque boxed error. -/
+@[expose] def SelfOk (self : Option (Nat × MirTy)) : Prop :=
+  ∀ i d, self = some (i, d) → ownsError d = false
+
+theorem ownsError_resolve {self : Option (Nat × MirTy)} (hs : SelfOk self)
+    {t t' : MirTy} (h : recResolveV2 self t = some t')
+    (ht : ownsError t = false) : ownsError t' = false := by
+  unfold recResolveV2 at h
+  dsimp only at h
+  cases self with
+  | none =>
+    dsimp only at h
+    induction hw : recTyWfV2 none t with
+    | false => rw [hw] at h; injection h
+    | true => rw [hw] at h; injection h with h; exact h ▸ ht
+  | some q =>
+    cases q with
+    | mk i d =>
+      dsimp only at h
+      induction hw : recTyWfV2 none (substRecSelfV2 i (.recAdt i d) t) with
+      | false => rw [hw] at h; injection h
+      | true =>
+        rw [hw] at h
+        injection h with h
+        exact h ▸ ownsError_subst (r := .recAdt i d) (hs i d rfl) t ht
+
 /-- `recEnterBufV2` after its allocation was recorded. -/
 @[expose] noncomputable def walkBuf (m : MemoryState) (mu : Bool)
     (hr : List AllocId → MirTy → Val → Except FaultKind (List AllocId))
@@ -501,17 +580,18 @@ theorem Follows.enter (hS : ∀ aid, S aid → SameAt m m' aid)
 
 /-! ## The walk -/
 
-theorem resolve_follows {f f' : MirTy → Walk} (o : Option MirTy)
-    (h : ∀ t, Follows S (f t) (f' t)) : Follows S
+theorem resolve_follows {f f' : MirTy → Walk} (o : Option MirTy) :
+    (∀ t, o = some t → Follows S (f t) (f' t)) → Follows S
       (fun vis => match o with
         | none => .error .unsupported
         | some t => f t vis)
       (fun vis => match o with
         | none => .error .unsupported
         | some t => f' t vis) := by
-  induction o with
+  intro h
+  cases o with
   | none => exact .fail _ _
-  | some t => exact h t
+  | some t => exact h t rfl
 
 theorem guard_follows {f f' : Walk} (c : Bool) (k : FaultKind)
     (h : Follows S f f') : Follows S
@@ -521,24 +601,286 @@ theorem guard_follows {f f' : Walk} (c : Bool) (k : FaultKind)
   | true => exact .fail k _
   | false => exact h
 
+/-- The number that the walk gives to an opaque boxed error is the same in both
+memories, or the walk over a value of type `ty` needs none. `self` is the
+innermost recursive type around `ty`. -/
+@[expose] def SameErrors (m m' : MemoryState) (self : Option (Nat × MirTy))
+    (ty : MirTy) : Prop :=
+  m.allocations = m'.allocations ∨ SelfOk self ∧ ownsError ty = false
+
+/-- `SameErrors` for each of `tys`. -/
+@[expose] def SameErrorsAll (m m' : MemoryState) (self : Option (Nat × MirTy))
+    (tys : List MirTy) : Prop :=
+  m.allocations = m'.allocations ∨ SelfOk self ∧ anyOwnsError tys = false
+
+theorem SameErrorsAll.head {self : Option (Nat × MirTy)} {t : MirTy}
+    {ts : List MirTy} (h : SameErrorsAll m m' self (t :: ts)) :
+    SameErrors m m' self t := by
+  induction h with
+  | inl h => exact .inl h
+  | inr h => exact .inr ⟨h.1, ((bool_or_eq_false_iff _ _).mp h.2).1⟩
+
+theorem SameErrorsAll.tail {self : Option (Nat × MirTy)} {t : MirTy}
+    {ts : List MirTy} (h : SameErrorsAll m m' self (t :: ts)) :
+    SameErrorsAll m m' self ts := by
+  induction h with
+  | inl h => exact .inl h
+  | inr h => exact .inr ⟨h.1, ((bool_or_eq_false_iff _ _).mp h.2).2⟩
+
+theorem SameErrors.resolve {self : Option (Nat × MirTy)} {t t' : MirTy}
+    (h : SameErrors m m' self t) (hr : recResolveV2 self t = some t') :
+    SameErrors m m' none t' := by
+  induction h with
+  | inl h => exact .inl h
+  | inr h =>
+    exact .inr ⟨fun _ _ h => by injection h, ownsError_resolve h.1 hr h.2⟩
+
+/-- An opaque boxed error gets the same number from equal allocations. -/
+theorem box_follows (as : List Allocation) (v : Val) : Follows S
+    (fun vis => opaqueBoxFootprintV2 as vis v)
+    (fun vis => opaqueBoxFootprintV2 as vis v) := by
+  cases v with
+  | dynPtr p i =>
+    have hE : ∀ vis, opaqueBoxFootprintV2 as vis (.dynPtr p i) =
+        if !checkValV2 (.dynPtr p i) .opaqueBoxedError ||
+          allocIdListContains (as.foldl (fun n a => Nat.max n a.allocId) 0 +
+            p.offsetBytes.toNat) vis then .error .undefined
+        else .ok ((as.foldl (fun n a => Nat.max n a.allocId) 0 +
+          p.offsetBytes.toNat) :: vis) := fun _ => rfl
+    generalize as.foldl (fun n a => Nat.max n a.allocId) 0 +
+      p.offsetBytes.toNat = key at hE
+    refine ⟨fun {vis r} h x hx => ?_, fun {vis vis0 r} h hs _ => ?_⟩
+    · rw [hE] at h
+      revert h
+      induction (!checkValV2 (.dynPtr p i) .opaqueBoxedError ||
+        allocIdListContains key vis) with
+      | true => intro h; injection h
+      | false => intro h; injection h with h; exact h ▸ .tail _ hx
+    · rw [hE] at h
+      rw [hE]
+      revert h
+      induction hc : (!checkValV2 (.dynPtr p i) .opaqueBoxedError ||
+        allocIdListContains key vis) with
+      | true => intro h; injection h
+      | false =>
+        intro h
+        injection h with h
+        subst h
+        have hc := (bool_or_eq_false_iff _ _).mp hc
+        have hNot := not_mem_of_contains_false hc.2
+        rw [hc.1, contains_false_of_not_mem (fun hm => hNot (hs key hm))]
+        refine ⟨_, rfl, fun x hx => ?_, fun x hx => ?_,
+          fun _ hx => .tail _ hx, fun x hx => ?_⟩
+        · cases hx with
+          | head => exact .head _
+          | tail _ hx => exact .tail _ (hs x hx)
+        · cases hx with
+          | head => exact .inr hNot
+          | tail _ hx => exact .inl hx
+        · cases hx with
+          | head => exact .inr (.head _)
+          | tail _ hx => exact .inl hx
+  | _ => exact .fail _ _
+
+theorem strSlice_same {p : PtrVal} {n : UInt64}
+    (hS : ∀ aid, p.allocId = some aid → SameAt m m' aid)
+    (h : strSliceUtf8InMem m p n = true) :
+    strSliceUtf8InMem m' p n = true := by
+  unfold strSliceUtf8InMem at h
+  unfold strSliceUtf8InMem
+  induction hz : Nat.beq n.toNat 0 with
+  | true => rfl
+  | false =>
+    rw [hz] at h
+    induction hp : p.allocId with
+    | none => rw [hp] at h; injection h
+    | some aid =>
+      rw [hp] at h
+      dsimp only at h
+      induction ha : findAllocation aid m.allocations with
+      | none => rw [ha] at h; injection h
+      | some a =>
+        rw [ha] at h
+        dsimp only
+        rw [show findAllocation aid m'.allocations = some a from hS aid hp a ha]
+        exact h
+
+/-- The fields of a `String`. -/
+@[expose] def isBytesField : List MirTy → Bool
+  | [.vec (.int .i8 false)] => true
+  | _ => false
+
+/-- The layout of a `String`, whose bytes must be UTF-8. -/
+@[expose] def isString (l : StructLayout) : Bool := Nat.beq l.id 8589934592
+
+/-- What `stringFieldsValidV2` checks of the memory that a `String` owns. -/
+@[expose] noncomputable def stringBytes (m : MemoryState) : List Val → Bool
+  | [.vec p _ n] => strSliceUtf8InMem m p n
+  | _ => false
+
+/-- Only the fields of a `String` have a condition on memory. -/
+theorem stringFields_eq (m : MemoryState) (l : StructLayout) (fs : List MirTy)
+    (vs : List Val) : stringFieldsValidV2 m l fs vs =
+      if isString l && isBytesField fs then
+        isOwnedStringV2 (.struct_ l fs) && stringBytes m vs
+      else true := by
+  have hF : ∀ b : Bool, (if (b && false) = true then
+      isOwnedStringV2 (.struct_ l fs) && stringBytes m vs else true) = true :=
+    fun b => by cases b <;> rfl
+  cases fs with
+  | nil => exact (hF _).symm
+  | cons t ts =>
+    cases t with
+    | vec e =>
+      cases e with
+      | int w s =>
+        cases w with
+        | i8 =>
+          cases s with
+          | true => exact (hF _).symm
+          | false =>
+            cases ts with
+            | cons _ _ => exact (hF _).symm
+            | nil =>
+              change (if !isString l then true else
+                isOwnedStringV2 (.struct_ l [.vec (.int .i8 false)]) &&
+                  stringBytes m vs) = _
+              induction isString l <;> rfl
+        | _ => exact (hF _).symm
+      | _ => exact (hF _).symm
+    | _ => exact (hF _).symm
+
+theorem stringFields_other {m : MemoryState} {l : StructLayout}
+    {fs : List MirTy} {vs : List Val} (h : isString l = false) :
+    stringFieldsValidV2 m l fs vs = true := by
+  rw [stringFields_eq, h]
+  rfl
+
+theorem isBytesField_eq {fs : List MirTy} (h : isBytesField fs = true) :
+    fs = [.vec (.int .i8 false)] :=
+  match fs, h with
+  | [.vec (.int .i8 false)], _ => rfl
+
+theorem stringFields_same {l : StructLayout} {fs : List MirTy} {vs : List Val}
+    (hS : ∀ p cap n, fs = [.vec (.int .i8 false)] → vs = [.vec p cap n] →
+      strSliceUtf8InMem m p n = true → strSliceUtf8InMem m' p n = true)
+    (h : stringFieldsValidV2 m l fs vs = true) :
+    stringFieldsValidV2 m' l fs vs = true := by
+  rw [stringFields_eq] at h
+  rw [stringFields_eq]
+  induction hc : (isString l && isBytesField fs) with
+  | false => rfl
+  | true =>
+    rw [hc] at h
+    refine (bool_and_iff _ _).mpr ⟨bool_and_left h, ?_⟩
+    exact match vs, bool_and_right h, hS with
+    | [.vec p cap n], h, hS =>
+      hS p cap n (isBytesField_eq (bool_and_right hc)) rfl h
+
+/-- The walk over the buffer of a `String` enters it. -/
+theorem string_entered {self : Option (Nat × MirTy)} {vis r : List AllocId}
+    {p : PtrVal} {cap n : UInt64} {aid : AllocId}
+    (h : recOwnedWalkListV2 m mu hr self vis [.vec (.int .i8 false)]
+      [.vec p cap n] = .ok r) (hp : p.allocId = some aid) :
+    aid ∈ r ∧ ¬ aid ∈ vis := by
+  have hr1 : recResolveV2 self (.int .i8 false) = some (.int .i8 false) := by
+    cases self <;> rfl
+  change (match (match recResolveV2 self (.int .i8 false) with
+      | none => Except.error FaultKind.unsupported
+      | some e' =>
+        if !Nat.blt cap.toNat isizeMaxBytes then Except.error .undefined
+        else recEnterBufV2 m mu hr vis e' p cap n) with
+    | .error k => .error k
+    | .ok vis' => Except.ok vis') = Except.ok r at h
+  rw [hr1] at h
+  dsimp only at h
+  revert h
+  induction (!Nat.blt cap.toNat isizeMaxBytes) with
+  | true => intro h; injection h
+  | false =>
+    intro h
+    change (match recEnterBufV2 m mu hr vis (.int .i8 false) p cap n with
+      | .error k => .error k
+      | .ok vis' => Except.ok vis') = Except.ok r at h
+    rw [recEnterBuf_eq] at h
+    unfold enterVis at h
+    rw [hp] at h
+    dsimp only at h
+    induction hc : allocIdListContains aid vis with
+    | true => rw [hc] at h; injection h
+    | false =>
+      rw [hc] at h
+      refine ⟨?_, not_mem_of_contains_false hc⟩
+      change (match walkBuf m mu hr (.int .i8 false) p cap n (aid :: vis) with
+        | .error k => .error k
+        | .ok vis' => Except.ok vis') = Except.ok r at h
+      unfold walkBuf at h
+      induction ho : ownedHeapBufValidInMem m mu (.int .i8 false) p cap n with
+      | error k => rw [ho] at h; injection h
+      | ok u =>
+        rw [ho] at h
+        injection h with h
+        exact h ▸ .head _
+
+/-- The walk over a struct, which may be a `String`. -/
+theorem struct_follows (hS : ∀ aid, S aid → SameAt m m' aid)
+    (self : Option (Nat × MirTy)) (l : StructLayout) (fs : List MirTy)
+    (vs : List Val) (h : Follows S
+      (fun vis => recOwnedWalkListV2 m mu hr self vis fs vs)
+      (fun vis => recOwnedWalkListV2 m' mu' hr' self vis fs vs)) :
+    Follows S
+      (fun vis => recOwnedWalkV2 m mu hr self vis (.struct_ l fs) (.tuple vs))
+      (fun vis => recOwnedWalkV2 m' mu' hr' self vis (.struct_ l fs)
+        (.tuple vs)) := by
+  change Follows S
+    (fun vis => if !stringFieldsValidV2 m l fs vs then .error .undefined
+      else recOwnedWalkListV2 m mu hr self vis fs vs)
+    (fun vis => if !stringFieldsValidV2 m' l fs vs then .error .undefined
+      else recOwnedWalkListV2 m' mu' hr' self vis fs vs)
+  induction hc : stringFieldsValidV2 m l fs vs with
+  | false => exact .fail _ _
+  | true =>
+    refine ⟨h.grows, fun {vis vis0 r} hr1 hs hR => ?_⟩
+    have hc' : stringFieldsValidV2 m' l fs vs = true :=
+      stringFields_same (fun p cap n hf hv => strSlice_same (fun aid hp => by
+        subst hf
+        subst hv
+        have hIn := string_entered hr1 hp
+        induction hR aid hIn.1 with
+        | inl h => exact absurd h hIn.2
+        | inr h => exact hS aid h)) hc
+    rw [hc']
+    exact h.run hr1 hs hR
+
 mutual
   /-- The walk succeeds in every memory that still has the allocations that it
   enters. -/
   theorem walk_follows (hS : ∀ aid, S aid → SameAt m m' aid)
       (hmu : mu' = true → mu = true)
-      (hf : ∀ e v, Follows S (fun vis => hr vis e v) (fun vis => hr' vis e v)) :
+      (hf : ∀ e v, SameErrors m m' none e →
+        Follows S (fun vis => hr vis e v) (fun vis => hr' vis e v)) :
       ∀ (self : Option (Nat × MirTy)) (ty : MirTy) (v : Val),
+        SameErrors m m' self ty →
         Follows S (fun vis => recOwnedWalkV2 m mu hr self vis ty v)
           (fun vis => recOwnedWalkV2 m' mu' hr' self vis ty v)
-    | _, .recAdt j defn, v => walk_follows hS hmu hf (some (j, defn)) defn v
-    | self, .vec e, v => by
+    | _, .recAdt j defn, v, h =>
+      walk_follows hS hmu hf (some (j, defn)) defn v (by
+        induction h with
+        | inl h => exact .inl h
+        | inr h =>
+          refine .inr ⟨fun i d he => ?_, h.2⟩
+          injection he with he
+          injection he with _ hd
+          exact hd ▸ h.2)
+    | self, .vec e, v, h => by
       cases v with
       | vec p cap len =>
-        exact resolve_follows (recResolveV2 self e) (fun t =>
+        exact resolve_follows (recResolveV2 self e) (fun t ht =>
           guard_follows (!Nat.blt cap.toNat isizeMaxBytes) .undefined
-            (.enter hS hmu (hf t) p cap len))
+            (.enter hS hmu (fun v => hf t v (SameErrors.resolve (t := e) h ht))
+              p cap len))
       | _ => exact .fail _ _
-    | self, .box pt, v => by
+    | self, .box pt, v, h => by
       cases v with
       | boxPtr p l =>
         have hThin : Follows S
@@ -552,80 +894,115 @@ mutual
               | some t =>
                 if isUnsizedTy t then .error .unsupported
                 else recEnterBufV2 m' mu' hr' vis t p 1 1) :=
-          resolve_follows (recResolveV2 self pt) (fun t =>
+          resolve_follows (recResolveV2 self pt) (fun t ht =>
             guard_follows (isUnsizedTy t) .unsupported
-              (.enter hS hmu (hf t) p 1 1))
+              (.enter hS hmu
+                (fun v => hf t v (SameErrors.resolve (t := pt) h ht)) p 1 1))
         induction l with
         | none => cases pt <;> exact hThin
         | some len =>
           cases pt with
           | slice e =>
-            exact resolve_follows (recResolveV2 self e) (fun t =>
-              .enter hS hmu (hf t) p len len)
+            exact resolve_follows (recResolveV2 self e) (fun t ht =>
+              .enter hS hmu
+                (fun v => hf t v (SameErrors.resolve (t := e) h ht)) p len len)
           | _ => exact .fail _ _
       | _ => cases pt <;> exact .fail _ _
-    | self, .struct_ _ fs, v => by
+    | self, .struct_ l fs, v, h => by
       cases v with
-      | tuple vs => exact walkList_follows hS hmu hf self fs vs
+      | tuple vs =>
+        exact struct_follows hS self l fs vs
+          (walkList_follows hS hmu hf self fs vs h)
       | _ => exact .fail _ _
-    | self, .tuple fs, v => by
+    | self, .tuple fs, v, h => by
       cases v with
-      | tuple vs => exact walkList_follows hS hmu hf self fs vs
+      | tuple vs => exact walkList_follows hS hmu hf self fs vs h
       | _ => exact .fail _ _
-    | self, .option inner, v => by
+    | self, .option inner, v, h => by
       cases v with
       | optionVal o =>
         induction o with
         | none => exact .skip
-        | some v => exact walk_follows hS hmu hf self inner v
+        | some v => exact walk_follows hS hmu hf self inner v h
       | _ => exact .fail _ _
-    | self, .array elem n, v => by
+    | self, .array elem n, v, h => by
       cases v with
       | array vs =>
-        exact resolve_follows (recResolveV2 self elem) (fun _ =>
+        exact resolve_follows (recResolveV2 self elem) (fun _ _ =>
           guard_follows (!Nat.beq vs.length n) .undefined
-            (.all (fun v => walk_follows hS hmu hf self elem v) vs))
+            (.all (fun v => walk_follows hS hmu hf self elem v h) vs))
       | _ => exact .fail _ _
-    | self, .adtEnum _ vs, v => by
+    | self, .adtEnum _ vs, v, h => by
       cases v with
-      | adtVal i p => exact walkNth_follows hS hmu hf self p i vs
+      | adtVal i p => exact walkNth_follows hS hmu hf self p i vs h
       | _ => exact .fail _ _
-    | self, .unsafeCell inner, v => walk_follows hS hmu hf self inner v
-    | self, .atomic inner, v => walk_follows hS hmu hf self inner v
-    | _, .recSelf _, v => by cases v <;> exact .fail _ _
-    | _, .bool, v | _, .int _ _, v | _, .unit, v | _, .never, v
-    | _, .char, v | _, .ordering, v | _, .enum _, v | _, .rawPtr _ _, v
-    | _, .ref _ _, v | _, .slice _, v | _, .str, v | _, .rangeTo _, v
-    | _, .rangeFrom _, v | _, .range _, v | _, .union_ _ _, v
-    | _, .nonZero _ _, v | _, .float _, v | _, .dynTrait _, v
-    | _, .dynMetadata _, v | _, .fmtFormatter, v | _, .simd _ _ _, v
-    | _, .fnDef _, v | _, .fnPtr _, v | _, .unsupported, v => by
+    | self, .unsafeCell inner, v, h => walk_follows hS hmu hf self inner v h
+    | self, .atomic inner, v, h => walk_follows hS hmu hf self inner v h
+    | _, .recSelf _, v, _ => by cases v <;> exact .fail _ _
+    | _, .opaqueBoxedError, v, h => by
+      induction h with
+      | inl h =>
+        change Follows S (fun vis => opaqueBoxFootprintV2 m.allocations vis v)
+          (fun vis => opaqueBoxFootprintV2 m'.allocations vis v)
+        rw [h]
+        exact box_follows _ v
+      | inr h => injection h.2
+    | _, .opaquePanicLocation, v, _ => by
+      change Follows S
+        (fun vis => if checkValV2 v .opaquePanicLocation then .ok vis
+          else .error .undefined)
+        (fun vis => if checkValV2 v .opaquePanicLocation then .ok vis
+          else .error .undefined)
+      induction checkValV2 v .opaquePanicLocation with
+      | true => exact .skip
+      | false => exact .fail _ _
+    | _, .opaqueHandle l, v, _ => by
+      change Follows S
+        (fun vis => if checkValV2 v (.opaqueHandle l) then .ok vis
+          else .error .undefined)
+        (fun vis => if checkValV2 v (.opaqueHandle l) then .ok vis
+          else .error .undefined)
+      induction checkValV2 v (.opaqueHandle l) with
+      | true => exact .skip
+      | false => exact .fail _ _
+    | _, .bool, v, _ | _, .int _ _, v, _ | _, .unit, v, _ | _, .never, v, _
+    | _, .char, v, _ | _, .ordering, v, _ | _, .enum _, v, _
+    | _, .rawPtr _ _, v, _ | _, .ref _ _, v, _ | _, .slice _, v, _
+    | _, .str, v, _ | _, .rangeTo _, v, _ | _, .rangeFrom _, v, _
+    | _, .range _, v, _ | _, .union_ _ _, v, _ | _, .nonZero _ _, v, _
+    | _, .float _, v, _ | _, .dynTrait _, v, _ | _, .dynMetadata _, v, _
+    | _, .fmtFormatter, v, _ | _, .simd _ _ _, v, _ | _, .fnDef _, v, _
+    | _, .fnPtr _, v, _ | _, .unsupported, v, _ => by
       cases v <;> exact .skip
 
   /-- `walk_follows` for fields. -/
   theorem walkList_follows (hS : ∀ aid, S aid → SameAt m m' aid)
       (hmu : mu' = true → mu = true)
-      (hf : ∀ e v, Follows S (fun vis => hr vis e v) (fun vis => hr' vis e v)) :
+      (hf : ∀ e v, SameErrors m m' none e →
+        Follows S (fun vis => hr vis e v) (fun vis => hr' vis e v)) :
       ∀ (self : Option (Nat × MirTy)) (ts : List MirTy) (vs : List Val),
+        SameErrorsAll m m' self ts →
         Follows S (fun vis => recOwnedWalkListV2 m mu hr self vis ts vs)
           (fun vis => recOwnedWalkListV2 m' mu' hr' self vis ts vs)
-    | _, [], [] => .skip
-    | _, [], _ :: _ => .fail _ _
-    | _, _ :: _, [] => .fail _ _
-    | self, t :: ts, v :: vs => (walk_follows hS hmu hf self t v).seq
-        (walkList_follows hS hmu hf self ts vs)
+    | _, [], [], _ => .skip
+    | _, [], _ :: _, _ => .fail _ _
+    | _, _ :: _, [], _ => .fail _ _
+    | self, t :: ts, v :: vs, h => (walk_follows hS hmu hf self t v h.head).seq
+        (walkList_follows hS hmu hf self ts vs h.tail)
 
   /-- `walk_follows` for the payload of an enum. -/
   theorem walkNth_follows (hS : ∀ aid, S aid → SameAt m m' aid)
       (hmu : mu' = true → mu = true)
-      (hf : ∀ e v, Follows S (fun vis => hr vis e v) (fun vis => hr' vis e v)) :
+      (hf : ∀ e v, SameErrors m m' none e →
+        Follows S (fun vis => hr vis e v) (fun vis => hr' vis e v)) :
       ∀ (self : Option (Nat × MirTy)) (p : Val) (i : Nat) (ts : List MirTy),
+        SameErrorsAll m m' self ts →
         Follows S (fun vis => recOwnedWalkNthV2 m mu hr self vis p i ts)
           (fun vis => recOwnedWalkNthV2 m' mu' hr' self vis p i ts)
-    | _, _, 0, [] => .fail _ _
-    | _, _, _ + 1, [] => .fail _ _
-    | self, p, 0, t :: _ => walk_follows hS hmu hf self t p
-    | self, p, i + 1, _ :: ts => walkNth_follows hS hmu hf self p i ts
+    | _, _, 0, [], _ => .fail _ _
+    | _, _, _ + 1, [], _ => .fail _ _
+    | self, p, 0, t :: _, h => walk_follows hS hmu hf self t p h.head
+    | self, p, i + 1, _ :: ts, h => walkNth_follows hS hmu hf self p i ts h.tail
 end
 
 end
@@ -634,14 +1011,14 @@ end
 theorem validAt_follows {S : AllocId → Prop} {m m' : MemoryState}
     {mu mu' : Bool} (hS : ∀ aid, S aid → SameAt m m' aid)
     (hmu : mu' = true → mu = true) : ∀ {n n' : Nat}, n ≤ n' →
-      ∀ (ty : MirTy) (v : Val),
+      ∀ (ty : MirTy) (v : Val), SameErrors m m' none ty →
         Follows S (fun vis => recOwnedValidAtV2 m mu n vis ty v)
           (fun vis => recOwnedValidAtV2 m' mu' n' vis ty v)
-  | 0, _, _, _, _ => .fail _ _
-  | n + 1, 0, h, _, _ => absurd h (Nat.not_succ_le_zero n)
-  | _ + 1, _ + 1, h, ty, v =>
+  | 0, _, _, _, _, _ => .fail _ _
+  | n + 1, 0, h, _, _, _ => absurd h (Nat.not_succ_le_zero n)
+  | _ + 1, _ + 1, h, ty, v, hE =>
     walk_follows hS hmu (validAt_follows hS hmu (Nat.le_of_succ_le_succ h))
-      none ty v
+      none ty v hE
 
 /-- The walk below the first level of buffers, as `recOwnedValidFromV2` runs
 it. -/
@@ -658,9 +1035,10 @@ theorem ownWalk_follows {S : AllocId → Prop} {m m' : MemoryState}
     {mu mu' : Bool} (hS : ∀ aid, S aid → SameAt m m' aid)
     (hmu : mu' = true → mu = true)
     (hLen : m.allocations.length ≤ m'.allocations.length) (ty : MirTy)
-    (v : Val) : Follows S (ownWalk m mu ty v) (ownWalk m' mu' ty v) :=
+    (v : Val) (hE : SameErrors m m' none ty) :
+    Follows S (ownWalk m mu ty v) (ownWalk m' mu' ty v) :=
   walk_follows hS hmu
-    (validAt_follows hS hmu (Nat.succ_le_succ hLen)) none ty v
+    (validAt_follows hS hmu (Nat.succ_le_succ hLen)) none ty v hE
 
 /-- The walk enters the same allocations from every list. -/
 theorem ownWalk_same {m : MemoryState} {mu : Bool} {ty : MirTy} {v : Val}
@@ -668,6 +1046,6 @@ theorem ownWalk_same {m : MemoryState} {mu : Bool} {ty : MirTy} {v : Val}
     (hs : ∀ x, x ∈ vis0 → x ∈ vis) :
     ∃ r0, ownWalk m mu ty v vis0 = .ok r0 ∧ SameRun vis r vis0 r0 :=
   (ownWalk_follows (S := fun _ => True) (fun _ _ _ h => h) id (Nat.le_refl _)
-    ty v).run h hs (fun _ _ => .inr True.intro)
+    ty v (.inl rfl)).run h hs (fun _ _ => .inr True.intro)
 
 end Anneal.AutoV2

@@ -54,12 +54,31 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas
 @[expose] noncomputable def holdsRefs (ty : MirTy) : Bool :=
   isRefHolderTyV2 ty || tyHasRefLeafV2 ty
 
+/-- No leaf owns an opaque boxed error, so a value stays valid in another memory
+(`walk_follows`). -/
+@[expose] noncomputable def leavesPlain : List (Nat × Leaf) → Bool
+  | [] => true
+  | (_, .other ty _ _) :: ls => !ownsError ty && leavesPlain ls
+  | (_, .ints _ _) :: ls | (_, .vec _ _) :: ls => leavesPlain ls
+
+theorem leavesPlain_mem {d n al : Nat} {ty : MirTy} :
+    ∀ {ls : List (Nat × Leaf)}, leavesPlain ls = true →
+      (d, Leaf.other ty n al) ∈ ls → ownsError ty = false
+  | [], _, hm => by cases hm
+  | (_, .other _ _ _) :: ls, h, hm => by
+    cases hm with
+    | head => exact bool_not_true_eq_false (bool_and_left h)
+    | tail _ hm => exact leavesPlain_mem (ls := ls) (bool_and_right h) hm
+  | (_, .ints _ _) :: ls, h, hm | (_, .vec _ _) :: ls, h, hm => by
+    cases hm with
+    | tail _ hm => exact leavesPlain_mem (ls := ls) h hm
+
 /-- Layout and leaves of a pointee type that the checker supports. -/
 @[expose] noncomputable def pointeeLeaves (ty : MirTy) :
     Option (LayoutData × List (Nat × Leaf)) :=
   match layoutOfTyV2 ty, leavesOf 0 ty with
   | some lay, some ls =>
-    if isPointeeShape ty && !holdsRefs ty &&
+    if isPointeeShape ty && !holdsRefs ty && leavesPlain ls &&
         (Nat.blt 0 lay.size && ls.all (leafFits lay) &&
         (isSupportedV2PointeeTy ty || isOwnedDataTyV2 ty) &&
         !tyContainsUnsafeCellOrAtomic ty) then
@@ -83,8 +102,8 @@ theorem pointeeLeaves_inv {ty : MirTy} {lay : LayoutData}
     | some ls' =>
       rw [h2] at h
       dsimp only at h
-      induction hc : (isPointeeShape ty && !holdsRefs ty && (Nat.blt 0 lay'.size &&
-          ls'.all (leafFits lay') &&
+      induction hc : (isPointeeShape ty && !holdsRefs ty && leavesPlain ls' &&
+          (Nat.blt 0 lay'.size && ls'.all (leafFits lay') &&
           (isSupportedV2PointeeTy ty || isOwnedDataTyV2 ty) &&
           !tyContainsUnsafeCellOrAtomic ty)) with
       | false => rw [hc] at h; injection h
@@ -116,6 +135,30 @@ theorem pointeeLeaves_shape {ty : MirTy} {q : LayoutData × List (Nat × Leaf)}
       induction h3 : isPointeeShape ty with
       | true => rfl
       | false => rw [h3] at h; injection h
+
+theorem pointeeLeaves_plain {ty : MirTy} {lay : LayoutData}
+    {ls : List (Nat × Leaf)} (h : pointeeLeaves ty = some (lay, ls)) :
+    leavesPlain ls = true := by
+  unfold pointeeLeaves at h
+  induction h1 : layoutOfTyV2 ty with
+  | none => rw [h1] at h; injection h
+  | some lay' =>
+    rw [h1] at h
+    induction h2 : leavesOf 0 ty with
+    | none => rw [h2] at h; injection h
+    | some ls' =>
+      rw [h2] at h
+      dsimp only at h
+      induction hc : (isPointeeShape ty && !holdsRefs ty && leavesPlain ls' &&
+          (Nat.blt 0 lay'.size && ls'.all (leafFits lay') &&
+          (isSupportedV2PointeeTy ty || isOwnedDataTyV2 ty) &&
+          !tyContainsUnsafeCellOrAtomic ty)) with
+      | false => rw [hc] at h; injection h
+      | true =>
+        rw [hc] at h
+        injection h with h
+        injection h with _ hb
+        exact hb ▸ bool_and_right (bool_and_left hc)
 
 /-- A pointee that the checker supports holds no references. -/
 theorem pointeeLeaves_noRefs {ty : MirTy} {q : LayoutData × List (Nat × Leaf)}
@@ -475,7 +518,7 @@ allocations. -/
 theorem Frozen.walk {W : WriteSet} {B m : MemoryState} {mu mu' : Bool}
     {ty : MirTy} {bs : List AllocByte} {v : Val} {vis vis0 r : List AllocId}
     (hF : Frozen B W mu ty bs) (hExt : MemExt W B m)
-    (hmu : mu' = true → mu = true)
+    (hE : SameErrors B m none ty) (hmu : mu' = true → mu = true)
     (hv : decodeValV2 profileV2TargetEndian ty bs = .ok (some v))
     (h : ownWalk B mu ty v vis = .ok r) (hs : ∀ x, x ∈ vis0 → x ∈ vis) :
     ∃ r0, ownWalk m mu' ty v vis0 = .ok r0 ∧ SameRun vis r vis0 r0 := by
@@ -489,7 +532,7 @@ theorem Frozen.walk {W : WriteSet} {B m : MemoryState} {mu mu' : Bool}
     injection h1 with h1
     subst h1
     exact (ownWalk_follows (S := fun b => ∀ i, ¬ W b i)
-      (fun aid hs => hExt.same hs) hmu hExt.size ty v).run h hs
+      (fun aid hs => hExt.same hs) hmu hExt.size ty v hE).run h hs
       (fun x hx => by
         induction hR.all x hx with
         | inl h => exact .inl h
@@ -497,11 +540,11 @@ theorem Frozen.walk {W : WriteSet} {B m : MemoryState} {mu mu' : Bool}
 
 theorem Frozen.ext {W : WriteSet} {B m : MemoryState} {mu mu' : Bool}
     {ty : MirTy} {bs : List AllocByte} (hF : Frozen B W mu ty bs)
-    (hExt : MemExt W B m) (hmu : mu' = true → mu = true) :
-    Frozen m W mu' ty bs := by
+    (hExt : MemExt W B m) (hE : SameErrors B m none ty)
+    (hmu : mu' = true → mu = true) : Frozen m W mu' ty bs := by
   exact match hF with
   | ⟨v, r, hv, hw, hNo⟩ => by
-    exact match hF.walk hExt hmu hv hw (fun _ h => h) with
+    exact match hF.walk hExt hE hmu hv hw (fun _ h => h) with
     | ⟨r0, h1, hR⟩ => by
       exact ⟨v, r0, hv, h1, fun b hb => hNo b (hR.sub b hb)⟩
 
@@ -563,13 +606,13 @@ theorem recEnterBuf_sub {m : MemoryState} {mu : Bool}
         rw [recEnterBuf_int_eq, h2, ho]
 
 /-- `bs'` agrees with `bs` on everything in leaf `p` that the walk looks at. -/
-@[expose] def SameLeaf (B : MemoryState) (W : WriteSet) (mu : Bool)
+@[expose] def SameLeaf (B m : MemoryState) (W : WriteSet) (mu : Bool)
     (bs bs' : List AllocByte) (p : Nat × Leaf) : Prop :=
   match p with
   | (_, .ints _ _) => True
   | (d, .vec _ _) => (bs'.drop d).take 24 = (bs.drop d).take 24
   | (d, .other ty n _) => (bs'.drop d).take n = (bs.drop d).take n ∧
-    Frozen B W mu ty ((bs.drop d).take n)
+    Frozen B W mu ty ((bs.drop d).take n) ∧ SameErrors B m none ty
 
 /-- The walk over the leaves succeeds after memory evolved, for a shared
 reference if it does for a `&mut`, and from any smaller list of visited
@@ -578,7 +621,7 @@ theorem bufWalk_run {W : WriteSet} {B m : MemoryState} {mu mu' : Bool}
     {bs bs' : List AllocByte} (hExt : MemExt W B m)
     (hmu : mu' = true → mu = true) :
     ∀ (ls : List (Nat × Leaf)) {vis vis0 r : List AllocId},
-      (∀ p, p ∈ ls → SameLeaf B W mu bs bs' p) →
+      (∀ p, p ∈ ls → SameLeaf B m W mu bs bs' p) →
       bufWalk B mu bs vis ls = .ok r → (∀ x, x ∈ vis0 → x ∈ vis) →
       (∀ x, x ∈ vis → x ∈ r) ∧
         ∃ r0, bufWalk m mu' bs' vis0 ls = .ok r0 ∧ ∀ x, x ∈ r0 → x ∈ r
@@ -626,7 +669,8 @@ theorem bufWalk_run {W : WriteSet} {B m : MemoryState} {mu mu' : Bool}
               exact h7
   | (d, .other ty n al) :: ls, vis, vis0, r, hL, h, hs => by
     have hOne : (bs'.drop d).take n = (bs.drop d).take n ∧
-        Frozen B W mu ty ((bs.drop d).take n) := hL _ (.head _)
+        Frozen B W mu ty ((bs.drop d).take n) ∧ SameErrors B m none ty :=
+      hL _ (.head _)
     rw [bufWalk_other] at h
     rw [bufWalk_other, hOne.1]
     induction hd : decodeValV2 profileV2TargetEndian ty ((bs.drop d).take n) with
@@ -644,8 +688,8 @@ theorem bufWalk_run {W : WriteSet} {B m : MemoryState} {mu mu' : Bool}
           rw [hw] at h
           have hG := (ownWalk_follows (S := fun _ => True) (m := B) (m' := B)
             (mu := mu) (mu' := mu) (fun _ _ _ h => h) id (Nat.le_refl _) ty
-            v).grows hw
-          exact match hOne.2.walk hExt hmu hd hw hs with
+            v (.inl rfl)).grows hw
+          exact match hOne.2.1.walk hExt hOne.2.2 hmu hd hw hs with
           | ⟨r1, h1, hR⟩ => by
             exact match bufWalk_run hExt hmu ls
                 (fun p hp => hL p (.tail _ hp)) h hR.sub with
@@ -696,7 +740,7 @@ theorem bufWalk_grows {m : MemoryState} {mu : Bool} {bs : List AllocByte} :
           rw [he] at h
           exact bufWalk_grows ls h x ((ownWalk_follows (S := fun _ => True)
             (m := m) (m' := m) (mu := mu) (mu' := mu) (fun _ _ _ h => h) id
-            (Nat.le_refl _) ty v).grows he x hx)
+            (Nat.le_refl _) ty v (.inl rfl)).grows he x hx)
 
 /-- What the walk says about a value that the checker does not take apart: it
 is valid, and the walk visits what it owns for the first time. -/
@@ -751,7 +795,7 @@ theorem bufWalk_value {m : MemoryState} {mu : Bool} {bs : List AllocByte}
           rw [he] at hw
           have hG := (ownWalk_follows (S := fun _ => True) (m := m) (m' := m)
             (mu := mu) (mu' := mu) (fun _ _ _ h => h) id (Nat.le_refl _) ty'
-            v).grows he
+            v (.inl rfl)).grows he
           cases h with
           | head =>
             exact match ownWalk_same he hs with
@@ -791,7 +835,7 @@ theorem bufWalk_sub {m : MemoryState} {mu : Bool} {bs : List AllocByte}
   | (d, .other ty n al), hp => by
     exact match bufWalk_frozen h hp with
     | ⟨v, r0, h1, h2, _⟩ => by
-      exact ⟨rfl, v, r0, h1, h2, fun _ _ _ hf => hf⟩
+      exact ⟨rfl, ⟨v, r0, h1, h2, fun _ _ _ hf => hf⟩, .inl rfl⟩
 
 theorem LeafBytes.ext {w : Nat → Prop} {a b : Allocation} {off : Nat}
     {p : Nat × Leaf} (h : AllocEvolves w a b)
@@ -838,7 +882,7 @@ theorem PointsTo.ext {W : WriteSet} {B m : MemoryState} {mu : Bool}
             ((a.bytes.drop off).drop d).take l.size :=
         fun d l hmem hne => hab.window off d l.size
           (fun i hi => hNoW (d, l) hmem i hi hne)
-      have hSame : ∀ p, p ∈ ls → SameLeaf B W mu (a.bytes.drop off)
+      have hSame : ∀ p, p ∈ ls → SameLeaf B m W mu (a.bytes.drop off)
           (b.bytes.drop off) p := by
         intro p hmem
         have hp' := hAcc p hmem
@@ -848,7 +892,8 @@ theorem PointsTo.ext {W : WriteSet} {B m : MemoryState} {mu : Bool}
           exact hWin d (.vec w s) hmem (fun _ _ he => by injection he)
         | (d, .other ty n al), hmem, hp' => by
           exact ⟨hWin d (.other ty n al) hmem (fun _ _ he => by injection he),
-            hp'.2⟩
+            hp'.2, .inr ⟨fun _ _ h => by injection h,
+              leavesPlain_mem (pointeeLeaves_plain hp) hmem⟩⟩
       exact match (bufWalk_run hExt id ls hSame hWalk (fun _ h => h)).2 with
       | ⟨vis', hWalk', _⟩ => by
         refine ⟨b, lay, ls, vis', hp, hbf, hab.live.trans hl,
@@ -872,7 +917,7 @@ theorem PointsTo.ext {W : WriteSet} {B m : MemoryState} {mu : Bool}
           | (d, .other ty n al), hp', hSame' => by
             refine ⟨hp'.1, ?_⟩
             rw [hSame'.1]
-            exact hp'.2.ext hExt id
+            exact hp'.2.ext hExt hSame'.2.2 id
 
 /-- A `&mut` reference is also a valid shared reference. -/
 theorem PointsTo.shared {m : MemoryState} {W : WriteSet} {mu : Bool}
@@ -880,14 +925,14 @@ theorem PointsTo.shared {m : MemoryState} {W : WriteSet} {mu : Bool}
     PointsTo m W false ty aid off := by
   exact match h with
   | ⟨a, lay, ls, vis, hp, ha, hl, _, hal, hb, hLeaf, hWalk, hAcc⟩ => by
-    have hSame : ∀ p, p ∈ ls → SameLeaf m W mu (a.bytes.drop off)
+    have hSame : ∀ p, p ∈ ls → SameLeaf m m W mu (a.bytes.drop off)
         (a.bytes.drop off) p := by
       intro p hmem
       have hp' := hAcc p hmem
       exact match p, hp' with
       | (_, .ints _ _), _ => by exact True.intro
       | (_, .vec _ _), _ => by exact rfl
-      | (_, .other _ _ _), hp' => by exact ⟨rfl, hp'.2⟩
+      | (_, .other _ _ _), hp' => by exact ⟨rfl, hp'.2, .inl rfl⟩
     exact match (bufWalk_run (.refl W m) (mu' := false) (fun h => by cases h)
         ls hSame hWalk (fun _ h => h)).2 with
     | ⟨vis', hWalk', _⟩ => by
@@ -898,7 +943,8 @@ theorem PointsTo.shared {m : MemoryState} {W : WriteSet} {mu : Bool}
       | (d, .ints n al), _ => by exact fun h => by injection h
       | (d, .vec w s), hp' => by exact ⟨hp'.1, fun h => by injection h⟩
       | (d, .other ty n al), hp' => by
-        exact ⟨hp'.1, hp'.2.ext (.refl W m) (fun h => by injection h)⟩
+        exact ⟨hp'.1, hp'.2.ext (.refl W m) (.inl rfl)
+          (fun h => by injection h)⟩
 
 /-! ## Borrowing a part of a pointee -/
 

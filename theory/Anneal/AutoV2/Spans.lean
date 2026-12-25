@@ -121,12 +121,244 @@ theorem enterBuf_read {m : MemoryState} {f : Bool → MirTy → Val → List Spa
     | error k => exact hOwn
     | ok vs => exact hOwn.append (collect_read (hf elem) vs)
 
+/-- A shared reference reads its place. -/
+theorem sharedRef_read (pt : MirTy) (v : Val) :
+    AllRead (refAccessSpans (.ref .shared pt) v) := by
+  have hSlice : ∀ (elem : MirTy) (p : PtrVal) (len : UInt64), AllRead
+      (match layoutOfTyV2 elem, p.allocId with
+      | some lay, some aid =>
+        [(Mutability.beq .shared .mut, aid, p.offsetBytes.toNat,
+          len.toNat * lay.size)]
+      | _, _ => []) := by
+    intro elem p len
+    induction layoutOfTyV2 elem with
+    | none => exact allRead_nil
+    | some lay =>
+      induction p.allocId with
+      | none => exact allRead_nil
+      | some aid => exact allRead_one rfl
+  have hStr : ∀ (p : PtrVal) (len : UInt64), AllRead
+      (match p.allocId with
+      | some aid =>
+        [(Mutability.beq .shared .mut, aid, p.offsetBytes.toNat, len.toNat)]
+      | none => []) := by
+    intro p len
+    induction p.allocId with
+    | none => exact allRead_nil
+    | some aid => exact allRead_one rfl
+  have hThin : ∀ p : PtrVal, AllRead
+      (match layoutOfTyV2 pt, p.allocId with
+      | some lay, some aid =>
+        [(Mutability.beq .shared .mut, aid, p.offsetBytes.toNat, lay.size)]
+      | _, _ => []) := by
+    intro p
+    induction layoutOfTyV2 pt with
+    | none => exact allRead_nil
+    | some lay =>
+      induction p.allocId with
+      | none => exact allRead_nil
+      | some aid => exact allRead_one rfl
+  cases v with
+  | ptr p => cases pt <;> exact hThin p
+  | slicePtr p len =>
+    cases pt with
+    | slice elem => exact hSlice elem p len
+    | str => exact hStr p len
+    | _ => exact allRead_nil
+  | _ => cases pt <;> exact allRead_nil
+
+/-- The fields of a variant that holds at most one shared reference. -/
+theorem keyFields_read {l : StructLayout} {fs : List MirTy}
+    (hf : fs = [] ∨ ∃ pt, fs = [.ref .shared pt]) (v : Val) :
+    AllRead (refAccessSpans (.struct_ l fs) v) := by
+  induction hf with
+  | inl h =>
+    subst h
+    cases v with
+    | tuple vs => cases vs <;> exact allRead_nil
+    | _ => exact allRead_nil
+  | inr h =>
+    exact match h with
+    | ⟨pt, h⟩ => by
+      subst h
+      cases v with
+      | tuple vs =>
+        cases vs with
+        | nil => exact allRead_nil
+        | cons v vs =>
+          change AllRead (refAccessSpans (.ref .shared pt) v ++
+            refAccessSpansList [] vs)
+          exact (sharedRef_read pt v).append
+            (by cases vs <;> exact allRead_nil)
+      | _ => exact allRead_nil
+
+theorem borrowedKey_eq {ty : MirTy} (h : isBorrowedKey ty = true) :
+    ∃ pt, ty = .ref .shared pt := by
+  cases ty with
+  | ref mu pt =>
+    cases mu with
+    | shared => exact ⟨pt, rfl⟩
+    | «mut» => injection h
+  | _ => injection h
+
+/-- The logical discriminants of a `Bound`. -/
+theorem discriminants_eq {α : Type} {ds : List Nat} {x : Option α} {t : α}
+    (h : (match ds with
+      | [0, 1, 2] => x
+      | _ => none) = some t) : x = some t := by
+  cases ds with
+  | nil => injection h
+  | cons a ds =>
+    cases a with
+    | succ _ => injection h
+    | zero =>
+      cases ds with
+      | nil => injection h
+      | cons b ds =>
+        cases b with
+        | zero => injection h
+        | succ b =>
+          cases b with
+          | succ _ => injection h
+          | zero =>
+            cases ds with
+            | nil => injection h
+            | cons c ds =>
+              cases c with
+              | zero => injection h
+              | succ c =>
+                cases c with
+                | zero => injection h
+                | succ c =>
+                  cases c with
+                  | succ _ => injection h
+                  | zero =>
+                    cases ds with
+                    | nil => exact h
+                    | cons _ _ => injection h
+
+/-- A `Bound` has two variants with the same payload, and an empty one. -/
+theorem boundPayload_eq {ty t : MirTy} (h : boundPayload ty = some t) :
+    ∃ l l1 l2 l3, ty =
+      .adtEnum l [.struct_ l1 [t], .struct_ l2 [t], .struct_ l3 []] := by
+  cases ty with
+  | adtEnum l vs =>
+    cases vs with
+    | nil => injection h
+    | cons v1 vs =>
+      cases v1 with
+      | struct_ l1 fs =>
+        cases fs with
+        | nil => injection h
+        | cons a fs =>
+          cases fs with
+          | cons _ _ => injection h
+          | nil =>
+            cases vs with
+            | nil => injection h
+            | cons v2 vs =>
+              cases v2 with
+              | struct_ l2 fs =>
+                cases fs with
+                | nil => injection h
+                | cons b fs =>
+                  cases fs with
+                  | cons _ _ => injection h
+                  | nil =>
+                    cases vs with
+                    | nil => injection h
+                    | cons v3 vs =>
+                      cases v3 with
+                      | struct_ l3 fs =>
+                        cases fs with
+                        | cons _ _ => injection h
+                        | nil =>
+                          cases vs with
+                          | cons _ _ => injection h
+                          | nil =>
+                            have h := discriminants_eq h
+                            induction hb : MirTy.beq a b with
+                            | false => rw [hb] at h; injection h
+                            | true =>
+                              rw [hb] at h
+                              injection h with h
+                              have hab := mirTy_beq_sound _ _ hb
+                              subst h
+                              subst hab
+                              exact ⟨l, l1, l2, l3, rfl⟩
+                      | _ => injection h
+              | _ => injection h
+      | _ => injection h
+  | _ => injection h
+
+/-- Behind a reference to a borrowed key, or to a `Bound` of one, memory is only
+read. -/
+theorem keySpans_read {pt : MirTy}
+    (h : (isBorrowedKey pt || isBorrowedBound pt) = true) (v : Val) :
+    AllRead (refAccessSpans pt v) := by
+  induction (bool_or_eq_true_iff _ _).mp h with
+  | inl h =>
+    exact match borrowedKey_eq h with
+    | ⟨pt, h⟩ => by subst h; exact sharedRef_read pt v
+  | inr h =>
+    unfold isBorrowedBound at h
+    induction hp : boundPayload pt with
+    | none => rw [hp] at h; injection h
+    | some t =>
+      rw [hp] at h
+      exact match boundPayload_eq hp, borrowedKey_eq h with
+      | ⟨l, l1, l2, l3, h1⟩, ⟨u, h2⟩ => by
+        subst h1
+        subst h2
+        have hOne : [MirTy.ref .shared u] = [] ∨
+            ∃ pt, [MirTy.ref .shared u] = [.ref .shared pt] := .inr ⟨u, rfl⟩
+        cases v with
+        | adtVal i p =>
+          exact match i with
+          | 0 => keyFields_read (l := l1) hOne p
+          | 1 => keyFields_read (l := l2) hOne p
+          | 2 => keyFields_read (l := l3) (.inl rfl) p
+          | _ + 3 => allRead_nil
+        | _ => exact allRead_nil
+
+/-- A `Cow` that borrows its bytes. -/
+theorem cowSpans_read {pt : MirTy} (h : isByteCow pt = true) (p : Val) :
+    AllRead (refAccessSpans pt (.adtVal 0 p)) := by
+  cases pt with
+  | adtEnum l vs =>
+    exact match vs, h with
+    | [.struct_ l1 [.ref .shared (.slice (.int .i8 false))],
+        .struct_ _ [.vec (.int .i8 false)]], _ =>
+      keyFields_read (l := l1) (.inr ⟨_, rfl⟩) p
+  | _ => injection h
+
 theorem refSpans_read {m : MemoryState} {f : Bool → MirTy → Val → List Span}
     (hf : ReadWalk f) {isMut : Bool} {mu : Mutability}
     (hmu : (isMut && Mutability.beq mu .mut) = false) (pt : MirTy) (v : Val) :
     AllRead (nestedOwnedRefSpansV2 m f isMut mu pt v) := by
+  have hVal : ∀ u : Val, AllRead
+      (if isBorrowedKey pt || isBorrowedBound pt then
+        refAccessSpans pt u ++ f (isMut && Mutability.beq mu .mut) pt u
+      else match isByteCow pt, u with
+        | true, .adtVal 0 _ => refAccessSpans pt u
+        | _, _ => f (isMut && Mutability.beq mu .mut) pt u) := by
+    intro u
+    rw [hmu]
+    induction hk : (isBorrowedKey pt || isBorrowedBound pt) with
+    | true => exact (keySpans_read hk u).append (hf pt u)
+    | false =>
+      induction hc : isByteCow pt with
+      | false => cases u <;> exact hf pt _
+      | true =>
+        cases u with
+        | adtVal i p =>
+          exact match i with
+          | 0 => cowSpans_read hc p
+          | _ + 1 => hf pt _
+        | _ => exact hf pt _
   have hThin : ∀ p : PtrVal, AllRead
-      (if !tyHasHeapHandleV2 pt then []
+      (if !tyHasHeapHandleV2 pt && !isBorrowedKey pt && !isBorrowedBound pt then
+        []
       else
         match layoutOfTyV2 pt, p.allocId with
         | some lay, some aid =>
@@ -136,13 +368,19 @@ theorem refSpans_read {m : MemoryState} {f : Bool → MirTy → Val → List Spa
             match decodeValV2 profileV2TargetEndian pt
                 ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
             | .ok (some decVal) =>
-              f (isMut && Mutability.beq mu .mut) pt decVal
+              if isBorrowedKey pt || isBorrowedBound pt then
+                refAccessSpans pt decVal ++
+                  f (isMut && Mutability.beq mu .mut) pt decVal
+              else match isByteCow pt, decVal with
+                | true, .adtVal 0 _ => refAccessSpans pt decVal
+                | _, _ => f (isMut && Mutability.beq mu .mut) pt decVal
             | _ => []
         | _, _ => []) := by
     intro p
-    induction tyHasHeapHandleV2 pt with
-    | false => exact allRead_nil
-    | true =>
+    induction (!tyHasHeapHandleV2 pt && !isBorrowedKey pt &&
+      !isBorrowedBound pt) with
+    | true => exact allRead_nil
+    | false =>
       induction layoutOfTyV2 pt with
       | none => exact allRead_nil
       | some lay =>
@@ -160,10 +398,7 @@ theorem refSpans_read {m : MemoryState} {f : Bool → MirTy → Val → List Spa
             | ok o =>
               induction o with
               | none => exact allRead_nil
-              | some u =>
-                dsimp only
-                rw [hmu]
-                exact hf pt u
+              | some u => exact hVal u
   have hSlice : ∀ (elem : MirTy) (p : PtrVal) (len : UInt64), AllRead
       (if !tyHasHeapHandleV2 elem || Nat.beq len.toNat 0 then []
       else
@@ -432,51 +667,6 @@ theorem array_read (w : IntWidth) (s : Bool) : ∀ vs : List Val,
     unfold refAccessSpansArray
     refine AllRead.append ?_ (array_read w s vs)
     cases v <;> exact allRead_nil
-
-theorem sharedRef_read (pt : MirTy) (v : Val) :
-    AllRead (refAccessSpans (.ref .shared pt) v) := by
-  have hSlice : ∀ (elem : MirTy) (p : PtrVal) (len : UInt64), AllRead
-      (match layoutOfTyV2 elem, p.allocId with
-      | some lay, some aid =>
-        [(Mutability.beq .shared .mut, aid, p.offsetBytes.toNat,
-          len.toNat * lay.size)]
-      | _, _ => []) := by
-    intro elem p len
-    induction layoutOfTyV2 elem with
-    | none => exact allRead_nil
-    | some lay =>
-      induction p.allocId with
-      | none => exact allRead_nil
-      | some aid => exact allRead_one rfl
-  have hStr : ∀ (p : PtrVal) (len : UInt64), AllRead
-      (match p.allocId with
-      | some aid =>
-        [(Mutability.beq .shared .mut, aid, p.offsetBytes.toNat, len.toNat)]
-      | none => []) := by
-    intro p len
-    induction p.allocId with
-    | none => exact allRead_nil
-    | some aid => exact allRead_one rfl
-  have hThin : ∀ p : PtrVal, AllRead
-      (match layoutOfTyV2 pt, p.allocId with
-      | some lay, some aid =>
-        [(Mutability.beq .shared .mut, aid, p.offsetBytes.toNat, lay.size)]
-      | _, _ => []) := by
-    intro p
-    induction layoutOfTyV2 pt with
-    | none => exact allRead_nil
-    | some lay =>
-      induction p.allocId with
-      | none => exact allRead_nil
-      | some aid => exact allRead_one rfl
-  cases v with
-  | ptr p => cases pt <;> exact hThin p
-  | slicePtr p len =>
-    cases pt with
-    | slice elem => exact hSlice elem p len
-    | str => exact hStr p len
-    | _ => exact allRead_nil
-  | _ => cases pt <;> exact allRead_nil
 
 /-- `AllRead` for the references in a value and for what they own. -/
 structure SharedRead (m : MemoryState) (k : Nat) (ty : MirTy) (v : Val) :

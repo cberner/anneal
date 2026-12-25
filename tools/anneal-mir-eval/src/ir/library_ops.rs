@@ -11,13 +11,22 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Mutability, Ty};
+use super::{IntTy, Mutability, Ty};
 
 /// `Clone::clone` of a value part by part.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StructuralOp {
     Clone { ty: Ty },
+}
+
+/// `<[T]>::{swap, reverse, binary_search}`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SliceOp {
+    Swap { elem: Ty },
+    Reverse { elem: Ty },
+    BinarySearch(IntTy),
 }
 
 /// Operations on a `Vec`, and `core::mem::take`.

@@ -315,7 +315,7 @@ theorem cursor_valid {l : StructLayout} {mu : Mutability} {w : IntWidth}
 theorem sliceNext_value {l : StructLayout} {mu : Mutability} {w : IntWidth}
     {s : Bool} {aid : AllocId} {lay : LayoutData} {q : PtrVal} {len : UInt64}
     (hLay : layoutOfTyV2 (.struct_ l [.ref mu (.slice (.int w s))]) = some lay)
-    (hS : isSliceIteratorState (.struct_ l [.ref mu (.slice (.int w s))]) =
+    (_hS : isSliceIteratorState (.struct_ l [.ref mu (.slice (.int w s))]) =
       true)
     (hR : isRetagTy (.struct_ l [.ref mu (.slice (.int w s))]) = true)
     (hv : ValOk m W (.struct_ l [.ref mu (.slice (.int w s))])

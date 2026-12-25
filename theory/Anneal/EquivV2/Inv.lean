@@ -48,7 +48,7 @@ theorem either_error {c : Bool} {x y : Except FaultKind Unit}
 /-- A valid reference to a place that holds references points into memory. -/
 theorem holder_live {m : MemoryState} {mu : Mutability} {pt : MirTy}
     {p : PtrVal} {a : AllocId} (h : refHolderValidV2 m mu pt p = .ok ())
-    (ha : p.allocId = some a) :
+    (_ : p.allocId = some a) :
     ∃ al, findAllocation a m.allocations = some al ∧ al.live = true := by
   unfold refHolderValidV2 at h
   injection h

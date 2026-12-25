@@ -496,7 +496,7 @@ walks from the place behind it do. -/
 theorem refWalk_read (hf : ReadWalk f) {isMut : Bool} {mu : Mutability}
     (hmu : (isMut && Mutability.beq mu .mut) = false) (inHeap : Bool)
     (self : Option (Nat × MirTy)) (pt : MirTy) (v : Val)
-    (ih : ∀ v, AllRead (nestedOwnedWalkSpansV2 m f true false none pt v)) :
+    (_ih : ∀ v, AllRead (nestedOwnedWalkSpansV2 m f true false none pt v)) :
     AllRead (nestedOwnedWalkSpansV2 m f inHeap isMut self (.ref mu pt) v) := by
   have hEq : nestedOwnedWalkSpansV2 m f inHeap isMut self (.ref mu pt) v =
       nestedOwnedRefSpansV2 m f isMut mu pt v := by cases v <;> rfl

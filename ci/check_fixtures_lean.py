@@ -279,6 +279,18 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "panic": "abort",
         "overflow_checks": True,
     },
+    "profile_v2_octet_tables": {
+        "crate_name": "octet_tables_demo",
+        "edition": "2024",
+        "panic": "abort",
+        "scope_kind": "selected_unit",
+        "roots": (
+            "Octet::fma",
+            "<&Octet as core::ops::arith::Mul<&'b Octet>>::mul",
+            "mulassign_scalar_fallback",
+            "fused_addassign_mul_scalar_fallback",
+        ),
+    },
     "profile_v2_overflow/GuardedProof": {
         "spec_name": "GuardedSpec.lean",
         "helper_names": ("StepLemmas.lean",),

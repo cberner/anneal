@@ -25,6 +25,7 @@ use clap::{Args, ValueEnum};
 
 use crate::{
     core::{
+        baseline::BASELINE_MODULE,
         digest::sha256_bytes,
         inspect::{
             diff::{ReceiptDiff, diff_receipts},
@@ -48,6 +49,8 @@ use crate::{
     output::{ColorChoice, EnvSnapshot, resolve_stream_style},
     sys_util::SafeFs,
 };
+
+mod baseline;
 
 const MAX_ARTIFACT_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_LEDGER_BYTES: u64 = 16 * 1024 * 1024;
@@ -1283,6 +1286,21 @@ fn verify_retained_artifacts(
             for src in &s.sources {
                 let rel = format!("rust/{}", src.relative_path);
                 check_hash(&rel, &src.sha256, &mut failures, &mut checked_files);
+            }
+            baseline::verify_presence(dir, s.baseline.as_ref(), &mut failures);
+            if let Some(baseline) = &s.baseline {
+                let audited = s
+                    .audit_sources
+                    .iter()
+                    .find(|entry| entry.module == BASELINE_MODULE)
+                    .map(|entry| entry.source_sha256.as_str());
+                baseline::verify_retained(
+                    dir,
+                    baseline,
+                    audited,
+                    &mut failures,
+                    &mut checked_files,
+                );
             }
             if s.audit_sources.is_empty() {
                 failures.push(

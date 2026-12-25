@@ -148,7 +148,9 @@ and `--max-nodes` search budget.
 - **Use `Anneal.EquivV2` first for `ReplacesV2` claims on such a target:** With
   `safe : Anneal.AutoV2.autoProgram p = true`,
   `Anneal.EquivV2.replaces_auto safe safe (.inl rfl) (by decide +kernel)` proves
-  that one function of `p` can take the place of another.
+  that one function of `p` can take the place of another. For a function of a
+  baseline, the first `safe` is about the program of the baseline, and
+  `.inr ⟨rfl, rfl, rfl, rfl, by decide +kernel⟩` takes the place of `.inl rfl`.
   The kernel runs both bodies side by side and infers what couples
   their loops, so it suits small changes: a reordered condition, even if it
   skips a call of a small function, a value that is computed earlier or only

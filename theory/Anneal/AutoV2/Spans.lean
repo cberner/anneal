@@ -1,0 +1,583 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+module
+prelude
+public import Init.Core
+public import Init.NotationExtra
+public import Init.SimpLemmas
+public import Init.Data.Nat.Basic
+public import Init.Data.List.Basic
+public import Trusted.MirAst
+public import Trusted.MirSemantics
+public import Anneal.InitLemmas
+public import Anneal.AutoV2.Lists
+public import Anneal.AutoV2.Leaves
+
+public section
+
+/-!
+# Access spans of shared arguments (`Anneal.AutoV2.Spans`)
+
+A call requires that memory reachable through a `&mut` argument is not
+reachable through another argument. Arguments that hold only shared references
+satisfy this trivially, because two reads never conflict.
+-/
+
+namespace Anneal.AutoV2
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas
+
+/-- A span: whether it is written, its allocation, offset and size. -/
+abbrev Span := Bool × AllocId × Nat × Nat
+
+/-- No span is written. -/
+@[expose] def AllRead (xs : List Span) : Prop := ∀ s, s ∈ xs → s.1 = false
+
+theorem allRead_nil : AllRead [] := fun _ h => by cases h
+
+theorem AllRead.append {xs ys : List Span} (h1 : AllRead xs)
+    (h2 : AllRead ys) : AllRead (xs ++ ys) := fun s h => by
+  induction mem_append_cases h with
+  | inl h => exact h1 s h
+  | inr h => exact h2 s h
+
+theorem allRead_one {s : Span} (h : s.1 = false) : AllRead [s] :=
+  fun _ hm => by
+    cases hm with
+    | head => exact h
+    | tail _ h => cases h
+
+theorem disjointWith_of_read {a : Span} (ha : a.1 = false) :
+    ∀ {xs : List Span}, AllRead xs → spanDisjointWith a xs = true
+  | [], _ => rfl
+  | b :: xs, h => by
+    have hb := h b (.head _)
+    unfold spanDisjointWith
+    rw [disjointWith_of_read ha (fun s hs => h s (.tail _ hs))]
+    exact match a, b, ha, hb with
+    | (_, _, _, _), (_, _, _, _), ha, hb => by
+      dsimp only at ha hb
+      subst ha
+      subst hb
+      rfl
+
+/-- Reads never conflict. -/
+theorem disjoint_of_read : ∀ {xs : List Span}, AllRead xs →
+    spansPairwiseDisjoint xs = true
+  | [], _ => rfl
+  | a :: xs, h => by
+    unfold spansPairwiseDisjoint
+    rw [disjointWith_of_read (h a (.head _)) (fun s hs => h s (.tail _ hs)),
+      disjoint_of_read (fun s hs => h s (.tail _ hs))]
+    rfl
+
+/-! ## Memory owned behind a shared reference -/
+
+/-- Walks from a shared reference read only. -/
+@[expose] def ReadWalk
+    (f : Bool → MirTy → Val → List Span) : Prop :=
+  ∀ ty v, AllRead (f false ty v)
+
+theorem collect_read {f : Val → List Span} (h : ∀ v, AllRead (f v)) :
+    ∀ vs, AllRead (collectValSpansV2 f vs)
+  | [] => allRead_nil
+  | v :: vs => (h v).append (collect_read h vs)
+
+theorem ownedBuf_read (elem : MirTy) (p : PtrVal) (cap : UInt64) :
+    AllRead (ownedBufAccessSpansWithMut false elem p cap) := by
+  unfold ownedBufAccessSpansWithMut
+  induction layoutOfTyV2 elem with
+  | none => exact allRead_nil
+  | some lay =>
+    induction p.allocId with
+    | none => exact allRead_nil
+    | some aid =>
+      dsimp only
+      induction Nat.beq (cap.toNat * lay.size) 0 with
+      | true => exact allRead_nil
+      | false => exact allRead_one rfl
+
+theorem enterBuf_read {m : MemoryState} {f : Bool → MirTy → Val → List Span}
+    (hf : ReadWalk f) (inHeap : Bool) (elem : MirTy) (p : PtrVal)
+    (cap len : UInt64) :
+    AllRead (nestedOwnedEnterBufSpansV2 m f inHeap false elem p cap len) := by
+  have hOwn : AllRead (if inHeap then
+      ownedBufAccessSpansWithMut false elem p cap else []) := by
+    induction inHeap with
+    | true => exact ownedBuf_read elem p cap
+    | false => exact allRead_nil
+  unfold nestedOwnedEnterBufSpansV2
+  dsimp only
+  induction tyHasHeapHandleV2 elem with
+  | false => exact hOwn
+  | true =>
+    induction heapElemsOfV2 m elem p len.toNat with
+    | error k => exact hOwn
+    | ok vs => exact hOwn.append (collect_read (hf elem) vs)
+
+theorem refSpans_read {m : MemoryState} {f : Bool → MirTy → Val → List Span}
+    (hf : ReadWalk f) {isMut : Bool} {mu : Mutability}
+    (hmu : (isMut && Mutability.beq mu .mut) = false) (pt : MirTy) (v : Val) :
+    AllRead (nestedOwnedRefSpansV2 m f isMut mu pt v) := by
+  have hThin : ∀ p : PtrVal, AllRead
+      (if !tyHasHeapHandleV2 pt then []
+      else
+        match layoutOfTyV2 pt, p.allocId with
+        | some lay, some aid =>
+          match findAllocation aid m.allocations with
+          | none => []
+          | some a =>
+            match decodeValV2 profileV2TargetEndian pt
+                ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
+            | .ok (some decVal) =>
+              f (isMut && Mutability.beq mu .mut) pt decVal
+            | _ => []
+        | _, _ => []) := by
+    intro p
+    induction tyHasHeapHandleV2 pt with
+    | false => exact allRead_nil
+    | true =>
+      induction layoutOfTyV2 pt with
+      | none => exact allRead_nil
+      | some lay =>
+        induction p.allocId with
+        | none => exact allRead_nil
+        | some aid =>
+          dsimp only
+          induction findAllocation aid m.allocations with
+          | none => exact allRead_nil
+          | some a =>
+            dsimp only
+            induction decodeValV2 profileV2TargetEndian pt
+                ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
+            | error k => exact allRead_nil
+            | ok o =>
+              induction o with
+              | none => exact allRead_nil
+              | some u =>
+                dsimp only
+                rw [hmu]
+                exact hf pt u
+  have hSlice : ∀ (elem : MirTy) (p : PtrVal) (len : UInt64), AllRead
+      (if !tyHasHeapHandleV2 elem || Nat.beq len.toNat 0 then []
+      else
+        match layoutOfTyV2 elem, p.allocId with
+        | some lay, some aid =>
+          if Nat.beq lay.size 0 then []
+          else
+            match findAllocation aid m.allocations with
+            | none => []
+            | some a =>
+              match decodeElemsV2 elem a.bytes lay.size
+                  p.offsetBytes.toNat len.toNat with
+              | .error _ => []
+              | .ok vs =>
+                collectValSpansV2
+                  (f (isMut && Mutability.beq mu .mut) elem) vs
+        | _, _ => []) := by
+    intro elem p len
+    induction (!tyHasHeapHandleV2 elem || Nat.beq len.toNat 0) with
+    | true => exact allRead_nil
+    | false =>
+      induction layoutOfTyV2 elem with
+      | none => exact allRead_nil
+      | some lay =>
+        induction p.allocId with
+        | none => exact allRead_nil
+        | some aid =>
+          dsimp only
+          induction Nat.beq lay.size 0 with
+          | true => exact allRead_nil
+          | false =>
+            induction findAllocation aid m.allocations with
+            | none => exact allRead_nil
+            | some a =>
+              dsimp only
+              induction decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+                  len.toNat with
+              | error k => exact allRead_nil
+              | ok vs =>
+                dsimp only
+                rw [hmu]
+                exact collect_read (hf elem) vs
+  cases v with
+  | ptr p => cases pt <;> exact hThin p
+  | slicePtr p len =>
+    cases pt with
+    | slice elem => exact hSlice elem p len
+    | _ => exact allRead_nil
+  | _ => cases pt <;> exact allRead_nil
+
+/-- The span of a shared reference that is stored in memory. -/
+theorem innerSpan_read (pt : MirTy) (v : Val) :
+    AllRead (innerRefSpanV2 false pt v) := by
+  have hThin : ∀ p : PtrVal, AllRead
+      (match layoutOfTyV2 pt, p.allocId with
+      | some lay, some aid => [(false, aid, p.offsetBytes.toNat, lay.size)]
+      | _, _ => []) := by
+    intro p
+    induction layoutOfTyV2 pt with
+    | none => exact allRead_nil
+    | some lay =>
+      induction p.allocId with
+      | none => exact allRead_nil
+      | some aid => exact allRead_one rfl
+  cases v with
+  | ptr p => cases pt <;> exact hThin p
+  | slicePtr p len =>
+    cases pt with
+    | slice elem =>
+      change AllRead (match layoutOfTyV2 elem, p.allocId with
+        | some lay, some aid =>
+          [(false, aid, p.offsetBytes.toNat, len.toNat * lay.size)]
+        | _, _ => [])
+      induction layoutOfTyV2 elem with
+      | none => exact allRead_nil
+      | some lay =>
+        induction p.allocId with
+        | none => exact allRead_nil
+        | some aid => exact allRead_one rfl
+    | str =>
+      change AllRead (match p.allocId with
+        | some aid => [(false, aid, p.offsetBytes.toNat, len.toNat)]
+        | none => [])
+      induction p.allocId with
+      | none => exact allRead_nil
+      | some aid => exact allRead_one rfl
+    | _ => exact allRead_nil
+  | _ => cases pt <;> exact allRead_nil
+
+section
+variable {m : MemoryState} {f : Bool → MirTy → Val → List Span}
+
+/-- The ownership walk from a reference that only gives shared access, if the
+walks from the place behind it do. -/
+theorem refWalk_read (hf : ReadWalk f) {isMut : Bool} {mu : Mutability}
+    (hmu : (isMut && Mutability.beq mu .mut) = false) (inHeap : Bool)
+    (self : Option (Nat × MirTy)) (pt : MirTy) (v : Val)
+    (ih : ∀ v, AllRead (nestedOwnedWalkSpansV2 m f true false none pt v)) :
+    AllRead (nestedOwnedWalkSpansV2 m f inHeap isMut self (.ref mu pt) v) := by
+  have hEq : nestedOwnedWalkSpansV2 m f inHeap isMut self (.ref mu pt) v =
+      (if inHeap then
+        innerRefSpanV2 (isMut && Mutability.beq mu .mut) pt v else []) ++
+      if isRefHolderTyV2 pt then
+        match v with
+        | .ptr p =>
+          match loadRefHolderV2 m false pt p with
+          | .ok (_, pv) => nestedOwnedWalkSpansV2 m f true
+              (isMut && Mutability.beq mu .mut) none pt pv
+          | .error _ => []
+        | _ => []
+      else nestedOwnedRefSpansV2 m f isMut mu pt v := by cases v <;> rfl
+  rw [hEq, hmu]
+  refine AllRead.append ?_ ?_
+  · induction inHeap with
+    | false => exact allRead_nil
+    | true => exact innerSpan_read pt v
+  · induction isRefHolderTyV2 pt with
+    | false => exact refSpans_read hf hmu pt v
+    | true =>
+      cases v with
+      | ptr p =>
+        dsimp only
+        induction loadRefHolderV2 m false pt p with
+        | error k => exact allRead_nil
+        | ok q => exact ih q.2
+      | _ => exact allRead_nil
+
+mutual
+  /-- The ownership walk below a shared reference reads only. -/
+  theorem walk_read (hf : ReadWalk f) (inHeap : Bool)
+      (self : Option (Nat × MirTy)) : ∀ (ty : MirTy) (v : Val),
+      AllRead (nestedOwnedWalkSpansV2 m f inHeap false self ty v)
+    | .recAdt j defn, v => by
+      have h := walk_read hf inHeap (some (j, defn)) defn v
+      cases v <;> exact h
+    | .vec e, v => by
+      cases v with
+      | vec p cap len =>
+        change AllRead (match recResolveV2 self e with
+          | none => []
+          | some e' =>
+            nestedOwnedEnterBufSpansV2 m f inHeap false e' p cap len)
+        induction recResolveV2 self e with
+        | none => exact allRead_nil
+        | some e' => exact enterBuf_read hf inHeap e' p cap len
+      | _ => exact allRead_nil
+    | .box pt, v => by
+      have hOne : ∀ p, AllRead (match recResolveV2 self pt with
+          | none => []
+          | some pt' =>
+            if isUnsizedTy pt' then []
+            else nestedOwnedEnterBufSpansV2 m f inHeap false pt' p 1 1) := by
+        intro p
+        induction recResolveV2 self pt with
+        | none => exact allRead_nil
+        | some e' =>
+          dsimp only
+          induction isUnsizedTy e' with
+          | true => exact allRead_nil
+          | false => exact enterBuf_read hf inHeap e' p 1 1
+      cases v with
+      | boxPtr p l =>
+        induction l with
+        | none => cases pt <;> exact hOne p
+        | some len =>
+          cases pt with
+          | slice e =>
+            change AllRead (match recResolveV2 self e with
+              | none => []
+              | some e' =>
+                nestedOwnedEnterBufSpansV2 m f inHeap false e' p len len)
+            induction recResolveV2 self e with
+            | none => exact allRead_nil
+            | some e' => exact enterBuf_read hf inHeap e' p len len
+          | _ => exact allRead_nil
+      | _ => cases pt <;> exact allRead_nil
+    | .ref mu pt, v =>
+      refWalk_read hf (isMut := false) (mu := mu) rfl inHeap self pt v
+        (walk_read hf true none pt)
+    | .struct_ l fs, v => by
+      cases v with
+      | tuple vs => exact walkList_read hf inHeap self fs vs
+      | _ => exact allRead_nil
+    | .tuple fs, v => by
+      cases v with
+      | tuple vs => exact walkList_read hf inHeap self fs vs
+      | _ => exact allRead_nil
+    | .option ty, v => by
+      cases v with
+      | optionVal o =>
+        induction o with
+        | none => exact allRead_nil
+        | some v => exact walk_read hf inHeap self ty v
+      | _ => exact allRead_nil
+    | .array ty n, v => by
+      cases v with
+      | array vs =>
+        exact collect_read (fun v => walk_read hf inHeap self ty v) vs
+      | _ => exact allRead_nil
+    | .adtEnum l vs, v => by
+      cases v with
+      | adtVal i p => exact walkNth_read hf inHeap self p vs i
+      | _ => exact allRead_nil
+    | .bool, v | .int _ _, v | .unit, v | .never, v | .char, v | .ordering, v
+    | .enum _, v | .rawPtr _ _, v | .slice _, v | .str, v | .rangeTo _, v
+    | .rangeFrom _, v | .range _, v | .union_ _ _, v | .recSelf _, v
+    | .nonZero _ _, v | .float _, v | .dynTrait _, v | .dynMetadata _, v
+    | .fmtFormatter, v | .simd _ _ _, v | .fnDef _, v | .fnPtr _, v
+    | .unsafeCell _, v | .atomic _, v | .unsupported, v => by
+      cases v <;> exact allRead_nil
+
+  /-- `walk_read` for the fields of a tuple or struct. -/
+  theorem walkList_read (hf : ReadWalk f) (inHeap : Bool)
+      (self : Option (Nat × MirTy)) : ∀ (tys : List MirTy) (vs : List Val),
+      AllRead (nestedOwnedWalkSpansListV2 m f inHeap false self tys vs)
+    | [], [] => allRead_nil
+    | [], _ :: _ => allRead_nil
+    | _ :: _, [] => allRead_nil
+    | ty :: tys, v :: vs =>
+      (walk_read hf inHeap self ty v).append
+        (walkList_read hf inHeap self tys vs)
+
+  /-- `walk_read` for the payload of an enum. -/
+  theorem walkNth_read (hf : ReadWalk f) (inHeap : Bool)
+      (self : Option (Nat × MirTy)) (p : Val) : ∀ (tys : List MirTy) (i : Nat),
+      AllRead (nestedOwnedWalkSpansNthV2 m f inHeap false self p i tys)
+    | [], 0 => allRead_nil
+    | [], _ + 1 => allRead_nil
+    | ty :: _, 0 => walk_read hf inHeap self ty p
+    | _ :: tys, i + 1 => walkNth_read hf inHeap self p tys i
+end
+
+end
+
+theorem spansAt_read (m : MemoryState) : ∀ (fuel : Nat) (inHeap : Bool),
+    ReadWalk (nestedOwnedSpansAtV2 m fuel inHeap)
+  | 0, _, _, _ => allRead_nil
+  | fuel + 1, inHeap, ty, v =>
+    walk_read (spansAt_read m fuel true) inHeap none ty v
+
+/-! ## Shared arguments -/
+
+/-- Types whose values reach memory only through shared references, up to
+nesting depth `n`. -/
+@[expose] noncomputable def sharedAt : Nat → MirTy → Bool
+  | 0, _ => false
+  | n + 1, ty =>
+    match ty with
+    | .bool | .int _ _ | .unit | .char | .ordering => true
+    | .array (.int _ _) _ => true
+    | .range (.int .isize false) => true
+    | .ref .shared _ => true
+    | .struct_ _ fs => fs.all (sharedAt n)
+    | .tuple fs => fs.all (sharedAt n)
+    | .option ty => sharedAt n ty
+    | _ => false
+
+/-- `sharedAt` for each type, at the depth that the checker supports. -/
+@[expose] noncomputable def isSharedTys (tys : List MirTy) : Bool :=
+  tys.all (sharedAt tyDepth)
+
+theorem array_read (w : IntWidth) (s : Bool) : ∀ vs : List Val,
+    AllRead (refAccessSpansArray (.int w s) vs)
+  | [] => allRead_nil
+  | v :: vs => by
+    unfold refAccessSpansArray
+    refine AllRead.append ?_ (array_read w s vs)
+    cases v <;> exact allRead_nil
+
+theorem sharedRef_read (pt : MirTy) (v : Val) :
+    AllRead (refAccessSpans (.ref .shared pt) v) := by
+  have hSlice : ∀ (elem : MirTy) (p : PtrVal) (len : UInt64), AllRead
+      (match layoutOfTyV2 elem, p.allocId with
+      | some lay, some aid =>
+        [(Mutability.beq .shared .mut, aid, p.offsetBytes.toNat,
+          len.toNat * lay.size)]
+      | _, _ => []) := by
+    intro elem p len
+    induction layoutOfTyV2 elem with
+    | none => exact allRead_nil
+    | some lay =>
+      induction p.allocId with
+      | none => exact allRead_nil
+      | some aid => exact allRead_one rfl
+  have hStr : ∀ (p : PtrVal) (len : UInt64), AllRead
+      (match p.allocId with
+      | some aid =>
+        [(Mutability.beq .shared .mut, aid, p.offsetBytes.toNat, len.toNat)]
+      | none => []) := by
+    intro p len
+    induction p.allocId with
+    | none => exact allRead_nil
+    | some aid => exact allRead_one rfl
+  have hThin : ∀ p : PtrVal, AllRead
+      (match layoutOfTyV2 pt, p.allocId with
+      | some lay, some aid =>
+        [(Mutability.beq .shared .mut, aid, p.offsetBytes.toNat, lay.size)]
+      | _, _ => []) := by
+    intro p
+    induction layoutOfTyV2 pt with
+    | none => exact allRead_nil
+    | some lay =>
+      induction p.allocId with
+      | none => exact allRead_nil
+      | some aid => exact allRead_one rfl
+  cases v with
+  | ptr p => cases pt <;> exact hThin p
+  | slicePtr p len =>
+    cases pt with
+    | slice elem => exact hSlice elem p len
+    | str => exact hStr p len
+    | _ => exact allRead_nil
+  | _ => cases pt <;> exact allRead_nil
+
+/-- `AllRead` for the references in a value and for what they own. -/
+structure SharedRead (m : MemoryState) (k : Nat) (ty : MirTy) (v : Val) :
+    Prop where
+  refs : AllRead (refAccessSpans ty v)
+  owned : AllRead (nestedOwnedWalkSpansV2 m (nestedOwnedSpansAtV2 m k true)
+    false true none ty v)
+
+/-- `SharedRead` for lists. -/
+structure SharedReadList (m : MemoryState) (k : Nat) (tys : List MirTy)
+    (vs : List Val) : Prop where
+  refs : AllRead (refAccessSpansList tys vs)
+  owned : AllRead (nestedOwnedWalkSpansListV2 m (nestedOwnedSpansAtV2 m k true)
+    false true none tys vs)
+
+theorem sharedList_read {m : MemoryState} {k : Nat} {p : MirTy → Bool}
+    (hp : ∀ (ty : MirTy) (v : Val), p ty = true → SharedRead m k ty v) :
+    ∀ (tys : List MirTy) (vs : List Val), tys.all p = true →
+      SharedReadList m k tys vs
+  | [], [], _ => ⟨allRead_nil, allRead_nil⟩
+  | [], _ :: _, _ => ⟨allRead_nil, allRead_nil⟩
+  | _ :: _, [], _ => ⟨allRead_nil, allRead_nil⟩
+  | ty :: tys, v :: vs, h =>
+    have h1 := hp ty v (bool_and_left h)
+    have h2 := sharedList_read hp tys vs (bool_and_right h)
+    ⟨h1.refs.append h2.refs, h1.owned.append h2.owned⟩
+
+/-- Shared arguments are only read. -/
+theorem shared_read (m : MemoryState) (k : Nat) : ∀ (n : Nat) (ty : MirTy)
+    (v : Val), sharedAt n ty = true → SharedRead m k ty v := by
+  intro n
+  induction n with
+  | zero => intro ty v h; injection h
+  | succ n ih =>
+    intro ty v h
+    cases ty with
+    | bool | int _ _ | unit | char | ordering | range _ =>
+      cases v <;> exact ⟨allRead_nil, allRead_nil⟩
+    | array e _ =>
+      cases e with
+      | int w s =>
+        cases v with
+        | array vs =>
+          refine ⟨array_read w s vs, collect_read (fun v => ?_) vs⟩
+          cases v <;> exact allRead_nil
+        | _ => exact ⟨allRead_nil, allRead_nil⟩
+      | _ => injection h
+    | ref mu pt =>
+      induction mu with
+      | «mut» => injection h
+      | shared =>
+        exact ⟨sharedRef_read pt v, refWalk_read (spansAt_read m k true)
+          (isMut := true) (mu := .shared) rfl false none pt v
+          (walk_read (spansAt_read m k true) true none pt)⟩
+    | struct_ l fs =>
+      cases v with
+      | tuple vs =>
+        have h := sharedList_read ih fs vs h
+        exact ⟨h.refs, h.owned⟩
+      | _ => exact ⟨allRead_nil, allRead_nil⟩
+    | tuple fs =>
+      cases v with
+      | tuple vs =>
+        have h := sharedList_read ih fs vs h
+        exact ⟨h.refs, h.owned⟩
+      | _ => exact ⟨allRead_nil, allRead_nil⟩
+    | option ty =>
+      cases v with
+      | optionVal o =>
+        induction o with
+        | none => exact ⟨allRead_nil, allRead_nil⟩
+        | some v =>
+          have h := ih ty v h
+          exact ⟨h.refs, h.owned⟩
+      | _ => exact ⟨allRead_nil, allRead_nil⟩
+    | _ => injection h
+
+theorem sharedNested_read (m : MemoryState) : ∀ (tys : List MirTy)
+    (vs : List Val), isSharedTys tys = true →
+      AllRead (nestedOwnedAccessSpansList m tys vs)
+  | [], [], _ => allRead_nil
+  | [], _ :: _, _ => allRead_nil
+  | _ :: _, [], _ => allRead_nil
+  | ty :: tys, v :: vs, h => by
+    refine AllRead.append ?_ (sharedNested_read m tys vs (bool_and_right h))
+    unfold nestedOwnedAccessSpans
+    induction tyHasNestedHeapHandleV2 ty with
+    | false => exact allRead_nil
+    | true =>
+      exact (shared_read m (m.allocations.length + 1) tyDepth ty v
+        (bool_and_left h)).owned
+
+/-- Shared arguments do not conflict. -/
+theorem shared_disjoint (m : MemoryState) {tys : List MirTy} (vs : List Val)
+    (h : isSharedTys tys = true) :
+    spansPairwiseDisjoint (valueAccessSpansList m tys vs) = true := by
+  refine disjoint_of_read ?_
+  have h1 := (sharedList_read (shared_read m 0 tyDepth) tys vs h).refs
+  unfold valueAccessSpansList
+  induction tyListHasNestedHeapHandleV2 tys with
+  | false => exact h1
+  | true => exact (sharedNested_read m tys vs h).append h1
+
+end Anneal.AutoV2

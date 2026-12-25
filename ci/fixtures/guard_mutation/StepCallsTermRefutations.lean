@@ -2346,6 +2346,25 @@ theorem refute_core_option_take_dst_admitted :
         MemoryState.empty { allocations := [] } = .fault .unsupported :=
   rfl
 
+/-- What `coreCallOperandsAdmittedV2` says about `op` when its moved argument
+is the destination, when the destination lives in memory, and when neither is
+the case. -/
+noncomputable def writingOpOperandsV2 (op : CoreCallOp) : Bool × Bool × Bool :=
+  let dst : Place := ⟨0, []⟩
+  (coreCallOperandsAdmittedV2 [.immediate none] op [.move dst] dst,
+    coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩] op [.copy ⟨1, []⟩] dst,
+    coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst)
+
+/-- Guard `core_writing_vec_op_dst`: `core::mem::take`, `Vec::pop`,
+`Vec::remove`, and `Vec::swap_remove`, which write through their receiver,
+refuse an aliased or in-memory destination local. -/
+theorem refute_core_writing_vec_op_dst :
+    writingOpOperandsV2 (.vec (.memTake u8Ty)) = (false, false, true) ∧
+      writingOpOperandsV2 (.vec .pop) = (false, false, true) ∧
+      writingOpOperandsV2 (.vec .remove) = (false, false, true) ∧
+      writingOpOperandsV2 (.vec .swapRemove) = (false, false, true) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 /-- `Option<Ordering>` as `rustc` lays it out: a payload enum whose `None` is
 the niche value 2 of `Ordering`'s `i8` tag. -/
 noncomputable def poOptOrdTy : MirTy :=

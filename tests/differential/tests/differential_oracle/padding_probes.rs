@@ -105,7 +105,12 @@ pub(super) enum Machine {
 /// default machine in `anneal-mir-eval` if it is opted in. `programs` has the
 /// name of each function and the `u8` that it returns, or `None` if it has
 /// undefined behavior.
-fn check_byte_programs(name: &str, machine: Machine, src: &str, programs: &[(&str, Option<u8>)]) {
+pub(super) fn check_byte_programs(
+    name: &str,
+    machine: Machine,
+    src: &str,
+    programs: &[(&str, Option<u8>)],
+) {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix(&format!("anneal-diff-{name}-"))

@@ -153,7 +153,8 @@ complete runnable `v1` or `v2` example). On `init`, pass `--profile v2`
 emits MIR Profile v2. That starter first tries the automatic safety checker
 `Anneal.AutoV2`, so it passes as it is if the checker supports every captured
 body. The checker supports only little-endian targets with the data layout of
-`x86_64`, and `verify` refuses it for any other target. Save standalone
+`x86_64`, and `verify` refuses it for any other target. Pass `--replace <original> <replacement>` instead for a specification that
+one function can take the place of another (`ReplacesV2`). Save standalone
 files in a temporary directory to test your environment; it proves termination
 and a zero return for a safe no-argument function in the captured MIR model.
 

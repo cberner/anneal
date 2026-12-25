@@ -26,6 +26,7 @@ public import Trusted.MirSemantics.Step
 public import Trusted.MirSemantics.Boundary
 public import Trusted.MirSemantics.CanaryFixtures
 public import Trusted.MirSemantics.Contract
+public import Trusted.MirSemantics.Equivalence
 
 @[expose] public section
 

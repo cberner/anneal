@@ -7999,6 +7999,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         deferred.push(
             "compiler-override attributes on Proof-module declarations (not inspected by the NDJSON comparator)",
         );
+        deferred.push("list of proved equivalence claims (not made by the NDJSON comparator)");
     }
     let total_ms = start.elapsed().as_millis();
     let mut result = json!({

@@ -23,6 +23,7 @@ pub mod error;
 pub mod foreign_entry;
 pub mod identifiers;
 pub mod inspect;
+pub mod replacements;
 pub mod sanitize;
 pub mod unstable;
 

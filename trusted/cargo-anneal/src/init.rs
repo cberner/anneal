@@ -16,6 +16,10 @@ use std::{
 
 use clap::{Args, ValueEnum};
 
+mod replacement;
+
+use replacement::Replacement;
+
 /// MIR profile whose specification bundle the Cargo-mode starter uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum InitProfile {
@@ -44,6 +48,14 @@ pub struct InitArgs {
     /// Starter Spec.lean MIR profile (v2: references, raw pointers, slices)
     #[arg(long, value_enum, default_value_t = InitProfile::V1, conflicts_with = "standalone")]
     pub profile: InitProfile,
+    /// Specify that REPLACEMENT can take the place of ORIGINAL (profile v2)
+    #[arg(
+        long,
+        num_args = 2,
+        value_names = ["ORIGINAL", "REPLACEMENT"],
+        conflicts_with_all = ["standalone", "select"]
+    )]
+    pub replace: Option<Vec<String>>,
 }
 
 struct ScaffoldFile {
@@ -156,7 +168,15 @@ end
     .into()
 }
 
-fn cargo_proof_lean_v2() -> String {
+/// The Profile v2 starter proof. `replacement` proves a property about two
+/// functions; without one, the property is `True`.
+fn cargo_proof_lean_v2(replacement: Option<&Replacement>) -> String {
+    let (property_proof, property) = match replacement {
+        None => ("", "True.intro"),
+        Some(_) => (replacement::PROPERTY_PROOF, "property"),
+    };
+    // With a replacement, the property is a part of the hole.
+    let machine = if replacement.is_none() { "?_, True.intro" } else { "?_" };
     "\
 module
 prelude
@@ -183,13 +203,13 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 -- `Query`.
 public theorem verify : Expected.claim := by
   refine ⟨rfl, ?_⟩
-  have captured : ProgramVerifiedV2 Captured.program Spec.specs := by
+@PROPERTY_PROOF@  have captured : ProgramVerifiedV2 Captured.program Spec.specs := by
     first
     | refine Anneal.AutoV2.programVerified_auto
-        (Anneal.AutoV2.autoProgram_each (by decide +kernel) ?_) True.intro
+        (Anneal.AutoV2.autoProgram_each (by decide +kernel) ?_) @PROPERTY@
       repeat (first | exact .nil | refine .cons (by decide +kernel) ?_)
       done
-    | refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩
+    | refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, @PROPERTY@⟩
       exact ?_
 
   -- Only programs with runtime x86 detection reach the second hole.
@@ -199,12 +219,13 @@ public theorem verify : Expected.claim := by
   | refine ⟨captured, fun avx2 avx512f => ?_⟩
     change ProgramVerifiedV2
       (onX86Machine Captured.program avx2 avx512f) Spec.specs
-    refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩
-    exact ?_
+    refine ⟨rfl, rfl, rfl, rfl, rfl, @MACHINE@⟩
 
 end Proof
 "
-    .into()
+    .replace("@PROPERTY_PROOF@", property_proof)
+    .replace("@PROPERTY@", property)
+    .replace("@MACHINE@", machine)
 }
 
 fn has_toml_table(contents: &str, header: &str) -> bool {
@@ -415,6 +436,7 @@ pub fn run(args: InitArgs) -> Result<String, String> {
         ));
     }
 
+    let replacement = args.replace.as_deref().map(Replacement::new).transpose()?;
     let manifest = args.manifest_path.unwrap_or_else(|| PathBuf::from("Cargo.toml"));
     validate_manifest(&manifest)?;
     let proof_dir = args.proof_dir.unwrap_or_else(|| {
@@ -424,8 +446,15 @@ pub fn run(args: InitArgs) -> Result<String, String> {
             .map(|parent| parent.join("proof"))
             .unwrap_or_else(|| PathBuf::from("proof"))
     });
-    let (spec, proof, proof_note, profile_note) = match args.profile {
-        InitProfile::V1 => (
+    let v2_note = "\nThe v2 starter checks only if capture emits MIR Profile v2\n(`program.mir_profile_version = 2`); scalar-only crates need the default\n`--profile v1` starter.\n";
+    let (spec, proof, proof_note, profile_note) = match (&replacement, args.profile) {
+        (Some(pair), _) => (
+            pair.spec_lean(),
+            cargo_proof_lean_v2(Some(pair)),
+            replacement::PROOF_NOTE,
+            replacement::PROFILE_NOTE,
+        ),
+        (None, InitProfile::V1) => (
             cargo_spec_lean(),
             cargo_proof_lean(),
             "`Proof.lean` starts with an incomplete `exact ?_` starter stub and will fail\n  \
@@ -433,14 +462,14 @@ pub fn run(args: InitArgs) -> Result<String, String> {
              or `cargo anneal skill --example` for a complete passing proof).",
             "",
         ),
-        InitProfile::V2 => (
+        (None, InitProfile::V2) => (
             cargo_spec_lean_v2(),
-            cargo_proof_lean_v2(),
+            cargo_proof_lean_v2(None),
             "`Proof.lean` proves that every captured body is safe if the automatic checker\n  \
              supports all of them. Otherwise an incomplete `exact ?_` hole remains, and\n  \
              verification fails until you complete the proof (run\n  \
              `cargo anneal skill --example --profile v2` for a complete passing proof).",
-            "\nThe v2 starter checks only if capture emits MIR Profile v2\n(`program.mir_profile_version = 2`); scalar-only crates need the default\n`--profile v1` starter.\n",
+            v2_note,
         ),
     };
     let files = [
@@ -448,7 +477,10 @@ pub fn run(args: InitArgs) -> Result<String, String> {
         ScaffoldFile { name: "Proof.lean", contents: proof },
     ];
     let created = write_create_new_files(&proof_dir, &files)?;
-    let select_flag = args.select.as_deref().map(|s| format!(" --select {s}")).unwrap_or_default();
+    let select_flag = match &replacement {
+        Some(pair) => pair.select_flags(),
+        None => args.select.as_deref().map(|s| format!(" --select {s}")).unwrap_or_default(),
+    };
     let list = created.iter().map(|p| format!("  {}", p.display())).collect::<Vec<_>>().join("\n");
     Ok(format!(
         "Initialized Anneal proof files:\n{list}\n\nNote:\n  {proof_note}\n\nNext step:\n  \
@@ -472,6 +504,7 @@ mod tests {
             select: None,
             standalone: false,
             profile: InitProfile::V1,
+            replace: None,
         })
         .unwrap_err();
         assert!(err.contains("no Cargo.toml found"), "{err}");
@@ -488,6 +521,7 @@ mod tests {
             select: Some("zero".into()),
             standalone: false,
             profile: InitProfile::V1,
+            replace: None,
         })
         .unwrap();
         assert!(ok.contains("--select zero"), "{ok}");
@@ -500,6 +534,7 @@ mod tests {
             select: None,
             standalone: false,
             profile: InitProfile::V1,
+            replace: None,
         })
         .unwrap_err();
         assert!(second.contains("refusing to overwrite existing file"), "{second}");
@@ -515,6 +550,7 @@ mod tests {
             select: None,
             standalone: true,
             profile: InitProfile::V1,
+            replace: None,
         })
         .unwrap();
         assert!(summary.contains("verify --request"), "{summary}");
@@ -540,6 +576,7 @@ mod tests {
                     select: None,
                     standalone: true,
                     profile: InitProfile::V1,
+                    replace: None,
                 })
                 .unwrap_err();
                 assert!(err.contains("symlink"), "{err}");
@@ -599,6 +636,7 @@ mod tests {
             select: None,
             standalone: true,
             profile: InitProfile::V1,
+            replace: None,
         })
         .unwrap();
 
@@ -690,6 +728,7 @@ mod tests {
             select: None,
             standalone: true,
             profile: InitProfile::V1,
+            replace: None,
         })
         .unwrap();
         for name in ["lib.rs", "request.json", "Spec.lean", "Proof.lean"] {
@@ -704,6 +743,7 @@ mod tests {
             select: None,
             standalone: true,
             profile: InitProfile::V1,
+            replace: None,
         })
         .unwrap();
         assert!(existing_sub.join("Proof.lean").is_file());
@@ -722,6 +762,7 @@ mod tests {
             select: None,
             standalone: false,
             profile: InitProfile::V1,
+            replace: None,
         })
         .unwrap();
         assert!(crate_real.join("proof/Spec.lean").is_file());
@@ -745,6 +786,7 @@ mod tests {
             select: None,
             standalone: true,
             profile: InitProfile::V1,
+            replace: None,
         })
         .unwrap_err();
         assert!(
@@ -783,6 +825,7 @@ mod tests {
                 select: None,
                 standalone: true,
                 profile: InitProfile::V1,
+                replace: None,
             })
             .unwrap_err();
             assert!(err.contains("'..'"), "{err}");
@@ -805,6 +848,7 @@ mod tests {
             select: None,
             standalone: true,
             profile: InitProfile::V1,
+            replace: None,
         })
         .unwrap();
         assert!(dot_out.contains("verify --request ./request.json"), "{dot_out}");
@@ -818,6 +862,7 @@ mod tests {
             select: None,
             standalone: true,
             profile: InitProfile::V1,
+            replace: None,
         })
         .unwrap();
         assert!(nested_out.contains("verify --request a/b/c/request.json"), "{nested_out}");
@@ -831,6 +876,7 @@ mod tests {
             select: None,
             standalone: true,
             profile: InitProfile::V1,
+            replace: None,
         })
         .unwrap();
         assert!(
@@ -877,6 +923,7 @@ mod tests {
             select: None,
             standalone: false,
             profile: InitProfile::V1,
+            replace: None,
         })
         .unwrap_err();
         assert!(err.contains("virtual workspace"), "{err}");
@@ -919,6 +966,7 @@ mod tests {
             select: None,
             standalone: false,
             profile: parsed.profile,
+            replace: parsed.replace,
         })
         .unwrap();
         assert_eq!(
@@ -958,6 +1006,7 @@ mod tests {
             select: Some("load".into()),
             standalone: false,
             profile: parsed.profile,
+            replace: parsed.replace,
         })
         .unwrap();
         assert!(summary.contains("--select load\n"), "{summary}");
@@ -966,7 +1015,7 @@ mod tests {
         let spec = fs::read_to_string(proof_dir.join("Spec.lean")).unwrap();
         let proof = fs::read_to_string(proof_dir.join("Proof.lean")).unwrap();
         assert_eq!(spec, cargo_spec_lean_v2());
-        assert_eq!(proof, cargo_proof_lean_v2());
+        assert_eq!(proof, cargo_proof_lean_v2(None));
         assert!(spec.starts_with("module\nprelude\npublic import Trusted.MirSemantics\n"));
         assert!(spec.contains("def specs : SpecsV2 where\n"), "{spec}");
         assert!(spec.contains("  safety := fun _ _ => True\n"), "{spec}");
@@ -987,6 +1036,46 @@ mod tests {
                 && proof.contains("`CallSiteSafetyV2`"),
             "{proof}"
         );
+    }
+
+    #[test]
+    fn replace_scaffolds_an_equivalence_specification_for_two_functions() {
+        let parsed = parse_init(&["--replace", "sum::slow", "sum::fast"]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = write_demo_manifest(dir.path());
+        let proof_dir = dir.path().join("proof");
+        let summary = run(InitArgs {
+            manifest_path: Some(manifest),
+            proof_dir: Some(proof_dir.clone()),
+            ..parsed
+        })
+        .unwrap();
+        assert!(summary.contains(" --select sum::slow --select sum::fast\n"), "{summary}");
+        assert!(summary.contains("comparison of the\n  two functions"), "{summary}");
+        let spec = fs::read_to_string(proof_dir.join("Spec.lean")).unwrap();
+        assert!(spec.contains("      p \"rust-path-v1::sum::slow\"\n"), "{spec}");
+        assert!(spec.contains("      p \"rust-path-v1::sum::fast\"\n"), "{spec}");
+        let proof = fs::read_to_string(proof_dir.join("Proof.lean")).unwrap();
+        for part in [
+            "  have property : Spec.specs.property Captured.program := by\n    exact ?_\n",
+            "(Anneal.AutoV2.autoProgram_each (by decide +kernel) ?_) property\n",
+            "?_, property⟩\n",
+            "    refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩\n",
+            "        ⟨(⟨rfl, rfl, rfl, rfl, rfl, ?_⟩ : ProgramVerifiedV2\n",
+        ] {
+            assert!(proof.contains(part), "missing {part:?}: {proof}");
+        }
+        for generated in [&proof, &cargo_proof_lean_v2(None)] {
+            assert!(!generated.contains('@'), "{generated}");
+        }
+
+        for argv in [
+            &["--replace", "only_one"][..],
+            &["--replace", "a", "b", "--select", "c"],
+            &["--replace", "a", "b", "--standalone"],
+        ] {
+            assert!(parse_init(argv).is_err(), "{argv:?}");
+        }
     }
 
     #[test]

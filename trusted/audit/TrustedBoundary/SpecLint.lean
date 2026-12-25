@@ -3193,6 +3193,60 @@ def extractSpecEnvelopeSummary (env : Environment) (specName : Name)
     ("has_step_bounds", Json.bool hasStepBounds)
   ], contractsJson)
 
+/-- Most parts of a specification property that `extractReplacements` visits.
+Every conjunct, `∧` and `let` is a part. -/
+def maxPropertyParts : Nat := 8192
+
+/-- The `Trusted.MirSemantics.ReplacesV2` claims that the property of the
+`SpecsV2` specification `specName` makes about the captured program, in the
+order in which it makes them.
+
+The property holds for the captured program, so each conjunct of it does, and
+only conjuncts are listed. A claim below any other connective may be
+conditional, and a claim about another program term would not name what was
+captured. Both are left out, without a message, rather than reported as proved.
+So is a claim that `unfoldNonTrustedHead` does not reach, because it is behind
+too many definitions. -/
+def extractReplacements (env : Environment) (specName : Name)
+    (inScope : Name → Bool := fun _ => true) : IO (Array Json) := do
+  let claim := `Trusted.MirSemantics.ReplacesV2
+  unless inScope claim do
+    return #[]
+  let spec := kernelWhnfSafe env {} (mkConst specName)
+  let #[_, property] := spec.getAppArgs
+    | return #[]
+  unless spec.isAppOf `Trusted.MirSemantics.SpecsV2.mk do
+    return #[]
+  let captured : FVarId := { name := `_anneal_property_program }
+  let program? (e : Expr) : Option String :=
+    if peelMData e == .fvar captured then some "captured" else none
+  let function (program : String) (name : Expr) : IO Json := do
+    let name ← reqSpecString env "a function name of ReplacesV2" name
+    return Json.mkObj [("program", program), ("function", name)]
+  let mut parts : List Expr := [mkApp property (.fvar captured)]
+  let mut out : Array Json := #[]
+  for _ in [0:maxPropertyParts] do
+    let e :: rest := parts
+      | return out
+    parts := rest
+    let e := unfoldNonTrustedHead env e
+    match e.getAppFn.constName?, e.getAppArgs with
+    | some ``And, #[l, r] => parts := l :: r :: parts
+    | some n, args =>
+      if n == claim then
+        -- The arguments before the last four are the machine, which
+        -- `verifySpecMachine` compares with the target.
+        if let #[old, f, new, g] := args.extract (args.size - 4) then
+          if let (some old, some new) := (program? old, program? new) then
+            out := out.push <| Json.mkObj [
+              ("original", ← function old f), ("replacement", ← function new g)]
+    | _, args =>
+      if let .letE _ _ value body _ := e.getAppFn then
+        parts := mkAppN (body.instantiate1 value) args :: parts
+  unless parts.isEmpty do
+    fail s!"specification property has more than {maxPropertyParts} parts"
+  return out
+
 /-- Locate the 0-based structure field index of `fieldName` on a constructor
 type `ty` with `numParams` leading inductive parameters. -/
 def findCtorFieldIdx? (fieldName : Name) (numParams : Nat) :

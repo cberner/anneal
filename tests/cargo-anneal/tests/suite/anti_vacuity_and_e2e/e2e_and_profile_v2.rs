@@ -239,6 +239,17 @@ fn onboarding_init_and_diagnostic_hints_e2e() {
     );
 }
 
+const V2_STARTER_SOURCE: &[u8] = br#"pub fn load(x: &u64) -> u64 { *x }
+
+pub fn unchecked(xs: &[u64], i: usize) -> u64 {
+    unsafe { *xs.get_unchecked(i) }
+}
+
+pub fn detect() -> bool {
+    std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("avx512f")
+}
+"#;
+
 /// Stage `files` for runs whose proofs use an automatic checker. Every run
 /// replays the soundness proof of the checker, which can take longer than the
 /// default limit of the suite on a busy machine.
@@ -251,28 +262,22 @@ fn stage_for_checkers(prefix: &str, files: &[(&str, &[u8])]) -> anneal_testkit::
     builder.stage().unwrap()
 }
 
-/// Stage a crate with the untouched `init --profile v2` starter, and the
+/// Stage a crate with the untouched starter of `init` with `args`, and the
 /// `verify` invocation for it.
-fn staged_v2_starter() -> (anneal_testkit::StagedWorkspace, anneal_testkit::Invocation) {
+fn staged_starter(
+    source: &[u8],
+    args: &[&str],
+) -> (anneal_testkit::StagedWorkspace, anneal_testkit::Invocation) {
     use crate::helpers::{verify_invocation, with_host_cargo_env};
 
     let manifest = b"[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
-    let source = br#"pub fn load(x: &u64) -> u64 { *x }
-
-pub fn unchecked(xs: &[u64], i: usize) -> u64 {
-    unsafe { *xs.get_unchecked(i) }
-}
-
-pub fn detect() -> bool {
-    std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("avx512f")
-}
-"#;
     let staged =
         stage_for_checkers("anneal-init-v2-", &[("Cargo.toml", manifest), ("src/lib.rs", source)]);
     let cli = workspace_tools().cli.as_deref().unwrap();
     let init = Command::new(cli)
         .current_dir(staged.work_dir())
-        .args(["init", "--profile", "v2"])
+        .arg("init")
+        .args(args)
         .output()
         .unwrap();
     assert!(init.status.success(), "{init:?}");
@@ -290,7 +295,7 @@ fn init_profile_v2_reaches_body_goals_with_and_without_x86_detection() {
     // The same starter must fit every capture. Selecting only `unchecked` keeps
     // Profile v2 but removes the detectors from the program. The starter proves
     // neither capture by itself.
-    let (staged, verify) = staged_v2_starter();
+    let (staged, verify) = staged_starter(V2_STARTER_SOURCE, &["--profile", "v2"]);
     let unchecked = verify.clone().arg("--select").arg("unchecked");
     for (inv, detects) in [(verify, true), (unchecked, false)] {
         let run = run_verify_inv(&staged, &inv);
@@ -324,7 +329,63 @@ fn init_profile_v2_reaches_body_goals_with_and_without_x86_detection() {
 fn init_profile_v2_proves_safe_code_without_edits() {
     use crate::helpers::{expect_verified, run_verify_inv};
 
-    let (staged, verify) = staged_v2_starter();
+    let (staged, verify) = staged_starter(V2_STARTER_SOURCE, &["--profile", "v2"]);
     let run = run_verify_inv(&staged, &verify.arg("--select").arg("load"));
     expect_verified(&run, "selected_unit_verified", true);
+}
+
+/// The starter of `init --replace` states that one function can take the place
+/// of another, and leaves the comparison of these two as a hole.
+#[test]
+fn init_replace_states_a_claim_about_two_functions() {
+    use crate::helpers::{expect_failed, run_verify_inv};
+
+    let source = b"pub fn first(xs: &[u8; 2]) -> u8 { xs[0] }\n\
+                   pub fn last(xs: &[u8; 2]) -> u8 { xs[1] }\n";
+    let (staged, verify) = staged_starter(source, &["--replace", "first", "last"]);
+    let run =
+        run_verify_inv(&staged, &verify.arg("--select").arg("first").arg("--select").arg("last"));
+    let hole = "Spec.specs.property Captured.program";
+    let failure = expect_failed(&run, 1, "proof_failed", Some("audit"), hole);
+    assert!(!failure.detail.contains("BodyVerifiedWithCallSafetyV2"), "{failure:?}");
+}
+
+/// The starter of `init --replace` also fits functions that can store a
+/// reference in the memory of their caller, and programs that detect x86
+/// features. It leaves all their goals open.
+#[test]
+fn init_replace_reaches_the_goals_of_other_programs() {
+    use crate::helpers::{expect_failed, run_verify_inv};
+
+    let source = br#"pub fn store<'a>(slot: &mut &'a u64, x: &'a u64) { *slot = x; }
+
+pub fn store_twice<'a>(slot: &mut &'a u64, x: &'a u64) { *slot = x; *slot = x; }
+
+pub fn detect() -> bool { std::is_x86_feature_detected!("avx2") }
+"#;
+    let (staged, verify) = staged_starter(source, &["--replace", "store", "store_twice"]);
+    let both = verify.clone().arg("--select=store").arg("--select=store_twice");
+    for (inv, detects) in [(verify, true), (both, false)] {
+        let run = run_verify_inv(&staged, &inv);
+        let failure = expect_failed(&run, 1, "proof_failed", Some("audit"), "LeavesCallersSafeV2");
+        let mut goals = String::new();
+        for line in failure.detail.lines().map(str::trim).filter(|line| line.starts_with('{')) {
+            let message: Value = serde_json::from_str(line).unwrap();
+            if message["severity"] == "error" {
+                let kind = message["kind"].as_str().unwrap();
+                let open = matches!(kind, "Elab.synthPlaceholder" | "Tactic.unsolvedGoals");
+                assert!(open, "{message}");
+                goals += message["data"].as_str().unwrap();
+            }
+        }
+        let machine = "(onX86Machine Captured.program has)";
+        for (goal, expected) in [
+            ("Spec.specs.property Captured.program", true),
+            ("LeavesCallersSafeV2 Captured.program", true),
+            (&format!("Spec.specs.property {machine}"), detects),
+            (&format!("LeavesCallersSafeV2 {machine}"), detects),
+        ] {
+            assert_eq!(goals.contains(goal), expected, "{goal}, detects {detects}: {goals}");
+        }
+    }
 }

@@ -617,6 +617,10 @@ fn render_human(
                     SanitizedInline(&s.canonical_root)
                 );
                 let _ = writeln!(out, "  specification: {}", SanitizedInline(&s.specification));
+                for claim in &s.replacements {
+                    let _ =
+                        writeln!(out, "  replaces: {}", sanitize_inline_string(&claim.to_string()));
+                }
                 if let Some(env_sum) = &s.specification_envelope {
                     let law_heads: Vec<String> = env_sum
                         .law_heads
@@ -1114,6 +1118,13 @@ fn render_ledger(
             let _ = writeln!(out, "audit.canonical_root={}", SanitizedInline(&s.canonical_root));
             let _ = writeln!(out, "audit.specification={}", SanitizedInline(&s.specification));
             let _ = writeln!(out, "audit.axioms={}", sanitize_inline_string(&s.axioms.join(",")));
+            for claim in &s.replacements {
+                let _ = writeln!(
+                    out,
+                    "audit.replacements={}",
+                    sanitize_inline_string(&claim.to_string())
+                );
+            }
             let _ = writeln!(out, "audit.replay={}", s.replay);
             let _ = writeln!(out, "audit.exact_type={}", s.exact_type);
             let _ = writeln!(out, "audit.replayed_declarations={}", s.replayed_declarations);
@@ -1319,6 +1330,9 @@ fn render_markdown(
                 format_gfm_code_cell(s.stability_channel().as_str()),
                 format_gfm_code_cell(&unstable_channel_reasons(s).join(", "))
             );
+        }
+        for claim in &s.replacements {
+            let _ = writeln!(out, "| Replaces | {} |", format_gfm_code_cell(&claim.to_string()));
         }
         let _ = writeln!(out, "| Axioms | {} |", format_gfm_code_cell(&s.axioms.join(", ")));
         if let Some(pa) = &s.permitted_axioms {

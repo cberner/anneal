@@ -191,7 +191,16 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   add one to MirWp.V2Memory.RefValidCore. MirSymExec.V2.Values gains 15,
 ///   because MirWp.V2Memory.InitPlaces no longer generates the equation
 ///   lemmas of `refsValidInMem` that it uses.
-const MAX_SPARSE_CASES_ON: usize = 810;
+/// - `810 -> 820`: opaque errors in `Result` add eight splitters each to
+///   Stdlib.Alloc and Stdlib.Ptr and three to Stdlib.Common, and remove nine
+///   from Stdlib.Slice.
+/// - `820 -> 821`: opaque types in calls to stubs add one splitter to
+///   Stdlib.Common.
+/// - `821 -> 917`: bundling the 18 modules of MirSymExec.V2.Program, the
+///   symbolic execution of whole programs, adds 96 splitters.
+/// - `917 -> 920`: more checked steps add two splitters to its module Core and
+///   one to its module Steps.
+const MAX_SPARSE_CASES_ON: usize = 920;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

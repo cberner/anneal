@@ -13,17 +13,48 @@
 /// The prefix of every `Body.identity` key.
 const IDENTITY_PREFIX: &str = "rust-path-v1::";
 
-/// The proof of the property in the starter, before the proof for the program.
-pub(super) const PROPERTY_PROOF: &str = "  \
-  -- `ReplacesV2` needs the safety of both functions, for example from
-  -- `Anneal.AutoV2.safe_auto`, and a comparison of their results.
-  have property : Spec.specs.property Captured.program := by
-    exact ?_
+/// The module of the starter proof that compares the two functions.
+pub(super) const PROOF_IMPORT: &str = "import Anneal.EquivV2\n";
+
+/// The theorems of the starter before its main theorem. Lean limits the work
+/// for one theorem, so each check has a theorem of its own.
+pub(super) const THEOREMS: &str = "\
+/-- `Anneal.AutoV2` checks all captured bodies. If it does not support one of
+them, a goal about this body remains. Then prove `BodyVerifiedV2` by hand for
+all bodies, and `property` with `Anneal.EquivV2.replaces_of_safe`. If the
+functions can store a reference in the memory of their caller, for example
+through a parameter `&mut Option<&T>`, prove `property` by hand. -/
+theorem safe : Anneal.AutoV2.autoProgram Captured.program = true :=
+  Anneal.AutoV2.autoProgram_each (by decide +kernel) (by
+    repeat (first | exact .nil | refine .cons (by decide +kernel) ?_))
+
+/-- `replaces_auto` runs both functions side by side in the kernel.
+`replaces_direct_auto` does the same with functions that take no references to
+their own locals or to constants. If both fail, the last alternative leaves a
+hole. This also happens if a name in `Spec.lean` is no identity of a captured
+function, or if a check needs more memory than Lean may use. The command that
+`cargo anneal init` prints allows 4096 MiB. If that is not enough, pass a higher
+limit, for example `--lean-memory-mb 8192`. -/
+theorem property : Spec.specs.property Captured.program := by
+  first
+  | exact Anneal.EquivV2.replaces_auto safe safe
+      (.inl rfl) (by decide +kernel)
+  | exact Anneal.EquivV2.Direct.replaces_direct_auto (by decide +kernel)
+      safe safe (by decide +kernel) (by decide +kernel)
+      (.inl rfl) (by decide +kernel)
+  | exact ?«no automatic proof: wrong name in Spec, or low --lean-memory-mb?»
+
 ";
 
+/// The memory limit in the command that `cargo anneal init` prints. To compare
+/// two functions, Lean can need more than its default limit for compiling a
+/// proof.
+pub(super) const LEAN_MEMORY_FLAG: &str = " --lean-memory-mb 4096";
+
 pub(super) const PROOF_NOTE: &str = "\
-`Proof.lean` starts with an incomplete `exact ?_` hole for the comparison of the
-  two functions and will fail verification until you complete the proof.";
+`Proof.lean` proves the specification if the automatic checkers support all
+  captured bodies and can match the two functions. Otherwise its theorem `safe`
+  or `property` is incomplete, and verification fails until you complete it.";
 
 pub(super) const PROFILE_NOTE: &str = "
 The starter checks only if capture emits MIR Profile v2

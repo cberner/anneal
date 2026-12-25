@@ -102,6 +102,7 @@ fn option_helpers_take_any_payload_of_a_local() {
         "Box<u32>",
         "Option<u8>",
         "Result<u8, u32>",
+        "core::ops::Range<usize>",
     ];
     for (i, t) in payloads.iter().enumerate() {
         source.push_str(&format!(

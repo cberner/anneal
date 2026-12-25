@@ -792,6 +792,9 @@ fn ty_in_position<'tcx>(
     // a type is deliberate: replacing a pointer, payload, or unmodeled
     // aggregate with a machine word would assign semantics the proof model does
     // not provide.
+    if let Some(iter) = super::calls::iterator_state_ty(tcx, t, visiting)? {
+        return Ok(iter);
+    }
     match *t.kind() {
         ty::Bool => Ok(ir::Ty::Bool),
         ty::Char => Ok(ir::Ty::Char),
@@ -1148,6 +1151,17 @@ fn ty_in_position<'tcx>(
                 visiting,
             )
         }
+        // An iterator adapter ([`super::adapters`]).
+        ty::Adt(adt, args) if super::adapters::is_adapter(tcx, adt.did()) => {
+            struct_ty_with_args(
+                tcx,
+                t,
+                adt,
+                args,
+                StructIdentity::Adapter(std_adt_key(t)),
+                visiting,
+            )
+        }
         // `core::ops::range::RangeTo<Idx>` (`#[lang = "RangeTo"]`, one field
         // `pub end: Idx`), `RangeFrom<Idx>` (`#[lang = "RangeFrom"]`, one
         // field `pub start: Idx`), and `Range<Idx>` (`#[lang = "Range"]`, two
@@ -1335,11 +1349,22 @@ fn ty_in_position<'tcx>(
                 }
                 _ => false,
             };
+            // An adapter such as `Chain` stores the iterators that it wraps in
+            // `Option`s, so an `Option` of an iterator or an adapter needs
+            // `rustc`'s layout. Only the sequential model has these types, and
+            // it follows the references in such an enum.
+            let holds_iterator = current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                && matches!(elem, ir::Ty::Struct(_) | ir::Ty::AdtEnum(_))
+                && (elem.contains_iterator() || super::adapters::is_adapter_ty(tcx, arg_ty))
+                && elem.is_ref_data_v2();
             let option = ir::Ty::Option { elem: Box::new(elem) };
             if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
                 && needs_enum_layout
                 && option.v2_layout().is_none()
             {
+                return adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting);
+            }
+            if holds_iterator && !owned {
                 return adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting);
             }
             // Remaining owned payloads need either the dedicated Option
@@ -2465,7 +2490,9 @@ fn union_ty_with_args<'tcx>(
     let align_log2 = layout.align.abi.bytes().trailing_zeros();
     let uty = match identity {
         StructIdentity::Local { id, .. } => ir::UnionTy::try_new(id, size, align_log2, fields),
-        StructIdentity::LocalInstance(key) | StructIdentity::Synthetic(key) => {
+        StructIdentity::LocalInstance(key)
+        | StructIdentity::Synthetic(key)
+        | StructIdentity::Adapter(key) => {
             ir::UnionTy::try_new_synthetic(key, size, align_log2, fields)
         }
     }
@@ -2584,8 +2611,8 @@ pub(super) fn tuple_ty<'tcx>(
 
 /// Canonical pre-hash identity key for a monomorphic sysroot ADT instantiation
 /// (`Result<T, E>`, an `Option<T>` without a `MirTy.option` layout,
-/// `ControlFlow<B, C>`, or a `core::ops::Range*` lowered to a synthetic
-/// struct), using defining paths
+/// `ControlFlow<B, C>`, or a `core::ops::Range*`, an iterator, or an iterator
+/// adapter lowered to a synthetic struct), using defining paths
 /// (`with_no_trimmed_paths` and `with_no_visible_paths`) so visible re-exports
 /// (such as `std::ops::Range` vs `core::ops::range::Range`) cannot alter the
 /// key. A closure in the type counts as its path ([`closures_by_path`]).
@@ -2646,8 +2673,10 @@ pub(super) fn is_byte_cow_adt<'tcx>(
 /// As for structs ([`struct_ty`]), admission refuses a `Drop` impl, unsafe
 /// fields, interior mutability, and `packed` representations. Profile v2
 /// accepts owned data and shared fields in reference enums, including the
-/// borrowed range shapes and byte Cow. Tree Borrows has its own rules for
-/// raw pointers and mutable references in fields. Completely uninhabited
+/// borrowed range shapes and byte Cow. Its sequential model also follows all
+/// other reference data in a field ([`ir::Ty::is_ref_data_v2`]). Tree Borrows
+/// has its own rules for raw pointers and mutable references in fields.
+/// Completely uninhabited
 /// enums lower with [`ir::AdtTagEncoding::Empty`], and uninhabited variants of
 /// inhabited `Variants::Single` and `Variants::Multiple` enums lower via
 /// [`ir::StructTy::try_new_uninhabited_variant`]. Each field's model layout
@@ -2871,6 +2900,9 @@ pub(super) fn adt_enum_ty<'tcx>(
             // raw pointer that [`ir::StructTy::try_new_variant_tb`] admits
             // (`Option<&mut T>`, `Result<&mut T, E>`), since the model tracks
             // their tags in memory.
+            // The sequential model follows the references in a payload enum, so
+            // there a field may be any reference data
+            // ([`ir::Ty::is_ref_data_v2`]).
             let no_ptr = |t: ty::Ty<'tcx>| !contains_value_ptr_or_ref(tcx, t);
             let shared_ref_field = matches!(
                 field_raw.kind(),
@@ -2880,7 +2912,10 @@ pub(super) fn adt_enum_ty<'tcx>(
             // PhantomData. Classify the stored fields of an owned
             // Option payload after lowering, including checked ranges.
             let field_ty = ty_in(tcx, field_raw, visiting);
+            let followed = current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                && field_ty.as_ref().is_ok_and(ir::Ty::is_ref_data_v2);
             if !tree_borrows
+                && !followed
                 && !bound
                 && !shared_ref_field
                 && !no_ptr(field_raw)
@@ -3257,6 +3292,9 @@ pub(super) enum StructIdentity {
     Local { id: u32, stub: bool },
     LocalInstance(String),
     Synthetic(String),
+    /// An iterator adapter of `core` ([`super::adapters::is_adapter`]), whose
+    /// fields may hold references, keyed like `Synthetic`.
+    Adapter(String),
 }
 
 /// Close the recursive definition before deciding whether a direct stub
@@ -3331,17 +3369,18 @@ fn struct_ty<'tcx>(
 /// `simd` or `scalable` representations, uninhabited layouts, and open
 /// recursive back edges inside synthetic structs. `#[repr(packed)]` /
 /// `#[repr(packed(N))]` structs are admitted with effective field alignment
-/// `min(field_align, struct_align)`. Crate-local structs and their concrete
-/// generic instantiations admit owned-data, borrowed-reference, and raw-pointer
-/// fields (checked by
+/// `min(field_align, struct_align)`. Crate-local structs, their concrete
+/// generic instantiations, and iterator adapters
+/// ([`StructIdentity::Adapter`]) admit owned-data, borrowed-reference, and
+/// raw-pointer fields (checked by
 /// [`ir::StructTy::try_new_ptr_or_ref`] /
 /// [`ir::StructTy::try_new_synthetic_ptr_or_ref`] and
-/// [`ir::Ty::is_supported_v2_local`]), while non-local synthetic structs refuse
-/// reference and raw-pointer fields outright. Each field's model layout must
-/// agree with `rustc`'s layout of the field type. Note: opt-in Profile v3 Tree
-/// Borrows capture (`AliasingMode::TreeBorrowsV3`) still keeps `impl Drop` and
-/// `StructTy::try_new_tb` raw-pointer-wrapper lowering separate here until full
-/// `TbProgramMeta` and `Drop` glue extraction land.
+/// [`ir::Ty::is_supported_v2_local`]), while the other non-local synthetic
+/// structs refuse reference and raw-pointer fields outright. Each field's model
+/// layout must agree with `rustc`'s layout of the field type. Note: opt-in
+/// Profile v3 Tree Borrows capture (`AliasingMode::TreeBorrowsV3`) still keeps
+/// `impl Drop` and `StructTy::try_new_tb` raw-pointer-wrapper lowering separate
+/// here until full `TbProgramMeta` and `Drop` glue extraction land.
 pub(super) fn struct_ty_with_args<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
@@ -3386,8 +3425,7 @@ pub(super) fn struct_ty_with_args<'tcx>(
     if offsets.len() != variant.fields.len() {
         return Err(format!("struct layout field count disagrees with {t:?}"));
     }
-    let is_synthetic =
-        matches!(identity, StructIdentity::LocalInstance(_) | StructIdentity::Synthetic(_));
+    let is_synthetic = !matches!(identity, StructIdentity::Local { .. });
     let refuse_ptr_or_ref = matches!(identity, StructIdentity::Synthetic(_));
     let mut fields = Vec::with_capacity(offsets.len());
     let mut field_offsets = Vec::with_capacity(offsets.len());
@@ -3496,7 +3534,7 @@ pub(super) fn struct_ty_with_args<'tcx>(
                 fields,
             )
         }
-        StructIdentity::LocalInstance(key) => {
+        StructIdentity::LocalInstance(key) | StructIdentity::Adapter(key) => {
             ir::StructTy::try_new_synthetic_ptr_or_ref(key, size, align_log2, field_offsets, fields)
         }
         StructIdentity::Synthetic(key) => {

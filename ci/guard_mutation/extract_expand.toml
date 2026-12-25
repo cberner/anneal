@@ -14,8 +14,8 @@ guard_id = "extract_expand_listed_function"
 target_file = "trusted/rustc-capture/src/extract/expand.rs"
 mode = "capture"
 description = "expandable_call takes the body of a listed library function only"
-anchor = "    if !expandable(tcx, resolved, &path) {"
-replacement = "    if false && !expandable(tcx, resolved, &path) {"
+anchor = "    } else if !expandable(tcx, resolved, &path) {"
+replacement = "    } else if false && !expandable(tcx, resolved, &path) {"
 negative_source = """
 pub fn selected(x: u8) -> char { char::from(x) }
 """
@@ -149,8 +149,8 @@ guard_id = "extract_expand_local_storage"
 target_file = "trusted/rustc-capture/src/extract/expand.rs"
 mode = "unit"
 description = "splice ends the storage of the callee's result, arguments and unmarked locals with the call"
-anchor = "        .filter(|l| unmarked[l.as_usize()])"
-replacement = "        .filter(|l| false && unmarked[l.as_usize()])"
+anchor = "        .filter(|&l| used(l) == Some(false))"
+replacement = "        .filter(|&l| false && used(l) == Some(false))"
 unit_test_name = "extract::expand::tests::every_library_local_is_live_only_during_the_call"
 
 [[guards]]
@@ -165,6 +165,15 @@ replacement = """
                         untaken = true;
                         return_block"""
 unit_test_name = "extract::expand::tests::blocks_behind_a_constant_switch_are_left_out"
+
+[[guards]]
+guard_id = "extract_expand_overflow_check"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "skip_untaken leaves out an overflow check of a library body only if the crate is compiled without them"
+anchor = "                if !tcx.sess.overflow_checks() && msg.is_optional_overflow_check() =>"
+replacement = "                if true && msg.is_optional_overflow_check() =>"
+unit_test_name = "extract::expand::tests::library_overflow_checks_follow_the_crate"
 
 [[guards]]
 guard_id = "extract_expand_overridden_promoted"
@@ -194,5 +203,5 @@ replacement = '            "position" if true || is_slice_iter(tcx, self_ty) => 
 negative_source = """
 pub fn selected(n: u64) -> Option<usize> { (0..n).position(|x| x == 3) }
 """
-expected_baseline_diagnostic = "in library function `core::iter::traits::iterator::Iterator::position"
+mutant_lean_needle = "BinOp.add "
 panic_strategy = "abort"

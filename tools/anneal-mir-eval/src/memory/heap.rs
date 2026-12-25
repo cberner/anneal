@@ -14,6 +14,7 @@
 //! times the element size. No two values own the same buffer.
 
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use super::{
     AllocByte, LayoutData, MemPlace, MemoryState, NO_POINTEE_LAYOUT_MSG, RefAccessSpan,
@@ -25,9 +26,10 @@ use crate::{
     ir::{IntWidth, Mutability, StructTy, Ty},
     target::TargetLayout,
     value::{
-        FaultDetail, PtrVal, RecScope, UbClass, Val, has_heap_handle_v2, has_nested_heap_handle_v2,
-        is_borrowed_key, is_byte_cow, is_key_enum_receiver, is_opaque_val, is_owned_data_ty_v2,
-        is_ref_holder_ty_v2, is_string, needs_drop_v2, resolve_rec,
+        FaultDetail, PtrVal, RecScope, UbClass, Val, drain_item, has_heap_handle_v2,
+        has_nested_heap_handle_v2, is_borrowed_key, is_byte_cow, is_key_enum_receiver,
+        is_opaque_val, is_owned_data_ty_v2, is_ref_holder_ty_v2, is_ref_place_ty_v2,
+        is_slice_iterator_state, is_string, needs_drop_v2, resolve_rec, vec_iter_item,
     },
 };
 
@@ -282,6 +284,8 @@ pub(super) fn buffer_span(is_mut: bool, elem: &Ty, ptr: PtrVal, cap: u64) -> Opt
 struct NestedSpans<'a, 'o> {
     mem: &'a MemoryState,
     endian: TargetEndian,
+    /// Whether to follow references to slice iterators too.
+    iterators: bool,
     out: &'o mut Vec<RefAccessSpan>,
 }
 
@@ -379,7 +383,9 @@ impl NestedSpans<'_, '_> {
             (pt, Val::Ptr(ptr)) if is_borrowed_key(pt) || is_key_enum_receiver(pt) => {
                 self.key(is_mut, pt, *ptr);
             }
-            (pt, Val::Ptr(ptr)) if is_ref_holder_ty_v2(pt) => {
+            (pt, Val::Ptr(ptr))
+                if is_ref_holder_ty_v2(pt) || self.iterators && is_slice_iterator_state(pt) =>
+            {
                 if let Ok(held) = load_ref_holder(self.mem, self.endian, pt, *ptr) {
                     self.value(true, is_mut, None, pt, &held);
                 }
@@ -391,17 +397,19 @@ impl NestedSpans<'_, '_> {
 }
 
 /// Memory that the holder of `val` may read or write through its references
-/// and owned buffers, at every depth (`valueAccessSpans`).
-pub(crate) fn value_access_spans(
+/// and owned buffers, at every depth (`valueAccessSpans`). The slices of an
+/// iterator behind a reference are left out unless `iterators` is set.
+fn value_access_spans(
     mem: &MemoryState,
     endian: TargetEndian,
+    iterators: bool,
     ty: &Ty,
     val: &Val,
 ) -> Vec<RefAccessSpan> {
     let mut out = Vec::new();
     // A trait object may hide a heap handle behind its reference.
-    if has_nested_heap_handle_v2(ty) || !mem.vtables().is_empty() {
-        NestedSpans { mem, endian, out: &mut out }.value(false, true, None, ty, val);
+    if iterators || has_nested_heap_handle_v2(ty) || !mem.vtables().is_empty() {
+        NestedSpans { mem, endian, iterators, out: &mut out }.value(false, true, None, ty, val);
     }
     collect_ref_access_spans(mem.vtables(), ty, val, &mut out);
     out
@@ -415,10 +423,31 @@ pub(crate) fn values_disjoint(
     tys: &[Ty],
     vals: &[Val],
 ) -> bool {
+    all_disjoint(mem, endian, false, tys, vals)
+}
+
+/// [`values_disjoint`] of the entry arguments, which counts the slices of an
+/// iterator behind a reference as well (`iteratorSlicesOkV2`).
+pub(crate) fn entry_args_disjoint(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    tys: &[Ty],
+    vals: &[Val],
+) -> bool {
+    all_disjoint(mem, endian, true, tys, vals)
+}
+
+fn all_disjoint(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    iterators: bool,
+    tys: &[Ty],
+    vals: &[Val],
+) -> bool {
     let spans: Vec<_> = tys
         .iter()
         .zip(vals)
-        .flat_map(|(ty, val)| value_access_spans(mem, endian, ty, val))
+        .flat_map(|(ty, val)| value_access_spans(mem, endian, iterators, ty, val))
         .collect();
     spans_pairwise_disjoint(&spans)
 }
@@ -478,7 +507,7 @@ fn collect_entry_owners(
     }
     match (ty, val) {
         (Ty::Ref { mutability, pointee }, Val::Ptr(ptr))
-            if is_ref_holder_ty_v2(pointee) && !is_borrowed_key(pointee) =>
+            if is_ref_place_ty_v2(pointee) && !is_borrowed_key(pointee) =>
         {
             let held = load_ref_holder(mem, endian, pointee, *ptr)?;
             let is_mut = *mutability == Mutability::Mut;
@@ -608,6 +637,12 @@ fn drop_in_scope(
         (Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals))
             if fields.len() == vals.len() =>
         {
+            if drain_item(ty).is_some() {
+                return Err(unsupported());
+            }
+            if let Some(item) = vec_iter_item(ty) {
+                drop_items_left(mem, endian, item, vals)?;
+            }
             fields.iter().zip(vals).try_for_each(|(t, v)| drop_in_scope(mem, endian, scope, t, v))
         }
         (Ty::Option { .. }, Val::OptionVal(None)) => Ok(()),
@@ -641,17 +676,44 @@ fn drop_buffer(
         return Err(invalid("buffer capacity exceeds isize::MAX"));
     }
     owned_buffer_valid(mem, endian, true, elem, ptr, cap, len)?;
-    let size = sized_layout(elem)?.size;
-    if needs_drop_v2(elem) && len != 0 {
-        let Some(alloc_id) = ptr.alloc_id.filter(|_| size != 0) else {
-            return Err(FaultDetail::unsupported("drop of zero-sized buffer elements"));
-        };
-        for i in 0..len {
-            let place = MemPlace { alloc_id, offset: ptr.offset_bytes + i * size };
-            let val = load_indirect(mem, endian, elem, place, true)?
-                .ok_or_else(|| invalid("dropped buffer element is uninitialized"))?;
-            drop_value(mem, endian, elem, &val)?;
-        }
+    drop_elems(mem, endian, elem, ptr, 0..len)?;
+    if sized_layout(elem)?.size == 0 || cap == 0 { Ok(()) } else { free_buffer(mem, ptr) }
+}
+
+/// Drop the elements `range` of the buffer at `ptr` (`dropOwnedElemsV2`).
+pub(crate) fn drop_elems(
+    mem: &mut MemoryState,
+    endian: TargetEndian,
+    elem: &Ty,
+    ptr: PtrVal,
+    range: Range<u64>,
+) -> Checked {
+    if !needs_drop_v2(elem) || range.is_empty() {
+        return Ok(());
     }
-    if size == 0 || cap == 0 { Ok(()) } else { free_buffer(mem, ptr) }
+    let size = sized_layout(elem)?.size;
+    let Some(alloc_id) = ptr.alloc_id.filter(|_| size != 0) else {
+        return Err(FaultDetail::unsupported("drop of zero-sized buffer elements"));
+    };
+    for i in range {
+        let place = MemPlace { alloc_id, offset: ptr.offset_bytes + i * size };
+        let val = load_indirect(mem, endian, elem, place, true)?
+            .ok_or_else(|| invalid("dropped buffer element is uninitialized"))?;
+        drop_value(mem, endian, elem, &val)?;
+    }
+    Ok(())
+}
+
+/// Drop the items that a `vec::IntoIter` with the fields `state` has left
+/// (`dropGlueItemsV2`).
+fn drop_items_left(
+    mem: &mut MemoryState,
+    endian: TargetEndian,
+    item: &Ty,
+    state: &[Val],
+) -> Checked {
+    let [Val::Vec { ptr, len: stop, .. }, Val::Scalar(next), _] = state else {
+        return Err(FaultDetail::unsupported("malformed state of a Vec iterator"));
+    };
+    drop_elems(mem, endian, item, *ptr, next.truncated_bits() as u64..*stop)
 }

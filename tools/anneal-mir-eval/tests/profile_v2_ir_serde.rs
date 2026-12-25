@@ -394,7 +394,13 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{kind} parses like another operation");
         }
     }
-    assert_eq!(seen.len(), 229);
+    const ITERATOR: &str = "size_hint slice_next_back slice_nth array_into_iter array_next \
+        vec_into_iter vec_next vec_drain drain_next drain_drop";
+    for op in ITERATOR.split_whitespace() {
+        let wire = json!({ "kind": "iterator", "op": { "kind": op } });
+        assert!(seen.insert(rt::<CoreCallOp>(wire)), "{op} parses like another operation");
+    }
+    assert_eq!(seen.len(), 239);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

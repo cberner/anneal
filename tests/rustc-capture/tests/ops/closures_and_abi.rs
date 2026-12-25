@@ -681,6 +681,70 @@ fn closure_argument_tuples_must_be_fresh_temporaries() {
     assert_eq!(kinds.iter().filter(|k| *k == "call").count(), 1, "{kinds:?}");
 }
 
+/// A caller can run a closure that a selected function returns, and no command
+/// line can select the closure. So its body is captured with the function,
+/// wherever it is in the result.
+#[test]
+fn a_selected_function_brings_the_closures_that_it_returns() {
+    for source in [
+        &b"pub fn selected(y: u32) -> impl Fn(u32) -> u32 { move |x| x ^ y }\n"[..],
+        b"pub fn selected(y: u32) -> Option<impl Fn(u32) -> u32> { Some(move |x| x ^ y) }\n",
+        b"pub fn selected(y: u32) -> (u8, impl Fn(u32) -> u32) { (0, move |x| x ^ y) }\n",
+        b"pub struct Held<F> { pub f: F }\n\
+          pub fn selected(y: u32) -> Held<impl Fn(u32) -> u32> { Held { f: move |x| x ^ y } }\n",
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let closure = "rust-path-v1::selected::{closure#0}";
+        assert_eq!(body_terminator_kinds(&fixture.manifest(), closure), ["ret"]);
+    }
+    let fixture = Capture::new(
+        b"fn shift<T: Copy>(y: T) -> impl Fn(T) -> (T, T) { move |x| (x, y) }\n\
+          pub fn selected(y: u32) -> impl Fn(u32) -> (u32, u32) { shift(y) }\n",
+    );
+    let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let closure = "rust-path-v1::shift::<u32>::{closure#0}";
+    assert_eq!(body_terminator_kinds(&fixture.manifest(), closure), ["ret"]);
+
+    let fixture = Capture::new(
+        b"pub fn selected() -> impl Fn() { || unsafe { core::arch::asm!(\"nop\") } }\n",
+    );
+    let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let refused = &status(&out)["unsupported"][0];
+    assert_eq!(refused["path"], "selected::{closure#0}", "{refused}");
+    fixture.assert_no_capture_artifacts();
+}
+
+/// In the default profile, a closure may be a part of an argument or of the
+/// result of a captured function.
+/// `closures_that_escape_or_leave_the_admitted_fragment_fail_closed` tests that
+/// the other modes refuse this.
+#[test]
+fn the_default_profile_passes_closures_between_functions() {
+    for source in [
+        &b"pub fn selected(y: u32) -> impl Fn(u32) -> u32 {\n\
+               move |x| x.wrapping_add(y)\n\
+           }\n"[..],
+        b"fn id<F>(f: F) -> F { f }\n\
+          pub fn selected(y: u32) -> u32 {\n\
+              let g = id(move || y);\n\
+              g()\n\
+          }\n",
+        b"fn call<F: Fn() -> u32>(p: (F, u8)) -> u32 { (p.0)() }\n\
+          pub fn selected(y: u32) -> u32 {\n\
+              call((move || y, 1))\n\
+          }\n",
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+    }
+}
+
 #[test]
 fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
     for (name, src, needle) in [
@@ -773,7 +837,7 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
                pub fn selected(y: u32) -> u32 {\n\
                    call((move || y, 1))\n\
                }\n"[..],
-            "closure value escapes into a call",
+            "holds a closure inside another type",
         ),
         (
             "generic-hof-diverging-call",
@@ -816,12 +880,15 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
         let bad = Capture::new(src);
         // The default profile captures these, as
         // `static_non_escaping_closures_lower_to_upvar_structs_and_direct_calls`
-        // tests.
+        // and `the_default_profile_passes_closures_between_functions` test.
         let modes: &[&[&str]] = match name {
             "by-reference-capture-fn"
             | "by-reference-capture-fnmut"
             | "stored-in-tuple"
+            | "returned-closure"
+            | "generic-hof-returns-closure"
             | "generic-hof-wraps-closure-in-option"
+            | "argument-holds-closure"
             | "closure-captures-closure" => &[&["--experimental-tree-borrows"], &["--concurrent"]],
             _ => &[&[]],
         };

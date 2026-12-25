@@ -23,7 +23,8 @@ use super::{
     },
     types::{
         AdtTagEncoding, IntTy, IntWidth, KeyedEnum, Mutability, StructTy, TbLocalFacts, Ty,
-        check_place_mention, check_use_retag, niche_field_untagged, validate_constant,
+        check_place_mention, check_use_retag, niche_field_only_sequential, niche_field_untagged,
+        validate_constant,
     },
 };
 
@@ -140,7 +141,7 @@ fn slice_iterator_signature(mode: AliasingMode, op: &CoreCallOp, args: &[Ty], ds
     let u = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
     let element = |s: &Ty| match s {
         Ty::Ref { mutability, pointee } => match &**pointee {
-            Ty::Slice { elem } if elem.is_array_eq_elem_supported() => {
+            Ty::Slice { elem } if elem.is_sized_no_ref() || elem.is_owned_data() => {
                 Some(Ty::Ref { mutability: *mutability, pointee: elem.clone() })
             }
             _ => None,
@@ -1277,6 +1278,17 @@ impl Body {
                  which Profile v2 does not admit in this signature"
             ));
         }
+        // Only a body shows that it leaves the state of an iterator to the
+        // contracts (`Trusted.MirSemantics.bodyIteratorsOpaqueV2`).
+        if mode == AliasingMode::NoAliasingV2
+            && let Some((idx, ty)) =
+                local_tys.iter().enumerate().find(|(_, ty)| ty.contains_iterator())
+        {
+            return Err(format!(
+                "signature local _{idx} of type {ty:?} holds the private state of an iterator, \
+                 which an external function may not take or return"
+            ));
+        }
         Ok(Self {
             target_feature: None,
             arg_count,
@@ -1464,13 +1476,21 @@ impl Body {
 
     /// Refuses a signature whose references the entry or return checks of
     /// `mode` do not follow (`Trusted.MirSemantics.bodyReturnsNestedRefV2`,
-    /// `bodyHasNestedRefSignatureV2`).
+    /// `bodyHasNestedRefSignatureV2`). In the default mode, they do not cover
+    /// just the items that a `vec::IntoIter`, `vec::Drain`, or
+    /// `array::IntoIter` has left, either (`bodyIteratorsOpaqueV2`).
     pub(crate) fn check_signature_local(
         idx: usize,
         arg_count: usize,
         ty: &Ty,
         mode: AliasingMode,
     ) -> Result<(), String> {
+        if mode == AliasingMode::NoAliasingV2 && ty.has_struct(&Ty::is_owning_iterator) {
+            return Err(format!(
+                "signature local _{idx} of type {ty:?} holds an iterator that owns its items, \
+                 which the checks of arguments and results do not cover"
+            ));
+        }
         // The entry check follows both references. With just this one
         // parameter there are no other argument loans to check against
         // the inner shared slice. Continue rejecting all nested returns.
@@ -1531,7 +1551,7 @@ impl Body {
         blocks: &[Block],
         mode: AliasingMode,
         fake_meta_locals: &BTreeSet<usize>,
-        errors: Option<&mut SiteErrors>,
+        mut errors: Option<&mut SiteErrors>,
     ) -> Result<(), String> {
         // Locals that may be moved into stack memory (`promoteLocalToMemory` in
         // `Step.lean`), covering all four callers:
@@ -1724,17 +1744,20 @@ impl Body {
                         // A payload enum variant's fields are read through
                         // `Trusted.MirSemantics.projectValFieldV2` or
                         // `projectMemoryPlaceV2`. Writing one, or borrowing it
-                        // mutably, could store bytes at the tag of a niche
-                        // enum without `adtFinishEncodeV2`'s check, so both
-                        // are refused, except a mutable borrow of a field of
-                        // a `Direct` enum, whose every variant's fields lie
+                        // mutably, could store bytes at the tag of a niche enum
+                        // without `adtFinishEncodeV2`'s check, so both are
+                        // refused, except a mutable borrow of a field of a
+                        // `Direct` enum, whose every variant's fields lie
                         // outside the tag, or of a field of a niche enum's
                         // untagged variant through which no valid store can
                         // change the variant ([`niche_field_untagged`])
                         // (`Trusted.MirSemantics.projsDowncastMutUnsafeV2`).
-                        // A recursive payload enum's variants are those of
-                        // its one-step unfolding
-                        // (`Trusted.MirSemantics.adtVariantsV2`).
+                        // Only the sequential model borrows one where the tag
+                        // is the data pointer of a wide reference or of a
+                        // reference in a struct
+                        // ([`niche_field_only_sequential`]). A recursive
+                        // payload enum's variants are those of its one-step
+                        // unfolding (`Trusted.MirSemantics.adtVariantsV2`).
                         if let Some(aty) = cur.as_adt_enum() {
                             let direct_ref_mut = role == "ref_mut"
                                 && matches!(aty.layout.encoding, AdtTagEncoding::Direct);
@@ -1742,6 +1765,14 @@ impl Body {
                                 && match place.projection.get(step + 1) {
                                     Some(PlaceElem::Field { index, ty }) => {
                                         niche_field_untagged(&aty, *variant_idx, *index, ty)
+                                            && (AliasingMode::current()
+                                                == AliasingMode::NoAliasingV2
+                                                || !niche_field_only_sequential(
+                                                    &aty,
+                                                    *variant_idx,
+                                                    *index,
+                                                    ty,
+                                                ))
                                     }
                                     _ => false,
                                 };
@@ -3289,6 +3320,8 @@ impl Body {
                             | CoreCallOp::SliceNext),
                             args,
                         ) if slice_iterator_signature(mode, op, args, &dst_ty) => {}
+                        (CoreCallOp::Iterator { op }, args)
+                            if mode == AliasingMode::NoAliasingV2 && op.signature(args, &dst_ty) => {}
                         (
                             CoreCallOp::RangeLen | CoreCallOp::RangeClone,
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],
@@ -4501,6 +4534,7 @@ impl Body {
                         | CoreCallOp::CowFromSlice
                         | CoreCallOp::VecIntoIterNext
                         | CoreCallOp::SliceNext
+                        | CoreCallOp::Iterator { .. }
                         | CoreCallOp::SliceCopyFromSlice { .. }
                         | CoreCallOp::SliceCopyWithin { .. }
                         | CoreCallOp::SliceSortByKey { .. }
@@ -4983,6 +5017,14 @@ impl Body {
             }
             Ok(())
         };
+        if mode == AliasingMode::NoAliasingV2 && local_tys.iter().any(Ty::contains_iterator) {
+            check_sites(
+                blocks,
+                |stmt| super::iterators::check_statement(local_tys, stmt),
+                |block| super::iterators::check_terminator(local_tys, block),
+                errors.as_deref_mut(),
+            )?;
+        }
         check_sites(blocks, check_statement, check_terminator, errors)
     }
 
@@ -5662,6 +5704,7 @@ impl Body {
                         | CoreCallOp::SliceZip
                         | CoreCallOp::SliceChunksExact
                         | CoreCallOp::SliceNext
+                        | CoreCallOp::Iterator { .. }
                         | CoreCallOp::UsizeUncheckedSub
                         | CoreCallOp::IntToLeBytes { .. }
                         | CoreCallOp::IntFromLeBytes { .. }

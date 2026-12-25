@@ -2398,7 +2398,7 @@ Tree Borrows refuses to read one there. -/
 noncomputable def derefReadsRefHolderTb (projs : List ProjectionElem)
     (ty : MirTy) : Bool :=
   match projs, ty with
-  | [.deref], .ref _ _ => tyNeedsRefHolderV2 ty
+  | [.deref], .ref _ _ => refOnlySequentialV2 ty
   | _, _ => false
 
 /-- Read a `Place` under Tree Borrows: handles whole locals directly (for

@@ -1789,6 +1789,8 @@ fn concurrent_types_have_only_the_fields_that_the_model_follows() {
 pub struct Flat<'a> { pub bytes: &'a [u8], pub n: usize }
 pub struct Cursor<'a> { pub one: Option<&'a u8> }
 pub struct Nested<'a> { pub one: &'a &'a u8 }
+pub enum Named<'a> { Bytes(&'a [u8]), Empty }
+pub enum Found<'a> { One(&'a u8), Empty }
 "#;
     crate::family::lower::tests::run_unit_tcx("concurrent_fields", src, |tcx| {
         use rustc_middle::ty::Ty;
@@ -1796,9 +1798,9 @@ pub struct Nested<'a> { pub one: &'a &'a u8 }
         for def in tcx.hir_crate_items(()).definitions() {
             let name = tcx.def_path_str(def.to_def_id());
             let refused = match name.as_str() {
-                "Flat" => None,
+                "Flat" | "Found" => None,
                 "Cursor" => Some("lacks layout"),
-                "Nested" => Some("outside the Profile v2 owned data fragment"),
+                "Nested" | "Named" => Some("outside the Profile v2 owned data fragment"),
                 _ => continue,
             };
             seen += 1;
@@ -1814,7 +1816,7 @@ pub struct Nested<'a> { pub one: &'a &'a u8 }
                 (other, _) => panic!("{name}: {other:?}"),
             }
         }
-        assert_eq!(seen, 3);
+        assert_eq!(seen, 5);
     });
 }
 
@@ -3226,10 +3228,20 @@ pub fn match_single_zst<'a>(e: SingleZstLt<'a>) -> u8 {
                 .unwrap_or_else(|err| panic!("{fn_name} body extract failed: {err}"));
             }
 
+            // Only the sequential model follows every reference in an enum.
+            for name in ["MutRefEnum", "NestedRefLtEnum"] {
+                let raw = tcx.type_of(find_def(name)).instantiate_identity().skip_norm_wip();
+                let ty = super::types::ty(tcx, raw).unwrap();
+                assert!(ty.is_ref_holder_v2() && ty.is_supported_v2_local(), "{name}: {ty:?}");
+                let concurrent = ir::AliasingMode::ConcurrentV2;
+                let err = super::types::with_aliasing_mode(concurrent, || {
+                    super::types::ty(tcx, raw).unwrap_err()
+                });
+                assert!(err.contains("contains a reference or raw pointer"), "{name}: {err}");
+            }
+
             for (name, needle) in [
-                ("MutRefEnum", "contains a reference or raw pointer"),
                 ("RawPtrLtEnum", "contains a reference or raw pointer"),
-                ("NestedRefLtEnum", "contains a reference or raw pointer"),
                 ("PinnedLtEnum", "!Unpin enums"),
                 ("CellLtEnum", "interior-mutable"),
                 ("UninstantiatedGeneric", "non-concrete"),

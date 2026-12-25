@@ -1491,6 +1491,9 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SliceZip => "Trusted.MirAst.CoreCallOp.sliceZip".into(),
         CoreCallOp::SliceChunksExact => "Trusted.MirAst.CoreCallOp.sliceChunksExact".into(),
         CoreCallOp::SliceNext => "Trusted.MirAst.CoreCallOp.sliceNext".into(),
+        CoreCallOp::Iterator { op } => {
+            format!("(Trusted.MirAst.CoreCallOp.iterator .{})", op.lean_name())
+        }
         CoreCallOp::UsizeUncheckedSub => "Trusted.MirAst.CoreCallOp.usizeUncheckedSub".into(),
         CoreCallOp::IntToLeBytes { int_ty } => format!(
             "(Trusted.MirAst.CoreCallOp.intToLeBytes Trusted.MirAst.IntWidth.{} {})",

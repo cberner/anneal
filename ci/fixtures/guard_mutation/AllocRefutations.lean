@@ -295,6 +295,50 @@ theorem refute_step_v2_drop_owned_struct_frees_buffers :
      | .error _ => false) = true :=
   rfl
 
+/-- The state of a `vec::IntoIter<Box<u8>>`. -/
+private noncomputable def dropIntoIterTy : MirTy :=
+  .struct_ ⟨4294967296, 32, 3, [0, 24, 32]⟩
+    [.vec (.struct_ ⟨1, 8, 3, []⟩ []), .int .isize false, .array (.box dropU8) 0]
+
+/-- The iterator over the two boxes in allocation 1, which own allocations 3 and
+5, after the first has moved out. -/
+private noncomputable def dropIntoIter : Val :=
+  .tuple [.vec ⟨some 1, 0, .isize⟩ 2 2,
+    .scalar ⟨.isize, false, BitVec.ofNat 128 1⟩, .array []]
+
+private noncomputable def dropIntoIterMem : MemoryState :=
+  { nextAllocId := 6,
+    allocations := [
+      { allocId := 1, alignLog2 := 3, mutability := .mut
+        bytes := List.replicate 8 (.init 0 (some 3)) ++
+          List.replicate 8 (.init 0 (some 5)) },
+      dropHeap 3 1, dropHeap 5 1] }
+
+/-- Guards `alloc_v2_drop_into_iter_items` and `alloc_v2_drop_into_iter_first`:
+dropping a `vec::IntoIter` frees the buffer and drops the items that are left in
+it, but not those that have moved out. -/
+theorem refute_alloc_v2_drop_into_iter :
+    dropLive (dropGlueV2 dropIntoIterMem dropIntoIterTy dropIntoIter) 3 5 =
+      .ok (some true, some false) ∧
+    dropLive (dropGlueV2 dropIntoIterMem dropIntoIterTy dropIntoIter) 1 1 =
+      .ok (some false, some false) :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `alloc_v2_drop_drain_refused` and
+`alloc_v2_drop_rec_iterator_refused`: drop glue never runs on the state of a
+`vec::Drain`, whose `Drop` impl capture calls, nor on that of a `vec::IntoIter`
+in a recursive type. -/
+theorem refute_alloc_v2_drop_iterator_refused :
+    dropLive (dropGlueV2 dropMem
+      (.struct_ ⟨4294967297, 32, 3, [0, 8, 16, 24]⟩ [.ref .mut (.vec dropU8),
+        .int .isize false, .int .isize false, .int .isize false])
+      (.tuple [.ptr ⟨some 4, 0, .isize⟩, .scalar ⟨.isize, false, 0⟩,
+        .scalar ⟨.isize, false, 0⟩, .scalar ⟨.isize, false, 0⟩])) 1 2 =
+      .error .unsupported ∧
+    dropLive (dropGlueRecV2 (fun m _ _ => .ok m) none dropIntoIterMem
+      dropIntoIterTy dropIntoIter) 3 5 = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
 /-- Guard `alloc_vec_with_capacity_zero_bytes_cap`: `Vec::<()>::with_capacity`
 of `2^63` allocates nothing and stores capacity `0`, not the requested value
 (which is the `None` niche of `Option<Vec<()>>`). -/
@@ -445,6 +489,20 @@ noncomputable def allocAdtVecTy : MirTy :=
 glue. -/
 theorem refute_alloc_adt_needs_drop :
     tyNeedsDropV2 allocAdtVecTy = true := rfl
+
+/-- Guard `alloc_drain_needs_drop`: a plain `Drop` of a `vec::Drain`, alone or
+in another value, does not skip its `Drop` impl. It runs the glue, which
+faults. -/
+theorem refute_alloc_drain_needs_drop :
+    let usize := MirTy.int .isize false
+    let drain := MirTy.struct_ ⟨4294967297, 32, 3, [0, 8, 16, 24]⟩
+      [.ref .mut (.vec (.int .i8 false)), usize, usize, usize]
+    let zero := Val.scalar ⟨.isize, false, 0⟩
+    [drain, .option drain, .tuple [usize, drain]].all tyNeedsDropV2 = true ∧
+    dropGlueV2 MemoryState.empty drain
+      (.tuple [.ptr ⟨none, 8, .isize⟩, zero, zero, zero]) =
+      .error .unsupported :=
+  ⟨rfl, rfl⟩
 
 /-- `Result<Vec<u8>, u8>` with `rustc`'s layout: `Ok` is untagged, and `Err`
 is the niche value `2^63` of the `Vec` capacity at offset 0. -/

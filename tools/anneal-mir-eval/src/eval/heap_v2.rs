@@ -40,7 +40,7 @@ fn owned_layout(elem: &Ty) -> Checked<LayoutData> {
 }
 
 /// The place that `ptr` points to, moved by `offset` bytes.
-fn place(ptr: PtrVal, offset: u64) -> Checked<MemPlace> {
+pub(super) fn place(ptr: PtrVal, offset: u64) -> Checked<MemPlace> {
     match (ptr.alloc_id, ptr.offset_bytes.checked_add(offset)) {
         (Some(alloc_id), Some(offset)) => Ok(MemPlace { alloc_id, offset }),
         _ => Err(FaultDetail::undefined_classified(
@@ -54,7 +54,7 @@ fn read(mem: &MemoryState, lay: LayoutData, ptr: PtrVal, size: u64) -> Checked<V
     if size == 0 { Ok(Vec::new()) } else { mem.read_bytes(place(ptr, 0)?, size, lay.align_log2) }
 }
 
-fn write(
+pub(super) fn write(
     mem: &mut MemoryState,
     moved: &mut MoveTracker<'_>,
     lay: LayoutData,
@@ -103,19 +103,19 @@ fn grown_capacity(elem_size: u64, cur: u64, min: u64) -> Option<u64> {
 }
 
 /// A `Vec` in memory (`VecModel`).
-struct VecPlace<'a> {
+pub(super) struct VecPlace<'a> {
     vec_ty: &'a Ty,
-    elem: &'a Ty,
-    lay: LayoutData,
+    pub(super) elem: &'a Ty,
+    pub(super) lay: LayoutData,
     place: MemPlace,
-    ptr: PtrVal,
+    pub(super) ptr: PtrVal,
     cap: u64,
-    len: u64,
+    pub(super) len: u64,
 }
 
 impl<'a> VecPlace<'a> {
     /// Read the `Vec` behind the reference `arg` (`readVecFromRef`).
-    fn read(
+    pub(super) fn read(
         mem: &MemoryState,
         endian: TargetEndian,
         arg: &'a (Ty, Val),
@@ -140,7 +140,7 @@ impl<'a> VecPlace<'a> {
         }
     }
 
-    fn store(
+    pub(super) fn store(
         &self,
         mem: &mut MemoryState,
         moved: &mut MoveTracker<'_>,

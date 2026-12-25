@@ -91,7 +91,7 @@ fn profile_v2_option_range_and_core_call_type_guards() {
     .is_supported_v2_local());
     assert!(!range_ty.is_supported_v2_data());
     // Only the checked half-open pair can be stored in a vector. Shared
-    // range receivers still require the Tree Borrows profile.
+    // range receivers require the default or the Tree Borrows profile.
     assert!(range_ty.is_owned_data());
     // The two words can inhabit owned containers in either profile.
     // Keep the separate raw data and direct receiver boundaries.
@@ -109,14 +109,14 @@ fn profile_v2_option_range_and_core_call_type_guards() {
     }
     assert!(!range_ty.is_supported_v2_pointee());
     assert!(!range_ty.is_transmute_data_v2());
-    assert!(
-        !Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(range_ty.clone()) }
-            .is_supported_v2_local()
-    );
-    assert!(
-        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(range_ty.clone()) }
-            .is_supported_tb_local()
-    );
+    let shared_range =
+        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(range_ty.clone()) };
+    assert!(shared_range.is_supported_v2_local());
+    assert!(shared_range.is_supported_tb_local());
+    {
+        let _scope = AliasingMode::ConcurrentV2.enter();
+        assert!(!shared_range.is_supported_v2_local());
+    }
     for ty in [
         Ty::Range { elem: Box::new(u32_ty.clone()) },
         Ty::RangeFrom { elem: Box::new(usize_ty.clone()) },
@@ -125,16 +125,16 @@ fn profile_v2_option_range_and_core_call_type_guards() {
         assert!(!ty.is_owned_data());
         assert!(!Ty::Vec { elem: Box::new(ty) }.is_supported_tb_local());
     }
-    assert!(!Ty::Ref {
+    assert!(Ty::Ref {
         mutability: Mutability::Shared,
         pointee: Box::new(Ty::Ref {
             mutability: Mutability::Mut,
             pointee: Box::new(range_ty.clone()),
         }),
     }
-    .is_supported_v2_local());
+    .needs_ref_holder_v2());
     assert!(!range_ty.is_supported_v2_pointee());
-    assert!(!Ty::Ref {
+    assert!(Ty::Ref {
         mutability: Mutability::Shared,
         pointee: Box::new(range_ty.clone()),
     }
@@ -2120,7 +2120,8 @@ fn tree_borrows_admits_reference_fields_and_ref_ref_locals() {
         assert!(ty.is_supported_tb_local());
         assert!(mut_ref(ty.clone()).is_supported_tb_local());
         assert!(raw(Mutability::Mut, ty.clone()).is_supported_tb_local());
-        assert!(!mut_ref(ty.clone()).is_supported_v2_local());
+        // Of the other models, only the sequential one follows these.
+        assert!(mut_ref(ty.clone()).needs_ref_holder_v2());
     }
 
     // Two-level reference slots (`&mut &mut T`, `& &mut [u8]`) are admitted;

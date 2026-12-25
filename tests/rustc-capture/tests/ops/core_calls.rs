@@ -2079,16 +2079,25 @@ fn profile_v2_refuses_unmodeled_slice_to_array_calls() {
             b"pub fn selected(d: &mut [u8]) -> u8 { d.last_chunk_mut::<2>().unwrap()[0] }\n",
             "unsupported core/alloc call `core::slice::<impl [T]>::last_chunk_mut`",
         ),
-        // `Result<&mut [T; N], _>` holds a mutable reference, which no
-        // Profile v2 payload enum field may.
+        // `Result<&mut [T; N], _>` holds a mutable reference, which no payload
+        // enum field may in the concurrent model. The sequential model has such
+        // enums, but no contract for the conversion.
         (
-            "try_into_mut_array_ref",
+            "concurrent_try_into_mut_array_ref",
             b"pub fn selected(d: &mut [u8]) -> u8 {\n\
                   let r: &mut [u8; 2] = d.try_into().unwrap();\n\
                   r[0]\n\
               }\n",
             "contains a reference or raw pointer, which is outside the Profile v2 data \
              fragment",
+        ),
+        (
+            "try_into_mut_array_ref",
+            b"pub fn selected(d: &mut [u8]) -> u8 {\n\
+                  let r: &mut [u8; 2] = d.try_into().unwrap();\n\
+                  r[0]\n\
+              }\n",
+            "unsupported core/alloc call `<T as core::convert::TryInto<U>>::try_into`",
         ),
         // Slices of structs and tuples are not slices of sized ref-free
         // scalar data.
@@ -2147,7 +2156,8 @@ fn profile_v2_refuses_unmodeled_slice_to_array_calls() {
     ];
     for (name, source, expected) in refused_cases {
         let fixture = Capture::new(source);
-        let output = fixture.selected_command().output().unwrap();
+        let concurrent = name.starts_with("concurrent_").then_some("--concurrent");
+        let output = fixture.selected_command().args(concurrent).output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
         let failure = status(&output);
         assert_eq!(failure["status"], "unsupported", "{name}: {failure}");

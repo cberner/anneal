@@ -200,7 +200,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   symbolic execution of whole programs, adds 96 splitters.
 /// - `917 -> 920`: more checked steps add two splitters to its module Core and
 ///   one to its module Steps.
-const MAX_SPARSE_CASES_ON: usize = 920;
+/// - `920 -> 921`: `isSupportedV2LocalTy` has one arm for shared and mutable
+///   references to the same types. This adds one splitter to its equation
+///   lemmas, which Stdlib.Slice generates.
+const MAX_SPARSE_CASES_ON: usize = 921;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

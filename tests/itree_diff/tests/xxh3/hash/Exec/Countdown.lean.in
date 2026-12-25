@@ -18,7 +18,7 @@ theorem rev_valid {m c al i j lo hi d} (h1 : lo < 18446744073709551616)
     (h2 : hi < 18446744073709551616) (hal : 3 ≤ al)
     (e : findAllocation c m.allocations = some ⟨c, al, .mut, rev lo hi d, true⟩) :
     refValidInMem m .mut (Rev i j) (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
-  (rev_codec h1 h2).valid hal e rfl rfl rfl (by unfold revVal; rw [usz_def, usz_def]; rfl)
+  (rev_codec h1 h2).valid hal e rfl rfl rfl rfl (by unfold revVal; rw [usz_def, usz_def]; rfl)
 
 /-- k steps of f from x. -/
 def iter {α : Type} (x : α) (f : Nat → α → α) : Nat → α

@@ -302,7 +302,6 @@ theorem coreAdmitted_ok (h : FrameOk W B tys st ls m) {op : CoreCallOp}
   | sliceIter => rfl
   | sliceIntoIter => rfl
   | sliceZip => rfl
-  | slice op => rfl
   | sliceGetUncheckedIndex => rfl
   | sliceIndexRange mu elem => rfl
   | sliceIndexRangeFrom mu elem => rfl

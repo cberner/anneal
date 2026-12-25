@@ -22,6 +22,8 @@ namespace Anneal.InitLemmas
 
 open Trusted.MirAst Trusted.MirSemantics
 
+@[reducible] noncomputable def optionPayloadOffsetV2 : MirTy → Option Nat :=
+  optionSomeOffsetV2
 noncomputable def tyHasRefLeafV2 : MirTy → Bool := fun _ => false
 noncomputable def isRefHolderTyV2 : MirTy → Bool := fun _ => false
 noncomputable def loadRefHolderV2 (_ : MemoryState) (_ : Bool) (_ : MirTy)

@@ -277,7 +277,7 @@ theorem SpanTy.elem {ty : MirTy} (h : SpanTy m mu ty) (j k : Nat) (v : Val) :
     | zero =>
       exact .none (validAt_follows (S := fun _ => True) (m := m) (m' := m)
         (mu := mu) (mu' := mu) (fun _ _ _ h => h) id (Nat.le_refl (j + 1))
-        ty v).grows
+        ty v (.inl rfl)).grows
     | succ k => exact h j k v
 
 theorem spans_resolve {f : MirTy → Walk} {g : MirTy → List Span} {ty : MirTy}
@@ -421,7 +421,9 @@ theorem owned_spanned : ∀ (n : Nat) (ty : MirTy), ownedAt n ty = true →
       | _ => exact .fail _ _
     | struct_ l fs =>
       cases v with
-      | tuple vs => exact spans_list ih j k fs vs h
+      | tuple vs =>
+        exact spans_guard (!stringFieldsValidV2 m l fs vs) .undefined
+          (spans_list ih j k fs vs h)
       | _ => exact .fail _ _
     | tuple fs =>
       cases v with

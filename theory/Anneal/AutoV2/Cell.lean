@@ -460,6 +460,23 @@ theorem walk_fields (m : MemoryState) (mu : Bool)
       rw [hv]
       exact walk_fields m mu hr vis (bool_and_right hf) (bool_and_right hc)
 
+/-- A struct of integers and references is no `String`. -/
+theorem cellFields_noBytes {sz : Nat} {offs : List Nat} {tys : List MirTy}
+    (h : cellFields sz offs tys = true) : isBytesField tys = false := by
+  induction hb : isBytesField tys with
+  | false => rfl
+  | true =>
+    rw [isBytesField_eq hb] at h
+    cases offs with
+    | nil => injection h
+    | cons off offs =>
+      unfold cellFields at h
+      induction hLay : layoutOfTyV2 (.vec (.int .i8 false)) with
+      | none => rw [hLay] at h; injection h
+      | some fl =>
+        rw [hLay] at h
+        injection bool_and_left (bool_and_left (bool_and_left h))
+
 /-- A value of an admitted type owns no memory. -/
 theorem walk_cell (m : MemoryState) (mu : Bool)
     (hr : List AllocId → MirTy → Val → Except FaultKind (List AllocId))
@@ -503,7 +520,12 @@ theorem walk_cell (m : MemoryState) (mu : Bool)
           | some lay =>
             rw [hLay] at ht
             cases v with
-            | tuple vs => exact walk_fields m mu hr vis (bool_and_right ht) hc
+            | tuple vs =>
+              change (if !stringFieldsValidV2 m l fs vs then Except.error _
+                else recOwnedWalkListV2 m mu hr none vis fs vs) = _
+              rw [stringFields_eq, cellFields_noBytes (bool_and_right ht)]
+              cases isString l <;>
+                exact walk_fields m mu hr vis (bool_and_right ht) hc
             | boxPtr p l => cases l <;> injection hc
             | optionVal o => cases o <;> injection hc
             | _ => injection hc

@@ -172,7 +172,7 @@ theorem bufWalk_leaf {m : MemoryState} {mu : Bool} {bs : List AllocByte} :
             rw [he] at hw
             have hG := (ownWalk_follows (S := fun _ => True) (m := m)
               (m' := m) (mu := mu) (mu' := mu) (fun _ _ _ h => h) id
-              (Nat.le_refl _) ty v).grows he
+              (Nat.le_refl _) ty v (.inl rfl)).grows he
             exact match bufWalk_leaf (ls := ls) hw h with
             | ⟨bp, cap, len, h1, h2, h3⟩ => by
               exact ⟨bp, cap, len, h1, h2,

@@ -543,6 +543,7 @@ theorem absRef_deref_ok (h : FrameOk W B tys st ls m) {vt : List VTableDesc}
         have hDyn := bool_not_true_eq_false (bool_and_right h3)
         have hG' : (Mutability.beq sm .shared && Mutability.beq rm .mut) =
             false := bool_not_true_eq_false hG
+        subst hD
         have hEval : ∀ v : Val,
             Trusted.MirSemantics.getElem? ls k =
               some (.immediate (some v)) →

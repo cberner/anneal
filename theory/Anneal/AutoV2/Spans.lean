@@ -584,7 +584,8 @@ mutual
     | .rangeFrom _, v | .range _, v | .union_ _ _, v | .recSelf _, v
     | .nonZero _ _, v | .float _, v | .dynTrait _, v | .dynMetadata _, v
     | .fmtFormatter, v | .simd _ _ _, v | .fnDef _, v | .fnPtr _, v
-    | .unsafeCell _, v | .atomic _, v | .unsupported, v => by
+    | .unsafeCell _, v | .atomic _, v | .opaqueBoxedError, v
+    | .opaquePanicLocation, v | .opaqueHandle _, v | .unsupported, v => by
       cases v <;> exact allRead_nil
 
   /-- `walk_read` for the fields of a tuple or struct. -/

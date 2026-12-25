@@ -298,7 +298,7 @@ theorem PointsTo.variant {x : Val} {t : MirTy} {lay' : LayoutData}
       rw [ownWalk_enum ht] at hw hw2
       exact match (ownWalk_follows (S := fun _ => True) (m := m) (m' := m)
             (mu := mu) (mu' := false) (fun _ _ _ h => h) (fun h => nomatch h)
-            (Nat.le_refl _) t x).run hw (fun _ h => h)
+            (Nat.le_refl _) t x (.inl rfl)).run hw (fun _ h => h)
             (fun _ _ => .inr True.intro),
           ownWalk_same hw (vis0 := []) (fun _ h => nomatch h) with
       | ⟨r3, hw3, hR3⟩, ⟨r4, hw4, hR4⟩ => by

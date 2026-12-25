@@ -502,7 +502,7 @@ theorem mutRef_disjoint {m : MemoryState} {W : WriteSet} {ty : MirTy} {v : Val}
                             (nestedOwnedSpansAtV2 m (m.allocations.length + 1)
                               true) true true none pt pv
                         | .error _ => []
-                      else if !tyHasHeapHandleV2 pt then []
+                      else if !tyHasHeapHandleV2 pt && !false && !false then []
                       else match layoutOfTyV2 pt, some aid with
                         | some lay, some aid =>
                           match findAllocation aid m.allocations with

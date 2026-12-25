@@ -53,6 +53,18 @@ pub(super) fn dead_cfg_arm(blocks: &[Block], arm: usize, cfg: bool) -> bool {
     })
 }
 
+impl Body {
+    pub(crate) fn calls_feature_stub(&self, feature_stubs: &BTreeSet<usize>) -> bool {
+        self.blocks.iter().enumerate().any(|(idx, block)| {
+            matches!(block.terminator, Terminator::Call { callee, .. }
+                if feature_stubs.contains(&callee))
+                // A disabled cfg!(target_feature) can leave the call in MIR.
+                // All incoming edges must take a literal false as true.
+                && !dead_cfg_arm(&self.blocks, idx, false)
+        })
+    }
+}
+
 // A backend can be reached only on the true edge of the detector's bool
 // switch. Check *every* incoming edge, including unwind and back edges.
 // The macro also tests cfg!(target_feature) first. In a baseline build
@@ -909,6 +921,37 @@ impl Program {
                 ));
             }
             seen_vtable_keys.push((vt.trait_id, &vt.concrete_ty));
+        }
+        // Stub discovery precedes selection. Recheck the resolved program
+        // so an unrelated, unreachable annotation cannot silently replace
+        // a caller's fields with an opaque token. External bodies have
+        // signature slots only. Compare both nominal identity and layout.
+        let mut declared_handles = BTreeSet::new();
+        let mut used_handles = BTreeSet::new();
+        for body in &bodies {
+            body.for_each_ty(&mut |ty| {
+                ty.for_each_nested(&mut |part| {
+                    if let Ty::OpaqueHandle(layout) = part {
+                        used_handles.insert((layout.id(), layout.size(), layout.align_log2()));
+                    }
+                });
+            });
+            if body.is_external {
+                for ty in &body.local_tys {
+                    let arg = match ty {
+                        Ty::Ref { pointee, .. } => &**pointee,
+                        other => other,
+                    };
+                    if let Ty::OpaqueHandle(layout) = arg {
+                        declared_handles.insert((layout.id(), layout.size(), layout.align_log2()));
+                    }
+                }
+            }
+        }
+        if !used_handles.is_subset(&declared_handles) {
+            return Err(
+                "opaque handle requires a matching external declaration in this unit".into()
+            );
         }
         let vtable_trait_ids: BTreeSet<u32> = vtables
             .iter()

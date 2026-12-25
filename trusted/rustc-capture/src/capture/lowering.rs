@@ -2074,6 +2074,11 @@ fn collect_crate<'tcx>(
             .cmp(&b.trait_id)
             .then_with(|| format!("{:?}", a.concrete_ty).cmp(&format!("{:?}", b.concrete_ty)))
     });
+    // A signature-only declaration has no recorded CPU requirement.
+    // Keep isolated declarations, but do not let a direct contract call
+    // treat a feature-specific callee as a baseline function. This must
+    // cover both selected units and whole-crate structured envelopes.
+    let mut feature_stubs = BTreeSet::new();
     let mut bodies = Vec::with_capacity(state.raw_bodies.len());
     let mut extracted_ffi_exports = Vec::new();
     for (def, path, extracted) in state.raw_bodies {
@@ -2100,10 +2105,23 @@ fn collect_crate<'tcx>(
                     reason,
                 }])
             })?;
+        if body.is_external() && aliasing_mode == ir::AliasingMode::NoAliasingV2 {
+            let attrs = tcx.codegen_fn_attrs(def.to_def_id());
+            if !attrs.target_features.is_empty() || attrs.safe_target_features {
+                feature_stubs.insert(bodies.len());
+            }
+        }
         bodies.push(body);
         if let Some(export) = ffi_export {
             extracted_ffi_exports.push(export);
         }
+    }
+    if !feature_stubs.is_empty()
+        && bodies.iter().any(|body| body.calls_feature_stub(&feature_stubs))
+    {
+        return Err(Failure::unsupported(
+            "direct stub call cannot erase a CPU feature requirement",
+        ));
     }
     // Belt-and-suspenders guard complementing `DefKind::ForeignMod`:
     // native-library link directives in crate metadata (such as item-less

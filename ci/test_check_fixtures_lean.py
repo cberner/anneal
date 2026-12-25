@@ -132,6 +132,15 @@ class TestCheckFixturesLean(unittest.TestCase):
         self.assertIn("Trusted.MirSemantics.UnitTheoremV2", out_v2)
         self.assertIn("Trusted.MirSemantics.CrateV2.mk", out_v2)
 
+    def test_page_memory_uses_a_checked_abort(self) -> None:
+        repo = _CI_DIR.parent
+        (spec,) = cfl.discover_fixtures(repo, filters=("profile_v2_page_memory",))
+        self.assertEqual(spec.scope_kind, "selected_unit")
+        self.assertEqual(spec.roots, ("is_leaf",))
+        self.assertEqual(spec.assumed_stubs, ("PageImpl::memory",))
+        self.assertTrue(spec.overflow_checks)
+        self.assertEqual(spec.panic, "abort")
+
     def test_page_stub_envelope_and_cache_key(self) -> None:
         repo = _CI_DIR.parent
         (spec,) = cfl.discover_fixtures(repo, filters=("profile_v2_page_stub",))

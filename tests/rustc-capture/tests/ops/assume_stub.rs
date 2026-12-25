@@ -929,3 +929,66 @@ pub fn caller(x: u32) -> u32 {
     );
     cli_fix.assert_no_capture_artifacts();
 }
+
+#[test]
+fn unused_stub_cannot_make_a_forwarded_handle_opaque() {
+    let fixture = Capture::new(PAGE_HANDLE);
+    let out = fixture
+        .command()
+        .args(["--select=forward", "--assume-stub=PageImpl::memory"])
+        .output()
+        .unwrap();
+    assert_refused("unrelated stub", &fixture, &out, "requires a matching external declaration");
+}
+
+#[test]
+fn direct_stub_call_cannot_erase_a_cpu_feature_requirement() {
+    for scope in ["--select=selected", "--scope=crate"] {
+        let fixture = Capture::new(
+            br#"#![no_std]
+#[target_feature(enable = "avx2")]
+pub unsafe fn feature(x: u32) -> u32 { x }
+pub unsafe fn selected(x: u32) -> u32 { unsafe { feature(x) } }
+"#,
+        );
+        let out = fixture
+            .command()
+            .args([scope, "--panic=abort", "--assume-stub=feature"])
+            .output()
+            .unwrap();
+        assert_refused("feature stub", &fixture, &out, "cannot erase a CPU feature requirement");
+    }
+}
+
+#[test]
+fn feature_stub_requires_every_incoming_edge_to_be_dead() {
+    for scope in ["--select=selected", "--scope=crate"] {
+        for (condition, dead) in [
+            (r#"cfg!(target_feature = "avx2")"#, true),
+            (r#"enabled || cfg!(target_feature = "avx2")"#, false),
+            ("true", false),
+        ] {
+            let source = format!(
+                r#"#![no_std]
+#[target_feature(enable = "avx2")]
+pub unsafe fn feature(x: u32) -> u32 {{ x }}
+pub fn selected(x: u32, enabled: bool) -> u32 {{
+    if {condition} {{ return unsafe {{ feature(x) }}; }}
+    x
+}}
+"#,
+            );
+            let fixture = Capture::new(source.as_bytes());
+            let out = fixture
+                .command()
+                .args([scope, "--panic=abort", "--assume-stub=feature"])
+                .output()
+                .unwrap();
+            if dead {
+                assert!(out.status.success(), "{} {}", stdout(&out), stderr(&out));
+            } else {
+                assert_refused(condition, &fixture, &out, "cannot erase a CPU feature requirement");
+            }
+        }
+    }
+}

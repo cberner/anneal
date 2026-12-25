@@ -1018,11 +1018,8 @@ fn outgoing_extern_c_assume_stub_verifies_and_inspects_without_foreign_exports()
     let work = dir.path();
 
     let rust_path = work.join("lib.rs");
-    fs::write(
-        &rust_path,
-        "unsafe extern \"C\" {\n    pub fn ext_noop();\n}\npub fn zero() {}\n",
-    )
-    .unwrap();
+    fs::write(&rust_path, "unsafe extern \"C\" {\n    pub fn ext_noop();\n}\npub fn zero() {}\n")
+        .unwrap();
 
     let spec_src = "\
 prelude
@@ -1353,6 +1350,59 @@ fn page_stub_contract_verifies_and_inspects_but_weaker_post_fails() {
     let lib = include_str!("../fixtures/profile_v2_page_stub/lib.rs");
     let spec = include_str!("../fixtures/profile_v2_page_stub/Spec.lean");
     let proof = include_str!("../fixtures/profile_v2_page_stub/Proof.lean");
+    check_page_contract(PageContract {
+        lib,
+        spec,
+        proof,
+        method: "Store::page_byte",
+        declarations: &["allowedTag", "leaf", "specs"],
+        post: "Spec.allowedTag",
+        total: true,
+        weaker: spec.replace("tagIsLeaf = expected", "(tagIsLeaf && expected) = tagIsLeaf"),
+    });
+}
+
+#[test]
+fn page_memory_contract_verifies_opaque_handle_and_rejects_weaker_view() {
+    let spec = include_str!("../fixtures/profile_v2_page_memory/Spec.lean");
+    check_page_contract(PageContract {
+        lib: include_str!("../fixtures/profile_v2_page_memory/lib.rs"),
+        spec,
+        proof: include_str!("../fixtures/profile_v2_page_memory/Proof.lean"),
+        method: "PageImpl::memory",
+        declarations: &["allowed", "memory", "page", "pageId", "specs", "view"],
+        post: "Spec.allowed",
+        total: false,
+        // Let the stub return any view, including a different page.
+        weaker: spec.replace(
+            "actual expected : Val) : Prop := actual = expected",
+            "actual _expected : Val) : Prop := actual = actual",
+        ),
+    });
+}
+
+struct PageContract<'a> {
+    lib: &'a str,
+    spec: &'a str,
+    proof: &'a str,
+    method: &'a str,
+    declarations: &'a [&'a str],
+    post: &'a str,
+    total: bool,
+    weaker: String,
+}
+
+fn check_page_contract(case: PageContract<'_>) {
+    let PageContract { lib, spec, proof, method, declarations, post, total, weaker } = case;
+    let identity = format!("rust-path-v1::{method}");
+    let definitions: Vec<_> = declarations
+        .iter()
+        .map(|name| json!({"module":"Spec", "name": format!("Spec.{name}"), "kind":"def"}))
+        .collect();
+    let mut shapes = vec!["forallSafety"];
+    if total {
+        shapes.push("termination");
+    }
     let dir = TempDir::new().unwrap();
     let root = dir.path();
     fs::write(root.join("lib.rs"), lib).unwrap();
@@ -1363,29 +1413,25 @@ fn page_stub_contract_verifies_and_inspects_but_weaker_post_fails() {
         let surface = json!({
             "root_spec_module": spec_module_golden("Spec", spec_src),
             "imported_spec_modules": {},
-            "user_declarations": [
-                {"module":"Spec", "name":"Spec.allowedTag", "kind":"def"},
-                {"module":"Spec", "name":"Spec.leaf", "kind":"def"},
-                {"module":"Spec", "name":"Spec.specs", "kind":"def"}
-            ],
+            "user_declarations": definitions,
             "envelope_summary": {
                 "entries": [{
                     "identity": "rust-path-v1::is_leaf",
                     "is_unsafe": false,
-                    "terminates": true,
+                    "terminates": total,
                     "no_unwind": true,
-                    "no_abort": true,
+                    "no_abort": total,
                     "require_inhabited": true
                 }],
-                "stubs": ["rust-path-v1::Store::page_byte"],
+                "stubs": [identity],
                 "refutations": [],
-                "claim_shapes": ["forallSafety", "termination"],
+                "claim_shapes": shapes,
                 "gaps": [
                     "selectedUnitScope",
                     "unbridgedSemantics(mir_profile_v2)",
                     "callerMemoryThreadIsolation(mir_profile_v2)",
                     "unverifiedDownstream(uninspected_stub_body)",
-                    "assumedExternalCallee(rust-path-v1::Store::page_byte)",
+                    format!("assumedExternalCallee({identity})"),
                     "unverifiedDownstream(stub_no_provenance_exposure)",
                     "panicRuntimeAbstraction(mir_profile_v2)",
                     "unverifiedDownstream(rustc_mir_opt)",
@@ -1402,29 +1448,34 @@ fn page_stub_contract_verifies_and_inspects_but_weaker_post_fails() {
             serde_json::to_vec_pretty(&surface).unwrap(),
         )
         .unwrap();
-        run_verify(
-            root,
-            &[
-                OsStr::new("--artifacts"),
-                OsStr::new(artifacts),
-                OsStr::new("rustc"),
-                OsStr::new("lib.rs"),
-                OsStr::new("--edition"),
-                OsStr::new("2024"),
-                OsStr::new("--crate-name"),
-                OsStr::new("demo"),
-                OsStr::new("--select"),
-                OsStr::new("is_leaf"),
-                OsStr::new("--assume-stub"),
-                OsStr::new("Store::page_byte"),
-                OsStr::new("--spec-file"),
-                OsStr::new("Spec=Spec.lean"),
-                OsStr::new("--proof-file"),
-                OsStr::new("Proof=Proof.lean"),
-                OsStr::new("--spec-closure"),
-                OsStr::new("spec-surface.golden.json"),
-            ],
-        )
+        // Auditing the checked slice access can take more than ten
+        // minutes on a busy runner. Keep the same verifier and memory cap.
+        let mut args = vec![
+            "--child-timeout-secs",
+            "1800",
+            "--artifacts",
+            artifacts,
+            "rustc",
+            "lib.rs",
+            "--edition",
+            "2024",
+            "--crate-name",
+            "demo",
+            "--select",
+            "is_leaf",
+            "--assume-stub",
+            method,
+            "--spec-file",
+            "Spec=Spec.lean",
+            "--proof-file",
+            "Proof=Proof.lean",
+            "--spec-closure",
+            "spec-surface.golden.json",
+        ];
+        if !total {
+            args.extend(["--panic", "abort", "--overflow-checks"]);
+        }
+        run_verify(root, &args.into_iter().map(OsStr::new).collect::<Vec<_>>())
     };
     let (out, receipt) = verify(spec, "positive");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
@@ -1432,9 +1483,9 @@ fn page_stub_contract_verifies_and_inspects_but_weaker_post_fails() {
     assert_eq!(checked.status, "selected_unit_verified");
     let contracts = checked.audit["specificationStubContracts"].as_array().unwrap();
     assert_eq!(contracts.len(), 1);
-    assert_eq!(contracts[0]["identity"], "rust-path-v1::Store::page_byte");
+    assert_eq!(contracts[0]["identity"], identity);
     assert_ne!(contracts[0]["footprint"], "unrestricted");
-    assert!(contracts[0]["post_return"].as_str().unwrap().contains("Spec.allowedTag"));
+    assert!(contracts[0]["post_return"].as_str().unwrap().contains(post));
     let path = root.join("receipt.json");
     fs::write(&path, &out.stdout).unwrap();
     let inspect = |check: &str| {
@@ -1472,10 +1523,8 @@ fn page_stub_contract_verifies_and_inspects_but_weaker_post_fails() {
             .contains("stub contracts differ from specificationEnvelope.stubs")
     );
 
-    // Now allow a non-leaf byte on a leaf page. Keep the caller spec,
-    // witness proof, footprint and capture fixed. Supply the matching
-    // source golden so this exercises the universal proof obligation.
-    let weaker = spec.replace("tagIsLeaf = expected", "(tagIsLeaf && expected) = tagIsLeaf");
+    // Keep the caller, witness proof, footprint and capture fixed. Match
+    // the golden to the weaker spec to test the universal obligation.
     assert_ne!(weaker, spec);
     let (out, rejected) = verify(&weaker, "weaker");
     assert!(!out.status.success());
